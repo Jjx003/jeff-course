@@ -83,7 +83,7 @@ Work out the cost before committing, in units you can check:
 | AlphaFold2 inference, 300 residues | minutes of GPU plus MSA search |
 | MSA search against standard databases | minutes to an hour per sequence, CPU and disk heavy |
 | ESMFold inference | seconds per sequence, no search |
-| ProteinMPNN design | milliseconds per sequence |
+| ProteinMPNN design | ~1 second per sequence for a 100-residue protein on one GPU |
 | RFdiffusion or Chroma backbone | seconds to minutes per sample |
 | Fine-tuning an AF-class model | days on multiple GPUs — usually out of scope |
 | Training a sparse autoencoder on one layer | hours on one GPU |

@@ -41,9 +41,23 @@ publicly available and directly usable:
 - **CAMEO** — continuous weekly evaluation.
 - **PoseBusters** — the curated ligand pose set.
 
-**Models with open weights** — ESM-2, ESMFold, ProteinMPNN, RFdiffusion, Chroma,
-Boltz, Chai, cryoDRGN, and Evo. Nearly everything in this track except AlphaFold3
-itself can be run.
+**Runnable models**, with the licence terms that decide whether a project is
+feasible — check these before committing to one, because "open" covers three
+different things here:
+
+- **Open weights, permissive.** ESM-2, ESMFold, ProteinMPNN, RFdiffusion,
+  cryoDRGN, Evo, Boltz. Run and modify freely; Evo's weights come with usage
+  terms attached to the biosecurity commitments in module 24.
+- **Weights available, non-commercial or gated.** Chroma's weights require
+  agreeing to a licence, and Chai-1's are for non-commercial use. Fine for a
+  course project, not for anything you plan to commercialise.
+- **Source without weights.** AlphaFold3's model code was released in November
+  2024 under CC BY-NC-SA, but the trained parameters are available only on
+  request to academic users under separate terms. "AlphaFold3 is open source" is
+  true and does not mean you can run it.
+
+Nearly everything in this track can be run in some form; nearly nothing can be
+run without reading a licence first.
 
 ## Similarity control, practically
 

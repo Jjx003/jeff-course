@@ -79,7 +79,8 @@ Getting these right matters, because they are frequently repeated loosely.
 | Agent rollouts per run | over 200 |
 | Code executed per run | ~42,000 lines on average |
 | Papers read per run | ~1,500 on average |
-| Statement accuracy | 79.4%, judged by independent scientists |
+| Statement accuracy | 79.4% overall, judged by independent scientists over 102 statements |
+| Same, broken down | far higher on statements restating a retrieved source; 57.9% on statements that synthesise or interpret |
 | Collaborator assessment | a single 20-cycle run equated to ~6 months of their own research time, on average |
 | Scaling | valuable findings reported to scale linearly with cycles, tested to 20 |
 | Discoveries highlighted | 7, across metabolomics, materials science, neuroscience, statistical genetics |
@@ -96,10 +97,18 @@ Four questions, and the module's real content.
 ### What does 79.4% accuracy mean?
 
 It means one statement in five, in a report presented as scientific output, was
-judged inaccurate by an independent scientist.
+judged inaccurate by an independent scientist — over an audited sample of 102
+statements, so the figure itself carries a confidence interval of several points.
 
-Whether that is good depends entirely on the comparison, and the comparison is
-not stated. What is the accuracy rate of statements in a human-written
+Read the breakdown before the aggregate, because the aggregate is the wrong
+summary. Statements that restate something retrieved from a source score well.
+Statements that **synthesise or interpret** score **57.9%** — two in five wrong.
+Those are the statements that carry the scientific claim; restating a retrieved
+fact is the part a search engine could do. An aggregate that mixes the two rates
+flatters the harder half.
+
+Whether even the good number is good depends entirely on the comparison, and the
+comparison is not stated. What is the accuracy rate of statements in a human-written
 preprint? Nobody knows, because nobody measures it that way, and the honest
 answer is that it is not 100%.
 

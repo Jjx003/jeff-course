@@ -8,7 +8,7 @@ strong that category is:
 | Claim | Evidence type | Strength |
 |---|---|---|
 | Sustains 200+ rollouts coherently | System measurement | Strong — it either ran or it did not |
-| 79.4% statement accuracy | Statement-level audit by independent scientists | Moderate, and only usable because claims are traceable |
+| 79.4% statement accuracy | Statement-level audit by independent scientists, n = 102 | Moderate, and only usable because claims are traceable — and note the 57.9% on synthesis and interpretation hiding inside the aggregate |
 | Equivalent to 6 months of research | Unblinded collaborator self-report | Weak |
 | 3 findings reproduce inaccessible manuscripts | Retrospective blinded reproduction | Strongest in the paper |
 | Findings scale linearly to 20 cycles | Collaborator judgement, same source as the 6-month claim | Weak, and not independent of it |

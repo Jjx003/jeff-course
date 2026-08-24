@@ -151,7 +151,9 @@ constraints, and it does not require the design to resemble anything in the PDB.
 
 Its disadvantages, which learned methods fixed: the energy function is
 hand-tuned and imperfect, particularly for solvation and electrostatics;
-optimisation is slow (minutes to hours per design against milliseconds); and
+optimisation is slow (minutes to hours per design, against about a second for
+ProteinMPNN on a 100-residue protein — two to three orders of magnitude, which is
+the honest figure; "milliseconds" is a common exaggeration); and
 experimental success rates were low enough that campaigns tested hundreds of
 designs to find a few.
 

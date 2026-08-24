@@ -214,12 +214,18 @@ methods (module 16) push against.
 
 ## The open AF3-class models
 
-AlphaFold3 was published without immediately available code or weights, which
-drew significant criticism about reproducibility. Within roughly a year, several
-open reimplementations and independent models appeared, notably **Boltz-1** and
-**Boltz-2** from MIT, and **Chai-1** from Chai Discovery. They follow the AF3
-recipe — Pairformer-style trunk, diffusion decoder, all-atom tokens — with their
-own training data and engineering.
+AlphaFold3 was published in May 2024 without code or weights, which drew
+significant criticism about reproducibility. DeepMind released the **model code**
+in November 2024 under CC BY-NC-SA; the trained **parameters** remain available
+only on request, to academic users, under separate terms. So "AlphaFold3 is open
+source now" is literally true and does not mean you can run it.
+
+Within roughly a year, several open reimplementations and independent models
+appeared, notably **Boltz-1** and **Boltz-2** from MIT, and **Chai-1** from Chai
+Discovery. They follow the AF3 recipe — Pairformer-style trunk, diffusion
+decoder, all-atom tokens — with their own training data and engineering. Their
+terms differ too: Boltz ships permissively licensed weights, while Chai-1's are
+for non-commercial use. Read the licence before building on one.
 
 This matters beyond open science:
 
