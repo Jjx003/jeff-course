@@ -1,0 +1,221 @@
+# Stating a design goal as a sampling problem
+
+Modules 15 and 16 covered the two ends of a pipeline: sequences for a given
+backbone, and optimisation toward a binding objective. This module is about the
+middle — generating the backbone itself, and doing it in a way that lets you
+*specify* what you want.
+
+The central claim of this generation of work is that a wide range of design goals
+can be expressed as conditional sampling from one unconditional generative model
+over protein structure, using guidance at inference time rather than a
+purpose-trained model per goal.
+
+![Diagram of a generative protein model with a stack of conditioners applied at sampling time, including symmetry, substructure, shape, and class constraints, each contributing a gradient to the denoising update](/courses/ml-structural-biology/17-conditioners.svg)
+
+*One trained model, many goals. Each conditioner adds a term to the sampling
+update, so constraints compose without retraining.*
+
+## Learning objectives
+
+By the end of this module you should be able to:
+
+- explain why a structured prior beats white noise for protein generation;
+- describe the conditioner framework and why constraints compose additively;
+- describe motif scaffolding and why it is the workhorse task;
+- explain RFdiffusion's construction and the role of self-conditioning;
+- evaluate a claim about "designable" generated backbones.
+
+## Chroma's structured prior
+
+Ingraham et al., *Illuminating protein space with a programmable generative
+model* (Nature 2023). Two ideas make it work, and the first is the prior.
+
+Module 13 introduced the harmonic prior: instead of independent Gaussian noise
+per atom, put a Gaussian on differences between consecutive residues, giving
+samples that look like ideal polymer chains. Chroma extends this to a
+**correlated diffusion process** whose prior encodes more of what proteins are:
+
+- **Chain connectivity**, as in the harmonic prior.
+- **Realistic global density.** Real globular proteins have radius of gyration
+  scaling roughly as $R_g \propto N^{1/3}$ — they are compact objects, not ideal
+  random coils, which would scale as $N^{1/2}$. The prior's covariance is
+  designed to reproduce the compact scaling.
+- **Excluded volume**, approximately: chains should not pass through themselves.
+
+The practical effect is large. With white noise, early denoising steps are spent
+discovering that proteins are connected compact chains — a fact known in advance.
+With a structured prior, every sample starts as a plausible polymer and the
+model spends its capacity on the part that is actually uncertain.
+
+The second idea is **efficiency**: a graph neural network over residues with a
+random-graph neighbourhood structure that avoids the full $O(L^2)$ attention,
+giving sub-quadratic scaling. This is why Chroma can generate very large
+complexes where an Evoformer-style model would exhaust memory — a reminder that
+the $L^3$ triangle term from module 6 is a choice, not a necessity, when you do
+not need that particular inductive bias.
+
+Chroma is also **all-atom**: a design network predicts sequence and side-chain
+conformations jointly with the backbone, rather than deferring sequence entirely
+to a separate inverse-folding step.
+
+![A left-to-right sequence of structures from a collapsed polymer through progressively more organised states to a folded protein complex backbone, then a separate arrow to an all-atom complex produced by a design network, with the training direction marked as the reverse](/courses/ml-structural-biology/chroma-fig1a-correlated-diffusion.png)
+
+*Ingraham et al. 2023, Figure 1a (CC BY 4.0). Notice what the leftmost state is:
+a collapsed polymer, not a Gaussian cloud of independent points. That is the
+structured prior doing its work — the process never has to discover that proteins
+are connected and compact.*
+
+## Conditioners
+
+The programmability claim rests on the guidance mechanism from module 12. Because
+sampling follows the score, and
+
+$$\nabla \log p(\mathbf{x}\mid\mathbf{y}) = \nabla\log p(\mathbf{x}) + \nabla\log p(\mathbf{y}\mid\mathbf{x}),$$
+
+any differentiable statement about a structure can be added as a term. Chroma
+packages these as **conditioners**, and the important property is that they
+compose: applying two conditioners means adding two gradients, which corresponds
+to sampling from the product of the constraints.
+
+| Conditioner | The constraint |
+|---|---|
+| Symmetry | Sample a $C_n$ or $D_n$ symmetric oligomer by projecting updates onto the symmetric subspace |
+| Substructure | Hold specified residues fixed at given coordinates; generate the rest around them |
+| Shape | Match a target volume or surface — the demonstration case being proteins shaped like arbitrary 3-D forms |
+| Secondary structure | Specify per-residue helix, sheet or loop |
+| Class / annotation | Bias toward a fold class or a functional annotation |
+| Natural language | A text-conditioned model biases generation toward a described property |
+
+The composability is the point. "A $C_3$ symmetric trimer, each subunit
+containing this catalytic motif, with an overall radius of gyration under 25 Å"
+is three conditioners stacked, and no retraining is involved.
+
+![Left, a noisy structure passed through a random graph neural network producing confidence-weighted predicted inter-residue geometries, then an equivariant geometry solver producing a denoised structure; right, a diagram adding a time-dependent prior to time-dependent conditioners for symmetry, substructure, shape and semantics to give a time-dependent posterior](/courses/ml-structural-biology/chroma-fig1bc-conditioners.png)
+
+*Ingraham et al. 2023, Figure 1b,c (CC BY 4.0). Panel c is the equation above
+drawn as a picture: prior plus conditioner equals posterior, at every timestep.
+Panel b is worth noting separately — the network predicts inter-residue
+**geometries** and a separate solver turns them into coordinates, which is the
+same division of labour as AlphaFold2's pair representation and structure
+module.*
+
+The honest caveats. Guidance is approximate: adding gradient terms samples from
+something close to the product of distributions, not exactly it, and strong
+conditioners push samples off the data manifold — the failure mode from
+module 12's toy experiment. And a conditioner can only express what you can write
+down differentiably, which is why "bind this target with nanomolar affinity" is
+not on the list.
+
+## Motif scaffolding
+
+The single most useful conditional task, and the one that carries most real
+applications.
+
+**The problem.** You have a functional motif — a catalytic triad, a metal-binding
+site, a viral epitope with the geometry that a neutralising antibody recognises,
+a binding loop. In its natural context it is part of a large protein that may be
+hard to produce, unstable, or otherwise unsuitable. You want a new, small,
+stable protein that holds those residues in exactly the right relative geometry
+and nothing else.
+
+**As a sampling problem:** fix the motif residues' coordinates, sample the rest
+of the structure conditioned on them. That is the substructure conditioner, or
+in RFdiffusion the equivalent inpainting setup.
+
+**Why it is the right benchmark.** It has an unambiguous success criterion —
+motif RMSD in the generated scaffold, plus whether the scaffold is designable —
+and it is directly what applications need. Vaccine immunogen design is motif
+scaffolding of an epitope. De novo enzyme design is motif scaffolding of an
+active site. Much of binder design is motif scaffolding of an interface.
+
+**How it is evaluated:** motif RMSD below ~1 Å, scaffold self-consistency (module
+15's scTM protocol), and diversity across generated solutions. Then, for the
+papers that do it properly, experimental expression and function.
+
+## RFdiffusion
+
+Watson et al. (Nature 2023) built the other main system in this space, and its
+construction is instructive.
+
+**Fine-tune a structure predictor into a denoiser.** RoseTTAFold, already trained
+to produce structures, is fine-tuned to take a noised backbone and predict the
+denoised one. This is the same move AlphaFlow makes (module 13), and it is a
+recurring pattern: a strong predictor contains most of what a generator needs,
+so fine-tuning it beats training a generator from scratch.
+
+**Diffuse on SE(3).** Residue frames diffuse with translations in $\mathbb{R}^3$
+and rotations on $SO(3)$, using the manifold machinery from module 12's theory
+notes.
+
+**Self-conditioning is essential.** At each denoising step, the model is given
+its own previous-step prediction of the clean structure as additional input. The
+ablation is dramatic — without it, quality drops sharply. The intuition is that
+it lets the model commit to a global topology early and refine it, rather than
+re-deciding the fold at every step. It is recycling (module 6) in a diffusion
+setting.
+
+![Three stacked diagrams: a generic forward noising and reverse generative process between Gaussian noise and a protein structure; a comparison of RoseTTAFold's inputs with RFdiffusion's, where the sequence is masked and the template slot carries the previous prediction; and a single RFdiffusion step showing the previous prediction fed back in as self-conditioning](/courses/ml-structural-biology/rfdiffusion-fig1a-self-conditioning.png)
+
+*Watson et al. 2023, Figure 1a (CC BY 4.0). The middle panel is the clearest
+statement of the trick: RFdiffusion keeps RoseTTAFold's architecture and changes
+what occupies each input slot. The sequence is masked out entirely, and the
+template slot — which used to hold homologous structures — now holds the model's
+own previous prediction.*
+
+**Conditioning is where the applications live.** The same trained denoiser covers
+several apparently different design problems by changing only what is held fixed
+during sampling:
+
+![A grid showing five conditioning modes: unconditional generation from noise, symmetric noise producing symmetric oligomers, a fixed binding target producing a binder, a fixed functional motif producing a scaffold around it, and a symmetric motif producing symmetric scaffolding](/courses/ml-structural-biology/rfdiffusion-fig1b-conditioning-modes.png)
+
+*Watson et al. 2023, Figure 1b (CC BY 4.0). Each row differs only in what is
+supplied alongside the noise. This is the same argument as Chroma's conditioners
+made a different way — the generative prior is the reusable asset, and the design
+problem is a choice about conditioning.*
+
+**Experimental validation at scale.** RFdiffusion was validated across motif
+scaffolding, symmetric oligomers, and binder design, with cryo-EM and
+crystal structures of designs matching their intended geometry closely. This is
+the strongest form of evidence available in design, and it is what separated this
+work from prior generative-model papers that reported only *in silico* metrics.
+
+## What "designable" means, and how to read it
+
+Design papers report that some fraction of generated backbones are "designable".
+The standard definition is the scTM protocol from module 15: design sequences,
+refold them, check agreement. Alongside it come:
+
+- **Diversity** — number of distinct clusters among designable outputs, usually
+  by TM-score clustering. High designability with low diversity means the model
+  found one comfortable solution and repeats it.
+- **Novelty** — maximum TM-score to any PDB structure. Low novelty means the
+  model is retrieving folds it memorised, which is not necessarily bad but is a
+  different claim.
+
+The triangle among these three is where the actual argument lives. It is easy to
+be designable by generating idealised all-helical bundles, which every predictor
+is confident about. It is easy to be diverse by generating nonsense. It is easy
+to be novel by generating structures nothing recognises. **Report all three or
+the number is uninterpretable**, and be suspicious of any design paper whose
+generated structures are overwhelmingly helical — that is the known easy region
+of the space.
+
+## Recap
+
+- A structured prior encoding chain connectivity, compact $N^{1/3}$ density
+  scaling and excluded volume lets the model spend capacity on what is actually
+  uncertain.
+- Conditioners express design goals as differentiable terms added to the sampling
+  update; they compose because guidance is additive in the score, with the caveats
+  that composition is approximate and strong guidance leaves the manifold.
+- Motif scaffolding is the workhorse conditional task and the right benchmark,
+  with applications in vaccine, enzyme and binder design.
+- RFdiffusion fine-tunes RoseTTAFold into an SE(3) denoiser; self-conditioning —
+  feeding the previous clean-structure estimate back in — is essential.
+- Experimental structures of designs matching intent are the strongest evidence
+  available, and both systems provide them.
+- Designability, diversity and novelty must be reported together; each alone is
+  trivially gameable.
+
+Next: the other half of the field — recovering structures from experimental
+images rather than generating them.
