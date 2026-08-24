@@ -58,7 +58,8 @@ Two contributions:
 - **Defocus** contributes $\pi\lambda\,\Delta z\,|\mathbf{k}|^2$. Quadratic in
   frequency, and linear in defocus.
 - **Spherical aberration** contributes $-\tfrac{\pi}{2}C_s\lambda^3|\mathbf{k}|^4$.
-  Quartic, and fixed by the lens ($C_s \approx 2.7$ mm on older instruments, near
+  Quartic, and fixed by the lens ($C_s \approx 2.7$ mm on a current uncorrected
+  high-end instrument such as a Titan Krios, near
   zero on aberration-corrected ones).
 
 The recorded contrast is then $\sin\chi$ for the phase-contrast part plus
@@ -71,7 +72,11 @@ $$\pi\lambda\,\Delta z\,k^2 = \pi \implies k = \frac{1}{\sqrt{\lambda\,\Delta z}
 
 At 300 kV ($\lambda = 0.0197$ Å) and $\Delta z = 1$ µm $= 10^4$ Å:
 $d = \sqrt{0.0197 \times 10^4} \approx 14$ Å. So a 1 µm defocus image transmits
-everything below 14 Å with the same sign, and oscillates above that.
+every spatial frequency *coarser* than 14 Å with the same sign, and oscillates in
+sign at frequencies finer than that. Say it in resolution and the word is
+"coarser"; say it in spatial frequency and the word is "below" — the two
+conventions run in opposite directions and swapping them mid-sentence is the
+easiest mistake to make in this whole topic.
 
 This is the trade-off in choosing defocus. **High defocus** gives strong
 low-frequency contrast — particles are easy to see and align — but the first zero
@@ -123,13 +128,17 @@ It is worth knowing what an FSC curve looks like and how a single resolution
 number is extracted from one, precisely so that you can see how much the number
 throws away:
 
-![Two plots: Fourier shell correlation between half-maps against spatial frequency for three envelope B-factors, each crossing the 0.143 criterion at a different resolution; and the resolution at that crossing against the number of particles averaged, improving from about 6.5 Å at a thousand particles to about 2.2 Å at a million](/courses/ml-structural-biology/18-fsc-resolution.svg)
+![Two plots: Fourier shell correlation between half-maps against spatial frequency for three envelope B-factors, each crossing the 0.143 criterion at a different resolution; and the resolution at that crossing against the number of particles averaged, improving from about 9 Å at a thousand particles to about 3 Å at a million](/courses/ml-structural-biology/18-fsc-resolution.svg)
 
 *A model rather than a measurement — spectral SNR taken as
-$N\exp(-Bk^2/4)$, and $\mathrm{FSC} = \mathrm{SSNR}/(1+\mathrm{SSNR})$, which is
-the standard relationship between the two. The right panel is why particle counts
-climbed into the millions and then stopped being the binding constraint: the
-returns are logarithmic. Regenerate with
+$40\,(N/10^5)\exp(-Bk^2/2)$, and $\mathrm{FSC} = \mathrm{SSNR}/(1+\mathrm{SSNR})$,
+which is the standard relationship between the two. Two conventions worth noting:
+the 40 is an arbitrary scale chosen to put the crossings in a realistic range and
+carries no physics; and the exponent is $Bk^2/2$ rather than the more familiar
+$Bk^2/4$ because SSNR is a ratio of intensities, while the Rosenthal–Henderson
+$\exp(-Bk^2/4)$ is the corresponding envelope on *amplitudes*. The right panel is
+why particle counts climbed into the millions and then stopped being the binding
+constraint: the returns are logarithmic. Regenerate with
 `uv run tools/course-figures/ml_structural_biology_figures.py`.*
 
 Diagnostics and fixes: directional FSC or a sphericity measure to quantify the

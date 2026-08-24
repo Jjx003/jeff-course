@@ -8,9 +8,12 @@ finishing with an atomic structure rather than a map.
 
 ![Pipeline diagram from particles through ab initio reconstruction to a density map, then to an atomic model by direct building or by density-guided structure prediction](/courses/ml-structural-biology/20-cryoem-pipeline.svg)
 
-*Three papers, three stages. CryoDRGN-AI removes the need for a starting model,
-ModelAngelo builds an atomic model directly from the map, and CryoBoltz steers a
-structure predictor with the map instead.*
+*Three papers, three stages. CryoDRGN-AI removes the need for a starting model in
+the **heterogeneous** case — homogeneous ab initio reconstruction has been
+routine since cryoSPARC in 2017, and the unsolved part was doing it while the
+particles are also conformationally varying. ModelAngelo builds an atomic model
+directly from the map, and CryoBoltz steers a structure predictor with the map
+instead.*
 
 ## Learning objectives
 
@@ -128,10 +131,14 @@ modules the residue features pass through in sequence, once per layer:
 
 ![The ModelAngelo graph neural network: a cryo-EM module using convolutional networks on rectangles sampled along edges and a cube sampled on the residue centre, a sequence module attending to an ESM-1b sequence embedding, and an invariant point attention module, each followed by an add-and-layer-norm step and feeding heads for position shifts, torsion angles, confidence and residue identity](/courses/ml-structural-biology/modelangelo-fig1b-gnn.png)
 
-*Jamali et al. 2024, Figure 1b (CC BY 4.0). Note the IPA module: this is
-AlphaFold2's invariant point attention (module 6) reused verbatim, on a problem
-that is not structure prediction. Note also that the residue-identity head is
-read out at every layer, which is what makes the sequence-free mode possible.*
+*Jamali et al. 2024, Figure 1b (CC BY 4.0). Note the IPA module: the paper
+describes it as **inspired by** AlphaFold2's invariant point attention (module 6)
+rather than as a copy of it, and the differences are real — ModelAngelo's version
+drops the dot-product attention term and the pair-representation bias, keeping
+only the geometric point term, because there is no pair representation here to
+supply a bias. The transferable idea, not the module, is what moves across. Note
+also that the residue-identity head is read out at every layer, which is what
+makes the sequence-free mode possible.*
 
 The genuinely novel capability is **protein identification**. Suppose you have a
 map of a complex pulled from a cell and you do not know what all the chains are.

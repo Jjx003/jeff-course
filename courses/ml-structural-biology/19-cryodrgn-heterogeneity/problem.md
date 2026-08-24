@@ -5,7 +5,7 @@ accordingly. CryoDRGN replaces that assumption with a latent variable: each
 particle image gets its own coordinate in a continuous conformational space, and
 the "structure" being fit is a *function* from that space to volumes.
 
-Zhong, Bepler, Berger and Davis introduced the method at ICLR 2020 and reported
+Zhong, Bepler, Davis and Berger introduced the method at ICLR 2020 and reported
 its application to real datasets in Nature Methods 2021. It is the cleanest
 example in this track of a machine-learning method that succeeds by taking the
 physics of the forward model seriously rather than by replacing it.
@@ -70,8 +70,12 @@ Feed raw coordinates $\mathbf{k}$ to an MLP and it will produce a blurry volume.
 The reason is spectral bias: standard networks learn low-frequency functions
 first and high-frequency ones very slowly.
 
-The fix, from Tancik et al. (2020), is to expand the input coordinate in
-sinusoids of geometrically increasing frequency before the first layer:
+The fix is to expand the input coordinate in sinusoids of geometrically
+increasing frequency before the first layer. The specific geometric encoding
+below is NeRF's (Mildenhall et al., 2020); Tancik et al. (2020) is the paper that
+explained *why* it works, analysing random Fourier features through the neural
+tangent kernel and showing that the encoding controls the spectral bias directly.
+Cite the one you mean:
 
 $$\gamma(\mathbf{k}) = \left[\sin(2^0\pi \mathbf{k}),\ \cos(2^0\pi \mathbf{k}),\ \ldots,\ \sin(2^{L-1}\pi \mathbf{k}),\ \cos(2^{L-1}\pi \mathbf{k})\right]$$
 

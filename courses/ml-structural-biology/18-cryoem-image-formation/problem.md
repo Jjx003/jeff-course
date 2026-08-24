@@ -127,6 +127,24 @@ with $\lambda$ the electron wavelength (about 0.0197 Å at 300 kV), $\Delta z$ t
 defocus, $C_s$ the spherical aberration, and $A$ the fractional amplitude
 contrast (typically 0.07–0.10).
 
+Two conventions to pin down before using this formula, both of which differ
+between software packages and cause sign errors that are hard to spot:
+
+- **$\Delta z$ is positive for underfocus here.** Underfocus is what
+  microscopists actually use, so $\Delta z > 0$ throughout this module. Some
+  packages take the opposite sign, which flips $\chi$ and inverts the contrast.
+- **The overall sign is a choice.** The leading minus above puts the low-frequency
+  transfer negative, which corresponds to protein appearing dark on a light
+  background — the convention most cryo-EM images are displayed in.
+
+Note also that the equation as written has no **envelope**. Real transfer decays
+at high frequency from beam coherence, energy spread, specimen motion and
+detector response, typically modelled as a Gaussian $\exp(-B k^2/4)$ in
+amplitude. The plots below show the bare oscillation, which is the right thing
+for seeing where the zeros are and the wrong thing for judging how much signal
+survives at high frequency — that is what the FSC curves later in this module
+are for.
+
 What this does to the data:
 
 - **It oscillates.** As $|\mathbf{k}|$ grows, $\sin\chi$ swings between $+1$ and
@@ -163,10 +181,17 @@ defocus varies across a micrograph and with the specimen's tilt.
 ## The signal-to-noise problem
 
 Concretely: at typical dose, the SNR of a single particle image is on the order
-of $0.01$–$0.1$. The signal is one to two orders of magnitude below the noise.
+of $0.01$–$0.1$ as a ratio of **powers** — signal variance over noise variance.
+In amplitude that is a factor of 3 to 10, not 10 to 100.
 
-Averaging $N$ aligned images improves SNR by $\sqrt{N}$, which is why datasets
-contain $10^5$–$10^6$ particles. It is also why 2-D classification — clustering
+Fix that convention before doing any arithmetic here, because the two gain rules
+belong to different ones. Averaging $N$ aligned images multiplies the **power**
+SNR by $N$ and therefore the **amplitude** SNR by $\sqrt{N}$; both are correct,
+and quoting "SNR improves as $\sqrt{N}$" alongside "SNR is 0.01" silently mixes
+them. This track uses the power convention for stated SNR values and the
+$\sqrt{N}$ rule for gains, which is the usual practice in the field — so when you
+compute how many particles you need to reach a target, work in amplitude and
+square at the end. It is why datasets contain $10^5$–$10^6$ particles. It is also why 2-D classification — clustering
 particles by appearance and averaging within clusters — is the standard first
 look at a dataset: a class average of a thousand particles is the first point in
 the pipeline where you can see what the molecule looks like.

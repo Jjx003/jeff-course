@@ -44,7 +44,7 @@ than surprising.
 
 | Quantity | Value |
 |---|---|
-| $SO(3)$ orientations at 7.5° | $\sim 10^5$ |
+| $SO(3)$ orientations at 7.5° | $\sim 3.5\times10^4$ (and $\times 8$ per halving of the step) |
 | Scaling with angular step | $\propto \Delta^{-3}$; halving the step is 8× |
 | ModelAngelo accuracy regime | maps at ~3.5 Å or better |
 | $C_\alpha$–$C_\alpha$ spacing | 3.8 Å |

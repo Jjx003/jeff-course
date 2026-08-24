@@ -47,7 +47,7 @@ module 21 makes them automatic.
 | Quantity | Value |
 |---|---|
 | Total dose | 20–60 e⁻/Å² |
-| Single-particle SNR | 0.01–0.1 |
+| Single-particle SNR | 0.01–0.1 as a power ratio (0.1–0.3 in amplitude) |
 | Particles per dataset | $10^5$–$10^6$ |
 | Electron wavelength at 300 kV | 0.0197 Å |
 | Typical defocus range | 0.5–3 µm |

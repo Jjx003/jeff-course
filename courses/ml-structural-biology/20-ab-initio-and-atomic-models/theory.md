@@ -6,12 +6,22 @@ Discretising $SO(3)$ at angular spacing $\Delta$ gives roughly
 
 $$N_{\text{orient}} \approx \frac{8\pi^2}{\Delta^3}\ \text{(in radians)} \approx \frac{360^3 \cdot 8\pi^2}{(2\pi)^3 \Delta_{\deg}^3}$$
 
-Practically: about $10^4$ orientations at 15° sampling, about $10^5$ at 7.5°, and
-about $10^6$ at 3.75°. Halving the angular step multiplies the count by 8.
+Put numbers through it rather than reaching for round powers of ten, because the
+formula is doing real work: at 15° the spacing in radians is $0.262$, and
+$8\pi^2/0.262^3 \approx 4.4\times10^3$. Then
+
+| Angular spacing | Orientations |
+|---|---|
+| 15° | $\sim 4.4\times10^3$ |
+| 7.5° | $\sim 3.5\times10^4$ |
+| 3.75° | $\sim 2.8\times10^5$ |
+
+Halving the angular step multiplies the count by 8, so the whole table is one
+number and a factor.
 
 Add in-plane translations — say a $\pm$10-pixel search at 1-pixel steps, so
-$21^2 \approx 440$ shifts — and you have $\sim10^7$–$10^8$ candidate poses per
-particle if done naively, times $10^6$ particles, times tens of iterations.
+$21^2 \approx 440$ shifts — and you have on the order of $10^7$ candidate poses
+per particle if done naively, times $10^6$ particles, times tens of iterations.
 Impossible without structure.
 
 The tricks that make it tractable:
@@ -102,10 +112,28 @@ The reasoning:
   meaningful, so local density fitting can place side chains and refine backbone
   positions.
 
-So a low-pass-filtered density map guides early and the full map guides late,
-with strength ramping accordingly. This mirrors the coarse-to-fine progression
-diffusion sampling follows on its own, which is why the schedule is natural
-rather than a hyperparameter to tune blindly.
+CryoBoltz implements this with two genuinely different objectives rather than one
+objective at two blur levels — which is worth knowing, because "low-pass the map
+early, use the full map late" is the obvious guess and not what the paper does.
+
+**Global guidance** converts the map into a **point cloud** by $k$-means over
+voxels weighted by density, and then matches the predicted atoms to that cloud
+under a **Sinkhorn divergence** — an entropically regularised optimal-transport
+cost. That is a shape-matching objective with no notion of which atom belongs
+where, which is exactly right when the structure is still a diffuse cloud.
+**Local guidance** takes over later and does the familiar thing: score the
+density at each predicted atom position.
+
+The trajectory runs in four phases: 100 unguided steps to let the model establish
+a topology, 50 steps of global guidance, 25 of local guidance, and 25 of
+relaxation with guidance withdrawn so the structure can settle back onto the
+model's own distribution.
+
+Two points generalise. First, the unguided prefix matters — guiding from step
+zero pushes the sampler off-distribution before it has anything to be pushed. So
+does the relaxation suffix, for the same reason in reverse. Second, this mirrors
+the coarse-to-fine progression diffusion sampling follows on its own, which is
+why the schedule is natural rather than a hyperparameter to tune blindly.
 
 The same pattern appears in the frequency-limited pose search above, and in
 AlphaFold2's recycling. **Coarse-to-fine is the recurring structure of every
