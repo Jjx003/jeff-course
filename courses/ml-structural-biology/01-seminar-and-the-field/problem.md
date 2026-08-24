@@ -70,9 +70,12 @@ direction". This turned out to be the right interface for design (Chroma,
 RFdiffusion), for cofolding (AlphaFold3), for ensembles (AlphaFlow), and for
 guided reconstruction (CryoBoltz).
 
-**The evolutionary record as a free label.** Roughly $2 \times 10^8$ known
-protein sequences exist against roughly $2 \times 10^5$ experimentally
-determined structures — a thousandfold gap. Nearly every advance in this field
+**The evolutionary record as a free label.** UniProtKB holds on the order of
+$1.5 \times 10^8$ protein sequences against roughly $2.6 \times 10^5$
+experimentally determined structures — a gap of several hundredfold, and four to
+five orders of magnitude if you count metagenomic collections instead. Name the
+database when you quote a ratio here; the "thousandfold gap" is a slogan that
+happens to sit between two defensible numbers. Nearly every advance in this field
 is, at bottom, a new way to convert cheap sequence data into constraints on
 expensive structure. Coevolution analysis did it explicitly; language models do
 it implicitly; self-distillation does it by turning confident predictions into

@@ -184,7 +184,7 @@ def fig_ddpm_schedule() -> None:
     )
     bx.set_xlabel("timestep $t$")
     bx.set_ylabel(r"SNR $=\bar\alpha_t/(1-\bar\alpha_t)$")
-    bx.set_title("Half the schedule is spent below SNR 1", fontsize=12)
+    bx.set_title("Roughly three-quarters of the schedule sits below SNR 1", fontsize=12)
 
     _finish(
         fig,
@@ -460,7 +460,10 @@ def fig_fsc() -> None:
 
     def fsc_from_bfactor(b: float, n_particles: float) -> np.ndarray:
         # Spectral SNR falls off with a B-factor envelope and rises with N.
-        ssnr = (n_particles / 1e5) * 40.0 * np.exp(-b * k**2 / 4.0)
+        # SSNR is a power ratio, so the envelope carries exp(-Bk^2/2); the
+        # familiar exp(-Bk^2/4) is the corresponding *amplitude* envelope, which
+        # is what a Guinier plot of structure-factor amplitudes shows.
+        ssnr = (n_particles / 1e5) * 40.0 * np.exp(-b * k**2 / 2.0)
         return ssnr / (1.0 + ssnr)
 
     for b, color, label in ((80, BLUE, "B = 80 Å²"), (150, GREEN, "B = 150 Å²"), (300, AMBER, "B = 300 Å²")):
@@ -499,7 +502,8 @@ def fig_fsc() -> None:
     _finish(
         fig,
         "18-fsc-resolution.svg",
-        "A model, not a measurement: spectral SNR is taken as N·exp(−Bk²/4) and FSC as SSNR/(1+SSNR), which is the standard relationship between the two.\n"
+        "A model, not a measurement: spectral SNR is taken as 40·(N/10⁵)·exp(−Bk²/2) and FSC as SSNR/(1+SSNR), which is the standard relationship between the two.\n"
+        "The 40 is an arbitrary scale chosen to put the crossings in a realistic range; the Bk²/2 is the power convention, since SSNR is a ratio of intensities and not of amplitudes.\n"
         "The shape is what matters — a global FSC number says nothing about which regions of the map carry that resolution, which is exactly the failure mode module 18 warns about.",
     )
 

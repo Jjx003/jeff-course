@@ -31,9 +31,13 @@ Simple, works, but destroys information too quickly at the end — the last ~20%
 steps carry almost no signal and are nearly wasted.
 
 **Cosine** (Nichol & Dhariwal): define
-$\bar{\alpha}_t = \cos^2\!\left(\frac{t/T + s}{1+s}\cdot\frac{\pi}{2}\right)$
-with a small offset $s$. Information is destroyed more evenly, which improves
-likelihood and sample quality.
+$f(t) = \cos^2\!\left(\frac{t/T + s}{1+s}\cdot\frac{\pi}{2}\right)$ with a small
+offset $s$, then set $\bar{\alpha}_t = f(t)/f(0)$. The normalisation is not
+cosmetic: without it $\bar\alpha_0 \ne 1$, so the schedule would start with the
+data already slightly noised. The offset $s$ exists to keep $\beta_t$ from
+vanishing near $t = 0$; dividing by $f(0)$ is what puts the start back where it
+belongs. Information is then destroyed more evenly than under the linear
+schedule, which improves likelihood and sample quality.
 
 **Structure-specific schedules.** For molecular coordinates, the noise scale can
 be set in absolute Ångströms. A natural design is to make the final noise level
@@ -99,13 +103,24 @@ undetermined, strong late when it is nearly formed — are standard, and CryoBol
 For frame-based protein diffusion the rotation component needs its own process.
 
 The analogue of a Gaussian on $SO(3)$ is the heat kernel — the distribution of
-Brownian motion on the group after time $t$ — which has a closed form as a sum
-over irreducible representations:
+Brownian motion on the group after time $t$. Because it depends on a rotation
+only through its angle $\omega$, it is a class function, and it expands as a sum
+over irreducible representations whose terms are the **characters**
+$\chi_\ell(\omega) = \sin\!\left((\ell+\tfrac{1}{2})\omega\right)/\sin(\omega/2)$
+(the traces of the Wigner-D matrices, not the matrix entries themselves):
 
 $$f_t(\omega) = \sum_{\ell=0}^{\infty}(2\ell+1)\,e^{-\ell(\ell+1)t}\,\frac{\sin\!\left((\ell+\tfrac{1}{2})\omega\right)}{\sin(\omega/2)}$$
 
-where $\omega$ is the rotation angle. In practice this is precomputed on a grid
-and sampled by inverse transform.
+That is the density *with respect to Haar measure on the group*. To sample, you
+want the density of the angle alone, and pushing forward to $\omega \in [0,\pi]$
+brings in the Jacobian of the change of variables:
+
+$$p_t(\omega) = \frac{1-\cos\omega}{\pi}\,f_t(\omega)$$
+
+Forgetting that factor is the classic implementation bug here: it oversamples
+small rotations, because the volume of the set of rotations by a small angle
+vanishes like $\omega^2$ and the naive density does not know it. In practice
+$p_t(\omega)$ is precomputed on a grid and sampled by inverse transform.
 
 The rest of the machinery carries over: a forward process that pushes rotations
 toward the uniform distribution on $SO(3)$, a learned reverse process, and a

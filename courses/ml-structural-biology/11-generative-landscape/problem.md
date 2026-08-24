@@ -106,9 +106,18 @@ split coordinates and transform half conditioned on the other half.
 Flows are central to this track for one reason: **Boltzmann generators**
 (module 25) need exact likelihoods. If you want to sample structures and reweight
 them to the Boltzmann distribution, you must know the probability with which you
-generated each sample. Only flows (and exactly-solvable ODEs) give you that.
-This is the clearest case in the field where an architectural constraint is
-accepted because a downstream requirement demands it.
+generated each sample, and a flow hands it to you in the same pass that produced
+the sample.
+
+The honest comparison is a cost comparison rather than a possibility one. Any
+continuous-time model with an ODE formulation can give you the density —
+including a diffusion model, read as its probability-flow ODE — by integrating
+$\nabla\cdot v$ along the trajectory. But that is a full trajectory plus a
+divergence estimate per sample, and it inherits the integrator's discretisation
+error, which is precisely the wrong property when the number you want is an
+importance weight. Flows pay the cost once, at design time, in architectural
+constraints. This is the clearest case in the field where an architectural
+constraint is accepted because a downstream requirement demands it.
 
 ## Energy-based models
 

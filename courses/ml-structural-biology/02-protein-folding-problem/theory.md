@@ -13,8 +13,10 @@ That ordering costs entropy.
 Now bury two nonpolar side chains against each other. The two hydration shells
 merge into one smaller surface, releasing ordered water back into bulk. Solvent
 entropy rises. The free energy drops by roughly $0.1$ kJ/mol per Å² of buried
-nonpolar surface — so burying a single large hydrophobic side chain contributes
-on the order of $5$–$10$ kJ/mol.
+nonpolar surface. A leucine or phenylalanine side chain exposes something like
+130–160 Å², so burying one contributes on the order of $13$–$16$ kJ/mol — which,
+set against a total stability of 20–60 kJ/mol, is why a single core mutation can
+unfold a protein.
 
 Consequences visible in almost every structure:
 

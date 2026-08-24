@@ -25,8 +25,12 @@ guidance; diffusion → AlphaFold3, RFdiffusion, Chroma; flow matching → Alpha
 
 ## Common traps
 
-- **Assuming diffusion is always the answer.** It gives you no exact likelihood,
-  so it cannot do Boltzmann reweighting without additional machinery.
+- **Assuming diffusion is always the answer.** Its training objective is a bound,
+  not a likelihood, so it cannot do Boltzmann reweighting *as trained*. The
+  likelihood is recoverable — integrate the probability-flow ODE and its
+  divergence — but that costs a full trajectory per sample and carries
+  discretisation error, which is why flows remain the choice when exact
+  reweighting is the point.
 - **Treating the ELBO as the log-likelihood.** It is a bound with an unknown gap;
   ELBO comparisons across models with different encoders are not comparisons of
   likelihood.

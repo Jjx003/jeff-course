@@ -14,8 +14,8 @@ generalises which, is the whole technical content of modules 12 and 13.
   conditional target recovers the marginal field.
 - Write the optimal-transport path and its velocity target.
 - Why do straighter paths need fewer integration steps?
-- How does AlphaFlow turn AlphaFold2 into a denoiser without changing the
-  architecture?
+- How does AlphaFlow turn AlphaFold2 into a denoiser, and what exactly did it
+  have to add to the architecture to do so?
 - What is a harmonic prior and what does it save the model from learning?
 - Name four baselines an ensemble-generation paper should report against.
 

@@ -34,7 +34,9 @@ By the end of this module you should be able to:
 
 ## X-ray crystallography: measuring intensities, not positions
 
-Roughly 85% of PDB entries come from crystallography. The pipeline: purify the
+Roughly 80% of PDB entries come from crystallography — a share that is falling
+steadily as cryo-EM's grows, so check it rather than quoting this sentence in
+two years' time. The pipeline: purify the
 protein, coax it into a crystal — an ordered lattice of $10^{12}$ or more
 identical copies — shoot X-rays through it, and record the diffraction pattern.
 
@@ -69,8 +71,12 @@ B-factors and occupancies are adjusted to minimise disagreement with the
 observed amplitudes, subject to stereochemical restraints (bond lengths, angles,
 planarity, no clashes). The reported $R$ and $R_{\text{free}}$ measure how well
 the final model's predicted amplitudes match the observed ones,
-$R_{\text{free}}$ on a held-out set of reflections — a cross-validation scheme
-that predates its popularity in machine learning by a decade.
+$R_{\text{free}}$ on a held-out set of reflections. Brünger introduced it in 1992,
+for exactly the reason a machine-learning audience will recognise: a refinement
+with enough parameters can drive $R$ down by fitting noise, and only a held-out
+set reveals it. Crystallography adopted cross-validation as a *mandatory*
+reporting standard well before most of machine learning did, which is worth
+remembering when the two fields' methodological habits are being compared.
 
 Three consequences for anyone using these coordinates as labels:
 
@@ -111,7 +117,7 @@ deposited model drawn at once. The core is tightly determined and the
 C-terminal tail — the part that gets conjugated to substrate proteins — is not.
 Whether that fan is real motion or missing restraints is exactly the question
 module 25 has to answer for generated ensembles too. Structure image from
-PDBe/RCSB PDB.* Only about 7% of the
+PDBe/RCSB PDB.* Only about 6% of the
 PDB is NMR, weighted toward small proteins (historically under ~30 kDa), which
 biases the record again.
 

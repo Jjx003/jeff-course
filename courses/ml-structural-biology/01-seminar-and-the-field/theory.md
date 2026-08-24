@@ -26,8 +26,8 @@ are written to make each paper readable rather than to replace it.
 | 27 | Mitchener et al., *Kosmos: An AI Scientist for Autonomous Discovery*, arXiv 2025 |
 
 Useful secondary sources referenced throughout: Mohammed AlQuraishi's CASP13 and
-CASP14 commentaries, Elana Simon's *The Illustrated AlphaFold*, and Singer &
-Sigworth's review of computational methods for single-particle cryo-EM.
+CASP14 commentaries, Simon and Silberg's *The Illustrated AlphaFold*, and Singer
+& Sigworth's review of computational methods for single-particle cryo-EM.
 
 ## The thousandfold gap, quantified
 
@@ -52,7 +52,7 @@ Three consequences follow, and each one shows up as a design decision later:
 
 1. **Supervised structure prediction is data-poor.** Only $\sim 10^5$ labelled
    examples exist, and they are highly redundant — cluster the PDB at 40%
-   sequence identity and you get roughly $3\times10^4$ clusters. This is why
+   sequence identity and you get roughly $5\times10^4$ clusters. This is why
    AlphaFold2 needed self-distillation on 350,000 unlabelled sequences, and why
    ESM-IF1 needed 12 million *predicted* structures as training data.
 2. **The fold count is nearly flat.** New structures mostly re-observe known
@@ -86,7 +86,7 @@ Three strategies appear in this track:
 | Strategy | How | Example | Cost |
 |---|---|---|---|
 | **Invariant features** | Feed only distances, angles, dihedrals | trRosetta, contact prediction, ProteinMPNN's edge features | Cheap; can lose information about global arrangement |
-| **Equivariant architecture** | Build layers that provably commute with rotation | Invariant point attention (AlphaFold2), SE(3)-Transformers, RFdiffusion | Correct by construction; more complex and often slower |
+| **Equivariant architecture** | Build layers that provably commute with rotation | SE(3)-Transformers, RFdiffusion, and AlphaFold2's structure module — whose invariant point attention is, as its name says, *invariant*: the attention logits do not change under a global rigid motion, and equivariance of the output comes from the frames the module carries | Correct by construction; more complex and often slower |
 | **Augmentation** | Randomly rotate training examples and let the network learn it | AlphaFold3's diffusion module | Simplest; needs more data and compute, but scales |
 
 The trajectory from AlphaFold2 to AlphaFold3 is one of the field's most

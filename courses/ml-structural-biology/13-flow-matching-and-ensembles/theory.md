@@ -38,11 +38,24 @@ $$p_t(\mathbf{x}\mid\mathbf{x}_1) = \mathcal{N}\!\left(\mathbf{x};\ \mu_t(\mathb
 
 recovers different generative models depending on $(\mu_t, \sigma_t)$:
 
+Fix the time convention before reading the table, because the two literatures run
+their clocks in opposite directions. Flow matching uses $t = 0$ for the prior and
+$t = 1$ for data; DDPM uses $t = 0$ for data and $t = T$ for pure noise. The table
+below is written entirely in **flow-matching time**, so the diffusion schedule
+appears reversed — $\bar\alpha_{1-t}$, not $\bar\alpha_t$. Mixing the two is the
+single most common source of sign and direction errors when porting a schedule
+from one framework to the other.
+
 | Path | $\mu_t$ | $\sigma_t$ | Recovers |
 |---|---|---|---|
-| Variance-preserving | $\sqrt{\bar{\alpha}_t}\,\mathbf{x}_1$ | $\sqrt{1-\bar{\alpha}_t}$ | DDPM's probability flow ODE |
-| Variance-exploding | $\mathbf{x}_1$ | increasing | Score-based SDE models |
+| Variance-preserving | $\sqrt{\bar{\alpha}_{1-t}}\,\mathbf{x}_1$ | $\sqrt{1-\bar{\alpha}_{1-t}}$ | DDPM's probability flow ODE |
+| Variance-exploding | $\mathbf{x}_1$ | decreasing in $t$ | Score-based SDE models |
 | Optimal transport | $t\,\mathbf{x}_1$ | $1-t$ | Straight-line flow matching |
+
+Check the endpoints in each row: at $t = 1$ every path has $\mu = \mathbf{x}_1$
+and $\sigma = 0$, and at $t = 0$ every path is the prior. That check is worth
+running whenever you meet a probability path in a paper — it catches a reversed
+convention immediately.
 
 So flow matching is a generalisation, and the practical difference is path
 curvature. The variance-preserving path curves; the OT path does not. Curvature

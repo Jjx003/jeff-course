@@ -57,7 +57,7 @@ The schedule is designed so $\bar{\alpha}_T \approx 0$, meaning
 $\mathbf{x}_T \approx \mathcal{N}(0, \mathbf{I})$ — all information destroyed.
 That is the distribution you start from at sampling time.
 
-![Two plots of the original DDPM schedule: the signal and noise coefficients against timestep, crossing near step 250; and the signal-to-noise ratio on a logarithmic axis, falling through 1 at around step 260 and continuing to 10 to the minus 4 by step 1000](/courses/ml-structural-biology/12-ddpm-schedule.svg)
+![Two plots of the original DDPM schedule: the signal and noise coefficients against timestep, crossing each other at around step 260; and the signal-to-noise ratio on a logarithmic axis, passing through 1 at that same step — the two panels showing one event twice — and falling on to about four times ten to the minus five by step 1000](/courses/ml-structural-biology/12-ddpm-schedule.svg)
 
 *The linear β schedule from the original DDPM paper, β from 1e-4 to 0.02 over
 1000 steps. Roughly three quarters of the trajectory is spent below SNR 1, which
@@ -68,7 +68,7 @@ exactly this reason. Regenerate with
 
 What that looks like on an actual protein, rather than on a curve:
 
-![Two rows of structures across six timesteps from t equals 200 down to t equals 1: the noisy input coordinates staying a diffuse cloud until late, and the model's prediction of the final structure resolving from a short fragment into a folded four-helix arrangement](/courses/ml-structural-biology/rfdiffusion-fig1c-denoising-trajectory.png)
+![Two rows of structures across six timesteps from t equals 200 down to t equals 1: the noisy input coordinates staying a diffuse cloud until late, and the model's prediction of the final structure resolving from a short fragment into a compact mixed alpha-beta fold, several helices packed against a beta sheet](/courses/ml-structural-biology/rfdiffusion-fig1c-denoising-trajectory.png)
 
 *Watson et al. 2023, Figure 1c (CC BY 4.0). The top row is $\mathbf{x}_t$, the
 input at each step; the bottom row is $\hat{\mathbf{x}}_0$, the model's current
@@ -101,7 +101,8 @@ knowing $\mathbf{x}_0$.
 ## From the ELBO to noise prediction
 
 Diffusion is a hierarchical VAE with a fixed encoder, so the objective is an
-ELBO:
+ELBO. What is written below is the **negative** ELBO — a variational upper bound
+on $-\log p_\theta(\mathbf{x}_0)$, which is what you minimise:
 
 $$\mathbb{E}\left[\underbrace{D_{\mathrm{KL}}(q(\mathbf{x}_T\mid\mathbf{x}_0)\|p(\mathbf{x}_T))}_{L_T,\ \text{no parameters}} + \sum_{t>1}\underbrace{D_{\mathrm{KL}}(q(\mathbf{x}_{t-1}\mid\mathbf{x}_t,\mathbf{x}_0)\|p_\theta(\mathbf{x}_{t-1}\mid\mathbf{x}_t))}_{L_{t-1}} - \underbrace{\log p_\theta(\mathbf{x}_0\mid\mathbf{x}_1)}_{L_0}\right]$$
 
@@ -213,9 +214,10 @@ AlphaFold3 chose the last two; RFdiffusion chose the first.
 conditioned — on a sequence, a trunk representation, a motif — and strong
 conditioning means the target distribution is nearly concentrated. Tens to a
 couple of hundred steps suffice where an unconditional image model uses
-thousands. Quote the actual number when you can: RFdiffusion's published
-protocols use 50 steps, AlphaFold3's inference schedule uses 200. "Tens of steps"
-as a blanket claim about the field is too tidy.
+thousands. Quote the actual number when you can: RFdiffusion trains on a
+200-step chain and its trajectories are routinely truncated well below that,
+while AlphaFold3's inference schedule uses a full 200. "Tens of steps" as a
+blanket claim about the field is too tidy.
 
 ## Recap
 

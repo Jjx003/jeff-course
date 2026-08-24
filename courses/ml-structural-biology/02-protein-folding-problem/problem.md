@@ -66,9 +66,11 @@ It is also, importantly, only approximately true:
 - **Kinetic traps that are functional.** Serpins fold to a metastable state and
   spend their functional life there; the true global minimum is an inactive
   conformation. The prion protein has a stable misfolded form.
-- **Intrinsically disordered regions.** Roughly a third of eukaryotic proteome
-  residues do not adopt a single stable fold at all. For these, "the native
-  structure" is not the right object — an ensemble is (module 25).
+- **Intrinsically disordered regions.** Roughly a third of eukaryotic *proteins*
+  contain a long disordered segment that never adopts a single stable fold.
+  (The residue-level figure is lower — most such proteins are mostly ordered —
+  so keep the two statistics apart.) For these regions, "the native structure" is
+  not the right object; an ensemble is (module 25).
 
 A practical version for this track: *sequence determines structure well enough,
 often enough, that a learned sequence-to-structure map is a sensible thing to
@@ -76,7 +78,11 @@ fit.* The exceptions are exactly where today's methods still fail.
 
 ## Levinthal: the kinetic question
 
-Cyrus Levinthal's 1969 argument. Take a 100-residue protein. Each residue has
+Cyrus Levinthal's argument, made in a 1968 commentary and repeated in a 1969
+conference contribution. Worth knowing that Levinthal did not call it a paradox
+and did not think it was one — he raised the counting to argue that folding
+*must* follow directed pathways, which is close to the modern answer. The
+"paradox" framing was attached later by others. Take a 100-residue protein. Each residue has
 backbone dihedral angles $\phi$ and $\psi$; grant it a conservative three
 accessible rotameric states. Then the number of backbone conformations is
 
@@ -92,9 +98,10 @@ proteins fold in $10^{-6}$ to $10^{0}$ seconds.
 
 ![Timescale ladder from bond vibration to protein folding, contrasted with the Levinthal exhaustive-search estimate](/courses/ml-structural-biology/02-levinthal-timescales.svg)
 
-*The gap Levinthal identified is roughly forty orders of magnitude wide. It is
-resolved not by faster search but by rejecting the premise that search is
-unbiased.*
+*The gap Levinthal identified is thirty-five to forty orders of magnitude wide,
+depending on whether you compare against a microsecond folder or a one-second
+one. It is resolved not by faster search but by rejecting the premise that search
+is unbiased.*
 
 The "paradox" dissolves once you notice the hidden assumption: that the energy
 landscape is flat, so the chain has no way to prefer one direction over another.
@@ -110,8 +117,10 @@ the useful question is always about the shape of the landscape, not its size.
 
 ## The funnel
 
-The resolution of Levinthal's paradox is the **folding funnel**, developed
-through the 1990s by Wolynes, Onuchic, Dill, Bryngelson and others. Plot free
+The resolution of Levinthal's paradox is the **folding funnel**, which grew out
+of spin-glass treatments of folding in the late 1980s — Bryngelson and Wolynes'
+principle of minimal frustration is from 1987 — and was developed through the
+1990s by Wolynes, Onuchic, Dill and others. Plot free
 energy against conformational entropy, and the accessible landscape is a rough
 funnel: wide at the top, where the unfolded ensemble has enormous entropy and
 high energy, narrowing toward a unique low-energy native state at the bottom.
@@ -157,13 +166,21 @@ kJ/mol, and they nearly cancel:
 
 | Quantity | Typical magnitude (100-residue protein) |
 |---|---|
-| Favourable enthalpy plus solvent entropy | $\sim -400$ kJ/mol |
-| Unfavourable chain conformational entropy | $\sim +380$ kJ/mol |
+| Favourable enthalpy plus solvent entropy | order $-400$ kJ/mol |
+| Unfavourable chain conformational entropy | order $+380$ kJ/mol |
 | **Net stability $\Delta G_{\text{fold}}$** | $\sim -20$ to $-60$ kJ/mol |
 
+Only the last row is measured. The net stability comes straight out of a
+denaturation experiment; the two terms above it are an illustrative decomposition,
+not an experimental result — calorimetry gives $\Delta H$ and $\Delta S$ for the
+whole transition, and splitting the entropy into chain and solvent contributions
+requires a model. Read the table as "two large numbers of opposite sign that
+nearly cancel", which is the robust part, and do not quote the individual figures
+as though they were measurements.
+
 At 300 K, $RT \approx 2.5$ kJ/mol. So a typical native state is stable by the
-equivalent of a handful of hydrogen bonds — five to twenty $RT$. **Proteins are
-only marginally stable.**
+equivalent of a handful of hydrogen bonds — roughly eight to twenty-four $RT$.
+**Proteins are only marginally stable.**
 
 Two consequences you will use repeatedly:
 
@@ -204,7 +221,7 @@ sentence that structural biologists and ML researchers hear differently.
   picture replaces search with biased descent and explains fast folding, absent
   pathways, and kinetic traps.
 - Folding is a near-cancellation of large opposing terms, leaving native states
-  stable by only $5$–$20\,RT$. Marginal stability explains why point mutations
+  stable by only $8$–$24\,RT$. Marginal stability explains why point mutations
   matter and why sequence likelihood tracks fitness.
 - Structure predictors answer question 3. Questions 1 and 2 remain open.
 

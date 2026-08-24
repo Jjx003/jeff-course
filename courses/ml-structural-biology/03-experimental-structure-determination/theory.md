@@ -72,14 +72,26 @@ Two failure modes to know:
 A useful exercise: count degrees of freedom against observations.
 
 A 300-residue protein has about 2,400 non-hydrogen atoms, hence about 9,600
-parameters if you refine $x, y, z$ and an isotropic B-factor per atom. How many
-unique reflections does a 3 Å dataset provide? For a typical unit cell it might
-be on the order of 15,000–25,000. The ratio of observations to parameters is
-therefore around 2:1 — very low by any statistical standard.
+parameters if you refine $x, y, z$ and an isotropic B-factor per atom.
 
-At 1.5 Å the reflection count grows roughly as $d^{-3}$, giving eight times as
-many, and the problem becomes comfortably overdetermined. At 3.5 Å and worse, it
-does not, which is why **stereochemical restraints are essential**: bond lengths,
+How many unique reflections does a 3 Å dataset provide? Count reciprocal lattice
+points inside a sphere of radius $1/d$ and divide by the symmetry:
+
+$$N_{\text{unique}} \approx \frac{4\pi}{3d^3}\cdot\frac{V_{\text{cell}}}{2\,n_{\text{sym}}}$$
+
+A 33 kDa protein at a typical Matthews coefficient of 2.4 Å³/Da, one molecule per
+asymmetric unit in $P2_12_12_1$, gives $V_{\text{cell}} \approx 3.2\times10^5$ Å³
+and $n_{\text{sym}} = 4$. That works out to roughly **6,000** unique reflections
+at 3 Å.
+
+Compare that with 9,600 parameters. The ratio of observations to parameters is
+**below one** — there is strictly less data than there are things to fit, and no
+amount of care in the refinement changes that.
+
+At 1.5 Å the reflection count grows as $d^{-3}$, giving eight times as many —
+around 49,000, or a comfortable 5:1 — and the problem becomes properly
+overdetermined. At 3 Å and worse it does not, which is why **stereochemical
+restraints are essential** rather than merely helpful: bond lengths,
 angles, planarity, chirality and non-bonded contacts are added as pseudo-
 observations from small-molecule crystallography, contributing thousands of
 effective observations.
