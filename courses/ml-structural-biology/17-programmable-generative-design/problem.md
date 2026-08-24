@@ -36,10 +36,12 @@ samples that look like ideal polymer chains. Chroma extends this to a
 **correlated diffusion process** whose prior encodes more of what proteins are:
 
 - **Chain connectivity**, as in the harmonic prior.
-- **Realistic global density.** Real globular proteins have radius of gyration
-  scaling roughly as $R_g \propto N^{1/3}$ — they are compact objects, not ideal
-  random coils, which would scale as $N^{1/2}$. The prior's covariance is
-  designed to reproduce the compact scaling.
+- **Realistic global density.** Real globular proteins are compact objects, not
+  ideal random coils: an ideal chain scales as $R_g \propto N^{1/2}$, a
+  constant-density globule as $N^{1/3}$, and folded proteins sit between at about
+  $N^{0.38}$ empirically. Chroma's prior implements $R_g \propto N^{2/5}$ —
+  matched to the observed exponent rather than to the idealised $1/3$, a detail
+  worth getting right because the two are easy to conflate.
 - **Excluded volume**, approximately: chains should not pass through themselves.
 
 The practical effect is large. With white noise, early denoising steps are spent
@@ -54,9 +56,14 @@ complexes where an Evoformer-style model would exhaust memory — a reminder tha
 the $L^3$ triangle term from module 6 is a choice, not a necessity, when you do
 not need that particular inductive bias.
 
-Chroma is also **all-atom**: a design network predicts sequence and side-chain
-conformations jointly with the backbone, rather than deferring sequence entirely
-to a separate inverse-folding step.
+Chroma also produces **all-atom** output, but read the order of operations
+carefully, because the figure below states it plainly and the phrase "jointly"
+would not. Diffusion generates the *backbone*; a separate **design network** then
+runs on that finished backbone to predict sequence and side-chain conformations.
+The two stages are trained together and shipped as one system, which is what
+distinguishes Chroma from a pipeline that hands its backbone to an external
+inverse-folding tool — but the design network is downstream of the diffusion, not
+interleaved with it.
 
 ![A left-to-right sequence of structures from a collapsed polymer through progressively more organised states to a folded protein complex backbone, then a separate arrow to an all-atom complex produced by a design network, with the training direction marked as the reverse](/courses/ml-structural-biology/chroma-fig1a-correlated-diffusion.png)
 
@@ -128,9 +135,18 @@ and it is directly what applications need. Vaccine immunogen design is motif
 scaffolding of an epitope. De novo enzyme design is motif scaffolding of an
 active site. Much of binder design is motif scaffolding of an interface.
 
-**How it is evaluated:** motif RMSD below ~1 Å, scaffold self-consistency (module
-15's scTM protocol), and diversity across generated solutions. Then, for the
-papers that do it properly, experimental expression and function.
+**How it is evaluated:** motif RMSD below ~1 Å, scaffold self-consistency, and
+diversity across generated solutions. Then, for the papers that do it properly,
+experimental expression and function.
+
+A note on the self-consistency criterion, because it varies by paper and the
+variation matters. Module 15 introduces scTM $> 0.5$, which is the loose,
+fold-level version. RFdiffusion explicitly does **not** use it: its success
+criterion is AlphaFold2 pAE $< 5$ together with self-consistency **RMSD** below
+2 Å, plus motif RMSD below 1 Å. Backbone RMSD is a far stricter test than
+TM-score at this scale — a design can clear TM $> 0.5$ while being several
+Ångströms off — so success rates quoted under the two criteria are not
+comparable. Always check which one a paper used before comparing numbers.
 
 ## RFdiffusion
 
@@ -174,10 +190,15 @@ made a different way — the generative prior is the reusable asset, and the des
 problem is a choice about conditioning.*
 
 **Experimental validation at scale.** RFdiffusion was validated across motif
-scaffolding, symmetric oligomers, and binder design, with cryo-EM and
-crystal structures of designs matching their intended geometry closely. This is
-the strongest form of evidence available in design, and it is what separated this
-work from prior generative-model papers that reported only *in silico* metrics.
+scaffolding, symmetric oligomers, and binder design, with **cryo-EM and
+negative-stain electron microscopy** structures of designs matching their
+intended geometry closely — no crystal structures in that paper, which is worth
+knowing when you compare it against Chroma, whose experimental evidence includes
+deposited crystal structures (8TNM, 8TNO). Structural validation of a design is
+the strongest form of evidence available in the field, and it is what separated
+both from prior generative-model papers reporting only *in silico* metrics; the
+resolution and method still differ, and negative-stain EM at 15–25 Å confirms a
+shape while a 2 Å crystal structure confirms a fold.
 
 ## What "designable" means, and how to read it
 
@@ -202,7 +223,7 @@ of the space.
 
 ## Recap
 
-- A structured prior encoding chain connectivity, compact $N^{1/3}$ density
+- A structured prior encoding chain connectivity, compact $N^{2/5}$ density
   scaling and excluded volume lets the model spend capacity on what is actually
   uncertain.
 - Conditioners express design goals as differentiable terms added to the sampling

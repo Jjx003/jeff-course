@@ -40,11 +40,11 @@ point.
 | Quantity | Value |
 |---|---|
 | ProteinMPNN sequence recovery | ~52% (Rosetta ~33%) |
-| ProteinMPNN size | 3 encoder + 3 decoder message-passing layers |
-| $k$-nearest-neighbour graph | $k \approx 30$ |
+| ProteinMPNN size | 3 encoder + 3 decoder layers, 128 hidden — same as Ingraham 2019 |
+| $k$-nearest-neighbour graph | 30 in Ingraham 2019, 48 in ProteinMPNN |
 | ESM-IF1 training data | 12 million AlphaFold2-predicted structures |
 | Typical design temperature | 0.1–0.3 |
-| scTM success threshold | TM-score $> 0.5$ |
+| Self-consistency threshold | loose: scTM $> 0.5$; strict (RFdiffusion): scRMSD $< 2$ Å and pAE $< 5$ |
 
 ## Productive extension
 

@@ -81,32 +81,53 @@ proposes candidates from a learned distribution. The current frontier combines
 both.*
 
 **The loss** is a weighted combination of terms, each expressing something a
-good binder should satisfy:
+good binder should satisfy. The default weights are worth seeing, because their
+relative sizes say what the pipeline actually cares about:
 
-| Term | What it enforces |
-|---|---|
-| Interface pTM (ipTM) | The predicted complex has a confident interface |
-| pLDDT of the binder | The binder itself is confidently folded |
-| Contact terms | Interface residues actually touch the chosen epitope |
-| Radius of gyration | The binder is compact, not extended |
-| Helicity control | Adjustable bias toward or away from all-helical solutions |
-| Interface hydrophobicity penalty | Discourages a greasy patch that binds everything |
+| Term | Weight | What it enforces |
+|---|---|---|
+| Contacts within the binder | 1.0 | The binder is a folded object, not a spread-out chain |
+| Contacts across the interface | 1.0 | Interface residues actually touch the chosen epitope |
+| pAE within the binder | 0.4 | The binder's own geometry is confidently determined |
+| Radius of gyration | 0.3 | The binder is compact |
+| Helicity control | $-0.3$ | Adjustable bias toward or away from all-helical solutions |
+| pLDDT | 0.1 | Per-residue confidence |
+| pAE across the interface | 0.1 | The two chains' relative placement is determined |
+| Termini distance | 0.1 | Keeps the chain ends where a fusion could be attached |
+| ipTM | 0.05 | Interface confidence, as a small nudge |
 
-That last term is important and easy to overlook. Left unconstrained, an
-optimiser discovers that large hydrophobic interfaces produce high predicted
-confidence — and in reality produce aggregation-prone, promiscuous molecules. A
-hand-added penalty is the fix, which tells you something honest about what the
-predictor's confidence does and does not track.
+**Hydrophobicity is not in this list, and that is the interesting part.** It is
+enforced *after* generation, as a hard filter: the binder's average **surface**
+hydrophobicity must come in below 0.35, alongside filters on shape
+complementarity ($\ge 0.6$), i_pTM ($\ge 0.5$), i_pAE ($\le 0.35$), buried
+surface area, Rosetta $\Delta G$, and unsatisfied interface hydrogen bonds
+($\le 4$).
+
+Three things follow, and they are each worth carrying:
+
+- **The quantity constrained is the binder's whole surface, not its interface.**
+  Interface hydrophobicity is, if anything, *rewarded* in BindCraft's metrics —
+  buried greasy surface is how binding works. What you must not have is a greasy
+  molecule, because that aggregates and sticks to everything.
+- **A filter is not a loss.** A penalty term would steer the optimiser away from
+  greasy solutions; a filter lets it walk there and then throws the result away.
+  That is a deliberate and slightly uncomfortable design choice — it means the
+  objective the optimiser maximises is known to be wrong in a specific way, and
+  the correction is applied downstream.
+- **It tells you what the predictor's confidence does not track.** Left to
+  itself, the optimiser discovers that big hydrophobic interfaces produce high
+  predicted confidence, because AlphaFold's confidence is a learned correlate of
+  "looks like a real complex" and carries no notion of aggregation.
 
 **The pipeline**: hallucinate a binder sequence and structure against the chosen
 epitope; redesign the sequence with ProteinMPNN while keeping the backbone
-(module 15); re-predict and filter on confidence and interface metrics; order
-what survives.
+(module 15); re-predict and apply the filter battery above; order what survives.
 
 **The results** are what made the paper notable. Across a range of targets —
-cell-surface receptors, allergens, viral proteins, de novo designed proteins —
-binders were obtained with experimental success rates that ran from about 10% to
-essentially all tested designs, without any experimental affinity maturation.
+cell-surface receptors, allergens, de novo designed proteins, and multi-domain
+nucleases — binders were obtained with experimental success rates that ran from
+about 10% to essentially all tested designs, without any experimental affinity
+maturation.
 Compared with earlier campaigns that screened thousands of designs for a handful
 of hits, this is a large change.
 
@@ -142,11 +163,17 @@ hallucination — as endpoints of one method rather than alternatives.
 Its components:
 
 **A fully atomistic flow-based generator.** Built on the Proteina line of
-flow-matching protein generators, extended to generate binder and target
-atomistically rather than at backbone-frame resolution. All-atom matters for
-interfaces specifically: side-chain chemistry is what binding is made of, and a
+flow-matching protein generators, extended to generate the binder atomistically
+rather than at backbone-frame resolution. All-atom matters for interfaces
+specifically: side-chain chemistry is what binding is made of, and a
 backbone-only design defers the entire question to a downstream sequence-design
 step.
+
+Note what is and is not generated. The **target is fixed conditioning** — its
+structure is supplied and held, and only the binder is sampled. That is the same
+setup as motif scaffolding in module 17, with the target playing the role of the
+motif, and it is why the method can lean on a target structure you already
+trust.
 
 **Synthetic pretraining data — Teddymer.** The clever part, and the direct
 answer to the data-scarcity problem. Experimental protein–protein complexes are
@@ -164,13 +191,20 @@ soluble. The empirical answer in the paper is that pretraining on them helps
 substantially, which is evidence they are similar enough — but "helps as
 pretraining" is a weaker claim than "is the same distribution".
 
-**Inference-time optimisation with the prior.** Because the generator is a flow
-model, sampling can be steered — the guidance machinery from module 12. So you
-can run a hallucination-style objective *inside* the generative process, keeping
-the samples on the manifold of realistic structures while pushing them toward
-the design objective. This is the unification: hallucination without a prior
-leaves the manifold, sampling without optimisation ignores the objective, and
-guided sampling does both.
+**Inference-time optimisation with the prior.** A hallucination-style objective
+is applied *inside* the generative process, keeping the samples on the manifold
+of realistic structures while pushing them toward the design objective. This is
+the unification: hallucination without a prior leaves the manifold, sampling
+without optimisation ignores the objective, and steered sampling does both.
+
+The steering is worth being precise about, because "guidance" in module 12 means
+something narrower. Proteina-Complexa does not differentiate a reward through the
+denoiser and add its gradient to the score. It uses **reward-guided search** over
+the sampling process — Best-of-N, beam search over partial trajectories,
+Feynman–Kac steering, and Monte Carlo tree search — all of which need only to
+*evaluate* the reward, never to differentiate it. That distinction is the whole
+reason the approach can use rewards like a Rosetta energy or a filter pass rate,
+which have no usable gradient at all.
 
 ## Test-time compute in design
 
@@ -206,11 +240,15 @@ The practical consequences:
 - Hallucination optimises a sequence by backpropagating a loss through a
   structure predictor — constructive adversarial examples, with the corresponding
   hazard of finding the model's errors.
-- BindCraft composes ipTM, pLDDT, contact, compactness and hydrophobicity terms,
-  redesigns with ProteinMPNN, filters, and reports experimental success rates
-  from ~10% to near-total depending on target.
+- BindCraft composes contact, pAE, pLDDT, compactness, helicity and ipTM terms
+  into its loss, redesigns with ProteinMPNN, and then applies a filter battery —
+  including binder surface hydrophobicity below 0.35, which is a filter and not a
+  loss term — reporting experimental success rates from ~10% to near-total
+  depending on target.
 - A generative prior supplies realistic interface structure that pure
-  optimisation lacks; Proteina-Complexa unifies the two via guided sampling.
+  optimisation lacks; Proteina-Complexa unifies the two by reward-guided *search*
+  over sampling trajectories — Best-of-N, beam, Feynman–Kac, MCTS — which needs
+  only to evaluate the reward, not differentiate it.
 - Teddymer manufactures binder–target training pairs by splitting domain–domain
   interfaces out of predicted monomers.
 - Test-time compute scaling works, but the verifier is a learned model correlated

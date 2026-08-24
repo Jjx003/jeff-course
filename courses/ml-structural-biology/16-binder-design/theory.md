@@ -33,8 +33,9 @@ A predicted ipTM score contains no explicit representation of any of these. It i
 a learned correlate of "does this look like a real complex", trained on complexes
 that exist — which are, by selection, ones with favourable $\Delta G$. That the
 correlate works at all is a genuinely surprising empirical fact; that it is a
-correlate and not a calculation is why hydrophobicity penalties have to be added
-by hand.
+correlate and not a calculation is why a hydrophobicity constraint has to be
+imposed by hand — in BindCraft's case not as a loss term at all, but as a
+post-hoc filter on the designed binder's surface.
 
 ## Why negative design is hard to express
 
@@ -55,9 +56,10 @@ and the sum runs over the whole proteome. Three problems:
    not — the model has essentially never been trained on negative examples.
 
 Current practice sidesteps all three: design for the target, then screen
-experimentally for cross-reactivity. The hydrophobicity penalty is a crude
+experimentally for cross-reactivity. The surface-hydrophobicity filter is a crude
 proxy for the whole problem, on the theory that promiscuous binders are usually
-greasy ones.
+greasy ones — and note that being a filter rather than a loss term, it does not
+even steer the search away from promiscuity, it only discards what it catches.
 
 This is a genuine open problem and a good source of project ideas. Note that it
 also affects the *evaluation* of designed binders — a paper reporting binding

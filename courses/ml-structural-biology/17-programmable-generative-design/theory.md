@@ -1,27 +1,40 @@
-## Polymer scaling, and why the prior encodes $N^{1/3}$
+## Polymer scaling, and the exponent the prior actually uses
 
 The prior's covariance structure is derived from polymer physics, and the
-distinction it captures is worth being precise about.
+distinctions it captures are worth being precise about.
 
 An **ideal chain** — a random walk with no self-interaction — has
 
-$$\langle R_g^2 \rangle \propto N, \qquad R_g \propto N^{1/2}.$$
+$$\langle R_g^2 \rangle = \frac{N b^2}{6}, \qquad R_g \propto N^{1/2}.$$
 
 A **collapsed globule** — a chain in poor solvent, packing to constant density —
 has volume proportional to $N$, so
 
 $$R_g \propto N^{1/3}.$$
 
-Folded globular proteins follow the second scaling closely; empirically
-$R_g \approx 2.2\,N^{0.38}$ Å is a well-known fit, with the exponent between the
-ideal and fully collapsed values because real proteins are finite and have
-surface effects.
+Real folded proteins sit between the two, closer to the globule. The well-known
+empirical fit is $R_g \approx 2.2\,N^{0.38}$ Å, with the exponent above $1/3$
+because proteins are finite and a substantial fraction of their residues are on
+the surface.
 
-For a 300-residue protein: ideal-chain scaling with a 3.8 Å step would give
-$R_g$ of roughly 38 Å; the empirical fit gives about 19 Å. A factor of two in
-radius is a factor of eight in volume. A generative model starting from
-white noise therefore begins each sample with a cloud eight times too large and
-must contract it — work the prior can do for free.
+**Chroma's prior uses $\nu = 2/5$**, so $R_g \propto N^{2/5}$ — not the $1/3$ of
+an idealised constant-density globule. That choice is deliberate and it matters:
+$0.4$ is essentially the empirically observed exponent, so the prior is fitted to
+proteins rather than to a limiting case of polymer theory. If you take one thing
+from this section, take the habit of asking which exponent a paper actually
+implements, because $1/3$ and $2/5$ are close enough to be confused and far
+enough apart to change the covariance at large $N$.
+
+Now the size of the effect, worked out for a 300-residue protein. Ideal-chain
+scaling with a 3.8 Å virtual bond gives
+
+$$R_g = 3.8\sqrt{300/6} = 3.8\sqrt{50} \approx 26.9\ \text{Å},$$
+
+against about 19 Å from the empirical fit. That is a factor of $1.4$ in radius
+and therefore about $2.8$ in volume — real, and worth building into the prior,
+but not the order-of-magnitude gap it is sometimes described as. A generative
+model starting from white noise begins each sample with a cloud roughly three
+times too voluminous and must contract it; the prior does that work for free.
 
 Chroma's construction makes the noise correlated so that samples drawn from the
 prior already have the right connectivity and the right density scaling. The

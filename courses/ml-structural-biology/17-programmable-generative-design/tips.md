@@ -22,8 +22,8 @@ does not mean.
 
 ## Retrieval prompts
 
-- Why does $R_g \propto N^{1/3}$ rather than $N^{1/2}$ for folded proteins, and
-  what does encoding it in the prior save?
+- Why do folded proteins scale nearer $N^{1/3}$ than $N^{1/2}$, which exponent
+  does Chroma's prior actually use, and what does encoding it save?
 - Why do conditioners compose, and what makes the composition approximate?
 - Describe motif scaffolding and name three applications.
 - What is self-conditioning, what does its ablation show, and what earlier
@@ -54,8 +54,8 @@ does not mean.
 | Quantity | Value |
 |---|---|
 | Ideal chain scaling | $R_g \propto N^{1/2}$ |
-| Folded globular protein scaling | $R_g \propto N^{1/3}$, empirically $\approx 2.2 N^{0.38}$ Å |
-| Motif scaffolding success criterion | motif RMSD $\lesssim 1$ Å plus scTM $> 0.5$ |
+| Folded globular protein scaling | empirically $R_g \approx 2.2 N^{0.38}$ Å; Chroma's prior uses $N^{2/5}$ |
+| Motif scaffolding success criterion | motif RMSD $\lesssim 1$ Å plus self-consistency; RFdiffusion uses pAE $< 5$ and scRMSD $< 2$ Å, not scTM $> 0.5$ |
 | Designed enzyme activity gap | orders of magnitude below natural in $k_{\text{cat}}/K_M$ |
 
 ## Productive extension

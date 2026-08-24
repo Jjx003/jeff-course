@@ -38,8 +38,9 @@ protein design* (NeurIPS 2019) established the framework everything since has
 followed.
 
 **Represent the backbone as a graph.** Nodes are residues. Edges connect each
-residue to its $k$ nearest neighbours in space — typically $k = 30$ — which
-captures spatial proximity regardless of sequence separation. This is the right
+residue to its $k$ nearest neighbours in space — $k = 30$ in Ingraham et al.,
+and 48 in ProteinMPNN — which captures spatial proximity regardless of sequence
+separation. This is the right
 locality structure: what determines whether a position should be hydrophobic is
 its 3-D environment, not its sequence neighbours.
 
@@ -68,8 +69,11 @@ Dauparas et al. (Science 2022) made this practical, and it became the default
 tool for the entire design field. The changes were mostly engineering, and they
 are instructive precisely because they are.
 
-**Message-passing over the graph** with three encoder and three decoder layers —
-a smaller, simpler network than the 2019 transformer.
+**Message-passing over the graph** with three encoder and three decoder layers.
+Note that this is the *same* depth and the same 128-dimensional hidden size as
+Ingraham et al.'s 2019 model — ProteinMPNN is not the smaller network, and the
+gain did not come from scale in either direction. It came from the feature and
+training changes below, which is the more interesting story.
 
 **Richer edge features**: distances between all backbone atom pairs
 ($N$, $C_\alpha$, $C$, $O$, and a virtual $C_\beta$) between the two residues, not

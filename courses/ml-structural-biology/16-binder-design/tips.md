@@ -18,8 +18,9 @@ difference rather than a calculation of it.
 - Why is hallucination the same mechanism as adversarial example generation, and
   what hazard follows?
 - Name four terms in BindCraft's composite loss and say what each prevents.
-- Why is an interface hydrophobicity penalty necessary, and what does its
-  necessity reveal?
+- Where is hydrophobicity constrained in BindCraft — loss or filter — which
+  surface does the constraint apply to, and what does the answer reveal about
+  what AlphaFold's confidence tracks?
 - What is Teddymer and what data problem does it solve?
 - Give three reasons negative design (specificity) is hard to express as a loss.
 - Why does test-time compute scaling behave differently here than in maths or

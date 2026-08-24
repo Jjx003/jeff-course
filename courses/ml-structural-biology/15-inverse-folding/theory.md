@@ -115,6 +115,14 @@ The scTM protocol:
 4. Compute TM-score$(X, \hat{X})$. Report the best over the 8, and call the design
    successful if it exceeds 0.5.
 
+Step 4 is the loose version, and papers differ. TM $> 0.5$ is a fold-level check;
+a design can clear it while sitting several Ångströms from the target backbone.
+Stricter protocols — RFdiffusion's, for instance — replace it with
+self-consistency **RMSD** below 2 Å plus a predicted-aligned-error threshold
+(pAE $< 5$). When comparing designability rates across papers, check which
+criterion produced each number, because the two differ by a wide margin on the
+same designs.
+
 This filter genuinely works — designs that fail it almost never work
 experimentally. But its logic is worth stating precisely: it tests whether the
 design is *self-consistent under the field's models*, not whether it folds.
