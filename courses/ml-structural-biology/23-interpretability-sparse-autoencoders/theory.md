@@ -9,8 +9,9 @@ many** vectors that are pairwise *nearly* orthogonal — with pairwise cosine
 similarity below $\epsilon$, the number of such directions grows roughly as
 $\exp(c\,\epsilon^2 d)$.
 
-So a model can assign a direction to each of tens of thousands of features in
-1280 dimensions, accepting small interference between them. Interference is
+So a model can assign a direction to each of tens of thousands of features in a
+few hundred to a few thousand dimensions, accepting small interference between
+them. Interference is
 tolerable exactly when features are **sparse**: if only 30 of 50,000 features are
 active for a given residue, the expected cross-talk from the inactive ones is
 small.

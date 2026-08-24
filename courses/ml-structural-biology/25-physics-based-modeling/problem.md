@@ -4,14 +4,23 @@ A protein at 310 K is not a structure. It is a distribution over structures, and
 almost everything a protein does — catalysis, allosteric regulation, transport,
 signalling — depends on the shape of that distribution rather than on its mode.
 
-![Ribbon rendering of adenylate kinase in its open apo conformation, showing two lobes separated by a wide cleft](/courses/ml-structural-biology/struct-adk-open-4ake.png)
+![Ribbon rendering of the two chains in the 4AKE asymmetric unit, side by side in green and blue. Each chain is adenylate kinase in its open apo form: a large helical CORE with two smaller lobes, the LID and the NMP-binding domain, splayed away from it so the active site is exposed](/courses/ml-structural-biology/struct-adk-open-4ake.png)
 
-![Ribbon rendering of adenylate kinase in its closed conformation with the inhibitor AP5A bound in the cleft, the lobes having folded over the ligand](/courses/ml-structural-biology/struct-adk-closed-1ake.png)
+![Ribbon rendering of the two chains in the 1AKE asymmetric unit, again side by side in green and blue. Each chain is closed around a bound AP5A inhibitor, drawn in ball and stick at the centre, with the LID and NMP lobes folded down over it](/courses/ml-structural-biology/struct-adk-closed-1ake.png)
 
 *The same protein, two entries in the PDB. Adenylate kinase open (`4AKE`, upper)
 and closed around a bound inhibitor (`1AKE`, lower). Neither is "the structure";
 the molecule interconverts, and the populations and rates are what determine its
-function. Structure images from PDBe/RCSB PDB.*
+function.*
+
+*Two details of how to read these renders, both of which catch people out. First,
+each image shows **two copies of the protein** — the contents of the
+crystallographic asymmetric unit, in green and blue. Adenylate kinase is a
+monomer; the pairing is a packing arrangement, not a dimer, and the conformational
+change to look at is within each chain. Second, the conventional description of
+adenylate kinase is **three** domains, not two lobes: a large CORE plus a LID and
+an NMP-binding domain that both close over the active site. Structure images from
+PDBe/RCSB PDB.*
 
 Every method up to this point returns a single structure or an uncalibrated set
 of samples. This module is about the methods that aim at the distribution itself,
@@ -48,11 +57,15 @@ difference $\Delta G$ have population ratio
 
 $$\frac{p_A}{p_B} = e^{-\Delta G/RT}$$
 
-At 310 K, $RT \approx 2.6$ kJ/mol. So a state 2.6 kJ/mol up is at 37% of the
-lower one, 6 kJ/mol up is about 10%, and 12 kJ/mol up is about 1%. Detecting a
-1% state experimentally is hard; predicting its population to within a factor of
-two requires free energies accurate to about 1.7 kJ/mol, which is a demanding
-target.
+At 310 K, $RT \approx 2.58$ kJ/mol. So a state one $RT$ up is at 37% *of the
+lower state* — which is 27% *of the total*, since the two must sum to one, and
+those two ways of quoting the same number differ by enough to matter. This module
+uses ratios unless it says otherwise. A state 6 kJ/mol up is at about 10% of the
+lower one, and 12 kJ/mol up about 1%.
+
+Detecting a 1% state experimentally is hard; predicting its population to within
+a factor of two requires free energies accurate to $RT\ln 2 = 1.79$ kJ/mol, which
+is a demanding target.
 
 **Rates follow barrier heights.** By transition state theory,
 $k \propto e^{-\Delta G^{\ddagger}/RT}$. An extra $\sim 6$ kJ/mol of barrier is
@@ -62,11 +75,14 @@ Those two relationships are the entire reason this problem is hard. Free energie
 enter exponentially, so small errors in energy become large errors in population,
 and modest barriers become impassable on simulation timescales.
 
-![Two plots: the population of the upper state on a logarithmic axis against the free energy gap at 310 K, falling from about 27 percent at RT to about 1 percent at 12 kilojoules per mole; and the factor error in a predicted population ratio against the error in the free energy difference, showing a factor of two at 1.79 kilojoules per mole](/courses/ml-structural-biology/25-boltzmann-populations.svg)
+![Two plots: the upper state's share of the total population on a logarithmic axis against the free energy gap at 310 K, falling from about 27 percent at one RT to about 1 percent at 12 kilojoules per mole; and the factor error in a predicted population ratio against the error in the free energy difference, showing a factor of two at 1.79 kilojoules per mole](/courses/ml-structural-biology/25-boltzmann-populations.svg)
 
-*Both panels are the same exponential seen from two sides. Computed directly from
-the relations above; regenerate with
-`uv run tools/course-figures/ml_structural_biology_figures.py`.*
+*Both panels are the same exponential seen from two sides. Note that the left
+panel plots the upper state's **share of the total**, so one $RT$ reads 27% here
+against the 37% quoted above as a **ratio** between the two states — the same
+physics, two conventions, and worth checking which one a paper means before
+comparing populations. Computed directly from the relations above; regenerate
+with `uv run tools/course-figures/ml_structural_biology_figures.py`.*
 
 ![Diagram of a free energy curve with a deep ground-state basin and a shallower excited-state basin separated by a barrier, annotated to show that a structure predictor returns a single point near the deepest basin while the free energy gap sets populations and the barrier height sets rates](/courses/ml-structural-biology/25-free-energy-landscape.svg)
 
@@ -157,9 +173,14 @@ it has a route to correctness that does not depend on the network being correct.
 
 The limitations are equally real:
 
-- **Exact likelihood is required**, which forces a flow architecture and its
-  constraints. A diffusion model trained with the simplified objective cannot do
-  this.
+- **Exact likelihood is required**, which is what makes a flow architecture and
+  its constraints worth accepting. The strict statement is that a diffusion
+  model's *training objective* is a bound, not a density — but its likelihood is
+  recoverable by integrating the probability-flow ODE together with the
+  divergence of its vector field. What rules that out in practice is cost and
+  error: one full trajectory plus a divergence estimate per sample, with
+  discretisation error entering the very quantity you wanted exactly. A flow
+  returns the density in the pass that produced the sample.
 - **Weight variance is the killer.** If $q_\theta$ misses a region where $p$ has
   mass, a handful of samples carry enormous weight and estimates become
   high-variance and effectively wrong. The diagnostic is effective sample size,

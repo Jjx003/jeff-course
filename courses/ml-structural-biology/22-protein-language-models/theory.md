@@ -62,7 +62,9 @@ nearly deterministic; the model gets them right and gains little. Surface
 positions are nearly uniform over compatible residues, and no model can do better
 than the true entropy. Most of the achievable improvement lies in a middle band.
 
-**Family frequency skews it.** UniRef is dominated by a few enormous families.
+**Family frequency skews it.** These corpora are dominated by a few enormous
+families — most severely UniParc, which is unclustered, and progressively less so
+in UniRef90 and UniRef50.
 Perplexity averaged over a random sample largely measures performance on those.
 
 **It does not decompose by capability.** A model can improve perplexity by better
@@ -84,16 +86,23 @@ For AlphaFold2 the mechanism is direct — a shallow MSA carries less
 coevolutionary signal. For ESMFold the mechanism is indirect but similar — a
 family poorly represented in training is poorly modelled.
 
-The consequence is that **the gap between them is roughly constant across MSA
-depth rather than closing at low depth**, which is the opposite of what "language
-models rescue orphan proteins" would predict. ESMFold's advantage on metagenomic
-sequences is coverage and throughput — it can be run on 600 million sequences,
-which is not feasible with per-sequence database search — rather than superior
-accuracy in the low-homology regime.
+What follows is that ESMFold does **not** rescue orphan proteins in the way the
+slogan suggests. Its advantage on metagenomic sequences is coverage and
+throughput — it can be run on 600 million sequences, which is not feasible with
+per-sequence database search — rather than superior accuracy in the low-homology
+regime.
+
+Two cautions about how strongly to state this. The claim that the gap is *exactly
+constant* across MSA depth is not something the ESM-2 paper establishes, and its
+own reported numbers point the other way: the CASP14 gap (0.85 versus 0.68) is
+much wider than the CAMEO gap (0.88 versus 0.83), and CASP14 targets are the
+harder, sparser-homology ones. The defensible statement is that the gap does not
+*close* at low depth, and probably widens.
 
 Reading any paper in this area, the plot to look for is accuracy against
 $N_{\text{eff}}$ for both methods on the same targets. If it is absent, the
-average is hiding the interesting structure.
+average is hiding the interesting structure — and that plot is the one that would
+settle the question above.
 
 ## The linguistic analogy: how far it goes
 

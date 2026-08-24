@@ -24,8 +24,11 @@ argument in this part of the field.
 
 ## Common traps
 
-- **"The network is faster than AlphaFold2."** Most of AlphaFold2's wall-clock
-  time is the database search. That is what ESMFold removes.
+- **Attributing the whole speedup to the network.** ESMFold's network genuinely
+  *is* faster — Lin et al. report roughly 6× on a 384-residue protein, and up to
+  about 60× on short sequences. But most of AlphaFold2's wall-clock time is the
+  database search, and removing that is the larger part of the end-to-end gap.
+  Both are true; say which one you mean.
 - **Expecting language models to close the gap at low MSA depth.** They degrade in
   the same regime for a related reason; the advantage is coverage and throughput.
 - **Treating perplexity as a capability measure.** It is dominated by easy
@@ -44,8 +47,11 @@ argument in this part of the field.
 | ESM-1b / ESM-1v | 650 M parameters |
 | ESM-2 largest | 15 B parameters |
 | ESM Metagenomic Atlas | >600 M predicted structures |
-| ESMFold vs AF2 | several TM-score points lower on average |
-| Training corpus | UniRef, $10^7$–$10^8$ sequences |
+| ESMFold vs AF2, CAMEO | TM 0.83 vs 0.88 |
+| ESMFold vs AF2, CASP14 | TM 0.68 vs 0.85 — the gap widens sharply on hard targets |
+| ESMFold network speed | ~6× AF2 at 384 residues, up to ~60× on short sequences |
+| ESM-2 in ESMFold | the 3 B model, not the 15 B |
+| Training corpus | Rives et al. used UniParc (250 M sequences, 86 B residues); ESM-1b/1v/2 use UniRef |
 
 ## Productive extension
 

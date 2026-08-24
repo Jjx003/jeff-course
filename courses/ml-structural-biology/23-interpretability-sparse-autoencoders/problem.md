@@ -35,8 +35,9 @@ look interpretable — one fires on cysteines, another on transmembrane segments
 and many that fire on unrelated-looking mixtures.
 
 The explanation is **superposition**. A model needs to represent far more
-features than it has dimensions. A 1280-dimensional residue representation
-cannot allocate one dimension per concept when the number of relevant concepts —
+features than it has dimensions. A residue representation of a few hundred to a
+few thousand dimensions — 320 in ESM-2-8M, 1280 in the 650 M model — cannot
+allocate one dimension per concept when the number of relevant concepts —
 every structural motif, every ligand-binding pattern, every functional family,
 every physicochemical property in every context — runs into the tens of
 thousands.
@@ -66,8 +67,12 @@ layer of ESM-2:
 $$\mathbf{f} = \mathrm{ReLU}\!\left(W_{\text{enc}}(\mathbf{h} - \mathbf{b}_{\text{dec}}) + \mathbf{b}_{\text{enc}}\right), \qquad \hat{\mathbf{h}} = W_{\text{dec}}\mathbf{f} + \mathbf{b}_{\text{dec}}$$
 
 with $\mathbf{f} \in \mathbb{R}^{m}$ and $m \gg d$ — an expansion factor of 8 to
-32 is typical, so a 1280-dimensional activation becomes tens of thousands of
-features.
+32 is typical. Note which ESM-2 the numbers in a paper refer to: InterPLM's main
+results are on **ESM-2-8M**, whose hidden dimension is 320, so a 32× expansion
+gives 10,240 features. Run the same recipe on the 650 M model's 1280 dimensions
+and you get 40,960. The 8 M model is the sensible starting point for
+interpretability work — small enough to sweep, large enough to have learned
+something worth reading.
 
 The objective has two terms:
 

@@ -4,14 +4,20 @@ This literature mixes units constantly and it causes real errors. Keep both:
 
 | Quantity | kJ/mol | kcal/mol |
 |---|---|---|
-| $RT$ at 300 K | 2.49 | 0.596 |
+| $RT$ at 298 K | 2.48 | 0.592 |
 | $RT$ at 310 K | 2.58 | 0.616 |
-| Factor of 10 in population | 5.7 | 1.37 |
-| Factor of 1000 in $K_D$ | 17.1 | 4.09 |
+| Factor of 2 in population, at 298 / 310 K | 1.72 / 1.79 | 0.41 / 0.43 |
+| Factor of 10 in population, at 298 / 310 K | 5.71 / 5.93 | 1.36 / 1.42 |
+| Factor of 1000 in $K_D$, at 298 / 310 K | 17.1 / 17.8 | 4.09 / 4.25 |
 | Typical protein folding stability | 20–60 | 5–15 |
-| "Chemical accuracy" | 4.2 | 1.0 |
+| "Chemical accuracy" | 4.184 | 1.0 |
 
 The conversion is $1\ \text{kcal} = 4.184\ \text{kJ}$.
+
+Carry the temperature with the number. The 298 K column is what you will meet in
+the binding literature, which quotes standard conditions; this module works at
+310 K, body temperature, and the two differ by 4%. That is negligible for a
+back-of-envelope and not negligible when a paper claims a 1 kJ/mol result.
 
 "Within a kcal/mol" — the standard claim in this literature — means about
 $4.2$ kJ/mol, which at 310 K is $1.6\,RT$, a factor of about 5 in population.

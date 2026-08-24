@@ -48,7 +48,8 @@ honest translation of the field's standard accuracy claim.
 | kcal to kJ | ×4.184 |
 | MD timestep | 1–2 fs (up to ~4 fs with constraints) |
 | Steps for 1 ms | $\sim 5\times10^{11}$ |
-| Factor of 10 in population | 5.7 kJ/mol |
+| Factor of 2 in population | 1.79 kJ/mol at 310 K (1.72 at 298 K) |
+| Factor of 10 in population | 5.93 kJ/mol at 310 K (5.71 at 298 K) |
 | BioEmu free-energy accuracy | ~1 kcal/mol |
 | Relaxation dispersion sensitivity | minor states down to ~0.5% |
 

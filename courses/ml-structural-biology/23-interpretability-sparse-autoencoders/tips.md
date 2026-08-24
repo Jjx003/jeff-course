@@ -46,7 +46,7 @@ sits on this ladder is the whole skill.
 
 | Quantity | Value |
 |---|---|
-| ESM-2 hidden dimension (650 M model) | 1280 |
+| ESM-2 hidden dimension | 320 for the 8 M model (InterPLM's main results), 1280 for the 650 M |
 | SAE expansion factor | typically 8–32× |
 | Active features per residue ($\ell_0$) | order of tens |
 | Near-orthogonal directions in $\mathbb{R}^d$ | grows as $\exp(c\epsilon^2 d)$ |

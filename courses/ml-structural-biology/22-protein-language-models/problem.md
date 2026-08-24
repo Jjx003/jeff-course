@@ -35,8 +35,13 @@ to predict the masked residues from the rest.
 
 $$\mathcal{L}_{\text{MLM}} = -\sum_{i \in \mathcal{M}} \log p_\theta\!\left(x_i \mid x_{\setminus \mathcal{M}}\right)$$
 
-Trained on UniRef — tens of millions of clustered sequences, up to $\sim 10^8$
-raw. No structures, no alignments, no labels of any kind.
+Rives et al. trained on **UniParc**: 250 million sequences, 86 billion residues,
+uncurated and unclustered. The later ESM models moved to UniRef — ESM-1b on
+UniRef50, ESM-1v on UniRef90 — because clustering controls the family-frequency
+skew discussed in the theory notes. The distinction matters when you read a
+scaling claim, since the effective diversity of the two corpora differs a great
+deal at the same nominal size. In every case: no structures, no alignments, no
+labels.
 
 What the model must learn to do this well:
 
@@ -97,12 +102,18 @@ the argument below.
 
 Lin et al. (Science 2023) scaled the language model to 15 billion parameters
 (ESM-2) and attached a folding head, producing structure predictions **from a
-single sequence** — no MSA, no templates, no genetic database search.
+single sequence** — no MSA, no templates, no genetic database search. Note that
+the released **ESMFold uses the 3 B model**, not the 15 B one; the 15 B is the
+top of the scaling series, and the folding system trades a little of that for
+tractability.
 
-The architecture: ESM-2 produces per-residue representations and attention maps;
-a "folding trunk" — a simplified Evoformer operating on sequence and pair
-representations rather than an MSA — processes them; an AlphaFold2-style
-structure module produces coordinates.
+The architecture: ESM-2 produces per-residue representations, which a "folding
+trunk" — a simplified Evoformer operating on sequence and pair representations
+rather than an MSA — processes, before an AlphaFold2-style structure module
+produces coordinates. ESM-2's *attention maps* can also be fed in as a pair
+initialisation, and this is often described as how ESMFold works, but the
+released configuration has that path switched off by default: the language
+model's contribution is its residue representations.
 
 The trade:
 
@@ -110,14 +121,25 @@ The trade:
 |---|---|---|
 | Input | Sequence + MSA + templates | Sequence only |
 | Preprocessing | Database search, minutes to an hour | None |
-| Accuracy | Higher | Several points of TM-score lower on average |
-| Speed | Minutes plus search | Roughly an order of magnitude faster end to end |
+| Accuracy, CAMEO | TM 0.88 | TM 0.83 |
+| Accuracy, CASP14 | TM 0.85 | TM 0.68 |
+| Speed | Minutes plus search | ~6× faster network at 384 residues; far more end to end |
 | Weakness | Shallow MSAs | Sequences unlike its training distribution |
 
-The speed difference deserves emphasis because it is often misstated. Most of
-AlphaFold2's wall-clock time is the MSA search, not the network. ESMFold's
-advantage is largely the elimination of that search — which is a real and
-important advantage, and a different claim from "the network is faster".
+Two things in that table are usually reported badly.
+
+**The accuracy gap is not one number.** On CAMEO — recent PDB depositions, mostly
+with relatives in the databases — the gap is five TM-score points. On CASP14's
+hard targets it is seventeen. Quoting the CAMEO figure alone makes the methods
+look far closer than they are on exactly the problems where MSA-free prediction
+was supposed to help.
+
+**The speed claim has two halves.** The network really is faster — roughly 6× at
+384 residues, up to about 60× on short sequences, since a single-sequence trunk
+does far less work than an Evoformer over 512 aligned sequences. On top of that,
+most of AlphaFold2's *wall-clock* time is the MSA search, which ESMFold removes
+entirely. The second effect is the larger one, and collapsing the two into "an
+order of magnitude faster" hides which is which.
 
 **What it enabled:** the ESM Metagenomic Atlas, over 600 million predicted
 structures of metagenomic sequences. These are exactly the sequences with no
@@ -143,8 +165,11 @@ mutations will do that?
 two properties of a sentence:
 
 - **Grammaticality** — the mutant must still be a viable protein. In language
-  terms, the sentence must remain well-formed. Measured by the model's
-  likelihood of the mutant sequence.
+  terms, the sentence must remain well-formed. Measured **per position**: the
+  model's predicted probability of the substituted residue at the mutated site,
+  given the wild-type context — not a likelihood over the whole sequence. That
+  choice makes the score comparable across candidate mutations of the same
+  protein, which is exactly what a ranking needs.
 - **Semantic change** — the mutant must look different to the immune system. In
   language terms, the meaning must change. Measured by the distance between the
   model's embeddings of the wild-type and mutant sequences.
@@ -196,7 +221,7 @@ out? That is module 23.
 
 ## Recap
 
-- Masked language modelling on UniRef learns amino-acid chemistry, local
+- Masked language modelling on UniParc and UniRef learns amino-acid chemistry, local
   structural propensity, and long-range contact information, with no structures
   or alignments.
 - Zero-shot variant effect prediction scores a mutation by the masked log-odds

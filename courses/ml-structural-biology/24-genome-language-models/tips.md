@@ -56,7 +56,7 @@ currently true.
 | Quantity | Value |
 |---|---|
 | Evo 2 parameters | 7 B and 40 B |
-| Evo 2 training data | ~9.3 trillion nucleotides |
+| Evo 2 training data | OpenGenome2, ~9.3 trillion nt; ~8.8 trillion tokens actually trained on |
 | Evo 2 context | up to 1 million tokens, single-nucleotide resolution |
 | Bacterial genome | $10^6$–$10^7$ nucleotides |
 | Human chromosome | $\sim 10^8$ nucleotides |

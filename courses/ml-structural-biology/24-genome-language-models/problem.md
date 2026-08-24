@@ -98,7 +98,9 @@ underlying trade-off is the same.
 ## Evo 2's scale and results
 
 **Training data.** OpenGenome2, roughly 9.3 trillion nucleotides spanning
-bacteria, archaea, eukaryotes and phage — genuinely all domains of life, which is
+bacteria, archaea, eukaryotes and phage. The *dataset* is 9.3 T nt; the models
+were trained on **8.8 trillion tokens** of it, so the two figures are not
+interchangeable even though tokens are single nucleotides here — genuinely all domains of life, which is
 the paper's title claim and a real departure from Evo 1's prokaryotic focus.
 
 **Models.** 7 billion and 40 billion parameters, with context up to 1 million
@@ -223,7 +225,8 @@ capability boundary most clearly.
   few attention layers gives cheap long-range mixing plus precise retrieval.
 - Single-nucleotide resolution is required for variant effect prediction and
   costs sequence length, which the architecture must absorb.
-- Evo 2: 7B and 40B parameters, ~9.3 trillion nucleotides across all domains,
+- Evo 2: 7B and 40B parameters, an OpenGenome2 corpus of ~9.3 trillion nucleotides
+  across all domains with ~8.8 trillion tokens trained on,
   1M-token context, zero-shot variant effects including non-coding regions,
   SAE-recovered biological features, genome-scale generation, and inference-time
   guidance.
