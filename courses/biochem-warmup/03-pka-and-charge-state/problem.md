@@ -40,6 +40,31 @@ $$
 q_\mathrm{base} = +1 \cdot f_\mathrm{prot}
 $$
 
+## Net charge and the isoelectric point
+
+Summing those per-group charges over a whole molecule gives a net charge that
+varies smoothly with pH. The pH at which the sum crosses zero is the
+**isoelectric point**, $\mathrm{p}I$.
+
+![Net charge against pH for four amino acids, with computed isoelectric points](/courses/biochem-warmup/net-charge-and-pi.svg)
+
+Those curves are the function you are about to write, evaluated on four amino
+acids with their measured pKa values. Nothing is fitted; the isoelectric points
+in the figure are the zero crossings of the computed curve, and they land on the
+textbook values — glycine 5.97, glutamate 3.22, histidine 7.58, lysine 9.74 —
+because the textbook values are computed the same way.
+
+Two readings worth taking from it:
+
+- **The pI is the average of the two pKa values that bracket the neutral
+  species,** not the average of all of them. For glycine that is
+  $(2.34 + 9.60)/2$; for glutamate, with a second acidic group, the neutral
+  form is bracketed by 2.19 and 4.25.
+- **Net charge at pH 7.4 is what determines behaviour,** not the pI itself. A
+  protein above its pI carries negative charge and binds an anion exchanger; a
+  protein below its pI carries positive charge. This one comparison decides most
+  purification strategy.
+
 ## Your task
 
 Complete `protonated_fraction`, `group_charge`, and `net_charge`.

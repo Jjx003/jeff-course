@@ -65,3 +65,38 @@ At about pH 7:
 Real proteins are not just sums of isolated pKa values. Burial, nearby charges,
 hydrogen bonds, and metal ions can shift pKa dramatically. Still, this isolated
 model is the baseline you need before interpreting more complex behavior.
+
+## How far pKa values actually shift
+
+The model you are implementing treats every group as if it were a free amino
+acid in water. Inside a protein it is not, and the size of the discrepancy is
+worth knowing, because it is the difference between a useful approximation and a
+wrong answer.
+
+| Situation | Direction | Typical size |
+|---|---|---|
+| Acid buried near another negative charge | up | +1 to +2 |
+| Acid buried near a positive charge | down | −1 to −2 |
+| Base buried in a nonpolar pocket | down | −1 to −3 |
+| Group at a helix N-terminus (dipole) | down for acids | −0.5 to −1.5 |
+| Fully desolvated with no compensation | strongly away from neutral | 3 or more |
+
+The extremes are startling. The classic engineered case is Lys66 buried in the
+core of staphylococcal nuclease, whose pKa drops from 10.4 to about 5.7 — a
+shift of nearly five units, which is a factor of $10^5$ in the equilibrium.
+Catalytic cysteines are routinely tuned from 8.3 down to 4–5, which is how a
+protein makes one cysteine among hundreds thousands of times more reactive than
+the rest.
+
+The general principle: **a protein interior destabilises charge**, so burial
+pushes every group toward its neutral form. Acids get harder to deprotonate
+(pKa up), bases get harder to protonate (pKa down), unless a counter-charge or
+hydrogen-bond network pays the bill.
+
+This matters directly for anything computational. A structure prediction gives
+you atom positions, not protonation states, and the protonation state has to be
+assigned separately — by an empirical solver such as PROPKA or a
+Poisson–Boltzmann calculation — before a simulation or a docking run can start.
+Histidine is the usual troublemaker: its pKa sits near physiological pH, it has
+two possible tautomers when neutral, and getting the choice wrong flips a
+hydrogen bond donor into an acceptor.
