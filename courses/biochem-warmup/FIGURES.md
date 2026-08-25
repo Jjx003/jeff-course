@@ -3,8 +3,12 @@
 All images are served from `static/courses/biochem-warmup/` and referenced from
 module markdown as `/courses/biochem-warmup/<file>`.
 
-Nothing in this directory is copied or traced from a published figure. Every
-image falls into one of three groups.
+No **figure** in this directory is copied or traced from a published one: the
+SVGs are either computed or hand-authored, and fall into the three groups below.
+The twelve `.jpg` **photographs** are a separate matter — they are real
+photographs and micrographs obtained from Wikimedia Commons under CC BY or
+CC BY-SA licences, and every one has a full attribution entry in
+`static/courses/biochem-warmup/ATTRIBUTION.md`.
 
 ## 1. Computed from closed forms
 
@@ -75,6 +79,32 @@ Written directly as SVG for this course. CC0 1.0.
 | `dna-vs-rna.svg` | DNA versus RNA comparison |
 | `n-glycan.svg` | N-linked glycan tree |
 | `course-bridge-map.svg` | Map from this course to the structural biology track |
+
+## 4. Photographs
+
+Twelve real photographs and micrographs, listed with full creator, source,
+licence and modification details in
+`static/courses/biochem-warmup/ATTRIBUTION.md`. Summary:
+
+| File | Subject | Licence | Module |
+|---|---|---|---|
+| `diamond-and-graphite.jpg` | Two carbon allotropes side by side | CC BY-SA 3.0 | 01 |
+| `cabbage-ph-indicator.jpg` | Red cabbage extract across a pH range | CC BY-SA 4.0 | 03 |
+| `snowflake-macro.jpg` | Six-fold symmetry of a snow crystal | CC BY-SA 4.0 | 05 |
+| `protein-crystals.jpg` | Protein crystals under polarised light | CC BY 3.0 | 08 |
+| `spider-silk-dew.jpg` | Spider silk carrying dew | CC BY-SA 3.0 | 09 |
+| `gecko-foot-on-glass.jpg` | Gecko lamellae pressed against glass | CC BY-SA 3.0 | 11 |
+| `hair-and-wool-sem.jpg` | SEM of human hair and merino wool | CC BY 3.0 | 12 |
+| `amyloid-congo-red.jpg` | Apple-green birefringence of amyloid | CC BY-SA 4.0 | 15 |
+| `agarose-gel.jpg` | DNA ladders on a transilluminator | CC BY-SA 2.0 | 17 |
+| `soap-bubble.jpg` | Thin-film interference on a soap bubble | CC BY-SA 4.0 | 18 |
+| `sickle-cell-smear.jpg` | Sickled red cells in a blood smear | CC BY 2.0 | 20 |
+| `titan-krios.jpg` | A Titan Krios cryo-electron microscope | CC BY-SA 4.0 | 23 |
+
+Licence terms were read from each file's Commons `extmetadata` at download time
+and checked programmatically: CC0, public domain, CC BY and CC BY-SA pass;
+anything carrying an NC or ND term is rejected. Files are unmodified, at either
+the original resolution or a Commons-generated thumbnail.
 
 ## Adding a figure
 

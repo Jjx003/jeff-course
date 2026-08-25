@@ -41,6 +41,50 @@ questions before the first one is how people talk themselves into wrong answers.
    is what makes them reactive. Stability and function do not move together, and
    a mutation that stabilises a protein can easily kill it.
 
+## One substitution, visible under a microscope
+
+![Blood smear showing crescent-shaped sickled red cells among normal round ones](/courses/biochem-warmup/sickle-cell-smear.jpg)
+
+The crescents in that smear are the result of changing **one residue**.
+
+Position 6 of haemoglobin's β chain is glutamate. In sickle haemoglobin it is
+valine. Run the checklist:
+
+1. **Where is it?** On the surface — which by the rule above should make it
+   harmless, and for a single molecule it very nearly is. HbS folds normally and
+   carries oxygen normally.
+2. **Volume?** Barely changed. On the property map from the last module, Glu and
+   Val are almost the same size.
+3. **Charge?** This is the one. A −1 carboxylate becomes a neutral, nonpolar
+   isopropyl group. A hydrophobic patch has appeared on a protein surface where
+   there was none.
+
+And that patch happens to match a hydrophobic pocket that already exists on the
+surface of a neighbouring deoxygenated haemoglobin. So molecule sticks to
+molecule, the chain propagates, and long fibres of polymerised HbS grow inside
+the cell and deform it into the shapes above. Deformed cells block capillaries,
+which is what causes the pain crises and the organ damage.
+
+Every part of that is chemistry from this course. Note especially what the
+naive reading gets wrong: a *surface* mutation, of *conservative size*, that is
+catastrophic — because the property that mattered was neither location nor bulk
+but the sudden availability of a nonpolar surface with a partner waiting for it.
+
+> **And it persists because it is useful.** The sickle allele reaches 10–20%
+> frequency in parts of sub-Saharan Africa because a single copy confers
+> substantial protection against *Plasmodium falciparum* malaria. Two copies
+> cause sickle cell disease. This is textbook heterozygote advantage, and it is
+> the reason a demonstrably harmful mutation is common: selection acts on the
+> carrier, not on the molecule.
+
+> **Compare ΔF508.** The most common cystic fibrosis mutation deletes a single
+> phenylalanine from CFTR. The protein can still function — but it misfolds, is
+> caught by cellular quality control, and is degraded before reaching the
+> membrane. Same lesson from the other direction: the damage is not in the
+> active site, it is in whether the chain reaches its fold at all. The drugs that
+> treat it, "correctors" such as lumacaftor and tezacaftor, are small molecules
+> that bind the misfolding protein and help it fold. Chaperones you can swallow.
+
 ## The trap worth naming
 
 The most common mistake is treating a mutation as a change to one residue. It is

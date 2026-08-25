@@ -111,6 +111,42 @@ Two residues deserve special attention:
 
 These are not "good" or "bad" residues. They are geometry tools.
 
+### Glycine, proline, and the reason sailors got scurvy
+
+The most abundant protein in your body is collagen — roughly a third of your
+total protein — and it is built almost entirely out of the two residues above.
+
+Collagen's sequence is a repeat: **Gly-X-Y**, over and over, where Y is very
+often proline. Three chains wind around each other into a tight triple helix,
+and the geometry only works because:
+
+- **Every third residue is glycine.** The three strands pack so closely that the
+  position facing the axis has room for a hydrogen and nothing else. Any other
+  side chain does not fit. This is not a preference; it is a measurement.
+- **Proline rigidifies the strands.** Its locked φ is what gives each chain the
+  extended left-handed twist the superhelix needs.
+
+Then comes the part that killed sailors. Many of collagen's prolines are
+enzymatically converted to **4-hydroxyproline** after the chain is made, and the
+extra hydroxyl stabilises the triple helix substantially — collagen without it
+unravels near body temperature. The enzyme that installs it, prolyl
+4-hydroxylase, needs **vitamin C** to keep its active-site iron in the right
+oxidation state.
+
+No vitamin C, no hydroxyproline. No hydroxyproline, no stable collagen. And
+collagen is what holds skin, blood vessels, gums, and old wound scars together —
+so scurvy presents as bleeding gums, teeth falling out, vessels leaking, and,
+famously, old healed wounds reopening. Every symptom is one missing hydroxyl on
+one residue, multiplied across a third of the body's protein.
+
+> **A mutation that proves the glycine rule.** Osteogenesis imperfecta, brittle
+> bone disease, is most often caused by a single glycine in collagen being
+> replaced by something larger. Not a truncation, not a frameshift — one residue,
+> substituted for a bigger one, in a position where only hydrogen fits. Severity
+> tracks how bulky the replacement is and how far along the triple helix it sits.
+> There is no clearer demonstration that "glycine is small" is a load-bearing
+> structural fact.
+
 Two numbers make the point concrete. Proline's $\phi$ is confined to roughly
 $-63 \pm 15°$ by its ring, against a range of well over a hundred degrees for
 everything else. And the *cis* peptide bond, under 0.1% for ordinary residues, is
@@ -118,6 +154,36 @@ about **5%** before proline — because proline's ring makes the two forms nearl
 equal in energy. Cis-proline isomerisation is slow, seconds rather than
 microseconds, and it is a known rate-limiting step in the folding of proteins
 that contain one.
+
+## Constrained enough to crystallise
+
+![Protein crystals photographed under polarised light, appearing as sharp coloured geometric blocks](/courses/biochem-warmup/protein-crystals.jpg)
+
+Those angular, brightly coloured blocks are protein. Each one contains something
+like 10¹⁵ copies of a single molecule, stacked in a repeating lattice, and they
+were grown by letting a drop of concentrated protein solution slowly lose water
+until the protein came out of solution in an ordered form rather than as an
+amorphous mess.
+
+That this is possible at all is the point. You cannot crystallise a floppy
+object. A crystal requires that every copy adopt the *same* conformation, to
+within a fraction of an ångström, and hold it while its neighbours pack against
+it. The constraints in this module — a planar peptide unit, two angles per
+residue, most of the map forbidden — are what make a protein rigid enough to
+qualify.
+
+They are also the reason crystallography works as a method. Some 80% of the
+structures in the Protein Data Bank were solved this way: shine X-rays at one of
+these, measure the diffraction, and reconstruct the electron density that
+produced it. Every number in this module — 1.33 Å for the amide C–N, 180° for
+ω — was measured from crystals like these before anyone could compute them.
+
+> **Growing them is still guesswork.** Crystallisation conditions cannot be
+> predicted from sequence. The standard method is to set up hundreds or
+> thousands of drops with different salts, pH values, precipitants and
+> temperatures, and wait to see which ones produce anything. Membrane proteins
+> may resist for years. This is exactly the bottleneck cryo-EM removed, and a
+> large part of why the field changed shape around 2013.
 
 ## Why this matters downstream
 

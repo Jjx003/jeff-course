@@ -137,6 +137,37 @@ What protects the native state is the barrier to reaching the fibril, not its ow
 stability. That inverts the usual reasoning completely: here the native fold is
 the kinetic trap, and it is the one we want.
 
+![Congo-red-stained amyloid deposits in a section of liver, viewed under crossed polarisers and glowing apple-green against a dark field; scale bar 100 micrometres](/courses/biochem-warmup/amyloid-congo-red.jpg)
+
+That green is the diagnosis. Amyloid fibrils, whatever protein they started as,
+all converge on the same architecture: **cross-β**, with β-strands running
+perpendicular to the fibril axis and the sheets stacked along it. The dye Congo
+red slots into the regular grooves of that structure and aligns with it, and an
+aligned dye in an ordered array is birefringent — so under crossed polarisers
+the deposits light up apple-green while everything else stays dark.
+
+The clinically important part is that the test does not care which protein it
+is. Alzheimer's amyloid-β, the α-synuclein of Parkinson's, transthyretin in
+cardiac amyloidosis, the prion protein, and insulin left too long in a vial all
+give the same green. Dozens of unrelated sequences, one final structure, because
+the cross-β state is built from backbone hydrogen bonds — and every protein has
+the same backbone.
+
+> **How long is the barrier?** Long enough that most people never cross it, and
+> short enough that a lot of people do. Amyloid formation is nucleation-limited:
+> forming the first ordered seed is slow and improbable, but once a seed exists,
+> adding to its end is fast. That is why these diseases have decades-long silent
+> phases followed by rapid progression, and it is why seeding one animal with
+> preformed fibrils accelerates the process dramatically. It is the same shape of
+> problem as supersaturated solutions that will not crystallise until you drop a
+> crystal in.
+
+> **Diamond, again.** From the bonding module: at room temperature graphite is
+> the more stable form of carbon, and every diamond is thermodynamically wrong
+> and kinetically safe. A native protein fold is often in exactly that position.
+> "Stable" in ordinary speech usually means kinetically stable, and confusing the
+> two is the most common error in reading this literature.
+
 The general lesson is worth stating flatly, because it is the single most common
 category error in reading computational work:
 

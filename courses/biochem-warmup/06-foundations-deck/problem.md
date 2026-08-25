@@ -1,6 +1,6 @@
 # Deck: chemical foundations
 
-Sixteen cards covering modules 1–5: bonding and shape, functional groups, pKa
+Twenty cards covering modules 1–5: bonding and shape, functional groups, pKa
 and charge state, and water. Say each answer out loud before flipping, and grade
 Again on anything you had to derive rather than recall.
 

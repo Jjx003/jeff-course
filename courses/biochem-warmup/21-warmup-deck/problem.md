@@ -1,6 +1,6 @@
 # Deck: the whole warm-up
 
-Twenty-six cards spanning the full course: the peptide backbone and secondary
+Thirty-five cards spanning the full course: the peptide backbone and secondary
 structure, noncovalent forces, redox and disulfides, thermodynamics, kinetics,
 binding and affinity, nucleic acids, membranes and glycans, and mutation
 reasoning.

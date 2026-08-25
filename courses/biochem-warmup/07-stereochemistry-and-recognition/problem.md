@@ -86,6 +86,46 @@ This is why two enantiomers of a drug can have different potency, metabolism,
 or toxicity. One may fit a target protein well; the other may bind weakly,
 bind a different protein, or be cleared differently.
 
+## Four molecules where handedness is the whole story
+
+Nothing makes chirality concrete faster than cases where the two mirror images
+are handed to a human being and behave differently.
+
+**Carvone — you can taste the difference.** One enantiomer of carvone smells of
+spearmint. Its mirror image smells of caraway and rye bread. Identical formula,
+identical bonds, identical boiling point, identical everything a bulk
+measurement can see. Your olfactory receptors are built from L-amino acids, so
+they are chiral, so they bind one form and not the other. Chew a mint and a
+piece of rye bread and you are running a stereochemistry assay.
+
+**Limonene** does the same trick: one form is orange peel, the other is more
+lemon and turpentine.
+
+**Ibuprofen — the body does the sorting.** It is sold as a 50:50 racemic
+mixture, and only the S form inhibits cyclooxygenase. That would waste half the
+dose, except that an enzyme, arylpropionyl-CoA epimerase, converts the inactive
+R form into the active S form *in vivo*. So the racemate works — by accident of
+metabolism rather than by design.
+
+**Thalidomide — the case usually told wrong.** The standard telling is that one
+enantiomer treated morning sickness and the other caused severe birth defects,
+and that the manufacturer should have sold the single good enantiomer. The
+first half is right. The conclusion is not: thalidomide **racemises in the
+body**, its stereocentre is next to a carbonyl and interconverts with a
+half-life of hours in blood, so administering the pure safe enantiomer would
+have produced the harmful one anyway.
+
+The real lesson is more useful than the folk one. Chirality matters enormously,
+*and* a stereocentre is only worth separating if it is configurationally stable
+under the conditions of use. Both halves are part of the same discipline.
+
+> **Regulators now assume the two are different drugs.** Since the FDA's 1992
+> policy statement, a racemate is treated as a mixture of two compounds, each of
+> which needs its own pharmacology and safety data. That single administrative
+> decision is why a large fraction of modern small-molecule drugs are marketed
+> as single enantiomers, and why asymmetric synthesis became a central problem in
+> industrial chemistry — the 2001 Nobel Prize in Chemistry went to exactly that.
+
 ## Why proteins care
 
 Proteins care about stereochemistry for three linked reasons:

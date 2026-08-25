@@ -32,6 +32,15 @@ number is memorised, most energetics questions become mental arithmetic:
 | Barrier | rate | $k = A e^{-E_a/RT}$, $A \approx 10^{13}\ \mathrm{s^{-1}}$ |
 | $[L]$ and $K_D$ | occupancy | $\theta = \dfrac{[L]}{K_D + [L]}$ |
 
+> **Why 5.9 kJ/mol is worth memorising.** Carbon monoxide beats oxygen for
+> haemoglobin by about 13 kJ/mol — two orders of magnitude, and enough to kill
+> someone in their sleep. An antibody matures from micromolar to picomolar
+> during an immune response: six orders, about 35 kJ/mol, in two weeks. An
+> enzyme that speeds a reaction by 10¹⁰ has lowered a barrier by roughly
+> 60 kJ/mol. Every one of those headline numbers is this conversion, and once you
+> can do it in your head you can sanity check a claim while you are still reading
+> the abstract.
+
 **Answer format**
 
 Whole numbers unless the prompt asks for decimals. Work at 310 K throughout

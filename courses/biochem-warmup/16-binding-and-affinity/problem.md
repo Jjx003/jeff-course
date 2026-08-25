@@ -76,6 +76,39 @@ This is why affinity optimisation is possible at all, and also why it is
 hard: the increments are small enough to be reachable, and small enough that
 getting one wrong wipes out the gain.
 
+## Four places affinity numbers decide something
+
+**Carbon monoxide binds haemoglobin about 200–250 times more tightly than
+oxygen does.** That is only about 13 kJ/mol — two and a bit orders of
+magnitude, less than one buried salt bridge on the scale above. It is enough
+that CO at a few hundred parts per million in air will out-compete the 21%
+oxygen and displace it, which is why a faulty boiler can kill someone in their
+sleep. Treatment is pure oxygen at high pressure: you cannot break the CO
+complex chemically, so you shift the competition by mass action.
+
+**Naloxone reverses an opioid overdose in about two minutes** by the same
+mechanism, run deliberately. It binds the µ-opioid receptor with higher affinity
+than heroin or fentanyl and produces no signal itself, so it displaces the
+agonist and switches the receptor off. Every part of that is on the hyperbola in
+the figure above — an antagonist works by moving the occupancy curve, not by
+removing the drug from the body. This is also why naloxone can wear off before
+the opioid does and the overdose can return.
+
+**Biotin and streptavidin sit at about $K_D = 10^{-14}$ M**, roughly −80 kJ/mol,
+among the tightest noncovalent interactions known. It is so tight that the pair
+is used as if it were a covalent bond: biotinylate anything, and streptavidin
+beads will pull it out of a cell lysate. The complex survives boiling in
+detergent. Nothing in the interaction is exotic — it is hydrogen bonds, buried
+surface, and a flexible loop that closes over the site — there is simply a great
+deal of it, and almost nothing left unsatisfied.
+
+**And an antibody's job description is a $K_D$.** Affinity maturation, the
+process a B cell runs during an immune response, is literally an optimisation
+loop over this number: mutate the binding loops, select the cells that hold on
+tightest, repeat. Affinities improve from micromolar to picomolar over a couple
+of weeks — six orders of magnitude, about 35 kJ/mol, achieved by an evolutionary
+search running inside a lymph node.
+
 ## Why affinity is a difference, not a sum
 
 The mistake that costs the most time is counting the contacts in a complex and

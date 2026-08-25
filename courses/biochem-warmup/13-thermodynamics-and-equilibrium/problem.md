@@ -21,6 +21,27 @@ be barely stable by any energetic measure and still appear fully folded in every
 assay. That gap between "marginal" and "looks fine" is where a lot of confusion
 about protein stability lives.
 
+> **You have denatured a protein this week.** Cooking an egg is the unfolding
+> reaction, driven past the point of return. Egg white is about 10% protein,
+> mostly ovalbumin, and heat pushes the equilibrium toward the unfolded state —
+> at which point the exposed hydrophobic cores of neighbouring molecules find
+> each other and aggregate irreversibly. The white turns opaque because the
+> aggregates are large enough to scatter light. Nothing you can do returns it,
+> because the aggregate is a different, deeper minimum than the native fold, and
+> that is a distinction the kinetics module takes apart.
+>
+> **Ceviche is the same reaction run with acid instead of heat.** Lime juice at
+> pH 2 protonates every carboxylate in the fish's proteins, the salt bridges
+> holding the folds together disappear, the proteins unfold and aggregate, and
+> the flesh turns opaque and firm exactly as if it had been cooked. No energy
+> input at all — just a shift of the pH far enough that the folded state is no
+> longer the favoured one.
+>
+> **And a fried egg proves the reaction is not reversible.** Nothing in
+> $\Delta G^\circ = -RT\ln K$ says a process has to be reversible in practice.
+> Equilibrium thermodynamics tells you which state is favoured; it does not
+> promise the system can get back.
+
 In this exercise you will implement four small calculations:
 
 1. Convert a standard free energy change into an equilibrium constant.

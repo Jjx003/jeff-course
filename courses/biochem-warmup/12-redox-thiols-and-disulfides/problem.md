@@ -106,6 +106,48 @@ environment is harsh: variable pH, proteases, dilution, and mechanical stress.
 Crambin is a plant seed protein, and secreted proteins are exactly where
 disulfides are found, for the compartment reason above.
 
+## You have paid money to have this chemistry done to you
+
+![Scanning electron micrograph comparing a fine merino wool fibre with a thicker human hair, both showing overlapping surface scales](/courses/biochem-warmup/hair-and-wool-sem.jpg)
+
+Both fibres above are keratin, and keratin is the most heavily
+disulfide-crosslinked protein most people encounter. Hair is roughly 15–18%
+cystine by residue in some fractions; the crosslinks are what make it a fibre
+rather than a smear.
+
+A **permanent wave** is the two-step reaction from the top of this module,
+performed on a head:
+
+1. **Reduce.** A thiol reagent — historically ammonium thioglycolate, and yes,
+   that is what the smell is — breaks the disulfides. The keratin chains can now
+   slide past each other.
+2. **Reshape.** The hair is held on curlers in the desired geometry.
+3. **Oxidise.** Hydrogen peroxide or air re-forms the disulfides, now in *new*
+   pairings that lock in the new shape.
+
+It is permanent in the sense that covalent bonds are permanent: the curl grows
+out, it does not wash out. Chemical straightening is the identical reaction with
+the hair held flat. Home "relaxers" using strong base do the same thing by a
+harsher route, which is why they damage hair more.
+
+> **Why hair smells terrible when it burns.** Cysteine and methionine are the
+> only sulfur-containing amino acids, and heating them releases hydrogen
+> sulfide, sulfur dioxide, and assorted thiols — the same class of compounds
+> from the functional-groups module, detectable at parts per billion.
+
+> **And why old boiled eggs go green.** Heat drives H₂S out of the egg white's
+> cysteines; it meets iron from the yolk at the interface and deposits a thin
+> ring of iron(II) sulfide. Harmless, and entirely a cysteine phenomenon. Cool
+> the egg quickly and the ring does not form.
+
+> **Disulfides are also how you get bitten.** Cone snail conotoxins and many
+> snake venom toxins are tiny peptides — often 12 to 40 residues — with two to
+> four disulfides packed into them. A peptide that small has almost no
+> hydrophobic core to fold around, so the disulfides *are* the fold. That makes
+> them extraordinarily stable: resistant to proteases, to heat, and to stomach
+> acid. It is also why they are attractive drug scaffolds, and why one of them,
+> ziconotide, is an approved analgesic.
+
 ## Mispairing
 
 Disulfides are powerful, but they can also go wrong. A protein with several

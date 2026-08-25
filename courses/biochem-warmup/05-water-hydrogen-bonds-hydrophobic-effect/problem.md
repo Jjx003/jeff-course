@@ -39,6 +39,29 @@ Good hydrogen bonds are directional. This matters in proteins because backbone
 hydrogen bonds are not generic sticky contacts; helices and sheets work because
 the atoms line up in repeatable geometries.
 
+### You can see the geometry with the naked eye
+
+![Macro photograph of a single natural snowflake showing six-fold symmetry](/courses/biochem-warmup/snowflake-macro.jpg)
+
+Six arms. Always six, never five or seven. That is the tetrahedral geometry from
+the bonding module, propagated outward a few million times.
+
+Each water molecule donates two hydrogen bonds and accepts two, and those four
+directions point at the corners of a tetrahedron. Tile that rule through space
+and you get ice I<sub>h</sub> — a hexagonal lattice. The snowflake's arms grow
+along the lattice's crystallographic axes, so the macroscopic symmetry is the
+molecular symmetry, scaled up by a factor of about ten million.
+
+> **The gaps are the point.** A tetrahedral lattice is an inefficient way to
+> pack spheres — it leaves open channels. So ice is about 9% *less* dense than
+> liquid water, and it floats. Almost every other substance sinks in its own
+> melt. Because ice floats, lakes and oceans freeze from the top down and
+> insulate the water underneath instead of freezing solid from the bottom up,
+> which is a fairly direct precondition for aquatic life surviving winters. When
+> ice melts, the lattice partly collapses and the molecules pack *closer* —
+> which is why liquid water reaches maximum density not at its freezing point
+> but at 4 °C.
+
 ## Solvation shells
 
 When an ion or polar group is exposed to water, nearby water molecules orient
@@ -112,6 +135,27 @@ creates self-assembly:
 
 The key is not "water hates oil" as an emotion. The key is that water's own
 hydrogen-bond network makes some arrangements more favorable than others.
+
+> **Soap is this module, and so is why washing your hands works.** A soap
+> molecule is a fatty acid with a charged head: nonpolar tail, polar end. Drop
+> it in water and it does exactly what the figure above shows — assembles into
+> micelles with the tails hidden. When grease is present, the tails prefer the
+> grease and the micelle forms around it instead, leaving a charged surface that
+> water is happy to carry away.
+>
+> The same molecule also destroys enveloped viruses, including influenza and
+> SARS-CoV-2, and for the same reason. Those viruses wrap themselves in a lipid
+> bilayer stolen from the host cell, held together by nothing but the hydrophobic
+> effect. Surfactant tails insert into the bilayer, the assembly's energetic
+> justification disappears, and the envelope falls apart. Twenty seconds of soap
+> is a thermodynamics argument.
+
+> **Detergent enzymes exist because of the same trade.** Look at the back of a
+> laundry detergent box and you will usually find proteases, lipases, and
+> amylases. They work at 30 °C because the alternative — hot water — costs
+> energy, and they work in the presence of surfactant because they have been
+> engineered to survive it, which is genuinely hard given that the surfactant is
+> attacking the protein's own hydrophobic core by the mechanism just described.
 
 ## Why nonpolar groups bury
 

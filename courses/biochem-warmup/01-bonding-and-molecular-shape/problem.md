@@ -104,6 +104,48 @@ The shape of water is a classic VSEPR example. Oxygen has two O-H bonds and two
 lone pairs, so four electron groups arrange roughly tetrahedrally. Because two
 groups are lone pairs, the molecule is bent rather than tetrahedral as a whole.
 
+> **That 104.5° bend is why you are alive.** A linear H–O–H would have its two
+> bond dipoles cancel exactly, leaving a molecule with no net dipole — something
+> much more like carbon dioxide. Water would not dissolve salts, would not form
+> a hydrogen-bond network, would boil somewhere near −80 °C, and would be a gas
+> at every temperature Earth reaches. Two lone pairs push the hydrogens together
+> by about 5° from the ideal tetrahedral angle, and the entire chemistry of life
+> follows from the fact that the cancellation fails.
+
+## The same atoms, arranged two ways
+
+If you want one object that proves geometry matters more than composition, it is
+this one.
+
+![Graphite next to a rough octahedral diamond, with a 5 mm scale bar](/courses/biochem-warmup/diamond-and-graphite.jpg)
+
+Both of those are pure carbon. Nothing else. The black lump on the left is
+graphite, soft enough to leave a mark on paper — that is what a pencil is. The
+transparent octahedron on the right is diamond, the hardest natural material
+known.
+
+The only difference is bonding geometry:
+
+| | Graphite | Diamond |
+|---|---|---|
+| Hybridisation | sp² | sp³ |
+| Geometry | flat sheets, 120° | tetrahedral network, 109.5° |
+| Bonds per carbon | 3 in-plane, plus delocalised π | 4, all equal |
+| Between sheets | weak dispersion only | nothing — it is one crystal |
+| Result | sheets slide apart | nothing moves |
+| Also | conducts electricity | perfect insulator |
+
+Delocalised π electrons above and below the graphite sheets carry current;
+diamond's are all locked into σ bonds, so it does not conduct. Same element,
+opposite electrical behaviour, because of what the electrons are allowed to do.
+
+> **Diamonds are not forever.** At room temperature and pressure, graphite is the
+> *more* stable form. Every diamond on Earth is slowly, thermodynamically wrong —
+> it just has an enormous barrier to rearranging, so the conversion takes longer
+> than the age of the universe. This distinction between "most stable" and "what
+> you actually find" comes back in the kinetics module, where it explains why a
+> protein can sit happily in a fold that is not its lowest-energy state.
+
 ## Shape as a chemical constraint
 
 Biological molecules are not random clouds of atoms. Their shapes are strongly

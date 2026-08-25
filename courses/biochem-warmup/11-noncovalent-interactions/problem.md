@@ -27,6 +27,33 @@ $RT$. Folds are held together by hundreds of interactions each of which the
 solvent could break on its own — which is exactly why fold stability lands at
 20–60 kJ/mol rather than at the sum of its parts.
 
+## The weakest interaction on the list, holding up a lizard
+
+![Close-up of the underside of a gecko's foot pressed flat against glass, showing ridged lamellae](/courses/biochem-warmup/gecko-foot-on-glass.jpg)
+
+Van der Waals contacts are at the bottom of that ladder — under 4 kJ/mol each,
+barely above thermal noise. A gecko climbs glass with them.
+
+The trick is entirely in the number of contacts. Each toe carries ridges called
+lamellae, each lamella carries hundreds of thousands of hairs called setae, and
+each seta splits at its tip into hundreds of spatulae a couple of hundred
+nanometres across. A single foot ends in something like a billion contact
+points, and because the spatulae are soft and tiny they conform to the surface's
+roughness, so nearly all of them actually touch.
+
+Measurements on single setae scale up to an adhesive capacity of roughly 100 N
+per foot — a few hundred times the animal's weight. There is no glue, no
+suction, and no electrostatic charge required; there is only a very large number
+of very weak interactions that each need the two surfaces to be within a few
+ångströms.
+
+> **This is the protein-folding argument in a different body.** No single
+> hydrogen bond, salt bridge or packing contact explains a fold. Hundreds of
+> them, each worth a few $RT$, sum to something that holds — and, like the
+> gecko's foot, the whole thing releases the moment the geometry changes. A
+> gecko detaches by peeling its toes at an angle that breaks the contacts a few
+> at a time. A protein unfolds the same way.
+
 ## Why context changes everything
 
 The single number attached to an interaction type is nearly useless without its

@@ -65,6 +65,46 @@ Two readings worth taking from it:
   protein below its pI carries positive charge. This one comparison decides most
   purification strategy.
 
+## Where you have already seen this
+
+![Red cabbage extract in bottles at a range of pH values, running from red through purple and blue to green and yellow](/courses/biochem-warmup/cabbage-ph-indicator.jpg)
+
+Those bottles all contain the same pigment. Red cabbage is full of
+anthocyanins, molecules whose conjugated ring system gains and loses protons at
+several different pKa values — and because protonation changes where the
+electrons are delocalised, it changes which wavelengths the molecule absorbs.
+Red in acid, purple near neutral, blue-green in base, yellow when strongly
+alkaline. The function you are about to write is what determines the colour.
+
+That is the same chemistry as every pH strip and every indicator dye. It is also
+why this shows up constantly outside the lab:
+
+> **Lemon on fish.** Fish goes off by accumulating trimethylamine, a volatile
+> base with a pKa near 9.8. Squeeze a lemon on it and the pH drops to about 2;
+> Henderson–Hasselbalch then puts essentially all of it in the protonated
+> ammonium form, which is charged, non-volatile, and therefore cannot reach your
+> nose. The smell does not go away. It stops evaporating.
+
+> **Why aspirin is absorbed in the stomach.** Acetylsalicylic acid has a pKa
+> around 3.5. In stomach acid at pH 2 it is mostly neutral, and neutral
+> molecules cross membranes; in blood at pH 7.4 it is over 99.9% ionised and
+> stays put. The same rule governs which drugs can be taken orally at all, and
+> it is why "pKa" appears on the first page of every medicinal-chemistry paper.
+
+> **Your blood is a buffer, and you can move it by breathing.** Blood is held
+> between pH 7.35 and 7.45 by the CO₂/bicarbonate couple. Hyperventilating blows
+> off CO₂, the equilibrium shifts, and blood pH rises — the tingling and
+> light-headedness that follows is respiratory alkalosis, a Henderson–Hasselbalch
+> problem happening to you in real time. A shift of 0.4 units in either
+> direction is a medical emergency, which is a good sense of how tightly a
+> living system has to hold a pH.
+
+> **The ocean is a titration in progress.** Dissolved CO₂ has pushed surface
+> ocean pH down by about 0.1 unit since the industrial revolution. That sounds
+> small; it is a 26% increase in H⁺ concentration, because the scale is
+> logarithmic. It matters chemically because it shifts the carbonate equilibrium
+> away from the form that shells and coral skeletons are built from.
+
 ## Your task
 
 Complete `protonated_fraction`, `group_charge`, and `net_charge`.

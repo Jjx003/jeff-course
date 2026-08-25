@@ -68,6 +68,45 @@ hydrogen bonds are bent, and their strands must be connected by longer
 crossover loops. Antiparallel hairpins are correspondingly more common in small
 proteins.
 
+### Both of these are things you can hold
+
+![Spider web strands covered in dew droplets, catching the light](/courses/biochem-warmup/spider-silk-dew.jpg)
+
+Spider dragline silk is mostly β-sheet. Blocks of alanine and glycine — small
+side chains, so the sheets can stack face to face — form nanocrystals a few
+nanometres across, embedded in a disordered rubbery matrix. The sheets carry
+load, the matrix supplies extensibility, and the composite is, by weight,
+tougher than steel and than Kevlar. That toughness is backbone hydrogen bonds,
+arranged in the geometry from the right-hand panel above, and nothing else.
+
+Wool and hair are the other motif. Keratin is a coiled coil of α-helices, and
+you can feel the difference between the two structures directly:
+
+> **Stretch a wet wool fibre and you convert α to β.** Pull it and it extends to
+> nearly twice its length; let go while wet and it springs back. What you are
+> doing is unwinding helices — where hydrogen bonds run *along* the chain — and
+> forcing the extended conformation, where hydrogen bonds would have to run
+> *between* chains. The elasticity comes from the helical coil, exactly like a
+> spring, which is why wool crumples and recovers while silk does not stretch and
+> does not recover. Two hydrogen-bonding patterns, two textiles.
+
+And a story worth knowing, because it says something about method:
+
+> **Pauling found the α-helix in bed, with a sheet of paper.** In 1948, ill in
+> Oxford and bored, Linus Pauling drew a polypeptide chain on a strip of paper
+> and folded it until the N–H groups lined up with the C=O groups. The crucial
+> decision had been made years earlier: he insisted the peptide unit was planar,
+> from his own work on amide bond lengths. Everyone else assumed an integer
+> number of residues per turn, because crystallographers were used to lattices
+> with integer symmetry. Pauling did not, and got 3.6 — the number the figure
+> above measures out of a real protein.
+>
+> He published in 1951, two years before any protein structure was determined.
+> The α-helix was predicted from bond geometry alone, and then found. That is the
+> same argument the Ramachandran map makes, and it is worth holding on to when
+> reading a field that now predicts structures with a hundred million parameters:
+> the constraints were strong enough to get there with paper.
+
 ## Where they sit on the map
 
 ![Backbone angles of every residue in ubiquitin, coloured by measured hydrogen bonding](/courses/biochem-warmup/real-ramachandran.svg)

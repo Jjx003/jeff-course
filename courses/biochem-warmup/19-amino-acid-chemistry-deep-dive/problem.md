@@ -41,6 +41,42 @@ Read the classic substitutions off it directly:
 | S ↔ A | small, upward | removes a hydrogen bond, keeps the size |
 | F ↔ Y | small, downward | adds a hydroxyl and a phosphorylation site |
 
+## Side chains you have met without knowing it
+
+Individual amino acids are not abstractions. Several of them are things people
+buy.
+
+**Glutamate is a taste.** Monosodium glutamate is the free amino acid with a
+sodium counter-ion, and the umami receptor — a G-protein-coupled receptor called
+T1R1/T1R3 — binds glutamate's carboxylate directly. Kikunae Ikeda identified it
+in 1908 by extracting it from kombu, which is why the taste was named from the
+Japanese *umami*. Parmesan, soy sauce, anchovies, ripe tomatoes and cured ham
+are all foods where protein has been broken down and free glutamate has
+accumulated. Every "why does aged cheese taste like that" answer is proteolysis
+releasing side chains you have been drawing.
+
+**Aspartame is two amino acids.** It is aspartate joined to the methyl ester of
+phenylalanine, and that is the whole molecule. It is about 200 times sweeter
+than sucrose because the sweet receptor happens to bind it very well.
+
+That is also why diet drinks carry the line *"Phenylketonurics: contains
+phenylalanine."* People with **PKU** lack phenylalanine hydroxylase, cannot
+convert phenylalanine to tyrosine, and accumulate it to neurotoxic levels. For
+them, a sweetener that hydrolyses into phenylalanine is a dose. Newborns in most
+countries are screened for this within days of birth, by a heel-prick test that
+measures one amino acid.
+
+**Tryptophan did not make you sleepy.** The turkey story is folklore — turkey is
+not unusually high in tryptophan, and dietary tryptophan competes with other
+large neutral amino acids for the same transporter into the brain, so a
+protein-rich meal actually *lowers* its relative uptake. Tryptophan is
+nonetheless the precursor of serotonin and melatonin, which is where the story
+came from.
+
+**Cysteine in your bread.** L-cysteine is added to industrial dough as a
+reducing agent: it breaks gluten's disulfides so the dough relaxes and can be
+machined faster. Same chemistry as the perm, applied to a loaf.
+
 This is also, in essence, what a substitution matrix such as BLOSUM has learned
 from alignments. The difference is that BLOSUM measures what evolution tolerates,
 which folds in function and codon structure as well as chemistry. Where the two

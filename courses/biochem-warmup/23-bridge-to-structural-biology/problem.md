@@ -104,6 +104,37 @@ An honest list, so nothing here is mistaken for a complete preparation.
   DNA-binding complex, an RNA. Half of what is written here becomes obvious on
   sight and stays obvious.
 
+## What the other course is standing on
+
+![A Titan Krios cryo-electron microscope, a floor-to-ceiling column in a laboratory](/courses/biochem-warmup/titan-krios.jpg)
+
+That is a Titan Krios. It is about three metres tall, costs somewhere in the
+range of five to seven million dollars before the building modifications, and
+sits on its own vibration-isolated foundation in a temperature-controlled room
+because a few hundred nanokelvin of thermal drift or a passing lorry will ruin
+an exposure.
+
+It fires electrons at protein frozen in a film of vitreous ice about a hundred
+nanometres thick, and it is where an enormous fraction of recent structural
+biology comes from — particularly the membrane proteins from the last section,
+which resisted crystallisation for decades.
+
+Worth registering two things before the other course starts talking about
+reconstruction algorithms:
+
+- **The data are appalling.** Electrons destroy the specimen, so the dose has to
+  be kept low enough that a single particle image is almost pure noise. The
+  entire method is built around averaging hundreds of thousands of individually
+  useless images of molecules in unknown orientations. Every algorithm in that
+  section exists because of that constraint.
+- **Everything is expensive.** A structure is instrument time, sample
+  preparation, and months of work. That is the honest reason structure
+  prediction mattered so much: the PDB's few hundred thousand entries represent
+  an enormous accumulated cost, and predicting one costs minutes.
+
+The chemistry in this course is what those instruments and those models are both
+trying to see.
+
 ## Where to go next
 
 The intended path is straight into **Machine Learning for Structural Biology**,

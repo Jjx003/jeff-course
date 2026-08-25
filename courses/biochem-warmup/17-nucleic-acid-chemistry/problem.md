@@ -30,6 +30,29 @@ repel themselves violently, require counterions (Mg²⁺ especially) to fold at
 all, migrate in an electric field in proportion to length, and bind proteins
 whose surfaces are studded with lysine and arginine.
 
+![Agarose gel with two DNA ladders on a UV transilluminator, bands glowing against a dark background](/courses/biochem-warmup/agarose-gel.jpg)
+
+That photograph is the phosphate charge, made visible. DNA is loaded into wells
+at the top of a gel and a voltage is applied; because *every* nucleotide carries
+the same −1 charge, charge and mass rise together and cancel out of the
+mobility. What is left is sieving — short fragments thread through the gel mesh
+faster than long ones — so the bands sort purely by length. The two columns here
+are size ladders, mixtures of fragments of known length used as a ruler.
+
+This only works because the charge per residue is constant. Proteins cannot be
+separated this way without first coating them in SDS to give them a uniform
+charge-to-mass ratio, precisely because their side chains have different
+charges. Nucleic acids come pre-standardised.
+
+> **You can do the extraction in a kitchen.** Blend strawberries, add
+> washing-up liquid and salt, filter, then pour cold ethanol gently down the
+> side of the glass. White strands appear at the interface and can be lifted out
+> on a stick. Every step is in this course: the detergent dissolves the lipid
+> membranes, the salt screens the phosphate charges so the strands stop repelling
+> each other, and ethanol is a poorer solvent for a polyanion than water is, so
+> the DNA falls out at the boundary. Strawberries are octoploid, which is why
+> they give so much of it.
+
 **A five-carbon sugar,** ribose or 2′-deoxyribose. Carbon numbering uses primes
 to distinguish sugar atoms from base atoms: the base attaches at C1′, the
 phosphate of the next residue at C3′, and the phosphate of this residue at C5′.
@@ -81,6 +104,22 @@ temperature, which is why primer design starts with GC content. GC-rich regions
 are harder to sequence and to amplify. And the number quoted for a duplex's
 stability is never just the pairing, because —
 
+> **Melting and re-pairing is a whole industry.** PCR is nothing but this
+> chemistry cycled: heat to about 95 °C so the strands separate, cool to about
+> 55 °C so short primers find their complements, warm to 72 °C so a polymerase
+> extends them. Repeat thirty times and one molecule becomes a billion. The
+> reason it can be automated is that the DNA survives being boiled — the
+> polymerase is the fragile part, which is why the enzyme used is **Taq**, taken
+> from *Thermus aquaticus*, a bacterium isolated from a hot spring in
+> Yellowstone in 1969. A field trip to a geyser basin is upstream of every
+> COVID test ever run.
+
+> **And it is why ancient DNA has a limit.** DNA does not last forever; it
+> fragments and its cytosines deaminate. The oldest sequences recovered so far
+> come from two-million-year-old Greenland permafrost sediment, published in
+> 2022, and they are tiny fragments, tens of base pairs. Cold and dry buys
+> time; the chemistry still runs.
+
 ## Stacking does at least as much work
 
 The bases' flat faces stack on one another at 3.3–3.4 Å — the measured rise in
@@ -118,6 +157,21 @@ H. Everything follows from it.
   the B-form into A-form: wider, shorter rise, deep narrow major groove.
 - And it is another hydrogen-bond donor and acceptor on every residue, available
   for the tertiary contacts that let RNA fold.
+
+> **This is why the mRNA vaccines needed freezers.** The COVID vaccines are RNA,
+> and RNA hydrolyses by the mechanism above — it needs no enzyme, only water and
+> a passing hydroxide ion. The original Pfizer–BioNTech product shipped at −70 °C
+> for that reason, and the lipid nanoparticle wrapped around it was there partly
+> to deliver it and partly to keep it away from water. Reformulation work has
+> since pushed some products to ordinary refrigerator temperatures. The entire
+> cold chain that dominated news coverage in 2021 traces back to one hydroxyl
+> group on carbon 2′.
+>
+> The same vaccines also make the *other* half of this section concrete: their
+> uridines are replaced with **N1-methylpseudouridine**, a modified base that
+> reduces the innate immune response to foreign RNA and improves translation.
+> That substitution is a large part of why mRNA vaccines worked at all, and it
+> won the 2023 Nobel Prize in Physiology or Medicine.
 
 **Uracil instead of thymine.** Thymine is 5-methyluracil — uracil with a methyl
 group. DNA pays for that methyl, and the reason is repair. Cytosine deaminates
