@@ -1,0 +1,363 @@
+\chapter{Parallelism}\label{ch:parallelism}
+
+\begin{bridge}
+The run does not fit. There are five ways to split it across devices, they cost
+different amounts of communication, and the entire skill is knowing which to
+reach for in which order and why. This chapter is the one that answers ``what is
+5D parallelism,'' which is asked more or less verbatim.
+\end{bridge}
+
+\section{Collectives, and the identity that matters}
+
+Everything below is built from six operations. Know what each moves.
+
+\begin{table}[htbp]
+\centering
+\caption{Collective operations on $P$ devices, for a tensor of $N$ bytes.}
+\label{tab:collectives}
+\small
+\begin{tabular}{@{}llr@{}}
+\hline\noalign{\smallskip}
+\textbf{Operation} & \textbf{Effect} & \textbf{Volume/device} \\
+\noalign{\smallskip}\hline\noalign{\smallskip}
+broadcast       & one device's tensor to all         & $N$ \\
+reduce          & sum onto one device                & $N$ \\
+all-reduce      & sum, result everywhere             & $2N(P-1)/P$ \\
+all-gather      & every shard onto every device      & $N(P-1)/P$ \\
+reduce-scatter  & sum; each keeps one shard          & $N(P-1)/P$ \\
+all-to-all      & a distinct piece to every peer     & $N(P-1)/P$ \\
+\noalign{\smallskip}\hline
+\end{tabular}
+\end{table}
+
+\subsection{Where $2N(P-1)/P$ comes from}
+
+Ring all-reduce is worth deriving once, because the factor of two is the part
+people misremember and because the derivation \emph{is} the identity you want to
+quote.
+
+Arrange the $P$ devices in a ring and split each device's $N$-byte tensor into
+$P$ chunks of $N/P$.
+
+\emph{Phase one, reduce-scatter.} In each of $P-1$ steps, every device sends one
+chunk to its neighbour and adds the chunk it receives into its own copy. After
+$P-1$ steps each device holds one fully summed chunk. Bytes sent per device:
+$(P-1) \cdot N/P$.
+
+\emph{Phase two, all-gather.} In another $P-1$ steps, the summed chunks are
+passed around the ring until everyone has all of them. Bytes sent per device:
+another $(P-1) \cdot N/P$.
+
+Total $2N(P-1)/P$, which approaches $2N$ for large $P$ --- notably
+\emph{independent of $P$}, which is why all-reduce scales to thousands of
+devices at all.
+
+\begin{keyidea}
+All-reduce = reduce-scatter + all-gather. State it out loud. It is why ZeRO
+stage 2 is nearly free, it is why the ring algorithm is bandwidth-optimal, and
+it explains half the design decisions in the rest of this chapter.
+\end{keyidea}
+
+\section{Data parallelism and ZeRO}
+
+Replicate the model, split the batch, all-reduce the gradients before the
+optimizer step. Simple, and the first thing to reach for.
+
+Its limit is memory, not compute: every device holds the full model \emph{and}
+the full optimizer state. Chapter~\ref{ch:accounting}'s 16 bytes per parameter
+means a 7B model needs 112\,GB, so plain data parallelism does not fit on an
+80\,GB card at all.
+
+ZeRO removes the redundancy in that replication, one stage at a time. Write
+$\Psi$ for the parameter count.
+
+\textbf{Stage 1 --- shard optimizer state.} Each device keeps $1/P$ of the
+moments and master weights and updates $1/P$ of the parameters, then all-gathers
+the result. Memory per device drops from $16\Psi$ to $4\Psi + 12\Psi/P$.
+
+\begin{keyidea}
+Stage 1 is the big win for the least cost. The sharded part --- fp32 master copy
+plus both moments --- is 12 of the 16 bytes per parameter, leaving only the bf16
+weights and gradients replicated, and communication is essentially unchanged.
+``Shard the optimizer state first'' is the standard opening move for a reason.
+\end{keyidea}
+
+\textbf{Stage 2 --- also shard gradients.} Replace the gradient all-reduce with a
+reduce-scatter, so each device only ever holds the gradient shard it will use.
+Memory drops to $2\Psi + 14\Psi/P$. Communication volume is \emph{identical} to
+stage 1 --- because all-reduce was already reduce-scatter followed by
+all-gather, and stage 2 simply declines to do the second half.
+
+\textbf{Stage 3 --- also shard parameters.} Each device holds $1/P$ of the
+weights and all-gathers a layer's parameters just before using them, then frees
+them. Memory becomes $16\Psi/P$. Communication rises about 50\%, since
+parameters are now gathered in both the forward and the backward pass.
+
+\begin{pitfall}
+ZeRO-3 and FSDP are not different algorithms. They are the same idea from
+different lineages --- FSDP is organised around wrapping modules rather than
+around the optimizer, and is the native PyTorch path. Treating them as
+alternatives to compare is a giveaway.
+\end{pitfall}
+
+\section{Tensor parallelism}
+
+Split individual weight matrices across devices, so one layer's computation is
+distributed.
+
+\subsection{The FFN, done right}
+
+For $Y = \mathrm{GeLU}(XA)B$:
+
+\begin{itemize}
+  \item Split $A$ \textbf{column-wise}: $A = [A_1, A_2]$. Each device computes
+    $\mathrm{GeLU}(XA_i)$ with no communication, because GeLU is elementwise and
+    each column block is self-contained.
+  \item Split $B$ \textbf{row-wise} to match: $B = [B_1; B_2]$. Each device
+    computes $\mathrm{GeLU}(XA_i)B_i$, and one all-reduce sums the partials.
+\end{itemize}
+
+One all-reduce per FFN. Splitting $A$ row-wise instead would force a
+communication \emph{before} the nonlinearity --- because each device would hold
+a partial sum of every output element, and GeLU of a partial sum is not the
+partial sum of GeLUs --- doubling the collectives.
+
+\begin{keyidea}
+The column-then-row pairing is the entire trick, and the reason is that a
+nonlinearity may only be applied to a \emph{complete} value. Being able to
+explain that, rather than just recite the pattern, is a strong signal.
+\end{keyidea}
+
+Attention follows the same pattern, and more naturally: give each device a
+subset of heads, split $W_Q, W_K, W_V$ column-wise and $W_O$ row-wise, one
+all-reduce at the end.
+
+\subsection{Why it stays inside the node}
+
+Two all-reduces per layer, on every forward and every backward pass. At 80
+layers that is hundreds of collectives per step, every one on the critical path.
+
+NVLink offers roughly 900\,GB/s per GPU; inter-node InfiniBand offers 50--100.
+An order of magnitude on the most communication-heavy axis is why tensor
+parallelism stays inside the NVLink domain, and why TP degree 8 on an 8-GPU node
+is the standard configuration.
+
+\sidenote{The 2026 wrinkle: rack-scale systems like GB200 NVL72 put 72 GPUs in
+one NVLink domain, so ``inside a node'' is becoming ``inside the NVLink
+domain.'' The principle is unchanged; the domain got bigger.}
+
+\textbf{Sequence parallelism} is the usual companion. The parts of a layer that
+TP leaves replicated --- the norms and dropout --- are split along the sequence
+axis instead, converting some all-reduces into reduce-scatter/all-gather pairs
+and cutting activation memory.
+
+\begin{pitfall}
+Do not forget that TP shards \emph{activations} too, not only weights. That is a
+large part of why it helps, and candidates who describe TP purely as a
+weight-splitting scheme miss the memory argument entirely.
+\end{pitfall}
+
+\section{Pipeline parallelism}
+
+Assign consecutive layers to different devices. Activations flow forward stage
+to stage, gradients flow back.
+
+Communication is tiny --- point-to-point activations at stage boundaries, not
+collectives --- which makes it the right axis for crossing a slow interconnect.
+You pay elsewhere.
+
+\subsection{The bubble}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=0.72cm, y=0.62cm,
+  cell/.style={draw=black!12, fill=black!3, minimum width=0.7cm,
+    minimum height=0.55cm, inner sep=0pt, anchor=center},
+  fwd/.style={cell, draw=accent!60, fill=accent!22,
+    font=\tiny\sffamily, text=accent!45!black},
+  bwd/.style={cell, draw=warn!60, fill=warn!22,
+    font=\tiny\sffamily, text=warn!35!black},
+  lbl/.style={font=\scriptsize\sffamily, anchor=east, text=black!60}]
+
+  \foreach \p in {0,1,2,3} {
+    \node[lbl] at (-0.2, -\p) {stage \p};
+    \foreach \t in {0,...,13} \node[cell] at (\t+0.5, -\p) {};
+  }
+  \foreach \p in {0,1,2,3} {
+    \foreach \m in {0,1,2,3} {
+      \pgfmathtruncatemacro{\tf}{\p+\m}
+      \pgfmathtruncatemacro{\tb}{7+(3-\p)+\m}
+      \node[fwd] at (\tf+0.5, -\p) {F\m};
+      \node[bwd] at (\tb+0.5, -\p) {B\m};
+    }
+  }
+  \node[font=\scriptsize\sffamily, text=black!55, anchor=north]
+    at (7, -3.75) {time $\longrightarrow$};
+\end{tikzpicture}
+\caption{A naive pipeline schedule with $P = 4$ stages and $M = 4$
+microbatches. Each device is busy for 8 of the 14 slots; the grey cells are the
+bubble, $(P-1)/(M+P-1) = 3/7 \approx 43\%$. Note where the idleness sits ---
+early for late stages, late for early ones.}
+\label{fig:bubble}
+\end{figure}
+
+The fraction of time each device idles is
+\begin{equation}
+  \text{bubble} = \frac{P-1}{M+P-1}.
+\end{equation}
+
+The derivation is visible in Figure~\ref{fig:bubble}. Stage $p$ cannot start
+microbatch 0 until $p$ stages ahead of it have finished, so the schedule is
+$M + P - 1$ slots long in each direction while each device has only $M$ slots of
+work. Idle fraction $= (M+P-1-M)/(M+P-1)$.
+
+At $P=4$, $M=4$ that is 43\% wasted. At $M=32$ it is 8.6\%. The fixes, in the
+order they were invented:
+
+\begin{itemize}
+  \item \textbf{More microbatches.} Simple, and limited by activation memory ---
+    every in-flight microbatch's activations must be retained for its backward
+    pass.
+  \item \textbf{1F1B} (one-forward-one-backward). Identical bubble fraction, but
+    each device holds far fewer in-flight activations, so you can \emph{afford}
+    more microbatches. It attacks the constraint rather than the formula.
+  \item \textbf{Interleaved stages.} Give each device several non-contiguous
+    layer chunks; the bubble shrinks by the interleaving factor at the cost of
+    more communication.
+  \item \textbf{Zero-bubble schedules.} Split the backward pass into its
+    input-gradient and weight-gradient halves and reorder them, since the weight
+    gradient is not on the critical path --- nothing downstream waits for it.
+\end{itemize}
+
+\begin{pitfall}
+``Pipeline parallelism has no communication'' is wrong in a specific way: it has
+\emph{little} communication and a bubble instead. The cost did not disappear; it
+changed currency from bandwidth to idle time.
+\end{pitfall}
+
+\section{Context and expert parallelism}
+
+\textbf{Context (sequence) parallelism} splits the sequence across devices. Every
+operation except attention is local. Attention needs each query to see all keys,
+so K and V must be gathered --- Ring Attention overlaps that transfer with
+computation by passing KV blocks around a ring, so the communication hides
+behind the arithmetic instead of stalling it. This is how million-token context
+windows are trained.
+
+\textbf{Expert parallelism} places different MoE experts on different devices.
+Routing becomes an all-to-all: every device sends each token to whichever device
+holds its chosen expert, and receives the results back.
+
+\begin{keyidea}
+All-to-all is the most bandwidth-hungry collective, and load imbalance turns
+directly into stragglers --- the slowest device sets the step time. This is why
+MoE load-balancing losses matter for \emph{systems} reasons as well as quality
+ones, which is a connection worth making unprompted.
+\end{keyidea}
+
+At frontier scale the all-to-all is hidden rather than eliminated. DeepSeek-V3's
+training system is the public example: dispatch and combine are overlapped with
+computation, and each token is limited to experts on a few nodes, so cross-node
+routing stays off the critical path.
+
+\section{Putting it together}
+
+The standard recipe for a large training run:
+
+\begin{lstlisting}[language=Python]
+tensor parallel   = 8       # within a node, over NVLink
+pipeline parallel = 4..16   # across nodes
+data parallel     = the rest, with ZeRO-1
+sequence parallel = on, alongside TP
+\end{lstlisting}
+
+The reasoning, which is the actual answer:
+
+\begin{enumerate}
+  \item \textbf{Data parallel with ZeRO-1 first.} Cheapest, and shards three
+    quarters of the training state.
+  \item \textbf{Tensor parallel next, capped at the node.} Use it when a layer
+    will not fit, and never across nodes.
+  \item \textbf{Pipeline parallel across nodes.} Cheap communication; you pay in
+    bubble and scheduling complexity.
+  \item \textbf{Context parallel only if the sequence demands it.}
+  \item \textbf{Expert parallel only if the model is an MoE.}
+\end{enumerate}
+
+\begin{pitfall}
+Listing the five axes without their communication costs is the most common
+failure on this question. The costs \emph{are} the content --- the list is
+available to anyone who has read a blog post, and the ordering argument is not.
+\end{pitfall}
+
+\begin{example}{Sharding a 70B model on 8$\times$80\,GB}{shard70b}
+Training state at 16 bytes per parameter: 1.12\,TB. Available: 640\,GB. It does
+not fit, and saying so immediately is the right first move.
+
+\emph{TP 8 alone}: parameters and optimizer state split eight ways gives
+140\,GB per device. Still over.
+
+\emph{TP 8 plus ZeRO-1}: the optimizer state is already sharded by TP, so ZeRO
+adds little on top of a pure-TP group. This is worth noticing --- the two
+mechanisms shard the same bytes, and their savings do not compose.
+
+\emph{LoRA}: frozen base at 140\,GB in bf16, split two ways, plus adapter state
+measured in megabytes. Fits comfortably, and is what almost everyone actually
+does on a single node.
+
+\emph{Full fine-tuning} realistically needs multiple nodes with pipeline
+parallelism between them.
+
+For \emph{inference} the same model is 140\,GB in bf16 --- two GPUs on capacity,
+four in practice once the KV cache is accounted for, which is
+Chapter~\ref{ch:inference}'s subject.
+\end{example}
+
+\section*{Practice}
+
+Module 22 covers this material and module 24 checkpoints it. The two things to
+be able to produce cold are the five axes with their collectives, and the
+ordering argument with a reason attached to each step.
+
+\section*{Terms to know}
+
+Broadcast, reduce, all-reduce, all-gather, reduce-scatter, all-to-all; ring
+algorithm; bandwidth-optimal; ZeRO stages 1--3; FSDP; column-wise and row-wise
+sharding; NVLink domain; sequence parallelism; pipeline bubble; microbatch;
+1F1B; interleaved and zero-bubble schedules; Ring Attention; expert
+parallelism; straggler.
+
+\bigskip
+
+The model is trained. Now it has to answer a request in under a second, for
+thousands of users at once, and every constraint changes --- because a training
+step is compute-bound and a decode step is not.
+
+\exercisesection
+\begin{exlist}
+  \item Derive the ring all-reduce volume $2N(P-1)/P$ from the two phases. Why
+    does the result barely depend on $P$, and what would the volume be for a
+    naive gather-to-root-then-broadcast implementation?
+  \item A 13B model is trained with ZeRO-1 on 64 devices. Compute memory per
+    device for stages 1, 2, and 3, ignoring activations. Which step buys the
+    most per unit of extra communication?
+  \item Explain, in terms of what a nonlinearity requires, why the FFN's up
+    projection is split column-wise. Then say what changes for SwiGLU, which has
+    two parallel up projections.
+  \item At $P = 8$ stages, how many microbatches are needed to hold the bubble
+    under 10\%? What limits you from simply using that many?
+  \item 1F1B has the same bubble fraction as the naive schedule. Explain
+    precisely what it improves and why that indirectly shrinks the bubble in
+    practice.
+  \item Your MoE run shows a 30\% step-time increase after a routing change,
+    with unchanged FLOPs. Give the most likely cause and the metric you would
+    plot to confirm it.
+  \item \textbf{(Harder.)} You have 4 nodes of 8 GPUs and a model whose single
+    layer fits in 3 devices' memory. Propose a parallelism configuration,
+    justify each axis, and name the collective that will dominate your step
+    time.
+  \item \textbf{(Harder, cross-chapter.)} Using Chapter~\ref{ch:accounting}'s
+    arithmetic and this chapter's bubble formula: at what point does adding
+    pipeline stages stop reducing time-to-train? Identify the two opposing
+    effects and write the condition where they balance.
+\end{exlist}

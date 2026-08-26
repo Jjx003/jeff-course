@@ -1,0 +1,236 @@
+\chapter{Coding with an ML Accent}\label{ch:coding}
+
+\begin{bridge}
+The general coding round at a frontier lab is rarely general. It is a small set
+of patterns wearing domain costumes --- and the costumes are not decoration,
+because \texttt{top\_k\_indices} genuinely \emph{is} top-$k$ sampling and
+\texttt{pack\_sequences} genuinely \emph{is} what the data loader does. This
+chapter is six patterns and the choreography that surrounds them.
+\end{bridge}
+
+\section{Six patterns}
+
+\subsection{Hash maps and sets}
+
+The most common tool by a distance. Reach for it whenever a problem involves
+``have I seen this before'' or ``how many of each.''
+
+In an ML context: building a vocabulary from a corpus, counting token
+frequencies, deduplicating documents by exact hash, memoising tokenizer results.
+
+\begin{keyidea}
+The interview-relevant nuance is what happens when the set does not fit in
+memory. Two answers: a Bloom filter for approximate membership with no false
+negatives, and MinHash/LSH for near-duplicates --- the same MinHash from
+Chapter~\ref{ch:data}'s deduplication stage. Naming those two turns a routine
+answer into a good one at no cost.
+\end{keyidea}
+
+\subsection{Top-$k$ with a heap}
+
+\begin{lstlisting}[language=Python]
+import heapq
+# k largest: maintain a MIN-heap of size k
+heap = []
+for value in stream:
+    if len(heap) < k:
+        heapq.heappush(heap, value)
+    elif value > heap[0]:
+        heapq.heapreplace(heap, value)
+\end{lstlisting}
+
+$O(n\log k)$ rather than $O(n \log n)$ for a full sort, and $O(k)$ memory rather
+than $O(n)$ --- which is what makes it work on a stream at all.
+
+\begin{pitfall}
+For the $k$ \emph{largest} you use a \emph{min}-heap. The inversion trips people
+under pressure, and the reason is worth being able to state rather than
+recalled: you need constant-time access to the \emph{smallest} of your current
+best $k$, because that is the one you evict when something better arrives.
+\end{pitfall}
+
+This is literally the ML answer to top-$k$ sampling over a 128k-token
+vocabulary: sorting the whole vocabulary every decode step is waste, and
+\texttt{torch.topk} does exactly the above. A follow-up worth having:
+quickselect gives $O(n)$ average time when you need the set and not the order.
+
+\subsection{Two pointers and sliding window}
+
+\begin{lstlisting}[language=Python]
+left = 0
+for right, item in enumerate(items):
+    add(item)
+    while not valid():
+        remove(items[left]); left += 1
+    best = max(best, right - left + 1)
+\end{lstlisting}
+
+Every element enters and leaves exactly once, so it is $O(n)$ despite the nested
+loop --- and being able to say \emph{why} it is linear is a common follow-up.
+The inner \texttt{while} does not run $n$ times per outer step; it runs $n$
+times in total.
+
+In ML: rolling statistics over a token stream, sliding-window attention spans,
+chunking a document into overlapping windows for retrieval.
+
+\subsection{Binary search on the answer}
+
+The pattern people miss. If you can \emph{check} whether a candidate answer
+works in $O(n)$, and the check is monotone in the candidate, binary searching
+over answers gives $O(n \log R)$.
+
+\begin{lstlisting}[language=Python]
+lo, hi = min_possible, max_possible
+while lo < hi:
+    mid = (lo + hi) // 2
+    if feasible(mid): hi = mid
+    else: lo = mid + 1
+\end{lstlisting}
+
+\begin{keyidea}
+``What is the largest batch size that fits in memory?'' ``What is the smallest
+number of GPUs that serves this load?'' ``What threshold gives at least 95\%
+recall?'' Those are three real questions from earlier chapters, and this is the
+answer to all of them. Recognising that a sizing question is a monotone
+feasibility search is the whole insight.
+\end{keyidea}
+
+\subsection{Intervals}
+
+\begin{lstlisting}[language=Python]
+intervals.sort()
+merged = []
+for start, end in intervals:
+    if merged and start <= merged[-1][1]:
+        merged[-1][1] = max(merged[-1][1], end)
+    else:
+        merged.append([start, end])
+\end{lstlisting}
+
+In ML: merging attention spans, combining overlapping retrieved chunks, and ---
+the one that actually comes up --- packing variable-length sequences into
+fixed-length training batches, which is Chapter~\ref{ch:posttraining}'s packing
+problem in its algorithmic form.
+
+\subsection{Graphs and DP}
+
+BFS for shortest path on an unweighted graph, DFS for reachability and cycles,
+topological sort for dependency ordering.
+
+\begin{keyidea}
+A computation graph is a DAG, and backpropagation is a reverse topological
+traversal of it --- exactly Chapter~\ref{ch:gradients}'s ordering rule. If an
+interviewer asks for a topological sort, saying that out loud costs nothing and
+lands well.
+\end{keyidea}
+
+Two dynamic-programming problems appear in ML contexts: edit distance
+(evaluation metrics, fuzzy matching, diffing model outputs) and Viterbi, the
+maximum-probability path through a sequence model --- of which beam search is
+the approximate version you use when the exact DP is intractable. Do not
+over-invest here; DP is a smaller share of lab loops than of general software
+interviews.
+
+\section{The choreography}
+
+The patterns are half of it. The other half is the sequence, which is scored
+whether or not anyone says so.
+
+\begin{enumerate}
+  \item \textbf{Restate the problem} and confirm the constraints. Input size
+    decides the acceptable complexity, and asking is not a weakness.
+  \item \textbf{Say the brute force out loud}, with its complexity. It anchors
+    the conversation and guarantees you have \emph{something}.
+  \item \textbf{State the improvement and its complexity before writing it.}
+    ``I can do this in $O(n\log k)$ with a size-$k$ min-heap'' --- then write it.
+  \item \textbf{Write it.} Clean, named variables, no cleverness.
+  \item \textbf{Trace a small example by hand, out loud.} This catches most
+    off-by-ones.
+  \item \textbf{Say the edge cases}: empty input, one element, all equal, $k$
+    larger than $n$, negatives.
+\end{enumerate}
+
+\begin{example}{How would you test this?}{fuzz}
+The answer that beats a list of cases: ``I would write the obvious slow version
+and fuzz them against each other on randomised inputs.''
+
+It is better for a reason worth stating. A list of cases covers what you thought
+of, and the bug you have is --- by construction --- the one you did not think
+of. A brute-force reference plus a few hundred random inputs covers what you did
+not think of, which is the part that matters.
+
+This is the same argument as Chapter~\ref{ch:attention}'s reduction tests,
+arriving from the other direction: turn ``is this right?'' into ``are these two
+things equal?''
+\end{example}
+
+\subsection{What actually fails candidates}
+
+\begin{itemize}
+  \item \textbf{Silence.} Thinking without narrating reads as being stuck. Say
+    what you are considering, including what you reject and why.
+  \item \textbf{Coding before deciding.} Writing while still working out the
+    approach produces a mess you then have to defend.
+  \item \textbf{Not testing.} Handing over untraced code says you would do the
+    same in production.
+  \item \textbf{Refusing a hint.} Hints exist to keep you moving. Taking one
+    gracefully is neutral; resisting one is not.
+  \item \textbf{Optimising prematurely.} A working $O(n^2)$ beats a broken
+    $O(n)$, and the interviewer will tell you if they want better.
+\end{itemize}
+
+\begin{pitfall}
+Passive reading of solutions builds recognition, not recall --- the same
+distinction as Chapter~\ref{ch:loop}'s warning about reading versus reps. The
+protocol that works: attempt for twenty minutes, read the solution, then
+reimplement it from scratch \emph{the next day}. And track the patterns you get
+wrong rather than the problems: ten missed problems that were all sliding-window
+is one gap, not ten.
+\end{pitfall}
+
+\section*{Practice}
+
+Module 39 covers the patterns; module 40 implements five of them in ML costume
+--- top-$k$ indices, span merging, sequence packing, largest feasible batch, and
+rolling distinct counts --- each checked against a brute-force reference on 300
+randomised inputs. That checking strategy is the point of the module as much as
+the implementations are.
+
+\section*{Terms to know}
+
+Hash set; Bloom filter; MinHash/LSH; min-heap for $k$ largest; quickselect;
+amortised analysis; sliding window; monotone predicate; binary search on the
+answer; sweep line; first-fit-decreasing; DAG; topological order; edit distance;
+Viterbi; beam search; fuzzing against a reference.
+
+\bigskip
+
+Two interviews left, and neither of them has a right answer you can derive. They
+are the ones technically strong candidates most often lose.
+
+\exercisesection
+\begin{exlist}
+  \item Explain why the $k$ largest elements are found with a min-heap. What
+    would go wrong with a max-heap of size $k$?
+  \item Prove that the sliding-window template is $O(n)$ despite the nested
+    loop. State the amortisation argument precisely.
+  \item Phrase ``what is the largest batch that fits in 80\,GB?'' as a binary
+    search on the answer. What must be true of the feasibility check, and what
+    would break the method?
+  \item Given spans $[(0,5),(3,7),(9,12),(11,11)]$, merge them. Then say which
+    ML task each of these two operations corresponds to: merging, and counting
+    the merged total length.
+  \item You are asked for the top 50 logits from a 128k vocabulary every decode
+    step. Give the complexity of sorting, heaping, and quickselect, and say
+    which you would use and why.
+  \item Describe the packing problem for variable-length training sequences as
+    an algorithms problem. Which classical problem is it, is the greedy solution
+    optimal, and does that matter here?
+  \item \textbf{(Harder.)} You have written an $O(n \log k)$ solution and the
+    interviewer asks for $O(n)$. Talk through how you would respond --- including
+    what you would say if you do not immediately see it.
+  \item \textbf{(Harder, cross-chapter.)} Write the fuzz test you would use to
+    validate Chapter~\ref{ch:attention}'s GQA implementation. What is the
+    reference, what is randomised, and which of Chapter~\ref{ch:attention}'s
+    pitfalls would it catch that a shape assertion would not?
+\end{exlist}

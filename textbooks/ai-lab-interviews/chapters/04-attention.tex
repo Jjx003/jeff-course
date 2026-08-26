@@ -1,0 +1,291 @@
+\chapter{Attention, Implemented}\label{ch:attention}
+
+\begin{bridge}
+The previous chapter told you what the components are. This one is about the
+gap between knowing that and being able to type it, because the gap is wider
+than almost anyone expects and it is precisely what the most common interview
+in the loop measures. Four tensor manipulations account for most of the
+failures; we will do all four slowly.
+\end{bridge}
+
+Attention is the single most-asked implementation in the entire process. The
+standard is not ``I could work it out'' --- it is producing causal multi-head
+self-attention, with the reshape, the scaling, the mask, and the head merge, in
+under fifteen minutes from an empty file, while explaining each line.
+
+\section{The shape of the problem}
+
+Start from one input tensor $x$ of shape $(B, S, d)$ and three weight matrices.
+The whole routine is five steps:
+
+\begin{enumerate}
+  \item project $x$ into $Q$, $K$, $V$;
+  \item split the feature dimension into heads;
+  \item score, scale, mask, and normalise;
+  \item weight the values;
+  \item merge the heads and project out.
+\end{enumerate}
+
+Steps 2 and 5 are where implementations go wrong, and they go wrong silently.
+
+\subsection{The head split}
+
+You have $Q$ of shape $(B, S, d)$ and want $(B, H, S, d_h)$ with $d_h = d/H$.
+The correct route is to view the last axis as two axes and then transpose:
+
+\begin{lstlisting}[language=Python]
+q = q.view(B, S, H, d_h).transpose(1, 2)   # (B, H, S, d_h)
+\end{lstlisting}
+
+There is a wrong route that produces the identical shape:
+
+\begin{lstlisting}[language=Python]
+q = q.view(B, H, S, d_h)                   # also (B, H, S, d_h) -- and wrong
+\end{lstlisting}
+
+\begin{pitfall}
+Both lines yield $(B, H, S, d_h)$ and neither errors. The second reinterprets
+the flat buffer so that ``head 0'' becomes the first $S/H$ \emph{tokens} rather
+than the first $d_h$ \emph{channels}. Your model then trains --- badly, and for
+reasons no shape assertion will ever catch. This is the most instructive bug in
+the whole subject: a shape check is not a correctness check.
+\end{pitfall}
+
+The way to keep it straight is to remember what \texttt{view} actually does: it
+reinterprets the existing memory without moving anything, so it can only split
+or merge \emph{adjacent} axes. Turning $(B, S, d)$ into $(B, H, S, d_h)$ requires
+$S$ and $H$ to swap places, which is a genuine data movement --- hence the
+explicit \texttt{transpose}.
+
+\begin{keyidea}
+\texttt{view} reinterprets, \texttt{transpose} reorders, \texttt{reshape} does
+whichever is possible. A \texttt{view} after a \texttt{transpose} fails, because
+the tensor is no longer contiguous --- and that error message is the framework
+telling you the truth, which is why \texttt{.contiguous()} silences it rather
+than fixes it.
+\end{keyidea}
+
+\subsection{The head merge}
+
+Coming back is the mirror image, and the same trap applies in reverse:
+
+\begin{lstlisting}[language=Python]
+out = out.transpose(1, 2).contiguous().view(B, S, d)
+\end{lstlisting}
+
+The \texttt{transpose} restores $(B, S, H, d_h)$, and only then may the last two
+axes be merged. Skipping the transpose merges heads with tokens.
+
+\section{The core routine}
+
+Putting it together, with the pieces in the order you should type them:
+
+\begin{lstlisting}[language=Python]
+def causal_attention(x, wq, wk, wv, wo, n_heads):
+    B, S, d = x.shape
+    dh = d // n_heads
+
+    q = (x @ wq).view(B, S, n_heads, dh).transpose(1, 2)
+    k = (x @ wk).view(B, S, n_heads, dh).transpose(1, 2)
+    v = (x @ wv).view(B, S, n_heads, dh).transpose(1, 2)
+
+    scores = (q @ k.transpose(-2, -1)) / math.sqrt(dh)
+
+    causal = torch.ones(S, S, dtype=torch.bool, device=x.device).tril()
+    scores = scores.masked_fill(~causal, float("-inf"))
+
+    probs = scores.softmax(dim=-1)
+    out = probs @ v                                  # (B, H, S, dh)
+
+    out = out.transpose(1, 2).contiguous().view(B, S, d)
+    return out @ wo
+\end{lstlisting}
+
+Two details in there are worth saying out loud while you write them. The scale
+uses $d_h$, the \emph{head} dimension, not $d$ --- Chapter~\ref{ch:anatomy}'s
+variance argument is per head. And the mask is built as a boolean lower triangle
+and applied with \texttt{masked\_fill}, which is both clearer and faster than
+adding a float mask.
+
+\begin{pitfall}
+Building the mask inside the function on every call allocates an $S\times S$
+tensor per forward pass. In real implementations it is a cached buffer. Nobody
+will fail you for the allocation in a 45-minute interview, but noticing it out
+loud --- ``in production I'd register this as a buffer'' --- is free credit.
+\end{pitfall}
+
+\section{Grouped-query attention}
+
+GQA changes exactly one thing: $K$ and $V$ are projected to $G$ heads instead of
+$H$, and then expanded to $H$ before the score matmul. Everything else is
+identical.
+
+\begin{lstlisting}[language=Python]
+def expand_kv(x, n_rep):            # x: (B, G, S, dh)
+    if n_rep == 1:
+        return x
+    B, G, S, dh = x.shape
+    return (x[:, :, None, :, :]
+             .expand(B, G, n_rep, S, dh)
+             .reshape(B, G * n_rep, S, dh))
+\end{lstlisting}
+
+\begin{pitfall}
+The head ordering here is load-bearing and easy to get backwards. Group $g$ must
+serve query heads $gn_{rep}$ through $gn_{rep}+n_{rep}-1$ --- each group's copies
+are \emph{adjacent}. Using a tiling operation that repeats the whole tensor
+($g_0g_1g_0g_1$) instead of repeating each element ($g_0g_0g_1g_1$) produces
+correct shapes and silently pairs every query head with the wrong K and V. If
+you test your GQA against your own expansion helper you will never catch it,
+because the error cancels on both sides.
+\end{pitfall}
+
+That last sentence is worth generalising: \textbf{a check that reuses the code
+under test proves nothing}. When you verify GQA, verify it against
+\texttt{n\_rep = 1} reducing exactly to standard MHA, and against an
+independently-written expansion.
+
+\section{RMSNorm, SwiGLU, and RoPE in code}
+
+The three remaining block components are short enough to write from memory, and
+each has one detail that is asked about.
+
+\subsection{RMSNorm}
+
+\begin{lstlisting}[language=Python]
+def rms_norm(x, weight, eps=1e-6):
+    dtype = x.dtype
+    x = x.float()                                # upcast: see below
+    rms = torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)
+    return (x * rms).to(dtype) * weight
+\end{lstlisting}
+
+The upcast is the point. The mean of squares is a reduction over $d$ channels,
+and Chapter~\ref{ch:precision} shows that reductions are exactly where low
+precision does damage. Note also that $\epsilon$ goes \emph{inside} the square
+root, not outside --- outside it changes the function's behaviour for small
+activations rather than merely stabilising it.
+
+\subsection{SwiGLU}
+
+\begin{lstlisting}[language=Python]
+def swiglu_ffn(x, w_gate, w_up, w_down):
+    return (F.silu(x @ w_gate) * (x @ w_up)) @ w_down
+\end{lstlisting}
+
+Three matrices, and the gate is the one that goes through the nonlinearity.
+Swapping which projection is gated changes the function --- it still trains, and
+slightly worse, which makes it another good seeded bug.
+
+\subsection{RoPE}
+
+\begin{lstlisting}[language=Python]
+def rope(x, cos, sin):              # x: (B, H, S, dh), interleaved pairs
+    x1, x2 = x[..., 0::2], x[..., 1::2]
+    rot = torch.stack([x1 * cos - x2 * sin,
+                       x1 * sin + x2 * cos], dim=-1)
+    return rot.flatten(-2)
+\end{lstlisting}
+
+That is the interleaved convention: the pair is $(x_{2i}, x_{2i+1})$, and the
+\texttt{flatten} at the end restores the interleaving. The split-half convention
+takes $x_1 = x[\dots, :d_h/2]$ and $x_2 = x[\dots, d_h/2:]$ and concatenates
+rather than stacking. Both implement a rotation; they are not interchangeable.
+
+\begin{pitfall}
+Apply RoPE \emph{after} the head split and \emph{before} the score matmul, to
+$Q$ and $K$ only. Applying it before the split rotates across head boundaries;
+applying it to $V$ makes retrieved content position-dependent. Both are shapes
+that work.
+\end{pitfall}
+
+\section{How to verify any of this}
+
+Interviewers care about your debugging method more than about whether you got it
+right first time. Three checks cover almost everything, in increasing strength.
+
+\textbf{Shapes.} Necessary, never sufficient --- as the head-split pitfall shows.
+
+\textbf{Reduction to a known case.} Set $H = 1$ and your multi-head code must
+equal single-head attention. Set $G = H$ and GQA must equal MHA. Set the mask to
+all-ones and causal attention must equal bidirectional. Each of these is one
+line and catches a whole class of bug.
+
+\textbf{Comparison against a reference.} PyTorch's fused
+scaled-dot-product attention computes the same function with a single kernel.
+Agreement to $10^{-5}$ in fp32 is the standard you want.
+
+\begin{example}{Localising a wrong attention output}{localise}
+Your implementation runs, shapes are right, and the output disagrees with the
+fused reference by a relative error of $0.4$. Work from the outside in.
+
+\emph{Is it the mask?} Run with the mask removed on both sides. If they now
+agree, the bug is in the mask; if not, it is upstream.
+
+\emph{Is it the scale?} Take the ratio of your scores to the reference's before
+the softmax. A constant ratio of $\sqrt{d_h}$ or $\sqrt{d}$ localises it
+immediately.
+
+\emph{Is it the head split?} Set $H = 1$. If the disagreement vanishes, the
+per-head reshape is wrong --- with one head there is nothing to reorder.
+
+\emph{Is it causality?} Change one token late in the sequence and check that no
+earlier position's output moves. This is a behavioural test rather than a
+numerical one, and it catches leaks that a norm comparison can miss.
+
+Each step is one line and rules out a whole family. Narrating this sequence is
+worth more in an interview than getting it right silently.
+\end{example}
+
+\begin{keyidea}
+Testing by reduction --- forcing your general code into a case whose answer you
+already know --- is the highest-yield debugging technique in ML coding, and it
+costs one line. It works because it turns ``is this right?'' into ``are these two
+things equal?''
+\end{keyidea}
+
+\section*{Practice}
+
+Modules 7 and 8 of the course implement everything above and check it against
+torch's fused kernel. Do them from an empty file with autocomplete disabled,
+twice, on separate days. The second attempt is the one that tells you whether
+you have it.
+
+\section*{Terms to know}
+
+\texttt{view} versus \texttt{reshape} versus \texttt{permute}; contiguity and
+stride; head split and merge; \texttt{masked\_fill}; expansion for GQA;
+reduction test; interleaved versus split-half RoPE; upcast in a norm.
+
+\bigskip
+
+You have a working block. The next chapter stacks it into a language model ---
+and then breaks it, because the second-most-asked ML coding interview hands you
+someone else's transformer with the bugs already in it.
+
+\exercisesection
+\begin{exlist}
+  \item For $B=2$, $S=8$, $d=64$, $H=4$: write the shape after each of the five
+    steps of the routine. Which step is the only one that changes the number of
+    elements?
+  \item Explain why \texttt{q.view(B, H, S, dh)} produces the right shape and
+    the wrong tensor, in terms of what \texttt{view} does to memory.
+  \item You suspect the scale factor. Describe a single-line diagnostic that
+    distinguishes ``divided by $\sqrt{d}$ instead of $\sqrt{d_h}$'' from ``forgot
+    to divide at all,'' without reading the code.
+  \item Write the reduction tests that verify (a) your GQA equals MHA when
+    $G = H$, and (b) your causal attention equals bidirectional attention when
+    the mask is removed. Why is (a) insufficient on its own to validate GQA?
+  \item Your RMSNorm places $\epsilon$ outside the square root:
+    $x/(\sqrt{\mathrm{mean}(x^2)}+\epsilon)$. For what magnitude of activation
+    does this differ materially from the standard form, and in which direction?
+  \item \textbf{(Harder.)} A model gives correct-looking outputs at training
+    time and degrades badly during generation past position 512, which is where
+    training sequences ended. Attention, norms, and the FFN are all verified
+    against references. Name two candidate causes from
+    Chapter~\ref{ch:anatomy} and describe an experiment that distinguishes them.
+  \item \textbf{(Harder.)} Suppose you write GQA and test it only against your
+    own \texttt{expand\_kv}. Construct a specific wrong implementation of
+    \texttt{expand\_kv} such that the test passes and the model is wrong, and
+    say what property of the test made this possible.
+\end{exlist}

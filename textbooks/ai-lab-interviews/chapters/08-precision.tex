@@ -1,0 +1,354 @@
+\chapter{Precision and Numerical Stability}\label{ch:precision}
+
+\begin{bridge}
+The last chapter's equations assumed real numbers. The hardware provides
+sixteen-bit approximations to them, and sometimes eight. This chapter is about
+which sixteen bits, where the exceptions live, and the two or three places where
+the approximation stops being harmless --- which turn out to be exactly the
+places every fast attention kernel has to handle carefully.
+\end{bridge}
+
+\section{The formats}
+
+\begin{table}[htbp]
+\centering
+\caption{The formats that matter, with machine epsilon $2^{-m}$ for $m$ mantissa
+bits --- what \texttt{torch.finfo} reports.}
+\label{tab:formats}
+\begin{tabular}{@{}lrrrrr@{}}
+\hline\noalign{\smallskip}
+\textbf{Format} & \textbf{Bits} & \textbf{Exp} & \textbf{Mant} &
+\textbf{Max} & \textbf{Rel.\ prec.} \\
+\noalign{\smallskip}\hline\noalign{\smallskip}
+fp32       & 32 & 8 & 23 & $3.4\times10^{38}$ & $1.2\times10^{-7}$ \\
+tf32       & 19 & 8 & 10 & $3.4\times10^{38}$ & $9.8\times10^{-4}$ \\
+bf16       & 16 & 8 & 7  & $3.4\times10^{38}$ & $7.8\times10^{-3}$ \\
+fp16       & 16 & 5 & 10 & $6.5\times10^{4}$  & $9.8\times10^{-4}$ \\
+fp8 E4M3   & 8  & 4 & 3  & $448$              & $1.25\times10^{-1}$ \\
+fp8 E5M2   & 8  & 5 & 2  & $5.7\times10^{4}$  & $2.5\times10^{-1}$ \\
+\noalign{\smallskip}\hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/precision-formats.pdf}
+\caption{The same 16 bits, split two ways. fp16 buys mantissa; bf16 buys
+exponent. The choice is not ``more precise'' versus ``less precise'' but
+``resolution'' versus ``range,'' and deep learning needed range.}
+\label{fig:formats}
+\end{figure}
+
+\subsection{Why bf16 beat fp16}
+
+Both are sixteen bits. They spend them differently.
+
+\textbf{fp16} gives ten mantissa bits --- genuinely better resolution than bf16
+--- but only five exponent bits, so the representable range is roughly
+$6\times10^{-8}$ to $65504$. Deep-network gradients live near the bottom of that
+range and underflow to zero.
+
+\textbf{The fp16 fix was loss scaling.} Multiply the loss by a large constant
+$S$, say $2^{15}$, before the backward pass, so every gradient is scaled up into
+representable range; divide by $S$ before the optimizer step. Dynamic loss
+scaling adjusts $S$ automatically --- raise it when things are fine, halve it
+and skip the step whenever an \texttt{inf} appears. It works, and it is one more
+mechanism to get wrong.
+
+\textbf{bf16} shares fp32's eight-bit exponent, so for practical purposes
+anything representable in fp32 is representable in bf16. No underflow, no
+overflow, no loss scaling.\sidenote{Strictly the range is a hair narrower at
+both ends --- bf16 tops out at $3.3895\times10^{38}$ against fp32's
+$3.4028\times10^{38}$, and its smallest subnormal is $9.2\times10^{-41}$ against
+$1.4\times10^{-45}$. Neither has ever mattered for training.} The cost is seven
+mantissa bits: about two to three decimal digits.
+
+Two consequences interviewers like to hear.
+
+\textbf{Casting fp32 to bf16 is nearly free} --- truncate the mantissa, keep the
+exponent. That is also why the two interconvert so cheaply in hardware, and why
+mixed precision is practical at all.
+
+\textbf{The precision loss is survivable because SGD is noisy anyway.} Gradient
+noise from minibatching dwarfs bf16 rounding. What is \emph{not} survivable is
+precision loss in \textbf{reductions}, where errors accumulate across thousands
+of terms. That distinction determines the entire mixed-precision recipe.
+
+\begin{pitfall}
+Saying ``bf16 is less precise, so it is worse'' misses the trade. Say what it
+buys: precision for range, which removes an entire class of failure and an
+entire piece of machinery (loss scaling) along with it.
+\end{pitfall}
+
+\section{What mixed precision keeps in fp32}
+
+\begin{itemize}
+  \item \textbf{fp32 master weights.} Updates are often far smaller than the
+    weights. With seven mantissa bits, adding $10^{-4}$ to $1.0$ rounds back to
+    $1.0$ --- the update vanishes entirely. The master copy exists so that small
+    updates can accumulate.
+  \item \textbf{fp32 optimizer moments.} Same argument.
+  \item \textbf{bf16 forward and backward.} This is where the speed comes from:
+    tensor cores and halved memory traffic.
+  \item \textbf{fp32 reductions.} Norm statistics, softmax denominators, loss
+    reductions.
+\end{itemize}
+
+Net: $4 + 2 + 2 + 8 = 16$ bytes per parameter, exactly the same as pure fp32.
+Mixed precision buys throughput, not memory --- a point worth making out loud,
+because it surprises people and it is the same 16 from
+Chapter~\ref{ch:accounting}.
+
+\subsection{The measurement that makes the rule concrete}
+
+The reduction rule sounds like folklore until you run it. Sum 8192 copies of
+$1.0$ with a bf16 accumulator and the answer is exactly $256.0$.
+
+The mechanism is worth stating precisely. bf16 has seven mantissa bits, so the
+gap between representable numbers just above $256$ is $256 \cdot 2^{-7} = 2$.
+Once the running sum reaches $256$, adding $1$ lands exactly halfway between
+$256$ and $258$, and round-to-nearest-even returns $256$. Every subsequent
+addition does the same. The accumulator is stuck, permanently, at $2^8$.
+
+\begin{keyidea}
+An accumulator stops accumulating when the increment falls below half the
+spacing at the running total's magnitude. For a $b$-bit mantissa that happens at
+about $2^{b+1}$ increments. Seven mantissa bits means a bf16 sum of ones
+saturates at 256 --- which is why softmax denominators, norm statistics, and
+loss reductions are computed in fp32 no matter what the matmuls are doing.
+\end{keyidea}
+
+\section{fp8}
+
+Two formats, because one set of trade-offs does not fit both directions:
+
+\begin{itemize}
+  \item \textbf{E4M3} --- more mantissa, max $448$. Forward-pass activations and
+    weights, which are bounded.
+  \item \textbf{E5M2} --- more exponent, max $57344$. Gradients, which have far
+    wider dynamic range.
+\end{itemize}
+
+fp8 training needs \textbf{scaling factors} maintained alongside the tensors,
+because four exponent bits cannot cover the range alone. The original recipe
+(NVIDIA's Transformer Engine) used per-tensor delayed scaling: one scale per
+tensor, updated from a history of recent maxima. That bookkeeping is what made
+fp8 training hard, and why it took several hardware generations to become
+practical.
+
+The state of the art moved to finer-grained scales. DeepSeek-V3 --- the first
+frontier-scale model with a public account of fp8 pretraining --- used block-wise
+scaling (per $128\times128$ weight block, per $1\times128$ activation tile) with
+fp32 accumulation. Blackwell-generation hardware bakes the same idea in as
+\textbf{microscaling} formats: MXFP8 and MXFP4 attach a shared power-of-two scale
+to every block of 32 elements, so what used to be software bookkeeping is now a
+hardware datatype.
+
+\subsection{Why fine-grained scaling helps, and why the usual answer is wrong}
+
+\begin{pitfall}
+The story you will hear is ``one scale per tensor means a single outlier crushes
+the resolution of everything else.'' That is emphatically true of \emph{integer}
+formats --- it is the entire reason int8 quantisation lives or dies on block
+size. It is \emph{not} how floating point fails. fp8 carries a private exponent
+per element, so its relative precision is roughly scale-invariant, and a
+tensor-wide scale set by a $1000\times$ outlier still leaves ordinary values
+with their full three mantissa bits.
+\end{pitfall}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/fp8-scaling-granularity.pdf}
+\caption{Measured, not asserted. With a $100\times$ outlier present, int8 error
+falls from 48\% at per-tensor scaling to 4\% at block 32, while fp8 sits flat
+near 2.2\% at every block size. Sweeping outlier magnitude tells the same story:
+int8 degrades, fp8 does not.}
+\label{fig:fp8}
+\end{figure}
+
+So what does fine-grained fp8 scaling actually buy? Two things, neither of them
+the outlier story.
+
+\textbf{Range, not resolution.} E4M3 bottoms out at $2^{-9}$. A scale chosen for
+the block maximum pushes the smallest values toward that floor, and anything
+below it flushes to zero. Smaller blocks keep each group's values nearer the
+middle of the range.
+
+\textbf{Accumulation.} This is the real fight. Tensor cores accumulate fp8
+products at reduced internal precision, so long dot products lose bits no matter
+how well the inputs were scaled --- the saturating-accumulator problem from the
+last section, one format further down. DeepSeek-V3's answer was to
+promote partial sums into fp32 CUDA cores at a fixed interval, and the block
+structure exists partly to make that promotion cheap.
+
+\begin{keyidea}
+``For int8 it is about outliers eating the range; for fp8 it is about the
+accumulator.'' One sentence, and it is ahead of the standard answer.
+\end{keyidea}
+
+For \emph{inference}, fp8 is much easier: weights are static, so scales are
+computed offline. That asymmetry is why fp8 serving arrived well before fp8
+training and is now routine in production.
+
+\section{Stability}
+
+\subsection{Max-subtracted softmax}
+
+Softmax is invariant to a constant shift:
+\begin{equation}
+  \mathrm{softmax}(x)_i = \frac{e^{x_i-c}}{\sum_j e^{x_j-c}}
+\end{equation}
+for any $c$, since the factor $e^{-c}$ cancels. Choosing $c = x_{\max}$ makes the
+largest exponent $e^0 = 1$, so nothing overflows, and the denominator is at least
+$1$, so nothing divides by zero.
+
+\begin{pitfall}
+``Subtract the max for stability'' and stop is a half answer. Say \emph{which}
+instability: $e^x$ overflows at $x \approx 88$ in fp32, and attention logits
+reach that easily in a large model --- particularly if someone dropped the
+$1/\sqrt{d_h}$.
+\end{pitfall}
+
+\subsection{log-sum-exp}
+
+\begin{equation}
+  \log\sum_i e^{x_i} = x_{\max} + \log\sum_i e^{x_i - x_{\max}}.
+\end{equation}
+
+Same trick, and it lets you compute a log-probability without ever materialising
+the probability. Compare the two routes:
+
+\texttt{log(softmax(x))} forms a probability that may be $10^{-30}$, then takes
+its log. The small value has already lost most of its significant digits ---
+worse, an underflow to exactly zero gives $-\infty$.
+
+\texttt{x - logsumexp(x)} never forms the small number at all.
+
+This is why \texttt{F.log\_softmax} exists as a separate function, and why
+\texttt{F.cross\_entropy} takes logits rather than probabilities. When an
+interviewer asks why the API is shaped that way, this is the answer.
+
+\subsection{Online softmax}
+
+The stable softmax above needs two passes: one to find $x_{\max}$, one to
+accumulate the denominator. The online version fuses them, and it is the
+mathematical core of FlashAttention.
+
+\begin{theorem}{Online softmax recurrence}{online}
+Maintain a running maximum $m_k$ and running denominator
+$d_k = \sum_{j \le k} e^{x_j - m_k}$. On seeing $x_{k+1}$,
+\begin{align}
+  m_{k+1} &= \max(m_k,\, x_{k+1}), \\
+  d_{k+1} &= d_k\, e^{m_k - m_{k+1}} + e^{x_{k+1} - m_{k+1}}.
+\end{align}
+\end{theorem}
+
+\begin{proof}
+Expand the definition at $k+1$ and split off the new term:
+\begin{align}
+  d_{k+1} &= \sum_{j=1}^{k+1} e^{x_j - m_{k+1}}
+    = e^{x_{k+1}-m_{k+1}} + \sum_{j=1}^{k} e^{x_j - m_{k+1}}.
+\end{align}
+Write $x_j - m_{k+1} = (x_j - m_k) + (m_k - m_{k+1})$ and pull the constant
+second factor out of the sum:
+\begin{align}
+  \sum_{j=1}^{k} e^{x_j - m_{k+1}}
+    &= e^{m_k - m_{k+1}} \sum_{j=1}^{k} e^{x_j - m_k}
+     = d_k\, e^{m_k - m_{k+1}}.
+\end{align}
+\end{proof}
+
+The factor $e^{m_k - m_{k+1}}$ \emph{rescales the accumulated sum} to the new
+maximum, and equals $1$ whenever the maximum has not changed --- which is most
+steps, so the correction is nearly free in practice and exactly correct when it
+fires.
+
+\begin{keyidea}
+The same rescaling applies to the weighted \emph{output} accumulator, not only
+the denominator. That one extra line is the step from ``online softmax'' to
+``FlashAttention'': it is what allows key and value tiles to be streamed without
+ever materialising the $S \times S$ score matrix.
+\end{keyidea}
+
+This derivation is a favourite because it takes two minutes on a whiteboard and
+separates people who read the FlashAttention abstract from people who read the
+paper. Practise producing it cold.
+
+\subsection{The rest of the stability checklist}
+
+\begin{itemize}
+  \item \textbf{Norms in fp32}, for the reduction reason above.
+  \item \textbf{QK-norm.} Normalising $Q$ and $K$ before the score matmul bounds
+    attention logits and prevents the entropy collapse behind some large-model
+    loss spikes.
+  \item \textbf{Gradient clipping.} Bounds the damage one bad batch can do.
+  \item \textbf{$\epsilon$ inside the square root}:
+    $\sqrt{\sigma^2 + \epsilon}$, not $\sqrt{\sigma^2} + \epsilon$. Different
+    behaviour for small inputs, and a real bug in a few published
+    implementations.
+  \item \textbf{Chunked cross-entropy.} The $b \times S \times V$ logit tensor in
+    fp32 is often the largest activation in a training step; computing the loss
+    in chunks avoids materialising it at once.
+\end{itemize}
+
+\begin{pitfall}
+Loss scaling and gradient clipping solve unrelated problems. Loss scaling moves
+gradients \emph{into} representable range for fp16; clipping bounds their
+magnitude for stability, and would be needed in fp64. Conflating them is a
+common and expensive slip.
+\end{pitfall}
+
+\section*{Practice}
+
+Module 17 develops this material; module 18 implements five short functions ---
+stable softmax, logsumexp, log-softmax, the online denominator, and the online
+weighted sum --- and, importantly, \emph{measures} the failures rather than
+asserting them. It prints the exact logit scale at which naive softmax stops
+being finite, and the exact value at which a bf16 accumulator stops
+accumulating. Numbers you have watched go wrong are recalled differently from
+numbers you have read about.
+
+\section*{Terms to know}
+
+Mantissa and exponent; machine epsilon; dynamic range; loss scaling; master
+weights; reduction; tf32; E4M3 and E5M2; delayed scaling; block-wise and
+microscaling formats; accumulator promotion; shift invariance; log-sum-exp;
+online softmax; running maximum; rescaling factor; QK-norm; chunked
+cross-entropy.
+
+\bigskip
+
+You now have a run that is numerically sound and, at any interesting scale, too
+large for the device it is on. Before we split it across many devices, one
+question needs answering: how large \emph{should} it be? That is the scaling-law
+chapter.
+
+\exercisesection
+\begin{exlist}
+  \item An fp16 gradient has magnitude $10^{-8}$. What happens to it, and what
+    value of loss scale $S$ would be enough to make it representable with room
+    to spare?
+  \item Show that adding $1.0$ to $256.0$ in bf16 returns $256.0$, by computing
+    the spacing between representable numbers at that magnitude. At what running
+    total does the same failure begin for fp16?
+  \item Someone proposes bf16 master weights to save 2 bytes per parameter.
+    Using the previous exercise's reasoning, at what ratio of update magnitude
+    to weight magnitude does the update stop having any effect?
+  \item Derive the log-sum-exp identity. Then explain why subtracting
+    \texttt{logsumexp} from the logits is better conditioned than taking the
+    log of a softmax, for a logit 40 below the maximum.
+  \item Reproduce the online softmax proof from memory. Then extend it: write
+    the update for a running weighted sum $o_k = \sum_{j\le k} e^{x_j-m_k} v_j$
+    and identify which line of FlashAttention it corresponds to.
+  \item An interviewer claims fp8 needs block scaling ``because outliers destroy
+    the resolution of the other values.'' Give the counterargument in three
+    sentences, and name the format for which their claim \emph{is} correct.
+  \item \textbf{(Harder.)} A model trains stably in bf16 and diverges in fp16
+    with static loss scale $2^{16}$. Give two distinct mechanisms that would
+    produce this, and the diagnostic that separates them.
+  \item \textbf{(Harder, cross-chapter.)} Using Chapter~\ref{ch:accounting}'s
+    activation arithmetic: for $b=8$, $S=4096$, $V=128000$, compute the fp32
+    logit tensor's size, then the size if the loss is computed in 8 chunks
+    along the sequence. What is the compute cost of the change, and why does
+    the backward pass complicate it?
+\end{exlist}

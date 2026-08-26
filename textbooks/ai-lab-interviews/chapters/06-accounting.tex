@@ -1,0 +1,381 @@
+\chapter{Model Accounting}\label{ch:accounting}
+
+\begin{bridge}
+Every bug in the last chapter was caught by comparing a measured number against
+a predicted one. This chapter builds the predictions: how many parameters a
+model has, how many operations it costs, how many bytes it occupies, and how
+those three quantities constrain each other. There are about eight formulas
+here, and once they are automatic an entire category of interview question
+becomes mental arithmetic.
+\end{bridge}
+
+There is a specific moment in a technical discussion where a candidate either
+lands or does not. The interviewer asks whether you could fine-tune a 70B model
+on one node, and you either produce a number with the arithmetic attached, or
+you say ``it depends.''
+
+Both are true. Only one is evidence.
+
+\section{Parameters}
+
+\begin{keyidea}
+\begin{equation}
+  N \approx 12Ld^2 + Vd.
+\end{equation}
+Twelve $d^2$ per layer --- four for attention, eight for the feed-forward
+network --- plus the embedding table.
+\end{keyidea}
+
+The four comes from $W_Q, W_K, W_V, W_O$, each $d \times d$. The eight comes
+from the FFN's conventional $4d$ hidden width, giving $d \times 4d$ up and
+$4d \times d$ down. A SwiGLU FFN has three matrices rather than two, but the
+hidden width is conventionally shrunk to $\tfrac{2}{3} \cdot 4d$ precisely so
+that $3 \times \tfrac{8}{3}d^2 = 8d^2$ still holds --- the constant survives the
+architecture change by construction.
+
+Three corrections, in the order they matter.
+
+\textbf{GQA subtracts.} $W_K$ and $W_V$ shrink by $G/H$, so the attention term
+becomes $2d^2(1 + G/H)$ instead of $4d^2$. At $G/H = 1/8$ that is $2.25d^2$, a
+15\% cut to the whole layer.
+
+\textbf{Norm parameters are $2d$ per layer.} Negligible. Mention them and stop
+--- naming a term and dismissing it with a reason is worth more than either
+including it or forgetting it.
+
+\textbf{MoE multiplies the FFN term} by the expert count while leaving per-token
+FLOPs at top-$k$. This is the whole point of MoE and the subject of
+Chapter~\ref{ch:moe}.
+
+\begin{table}[htbp]
+\centering
+\caption{Estimates against reality. The goal is 10\%, narrated, not exactness.}
+\label{tab:paramest}
+\begin{tabular}{@{}lrrrrr@{}}
+\hline\noalign{\smallskip}
+\textbf{Model} & $L$ & $d$ & $12Ld^2$ & \textbf{Estimate} & \textbf{Actual} \\
+\noalign{\smallskip}\hline\noalign{\smallskip}
+GPT-2 small & 12 & 768  & 85\,M   & 124\,M & 124\,M \\
+Llama-2 7B  & 32 & 4096 & 6.44\,B & 6.6\,B & 6.7\,B \\
+Llama-2 70B & 80 & 8192 & 64.4\,B & 64.7\,B & 69\,B \\
+\noalign{\smallskip}\hline
+\end{tabular}
+\end{table}
+
+The 70B gap is instructive: GQA subtracts, and a wider-than-$8d^2$ FFN adds back
+more. Two corrections in opposite directions, netting $+4$B.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/params-breakdown.pdf}
+\caption{Where the parameters live. The embedding table is 31\% of GPT-2 small
+and under 1\% of Llama-2 70B --- which is why $Vd$ matters enormously for a
+small model and is a rounding error for a large one.}
+\label{fig:params}
+\end{figure}
+
+\begin{keyidea}
+The embedding term $Vd$ is linear in $d$; the body term $12Ld^2$ is quadratic
+and multiplied by depth. Scale a model up and the embedding vanishes as a
+fraction. That single observation tells you when you may drop the term and when
+you may not, without memorising a table.
+\end{keyidea}
+
+\section{FLOPs}
+
+\begin{keyidea}
+\begin{equation}
+  C \approx 6ND
+\end{equation}
+for $N$ parameters and $D$ training tokens. Inference is the forward pass
+alone: $2N$ per token.
+\end{keyidea}
+
+The six decomposes cleanly, and being able to decompose it is the actual
+question.
+
+\textbf{Two for the forward pass.} Every parameter appears in one multiply and
+one add per token. A matmul of $(n \times k)$ by $(k \times m)$ costs $2nkm$
+FLOPs by the same logic.
+
+\textbf{Four for the backward pass.} Chapter~\ref{ch:gradients} established that
+a matmul node has two backward matmuls --- one for the input gradient, one for
+the parameter gradient --- each the same cost as the forward. Hence $2 \times 2$.
+
+\begin{pitfall}
+$6ND$ \emph{excludes} the attention score computation, which is $O(S^2)$ rather
+than $O(N)$. With causal masking the attention term is about $6LSd$ per token,
+a fraction $S/(12d)$ of the parameter FLOPs. At $S = 4096$, $d = 8192$ that is
+4\% --- ignorable. At $S = 131072$ and the same $d$ the ratio is $1.3$, so
+attention \emph{exceeds} the parameter term. The complete answer names the rule
+and its exclusion in the same breath.
+\end{pitfall}
+
+Without a causal mask the same count is $12LSd$, since you would compute the
+full $S \times S$ score matrix rather than half of it. Both conventions appear
+in the literature. Say which you are using.
+
+\begin{example}{How long does a pretraining run take?}{runtime}
+Llama-2-70B: $N = 7\times10^{10}$, $D = 2\times10^{12}$ tokens.
+\[
+  C = 6 \times 7\times10^{10} \times 2\times10^{12} = 8.4\times10^{23}\ \text{FLOPs}.
+\]
+On 1024 H100s at roughly $990$\,TFLOP/s dense bf16 peak, at 40\% model FLOPs
+utilisation:
+\[
+  1024 \times 9.9\times10^{14} \times 0.4 = 4.1\times10^{17}\ \text{FLOP/s},
+\]
+\[
+  t = \frac{8.4\times10^{23}}{4.1\times10^{17}} \approx 2.0\times10^{6}\ \text{s}
+  \approx 24\ \text{days}.
+\]
+Three multiplications and a division, all in scientific notation, none requiring
+a calculator.
+\end{example}
+
+\subsection{MFU is the number to have an opinion about}
+
+\begin{definition}{Model FLOPs utilisation}{mfu}
+The ratio of FLOPs the model mathematically requires to FLOPs the hardware could
+have performed in the same wall-clock time at peak. It counts only useful
+arithmetic --- recomputation during gradient checkpointing does not count toward
+the numerator, which is why MFU is lower than raw utilisation and is the more
+honest number.
+\end{definition}
+
+Thirty to fifty percent is a well-tuned large run. Below 20\% something is
+wrong, usually communication, a batch that is too small, or a bad parallelism
+configuration. Above 60\% is exceptional. Quoting a range unprompted signals
+that you have looked at a real training dashboard, which is exactly the
+inference the interviewer is trying to make.
+
+\section{Memory}
+
+Compute determines how long. Memory determines whether it runs at all, and it is
+the more common interview question because the answer is more often ``no.''
+
+\subsection{Training}
+
+\begin{table}[htbp]
+\centering
+\caption{Per-parameter training state, standard bf16 mixed precision.}
+\label{tab:bytes}
+\begin{tabular}{@{}lr@{}}
+\hline\noalign{\smallskip}
+\textbf{Item} & \textbf{Bytes} \\
+\noalign{\smallskip}\hline\noalign{\smallskip}
+fp32 master weights          & 4 \\
+bf16 working weights         & 2 \\
+bf16 gradients               & 2 \\
+Adam first moment (fp32)     & 4 \\
+Adam second moment (fp32)    & 4 \\
+\noalign{\smallskip}\hline\noalign{\smallskip}
+\textbf{Total}               & \textbf{16} \\
+\noalign{\smallskip}\hline
+\end{tabular}
+\end{table}
+
+Sixteen bytes per parameter, before a single activation. A 7B model needs
+112\,GB of state, which is why full fine-tuning a 7B on one 80\,GB GPU does not
+work --- and why that question gets asked constantly.
+
+\begin{pitfall}
+The pure-fp32 setup is \emph{also} 16 bytes per parameter: 4 for weights, 4 for
+gradients, 4 and 4 for the moments. Mixed precision buys throughput, not memory.
+Candidates routinely quote 16 as though it were the fp32 number and the bf16
+number were 8, which gets the arithmetic and the reasoning wrong at once.
+\end{pitfall}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/training-memory.pdf}
+\caption{Training memory for a 7B model under five strategies against an 80\,GB
+line. Only the strategies that remove optimizer state --- sharding it across
+devices, quantising it, or not having it at all --- move the needle, because it
+is half the total.}
+\label{fig:trainmem}
+\end{figure}
+
+\subsection{Activations}
+
+\begin{equation}
+  M_{\text{act}} \approx s \cdot b \cdot S \cdot d \cdot L,
+\end{equation}
+with $s$ somewhere between 10 and 30 bytes per element-position, depending on
+what the implementation stores and whether attention is fused. The constant is
+not worth memorising. Three things about it are.
+
+\textbf{It is the only term that scales with batch and sequence.} Everything else
+scales with $N$. So when you run out of memory, this is the term you attack
+first, and reducing the batch is the first thing to try.
+
+\textbf{Gradient checkpointing cuts it to $O(\sqrt{L})$} for roughly 33\% more
+compute. Store activations at $K$ evenly spaced layers and recompute the rest;
+memory is $O(L/K + K)$, minimised at $K = \sqrt{L}$.
+
+\textbf{The logit tensor is often the single largest activation.} It is
+$b \times S \times V$ in fp32: at $b=8$, $S=4096$, $V=128000$ that is 16\,GB for
+one tensor. Chunked and fused cross-entropy implementations exist entirely
+because of this line.
+
+\subsection{Inference}
+
+Weights plus cache. Activations are small, because only one layer's worth exists
+at a time rather than the whole forward pass.
+
+\begin{equation}
+  \text{KV bytes} = 2 \cdot L \cdot G \cdot d_h \cdot b \cdot S \cdot
+  \text{bytes per element}.
+\end{equation}
+The leading 2 is K and V. $G$ rather than $H$ is the entire benefit of GQA.
+
+\begin{example}{Serving Llama-2-70B at 128k context}{serve70b}
+Weights in bf16: 140\,GB. That is already two 80\,GB GPUs.
+
+Cache per token: $2 \times 80 \times 8 \times 128 \times 2 = 327{,}680$ bytes,
+about $0.33$\,MB.
+
+At 128k context: $0.33\,\text{MB} \times 131072 \approx 43$\,GB
+\emph{per sequence}.
+
+So two GPUs hold the weights with 20\,GB spare, which serves zero full-context
+sequences. Four GPUs leaves about 180\,GB of headroom --- roughly four
+concurrent requests. This single calculation is why KV quantisation and paged
+attention exist, and it is the argument of Chapter~\ref{ch:inference}.
+\end{example}
+
+For an MLA model the $2 \cdot G \cdot d_h$ factor is replaced by the cached
+latent width. DeepSeek-V3 stores 576 elements per layer per token against 2048
+for a GQA-8 model at head dimension 128 --- a $3.6\times$ reduction, and exactly
+the arithmetic that motivated the design.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/kv-cache-growth.pdf}
+\caption{KV cache against context length and against batch size, for MHA, GQA
+and MQA. The cache is linear in both, so the product is what exhausts a device
+--- long context and large batch are the same problem twice.}
+\label{fig:kvgrowth}
+\end{figure}
+
+\section{Arithmetic intensity}
+
+The concept that ties compute and memory together, and the highest-leverage idea
+in inference systems.
+
+\begin{definition}{Arithmetic intensity}{ai}
+FLOPs performed per byte moved from memory:
+$I = \text{FLOPs} / \text{bytes read}$. Compare it against the hardware's ratio
+of peak FLOP/s to memory bandwidth --- the \emph{ridge point}. Below the ridge
+you are memory-bound; above it, compute-bound.
+\end{definition}
+
+For an H100, the ridge is roughly $990/3.35 \approx 295$ FLOP per byte. That is
+a startling number the first time you compute it: the machine can do nearly
+three hundred arithmetic operations in the time it takes to fetch one byte. Any
+computation that does less than that per byte is waiting on memory, and adding
+FLOP/s to the machine would not help it at all.
+
+\textbf{Prefill} processes many tokens against each weight read, so intensity is
+roughly the number of tokens in the batch --- thousands. Compute-bound.
+
+\textbf{Decode} reads every weight to produce one token per sequence, so
+intensity is roughly the batch size. At batch 32 you are two orders of magnitude
+below the ridge. Deeply memory-bound.
+
+\begin{keyidea}
+Decode is memory-bandwidth-bound at every realistic batch size. This one fact
+explains continuous batching, GQA and MQA, weight-only quantisation, and
+speculative decoding simultaneously --- all four are ways of getting more useful
+work out of the same bytes moved. Being able to derive it on a whiteboard is
+worth more than knowing any of the four techniques individually.
+\end{keyidea}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/roofline-decode.pdf}
+\caption{The H100 roofline with prefill and several decode batch sizes placed by
+arithmetic intensity. Decode sits on the diagonal --- the memory-bound region
+--- which means its throughput is set by bandwidth, and doubling batch size
+nearly doubles tokens per second at almost no cost in latency.}
+\label{fig:roofline}
+\end{figure}
+
+\section{Doing this out loud}
+
+The arithmetic is the easy half. The delivery has three rules.
+
+\textbf{Round aggressively and say so.} $12Ld^2$, not the exact count. Two bytes
+per parameter. $10^9$ for a billion rather than $2^{30}$. The interviewer wants
+the structure; if they want precision they will ask, and you can add correction
+terms then.
+
+\textbf{Say the units out loud as you go.} Most arithmetic errors under pressure
+are unit errors, and narrating ``bytes per parameter, times parameters, gives
+bytes'' catches them before they land.
+
+\textbf{Name the term you are dropping.} ``I am ignoring activations, which
+would add maybe 20\,GB at this batch size'' is a strictly better answer than one
+that silently omits them, even when the number is identical.
+
+\begin{example}{Can I full-fine-tune a 7B on one 80\,GB GPU?}{ft7b}
+No --- 16 bytes per parameter is 112\,GB before activations.
+
+Then keep going, because the follow-up is always ``what would you do instead?''
+Quantising the Adam moments to 8 bits takes optimizer state from 8 bytes per
+parameter to 2, so the total drops to 10 --- 70\,GB plus activations, tight but
+survivable with aggressive checkpointing and a small batch. LoRA is the real
+answer: the base model stays frozen in bf16 at 14\,GB, and adapter state is
+megabytes.
+
+Notice the shape of that answer. A number, the reason, then two alternatives
+ranked by how well they work. The number alone would have been a worse answer
+even though it was the thing asked.
+\end{example}
+
+\section*{Practice}
+
+Module 13 develops these formulas and module 14 drills them under a clock: 20
+prompts in 150 seconds, at 85\%. Clear it twice, then return a week later. This
+is the module whose decay you will notice most sharply, because none of it is
+conceptual --- it is entirely recall and speed.
+
+\section*{Terms to know}
+
+$12Ld^2$; $6ND$; $2N$ per token; bytes per parameter; master weights; optimizer
+state; activation memory; gradient checkpointing; the logit tensor; KV cache;
+arithmetic intensity; ridge point; roofline; MFU; memory-bound versus
+compute-bound.
+
+\bigskip
+
+You now have the arithmetic to say what a training run costs. The next part
+spends it: what the optimizer does with those bytes, what happens when the
+numbers stop being exact, and what to do when the model no longer fits on one
+device.
+
+\exercisesection
+\begin{exlist}
+  \item Estimate the parameter count of a model with $L = 48$, $d = 6144$,
+    $V = 100352$. Which term dominates, and by what ratio?
+  \item The same model uses GQA with $H = 48$ and $G = 8$. Recompute the
+    attention term and state the change as a percentage of total parameters.
+  \item A run trains a 13B model on 3T tokens. Compute the total FLOPs. On 512
+    H100s at 35\% MFU, how many days?
+  \item At $d = 4096$, at what sequence length does the attention FLOP term
+    equal half the $6ND$ term? Show the algebra, not just the number.
+  \item You have 80\,GB. What is the largest model you can (a) full-fine-tune
+    with Adam, (b) LoRA-fine-tune, (c) serve in bf16 at batch 1 and 8k context?
+    State your assumptions for each.
+  \item A colleague reports 12\% MFU on a 70B run. List four candidate causes
+    ranked by how likely they are, and give the measurement that would
+    distinguish the top two.
+  \item \textbf{(Harder.)} Derive the $O(\sqrt{L})$ result for gradient
+    checkpointing: with $K$ evenly spaced checkpoints, write the memory cost,
+    minimise over $K$, and state the recompute overhead at the optimum.
+  \item \textbf{(Harder, cross-chapter.)} Using Chapter~\ref{ch:assembling}'s
+    $\ln V$ check and this chapter's arithmetic: a 7B model reports a step-0
+    loss of $10.4$ and a step time of 400\,ms at batch $2^{20}$ tokens on 256
+    H100s. Is the loss plausible, and what MFU does the step time imply? Which
+    of the two numbers would worry you more?
+\end{exlist}

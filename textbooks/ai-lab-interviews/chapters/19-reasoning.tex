@@ -1,0 +1,236 @@
+\chapter{Reasoning and Test-Time Compute}\label{ch:reasoning}
+
+\begin{bridge}
+Chapter~\ref{ch:scaling} treated capability as a function of training compute.
+This chapter is about the axis that was added afterwards: leave the model alone
+and let it spend more compute on the question in front of it. The economics, the
+training recipe, and the evaluation practice all change --- and the evaluation
+part is where most people overclaim.
+\end{bridge}
+
+\section{A third axis}
+
+Pretraining compute is paid once and amortised over every query forever.
+Test-time compute is paid on every single query, by every user, for as long as
+the model is deployed.
+
+\begin{keyidea}
+A lab weighing the two is comparing a capital cost against an operating cost.
+That framing explains the deployment pattern immediately: train an expensive
+reasoning model, then distil it into something cheap to run --- because the
+capital cost is spent once and the operating cost is not.
+\end{keyidea}
+
+\section{RLVR: what actually changed}
+
+The recipe that produced this generation of models is \emph{simpler} than the
+one it replaced.
+
+\begin{table}[htbp]
+\centering
+\caption{RLHF against RLVR. The first row causes every other row.}
+\label{tab:rlvr}
+\small
+\begin{tabular}{@{}lll@{}}
+\hline\noalign{\smallskip}
+ & \textbf{RLHF} & \textbf{RLVR} \\
+\noalign{\smallskip}\hline\noalign{\smallskip}
+Reward source   & a learned reward model & an automatic checker \\
+Hackable?       & yes, and reliably so   & not really \\
+Preference data & yes, at scale          & none \\
+Applies to      & anything humans rank   & anything you can verify \\
+KL to reference & essential              & much less load-bearing \\
+\noalign{\smallskip}\hline
+\end{tabular}
+\end{table}
+
+The checker is the thing that varies: does the answer match, do the tests pass.
+Because it is ground truth rather than a fitted model, it cannot be gamed by
+output that merely looks right, and the KL term stops being the only thing
+holding the policy together.
+
+The whole difficulty of RLHF is that the reward is a \emph{proxy}, so the policy
+learns to exploit it and you spend your KL budget holding it back. A checker is
+not a proxy. You can push much harder against it, for much longer, which is what
+makes the long training runs in this regime possible at all.
+
+\begin{keyidea}
+The catch is scope. RLVR needs a verifier, so it applies cleanly to mathematics,
+code, and formal tasks, and awkwardly to everything else. Extending it --- LLM
+judges, rubric rewards, unit tests generated on the fly --- is a live research
+direction, and ``how would you get verifiable rewards for \emph{this} domain?''
+is a question worth having opinions about before someone asks it.
+\end{keyidea}
+
+\section{Why the outputs get longer}
+
+Nobody rewards length. Length emerges because within an episode, spending more
+tokens raises the chance of hitting a correct answer, and the correct answer is
+the only thing being rewarded. Backtracking, restating the problem, and checking
+work are all instrumentally useful, so the policy finds them.
+
+\begin{pitfall}
+\textbf{Length is a symptom, not the mechanism.} Forcing a non-reasoning model
+to emit more tokens does not confer the capability --- the tokens have to be
+doing work. Any claim of the form ``we got reasoning by prompting for more
+steps'' should be met with a request for the accuracy curve.
+\end{pitfall}
+
+It also biases the optimizer. Because the loss is typically a mean over tokens,
+longer wrong answers get their per-token penalty diluted. This is a real,
+documented bias --- the second half of the Dr.\ GRPO critique from
+Chapter~\ref{ch:posttraining} --- and it is why implementations pay careful
+attention to whether they normalise by token count or by sequence.
+
+\section{Where the compute stops paying}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/test-time-compute.pdf}
+\caption{Two shapes to fix in your head. Accuracy against samples drawn, where
+pass@$k$ climbs steeply while majority-vote ceilings stay flat; and accuracy
+against reasoning tokens per problem, rising roughly linearly in log compute
+before saturating at different ceilings. Both panels are models, not
+measurements.}
+\label{fig:ttc}
+\end{figure}
+
+\subsection{The pass@k illusion}
+
+Draw $k$ independent samples and the chance at least one is right is
+$1-(1-p)^k$, which climbs fast. Headline ``pass@256'' numbers are real, and they
+answer a question you usually cannot ask in production: \emph{which} of those
+256 was right?
+
+\begin{keyidea}
+With a verifier you can find out, and pass@$k$ is a legitimate deployed metric.
+Without one you fall back to majority voting, which is capped by how often the
+modal answer is correct --- a ceiling that does not move no matter how many
+samples you draw. This is exactly why verifiable and open-ended domains behave
+so differently, and it is the single most common place people overclaim.
+\end{keyidea}
+
+\subsection{Diminishing returns, per problem}
+
+Accuracy rises roughly linearly in log compute and then saturates at whatever
+that problem's ceiling is. Three cases to have ready:
+
+\begin{itemize}
+  \item \textbf{Within reach} --- thinking longer converts to accuracy. The case
+    everyone pictures.
+  \item \textbf{At the edge} --- thinking longer helps, then plateaus below
+    100\%.
+  \item \textbf{Out of reach} --- thinking longer produces long, confident,
+    wrong reasoning. Compute spent here is pure loss.
+\end{itemize}
+
+\begin{pitfall}
+The third case looks exactly like the first from the outside: a long trace, a
+confident answer, tokens consumed. Nothing in the output distinguishes
+productive thinking from expensive failure, which is why a fixed budget is
+always wrong in one direction or the other.
+\end{pitfall}
+
+The practical corollary is that the interesting engineering is
+\textbf{adaptive}: decide how long to think based on the problem rather than on
+a fixed budget. Getting that decision right is worth more than a larger fixed
+budget, because a fixed budget simultaneously overspends on easy problems and
+underspends on hard ones.
+
+\section{Distillation}
+
+Supervised fine-tuning on reasoning traces from a strong model transfers a
+surprising amount of the capability at a small fraction of the training cost.
+Distilled small models beat same-size models trained with RL directly.
+
+\begin{keyidea}
+Be careful what you claim: this transfers the \emph{behaviour}, and it inherits
+the teacher's ceiling. The distilled model has not discovered anything; it has
+been shown what discovery looks like. Whether that difference matters is an open
+question --- and a good one to be thoughtful about rather than confident on.
+\end{keyidea}
+
+\section{Faithfulness}
+
+The chain of thought is not a transcript of the computation. It is text the
+model generated, which influences later tokens through the context --- genuinely
+causal, but not a window into the forward pass. Models can and do produce
+reasoning that does not reflect the actual reason for the answer.
+
+\begin{keyidea}
+This is why several labs deliberately do \textbf{not} train against the content
+of the chain of thought. Optimising the visible reasoning teaches the model to
+produce reasoning that scores well, which destroys whatever monitoring value it
+had. Keeping the CoT unoptimised so it stays usable for oversight is a real
+safety argument, and one worth being able to make in a research discussion.
+\end{keyidea}
+
+\section{How this changes evaluation}
+
+\begin{itemize}
+  \item A single accuracy number is meaningless without a compute budget
+    attached. ``83\% on AIME'' is not a claim until you say at what token budget
+    and with how many samples.
+  \item Contamination gets \emph{worse}, not better: reasoning benchmarks are
+    small, heavily discussed, and the traces themselves leak into training
+    corpora.
+  \item Comparing an RL-trained model against a distilled one at equal parameter
+    count compares two different things.
+\end{itemize}
+
+\begin{example}{Reading a reasoning benchmark table}{benchtable}
+An interviewer shows you a table. The first question to ask is what the
+inference budget was --- and asking it \emph{is} the signal.
+
+Then work down the same list as Chapter~\ref{ch:data}: was the benchmark
+published before the training cutoff; was decontamination run and described; how
+many samples, and were they aggregated by majority vote or by a verifier.
+
+Finally, name what would change your mind. A temporal holdout at a stated budget
+would; another point on the same benchmark would not.
+\end{example}
+
+\section*{Practice}
+
+Module 47 is the optional appendix module for this material. Its most useful
+exercise is to take any published reasoning result and write down the four
+things you would need to know before treating it as a capability claim.
+
+\section*{Terms to know}
+
+Test-time compute; capital versus operating cost; RLVR; verifier; reward
+hacking; length bias; token-level versus sequence-level normalisation; pass@$k$;
+majority voting; modal-answer ceiling; adaptive compute; reasoning distillation;
+teacher ceiling; chain-of-thought faithfulness; CoT monitoring.
+
+\bigskip
+
+Long reasoning traces mean long sequences, and long sequences mean the quadratic
+term from Chapter~\ref{ch:accounting} finally dominates. That is the next
+chapter.
+
+\exercisesection
+\begin{exlist}
+  \item With per-sample accuracy $p = 0.3$, compute pass@1, pass@8, and
+    pass@64. Then state what each number means operationally in a domain with a
+    verifier and in one without.
+  \item Why does majority voting have a ceiling that pass@$k$ does not?
+    Construct a distribution over answers where majority voting is capped at
+    40\% however many samples you draw.
+  \item Explain the length bias in token-mean losses. Write the two
+    normalisation choices and say which one you would use.
+  \item Give three reasons RLVR can be pushed harder than RLHF, each traceable
+    to the checker being ground truth rather than a proxy.
+  \item You have a fixed token budget across 1000 problems. Describe an adaptive
+    allocation policy, and say what signal it would use to decide.
+  \item A distilled 7B model matches an RL-trained 7B on a benchmark. What
+    conclusions can and cannot be drawn?
+  \item \textbf{(Harder.)} Design a verifiable reward for a domain that does not
+    obviously have one --- summarisation, say, or medical triage. State the
+    reward, and then state how you would expect a policy to hack it.
+  \item \textbf{(Harder, cross-chapter.)} Using Chapter~\ref{ch:inference}'s
+    arithmetic: a reasoning model emits 8000 thinking tokens per query. Compute
+    the KV-cache and decode-time cost relative to a 200-token answer, and say
+    what that implies about which of the two axes --- pretrain more or think
+    longer --- a serving-cost-constrained product should choose.
+\end{exlist}

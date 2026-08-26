@@ -1,0 +1,274 @@
+\chapter{Decoding}\label{ch:decoding}
+
+\begin{bridge}
+The last chapter was the system around the model. This one is the loop inside
+it: caching so that step $t$ does not redo step $t-1$'s work, choosing a token
+once the logits exist, and --- the elegant part --- producing several tokens per
+weight read without changing the output distribution at all.
+\end{bridge}
+
+\section{Cached generation}
+
+The implementation is short and has exactly two traps, both of which produce
+fluent text while being wrong.
+
+\begin{keyidea}
+The invariant that defines correctness: \textbf{cached generation must produce
+exactly the same tokens as uncached generation}. Not similar --- identical.
+Everything else the cache does is an optimisation layered on that guarantee, and
+if the guarantee is broken the optimisation is worthless.
+\end{keyidea}
+
+That invariant is also the test. Generate 48 tokens both ways and compare them
+token for token; any divergence localises to the step where it first appears.
+
+\subsection{Trap one: the RoPE offset}
+
+RoPE encodes \textbf{absolute} position. During prefill, token $i$ sits at index
+$i$ in the tensor and everything is fine. During decoding you feed a tensor of
+shape $(B, 1, d)$ whose internal index is $0$ --- and if you rotate it by
+position 0, every generated token believes it is the first token of the
+sequence.
+
+\begin{pitfall}
+The model runs. The shapes are right. Generation produces fluent-looking text.
+It is simply wrong, and it degrades as the sequence lengthens --- which means a
+short smoke test passes and the failure only appears in the regime you care
+about. The offset must equal the number of tokens already in the cache; print it
+every step while developing.
+\end{pitfall}
+
+\subsection{Trap two: the mask}
+
+With a cache and a single query token, position $t$ may legitimately attend to
+everything in $0 \ldots t$ --- so \textbf{no causal mask is needed during
+decoding}. A mask is required only when the query length exceeds 1, and then it
+must be aligned to the \emph{end} of the key sequence rather than the start,
+since the query tokens are the last $s$ of $T$ total positions.
+
+\begin{lstlisting}[language=Python]
+# query length s, total key length T
+mask = torch.ones(s, T, dtype=torch.bool).tril(diagonal=T - s)
+\end{lstlisting}
+
+The \texttt{diagonal=T-s} is the alignment. At $s = T$ (prefill) it is the
+ordinary lower triangle; at $s = 1$ it is all-ones, which is the no-mask case
+falling out automatically rather than being special-cased.
+
+\subsection{Two more details that cost you}
+
+\textbf{Cache $G$ heads, not $H$.} Storing keys and values after expanding to
+$H$ heads means GQA saves you nothing at all --- the entire benefit is in what
+is stored. Expand on read.
+
+\textbf{Preallocate for production.} Concatenating along the sequence axis every
+step reallocates the whole cache each token. Real implementations allocate to
+the maximum length and write into slices --- and then, as
+Chapter~\ref{ch:inference} described, replace that with paged blocks.
+
+\section{Sampling}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/sampling-strategies.pdf}
+\caption{One next-token distribution under temperature, top-$k$, and top-$p$,
+on a log scale. Temperature rescales the whole distribution; the other two
+truncate it, and differ in whether the cutoff is fixed or adapts to the
+distribution's shape.}
+\label{fig:sampling}
+\end{figure}
+
+\textbf{Greedy} takes the argmax. Deterministic, and degenerate on open-ended
+text --- it loops.
+
+\textbf{Temperature} divides logits by $T$ before the softmax. $T < 1$ sharpens,
+$T > 1$ flattens, $T \to 0$ approaches greedy. Note that it rescales the
+\emph{whole} distribution rather than truncating it, which is why it composes
+with the truncation methods rather than competing with them.
+
+\textbf{Top-$k$} keeps the $k$ highest-probability tokens and renormalises. Its
+flaw is that a fixed $k$ is too permissive when the model is confident ---
+admitting nonsense into a near-deterministic step --- and too restrictive when
+it is uncertain.
+
+\textbf{Top-$p$ (nucleus)} keeps the smallest set whose cumulative probability
+reaches $p$. The cutoff adapts to the shape of each distribution, which is
+exactly the fix for top-$k$'s flaw, and is why it is the more common default.
+
+\begin{keyidea}
+The concrete version of ``top-$p$ adapts'': at $p = 0.9$, a confident
+distribution keeps one token and an uncertain one keeps five. Giving numbers
+rather than the abstract claim is what makes the answer land.
+\end{keyidea}
+
+\textbf{Min-$p$} keeps tokens with probability at least $p \cdot p_{\max}$ --- a
+threshold relative to the top token, more robust at high temperature.
+
+\textbf{Repetition and frequency penalties} subtract from the logits of tokens
+already generated. Blunt instruments, and they damage legitimate repetition:
+code indentation, a repeated proper noun, the closing brackets of nested
+structures.
+
+\begin{pitfall}
+The order is penalties, then temperature, then truncation, then renormalise.
+Truncating before applying temperature measures a distribution you are not
+sampling from, and the resulting behaviour is very hard to debug because
+everything still looks approximately reasonable.
+\end{pitfall}
+
+Two implementation failures worth knowing in advance. An all-\texttt{-inf} row
+after top-$p$ --- you removed every token because the top token's probability
+already exceeded $p$; force the top token to survive. And a nucleus that retains
+slightly less mass than $p$ --- compare \texttt{cumulative - probs >= p} rather
+than \texttt{cumulative >= p}, so the token that crosses the threshold is kept
+rather than dropped.
+
+\section{Speculative decoding}
+
+A small draft model proposes $\gamma$ tokens; the large target model verifies
+all of them \textbf{in a single forward pass}, because verification is a
+parallel prefill-like operation over $\gamma+1$ positions.
+
+\begin{theorem}{Speculative sampling is exact}{spec}
+Accept draft token $x$ with probability
+$\min\!\left(1, \frac{p_{\text{target}}(x)}{p_{\text{draft}}(x)}\right)$, and on
+rejection sample from the normalised residual
+$\max(0,\, p_{\text{target}} - p_{\text{draft}})$. The resulting token is
+distributed exactly as $p_{\text{target}}$.
+\end{theorem}
+
+\begin{proof}
+Fix a token $x$. It can be emitted two ways. Drawn by the draft and accepted:
+probability $p_d(x)\min(1, p_t(x)/p_d(x)) = \min(p_d(x), p_t(x))$. Or emitted
+from the residual after a rejection: probability
+$P(\text{reject}) \cdot \frac{\max(0, p_t(x)-p_d(x))}{\sum_y \max(0, p_t(y)-p_d(y))}$.
+
+The overall rejection probability is
+$1 - \sum_y \min(p_d(y), p_t(y))$, and since both distributions sum to one this
+equals $\sum_y \max(0, p_t(y) - p_d(y))$ --- the same normaliser. The two
+cancel, leaving $\max(0, p_t(x) - p_d(x))$.
+
+Adding the cases: $\min(p_d(x), p_t(x)) + \max(0, p_t(x)-p_d(x)) = p_t(x)$,
+because whichever of $p_d(x)$ and $p_t(x)$ is smaller, exactly one of the two
+terms supplies the difference.
+\end{proof}
+
+\begin{keyidea}
+The output distribution is \emph{exactly} the target model's. It is not an
+approximation. That is the thing to say, and it is what distinguishes
+speculative decoding from every other inference speedup --- all of which trade
+quality for speed.
+\end{keyidea}
+
+\begin{pitfall}
+Calling speculative decoding an approximation is a common and costly slip. It
+concedes the one property that makes the technique interesting, and it usually
+means you have not read the rejection-sampling argument above.
+\end{pitfall}
+
+\textbf{Why it works at all} is the previous chapter's regime argument. Decode is
+memory-bound, so verifying $\gamma+1$ tokens costs barely more than verifying
+one --- the weights are read once either way. You are spending idle compute to
+buy back bandwidth-limited steps.
+
+\subsection{How many tokens to draft}
+
+With per-token acceptance rate $\alpha$, the expected number of tokens per
+verification is
+\begin{equation}
+  \mathbb{E}[\text{tokens}] = \sum_{i=0}^{\gamma} \alpha^i
+  = \frac{1-\alpha^{\gamma+1}}{1-\alpha},
+\end{equation}
+because one rejection ends the run: the run reaches length $i$ only if the first
+$i$ tokens were all accepted, which has probability $\alpha^i$.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/speculative-decoding.pdf}
+\caption{Expected accepted tokens against draft length for four acceptance
+rates, and wall-clock speedup against draft length for four draft costs, with
+the optimum marked. The yield saturates geometrically, so the optimum lands at a
+surprisingly short draft.}
+\label{fig:spec}
+\end{figure}
+
+The tail is geometric, so returns diminish quickly in $\gamma$: at
+$\alpha = 0.8$, going from $\gamma = 4$ to $\gamma = 8$ buys about half a token.
+Dividing the yield by the draft's own cost gives the wall-clock optimum, and it
+is usually between 3 and 6.
+
+\textbf{Variants worth naming.} Medusa attaches extra prediction heads to the
+target model instead of running a separate draft model. EAGLE drafts in feature
+space rather than token space. And $n$-gram or prompt-lookup drafting uses no
+model at all --- it copies candidate continuations out of the prompt, which
+works startlingly well for summarisation and code editing, where the output
+genuinely does quote the input.
+
+\begin{example}{Choosing a draft model}{draftchoice}
+You have a 70B target and are offered a 7B draft or a 1B draft.
+
+The 7B has a higher acceptance rate --- say $0.85$ against $0.7$ --- but costs
+ten times more per drafted token. Write the speedup as expected tokens per
+verification divided by total cost per verification, and the trade becomes
+arithmetic rather than intuition.
+
+The 1B usually wins, and the reason is the shape of the yield curve: acceptance
+enters through $\frac{1-\alpha^{\gamma+1}}{1-\alpha}$, which saturates, while
+draft cost enters linearly. A saturating numerator cannot outrun a linear
+denominator for long.
+
+Then note what the arithmetic does not capture: acceptance rate is not a
+constant across a request. It is high on boilerplate and low exactly where the
+model is doing something interesting, which is where you most wanted the
+speedup.
+\end{example}
+
+\section*{Practice}
+
+Module 26 implements cached attention with the RoPE offset, the four sampling
+functions, and the equality check against uncached generation. It deliberately
+measures the offset bug --- running the same token through the cache at offset 0
+and offset 16 and reporting the logit gap --- rather than describing it.
+
+\section*{Terms to know}
+
+Prefill and decode step; cache offset; absolute position; mask alignment;
+greedy; temperature; top-$k$; nucleus/top-$p$; min-$p$; repetition penalty;
+warper order; draft model; verification pass; acceptance rate; rejection
+sampling; residual distribution; Medusa; EAGLE; prompt-lookup drafting.
+
+\bigskip
+
+The model is now fluent, fast, and not yet useful --- it will complete a prompt
+rather than answer it, and it has no notion that some completions are better
+than others. Supplying that notion is what the next part is about.
+
+\exercisesection
+\begin{exlist}
+  \item Explain what a wrong RoPE offset does to generated text, and why the
+    damage grows with sequence length. What test would catch it in one line?
+  \item Write the mask expression for a query of length $s$ against $T$ cached
+    positions, and verify it reduces correctly at $s = T$ and $s = 1$.
+  \item A colleague caches keys and values after expanding to $H$ heads. What
+    have they lost, quantitatively, for a model with $H = 64$ and $G = 8$?
+  \item Apply top-$p$ with $p = 0.9$ to the next-token distribution
+    \[
+      [0.5,\ 0.25,\ 0.15,\ 0.06,\ 0.04].
+    \]
+    Which tokens survive? Now do it with the naive
+    \texttt{cumulative >= p} comparison and say what differs.
+  \item Someone applies top-$k$ before temperature. Describe a distribution and
+    a temperature where the resulting samples differ substantially from the
+    intended order, and explain the mechanism.
+  \item Reproduce the exactness proof for speculative sampling. Where exactly
+    does the normaliser cancel, and what would break if the residual were not
+    normalised?
+  \item At $\alpha = 0.7$, compute expected tokens per verification for
+    $\gamma = 2, 4, 8$. If the draft costs 15\% of a target forward pass, which
+    $\gamma$ maximises wall-clock speedup?
+  \item \textbf{(Harder, cross-chapter.)} Speculative decoding raises FLOPs per
+    generated token while lowering latency. Using
+    Chapter~\ref{ch:inference}'s roofline: at what batch size does it stop
+    helping, and why does that make it a latency technique rather than a
+    throughput one?
+\end{exlist}

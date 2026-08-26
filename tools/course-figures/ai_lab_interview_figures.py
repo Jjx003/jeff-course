@@ -912,13 +912,22 @@ def fig_kv_cache_schemes() -> None:
         gb = per_token * dtype_bytes * layers * contexts * batch / 1e9
         axes[1].plot(contexts, gb, "o-", color=colour, label=label.replace("\n", " "))
     axes[1].axhline(8 * 80, color=MUTED, ls="--", lw=1.2)
-    axes[1].text(4400, 8 * 80 * 1.15, "aggregate HBM, 8x H100", fontsize=8.5, color=MUTED)
+    # Below the line and clear of the legend at upper left. At book proportions
+    # this panel is short, so anything sitting *on* the line collides with the
+    # MHA markers that cross it.
+    axes[1].text(
+        20000, 8 * 80 * 0.34, "aggregate HBM, 8x H100",
+        fontsize=8.5, color=MUTED,
+    )
     axes[1].set_xscale("log", base=2)
     axes[1].set_yscale("log")
     axes[1].set_xlabel("context length (tokens)")
     axes[1].set_ylabel("total KV cache at batch 32 (GB)")
     axes[1].set_title("Whether 32 concurrent users fit on a node")
-    axes[1].legend(frameon=False, fontsize=8.5)
+    axes[1].legend(
+        frameon=False, fontsize=8.0, loc="upper left",
+        labelspacing=0.3, handlelength=1.4, borderpad=0.2, borderaxespad=0.3,
+    )
 
     _finish(
         fig,

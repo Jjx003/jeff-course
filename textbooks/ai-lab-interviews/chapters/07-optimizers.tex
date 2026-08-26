@@ -1,0 +1,393 @@
+\chapter{Optimizers and Training Dynamics}\label{ch:optimizers}
+
+\begin{bridge}
+You can now say what a training run costs. This chapter is about what happens
+during it: the update rule that consumes half the memory you just accounted for,
+the schedule that governs it, and the handful of ways a large run goes wrong.
+Every equation here assumes exact arithmetic, which is a lie the next chapter
+corrects.
+\end{bridge}
+
+\section{AdamW}
+
+\begin{definition}{The AdamW update}{adamw}
+With gradient $g_t$ at step $t$:
+\begin{align}
+  m_t &= \beta_1 m_{t-1} + (1-\beta_1) g_t, \\
+  v_t &= \beta_2 v_{t-1} + (1-\beta_2) g_t^2, \\
+  \hat{m}_t &= \frac{m_t}{1-\beta_1^t}, \qquad
+  \hat{v}_t = \frac{v_t}{1-\beta_2^t}, \\
+  \theta_t &= \theta_{t-1} - \eta\lambda\theta_{t-1}
+             - \eta\frac{\hat{m}_t}{\sqrt{\hat{v}_t}+\epsilon}.
+\end{align}
+Defaults for language models: $\beta_1 = 0.9$, $\beta_2 = 0.95$
+(0.999 elsewhere), $\epsilon = 10^{-8}$, $\lambda = 0.1$.
+\end{definition}
+
+Four lines, and each one is a question.
+
+\textbf{The first moment $m$} is a running mean of gradients. If they have
+pointed consistently in one direction, the optimizer moves more confidently that
+way --- it accumulates velocity and barrels through noise.
+
+\textbf{The second moment $v$} is a running mean of \emph{squared} gradients.
+Dividing by $\sqrt{v}$ gives each parameter its own effective step size:
+consistently large gradients take smaller steps. This is what makes Adam robust
+to the wildly different gradient magnitudes across a transformer's layers, and
+it is why Adam works out of the box on architectures where SGD needs careful
+per-layer tuning.
+
+\subsection{Why bias correction, exactly}
+
+The course states that $m$ and $v$ start at zero and are therefore biased. Here
+is the algebra, because the interview follow-up is ``how much?''
+
+Unroll the second-moment recursion from $v_0 = 0$:
+\begin{equation}
+  v_t = (1-\beta_2)\sum_{i=1}^{t} \beta_2^{\,t-i} g_i^2 .
+\end{equation}
+Suppose the squared gradients are stationary with mean $\mathbb{E}[g^2]$. Then
+\begin{equation}
+  \mathbb{E}[v_t] = (1-\beta_2)\,\mathbb{E}[g^2] \sum_{i=1}^{t} \beta_2^{\,t-i}
+  = \mathbb{E}[g^2]\,(1-\beta_2^{\,t}),
+\end{equation}
+using the finite geometric sum. So $v_t$ underestimates by exactly the factor
+$(1-\beta_2^t)$, and dividing by it removes the bias precisely --- not
+approximately. The same argument gives $(1-\beta_1^t)$ for $m$.
+
+Now put numbers on it. At $t=1$ with $\beta_2 = 0.999$, $v_1 = 0.001 g_1^2$, so
+$\sqrt{v_1}$ is about $31.6\times$ too small. Meanwhile $m_1 = 0.1 g_1$ is only
+$10\times$ too small. The ratio $m/\sqrt{v}$ is therefore about $3.2\times$ too
+large --- the first step overshoots by a factor of three.
+
+\begin{keyidea}
+Both corrections decay to nothing, since $\beta^t \to 0$. Bias correction is a
+transient that matters for the first few hundred steps and is arithmetically
+irrelevant thereafter. That is why omitting it produces a run that looks fine on
+a loss curve and is subtly worse --- the damage is all in the first phase.
+\end{keyidea}
+
+\subsection{Why warmup exists on top of it}
+
+If bias correction is exact, why also warm up?
+
+Because correction fixes the \emph{expected} magnitude and not the
+\emph{variance}. Early $v$ is estimated from a handful of samples. A parameter
+that happened to see small gradients for a few steps has a small $\hat{v}$,
+which is an unbiased but very noisy estimate, and it receives an enormous
+update. Warmup holds the learning rate small while the estimates stabilise.
+
+There is a second reason, less often stated and worth having ready: warmup
+reduces the primacy effect of the first few batches, which would otherwise pull
+the model a long way in a direction determined by a tiny and unrepresentative
+sample.
+
+\subsection{Adam versus AdamW}
+
+In Adam, weight decay is L2 regularisation folded into the gradient:
+$g_t \leftarrow g_t + \lambda\theta$. That term then passes through the
+$\sqrt{v}$ normalisation --- so a parameter with large gradients, and therefore
+large $v$, gets \emph{less} decay. Regularisation strength ends up coupled to
+gradient magnitude, which nobody wanted.
+
+AdamW decouples it, applying $-\eta\lambda\theta$ directly to the parameter,
+outside the adaptive scaling. Every parameter decays at the same relative rate.
+
+\begin{pitfall}
+Saying that Adam and AdamW differ in ``where you put the decay'' is true and
+scores nothing. The point is \emph{why} the placement matters: coupling makes
+the effective decay depend on a quantity that has nothing to do with how much
+regularisation that parameter needs.
+\end{pitfall}
+
+The follow-up is which parameters get decay at all. Convention: matrices yes,
+biases and norm gains no. Decaying a norm's scale toward zero shrinks the
+activations it exists to normalise, which is self-defeating. Handling it means
+parameter groups:
+
+\begin{lstlisting}[language=Python]
+torch.optim.AdamW([
+    {"params": decay_params,    "weight_decay": 0.1},
+    {"params": no_decay_params, "weight_decay": 0.0},
+])
+\end{lstlisting}
+
+\subsection{Writing it from memory}
+
+\begin{lstlisting}[language=Python]
+t = state.get("t", 0) + 1
+m = b1 * m + (1 - b1) * g
+v = b2 * v + (1 - b2) * g * g
+m_hat = m / (1 - b1 ** t)
+v_hat = v / (1 - b2 ** t)
+p.data.add_(p.data, alpha=-lr * wd)              # decoupled decay
+p.data.addcdiv_(m_hat, v_hat.sqrt() + eps, value=-lr)
+\end{lstlisting}
+
+Three things go wrong under pressure: $t$ starts at \textbf{1} (at $t=0$ the
+bias correction divides by zero), the decay is applied to the parameter and not
+to the gradient, and $v$ accumulates the \emph{element-wise} square.
+
+\subsection{The memory it costs}
+
+Per parameter: the parameter, its gradient, $m$, and $v$. In fp32 that is 16
+bytes, of which the two moments are 8 --- half of everything, as
+Chapter~\ref{ch:accounting} accounted. This is why 8-bit Adam exists, and why
+``shard the optimizer state first'' is the standard opening move in distributed
+training. It is the largest single line item and the one with the least
+architectural consequence to move.
+
+\section{Beyond AdamW: Muon}
+
+AdamW is still the default answer, and has been for a decade. The first credible
+challenger is worth knowing.
+
+\textbf{Muon} takes the momentum-SGD update for a weight \emph{matrix} and
+orthogonalises it --- approximately, via a few Newton--Schulz iterations ---
+before applying it. The premise is that a matrix update's useful content is its
+direction in matrix space, not its per-element magnitudes.
+
+Three things to be able to say:
+
+\begin{itemize}
+  \item It applies only to 2-D hidden weight matrices. Embeddings, the output
+    head, norms, and biases stay on AdamW.
+  \item It keeps one momentum buffer rather than two moments --- half of Adam's
+    optimizer state.
+  \item It has been validated at frontier scale: Moonshot AI trained Kimi K2, a
+    roughly 1T-parameter MoE, with a Muon variant, adding QK-clip to control the
+    attention-logit growth that appeared at that scale.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/muon-orthogonalization.pdf}
+\caption{What orthogonalisation does. A raw momentum update concentrates almost
+all of its energy in a handful of singular directions; after five
+Newton--Schulz steps the spectrum is nearly flat and the energy is spread
+evenly. The update stops being dominated by whichever direction happened to have
+the largest gradient.}
+\label{fig:muon}
+\end{figure}
+
+\begin{keyidea}
+The reason Muon is plausible, stated in one sentence: orthogonalisation
+equalises the update's effect across \emph{directions} the way Adam's
+$\sqrt{v}$ equalises it across \emph{coordinates}. Being able to say that marks
+you as current without overclaiming --- which is the right posture on any result
+this recent.
+\end{keyidea}
+
+\section{Learning-rate schedules}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/lr-schedules.pdf}
+\caption{Three schedules over the same budget. Cosine and WSD reach similar
+final loss; the difference between them is not the curve but what you are
+allowed to do partway along it.}
+\label{fig:schedules}
+\end{figure}
+
+\subsection{Warmup}
+
+Linear from zero to peak over roughly 0.1--1\% of total steps --- typically
+about 2000 steps for a large run. The two reasons are the ones above: noisy
+early $\hat{v}$, and primacy.
+
+\subsection{Cosine decay}
+
+\begin{equation}
+  \eta_t = \eta_{\min} + \tfrac{1}{2}(\eta_{\max}-\eta_{\min})
+  \left(1+\cos\frac{\pi t}{T}\right),
+\end{equation}
+typically decaying to 10\% of peak. Empirically strong, and the default for
+most of the last several years.
+
+\begin{pitfall}
+Cosine requires you to fix $T$ before you start. Train longer than planned and
+the schedule is wrong. Stop early and you get a model that never had its decay
+phase --- which is measurably worse than a properly annealed model at the same
+token count, so ``I stopped at 60\% and the loss looks bad'' is not evidence
+about the run's trajectory.
+\end{pitfall}
+
+\subsection{Warmup--stable--decay}
+
+Warm up, hold at peak indefinitely, then decay sharply over the last 10--20\% of
+steps once you have decided to stop.
+
+This decouples the schedule from a total step count. You can branch a checkpoint
+out of the stable phase at any point and anneal it into a finished model, which
+makes continued pretraining and data-mixture experiments dramatically cheaper: a
+single stable run becomes the trunk for many cheap annealed branches. It is
+increasingly the default at frontier labs, and knowing \emph{why} --- the
+experimental flexibility, not a better loss curve --- is the answer that lands.
+
+\subsection{Batch size and learning rate}
+
+\begin{itemize}
+  \item \textbf{Linear scaling} ($\eta \propto B$) is the SGD rule and holds at
+    moderate batch sizes.
+  \item \textbf{Square-root scaling} ($\eta \propto \sqrt{B}$) is the better
+    rule of thumb for Adam, because the second moment already normalises
+    gradient magnitude, so the part of the linear rule that compensated for
+    that is already done.
+  \item \textbf{Critical batch size}: beyond some point, larger batches stop
+    improving gradient quality and only cost compute. It grows as training
+    progresses, which is why batch-size ramps exist.
+\end{itemize}
+
+\section{Initialisation}
+
+Standard practice for language models is normal with $\sigma = 0.02$, with
+residual-output projections scaled by $1/\sqrt{2L}$ --- because each layer adds
+two residual contributions and you want the stream's variance to grow linearly
+in depth rather than geometrically.
+
+The classical results are worth being able to state:
+
+\begin{itemize}
+  \item \textbf{Xavier/Glorot}: $\mathrm{Var}(W) = 2/(n_{\text{in}}+n_{\text{out}})$,
+    derived to preserve activation variance in both the forward and backward
+    directions for symmetric activations.
+  \item \textbf{He/Kaiming}: $\mathrm{Var}(W) = 2/n_{\text{in}}$. The factor of
+    two compensates for ReLU zeroing roughly half the units.
+\end{itemize}
+
+$\mu$P (maximal update parameterisation) is the modern refinement: parameterise
+initialisation and learning rates so the \emph{optimal} hyperparameters are
+invariant to width. Tune on a small model, transfer to a large one. When one run
+costs millions of dollars that is worth a great deal, and it is the correct
+answer to ``how would you pick a learning rate for a model ten times bigger?''
+--- with ``scale down by roughly $1/\sqrt{r}$, for a width ratio $r$, from a known good
+value'' as the answer if you have not set up $\mu$P.
+
+\section{Failure modes}
+
+\subsection{Loss spikes}
+
+The signature failure of large-scale training: a sudden jump in loss, sometimes
+recovering, sometimes not.
+
+Causes, in rough order of likelihood:
+
+\begin{enumerate}
+  \item A bad batch --- corrupted data, pathological repetition, a single very
+    long document.
+  \item Attention logit growth, where logits drift large enough to saturate the
+    softmax. QK-norm was introduced for exactly this.
+  \item An unlucky interaction between a large gradient and stale second-moment
+    estimates.
+\end{enumerate}
+
+Mitigations: gradient clipping (near-universal), QK-norm, skipping batches whose
+gradient norm exceeds a threshold, and --- the practical one --- keeping
+frequent checkpoints so you can roll back and skip the offending data.
+
+\subsection{Divergence}
+
+Loss goes to NaN and never recovers. Learning rate too high, an fp16 overflow
+(bf16 largely fixed this, for reasons in the next chapter), or a numerically
+unstable operation.
+
+\begin{keyidea}
+Print the gradient norm every step. A spike immediately before the NaN says the
+\emph{update} did it; a NaN with no preceding spike points at a forward-pass
+instability. That is a two-way diagnostic from a single scalar, and it is the
+most useful plot in a training run.
+\end{keyidea}
+
+A healthy gradient-norm trace declines slowly with low variance. Spikes precede
+loss spikes. A sudden collapse to zero means something upstream broke --- often
+a masked-out batch or a data loader returning padding.
+
+\subsection{Gradient clipping}
+
+Compute the global norm across all parameters. If it exceeds a threshold ---
+$1.0$ is near-universal --- scale every gradient down by the same factor.
+
+\begin{pitfall}
+Global, not per-parameter. Clipping each tensor separately changes the
+\emph{direction} of the update, since the tensors are rescaled by different
+factors; global clipping preserves direction and bounds only magnitude. This
+distinction is a common follow-up and separates people who have implemented it
+from people who have called it.
+\end{pitfall}
+
+\begin{example}{``Loss spiked at step 40k. What do you do?''}{spike}
+Look at the gradient-norm trace first. A spike before the loss spike says the
+update did it; no spike says the forward pass.
+
+Suppose there is a spike. Now inspect the batch at that step --- corrupted data
+and pathological repetition are the usual causes, and both are visible on
+inspection in seconds.
+
+Then say what you would change. Roll back to the last checkpoint before the
+event and skip the offending shard; if it recurs, add a gradient-norm threshold
+that skips batches above, say, five times the running median. If instead the
+norm trace is clean and the loss jumped anyway, you are looking at a forward
+instability and QK-norm is where you would go next.
+
+The structure of the answer is: one diagnostic that bisects the space, one
+inspection, one mitigation matched to the branch. That is worth far more than
+listing every known cause of a loss spike.
+\end{example}
+
+\section{Optimizer or schedule?}
+
+One question resolves a whole class of design decision, and it is worth having
+ready verbatim:
+
+\begin{keyidea}
+If it depends on the step count alone, it belongs in the schedule. If it needs
+per-parameter history, it belongs in the optimizer.
+\end{keyidea}
+
+\section*{Practice}
+
+Module 15 develops this material and module 16 has you implement AdamW from
+scratch and check it against torch's, including the bias-correction transient
+that is invisible if you only compare final loss.
+
+\section*{Terms to know}
+
+First and second moment; bias correction; decoupled weight decay; parameter
+groups; warmup; cosine decay; warmup--stable--decay; critical batch size;
+$\mu$P; Xavier and He initialisation; residual-scaled init; loss spike;
+divergence; global gradient clipping; gradient-norm trace; Muon;
+Newton--Schulz; QK-norm.
+
+\bigskip
+
+Everything in this chapter assumed that arithmetic is exact. It is not: the
+weights are 16 bits wide, the accumulators are not, and where you place the
+boundary between them determines whether the run survives. That is the next
+chapter.
+
+\exercisesection
+\begin{exlist}
+  \item Derive $\mathbb{E}[m_t] = (1-\beta_1^t)\mathbb{E}[g]$ under the
+    assumption that gradients are stationary. State exactly where stationarity
+    is used, and say what goes wrong with the correction when it fails badly.
+  \item At $t = 100$ with $\beta_2 = 0.95$, by what factor does bias correction
+    scale $\hat{v}$? Is it worth computing at that point?
+  \item An implementation initialises $t = 0$ and increments after the update.
+    What happens on the first step, and would the resulting run look broken?
+  \item Explain why decaying a RMSNorm gain toward zero is counterproductive.
+    What would you expect to see in the activation statistics if someone did it
+    for the whole run?
+  \item Your run has a clean gradient-norm trace and the loss jumps at step
+    40k without recovering. Which of the three loss-spike causes does the clean
+    trace rule out, and what is your next measurement?
+  \item You move from batch 256 to batch 1024 with AdamW. What learning rate do
+    you try first, and why is the SGD rule the wrong one here?
+  \item \textbf{(Harder.)} Show that per-tensor gradient clipping can change the
+    direction of the global update vector, by constructing a two-tensor example
+    where the clipped update is not a positive multiple of the unclipped one.
+  \item \textbf{(Harder, cross-chapter.)} A colleague proposes replacing AdamW
+    with Muon on all parameters, including the embedding and output head, to
+    halve optimizer state. Using Chapter~\ref{ch:accounting}'s arithmetic,
+    estimate the memory saved for a 7B model with $V = 128000$, $d = 4096$, and
+    give one architectural reason the proposal is nonetheless a bad idea.
+\end{exlist}

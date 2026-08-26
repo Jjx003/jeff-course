@@ -1,0 +1,439 @@
+\chapter{Anatomy of a Modern Transformer}\label{ch:anatomy}
+
+\begin{bridge}
+You can now differentiate any component a network is made of. The question this
+chapter answers is which components, and why those. The architecture in the
+\emph{Attention Is All You Need} diagram is not the one you will be asked to
+implement --- roughly every part of it has been replaced since 2017 --- and the
+interview value is in the replacements, because knowing that RMSNorm replaced
+LayerNorm is common knowledge while knowing \emph{why} separates people who have
+read a model card from people who have read a model.
+\end{bridge}
+
+This is the chapter to be able to reconstruct from memory, on a whiteboard, in
+five minutes.
+
+\section{The current default stack}
+
+A modern decoder-only language model is a stack of identical blocks between an
+embedding table and an output projection. Each block does two things: it mixes
+information across positions, then it processes each position independently.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=4.5mm,
+  op/.style={draw=accent, fill=accent!8, rounded corners=2pt, thick,
+    inner sep=4pt, align=center, font=\small\sffamily, text width=36mm},
+  dim/.style={draw=black!30, fill=black!3, rounded corners=2pt,
+    inner sep=3pt, align=center, font=\footnotesize\sffamily, text width=36mm},
+  sum/.style={draw=accent, thick, circle, inner sep=1pt, font=\small},
+  arr/.style={-{Stealth}, accent, thick}]
+  \node[dim] (x) {token ids $(B, S)$};
+  \node[op, below=of x] (emb) {embedding};
+  \node[op, below=of emb] (n1) {RMSNorm};
+  \node[op, below=of n1] (att) {GQA $+$ RoPE $+$ causal mask};
+  \node[sum, below=of att] (r1) {$+$};
+  \node[op, below=of r1] (n2) {RMSNorm};
+  \node[op, below=of n2] (ffn) {SwiGLU FFN};
+  \node[sum, below=of ffn] (r2) {$+$};
+  \node[op, below=of r2] (fn) {final RMSNorm};
+  \node[dim, below=of fn] (lg) {logits $(B, S, V)$};
+
+  \draw[arr] (x) -- (emb);
+  \draw[arr] (emb) -- (n1);
+  \draw[arr] (n1) -- (att);
+  \draw[arr] (att) -- (r1);
+  \draw[arr] (r1) -- (n2);
+  \draw[arr] (n2) -- (ffn);
+  \draw[arr] (ffn) -- (r2);
+  \draw[arr] (r2) -- (fn);
+  \draw[arr] (fn) -- (lg);
+
+  % residual bypasses
+  \draw[arr, accent!60] (emb.east) -- ++(13mm,0) |- (r1.east);
+  \draw[arr, accent!60] (r1.west) -- ++(-13mm,0) |- (r2.west);
+
+  \node[font=\footnotesize\itshape\color{black!55}, right=15mm of n2, align=left]
+    {one block,\\repeated $L$ times};
+\end{tikzpicture}
+\caption{The pre-norm decoder block. The two coloured bypasses are the residual
+stream: an unobstructed additive path from the embedding to the output, which is
+the single most important structural property of the design.}
+\label{fig:stack}
+\end{figure}
+
+Every component in Figure~\ref{fig:stack} is a replacement for something.
+
+\begin{center}
+\small
+\begin{tabular}{@{}p{22mm}p{30mm}p{30mm}@{}}
+\hline\noalign{\smallskip}
+\textbf{Component} & \textbf{2017 original} & \textbf{Current default} \\
+\noalign{\smallskip}\hline\noalign{\smallskip}
+Norm placement & post-norm & \textbf{pre-norm} \\
+Norm type & LayerNorm & \textbf{RMSNorm} \\
+Position & learned or sinusoidal absolute & \textbf{RoPE} \\
+Attention & MHA & \textbf{GQA} \\
+FFN & ReLU, $4d$ & \textbf{SwiGLU}, $8d/3$ \\
+Biases & everywhere & \textbf{removed} \\
+Output head & separate & \textbf{tied at small scale} \\
+\noalign{\smallskip}\hline
+\end{tabular}
+\end{center}
+
+The rest of the chapter is the ``why'' column.
+
+\section{Attention}
+
+\begin{definition}{Scaled dot-product attention}{sdpa}
+For queries $Q$, keys $K$, values $V$ and an additive mask $M$,
+\[
+  \mathrm{Attention}(Q, K, V) = \mathrm{softmax}\!\left(\frac{QK^{\top}}{\sqrt{d_k}} + M\right)V.
+\]
+\end{definition}
+
+The shapes should be recitable. Input $x$ is $(B, S, d)$. After projection, $Q$,
+$K$, $V$ are each $(B, S, d)$. After the head reshape they are $(B, H, S, d_h)$
+with $d_h = d/H$. The scores $QK^{\top}$ are $(B, H, S, S)$ --- quadratic in
+sequence length, which is the term that dominates everything about long context.
+The output before merging is $(B, H, S, d_h)$, and after merging and $W_O$ it is
+$(B, S, d)$ again.
+
+\subsection{Why divide by \texorpdfstring{$\sqrt{d_k}$}{sqrt(d k)}}
+
+Suppose the entries of $q$ and $k$ are independent with mean $0$ and variance
+$1$. Then
+\begin{equation}
+  q\cdot k = \sum_{i=1}^{d_k} q_ik_i
+\end{equation}
+is a sum of $d_k$ independent mean-zero terms each with variance $1$, so
+$\mathrm{Var}(q\cdot k) = d_k$ and the standard deviation is $\sqrt{d_k}$.
+
+Without the scaling, then, the logits entering the softmax grow like
+$\sqrt{d_k}$. Large logits make the softmax saturate --- one entry near 1, the
+rest near 0 --- and a saturated softmax has a vanishing gradient, since the
+Jacobian entries $p_j(1-p_j)$ and $-p_ip_j$ all go to zero as any $p_j\to 1$.
+Dividing by $\sqrt{d_k}$ returns the logits to unit variance regardless of head
+dimension.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/attn-softmax-scaling.pdf}
+\caption{The variance argument, measured. Unscaled logits grow exactly as
+$\sqrt{d_k}$ (top, the dotted reference lies on the red curve); the softmax
+saturates as a result (middle); and its Jacobian collapses toward zero (bottom),
+which is the gradient going away. The scaled curves are flat in $d_k$, which is
+the whole point.}
+\label{fig:softmax-scaling}
+\end{figure}
+
+\begin{keyidea}
+The $1/\sqrt{d_k}$ factor is a \emph{variance-control} argument, not a
+normalisation one --- softmax already normalises. Saying it that way is the
+answer that lands.
+\end{keyidea}
+
+\subsection{The causal mask}
+
+A decoder-only model must not see the future, so every position where the key
+index exceeds the query index is set to $-\infty$ \emph{before} the softmax.
+
+\begin{pitfall}
+Zeroing the forbidden probabilities \emph{after} the softmax is a plausible
+implementation and a wrong one. The remaining entries in each row no longer sum
+to 1, so the output is a shrunken convex combination whose scale depends on
+position --- worst at position 0, which loses almost all of its mass. Masking
+before means the softmax normalises over exactly the allowed set. Nothing
+crashes either way, which is what makes it a good seeded bug.
+\end{pitfall}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/attn-causal-mask.pdf}
+\caption{Masking before the softmax keeps every row summing to one (bottom,
+flat at 1.0). Masking after leaves early positions with a fraction of their
+mass, and the deficit is worst exactly where the model has least context to
+work with.}
+\label{fig:causal-mask}
+\end{figure}
+
+There is a second-order question about the sentinel value, and the usual answer
+to it is wrong.
+
+\begin{pitfall}
+``Use $-\infty$ rather than \texttt{-1e9}, because a finite sentinel leaks
+probability mass'' is the folklore, and it is false in fp32 and bf16 alike: the
+softmax subtracts the row maximum first, and $e^{-10^9}$ underflows to exactly
+zero. The real hazards are \textbf{fp16}, whose maximum is $65504$ so
+\texttt{-1e9} overflows on the cast, and any pipeline that \emph{adds} a further
+bias after the mask, which can pull a finite sentinel back into range.
+\texttt{float("-inf")} is unambiguous under all three --- with one wrinkle: a
+fully-masked row yields \texttt{nan}, which is why left-padding needs care.
+\end{pitfall}
+
+\subsection{MHA, MQA, GQA}
+
+The problem grouped-query attention solves is not compute. It is memory
+bandwidth during decoding.
+
+At every generated token the model reads the entire KV cache from high-bandwidth
+memory. Chapter~\ref{ch:inference} shows that decoding is memory-bound rather
+than compute-bound, so the size of that cache directly sets the achievable token
+rate. Shrinking it is worth a great deal.
+
+\begin{center}
+\small
+\begin{tabular}{@{}llll@{}}
+\hline\noalign{\smallskip}
+\textbf{Variant} & \textbf{KV heads} & \textbf{Cache} & \textbf{Quality} \\
+\noalign{\smallskip}\hline\noalign{\smallskip}
+MHA & $H$ & $1\times$ & baseline \\
+MQA & $1$ & $1/H$ & measurable degradation \\
+GQA & $G$, typically 4--8 & $G/H$ & essentially baseline \\
+\noalign{\smallskip}\hline
+\end{tabular}
+\end{center}
+
+GQA partitions the $H$ query heads into $G$ groups, each sharing one K head and
+one V head. Llama-2-70B uses 64 query heads and 8 KV heads --- an eightfold cache
+reduction. In code the only change is expanding K and V before the score matmul.
+
+\begin{pitfall}
+The follow-up is always ``why not MQA, if the cache is the problem?'' Collapsing
+to a single KV head loses too much representational diversity and has been
+reported to destabilise training at scale. GQA was introduced precisely as the
+interpolation that keeps nearly all the quality with nearly all the savings ---
+it is a compromise by design, not a coincidence.
+\end{pitfall}
+
+\section{Position}
+
+Attention as defined is permutation-equivariant: shuffle the tokens and the
+outputs shuffle with them. Position has to be injected deliberately, and you
+should be able to name all four families with a trade-off for each.
+
+\textbf{Sinusoidal absolute} (2017). Fixed sines and cosines at geometrically
+spaced frequencies, added to the embedding. No parameters, and in principle
+extrapolates --- in practice models do not learn to use it beyond the training
+length.
+
+\textbf{Learned absolute} (GPT-2, BERT). A trainable table of shape $(S_{max},
+d)$, added to the embedding. Simple, effective, and hard-capped: there is no
+defined behaviour past the end of the table, which is why GPT-2 cannot exceed
+1024 tokens.
+
+\textbf{Relative bias} (T5, ALiBi). Add a bias to the attention scores depending
+on the distance $i-j$. T5 learns a bucketed bias; ALiBi uses a fixed linear
+penalty $-m|i-j|$ with a per-head slope. ALiBi extrapolates remarkably well and
+costs nothing, but it bakes in a strong recency prior.
+
+\textbf{Rotary} (RoPE), the current default, which deserves its own treatment.
+
+\subsection{RoPE}
+
+Rather than \emph{adding} anything, RoPE \emph{rotates} $Q$ and $K$ by an angle
+proportional to position, within two-dimensional subspaces of the head
+dimension. For the channel pair $(2i, 2i+1)$ at position $m$:
+\begin{equation}
+  \theta_i = 10000^{-2i/d_h},
+  \qquad
+  \begin{pmatrix} q'_{2i} \\ q'_{2i+1}\end{pmatrix}
+  =
+  \begin{pmatrix}\cos m\theta_i & -\sin m\theta_i\\ \sin m\theta_i & \cos m\theta_i\end{pmatrix}
+  \begin{pmatrix} q_{2i} \\ q_{2i+1}\end{pmatrix}.
+\end{equation}
+
+\begin{theorem}{RoPE scores depend only on relative position}{rope-relative}
+With $R_m$ the block-diagonal rotation above,
+\[
+  (R_mq)^{\top}(R_nk) = q^{\top}R_m^{\top}R_nk = q^{\top}R_{n-m}k.
+\]
+\end{theorem}
+
+\begin{proof}
+Each $2\times2$ block of $R_m$ is a plane rotation, so it is orthogonal:
+$R_m^{\top} = R_m^{-1} = R_{-m}$. Rotations in a fixed plane compose by adding
+angles, so $R_{-m}R_n = R_{n-m}$ blockwise, and therefore for the whole
+block-diagonal matrix.
+\end{proof}
+
+Absolute position enters the computation, and only relative position survives
+into the attention score. That is a genuinely elegant property: you get relative
+positioning with no extra parameters and nothing added to the residual stream.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/rope-frequencies.pdf}
+\caption{RoPE's geometric frequency ladder. Early channel pairs rotate fast and
+resolve local order; late pairs have wavelengths of thousands of tokens and
+carry long-range position. The bottom panel is
+Theorem~\ref{thm:rope-relative} measured: three different absolute positions
+give score curves that lie exactly on top of one another.}
+\label{fig:rope}
+\end{figure}
+
+Two consequences worth stating. RoPE is applied to $Q$ and $K$ only, never to
+$V$ --- position should affect \emph{which} tokens you attend to, not \emph{what}
+is retrieved from them.\gotchanote{Rotating V is a real bug people ship. It
+forces the model to spend capacity undoing a position-dependence it never
+wanted.} And it extends cleanly: rescaling the base or the position index buys
+longer context with modest continued pretraining, which is how nearly every
+long-context extension in the wild is done (Chapter~\ref{ch:longcontext}).
+
+\begin{pitfall}
+There are two incompatible conventions. \emph{Interleaved} pairs channels
+$(0,1), (2,3), \dots$ --- this is what Meta's reference \texttt{llama/model.py}
+does, via complex arithmetic over adjacent pairs. \emph{Split-half} pairs $i$
+with $i + d_h/2$, which is what HuggingFace \texttt{transformers} and GPT-NeoX
+use, and is precisely why the HuggingFace conversion script permutes the Q and K
+weights. Both are valid rotations. A checkpoint trained under one and served
+under the other produces fluent-sounding garbage, and mentioning this is a
+strong signal.
+\end{pitfall}
+
+\section{Normalisation}
+
+LayerNorm normalises over the feature dimension, per token:
+\begin{equation}
+  \mathrm{LN}(x) = \frac{x-\mu}{\sqrt{\sigma^2+\epsilon}}\odot\gamma + \beta.
+\end{equation}
+Note the per-token part. Unlike BatchNorm it has no dependence on other
+examples, which is what makes it usable with variable batch sizes and during
+autoregressive decoding --- BatchNorm's batch statistics are meaningless when
+you are generating one token for one sequence.
+
+RMSNorm drops the mean subtraction and the bias:
+\begin{equation}
+  \mathrm{RMSNorm}(x) = \frac{x}{\sqrt{\frac1d\sum_ix_i^2+\epsilon}}\odot\gamma.
+\end{equation}
+The empirical finding is that re-centring contributes essentially nothing --- the
+benefit of normalisation here is re-scaling --- so you save a reduction pass and
+$d$ parameters per norm. At scale that is a real fraction of a layer's
+memory-bandwidth cost.
+
+\begin{pitfall}
+Compute the norm statistic in fp32 even when the model runs in bf16. Summing
+squares of bf16 values across thousands of channels loses far too much precision;
+every serious implementation upcasts inside the norm and downcasts on the way
+out. This is a favourite probe because it separates people who have written the
+kernel from people who have called it. Chapter~\ref{ch:precision} explains
+exactly why reductions are the dangerous operation.
+\end{pitfall}
+
+\subsection{Pre-norm versus post-norm}
+
+\emph{Post-norm}, the 2017 arrangement, is $x \leftarrow \mathrm{Norm}(x +
+\mathrm{Sublayer}(x))$. Every residual passes through a normalisation, so the
+gradient path from the loss back to layer 1 is squeezed at every one of $L$
+steps. Deep post-norm stacks need careful warmup and still diverge.
+
+\emph{Pre-norm}, which everything modern uses, is
+\[
+  x \leftarrow x + \mathrm{Sublayer}(\mathrm{Norm}(x)).
+\]
+The residual stream becomes a clean additive highway from input to output, and
+gradients reach early layers undiminished. Pre-norm models train stably past a
+hundred layers.
+
+\begin{pitfall}
+Pre-norm has a cost: the residual stream's magnitude grows with depth, because
+each block adds to it without ever rescaling it. A \textbf{final norm} before the
+output head is therefore mandatory. Omitting it does not crash --- the logits are
+merely badly scaled and quality degrades silently --- which is exactly why it is
+one of the classic seeded bugs in a debug-the-transformer interview.
+\end{pitfall}
+
+\section{The feed-forward network}
+
+The standard block is $\mathrm{FFN}(x) = W_2\,\mathrm{ReLU}(W_1x)$ with hidden
+size $4d$, giving $8d^2$ parameters. The SwiGLU replacement, from
+Chapter~\ref{ch:gradients}, is
+\begin{equation}
+  \mathrm{FFN}(x) = W_3\big(\mathrm{Swish}(W_1x)\odot W_2x\big)
+\end{equation}
+with hidden size $\tfrac83 d$, giving $3\cdot d\cdot\tfrac83 d = 8d^2$ --- the
+same count, deliberately, so the comparison is fair.
+
+The FFN is where most of a transformer's parameters live, and there is good
+evidence it is where most factual knowledge is stored. It is also the component
+that mixture-of-experts replaces (Chapter~\ref{ch:moe}).
+
+\section{Parameter accounting, first pass}
+
+Per layer, with no biases: $4d^2$ for the four attention projections, $8d^2$ for
+the FFN, so $12d^2$ per layer. Plus $Vd$ for the embedding and another $Vd$ for
+the output head unless it is tied:
+\begin{equation}
+  N \approx 12Ld^2 + Vd.
+\end{equation}
+
+\begin{example}{Estimating Llama-2-7B live}{llama7b}
+$L = 32$, $d = 4096$, $V = 32000$.
+
+Layers: $12\times32\times4096^2 = 12\times32\times1.678\times10^7 \approx
+6.44\times10^9$.
+
+Embeddings: $32000\times4096 \approx 1.3\times10^8$.
+
+Total estimate: about $6.6$B, against a published $6.74$B --- within 2\%.
+
+The $0.16$B gap is worth being able to explain, because the explanation is what
+gets scored. Llama-2 does \emph{not} tie its output head, so it pays $Vd$ twice
+($+0.13$B), and its SwiGLU hidden size is rounded up to $11008$ rather than the
+exact $\tfrac83\times4096 = 10923$ ($+0.03$B).
+\end{example}
+
+\begin{pitfall}
+Do not attribute that gap to GQA. Llama-2-7B uses full multi-head attention ---
+32 query heads and 32 KV heads --- and GQA appears only at 34B and 70B. It would
+also \emph{reduce} the count, so it cannot explain an underestimate. Reaching for
+a plausible-sounding cause that points the wrong way is worse than saying ``I'd
+have to check.''
+\end{pitfall}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/params-breakdown.pdf}
+\caption{Where the parameters are. Embeddings are 31\% of GPT-2 small and under
+1\% of Llama-2-70B, which is why weight tying is worth doing at small scale and
+irrelevant at large. The FFN dominates everywhere.}
+\label{fig:params-breakdown}
+\end{figure}
+
+\section*{Terms to know}
+
+Scaled dot-product attention; head dimension; causal mask; MHA, MQA, GQA;
+KV cache; RoPE; interleaved versus split-half convention; ALiBi; LayerNorm;
+RMSNorm; pre-norm and post-norm; residual stream; final norm; SwiGLU; weight
+tying.
+
+\bigskip
+
+You now know what the components are and why each one displaced its predecessor.
+Knowing that is not the same as being able to type it, and the difference is
+what the next chapter is for.
+
+\exercisesection
+\begin{exlist}
+  \item Give the shape of every intermediate tensor in one attention block for
+    $B=4$, $S=1024$, $d=2048$, $H=16$. Which one is quadratic in $S$?
+  \item Explain, in terms of the softmax Jacobian, why large logits destroy the
+    gradient. Why does this get worse as $d_k$ grows?
+  \item A colleague masks by multiplying the post-softmax attention weights by a
+    lower-triangular matrix of ones and zeros. Their model trains and
+    underperforms. What exactly is wrong with the output at position 0, and at
+    position $S-1$?
+  \item Estimate the parameter count of a model with $L=48$, $d=6144$,
+    $V=100352$, tied head. Then state what would change if it used GQA with
+    $G/H = 1/8$.
+  \item Show that $R_m^{\top}R_n = R_{n-m}$ for a single $2\times2$ rotation
+    block, and explain why the block-diagonal case follows immediately.
+  \item Your model produces fluent but subtly wrong text after a checkpoint
+    conversion between two libraries. Name the most likely cause given this
+    chapter, and describe a two-minute check that would confirm it.
+  \item \textbf{(Harder.)} A pre-norm model is missing its final norm. Explain
+    why the training loss still decreases, why the effect worsens with depth,
+    and what you would look at to detect it. Contrast this with a missing norm
+    \emph{inside} a block, which behaves differently.
+\end{exlist}

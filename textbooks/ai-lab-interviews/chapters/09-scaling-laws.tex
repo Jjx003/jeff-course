@@ -1,0 +1,338 @@
+\chapter{Scaling Laws}\label{ch:scaling}
+
+\begin{bridge}
+You can now train a model correctly and numerically soundly. Nothing so far
+says how \emph{large} it should be, or how much data it should see. Scaling laws
+answer that, and they are the closest thing modern machine learning has to a
+design equation --- which is exactly why the interview follow-ups go past the
+headline number so quickly.
+\end{bridge}
+
+\section{The parametric form}
+
+\begin{definition}{The Chinchilla loss surface}{chinchilla}
+\begin{equation}\label{eq:lnd}
+  L(N, D) = E + \frac{A}{N^{\alpha}} + \frac{B}{D^{\beta}},
+\end{equation}
+with $E \approx 1.69$ nats, $\alpha \approx 0.34$, $\beta \approx 0.28$ in the
+published fit.
+\end{definition}
+
+Three terms, each with a plain meaning.
+
+$E$ is the \textbf{irreducible loss} --- the entropy of natural text. No model
+gets below it, because the next token genuinely is not determined by the
+previous ones. When an interviewer asks why the curve has a floor, that is the
+answer, and it is a two-sentence answer: natural language is stochastic, and a
+perfect model of a distribution still cannot beat the distribution's own
+entropy.
+
+$A/N^{\alpha}$ is the loss from the model being too small to represent the
+distribution. $B/D^{\beta}$ is the loss from having seen too little data to
+learn it. Both vanish as their argument grows, at different rates --- and the
+difference between those rates is the whole story.
+
+\section{Kaplan, and what a protocol error looks like}
+
+Kaplan et al.\ (2020) did the first systematic study. Most of it survived:
+
+\begin{itemize}
+  \item Loss follows a power law in model size, dataset size, and compute, over
+    many orders of magnitude.
+  \item Architecture details matter far less than scale. Width versus depth, and
+    most hyperparameters, are second-order next to $N$, $D$, and $C$.
+  \item Larger models are more sample-efficient --- they reach a given loss in
+    fewer tokens.
+\end{itemize}
+
+One conclusion did not survive: that given more compute you should scale the
+model much faster than the data, implying $N \propto C^{0.73}$ and
+$D \propto C^{0.27}$.
+
+Hoffmann et al.\ attributed the discrepancy primarily to Kaplan's use of a fixed
+learning-rate schedule across model sizes, rather than one tuned to each run's
+token count. As Chapter~\ref{ch:optimizers} noted, a cosine schedule cut short
+produces a model that never had its decay phase and is measurably worse than it
+should be. That systematically under-trained the smaller runs --- and
+under-trained small models make model size look more valuable than it is. Later
+analyses add two contributors: Kaplan fitted on non-embedding parameter counts,
+which distorts the fit at the small end of his range, and his model-size sweep
+was narrow.
+
+\begin{keyidea}
+A scaling law is only as trustworthy as the hyperparameter protocol behind it.
+``Did you tune the schedule per run?'' is a legitimate and pointed question to
+ask of any scaling claim, including your own.
+\end{keyidea}
+
+\begin{pitfall}
+Do not say Kaplan was ``wrong.'' Most of the paper holds and is still cited for
+the parts that do. One conclusion was distorted by a protocol issue --- which is
+both more accurate and a far more interesting thing to say, because it is a
+statement about methodology rather than about a result.
+\end{pitfall}
+
+The models built on that advice --- GPT-3 at 175B on 300B tokens, Gopher at 280B
+on 300B --- were all substantially under-trained.
+
+\section{Chinchilla}
+
+Hoffmann et al.\ (2022) redid the study with per-run schedules and three
+independent methods:
+
+\begin{enumerate}
+  \item \textbf{Fix model size, vary tokens}, and read the compute-optimal point
+    off each training curve.
+  \item \textbf{IsoFLOP profiles}: fix compute, sweep model size, find the
+    minimum.
+  \item \textbf{Fit Equation~\ref{eq:lnd} directly} and minimise analytically.
+\end{enumerate}
+
+All three agreed that $N$ and $D$ should scale roughly equally, at about
+$C^{0.5}$ each --- in practical terms, about 20 tokens per parameter. The
+demonstration was Chinchilla itself: 70B on 1.4T tokens, beating Gopher's 280B
+on 300B across the board at the same training compute. A $4\times$ smaller
+model, better results, and vastly cheaper to serve.
+
+Three independent methods agreeing is the part worth noticing. Any one of them
+could have shared a systematic error with the fitting procedure; all three
+sharing one is much less likely, and that redundancy is why the result was
+believed immediately.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/scaling-laws.pdf}
+\caption{Left: isoFLOP curves --- loss against parameter count at four fixed
+compute budgets, each U-shaped with a clear minimum. Right: the compute-optimal
+tokens-per-parameter ratio. The parametric fit's optimum drifts upward with
+scale, the paper's 20:1 headline is flat, and deployed Llama models sit far
+above both.}
+\label{fig:scalinglaws}
+\end{figure}
+
+\subsection{Deriving the frontier}
+
+The course states the result. Here is where it comes from, because ``derive the
+compute-optimal allocation'' is a fair question and the algebra is four lines.
+
+Impose the compute constraint $C = 6ND$ from Chapter~\ref{ch:accounting}, so
+$D = C/(6N)$, and substitute into Equation~\ref{eq:lnd}:
+\begin{equation}
+  L(N) = E + A N^{-\alpha} + B\left(\frac{6N}{C}\right)^{\beta}.
+\end{equation}
+Differentiate and set to zero:
+\begin{equation}
+  -\alpha A N^{-\alpha-1} + \beta B \left(\frac{6}{C}\right)^{\beta}
+  N^{\beta-1} = 0,
+\end{equation}
+which rearranges to
+\begin{equation}
+  N^{\alpha+\beta} = \frac{\alpha A}{\beta B}\left(\frac{C}{6}\right)^{\beta},
+  \qquad\text{so}\qquad
+  N_{\text{opt}} \propto C^{\frac{\beta}{\alpha+\beta}},
+  \quad D_{\text{opt}} \propto C^{\frac{\alpha}{\alpha+\beta}}.
+\end{equation}
+
+\begin{keyidea}
+The exponents are $\beta/(\alpha+\beta)$ and $\alpha/(\alpha+\beta)$, and they
+sum to 1 --- as they must, since $C \propto ND$. With $\alpha = 0.34$ and
+$\beta = 0.28$ that is $N \propto C^{0.45}$ and $D \propto C^{0.55}$, which is
+the published $a = 0.46$, $b = 0.54$ to within fitting error. Equal scaling is
+not a coincidence or an aesthetic principle: it is a consequence of $\alpha$ and
+$\beta$ happening to be close.
+\end{keyidea}
+
+Two things fall out of the derivation that the headline hides.
+
+\textbf{Which term you feed more depends on which decays faster.} $\alpha > \beta$
+means the model-size term falls off faster per unit of investment, so at the
+optimum you buy relatively \emph{more data}. That is why the data exponent is
+the larger of the two.
+
+\textbf{The optimal ratio is not constant.} $D/N \propto
+C^{(\alpha-\beta)/(\alpha+\beta)} = C^{0.10}$. Slowly rising --- a factor of
+about four over six orders of magnitude of compute, which is exactly the drift
+in the right panel of Figure~\ref{fig:scalinglaws}. ``20 tokens per parameter''
+is the value near the compute scale the paper studied, not a universal constant.
+
+\subsection{The arithmetic}
+
+For a budget $C$, using the 20:1 rule:
+\begin{equation}
+  N_{\text{opt}} \approx \sqrt{\frac{C}{6\times20}} = \sqrt{\frac{C}{120}},
+  \qquad D_{\text{opt}} \approx 20 N_{\text{opt}}.
+\end{equation}
+For $C = 10^{23}$: $N \approx \sqrt{10^{23}/120} \approx 2.9\times10^{10}$ ---
+about a 29B model on 580B tokens. Practise until that runs in your head, because
+it is asked verbatim.
+
+\section{Why deployed models ignore all of this}
+
+Chinchilla optimises \textbf{training} compute. It says nothing about serving.
+
+Consider two models, both above your product's quality bar:
+
+\begin{itemize}
+  \item \textbf{A}: 70B, trained compute-optimally on 1.4T tokens.
+  \item \textbf{B}: 7B, trained on 2T tokens --- far past compute-optimal, a
+    worse model than A, and still above the bar.
+\end{itemize}
+
+B costs more training compute per unit of quality and roughly $10\times$ less
+per token to serve. If you will serve a trillion tokens, the training difference
+is a rounding error and the serving difference is the entire budget.
+
+\begin{keyidea}
+The decision is not ``which model is better'' but ``how much quality am I
+willing to trade for a $10\times$ serving cost.'' Past a certain deployment
+scale the answer is usually ``quite a lot,'' which is why nearly every deployed
+model sits in the over-trained regime. Llama-3-8B saw 15T tokens --- about 1875
+tokens per parameter, roughly $90\times$ past Chinchilla.
+\end{keyidea}
+
+The Llama family makes the logic visible: Llama-2-70B at 29 tokens per
+parameter, Llama-3-70B at 214, Llama-3-8B at 1875. The small models are pushed
+hardest, because they are the ones that get served most. Explaining \emph{why}
+the ratio varies that way is a much better answer than reciting 20.
+
+\begin{pitfall}
+Quoting ``20 tokens per parameter'' as a deployment rule is the most common
+scaling-law error in interviews. It is a \emph{training-compute-optimal} rule.
+Always say which cost you are optimising --- and if the question does not
+specify, ask.
+\end{pitfall}
+
+The honest limitation, worth volunteering: returns diminish. The $B/D^{\beta}$
+term flattens, so each additional trillion tokens buys less. There is a point
+where more data stops being worth the training cost even after accounting for
+inference savings, and locating it is an empirical question, not a formula.
+
+\section{Using scaling laws to decide things}
+
+This is the part interviewers care about most, because it is the part that is a
+research skill rather than a fact.
+
+\begin{example}{Is this architecture change worth a big run?}{ladder}
+The workflow:
+
+\emph{One.} Train a ladder of small models --- say 50M, 100M, 300M, 1B --- under
+the intervention and under the baseline.
+
+\emph{Two.} Fit a scaling law to each condition.
+
+\emph{Three.} Compare the fitted \emph{curves}, not the individual points.
+
+\emph{Four.} Extrapolate to the target scale, and state how far you are
+extrapolating.
+
+What this catches that a single small-scale A/B does not: interventions whose
+benefit \emph{shrinks} with scale. Many architecture tweaks help a 100M model
+and do nothing at 10B, because they compensate for a capacity limitation that
+scale removes anyway. One comparison at one size cannot distinguish ``this
+helps'' from ``this helps small models,'' and those two conclusions lead to very
+different decisions about a nine-figure training run.
+\end{example}
+
+Three caveats to volunteer before you are asked, because volunteering them is
+itself the signal:
+
+\begin{itemize}
+  \item Extrapolating more than about one order of magnitude beyond your largest
+    fitted point is speculative.
+  \item The fit assumes hyperparameters are properly tuned at \emph{every} rung
+    --- which is exactly what Kaplan got wrong, so the caveat is not
+    hypothetical.
+  \item Scaling laws predict \emph{loss}, not downstream capability. The map
+    from one to the other is monotone but bumpy, and emergent-looking jumps in
+    benchmark scores often reflect a metric's discreteness rather than a change
+    in the model.
+\end{itemize}
+
+\section{What breaks them}
+
+\textbf{Data repetition.} Up to about four epochs, repeated data is nearly as
+good as fresh data. Past that, returns collapse and eventually go negative. This
+matters because high-quality text is finite.
+
+\textbf{Data quality.} Curation shifts the whole curve. A well-filtered corpus
+reaches a given loss with substantially fewer tokens, which means ``how many
+tokens'' is not a well-posed question without ``of what.''
+
+\textbf{Architecture changes that alter the constants.} MoE has its own scaling
+law in terms of \emph{active} parameters (Chapter~\ref{ch:moe}). Retrieval
+augmentation changes what the model needs to store at all.
+
+\textbf{Post-training and test-time compute.} Scaling laws describe pretraining
+loss. Instruction tuning, RLHF, and reasoning-focused RL change capability
+substantially at fixed pretraining compute --- and spending more tokens thinking
+at generation time is a different axis entirely, with its own curves
+(Chapter~\ref{ch:reasoning}). Since the o1 and R1 generation, labs treat
+``pretrain more'' versus ``RL more'' versus ``think longer'' as a three-way
+allocation problem. That is a genuinely different world from the one Chinchilla
+optimised in.
+
+\textbf{Distillation.} Train big, serve small: a compute-optimal large model
+becomes a teacher, and what ships is a distilled student that beats any
+same-size model trained from scratch on the same budget. Several frontier
+families now work this way, which decouples the parameter count you serve from
+the compute that produced it.
+
+\begin{example}{``Are we running out of data?''}{outofdata}
+For the highest-quality web text, plausibly. Repetition holds for about four
+epochs and then degrades, so the effective corpus is not much larger than the
+raw one.
+
+Then give the responses, because the question is really asking what you would
+do: synthetic data, multimodal data, and spending compute at inference time
+instead of on more pretraining tokens. Note which of those is doing the most
+work today and why --- the third one, because it is the only one that does not
+require solving a data problem first.
+\end{example}
+
+\section*{Practice}
+
+Module 21 covers this material and the checkpoint in module 20 tests the
+arithmetic. The $C = 10^{23}$ estimate and the ladder workflow are the two
+things to be able to produce cold.
+
+\section*{Terms to know}
+
+Power law; irreducible loss; isoFLOP profile; compute-optimal; tokens per
+parameter; over-training; inference-optimal; scaling ladder; extrapolation
+range; critical epoch count; active parameters; distillation.
+
+\bigskip
+
+Compute-optimal or not, at any interesting scale the run does not fit on one
+device --- the 16 bytes per parameter of Chapter~\ref{ch:accounting} see to that
+well before the FLOPs do. The next chapter is about splitting it up.
+
+\exercisesection
+\begin{exlist}
+  \item You have $C = 3\times10^{24}$ FLOPs. Give the compute-optimal $N$ and
+    $D$. Then give the model you would actually train if you intended to serve
+    it at scale, and justify the difference in one sentence.
+  \item Redo the frontier derivation with $\alpha = 0.5$, $\beta = 0.2$. What
+    are the exponents on $C$, and which of $N$ or $D$ should grow faster? Give
+    the intuition in terms of which loss term is cheaper to reduce.
+  \item Show that $D_{\text{opt}}/N_{\text{opt}} \propto
+    C^{(\alpha-\beta)/(\alpha+\beta)}$, and evaluate the drift in the optimal
+    ratio between $C = 10^{21}$ and $C = 10^{25}$ with the published exponents.
+  \item Explain why an under-trained small model biases a scaling-law fit toward
+    recommending larger models. A sketch of the isoFLOP curve with one point
+    displaced upward is a complete answer.
+  \item A colleague reports that their new normalisation layer improves loss by
+    2\% on a 100M model. What do you ask for before believing it helps at 30B?
+  \item Llama-3-8B saw 1875 tokens per parameter. Estimate its training FLOPs
+    and compare to the compute-optimal model at that budget. How much loss was
+    given up, qualitatively, and what was bought?
+  \item \textbf{(Harder.)} Add an inference term to the objective: you will
+    serve $D_{\text{inf}}$ tokens at $2N$ FLOPs each. Write the total-cost
+    objective, and describe qualitatively how the optimum moves as
+    $D_{\text{inf}}$ grows. You do not need a closed form --- the shape of the
+    argument is the exercise.
+  \item \textbf{(Harder, cross-chapter.)} A benchmark score jumps sharply
+    between two model sizes while the loss curve stays smooth. Give two
+    explanations --- one about the metric, one about the model --- and an
+    experiment that distinguishes them.
+\end{exlist}

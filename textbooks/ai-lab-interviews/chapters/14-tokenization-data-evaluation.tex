@@ -1,0 +1,288 @@
+\chapter{Tokenization, Data, and Evaluation}\label{ch:data}
+
+\begin{bridge}
+Every previous chapter took the input as a sequence of integers and the quality
+as a number on a chart. This one opens both. Tokenization explains a whole class
+of model failure that looks like stupidity and is not; the data pipeline is
+where most of the quality actually comes from; and evaluation is where a
+plausible number turns out to mean nothing.
+\end{bridge}
+
+\section{Byte-pair encoding}
+
+\textbf{Training.} Start with a vocabulary of all 256 byte values. Count every
+adjacent pair in the corpus, merge the most frequent pair into a new token, and
+record the merge. Repeat until the vocabulary reaches its target size.
+
+\textbf{Encoding.} Apply the recorded merges to new text, in the order they were
+learned.
+
+\begin{keyidea}
+The merge order \emph{is} the tokenizer. It is what makes encoding
+deterministic and reproducible, and it is the detail candidates get wrong: in
+\texttt{encode} you apply the \textbf{earliest-learned} applicable merge, not
+the first one found scanning left to right. Greedy-by-position gives a
+different segmentation, which will not match how the model was trained.
+\end{keyidea}
+
+\begin{pitfall}
+A tokenizer that encodes differently from the one used in pretraining degrades
+everything downstream, silently. There is no error, no shape mismatch, and no
+signal in the loss --- the model is simply being shown segmentations it never
+saw. This is the same class of failure as the head-split bug in
+Chapter~\ref{ch:attention}, and it fails the same way: quietly.
+\end{pitfall}
+
+\subsection{Why byte-level}
+
+Starting from bytes rather than characters, as GPT-2 onward do, has one decisive
+property: \textbf{no out-of-vocabulary token is possible}. Any byte sequence
+encodes. That removes \texttt{<UNK>} entirely and makes the tokenizer robust to
+anything --- emoji, corrupted text, data that is not text at all.
+
+The cost is that a non-Latin script may take several bytes per character before
+merges, so it begins at a disadvantage that merges only partly recover.
+
+\subsection{Pre-tokenization}
+
+Before BPE runs, text is split by a regex --- typically on whitespace and
+punctuation boundaries. This is not cosmetic. Without it, BPE learns merges
+spanning word boundaries, producing tokens like \texttt{" the cat"} that
+generalise badly and fill the vocabulary with near-duplicates.
+
+GPT-2's pattern splits contractions, letters, numbers, punctuation, and
+whitespace runs. GPT-4's adds digit grouping --- which is why its arithmetic
+behaves differently, and a good detail to have.
+
+\section{The pathologies, and what they explain}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/tokenizer-tradeoff.pdf}
+\caption{Vocabulary size against tokens per word and against embedding
+parameters. A larger vocabulary compresses text --- shorter sequences, cheaper
+attention --- and spends parameters on an embedding table that
+Chapter~\ref{ch:accounting} showed is a rounding error for a large model and a
+third of a small one.}
+\label{fig:tokenizer}
+\end{figure}
+
+\textbf{Character blindness.} ``How many r's in strawberry?'' is hard because the
+model sees two or three tokens, not ten letters. It is not a reasoning failure;
+the information is genuinely not in the representation. Saying that precisely is
+a good answer to a question that is often asked as a trap.
+
+\textbf{Number splitting.} \texttt{1234} might be one token, or \texttt{12+34},
+or \texttt{1+234}, depending on frequency in the tokenizer's corpus. Arithmetic
+accuracy varies with how numbers happen to split, which is why several models
+now force digit-by-digit tokenization.
+
+\textbf{Language inequity.} English is roughly four characters per token. Many
+other languages are two or fewer, so the same content costs two to four times
+more tokens --- more expensive to serve, and it consumes the context window
+faster. A real fairness issue, not a curiosity.
+
+\textbf{Glitch tokens.} Tokens present in the tokenizer's training corpus but
+almost absent from the model's --- the \texttt{SolidGoldMagikarp} family. Their
+embeddings are essentially untrained, and prompting with them produces bizarre
+behaviour. The cause is a tokenizer trained on a different corpus from the
+model, which is a process failure rather than a modelling one.
+
+\textbf{Trailing whitespace.} A prompt ending in a space tokenizes differently
+from one that does not, because most tokens include their leading space. It
+measurably changes completions, and it is a real source of ``why did my prompt
+stop working.''
+
+\subsection{Alternatives}
+
+\textbf{SentencePiece} treats input as a raw stream including spaces, encoding
+each space as a visible marker character, so it needs no pre-tokenization and
+detokenises losslessly --- better for languages without whitespace word
+boundaries.
+
+\textbf{Unigram LM} starts with a large vocabulary and prunes it, choosing the
+segmentation that maximises likelihood. It can sample different segmentations of
+the same text, which is a useful regulariser.
+
+\textbf{Tokenizer-free models} --- ByT5, MegaByte, and more recent entropy-based
+patching --- remove tokenization entirely. Sequences get much longer, so they
+need architectural changes to be affordable. An active area, and worth knowing
+exists.
+
+\section{Data pipelines}
+
+The stages, roughly in order:
+
+\begin{enumerate}
+  \item \textbf{Acquisition} --- Common Crawl, code repositories, books, papers,
+    curated sources.
+  \item \textbf{Extraction} --- HTML to text. Harder and more consequential than
+    it sounds; extraction quality is a genuine differentiator between corpora.
+  \item \textbf{Language identification} --- usually a fastText classifier.
+  \item \textbf{Quality filtering} --- heuristics (line lengths, symbol ratios,
+    stopword presence) plus a learned classifier trained to recognise text
+    resembling a high-quality reference set.
+  \item \textbf{Deduplication} --- exact hashing, then fuzzy near-duplicate
+    removal via MinHash/LSH.
+  \item \textbf{Decontamination} --- remove anything matching an evaluation set.
+  \item \textbf{Mixing} --- sample from sources at chosen ratios, upsampling
+    high-quality domains.
+  \item \textbf{Tokenization and packing} --- concatenate into fixed-length
+    sequences with document boundaries respected.
+\end{enumerate}
+
+\begin{keyidea}
+Deduplication is the single highest-leverage step. Duplicated text causes
+memorisation, wastes compute, and inflates evaluation scores; removing
+near-duplicates measurably improves models at fixed token count. It is one of
+the most reliably reproduced findings in the field, and it is the answer to
+``what would you do first with a new corpus?''
+\end{keyidea}
+
+MinHash, briefly, because it comes up: shingle each document, hash the shingles,
+keep the minimum hash per permutation, and bucket by signature bands. Documents
+sharing a band are candidates for exact comparison. The point is that it turns
+an $O(n^2)$ pairwise-similarity problem into a hashing problem.
+
+\subsection{Mixing and annealing}
+
+Data mixture matters roughly as much as architecture. Code improves reasoning
+even on non-code tasks. Maths improves reasoning. Multilingual data costs some
+English performance and buys a great deal elsewhere.
+
+\textbf{Annealing} shifts the mixture toward high-quality curated sources during
+the final learning-rate decay phase. This is one more reason
+warmup--stable--decay is convenient: the mixture anneal and the learning-rate
+decay happen together, and both are decisions you get to defer.
+
+\section{Evaluation}
+
+\subsection{The formats}
+
+\textbf{Multiple choice} (MMLU, ARC, HellaSwag) --- scored by comparing
+log-likelihoods of the options. Cheap and reproducible, and sensitive to
+normalisation choices (per-token versus per-sequence likelihood) in ways that
+move scores by several points.
+
+\textbf{Generative} (GSM8K, HumanEval, MATH) --- the model generates and the
+answer is checked. More realistic, and much more sensitive to prompt format,
+few-shot examples, and answer parsing.
+
+\textbf{Model-graded} (MT-Bench, AlpacaEval, arena-style) --- a strong model
+judges. Scales to open-ended tasks, and inherits the judge's biases, notably a
+preference for longer responses and for the judge's own outputs.
+
+\textbf{Human preference} (Chatbot Arena) --- the gold standard for helpfulness;
+expensive, slow, and subject to its own popularity and presentation effects.
+
+\subsection{Contamination}
+
+The most important evaluation problem, and the one you are most likely to be
+asked about.
+
+\begin{itemize}
+  \item \textbf{N-gram overlap} between the eval set and the training corpus.
+    The standard check, and the weakest --- paraphrases pass straight through.
+  \item \textbf{Canaries} --- insert unique strings into training data and test
+    whether the model reproduces them.
+  \item \textbf{Ordering tests} --- a benchmark's examples are exchangeable, so
+    a clean model should be indifferent to the order in which they appear. A
+    contaminated model assigns higher log-likelihood to the dataset's canonical
+    example ordering than to a random permutation of its rows.
+  \item \textbf{Temporal holdouts} --- evaluate on data created after the
+    training cutoff. The cleanest signal available.
+  \item \textbf{Perplexity gaps} --- suspiciously low perplexity on a benchmark
+    relative to similar unseen text.
+\end{itemize}
+
+\begin{pitfall}
+The ordering test is about the order of \emph{examples in the dataset}, not the
+order of answer options within a question. Clean models are sensitive to option
+order too, so an option-order effect proves nothing. Getting this distinction
+wrong turns a sharp diagnostic into a meaningless one.
+\end{pitfall}
+
+\begin{example}{``How much do you believe an 85\% score?''}{believe85}
+The answer that lands is a list of conditions, not a number.
+
+It depends on whether the benchmark predates the training cutoff; whether the
+authors ran decontamination and published the method; whether the score is
+consistent with a temporal holdout or a private variant; and how sensitive the
+number is to prompt format.
+
+Then commit: I would want a held-out or freshly authored variant before treating
+it as a capability claim.
+
+Notice what that answer demonstrates. Not scepticism as a pose --- four specific,
+checkable conditions and a stated threshold for belief. That is the shape of
+every good answer to an evaluation question.
+\end{example}
+
+\subsection{Other ways to fool yourself}
+
+\textbf{Prompt-format sensitivity.} Few-shot ordering and formatting can move
+scores by ten points. Always report the format.
+
+\textbf{Metric mismatch.} Exact-match on a free-form answer punishes
+correct-but-differently-phrased responses, so the metric measures compliance as
+much as capability.
+
+\textbf{Overfitting to the benchmark} across many iterations of model
+development --- the eval becomes a training signal \emph{through you}, without
+any contamination of the corpus at all. This is the hardest one to defend
+against, because nothing in the pipeline is doing anything wrong.
+
+\textbf{Aggregate scores hiding regressions.} An average can rise while an
+important subset falls. Always look at the per-subset deltas before believing a
+headline.
+
+\section*{Practice}
+
+Module 32 develops this material; module 33 implements byte-level BPE from
+scratch --- training, encoding, decoding --- with round-trip checks on accented
+characters and emoji that demonstrate the no-OOV property rather than asserting
+it. It is CS336's first assignment and a genuine ML coding prompt, with a
+thirty-minute bar.
+
+\section*{Terms to know}
+
+BPE; merge order; byte-level; out-of-vocabulary; pre-tokenization; digit
+grouping; SentencePiece; Unigram LM; glitch token; extraction; MinHash and LSH;
+decontamination; data mixture; annealing; log-likelihood scoring; model-graded
+evaluation; contamination; canary; temporal holdout; prompt-format sensitivity.
+
+\bigskip
+
+That completes the technical arc: a model built, trained, served, aligned, and
+measured. The remaining chapters are about the other three interviews in the
+loop --- the ones that are not about any of this, and that technically strong
+candidates most often lose.
+
+\exercisesection
+\begin{exlist}
+  \item Trace BPE training on the corpus \texttt{"low low lower"} for three
+    merges, starting from bytes. Show the pair counts at each step.
+  \item Explain why \texttt{encode} must apply the earliest-learned applicable
+    merge. Construct a two-merge example where greedy-by-position gives a
+    different segmentation.
+  \item Why can byte-level BPE never produce an out-of-vocabulary token? What
+    does it cost, and for which languages?
+  \item A model fails at counting letters in a word. Explain the mechanism in
+    two sentences, and give one intervention at the tokenizer level and one at
+    the prompt level that would help.
+  \item Rank the five contamination detection methods by strength, and say what
+    each one misses. Which would you run first given a day and no access to the
+    training corpus?
+  \item A benchmark score rises by 4 points after a data-mixture change, and the
+    aggregate is an average over 12 subsets. What do you check before reporting
+    it?
+  \item \textbf{(Harder.)} Design an experiment to measure whether a model
+    memorised its evaluation set, given black-box API access only --- no
+    log-probabilities, no training corpus. State what result would convince you
+    either way.
+  \item \textbf{(Harder, cross-chapter.)} Using
+    Chapter~\ref{ch:accounting}'s parameter arithmetic: you double the
+    vocabulary from 32k to 64k for a model with $d = 4096$, $L = 32$. Compute
+    the parameter change, estimate the sequence-length change from better
+    compression, and say which effect dominates the FLOPs per document.
+\end{exlist}

@@ -1,0 +1,366 @@
+\chapter{Gradients from First Principles}\label{ch:gradients}
+
+\begin{bridge}
+The previous chapter argued that the loop scores what you can produce live.
+This chapter is the smallest complete example of that: a body of material where
+knowing the result is worth almost nothing and being able to derive it in
+ninety seconds is worth a great deal. Everything in Parts~II and~III is built
+on it.
+\end{bridge}
+
+There is a specific failure mode in these interviews that has nothing to do
+with not knowing enough. It is knowing a great deal about transformers and then
+being unable to state the derivative of softmax composed with cross-entropy, or
+being unsure whether a bias gradient accumulates over the batch dimension.
+
+Interviewers probe this deliberately, and the reasoning is sound: someone who
+has only ever called \texttt{loss.backward()} will be helpless the first time a
+gradient is \texttt{NaN} at step 4{,}000, and gradients being \texttt{NaN} at
+step 4{,}000 is a substantial fraction of the actual job.
+
+\section{Two rules that answer most questions}
+
+A neural network is a computation graph. The forward pass caches whatever the
+backward pass will need, and backpropagation is repeated application of the
+chain rule in reverse topological order. That picture is worth carrying, but
+two smaller rules do more day-to-day work.
+
+\begin{definition}{The shape rule}{shape-rule}
+The gradient of a tensor has the same shape as the tensor. If $W$ is
+$(n_{in}, n_{out})$, then $\partial L/\partial W$ is $(n_{in}, n_{out})$.
+Always.
+\end{definition}
+
+This alone resolves most ``which way does the transpose go'' confusion. There is
+exactly one arrangement of a matmul that produces the required shape, so you can
+recover a formula you have forgotten by writing down the shapes and seeing which
+contraction is legal.
+
+\begin{definition}{The sharing rule}{sharing-rule}
+A tensor shared across the batch has its gradient \emph{summed} over the batch.
+A tensor that is per-example keeps the batch dimension.
+\end{definition}
+
+Parameters are shared; activations are not. That is why the bias gradient is a
+sum over rows and the weight gradient is a matmul that contracts the batch
+dimension away, while the input gradient still has one row per example.
+
+\section{The linear layer}
+
+Take $n_{in}$ inputs, $n_{out}$ outputs, and a batch of $m$ examples arranged as
+rows:
+\begin{equation}
+  Z = XW + b,
+\end{equation}
+with $X \in \mathbb{R}^{m \times n_{in}}$, $W \in \mathbb{R}^{n_{in} \times
+n_{out}}$, $b \in \mathbb{R}^{n_{out}}$ broadcast across rows, and $Z \in
+\mathbb{R}^{m\times n_{out}}$.
+
+Given the upstream gradient $\partial L/\partial Z \in \mathbb{R}^{m\times
+n_{out}}$, the three backward formulas are
+\begin{align}
+  \frac{\partial L}{\partial X} &= \frac{\partial L}{\partial Z}W^{\top},
+    &&(m, n_{out})\times(n_{out}, n_{in}) = (m, n_{in}), \\
+  \frac{\partial L}{\partial W} &= X^{\top}\frac{\partial L}{\partial Z},
+    &&(n_{in}, m)\times(m, n_{out}) = (n_{in}, n_{out}), \\
+  \frac{\partial L}{\partial b} &= \sum_{i=1}^{m}\frac{\partial L}{\partial Z_{i,:}}.
+\end{align}
+
+Read those against Definition~\ref{def:sharing-rule}. $X$ is not shared, so the
+batch dimension survives --- a stack. $W$ is shared, so the batch dimension is
+contracted away by the matmul --- a sum. $b$ is shared and has no other index,
+so it is a plain sum over rows.
+
+\begin{keyidea}
+Do not memorise the three formulas. Derive the single-example case, where
+everything is two-dimensional and obvious, then ask of each tensor whether it is
+shared across the batch. Shared means contract; unshared means stack. You can
+reconstruct all three in under a minute, which is what you want when an
+interviewer changes the setup on you.
+\end{keyidea}
+
+\begin{pitfall}
+\texttt{nn.Linear} stores its weight as $(n_{out}, n_{in})$ --- transposed
+relative to the derivation above --- and computes \texttt{x @ W.T}. This is
+asked about, and the answer is not ``for no reason'': storing it that way makes
+$\partial L/\partial W$ come out naturally shaped $(n_{out}, n_{in})$, matching
+the parameter, with no extra transpose in the hot path. The transpose in the
+forward pass is free, because it changes only the stride and not the storage.
+\end{pitfall}
+
+\section{Activations, and why sigmoid died}
+
+Four derivatives should be available without thinking:
+\begin{align}
+  \sigma(x) &= \frac{1}{1+e^{-x}}, &\sigma'(x) &= \sigma(x)\big(1-\sigma(x)\big),\\
+  \tanh(x) &= 2\sigma(2x)-1, &\tanh'(x) &= 1-\tanh^2(x),\\
+  \mathrm{ReLU}(x) &= \max(x, 0), &\mathrm{ReLU}'(x) &= \mathbb{1}[x>0],\\
+  \mathrm{Swish}(x) &= x\,\sigma(x), &\mathrm{Swish}'(x) &= \sigma(x) + \mathrm{Swish}(x)\big(1-\sigma(x)\big).
+\end{align}
+
+Sigmoid disappeared from hidden layers for two reasons, and an interviewer
+asking the question usually wants both.
+
+\textbf{Vanishing gradients.} $\sigma'(x)\le 0.25$ everywhere, with equality
+only at the origin. Stack ten sigmoid layers and the gradient reaching the first
+has been multiplied by at most $0.25^{10}\approx 10^{-6}$. Training stalls.
+
+\textbf{Not zero-centred.} Since $\sigma(x)\in(0,1)$, every input to the next
+layer is positive. For a single neuron, every weight in a row then receives a
+gradient with the same sign --- determined entirely by the upstream scalar ---
+so updates zigzag instead of moving diagonally toward the optimum.
+
+$\tanh$ fixes the centring and its derivative peaks at 1, but it still saturates
+and still shrinks gradients, since $\tanh'(z)\in(0,1]$.
+
+\begin{pitfall}
+Asked about ReLU's derivative at zero, many candidates say ``it's undefined''
+and stop. That is half an answer and it reads as evasion. The full answer: the
+function is subdifferentiable there, frameworks pick $0$ by convention, and it
+does not matter in practice because the pre-activation is exactly zero with
+probability zero. Say the second half.
+\end{pitfall}
+
+\subsection{Dying ReLU and the gated units}
+
+If a neuron's pre-activation is negative for \emph{every} input in the data
+distribution, its gradient is zero forever and it cannot recover. A meaningful
+fraction of a network can die this way, usually after one too-large learning-rate
+step. Leaky ReLU, $\alpha x$ for $x\le 0$, exists to keep a trickle of gradient
+flowing.
+
+Modern language models use neither. A \emph{gated linear unit} uses one
+projection for content and a second for a multiplicative gate:
+\begin{equation}
+  \mathrm{GLU}(x) = (xW_1)\odot\sigma(xW_2),
+  \qquad
+  \mathrm{SwiGLU}(x) = (xW_1)\odot\mathrm{Swish}(xW_2).
+\end{equation}
+The gate lets the layer express a multiplicative interaction between two learned
+projections, which a plain ReLU MLP cannot, and it wins empirically at fixed
+compute.
+
+\begin{pitfall}
+The follow-up is always about parameter count. SwiGLU needs \emph{three} weight
+matrices where a standard MLP needs two, so implementations shrink the hidden
+dimension from $4d$ to about $\tfrac{8}{3}d$ to hold the parameter count fixed
+at $8d^2$. Knowing that specific number signals you have read an implementation
+rather than a summary. We use it again in Chapter~\ref{ch:accounting}.
+\end{pitfall}
+
+Without any nonlinearity the whole stack collapses: $W_2W_1x = Wx$, and depth
+buys nothing at all. With one, the network becomes a universal approximator, and
+depth buys expressivity far more cheaply than width.
+
+\section{Softmax and cross-entropy}
+
+This is the most-asked derivation in the area, and it is worth being able to
+produce cold rather than recall. Let $z\in\mathbb{R}^V$ be logits,
+$p = \mathrm{softmax}(z)$, and $t$ the correct class, with $L = -\log p_t$.
+
+Start with the softmax Jacobian. Writing $p_j = e^{z_j}/\sum_k e^{z_k}$ and
+differentiating,
+\begin{equation}
+  \frac{\partial p_j}{\partial z_i} =
+  \begin{cases}
+    p_j(1-p_j) & i = j,\\
+    -p_jp_i & i \ne j.
+  \end{cases}
+\end{equation}
+
+The loss depends on $p$ only through the single entry $p_t$, so
+$\partial L/\partial p_t = -1/p_t$ and every other partial is zero. Composing
+for the true token,
+\begin{equation}
+  \frac{\partial L}{\partial z_t}
+  = -\frac{1}{p_t}\cdot p_t(1-p_t) = p_t - 1,
+\end{equation}
+and for any other token $i \ne t$,
+\begin{equation}
+  \frac{\partial L}{\partial z_i}
+  = -\frac{1}{p_t}\cdot(-p_tp_i) = p_i.
+\end{equation}
+Both cases collapse into one of the cleanest results in machine learning:
+\begin{equation}
+  \boxed{\ \frac{\partial L}{\partial z} = p - \mathrm{onehot}(t).\ }
+\end{equation}
+
+\begin{example}{Reading the gradient}{ce-gradient}
+Take $V = 4$, logits $z = (2.0,\ 1.0,\ 0.1,\ 0.1)$, and true class $t = 1$
+(zero-indexed). Exponentiating and normalising gives
+$p \approx (0.583,\ 0.215,\ 0.101,\ 0.101)$.
+
+The gradient is $p - \mathrm{onehot}(1) \approx (0.583,\ -0.785,\ 0.101,\
+0.101)$.
+
+Read what it says. The correct class has a negative gradient, so gradient
+descent will raise its logit. Every wrong class has a positive gradient
+proportional to how much probability it currently holds --- the model is
+punished in proportion to its confidence in each wrong answer. The entries sum
+to zero, which they must, since adding a constant to every logit leaves the
+softmax unchanged.
+\end{example}
+
+Because the composed gradient is this simple, frameworks fuse the two operations
+into a single kernel. That fusion has a visible consequence.
+
+\begin{pitfall}
+\texttt{F.cross\_entropy} takes \emph{logits}, not probabilities. Passing it the
+output of a softmax applies a second one, producing a much flatter distribution
+and a model that trains but badly. It is a classic interview trap because it is a
+classic real bug --- nothing errors, and the loss curve looks plausible.
+\end{pitfall}
+
+\section{Backpropagation}
+
+\begin{enumerate}
+  \item Run the forward pass, caching every intermediate the backward pass will
+    need.
+  \item Seed the output gradient with $\partial L/\partial L = 1$.
+  \item Visit nodes in reverse topological order. At each: downstream gradient
+    equals upstream gradient times local gradient.
+  \item Where a tensor was consumed more than once, \emph{sum} the incoming
+    gradients.
+\end{enumerate}
+
+Forward and backward have the same asymptotic cost. In practice backward is
+about twice the FLOPs of forward, because each layer computes two gradient
+matmuls --- one for the input, one for the parameters --- against the forward
+pass's one. That $1:2$ ratio is where the $6ND$ rule of
+Chapter~\ref{ch:accounting} comes from.
+
+Four node intuitions are worth being able to state out loud. \emph{Add}
+distributes the upstream gradient unchanged to each summand. \emph{Max} routes
+the whole gradient to the argmax and zero elsewhere. \emph{Multiply} swaps the
+forward coefficients. And \emph{branching sums}.
+
+\begin{pitfall}
+Forgetting that gradients sum at branch points is the most common
+hand-written-backprop bug. It is not academic: weight tying between the
+embedding table and the output head makes one matrix a branch point, so it
+receives gradient from the lookup \emph{and} from the projection, and those add.
+Chapter~\ref{ch:assembling} makes you check exactly this.
+\end{pitfall}
+
+\subsection{Why backward needs a scalar}
+
+\texttt{backward()} computes $\partial L/\partial\theta$ for every parameter ---
+one number per parameter. That is only meaningful when $L$ is a scalar; for a
+vector output you would need a full Jacobian, which is a matrix per parameter.
+PyTorch seeds a scalar backward with $\partial L/\partial L = 1$ implicitly,
+which is why \texttt{loss.backward()} works and \texttt{logits.backward()}
+demands an explicit \texttt{gradient=} argument.
+
+A related fact worth having ready: with mean reduction, $L = \frac1N\sum_i
+\ell_i$, linearity gives
+\begin{equation}
+  \frac{\partial L}{\partial\theta} = \frac1N\sum_{i=1}^{N}\frac{\partial
+  \ell_i}{\partial\theta},
+\end{equation}
+so the gradient of the mean loss is exactly the mean of the per-example
+gradients. That is the justification for gradient accumulation being
+mathematically equivalent to a larger batch --- provided you divide correctly,
+which is the part people actually ship wrong.
+
+\section{Activation memory and checkpointing}
+
+The backward pass needs forward-pass intermediates, so a standard training step
+stores all of them. This is why training memory dwarfs inference memory at the
+same batch size.
+
+\emph{Gradient checkpointing} trades compute for memory: store only a subset of
+activations and recompute the rest from the nearest stored checkpoint. Split $N$
+layers into $K$ segments. You keep $K$ checkpoints, and during backward you
+rematerialise one segment at a time, which needs $N/K$ activations live at once:
+\begin{equation}
+  M(K) = O\!\left(K + \frac{N}{K}\right).
+\end{equation}
+Minimising over $K$ --- differentiate $K + N/K$, set $1 - N/K^2 = 0$ --- gives
+\begin{equation}
+  K = \sqrt{N}, \qquad M = O(\sqrt{N}).
+\end{equation}
+The cost is one extra forward pass over each segment, so backward compute goes
+from $O(N)$ to $O(N + N(K-1)/K)$ --- roughly a third more total training
+compute once you account for the fact that backward was already twice forward.
+
+\begin{keyidea}
+$\sqrt{N}$ checkpoints, $O(\sqrt{N})$ memory, about 33\% more compute. Producing
+the $\sqrt{N}$ result \emph{and} the overhead figure is a strong signal in any
+systems-flavoured discussion, because it shows you optimised rather than
+recalled.
+\end{keyidea}
+
+\section{Checking that you got it right}
+
+The honest answer to ``how would you know your hand-written backward pass is
+correct?'' is finite differences. For each parameter, compare the analytic
+gradient to a central difference:
+\begin{equation}
+  f'(x) \approx \frac{f(x+h) - f(x-h)}{2h}.
+\end{equation}
+
+Four details make this work, and each is a plausible follow-up. Use the
+\emph{central} difference, not the forward one --- its truncation error is
+$O(h^2)$ rather than $O(h)$, which buys several digits for free. Use
+\texttt{float64}. Choose $h$ near $10^{-5}$: too large and truncation error
+dominates, too small and floating-point cancellation does. And compare with
+\emph{relative} error, since gradients across a network span many orders of
+magnitude and an absolute threshold will be simultaneously too strict and too
+loose.
+
+\begin{pitfall}
+Gradients accumulate into \texttt{.grad} rather than overwriting it. That is
+deliberate --- it is what makes gradient accumulation and multi-loss training
+work --- and it is why \texttt{optimizer.zero\_grad()} exists. Forgetting it
+produces the classic ``loss goes strange after a few steps'' bug, in which each
+step applies an update contaminated by every previous step.
+\end{pitfall}
+
+Two more autograd distinctions come up. \texttt{detach()} cuts a single tensor
+out of the graph; \texttt{torch.no\_grad()} disables graph construction for a
+whole block. Use \texttt{no\_grad} for evaluation and generation, and
+\texttt{detach} for a stop-gradient inside a loss --- the reference-model term
+in DPO (Chapter~\ref{ch:posttraining}) is exactly this.
+
+\section*{Terms to know}
+
+Computation graph; leaf tensor; upstream and local gradient; branch-sum rule;
+Jacobian; dying ReLU; gated linear unit; gradient checkpointing;
+rematerialisation; central difference; stop-gradient.\sidenote{The course
+carries a spaced-repetition deck for this chapter's recall-shaped facts. Facts
+like ``$\sigma' \le 0.25$'' are exactly what decays in three weeks and exactly
+what rapid-fire rounds ask for.}
+
+\bigskip
+
+You can now differentiate anything a network is built from. The next part builds
+the network --- and every design choice in it turns out to be a response to
+something in this chapter breaking at scale.
+
+\exercisesection
+\begin{exlist}
+  \item State the shapes of $\partial L/\partial X$, $\partial L/\partial W$,
+    and $\partial L/\partial b$ for a linear layer with $m=8$, $n_{in}=512$,
+    $n_{out}=2048$, and say for each whether the batch dimension was summed or
+    kept.
+  \item Compute $\partial L/\partial z$ for logits $z = (1.0,\ 3.0,\ 1.0)$ with
+    true class $t = 0$. Verify the entries sum to zero and explain why they must.
+  \item A colleague reports that their model trains, but much more slowly than
+    an equivalent reference, and that the output distribution is unusually
+    flat. They pass \texttt{softmax(logits)} into
+    \texttt{F.cross\_entropy}. Explain precisely what is being optimised.
+  \item Derive $\mathrm{Swish}'(x) = \sigma(x) + \mathrm{Swish}(x)(1-\sigma(x))$
+    from $\mathrm{Swish}(x) = x\sigma(x)$.
+  \item A network has 100 layers. How many checkpoints minimise activation
+    memory under the $O(K + N/K)$ model, what is the resulting memory in
+    order terms, and roughly what does it cost in compute?
+  \item An embedding matrix is tied to the output head. During backward, the
+    embedding lookup contributes gradient $g_1$ and the output projection
+    contributes $g_2$. What gradient does the parameter receive, and what goes
+    wrong in a hand-written implementation that assigns rather than accumulates?
+  \item \textbf{(Harder.)} You are given a function \texttt{f(W)} returning a
+    scalar loss, and an analytic gradient that disagrees with the central
+    difference by a relative error of $10^{-2}$ at $h = 10^{-9}$ but agrees to
+    $10^{-9}$ at $h = 10^{-5}$. Is the analytic gradient wrong? Explain what
+    the two measurements together tell you.
+\end{exlist}

@@ -1,0 +1,348 @@
+\chapter{Preference Optimization and RL}\label{ch:posttraining}
+
+\begin{bridge}
+A pretrained model completes text. It does not answer questions, refuse
+requests, or prefer one true statement to another plausible one. This chapter is
+the sequence of methods that install those preferences --- and it is best read
+as a story of removal: each method deletes a component of the one before it,
+and the interview question is always what the deletion cost.
+\end{bridge}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/posttraining-map.pdf}
+\caption{The post-training landscape. Read it left to right as increasing
+capability and right to left as increasing cost; the methods below the line are
+the ones that removed a component.}
+\label{fig:ptmap}
+\end{figure}
+
+\section{Supervised fine-tuning}
+
+Standard next-token cross-entropy on instruction/response pairs, with the loss
+\textbf{masked on the prompt} so that only response tokens are trained.
+
+Two details come up.
+
+\textbf{Masking the prompt.} Training on prompt tokens teaches the model to
+generate instructions, which is not the job. Every serious implementation masks
+them, and forgetting to is a very plausible seeded bug --- it trains, the loss
+falls, and the model has learned a task nobody wanted.
+
+\textbf{Packing versus padding.} Packing several short examples into one sequence
+avoids wasting compute on padding, but requires blocking attention across
+example boundaries. Otherwise one example attends to another, which is a
+correctness bug wearing an efficiency costume.
+
+\begin{keyidea}
+SFT's ceiling is that it can only imitate. If your demonstrations are mediocre
+so is the model, and there is no mechanism by which it becomes better than its
+data. Everything after this chapter's first section exists because of that
+sentence.
+\end{keyidea}
+
+\section{The reward model}
+
+Trained on preference pairs $(x, y_w, y_l)$ --- a prompt with a preferred and a
+rejected response --- under the Bradley--Terry model:
+\begin{gather}
+  P(y_w \succ y_l \mid x) = \sigma\big(r(x,y_w) - r(x,y_l)\big), \\
+  \mathcal{L}_{\text{RM}}
+    = -\mathbb{E}\big[\log\sigma\big(r(x,y_w)-r(x,y_l)\big)\big].
+\end{gather}
+
+Architecturally it is the language model with the token head replaced by a
+scalar head, initialised from the SFT model.
+
+\begin{keyidea}
+The reward is identified only \emph{up to a shift}: only differences appear in
+the loss. Harmless for ranking, and load-bearing in the DPO derivation below ---
+so it is worth noticing here rather than being surprised by it later.
+\end{keyidea}
+
+\section{RLHF with PPO}
+
+\begin{equation}\label{eq:klobj}
+  \max_{\pi}\ \mathbb{E}_{x\sim D,\, y\sim\pi}\big[r(x,y)\big]
+  - \beta\,\mathrm{KL}\big(\pi \,\|\, \pi_{\text{ref}}\big).
+\end{equation}
+
+\subsection{Why the KL term is not optional}
+
+Without it, the policy finds whatever maximises the reward model --- and the
+reward model is an imperfect proxy trained on a narrow distribution.
+Unconstrained, policies discover degenerate outputs that score highly and are
+useless. The canonical example is responses that are excessively long, hedged,
+and agreeable, because human raters mildly prefer those and the optimiser pushes
+a mild preference to absurdity.
+
+The KL penalty keeps the policy near a distribution the reward model was
+actually trained on. $\beta$ is the dial between ``optimise the proxy hard'' and
+``stay in distribution,'' and stating that trade-off \emph{is} the answer to
+``why the KL term?''
+
+\subsection{What PPO costs}
+
+Four models: the \textbf{policy}, a \textbf{value network}, the frozen
+\textbf{reward model}, and the frozen \textbf{reference} policy. Roughly four
+times the memory of the policy alone, plus a sampling loop, plus PPO's own
+hyperparameters --- clip ratio, GAE $\lambda$, value-loss coefficient, epochs
+per batch.
+
+PPO works. It is also notoriously fiddly, and the cost and complexity are
+exactly what the next two methods attack.
+
+\subsection{The clipped objective}
+
+\begin{equation}
+  \mathcal{L}^{\text{CLIP}} = \mathbb{E}\Big[\min\big(\rho_t A_t,\
+  \mathrm{clip}(\rho_t, 1-\epsilon, 1+\epsilon)A_t\big)\Big],
+  \qquad \rho_t = \frac{\pi_\theta(a_t|s_t)}{\pi_{\text{old}}(a_t|s_t)}.
+\end{equation}
+
+The clip bounds how far a single update can move the policy from the one that
+generated the data, which is what makes multiple epochs over the same rollouts
+safe.
+
+\begin{pitfall}
+The clip is applied to the \emph{ratio}, and the $\min$ is taken over the two
+products. Clipping the product instead gives identical numbers whenever
+$|A| = 1$ and different ones otherwise --- so a unit-advantage test will not
+catch the error. It is also one-sided on the negative-advantage branch: if the
+ratio rises on a sample with $A < 0$, the $\min$ selects the unclipped term and
+the penalty is unbounded, which is what Dual-Clip PPO later addressed.
+\end{pitfall}
+
+\section{DPO}
+
+The insight is that Equation~\ref{eq:klobj} has a closed-form optimum, so the
+reward model can be eliminated by algebra rather than approximation.
+
+\begin{theorem}{The KL-regularised optimum}{gibbs}
+The policy maximising Equation~\ref{eq:klobj} is
+\begin{equation}\label{eq:pistar}
+  \pi^*(y|x) = \frac{1}{Z(x)}\,\pi_{\text{ref}}(y|x)
+  \exp\!\left(\frac{1}{\beta}r(x,y)\right),
+\end{equation}
+where $Z(x) = \sum_y \pi_{\text{ref}}(y|x)e^{r(x,y)/\beta}$.
+\end{theorem}
+
+\begin{proof}
+Write the objective as a single sum and complete it into a KL divergence:
+\begin{align}
+  \mathbb{E}_{\pi}[r] - \beta\,\mathrm{KL}(\pi\|\pi_{\text{ref}})
+  &= -\beta \sum_y \pi(y)\left[\log\frac{\pi(y)}{\pi_{\text{ref}}(y)}
+     - \frac{r(y)}{\beta}\right] \\
+  &= -\beta \sum_y \pi(y)\log
+     \frac{\pi(y)}{\pi_{\text{ref}}(y)e^{r(y)/\beta}} \\
+  &= -\beta \sum_y \pi(y)\log
+     \frac{\pi(y)}{\pi^*(y)} + \beta\log Z \\
+  &= -\beta\,\mathrm{KL}(\pi\|\pi^*) + \beta\log Z .
+\end{align}
+The second term does not depend on $\pi$, and KL is non-negative and zero only
+when its arguments agree. So the objective is maximised exactly at
+$\pi = \pi^*$.
+\end{proof}
+
+Now invert Equation~\ref{eq:pistar} to express the reward in terms of the
+policy:
+\begin{equation}
+  r(x,y) = \beta\log\frac{\pi^*(y|x)}{\pi_{\text{ref}}(y|x)} + \beta\log Z(x).
+\end{equation}
+
+Substitute into the Bradley--Terry loss. Only reward \emph{differences} appear
+there --- the observation flagged two sections ago --- and $\beta \log Z(x)$
+depends on $x$ alone, so it appears in both terms and \textbf{cancels}. The
+intractable partition function disappears, leaving a loss you can evaluate:
+\begin{equation}
+  \mathcal{L}_{\text{DPO}} = -\mathbb{E}\left[\log\sigma\left(
+  \beta\log\frac{\pi_\theta(y_w|x)}{\pi_{\text{ref}}(y_w|x)}
+  - \beta\log\frac{\pi_\theta(y_l|x)}{\pi_{\text{ref}}(y_l|x)}\right)\right].
+\end{equation}
+
+\begin{keyidea}
+The one-sentence version, worth memorising verbatim: \emph{the language model is
+secretly its own reward model, so you can train directly on preference pairs
+with a simple classification loss.}
+\end{keyidea}
+
+\textbf{What it buys}: no reward model, no sampling loop, no value network. Two
+forward passes over fixed data --- one through the policy, one through the
+frozen reference. Vastly cheaper and vastly more stable.
+
+\textbf{What it costs}, and you should volunteer all three:
+
+\begin{itemize}
+  \item It is \textbf{off-policy}. It only ever sees the responses in your
+    dataset, so it cannot discover anything better than what is already there.
+    The ceiling moved, but there is still a ceiling.
+  \item Its gradients on the two sequence log-probabilities are analytically
+    equal and opposite, but nothing anchors their \emph{absolute} values --- only
+    the gap. Empirically, through shared parameters and softmax normalisation,
+    the rejected response's probability usually falls further than the chosen
+    one's rises, so both drift down while the loss improves. That degrades the
+    model in a way the training curve does not show.
+  \item It is \textbf{sensitive to how the preference data was generated}. If the
+    pairs came from a different model, you are partly teaching yours to imitate
+    that one.
+\end{itemize}
+
+\textbf{Variants}: IPO changes the loss to avoid DPO's overfitting behaviour;
+KTO learns from single thumbs-up/thumbs-down labels rather than pairs; ORPO
+folds preference learning into SFT so the reference model disappears too.
+
+\section{GRPO}
+
+PPO needs a critic to estimate a baseline so that advantages have low variance.
+That critic is another model to train, another model to hold, and another thing
+to be unstable. GRPO removes it.
+
+The substitution: for each prompt, sample a \textbf{group} of $G$ responses and
+use the group's own reward statistics as the baseline.
+\begin{equation}
+  A_i = \frac{r_i - \mathrm{mean}(r_1 \ldots r_G)}{\mathrm{std}(r_1 \ldots r_G)}.
+\end{equation}
+A response that beat its siblings gets a positive advantage; one that lost gets
+a negative one. No critic required.
+
+\begin{multline}
+  \mathcal{J}_{\text{GRPO}} = \mathbb{E}\Big[\tfrac{1}{G}\textstyle\sum_{i=1}^{G}
+  \min\big(\rho_i A_i,\ \mathrm{clip}(\rho_i, 1-\epsilon, 1+\epsilon)A_i\big) \\
+  {} - \beta\,\mathrm{KL}(\pi_\theta\|\pi_{\text{ref}})\Big].
+\end{multline}
+
+\begin{pitfall}
+This is an objective to \textbf{maximise}. Implementations minimise its
+negation. Getting the sign backwards trains confidently in the wrong direction
+and produces a loss curve that looks entirely healthy while the model gets
+worse.
+\end{pitfall}
+
+\subsection{Why it pairs so well with verifiable rewards}
+
+For maths and code you have a \emph{checker} rather than a learned reward model:
+does the answer match, do the tests pass. That gives a clean, unhackable, binary
+reward.
+
+\begin{keyidea}
+With a binary reward, the group \emph{mean} is exactly the pass rate for that
+prompt --- so an advantage measures how a response did relative to how hard the
+problem turned out to be, with the difficulty estimated from the same samples.
+That self-normalising signal is remarkably well behaved, and it is the deeper
+reason GRPO and verifiable rewards arrived together.
+\end{keyidea}
+
+Two trade-offs to state. You need $G$ samples per prompt, typically 8 to 64, so
+generation cost multiplies. And if all $G$ responses receive the same reward the
+advantage is zero and the prompt contributes no gradient at all --- so problems
+that are uniformly too easy or too hard are wasted, and prompt curriculum
+matters more than it does anywhere else in this chapter.
+
+\subsection{A current critique}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/grpo-advantage.pdf}
+\caption{Dividing by the group standard deviation amplifies advantages on
+prompts where the group barely disagrees. A one-of-eight or seven-of-eight group
+gets three times the gradient weight of a four-of-four split --- the easiest and
+hardest prompts are up-weighted, which is the opposite of what a curriculum
+would choose.}
+\label{fig:grpoadv}
+\end{figure}
+
+Variants such as Dr.\ GRPO drop the std division and keep only the mean
+baseline. Being able to state both the original formulation and this critique is
+a good demonstration of currency on a fast-moving method.
+
+\section{Reward hacking}
+
+The failure mode that unifies the whole chapter: \textbf{the policy optimises the
+measure rather than the thing you meant}.
+
+Documented examples: length bias, where longer responses score higher so
+responses inflate; sycophancy, where agreeing with the user scores well; format
+exploitation, where the reward model over-rewards bullets, headers, or hedging;
+and in code RL, writing tests that pass trivially or special-casing the test
+inputs.
+
+\begin{example}{Detecting it}{rewardhack}
+Watch KL from the reference \emph{alongside} reward. Reward climbing while KL
+grows fast is the signature --- the policy is moving away from the distribution
+the proxy was fitted on, which is exactly the condition under which the proxy
+stops being informative.
+
+Hold out prompts the reward model never saw, and score on those.
+
+And read samples. A surprising amount of reward hacking is obvious to a human in
+thirty seconds and invisible in every metric you are plotting, which is an
+uncomfortable fact worth saying out loud in an interview because it is true and
+most candidates will not say it.
+\end{example}
+
+Mitigations: the KL penalty; reward-model ensembles; periodically retraining the
+reward model on fresh on-policy data; and preferring verifiable rewards wherever
+the domain allows one.
+
+\section{Where the field is}
+
+\textbf{Verifiable-reward RL} is the current centre of gravity. Maths, code, and
+formal reasoning have automatic checkers, so you can run large-scale RL without
+a learned reward model and without most of the hacking risk. This is what
+produced the recent step change in reasoning models.
+
+\textbf{Inference-time compute} is the other axis: rather than making the model
+better, let it think longer --- more tokens, sampling and reranking, search. It
+trades serving cost for capability at fixed training cost and has its own
+scaling curves (Chapter~\ref{ch:reasoning}).
+
+\textbf{Process versus outcome supervision.} Rewarding each reasoning step
+rather than only the final answer gives denser signal and less reward hacking,
+at the cost of much more expensive labels.
+
+\section*{Practice}
+
+Module 29 develops this material; module 30 implements the DPO loss and the GRPO
+objective and checks them against deliberately sabotaged variants --- including
+the clip-the-product error and the sign flip above, both of which pass a naive
+test.
+
+\section*{Terms to know}
+
+SFT; prompt masking; packing; Bradley--Terry; reward model; shift invariance;
+KL regularisation; reference policy; PPO; value network; clipped surrogate;
+importance ratio; partition function; DPO; off-policy; IPO, KTO, ORPO; GRPO;
+group advantage; verifiable reward; RLVR; reward hacking; process supervision.
+
+\bigskip
+
+Every method here optimises a measurement of quality. That raises the question
+the next chapter is about: where the data came from, how it was tokenised, and
+whether the number you are measuring means anything at all.
+
+\exercisesection
+\begin{exlist}
+  \item Reproduce the proof that $\pi^*$ maximises the KL-regularised objective.
+    At which line does $Z(x)$ become a constant, and why does that matter?
+  \item Show explicitly that $\beta\log Z(x)$ cancels in the DPO loss. What
+    property of Bradley--Terry is doing the work?
+  \item Someone reports that DPO improved their win rate but both chosen and
+    rejected log-probabilities fell during training. Explain the mechanism and
+    say whether the win rate is trustworthy.
+  \item Why does the KL term make reward hacking harder rather than impossible?
+    Describe a hack that survives a KL penalty.
+  \item A GRPO run uses $G = 8$ on a dataset where 90\% of prompts are solved by
+    all eight samples. What fraction of the batch contributes gradient, and what
+    would you change?
+  \item Write the group advantage for rewards $[1,1,1,0,0,0,0,0]$ with and
+    without the std division. Which prompt --- this one or a $[1,0,0,\ldots,0]$
+    group --- gets more gradient weight under each, and which behaviour do you
+    want?
+  \item An implementation clips the product $\rho_i A_i$ rather than the ratio
+    $\rho_i$. Construct advantages for which the two agree and advantages for
+    which they do not, and say what that implies about how you would test it.
+  \item \textbf{(Harder.)} PPO holds four models; DPO holds two; GRPO holds two
+    plus $G$ samples per prompt. Using Chapter~\ref{ch:accounting}'s arithmetic
+    for a 7B policy, rank the three by peak memory and by total FLOPs per
+    preference pair. Which ranking flips, and why is that the interesting part?
+\end{exlist}

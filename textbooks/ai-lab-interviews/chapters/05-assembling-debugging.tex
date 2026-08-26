@@ -1,0 +1,218 @@
+\chapter{Assembling and Debugging a Language Model}\label{ch:assembling}
+
+\begin{bridge}
+A block is not a model. This chapter stacks blocks into something that predicts
+tokens, then does the more valuable half: takes a working transformer, seeds it
+with the bugs interviewers actually use, and finds them. The second half is the
+one worth practising, because reading someone else's broken model under time
+pressure is a distinct skill from writing your own correct one.
+\end{bridge}
+
+\section{From block to model}
+
+The assembly is short:
+
+\begin{lstlisting}[language=Python]
+class TransformerLM(nn.Module):
+    def forward(self, ids):                    # ids: (B, S)
+        x = self.embed(ids)                    # (B, S, d)
+        for block in self.blocks:
+            x = x + self.attn(self.norm1(x))
+            x = x + self.ffn(self.norm2(x))
+        x = self.final_norm(x)                 # mandatory in pre-norm
+        return x @ self.embed.weight.T         # tied head
+\end{lstlisting}
+
+Three things in those eight lines are asked about.
+
+\textbf{The residual is added to the unnormalised \texttt{x}.} Normalising the
+left-hand term as well --- writing the update as
+\texttt{norm1(x) + attn(norm1(x))} --- destroys the clean gradient highway that
+motivated pre-norm in the first place. The normalisation feeds the sublayer
+only.
+
+\textbf{The final norm is not optional}, for the reason in
+Chapter~\ref{ch:anatomy}: the residual stream's magnitude grows with depth.
+
+\textbf{Weight tying makes the embedding a branch point.} It now receives
+gradient from the lookup and from the output projection, and by
+Chapter~\ref{ch:gradients}'s branch-sum rule those add.
+
+\begin{pitfall}
+Verifying weight tying by checking that the head and the embedding share storage
+--- comparing one tensor's data pointer to its own --- proves nothing at all. The
+real test is behavioural: run the two paths with the other detached, and confirm
+that the gradient of the tied parameter equals the sum of the two contributions.
+A check that cannot fail is worse than no check, because it buys false
+confidence.
+\end{pitfall}
+
+\subsection{The one number that tells you it works}
+
+Before anything else, check the loss at initialisation. An untrained model
+should be uniform over the vocabulary, so
+\begin{equation}
+  L_0 = -\log\frac{1}{V} = \ln V.
+\end{equation}
+For $V = 32000$ that is $\ln 32000 \approx 10.4$. For $V = 50257$, about $10.8$.
+
+\begin{keyidea}
+$\ln V$ at step zero is the cheapest correctness check in language modelling.
+Substantially above it means the initialisation is broken. Substantially
+\emph{below} it means information is leaking from the labels into the
+prediction, which is a far more serious problem and the subject of the rest of
+this chapter.
+\end{keyidea}
+
+\section{The six bugs}
+
+A common interview format hands you a transformer with three to six seeded
+defects. They are drawn from a small catalogue, because only a few bugs have the
+property that makes them interesting: \textbf{the model still trains}. A bug
+that crashes is not a test of anything.
+
+\subsection{Bug 1: the off-by-one in the labels}
+
+Language modelling predicts token $t+1$ from tokens $\le t$. That requires
+shifting:
+\begin{lstlisting}[language=Python]
+logits = model(ids[:, :-1])
+loss = F.cross_entropy(logits.reshape(-1, V), ids[:, 1:].reshape(-1))
+\end{lstlisting}
+
+Drop the shift and the model is trained to reproduce its own input.
+
+\begin{pitfall}
+An unshifted loss drives training loss \emph{down}, fast, to a value far below
+$\ln V$ --- because copy-the-input is trivially learnable. A falling loss is not
+evidence of correctness. This is the single most important instinct in the
+chapter: for this class of bug, the loss curve looks \emph{better}, not worse.
+\end{pitfall}
+
+\subsection{Bug 2: the leaky mask}
+
+An off-by-one in the triangle --- \texttt{triu} where \texttt{tril} was meant, or
+\texttt{diagonal=1} where \texttt{diagonal=0} was meant --- lets each position
+see one token of the future. Same signature as Bug 1: loss drops below $\ln V$
+early and stays implausibly low.
+
+The behavioural test from Chapter~\ref{ch:attention} catches it in one line.
+Perturb a token at position $j$ and check that no output at position $i < j$
+changes. If one does, information is flowing backwards.
+
+\subsection{Bug 3: the wrong reshape}
+
+The head-split bug from Chapter~\ref{ch:attention}. Shapes are right, heads are
+scrambled, the model trains to a mediocre plateau. Detect it by setting $H=1$,
+where the reshape is a no-op: if the discrepancy against a reference vanishes at
+$H=1$ and returns at $H=8$, the per-head layout is the problem.
+
+\subsection{Bug 4: the missing or misplaced norm}
+
+Either the final norm is absent, or a norm is applied to the residual rather
+than to the sublayer input. Neither crashes; both degrade quality in a way that
+worsens with depth. The diagnostic is to print the root-mean-square of the
+residual stream at each layer: in a healthy pre-norm model it grows smoothly and
+modestly, and in a broken one it either explodes with depth or is pinned flat.
+
+\subsection{Bug 5: the scale}
+
+Dividing by $\sqrt{d}$ instead of $\sqrt{d_h}$, or forgetting the division. The
+model trains and underperforms, worse at larger head dimension. The ratio test
+localises it instantly: compare your pre-softmax scores against a reference and
+look for a constant factor.
+
+\subsection{Bug 6: RoPE applied wrongly}
+
+To $V$ as well as $Q$ and $K$; before the head split rather than after; or with
+the two conventions mixed between $Q$ and $K$. The first two degrade quality; the
+third destroys it while keeping the text fluent.
+
+\section{A method, not a list}
+
+The catalogue is useful, but the interviewer is watching for method. A sequence
+that works:
+
+\begin{enumerate}
+  \item \textbf{Check the loss at initialisation against $\ln V$.} Above,
+    below, or right? Below is the strongest signal available, and it points at
+    Bugs 1 and 2 immediately.
+  \item \textbf{Test causality behaviourally.} One line, and it settles Bug 2.
+  \item \textbf{Reduce to a known case.} $H=1$, $G=H$, mask off. Each reduction
+    that \emph{fixes} the discrepancy names the component.
+  \item \textbf{Compare intermediates against a reference}, outside in: final
+    hidden state, then per-block output, then attention output, then scores.
+    Bisection over the forward pass, not a linear scan.
+  \item \textbf{Print statistics, not tensors.} RMS per layer, score variance,
+    gradient norm per parameter group. A $(4, 8, 1024, 1024)$ tensor tells you
+    nothing; its standard deviation tells you a lot.
+\end{enumerate}
+
+\begin{keyidea}
+Bisect the forward pass rather than reading it. Comparing a middle intermediate
+against a reference halves the search space per check; reading top to bottom is
+linear and, worse, biased toward the code you find easiest to read.
+\end{keyidea}
+
+\begin{example}{Working a seeded model}{seeded}
+You are handed a transformer. Loss at step 0 is $6.1$, and $V = 32000$.
+
+$\ln 32000 \approx 10.4$, so the model starts far too confident. That is not a
+mediocre-quality bug; it is an information leak. Two candidates: an unshifted
+loss, or a leaky mask.
+
+Distinguish them without reading the code. Feed a sequence, record the output at
+position 3, then change the token at position 7 and re-run. If position 3's
+output moves, the mask leaks (Bug 2). If it does not, the mask is fine and the
+loss is misaligned (Bug 1).
+
+Suppose it does not move. You fix the shift, and the loss at step 0 becomes
+$10.39$ --- correct. You train, and it plateaus higher than a reference model of
+the same size.
+
+Now reduce. Set $H = 1$; the gap against the reference disappears. That
+localises the remaining bug to the per-head path, and the reshape is the first
+place to look.
+\end{example}
+
+\section*{Practice}
+
+Modules 9 and 10 of the course build the model and then hand you a broken one
+with six seeded bugs of exactly these classes. Module 10 is the highest-value
+exercise in the course for this interview format, because it is the only one
+that practises reading rather than writing.
+
+\section*{Terms to know}
+
+Residual stream; final norm; weight tying; branch point; label shift; teacher
+forcing; leaky mask; $\ln V$ baseline; reduction test; bisection.
+
+\bigskip
+
+Every bug in this chapter was caught by comparing a number against a number you
+could compute in advance. That is not a coincidence, and it is worth doing
+systematically --- which is the next chapter.
+
+\exercisesection
+\begin{exlist}
+  \item A model with $V = 50257$ reports a step-0 loss of $10.82$. Is this
+    consistent with correct initialisation? Show the arithmetic.
+  \item The same model reports $7.4$ at step 0. Name the two most likely bugs
+    and give the one-line experiment that distinguishes them.
+  \item Write the behavioural causality test in three lines of pseudocode.
+    Explain why it is stronger than comparing the mask tensor against a
+    reference.
+  \item Explain why a missing final norm produces a loss curve that looks
+    entirely normal, and give a diagnostic that would reveal it.
+  \item Someone verifies weight tying by asserting that the head weight and the
+    embedding weight have the same data pointer, where the head was defined as
+    a reference to the embedding. What does the assertion actually test?
+    Design a test that would fail if tying were removed.
+  \item A model trains to a worse plateau than a reference. Setting $H = 1$
+    makes the gap vanish. Which two bugs from this chapter remain candidates,
+    and how would you separate them?
+  \item \textbf{(Harder.)} You have five minutes and a model with an unknown
+    number of seeded bugs. Write the order you would run your checks in, and
+    justify the ordering by what each check rules out. Which check has the
+    highest information gain per second, and why?
+\end{exlist}

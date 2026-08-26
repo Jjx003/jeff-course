@@ -1,0 +1,306 @@
+\chapter{The Economics of Inference}\label{ch:inference}
+
+\begin{bridge}
+Training is a compute problem. Serving is a memory-bandwidth problem, and almost
+every technique in this chapter is a different way of buying back bandwidth. One
+number from Chapter~\ref{ch:accounting} --- arithmetic intensity --- explains
+the KV cache, continuous batching, paging, and quantisation simultaneously,
+which is why it is the place to start.
+\end{bridge}
+
+\section{Two regimes, one number}
+
+A forward pass over a prompt and a forward pass to produce one token are the
+same arithmetic in wildly different regimes.
+
+\textbf{Prefill} processes many tokens against each weight read. Arithmetic
+intensity is roughly the number of tokens in flight --- thousands. Well above
+the H100's ridge point of about 295 FLOP per byte. Compute-bound.
+
+\textbf{Decode} reads every weight to produce one token per sequence, doing
+about two FLOPs per weight. Intensity is roughly the batch size. At batch 32 you
+are running at maybe 10\% of peak compute, and the GPU is spending most of its
+time waiting for HBM.
+
+\begin{keyidea}
+Decode is memory-bandwidth-bound at every realistic batch size. Read that
+sentence as a design instruction: anything that moves fewer bytes per token is
+nearly free speed, and anything that adds FLOPs without adding bytes is nearly
+free full stop. Continuous batching, GQA, weight-only quantisation, and
+speculative decoding are all corollaries.
+\end{keyidea}
+
+\begin{pitfall}
+``Attention is $O(n^2)$, so long context is slow'' is only half true, and the
+half matters. \emph{Prefill} is quadratic in sequence length. \emph{Decode} with
+a cache is linear per token, and its binding constraint is usually cache
+\emph{memory}, not compute. Say which regime you mean.
+\end{pitfall}
+
+\section{The KV cache}
+
+At decode step $t$, attention needs keys and values for all positions
+$1 \ldots t$. Those depend only on tokens already produced, so recomputing them
+every step is pure waste. Cache them.
+
+The complexity argument is worth doing once. Without a cache, step $t$
+reprocesses the whole prefix at $O(t^2)$ attention cost, so generating $n$ tokens
+costs $\sum_t O(t^2) = O(n^3)$. With a cache, step $t$ attends one query against
+$t$ cached keys, which is $O(t)$, so the total is $O(n^2)$. An entire order of
+$n$ for a lookup table.
+
+\subsection{What it costs}
+
+\begin{equation}
+  \text{bytes} = 2 \cdot L \cdot G \cdot d_h \cdot b \cdot S \cdot
+  \text{bytes per element}.
+\end{equation}
+
+For Llama-2-70B --- 80 layers, 8 KV heads, $d_h = 128$, bf16 --- that is about
+$0.33$\,MB per token.
+
+\begin{table}[htbp]
+\centering
+\caption{Llama-2-70B KV cache. The weights are 140\,GB.}
+\label{tab:kvcost}
+\begin{tabular}{@{}lrr@{}}
+\hline\noalign{\smallskip}
+\textbf{Context} & \textbf{Per sequence} & \textbf{Batch 32} \\
+\noalign{\smallskip}\hline\noalign{\smallskip}
+4k   & 1.3\,GB & 43\,GB \\
+32k  & 11\,GB  & 344\,GB \\
+128k & 43\,GB  & 1.4\,TB \\
+\noalign{\smallskip}\hline
+\end{tabular}
+\end{table}
+
+At 32k context and batch 32 the cache is more than twice the size of the model.
+That single row is the whole story of modern LLM serving: the thing you are
+paying to move is not the weights.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/kv-cache-schemes.pdf}
+\caption{Per-token cache footprint under MHA, GQA, MQA, and MLA. Every scheme
+after MHA is an attempt to make the same table smaller, and they take three
+different routes: fewer heads, one head, or a compressed latent.}
+\label{fig:kvschemes}
+\end{figure}
+
+\subsection{The six things you can do about it}
+
+\textbf{GQA.} Fewer KV heads --- four to eight times smaller, essentially free in
+quality. Already in the architecture (Chapter~\ref{ch:anatomy}).
+
+\textbf{KV quantisation.} int8 or int4 keys and values, two to four times.
+Unlike weight quantisation it must happen at runtime, per token, which sharply
+limits how clever the scheme can be. Keys are typically more outlier-prone than
+values, so asymmetric treatment is common.
+
+\textbf{Paged attention.} Below.
+
+\textbf{Eviction and sliding windows.} Drop old tokens. Cheap and lossy, and it
+interacts badly with attention sinks: naively evicting the earliest tokens
+destroys quality, which is why streaming schemes pin the first few permanently.
+
+\textbf{Prefix sharing.} Many requests share a long system prompt. Cache it once
+and reference it from every sequence. Enormous in practice and often the first
+thing to try --- production servers now do it automatically (vLLM's prefix
+caching, SGLang's RadixAttention, which keeps a radix tree of every cached
+prefix). Multi-turn agent traffic, where the same growing prefix is re-sent
+every turn, is exactly the pattern it was built for.
+
+\textbf{Architectural compression.} MLA is the strongest published version:
+cache one small latent per token instead of per-head K and V, and decompress on
+the fly. It cut DeepSeek-V2/V3's cache by an order of magnitude against MHA and
+is why those models serve long contexts cheaply.
+
+\section{Batching}
+
+\subsection{Why static batching fails}
+
+Group requests, run them together, return when all finish. Generation lengths
+vary by an order of magnitude, so a batch of 32 in which one request wants 2000
+tokens and the rest want 50 keeps 31 slots idle for the entire tail.
+
+\subsection{Continuous batching}
+
+Schedule at the \textbf{iteration} level rather than the request level. When a
+sequence emits EOS, evict it immediately and admit a waiting request into that
+slot on the very next step.
+
+Reported throughput improvements are large --- often ten to twenty times over
+naive static batching --- because utilisation stops being hostage to the longest
+request in each batch.
+
+\begin{keyidea}
+Continuous batching is the single most important idea in LLM serving, and the
+reason it works so well is the memory-bound regime: raising the batch size costs
+almost no extra time per step, because the weights are read once regardless. You
+are filling in compute that was already being paid for.
+\end{keyidea}
+
+\subsection{Chunked prefill}
+
+A long prefill blocks every decode step queued behind it, spiking inter-token
+latency for everyone currently generating. Chunked prefill splits a long prompt
+into pieces and interleaves them with decode steps --- trading a little
+time-to-first-token for a lot of time-per-output-token stability. Modern servers
+do this by default.
+
+\begin{definition}{The two latencies}{latencies}
+\textbf{TTFT} (time to first token) is dominated by prefill and by queueing.
+\textbf{TPOT} (time per output token) is set by the decode step time, which is
+set by bandwidth. They pull in opposite directions --- larger batches improve
+throughput and TPOT-per-user-dollar while worsening TTFT --- and a serving
+target that names only one of them is under-specified.
+
+\emph{Goodput} is the metric that reconciles them: requests per second that meet
+both latency targets. Raw throughput can be improved indefinitely by letting
+latency degrade, so it is the wrong thing to optimise alone, and naming goodput
+unprompted signals that you have operated a serving system rather than
+benchmarked one.
+\end{definition}
+
+\subsection{Disaggregated prefill and decode}
+
+The refinement that became standard around 2025: stop making one GPU pool do
+both jobs. Prefill is compute-bound and decode is bandwidth-bound, so
+co-locating them means each interferes with the other's latency target.
+Disaggregated serving runs prefill on one pool and decode on another, shipping
+the finished KV cache across the interconnect between them.
+
+The costs are real and worth naming: the KV transfer itself (RDMA, overlapped
+with computation), and operating two pools whose relative sizes must track the
+workload's prompt-to-generation ratio. Kimi's Mooncake was the first prominent
+public write-up; the idea is now in vLLM, SGLang, and production stacks at the
+large labs.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/prefill-decode-disaggregation.pdf}
+\caption{Top: one co-located GPU, where a 120\,ms prefill blocks a 12\,ms decode
+cadence and leaves a 132\,ms gap in which no user receives a token. Bottom:
+separate pools, where the decode cadence is uninterrupted.}
+\label{fig:disagg}
+\end{figure}
+
+``When would you disaggregate?'' is a live interview question. The answer: at
+scale, when tight TTFT \emph{and} TPOT targets must hold simultaneously under
+mixed traffic. Below that scale the operational complexity is not worth it.
+
+\subsection{Paged attention}
+
+\begin{pitfall}
+Paged attention solves \emph{fragmentation}, not size. It does not make the
+cache smaller; it makes the free space usable. Candidates who describe it as a
+compression technique have the wrong model of the problem.
+\end{pitfall}
+
+Naively, each sequence gets a contiguous buffer sized for its maximum possible
+length. A request that stops after 100 tokens with a 4096-token reservation
+wastes 97\% of its allocation, and the free space is scattered in pieces too
+small to hold another reservation.
+
+Paged attention borrows virtual memory. The cache lives in fixed-size blocks
+(typically 16 tokens) with a per-sequence block table mapping logical positions
+to physical blocks; blocks are allocated on demand and freed on completion.
+
+Two consequences worth naming:
+
+\begin{itemize}
+  \item Near-zero internal fragmentation, so the effective batch size rises a
+    lot --- which, in the memory-bound regime, is throughput.
+  \item \textbf{Copy-on-write sharing} falls out for free. Parallel samples from
+    one prompt, or many requests sharing a system prompt, point at the same
+    physical blocks until they diverge.
+\end{itemize}
+
+\section{Quantisation for serving}
+
+\textbf{Weight-only} (int8, int4) is the highest-leverage move, precisely because
+decode is bandwidth-bound: halving the bytes read per token nearly halves the
+time per token. Weights are dequantised on the fly and the matmul still runs in
+bf16.
+
+\begin{pitfall}
+Treating weight quantisation as a FLOP optimisation gets the reasoning exactly
+backwards. In a bandwidth-bound decode it buys \emph{bytes}, and it does not
+reduce the FLOPs at all --- which is fine, because FLOPs were never the
+constraint. Saying this correctly is a compact demonstration that you understand
+the roofline.
+\end{pitfall}
+
+\textbf{Activation quantisation} additionally buys FLOPs but is harder, because
+activations have outliers that weights do not. SmoothQuant migrates the
+difficulty from activations into weights by rescaling; AWQ protects the salient
+weight channels identified by activation statistics.
+
+\textbf{KV-cache quantisation} attacks the other half of the memory, at runtime,
+so the scheme has to be cheap to apply per token.
+
+\begin{example}{``Throughput is fine but p99 latency is bad''}{p99}
+Start with the most likely cause: long prefills blocking decode steps. One
+8k-token prompt stalls every sequence already generating, and it shows up in the
+tail rather than the mean --- which matches the symptom exactly. Chunked prefill
+is the fix.
+
+Then name the other two candidates, because a good answer bounds the space
+rather than guessing once. Queueing delay from an admission policy that lets the
+batch grow past the latency budget. And preemption when the KV cache fills,
+where a sequence is evicted and must recompute its prefix.
+
+Finally, say what you would measure: a histogram of prefill lengths, the
+queue-depth trace, and the preemption counter. Three metrics, one per
+hypothesis.
+\end{example}
+
+\section*{Practice}
+
+Module 25 develops this material and module 27 drills the arithmetic --- cache
+sizes, batch capacity, and the roofline placement --- under a clock. The
+Model Optimization Systems track in the same library implements the serving
+side properly.
+
+\section*{Terms to know}
+
+Prefill and decode; arithmetic intensity; ridge point; KV cache; GQA and MLA;
+prefix sharing; radix attention; attention sink; static versus continuous
+batching; iteration-level scheduling; chunked prefill; TTFT and TPOT; goodput;
+disaggregated serving; paged attention; block table; copy-on-write;
+weight-only quantisation; SmoothQuant; AWQ.
+
+\bigskip
+
+That is the system around the model. The next chapter is the loop inside it:
+how a token is actually chosen, and how to produce several tokens for the price
+of one.
+
+\exercisesection
+\begin{exlist}
+  \item Show that uncached generation of $n$ tokens costs $O(n^3)$ in attention
+    and cached generation costs $O(n^2)$. State clearly which sum you are taking
+    in each case.
+  \item A 34B model has $L = 48$, $H = 64$, $G = 8$, $d_h = 128$. Compute the
+    bf16 KV cache per token, then the largest batch that fits in 40\,GB at 16k
+    context.
+  \item Your server has 80\,GB, a 13B bf16 model, and 8k contexts. How many
+    concurrent sequences fit? Now int8-quantise the cache and recompute. Which
+    change --- int8 weights or int8 cache --- helps more here, and why does the
+    answer depend on context length?
+  \item Explain why raising the batch size from 8 to 32 costs almost no
+    additional time per decode step, in terms of arithmetic intensity. At what
+    batch size would the argument stop holding on an H100?
+  \item Why does evicting the oldest cache entries damage quality more than the
+    token count suggests? Name the phenomenon and the mitigation.
+  \item A colleague proposes paged attention to reduce KV cache memory by 40\%.
+    Correct the claim precisely, and state what improvement they should expect
+    instead.
+  \item \textbf{(Harder.)} Under what traffic pattern is disaggregated serving
+    \emph{worse} than co-location? Give the workload shape and the mechanism.
+  \item \textbf{(Harder, cross-chapter.)} Using the roofline from
+    Chapter~\ref{ch:accounting}: int4 weight quantisation moves decode's
+    arithmetic intensity by what factor? Does the operation become
+    compute-bound at any realistic batch size, and what does your answer imply
+    about where the next speedup must come from?
+\end{exlist}

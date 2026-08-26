@@ -1,0 +1,264 @@
+\chapter{Long Context and Efficient Attention}\label{ch:longcontext}
+
+\begin{bridge}
+Everywhere else in this book the $O(S^2)$ attention term was a footnote to
+$6ND$. Past a certain context length it stops being a footnote and becomes the
+bill. This chapter is about what changes at that crossover --- and about the
+fact that the memory problem and the compute problem are different problems,
+needing different fixes.
+\end{bridge}
+
+\section{Where the regime changes}
+
+Start with the crossover, because everything else follows.
+
+The attention term is $S/(12d)$ of the $6ND$ estimate. At $d = 4096$: attention
+is 8\% of the model's FLOPs at 4k tokens, half of them at $6d \approx 25$k, and
+dominant beyond.
+
+Meanwhile the KV cache grows linearly and, unlike the FLOPs, it is \emph{per
+concurrent sequence} --- so at serving time it hits you multiplied by the batch.
+
+\begin{keyidea}
+The compute term scales with $S^2$ once per batch; the memory term scales with
+$S$ times the batch. They are different quantities growing at different rates,
+which is why the memory fix and the compute fix are different techniques and why
+a serving stack usually needs both. Treating ``long context is expensive'' as
+one problem is the mistake this whole chapter is arranged to prevent.
+\end{keyidea}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/sparse-attention.pdf}
+\caption{A dense causal mask; a block-sparse pattern keeping a small budget of
+key blocks per query plus the local block; and attention FLOPs as a percentage
+of the $6ND$ term against context length. The dense line climbs past 50\%; a
+fixed-budget selection line flattens.}
+\label{fig:sparseattn}
+\end{figure}
+
+\section{Compressing the cache}
+
+\subsection{MLA, properly}
+
+GQA shrinks the cache by making several query heads share one KV head ---
+capacity you simply no longer have. \textbf{Multi-head Latent Attention} instead
+keeps all the heads and compresses what is stored.
+
+Project each token's hidden state down to a latent
+$c_t \in \mathbb{R}^{512}$ and cache that. At attention time, up-project back to
+per-head $K$ and $V$.
+
+Stated that way it sounds like it should cost more, not less --- two extra
+matmuls, and you still need full-size $K$ and $V$. The trick is that
+\textbf{you never actually form them}:
+\begin{equation}
+  q^{\top}k = (W_Q h)^{\top}(W_{UK} c) = h^{\top}\big(W_Q^{\top}W_{UK}\big)c.
+\end{equation}
+The up-projection $W_{UK}$ folds into $W_Q$ once, offline. The same works for
+$W_{UV}$ into $W_O$. So attention runs directly against the cached latent, and
+the ``reconstruct K and V'' step never happens at inference at all.
+
+\begin{keyidea}
+\textbf{Why RoPE has to be decoupled.} RoPE applies a position-dependent
+rotation to $K$. If that rotation sat between the latent and the up-projection,
+the product $W_Q^{\top}R_m W_{UK}$ would depend on position $m$ and could no
+longer be precomputed --- the absorption trick dies. MLA's answer is to carry
+position in a small separate rotary key, shared across heads, concatenated to
+the compressed part. That is why DeepSeek-V3's cache is $512 + 64$ rather than
+just 512, and ``why does MLA need a decoupled RoPE key?'' is the question that
+checks whether you actually understand it.
+\end{keyidea}
+
+Figure~\ref{fig:kvschemes} put the four schemes side by side: 32768 cached
+elements per token per layer for MHA, 2048 for GQA-8, 256 for MQA, and 576 for
+MLA. MLA sits between GQA and MQA on size while keeping every head --- which is
+the trade the other two could not make.
+
+\begin{pitfall}
+MLA is not free. It adds parameters and arithmetic, the absorbed matrices are
+larger, and it is substantially more work to implement than GQA. It also has to
+be trained in --- you cannot convert a GQA checkpoint to MLA. GQA remains the
+right answer for most models; MLA is what you reach for when the cache is
+genuinely the binding constraint.
+\end{pitfall}
+
+\subsection{The cheaper options}
+
+\textbf{KV quantisation} to int8 or int4. Halves or quarters the cache for a
+modest quality cost, works on an existing checkpoint, and composes with
+everything else. Usually the first thing to try.
+
+\textbf{Windowed layers}, below --- architectural, and the biggest single lever.
+
+\textbf{Eviction and compression at serving time.} Attractive and risky: what
+looks droppable for the current query may be exactly what a later one needs.
+
+\section{Reducing the compute}
+
+\subsection{Sliding windows and hybrid stacks}
+
+Restrict each query to the last $w$ keys. Per-layer cache becomes constant in
+context rather than linear, and attention FLOPs become linear rather than
+quadratic.
+
+The obvious objection is that information beyond the window is lost. Not quite:
+stacking $L$ windowed layers gives an effective receptive field of roughly
+$L \times w$ --- the same argument that makes stacked convolutions work. But the
+\emph{path} is indirect, and some things genuinely need a direct look at a
+distant token. Retrieval degrades badly under pure windowing.
+
+Hence \textbf{hybrid stacks}: mostly windowed layers with occasional
+full-attention layers. Gemma 3 runs five local to one global with a 1024-token
+window; GPT-OSS alternates a 128-token window with full attention. Only the
+global layers keep a full-length cache, so memory drops severalfold while a
+direct long-range path still exists every few layers.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/attention-patterns.pdf}
+\caption{A full causal mask; a sliding-window band; the same band with the first
+two columns kept attendable as sinks; and KV cache per sequence for an
+all-global stack against a five-local-to-one-global stack.}
+\label{fig:attnpatterns}
+\end{figure}
+
+\subsection{Attention sinks}
+
+Here is the result that surprises people. Take a windowed model and evict the
+oldest tokens as the window slides. Quality collapses --- not degrades,
+collapses --- and specifically when the \emph{first few} tokens leave the cache.
+
+\begin{keyidea}
+The reason follows from softmax's normalisation, which makes it a
+first-principles argument rather than a memorised fact. Softmax must sum to one.
+When a head has nothing it particularly wants to attend to, it still has to put
+its mass somewhere, and models learn to dump it on the first few positions,
+which are visible to every query. Those tokens are not carrying content; they
+are carrying \emph{slack}. Evict them and the surplus mass redistributes onto
+tokens that do carry content, corrupting the output.
+\end{keyidea}
+
+Two fixes: keep the first few tokens permanently (StreamingLLM's ``attention
+sinks''), or give each head an explicit learned sink logit that participates in
+the softmax but has no value vector, which is what GPT-OSS does. The second is
+cleaner, because it makes the slack explicit instead of hijacking real tokens to
+carry it.
+
+\subsection{Trained-in sparsity}
+
+Sliding windows are a fixed pattern. The natural generalisation is to
+\emph{choose} which keys to attend to: compress the sequence into block
+summaries, select the top blocks per query, and always include the local block.
+NSA and MoBA are the two well-known instances.
+
+\begin{pitfall}
+Sparsity has to be \textbf{trained in}. Bolting a sparse pattern onto a densely
+trained checkpoint at inference reliably underperforms, because the model's
+attention distributions were shaped by having everything available. This is the
+design point that makes these architectures rather than inference tricks.
+\end{pitfall}
+
+Both designs are also explicitly built to be hardware-efficient --- a sparse
+pattern a kernel cannot execute in coalesced blocks saves FLOPs you were never
+bandwidth-limited on anyway, which is the trap most academic sparse-attention
+work fell into. Chapter~\ref{ch:accounting}'s roofline is again the thing doing
+the explaining.
+
+\section{Making position generalise}
+
+A model trained at 4k does not work at 128k. The failure is not subtle --- it
+degenerates.
+
+\textbf{RoPE base scaling.} The rotation frequency for pair $i$ is
+$\theta_i = b^{-2i/d_h}$. Raising the base $b$ stretches every wavelength, so
+position differences the model has seen stay in a familiar range. Llama 3
+pretrains with $b = 500{,}000$ rather than the original 10,000 for exactly this
+reason.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/rope-frequencies.pdf}
+\caption{RoPE wavelengths across dimension pairs. The high-frequency pairs
+complete many rotations inside a short span and encode local order; the
+low-frequency ones barely turn across the whole trained context, and are the
+ones extension methods stretch.}
+\label{fig:ropefreq}
+\end{figure}
+
+\textbf{Post-hoc extension}, for a checkpoint you already have: position
+interpolation (squash positions into the trained range), NTK-aware scaling
+(raise the base instead, so high-frequency pairs are disturbed less), and YaRN
+(interpolate the low-frequency pairs, leave the high-frequency ones alone, and
+correct the attention temperature). YaRN is the strongest and needs a short
+fine-tune.
+
+\begin{keyidea}
+Current practice is neither alone: pretrain with a large base, then run a
+dedicated long-context training phase on genuinely long documents. Post-hoc
+tricks stretch what a model already learned; a training phase teaches it to
+\emph{use} the distance. The answer that lands is ``they train for it, and the
+interpolation tricks are for checkpoints you cannot retrain.''
+\end{keyidea}
+
+\section{Context length is not context use}
+
+A model advertising a million tokens may retrieve well and reason across those
+tokens badly. Needle-in-a-haystack is nearly saturated and tests only retrieval;
+benchmarks requiring several distant facts to be combined show much earlier
+degradation.
+
+\begin{keyidea}
+If someone quotes you a context length, the follow-up worth asking is what the
+model can actually \emph{do} at that length. It is the same move as
+Chapter~\ref{ch:data}'s ``how much do you believe an 85\% score'' --- convert an
+advertised number into a question about what was measured.
+\end{keyidea}
+
+\section*{Practice}
+
+Module 48 is the optional appendix module for this material. The two things to
+be able to produce cold are the MLA absorption argument including why RoPE must
+be decoupled, and the attention-sink explanation from softmax normalisation.
+
+\section*{Terms to know}
+
+Attention FLOP fraction; crossover length; MLA; latent cache; matrix absorption;
+decoupled RoPE key; KV quantisation; sliding window; effective receptive field;
+hybrid stack; global layer; attention sink; sink logit; StreamingLLM;
+block-sparse selection; NSA; MoBA; hardware-efficient sparsity; RoPE base;
+position interpolation; NTK-aware scaling; YaRN; long-context training phase.
+
+\bigskip
+
+Long context, long reasoning, and tool use converge on one deployment pattern:
+a model that runs for a long time, on its own, and has to be right at the end of
+it. That is the last chapter.
+
+\exercisesection
+\begin{exlist}
+  \item At $d = 6144$, find the context length where attention FLOPs equal 25\%,
+    50\%, and 100\% of the $6ND$ term. Show the algebra once and evaluate three
+    times.
+  \item Explain the MLA absorption trick in your own words, then explain why the
+    RoPE key must be carried separately. What would break if it were not?
+  \item A GQA-8 model at $d_h = 128$, $L = 80$ is compared against MLA at
+    $512 + 64$. Compute the per-token cache for each and the ratio. Does the
+    ratio depend on $L$?
+  \item Why does evicting the first few tokens from a sliding-window cache
+    collapse quality? Give the argument from softmax normalisation, and describe
+    what you would see in the attention weights.
+  \item Compare the two attention-sink fixes. Which would you prefer in a new
+    architecture, and which in a deployed checkpoint you cannot retrain?
+  \item A hybrid stack runs 5 local layers with $w = 1024$ to 1 global layer.
+    Compute the KV cache at 128k context relative to an all-global stack of the
+    same depth.
+  \item \textbf{(Harder.)} Why does bolting a sparse attention pattern onto a
+    densely trained checkpoint underperform? Frame the answer in terms of the
+    distribution the model's heads were trained to produce.
+  \item \textbf{(Harder, cross-chapter.)} Combining
+    Chapters~\ref{ch:inference} and~\ref{ch:reasoning}: a reasoning model at
+    128k context serves at batch 32. Identify which of compute, KV memory, and
+    interconnect binds first, and give the single architectural change with the
+    largest effect on that constraint.
+\end{exlist}

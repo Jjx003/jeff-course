@@ -1,0 +1,257 @@
+\chapter{Mixture-of-Experts}\label{ch:moe}
+
+\begin{bridge}
+Part~II counted parameters with $12Ld^2$ and assumed every one of them runs on
+every token. That assumption is now false for most frontier models, and the gap
+between ``parameters you store'' and ``parameters you compute with'' is one of
+the most reliable follow-up questions in a systems interview.
+\end{bridge}
+
+\section{The sparsity trade}
+
+A dense transformer spends every parameter on every token. That is a strange
+thing to do: most tokens are easy, and most of what a model knows is irrelevant
+to any particular one. Mixture-of-Experts breaks the tie between \emph{capacity}
+and \emph{cost per token}.
+
+The construction is one sentence: replace each FFN with $N$ parallel FFNs and a
+small router that sends each token to $k$ of them. Capacity grows with $N$;
+compute grows with $k$.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=5mm,
+  nd/.style={draw=black!35, fill=black!4, rounded corners=2pt, inner sep=4pt,
+    font=\footnotesize\sffamily, align=center},
+  e/.style={draw=accent!60, fill=accent!12, rounded corners=2pt, inner sep=4pt,
+    font=\footnotesize\sffamily, align=center, text width=17mm},
+  off/.style={draw=black!22, fill=black!3, rounded corners=2pt, inner sep=4pt,
+    font=\footnotesize\sffamily, align=center, text width=17mm,
+    text=black!45},
+  sh/.style={draw=warn!60, fill=warn!12, rounded corners=2pt, inner sep=4pt,
+    font=\footnotesize\sffamily, align=center, text width=17mm},
+  a/.style={-{Stealth}, accent!70, semithick},
+  d/.style={-{Stealth}, black!25, semithick, dashed},
+  lb/.style={font=\scriptsize\sffamily, text=black!55, inner sep=1pt}]
+
+  \node[nd, text width=15mm] (tok) {token\\hidden state};
+  \node[nd, right=8mm of tok, text width=16mm] (r) {router\\$d \to N$, top-$k$};
+
+  \node[e, right=12mm of r, yshift=13mm] (e1) {expert 1};
+  \node[e, below=3mm of e1] (e4) {expert 4};
+  \node[off, below=3mm of e4] (ex) {experts 2, 3,\\5 \dots\ $N$};
+  \node[sh, below=3mm of ex] (shx) {shared expert\\(always on)};
+
+  \node[nd, right=12mm of e4, yshift=-6mm, text width=13mm] (sum)
+    {weighted\\sum};
+
+  \draw[a] (tok) -- (r);
+  \draw[a] (r) -- node[lb, above, pos=0.45] {$g_1$} (e1);
+  \draw[a] (r) -- node[lb, above, pos=0.45] {$g_4$} (e4);
+  \draw[d] (r) -- (ex);
+  \draw[a] (e1) -- (sum);
+  \draw[a] (e4) -- (sum);
+  \draw[a] (shx) -- (sum);
+  \draw[a] (tok) to[out=-70, in=185] (shx);
+\end{tikzpicture}
+\caption{One MoE layer. The router is a single linear map --- often the smallest
+weight matrix in the model --- and it decides the FLOPs, the memory traffic, and
+the load balance of everything downstream. The greyed experts receive no
+gradient at all this step.}
+\label{fig:moerouting}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/moe-anatomy.pdf}
+\caption{Total against active parameters for four public MoE models, with
+sparsity ratios from $4\times$ to $23\times$; and tokens routed per expert
+relative to an even share, comparing balanced routing against a collapsed router
+whose busiest expert takes 6.7 times its share. The first panel is the pitch.
+The second is the bill.}
+\label{fig:moeanatomy}
+\end{figure}
+
+\subsection{The arithmetic}
+
+\begin{table}[htbp]
+\centering
+\caption{Dense versus MoE, for $N$ experts and top-$k$ routing.}
+\label{tab:moearith}
+\begin{tabular}{@{}lll@{}}
+\hline\noalign{\smallskip}
+\textbf{Quantity} & \textbf{Dense} & \textbf{MoE} \\
+\noalign{\smallskip}\hline\noalign{\smallskip}
+FFN parameters per layer & $2dd_{ff}$   & $N \cdot 2dd_{ff}$ \\
+FFN FLOPs per token      & $4dd_{ff}$   & $k \cdot 4dd_{ff}$ \\
+Memory to hold the model & all of it    & all of it \\
+Memory to \emph{serve} one token & all of it & all of it \\
+\noalign{\smallskip}\hline
+\end{tabular}
+\end{table}
+
+\begin{pitfall}
+The last row is the one people get wrong. \textbf{Sparsity saves arithmetic, not
+memory.} Every expert must be resident somewhere, because you cannot know in
+advance which tokens will want it. An MoE is a memory-and-interconnect trade
+\emph{against} compute, not free capacity.
+\end{pitfall}
+
+Estimate live, the way Chapter~\ref{ch:accounting} did. DeepSeek-V3: 671B total,
+37B active --- $18\times$ sparsity. Its training compute is
+$6 \times 37\text{B} \times D$, not $6 \times 671\text{B} \times D$. Getting
+that distinction right is worth more in an interview than remembering either
+number.
+
+\section{Routing}
+
+The router is $W_r \in \mathbb{R}^{d \times N}$ followed by a top-$k$. Two
+details matter.
+
+\textbf{Gate before or after top-$k$.} You either softmax the router logits and
+keep the top $k$ gate values, or take the top $k$ logits and softmax only those.
+The second renormalises, so the gates sum to 1 over the selected experts. Both
+appear in real models.
+
+\begin{keyidea}
+In either variant the unselected experts receive no gradient --- the router
+learns only from experts it actually chose. That is why exploration and balance
+need explicit help: nothing in the ordinary training signal will ever discover
+that a neglected expert would have been better.
+\end{keyidea}
+
+\textbf{Shared experts.} DeepSeek's design keeps one or two experts always active
+alongside the routed ones. The reasoning: some computation is genuinely useful
+for every token, and forcing every expert to rediscover it wastes capacity on
+redundancy. It also gives the residual stream a stable path while the router is
+still noisy early in training.
+
+\section{Load balancing}
+
+\begin{keyidea}
+Nothing in the loss wants balanced experts. A router that sends 90\% of tokens
+to expert 3 achieves a perfectly good loss --- right up until you try to run it.
+\end{keyidea}
+
+Under expert parallelism (Chapter~\ref{ch:parallelism}) each expert lives on its
+own device, and a step finishes when the slowest device finishes. If one expert
+takes $6.7\times$ its share, as in Figure~\ref{fig:moeanatomy}, every other GPU
+idles waiting: a 64-GPU job runs at the speed of a badly balanced 10-GPU job.
+This is a throughput catastrophe that the loss curve never shows.
+
+\textbf{The classical fix} is an auxiliary loss penalising the product of the
+fraction of tokens routed to each expert and the mean router probability for it.
+It works. It also fights the main objective --- you are explicitly pushing the
+router away from what it thinks is best --- and at large scale that costs
+quality.
+
+\textbf{The modern fix} is DeepSeek-V3's aux-loss-free approach: keep a
+per-expert bias added to the router logits \emph{for the top-$k$ selection
+only}, and adjust it up or down between steps according to how loaded that
+expert was.
+
+\begin{keyidea}
+The bias steers selection without appearing in the gradient at all, so balance
+stops trading against the loss. The sentence that demonstrates you understood
+the design: it changes \emph{which} experts are chosen without changing
+\emph{what} the chosen ones are worth.
+\end{keyidea}
+
+\textbf{Capacity factor} is the third piece. Implementations fix a per-expert
+token buffer of $\texttt{capacity\_factor} \times \text{tokens} / N$; tokens
+beyond it are dropped and pass through the residual only. A factor of 1.0 is
+efficient and drops tokens; 2.0 wastes half the buffer and rarely drops.
+
+\begin{pitfall}
+Dropping tokens in training is survivable and sometimes acts as a regulariser.
+Dropping at inference is a \emph{correctness} bug --- the same prompt gives
+different answers depending on what else is in the batch --- which is why
+serving usually runs dropless.
+\end{pitfall}
+
+\section{Why serving is the hard part}
+
+The training story is comfortable: batches are huge, so every expert gets plenty
+of tokens and the all-to-all is amortised.
+
+Decoding is the opposite. You have one token per sequence per step. With a batch
+of 8 sequences and top-2 routing there are at most 16 expert activations spread
+over 256 experts --- so almost every expert is invoked with a handful of tokens,
+giving tiny bandwidth-bound matmuls, and you still paid to read those weights
+from HBM.
+
+\begin{keyidea}
+An MoE's arithmetic intensity at decode is far \emph{worse} than a dense model
+of the same active size. That gap is exactly why MoE serving wants very large
+batches, and why expert-parallel deployments care so much about overlapping the
+all-to-all with computation. It is Chapter~\ref{ch:inference}'s roofline
+argument applied to a model that made the roofline problem harder.
+\end{keyidea}
+
+The two all-to-alls per layer --- dispatch tokens to experts, combine results
+back --- are the other half. DeepSeek-V3's node-limited routing caps how many
+nodes a token's experts may span, bounding the cross-node traffic the
+interconnect actually has to carry.
+
+\section{When not to use one}
+
+\begin{itemize}
+  \item \textbf{You are memory-bound, not compute-bound.} An MoE makes that
+    worse.
+  \item \textbf{You serve at small batch.} You pay full memory traffic for a
+    fraction of the arithmetic.
+  \item \textbf{You need to fine-tune cheaply on one node.} All the parameters
+    have to fit.
+  \item \textbf{Your evaluation is dominated by reasoning depth rather than
+    knowledge.} Sparsity buys knowledge capacity most clearly; it does not add
+    layers.
+\end{itemize}
+
+The honest summary, and a good closing sentence in an interview: MoE converts an
+abundance of memory and interconnect into effective capacity. If those are what
+you are short of, it is the wrong trade.
+
+\section*{Practice}
+
+Module 46 is the optional appendix module for this material. The six questions
+it lists --- why more parameters at the same FLOPs, what the router is, what is
+wrong with the auxiliary loss, why expert parallelism is harder than tensor
+parallelism, why an MoE that trains fine serves terribly, and when not to use
+one --- are worth answering aloud before you read its tips.
+
+\section*{Terms to know}
+
+Sparsity ratio; active versus total parameters; router; top-$k$ gating;
+renormalised gates; shared expert; router collapse; auxiliary load-balancing
+loss; aux-loss-free bias; capacity factor; token dropping; dropless serving;
+expert parallelism; all-to-all dispatch and combine; node-limited routing.
+
+\bigskip
+
+Sparsity buys capacity at fixed compute per token. The next chapter buys
+capability by spending \emph{more} compute per query --- the other axis, and the
+one that reorganised the field most recently.
+
+\exercisesection
+\begin{exlist}
+  \item A model has 64 experts, top-2 routing, $d = 4096$, $d_{ff} = 14336$,
+    $L = 48$. Compute total and active FFN parameters, and the sparsity ratio.
+  \item For that model, give training FLOPs for 5T tokens. Which parameter
+    count did you use, and what would the other choice have implied?
+  \item Explain why unselected experts receive no gradient, and what that
+    implies about how a collapsed router recovers --- or does not.
+  \item State the difference between the auxiliary loss and the aux-loss-free
+    bias in one sentence, in terms of what each one changes.
+  \item Your MoE trains at 40\% MFU and serves at a third of the throughput you
+    expected. Give the two most likely causes and the measurement for each.
+  \item Why is dropping tokens acceptable in training and a bug at inference?
+    Describe the user-visible symptom.
+  \item \textbf{(Harder.)} Compare arithmetic intensity at decode for a dense
+    37B model and a 671B/37B-active MoE at batch 8 and batch 512. Where does the
+    MoE catch up, and what does that say about who should deploy one?
+  \item \textbf{(Harder, cross-chapter.)} Chapter~\ref{ch:scaling} noted MoE has
+    its own scaling law in terms of active parameters. Sketch how you would
+    design a ladder experiment to fit it, and say which axis --- $N$, $k$, or
+    active parameters --- you would hold fixed and why.
+\end{exlist}
