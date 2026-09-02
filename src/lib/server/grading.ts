@@ -26,6 +26,22 @@ export function normalizeOutput(s: string): string {
     .trim();
 }
 
+/**
+ * Drop `@viz {...}` telemetry lines before grading. Coding modules with a
+ * Lab tab stream visualization events on stdout alongside their real
+ * output; the events are nondeterministic-ish (per-episode metrics) and are
+ * consumed by the client renderer, so they must never take part in the
+ * expected-output comparison. Applied to both sides so an expected_output
+ * file that accidentally contains telemetry still grades cleanly.
+ */
+export function stripVizLines(s: string): string {
+  if (!s.includes('@viz ')) return s;
+  return s
+    .split('\n')
+    .filter((line) => !line.startsWith('@viz '))
+    .join('\n');
+}
+
 const NUM_RE = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
 
 interface Token { isNum: boolean; text: string; num?: number }
@@ -192,8 +208,8 @@ export function buildDiff(expected: string, actual: string): string {
  * { passed, diff? } — caller decides what verdict / message to set.
  */
 export function gradeOutput(expected: string, actual: string): GradeResult {
-  const normExp = normalizeOutput(expected);
-  const normAct = normalizeOutput(actual);
+  const normExp = normalizeOutput(stripVizLines(expected));
+  const normAct = normalizeOutput(stripVizLines(actual));
   if (normExp === normAct || fuzzyMatch(normExp, normAct)) {
     return { passed: true };
   }

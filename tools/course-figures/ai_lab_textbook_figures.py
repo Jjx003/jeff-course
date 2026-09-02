@@ -42,9 +42,20 @@ OUT = ROOT / "textbooks" / "ai-lab-interviews" / "figures"
 # 2.4 inches each and the axis labels collide. So a (1, n) grid is transposed
 # to (n, 1) here, giving every panel the full measure. Any width_ratios
 # becomes height_ratios to match.
+#
+# Panels are 3in rather than the 2.45in a browser figure gets per panel, because
+# a y-axis label is centred on its axes and does not shrink with them: a label
+# like "gradient weight relative to mean-only" is about 2.7in of type, and in a
+# shorter panel it overhangs into the neighbour and collides with its label.
+#
+# A column of panels can also run off the bottom of the page. The text block is
+# about 7.2in, and a float has to hold its caption too, so the graphic is capped
+# at the height that scales to roughly 7.0in in the column. Four panels hit this;
+# three do not.
 BOOK_WIDTH_IN = 5.8
 BASE_FONT = 10.5
-PANEL_HEIGHT_IN = 2.45
+PANEL_HEIGHT_IN = 3.0
+MAX_STACK_HEIGHT_IN = 8.3
 
 
 def _load_course_module():
@@ -79,7 +90,8 @@ def main() -> None:
             args = (cols, 1) + tuple(args[2:])
             kwargs.pop("nrows", None)
             kwargs.pop("ncols", None)
-            kwargs["figsize"] = (BOOK_WIDTH_IN, PANEL_HEIGHT_IN * cols)
+            stack = min(PANEL_HEIGHT_IN * cols, MAX_STACK_HEIGHT_IN)
+            kwargs["figsize"] = (BOOK_WIDTH_IN, stack)
             grid = dict(kwargs.get("gridspec_kw") or {})
             if "width_ratios" in grid:
                 grid["height_ratios"] = grid.pop("width_ratios")
@@ -106,13 +118,27 @@ def main() -> None:
 
     # ---- 2. Drop the baked caption; the book uses \caption --------------
     def finish(fig, name, caption):  # noqa: ARG001 — caption deliberately unused
-        fig.tight_layout(rect=(0.0, 0.0, 1.0, 1.0))
+        # A Diagram sizes and places its own axes, and tight_layout cannot lay
+        # out an equal-aspect axes drawn entirely in data coordinates.
+        if not any(getattr(ax, "_diagram", False) for ax in fig.axes):
+            fig.tight_layout(rect=(0.0, 0.0, 1.0, 1.0))
         path = OUT / name
         fig.savefig(path, format="svg")
         plt.close(fig)
         print(f"wrote {path.relative_to(ROOT)}")
 
     figs._finish = finish
+
+    # Block diagrams draw their own caption band only when they own the
+    # caption. Here LaTeX does, so they should fill the canvas instead.
+    figs.DRAW_CAPTIONS = False
+
+    # The course SVGs keep live <text> in "Segoe UI" — right for a browser on
+    # Windows. The book is built in a container that has no Segoe UI and falls
+    # back to Noto Sans, which is wider, so a label that matplotlib measured as
+    # fitting its box overflowed it in the PDF. Emitting glyphs as outlines
+    # makes the typeset page identical to what was measured here.
+    figs.plt.rcParams["svg.fonttype"] = "path"
 
     # ---- 3. Bigger type, since the whole figure is about to shrink ------
     figs.plt.rcParams.update(
@@ -128,6 +154,9 @@ def main() -> None:
 
     wanted = [
         "fig_softmax_scaling",
+        "fig_activations",
+        "fig_adam_two_problems",
+        "fig_collectives",
         "fig_causal_mask",
         "fig_rope",
         "fig_param_breakdown",
@@ -139,7 +168,6 @@ def main() -> None:
         "fig_sampling",
         "fig_precision_formats",
         "fig_speculative",
-        "fig_posttraining_map",
         "fig_tokenizer_tradeoff",
         "fig_kv_cache_schemes",
         "fig_attention_patterns",
@@ -151,6 +179,17 @@ def main() -> None:
         "fig_test_time_compute",
         "fig_sparse_attention",
         "fig_agent_horizon",
+        "fig_attention_dataflow",
+        "fig_attention_weighting",
+        "fig_posttraining_map",
+        "fig_backprop_linear",
+        "fig_training_step",
+        "fig_sampling_pipeline",
+        "fig_mixed_precision",
+        "fig_request_lifecycle",
+        "fig_agent_loop",
+        "fig_mla_absorption",
+        "fig_verifier_vote",
     ]
     for name in wanted:
         getattr(figs, name)()

@@ -10,21 +10,18 @@ needing different fixes.
 
 \section{Where the regime changes}
 
-Start with the crossover, because everything else follows.
-
-The attention term is $S/(12d)$ of the $6ND$ estimate. At $d = 4096$: attention
-is 8\% of the model's FLOPs at 4k tokens, half of them at $6d \approx 25$k, and
-dominant beyond.
+Attention's score-and-value FLOPs grow with context length $S$; the matmul
+FLOPs counted by $6ND$ do not. Their ratio works out to $S/(12d)$ --- context
+over twelve times the width. At $d = 4096$: attention is 8\% of the matmul
+FLOPs at 4k tokens, half of them at $6d \approx 25$k, and dominant beyond.
 
 Meanwhile the KV cache grows linearly and, unlike the FLOPs, it is \emph{per
 concurrent sequence} --- so at serving time it hits you multiplied by the batch.
 
 \begin{keyidea}
 The compute term scales with $S^2$ once per batch; the memory term scales with
-$S$ times the batch. They are different quantities growing at different rates,
-which is why the memory fix and the compute fix are different techniques and why
-a serving stack usually needs both. Treating ``long context is expensive'' as
-one problem is the mistake this whole chapter is arranged to prevent.
+$S$ times the batch. That is why the memory fix and the compute fix are
+different techniques, and why a serving stack usually needs both.
 \end{keyidea}
 
 \begin{figure}[htbp]
@@ -41,23 +38,38 @@ fixed-budget selection line flattens.}
 
 \subsection{MLA, properly}
 
-GQA shrinks the cache by making several query heads share one KV head ---
-capacity you simply no longer have. \textbf{Multi-head Latent Attention} instead
-keeps all the heads and compresses what is stored.
-
-Project each token's hidden state down to a latent
-$c_t \in \mathbb{R}^{512}$ and cache that. At attention time, up-project back to
-per-head $K$ and $V$.
+A 128-head model at $d_h = 128$ caches $K$ and $V$ in full: 32768 numbers per
+token per layer. GQA shrinks that by making several query heads share one KV
+head --- capacity you simply no longer have. \textbf{Multi-head Latent
+Attention} keeps every head and compresses what is stored: project each token's
+hidden state down to one small latent $c_t \in \mathbb{R}^{512}$, cache that,
+and up-project back to per-head $K$ and $V$ when attention needs them.
 
 Stated that way it sounds like it should cost more, not less --- two extra
-matmuls, and you still need full-size $K$ and $V$. The trick is that
-\textbf{you never actually form them}:
+matmuls per step, and the full-size $K$ and $V$ reappear anyway. The trick is
+that \textbf{you never actually form them}. Write $W_{UK}$ for the up-projection
+from latent to keys, so $k = W_{UK}c$; a query--key dot product is then
 \begin{equation}
   q^{\top}k = (W_Q h)^{\top}(W_{UK} c) = h^{\top}\big(W_Q^{\top}W_{UK}\big)c.
 \end{equation}
-The up-projection $W_{UK}$ folds into $W_Q$ once, offline. The same works for
-$W_{UV}$ into $W_O$. So attention runs directly against the cached latent, and
-the ``reconstruct K and V'' step never happens at inference at all.
+The bracketed product is a fixed matrix: fold $W_{UK}$ into $W_Q$ once,
+offline, and attention runs directly against the cached latent. The same works
+for the value up-projection $W_{UV}$, folded into $W_O$. The ``reconstruct $K$
+and $V$'' step never happens at inference at all ---
+Figure~\ref{fig:mlaabsorb} draws the path as written against the path as
+served.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/mla-absorption.pdf}
+\caption{The absorption trick. Read naively, MLA up-projects the cached latent
+back to per-head keys on every step; served, the up-projection is folded into
+the query side once, offline, and attention runs directly against the latent
+--- the per-head $K$ is never formed. Only the decoupled rotary dimensions
+stay outside the fold, because a position-dependent rotation cannot be
+precomputed.}
+\label{fig:mlaabsorb}
+\end{figure}
 
 \begin{keyidea}
 \textbf{Why RoPE has to be decoupled.} RoPE applies a position-dependent
@@ -70,10 +82,10 @@ just 512, and ``why does MLA need a decoupled RoPE key?'' is the question that
 checks whether you actually understand it.
 \end{keyidea}
 
-Figure~\ref{fig:kvschemes} put the four schemes side by side: 32768 cached
-elements per token per layer for MHA, 2048 for GQA-8, 256 for MQA, and 576 for
-MLA. MLA sits between GQA and MQA on size while keeping every head --- which is
-the trade the other two could not make.
+Figure~\ref{fig:kvschemes} put the four schemes side by side: from MHA's 32768
+elements per token per layer to 2048 for GQA-8, 256 for MQA, and 576 for MLA
+--- between GQA and MQA on size while keeping every head, the trade the other
+two could not make.
 
 \begin{pitfall}
 MLA is not free. It adds parameters and arithmetic, the absorbed matrices are
@@ -130,8 +142,8 @@ oldest tokens as the window slides. Quality collapses --- not degrades,
 collapses --- and specifically when the \emph{first few} tokens leave the cache.
 
 \begin{keyidea}
-The reason follows from softmax's normalisation, which makes it a
-first-principles argument rather than a memorised fact. Softmax must sum to one.
+The reason is a first-principles argument, not a memorised fact: softmax must
+sum to one.
 When a head has nothing it particularly wants to attend to, it still has to put
 its mass somewhere, and models learn to dump it on the first few positions,
 which are visible to every query. Those tokens are not carrying content; they
@@ -162,19 +174,20 @@ design point that makes these architectures rather than inference tricks.
 Both designs are also explicitly built to be hardware-efficient --- a sparse
 pattern a kernel cannot execute in coalesced blocks saves FLOPs you were never
 bandwidth-limited on anyway, which is the trap most academic sparse-attention
-work fell into. Chapter~\ref{ch:accounting}'s roofline is again the thing doing
-the explaining.
+work fell into --- Chapter~\ref{ch:accounting}'s roofline again.
 
 \section{Making position generalise}
 
 A model trained at 4k does not work at 128k. The failure is not subtle --- it
-degenerates.
+degenerates. Figure~\ref{fig:ropefreq} shows why: each RoPE dimension pair
+rotates at its own frequency $\theta_i = b^{-2i/d_h}$, set by the base $b$, and
+past the trained length the slow pairs reach angles no training example ever
+produced. Every fix below is a way of keeping the angles inside the range the
+model trained on.
 
-\textbf{RoPE base scaling.} The rotation frequency for pair $i$ is
-$\theta_i = b^{-2i/d_h}$. Raising the base $b$ stretches every wavelength, so
-position differences the model has seen stay in a familiar range. Llama 3
-pretrains with $b = 500{,}000$ rather than the original 10,000 for exactly this
-reason.
+\textbf{RoPE base scaling.} Raising $b$ stretches every wavelength, so a given
+position difference produces a smaller, more familiar angle. Llama 3 pretrains
+with $b = 500{,}000$ rather than the original 10,000 for exactly this reason.
 
 \begin{figure}[htbp]
 \centering
@@ -186,12 +199,13 @@ ones extension methods stretch.}
 \label{fig:ropefreq}
 \end{figure}
 
-\textbf{Post-hoc extension}, for a checkpoint you already have: position
-interpolation (squash positions into the trained range), NTK-aware scaling
-(raise the base instead, so high-frequency pairs are disturbed less), and YaRN
-(interpolate the low-frequency pairs, leave the high-frequency ones alone, and
-correct the attention temperature). YaRN is the strongest and needs a short
-fine-tune.
+\textbf{Post-hoc extension}, for a checkpoint you already have. The three
+methods differ only in which wavelengths they stretch: position interpolation
+squashes all positions into the trained range, disturbing every pair equally;
+NTK-aware scaling raises the base after training, disturbing the high-frequency
+pairs less; YaRN stretches only the low-frequency pairs, leaves the
+high-frequency ones alone, and corrects the attention temperature. YaRN is the
+strongest and needs a short fine-tune.
 
 \begin{keyidea}
 Current practice is neither alone: pretrain with a large base, then run a

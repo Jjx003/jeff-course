@@ -14,7 +14,7 @@ The standard advice: warm up on lower-priority companies, then time the finals s
 
 You will be asked for your current compensation or your expectations, often early and casually.
 
-**Deflect the number.** "I would rather learn more about the role and the level before talking about numbers" works and is not rude. In several jurisdictions asking for salary history is illegal, and even where it is not, anchoring on your current number is strictly bad for you.
+**Key idea (deflect the number):** "I would rather learn more about the role and the level before talking about numbers" works and is not rude. In several jurisdictions asking for salary history is illegal, and even where it is not, anchoring on your current number is strictly bad for you.
 
 If pressed for a range, give one you would be delighted by, framed as based on your research — and be aware that a range functions as a ceiling, never a floor.
 
@@ -55,7 +55,7 @@ A shape that works:
 
 > "I am genuinely excited about this team, and I want to make it work. The offer is currently below what I have from [other company / what my research suggests for this level]. If you could get the base to X and the initial equity to Y, I would be ready to sign."
 
-Three things that are doing work there: enthusiasm, a specific number, and a **commitment** — "I would be ready to sign" gives the recruiter something concrete to take upstairs. Vague dissatisfaction gives them nothing.
+**Key idea:** Three things that are doing work there: enthusiasm, a specific number, and a **commitment** — "I would be ready to sign" gives the recruiter something concrete to take upstairs. Vague dissatisfaction gives them nothing.
 
 **Ask about level, not just numbers.** Level determines the band, future raises, and scope. Moving up a level is usually worth more than moving up within one, and it is often more negotiable than people assume — particularly if a loop went well.
 
@@ -65,7 +65,7 @@ Three things that are doing work there: enthusiasm, a specific number, and a **c
 
 After you state your ask, stop talking.
 
-The pause will feel long. Filling it with justification is the most common self-inflicted wound in salary negotiation — it reads as apologizing for the ask, and it invites the recruiter to negotiate against the weakest thing you said.
+**Pitfall:** The pause will feel long. Filling it with justification is the most common self-inflicted wound in salary negotiation — it reads as apologizing for the ask, and it invites the recruiter to negotiate against the weakest thing you said.
 
 # Deciding
 
@@ -80,7 +80,7 @@ Compensation is the easiest dimension to compare and rarely the one that determi
 - **Trajectory.** Is the team growing? Is the work becoming more or less central to the company?
 - **Whether you believe in what they are building.** Easy to dismiss and difficult to sustain a career without.
 
-**A useful exercise:** for each offer, write the story of your first year. What are you working on in month three, month six, month twelve? The offer where that story is vague or unappealing is usually the wrong one, no matter what the number says.
+**Example (a useful exercise):** for each offer, write the story of your first year. What are you working on in month three, month six, month twelve? The offer where that story is vague or unappealing is usually the wrong one, no matter what the number says.
 
 **On other people's opinions.** Everyone will have one, and they will be unusually invested. Peers, advisors, family, and people on the internet all have views about where you should go, and most are optimizing for something other than your life. Gather information widely; decide narrowly.
 

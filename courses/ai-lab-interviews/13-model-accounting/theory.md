@@ -1,5 +1,13 @@
 # Parameters
 
+## Why anyone counts these by hand
+
+Almost every practical question about a model is really a question about two numbers: how many parameters it has, and how many arithmetic operations it takes to push a token through them. Will it fit on this GPU? How long will a training run take? Is this quote from a vendor plausible? You will be asked to answer questions like these out loud, without a calculator, and the expected answer is an estimate good to about 10% produced in under a minute.
+
+That is achievable because a transformer is extremely regular. It is the same block repeated $L$ times, and each block's parameter count is a small multiple of $d^2$, where $d$ is the model width. So the whole count is one multiplication, and the skill is knowing which multiple.
+
+**Where the multiple comes from.** Attention has four square matrices — $W_Q, W_K, W_V, W_O$, each $d \times d$ — giving $4d^2$. The feed-forward network is two matrices of shape $d \times d_{ff}$, and the near-universal choice $d_{ff} = 4d$ makes that $2 \cdot d \cdot 4d = 8d^2$. Twelve $d^2$ per layer, $L$ layers. The embedding table is separate: one row of width $d$ for each of the $V$ tokens in the vocabulary, so $Vd$.
+
 $$N \approx 12Ld^2 + Vd$$
 
 Per layer: $4d^2$ for $W_Q, W_K, W_V, W_O$, and $8d^2$ for the FFN. Plus $Vd$ for the embedding, doubled if the output head is untied.
@@ -33,23 +41,23 @@ for $N$ parameters and $D$ training tokens. The 6 decomposes as:
 
 Inference is the forward pass alone: $2N$ FLOPs per token.
 
-**What 6N excludes:** attention score computation, which is $O(S^2)$ rather than $O(N)$. With causal masking the attention term is roughly $6LSd$ per token — a fraction $S/(12d)$ of the $6N$ estimate. Negligible for most pretraining ($S = 4096$, $d = 8192$ gives 4%), and very much not negligible at long context: at 128k and $d = 8192$ the ratio is $131072/98304 \approx 1.3$, so the attention FLOPs *exceed* the parameter FLOPs. The correct interview answer names the rule *and* its exclusion.
+**Pitfall (what 6N excludes):** attention score computation, which is $O(S^2)$ rather than $O(N)$. With causal masking the attention term is roughly $6LSd$ per token — a fraction $S/(12d)$ of the $6N$ estimate. Negligible for most pretraining ($S = 4096$, $d = 8192$ gives 4%), and very much not negligible at long context: at 128k and $d = 8192$ the ratio is $131072/98304 \approx 1.3$, so the attention FLOPs *exceed* the parameter FLOPs. The correct interview answer names the rule *and* its exclusion.
 
 (Without a causal mask the same count is $12LSd$, since you would compute the full $S\times S$ score matrix rather than half of it. Both conventions appear in the literature; say which you are using.)
 
 ## Worked: how long does a pretraining run take?
 
-Llama-2-70B: $N = 7\times10^{10}$, $D = 2\times10^{12}$ tokens.
+> **Worked example:** Llama-2-70B: $N = 7\times10^{10}$, $D = 2\times10^{12}$ tokens.
+>
+> $$C = 6 \times 7\times10^{10} \times 2\times10^{12} = 8.4\times10^{23}\ \text{FLOPs}$$
+>
+> On 1024 H100s at ~990 TFLOP/s dense bf16 peak, with 40% model FLOPs utilization:
+>
+> $$\text{effective} = 1024 \times 9.9\times10^{14} \times 0.4 = 4.1\times10^{17}\ \text{FLOP/s}$$
+>
+> $$t = \frac{8.4\times10^{23}}{4.1\times10^{17}} \approx 2.0\times10^{6}\ \text{s} \approx 24\ \text{days}$$
 
-$$C = 6 \times 7\times10^{10} \times 2\times10^{12} = 8.4\times10^{23}\ \text{FLOPs}$$
-
-On 1024 H100s at ~990 TFLOP/s dense bf16 peak, with 40% model FLOPs utilization:
-
-$$\text{effective} = 1024 \times 9.9\times10^{14} \times 0.4 = 4.1\times10^{17}\ \text{FLOP/s}$$
-
-$$t = \frac{8.4\times10^{23}}{4.1\times10^{17}} \approx 2.0\times10^{6}\ \text{s} \approx 24\ \text{days}$$
-
-**MFU is the number to have opinions about.** 30–50% is a well-tuned large-scale run. Below 20% something is wrong — usually communication, a small batch, or a bad parallelism configuration. Above 60% is exceptional. Quoting an MFU range unprompted signals you have looked at a real training dashboard.
+**Key idea:** MFU is the number to have opinions about. 30–50% is a well-tuned large-scale run. Below 20% something is wrong — usually communication, a small batch, or a bad parallelism configuration. Above 60% is exceptional. Quoting an MFU range unprompted signals you have looked at a real training dashboard.
 
 # Memory
 
@@ -68,9 +76,9 @@ Per parameter, in the standard bf16 mixed-precision setup:
 | Adam second moment (fp32) | 4 |
 | **Total** | **16** |
 
-So **16 bytes per parameter**, plus activations. A 7B model needs 112 GB of state before a single activation — which is why full fine-tuning a 7B on one 80 GB GPU does not work, and why that question is asked so often.
+**Key idea:** 16 bytes per parameter, plus activations. A 7B model needs 112 GB of state before a single activation — which is why full fine-tuning a 7B on one 80 GB GPU does not work, and why that question is asked so often.
 
-The pure-fp32 setup is also 16 bytes (4+4+4+4). Mixed precision buys throughput, not memory. That surprises people and is a good thing to say.
+**Gotcha:** The pure-fp32 setup is also 16 bytes (4+4+4+4). Mixed precision buys throughput, not memory. That surprises people and is a good thing to say.
 
 ## Activation memory
 
@@ -94,13 +102,13 @@ $$\text{KV bytes} = 2 \cdot L \cdot G \cdot d_h \cdot b \cdot S \cdot \text{byte
 
 ## Worked: serving Llama-2-70B at 128k context
 
-Weights in bf16: 140 GB. Already two 80 GB GPUs.
-
-Cache per token: $2 \times 80 \times 8 \times 128 \times 2 = 327{,}680$ bytes ≈ 0.33 MB.
-
-At 128k context: $0.33 \times 131072 \approx 43$ GB **per sequence**.
-
-So: 2 GPUs hold the weights with 20 GB spare, which serves *zero* full-context sequences. Realistically 4 GPUs — and even then 180 GB of headroom at 43 GB per sequence is about four concurrent requests at full context. This is why long-context serving is hard, and why KV quantization and paged attention exist.
+> **Worked example:** Weights in bf16: 140 GB. Already two 80 GB GPUs.
+>
+> Cache per token: $2 \times 80 \times 8 \times 128 \times 2 = 327{,}680$ bytes ≈ 0.33 MB.
+>
+> At 128k context: $0.33 \times 131072 \approx 43$ GB **per sequence**.
+>
+> So: 2 GPUs hold the weights with 20 GB spare, which serves *zero* full-context sequences. Realistically 4 GPUs — and even then 180 GB of headroom at 43 GB per sequence is about four concurrent requests at full context. This is why long-context serving is hard, and why KV quantization and paged attention exist.
 
 (For an MLA model the $2 \cdot G \cdot d_h$ term is replaced by the cached latent width — DeepSeek-V3 stores 576 elements per layer per token instead of 2048 for a GQA-8 model at head dim 128 — which is exactly the arithmetic that motivated MLA.)
 
@@ -108,15 +116,15 @@ So: 2 GPUs hold the weights with 20 GB spare, which serves *zero* full-context s
 
 # Arithmetic Intensity
 
-The concept that ties compute and memory together: FLOPs performed per byte moved.
-
-$$I = \frac{\text{FLOPs}}{\text{bytes read}}$$
-
-Compare it to the hardware's ratio of peak FLOP/s to memory bandwidth — the **ridge point**. For an H100, roughly $990/3.35 \approx 295$ FLOP/byte. Below that you are memory-bound; above it, compute-bound.
+> **Definition (arithmetic intensity):** The concept that ties compute and memory together — FLOPs performed per byte moved:
+>
+> $$I = \frac{\text{FLOPs}}{\text{bytes read}}$$
+>
+> Compare it to the hardware's ratio of peak FLOP/s to memory bandwidth — the **ridge point**. For an H100, roughly $990/3.35 \approx 295$ FLOP/byte. Below that you are memory-bound; above it, compute-bound.
 
 - **Prefill** processes many tokens against each weight read, so intensity is high and it is compute-bound.
 - **Decode** reads every weight to produce one token per sequence, so intensity is roughly the batch size — deeply memory-bound at any realistic batch.
 
-This single fact explains continuous batching, GQA, weight-only quantization, and speculative decoding all at once. It is the highest-leverage concept in inference systems and worth being able to derive on a whiteboard.
+**Key idea:** This single fact explains continuous batching, GQA, weight-only quantization, and speculative decoding all at once. It is the highest-leverage concept in inference systems and worth being able to derive on a whiteboard.
 
 ![A roofline plot for an H100 with prefill and several decode batch sizes placed on it by arithmetic intensity.](/courses/ai-lab-interviews/roofline-decode.svg)

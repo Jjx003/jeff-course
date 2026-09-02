@@ -15,8 +15,8 @@ fluent text while being wrong.
 \begin{keyidea}
 The invariant that defines correctness: \textbf{cached generation must produce
 exactly the same tokens as uncached generation}. Not similar --- identical.
-Everything else the cache does is an optimisation layered on that guarantee, and
-if the guarantee is broken the optimisation is worthless.
+Everything else the cache does is an optimisation layered on that guarantee;
+break it and the optimisation is worthless.
 \end{keyidea}
 
 That invariant is also the test. Generate 48 tokens both ways and compare them
@@ -32,9 +32,9 @@ sequence.
 
 \begin{pitfall}
 The model runs. The shapes are right. Generation produces fluent-looking text.
-It is simply wrong, and it degrades as the sequence lengthens --- which means a
-short smoke test passes and the failure only appears in the regime you care
-about. The offset must equal the number of tokens already in the cache; print it
+It is simply wrong, and it degrades as the sequence lengthens --- so a short
+smoke test passes and the failure appears only in the regime you care about.
+The offset must equal the number of tokens already in the cache; print it
 every step while developing.
 \end{pitfall}
 
@@ -78,31 +78,43 @@ distribution's shape.}
 \label{fig:sampling}
 \end{figure}
 
-\textbf{Greedy} takes the argmax. Deterministic, and degenerate on open-ended
-text --- it loops.
+Each decode step ends with one score per vocabulary token; a sampling strategy
+is the rule that turns those scores into a single token. The standard rules are
+easiest to see acting on one distribution --- say the model puts probability
+\[
+  0.60,\quad 0.20,\quad 0.12,\quad 0.05,\quad 0.03
+\]
+on its top five tokens.
 
-\textbf{Temperature} divides logits by $T$ before the softmax. $T < 1$ sharpens,
-$T > 1$ flattens, $T \to 0$ approaches greedy. Note that it rescales the
-\emph{whole} distribution rather than truncating it, which is why it composes
-with the truncation methods rather than competing with them.
+\textbf{Greedy} takes the argmax --- the $0.60$ token, every time.
+Deterministic, and degenerate on open-ended text --- it loops.
 
-\textbf{Top-$k$} keeps the $k$ highest-probability tokens and renormalises. Its
-flaw is that a fixed $k$ is too permissive when the model is confident ---
-admitting nonsense into a near-deterministic step --- and too restrictive when
-it is uncertain.
+\textbf{Temperature} divides logits by $T$ before the softmax. $T < 1$ sharpens
+the distribution toward its top token, $T > 1$ flattens it toward uniform,
+$T \to 0$ approaches greedy. It rescales the \emph{whole} distribution rather
+than truncating it, which is why it composes with the truncation methods rather
+than competing with them.
+
+\textbf{Top-$k$} keeps the $k$ highest-probability tokens and renormalises:
+$k = 2$ here keeps the first two as $0.75, 0.25$. The flaw is that a fixed $k$
+is too permissive when the model is confident --- admitting nonsense into a
+near-deterministic step --- and too restrictive when it is uncertain.
 
 \textbf{Top-$p$ (nucleus)} keeps the smallest set whose cumulative probability
-reaches $p$. The cutoff adapts to the shape of each distribution, which is
-exactly the fix for top-$k$'s flaw, and is why it is the more common default.
+reaches $p$. Here $p = 0.9$ keeps three tokens (cumulative $0.92$); a sharper
+distribution would keep one, a flatter one all five. The cutoff adapts to each
+distribution's shape, which is exactly the fix for top-$k$'s flaw, and is why
+it is the more common default.
 
 \begin{keyidea}
-The concrete version of ``top-$p$ adapts'': at $p = 0.9$, a confident
-distribution keeps one token and an uncertain one keeps five. Giving numbers
-rather than the abstract claim is what makes the answer land.
+Answer sampling questions with numbers, not adjectives: ``at $p = 0.9$ a
+confident step keeps one token and an uncertain step keeps five'' lands;
+``top-$p$ adapts'' does not.
 \end{keyidea}
 
 \textbf{Min-$p$} keeps tokens with probability at least $p \cdot p_{\max}$ --- a
-threshold relative to the top token, more robust at high temperature.
+threshold relative to the top token, more robust at high temperature. At
+$p = 0.1$ the bar here is $0.06$, keeping three tokens.
 
 \textbf{Repetition and frequency penalties} subtract from the logits of tokens
 already generated. Blunt instruments, and they damage legitimate repetition:
@@ -112,11 +124,26 @@ structures.
 \begin{pitfall}
 The order is penalties, then temperature, then truncation, then renormalise.
 Truncating before applying temperature measures a distribution you are not
-sampling from, and the resulting behaviour is very hard to debug because
-everything still looks approximately reasonable.
+sampling from; the result is hard to debug because everything still looks
+approximately reasonable.
 \end{pitfall}
 
-Two implementation failures worth knowing in advance. An all-\texttt{-inf} row
+Figure~\ref{fig:samplingpipe} is that order drawn out; it is worth fixing
+before writing the code, because a swapped pair of stages still runs.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/sampling-pipeline.pdf}
+\caption{The sampling pipeline in the order that samples what you measured.
+Penalties and temperature reshape the distribution while it is still logits;
+truncation then removes the tail; only the survivors are renormalised and
+sampled. Nothing errors if two stages are swapped --- the output is simply
+drawn from a distribution you never inspected.}
+\label{fig:samplingpipe}
+\end{figure}
+
+Two implementation failures worth knowing in advance. A row that is entirely
+\texttt{-inf}
 after top-$p$ --- you removed every token because the top token's probability
 already exceeded $p$; force the top token to survive. And a nucleus that retains
 slightly less mass than $p$ --- compare \texttt{cumulative - probs >= p} rather
@@ -127,7 +154,10 @@ rather than dropped.
 
 A small draft model proposes $\gamma$ tokens; the large target model verifies
 all of them \textbf{in a single forward pass}, because verification is a
-parallel prefill-like operation over $\gamma+1$ positions.
+parallel prefill-like operation over $\gamma+1$ positions. The verification
+rule is rejection sampling: keep a drafted token where the target agrees with
+the draft, and where the draft over-proposed it, sometimes reject and resample
+from wherever the target puts mass the draft did not.
 
 \begin{theorem}{Speculative sampling is exact}{spec}
 Accept draft token $x$ with probability
@@ -138,8 +168,11 @@ distributed exactly as $p_{\text{target}}$.
 \end{theorem}
 
 \begin{proof}
-Fix a token $x$. It can be emitted two ways. Drawn by the draft and accepted:
-probability $p_d(x)\min(1, p_t(x)/p_d(x)) = \min(p_d(x), p_t(x))$. Or emitted
+The proof is an accounting check: each token has two routes to being emitted,
+and the routes must sum to exactly $p_{\text{target}}$. Fix a token $x$ and
+abbreviate the two distributions $p_d$ and $p_t$. Drawn by the draft and
+accepted: probability $p_d(x)\min(1, p_t(x)/p_d(x)) = \min(p_d(x), p_t(x))$.
+Or emitted
 from the residual after a rejection: probability
 $P(\text{reject}) \cdot \frac{\max(0, p_t(x)-p_d(x))}{\sum_y \max(0, p_t(y)-p_d(y))}$.
 
@@ -161,9 +194,8 @@ quality for speed.
 \end{keyidea}
 
 \begin{pitfall}
-Calling speculative decoding an approximation is a common and costly slip. It
-concedes the one property that makes the technique interesting, and it usually
-means you have not read the rejection-sampling argument above.
+Calling speculative decoding an approximation is a common and costly slip: it
+concedes the one property that makes the technique interesting.
 \end{pitfall}
 
 \textbf{Why it works at all} is the previous chapter's regime argument. Decode is
@@ -173,8 +205,8 @@ buy back bandwidth-limited steps.
 
 \subsection{How many tokens to draft}
 
-With per-token acceptance rate $\alpha$, the expected number of tokens per
-verification is
+Let $\alpha$ be the per-token acceptance rate --- the probability the target
+keeps a drafted token. The expected number of tokens per verification is
 \begin{equation}
   \mathbb{E}[\text{tokens}] = \sum_{i=0}^{\gamma} \alpha^i
   = \frac{1-\alpha^{\gamma+1}}{1-\alpha},
@@ -193,9 +225,10 @@ surprisingly short draft.}
 \end{figure}
 
 The tail is geometric, so returns diminish quickly in $\gamma$: at
-$\alpha = 0.8$, going from $\gamma = 4$ to $\gamma = 8$ buys about half a token.
-Dividing the yield by the draft's own cost gives the wall-clock optimum, and it
-is usually between 3 and 6.
+$\alpha = 0.8$, the first four draft tokens yield 3.4 tokens per verification,
+and doubling to $\gamma = 8$ adds barely one more. Dividing the yield by the
+draft's own cost gives the wall-clock optimum, and it is usually between 3
+and 6.
 
 \textbf{Variants worth naming.} Medusa attaches extra prediction heads to the
 target model instead of running a separate draft model. EAGLE drafts in feature

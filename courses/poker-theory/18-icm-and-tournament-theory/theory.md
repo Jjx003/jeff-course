@@ -102,7 +102,7 @@ In the Nash equilibrium, the shover pushes a range just wide enough that the cal
 
 Using the worked example from the problem (P1 = P2 = 4,000 chips, P3 = 2,000 chips, payouts 500/300/200):
 
-Win → P1 has 8,000 chips (ICM = $460); lose → P1 busts 3rd ($200); pass → P1 = $356.6. Dollar EV of taking the flip with win probability $q$ is $460q + 200(1-q) = 200 + 260q$.
+Win → P1 has 8,000 chips (ICM = \$460); lose → P1 busts 3rd (\$200); pass → P1 = \$356.6. Dollar EV of taking the flip with win probability $q$ is $460q + 200(1-q) = 200 + 260q$.
 
 | Scenario | P1 chip EV | P1 dollar EV | ICM penalty |
 |---|---|---|---|

@@ -9,6 +9,7 @@
   import { page } from '$app/state';
   import StreakBadge from './StreakBadge.svelte';
   import SessionPill from './SessionPill.svelte';
+  import AppearanceMenu from './AppearanceMenu.svelte';
 
   interface Crumb {
     label: string;
@@ -51,6 +52,7 @@
     <a href="/review" class="header-link" class:active={page.url.pathname.startsWith('/review')} title="Flashcards due across every course">Review</a>
     <a href="/sessions" class="header-link" class:active={page.url.pathname.startsWith('/sessions')} title="Running and recent sandbox sessions">Sessions</a>
     <a href="/stats" class="header-link" class:active={page.url.pathname.startsWith('/stats')} title="Your progress">Stats</a>
+    <AppearanceMenu />
     {#if page.data.user}
       <a href="/auth/sign-in" class="profile-link" title="Switch profile">
         <span class="profile-dot" aria-hidden="true"></span>
@@ -69,22 +71,22 @@
     align-items: center;
     min-height: 56px;
     padding: 0 1.1rem;
-    border-bottom: 1px solid rgba(51, 65, 85, 0.6);
-    background: rgba(18, 21, 26, 0.9);
+    border-bottom: 1px solid rgb(var(--jc-slate-700) / 0.6);
+    background: rgb(var(--jc-bg3) / 0.9);
     backdrop-filter: blur(16px);
   }
-  .brand { display: inline-flex; align-items: center; gap: 0.65rem; margin-right: 1.1rem; color: #f8fafc; text-decoration: none; }
-  .brand-mark { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 1px solid rgba(96, 165, 250, 0.45); border-radius: 8px; background: linear-gradient(145deg, rgba(59, 130, 246, 0.24), rgba(30, 41, 59, 0.5)); color: #93c5fd; font-size: 0.82rem; font-weight: 800; box-shadow: inset 0 1px rgba(255, 255, 255, 0.05); }
+  .brand { display: inline-flex; align-items: center; gap: 0.65rem; margin-right: 1.1rem; color: rgb(var(--jc-slate-50)); text-decoration: none; }
+  .brand-mark { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 1px solid rgb(var(--jc-blue-400) / 0.45); border-radius: 8px; background: linear-gradient(145deg, rgb(var(--jc-blue-500) / 0.24), rgb(var(--jc-slate-800) / 0.5)); color: rgb(var(--jc-blue-300)); font-size: 0.82rem; font-weight: 800; box-shadow: inset 0 1px rgba(255, 255, 255, 0.05); }
   .brand-name { font-size: 0.9rem; font-weight: 750; letter-spacing: -0.02em; }
   .breadcrumbs { display: flex; min-width: 0; align-items: center; gap: 0.45rem; font-size: 0.78rem; }
-  .crumb-separator { color: #475569; }
+  .crumb-separator { color: rgb(var(--jc-slate-600)); }
   .crumb-link, .crumb-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .crumb-link { color: #94a3b8; text-decoration: none; transition: color 150ms ease; }
-  .crumb-link:hover { color: #e2e8f0; }
-  .crumb-current { color: #cbd5e1; font-weight: 600; }
+  .crumb-link { color: rgb(var(--jc-slate-400)); text-decoration: none; transition: color 150ms ease; }
+  .crumb-link:hover { color: rgb(var(--jc-slate-200)); }
+  .crumb-current { color: rgb(var(--jc-slate-300)); font-weight: 600; }
   .header-actions { display: flex; align-items: center; gap: 0.25rem; margin-left: auto; font-size: 0.75rem; }
   .header-link {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     text-decoration: none;
     padding: 0.4rem 0.65rem;
     border-radius: 7px;
@@ -92,12 +94,12 @@
     transition: color 0.15s, background 0.15s;
   }
   .header-link:hover, .header-link.active {
-    color: #e2e8f0;
-    background: rgba(51, 65, 85, 0.42);
+    color: rgb(var(--jc-slate-200));
+    background: rgb(var(--jc-slate-700) / 0.42);
   }
-  .profile-link { display: inline-flex; align-items: center; gap: 0.45rem; max-width: 10rem; padding: 0.4rem 0.6rem; border: 1px solid rgba(51, 65, 85, 0.65); border-radius: 999px; color: #cbd5e1; text-decoration: none; }
+  .profile-link { display: inline-flex; align-items: center; gap: 0.45rem; max-width: 10rem; padding: 0.4rem 0.6rem; border: 1px solid rgb(var(--jc-slate-700) / 0.65); border-radius: 999px; color: rgb(var(--jc-slate-300)); text-decoration: none; }
   .profile-link span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .profile-dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 999px; background: #60a5fa; box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.12); }
+  .profile-dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 999px; background: rgb(var(--jc-blue-400)); box-shadow: 0 0 0 3px rgb(var(--jc-blue-400) / 0.12); }
   @media (max-width: 720px) {
     .site-header { min-height: 52px; padding: 0 0.75rem; }
     .brand { margin-right: 0.75rem; }

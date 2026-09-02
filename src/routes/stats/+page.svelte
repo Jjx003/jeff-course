@@ -278,7 +278,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    background: #0d0f10;
+    background: rgb(var(--jc-bg0));
   }
   .stats-inner {
     max-width: 1080px;
@@ -292,21 +292,21 @@
   .page-title {
     font-size: 1.65rem;
     font-weight: 700;
-    color: #f1f5f9;
+    color: rgb(var(--jc-slate-100));
     margin: 0 0 0.35rem;
     letter-spacing: -0.01em;
   }
   .page-sub {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.9rem;
     margin: 0;
   }
 
   /* ── Empty state ── */
   .empty-state {
-    border: 1px dashed #334155;
+    border: 1px dashed rgb(var(--jc-slate-700));
     border-radius: 12px;
-    background: #131720;
+    background: rgb(var(--jc-panel));
     padding: 2.5rem 1.5rem;
     text-align: center;
     margin-bottom: 2rem;
@@ -316,20 +316,20 @@
     height: 56px;
     margin: 0 auto 1rem;
     border-radius: 14px;
-    background: #1a1f2e;
+    background: rgb(var(--jc-bg6));
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #60a5fa;
+    color: rgb(var(--jc-blue-400));
   }
   .empty-title {
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     font-size: 1.1rem;
     font-weight: 600;
     margin: 0 0 0.5rem;
   }
   .empty-body {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.9rem;
     margin: 0 0 1.25rem;
   }
@@ -342,21 +342,21 @@
     margin-bottom: 2rem;
   }
   .hero-card {
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 10px;
     padding: 1rem 1.1rem;
     transition: border-color 0.15s, transform 0.15s;
   }
   .hero-card:hover { transform: translateY(-1px); }
-  .hero-card.tone-cool { border-color: rgba(96, 165, 250, 0.18); }
+  .hero-card.tone-cool { border-color: rgb(var(--jc-blue-400) / 0.18); }
   .hero-card.tone-warm {
-    background: linear-gradient(180deg, rgba(251, 146, 60, 0.06), #131720);
-    border-color: rgba(251, 146, 60, 0.3);
+    background: linear-gradient(180deg, rgb(var(--jc-orange-400) / 0.06), rgb(var(--jc-panel)));
+    border-color: rgb(var(--jc-orange-400) / 0.3);
   }
   .hero-label {
     font-size: 0.7rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     text-transform: uppercase;
     letter-spacing: 0.07em;
     font-weight: 600;
@@ -364,14 +364,14 @@
   .hero-value {
     font-size: 1.85rem;
     font-weight: 700;
-    color: #f1f5f9;
+    color: rgb(var(--jc-slate-100));
     margin-top: 0.35rem;
     line-height: 1;
     font-variant-numeric: tabular-nums;
   }
   .hero-unit {
     font-size: 0.7rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-weight: 500;
     margin-left: 0.35rem;
     text-transform: lowercase;
@@ -380,9 +380,9 @@
   .hero-hint {
     margin-top: 0.6rem;
     font-size: 0.72rem;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
   }
-  .tone-warm .hero-value { color: #fdba74; }
+  .tone-warm .hero-value { color: rgb(var(--jc-orange-300)); }
 
   /* ── Sections ── */
   .section {
@@ -399,22 +399,22 @@
   .section-title {
     font-size: 1.05rem;
     font-weight: 600;
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     margin: 0;
   }
   .section-sub {
     margin: 0.2rem 0 0;
     font-size: 0.78rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
   }
   .section-link {
     font-size: 0.78rem;
-    color: #60a5fa;
+    color: rgb(var(--jc-blue-400));
     text-decoration: none;
   }
-  .section-link:hover { color: #93c5fd; }
+  .section-link:hover { color: rgb(var(--jc-blue-300)); }
   .section-link.static {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-variant-numeric: tabular-nums;
   }
 
@@ -431,8 +431,8 @@
     }
   }
   .col-card {
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 10px;
     padding: 1rem 1.1rem;
   }
@@ -453,17 +453,17 @@
     padding: 0.6rem 0.75rem;
     border-radius: 8px;
     border: 1px solid transparent;
-    background: #16181b;
+    background: rgb(var(--jc-bg3));
     text-decoration: none;
     transition: border-color 0.15s, background 0.15s;
   }
   .track-row:hover {
-    border-color: #334155;
-    background: #1a1f2e;
+    border-color: rgb(var(--jc-slate-700));
+    background: rgb(var(--jc-bg6));
   }
   .track-row.done {
-    background: rgba(96, 165, 250, 0.05);
-    border-color: rgba(96, 165, 250, 0.2);
+    background: rgb(var(--jc-blue-400) / 0.05);
+    border-color: rgb(var(--jc-blue-400) / 0.2);
   }
   .track-meta {
     min-width: 0;
@@ -472,19 +472,19 @@
   .track-title {
     font-size: 0.88rem;
     font-weight: 600;
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     display: flex;
     align-items: center;
     gap: 0.5rem;
   }
   .track-sub {
     font-size: 0.72rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     margin-top: 0.15rem;
   }
   .done-pill {
-    background: rgba(96, 165, 250, 0.15);
-    color: #93c5fd;
+    background: rgb(var(--jc-blue-400) / 0.15);
+    color: rgb(var(--jc-blue-300));
     border-radius: 999px;
     padding: 1px 7px;
     font-size: 0.6rem;
@@ -493,7 +493,7 @@
     letter-spacing: 0.05em;
   }
   .muted-line {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.85rem;
   }
 
@@ -511,14 +511,14 @@
     gap: 0.85rem;
   }
   .highlight-card {
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 10px;
     padding: 1rem 1.1rem;
   }
   .highlight-label {
     font-size: 0.7rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     text-transform: uppercase;
     letter-spacing: 0.07em;
     font-weight: 600;
@@ -527,13 +527,13 @@
   .highlight-value {
     font-size: 1.4rem;
     font-weight: 700;
-    color: #f1f5f9;
+    color: rgb(var(--jc-slate-100));
     font-variant-numeric: tabular-nums;
     line-height: 1.1;
   }
   .highlight-foot {
     font-size: 0.7rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     margin-top: 0.4rem;
   }
 </style>

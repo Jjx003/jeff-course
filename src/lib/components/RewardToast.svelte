@@ -67,16 +67,16 @@
     align-items: center;
     gap: 0.7rem;
     padding: 0.7rem 1rem;
-    background: #131720;
-    border: 1px solid rgba(96, 165, 250, 0.4);
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-blue-400) / 0.4);
     border-radius: 10px;
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(96, 165, 250, 0.06);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5), 0 0 0 1px rgb(var(--jc-blue-400) / 0.06);
     z-index: 100;
     min-width: 220px;
     animation: toast-in 280ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   .reward-toast.achievement {
-    border-color: rgba(251, 191, 36, 0.45);
+    border-color: rgb(var(--jc-amber-400) / 0.45);
   }
   .icon {
     display: flex;
@@ -85,13 +85,13 @@
     width: 32px;
     height: 32px;
     border-radius: 8px;
-    background: rgba(96, 165, 250, 0.15);
-    color: #60a5fa;
+    background: rgb(var(--jc-blue-400) / 0.15);
+    color: rgb(var(--jc-blue-400));
     flex-shrink: 0;
   }
   .reward-toast.achievement .icon {
-    background: rgba(251, 191, 36, 0.15);
-    color: #fbbf24;
+    background: rgb(var(--jc-amber-400) / 0.15);
+    color: rgb(var(--jc-amber-400));
   }
   .body {
     min-width: 0;
@@ -99,12 +99,12 @@
   .title {
     font-size: 0.88rem;
     font-weight: 600;
-    color: #f1f5f9;
+    color: rgb(var(--jc-slate-100));
     line-height: 1.2;
   }
   .subtitle {
     font-size: 0.72rem;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     margin-top: 0.15rem;
   }
 

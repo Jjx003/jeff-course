@@ -6,6 +6,8 @@ You now have the complete toolkit. From Module 1's raw probability through Modul
 
 Every decision in poker reduces to: *estimate equity, calculate EV, compare to pot odds or MDF threshold, and act accordingly.* The mathematics is not complex — the skill is in the estimation.
 
+After this reading, the final practice table — **The Felt: Final Table** — deals these exact steps as live decisions: ICM spots, multi-street plans, thin value bets, and range stories, with the AI coach available to audit your reasoning in your own words. Treat it as the real capstone; the final test then simply confirms what the table already proved.
+
 For any decision point, the full process is:
 
 1. **Construct both ranges** — yours and your opponent's, given the pre-flop action, position, and post-flop history so far

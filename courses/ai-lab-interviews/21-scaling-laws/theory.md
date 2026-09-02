@@ -8,7 +8,7 @@ The first systematic study. Findings that survived:
 
 The conclusion that did not survive: given more compute, scale the model much faster than the data. Kaplan's recommendation implied roughly $N \propto C^{0.73}$ and $D \propto C^{0.27}$.
 
-**Why it was wrong.** Hoffmann et al. attributed it primarily to Kaplan's use of a fixed learning-rate schedule across model sizes rather than one tuned to each run's token count, which systematically under-trained the smaller models and made model size look more valuable than data. Later analyses add two more contributors: Kaplan fitted on *non-embedding* parameter counts, which distorts the fit badly at the small end of his range, and his model-size sweep was narrow. The lesson generalizes regardless: a scaling law is only as trustworthy as the hyperparameter protocol behind it, and "did you tune the schedule per run?" is a legitimate question to ask of any scaling claim.
+**Pitfall (why it was wrong):** Hoffmann et al. attributed it primarily to Kaplan's use of a fixed learning-rate schedule across model sizes rather than one tuned to each run's token count, which systematically under-trained the smaller models and made model size look more valuable than data. Later analyses add two more contributors: Kaplan fitted on *non-embedding* parameter counts, which distorts the fit badly at the small end of his range, and his model-size sweep was narrow. The lesson generalizes regardless: a scaling law is only as trustworthy as the hyperparameter protocol behind it, and "did you tune the schedule per run?" is a legitimate question to ask of any scaling claim.
 
 The models built on Kaplan's advice — GPT-3 at 175B on 300B tokens, Gopher at 280B on 300B — were all substantially under-trained.
 
@@ -20,17 +20,17 @@ Hoffmann et al. redid it with per-run schedules and three independent methods:
 2. **IsoFLOP profiles.** Fix compute, sweep model size, find the minimum. This is the left panel of the figure above.
 3. **Fit the parametric form** $L(N,D)$ directly and minimize analytically.
 
-All three agreed: $N$ and $D$ should scale **equally**, at roughly $C^{0.5}$ each. In practical terms, about **20 tokens per parameter**.
+**Key idea:** All three agreed: $N$ and $D$ should scale *equally*, at roughly $C^{0.5}$ each. In practical terms, about **20 tokens per parameter**.
 
 The demonstration was Chinchilla — 70B on 1.4T tokens — beating Gopher (280B on 300B tokens) across the board at the same training compute. A 4x smaller model, better results, and vastly cheaper to serve.
 
 ## Doing the arithmetic
 
-Given a budget $C$:
-
-$$N_{opt} \approx \sqrt{\frac{C}{6\times20}}, \qquad D_{opt} \approx 20 N_{opt}$$
-
-For $C = 10^{23}$: $N \approx \sqrt{10^{23}/120} \approx 2.9\times10^{10}$, so about a 29B model on 580B tokens. Being able to run that in your head is a genuinely useful interview skill.
+> **Worked example:** Given a budget $C$:
+>
+> $$N_{opt} \approx \sqrt{\frac{C}{6\times20}}, \qquad D_{opt} \approx 20 N_{opt}$$
+>
+> For $C = 10^{23}$: $N \approx \sqrt{10^{23}/120} \approx 2.9\times10^{10}$, so about a 29B model on 580B tokens. Being able to run that in your head is a genuinely useful interview skill.
 
 # Why Deployed Models Ignore This
 
@@ -40,11 +40,11 @@ Consider two models that are both good enough for the product you are shipping:
 - A: 70B, trained compute-optimally on 1.4T tokens.
 - B: 7B, trained on 2T tokens — far past compute-optimal, so a worse loss per unit of training compute, and a genuinely worse model than A, but above your quality bar.
 
-B costs more to train per unit of quality, and **10x less per token to serve**. If you will serve a trillion tokens, the training difference is a rounding error and the serving difference is the entire budget. The decision is not "which is better" but "how much quality am I willing to trade for a 10x serving cost", and past a certain scale the answer is usually "quite a lot".
+**Key idea:** B costs more to train per unit of quality, and **10x less per token to serve**. If you will serve a trillion tokens, the training difference is a rounding error and the serving difference is the entire budget. The decision is not "which is better" but "how much quality am I willing to trade for a 10x serving cost", and past a certain scale the answer is usually "quite a lot".
 
 This is the "inference-optimal" or "over-training" regime, and it is where nearly every deployed model now sits. Llama-3-8B saw 15T tokens — roughly 1875 tokens per parameter, about 90x past Chinchilla.
 
-**The honest limitation:** returns do diminish. The $B/D^{\beta}$ term flattens, so each additional trillion tokens buys less. There is a point where more data stops being worth the training cost even accounting for inference savings, and finding it is an empirical question rather than a formula.
+**Aside (the honest limitation):** returns do diminish. The $B/D^{\beta}$ term flattens, so each additional trillion tokens buys less. There is a point where more data stops being worth the training cost even accounting for inference savings, and finding it is an empirical question rather than a formula.
 
 # Using Scaling Laws to Decide Things
 

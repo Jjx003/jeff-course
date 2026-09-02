@@ -6,10 +6,10 @@ shipments be constrained?"
 
 The public facts have to be treated with dates attached. NVIDIA's fiscal 2025
 results showed the first full scale of the AI infrastructure shift: revenue was
-$130.5 billion and Data Center revenue was $115.2 billion. Its fiscal 2026
-results pushed the frame further: full-year revenue reached $215.9 billion and
-Data Center revenue reached $193.7 billion. Earlier in fiscal 2026, NVIDIA also
-reported a $4.5 billion H20-related charge tied to U.S. export restrictions.
+\$130.5 billion and Data Center revenue was \$115.2 billion. Its fiscal 2026
+results pushed the frame further: full-year revenue reached \$215.9 billion and
+Data Center revenue reached \$193.7 billion. Earlier in fiscal 2026, NVIDIA also
+reported a \$4.5 billion H20-related charge tied to U.S. export restrictions.
 
 That is the evidence stack in miniature: demand, segment mix, supply chain,
 product transition, and policy all in one company. The numbers are not the

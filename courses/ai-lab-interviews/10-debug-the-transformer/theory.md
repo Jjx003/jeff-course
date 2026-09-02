@@ -2,9 +2,9 @@
 
 ## Why these bugs are hard
 
-Every bug in this module shares one property: **it does not crash.** Deep learning code has an unusually large surface of failures that produce plausible tensors of the right shape carrying the wrong numbers, and the loss curve looks fine for all of them.
-
-Worse, several make the loss look *better*. A leaky causal mask lets the model read the answer, so training loss plummets. An unshifted loss turns next-token prediction into copy-the-input, which is trivially learnable. If your only instrument is the loss curve, these are indistinguishable from success.
+> **Key idea:** Every bug in this module shares one property: *it does not crash.* Deep learning code has an unusually large surface of failures that produce plausible tensors of the right shape carrying the wrong numbers, and the loss curve looks fine for all of them.
+>
+> Worse, several make the loss look *better*. A leaky causal mask lets the model read the answer, so training loss plummets. An unshifted loss turns next-token prediction into copy-the-input, which is trivially learnable. If your only instrument is the loss curve, these are indistinguishable from success.
 
 ## The ladder
 
@@ -38,7 +38,7 @@ These are what let you write probes for a component you did not implement.
 | perturbing token `t` leaves outputs `< t` fixed | any causality leak |
 | oracle logits for the *next* token give loss ≈ 0 | the label shift, in isolation from the model |
 
-That last one is worth dwelling on. You can test the loss function **without a model at all**, by feeding it hand-built logits that perfectly predict the next token and checking the loss is zero, then logits that perfectly predict the *current* token and checking the loss is large. This isolates the objective from every other possible bug, and it is exactly the kind of probe that impresses in an interview.
+**Aside:** That last one is worth dwelling on. You can test the loss function **without a model at all**, by feeding it hand-built logits that perfectly predict the next token and checking the loss is zero, then logits that perfectly predict the *current* token and checking the loss is large. This isolates the objective from every other possible bug, and it is exactly the kind of probe that impresses in an interview.
 
 ## The bug taxonomy
 

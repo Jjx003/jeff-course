@@ -53,9 +53,9 @@
     gap: 0.35rem;
     padding: 0.2rem 0.6rem;
     border-radius: 999px;
-    background: #1a1f2e;
-    border: 1px solid #2d3748;
-    color: #cbd5e1;
+    background: rgb(var(--jc-bg6));
+    border: 1px solid rgb(var(--jc-slate-700) / 0.85);
+    color: rgb(var(--jc-slate-300));
     font-size: 0.78rem;
     font-weight: 600;
     text-decoration: none;
@@ -64,53 +64,53 @@
     line-height: 1;
   }
   .streak-badge:hover {
-    border-color: #475569;
-    background: #1e2535;
+    border-color: rgb(var(--jc-slate-600));
+    background: rgb(var(--jc-bg6));
     transform: translateY(-1px);
   }
 
   /* Active = practiced today; warm tint so the badge feels "alive". */
   .streak-badge.active {
-    color: #fde68a;
-    border-color: rgba(251, 146, 60, 0.35);
-    background: rgba(251, 146, 60, 0.08);
+    color: rgb(var(--jc-amber-200));
+    border-color: rgb(var(--jc-orange-400) / 0.35);
+    background: rgb(var(--jc-orange-400) / 0.08);
   }
   .streak-badge.active:hover {
-    border-color: rgba(251, 146, 60, 0.5);
-    background: rgba(251, 146, 60, 0.12);
+    border-color: rgb(var(--jc-orange-400) / 0.5);
+    background: rgb(var(--jc-orange-400) / 0.12);
   }
 
   .flame {
     display: inline-flex;
-    color: #f59e0b;
+    color: rgb(var(--jc-amber-500));
     opacity: 0.85;
   }
   .streak-badge.active .flame {
-    color: #fb923c;
+    color: rgb(var(--jc-orange-400));
     animation: gentle-glow 2.6s ease-in-out infinite;
   }
 
   .divider {
-    color: #475569;
+    color: rgb(var(--jc-slate-600));
     font-weight: 400;
   }
 
   .points {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-weight: 600;
   }
   .pt {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-weight: 500;
     margin-left: 0.1rem;
     font-size: 0.72rem;
   }
   .streak-badge.active .points {
-    color: #cbd5e1;
+    color: rgb(var(--jc-slate-300));
   }
 
   @keyframes gentle-glow {
     0%, 100% { filter: drop-shadow(0 0 0 transparent); opacity: 0.85; }
-    50%      { filter: drop-shadow(0 0 4px rgba(251, 146, 60, 0.55)); opacity: 1; }
+    50%      { filter: drop-shadow(0 0 4px rgb(var(--jc-orange-400) / 0.55)); opacity: 1; }
   }
 </style>

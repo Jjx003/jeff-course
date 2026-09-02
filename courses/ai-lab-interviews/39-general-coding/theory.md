@@ -23,7 +23,7 @@ for value in stream:
 
 $O(n\log k)$ rather than $O(n\log n)$ for a full sort, and $O(k)$ memory rather than $O(n)$ — which is what makes it work on a stream.
 
-**The counterintuitive bit, and the follow-up question:** for the $k$ *largest* you use a *min*-heap, because you need cheap access to the smallest of your current best $k$ in order to evict it.
+**Gotcha (the counterintuitive bit, and the follow-up question):** for the $k$ *largest* you use a *min*-heap, because you need cheap access to the smallest of your current best $k$ in order to evict it.
 
 **Where this is literally the ML answer:** top-k sampling over a 128k-token vocabulary. Sorting the whole vocabulary each step is wasteful; `torch.topk` does exactly this. A follow-up worth knowing: quickselect gives $O(n)$ average time if you only need the set and not the order.
 
@@ -40,13 +40,13 @@ for right, item in enumerate(items):
     best = max(best, right - left + 1)
 ```
 
-Every element enters and leaves once, so it is $O(n)$ despite the nested loop — and being able to say *why* it is linear is a common follow-up.
+**Key idea:** Every element enters and leaves once, so it is $O(n)$ despite the nested loop — and being able to say *why* it is linear is a common follow-up.
 
 In ML: rolling statistics over a token stream, sliding-window attention spans, chunking a document into overlapping windows for retrieval.
 
 ## Binary search on the answer
 
-The pattern people miss. If you can *check* whether a candidate answer works in $O(n)$, and the check is monotone in the candidate, binary search over answers gives $O(n\log R)$.
+**Key idea (the pattern people miss):** If you can *check* whether a candidate answer works in $O(n)$, and the check is monotone in the candidate, binary search over answers gives $O(n\log R)$.
 
 ```python
 lo, hi = min_possible, max_possible
@@ -78,7 +78,7 @@ In ML: merging attention spans, combining overlapping retrieved chunks, and — 
 
 BFS for shortest path on an unweighted graph, DFS for reachability and cycles, topological sort for dependency ordering.
 
-The ML connection is direct and worth naming: **a computation graph is a DAG, and backpropagation is a reverse topological traversal of it.** If an interviewer asks for a topological sort, saying that out loud costs nothing and lands well.
+**Key idea:** The ML connection is direct and worth naming: *a computation graph is a DAG, and backpropagation is a reverse topological traversal of it.* If an interviewer asks for a topological sort, saying that out loud costs nothing and lands well.
 
 ## Dynamic programming
 

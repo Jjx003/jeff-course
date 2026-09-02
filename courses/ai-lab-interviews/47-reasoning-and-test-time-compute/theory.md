@@ -2,7 +2,7 @@
 
 Pretraining scaling says: to make the model better, make it bigger and feed it more. Test-time scaling says: leave the model alone and let it spend more compute on the question in front of it.
 
-These are not interchangeable. Pretraining compute is paid once and amortized over every query forever. Test-time compute is paid on every single query, by every user, for as long as the model is deployed. A lab weighing them is comparing a capital cost against an operating cost, which is why the interesting deployments distil an expensively-trained reasoning model down into something cheap to run.
+**Key idea:** These are not interchangeable. Pretraining compute is paid once and amortized over every query forever. Test-time compute is paid on every single query, by every user, for as long as the model is deployed. A lab weighing them is comparing a capital cost against an operating cost, which is why the interesting deployments distil an expensively-trained reasoning model down into something cheap to run.
 
 ## RLVR: what actually changed
 
@@ -16,13 +16,13 @@ The recipe that produced this generation is simpler than the one it replaced.
 | Works where | anything humans can rank | anything you can verify |
 | KL to reference | essential, or it collapses | much less load-bearing |
 
-The whole difficulty of RLHF is that your reward is a *proxy*, so the policy learns to exploit the proxy and you spend your KL budget holding it back. A checker is not a proxy. You can push much harder against it, for much longer, which is what makes the long training runs in this regime possible.
+**Intuition:** The whole difficulty of RLHF is that your reward is a *proxy*, so the policy learns to exploit the proxy and you spend your KL budget holding it back. A checker is not a proxy. You can push much harder against it, for much longer, which is what makes the long training runs in this regime possible.
 
 The catch is scope. RLVR needs a verifier, so it applies cleanly to mathematics, code, and formal tasks, and awkwardly to everything else. Extending it — LLM judges, rubric rewards, unit tests generated on the fly — is one of the live research directions, and "how would you get verifiable rewards for *this* domain" is a good question to have opinions about.
 
 ## Why the outputs get longer
 
-Nobody rewards length. Length emerges because, within an episode, spending more tokens raises the chance of hitting a correct answer, and the correct answer is the only thing being rewarded. Backtracking, restating the problem, and checking work are all instrumentally useful, so the policy finds them.
+**Intuition:** Nobody rewards length. Length emerges because, within an episode, spending more tokens raises the chance of hitting a correct answer, and the correct answer is the only thing being rewarded. Backtracking, restating the problem, and checking work are all instrumentally useful, so the policy finds them.
 
 Two consequences worth being able to state:
 
@@ -35,7 +35,7 @@ Two consequences worth being able to state:
 
 Both panels are models, not measurements — they are there to fix the *shape* in your head.
 
-**Left: the pass@k illusion.** If you draw $k$ independent samples, the chance at least one is right is $1-(1-p)^k$, which climbs fast. Headline "pass@256" numbers are real but they answer a question you usually cannot ask in production: *which* of those 256 was right? With a verifier you can find out, and pass@k is a legitimate deployed metric. Without one you fall back to majority voting, which is capped by how often the modal answer is correct — a ceiling that does not move no matter how many samples you draw. This is exactly why verifiable domains and open-ended ones behave so differently, and it is the single most common place people overclaim.
+**Pitfall (left panel — the pass@k illusion):** If you draw $k$ independent samples, the chance at least one is right is $1-(1-p)^k$, which climbs fast. Headline "pass@256" numbers are real but they answer a question you usually cannot ask in production: *which* of those 256 was right? With a verifier you can find out, and pass@k is a legitimate deployed metric. Without one you fall back to majority voting, which is capped by how often the modal answer is correct — a ceiling that does not move no matter how many samples you draw. This is exactly why verifiable domains and open-ended ones behave so differently, and it is the single most common place people overclaim.
 
 **Right: diminishing returns, per problem.** Accuracy rises roughly linearly in log compute and then saturates at whatever that problem's ceiling is. The three curves are the three cases you should have ready:
 
@@ -49,11 +49,11 @@ The practical corollary is that the interesting engineering is **adaptive**: dec
 
 Supervised fine-tuning on reasoning traces from a strong model transfers a surprising amount of the capability, at a small fraction of the training cost. Distilled small models beat same-size models trained with RL directly.
 
-What you should be careful about claiming: this transfers the *behaviour*, and it inherits the teacher's ceiling. The distilled model has not discovered anything; it has been shown what discovery looks like. Whether that difference matters is an open question and a good one to be thoughtful about rather than confident on.
+**Gotcha:** What you should be careful about claiming: this transfers the *behaviour*, and it inherits the teacher's ceiling. The distilled model has not discovered anything; it has been shown what discovery looks like. Whether that difference matters is an open question and a good one to be thoughtful about rather than confident on.
 
 ## Faithfulness
 
-The chain of thought is not a transcript of the computation. It is text the model generated, which influences later tokens through the context — genuinely causal, but not a window into the forward pass. Models can and do produce reasoning that does not reflect the actual reason for the answer.
+**Key idea:** The chain of thought is not a transcript of the computation. It is text the model generated, which influences later tokens through the context — genuinely causal, but not a window into the forward pass. Models can and do produce reasoning that does not reflect the actual reason for the answer.
 
 This is why several labs deliberately do **not** train against the content of the chain of thought: optimizing the visible reasoning teaches the model to produce reasoning that scores well, which destroys whatever monitoring value it had. Keeping the CoT unoptimized so it stays usable for oversight is a real safety argument, and one worth being able to make in a research discussion.
 

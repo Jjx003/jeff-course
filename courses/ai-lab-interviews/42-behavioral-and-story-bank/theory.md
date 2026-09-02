@@ -19,7 +19,7 @@ Prompts to shake them loose:
 
 ## Step 2 — write them in STAR
 
-**Situation, Task, Action, Result.** It is a cliché because it works: it forces you to include the context an interviewer needs and the outcome they are actually asking about.
+**Definition (STAR):** Situation, Task, Action, Result. It is a cliché because it works: it forces you to include the context an interviewer needs and the outcome they are actually asking about.
 
 Two rules that matter more than the acronym:
 
@@ -47,9 +47,9 @@ Target 90 seconds to 2 minutes. Under 60 seconds and you sound like you are hidi
 
 The trap is choosing something that is not really a failure ("I worked too hard and burned out") or something so catastrophic it raises new questions.
 
-The shape that works: a real failure, with **your** contribution to it clearly owned, and a specific behavioral change that followed. The change is the point of the question. "I now write the evaluation plan before the training run, because I lost three weeks to a metric that turned out not to measure what I thought" is a complete answer.
+**Key idea:** The shape that works: a real failure, with **your** contribution to it clearly owned, and a specific behavioral change that followed. The change is the point of the question. "I now write the evaluation plan before the training run, because I lost three weeks to a metric that turned out not to measure what I thought" is a complete answer.
 
-Say "I" for the mistake. Blaming a collaborator in an interview is a strong negative signal even when the blame is accurate.
+**Pitfall:** Say "I" for the mistake. Blaming a collaborator in an interview is a strong negative signal even when the blame is accurate.
 
 ## "Tell me about a disagreement"
 
@@ -63,7 +63,7 @@ Avoid: disagreements that were really personality conflicts, and any story where
 
 They want to know whether feedback lands or bounces. The story should include feedback that was **initially hard to hear and turned out to be right**, and what you concretely changed.
 
-The failure mode is choosing feedback you disagreed with and describing why you were right. That answers a different question.
+**Pitfall:** The failure mode is choosing feedback you disagreed with and describing why you were right. That answers a different question.
 
 ## The AI safety or impact question
 
@@ -90,4 +90,4 @@ That last one is uncomfortable and unusually informative.
 
 **Bad questions:** anything answered on the careers page, compensation (that is the recruiter's conversation), and "what is the company culture like" — which reliably produces a non-answer.
 
-**One thing worth doing:** ask the same question of several interviewers across the loop. Divergent answers to "how do projects get chosen" tell you something real about the organization that no single answer would.
+**Aside (one thing worth doing):** ask the same question of several interviewers across the loop. Divergent answers to "how do projects get chosen" tell you something real about the organization that no single answer would.

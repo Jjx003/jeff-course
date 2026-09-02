@@ -10,6 +10,7 @@
   import { onMount } from 'svelte';
   import { browser } from '$app/environment';
   import Header from '$lib/components/Header.svelte';
+  import CourseExplorer, { type ExplorerSection } from '$lib/components/CourseExplorer.svelte';
   import MarkdownRenderer from '$lib/components/MarkdownRenderer.svelte';
   import ProblemNav from '$lib/components/ProblemNav.svelte';
   import FlashcardStage from '$lib/components/FlashcardStage.svelte';
@@ -257,6 +258,12 @@
       deck.maxPerSession ?? 60
     )
   );
+
+  // ── Course explorer (side nav) ───────────────────────────────────────
+  let explorerOpen = $state(true);
+  let explorerSections = $derived.by<ExplorerSection[]>(() => [
+    { id: 'problem', label: 'Briefing', content: problem.tabs.problem }
+  ]);
 </script>
 
 <svelte:window onkeydown={onKeydown} />
@@ -271,6 +278,16 @@
   />
 
   <main class="deck-main">
+    <div class="deck-layout">
+    <CourseExplorer
+      {track}
+      currentSlug={problem.slug}
+      sections={explorerSections}
+      activeSectionId="problem"
+      bind:open={explorerOpen}
+      onsection={() => { phase = 'intro'; }}
+      onheading={() => { phase = 'intro'; }}
+    />
     <article class="deck-article">
       <header class="deck-header">
         <div class="deck-eyebrow">
@@ -422,31 +439,54 @@
 
       <ProblemNav {prevProblem} {nextProblem} trackSlug={track.slug} />
     </article>
+    </div>
   </main>
 </div>
 
 <style>
   .deck-shell {
-    min-height: 100%;
-    background: #0f1117;
-    color: #e2e8f0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: rgb(var(--jc-bg5));
+    color: rgb(var(--jc-slate-200));
   }
   .deck-main {
-    max-width: 900px;
-    margin: 0 auto;
-    padding: 1.5rem;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .deck-layout {
+    min-height: 100%;
+    display: flex;
+    align-items: stretch;
+  }
+  .deck-layout :global(.course-explorer) {
+    position: sticky;
+    top: 0;
+    align-self: flex-start;
+    height: calc(100dvh - 56px);
+    max-height: calc(100dvh - 56px);
   }
   .deck-article {
+    width: min(100%, 860px);
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 1.5rem 1.5rem 3rem;
     display: flex;
     flex-direction: column;
     gap: 1rem;
   }
   .deck-header {
-    border-bottom: 1px solid #1e293b;
+    border-bottom: 1px solid rgb(var(--jc-slate-800));
     padding-bottom: 1rem;
   }
   .deck-eyebrow {
-    color: #60a5fa;
+    color: rgb(var(--jc-blue-400));
     font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.06em;
@@ -463,24 +503,24 @@
     flex-wrap: wrap;
   }
   .deck-card, .results-card, .deck-instructions {
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 10px;
     padding: 1.25rem;
   }
   .deck-instructions {
-    border-left: 3px solid #3b82f6;
+    border-left: 3px solid rgb(var(--jc-blue-500));
   }
   .progress-track {
     height: 6px;
     border-radius: 999px;
-    background: #1e293b;
+    background: rgb(var(--jc-slate-800));
     overflow: hidden;
     margin-bottom: 1rem;
   }
   .progress-fill {
     height: 100%;
-    background: #22c55e;
+    background: rgb(var(--jc-green-500));
     transition: width 200ms ease;
   }
   .stats-grid {
@@ -490,8 +530,8 @@
     margin-bottom: 1rem;
   }
   .stats-grid > div {
-    background: #0f1117;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-bg5));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 8px;
     padding: 0.8rem;
   }
@@ -499,10 +539,10 @@
     display: block;
     font-size: 1.3rem;
     font-weight: 800;
-    color: #f8fafc;
+    color: rgb(var(--jc-slate-50));
   }
   .stat-label, .hint, .muted {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.78rem;
   }
   .hint {
@@ -513,7 +553,7 @@
     align-items: center;
   }
   .review-link {
-    color: #60a5fa;
+    color: rgb(var(--jc-blue-400));
     text-decoration: none;
   }
   .review-link:hover {
@@ -526,20 +566,20 @@
     cursor: pointer;
   }
   .cta-primary {
-    background: #2563eb;
-    border: 1px solid #3b82f6;
+    background: rgb(var(--jc-blue-600));
+    border: 1px solid rgb(var(--jc-blue-500));
     color: white;
   }
   .cta-primary:hover:not(:disabled) {
-    background: #1d4ed8;
+    background: rgb(var(--jc-blue-700));
   }
   .cta-secondary {
     background: transparent;
-    border: 1px solid #334155;
-    color: #cbd5e1;
+    border: 1px solid rgb(var(--jc-slate-700));
+    color: rgb(var(--jc-slate-300));
   }
   .cta-secondary:hover:not(:disabled) {
-    border-color: #64748b;
+    border-color: rgb(var(--jc-slate-500));
   }
   .cta-primary:disabled, .cta-secondary:disabled {
     opacity: 0.5;
@@ -550,7 +590,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.82rem;
     flex-wrap: wrap;
   }
@@ -558,31 +598,31 @@
     display: flex;
     gap: 0.8rem;
   }
-  .tally-again { color: #fca5a5; }
-  .tally-good { color: #86efac; }
+  .tally-again { color: rgb(var(--jc-red-300)); }
+  .tally-good { color: rgb(var(--jc-green-300)); }
   .link-button {
     background: none;
     border: none;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     cursor: pointer;
     font-size: 0.82rem;
     padding: 0;
   }
   .link-button:hover {
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
   }
   .link-button.danger {
-    color: #f87171;
+    color: rgb(var(--jc-red-400));
   }
   .reset-row {
     margin-top: 1rem;
     padding-top: 0.9rem;
-    border-top: 1px solid #1e293b;
+    border-top: 1px solid rgb(var(--jc-slate-800));
     display: flex;
     gap: 0.8rem;
     align-items: center;
     flex-wrap: wrap;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.82rem;
   }
   .results-card {
@@ -593,7 +633,7 @@
     flex-wrap: wrap;
   }
   .result-kicker {
-    color: #4ade80;
+    color: rgb(var(--jc-green-400));
     font-size: 0.75rem;
     font-weight: 800;
     text-transform: uppercase;
@@ -604,27 +644,27 @@
     font-size: 1.8rem;
   }
   .save-warning {
-    color: #fca5a5;
+    color: rgb(var(--jc-red-300));
     font-size: 0.82rem;
   }
   .save-note {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.78rem;
   }
   .theory-details {
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 10px;
     padding: 1rem 1.25rem;
   }
   .theory-details summary {
     cursor: pointer;
     font-weight: 700;
-    color: #cbd5e1;
+    color: rgb(var(--jc-slate-300));
   }
   kbd {
-    background: #1e293b;
-    border: 1px solid #334155;
+    background: rgb(var(--jc-slate-800));
+    border: 1px solid rgb(var(--jc-slate-700));
     border-radius: 4px;
     padding: 0.05rem 0.3rem;
     font-size: 0.7rem;

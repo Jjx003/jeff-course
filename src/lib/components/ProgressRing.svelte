@@ -76,14 +76,14 @@
     transform: rotate(0deg);
   }
   .ring-track {
-    stroke: #1f2937;
+    stroke: rgb(var(--jc-slate-800));
   }
   .ring-progress {
     transition: stroke-dashoffset 600ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   .ring.full .ring-progress {
     /* Subtle "complete" highlight without going neon. */
-    filter: drop-shadow(0 0 4px rgba(96, 165, 250, 0.35));
+    filter: drop-shadow(0 0 4px rgb(var(--jc-blue-400) / 0.35));
   }
   .ring-center {
     position: absolute;
@@ -98,13 +98,13 @@
   .ring-label {
     font-size: 0.95rem;
     font-weight: 600;
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     line-height: 1;
     font-variant-numeric: tabular-nums;
   }
   .ring-sublabel {
     font-size: 0.62rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     text-transform: uppercase;
     letter-spacing: 0.08em;
     margin-top: 0.2rem;

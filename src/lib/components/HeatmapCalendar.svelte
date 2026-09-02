@@ -136,8 +136,8 @@
 
 <style>
   .heatmap-wrap {
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 10px;
     padding: 1rem 1rem 0.75rem;
   }
@@ -153,7 +153,7 @@
   }
   .month-label {
     font-size: 0.6rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     text-transform: uppercase;
     letter-spacing: 0.04em;
     line-height: 1;
@@ -167,7 +167,7 @@
     grid-template-rows: repeat(7, 11px);
     gap: 3px;
     font-size: 0.6rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     width: 16px;
     padding-top: 0;
   }
@@ -187,19 +187,19 @@
     width: 11px;
     height: 11px;
     border-radius: 2.5px;
-    background: #1a1f2e;
+    background: rgb(var(--jc-bg6));
     transition: transform 0.12s, outline-color 0.15s;
     outline: 1px solid transparent;
   }
   .cell:hover {
-    outline-color: rgba(96, 165, 250, 0.6);
+    outline-color: rgb(var(--jc-blue-400) / 0.6);
     transform: scale(1.15);
   }
-  .lvl-0 { background: #1a1f2e; }
-  .lvl-1 { background: #1e3a5f; }
-  .lvl-2 { background: #2563eb80; }
-  .lvl-3 { background: #3b82f6; }
-  .lvl-4 { background: #60a5fa; }
+  .lvl-0 { background: rgb(var(--jc-bg6)); }
+  .lvl-1 { background: rgb(var(--jc-blue-900) / 0.8); }
+  .lvl-2 { background: rgb(var(--jc-blue-600) / 0.5); }
+  .lvl-3 { background: rgb(var(--jc-blue-500)); }
+  .lvl-4 { background: rgb(var(--jc-blue-400)); }
 
   .legend {
     display: flex;
@@ -208,10 +208,10 @@
     gap: 4px;
     margin-top: 0.5rem;
     font-size: 0.6rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
   }
   .legend-text {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     margin: 0 0.25rem;
   }
   .legend .cell {

@@ -22,7 +22,7 @@
 - Byte-pair encoding: train it, or encode with it.
 - Something classical: k-means, logistic regression with hand-written gradients, a decision-tree split.
 
-**The numpy exception.** Occasionally you are asked for numpy rather than PyTorch, usually when the point is writing a backward pass by hand. You are not expected to be fluent in numpy API quirks; you are expected to know the chain rule and the shapes.
+**Aside (the numpy exception):** Occasionally you are asked for numpy rather than PyTorch, usually when the point is writing a backward pass by hand. You are not expected to be fluent in numpy API quirks; you are expected to know the chain rule and the shapes.
 
 ## General coding
 
@@ -50,7 +50,9 @@ Not every company has this interview. If yours does, it is worth a dedicated day
 
 ## Behavioral
 
-Textbook behavioral questions, occasionally with an AI-safety or societal-impact question attached. This is the format that most often surprises technically strong candidates, because it feels like it needs no preparation and then does. Reconstructing a hazy memory while simultaneously narrating it is a genuinely hard cognitive task, and it is why a collaborative, well-liked person can fail a behavioral interview outright.
+Textbook behavioral questions, occasionally with an AI-safety or societal-impact question attached.
+
+**Pitfall:** This is the format that most often surprises technically strong candidates, because it feels like it needs no preparation and then does. Reconstructing a hazy memory while simultaneously narrating it is a genuinely hard cognitive task, and it is why a collaborative, well-liked person can fail a behavioral interview outright.
 
 The fix is mechanical: build a story bank in advance. Eight to twelve concrete episodes, mapped onto the standard question shapes, so that during the interview you are *retrieving*, not *reconstructing*. Module 42 walks through it.
 
@@ -68,4 +70,4 @@ Under all six formats, a debrief comes down to three questions.
 
 **Do I want them in the room at 11pm before a launch?** The behavioral axis, plus every incidental interaction across the loop. Being pleasant to work with, taking a hint gracefully, and being honest about what you do not know all count here.
 
-A strong loop is not one where you knew everything. It is one where the interviewer could picture you on the team.
+**Key idea:** A strong loop is not one where you knew everything. It is one where the interviewer could picture you on the team.

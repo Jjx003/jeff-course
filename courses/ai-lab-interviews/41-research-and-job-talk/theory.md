@@ -1,6 +1,6 @@
 # Preparing the Core Story
 
-Pick **one** project to be your primary. It should be the one where you had the most ownership, not necessarily the one with the best venue or the most citations. Ownership is what lets you answer follow-ups three levels deep, and follow-ups three levels deep are where the interview is decided.
+**Key idea:** Pick **one** project to be your primary. It should be the one where you had the most ownership, not necessarily the one with the best venue or the most citations. Ownership is what lets you answer follow-ups three levels deep, and follow-ups three levels deep are where the interview is decided.
 
 Prepare it at four depths, and be able to switch between them on cue:
 
@@ -21,7 +21,7 @@ A structure that works:
 4. **The evidence.** The single most convincing result, with a number.
 5. **What it means.** The implication that outlives the paper.
 
-Then stop and let them steer. Talking for eight minutes uninterrupted is a failure mode, not thoroughness — it means you did not give them a place to engage.
+**Pitfall:** Then stop and let them steer. Talking for eight minutes uninterrupted is a failure mode, not thoroughness — it means you did not give them a place to engage.
 
 ## The four questions to over-prepare
 
@@ -68,4 +68,4 @@ Structure it as a **narrative with a direction**, not a chronology. The version 
 
 > "I started in X because of Y. That led me to notice Z, which is what most of my recent work has been about. The thread through it is [one sentence]. Which is why I am interested in what you are doing on [their thing]."
 
-The two things to get right: the through-line, and the ending that points at *them*. A chronological list of projects is the default, and it is the version that leaves the interviewer having to do the synthesis themselves.
+**Key idea:** The two things to get right: the through-line, and the ending that points at *them*. A chronological list of projects is the default, and it is the version that leaves the interviewer having to do the synthesis themselves.

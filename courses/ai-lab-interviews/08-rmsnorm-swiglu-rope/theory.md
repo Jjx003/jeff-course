@@ -1,6 +1,16 @@
 # RMSNorm
 
+## What a normalisation layer is doing there at all
+
+Activations flowing through a deep stack have no reason to stay a sensible size. Each block adds its output into the residual stream, so magnitudes accumulate; a layer that has learned large weights hands the next layer large inputs, and a hundred layers later the numbers are either enormous or vanishing. Either way training falls over — softmaxes saturate, gradients vanish, and in low precision the values simply stop being representable.
+
+A normalisation layer fixes that by force. Before each sub-layer, rescale the vector at every position to a standard size, then let a learned gain $\gamma$ decide how big it should actually be. The network keeps control of scale, but as an explicit learned parameter rather than as an accident of a hundred multiplications.
+
+LayerNorm, the 2017 choice, did two things: subtract the mean (**re-centering**) and divide by the standard deviation (**re-scaling**). RMSNorm keeps only the second.
+
 $$\mathrm{RMSNorm}(x) = \frac{x}{\sqrt{\frac{1}{d}\sum_{i=1}^{d} x_i^2 + \epsilon}}\odot\gamma$$
+
+The denominator is the root mean square of the vector's entries — literally, square them, average, square-root — so the operation is "divide by how big this vector is, on average." The $\epsilon$ stops a division by zero, and $\odot$ is elementwise multiplication, one learned gain per feature.
 
 Compared to LayerNorm: no mean subtraction, no bias. The empirical finding is that re-centering does not contribute; re-scaling is what stabilizes training. You save one reduction pass and $d$ parameters per norm.
 
@@ -24,7 +34,7 @@ Three things are deliberate here.
 
 ## Where epsilon goes
 
-Inside the square root, added to the mean square. Adding it outside — to the square root's result — changes the behavior for small-magnitude inputs and is a real bug in a few implementations in the wild.
+**Pitfall:** $\epsilon$ goes inside the square root, added to the mean square. Adding it outside — to the square root's result — changes the behavior for small-magnitude inputs and is a real bug in a few implementations in the wild.
 
 # SwiGLU
 
@@ -36,7 +46,7 @@ $$3 \cdot d \cdot d_{ff} = 8d^2 \implies d_{ff} = \frac{8}{3}d$$
 
 In practice implementations round $\tfrac{8}{3}d$ up to a multiple of 256 for kernel efficiency. Llama-2-7B has $d = 4096$, so $\tfrac{8}{3}d = 10922$, rounded to **11008** — a number worth recognizing, because it appears in every Llama config and looks arbitrary until you know where it comes from.
 
-**Naming, since it trips people up.** The *gate* is the branch that goes through Swish. The *up* projection is the linear branch. They are multiplied elementwise, then the *down* projection returns to $d$. Some codebases name them `w1, w2, w3` in a different order than you expect — always check which one gets the activation.
+**Gotcha (naming, since it trips people up):** The *gate* is the branch that goes through Swish. The *up* projection is the linear branch. They are multiplied elementwise, then the *down* projection returns to $d$. Some codebases name them `w1, w2, w3` in a different order than you expect — always check which one gets the activation.
 
 # RoPE
 
@@ -52,11 +62,11 @@ Low-index pairs rotate fast (short wavelength, local structure); high-index pair
 
 ## Why relativity falls out
 
-A rotation matrix $R_m$ is orthogonal, and $R_m^{\top}R_n = R_{n-m}$. So
-
-$$(R_m q)^{\top}(R_n k) = q^{\top}R_m^{\top}R_n k = q^{\top}R_{n-m}k$$
-
-Absolute position enters the computation; only the difference survives into the score. That single line is the best possible answer to "how does RoPE work" and takes fifteen seconds to say.
+> **Derivation:** A rotation matrix $R_m$ is orthogonal, and $R_m^{\top}R_n = R_{n-m}$. So
+>
+> $$(R_m q)^{\top}(R_n k) = q^{\top}R_m^{\top}R_n k = q^{\top}R_{n-m}k$$
+>
+> Absolute position enters the computation; only the difference survives into the score. That single line is the best possible answer to "how does RoPE work" and takes fifteen seconds to say.
 
 ## Implementation
 
@@ -87,4 +97,4 @@ Because RoPE is a function of position rather than a lookup table, you can chang
 - **NTK-aware scaling.** Increase the base instead, which stretches low-frequency (long-wavelength) components more than high-frequency ones. Better short-context preservation.
 - **YaRN.** Combines the two with per-frequency treatment and an attention temperature correction. The most refined of the extension family.
 
-"How would you extend a 4k model to 32k?" is a very common technical-discussion question. Naming these three, and saying that the fundamental limit is that the model never saw genuinely long-range dependencies during training, is the answer. Worth adding: current models mostly sidestep the problem by pretraining with a much larger base in the first place — Llama 3 uses 500,000 rather than 10,000 — plus a staged long-context training phase, so the extension tricks are now mainly for stretching an existing checkpoint.
+**Key idea:** "How would you extend a 4k model to 32k?" is a very common technical-discussion question. Naming these three, and saying that the fundamental limit is that the model never saw genuinely long-range dependencies during training, is the answer. Worth adding: current models mostly sidestep the problem by pretraining with a much larger base in the first place — Llama 3 uses 500,000 rather than 10,000 — plus a staged long-context training phase, so the extension tricks are now mainly for stretching an existing checkpoint.

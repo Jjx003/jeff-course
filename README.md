@@ -21,8 +21,12 @@ study history. Course content lives in `courses/`. User progress lives in
 `data/jeff-course.duckdb`.
 
 It ships with tracks in machine learning, biology, systems, math, databases,
-semiconductors, and poker theory, but the important part is the format: courses
-are meant to be generated, edited, copied, and shared.
+semiconductors, poker theory, a three-part chess set with its own
+interactive board, drills, and bots, and a reinforcement-learning track whose
+coding labs stream live training visualizations — value heatmaps, learning
+curves, and replayable episodes render in the browser while your code trains.
+But the important part is the format: courses are meant to be generated,
+edited, copied, and shared.
 
 ## Quick Start
 
@@ -186,12 +190,16 @@ jeff-course/
 |---|---:|
 | Getting Hired at an AI Lab | 45 |
 | Biochem & Org Chem Warm-up | 15 |
+| Chess I: The Board in Your Head | 18 |
+| Chess II: Tactics & Checkmates | 15 |
+| Chess III: Strategy, Endgames & the Story of Chess | 16 |
 | Database Implementation in C++ | 17 |
 | Immunology: From Recognition to Immune Engineering | 19 |
 | Model Optimization Systems | 21 |
 | Number Theory | 35 |
 | Poker Theory: Mathematics & Strategy | 23 |
 | Protein Folding and Design | 27 |
+| Reinforcement Learning: Watch It Learn | 18 |
 | Semiconductor Pipeline and Ecosystem | 19 |
 | Supply Chain Systems | 12 |
 | Introduction to Tensors | 11 |

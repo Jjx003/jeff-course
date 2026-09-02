@@ -2,9 +2,12 @@
   import { onDestroy, onMount } from 'svelte';
   import { browser } from '$app/environment';
   import Header from '$lib/components/Header.svelte';
+  import CourseExplorer, { type ExplorerSection } from '$lib/components/CourseExplorer.svelte';
   import MarkdownRenderer from '$lib/components/MarkdownRenderer.svelte';
   import ProblemNav from '$lib/components/ProblemNav.svelte';
   import type { DrillConfig, DrillItem, DrillProgress, Problem, ProblemMeta, Track } from '$lib/types/course.js';
+  import { generateChessPrompt, type ChessDrillBoard } from '$lib/chess/drills.js';
+  import ChessBoard from '$lib/components/ChessBoard.svelte';
 
   interface Props {
     track: Track;
@@ -18,12 +21,22 @@
   }
 
   type Phase = 'intro' | 'running' | 'results';
+  /**
+   * One dealt prompt. Numeric items keep the historical shape; chess items
+   * add a board plus one of three answer forms (choice buttons, tap-a-square,
+   * or the same numeric input).
+   */
   type GeneratedPrompt = {
     item: DrillItem;
     prompt: string;
     correct: number;
     explanation: string;
     suffix: string;
+    answerKind: 'numeric' | 'choice' | 'square';
+    board?: ChessDrillBoard;
+    choices?: string[];
+    correctIndex?: number;
+    correctSquare?: string;
   };
   type ResponseRecord = {
     prompt: GeneratedPrompt;
@@ -172,17 +185,46 @@
     return Math.max(absolute, (Math.abs(correct) * pct) / 100);
   }
 
-  function generatePrompt(): GeneratedPrompt {
+  /** Weighted item pick (weight defaults to 1). */
+  function pickItem(): DrillItem {
     const items = drill.items ?? [];
-    const item = items[Math.floor(Math.random() * items.length)] ?? items[0];
+    const total = items.reduce((sum, item) => sum + Math.max(0, item.weight ?? 1), 0);
+    let roll = Math.random() * (total || 1);
+    for (const item of items) {
+      roll -= Math.max(0, item.weight ?? 1);
+      if (roll <= 0) return item;
+    }
+    return items[items.length - 1];
+  }
+
+  function generatePrompt(): GeneratedPrompt {
+    const item = pickItem();
+
+    if (item.kind === 'chess') {
+      const chess = generateChessPrompt(item.generator ?? '', item.options ?? {});
+      return {
+        item,
+        prompt: chess.prompt,
+        correct: chess.correctNumber ?? 0,
+        explanation: chess.explanation,
+        suffix: chess.suffix ?? '',
+        answerKind: chess.answerKind,
+        ...(chess.board ? { board: chess.board } : {}),
+        ...(chess.choices ? { choices: chess.choices } : {}),
+        ...(chess.correctIndex !== undefined ? { correctIndex: chess.correctIndex } : {}),
+        ...(chess.correctSquare !== undefined ? { correctSquare: chess.correctSquare } : {})
+      };
+    }
+
     const names = Object.keys(item.params ?? {});
-    const values = names.map((name) => randomParam(item.params[name]));
+    const values = names.map((name) => randomParam((item.params ?? {})[name]));
     return {
       item,
-      prompt: interpolate(item.prompt_template, names, values),
-      correct: evalExpr(item.correct_formula, names, values),
+      prompt: interpolate(item.prompt_template ?? '', names, values),
+      correct: evalExpr(item.correct_formula ?? '0', names, values),
       explanation: interpolate(item.explanation_template ?? '', names, values),
-      suffix: item.answer_suffix ?? ''
+      suffix: item.answer_suffix ?? '',
+      answerKind: 'numeric'
     };
   }
 
@@ -217,19 +259,44 @@
     }
   }
 
-  function submitAnswer() {
-    if (phase !== 'running' || !currentPrompt || answeredCurrent) return;
-    const numeric = Number(currentAnswer.replace(/[,%\s]/g, ''));
-    const tolerance = effectiveTolerance(currentPrompt.item, currentPrompt.correct);
-    const isCorrect = Number.isFinite(numeric) && Math.abs(numeric - currentPrompt.correct) <= tolerance;
+  function recordResponse(answer: string, isCorrect: boolean) {
+    if (!currentPrompt) return;
     const record: ResponseRecord = {
       prompt: currentPrompt,
-      answer: currentAnswer,
+      answer,
       correct: isCorrect,
       responseMs: Math.max(0, Date.now() - itemStartedAt)
     };
     answeredCurrent = record;
     responses = [...responses, record];
+  }
+
+  function submitAnswer() {
+    if (phase !== 'running' || !currentPrompt || answeredCurrent) return;
+    if (currentPrompt.answerKind !== 'numeric') return;
+    const numeric = Number(currentAnswer.replace(/[,%\s]/g, ''));
+    const tolerance = effectiveTolerance(currentPrompt.item, currentPrompt.correct);
+    const isCorrect = Number.isFinite(numeric) && Math.abs(numeric - currentPrompt.correct) <= tolerance;
+    recordResponse(currentAnswer, isCorrect);
+  }
+
+  function answerChoice(index: number) {
+    if (phase !== 'running' || !currentPrompt || answeredCurrent) return;
+    if (currentPrompt.answerKind !== 'choice') return;
+    recordResponse(currentPrompt.choices?.[index] ?? '', index === currentPrompt.correctIndex);
+  }
+
+  function answerSquare(square: string) {
+    if (phase !== 'running' || !currentPrompt || answeredCurrent) return;
+    if (currentPrompt.answerKind !== 'square') return;
+    recordResponse(square, square === currentPrompt.correctSquare);
+  }
+
+  /** Human-readable correct answer for feedback and the review list. */
+  function correctLabel(p: GeneratedPrompt): string {
+    if (p.answerKind === 'choice') return p.choices?.[p.correctIndex ?? 0] ?? '';
+    if (p.answerKind === 'square') return p.correctSquare ?? '';
+    return `${p.correct}${p.suffix}`;
   }
 
   async function nextPrompt() {
@@ -282,6 +349,17 @@
       e.preventDefault();
       if (answeredCurrent) void nextPrompt();
       else submitAnswer();
+    } else if (
+      phase === 'running' &&
+      !answeredCurrent &&
+      currentPrompt?.answerKind === 'choice' &&
+      /^[1-9]$/.test(e.key)
+    ) {
+      const index = parseInt(e.key, 10) - 1;
+      if (index < (currentPrompt.choices?.length ?? 0)) {
+        e.preventDefault();
+        answerChoice(index);
+      }
     } else if (phase === 'results' && e.key.toLowerCase() === 'r') {
       e.preventDefault();
       startRound();
@@ -292,6 +370,12 @@
     if (!ms) return '-';
     return `${(ms / 1000).toFixed(1)}s`;
   }
+
+  // ── Course explorer (side nav) ───────────────────────────────────────
+  let explorerOpen = $state(true);
+  let explorerSections = $derived.by<ExplorerSection[]>(() => [
+    { id: 'problem', label: 'Briefing', content: problem.tabs.problem }
+  ]);
 </script>
 
 <svelte:window onkeydown={onKeydown} />
@@ -306,6 +390,16 @@
   />
 
   <main class="drill-main">
+    <div class="drill-layout">
+    <CourseExplorer
+      {track}
+      currentSlug={problem.slug}
+      sections={explorerSections}
+      activeSectionId="problem"
+      bind:open={explorerOpen}
+      onsection={() => { phase = 'intro'; }}
+      onheading={() => { phase = 'intro'; }}
+    />
     <article class="drill-article">
       <header class="drill-header">
         <div class="drill-eyebrow">Drill · {track.title} · Module {problem.order.toString().padStart(2, '0')}</div>
@@ -360,22 +454,73 @@
           <div class="prompt">
             <MarkdownRenderer content={currentPrompt.prompt} variant="compact" />
           </div>
-          <div class="answer-row">
-            <input
-              bind:value={currentAnswer}
-              inputmode="decimal"
-              autocomplete="off"
-              disabled={answeredCurrent !== null}
-              placeholder="Your answer"
-            />
-            <span class="suffix">{currentPrompt.suffix}</span>
-            <button class="cta-primary" onclick={answeredCurrent ? nextPrompt : submitAnswer}>
-              {answeredCurrent ? (currentIndex >= prompts.length - 1 ? 'Finish' : 'Next') : 'Check'}
-            </button>
-          </div>
+
+          {#if currentPrompt.board}
+            <div class="drill-board">
+              <ChessBoard
+                fen={currentPrompt.board.fen}
+                orientation={currentPrompt.board.orientation ?? 'white'}
+                coords={currentPrompt.board.coords ?? true}
+                highlights={answeredCurrent && currentPrompt.answerKind === 'square' && currentPrompt.correctSquare
+                  ? [...(currentPrompt.board.highlights ?? []), currentPrompt.correctSquare]
+                  : currentPrompt.board.highlights ?? []}
+                arrows={currentPrompt.board.arrows ?? []}
+                interactive={currentPrompt.answerKind === 'square' && !answeredCurrent ? 'pick' : 'none'}
+                size={420}
+                onPick={answerSquare}
+              />
+            </div>
+          {/if}
+
+          {#if currentPrompt.answerKind === 'choice'}
+            <div class="choice-row">
+              {#each currentPrompt.choices ?? [] as choice, i}
+                <button
+                  class="choice-btn"
+                  class:choice-correct={answeredCurrent && i === currentPrompt.correctIndex}
+                  class:choice-wrong={answeredCurrent && answeredCurrent.answer === choice && i !== currentPrompt.correctIndex}
+                  disabled={answeredCurrent !== null}
+                  onclick={() => answerChoice(i)}
+                >
+                  <span class="choice-key">{i + 1}</span>
+                  {choice}
+                </button>
+              {/each}
+              {#if answeredCurrent}
+                <button class="cta-primary" onclick={nextPrompt}>
+                  {currentIndex >= prompts.length - 1 ? 'Finish' : 'Next'}
+                </button>
+              {/if}
+            </div>
+          {:else if currentPrompt.answerKind === 'square'}
+            <div class="answer-row">
+              {#if !answeredCurrent}
+                <span class="tap-hint">Tap the square on the board.</span>
+              {:else}
+                <button class="cta-primary" onclick={nextPrompt}>
+                  {currentIndex >= prompts.length - 1 ? 'Finish' : 'Next'}
+                </button>
+              {/if}
+            </div>
+          {:else}
+            <div class="answer-row">
+              <input
+                bind:value={currentAnswer}
+                inputmode="decimal"
+                autocomplete="off"
+                disabled={answeredCurrent !== null}
+                placeholder="Your answer"
+              />
+              <span class="suffix">{currentPrompt.suffix}</span>
+              <button class="cta-primary" onclick={answeredCurrent ? nextPrompt : submitAnswer}>
+                {answeredCurrent ? (currentIndex >= prompts.length - 1 ? 'Finish' : 'Next') : 'Check'}
+              </button>
+            </div>
+          {/if}
+
           {#if answeredCurrent}
             <div class="feedback" class:feedback-ok={answeredCurrent.correct} class:feedback-bad={!answeredCurrent.correct}>
-              <strong>{answeredCurrent.correct ? 'Correct' : `Answer: ${currentPrompt.correct}${currentPrompt.suffix}`}</strong>
+              <strong>{answeredCurrent.correct ? 'Correct' : `Answer: ${correctLabel(currentPrompt)}`}</strong>
               {#if currentPrompt.explanation}
                 <MarkdownRenderer content={currentPrompt.explanation} variant="compact" />
               {/if}
@@ -401,7 +546,7 @@
               <span>{i + 1}</span>
               <div>
                 <MarkdownRenderer content={r.prompt.prompt} variant="compact" />
-                <small>Your answer: {r.answer || '-'} · Correct: {r.prompt.correct}{r.prompt.suffix} · {formatMs(r.responseMs)}</small>
+                <small>Your answer: {r.answer || '-'} · Correct: {correctLabel(r.prompt)} · {formatMs(r.responseMs)}</small>
               </div>
             </div>
           {/each}
@@ -410,31 +555,54 @@
 
       <ProblemNav {prevProblem} {nextProblem} trackSlug={track.slug} />
     </article>
+    </div>
   </main>
 </div>
 
 <style>
   .drill-shell {
-    min-height: 100%;
-    background: #0f1117;
-    color: #e2e8f0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: rgb(var(--jc-bg5));
+    color: rgb(var(--jc-slate-200));
   }
   .drill-main {
-    max-width: 980px;
-    margin: 0 auto;
-    padding: 1.5rem;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .drill-layout {
+    min-height: 100%;
+    display: flex;
+    align-items: stretch;
+  }
+  .drill-layout :global(.course-explorer) {
+    position: sticky;
+    top: 0;
+    align-self: flex-start;
+    height: calc(100dvh - 56px);
+    max-height: calc(100dvh - 56px);
   }
   .drill-article {
+    width: min(100%, 860px);
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 1.5rem 1.5rem 3rem;
     display: flex;
     flex-direction: column;
     gap: 1rem;
   }
   .drill-header {
-    border-bottom: 1px solid #1e293b;
+    border-bottom: 1px solid rgb(var(--jc-slate-800));
     padding-bottom: 1rem;
   }
   .drill-eyebrow {
-    color: #60a5fa;
+    color: rgb(var(--jc-blue-400));
     font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.06em;
@@ -451,8 +619,8 @@
     flex-wrap: wrap;
   }
   .drill-card, .play-card, .results-card {
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 10px;
     padding: 1.25rem;
   }
@@ -463,8 +631,8 @@
     margin-bottom: 1rem;
   }
   .stats-grid > div {
-    background: #0f1117;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-bg5));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 8px;
     padding: 0.8rem;
   }
@@ -472,15 +640,15 @@
     display: block;
     font-size: 1.4rem;
     font-weight: 800;
-    color: #f8fafc;
+    color: rgb(var(--jc-slate-50));
   }
   .stat-label, .hint {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.78rem;
   }
   .play-topbar {
     justify-content: space-between;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.82rem;
     margin-bottom: 1rem;
   }
@@ -490,27 +658,84 @@
   }
   input {
     min-width: 180px;
-    background: #0f1117;
-    border: 1px solid #334155;
+    background: rgb(var(--jc-bg5));
+    border: 1px solid rgb(var(--jc-slate-700));
     border-radius: 8px;
-    color: #f8fafc;
+    color: rgb(var(--jc-slate-50));
     padding: 0.7rem 0.85rem;
     font-size: 1rem;
   }
   input:focus {
     outline: none;
-    border-color: #60a5fa;
+    border-color: rgb(var(--jc-blue-400));
   }
   .suffix {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     min-width: 1.5rem;
+  }
+  .drill-board {
+    margin: 0 auto 1rem;
+    max-width: 440px;
+  }
+  .choice-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+  }
+  .choice-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    background: rgb(var(--jc-bg5));
+    border: 1px solid rgb(var(--jc-slate-700));
+    border-radius: 10px;
+    color: rgb(var(--jc-slate-200));
+    font-size: 0.95rem;
+    font-weight: 650;
+    padding: 0.65rem 1rem;
+    cursor: pointer;
+    transition: border-color 120ms ease, transform 120ms ease;
+  }
+  .choice-btn:hover:not(:disabled) {
+    border-color: rgb(var(--jc-blue-400));
+    transform: translateY(-1px);
+  }
+  .choice-btn:disabled {
+    cursor: default;
+  }
+  .choice-correct {
+    border-color: rgb(var(--jc-green-500));
+    background: rgb(var(--jc-green-500) / 0.12);
+    color: rgb(var(--jc-green-200));
+  }
+  .choice-wrong {
+    border-color: rgb(var(--jc-red-500));
+    background: rgb(var(--jc-red-500) / 0.12);
+    color: rgb(var(--jc-red-200));
+  }
+  .choice-key {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.3rem;
+    height: 1.3rem;
+    border-radius: 5px;
+    background: rgb(var(--jc-slate-800));
+    color: rgb(var(--jc-slate-400));
+    font-size: 0.7rem;
+    font-weight: 700;
+  }
+  .tap-hint {
+    color: rgb(var(--jc-slate-400));
+    font-size: 0.85rem;
   }
   .cta-primary {
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
-    background: #2563eb;
-    border: 1px solid #3b82f6;
+    background: rgb(var(--jc-blue-600));
+    border: 1px solid rgb(var(--jc-blue-500));
     color: white;
     border-radius: 8px;
     padding: 0.65rem 1rem;
@@ -518,18 +743,18 @@
     cursor: pointer;
   }
   .cta-primary:hover {
-    background: #1d4ed8;
+    background: rgb(var(--jc-blue-700));
   }
   .feedback {
     margin-top: 1rem;
-    border-left: 3px solid #ef4444;
-    background: rgba(239, 68, 68, 0.08);
+    border-left: 3px solid rgb(var(--jc-red-500));
+    background: rgb(var(--jc-red-500) / 0.08);
     border-radius: 8px;
     padding: 0.85rem 1rem;
   }
   .feedback-ok {
-    border-left-color: #22c55e;
-    background: rgba(34, 197, 94, 0.08);
+    border-left-color: rgb(var(--jc-green-500));
+    background: rgb(var(--jc-green-500) / 0.08);
   }
   .results-card {
     display: flex;
@@ -538,17 +763,17 @@
     gap: 1rem;
   }
   .results-pass {
-    border-color: rgba(34, 197, 94, 0.35);
+    border-color: rgb(var(--jc-green-500) / 0.35);
   }
   .result-kicker {
-    color: #60a5fa;
+    color: rgb(var(--jc-blue-400));
     font-size: 0.75rem;
     font-weight: 800;
     text-transform: uppercase;
     letter-spacing: 0.06em;
   }
   .results-pass .result-kicker {
-    color: #4ade80;
+    color: rgb(var(--jc-green-400));
   }
   h2 {
     margin: 0.25rem 0;
@@ -563,21 +788,21 @@
     display: grid;
     grid-template-columns: 2rem 1fr;
     gap: 0.75rem;
-    background: #131720;
-    border: 1px solid #1e293b;
-    border-left: 3px solid #ef4444;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
+    border-left: 3px solid rgb(var(--jc-red-500));
     border-radius: 8px;
     padding: 0.75rem;
   }
   .review-ok {
-    border-left-color: #22c55e;
+    border-left-color: rgb(var(--jc-green-500));
   }
   small {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
   }
   kbd {
-    background: #1e293b;
-    border: 1px solid #334155;
+    background: rgb(var(--jc-slate-800));
+    border: 1px solid rgb(var(--jc-slate-700));
     border-radius: 4px;
     padding: 0.05rem 0.3rem;
     font-size: 0.72rem;

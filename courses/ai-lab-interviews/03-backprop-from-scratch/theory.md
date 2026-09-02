@@ -16,15 +16,15 @@ $$\frac{\partial L}{\partial H_1} = \frac{\partial L}{\partial Z_2}W_2^{\top}, \
 
 $$\frac{\partial L}{\partial W_1} = X^{\top}\frac{\partial L}{\partial Z_1}, \qquad \frac{\partial L}{\partial b_1} = \sum_{i}\frac{\partial L}{\partial Z_{1,i,:}}$$
 
-Every one of these is forced by Rule 1 (gradient shape equals tensor shape) plus Rule 2 (shared tensors contract the batch, unshared ones keep it). If you can recite those two rules, you can rebuild this table live.
+**Key idea:** Every one of these is forced by Rule 1 (gradient shape equals tensor shape) plus Rule 2 (shared tensors contract the batch, unshared ones keep it). If you can recite those two rules, you can rebuild this table live.
 
 ## Where the `1/N` goes
 
-The mean reduction contributes a factor of $1/N$ that has to appear exactly once. The cleanest convention, and the one the starter uses, is to fold it into `dlogits` and never think about it again. Applying it twice gives gradients that are a factor of $N$ too small — the model still trains, just $N$ times slower, which is a genuinely nasty bug to find in the wild and an excellent thing to have already made a mistake about in practice.
+**Pitfall:** The mean reduction contributes a factor of $1/N$ that has to appear exactly once. The cleanest convention, and the one the starter uses, is to fold it into `dlogits` and never think about it again. Applying it twice gives gradients that are a factor of $N$ too small — the model still trains, just $N$ times slower, which is a genuinely nasty bug to find in the wild and an excellent thing to have already made a mistake about in practice.
 
 ## Numerically stable softmax
 
-Never exponentiate raw logits. Subtract the row max first:
+**Pitfall:** Never exponentiate raw logits. Subtract the row max first:
 
 $$\mathrm{softmax}(x)_i = \frac{e^{x_i - x_{\max}}}{\sum_j e^{x_j - x_{\max}}}$$
 
@@ -44,4 +44,4 @@ Finite differences and autograd fail in different ways, which is precisely why b
 
 **Autograd comparison** catches convention errors: a different weight layout, a different reduction, a different definition of the loss. It cannot catch an error you made identically in both implementations, which is why it is a complement to finite differences and not a replacement.
 
-The right answer to "how do you know your backward is right?" names both, and says why.
+**Key idea:** The right answer to "how do you know your backward is right?" names both, and says why.

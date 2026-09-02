@@ -3,6 +3,7 @@ import type { PageServerLoad } from './$types';
 import { localCourseRepository } from '$lib/services/local/courseRepository.local';
 import { isReadingCompleted, isProblemCompleted, getQuizProgress, getDrillProgress } from '$lib/server/stats';
 import { getDeckProgress } from '$lib/server/flashcards';
+import { getGameProgress } from '$lib/server/games';
 import { isEnrolled } from '$lib/server/enrollments';
 
 export const load: PageServerLoad = async ({ locals, params }) => {
@@ -51,6 +52,14 @@ export const load: PageServerLoad = async ({ locals, params }) => {
           (problem.deck?.cards ?? []).map((card) => card.id)
         )
       : null;
+  const initialGameProgress =
+    problem.type === 'game'
+      ? await getGameProgress(
+          locals.user!.id,
+          problemId,
+          (problem.game?.scenarios ?? []).map((s) => s.id)
+        )
+      : null;
 
   return {
     track,
@@ -60,6 +69,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
     initiallyCompleted,
     initialQuizProgress,
     initialDrillProgress,
-    initialFlashcardProgress
+    initialFlashcardProgress,
+    initialGameProgress
   };
 };

@@ -31,7 +31,7 @@ $$\text{EV(call)} = q(P + C) - C = (P + C)\!\left(q - \frac{C}{P+C}\right) = (P+
 This tells us:
 - The EV of a call scales linearly with the gap between equity and pot odds.
 - A larger pot amplifies the impact of each percentage point of edge or deficit.
-- When pot odds = 25% and equity = 35%, the EV gain per call is $(P+C) \times 0.10$. For a $200 final pot, that's $+\$20.
+- When pot odds = 25% and equity = 35%, the EV gain per call is $(P+C) \times 0.10$. For a \$200 final pot, that's +\$20.
 
 ## Expressing EV in Terms of Win/Loss Amounts
 

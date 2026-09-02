@@ -3,7 +3,7 @@
 ## Incremental Hints
 
 ### Hint 1 — Confused about why chips are "worth less" the more you have?
-Think about the prize structure. Suppose payouts are $500/$300/$200. If you go from 50% of chips to 100% of chips (by winning all of them), you go from roughly $357 in ICM equity to $500 — a gain of only $143. But you risked $357 to win $143 more. Now reverse it: if you lose all your chips you go from $357 to $200 (3rd place) — a loss of $157. The upside of winning chips is capped by the prize structure; the downside of losing chips is severe. That asymmetry is why larger stacks have lower marginal chip value.
+Think about the prize structure. Suppose payouts are \$500/\$300/\$200. If you go from 50% of chips to 100% of chips (by winning all of them), you go from roughly \$357 in ICM equity to \$500 — a gain of only \$143. But you risked \$357 to win \$143 more. Now reverse it: if you lose all your chips you go from \$357 to \$200 (3rd place) — a loss of \$157. The upside of winning chips is capped by the prize structure; the downside of losing chips is severe. That asymmetry is why larger stacks have lower marginal chip value.
 
 ### Hint 2 — Struggling to compute Malmuth-Harville by hand?
 Work iteratively, one position at a time. Start with 1st-place probabilities (always just chip fraction). Then compute 2nd-place probabilities using the recursion: for each player $j$, sum over all other players $i$ the product $P_i(\text{1st}) \times \frac{c_j}{T - c_i}$. Then 3rd-place = 1 − P(1st) − P(2nd). For 4+ players the recursion extends but the pattern is the same.

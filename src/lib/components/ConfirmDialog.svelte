@@ -133,8 +133,8 @@
   .cd-card {
     width: 100%;
     max-width: 420px;
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 10px;
     padding: 1.25rem;
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
@@ -142,7 +142,7 @@
   }
 
   .cd-title {
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     font-size: 1rem;
     font-weight: 600;
     margin: 0 0 0.5rem;
@@ -150,7 +150,7 @@
   }
 
   .cd-body {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.85rem;
     line-height: 1.5;
     margin: 0 0 1.1rem;

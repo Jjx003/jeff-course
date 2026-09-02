@@ -25,9 +25,9 @@ $O(n\log k)$ time, $O(k)$ space, against $O(n\log n)$ and $O(n)$ for a full sort
 
 Sort by start, then sweep, extending the last interval when the next one overlaps.
 
-The correctness argument is short and worth giving: after sorting by start, any interval that overlaps an earlier one must overlap the *most recent* merged interval, because the merged interval's end is the maximum end seen so far. So you only ever need to compare against `merged[-1]`.
+**Proof sketch:** after sorting by start, any interval that overlaps an earlier one must overlap the *most recent* merged interval, because the merged interval's end is the maximum end seen so far. So you only ever need to compare against `merged[-1]`.
 
-Note the half-open convention: `[0,5)` and `[5,9)` merge to `[0,9)` because position 5 is where one ends and the other begins. State your convention; interviewers accept either but not silence.
+**Gotcha:** Note the half-open convention: `[0,5)` and `[5,9)` merge to `[0,9)` because position 5 is where one ends and the other begins. State your convention; interviewers accept either but not silence.
 
 ## Sequence packing
 
@@ -50,7 +50,7 @@ while lo < hi:
     else: hi = mid - 1
 ```
 
-The `+1` matters. Without it, `mid` equals `lo` when `hi == lo + 1`, `check` passes, `lo` does not move, and you loop forever. That specific infinite loop is one of the most common binary-search bugs in interviews.
+**Pitfall:** The `+1` matters. Without it, `mid` equals `lo` when `hi == lo + 1`, `check` passes, `lo` does not move, and you loop forever. That specific infinite loop is one of the most common binary-search bugs in interviews.
 
 **Where it applies here:** largest batch size that fits in memory, minimum GPUs to serve a load, largest context length within a latency budget, threshold achieving a target recall. All monotone, all expensive to check, all $O(\log R)$ checks.
 
@@ -58,7 +58,7 @@ The `+1` matters. Without it, `mid` equals `lo` when `hi == lo + 1`, `check` pas
 
 Maintain a `deque` of the window and a `Counter` of its contents. Add on the right, evict on the left when the window overflows, and delete zero-count keys so the counter's size *is* the distinct count.
 
-Deleting zero entries is the detail. Without it, `len(counts)` counts tokens that have left the window, and the bug only shows on inputs where a token leaves and does not return — which random testing finds and hand-picked cases often do not.
+**Pitfall:** Deleting zero entries is the detail. Without it, `len(counts)` counts tokens that have left the window, and the bug only shows on inputs where a token leaves and does not return — which random testing finds and hand-picked cases often do not.
 
 Every element enters once and leaves once, so total work is $O(n)$ despite the nested structure. Being able to give that amortization argument is a standard follow-up.
 
@@ -73,4 +73,4 @@ The script's approach, and the one to bring into interviews:
 
 For problems with no easy reference — like packing, where the greedy answer is not unique — assert the **invariants** instead: every item placed exactly once, no bin over budget. That is the right generalization, and it is what the script does.
 
-Saying "let me fuzz this against a brute force" when asked how you would test is a strong answer, because it is what you would actually do.
+**Key idea:** Saying "let me fuzz this against a brute force" when asked how you would test is a strong answer, because it is what you would actually do.

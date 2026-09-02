@@ -62,6 +62,10 @@ so it is worth noticing here rather than being surprised by it later.
 
 \section{RLHF with PPO}
 
+The objective in words first: make the reward model's score high, but pay a
+penalty --- at a rate set by $\beta$ --- for drifting from the frozen SFT model
+you started with, here called the reference policy $\pi_{\text{ref}}$:
+
 \begin{equation}\label{eq:klobj}
   \max_{\pi}\ \mathbb{E}_{x\sim D,\, y\sim\pi}\big[r(x,y)\big]
   - \beta\,\mathrm{KL}\big(\pi \,\|\, \pi_{\text{ref}}\big).
@@ -72,13 +76,13 @@ so it is worth noticing here rather than being surprised by it later.
 Without it, the policy finds whatever maximises the reward model --- and the
 reward model is an imperfect proxy trained on a narrow distribution.
 Unconstrained, policies discover degenerate outputs that score highly and are
-useless. The canonical example is responses that are excessively long, hedged,
-and agreeable, because human raters mildly prefer those and the optimiser pushes
-a mild preference to absurdity.
+useless --- canonically responses that are long, hedged, and agreeable, because
+human raters mildly prefer those and the optimiser pushes a mild preference to
+absurdity.
 
 The KL penalty keeps the policy near a distribution the reward model was
-actually trained on. $\beta$ is the dial between ``optimise the proxy hard'' and
-``stay in distribution,'' and stating that trade-off \emph{is} the answer to
+actually trained on; $\beta$ is the dial between ``optimise the proxy hard''
+and ``stay in distribution.'' Stating that trade-off \emph{is} the answer to
 ``why the KL term?''
 
 \subsection{What PPO costs}
@@ -107,16 +111,22 @@ safe.
 \begin{pitfall}
 The clip is applied to the \emph{ratio}, and the $\min$ is taken over the two
 products. Clipping the product instead gives identical numbers whenever
-$|A| = 1$ and different ones otherwise --- so a unit-advantage test will not
-catch the error. It is also one-sided on the negative-advantage branch: if the
-ratio rises on a sample with $A < 0$, the $\min$ selects the unclipped term and
+$A = 1$ and different ones otherwise --- so a test with the advantages set to
+one will not catch the error. It is also one-sided on the negative-advantage
+branch: if the ratio rises on a sample with $A < 0$, the $\min$ selects the
+unclipped term and
 the penalty is unbounded, which is what Dual-Clip PPO later addressed.
 \end{pitfall}
 
 \section{DPO}
 
 The insight is that Equation~\ref{eq:klobj} has a closed-form optimum, so the
-reward model can be eliminated by algebra rather than approximation.
+reward model can be eliminated by algebra rather than approximation. In words,
+the optimum reweights each of the reference model's responses by
+$e^{r/\beta}$ --- tilted toward high reward, harder as $\beta$ shrinks ---
+then renormalises. The normaliser $Z(x)$ is a sum over every
+possible response, which makes $\pi^*$ intractable to use directly; the payoff
+of the derivation is watching it cancel.
 
 \begin{theorem}{The KL-regularised optimum}{gibbs}
 The policy maximising Equation~\ref{eq:klobj} is
@@ -128,7 +138,9 @@ where $Z(x) = \sum_y \pi_{\text{ref}}(y|x)e^{r(x,y)/\beta}$.
 \end{theorem}
 
 \begin{proof}
-Write the objective as a single sum and complete it into a KL divergence:
+The plan: rewrite the objective as a KL divergence to $\pi^*$ plus a constant,
+because a KL is smallest exactly when its arguments agree. Write the objective
+as a single sum and fold the reward into the log:
 \begin{align}
   \mathbb{E}_{\pi}[r] - \beta\,\mathrm{KL}(\pi\|\pi_{\text{ref}})
   &= -\beta \sum_y \pi(y)\left[\log\frac{\pi(y)}{\pi_{\text{ref}}(y)}
@@ -139,9 +151,8 @@ Write the objective as a single sum and complete it into a KL divergence:
      \frac{\pi(y)}{\pi^*(y)} + \beta\log Z \\
   &= -\beta\,\mathrm{KL}(\pi\|\pi^*) + \beta\log Z .
 \end{align}
-The second term does not depend on $\pi$, and KL is non-negative and zero only
-when its arguments agree. So the objective is maximised exactly at
-$\pi = \pi^*$.
+The second term does not depend on $\pi$, so the objective is maximised
+exactly at $\pi = \pi^*$.
 \end{proof}
 
 Now invert Equation~\ref{eq:pistar} to express the reward in terms of the
@@ -203,7 +214,9 @@ use the group's own reward statistics as the baseline.
   A_i = \frac{r_i - \mathrm{mean}(r_1 \ldots r_G)}{\mathrm{std}(r_1 \ldots r_G)}.
 \end{equation}
 A response that beat its siblings gets a positive advantage; one that lost gets
-a negative one. No critic required.
+a negative one. No critic required. The objective is then PPO's clipped
+surrogate --- same importance ratio $\rho_i$, same clip --- averaged over the
+group, with the group advantage in the critic's place:
 
 \begin{multline}
   \mathcal{J}_{\text{GRPO}} = \mathbb{E}\Big[\tfrac{1}{G}\textstyle\sum_{i=1}^{G}
@@ -244,16 +257,18 @@ matters more than it does anywhere else in this chapter.
 \centering
 \includegraphics[width=\linewidth]{figures/grpo-advantage.pdf}
 \caption{Dividing by the group standard deviation amplifies advantages on
-prompts where the group barely disagrees. A one-of-eight or seven-of-eight group
-gets three times the gradient weight of a four-of-four split --- the easiest and
-hardest prompts are up-weighted, which is the opposite of what a curriculum
-would choose.}
+prompts where the group barely disagrees. Top: the advantage on a correct
+response against how many of eight samples were correct, with and without the
+std division. Bottom: the ratio between the two, which peaks at $3.0\times$ for
+the one-of-eight and seven-of-eight groups and bottoms at $2.0\times$ at four of
+eight --- the easiest and hardest prompts are up-weighted, the opposite of what
+a curriculum would choose.}
 \label{fig:grpoadv}
 \end{figure}
 
 Variants such as Dr.\ GRPO drop the std division and keep only the mean
-baseline. Being able to state both the original formulation and this critique is
-a good demonstration of currency on a fast-moving method.
+baseline. Stating both the original formulation and the critique demonstrates
+currency on a fast-moving method.
 
 \section{Reward hacking}
 
@@ -275,9 +290,9 @@ stops being informative.
 Hold out prompts the reward model never saw, and score on those.
 
 And read samples. A surprising amount of reward hacking is obvious to a human in
-thirty seconds and invisible in every metric you are plotting, which is an
-uncomfortable fact worth saying out loud in an interview because it is true and
-most candidates will not say it.
+thirty seconds and invisible in every metric you are plotting --- worth saying
+out loud in an interview, because it is true and most candidates will not say
+it.
 \end{example}
 
 Mitigations: the KL penalty; reward-model ensembles; periodically retraining the

@@ -13,7 +13,7 @@
 
 ## Byte-level BPE
 
-Starting from bytes rather than characters, as GPT-2 onwards do, has one decisive property: **no out-of-vocabulary token is possible.** Any byte sequence encodes. That removes the `<UNK>` token entirely and makes the tokenizer robust to any input — emoji, corrupted text, binary-looking data.
+**Key idea:** Starting from bytes rather than characters, as GPT-2 onwards do, has one decisive property: *no out-of-vocabulary token is possible.* Any byte sequence encodes. That removes the `<UNK>` token entirely and makes the tokenizer robust to any input — emoji, corrupted text, binary-looking data.
 
 The cost is that a non-Latin script may take several bytes per character before merges, so it starts at a disadvantage that merges only partly recover.
 
@@ -58,7 +58,7 @@ The stage list, roughly in order:
 
 ## Deduplication is the single highest-leverage step
 
-Duplicated text causes memorization, wastes compute, and inflates evaluation scores. Removing near-duplicates measurably improves models at fixed token count — one of the most reliably reproduced findings in the field.
+**Key idea:** Duplicated text causes memorization, wastes compute, and inflates evaluation scores. Removing near-duplicates measurably improves models at fixed token count — one of the most reliably reproduced findings in the field.
 
 MinHash for near-duplicates: shingle each document, hash the shingles, keep the minimum hash per permutation, and bucket by signature bands. Documents sharing a band are candidates for exact comparison.
 
@@ -66,7 +66,7 @@ MinHash for near-duplicates: shingle each document, hash the shingles, keep the 
 
 Data mixture matters roughly as much as architecture. Code improves reasoning even on non-code tasks. Maths improves reasoning. Multilingual data costs some English performance and buys a lot elsewhere.
 
-**Annealing:** shift the mixture toward high-quality curated sources during the final learning-rate decay phase. This is one of the reasons warmup-stable-decay is convenient — the anneal and the decay happen together.
+**Definition (annealing):** shift the mixture toward high-quality curated sources during the final learning-rate decay phase. This is one of the reasons warmup-stable-decay is convenient — the anneal and the decay happen together.
 
 # Evaluation
 
@@ -92,7 +92,7 @@ The most important evaluation problem, and the one you are most likely to be ask
 - **Temporal holdouts** — evaluate on data created after the training cutoff. The cleanest signal available.
 - **Perplexity gaps** — suspiciously low perplexity on a benchmark relative to similar unseen text.
 
-**What to say when asked "how much do you believe an 85% score?"** — *It depends on whether the benchmark predates the training cutoff, whether the authors ran decontamination and published the method, whether the score is consistent with a temporal holdout or a private variant, and how sensitive the number is to prompt format. I would want a held-out or freshly-authored variant before treating it as a capability claim.*
+**Example (what to say when asked "how much do you believe an 85% score?"):** *It depends on whether the benchmark predates the training cutoff, whether the authors ran decontamination and published the method, whether the score is consistent with a temporal holdout or a private variant, and how sensitive the number is to prompt format. I would want a held-out or freshly-authored variant before treating it as a capability claim.*
 
 That answer is the point of this section.
 

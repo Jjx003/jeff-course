@@ -2,7 +2,7 @@
 
 Every module up to now has assumed a cash-game context: chips are dollars, and the EV calculations from Modules 03–17 translate directly into long-run profit. Tournaments break that assumption. This module takes a parallel branch from the EV foundation in Module 05 to ask what happens when chips and dollars are *not* the same thing.
 
-In a cash game, the relationship between chips and money is direct: 1 chip = $1 (or whatever the denomination). Every decision can be evaluated with chip expected value — and chip EV *is* dollar EV.
+In a cash game, the relationship between chips and money is direct: 1 chip = \$1 (or whatever the denomination). Every decision can be evaluated with chip expected value — and chip EV *is* dollar EV.
 
 In a tournament, this relationship breaks down. The **Independent Chip Model (ICM)** is the mathematical framework that explains *why* your chips are not worth their face value, and *how much* they are actually worth given the payout structure and current stack sizes.
 
@@ -49,14 +49,14 @@ In words: the probability of finishing in each position is approximated by your 
 
 ## Worked Example: 3-Player ICM
 
-**Setup:** 3 players, $1,000 prize pool, payouts: 1st $500, 2nd $300, 3rd $200.
+**Setup:** 3 players, \$1,000 prize pool, payouts: 1st \$500, 2nd \$300, 3rd \$200.
 
 | Player | Chips | Chip % | Chip-Proportional $EV |
 |--------|-------|--------|----------------------|
-| P1 | 4,000 | 40% | $400 |
-| P2 | 4,000 | 40% | $400 |
-| P3 | 2,000 | 20% | $200 |
-| **Total** | **10,000** | **100%** | **$1,000** |
+| P1 | 4,000 | 40% | \$400 |
+| P2 | 4,000 | 40% | \$400 |
+| P3 | 2,000 | 20% | \$200 |
+| **Total** | **10,000** | **100%** | **\$1,000** |
 
 **Step 1 — First-place probabilities:**
 
@@ -85,8 +85,8 @@ $$\text{ICM}(P_3) = 0.200 \times 500 + 0.266 \times 300 + 0.534 \times 200 = 100
 
 **What the numbers reveal:**
 
-- P3 holds 20% of chips but $287 in equity — **43% more** than the chip-proportional $200. The short stack's chips are worth *more* per unit.
-- P1 and P2 each hold 40% of chips but only $357 in equity — **11% less** than the chip-proportional $400. The large stacks' chips are worth *less* per unit.
+- P3 holds 20% of chips but \$287 in equity — **43% more** than the chip-proportional \$200. The short stack's chips are worth *more* per unit.
+- P1 and P2 each hold 40% of chips but only \$357 in equity — **11% less** than the chip-proportional \$400. The large stacks' chips are worth *less* per unit.
 
 This non-linearity is the heart of ICM. The chip leader does not hold the lion's share of the prize pool — they hold chips whose marginal value is diminishing.
 
@@ -94,18 +94,18 @@ This non-linearity is the heart of ICM. The chip leader does not hold the lion's
 
 Suppose P1 and P2 go all-in against each other in an even 50/50 flip. The chips are neutral — but what happens to dollar equity?
 
-**If P1 wins** (P1 → 8,000 chips; P2 busts and earns 3rd-place $200):
+**If P1 wins** (P1 → 8,000 chips; P2 busts and earns 3rd-place \$200):
 
 $$\text{ICM}(P1) = 0.80 \times 500 + 0.20 \times 300 = \$460$$
 $$\text{ICM}(P3) = 0.20 \times 500 + 0.80 \times 300 = \$340$$
 
-**If P2 wins** (symmetric): P1 earns $200, P2 = $460, P3 = $340.
+**If P2 wins** (symmetric): P1 earns \$200, P2 = \$460, P3 = \$340.
 
 **P1's $EV from the flip:**
 
 $$\$\text{EV}_{P1} = 0.50 \times \$460 + 0.50 \times \$200 = \$230 + \$100 = \$330$$
 
-P1 and P2 each had **$357 in ICM equity** before the flip. After a chip-neutral flip, both expect only **$330** — a loss of **$27 each**. Meanwhile P3 gains $54 in prize equity *without playing a hand*.
+P1 and P2 each had **\$357 in ICM equity** before the flip. After a chip-neutral flip, both expect only **\$330** — a loss of **\$27 each**. Meanwhile P3 gains \$54 in prize equity *without playing a hand*.
 
 This is the ICM paradox: a chip-neutral confrontation can be dollar-negative for both participants. Busting costs your entire remaining prize equity; doubling up merely adds chips whose marginal dollar value is lower at the larger stack size.
 

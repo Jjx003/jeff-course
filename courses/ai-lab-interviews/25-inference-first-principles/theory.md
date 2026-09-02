@@ -19,7 +19,7 @@ The 2 is K and V. Llama-2-70B (80 layers, 8 KV heads, $d_h$ 128, bf16) works out
 | 32k | 11 GB | 344 GB |
 | 128k | 43 GB | 1.4 TB |
 
-The weights are 140 GB. At 32k context and batch 32 the cache is more than twice the model. **That is the whole story of modern LLM serving.**
+**Key idea:** The weights are 140 GB. At 32k context and batch 32 the cache is more than twice the model. That is the whole story of modern LLM serving.
 
 ![Two panels showing KV cache size against context length and against batch size for MHA, GQA and MQA, against an HBM headroom line.](/courses/ai-lab-interviews/kv-cache-growth.svg)
 
@@ -42,7 +42,7 @@ Group requests, run them together, return when all finish. The problem is that g
 
 Schedule at the **iteration** level rather than the request level. When a sequence emits its EOS, evict it immediately and admit a waiting request into that slot on the very next step.
 
-Reported throughput improvements are large — often 10–20x over naive static batching — because GPU utilization stops being hostage to the longest request in each batch. This is the single most important idea in LLM serving and the answer to a very common question.
+**Key idea:** Reported throughput improvements are large — often 10–20x over naive static batching — because GPU utilization stops being hostage to the longest request in each batch. This is the single most important idea in LLM serving and the answer to a very common question.
 
 ## Chunked prefill
 
@@ -56,7 +56,7 @@ The 2025-era refinement: stop making one GPU pool do both jobs. Prefill is compu
 
 ## Paged attention
 
-The problem it solves is **memory fragmentation**, not memory size.
+**Gotcha:** The problem paged attention solves is **memory fragmentation**, not memory size.
 
 Naively, you allocate each sequence a contiguous cache buffer sized for its maximum possible length. A request that stops after 100 tokens with a 4096-token reservation wastes 97% of its allocation, and the free space is scattered in unusable fragments.
 
@@ -83,7 +83,7 @@ Consequences worth naming:
 
 **Repetition and frequency penalties** — subtract from the logits of tokens already generated. Blunt instruments, and they can damage legitimate repetition such as code indentation or a repeated name.
 
-The order matters: penalties, then temperature, then truncation, then renormalize. Getting it wrong changes behavior in ways that are hard to debug.
+**Pitfall:** The order matters: penalties, then temperature, then truncation, then renormalize. Getting it wrong changes behavior in ways that are hard to debug.
 
 # Speculative Decoding
 
@@ -91,9 +91,9 @@ A small draft model proposes $\gamma$ tokens; the large target model verifies al
 
 The rejection-sampling scheme accepts draft token $x$ with probability $\min(1, p_{target}(x)/p_{draft}(x))$ and, on rejection, samples from the normalized residual $\max(0, p_{target} - p_{draft})$.
 
-**The property that makes it interesting:** the output distribution is *exactly* the target model's. It is not an approximation. That is the thing to say, and it is what distinguishes speculative decoding from every other inference speedup, which all trade quality for speed.
+**Key idea (the property that makes it interesting):** the output distribution is *exactly* the target model's. It is not an approximation. That is the thing to say, and it is what distinguishes speculative decoding from every other inference speedup, which all trade quality for speed.
 
-**Why it works at all:** decode is memory-bound, so verifying $\gamma+1$ tokens costs barely more than verifying one — you read the weights once either way. You are spending idle compute to buy back memory-bandwidth-limited steps.
+**Intuition (why it works at all):** decode is memory-bound, so verifying $\gamma+1$ tokens costs barely more than verifying one — you read the weights once either way. You are spending idle compute to buy back memory-bandwidth-limited steps.
 
 **The expected yield** with per-token acceptance rate $\alpha$:
 

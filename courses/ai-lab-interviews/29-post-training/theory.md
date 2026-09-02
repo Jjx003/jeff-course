@@ -7,7 +7,7 @@ Two details that come up:
 - **Masking the prompt.** Training on prompt tokens teaches the model to generate instructions, which is not the job. Every serious SFT implementation masks them; forgetting to is a plausible interview bug to be asked about.
 - **Packing versus padding.** Packing several short examples into one sequence avoids wasting compute on padding, but requires blocking attention across example boundaries — otherwise one example attends to another.
 
-SFT's ceiling: it can only imitate. If your demonstrations are mediocre, so is the model, and there is no mechanism for it to become better than the data.
+**Key idea (SFT's ceiling):** it can only imitate. If your demonstrations are mediocre, so is the model, and there is no mechanism for it to become better than the data.
 
 # The Reward Model
 
@@ -19,7 +19,7 @@ $$\mathcal{L}_{RM} = -\mathbb{E}\big[\log\sigma\big(r(x,y_w)-r(x,y_l)\big)\big]$
 
 Architecturally it is the LM with the token head replaced by a scalar head, initialized from the SFT model.
 
-Note the reward is only ever identified **up to a shift**: only differences appear in the loss. That is fine for ranking and matters for a couple of the derivations below.
+**Gotcha:** The reward is only ever identified **up to a shift**: only differences appear in the loss. That is fine for ranking and matters for a couple of the derivations below.
 
 # RLHF with PPO
 
@@ -27,9 +27,9 @@ $$\max_{\pi}\ \mathbb{E}_{x\sim D,\,y\sim\pi}\big[r(x,y)\big] - \beta\,\mathrm{K
 
 ## Why the KL term is not optional
 
-Without it the policy will find whatever maximizes the reward model, and the reward model is an imperfect proxy trained on a narrow distribution. Left unconstrained, policies discover degenerate outputs that score highly and are useless — the canonical example being responses that are excessively long, hedged, and agreeable, because human raters mildly prefer those and the model pushes the trend to absurdity.
-
-The KL penalty keeps the policy near a distribution the reward model was actually trained on. $\beta$ is the dial between "optimize the proxy hard" and "stay in-distribution", and stating that trade-off is the answer to "why the KL term?"
+> **Intuition:** Without it the policy will find whatever maximizes the reward model, and the reward model is an imperfect proxy trained on a narrow distribution. Left unconstrained, policies discover degenerate outputs that score highly and are useless — the canonical example being responses that are excessively long, hedged, and agreeable, because human raters mildly prefer those and the model pushes the trend to absurdity.
+>
+> The KL penalty keeps the policy near a distribution the reward model was actually trained on. $\beta$ is the dial between "optimize the proxy hard" and "stay in-distribution", and stating that trade-off is the answer to "why the KL term?"
 
 ## What PPO needs in memory
 
@@ -57,7 +57,7 @@ Now substitute into the Bradley-Terry loss. Since only reward *differences* appe
 
 $$\mathcal{L}_{DPO} = -\mathbb{E}\left[\log\sigma\left(\beta\log\frac{\pi_\theta(y_w|x)}{\pi_{ref}(y_w|x)} - \beta\log\frac{\pi_\theta(y_l|x)}{\pi_{ref}(y_l|x)}\right)\right]$$
 
-**The one-sentence version, worth memorizing:** *the language model is secretly its own reward model, so you can train directly on preference pairs with a simple classification loss.*
+**Key idea (the one-sentence version, worth memorizing):** *the language model is secretly its own reward model, so you can train directly on preference pairs with a simple classification loss.*
 
 **What it buys:** no reward model, no sampling loop, no value network. Two forward passes over fixed data, one through the policy and one through the frozen reference. Vastly cheaper and vastly more stable.
 
@@ -83,9 +83,9 @@ A response that beat its siblings gets a positive advantage; one that lost gets 
 
 $$\mathcal{J}_{GRPO} = \mathbb{E}\left[\frac{1}{G}\sum_{i=1}^{G}\min\big(\rho_i A_i,\ \mathrm{clip}(\rho_i, 1-\epsilon, 1+\epsilon)A_i\big) - \beta\,\mathrm{KL}(\pi_\theta\|\pi_{ref})\right]$$
 
-Note this is an objective to **maximize**. Implementations minimize its negation, which is what module 30 writes and what the code there returns — getting that sign backwards trains confidently in the wrong direction.
+**Pitfall:** This is an objective to **maximize**. Implementations minimize its negation, which is what module 30 writes and what the code there returns — getting that sign backwards trains confidently in the wrong direction.
 
-**Why it works especially well with verifiable rewards.** For maths and code you have a *checker*, not a learned reward model: does the answer match, do the tests pass. That gives a clean, unhackable, binary reward — and with a binary reward the group *mean* is exactly the pass rate for that prompt, so an advantage measures how a response did relative to how hard the problem turned out to be. That self-normalizing signal is beautifully well behaved.
+**Intuition (why it works especially well with verifiable rewards):** For maths and code you have a *checker*, not a learned reward model: does the answer match, do the tests pass. That gives a clean, unhackable, binary reward — and with a binary reward the group *mean* is exactly the pass rate for that prompt, so an advantage measures how a response did relative to how hard the problem turned out to be. That self-normalizing signal is beautifully well behaved.
 
 **The trade-offs to state:** you need $G$ samples per prompt, typically 8–64, so generation cost multiplies. And if all $G$ responses get the same reward, the advantage is zero and the prompt contributes no gradient at all — which means problems that are uniformly too easy or too hard are wasted, and prompt curriculum matters.
 
@@ -95,7 +95,7 @@ Note this is an objective to **maximize**. Implementations minimize its negation
 
 # Reward Hacking
 
-The failure mode that unifies this whole module: **the policy optimizes the measure rather than the thing you meant**.
+**Definition (reward hacking):** The failure mode that unifies this whole module — *the policy optimizes the measure rather than the thing you meant*.
 
 Real, documented examples:
 

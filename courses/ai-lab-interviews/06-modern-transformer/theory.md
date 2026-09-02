@@ -1,8 +1,56 @@
 # Attention
 
+## What attention is for
+
+A block does two different jobs, and separating them is worth doing before any formula appears.
+
+The feed-forward network processes each position on its own: it takes the vector at position 7 and returns a new vector at position 7, having never looked at position 6. Stack a hundred of those and position 7 still knows nothing about the rest of the sentence. But predicting the next token needs the rest of the sentence — "it" refers to a noun somewhere earlier, a verb agrees with a subject twenty tokens back, a closing bracket matches an opening one.
+
+So one component in the block has to move information *between* positions. That component is attention, and everything below answers a single question: which positions should each position pull from, and how much?
+
+## Everything attends to everything
+
+Start with the crudest thing that could work. Let every position look at every other position and average what it finds.
+
+That is nearly right, and the "nearly" is the entire design. A flat average is useless — it mixes every position in equally, and most positions are irrelevant to any particular one. What you want is a **weighted** average, where the weight says how relevant position $j$ is to position $i$.
+
+So for every ordered pair $(i, j)$ you need one number: how much should $i$ take from $j$? For a sequence of length $S$ that is an $S \times S$ table of scores — one row per position doing the looking, one column per position being looked at. That table is attention: its expressive power, and its quadratic cost.
+
+## Query, key, value
+
+Where do the scores come from? They are learned. Each position projects its own hidden state three ways, through three learned matrices:
+
+- **query** $q_i$ — what position $i$ is looking for;
+- **key** $k_j$ — what position $j$ advertises about itself, the thing queries get matched against;
+- **value** $v_j$ — what position $j$ hands over if it gets selected.
+
+The names come from dictionary lookup and the analogy is worth taking literally. In Python, `d[key]` compares your query against the stored keys and returns the one matching value. Attention does the same lookup *softly*: every key gets a match score, nothing is all-or-nothing, and what comes back is a blend of all the values weighted by how well each key matched.
+
+Splitting "what I advertise" ($k$) from "what I hand over" ($v$) is the part people skip when they explain this. It earns its keep: a token can be easy to find for one reason and useful for an entirely different one.
+
+## Scoring one pair
+
+The match score between query $i$ and key $j$ is their dot product $q_i \cdot k_j$. A dot product is large when two vectors point the same way, so "$j$ matches $i$" becomes "their vectors point in a similar direction" — and training shapes $W_Q$ and $W_K$ so that positions which ought to attend to each other end up aligned.
+
+Stack every query as a row of $Q$ and every key as a row of $K$, and all $S^2$ scores at once are the matrix product $QK^{\top}$: one row per query, one column per key. That is the table from the previous section, computed in a single matmul.
+
+## From scores to weights
+
+Raw dot products are arbitrary real numbers. Applying softmax across each row turns them into weights that are non-negative and sum to 1, so what follows is an honest weighted average whose scale does not drift with sequence length.
+
+The output at position $i$ is then
+
+$$\mathrm{out}_i = \sum_j w_{ij}\, v_j$$
+
+a weighted average of value vectors — and for all positions at once, that sum is the matrix product $W V$. Which gives the formula everyone quotes.
+
+![One position attending over the five before it: each token's weight drawn as a bar, arrows to the output thickening with the weight, and below, the full lower-triangular table of every position's weights over every position it may see.](/courses/ai-lab-interviews/attention-weighting.svg)
+
 ## Scaled dot-product attention
 
 $$\mathrm{Attention}(Q,K,V) = \mathrm{softmax}\!\left(\frac{QK^{\top}}{\sqrt{d_k}} + M\right)V$$
+
+Read left to right, it is exactly the steps above: score every pair ($QK^{\top}$), keep those scores in a sane range ($/\sqrt{d_k}$, justified below), forbid the pairs that must not talk ($+M$, the causal mask), normalise each row into weights (softmax), and take the weighted average of the values ($\cdot\,V$).
 
 Shapes, which you should be able to recite:
 
@@ -19,9 +67,35 @@ Shapes, which you should be able to recite:
 
 ## Why divide by $\sqrt{d_k}$
 
-If the entries of $q$ and $k$ are independent with mean 0 and variance 1, then $q\cdot k = \sum_{i=1}^{d_k} q_i k_i$ has variance $d_k$ and standard deviation $\sqrt{d_k}$. Without the scaling, the logits entering softmax grow with head dimension. Large-magnitude logits make softmax saturate — one entry near 1, the rest near 0 — and a saturated softmax has a vanishing gradient, since the Jacobian entries are $p_j(1-p_j)$ and $-p_ip_j$.
+The short answer is variance control, but the argument has four steps and it is worth walking all four, because interviewers ask follow-ups at each one.
 
-Dividing by $\sqrt{d_k}$ returns the logits to unit variance regardless of head dimension. It is a variance-control argument, and stating it that way is the answer that lands.
+**Step 1 — what a score actually is.** One score is a dot product between a query and a key: $q\cdot k = \sum_{i=1}^{d_k} q_i k_i$, a sum of $d_k$ separate products. So the question "how big is a typical score?" is really "how big is a sum of $d_k$ random terms?"
+
+**Step 2 — how big that sum gets.** Suppose each $q_i$ and $k_i$ is independent with mean 0 and variance 1, which is roughly what initialisation and normalisation arrange. Then each product $q_i k_i$ has mean $\mathbb{E}[q_i]\mathbb{E}[k_i] = 0$ and variance $\mathbb{E}[q_i^2]\mathbb{E}[k_i^2] = 1$.
+
+Now the step people skip: for independent terms, **variances add**. So
+
+$$\mathrm{Var}(q \cdot k) = \sum_{i=1}^{d_k} \mathrm{Var}(q_i k_i) = d_k$$
+
+Standard deviations do *not* add — you take the square root at the end. A typical score is therefore around $\pm\sqrt{d_k}$, not $\pm d_k$ and not $\pm 1$. At $d_k = 128$ that is about $\pm 11$, which is a much larger number than it looks like it should be.
+
+**Step 3 — why large logits break the softmax.** Softmax exponentiates. If two logits differ by 11, their probabilities differ by a factor of $e^{11} \approx 60{,}000$, so one entry takes essentially all the mass and the rest get essentially none. The distribution has **saturated**: it is one-hot in all but name.
+
+**Step 4 — why saturation stops learning.** This is the part that makes it a real problem rather than an aesthetic one. The softmax Jacobian is
+
+$$\frac{\partial p_j}{\partial z_i} = \begin{cases} p_j(1-p_j) & i = j \\ -p_j p_i & i \ne j \end{cases}$$
+
+Look at what happens at both extremes. If $p_j \approx 1$ then $p_j(1-p_j) \approx 0$. If $p_j \approx 0$ then $p_j(1-p_j) \approx 0$ as well, and the off-diagonal $-p_jp_i$ is a product of two near-zero numbers. Every entry of the Jacobian is tiny, so almost no gradient flows back through the softmax — and since $W_Q$ and $W_K$ are *upstream* of it, they receive almost no learning signal. The attention pattern freezes at whatever the initialisation happened to produce.
+
+**The fix.** Divide the scores by $\sqrt{d_k}$ before the softmax. Dividing a random variable by $c$ divides its variance by $c^2$, so
+
+$$\mathrm{Var}\!\left(\frac{q\cdot k}{\sqrt{d_k}}\right) = \frac{d_k}{d_k} = 1$$
+
+Unit variance, whatever the head dimension. That is the whole point: the scaling exists so that head dimension can be changed without changing how peaked the attention distribution starts out.
+
+> **Answer (why $\sqrt{d_k}$ and not $d_k$):** Because it is the *standard deviation* that grows like $\sqrt{d_k}$, not the variance. Dividing by $d_k$ would over-correct and shrink the logits toward zero as heads got wider, giving a distribution too flat to distinguish anything. You divide by the scale of the quantity, and the scale of a random sum is its standard deviation.
+
+The one-sentence version, which is what to say out loud: *scores are a sum of $d_k$ products so their standard deviation grows like $\sqrt{d_k}$; without the scaling the softmax saturates as heads get wider, and a saturated softmax has near-zero gradient.*
 
 ## The causal mask
 
@@ -35,15 +109,13 @@ scores = scores.masked_fill(~mask, float("-inf"))
 probs = scores.softmax(dim=-1)
 ```
 
-**Why before and not after.** Zeroing probabilities after the softmax would leave the remaining rows unnormalized — they would no longer sum to 1, and the output would be a shrunken convex combination whose scale depends on position. Masking before means the softmax normalizes over exactly the allowed set.
+**Pitfall (masking after the softmax):** Zeroing probabilities after the softmax would leave the remaining rows unnormalized — they would no longer sum to 1, and the output would be a shrunken convex combination whose scale depends on position. Masking before means the softmax normalizes over exactly the allowed set.
 
-**Why $-\infty$ and not a large negative number.** In fp32 and bf16 a sentinel like `-1e9` actually does give exactly zero probability after the max subtraction — bf16 shares fp32's exponent range, so it is comfortably representable. The real hazards are: **fp16**, whose maximum is 65504, so `-1e9` becomes `-inf` on the cast anyway or overflows unpredictably; and any pipeline that *adds* a second bias or mask afterwards, which can pull a finite sentinel back into a range where it contributes. `float("-inf")` is unambiguous under all three. The one wrinkle: a row that is entirely masked yields `nan`, which is why implementations that pad on the left need care.
+**Gotcha (why $-\infty$ and not a large negative number):** In fp32 and bf16 a sentinel like `-1e9` actually does give exactly zero probability after the max subtraction — bf16 shares fp32's exponent range, so it is comfortably representable. The real hazards are: **fp16**, whose maximum is 65504, so `-1e9` becomes `-inf` on the cast anyway or overflows unpredictably; and any pipeline that *adds* a second bias or mask afterwards, which can pull a finite sentinel back into a range where it contributes. `float("-inf")` is unambiguous under all three. The one wrinkle: a row that is entirely masked yields `nan`, which is why implementations that pad on the left need care.
 
 ## MHA, MQA, GQA
 
-The problem GQA solves is not compute, it is **memory bandwidth during decoding**.
-
-At every generated token, the model reads the entire KV cache from HBM. Decoding is memory-bound, not compute-bound, so the size of the cache directly sets the token rate.
+**Key idea:** The problem GQA solves is not compute, it is *memory bandwidth during decoding*. At every generated token, the model reads the entire KV cache from HBM. Decoding is memory-bound, not compute-bound, so the size of the cache directly sets the token rate.
 
 | Variant | KV heads | Cache size | Quality |
 |---|---|---|---|
@@ -79,7 +151,7 @@ Rather than adding anything, RoPE **rotates** Q and K by an angle proportional t
 
 $$\theta_i = \frac{1}{10000^{2i/d_h}}, \qquad \begin{pmatrix} q'_{2i} \\ q'_{2i+1}\end{pmatrix} = \begin{pmatrix}\cos m\theta_i & -\sin m\theta_i \\ \sin m\theta_i & \cos m\theta_i\end{pmatrix}\begin{pmatrix} q_{2i} \\ q_{2i+1}\end{pmatrix}$$
 
-**The key property.** Because a rotation by $m$ followed by the inverse rotation by $n$ is a rotation by $m-n$, the dot product $q_m' \cdot k_n'$ depends only on the *relative* offset $m-n$. Absolute position enters the computation, but only relative position survives into the attention scores.
+**Key idea (why RoPE is relative):** Because a rotation by $m$ followed by the inverse rotation by $n$ is a rotation by $m-n$, the dot product $q_m' \cdot k_n'$ depends only on the *relative* offset $m-n$. Absolute position enters the computation, but only relative position survives into the attention scores.
 
 **Why this is better in practice:**
 
@@ -87,7 +159,7 @@ $$\theta_i = \frac{1}{10000^{2i/d_h}}, \qquad \begin{pmatrix} q'_{2i} \\ q'_{2i+
 - Applied to Q and K only, never to V — position should affect *which* tokens you attend to, not *what* is retrieved from them.
 - Extends cleanly: rescaling the base (NTK-aware scaling) or the position index (linear interpolation) buys longer context with modest continued pretraining. This is how nearly every long-context extension in the wild is done, and it is a very common follow-up question.
 
-**The gotcha worth knowing:** the "interleaved" convention pairs channels $(0,1), (2,3), \dots$ — this is what Meta's reference `llama/model.py` does, via complex arithmetic over adjacent pairs. The "split-half" convention pairs $i$ with $i + d_h/2$, and is what HuggingFace `transformers` and GPT-NeoX use, which is precisely why the HF conversion script permutes the Q and K weights. Both are valid rotations, but a checkpoint trained with one and served with the other produces fluent-sounding garbage. This is a real production bug and an excellent thing to mention.
+**Gotcha (the two RoPE conventions):** the "interleaved" convention pairs channels $(0,1), (2,3), \dots$ — this is what Meta's reference `llama/model.py` does, via complex arithmetic over adjacent pairs. The "split-half" convention pairs $i$ with $i + d_h/2$, and is what HuggingFace `transformers` and GPT-NeoX use, which is precisely why the HF conversion script permutes the Q and K weights. Both are valid rotations, but a checkpoint trained with one and served with the other produces fluent-sounding garbage. This is a real production bug and an excellent thing to mention.
 
 # Normalization
 
@@ -103,7 +175,7 @@ $$\mathrm{RMSNorm}(x) = \frac{x}{\sqrt{\frac{1}{d}\sum_i x_i^2 + \epsilon}}\odot
 
 Drops the mean subtraction and the bias. The empirical finding is that re-centering contributes essentially nothing — the benefit is re-scaling — so you save a reduction pass and $d$ parameters per norm. At scale that is a real fraction of the memory-bandwidth cost of a layer.
 
-**The implementation detail interviewers probe:** compute the norm in float32 even when the model runs in bf16. Summing squares of bf16 values across thousands of channels loses far too much precision. Every serious implementation upcasts inside the norm and downcasts on the way out.
+**Pitfall (the implementation detail interviewers probe):** compute the norm in float32 even when the model runs in bf16. Summing squares of bf16 values across thousands of channels loses far too much precision. Every serious implementation upcasts inside the norm and downcasts on the way out.
 
 ## Pre-norm versus post-norm
 
@@ -111,7 +183,7 @@ Drops the mean subtraction and the bias. The empirical finding is that re-center
 
 **Pre-norm** (everything modern): `x = x + Sublayer(Norm(x))`. The residual stream is a clean additive highway from input to output; gradients reach early layers undiminished. Pre-norm models train stably at 100+ layers.
 
-The cost is that the residual stream's magnitude grows with depth, which is why a **final norm** before the output head is mandatory in pre-norm architectures — forget it and the logits are badly scaled. Omitting the final norm is one of the classic seeded bugs in a debug-the-transformer interview.
+**Pitfall (the final norm):** The cost of pre-norm is that the residual stream's magnitude grows with depth, which is why a final norm before the output head is mandatory in pre-norm architectures — forget it and the logits are badly scaled. Omitting the final norm is one of the classic seeded bugs in a debug-the-transformer interview.
 
 # The Feed-Forward Network
 
@@ -135,9 +207,9 @@ $$N \approx 12Ld^2 + Vd$$
 
 ![Two panels. Left: stacked parameter counts for GPT-2 small, GPT-2 XL, Llama-2 7B and Llama-2 70B, split into attention, FFN and embeddings. Right: embeddings as a percentage of total parameters, 31% for GPT-2 small falling to under 1% for Llama-2 70B.](/courses/ai-lab-interviews/params-breakdown.svg)
 
-**Worked example, Llama-2-7B:** $L=32$, $d=4096$, $V=32000$.
-
-$12 \times 32 \times 4096^2 = 6.44$B, plus $32000 \times 4096 = 0.13$B embeddings. About 6.6B, against a real count of 6.74B. The 0.16B gap is almost entirely the **untied output head** — Llama-2 does not tie, so it pays $Vd$ twice (0.13B) — plus the rounded SwiGLU hidden size of 11008 rather than 10923 (0.03B). Note 7B uses full MHA (32 query heads, 32 KV heads); GQA appears only in the 34B and 70B, and it would *reduce* the count, not raise it. Being able to do this estimate live, out loud, and land within 5% is a strong signal.
+> **Worked example (Llama-2-7B):** $L=32$, $d=4096$, $V=32000$.
+>
+> $12 \times 32 \times 4096^2 = 6.44$B, plus $32000 \times 4096 = 0.13$B embeddings. About 6.6B, against a real count of 6.74B. The 0.16B gap is almost entirely the **untied output head** — Llama-2 does not tie, so it pays $Vd$ twice (0.13B) — plus the rounded SwiGLU hidden size of 11008 rather than 10923 (0.03B). Note 7B uses full MHA (32 query heads, 32 KV heads); GQA appears only in the 34B and 70B, and it would *reduce* the count, not raise it. Being able to do this estimate live, out loud, and land within 5% is a strong signal.
 
 # After 2023: The Deltas Interviewers Now Expect
 

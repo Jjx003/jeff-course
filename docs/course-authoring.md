@@ -81,6 +81,7 @@ Supported `type` values:
 | `test` | `problem.md` plus `quiz.yaml`; feedback is delayed until results |
 | `drill` | `problem.md` plus `drill.yaml` |
 | `flashcards` | `problem.md` plus `cards.yaml`; optional `theory.md`, `tips.md` |
+| `game` | `problem.md` plus `game.yaml` — practice-table scenarios with guided, spaced-repetition, and AI-coach modes |
 
 Only coding modules should include `languages`, `defaultLanguage`, starter code,
 or expected output.
@@ -105,6 +106,93 @@ flowchart TD
   C --> D["Shared course folder"]
 ```
 ````
+
+### Textbook-style callouts
+
+Course Markdown supports emphasis boxes in the style of the LaTeX textbooks
+(`/textbook` skill) — same vocabulary, so course emphasis maps one-to-one onto
+a textbook build. Two shapes, both plain Markdown that degrades gracefully in
+any other renderer:
+
+```markdown
+**Definition (Markov property):** one-paragraph form — a paragraph opening
+with a recognized bold label becomes a styled box.
+
+> **Derivation (the policy gradient):** blockquote form — a blockquote whose
+> first paragraph opens with a label becomes a multi-paragraph box.
+>
+> $$ ...display math, more paragraphs... $$
+>
+> ...all inside one callout.
+```
+
+Recognized labels (case-insensitive; an optional parenthetical title is shown
+but ignored for matching):
+
+| Labels | Box | Color |
+|---|---|---|
+| `Theorem`, `Lemma`, `Corollary`, `Proposition`, `Claim` | formal statement | sky |
+| `Definition`, `Notation` | definition | emerald |
+| `Example`, `Worked example` | worked example | amber |
+| `Key idea` | the one thing to retain | violet |
+| `Intuition` | why it's true | teal |
+| `Pitfall`, `Warning`, `Gotcha` | mistakes worth naming | rose |
+| `Proof`, `Proof sketch`, `Derivation` | proof-style, side-barred — **collapsed** | slate |
+| `Answer`, `Solution`, `Try it`, `Check yourself` | hidden until revealed | emerald |
+| `History`, `Aside` | muted aside | slate |
+
+Budget like a textbook: prose carries the module, boxes punctuate it — at most
+one `Key idea` per section, and if a screen shows more than two boxes, move
+something into prose. The label vocabulary lives in
+`src/lib/markdown/proofBlocks.ts` and the styles in `src/app.css`; keep the
+three in sync.
+
+#### Collapsed boxes: make the reader try first
+
+The last two rows above render as a native `<details>`, closed by default: the
+label becomes the summary line and the body stays hidden behind a **show**
+control. Use them wherever the reader would learn more by attempting the thing
+than by reading it — a derivation they could reconstruct, a derivative they
+should be able to produce cold, an exercise answer.
+
+```markdown
+Differentiate $\sigma(x)$:
+
+> **Answer (sigmoid):** $\sigma'(x) = \sigma(x)(1-\sigma(x))$
+>
+> Differentiating $(1+e^{-x})^{-1}$ by the chain rule gives
+> $e^{-x}/(1+e^{-x})^2$, and $e^{-x}/(1+e^{-x})$ is exactly $1-\sigma(x)$.
+```
+
+Two authoring notes. Put the **prompt outside** the box — the reader needs to
+know what to attempt before deciding to open it, so a bare answer with nothing
+above it is a box with no question. And write the body so it *teaches* rather
+than just answering; a reveal that restates the formula is worth less than one
+that shows the two lines getting there.
+
+`<details>` is deliberate over a scripted toggle: it works with JavaScript off,
+it is keyboard operable, screen readers announce the open/closed state, and
+browser in-page search still finds the hidden text.
+
+Chess-position diagrams render from ```chess fences anywhere Markdown renders
+(readings, quiz stems and explanations, flashcards, drill explanations,
+game.yaml learn/why/note fields). The body is a FEN plus optional options:
+
+````markdown
+```chess
+fen: r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4
+squares: f7
+arrows: f3-g5, c4-f7
+orientation: white
+coords: true
+size: medium        # small | medium | large
+caption: The f7 weak point
+```
+````
+
+A bare FEN line (no `fen:` key) also works. Diagram FENs are display-lenient
+(kings optional, for single-piece teaching boards); scenario FENs in chess
+game.yaml files are validated strictly.
 
 Course images should live in `static/courses/<track-slug>/` and be referenced as:
 
@@ -146,6 +234,58 @@ exercises.
 Use `requirements.txt` for Python dependencies. The runner uses `uv`; if the
 requirements include `torch`, the app chooses a CPU or CUDA PyTorch index based
 on the machine unless `TORCH_INDEX_URL` is set.
+
+### Live-lab visualization (`viz`)
+
+A coding module can stream training telemetry into a visual **Lab tab** that
+renders live while the learner's code runs. Declare a renderer in module.yaml:
+
+```yaml
+viz:
+  renderer: gridworld   # curves | bandit | gridworld | cartpole | lm-samples
+```
+
+The program emits telemetry by printing `@viz {json}` lines on stdout, one
+event per line, flushed. The canonical Python helper (embed it in the starter):
+
+```python
+import json
+def viz(**event):
+    print("@viz " + json.dumps(event, separators=(",", ":")), flush=True)
+```
+
+Event vocabulary (the `t` field):
+
+| Event | Purpose | Key fields |
+|---|---|---|
+| `run` | declares the environment; resets the panel | `env`, plus renderer-specific layout/physics |
+| `metric` | one learning-curve point | `s` (series name), `x`, `y` |
+| `grid` | value/policy snapshot (gridworld) | `label`, `v` and/or `q`, optional `pi` |
+| `rollout` | one recorded episode for replay | `label`, `frames`, optional `ret` |
+| `policy` | trained artifact for in-browser playback | `kind`: `qtable`, `linear-softmax`, or `bigram` |
+| `sample` | one text generation (lm-samples) | `step`, `text`, `reward` |
+| `bandit` | arm-estimate snapshot | `pulls`, `est`, optional `step` |
+| `note` | freeform status shown in the Lab header | `text` |
+
+Emitting a `policy` event unlocks the Lab tab's playground: the browser runs
+the trained policy on TypeScript mirrors of the course environments
+(`src/lib/rl/`), so the learner can drop the gridworld agent on any square,
+nudge the cart-pole, or sample from the trained bigram model. If you author a
+new environment, its Python dynamics and the TS mirror must match exactly.
+
+Conventions that keep labs gradeable and readable:
+
+- Telemetry and deterministic check lines go to **stdout**; noisy per-step
+  progress goes to **stderr**. Keep printed strings ASCII on both streams.
+- The grader strips `@viz ` lines before comparing against `expected_output/`,
+  and the Output console hides them, so telemetry volume is free — within
+  reason (the capture cap is 1 MB; round floats, snapshot every N episodes).
+- Fix every seed. Prefer threshold checks with wide margins ("reward above
+  0.45: True") over exact floats, so any correct implementation passes even
+  if it perturbs the rng stream.
+
+The `courses/reinforcement-learning/` track is the reference implementation
+for all five renderers.
 
 ## Quiz And Test Modules
 
@@ -198,6 +338,34 @@ items:
 
 Drills use generated numeric prompts and record accuracy, speed, best streak,
 and personal bests.
+
+### Chess drill items
+
+A drill item with `kind: chess` delegates prompt generation to a named
+generator in `src/lib/chess/drills.ts`. The generator produces the prompt, an
+optional board, the answer form (choice buttons, tap-a-square, or numeric),
+and an engine-verified answer — so chess drill content can never drift from
+the truth of the position. Numeric and chess items can be mixed in one drill;
+`weight` controls the mix.
+
+```yaml
+items:
+  - id: colors
+    kind: chess
+    generator: square_color
+    weight: 2
+  - id: find
+    kind: chess
+    generator: find_square
+    options: { orientation: black }   # generator-specific, optional
+```
+
+Available generators: `square_color`, `find_square`, `name_square`,
+`line_vision` (option `blockers: true`), `knight_reach`, `knight_path`,
+`notation_pick`, `blindfold_square`, `count_attackers`, `is_defended`,
+`material_count`, `square_of_pawn`. Keep this list in sync with
+`CHESS_DRILL_GENERATORS` in `src/lib/chess/drills.ts` and the validator in
+`tools/course-packs/manager.mjs`.
 
 ### Tolerances
 
@@ -273,6 +441,165 @@ impossible to finish.
 Every flashcards module in every enrolled track also feeds the cross-course
 `/review` page, which is where learners are expected to do their daily
 repetition rather than revisiting individual deck pages.
+
+## Practice-Game Modules
+
+`game.yaml` drives a `type: game` module: a set of frozen decision points
+("scenarios") rendered on a visual game table. Each scenario carries a table
+setup, an optional guided walkthrough, a decision with authored verdicts, and
+an optional ideal-reasoning note.
+
+```yaml
+title: "The Felt: Draws & Prices"
+instructions: "Count what you can make, price the call, compare, commit."
+newPerSession: 4
+maxPerSession: 8
+patterns:
+  - id: price-a-call
+    name: "Price a call"
+    cue: "Needed equity = call ÷ (pot after your call)."
+scenarios:
+  - id: fd-price
+    pattern: price-a-call
+    title: "Nine hearts, one price"
+    setup:
+      street: flop            # preflop | flop | turn | river
+      heroPosition: BTN
+      villainPosition: BB
+      blinds: "$1/$2"         # write without "$" for tournament chips
+      villainName: "Vera"
+      heroStack: 194
+      villainStack: 174
+      heroCards: [Ah, Jh]     # rank (2-9, T, J, Q, K, A) + suit (h, d, c, s)
+      board: [Kh, 7h, 2s]     # 0-5 cards
+      pot: 13
+      toCall: 8               # optional; shown in the pot pill
+      villainBet: 8           # optional; renders chips on the felt
+      history:
+        - "Pre-flop: you raise to $6 on the button. Vera calls."
+    learn:                    # optional guided steps (Learn mode)
+      - look: hero            # hero | board | pot | villain | none — table spotlight
+        say: "Count your outs first…"     # Markdown + LaTeX
+        check:                # optional numeric mini-question
+          prompt: "How many outs?"
+          answer: 9
+          tolerance: 0        # optional slack
+          suffix: "%"         # optional unit
+          hint: "13 hearts minus the 4 you can see."
+    decision:
+      prompt: "Vera bets $8 into $13. Your move?"
+      options:                # 2+ options, exactly one verdict: best
+        - { action: "Fold", verdict: bad,  why: "…" }
+        - { action: "Call", verdict: best, why: "…" }
+        - { action: "Raise to $28", verdict: ok, why: "…" }
+    note: |                   # optional ideal line; also the AI coach's reference
+      Nine outs, Rule of 4 → ~36%…
+```
+
+Verdicts: `best` (the line to learn), `ok` (defensible), `bad` (costly).
+Scenario `id`s must be unique and stable — they key per-learner scheduling
+state, exactly like flashcard ids.
+
+The three modes share the same scenarios:
+
+- **Learn** plays the `learn` steps in order with table spotlights and
+  optional numeric checks, then the decision, then the note. A best-line
+  decision in Learn schedules like a `hard` flashcard grade — guided success
+  is not mastery.
+- **Practice** deals a spaced-repetition queue (due scenarios first, then up
+  to `newPerSession` new ones, capped at `maxPerSession`, interleaved across
+  patterns) with no hand-holding. Verdicts map to grades: `best` → good,
+  `ok` → hard, `bad` → again, driving the same SM-2 scheduler as flashcards.
+- **AI coach** asks the learner to write their reasoning before acting, then
+  grades the written line against `note` and the option verdicts using the
+  tutor's OpenRouter model. The mode is hidden when the tutor is not
+  configured; everything else works without it.
+
+The module completes once every scenario has been answered with the best
+line in a cold mode (Practice or AI coach) at least once — only `good`-or-
+better grades mark a scenario `learned`, matching the flashcards completion
+philosophy.
+
+A game module may also (or instead) offer **free play** — continuous
+heads-up no-limit hands against built-in bots:
+
+```yaml
+scenarios: []          # allowed when freePlay is present
+freePlay:
+  blinds: [1, 2]       # [small blind, big blind]; default [1, 2]
+  startingStack: 200   # both seats, auto top-up; default 200
+```
+
+Free play runs entirely client-side (`src/lib/poker/`) and records nothing
+to the database, so a free-play-only module should set `optional: true` —
+it has no completion condition. Three bot difficulties are built in
+(loose-passive station, by-the-book TAG, adaptive range-modeling shark);
+bots decide from a `BotView` that contains only the information a human in
+that seat would have, and their per-decision reasoning is reviewable after
+each hand.
+
+The rendered-math audit in `npm run course:validate` covers game.yaml
+fields: escape literal currency dollars as `\$` (block scalars) or `\\$`
+(double-quoted strings) so amounts don't parse as `$...$` math.
+
+### Chess game modules (`variant: chess`)
+
+Setting `variant: chess` at the top of `game.yaml` renders scenarios on an
+interactive chess board instead of the poker felt. The Learn/Practice/AI-coach
+machinery, spaced-repetition scheduling, and completion semantics are
+identical; only the setup shape, per-step board annotations, and free play
+change:
+
+```yaml
+title: "The Fork Lab"
+variant: chess
+patterns:
+  - id: knight-fork
+    name: "Knight forks"
+    cue: "Two big pieces on one knight-ring."
+scenarios:
+  - id: family-fork
+    pattern: knight-fork
+    title: "The c7 special"
+    setup:
+      fen: "r3kb2/pp1p1ppp/8/1N6/8/8/P4PPP/3R2K1 w - - 0 12"
+      orientation: white       # optional; defaults to the side to move
+      squares: [c7]            # optional pre-highlighted squares
+      arrows: [b5-c7]          # optional arrows "from-to"
+      lastMove: e7-e5          # optional just-played tint
+      history:                 # optional narrated context lines
+        - "Your knight has reached b5."
+    learn:
+      - show:                  # chess spotlight (replaces poker's `look`)
+          squares: [e8, a8]
+          arrows: [b5-c7]
+        say: "From c7 the ring covers e8 and a8 at once…"
+        check:
+          prompt: "How many black pieces defend c7?"
+          answer: 0            # numbers OR strings ("c1", "Nf3") are graded
+    decision:
+      prompt: "Your move."
+      options:                 # SAN actions are validated as legal moves with
+        - { action: "Nc7+", verdict: best, why: "…" }   # canonical +/# suffixes
+        - { action: "Nd6+", verdict: bad,  why: "…" }
+freePlay:                      # chess free play: full games vs the bots
+  positions:                   # optional seeded starts ("Standard game" is
+    - name: "Queen mate practice"        #  always offered)
+      fen: "4k3/8/8/8/8/8/8/3Q2K1 w - - 0 1"
+      side: white              # optional forced side
+      description: "Shadow, freeze, mate."
+```
+
+Chess free play (`src/lib/chess/`) offers four bot tiers (random mover,
+one-ply greedy, 2-ply and 3-ply alpha-beta searchers) and enforces all draw
+rules; like poker free play it is session-local and records nothing.
+
+`npm run course:validate` checks chess game.yaml structurally (FEN shape,
+square/arrow syntax, verdicts). `node tools/chess-course-check.ts` goes
+further and should be run whenever chess content changes: it engine-verifies
+every FEN, confirms every SAN decision option is a legal move written in
+canonical notation (including `+`/`#` suffixes), and validates every
+```chess fence in the chess tracks' Markdown and YAML.
 
 ## Generate, Review, Validate, Preview, Share
 

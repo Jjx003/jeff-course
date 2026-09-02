@@ -321,6 +321,45 @@ export const dbReady: Promise<void> = (async () => {
   `);
   await dbRun(`CREATE INDEX IF NOT EXISTS flashcard_reviews_deck_idx ON flashcard_reviews (user_id, problem_id, reviewed_at)`);
 
+  // Practice-game (module type `game`) scheduling + attempt log. Scenario
+  // scheduling reuses the flashcard SM-2 state shape so both features share
+  // one scheduler implementation; the attempt log additionally records the
+  // mode, the chosen action, and (for AI-coach turns) the learner's written
+  // note and the model's feedback JSON.
+  await dbRun(`
+    CREATE TABLE IF NOT EXISTS game_states (
+      user_id          VARCHAR NOT NULL,
+      problem_id       VARCHAR NOT NULL,
+      scenario_id      VARCHAR NOT NULL,
+      reps             INTEGER NOT NULL,
+      lapses           INTEGER NOT NULL,
+      ease             DOUBLE  NOT NULL,
+      interval_days    DOUBLE  NOT NULL,
+      due_at           BIGINT  NOT NULL,
+      last_grade       VARCHAR,
+      last_reviewed_at BIGINT,
+      learned          BOOLEAN NOT NULL,
+      PRIMARY KEY (user_id, problem_id, scenario_id)
+    )
+  `);
+  await dbRun(`CREATE INDEX IF NOT EXISTS game_states_due_idx ON game_states (user_id, due_at)`);
+
+  await dbRun(`
+    CREATE TABLE IF NOT EXISTS game_attempts (
+      id          VARCHAR PRIMARY KEY,
+      user_id     VARCHAR NOT NULL,
+      problem_id  VARCHAR NOT NULL,
+      scenario_id VARCHAR NOT NULL,
+      mode        VARCHAR NOT NULL,
+      action      VARCHAR NOT NULL,
+      verdict     VARCHAR NOT NULL,
+      note        TEXT,
+      feedback    TEXT,
+      created_at  BIGINT  NOT NULL
+    )
+  `);
+  await dbRun(`CREATE INDEX IF NOT EXISTS game_attempts_idx ON game_attempts (user_id, problem_id, created_at)`);
+
   await dbRun(`
     CREATE TABLE IF NOT EXISTS tutor_messages (
       id         VARCHAR PRIMARY KEY,

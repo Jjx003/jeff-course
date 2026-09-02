@@ -2,7 +2,9 @@
 
 ## What is stored
 
-Keys and values for every position, per layer. Note that with GQA the cache holds $G$ heads, not $H$ — the `repeat_interleave` to $H$ heads happens *after* the cache read, never before. Storing repeated heads would throw away the entire benefit of GQA, and it is a real bug that people ship.
+Keys and values for every position, per layer.
+
+**Pitfall:** With GQA the cache holds $G$ heads, not $H$ — the `repeat_interleave` to $H$ heads happens *after* the cache read, never before. Storing repeated heads would throw away the entire benefit of GQA, and it is a real bug that people ship.
 
 ```python
 if past_k is not None:
@@ -36,7 +38,7 @@ The general form, for a query block of length $s$ at the end of a key sequence o
 mask = torch.ones(s, T, dtype=torch.bool).tril(diagonal=T - s)
 ```
 
-The `diagonal=T - s` shifts the triangle so it aligns to the *right* edge. With $s = T$ this reduces to a plain `tril`; with $s = 1$ it is all ones. That single expression handles prefill, decode, and chunked prefill, and being able to write it is a good signal.
+**Key idea:** The `diagonal=T - s` shifts the triangle so it aligns to the *right* edge. With $s = T$ this reduces to a plain `tril`; with $s = 1$ it is all ones. That single expression handles prefill, decode, and chunked prefill, and being able to write it is a good signal.
 
 ## The complexity change
 
@@ -53,7 +55,7 @@ At the small sizes in this exercise the wall-clock difference is modest, because
 
 Penalties, then temperature, then truncation, then renormalize.
 
-The reason truncation comes after temperature: temperature changes the *shape* of the distribution, so a top-p cutoff computed before it would be measuring a distribution you are not going to sample from. Doing it in the wrong order gives behavior that is hard to debug because it is subtly wrong rather than obviously broken.
+**Pitfall:** The reason truncation comes after temperature: temperature changes the *shape* of the distribution, so a top-p cutoff computed before it would be measuring a distribution you are not going to sample from. Doing it in the wrong order gives behavior that is hard to debug because it is subtly wrong rather than obviously broken.
 
 ## Temperature
 
@@ -61,7 +63,7 @@ $$p_i = \frac{e^{z_i/T}}{\sum_j e^{z_j/T}}$$
 
 $T<1$ concentrates mass on the top tokens; $T>1$ spreads it. $T\to0$ approaches greedy, and $T=0$ needs a special case because you cannot divide by zero.
 
-Note temperature **never changes the argmax** — it is a monotone transformation of the logits. That is a nice property to state, and it explains why temperature alone cannot fix a model that is confidently wrong.
+**Gotcha:** Temperature **never changes the argmax** — it is a monotone transformation of the logits. That is a nice property to state, and it explains why temperature alone cannot fix a model that is confidently wrong.
 
 ## Top-k
 

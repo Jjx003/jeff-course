@@ -165,6 +165,8 @@ jeff-course/
         solution/            optional coding reference code
         quiz.yaml            quiz/test only
         drill.yaml           drill only
+        cards.yaml           flashcards only
+        game.yaml            game (practice-table) only
         requirements.txt     optional coding deps
         expected_output/     optional deterministic grading refs
   static/
@@ -180,10 +182,12 @@ jeff-course/
     lib/content/             server-only course parser/loader
     lib/markdown/            Markdown, math, proof callout rendering
     lib/reading/             gradual reading splitting
+    lib/rl/                  client-safe RL lab telemetry protocol + env dynamics
     lib/server/              DuckDB, stats, grading, sandbox
     lib/server/tutor/        OpenRouter client, agent loop, tools, context, conversations
     lib/services/            service interfaces and client implementations
     lib/components/          Svelte UI components
+    lib/components/rl/       Lab-tab visualization renderers for RL coding labs
     routes/                  pages and API routes
 ```
 
@@ -223,7 +227,9 @@ Supported `type` values:
 | `coding` | Markdown files plus `starter/` | Optional `solution/`, `solution.md`, `requirements.txt`, `expected_output/`. |
 | `quiz` | `problem.md`, `quiz.yaml` | Immediate feedback. Passing attempt marks complete. |
 | `test` | `problem.md`, `quiz.yaml` | Same schema as quiz, but answers/explanations wait until results. |
-| `drill` | `problem.md`, `drill.yaml` | Timed numeric generated practice. |
+| `drill` | `problem.md`, `drill.yaml` | Timed generated practice. Items default to numeric-parametric; `kind: chess` items delegate to named generators in `src/lib/chess/drills.ts` that produce board-vision prompts (choice / tap-a-square / numeric answers) with engine-verified answers. |
+| `flashcards` | `problem.md`, `cards.yaml` | SM-2 spaced-repetition deck; feeds the cross-course /review page. |
+| `game` | `problem.md`, `game.yaml` | Practice-table scenarios with guided Learn mode, spaced-repetition Practice mode (reuses the flashcard scheduler), and an AI-coach mode that grades written reasoning via the tutor model. `variant` selects the game system: `poker` (default) renders on the felt (`PokerTable.svelte`, `src/lib/poker/`); `chess` renders on an interactive board (`ChessScenarioStage.svelte`, `src/lib/chess/`) with FEN setups, square/arrow annotations per learn step, and SAN decision options. A `freePlay` config additionally offers session-local games against client-side bots — poker: heads-up NLHE (`src/lib/poker/bots.ts`, bots see only a `BotView`); chess: full games vs four difficulty tiers (`src/lib/chess/bots.ts`), optionally seeded from named FEN positions. Free play writes nothing to the DB. |
 
 Only coding modules should include `languages`, `defaultLanguage`, `starter/`,
 `requirements.txt`, or `expected_output/`.
@@ -231,9 +237,58 @@ Only coding modules should include `languages`, `defaultLanguage`, `starter/`,
 The numeric prefix in the directory name controls sorting. The URL uses the
 `slug` field in `module.yaml`.
 
-Markdown supports GitHub-flavored Markdown, inline/block LaTeX, Mermaid, and
-proof-style callouts. Use `static/courses/<track-slug>/` for bundled images and
-reference them as `/courses/<track-slug>/<image>.png`.
+Markdown supports GitHub-flavored Markdown, inline/block LaTeX, Mermaid,
+textbook-style callouts (`**Definition:**` / `**Theorem:**` / `**Key idea:**` /
+`**Pitfall:**` / `**Derivation:**` paragraphs, or blockquotes led by such a
+label for multi-paragraph boxes — vocabulary in
+`src/lib/markdown/proofBlocks.ts`, styles in `src/app.css`, docs in
+`docs/course-authoring.md`, mirroring the `/textbook` skill's LaTeX
+environments), and ```chess fences (FEN plus optional
+squares/arrows/orientation/caption/size lines) that render as static SVG
+board diagrams via `src/lib/chess/diagram.ts` — available in readings, quiz
+stems/explanations, flashcards, drill explanations, and game.yaml text
+fields. Use `static/courses/<track-slug>/` for bundled images and reference
+them as `/courses/<track-slug>/<image>.png`.
+
+The chess system lives in `src/lib/chess/`: `engine.ts` (0x88 board, FEN,
+full legal move generation, SAN, game status — dependency-free and runnable
+under plain Node for tooling), `pieces.ts` + `diagram.ts` (SVG rendering),
+`drills.ts` (drill generators), `bots.ts` (free-play opponents). Components:
+`ChessBoard.svelte` (interactive tap-to-move board), `ChessScenarioStage.svelte`,
+`ChessFreePlay.svelte`. Engine self-checks: `node tools/chess-selfcheck.ts`
+(perft, SAN round-trips). Chess content checks:
+`node tools/chess-course-check.ts` engine-verifies every FEN, SAN option
+(legality + canonical +/# suffixes), and chess fence in the `courses/chess-*`
+tracks — run it whenever chess content changes.
+
+### Live-lab visualization (`viz`)
+
+A coding module may declare a visualization renderer in module.yaml:
+
+```yaml
+viz:
+  renderer: gridworld   # curves | bandit | gridworld | cartpole | lm-samples
+```
+
+This adds a "Lab" tab to the problem page (`RlVizPanel.svelte`), which the
+page auto-switches to on Run. The running program streams telemetry by
+printing `@viz {json}` lines on stdout (flushed); the page already tails
+stdout live over SSE, so the panel parses those lines incrementally
+(`src/lib/rl/protocol.ts`) and renders learning curves, value/policy
+heatmaps, episode replays, LM sample feeds, and — after a `policy` event —
+interactive in-browser playback of the trained policy. The TypeScript env
+dynamics in `src/lib/rl/gridworld.ts`, `cartpole.ts`, and `charlm.ts` must
+stay behaviourally identical to the Python environments embedded in the
+course starters (`courses/reinforcement-learning/`).
+
+Conventions for lab authors: telemetry and graded output go to stdout,
+per-step progress chatter goes to stderr, and every printed string should be
+ASCII (Windows pipes use cp1252). The grader strips `@viz ` lines from both
+sides before comparing (`stripVizLines` in `src/lib/server/grading.ts`), and
+the Output console hides them at display time, so telemetry never affects
+grading or readability. Keep the renderer whitelist in sync across
+`src/lib/types/course.ts`, `RlVizPanel.svelte`, and the validator in
+`tools/course-packs/manager.mjs`.
 
 For more examples, see `docs/course-authoring.md`.
 
@@ -307,6 +362,7 @@ Current services:
 | Reading progress | API service backed by DuckDB |
 | Quiz progress | API service backed by DuckDB |
 | Drill progress | API service backed by DuckDB |
+| Game (practice-table) progress | API service backed by DuckDB; AI-coach evaluation via the tutor's OpenRouter client |
 | Study time | API service backed by DuckDB heartbeats |
 | Stats | API service backed by server aggregate helpers |
 | Sessions | API service with SSE output and DuckDB session records |
@@ -331,6 +387,10 @@ Main tables:
 - `study_sessions`
 - `quiz_attempts`
 - `drill_attempts`
+- `flashcard_states`
+- `flashcard_reviews`
+- `game_states`
+- `game_attempts`
 - `sandbox_sessions`
 - `sandbox_preferences`
 - `tutor_messages`
@@ -376,6 +436,8 @@ prefer the session service.
 Coding module grading:
 
 - If `expected_output/<language>.txt` exists, submit compares stdout against it.
+- `@viz {json}` telemetry lines are stripped from both sides before comparison,
+  so live-lab modules grade on their deterministic check lines only.
 - If expected output is missing, submit returns a `pending` verdict.
 - Omit expected output for nondeterministic, GPU-heavy, model-loading, or
   network-dependent exercises.
@@ -489,6 +551,8 @@ API routes include:
 - `/api/reading/...`
 - `/api/quiz/...`
 - `/api/drill/...`
+- `/api/flashcards/...`
+- `/api/game/[trackSlug]/[problemSlug]` (GET progress; `attempt`, `coach`, `reset` POST)
 - `/api/study-time/heartbeat`
 
 ## Svelte 5 Conventions
@@ -514,6 +578,14 @@ Monaco must stay dynamically imported inside `onMount`.
 - In `src/app.css`, KaTeX `@import` must come before any `@tailwind` directive.
 - `postcss.config.cjs` intentionally uses CommonJS despite `"type": "module"`.
 - Shared component utilities live in `@layer components`.
+
+### Themes and appearance
+
+- Every color resolves through `--jc-<hue>-<shade>` CSS variables (space-separated RGB triples) defined in the `/* == jc-theme-tokens == */` block at the bottom of `src/app.css`. Custom surfaces have their own tokens (`--jc-bg0..bg6`, `--jc-panel`, `--jc-line2`).
+- Write colors as `rgb(var(--jc-slate-400))` or `rgb(var(--jc-blue-500) / 0.4)` — never raw hex or `rgba(r,g,b,a)` literals in component styles. Tailwind palette classes already map onto the same variables via `tailwind.config.js`.
+- Themes are `[data-theme="paper" | "ember" | "forest"]` override blocks in that same token section (no attribute = midnight, the default dark). Paper is the light theme: each hue's shade ramp is inverted, and `color-scheme` flips.
+- User appearance settings (theme, font scale, figure scale, reading width) live in `src/lib/appearance.ts`, persist to localStorage `jc-appearance`, are applied pre-paint by an inline script in `src/app.html`, and broadcast live via a `jc-appearance` window event (Monaco listens to swap `course-dark`/`course-light`). The UI is `AppearanceMenu.svelte` ("Aa" in the header).
+- Content sizing consumers: `.markdown-reading`/`.markdown-study` font-size uses `--jc-font-scale`, markdown `img` limits use `--jc-figure-scale`, and reading columns use `--jc-reading-width`.
 
 ## Gamification
 

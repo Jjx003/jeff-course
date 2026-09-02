@@ -18,12 +18,16 @@ Both are true. Only one is evidence.
 
 \section{Parameters}
 
+A transformer is $L$ identical layers of width $d$, plus an embedding table
+with one $d$-wide row per vocabulary entry. For Llama-2-7B: $L = 32$,
+$d = 4096$, $V = 32000$.
+
 \begin{keyidea}
 \begin{equation}
   N \approx 12Ld^2 + Vd.
 \end{equation}
 Twelve $d^2$ per layer --- four for attention, eight for the feed-forward
-network --- plus the embedding table.
+network --- plus $Vd$ for the embedding table.
 \end{keyidea}
 
 The four comes from $W_Q, W_K, W_V, W_O$, each $d \times d$. The eight comes
@@ -77,8 +81,8 @@ small model and is a rounding error for a large one.}
 \begin{keyidea}
 The embedding term $Vd$ is linear in $d$; the body term $12Ld^2$ is quadratic
 and multiplied by depth. Scale a model up and the embedding vanishes as a
-fraction. That single observation tells you when you may drop the term and when
-you may not, without memorising a table.
+fraction --- which tells you when the term is droppable without memorising a
+table.
 \end{keyidea}
 
 \section{FLOPs}
@@ -103,8 +107,9 @@ a matmul node has two backward matmuls --- one for the input gradient, one for
 the parameter gradient --- each the same cost as the forward. Hence $2 \times 2$.
 
 \begin{pitfall}
-$6ND$ \emph{excludes} the attention score computation, which is $O(S^2)$ rather
-than $O(N)$. With causal masking the attention term is about $6LSd$ per token,
+$6ND$ \emph{excludes} the attention score computation, which grows with the
+square of the sequence length $S$ rather than with $N$. With causal masking
+the attention term is about $6LSd$ per token,
 a fraction $S/(12d)$ of the parameter FLOPs. At $S = 4096$, $d = 8192$ that is
 4\% --- ignorable. At $S = 131072$ and the same $d$ the ratio is $1.3$, so
 attention \emph{exceeds} the parameter term. The complete answer names the rule
@@ -146,8 +151,7 @@ honest number.
 Thirty to fifty percent is a well-tuned large run. Below 20\% something is
 wrong, usually communication, a batch that is too small, or a bad parallelism
 configuration. Above 60\% is exceptional. Quoting a range unprompted signals
-that you have looked at a real training dashboard, which is exactly the
-inference the interviewer is trying to make.
+that you have looked at a real training dashboard.
 
 \section{Memory}
 
@@ -201,7 +205,8 @@ is half the total.}
 \begin{equation}
   M_{\text{act}} \approx s \cdot b \cdot S \cdot d \cdot L,
 \end{equation}
-with $s$ somewhere between 10 and 30 bytes per element-position, depending on
+for a batch of $b$ sequences of length $S$, with $s$ somewhere between 10 and
+30 bytes per element-position, depending on
 what the implementation stores and whether attention is fused. The constant is
 not worth memorising. Three things about it are.
 
@@ -221,13 +226,15 @@ because of this line.
 \subsection{Inference}
 
 Weights plus cache. Activations are small, because only one layer's worth exists
-at a time rather than the whole forward pass.
+at a time rather than the whole forward pass. The cache stores, for every layer
+and every token, one key and one value vector per KV head --- $G$ heads of
+dimension $d_h$ each:
 
 \begin{equation}
   \text{KV bytes} = 2 \cdot L \cdot G \cdot d_h \cdot b \cdot S \cdot
   \text{bytes per element}.
 \end{equation}
-The leading 2 is K and V. $G$ rather than $H$ is the entire benefit of GQA.
+$G$ rather than the full head count $H$ is the entire benefit of GQA.
 
 \begin{example}{Serving Llama-2-70B at 128k context}{serve70b}
 Weights in bf16: 140\,GB. That is already two 80\,GB GPUs.
@@ -261,20 +268,19 @@ and MQA. The cache is linear in both, so the product is what exhausts a device
 \section{Arithmetic intensity}
 
 The concept that ties compute and memory together, and the highest-leverage idea
-in inference systems.
+in inference systems. Start with the hardware. An H100 performs about
+$990\times10^{12}$ FLOPs per second but pulls only $3.35\times10^{12}$ bytes
+per second from memory. Divide: the machine does roughly 295 arithmetic
+operations in the time it takes to fetch one byte. Any computation doing less
+than that per byte fetched is waiting on memory, and adding FLOP/s to the
+machine would not help it at all.
 
 \begin{definition}{Arithmetic intensity}{ai}
-FLOPs performed per byte moved from memory:
-$I = \text{FLOPs} / \text{bytes read}$. Compare it against the hardware's ratio
-of peak FLOP/s to memory bandwidth --- the \emph{ridge point}. Below the ridge
+The workload's side of the same ratio: FLOPs performed per byte moved,
+$I = \text{FLOPs} / \text{bytes read}$. The hardware's ratio of peak FLOP/s to
+memory bandwidth --- 295 for the H100 --- is the \emph{ridge point}. Below it
 you are memory-bound; above it, compute-bound.
 \end{definition}
-
-For an H100, the ridge is roughly $990/3.35 \approx 295$ FLOP per byte. That is
-a startling number the first time you compute it: the machine can do nearly
-three hundred arithmetic operations in the time it takes to fetch one byte. Any
-computation that does less than that per byte is waiting on memory, and adding
-FLOP/s to the machine would not help it at all.
 
 \textbf{Prefill} processes many tokens against each weight read, so intensity is
 roughly the number of tokens in the batch --- thousands. Compute-bound.

@@ -78,10 +78,10 @@
     align-items: center;
     gap: 0.35rem;
     padding: 0.2rem 0.6rem;
-    background: #131b2d;
-    border: 1px solid #1e3a5f;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-blue-900) / 0.8);
     border-radius: 999px;
-    color: #cbd5e1;
+    color: rgb(var(--jc-slate-300));
     font-size: 0.72rem;
     font-weight: 500;
     text-decoration: none;
@@ -89,25 +89,25 @@
   }
   .pill:hover {
     background: #18233a;
-    border-color: #2e588f;
+    border-color: rgb(var(--jc-blue-800));
   }
   .dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #38bdf8;
-    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.6);
+    background: rgb(var(--jc-sky-400));
+    box-shadow: 0 0 0 0 rgb(var(--jc-sky-400) / 0.6);
     animation: pulse 1.6s ease-out infinite;
   }
   .sep {
-    color: #475569;
+    color: rgb(var(--jc-slate-600));
   }
   .queued {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
   }
   @keyframes pulse {
-    0%   { box-shadow: 0 0 0 0   rgba(56, 189, 248, 0.6); }
-    70%  { box-shadow: 0 0 0 8px rgba(56, 189, 248, 0);   }
-    100% { box-shadow: 0 0 0 0   rgba(56, 189, 248, 0);   }
+    0%   { box-shadow: 0 0 0 0   rgb(var(--jc-sky-400) / 0.6); }
+    70%  { box-shadow: 0 0 0 8px rgb(var(--jc-sky-400) / 0);   }
+    100% { box-shadow: 0 0 0 0   rgb(var(--jc-sky-400) / 0);   }
   }
 </style>

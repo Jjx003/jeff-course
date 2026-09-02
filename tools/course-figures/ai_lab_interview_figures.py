@@ -72,7 +72,10 @@ def _finish(fig, name: str, caption: str) -> None:
     """Lay the axes out above a reserved caption band, then write the SVG."""
     lines = caption.count("\n") + 1
     band = 0.05 + 0.045 * lines
-    fig.tight_layout(rect=(0.0, band, 1.0, 1.0))
+    # A Diagram places its axes itself; tight_layout cannot lay out an
+    # equal-aspect axes whose contents are all in data coordinates.
+    if not any(getattr(ax, "_diagram", False) for ax in fig.axes):
+        fig.tight_layout(rect=(0.0, band, 1.0, 1.0))
     fig.text(0.012, 0.012, caption, fontsize=9.5, color=MUTED, va="bottom", linespacing=1.5)
     path = OUT / name
     fig.savefig(path, format="svg")
@@ -769,62 +772,6 @@ def fig_speculative() -> None:
 # --------------------------------------------------------------------------
 
 
-def fig_posttraining_map() -> None:
-    fig, ax = plt.subplots(figsize=(11.2, 4.3))
-    ax.set_xlim(0, 12)
-    ax.set_ylim(0.75, 6.15)
-    ax.axis("off")
-
-    def box(x, y, w, h, text, colour, fontsize=9.5, text_colour="white"):
-        ax.add_patch(mpatches.FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.06", facecolor=colour, edgecolor="none"))
-        ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=fontsize, color=text_colour, linespacing=1.35)
-
-    def arrow(x1, y1, x2, y2):
-        ax.annotate("", (x2, y2), (x1, y1), arrowprops=dict(arrowstyle="->", color=MUTED, lw=1.4))
-
-    box(0.2, 4.7, 2.3, 1.0, "Pretrained\nbase model", INK)
-    box(3.1, 4.7, 2.3, 1.0, "SFT\ninstruction data", BLUE)
-    arrow(2.5, 5.2, 3.05, 5.2)
-
-    box(6.0, 4.7, 2.3, 1.0, "Reward model\npairwise preferences", VIOLET)
-    arrow(5.4, 5.2, 5.95, 5.2)
-
-    box(9.0, 4.7, 2.6, 1.0, "PPO\nactor + critic + RM\n+ KL to reference", RED, fontsize=8.8)
-    arrow(8.3, 5.2, 8.95, 5.2)
-
-    box(6.0, 2.7, 2.3, 1.1, "DPO\nno reward model,\nno sampling", GREEN, fontsize=8.8)
-    arrow(4.25, 4.65, 6.6, 3.85)
-
-    box(9.0, 2.7, 2.6, 1.1, "GRPO\ngroup baseline,\nno critic", ORANGE, fontsize=8.8)
-    arrow(4.4, 4.62, 9.6, 3.85)
-
-    box(0.2, 1.0, 5.0, 1.2,
-        "What each removes\n"
-        "DPO: the reward model and the sampling loop\n"
-        "GRPO: the value network, replaced by a group mean",
-        BG, fontsize=9, text_colour=INK)
-    ax.add_patch(mpatches.FancyBboxPatch((0.2, 1.0), 5.0, 1.2, boxstyle="round,pad=0.06",
-                                         facecolor="none", edgecolor=MUTED, lw=1.1))
-
-    box(6.0, 1.0, 5.6, 1.2,
-        "Where each is used\n"
-        "DPO: cheap alignment when you have preference pairs\n"
-        "GRPO: verifiable-reward RL — maths, code, reasoning",
-        BG, fontsize=9, text_colour=INK)
-    ax.add_patch(mpatches.FancyBboxPatch((6.0, 1.0), 5.6, 1.2, boxstyle="round,pad=0.06",
-                                         facecolor="none", edgecolor=MUTED, lw=1.1))
-
-    ax.set_title("Post-training: what each method drops from the one before", fontsize=12, color=INK, pad=14)
-
-    _finish(
-        fig,
-        "posttraining-map.svg",
-        "The classic RLHF pipeline is the top row. DPO reparameterizes the RLHF objective so the optimal policy can be trained directly on\n"
-        "preference pairs, deleting both the reward model and the sampling loop. GRPO keeps online RL but replaces the learned value network\n"
-        "with the mean reward of a sampled group, which is what makes large-scale verifiable-reward training affordable.",
-    )
-
-
 # --------------------------------------------------------------------------
 # 14. Tokenization: what a vocabulary size buys
 # --------------------------------------------------------------------------
@@ -1160,70 +1107,65 @@ def fig_muon() -> None:
 
 
 def fig_pd_disaggregation() -> None:
-    """Colocating prefill and decode makes every decode step wait behind a prompt."""
-    fig, axes = plt.subplots(2, 1, figsize=(11.8, 4.9), sharex=True)
+    """Colocating prefill and decode makes every decode step wait behind a
+    prompt; separate pools do not."""
+    d = Diagram(68, caption_lines=5)
 
-    prefill_ms, decode_ms = 120.0, 12.0
-    # One long prompt arrives at t=140 while three users are already decoding.
-    colocated_rows = [
-        ("GPU 0", [(0, decode_ms, "d"), (14, decode_ms, "d"), (28, decode_ms, "d"), (42, decode_ms, "d"),
-                   (56, decode_ms, "d"), (70, decode_ms, "d"), (84, decode_ms, "d"), (98, decode_ms, "d"),
-                   (112, decode_ms, "d"), (126, decode_ms, "d"),
-                   (140, prefill_ms, "p"),
-                   (262, decode_ms, "d"), (276, decode_ms, "d"), (290, decode_ms, "d"), (304, decode_ms, "d")]),
-    ]
-    disagg_rows = [
-        ("Prefill pool", [(140, prefill_ms, "p")]),
-        ("Decode pool", [(t, decode_ms, "d") for t in range(0, 320, 14)]),
-    ]
+    PREFILL, DECODE, SPAN_MS = 120.0, 12.0, 336.0
+    T0, T1 = 16.0, 98.0
 
-    def draw(ax, rows, title):
-        for y, (label, spans) in enumerate(rows):
-            for start, width, kind in spans:
-                ax.barh(
-                    y,
-                    width,
-                    left=start,
-                    height=0.52,
-                    color=ORANGE if kind == "p" else BLUE,
-                    edgecolor=BG,
-                    linewidth=0.6,
-                )
-        ax.set_yticks(range(len(rows)))
-        ax.set_yticklabels([r[0] for r in rows], fontsize=9.5)
-        ax.set_ylim(-0.6, len(rows) + 0.25)  # headroom below the last row for the legend
-        ax.invert_yaxis()
-        ax.set_title(title, fontsize=10.5, loc="left")
-        ax.grid(axis="y", visible=False)
+    def t(ms: float) -> float:
+        return T0 + (ms / SPAN_MS) * (T1 - T0)
 
-    draw(axes[0], colocated_rows, "Colocated: one 120 ms prefill stalls every user mid-generation")
-    axes[0].annotate(
-        "132 ms with no token\nfor anyone decoding",
-        xy=(200, 0.32),
-        xytext=(200, 0.95),
-        ha="center",
-        fontsize=9,
-        color=RED,
-        arrowprops=dict(arrowstyle="->", color=RED, lw=1.1),
+    # A steady 12 ms cadence, interrupted at 120 ms by one arriving prompt.
+    before = [x * DECODE for x in range(10)]           # tokens land at 12 … 120
+    after = [240.0 + x * DECODE for x in range(8)]     # cadence resumes at 240
+
+    d.note(0, 64, "Colocated — one arriving prompt stalls every user "
+                  "mid-generation", color=INK, scale=PT_LABEL)
+    d.lane(54, "GPU 0")
+    for s in before + after:
+        d.span(t(s), t(s + DECODE), 54, kind="alt")
+    d.span(t(120), t(120 + PREFILL), 54, kind="warn")
+
+    # The gap a decoding user actually experiences: the last token lands at
+    # 120 ms and the next at 252, because the prompt runs to completion first.
+    for ms in (120.0, 252.0):
+        d.ax.plot([t(ms), t(ms)], [50.6, 47.0], color=SOFT, linewidth=0.8,
+                  linestyle=(0, (2, 2)), zorder=1)
+    d.ax.annotate(
+        "", xy=(t(120), 47.8), xytext=(t(252), 47.8),
+        arrowprops=dict(arrowstyle="<->", color=MUTED, linewidth=0.8),
     )
-    draw(axes[1], disagg_rows, "Disaggregated: prefill runs on its own pool, decode keeps its cadence")
-    axes[1].set_xlabel("time (ms)")
+    d.note((t(120) + t(252)) / 2, 44.5,
+           "132 ms between tokens, against 12 ms when idle",
+           ha="center", color=MUTED, italic=True)
 
-    handles = [
-        mpatches.Patch(color=ORANGE, label="prefill (compute-bound, one big matmul over the prompt)"),
-        mpatches.Patch(color=BLUE, label="decode step (memory-bound, one token per user)"),
-    ]
-    axes[1].legend(handles=handles, frameon=False, fontsize=9, loc="lower left", ncol=2)
+    d.note(0, 38, "Disaggregated — prefill runs on its own pool, decode keeps "
+                  "its cadence", color=INK, scale=PT_LABEL)
+    d.lane(29, "prefill pool")
+    d.span(t(120), t(120 + PREFILL), 29, kind="warn")
+    d.lane(19, "decode pool")
+    for x in range(28):
+        d.span(t(x * DECODE), t((x + 1) * DECODE), 19, kind="alt")
 
-    _finish(
-        fig,
+    d.scale(T0, T1, 12, [(t(ms), f"{ms:.0f}") for ms in (0, 100, 200, 300)],
+            label="time (ms)")
+
+    d.span(18, 21, 2.5, h=3.2, kind="warn")
+    d.note(22.5, 2.5, "prefill (compute-bound)")
+    d.span(52, 55, 2.5, h=3.2, kind="alt")
+    d.note(56.5, 2.5, "decode step (memory-bound)")
+
+    d.finish(
         "prefill-decode-disaggregation.svg",
-        "Prefill and decode want opposite things from a GPU: prefill saturates the tensor cores on one long prompt, decode is\n"
-        "bandwidth-bound and needs to run every 12 ms or users watch generation stutter. Sharing one pool means each arriving prompt\n"
-        "blocks every in-flight generation for its whole duration, which is why inter-token latency, not throughput, is the metric\n"
-        "that degrades. Splitting the pools and shipping the KV cache across the interconnect (Mooncake, and now vLLM and SGLang)\n"
-        "lets each half be scheduled and scaled for its own bottleneck.",
+        "Prefill and decode want opposite things from a GPU: prefill saturates the tensor cores on one long\n"
+        "prompt, decode is bandwidth-bound and has to come round every few milliseconds or generation visibly\n"
+        "stutters. Sharing a pool means each arriving prompt blocks every in-flight generation for its whole\n"
+        "duration, so it is inter-token latency that degrades, not throughput. Splitting the pools and shipping\n"
+        "the KV cache across the interconnect lets each half be scheduled and scaled for its own bottleneck.",
     )
+
 
 
 # --------------------------------------------------------------------------
@@ -1489,8 +1431,1023 @@ def fig_agent_horizon() -> None:
         "the pessimistic bound that motivates the engineering, not a prediction.",
     )
 
+
+# --------------------------------------------------------------------------
+# Block-diagram toolkit
+#
+# The plots in this file answer "how does this quantity behave?". A block
+# diagram answers "what flows where?", which is the question most of these
+# modules actually raise, and it is the picture the ML literature reaches for.
+#
+# The look is deliberately plain: white boxes, one stroke weight, one corner
+# radius, a single accent used only where the figure's point lives. Colour
+# carries meaning here or it is not used, because a diagram where every box is
+# a different colour is a diagram where colour says nothing.
+#
+# Geometry is on a grid 100 units wide, with y in the same units. Every offset
+# below is absolute rather than a fraction of the box it sits in: proportional
+# padding is what makes a set of differently-sized boxes look subtly wrong.
+# --------------------------------------------------------------------------
+
+from matplotlib.path import Path as _MplPath
+
+_RAW_FIGURE = plt.figure  # bound before the textbook renderer patches pyplot
+
+# The textbook renderer sets this False: there, LaTeX draws the caption, so the
+# diagram fills its canvas instead of reserving a band for one.
+DRAW_CAPTIONS = True
+
+# Fonts are a fraction of canvas width rather than fixed points. A figure drawn
+# W inches wide and scaled into the book's 4.9in column lands at (pt * 4.9 / W),
+# so tying pt to W is what makes one diagram legible on the course page and on
+# a book page without redrawing it.
+DIAGRAM_W_IN = 7.2
+
+PAPER = "#ffffff"
+RULE = "#334155"  # every box edge and arrow, unless the box is accented
+SOFT = "#94a3b8"  # group enclosures, span markers, margin notes
+WASH = "#f1f5f9"  # inert fills
+
+# At most three accents in one figure, and only where they mean something.
+KINDS = {
+    "op": (PAPER, RULE, INK),
+    "key": ("#f2eff8", "#4a2b7a", INK),  # the book's accent family
+    "alt": ("#ecf5f4", "#0f766e", INK),
+    "warn": ("#fdf4e7", "#b45309", INK),
+    "inert": (WASH, SOFT, MUTED),
+    "ghost": ("none", SOFT, SOFT),
+}
+
+# One radius, one stroke, one label rhythm — shared by every diagram.
+RADIUS = 1.15
+STROKE = 0.9
+LABEL_RISE = 1.5  # label lifts this far when a sub-label sits under it
+SUB_DROP = 2.6
+
+# Content is laid out in 0..100; the canvas extends a little past that on all
+# sides so a group enclosure or an edge label at the boundary has room to sit
+# without being clipped.
+MARGIN = 3.5
+
+PT_LABEL = 1.00
+PT_SUB = 0.84
+PT_EDGE = 0.80
+PT_NOTE = 0.80
+
+
+class Node:
+    """A placed box. Exposes the anchor points arrows connect to."""
+
+    __slots__ = ("x", "y", "w", "h")
+
+    def __init__(self, x: float, y: float, w: float, h: float) -> None:
+        self.x, self.y, self.w, self.h = x, y, w, h
+
+    @property
+    def center(self):
+        return (self.x, self.y)
+
+    @property
+    def left(self):
+        return (self.x - self.w / 2, self.y)
+
+    @property
+    def right(self):
+        return (self.x + self.w / 2, self.y)
+
+    @property
+    def top(self):
+        return (self.x, self.y + self.h / 2)
+
+    @property
+    def bottom(self):
+        return (self.x, self.y - self.h / 2)
+
+    def _toward(self, other: "Node"):
+        """The edge of self that faces `other`, by dominant direction."""
+        dx, dy = other.x - self.x, other.y - self.y
+        if abs(dx) / max(self.w, 1e-6) >= abs(dy) / max(self.h, 1e-6):
+            return self.right if dx >= 0 else self.left
+        return self.top if dy >= 0 else self.bottom
+
+
+class Diagram:
+    """A block-diagram canvas 100 units wide and `height` units tall."""
+
+    def __init__(self, height: float, *, width_in: float = DIAGRAM_W_IN,
+                 caption_lines: int = 3) -> None:
+        self.height = height
+        self.pt = 1.78 * width_in
+        drawn_in = width_in * (height + 2 * MARGIN) / (100.0 + 2 * MARGIN)
+        # An absolute band: the caption is a fixed number of lines of 9.5pt
+        # type, so reserving a *fraction* would scale it with the drawing.
+        band_in = (0.20 + 0.14 * caption_lines) if DRAW_CAPTIONS else 0.0
+        fig_h = drawn_in + band_in
+        fig = _RAW_FIGURE(figsize=(width_in, fig_h))
+        ax = fig.add_axes((0, band_in / fig_h, 1, drawn_in / fig_h))
+        ax._diagram = True
+        ax.set_xlim(-MARGIN, 100 + MARGIN)
+        ax.set_ylim(-MARGIN, height + MARGIN)
+        ax.set_aspect("equal")
+        ax.axis("off")
+        ax.set_facecolor(BG)
+        self.fig, self.ax = fig, ax
+        self._fits: list = []  # (text artist, node) pairs checked by finish()
+
+    # -- primitives --------------------------------------------------------
+
+    def box(self, x: float, y: float, label: str, *, w: float = 30.0,
+            h: float = 11.0, kind: str = "op", sub: str | None = None,
+            z: int = 2) -> Node:
+        """A labelled box centred on (x, y). `sub` is a second, smaller line
+        under the label: a shape, a count, a cost."""
+        fill, edge, ink = KINDS[kind]
+        self.ax.add_patch(
+            mpatches.FancyBboxPatch(
+                (x - w / 2 + RADIUS, y - h / 2 + RADIUS),
+                w - 2 * RADIUS, h - 2 * RADIUS,
+                boxstyle=f"round,pad={RADIUS},rounding_size={RADIUS}",
+                linewidth=STROKE, facecolor=fill, edgecolor=edge,
+                linestyle=(0, (4, 2.5)) if kind == "ghost" else "-",
+                zorder=z,
+            )
+        )
+        # A two-line sub-label needs the pair pushed further apart than a
+        # one-line one, or the label and the sub close up and touch.
+        extra = 1.3 * (sub.count(chr(10)) if sub else 0)
+        self._fits.append((self.ax.text(
+            x, y + (LABEL_RISE + extra if sub else 0.0), label,
+            ha="center", va="center", color=ink, zorder=z + 1,
+            fontsize=self.pt * PT_LABEL, linespacing=1.3,
+        ), Node(x, y, w, h)))
+        if sub is not None:
+            self._fits.append((self.ax.text(
+                x, y - SUB_DROP - extra, sub, ha="center", va="center",
+                color=SOFT if kind == "ghost" else MUTED, zorder=z + 1,
+                fontsize=self.pt * PT_SUB, linespacing=1.25,
+            ), Node(x, y, w, h)))
+        return Node(x, y, w, h)
+
+    def column(self, x: float, top: float, items, *, gap: float = 6.0,
+               w: float = 32.0, h: float = 11.0, arrows: bool = True,
+               labels=None) -> list:
+        """A vertical chain of boxes with one uniform gap, wired top to bottom.
+
+        `items` is a list of (label, sub, kind) triples — sub and kind may be
+        omitted. Even spacing is guaranteed by construction rather than by the
+        caller getting every coordinate right."""
+        nodes, y = [], top - h / 2
+        for item in items:
+            label, sub, kind = (tuple(item) + (None, "op"))[:3] if isinstance(
+                item, (tuple, list)) else (item, None, "op")
+            nodes.append(self.box(x, y, label, sub=sub, kind=kind, w=w, h=h))
+            y -= h + gap
+        if arrows:
+            for i, (a, b) in enumerate(zip(nodes, nodes[1:])):
+                self.arrow(a, b, label=labels[i] if labels else None)
+        return nodes
+
+    def row(self, y: float, left: float, items, *, gap: float = 6.0,
+            w: float = 22.0, h: float = 13.0, arrows: bool = True,
+            labels=None) -> list:
+        """A horizontal chain of boxes with one uniform gap, wired left to
+        right. Same contract as `column`."""
+        nodes, x = [], left + w / 2
+        for item in items:
+            label, sub, kind = (tuple(item) + (None, "op"))[:3] if isinstance(
+                item, (tuple, list)) else (item, None, "op")
+            nodes.append(self.box(x, y, label, sub=sub, kind=kind, w=w, h=h))
+            x += w + gap
+        if arrows:
+            for i, (a, b) in enumerate(zip(nodes, nodes[1:])):
+                self.arrow(a, b, label=labels[i] if labels else None)
+        return nodes
+
+    def arrow(self, src, dst, *, label: str | None = None,
+              color: str | None = None, dashed: bool = False,
+              curve: float = 0.0, shift: tuple = (0.0, 0.0),
+              width: float = 1.0, z: int = 4) -> None:
+        """Connect two Nodes. Each hands off from whichever edge faces the
+        other, so callers state intent rather than geometry."""
+        a = src._toward(dst) if isinstance(src, Node) else src
+        b = dst._toward(src) if isinstance(dst, Node) else dst
+        self.ax.add_patch(
+            mpatches.FancyArrowPatch(
+                a, b, arrowstyle="-|>", mutation_scale=self.pt * 0.8,
+                # `width` scales the stroke so an edge can carry a magnitude —
+                # an attention weight, a share of traffic — in its thickness.
+                linewidth=STROKE * width, color=color or RULE, zorder=z,
+                shrinkA=0.0, shrinkB=0.0,
+                linestyle=(0, (4, 2.5)) if dashed else "-",
+                connectionstyle=f"arc3,rad={curve}",
+            )
+        )
+        if label:
+            mx, my = (a[0] + b[0]) / 2 + shift[0], (a[1] + b[1]) / 2 + shift[1]
+            self.ax.text(
+                mx, my, label, ha="center", va="center", color=MUTED,
+                fontsize=self.pt * PT_EDGE, zorder=z + 1, linespacing=1.25,
+                bbox=dict(facecolor=BG, edgecolor="none", pad=1.6),
+            )
+
+    def elbow(self, src: Node, dst: Node, *, x: float | None = None,
+              y: float | None = None, label: str | None = None,
+              color: str | None = None, dashed: bool = False, z: int = 4) -> None:
+        """A right-angled connector. `x` routes out sideways to that column and
+        back in; `y` routes out vertically to that row and across. Use it to
+        take a long link around the outside instead of diagonally through the
+        middle of the figure."""
+        if x is not None:
+            a = src.right if x > src.x else src.left
+            b = dst.right if x > dst.x else dst.left
+            verts = [a, (x, a[1]), (x, b[1]), b]
+        else:
+            a = src.top if y > src.y else src.bottom
+            b = dst.top if y > dst.y else dst.bottom
+            verts = [a, (a[0], y), (b[0], y), b]
+        self.ax.add_patch(
+            mpatches.FancyArrowPatch(
+                path=_MplPath(verts, [_MplPath.MOVETO] + [_MplPath.LINETO] * 3),
+                arrowstyle="-|>", mutation_scale=self.pt * 0.8,
+                linewidth=STROKE, color=color or RULE, zorder=z,
+                linestyle=(0, (4, 2.5)) if dashed else "-",
+            )
+        )
+        if label:
+            self.ax.text(
+                verts[1][0], (verts[1][1] + verts[2][1]) / 2, label,
+                ha="center", va="center", color=MUTED, rotation=90,
+                fontsize=self.pt * PT_EDGE, zorder=z + 1,
+                bbox=dict(facecolor=BG, edgecolor="none", pad=1.6),
+            )
+
+    def group(self, nodes, label: str | None = None, *, pad: float = 3.5,
+              above: bool = True) -> None:
+        """A dashed enclosure around a set of boxes: a stage, a device, a
+        repeated block."""
+        x0 = min(n.x - n.w / 2 for n in nodes) - pad
+        x1 = max(n.x + n.w / 2 for n in nodes) + pad
+        y0 = min(n.y - n.h / 2 for n in nodes) - pad
+        y1 = max(n.y + n.h / 2 for n in nodes) + pad
+        self.ax.add_patch(
+            mpatches.FancyBboxPatch(
+                (x0 + RADIUS, y0 + RADIUS), x1 - x0 - 2 * RADIUS,
+                y1 - y0 - 2 * RADIUS,
+                boxstyle=f"round,pad={RADIUS},rounding_size={RADIUS}",
+                linewidth=0.8, facecolor="none", edgecolor=SOFT,
+                linestyle=(0, (5, 3)), zorder=0,
+            )
+        )
+        if label:
+            self.ax.text(
+                x0, y1 + 1.6 if above else y0 - 1.6, label,
+                ha="left", va="bottom" if above else "top",
+                color=SOFT, fontsize=self.pt * PT_NOTE, zorder=1,
+            )
+
+    def note(self, x: float, y: float, s: str, *, ha: str = "left",
+             va: str = "center", color: str = MUTED, italic: bool = False,
+             scale: float = PT_NOTE, z: int = 5) -> None:
+        """A margin note. Keep these short and out of the flow — the boxes and
+        the edge labels should carry the figure on their own."""
+        self.ax.text(
+            x, y, s, ha=ha, va=va, color=color, fontsize=self.pt * scale,
+            zorder=z, linespacing=1.35, style="italic" if italic else "normal",
+        )
+
+    def title(self, s: str) -> None:
+        """A short line across the top. Optional — the LaTeX caption carries
+        the explanation, so a title should name the figure, not argue."""
+        self.ax.text(
+            50, self.height - 1.5, s, ha="center", va="top", color=INK,
+            fontsize=self.pt * PT_LABEL, zorder=5,
+        )
+
+    def brace(self, x0: float, x1: float, y: float, label: str, *,
+              below: bool = True) -> None:
+        """A span marker under (or over) a run of boxes."""
+        tick = 1.4 if below else -1.4
+        self.ax.plot([x0, x0, x1, x1], [y - tick, y, y, y - tick],
+                     color=SOFT, linewidth=0.8, zorder=1, clip_on=False)
+        self.ax.text((x0 + x1) / 2, y + (-2.4 if below else 1.6), label,
+                     ha="center", va="top" if below else "bottom",
+                     color=SOFT, fontsize=self.pt * PT_NOTE, zorder=1)
+
+    def span(self, x0: float, x1: float, y: float, *, h: float = 5.0,
+             kind: str = "op", label: str | None = None, z: int = 2) -> Node:
+        """A bar from x0 to x1 centred on y — one interval on a timeline.
+
+        Square corners rather than the rounded box corner: a schedule reads as
+        a set of abutting intervals, and rounding makes neighbours look like
+        they have gaps between them when they do not."""
+        fill, edge, ink = KINDS[kind]
+        self.ax.add_patch(
+            mpatches.Rectangle(
+                (x0, y - h / 2), x1 - x0, h, linewidth=STROKE * 0.8,
+                facecolor=fill, edgecolor=edge, zorder=z,
+            )
+        )
+        node = Node((x0 + x1) / 2, y, x1 - x0, h)
+        if label:
+            self._fits.append((self.ax.text(
+                node.x, y, label, ha="center", va="center", color=ink,
+                zorder=z + 1, fontsize=self.pt * PT_SUB,
+            ), node))
+        return node
+
+    def scale(self, x0: float, x1: float, y: float, ticks, *,
+              label: str | None = None) -> None:
+        """A horizontal axis line with labelled ticks, for timelines.
+
+        `ticks` is a sequence of (x, text) pairs already in canvas units."""
+        self.ax.plot([x0, x1], [y, y], color=SOFT, linewidth=0.8, zorder=1)
+        for tx, text in ticks:
+            self.ax.plot([tx, tx], [y, y - 1.2], color=SOFT, linewidth=0.8,
+                         zorder=1)
+            self.ax.text(tx, y - 2.0, text, ha="center", va="top", color=MUTED,
+                         fontsize=self.pt * PT_EDGE, zorder=1)
+        if label:
+            self.ax.text((x0 + x1) / 2, y - 5.6, label, ha="center", va="top",
+                         color=MUTED, fontsize=self.pt * PT_NOTE, zorder=1)
+
+    def lane(self, y: float, name: str, *, x: float = 14.0) -> None:
+        """The row label sitting to the left of a timeline lane."""
+        self.ax.text(x, y, name, ha="right", va="center", color=INK,
+                     fontsize=self.pt * PT_SUB, zorder=3)
+
+    def overflows(self) -> list:
+        """Every in-box label that does not actually fit inside its box.
+
+        Eyeballing a preview does not reliably catch a label overhanging its
+        border by a millimetre, and that is the defect readers notice first, so
+        the check is mechanical: measure each label against the box it was
+        placed in and report anything that does not clear its border with a margin.
+        """
+        self.fig.canvas.draw()
+        inv = self.ax.transData.inverted()
+        bad = []
+        for art, node in self._fits:
+            bb = art.get_window_extent(
+                self.fig.canvas.get_renderer()).transformed(inv)
+            if bb.width > node.w - 2.5 or bb.height > node.h - 1.5:
+                bad.append((art.get_text().replace(chr(10), " / "),
+                            bb.width, bb.height, node.w, node.h))
+        return bad
+
+    def finish(self, name: str, caption: str) -> None:
+        for text, tw, th, bw, bh in self.overflows():
+            print(f"  ! {name}: {text!r} needs {tw:.0f}x{th:.0f} "
+                  f"but the box is {bw:.0f}x{bh:.0f}")
+        _finish(self.fig, name, caption)
+
+
+def fig_attention_dataflow() -> None:
+    """Multi-head attention as the code actually runs it, shape by shape."""
+    d = Diagram(130, caption_lines=5)
+
+    x = d.box(50, 123, "hidden states $X$", sub="(B, S, d)", w=38, h=12)
+
+    q = d.box(17, 104, r"$X\,W_Q$", sub="queries", w=24, h=12, kind="key")
+    k = d.box(46, 104, r"$X\,W_K$", sub="keys", w=24, h=12, kind="key")
+    v = d.box(75, 104, r"$X\,W_V$", sub="values", w=24, h=12, kind="key")
+    d.group([q, k, v], r"one $(d,\,3d)$ matmul in practice", above=True)
+
+    for node in (q, k, v):
+        d.arrow(x, node)
+
+    scores, _scaled, _masked, weights = d.column(
+        31, 92,
+        [
+            (r"$Q\,K^{\top}$", "(B, H, S, S)", "op"),
+            (r"divide by $\sqrt{d_h}$", "holds the logits at $O(1)$", "op"),
+            ("add the causal mask", r"$-\infty$ above the diagonal", "warn"),
+            ("softmax over keys", "each row sums to 1", "op"),
+        ],
+        gap=4.0, w=34, h=12,
+    )
+    d.arrow(q, scores, label=r"(B, H, S, $d_h$)", shift=(-8.0, 1.5))
+    d.arrow(k, scores)
+
+    d.note(53, 86, "the head split is a reshape\nand a transpose, not a loop",
+           color=SOFT, italic=True)
+    d.note(53, 54, r"$-\infty$ becomes exactly 0" "\nonce the softmax runs",
+           color=SOFT, italic=True)
+
+    av = d.box(38, 22, r"weights $\times\ V$", sub="(B, H, S, $d_h$)", w=34, h=12)
+    d.arrow(weights, av, label="(B, H, S, S)", shift=(-9.0, 0))
+    d.elbow(v, av, x=92)
+
+    out = d.box(38, 6, r"merge heads, then $W_O$", sub="(B, S, d)", w=44, h=11,
+                kind="key")
+    d.arrow(av, out)
+
+    d.finish(
+        "attention-dataflow.svg",
+        "One attention layer as the tensors actually move through it, with the shape carried on\n"
+        "every edge. Three things here are what implementations get wrong: the head split is a\n"
+        "reshape and a transpose rather than a loop over heads, the mask is added to the logits\n"
+        "before the softmax rather than applied to probabilities after it, and the closing merge\n"
+        "is the exact inverse of the split.",
+    )
+
+
+def fig_posttraining_map() -> None:
+    """The post-training pipeline, read as a story of removal."""
+    d = Diagram(58, caption_lines=3)
+
+    base, sft, rm, ppo = d.row(
+        42, 0,
+        [
+            ("pretrained\nbase model", None, "inert"),
+            ("SFT", "instruction\npairs", "op"),
+            ("reward model", "pairwise\npreferences", "op"),
+            ("PPO", "actor, critic, RM,\nKL to reference", "op"),
+        ],
+        gap=4.0, w=22, h=17,
+    )
+    d.group([base, sft, rm, ppo], "the classic RLHF pipeline — capability, and cost, "
+                                  "increase to the right", pad=3.0)
+
+    dpo = d.box(56, 12, "DPO", sub="no reward model,\nno sampling loop",
+                w=26, h=17, kind="key")
+    grpo = d.box(87, 12, "GRPO", sub="no critic — a group\nmean stands in",
+                 w=26, h=17, kind="key")
+
+    d.arrow(sft, dpo, dashed=True)
+    d.arrow(rm, grpo, dashed=True)
+
+    d.note(0, 12, "each method below\ndeletes a component\nof the row above",
+           italic=True)
+
+    d.finish(
+        "posttraining-map.svg",
+        "The classic RLHF pipeline is the top row. DPO reparameterizes its objective so the policy can be\n"
+        "trained directly on preference pairs, deleting both the reward model and the sampling loop. GRPO\n"
+        "keeps online RL but replaces the learned value network with the mean reward of a sampled group.",
+    )
+
+
+
+def fig_backprop_linear() -> None:
+    """The backward pass through one linear layer: upstream times local,
+    with the batch dimension kept or summed by the sharing rule."""
+    d = Diagram(62, caption_lines=4)
+
+    xin = d.box(10, 52, "$X$", sub="$(m,\\ n_{in})$", w=14, h=12, kind="inert")
+    lin = d.box(37, 52, "$Z = XW + b$", sub="weights $W$, bias $b$", w=28, h=12)
+    rest = d.box(72, 52, "rest of the network", sub="ends in scalar loss $L$",
+                 w=30, h=12, kind="inert")
+    d.arrow(xin, lin)
+    d.arrow(lin, rest)
+
+    up = d.box(72, 28, "upstream gradient",
+               sub="$\\partial L/\\partial Z$ · $(m,\\ n_{out})$", w=28, h=12)
+    d.arrow(rest, up, label="backward")
+
+    dx = d.box(15, 28, "$\\partial L/\\partial X$",
+               sub="$(m,\\ n_{in})$ — batch kept", w=26, h=12)
+    d.arrow(up, dx, label="$\\times\\ W^{\\top}$")
+
+    dw = d.box(37, 8, "$\\partial L/\\partial W$",
+               sub="$= X^{\\top}\\,\\partial L/\\partial Z$ · $(n_{in}, n_{out})$"
+                   "\nsummed over the batch",
+               w=30, h=15, kind="key")
+    db = d.box(72, 8, "$\\partial L/\\partial b$",
+               sub="$= \\sum_i \\partial L/\\partial Z_{i}$ · $(n_{out},)$"
+                   "\nsummed over the batch",
+               w=30, h=15, kind="key")
+    d.arrow(up, db)
+    d.elbow(up, dw, y=18.5)
+
+    d.elbow(xin, dw, x=-1, dashed=True)
+    d.note(3.5, 41, "cached in the\nforward pass", italic=True, color=SOFT)
+
+    d.finish(
+        "backprop-linear.svg",
+        "The backward pass of one linear layer. The upstream gradient arrives from everything after the\n"
+        "layer, and each output is that gradient times a local term. The sharing rule sets the shapes:\n"
+        "$X$ is per-example, so the batch dimension survives into $\\partial L/\\partial X$; $W$ and $b$ are shared across the\n"
+        "batch, so theirs is contracted away. The dashed edge is why the forward pass caches $X$ at all.",
+    )
+
+
+def fig_training_step() -> None:
+    """One training step end to end, with the silent-bug sites annotated."""
+    d = Diagram(120, caption_lines=4)
+
+    nodes = d.column(
+        30, 119.5,
+        [
+            ("sample a batch", "token ids — (B, S)", "inert"),
+            ("shift into inputs, labels", "ids[:, :-1] → predict ids[:, 1:]", "op"),
+            ("forward pass", "logits — (B, S$-$1, V)", "op"),
+            ("cross-entropy loss", "one scalar", "key"),
+            ("loss.backward()", "gradients sum into .grad", "op"),
+            ("clip the gradient norm", "caps one bad batch", "op"),
+            ("optimizer.step()", "weights updated", "op"),
+            ("optimizer.zero_grad()", "clear for the next step", "op"),
+        ],
+        gap=4.5, w=40, h=11,
+    )
+    d.elbow(nodes[-1], nodes[0], x=54, label="next step")
+
+    d.note(57.5, 98.5, "bug 1 lives here: skip the shift and\n"
+                       "the model learns to copy its input", italic=True)
+    d.note(57.5, 83, "bugs 2–6: mask, reshape, norm,\nscale, RoPE — all in here",
+           italic=True)
+    d.note(57.5, 67.5, "the step-0 check: loss $\\approx \\ln V$;\n"
+                       "below it, labels leak (bugs 1–2)", italic=True)
+    d.note(57.5, 5.5, "skip this and every step re-applies\n"
+                      "the gradients of all earlier steps", italic=True)
+
+    d.finish(
+        "training-step.svg",
+        "One training step, end to end, with the places a silent bug shows up marked. Every seeded\n"
+        "defect in this chapter lives in the top half and leaves the loop running: the loss falls, the\n"
+        "curves look healthy, and the only tell is a number you can predict in advance — $\\ln V$ at step\n"
+        "zero. The bottom half has its own classic: gradients accumulate until something clears them.",
+    )
+
+
+def fig_sampling_pipeline() -> None:
+    """Logits to token, in the order that samples what you measured."""
+    d = Diagram(89, caption_lines=3)
+
+    d.column(
+        28, 88.5,
+        [
+            ("next-token logits", "one score per token — $(V,)$", "inert"),
+            ("apply penalties", "repetition / frequency, on logits", "op"),
+            ("divide by temperature $T$", "$T<1$ sharpens · $T>1$ flattens", "op"),
+            ("truncate", "top-$k$ · top-$p$ · min-$p$; rest to $-\\infty$", "op"),
+            ("renormalise", "softmax over the survivors", "op"),
+            ("sample", "one token id", "key"),
+        ],
+        gap=4.5, w=40, h=11,
+    )
+
+    d.note(54, 52, "truncate first and you sample from\na distribution you never measured",
+           italic=True)
+    d.note(54, 36.5, "$p=0.9$ on (0.60, 0.20, 0.12, 0.05, 0.03)\nkeeps three tokens",
+           italic=True)
+
+    d.finish(
+        "sampling-pipeline.svg",
+        "The order of the sampling pipeline, which is the part implementations get wrong. Penalties and\n"
+        "temperature reshape the whole distribution while it is still logits; truncation then removes the\n"
+        "tail; only the survivors are renormalised and sampled. Swapping any two stages still runs.",
+    )
+
+
+def fig_mixed_precision() -> None:
+    """The bf16 mixed-precision training loop, format on every edge."""
+    d = Diagram(76, caption_lines=4)
+
+    master = d.box(22, 60, "fp32 master weights", sub="4 bytes / param",
+                   w=32, h=15, kind="key")
+    moments = d.box(22, 38, "Adam moments", sub="fp32 · 8 bytes / param",
+                    w=32, h=15)
+    step = d.box(22, 16, "optimizer step",
+                 sub="reads grads and moments,\nwrites the master copy",
+                 w=32, h=15)
+
+    work = d.box(74, 60, "working weights", sub="bf16 · 2 bytes / param",
+                 w=32, h=15)
+    fwbw = d.box(74, 38, "forward + backward", sub="bf16 matmuls — the speed",
+                 w=32, h=15)
+    grads = d.box(74, 16, "gradients", sub="bf16 · 2 bytes / param",
+                  w=32, h=15)
+
+    d.arrow(master, work, label="cast")
+    d.arrow(work, fwbw)
+    d.arrow(fwbw, grads)
+    d.arrow(grads, step)
+    d.arrow(moments, step)
+    d.elbow(step, master, x=-1, label="fp32 update")
+
+    d.group([master, moments, step], "fp32 — updates accumulate here")
+    d.group([work, fwbw, grads], "bf16 — throughput lives here")
+
+    d.note(50, 1.5, "norms, softmax denominators, and loss reductions\n"
+                    "stay in fp32 even inside the bf16 half",
+           ha="center", italic=True, color=SOFT)
+
+    d.finish(
+        "mixed-precision.svg",
+        "The mixed-precision loop. The right half is where the speed comes from — bf16 matmuls and\n"
+        "halved memory traffic — and the left half is why it still converges: an update of $10^{-4}$ added\n"
+        "to a weight of $1.0$ rounds to nothing in seven mantissa bits, so small updates can only\n"
+        "accumulate in the fp32 copy. Total state: $4+2+2+8 = 16$ bytes per parameter, same as pure fp32.",
+    )
+
+
+def fig_request_lifecycle() -> None:
+    """One request through a serving stack: prefill once, then the decode
+    loop, with the KV cache growing one entry per lap."""
+    d = Diagram(70, caption_lines=4)
+
+    prompt = d.box(10, 52, "prompt", sub="S tokens", w=16, h=15, kind="inert")
+    prefill = d.box(33, 52, "prefill", sub="one parallel pass\ncompute-bound",
+                    w=24, h=15, kind="alt")
+    decode = d.box(63, 52, "decode step", sub="one new token\nmemory-bound",
+                   w=22, h=15)
+    sample = d.box(88, 52, "sample", sub="token $t{+}1$", w=18, h=15)
+
+    d.arrow(prompt, prefill)
+    d.arrow(prefill, decode)
+    d.arrow(decode, sample)
+    d.elbow(sample, decode, y=62)
+
+    cache = d.box(52, 14, "KV cache",
+                  sub="S entries after prefill — grows by one per decode step",
+                  w=78, h=14, kind="key")
+    d.arrow((33, 44.5), (33, 21), label="write $K,V$ for all $S$")
+    d.arrow((63, 21), (63, 44.5), label="read all $t$ entries")
+    d.arrow((88, 44.5), (88, 21), label="append 1")
+
+    d.group([prefill], "once per request")
+    d.group([decode, sample], "decode — one lap per token, until EOS")
+
+    d.finish(
+        "request-lifecycle.svg",
+        "The two regimes of one request. Prefill touches every prompt position in a single pass — high\n"
+        "arithmetic intensity, compute-bound — and writes the cache. Then every generated token is a\n"
+        "full read of the weights and of the cache to produce one token, which is why decode is\n"
+        "memory-bound, and why the cache growing by one entry per lap is what eventually binds.",
+    )
+
+
+def fig_agent_loop() -> None:
+    """The agent loop, with the context marked as the resource that grows."""
+    d = Diagram(66, caption_lines=3)
+
+    ctx = d.box(16, 48, "context", sub="goal, transcript,\ntool results",
+                w=26, h=15, kind="key")
+    model = d.box(50, 48, "model", sub="chooses an action", w=22, h=15)
+    tool = d.box(82, 48, "tool call", sub="text the harness\nexecutes",
+                 w=24, h=15)
+    env = d.box(82, 14, "environment", sub="shell, files, web",
+                w=24, h=15, kind="inert")
+    obs = d.box(50, 14, "observation", sub="verbose, arrives\nuseful or not",
+                w=26, h=15)
+
+    d.arrow(ctx, model)
+    d.arrow(model, tool)
+    d.arrow(tool, env)
+    d.arrow(env, obs)
+    d.elbow(obs, ctx, x=-1, label="appended")
+
+    d.note(50, 31, "every lap appends tokens —\nthe context only ever grows",
+           ha="center", italic=True)
+    d.note(50, 59, "or emit the final answer and stop", ha="center",
+           italic=True, color=SOFT)
+
+    d.finish(
+        "agent-loop.svg",
+        "The loop every agent runs. A tool call is ordinary generated text; the environment answers with\n"
+        "an observation that is appended whether or not it turns out to matter. Nothing in the loop ever\n"
+        "removes tokens, which is why context is the scarce resource and compaction has to be added.",
+    )
+
+
+def fig_mla_absorption() -> None:
+    """MLA's absorption trick: the same score, with and without ever
+    materialising the per-head keys."""
+    d = Diagram(84, caption_lines=4)
+
+    a1 = d.box(22, 68, "cached latent $c_t$", sub="512 + 64 per token per layer",
+               w=34, h=15, kind="key")
+    a2 = d.box(22, 46, "$k = W_{UK}\\,c_t$", sub="per-head $K$ rebuilt\nevery step",
+               w=34, h=15)
+    a3 = d.box(22, 22, "score $q^{\\top}k$", sub="$q = W_Q\\,h$", w=34, h=15)
+    d.arrow(a1, a2, label="up-project")
+    d.arrow(a2, a3)
+
+    b1 = d.box(70, 68, "cached latent $c_t$", sub="512 + 64 per token per layer",
+               w=34, h=15, kind="key")
+    d.box(70, 46, "per-head $K$", sub="never formed", w=34, h=15, kind="ghost")
+    b3 = d.box(70, 22, "score $h^{\\top}(W_Q^{\\top}W_{UK})\\,c_t$",
+               sub="one fixed matrix, folded\ninto $W_Q$ offline", w=34, h=15)
+    d.elbow(b1, b3, x=46, label="attend directly")
+
+    d.group([a1, a2, a3], "as written — decompress, then attend")
+    d.group([b1, b3], "as served — up-projection absorbed")
+
+    d.note(46, 4, "the 64 rotary dims stay outside the fold —\n"
+                  "a position-dependent $R_m$ cannot be pre-multiplied",
+           ha="center", italic=True, color=SOFT)
+
+    d.finish(
+        "mla-absorption.svg",
+        "The identity that makes MLA cheap at inference: $q^{\\top}k = (W_Qh)^{\\top}(W_{UK}c) = h^{\\top}(W_Q^{\\top}W_{UK})\\,c$. The\n"
+        "bracketed product is a fixed matrix, computed once offline, so attention runs directly against\n"
+        "the cached latent and the per-head keys are never rebuilt. The value side folds into $W_O$ the\n"
+        "same way. Only the 64 decoupled rotary dimensions sit outside, because a rotation depends on position.",
+    )
+
+
+def fig_verifier_vote() -> None:
+    """Sampling k times pays off very differently with and without a
+    verifier."""
+    d = Diagram(68, caption_lines=3)
+
+    top = d.box(50, 58, "draw $k$ samples", sub="independent, temperature $> 0$",
+                w=36, h=13)
+    ver = d.box(22, 36, "verifier", sub="tests pass? answer matches?",
+                w=32, h=13)
+    vote = d.box(78, 36, "majority vote", sub="most common final answer",
+                 w=32, h=13)
+    d.arrow(top, ver, label="checker exists", shift=(-3, 1))
+    d.arrow(top, vote, label="no checker", shift=(3, 1))
+
+    win = d.box(22, 14, "ship any passing sample",
+                sub="pass@$k$ = $1-(1-p)^k$", w=34, h=13, kind="key")
+    ceil = d.box(78, 14, "modal-answer ceiling",
+                 sub="does not move with $k$", w=34, h=13, kind="warn")
+    d.arrow(ver, win)
+    d.arrow(vote, ceil)
+
+    d.note(22, 3.5, "$p=0.2$: 89% by ten samples", ha="center", italic=True,
+           color=SOFT)
+    d.note(78, 3.5, "more samples cannot raise it", ha="center", italic=True,
+           color=SOFT)
+
+    d.finish(
+        "verifier-vote.svg",
+        "Why verifiable domains behave differently. With a checker, any single correct sample can be\n"
+        "found and shipped, so success is pass@$k$ and climbs geometrically. Without one, samples must be\n"
+        "aggregated by voting, which is capped at how often the modal answer is right — flat in $k$.",
+    )
+
+
+def fig_activations() -> None:
+    """The four activations, and — the panel that actually matters — their
+    derivatives, which is where sigmoid loses."""
+    x = np.linspace(-5.0, 5.0, 1201)
+
+    sig = 1.0 / (1.0 + np.exp(-x))
+    tanh = np.tanh(x)
+    relu = np.maximum(x, 0.0)
+    swish = x * sig
+
+    d_sig = sig * (1.0 - sig)
+    d_tanh = 1.0 - tanh**2
+    d_relu = (x > 0).astype(float)
+    d_swish = sig + swish * (1.0 - sig)
+
+    curves = [
+        (r"sigmoid $\sigma$", sig, d_sig, BLUE),
+        (r"$\tanh$", tanh, d_tanh, VIOLET),
+        ("ReLU", relu, d_relu, ORANGE),
+        (r"Swish $x\,\sigma(x)$", swish, d_swish, TEAL),
+    ]
+
+    fig, axes = plt.subplots(1, 2, figsize=(12.2, 4.3))
+
+    for label, f, _, colour in curves:
+        axes[0].plot(x, f, color=colour, linewidth=1.8, label=label)
+    axes[0].axhline(0.0, color=MUTED, linewidth=0.8)
+    axes[0].set_ylim(-1.9, 3.2)
+    axes[0].set_title("The functions")
+    axes[0].set_xlabel("$x$")
+    axes[0].set_ylabel("$f(x)$")
+    axes[0].legend(frameon=False, fontsize=9, loc="upper left")
+    axes[0].annotate(
+        "saturated: flat here, so a change\nin $x$ barely moves the output",
+        xy=(-3.6, -0.98), xytext=(-1.9, -1.78), fontsize=8.5, color=MUTED,
+        arrowprops=dict(arrowstyle="->", color=MUTED, lw=0.9),
+    )
+
+    # Same four series, same four colours, so the left panel's legend serves
+    # both — a second copy here would only crowd the annotations.
+    axes[1].axvspan(-5.0, 0.0, color=ORANGE, alpha=0.07, zorder=0)
+    for label, _, d, colour in curves:
+        axes[1].plot(x, d, color=colour, linewidth=1.8, label=label)
+    axes[1].axhline(0.25, color=RED, linewidth=1.0, linestyle="--")
+    axes[1].text(2.15, 0.34, rf"$\sigma'$ never exceeds {d_sig.max():.2f}",
+                 fontsize=9, color=RED)
+    axes[1].text(-4.8, 1.30,
+                 "ReLU$'$ is exactly 0 across this half —\n"
+                 "a unit stuck here never recovers",
+                 fontsize=8.5, color=MUTED, va="top")
+    axes[1].set_ylim(-0.05, 1.40)
+    axes[1].set_title("Their derivatives — the panel that matters")
+    axes[1].set_xlabel("$x$")
+    axes[1].set_ylabel("$f'(x)$")
+
+    ten = d_sig.max() ** 10
+    _finish(
+        fig,
+        "activations.svg",
+        "Left: the four functions, sharing the legend with the panel beside them. Right: their derivatives, which is the panel to\n"
+        f"remember, because the backward pass multiplies by the derivative rather than the function. Sigmoid's peaks at {d_sig.max():.2f} and\n"
+        f"falls away fast, so ten stacked sigmoid layers scale an incoming gradient by at most {ten:.1e} and training stalls. tanh peaks\n"
+        f"at {d_tanh.max():.1f} and is zero-centred, which is why it outlived sigmoid, but it still saturates. ReLU's derivative is exactly 0 or 1 —\n"
+        "no shrinkage on the positive side, no gradient at all on the negative side, which is the dying-ReLU failure. Swish stays\n"
+        "smooth and slightly negative just below the origin, so a unit there keeps a usable gradient.",
+    )
+
+def fig_attention_weighting() -> None:
+    """What attention computes, before any matrix notation: score every pair,
+    normalise the scores into weights, average the values with them."""
+    d = Diagram(122, caption_lines=4)
+
+    tokens = ["The", "cat", "sat", "on", "the"]
+    # A plausible causal row for the final position, which is about to predict
+    # "mat": most of the mass on the subject and the preposition.
+    weights = [0.05, 0.34, 0.21, 0.32, 0.08]
+    assert abs(sum(weights) - 1.0) < 1e-9
+
+    d.note(0, 119, "One position's view: it is about to predict the word after "
+                   '"on the"', color=INK, scale=PT_LABEL)
+
+    out = d.box(78, 88, "output", sub=r"$\sum_j w_j\,v_j$", w=24, h=14, kind="key")
+
+    ys = [110, 102, 94, 86, 78]
+    for tok, w, y in zip(tokens, weights, ys):
+        node = d.box(13, y, f'"{tok}"', w=22, h=7)
+        # The bar is the weight, drawn to scale; the arrow carries it onward.
+        d.span(27, 27 + 34 * w, y, h=3.4, kind="alt")
+        d.note(27 + 34 * w + 1.5, y, f"{w:.2f}", color=MUTED)
+        d.arrow(node, out, width=0.6 + 6.0 * w, color=SOFT)
+
+    d.note(13, 70, "every position it may see\noffers a key and a value",
+           ha="center", color=SOFT, italic=True)
+    d.note(44, 70, "scores, softmaxed so the\nfive weights sum to 1",
+           ha="center", color=SOFT, italic=True)
+
+    d.note(0, 60, "And every position does this at once — one row each",
+           color=INK, scale=PT_LABEL)
+    d.note(0, 54, "row: the position attending    ·    column: the position attended to",
+           color=SOFT, italic=True)
+
+    # The S x S table: the same row, plus every other position's row. Causal,
+    # so each row j spreads its mass over positions 0..j only.
+    rows = [
+        [1.00, None, None, None, None],
+        [0.38, 0.62, None, None, None],
+        [0.21, 0.44, 0.35, None, None],
+        [0.12, 0.29, 0.27, 0.32, None],
+        weights,
+    ]
+    x0, cell, top = 26.0, 7.2, 40.0
+    for r, row in enumerate(rows):
+        y = top - r * cell
+        d.note(x0 - 2.0, y, f'"{tokens[r]}"', ha="right", color=MUTED)
+        for c, w in enumerate(row):
+            x = x0 + c * cell
+            if w is None:
+                d.span(x, x + cell - 0.6, y, h=cell - 0.6, kind="inert")
+            else:
+                d.ax.add_patch(mpatches.Rectangle(
+                    (x, y - (cell - 0.6) / 2), cell - 0.6, cell - 0.6,
+                    facecolor=TEAL, alpha=0.12 + 0.78 * w, edgecolor=SOFT,
+                    linewidth=0.5, zorder=2))
+    for c, tok in enumerate(tokens):
+        d.note(x0 + c * cell + (cell - 0.6) / 2, top + cell * 0.75, f'"{tok}"',
+               ha="center", color=MUTED)
+
+    d.note(x0 + 5 * cell + 3.5, top - 4 * cell, "this row is\nthe view above",
+           color=MUTED, italic=True)
+    d.note(x0 + 5 * cell + 3.5, top - 0.9 * cell,
+           "grey cells are the future,\nblocked by the causal mask",
+           color=SOFT, italic=True)
+
+    d.finish(
+        "attention-weighting.svg",
+        "Attention before any matrix notation. Every position scores every position it is allowed\n"
+        "to see; softmax turns that row of scores into weights summing to one; the output is those\n"
+        "weights applied to the value vectors — a weighted average, not a selection. Doing it for\n"
+        "all positions at once gives the table below, which is what $QK^{\\top}$ computes in one matmul.",
+    )
+def fig_collectives() -> None:
+    """The four collectives every parallelism strategy is spelled with, as
+    what each device holds before and after."""
+    d = Diagram(96, caption_lines=4)
+
+    ops = [
+        ("broadcast", ["$A$", "--", "--"], ["$A$", "$A$", "$A$"],
+         "one device's tensor to all", "$N$"),
+        ("all-reduce", ["$A$", "$B$", "$C$"],
+         [r"$\Sigma$", r"$\Sigma$", r"$\Sigma$"],
+         "sum, result on every device", r"$2N(P{-}1)/P$"),
+        ("all-gather", ["$A$", "$B$", "$C$"], ["$ABC$", "$ABC$", "$ABC$"],
+         "concatenate every shard onto every device", r"$N(P{-}1)/P$"),
+        ("reduce-scatter", ["$A$", "$B$", "$C$"],
+         [r"$\Sigma_1$", r"$\Sigma_2$", r"$\Sigma_3$"],
+         "sum, each device keeps one shard", r"$N(P{-}1)/P$"),
+    ]
+
+    d.note(24, 92, "before", ha="center", color=SOFT, italic=True)
+    d.note(74, 92, "after", ha="center", color=SOFT, italic=True)
+    d.note(100, 92, r"$\Sigma = A{+}B{+}C$", ha="right", color=MUTED)
+    for i, x in enumerate((10, 24, 38)):
+        d.note(x, 86, f"GPU {i}", ha="center", color=SOFT)
+    for i, x in enumerate((60, 74, 88)):
+        d.note(x, 86, f"GPU {i}", ha="center", color=SOFT)
+
+    for row, (name, before, after, what, cost) in enumerate(ops):
+        y = 70 - row * 20
+        # Names sit above their row rather than beside it: a left-hand label
+        # column would either crowd the devices or squeeze them off the canvas.
+        d.note(0, y + 8.5, name, color=INK, scale=PT_LABEL)
+        d.note(23, y + 8.5, f"{what}   ·   moves {cost} per device",
+               color=SOFT, italic=True)
+
+        for x, cell in zip((10, 24, 38), before):
+            kind = "ghost" if cell == "--" else "op"
+            d.box(x, y, "" if cell == "--" else cell, w=12, h=9, kind=kind)
+        for x, cell in zip((60, 74, 88), after):
+            d.box(x, y, cell, w=12, h=9, kind="key")
+
+        d.arrow((45.5, y), (53.5, y))
+
+    d.finish(
+        "collectives.svg",
+        "The four collectives, as what each of three devices holds before and after. Every parallelism\n"
+        "strategy is spelled with these, and the cost column is why: $N$ is the tensor size and $P$ the device\n"
+        "count, so an all-reduce moves roughly $2N$ per device and an all-gather roughly $N$. The recurring\n"
+        r"$(P{-}1)/P$ is what an optimal ring achieves, passing data onward in $P{-}1$ hops.",
+    )
+
+
+def fig_adam_two_problems() -> None:
+    """The two things wrong with plain SGD that Adam's two moments fix."""
+    fig, axes = plt.subplots(1, 2, figsize=(12.2, 4.4))
+
+    # ---- Problem 1: the per-step gradient is mostly noise ----------------
+    # One parameter, 60 steps. The true descent direction is steady, but each
+    # step sees it through one minibatch, so the raw signal changes sign
+    # constantly and stepping straight along it wastes most of the motion.
+    rng = np.random.default_rng(4)
+    steps = np.arange(60)
+    true_g = -1.0
+    raw = true_g + rng.normal(0.0, 1.35, steps.size)
+
+    beta = 0.9
+    ema, acc = [], 0.0
+    for g in raw:
+        acc = beta * acc + (1 - beta) * g
+        ema.append(acc / (1 - beta ** (len(ema) + 1)))  # bias-corrected
+    ema = np.array(ema)
+    flips = int(np.sum(np.sign(raw[1:]) != np.sign(raw[:-1])))
+
+    axes[0].axhline(0.0, color=MUTED, linewidth=0.8)
+    axes[0].axhline(true_g, color=GREEN, linewidth=1.2, linestyle="--",
+                    label="the direction that actually helps")
+    axes[0].plot(steps, raw, "o-", color=RED, markersize=2.8, linewidth=1.0,
+                 alpha=0.75, label="raw gradient, one minibatch each")
+    axes[0].plot(steps, ema, color=BLUE, linewidth=2.0,
+                 label=r"first moment $\hat m$ — a running average")
+    axes[0].set_title("Problem 1: the gradient is noisy")
+    axes[0].set_xlabel("step")
+    axes[0].set_ylabel("gradient for one parameter")
+    axes[0].legend(frameon=False, fontsize=8.5, loc="upper right", ncol=1)
+    axes[0].set_ylim(-5.0, 4.6)
+    axes[0].text(1, -4.5,
+                 f"the raw signal changes sign {flips} times in 60 steps;\n"
+                 "the average never does",
+                 fontsize=8.5, color=MUTED)
+
+    # ---- Problem 2: parameters on wildly different scales ----------------
+    names = ["embed", "attn $W_Q$", "attn $W_O$", "FFN up", "FFN down",
+             r"norm $\gamma$"]
+    grads = np.array([3.0e-4, 8.0e-3, 1.2e-2, 4.0e-1, 9.0e-1, 5.0e-3])
+    # Adam divides the smoothed gradient by the root of its own second moment,
+    # so a steady gradient of any size produces a step of about one unit.
+    adam_step = grads / np.sqrt(grads**2)
+
+    idx = np.arange(len(names))
+    axes[1].bar(idx - 0.2, grads, width=0.4, color=RED, label="raw gradient")
+    axes[1].bar(idx + 0.2, adam_step, width=0.4, color=GREEN,
+                label=r"Adam step $\hat m/\sqrt{\hat v}$")
+    axes[1].set_yscale("log")
+    axes[1].set_ylim(1e-4, 60.0)
+    axes[1].set_xticks(idx)
+    axes[1].set_xticklabels(names, fontsize=8, rotation=18, ha="right")
+    axes[1].set_ylabel("magnitude (log scale)")
+    axes[1].set_title("Problem 2: one learning rate cannot fit all")
+    axes[1].legend(frameon=False, fontsize=8.5, loc="upper left", ncol=2)
+    axes[1].text(
+        2.55, 4.0,
+        f"raw gradients span {grads.max() / grads.min():.0f}$\\times$; "
+        "after the division every step is 1",
+        fontsize=8.5, color=MUTED, ha="center",
+    )
+
+    _finish(
+        fig,
+        "adam-two-problems.svg",
+        "Left: one parameter over 60 steps. Each step sees the gradient through a single minibatch, so the raw signal changes sign\n"
+        "constantly even though the direction that helps is steady. Stepping straight along it wastes most of the motion; the first\n"
+        "moment is a running average that keeps the consistent part and cancels the rest. Right: gradient magnitudes across a real\n"
+        "network span orders of magnitude, so one learning rate is far too large for some tensors and far too small for others.\n"
+        "Dividing by the root of the second moment normalises every step to about one unit, which is what makes Adam insensitive\n"
+        "to per-tensor scale — and what costs two extra numbers per parameter.",
+    )
 FIGURES = [
     fig_softmax_scaling,
+    fig_activations,
     fig_causal_mask,
     fig_rope,
     fig_param_breakdown,
@@ -1503,6 +2460,10 @@ FIGURES = [
     fig_precision_formats,
     fig_speculative,
     fig_posttraining_map,
+    fig_attention_dataflow,
+    fig_attention_weighting,
+    fig_collectives,
+    fig_adam_two_problems,
     fig_tokenizer_tradeoff,
     fig_kv_cache_schemes,
     fig_attention_patterns,
@@ -1514,6 +2475,14 @@ FIGURES = [
     fig_test_time_compute,
     fig_sparse_attention,
     fig_agent_horizon,
+    fig_backprop_linear,
+    fig_training_step,
+    fig_sampling_pipeline,
+    fig_mixed_precision,
+    fig_request_lifecycle,
+    fig_agent_loop,
+    fig_mla_absorption,
+    fig_verifier_vote,
 ]
 
 

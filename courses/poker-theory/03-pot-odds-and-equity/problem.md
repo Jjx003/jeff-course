@@ -32,10 +32,10 @@ This is not a coincidence. See `theory.md` for the derivation — it falls direc
 
 | Scenario | Pot | Bet | Call | Total pot | Pot Odds | Break-Even Equity |
 |---|---|---|---|---|---|---|
-| Small bet | $100 | $25 | $25 | $150 | 16.7% | 16.7% |
-| Half-pot bet | $100 | $50 | $50 | $200 | 25% | 25% |
-| Pot-sized bet | $100 | $100 | $100 | $300 | 33.3% | 33.3% |
-| Overbet (2×) | $100 | $200 | $200 | $500 | 40% | 40% |
+| Small bet | \$100 | \$25 | \$25 | \$150 | 16.7% | 16.7% |
+| Half-pot bet | \$100 | \$50 | \$50 | \$200 | 25% | 25% |
+| Pot-sized bet | \$100 | \$100 | \$100 | \$300 | 33.3% | 33.3% |
+| Overbet (2×) | \$100 | \$200 | \$200 | \$500 | 40% | 40% |
 
 The bigger the bet relative to the pot, the worse the pot odds, and the more equity you need to call profitably.
 

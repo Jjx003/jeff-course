@@ -86,6 +86,76 @@ The rest of the chapter is the ``why'' column.
 
 \section{Attention}
 
+Before the formula, the problem it solves. The feed-forward half of a block
+processes each position on its own: it takes the vector at position 7 and
+returns a new vector at position 7, having never looked at position 6. Stack a
+hundred of those and position 7 still knows nothing about the rest of the
+sentence. But predicting the next token needs the rest of the sentence ---
+``it'' refers to a noun somewhere earlier, a verb agrees with a subject twenty
+tokens back, a closing bracket matches an opening one. So one component in the
+block has to move information \emph{between} positions, and that component is
+attention.
+
+\subsection{Everything attends to everything}
+
+Start with the crudest thing that could work: let every position look at every
+other position and average what it finds. That is nearly right, and the
+``nearly'' is the whole design. A flat average mixes every position in equally,
+and most positions are irrelevant to any particular one. What you want is a
+\emph{weighted} average, the weight saying how relevant position $j$ is to
+position $i$.
+
+So for every ordered pair $(i, j)$ you need one number: how much should $i$ take
+from $j$? For a sequence of length $S$ that is an $S \times S$ table of scores,
+one row per position doing the looking. That table is attention --- its
+expressive power, and its quadratic cost.
+
+\subsection{Query, key, value}
+
+The scores are learned. Each position projects its own hidden state three ways,
+through three learned matrices: a \textbf{query} $q_i$, what position $i$ is
+looking for; a \textbf{key} $k_j$, what position $j$ advertises about itself and
+the thing queries get matched against; and a \textbf{value} $v_j$, what position
+$j$ hands over if it is selected.
+
+The names come from dictionary lookup and the analogy is meant literally. A
+Python \texttt{d[key]} compares your query against stored keys and returns the
+one matching value. Attention does the same lookup \emph{softly}: every key gets
+a match score, nothing is all-or-nothing, and what comes back is a blend of all
+the values weighted by how well each key matched.
+
+\begin{keyidea}
+Splitting ``what I advertise'' from ``what I hand over'' --- $k$ from $v$ --- is
+the part most explanations skip. It earns its keep, because a token can be easy
+to find for one reason and useful for an entirely different one.
+\end{keyidea}
+
+The match score between query $i$ and key $j$ is their dot product
+$q_i\cdot k_j$, which is large when two vectors point the same way; training
+shapes $W_Q$ and $W_K$ so that positions which ought to attend to each other end
+up aligned. Stack every query as a row of $Q$ and every key as a row of $K$ and
+all $S^2$ scores arrive at once as $QK^{\top}$. Softmax across each row turns
+those arbitrary reals into weights that are non-negative and sum to one, so the
+output at position $i$,
+\begin{equation}
+  \mathrm{out}_i = \sum_j w_{ij}\,v_j,
+\end{equation}
+is an honest weighted average of value vectors whose scale does not drift with
+sequence length. For all positions at once that sum is a matrix product, which
+gives the formula everyone quotes. Figure~\ref{fig:attnweight} is the whole
+argument in one picture.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/attention-weighting.pdf}
+\caption{Attention before any matrix notation. One position scores every
+position it may see, softmax turns that row into weights summing to one, and the
+output is those weights applied to the value vectors --- a weighted average, not
+a selection. Every position does this at once, giving the lower-triangular table
+below, which is what $QK^{\top}$ computes in a single matmul.}
+\label{fig:attnweight}
+\end{figure}
+
 \begin{definition}{Scaled dot-product attention}{sdpa}
 For queries $Q$, keys $K$, values $V$ and an additive mask $M$,
 \[
@@ -93,29 +163,63 @@ For queries $Q$, keys $K$, values $V$ and an additive mask $M$,
 \]
 \end{definition}
 
-The shapes should be recitable. Input $x$ is $(B, S, d)$. After projection, $Q$,
-$K$, $V$ are each $(B, S, d)$. After the head reshape they are $(B, H, S, d_h)$
-with $d_h = d/H$. The scores $QK^{\top}$ are $(B, H, S, S)$ --- quadratic in
-sequence length, which is the term that dominates everything about long context.
-The output before merging is $(B, H, S, d_h)$, and after merging and $W_O$ it is
-$(B, S, d)$ again.
+Read left to right it is exactly the steps above: score every pair, keep the
+scores in a sane range, forbid the pairs that must not talk, normalise each row
+into weights, take the weighted average of the values.
+
+The shapes should be recitable. Input $x$ is $(B, S, d)$: batch size, sequence
+length, model width. After projection, $Q$, $K$, $V$ are each $(B, S, d)$; split
+across $H$ heads they become $(B, H, S, d_h)$ with $d_h = d/H$. The scores
+$QK^{\top}$ are $(B, H, S, S)$ --- quadratic in sequence length, which is the
+term that dominates everything about long context. The output before merging is
+$(B, H, S, d_h)$, and after merging and $W_O$ it is $(B, S, d)$ again.
 
 \subsection{Why divide by \texorpdfstring{$\sqrt{d_k}$}{sqrt(d k)}}
 
-Suppose the entries of $q$ and $k$ are independent with mean $0$ and variance
-$1$. Then
-\begin{equation}
-  q\cdot k = \sum_{i=1}^{d_k} q_ik_i
-\end{equation}
-is a sum of $d_k$ independent mean-zero terms each with variance $1$, so
-$\mathrm{Var}(q\cdot k) = d_k$ and the standard deviation is $\sqrt{d_k}$.
+The short answer is variance control. The argument has four steps, and it is
+worth all four, because the follow-up questions live at each one.
 
-Without the scaling, then, the logits entering the softmax grow like
-$\sqrt{d_k}$. Large logits make the softmax saturate --- one entry near 1, the
-rest near 0 --- and a saturated softmax has a vanishing gradient, since the
-Jacobian entries $p_j(1-p_j)$ and $-p_ip_j$ all go to zero as any $p_j\to 1$.
-Dividing by $\sqrt{d_k}$ returns the logits to unit variance regardless of head
-dimension.
+\textbf{Step 1: what a score is.} One score is a dot product between a query
+and a key,
+\begin{equation}
+  q\cdot k = \sum_{i=1}^{d_k} q_ik_i,
+\end{equation}
+a sum of $d_k$ separate products. So ``how big is a typical score?'' is really
+``how big is a sum of $d_k$ random terms?''
+
+\textbf{Step 2: how big that sum gets.} Suppose each $q_i$ and $k_i$ is
+independent with mean $0$ and variance $1$, roughly what initialisation and
+normalisation arrange. Each product $q_ik_i$ then has mean
+$\mathbb{E}[q_i]\mathbb{E}[k_i] = 0$ and variance
+$\mathbb{E}[q_i^2]\mathbb{E}[k_i^2] = 1$. And for independent terms
+\emph{variances add}, so
+\begin{equation}
+  \mathrm{Var}(q\cdot k) = \sum_{i=1}^{d_k}\mathrm{Var}(q_ik_i) = d_k.
+\end{equation}
+Standard deviations do not add --- the square root comes at the end. A typical
+score is therefore around $\pm\sqrt{d_k}$: at $d_k = 128$, about $\pm 11$, which
+is a good deal larger than it first looks.
+
+\textbf{Step 3: why large logits break the softmax.} Softmax exponentiates. Two
+logits differing by $11$ have probabilities differing by $e^{11}\approx
+60{,}000$, so one entry takes essentially all the mass and the others get
+essentially none. The distribution has \emph{saturated} --- one-hot in all but
+name.
+
+\textbf{Step 4: why saturation stops learning.} This is what makes it a real
+problem rather than an aesthetic one. The softmax Jacobian is $p_j(1-p_j)$ on
+the diagonal and $-p_ip_j$ off it. At $p_j\approx 1$ the diagonal entry is near
+zero; at $p_j\approx 0$ it is near zero as well, and the off-diagonal term is a
+product of two near-zero numbers. Every entry is tiny, so almost no gradient
+flows back through the softmax --- and $W_Q$ and $W_K$ sit upstream of it, so
+they receive almost no learning signal. The attention pattern freezes at
+whatever initialisation produced.
+
+\textbf{The fix.} Dividing a random variable by $c$ divides its variance by
+$c^2$, so scaling the scores by $1/\sqrt{d_k}$ gives
+$\mathrm{Var}(q\cdot k/\sqrt{d_k}) = d_k/d_k = 1$: unit variance whatever the
+head dimension. That is the point of it --- head dimension can be changed
+without changing how peaked the attention distribution starts out.
 
 \begin{figure}[htbp]
 \centering
@@ -127,6 +231,14 @@ which is the gradient going away. The scaled curves are flat in $d_k$, which is
 the whole point.}
 \label{fig:softmax-scaling}
 \end{figure}
+
+\begin{pitfall}
+Why $\sqrt{d_k}$ rather than $d_k$? Because it is the \emph{standard deviation}
+that grows like $\sqrt{d_k}$, not the variance. Dividing by $d_k$ over-corrects:
+logits would shrink toward zero as heads got wider, giving a distribution too
+flat to distinguish anything. You divide by the scale of the quantity, and the
+scale of a random sum is its standard deviation.
+\end{pitfall}
 
 \begin{keyidea}
 The $1/\sqrt{d_k}$ factor is a \emph{variance-control} argument, not a
@@ -179,8 +291,8 @@ bandwidth during decoding.
 
 At every generated token the model reads the entire KV cache from high-bandwidth
 memory. Chapter~\ref{ch:inference} shows that decoding is memory-bound rather
-than compute-bound, so the size of that cache directly sets the achievable token
-rate. Shrinking it is worth a great deal.
+than compute-bound, so the size of that cache directly sets the achievable
+token rate.
 
 \begin{center}
 \small
@@ -228,7 +340,7 @@ on the distance $i-j$. T5 learns a bucketed bias; ALiBi uses a fixed linear
 penalty $-m|i-j|$ with a per-head slope. ALiBi extrapolates remarkably well and
 costs nothing, but it bakes in a strong recency prior.
 
-\textbf{Rotary} (RoPE), the current default, which deserves its own treatment.
+\textbf{Rotary} (RoPE), the current default.
 
 \subsection{RoPE}
 
@@ -259,8 +371,8 @@ block-diagonal matrix.
 \end{proof}
 
 Absolute position enters the computation, and only relative position survives
-into the attention score. That is a genuinely elegant property: you get relative
-positioning with no extra parameters and nothing added to the residual stream.
+into the attention score: relative positioning with no extra parameters and
+nothing added to the residual stream.
 
 \begin{figure}[htbp]
 \centering

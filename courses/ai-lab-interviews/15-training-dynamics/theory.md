@@ -1,10 +1,24 @@
 # AdamW
 
+## What the optimizer is trying to fix
+
+Plain gradient descent takes the gradient and steps against it: $\theta \leftarrow \theta - \eta g$. Two things go wrong with that on a real network.
+
+**The gradient is noisy.** It is computed on one batch, not the whole dataset, so it jumps around between steps. Stepping straight along it means zig-zagging. The fix is a running average of recent gradients — **momentum** — which cancels the jitter and keeps the consistent part.
+
+**One learning rate does not fit every parameter.** Some parameters sit on a steep part of the loss surface and need small steps; others are on a flat part and need large ones. A single $\eta$ has to be small enough for the steepest, which means everything else crawls. The fix is to give each parameter its own effective step size, scaled down where gradients have been large and up where they have been small.
+
+Adam does both, by keeping two running averages per parameter: $m$, the mean of recent gradients, and $v$, the mean of recent *squared* gradients. Step in the direction of $m$, divided by $\sqrt{v}$ — so the direction comes from the smoothed gradient and the size is normalised by how large gradients have recently been. That division is why Adam is called an adaptive method, and why it costs two extra numbers per parameter in memory.
+
+![Two panels. Left: one parameter's raw gradient over 60 steps, flipping sign constantly, with a running average that tracks the steady underlying direction. Right: raw gradient magnitudes across six tensors spanning three thousand times, beside Adam's steps, all of them one.](/courses/ai-lab-interviews/adam-two-problems.svg)
+
 ## The update
 
 $$m_t = \beta_1 m_{t-1} + (1-\beta_1)g_t$$
 
 $$v_t = \beta_2 v_{t-1} + (1-\beta_2)g_t^2$$
+
+Each is an exponential moving average: keep $\beta$ of what you had, mix in $1-\beta$ of what just arrived. With $\beta_1 = 0.9$ that is roughly an average over the last ten gradients; with $\beta_2 = 0.95$, over the last twenty squared ones.
 
 $$\hat{m}_t = \frac{m_t}{1-\beta_1^t}, \qquad \hat{v}_t = \frac{v_t}{1-\beta_2^t}$$
 
@@ -26,7 +40,7 @@ $$v_1 = 0.001 g_1^2$$
 
 which is about 1000x too small, so $\sqrt{v_1}$ is ~32x too small — but $m_1$ is only 10x too small, leaving a first step about 3.2x too large. Dividing by $1-\beta_2^t$ corrects exactly this — and note the correction decays to nothing, since $\beta^t \to 0$.
 
-**This is why warmup exists.** Bias correction fixes the *expected* magnitude, but early $v$ is still estimated from a handful of samples and is therefore noisy. A parameter that happened to see small gradients for a few steps gets an enormous update. Warmup keeps the learning rate small while the estimates stabilize.
+**Key idea (this is why warmup exists):** Bias correction fixes the *expected* magnitude, but early $v$ is still estimated from a handful of samples and is therefore noisy. A parameter that happened to see small gradients for a few steps gets an enormous update. Warmup keeps the learning rate small while the estimates stabilize.
 
 ## Adam versus AdamW
 
@@ -38,7 +52,7 @@ That term then passes through the $\sqrt{v}$ normalization, so a parameter with 
 
 AdamW decouples it, applying $-\eta\lambda\theta$ directly to the parameter, outside the adaptive scaling. Every parameter is decayed at the same relative rate.
 
-**The follow-up:** which parameters get weight decay? Convention is matrices yes, biases and norm gains no. Decaying a norm's scale toward zero shrinks the activations it is meant to normalize, which is counterproductive. Handling this means parameter groups:
+**Gotcha (which parameters get weight decay?):** Convention is matrices yes, biases and norm gains no. Decaying a norm's scale toward zero shrinks the activations it is meant to normalize, which is counterproductive. Handling this means parameter groups:
 
 ```python
 torch.optim.AdamW([
@@ -65,9 +79,9 @@ Being able to say *why* it is plausible — orthogonalization equalizes the upda
 
 ## The distinguishing question
 
-> "How do you decide whether something belongs in the optimizer or the learning-rate schedule?"
-
-If it depends on the step count alone, it is a schedule. If it needs per-parameter history, it is the optimizer. That single sentence resolves the whole design question and is a satisfying thing to have ready.
+> **Key idea:** "How do you decide whether something belongs in the optimizer or the learning-rate schedule?"
+>
+> If it depends on the step count alone, it is a schedule. If it needs per-parameter history, it is the optimizer. That single sentence resolves the whole design question and is a satisfying thing to have ready.
 
 # Learning-Rate Schedules
 
@@ -83,7 +97,7 @@ $$\eta_t = \eta_{min} + \frac{1}{2}(\eta_{max}-\eta_{min})\left(1+\cos\frac{\pi 
 
 typically decaying to 10% of peak. Empirically strong, and the default for most of the last several years.
 
-**Its real problem:** you must fix $T$ before you start. Train longer than planned and the schedule is wrong; stop early and you get a model that never had its decay phase, which is measurably worse than a properly-annealed model at the same token count.
+**Pitfall (cosine's real problem):** you must fix $T$ before you start. Train longer than planned and the schedule is wrong; stop early and you get a model that never had its decay phase, which is measurably worse than a properly-annealed model at the same token count.
 
 ## Warmup-stable-decay
 
@@ -132,6 +146,6 @@ Loss goes to NaN or infinity and never recovers. Learning rate too high, an fp16
 
 Compute the global norm across all parameters. If it exceeds a threshold — 1.0 is the near-universal choice — scale every gradient down by the same factor.
 
-Global, not per-parameter: clipping each tensor separately would change the *direction* of the update, whereas global clipping preserves direction and only bounds the magnitude. That distinction is a common follow-up.
+**Gotcha:** Global, not per-parameter: clipping each tensor separately would change the *direction* of the update, whereas global clipping preserves direction and only bounds the magnitude. That distinction is a common follow-up.
 
 The gradient-norm trace is also the single most useful diagnostic plot in a training run. A healthy run has a slowly declining, low-variance norm. Spikes precede loss spikes; a sudden collapse to zero means something upstream broke.

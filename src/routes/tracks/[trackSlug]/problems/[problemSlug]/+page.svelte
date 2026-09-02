@@ -28,10 +28,12 @@
   import QuizView from '$lib/components/QuizView.svelte';
   import DrillView from '$lib/components/DrillView.svelte';
   import FlashcardsView from '$lib/components/FlashcardsView.svelte';
+  import GameView from '$lib/components/GameView.svelte';
   import RewardToast from '$lib/components/RewardToast.svelte';
   import StudyTimeTracker from '$lib/components/StudyTimeTracker.svelte';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import TutorPanel from '$lib/components/TutorPanel.svelte';
+  import RlVizPanel from '$lib/components/rl/RlVizPanel.svelte';
 
   import { parseGraderMessage } from '$lib/execution/graderDiff.js';
 
@@ -64,6 +66,7 @@
   let isAssessment = $derived(problem.type === 'quiz' || problem.type === 'test');
   let isDrill      = $derived(problem.type === 'drill');
   let isDeck       = $derived(problem.type === 'flashcards');
+  let isGame       = $derived(problem.type === 'game');
 
   // ── Problem ID ────────────────────────────────────────────────────────
   let problemId = $derived(`${track.slug}/${problem.slug}`);
@@ -73,7 +76,7 @@
   // Set proper default once problem is available (skipped for reading/assessment modules,
   // which have no editor and may carry placeholder language values).
   $effect.pre(() => {
-    if (!isReading && !isAssessment && !isDrill && !isDeck) currentLanguage = problem.defaultLanguage;
+    if (!isReading && !isAssessment && !isDrill && !isDeck && !isGame) currentLanguage = problem.defaultLanguage;
   });
 
   // ── Editor ref ────────────────────────────────────────────────────────
@@ -308,8 +311,12 @@
   }
 
   // ── Tab state ─────────────────────────────────────────────────────────
+  // Coding modules with a `viz:` block get a Lab tab that renders training
+  // telemetry (`@viz` stdout lines) live while the code runs.
+  let hasLab = $derived(problem.type === 'coding' && !!problem.viz);
   let TABS = $derived([
     { id: 'problem',  label: 'Problem'  },
+    ...(hasLab ? [{ id: 'lab', label: 'Lab' }] : []),
     { id: 'theory',   label: 'Theory'   },
     { id: 'tips',     label: 'Tips'     },
     ...(problem.tabs.solution ? [{ id: 'solution', label: 'Solution' }] : [])
@@ -401,7 +408,7 @@
     }
 
     // Reading and assessment modules have no editor, runner, or drafts — stop here.
-    if (isReading || isAssessment || isDrill || isDeck) return;
+    if (isReading || isAssessment || isDrill || isDeck || isGame) return;
 
     // Restore editor keybinding mode
     vimEnabled = localStorage.getItem(VIM_KEY) === 'true';
@@ -498,10 +505,18 @@
     submissions = [];
     solutionRevealed = false;
     activeTabId = 'problem';
+    activeExplorerHeadingId = '';
     showSubmissions = false;
     outputTab = 'output';
 
-    if (isReading || isAssessment || isDrill || isDeck || !services) return;
+    // The tab body scrolls in a nested element rather than the window, so
+    // SvelteKit's own scroll reset never reaches it. Without this, clicking
+    // Next opens the following problem already scrolled to wherever the
+    // previous one was left — which is the bottom, since that is where the
+    // Next link lives.
+    tabScroll?.scrollTo({ top: 0, behavior: 'auto' });
+
+    if (isReading || isAssessment || isDrill || isDeck || isGame || !services) return;
 
     const svc = services;
     const pid = problemId;
@@ -727,6 +742,9 @@
     liveStatus = null;
     outputTab = 'output';
     if (outputCollapsed) toggleOutput();
+    // Lab modules: bring the visualization forward so the learner watches
+    // training rather than raw telemetry lines scrolling by.
+    if (hasLab) activeTabId = 'lab';
 
     const code = editorRef.getValue();
     const startedAt = Date.now();
@@ -1077,7 +1095,7 @@
   // as…" dialog to someone who just wanted to keep their work.
 
   function onWindowKeydown(e: KeyboardEvent) {
-    if (isReading || isAssessment || isDrill) return;
+    if (isReading || isAssessment || isDrill || isDeck || isGame) return;
     if (!(e.ctrlKey || e.metaKey)) return;
 
     const key = e.key.toLowerCase();
@@ -1153,7 +1171,7 @@
   trackSlug={track.slug}
   problemSlug={problem.slug}
   problemTitle={problem.title}
-  isCoding={!isReading && !isAssessment && !isDrill && !isDeck}
+  isCoding={!isReading && !isAssessment && !isDrill && !isDeck && !isGame}
   flushDraft={flushDraftForTutor}
   language={currentLanguage}
   activeTab={activeTabId}
@@ -1207,6 +1225,24 @@
         kind: 'points',
         title: '+5 pts',
         subtitle: `Drill target met · ${score}/${total}`
+      });
+      void checkForNewAchievements(1400);
+    }}
+  />
+{:else if isGame}
+  <GameView
+    {track}
+    {problem}
+    {prevProblem}
+    {nextProblem}
+    game={problem.game ?? { scenarios: [] }}
+    initiallyCompleted={data.initiallyCompleted}
+    initialProgress={data.initialGameProgress}
+    onPassed={(learned, total) => {
+      toastRef?.show({
+        kind: 'points',
+        title: '+5 pts',
+        subtitle: `Table mastered · ${learned}/${total} scenarios`
       });
       void checkForNewAchievements(1400);
     }}
@@ -1279,6 +1315,13 @@
                   <div class="tab-scroll" bind:this={tabScroll} onscroll={updateExplorerHeadingFromScroll}>
                 {#if activeId === 'problem'}
                   <MarkdownRenderer content={problem.tabs.problem} variant="study" headingPrefix="problem" />
+                {:else if activeId === 'lab' && hasLab && problem.viz}
+                  <RlVizPanel
+                    renderer={problem.viz.renderer}
+                    stdout={latestRun?.result.stdout ?? ''}
+                    running={isRunning || isSubmitting}
+                    runKey={latestRun?.timestamp ?? 0}
+                  />
                 {:else if activeId === 'theory'}
                   <MarkdownRenderer content={problem.tabs.theory} variant="study" headingPrefix="theory" />
                 {:else if activeId === 'tips'}
@@ -1682,14 +1725,14 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    background: #131720;
-    border-right: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border-right: 1px solid rgb(var(--jc-slate-800));
     overflow: hidden;
   }
 
   .problem-header {
     padding: 1rem 1.25rem 0.75rem;
-    border-bottom: 1px solid #1e293b;
+    border-bottom: 1px solid rgb(var(--jc-slate-800));
     flex-shrink: 0;
   }
 
@@ -1731,7 +1774,7 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    background: #0f1117;
+    background: rgb(var(--jc-bg5));
     overflow: hidden;
   }
 
@@ -1739,10 +1782,10 @@
     display: flex;
     align-items: center;
     padding: 0.5rem 0.75rem;
-    border-bottom: 1px solid #1e293b;
+    border-bottom: 1px solid rgb(var(--jc-slate-800));
     flex-shrink: 0;
     gap: 0.5rem;
-    background: #131720;
+    background: rgb(var(--jc-panel));
     flex-wrap: wrap;
   }
 
@@ -1755,8 +1798,8 @@
   .segmented {
     display: inline-flex;
     align-items: stretch;
-    background: #0f1117;
-    border: 1px solid #334155;
+    background: rgb(var(--jc-bg5));
+    border: 1px solid rgb(var(--jc-slate-700));
     border-radius: 6px;
     overflow: hidden;
   }
@@ -1764,41 +1807,41 @@
     padding: 0.3rem 0.65rem;
     font-size: 0.72rem;
     font-weight: 500;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     background: transparent;
     border: none;
-    border-right: 1px solid #1e293b;
+    border-right: 1px solid rgb(var(--jc-slate-800));
     cursor: pointer;
     transition: color 0.1s, background 0.1s;
     white-space: nowrap;
   }
   .segment:last-child { border-right: none; }
   .segment:hover:not(:disabled) {
-    background: #1e293b;
-    color: #e2e8f0;
+    background: rgb(var(--jc-slate-800));
+    color: rgb(var(--jc-slate-200));
   }
   .segment-active {
-    background: #1e3a5f !important;
-    color: #93c5fd !important;
+    background: rgb(var(--jc-blue-900) / 0.8) !important;
+    color: rgb(var(--jc-blue-300)) !important;
   }
   .segment-disabled {
-    color: #475569 !important;
+    color: rgb(var(--jc-slate-600)) !important;
     cursor: not-allowed;
   }
   .advanced-toggle {
     font-size: 0.7rem;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     background: transparent;
-    border: 1px solid #334155;
+    border: 1px solid rgb(var(--jc-slate-700));
     border-radius: 4px;
     padding: 0.25rem 0.55rem;
     cursor: pointer;
     transition: color 0.1s, background 0.1s, border-color 0.1s;
   }
   .advanced-toggle:hover {
-    color: #e2e8f0;
-    background: #1e293b;
-    border-color: #475569;
+    color: rgb(var(--jc-slate-200));
+    background: rgb(var(--jc-slate-800));
+    border-color: rgb(var(--jc-slate-600));
   }
 
   /* ── Advanced panel ── */
@@ -1807,24 +1850,24 @@
     flex-wrap: wrap;
     gap: 0.5rem 1rem;
     padding: 0.5rem 0.75rem;
-    border-bottom: 1px solid #1e293b;
-    background: #0f1623;
+    border-bottom: 1px solid rgb(var(--jc-slate-800));
+    background: rgb(var(--jc-bg2));
   }
   .advanced-field {
     display: inline-flex;
     flex-direction: column;
     gap: 0.2rem;
     font-size: 0.65rem;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     text-transform: uppercase;
     letter-spacing: 0.05em;
   }
   .advanced-field input,
   .advanced-field select {
-    background: #0d1117;
-    border: 1px solid #334155;
+    background: rgb(var(--jc-bg1));
+    border: 1px solid rgb(var(--jc-slate-700));
     border-radius: 4px;
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     padding: 0.25rem 0.5rem;
     font-size: 0.78rem;
     font-variant-numeric: tabular-nums;
@@ -1835,7 +1878,7 @@
   .advanced-field input:focus,
   .advanced-field select:focus {
     outline: none;
-    border-color: #60a5fa;
+    border-color: rgb(var(--jc-blue-400));
   }
   .advanced-field input:disabled {
     opacity: 0.5;
@@ -1854,7 +1897,7 @@
     width: 0.9rem;
     height: 0.9rem;
     padding: 0;
-    accent-color: #22c55e;
+    accent-color: rgb(var(--jc-green-500));
     cursor: pointer;
   }
 
@@ -1865,33 +1908,33 @@
     justify-content: space-between;
     gap: 0.75rem;
     padding: 0.45rem 0.8rem;
-    background: #422006;
-    color: #fde68a;
-    border-bottom: 1px solid #b45309;
+    background: rgb(var(--jc-yellow-950));
+    color: rgb(var(--jc-amber-200));
+    border-bottom: 1px solid rgb(var(--jc-amber-700));
     font-size: 0.75rem;
   }
   .docker-banner a {
-    color: #fcd34d;
+    color: rgb(var(--jc-amber-300));
     text-decoration: underline;
   }
   .docker-banner a:hover {
-    color: #fde68a;
+    color: rgb(var(--jc-amber-200));
   }
   .docker-banner-reason {
-    color: #fcd34d;
+    color: rgb(var(--jc-amber-300));
     opacity: 0.85;
   }
   .docker-banner-dismiss {
     background: transparent;
     border: none;
-    color: #fcd34d;
+    color: rgb(var(--jc-amber-300));
     font-size: 1.1rem;
     line-height: 1;
     cursor: pointer;
     padding: 0 0.35rem;
   }
   .docker-banner-dismiss:hover {
-    color: #fde68a;
+    color: rgb(var(--jc-amber-200));
   }
 
   .editor-area {
@@ -1903,7 +1946,7 @@
   .output-resizer {
     flex-shrink: 0;
     height: 6px;
-    background: #1e293b;
+    background: rgb(var(--jc-slate-800));
     cursor: row-resize;
     position: relative;
     display: flex;
@@ -1912,7 +1955,7 @@
     transition: background 0.15s;
   }
   .output-resizer:hover {
-    background: #2d3f5e;
+    background: rgb(var(--jc-slate-700) / 0.8);
   }
 
   .output-toggle {
@@ -1923,9 +1966,9 @@
     padding: 0 0.4rem;
     height: 18px;
     font-size: 0.65rem;
-    color: #64748b;
-    background: #131720;
-    border: 1px solid #2d3748;
+    color: rgb(var(--jc-slate-500));
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-700) / 0.85);
     border-radius: 3px;
     cursor: pointer;
     white-space: nowrap;
@@ -1934,8 +1977,8 @@
     align-items: center;
   }
   .output-toggle:hover {
-    color: #94a3b8;
-    border-color: #475569;
+    color: rgb(var(--jc-slate-400));
+    border-color: rgb(var(--jc-slate-600));
   }
 
   .output-area {
@@ -1953,15 +1996,15 @@
     border-radius: 4px;
     font-size: 1rem;
     line-height: 1;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     background: transparent;
-    border: 1px solid #334155;
+    border: 1px solid rgb(var(--jc-slate-700));
     cursor: pointer;
     transition: background 0.1s, color 0.1s;
   }
   :global(.zoom-btn:hover:not(:disabled)) {
-    background: #1e293b;
-    color: #e2e8f0;
+    background: rgb(var(--jc-slate-800));
+    color: rgb(var(--jc-slate-200));
   }
   :global(.zoom-btn:disabled) {
     opacity: 0.3;
@@ -1971,7 +2014,7 @@
     min-width: 2rem;
     text-align: center;
     font-size: 0.7rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-variant-numeric: tabular-nums;
   }
 
@@ -1982,30 +2025,30 @@
     gap: 0.35rem;
     padding: 0.15rem 0.5rem;
     border-radius: 9999px;
-    border: 1px solid #1e293b;
-    background: #0f1117;
+    border: 1px solid rgb(var(--jc-slate-800));
+    background: rgb(var(--jc-bg5));
     font-size: 0.68rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     white-space: nowrap;
     transition: color 0.15s, border-color 0.15s;
   }
-  .save-chip:hover { color: #cbd5e1; border-color: #334155; }
+  .save-chip:hover { color: rgb(var(--jc-slate-300)); border-color: rgb(var(--jc-slate-700)); }
 
   .save-dot {
     width: 0.375rem;
     height: 0.375rem;
     border-radius: 9999px;
-    background: #475569;
+    background: rgb(var(--jc-slate-600));
     flex-shrink: 0;
   }
 
   .save-clean .save-dot,
-  .save-saved .save-dot  { background: #4ade80; }
-  .save-dirty            { color: #fbbf24; border-color: #713f12; }
-  .save-dirty .save-dot  { background: #fbbf24; }
-  .save-saving .save-dot { background: #60a5fa; animation: save-pulse 1s ease-in-out infinite; }
-  .save-error            { color: #fca5a5; border-color: #7f1d1d; }
-  .save-error .save-dot  { background: #f87171; }
+  .save-saved .save-dot  { background: rgb(var(--jc-green-400)); }
+  .save-dirty            { color: rgb(var(--jc-amber-400)); border-color: rgb(var(--jc-yellow-900)); }
+  .save-dirty .save-dot  { background: rgb(var(--jc-amber-400)); }
+  .save-saving .save-dot { background: rgb(var(--jc-blue-400)); animation: save-pulse 1s ease-in-out infinite; }
+  .save-error            { color: rgb(var(--jc-red-300)); border-color: rgb(var(--jc-red-900)); }
+  .save-error .save-dot  { background: rgb(var(--jc-red-400)); }
 
   @keyframes save-pulse { 50% { opacity: 0.3; } }
 
@@ -2017,8 +2060,8 @@
     right: 0;
     min-width: 320px;
     max-height: 280px;
-    background: #1a1f2e;
-    border: 1px solid #2d3748;
+    background: rgb(var(--jc-bg6));
+    border: 1px solid rgb(var(--jc-slate-700) / 0.85);
     border-radius: 6px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
     overflow-y: auto;
@@ -2029,7 +2072,7 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.5rem 0.75rem;
-    border-bottom: 1px solid #1e293b;
+    border-bottom: 1px solid rgb(var(--jc-slate-800));
   }
 
   .submission-row:last-child {
@@ -2037,7 +2080,7 @@
   }
 
   .submission-row:hover {
-    background: #1e2535;
+    background: rgb(var(--jc-bg6));
   }
 
   /* ── Solution gate ── */
@@ -2063,13 +2106,13 @@
   .solution-gate-title {
     font-size: 1.1rem;
     font-weight: 600;
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     margin-bottom: 0.75rem;
   }
 
   .solution-gate-body {
     font-size: 0.85rem;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     line-height: 1.6;
     margin-bottom: 1.5rem;
   }
@@ -2083,14 +2126,14 @@
   /* ── Solution code section ── */
   .solution-code-section {
     padding: 0 1.25rem 1.5rem;
-    border-top: 1px solid #1e293b;
+    border-top: 1px solid rgb(var(--jc-slate-800));
     margin-top: 0.5rem;
   }
 
   .solution-code-title {
     font-size: 0.9rem;
     font-weight: 600;
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     padding: 1rem 0 0.75rem;
   }
 
@@ -2103,19 +2146,19 @@
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     margin-bottom: 0.35rem;
   }
 
   .solution-code-pre {
-    background: #0d1117;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-bg1));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 6px;
     padding: 0.85rem 1rem;
     overflow-x: auto;
     font-size: 0.8rem;
     line-height: 1.6;
-    color: #c9d1d9;
+    color: rgb(var(--jc-slate-300));
     white-space: pre;
   }
 </style>

@@ -11,9 +11,9 @@ def forward(self, x, cos, sin):
 
 Two things must be exactly right.
 
-**The residual adds the *unnormalized* `x`.** `x + sublayer(norm(x))`, never `norm(x) + sublayer(norm(x))`. The whole benefit of pre-norm is that the residual stream is an unobstructed additive path from input to output; normalizing what flows into the addition destroys it.
+**Pitfall:** The residual adds the *unnormalized* `x` — `x + sublayer(norm(x))`, never `norm(x) + sublayer(norm(x))`. The whole benefit of pre-norm is that the residual stream is an unobstructed additive path from input to output; normalizing what flows into the addition destroys it.
 
-**Each sublayer gets its own norm.** Reusing one norm module for both positions ties their learned scales together. It trains — slightly worse — and is nearly invisible, which is what makes it a good seeded bug.
+**Gotcha:** Each sublayer gets its own norm. Reusing one norm module for both positions ties their learned scales together. It trains — slightly worse — and is nearly invisible, which is what makes it a good seeded bug.
 
 ## The model
 
@@ -26,7 +26,7 @@ def forward(self, ids):
     return x @ self.embed.weight.T  # tied head
 ```
 
-**The final norm is not optional.** The residual stream's magnitude grows with depth in a pre-norm model, so without a final normalization the logits are scaled by an arbitrary depth-dependent factor. Everything still trains; quality is quietly worse. Omitting it is the single most common seeded bug in a debug-the-transformer interview.
+**Pitfall (the final norm is not optional):** The residual stream's magnitude grows with depth in a pre-norm model, so without a final normalization the logits are scaled by an arbitrary depth-dependent factor. Everything still trains; quality is quietly worse. Omitting it is the single most common seeded bug in a debug-the-transformer interview.
 
 **Weight tying** as `x @ self.embed.weight.T`. Because it is the same tensor, the gradient it receives is the sum of the embedding-lookup path and the output-projection path — the branch-sum rule showing up in production code.
 
@@ -47,9 +47,9 @@ x, y = tokens[:-1], tokens[1:]
 loss = F.cross_entropy(model(x).reshape(-1, V), y.reshape(-1))
 ```
 
-**Do not do both.** A double shift makes the model predict two tokens ahead; loss plateaus around 3–4 and generation is subtly wrong forever.
+**Pitfall:** Do not do both. A double shift makes the model predict two tokens ahead; loss plateaus around 3–4 and generation is subtly wrong forever.
 
-Note also that `F.cross_entropy` does *not* shift anything for you. That is a persistent myth, and it is worth being sure about because an interviewer may float it to see whether you know.
+**Gotcha:** `F.cross_entropy` does *not* shift anything for you. That is a persistent myth, and it is worth being sure about because an interviewer may float it to see whether you know.
 
 ## The initialization check
 
@@ -60,7 +60,7 @@ Note also that `F.cross_entropy` does *not* shift anything for you. That is a pe
 | 128,000 | 11.76 |
 | 256,000 | 12.45 |
 
-At step 0 the model is uninformative, so its best output is uniform and its cross-entropy is $\ln V$.
+**Key idea:** At step 0 the model is uninformative, so its best output is uniform and its cross-entropy is $\ln V$.
 
 Diagnosing from the deviation:
 
@@ -70,9 +70,9 @@ Diagnosing from the deviation:
 
 ## Overfitting one batch
 
-The second-fastest diagnostic. Take one batch, turn off dropout and weight decay, and train until the loss is essentially zero. A correct model memorizes a small sequence within a few hundred steps.
-
-If it cannot, the bug is in the model or the optimizer, not the data. This eliminates half the search space in about a minute of compute, and saying so unprompted in an interview is a strong signal — it is what a person who has actually debugged training runs does first.
+> **Key idea:** The second-fastest diagnostic. Take one batch, turn off dropout and weight decay, and train until the loss is essentially zero. A correct model memorizes a small sequence within a few hundred steps.
+>
+> If it cannot, the bug is in the model or the optimizer, not the data. This eliminates half the search space in about a minute of compute, and saying so unprompted in an interview is a strong signal — it is what a person who has actually debugged training runs does first.
 
 ## Initialization
 

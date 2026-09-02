@@ -108,8 +108,8 @@
 
 <style>
   .card-stage {
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 12px;
     padding: 1.5rem;
     display: flex;
@@ -136,21 +136,21 @@
     text-transform: uppercase;
     border-radius: 999px;
     padding: 0.15rem 0.55rem;
-    border: 1px solid #334155;
-    color: #94a3b8;
+    border: 1px solid rgb(var(--jc-slate-700));
+    color: rgb(var(--jc-slate-400));
   }
   .context-chip {
-    color: #93c5fd;
-    border-color: rgba(59, 130, 246, 0.4);
-    background: rgba(59, 130, 246, 0.1);
+    color: rgb(var(--jc-blue-300));
+    border-color: rgb(var(--jc-blue-500) / 0.4);
+    background: rgb(var(--jc-blue-500) / 0.1);
   }
   .new-chip {
-    color: #fbbf24;
-    border-color: rgba(251, 191, 36, 0.4);
-    background: rgba(251, 191, 36, 0.1);
+    color: rgb(var(--jc-amber-400));
+    border-color: rgb(var(--jc-amber-400) / 0.4);
+    background: rgb(var(--jc-amber-400) / 0.1);
   }
   .card-position {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.78rem;
   }
   .card-face {
@@ -160,23 +160,23 @@
     font-size: 1.15rem;
   }
   .card-back {
-    border-top: 1px solid #1e293b;
+    border-top: 1px solid rgb(var(--jc-slate-800));
     padding-top: 1rem;
   }
   .card-source {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.78rem;
     margin-top: 0.75rem;
   }
   .card-hint {
-    border-left: 3px solid #f59e0b;
-    background: rgba(245, 158, 11, 0.08);
+    border-left: 3px solid rgb(var(--jc-amber-500));
+    background: rgb(var(--jc-amber-500) / 0.08);
     border-radius: 8px;
     padding: 0.7rem 0.9rem;
   }
   .reveal-button {
-    background: #2563eb;
-    border: 1px solid #3b82f6;
+    background: rgb(var(--jc-blue-600));
+    border: 1px solid rgb(var(--jc-blue-500));
     color: white;
     border-radius: 8px;
     padding: 0.75rem 1rem;
@@ -184,20 +184,20 @@
     cursor: pointer;
   }
   .reveal-button:hover {
-    background: #1d4ed8;
+    background: rgb(var(--jc-blue-700));
   }
   .ghost-button {
     align-self: flex-start;
     background: transparent;
-    border: 1px solid #334155;
-    color: #cbd5e1;
+    border: 1px solid rgb(var(--jc-slate-700));
+    color: rgb(var(--jc-slate-300));
     border-radius: 8px;
     padding: 0.4rem 0.7rem;
     font-size: 0.82rem;
     cursor: pointer;
   }
   .ghost-button:hover {
-    border-color: #475569;
+    border-color: rgb(var(--jc-slate-600));
   }
   .grade-row {
     display: grid;
@@ -213,17 +213,17 @@
     padding: 0.65rem 0.5rem;
     font-weight: 700;
     cursor: pointer;
-    border: 1px solid #334155;
-    background: #0f1117;
-    color: #e2e8f0;
+    border: 1px solid rgb(var(--jc-slate-700));
+    background: rgb(var(--jc-bg5));
+    color: rgb(var(--jc-slate-200));
   }
   .grade-button:hover {
-    border-color: #64748b;
+    border-color: rgb(var(--jc-slate-500));
   }
-  .grade-again { border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
-  .grade-hard  { border-color: rgba(245, 158, 11, 0.45); color: #fcd34d; }
-  .grade-good  { border-color: rgba(34, 197, 94, 0.45); color: #86efac; }
-  .grade-easy  { border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; }
+  .grade-again { border-color: rgb(var(--jc-red-500) / 0.45); color: rgb(var(--jc-red-300)); }
+  .grade-hard  { border-color: rgb(var(--jc-amber-500) / 0.45); color: rgb(var(--jc-amber-300)); }
+  .grade-good  { border-color: rgb(var(--jc-green-500) / 0.45); color: rgb(var(--jc-green-300)); }
+  .grade-easy  { border-color: rgb(var(--jc-sky-400) / 0.45); color: rgb(var(--jc-sky-300)); }
   .grade-label {
     font-size: 0.95rem;
   }
@@ -233,19 +233,19 @@
     gap: 0.35rem;
     font-size: 0.7rem;
     font-weight: 500;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
   }
   .grade-interval {
     font-variant-numeric: tabular-nums;
   }
   .stage-hint {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.8rem;
     margin: 0;
   }
   kbd {
-    background: #1e293b;
-    border: 1px solid #334155;
+    background: rgb(var(--jc-slate-800));
+    border: 1px solid rgb(var(--jc-slate-700));
     border-radius: 4px;
     padding: 0.05rem 0.3rem;
     font-size: 0.7rem;

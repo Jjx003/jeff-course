@@ -37,15 +37,15 @@
 
 <style>
   button {
-    color: #94a3b8; /* slate-400 */
+    color: rgb(var(--jc-slate-400)); /* slate-400 */
     background: transparent;
   }
   button:hover {
-    color: #e2e8f0; /* slate-200 */
-    background: #1e293b; /* slate-800 */
+    color: rgb(var(--jc-slate-200)); /* slate-200 */
+    background: rgb(var(--jc-slate-800)); /* slate-800 */
   }
   button.active {
-    color: #60a5fa; /* accent-400 */
-    background: #1e3a5f; /* custom dark blue */
+    color: rgb(var(--jc-blue-400)); /* accent-400 */
+    background: rgb(var(--jc-blue-900) / 0.8); /* custom dark blue */
   }
 </style>

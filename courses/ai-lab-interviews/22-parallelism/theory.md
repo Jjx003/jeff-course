@@ -1,5 +1,17 @@
 # Collective Operations
 
+## The problem parallelism is solving
+
+A frontier model does not fit on one GPU, and even when it does, one GPU would take years. So the work gets split across hundreds or thousands of them — and the moment you split it, the pieces have to talk. Every parallelism strategy in this module is a different answer to two questions: what gets split, and what has to be communicated as a result.
+
+That second cost is the one that decides everything. A GPU can do around $10^{15}$ arithmetic operations per second but move only around $10^{12}$ bytes per second between devices. Communication is roughly a thousand times more expensive than arithmetic, per unit of data, so a strategy that halves compute while doubling communication is a loss. Judging a parallelism scheme means counting bytes on the wire, not FLOPs.
+
+The vocabulary for that counting is a small set of **collective operations** — standard communication patterns that every device participates in together. Learn these six and every strategy later in the module is describable in one sentence.
+
+A note on the table: $N$ is the size of the tensor involved and $P$ is the number of devices. The recurring $(P-1)/P$ factor is not an accident — it is what an optimal ring implementation achieves, where each device sends its data onward in $P-1$ hops rather than everything going through one place. It approaches 1 for large $P$, so a good mental model is that an all-reduce costs about $2N$ and an all-gather about $N$.
+
+![Four rows, one per collective, each showing what three GPUs hold before and after: broadcast, all-reduce, all-gather and reduce-scatter.](/courses/ai-lab-interviews/collectives.svg)
+
 | Operation | Effect | Volume moved per device |
 |---|---|---|
 | **broadcast** | one device's tensor to all | $N$ |
@@ -11,7 +23,7 @@
 
 Ring all-reduce achieves the bandwidth-optimal $2N(P-1)/P$ by decomposing into a reduce-scatter followed by an all-gather. Each device sends and receives $N/P$ bytes in each of $2(P-1)$ steps.
 
-**The identity to state out loud:** all-reduce = reduce-scatter + all-gather. It is why ZeRO stage 2 is nearly free.
+**Key idea (the identity to state out loud):** all-reduce = reduce-scatter + all-gather. It is why ZeRO stage 2 is nearly free.
 
 # Data Parallelism
 
@@ -42,7 +54,7 @@ For $Y = \mathrm{GeLU}(XA)B$:
 - Split $A$ **column-wise**: $A = [A_1, A_2]$. Each device computes $\mathrm{GeLU}(XA_i)$ independently — no communication, because GeLU is elementwise and each column block is self-contained.
 - Split $B$ **row-wise** to match: $B = [B_1; B_2]$. Each device computes $\mathrm{GeLU}(XA_i)B_i$, and one all-reduce sums the partial results.
 
-**One all-reduce per FFN.** Splitting $A$ row-wise instead would force a communication *before* the nonlinearity, doubling the collectives. The column-then-row pairing is the whole trick, and being able to explain why is a strong signal.
+**Key idea:** One all-reduce per FFN. Splitting $A$ row-wise instead would force a communication *before* the nonlinearity, doubling the collectives. The column-then-row pairing is the whole trick, and being able to explain why is a strong signal.
 
 ## Attention
 
@@ -106,11 +118,11 @@ For an interview, that ordering plus the reason for each step is a complete answ
 
 ## Worked: 70B on 8x80 GB
 
-Training state at 16 bytes per parameter: 1.12 TB. Available: 640 GB. It does not fit.
-
-- **TP 8 alone:** parameters and optimizer state split 8 ways gives 140 GB per device. Still over.
-- **TP 8 + ZeRO-1:** the optimizer state is already sharded by TP; ZeRO adds little on top of a pure-TP group.
-- **LoRA instead:** frozen base at 140 GB in bf16, split 2 ways by TP, plus tiny adapter state. Fits comfortably, and is what almost everyone actually does on a single node.
-- **Full fine-tuning realistically needs multiple nodes**, with pipeline parallelism across them.
+> **Worked example:** Training state at 16 bytes per parameter: 1.12 TB. Available: 640 GB. It does not fit.
+>
+> - **TP 8 alone:** parameters and optimizer state split 8 ways gives 140 GB per device. Still over.
+> - **TP 8 + ZeRO-1:** the optimizer state is already sharded by TP; ZeRO adds little on top of a pure-TP group.
+> - **LoRA instead:** frozen base at 140 GB in bf16, split 2 ways by TP, plus tiny adapter state. Fits comfortably, and is what almost everyone actually does on a single node.
+> - **Full fine-tuning realistically needs multiple nodes**, with pipeline parallelism across them.
 
 For **inference**, the same 70B is 140 GB in bf16 — two GPUs on capacity, four in practice once the KV cache is accounted for.

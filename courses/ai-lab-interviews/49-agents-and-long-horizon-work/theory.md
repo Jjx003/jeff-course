@@ -6,11 +6,11 @@ If a task takes $n$ steps and each succeeds independently with probability $p$, 
 
 ![Two panels. Left: end-to-end success against number of steps, for per-step reliability 90, 95, 99 and 99.9 percent, with a dashed line at 50 percent that the 99 percent curve crosses near step 70. Right: the per-step error budget required to hit 50, 90 and 99 percent end-to-end success, against task horizon on log axes, falling to about 0.1 percent for a 100-step task at 90 percent.](/courses/ai-lab-interviews/agent-horizon.svg)
 
-99% per step is a coin flip by step 70. To finish a 100-step task nine times in ten you need a per-step error budget around 0.1%. No amount of prompt engineering closes a gap of that size.
+**Key idea:** 99% per step is a coin flip by step 70. To finish a 100-step task nine times in ten you need a per-step error budget around 0.1%. No amount of prompt engineering closes a gap of that size.
 
-**The honest caveat, which is also the interesting part:** steps are not independent. Errors correlate — one bad decision poisons the observations that follow — which makes it worse than the model suggests. But a model that *notices and recovers* converts some failures back into successes, which makes it better. Those two effects are why the real question is not "how accurate is each step" but "what happens after a step goes wrong."
+**Gotcha (the honest caveat, which is also the interesting part):** steps are not independent. Errors correlate — one bad decision poisons the observations that follow — which makes it worse than the model suggests. But a model that *notices and recovers* converts some failures back into successes, which makes it better. Those two effects are why the real question is not "how accurate is each step" but "what happens after a step goes wrong."
 
-That reframing is the single most useful thing in this module. It says the engineering effort should go into **recovery**, not accuracy:
+**Key idea:** That reframing is the single most useful thing in this module. It says the engineering effort should go into **recovery**, not accuracy:
 
 - **Checkpoint** so a failure costs one segment rather than the whole run.
 - **Verify** cheaply and often — a test suite, a type checker, a schema — so errors surface one step after they happen rather than forty.
@@ -36,7 +36,7 @@ Every step appends observations. Tool outputs are verbose — a file listing, a 
 - **Return less.** The largest wins are usually in tool design: return the twenty relevant lines, not the whole file. This is unglamorous and it is where most of the improvement lives.
 - **Isolate.** Give a sub-task its own fresh context and return only its conclusion. The parent never sees the sub-task's noise.
 
-"Context engineering" is a fashionable phrase for an ordinary engineering discipline: deciding what information is in front of the model at each step, and paying attention to the fact that this is a budget.
+**Aside:** "Context engineering" is a fashionable phrase for an ordinary engineering discipline: deciding what information is in front of the model at each step, and paying attention to the fact that this is a budget.
 
 # Training for It
 

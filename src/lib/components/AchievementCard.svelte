@@ -79,14 +79,14 @@
     align-items: flex-start;
     gap: 0.85rem;
     padding: 1rem;
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 10px;
     transition: border-color 0.15s, transform 0.15s;
   }
   .ach-card.unlocked {
-    border-color: rgba(96, 165, 250, 0.35);
-    background: linear-gradient(180deg, rgba(96, 165, 250, 0.05), transparent);
+    border-color: rgb(var(--jc-blue-400) / 0.35);
+    background: linear-gradient(180deg, rgb(var(--jc-blue-400) / 0.05), transparent);
   }
   .ach-card:hover {
     transform: translateY(-1px);
@@ -100,14 +100,14 @@
     height: 38px;
     flex-shrink: 0;
     border-radius: 8px;
-    background: #1a1f2e;
-    color: #64748b;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-bg6));
+    color: rgb(var(--jc-slate-500));
+    border: 1px solid rgb(var(--jc-slate-800));
   }
   .ach-card.unlocked .ach-icon {
-    background: rgba(96, 165, 250, 0.12);
-    color: #60a5fa;
-    border-color: rgba(96, 165, 250, 0.3);
+    background: rgb(var(--jc-blue-400) / 0.12);
+    color: rgb(var(--jc-blue-400));
+    border-color: rgb(var(--jc-blue-400) / 0.3);
   }
 
   .ach-body {
@@ -124,38 +124,38 @@
   .ach-title {
     font-size: 0.92rem;
     font-weight: 600;
-    color: #cbd5e1;
+    color: rgb(var(--jc-slate-300));
   }
   .ach-card.unlocked .ach-title {
-    color: #f1f5f9;
+    color: rgb(var(--jc-slate-100));
   }
   .ach-date {
     font-size: 0.66rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     white-space: nowrap;
   }
   .ach-desc {
     font-size: 0.78rem;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     line-height: 1.4;
   }
 
   .ach-progress {
     margin-top: 0.6rem;
     height: 4px;
-    background: #1a1f2e;
+    background: rgb(var(--jc-bg6));
     border-radius: 999px;
     overflow: hidden;
   }
   .ach-progress-bar {
     height: 100%;
-    background: linear-gradient(90deg, #2563eb, #60a5fa);
+    background: linear-gradient(90deg, rgb(var(--jc-blue-600)), rgb(var(--jc-blue-400)));
     transition: width 600ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   .ach-progress-label {
     margin-top: 0.3rem;
     font-size: 0.65rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-variant-numeric: tabular-nums;
   }
 </style>

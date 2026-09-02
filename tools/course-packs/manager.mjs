@@ -10,7 +10,7 @@ const cwd = process.cwd();
 const manifestPath = process.env.COURSE_PACKS_MANIFEST ?? path.join(cwd, 'data', 'course-packs.yaml');
 const repoDir = process.env.COURSE_PACKS_DIR ?? path.join(cwd, 'data', 'course-packs', 'repos');
 
-const MODULE_TYPES = new Set(['coding', 'reading', 'quiz', 'test', 'drill', 'flashcards']);
+const MODULE_TYPES = new Set(['coding', 'reading', 'quiz', 'test', 'drill', 'flashcards', 'game']);
 const LANGUAGES = new Set(['python', 'cpp']);
 const DIFFICULTIES = new Set(['beginner', 'intermediate', 'advanced']);
 const QUESTION_TYPES = new Set(['multiple_choice', 'true_false', 'parametric']);
@@ -22,6 +22,7 @@ const MODULE_ARTIFACTS = new Set([
   'quiz.yaml',
   'drill.yaml',
   'cards.yaml',
+  'game.yaml',
   'requirements.txt',
   'starter'
 ]);
@@ -243,6 +244,120 @@ function validateRuntime(runtime, filePath, issues) {
   }
 }
 
+// ── Rendered-math audit ───────────────────────────────────────────────────
+//
+// The markdown pipeline treats single `$...$` as inline math, so prose with
+// two currency amounts in one paragraph ("The pot is $13 and he bets $8")
+// silently renders as mangled italics. This audit simulates remark-math's
+// pairing over every markdown-rendered surface and warns on spans that read
+// as accidental currency. Authors escape literal dollars as `\$` (in YAML
+// double-quoted strings: `\\$`).
+//
+// Heuristic, so findings are warnings, not errors. GFM table rows are skipped
+// because cells are parsed individually — a single `$` per cell is safe.
+
+function mathParagraphs(text) {
+  const noFences = String(text).replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
+  return noFences
+    .split(/\n\s*\n/)
+    .map((par) => par.split('\n').filter((line) => !/^\s*\|/.test(line)).join('\n'))
+    .filter((par) => par.includes('$'));
+}
+
+function accidentalMathSpans(par) {
+  const positions = [];
+  for (let i = 0; i < par.length; i++) {
+    if (par[i] !== '$') continue;
+    if (i > 0 && (par[i - 1] === '\\' || par[i - 1] === '$')) continue;
+    if (par[i + 1] === '$') continue;
+    positions.push(i);
+  }
+  const spans = [];
+  let open = -1;
+  for (const i of positions) {
+    if (open === -1) {
+      // An opener must be followed by a non-space character…
+      if (par[i + 1] && !/\s/.test(par[i + 1])) open = i;
+    } else {
+      // …but the next dollar closes the span unconditionally (observed
+      // remark-math behavior: "$13 and Vera bet $8" pairs at the second $).
+      spans.push(par.slice(open + 1, i).trim());
+      open = -1;
+    }
+  }
+  // Accidental = starts with a digit and contains prose — a space followed by
+  // a word of 3+ letters — with none of LaTeX's machinery. Intended math like
+  // `$q$`, `$bx + cy$`, `$6LSd$`, and `$12 - 3 = 9$` all pass.
+  return spans.filter(
+    (s) => /^\d/.test(s) && /\s[A-Za-z]{3,}\b/.test(s) && !/[\\{}^_]/.test(s)
+  );
+}
+
+function auditRenderedMath(label, text, warnings) {
+  if (typeof text !== 'string' || !text.includes('$')) return;
+  for (const par of mathParagraphs(text)) {
+    for (const span of accidentalMathSpans(par)) {
+      warnings.push(
+        `${label}: "$${span.slice(0, 60).replace(/\n/g, ' ')}$" renders as math — escape currency as \\$ (in double-quoted YAML: \\\\$)`
+      );
+    }
+  }
+}
+
+function auditModuleMath(moduleDir, type, warnings) {
+  for (const name of ['problem.md', 'theory.md', 'tips.md', 'solution.md']) {
+    const p = path.join(moduleDir, name);
+    if (fs.existsSync(p)) auditRenderedMath(displayPath(p), fs.readFileSync(p, 'utf8'), warnings);
+  }
+  const yamlAudits = [];
+  const tpl = (t) => String(t ?? '').replace(/\{\{[^}]*\}\}/g, '7');
+  if (type === 'quiz' || type === 'test') {
+    const quiz = safeAuditYaml(path.join(moduleDir, 'quiz.yaml'));
+    (quiz?.questions ?? []).forEach((q, i) => {
+      yamlAudits.push([`quiz.yaml q[${i}].stem`, tpl(q.stem)]);
+      (q.options ?? []).forEach((o, j) => yamlAudits.push([`quiz.yaml q[${i}].options[${j}]`, String(o)]));
+      yamlAudits.push([`quiz.yaml q[${i}].explanation`, tpl(q.explanation)]);
+      yamlAudits.push([`quiz.yaml q[${i}].stem_template`, tpl(q.stem_template)]);
+      yamlAudits.push([`quiz.yaml q[${i}].explanation_template`, tpl(q.explanation_template)]);
+    });
+  } else if (type === 'drill') {
+    const drill = safeAuditYaml(path.join(moduleDir, 'drill.yaml'));
+    (drill?.items ?? []).forEach((it, i) => {
+      yamlAudits.push([`drill.yaml item[${i}].prompt_template`, tpl(it.prompt_template)]);
+      yamlAudits.push([`drill.yaml item[${i}].explanation_template`, tpl(it.explanation_template)]);
+    });
+  } else if (type === 'flashcards') {
+    const deck = safeAuditYaml(path.join(moduleDir, 'cards.yaml'));
+    (deck?.cards ?? []).forEach((c, i) => {
+      yamlAudits.push([`cards.yaml card[${i}].front`, c.front]);
+      yamlAudits.push([`cards.yaml card[${i}].back`, c.back]);
+      yamlAudits.push([`cards.yaml card[${i}].hint`, c.hint]);
+    });
+  } else if (type === 'game') {
+    const game = safeAuditYaml(path.join(moduleDir, 'game.yaml'));
+    (game?.scenarios ?? []).forEach((s) => {
+      (s.learn ?? []).forEach((st, i) => {
+        yamlAudits.push([`game.yaml ${s.id}.learn[${i}].say`, st.say]);
+        yamlAudits.push([`game.yaml ${s.id}.learn[${i}].check.prompt`, st.check?.prompt]);
+        yamlAudits.push([`game.yaml ${s.id}.learn[${i}].check.hint`, st.check?.hint]);
+      });
+      yamlAudits.push([`game.yaml ${s.id}.decision.prompt`, s.decision?.prompt]);
+      (s.decision?.options ?? []).forEach((o, i) => yamlAudits.push([`game.yaml ${s.id}.options[${i}].why`, o.why]));
+      yamlAudits.push([`game.yaml ${s.id}.note`, s.note]);
+    });
+  }
+  const dirLabel = displayPath(moduleDir);
+  for (const [field, text] of yamlAudits) auditRenderedMath(`${dirLabel}/${field}`, text, warnings);
+}
+
+function safeAuditYaml(filePath) {
+  try {
+    return yaml.load(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null; // parse errors are reported by the structural validators
+  }
+}
+
 function validateMetadata(meta, filePath, kind, issues) {
   requireString(meta.title, filePath, 'title', issues);
   requireString(meta.slug, filePath, 'slug', issues);
@@ -258,6 +373,27 @@ function validateMetadata(meta, filePath, kind, issues) {
   if (kind === 'module') {
     optionalNumber(meta.estimatedMinutes, filePath, 'estimatedMinutes', issues, { min: 1 });
     validateRuntime(meta.runtime, filePath, issues);
+    validateViz(meta, filePath, issues);
+  }
+}
+
+// Keep in sync with `VizRenderer` in src/lib/types/course.ts and the
+// renderer dispatch in src/lib/components/rl/RlVizPanel.svelte.
+const VIZ_RENDERERS = new Set(['curves', 'bandit', 'gridworld', 'cartpole', 'lm-samples']);
+
+function validateViz(meta, filePath, issues) {
+  if (meta.viz === undefined) return;
+  if (!isObject(meta.viz)) {
+    issues.push(diagnostic(filePath, 'viz', 'expected an object'));
+    return;
+  }
+  if ((meta.type ?? 'coding') !== 'coding') {
+    issues.push(diagnostic(filePath, 'viz', 'only coding modules support a viz block'));
+  }
+  if (!VIZ_RENDERERS.has(meta.viz.renderer)) {
+    issues.push(
+      diagnostic(filePath, 'viz.renderer', `unknown renderer "${meta.viz.renderer}" (expected one of: ${[...VIZ_RENDERERS].join(', ')})`)
+    );
   }
 }
 
@@ -370,6 +506,27 @@ function validateDrill(filePath, issues) {
       if (ids.has(item.id)) issues.push(diagnostic(filePath, `${base}.id`, `duplicate drill item id "${item.id}"`));
       ids.add(item.id);
     }
+    optionalNumber(item.weight, filePath, `${base}.weight`, issues, { min: 0 });
+
+    if (item.kind === 'chess') {
+      // Board-vision item: the generator produces prompt, board, and answer.
+      if (
+        requireString(item.generator, filePath, `${base}.generator`, issues) &&
+        !CHESS_DRILL_GENERATORS.has(item.generator)
+      ) {
+        issues.push(
+          diagnostic(filePath, `${base}.generator`, `unknown chess generator "${item.generator}" (expected one of: ${[...CHESS_DRILL_GENERATORS].join(', ')})`)
+        );
+      }
+      if (item.options !== undefined && !isObject(item.options)) {
+        issues.push(diagnostic(filePath, `${base}.options`, 'expected an object'));
+      }
+      return;
+    }
+    if (item.kind !== undefined && item.kind !== 'numeric') {
+      issues.push(diagnostic(filePath, `${base}.kind`, 'expected "numeric" or "chess"'));
+    }
+
     requireString(item.prompt_template, filePath, `${base}.prompt_template`, issues);
     validateParamRanges(item.params, filePath, `${base}.params`, issues);
     requireString(item.correct_formula, filePath, `${base}.correct_formula`, issues);
@@ -379,6 +536,76 @@ function validateDrill(filePath, issues) {
       requireString(item.explanation_template, filePath, `${base}.explanation_template`, issues);
     }
   });
+}
+
+// Keep in sync with CHESS_DRILL_GENERATORS in src/lib/chess/drills.ts.
+const CHESS_DRILL_GENERATORS = new Set([
+  'square_color',
+  'find_square',
+  'name_square',
+  'line_vision',
+  'knight_reach',
+  'knight_path',
+  'notation_pick',
+  'blindfold_square',
+  'count_attackers',
+  'is_defended',
+  'material_count',
+  'square_of_pawn'
+]);
+
+const SQUARE_RE = /^[a-h][1-8]$/;
+const ARROW_RE = /^[a-h][1-8]\s*-\s*[a-h][1-8]$/;
+
+/** Structural FEN sanity: 8 ranks of 8, legal piece letters, one king each. */
+function validateFenString(fen, filePath, field, issues) {
+  if (!requireString(fen, filePath, field, issues)) return;
+  const parts = fen.trim().split(/\s+/);
+  const ranks = parts[0].split('/');
+  if (ranks.length !== 8) {
+    issues.push(diagnostic(filePath, field, 'FEN must have 8 ranks separated by "/"'));
+    return;
+  }
+  let whiteKings = 0;
+  let blackKings = 0;
+  for (const rank of ranks) {
+    let files = 0;
+    for (const ch of rank) {
+      if (ch >= '1' && ch <= '8') files += Number(ch);
+      else if ('pnbrqkPNBRQK'.includes(ch)) {
+        files += 1;
+        if (ch === 'K') whiteKings += 1;
+        if (ch === 'k') blackKings += 1;
+      } else {
+        issues.push(diagnostic(filePath, field, `invalid FEN character "${ch}"`));
+        return;
+      }
+    }
+    if (files !== 8) {
+      issues.push(diagnostic(filePath, field, `FEN rank "${rank}" does not span 8 files`));
+      return;
+    }
+  }
+  if (whiteKings !== 1 || blackKings !== 1) {
+    issues.push(diagnostic(filePath, field, `FEN must have exactly one king per side (found ${whiteKings} white, ${blackKings} black)`));
+  }
+  if (parts[1] !== undefined && parts[1] !== 'w' && parts[1] !== 'b') {
+    issues.push(diagnostic(filePath, field, `FEN side-to-move must be "w" or "b"`));
+  }
+}
+
+function validateSquareList(value, filePath, field, issues) {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || !value.every((s) => typeof s === 'string' && SQUARE_RE.test(s))) {
+    issues.push(diagnostic(filePath, field, 'expected an array of squares like "e4"'));
+  }
+}
+
+function validateArrowList(value, filePath, field, issues) {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || !value.every((s) => typeof s === 'string' && ARROW_RE.test(s))) {
+    issues.push(diagnostic(filePath, field, 'expected an array of arrows like "e2-e4"'));
+  }
 }
 
 function validateCards(filePath, issues) {
@@ -425,6 +652,206 @@ function validateCards(filePath, issues) {
     if (card.hint !== undefined) requireString(card.hint, filePath, `${base}.hint`, issues);
     if (card.source !== undefined) requireString(card.source, filePath, `${base}.source`, issues);
     if (card.tags !== undefined) requireStringArray(card.tags, filePath, `${base}.tags`, issues);
+  });
+}
+
+const GAME_STREETS = new Set(['preflop', 'flop', 'turn', 'river']);
+const GAME_VERDICTS = new Set(['best', 'ok', 'bad']);
+const CARD_CODE = /^(?:[2-9TJQKA])(?:[hdcs])$/;
+
+function validateGame(filePath, issues) {
+  const game = readValidationYaml(filePath, issues);
+  if (!isObject(game)) {
+    issues.push(diagnostic(filePath, '', 'expected a YAML object with a scenarios list'));
+    return;
+  }
+  if (game.title !== undefined) requireString(game.title, filePath, 'title', issues);
+  if (game.instructions !== undefined) requireString(game.instructions, filePath, 'instructions', issues);
+  if (game.variant !== undefined && game.variant !== 'poker' && game.variant !== 'chess') {
+    issues.push(diagnostic(filePath, 'variant', 'expected "poker" or "chess"'));
+  }
+  const isChess = game.variant === 'chess';
+  optionalNumber(game.newPerSession, filePath, 'newPerSession', issues, { min: 1, integer: true });
+  optionalNumber(game.maxPerSession, filePath, 'maxPerSession', issues, { min: 1, integer: true });
+
+  if (game.freePlay !== undefined) {
+    if (!isObject(game.freePlay)) {
+      issues.push(diagnostic(filePath, 'freePlay', 'expected an object'));
+    } else if (isChess) {
+      if (game.freePlay.positions !== undefined) {
+        if (!Array.isArray(game.freePlay.positions)) {
+          issues.push(diagnostic(filePath, 'freePlay.positions', 'expected an array'));
+        } else {
+          game.freePlay.positions.forEach((entry, index) => {
+            const base = `freePlay.positions[${index}]`;
+            if (!isObject(entry)) {
+              issues.push(diagnostic(filePath, base, 'expected a position object'));
+              return;
+            }
+            requireString(entry.name, filePath, `${base}.name`, issues);
+            if (entry.fen !== undefined) validateFenString(entry.fen, filePath, `${base}.fen`, issues);
+            if (entry.side !== undefined && entry.side !== 'white' && entry.side !== 'black') {
+              issues.push(diagnostic(filePath, `${base}.side`, 'expected "white" or "black"'));
+            }
+            if (entry.description !== undefined) requireString(entry.description, filePath, `${base}.description`, issues);
+          });
+        }
+      }
+    } else {
+      optionalNumber(game.freePlay.startingStack, filePath, 'freePlay.startingStack', issues, { min: 1 });
+      if (game.freePlay.blinds !== undefined) {
+        const b = game.freePlay.blinds;
+        if (!Array.isArray(b) || b.length !== 2 || !b.every((n) => typeof n === 'number' && n > 0) || b[0] > b[1]) {
+          issues.push(diagnostic(filePath, 'freePlay.blinds', 'expected [smallBlind, bigBlind] with sb <= bb'));
+        }
+      }
+    }
+  }
+
+  const patternIds = new Set();
+  if (game.patterns !== undefined) {
+    if (!Array.isArray(game.patterns)) {
+      issues.push(diagnostic(filePath, 'patterns', 'expected an array'));
+    } else {
+      game.patterns.forEach((pattern, index) => {
+        const base = `patterns[${index}]`;
+        if (!isObject(pattern)) {
+          issues.push(diagnostic(filePath, base, 'expected a pattern object'));
+          return;
+        }
+        if (requireString(pattern.id, filePath, `${base}.id`, issues)) {
+          if (patternIds.has(pattern.id)) issues.push(diagnostic(filePath, `${base}.id`, `duplicate pattern id "${pattern.id}"`));
+          patternIds.add(pattern.id);
+        }
+        requireString(pattern.name, filePath, `${base}.name`, issues);
+        if (pattern.cue !== undefined) requireString(pattern.cue, filePath, `${base}.cue`, issues);
+      });
+    }
+  }
+
+  if (!Array.isArray(game.scenarios) || game.scenarios.length === 0) {
+    // A free-play-only module legitimately has no authored scenarios.
+    if (!isObject(game.freePlay)) {
+      issues.push(diagnostic(filePath, 'scenarios', 'expected a non-empty array (or a freePlay config)'));
+    }
+    return;
+  }
+
+  const scenarioIds = new Set();
+  game.scenarios.forEach((scenario, index) => {
+    const base = `scenarios[${index}]`;
+    if (!isObject(scenario)) {
+      issues.push(diagnostic(filePath, base, 'expected a scenario object'));
+      return;
+    }
+    if (requireString(scenario.id, filePath, `${base}.id`, issues)) {
+      if (scenarioIds.has(scenario.id)) issues.push(diagnostic(filePath, `${base}.id`, `duplicate scenario id "${scenario.id}"`));
+      scenarioIds.add(scenario.id);
+    }
+    if (requireString(scenario.pattern, filePath, `${base}.pattern`, issues)) {
+      if (patternIds.size > 0 && !patternIds.has(scenario.pattern)) {
+        issues.push(diagnostic(filePath, `${base}.pattern`, `unknown pattern "${scenario.pattern}"`));
+      }
+    }
+
+    const setup = scenario.setup;
+    if (!isObject(setup)) {
+      issues.push(diagnostic(filePath, `${base}.setup`, 'expected a setup object'));
+    } else if (isChess) {
+      validateFenString(setup.fen, filePath, `${base}.setup.fen`, issues);
+      if (setup.orientation !== undefined && setup.orientation !== 'white' && setup.orientation !== 'black') {
+        issues.push(diagnostic(filePath, `${base}.setup.orientation`, 'expected "white" or "black"'));
+      }
+      validateSquareList(setup.squares, filePath, `${base}.setup.squares`, issues);
+      validateArrowList(setup.arrows, filePath, `${base}.setup.arrows`, issues);
+      if (setup.lastMove !== undefined && (typeof setup.lastMove !== 'string' || !ARROW_RE.test(setup.lastMove))) {
+        issues.push(diagnostic(filePath, `${base}.setup.lastMove`, 'expected "from-to" like "e2-e4"'));
+      }
+      if (setup.history !== undefined) requireStringArray(setup.history, filePath, `${base}.setup.history`, issues);
+    } else {
+      if (typeof setup.street !== 'string' || !GAME_STREETS.has(setup.street)) {
+        issues.push(diagnostic(filePath, `${base}.setup.street`, `expected one of: ${[...GAME_STREETS].join(', ')}`));
+      }
+      if (!Array.isArray(setup.heroCards) || setup.heroCards.length !== 2 || !setup.heroCards.every((c) => typeof c === 'string' && CARD_CODE.test(c))) {
+        issues.push(diagnostic(filePath, `${base}.setup.heroCards`, 'expected exactly 2 card codes like "Ah", "Td"'));
+      }
+      if (setup.board !== undefined && (!Array.isArray(setup.board) || !setup.board.every((c) => typeof c === 'string' && CARD_CODE.test(c)) || setup.board.length > 5)) {
+        issues.push(diagnostic(filePath, `${base}.setup.board`, 'expected up to 5 card codes like "Kh"'));
+      }
+      if (typeof setup.pot !== 'number' || setup.pot <= 0) {
+        issues.push(diagnostic(filePath, `${base}.setup.pot`, 'expected a positive number'));
+      }
+      optionalNumber(setup.toCall, filePath, `${base}.setup.toCall`, issues, { min: 0 });
+      optionalNumber(setup.villainBet, filePath, `${base}.setup.villainBet`, issues, { min: 0 });
+      if (setup.history !== undefined) requireStringArray(setup.history, filePath, `${base}.setup.history`, issues);
+    }
+
+    if (scenario.learn !== undefined) {
+      if (!Array.isArray(scenario.learn)) {
+        issues.push(diagnostic(filePath, `${base}.learn`, 'expected an array of steps'));
+      } else {
+        scenario.learn.forEach((step, stepIndex) => {
+          const stepBase = `${base}.learn[${stepIndex}]`;
+          if (!isObject(step)) {
+            issues.push(diagnostic(filePath, stepBase, 'expected a step object'));
+            return;
+          }
+          requireString(step.say, filePath, `${stepBase}.say`, issues);
+          if (step.look !== undefined && !['hero', 'board', 'pot', 'villain', 'none'].includes(step.look)) {
+            issues.push(diagnostic(filePath, `${stepBase}.look`, 'expected hero, board, pot, villain, or none'));
+          }
+          if (step.show !== undefined) {
+            if (!isObject(step.show)) {
+              issues.push(diagnostic(filePath, `${stepBase}.show`, 'expected { squares?, arrows? }'));
+            } else {
+              validateSquareList(step.show.squares, filePath, `${stepBase}.show.squares`, issues);
+              validateArrowList(step.show.arrows, filePath, `${stepBase}.show.arrows`, issues);
+            }
+          }
+          if (step.check !== undefined) {
+            if (!isObject(step.check)) {
+              issues.push(diagnostic(filePath, `${stepBase}.check`, 'expected a check object'));
+            } else {
+              requireString(step.check.prompt, filePath, `${stepBase}.check.prompt`, issues);
+              if (typeof step.check.answer !== 'number' && typeof step.check.answer !== 'string') {
+                issues.push(diagnostic(filePath, `${stepBase}.check.answer`, 'expected a number or a string'));
+              }
+              optionalNumber(step.check.tolerance, filePath, `${stepBase}.check.tolerance`, issues, { min: 0 });
+            }
+          }
+        });
+      }
+    }
+
+    const decision = scenario.decision;
+    if (!isObject(decision)) {
+      issues.push(diagnostic(filePath, `${base}.decision`, 'expected a decision object'));
+      return;
+    }
+    requireString(decision.prompt, filePath, `${base}.decision.prompt`, issues);
+    if (!Array.isArray(decision.options) || decision.options.length < 2) {
+      issues.push(diagnostic(filePath, `${base}.decision.options`, 'expected at least 2 options'));
+      return;
+    }
+    let bestCount = 0;
+    decision.options.forEach((option, optIndex) => {
+      const optBase = `${base}.decision.options[${optIndex}]`;
+      if (!isObject(option)) {
+        issues.push(diagnostic(filePath, optBase, 'expected an option object'));
+        return;
+      }
+      requireString(option.action, filePath, `${optBase}.action`, issues);
+      requireString(option.why, filePath, `${optBase}.why`, issues);
+      if (typeof option.verdict !== 'string' || !GAME_VERDICTS.has(option.verdict)) {
+        issues.push(diagnostic(filePath, `${optBase}.verdict`, `expected one of: ${[...GAME_VERDICTS].join(', ')}`));
+      } else if (option.verdict === 'best') {
+        bestCount += 1;
+      }
+    });
+    if (bestCount !== 1) {
+      issues.push(diagnostic(filePath, `${base}.decision.options`, `expected exactly one option with verdict "best" (found ${bestCount})`));
+    }
+    if (scenario.note !== undefined) requireString(scenario.note, filePath, `${base}.note`, issues);
   });
 }
 
@@ -525,6 +952,13 @@ function validateTrack(trackDir) {
       if (!fs.existsSync(cardsPath)) issues.push(diagnostic(cardsPath, '', 'missing required file for flashcards module'));
       else validateCards(cardsPath, issues);
     }
+    if (type === 'game') {
+      const gamePath = path.join(moduleDir, 'game.yaml');
+      if (!fs.existsSync(gamePath)) issues.push(diagnostic(gamePath, '', 'missing required file for game module'));
+      else validateGame(gamePath, issues);
+    }
+
+    auditModuleMath(moduleDir, type, warnings);
   }
 
   return { issues, warnings, slug: course.slug ?? null };

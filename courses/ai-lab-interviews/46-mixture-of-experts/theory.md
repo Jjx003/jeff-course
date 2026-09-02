@@ -17,9 +17,9 @@ For an MoE layer with $N$ experts, top-$k$ routing, and FFN hidden size $d_{ff}$
 | Memory to hold the model | $\propto$ params | $\propto$ params |
 | Memory to *serve* one token | all of it | all of it |
 
-That last row is the one people get wrong. Sparsity saves arithmetic, not memory. Every expert has to be resident somewhere, because you cannot know in advance which tokens will want it.
+**Gotcha:** That last row is the one people get wrong. Sparsity saves arithmetic, not memory. Every expert has to be resident somewhere, because you cannot know in advance which tokens will want it.
 
-**Estimate live, the way you did in module 13.** DeepSeek-V3: 671B total, 37B active — 18× sparsity. Its training compute is $6 \times 37\text{B} \times D$, not $6 \times 671\text{B} \times D$. Getting that distinction right in an interview is worth more than remembering the number.
+**Worked example (estimate live, the way you did in module 13):** DeepSeek-V3: 671B total, 37B active — 18× sparsity. Its training compute is $6 \times 37\text{B} \times D$, not $6 \times 671\text{B} \times D$. Getting that distinction right in an interview is worth more than remembering the number.
 
 ## Routing
 
@@ -33,7 +33,7 @@ The router is $W_r \in \mathbb{R}^{d \times N}$ followed by a top-$k$. Two detai
 
 Nothing in the loss wants balanced experts. A router that sends 90% of tokens to expert 3 gets a perfectly good loss — right up until you try to run it.
 
-Under **expert parallelism** each expert lives on its own device. A step finishes when the slowest device finishes. If one expert takes 6.7× its share, as in the figure, every other GPU idles waiting for it: your 64-GPU job runs at the speed of a badly balanced 10-GPU job. This is a throughput catastrophe that the loss curve never shows.
+**Pitfall:** Under **expert parallelism** each expert lives on its own device. A step finishes when the slowest device finishes. If one expert takes 6.7× its share, as in the figure, every other GPU idles waiting for it: your 64-GPU job runs at the speed of a badly balanced 10-GPU job. This is a throughput catastrophe that the loss curve never shows.
 
 **The classical fix** is an auxiliary loss that penalizes the product of the fraction of tokens routed to each expert and the mean router probability for it. It works. It also fights the main objective: you are explicitly pushing the router away from what it thinks is best, and at large scale that costs quality.
 
@@ -45,7 +45,7 @@ Under **expert parallelism** each expert lives on its own device. A step finishe
 
 The training story is comfortable: batches are huge, so every expert gets plenty of tokens and the all-to-all is amortized.
 
-Decoding is the opposite. You have one token per sequence per step. With a batch of 8 sequences and top-2 routing you have at most 16 expert activations spread over 256 experts — so almost every expert is invoked with a handful of tokens, giving you tiny, bandwidth-bound matmuls, and you still paid to read those weights from HBM. **An MoE's arithmetic intensity at decode is far worse than a dense model of the same active size.** That gap is precisely why MoE serving wants very large batches, and why expert-parallel deployments care so much about overlapping the all-to-all with computation.
+**Key idea:** Decoding is the opposite. You have one token per sequence per step. With a batch of 8 sequences and top-2 routing you have at most 16 expert activations spread over 256 experts — so almost every expert is invoked with a handful of tokens, giving you tiny, bandwidth-bound matmuls, and you still paid to read those weights from HBM. **An MoE's arithmetic intensity at decode is far worse than a dense model of the same active size.** That gap is precisely why MoE serving wants very large batches, and why expert-parallel deployments care so much about overlapping the all-to-all with computation.
 
 The two all-to-alls per layer — dispatch tokens to experts, combine results back — are the other half. DeepSeek-V3's node-limited routing caps how many nodes a token's experts may span, which bounds the cross-node traffic that the interconnect actually has to carry.
 
@@ -56,4 +56,4 @@ The two all-to-alls per layer — dispatch tokens to experts, combine results ba
 - **You need to fine-tune cheaply on one node.** All the parameters have to fit.
 - **Your evaluation is dominated by reasoning depth rather than knowledge.** Sparsity buys knowledge capacity most clearly; it does not add layers.
 
-The honest summary: MoE converts an abundance of memory and interconnect into effective capacity. If those are what you are short of, it is the wrong trade.
+**Key idea (the honest summary):** MoE converts an abundance of memory and interconnect into effective capacity. If those are what you are short of, it is the wrong trade.

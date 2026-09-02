@@ -176,6 +176,12 @@
     activeExplorerSection = 'problem';
     activeExplorerHeadingId = '';
     activeFocusIndex = 0;
+    // The article scrolls in a nested element rather than the window, so
+    // SvelteKit's own scroll reset never reaches it. Without this, clicking
+    // Next opens the following module already scrolled to wherever the
+    // previous one was left — which is the bottom, since that is where the
+    // Next link lives.
+    scrollReadingMainTo(0, 'auto');
     void loadCompletion(pid);
   });
 
@@ -369,7 +375,7 @@
     height: 100%;
     overflow: hidden;
     overscroll-behavior: none;
-    background: #0f1117;
+    background: rgb(var(--jc-bg5));
   }
 
   .reading-main {
@@ -389,8 +395,8 @@
     gap: 1rem;
     min-height: 54px;
     padding: 0.65rem 1.25rem;
-    border-bottom: 1px solid #1e293b;
-    background: rgba(15, 17, 23, 0.94);
+    border-bottom: 1px solid rgb(var(--jc-slate-800));
+    background: rgb(var(--jc-bg5) / 0.94);
     backdrop-filter: blur(10px);
   }
 
@@ -402,7 +408,7 @@
   }
 
   .modebar-title span {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.72rem;
     font-weight: 700;
     text-transform: uppercase;
@@ -411,7 +417,7 @@
 
   .modebar-title strong {
     overflow: hidden;
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     font-size: 0.9rem;
     font-weight: 650;
     text-overflow: ellipsis;
@@ -425,7 +431,7 @@
     padding: 0.2rem;
     border: 1px solid #263348;
     border-radius: 8px;
-    background: #111827;
+    background: rgb(var(--jc-bg4));
   }
 
   .reading-mode-toggle button {
@@ -434,19 +440,19 @@
     padding: 0.35rem 0.7rem;
     border: 0;
     border-radius: 6px;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.82rem;
     font-weight: 700;
     transition: background 140ms ease, color 140ms ease;
   }
 
   .reading-mode-toggle button:hover {
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
   }
 
   .reading-mode-toggle button.active {
-    background: #1e293b;
-    color: #f8fafc;
+    background: rgb(var(--jc-slate-800));
+    color: rgb(var(--jc-slate-50));
   }
 
   .reading-layout {
@@ -466,8 +472,8 @@
   }
 
   .reading-article {
-    width: min(100%, 820px);
-    max-width: 820px;
+    width: min(100%, var(--jc-reading-width, 820px));
+    max-width: var(--jc-reading-width, 820px);
     margin: 0 auto;
     padding: 2rem 1.5rem 4rem;
   }
@@ -475,7 +481,7 @@
   .reading-header {
     padding-bottom: 1.5rem;
     margin-bottom: 1rem;
-    border-bottom: 1px solid #1e293b;
+    border-bottom: 1px solid rgb(var(--jc-slate-800));
   }
 
   .reading-eyebrow {
@@ -488,7 +494,7 @@
     font-size: 2rem;
     line-height: 1.15;
     font-weight: 700;
-    color: #f1f5f9;
+    color: rgb(var(--jc-slate-100));
     margin: 0 0 1rem;
   }
 
@@ -501,7 +507,7 @@
   }
 
   .reading-description {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 1rem;
     line-height: 1.6;
     margin: 0;
@@ -516,13 +522,13 @@
   .reading-section {
     margin-top: 2.5rem;
     padding-top: 2rem;
-    border-top: 1px solid #1e293b;
+    border-top: 1px solid rgb(var(--jc-slate-800));
   }
 
   .reading-section-title {
     font-size: 1.25rem;
     font-weight: 600;
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     margin: 0 0 0.5rem;
     letter-spacing: 0;
   }
@@ -530,7 +536,7 @@
   .reading-footer {
     margin-top: 2rem;
     padding-top: 2rem;
-    border-top: 1px solid #1e293b;
+    border-top: 1px solid rgb(var(--jc-slate-800));
   }
 
   .reading-complete {
@@ -542,14 +548,14 @@
     align-items: center;
     gap: 1rem;
     padding: 1rem 1.25rem;
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 8px;
   }
 
   .complete-card.done {
-    border-color: rgba(96, 165, 250, 0.3);
-    background: linear-gradient(180deg, rgba(96, 165, 250, 0.06), #131720);
+    border-color: rgb(var(--jc-blue-400) / 0.3);
+    background: linear-gradient(180deg, rgb(var(--jc-blue-400) / 0.06), rgb(var(--jc-panel)));
   }
 
   .complete-body {
@@ -558,13 +564,13 @@
   }
 
   .complete-title {
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     font-weight: 600;
     font-size: 0.92rem;
   }
 
   .complete-sub {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.78rem;
     margin-top: 0.15rem;
     line-height: 1.4;
@@ -577,8 +583,8 @@
     width: 32px;
     height: 32px;
     border-radius: 999px;
-    background: rgba(96, 165, 250, 0.18);
-    color: #60a5fa;
+    background: rgb(var(--jc-blue-400) / 0.18);
+    color: rgb(var(--jc-blue-400));
     flex-shrink: 0;
   }
 

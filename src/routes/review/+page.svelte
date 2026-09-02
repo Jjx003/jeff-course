@@ -249,8 +249,8 @@
 <style>
   .review-shell {
     min-height: 100%;
-    background: #0f1117;
-    color: #e2e8f0;
+    background: rgb(var(--jc-bg5));
+    color: rgb(var(--jc-slate-200));
     display: flex;
     flex-direction: column;
   }
@@ -264,7 +264,7 @@
     gap: 1rem;
   }
   .eyebrow {
-    color: #2dd4bf;
+    color: rgb(var(--jc-teal-400));
     font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.06em;
@@ -279,12 +279,12 @@
     margin: 0.25rem 0 0.6rem;
   }
   .lede {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     max-width: 60ch;
   }
   .panel, .empty-card {
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 10px;
     padding: 1.25rem;
   }
@@ -295,8 +295,8 @@
     margin-bottom: 1rem;
   }
   .stats-grid > div {
-    background: #0f1117;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-bg5));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 8px;
     padding: 0.8rem;
   }
@@ -304,10 +304,10 @@
     display: block;
     font-size: 1.3rem;
     font-weight: 800;
-    color: #f8fafc;
+    color: rgb(var(--jc-slate-50));
   }
   .stat-label, .hint {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.78rem;
   }
   .hint {
@@ -329,20 +329,20 @@
     display: inline-block;
   }
   .cta-primary {
-    background: #2563eb;
-    border: 1px solid #3b82f6;
+    background: rgb(var(--jc-blue-600));
+    border: 1px solid rgb(var(--jc-blue-500));
     color: white;
   }
   .cta-primary:hover:not(:disabled) {
-    background: #1d4ed8;
+    background: rgb(var(--jc-blue-700));
   }
   .cta-secondary {
     background: transparent;
-    border: 1px solid #334155;
-    color: #cbd5e1;
+    border: 1px solid rgb(var(--jc-slate-700));
+    color: rgb(var(--jc-slate-300));
   }
   .cta-secondary:hover {
-    border-color: #64748b;
+    border-color: rgb(var(--jc-slate-500));
   }
   .cta-primary:disabled {
     opacity: 0.5;
@@ -358,8 +358,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
-    background: #131720;
-    border: 1px solid #1e293b;
+    background: rgb(var(--jc-panel));
+    border: 1px solid rgb(var(--jc-slate-800));
     border-radius: 8px;
     padding: 0.8rem 1rem;
     text-decoration: none;
@@ -367,7 +367,7 @@
     flex-wrap: wrap;
   }
   .deck-row:hover {
-    border-color: #334155;
+    border-color: rgb(var(--jc-slate-700));
   }
   .deck-names {
     display: flex;
@@ -377,23 +377,23 @@
     font-weight: 700;
   }
   .deck-track {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.78rem;
   }
   .deck-counts {
     display: flex;
     gap: 0.7rem;
     font-size: 0.78rem;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
   }
-  .count-due { color: #fcd34d; }
-  .count-new { color: #93c5fd; }
+  .count-due { color: rgb(var(--jc-amber-300)); }
+  .count-new { color: rgb(var(--jc-blue-300)); }
   .session-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.82rem;
     flex-wrap: wrap;
   }
@@ -401,18 +401,18 @@
     display: flex;
     gap: 0.8rem;
   }
-  .tally-again { color: #fca5a5; }
-  .tally-good { color: #86efac; }
+  .tally-again { color: rgb(var(--jc-red-300)); }
+  .tally-good { color: rgb(var(--jc-green-300)); }
   .link-button {
     background: none;
     border: none;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     cursor: pointer;
     font-size: 0.82rem;
     padding: 0;
   }
   .link-button:hover {
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
   }
   .results {
     display: flex;
@@ -421,12 +421,12 @@
     align-items: flex-start;
   }
   .save-warning {
-    color: #fca5a5;
+    color: rgb(var(--jc-red-300));
     font-size: 0.82rem;
   }
   kbd {
-    background: #1e293b;
-    border: 1px solid #334155;
+    background: rgb(var(--jc-slate-800));
+    border: 1px solid rgb(var(--jc-slate-700));
     border-radius: 4px;
     padding: 0.05rem 0.3rem;
     font-size: 0.7rem;

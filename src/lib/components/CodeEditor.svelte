@@ -74,6 +74,8 @@
 
   /** Live monaco-vim binding; null whenever vim mode is off. */
   let vimBinding: { dispose(): void } | null = null;
+  /** Removes the jc-appearance listener that keeps Monaco's theme in sync. */
+  let appearanceCleanup: (() => void) | null = null;
   /** Guards against overlapping enable/disable while the chunk is loading. */
   let vimPending = false;
 
@@ -119,10 +121,35 @@
         }
       });
 
+      // Light editor for the "paper" app theme (see $lib/appearance).
+      monacoLib.editor.defineTheme('course-light', {
+        base: 'vs',
+        inherit: true,
+        rules: [
+          { token: 'comment',  foreground: '547a3e', fontStyle: 'italic' },
+          { token: 'keyword',  foreground: '8f3f9e' },
+          { token: 'string',   foreground: 'a3512b' },
+          { token: 'number',   foreground: '3f6e3f' },
+          { token: 'type',     foreground: '1f756b' },
+          { token: 'function', foreground: '7a681f' }
+        ],
+        colors: {
+          'editor.background':               '#f7f4ee',
+          'editor.lineHighlightBackground':  '#efebe0',
+          'editorLineNumber.foreground':     '#a39a86',
+          'editorLineNumber.activeForeground':'#57534e',
+          'editor.selectionBackground':      '#cfe0f5',
+          'editorIndentGuide.background1':   '#ddd6c6'
+        }
+      });
+
+      const monacoThemeFor = () =>
+        document.documentElement.dataset.theme === 'paper' ? 'course-light' : 'course-dark';
+
       editor = monacoLib.editor.create(container, {
         value: initialValue,
         language: MONACO_LANG[language],
-        theme: 'course-dark',
+        theme: monacoThemeFor(),
         fontSize,
         fontFamily: "'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace",
         fontLigatures: true,
@@ -162,12 +189,21 @@
         onsubmit?.();
       });
 
+      // Follow app-theme switches (the Appearance menu dispatches this).
+      const onAppearance = () => {
+        monacoLib?.editor.setTheme(monacoThemeFor());
+      };
+      window.addEventListener('jc-appearance', onAppearance);
+      appearanceCleanup = () => window.removeEventListener('jc-appearance', onAppearance);
+
       mounted = true;
       onready?.();
     })();
 
     // Return synchronous cleanup
     return () => {
+      appearanceCleanup?.();
+      appearanceCleanup = null;
       vimBinding?.dispose();
       vimBinding = null;
       editor?.dispose();
@@ -309,9 +345,9 @@
     flex: 0 0 auto;
     height: 1.5rem;
     padding: 0 0.5rem;
-    background: #161a24;
-    border-top: 1px solid #1f2937;
-    color: #94a3b8;
+    background: rgb(var(--jc-panel));
+    border-top: 1px solid rgb(var(--jc-slate-800));
+    color: rgb(var(--jc-slate-400));
     font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
     font-size: 0.72rem;
     line-height: 1.5rem;
@@ -335,7 +371,7 @@
     background: transparent;
     border: none;
     outline: none;
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     font: inherit;
     line-height: inherit;
   }
@@ -347,9 +383,9 @@
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.875rem;
-    background: #0f1117;
+    background: rgb(var(--jc-bg5));
   }
 
   .loader {
@@ -357,8 +393,8 @@
     width: 1rem;
     height: 1rem;
     border-radius: 50%;
-    border: 2px solid #334155;
-    border-top-color: #60a5fa;
+    border: 2px solid rgb(var(--jc-slate-700));
+    border-top-color: rgb(var(--jc-blue-400));
     animation: spin 0.7s linear infinite;
   }
 

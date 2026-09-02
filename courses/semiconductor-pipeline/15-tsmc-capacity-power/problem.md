@@ -7,8 +7,8 @@ question is not simply "does TSMC have the best node?" It is:
 > Which scarce step controls the customer's product revenue, and how much of
 > that scarcity can TSMC convert into durable return on capital?
 
-As of May 2026, TSMC's 2025 annual report says it generated US$122.42 billion
-of consolidated revenue and US$55.21 billion of net income. The report also
+As of May 2026, TSMC's 2025 annual report says it generated US\$122.42 billion
+of consolidated revenue and US\$55.21 billion of net income. The report also
 says TSMC managed more than 17 million 12-inch-equivalent wafers of annual
 capacity in 2025, 3nm was 24% of wafer revenue in its third year of volume
 ramp, AI-related demand remained robust, and TSMC continued developing CoWoS,

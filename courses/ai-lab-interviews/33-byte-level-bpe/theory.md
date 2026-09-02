@@ -10,9 +10,9 @@ while len(vocab) < target:
     record the merge
 ```
 
-**Count over unique words, weighted by frequency.** A corpus has far fewer distinct words than tokens, so representing it as a `{word: count}` map and iterating over that turns a pass over billions of tokens into a pass over millions of word types. Doing this is the difference between a tractable implementation and one that never finishes, and mentioning it unprompted is a good signal.
+**Key idea (count over unique words, weighted by frequency):** A corpus has far fewer distinct words than tokens, so representing it as a `{word: count}` map and iterating over that turns a pass over billions of tokens into a pass over millions of word types. Doing this is the difference between a tractable implementation and one that never finishes, and mentioning it unprompted is a good signal.
 
-**Determinism on ties.** Two pairs can have identical counts. Whatever rule you use to break the tie must be deterministic, or two training runs on the same corpus produce different tokenizers. Using `max` on the count alone with Python's stable iteration order is one valid choice; sorting by `(count, pair)` is another. What matters is that you noticed.
+**Gotcha (determinism on ties):** Two pairs can have identical counts. Whatever rule you use to break the tie must be deterministic, or two training runs on the same corpus produce different tokenizers. Using `max` on the count alone with Python's stable iteration order is one valid choice; sorting by `(count, pair)` is another. What matters is that you noticed.
 
 ## Encoding
 
@@ -27,7 +27,7 @@ while len(ids) >= 2:
     ids = apply(pair)
 ```
 
-The `min` over merge rank is the crux. A greedy left-to-right scan produces a different segmentation than the training procedure would have, and the model was trained on the training procedure's output. This is the single most common BPE implementation bug.
+**Pitfall:** The `min` over merge rank is the crux. A greedy left-to-right scan produces a different segmentation than the training procedure would have, and the model was trained on the training procedure's output. This is the single most common BPE implementation bug.
 
 ## Pre-tokenization
 
@@ -35,7 +35,7 @@ Split the text before BPE ever sees it, on a regex that isolates words, numbers,
 
 Without it, BPE would happily learn `" the cat"` as a single token. That generalizes badly and floods the vocabulary with near-duplicate multi-word fragments.
 
-Note that most tokens include their **leading** space (`" the"`, not `"the"`). That is why a prompt ending in a trailing space tokenizes differently from one that does not, and why that measurably changes completions — a real and frequently-encountered gotcha.
+**Gotcha:** Most tokens include their **leading** space (`" the"`, not `"the"`). That is why a prompt ending in a trailing space tokenizes differently from one that does not, and why that measurably changes completions — a real and frequently-encountered gotcha.
 
 ## Byte-level
 
@@ -51,7 +51,7 @@ The cost is that non-Latin scripts start at a disadvantage: a character that is 
 
 The script prints the token counts: `"strawberry"` is 10 characters and about 8 tokens even with a tiny vocabulary; with a real 100k vocabulary it is 2 or 3. The model never sees the letters. Asking it to count them is asking it to recover information that was discarded before the first layer.
 
-This is worth being precise about in an interview, because "the model can't reason about characters" is the wrong diagnosis and "the representation does not contain characters" is the right one.
+**Key idea:** This is worth being precise about in an interview, because "the model can't reason about characters" is the wrong diagnosis and "the representation does not contain characters" is the right one.
 
 ## Vocabulary size
 

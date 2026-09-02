@@ -159,6 +159,7 @@
     if (problem.type === 'test') return 'Test';
     if (problem.type === 'drill') return 'Drill';
     if (problem.type === 'flashcards') return 'Cards';
+    if (problem.type === 'game') return 'Table';
     return 'Code';
   }
 
@@ -340,8 +341,8 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    border-right: 1px solid #1e293b;
-    background: #10141d;
+    border-right: 1px solid rgb(var(--jc-slate-800));
+    background: rgb(var(--jc-bg2));
   }
 
   .course-explorer.collapsed {
@@ -358,18 +359,18 @@
     justify-content: center;
     width: 28px;
     height: 28px;
-    border: 1px solid #263449;
+    border: 1px solid rgb(var(--jc-slate-700) / 0.6);
     border-radius: 6px;
-    background: #0d1117;
-    color: #94a3b8;
+    background: rgb(var(--jc-bg1));
+    color: rgb(var(--jc-slate-400));
     cursor: pointer;
   }
 
   .explorer-reopen:hover,
   .explorer-hide:hover {
-    border-color: #60a5fa;
-    color: #dbeafe;
-    background: #172033;
+    border-color: rgb(var(--jc-blue-400));
+    color: rgb(var(--jc-blue-100));
+    background: rgb(var(--jc-bg6));
   }
 
   .explorer-top {
@@ -386,7 +387,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.1rem;
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     font-size: 0.78rem;
     font-weight: 650;
     line-height: 1.25;
@@ -399,7 +400,7 @@
   }
 
   .explorer-kicker {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.62rem;
     font-weight: 700;
     letter-spacing: 0.08em;
@@ -418,16 +419,16 @@
     gap: 0.45rem;
     margin: 0.75rem;
     padding: 0.45rem 0.55rem;
-    border: 1px solid #263449;
+    border: 1px solid rgb(var(--jc-slate-700) / 0.6);
     border-radius: 7px;
-    background: #0d1117;
-    color: #64748b;
+    background: rgb(var(--jc-bg1));
+    color: rgb(var(--jc-slate-500));
     flex-shrink: 0;
   }
 
   .explorer-search:focus-within {
-    border-color: #60a5fa;
-    color: #93c5fd;
+    border-color: rgb(var(--jc-blue-400));
+    color: rgb(var(--jc-blue-300));
   }
 
   .explorer-search input {
@@ -436,12 +437,12 @@
     border: 0;
     outline: 0;
     background: transparent;
-    color: #e2e8f0;
+    color: rgb(var(--jc-slate-200));
     font-size: 0.78rem;
   }
 
   .explorer-search input::placeholder {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
   }
 
   .explorer-scroll {
@@ -452,7 +453,7 @@
 
   .explorer-label {
     margin: 0 0.4rem 0.4rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.66rem;
     font-weight: 700;
     letter-spacing: 0.08em;
@@ -474,13 +475,13 @@
   .heading-nest {
     margin-left: 0.62rem;
     padding-left: 0.45rem;
-    border-left: 1px solid #263449;
+    border-left: 1px solid rgb(var(--jc-slate-700) / 0.6);
   }
 
   .section-nest {
     margin: 0 0.08rem 0.22rem 1.08rem;
     padding: 0.18rem 0 0.22rem 0.48rem;
-    border-left: 1px solid #263449;
+    border-left: 1px solid rgb(var(--jc-slate-700) / 0.6);
   }
 
   .explorer-section-link,
@@ -491,7 +492,7 @@
     border: 0;
     border-radius: 6px;
     background: transparent;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     text-align: left;
     text-decoration: none;
     cursor: pointer;
@@ -502,8 +503,8 @@
   .heading-link:hover,
   .module-row:hover,
   .section-row:hover {
-    background: #1a2230;
-    color: #e2e8f0;
+    background: rgb(var(--jc-bg6));
+    color: rgb(var(--jc-slate-200));
   }
 
   .section-row,
@@ -511,13 +512,13 @@
     display: flex;
     align-items: center;
     border-radius: 6px;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     transition: background 120ms ease, color 120ms ease;
   }
 
   .section-row.active {
-    background: rgba(96, 165, 250, 0.12);
-    color: #bfdbfe;
+    background: rgb(var(--jc-blue-400) / 0.12);
+    color: rgb(var(--jc-blue-200));
   }
 
   .explorer-section-link {
@@ -551,8 +552,8 @@
   }
 
   .heading-link.active {
-    background: rgba(14, 165, 233, 0.14);
-    color: #e0f2fe;
+    background: rgb(var(--jc-sky-500) / 0.14);
+    color: rgb(var(--jc-sky-100));
   }
 
   .heading-link.active::before {
@@ -563,17 +564,17 @@
     left: -0.48rem;
     width: 2px;
     border-radius: 999px;
-    background: #38bdf8;
+    background: rgb(var(--jc-sky-400));
   }
 
-  .level-1 { padding-left: 0.45rem; font-weight: 650; color: #cbd5e1; }
+  .level-1 { padding-left: 0.45rem; font-weight: 650; color: rgb(var(--jc-slate-300)); }
   .level-2 { padding-left: 0.65rem; }
-  .level-3 { padding-left: 0.95rem; color: #7f8ea3; }
-  .level-4 { padding-left: 1.2rem; color: #64748b; }
+  .level-3 { padding-left: 0.95rem; color: rgb(var(--jc-slate-400)); }
+  .level-4 { padding-left: 1.2rem; color: rgb(var(--jc-slate-500)); }
 
   .module-row.current {
-    background: rgba(96, 165, 250, 0.1);
-    color: #dbeafe;
+    background: rgb(var(--jc-blue-400) / 0.1);
+    color: rgb(var(--jc-blue-100));
   }
 
   .module-link {
@@ -587,7 +588,7 @@
   .module-order {
     width: 1.45rem;
     flex: 0 0 1.45rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-family: 'JetBrains Mono', ui-monospace, monospace;
     font-size: 0.68rem;
     line-height: 1.35rem;
@@ -618,7 +619,7 @@
     min-width: 0;
     gap: 0.28rem;
     overflow: hidden;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.66rem;
     line-height: 1.2;
     white-space: nowrap;
@@ -630,7 +631,7 @@
     height: 3px;
     flex: 0 0 3px;
     border-radius: 999px;
-    background: #475569;
+    background: rgb(var(--jc-slate-600));
   }
 
   .module-toggle,
@@ -642,7 +643,7 @@
     height: 1.45rem;
     flex: 0 0 1.45rem;
     margin-right: 0.18rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
   }
 
   .section-toggle {
@@ -653,8 +654,8 @@
 
   .module-toggle:hover,
   .section-toggle:hover {
-    background: rgba(96, 165, 250, 0.12);
-    color: #bfdbfe;
+    background: rgb(var(--jc-blue-400) / 0.12);
+    color: rgb(var(--jc-blue-200));
   }
 
   .module-toggle svg,
@@ -669,7 +670,7 @@
 
   .explorer-empty {
     margin: 0.35rem 0.45rem;
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.74rem;
     font-style: italic;
   }

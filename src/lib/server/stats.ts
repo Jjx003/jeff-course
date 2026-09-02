@@ -46,7 +46,7 @@ const READING_POINTS = 5;
  * passing a grader. These all record completion in `reading_completions`.
  */
 function isNonCodingType(type: ModuleType): boolean {
-  return type === 'reading' || type === 'quiz' || type === 'test' || type === 'drill' || type === 'flashcards';
+  return type === 'reading' || type === 'quiz' || type === 'test' || type === 'drill' || type === 'flashcards' || type === 'game';
 }
 
 function pointsForCoding(difficulty: Difficulty): number {

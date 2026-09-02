@@ -123,7 +123,7 @@ This is the fraction of hero's betting range that should be bluffs to make villa
 
 $$p_{\text{bluff}} = \frac{50}{100 + 2 \times 50} = \frac{50}{200} = \frac{1}{4} = 25\%$$
 
-One quarter of hero's $50 (half-pot) bets should be bluffs, three quarters value — a **3:1 value-to-bluff ratio**.
+One quarter of hero's \$50 (half-pot) bets should be bluffs, three quarters value — a **3:1 value-to-bluff ratio**.
 
 ```mermaid
 flowchart TD

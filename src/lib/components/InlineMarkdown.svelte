@@ -33,7 +33,7 @@
     font-family: 'JetBrains Mono', ui-monospace, monospace;
     font-size: 0.85em;
     padding: 0.05em 0.3em;
-    background: rgba(148, 163, 184, 0.12);
+    background: rgb(var(--jc-slate-400) / 0.12);
     border-radius: 3px;
   }
   .inline-md :global(strong) {

@@ -26,7 +26,10 @@ import type {
   QuizQuestion,
   DrillConfig,
   FlashcardDeck,
+  GameConfig,
   RuntimeHint,
+  VizConfig,
+  VizRenderer,
   Language,
   Difficulty,
   ModuleType
@@ -71,6 +74,7 @@ function normalizeModuleType(value: string | undefined): ModuleType {
   if (value === 'test') return 'test';
   if (value === 'drill') return 'drill';
   if (value === 'flashcards') return 'flashcards';
+  if (value === 'game') return 'game';
   return 'coding';
 }
 
@@ -103,6 +107,24 @@ function normalizeRuntimeHint(raw: RuntimeHint | undefined): RuntimeHint | undef
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+const VALID_VIZ_RENDERERS: readonly VizRenderer[] = [
+  'curves',
+  'bandit',
+  'gridworld',
+  'cartpole',
+  'lm-samples'
+];
+
+/**
+ * Normalize the optional `viz:` block from module.yaml. Only coding modules
+ * get a Lab tab, and only for renderers the client actually ships.
+ */
+function normalizeViz(raw: VizConfig | undefined, type: ModuleType): VizConfig | undefined {
+  if (!raw || typeof raw !== 'object' || type !== 'coding') return undefined;
+  if (!VALID_VIZ_RENDERERS.includes(raw.renderer)) return undefined;
+  return { renderer: raw.renderer };
+}
+
 // ── Module (problem) parsing ─────────────────────────────────────────────
 
 /**
@@ -127,6 +149,7 @@ function parseModuleMeta(
     ? (raw.defaultLanguage as Language)
     : languages[0];
   const runtime = normalizeRuntimeHint(raw.runtime);
+  const viz = normalizeViz(raw.viz, type);
 
   return {
     slug: raw.slug,
@@ -141,6 +164,7 @@ function parseModuleMeta(
     languages,
     defaultLanguage,
     ...(runtime ? { runtime } : {}),
+    ...(viz ? { viz } : {}),
     ...(raw.section ? { section: raw.section } : {}),
     ...(raw.optional ? { optional: true } : {})
   };
@@ -224,6 +248,12 @@ export function parseFullProblem(
     deck = { ...(rawDeck ?? {}), cards: rawDeck?.cards ?? [] };
   }
 
+  let game: GameConfig | undefined;
+  if (meta.type === 'game') {
+    const rawGame = readYaml<GameConfig>(path.join(modulePath, 'game.yaml'));
+    game = { ...(rawGame ?? {}), scenarios: rawGame?.scenarios ?? [] };
+  }
+
   return {
     ...meta,
     tabs,
@@ -235,7 +265,8 @@ export function parseFullProblem(
     ...(hasSolutionCode ? { solutionCode } : {}),
     ...(quizQuestions !== undefined ? { quizQuestions } : {}),
     ...(drill !== undefined ? { drill } : {}),
-    ...(deck !== undefined ? { deck } : {})
+    ...(deck !== undefined ? { deck } : {}),
+    ...(game !== undefined ? { game } : {})
   };
 }
 

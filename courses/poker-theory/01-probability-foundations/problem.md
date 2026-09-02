@@ -2,6 +2,17 @@
 
 Good poker decisions are not guesses — they are probability estimates dressed up in real time. Before we can talk about pot odds, equity, or expected value, we need a firm grip on the mathematics of a 52-card deck. This module builds that foundation from the ground up.
 
+## How this course trains you
+
+Each section of the course runs the same loop, because knowing a formula and *using it with chips in front of you* are different skills:
+
+1. **Read** the theory and its derivations — you'll always see *why* a number is what it is.
+2. **Quiz** yourself right after, while it's fresh.
+3. **Drill and review** — the [Numbers deck](/tracks/poker-theory/problems/poker-numbers-deck) and speed drills use spaced repetition to turn lookups into reflexes.
+4. **Sit at the practice table.** The *"The Felt"* modules deal you real decision points on a live table: a guided mode that walks the reasoning with you, a practice mode that deals spots cold and brings back the ones you fumble, and an AI coach that grades your written reasoning against the ideal line.
+
+If you only read and quiz, you'll know poker math. If you close each section at the felt, you'll *play* it.
+
 ---
 
 ## The 52-Card Deck

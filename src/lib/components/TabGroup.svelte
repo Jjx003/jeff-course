@@ -105,7 +105,7 @@
 
   .tab-bar {
     display: flex;
-    border-bottom: 1px solid rgb(51 65 85);
+    border-bottom: 1px solid rgb(var(--jc-slate-700));
     flex-shrink: 0;
     padding: 0 1rem;
     gap: 0.25rem;

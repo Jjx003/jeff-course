@@ -52,7 +52,7 @@
     justify-content: space-between;
     gap: 1rem;
     padding: 0.75rem 1.5rem;
-    border-top: 1px solid #334155;
+    border-top: 1px solid rgb(var(--jc-slate-700));
     flex-shrink: 0;
   }
 
@@ -69,16 +69,16 @@
   }
 
   .nav-link:hover {
-    background: rgb(30 41 59 / 0.6);
+    background: rgb(var(--jc-slate-800) / 0.6);
   }
 
   .nav-arrow {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     transition: color 150ms;
   }
 
   .nav-link:hover .nav-arrow {
-    color: #cbd5e1;
+    color: rgb(var(--jc-slate-300));
   }
 
   .nav-copy {
@@ -94,14 +94,14 @@
   }
 
   .nav-label {
-    color: #64748b;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.75rem;
     transition: color 150ms;
   }
 
   .nav-title {
     overflow: hidden;
-    color: #cbd5e1;
+    color: rgb(var(--jc-slate-300));
     font-size: 0.875rem;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -109,7 +109,7 @@
   }
 
   .nav-link:hover .nav-label {
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
   }
 
   .nav-link:hover .nav-title {

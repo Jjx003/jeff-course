@@ -8,10 +8,10 @@ ninety seconds is worth a great deal. Everything in Parts~II and~III is built
 on it.
 \end{bridge}
 
-There is a specific failure mode in these interviews that has nothing to do
-with not knowing enough. It is knowing a great deal about transformers and then
-being unable to state the derivative of softmax composed with cross-entropy, or
-being unsure whether a bias gradient accumulates over the batch dimension.
+One failure mode in these interviews has nothing to do with not knowing
+enough: knowing a great deal about transformers and still being unable to
+state the derivative of softmax composed with cross-entropy, or unsure
+which gradients sum over the examples in a batch and which do not.
 
 Interviewers probe this deliberately, and the reasoning is sound: someone who
 has only ever called \texttt{loss.backward()} will be helpless the first time a
@@ -20,10 +20,93 @@ step 4{,}000 is a substantial fraction of the actual job.
 
 \section{Two rules that answer most questions}
 
-A neural network is a computation graph. The forward pass caches whatever the
-backward pass will need, and backpropagation is repeated application of the
-chain rule in reverse topological order. That picture is worth carrying, but
-two smaller rules do more day-to-day work.
+Start with one weight $w$ and a scalar loss $L$. The chain rule writes
+$\partial L/\partial w$ as a product of two numbers: how much the loss moves
+per unit change in the layer's output --- the \emph{upstream gradient},
+handed back from everything after the layer --- and how much that output
+moves per unit change in $w$, the \emph{local} derivative. Backpropagation
+is this product applied layer by layer, from the loss backwards.
+
+The rest is bookkeeping, and the bookkeeping is where people lose the thread.
+It is worth going slowly, with numbers, because two rules fall straight out of
+it and those two rules answer most shape questions you will ever be asked.
+
+\subsection{What a batch is}
+
+An \textbf{example} is one item you want a prediction for: one sentence, one
+image, one row of a spreadsheet. Training does not push them through the
+network one at a time. It pushes a \textbf{batch} --- 32 of them, say ---
+through together, because a GPU can do 32 at once for close to the price of
+one. That is the only reason batches exist.
+
+Batches change nothing about the calculus. They mean one thing only: the same
+weights get used on all 32 examples before anything is updated. Everything
+below is a consequence of that single fact.
+
+\subsection{One weight, two examples}
+
+Take the smallest setup that still has a batch in it. One weight, $w = 2$. Two
+examples, whose inputs are $x_1 = 3$ and $x_2 = 1$ and whose correct answers
+are $y_1 = 5$ and $y_2 = 4$. The model is $z = wx$, and the loss for one
+example is the squared error $(z - y)^2$:
+\begin{align}
+  z_1 &= 2 \cdot 3 = 6, &\ell_1 &= (6 - 5)^2 = 1, \\
+  z_2 &= 2 \cdot 1 = 2, &\ell_2 &= (2 - 4)^2 = 4,
+\end{align}
+and the loss for the batch is $L = \ell_1 + \ell_2 = 5$.
+
+The backward pass answers one question: \emph{if I nudge $w$ up a little, what
+happens to $L$?}
+
+Here is the point. That one $w$ was used to compute $z_1$ \emph{and} $z_2$.
+Nudge it and both move, so the change in $L$ is the change coming through
+example 1 plus the change coming through example 2:
+\begin{align}
+  \frac{\mathrm{d}\ell_1}{\mathrm{d}w} &= 2(z_1 - y_1)\cdot x_1 = 2(1)(3) = 6, \\
+  \frac{\mathrm{d}\ell_2}{\mathrm{d}w} &= 2(z_2 - y_2)\cdot x_2 = 2(-2)(1) = -4, \\
+  \frac{\mathrm{d}L}{\mathrm{d}w} &= 6 + (-4) = 2.
+\end{align}
+
+Check it by hand if it helps: at $w = 2.01$ the batch loss comes to $5.021$, so
+a step of $0.01$ raised the loss by about $0.021$ --- a slope of about 2, which
+is what the sum said.
+
+That addition is the entire content of ``summed over the batch''. One weight
+gets one number telling you which way to move it, and that number is built by
+adding up what each example wanted. Example 1 pulled $w$ up by 6, example 2
+pulled it down by 4, and the net is 2.
+
+\subsection{Why the inputs behave differently}
+
+Now ask the same question about $x_1$ rather than $w$.
+
+$x_1$ is example 1's input. It was used to compute $z_1$ and nothing else.
+Example 2 never saw it, so changing $x_1$ cannot possibly change $\ell_2$.
+There is nothing to add up:
+\begin{equation}
+  \frac{\mathrm{d}L}{\mathrm{d}x_1} = 2(z_1 - y_1)\cdot w = 4,
+  \qquad
+  \frac{\mathrm{d}L}{\mathrm{d}x_2} = 2(z_2 - y_2)\cdot w = -8.
+\end{equation}
+Two separate answers, one per example, and they stay separate. That is what
+``keeps the batch dimension'' means --- you end up with a list of two numbers
+rather than one.
+
+So the two cases differ by exactly one thing: how many examples touched the
+tensor. $w$ was touched by both, so its gradient collapses to one number. Each
+$x_i$ was touched by one, so their gradients stay a list.
+
+\subsection{The same thing, with shapes}
+
+Scale that up and nothing changes except the size of the arrays. A
+\textbf{tensor} is just an array with as many axes as it needs, and its gradient
+is the array of $\partial L/\partial(\text{entry})$, one entry at a time --- so
+a gradient is always the same size and shape as the thing it is the gradient of.
+
+Write $X$ for the batch of inputs with shape $(m, n_{in})$: $m$ rows, one per
+example, each row holding that example's $n_{in}$ input numbers. The weight
+matrix $W$ has shape $(n_{in}, n_{out})$ and has no batch axis at all, because
+there is one $W$ shared by every example --- exactly like the single $w$ above.
 
 \begin{definition}{The shape rule}{shape-rule}
 The gradient of a tensor has the same shape as the tensor. If $W$ is
@@ -32,8 +115,8 @@ Always.
 \end{definition}
 
 This alone resolves most ``which way does the transpose go'' confusion. There is
-exactly one arrangement of a matmul that produces the required shape, so you can
-recover a formula you have forgotten by writing down the shapes and seeing which
+exactly one arrangement of a matmul that produces the required shape, so you
+can recover a forgotten formula by writing down the shapes and seeing which
 contraction is legal.
 
 \begin{definition}{The sharing rule}{sharing-rule}
@@ -41,9 +124,23 @@ A tensor shared across the batch has its gradient \emph{summed} over the batch.
 A tensor that is per-example keeps the batch dimension.
 \end{definition}
 
-Parameters are shared; activations are not. That is why the bias gradient is a
-sum over rows and the weight gradient is a matmul that contracts the batch
-dimension away, while the input gradient still has one row per example.
+$W$ is shared, so $\partial L/\partial W$ has no batch axis: the $m$ has been
+added away, exactly as the two contributions to $\mathrm{d}L/\mathrm{d}w$ were
+added into one number. $X$ is per-example, so $\partial L/\partial X$ is
+$(m, n_{in})$ --- still one row per example, like the separate answers for $x_1$
+and $x_2$. The bias $b$ is the cleanest case of all: it is added to every row,
+so its gradient is a plain sum down the rows.
+
+\begin{pitfall}
+The backward pass never \emph{averages}. If a $1/m$ shows up in your gradients,
+it came from the loss being written as a mean over the batch rather than a sum,
+and it was already there before any derivative was taken --- above, $L$ was
+$\ell_1 + \ell_2$, so nothing divided by two. Backward always adds. Whether the
+result reads as an average is settled by how you wrote the loss, which is why
+gradient accumulation needs care: four micro-batches each contributing the mean
+of its own quarter sum to four times the mean over the full batch, so each
+micro-batch loss has to be divided by the number of accumulation steps.
+\end{pitfall}
 
 \section{The linear layer}
 
@@ -67,25 +164,92 @@ n_{out}}$, the three backward formulas are
 \end{align}
 
 Read those against Definition~\ref{def:sharing-rule}. $X$ is not shared, so the
-batch dimension survives --- a stack. $W$ is shared, so the batch dimension is
-contracted away by the matmul --- a sum. $b$ is shared and has no other index,
-so it is a plain sum over rows.
+batch dimension survives --- a stack, one gradient row per example, which flows
+on to the previous layer.
+
+\subsection{The bias, derived path by path}
+
+The bias is worth doing element by element once, because the sum is usually
+asserted rather than derived and the missing piece is always the same one.
+
+Take a batch of three examples, so $Z$ is $(3, n_{out})$, and pick one entry of
+the bias, $b_j$. Writing $A = XW$, the forward pass says
+\begin{equation}
+  Z_{0,j} = A_{0,j} + b_j, \qquad
+  Z_{1,j} = A_{1,j} + b_j, \qquad
+  Z_{2,j} = A_{2,j} + b_j.
+\end{equation}
+That one number appears in three places, so there are three separate routes from
+$b_j$ to the loss: $b_j \to Z_{0,j} \to L$, and $b_j \to Z_{1,j} \to L$, and
+$b_j \to Z_{2,j} \to L$.
+
+The \emph{multivariable} chain rule is the missing piece: work out the effect
+along each route, then add the effects.
+\begin{equation}
+  \frac{\partial L}{\partial b_j}
+    = \frac{\partial L}{\partial Z_{0,j}}\frac{\partial Z_{0,j}}{\partial b_j}
+    + \frac{\partial L}{\partial Z_{1,j}}\frac{\partial Z_{1,j}}{\partial b_j}
+    + \frac{\partial L}{\partial Z_{2,j}}\frac{\partial Z_{2,j}}{\partial b_j}.
+\end{equation}
+Each local derivative reads straight off the forward equations: every $Z_{i,j}$
+is something else \emph{plus} $b_j$, so raising $b_j$ by one raises $Z_{i,j}$ by
+exactly one, and all three factors are $1$. They vanish, leaving
+\begin{equation}
+  \frac{\partial L}{\partial b_j}
+    = \frac{\partial L}{\partial Z_{0,j}}
+    + \frac{\partial L}{\partial Z_{1,j}}
+    + \frac{\partial L}{\partial Z_{2,j}}.
+\end{equation}
+One number for $b_j$, assembled from one contribution per example --- the
+scalar result from the start of the chapter, now carrying subscripts. Doing it
+for every $j$ at once is written \texttt{dZ.sum(0)} in NumPy or PyTorch, where
+the \texttt{0} names the axis being summed away and axis $0$ is the row axis.
+Start at $(3, n_{out})$, sum away the $3$, and what remains has the shape of
+$b$, as the shape rule requires.
+
+\subsection{Where the weight's sum hides}
+
+$W$ is a sum too, but its sum is buried inside the matmul, which is worth
+seeing once. In $X^{\top}(\partial L/\partial Z)$ the left operand is
+$(n_{in}, m)$ and the right is $(m, n_{out})$: the two share the dimension $m$.
+A matrix product multiplies along the shared dimension and \emph{adds up} the
+results, so the batch is never summed after the matmul --- the matmul
+\emph{is} the sum. That is what ``the batch dimension is contracted away''
+means, and it is why this formula needs no explicit reduction the way the bias
+does.
+
+Figure~\ref{fig:backprop-linear} is the whole section as one picture, and it is
+the picture to have in your head at the whiteboard.
+
+
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/backprop-linear.pdf}
+\caption{The backward pass through one linear layer. Every output is the
+upstream gradient times a local term; the sharing rule then sets the shapes.
+$X$ is per-example, so its gradient keeps the batch dimension and flows on to
+the previous layer, while $W$ and $b$ are shared, so theirs are summed over the
+batch. The dashed edge is why the forward pass caches activations at all.}
+\label{fig:backprop-linear}
+\end{figure}
 
 \begin{keyidea}
 Do not memorise the three formulas. Derive the single-example case, where
 everything is two-dimensional and obvious, then ask of each tensor whether it is
 shared across the batch. Shared means contract; unshared means stack. You can
-reconstruct all three in under a minute, which is what you want when an
-interviewer changes the setup on you.
+reconstruct all three in under a minute.
 \end{keyidea}
 
 \begin{pitfall}
 \texttt{nn.Linear} stores its weight as $(n_{out}, n_{in})$ --- transposed
 relative to the derivation above --- and computes \texttt{x @ W.T}. This is
-asked about, and the answer is not ``for no reason'': storing it that way makes
-$\partial L/\partial W$ come out naturally shaped $(n_{out}, n_{in})$, matching
-the parameter, with no extra transpose in the hot path. The transpose in the
-forward pass is free, because it changes only the stride and not the storage.
+asked about, and the honest answer is history plus a free transpose: the
+layout is inherited from the original Torch libraries, and it survives
+because the transpose costs nothing --- it changes only the stride, not the
+storage --- and either layout feeds the same matmul kernels. The cost is
+bookkeeping: shapes derived on paper come out flipped relative to what
+\texttt{state\_dict} shows.
 \end{pitfall}
 
 \section{Activations, and why sigmoid died}
@@ -98,7 +262,24 @@ Four derivatives should be available without thinking:
   \mathrm{Swish}(x) &= x\,\sigma(x), &\mathrm{Swish}'(x) &= \sigma(x) + \mathrm{Swish}(x)\big(1-\sigma(x)\big).
 \end{align}
 
-Sigmoid disappeared from hidden layers for two reasons, and an interviewer
+Figure~\ref{fig:activations} draws all four alongside their derivatives. The
+right-hand panel is the one to hold on to, because the backward pass multiplies
+by the derivative, not by the function.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/activations.pdf}
+\caption{The four activations and their derivatives. Sigmoid's derivative peaks
+at $0.25$ and falls away fast, so stacking sigmoid layers shrinks a gradient
+geometrically; $\tanh$ peaks at $1$ and is zero-centred, which is why it
+outlived sigmoid, but it still saturates. ReLU's derivative is exactly $0$ or
+$1$ --- no shrinkage on the positive side, and nothing at all on the negative
+side, which is the dying-ReLU failure. Swish stays smooth and slightly negative
+just below the origin, so a unit there keeps a usable gradient.}
+\label{fig:activations}
+\end{figure}
+
+Sigmoid disappeared from hidden layers for two reasons; an interviewer
 asking the question usually wants both.
 
 \textbf{Vanishing gradients.} $\sigma'(x)\le 0.25$ everywhere, with equality
@@ -154,9 +335,10 @@ depth buys expressivity far more cheaply than width.
 
 \section{Softmax and cross-entropy}
 
-This is the most-asked derivation in the area, and it is worth being able to
-produce cold rather than recall. Let $z\in\mathbb{R}^V$ be logits,
-$p = \mathrm{softmax}(z)$, and $t$ the correct class, with $L = -\log p_t$.
+This is the most-asked derivation in the area; be able to produce it cold.
+Let $z\in\mathbb{R}^V$ be the logits --- one raw score per class ---
+$p = \mathrm{softmax}(z)$ the probabilities they induce, and $t$ the index
+of the correct class, with loss $L = -\log p_t$.
 
 Start with the softmax Jacobian. Writing $p_j = e^{z_j}/\sum_k e^{z_k}$ and
 differentiating,
@@ -180,7 +362,10 @@ and for any other token $i \ne t$,
   \frac{\partial L}{\partial z_i}
   = -\frac{1}{p_t}\cdot(-p_tp_i) = p_i.
 \end{equation}
-Both cases collapse into one of the cleanest results in machine learning:
+Both cases collapse into one of the cleanest results in machine learning. Write
+$\mathrm{onehot}(t)$ for the vector that is $1$ in position $t$ and $0$
+everywhere else --- the target written as a distribution that puts all of its
+mass on the correct class, so that it can be subtracted from $p$ entry by entry:
 \begin{equation}
   \boxed{\ \frac{\partial L}{\partial z} = p - \mathrm{onehot}(t).\ }
 \end{equation}
@@ -188,10 +373,10 @@ Both cases collapse into one of the cleanest results in machine learning:
 \begin{example}{Reading the gradient}{ce-gradient}
 Take $V = 4$, logits $z = (2.0,\ 1.0,\ 0.1,\ 0.1)$, and true class $t = 1$
 (zero-indexed). Exponentiating and normalising gives
-$p \approx (0.583,\ 0.215,\ 0.101,\ 0.101)$.
+$p \approx (0.600,\ 0.221,\ 0.090,\ 0.090)$.
 
-The gradient is $p - \mathrm{onehot}(1) \approx (0.583,\ -0.785,\ 0.101,\
-0.101)$.
+The gradient is $p - \mathrm{onehot}(1) \approx (0.600,\ -0.779,\ 0.090,\
+0.090)$.
 
 Read what it says. The correct class has a negative gradient, so gradient
 descent will raise its logit. Every wrong class has a positive gradient
@@ -212,6 +397,9 @@ classic real bug --- nothing errors, and the loss curve looks plausible.
 \end{pitfall}
 
 \section{Backpropagation}
+
+The general case treats the network as a \emph{computation graph} and walks
+it backwards:
 
 \begin{enumerate}
   \item Run the forward pass, caching every intermediate the backward pass will

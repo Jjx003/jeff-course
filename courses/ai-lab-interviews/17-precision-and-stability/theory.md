@@ -1,5 +1,15 @@
 # The Formats
 
+## Why there is more than one
+
+A floating-point number is stored in two parts: an **exponent**, which sets the scale — roughly, where the decimal point goes — and a **mantissa**, which holds the significant digits at that scale. Those two budgets buy different things. Exponent bits buy *range*: how large and how small a number can be before it overflows to infinity or collapses to zero. Mantissa bits buy *precision*: how finely you can distinguish two nearby numbers.
+
+Given a fixed number of bits, you have to choose how to split them, and that choice is the entire table below. fp32 spends 32 bits and needs no compromise. Every 16- and 8-bit format is a bet about which of range and precision matters less for neural networks.
+
+The answer that emerged is *range matters more*. fp16 split its 16 bits as 5 exponent and 10 mantissa — good precision, but a maximum value of 65504, which real gradients exceed, which is why fp16 training needs loss scaling to survive. bf16 made the opposite bet: keep all 8 of fp32's exponent bits and give up mantissa, ending with only 7 bits of precision but exactly fp32's range. Values never overflow when you cast, so bf16 needs no loss scaling at all, and it won.
+
+Read the table with that trade in mind: the max-value column is range, the relative-precision column is precision, and every row is a different answer to how to spend the bits.
+
 | Format | Bits | Exponent | Mantissa | Max value | Relative precision |
 |---|---|---|---|---|---|
 | fp32 | 32 | 8 | 23 | $3.4\times10^{38}$ | $1.2\times10^{-7}$ |
@@ -35,7 +45,7 @@ The standard recipe:
 - **bf16 forward and backward.** This is where the speed comes from — tensor cores and halved memory traffic.
 - **fp32 reductions.** Norm statistics, softmax denominators, and loss reductions.
 
-Net memory: 4 (master) + 2 (working) + 2 (gradients) + 8 (moments) = **16 bytes per parameter**, exactly the same as pure fp32. Mixed precision buys throughput, not memory. Say that out loud; it surprises people.
+**Gotcha:** Net memory: 4 (master) + 2 (working) + 2 (gradients) + 8 (moments) = **16 bytes per parameter**, exactly the same as pure fp32. Mixed precision buys throughput, not memory. Say that out loud; it surprises people.
 
 ## fp8
 
@@ -48,7 +58,7 @@ fp8 training needs **scaling factors** maintained alongside the tensors, because
 
 The state of the art moved to **finer-grained scales**. DeepSeek-V3 — the first frontier-scale model with a public account of fp8 pretraining — used block-wise scaling (per 128×128 weight block, per 1×128 activation tile) with fp32 accumulation. Blackwell-generation hardware bakes the same idea in as **microscaling (MX) formats** — MXFP8 and MXFP4 attach a shared power-of-two scale to every block of 32 elements, so the scaling that used to be software bookkeeping is now a hardware datatype.
 
-**Be careful about *why*, because the obvious answer is wrong and interviewers do check.** The story you will hear is "one scale per tensor means a single outlier crushes the resolution of everything else." That is emphatically true of **integer** formats, and it is the entire reason int8 quantization lives or dies on block size. It is *not* how floating point fails: fp8 carries a private exponent per element, so its relative precision is roughly scale-invariant, and a tensor-wide scale set by a 1000× outlier still leaves ordinary values with their full three mantissa bits.
+**Pitfall (the obvious answer is wrong, and interviewers do check):** The story you will hear is "one scale per tensor means a single outlier crushes the resolution of everything else." That is emphatically true of **integer** formats, and it is the entire reason int8 quantization lives or dies on block size. It is *not* how floating point fails: fp8 carries a private exponent per element, so its relative precision is roughly scale-invariant, and a tensor-wide scale set by a 1000× outlier still leaves ordinary values with their full three mantissa bits.
 
 ![Two panels. Left: mean relative error against scaling block size with a 100x outlier present, int8 falling steeply from 48% at per-tensor to 4% at block 32 while fp8 stays flat near 2.2%. Right: error against outlier magnitude from 1x to 1000x, int8 per-tensor climbing to nearly 100% and int8 block-128 to 15%, while both fp8 curves stay flat.](/courses/ai-lab-interviews/fp8-scaling-granularity.svg)
 
@@ -57,7 +67,7 @@ So what does fine-grained fp8 scaling actually buy? Two things, neither of them 
 1. **Range, not resolution.** E4M3 bottoms out at $2^{-9}$. A scale chosen for the block maximum pushes the smallest values toward that floor, and anything under it flushes to zero. Smaller blocks keep each group's values in the middle of the range.
 2. **Accumulation.** This is the real fight. Tensor cores accumulate fp8 products at reduced internal precision, so long dot products lose bits regardless of how well you scaled the inputs. DeepSeek-V3's answer was to promote partial sums into fp32 CUDA cores at a fixed interval — the block structure exists partly to make that promotion cheap.
 
-If you can say "for int8 it is about outliers eating the range; for fp8 it is about the accumulator," you are ahead of the standard answer.
+**Key idea:** If you can say "for int8 it is about outliers eating the range; for fp8 it is about the accumulator," you are ahead of the standard answer.
 
 For **inference**, fp8 is much easier — weights are static, so scales can be computed offline — which is why fp8 serving arrived well before fp8 training and is now routine for production deployments.
 
@@ -100,7 +110,7 @@ $$d_{k+1} = \sum_{j=1}^{k+1}e^{x_j - m_{k+1}} = e^{x_{k+1}-m_{k+1}} + \sum_{j=1}
 
 The factor $e^{m_k - m_{k+1}}$ **rescales the accumulated sum** to the new maximum, and equals 1 whenever the maximum has not changed.
 
-**Why it matters:** this recurrence is what lets FlashAttention stream key/value tiles without ever materializing the full score row. The same rescaling applies to the weighted output accumulator, not just the denominator — which is the extra step from "online softmax" to "FlashAttention".
+**Key idea (why this matters):** this recurrence is what lets FlashAttention stream key/value tiles without ever materializing the full score row. The same rescaling applies to the weighted output accumulator, not just the denominator — which is the extra step from "online softmax" to "FlashAttention".
 
 ## Other stability practices
 

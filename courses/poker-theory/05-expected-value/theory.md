@@ -58,7 +58,7 @@ The $c_R \cdot R$ term is the implied odds from the river street. This is a form
 EV captures the long-run average but says nothing about variance — the spread of outcomes. Two decisions can have the same EV but very different variance:
 
 - **Low variance:** call a small bet with 60% equity. EV ≈ +\$small per call; variance is low.
-- **High variance:** call an all-in with 60% equity for a $10,000 pot. EV = +\$2,000 (same edge ratio); variance is enormous.
+- **High variance:** call an all-in with 60% equity for a \$10,000 pot. EV = +\$2,000 (same edge ratio); variance is enormous.
 
 For a bankrolled professional, maximising EV ignoring variance is correct — variance cancels over large sample sizes. For a recreational player with a limited bankroll, some variance aversion is rational (Kelly Criterion territory). This course focuses on EV maximisation as the mathematically correct baseline.
 

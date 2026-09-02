@@ -8,7 +8,7 @@ $$Z = XW + b$$
 
 with $X \in \mathbb{R}^{m \times n_{in}}$, $W \in \mathbb{R}^{n_{in} \times n_{out}}$, $b \in \mathbb{R}^{n_{out}}$ broadcast across rows, and $Z \in \mathbb{R}^{m \times n_{out}}$.
 
-**The PyTorch wrinkle, which interviewers do ask about.** `nn.Linear` stores its weight as $(n_{out}, n_{in})$, not $(n_{in}, n_{out})$, and computes `x @ W.T`. The transpose is free — it only changes the stride, not the storage. The reason for the layout is that the gradient $\partial L / \partial W$ then comes out naturally shaped $(n_{out}, n_{in})$, matching the parameter, with no extra transpose in the hot path.
+**Aside (the PyTorch wrinkle, which interviewers do ask about):** `nn.Linear` stores its weight as $(n_{out}, n_{in})$, not $(n_{in}, n_{out})$, and computes `x @ W.T`. The transpose is free — it only changes the stride, not the storage. The reason for the layout is that the gradient $\partial L / \partial W$ then comes out naturally shaped $(n_{out}, n_{in})$, matching the parameter, with no extra transpose in the hot path.
 
 ## Backward
 
@@ -20,21 +20,43 @@ $$\frac{\partial L}{\partial W} = X^{\top} \frac{\partial L}{\partial Z} \qquad 
 
 $$\frac{\partial L}{\partial b} = \sum_{i=1}^{m} \frac{\partial L}{\partial Z_{i,:}}$$
 
-Notice the pattern. $X$ is not shared across the batch, so the batch dimension survives — a stack. $W$ is shared, so the batch dimension is contracted away by the matmul — a sum. $b$ is shared and has no other index, so it is a plain sum over rows. That is Rule 2, in equations.
+**Key idea:** Notice the pattern. $X$ is not shared across the batch, so the batch dimension survives — a stack. $W$ is shared, so the batch dimension is contracted away by the matmul — a sum. $b$ is shared and has no other index, so it is a plain sum over rows. That is Rule 2, in equations.
 
-**How to derive this live without memorizing it.** Derive the Jacobian for a single example, where everything is clean and two-dimensional. Then ask, for each tensor, whether it is shared across the batch. Shared means contract; unshared means stack. You can reconstruct all three formulas in under a minute this way, which is what you want when an interviewer changes the setup on you.
+**Derivation (how to rebuild this live, without memorizing it):** Derive the Jacobian for a single example, where everything is clean and two-dimensional. Then ask, for each tensor, whether it is shared across the batch. Shared means contract; unshared means stack. You can reconstruct all three formulas in under a minute this way, which is what you want when an interviewer changes the setup on you.
 
 # Activation Functions
 
 ## The ones you need to be able to differentiate cold
 
-$$\sigma(x) = \frac{1}{1+e^{-x}}, \qquad \sigma'(x) = \sigma(x)(1 - \sigma(x))$$
+The heading is literal: these four come up often enough that reaching for them should cost you nothing. Do each one on paper before you open the answer — recognising a derivative is not the same skill as producing it, and only the second one gets tested.
 
-$$\tanh(x) = 2\sigma(2x) - 1, \qquad \tanh'(x) = 1 - \tanh^2(x)$$
+$$\sigma(x) = \frac{1}{1+e^{-x}}$$
 
-$$\mathrm{ReLU}(x) = \max(x, 0), \qquad \mathrm{ReLU}'(x) = \mathbb{1}[x > 0]$$
+> **Answer (sigmoid):** $\sigma'(x) = \sigma(x)\big(1 - \sigma(x)\big)$
+>
+> Differentiating $(1+e^{-x})^{-1}$ by the chain rule gives $e^{-x}/(1+e^{-x})^2$. Now notice that $e^{-x}/(1+e^{-x})$ is exactly $1-\sigma(x)$, so the whole thing factors into $\sigma(x)(1-\sigma(x))$ — which is why the forward value is worth caching.
 
-$$\mathrm{Swish}(x) = x \cdot \sigma(x), \qquad \mathrm{Swish}'(x) = \sigma(x) + \mathrm{Swish}(x)(1 - \sigma(x))$$
+$$\tanh(x) = 2\sigma(2x) - 1$$
+
+> **Answer (tanh):** $\tanh'(x) = 1 - \tanh^2(x)$
+>
+> Quickest from $\tanh = \sinh/\cosh$: the quotient rule gives $(\cosh^2 - \sinh^2)/\cosh^2$, and the numerator is 1.
+
+$$\mathrm{ReLU}(x) = \max(x, 0)$$
+
+> **Answer (ReLU):** $\mathrm{ReLU}'(x) = \mathbb{1}[x > 0]$
+>
+> One on the positive side, zero on the negative. At exactly zero it is subdifferentiable and frameworks pick 0 by convention — say that second half out loud, because stopping at "it's undefined" is the half-answer interviewers are listening for.
+
+$$\mathrm{Swish}(x) = x \cdot \sigma(x)$$
+
+> **Answer (Swish):** $\mathrm{Swish}'(x) = \sigma(x) + \mathrm{Swish}(x)\big(1 - \sigma(x)\big)$
+>
+> Product rule gives $\sigma(x) + x\sigma'(x)$. Substitute $\sigma' = \sigma(1-\sigma)$ and recognise $x\sigma(x)$ as Swish itself.
+
+![Two panels. Left: sigmoid, tanh, ReLU and Swish plotted over x from -5 to 5; sigmoid and tanh flatten at both ends while ReLU and Swish keep rising. Right: their derivatives, with a dashed line marking that sigmoid's derivative never exceeds 0.25, ReLU's derivative exactly zero for every negative x, and tanh's peaking at 1.](/courses/ai-lab-interviews/activations.svg)
+
+The right-hand panel is the one to hold on to: the backward pass multiplies by the *derivative*, not by the function. Everything below is read off it.
 
 ## Why sigmoid died in hidden layers
 
@@ -48,7 +70,7 @@ Two reasons, and interviewers want both.
 
 ## Dying ReLU
 
-If a neuron's pre-activation becomes negative for *every* input in the data distribution, its gradient is zero forever and it can never recover. A meaningful fraction of a network can go dead this way, usually after a too-large learning rate step. Leaky ReLU, $\alpha x$ for $x \le 0$, exists to keep a trickle of gradient flowing.
+**Pitfall (dying ReLU):** If a neuron's pre-activation becomes negative for *every* input in the data distribution, its gradient is zero forever and it can never recover. A meaningful fraction of a network can go dead this way, usually after a too-large learning rate step. Leaky ReLU, $\alpha x$ for $x \le 0$, exists to keep a trickle of gradient flowing.
 
 ## GLU and SwiGLU
 
@@ -82,11 +104,15 @@ and for every other token:
 
 $$\frac{\partial L}{\partial z_i} = -\frac{1}{p_t}\cdot(-p_t p_i) = p_i$$
 
-Which collapses to one of the cleanest results in machine learning:
+Write $\mathrm{onehot}(t)$ for the vector that is $1$ in position $t$ and $0$ everywhere else — the target written as a distribution that puts all its mass on the correct class, so it can be subtracted from $p$ entry by entry. With that notation the two cases above collapse into one line.
 
-$$\frac{\partial L}{\partial z} = p - \mathrm{onehot}(t)$$
+> **Key idea:** The composition collapses to one of the cleanest results in machine learning:
+>
+> $$\frac{\partial L}{\partial z} = p - \mathrm{onehot}(t)$$
+>
+> The gradient of cross-entropy through softmax is just "predicted minus target." Every wrong class is pushed down by exactly the probability the model gave it; the correct class is pushed up by however much probability it is still missing.
 
-**Why this matters practically.** Because the composed gradient is this simple, frameworks fuse softmax and cross-entropy into a single op. `F.cross_entropy` takes *logits*, not probabilities. Passing it softmax output is a classic interview trap and a classic real bug: you get a double softmax, a much flatter distribution, and a model that trains but badly.
+**Pitfall:** Because the composed gradient is this simple, frameworks fuse softmax and cross-entropy into a single op. `F.cross_entropy` takes *logits*, not probabilities. Passing it softmax output is a classic interview trap and a classic real bug: you get a double softmax, a much flatter distribution, and a model that trains but badly.
 
 # Backpropagation
 

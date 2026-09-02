@@ -9,7 +9,14 @@ reach for in which order and why. This chapter is the one that answers ``what is
 
 \section{Collectives, and the identity that matters}
 
-Everything below is built from six operations. Know what each moves.
+Start with the one operation data parallelism cannot live without. After a
+backward pass, every device holds a \emph{different} gradient for the same
+parameters, and every device needs the \emph{sum}: that is an
+\textbf{all-reduce}. Two relatives shard instead of replicating:
+\textbf{reduce-scatter} sums but leaves each device holding only $1/P$ of the
+result, and \textbf{all-gather} reassembles a sharded tensor onto everyone.
+Everything below is built from these and three others;
+Table~\ref{tab:collectives} is the reference.
 
 \begin{table}[htbp]
 \centering
@@ -30,11 +37,23 @@ all-to-all      & a distinct piece to every peer     & $N(P-1)/P$ \\
 \end{tabular}
 \end{table}
 
+Figure~\ref{fig:collectives} shows what each one does to the devices.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/collectives.pdf}
+\caption{The four collectives, as what each of three devices holds before and
+after. Every parallelism strategy in this chapter is spelled with these, and the
+cost is why it matters: an all-reduce moves roughly $2N$ per device and an
+all-gather roughly $N$, where the recurring $(P-1)/P$ is what an optimal ring
+achieves by passing data onward in $P-1$ hops.}
+\label{fig:collectives}
+\end{figure}
+
 \subsection{Where $2N(P-1)/P$ comes from}
 
-Ring all-reduce is worth deriving once, because the factor of two is the part
-people misremember and because the derivation \emph{is} the identity you want to
-quote.
+Ring all-reduce is worth deriving once; the factor of two is the part people
+misremember, and the derivation \emph{is} the identity you want to quote.
 
 Arrange the $P$ devices in a ring and split each device's $N$-byte tensor into
 $P$ chunks of $N/P$.
@@ -53,9 +72,9 @@ Total $2N(P-1)/P$, which approaches $2N$ for large $P$ --- notably
 devices at all.
 
 \begin{keyidea}
-All-reduce = reduce-scatter + all-gather. State it out loud. It is why ZeRO
-stage 2 is nearly free, it is why the ring algorithm is bandwidth-optimal, and
-it explains half the design decisions in the rest of this chapter.
+All-reduce = reduce-scatter + all-gather. It is why ZeRO stage 2 is nearly
+free, it is why the ring algorithm is bandwidth-optimal, and it explains half
+the design decisions in the rest of this chapter.
 \end{keyidea}
 
 \section{Data parallelism and ZeRO}
@@ -69,29 +88,31 @@ means a 7B model needs 112\,GB, so plain data parallelism does not fit on an
 80\,GB card at all.
 
 ZeRO removes the redundancy in that replication, one stage at a time. Write
-$\Psi$ for the parameter count.
+$\Psi$ for the parameter count, and keep that 7B on $P = 8$ devices as the
+running example: 112\,GB per device to start.
 
 \textbf{Stage 1 --- shard optimizer state.} Each device keeps $1/P$ of the
 moments and master weights and updates $1/P$ of the parameters, then all-gathers
-the result. Memory per device drops from $16\Psi$ to $4\Psi + 12\Psi/P$.
+the result. Memory per device drops from $16\Psi$ to $4\Psi + 12\Psi/P$ ---
+here, $28 + 10.5 = 38.5$\,GB, and it now fits.
 
 \begin{keyidea}
 Stage 1 is the big win for the least cost. The sharded part --- fp32 master copy
 plus both moments --- is 12 of the 16 bytes per parameter, leaving only the bf16
 weights and gradients replicated, and communication is essentially unchanged.
-``Shard the optimizer state first'' is the standard opening move for a reason.
 \end{keyidea}
 
 \textbf{Stage 2 --- also shard gradients.} Replace the gradient all-reduce with a
 reduce-scatter, so each device only ever holds the gradient shard it will use.
-Memory drops to $2\Psi + 14\Psi/P$. Communication volume is \emph{identical} to
-stage 1 --- because all-reduce was already reduce-scatter followed by
-all-gather, and stage 2 simply declines to do the second half.
+Memory drops to $2\Psi + 14\Psi/P$: 26\,GB here. Communication volume is
+\emph{identical} to stage 1 --- because all-reduce was already reduce-scatter
+followed by all-gather, and stage 2 simply declines to do the second half.
 
 \textbf{Stage 3 --- also shard parameters.} Each device holds $1/P$ of the
 weights and all-gathers a layer's parameters just before using them, then frees
-them. Memory becomes $16\Psi/P$. Communication rises about 50\%, since
-parameters are now gathered in both the forward and the backward pass.
+them. Memory becomes $16\Psi/P$: 14\,GB here, everything now sharded.
+Communication rises about 50\%, since parameters are gathered in both the
+forward and the backward pass.
 
 \begin{pitfall}
 ZeRO-3 and FSDP are not different algorithms. They are the same idea from
@@ -107,7 +128,8 @@ distributed.
 
 \subsection{The FFN, done right}
 
-For $Y = \mathrm{GeLU}(XA)B$:
+For $Y = \mathrm{GeLU}(XA)B$ --- input $X$, up projection $A$, down
+projection $B$:
 
 \begin{itemize}
   \item Split $A$ \textbf{column-wise}: $A = [A_1, A_2]$. Each device computes
@@ -301,9 +323,9 @@ not fit, and saying so immediately is the right first move.
 adds little on top of a pure-TP group. This is worth noticing --- the two
 mechanisms shard the same bytes, and their savings do not compose.
 
-\emph{LoRA}: frozen base at 140\,GB in bf16, split two ways, plus adapter state
-measured in megabytes. Fits comfortably, and is what almost everyone actually
-does on a single node.
+\emph{LoRA}: frozen base at 140\,GB in bf16 --- under 18\,GB per device split
+eight ways --- plus adapter state measured in megabytes. Fits comfortably, and
+is what almost everyone actually does on a single node.
 
 \emph{Full fine-tuning} realistically needs multiple nodes with pipeline
 parallelism between them.

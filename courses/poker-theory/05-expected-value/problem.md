@@ -35,7 +35,7 @@ This is the equation we derived in Module 03. Setting it to zero gives break-eve
 
 ### Worked Example
 
-Pot = $200, Villain bets $100, you hold a flush draw (9 outs, ~35% equity):
+Pot = \$200, Villain bets \$100, you hold a flush draw (9 outs, ~35% equity):
 
 - $q = 0.35$, $P = 300$, $C = 100$
 - $\text{EV} = 0.35 \times 300 - 0.65 \times 100 = 105 - 65 = +\$40$
@@ -63,7 +63,7 @@ This is the **break-even fold frequency** — the minimum fraction of the time v
 
 ### Worked Example
 
-Pot = $150, you bluff $75. Break-even fold frequency:
+Pot = \$150, you bluff \$75. Break-even fold frequency:
 
 $$f^* = \frac{75}{150 + 75} = \frac{75}{225} = 33\%$$
 
@@ -100,7 +100,7 @@ Every unit of call frequency earns you one bet's worth of value from the bet its
 
 ### Worked Example
 
-Pot = $200, you bet $100 for value. You estimate villain calls 60% of the time, and your equity when called is 90% (you occasionally lose to a redraw):
+Pot = \$200, you bet \$100 for value. You estimate villain calls 60% of the time, and your equity when called is 90% (you occasionally lose to a redraw):
 
 $$\text{EV(value bet)} = 0.60 \times (2 \times 0.90 - 1) \times 100 = 0.60 \times 0.80 \times 100 = +\$48$$
 

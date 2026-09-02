@@ -55,8 +55,8 @@
     min-height: 100dvh;
     overflow-y: auto;
     padding: 3rem 1.5rem;
-    background: #020617;
-    color: #f8fafc;
+    background: rgb(var(--jc-slate-950));
+    color: rgb(var(--jc-slate-50));
   }
   .profile-shell {
     width: 100%;
@@ -66,7 +66,7 @@
   }
   .brand {
     margin-bottom: 2.5rem;
-    color: #60a5fa;
+    color: rgb(var(--jc-blue-400));
     font-size: 0.9rem;
     font-weight: 800;
   }
@@ -77,17 +77,17 @@
   }
   .subtitle {
     margin: 0.75rem auto 2.5rem;
-    color: #94a3b8;
+    color: rgb(var(--jc-slate-400));
     font-size: 0.95rem;
   }
   .error-message {
     max-width: 28rem;
     margin: 0 auto 1.5rem;
     padding: 0.65rem 0.85rem;
-    border: 1px solid #881337;
+    border: 1px solid rgb(var(--jc-rose-900));
     border-radius: 6px;
-    background: rgb(76 5 25 / 0.35);
-    color: #fecdd3;
+    background: rgb(var(--jc-rose-950) / 0.35);
+    color: rgb(var(--jc-rose-200));
   }
   .profile-grid {
     display: grid;
@@ -120,40 +120,40 @@
   }
   .profile-choice:hover .avatar,
   .avatar.current {
-    border-color: #f8fafc;
+    border-color: rgb(var(--jc-slate-50));
     transform: translateY(-2px);
   }
   .profile-name {
     margin-top: 0.75rem;
-    color: #cbd5e1;
+    color: rgb(var(--jc-slate-300));
     font-size: 0.95rem;
     font-weight: 650;
   }
   .current-label {
     margin-top: 0.2rem;
-    color: #60a5fa;
+    color: rgb(var(--jc-blue-400));
     font-size: 0.7rem;
     font-weight: 700;
   }
-  .tone-blue { background: #2563eb; }
-  .tone-green { background: #059669; }
-  .tone-amber { background: #d97706; }
-  .tone-rose { background: #e11d48; }
-  .tone-violet { background: #7c3aed; }
-  .tone-cyan { background: #0891b2; }
+  .tone-blue { background: rgb(var(--jc-blue-600)); }
+  .tone-green { background: rgb(var(--jc-emerald-600)); }
+  .tone-amber { background: rgb(var(--jc-amber-600)); }
+  .tone-rose { background: rgb(var(--jc-rose-600)); }
+  .tone-violet { background: rgb(var(--jc-violet-600)); }
+  .tone-cyan { background: rgb(var(--jc-sky-600)); }
   .manage-link {
     display: inline-flex;
     margin-top: 2.75rem;
     padding: 0.55rem 0.9rem;
-    border: 1px solid #475569;
+    border: 1px solid rgb(var(--jc-slate-600));
     border-radius: 6px;
-    color: #cbd5e1;
+    color: rgb(var(--jc-slate-300));
     font-size: 0.85rem;
     font-weight: 650;
     text-decoration: none;
   }
   .manage-link:hover {
-    border-color: #94a3b8;
+    border-color: rgb(var(--jc-slate-400));
     color: #fff;
   }
 </style>
