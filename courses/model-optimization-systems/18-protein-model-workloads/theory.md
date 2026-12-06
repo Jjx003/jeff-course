@@ -1,5 +1,15 @@
 # Sequence length, pair memory, and pipeline cost
 
+Everything in this course so far has been sized by a token count that a
+serving system largely controls: you choose the batch, you cap the context,
+you truncate the prompt. Protein workloads take that control away. A protein
+is as long as it is, the lengths in a real batch span two orders of magnitude,
+and the models do not scale linearly in that length.
+
+That is the whole difficulty, and it is worth stating before the formulas:
+the cost driver here is not throughput tuning but **shape**, and shape is set
+by the biology rather than by the operator.
+
 Protein workloads are dominated by shape. A sequence of length $L$ is not just
 $L$ independent residues. Many structure models construct pair representations
 indexed by residue pairs:
@@ -46,7 +56,10 @@ z_{ij} \leftarrow \operatorname{attention over } k \text{ for fixed } i
 $$
 
 Both touch $L^2$ output pairs, each summing over $L$ intermediates, giving
-$O(L^3 c)$. The full per-block accounting:
+$O(L^3 c)$ for a representation $c$ channels wide. The full per-block
+accounting, with $s$ sequences in the MSA, $c_m$ channels in the MSA
+representation, $c_z$ channels in the pair representation, and plain $c$ for
+whichever width applies:
 
 | Operation | Cost | Grows with |
 |---|---|---|
@@ -109,7 +122,8 @@ $$
 \text{MSA tensor shape} \approx N_\text{seq} \times L
 $$
 
-where $N_\text{seq}$ is the number of homologous sequences retained. It also
+where $N_\text{seq}$ is the number of homologous sequences retained (the $s$ of
+the table above). It also
 uses pair representations of shape roughly:
 
 $$

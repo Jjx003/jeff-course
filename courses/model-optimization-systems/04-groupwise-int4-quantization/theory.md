@@ -99,7 +99,8 @@ size earns its metadata.
 
 Consider a group whose values are all roughly the same magnitude. The scale is
 set by the group maximum, every value lands on a reasonably fine grid, and the
-quantization error per value is about $s/2 = \max|x| / 14$. Splitting that group
+quantization error per value is at most $s/2 = \max|x| / 14$, and about half
+that on average. Splitting that group
 in half barely changes any local maximum, so it barely changes the error. For
 weights drawn from a single Gaussian, this is the regime you are in: group size
 is nearly irrelevant, and per-tensor scaling is the correct engineering choice.
@@ -133,9 +134,10 @@ you have to measure the output error.
 
 ## Packing versus math
 
-Packing is a storage operation, and it is easy to under-rate. An `int8` tensor
-holding values in `[-7, 7]` is already a valid set of INT4 codes mathematically,
-yet it saves nothing over INT8 because each code still occupies a full byte. The
+**Pitfall:** packing is a storage operation, and it is easy to under-rate. An
+`int8` tensor holding values in `[-7, 7]` is already a valid set of INT4 codes
+mathematically, yet it saves nothing over INT8 because each code still
+occupies a full byte. The
 format only becomes four bits per weight when two codes share a byte, which is
 why the exercise packs into `uint8` and verifies the round-trip exactly.
 

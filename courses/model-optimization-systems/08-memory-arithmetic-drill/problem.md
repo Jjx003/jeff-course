@@ -43,10 +43,12 @@ $$
 r(d_\text{in}+d_\text{out})
 $$
 
-The next modules move into attention kernels and serving systems, where the same habit becomes even more valuable. FlashAttention is motivated by avoiding $L^2$ materialization. KV-cache serving is constrained by:
+The next modules move into attention kernels and serving systems, where the same habit becomes even more valuable. FlashAttention is motivated by avoiding $L^2$ materialization. KV-cache serving is constrained by the cache size, which is a product of six
+counts — layers, KV heads, head dimension, a 2 for keys and values, cached
+tokens, and bytes per value:
 
 $$
-L_\text{layers}H_\text{kv}D_\text{head}2TB_\text{dtype}
+L_\text{layers} \times H_\text{kv} \times D_\text{head} \times 2 \times T \times B_\text{dtype}
 $$
 
 Continuous batching improves utilization only if memory and token slots are available. So this drill is a bridge: from one adapter matrix to the arithmetic behind a whole inference server.

@@ -41,7 +41,7 @@ Important distinctions:
 LoRA constrains fine-tuning to a low-rank update:
 
 $$
-W' = W + BA
+W' = W + \frac{\alpha}{r}BA
 $$
 
 where $A \in \mathbb{R}^{r \times d_\text{in}}$ and

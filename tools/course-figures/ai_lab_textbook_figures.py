@@ -59,6 +59,9 @@ MAX_STACK_HEIGHT_IN = 8.3
 
 
 def _load_course_module():
+    # The course module imports diagramkit, its sibling. Loading the course
+    # module by path does not put that directory on the import path.
+    sys.path.insert(0, str(SOURCE.parent))
     spec = importlib.util.spec_from_file_location("course_figs", SOURCE)
     module = importlib.util.module_from_spec(spec)
     sys.modules["course_figs"] = module
@@ -131,7 +134,7 @@ def main() -> None:
 
     # Block diagrams draw their own caption band only when they own the
     # caption. Here LaTeX does, so they should fill the canvas instead.
-    figs.DRAW_CAPTIONS = False
+    figs.diagramkit.DRAW_CAPTIONS = False
 
     # The course SVGs keep live <text> in "Segoe UI" — right for a browser on
     # Windows. The book is built in a container that has no Segoe UI and falls

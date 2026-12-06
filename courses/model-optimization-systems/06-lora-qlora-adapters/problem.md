@@ -141,7 +141,7 @@ Apply that to a 65B model and compare the three regimes, excluding activations:
 
 Read the columns as answering two different questions. LoRA's saving comes
 almost entirely from deleting three rows — freezing the base removes gradients,
-optimizer moments, and master weights in one move, and that is a 13× cut before
+optimizer moments, and master weights in one move, and that is roughly an 8× cut before
 any quantization is involved. QLoRA then attacks the one row LoRA left standing.
 
 Neither step is the whole trick, and the second only pays because the first

@@ -1,6 +1,17 @@
 # Online softmax recurrence
 
-The key mathematical trick behind tiled exact attention is that softmax can be updated block by block without storing all scores at once.
+Softmax has an awkward property for anyone trying to stream it. To normalize
+even one score you need the sum over *all* the scores, and to subtract the
+maximum for stability you need the maximum over all of them too. Both are
+reductions over the whole row. So the obvious implementation reads the row
+once to find the max, once to build the sum, and once to divide — which means
+the row has to exist somewhere, and for attention that row is $L$ long and
+there are $L$ of them.
+
+The question this page answers is whether you can do it in **one pass over
+blocks**, carrying only a fixed amount of state from block to block, and get
+the *exact* same answer. You can, and the reason is a single algebraic
+identity about shifting the reference point of an exponential.
 
 For a row of attention scores $x_1,\dots,x_n$, the stable softmax denominator is:
 
@@ -40,7 +51,28 @@ $$
 m_\text{new} = \max(m_\text{old}, m_b)
 $$
 
-The combined denominator is:
+Now stop and try to write $l_\text{new}$ yourself. You want
+$\sum_{i \in \text{old} \cup b} e^{x_i - m_\text{new}}$, and you are holding
+$l_\text{old}$ and $l_b$, which were each built against a *different*
+reference. One line of algebra converts between references.
+
+> **Derivation (merging two partial denominators):** By definition the merged
+> denominator is the sum over both blocks, taken against the new maximum:
+>
+> $$l_\text{new} = \sum_{i \in \text{old}} e^{x_i - m_\text{new}} + \sum_{j \in b} e^{x_j - m_\text{new}}$$
+>
+> Look at one term of the first sum. Add and subtract $m_\text{old}$ in the
+> exponent — the trick the whole method rests on, and the step usually left out:
+>
+> $$e^{x_i - m_\text{new}} = e^{(x_i - m_\text{old}) + (m_\text{old} - m_\text{new})} = e^{m_\text{old} - m_\text{new}} \cdot e^{x_i - m_\text{old}}$$
+>
+> The factor $e^{m_\text{old} - m_\text{new}}$ does not depend on $i$, so it
+> comes outside the sum, and what is left is exactly $l_\text{old}$:
+>
+> $$\sum_{i \in \text{old}} e^{x_i - m_\text{new}} = e^{m_\text{old} - m_\text{new}} \sum_{i \in \text{old}} e^{x_i - m_\text{old}} = e^{m_\text{old} - m_\text{new}}\, l_\text{old}$$
+>
+> The same three lines applied to block $b$ give $e^{m_b - m_\text{new}} l_b$,
+> and adding them is the result.
 
 $$
 l_\text{new} =
@@ -48,7 +80,17 @@ e^{m_\text{old}-m_\text{new}}l_\text{old}
 + e^{m_b-m_\text{new}}l_b
 $$
 
-The exponentials rescale both partial sums into the same reference frame. This is the whole numerical stability story: every block may have used its own maximum, but the merged denominator is as if all scores had been normalized by the final maximum.
+Algebra is easy to nod along to and hard to believe, so here is the same rule
+on eight actual numbers, next to the one-shot computation it is supposed to
+match:
+
+![One row of eight scores split into two blocks, each summed against its own maximum, merged with the correction factor, and the identical total obtained by summing all eight terms directly](/courses/model-optimization-systems/attn-online-softmax-worked.svg)
+
+**Key idea:** nothing in that derivation was about softmax. It was about
+exponentials: shifting the reference point multiplies every term by the *same*
+constant, so a constant factors out of the sum. That is why the identical
+correction factor will work on the value accumulator in a moment, and it is
+why the method is exact rather than approximate.
 
 ## Including values
 
@@ -96,6 +138,13 @@ $$
 o_\text{new} = \frac{n_\text{new}}{l_\text{new}}
 $$
 
+**Pitfall:** the same factor $e^{m_\text{old}-m_\text{new}}$ has to be applied
+to $n$ *and* to $l$. Rescale one and not the other and nothing crashes, no
+assertion fires, and the output is silently wrong by a factor that varies from
+row to row. This is the single most common bug in a hand-written tiled
+attention kernel, and it is why the next lab checks against two independent
+references rather than one.
+
 The next coding lab asks you to implement exactly this one-row version.
 
 ## The merge is associative, and that is worth more than it looks
@@ -112,6 +161,8 @@ not have to be evaluated left to right. They can be evaluated as a tree, in
 parallel, in any order. So the same algebra that lets one thread stream through
 key blocks sequentially also lets a hundred thread blocks process disjoint
 ranges of keys independently and combine their partial results afterwards.
+
+![A sequential chain of four tiles carrying state left to right, against four workers on disjoint key ranges whose partial results are merged pairwise into the same triple](/courses/model-optimization-systems/attn-merge-orders.svg)
 
 Sequential streaming is what saves memory during prefill. Parallel reduction is
 what saves *latency* during decode, where there is only one query row and
@@ -138,14 +189,19 @@ attention:
 
 | | Standard backward | Tiled backward |
 |---|---|---|
-| HBM traffic | $\Theta(L^2)$ | $\Theta(L^2d^2/M)$ |
-| FLOPs | $1\times$ | about $2.5\times$ |
+| HBM traffic | $\Theta(L^2)$ | $\Theta(L^2d^2/M)$, $M$ the on-chip SRAM size as in the main reading |
+| $L^2 d$ matmuls | four: $dV$, $dP$, $dQ$, $dK$ | five: the same four plus recomputing $S = QK^\top$, about $1.25\times$ |
 | Wall clock | slower | faster |
 
-Doing two and a half times the arithmetic and finishing sooner only makes sense
-because attention sits far below the compute roof. In a memory-bound regime,
-FLOPs are nearly free and bytes are the currency. The identical trade applied to
-an already compute-bound kernel would be a straight loss. That is the general
+(Either backward is about two and a half times the forward's matmul work —
+five $L^2 d$ products against the forward's two — but that is a fact about
+backpropagation, not about tiling.)
+
+**Key idea:** doing a quarter more arithmetic and finishing sooner only makes
+sense because attention sits far below the compute roof. In a
+memory-bound regime FLOPs are nearly free and bytes are the currency, so
+recomputation is a discount. Applied to an already compute-bound kernel the
+identical trade is a straight loss. That is the general
 lesson worth carrying out of this module: recomputation pays exactly when the
 roofline says you have compute to spare, and module 2's arithmetic is how you
 check before committing.
@@ -175,7 +231,9 @@ a partial output for the same query rows and the warps had to write partials to
 shared memory and synchronize to combine them. FlashAttention-2 splits the
 *query* rows across warps instead. Each warp then owns its output slice
 outright, needs no cross-warp reduction, and never touches shared memory for
-partials. Same math, different assignment of work to warps, and roughly a
+partials.
+
+![The same score block cut two ways: into vertical strips of keys, one per warp, and into horizontal bands of query rows, one per warp](/courses/model-optimization-systems/attn-warp-partition.svg) Same math, different assignment of work to warps, and roughly a
 2× end-to-end speedup — reaching 50 to 73 percent of the A100's theoretical
 maximum.
 
@@ -195,6 +253,16 @@ that did not exist on Ampere.
   tensor cores'. Running softmax and matmul strictly in sequence idles whichever
   unit is not currently in use. FlashAttention-3 schedules two warpgroups out of
   phase so that one performs its softmax while the other performs its GEMM.
+
+  ![Two warpgroup timelines offset from each other, so that each warpgroup's softmax block lines up with the other's GEMM block](/courses/model-optimization-systems/attn-fa3-fig1-pingpong-schedule.png)
+
+  *Figure 1 from Shah et al., FlashAttention-3 (CC BY 4.0). Read down the two
+  rows at any vertical slice: whenever warpgroup 1 is in a Softmax block,
+  warpgroup 2 is in a GEMM block, and the reverse. Neither warpgroup runs
+  faster than it would alone — the special function units and the tensor cores
+  are simply never both idle at the same moment. Colour marks the iteration, so
+  the staircase also shows each warpgroup running a full iteration behind the
+  other.*
 - **FP8 with incoherent processing.** Naively casting Q and K to FP8 fails on
   outlier channels, the same failure mode as module 3. The fix borrowed from
   QuIP is to multiply Q and K by a random orthogonal matrix — a Hadamard

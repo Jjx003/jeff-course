@@ -14,8 +14,9 @@ heuristic:
 
 The decreasing sort helps because large items are the hardest to place. If you
 place many tiny items first, a later large sequence may be forced into a new
-pack even though a better arrangement existed. Johnson's 1973 analysis shows
-FFD uses at most $\frac{11}{9}\,\mathrm{OPT} + 1$ bins; the lab does not ask
+pack even though a better arrangement existed. Johnson's 1973 analysis showed
+FFD uses at most $\frac{11}{9}\,\mathrm{OPT} + 4$ bins, since tightened to
+$\frac{11}{9}\,\mathrm{OPT} + \frac{6}{9}$; the lab does not ask
 you to prove that, but it is why a slightly imperfect packed layout still
 counts as a win.
 
@@ -143,7 +144,7 @@ On this lab's sequences the dense packed kernel does *more* attention work
 than naive padded batching. Packing still wins on the sequence-axis memory
 traffic and on kernel-launch overhead (four packs instead of fourteen
 forwards), and it wins on compute if and only if the kernel can skip the
-masked blocks. A padding-waste percentage that ignores this is a incomplete
+masked blocks. A padding-waste percentage that ignores this is an incomplete
 argument.
 
 The mask tensor is itself $O(C^2)$ per pack. At $C = 128$ that is 256 KiB in

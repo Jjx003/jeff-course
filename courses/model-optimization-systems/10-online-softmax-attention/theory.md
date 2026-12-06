@@ -1,5 +1,21 @@
 # Stable streaming
 
+Two things have to be true at once for tiled attention to be worth writing,
+and they pull in opposite directions.
+
+It has to be **numerically stable**, which means never exponentiating a raw
+score — $e^{90}$ overflows float32 and attention logits do reach that range.
+The standard fix is to subtract the row maximum first.
+
+It also has to be **streamable**, which means never needing the whole row at
+once. But the row maximum is a property of the whole row, so the standard fix
+appears to require exactly what streaming forbids.
+
+The resolution is that you do not need the *final* maximum while you are
+working — you need only to be able to *correct* for having used the wrong one.
+This page builds that correction from scratch, then assembles it into the tile
+recurrence the lab implements.
+
 The ordinary softmax formula is:
 
 $$
@@ -77,30 +93,31 @@ weighted by $v_i$.
 
 ## The tile recurrence
 
-Suppose the keys have been split into tiles and the tiles $S$ seen so far are
-summarized by three numbers per query row:
+Suppose the keys have been split into tiles. Call the set of key positions seen
+so far $\mathcal{P}$ (for *past*; a calligraphic letter because $S$ is already
+the score matrix), and let it be summarized by three numbers per query row:
 
 $$
-m = \max_{i \in S} x_i, \qquad
-l = \ell_S(m), \qquad
-O = O_S(m)
+m = \max_{i \in \mathcal{P}} x_i, \qquad
+l = \ell_{\mathcal{P}}(m), \qquad
+O = O_{\mathcal{P}}(m)
 $$
 
-A new tile $T$ arrives. Let:
+A new tile $\mathcal{N}$ arrives. Let:
 
 $$
-m' = \max\left(m,\ \max_{j \in T} x_j\right)
+m' = \max\left(m,\ \max_{j \in \mathcal{N}} x_j\right)
 $$
 
 Split the combined sum, rescale the old part with the identity above, and write
 the new part directly in the new reference frame:
 
 $$
-\ell_{S \cup T}(m') = e^{m - m'} l + \sum_{j \in T} e^{x_j - m'}
+\ell_{\mathcal{P} \cup \mathcal{N}}(m') = e^{m - m'} l + \sum_{j \in \mathcal{N}} e^{x_j - m'}
 $$
 
 $$
-O_{S \cup T}(m') = e^{m - m'} O + \sum_{j \in T} e^{x_j - m'} v_j
+O_{\mathcal{P} \cup \mathcal{N}}(m') = e^{m - m'} O + \sum_{j \in \mathcal{N}} e^{x_j - m'} v_j
 $$
 
 Then set $m \leftarrow m'$ and repeat. After the last tile, $m$ is the true row
@@ -110,8 +127,9 @@ $$
 o = \frac{O}{l}
 $$
 
-Some presentations compute a tile-local maximum $m_T$, form $\ell_T(m_T)$ and
-$O_T(m_T)$, and then rescale *both* partial sums into $m'$. That is the same
+Some presentations compute a tile-local maximum $m_{\mathcal{N}}$, form
+$\ell_{\mathcal{N}}(m_{\mathcal{N}})$ and $O_{\mathcal{N}}(m_{\mathcal{N}})$, and
+then rescale *both* partial sums into $m'$. That is the same
 recurrence — it just applies the identity twice instead of once. Writing the
 new tile straight into the $m'$ frame, as above and as the lab code does, saves
 a pass and is what kernels actually do.

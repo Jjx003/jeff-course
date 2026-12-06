@@ -125,6 +125,19 @@ crossover trivial to read off: this workload stays memory-bound until batch size
 passes about 295, and the sweep shows batch 256 memory-bound and batch 1024
 compute-bound.
 
+If that cancellation looks like a trick, it is worth seeing what it means
+physically. Prefill and decode run the *same* arithmetic against the *same*
+weights and land on opposite sides of the ridge, and the only thing that
+differs is how many rows of work share one trip to memory:
+
+![The same weight matrix used twice: 2,048 prompt tokens through it in prefill, one token through it in decode, with the arithmetic intensity and the resulting regime marked for each](/courses/model-optimization-systems/stack-prefill-vs-decode.svg)
+
+**Key idea:** batching decode does not make the model smaller, faster, or less
+accurate. It raises the number of rows that share one weight read, and with
+BF16 weights that number *is* the arithmetic intensity. Everything else in the
+serving half of this course is a way of getting that number up, or a way of
+paying for the memory it costs.
+
 Report, for each batch in `[1, 4, 16, 64, 256, 1024]`: the step's FLOPs, its
 intensity, the regime, the step latency floor, and the floor per token. The last
 column falls from `41.791 ms` at batch 1 to `0.163 ms` at batch 256 — a factor

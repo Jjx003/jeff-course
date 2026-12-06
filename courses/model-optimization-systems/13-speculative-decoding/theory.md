@@ -1,5 +1,22 @@
 # A simple speedup model
 
+Before any algebra, be clear about where the saving comes from, because it is
+not where people usually assume.
+
+Speculative decoding does **not** make the target model faster, and it does not
+skip target computation. It runs the target model on every position it commits.
+What changes is the *shape* of the work. Decoding one token at a time means one
+target forward pass per token, each with a single row of work — the
+memory-bound regime from module 2. If you already have $k$ guessed tokens in
+hand, the target can score all $k+1$ positions in a **single** forward pass,
+because their inputs are all known in advance. That is prefill's shape, not
+decode's, and it costs barely more than a single-token pass on a memory-bound
+machine.
+
+So the trade is: spend a few cheap draft steps to buy the right to do one
+target pass with $k+1$ rows instead of one. The model below counts how often
+that trade pays.
+
 Let:
 
 - $k$ be the draft length,
@@ -8,11 +25,17 @@ Let:
 - target verification cost be 1 unit.
 
 If accepting token $i$ requires all previous draft tokens to have been accepted,
-then the probability that token $i$ is committed is approximately $a^i$.
-Therefore:
+then token $i$ is committed only when $i$ independent coins all come up heads,
+which under the constant-acceptance assumption has probability $a^i$. Getting
+from there to an expectation takes one move that is usually skipped: the number
+of accepted tokens is a *count*, and a count is a sum of indicators, one per
+position, so linearity of expectation turns it into a sum of probabilities:
 
 $$
-E[\text{accepted draft tokens}] = \sum_{i=1}^{k} a^i
+E[\text{accepted draft tokens}]
+= E\Bigl[\sum_{i=1}^{k} \mathbf{1}[\text{token } i \text{ accepted}]\Bigr]
+= \sum_{i=1}^{k} \Pr[\text{token } i \text{ accepted}]
+= \sum_{i=1}^{k} a^i
 $$
 
 If the target verification pass also yields one correction or fallback token,
@@ -35,10 +58,14 @@ $$
 \frac{1 + \sum_{i=1}^{k} a^i}{1 + kc_d}
 $$
 
-When $a \ne 1$, the finite geometric sum is:
+When $a \ne 1$, the finite geometric sum has a closed form. Call the sum $S$;
+multiplying by $a$ shifts every term one place to the right, so subtracting
+cancels everything except the two ends:
 
 $$
-\sum_{i=1}^{k} a^i = \frac{a(1-a^k)}{1-a}
+S - aS = a - a^{k+1}
+\quad\Longrightarrow\quad
+\sum_{i=1}^{k} a^i = S = \frac{a(1-a^k)}{1-a}
 $$
 
 When $a = 1$, the sum is simply $k$.
@@ -54,10 +81,13 @@ $$
 
 which is exactly the expected number of tokens committed per verification step
 derived in the original speculative-decoding analysis (Leviathan et al.). As
-$k \to \infty$ with $a < 1$ it saturates at $1/(1-a)$: no matter how long the
-draft, a constant per-token rejection probability caps the average advance. That
-ceiling is why draft length has diminishing returns and is usually tuned, not
-maximized.
+$k \to \infty$ with $a < 1$ it saturates at $1/(1-a)$.
+
+**Key idea:** no matter how long the draft, a constant per-token rejection
+probability caps the average advance at $1/(1-a)$. At $a = 0.8$ that ceiling is
+5 tokens per verification, and drafting 20 gets you no closer to it than
+drafting 8. Draft length is a parameter to tune against the acceptance rate you
+actually measure, never one to maximize.
 
 ![Chart of expected tokens generated per iteration against acceptance rate alpha, for draft lengths gamma of 1, 3, 5, 7, and infinity](/courses/model-optimization-systems/specdec-fig2-expected-tokens.png)
 
@@ -116,7 +146,7 @@ enough to reject bad ideas early, not enough to certify a deployment.
 
 The received wisdom is that higher temperature lowers acceptance, because more
 continuations become plausible. The identity $\alpha = 1 - D_{TV}(p, q)$ from
-the reading says otherwise, and it is worth following the argument because it
+the reading — its $\alpha$ is this page's $a$ — says otherwise, and it is worth following the argument because it
 changes what you tune.
 
 Temperature is applied to *both* models. As $T$ grows, $p_T$ and $q_T$ both
@@ -169,8 +199,17 @@ tokens per verification step, but the marginal probability $a^i$ shrinks. The
 fifth drafted token may be cheap, but it is only useful when the first four were
 accepted.
 
-Setting $\partial(\text{speedup})/\partial k = 0$ on the closed form above, with
-$L = -\ln a > 0$, gives the first-order condition
+Treat $k$ as continuous and differentiate the closed form above, writing
+$L = -\ln a > 0$ so that $\partial a^{k+1}/\partial k = -L\,a^{k+1}$. Try it
+before opening the box; it is one quotient rule.
+
+> **Derivation (the first-order condition):** Up to the constant $1/(1-a)$,
+> the speedup is $f(k) = (1 - a^{k+1})/(1 + kc_d)$. By the quotient rule,
+>
+> $$f'(k) = \frac{L\,a^{k+1}(1 + kc_d) - c_d\,(1 - a^{k+1})}{(1 + kc_d)^2}$$
+>
+> The numerator vanishes when $L\,a^{k+1}(1 + kc_d) + c_d\,a^{k+1} = c_d$, and
+> factoring $a^{k+1}$ out of the left side gives the condition below.
 
 $$
 a^{k+1}\bigl[L(1 + kc_d) + c_d\bigr] = c_d
@@ -185,7 +224,7 @@ practical answer is to compute it or adapt to it.
 Three things in that picture are worth internalizing. The optimum is **interior**
 — overshooting $k$ costs you real throughput, because you pay for every drafted
 token whether or not it survives. The optimum **moves a long way** with
-acceptance: from $k = 3$ at $\alpha = 0.5$ to $k = 11$ at $\alpha = 0.9$, so a
+acceptance: from $k = 3$ at $a = 0.5$ to $k = 11$ at $a = 0.9$, so a
 single tuned constant is wrong for most of your traffic. And the peaks are
 **flat**, which is the saving grace: being off by two or three is nearly free,
 so an adaptive controller that tracks the recent acceptance rate captures almost

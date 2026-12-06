@@ -122,9 +122,9 @@ $L$ and therefore raise $\lambda$, but they also raise $W$ for the requests
 inside them. The scheduler's real job is choosing where on that curve to sit,
 per request class, rather than maximizing one number.
 
-The previous section derived that decode intensity equals $2B/b$. Little's Law
-is what tells you whether the batch size $B$ that intensity wants is a batch
-size your memory budget can actually sustain. The two results meet at the KV
+The reading above derived that decode intensity is twice the batch size over
+the bytes per weight. Little's Law is what tells you whether the batch size
+that intensity wants is a batch size your memory budget can actually sustain. The two results meet at the KV
 cache, which is why the cache gets its own module later in the course.
 
 ## KV cache as a first-class object

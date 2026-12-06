@@ -162,7 +162,9 @@ every tile's intermediate still goes to main memory and back.
 Tiling buys memory. Turning it into speed requires fusing the loop into one
 kernel so the statistics stay in registers, which is what
 `scaled_dot_product_attention` does and what your Python loop cannot. Absolute
-numbers will vary on your machine; the ordering should not.
+numbers will vary on your machine, and at this small shape the naive path and
+the fused kernel can trade places from run to run; what should not vary is
+that the Python tiled loop is the slowest of the three.
 
 ## Going deeper
 

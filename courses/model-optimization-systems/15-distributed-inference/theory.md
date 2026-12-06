@@ -26,6 +26,12 @@ Two things follow immediately. The bandwidth term is essentially independent of
 $p$ — the factor $2(p-1)/p$ climbs from 1 at $p=2$ toward an asymptote of 2 —
 which is why ring all-reduce is called "bandwidth-optimal." The latency term is
 *linear* in $p$, which is why rings are the wrong algorithm for small messages.
+
+**Key idea:** a collective has two costs with opposite scaling, and which one
+dominates depends entirely on the message size. Prefill all-reduces are large
+and land in the bandwidth term, where the ring is optimal. Decode all-reduces
+are a few kilobytes and land in the latency term, where the ring is the worst
+available choice. One number for "all-reduce cost" is therefore never enough.
 For those, NCCL switches to tree or one-shot algorithms with $O(\log p)$ or
 $O(1)$ depth; the practical consequence for decode is that a 16 KB all-reduce
 across 8 NVLink-connected GPUs costs a roughly fixed 5–15 µs, dominated by
@@ -161,7 +167,11 @@ divide $H_q$ (64 here), which is why you see TP 2/4/8 and never TP 6.
 
 **Distinct experts touched.** Each of $B$ tokens picks $k$ of $E$ experts.
 Under uniform independent routing, a given expert is missed by one token with
-probability $1 - k/E$, so
+probability $1 - k/E$, hence by all $B$ tokens — independently — with
+probability $(1 - k/E)^B$, so it is *touched* with probability
+$1 - (1 - k/E)^B$. The number of distinct experts is a sum of $E$ such
+indicators, one per expert, and linearity of expectation (which needs no
+independence between experts) gives
 
 $$
 m(B) = \mathbb{E}[\text{distinct experts}] = E\left(1 - \left(1 - \frac{k}{E}\right)^B\right)

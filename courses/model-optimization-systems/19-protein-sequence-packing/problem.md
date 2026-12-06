@@ -36,9 +36,11 @@ is the "just bucket by length" baseline operators actually try before packing.
 Report useful tokens, padded slots, waste, and per-pack occupancy.
 
 First-fit decreasing is a heuristic, not an algorithm. Bin packing is NP-hard;
-FFD is known to use at most $\frac{11}{9}\,\mathrm{OPT} + 1$ bins. The lab does
+FFD is known to use at most $\frac{11}{9}\,\mathrm{OPT} + \frac{6}{9}$ bins. The lab does
 not ask you to prove that bound, but it is why the packed layout is allowed to
 be slightly imperfect and still counted as a win.
+
+![Four padded rows wasting 44 percent of their slots, the same sequences packed into three rows by first-fit decreasing, and the block-diagonal mask the packed layout requires](/courses/model-optimization-systems/protein-sequence-packing.svg)
 
 ## Part 2 — Isolation, and what HuggingFace ESM actually accepts
 

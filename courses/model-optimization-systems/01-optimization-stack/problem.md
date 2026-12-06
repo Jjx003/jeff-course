@@ -31,6 +31,17 @@ a stack:
 | Workload shaping | Can we feed the accelerator better inputs? | sequence packing, bucketing, routing |
 | Measurement | Did it actually get faster, for whom? | TTFT/ITL percentiles, load curves, honest load generation |
 
+Here is the same stack from the other direction — not as a list of topics
+but as the path one generated token actually takes through the machine, with
+the budget each stage spends:
+
+![One decode step drawn as a pipeline: scheduler, then per layer a weight read, a KV read, the matmuls, and a KV write, then sampling, with the budget each stage spends named beside it](/courses/model-optimization-systems/stack-decode-journey.svg)
+
+**Key idea:** three of the four per-layer stages are memory traffic and only
+one is arithmetic. That single fact explains why most of this course is about
+moving fewer bytes rather than doing less arithmetic, and it is worth carrying
+into every module that follows.
+
 This first module is a map. The rest of the course fills in the parts with
 small exercises: a roofline estimator, an INT4 quantizer, a LoRA merge, a
 streaming softmax, a continuous batching simulator, a speculative decoding

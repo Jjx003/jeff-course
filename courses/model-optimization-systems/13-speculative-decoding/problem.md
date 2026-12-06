@@ -24,6 +24,13 @@ latency. The idea is simple enough to sound suspicious:
 The draft is never trusted as the final judge. It is a proposal mechanism. The
 target model still defines the distribution you intend to serve.
 
+![Four sequential draft steps on a small model, all fed into one target forward pass covering k+1 positions, then the accept/reject rule committing two accepted tokens plus one resampled correction and discarding the rest](/courses/model-optimization-systems/specdec-draft-verify.svg)
+
+**Key idea:** the saving is in step 2, and it is a shape change rather than a
+shortcut. Because the drafted tokens are already known, the target scores all
+$k+1$ positions in one pass — prefill's shape — instead of $k+1$ separate
+memory-bound decode steps.
+
 ![Ten lines of generated text, each one iteration of speculative decoding, with draft-proposed tokens in green, rejected tokens in red, and target corrections in blue](/courses/model-optimization-systems/specdec-fig1-accept-reject-trace.png)
 
 *Figure 1 from Leviathan et al. (CC BY 4.0). Each line is one iteration, with a

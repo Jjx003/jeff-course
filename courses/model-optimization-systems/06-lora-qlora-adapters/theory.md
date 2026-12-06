@@ -1,5 +1,14 @@
 # Parameter count and memory
 
+The reading has already described LoRA as a structured delta. This page works
+out what that buys, and the arithmetic is worth doing slowly because the answer
+is more lopsided than most people expect.
+
+The question is: if you freeze a weight matrix and learn a low-rank correction
+to it instead, how many parameters are you actually training? Not "fewer" —
+how many, as a fraction? That fraction is what decides whether fine-tuning a
+70B model needs a cluster or a single GPU.
+
 For a dense matrix:
 
 $$
@@ -215,8 +224,8 @@ the same evaluation discipline as a new model.
 
 The "one base, many deltas" story has an obvious hole. If every request in a
 batch wants a different adapter, the low-rank branch is no longer one matmul —
-it is $B$ different tiny matmuls with different operands, which is exactly the
-shape GPUs are worst at. Naively you would have to group requests by adapter,
+it is one tiny matmul per request, each with different operands, which is
+exactly the shape GPUs are worst at. Naively you would have to group requests by adapter,
 which destroys the batching you built the whole serving system around.
 
 The fix is a kernel. Systems in the Punica and S-LoRA line implement a

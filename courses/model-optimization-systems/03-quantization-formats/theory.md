@@ -1,5 +1,23 @@
 # Scales, zero points, and error
 
+Start with the problem rather than the formula. A weight is a real number —
+`-0.4213...` — and storing it takes 4 bytes in fp32 or 2 in BF16. You want to
+store it in half a byte. There is no way to do that without throwing
+information away, so the only question is *which* information, and the answer
+turns out to be a design with exactly two moving parts.
+
+The first part is a **scale**. Pick a step size $s$ and agree that the integer
+$3$ means $3s$. Now a small set of integers can name a spread of real numbers,
+and $s$ decides how wide that spread is and how coarse the steps inside it are.
+
+The second part is a **zero point**. If your numbers are centred on zero, the
+integer $0$ can mean $0$ and you are done. If they are not — activations after
+a ReLU are all positive, for instance — then half your integer codes name
+values that never occur. Shifting the grid by an offset $z$ recovers them.
+
+That is the whole format. Everything below is those two parts written down
+precisely, and then the consequences of choosing them badly.
+
 Uniform affine quantization maps real numbers into integers:
 
 $$
@@ -39,9 +57,14 @@ $$
 
 Those summaries are useful but incomplete. A small average error in an
 unimportant layer may not matter, while a small-looking error in a sensitive
-projection can damage downstream quality. Calibration methods exist because
-"minimize local reconstruction error" is not always the same as "preserve model
-behavior."
+projection can damage downstream quality.
+
+**Pitfall:** minimizing local reconstruction error is not the same as
+preserving model behaviour. A layer whose weights round beautifully can still
+be the one that breaks the model, because what matters is the error's effect
+after everything downstream of it. This gap is the entire reason calibration
+methods exist, and it is why "the MSE went down" is never sufficient evidence
+that a quantization scheme is safe.
 
 ## One number predicts a block's error
 
@@ -76,9 +99,12 @@ $$
 \text{SQNR} \approx 27.7 - 20\log_{10}\kappa \ \text{dB}
 $$
 
-Nothing about the layer, the model, or the task appears in that expression. A
-group is hard to quantize exactly to the extent that its largest element dwarfs
-its typical element — that is the whole story for plain rounding. The general
+**Key idea:** nothing about the layer, the model, or the task appears in that
+expression. A group is hard to quantize exactly to the extent that its largest
+element dwarfs its typical element, and $\kappa$ is the only thing you need to
+measure to predict how badly it will go.
+
+That is the whole story for plain rounding. The general
 $b$-bit form is $\text{SQNR} \approx 6.02b + 4.77 - 20\log_{10}\kappa$ dB, the
 familiar "6 dB per bit" rule with a penalty for peakiness.
 
@@ -218,11 +244,32 @@ w_q - \operatorname{quant}(w_q)$. Minimizing $\delta^\top H \delta$ subject to
 that constraint is a Lagrange problem with a closed-form answer:
 
 $$
-\delta^{*} = -\,\frac{w_q - \operatorname{quant}(w_q)}{[H^{-1}]_{qq}}\;
+\delta^{*} = \frac{w_q - \operatorname{quant}(w_q)}{[H^{-1}]_{qq}}\;
 H^{-1}_{:,q},
 \qquad
 \text{cost} = \frac{\bigl(w_q - \operatorname{quant}(w_q)\bigr)^2}{[H^{-1}]_{qq}}
 $$
+
+(The GPTQ paper writes the same vector with a minus sign in front, because it
+defines $\delta$ as the update *added to* the weights, $\hat{w} - w$; here
+$\delta = w - \hat{w}$.) Before reading on, try to get there yourself: it is
+one Lagrange multiplier and two substitutions.
+
+> **Derivation (the OBS update):** Write $c = w_q - \operatorname{quant}(w_q)$
+> for the rounding error we are forced to accept. The Lagrangian is
+> $\delta^\top H \delta + \lambda\,(e_q^\top \delta - c)$, and setting its
+> gradient in $\delta$ to zero gives $2H\delta + \lambda e_q = 0$, so
+>
+> $$\delta = -\tfrac{\lambda}{2}\, H^{-1} e_q = -\tfrac{\lambda}{2}\, H^{-1}_{:,q}$$
+>
+> The optimal error vector is a multiple of column $q$ of $H^{-1}$, whatever
+> $\lambda$ turns out to be. The constraint fixes the multiple: the $q$-th
+> component of $\delta$ must equal $c$, and the $q$-th component of
+> $H^{-1}_{:,q}$ is $[H^{-1}]_{qq}$, so $-\lambda/2 = c / [H^{-1}]_{qq}$.
+> Substituting back gives $\delta^{*}$. For the cost, use
+> $H^{-1} H H^{-1} = H^{-1}$:
+>
+> $$\delta^{*\top} H \delta^{*} = \Bigl(\frac{c}{[H^{-1}]_{qq}}\Bigr)^{2} e_q^\top H^{-1} H H^{-1} e_q = \frac{c^2}{[H^{-1}]_{qq}}$$
 
 Read $\delta^{*}$ as: round coordinate $q$, then push the resulting error into
 the not-yet-quantized coordinates, weighted by how correlated they are with $q$.
@@ -332,13 +379,13 @@ quantile function $\Phi^{-1}$, as midpoints between evenly spaced quantiles:
 
 $$
 q_i = \frac{1}{2}\Bigl(\Phi^{-1}(p_i) + \Phi^{-1}(p_{i+1})\Bigr),
-\qquad p_i \ \text{evenly spaced in}\ [1-\delta,\ \delta]
+\qquad p_i \ \text{evenly spaced in}\ [\delta,\ 1-\delta]
 $$
 
 then rescaled so the outermost levels sit at $\pm 1$. Two details in that
 construction are load-bearing. The offset $\delta$ keeps $\Phi^{-1}$ away from
-its infinite tails. And the 16 levels are split asymmetrically — 8 negative,
-plus zero, plus 7 positive — specifically so that **zero is exactly
+its infinite tails. And the 16 levels are split asymmetrically — 7 negative,
+plus zero, plus 8 positive — specifically so that **zero is exactly
 representable**. Without that, every padded position and every genuinely-zero
 weight would acquire a small bias, which accumulates across 80 layers.
 

@@ -1,12 +1,20 @@
 # Formulas
 
-Most model-serving memory estimates reduce to:
+This page is a reference sheet rather than a reading — the drill expects you to
+have these in your head, and the fastest way to get them there is to do the
+drill and come back here when you miss one.
+
+There is one idea underneath all of them. Every memory estimate is a count of
+values multiplied by the size of one value, and the only hard part is counting
+the values without dropping a dimension. Almost every wrong answer in this
+drill is a forgotten factor of 2 (keys *and* values), a forgotten layer count,
+or a batch dimension left out.
+
+Every estimate below is that one product:
 
 $$
 \text{values} \times \text{bytes per value}
 $$
-
-The hard part is counting the values without forgetting a dimension.
 
 ## Weight memory
 

@@ -1,5 +1,14 @@
 # The low-rank update
 
+One sentence before the algebra, because the algebra is short and the idea it
+encodes is the whole module.
+
+A full fine-tune learns a new value for every entry of $W$. LoRA instead says:
+*leave $W$ alone, and learn a correction to it* — but restrict that correction
+to matrices you can write as a product of two thin ones. "Thin" is the
+constraint that makes it cheap, and the rank $r$ is the dial that says how
+thin. Everything below follows from writing that restriction down.
+
 For a dense projection:
 
 $$

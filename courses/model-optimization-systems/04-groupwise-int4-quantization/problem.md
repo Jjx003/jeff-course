@@ -39,6 +39,17 @@ The reshape-to-groups trick is the whole technique: view the weight as
 `(out_features, n_groups, group_size)` and every reduction over `dim=-1` becomes
 a per-group reduction.
 
+Here is the whole pipeline on a single group of eight weights, with real
+numbers at every step, so you can check your implementation against something
+concrete before running it on 131,072 parameters:
+
+![One group of eight fp32 weights taken through absmax scaling, rounding, clipping, the +8 bias and nibble packing, arriving at four payload bytes plus a two-byte scale](/courses/model-optimization-systems/quant-int4-pipeline.svg)
+
+**Pitfall:** the codes are not the format. A tensor of INT4 codes with no
+scales is not a quantized weight matrix — it is a list of integers that cannot
+be turned back into numbers. Any bits-per-weight figure that ignores the scales
+is wrong, which is why Part 3 makes you count them.
+
 ## Part 2 — Pack two codes per byte
 
 This is the part the previous framing left out, and it is where "4-bit" stops
@@ -62,8 +73,11 @@ holds exactly. That line must print `True`. Bit manipulation either round-trips
 or it does not — there is no "close enough" here.
 
 Use `torch.bitwise_or`, `torch.bitwise_and`, `torch.bitwise_left_shift`, and
-`torch.bitwise_right_shift`. Note that `>>` on a signed dtype propagates the
-sign bit, which is exactly the bug the `+8` bias exists to avoid.
+`torch.bitwise_right_shift` — the tensor forms of `|`, `&`, `<<` and `>>`, so
+`torch.bitwise_left_shift(high, 4)` moves a nibble into the top half of a byte
+and `torch.bitwise_and(packed, 0x0F)` reads the bottom half back out. Note that
+`>>` on a signed dtype propagates the sign bit, which is exactly the bug the
+`+8` bias exists to avoid.
 
 ## Part 3 — Count the bytes honestly
 

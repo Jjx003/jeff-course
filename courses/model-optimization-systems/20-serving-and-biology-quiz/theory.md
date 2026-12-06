@@ -25,11 +25,13 @@ all previous keys and values would be wasteful, so serving systems store KV
 cache entries. The cache grows with:
 
 $$
-\text{layers} \times \text{heads} \times \text{context length} \times
-\text{head dimension} \times \text{bytes}
+\text{layers} \times \text{KV heads} \times \text{context length} \times
+\text{head dimension} \times 2 \times \text{bytes}
 $$
 
-This is why long context and high concurrency become memory-management problems.
+The 2 is keys and values, and the head count is the number of *KV* heads,
+which grouped-query attention makes smaller than the query head count. This is
+why long context and high concurrency become memory-management problems.
 Paged cache systems treat KV memory more like virtual memory: allocate blocks,
 reuse freed space, and avoid large contiguous allocations when requests have
 different lengths.

@@ -76,7 +76,7 @@ $$
 \Theta(Nd) \times \Theta\!\left(\frac{Nd}{M}\right) = \Theta\!\left(\frac{N^2d^2}{M}\right)
 $$
 
-Now look at what that expression says. Both algorithms are quadratic in $N$ — tiling does not change the asymptotic order in sequence length, and any summary claiming it makes attention linear is wrong. What tiling changes is the constant, which is $d^2/M$. At $d = 64$ and $M \approx 100$ KB that constant is about $1/25$, and measured HBM traffic drops roughly ninefold in practice.
+**Pitfall:** both algorithms are quadratic in $N$. Tiling does not change the asymptotic order in sequence length, and any summary claiming it makes attention linear is wrong. What tiling changes is the constant, which is $d^2/M$. At $d = 64$ and roughly 100 KB of SRAM — a few tens of thousands of elements, depending on dtype — that constant is on the order of $1/10$, and measured HBM traffic drops roughly ninefold in practice.
 
 The constant is also the design guidance. $d^2/M$ says a *smaller head dimension* and a *larger SRAM* both help, quadratically and linearly. It explains why head dimension 64 kernels outrun head dimension 128 kernels by more than the FLOP count suggests, and why each GPU generation's larger on-chip memory buys attention performance beyond its raw bandwidth increase.
 

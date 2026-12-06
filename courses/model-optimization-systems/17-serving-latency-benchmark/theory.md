@@ -12,13 +12,25 @@ busy with probability $\rho = \lambda \mathbb{E}[S]$, and the mean *residual*
 service it sees is $\mathbb{E}[S^2]/(2\mathbb{E}[S])$ — the length-biased
 residual, larger than $\mathbb{E}[S]/2$ whenever service varies, because a
 random observer is more likely to land inside a long service than a short
-one. By Little's law (module 1's other queueing tool), the mean queue length
+one. (Concretely: the chance of landing inside a service of length $s$ is
+proportional to $s$, and the part still to run is then uniform on $[0, s]$
+with mean $s/2$, so the mean residual is
+$\mathbb{E}[S \cdot S/2]/\mathbb{E}[S] = \mathbb{E}[S^2]/(2\mathbb{E}[S])$.)
+By Little's law (module 1's other queueing tool), the mean queue length
 is $\lambda W$, each contributing $\mathbb{E}[S]$:
 
 $$
 W = \underbrace{\rho \cdot \frac{\mathbb{E}[S^2]}{2\mathbb{E}[S]}}_{\text{residual}}
 + \underbrace{\lambda W \,\mathbb{E}[S]}_{\text{queue ahead}}
-\;\;\Longrightarrow\;\;
+$$
+
+$W$ appears on both sides, and solving is two lines: collect the $W$ terms,
+recognise $\lambda\,\mathbb{E}[S]$ as $\rho$, then use $\rho/\mathbb{E}[S] = \lambda$
+to tidy the residual term:
+
+$$
+W(1 - \rho) = \rho \cdot \frac{\mathbb{E}[S^2]}{2\mathbb{E}[S]}
+\quad\Longrightarrow\quad
 W = \frac{\lambda \mathbb{E}[S^2]}{2(1-\rho)}
 $$
 
@@ -31,10 +43,13 @@ into chunks does not reduce its work, but it slashes the second moment of
 the per-step service distribution that decode requests experience — the
 formula says exactly why interleaving helps the p99 of bystanders.
 
-The length-biased residual term is also the honest answer to a common
-confusion: "why is my TTFT bad when utilization is only 70%?" Because what an
-arriving request samples is not the average service but the second-moment-
-weighted one, and heavy-tailed request lengths make that weighting brutal.
+**Pitfall:** "why is my TTFT bad when utilization is only 70%?" is the most
+common confusion in serving benchmarks, and the length-biased residual is the
+honest answer. What an arriving request samples is not the average service time
+but the second-moment-weighted one — a random arrival is more likely to land
+inside a long request than a short one, precisely because long requests occupy
+more of the timeline. Heavy-tailed request lengths make that weighting brutal,
+and no amount of headroom in the *mean* utilization fixes it.
 
 ## 2. Why the tail is not the mean, quantitatively
 

@@ -7,6 +7,8 @@ full activation of the MLP's inner dimension, and the whole layer needs exactly
 claims against an unsharded reference — including the strongest possible
 version of "matches": bit-exact equality in exact arithmetic.
 
+![A transformer MLP sharded across three ranks: the first matrix split by columns, GELU applied locally on each rank, the second matrix split by rows, and one all-reduce turning the partial sums back into the answer](/courses/model-optimization-systems/dist-tp-block-collectives.svg)
+
 There is no cluster here. The "devices" are entries of a Python list, and the
 collective is a function you write. That is not a limitation; it is the point.
 Tensor parallelism is linear algebra plus bookkeeping, and every bug you can

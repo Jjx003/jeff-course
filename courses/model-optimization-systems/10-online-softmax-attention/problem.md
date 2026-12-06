@@ -38,6 +38,11 @@ reference, so write it the obvious way and do not optimize it.
 Implement `tiled_attention(q, k, v, kv_tile, q_tile, causal=False)`, which
 returns `(output, tiles_computed, tiles_skipped)`.
 
+Here is the loop you are about to write, with the thing it replaces drawn
+above it:
+
+![Naive attention materializing two L-by-L tensors in HBM, against the tiled loop carrying three running statistics from one 64-by-64 block to the next](/courses/model-optimization-systems/attn-online-softmax-dataflow.svg)
+
 For each query tile, initialize three running statistics per query row: a
 running maximum $m = -\infty$, a running denominator $l = 0$, and an
 unnormalized accumulator $O = 0$ of shape `(rows, head_dim)`. Then stream over
@@ -94,6 +99,8 @@ tile pairs, and each falls into exactly one of three cases:
 | Entirely in the past | `kv_end - 1 <= q_start` | Compute with no mask |
 | Straddles the diagonal | `kv_end > q_start + 1` | Apply a triangular mask |
 | Entirely in the future | `kv_start > q_end - 1` | Skip the tile completely |
+
+![A four by four grid of query-tile and key-tile pairs, six below the diagonal marked compute, four on it marked mask, and six above it marked skip](/courses/model-optimization-systems/attn-causal-tiles.svg)
 
 The third case is the point. A masked-out score contributes $e^{-\infty} = 0$ to
 both the denominator and the accumulator, so a fully masked tile changes

@@ -34,9 +34,13 @@ $$
 
 where $B$ is the block size. Growing a sequence means appending a free physical
 block to its table. Completing a sequence means returning every one of its
-blocks to the free list. The blocks are **not** zeroed on free. Stale keys are
-harmless if and only if every subsequent read is bounded by the new owner's true
-length — which is exactly what the equivalence test checks.
+blocks to the free list. The blocks are **not** zeroed on free.
+
+**Pitfall:** stale keys left in a recycled block are harmless if and only if
+every subsequent read is bounded by the new owner's true length. Get that bound
+wrong by one and the new request attends over a previous request's tokens —
+which produces plausible output, no error, and a silently different model. It
+is the reason this lab replays every request alone and compares.
 
 You implement `allocate_block`, `free_request`, `write_kv`, and `gather_kv`.
 `gather_kv` is the one that turns a scattered history back into a contiguous
@@ -49,6 +53,8 @@ active request contributes one query; its keys and values are gathered from the
 cache and padded to the longest active sequence. A boolean mask keeps the pad
 slots out of the softmax. The attention is causal by construction: the cache
 holds only past tokens.
+
+![One scheduler iteration: admit what fits, write each active request's new K and V, run one batched decode step, retire finished requests and return their blocks to the free list](/courses/model-optimization-systems/serve-scheduler-loop.svg)
 
 The scheduler loop is given. At each step it:
 

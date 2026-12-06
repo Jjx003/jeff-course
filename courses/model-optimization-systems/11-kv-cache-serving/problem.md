@@ -56,14 +56,13 @@ Static contiguous reservations waste memory and fragment the remaining space. Wo
 
 PagedAttention, popularized by vLLM, borrows the idea of paging from operating systems. Instead of requiring one contiguous physical allocation per request, the KV cache is split into fixed-size blocks. A request sees a logical sequence of blocks, while the physical blocks may live wherever the allocator has space.
 
-```mermaid
-flowchart LR
-    req["request logical tokens"] --> table["block table"]
-    table --> b1["KV block 17"]
-    table --> b2["KV block 4"]
-    table --> b3["KV block 91"]
-    table --> b4["KV block 23"]
-```
+![Two requests addressing contiguous token positions, a per-request block table, and a physical pool in which their blocks are scattered among free ones](/courses/model-optimization-systems/kv-paged-block-table.svg)
+
+**Definition (block table):** the small per-request array that maps a logical
+block index to a physical block index. Logical position `pos` lives in
+physical block `table[pos // B]` at slot `pos % B`. Everything paging buys
+you — non-contiguous growth, immediate reuse on completion, prefix sharing —
+is a consequence of that one indirection.
 
 ![Diagram of a request whose logical KV blocks are mapped through a block table onto non-contiguous physical KV blocks in GPU memory](/courses/model-optimization-systems/kv-vllm-fig6-block-table.png)
 

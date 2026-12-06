@@ -105,9 +105,10 @@ pathological in either direction.
 Continuous batching does not change model outputs *if* the cache is right. The
 invariant is:
 
-> For every request $r$ and every generated position $t$, the keys and values
-> that $r$ attends over at step $t$ are exactly the keys and values $r$ itself
-> wrote at positions $0, \ldots, t$, and nothing else.
+> **Definition (the cache invariant):** for every request $r$ and every
+> generated position $t$, the keys and values that $r$ attends over at step $t$
+> are exactly the keys and values $r$ itself wrote at positions $0, \ldots, t$,
+> and nothing else.
 
 Three ways to break it, all of which this lab's workload is sized to provoke:
 

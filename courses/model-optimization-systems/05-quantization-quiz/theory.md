@@ -75,5 +75,5 @@ For protein models, ask which biological output must survive compression:
 | folding | structure metric or confidence drift |
 | complex prediction | interface and ligand-placement errors |
 
-Do not assume a quantization method that works for chat preserves a protein
+**Pitfall:** do not assume a quantization method that works for chat preserves a protein
 model's geometry-sensitive behavior.

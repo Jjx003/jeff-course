@@ -105,33 +105,38 @@ That is not a coincidence, and the next section shows why.
 **Claim.** The token emitted by one speculative step is distributed exactly as
 $p$.
 
-**Proof.** Fix a token $t$. There are two disjoint ways to emit it.
+There are only two ways a step can emit a given token $t$, and they are
+disjoint. Before opening the proof, try writing down the probability of each
+and adding them — the whole argument is two lines of algebra plus one
+cancellation, and seeing which factor cancels is the point.
 
-*Path 1: the draft proposed $t$ and the target accepted.* These are independent
-given $t$, so
+> **Proof (one speculative step emits $p$):** Fix a token $t$. There are two
+> disjoint ways to emit it.
+>
+> *Path 1: the draft proposed $t$ and the target accepted.* The proposal and
+> the acceptance coin are independent given $t$, so
+>
+> $$\Pr[x = t,\ A] = q_t \cdot \min\!\left(1, \frac{p_t}{q_t}\right) = \min(p_t, q_t)$$
+>
+> *Path 2: the proposal was rejected, and the residual draw landed on $t$.* The
+> replacement is drawn independently of which token was rejected, so
+>
+> $$\Pr[\lnot A]\; p_{\text{res}}(t) = (1 - a) \cdot \frac{\max(0,\, p_t - q_t)}{1 - a} = \max(0,\, p_t - q_t)$$
+>
+> The factor $1 - a$ cancels the residual's normalizer exactly, which is the
+> whole trick — it is why the residual has to be normalized by the rejection
+> probability and not by anything else. Adding the two paths and applying
+> $\max(0, x - y) = x - \min(x, y)$ once more:
+>
+> $$\Pr[\text{emit } t] = \min(p_t, q_t) + p_t - \min(p_t, q_t) = p_t$$
+>
+> $\blacksquare$
 
-$$
-\Pr[x = t,\ A] = q_t \cdot \min\!\left(1, \frac{p_t}{q_t}\right) = \min(p_t, q_t)
-$$
-
-*Path 2: the proposal was rejected, and the residual draw landed on $t$.* The
-replacement is drawn independently of which token was rejected, so
-
-$$
-\Pr[\lnot A]\; p_{\text{res}}(t)
-= (1 - a) \cdot \frac{\max(0,\, p_t - q_t)}{1 - a}
-= \max(0,\, p_t - q_t)
-$$
-
-The factor $1 - a$ cancels the residual's normalizer exactly, which is the whole
-trick. Adding the two paths and applying $\max(0, x - y) = x - \min(x, y)$ once
-more:
-
-$$
-\Pr[\text{emit } t] = \min(p_t, q_t) + p_t - \min(p_t, q_t) = p_t
-$$
-
-$\blacksquare$
+**Key idea:** nothing in that proof assumed anything about $q$. The draft can
+be any distribution at all — a much smaller model, a stale checkpoint, a
+uniform guess — and the emitted token is still exactly $p$-distributed. A bad
+draft costs throughput, never correctness. That is what makes speculative
+decoding deployable where quantization needs an evaluation suite.
 
 Two remarks on the edge cases. If $q = p$ then $a = 1$, the residual is $0/0$
 and undefined — but the rejection branch has probability zero, so nothing is

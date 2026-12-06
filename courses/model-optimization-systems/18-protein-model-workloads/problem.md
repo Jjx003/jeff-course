@@ -51,7 +51,8 @@ consistency, so it cannot be tiled away without changing the model.
 
 The practical consequence is that the toolbox from the first half of this course
 attacks the *middle* rows of that table and leaves the top and bottom alone.
-FlashAttention improves the $O(sL^2c)$ MSA attention. Quantization improves the
+FlashAttention improves the $O(sL^2c)$ MSA attention ($s$ homologs in the MSA,
+$c$ channels). Quantization improves the
 per-parameter cost of the trunk. Neither touches the $O(L^3c)$ triangle updates,
 and neither touches the database search that often dominates a single cold
 request. Reaching for a kernel optimization before profiling is, in this domain,

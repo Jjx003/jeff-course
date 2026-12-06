@@ -5,6 +5,10 @@ low-rank correction, and decide later whether to merge it or apply it
 dynamically. Every claim in that description is a testable property of a real
 `torch.nn.Module`. Now you will build the module and test them.
 
+The two paths you are about to build, side by side:
+
+![LoRA's two forward paths: a frozen base matrix with a separate rank-r branch summed at the output, and the same function with the adapter folded into a single matrix](/courses/model-optimization-systems/lora-two-paths.svg)
+
 You will implement `LoRALinear`, which wraps a frozen
 `torch.nn.Linear(1024, 1024, bias=False)` with a rank-8 adapter at
 $\alpha = 16$, and run a batch of 32 through it. By the end you will have
@@ -95,8 +99,9 @@ trainable count, and trainable percentage of the total.
 ## Part 4 — Optimizer memory, computed from real tensors
 
 Adam keeps three tensors per *trainable* parameter beyond the parameter itself:
-the gradient, `exp_avg`, and `exp_avg_sq`. So a full fine-tune costs four bytes
-of state per byte of weight, while LoRA pays that multiplier only on the adapter.
+the gradient, `exp_avg`, and `exp_avg_sq`. So a full fine-tune holds four bytes
+for every byte of weight — the weight itself plus three of state — while LoRA
+pays that multiplier only on the adapter.
 
 Implement `training_bytes` and derive every number from
 `tensor.numel() * tensor.element_size()`. Never hardcode a byte count.

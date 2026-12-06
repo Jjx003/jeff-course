@@ -1,5 +1,18 @@
 # KV-cache size
 
+The reading established why the cache exists. This page is about how big it
+gets, which is the number that decides how many users a GPU can serve at once.
+
+It is worth being concrete about what is stored. At every layer, attention
+projects each token into a key vector and a value vector. Once token 5 has been
+processed, its key and value never change — token 6, 7 and 200 will all attend
+against exactly the same numbers. So the server keeps them, and the cache is
+literally that: two vectors per token, per layer, per KV head, held for as long
+as the request is alive.
+
+Counting bytes is then a matter of multiplying out that sentence, and the
+formula below is that sentence with symbols.
+
 For one request:
 
 $$
@@ -32,6 +45,8 @@ $$
 
 That is about 1.1 GB for one request. Ten concurrent requests at that context size can dominate a single GPU even if the weights are quantized.
 
+**Key idea:** weights are a fixed cost you pay once; the KV cache is a cost you pay *per concurrent user, per token they have said so far*. That is why a serving system's capacity is usually set by cache capacity rather than by model size, and why every entry in the table above is something architects now design around.
+
 ## Why batching rescues the MLP but not attention
 
 Module 1 derived that during decode, the weight-reading part of the model has arithmetic intensity $I = 2B/b$: batching helps, because every sequence in the batch reuses the same weights. It is tempting to assume attention inherits that. It does not, and the reason is structural — **each sequence carries its own KV cache**, so there is nothing to share.
@@ -56,7 +71,11 @@ $$
 I_\text{attn} = \frac{4 T H_q D}{2 T H_\text{kv} D b} = \frac{2 H_q}{H_\text{kv}\, b}
 $$
 
-The context length $T$ is gone. The head dimension is gone. The batch size never appeared, because doubling the batch doubles both the FLOPs and the bytes. What remains is a constant fixed by two architectural choices:
+The context length $T$ is gone. The head dimension is gone. The batch size never appeared, because doubling the batch doubles both the FLOPs and the bytes.
+
+**Key idea:** attention's arithmetic intensity during decode is a *constant*, set by the query-to-KV head ratio and the cache dtype, and nothing a scheduler does can move it. Batching rescues the weight-reading half of decode and leaves this half exactly where it was. That asymmetry is why GQA and cache quantization exist: they are the only two dials in the expression.
+
+What remains is a constant fixed by two architectural choices:
 
 | Configuration | $H_q/H_\text{kv}$ | cache dtype | $I_\text{attn}$ (FLOP/byte) |
 |---|---:|---|---:|
