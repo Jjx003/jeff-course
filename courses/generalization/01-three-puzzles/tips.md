@@ -61,8 +61,8 @@ counter-example: enlarging a space and adding a preference over the new
 elements can be strictly better than not enlarging it.
 
 **Expecting the bounds to be tight.** They are not, mostly. A bound that says
-"test error at most 16.6%" for a model whose real error is 6% is considered a
-strong result in this literature. The bounds are useful because they are
+"test error at most 16.6%" for a model whose measured test error is far lower
+is considered a strong result in this literature. The bounds are useful because they are
 non-vacuous and because they tell you *which quantities matter*, not because
 they predict your test error.
 
@@ -76,8 +76,8 @@ phenomena do not need scale to appear. If you find yourself waiting on a
 computation, something is wrong with your implementation rather than with your
 hardware.
 
-Fix every seed. All four modules print numbers the grader compares exactly, and
-all four specify the seed in the starter. If your numbers differ in the fourth
+Fix every seed. All three modules print numbers the grader compares exactly,
+and all three specify the seed in the starter. If your numbers differ in the fourth
 decimal place, check that you have not reordered a sum.
 
 ## Reading the paper itself

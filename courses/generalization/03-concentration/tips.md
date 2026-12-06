@@ -79,9 +79,23 @@ $\log k$ inside a square root.
 
 $$t = \sqrt{\frac{\log k + \log\frac{1}{\delta}}{2n}}$$
 
-Comparing a million models costs $\sqrt{\log 10^6} = \sqrt{13.8} = 3.7$ times
-the margin of comparing one — not a million times. **Searching a large space
-is cheap.** That single fact is why a generalization bound over an enormous
+How much does that square root actually cost? Compare a million models
+against one at the same $n$ and the same $\delta = 0.05$, so
+$\log\frac{1}{\delta} = \log 20 = 3.0$. The $2n$ is common to both margins
+and cancels in the ratio.
+
+> **Derivation (a million models versus one):**
+>
+> $$\frac{t_{k=10^6}}{t_{k=1}} = \sqrt{\frac{\log 10^6 + \log 20}{\log 20}} = \sqrt{\frac{13.8 + 3.0}{3.0}} = \sqrt{5.6} = 2.4$$
+>
+> The $\log\frac{1}{\delta}$ term matters: dropping it and writing
+> $\sqrt{13.8} = 3.7$ compares the million-model margin with a margin of zero,
+> not with the one-model margin.
+
+So comparing a million models costs 2.4 times the margin of comparing one —
+not a million times. The table in the main article shows the same thing at
+$k = 1{,}000$: $\pm 7.0$ points against $\pm 3.9$, a factor of 1.8.
+**Searching a large space is cheap.** That single fact is why a generalization bound over an enormous
 hypothesis space can be non-vacuous at all, and module 4 turns it from "cheap"
 into "free, if you searched sensibly".
 

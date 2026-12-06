@@ -106,16 +106,17 @@ to know why they are not the tool for this job.
 The phenomena in this course are routinely presented as discoveries of the
 2010s. They are older than that, and knowing the dates is a useful corrective.
 
-**Double descent: 1989.** Opper, Kinzel, Kleinz and Nehl described it, and it
-appears again in Opper et al. (1990), LeCun et al. (1991), and Bös et al.
-(1993). Belkin et al. (2019), which introduced it to the modern community,
-even speculated about the "historical absence" of the phenomenon — while
-demonstrating it on random forests and random feature models, neither of which
-is a neural network.
+**Double descent: 1989.** Opper, Kleinz, Köhler and Kinzel described it, and
+it appears again in Opper, Kinzel, Kleinz and Nehl (1990), LeCun et al.
+(1991), and Bös et al. (1993). Belkin et al. (2019), which introduced it to
+the modern community, even speculated about the "historical absence" of the
+phenomenon — while demonstrating it on random feature models, random forests
+and two-layer neural networks, which is itself evidence that it is not
+specific to deep learning.
 
 **Overparametrization: the 1990s.** David MacKay wrote in 1995 that "it is now
 common practice for Bayesians to fit models that have more parameters than the
-number of data points." Radford Neal's 1996 thesis showed that a neural network
+number of data points." Radford Neal's 1995 PhD thesis (published as a book in 1996) showed that a neural network
 with *infinitely many* hidden units converges to a Gaussian process — a model
 with infinitely many parameters that is best known for working well on *small*
 datasets. Non-parametric methods are, definitionally, models whose parameter

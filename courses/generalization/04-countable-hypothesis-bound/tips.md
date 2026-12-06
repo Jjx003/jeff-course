@@ -63,7 +63,8 @@ is textbook material — Shalev-Shwartz & Ben-David, Chapter 7.3.
 ## A caution about what the bound means
 
 These are **worst-case guarantees over the draw of the data**, not
-predictions. A bound of 16.6% on a model with 6% true error is not "wrong" —
+predictions. A bound of 16.6% on a model whose measured test error is far lower is not
+"wrong" —
 it is doing its job, which is to certify that nothing catastrophic is hiding.
 
 Two consequences for how you use them:
@@ -85,5 +86,9 @@ is the form in which this theory pays off day to day.
    Data*. The paper that restarted this area; the title is the thesis.
 3. Guedj (2019), *A Primer on PAC-Bayesian Learning*. The survey to read if
    you want the whole family.
-4. Lotfi et al. (2024), *Non-Vacuous Generalization Bounds for Large Language
-   Models*. Where the technical obstacles in the theory page are dealt with.
+4. Lotfi et al. (ICML 2024), *Non-Vacuous Generalization Bounds for Large
+   Language Models*. Where the technical obstacles in the theory page are
+   dealt with, for models up to about 850 million parameters. The follow-up,
+   Lotfi et al. (NeurIPS 2024), *Unlocking Tokens as Data Points for
+   Generalization Bounds on Larger Language Models*, uses martingale bounds
+   over tokens rather than documents to reach LLaMA2-70B.

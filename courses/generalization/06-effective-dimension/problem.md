@@ -101,8 +101,8 @@ networks of increasing width, trained to convergence. **Larger models had
 lower effective dimensionality.** More parameters, fewer of them determined by
 the data.
 
-Why should adding parameters make a model simpler? The mechanism is about
-**volume**.
+Why should adding parameters make a model simpler? One proposed mechanism,
+the one Wilson's paper argues for, is about **volume**.
 
 Picture the set of parameter settings that fit the training data. Some are
 sharp — isolated points where the loss is low but the neighbourhood is bad.
@@ -119,9 +119,9 @@ So as $d$ grows, the flat solutions come to dominate the space by volume, and
 almost any procedure that lands somewhere low-loss lands in one. The model did
 not become more complex; the simple solutions became easier to find.
 
-**Key idea:** overparametrization is itself a soft inductive bias. Adding
-parameters changes the *relative volume* of good and bad solutions in the
-helpful direction. That is why the last row of module 2's table said what it
+**Key idea:** on this account, overparametrization is itself a soft
+inductive bias. Adding parameters changes the *relative volume* of good and
+bad solutions in the helpful direction. That is why the last row of module 2's table said what it
 said, and it is the answer to "how can flexibility and inductive bias both
 increase at once".
 
@@ -133,21 +133,23 @@ well as SGD on large residual networks, and Chiang et al. (2022) found that
 *randomly sampling* parameter vectors until one has low training loss gives
 competitive generalization.
 
-Both follow. If good solutions dominate the low-loss set by volume, then
+Both are what the volume argument predicts. If good solutions dominate the low-loss set by volume, then
 finding a low-loss solution *at all* is most of the work, and guess-and-check
 succeeds for the same reason a dart thrown at a dartboard usually lands in the
 large region.
 
 The conventional story — SGD's implicit bias steers you to a rare good
 subspace — requires good solutions to be rare. The volume argument says they
-are typical. The experiments favour the second.
+are typical. These experiments are consistent with the second story but do
+not settle it: they show that good solutions are easy to find, not that the
+optimizer's own bias plays no part, and both effects may operate at once.
 
 ## What this buys you in practice
 
 **Measure it.** For a small model, `np.linalg.eigvalsh` on the Hessian, or on
 the Gauss-Newton or Fisher approximation, gives you the spectrum directly. For
 a large one, Lanczos methods get the top eigenvalues without ever forming the
-matrix (`torch.func.hvp` gives Hessian-vector products, which is all Lanczos
+matrix (`torch.autograd.functional.hvp` gives Hessian-vector products, which is all Lanczos
 needs). The eigenvalue spectrum of a trained network is one of the most
 informative diagnostics available and is very rarely looked at.
 

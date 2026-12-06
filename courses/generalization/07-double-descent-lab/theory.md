@@ -61,8 +61,8 @@ to linear models, let alone to neural networks.
 
 Double descent is usually dated to Belkin et al. (2019). It is older:
 
-- Opper, Kinzel, Kleinz, Nehl (1989) — the first description.
-- Opper et al. (1990), LeCun, Kanter, Solla (1991), Bös et al. (1993) —
+- Opper, Kleinz, Köhler, Kinzel (1989) — the first description.
+- Opper, Kinzel, Kleinz, Nehl (1990), LeCun, Kanter, Solla (1991), Bös et al. (1993) —
   independent treatments in the statistical-physics-of-learning literature.
 - Belkin et al. (2019) — the modern reintroduction, which demonstrated the
   phenomenon with random forests and random feature models as well as

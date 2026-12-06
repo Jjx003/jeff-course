@@ -31,7 +31,7 @@ The same picture appears under several names, and recognizing them saves time.
 | Name | What it counts | Where you meet it |
 |---|---|---|
 | Effective degrees of freedom | $\sum \lambda_i/(\lambda_i+\alpha)$ | ridge regression, smoothing splines |
-| Effective rank | eigenvalues above a threshold | Bartlett et al. on benign overfitting |
+| Effective rank | tail mass over the next eigenvalue, $r_k = \sum_{i>k}\lambda_i / \lambda_{k+1}$ | Bartlett et al. (2020) on benign overfitting |
 | Participation ratio | $(\sum\lambda_i)^2/\sum\lambda_i^2$ | physics, neuroscience |
 | Explained variance / PCA | top-$k$ eigenvalue mass | everywhere |
 | Sloppy models | few stiff directions, many sloppy | systems biology |
@@ -80,7 +80,11 @@ Forming a $d \times d$ Hessian is impossible past a few thousand parameters.
 You do not need to.
 
 **Hessian-vector products** cost about one extra backward pass:
-$Hv = \nabla(\nabla\mathcal{L} \cdot v)$. In PyTorch, `torch.func.hvp`.
+$Hv = \nabla(\nabla\mathcal{L} \cdot v)$. In PyTorch,
+`torch.autograd.functional.hvp(f, params, v)` computes exactly that double
+backward pass. `torch.func` has no `hvp` of its own; there the idiom is
+`torch.func.jvp(torch.func.grad(f), (params,), (v,))`, forward-mode
+differentiation of the gradient, which is usually faster.
 
 **Lanczos** builds an estimate of the extreme eigenvalues from a sequence of
 such products — typically 50 to 100 of them for a usable picture of the top

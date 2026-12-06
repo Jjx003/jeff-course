@@ -53,7 +53,7 @@ inductive biases for **tabular data**, a domain with no spatial structure at
 all. They derive non-vacuous generalization bounds for it, by bounding
 Kolmogorov complexity.
 
-And the practical version, from Gruver et al. (2024): an LLM pre-trained only
+And the practical version, from Gruver et al. (NeurIPS 2023): an LLM pre-trained only
 on text makes competitive **zero-shot time series forecasts**, against
 purpose-built forecasting models trained on time series. Nothing about text
 pre-training is about time series. What transfers is a general preference for
@@ -112,7 +112,7 @@ the middle panel dominates the right panel.
 
 - Finzi, Benton, Wilson (2021), *Residual Pathway Priors for Soft Equivariance
   Constraints*. The cleanest experimental version of this module's argument.
-- Goldblum, Finzi, Keefer, Wilson (2024), *The No Free Lunch Theorem,
+- Goldblum, Finzi, Rowan, Wilson (ICML 2024), *The No Free Lunch Theorem,
   Kolmogorov Complexity, and the Role of Inductive Biases in Machine
   Learning*. The universality result above.
 - Wilson & Izmailov (2020), *Bayesian Deep Learning and a Probabilistic

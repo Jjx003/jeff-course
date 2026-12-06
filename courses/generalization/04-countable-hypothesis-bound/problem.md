@@ -247,9 +247,12 @@ with identical parameter counts can differ by an order of magnitude in
 compressed size, and that difference is the one that predicts test error.
 
 **A concrete sense of the numbers.** Lotfi et al. (2022) bounded a
-million-parameter CIFAR-10 model's error at 16.6% with 95% confidence — a
-guarantee, not a measurement, and respectable on that benchmark. Later work
-extended this to LLMs with billions of parameters. These are not toy results,
+compressed CIFAR-10 convolutional network's error at 16.6% with 95%
+confidence — a guarantee, not a measurement. That figure uses a
+*data-dependent prior*, built from part of the training set and evaluated on
+the rest (the theory page explains why that is legitimate); with a prior fixed
+before seeing any data, the same paper's bound is 58.2%. Later work extended
+non-vacuous bounds to LLMs, up to LLaMA2-70B. These are not toy results,
 and anyone who tells you generalization bounds are always vacuous is working
 from a decade-old picture.
 
@@ -266,9 +269,12 @@ and expected nothing to pass.
 unless they make your model harder to describe.
 
 **Double descent.** In the second descent, all models fit the data equally
-well, so $\hat{R}$ is fixed. Bigger models compress better, so
-$\log\frac{1}{P(h)}$ falls, so the bound falls. The second descent is the
-complexity term decreasing while the fit term stays put.
+well, so $\hat{R}$ is fixed. *If* bigger models compress better,
+$\log\frac{1}{P(h)}$ falls, so the bound falls, and the second descent reads
+as the complexity term decreasing while the fit term stays put. That is a
+bound that can track the curve, not a proof of what causes it; other accounts,
+such as the variance of the minimum-norm interpolant blowing up near the
+interpolation threshold, describe the same shape.
 
 That third explanation is a claim about what happens to compressibility as
 models grow. Module 6 makes it precise.

@@ -158,13 +158,17 @@ data confirmed it. On data with only approximate symmetry, or none, the soft
 model **substantially beat** the constrained one. The constraint had nowhere
 to go; the preference did.
 
-**Vision transformers are more translation equivariant than convnets.**
-Measured, after training, by Gruver et al. (2023). This sounds impossible: a
-convnet is architecturally equivariant and a transformer is not. The
-resolution is that convnets are equivariant *in principle* and break it in
-practice through aliasing at every downsampling step, while a transformer with
-a bias toward compressible solutions discovers the symmetry and applies it
-cleanly. The hard constraint was not as hard as advertised, and the soft one
+**Trained vision transformers can be more translation equivariant than
+convnets.** Gruver et al. (ICLR 2023) measured learned equivariance across
+hundreds of pretrained models and found exactly this, along with equivariance
+rising with size and accuracy regardless of architecture. This sounds
+impossible: a convnet is architecturally equivariant and a transformer is not.
+The resolution is that convnets are equivariant *in principle* and break it in
+practice through aliasing in downsampling and pointwise nonlinearities, while
+a transformer can learn the symmetry from data. Reading that as a bias toward
+compressible solutions at work is this course's interpretation; the
+measurement itself shows only that learned equivariance can beat the
+built-in kind. The hard constraint was not as hard as advertised, and the soft one
 was not as soft.
 
 **The history of architecture.** Hand-crafted features gave way to

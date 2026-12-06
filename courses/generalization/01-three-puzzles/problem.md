@@ -53,8 +53,10 @@ The network fits it. Training error goes to zero. It has memorized 50,000
 arbitrary image-to-label assignments, which means the model class is
 expressive enough to represent a function with no structure in it whatsoever.
 
-Now train the *same architecture* on the real labels. It generalizes — around
-90%+ test accuracy.
+Now train the *same architecture* on the real labels. It generalizes: the
+small Inception network in Zhang et al. reached 86–89% test accuracy (85.8%
+with no augmentation or weight decay at all, 89.3% at best), against the 10%
+of chance.
 
 This is **benign overfitting**: the model is *capable* of overfitting, and
 demonstrably so, but it does not overfit when the data has structure. The old
@@ -84,8 +86,8 @@ A ResNet trained on CIFAR-10 might have 10 million parameters and see 50,000
 images. That is 200 parameters per training example.
 
 Every piece of classical intuition says this should be hopeless. Fitting a
-10-parameter model to 5 data points is a punchline; this is that, times two
-million. And yet it works, and in general **making the model bigger keeps
+10-parameter model to 5 data points — 2 parameters per example — is a
+punchline; this is 200 per example, a hundred times worse. And yet it works, and in general **making the model bigger keeps
 making it better** — the defining practical fact of the last decade.
 
 The uncomfortable part is not that it works. It is that it kept working long
