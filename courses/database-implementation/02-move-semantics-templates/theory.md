@@ -4,9 +4,11 @@
 
 Every C++ expression has a value category. The ones you care about:
 
-- **lvalue** — has a name; can take its address. `Buffer<int> b(4); b` is an lvalue.
-- **rvalue** — temporary or explicitly cast with `std::move`. `Buffer<int>(4)` is an rvalue.
-- **xvalue** — "expiring value"; result of `std::move(b)`. The compiler is permitted to steal its resources.
+- **lvalue** — names an object that outlives the expression; you can take its address. After `Buffer<int> b(4);`, the expression `b` is an lvalue.
+- **prvalue** ("pure rvalue") — a temporary being created. `Buffer<int>(4)` is a prvalue.
+- **xvalue** ("expiring value") — an existing object you have marked as safe to steal from. `std::move(b)` is an xvalue.
+
+**Definition:** An **rvalue** is either a prvalue or an xvalue. An rvalue reference parameter `Buffer&&` binds to rvalues only, which is how the compiler picks the move constructor for `Buffer<int>(std::move(b))` and the copy constructor for `Buffer<int>(b)`.
 
 `std::move` is a cast to `T&&`; it does not move anything. The actual resource transfer happens in the **move constructor** or **move assignment operator** you write.
 
@@ -23,9 +25,13 @@ Buffer(Buffer&& other) noexcept
 }
 ```
 
-The three-step: **steal**, **zero**. After the move, `other` must be in a valid but unspecified state. For a buffer, "valid but unspecified" means `nullptr`/0 — the destructor must be safe to call.
+Two steps: **steal** the three fields, then **zero** the source. The standard only requires a moved-from object to be in a "valid but unspecified" state, meaning its destructor and assignment still work. This lab pins the state down further: `nullptr` and 0, so `~Buffer` calls `delete[] nullptr`, which does nothing.
 
-`noexcept` matters: the STL will use the move constructor instead of the copy constructor during reallocation (e.g., `std::vector` growth) **only** if the move constructor is marked `noexcept`. For DB engine buffers that hold page data, this avoids an unnecessary copy.
+The figure on the task page shows the result for the lab's `Buffer<int>(4)`.
+
+`noexcept` matters when a container has a choice. During reallocation, `std::vector` moves its elements through `std::move_if_noexcept`, which picks the copy constructor if the move constructor might throw **and** a copy constructor exists, because a copy leaves the old elements intact if something throws halfway. A copyable type with a throwing move is therefore copied on every growth. `Buffer` has no copy constructor, so `vector<Buffer>` moves it either way; what `noexcept` buys a move-only type is the strong exception guarantee for `push_back`.
+
+**Pitfall:** Writing `noexcept` is a promise, not a check. If a function marked `noexcept` throws, the program calls `std::terminate`. A move that only copies pointers and integers cannot throw, so the promise is safe here.
 
 ---
 
@@ -70,7 +76,15 @@ A ring buffer (circular queue) is the standard data structure for:
 - **Network send buffers:** pages serialized for wire transfer.
 - **Producer–consumer queues between threads** in a parallel query executor.
 
-`std::array<T, N>` gives stack allocation with known size — appropriate when `N` is a compile-time constant (e.g., `LOG_BUFFER_PAGES = 256`). Indices modulo `N` give the circular wrap.
+`std::array<T, N>` stores its `N` elements inline in the object, with no heap allocation, so a `RingBuffer` declared as a local variable lives entirely on the stack. That needs `N` to be a compile-time constant (e.g., `LOG_BUFFER_PAGES = 256`). Indices modulo `N` give the circular wrap.
+
+Why not track only a head index and a tail index? Try it:
+
+> **Derivation (why two indices are not enough):** A ring of capacity $N$ can hold $0, 1, \ldots, N$ elements: that is $N + 1$ different fill levels. With only `head` and `tail`, the fill level must be computed as $(\texttt{tail} - \texttt{head}) \bmod N$, which takes only $N$ different values. Two fill levels must share a value, and they are 0 and $N$: an empty ring and a full ring both have `tail == head`.
+>
+> The usual fixes add one bit of information: keep a separate `count`, or waste one slot so the ring is "full" at $N - 1$ elements.
+
+**Key idea:** Every compile-time parameter in this module (`N`, `T`, the `if constexpr` condition) is resolved before the program runs, so the generated code has no size checks or type tests left to perform at run time.
 
 ---
 

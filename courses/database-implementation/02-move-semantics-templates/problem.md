@@ -1,5 +1,7 @@
 # Move Semantics and Templates
 
+A database moves large buffers around constantly: a page image read from disk is handed to the buffer pool, a batch of tuples is handed from one operator to the next. Copying 4 KB every time would waste memory bandwidth, and copying a buffer that owns heap memory without care leads to two owners and a double free. C++11 move semantics let you hand over ownership of the heap block by copying three words instead of the whole block. This module also covers two compile-time tools you will use for fixed-size structures: class templates with a size parameter and `if constexpr`.
+
 ## Your Task
 
 ### 1. `Buffer<T>`
@@ -29,13 +31,19 @@ private:
 };
 ```
 
+Here `data_` points at the heap block, `size_` is the number of elements in use and `cap_` is the number allocated.
+
 Requirements:
 - After a move, the source's `Data()` must return `nullptr` and `Size()` must return `0`.
 - Print `"Buffer moved: source size=0"` at the end of each move constructor/assignment (after zeroing the source).
 
+**Key idea:** A move copies the three words that describe the heap block, then resets the source so its destructor has nothing to free. The block itself never moves.
+
+![Before and after the move constructor. Before, src holds a pointer to a heap block of 4 ints, size 4 and capacity 4. After, dst holds the same pointer, size and capacity, and src holds nullptr, 0 and 0. The heap block is the same one in both pictures.](/courses/database-implementation/02-move-steal.svg)
+
 ### 2. `RingBuffer<T, N>`
 
-Fixed-capacity circular queue backed by a `std::array<T, N>`.
+Fixed-capacity circular queue backed by a `std::array<T, N>`, where `N` is a template parameter, so the capacity is fixed at compile time.
 
 ```cpp
 template<typename T, size_t N>

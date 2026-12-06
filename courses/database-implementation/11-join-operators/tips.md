@@ -15,21 +15,27 @@ Tuple ConcatTuples(const Tuple& left, const Tuple& right) {
 
 You'll need to make `data_` accessible (add a getter or make the function a friend).
 
-## Combined schema for printing
+## Splitting a joined tuple for printing
+
+A combined schema cannot read the concatenated bytes (see the task page's figure). Instead, find where the left tuple ends and read each half with its own schema:
 
 ```cpp
-Schema CombineSchemas(const Schema& l, const Schema& r) {
-    // Re-create with all columns from l then all from r
-    std::vector<std::pair<std::string, TypeId>> cols;
-    for (size_t i = 0; i < l.NumColumns(); ++i)
-        cols.push_back({l.GetColumn(i).name, l.GetColumn(i).type});
-    for (size_t i = 0; i < r.NumColumns(); ++i)
-        cols.push_back({r.GetColumn(i).name, r.GetColumn(i).type});
-    return Schema(cols.begin(), cols.end());
+// Bytes a tuple of schema s occupies starting at p.
+size_t TupleBytes(const std::byte* p, const Schema& s) {
+    size_t var_end = 0;
+    for (size_t i = 0; i < s.NumColumns(); ++i) {
+        const Column& col = s.GetColumn(i);
+        if (col.type != TypeId::VARCHAR) continue;
+        uint32_t voff;
+        std::memcpy(&voff, p + col.offset, 4);
+        const char* str = reinterpret_cast<const char*>(p + s.TupleSize() + voff);
+        var_end = std::max(var_end, voff + std::strlen(str) + 1);
+    }
+    return s.TupleSize() + var_end;
 }
 ```
 
-Note: you'll need to add a range constructor to `Schema` or compute the combined schema manually.
+Copy `[0, split)` into one `Tuple` and `[split, size)` into another, then call `GetValue(ls, i)` and `GetValue(rs, i)` as in module 10.
 
 ## NLJ state machine
 
@@ -62,13 +68,15 @@ Tuple* Next() override {
 }
 ```
 
-Wait — there's a subtlety: after calling `right_->Next()` to advance past `r`, the pointer `r` may be invalidated (since the executor stores one tuple internally). Copy `*r` before advancing:
+**This sketch has a bug.** `cur_right_` points at the child's internal `current_` buffer (module 10 returns a pointer to it). Calling `right_->Next()` to advance overwrites that buffer, so `*r` no longer holds the row you are about to test: it holds the *next* row, or stale data once the child is exhausted. With the lab's tables this version loses the `1 | Alice | 1 | Eng` row and prints `2 | Bob | 2 | Sales` twice. Copy the row before advancing, and keep a flag for "have a right row" instead of the pointer:
 
 ```cpp
-Tuple r_copy = *cur_right_;
-cur_right_ = right_->Next();
+Tuple r_copy = cur_right_tuple_;      // a Tuple member, not a pointer
+AdvanceRight();                       // sets cur_right_tuple_ and has_right_
 if (join_pred_(left_tuples_[left_idx_], r_copy)) { ... }
 ```
+
+The reference solution's `AdvanceRight()` copies `*right_->Next()` into a member and records whether there was one.
 
 ## Hash join probe state
 

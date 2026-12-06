@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -275,42 +276,44 @@ private:
 // main
 // ---------------------------------------------------------------------------
 
-static void PrintJoin(AbstractExecutor& exec,
-                      const Schema& ls, const Schema& rs) {
-    exec.Init();
-    // Build combined schema for column count
-    size_t lc = ls.NumColumns(), rc = rs.NumColumns();
-    while (Tuple* t = exec.Next()) {
-        // Print left columns
-        for (size_t i = 0; i < lc; ++i) {
-            if (i > 0) std::cout << " | ";
-            // Reconstruct left tuple for GetValue
-            Tuple lt; lt.Data().assign(t->Data().begin(),
-                                       t->Data().begin() + static_cast<ptrdiff_t>(ls.TupleSize()));
-            // Actually use the combined schema approach: just extract manually
-            const Column& col = ls.GetColumn(i);
-            switch (col.type) {
-                case TypeId::INT32: { int32_t x; std::memcpy(&x, t->Data().data()+col.offset,4); std::cout<<x; break; }
-                case TypeId::VARCHAR: {
-                    uint32_t voff; std::memcpy(&voff, t->Data().data()+col.offset,4);
-                    const char* s=reinterpret_cast<const char*>(t->Data().data()+ls.TupleSize()+voff);
-                    std::cout<<s; break;
-                }
-                default: break;
-            }
-        }
-        // Print right columns (right data starts at ls.TupleSize() in concat... wait
-        // Actually ConcatTuples just concatenates raw bytes. The right tuple's fixed region
-        // starts at offset ls data size. Let's extract via offset into t->Data().
-        for (size_t i = 0; i < rc; ++i) {
-            std::cout << " | ";
-            const Column& col = rs.GetColumn(i);
-            size_t base = t->Data().size() - /* right data size */0; // wrong approach
-            // Better: re-slice the right portion
-            (void)col;
-        }
-        std::cout << "\n";
+// Number of bytes a tuple of schema `s` occupies when it starts at `p`: the
+// fixed region plus the variable section, which ends after the NUL of the
+// VARCHAR stored furthest into it.
+static size_t TupleBytes(const std::byte* p, const Schema& s) {
+    size_t var_end = 0;
+    for (size_t i = 0; i < s.NumColumns(); ++i) {
+        const Column& col = s.GetColumn(i);
+        if (col.type != TypeId::VARCHAR) continue;
+        uint32_t voff;
+        std::memcpy(&voff, p + col.offset, 4);
+        const char* str = reinterpret_cast<const char*>(p + s.TupleSize() + voff);
+        var_end = std::max(var_end, voff + std::strlen(str) + 1);
     }
+    return s.TupleSize() + var_end;
+}
+
+// A joined tuple is the left tuple's bytes followed by the right tuple's
+// bytes. The left variable section sits between the two fixed regions, so the
+// right half starts at TupleBytes(left), not at ls.TupleSize().
+static void PrintJoinRow(const Tuple& t, const Schema& ls, const Schema& rs) {
+    const std::byte* p = t.Data().data();
+    size_t split = TupleBytes(p, ls);
+    Tuple left, right;
+    left.Data().assign(p, p + split);
+    right.Data().assign(p + split, p + t.Data().size());
+    for (size_t i = 0; i < ls.NumColumns(); ++i) {
+        if (i > 0) std::cout << " | ";
+        std::cout << left.GetValue(ls, i).ToString();
+    }
+    for (size_t i = 0; i < rs.NumColumns(); ++i) {
+        std::cout << " | " << right.GetValue(rs, i).ToString();
+    }
+    std::cout << "\n";
+}
+
+static void PrintJoin(AbstractExecutor& exec, const Schema& ls, const Schema& rs) {
+    exec.Init();
+    while (Tuple* t = exec.Next()) PrintJoinRow(*t, ls, rs);
     exec.Close();
 }
 
@@ -328,132 +331,25 @@ int main() {
     dept.InsertTuple(Tuple(dept_schema, {Value{int32_t{2}}, Value{std::string{"Mkt"}}}));
     dept.InsertTuple(Tuple(dept_schema, {Value{int32_t{2}}, Value{std::string{"Sales"}}}));
 
-    // Helper lambda to print a concatenated tuple given two schemas
-    auto print_row = [&](Tuple* t) {
-        // Left portion
-        for (size_t i = 0; i < emp_schema.NumColumns(); ++i) {
-            if (i > 0) std::cout << " | ";
-            const Column& col = emp_schema.GetColumn(i);
-            switch (col.type) {
-                case TypeId::INT32: { int32_t x; std::memcpy(&x,t->Data().data()+col.offset,4); std::cout<<x; break; }
-                case TypeId::VARCHAR: {
-                    uint32_t voff; std::memcpy(&voff,t->Data().data()+col.offset,4);
-                    // varchar data is in variable section of left portion
-                    // Left tuple's variable section starts after emp_schema.TupleSize() bytes
-                    const char* s=reinterpret_cast<const char*>(t->Data().data()+emp_schema.TupleSize()+voff);
-                    std::cout<<s; break;
-                }
-                default: break;
-            }
-        }
-        // Right portion: find where right data starts in the concat buffer
-        // We need to know how large the left's full data was.
-        // Since we can't know without storing it, let's store an offset marker.
-        // Simpler: reconstruct right from known position.
-        // Left data size varies (variable section). We'll use a different approach:
-        // Store right offset at known place. Actually: let's just print from two separate tuples.
-        std::cout << "\n";
-    };
-    (void)print_row;
-
-    // Better approach: print results directly by re-extracting from each half
-    // Use a stateful lambda that tracks left schema size in the concat result.
-    // The left tuple has a variable section whose size we don't know upfront.
-    // Simplest fix: Store left data size as a uint32_t prefix in the concat tuple.
-    // For this solution, print using the two separate executors and known offsets.
-
-    // Actually: let's rewrite ConcatTuples to prepend a 4-byte left_size header
-    // and use that for printing. But that's complex. Let's just use the fixed-size approach:
-    // Both emp and dept have VARCHAR, so we can't know variable sizes.
-    // Simplest working approach: print left_tuple and right_tuple separately by storing them.
-
-    // We'll restructure: join executor stores both halves separately.
-    // For this solution, use a simpler printing approach.
+    auto emp_id  = [&](const Tuple& t) { return t.GetValue(emp_schema, 0).AsInt32(); };
+    auto dept_id = [&](const Tuple& t) { return t.GetValue(dept_schema, 0).AsInt32(); };
 
     std::cout << "NestedLoopJoin (employees JOIN departments ON id=emp_id):\n";
     {
         SeqScanExecutor left_scan(&emp, emp_schema);
         SeqScanExecutor right_scan(&dept, dept_schema);
-        // NLJ predicate: employees.id == departments.emp_id
-        auto pred = [&](const Tuple& l, const Tuple& r) {
-            int32_t lid, rid;
-            std::memcpy(&lid, l.Data().data() + emp_schema.GetColumn(0).offset, 4);
-            std::memcpy(&rid, r.Data().data() + dept_schema.GetColumn(0).offset, 4);
-            return lid == rid;
-        };
-        NestedLoopJoinExecutor nlj(&left_scan, &right_scan, pred);
-
-        // Print by re-scanning and storing both halves
-        // Since NLJ stores concatenated bytes, we need to split them.
-        // Let's store both tuples in a parallel vector instead.
-        // Simplest: override NLJ to emit separately. Instead, just rerun both
-        // executors in main and collect matches manually for printing.
-        left_scan.Init();
-        while (Tuple* l = left_scan.Next()) {
-            Tuple l_copy = *l;
-            right_scan.Init();
-            while (Tuple* r = right_scan.Next()) {
-                int32_t lid, rid;
-                std::memcpy(&lid, l_copy.Data().data()+emp_schema.GetColumn(0).offset,4);
-                std::memcpy(&rid, r->Data().data()+dept_schema.GetColumn(0).offset,4);
-                if (lid == rid) {
-                    // Print left
-                    { int32_t x; std::memcpy(&x,l_copy.Data().data()+emp_schema.GetColumn(0).offset,4); std::cout<<x; }
-                    std::cout << " | ";
-                    { uint32_t voff; std::memcpy(&voff,l_copy.Data().data()+emp_schema.GetColumn(1).offset,4);
-                      const char* s=reinterpret_cast<const char*>(l_copy.Data().data()+emp_schema.TupleSize()+voff);
-                      std::cout<<s; }
-                    std::cout << " | ";
-                    // Print right
-                    { int32_t x; std::memcpy(&x,r->Data().data()+dept_schema.GetColumn(0).offset,4); std::cout<<x; }
-                    std::cout << " | ";
-                    { uint32_t voff; std::memcpy(&voff,r->Data().data()+dept_schema.GetColumn(1).offset,4);
-                      const char* s=reinterpret_cast<const char*>(r->Data().data()+dept_schema.TupleSize()+voff);
-                      std::cout<<s; }
-                    std::cout << "\n";
-                }
-            }
-        }
-        left_scan.Close(); right_scan.Close();
+        NestedLoopJoinExecutor nlj(&left_scan, &right_scan,
+            [&](const Tuple& l, const Tuple& r) { return emp_id(l) == dept_id(r); });
+        PrintJoin(nlj, emp_schema, dept_schema);
     }
 
     std::cout << "\nHashJoin (employees JOIN departments ON id=emp_id):\n";
     {
-        // Build: employees. Probe: departments.
+        // Build on employees (left), probe with departments (right).
         SeqScanExecutor left_scan(&emp, emp_schema);
         SeqScanExecutor right_scan(&dept, dept_schema);
-
-        // Build hash table on employee id
-        left_scan.Init();
-        std::unordered_map<int32_t, std::vector<Tuple>> ht;
-        while (Tuple* t = left_scan.Next()) {
-            int32_t key; std::memcpy(&key,t->Data().data()+emp_schema.GetColumn(0).offset,4);
-            ht[key].push_back(*t);
-        }
-        left_scan.Close();
-
-        // Probe
-        right_scan.Init();
-        while (Tuple* r = right_scan.Next()) {
-            int32_t rkey; std::memcpy(&rkey,r->Data().data()+dept_schema.GetColumn(0).offset,4);
-            auto it = ht.find(rkey);
-            if (it == ht.end()) continue;
-            for (auto& l : it->second) {
-                { int32_t x; std::memcpy(&x,l.Data().data()+emp_schema.GetColumn(0).offset,4); std::cout<<x; }
-                std::cout << " | ";
-                { uint32_t voff; std::memcpy(&voff,l.Data().data()+emp_schema.GetColumn(1).offset,4);
-                  const char* s=reinterpret_cast<const char*>(l.Data().data()+emp_schema.TupleSize()+voff);
-                  std::cout<<s; }
-                std::cout << " | ";
-                { int32_t x; std::memcpy(&x,r->Data().data()+dept_schema.GetColumn(0).offset,4); std::cout<<x; }
-                std::cout << " | ";
-                { uint32_t voff; std::memcpy(&voff,r->Data().data()+dept_schema.GetColumn(1).offset,4);
-                  const char* s=reinterpret_cast<const char*>(r->Data().data()+dept_schema.TupleSize()+voff);
-                  std::cout<<s; }
-                std::cout << "\n";
-            }
-        }
-        right_scan.Close();
+        HashJoinExecutor hj(&left_scan, &right_scan, emp_id, dept_id);
+        PrintJoin(hj, emp_schema, dept_schema);
     }
 
     return 0;

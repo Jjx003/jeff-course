@@ -1,8 +1,12 @@
 # Sequential Scan Executor
 
+You now have typed tuples (module 9). The next question is how a query turns a table of them into an answer. A query plan is a tree of small operators: scan a table, filter rows, join two inputs, keep some columns. The **executor** is the code that runs that tree. This module builds the interface every operator shares and the simplest operator of all, a scan that returns every row of a table, optionally skipping rows that fail a condition.
+
+**Definition:** In the **Volcano** or **iterator** model, every operator has the same three methods, `Init()`, `Next()` and `Close()`. Each call to `Next()` returns one row, or `nullptr` when the operator has no more. A parent operator gets its input by calling `Next()` on its children.
+
 ## Your Task
 
-Implement the Volcano (iterator) execution model: `AbstractExecutor`, a `TableHeap` backed by the buffer pool and slotted pages, and `SeqScanExecutor`.
+Implement the Volcano (iterator) execution model: `AbstractExecutor`, a `TableHeap` that holds the table's tuples, and `SeqScanExecutor`.
 
 ### `AbstractExecutor`
 
@@ -59,6 +63,8 @@ public:
 ```
 
 `Init()` resets the iterator to the beginning. `Next()` advances past tuples that fail the predicate. Returns `nullptr` at end.
+
+**Key idea:** `Next()` does just enough work to produce one row and then returns. Nothing is computed ahead of time and no intermediate table is built: for the `id > 2` scan, the first call quietly skips rows 1 and 2 and returns row 3, and the next call picks up at row 4.
 
 ## What to Print
 

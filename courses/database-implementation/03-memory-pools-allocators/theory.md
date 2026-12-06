@@ -2,13 +2,13 @@
 
 ## Why Custom Allocators in a Database
 
-The system allocator (`malloc`) is general-purpose: it handles any size, any alignment, any threading pattern. That generality costs latency (~100 ns per call on a contentious heap) and cache locality. A database storage engine has a very different allocation profile:
+The system allocator (`malloc`) is general-purpose: it handles any size, any alignment, any threading pattern. That generality costs work on every call (finding a size class, managing per-thread caches or locks) and can scatter related objects across memory. A database storage engine has a very different allocation profile:
 
 - **Buffer pool frames** are all the same size (4 KB).
 - **B+ tree nodes** are all the same size (one page).
 - **Tuple descriptors** are small, short-lived, and allocated/freed in bursts during query execution.
 
-For each of these, a **slab allocator** (also called a pool allocator) is strictly better: O(1) alloc/free with zero fragmentation for fixed-size objects.
+**Definition:** A **slab allocator** (also called a pool allocator) reserves one block of memory, divides it into `PoolSize` slots of one fixed size, and hands out and takes back whole slots. Allocation and freeing are O(1), and there is no external fragmentation: any free slot fits any request, so memory is never free but unusable.
 
 ---
 
@@ -28,7 +28,7 @@ obj->~T();                     // destruct, no deallocation
 pool.return_slot(slot);
 ```
 
-This is the only legal way to call a destructor directly. Calling it twice (e.g., via `delete`) is undefined behaviour.
+Placement new is the main situation where you call a destructor by name. Do not also `delete` the object: that would run the destructor a second time and hand pool memory to the general allocator, which never allocated it. Both are undefined behaviour.
 
 ---
 
@@ -46,7 +46,11 @@ void* slot = free_list_;
 free_list_ = *reinterpret_cast<void**>(slot);
 ```
 
-This gives O(1) push and pop with zero extra memory.
+This gives O(1) push and pop with zero extra memory. Here is the lab's pool of eight `int64_t` slots after it allocates slots 0 to 3 and then frees slot 1 and slot 2:
+
+![Eight slots in a row. Slots 0 and 3 hold live objects. The free_list_ pointer leads to slot 2, whose stored next-pointer leads to slot 1, then to slot 4, 5, 6 and 7, and slot 7 stores null.](/courses/database-implementation/03-free-list.svg)
+
+**Key idea:** The free list is a stack threaded through the free slots. Freeing pushes, allocating pops, so the slot freed last is the next one handed out, and it is probably still in cache.
 
 ---
 
@@ -68,9 +72,13 @@ Any `std::pmr::` container (`vector`, `map`, `string`, …) takes a `memory_reso
 
 ## Alignment
 
-`alignof(T)` is the alignment requirement of type `T`. Misaligned access to `double` or SIMD types causes a bus error on strict-alignment architectures (ARM) or a performance penalty on x86. `std::aligned_alloc(alignment, size)` and `operator new(size, std::align_val_t{alignment})` guarantee alignment.
+`alignof(T)` is the alignment requirement of type `T`: every object of type `T` must start at an address that is a multiple of it (8 for `double` on x86-64). What happens on a misaligned access depends on the CPU: some architectures trap, while x86-64 and 64-bit ARM handle ordinary misaligned loads in hardware, possibly more slowly, but still require alignment for some atomic and vector instructions. In C++ a misaligned `T*` is undefined behaviour on every platform. `std::aligned_alloc(alignment, size)` and `operator new(size, std::align_val_t{alignment})` guarantee alignment.
 
-For a slab of same-type objects, allocating the entire slab with `alignof(T)` alignment ensures every slot is correctly aligned — because slots are `sizeof(T)` apart and `alignof(T)` divides `sizeof(T)`.
+For a slab of same-type objects, aligning only the start of the slab is enough. Why?
+
+> **Derivation (every slot is aligned):** Let the slab start at address $b$, a multiple of $a = $ `alignof(T)`, and let $s = $ `sizeof(T)`. Slot $i$ starts at $b + i \cdot s$. C++ requires $s$ to be a multiple of $a$ (otherwise the second element of a `T[2]` array would be misaligned), so $s = k a$ for some whole number $k$. Then $b + i s = b + i k a$ is a sum of multiples of $a$, so it is a multiple of $a$.
+
+**Pitfall:** The free-list pointer is stored at the start of each free slot, so the slot must also be aligned for `void*`. With `int64_t` (alignment 8) and `Block64` (alignment 64) that holds on x86-64. A type with a smaller alignment than a pointer would need the pool aligned to `alignof(void*)` as well.
 
 ---
 
@@ -82,4 +90,4 @@ For a slab of same-type objects, allocating the entire slab with `alignof(T)` al
 | Monotonic (arena) | Query execution context: allocate freely, free all at once when the query finishes |
 | pmr container | Executor-local `vector<Tuple>` backed by a per-query arena |
 
-The CMU BusTub storage engine uses a similar `SlabAllocator` for its page table entries. PostgreSQL's `MemoryContext` is an arena allocator used throughout query execution.
+PostgreSQL's memory contexts work like arenas: memory allocated while executing a query lives in a context that is reset or deleted in one step when the query (or a smaller unit of work) finishes, so the executor rarely has to free individual objects.

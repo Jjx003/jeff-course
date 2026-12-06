@@ -1,5 +1,7 @@
 # Query Planner: Running Basic SELECT
 
+Every earlier module built one piece of a database in isolation: storage, indexes, operators, plan rewrites, cost estimates. A user never calls any of them directly; they type a SQL string. This capstone connects the two ends for the smallest useful slice of SQL. Your engine reads the string, works out which table and columns it names, builds a tree of Volcano operators like the ones from module 10, runs it, and prints the rows. It uses a plain in-memory table so that all the attention goes to the pipeline itself.
+
 ## Your Task
 
 Build a minimal end-to-end query engine: tokenize SQL, build a logical plan, instantiate
@@ -107,9 +109,15 @@ struct LogicalPlan {
 LogicalPlan ParseSQL(const std::string& sql);
 ```
 
-Tokenize by splitting on whitespace and `,`.  Handle two-character operators (`<=`, `>=`)
-by checking if the next character is `=` after seeing `<` or `>`.  Parsing is
-case-insensitive for keywords (`SELECT`, `FROM`, `WHERE`).
+Tokenize by splitting on whitespace and `,`.  In this lab every operator has spaces around
+it, as in `salary > 80000`, so whitespace splitting already delivers `<=` and `>=` as single
+tokens. (A tokenizer that reads character by character would instead have to look at the
+character after `<` or `>` and join an `=` to it.)  Parsing is case-insensitive for keywords
+(`SELECT`, `FROM`, `WHERE`).
+
+**Pitfall:** Whitespace splitting needs those spaces. Written as `WHERE salary>80000`, the
+condition is a single token, and the reference solution's parser stops with the exception
+"Incomplete WHERE clause". The two demo queries are spaced, so this does not affect grading.
 
 ---
 
@@ -124,6 +132,11 @@ std::unique_ptr<AbstractExecutor> BuildPlan(const LogicalPlan& lp,
 2. Construct `InMemorySeqScan` with the filter (if any).
 3. Wrap with `Projector` for the SELECT columns.
 4. Return the root executor.
+
+**Key idea:** The parser deals only in names (`"dept_id"`), and the executors deal only in
+positions (column 1). `BuildPlan` is the one place that translates between them, which is
+the job real systems give to a separate **binder** stage. If a name is not in the schema,
+this is where the error belongs.
 
 ---
 

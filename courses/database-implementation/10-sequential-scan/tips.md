@@ -55,7 +55,7 @@ For this module, backing `TableHeap` with `std::vector<Tuple>` is intentional. T
 
 Returning a pointer to an internal buffer (`current_`) avoids a copy per `Next()` call. The pointer is valid until the next `Next()` call — the same lifetime semantics as a C++ input iterator's dereference. Callers that need to retain a tuple must copy it.
 
-This is the same convention used in Apache Arrow's `RecordBatch` and DuckDB's `DataChunk` — the executor owns the output buffer, the consumer must copy if it needs persistence.
+PostgreSQL's executor follows the same rule: a node returns a pointer to its own result slot, which the next call may overwrite. The executor owns the output buffer, and a consumer that needs a row later must copy it.
 
 ## Multiple scans
 

@@ -1,5 +1,9 @@
 # Predicate Pushdown
 
+A SQL query says what result you want, not how to compute it, and the same result can usually be computed by several plans with very different costs. The **query optimiser** chooses among them. This module builds its first tool: a plan tree you can inspect and rewrite, and one rewrite rule. The rule is **predicate pushdown**: if a filter only looks at one table, apply it to that table before the join instead of after, so the join has fewer rows to combine.
+
+**Definition:** A **logical plan** describes *what* each step computes (scan, filter, join, project) without saying which algorithm runs it. A **rewrite rule** replaces part of a logical plan with a different subtree that always produces the same rows.
+
 ## Your Task
 
 Implement a logical plan tree and a predicate pushdown rewrite rule.
@@ -67,6 +71,8 @@ Filter [pred on A]          →        Join
 ```
 
 Apply recursively until no more rewrites are possible.
+
+**Key idea:** The rule is safe because a filter that reads only employees' columns gives the same verdict on a joined row as on the employee row it came from. Applying it early removes the same rows, just before the join instead of after it.
 
 ## What to Print
 

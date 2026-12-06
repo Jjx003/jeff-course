@@ -4,11 +4,12 @@
   `std::istringstream` to split on whitespace.  You get a clean `vector<string>` of
   tokens with zero pointer arithmetic.
 
-- **Multi-char operators** — after you see `<` or `>` as a token, check if the *next*
-  character is `=`.  Since you've already split on whitespace, `<=` and `>=` will already
-  arrive as single tokens if there is no space around them.  If the user writes
-  `salary > 80000`, you get three tokens: `salary`, `>`, `80000`.  Either way, check
-  whether the operator token ends with `=`.
+- **Multi-char operators** — with whitespace splitting there is nothing extra to do:
+  `salary >= 80000` arrives as three tokens, `salary`, `>=` and `80000`, and the operator
+  token is one of `=`, `<`, `>`, `<=`, `>=`, which you can compare as whole strings. Only a
+  character-by-character tokenizer has to peek at the character after `<` or `>`; in
+  exchange it also handles `salary>=80000` written without spaces, which whitespace
+  splitting turns into one token. The lab's queries always have the spaces.
 
 - **Case-insensitive keywords** — convert each token to uppercase before comparing to
   `"SELECT"`, `"FROM"`, `"WHERE"`.  Column names and table names remain as-is.

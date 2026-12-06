@@ -41,7 +41,7 @@ Two `PoolResource` instances are not interchangeable — memory from one cannot 
 
 ## pmr::vector allocation size
 
-`std::pmr::vector<int>` may request a block larger than `sizeof(int)` on `push_back` due to capacity doubling. If your pool blocks are 64 bytes, a vector of 3 ints (12 bytes) fits in one block. For production use you would need a more flexible backing store; for this exercise, 64 bytes per allocation is sufficient.
+`std::pmr::vector<int>` reallocates as it grows. With libstdc++ the three `push_back` calls ask for 4, 8 and 16 bytes, one block each, and free the previous block after each move. All three requests fit in a 64-byte block. A vector of more than 16 ints would ask for more than 64 bytes and trip the `assert`; a real pool resource keeps several slabs of different block sizes, which is what `std::pmr::unsynchronized_pool_resource` does.
 
 ## Printing addresses
 

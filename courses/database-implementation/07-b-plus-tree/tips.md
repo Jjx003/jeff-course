@@ -55,7 +55,7 @@ int32_t promoted = right->keys[0];  // copy up
 ## Internal node split
 
 ```cpp
-// internal->keys has ORDER-1 keys, ORDER children → overflow
+// overflow: internal->keys has ORDER keys and ORDER+1 children
 size_t mid = (ORDER - 1) / 2;  // = 1 for ORDER=4
 int32_t promoted = internal->keys[mid];
 InternalNode* right = new InternalNode();
@@ -72,7 +72,7 @@ internal->children.erase(internal->children.begin() + mid + 1, internal->childre
 InternalNode* new_root = new InternalNode();
 new_root->keys = {promoted_key};
 new_root->children = {old_root, new_right};
-new_root->is_leaf_children = false;  // children are internal nodes now
+new_root->is_leaf_children = old_root_was_leaf;  // true when a leaf root split
 root_ = new_root;
 root_is_leaf_ = false;
 ```

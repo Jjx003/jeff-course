@@ -1,5 +1,7 @@
 # B+ Tree Index
 
+With a buffer pool in place you can store a table across many pages, but finding the row with `id = 42` would still mean reading every page. An **index** is a second structure, kept sorted by key, that leads you to the right page in a handful of reads. The B+ tree is the index structure that relational databases use for this: a tree whose nodes are wide (hundreds of keys each when a node is a page), so even billions of keys need only a few levels. This module builds an in-memory one, with nodes small enough that you can follow every split by hand.
+
 ## Your Task
 
 Implement `BPlusTree<int32_t, int32_t>` with insert and point search.
@@ -47,10 +49,16 @@ public:
 3. If the leaf now has `ORDER` keys (overflow):
    - Split: left leaf keeps first `ORDER/2` pairs, right leaf keeps the rest.
    - Push the first key of the right leaf up as a separator into the parent.
-   - If the parent overflows (has `ORDER` children), split the internal node:
-     - Middle key is promoted to the grandparent (not copied — it moves up).
+   - If the parent overflows (has more than `ORDER` children, that is `ORDER + 1 = 5` children and 4 keys), split the internal node:
+     - The key at index `(ORDER - 1) / 2 = 1` is promoted to the grandparent (not copied — it moves up). The left node keeps the keys before it, the right node the keys after it.
      - Continue up recursively.
 4. If the root splits, create a new root.
+
+The last insert of the demo, key 10, exercises every case at once:
+
+![Two trees. Before inserting 10: a root with keys 3, 5 and 7 over four leaves 1 2, 3 4, 5 6 and 7 8 9. After inserting 10: the leaf 7 8 9 10 has split into 7 8 and 9 10, the root briefly held keys 3 5 7 9 and five children and split too, so a new root holds 5, with internal node 3 on the left over leaves 1 2 and 3 4, and internal node 7 9 on the right over leaves 5 6, 7 8 and 9 10. Leaf links run left to right along the bottom.](/courses/database-implementation/07-bplus-split.svg)
+
+**Key idea:** A leaf split *copies* its separator up (9 stays in leaf 9 10, because every key must stay reachable at the leaf level for range scans). An internal split *moves* its middle key up (5 is in the new root and nowhere below it), because internal keys are only signposts.
 
 ### Search algorithm
 

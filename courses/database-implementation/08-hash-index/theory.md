@@ -62,18 +62,20 @@ After  (g=2): [B0, B1, B0, B1]   (low-order indexing: entry j keeps the
                                   bucket of index j mod 2^old_g)
 ```
 
-Note: this only copies pointers, not data. The directory itself is small (at most $2^{32}$ entries in theory, but in practice bounded by the number of pages times bits-per-page).
+Note: this only copies pointers, not data. The directory's size depends only on $g$, not on how much data there is: $2^g$ pointers of 8 bytes each, so $g = 20$ costs 8 MiB however many buckets exist.
 
 ---
 
 ## O(1) Lookup
 
-Lookup computes one hash → one array index → one bucket scan. The bucket fits in one or a few cache lines. No pointer chasing (unlike chained hashing). The directory itself may or may not fit in cache depending on global depth, but even a miss there costs one cache line fetch.
+Lookup computes one hash → one array index → one pointer to follow → one bucket scan. Unlike a chained hash table, whose chains grow as keys collide, the number of steps never depends on how many keys are stored: a bucket holds at most `BUCKET_CAPACITY` entries. On disk, where a bucket is a page, that is one directory read (usually cached) plus one bucket read.
 
 ---
 
 ## Limitations
 
-- **Skewed keys**: if all keys hash to the same prefix, splitting is useless and one bucket remains full. A better hash function (e.g., multiply-shift) reduces this risk.
+- **Skewed keys**: if many keys share the same low-order bits, splitting does not separate them, and each split doubles the directory again. The lab hashes a key to itself, so keys 0, 32, 64, 96 and 128, which all end in five zero bits, would force splits up to $g = 6$. A real hash function (e.g., multiply-shift) mixes the high bits into the low ones and makes this unlikely.
+
+**Pitfall:** Duplicate keys cannot be separated by any number of bits. Insert the same key `BUCKET_CAPACITY + 1` times and the split-and-retry loop never ends. Real implementations cap the global depth or chain an overflow page.
 - **No ordering**: unlike a B+ tree, you cannot iterate keys in order.
 - **Directory size**: in the worst case the directory doubles to $2^{32}$ entries — impractical. Real systems cap the global depth or fall back to overflow chains.

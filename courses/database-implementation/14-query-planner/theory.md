@@ -19,12 +19,19 @@ SQL text
 ```
 
 In production systems each stage is thousands of lines of code.  Here we compress the
-whole pipeline into a single file — without sacrificing the key abstractions.
+whole pipeline into a single file — without sacrificing the key abstractions. This is the
+lab's second query going through the stages it implements:
+
+![A pipeline for SELECT id FROM employees WHERE dept_id = 1. A column of three stages on the left: tokenize, which produces the words of the query; parse into LogicalPlan, which records table employees, column id and where dept_id EQ 1; and BuildPlan, which resolves id to column 0 and dept_id to column 1. BuildPlan wires up two operators on the right: an InMemorySeqScan that filters column 1 == 1, feeding rows to a Projector that keeps column 0, which feeds rows to Execute, which calls Next until nullptr and prints ids 1, 3 and 6.](/courses/database-implementation/14-query-pipeline.svg)
+
+The lab has no separate binder, optimiser or physical planner: `BuildPlan` resolves the
+names, and with one table and no joins there is only one plan to choose.
 
 ## Why Separation of Concerns Matters
 
-If the parser and executor are entangled, you cannot swap PostgreSQL's planner for a
-learned cost model without rewriting the executor.  With clean stage boundaries you can:
+If the parser and executor are entangled, you cannot change how plans are chosen (for
+example, replace the optimiser's cost model with a learned one) without rewriting the
+executor too.  With clean stage boundaries you can:
 
 - Plug in a new optimizer rule without touching execution code
 - Replace SeqScan with a B+ tree scan by changing one factory function
@@ -45,8 +52,13 @@ Each physical operator implements three methods:
 
 Execution is demand-driven: the root calls `Next()`, which propagates down the tree.  The
 leaf operator (SeqScan) pulls from storage; intermediate operators (Filter, Projector)
-transform and forward tuples.  No intermediate results are materialized unless explicitly
-requested (e.g., sort or hash join).
+transform and forward tuples.  No intermediate results are materialized unless an operator
+needs its whole input before it can return anything: a sort, or the build side of a hash
+join (module 11).
+
+**Key idea:** Because every operator speaks the same `Init` / `Next` / `Close` interface,
+the planner can stack them in any order. Adding a new kind of query means adding operators
+and teaching `BuildPlan` to wire them, not changing the operators that already exist.
 
 For this module we use an in-memory vector of rows, so `Init()` just resets an iterator
 and `Next()` walks the vector.

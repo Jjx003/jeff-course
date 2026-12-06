@@ -57,6 +57,8 @@ static std::unique_ptr<PlanNode> Apply(std::unique_ptr<PlanNode> root) {
 
 ## LeftChildTable / RightChildTable helpers
 
+`RootTable` names the single base table under a subtree; the two helpers apply it to a join's children:
+
 ```cpp
 static std::string RootTable(const PlanNode* node) {
     switch (node->type) {
@@ -66,7 +68,12 @@ static std::string RootTable(const PlanNode* node) {
         default:               return "";  // Join — references multiple tables
     }
 }
+
+static std::string LeftChildTable(const PlanNode* join)  { return RootTable(join->left.get()); }
+static std::string RightChildTable(const PlanNode* join) { return RootTable(join->right.get()); }
 ```
+
+A join child that is itself a join returns `""`, which never equals a table name, so the rule leaves the filter where it is. That is conservative, not wrong: the filter stays above a join it could have passed.
 
 ## PrintPlan with indent
 

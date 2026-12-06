@@ -37,7 +37,7 @@ Always check — `pwrite` can return fewer bytes if the disk is full or a signal
 off_t offset = static_cast<off_t>(id) * static_cast<off_t>(PAGE_SIZE);
 ```
 
-Cast to `off_t` (which is 64-bit on 64-bit systems) before multiplying. A 32-bit `page_id_t` × 32-bit `PAGE_SIZE` overflows at 1 million pages (4 GB file) if you stay in 32-bit arithmetic.
+Cast to `off_t` (which is 64-bit on 64-bit systems) before multiplying. With this lab's declarations the cast is defensive rather than required: `PAGE_SIZE` is a `size_t`, so on a 64-bit platform `id * PAGE_SIZE` is already computed in 64 bits. It matters if both operands are 32-bit (say you declare `constexpr uint32_t PAGE_SIZE`, or build for a 32-bit target): the product then wraps once it reaches $2^{32}$ bytes, which is $2^{32} / 4096 = 2^{20} = 1{,}048{,}576$ pages, a 4 GiB file, and page 1048576 would silently overwrite page 0.
 
 ## Verifying round-trips
 

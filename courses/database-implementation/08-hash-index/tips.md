@@ -36,21 +36,21 @@ void DoubleDirectory() {
 
 ## Updating directory pointers after split
 
-After creating `new_bucket` with `local_depth = new_ld`:
+After creating `new_bucket` with `local_depth = new_ld`, where `idx` is the directory index of the overflowing bucket. Flip bit `new_ld - 1` of `idx` to get the pattern that moves to the new bucket:
 
 ```cpp
-int mask = 1 << (new_ld - 1);
-int new_pattern = idx & ((1 << new_ld) - 1);  // low new_ld bits of the split index
+int mask_bits   = (1 << new_ld) - 1;
+int new_pattern = (idx & mask_bits) ^ (1 << (new_ld - 1));
 for (size_t j = 0; j < directory_.size(); ++j) {
     if (directory_[j] == old_bucket) {
-        if ((static_cast<int>(j) & ((1 << new_ld) - 1)) == new_pattern) {
+        if ((static_cast<int>(j) & mask_bits) == new_pattern) {
             directory_[j] = new_bucket;
         }
     }
 }
 ```
 
-Here `new_pattern` is the specific bit pattern that should map to the new bucket.
+Here `new_pattern` is the specific bit pattern that should map to the new bucket. Either half may become the new bucket; `NumBuckets()` and every lookup come out the same.
 
 ## Redistribution
 
@@ -80,7 +80,7 @@ size_t NumBuckets() const {
 
 ## Insert with retry
 
-After a split, call `Insert` again rather than inlining the retry logic. The recursion depth is bounded by the number of splits, which is bounded by the number of entries — so no infinite loop.
+After a split, call `Insert` again rather than inlining the retry logic. Each retry either succeeds or splits again on one more bit. The recursion ends as soon as the entries differ in a bit the directory uses: for keys 1–10 it is never more than one extra level deep. It does not end if the bucket is full of copies of one key (see the theory page's pitfall).
 
 ```cpp
 void Insert(int32_t key, int32_t value) {

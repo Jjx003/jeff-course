@@ -4,9 +4,9 @@
 
 The key data structure: a `std::list<frame_id_t>` plus a `std::unordered_map<frame_id_t, list::iterator>`.
 
-- Move to front: `lru_list_.splice(lru_list_.begin(), lru_list_, lru_map_[frame_id])` — O(1).
-- Remove: `lru_list_.erase(lru_map_[frame_id]); lru_map_.erase(frame_id)` — O(1).
-- Evict from back: iterate from `lru_list_.rbegin()` to find the first with `pin_count == 0`.
+- Add (pin count just reached 0): `lru_list_.push_front(fid); lru_map_[fid] = lru_list_.begin();` — O(1). Skip it if `fid` is already in `lru_map_`.
+- Remove (frame pinned again, or chosen as victim): `lru_list_.erase(lru_map_[fid]); lru_map_.erase(fid)` — O(1).
+- Evict: the victim is simply `lru_list_.back()`; every frame on the list is unpinned, so there is nothing to search.
 
 Only **unpinned** frames (pin_count == 0) should be in the LRU list. A pinned frame is not eviction-eligible and should not be on the list.
 
@@ -16,36 +16,38 @@ Only **unpinned** frames (pin_count == 0) should be in the LRU list. A pinned fr
 if page_id in page_table:
     frame = frames_[page_table_[page_id]]
     frame.pin_count++
-    move frame to front of LRU list
+    remove frame from LRU list (if present)   // pinned frames are not evictable
     return &frame
 
 // miss: need a free or evictable frame
-frame = find_victim()   // scan LRU back to front, find pin_count==0
-if no victim: return nullptr
-
-if frame.is_dirty: FlushPage(frame.page_id)
-page_table_.erase(frame.page_id)
-remove from lru_map_
+if free_list_ not empty: frame = pop free_list_
+else if LRU list empty: return nullptr       // every frame is pinned
+else:
+    frame = back of LRU list
+    if frame.is_dirty: write frame to disk
+    page_table_.erase(frame.page_id)
+    remove frame from LRU list
 
 dm_->ReadPage(page_id, frame.data.data())
 frame.page_id = page_id
 frame.pin_count = 1
 frame.is_dirty = false
 page_table_[page_id] = frame_id
-add to front of LRU list (but frame is pinned — depends on your design)
-return &frame
+return &frame          // not on the LRU list until it is unpinned
 ```
 
-Note: some implementations only add to the LRU list when `pin_count` drops to 0. Both approaches are correct; be consistent.
+The problem statement fixes one design: the list holds only unpinned frames. A frame enters it in `UnpinPage` when `pin_count` reaches 0 and leaves it when it is pinned again or evicted. The expected output depends on this, so do not put pinned frames on the list.
 
 ## NewPage flow
 
 ```
-frame = find_victim()  // same eviction logic
-if no victim: return nullptr
+frame = get a frame exactly as FetchPage does on a miss
+        // free list first; else the LRU back: write it if dirty,
+        // erase its page_table_ entry, remove it from the list
+if no frame: return nullptr
 
 new_id = dm_->AllocatePage()
-if frame.is_dirty: flush frame.page_id
+zero frame.data
 reset frame: page_id = new_id, pin_count = 1, is_dirty = false
 page_table_[new_id] = frame_id
 page_id_out = new_id
@@ -54,7 +56,7 @@ return &frame
 
 ## Free frames at startup
 
-All frames start free. Keep a `std::queue<frame_id_t> free_list_` initialised with `{0, 1, ..., num_frames-1}`. `FetchPage` drains the free list before resorting to LRU eviction — free frames are always preferred over eviction.
+All frames start free. Keep a `std::queue<frame_id_t> free_list_` initialised with `{0, 1, ..., num_frames-1}`. `FetchPage` and `NewPage` drain the free list before resorting to LRU eviction — free frames are always preferred over eviction. In the demo this is why the two `NewPage` calls print frames 0 and 1.
 
 ## Debugging tip
 

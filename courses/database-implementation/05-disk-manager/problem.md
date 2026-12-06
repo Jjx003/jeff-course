@@ -1,5 +1,7 @@
 # Disk Manager
 
+The slotted page from module 4 lives in memory. To survive a restart it has to go to a file, and the rest of the engine should never have to think about byte offsets or file descriptors to get it there. The **disk manager** is that boundary: the layers above it ask for page 7 by number, and it turns the number into a position in one database file. It is the only module in the engine that calls the operating system's file I/O functions.
+
 ## Your Task
 
 Implement `DiskManager` — the I/O layer for your database. It manages a single binary file and exposes page-granular read/write operations.
@@ -28,7 +30,9 @@ public:
 
 ### File layout
 
-Page `id` lives at byte offset `id * PAGE_SIZE`. The file is always an exact multiple of `PAGE_SIZE` in length.
+Page `id` lives at byte offset `id * PAGE_SIZE`. The file is always an exact multiple of `PAGE_SIZE` in length. For example, page 2 occupies bytes 8192 to 12287, and a file of three pages is 12288 bytes long.
+
+**Key idea:** Because every page has the same size, the page id *is* the address: no lookup table is needed to find a page on disk, and `NumPages()` is just the file length divided by `PAGE_SIZE`.
 
 ### I/O primitives
 

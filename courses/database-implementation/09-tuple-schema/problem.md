@@ -1,5 +1,7 @@
 # Tuple and Schema
 
+The storage layers you have built so far move bytes: a page is 4096 of them, a slot points at a run of them. A query needs typed values: `score > 3.0` must compare a `double`, not eight bytes. This module adds the layer in between. A **schema** lists a table's columns and their types, and from it you can compute where each column sits inside a row's bytes. A **tuple** is one row stored in that layout, and a **value** is one typed field pulled out of it.
+
 ## Your Task
 
 Implement the type system and tuple representation used by every operator in the query executor.
@@ -17,7 +19,7 @@ struct Column {
     std::string name;
     TypeId      type;
     size_t      offset;   // byte offset within the tuple's fixed-size region
-    size_t      size;     // size in bytes (4, 8, 8, or sizeof(uint32_t) for VARCHAR length prefix)
+    size_t      size;     // size in bytes in the fixed region: 4, 8, 8, or 4 for VARCHAR's offset
 };
 ```
 
@@ -37,7 +39,7 @@ Column offsets are computed sequentially:
 - `INT32`: 4 bytes
 - `INT64`: 8 bytes
 - `FLOAT64`: 8 bytes
-- `VARCHAR`: 4 bytes for a `uint32_t` length prefix (the actual string is stored after the fixed region — you may simplify and store VARCHAR inline up to 32 bytes)
+- `VARCHAR`: 4 bytes for a `uint32_t` offset; the string itself is stored after the fixed region (see below), so it does not count towards `TupleSize()`
 
 ### `Value`
 
@@ -75,7 +77,15 @@ public:
 };
 ```
 
-For simplicity, store VARCHAR strings directly as a null-terminated sequence of bytes in a variable-length section appended after the fixed region. The fixed-region `uint32_t` for VARCHAR holds the offset into this variable-length section.
+For simplicity, store VARCHAR strings directly as a null-terminated sequence of bytes in a variable-length section appended after the fixed region. The fixed-region `uint32_t` for VARCHAR holds the offset into this variable-length section, counted from the start of that section.
+
+> **Derivation (the 16 in the expected output):** The demo schema is `id INT32, score FLOAT64, name VARCHAR`, with fixed sizes 4, 8 and 4. Each column starts where the previous ones end: `id` at 0, `score` at $0 + 4 = 4$, `name` at $4 + 8 = 12$. The fixed region ends at $12 + 4 = 16$, so `TupleSize()` is 16. The row then appends `Alice` plus a NUL byte, 6 more bytes, for 22 in total.
+
+Here are those 22 bytes:
+
+![The 22 bytes of the tuple (42, 3.14, "Alice"). Bytes 0 to 3 hold the INT32 42 as 2a 00 00 00. Bytes 4 to 11 hold the FLOAT64 3.14 as 1f 85 eb 51 b8 1e 09 40. Bytes 12 to 15 hold the VARCHAR's offset, 0. That ends the 16-byte fixed region. Bytes 16 to 21 are the variable section: A, l, i, c, e and a NUL byte. An arrow from the offset field points at byte 16.](/courses/database-implementation/09-tuple-bytes.svg)
+
+**Pitfall:** The `double` sits at byte 4, which is not a multiple of 8. Reading it with `*reinterpret_cast<const double*>(data + 4)` is undefined behaviour (misaligned, and a strict-aliasing violation). Copy it out with `std::memcpy(&x, data + 4, 8)`, which is always correct and compiles to a single load on x86-64.
 
 ## What to Print
 
