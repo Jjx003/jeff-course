@@ -1,12 +1,12 @@
 # Debugging Guide
 
-**`incremental mean equals the sample mean: False`.** You're either incrementing the count after using it (the divisor must be the *new* count), or multiplying instead of dividing, or updating before bumping. The order is: bump `counts[arm]`, then nudge by `(reward - estimate) / counts[arm]`.
+**`incremental mean equals the sample mean: False`.** Either you divide by the count *before* bumping it (the divisor must be the *new* count — dividing by the old one also divides by zero on an arm's first pull, and the regret explodes to about 2,700), or you multiply instead of dividing. The order is: bump `counts[arm]`, then nudge by `(reward - estimate) / counts[arm]`.
 
-**Epsilon-greedy never settles on the best arm.** Check the direction of your coin flip — `rng.random() < EPSILON` explores; flipping the inequality gives you an agent that explores 90% of the time and looks drunk in the Lab tab.
+**Epsilon-greedy never settles on the best arm.** Check the direction of your coin flip — `rng.random() < EPSILON` explores; flipping the inequality gives you an agent that explores 90% of the time. The reference epsilon-greedy puts 90% of its pulls on the best arm; the flipped one manages 19%, and its regret goes from 350 to about 2,770.
 
-**UCB crashes with a divide-by-zero or `inf`.** You skipped the untried-arms-first rule. `counts[a] == 0` must short-circuit before the bonus formula ever runs.
+**UCB prints `RuntimeWarning: divide by zero` on stderr.** You skipped the untried-arms-first rule. With numpy it happens to still work: `ln(t) / 0` becomes `inf` (and `0 / 0` becomes `nan` at `t = 1`), and `np.argmax` picks the first such arm — exactly what the guard does, so every check still passes. Write the guard anyway: the result leans on numpy's `inf`/`nan` conventions, and in plain Python the same line raises `ZeroDivisionError`.
 
-**UCB has *worse* regret than epsilon-greedy.** Two usual causes: the bonus uses `t` where it needs `ln(t)` (the bonus never shrinks, so it explores forever — if every pull count sits near 200, this is it), or you took the argmax of the bonus alone and forgot to add the estimates.
+**UCB has *worse* regret than epsilon-greedy.** Two usual causes, both of which fail `less regret than epsilon-greedy`. The bonus uses `t` where it needs `ln(t)`: the bonus then swamps the estimates, the pull counts spread across all ten arms (151 to 328 each in the reference seed), and regret reaches about 2,780. Or you took the argmax of the bonus alone and forgot to add the estimates: UCB degenerates into strict round-robin, exactly 200 pulls per arm, and regret about 3,090.
 
 **Everything passes but the bars look frozen mid-run.** They aren't — snapshots stream every 25 pulls and the run takes about a second. Drag the run again and watch the first 200 pulls; that's where all the movement is.
 

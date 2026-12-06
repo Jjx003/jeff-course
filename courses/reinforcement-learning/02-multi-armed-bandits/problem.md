@@ -8,6 +8,8 @@ This is the exploration/exploitation trade-off with everything else stripped awa
 
 Those are your actual ten arms. Look at how much the curves overlap: a single pull from the best arm beats a single pull from the runner-up only ~77% of the time. That overlap is the entire reason this problem exists — one sample tells you almost nothing, so knowledge must be *purchased in bulk*, and the budget is finite.
 
+By the end you will have two exploration strategies side by side, and a way to measure them — regret — that tells you which one is actually spending its budget well. Epsilon-greedy reappears inside both value-based labs that follow, and UCB's idea, a bonus paid for ignorance, returns at the research frontier in module 18.
+
 ## What to implement
 
 Three `TODO` functions, in order:
@@ -16,7 +18,7 @@ Three `TODO` functions, in order:
 2. `select_epsilon_greedy` — with probability $\varepsilon = 0.1$ pick a random arm; otherwise the arm with the best current estimate.
 3. `select_ucb` — untried arms first, then $\operatorname{argmax}_a \left[\hat{q}(a) + c\sqrt{\ln t / N(a)}\right]$: optimism proportional to ignorance.
 
-The harness runs both agents for 2000 pulls each and prints deterministic checks: the incremental mean must be exact, both agents must find the best arm, and UCB must accumulate less regret than epsilon-greedy.
+The harness runs both agents for 2000 pulls each and prints deterministic checks: the incremental mean must be exact, epsilon-greedy must settle on the best arm, both agents must earn close to the best arm's mean, UCB must try every arm, and UCB must accumulate less regret than epsilon-greedy.
 
 ## Watch it in the Lab tab
 

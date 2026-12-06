@@ -53,3 +53,9 @@ problems easier to spot than in SVG.
 | `10-phase-portrait.svg` | 10 | Pole angle vs angular velocity: the trained linear-softmax policy's decision regions (policy trained by the script with the module 10 loop), untrained episodes, and trained-policy recoveries from three out-of-distribution shoves. |
 | `12-rlhf-pipeline.svg` | 12 | An original block-diagram of the three-stage RLHF pipeline with the KL leash and the RL loop marked; no numbers, structure only. |
 | `13-bigram-matrices.svg` | 13 | Row-normalized next-letter probability tables for three bigram policies: count-pretrained reference, module 13's REINFORCE-from-scratch training, and module 14's hacked proxy fine-tune — all trained inside the script with the labs' code. |
+| `04-bellman-backup.svg` | 04 | An original block diagram of one Bellman backup for the cell directly right of the pit; every probability, reward and value in it was read off the module 4 lab's own solution at convergence (28 sweeps). |
+| `07-three-backups.svg` | 07 | An original block diagram comparing the value-iteration, Q-learning and SARSA backups as one pipeline with two knobs; structure only. |
+| `10-reinforce-loop.svg` | 10 | An original block diagram of one REINFORCE iteration on the module 10 lab's 2 × 4 policy; structure only, with the lab's batch size and stopping threshold. |
+| `13-token-mdp.svg` | 13 | An original block diagram of one eight-letter generation drawn as an episode, followed by the scoring and update steps of the module 13 lab; structure only. |
+| `16-dqn.svg` | 16 | An original block diagram of DQN as module 6's loop with experience replay and a target network marked; structure only. |
+| `17-grpo.svg` | 17 | An original block diagram of GRPO-style RL with verifiable rewards and a group-relative baseline; structure only. |

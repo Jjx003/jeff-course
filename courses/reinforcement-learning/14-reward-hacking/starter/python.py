@@ -171,10 +171,10 @@ def kl_shaped_reward(seq, logits, beta):
           - beta * (sequence_logprob(logits, seq)
                     - sequence_logprob(REF_LOGITS, seq)) / LENGTH
 
-    The bracket estimates the policy-vs-reference KL from this one sample:
-    positive where the policy now prefers things the reference found
-    unlikely. Scaling by 1/LENGTH keeps beta comparable to the per-letter
-    proxy scale.
+    The log-ratio estimates the policy-vs-reference KL from this one sample:
+    positive when the policy now gives this sequence more probability than
+    the reference did, negative when less. Scaling by 1/LENGTH prices drift
+    per letter, keeping beta comparable to the per-letter proxy scale.
     """
     raise NotImplementedError
 
@@ -225,6 +225,16 @@ def main():
     seq = [4, 4, 4]  # 'eee' — any sequence works for this identity
     same = kl_shaped_reward(seq[:LENGTH], REF_LOGITS, 0.7)
     print(f"zero drift means the proxy comes back untouched: {abs(same - proxy_reward(seq[:LENGTH])) < 1e-9}")
+    # A uniform policy gives every 8-letter string log-prob -8 ln 26; the
+    # reference log-prob is computed here independently of your code.
+    probe = [19, 7, 4, 17, 4, 0, 18, 4]  # 'therease'
+    ref_lp, ctx = 0.0, 0
+    for a in probe:
+        ref_lp += float(np.log(softmax(REF_LOGITS[ctx])[a]))
+        ctx = a + 1
+    want = proxy_reward(probe) - 0.7 * (-LENGTH * np.log(V) - ref_lp) / LENGTH
+    per_letter = abs(kl_shaped_reward(probe, np.zeros((V + 1, V)), 0.7) - want) < 1e-9
+    print(f"drift is priced per letter, over the whole chain: {per_letter}")
 
     ref_proxy, ref_quality, ref_samples = evaluate(REF_LOGITS, rng)
     log(f"reference: proxy {ref_proxy:.3f}, true quality {ref_quality:.3f}")
@@ -262,6 +272,7 @@ def main():
     all_ok = (
         abs(lp) < 1e-6
         and abs(same - proxy_reward(seq[:LENGTH])) < 1e-9
+        and per_letter
         and hacked_proxy > 0.9
         and hacked_quality < ref_quality - 0.1
         and leashed_proxy > ref_proxy + 0.05

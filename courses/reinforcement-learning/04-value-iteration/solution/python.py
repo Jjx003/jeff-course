@@ -1,4 +1,4 @@
-"""Value iteration on a windy gridworld with pits.
+"""Value iteration on a slippery gridworld with a pit.
 
 You know the full model here — every transition probability and reward — so
 no episodes are needed: dynamic programming alone solves the world. Fill in
@@ -205,6 +205,20 @@ def main():
     print("=== Value iteration ===")
     print(f"grid: {env.rows}x{env.cols}   gamma: {GAMMA}   slip: {env.slip}   tolerance: {TOL:g}")
 
+    # Unit check for the terminal mask. In this world terminal cells are
+    # absorbing with zero reward, so during planning their value stays at 0
+    # and a missing mask would never change the answer. That is exactly why
+    # it is tested directly: put a value of 100 on the goal cell and back up
+    # the cell below it. Moving up enters the goal (+29, done), so only the
+    # reward may count: 0.85*29 + 0.075*(-1) + 0.075*(-1) = 24.5. A missing
+    # mask adds 0.85*0.97*100 and gives 106.95.
+    goal = sorted(env.goals)[0]
+    probe = np.zeros(env.n_states)
+    probe[env.index(goal)] = 100.0
+    below_goal = env.index((goal[0] + 1, goal[1]))
+    mask_ok = abs(q_from_v(env, probe)[below_goal, 0] - 24.5) < 1e-9
+    print(f"terminal outcomes add no future value (the done mask): {mask_ok}")
+
     V = np.zeros(env.n_states)
     sweeps = 0
     for k in range(1, MAX_SWEEPS + 1):
@@ -256,7 +270,8 @@ def main():
 
     print()
     all_ok = (
-        sweeps < 120
+        mask_ok
+        and sweeps < 120
         and 2.0 < V[start_idx] < 10.0
         and success_rate >= 0.8
         and avg_return > 0.0

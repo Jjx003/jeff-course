@@ -240,7 +240,7 @@ def main():
     rollout_rng = np.random.default_rng(SEED + 2)
     q_total, q_reached, q_len = greedy_rollout(env, Qq, rollout_rng, "Q-learning · greedy route")
     s_total, s_reached, s_len = greedy_rollout(env, Qs, rollout_rng, "SARSA · greedy route")
-    viz(t="policy", kind="qtable", q=[[round(float(x), 3) for x in row] for row in Qq])
+    viz(t="policy", kind="qtable", q=[[round(float(x), 6) for x in row] for row in Qq])
     viz(t="note", text=f"routes: Q-learning {q_len} steps along the edge, SARSA {s_len} steps around")
 
     online_q = float(np.mean(ret_q[-100:]))

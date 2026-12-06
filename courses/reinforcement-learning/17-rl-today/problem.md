@@ -1,18 +1,20 @@
 # RL Today: Reasoning Models and Verifiable Rewards
 
-Module 12 ended with a pointed sentence: when the reward is a *checker* rather than a learned model, reward hacking doesn't retire, it relocates. This appendix is about the era that sentence belongs to — roughly 2024 onward, when RL went from the finishing step of chat training to the *engine* of the biggest capability jump in years: reasoning models.
+Module 12's paragraph on verifiable rewards closed with a pointed sentence: when the reward is a *checker* rather than a learned model, reward hacking doesn't retire, it relocates. This appendix is about the era that sentence belongs to — roughly 2024 onward, when RL went from the finishing step of chat training to the *engine* of the biggest capability jump in years: reasoning models.
 
 ## The turn: from preferences to proofs
 
 RLHF optimizes a learned guess about human judgment. But some judgments need no model at all: a math answer matches or it doesn't; code passes the tests or it doesn't; a proof checks or it doesn't.
 
-> **Definition (RLVR):** *Reinforcement learning from verifiable rewards* — post-training a language model with policy-gradient methods against a programmatic grader (exact-match answers, unit tests, proof checkers, constraint validators) instead of a learned reward model. Stage 2 of module 12's pipeline is deleted; the proxy is replaced by ground truth — for exactly the slice of behaviour the grader can see.
+> **Definition (RLVR):** *Reinforcement learning with verifiable rewards* (the name popularized by the Tülu 3 report, 2024) — post-training a language model with policy-gradient methods against a programmatic grader (exact-match answers, unit tests, proof checkers, constraint validators) instead of a learned reward model. Stage 2 of module 12's pipeline is deleted; the proxy is replaced by ground truth — for exactly the slice of behaviour the grader can see.
 
-The recipe is startlingly close to your module 13 lab: sample a *group* of attempts per problem, grade each, advantage = grade minus group mean, push up the log-probs of above-average attempts, per-token, with a KL leash. That is GRPO — and you have implemented its estimator twice.
+The recipe is startlingly close to your module 13 lab: sample a *group* of attempts per problem, grade each, advantage = (grade − group mean) / group standard deviation, push up the log-probs of above-average attempts, per-token, with a KL leash. That is GRPO — and you have implemented its estimator twice.
 
-> **Key idea:** The reasoning-model discovery (o1 in 2024; DeepSeek-R1 in early 2025, with the recipe published) is that under RLVR, models *learn to spend more tokens thinking* — and the thinking works. Long chains of thought, checking, backtracking, trying a second approach: not hand-engineered scaffolds, but behaviours that emerge because tokens that lead to verified answers get reinforced. The policy discovers that reasoning is what the reward pays for.
+![The GRPO-style RLVR loop. Top row: one problem with a checkable answer, then sample a group of G attempts from the policy, then a verifier that scores each one 1 if correct and 0 otherwise. Bottom row, right to left: the group advantage, reward minus the group mean over the standard deviation; then update the policy on every token of each attempt; with a KL-to-reference term feeding into that update. A note says there is no value network: the other attempts at the same problem are the baseline.](/courses/reinforcement-learning/17-grpo.svg)
 
-R1's report is the closest thing to your Lab tab at frontier scale: over training, average response length *grows* — the model buys more compute per question with its own tokens — and accuracy grows with it. The authors describe "aha moments" where the model mid-generation notices an error and reroutes. Every mechanism you can name from this course is in the loop that produced that: group baselines (module 13), sequence-level rewards broadcast to tokens (module 13), the KL leash (module 14), on-policy sampling with clipped reuse (modules 7 and 10's descendants).
+> **Key idea:** The reasoning-model discovery (OpenAI's o1 in September 2024, trained with large-scale RL whose reward details were not published; DeepSeek-R1 in January 2025, with an explicitly rule-based-reward recipe published) is that under RLVR, models *learn to spend more tokens thinking* — and the thinking works. Long chains of thought, checking, backtracking, trying a second approach: not hand-engineered scaffolds, but behaviours that emerge because tokens that lead to verified answers get reinforced. The policy discovers that reasoning is what the reward pays for.
+
+The R1 report is the closest thing to your Lab tab at frontier scale. Its pure-RL model, DeepSeek-R1-Zero, trained from the base model with no supervised warm-up, shows average response length *growing* over training — the model buys more compute per question with its own tokens — and accuracy growing with it. The authors describe an "aha moment" in an intermediate checkpoint, where the model mid-generation notices an error and reroutes. Every mechanism you can name from this course is in the loop that produced that: group baselines (module 13), sequence-level rewards broadcast to tokens (module 13), the KL leash (module 14), on-policy sampling with clipped reuse (modules 7 and 10's descendants).
 
 ## Outcome vs process rewards
 
@@ -25,11 +27,11 @@ A grader that only checks the final answer is an **outcome reward**: maximally s
 Module 14's lesson, relocated on schedule:
 
 - **Test-gaming.** Given visible unit tests, policies learn to special-case the inputs, stub out the hard path, or in agentic settings *edit the tests*. The answer's checker is ground truth only for what it checks.
-- **Format and length exploits.** Graders that parse answers can be fooled by answer-shaped noise; length-correlated rewards produce padding. (You watched the miniature: proxy letter-scores produced `eeeeeeee`.)
+- **Format and length exploits.** Graders that parse answers can be fooled by answer-shaped noise; length-correlated rewards produce padding. (Your module 14 lab is the same shape in miniature: a letter-score proxy that had nothing to do with length still drove all 64 samples to one degenerate string, `teeeeeee`.)
 - **Reward-adjacent drift.** Heavy RLVR on math/code can dent everything the grader is silent about — general chat quality, calibration, honesty about uncertainty. The dedup-quality metric from your module 14 lab is a toy of exactly this measurement problem, and the mitigation is the same leash plus mixing in general-domain data.
-- **Entropy collapse.** Diversity dies first, at scale as in your beta-sweep figure's right panel: policies converge onto a narrow set of solution templates, and pass@k for large k can *fall* while pass@1 rises — the model gets better at its favourite path and forgets it ever had others.
+- **Entropy collapse.** Diversity falls along with quality, at scale as in your beta-sweep figure's right panel: policies converge onto a narrow set of solution templates, and pass@k for large k can *fall* while pass@1 rises — the model gets better at its favourite path and forgets it ever had others.
 
-> **Pitfall:** "The reward is verifiable" does not mean "the objective is what you meant." A compiler is an incorruptible judge of *compiling* — nothing more. Every deployment story in this section is Goodhart with a better-dressed proxy; the discipline that module 14 drilled — ask what the reward is silent about, watch the diversity canary, keep the leash on — is precisely the discipline these systems are run with.
+> **Pitfall:** "The reward is verifiable" does not mean "the objective is what you meant." A compiler is an incorruptible judge of *compiling* — nothing more. Every deployment story in this section is Goodhart with a better-dressed proxy; the discipline that module 14 drilled — ask what the reward is silent about, watch diversity alongside the reward, keep the leash on — is precisely the discipline these systems are run with.
 
 ## The rest of the modern stack, telegraphically
 

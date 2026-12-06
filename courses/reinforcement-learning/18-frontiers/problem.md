@@ -24,7 +24,7 @@ Epsilon and softmax noise explored by dithering. That works when reward is dense
 
 ## Many agents, and the strangeness of self-play
 
-Two-player zero-sum self-play (appendix 16) is the tame case: well-defined optimum, opponent as curriculum. General multi-agent RL is stranger — every agent's learning makes the environment non-stationary for every other, breaking module 1's quiet assumption that the world holds still while you learn about it. Yet self-play at scale produced some of RL's most striking results — Dota and StarCraft agents, emergent tool use in OpenAI's hide-and-seek — and its economic descendants (auction design, traffic, negotiation between LLM agents) are where "multi-agent" quietly becomes "the deployed internet."
+Two-player zero-sum self-play (appendix 16) is the tame case: well-defined optimum, opponent as curriculum. General multi-agent RL is stranger — every agent's learning makes the environment non-stationary for every other, breaking module 1's quiet assumption that the world holds still while you learn about it. Yet self-play at scale produced some of RL's most striking results — Dota and StarCraft agents (AlphaStar after imitation pretraining on human replays), emergent tool use in OpenAI's hide-and-seek — and its economic descendants (auction design, traffic, negotiation between LLM agents) are where "multi-agent" quietly becomes "the deployed internet."
 
 ## The open problems your toolkit points at
 

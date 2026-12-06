@@ -152,6 +152,11 @@ def main():
     toy = np.zeros((V + 1, V))
     reinforce_step(toy, [[0] * LENGTH, [1] * LENGTH], [1.0, 0.0])
     print(f"above-baseline sequences push their logits up: {toy[0, 0] > 0.0 and toy[0, 1] < 0.0}")
+    # Both toy sequences start from the same BOS row with opposite advantages,
+    # so if the whole batch's gradient is computed before any of it is applied,
+    # their pushes on every OTHER letter cancel exactly.
+    one_update = bool(np.abs(toy[0, 2:]).max() < 1e-12 and abs(toy[0, 0] + toy[0, 1]) < 1e-12)
+    print(f"the batch gradient is computed first, then applied once: {one_update}")
 
     logits = np.zeros((V + 1, V))
     first_reward = None
@@ -191,6 +196,7 @@ def main():
         decode(forced) == "a" * LENGTH
         and toy[0, 0] > 0.0
         and toy[0, 1] < 0.0
+        and one_update
         and final_mean > 2 * first_reward
         and final_mean > 0.45
     )

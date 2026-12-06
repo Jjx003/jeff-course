@@ -1,24 +1,24 @@
 # Debugging Guide
 
-**Values explode upward sweep after sweep.** You dropped the `done` mask in `q_from_v`. The goal keeps feeding $\gamma V(\text{goal cell})$ back into itself, and at $\gamma = 0.97$ that's a geometric series with no ceiling. The fix is one multiplication: future value only flows when `done` is false.
+**`terminal outcomes add no future value (the done mask): False`, and everything else passes.** You dropped the `done` mask in `q_from_v`. This check is the *only* symptom: terminal cells in this world stay at value 0, so without the mask the sweeps still converge to exactly the right numbers (`V(start): 5.714`, 89% success). The check plants 100 on the goal and expects 24.5; a missing mask gives 106.95. The fix is one conditional: future value only flows when `done` is false.
 
-**Values converge but everything is negative.** You forgot the reward term and are backing up only $\gamma V(s')$ — the step costs dominate. Check that `r` is inside the sum, weighted by `p`.
+**Every value stays at exactly 0.** `V(start): 0.000`, the greedy policy reaches the goal in 1% of evaluations, and the mask check fails too (it gets 0 instead of 24.5). You forgot the reward term and are backing up only $\gamma V(s')$: starting from zeros, nothing ever becomes nonzero. Check that `r` is inside the sum, weighted by `p`.
 
-**`max |ΔV|` bounces instead of decaying.** Your sweep updates $V$ in place while still reading from it (Gauss–Seidel style). That actually *converges faster* when done deliberately, but the lab's checks assume the synchronous version: compute the whole new array from the old one, then swap.
+**`V(start): 11.254` and the sane-band check fails.** You used only the first outcome of `env.transitions(s, a)` — the intended move — instead of the probability-weighted sum over all three. That solves the world with no slip at all, and 11.254 is exactly the no-slip value of the start. The mask check fails as well (it sees the full +29 instead of 24.5). Evaluation still succeeds in 88% of episodes, so don't expect the policy to look broken.
 
-**The policy walks into the pit in evaluation.** Probabilities in `q_from_v` aren't being used — you likely took the first transition instead of summing all three. With slip ignored, the shortest path *is* optimal and the argmax hugs the pit.
+**`V(start): 5.715` instead of `5.714`, with every check `True`.** Your sweep writes new values into $V$ while still reading from it (Gauss–Seidel style). That is a legitimate variant — it converges in 20 sweeps instead of 28, with `max |ΔV|` still falling smoothly — but it stops at a slightly different point, and the graded output expects the synchronous version: compute the whole new array from the old one, then return it.
 
-**`V(start)` is right but evaluation fails.** Your `greedy_policy` argmax is over the wrong axis. `Q.argmax(axis=1)` gives one action per state; `axis=0` gives one state per action, which produces a policy of pure nonsense that still type-checks.
+**`IndexError: index 42 is out of bounds for axis 0 with size 4`.** Your `greedy_policy` argmax is over the wrong axis. `Q.argmax(axis=1)` gives one action per state (49 of them); `axis=0` gives one state per action (4 of them), and the first greedy rollout crashes when the start cell's index, 42, looks it up.
 
 # Reading the Lab Tab Like an Exam
 
 1. Set the snapshot slider to sweep 3. How far from the goal has any value propagated? Predict the number for sweep 5, then check.
-2. Find the cell where the policy arrow points *away* from the shortest path to the goal. Explain the arrow using the slip probability.
-3. In the $\max|\Delta V|$ curve, roughly where does the fast structural phase end and the slow geometric tail begin? What is the board doing during the tail?
+2. If you answered the main page's prediction question, explain the odd arrow below the pit using the slip probability alone, without the Answer's numbers. Then explain why the two cells beside the pit that the route must pass through still point straight past it.
+3. Switch the $\max|\Delta V|$ chart to a log scale in your head (or read the numbers off it): does the per-sweep shrink factor stay near $\gamma = 0.97$, or does the decay speed up? What is the board doing when it speeds up?
 
 # What to Say in an Interview
 
-> "Value iteration applies the Bellman optimality backup as an update rule. It converges because the backup is a γ-contraction in max norm — each sweep cuts the error by γ, from any initialization. In practice the greedy policy is optimal long before the values converge, which is what policy iteration exploits."
+> "Value iteration applies the Bellman optimality backup as an update rule. It converges because the backup is a γ-contraction in max norm — each sweep cuts the worst-case error by at least a factor of γ, from any initialization. In practice the greedy policy is optimal long before the values converge, which is what policy iteration exploits."
 
 If asked to write the backup, say the `(1−done)` mask out loud before you write anything else.
 

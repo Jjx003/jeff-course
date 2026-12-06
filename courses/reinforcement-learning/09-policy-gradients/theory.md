@@ -1,30 +1,16 @@
 # Deeper: Derivations and the Family Tree
 
-## The policy gradient theorem, honestly derived
+## The policy gradient theorem, before the refinement
 
-Let $\tau = (s_0, a_0, s_1, a_1, \ldots)$ and $R(\tau)$ its return. The probability of a trajectory factors as
-
-$$
-p_\theta(\tau) = p(s_0) \prod_t \pi_\theta(a_t \mid s_t)\, P(s_{t+1} \mid s_t, a_t).
-$$
-
-Then:
-
-$$
-\nabla_\theta J
-= \nabla_\theta \int p_\theta(\tau) R(\tau)\, d\tau
-= \int p_\theta(\tau)\, \nabla_\theta \log p_\theta(\tau)\, R(\tau)\, d\tau
-$$
-
-using the log-derivative identity. Now take the log of the factored $p_\theta(\tau)$: it's a *sum*, and the $p(s_0)$ and $P(s' \mid s, a)$ terms **do not contain $\theta$** — their gradients vanish. What survives:
+The main page's derivation ends, before its last step, at the whole-episode form:
 
 $$
 \nabla_\theta J = \mathbb{E}_\tau\Bigl[\Bigl(\sum_t \nabla_\theta \log \pi_\theta(a_t \mid s_t)\Bigr) R(\tau)\Bigr].
 $$
 
-The environment's dynamics disappeared from the gradient without ever being known. That is the entire magic: you can climb the return of a black-box world.
+The environment's dynamics disappeared from the gradient without ever being known. That is the entire magic: you can climb the return of a black-box world. (For a continuous state space the sum over trajectories becomes an integral; nothing else changes.)
 
-The returns-to-go refinement replaces $R(\tau)$ with $G_t$ per step; the proof that discarding pre-$t$ rewards is legal is the same causality argument as the baseline proof below.
+The last step, replacing $R(\tau)$ with $G_t$ in step $t$'s term, rests on one small lemma about the score. That lemma is also why baselines are free, so it comes first.
 
 ## Why baselines are free
 
@@ -45,6 +31,20 @@ So a baseline shifts nothing in expectation — but it can slash the variance, b
 
 > **Key idea:** "Unbiased for any $b$" is a *license to engineer*. The whole modern advantage-estimation literature — learned critics, GAE, GRPO's group means — lives inside the free space this two-line proof opens: you may subtract anything action-independent, so subtract whatever most cancels the noise. When you read those papers, this proof is the reason nobody has to re-justify the subtraction.
 
+## Returns-to-go, from the same lemma
+
+Take undiscounted returns, so $R(\tau) = r_1 + r_2 + \cdots$ and $G_t = r_{t+1} + r_{t+2} + \cdots$. Step $t$'s term differs between the two forms only by the rewards $r_1, \ldots, r_t$, the ones that arrived before action $a_t$ was taken. Each of those contributes zero in expectation.
+
+> **Derivation (dropping past rewards):** Let $h_t = (s_0, a_0, r_1, \ldots, s_t)$ be the history up to state $s_t$. Every earlier reward $r_{k+1}$ with $k < t$ is fixed once $h_t$ is known, and $a_t$ is then drawn from $\pi_\theta(\cdot \mid s_t)$. Condition on $h_t$ first:
+>
+> $$
+> \mathbb{E}\bigl[\nabla_\theta \log \pi_\theta(a_t \mid s_t)\, r_{k+1}\bigr]
+> = \mathbb{E}_{h_t}\Bigl[\, r_{k+1}\; \mathbb{E}_{a_t \sim \pi_\theta(\cdot \mid s_t)}\bigl[\nabla_\theta \log \pi_\theta(a_t \mid s_t)\bigr] \Bigr]
+> = \mathbb{E}_{h_t}\bigl[\, r_{k+1} \cdot 0 \,\bigr] = 0.
+> $$
+>
+> The inner expectation is the lemma above: to action $a_t$, a past reward is just an action-independent baseline. So subtracting $r_1 + \cdots + r_t$ from $R(\tau)$ in step $t$'s term, which leaves exactly $G_t$, changes nothing in expectation, and it removes those rewards' noise from the estimate.
+
 ## The softmax gradient you'll implement twice
 
 For a softmax policy with logits $z$, the score function has a closed form worth memorizing:
@@ -61,13 +61,15 @@ $$
 |---|---|
 | REINFORCE + baseline | batch-statistic baseline (this course) |
 | Actor-critic | learn $V_\phi(s)$ as the baseline; bootstrap it TD-style — marrying the two halves of this course |
-| A2C | actor-critic with the *advantage* $A = Q - V$ as the score, batched |
+| A2C | actor-critic with the *advantage* $A(s,a) = Q(s,a) - V(s)$ as the weight on each score, batched; the main page's $G_t - b$ is a one-sample estimate of exactly this when $b \approx V(s_t)$ |
 | TRPO | constrain each update's KL to the previous policy (trust region) |
 | PPO | same intent as TRPO via a cheap clipped ratio — the workhorse of RLHF |
-| GRPO | drop the critic; baseline = mean reward of a *group* of samples for the same prompt — which is exactly the batch-mean baseline you implement in module 13 |
+| GRPO | drop the critic; advantage = each sample's reward whitened by the mean and std of a *group* of samples for the same prompt (the whitened batch baseline you implement in modules 10 and 13), kept inside PPO's clipped ratio, with the KL to the reference added to the loss |
 
-Two things worth noticing. First, actor-critic methods are not a third paradigm — they are this module's estimator with module 6's machinery supplying the baseline. Second, the 2024-era GRPO used to train frontier reasoning models is, at its core, *closer to this course's labs than PPO is*: sample a group, score against the group mean, apply the score-function gradient. You are two modules away from having implemented its essence.
+Two names in the table arrive properly later. **KL** (the KL divergence) measures how far one probability distribution has moved from another; module 12 defines it. The **reference** is a frozen copy of the policy from before RL fine-tuning began, also from module 12. PPO's clipped ratio gets two sentences at the end of module 10's Theory and a full treatment in module 16.
+
+Two things worth noticing. First, actor-critic methods are not a third paradigm — they are this module's estimator with module 6's machinery supplying the baseline. Second, the advantage estimate in the 2024-era GRPO used to train frontier reasoning models is *closer to this course's labs than PPO's is*: sample a group, whiten each reward against the group's mean and std, and weight every token's score by the result. No learned critic. The rest of GRPO is PPO machinery: a clipped probability ratio so a batch can be reused for several updates, a per-response average over tokens, and a KL penalty in the loss. Module 13's lab implements the advantage half.
 
 ## Variance, felt numerically
 
-CartPole, untrained: episodes last ~20 steps, returns ~20. A single lucky 60-step episode contributes gradient terms scaled 3× larger than everything else in the batch — one sample can dominate the update. This is why the lab's batch is 8 episodes, why whitening divides by the std, and why the learning curve still lurches. If you want one number to remember: REINFORCE's gradient variance grows roughly with episode length × reward scale², while TD's is one-step. The whole modern toolchain lives in that gap.
+CartPole, untrained: episodes last ~20 steps, returns ~20. A single lucky 60-step episode contributes gradient terms scaled 3× larger than everything else in the batch — one sample can dominate the update. This is why the lab's batch is 8 episodes, why whitening divides by the std, and why the learning curve still lurches. If you want one scaling to remember: with undiscounted returns, an episode of length $T$ sums $T$ score terms, each weighted by a return as large as $T \cdot r$, so REINFORCE's gradient variance grows roughly like $T^3 r^2$. A TD target looks one step ahead, whatever the horizon. The whole modern toolchain lives in that gap.

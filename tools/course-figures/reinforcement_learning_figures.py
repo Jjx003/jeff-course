@@ -370,7 +370,8 @@ def fig_value_wave() -> None:
         "04-value-wave.svg",
         "Computed on the lab's exact 7x7 world (gamma 0.97, slip 0.15): the state-value function after 1, 2, 4, 8, 16 sweeps and at\n"
         "convergence. Each sweep is a one-step lookahead, so information about the goal travels exactly one cell per sweep —\n"
-        "green spreads outward from G like heat through metal, and the pit carves a red basin as it comes into range.",
+        "green spreads outward from G like heat through metal. The darkest cells at convergence are the pocket behind the wall\n"
+        "and the start, the places farthest from the goal; the pit's neighbours sit on the main route and keep healthy values.",
     )
 
 
@@ -384,10 +385,10 @@ def fig_slip_policies() -> None:
     _finish(
         fig,
         "04-slip-policies.svg",
-        "The same world solved to convergence at three slip probabilities. Nothing in the code says \"be careful\": at slip 0 the\n"
-        "greedy arrows walk straight along the pit's doorstep, while with slip on, the cells beside the pit turn their arrows away\n"
-        "from it — clearance bought exactly where a stray sideways step could cost -25. Caution emerges entirely from the\n"
-        "expectation over transitions, priced against the per-step cost of the longer route.",
+        "The same world solved to convergence at three slip probabilities. Every route to the goal passes a cell beside the pit,\n"
+        "and at every slip setting those cells still point straight past it: the 7.5% chance of being shoved in is priced into\n"
+        "their lower values, not avoided. The only arrows near the pit that bend are the two directly beneath it, where a step\n"
+        "right risks a sideways slip into the pit. At slip 0.15 that choice is a knife edge (14.631 vs 14.627); at 0.3 it is clear.",
     )
 
 
@@ -572,9 +573,10 @@ def fig_pg_update() -> None:
     _finish(
         fig,
         "09-pg-update.svg",
-        "Closed form on a 5-action softmax policy. The score $\\mathbf{1}_a - \\pi$ sums to zero: reinforcing the sampled action is\n"
-        "implemented as probability mass flowing from every other action, in proportion to their current probability. A negative\n"
-        "advantage runs the same flow backwards — the policy is told \"less of that\", never \"the right answer was c\".",
+        "Closed form on a 5-action softmax policy. The score $\\mathbf{1}_a - \\pi$ sums to zero, and each other action's logit moves by\n"
+        "an amount proportional to its own probability, so the already-likely actions move most. Reinforcing the sampled action\n"
+        "takes mass mostly from them; a negative advantage hands the freed mass mostly to them, so an unlikely action can lose\n"
+        "mass too. The policy is only ever told \"more of that\" or \"less of that\", never \"the right answer was c\".",
     )
 
 
@@ -673,7 +675,7 @@ def fig_kl_tilt() -> None:
         "12-kl-tilt.svg",
         "Closed form: the optimum of reward minus $\\beta$-KL is $\\pi^* \\propto \\pi_{ref} \\cdot e^{r/\\beta}$, plotted for a 12-token toy reference\n"
         "(black dots) and a reward whose maximum sits on a token the reference finds nearly impossible (red). Large $\\beta$ barely\n"
-        "tilts the reference; small $\\beta$ hands the distribution to the degenerate token. $\\beta$ prices distributional novelty —\n"
+        "tilts the reference; small $\\beta$ hands most of the distribution to the degenerate token. $\\beta$ prices distributional novelty —\n"
         "and no finite $\\beta$ can emit what the reference gives zero probability.",
     )
 
@@ -820,15 +822,16 @@ def fig_beta_sweep() -> None:
     axes[1].set_ylim(0, 1.05)
     axes[1].set_xlabel("KL penalty strength $\\beta$")
     axes[1].set_ylabel("distinct samples / 64")
-    axes[1].set_title("Diversity: the canary dies first")
+    axes[1].set_title("Diversity collapses with quality")
 
     _finish(
         fig,
         "14-beta-sweep.svg",
         "Run for real with the module 14 lab's exact code: REINFORCE fine-tuning of the pretrained bigram policy against the\n"
-        "letter-frequency proxy, 150 iterations at each $\\beta$, evaluated on 64 fresh samples. Small $\\beta$: proxy maxed, quality and\n"
-        "diversity collapsed (reward hacked). Large $\\beta$: everything pinned to the reference (nothing bought). The usable\n"
-        "middle is the knob every RLHF team tunes — compare Gao, Schulman & Hilton (2022) at scale.",
+        "letter-frequency proxy, 150 iterations at each $\\beta$ from its own seed (so each point differs a little from your lab's single\n"
+        "run), evaluated on 64 fresh samples. Small $\\beta$: proxy maxed, quality and diversity collapsed together at the same\n"
+        "notch (reward hacked). Large $\\beta$: everything pinned to the reference (nothing bought). The usable middle is the\n"
+        "knob every RLHF team tunes — compare Gao, Schulman & Hilton (2022) at scale.",
     )
 
 
@@ -881,7 +884,7 @@ def fig_mdp_graph() -> None:
     # caption, drawn the way MDPs actually are — a graph.
     #   Charged: work -> +2, stays Charged 0.7 / drops to Low 0.3
     #            (recharging while charged is pointless and omitted)
-    #   Low:     work     -> +2, stays Low 0.6 / dies 0.4 (r -10, terminal)
+    #   Low:     work     -> +2 always, stays Low 0.6 / dies 0.4 (a further -10, terminal)
     #            recharge -> -1, back to Charged
     gamma = 0.9
 
@@ -934,7 +937,7 @@ def fig_mdp_graph() -> None:
     _diagram_arrow(ax, low, a2, curve=-0.25)
     _diagram_arrow(ax, a2, low, label="p 0.6,  r +2", color=GREEN, curve=-0.35,
                    shift=(-8.5, 4.5))
-    _diagram_arrow(ax, a2, dead, label="p 0.4,  r -10", color=RED, curve=-0.2,
+    _diagram_arrow(ax, a2, dead, label="p 0.4,  r +2 -10", color=RED, curve=-0.2,
                    shift=(5.5, 3.2))
 
     # Low --recharge--> Charged
@@ -947,7 +950,7 @@ def fig_mdp_graph() -> None:
         fig,
         "01-mdp-graph.svg",
         "An MDP is a graph: circles are states, dots are actions, and each action fans out into probability-weighted, reward-\n"
-        f"carrying edges. This one is solvable by hand — at gamma 0.9, value iteration (run by this script) gives V*(Charged) = {V[0]:.1f}\n"
+        f"carrying edges. This one is solvable by hand — at gamma 0.9, solving its two Bellman equations gives V*(Charged) = {V[0]:.1f}\n"
         f"and V*(Low) = {V[1]:.1f}: a Low robot should recharge (Q = {q_l_rech:.1f}) rather than risk one more job (Q = {q_l_work:.1f}), even\n"
         "though recharging costs and working pays. Module 4 automates exactly this computation on a 49-state graph.",
     )
@@ -1479,10 +1482,234 @@ def fig_bigram_matrices() -> None:
 
 
 # --------------------------------------------------------------------------
+# Block diagrams — "what flows where", on the toolkit shared with the other
+# course figure scripts. Every number printed in a box is computed by the
+# corresponding lab's own solution code; the ones below were read off
+# courses/reinforcement-learning/04-value-iteration/solution/python.py at
+# convergence (28 sweeps, gamma 0.97, slip 0.15).
+# --------------------------------------------------------------------------
+
+import diagramkit  # noqa: E402
+from diagramkit import Diagram  # noqa: E402
+
+diagramkit.WRITER = lambda fig, name, caption: _finish(fig, name, caption)
+
+
+def fig_bellman_backup() -> None:
+    """One Bellman backup for the cell directly right of the pit."""
+    d = Diagram(100, caption_lines=5)
+
+    v = d.box(50, 90, "new V(s) = the best of the four", sub="max = 22.23, from up",
+              w=50, h=12, kind="key")
+
+    q_right = d.box(13, 64, "Q(s, right)", sub="20.84", w=22, h=13, kind="inert")
+    q_up = d.box(38, 64, "Q(s, up)", sub="22.23", w=22, h=13, kind="key")
+    q_down = d.box(63, 64, "Q(s, down)", sub="15.10", w=22, h=13, kind="inert")
+    q_left = d.box(88, 64, "Q(s, left)", sub="−18.73", w=22, h=13, kind="inert")
+    for q in (q_right, q_up, q_down, q_left):
+        d.arrow(q, v)
+
+    moved = d.box(17, 28, "moved up", sub="p = 0.85\n−1 + 0.97 × 28.49",
+                  w=30, h=18)
+    wall = d.box(50, 28, "slipped off the edge", sub="p = 0.075\n−1 + 0.97 × 22.23",
+                 w=30, h=18)
+    pit = d.box(83, 28, "slipped into pit", sub="p = 0.075\n−26, then nothing",
+                w=30, h=18, kind="warn")
+    for o in (moved, wall, pit):
+        d.arrow(o, q_up)
+
+    d.note(50, 8, "Q(s, up) = 0.85 × 26.64  +  0.075 × 20.56  +  0.075 × (−26)  =  22.23",
+           ha="center", scale=0.80, italic=True)
+
+    d.finish(
+        "04-bellman-backup.svg",
+        "One Bellman backup, for the cell directly right of the pit. Each action's value is an\n"
+        "average over where the slippery floor actually sends you, weighted by probability. The\n"
+        "pit outcome is terminal, so it contributes its reward and no future term: that is the\n"
+        "(1 − done) mask. The new value is the best of the four. At convergence the backup\n"
+        "reproduces the value it started from, 22.23, which is what a fixed point means.",
+    )
+
+
+def fig_three_backups() -> None:
+    """Value iteration, Q-learning and SARSA as one pipeline with two knobs."""
+    d = Diagram(96, caption_lines=4)
+
+    d.note(28, 93, "WHERE s' COMES FROM", ha="center", va="top", scale=0.74)
+    d.note(56, 93, "WHICH a' IS USED", ha="center", va="top", scale=0.74)
+    d.note(84, 93, "HOW Q MOVES", ha="center", va="top", scale=0.74)
+
+    rows = (
+        (76, "value\niteration", [("every next state", "weighted by P", "key"),
+                                  ("the best one", "max over a'", "op"),
+                                  ("assign", "Q = target", "op")]),
+        (48, "Q-learning", [("one sampled s'", "what happened", "alt"),
+                            ("the best one", "max over a'", "op"),
+                            ("nudge", "Q += α(target − Q)", "op")]),
+        (20, "SARSA", [("one sampled s'", "what happened", "alt"),
+                       ("the one taken", "from ε-greedy", "warn"),
+                       ("nudge", "Q += α(target − Q)", "op")]),
+    )
+    for y, name, items in rows:
+        d.lane(y, name, x=13)
+        d.row(y, 16, items, w=24, h=15, gap=4)
+
+    d.note(50, 4, "value iteration needs the model; the other two need only experience",
+           ha="center", scale=0.78, italic=True)
+
+    d.finish(
+        "07-three-backups.svg",
+        "The three backups in this course are one computation with two knobs. Value iteration\n"
+        "averages over every next state using the model; Q-learning and SARSA use the single\n"
+        "next state that actually happened. Q-learning then scores it by the best next action,\n"
+        "SARSA by the action its own epsilon-greedy policy really takes. That is the whole cliff.",
+    )
+
+
+def fig_reinforce_loop() -> None:
+    """One REINFORCE iteration on the 2x4 CartPole policy."""
+    d = Diagram(92, caption_lines=4)
+
+    w = d.box(16, 76, "policy W", sub="2 × 4 weights", w=28, h=14, kind="key")
+    roll = d.box(50, 76, "roll out 8 episodes", sub="record every (s, a, r)", w=32, h=14)
+    rtg = d.box(84, 76, "returns-to-go", sub="walk rewards backward", w=28, h=14)
+    d.arrow(w, roll)
+    d.arrow(roll, rtg)
+
+    adv = d.box(84, 36, "advantages", sub="whiten: (G − mean) / std", w=28, h=14)
+    score = d.box(50, 36, "score × advantage", sub=r"$(\mathbf{1}_a - p)\,\mathrm{obs}^{\top} \times A$", w=32, h=14)
+    step = d.box(16, 36, "gradient ascent", sub="W += lr × batch average", w=28, h=14,
+                 kind="alt")
+    d.arrow(rtg, adv)
+    d.arrow(adv, score)
+    d.arrow(score, step)
+    d.arrow(step, w)
+
+    d.note(50, 56, "no gradient flows through the environment: only through log p(a | s)",
+           ha="center", scale=0.78, italic=True)
+    d.note(50, 12, "repeat until the batch mean return reaches 475",
+           ha="center", scale=0.78, italic=True)
+
+    d.finish(
+        "10-reinforce-loop.svg",
+        "One REINFORCE iteration. Nothing here differentiates the physics: the only gradient is\n"
+        "of the policy's own log-probabilities, which the softmax gives in closed form as (1ₐ − p).\n"
+        "Each step's push is scaled by how much better than average its return-to-go was, so good\n"
+        "actions get more likely and bad ones less, and the average carries no signal on its own.",
+    )
+
+
+def fig_token_mdp() -> None:
+    """Generating a string from the bigram table, drawn as an episode."""
+    d = Diagram(96, caption_lines=4)
+
+    d.note(50, 93, "action = the next letter, sampled from the current context's row",
+           ha="center", va="top", scale=0.78, italic=True)
+    states = d.row(74, 2, [("BOS", "empty prefix", "op"), ("t", None, "op"), ("ti", None, "op"),
+                           ("tir ...", None, "op"), ("tirerynd", "done", "key")],
+                   w=16, h=13, gap=4)
+    d.note(50, 60, "state = the letters so far", ha="center", scale=0.78, italic=True)
+
+    scorer = d.box(84, 30, "score the string", sub="pronounceability 0–1", w=30, h=14,
+                   kind="alt")
+    adv = d.box(50, 30, "advantage", sub="vs the batch, whitened", w=30, h=14)
+    upd = d.box(16, 30, "update rows used", sub="all 8 share one A", w=30, h=14,
+                kind="key")
+    d.arrow(states[-1], scorer)
+    d.arrow(scorer, adv)
+    d.arrow(adv, upd)
+
+    d.note(50, 8, "reward arrives once, at the end, and is broadcast back to every letter",
+           ha="center", scale=0.78, italic=True)
+
+    d.finish(
+        "13-token-mdp.svg",
+        "Text generation as an eight-step episode. The state is the prefix, the action is the next\n"
+        "letter, and the environment's transition is just appending it. Nothing is scored until\n"
+        "the string is finished, so every letter in it shares one advantage: the credit assignment\n"
+        "problem from module 1, in the exact shape RLHF faces with a reward model at the end.",
+    )
+
+
+def fig_dqn() -> None:
+    """Module 6's Q-learning loop with DQN's two patches marked."""
+    d = Diagram(94, caption_lines=4)
+
+    env = d.box(16, 76, "environment", sub="one step at a time", w=28, h=15)
+    buf = d.box(50, 76, "replay buffer", sub="patch 1: store, reuse", w=30, h=15,
+                kind="alt")
+    batch = d.box(84, 76, "random minibatch", sub="decorrelated", w=28, h=15)
+    d.arrow(env, buf)
+    d.arrow(buf, batch)
+
+    target = d.box(84, 38, "TD target", sub="patch 2: frozen copy\nr + γ max Q⁻(s′, ·)",
+                   w=28, h=17, kind="alt")
+    grad = d.box(50, 38, "gradient step", sub="on (target − Q(s, a))²", w=30, h=15)
+    online = d.box(16, 38, "online network Q", sub="acts ε-greedily", w=28, h=15,
+                   kind="key")
+    d.arrow(batch, target)
+    d.arrow(target, grad)
+    d.arrow(grad, online)
+    d.arrow(online, env, label="act")
+
+    d.elbow(online, target, y=14, dashed=True)
+    d.note(50, 9, "every C steps, copy the online weights into the frozen target",
+           ha="center", scale=0.78, italic=True)
+
+    d.finish(
+        "16-dqn.svg",
+        "DQN is module 6's Q-learning loop with a neural network for the table and two patches\n"
+        "(accented). Replay breaks the correlation between consecutive transitions and reuses\n"
+        "each one many times, which is legal only because Q-learning is off-policy. The frozen\n"
+        "target network stops the bootstrapped target from moving on every gradient step.",
+    )
+
+
+def fig_grpo() -> None:
+    """RL from verifiable rewards with a group-relative baseline."""
+    d = Diagram(92, caption_lines=4)
+
+    prob = d.box(16, 76, "one problem", sub="with a checkable answer", w=28, h=14)
+    group = d.box(50, 76, "sample a group", sub="G attempts from the policy", w=32, h=14)
+    ver = d.box(84, 76, "verifier", sub="1 if correct, else 0", w=28, h=14, kind="alt")
+    d.arrow(prob, group)
+    d.arrow(group, ver)
+
+    adv = d.box(84, 36, "group advantage", sub="(r − group mean) / std", w=28, h=14,
+                kind="key")
+    upd = d.box(50, 36, "update the policy", sub="every token of each attempt", w=32,
+                h=14)
+    kl = d.box(16, 36, "KL to reference", sub="the leash, in the loss", w=28, h=14,
+               kind="inert")
+    d.arrow(ver, adv)
+    d.arrow(adv, upd)
+    d.arrow(kl, upd)
+
+    d.note(50, 12, "no value network: the other attempts at the same problem are the baseline",
+           ha="center", scale=0.78, italic=True)
+
+    d.finish(
+        "17-grpo.svg",
+        "RL from verifiable rewards in the GRPO style. Sample several attempts at one problem,\n"
+        "grade each with a program rather than a learned judge, and compare each attempt with its\n"
+        "siblings instead of with a learned value estimate. It is module 13's whitened batch\n"
+        "baseline, grouped per problem, with module 14's KL leash applied inside the loss.",
+    )
+
+
+DIAGRAMS = (fig_bellman_backup, fig_three_backups, fig_reinforce_loop, fig_token_mdp,
+            fig_dqn, fig_grpo)
 
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
+    import sys
+    if "--diagrams" in sys.argv:
+        for fn in DIAGRAMS:
+            fn()
+        return
+    for fn in DIAGRAMS:
+        fn()
     fig_discount_horizons()
     fig_regret_shapes()
     fig_value_wave()

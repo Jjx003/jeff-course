@@ -18,6 +18,6 @@ Answers 1–4 are in Theory; 5 is "all of them" — and if that answer surprises
 
 # Further Reading
 
-- Williams (1992), "Simple statistical gradient-following algorithms for connectionist reinforcement learning" — the REINFORCE paper; the acronym is in section 5.
+- Williams (1992), "Simple statistical gradient-following algorithms for connectionist reinforcement learning" — the REINFORCE paper, where the name is spelled out as an acronym for the update rule's factors.
 - Sutton & Barto, chapter 13 — the policy gradient theorem done with full rigor.
 - Schulman et al. (2017), "Proximal Policy Optimization" — read *after* module 14, when the KL machinery will feel inevitable rather than arbitrary.

@@ -36,7 +36,7 @@ The untried-arm guard is not a technicality: the formula divides by `counts`, an
 ## Why the checks are shaped this way
 
 - The exact `1e-12` check on the incremental mean catches every off-by-one variant of the update, which numerical thresholds on the training run would let slide through.
-- The regret comparison (UCB < epsilon-greedy at 2000 steps) is robust to any correct implementation because both agents run on the same seeded reward stream — the gap in the reference run is nearly 2:1.
+- The regret comparison (UCB < epsilon-greedy at 2000 steps) has a wide margin: the reference run's regrets are 350 and 184, nearly 2:1. Both agents face the same bandit (the same hidden means), but not the same reward draws — they share one random generator, and UCB draws after epsilon-greedy has used its share, so an epsilon-greedy that makes different random calls hands UCB a different stream. Holding this bandit fixed and replaying 200 different reward streams, UCB won the regret comparison every time. The tightest check is epsilon-greedy's "within 0.35 of the best arm" (reference gap 0.20), which failed on 12 of those 200 streams — so follow the docstring's `rng.random()` / `rng.integers(ARMS)` calls exactly.
 - The "best-arm share above 0.65" bound is loose on purpose: epsilon-greedy's asymptotic share is $1 - \varepsilon\frac{K-1}{K} = 0.91$, and the reference run reaches 0.90, but the early exploration phase drags the average.
 
 ## What to notice in the Lab tab

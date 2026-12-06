@@ -6,9 +6,9 @@
 
 **Predict before you look.** Before each Run, say out loud what the learning curve should do and what the board should look like. Being wrong in a specific way ("I thought epsilon-greedy would find the best arm faster") is where the learning happens.
 
-**The `(1 - done)` mask is sacred.** When a TODO mentions terminal states, that's not a footnote. Value leaking through the end of an episode is the classic RL bug, and the labs' unit checks test for it specifically.
+**The `(1 - done)` mask is sacred.** When a TODO mentions terminal states, that's not a footnote. Value leaking through the end of an episode is the classic RL bug. In small labs it often changes nothing visible, so the value-learning labs (4, 6, and 7) unit-test the mask directly — watch for the `terminal ...` check line.
 
-**Seeds are fixed; trust the checks.** If a check prints `False`, your implementation differs from a correct one — not "unlucky randomness." The training runs are deterministic given a correct implementation.
+**Seeds are fixed; trust the checks.** Every run is deterministic, and the reference solution's numbers are quoted on each Solution page. If a check prints `False`, first compare your implementation to the docstring, especially which random draws it makes and in what order (`rng.random()` for the coin, `rng.integers(...)` for the random action). An implementation that draws random numbers differently can be correct and still land on a different — occasionally unluckier — training run. The unit-check lines test exact arithmetic and never depend on luck.
 
 **Budget for the two hard labs.** Module 10 (REINFORCE) and module 14 (reward hacking) are where most people need a second sitting. That's the design, not a failure.
 

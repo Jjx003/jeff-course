@@ -6,7 +6,21 @@ The loop from the main article, formalized, is a **Markov Decision Process** (MD
 
 ![A three-state MDP drawn as a graph: circles for the states Charged, Low, and Dead, small black dots for the actions work and recharge, and labeled edges fanning out from each action with transition probabilities and rewards — working while Charged pays plus 2 and risks dropping to Low, working while Low pays plus 2 but dies with probability 0.4 for minus 10, and recharging costs 1 and returns to Charged. Dead is terminal with value zero.](/courses/reinforcement-learning/01-mdp-graph.svg)
 
-The espresso robot above is small enough to solve in your head, and the caption's numbers make the course's central move concrete: whether the Low robot should squeeze out one more job is not a judgment call, it's an *arithmetic* question about expected discounted futures — and the answer (recharge, despite the cost) already shows the flavor of every policy this course will compute.
+The graph is a battery-powered robot that earns +2 per job and must decide when to recharge. A Charged robot can only work; a Low robot chooses between working and recharging. Whether the Low robot should squeeze out one more job is not a judgment call, it's an *arithmetic* question about expected discounted futures. The graph is small enough to settle that question by hand, with one rule you will derive properly in module 4: the value of a state is the expected reward of the next step plus $\gamma$ times the value of wherever that step lands you.
+
+> **Derivation (solving the robot by hand):** Take $\gamma = 0.9$ and guess that a Low robot recharges, and write $V_C$ and $V_L$ for the values of Charged and Low under that plan. Working while Charged pays +2 and lands in Charged with probability 0.7, in Low with probability 0.3. Recharging costs 1 and always lands in Charged:
+>
+> $$V_C = 2 + 0.9\,(0.7\,V_C + 0.3\,V_L), \qquad V_L = -1 + 0.9\,V_C.$$
+>
+> Substitute the second equation into the first: $V_C = 1.73 + 0.873\,V_C$, so $V_C = 1.73 / 0.127 \approx 13.6$ and $V_L = -1 + 0.9 \times 13.6 \approx 11.3$.
+>
+> Now check the guess. One more job from Low pays +2, stays Low with probability 0.6, and with probability 0.4 kills the robot for an extra −10 (a total of −8) with no future after it:
+>
+> $$Q(\text{Low}, \text{work}) = 0.6\,(2 + 0.9 \times 11.3) + 0.4 \times (-8) \approx 4.1.$$
+>
+> That is far below the 11.3 that recharging is worth, so the guess is self-consistent: recharge, even though recharging costs and working pays. These are the caption's numbers, $V^*(\text{Charged}) = 13.6$ and $V^*(\text{Low}) = 11.3$.
+
+The answer already shows the flavor of every policy this course will compute: the immediate reward points one way (work pays +2, recharging costs 1), and the discounted future points the other.
 
 The load-bearing word is **Markov**: the current state contains everything relevant about the past.
 
@@ -28,7 +42,9 @@ A useful mental model: $\gamma$ is the probability the episode "survives" each s
 
 This course's tasks are **episodic**: they end (goal reached, pole dropped, string finished), then reset. The bookkeeping convention that makes all the math work is that a **terminal state has value zero** — no future, no value.
 
-> **Pitfall (the classic RL bug):** You will implement "terminal means no future" repeatedly as the `(1 − done)` mask in TD targets — and forgetting it is the single most common way RL code fails. Value leaks out through the end of the episode, the agent hallucinates reward beyond the end of the world, and training quietly diverges. Every coding lab in this course unit-tests this mask specifically — it is that common a failure.
+One wrinkle: the labs also stop an episode that runs too long (a step cap, `max_steps`). That is a *time limit*, not a real ending — the world would have continued — but the labs report it with the same `done` flag and treat it as terminal. It is a small, deliberate simplification: it biases the value of states the agent only reaches in very long, early episodes, and it disappears once the agent reaches the goal well inside the cap.
+
+> **Pitfall (the classic RL bug):** You will implement "terminal means no future" repeatedly as the `(1 − done)` mask in TD targets. Forget it and value leaks out through the end of the episode: the agent credits itself with reward from beyond the end of the world. The bug is sneaky because it can be nearly invisible. In the gridworld labs the terminal cells are never updated and stay at exactly 0, so at a real ending a missing mask adds $\gamma \cdot 0$: labs 4 and 7 come out identical without it. Lab 6 shifts slightly, and only because of the step cap: an episode cut off by the cap is flagged `done` while its next state still holds value, so there the missing mask does add something. It bites hard as soon as terminal values are not pinned to zero — a nonzero initialization, or a neural network that generalizes into terminal states. That is why labs 4, 6, and 7 each unit-test the mask directly, with a nonzero value planted on the terminal state.
 
 ## The reward hypothesis
 

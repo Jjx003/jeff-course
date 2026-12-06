@@ -195,6 +195,7 @@ def main():
 
     W = np.zeros((2, 4))
     iters_used = MAX_ITERS
+    solved = False
     for it in range(1, MAX_ITERS + 1):
         episodes = []
         batch_returns = []
@@ -213,6 +214,7 @@ def main():
             log(f"iteration {it}/{MAX_ITERS}: batch mean return {mean_ret:.0f}")
         if mean_ret >= TARGET_RETURN:
             iters_used = it
+            solved = True
             break
 
     _, total, frames = run_episode(env, W, rng, greedy=True, record=True)
@@ -227,14 +229,14 @@ def main():
     log(f"stopped after {iters_used} iterations; greedy eval mean {avg_eval:.0f}")
     viz(t="note", text=f"greedy policy balances for {avg_eval:.0f} steps on average")
 
-    print(f"training reached a {TARGET_RETURN:.0f} batch mean within {MAX_ITERS} iterations: {iters_used < MAX_ITERS}")
+    print(f"training reached a {TARGET_RETURN:.0f} batch mean within {MAX_ITERS} iterations: {solved}")
     print(f"greedy policy balances 400+ steps on average: {avg_eval >= 400.0}")
 
     print()
     all_ok = (
         abs(G[0] - expected_G0) < 1e-12
         and abs(p[0] - 0.5) < 1e-12
-        and iters_used < MAX_ITERS
+        and solved
         and avg_eval >= 400.0
     )
     print(f"ALL CHECKS PASS: {bool(all_ok)}")

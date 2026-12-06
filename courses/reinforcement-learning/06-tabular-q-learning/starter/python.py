@@ -231,7 +231,7 @@ def main():
         if ep % 100 == 0:
             log(f"episode {ep}/{EPISODES}: eps {eps:.2f}, return {total:.0f}")
 
-    viz(t="policy", kind="qtable", q=[[round(float(x), 3) for x in row] for row in Q])
+    viz(t="policy", kind="qtable", q=[[round(float(x), 6) for x in row] for row in Q])
 
     early = float(np.mean(returns[:50]))
     late = float(np.mean(returns[-50:]))
