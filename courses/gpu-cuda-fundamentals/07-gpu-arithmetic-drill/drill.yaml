@@ -1,0 +1,123 @@
+title: "GPU Arithmetic"
+instructions: "Exact whole numbers unless the prompt says otherwise. Run times: nearest microsecond (3% slack). Arithmetic intensity: two decimals (0.01 slack). Ridge points: one decimal (3% slack). Floats are 4 bytes; a sector is 32 bytes; shared memory has 32 banks of 4-byte words."
+roundSeconds: 240
+targetAccuracy: 0.8
+itemsPerRound: 12
+items:
+  - id: blocks_ceil
+    prompt_template: "How many blocks of {{64 * Math.pow(2, t)}} threads does a one-thread-per-element launch need for n = {{nk * 1000 + c}}?"
+    params:
+      t: { min: 1, max: 3, step: 1 }
+      nk: { min: 1, max: 999, step: 1 }
+      c: { min: 1, max: 999, step: 1 }
+    correct_formula: "Math.ceil((nk * 1000 + c) / (64 * Math.pow(2, t)))"
+    answer_suffix: " blocks"
+    tolerance: 0
+    explanation_template: "ceil({{nk * 1000 + c}} / {{64 * Math.pow(2, t)}}) = {{Math.ceil((nk * 1000 + c) / (64 * Math.pow(2, t)))}}, written (n + b - 1) / b in integer arithmetic. {{Math.floor((nk * 1000 + c) / (64 * Math.pow(2, t)))}} full blocks cover {{Math.floor((nk * 1000 + c) / (64 * Math.pow(2, t))) * 64 * Math.pow(2, t)}} elements; the leftover {{(nk * 1000 + c) % (64 * Math.pow(2, t))}} need one more block, whose remaining threads fail the bounds check."
+
+  - id: global_index
+    prompt_template: "blockDim.x = {{64 * Math.pow(2, t)}}, blockIdx.x = {{bi}}, threadIdx.x = {{ti}}. What is the global index i?"
+    params:
+      t: { min: 0, max: 3, step: 1 }
+      bi: { min: 1, max: 999, step: 1 }
+      ti: { min: 0, max: 63, step: 1 }
+    correct_formula: "bi * 64 * Math.pow(2, t) + ti"
+    tolerance: 0
+    explanation_template: "i = blockIdx.x * blockDim.x + threadIdx.x = {{bi}} x {{64 * Math.pow(2, t)}} + {{ti}} = {{bi * 64 * Math.pow(2, t) + ti}}. Block {{bi}} starts {{bi}} whole blocks in, and the thread is {{ti}} past that start."
+
+  - id: warp_of_thread
+    prompt_template: "In a 1D block, which warp (numbered from 0) holds threadIdx.x = {{tx}}?"
+    params:
+      tx: { min: 33, max: 1023, step: 1 }
+    correct_formula: "Math.floor(tx / 32)"
+    tolerance: 0
+    explanation_template: "Warps take threads 32 at a time from thread 0: warp = floor({{tx}} / 32) = {{Math.floor(tx / 32)}}, and the thread is lane {{tx % 32}} of it."
+
+  - id: warp_of_thread_2d
+    prompt_template: "A block is {{16 * Math.pow(2, a)}} x {{64 / Math.pow(2, a)}} threads (blockDim.x x blockDim.y). Which warp holds threadIdx = ({{x}}, {{y}})?"
+    params:
+      a: { min: 0, max: 2, step: 1 }
+      x: { min: 0, max: 15, step: 1 }
+      y: { min: 1, max: 15, step: 1 }
+    correct_formula: "Math.floor((x + y * 16 * Math.pow(2, a)) / 32)"
+    tolerance: 0
+    explanation_template: "Linearize with x fastest: {{x}} + {{y}} x {{16 * Math.pow(2, a)}} = {{x + y * 16 * Math.pow(2, a)}}. Then warp = floor({{x + y * 16 * Math.pow(2, a)}} / 32) = {{Math.floor((x + y * 16 * Math.pow(2, a)) / 32)}}."
+
+  - id: sectors_strided
+    prompt_template: "Lane l of a warp reads the float `a[l * {{s}}]`, and `a` is 128-byte aligned. How many 32-byte sectors does the warp's load touch?"
+    params:
+      s: { min: 1, max: 16, step: 1 }
+    correct_formula: "Math.min(32, 4 * s)"
+    answer_suffix: " sectors"
+    tolerance: 0
+    explanation_template: "Lane addresses are {{4 * s}} bytes apart, spanning 32 x {{4 * s}} = {{128 * s}} bytes. {{s < 8 ? 'The gap is under 32 bytes, so every sector in that span holds at least one lane: ' + (128 * s) + ' / 32 = ' + (4 * s) + ' sectors.' : 'The gap is at least 32 bytes, so every lane lands in a sector of its own: 32 sectors, the most one warp-wide float load can touch.'}} A unit-stride load touches 4."
+
+  - id: sector_efficiency
+    prompt_template: "Lane l of a warp reads the float `a[l * {{Math.pow(2, e)}}]` (128-byte aligned). What percentage of the bytes in the sectors it touches does the warp actually use?"
+    params:
+      e: { min: 0, max: 5, step: 1 }
+    correct_formula: "100 * 128 / (32 * Math.min(32, 4 * Math.pow(2, e)))"
+    answer_suffix: "%"
+    tolerance: 0.5
+    explanation_template: "The warp wants 32 x 4 = 128 bytes. It touches {{Math.min(32, 4 * Math.pow(2, e))}} sectors = {{32 * Math.min(32, 4 * Math.pow(2, e))}} bytes, so it uses 128 / {{32 * Math.min(32, 4 * Math.pow(2, e))}} = {{100 * 128 / (32 * Math.min(32, 4 * Math.pow(2, e)))}}%. The waste grows with the stride until 8, where each lane has a sector to itself and it stops at 12.5%."
+
+  - id: bank_of_element
+    prompt_template: "`__shared__ float tile[32][{{32 + p}}];` Which bank (0 to 31) holds `tile[{{r}}][{{c}}]`?"
+    params:
+      p: { min: 0, max: 1, step: 1 }
+      r: { min: 1, max: 31, step: 1 }
+      c: { min: 0, max: 31, step: 1 }
+    correct_formula: "(r * (32 + p) + c) % 32"
+    tolerance: 0
+    explanation_template: "Word index = row x row length + column = {{r}} x {{32 + p}} + {{c}} = {{r * (32 + p) + c}}, and bank = word mod 32 = {{(r * (32 + p) + c) % 32}}. {{p === 0 ? 'With rows of 32 words, the bank is just the column.' : 'The extra padding word shifts each row by one bank: (row + column) mod 32.'}}"
+
+  - id: column_conflict_ways
+    prompt_template: "`__shared__ float tile[32][{{W}}];` Lane l of a warp reads `tile[l][{{c}}]` (one column). How many ways is the bank conflict? (1 means none.)"
+    params:
+      W: { min: 32, max: 48, step: 1 }
+      c: { min: 0, max: 31, step: 1 }
+    correct_formula: "W % 32 === 0 ? 32 : W % 16 === 0 ? 16 : W % 8 === 0 ? 8 : W % 4 === 0 ? 4 : W % 2 === 0 ? 2 : 1"
+    answer_suffix: "-way"
+    tolerance: 0
+    explanation_template: "Lane l reads word {{W}}l + {{c}}, in bank ({{W}}l + {{c}}) mod 32. Lanes l and l' share a bank when ({{W}} mod 32) x (l - l') is a multiple of 32, so the number of lanes per bank is gcd({{W}}, 32) = {{W % 32 === 0 ? 32 : W % 16 === 0 ? 16 : W % 8 === 0 ? 8 : W % 4 === 0 ? 4 : W % 2 === 0 ? 2 : 1}}, each reading a different word, so the access is {{W % 32 === 0 ? 32 : W % 16 === 0 ? 16 : W % 8 === 0 ? 8 : W % 4 === 0 ? 4 : W % 2 === 0 ? 2 : 1}}-way (1-way means conflict-free). An odd row length (33 is the classic padding) spreads a column over all 32 banks."
+
+  - id: occupancy_registers
+    prompt_template: "On a compute capability 7.5 SM (1,024 threads, 16 blocks, 65,536 registers), a kernel uses {{8 * k}} registers per thread and no shared memory, launched in blocks of {{128 * Math.pow(2, t)}} threads. How many warps are resident per SM?"
+    params:
+      k: { min: 4, max: 16, step: 1 }
+      t: { min: 0, max: 2, step: 1 }
+    correct_formula: "Math.min(8 / Math.pow(2, t), 16, Math.floor(65536 / (8 * k * 128 * Math.pow(2, t)))) * 4 * Math.pow(2, t)"
+    answer_suffix: " warps"
+    tolerance: 0
+    explanation_template: "Blocks allowed: by threads 1,024 / {{128 * Math.pow(2, t)}} = {{8 / Math.pow(2, t)}}; by registers floor(65,536 / ({{8 * k}} x {{128 * Math.pow(2, t)}})) = {{Math.floor(65536 / (8 * k * 128 * Math.pow(2, t)))}}; the block limit, 16, never binds here. So {{Math.min(8 / Math.pow(2, t), Math.floor(65536 / (8 * k * 128 * Math.pow(2, t))))}} blocks of {{4 * Math.pow(2, t)}} warps = {{Math.min(8 / Math.pow(2, t), 16, Math.floor(65536 / (8 * k * 128 * Math.pow(2, t)))) * 4 * Math.pow(2, t)}} warps, {{Math.min(8 / Math.pow(2, t), 16, Math.floor(65536 / (8 * k * 128 * Math.pow(2, t)))) * 4 * Math.pow(2, t) / 32 * 100}}% occupancy. Full occupancy needs at most 64 registers per thread."
+
+  - id: time_floor
+    prompt_template: "An elementwise float32 kernel reads {{k}} input array(s) and writes one output, over n = {{m}} million elements. At {{B}} GB/s, what is the shortest possible run time, in microseconds?"
+    params:
+      k: { min: 1, max: 3, step: 1 }
+      m: { min: 4, max: 64, step: 4 }
+      B: { min: 300, max: 900, step: 50 }
+    correct_formula: "4 * (k + 1) * m * 1000 / B"
+    answer_suffix: " µs"
+    tolerance: 1
+    tolerancePercent: 3
+    explanation_template: "Bytes moved: {{4 * (k + 1)}} per element ({{k}} read + 1 written, 4 bytes each) x {{m}} million = {{4 * (k + 1) * m}} MB. Time = bytes / bandwidth = {{4 * (k + 1) * m}} x 10^6 / ({{B}} x 10^9) s = {{(4 * (k + 1) * m * 1000 / B).toFixed(1)}} µs. No kernel moving those bytes can be faster; real copies reach about 75 to 85% of the bandwidth spec."
+
+  - id: elementwise_intensity
+    prompt_template: "An elementwise float32 kernel does {{f}} FLOPs per element, reads {{k}} input array(s) and writes one output. What is its arithmetic intensity, in FLOP per byte (two decimals)?"
+    params:
+      f: { min: 1, max: 16, step: 1 }
+      k: { min: 1, max: 3, step: 1 }
+    correct_formula: "f / (4 * (k + 1))"
+    tolerance: 0.01
+    explanation_template: "Bytes per element: 4 x ({{k}} + 1) = {{4 * (k + 1)}}. Intensity = {{f}} / {{4 * (k + 1)}} = {{(f / (4 * (k + 1))).toFixed(3)}} FLOP/byte, about {{Math.round(20 / (f / (4 * (k + 1))))}} times below the reference card's ridge point of about 20: firmly memory-bound."
+
+  - id: ridge_point
+    prompt_template: "A GPU peaks at {{P}} TFLOP/s in FP32 and {{B}} GB/s from DRAM. What is its ridge point, in FLOP per byte (one decimal)?"
+    params:
+      P: { min: 5, max: 80, step: 5 }
+      B: { min: 400, max: 2000, step: 100 }
+    correct_formula: "P * 1000 / B"
+    tolerance: 0.1
+    tolerancePercent: 3
+    explanation_template: "Ridge = peak FLOP/s / peak bytes/s = {{P}} x 10^12 / ({{B}} x 10^9) = {{(P * 1000 / B).toFixed(1)}} FLOP/byte. A kernel below that intensity cannot reach the FLOP ceiling, whatever its arithmetic; the reference RTX 2070 SUPER's is 9.1 x 10^12 / 448 x 10^9, about 20."

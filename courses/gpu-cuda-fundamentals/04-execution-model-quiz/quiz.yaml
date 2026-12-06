@@ -1,0 +1,272 @@
+questions:
+  - id: global_index_2d
+    type: parametric
+    stem_template: >-
+      A kernel over a row-major matrix with {{W}} columns is launched with 2D blocks of
+      16 x 16 threads. Each thread computes `col = blockIdx.x * blockDim.x + threadIdx.x`
+      and `row = blockIdx.y * blockDim.y + threadIdx.y`, then touches element
+      `row * {{W}} + col` of the flat array. Which element does the thread with
+      threadIdx = ({{tx}}, {{ty}}) in the block with blockIdx = ({{bx}}, {{by}}) touch?
+    params:
+      W: { min: 256, max: 1024, step: 128 }
+      bx: { min: 0, max: 7, step: 1 }
+      by: { min: 1, max: 7, step: 1 }
+      tx: { min: 0, max: 15, step: 1 }
+      ty: { min: 1, max: 15, step: 1 }
+    correct_formula: "(by * 16 + ty) * W + bx * 16 + tx"
+    distractor_formulas:
+      - "(bx * 16 + tx) * W + by * 16 + ty"
+      - "(by * 16 + ty) * 16 + bx * 16 + tx"
+      - "ty * W + tx"
+    explanation_template: >-
+      Each dimension is the 1D formula on its own. col = {{bx}} x 16 + {{tx}} = {{bx * 16 + tx}},
+      and row = {{by}} x 16 + {{ty}} = {{by * 16 + ty}}. In row-major order, element (row, col)
+      sits at row x width + col = {{by * 16 + ty}} x {{W}} + {{bx * 16 + tx}} = {{(by * 16 + ty) * W + bx * 16 + tx}}.
+      The x coordinate is the column, the one that varies fastest in memory. Swapping the
+      roles of x and y, or multiplying the row by the block width (16) instead of the matrix
+      width, are the two classic slips; forgetting the block offset makes every block touch
+      the same 16 x 16 corner.
+
+  - id: warps_per_block
+    type: parametric
+    stem_template: >-
+      A kernel is launched with 1D blocks of {{32 * k + r}} threads. How many warps does
+      the hardware create for each block?
+    params:
+      k: { min: 1, max: 15, step: 1 }
+      r: { min: 1, max: 31, step: 1 }
+    correct_formula: "k + 1"
+    distractor_formulas:
+      - "k"
+      - "k + 2"
+      - "32 - r"
+    explanation_template: >-
+      Warps are cut from the block 32 threads at a time, starting at thread 0, and a warp
+      exists as soon as it has one thread. {{32 * k + r}} = {{k}} x 32 + {{r}}, so there are
+      {{k}} full warps plus one more warp for the remaining {{r}} thread(s): {{k + 1}} warps. The last
+      warp's other {{32 - r}} lanes are idle for the whole life of the block, which is why
+      block sizes should be multiples of 32.
+
+  - id: warp_in_2d_block
+    type: parametric
+    stem_template: >-
+      A block has dimensions ({{8 * Math.pow(2, a)}}, 16), that is, blockDim.x =
+      {{8 * Math.pow(2, a)}} and blockDim.y = 16. Which warp of the block (numbered from 0)
+      contains the thread with threadIdx = ({{tx}}, {{ty}})?
+    params:
+      a: { min: 0, max: 2, step: 1 }
+      tx: { min: 0, max: 7, step: 1 }
+      ty: { min: 1, max: 15, step: 1 }
+    correct_formula: "Math.floor((tx + ty * 8 * Math.pow(2, a)) / 32)"
+    distractor_formulas:
+      - "Math.floor((ty + tx * 16) / 32)"
+      - "tx + ty * 8 * Math.pow(2, a)"
+      - "Math.floor((tx + ty * 8 * Math.pow(2, a)) / 32) + 1"
+    explanation_template: >-
+      A block's threads are put in one order with x varying fastest, so the linear index is
+      threadIdx.x + threadIdx.y x blockDim.x = {{tx}} + {{ty}} x {{8 * Math.pow(2, a)}} =
+      {{tx + ty * 8 * Math.pow(2, a)}}. Warps take that order 32 at a time, so the warp is
+      floor({{tx + ty * 8 * Math.pow(2, a)}} / 32) = {{Math.floor((tx + ty * 8 * Math.pow(2, a)) / 32)}}.
+      With blockDim.x = {{8 * Math.pow(2, a)}}, each warp covers {{32 / (8 * Math.pow(2, a))}}
+      row(s) of the block.
+
+  - id: which_diverges
+    type: multiple_choice
+    stem: >-
+      A kernel is launched with 1D blocks of 256 threads. Which of these conditions makes
+      the lanes of at least one warp disagree, so that the warp executes both sides of the
+      if/else?
+    options:
+      - "`if (threadIdx.x < 96)`"
+      - "`if (blockIdx.x % 2 == 0)`"
+      - "`if ((threadIdx.x / 32) % 3 == 0)`"
+      - "`if (threadIdx.x % 4 == 0)`"
+    correct: 3
+    explanation: >-
+      Divergence happens only when lanes of the same warp disagree. `threadIdx.x % 4 == 0`
+      is true for lanes 0, 4, 8, ... of every warp and false for the rest, so every warp
+      runs both paths, paying roughly the sum of their costs. The threshold 96 is a
+      multiple of 32, so warps 0 to 2 are entirely true and warps 3 to 7 entirely false.
+      `blockIdx.x` is the same for every thread of a block. `threadIdx.x / 32` is the warp
+      index, so any condition on it is uniform within each warp.
+
+  - id: independent_scheduling
+    type: true_false
+    stem: >-
+      Since the Volta generation (compute capability 7.0 and later, including Turing),
+      each thread has its own program counter, so an if/else whose condition differs
+      between the lanes of one warp no longer costs more than one whose lanes agree.
+    correct: false
+    explanation: >-
+      Independent thread scheduling changes what is legal (lanes of one warp may be at
+      different points in the program, and code must not assume they move in lockstep),
+      not what is fast. The hardware still executes an instruction for the lanes of a warp
+      that are at that instruction together, and lanes on different paths take turns. On
+      the reference RTX 2070 SUPER, a branch on lane parity took 0.552 ms against 0.278 ms
+      for the same work branched on warp parity: a ratio of 1.99.
+
+  - id: occupancy_limits
+    type: parametric
+    stem_template: >-
+      An SM of compute capability 7.5 holds at most 1,024 threads, 16 blocks, 65,536
+      registers and 64 KB of shared memory. A kernel uses
+      {{[32, 40, 48, 64, 72, 96, 128][r]}} registers per thread and {{8 * s}} KB of shared
+      memory per block, and is launched with blocks of {{64 * Math.pow(2, t)}} threads. How
+      many warps can be resident on one SM?
+    params:
+      t: { min: 0, max: 3, step: 1 }
+      r: { min: 0, max: 6, step: 1 }
+      s: { min: 0, max: 6, step: 1 }
+    correct_formula: "Math.min(16 / Math.pow(2, t), 16, Math.floor(65536 / ([32, 40, 48, 64, 72, 96, 128][r] * 64 * Math.pow(2, t))), s > 0 ? Math.floor(8 / s) : 16) * 2 * Math.pow(2, t)"
+    distractor_formulas:
+      - "Math.min(16 / Math.pow(2, t), 16, Math.floor(65536 / ([32, 40, 48, 64, 72, 96, 128][r] * 64 * Math.pow(2, t))), s > 0 ? Math.floor(8 / s) : 16)"
+      - "[16 / Math.pow(2, t), 16, Math.floor(65536 / ([32, 40, 48, 64, 72, 96, 128][r] * 64 * Math.pow(2, t))), s > 0 ? Math.floor(8 / s) : 16].sort((x, y) => x - y)[1] * 2 * Math.pow(2, t)"
+      - "Math.min(32, Math.floor(65536 / ([32, 40, 48, 64, 72, 96, 128][r] * 32)))"
+    answer_suffix: " warps"
+    explanation_template: >-
+      Count how many whole blocks each resource allows, take the smallest, and multiply by
+      the {{2 * Math.pow(2, t)}} warps in a block. Threads: 1,024 / {{64 * Math.pow(2, t)}} =
+      {{16 / Math.pow(2, t)}} blocks. Block limit: 16. Registers: one block needs
+      {{[32, 40, 48, 64, 72, 96, 128][r]}} x {{64 * Math.pow(2, t)}} =
+      {{[32, 40, 48, 64, 72, 96, 128][r] * 64 * Math.pow(2, t)}} registers, and
+      floor(65,536 / {{[32, 40, 48, 64, 72, 96, 128][r] * 64 * Math.pow(2, t)}}) =
+      {{Math.floor(65536 / ([32, 40, 48, 64, 72, 96, 128][r] * 64 * Math.pow(2, t)))}} blocks.
+      Shared memory: {{s > 0 ? 'floor(64 / ' + 8 * s + ') = ' + Math.floor(8 / s) + ' block(s)' : 'none used, so no limit'}}.
+      The minimum is {{Math.min(16 / Math.pow(2, t), 16, Math.floor(65536 / ([32, 40, 48, 64, 72, 96, 128][r] * 64 * Math.pow(2, t))), s > 0 ? Math.floor(8 / s) : 16)}}
+      block(s), so {{Math.min(16 / Math.pow(2, t), 16, Math.floor(65536 / ([32, 40, 48, 64, 72, 96, 128][r] * 64 * Math.pow(2, t))), s > 0 ? Math.floor(8 / s) : 16) * 2 * Math.pow(2, t)}}
+      warps, an occupancy of {{Math.min(16 / Math.pow(2, t), 16, Math.floor(65536 / ([32, 40, 48, 64, 72, 96, 128][r] * 64 * Math.pow(2, t))), s > 0 ? Math.floor(8 / s) : 16) * 2 * Math.pow(2, t) / 32 * 100}}%.
+      (For these register counts the finer allocation rules in the module 3 Theory tab give
+      the same answer.)
+
+  - id: littles_law_threads
+    type: parametric
+    stem_template: >-
+      A GPU's memory system delivers {{B}} GB/s and a load takes about {{L}} ns to return.
+      If every thread keeps exactly one 4-byte load outstanding, how many threads must be
+      waiting on memory at once to sustain that bandwidth?
+    params:
+      B: { min: 300, max: 900, step: 100 }
+      L: { min: 200, max: 500, step: 50 }
+    correct_formula: "B * L / 4"
+    distractor_formulas:
+      - "B * L"
+      - "B * L / 128"
+      - "B * L / 8"
+    answer_suffix: " threads"
+    explanation_template: >-
+      Little's law: bytes in flight = throughput x latency = {{B}} x 10^9 bytes/s x {{L}} x
+      10^-9 s = {{B * L}} bytes. The units cancel neatly: GB/s times ns is bytes. At 4 bytes
+      per thread that is {{B * L}} / 4 = {{B * L / 4}} threads, or about {{Math.round(B * L / 128)}}
+      warps across the whole GPU. The reference card's 448 GB/s at 300 ns needs about 33,600.
+
+  - id: scheduler_warps
+    type: parametric
+    stem_template: >-
+      Model each warp as issuing {{m}} instructions, one per cycle, the last of them a
+      load, and then waiting {{m * q}} cycles for the loaded value before it can issue
+      again. How many warps must one warp scheduler have resident so that it can issue
+      an instruction on every cycle?
+    params:
+      m: { min: 4, max: 24, step: 4 }
+      q: { min: 5, max: 30, step: 5 }
+    correct_formula: "1 + q"
+    distractor_formulas:
+      - "q"
+      - "4 * (1 + q)"
+      - "m * q"
+    answer_suffix: " warps"
+    explanation_template: >-
+      One warp's round lasts {{m}} + {{m * q}} = {{m + m * q}} cycles and fills {{m}} of them
+      with instructions. W warps fill every cycle when W x {{m}} >= {{m + m * q}}, that is
+      W >= 1 + {{m * q}} / {{m}} = {{1 + q}}. That is per scheduler; a Turing SM has four,
+      so the SM would need {{4 * (1 + q)}} warps, {{4 * (1 + q) > 32 ? 'more than the 32 it can hold, so this kernel cannot hide its latency with warps alone' : 'within the 32 it can hold'}}.
+
+  - id: async_timing
+    type: multiple_choice
+    stem: >-
+      You time a kernel with a CPU stopwatch: `t0 = time.perf_counter()`, then the launch,
+      then `t1 = time.perf_counter()`. It reports about 50 µs. GPU events recorded around the
+      same launch report about 2,450 µs. The kernel was already compiled and warmed up.
+      What explains the difference?
+    options:
+      - "The launch is asynchronous: the call returns once the kernel is queued, so the stopwatch measured only the launch call"
+      - "The CPU timer has too little resolution to measure a millisecond-scale kernel"
+      - "GPU events also include the time to copy the arrays over PCIe"
+      - "GPU events run on the GPU's clock, which is slower than the CPU's, so they overstate the time"
+    correct: 0
+    explanation: >-
+      A kernel launch puts the work in the GPU's queue and returns immediately, so the host
+      program keeps running while the GPU works. A stopwatch around the call sees only the
+      queueing. Events are recorded into the same queue as the kernel and timestamped when
+      the GPU reaches them, so the interval between them is the kernel's run time. To time
+      with a CPU stopwatch you would have to synchronize before reading the clock, which
+      then includes the launch overhead as well. No copies happen in a launch: the arrays
+      were already on the device.
+
+  - id: bounds_idle
+    type: parametric
+    stem_template: >-
+      A 1D kernel over n = {{nk * 1000 + 3}} elements is launched with blocks of {{b}} threads, using
+      ceil-division to choose the number of blocks. How many threads in the grid must fail
+      the bounds check `if (i < n)` and do nothing?
+    params:
+      nk: { min: 1, max: 99, step: 1 }
+      b: { min: 128, max: 512, step: 128 }
+    correct_formula: "Math.ceil((nk * 1000 + 3) / b) * b - (nk * 1000 + 3)"
+    distractor_formulas:
+      - "(nk * 1000 + 3) % b"
+      - "b - 1"
+      - "Math.ceil((nk * 1000 + 3) / b) * b - (nk * 1000 + 3) + b"
+    answer_suffix: " threads"
+    explanation_template: >-
+      Ceil-division gives ({{nk * 1000 + 3}} + {{b}} - 1) / {{b}} = {{Math.ceil((nk * 1000 + 3) / b)}} blocks, which is
+      {{Math.ceil((nk * 1000 + 3) / b) * b}} threads. The indices from {{nk * 1000 + 3}} to {{Math.ceil((nk * 1000 + 3) / b) * b - 1}}
+      are past the end: {{Math.ceil((nk * 1000 + 3) / b) * b - (nk * 1000 + 3)}} threads. (n mod b = {{(nk * 1000 + 3) % b}} is the number
+      of elements in the last block, not the idle threads.) Without the check those threads
+      would read and write past the array, which usually corrupts neighbouring memory
+      silently rather than crashing.
+
+  - id: grid_stride_coverage
+    type: parametric
+    stem_template: >-
+      A grid-stride loop, `for (i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x)`,
+      is launched with {{g}} blocks of {{b}} threads over n = {{nk * 1000 + 7}} elements. How
+      many elements does thread 0 of block 0 process?
+    params:
+      g: { min: 4, max: 64, step: 4 }
+      b: { min: 128, max: 512, step: 128 }
+      nk: { min: 100, max: 900, step: 50 }
+    correct_formula: "Math.ceil((nk * 1000 + 7) / (g * b))"
+    distractor_formulas:
+      - "Math.floor((nk * 1000 + 7) / (g * b))"
+      - "Math.ceil((nk * 1000 + 7) / b)"
+      - "Math.ceil((nk * 1000 + 7) / g)"
+    answer_suffix: " elements"
+    explanation_template: >-
+      The stride is the whole grid's thread count, {{g}} x {{b}} = {{g * b}}. Thread 0 of
+      block 0 handles i = 0, {{g * b}}, {{2 * g * b}}, ... for as long as i < {{nk * 1000 + 7}},
+      which is ceil({{nk * 1000 + 7}} / {{g * b}}) = {{Math.ceil((nk * 1000 + 7) / (g * b))}}
+      elements, the last being {{(Math.ceil((nk * 1000 + 7) / (g * b)) - 1) * g * b}}. Every
+      element is covered exactly once whatever the grid size, which is the point of the loop.
+
+  - id: ilp_not_occupancy
+    type: multiple_choice
+    stem: >-
+      A memory-bound copy kernel, one load per thread, runs at full bandwidth with 32
+      resident warps per SM. A change elsewhere in the kernel (a large shared-memory
+      buffer) cuts it to 8 resident warps per SM, and bandwidth falls by more than half.
+      Which change is most likely to win the bandwidth back without restoring occupancy?
+    options:
+      - "Have each thread issue four independent loads before it uses any of them"
+      - "Switch to 32-thread blocks, so that more blocks fit on each SM"
+      - "Add `__syncthreads()` after every load, so the warps stay in step"
+      - "Launch exactly one block per SM with a grid-stride loop"
+    correct: 0
+    explanation: >-
+      What the memory system needs is bytes in flight (Little's law), and warps are only one
+      way to supply them. Four independent loads per thread put four times as many bytes in
+      flight per warp. On the reference card, 8 warps per SM with four loads per thread
+      copied at about 380 GB/s, the same as 32 warps with one. Smaller blocks each still
+      reserve the same shared-memory buffer, so no more of them fit and each brings fewer
+      warps; barriers only make warps wait; one block per SM lowers the number of warps
+      further.
