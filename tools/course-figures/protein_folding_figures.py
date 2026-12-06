@@ -79,7 +79,11 @@ def _finish(fig, name: str, caption: str) -> None:
     """Lay the axes out above a reserved caption band, then write the SVG."""
     lines = caption.count("\n") + 1
     band = 0.05 + 0.045 * lines
-    if not any(getattr(ax, "_diagram", False) for ax in fig.axes):
+    # A figure that sets `_manual_layout` has placed its own axes clear of the
+    # caption band; tight_layout would otherwise ignore an axis-off panel's
+    # text and let it run into the caption.
+    manual = getattr(fig, "_manual_layout", False)
+    if not manual and not any(getattr(ax, "_diagram", False) for ax in fig.axes):
         fig.tight_layout(rect=(0.0, band, 1.0, 1.0))
     fig.text(0.012, 0.012, caption, fontsize=9.5, color=MUTED, va="bottom", linespacing=1.5)
     path = OUT / name
@@ -476,27 +480,31 @@ BLOSUM62 = _blosum62()
 def fig_side_chain_space() -> None:
     fig, (ax, bx) = plt.subplots(1, 2, figsize=(11.6, 4.8))
 
+    # D/N and E/Q share a hydropathy of -3.5 and nearly share a volume, so
+    # their markers are nudged sideways (drawing only; the caption says so).
+    nudge = {"D": 0.30, "N": -0.30, "E": 0.30, "Q": -0.30}
     for letter in AA20:
         cls = AA_CLASS[letter]
+        x = KD_HYDROPATHY[letter] + nudge.get(letter, 0.0)
         ax.scatter(
-            KD_HYDROPATHY[letter], AA_VOLUME[letter], s=340, zorder=3,
+            x, AA_VOLUME[letter], s=340, zorder=3,
             facecolor=CLASS_COLOR[cls], edgecolor="white", linewidth=1.4,
         )
         ax.text(
-            KD_HYDROPATHY[letter], AA_VOLUME[letter], letter, ha="center",
+            x, AA_VOLUME[letter], letter, ha="center",
             va="center", color="white", fontsize=11, fontweight="bold",
             zorder=4,
         )
 
     ax.axvline(0, color=MUTED, linewidth=1.0, linestyle=(0, (5, 3)), zorder=1)
-    ax.text(0.25, 232, "greasy →", color=AMBER, fontsize=10, ha="left")
-    ax.text(-0.25, 232, "← water-loving", color=TEAL, fontsize=10, ha="right")
+    ax.text(0.25, 240, "greasy →", color=AMBER, fontsize=10, ha="left")
+    ax.text(-0.25, 240, "← water-loving", color=TEAL, fontsize=10, ha="right")
 
     for letter, dx, dy, text in [
-        ("G", 0.35, -13, "no side chain at all"),
-        ("P", 0.0, -14, "ring locks the backbone"),
-        ("C", 0.4, -13, "makes disulfides"),
-        ("W", -0.4, 12, "biggest"),
+        ("G", 0.35, -13, "smallest: its side chain is one H"),
+        ("P", -1.15, -17, "ring locks the backbone"),
+        ("C", 0.9, -17, "makes disulfides"),
+        ("W", -1.25, -3, "biggest"),
     ]:
         ax.annotate(
             text, (KD_HYDROPATHY[letter], AA_VOLUME[letter]),
@@ -505,16 +513,17 @@ def fig_side_chain_space() -> None:
         )
 
     ax.set_xlabel("Kyte–Doolittle hydropathy  (positive = hydrophobic)")
-    ax.set_ylabel("side-chain volume  (Å$^3$)")
+    ax.set_ylabel("residue volume  (Å$^3$)")
     ax.set_title("The whole alphabet, on two axes")
     ax.set_xlim(-5.6, 5.6)
-    ax.set_ylim(40, 245)
+    ax.set_ylim(40, 255)
 
     handles = [
         mpatches.Patch(facecolor=CLASS_COLOR[k], edgecolor="white", label=k)
         for k in ["hydrophobic", "polar", "positive", "negative", "special"]
     ]
-    ax.legend(handles=handles, loc="lower left", fontsize=9, framealpha=0.95)
+    # The legend lives in the right panel's empty lower-left corner: both
+    # panels use the same class colours, and the scatter has no free corner.
 
     order = sorted(AA20, key=lambda c: -KD_HYDROPATHY[c])
     values = [KD_HYDROPATHY[c] for c in order]
@@ -526,19 +535,22 @@ def fig_side_chain_space() -> None:
     bx.set_ylabel("hydropathy")
     bx.set_title("Sorted: the core-seeking half and the surface-seeking half")
     bx.text(
-        2.0, 3.3, "buried in the core", color=AMBER, fontsize=10,
+        7.0, 2.4, "buried in the core", color=AMBER, fontsize=10,
         fontweight="bold",
     )
     bx.text(
-        11.4, -4.2, "out on the surface", color=TEAL, fontsize=10,
+        6.7, -2.75, "out on the surface", color=TEAL, fontsize=10,
         fontweight="bold",
     )
+    bx.legend(handles=handles, loc="lower left", fontsize=9, framealpha=0.95,
+              title="class (both panels)", title_fontsize=9)
     bx.set_ylim(-5.4, 5.2)
 
     _finish(
         fig, "01-side-chain-space.svg",
         "Left: every standard residue placed by Kyte–Doolittle hydropathy (1982) against mean residue volume\n"
-        "(Zamyatnin 1972), coloured by the five classes the module names. Right: the same hydropathy values sorted.\n"
+        "(Zamyatnin 1972; backbone included), coloured by the module's five classes; D/N and E/Q, which tie on\n"
+        "hydropathy, are nudged apart. Right: the same hydropathy values sorted.\n"
         "The split at zero is the whole hydrophobic-core rule — it is one number per letter, and nothing else.",
     )
 
@@ -761,11 +773,18 @@ def fig_ramachandran() -> None:
     ax.contour(grid, grid, glycine, levels=[0.0], colors=[VIOLET],
                linewidths=1.1, linestyles="dashed")
 
+    # The canonical left-handed helix (+57, +47) sits a few hundredths of an
+    # angstrom past the outer limit for alanine but inside glycine's region,
+    # which is why the residues found there are mostly Gly. The label says so,
+    # with the overlap computed rather than asserted.
+    left_overlap = _worst_clash(57.0, 47.0, _CONTACT_OUTER)
+    left_label = (f"left-handed helix\n{left_overlap:.2f} Å clash for Ala,\n"
+                  "open to Gly" if left_overlap > 0 else "left-handed helix")
     for phi, psi, name, color, dx, dy in [
         (-57, -47, "α-helix", RED, 62, -22),
         (-139, 135, "β-sheet", GREEN, -8, -42),
-        (-79, 149, "polyproline II", ORANGE, 66, 18),
-        (57, 47, "left-handed helix", PINK, 62, 48),
+        (-79, 149, "polyproline II", ORANGE, 70, 2),
+        (57, 47, left_label, PINK, 62, 62),
     ]:
         ax.scatter([phi], [psi], s=80, color=color, zorder=6,
                    edgecolor="white", linewidth=1.2)
@@ -834,8 +853,8 @@ def fig_ramachandran() -> None:
     _finish(
         fig, "02-ramachandran.svg",
         "Left: computed, not copied. At every (φ, ψ) on a 1° grid an Ala dipeptide is built from standard bond\n"
-        "geometry and scored against Ramachandran's own 1963 contact distances — dark is normally allowed, pale\n"
-        "is the outer limit, dashed is glycine with its Cβ removed. Right: the wheel, from the 100° twist alone.",
+        "geometry and scored against Ramachandran's outer-limit contact distances (1963). Blue is allowed for a\n"
+        "residue with a Cβ; pale violet, inside the dashed line, is reachable only by glycine. Right: the 100° twist alone.",
     )
 
 
@@ -860,7 +879,8 @@ def fig_folding_funnel() -> None:
         offset = rng.uniform(-0.92, 0.92)
         wander = np.cumsum(rng.normal(0, 0.012, q.size))
         wander -= np.linspace(0, wander[-1], q.size)
-        path = (offset + wander) * width
+        # Keep every trajectory inside the funnel it is meant to run down.
+        path = np.clip((offset + wander) * width, -0.97 * width, 0.97 * width)
         rugged = (
             0.30 * np.sin(rng.uniform(9, 23) * q + rng.uniform(0, 6))
             + 0.14 * np.sin(rng.uniform(30, 50) * q)
@@ -1080,7 +1100,7 @@ def fig_alignment_dp() -> None:
     fig = plt.figure(figsize=(12.2, 5.6))
     grid_spec = fig.add_gridspec(
         2, 2, width_ratios=[1.25, 1.0], height_ratios=[1.0, 1.1],
-        wspace=0.20, hspace=0.42,
+        wspace=0.34, hspace=0.42,
     )
     ax = fig.add_subplot(grid_spec[:, 0])
     bx = fig.add_subplot(grid_spec[0, 1])
@@ -1111,16 +1131,24 @@ def fig_alignment_dp() -> None:
     bx.set_xlim(0, 1)
     bx.set_ylim(0, 1)
     marks = "".join(
-        "|" if x == y else (" " if "-" in (x, y) else ":")
+        "|" if x == y else (
+            " " if "-" in (x, y) or BLOSUM62[(x, y)] <= 0 else ":")
         for x, y in zip(top, bottom)
     )
     bx.text(0.0, 1.0, "The alignment that falls out", fontsize=11.5,
             color=INK, va="top")
+    # One text element per character at a fixed pitch, so the columns line
+    # up whatever font the browser substitutes; the SVG keeps text as text
+    # and a named monospace face may not exist on the reader's machine.
+    pitch = 1.0 / len(top)
     for row, (text, color) in enumerate([
         (top, INK), (marks, MUTED), (bottom, INK),
     ]):
-        bx.text(0.0, 0.70 - 0.17 * row, text, family="DejaVu Sans Mono",
-                fontsize=8.6, color=color, va="top")
+        for k, char in enumerate(text):
+            if char != " ":
+                bx.text((k + 0.5) * pitch, 0.70 - 0.15 * row, char,
+                        fontsize=8.6, color=color, va="center",
+                        ha="center")
     identities = sum(1 for x, y in zip(top, bottom) if x == y)
     bx.text(
         0.0, 0.12,
@@ -1134,11 +1162,17 @@ def fig_alignment_dp() -> None:
     pairs = [("W", "W"), ("K", "R"), ("L", "I"), ("V", "A"), ("W", "D"),
              ("G", "W")]
     heights = [BLOSUM62[p] for p in pairs]
-    cx.bar(
+    bars = cx.bar(
         [f"{x}↔{y}" for x, y in pairs], heights,
-        color=[GREEN if h > 0 else RED for h in heights],
+        color=[GREEN if h > 0 else (MUTED if h == 0 else RED) for h in heights],
         edgecolor="white", linewidth=0.8,
     )
+    for bar, h in zip(bars, heights):
+        cx.text(bar.get_x() + bar.get_width() / 2,
+                h + (0.5 if h >= 0 else -0.5), f"{h:+d}" if h else "0",
+                ha="center", va="bottom" if h >= 0 else "top", fontsize=9,
+                color=INK)
+    cx.set_ylim(min(heights) - 2.5, max(heights) + 2.5)
     cx.axhline(0, color=MUTED, linewidth=1.0)
     cx.set_ylabel("BLOSUM62", fontsize=9.5)
     cx.tick_params(labelsize=9)
@@ -1176,58 +1210,64 @@ def _column_entropy(column: str) -> float:
 
 def fig_conservation() -> None:
     columns = ["".join(row[i] for row in MSA) for i in range(len(MSA[0]))]
-    entropy = [_column_entropy(c) for c in columns]
+    # abs() turns the -0.0 a zero-entropy column produces into a printable 0.
+    entropy = [abs(_column_entropy(c)) for c in columns]
     ceiling = math.log2(len(MSA))
 
-    fig = plt.figure(figsize=(11.6, 5.6))
-    grid_spec = fig.add_gridspec(2, 1, height_ratios=[1.0, 1.15], hspace=0.38)
+    fig = plt.figure(figsize=(11.6, 6.0))
+    grid_spec = fig.add_gridspec(2, 1, height_ratios=[1.0, 1.15], hspace=0.30)
     ax = fig.add_subplot(grid_spec[0])
     bx = fig.add_subplot(grid_spec[1])
 
-    positions = np.arange(1, len(columns) + 1)
+    # Columns are numbered from 0, exactly as the module 07 exercise prints
+    # them ("Col 13 ... W"), so the figure and the learner's output agree.
+    # Both panels share one x coordinate per column so bars sit over letters.
+    positions = np.arange(len(columns))
+    span = (-0.6, len(columns) - 0.4)
     colors = [GREEN if h == 0 else (AMBER if h < 1.0 else RED) for h in entropy]
     ax.bar(positions, entropy, color=colors, edgecolor="white", linewidth=0.8)
     ax.axhline(ceiling, color=MUTED, linewidth=1.1, linestyle=(0, (5, 3)))
-    ax.text(len(columns) + 0.1, ceiling, f"  {ceiling:.2f} bits =\n  all six differ",
-            fontsize=9, color=MUTED, va="center")
+    ax.text(span[1] - 0.2, ceiling - 0.08,
+            f"{ceiling:.2f} bits = all six residues differ",
+            fontsize=9, color=MUTED, va="top", ha="right")
     ax.set_xticks(positions)
     ax.set_ylabel("Shannon entropy  (bits)")
-    ax.set_xlabel("alignment column")
+    ax.set_xlabel("column index  (from 0, as the exercise prints it)")
     ax.set_title("Six globin fragments: which columns refuse to change")
-    ax.set_xlim(0.3, len(columns) + 2.6)
-    ax.set_ylim(0, ceiling + 0.35)
+    ax.set_xlim(*span)
+    ax.set_ylim(0, ceiling + 0.3)
 
     invariant = [i for i, h in enumerate(entropy) if h == 0.0]
     ax.text(
-        1.0, ceiling * 0.78,
+        -0.3, ceiling - 0.08,
         f"{len(invariant)} of {len(columns)} columns are perfectly conserved",
-        fontsize=9.5, color=GREEN,
+        fontsize=9.5, color=GREEN, va="top",
     )
 
     # The alignment itself, coloured by whether the residue is the column's
     # consensus, so the eye can find the conserved spine without counting.
     bx.axis("off")
-    bx.set_xlim(0, len(columns) + 1)
-    bx.set_ylim(-1.4, len(MSA) + 0.3)
+    bx.set_xlim(*span)
+    bx.set_ylim(-1.4, len(MSA) - 0.4)
     for row, sequence in enumerate(MSA):
         y = len(MSA) - row - 1
-        bx.text(-0.2, y, f"seq{row + 1}", ha="right", va="center",
+        bx.text(-0.7, y, f"seq{row + 1}", ha="right", va="center",
                 fontsize=9, color=MUTED)
         for i, letter in enumerate(sequence):
             consensus = max(set(columns[i]), key=columns[i].count)
             conserved = entropy[i] == 0.0
             bx.add_patch(mpatches.Rectangle(
-                (i + 0.55, y - 0.42), 0.9, 0.84, linewidth=0,
+                (i - 0.45, y - 0.42), 0.9, 0.84, linewidth=0,
                 facecolor="#dcfce7" if conserved
                 else ("#fef3c7" if letter == consensus else "#fee2e2"),
             ))
-            bx.text(i + 1.0, y, letter, ha="center", va="center", fontsize=9.5,
+            bx.text(i, y, letter, ha="center", va="center", fontsize=9.5,
                     color=INK if letter == consensus else RED,
                     fontweight="bold" if conserved else "normal")
     for i, h in enumerate(entropy):
-        bx.text(i + 1.0, -0.85, f"{h:.1f}", ha="center", va="center",
-                fontsize=7.5, color=MUTED, rotation=90)
-    bx.text(-0.2, -0.85, "bits", ha="right", va="center", fontsize=8,
+        bx.text(i, -0.85, f"{h:.2f}", ha="center", va="center",
+                fontsize=8, color=MUTED)
+    bx.text(-0.7, -0.85, "bits", ha="right", va="center", fontsize=8.5,
             color=MUTED)
 
     _finish(
@@ -1251,11 +1291,15 @@ def fig_attention_lookup() -> None:
     hand-written substitution table and an attention head is where the score
     came from and how sharp the softmax is.
     """
-    query = "W"
-    keys = list("WYFLHMKDG")
+    # Isoleucine rather than tryptophan: W scores itself 11, which drowns
+    # every other key at any temperature and hides the effect being shown.
+    # I's row is graded (I 4, V 3, L 2, M 1, F 0, ...), so the three
+    # temperatures visibly differ.
+    query = "I"
+    keys = list("IVLMFYTKD")
     scores = np.array([float(BLOSUM62[(query, k)]) for k in keys])
 
-    fig, (ax, bx, cx) = plt.subplots(1, 3, figsize=(12.6, 4.4))
+    fig, (ax, bx, cx) = plt.subplots(1, 3, figsize=(13.4, 4.8))
 
     ax.barh(range(len(keys)), scores,
             color=[GREEN if s > 0 else RED for s in scores],
@@ -1265,7 +1309,8 @@ def fig_attention_lookup() -> None:
     ax.invert_yaxis()
     ax.axvline(0, color=MUTED, linewidth=1.0)
     ax.set_xlabel("raw score  $q \\cdot k$")
-    ax.set_title(f"Step 1: score the query '{query}' against every key")
+    ax.set_title(f"Step 1: score query {query} ({AA_NAME[query]})\nagainst every key",
+                 fontsize=11)
 
     for temperature, color, label in [
         (0.5, RED, "τ = 0.5  (sharp)"),
@@ -1275,13 +1320,13 @@ def fig_attention_lookup() -> None:
         weights = np.exp(scores / temperature)
         weights /= weights.sum()
         bx.plot(range(len(keys)), weights, "o-", color=color, linewidth=1.9,
-                markersize=6, label=label)
+                markersize=6, label=f"{label}: {weights[0]:.2f} on {query}")
     bx.set_xticks(range(len(keys)))
     bx.set_xticklabels(keys)
     bx.set_ylabel("attention weight")
     bx.set_xlabel("key residue")
-    bx.set_title("Step 2: softmax — and the temperature is the whole story")
-    bx.legend(fontsize=9, loc="upper right")
+    bx.set_title("Step 2: softmax at three temperatures", fontsize=11)
+    bx.legend(fontsize=8.5, loc="upper right")
     bx.set_ylim(0, 1.05)
 
     # The third panel: the same operation applied to every query at once is
@@ -1296,7 +1341,8 @@ def fig_attention_lookup() -> None:
     cx.set_xticklabels(list(AA20), fontsize=8)
     cx.set_yticks(range(20))
     cx.set_yticklabels(list(AA20), fontsize=8)
-    cx.set_title("All 20 queries at once: a fixed attention matrix")
+    cx.set_title("Step 3: all 20 queries at once,\na fixed attention matrix (τ = 1)",
+                 fontsize=11)
     cx.grid(False)
     fig.colorbar(image, ax=cx, fraction=0.046, pad=0.02, label="weight")
 
@@ -1314,9 +1360,9 @@ def fig_attention_lookup() -> None:
 
 
 def fig_masked_prediction() -> None:
-    fig = plt.figure(figsize=(12.0, 4.4))
-    grid_spec = fig.add_gridspec(1, 3, width_ratios=[1.35, 1.0, 1.0],
-                                 wspace=0.34)
+    fig = plt.figure(figsize=(12.4, 5.0))
+    grid_spec = fig.add_gridspec(1, 3, width_ratios=[1.45, 1.0, 1.0],
+                                 wspace=0.36)
     ax = fig.add_subplot(grid_spec[0])
     bx = fig.add_subplot(grid_spec[1])
     cx = fig.add_subplot(grid_spec[2])
@@ -1325,40 +1371,46 @@ def fig_masked_prediction() -> None:
     ax.axis("off")
     ax.set_xlim(0, 100)
     ax.set_ylim(0, 100)
-    ax.add_patch(mpatches.Rectangle((2, 74), 96, 15, facecolor=WASH,
+    ax.add_patch(mpatches.Rectangle((2, 72), 96, 14, facecolor=WASH,
                                     edgecolor=MUTED, linewidth=1.0))
-    ax.add_patch(mpatches.Rectangle((2, 74), 96 * 0.15, 15,
+    ax.add_patch(mpatches.Rectangle((2, 72), 96 * 0.15, 14,
                                     facecolor="#c7b6ea", edgecolor=VIOLET,
                                     linewidth=1.2))
-    ax.text(50, 95, "every training sequence", ha="center", fontsize=10.5,
+    ax.text(50, 90, "every training sequence", ha="center", fontsize=10.5,
             color=INK)
-    ax.text(9.2, 70, "15% chosen", ha="center", fontsize=9.5, color=VIOLET,
+    ax.text(2, 68, "15% chosen", ha="left", fontsize=9.5, color=VIOLET,
             va="top")
-    ax.text(62, 70, "85% left alone — no loss on these", ha="center",
+    ax.text(98, 68, "85% left alone: no loss on these", ha="right",
             fontsize=9.5, color=MUTED, va="top")
 
-    splits = [(0.80, "→ <mask>", VIOLET),
-              (0.10, "→ random residue", AMBER),
-              (0.10, "→ unchanged", TEAL)]
+    splits = [(0.80, "replaced by <mask>", VIOLET),
+              (0.10, "replaced by a random residue", AMBER),
+              (0.10, "left unchanged", TEAL)]
+    ax.text(13, 55, "of the chosen 15%:", ha="left", fontsize=9.5, color=INK)
     x = 2.0
     for share, label, color in splits:
         width = 96 * share
-        ax.add_patch(mpatches.Rectangle((x, 30), width, 16, facecolor=color,
+        ax.add_patch(mpatches.Rectangle((x, 32), width, 14, facecolor=color,
                                         alpha=0.25, edgecolor=color,
                                         linewidth=1.2))
-        ax.text(x + width / 2, 38, f"{share:.0%}", ha="center", va="center",
-                fontsize=11, color=color, fontweight="bold")
         x += width
-    ax.annotate("", xy=(18, 48), xytext=(9.2, 63),
+    ax.text(2 + 96 * 0.40, 39, "80%", ha="center", va="center",
+            fontsize=11, color=VIOLET, fontweight="bold")
+    ax.annotate("", xy=(9.2, 47), xytext=(9.2, 64),
                 arrowprops=dict(arrowstyle="-|>", color=VIOLET, linewidth=1.2))
-    ax.text(50, 58, "of the chosen 15%:", ha="center", fontsize=9.5, color=INK)
     for i, (share, label, color) in enumerate(splits):
-        ax.text(6, 20 - 7.5 * i, f"{share:.0%}  {label}", ha="left",
+        ax.add_patch(mpatches.Rectangle((2, 21 - 9 * i), 4, 4.5,
+                                        facecolor=color, alpha=0.25,
+                                        edgecolor=color, linewidth=1.0))
+        ax.text(8, 23.2 - 9 * i, f"{share:.0%}  {label}", ha="left",
                 va="center", fontsize=9.5, color=color)
     ax.set_title("The recipe, drawn to scale", loc="left")
+    fig.subplots_adjust(left=0.02, right=0.985, top=0.88, bottom=0.30)
+    fig._manual_layout = True
 
     # Middle and right: a conserved column is easy, a variable one is not.
-    # Both distributions are real columns of the module 07 alignment.
+    # Both distributions are real columns of the module 07 alignment, and the
+    # column numbers are the 0-based indices that module's exercise prints.
     columns = ["".join(row[i] for row in MSA) for i in range(len(MSA[0]))]
     for panel, index in [(bx, 13), (cx, 4)]:
         column = columns[index]
@@ -1367,8 +1419,9 @@ def fig_masked_prediction() -> None:
                   for letter in sorted(set(column))}
         panel.bar(list(counts), list(counts.values()), color=VIOLET,
                   edgecolor="white", linewidth=1.0, width=0.62)
-        panel.set_ylim(0, 1.24)
+        panel.set_ylim(0, 1.1)
         panel.set_ylabel("frequency in the family")
+        panel.set_xlabel("residue in this column")
         easy = entropy < 0.5
         panel.set_title(
             f"column {index}: {entropy:.2f} bits\n"
@@ -1380,9 +1433,9 @@ def fig_masked_prediction() -> None:
     _finish(
         fig, "11-masked-prediction.svg",
         "Left: BERT's masking recipe, which ESM-2 inherits, bars at their true proportions. The random and\n"
-        "unchanged slices exist so the model cannot learn that only <mask> positions matter — at inference there\n"
-        "is no mask anywhere. Middle and right: two real columns of the module 07 alignment. Perplexity never\n"
-        "reaches 1 because the right-hand kind of column exists; some of the target is not knowable from context.",
+        "unchanged slices exist so the model cannot learn that only <mask> positions matter: at inference there\n"
+        "is no mask anywhere. Middle and right: two real columns of the module 07 alignment, numbered from 0 as\n"
+        "its exercise prints them. Perplexity never reaches 1 because the right-hand kind of column exists.",
     )
 
 
@@ -1429,21 +1482,25 @@ def fig_esm2_family() -> None:
         bx.plot(index, params * bytes_each / 1e9, "o-", color=color,
                 linewidth=2.0, markersize=6, label=label)
     bx.axhline(24, color=MUTED, linewidth=1.2, linestyle=(0, (5, 3)))
-    bx.text(0.05, 26, "a 24 GB desktop card", fontsize=9, color=MUTED)
+    bx.text(0.0, 30, "a 24 GB desktop card", fontsize=9, color=MUTED)
     bx.set_yscale("log")
     bx.set_xticks(index)
     bx.set_xticklabels(names)
     bx.set_ylabel("weights alone  (GB)")
     bx.set_title("Where each model stops fitting on your desk")
-    bx.legend(fontsize=9, loc="upper left")
+    bx.legend(fontsize=9, loc="lower right")
 
     # Attention is quadratic in length; the FFN is not. For a protein
     # language model the crossover lands inside the range of real proteins.
+    # Per layer, in multiply-accumulates: the scores QK^T and the weighted
+    # sum AV cost L^2 d each (2 L^2 d), and the 4d^2 attention projections plus
+    # the 8d^2 FFN cost 12 d^2 per residue (12 L d^2). Both counted the same
+    # way, so the share is L / (L + 6d); the layer count cancels.
     lengths = np.arange(50, 3001, 10)
-    for name, n_layers, dim, _heads, _params in ESM2[2:]:
-        attention = 4 * n_layers * lengths ** 2 * dim
-        feedforward = 12 * n_layers * lengths * dim ** 2
-        cx.plot(lengths, attention / (attention + feedforward),
+    for name, _layers, dim, _heads, _params in ESM2[2:]:
+        attention = 2 * lengths ** 2 * dim
+        linear = 12 * lengths * dim ** 2
+        cx.plot(lengths, attention / (attention + linear),
                 linewidth=2.0, label=f"ESM-2 {name}")
     cx.axvline(350, color=MUTED, linewidth=1.1, linestyle=(0, (5, 3)))
     cx.text(365, 0.62, "median protein\n≈ 350 residues", fontsize=9,
@@ -1457,7 +1514,8 @@ def fig_esm2_family() -> None:
     _finish(
         fig, "13-esm2-family.svg",
         "Left: the published ESM-2 configurations. Middle: bytes per parameter times parameter count — arithmetic,\n"
-        "not a benchmark. Right: the ratio 4Ld·L² / (4Ld·L² + 12Ld²·L) from the module's own FLOP accounting.\n"
+        "not a benchmark. Right: per layer, 2L²d / (2L²d + 12Ld²) = L / (L + 6d), for L residues and width d, from the\n"
+        "4d² + 8d² weights per layer theory.md counts (multiply-accumulates in both terms; the layer count cancels).\n"
         "For sequences the length of real proteins, a protein language model is a width problem, not a length one.",
     )
 
@@ -1524,34 +1582,72 @@ def fig_evoformer_block() -> None:
 # ==========================================================================
 
 
-def fig_evoformer_cost() -> None:
-    lengths = np.arange(50, 1201, 10)
-    depth, c_m, c_z, heads, head_dim = 512, 256, 128, 8, 32
+def _evoformer_block_flops(length, depth: int = 512) -> dict:
+    """FLOPs per Evoformer block, operation by operation (2 FLOPs per MAC).
 
-    row_attention = depth * lengths ** 2 * head_dim * heads * 4.0
-    column_attention = lengths * depth ** 2 * head_dim * heads * 4.0
-    msa_transition = depth * lengths * c_m * 4 * c_m * 4.0
-    outer_product = depth * lengths ** 2 * 32 * c_z * 4.0
-    triangle = lengths ** 3 * c_z * 4.0 * 4  # four triangular operations
+    Shapes are the AlphaFold2 defaults (supplement, Algorithms 6-15; the
+    public config.py): c_m = 256, c_z = 128; MSA attention 8 heads of 32;
+    outer product mean c = 32; triangular multiplication c = 128; triangular
+    attention 4 heads of 32; both transitions widen by 4. LayerNorms,
+    softmaxes and gates' elementwise work are ignored — they are linear in
+    the tensor sizes and small next to the matmuls.
+    """
+    L = np.asarray(length, dtype=float)
+    S, c_m, c_z = float(depth), 256.0, 128.0
+    proj_m = 5 * c_m * c_m  # q, k, v, gate and output projections, per MSA entry
+    proj_z = 5 * c_z * c_z  # the same five, per pair entry
+    return {
+        # Algorithm 7: projections, a pair bias (c_z -> 8 heads), and the
+        # (S, L, L) score and weighted-sum contractions, 8 heads x 32 = 256.
+        "row": 2 * (S * L * proj_m + L * L * c_z * 8 + 2 * S * L * L * 256),
+        # Algorithm 8: the same projections; scores are (L, S, S).
+        "col": 2 * (S * L * proj_m + 2 * L * S * S * 256),
+        # Algorithm 9: c_m -> 4 c_m -> c_m.
+        "msa_transition": 2 * (S * L * 2 * c_m * 4 * c_m),
+        # Algorithm 10: project to 32 channels, sum outer products over S
+        # for every (i, j), then project the flattened 32 x 32 to c_z.
+        "opm": 2 * (S * L * 2 * c_m * 32 + S * L * L * 32 * 32
+                    + L * L * 32 * 32 * c_z),
+        # Algorithms 11-14: two multiplicative updates (six c_z x c_z
+        # projections and one L^3 c contraction each) and two triangular
+        # attentions (five projections, L^3 scores and L^3 weighted sums).
+        "triangle": 2 * (2 * (L * L * 6 * c_z * c_z + L ** 3 * c_z)
+                         + 2 * (L * L * (proj_z + c_z * 4) + 2 * L ** 3 * c_z)),
+        # Algorithm 15: c_z -> 4 c_z -> c_z.
+        "pair_transition": 2 * (L * L * 2 * c_z * 4 * c_z),
+    }
+
+
+def fig_evoformer_cost() -> None:
+    lengths = np.arange(50, 2001, 10)
+    flops = _evoformer_block_flops(lengths)
 
     terms = [
-        ("triangular updates  $O(L^3 c_z)$", triangle, RED),
-        ("row attention  $O(S L^2)$", row_attention, BLUE),
-        ("outer product mean  $O(S L^2)$", outer_product, AMBER),
-        ("column attention  $O(L S^2)$", column_attention, GREEN),
-        ("MSA transition  $O(S L c_m^2)$", msa_transition, VIOLET),
+        ("triangular ops (4)  $O(L^3 c_z)$", flops["triangle"], RED),
+        ("outer product mean  $O(S L^2)$", flops["opm"], AMBER),
+        ("row attention  $O(S L^2)$", flops["row"], BLUE),
+        ("column attention  $O(L S^2)$", flops["col"], GREEN),
+        ("MSA transition  $O(S L c_m^2)$", flops["msa_transition"], VIOLET),
+        ("pair transition  $O(L^2 c_z^2)$", flops["pair_transition"], TEAL),
     ]
 
-    fig, (ax, bx) = plt.subplots(1, 2, figsize=(11.6, 4.6))
+    fig, (ax, bx) = plt.subplots(1, 2, figsize=(11.6, 4.8))
 
     for label, cost, color in terms:
         ax.loglog(lengths, cost / 1e9, color=color, linewidth=2.0, label=label)
     ax.set_xlabel("sequence length  (residues)")
     ax.set_ylabel("GFLOPs per Evoformer block")
-    ax.set_title("Every term, one block, MSA depth 512")
+    ax.set_title("Every operation, one block, MSA depth 512")
     ax.legend(fontsize=8.5, loc="upper left")
 
+    others = np.max([c for _, c, _ in terms[1:]], axis=0)
+    largest = int(lengths[np.argmax(flops["triangle"] > others)])
     total = sum(cost for _, cost, _ in terms)
+    half = int(lengths[np.argmax(flops["triangle"] > 0.5 * total)])
+    ax.axvline(largest, color=INK, linewidth=1.0, linestyle=(0, (5, 3)))
+    ax.text(largest * 1.06, 3.0, f"~{largest}: triangular ops\nbecome the largest term",
+            fontsize=9, color=INK)
+
     bottom = np.zeros_like(lengths, dtype=float)
     for label, cost, color in terms:
         share = cost / total
@@ -1560,22 +1656,21 @@ def fig_evoformer_cost() -> None:
         bottom += share
     bx.set_xlabel("sequence length  (residues)")
     bx.set_ylabel("share of a block's FLOPs")
-    bx.set_title("The cubic term eats the budget")
-    bx.set_xlim(50, 1200)
+    bx.set_title("The cubic share grows, slowly, at S = 512")
+    bx.set_xlim(50, 2000)
     bx.set_ylim(0, 1)
-    bx.legend(fontsize=8.5, loc="center left", framealpha=0.92)
-
-    crossover = lengths[np.argmax(triangle > row_attention)]
-    bx.axvline(crossover, color=INK, linewidth=1.2, linestyle=(0, (5, 3)))
-    bx.text(crossover + 20, 0.06,
-            f"past ~{crossover} residues the\ntriangle ops dominate",
-            fontsize=9, color=INK)
+    # Same colours as the left panel, whose legend names them.
+    for x, text in [(largest, f"{largest}: largest\nsingle term"),
+                    (half, f"{half}: half\nthe block")]:
+        bx.axvline(x, color=INK, linewidth=1.2, linestyle=(0, (5, 3)))
+        bx.text(x - 25, 0.04, text, fontsize=9, color="white", ha="right",
+                va="bottom", fontweight="bold")
 
     _finish(
         fig, "15-evoformer-cost.svg",
-        "Computed from the shapes the module states — S = 512, c_m = 256, c_z = 128, 8 heads of width 32 — and\n"
-        "counting two FLOPs per multiply-accumulate. Nothing here is timed on hardware; it is the arithmetic that\n"
-        "explains why AlphaFold2 crops long targets and why the triangular operations are the memory story.",
+        "Counted from AlphaFold2's default shapes — S = 512, c_m = 256, c_z = 128, 8 MSA heads and 4 triangle heads of\n"
+        "width 32, outer-product channels 32 — at two FLOPs per multiply-accumulate, projections included. Not timed on\n"
+        f"hardware. The triangular ops overtake every other term near {largest} residues but pass half the block only near {half:,}.",
     )
 
 
@@ -1726,8 +1821,10 @@ def fig_structure_metrics() -> None:
     native = _reference_backbone()
     length = len(native)
 
-    # (a) every atom a little wrong
-    jittered = native + rng.normal(0.0, 1.15, native.shape)
+    # (a) every atom about 1 Å wrong: isotropic Gaussian noise with
+    # sigma = 1/sqrt(3) per axis gives a root-mean-square 3-D displacement of
+    # exactly 1 Å, so the label and the measured RMSD agree.
+    jittered = native + rng.normal(0.0, 1.0 / math.sqrt(3.0), native.shape)
 
     # (b) both halves perfect, hinged 30 degrees apart at the linker
     hinged = native.copy()
@@ -1747,7 +1844,7 @@ def fig_structure_metrics() -> None:
     )
 
     cases = [
-        ("every atom\n1 Å off", "1 Å noise", jittered, BLUE),
+        ("every atom\n~1 Å off", "1 Å noise", jittered, BLUE),
         ("two rigid halves,\n30° hinge", "hinge", hinged, AMBER),
         ("perfect fold,\n20-residue tail loose", "loose tail", tail, RED),
     ]
@@ -1935,17 +2032,24 @@ def fig_scoring_schemes() -> None:
 
 
 def fig_proteinmpnn() -> None:
-    fig = plt.figure(figsize=(11.8, 4.8))
-    grid_spec = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.15], wspace=0.24)
+    fig = plt.figure(figsize=(11.8, 5.0))
+    grid_spec = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.0], wspace=0.16)
     ax = fig.add_subplot(grid_spec[0])
     bx = fig.add_subplot(grid_spec[1])
 
-    # Left: the k-nearest-neighbour graph ProteinMPNN actually encodes.
+    # Left: the k-nearest-neighbour graph ProteinMPNN actually encodes, on a
+    # 60-residue helical hairpin cut from the shared reference backbone
+    # (residues 24-83: half of each helix and the linker). Neighbours are
+    # found in 3-D; the drawing lays the helix axis horizontally, plotting
+    # z across and x up, so the panel is wide rather than a thin column.
     rng = np.random.default_rng(21)
-    backbone = _reference_backbone(60)[:, [0, 2]]
-    k = 6
-    distances = np.linalg.norm(backbone[:, None] - backbone[None, :], axis=-1)
+    coords = _reference_backbone()[24:84]
+    # The released model uses k = 48; 12 is drawn so the edges stay legible
+    # while still reaching across the 12 Å between the two helices.
+    k = 12
+    distances = np.linalg.norm(coords[:, None] - coords[None, :], axis=-1)
     np.fill_diagonal(distances, np.inf)
+    backbone = coords[:, [2, 0]]
     for i in range(len(backbone)):
         for j in np.argsort(distances[i])[:k]:
             ax.plot([backbone[i, 0], backbone[j, 0]],
@@ -1958,12 +2062,16 @@ def fig_proteinmpnn() -> None:
     ax.set_aspect("equal")
     ax.set_xticks([])
     ax.set_yticks([])
+    ax.grid(False)
     ax.set_title("The input is a graph, not a sequence", loc="left")
+    low = backbone[:, 1].min()
+    ax.set_ylim(low - 16.0, backbone[:, 1].max() + 3.0)
     ax.text(
-        0.02, 0.02,
-        f"each residue joined to its {k} nearest neighbours in space —\n"
-        "edges carry distances, not residue identities, which is why\n"
-        "the encoder cannot cheat by reading the original sequence",
+        0.03, 0.03,
+        f"Each residue is joined to its {k} nearest neighbours in\n"
+        "space (ProteinMPNN itself uses 48), across the hairpin as\n"
+        "well as along it. Edges carry distances, not residue\n"
+        "identities, so the encoder cannot read the sequence.",
         transform=ax.transAxes, fontsize=9, color=MUTED, va="bottom",
     )
 
@@ -1972,7 +2080,7 @@ def fig_proteinmpnn() -> None:
     order = rng.permutation(positions)
     bx.bar(positions, order, color=VIOLET, edgecolor="white", linewidth=0.8)
     bx.set_xlabel("residue position along the chain")
-    bx.set_ylabel("when it gets decoded")
+    bx.set_ylabel("decoding step  (1 = first)")
     bx.set_title("Decoding order is random, and that is the feature",
                  loc="left")
     bx.text(
@@ -1984,8 +2092,11 @@ def fig_proteinmpnn() -> None:
         "inverse-folding model into a design tool.",
         transform=bx.transAxes, fontsize=9.2, color=MUTED, ha="center",
         va="top",
+        bbox=dict(facecolor=BG, edgecolor="none", pad=2.0),
     )
-    bx.set_ylim(0, 40)
+    bx.set_ylim(0, 46)
+    fig.subplots_adjust(left=0.02, right=0.985, top=0.92, bottom=0.27)
+    fig._manual_layout = True
 
     _finish(
         fig, "21-proteinmpnn.svg",
@@ -2082,8 +2193,11 @@ def fig_campaign_rounds() -> None:
             best[trial, 0] = 1.0
         return best.mean(axis=0)
 
-    directed = campaign(0.01, 0.10)
-    guided = campaign(0.18, 0.14)
+    # One gain scale for every campaign in both panels, so the two panels
+    # describe the same model and differ only in the hit rate.
+    gain_scale = 0.12
+    directed = campaign(0.01, gain_scale)
+    guided = campaign(0.18, gain_scale)
 
     fig, (ax, bx) = plt.subplots(1, 2, figsize=(11.6, 4.4))
 
@@ -2110,30 +2224,48 @@ def fig_campaign_rounds() -> None:
 
     # The second panel is the honest caveat: it is the hit rate that matters,
     # and the hit rate is the thing the model has to earn.
-    rates = np.linspace(0.005, 0.35, 60)
-    finals = [campaign(r, 0.12)[-1] for r in rates]
-    bx.plot(rates * 100, finals, color=BLUE, linewidth=2.2)
+    rates = np.linspace(0.005, 0.35, 70)
+    finals = np.array([campaign(r, gain_scale)[-1] for r in rates])
+    bx.semilogy(rates * 100, finals, color=BLUE, linewidth=2.2)
     bx.set_xlabel("share of proposed variants that improve  (%)")
-    bx.set_ylabel(f"best variant after {rounds} rounds")
+    bx.set_ylabel(f"best variant after {rounds} rounds  (log scale)")
     bx.set_title("Everything depends on one number")
-    bx.axvline(1, color=MUTED, linewidth=1.1, linestyle=(0, (5, 3)))
-    bx.text(1.8, max(finals) * 0.30, "random\nmutagenesis", fontsize=9,
-            color=MUTED)
+    bx.set_yticks([1, 2, 5, 10, 20, 30])
+    bx.set_yticklabels(["1×", "2×", "5×", "10×", "20×", "30×"])
+    bx.minorticks_off()
+    bx.set_ylim(1, 35)
+
+    def at(rate: float) -> float:
+        return float(campaign(rate, gain_scale)[-1])
+
+    # The two steps the module's prose compares, measured on the same model.
+    for lo, hi, color, dx, dy in [(0.01, 0.05, VIOLET, 1.5, 0.62),
+                                  (0.20, 0.35, AMBER, -2.0, 0.66)]:
+        a, b = at(lo), at(hi)
+        bx.plot([lo * 100, hi * 100], [a, b], "o", color=color, markersize=7,
+                zorder=5)
+        bx.annotate("", (hi * 100, b), xytext=(lo * 100, a),
+                    arrowprops=dict(arrowstyle="-|>", color=color,
+                                    linewidth=1.4))
+        bx.text((lo + hi) * 50 + dx, (a * b) ** 0.5 * dy,
+                f"{lo:.0%} → {hi:.0%}:  × {b / a:.1f}", color=color,
+                fontsize=9.5, ha="left" if lo < 0.1 else "center",
+                fontweight="bold")
     bx.text(
-        0.40, 0.30,
-        "A protein language model earns its place by\n"
-        "raising this number, not by proposing more\n"
-        "sequences. And the curve is steepest at the\n"
-        "left: the first few points of hit rate buy far\n"
-        "more than the last few.",
-        transform=bx.transAxes, fontsize=9.2, color=MUTED, va="top",
+        0.97, 0.05,
+        "On the multiplicative scale that compounding\n"
+        "works in, the curve is steepest at the left: the\n"
+        "first points of hit rate buy far more than the last.",
+        transform=bx.transAxes, fontsize=9.0, color=MUTED, va="bottom",
+        ha="right",
     )
 
     _finish(
         fig, "22-campaign-rounds.svg",
         "A stated model, not measured data: each of 96 wells improves with some probability, the gain is\n"
         "exponential, the best variant is carried forward, and 400 campaigns are averaged at each setting.\n"
-        "Take away the shape, not the values — compounding on the hit rate, and a curve that is steepest early.",
+        "Both panels use the same gain scale (0.12). Take away the shape, not the values — compounding on the hit rate,\n"
+        "and a curve that is steepest early when read as a multiplier.",
     )
 
 
@@ -2160,9 +2292,21 @@ FIGURES = [
 
 
 def main() -> None:
+    """Write every figure, or only those named on the command line.
+
+    `uv run tools/course-figures/protein_folding_figures.py fig_levinthal`
+    regenerates one figure without touching the others' SVG metadata.
+    """
+    import sys
+
     OUT.mkdir(parents=True, exist_ok=True)
+    wanted = set(sys.argv[1:])
+    unknown = wanted - {f.__name__ for f in FIGURES}
+    if unknown:
+        raise SystemExit(f"unknown figure(s): {', '.join(sorted(unknown))}")
     for figure in FIGURES:
-        figure()
+        if not wanted or figure.__name__ in wanted:
+            figure()
 
 
 if __name__ == "__main__":

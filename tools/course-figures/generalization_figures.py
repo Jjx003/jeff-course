@@ -267,7 +267,9 @@ def fig_occam_evidence() -> None:
                                 shrinkA=1, shrinkB=3))
 
     ax.set_xlabel("all possible datasets, ordered by complexity  " + "→")
-    ax.set_ylabel(r"$p(\mathcal{D} \mid \mathcal{M})$")
+    # Plain italic D and M: \mathcal maps to private-use glyphs in matplotlib's
+    # mathtext fonts, which a browser cannot draw when SVG text stays text.
+    ax.set_ylabel(r"$p(D \mid M)$")
     ax.set_xlim(0, 6)
     ax.set_ylim(0, 1.45)
     ax.set_xticks([])

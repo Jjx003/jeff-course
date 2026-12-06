@@ -571,7 +571,7 @@ def fig_boltzmann_folding() -> None:
 
 
 # ==========================================================================
-# 5. Barriers and rates — module 10
+# 5. Barriers and rates — module 15
 # ==========================================================================
 
 
@@ -589,7 +589,7 @@ def fig_barriers() -> None:
         ax.plot([g], [r], "o", color=ORANGE, ms=6)
         t = 1.0 / r
         if t < 1e-6:
-            note = f"{t * 1e9:.0f} ns"
+            note = f"{t * 1e9:.2g} ns"
         elif t < 1e-3:
             note = f"{t * 1e6:.0f} µs"
         elif t < 1:
@@ -623,8 +623,8 @@ def fig_barriers() -> None:
         fig,
         "arrhenius-barriers.svg",
         "Left: the Eyring equation k = (kBT/h)·exp(−ΔG‡/RT) at 310 K, with the corresponding waiting time 1/k annotated. Right: the same exponential read as a lever —\n"
-        "every 5.9 kJ/mol of barrier removed is a factor of ten in rate. Enzymes achieving 10^12 are removing about 71 kJ/mol, which is roughly the energy of two hydrogen bonds\n"
-        "plus a buried salt bridge. Nothing here says anything about the equilibrium: a catalyst changes both directions equally and leaves ΔG untouched.",
+        "every 5.9 kJ/mol of barrier removed is a factor of ten in rate. An enzyme achieving 10^12 is removing about 71 kJ/mol of barrier, which it pays for with many weak\n"
+        "contacts to the transition state rather than with any one bond. Nothing here says anything about the equilibrium: a catalyst changes both directions equally and leaves ΔG untouched.",
     )
 
 
@@ -766,7 +766,7 @@ def fig_residue_map() -> None:
 
 
 # ==========================================================================
-# 8. Michaelis-Menten — module 10
+# 8. Michaelis-Menten — module 15
 # ==========================================================================
 
 

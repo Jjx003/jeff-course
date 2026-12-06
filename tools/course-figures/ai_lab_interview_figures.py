@@ -1559,7 +1559,7 @@ def fig_backprop_linear() -> None:
                    "\nsummed over the batch",
                w=30, h=15, kind="key")
     db = d.box(72, 8, "$\\partial L/\\partial b$",
-               sub="$= \\sum_i \\partial L/\\partial Z_{i}$ · $(n_{out},)$"
+               sub="$= \\Sigma_i\\, \\partial L/\\partial Z_{i}$ · $(n_{out},)$"
                    "\nsummed over the batch",
                w=30, h=15, kind="key")
     d.arrow(up, db)
@@ -1574,44 +1574,6 @@ def fig_backprop_linear() -> None:
         "layer, and each output is that gradient times a local term. The sharing rule sets the shapes:\n"
         "$X$ is per-example, so the batch dimension survives into $\\partial L/\\partial X$; $W$ and $b$ are shared across the\n"
         "batch, so theirs is contracted away. The dashed edge is why the forward pass caches $X$ at all.",
-    )
-
-
-def fig_training_step() -> None:
-    """One training step end to end, with the silent-bug sites annotated."""
-    d = Diagram(120, caption_lines=4)
-
-    nodes = d.column(
-        30, 119.5,
-        [
-            ("sample a batch", "token ids — (B, S)", "inert"),
-            ("shift into inputs, labels", "ids[:, :-1] → predict ids[:, 1:]", "op"),
-            ("forward pass", "logits — (B, S$-$1, V)", "op"),
-            ("cross-entropy loss", "one scalar", "key"),
-            ("loss.backward()", "gradients sum into .grad", "op"),
-            ("clip the gradient norm", "caps one bad batch", "op"),
-            ("optimizer.step()", "weights updated", "op"),
-            ("optimizer.zero_grad()", "clear for the next step", "op"),
-        ],
-        gap=4.5, w=40, h=11,
-    )
-    d.elbow(nodes[-1], nodes[0], x=54, label="next step")
-
-    d.note(57.5, 98.5, "bug 1 lives here: skip the shift and\n"
-                       "the model learns to copy its input", italic=True)
-    d.note(57.5, 83, "bugs 2–6: mask, reshape, norm,\nscale, RoPE — all in here",
-           italic=True)
-    d.note(57.5, 67.5, "the step-0 check: loss $\\approx \\ln V$;\n"
-                       "below it, labels leak (bugs 1–2)", italic=True)
-    d.note(57.5, 5.5, "skip this and every step re-applies\n"
-                      "the gradients of all earlier steps", italic=True)
-
-    d.finish(
-        "training-step.svg",
-        "One training step, end to end, with the places a silent bug shows up marked. Every seeded\n"
-        "defect in this chapter lives in the top half and leaves the loop running: the loss falls, the\n"
-        "curves look healthy, and the only tell is a number you can predict in advance — $\\ln V$ at step\n"
-        "zero. The bottom half has its own classic: gradients accumulate until something clears them.",
     )
 
 
@@ -2122,7 +2084,6 @@ FIGURES = [
     fig_sparse_attention,
     fig_agent_horizon,
     fig_backprop_linear,
-    fig_training_step,
     fig_sampling_pipeline,
     fig_mixed_precision,
     fig_request_lifecycle,

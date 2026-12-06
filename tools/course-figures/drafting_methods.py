@@ -34,8 +34,8 @@ class Figure:
         for a,b in zip(points,points[1:]): self.line(a,b,accent)
     def save(self,name):
         svg = ''.join(self.parts)+'</svg>'
-        (OUT/name).write_text(svg,encoding='utf-8')
-        # Separate steps stay legible inside the app's image-height limit.
+        # Only the per-step crops are written: the lessons reference those,
+        # and separate steps stay legible inside the app's image-height limit.
         bounds = {
             'method-bisector.svg': (130, 40, 370, 240),
             'method-transfer.svg': (190, 35, 270, 220),

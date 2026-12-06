@@ -12,10 +12,12 @@ Run with:
 Figures are written as SVG into `static/courses/geometry-*/`.
 
 Everything here is computed, not drawn by hand and not traced from anything.
-The perspective figures run a pinhole projection from first principles;
-the tilings, spirals and wallpaper patterns are generated from their own symmetry rules; and the golden-ratio figure plots
-measured facade ratios against phi rather than asserting a conclusion. See
-ATTRIBUTION.md in each output directory.
+The perspective figures run a pinhole projection from first principles, and
+the tilings and polygon figures are generated from their own symmetry rules.
+See ATTRIBUTION.md in each output directory. Superseded figures (field of view,
+distance point, ellipse degrees, Bezier, spirals, golden-ratio claims,
+wallpaper groups, Platonic solids) were removed with their outputs once the
+lessons stopped referencing them.
 
 Simple straightedge-and-compass diagrams are NOT here: those are authored
 inline as ```geom fences in the course Markdown, which keeps them next to
@@ -371,159 +373,6 @@ def _box_edges(cx, cz, w, h, dp, yaw=0.0):
     return np.array(corners), edges
 
 
-def fig_fov_comparison() -> None:
-    """The same scene at three eye distances: the cone of vision matters."""
-    fig, axes = plt.subplots(1, 3, figsize=(10.2, 3.7))
-    eye = np.array([0.0, 1.6, 0.0])
-    boxes = [(-2.4, 7.0, 1.6, 1.1, 1.6, 0.35), (1.1, 5.2, 1.3, 2.2, 1.3, -0.5), (0.2, 11.0, 2.0, 1.6, 2.0, 0.1)]
-
-    for ax, d, label in zip(axes, [1.2, 2.6, 5.5], ["wide (d small)", "normal", "long (d large)"]):
-        for cx, cz, w, h, dp, yaw in boxes:
-            corners, edges = _box_edges(cx, cz, w, h, dp, yaw)
-            img = _project(corners, eye, d)
-            for a, b in edges:
-                ax.plot([img[a, 0], img[b, 0]], [img[a, 1], img[b, 1]], color=INK, linewidth=1.5)
-        ax.axhline(0, color=BLUE, linewidth=1.1, linestyle="--")
-        ax.text(-1.15, 0.045, "horizon = eye level", color=BLUE, fontsize=8)
-        fov = 2 * np.degrees(np.arctan(1.2 / d))
-        ax.set_title(f"{label}\n{fov:.0f}° across this frame", fontsize=10)
-        ax.set_xlim(-1.2, 1.2)
-        ax.set_ylim(-0.75, 0.75)
-        _diagram_axes(ax)
-
-    _finish(
-        fig,
-        OUT_II,
-        "05-field-of-view.svg",
-        "One scene, one eye height, three distances from eye to picture plane - projected with the same pinhole model\n"
-        "the perspective lab runs. Nothing moved in the world; only how far the viewer stands from the picture. Wide\n"
-        "angles stretch the near boxes because the picture is being read from further away than it was constructed for.",
-    )
-
-
-def fig_distance_point() -> None:
-    """The diagonal method: correct depth intervals, constructed not guessed."""
-    fig, ax = plt.subplots(figsize=(8.6, 4.6))
-    eye = np.array([0.0, 1.5, 0.0])
-    # Eye distance chosen so both distance points sit inside the frame - in
-    # picture-plane units a 45° direction lands at exactly x = d.
-    d = 1.05
-
-    # A ground grid of unit squares, projected honestly.
-    zs = np.arange(1.0, 16.001, 0.5)
-    xs = np.arange(-6.0, 6.001, 1.0)
-    for x in xs:
-        pts = np.column_stack([np.full_like(zs, x), np.zeros_like(zs), zs])
-        img = _project(pts, eye, d)
-        ax.plot(img[:, 0], img[:, 1], color="#cbd5e1", linewidth=0.8)
-    for z in zs:
-        pts = np.column_stack([xs, np.zeros_like(xs), np.full_like(xs, z)])
-        img = _project(pts, eye, d)
-        ax.plot(img[:, 0], img[:, 1], color="#cbd5e1", linewidth=0.8)
-
-    # Central vanishing point and the two distance points.
-    ax.axhline(0, color=BLUE, linewidth=1.3)
-    ax.plot([0], [0], "o", color=RED, markersize=7, zorder=5)
-    ax.text(0.02, 0.03, "  VP", color=RED, fontsize=10, fontweight="bold")
-    for sign in (-1, 1):
-        dp_x = sign * d  # a 45° ground direction vanishes at x = d
-        ax.plot([dp_x], [0], "o", color=VIOLET, markersize=7, zorder=5)
-        ax.text(dp_x, 0.035, f"D{'R' if sign > 0 else 'L'}", color=VIOLET, fontsize=10, fontweight="bold", ha="center")
-
-    # A 45° line across the ground, starting at the near-left corner. Where it
-    # crosses each receding edge is the *true* one-unit depth - the whole
-    # point of the method.
-    t = np.linspace(0, 9.0, 400)
-    diag = np.column_stack([-4.0 + t, np.zeros_like(t), 2.0 + t])
-    dimg = _project(diag, eye, d)
-    ax.plot(dimg[:, 0], dimg[:, 1], color=AMBER, linewidth=2.2, label="45° across the ground")
-
-    steps = np.arange(0, 6.0)
-    marks = _project(np.column_stack([-4.0 + steps, np.zeros_like(steps), 2.0 + steps]), eye, d)
-    ax.plot(marks[:, 0], marks[:, 1], "o", color=GREEN, markersize=7, zorder=6)
-    for i, (mx, my) in enumerate(marks):
-        if np.isfinite(mx):
-            ax.annotate(f"{i+1}", (mx, my), textcoords="offset points", xytext=(3, 5), fontsize=8.5, color=GREEN)
-
-    ax.set_xlim(-1.35, 1.35)
-    ax.set_ylim(-0.62, 0.12)
-    _diagram_axes(ax)
-    ax.set_title("The diagonal method", pad=10)
-    ax.legend(loc="lower right", frameon=False, fontsize=9)
-
-    _finish(
-        fig,
-        OUT_II,
-        "06-distance-point.svg",
-        "Equal depth intervals in the scene compress unequally in the picture, and the compression is not something to\n"
-        "judge by eye. A line at 45° to the view vanishes at a distance point, and where it crosses the receding edges\n"
-        "marks the true unit depths (green). Alberti's construction, computed here rather than asserted.",
-    )
-
-
-def fig_ellipse_degrees() -> None:
-    """A cylinder's ellipses open as they move away from eye level."""
-    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(9.6, 4.3), gridspec_kw={"width_ratios": [1, 1.1]})
-
-    # Left: a glass, with the ellipse degree marked at several heights.
-    eye_y = 0.0
-    radius = 1.0
-    heights = np.array([-2.6, -1.8, -1.0, -0.25, 0.0, 0.7])
-    dist = 6.0
-    for y in heights:
-        # Degree = angle between the line of sight and the circle's plane.
-        deg = np.degrees(np.arctan2(abs(y - eye_y), dist))
-        minor = radius * np.sin(np.radians(deg)) if deg > 0 else 0.0
-        ax.add_patch(
-            mpatches.Ellipse(
-                (0, y),
-                2 * radius,
-                2 * max(minor, 0.012),
-                facecolor="none",
-                edgecolor=INK if abs(y) > 1e-9 else RED,
-                linewidth=2.0 if abs(y) > 1e-9 else 2.4,
-            )
-        )
-        ax.text(1.25, y, f"{deg:.0f}°", va="center", fontsize=9.5, color=MUTED if abs(y) > 1e-9 else RED)
-    ax.plot([-radius, -radius], [heights.min(), heights.max()], color="#94a3b8", linewidth=1.2)
-    ax.plot([radius, radius], [heights.min(), heights.max()], color="#94a3b8", linewidth=1.2)
-    ax.axhline(0, color=BLUE, linestyle="--", linewidth=1.1)
-    ax.text(-2.15, 0.12, "eye level", color=BLUE, fontsize=9)
-    ax.set_xlim(-2.3, 2.1)
-    ax.set_ylim(-3.1, 1.2)
-    _diagram_axes(ax)
-    ax.set_title("Ellipse degree along one axis", fontsize=11, pad=10)
-
-    # Right: the sine law behind it.
-    degs = np.linspace(0, 90, 400)
-    ax2.plot(degs, np.sin(np.radians(degs)), color=VIOLET, linewidth=2.4)
-    for d0 in [10, 20, 30, 45, 60, 80]:
-        ax2.plot([d0], [np.sin(np.radians(d0))], "o", color=AMBER, markersize=6)
-        ax2.annotate(
-            f"{d0}° → {np.sin(np.radians(d0)):.2f}",
-            (d0, np.sin(np.radians(d0))),
-            textcoords="offset points",
-            xytext=(6, -12),
-            fontsize=8.5,
-            color=MUTED,
-        )
-    ax2.set_xlabel("ellipse degree")
-    ax2.set_ylabel("minor axis ÷ major axis")
-    ax2.set_title("minor / major = sin(degree)", fontsize=11, pad=10)
-    ax2.grid(alpha=0.3)
-    ax2.set_xlim(0, 92)
-    ax2.set_ylim(0, 1.05)
-
-    _finish(
-        fig,
-        OUT_II,
-        "07-ellipse-degrees.svg",
-        "A circle seen at an angle projects to an ellipse whose minor axis shrinks by exactly sin(angle), and whose\n"
-        "minor axis lies along the projection of the circle's own axis. Both are theorems, both computed here - and\n"
-        "together they are the whole of drawing a convincing glass.",
-    )
-
-
 def fig_cross_ratio() -> None:
     """What projection destroys, and the one thing it preserves."""
     fig, (ax, ax2) = plt.subplots(1, 2, figsize=(9.8, 4.0))
@@ -626,165 +475,6 @@ def fig_three_point() -> None:
         "plane stops being vertical. Verticals in the world stay parallel in the picture only while the plane is\n"
         "upright; tilt the view and they converge, as the same projection shows here at three pitches.",
     )
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# Track III — Form, Pattern & Curve
-# ══════════════════════════════════════════════════════════════════════════
-
-
-def fig_bezier() -> None:
-    """De Casteljau's construction, and what the handles actually are."""
-    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(9.8, 4.2))
-
-    P = np.array([[0.1, 0.15], [0.25, 0.95], [0.8, 0.9], [0.95, 0.2]])
-
-    def bez(t):
-        u = 1 - t
-        return (u**3)[:, None] * P[0] + (3 * u**2 * t)[:, None] * P[1] + (3 * u * t**2)[:, None] * P[2] + (t**3)[:, None] * P[3]
-
-    ts = np.linspace(0, 1, 250)
-    curve = bez(ts)
-    ax.plot(curve[:, 0], curve[:, 1], color=VIOLET, linewidth=3)
-    ax.plot(P[:, 0], P[:, 1], "o--", color="#94a3b8", markersize=8, linewidth=1.2)
-
-    t0 = 0.38
-    A = P[:3] + (P[1:] - P[:3]) * t0
-    B = A[:2] + (A[1:] - A[:2]) * t0
-    C = B[0] + (B[1] - B[0]) * t0
-    ax.plot(A[:, 0], A[:, 1], "o-", color=BLUE, markersize=6, linewidth=1.4)
-    ax.plot(B[:, 0], B[:, 1], "o-", color=GREEN, markersize=6, linewidth=1.6)
-    ax.plot([C[0]], [C[1]], "o", color=RED, markersize=10, zorder=5)
-    ax.text(C[0] + 0.02, C[1] - 0.06, f"t = {t0}", color=RED, fontsize=10)
-    for p, lab in zip(P, ["P0", "P1 (handle)", "P2 (handle)", "P3"]):
-        ax.text(p[0], p[1] + 0.04, lab, ha="center", fontsize=9, color=MUTED)
-    ax.set_xlim(0, 1.05)
-    ax.set_ylim(0, 1.1)
-    _diagram_axes(ax)
-    ax.set_title("De Casteljau: repeated straight-line splitting", fontsize=11, pad=10)
-
-    # Continuity classes at a join.
-    left = np.array([[0.05, 0.5], [0.3, 0.5], [0.45, 0.5], [0.5, 0.5]])
-    joins = [
-        ("G0 — kink", np.array([[0.5, 0.5], [0.62, 0.86], [0.85, 0.9], [0.98, 0.62]]), RED),
-        ("G1 — tangent matches", np.array([[0.5, 0.5], [0.66, 0.5], [0.86, 0.76], [0.98, 0.62]]), AMBER),
-        ("G2 — curvature matches", np.array([[0.5, 0.5], [0.7, 0.5], [0.88, 0.62], [0.98, 0.62]]), GREEN),
-    ]
-
-    def bz(Q, ts):
-        u = 1 - ts
-        return (u**3)[:, None] * Q[0] + (3 * u**2 * ts)[:, None] * Q[1] + (3 * u * ts**2)[:, None] * Q[2] + (ts**3)[:, None] * Q[3]
-
-    for i, (label, Q, color) in enumerate(joins):
-        off = -0.42 * i
-        lc = bz(left, ts) + np.array([0, off])
-        rc = bz(Q, ts) + np.array([0, off])
-        ax2.plot(lc[:, 0], lc[:, 1], color="#94a3b8", linewidth=2.4)
-        ax2.plot(rc[:, 0], rc[:, 1], color=color, linewidth=2.4)
-        ax2.plot([0.5], [0.5 + off], "o", color=color, markersize=7)
-        ax2.text(1.02, 0.5 + off, label, fontsize=9.5, color=color, va="center")
-    ax2.set_xlim(0, 1.75)
-    ax2.set_ylim(-0.45, 1.0)
-    _diagram_axes(ax2)
-    ax2.set_title("Why a join looks wrong", fontsize=11, pad=10)
-
-    _finish(
-        fig,
-        OUT_III,
-        "10-bezier.svg",
-        "The pen tool's handles are not magic: a cubic Bezier is what you get by splitting three straight lines in the\n"
-        "same proportion over and over (left), which is why the curve always stays inside the handle polygon. The join\n"
-        "cases on the right are the difference between a silhouette that reads as drawn and one that reads as assembled.",
-    )
-
-
-def fig_spirals() -> None:
-    """Two spirals that get confused, and the shell that fits neither cleanly."""
-    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(9.8, 4.2))
-
-    th = np.linspace(0, 6 * np.pi, 800)
-    arch = np.column_stack([0.1 * th * np.cos(th), 0.1 * th * np.sin(th)])
-    b = np.log((1 + 5**0.5) / 2) / (np.pi / 2)
-    logsp = np.column_stack([0.08 * np.exp(b * th) * np.cos(th), 0.08 * np.exp(b * th) * np.sin(th)])
-    logsp = logsp[np.linalg.norm(logsp, axis=1) < 2.2]
-
-    ax.plot(arch[:, 0], arch[:, 1], color=BLUE, linewidth=2.2, label="Archimedean  r = a·θ")
-    ax.set_aspect("equal")
-    ax.axis("off")
-    ax._diagram = True
-    ax.set_title("Constant gap: a coiled rope", fontsize=11, pad=10)
-    ax.legend(loc="lower center", frameon=False, fontsize=9)
-
-    ax2.plot(logsp[:, 0], logsp[:, 1], color=VIOLET, linewidth=2.2, label="Logarithmic  r = a·e^(bθ)")
-    # Self-similarity: the same shape at three scales, rotated.
-    for k, alpha in zip([1, 2, 3], [0.35, 0.22, 0.14]):
-        s = ((1 + 5**0.5) / 2) ** -k
-        rot = np.array([[np.cos(k * np.pi / 2), -np.sin(k * np.pi / 2)], [np.sin(k * np.pi / 2), np.cos(k * np.pi / 2)]])
-        small = (logsp * s) @ rot.T
-        ax2.plot(small[:, 0], small[:, 1], color=VIOLET, linewidth=1.6, alpha=alpha)
-    ax2.set_aspect("equal")
-    ax2.axis("off")
-    ax2._diagram = True
-    ax2.set_title("Constant angle: a growing shell", fontsize=11, pad=10)
-    ax2.legend(loc="lower center", frameon=False, fontsize=9)
-
-    _finish(
-        fig,
-        OUT_III,
-        "11-spirals.svg",
-        "The two spirals artists mix up. An Archimedean spiral adds the same gap each turn; a logarithmic spiral\n"
-        "multiplies, so it is the same shape at every scale (faint copies, each scaled by 1/phi and turned 90°).\n"
-        "Growing things spiral logarithmically because they add material without changing shape - that much is real.",
-    )
-
-
-def fig_golden_claims() -> None:
-    """Measured ratios against phi: the honest version of the golden-ratio story."""
-    fig, ax = plt.subplots(figsize=(9.0, 4.4))
-    phi = (1 + 5**0.5) / 2
-
-    # Ratios computed from published dimensions; sources listed in the caption
-    # and in the module text. The point is the spread, not any single case.
-    cases = [
-        ("Parthenon facade\n(30.9 × 13.7 m)", 30.9 / 13.7),
-        ("A4 sheet\n(297 × 210 mm)", 297 / 210),
-        ("Credit card\n(85.6 × 53.98 mm)", 85.6 / 53.98),
-        ("35mm frame\n(36 × 24 mm)", 36 / 24),
-        ("Pentagon diagonal\n(exact)", phi),
-        ("Nautilus chamber\ngrowth (typical)", 1.33),
-        ("16:9 screen", 16 / 9),
-        ("Double square", 2.0),
-    ]
-    names = [c[0] for c in cases]
-    vals = np.array([c[1] for c in cases])
-    order = np.argsort(vals)
-    names = [names[i] for i in order]
-    vals = vals[order]
-
-    colors = [GREEN if abs(v - phi) <= phi * 0.02 else ("#cbd5e1") for v in vals]
-    ax.barh(np.arange(len(vals)), vals, color=colors, height=0.6)
-    ax.axvline(phi, color=RED, linewidth=2)
-    ax.text(phi + 0.012, len(vals) - 0.3, f"φ = {phi:.4f}", color=RED, fontsize=10.5, fontweight="bold")
-    ax.axvspan(phi * 0.98, phi * 1.02, color=RED, alpha=0.08)
-    for i, v in enumerate(vals):
-        ax.text(v + 0.015, i, f"{v:.3f}", va="center", fontsize=9, color=MUTED)
-    ax.set_yticks(np.arange(len(vals)), names, fontsize=8.5)
-    ax.set_xlim(1.0, 2.25)
-    ax.set_xlabel("long ÷ short")
-    ax.set_title("Things said to embody the golden ratio, measured", pad=12)
-    ax.grid(axis="x", alpha=0.3)
-
-    _finish(
-        fig,
-        OUT_III,
-        "12-golden-claims.svg",
-        "Ratios computed from published dimensions, with a ±2% band around phi shaded. The pentagon diagonal is the\n"
-        "only one in the band for a reason - there phi is a theorem. The credit card scrapes in at 1.5858 against a\n"
-        "lower edge of 1.5857, which is the lesson rather than an exception: offer enough rectangles and something\n"
-        "always lands. The Parthenon figure depends entirely on which edges you measure between, the crux of\n"
-        "Markowsky's 1992 critique. Treat phi as a real ratio with a real home, and a weak explanation for a picture.",
-    )
-
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1430,100 +1120,6 @@ def fig_three_view_grid() -> None:
     )
 
 
-def fig_wallpaper() -> None:
-    """Four of the seventeen plane symmetry groups, generated from their rules."""
-    fig, axes = plt.subplots(1, 4, figsize=(10.4, 3.2))
-    rng = np.random.default_rng(7)
-
-    # One asymmetric motif, reused in every cell so the group does the work.
-    motif = np.array([[0.12, 0.12], [0.62, 0.2], [0.44, 0.44], [0.7, 0.72], [0.2, 0.6]])
-
-    def draw(ax, transforms, color, title):
-        for i in range(-1, 5):
-            for j in range(-1, 4):
-                for M, t in transforms:
-                    pts = motif @ M.T + t + np.array([i, j])
-                    ax.add_patch(mpatches.Polygon(pts, closed=True, facecolor=color, alpha=0.5, edgecolor=color, linewidth=0.9))
-        ax.set_xlim(0, 3.2)
-        ax.set_ylim(0, 2.4)
-        _diagram_axes(ax)
-        ax.set_title(title, fontsize=10.5, pad=8)
-
-    I = np.eye(2)
-    R180 = np.array([[-1, 0], [0, -1]])
-    R90 = np.array([[0, -1], [1, 0]])
-    MIRX = np.array([[-1, 0], [0, 1]])
-
-    draw(axes[0], [(I, np.zeros(2))], BLUE, "p1 — translation only")
-    draw(axes[1], [(I, np.zeros(2)), (R180, np.array([1.0, 1.0]))], GREEN, "p2 — half-turns")
-    draw(axes[2], [(I, np.zeros(2)), (MIRX, np.array([1.0, 0.0]))], AMBER, "pm — a mirror line")
-    draw(
-        axes[3],
-        [(I, np.zeros(2)), (R90, np.array([1.0, 0.0])), (R180, np.array([1.0, 1.0])), (R90 @ R180, np.array([0.0, 1.0]))],
-        VIOLET,
-        "p4 — quarter-turns",
-    )
-    del rng
-
-    _finish(
-        fig,
-        OUT_III,
-        "13-wallpaper-groups.svg",
-        "The same asymmetric motif under four different symmetry groups. There are exactly seventeen ways to repeat a\n"
-        "pattern across the plane - proved, not stylistic - and a pattern designer's real choice is which of the\n"
-        "seventeen to work in. Every one of these is generated here by applying the group's own rules to one shape.",
-    )
-
-
-def fig_platonic() -> None:
-    """The five, and why there are five."""
-    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(9.8, 4.0), gridspec_kw={"width_ratios": [1.25, 1]})
-
-    faces = [3, 4, 5]
-    ax_rows = []
-    for p in faces:
-        interior = (p - 2) * 180 / p
-        for q in range(3, 7):
-            total = q * interior
-            ax_rows.append((p, q, total, total < 360))
-
-    ys = np.arange(len(ax_rows))
-    totals = [r[2] for r in ax_rows]
-    colors = [GREEN if r[3] else "#e2e8f0" for r in ax_rows]
-    ax.barh(ys, totals, color=colors, height=0.62)
-    ax.axvline(360, color=RED, linewidth=2)
-    ax.text(362, len(ys) - 0.4, "360° — flat", color=RED, fontsize=10)
-    labels = [f"{r[1]} × {r[0]}-gons" for r in ax_rows]
-    ax.set_yticks(ys, labels, fontsize=8.5)
-    ax.set_xlabel("total angle meeting at a corner")
-    ax.set_xlim(0, 480)
-    ax.set_title("A solid corner needs less than 360°", fontsize=11, pad=10)
-    ax.grid(axis="x", alpha=0.3)
-
-    names = ["Tetrahedron\n3 triangles", "Octahedron\n4 triangles", "Icosahedron\n5 triangles", "Cube\n3 squares", "Dodecahedron\n3 pentagons"]
-    counts = [(3, 3), (3, 4), (3, 5), (4, 3), (5, 3)]
-    for i, ((p, q), name) in enumerate(zip(counts, names)):
-        cx, cy = (i % 3) * 1.3, -(i // 3) * 1.5
-        th = np.linspace(0, 2 * np.pi, p, endpoint=False) + np.pi / 2
-        poly = np.column_stack([cx + 0.45 * np.cos(th), cy + 0.45 * np.sin(th)])
-        ax2.add_patch(mpatches.Polygon(poly, closed=True, facecolor=VIOLET, alpha=0.3, edgecolor=VIOLET, linewidth=1.6))
-        ax2.text(cx, cy - 0.78, name, ha="center", fontsize=8.5, color=MUTED)
-        del q
-    ax2.set_xlim(-0.8, 3.4)
-    ax2.set_ylim(-2.6, 0.9)
-    _diagram_axes(ax2)
-    ax2.set_title("The only five that close", fontsize=11, pad=10)
-
-    _finish(
-        fig,
-        OUT_III,
-        "14-platonic-solids.svg",
-        "Every corner of a solid must fold, so the angles meeting there must total less than 360° - and at least three\n"
-        "faces must meet. Those two facts alone leave exactly five possibilities, computed here. It is the same style\n"
-        "of argument as the tiling figure in track I, run one dimension up.",
-    )
-
-
 # ══════════════════════════════════════════════════════════════════════════
 
 FIGURES = [
@@ -1531,14 +1127,8 @@ FIGURES = [
     fig_root_rectangles,
     fig_tiling_angles,
     fig_pentagon_phi,
-    fig_fov_comparison,
-    fig_distance_point,
-    fig_ellipse_degrees,
     fig_cross_ratio,
     fig_three_point,
-    fig_bezier,
-    fig_spirals,
-    fig_golden_claims,
     fig_ortho_two_numbers,
     fig_ortho_one_latitude,
     fig_ortho_full_net,
@@ -1549,8 +1139,6 @@ FIGURES = [
     fig_three_view_rotate,
     fig_three_view_net,
     fig_three_view_grid,
-    fig_wallpaper,
-    fig_platonic,
 ]
 
 
