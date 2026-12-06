@@ -45,7 +45,7 @@ Four points on a line, at parameters $a, b, c, d$:
 
 $$(A,B;C,D) = \frac{(c-a)(d-b)}{(c-b)(d-a)}.$$
 
-Projection changes $a$, $b$, $c$ and $d$ but leaves this combination alone. Module 12 proves it. Here is what it buys.
+Projection changes $a$, $b$, $c$ and $d$ but leaves this combination alone. [Module 13](/tracks/geometry-picture-plane/problems/the-invariant) proves it. Here is what it buys.
 
 Along a receding edge, let the vanishing point stand in for the point at infinity. Then:
 

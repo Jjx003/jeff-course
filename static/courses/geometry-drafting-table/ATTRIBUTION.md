@@ -4,7 +4,7 @@ All figures are original computed teaching diagrams, not reproductions or
 tracings of historical artwork. The lessons link historical sources separately.
 
 Run `uv run python tools/course-figures/drafting_methods.py` to regenerate
-the `method-*` SVGs and individual numbered stages. Python's standard library
+the numbered `method-*-N.svg` stages (the lessons use the stages only). Python's standard library
 is sufficient. The figures demonstrate equal-circle constructions, Euclid I.2
 length transfer, proportional division, grid transfer, a regular pentagon and
 angle copying. Coordinates are calculated from their geometric relations.

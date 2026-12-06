@@ -6,4 +6,4 @@ For a distant parallel source at altitude $\alpha$ over level ground, a vertical
 
 A shadow reaching a wall or step must be intersected with that receiving surface, not continued over it with the old ground-plane rule. Its visible change of direction occurs at the surface junction. A sloping plane has its own vanishing line; that line is not generally parallel to the ground horizon.
 
-For a level picture plane and a horizontal mirror, reflected vertical coordinates can be constructed below the mirror plane. Tilted views need their full perspective construction; do not assume every reflection is a same-length vertical mark on the page.
+For an upright (vertical) picture plane and a horizontal mirror, reflected vertical coordinates can be constructed below the mirror plane. Tilted views need their full perspective construction; do not assume every reflection is a same-length vertical mark on the page.

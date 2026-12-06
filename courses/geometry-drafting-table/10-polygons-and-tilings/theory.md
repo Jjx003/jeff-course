@@ -20,7 +20,7 @@ The exterior angle — the turn you make walking round the outside — is always
 
 ## Penrose tilings, briefly
 
-In 1974 Roger Penrose found an aperiodic set of six tiles, and within two years had cut it down to two — a "kite" and a "dart", with angles that are multiples of $36°$ — that tile the plane but **only aperiodically**: the pattern never repeats by translation, no matter how far you go. They exhibit five-fold symmetry locally and contain $\varphi$ throughout their structure.
+In 1974 Roger Penrose published an aperiodic set of six tiles, and by the mid-1970s had cut it down to two — a "kite" and a "dart", with angles that are multiples of $36°$, first described in print in Martin Gardner's *Scientific American* column of January 1977 — that tile the plane but **only aperiodically**: the pattern never repeats by translation, no matter how far you go. They exhibit five-fold symmetry locally and contain $\varphi$ throughout their structure.
 
 This was a curiosity until 1982, when Dan Shechtman observed a diffraction pattern with ten-fold symmetry in a rapidly cooled aluminium-manganese alloy — impossible for a periodic crystal. Quasicrystals were real. Shechtman was told to go read a textbook, left his research group over it, and received the Nobel Prize in Chemistry in 2011.
 

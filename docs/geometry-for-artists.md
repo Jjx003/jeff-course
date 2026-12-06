@@ -45,21 +45,27 @@ full-track score as a prerequisite for drawing.
 
 ### From geometry to recognizable subjects
 
-The core route now continues beyond the still-life checkpoint in module 12:
+The core route now continues beyond the still-life checkpoint in module 12.
+Numbers below are the positions shown in the course list (the
+`14.5-three-view-head` folder displays as module 15, so every later folder
+displays one higher than its prefix):
 
 1. **Turn Solids in Space (13):** give spheres orientation with surface bands;
    select and rotate boxes, ellipsoids, tapered cylinders and wedges.
-2. **Join Forms (14):** test attachments with sections, distinguish intersection
+2. **Orthography: the Head at Any Angle (14)** and **Three Views to Any Angle
+   (15):** transfer stations between views and recover a turned or tilted head
+   from front, side and top views.
+3. **Join Forms (16):** test attachments with sections, distinguish intersection
    from overlap, and preserve physical form through foreshortening.
-3. **Head Masses (15):** cranial ball, side slice, jaw wedge and neck attachment;
+4. **Head Masses (17):** cranial ball, side slice, jaw wedge and neck attachment;
    adjust the construction to an observed head.
-4. **Face Construction (16):** socket regions, eyeballs and wrapping lids, nose
+5. **Face Construction (18):** socket regions, eyeballs and wrapping lids, nose
    wedge, mouth mass, cheek planes and ears; repeat with a changed head angle.
-5. **Figure Mannequin (17):** gesture, ribcage egg, pelvis block, limb segments,
+6. **Figure Mannequin (19):** gesture, ribcage egg, pelvis block, limb segments,
    joints, palm/fingers and foot wedge.
-6. **Independent Construction Study (18):** two head orientations plus a figure
+7. **Independent Construction Study (20):** two head orientations plus a figure
    or hand study; diagnose, correct and try a fresh reference later.
-7. **Construction Check (19):** assess reasoning separately from paper skill.
+8. **Construction Check (21):** assess reasoning separately from paper skill.
 
 The head sequence uses modern ball-and-plane teaching, documented in
 [Proko's Loomis lesson](https://www.proko.com/course-lesson/how-to-draw-the-head-from-any-angle),

@@ -23,7 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 
-import { evaluate, stepCost, type Step } from '../src/lib/geometry/kernel.ts';
+import { evaluate, isPoint, stepCost, type Step } from '../src/lib/geometry/kernel.ts';
 import { parseGeomFence, renderDiagram } from '../src/lib/geometry/diagram.ts';
 import { grade, type ConstructionTask } from '../src/lib/geometry/grader.ts';
 import { GEOMETRY_DRILL_GENERATORS, generateGeometryPrompt } from '../src/lib/geometry/drills.ts';
@@ -128,6 +128,48 @@ function checkFencesIn(text: string, where: string): void {
 
 // -- Construction checking ----------------------------------------------
 
+/**
+ * The drafting table's visible world rectangle. These mirror
+ * `src/lib/components/DraftingTable.svelte`: `VIEW = 120` world units
+ * across, a default `height` of 460 px, and `width = round(height * 1.35)`,
+ * so the world height is 460 / (621 / 120), about 88.9 units (y points up).
+ * Keep them in step if that component's sizing changes.
+ */
+const CANVAS_VIEW = 120;
+const CANVAS_HEIGHT_PX = 460;
+const CANVAS_W = CANVAS_VIEW;
+const CANVAS_H = CANVAS_HEIGHT_PX / (Math.round(CANVAS_HEIGHT_PX * 1.35) / CANVAS_VIEW);
+/** Clear space kept between a point and the canvas edge, in world units. */
+const CANVAS_MARGIN = 3;
+
+function checkOnCanvas(task: ConstructionTask, where: string): void {
+  const setup = task.setup as Step[];
+  const solution = task.solution as Step[];
+  const ev = evaluate({ steps: [...setup, ...solution] });
+  const outside: string[] = [];
+  const consider = (s: Step, fromSolution: boolean) => {
+    if (!fromSolution && !('label' in s && s.label)) return;
+    const o = ev.objects.get(s.id);
+    if (!isPoint(o)) return;
+    if (
+      o.x < CANVAS_MARGIN ||
+      o.x > CANVAS_W - CANVAS_MARGIN ||
+      o.y < CANVAS_MARGIN ||
+      o.y > CANVAS_H - CANVAS_MARGIN
+    ) {
+      outside.push(`${s.id} (${o.x.toFixed(1)}, ${o.y.toFixed(1)})`);
+    }
+  };
+  for (const s of setup) consider(s, false);
+  for (const s of solution) consider(s, true);
+  if (outside.length > 0) {
+    fail(
+      where,
+      `points off the ${CANVAS_W} x ${CANVAS_H.toFixed(1)} canvas (margin ${CANVAS_MARGIN}): ${outside.join(', ')}`
+    );
+  }
+}
+
 function checkConstructionFile(filePath: string): void {
   let doc: { tasks?: unknown[] } | null = null;
   try {
@@ -180,6 +222,15 @@ function checkConstructionFile(filePath: string): void {
     } else if (task.par !== actual) {
       fail(where, `par is ${task.par} but the reference solution costs ${actual} steps`);
     }
+
+    // 3b. The drafting table has no pan or zoom, so a construction whose
+    //     crossings land off the canvas cannot be drawn at all: the learner
+    //     never sees the point the next step needs. Every point the reference
+    //     solution creates must sit inside the canvas with a margin, and so
+    //     must every labelled given. Unlabelled setup points are exempt on
+    //     purpose - placing scaffolding off the canvas is how a task keeps
+    //     helper construction (a parallel, a midpoint) from being drawn.
+    checkOnCanvas(task, where);
 
     // 4. Tool restrictions must admit the reference solution (the grader
     //    already enforces this, but the message is clearer here).

@@ -1,12 +1,12 @@
-"""Rebuild picture-plane lesson figures: uv run --with pillow python tools/generate-picture-plane-figures.py.
+"""Rebuild picture-plane lesson figures: uv run --no-project python tools/generate-picture-plane-figures.py.
 
 All perspective coordinates use a pinhole projection; SVGs are self-contained.
-PNGs are equivalent local previews, generated with the same drawing commands.
+Staged plates are written only as their per-stage crops (<name>-1.svg ...),
+which is what the lessons reference; workshop-shadow is written whole.
 """
 from pathlib import Path
 from math import cos, sin, pi
 from html import escape
-from PIL import Image, ImageDraw, ImageFont
 
 OUT = Path(__file__).resolve().parents[1] / 'static/courses/geometry-picture-plane'
 OUT.mkdir(parents=True, exist_ok=True)
@@ -16,39 +16,32 @@ class Canvas:
     def __init__(self, name, title, h=450):
         self.name, self.h = name, h
         self.svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 {h}" role="img"><title>{escape(title)}</title><rect width="1080" height="{h}" fill="{BG}"/>']
-        self.im = Image.new('RGB', (1080, h), BG)
-        self.d = ImageDraw.Draw(self.im)
         self.text((24, 31), title, 23)
     def line(self, a, b, color=INK, width=2):
         self.svg.append(f'<line x1="{a[0]:.3f}" y1="{a[1]:.3f}" x2="{b[0]:.3f}" y2="{b[1]:.3f}" stroke="{color}" stroke-width="{width}"/>')
-        self.d.line([a,b], fill=color, width=width)
     def poly(self, points, color=INK, width=2):
         for a,b in zip(points, points[1:]): self.line(a,b,color,width)
     def text(self, p, text, size=17, color=INK):
         self.svg.append(f'<text x="{p[0]}" y="{p[1]}" font-family="Arial,sans-serif" font-size="{size}" fill="{color}">{escape(text)}</text>')
-        try:
-            font = ImageFont.truetype('DejaVuSans.ttf', size)
-        except OSError:
-            font = ImageFont.load_default(size=size)
-        self.d.text((p[0],p[1]-size), text, fill=color, font=font)
     def dot(self,p,label='',off=(6,-8),color=BLUE):
         self.svg.append(f'<circle cx="{p[0]}" cy="{p[1]}" r="4" fill="{color}"/>')
-        self.d.ellipse((p[0]-4,p[1]-4,p[0]+4,p[1]+4),fill=color)
         if label: self.text((p[0]+off[0],p[1]+off[1]),label,16,color)
     def save(self):
-        (OUT/(self.name+'.svg')).write_text('\n'.join(self.svg)+ '</svg>', encoding='utf-8')
-        self.im.save(OUT/(self.name+'.png'))
-        if self.name in ('workshop-floor','workshop-ellipse','workshop-repeat','workshop-point-projection'):
+        if self.name not in ('workshop-floor','workshop-ellipse','workshop-repeat','workshop-point-projection'):
+            (OUT/(self.name+'.svg')).write_text('\n'.join(self.svg)+ '</svg>', encoding='utf-8')
+        else:
             for n in range(3):
                 source='\n'.join(self.svg).replace(f'viewBox="0 0 1080 {self.h}"', f'viewBox="{n*355} 50 355 {self.h-50}"')+'</svg>'
                 (OUT/(self.name+f'-{n+1}.svg')).write_text(source,encoding='utf-8')
 
 # Stage a floor using d=4, eye height=2, unit tiles and a near edge at z=0.
-c = Canvas('workshop-floor', 'A square floor: equal widths, a distance point, then row lines', 440)
+c = Canvas('workshop-floor', 'A square floor: equal widths, a distance point, then row lines', 470)
 for stage in range(3):
     ox=30+stage*355
-    P=lambda x,z:(ox+85+4*x/(4+z)*35, 150+8/(4+z)*70)
-    C=(ox+85,150); D=(ox+225,150)
+    # 50 px per unit across; depth drawn at 100 px per unit of image height so
+    # the far crossings stay far enough apart to label.
+    P=lambda x,z:(ox+85+4*x/(4+z)*50, 150+8/(4+z)*100)
+    C=(ox+85,150); D=(ox+285,150)
     c.text((ox,75), ['1  Set the frame','2  Cross the diagonal','3  Carry rows across'][stage],19)
     c.line((ox,150),(ox+320,150),GREY)
     c.dot(C,'C'); c.dot(D,'D')
@@ -58,11 +51,12 @@ for stage in range(3):
     c.line(P(0,0),P(4,0),INK,3)
     if stage>0:
         c.line(P(0,0),D,RED,3)
-        for n in range(1,5): c.dot(P(n,n),str(n),(7,12),RED)
+        # Alternate label sides along the diagonal: the far crossings bunch up.
+        for n in range(1,5): c.dot(P(n,n),str(n),(9,15) if n%2 else (-19,-5),RED)
     if stage>1:
         for n in range(1,5): c.line(P(0,n),P(4,n),BLUE,3)
-    c.text((ox,365), ['Equal units on the near edge.','Crossings give depths 1, 2, 3, 4.','Horizontal lines complete the grid.'][stage],16)
-    c.text((ox,393), ['CD = 4 units; eye height = 2.','One diagonal, no guessed gaps.','Rows narrow at a changing rate.'][stage],16)
+    c.text((ox,410), ['Equal units on the near edge.','Crossings give depths 1, 2, 3, 4.','Horizontal lines complete the grid.'][stage],16)
+    c.text((ox,438), ['CD = 4 units; eye height = 2.','One diagonal, no guessed gaps.','Rows narrow at a changing rate.'][stage],16)
 c.save()
 
 # Piero-inspired point transfer: E=(0,2,-4), A=(2,1,2), plane z=0.
@@ -133,7 +127,7 @@ for stage in range(3):
     c.text((ox,405),['Divide through this centre vertically.','Bisect far post; extend start-to-M.','Move start forward by one bay.'][stage],16)
 c.save()
 
-c=Canvas('workshop-shadow','A point lamp: two rays locate a shadow tip',440)
+c=Canvas('workshop-shadow','A point lamp: two rays locate a shadow tip',500)
 # world P=(x,y,z), eye at (0,3,0), plane z=2
 P=lambda x,y,z:(190+2*x/z*330,140+2*(3-y)/z*210)
 L=(-1,3.5,5); F=(-1,0,5); B=(1,0,6); T=(1,1.5,6)
@@ -148,6 +142,6 @@ for stage in range(2):
     if stage:
         c.line(p(L),p(S),RED);c.line(p(F),p(S),BLUE)
         c.line(p(B),p(S),INK,5);c.dot(p(S),'S',(6,16))
-    c.text((25+dx,387),['F is vertically beneath L on the ground.','S = line(F,B) intersect line(L,T).'][stage],18)
-    c.text((25+dx,415),['The lamp is higher than the post.','Darken B-S, not the construction rays.'][stage],17)
+    c.text((25+dx,447),['F is vertically beneath L on the ground.','S = line(F,B) intersect line(L,T).'][stage],18)
+    c.text((25+dx,475),['The lamp is higher than the post.','Darken B-S, not the construction rays.'][stage],17)
 c.save()

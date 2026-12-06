@@ -4,7 +4,7 @@
 
 Bring a plain box, pencil, ruler, and paper. Allow 30–40 minutes. First work through Geometry II's horizon, convergence, and diagonal-centre lessons if those are unfamiliar.
 
-**Core studio route for constructed drawing:** begin with the box and round-form lessons, then measured contours. Use the still-life checkpoint to test those foundations. Continue to **Turn Solids in Space → Join Forms → Head Masses → Face Construction → Figure Mannequin → Independent Construction Study** (modules 13–18). These lessons take the geometry into heads, facial features, hands and a simplified figure. Module 19 checks your reasoning; your observed drawings demonstrate transfer. Symmetry and ornament offer a separate practical branch. Solid classification, digital curve formulas and spiral models are optional extensions.
+**Core studio route for constructed drawing:** begin with the box and round-form lessons, then measured contours. Use the still-life checkpoint to test those foundations. Continue to **Turn Solids in Space → Orthography: the Head at Any Angle → Three Views to Any Angle → Join Forms → Head Masses → Face Construction → Figure Mannequin → Independent Construction Study** (modules 13–20 in the course list). These lessons take the geometry into heads, facial features, hands and a simplified figure. Module 21 checks your reasoning; your observed drawings demonstrate transfer. Symmetry and ornament offer a separate practical branch. Solid classification, digital curve formulas and spiral models are optional extensions.
 
 ## A Renaissance connection you can actually see
 

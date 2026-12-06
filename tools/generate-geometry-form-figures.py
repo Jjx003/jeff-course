@@ -17,7 +17,9 @@ def ellipse(x,y,rx,ry,color=INK,dash=False):
     return f'<ellipse cx="{x}" cy="{y}" rx="{rx}" ry="{ry}" fill="none" stroke="{color}" stroke-width="2"'+(' stroke-dasharray="5 5"' if dash else '')+'/>'
 def plate(name,title,body,footer):
     svg=f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" role="img" aria-labelledby="title desc"><title id="title">{escape(title)}</title><desc id="desc">{escape(footer)}</desc><rect width="960" height="420" fill="#faf8f1"/><g font-family="Arial, sans-serif">'+label(24,32,title,22)+''.join(body)+label(24,398,footer,15)+'</g></svg>'
-    (OUT/name).write_text(svg,encoding='utf-8')
+    # The box and cylinder plates are used only as per-step crops.
+    if name not in ('studio-box.svg', 'studio-round.svg'):
+        (OUT/name).write_text(svg,encoding='utf-8')
     if name != 'studio-spirals.svg':
         for i in range(3):
             panel=svg.replace('viewBox="0 0 960 420"',f'viewBox="{i*320-45} 80 410 290"')
