@@ -1,66 +1,267 @@
 questions:
-  - id: q1
+  - id: t1
     type: multiple_choice
-    stem: "A low-batch decode step in a 70B BF16 model is often memory-bound because:"
-    options: ["It must reread a very large amount of weight data per generated token", "The tokenizer is too slow", "Softmax is impossible in BF16", "LoRA adapters always double compute"]
-    correct: 0
-    explanation: "At low batch, the weight read can dominate because there is not enough reuse to amortize memory bandwidth."
-  - id: q2
+    stem: >-
+      A 70B-parameter model in BF16 decodes at batch 1 on a GPU with 3350 GB/s of memory
+      bandwidth and 989 TFLOP/s of BF16 compute. Every weight is read once per token and the
+      step does about $2 \times$ parameters FLOPs. What is the floor on time per token?
+    options:
+      - "About 0.14 ms, set by compute"
+      - "About 20.9 ms, set by memory"
+      - "About 41.8 ms, set by memory"
+      - "About 140 ms, set by memory"
+    correct: 2
+    explanation: >-
+      Bytes: $70 \times 10^9 \times 2 = 140$ GB, so the memory floor is
+      $140 / 3350 \approx 0.0418$ s $= 41.8$ ms. FLOPs: $2 \times 70 \times 10^9 = 140$ GFLOP,
+      so the compute floor is $140 \times 10^9 / 989 \times 10^{12} \approx 0.14$ ms. The step
+      takes the larger of the two floors, and memory wins by about 300 times (module 2). 20.9 ms
+      counts one byte per BF16 weight.
+
+  - id: t2
+    type: multiple_choice
+    stem: >-
+      On the same GPU, the decode step's weight read is shared by every request in the batch,
+      while its FLOPs grow linearly with batch size. Ignoring the KV cache, at roughly what batch
+      size does the step stop being memory-bound?
+    options: ["About 3", "About 30", "About 300", "About 3,000"]
+    correct: 2
+    explanation: >-
+      At batch $b$ the step does $2Pb$ FLOPs on about $2P$ bytes of weights, an arithmetic
+      intensity of about $b$ FLOP/byte. The ridge point is $989 \times 10^{12} / 3350 \times 10^9
+      \approx 295$ FLOP/byte, so the step crosses into compute-bound territory near batch 300.
+      Below that, extra requests ride along on a weight read you were paying for anyway, which
+      is the economic case for batching decode.
+
+  - id: t3
     type: true_false
     stem: "Weight quantization and KV-cache quantization solve exactly the same bottleneck."
     correct: false
-    explanation: "Weight quantization compresses model parameters; KV-cache quantization targets the cache that grows with context and concurrency."
-  - id: q3
+    explanation: >-
+      Weight quantization shrinks a fixed cost: the parameters, read once per step. KV-cache
+      quantization shrinks a cost that grows with context length and with concurrent requests.
+      Module 11's chart shows a 70B INT4 model outweighed by its own cache at batch 32 after
+      about 3,300 tokens; past that point further weight compression barely matters.
+
+  - id: t4
     type: multiple_choice
-    stem: "The LoRA parameter count for one matrix is:"
-    options: ["r(d_in + d_out)", "d_in d_out r", "d_in + d_out + r^2", "2 d_in d_out"]
-    correct: 0
-    explanation: "LoRA stores A and B, with shapes r by d_in and d_out by r."
-  - id: q4
-    type: multiple_choice
-    stem: "What makes online softmax useful for tiled attention?"
-    options: ["It stores token strings in sorted order", "It combines block softmax statistics exactly without materializing all scores", "It removes the need for matrix multiplication", "It only works for protein sequences"]
+    stem: >-
+      A 70B model is quantized to groupwise INT4 with group size 128 and one FP16 scale per
+      group. How large are the stored weights, scales included?
+    options: ["About 35.0 GB", "About 36.1 GB", "About 37.2 GB", "About 140 GB"]
     correct: 1
-    explanation: "Running max, denominator, and output accumulators let blocks be streamed exactly."
-  - id: q5
-    type: true_false
-    stem: "Speculative decoding can reduce latency while preserving the target model distribution when the verification rule is correct."
-    correct: true
-    explanation: "The draft proposes tokens, but the target model verifies them."
-  - id: q6
+    explanation: >-
+      Bits per weight: $4 + 16/128 = 4.125$. Bytes: $70 \times 10^9 \times 4.125 / 8 \approx
+      36.1 \times 10^9$. 35.0 GB forgets the scales, and 37.2 GB is the group-64 figure
+      ($4 + 16/64 = 4.25$ bits). Smaller groups contain outliers better and pay for it in
+      metadata.
+
+  - id: t5
     type: multiple_choice
-    stem: "For protein structure models, pair representations are dangerous because they often scale like:"
-    options: ["O(log L)", "O(L)", "O(L^2)", "O(1)"]
+    stem: >-
+      Fine-tuning a 65B model drops from about 1040 GB (full fine-tuning with Adam in mixed
+      precision) to about 131 GB with LoRA, then to about 35 GB with QLoRA. What accounts for the
+      first, larger drop?
+    options:
+      - "Quantizing the base weights to 4 bits"
+      - "Freezing the base, which deletes its gradients, Adam moments and FP32 master copy"
+      - "Paged optimizers moving state to CPU memory"
+      - "LoRA adapters being stored in FP8"
+    correct: 1
+    explanation: >-
+      Full fine-tuning costs about 16 bytes per parameter: 2 for BF16 weights, 2 for gradients,
+      8 for the two FP32 Adam moments and 4 for the FP32 master copy, so $65 \times 16 = 1040$ GB.
+      Freezing the base leaves only the 130 GB of BF16 weights plus a small adapter, an 8x cut
+      with no quantization at all. QLoRA then shrinks the one row left standing, the base
+      weights, to 4 bits. Quantizing first would have been pointless with 520 GB of Adam state
+      still in memory.
+
+  - id: t6
+    type: multiple_choice
+    stem: >-
+      A rank-16 LoRA adapter is attached to an $8192 \times 8192$ projection. How many trainable
+      parameters does it add, and what fraction of the dense matrix is that?
+    options:
+      - "131,072, about 0.2%"
+      - "262,144, about 0.39%"
+      - "2,097,152, about 3.1%"
+      - "67,108,864, the same as the matrix"
+    correct: 1
+    explanation: >-
+      LoRA stores $A$ ($r \times d_\text{in}$) and $B$ ($d_\text{out} \times r$):
+      $r(d_\text{in} + d_\text{out}) = 16 \times (8192 + 8192) = 262{,}144$ parameters. The dense
+      matrix has $8192^2 = 67{,}108{,}864$, so the adapter is $262{,}144 / 67{,}108{,}864
+      \approx 0.39\%$ of it. 131,072 counts only one of the two factors.
+
+  - id: t7
+    type: multiple_choice
+    stem: >-
+      In the online-softmax recurrence, a query row's running max is $m = 2$. The next key tile
+      contains a score of 5, so the new max is $m' = 5$. What must happen to the running
+      denominator $l$ and the unnormalized accumulator $O$?
+    options:
+      - "Both are multiplied by $e^{-3} \\approx 0.050$ before the tile's terms are added"
+      - "Only $l$ is rescaled; $O$ is fixed up when dividing at the end"
+      - "$O$ is divided by $l$ now, and $l$ is reset to 0"
+      - "Nothing: the max only matters for the final normalization"
+    correct: 0
+    explanation: >-
+      Every earlier term was computed as $e^{s - 2}$, but the new reference is $e^{s - 5}$.
+      Multiplying by $\alpha = e^{m - m'} = e^{2 - 5} = e^{-3} \approx 0.0498$ converts them, and
+      the same factor must hit both $l$ and $O$ because both are sums of those terms. Rescaling
+      only one gives an output that is wrong by exactly that factor. Division by $l$ happens once,
+      after the last tile (module 10).
+
+  - id: t8
+    type: multiple_choice
+    stem: >-
+      Naive attention for one head at sequence length 8192 materializes the full score matrix.
+      In FP16, how large is it, and what does FlashAttention do about it?
+    options:
+      - "About 134 MB; it never stores the matrix and still computes the exact same output"
+      - "About 134 MB; it stores a low-rank approximation of the matrix"
+      - "About 16.8 MB; it quantizes the matrix to 8 bits"
+      - "About 268 MB; it drops scores below a threshold"
+    correct: 0
+    explanation: >-
+      $8192^2 = 67{,}108{,}864$ scores at 2 bytes each is about 134 MB per head, per layer, per
+      sequence (268 MB would be FP32). FlashAttention streams key and value tiles through on-chip
+      memory with the online-softmax statistics, so that matrix never reaches HBM. It is a
+      rescheduling of exact attention, not an approximation: module 10's lab checks it against
+      PyTorch's fused kernel with `allclose`.
+
+  - id: t9
+    type: multiple_choice
+    stem: >-
+      A Llama-3-70B-shaped model has 80 layers, 8 KV heads (grouped-query attention) and head
+      dimension 128, with a BF16 cache. How much KV cache do 32 concurrent requests at 8,192
+      tokens each need?
+    options: ["About 2.7 GB", "About 21.5 GB", "About 85.9 GB", "About 687 GB"]
     correct: 2
-    explanation: "Pair features are indexed by residue pairs, so memory can scale quadratically with sequence length."
-  - id: q7
-    type: parametric
-    stem_template: "A {{params}}B parameter model is stored in {{bits}} bits per weight. About how many GB are the raw weights?"
-    params:
-      params: { min: 8, max: 72, step: 8 }
-      bits: { min: 4, max: 8, step: 4 }
-    correct_formula: "Math.round(params * bits / 8)"
-    distractor_formulas:
-      - "params * bits"
-      - "Math.round(params * 8 / bits)"
-      - "Math.round(params + bits)"
-    answer_suffix: " GB"
-    explanation_template: "{{bits}} bits is {{bits / 8}} bytes, so raw storage is {{params}} * {{bits / 8}} GB."
-  - id: q8
+    explanation: >-
+      Per token: $80 \times 8 \times 128 \times 2 \times 2 = 327{,}680$ bytes (K and V, 2 bytes
+      each). Per request: $\times 8192 \approx 2.68$ GB. Across 32 requests: about 85.9 GB, more
+      than twice the 36 GB of INT4 weights. 687 GB is what 64 full KV heads (no GQA) would cost,
+      and 2.7 GB is a single request.
+
+  - id: t10
     type: multiple_choice
-    stem: "Which optimization is most directly about admitting new decode requests while old requests continue?"
-    options: ["Continuous batching", "NF4 codebook design", "Protein contact maps", "SVD initialization"]
-    correct: 0
-    explanation: "Continuous batching schedules work at token granularity instead of waiting for a whole batch to finish."
-  - id: q9
-    type: multiple_choice
-    stem: "Tensor parallelism at degree 8 delivers about a 6x decode speedup rather than 8x. The dominant reason is:"
-    options: ["The GPUs have less total memory", "A fixed per-collective latency cost that does not shrink as GPUs are added", "Floating-point error from sharding", "The KV cache must be recomputed on every rank"]
+    stem: >-
+      A request that ends at 1,000 tokens lives in a paged KV cache with 16-token blocks. How many
+      blocks does it occupy, and how many token slots are wasted?
+    options:
+      - "62 blocks, 8 slots wasted"
+      - "63 blocks, 8 slots wasted"
+      - "63 blocks, 1,048 slots wasted"
+      - "128 blocks, 1,048 slots wasted"
     correct: 1
-    explanation: "The weight-read term divides by p, but the ~160 small all-reduces per token cost roughly constant latency. Amdahl's law with communication as the serial term."
-  - id: q10
+    explanation: >-
+      $\lceil 1000/16 \rceil = 63$ blocks hold 1,008 slots, so 8 are wasted, all in the last
+      block. A contiguous reservation sized for a 2,048-token maximum would have wasted 1,048
+      slots, 51% of the reservation. Paging turns waste proportional to the maximum length into
+      a bounded constant (on average $(B-1)/2 = 7.5$ slots per sequence).
+
+  - id: t11
+    type: multiple_choice
+    stem: >-
+      A static batch of 8 requests runs until its longest member finishes. One request generates
+      1,000 tokens and the other seven generate 50 each. What fraction of the batch's decode
+      slot-steps do no useful work?
+    options: ["About 17%", "About 50%", "About 83%", "0%: finished requests leave the batch"]
+    correct: 2
+    explanation: >-
+      The batch runs 1,000 steps with 8 slots: 8,000 slot-steps. Useful ones: $1000 + 7 \times 50
+      = 1{,}350$. Waste: $(8000 - 1350)/8000 \approx 83\%$. Continuous batching fixes exactly this
+      by refilling a slot with a waiting request the step after its occupant finishes, at token
+      granularity rather than batch granularity (module 12).
+
+  - id: t12
+    type: multiple_choice
+    stem: >-
+      Speculative decoding drafts $k = 4$ tokens with per-token acceptance $a = 0.8$, and each
+      drafted token costs $c_d = 0.05$ of a target step. Using the module's model, what is the
+      expected speedup?
+    options: ["About 1.2x", "About 2.8x", "About 3.4x", "About 5.0x"]
+    correct: 1
+    explanation: >-
+      Committed tokens per verification: $(1 - a^{k+1})/(1 - a) = (1 - 0.8^5)/0.2 = (1 - 0.328)
+      /0.2 \approx 3.36$. Cost per verification: $1 + k c_d = 1 + 4 \times 0.05 = 1.2$ target
+      steps. Speedup $\approx 3.36 / 1.2 \approx 2.8$. 3.4x forgets the draft cost, and 5.0x is
+      the ceiling $1/(1-a)$ that no finite draft reaches.
+
+  - id: t13
+    type: multiple_choice
+    stem: >-
+      You benchmarked a target/draft pair with greedy decoding and measured acceptance 0.75.
+      Production samples at temperature 1. What should you expect?
+    options:
+      - "Higher acceptance, because raising temperature always flattens both models toward the same uniform distribution"
+      - "The same acceptance, because $\\alpha = 1 - D_{TV}(p, q)$ does not involve temperature"
+      - "Probably lower acceptance, so measure again at the serving temperature"
+      - "Output that no longer follows the target distribution, because sampling breaks the verification rule"
+    correct: 2
+    explanation: >-
+      At $T \to 0$ the ratio rule reduces to the greedy equality check, so greedy acceptance is the
+      pair's top-1 agreement. At $T = 1$ the tails count too, and small drafts match the target's
+      tails less well than its mode. Leviathan et al. measured exactly this case, T5-XXL with
+      T5-small on translation, at 0.75 greedy and 0.62 at $T = 1$. The identity holds at every
+      temperature, but $p$ and $q$ themselves change with $T$, and only the $T \to \infty$ limit
+      forces acceptance to 1. The output still follows the target distribution at any temperature.
+
+  - id: t14
+    type: multiple_choice
+    stem: >-
+      The 70B model's weight read takes 41.79 ms per token on one GPU. Under tensor parallelism
+      each layer adds two all-reduces, and there are 80 layers; each small all-reduce costs about
+      10 µs of fixed latency. What is the step floor at TP 8, and the speedup over one GPU?
+    options:
+      - "About 5.2 ms, 8.0x"
+      - "About 6.8 ms, 6.1x"
+      - "About 18.0 ms, 2.3x"
+      - "About 43.4 ms, no speedup"
+    correct: 1
+    explanation: >-
+      The weight read divides by 8: $41.79/8 \approx 5.22$ ms. The collectives do not:
+      $80 \times 2 \times 10\ \mu\text{s} = 1.6$ ms. Step $\approx 5.22 + 1.6 = 6.82$ ms, a speedup
+      of $41.79 / 6.82 \approx 6.1$x. This is Amdahl's law with collective latency as the serial
+      term, and it is why TP stays inside one NVLink island (module 15).
+
+  - id: t15
+    type: multiple_choice
+    stem: >-
+      A pipeline-parallel deployment has 4 stages. What fraction of machine time is bubble with 4
+      microbatches in flight, and with 16?
+    options:
+      - "43% with 4, 16% with 16"
+      - "75% with 4, 19% with 16"
+      - "25% with 4, 6% with 16"
+      - "0% in both cases; stages overlap"
+    correct: 0
+    explanation: >-
+      Bubble fraction $= (p-1)/(m+p-1)$. With $p = 4$: $3/7 \approx 0.43$ at $m = 4$ and
+      $3/19 \approx 0.16$ at $m = 16$. Pipeline parallelism needs deep concurrency to amortize
+      its fill and drain, and it never shortens one token's latency, because each token still
+      passes through every stage in order.
+
+  - id: t16
     type: true_false
     stem: "Under the nearest-rank definition of a percentile, the p99 latency computed from 50 requests is just the largest observed latency."
     correct: true
-    explanation: "The nearest-rank p99 index is ceil(0.99 * n), which equals n for n < 100. Tail percentiles need sample sizes to mean anything."
+    explanation: >-
+      The nearest-rank p99 is the value at sorted position $\lceil 0.99 n \rceil$, which equals
+      $n$ for every $n < 100$: with 50 requests, $\lceil 49.5 \rceil = 50$, the maximum. A p99 from
+      a short run is one sample with a decimal point; module 17 also shows twenty 1,000-request
+      runs of the same server reporting mean waits that differ by 2.4x.
 
+  - id: t17
+    type: multiple_choice
+    stem: >-
+      A structure model keeps a pair representation with 128 FP32 channels for every residue
+      pair. At 1,024 residues it takes about 537 MB. How much at 2,048 residues?
+    options: ["About 1.07 GB", "About 2.15 GB", "About 4.3 GB", "About 537 MB"]
+    correct: 1
+    explanation: >-
+      The tensor has $L^2 \times 128 \times 4$ bytes: $1024^2 \times 512 \approx 537$ MB and
+      $2048^2 \times 512 \approx 2.15$ GB. Doubling $L$ quadruples memory, while per-residue
+      features only double. That quadratic term, not the parameter count, is what limits the
+      sequence length a protein structure model can run on one GPU.

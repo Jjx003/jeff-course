@@ -27,7 +27,9 @@ whether a particular request pattern is helping.
 
 - The draft model is small but hosted inefficiently.
 - The draft and target use different tokenizers or chat templates.
-- High-temperature sampling lowers acceptance enough to remove the benefit.
+- The benchmark ran greedy but production samples. Most model pairs accept less
+  at $T = 1$ than at $T = 0$ (T5-XXL with T5-small drops from 0.75 to 0.62 in
+  Leviathan et al.), so measure under your serving temperature and top-p.
 - Grammar-constrained decoding rejects draft tokens frequently.
 - Extra cache memory reduces batch size.
 - Benchmark prompts are repetitive, while production prompts are diverse.

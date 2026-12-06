@@ -4,24 +4,41 @@ questions:
     stem: "Which tensor grows linearly with context length during autoregressive decoding?"
     options: ["Model weights", "KV cache", "Tokenizer vocabulary", "LoRA adapter weights"]
     correct: 1
-    explanation: "The KV cache stores previous keys and values for each layer, so it grows with context length and active requests."
+    explanation: >-
+      The KV cache stores the keys and values of every previous token in every layer, so it grows
+      with context length and again with the number of active requests. Weights, the vocabulary
+      and adapters are fixed once the model is loaded. That is why weight quantization and
+      KV-cache quantization are separate levers: one shrinks a constant, the other a slope.
+
   - id: q2
     type: true_false
     stem: "QLoRA usually trains the entire base model in 4-bit precision."
     correct: false
-    explanation: "QLoRA keeps the base model quantized and trains small adapter weights rather than updating every base parameter."
+    explanation: >-
+      QLoRA keeps the base model frozen in 4-bit NF4 and trains only small higher-precision LoRA
+      adapters. Freezing the base is what removes the gradients, Adam moments and FP32 master
+      copy for every base parameter; the 4-bit storage then shrinks the one row that is left.
+
   - id: q3
     type: multiple_choice
     stem: "Why can groupwise INT4 outperform one global INT4 scale?"
     options: ["It removes all rounding error", "It adapts scales to local value ranges", "It makes weights sparse", "It avoids storing metadata"]
     correct: 1
-    explanation: "Smaller groups reduce the damage from local outliers, at the cost of more scale metadata."
+    explanation: >-
+      Each group's step is set by that group's own maximum, so one outlier widens the step for
+      at most $G$ weights rather than for the whole tensor. The price is metadata: one scale per
+      group, which is $16/G$ extra bits per weight with FP16 scales.
+
   - id: q4
     type: multiple_choice
     stem: "What is the main reason FP8/FP4 deployment is hardware-sensitive?"
     options: ["Floating point is always slower than integer math", "The speedup depends on native tensor-core support and serving kernels", "They cannot represent negative numbers", "They require tokenizers to change"]
     correct: 1
-    explanation: "Low-bit floating formats become compelling when the GPU and inference engine have optimized kernels for them."
+    explanation: >-
+      A low-bit format is smaller on any GPU, but it is only faster when the hardware multiplies
+      it natively and the serving kernels load it without a conversion step. Without that, the
+      format saves memory while the matmuls still run at the old precision.
+
   - id: q5
     type: parametric
     stem_template: "A model has {{params}} billion parameters. How many GB do the weights take at {{bytes}} bytes per parameter? Ignore metadata."
@@ -30,9 +47,100 @@ questions:
       bytes: { min: 1, max: 2, step: 1 }
     correct_formula: "params * bytes"
     distractor_formulas:
-      - "params / bytes"
-      - "params * bytes * 2"
+      - "params * bytes * 8"
+      - "params * 4"
       - "Math.round(params * bytes / 2)"
     answer_suffix: " GB"
-    explanation_template: "{{params}} billion parameters times {{bytes}} bytes is {{params * bytes}} GB in decimal units."
+    explanation_template: "{{params}} x 10^9 parameters x {{bytes}} bytes = {{params * bytes}} x 10^9 bytes = {{params * bytes}} GB in decimal units. {{params * bytes * 8}} confuses bits with bytes; {{params * 4}} is the FP32 size."
 
+  - id: q6
+    type: multiple_choice
+    stem: >-
+      A 7B-parameter model is stored in groupwise INT4 with group size 64 and one FP16 scale per
+      group. About how much memory do the weights and scales take together?
+    options: ["3.50 GB", "3.72 GB", "4.00 GB", "7.22 GB"]
+    correct: 1
+    explanation: >-
+      Each group of 64 weights costs $64 \times 4 = 256$ bits of codes plus a 16-bit scale, so
+      $4 + 16/64 = 4.25$ bits per weight. $7 \times 10^9 \times 4.25 / 8 = 3.72 \times 10^9$
+      bytes. 3.50 GB is the raw-INT4 figure that forgets the scales, and 7.22 GB stores one
+      code per byte ($8 + 0.25$ bits) instead of packing two codes into each byte. Module 4's lab prints exactly 4.250 bits per weight for
+      this configuration.
+
+  - id: q7
+    type: multiple_choice
+    stem: >-
+      A group's largest magnitude is 4 times its standard deviation (crest factor
+      $\kappa = 4$). Under the uniform-noise model, what normalized mean squared error
+      $\mathbb{E}[e^2]/\mathbb{E}[x^2]$ does symmetric absmax INT4 (codes $-7 \ldots 7$) give?
+    options: ["About 0.0068", "About 0.0208", "About 0.0272", "About 0.0833"]
+    correct: 2
+    explanation: >-
+      The step is $\Delta = A/7$ and the noise power is $\Delta^2/12 = A^2/588$. Dividing by
+      $\sigma^2$ gives $\kappa^2/588 = 16/588 \approx 0.0272$, an SQNR of about
+      $27.7 - 20\log_{10}4 \approx 15.7$ dB. 0.0208 uses a step of $A/8$ (the full-range
+      approximation), 0.0068 forgets to square $\kappa$, and 0.0833 is $1/12$ with no scale at all.
+
+  - id: q8
+    type: multiple_choice
+    stem: >-
+      The group `[0.04, 0.02, -0.03, 5.00]` is quantized with symmetric absmax INT4
+      ($s = \max|x|/7$, codes clipped to $-7 \ldots 7$). What do the three small entries
+      reconstruct to?
+    options:
+      - "All three become exactly 0"
+      - "Each is within 0.01 of its original value"
+      - "Each becomes $\\pm 0.714$, one step away from zero"
+      - "They are clipped to $\\pm 5.00$"
+    correct: 0
+    explanation: >-
+      $s = 5.00/7 \approx 0.714$. Then $0.04/0.714 \approx 0.056$, $0.02/0.714 \approx 0.028$ and
+      $-0.03/0.714 \approx -0.042$ all round to code 0, so they reconstruct to 0. This is the
+      failure the noise model cannot see: the small values are not rounded, they are erased.
+      Smaller groups, per-channel scaling and outlier-aware methods all exist to stop one large
+      value from setting the step for its neighbours.
+
+  - id: q9
+    type: multiple_choice
+    stem: >-
+      Outlier channels make up 0.5% of input channels, placed independently. What is the
+      probability that a group of 128 contiguous channels contains at least one?
+    options: ["About 0.005", "About 0.47", "About 0.64", "About 0.99"]
+    correct: 1
+    explanation: >-
+      $1 - (1 - 0.005)^{128} = 1 - e^{128 \ln 0.995} \approx 1 - e^{-0.642} \approx 0.47$.
+      0.64 is $128 \times 0.005$, the union bound, which overcounts groups with two or more
+      outliers. At $G = 1024$ the same formula gives 0.99, which is why large groups lose so
+      badly once outliers are present: almost every group has its scale set by one.
+
+  - id: q10
+    type: multiple_choice
+    stem: "What does GPTQ minimize that plain round-to-nearest does not, and what does that require?"
+    options:
+      - "Weight error $\\lVert W - \\hat W \\rVert^2$; nothing beyond the weights"
+      - "Layer output error $\\lVert WX - \\hat W X \\rVert_F^2$; calibration activations $X$"
+      - "Scale metadata size; a codebook search"
+      - "Perplexity on the full training set; backpropagation through the model"
+    correct: 1
+    explanation: >-
+      GPTQ solves for quantized weights that preserve what the layer computes on calibration
+      data. Its Hessian $H = XX^\top$ depends on those activations, and it lets the error from
+      rounding one weight be pushed into correlated, not-yet-quantized weights. Same format and
+      kernels as round-to-nearest; better choice of grid points. No backpropagation is involved.
+
+  - id: q11
+    type: multiple_choice
+    stem: >-
+      SmoothQuant with migration strength $\alpha = 1/2$ is applied to a channel with
+      $\max|X_j| = 64$ and $\max|W_j| = 0.25$. What are the channel's maxima afterwards?
+    options:
+      - "Activation 4, weight 4"
+      - "Activation 32, weight 0.125"
+      - "Activation 8, weight 0.5"
+      - "Unchanged: 64 and 0.25"
+    correct: 0
+    explanation: >-
+      $s_j = \sqrt{64}/\sqrt{0.25} = 8/0.5 = 16$. The activation becomes $64/16 = 4$ and the
+      weight $0.25 \times 16 = 4$. Both equal the geometric mean $\sqrt{64 \times 0.25} = 4$:
+      at $\alpha = 1/2$ the two tensors end with identical per-channel range, and the product
+      $XW$ is unchanged because the scale is divided out of one and multiplied into the other.

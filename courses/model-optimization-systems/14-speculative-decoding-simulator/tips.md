@@ -207,9 +207,14 @@ Things worth trying after the grader passes:
 - Set both configs to the same `hidden` and sweep `temperature` from `0.05` to
   `2.0`. Plot `alpha` against draft temperature and confirm it tracks
   $1 - \mathrm{TV}(p, q)$ at every point.
-- Sharpen the *target* by lowering `TARGET_TEMP`. Acceptance rises for a
-  well-matched draft and collapses for a mismatched one — the standard
-  observation that greedy and low-temperature decoding are easier to speculate on.
+- Sharpen the *target* by lowering `TARGET_TEMP`. As the target collapses onto
+  its top token $x^*$, $\alpha = \sum_x \min(p(x), q(x))$ tends to $q(x^*)$,
+  the draft's probability on that token: acceptance climbs for a draft that
+  puts most of its mass there and collapses for one that does not. Sharpening
+  both models instead sends $\alpha$ to the pair's top-1 agreement rate. For
+  most published pairs that is higher than $T = 1$ acceptance (module 13's
+  theory page has the numbers), which is why greedy decoding usually
+  speculates better, but it is a measurement, not a law.
 - Compute `TV(wrong, p)` as `alpha * TV(min(p,q)/alpha, p)` and confirm it
   matches the direct computation, then sweep a family such as
   `q = (1 - w) * p + w * uniform` and watch the corruption vanish at both

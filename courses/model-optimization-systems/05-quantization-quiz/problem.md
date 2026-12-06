@@ -28,7 +28,9 @@ question mentions context length, think about tensors that grow with tokens. If
 it mentions QLoRA, think about which weights are frozen and which weights are
 trained. If it mentions groupwise INT4, think about local scales and metadata.
 
-The quiz is short, but it sits at an important transition. The next module
+About half the questions are short calculations (bytes with scales, the
+crest-factor error, the outlier probability), so keep a scratchpad. The quiz
+also sits at an important transition. The next module
 moves from compression to adaptation: LoRA and QLoRA. QLoRA only makes sense if
 you already understand what is quantized, what remains trainable, and why that
 changes memory cost.

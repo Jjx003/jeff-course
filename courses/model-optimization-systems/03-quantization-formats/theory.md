@@ -91,7 +91,10 @@ $$
 \kappa = \frac{A}{\sigma} = \frac{\max_i |x_i|}{\sigma}
 $$
 
-The normalized error of the block collapses to a single quantity:
+The block's normalized mean squared error (NMSE, noise power over signal
+power) collapses to a single quantity. On the right is the same number as a
+signal-to-quantization-noise ratio, $\text{SQNR} = 10\log_{10}\bigl(\mathbb{E}[x^2]/\mathbb{E}[e^2]\bigr)$
+in decibels, using $10\log_{10}588 \approx 27.7$:
 
 $$
 \frac{\mathbb{E}[e^2]}{\mathbb{E}[x^2]} = \frac{\kappa^2}{588},
@@ -104,11 +107,36 @@ expression. A group is hard to quantize exactly to the extent that its largest
 element dwarfs its typical element, and $\kappa$ is the only thing you need to
 measure to predict how badly it will go.
 
-That is the whole story for plain rounding. The general
-$b$-bit form is $\text{SQNR} \approx 6.02b + 4.77 - 20\log_{10}\kappa$ dB, the
-familiar "6 dB per bit" rule with a penalty for peakiness.
+That is the whole story for plain rounding at 4 bits. To see what each extra
+bit buys, redo the same steps for a symmetric $b$-bit absmax quantizer whose
+codes run over $\pm L$ with $L = 2^{b-1} - 1$ (so $L = 7$ at 4 bits and $127$ at
+8 bits). Try it before opening the box; only the step size changes.
 
-Here is that prediction against simulation, on a $4096 \times 4096$ Gaussian
+> **Derivation (SQNR for $b$ bits):** The step is $\Delta = A/L$, so the noise
+> power is $\Delta^2/12 = A^2/(12L^2)$. Dividing by $\sigma^2$ and using
+> $A/\sigma = \kappa$ gives a normalized error of $\kappa^2/(12L^2)$. In
+> decibels, $\text{SQNR} = -10\log_{10}$ of that:
+>
+> $$\text{SQNR} = 10\log_{10}12 + 20\log_{10}(2^{b-1} - 1) - 20\log_{10}\kappa
+> \approx 10.79 + 20\log_{10}(2^{b-1} - 1) - 20\log_{10}\kappa \ \text{dB}$$
+>
+> At $b = 4$, $20\log_{10}7 \approx 16.90$, which recovers the $27.7$ dB above.
+
+$$
+\text{SQNR} = 10.79 + 20\log_{10}\bigl(2^{b-1} - 1\bigr) - 20\log_{10}\kappa \ \text{dB}
+$$
+
+The textbook rule $\text{SQNR} \approx 6.02b + 4.77 - 20\log_{10}\kappa$ dB
+is the large-$b$ approximation of this: it replaces $2^{b-1} - 1$ with
+$2^{b-1}$, i.e. a step of $2A/2^b$, as if all $2^b$ levels evenly covered
+$[-A, A]$, and $20\log_{10}2^{b-1} = 6.02(b-1)$ turns $10.79$ into $4.77$. That is the familiar
+"6 dB per bit" rule with a penalty for peakiness. At 8 bits the two forms agree
+to within $0.1$ dB ($52.87$ against $52.93$). At 4 bits the symmetric
+quantizer's step is $A/7$ rather than $A/8$, and the approximation overstates
+SQNR by about $1.2$ dB ($28.85$ against $27.69$), so use the exact form for the
+low-bit formats this module is about.
+
+Here is the 4-bit prediction against simulation, on a $4096 \times 4096$ Gaussian
 weight matrix quantized groupwise:
 
 | Group size $G$ | measured $\kappa$ | predicted $\kappa^2/588$ | measured NMSE |

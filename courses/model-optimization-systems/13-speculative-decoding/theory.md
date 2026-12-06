@@ -85,9 +85,13 @@ $k \to \infty$ with $a < 1$ it saturates at $1/(1-a)$.
 
 **Key idea:** no matter how long the draft, a constant per-token rejection
 probability caps the average advance at $1/(1-a)$. At $a = 0.8$ that ceiling is
-5 tokens per verification, and drafting 20 gets you no closer to it than
-drafting 8. Draft length is a parameter to tune against the acceptance rate you
-actually measure, never one to maximize.
+5 tokens per verification. Drafting 8 already commits $(1 - 0.8^9)/0.2 \approx
+4.33$ tokens per step; drafting 20 commits $(1 - 0.8^{21})/0.2 \approx 4.95$. The
+extra 12 drafted tokens buy about 0.6 tokens per step, and their cost usually
+outweighs that: at a draft cost of $c_d = 0.08$ target steps per token, the
+speedup estimate above falls from $4.33/1.64 \approx 2.6$ at $k = 8$ to
+$4.95/2.60 \approx 1.9$ at $k = 20$. Draft length is a parameter to tune against
+the acceptance rate you actually measure, never one to maximize.
 
 ![Chart of expected tokens generated per iteration against acceptance rate alpha, for draft lengths gamma of 1, 3, 5, 7, and infinity](/courses/model-optimization-systems/specdec-fig2-expected-tokens.png)
 
@@ -132,8 +136,9 @@ moving parts:
 - **Scheduler effects.** Continuous batching systems already mix requests at
   token granularity. Speculative decoding changes how many tokens a request may
   commit per scheduler iteration.
-- **Sampling temperature.** Discussed on its own below, because the usual
-  intuition about it is backwards.
+- **Sampling temperature.** Discussed on its own below, because neither the
+  "higher is always worse" nor the "higher is always better" story survives
+  the identity $\alpha = 1 - D_{TV}$.
 - **Domain skew.** Acceptance may be high for code boilerplate and low for
   creative writing, even with the same model pair.
 - **Tail latency.** Average speedup is not enough. If occasional low-acceptance
@@ -142,55 +147,93 @@ moving parts:
 This does not make the formula useless. It makes the formula a first pass:
 enough to reject bad ideas early, not enough to certify a deployment.
 
-## Temperature does not do what people say it does
+## What temperature does to acceptance
 
-The received wisdom is that higher temperature lowers acceptance, because more
-continuations become plausible. The identity $\alpha = 1 - D_{TV}(p, q)$ from
-the reading — its $\alpha$ is this page's $a$ — says otherwise, and it is worth following the argument because it
-changes what you tune.
+The question this section answers is a practical one: if you benchmark
+speculative decoding with greedy decoding and then serve with sampling, how much
+of the speedup survives? Write $p_T$ and $q_T$ for the target and draft
+next-token distributions after both models' logits are divided by the sampling
+temperature $T$. The identity from the reading, $\alpha = 1 - D_{TV}(p_T, q_T)$
+(its $\alpha$ is this page's $a$), tells you what acceptance *is* at every
+temperature. It does not, by itself, tell you which way acceptance moves as $T$
+changes, and the two endpoints show why.
 
-Temperature is applied to *both* models. As $T$ grows, $p_T$ and $q_T$ both
-flatten toward the uniform distribution, so the distance between them shrinks
-and $\alpha$ rises. In the limit $T \to \infty$ both are uniform, $D_{TV} = 0$,
-and $\alpha \to 1$. At the other end, as $T \to 0$ both collapse onto their
-argmax, and $\alpha$ becomes the indicator that the two models agree on the top
-token — so averaged over positions, $\alpha(T\!\to\!0)$ is exactly the **top-1
-agreement rate** of the model pair.
+**As $T \to 0$**, both distributions collapse onto their argmax. The draft
+proposes its top token $x$ with $q_T(x) = 1$, and the ratio rule accepts it with
+probability $\min(1, p_T(x)/1)$, which is 1 if $x$ is also the target's top
+token and 0 otherwise. So at $T \to 0$ the $\min(1, p/q)$ rule *is* the greedy
+equality check, not a different algorithm, and averaged over positions
+$\alpha(T \to 0)$ is the pair's **top-1 agreement rate**.
 
-Simulating a correlated target/draft pair over a 32k vocabulary makes the shape
-concrete:
+**As $T \to \infty$**, both flatten toward the uniform distribution over the
+same vocabulary, $D_{TV} \to 0$, and $\alpha \to 1$. That limit is true and
+useless: nobody serves at $T = 5$.
 
-| Temperature | $\alpha = 1 - D_{TV}$ |
+Between the two ends nothing forces acceptance to be monotone. A three-token
+example is enough to see it. Give the target logits $(2, 1, 0)$ and the draft
+logits $(2, 0, 1)$: the models agree on the top token and disagree about which
+of the other two comes second.
+
+> **Derivation (the toy pair at $T = 1$):** Softmax divides each $e^{z}$ by the
+> sum, and both models share the normalizer $e^2 + e + 1 \approx 11.107$, so
+> $p_1 \approx (0.665, 0.245, 0.090)$ and $q_1 \approx (0.665, 0.090, 0.245)$.
+> Acceptance is $\sum_x \min(p_1(x), q_1(x))$, which takes the shared top
+> entry and the smaller of each swapped pair:
+>
+> $$\alpha(1) = \frac{e^2 + 1 + 1}{e^2 + e + 1} \approx \frac{9.389}{11.107} \approx 0.845$$
+>
+> At $T \to 0$ both put all mass on token 1, so $\alpha = 1$. Repeating the
+> computation with logits divided by $T$ gives the rest of the table.
+
+| Temperature | $\alpha = 1 - D_{TV}(p_T, q_T)$ for the toy pair |
 |---:|---:|
-| $\to 0$ | 0.559 (= top-1 agreement, measured at 0.560) |
-| 0.5 | 0.613 |
-| 1.0 | 0.693 |
-| 2.0 | 0.824 |
-| 5.0 | 0.929 |
+| $\to 0$ | 1.000 |
+| 0.5 | 0.899 |
+| 1.0 | 0.845 |
+| 2.0 | 0.879 |
+| 5.0 | 0.940 |
 
-Acceptance rises monotonically with temperature, and the $T \to 0$ value lands
-on the top-1 agreement rate to three decimals, as the theory requires.
+Acceptance falls from 1 and then recovers. At low temperature only the top
+token carries mass, and the two models agree on it. As $T$ rises, the tails
+start to carry probability, and $D_{TV}$ charges for every disagreement there.
+Only well past $T = 1$ does the flattening toward uniform win. Swap the setup
+(models that disagree on the top token but have similar tails) and the curve
+starts at 0 and rises instead. Which story you get is a property of the pair.
 
-So where does the folk claim come from? Two places, and both are real effects
-that simply are not temperature.
+For real model pairs in the temperature range you actually serve, the measured
+direction is mostly downward. Leviathan et al. (Table 3 of arXiv 2211.17192)
+report $\alpha$ at $T = 0$ and $T = 1$ for each pair they test:
 
-*Confusing two algorithms.* With greedy decoding people typically use the
-equality check — accept if the draft token equals the target's argmax — which is
-a different rule from $\min(1, p/q)$. Moving from greedy-with-equality to
-sampling-with-the-ratio-rule does often lower measured acceptance. That is a
-change of algorithm, and attributing it to temperature is a category error.
+| Target / draft (task) | $\alpha$ at $T = 0$ | $\alpha$ at $T = 1$ |
+|---|---:|---:|
+| T5-XXL / T5-small (English-German) | 0.75 | 0.62 |
+| T5-XXL / T5-large (English-German) | 0.82 | 0.71 |
+| T5-XXL / T5-small (CNN/DM summarization) | 0.65 | 0.53 |
+| LaMDA 137B / LaMDA 100M (dialog) | 0.61 | 0.57 |
+| LaMDA 137B / LaMDA 8B (dialog) | 0.75 | 0.74 |
+| GPT-like 97M / GPT-like 6M (lm1b) | 0.88 | 0.89 |
 
-*Truncation, not temperature.* Top-$k$ and top-$p$ are usually applied
-alongside temperature and they behave completely differently. Truncation makes
-$p$ and $q$ **sparse**, and a token inside $q$'s nucleus but outside $p$'s has
-$p(x) = 0$, so it is rejected with certainty. Two models rarely agree on their
-nucleus boundaries, so top-$p$ can cut $\alpha$ hard even as raising $T$ alone
-would have increased it. If acceptance drops when you "raise temperature," check
-whether you also widened the truncation set — that is the more likely culprit,
-and it is the knob to investigate.
+Across their whole table, most pairs lose acceptance going from greedy to
+$T = 1$, by up to thirteen points. A few are unchanged (LaMDA 2B and the
+97M model's unigram and bigram baselines), and the only gain is the 97M/6M
+pair, by one point. That matches the toy picture: a small draft learns the target's mode
+more readily than the shape of its tails, and $T = 1$ is where the tails count.
+
+**Key idea:** acceptance is a property of the model pair *at the temperature
+and truncation you serve*. The identity pins down both endpoints; the middle is
+empirical. Measure $\alpha$ under your production sampling settings, and do not
+size a deployment from a greedy benchmark.
+
+Truncation makes this worse, not better. Top-$k$ and top-$p$ are usually applied
+alongside temperature, and they make $p$ and $q$ **sparse**. A token inside the
+draft's nucleus but outside the target's has $p(x) = 0$, so it is rejected with
+certainty. Two models rarely agree on where their nucleus boundaries fall, so
+truncation can cut $\alpha$ further than temperature alone. If acceptance drops
+after a change to sampling settings, check the truncation set as well as $T$.
 
 The general habit is the one this course keeps returning to: when a system has a
-closed-form model, use it to check the folklore rather than the other way around.
+closed-form model, use it to separate what is forced from what has to be
+measured, here the two endpoints from everything in between.
 
 ## Choosing a draft length
 
@@ -224,8 +267,11 @@ practical answer is to compute it or adapt to it.
 Three things in that picture are worth internalizing. The optimum is **interior**
 — overshooting $k$ costs you real throughput, because you pay for every drafted
 token whether or not it survives. The optimum **moves a long way** with
-acceptance: from $k = 3$ at $a = 0.5$ to $k = 11$ at $a = 0.9$, so a
-single tuned constant is wrong for most of your traffic. And the peaks are
+acceptance: at the left panel's draft cost of $c_d = 0.08$ it runs from
+$k = 3$ at $a = 0.5$ to $k = 11$ at $a = 0.9$, and the right panel shows the
+whole range shifting with draft cost ($k = 4$ to $19$ at $c_d = 0.02$, $k = 1$
+to $7$ at $c_d = 0.20$). A single tuned constant is wrong for most of your
+traffic. And the peaks are
 **flat**, which is the saving grace: being off by two or three is nearly free,
 so an adaptive controller that tracks the recent acceptance rate captures almost
 all of the available gain without any search.

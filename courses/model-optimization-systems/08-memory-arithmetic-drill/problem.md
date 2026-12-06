@@ -11,17 +11,23 @@ This drill turns those questions into quick numeric practice. The answers are ne
 
 ## What you will practice
 
-The generated prompts cover five common estimates:
+The generated prompts cover eleven common estimates:
 
-| Quantity | Why it matters |
-|---|---|
-| BF16 weight memory | Baseline size for unquantized inference and fine-tuning |
-| INT4 weight memory | Rough lower bound for weight-only quantized inference |
-| LoRA adapter parameters | Cheap task-specific storage compared with a dense matrix |
-| KV-cache memory | Main limiter for long-context concurrent serving |
-| Padding waste | Hidden throughput loss in naive batching |
+| Quantity | Formula | Why it matters |
+|---|---|---|
+| BF16 weight memory | parameters x 2 bytes | Baseline size for unquantized inference |
+| Raw INT4 weight memory | parameters x 0.5 bytes | Rough lower bound for weight-only quantized inference |
+| Groupwise INT4 with scales | parameters x $(4 + 16/G)$ / 8 bytes | What a real INT4 checkpoint costs once its FP16 scales are counted |
+| Full fine-tuning memory | parameters x 16 bytes | Why freezing the base (LoRA) is the first big saving |
+| LoRA adapter parameters | $r(d_\text{in} + d_\text{out})$ | Cheap task-specific storage compared with a dense matrix |
+| KV cache per token | layers x KV heads x head dim x 2 x bytes | The slope that long contexts multiply |
+| KV cache per request | per-token bytes x tokens | Main limiter for long-context concurrent serving |
+| Paged KV blocks | $\lceil T/B \rceil$ | How a paged cache allocates, and what the last block wastes |
+| Decode time floor | weight bytes / bandwidth | The memory-bound floor on batch-1 latency |
+| Ridge point | peak FLOP/s / bandwidth | The arithmetic intensity a kernel needs to stop being memory-bound |
+| Padding waste | (padded - real) / padded | Hidden throughput loss in naive batching |
 
-Every generated item can be answered from one short formula. Some items use tolerances because real serving calculations often round GB/MB units and metadata differently.
+Every generated item can be answered from one short formula, and every explanation shows the numbers worked through, so a miss tells you which step went wrong. Times and ridge points accept 3% slack, because the useful skill is the order of magnitude and the first digit, not the fourth.
 
 ## How to work
 

@@ -1,8 +1,8 @@
 title: "Model Memory Arithmetic"
-instructions: "Type the nearest whole-number answer."
-roundSeconds: 120
+instructions: "Whole numbers unless the prompt says otherwise. GB and MB are decimal (10^9 and 10^6 bytes). Times: nearest millisecond (3% slack). Ridge points: nearest whole FLOP/byte (3% slack)."
+roundSeconds: 180
 targetAccuracy: 0.85
-itemsPerRound: 20
+itemsPerRound: 15
 items:
   - id: bf16_weight_gb
     prompt_template: "A model has {{params}}B parameters stored in BF16. About how many GB are the weights?"
@@ -11,7 +11,8 @@ items:
     correct_formula: "params * 2"
     answer_suffix: " GB"
     tolerance: 0
-    explanation_template: "BF16 is 2 bytes per parameter, so {{params}}B parameters need about {{params * 2}} GB."
+    explanation_template: "BF16 is 16 bits = 2 bytes per parameter, so {{params}} x 10^9 parameters x 2 bytes = {{params * 2}} x 10^9 bytes = {{params * 2}} GB. Carry the shortcut: BF16 GB = 2 x (parameters in billions)."
+
   - id: int4_weight_gb
     prompt_template: "A model has {{params}}B parameters stored in raw INT4. About how many GB are the weights before metadata?"
     params:
@@ -19,7 +20,27 @@ items:
     correct_formula: "Math.round(params * 0.5)"
     answer_suffix: " GB"
     tolerance: 0
-    explanation_template: "INT4 is 0.5 bytes per parameter, so {{params}}B parameters need about {{Math.round(params * 0.5)}} GB."
+    explanation_template: "INT4 is 4 bits = 0.5 bytes per parameter, so {{params}}B x 0.5 = {{params * 0.5}} GB. That is a quarter of the BF16 figure ({{params * 2}} GB), before any scales are stored."
+
+  - id: int4_grouped_gb
+    prompt_template: "A {{params}}B-parameter model is stored in groupwise INT4 with group size {{Math.pow(2, g)}} and one FP16 scale per group. How many GB, to one decimal?"
+    params:
+      params: { min: 8, max: 72, step: 8 }
+      g: { min: 5, max: 7, step: 1 }
+    correct_formula: "Math.round(params * (4 + 16 / Math.pow(2, g)) / 8 * 10) / 10"
+    answer_suffix: " GB"
+    tolerance: 0.1
+    explanation_template: "Each group of {{Math.pow(2, g)}} weights carries 4 bits each plus one 16-bit scale, so the cost is 4 + 16/{{Math.pow(2, g)}} = {{4 + 16 / Math.pow(2, g)}} bits per weight. {{params}}B x {{4 + 16 / Math.pow(2, g)}} / 8 bytes = {{params * (4 + 16 / Math.pow(2, g)) / 8}} GB, against {{params * 0.5}} GB if you forget the scales."
+
+  - id: full_ft_gb
+    prompt_template: "Full fine-tuning a {{params}}B model with Adam in BF16 mixed precision (BF16 weights and gradients, FP32 Adam moments and master weights). About how many GB before activations?"
+    params:
+      params: { min: 1, max: 13, step: 1 }
+    correct_formula: "params * 16"
+    answer_suffix: " GB"
+    tolerance: 0
+    explanation_template: "Per parameter: 2 (BF16 weights) + 2 (BF16 gradients) + 4 + 4 (FP32 Adam m and v) + 4 (FP32 master) = 16 bytes. {{params}}B x 16 = {{params * 16}} GB, eight times the {{params * 2}} GB the weights alone take. Freezing the base (LoRA) deletes everything but the weights."
+
   - id: lora_params_m
     prompt_template: "One LoRA adapter targets a {{d}} by {{d}} matrix with rank {{r}}. How many thousands of adapter parameters?"
     params:
@@ -28,7 +49,18 @@ items:
     correct_formula: "Math.round((r * (d + d)) / 1000)"
     answer_suffix: "k"
     tolerance: 1
-    explanation_template: "LoRA params are r(d_in + d_out) = {{r}} * ({{d}} + {{d}})."
+    explanation_template: "LoRA stores A (r x d_in) and B (d_out x r): r(d_in + d_out) = {{r}} x ({{d}} + {{d}}) = {{r * 2 * d}} parameters, about {{Math.round(r * 2 * d / 1000)}}k. The dense matrix has {{d * d}}, so the adapter is {{(100 * r * 2 * d / (d * d)).toFixed(2)}}% of it."
+
+  - id: kv_per_token_kb
+    prompt_template: "KV cache per token: {{layers}} layers, {{heads}} KV heads, head dim 128, BF16. How many KB does one cached token take?"
+    params:
+      layers: { min: 16, max: 96, step: 16 }
+      heads: { min: 4, max: 16, step: 4 }
+    correct_formula: "Math.round(layers * heads * 128 * 2 * 2 / 1000)"
+    answer_suffix: " KB"
+    tolerance: 1
+    explanation_template: "layers x KV heads x head dim x 2 (K and V) x 2 bytes = {{layers}} x {{heads}} x 128 x 2 x 2 = {{layers * heads * 128 * 4}} bytes, about {{Math.round(layers * heads * 128 * 4 / 1000)}} KB per token. Multiply by tokens and by concurrent requests for the whole cache."
+
   - id: kv_cache_mb
     prompt_template: "KV cache: {{layers}} layers, {{heads}} KV heads, head dim 128, context {{tokens}}, BF16. About how many MB for one request?"
     params:
@@ -38,7 +70,40 @@ items:
     correct_formula: "Math.round(layers * heads * 128 * 2 * tokens * 2 / 1000000)"
     answer_suffix: " MB"
     tolerance: 2
-    explanation_template: "Use layers * KV heads * head dim * K/V * tokens * bytes."
+    explanation_template: "Per token: {{layers}} x {{heads}} x 128 x 2 (K and V) x 2 bytes = {{layers * heads * 128 * 4}} bytes. Times {{tokens}} tokens = {{layers * heads * 128 * 4 * tokens}} bytes, about {{Math.round(layers * heads * 128 * 4 * tokens / 1000000)}} MB."
+
+  - id: kv_blocks
+    prompt_template: "A paged KV cache uses blocks of {{Math.pow(2, b)}} tokens. How many blocks does a sequence of {{t}} tokens occupy?"
+    params:
+      b: { min: 3, max: 5, step: 1 }
+      t: { min: 101, max: 2047, step: 1 }
+    correct_formula: "Math.ceil(t / Math.pow(2, b))"
+    answer_suffix: " blocks"
+    tolerance: 0
+    explanation_template: "ceil({{t}} / {{Math.pow(2, b)}}) = {{Math.ceil(t / Math.pow(2, b))}}. {{Math.floor(t / Math.pow(2, b))}} full blocks hold {{Math.floor(t / Math.pow(2, b)) * Math.pow(2, b)}} tokens; {{t % Math.pow(2, b) === 0 ? 'nothing is left over, so no slot is wasted.' : 'the last ' + (t % Math.pow(2, b)) + ' need one more block, which wastes ' + (Math.pow(2, b) - t % Math.pow(2, b)) + ' slots.'}}"
+
+  - id: decode_floor_ms
+    prompt_template: "Batch-1 decode of a {{params}}B BF16 model must read every weight once per token. At {{bw}} GB/s of memory bandwidth, what is the time floor per token in ms?"
+    params:
+      params: { min: 7, max: 70, step: 7 }
+      bw: { min: 1000, max: 8000, step: 1000 }
+    correct_formula: "params * 2 / bw * 1000"
+    answer_suffix: " ms"
+    tolerance: 0.5
+    tolerancePercent: 3
+    explanation_template: "Bytes per token = {{params}}B x 2 = {{params * 2}} GB. Time = bytes / bandwidth = {{params * 2}} / {{bw}} s = {{(params * 2 / bw * 1000).toFixed(1)}} ms, so at most {{Math.floor(bw / (params * 2))}} tokens/s for one request, however fast the arithmetic is."
+
+  - id: ridge_point
+    prompt_template: "A GPU peaks at {{tf}} TFLOP/s and {{bw}} TB/s of memory bandwidth. What is its ridge point in FLOP/byte?"
+    params:
+      tf: { min: 100, max: 1000, step: 100 }
+      bw: { min: 1, max: 4, step: 1 }
+    correct_formula: "tf / bw"
+    answer_suffix: " FLOP/byte"
+    tolerance: 1
+    tolerancePercent: 3
+    explanation_template: "Ridge = peak compute / peak bandwidth = {{tf}} x 10^12 / ({{bw}} x 10^12) = {{(tf / bw).toFixed(1)}} FLOP/byte. A kernel below that intensity is memory-bound; batch-1 decode at about 1 FLOP/byte is far below it."
+
   - id: padding_waste
     prompt_template: "A batch has real sequence lengths {{a}}, {{b}}, {{c}}, {{d}} and is padded to the max length. What percent of padded tokens are waste?"
     params:
@@ -49,5 +114,4 @@ items:
     correct_formula: "Math.round(((Math.max(a,b,c,d) * 4 - (a+b+c+d)) / (Math.max(a,b,c,d) * 4)) * 100)"
     answer_suffix: "%"
     tolerance: 1
-    explanation_template: "Padded tokens are 4 times the max length. Waste is padded minus real tokens."
-
+    explanation_template: "Padded slots = 4 x max length = 4 x {{Math.max(a, b, c, d)}} = {{4 * Math.max(a, b, c, d)}}. Real tokens = {{a}} + {{b}} + {{c}} + {{d}} = {{a + b + c + d}}. Waste = {{4 * Math.max(a, b, c, d) - (a + b + c + d)}} / {{4 * Math.max(a, b, c, d)}} = {{(100 * (4 * Math.max(a, b, c, d) - (a + b + c + d)) / (4 * Math.max(a, b, c, d))).toFixed(1)}}%."

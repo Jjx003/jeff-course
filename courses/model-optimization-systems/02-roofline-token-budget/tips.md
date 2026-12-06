@@ -7,6 +7,12 @@ printing correctly.
 Most failures here are unit failures, not Python failures. Keep the powers of ten
 visible while you work.
 
+Running this or any later lab of the course by hand, outside the app? Pin the
+interpreter: `uv run --python 3.11 --with-requirements requirements.txt python
+starter/python.py`. The labs need `torch<2.5`, which has no wheels for Python
+3.13 or newer (3.12 is the last it supports), so an unpinned `uv run` on a
+recent Python fails to resolve. The app already passes `--python 3.11`.
+
 ## Units
 
 For the weights:

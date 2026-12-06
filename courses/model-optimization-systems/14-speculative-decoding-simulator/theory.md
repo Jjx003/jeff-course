@@ -85,7 +85,8 @@ This is worth sitting with. Acceptance rate is not an empirical curiosity that
 depends on training recipes and tokenizer luck. It *is* the statistical distance
 between the two models' next-token distributions, one minus. Every engineering
 lever that raises acceptance — distilling the draft from the target, sharing a
-tokenizer, lowering temperature, constraining the grammar — works by pulling
+tokenizer, constraining the grammar, and usually (not always: module 13's
+theory page has a pair where it fails) lowering temperature — works by pulling
 $q$ closer to $p$ in total variation, and nothing else can work.
 
 The same identity gives the normalizer of the residual for free. Using
