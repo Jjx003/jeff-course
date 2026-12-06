@@ -52,3 +52,25 @@ The course repeatedly asks:
 2. Which constraint is binding?
 3. Which uncertainty matters?
 4. Which local incentive could make the global outcome worse?
+
+## Feedback with delay oscillates
+
+Why insist on "feedback system" rather than "pipeline"? Because a decision that reacts to a delayed signal tends to overshoot. Jay Forrester's industrial dynamics work at MIT (first published in Harvard Business Review in 1958, then the 1961 book *Industrial Dynamics*) simulated production-distribution chains and showed that a modest, permanent change in retail sales could produce much larger swings in factory output, purely from ordering delays and inventory-correction rules. No stage was irrational; each corrected its own inventory gap with the information it had.
+
+The mechanism is easy to see in a single stage. Suppose you correct an inventory gap by ordering the whole gap each week, but orders take three weeks to arrive. For three weeks you keep seeing the same gap and keep ordering for it, so you order the correction three times. When the deliveries land you have too much, and the cycle reverses. The cure is to decide on **inventory position** (on-hand plus on-order minus backlog), which already counts what is in the pipeline, rather than on on-hand stock alone. Module 05 drills that bookkeeping, and module 07 measures how far the overshoot grows across several stages.
+
+> **Key idea:** The delay between a decision and its effect, not the size of the shock, is what makes supply chains oscillate. Shortening lead times and making every decision on inventory position remove most of the overshoot before any forecasting improvement is needed.
+
+## Total cost, written out
+
+The landed-cost comparison in the main article generalises to a total-cost expression you can apply to any sourcing or network decision. Per unit, with annual demand $D$, unit price $c$, freight $f$, holding rate $r$, lead time $L$ (in weeks, with weekly demand $d = D/52$), weekly standard deviation $\sigma$, and service factor $z$:
+
+$$
+\text{landed cost} = c + f + \frac{r\,c\,\big(dL + z\sigma\sqrt{L}\big)}{D} + \frac{\text{expected disruption loss}}{D}.
+$$
+
+The third term grows linearly with lead time through pipeline stock and with its square root through safety stock. The fourth term is the one module 10 estimates, and for long, concentrated lanes it is often the largest. A decision that changes only $c$ is rare; a decision analysed as if it did is common.
+
+## State variables, revisited
+
+The list of state variables above is not bookkeeping for its own sake. Each one is a different buffer, and the system's resilience is the sum of them. Two firms with the same inventory can have very different exposure if one also has spare capacity, qualified alternates, and a cash reserve. When you model a supply chain, carry all of the states forward in time: a policy that looks safe on inventory alone can be infeasible because it exhausts cash or capacity first.
