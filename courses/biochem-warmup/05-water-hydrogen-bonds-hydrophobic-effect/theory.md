@@ -6,7 +6,8 @@ $$
 \Delta G = \Delta H - T\Delta S
 $$
 
-A process is favorable when $\Delta G < 0$. Hydrogen bonds often contribute
+Here $\Delta H$ is the enthalpy change, $\Delta S$ the entropy change and $T$
+the absolute temperature. A process is favorable when $\Delta G < 0$. Hydrogen bonds often contribute
 favorable enthalpy ($\Delta H < 0$), while releasing constrained water can
 contribute favorable entropy ($\Delta S > 0$).
 
@@ -22,8 +23,10 @@ buried inside a protein, those water contacts are lost. For burial to be
 favorable, the protein often needs to replace them with internal hydrogen bonds
 or electrostatic contacts.
 
-This is why unsatisfied buried polar atoms are energetically expensive. In
-structure analysis, they are often red flags unless the environment is unusual.
+**Key idea:** burial is a trade, not a gift. A buried polar atom whose
+hydrogen-bonding partners are not replaced is energetically expensive, so in
+structure analysis an unsatisfied buried donor or acceptor is a red flag
+unless the environment is unusual.
 
 ## Surface area intuition
 
@@ -45,8 +48,8 @@ it is worth on the order of 15 kJ/mol — comparable to the entire net stability
 of a small protein, and a useful check on why hydrophobic core mutations are so
 often lethal to a fold.
 
-Two warnings about this number. It is fitted, and different fits differ by a
-factor of two. And it silently includes the van der Waals contribution as well
+**Pitfall:** treat this number with two warnings. It is fitted, and different
+fits differ by a factor of two. And it silently includes the van der Waals contribution as well
 as the solvent term, because both scale with contact area, which is part of why
 the enthalpy/entropy decomposition of the hydrophobic effect stayed contested
 for so long.

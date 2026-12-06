@@ -126,7 +126,9 @@ The bases' flat faces stack on one another at 3.3–3.4 Å — the measured rise
 the figure above is 3.33 Å per step — held by dispersion forces and by the
 hydrophobic effect acting on the nonpolar ring faces.
 
-Stacking, not pairing, is the larger contributor to duplex stability in water.
+**Key idea:** stacking, not pairing, is the larger contributor to duplex
+stability in water.
+
 This is initially counterintuitive, and it follows from the same argument as
 protein binding: the hydrogen bonds in a base pair replace hydrogen bonds the
 bases had with water, so the net gain is modest. Stacking removes nonpolar
@@ -148,8 +150,9 @@ H. Everything follows from it.
 - The 2′-OH is a nucleophile sitting two bonds from the phosphodiester it is
   attached to. Under base, it attacks, forming a 2′,3′-cyclic phosphate and
   cutting the chain. **RNA hydrolyses; DNA does not.** The estimated spontaneous
-  half-life of an RNA phosphodiester at neutral pH is a few years; for DNA it is
-  on the order of tens of millions. Six or seven orders of magnitude, from one
+  half-life of an RNA phosphodiester at neutral pH and 25 °C is a few years to
+  a decade; for a DNA phosphodiester it is on the order of tens of millions of
+  years. Six or seven orders of magnitude, from one
   hydroxyl. RNA's *cellular* lifetime — minutes to hours — is mostly enzymatic
   rather than chemical, but the chemistry is why a disposable messenger can be
   made of RNA and an archive cannot.
@@ -170,15 +173,19 @@ H. Everything follows from it.
 > The same vaccines also make the *other* half of this section concrete: their
 > uridines are replaced with **N1-methylpseudouridine**, a modified base that
 > reduces the innate immune response to foreign RNA and improves translation.
-> That substitution is a large part of why mRNA vaccines worked at all, and it
-> won the 2023 Nobel Prize in Physiology or Medicine.
+> That substitution is a large part of why mRNA vaccines worked at all, and the
+> discovery behind it — that modified nucleosides let synthetic mRNA evade
+> innate immune sensors — won Katalin Karikó and Drew Weissman the 2023 Nobel
+> Prize in Physiology or Medicine.
 
 **Uracil instead of thymine.** Thymine is 5-methyluracil — uracil with a methyl
 group. DNA pays for that methyl, and the reason is repair. Cytosine deaminates
 spontaneously to uracil at a slow but non-negligible rate. If uracil were a
 normal DNA base, the repair machinery could not tell a deamination product from
-a legitimate base. Because DNA uses thymine, **any uracil found in DNA is
-damage**, and uracil-DNA glycosylase excises it. RNA, which is disposable, does
+a legitimate base.
+
+**Key idea:** because DNA uses thymine, any uracil found in DNA is damage, and
+uracil-DNA glycosylase excises it. RNA, which is disposable, does
 not need this and uses the cheaper base.
 
 ## RNA folds, and that is why it is hard
@@ -222,9 +229,10 @@ worth naming because they explain the field's timeline:
    riboswitches. The training set that made protein structure prediction work
    does not exist here.
 
-That is why RNA structure prediction lagged protein structure prediction by
-years, and why it remains an open problem where protein monomer prediction
-largely does not.
+**Pitfall:** "RNA structure prediction" can mean either layer. Secondary
+structure is largely solved; tertiary structure lagged protein structure
+prediction by years and remains an open problem where protein monomer
+prediction largely does not. Ask which layer a claim is about.
 
 ## Recap
 

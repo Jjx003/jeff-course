@@ -33,7 +33,7 @@ which is why its numbers are dimensionless rather than in kJ/mol.
 
 - Kauzmann (1959), "Some factors in the interpretation of protein denaturation",
   Adv Protein Chem 14:1. The paper that made the hydrophobic effect the central
-  folding force, written before any protein structure existed.
+  folding force, written before any high-resolution protein structure existed.
 - Baldwin (1986), "Temperature dependence of the hydrophobic interaction in
   protein folding", PNAS 83:8069 — the $\Delta C_p$ argument in its clearest form.
   <https://www.pnas.org/doi/10.1073/pnas.83.21.8069>

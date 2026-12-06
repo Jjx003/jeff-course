@@ -53,8 +53,9 @@ along the lattice's crystallographic axes, so the macroscopic symmetry is the
 molecular symmetry, scaled up by a factor of about ten million.
 
 > **The gaps are the point.** A tetrahedral lattice is an inefficient way to
-> pack spheres — it leaves open channels. So ice is about 9% *less* dense than
-> liquid water, and it floats. Almost every other substance sinks in its own
+> pack spheres — it leaves open channels. So ice (0.917 g/cm³ at 0 °C) is
+> about 8% *less* dense than liquid water — water expands by about 9% when it
+> freezes — and it floats. Almost every other substance sinks in its own
 > melt. Because ice floats, lakes and oceans freeze from the top down and
 > insulate the water underneath instead of freezing solid from the bottom up,
 > which is a fairly direct precondition for aquatic life surviving winters. When
@@ -83,23 +84,31 @@ bond network near the nonpolar surface.
 
 When several nonpolar groups cluster together, the total nonpolar surface area
 exposed to water decreases. Fewer water molecules are forced into constrained
-solvation shells. The system gains entropy:
+solvation shells, and the system gains entropy. To weigh an entropy gain
+against heat released or absorbed, chemists use one bookkeeping quantity:
 
-$$
-\Delta G = \Delta H - T\Delta S
-$$
+**Definition (Gibbs free energy change):** for a process at constant
+temperature and pressure, $\Delta G = \Delta H - T\Delta S$, where $\Delta H$
+is the enthalpy change (heat absorbed), $\Delta S$ the entropy change, and $T$
+the absolute temperature in kelvin. The process runs spontaneously when
+$\Delta G < 0$.
 
-The hydrophobic effect is not mainly because nonpolar groups strongly attract
-each other. It is largely because water prefers not to organize around exposed
-nonpolar surface.
+Clustering makes $\Delta S$ positive, so the $-T\Delta S$ term pushes
+$\Delta G$ down even when $\Delta H$ is near zero.
+
+**Key idea:** the hydrophobic effect is not mainly because nonpolar groups
+strongly attract each other. It is largely because water prefers not to
+organize around exposed nonpolar surface.
 
 ### The evidence: watch it change with temperature
 
 That claim — *entropy, not enthalpy* — sounds like a story until you look at how
 the transfer free energy behaves as you heat the system.
 
-![Enthalpy, entropy and free energy of transferring benzene from water to a nonpolar phase, against temperature](/courses/biochem-warmup/hydrophobic-effect-temperature.svg)
+![Enthalpy, entropy and free energy of transferring benzene from pure liquid benzene into water, against temperature](/courses/biochem-warmup/hydrophobic-effect-temperature.svg)
 
+Every curve in it describes moving benzene *out of* liquid benzene and *into*
+water — the unfavourable direction, so $\Delta G$ is positive throughout.
 Three things in that figure are worth sitting with.
 
 **Near 295 K, $\Delta H$ passes through zero.** At that temperature, dissolving
@@ -112,11 +121,13 @@ $-T\Delta S$ swing by tens of kJ/mol in opposite directions. The effect stays
 roughly constant in strength while completely changing its character — entropic
 when cold, enthalpic when hot.
 
-**The signature is a large positive $\Delta C_p$.** Heat capacity is the slope
-of $\Delta H$ with temperature, and it is large and positive here because the
-ordered water shell can absorb heat by melting. That positive $\Delta C_p$ is
-the fingerprint of buried nonpolar surface, and it shows up in every protein
-folding calorimetry experiment. It also predicts something counterintuitive:
+**The signature is a large positive $\Delta C_p$.** $\Delta C_p$, the change
+in heat capacity, is the slope of $\Delta H$ with temperature, and it is large
+and positive here (about 225 J mol⁻¹ K⁻¹) because the ordered water shell can
+absorb heat by melting. A positive $\Delta C_p$ on exposing nonpolar surface
+to water — equivalently a negative one on burying it — is the fingerprint of
+the hydrophobic effect, and it shows up in every protein folding calorimetry
+experiment as the large positive $\Delta C_p$ of unfolding. It also predicts something counterintuitive:
 because $\Delta G$ of folding is curved rather than linear in $T$, proteins can
 unfold on **cooling** as well as on heating. Cold denaturation is real, it is
 usually below 0 °C for natural proteins, and it falls straight out of this plot.
@@ -178,14 +189,15 @@ This pattern is statistical, not absolute. A buried polar group can be stable
 if it forms hydrogen bonds or salt bridges. A hydrophobic patch can remain
 surface-exposed if it binds a membrane, another protein, or a ligand.
 
-A correlation of 0.45 means burial explains about 20% of the variance in
-hydropathy. Treat "hydrophobic means buried" as a strong prior and never as a
-rule — the exceptions are usually where the function is.
+**Pitfall:** a correlation of 0.45 means burial explains only about 20% of the
+variance in hydropathy ($0.45^2 \approx 0.20$). Treat "hydrophobic means
+buried" as a strong prior and never as a rule — the exceptions are usually
+where the function is.
 
 Still, the baseline rule is powerful:
 
-> In water, burying nonpolar surface can be favorable because it releases
-> ordered water.
+**Key idea:** in water, burying nonpolar surface can be favorable because it
+releases ordered water.
 
 That rule is one of the first physical reasons a protein sequence can collapse
 from an extended chain into a compact fold.

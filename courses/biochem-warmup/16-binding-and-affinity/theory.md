@@ -1,25 +1,27 @@
 ## Deriving the occupancy curve
 
-Start from the equilibrium and the definition of $K_D$:
+Where does the hyperbola come from, and what does it assume?
 
-$$
-K_D = \frac{[\mathrm{P}][\mathrm{L}]}{[\mathrm{PL}]}
-$$
+> **Derivation (the occupancy curve):** Start from the equilibrium and the definition of $K_D$:
+>
+> $$
+> K_D = \frac{[\mathrm{P}][\mathrm{L}]}{[\mathrm{PL}]}
+> $$
+>
+> The fraction of protein that is bound is
+>
+> $$
+> \theta = \frac{[\mathrm{PL}]}{[\mathrm{P}] + [\mathrm{PL}]}
+> $$
+>
+> Substitute $[\mathrm{PL}] = [\mathrm{P}][\mathrm{L}]/K_D$ and cancel
+> $[\mathrm{P}]$:
+>
+> $$
+> \theta = \frac{[\mathrm{L}]/K_D}{1 + [\mathrm{L}]/K_D} = \frac{[\mathrm{L}]}{K_D + [\mathrm{L}]}
+> $$
 
-The fraction of protein that is bound is
-
-$$
-\theta = \frac{[\mathrm{PL}]}{[\mathrm{P}] + [\mathrm{PL}]}
-$$
-
-Substitute $[\mathrm{PL}] = [\mathrm{P}][\mathrm{L}]/K_D$ and cancel
-$[\mathrm{P}]$:
-
-$$
-\theta = \frac{[\mathrm{L}]/K_D}{1 + [\mathrm{L}]/K_D} = \frac{[\mathrm{L}]}{K_D + [\mathrm{L}]}
-$$
-
-Note the assumption hiding in this: $[\mathrm{L}]$ is **free** ligand, not total
+**Pitfall:** note the assumption hiding in this: $[\mathrm{L}]$ is **free** ligand, not total
 ligand. When the target concentration is comparable to $K_D$ — which happens
 routinely in tight-binding assays — a substantial fraction of the ligand is
 sequestered by the target, free and total diverge, and the naive fit returns a
@@ -29,6 +31,11 @@ well below the $K_D$ you are trying to measure, you cannot measure that $K_D$
 that way.
 
 ## The same hyperbola, three times
+
+Put the occupancy curve next to the Michaelis–Menten rate and the oxygen
+saturation $Y$ of a single-site carrier such as myoglobin, where
+$p\mathrm{O}_2$ is the oxygen partial pressure and $P_{50}$ the partial
+pressure at half saturation:
 
 $$
 \theta = \frac{[\mathrm{L}]}{K_D + [\mathrm{L}]}, \qquad
@@ -60,14 +67,36 @@ $$
 Y = \frac{[\mathrm{L}]^n}{K^n + [\mathrm{L}]^n}
 $$
 
-with $n \approx 2.8$ for haemoglobin. The Hill coefficient is not a count of
-sites — haemoglobin has four — it is an empirical measure of cooperativity.
+where $Y$ is the fraction of sites occupied, $K$ the ligand concentration at
+half saturation, and $n$ the **Hill coefficient**, with $n \approx 2.8$ for
+haemoglobin.
+
+> **Derivation (the Hill equation):** Imagine the extreme of cooperativity: a
+> protein with $n$ sites that is either empty or completely full, with nothing
+> in between, $\mathrm{P} + n\mathrm{L} \rightleftharpoons \mathrm{PL}_n$. Its
+> dissociation constant is $K^n = [\mathrm{P}][\mathrm{L}]^n/[\mathrm{PL}_n]$
+> (written as a power so that $K$ has concentration units). The saturated
+> fraction is then the occupancy derivation with $[\mathrm{L}]$ replaced by
+> $[\mathrm{L}]^n$:
+>
+> $$
+> Y = \frac{[\mathrm{PL}_n]}{[\mathrm{P}] + [\mathrm{PL}_n]} = \frac{[\mathrm{L}]^n/K^n}{1 + [\mathrm{L}]^n/K^n} = \frac{[\mathrm{L}]^n}{K^n + [\mathrm{L}]^n}.
+> $$
+>
+> Real proteins do populate partly filled states, so measured $n$ falls short
+> of the number of sites; that is why the equation is used as an empirical fit.
+
+**Pitfall:** the Hill coefficient is not a count of sites — haemoglobin has
+four and $n \approx 2.8$ — it is an empirical measure of cooperativity.
 $n = 1$ is independent sites; $n > 1$ means binding at one site raises the
 affinity of the others; $n < 1$ means the opposite.
 
-The functional point of cooperativity is **switching**. A hyperbolic binder
-needs an 81-fold concentration change to go from 10% to 90% occupancy. At
-$n = 3$ it needs only about 4.3-fold. Biology uses cooperativity wherever a
+The functional point of cooperativity is **switching**. How much must the
+ligand concentration rise to take occupancy from 10% to 90%? Solving
+$Y = [\mathrm{L}]^n/(K^n + [\mathrm{L}]^n)$ for the ligand gives
+$[\mathrm{L}] = K\,(Y/(1-Y))^{1/n}$, so the ratio between 90% and 10% is
+$(9/(1/9))^{1/n} = 81^{1/n}$. A hyperbolic binder ($n = 1$) needs an 81-fold
+concentration change. At $n = 3$ it needs only $81^{1/3} \approx 4.3$-fold. Biology uses cooperativity wherever a
 graded input must produce a near-binary output, which includes most allosteric
 regulation and most transcriptional switching.
 

@@ -10,7 +10,7 @@ $$
 \Delta \chi = |\chi_A - \chi_B|
 $$
 
-where $\chi$ is electronegativity. Larger differences mean more polarized
+where $\chi_A$ and $\chi_B$ are the electronegativities of the two atoms. Larger differences mean more polarized
 bonds, though the surrounding molecule also matters.
 
 ## Dipoles add as vectors
@@ -22,9 +22,12 @@ geometry. Carbon dioxide has polar C=O bonds, but the molecule is linear:
 O=C=O
 ```
 
-The two bond dipoles point in opposite directions and largely cancel. Water has
-two polar O-H bonds in a bent shape, so the dipoles do not cancel. This is why
-geometry is part of chemistry, not decoration.
+The two bond dipoles point in opposite directions and cancel. Water has two
+polar O-H bonds in a bent shape, so the dipoles do not cancel.
+
+**Pitfall:** polar bonds do not guarantee a polar molecule. Add the bond
+dipoles as vectors first: CO2 has two strongly polar bonds and zero net dipole.
+Geometry is part of chemistry, not decoration.
 
 ## Resonance and partial bond order
 

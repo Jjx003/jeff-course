@@ -21,9 +21,11 @@ questions before the first one is how people talk themselves into wrong answers.
    little; the same mutation in a core can be worth 10 kJ/mol or more. If you do
    not know the location, that is the thing to find out first.
 2. **How much did the volume change?** Use the property map from the previous
-   module. Large increases in a core clash; large decreases leave a cavity worth
-   roughly 1 kJ/mol per Å³ removed. Cavities are the reason G→A in a tightly
-   packed position can be destabilising even though alanine is tiny.
+   module. Large increases in a core clash — even G→A, the smallest possible
+   increase, can clash at a tightly packed position. Large decreases leave a
+   cavity: in the classic T4 lysozyme series, each leucine-to-alanine mutation
+   in the core cost about 8 kJ/mol plus 0.10–0.14 kJ/mol per Å³ of cavity
+   left behind, 11 to 21 kJ/mol in all.
 3. **Did the charge change?** Introducing charge into a core is expensive unless
    something compensates. Removing one partner of a buried salt bridge leaves the
    other unpaired and buried, which is often worse than removing both.
@@ -65,10 +67,12 @@ molecule, the chain propagates, and long fibres of polymerised HbS grow inside
 the cell and deform it into the shapes above. Deformed cells block capillaries,
 which is what causes the pain crises and the organ damage.
 
-Every part of that is chemistry from this course. Note especially what the
-naive reading gets wrong: a *surface* mutation, of *conservative size*, that is
-catastrophic — because the property that mattered was neither location nor bulk
-but the sudden availability of a nonpolar surface with a partner waiting for it.
+Every part of that is chemistry from this course.
+
+**Key idea:** note what the naive reading gets wrong: a *surface* mutation, of
+*conservative size*, that is catastrophic — because the property that mattered
+was neither location nor bulk but the sudden availability of a nonpolar surface
+with a partner waiting for it.
 
 > **And it persists because it is useful.** The sickle allele reaches 10–20%
 > frequency in parts of sub-Saharan Africa because a single copy confers
@@ -87,8 +91,8 @@ but the sudden availability of a nonpolar surface with a partner waiting for it.
 
 ## The trap worth naming
 
-The most common mistake is treating a mutation as a change to one residue. It is
-a change to an environment.
+**Pitfall:** the most common mistake is treating a mutation as a change to one
+residue. It is a change to an environment.
 
 A large-to-small substitution in a core does not just remove atoms; the
 surrounding side chains relax inward, water may enter the cavity, and a

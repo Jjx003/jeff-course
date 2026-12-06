@@ -10,9 +10,10 @@ well-folded structure typically leaves fewer than 10% of buried polar backbone
 atoms without a partner, and those that remain usually sit at functional sites
 where the cost is bought back by binding something.
 
-This is the quantitative reason secondary structure is not optional. It is not
-that helices and sheets are elegant; it is that a compact chain with no regular
-secondary structure would carry a desolvation debt it cannot pay.
+**Key idea:** this is the quantitative reason secondary structure is not
+optional. It is not that helices and sheets are elegant; it is that a compact
+chain with no regular secondary structure would carry a desolvation debt it
+cannot pay.
 
 ## Why 3.6 and not 4
 
@@ -43,8 +44,11 @@ $$
 \mu_H = \left\| \sum_n H_n \, \big(\cos 100n^\circ,\ \sin 100n^\circ\big) \right\|
 $$
 
-is large when the nonpolar residues cluster on one face and near zero when they
-are spread evenly. High $\mu_H$ with high mean hydrophobicity suggests a
+where $H_n$ is the hydrophobicity of residue $n$ on some scale (Kyte–Doolittle,
+say) and the double bars take the length of the summed 2D vector. Each residue
+contributes an arrow pointing at its position on the wheel, scaled by how
+hydrophobic it is, so $\mu_H$ is large when the nonpolar residues cluster on one
+face and near zero when they are spread evenly. High $\mu_H$ with high mean hydrophobicity suggests a
 membrane-spanning helix; high $\mu_H$ with moderate mean hydrophobicity suggests
 a surface helix packing against the rest of the protein.
 
@@ -54,8 +58,8 @@ things sequence-based methods learned to exploit.
 
 ## Assignment is a convention, not a fact
 
-"This residue is in a helix" sounds like an observation. It is a decision made
-by an algorithm.
+**Pitfall:** "this residue is in a helix" sounds like an observation. It is a
+decision made by an algorithm.
 
 DSSP, the standard, assigns secondary structure from backbone hydrogen bonds
 using an electrostatic energy criterion rather than a distance cutoff, then
@@ -78,10 +82,12 @@ Two practical consequences:
 
 ## The helix dipole, quantified
 
-Each peptide unit has a dipole moment of about 3.5 debye, pointing roughly along
-the N→C direction of the helix. In a helix these align, and the sum behaves
-approximately like a charge of $+\frac{1}{2}e$ at the N-terminus and
-$-\frac{1}{2}e$ at the C-terminus.
+Each peptide unit has a dipole moment of about 3.5 debye (the debye, D, is the
+usual unit of molecular dipole moment), lying roughly along the helix axis with
+its positive end (N–H) toward the N-terminus and its negative end (C=O) toward
+the C-terminus. In a helix these align, and the sum behaves approximately like
+a charge of $+\frac{1}{2}e$ at the N-terminus and $-\frac{1}{2}e$ at the
+C-terminus, where $e$ is the charge of one proton.
 
 That is a small charge but it sits at a specific place, and it explains a
 recurring structural observation: phosphate-binding sites, and anion-binding

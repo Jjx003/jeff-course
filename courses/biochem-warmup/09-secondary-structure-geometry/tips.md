@@ -22,7 +22,10 @@ least once:
 
 - Compute φ and ψ for every residue and plot them. If the two clusters land in
   the upper-left and lower-left, your dihedral function has the right sign
-  convention. If they are mirrored, you have the classic `b0 = p1 - p0` bug.
+  convention. If every angle is shifted by 180°, check the first bond vector:
+  the standard formula uses `b0 = p0 - p1`, and writing `p1 - p0` adds 180°.
+  If the clusters are mirrored through the origin instead, a cross product is
+  in the wrong order.
 - Find every backbone N···O pair under 3.35 Å and histogram the sequence
   separation. The spike at 4 is the helix; the scattered large values are the
   sheet.

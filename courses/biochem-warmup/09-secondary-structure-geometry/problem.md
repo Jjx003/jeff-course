@@ -12,16 +12,15 @@ acceptor is one of the most expensive things a protein structure can contain —
 on the order of 5 to 20 kJ/mol per unsatisfied group, against a total fold
 stability that is often only 30 kJ/mol.
 
-So the chain has an accounting problem:
+So the chain has an accounting problem: bury the backbone to gain the
+hydrophobic effect, but find a partner for every N–H and every C=O on the way
+in.
 
-> Bury the backbone to gain the hydrophobic effect, but find a partner for
-> every N–H and every C=O on the way in.
-
-Secondary structure is the answer. There are only a few backbone geometries
-that satisfy every polar backbone atom using nothing but other backbone atoms,
-and they are the ones proteins use over and over. The side chains do not
-participate. That is exactly why the same two motifs appear in every protein
-regardless of sequence.
+**Key idea:** secondary structure is the answer. There are only a few backbone
+geometries that satisfy every polar backbone atom using nothing but other
+backbone atoms, and they are the ones proteins use over and over. The side
+chains do not participate, which is why the same two motifs appear in every
+protein regardless of sequence.
 
 ## Two solutions, one hydrogen bond
 
@@ -34,8 +33,9 @@ partner is.
 **The α-helix** pairs each C=O with the N–H four residues later. The chain
 coils so that residue $i$ and residue $i+4$ sit face to face. The measurement
 in the left panel is what that coil actually looks like: the chain climbs
-1.51 Å per residue along the helix axis and rotates 100° per residue, which is
-360/100 = 3.61 residues per turn, at a radius of 2.29 Å. Those numbers are not
+1.51 Å per residue along the helix axis and rotates about 100° per residue,
+which is $360/100 \approx 3.6$ residues per turn (3.61 measured), at a radius of
+2.29 Å. Those numbers are not
 imposed; they fall out of the coordinates. Every textbook quotes 1.5 Å and 3.6
 residues, and a real helix delivers them.
 
@@ -58,8 +58,10 @@ The consequences of that geometry are worth holding on to:
 *different* strand, far away in sequence. The chain stays nearly extended, and
 the hydrogen bonds run sideways between strands. The right panel shows the
 N-terminal hairpin of ubiquitin in the plane the sheet defines. The register is
-1·17, 3·15, 5·13, 7·11 — every second residue, because side chains alternate
-above and below the sheet, and only the ones on the same side can reach.
+1·17, 3·15, 5·13, 7·11 — every second residue, because along an extended strand
+the N–H and C=O groups of consecutive residues point to alternate sides of the
+strand, in the plane of the sheet. One residue's pair faces the partner strand;
+the next residue's pair faces outward, toward a third strand or the solvent.
 
 The two strands there run in opposite directions, which is what *antiparallel*
 means and is the easier case: the donor and acceptor line up almost exactly,
@@ -82,13 +84,14 @@ arranged in the geometry from the right-hand panel above, and nothing else.
 Wool and hair are the other motif. Keratin is a coiled coil of α-helices, and
 you can feel the difference between the two structures directly:
 
-> **Stretch a wet wool fibre and you convert α to β.** Pull it and it extends to
-> nearly twice its length; let go while wet and it springs back. What you are
+> **Stretch a wet wool fibre and you convert α to β.** Pull it and it extends
+> by a large fraction of its length; let go while wet and it springs back. What you are
 > doing is unwinding helices — where hydrogen bonds run *along* the chain — and
 > forcing the extended conformation, where hydrogen bonds would have to run
 > *between* chains. The elasticity comes from the helical coil, exactly like a
-> spring, which is why wool crumples and recovers while silk does not stretch and
-> does not recover. Two hydrogen-bonding patterns, two textiles.
+> spring, which is why wool crumples and recovers while silk, whose chains are
+> already extended, has far less of that springback. Two hydrogen-bonding
+> patterns, two textiles.
 
 And a story worth knowing, because it says something about method:
 
@@ -101,7 +104,8 @@ And a story worth knowing, because it says something about method:
 > with integer symmetry. Pauling did not, and got 3.6 — the number the figure
 > above measures out of a real protein.
 >
-> He published in 1951, two years before any protein structure was determined.
+> He published in 1951, seven years before the first protein structure
+> (myoglobin, 1958) was determined.
 > The α-helix was predicted from bond geometry alone, and then found. That is the
 > same argument the Ramachandran map makes, and it is worth holding on to when
 > reading a field that now predicts structures with a hundred million parameters:
@@ -123,7 +127,7 @@ calculation said those two regions were allowed. The hydrogen-bond accounting
 says they are the two places where the backbone can satisfy itself. Secondary
 structure is the intersection.
 
-Note what the map is not: it is not a classification of the whole protein. In
+**Pitfall:** the map is not a classification of the whole protein. In
 ubiquitin, 29 of 74 residues are neither helix nor sheet. Loops and turns are
 where the chain changes direction, and they carry the residues that are hardest
 to predict, hardest to resolve experimentally, and most often functionally
@@ -172,8 +176,8 @@ just their arrangement:
   variable loops at one end doing the binding. Everything specific about an
   antibody lives in the loops, not in the sheets.
 
-The pattern is general. The regular elements form a scaffold, and the loops
-connecting them carry the function. That division is also why loop modelling
+**Key idea:** the regular elements form a scaffold, and the loops connecting
+them carry the function. That division is also why loop modelling
 is disproportionately hard: the scaffold is repetitive and constrained, the
 loops are neither.
 

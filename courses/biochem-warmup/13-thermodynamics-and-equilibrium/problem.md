@@ -8,11 +8,25 @@ Biochemical systems are noisy, molecular, and reversible. A protein does not "ch
 
 Two things in that figure are the whole point of the module.
 
-**Populations fall off fast.** At 310 K a state 6 kJ/mol uphill holds about 10%
+**Populations fall off fast.** At 310 K a state 6 kJ/mol uphill holds about 9%
 of the molecules, and one 15 kJ/mol uphill holds well under 1%. The scale is set
-by $RT = 2.58$ kJ/mol, and every 5.9 kJ/mol is another factor of ten. This is why
-a single mutation worth a few kJ/mol can effectively empty a conformational
-state, and why "minor" energetic changes are not minor.
+by $RT = 2.58$ kJ/mol ($R$ is the gas constant, $T$ the absolute temperature),
+and every 5.9 kJ/mol is another factor of ten. This is why a single mutation
+worth a few kJ/mol can effectively empty a conformational state, and why
+"minor" energetic changes are not minor.
+
+> **Derivation (one factor of ten):** Two states whose free energies differ by
+> $\Delta G$ have population ratio $e^{-\Delta G/RT}$ (the Boltzmann factor,
+> defined below). Ask what $\Delta G$ makes that ratio exactly $1/10$:
+>
+> $$
+> e^{-\Delta G/RT} = 10^{-1} \;\Longrightarrow\; \Delta G = RT\ln 10 \approx 2.303\,RT.
+> $$
+>
+> With $R = 0.008314$ kJ mol⁻¹ K⁻¹ that is 5.71 kJ/mol (1.36 kcal/mol) at
+> 298 K and 5.93 kJ/mol (1.42 kcal/mol) at 310 K. For the two-state examples
+> above: $e^{-6/2.58} = 0.098$, so the uphill state holds $0.098/1.098 \approx 9\%$;
+> $e^{-15/2.58} = 0.003$, about 0.3%.
 
 **Marginal stability still looks complete.** A protein with only 20 kJ/mol of
 folding stability — a few hydrogen bonds' worth, out of thousands of
@@ -64,17 +78,39 @@ Implement these functions in `starter/python.py`:
 - `boltzmann_weights(energies_kj, temperature_k=298.15)`
 - `folded_fraction(delta_g_unfolded_minus_folded_kj, temperature_k=298.15)`
 
-For a reaction written in the forward direction:
+For a reaction written in the forward direction, the standard free energy
+change $\Delta G^\circ$ (every species at 1 M, or 1 bar for gases) and the
+equilibrium constant $K$ (the ratio of product to reactant concentrations once
+nothing changes any more) are tied by
 
 $$
 \Delta G^\circ = -RT \ln K
 $$
 
-For discrete molecular states:
+> **Derivation ($\Delta G^\circ = -RT\ln K$):** Away from standard conditions,
+> the free energy change for converting reactants to products is
+> $\Delta G = \Delta G^\circ + RT\ln Q$, where $Q$ is the same concentration
+> ratio as $K$ but evaluated at the current, not-yet-equilibrium
+> concentrations. A reaction runs while $\Delta G < 0$ and stops when
+> $\Delta G = 0$; at that point $Q$ has become $K$. Set $\Delta G = 0$ and
+> $Q = K$:
+>
+> $$
+> 0 = \Delta G^\circ + RT\ln K \;\Longrightarrow\; \Delta G^\circ = -RT\ln K, \qquad K = e^{-\Delta G^\circ/RT}.
+> $$
+>
+> The first line of the expected output is this formula at 298.15 K:
+> $e^{5.7/2.479} = 9.97$.
+
+For discrete molecular states $i$ with free energies $G_i$, the probability
+$p_i$ of finding a molecule in state $i$ is the Boltzmann distribution:
 
 $$
 p_i = \frac{e^{-G_i/RT}}{\sum_j e^{-G_j/RT}}
 $$
+
+where the sum in the denominator runs over every state $j$ and makes the
+probabilities add up to 1.
 
 For two-state folding, this module defines:
 

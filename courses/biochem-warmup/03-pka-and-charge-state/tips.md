@@ -9,8 +9,12 @@
 
 ## Sanity checks on your implementation
 
-- At `pH = pka`, `protonated_fraction` must return exactly 0.5. If it does not,
-  the sign in the exponent is wrong.
+- At `pH = pka`, `protonated_fraction` must return exactly 0.5.
+
+**Pitfall:** the 0.5 check cannot catch a flipped exponent —
+`1 / (1 + 10 ** (pka - pH))` also returns 0.5 at `pH = pka`. It catches a
+missing `1 +` or a wrong base. Use the two limits below to catch the sign.
+
 - An acidic group's charge must be monotonically decreasing in pH, and a basic
   group's monotonically decreasing too — both move from positive-or-neutral
   toward negative-or-neutral as protons leave.

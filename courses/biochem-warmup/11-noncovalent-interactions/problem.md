@@ -35,9 +35,9 @@ Van der Waals contacts are at the bottom of that ladder — under 4 kJ/mol each,
 barely above thermal noise. A gecko climbs glass with them.
 
 The trick is entirely in the number of contacts. Each toe carries ridges called
-lamellae, each lamella carries hundreds of thousands of hairs called setae, and
-each seta splits at its tip into hundreds of spatulae a couple of hundred
-nanometres across. A single foot ends in something like a billion contact
+lamellae, the lamellae of one foot carry roughly half a million hairs called
+setae, and each seta splits at its tip into hundreds of spatulae a couple of
+hundred nanometres across. A single foot ends in something like a billion contact
 points, and because the spatulae are soft and tiny they conform to the surface's
 roughness, so nearly all of them actually touch.
 
@@ -61,16 +61,33 @@ environment. Electrostatics makes this most visible:
 
 ![Coulomb energy against distance for three dielectric environments](/courses/biochem-warmup/electrostatics-screening.svg)
 
-Coulomb's law puts the energy at $q_1 q_2 / (4\pi\varepsilon_0 \varepsilon r)$,
-and $\varepsilon$ ranges from about 4 in a dry protein core to 80 in bulk water —
-a factor of twenty, before salt screening adds more on top. A salt bridge at
-4 Å is worth around 87 kJ/mol buried at $\varepsilon = 4$ and only a few kJ/mol
-on the surface in physiological salt.
+Coulomb's law puts the energy of two charges $q_1$ and $q_2$ a distance $r$
+apart at $q_1 q_2 / (4\pi\varepsilon_0 \varepsilon r)$, where $\varepsilon_0$
+is the permittivity of vacuum and $\varepsilon$ is the relative dielectric
+constant of the medium between them — how much the surroundings weaken the
+interaction. $\varepsilon$ ranges from about 4 in a dry protein core to 80 in
+bulk water — a factor of twenty, before salt screening adds more on top.
 
-That is the quantitative version of a fact you will use constantly: **surface
-charge mutations usually do nothing measurable, and buried ones usually do a
-great deal.** The same two atoms, the same distance, two completely different
-answers.
+How much is a salt bridge at 4 Å worth, buried versus exposed?
+
+> **Derivation (a salt bridge at 4 Å):** For one elementary charge on each
+> side ($e$, the proton charge), multiplying by Avogadro's number $N_A$ to get
+> per-mole units, $e^2 N_A / (4\pi\varepsilon_0)$ collects the constants into
+> $1389\ \mathrm{kJ\,mol^{-1}}\,\text{Å}$, so the magnitude of the energy is
+>
+> $$
+> |E| = \frac{1389\ \mathrm{kJ\,mol^{-1}}\,\text{Å}}{\varepsilon\, r}.
+> $$
+>
+> At $r = 4$ Å and $\varepsilon = 4$ that is $1389/16 \approx 87$ kJ/mol. In
+> water, $\varepsilon = 80$ gives $1389/320 \approx 4.3$ kJ/mol, and salt
+> screening lowers that further — a few kJ/mol on the surface. Buried pairs
+> pay a desolvation cost that this formula ignores, which is why the net
+> stabilization of a buried salt bridge is far smaller than 87 kJ/mol.
+
+**Key idea:** surface charge mutations usually do nothing measurable, and
+buried ones usually do a great deal. The same two atoms, the same distance,
+two completely different answers.
 
 This quiz checks the core ideas:
 

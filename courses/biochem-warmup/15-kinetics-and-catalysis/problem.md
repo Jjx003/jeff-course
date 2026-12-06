@@ -56,31 +56,49 @@ An enzyme may lower a barrier by:
 - stabilizing charge buildup in a transition state
 - straining a substrate toward a reactive geometry
 
-The catalyst does not change the equilibrium constant for the same net reaction. It accelerates both forward and reverse directions so equilibrium is reached faster.
+**Key idea:** the catalyst does not change the equilibrium constant for the same net reaction. It lowers the one barrier that both directions must cross, so it accelerates forward and reverse by the same factor and equilibrium is reached faster — at exactly the same place.
 
 ## Arrhenius intuition
 
-The Arrhenius equation is often written:
+How does a rate constant depend on the height of the barrier? The Arrhenius equation is often written:
 
 $$
 k = A e^{-E_a / RT}
 $$
 
-The exact prefactor $A$ depends on collision frequency, orientation, and molecular details. The exponential term gives the main intuition: higher barriers sharply reduce rates.
+where $k$ is the rate constant (events per second for a one-molecule process), $E_a$ the activation energy, $R$ the gas constant, $T$ the absolute temperature, and $A$ the prefactor. The exact prefactor $A$ depends on collision frequency, orientation, and molecular details. The exponential term gives the main intuition: higher barriers sharply reduce rates.
 
 At room temperature, $RT$ is only about $2.5\ \text{kJ/mol}$. A modest barrier change can become a large rate change because it sits in an exponent.
 
 ![Reaction rate and half-life against activation barrier height](/courses/biochem-warmup/arrhenius-barriers.svg)
 
 The figure puts numbers on "sharply". Taking $A = 10^{13}\ \mathrm{s^{-1}}$ at
-310 K:
+310 K (the figure uses the transition-state-theory prefactor
+$k_BT/h = 6.5 \times 10^{12}\ \mathrm{s^{-1}}$, which changes nothing at this
+level of precision):
 
 - **Every 5.9 kJ/mol of barrier costs a factor of ten in rate.** That is the same
   5.9 kJ/mol that buys an order of magnitude in an equilibrium constant or a
   dissociation constant — one currency, three contexts.
-- A 35 kJ/mol barrier runs about a million times per second. A 100 kJ/mol
-  barrier takes about a day per event. A 150 kJ/mol barrier takes longer than
-  the age of the universe.
+- A 35 kJ/mol barrier is crossed about ten million times per second. A
+  100 kJ/mol barrier takes a couple of hours per event. A 150 kJ/mol barrier
+  takes tens of thousands of years, and it takes about 180 kJ/mol before the
+  wait exceeds the age of the universe.
+
+> **Derivation (rates against barriers):** Compare two barriers $E_1$ and $E_2$
+> with the same prefactor. The $A$ cancels in the ratio:
+>
+> $$
+> \frac{k_2}{k_1} = e^{-(E_2 - E_1)/RT} \quad\Longrightarrow\quad \log_{10}\frac{k_1}{k_2} = \frac{E_2 - E_1}{RT\ln 10}.
+> $$
+>
+> At 310 K, $RT\ln 10 = 2.577 \times 2.303 = 5.93$ kJ/mol, so each 5.9 kJ/mol of
+> extra barrier divides the rate by ten. For absolute numbers,
+> $\log_{10} k = 13 - E_a/5.93$: a 35 kJ/mol barrier gives $10^{7.1}$ per
+> second; 100 kJ/mol gives $k = 10^{-3.9}\ \mathrm{s^{-1}}$, a waiting time
+> $1/k$ of about 7000 s; 150 kJ/mol gives $10^{-12.3}\ \mathrm{s^{-1}}$, about
+> 60,000 years; and the age of the universe, $4.4 \times 10^{17}$ s, needs
+> $13 + 17.6 = 30.6$ decades of slowdown, or $30.6 \times 5.93 \approx 180$ kJ/mol.
 - Enzymes routinely achieve rate enhancements of $10^{10}$ or more, which means
   lowering a barrier by about 60 kJ/mol. Orotidine monophosphate decarboxylase,
   the record holder, manages roughly $10^{17}$ — a barrier reduction of about
@@ -94,11 +112,39 @@ activity.
 ## Saturation: the shape of enzyme kinetics
 
 An enzyme's rate does not rise indefinitely with substrate. It saturates,
-because the enzyme has a finite number of active sites:
+because the enzyme has a finite number of active sites. The **Michaelis–Menten
+equation** gives the initial rate $v$ at substrate concentration $[\mathrm{S}]$:
 
 $$
 v = \frac{V_{\max}[\mathrm{S}]}{K_M + [\mathrm{S}]}
 $$
+
+where $V_{\max}$ is the rate with every active site busy and $K_M$, the
+Michaelis constant, is a concentration defined in the derivation below.
+
+> **Derivation (Michaelis–Menten, steady state):** Use the simplest mechanism:
+> substrate binds with rate constant $k_\text{on}$, leaves with $k_\text{off}$,
+> or is converted to product with $k_\text{cat}$:
+>
+> $$
+> \mathrm{E} + \mathrm{S} \;\underset{k_\text{off}}{\overset{k_\text{on}}{\rightleftharpoons}}\; \mathrm{ES} \;\xrightarrow{k_\text{cat}}\; \mathrm{E} + \mathrm{P}.
+> $$
+>
+> Shortly after mixing, $[\mathrm{ES}]$ stops changing (the **steady state**):
+> it is made as fast as it is lost, $k_\text{on}[\mathrm{E}][\mathrm{S}] = (k_\text{off} + k_\text{cat})[\mathrm{ES}]$.
+> Free enzyme is total minus bound, $[\mathrm{E}] = [\mathrm{E}]_T - [\mathrm{ES}]$,
+> and with substrate in large excess the free $[\mathrm{S}]$ is just what you
+> added. Substitute and solve for $[\mathrm{ES}]$:
+>
+> $$
+> [\mathrm{ES}] = \frac{[\mathrm{E}]_T[\mathrm{S}]}{K_M + [\mathrm{S}]}, \qquad K_M = \frac{k_\text{off} + k_\text{cat}}{k_\text{on}}.
+> $$
+>
+> The rate is $v = k_\text{cat}[\mathrm{ES}]$, which is the equation above with
+> $V_{\max} = k_\text{cat}[\mathrm{E}]_T$. Setting $[\mathrm{S}] = K_M$ gives
+> $v = V_{\max}/2$. At low substrate, $[\mathrm{S}] \ll K_M$, the denominator is
+> just $K_M$ and $v \approx (k_\text{cat}/K_M)[\mathrm{E}]_T[\mathrm{S}]$ — which is why
+> $k_\text{cat}/K_M$ behaves as a second-order rate constant.
 
 ![Michaelis-Menten saturation and the catalytic efficiency ladder](/courses/biochem-warmup/michaelis-menten.svg)
 
@@ -107,10 +153,11 @@ filling up. $K_M$ is the substrate concentration giving half of $V_{\max}$.
 
 Two cautions that get skipped:
 
-- **$K_M$ is not a dissociation constant.** In general
-  $K_M = (k_{\text{off}} + k_{\text{cat}})/k_{\text{on}}$, which reduces to $K_D$
-  only when catalysis is slow compared with substrate release. A fast enzyme's
-  $K_M$ overstates how weakly it binds.
+**Pitfall:** $K_M$ is not a dissociation constant. In general
+$K_M = (k_{\text{off}} + k_{\text{cat}})/k_{\text{on}}$, which reduces to
+$K_D = k_\text{off}/k_\text{on}$ only when catalysis is slow compared with
+substrate release. A fast enzyme's $K_M$ overstates how weakly it binds.
+
 - **$k_{\text{cat}}/K_M$ is the quantity that ranks enzymes,** not $k_{\text{cat}}$
   alone. It is the effective second-order rate constant at low substrate, and its
   ceiling is the diffusion limit, around $10^8$–$10^9\ \mathrm{M^{-1}s^{-1}}$.
@@ -171,8 +218,8 @@ the same backbone.
 The general lesson is worth stating flatly, because it is the single most common
 category error in reading computational work:
 
-> "Which state has the lowest free energy" and "which state will the molecule be
-> found in" are different questions with different answers.
+**Key idea:** "which state has the lowest free energy" and "which state will the
+molecule be found in" are different questions with different answers.
 
 A method that samples a Boltzmann distribution answers the first. It says nothing
 about the second unless the barriers happen to be low. Anything claiming to

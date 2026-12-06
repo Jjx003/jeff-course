@@ -47,7 +47,10 @@ wide pH range.
 
 ## Electronegativity and polarity
 
-**Electronegativity** measures how strongly an atom attracts shared electrons.
+**Definition (electronegativity):** how strongly an atom in a bond attracts
+the shared electrons toward itself. On the Pauling scale O is 3.44, N 3.04,
+S 2.58, C 2.55 and H 2.20.
+
 For our purposes, remember the rough trend:
 
 ```text
@@ -77,9 +80,9 @@ Common biochemical examples:
   unusually stable.
 - **Phosphate**: negative charge is distributed over several oxygens.
 
-Resonance usually stabilizes charge and reduces rotation. That is why peptide
-bonds are planar: the amide resonance makes the backbone less floppy than a
-cartoon chain of single bonds.
+**Key idea:** resonance usually stabilizes charge and reduces rotation. That
+is why peptide bonds are planar: the amide resonance makes the backbone less
+floppy than a cartoon chain of single bonds.
 
 ## VSEPR and hybridization
 
@@ -104,13 +107,13 @@ The shape of water is a classic VSEPR example. Oxygen has two O-H bonds and two
 lone pairs, so four electron groups arrange roughly tetrahedrally. Because two
 groups are lone pairs, the molecule is bent rather than tetrahedral as a whole.
 
-> **That 104.5° bend is why you are alive.** A linear H–O–H would have its two
-> bond dipoles cancel exactly, leaving a molecule with no net dipole — something
-> much more like carbon dioxide. Water would not dissolve salts, would not form
-> a hydrogen-bond network, would boil somewhere near −80 °C, and would be a gas
-> at every temperature Earth reaches. Two lone pairs push the hydrogens together
-> by about 5° from the ideal tetrahedral angle, and the entire chemistry of life
-> follows from the fact that the cancellation fails.
+> **Aside (the 104.5° bend):** a linear H–O–H would have its two bond dipoles
+> cancel exactly, leaving no net molecular dipole — like carbon dioxide. Two
+> lone pairs push the hydrogens about 5° closer than the ideal tetrahedral
+> 109.5°, the cancellation fails, and water carries a large permanent dipole
+> (about 1.85 debye in the gas phase). That dipole is a large part of why water
+> surrounds and stabilizes ions so well, and why so much of biochemistry is
+> about trading contacts with water for contacts with something else.
 
 ## The same atoms, arranged two ways
 
@@ -158,9 +161,10 @@ biased by local bonding:
 - Single bonds rotate, but steric crowding and resonance restrict rotation.
 
 This is the first bridge toward protein folding. A protein sequence is a chain,
-but each residue arrives with geometry already built in. The fold is not chosen
-from every possible 3D arrangement; it is chosen from the subset that bonding,
-charge, solvent, and sterics allow.
+but each residue arrives with geometry already built in.
+
+**Key idea:** the fold is not chosen from every possible 3D arrangement; it is
+chosen from the subset that bonding, charge, solvent, and sterics allow.
 
 ## Recap
 

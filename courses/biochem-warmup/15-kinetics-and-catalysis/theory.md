@@ -37,11 +37,21 @@ $$
 K = e^{-\Delta G^\circ/RT}
 $$
 
-A catalyst provides a lower-barrier route between the same endpoints. Since the endpoints are unchanged, $\Delta G^\circ$ and $K$ are unchanged. The system simply approaches equilibrium faster.
+A catalyst provides a lower-barrier route between the same endpoints. Since the endpoints are unchanged, $\Delta G^\circ$ and $K$ are unchanged. The system simply approaches equilibrium faster. You can see this directly from the rates.
+
+> **Derivation (a catalyst cancels out of $K$):** At equilibrium the forward and reverse rates balance, $k_f[R] = k_r[P]$, so $K = [P]/[R] = k_f/k_r$. Each rate constant has the same prefactor times its own barrier factor: the forward reaction climbs $G^\ddagger - G_R$, the reverse climbs $G^\ddagger - G_P$. Divide:
+>
+> $$
+> K = \frac{A\,e^{-(G^\ddagger - G_R)/RT}}{A\,e^{-(G^\ddagger - G_P)/RT}} = e^{-(G_P - G_R)/RT}.
+> $$
+>
+> The transition-state energy $G^\ddagger$ cancels. A catalyst that lowers $G^\ddagger$ by 12 kJ/mol speeds both directions by the same factor (about 100 at 310 K) and leaves $K$ exactly where it was.
 
 ## Enzyme active sites
 
-Enzyme active sites are not just sticky pockets. A pocket that binds the substrate too tightly can slow the reaction by stabilizing the ground state. Powerful catalysts often stabilize the transition state more than the substrate.
+Enzyme active sites are not just sticky pockets. A pocket that binds the substrate too tightly can slow the reaction by stabilizing the ground state.
+
+**Key idea:** powerful catalysts stabilize the transition state more than the substrate. What matters is the barrier measured from where the bound substrate actually sits, so binding energy spent on the ground state is wasted, and binding energy spent on the transition state is rate.
 
 This is why transition-state analogs can be potent inhibitors: they resemble the shape or charge pattern the enzyme is optimized to bind.
 

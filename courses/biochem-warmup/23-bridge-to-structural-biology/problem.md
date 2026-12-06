@@ -5,8 +5,9 @@ papers do not pause to define a dissociation constant, explain why a peptide
 bond is planar, or say what a glycan is. They assume it, the way a numerical
 analysis paper assumes calculus.
 
-This course is that assumption, made explicit. It is deliberately not a preview
-of that track: nothing here covers Evoformer architecture, diffusion schedules,
+**Key idea:** this course is that assumption, made explicit.
+
+It is deliberately not a preview of that track: nothing here covers Evoformer architecture, diffusion schedules,
 contrastive training, or cryo-EM reconstruction. Those are the other course's
 subject. This one supplies the physical vocabulary those subjects are written
 in — and stops.
@@ -108,13 +109,13 @@ An honest list, so nothing here is mistaken for a complete preparation.
 
 ![A Titan Krios cryo-electron microscope, a floor-to-ceiling column in a laboratory](/courses/biochem-warmup/titan-krios.jpg)
 
-That is a Titan Krios. It is about three metres tall, costs somewhere in the
+That is a Titan Krios. It is taller than a person, costs somewhere in the
 range of five to seven million dollars before the building modifications, and
-sits on its own vibration-isolated foundation in a temperature-controlled room
-because a few hundred nanokelvin of thermal drift or a passing lorry will ruin
-an exposure.
+sits on its own vibration-isolated foundation in a tightly temperature-controlled
+room, because a fraction of a degree of thermal drift or a passing lorry will
+ruin an exposure.
 
-It fires electrons at protein frozen in a film of vitreous ice about a hundred
+It fires electrons at protein frozen in a film of vitreous ice a few tens of
 nanometres thick, and it is where an enormous fraction of recent structural
 biology comes from — particularly the membrane proteins from the last section,
 which resisted crystallisation for decades.

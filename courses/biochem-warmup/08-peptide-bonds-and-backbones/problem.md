@@ -39,14 +39,19 @@ $$
 O=C-NH \leftrightarrow ^{-}O-C=N^{+}H
 $$
 
-Because of this resonance, the $C-N$ peptide bond has partial double-bond
-character. It is shorter and harder to rotate around than a normal single
-bond. The atoms around the peptide bond tend to lie in one plane.
+**Key idea:** because of this resonance, the $C-N$ peptide bond has partial
+double-bond character. It is shorter (about 1.33 Å against 1.46 Å for the
+neighbouring $N-C_\alpha$ single bond) and hard to rotate around, so the six
+atoms $C_\alpha$, C, O, N, H and the next $C_\alpha$ lie in one plane.
 
 This planarity means the backbone is built from relatively rigid peptide
 planes connected by two main rotating bonds per residue.
 
 ## Phi and psi
+
+**Definition (torsion angle):** for four bonded atoms A–B–C–D, the angle
+between the plane containing A, B, C and the plane containing B, C, D, seen
+down the B–C bond. It measures rotation about that central bond.
 
 The two key backbone torsion angles are:
 
@@ -85,18 +90,17 @@ That figure is that calculation, run here rather than copied. The result:
   conformations are simply impossible.
 - The surviving regions are not arbitrary. The upper-left island is the
   β/extended region, the lower-left island is the right-handed α-helix, and a
-  sliver near $\phi = +60°$ is the left-handed helix. **Secondary structure sits
-  where sterics permit it**, and that fact was known before either motif had been
-  observed in a real protein.
+  sliver near $\phi = +60°$ is the left-handed helix.
 - **Glycine's map is different and symmetric.** Removing the side chain opens up
   roughly 44%/65% of the map, including the whole positive-φ half. The symmetry
   is a free correctness check on the calculation: glycine has no side chain, so
   it is achiral at the α-carbon, so its map must be symmetric about the origin —
   and it is.
 
-The intuition to carry: protein backbones are flexible enough to fold and
-constrained enough to make recurring local shapes, and the constraint is mostly
-just atoms not being allowed to occupy the same place.
+**Key idea:** secondary structure sits where sterics permit it. Protein
+backbones are flexible enough to fold and constrained enough to make recurring
+local shapes, and the constraint is mostly just atoms not being allowed to
+occupy the same place.
 
 ## Proline and glycine
 
@@ -140,12 +144,15 @@ famously, old healed wounds reopening. Every symptom is one missing hydroxyl on
 one residue, multiplied across a third of the body's protein.
 
 > **A mutation that proves the glycine rule.** Osteogenesis imperfecta, brittle
-> bone disease, is most often caused by a single glycine in collagen being
-> replaced by something larger. Not a truncation, not a frameshift — one residue,
-> substituted for a bigger one, in a position where only hydrogen fits. Severity
-> tracks how bulky the replacement is and how far along the triple helix it sits.
-> There is no clearer demonstration that "glycine is small" is a load-bearing
-> structural fact.
+> bone disease, comes in two broad genetic kinds. The mildest, commonest form
+> usually comes from a type I collagen gene that makes too little protein. The
+> severe and lethal forms are most often something subtler: a single glycine in
+> the triple helix replaced by something larger — one residue, in a position
+> where only hydrogen fits. Severity depends on which chain is hit, how bulky
+> the replacement is and where along the helix it sits. A normal-looking amount
+> of collagen with one wrong residue does more damage than half as much
+> correct collagen, which is a clear demonstration that "glycine is small" is
+> a load-bearing structural fact.
 
 Two numbers make the point concrete. Proline's $\phi$ is confined to roughly
 $-63 \pm 15°$ by its ring, against a range of well over a hundred degrees for
@@ -159,8 +166,9 @@ that contain one.
 
 ![Protein crystals photographed under polarised light, appearing as sharp coloured geometric blocks](/courses/biochem-warmup/protein-crystals.jpg)
 
-Those angular, brightly coloured blocks are protein. Each one contains something
-like 10¹⁵ copies of a single molecule, stacked in a repeating lattice, and they
+Those angular, brightly coloured blocks are protein. A crystal a fifth of a
+millimetre across contains something like 10¹³–10¹⁴ copies of a single
+molecule, stacked in a repeating lattice, and they
 were grown by letting a drop of concentrated protein solution slowly lose water
 until the protein came out of solution in an ordered form rather than as an
 amorphous mess.

@@ -7,9 +7,10 @@ $$
 \frac{[R-S^-]}{[R-SH]} = 10^{pH - pK_a}
 $$
 
-If $pH = 7.4$ and $pK_a = 8.3$, the thiolate fraction is significant but not
-dominant. If a protein lowers the cysteine pKa to 6.5, the thiolate fraction
-becomes much larger at physiological pH.
+If $pH = 7.4$ and $pK_a = 8.3$, the ratio is $10^{-0.9} \approx 0.13$, so about
+11% of the cysteine is thiolate: significant but not dominant. If a protein
+lowers the cysteine pKa to 6.5, the ratio becomes $10^{0.9} \approx 7.9$ and
+the thiolate fraction rises to about 89% at the same pH.
 
 That is why local environment matters. Nearby positive charge can stabilize
 $R-S^-$, while burial in a nonpolar environment may either favor neutrality
@@ -49,8 +50,23 @@ must match the folded state.
 
 ## Folding and disulfide isomerization
 
-If a protein has $n$ cysteines that all pair into disulfides, there are many
-possible pairings. Only one pattern may be native. Wrong pairings can create
+If a protein has $n$ cysteines that all pair into disulfides, how many
+different pairing patterns are there?
+
+> **Derivation (counting disulfide patterns):** Take the first cysteine; it can
+> pair with any of the other $n-1$. Remove that pair and repeat with the next
+> unpaired cysteine, which has $n-3$ choices, and so on down to the last pair.
+> The count is the double factorial
+>
+> $$
+> (n-1)!! = (n-1)(n-3)(n-5)\cdots 1.
+> $$
+>
+> Two disulfides (4 cysteines) allow 3 patterns, three disulfides allow 15,
+> four allow 105, and five allow 945. Crambin's three disulfides are one
+> pattern out of 15.
+
+Only one pattern may be native. Wrong pairings can create
 kinetic traps because the protein becomes covalently constrained before it has
 reached the correct fold.
 
@@ -58,6 +74,6 @@ Protein disulfide isomerases solve this by catalyzing exchange reactions.
 They can break and reform disulfides until the lower-energy native pattern is
 found.
 
-This is a preview of a recurring folding theme: stability and kinetics are
-not the same thing. A native disulfide pattern can stabilize the final fold,
+**Key idea:** stability and kinetics are not the same thing — a recurring
+folding theme. A native disulfide pattern can stabilize the final fold,
 while incorrect disulfides can block the route to that fold.

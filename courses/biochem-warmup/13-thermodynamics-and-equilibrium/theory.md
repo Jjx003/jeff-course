@@ -54,8 +54,16 @@ $$
 P(F) = \frac{e^{-G_F/RT}}{e^{-G_F/RT} + e^{-G_U/RT}}
 $$
 
-Setting $G_F = 0$ and $G_U = \Delta G_{U-F}$ gives the same population without changing the answer.
+Setting $G_F = 0$ and $G_U = \Delta G_{U-F}$ gives the same population without changing the answer. What does that leave as a function of the stability alone?
+
+> **Derivation (folded fraction of a two-state protein):** Divide the top and bottom of $P(F)$ by $e^{-G_F/RT}$:
+>
+> $$
+> P(F) = \frac{1}{1 + e^{-(G_U - G_F)/RT}} = \frac{1}{1 + e^{-\Delta G_{U-F}/RT}}.
+> $$
+>
+> Only the difference $\Delta G_{U-F}$ survives, which is why the zero of energy can be put anywhere. The unfolding equilibrium constant is $K_U = [U]/[F] = e^{-\Delta G_{U-F}/RT}$, so this is also $P(F) = 1/(1 + K_U)$ — the same algebra as the Henderson–Hasselbalch fraction, with free energy in place of pH. At 298.15 K, $\Delta G_{U-F} = 5$ kJ/mol gives $1/(1 + e^{-2.017}) = 0.883$, the third folding line of the expected output.
 
 ## Thermodynamics is not kinetics
 
-A lower-free-energy folded state can still form slowly. Thermodynamics tells you the final equilibrium bias; kinetics tells you the route and rate. The next module separates these ideas by introducing activation barriers and catalysts.
+**Pitfall:** a lower-free-energy folded state can still form slowly. Thermodynamics tells you the final equilibrium bias; kinetics tells you the route and rate. The next module separates these ideas by introducing activation barriers and catalysts.

@@ -23,8 +23,9 @@ active sites are much more like gloves than like flat diagrams.
 
 ## Chiral centers
 
-A common source of chirality is a tetrahedral carbon attached to four
-different groups. Such an atom is often called a **stereocenter** or
+**Definition (stereocenter):** a tetrahedral atom attached to four different
+groups, so that swapping any two of them gives a non-superimposable mirror
+image. It is the commonest source of chirality, and is also called a
 **chiral center**.
 
 For an amino acid, the alpha carbon is usually chiral because it is attached
@@ -62,10 +63,11 @@ You will see two stereochemical naming systems:
 - **L/D** is a historical biochemical convention that compares a molecule's
   configuration to glyceraldehyde.
 
-Do not mentally translate "L" into "left-handed" or "S". The systems answer
-different questions. Most protein amino acids are **L-amino acids**, but most
-of them are **S** by R/S rules. Cysteine is a famous exception: the sulfur in
-its side chain changes the priority ordering, so L-cysteine is usually **R**.
+**Pitfall:** do not mentally translate "L" into "left-handed" or "S". The
+systems answer different questions. Most protein amino acids are
+**L-amino acids**, and most of them are **S** by R/S rules — but cysteine is
+the famous exception: the sulfur in its side chain changes the priority
+ordering, so L-cysteine is **R**.
 
 For this course, the key practical fact is simpler: ribosomal proteins are
 built almost entirely from L-amino acids, and that shared handedness makes
@@ -115,9 +117,10 @@ body**, its stereocentre is next to a carbonyl and interconverts with a
 half-life of hours in blood, so administering the pure safe enantiomer would
 have produced the harmful one anyway.
 
-The real lesson is more useful than the folk one. Chirality matters enormously,
-*and* a stereocentre is only worth separating if it is configurationally stable
-under the conditions of use. Both halves are part of the same discipline.
+**Key idea:** the real lesson is more useful than the folk one. Chirality
+matters enormously, *and* a stereocentre is only worth separating if it is
+configurationally stable under the conditions of use. Both halves are part of
+the same discipline.
 
 > **Regulators now assume the two are different drugs.** Since the FDA's 1992
 > policy statement, a racemate is treated as a mixture of two compounds, each of

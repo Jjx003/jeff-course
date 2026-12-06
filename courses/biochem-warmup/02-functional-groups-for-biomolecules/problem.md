@@ -16,7 +16,7 @@ is which functional group is presented and how big the rest of the molecule is.
 
 | Group | Molecule | What it smells like |
 |---|---|---|
-| Thiol, R–SH | 3-methyl-2-butene-1-thiol | skunk spray — detectable at parts per **trillion** |
+| Thiol, R–SH | (*E*)-2-butene-1-thiol, 3-methyl-1-butanethiol | skunk spray — detectable at about ten parts per **billion** |
 | Thiol / sulfide | allicin and friends | garlic; also why garlic breath lasts, since the volatile products leave through your lungs |
 | Amine, R–NH₂ | trimethylamine | fish that has been out too long |
 | Diamine | putrescine, cadaverine | exactly what the names promise |
@@ -36,11 +36,13 @@ S–H bond is weaker and more acidic, and the receptors that detect it use bound
 copper ions that thiols coordinate strongly. All three of those facts return in
 the module on cysteine.
 
-> **The nose is a binding-affinity instrument.** Detecting a molecule at one part
-> per trillion means a receptor that binds it in the picomolar range while
-> ignoring everything else in the air. That is antibody-grade affinity and
-> selectivity, evolved for a gas-phase target, and it is a useful thing to have
-> in mind when the binding module puts numbers on what those figures cost.
+**Pitfall:** a low detection threshold is not the same thing as a tight
+binding constant. Measured in cells, single olfactory receptors usually respond
+to odorants at micromolar concentrations — even OR2M3, a narrowly tuned human
+receptor for an onion thiol, gives a half-maximal response near 1 µM. The nose reaches parts per billion
+by concentrating odorant into the mucus and by pooling and amplifying the
+signal from many neurons, not because one receptor binds with antibody-grade
+affinity. Keep the two apart when the binding module puts numbers on affinity.
 
 ## What this quiz is checking
 

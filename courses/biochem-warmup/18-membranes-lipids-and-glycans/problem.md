@@ -26,8 +26,8 @@ so it forms a **bilayer** instead: two leaflets tail to tail, polar faces out,
 about 30 Å of pure hydrocarbon in the middle and roughly 40 Å overall including
 the head groups.
 
-Nothing holds a bilayer together but the hydrophobic effect. There are no
-covalent bonds between lipids, no fixed lattice. Individual lipids diffuse
+**Key idea:** nothing holds a bilayer together but the hydrophobic effect.
+There are no covalent bonds between lipids, no fixed lattice. Individual lipids diffuse
 laterally at around 1 µm²/s — a lipid crosses a bacterium in a second — while
 flipping from one leaflet to the other is slow enough to need dedicated enzymes.
 The membrane is a two-dimensional fluid, and that is a functional property, not
@@ -86,11 +86,11 @@ of ~20 consecutive hydrophobic residues in a sequence is the classic
 transmembrane signal, and hydropathy plots have been used to find them since
 1982.
 
-**The backbone must satisfy itself completely.** There is no water in the
-bilayer to hydrogen bond with a stray N–H. Every backbone donor and acceptor has
-to be paired internally, which is why transmembrane segments are essentially
-always regular secondary structure — helices, or a closed β-barrel. Irregular
-loops inside the membrane are not an option.
+**Key idea:** the backbone must satisfy itself completely. There is no water in
+the bilayer to hydrogen bond with a stray N–H. Every backbone donor and acceptor
+has to be paired internally, which is why transmembrane segments are
+essentially always regular secondary structure — helices, or a closed
+β-barrel. Irregular loops inside the membrane are not an option.
 
 **Charges are expensive and therefore meaningful.** Burying a charged residue in
 hydrocarbon costs tens of kJ/mol. When one is there anyway, it is doing
@@ -139,10 +139,10 @@ small alphabet.
 **They are flexible and hydrated,** and therefore usually invisible. A glycan
 samples many conformations and is surrounded by ordered water. In a crystal it
 produces weak, smeared density and is typically modelled only as the first sugar
-or two — sometimes not at all. **The deposited structure of a glycoprotein is
-routinely missing most of its actual mass.**
+or two — sometimes not at all.
 
-That last point is the one to carry. A glycan shield can cover half of a viral
+**Pitfall:** the deposited structure of a glycoprotein is routinely missing
+much of its actual mass. A glycan shield can cover half of a viral
 envelope protein's surface and is largely absent from the coordinates, so a
 prediction that reproduces the deposited structure perfectly still does not
 reproduce the molecule. Where antibodies can bind, how proteases get access, how

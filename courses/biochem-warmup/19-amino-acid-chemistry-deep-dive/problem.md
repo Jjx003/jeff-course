@@ -17,9 +17,11 @@ Some questions ask for the best chemical prediction, not just a category label.
 ![The twenty amino acids plotted by hydropathy against residue volume](/courses/biochem-warmup/amino-acid-property-map.svg)
 
 Two published scales — Kyte–Doolittle hydropathy and Zamyatnin residue volume —
-plotted against each other, with nothing fitted. Almost every question about a
-substitution can be answered by finding both residues on this plot and asking how
-far, and in which direction, the mutation moves.
+plotted against each other, with nothing fitted.
+
+**Key idea:** almost every question about a substitution can be answered by
+finding both residues on this plot and asking how far, and in which direction,
+the mutation moves.
 
 **Vertically** is chemistry. High on the plot means the residue prefers to be
 buried; low means it wants water. Crossing the dashed line is a change of
@@ -35,11 +37,11 @@ Read the classic substitutions off it directly:
 | Substitution | Movement on the plot | Consequence |
 |---|---|---|
 | I ↔ L ↔ V | almost none | usually tolerated anywhere |
-| D ↔ N, E ↔ Q | across the axis at constant volume | charge changes, packing does not |
+| D ↔ N, E ↔ Q | none — identical hydropathy, near-identical volume | charge changes, which neither axis records |
 | G → W | the largest volume jump on the plot | wrecks a core, forbids tight turns |
 | K ↔ R | small, both far below the axis | usually conservative; Arg is bulkier and can stack |
 | S ↔ A | small, upward | removes a hydrogen bond, keeps the size |
-| F ↔ Y | small, downward | adds a hydroxyl and a phosphorylation site |
+| F ↔ Y | large, downward, at constant volume | adds a hydroxyl and a phosphorylation site |
 
 ## Side chains you have met without knowing it
 
@@ -77,8 +79,8 @@ came from.
 reducing agent: it breaks gluten's disulfides so the dough relaxes and can be
 machined faster. Same chemistry as the perm, applied to a loaf.
 
-This is also, in essence, what a substitution matrix such as BLOSUM has learned
-from alignments. The difference is that BLOSUM measures what evolution tolerates,
+Reading substitutions off the property map is also, in essence, what a
+substitution matrix such as BLOSUM has learned from alignments. The difference is that BLOSUM measures what evolution tolerates,
 which folds in function and codon structure as well as chemistry. Where the two
 disagree — a chemically similar pair that alignments rarely swap, or a chemically
 odd pair that they do — the disagreement is usually the interesting part.

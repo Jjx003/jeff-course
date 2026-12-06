@@ -13,16 +13,32 @@ $$
 RT = 2.58\ \mathrm{kJ/mol}, \qquad RT\ln 10 = 5.9\ \mathrm{kJ/mol}
 $$
 
-The second one is the useful one. **Every factor of ten costs 5.9 kJ/mol** —
-in an equilibrium constant, in a dissociation constant, in a rate. Once that
-number is memorised, most energetics questions become mental arithmetic:
+Here $R = 8.314$ J mol⁻¹ K⁻¹ is the gas constant and $T$ the absolute
+temperature.
+
+**Key idea:** every factor of ten costs 5.9 kJ/mol — in an equilibrium
+constant, in a dissociation constant, in a rate. Each of those quantities is
+$e^{-(\text{free energy})/RT}$ times a constant, so multiplying it by ten means
+shifting the free energy by $RT\ln 10 = 2.58 \times 2.303 = 5.9$ kJ/mol
+(1.42 kcal/mol; at 298 K it is 5.7 kJ/mol, 1.36 kcal/mol).
+
+Once that number is memorised, most energetics questions become mental
+arithmetic:
 
 - A binder improved by 12 kJ/mol got about two orders of magnitude tighter.
 - A barrier 30 kJ/mol high runs about $10^5$ times slower than a barrier-free
   process.
-- A conformation 6 kJ/mol uphill is populated at roughly 10%.
+- A conformation 6 kJ/mol uphill is populated at roughly 9%.
 
 **The relations being drilled**
+
+Each row converts one notation into another. $\Delta G^\circ$ is a standard
+free energy change, $K$ an equilibrium constant, $K_D$ a dissociation
+constant in molar units (divided by the 1 M standard state inside the
+logarithm), $E_a$ an activation energy, $A$ the Arrhenius prefactor, $k$ a
+rate constant, $[L]$ the free ligand concentration and $\theta$ the fraction
+of binding sites occupied. The derivations live in the thermodynamics,
+kinetics and binding modules.
 
 | From | To | Relation |
 |---|---|---|
@@ -32,10 +48,11 @@ number is memorised, most energetics questions become mental arithmetic:
 | Barrier | rate | $k = A e^{-E_a/RT}$, $A \approx 10^{13}\ \mathrm{s^{-1}}$ |
 | $[L]$ and $K_D$ | occupancy | $\theta = \dfrac{[L]}{K_D + [L]}$ |
 
-> **Why 5.9 kJ/mol is worth memorising.** Carbon monoxide beats oxygen for
-> haemoglobin by about 13 kJ/mol — two orders of magnitude, and enough to kill
-> someone in their sleep. An antibody matures from micromolar to picomolar
-> during an immune response: six orders, about 35 kJ/mol, in two weeks. An
+> **Why 5.9 kJ/mol is worth memorising.** Carbon monoxide binds haemoglobin
+> roughly 200–250 times more tightly than oxygen does — about 14 kJ/mol,
+> between two and three orders of magnitude, and enough to kill someone in
+> their sleep. An antibody that matures from micromolar to picomolar over the
+> weeks of an immune response has gained six orders, about 36 kJ/mol. An
 > enzyme that speeds a reaction by 10¹⁰ has lowered a barrier by roughly
 > 60 kJ/mol. Every one of those headline numbers is this conversion, and once you
 > can do it in your head you can sanity check a claim while you are still reading

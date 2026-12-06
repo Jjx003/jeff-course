@@ -7,20 +7,45 @@ solubility, binding, and folding stability.
 
 ![Amino-acid charge versus pH curve](/courses/biochem-warmup/glycine-titration-curve.svg)
 
-In this exercise, you will implement a small charge calculator using the
-Henderson-Hasselbalch relationship.
+In this exercise, you will implement a small charge calculator: given a pH
+and a list of ionizable groups, predict the average charge each group carries.
+The tool for that is the Henderson-Hasselbalch relationship.
 
-For an acidic group:
+For an acidic group, the proton comes and goes in the equilibrium
 
 $$
 \mathrm{HA \rightleftharpoons H^+ + A^-}
 $$
 
-the protonated fraction is:
+**Definition (acid dissociation constant):** $K_a = [\mathrm{H^+}][\mathrm{A^-}]/[\mathrm{HA}]$,
+the equilibrium constant for losing the proton, with square brackets meaning
+molar concentration. Because $K_a$ spans many powers of ten it is quoted as
+$\mathrm{p}K_a = -\log_{10} K_a$, on the same scale as
+$\mathrm{pH} = -\log_{10}[\mathrm{H^+}]$.
+
+What fraction $f_\mathrm{prot}$ of the group still holds its proton at a
+given pH? The answer is
 
 $$
 f_\mathrm{prot} = \frac{1}{1 + 10^{\mathrm{pH} - \mathrm{p}K_a}}
 $$
+
+> **Derivation (fraction protonated from $K_a$):** The protonated fraction is
+> $f_\mathrm{prot} = [\mathrm{HA}]/([\mathrm{HA}] + [\mathrm{A^-}])$. Divide top
+> and bottom by $[\mathrm{HA}]$ and use the definition of $K_a$ to replace the
+> ratio $[\mathrm{A^-}]/[\mathrm{HA}]$ by $K_a/[\mathrm{H^+}]$:
+>
+> $$
+> f_\mathrm{prot} = \frac{1}{1 + [\mathrm{A^-}]/[\mathrm{HA}]} = \frac{1}{1 + K_a/[\mathrm{H^+}]}.
+> $$
+>
+> Now write both quantities as powers of ten: $K_a = 10^{-\mathrm{p}K_a}$ and
+> $[\mathrm{H^+}] = 10^{-\mathrm{pH}}$, so $K_a/[\mathrm{H^+}] = 10^{\mathrm{pH} - \mathrm{p}K_a}$.
+> That is the formula. Taking $\log_{10}$ of the ratio instead gives the
+> familiar form $\mathrm{pH} = \mathrm{p}K_a + \log_{10}([\mathrm{A^-}]/[\mathrm{HA}])$.
+> Each pH unit above the pKa multiplies $[\mathrm{A^-}]/[\mathrm{HA}]$ by ten:
+> at $\mathrm{pH} = \mathrm{p}K_a$ the group is 50% protonated, one unit above
+> it 9.1%, two units above it 0.99%.
 
 The expected charge of an acidic group is then:
 
@@ -28,13 +53,15 @@ $$
 q_\mathrm{acid} = -1 \cdot (1 - f_\mathrm{prot})
 $$
 
-For a basic group:
+For a basic group, the pKa is quoted for its protonated (conjugate acid)
+form:
 
 $$
 \mathrm{BH^+ \rightleftharpoons B + H^+}
 $$
 
-the same protonated fraction gives the positively charged form:
+so the same derivation applies unchanged, and the protonated fraction is now
+the positively charged form:
 
 $$
 q_\mathrm{base} = +1 \cdot f_\mathrm{prot}
@@ -60,10 +87,13 @@ Two readings worth taking from it:
   species,** not the average of all of them. For glycine that is
   $(2.34 + 9.60)/2$; for glutamate, with a second acidic group, the neutral
   form is bracketed by 2.19 and 4.25.
-- **Net charge at pH 7.4 is what determines behaviour,** not the pI itself. A
-  protein above its pI carries negative charge and binds an anion exchanger; a
-  protein below its pI carries positive charge. This one comparison decides most
-  purification strategy.
+- **Net charge at the working pH is what determines behaviour,** not the pI
+  itself.
+
+**Key idea:** compare the pH to the pI. A protein at a pH above its pI carries
+net negative charge and binds an anion exchanger; at a pH below its pI it
+carries net positive charge and binds a cation exchanger. This one comparison
+decides most purification strategy.
 
 ## Where you have already seen this
 

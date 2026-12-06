@@ -20,10 +20,10 @@ flowchart LR
     C["ligand cation"] --- C2["anionic site"]
 ```
 
-One enantiomer may satisfy all three contacts at once. Its mirror image may be
-able to satisfy one or two, but the third feature often points to the wrong
-side of the pocket. A small stereochemical inversion can therefore create a
-large binding difference.
+**Key idea:** one enantiomer may satisfy all three contacts at once. Its
+mirror image can satisfy at most two at a time; the third feature points to
+the wrong side of the pocket. A small stereochemical inversion can therefore
+create a large binding difference.
 
 This is not a strict theorem. Flexible ligands and flexible proteins can
 adapt. But every adaptation costs entropy, strain energy, or both.

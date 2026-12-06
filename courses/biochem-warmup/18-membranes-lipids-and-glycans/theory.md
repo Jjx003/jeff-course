@@ -1,12 +1,13 @@
 ## Hydropathy plots, and what they actually compute
 
-The Kyte–Doolittle method is a sliding window:
+To find candidate transmembrane segments from sequence alone, the Kyte–Doolittle
+method averages hydropathy over a sliding window centred on each residue $i$:
 
 $$
-H(i) = \frac{1}{w}\sum_{j=i-w/2}^{i+w/2} h_j
+H(i) = \frac{1}{w}\sum_{j=i-(w-1)/2}^{i+(w-1)/2} h_j
 $$
 
-with $h_j$ the hydropathy of residue $j$ and $w$ the window, conventionally 19
+with $h_j$ the hydropathy of residue $j$ and $w$ the (odd) window, conventionally 19
 for finding transmembrane helices — chosen because that is roughly how many
 residues it takes to cross a bilayer. Peaks above about +1.6 are candidate
 transmembrane segments.
@@ -17,6 +18,10 @@ The physical constraint — 30 Å of hydrocarbon, no water for the backbone — 
 severe that it leaves an unmistakable mark in sequence. When a simple method
 works this well, it is usually because the underlying physics permits very few
 solutions.
+
+**Key idea:** the physical constraint — 30 Å of hydrocarbon, no water for the
+backbone — is severe enough to write itself into the sequence, which is why a
+window average from 1982 still finds transmembrane helices.
 
 Modern topology predictors add the positive-inside rule, signal peptide
 detection, and learned models, and reach 90%+ topology accuracy. The remaining
@@ -67,9 +72,20 @@ A protein sequence is a string over an alphabet of 20. A glycan is a labelled
 tree, and the label on each edge carries the linkage position and the anomeric
 configuration.
 
-Counting the possibilities makes the point. Two identical hexoses can join in
-about eleven distinct ways once position and anomericity are counted; two amino
-acids join in exactly one. This is why glycan databases use their own notation
+Counting the possibilities makes the point: in how many distinct ways can two
+identical hexoses (six-carbon sugars, such as glucose in its ring form) be
+joined? Two amino acids join in exactly one.
+
+> **Derivation (eleven ways to make a disaccharide):** A glycosidic bond always
+> uses the anomeric carbon C1 of the first sugar, which can point down (α) or
+> up (β). In the most common ring form the second sugar offers free hydroxyls at
+> C2, C3, C4 and C6, giving $4 \times 2 = 8$ linkages. The second sugar can
+> also use its own anomeric C1, a 1→1 bond in which both ends choose α or β;
+> because the two sugars are identical, α,β and β,α are the same molecule, so
+> that adds α,α, α,β and β,β — three more. Total: $8 + 3 = 11$. Trehalose
+> (α,α-1,1), maltose (α-1,4), cellobiose (β-1,4) and isomaltose (α-1,6) are four
+> of them, and they behave very differently: humans digest maltose and not
+> cellobiose. This is why glycan databases use their own notation
 (SNFG symbols, IUPAC condensed, GlycoCT) rather than a sequence, and why
 "predicting glycosylation" means predicting an ensemble of related structures
 rather than one answer.

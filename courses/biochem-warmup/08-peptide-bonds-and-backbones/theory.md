@@ -28,7 +28,10 @@ sequence of stiff boards joined at $C_\alpha$ atoms.
 
 ## Backbone torsions
 
-For residue $i$, the main torsions are:
+Each torsion is named by the four consecutive backbone atoms that define it,
+with subscripts giving the residue each atom belongs to ($C_{\alpha i}$ is the
+alpha carbon of residue $i$, $C_{i-1}$ the carbonyl carbon of the residue
+before). For residue $i$, the main torsions are:
 
 $$
 \phi_i = C_{i-1}-N_i-C_{\alpha i}-C_i
@@ -66,6 +69,6 @@ plus a repeated hydrogen-bonding pattern. A beta strand is another repeated
 torsion pattern. The chain can form these structures because many adjacent
 residues can adopt similar allowed angles.
 
-Later, when you see a model predict protein structure, remember that it is not
-predicting arbitrary 3D spaghetti. It is predicting a structure inside a
+**Key idea:** when you see a model predict protein structure, remember that it
+is not predicting arbitrary 3D spaghetti. It is predicting a structure inside a
 chemically constrained space.

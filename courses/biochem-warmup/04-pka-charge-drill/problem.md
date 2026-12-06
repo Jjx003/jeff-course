@@ -26,6 +26,9 @@ interesting.
 
 ![Fraction deprotonated against pH for three pKa values](/courses/biochem-warmup/hh-titration.svg)
 
-The right-hand panel above is the drill in one picture. One unit past the pKa
-the minor form is already down to 9%; two units and it is 1%. That is why "one
-pH unit" is the unit everyone reasons in.
+The right-hand panel above is the drill in one picture.
+
+**Key idea:** each pH unit past the pKa is another factor of ten in the ratio
+of the two forms. One unit past, the minor form is already down to 9%
+($1/11$); two units, 1% ($1/101$). That is why "one pH unit" is the unit
+everyone reasons in.

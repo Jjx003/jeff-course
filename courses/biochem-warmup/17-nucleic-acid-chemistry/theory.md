@@ -38,16 +38,23 @@ hydrophobic surface to each groove:
 
 | Groove | A·T | T·A | G·C | C·G |
 |---|---|---|---|---|
-| Major | A, A, D, M | M, D, A, A | A, A, D, H | H, D, A, A |
-| Minor | A, D, A | A, D, A | A, D, A | A, D, A |
+| Major | A, D, A, M | M, A, D, A | A, A, D, H | H, D, A, A |
+| Minor | A, H, A | A, H, A | A, D, A | A, D, A |
 
-(A = acceptor, D = donor, M = methyl, H = hydrogen.)
+(A = hydrogen-bond acceptor, D = donor, M = thymine's methyl group,
+H = a plain C–H hydrogen. Each row reads across the groove floor; for A·T the
+major-groove atoms are adenine N7, adenine N6–H, thymine O4 and the thymine
+methyl.)
 
 The major-groove patterns are all distinct — each of the four possible pairs
-looks different from the major groove. The minor-groove patterns are nearly
-identical. **Sequence-specific DNA-binding proteins read the major groove**, and
-that is not a convention, it is the only place the information is exposed.
-Minor-groove binders exist and read shape rather than identity.
+looks different from the major groove. The minor groove can tell A·T from G·C
+only by guanine's amino group (the D), and cannot tell A·T from T·A or G·C
+from C·G at all.
+
+**Key idea:** sequence-specific DNA-binding proteins read the major groove,
+and that is not a convention — it is the only place the full identity of the
+base pair is exposed. Minor-groove binders exist and read shape rather than
+identity.
 
 A-form RNA inverts this: its major groove is deep and narrow, too narrow for a
 protein helix to enter, and its minor groove is shallow and wide. Proteins bind
@@ -63,9 +70,15 @@ $$
 \Delta G^\circ_{37} = \Delta G_{\text{init}} + \sum_{\text{steps}} \Delta G^\circ_{37}(\text{step})
 $$
 
-The SantaLucia unified parameters give values from about −0.6 kJ/mol for a
-5′-TA-3′ step to about −9.6 kJ/mol for 5′-GC-3′, with terminal-AT and initiation
-penalties on top. Melting temperature follows:
+Here $\Delta G^\circ_{37}$ is the standard free energy of forming the duplex at
+37 °C, $\Delta G_\text{init}$ a fixed penalty for starting a helix, and the sum
+runs over each adjacent pair of base pairs. The SantaLucia unified parameters
+give values from about −2.4 kJ/mol (−0.58 kcal/mol) for a 5′-TA-3′ step to
+about −9.4 kJ/mol (−2.24 kcal/mol) for 5′-GC-3′, with terminal-AT and
+initiation penalties on top. The melting temperature $T_m$ — where half the
+strands are paired — follows from the summed enthalpy $\Delta H^\circ$ and
+entropy $\Delta S^\circ$, with $C_T$ the total strand concentration (for two
+non-self-complementary strands at equal concentration):
 
 $$
 T_m = \frac{\Delta H^\circ}{\Delta S^\circ + R \ln (C_T/4)}
@@ -105,7 +118,8 @@ pseudouridine, dihydrouridine, methylated guanosines, wyosine. Ribosomal RNA and
 messenger RNA are modified too; m⁶A alone is present at thousands of sites in a
 mammalian transcriptome.
 
-For anyone building or evaluating models this creates a quiet data problem.
+**Pitfall:** for anyone building or evaluating models this creates a quiet data
+problem.
 Modified residues appear in structure files as HETATM records with nonstandard
 names, and a parser that reads only ATOM records silently drops them, leaving
 holes in the chain and missing pairs. The figure in this module was wrong in

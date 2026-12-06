@@ -6,7 +6,10 @@ $$
 \mathrm{pH} = \mathrm{p}K_a + \log_{10}\left(\frac{[\mathrm{A^-}]}{[\mathrm{HA}]}\right)
 $$
 
-It says that pH compares the solution's proton availability to a group's pKa.
+Here $[\mathrm{A^-}]$ and $[\mathrm{HA}]$ are the concentrations of the
+deprotonated and protonated forms, and $\mathrm{p}K_a = -\log_{10} K_a$ is the
+pH at which they are equal (the derivation is in the problem tab). It says
+that pH compares the solution's proton availability to a group's pKa.
 
 - If $\mathrm{pH} = \mathrm{p}K_a$, the group is 50% protonated.
 - If $\mathrm{pH} < \mathrm{p}K_a$, protonated forms are favored.
@@ -39,6 +42,10 @@ positive      neutral
 ```
 
 Protonated means positive; deprotonated means neutral.
+
+**Pitfall:** "protonated" does not mean "charged". A protonated carboxyl is
+neutral; a protonated amine is positive. Decide which kind of group you have
+before you turn $f_\mathrm{prot}$ into a charge.
 
 So:
 
@@ -79,7 +86,7 @@ wrong answer.
 | Acid buried near a positive charge | down | −1 to −2 |
 | Base buried in a nonpolar pocket | down | −1 to −3 |
 | Group at a helix N-terminus (dipole) | down for acids | −0.5 to −1.5 |
-| Fully desolvated with no compensation | strongly away from neutral | 3 or more |
+| Fully desolvated with no compensation | strongly toward the uncharged form | 3 or more |
 
 The extremes are startling. The classic engineered case is Lys66 buried in the
 core of staphylococcal nuclease, whose pKa drops from 10.4 to about 5.7 — a
@@ -88,8 +95,8 @@ Catalytic cysteines are routinely tuned from 8.3 down to 4–5, which is how a
 protein makes one cysteine among hundreds thousands of times more reactive than
 the rest.
 
-The general principle: **a protein interior destabilises charge**, so burial
-pushes every group toward its neutral form. Acids get harder to deprotonate
+**Key idea:** a protein interior destabilises charge, so burial pushes every
+group toward its neutral form. Acids get harder to deprotonate
 (pKa up), bases get harder to protonate (pKa down), unless a counter-charge or
 hydrogen-bond network pays the bill.
 

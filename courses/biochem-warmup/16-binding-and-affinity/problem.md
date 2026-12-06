@@ -1,16 +1,14 @@
 ## The one number everyone quotes
 
-Two molecules bind:
+Two molecules bind — a protein P and a ligand L forming the complex PL:
 
 $$
 \mathrm{P} + \mathrm{L} \rightleftharpoons \mathrm{PL}
 $$
 
-and the strength of that association is reported as a **dissociation constant**:
-
-$$
-K_D = \frac{[\mathrm{P}][\mathrm{L}]}{[\mathrm{PL}]}
-$$
+**Definition (dissociation constant):** the equilibrium constant for the
+complex falling apart, $K_D = [\mathrm{P}][\mathrm{L}]/[\mathrm{PL}]$, with
+each bracket the free equilibrium concentration of that species.
 
 It has units of concentration, and smaller means tighter. That inversion trips
 people up at first — a 1 nM binder is a thousand times better than a 1 µM
@@ -23,11 +21,27 @@ ligand concentration at which half the target is occupied.**
 
 ## Occupancy is what actually matters
 
-Fraction of target bound, as a function of free ligand concentration:
+What fraction $\theta$ of the target is bound at a given free ligand
+concentration $[\mathrm{L}]$? The answer is a hyperbola:
 
 $$
 \theta = \frac{[\mathrm{L}]}{K_D + [\mathrm{L}]}
 $$
+
+> **Derivation (occupancy from $K_D$):** The bound fraction is
+> $\theta = [\mathrm{PL}]/([\mathrm{P}] + [\mathrm{PL}])$. The definition of
+> $K_D$ says $[\mathrm{PL}] = [\mathrm{P}][\mathrm{L}]/K_D$; substitute it and
+> cancel $[\mathrm{P}]$:
+>
+> $$
+> \theta = \frac{[\mathrm{L}]/K_D}{1 + [\mathrm{L}]/K_D} = \frac{[\mathrm{L}]}{K_D + [\mathrm{L}]}.
+> $$
+>
+> Put $[\mathrm{L}] = K_D$ and $\theta = 1/2$, which is the physical reading
+> above. Solve $\theta = [\mathrm{L}]/(K_D + [\mathrm{L}])$ for the ligand
+> instead and you get $[\mathrm{L}] = K_D\,\theta/(1-\theta)$: $9K_D$ for 90%,
+> $99K_D$ for 99%. The $[\mathrm{L}]$ here is *free* ligand — the theory tab
+> covers when that matters.
 
 ![Binding curves and the relation between K_D and free energy](/courses/biochem-warmup/binding-curves.svg)
 
@@ -51,9 +65,26 @@ or aggregation.
 
 ## Affinity and free energy are the same statement
 
+How does an affinity become a free energy?
+
 $$
 \Delta G_{\text{bind}} = RT \ln K_D
 $$
+
+> **Derivation ($\Delta G = RT\ln K_D$):** Binding is the reverse of
+> dissociation, so its equilibrium constant is the association constant
+> $K_A = 1/K_D$. The general relation $\Delta G^\circ = -RT\ln K$ from the
+> thermodynamics module then gives
+>
+> $$
+> \Delta G^\circ_\text{bind} = -RT\ln K_A = RT\ln\frac{K_D}{1\ \mathrm{M}}.
+> $$
+>
+> The $1\ \mathrm{M}$ is the standard-state concentration; it makes the argument
+> of the logarithm a pure number and is usually left implicit. Each factor of
+> ten in $K_D$ adds $RT\ln 10 = 2.577 \times 2.303 = 5.93$ kJ/mol at 310 K, so
+> $K_D = 1\ \mu\mathrm{M} = 10^{-6}$ M gives $-6 \times 5.93 = -35.6$ kJ/mol and
+> 1 nM gives $-53.4$ kJ/mol.
 
 At 310 K, $RT \ln 10 = 5.9$ kJ/mol, so each order of magnitude of affinity is
 worth about 5.9 kJ/mol. That single conversion turns every affinity claim into
@@ -64,10 +95,10 @@ an energy claim:
 | 1 mM | −18 | a weak fragment, a metabolite in a sloppy site |
 | 1 µM | −36 | a screening hit, a modest designed binder |
 | 1 nM | −53 | a good drug, a decent antibody |
-| 1 pM | −71 | a matured antibody, biotin–streptavidin |
+| 1 pM | −71 | a highly matured antibody |
 
 Now look at the size of the steps. Going from micromolar to nanomolar — a
-thousandfold, the difference between a hit and a drug — is 17 kJ/mol. From the
+thousandfold, the difference between a hit and a drug — is about 18 kJ/mol. From the
 interaction table in the noncovalent module, that is about one buried salt
 bridge, or two or three good hydrogen bonds, or a modest amount of extra buried
 nonpolar surface.
@@ -79,22 +110,24 @@ getting one wrong wipes out the gain.
 ## Four places affinity numbers decide something
 
 **Carbon monoxide binds haemoglobin about 200–250 times more tightly than
-oxygen does.** That is only about 13 kJ/mol — two and a bit orders of
+oxygen does.** That is only about 14 kJ/mol — two and a bit orders of
 magnitude, less than one buried salt bridge on the scale above. It is enough
 that CO at a few hundred parts per million in air will out-compete the 21%
 oxygen and displace it, which is why a faulty boiler can kill someone in their
-sleep. Treatment is pure oxygen at high pressure: you cannot break the CO
-complex chemically, so you shift the competition by mass action.
+sleep. Treatment is pure oxygen, at raised pressure in severe cases: you cannot
+break the CO complex chemically, so you shift the competition by mass action.
 
 **Naloxone reverses an opioid overdose in about two minutes** by the same
-mechanism, run deliberately. It binds the µ-opioid receptor with higher affinity
-than heroin or fentanyl and produces no signal itself, so it displaces the
-agonist and switches the receptor off. Every part of that is on the hyperbola in
+mechanism, run deliberately. It binds the µ-opioid receptor about as tightly as
+morphine or fentanyl do — all three in the low-nanomolar range — but produces
+no signal itself, and it is given at a dose high enough that by mass action it
+takes over most of the receptors, displacing the agonist and switching the
+receptor off. Every part of that is on the hyperbola in
 the figure above — an antagonist works by moving the occupancy curve, not by
 removing the drug from the body. This is also why naloxone can wear off before
 the opioid does and the overdose can return.
 
-**Biotin and streptavidin sit at about $K_D = 10^{-14}$ M**, roughly −80 kJ/mol,
+**Biotin and streptavidin sit at about $K_D = 10^{-14}$ M**, roughly −83 kJ/mol,
 among the tightest noncovalent interactions known. It is so tight that the pair
 is used as if it were a covalent bond: biotinylate anything, and streptavidin
 beads will pull it out of a cell lysate. The complex survives boiling in
@@ -105,15 +138,15 @@ deal of it, and almost nothing left unsatisfied.
 **And an antibody's job description is a $K_D$.** Affinity maturation, the
 process a B cell runs during an immune response, is literally an optimisation
 loop over this number: mutate the binding loops, select the cells that hold on
-tightest, repeat. Affinities improve from micromolar to picomolar over a couple
-of weeks — six orders of magnitude, about 35 kJ/mol, achieved by an evolutionary
-search running inside a lymph node.
+tightest, repeat. Affinities can improve from micromolar toward picomolar over
+the weeks of a response — up to six orders of magnitude, about 36 kJ/mol,
+achieved by an evolutionary search running inside a lymph node.
 
 ## Why affinity is a difference, not a sum
 
-The mistake that costs the most time is counting the contacts in a complex and
-predicting affinity from them. It does not work, and the reason is that binding
-is a **displacement**, not an addition.
+**Pitfall:** the mistake that costs the most time is counting the contacts in a
+complex and predicting affinity from them. It does not work, and the reason is
+that binding is a **displacement**, not an addition.
 
 Before binding, the protein's site is solvated and the ligand is solvated. Every
 polar atom on both sides is already hydrogen bonded — to water. Binding does not
@@ -123,7 +156,10 @@ $$
 \Delta G_{\text{bind}} = \underbrace{\Delta G_{\text{new contacts}}}_{\text{favourable}} + \underbrace{\Delta G_{\text{desolvation}}}_{\text{unfavourable}} + \underbrace{-T\Delta S_{\text{conf}}}_{\text{unfavourable}} + \underbrace{-T\Delta S_{\text{trans,rot}}}_{\text{unfavourable}}
 $$
 
-Three of the four terms oppose binding.
+Here $\Delta S_\text{conf}$ is the conformational entropy lost when flexible
+parts freeze, and $\Delta S_\text{trans,rot}$ the translational and rotational
+entropy lost when two free molecules become one. Three of the four terms
+oppose binding.
 
 - **Desolvation.** Stripping the ordered water off a charged group can cost tens
   of kJ/mol. A new salt bridge across an interface is only a gain if its value
@@ -153,12 +189,15 @@ $$
 K_D = \frac{k_{\text{off}}}{k_{\text{on}}}
 $$
 
+Here $k_\text{on}$ is the association rate constant (how fast complexes form
+per unit concentration of each partner) and $k_\text{off}$ the dissociation
+rate constant (the fraction of complexes falling apart per second).
 $k_{\text{on}}$ is bounded above by diffusion, around $10^8$–$10^9$ M⁻¹s⁻¹, and
 in practice most binders land one to three orders below that because they also
 have to arrive in the right orientation. So affinity differences are mostly
 $k_{\text{off}}$ differences.
 
-The **residence time** $\tau = 1/k_{\text{off}}$ is often the quantity that
+**Key idea:** the **residence time** $\tau = 1/k_{\text{off}}$ is often the quantity that
 predicts a drug's effect better than $K_D$ does, because a body is not at
 equilibrium: concentration rises and falls, and what matters is how long the
 target stays engaged after the free drug has washed away. Two compounds with the
