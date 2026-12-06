@@ -15,7 +15,7 @@ Lithography is not the whole fab. It is one central step inside a repeated loop.
 Packaging is not just a plastic shell. For leading AI chips, advanced packaging
 can be a performance feature and a capacity bottleneck.
 
-Wafer starts are not the same as good finished chips. Yield, die size, cycle
+**Pitfall:** Wafer starts are not the same as good finished chips. Yield, die size, cycle
 time, and packaging all sit between a wafer start and sellable product.
 
 ## Going deeper

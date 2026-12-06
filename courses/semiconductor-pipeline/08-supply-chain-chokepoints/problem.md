@@ -10,6 +10,10 @@ It is:
 
 That framing turns a messy ecosystem into a bottleneck map.
 
+**Definition (chokepoint):** A step that is required for the finished product,
+has few or no qualified substitutes, and takes long to expand. All three
+matter: a required step that anyone can add in a month is merely busy.
+
 ## A practical chokepoint checklist
 
 For each suspected bottleneck, score five properties:
@@ -24,7 +28,7 @@ For each suspected bottleneck, score five properties:
 
 This is the operating version of a SemiAnalysis-style supply-chain note: name
 the constraint, quantify the time lag, and identify who captures the scarcity
-rent.
+rent, the extra margin that scarcity lets a supplier charge.
 
 ## EUV scanners
 
@@ -83,8 +87,11 @@ because they are less famous than EUV scanners or HBM stacks, but they can block
 shipments just as effectively.
 
 The hard parts are fine routing, layer count, warpage control, power delivery,
-and yield at large package sizes. A substrate shortage can make every upstream
-step look healthy while finished accelerator output remains capped.
+and yield at large package sizes.
+
+**Pitfall:** A substrate shortage can make every upstream step look healthy
+while finished accelerator output remains capped. Healthy wafer, HBM, and
+scanner data do not prove that shipments are unconstrained.
 
 ## EDA and IP
 
@@ -118,9 +125,9 @@ Semiconductor supply chains are globally distributed but locally concentrated.
 One region may dominate leading-edge logic manufacturing, another memory, another
 tool components, another substrates, and another final electronics assembly.
 
-Export controls exploit this concentration. They do not need to block every
-input; they only need to block the input that cannot be substituted in time.
-That is why chokepoint analysis is geopolitical analysis.
+**Key idea:** Export controls exploit this concentration. They do not need to
+block every input; they only need to block the input that cannot be
+substituted in time. That is why chokepoint analysis is geopolitical analysis.
 
 ## Recap
 

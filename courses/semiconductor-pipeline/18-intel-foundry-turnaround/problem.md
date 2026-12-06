@@ -7,13 +7,23 @@ chips?" It is:
 > Can Intel turn internal manufacturing assets into a competitive external
 > foundry business without burning too much cash before customer trust arrives?
 
-As of May 2026, Intel's 2025 10-K says Intel ramped Intel 18A into high-volume
-production and is seeking to establish it as the first significant node for
-government and enterprise foundry customers. The same filing reports Intel
-Foundry operating loss of \$10.3 billion in 2025, compared with a \$13.4 billion
-loss in 2024. It also warns that if Intel cannot secure a significant external
-customer and meet important milestones for Intel 14A, it may not be economical
-to develop and manufacture 14A and successor leading-edge nodes.
+Intel's 2025 10-K says Intel ramped Intel 18A into high-volume production and
+is seeking to establish it as the first significant node for government and
+enterprise foundry customers. The same filing reports an Intel Foundry
+operating loss of \$10.3 billion in 2025, compared with a \$13.3 billion loss
+in 2024 as recast for Intel's current segments. It also warns that if Intel
+cannot secure a significant external customer and meet important milestones
+for Intel 14A, it may not be economical to develop and manufacture 14A and
+successor leading-edge nodes.
+
+The 2026 quarters show the direction, not yet the destination. In the third
+quarter of 2026, Intel Foundry revenue was \$6.7 billion, up 58% from a year
+earlier, and its operating loss narrowed to \$1.85 billion from \$2.32 billion.
+Intel released the 14A 0.9 process design kit in October 2026 and completed a
+\$23 billion public equity offering, but the release named no external 14A
+customer (Intel Q3 2026 earnings release, October 29, 2026). Most foundry
+revenue is still Intel's own products; the segment's revenue line does not by
+itself show external demand.
 
 That filing language is unusually important. It turns 14A from a normal roadmap
 item into a test of whether Intel Foundry can earn enough external demand to
@@ -62,7 +72,8 @@ volume to pay for R&D, high-NA EUV tools, process development, IP enablement,
 and capacity. If Intel cannot land meaningful external customers for 14A-class
 manufacturing, the economics of staying at the leading edge become harder.
 
-Do not treat "18A works" and "Intel Foundry wins" as the same claim:
+**Pitfall:** Treating "18A works" and "Intel Foundry wins" as the same claim.
+They are tested by different evidence:
 
 | Question | Why it matters |
 |---|---|
@@ -141,7 +152,15 @@ Intel's U.S. manufacturing footprint makes it strategically important. CHIPS Act
 support and secure-enclave programs can help bridge the economics of domestic
 capacity. Government demand can also create non-price reasons to use Intel.
 
-But subsidies do not create foundry competitiveness by themselves. Customers
+That support changed form in August 2025. The U.S. government converted
+\$5.7 billion of Intel's unpaid CHIPS Act grants and \$3.2 billion of Secure
+Enclave funding into 433.3 million new Intel shares at \$20.47, about 9.9% of
+the company, as a passive holder (Intel press release, August 22, 2025).
+Government support is now partly ownership, not only subsidy, and Intel's
+filings list the government's equity stake among its risk factors.
+
+**Key idea:** Subsidies and equity do not create foundry competitiveness by
+themselves. Customers
 still need cost, yield, reliability, capacity, confidentiality, and design
 support. Government money can buy time; it cannot replace execution.
 
@@ -169,7 +188,7 @@ Drill-down questions:
 | Case | What has to be true | Evidence to seek | Main risk |
 |---|---|---|---|
 | Bull | 18A ramps well, 18A-P/14A milestones hold, Intel wins at least one meaningful external 14A-class customer, and packaging plus government demand create differentiated volume | Named customer commitments, stable PDKs, successful external tapeouts, narrowing losses from utilization, internal products using Intel nodes confidently | Technical success still may not overcome TSMC ecosystem inertia |
-| Base | Intel uses 18A for internal products and select government/enterprise foundry work, but broad merchant foundry adoption is slow; 14A remains conditional | Internal product ramps, limited external wins, losses narrow but stay large, CHIPS support extends runway | The business consumes capital without proving scale |
+| Base | Intel uses 18A for internal products and select government/enterprise foundry work, but broad merchant foundry adoption is slow; 14A remains conditional | Internal product ramps, limited external wins, losses narrow but stay large, government equity and new capital extend runway | The business consumes capital without proving scale |
 | Bear | 18A execution disappoints or remains mostly internal, 14A lacks a major external customer, product teams outsource more key tiles, and foundry losses persist | Delays, vague customer language, underutilization, roadmap pauses, restructuring that removes technical depth | Government support delays recognition of weak commercial demand |
 
 ## What to watch
@@ -182,7 +201,8 @@ Drill-down questions:
 - Intel product tiles: which are internal versus external foundry?
 - Foundry operating loss, depreciation, utilization, and one-time charges.
 - Advanced packaging wins that include real system volume.
-- CHIPS/government awards, but only as one part of the economics.
+- Government ownership, CHIPS-related funding, and new equity raises, but only
+  as one part of the economics.
 - Customer-trust signals: confidentiality structure, service model, and repeat
   engagements.
 

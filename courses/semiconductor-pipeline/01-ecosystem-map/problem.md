@@ -19,6 +19,17 @@ nodes, and packaging bottlenecks.
 
 ## The main roles
 
+Three words organize the manufacturing side of the map, and the rest of the
+course uses them constantly.
+
+**Definition (fabless, IDM, foundry):** A *fabless* company designs chips and
+pays someone else to make them. An *IDM* (integrated device manufacturer)
+designs and makes its own. A *foundry* makes chips that other companies design.
+The same firm can play more than one role, so attach the label to a product
+line, not to a logo.
+
+The roles in more detail, with the other specialists around them:
+
 **Fabless design companies** design chips but do not own the main wafer fabs.
 NVIDIA, AMD, Qualcomm, Broadcom, and many custom-silicon teams at cloud
 companies fit this model. Their scarce resources are architecture, software
@@ -78,9 +89,11 @@ could be HBM supply, CoWoS-like advanced packaging, reticle-limited die size,
 EUV scanner availability, substrates, cleanroom ramp rate, power delivery in
 data centers, or enough qualified engineers to bring a new line to yield.
 
-That is why the ecosystem map matters. Revenue and power often sit where a
-scarce capability meets urgent demand. A company can be strategically important
-even if it never sells a consumer-branded chip.
+That is why the ecosystem map matters.
+
+**Key idea:** Revenue and bargaining power sit where a scarce capability meets
+urgent demand. A company can be strategically central, as ASML or an HBM
+supplier is, without ever selling a consumer-branded chip.
 
 ## Reading the map like an operator
 

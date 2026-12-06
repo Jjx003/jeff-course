@@ -7,15 +7,26 @@ possible.
 The SemiAnalysis-style question is:
 
 > Which customer capacity plans require ASML tools, which tool class is
-> constrained, and how much future revenue is already embedded in bookings,
-> backlog, installed-base upgrades, and service?
+> constrained, and how much future revenue is already embedded in backlog,
+> installed-base upgrades, and service?
 
-As of May 2026, ASML's 2025 annual report and FY2025 release reported EUR 32.7
-billion of total net sales, EUR 9.6 billion of net income, 52.8% gross margin,
-535 total system sales, 48 EUV lithography systems sold, EUR 8.2 billion of
-installed-base management sales, EUR 28.0 billion of net bookings, and EUR 38.8
-billion of backlog. ASML also highlighted stronger-than-anticipated China DUV
-demand during the cycle and a meaningful installed-base business.
+ASML's 2025 annual report and FY2025 release reported EUR 32.7 billion of
+total net sales, EUR 9.6 billion of net income, 52.8% gross margin, 327
+lithography systems sold (300 new and 27 used), of which 48 were EUV, EUR 8.2
+billion of installed-base management sales, EUR 28.0 billion of net bookings,
+and EUR 38.8 billion of backlog. ASML also highlighted stronger-than-anticipated
+China DUV demand during the cycle and a meaningful installed-base business.
+
+2026 then ran well ahead of that baseline. In the third quarter ASML reported
+EUR 11.7 billion of net sales at a 57.5% gross margin, raised its full-year
+2026 guidance to EUR 44-45 billion, and its CEO said that planned supply for
+both 2027 and 2028 "will not fully meet the demand of our customers" (ASML Q3
+2026 results, October 14, 2026). Two reporting changes matter for anyone
+reusing older theses: ASML stopped publishing quarterly bookings after Q4 2025
+(its last figure was a record EUR 13.2 billion) and now discloses backlog once
+a year, and China's share swings by quarter, from 14% of system sales in Q2
+2026 to 23% in Q3, against company guidance of about 20% of 2026 total net
+sales.
 
 Those facts make ASML look simple. It is not. The analyst has to separate:
 
@@ -24,8 +35,9 @@ Those facts make ASML look simple. It is not. The analyst has to separate:
   trailing-edge capacity.
 - Installed-base management: service, field options, productivity upgrades, and
   lifetime support.
-- Bookings and backlog, which are forward-looking but can shift with customer
-  capex cycles.
+- Backlog and guidance, which are forward-looking but can shift with customer
+  capex cycles. (Quarterly bookings were the classic signal until ASML stopped
+  reporting them after 2025.)
 - Export-control effects, especially China DUV pull-forward and future caps.
 
 ## Controlled capability
@@ -64,8 +76,8 @@ ASML's installed base matters because scanners require service, parts, upgrades,
 and productivity improvements. When ASML performs a field upgrade, some revenue
 can shift from new system sales to installed-base revenue.
 
-This is an analyst trap: lower new-tool units do not automatically mean weaker
-customer demand if upgrades raise productivity or if revenue mix shifts.
+**Pitfall:** Lower new-tool units do not automatically mean weaker customer
+demand if upgrades raise productivity or if revenue mix shifts.
 
 Installed-base management can be powerful because the tool does not disappear
 after sale. A scanner becomes part of a customer's production system for years.
@@ -82,9 +94,14 @@ Ask:
 
 ## Bookings and backlog
 
-Bookings and backlog are essential, but they are not magic. A booking is not
-the same as revenue, and backlog can be shaped by lead times, customer pull-ins,
-export rules, and delivery schedules.
+**Definition (bookings and backlog):** A *booking* is a firm customer order
+counted when it is signed. *Backlog* is the value of orders signed but not yet
+recognized as revenue. Neither is revenue: backlog can be shaped by lead times,
+customer pull-ins, export rules, and delivery schedules.
+
+ASML now publishes backlog only annually and no longer reports quarterly
+bookings, so between annual reports the same ladder has to be read from
+guidance, customer capex, and management's supply-versus-demand commentary.
 
 Use this interpretation ladder:
 
@@ -95,8 +112,8 @@ Use this interpretation ladder:
 4. **Installed-base revenue** shows lifetime monetization, but not necessarily
    new fab expansion.
 
-A high-quality ASML thesis connects all four instead of cherry-picking the most
-bullish metric.
+**Pitfall:** Cherry-picking the most bullish rung. A high-quality ASML thesis
+connects all four.
 
 ## China DUV pull-forward and export controls
 
@@ -180,8 +197,9 @@ guidance, then equipment orders, then ASML revenue, then customer bit output.
    packaging, buildings, or support infrastructure?
 3. **Translate to lithography mix.** Decide whether the demand needs EUV,
    High-NA EUV, DUV immersion, dry DUV, metrology, or service.
-4. **Check ASML bookings/backlog.** Ask whether the customer signals are already
-   in orders or still only in narrative.
+4. **Check ASML guidance and backlog.** Ask whether the customer signals are
+   already in orders (visible in guidance and the annual backlog) or still only
+   in narrative.
 5. **Adjust for export controls.** Separate what can be shipped, licensed,
    serviced, delayed, or cancelled.
 6. **Look for supplier bottlenecks.** Strong demand without ASML output growth
@@ -193,16 +211,16 @@ guidance, then equipment orders, then ASML revenue, then customer bit output.
 
 | Scenario | What has to be true | Evidence you would expect |
 |---|---|---|
-| Bull | AI-led foundry capex, advanced DRAM/HBM, and High-NA adoption compound while installed-base revenue grows | Strong EUV bookings, resilient backlog, more customer High-NA milestones, service and field options growing |
-| Base | Leading-edge demand remains healthy, DUV normalizes after China pull-forward, and High-NA ramps gradually | Solid but lumpy bookings, China mix declines, installed-base revenue offsets some system cyclicality |
-| Bear | Customer capex pauses, China DUV demand rolls over, High-NA adoption is slower, or supplier constraints cap output | Weak bookings, backlog burn without replenishment, lower DUV sales, delayed customer node ramps, margin pressure |
+| Bull | AI-led foundry capex, advanced DRAM/HBM, and High-NA adoption compound while installed-base revenue grows | Rising guidance, supply-constrained commentary, resilient annual backlog, more customer High-NA milestones, service and field options growing |
+| Base | Leading-edge demand remains healthy, DUV normalizes after China pull-forward, and High-NA ramps gradually | Solid but lumpy guidance, China mix drifts down from 2024-2025 levels, installed-base revenue offsets some system cyclicality |
+| Bear | Customer capex pauses, China DUV demand rolls over, High-NA adoption is slower, or supplier constraints cap output | Guidance cuts, backlog burn without replenishment, lower DUV sales, delayed customer node ramps, margin pressure |
 
 ## What to watch
 
-- EUV unit sales, EUV revenue, and EUV bookings.
+- EUV unit sales and EUV revenue.
 - DUV immersion sales and China regional mix.
 - Installed-base management sales and field-option commentary.
-- Net bookings, backlog, order cancellations, and delivery timing.
+- Annual backlog, guidance, order cancellations, and delivery timing.
 - High-NA EUV shipments, customer acceptance, and high-volume milestones.
 - TSMC/Samsung/Intel foundry capex and node timing.
 - SK hynix/Micron/Samsung memory capex, especially DRAM and HBM.
@@ -214,7 +232,7 @@ guidance, then equipment orders, then ASML revenue, then customer bit output.
 
 Upgrade the thesis if:
 
-- EUV bookings improve across multiple customers, not just one pull-in.
+- EUV demand improves across multiple customers, not just one pull-in.
 - High-NA moves from pilot activity to named high-volume node plans.
 - Installed-base management grows because customers are increasing productive
   output, not merely catching up on deferred service.
@@ -224,7 +242,7 @@ Upgrade the thesis if:
 
 Downgrade the thesis if:
 
-- Bookings weaken while customer capex commentary also deteriorates.
+- Guidance weakens while customer capex commentary also deteriorates.
 - China DUV demand falls faster than EUV and installed-base growth can offset.
 - High-NA economics fail to justify broad adoption.
 - Supplier constraints prevent ASML from converting demand into shipments.
@@ -234,8 +252,8 @@ Downgrade the thesis if:
 
 ## Analyst conclusion
 
-ASML is not a normal equipment vendor. It is a bottleneck supplier whose demand
-is derived from other companies' capacity plans. To analyze ASML, read TSMC,
+**Key idea:** ASML is not a normal equipment vendor. It is a bottleneck
+supplier whose demand is derived from other companies' capacity plans. To analyze ASML, read TSMC,
 Samsung, Intel, SK hynix, Micron, and export controls at the same time.
 
 The best ASML analysis is a timing bridge: customer capex intent to ASML order,

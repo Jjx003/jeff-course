@@ -4,8 +4,9 @@ Implement `die_per_wafer` with `math.pi`, `math.sqrt`, and `math.floor`. The
 formula returns a floating-point estimate; the function should return a whole
 number of dies.
 
-For `poisson_yield`, remember that defect density is per cm^2 but die area is
-given in mm^2. Divide by 100 before multiplying by the defect density.
+**Pitfall:** In `poisson_yield`, defect density is per cm^2 but die area is
+given in mm^2. Divide the area by 100 (there are 100 mm^2 in a cm^2) before
+multiplying by the defect density.
 
 For `good_die_per_month`, call your earlier functions instead of repeating the
 formulas.

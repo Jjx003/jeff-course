@@ -26,7 +26,9 @@ $$
 \text{system output} \le \min_i(\text{capacity}_i \times \text{usable yield}_i)
 $$
 
-This is not exact accounting, but it is a useful mental model. The bottleneck may shift over time:
+Here "usable yield" is the fraction of a layer's output that passes into the next layer; a packaging line with capacity 100 and yield 0.9 supports 90 systems. This is not exact accounting, but it is a useful mental model.
+
+**Pitfall:** Fixing the bottleneck in a forecast for one quarter and carrying it forward. The binding layer moves over time:
 
 - In one quarter, advanced packaging may limit output.
 - In another, HBM allocation may limit output.
@@ -47,7 +49,7 @@ $$
 \text{training step time} \approx \text{compute time} + \text{communication time} + \text{pipeline bubbles}
 $$
 
-This is why HBM, networking, and software collectives can change the economic value of the compute die.
+*Communication time* is time spent exchanging gradients or activations between devices; *pipeline bubbles* are idle slots when a model is split into stages and some stages wait on others. Neither term shrinks when the compute die gets faster, so HBM, networking, and software collectives can change the economic value of the compute die.
 
 ## Strategic dependencies
 

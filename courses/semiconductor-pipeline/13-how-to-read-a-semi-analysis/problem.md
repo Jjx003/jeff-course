@@ -29,8 +29,8 @@ Use this five-part frame:
    build and qualification cycles. The lag often explains why revenue, capex,
    and demand signals disagree for several quarters.
 
-This is constraint accounting. You are tracing a claimed growth story through
-the slowest real-world link.
+**Key idea:** This is constraint accounting. You are tracing a claimed growth
+story through the slowest real-world link.
 
 ## A useful evidence stack
 
@@ -103,9 +103,11 @@ Semiconductor stories often blur demand and supply. Separate them.
 
 A bullish demand signal with a weak supply signal means near-term revenue may be
 capped but pricing power can be strong. A strong supply signal with a weak
-demand signal can mean inventory and margin risk. The most dangerous mistake is
-treating "everyone wants it" as the same thing as "everyone can receive it,
-install it, and pay for it on time."
+demand signal can mean inventory and margin risk.
+
+**Pitfall:** Treating "everyone wants it" as the same thing as "everyone can
+receive it, install it, and pay for it on time." It is the most dangerous
+mistake in this section.
 
 ## Leading versus lagging indicators
 
@@ -145,6 +147,13 @@ CoWoS article is useful for the mechanism of the bottleneck, not for today's
 exact capacity." That is how serious analysts avoid laundering old numbers into
 new certainty.
 
+**Worked example (a metric that disappeared):** ASML reported quarterly net
+bookings for years, and many theses leaned on them. After its record Q4 2025
+bookings, ASML stopped publishing the quarterly figure and moved to an annual
+backlog disclosure; its Q3 2026 release gives no bookings number at all. A
+thesis that still says "watch ASML bookings" is now stale by construction,
+however good its reasoning was. Module 16 shows what to watch instead.
+
 ## Installed base versus new capacity
 
 Many mistakes come from mixing installed base with incremental capacity.
@@ -167,7 +176,7 @@ Ask different questions:
 | Packaging | What flows are proven in production? | Which new package lines, yields, and substrates limit the ramp? |
 | Software | Which developers and models are already optimized? | Does a new product require porting, tuning, or qualification? |
 
-Installed base supports durability. New capacity supports growth. A company can
+**Key idea:** Installed base supports durability. New capacity supports growth. A company can
 have a wonderful installed base and still miss a ramp because the next system is
 constrained somewhere else.
 

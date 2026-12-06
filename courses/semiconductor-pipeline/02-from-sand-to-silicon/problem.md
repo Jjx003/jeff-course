@@ -79,9 +79,12 @@ an afterthought.
 
 ## Test, dice, package
 
-After wafer fabrication, the fab or test partner probes dies on the wafer. This
-is **wafer sort**. Some dies are marked bad; others are binned by speed, power,
-or function.
+After wafer fabrication, the fab or test partner probes dies on the wafer.
+
+**Definition (wafer sort and binning):** *Wafer sort* is electrical testing of
+every die while it is still part of the wafer. Failing dies are marked and
+never packaged. *Binning* sorts the passing dies into grades by speed, power,
+or working features, so one wafer can feed several products.
 
 The wafer is then **diced** into individual dies. Good dies move to packaging.
 Packaging protects the silicon, connects it to the outside world, spreads heat,
@@ -97,8 +100,9 @@ Pattern placement must align to previous layers. Films must be uniform across
 the wafer. Etch must preserve shape. Particles must be controlled. Measurements
 must be fast enough to guide production without stopping it.
 
-Yield is the scorecard for this entire system. A wafer with many beautifully
-processed dies is not economically useful if too few of those dies work.
+**Key idea:** Yield, the fraction of dies that work, is the scorecard for this
+entire system. A wafer with many beautifully processed dies is not economically
+useful if too few of those dies work.
 
 ## Recap
 

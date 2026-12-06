@@ -6,7 +6,8 @@
 - Named external foundry customers and wafer-volume commitments.
 - 14A roadmap decisions and whether a significant external customer appears.
 - PDK, IP, and EDA ecosystem milestones.
-- CHIPS Act funding and secure manufacturing programs.
+- Government ownership (the August 2025 CHIPS-to-equity conversion), Secure
+  Enclave programs, and other capital raises.
 - Whether Intel product groups manufacture internally or outsource key tiles.
 - Advanced packaging wins and whether they pull wafer volume with them.
 

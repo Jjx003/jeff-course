@@ -28,7 +28,8 @@ the provided `main()`.
 ## Why this matters
 
 A large AI accelerator die can be reticle-limited, yield-sensitive, and
-packaging-constrained at the same time. This exercise is intentionally small,
-but it gives you the habit of separating wafer capacity, die size, yield, and
-bottlenecks instead of compressing everything into one vague phrase like
-"supply."
+packaging-constrained at the same time. This exercise is intentionally small.
+
+**Key idea:** Good output is a product of separate levers: wafers per month,
+dies per wafer, and yield, capped by the slowest process step. Keep them
+separate instead of compressing everything into one vague word like "supply."

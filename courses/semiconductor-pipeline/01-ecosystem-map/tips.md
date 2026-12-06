@@ -4,7 +4,7 @@ Start by separating design, wafer fabrication, packaging, memory, and system
 assembly. Many headlines blur these layers, but the economics and constraints
 are different.
 
-When someone says "capacity," ask capacity for what: wafers per month, EUV
+**Pitfall:** When someone says "capacity," ask capacity for what: wafers per month, EUV
 scanner hours, CoWoS-like package starts, HBM stacks, substrates, test handlers,
 or finished AI servers.
 

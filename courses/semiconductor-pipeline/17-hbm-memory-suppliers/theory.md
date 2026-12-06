@@ -52,6 +52,14 @@ $$
 \times \text{test/package yield}
 $$
 
+Here *known-good-die yield* is the probability that each DRAM die put into the
+stack actually works, *die count* is the stack height, *bond yield* is the
+probability every die-to-die bond succeeds, and *test/package yield* covers the
+final stack test. Compare an 8-high and a 12-high stack at 99% known-good-die
+yield, ignoring the other two terms, before opening the box.
+
+> **Derivation (taller stacks):** $0.99^{8} = 0.923$ and $0.99^{12} = 0.886$. Four more dies cost almost four points of stack yield, and each lost stack scraps the other good dies in it: 12 dies are discarded instead of 8. At 98% die yield the same comparison is $0.851$ against $0.785$, a gap of almost seven points, so the penalty for height grows as die yield slips.
+
 The exact formula is more complex, but the intuition matters: taller stacks can
 raise selling value while adding more places for yield loss. A supplier's edge
 may come from boring execution: test flow, thermal control, bonding quality,

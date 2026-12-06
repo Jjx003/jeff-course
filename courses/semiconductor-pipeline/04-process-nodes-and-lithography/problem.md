@@ -8,7 +8,11 @@ is that many nanometers wide.
 
 That does not make node names meaningless. They still tend to track generations
 of density, performance, power, design rules, cost, and manufacturing
-capability. The danger is treating the label as a caliper measurement.
+capability.
+
+**Pitfall:** Treating the node label as a caliper measurement. "3 nm" names a
+foundry's product generation; no single feature on the chip need be 3 nm wide,
+and one foundry's "3 nm" need not match another's.
 
 ## Lithography is the patterning bottleneck
 
@@ -79,9 +83,10 @@ resolution, cost, throughput, defectivity, and process margin.
 
 ## Overlay
 
-**Overlay** is alignment between layers. A transistor or wire level is only
-useful if it lands in the right place relative to previous levels. As features
-shrink, overlay budgets get tighter.
+**Definition (overlay):** *Overlay* is the placement error between a new
+pattern and the layers already on the wafer. A transistor or wire level is only
+useful if it lands in the right place relative to previous levels, and the
+allowed error (the overlay budget) shrinks with the features.
 
 Overlay is why metrology and scanner control matter so much. The fab must know
 where patterns actually landed, correct for distortions, and keep layers
@@ -98,8 +103,9 @@ together:
 - Yield ramps require defect reduction and measurement discipline.
 - Advanced chips often also need scarce HBM, substrates, and packaging.
 
-This is why "just build more fabs" is incomplete. Buildings matter, but a fab
-also needs tools, recipes, materials, masks, trained teams, demand, and time.
+**Key idea:** "Just build more fabs" is incomplete. Buildings matter, but a
+fab also needs tools, recipes, materials, masks, trained teams, demand, and
+time, and the slowest of those sets the ramp.
 
 ## Recap
 

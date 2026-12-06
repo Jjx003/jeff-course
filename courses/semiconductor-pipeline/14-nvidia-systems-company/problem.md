@@ -1,29 +1,52 @@
 # NVIDIA: not just the die
 
-As of May 2026, the useful NVIDIA question is not "does NVIDIA sell GPUs?" It is
-"which parts of the AI compute stack does NVIDIA control, and where can
-shipments be constrained?"
+As of December 2026, the useful NVIDIA question is not "does NVIDIA sell
+GPUs?" It is "which parts of the AI compute stack does NVIDIA control, and
+where can shipments be constrained?"
 
-The public facts have to be treated with dates attached. NVIDIA's fiscal 2025
-results showed the first full scale of the AI infrastructure shift: revenue was
-\$130.5 billion and Data Center revenue was \$115.2 billion. Its fiscal 2026
-results pushed the frame further: full-year revenue reached \$215.9 billion and
-Data Center revenue reached \$193.7 billion. Earlier in fiscal 2026, NVIDIA also
-reported a \$4.5 billion H20-related charge tied to U.S. export restrictions.
+The public facts have to be treated with dates attached, and NVIDIA's fiscal
+year runs roughly February to January, so fiscal 2026 is mostly calendar 2025.
+NVIDIA's fiscal 2025 results showed the first full scale of the AI
+infrastructure shift: revenue was \$130.5 billion and Data Center revenue was
+\$115.2 billion. Its fiscal 2026 results pushed the frame further: full-year
+revenue reached \$215.9 billion and Data Center revenue reached \$193.7
+billion. Earlier in fiscal 2026, NVIDIA also reported a \$4.5 billion
+H20-related charge tied to U.S. export restrictions.
+
+The latest quarter keeps the pattern. In the third quarter of fiscal 2027
+(ended October 25, 2026), revenue was \$115.8 billion, up 103% from a year
+earlier, and Data Center revenue was \$107.6 billion, up 110%, at a 74.8%
+GAAP gross margin. NVIDIA guided the fourth quarter to \$130.0 billion, plus
+or minus 3%, while assuming no Data Center compute revenue from China (NVIDIA
+Q3 fiscal 2027 release, November 17, 2026). One quarter of Data Center revenue
+is now 93% of all of fiscal 2025's.
+
+Leadership is also a dated fact, and it can move fast. On November 11, 2026,
+NVIDIA disclosed that Jensen Huang had resigned as CEO and director, with CFO
+Colette Kress as interim CEO; twelve days later a second filing reinstated
+Huang as President, CEO and director, and said the company was searching for
+a new Chief Compliance Officer and cooperating with government inquiries
+(NVIDIA Forms 8-K, November 11 and November 23, 2026). For an analyst that
+is a governance and execution question to track, not a reason to discard the
+supply-chain frame below.
 
 That is the evidence stack in miniature: demand, segment mix, supply chain,
-product transition, and policy all in one company. The numbers are not the
-analysis. The analysis is what must be true for those numbers to persist.
+product transition, policy, and governance all in one company.
+
+**Key idea:** The numbers are not the analysis. The analysis is what must be
+true, physically and commercially, for those numbers to persist.
 
 ## Controlled capability
 
 NVIDIA controls several layers:
 
-- Accelerator architecture: Hopper, Blackwell, Blackwell Ultra, and successor
-  roadmaps.
+- Accelerator architecture: Hopper, Blackwell, Blackwell Ultra, and Vera
+  Rubin, whose NVL72 rack system NVIDIA reported as shipping in its Q3 fiscal
+  2027 release, with Rubin Ultra and Feynman on the published roadmap.
 - Software ecosystem: CUDA, CUDA-X libraries, compilers, inference runtimes,
   training frameworks, NIM, enterprise software, and developer familiarity.
-- Systems integration: HGX boards, GB200/NVL systems, rack-scale designs,
+- Systems integration: HGX boards, GB200 and GB300 NVL72 and Vera Rubin
+  NVL72 rack systems, rack-scale designs,
   networking, switches, NICs, DPUs, reference architectures, and validation.
 - Customer allocation: hyperscaler, cloud, sovereign AI, and enterprise
   relationships determine where scarce supply goes first.
@@ -33,10 +56,12 @@ NVIDIA controls several layers:
 The strongest thesis is not "NVIDIA has the fastest chip." It is "NVIDIA sells
 the most complete path from model demand to deployed cluster."
 
-## Hopper to Blackwell: why transitions matter
+## Product transitions: Hopper to Blackwell as the worked case
 
-Product transitions are where semiconductor theses become testable. Hopper
-proved demand for large-scale AI accelerators and helped create a huge installed
+Product transitions are where semiconductor theses become testable. The
+Hopper-to-Blackwell transition of fiscal 2025-2026 is the completed example;
+Blackwell to Vera Rubin is the live one as of late 2026, and the same four
+questions apply to it. Hopper proved demand for large-scale AI accelerators and helped create a huge installed
 base of CUDA-optimized training and inference capacity. Blackwell changes the
 question from "can NVIDIA sell more GPUs?" to "can NVIDIA ramp a more complex
 system without losing the economics that made Hopper so attractive?"
@@ -50,9 +75,10 @@ During the transition, separate four issues:
 | Does Blackwell require different packaging, power, cooling, or rack integration? | The bottleneck can migrate from chip supply to system deployment |
 | Does the new system improve token economics enough to justify the complexity? | Customers buy capacity when it lowers training or inference cost per useful output |
 
-The analyst move is to track the transition by product generation, not just by
-"Data Center revenue." A revenue line can hide whether the company is shipping
-older products, ramping new ones, or mixing both to satisfy allocation.
+**Pitfall:** Tracking the transition only through "Data Center revenue." A
+revenue line can hide whether the company is shipping older products, ramping
+new ones, or mixing both to satisfy allocation. Track it by product
+generation.
 
 ## Bottleneck map
 
@@ -170,8 +196,13 @@ reduce addressable revenue, force product redesigns, change customer mix, and
 create charges when inventory or purchase commitments can no longer be used as
 planned.
 
-NVIDIA's H20-related charge in fiscal 2026 is a clean case study. The lesson is
-not only "China revenue is risky." The broader lesson is:
+NVIDIA's H20-related charge in fiscal 2026 is a clean case study. The rules
+kept moving afterwards: in December 2025 the U.S. said it would allow H200
+sales to approved customers in China with 25% of the proceeds going to the
+U.S. government, excluding Blackwell and Rubin (formalized as a 25% tariff in January
+2026), while Beijing's willingness to let its companies buy stayed uncertain. By November 2026 NVIDIA's outlook assumed no China Data
+Center compute revenue at all. The lesson is not only "China revenue is
+risky." The broader lesson is:
 
 ```text
 Policy change
@@ -236,13 +267,14 @@ enough to specialize, and which still pay for flexibility?"
 | Case | What has to be true | Evidence to watch | Main risk |
 |---|---|---|---|
 | Bull | Blackwell and successors ramp cleanly; HBM and packaging expand; networking attach rises; CUDA remains the default; hyperscaler and sovereign demand stay strong | Data Center growth, high gross margin, supplier capex, cloud capex, networking revenue, deployment commentary | Power, packaging, or policy becomes the binding constraint |
-| Base | NVIDIA remains the default AI platform, but growth normalizes as customers digest capacity and system mix adds cost | Stable demand, margin normalization, mixed Hopper/Blackwell shipments, continued customer concentration | Investors mistake slower growth for thesis failure |
+| Base | NVIDIA remains the default AI platform, but growth normalizes as customers digest capacity and system mix adds cost | Stable demand, margin normalization, mixed Blackwell/Vera Rubin shipments, continued customer concentration | Investors mistake slower growth for thesis failure |
 | Bear | Customers overordered, ASICs take meaningful internal workloads, export controls limit geographies, and system complexity compresses margins | Inventory, weaker guidance, lower cloud capex, margin pressure, non-NVIDIA networking wins | The installed base and software moat slow the downside |
 
 ## What students should watch next
 
-- Product transition: Hopper mix, Blackwell shipments, Blackwell Ultra timing,
-  and any Rubin-related customer commitments.
+- Product transition: the Vera Rubin ramp and its margins, the remaining
+  Blackwell and Blackwell Ultra mix, and customer commitments for Rubin Ultra
+  and later generations.
 - HBM: supplier qualification, generation transitions, stack attach, and memory
   maker capex.
 - Advanced packaging: CoWoS-like capacity, package yields, substrate supply,
@@ -253,8 +285,11 @@ enough to specialize, and which still pay for flexibility?"
   purchase obligations.
 - Hyperscaler capex: whether spending converts into deployed AI capacity or
   pauses for digestion.
-- Export controls: China revenue assumptions, H20 successor products, license
-  requirements, and cloud access restrictions.
+- Export controls: China revenue assumptions (zero in the Q4 fiscal 2027
+  outlook), the status of licensed H200 sales, Beijing's import stance,
+  license requirements, and cloud access restrictions.
+- Leadership: the permanent CEO appointment and whether roadmap and customer
+  commitments hold through the transition.
 - ASIC competition: internal accelerator deployment, workload scope, software
   maturity, and whether customers still buy NVIDIA for flexible capacity.
 

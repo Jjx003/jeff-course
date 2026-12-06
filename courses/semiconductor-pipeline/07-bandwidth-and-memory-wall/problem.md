@@ -24,7 +24,8 @@ $$
 \min(\text{peak FLOP/s},\ \text{bandwidth} \times \text{arithmetic intensity})
 $$
 
-Arithmetic intensity is:
+**Definition (arithmetic intensity):** The floating-point operations a kernel
+performs per byte it moves to or from memory,
 
 $$
 I = \frac{\text{FLOPs}}{\text{bytes moved}}
@@ -32,6 +33,7 @@ $$
 
 High-intensity operations reuse data many times and can approach compute peak.
 Low-intensity operations stream data once or twice and are bandwidth-bound.
+The Theory tab plots the lab's three scenarios on the roofline.
 
 ## Required functions
 
@@ -49,6 +51,10 @@ min(peak_tflops, bandwidth_tb_s * intensity_flops_per_byte)
 ```
 
 This works because `1 TB/s * 1 FLOP/byte = 1 TFLOP/s` when using decimal units.
+
+**Pitfall:** Mixing decimal and binary units. Bandwidth specs use decimal
+terabytes ($10^{12}$ bytes); if you divide by $2^{40}$ anywhere, the lab's
+numbers drift by about 10%.
 
 ### `hbm_capacity_for_model(parameter_count_b, bytes_per_parameter, overhead_pct)`
 

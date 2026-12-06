@@ -3,7 +3,7 @@
 - Annual revenue, net income, gross margin, operating margin, capex, and wafer
   capacity.
 - Revenue by platform, especially HPC and smartphone.
-- Revenue by node, especially 3nm, 5nm, 7nm, and mature/specialty nodes.
+- Revenue by node, especially 2nm, 3nm, 5nm, 7nm, and mature/specialty nodes.
 - Commentary on CoWoS, SoIC, InFO, photonics, and OSAT partnerships.
 - Overseas fab ramp timing, subsidy terms, customer commitments, and margin
   commentary.

@@ -23,8 +23,8 @@ Open `starter/python.py` and complete these functions:
 
    $$
    0.55 \times \text{utilization}
-   + 0.30 \times \text{months_to_clear_backlog}
-   + 0.15 \times \text{strategic_weight}
+   + 0.30 \times \text{months\_to\_clear\_backlog}
+   + 0.15 \times \text{strategic\_weight}
    $$
 
 4. `summarize_top_constraints(items, top_n=3)`  

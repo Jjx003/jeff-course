@@ -14,7 +14,7 @@ Controls usually focus on capabilities rather than brand names alone. A rule may
 - Support services, software, spare parts, or technical assistance.
 - Entity-specific transactions with named organizations.
 
-The key point is that a chip is not the only controlled object. The pipeline includes design tools, IP, wafers, lithography, deposition, etch, metrology, packaging, memory, test, and service contracts. Restricting one layer can affect the others.
+**Key idea:** A chip is not the only controlled object. The pipeline includes design tools, IP, wafers, lithography, deposition, etch, metrology, packaging, memory, test, and service contracts. Restricting one layer can affect the others.
 
 ## Controlled performance thresholds
 
@@ -59,7 +59,7 @@ Mature-node expansion can matter in several ways:
 - It can create bargaining power in non-frontier segments.
 - It can free imports for products that still require foreign advanced nodes.
 
-However, mature-node strength does not automatically solve leading-edge AI compute. A chip built on an older node can still be useful, but it usually needs more power and area for the same amount of compute.
+**Pitfall:** Treating mature-node strength as a path to leading-edge AI compute. A chip built on an older node can still be useful, but it usually needs more power and area for the same amount of compute. "Can build something" and "can build it at competitive yield, cost, power, and scale" are different claims.
 
 ## Substitution and domestic tool chains
 

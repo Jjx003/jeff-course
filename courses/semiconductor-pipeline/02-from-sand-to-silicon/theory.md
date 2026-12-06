@@ -31,13 +31,21 @@ flowchart LR
 ## Yield and defect density
 
 One simple model treats random fatal defects as landing independently on the
-wafer. If a die has area $A$ and the defect density is $D$, the expected number
-of fatal defects per die is $AD$. Under a Poisson model, the probability of
-zero fatal defects is:
+wafer. If a die has area $A$ and the defect density is $D$ (fatal defects per
+unit area), the expected number of fatal defects per die is $AD$. Under a
+Poisson model, the probability of zero fatal defects is:
 
 $$
 Y = e^{-AD}
 $$
+
+Where does the exponential come from? Try it before opening the box.
+
+> **Derivation (Poisson yield):** Cut the die into $n$ tiny cells of area
+> $A/n$. Each cell independently catches a fatal defect with probability
+> $AD/n$, so the die survives with probability $(1 - AD/n)^n$. As the cells
+> shrink, $n \to \infty$, and $(1 - x/n)^n \to e^{-x}$ with $x = AD$. That
+> limit is the probability that a Poisson count with mean $AD$ equals zero.
 
 Real yield models are more complex. Defects cluster, edge dies behave
 differently, design redundancy matters, and parametric failures can occur even
@@ -56,6 +64,6 @@ $$
 \text{line capacity} = \min(\text{lithography}, \text{etch}, \text{deposition}, \text{CMP}, \ldots)
 $$
 
-Adding one tool type may not increase output if another tool family is already
-binding. This is why capacity expansion takes planning, qualification, and a
+**Pitfall:** Adding one tool type may not increase output if another tool
+family is already binding. This is why capacity expansion takes planning, qualification, and a
 balanced tool set.

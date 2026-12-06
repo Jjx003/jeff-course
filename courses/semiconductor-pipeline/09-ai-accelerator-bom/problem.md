@@ -38,7 +38,7 @@ A modern AI system therefore looks more like a miniature data center module than
 
 The compute die is usually manufactured on an advanced logic node because performance per watt matters. Training workloads reward dense tensor units and fast on-die memory; inference workloads often emphasize latency, cost, and power. A custom ASIC can remove flexibility that is not needed for a specific workload, but it still depends on the same upstream ecosystem: EDA tools, IP blocks, foundry process design kits, masks, wafers, packaging, test, and assembly.
 
-For a large accelerator, the die may be close to the reticle limit. Larger dies can offer more compute and SRAM, but yield tends to fall as die area rises because a single defect can ruin a die. Designers manage this with redundancy, binning, chiplets, and packaging choices.
+For a large accelerator, the die may be close to the reticle limit (about 858 mm$^2$, a 26 x 33 mm scanner field). Larger dies can offer more compute and SRAM, but yield falls exponentially as die area rises because a single defect can ruin a die; module 3's Theory tab plots the curve. Designers manage this with redundancy, binning, chiplets, and packaging choices.
 
 ## HBM
 
@@ -51,7 +51,7 @@ HBM changes the supply chain:
 - The accelerator vendor must match logic die, HBM stacks, interposer, and substrate into one working module.
 - Capacity depends on both memory fabrication and advanced packaging throughput.
 
-When AI demand spikes, HBM can become the gating item even if the logic die itself is available.
+**Key idea:** When AI demand spikes, HBM can become the gating item even if the logic die itself is available. Treat HBM as both memory demand and packaging demand.
 
 ## Advanced package
 
@@ -65,8 +65,9 @@ One accelerator rarely trains a frontier model alone. Systems scale by connectin
 
 Two networking ideas matter:
 
-1. **Scale-up** connects accelerators that behave almost like one large machine. Latency and bandwidth are critical.
-2. **Scale-out** connects servers and racks across the cluster. Ethernet, InfiniBand-like fabrics, switches, cables, and optics all become part of the accelerator story.
+**Definition (scale-up and scale-out):** *Scale-up* networking joins accelerators, usually within a server or rack, tightly enough that they behave almost like one large machine; latency and bandwidth per device are critical. *Scale-out* networking joins servers and racks across the cluster through Ethernet or InfiniBand-like fabrics, switches, cables, and optics.
+
+Both are part of the accelerator story, because each adds its own silicon, optics, and power to the bill.
 
 NVIDIA's advantage is not only GPU silicon. It also includes CUDA, libraries, networking, systems, and a deployment model. TPU-style systems and custom ASIC programs can be compelling when a hyperscaler controls the workload and data center, but they still require memory, packaging, networking, power, and cooling at scale.
 

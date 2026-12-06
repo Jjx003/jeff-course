@@ -19,6 +19,12 @@ $$
 + \text{variable cost per wafer}
 $$
 
+Try an illustrative fab with \$2 billion a quarter of depreciation and fixed
+operating cost and \$3,000 of variable cost per wafer. What does a good wafer
+cost at 100,000 good wafers a quarter, and at 50,000?
+
+> **Derivation (unit cost and utilization):** At 100,000 wafers: $\text{\textdollar}2{,}000{,}000{,}000 / 100{,}000 = \text{\textdollar}20{,}000$ of fixed cost per wafer, plus \$3,000, for \$23,000. At 50,000: $\text{\textdollar}40{,}000 + \text{\textdollar}3{,}000 = \text{\textdollar}43{,}000$. Halving good output nearly doubles unit cost, because 87% of the cost at full volume was fixed. Low yield acts the same way as low demand: both shrink the denominator.
+
 This makes utilization central. When good wafer output rises, fixed cost is
 spread over more units. When demand is weak or yield is low, losses can remain
 large even if the technology is improving.

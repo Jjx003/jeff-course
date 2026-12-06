@@ -8,7 +8,8 @@ $$
 {\text{capital invested}}
 $$
 
-This is why utilization matters so much. A tool with low utilization still
+*Utilization* is the fraction of installed capacity actually running paid
+wafers. It matters so much because a tool with low utilization still
 depreciates.
 
 ## Decompose the revenue engine
@@ -39,9 +40,18 @@ $$
 $$
 
 If utilization rises, the same fab overhead is spread across more wafers. If a
-new fab ramps slowly, depreciation can rise before revenue catches up. That is
-why a company can be strategically right and still show near-term margin
-pressure.
+new fab ramps slowly, depreciation can rise before revenue catches up.
+
+How strong is the lever? Take an illustrative fab with capacity for 100,000
+wafers a quarter, a price of \$10,000 per wafer, a variable cost of \$2,000
+per wafer, and \$400 million a quarter of depreciation and overhead that does
+not depend on volume. Compute gross margin at 90% and at 70% utilization.
+
+> **Derivation (operating leverage):** At 90%: 90,000 wafers bring in \$900M of revenue against $\text{\textdollar}400\text{M} + 90{,}000 \times \text{\textdollar}2{,}000 = \text{\textdollar}580\text{M}$ of cost, a gross margin of $320 / 900 = 35.6\%$. At 70%: \$700M of revenue against $\text{\textdollar}400\text{M} + \text{\textdollar}140\text{M} = \text{\textdollar}540\text{M}$, a margin of $160 / 700 = 22.9\%$. Revenue fell 22%, gross profit halved, and the margin dropped about 13 points, because the \$400M did not shrink with volume.
+
+**Key idea:** A company can be strategically right, building capacity the
+world will need, and still show near-term margin pressure while that capacity
+waits for demand.
 
 ## Packaging as a second bottleneck
 

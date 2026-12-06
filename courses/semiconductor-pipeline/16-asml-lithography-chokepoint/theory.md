@@ -30,9 +30,9 @@ $$
 + \text{field options}
 $$
 
-This matters because one EUV system can represent far more revenue than one
-less advanced DUV system, and an installed scanner can keep generating service
-and upgrade revenue for years.
+**Key idea:** One EUV system can represent far more revenue than one less
+advanced DUV system, and an installed scanner can keep generating service and
+upgrade revenue for years. Units alone mislead.
 
 ## Bookings-to-revenue timing
 
@@ -81,7 +81,7 @@ EUV, DUV, metrology, inspection, deposition, etch, and process-control tools.
 
 ## Source-aware caveat
 
-ASML gives useful facts on sales, bookings, backlog, system counts, and
-installed-base management. The harder task is linking those facts to customer
+ASML gives useful facts on sales, backlog (annually), system counts, and
+installed-base management; quarterly bookings stopped after 2025. The harder task is linking those facts to customer
 roadmaps. Be careful when matching one customer's announced fab to a specific
 number of ASML systems unless the customer or ASML has disclosed enough detail.

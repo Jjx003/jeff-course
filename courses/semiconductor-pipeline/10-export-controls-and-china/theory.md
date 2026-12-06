@@ -29,7 +29,7 @@ $$
 \text{addressable revenue} = \sum_j \text{units}_j \times \text{ASP}_j \times \mathbf{1}[\text{product}_j \text{ is allowed}]
 $$
 
-The indicator function is a simplification, because licensing and redesign can create gray areas. Still, it captures the analyst habit: policy can turn technical capability into a market-access variable.
+Here $\text{units}_j$ and $\text{ASP}_j$ (average selling price) belong to product $j$, and the indicator $\mathbf{1}[\cdot]$ is 1 if the product may be sold to that market and 0 if not. The indicator function is a simplification, because licensing and redesign can create gray areas. Still, it captures the analyst habit: policy can turn technical capability into a market-access variable.
 
 ## Substitution cost
 
@@ -40,7 +40,7 @@ $$
 \text{extra capex} + \text{extra power} + \text{yield loss} + \text{software migration cost} + \text{time delay}
 $$
 
-This is why a domestic alternative can be strategically important even if it is not economically identical. The value may be resilience, learning, and bargaining power rather than immediate parity.
+**Key idea:** A domestic alternative can be strategically important even if it is not economically identical. The value may be resilience, learning, and bargaining power rather than immediate parity.
 
 ## Mature-node dynamics
 

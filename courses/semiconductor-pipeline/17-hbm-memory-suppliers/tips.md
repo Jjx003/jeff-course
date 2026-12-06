@@ -25,7 +25,8 @@
 - "Sampling" is treated like volume revenue.
 - A supplier's total DRAM scale is treated as proof of HBM share.
 - Market share is quoted without saying whether it is revenue, bits, stacks, or
-  qualified capacity.
+  qualified capacity, or without a date. HBM revenue share moved 14 points in
+  a year (SK hynix, Q2 2025 to Q2 2026).
 - HBM growth is modeled without packaging constraints.
 - Peak-cycle operating margin is capitalized as if it were permanent.
 
@@ -35,6 +36,11 @@
   <https://www.prnewswire.com/news-releases/sk-hynix-announces-fy25-financial-results-posts-record-high-results-and-delivers-highest-shareholder-returns-302672384.html>
 - Samsung FY2025 results:
   <https://news.samsung.com/global/samsung-electronics-announces-fourth-quarter-and-fy-2025-results>
+- Counterpoint Research, global DRAM and HBM market share (revenue share by
+  quarter):
+  <https://counterpointresearch.com/en/insights/global-dram-and-hbm-market-share>
+- JEDEC HBM4 standard announcement (April 16, 2025):
+  <https://www.businesswire.com/news/home/20250416843598/en>
 - Micron HBM3E product page:
   <https://www.micron.com/products/memory/hbm/hbm3e>
 - Micron investor relations:

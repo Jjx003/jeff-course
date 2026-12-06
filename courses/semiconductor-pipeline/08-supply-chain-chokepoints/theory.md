@@ -9,8 +9,11 @@ C_\text{system} \le \min_i C_i
 $$
 
 The equality is too clean for reality because buffers, yield, mix, and rework
-matter. But the intuition is essential: excess capacity in non-bottleneck steps
-does not raise final output.
+matter. But the intuition is essential.
+
+**Key idea:** Excess capacity in non-bottleneck steps does not raise final
+output. Doubling a step that is not the minimum changes nothing until it
+becomes the minimum.
 
 ## Lead-time asymmetry
 
@@ -46,7 +49,9 @@ Examples:
 
 ## Pricing power
 
-Scarcity rent accrues where three things meet:
+*Scarcity rent* is the extra margin a supplier earns because buyers cannot get
+the input elsewhere in time, over and above what a competitive market would
+pay. It accrues where three things meet:
 
 1. Demand is urgent.
 2. Supply is qualified and limited.

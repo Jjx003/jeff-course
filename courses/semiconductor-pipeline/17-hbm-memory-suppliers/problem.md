@@ -16,24 +16,37 @@ economics are governed by qualification, packaging, and allocation.
 
 ## The players
 
-**SK hynix** became the clearest HBM winner in the Hopper/HBM3E era. The
-company reported record 2025 financial results: KRW 97.1467 trillion revenue,
+**SK hynix** became the clearest HBM winner in the HBM3 and HBM3E era of
+NVIDIA's Hopper and Blackwell accelerators. The company reported record 2025 financial results: KRW 97.1467 trillion revenue,
 KRW 47.2063 trillion operating profit, and a 49% operating margin. It described
 its position as built on quality, technology leadership, and the ability to
 stably supply HBM3E and HBM4.
 
 **Samsung Electronics** has the broadest memory scale and deep internal
 semiconductor capability, but HBM qualification and thermal/power
-competitiveness became a visible investor issue in 2024-2025. Samsung's own 2025
-commentary emphasized expanding HBM3E sales and preparing competitive HBM4
-shipments for 2026. The bull case is not that Samsung lacks memory competence;
-it is that scale plus a corrected HBM product can rapidly change the share
-picture.
+competitiveness became a visible investor issue in 2024-2025. Samsung's 2025
+commentary emphasized expanding HBM3E sales and preparing HBM4, and in February
+2026 it announced mass-production shipments of HBM4. The bull case was never
+that Samsung lacks memory competence; it was that scale plus a corrected HBM
+product can rapidly change the share picture, and the figure below shows that
+happening.
 
 **Micron** is smaller than Samsung and SK hynix in DRAM scale, but it has pushed
-HBM3E as a data-center growth vector. Micron is often the "incremental share and
+HBM3E as a data-center growth vector and, like Samsung, said in February 2026
+that it had begun shipping HBM4 in volume (The Register, February 13, 2026). Micron is often the "incremental share and
 margin recovery" case: if it qualifies into enough high-value programs, a
 smaller absolute HBM position can still have a large mix and margin impact.
+
+Market share here should always carry its metric and its date. By revenue,
+Counterpoint Research's series shows the leader's position eroding as the
+HBM4 generation arrives:
+
+![Stacked horizontal bars of HBM revenue share by quarter from Q2 2025 to Q2 2026: SK hynix falls from 64 to 50 percent, Samsung rises from 15 to 33 percent, and Micron holds near 21 percent before slipping to 18 percent](/courses/semiconductor-pipeline/17-hbm-revenue-share.svg)
+
+**Key idea:** A generation boundary is where HBM share moves. SK hynix still
+led in Q2 2026, but with half the market rather than nearly two-thirds, after
+Samsung's HBM4 began shipping (Counterpoint Research, published September 2,
+2026).
 
 ## What an HBM stack really is
 
@@ -56,9 +69,11 @@ assembly.
 ## TSV, bonding, and yield
 
 HBM yield is multiplicative. If a stack needs many known-good dies, one bad die
-or bad bond can ruin the stack economics. Higher stacks, such as 12-high and
-future 16-high versions, can improve capacity per package but also raise
-thermal, warpage, test, and assembly difficulty.
+or bad bond can ruin the stack economics (the Theory tab works an example).
+Higher stacks can improve capacity per package but also raise thermal,
+warpage, test, and assembly difficulty. As of 2026, 12-high HBM4 is the volume
+product, and 16-high versions are still sampling or in customer
+qualification.
 
 Key drill-down questions:
 
@@ -97,11 +112,15 @@ capacity commitments.
 ## HBM3E to HBM4 transition
 
 HBM3E rewarded suppliers that could deliver bandwidth, capacity, thermal
-performance, and stable yield into the current AI accelerator cycle. HBM4 raises
-the stakes. It is expected to widen the interface, increase bandwidth, and
-become more tightly co-designed with accelerator packages.
+performance, and stable yield into the 2024-2025 AI accelerator cycle. HBM4
+raises the stakes. The JEDEC standard (JESD270-4, April 2025) doubles the
+interface to 2,048 bits, for about 2 TB/s per stack at its 8 Gb/s baseline;
+the parts that shipped in 2026 run faster than that baseline. HBM4 also makes
+the base die more customizable, so the stack is more tightly co-designed with
+each accelerator. Module 6's Theory tab charts per-stack bandwidth by
+generation.
 
-The transition matters because leadership can reset at a generation boundary.
+**Key idea:** Leadership can reset at a generation boundary.
 SK hynix can defend with execution and customer trust. Samsung can use HBM4 as a
 catch-up window. Micron can use the transition to win incremental programs if
 its power, capacity, and availability are compelling.

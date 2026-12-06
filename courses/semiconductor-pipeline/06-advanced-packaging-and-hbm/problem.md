@@ -16,9 +16,9 @@ connects the package to the server board.
 separate pieces of silicon, but the package places them close enough for a very
 wide, short memory interface.*
 
-The economic consequence is simple: the bottleneck may not be the wafer fab
-that prints the compute die. It may be the packaging line that can attach HBM
-stacks close enough to feed the die.
+**Key idea:** The bottleneck may not be the wafer fab that prints the compute
+die. It may be the packaging line that can attach HBM stacks close enough to
+feed the die.
 
 ![Wafer bonder equipment used for precision wafer-level assembly](/courses/semiconductor-pipeline/nist-wafer-bonder.jpg)
 
@@ -61,13 +61,22 @@ become components that a board and cooling system can actually use.
 
 ## Why 2.5D exists
 
-HBM needs extremely wide connections. A single stack can expose thousands of
-data wires at modest clock rates. That is how it gets high bandwidth without
-the power cost of sending data across long, fast board traces.
+HBM needs extremely wide connections. Each stack has 1,024 data wires through
+the HBM3E generation and 2,048 in HBM4 (JEDEC JESD270-4, April 2025), each
+running at a modest per-wire rate. An accelerator with eight stacks needs
+about 8,000 to 16,000 data wires, plus power and control. That is how HBM gets high
+bandwidth without the power cost of sending data across long, fast board
+traces.
 
 But thousands of short wires cannot be routed through an ordinary circuit board
-package with comfortable spacing. **2.5D packaging** solves this by placing the
-logic die and HBM stacks side-by-side on an intermediate routing layer:
+package with comfortable spacing. 2.5D packaging solves the routing problem.
+
+**Definition (2.5D packaging):** Placing the logic die and memory stacks
+*side by side* on a dense intermediate routing layer (a silicon interposer or
+silicon bridges), which then sits on an ordinary organic substrate. "3D" would
+stack them on top of each other.
+
+For a four-stack package, the connections look like this:
 
 ```mermaid
 flowchart LR
@@ -80,8 +89,7 @@ flowchart LR
     substrate --- board["Server board"]
 ```
 
-It is called 2.5D because the chips are not stacked directly on top of the logic
-die like true 3D logic-on-logic integration. They sit beside each other, but on
+The "half" dimension is the interposer: the chips sit beside each other, but on
 a dense routing layer that behaves much more like silicon than a normal board.
 
 ## CoWoS as the canonical AI package
@@ -114,6 +122,13 @@ The HBM stack then connects to the package through a dense grid of bumps:
 - **Hybrid bonding** directly bonds metal pads and dielectric surfaces at even
   finer pitch, reducing parasitics and improving density.
 
+Which one is in production depends on what is being stacked. Hybrid bonding is
+already in volume for some logic-on-logic stacking (TSMC's SoIC, for example).
+HBM is different: as of 2026, HBM4 stacks still join their dies with microbumps
+and thermo-compression or mass-reflow bonding, after JEDEC relaxed the HBM4
+stack-height limit. Memory makers now expect hybrid bonding in HBM no earlier
+than 16-high HBM4E (TrendForce, July 2026).
+
 As bump pitch shrinks, assembly becomes less forgiving. Alignment, cleanliness,
 warpage, thermal cycling, and inspection all become first-order yield problems.
 
@@ -128,8 +143,8 @@ large compute die, chiplets, HBM stacks, IO tiles, and dense bridges. The packag
 becomes the scale-out surface when a single die is too big, too expensive, or
 too yield-limited.
 
-This is why packaging capacity can become strategically scarce. Leading-edge
-logic wafers are necessary, but not sufficient. You also need the advanced
+**Pitfall:** Counting leading-edge logic wafers as if they were finished
+accelerators. They are necessary, but not sufficient. You also need the advanced
 package slots, qualified HBM supply, substrates, test capacity, thermal
 hardware, and board-level integration.
 

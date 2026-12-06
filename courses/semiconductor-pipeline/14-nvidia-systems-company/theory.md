@@ -7,7 +7,8 @@ $$
 \min(C_\text{logic}, C_\text{HBM}, C_\text{package}, C_\text{network}, C_\text{power}, C_\text{customer readiness})
 $$
 
-That expression is not a financial forecast. It is a discipline: never forecast
+Each $C$ is the number of complete systems that one input could support on its
+own this period. That expression is not a financial forecast. It is a discipline: never forecast
 the finished system from compute die supply alone.
 
 You can extend the model to economics:
@@ -18,7 +19,14 @@ $$
 $$
 
 The three terms can fight each other. A full rack system can increase ASP and
-strategic control while lowering percentage margin. A constrained HBM supply can
+strategic control while lowering percentage margin. Try an illustrative case
+before opening the box: selling the accelerators alone brings in \$100 of
+revenue at a 78% gross margin, while selling the same accelerators inside a
+complete system brings in \$160 at 70%. Which earns more gross profit?
+
+> **Derivation (margin percent versus margin dollars):** Accelerators alone: $100 \times 0.78 = 78$ dollars of gross profit. Full system: $160 \times 0.70 = 112$ dollars. The system sale has a margin percentage 8 points lower and 44% more gross profit. The break-even margin for the system is $78 / 160 = 48.75\%$; above that, the lower percentage still wins on dollars.
+
+The other two fights work the same way. A constrained HBM supply can
 limit systems shipped while supporting pricing. A policy charge can reduce gross
 margin even if demand remains strong.
 
@@ -71,8 +79,8 @@ want cost, power, and supply-chain leverage. But custom ASICs still need:
 - Deployment operations.
 - Enough stable workload volume to justify the design cycle.
 
-NVIDIA can lose share in some workloads and still keep pricing power where
-customers value time-to-train, software maturity, flexible capacity, and cluster
+**Key idea:** NVIDIA can lose share in some workloads and still keep pricing
+power where customers value time-to-train, software maturity, flexible capacity, and cluster
 integration. The more fragmented the workload, the more valuable the general
 platform. The more stable and massive the workload, the more attractive the
 custom path.

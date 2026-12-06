@@ -7,12 +7,18 @@ question is not simply "does TSMC have the best node?" It is:
 > Which scarce step controls the customer's product revenue, and how much of
 > that scarcity can TSMC convert into durable return on capital?
 
-As of May 2026, TSMC's 2025 annual report says it generated US\$122.42 billion
-of consolidated revenue and US\$55.21 billion of net income. The report also
-says TSMC managed more than 17 million 12-inch-equivalent wafers of annual
-capacity in 2025, 3nm was 24% of wafer revenue in its third year of volume
-ramp, AI-related demand remained robust, and TSMC continued developing CoWoS,
-InFO, SoIC, and photonics-related packaging technologies.
+TSMC's 2025 annual report says it generated US\$122.42 billion of
+consolidated revenue and US\$55.21 billion of net income. The report also says
+TSMC managed more than 17 million 12-inch-equivalent wafers of annual capacity
+in 2025, 3nm was 24% of wafer revenue in its third year of volume ramp,
+AI-related demand remained robust, and TSMC continued developing CoWoS, InFO,
+SoIC, and photonics-related packaging technologies.
+
+The node mix moves fast. In the third quarter of 2026, TSMC reported revenue of
+US\$46.72 billion at a 66.4% gross margin; 3nm had risen to 33% of wafer
+revenue, 2nm had begun contributing 8%, and 7nm-and-below technologies made up
+79%. It guided the fourth quarter to US\$52.3-54.3 billion (TSMC Q3 2026
+management report, October 15, 2026).
 
 Those facts are useful, but they are only the first layer. A strong analyst
 decomposes TSMC into several linked capacity markets:
@@ -52,8 +58,8 @@ AI accelerator, revenue recognition for the customer may require:
 5. Substrate, test, and final assembly.
 6. Datacenter qualification by hyperscale buyers.
 
-That means "NVIDIA wants more GPUs" does not translate one-for-one into "TSMC
-needs only more 4nm wafers." The binding constraint can shift between wafers,
+**Pitfall:** Translating "NVIDIA wants more GPUs" one-for-one into "TSMC needs
+only more leading-edge wafers." The binding constraint can shift between wafers,
 CoWoS, HBM, substrates, power delivery, networking, or customer datacenter
 deployment speed.
 
@@ -79,7 +85,7 @@ answer different questions.
 **Node mix** tells you where the wafer economics are concentrated. Advanced
 nodes generally carry higher pricing, higher depreciation, more demanding
 process control, and greater customer lock-in. But a node label is not enough:
-N3 smartphone wafers, N4 GPU wafers, and mature specialty wafers have different
+N2 or N3 smartphone wafers, GPU wafers, and mature specialty wafers have different
 volume shapes, pricing, and cycle risk.
 
 **Platform mix** tells you what end markets are funding the capacity. For TSMC,
@@ -145,8 +151,8 @@ The key distinction:
 - **Lowest-cost scale capacity** usually remains tied to the deepest existing
   ecosystem.
 
-An analyst should not treat overseas fabs as instantly interchangeable with
-Taiwan giga-fabs. Tool install, yield ramp, workforce depth, suppliers,
+**Pitfall:** Treating overseas fabs as instantly interchangeable with Taiwan
+giga-fabs. Tool install, yield ramp, workforce depth, suppliers,
 materials logistics, engineering culture, customer qualification, and local
 utilities all matter.
 
@@ -171,9 +177,9 @@ For NVIDIA, AMD, Broadcom, and custom ASIC customers, the wafer is only one
 input. The accelerator also needs HBM and a large advanced package. TSMC's CoWoS
 capacity therefore becomes a governor on customers' AI revenue.
 
-This is why TSMC can capture value outside pure wafer fabrication. Advanced
+**Key idea:** TSMC can capture value outside pure wafer fabrication. Advanced
 packaging is no longer a back-end afterthought; it is part of the product
-architecture.
+architecture, and its capacity governs customers' AI revenue.
 
 But CoWoS is also a forecasting trap. Public commentary may confirm expansion
 without giving enough detail on usable capacity, mix by package type, yield,
@@ -188,7 +194,8 @@ capex update appears.
 
 1. **Separate wafer and package demand.** Identify whether the update refers to
    wafers, advanced packaging, or total AI supply.
-2. **Map the node mix.** Track 3nm, 5nm, 7nm, and mature-node revenue shares.
+2. **Map the node mix.** Track 2nm, 3nm, 5nm, 7nm, and mature-node revenue
+   shares.
    Ask whether growth is mix, price, volume, or currency.
 3. **Map the platform mix.** Compare HPC and smartphone trends. A healthy
    thesis prefers multiple engines, not one heroic customer.
@@ -212,7 +219,7 @@ capex update appears.
 ## What to watch
 
 - Revenue by platform, especially HPC and smartphone.
-- Revenue by node, especially 3nm, 5nm, and 7nm.
+- Revenue by node, especially 2nm, 3nm, 5nm, and 7nm.
 - Gross margin, operating margin, depreciation, and overseas start-up costs.
 - Capex guidance and whether it is framed as leading-edge, packaging, mature
   node, or geographic resilience.

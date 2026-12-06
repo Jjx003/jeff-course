@@ -63,7 +63,7 @@ Use this ladder when turning loose facts into confidence:
 5. **Constraint persists long enough.** The bottleneck is not solved before the
    company can monetize it.
 
-Many weak theses stop at step 1. SemiAnalysis-style thinking pushes toward step
+**Pitfall:** Many weak theses stop at step 1. SemiAnalysis-style thinking pushes toward step
 5 and keeps asking what changes the answer.
 
 ## The "so what?" test

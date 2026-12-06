@@ -43,19 +43,25 @@ technology and product design are tightly coupled, when a company needs control
 over supply, or when the product category rewards manufacturing know-how more
 than external foundry flexibility.
 
-Vertical integration does not remove constraints. It moves them inside the
-company. An IDM still needs lithography tools, masks, gases, wafers, spare
+**Pitfall:** Vertical integration does not remove constraints. It moves them
+inside the company. An IDM still needs lithography tools, masks, gases, wafers, spare
 parts, and enough demand to justify the fab.
 
 ## Bottleneck thinking
 
 For a product with many required inputs, the binding constraint is the scarce
-input that prevents more finished output. In simplified form:
+input that prevents more finished output. Write $\text{available input}_i$ for
+how much of input $i$ exists this period and $\text{input needed per system}_i$
+for how much one finished system consumes; each ratio is how many systems that
+input alone could support. In simplified form:
 
 $$
 \text{finished systems} = \min_i \left(\frac{\text{available input}_i}{\text{input needed per system}_i}\right)
 $$
 
 For an AI accelerator, the bottleneck might be logic wafers in one year and
-advanced packaging in another. The right question is not "which company is
-important?" but "which scarce capability controls the marginal unit?"
+advanced packaging in another.
+
+**Key idea:** The right question is not "which company is important?" but
+"which scarce capability controls the marginal unit?" Adding supply anywhere
+except the minimum term leaves output unchanged.
