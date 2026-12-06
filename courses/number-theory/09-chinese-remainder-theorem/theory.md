@@ -1,125 +1,72 @@
 # Formalizing the Chinese Remainder Theorem
 
-### The Theorem Statement
+The coin puzzle in the introduction asks for a number that satisfies three remainder conditions at once. Before proving anything, it helps to see why such a number should exist and be essentially unique. Take just the first two conditions, with moduli 3 and 5. Place each $x$ from $0$ to $14$ in a grid by its pair of remainders $(x \bmod 5,\ x \bmod 3)$:
 
-Let $m_1, m_2, \dots, m_k$ be pairwise coprime positive integers. This means that for any $i \neq j$, the greatest common divisor $\gcd(m_i, m_j) = 1$.
+![The numbers 0 to 14 placed in a 3 by 5 grid by their remainders mod 3 and mod 5; each step from x to x + 1 moves one cell diagonally with wrap-around, every cell is filled exactly once, and the cell for remainder 2 mod 3 and 3 mod 5 holds 8](/courses/number-theory/crt-grid.svg)
 
-Let $a_1, a_2, \dots, a_k$ be any integers. Then the system of congruences:
+Every one of the $3 \times 5 = 15$ cells is hit exactly once. So for *any* choice of remainders mod 3 and mod 5 there is exactly one $x$ in $0, \ldots, 14$ with those remainders, and every other solution differs from it by a multiple of $15$. The Chinese Remainder Theorem says this always happens when the moduli share no common factor, and the proof below turns the picture into a formula.
+
+## The Theorem Statement
+
+Integers $m_1, \ldots, m_k$ are **pairwise coprime** if $\gcd(m_i, m_j) = 1$ for every pair $i \neq j$. (Pairwise matters: $6, 10, 15$ have no factor common to all three, but every pair shares one.)
+
+**Theorem (Chinese Remainder Theorem):** Let $m_1, m_2, \ldots, m_k$ be pairwise coprime positive integers, let $a_1, \ldots, a_k$ be any integers, and let $M = m_1 m_2 \cdots m_k$. Then the system
 
 $$
 \begin{cases}
 x \equiv a_1 \pmod{m_1} \\
 x \equiv a_2 \pmod{m_2} \\
-\vdots \\
+\quad \vdots \\
 x \equiv a_k \pmod{m_k}
 \end{cases}
 $$
 
-has a solution, and this solution is unique modulo $M$, where $M = m_1 \cdot m_2 \cdots m_k$.
+has a solution, and any two solutions are congruent modulo $M$.
 
-### Constructive Proof
+## Constructive Proof
 
-We will prove this by explicitly constructing a solution $x$.
+The proof builds the solution out of pieces that each "switch on" one congruence and stay silent in all the others.
 
-**Step 1: Define the total modulus $M$.**
-Let $M = m_1 m_2 \cdots m_k = \prod_{i=1}^k m_i$.
+**Step 1: partial products.** For each $i$, let $M_i = M / m_i$, the product of all moduli *except* $m_i$. Then $M_i$ is a multiple of every $m_j$ with $j \neq i$, so $M_i \equiv 0 \pmod{m_j}$. And $\gcd(M_i, m_i) = 1$, because $m_i$ shares no prime factor with any of the other moduli.
 
-**Step 2: Define partial products $M_i$.**
-For each $i$ from 1 to $k$, define $M_i = \frac{M}{m_i}$. 
-Notice that $M_i$ is the product of all moduli *except* $m_i$. Therefore, $M_i$ is a multiple of $m_j$ for all $j \neq i$.
-Because the moduli are pairwise coprime, $\gcd(M_i, m_i) = 1$.
-
-**Step 3: Find the modular inverse $y_i$.**
-Since $\gcd(M_i, m_i) = 1$, we know from Bezout's Identity that $M_i$ has a multiplicative inverse modulo $m_i$. 
-Let $y_i$ be this inverse, such that:
-
+**Step 2: inverses.** Since $\gcd(M_i, m_i) = 1$, module 08 gives an inverse $y_i$ of $M_i$ modulo $m_i$:
 $$
-M_i y_i \equiv 1 \pmod{m_i}
+M_i y_i \equiv 1 \pmod{m_i}.
 $$
+The product $e_i = M_i y_i$ is therefore $\equiv 1 \pmod{m_i}$ and $\equiv 0 \pmod{m_j}$ for every $j \neq i$. It is the "switch" for congruence $i$.
 
-**Step 4: Construct the solution.**
-We propose the following solution:
-
+**Step 3: combine.** Set
 $$
-x = \sum_{i=1}^k a_i M_i y_i
+x = a_1 e_1 + a_2 e_2 + \cdots + a_k e_k = \sum_{i=1}^k a_i M_i y_i.
 $$
+Reduce modulo any one $m_j$: every term with $i \neq j$ vanishes, and the $j$-th term is $a_j \cdot 1$. So $x \equiv a_j \pmod{m_j}$ for every $j$.
 
-**Step 5: Verify the solution.**
-We need to check that this $x$ satisfies $x \equiv a_j \pmod{m_j}$ for any chosen $j$.
-Let's consider the terms in the sum modulo $m_j$:
-For $i \neq j$, $M_i$ contains $m_j$ as a factor. Therefore, $a_i M_i y_i \equiv 0 \pmod{m_j}$.
-For $i = j$, the term is $a_j M_j y_j$. Since $M_j y_j \equiv 1 \pmod{m_j}$, this term is congruent to $a_j \pmod{m_j}$.
+Now uniqueness. Suppose $x$ and $x'$ both solve the system. Show $M \mid (x - x')$ before opening the box; you will need the fact that pairwise coprime divisors of a number multiply to a divisor.
 
-Thus, the entire sum modulo $m_j$ collapses to:
+> **Proof (uniqueness mod $M$):** For each $i$, $x \equiv a_i \equiv x' \pmod{m_i}$, so $m_i \mid (x - x')$. Since $m_1 \mid (x - x')$, write $x - x' = m_1 t$. Then $m_2 \mid m_1 t$ with $\gcd(m_1, m_2) = 1$, so $m_2 \mid t$ (Euclid's Lemma in its gcd form, as in the cancellation proof of module 08) and $m_1 m_2 \mid (x - x')$. The product $m_1 m_2$ is coprime to $m_3$, so the same step gives $m_1 m_2 m_3 \mid (x - x')$, and so on up to $M$. $\blacksquare$
 
+**Key idea:** CRT says that knowing $x \bmod M$ is *the same information* as knowing $x \bmod m_1, \ldots, x \bmod m_k$. You can split a problem modulo $M$ into independent problems modulo each $m_i$, solve each separately, and glue the answers back together. Hensel's Lemma (module 11) and fast RSA decryption both rely on this.
+
+## Example: Sun Tzu's Problem
+
+Solve
 $$
-x \equiv 0 + 0 + \dots + a_j(1) + \dots + 0 \equiv a_j \pmod{m_j}
+x \equiv 2 \pmod{3}, \qquad x \equiv 3 \pmod{5}, \qquad x \equiv 2 \pmod{7}.
 $$
 
-This shows that our constructed $x$ is indeed a solution.
+Here $M = 3 \cdot 5 \cdot 7 = 105$.
 
-### Uniqueness
+- $M_1 = 105/3 = 35 \equiv 2 \pmod 3$. The inverse of $2$ mod $3$ is $2$ (since $2 \cdot 2 = 4 \equiv 1$), so $y_1 = 2$.
+- $M_2 = 105/5 = 21 \equiv 1 \pmod 5$, so $y_2 = 1$.
+- $M_3 = 105/7 = 15 \equiv 1 \pmod 7$, so $y_3 = 1$.
 
-To show the solution is unique modulo $M$, suppose there are two solutions, $x$ and $y$.
-Then for each $i$:
-
+Then
 $$
-x \equiv a_i \pmod{m_i}
-$$
-
-$$
-y \equiv a_i \pmod{m_i}
+x = 2 \cdot 35 \cdot 2 + 3 \cdot 21 \cdot 1 + 2 \cdot 15 \cdot 1 = 140 + 63 + 30 = 233 \equiv 23 \pmod{105}.
 $$
 
-This implies $x - y \equiv 0 \pmod{m_i}$, meaning $m_i$ divides $(x - y)$ for all $i$.
-Since the $m_i$ are pairwise coprime, their product $M$ must also divide $(x - y)$.
-Therefore, $x \equiv y \pmod{M}$.
+Check: $23 = 7 \cdot 3 + 2$, $23 = 4 \cdot 5 + 3$, $23 = 3 \cdot 7 + 2$. The bag holds $23$ coins, or $128$, or $233$, and so on.
 
-### Example: Sun Tzu's Problem
+You can also solve it by **successive substitution**, which is how people usually do it by hand and matches the grid picture: the first two conditions give $x \equiv 8 \pmod{15}$ (the highlighted cell), so $x$ is one of $8, 23, 38, 53, 68, 83, 98$ modulo $105$; of these only $23$ is $\equiv 2 \pmod 7$.
 
-Let's solve the problem from the introduction:
-
-$$
-x \equiv 2 \pmod{3}
-$$
-
-$$
-x \equiv 3 \pmod{5}
-$$
-
-$$
-x \equiv 2 \pmod{7}
-$$
-
-Here, $m_1=3, m_2=5, m_3=7$ and $a_1=2, a_2=3, a_3=2$.
-$M = 3 \times 5 \times 7 = 105$.
-
-- **For $i=1$**: $M_1 = 105/3 = 35$. We need $y_1$ such that $35 y_1 \equiv 1 \pmod{3}$.
-  Since $35 \equiv 2 \pmod{3}$, we solve $2 y_1 \equiv 1 \pmod{3}$. The inverse of 2 modulo 3 is 2, so $y_1 = 2$.
-- **For $i=2$**: $M_2 = 105/5 = 21$. We need $y_2$ such that $21 y_2 \equiv 1 \pmod{5}$.
-  Since $21 \equiv 1 \pmod{5}$, we solve $y_2 \equiv 1 \pmod{5}$. Thus $y_2 = 1$.
-- **For $i=3$**: $M_3 = 105/7 = 15$. We need $y_3$ such that $15 y_3 \equiv 1 \pmod{7}$.
-  Since $15 \equiv 1 \pmod{7}$, we solve $y_3 \equiv 1 \pmod{7}$. Thus $y_3 = 1$.
-
-Now, construct $x$:
-
-$$
-x = a_1 M_1 y_1 + a_2 M_2 y_2 + a_3 M_3 y_3
-$$
-
-$$
-x = (2 \times 35 \times 2) + (3 \times 21 \times 1) + (2 \times 15 \times 1)
-$$
-
-$$
-x = 140 + 63 + 30 = 233
-$$
-
-Finally, we reduce modulo $M = 105$:
-
-$$
-233 \equiv 23 \pmod{105}
-$$
-
-So, $x \equiv 23 \pmod{105}$. 
-The bag could contain 23, 128, 233... coins. The smallest positive number is 23.
+**Pitfall:** without coprimality, both halves of the theorem can fail. The system $x \equiv 1 \pmod 6$, $x \equiv 2 \pmod 9$ has *no* solution: the first congruence forces $x \equiv 1 \pmod 3$, the second $x \equiv 2 \pmod 3$. The system $x \equiv 2 \pmod 6$, $x \equiv 5 \pmod 9$ does have solutions ($x = 14$ works), but they repeat every $18$, not every $54$. In general, two congruences with moduli $m$ and $n$ are solvable exactly when the residues agree modulo $\gcd(m, n)$, and then the solution is unique modulo $\operatorname{lcm}(m, n)$ (the least common multiple), not modulo $mn$.

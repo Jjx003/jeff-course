@@ -45,50 +45,43 @@ This ensures $(f * f^{-1})(n) = \epsilon(n)$.
 
 ## Euler Product Proof
 
-**Theorem:** If $f$ is multiplicative and $\sum |f(n)|n^{-\sigma}$ converges, then:
+**Theorem (Euler product):** If $f$ is multiplicative and $\sum |f(n)|n^{-\sigma}$ converges, where $\sigma$ is the real part of $s$, then
 
 $$
 \sum_{n=1}^{\infty} \frac{f(n)}{n^s}
 = \prod_{p} \sum_{k=0}^{\infty} \frac{f(p^k)}{p^{ks}}
 $$
 
-**Proof Strategy:**
+The idea is to multiply out the product over primes up to some bound $X$ and see which terms appear. Try it on $\zeta(s)$ with $X = 3$ first: $(1 + 2^{-s} + 4^{-s} + \cdots)(1 + 3^{-s} + 9^{-s} + \cdots)$ contains $n^{-s}$ once for each $n = 2^a 3^b$.
 
-Consider the finite product over primes $p \le X$:
-
-$$
-P(X) = \prod_{p \le X}
-\left( 1 + \frac{f(p)}{p^s} + \frac{f(p^2)}{p^{2s}} + \dots \right)
-$$
-
-By the Fundamental Theorem of Arithmetic, every $n$ whose prime factors are all $\le X$ appears exactly once in the expansion of $P(X)$:
-
-$$
-P(X) = \sum_{n \in S_X} \frac{f(n)}{n^s}
-$$
-
-where $S_X$ is the set of integers whose prime factors are $\le X$. As $X \to \infty$, $S_X$ exhausts $\mathbb{N}$. Since the series converges absolutely, the limit exists and equals the Dirichlet series.
+> **Proof sketch (Euler product):** Let $P(X) = \prod_{p \le X} \left( 1 + \frac{f(p)}{p^s} + \frac{f(p^2)}{p^{2s}} + \cdots \right)$. Multiplying out picks one prime power $p^{a_p}$ from each factor, producing the term $\prod_p f(p^{a_p}) / \left(\prod_p p^{a_p}\right)^s$. Since $f$ is multiplicative, this is $f(n)/n^s$ with $n = \prod_p p^{a_p}$, and by the Fundamental Theorem of Arithmetic each $n$ whose prime factors are all $\le X$ arises from exactly one choice. So
+>
+> $$
+> P(X) = \sum_{n \in S_X} \frac{f(n)}{n^s},
+> $$
+>
+> where $S_X$ is the set of positive integers with all prime factors $\le X$. Every $n \le X$ lies in $S_X$, so $\left| \sum_n f(n) n^{-s} - P(X) \right| \le \sum_{n > X} |f(n)| n^{-\sigma}$, the tail of an absolutely convergent series, which tends to $0$ as $X \to \infty$. $\blacksquare$
 
 ---
 
 ## Generating Functions for Classics
 
-Using the property $(f * g) \leftrightarrow F(s)G(s)$, we can derive:
+Using the property $(f * g) \leftrightarrow F(s)G(s)$, every convolution identity becomes an identity between Dirichlet series. Each line below is a convolution you can check by hand at $n = 12$ before reading the series.
 
-1. **Mobius Inversion:** Since $\mu * \mathbf{1} = \epsilon$, where $\mathbf{1}(n)=1$:
-
-$$
-\frac{1}{\zeta(s)} = \sum_{n=1}^{\infty} \frac{\mu(n)}{n^s}
-$$
-
-2. **Divisor Function:** $d = \mathbf{1} * \mathbf{1}$
+1. **Möbius function:** $\mu * \mathbf{1} = \epsilon$, i.e. $\sum_{d \mid n} \mu(d) = 0$ for $n > 1$. (If $n$ has $k \ge 1$ distinct prime factors, only squarefree divisors count, and they contribute $\sum_j \binom{k}{j}(-1)^j = (1 - 1)^k = 0$.) Therefore
 
 $$
-\zeta(s)^2 = \sum_{n=1}^{\infty} \frac{d(n)}{n^s}
+\frac{1}{\zeta(s)} = \sum_{n=1}^{\infty} \frac{\mu(n)}{n^s}.
 $$
 
-3. **Euler Totient:** $\phi = \mu * \text{Id}$, where $\text{Id}(n)=n$:
+2. **Divisor function:** $d = \mathbf{1} * \mathbf{1}$, since $\sum_{e \mid n} 1 \cdot 1$ counts the divisors. Therefore
 
 $$
-\frac{\zeta(s-1)}{\zeta(s)} = \sum_{n=1}^{\infty} \frac{\phi(n)}{n^s}
+\zeta(s)^2 = \sum_{n=1}^{\infty} \frac{d(n)}{n^s}.
+$$
+
+3. **Euler totient:** module 13 proved $\sum_{e \mid n} \phi(e) = n$, i.e. $\phi * \mathbf{1} = \operatorname{Id}$. Convolving both sides with $\mu$ and using $\mathbf{1} * \mu = \epsilon$ gives $\phi = \mu * \operatorname{Id}$ (this step is **Möbius inversion**). The series of $\operatorname{Id}$ is $\sum n \cdot n^{-s} = \zeta(s - 1)$, so
+
+$$
+\frac{\zeta(s-1)}{\zeta(s)} = \sum_{n=1}^{\infty} \frac{\phi(n)}{n^s}.
 $$

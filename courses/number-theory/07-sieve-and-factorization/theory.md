@@ -16,10 +16,11 @@ What if we want to generate *all* primes up to $N$? We could run trial division 
 
 Instead of testing each number for primality, the **Sieve of Eratosthenes** works by assuming all numbers are prime, and then systematically crossing out the multiples of known primes.
 
-| 2 | 3 | ~~4~~ | 5 | ~~6~~ | 7 | ~~8~~ | ~~9~~ | ~~10~~ |
-|---|---|---|---|---|---|---|---|---|
-| 11 | ~~12~~ | 13 | ~~14~~ | ~~15~~ | ~~16~~ | 17 | ~~18~~ | 19 |
-| ~~20~~ | ~~21~~ | ~~22~~ | 23 | ~~24~~ | ~~25~~ | ~~26~~ | ~~27~~ | ~~28~~ |
+Here is the result for $N = 100$, with each crossed-out number coloured by the prime whose pass removes it first. Because $\sqrt{100} = 10$, only the passes for $2, 3, 5, 7$ are needed; every composite below 100 has a prime factor at most 10.
+
+![The numbers 1 to 100 in a ten-column grid. Composites are shaded by the first prime (2, 3, 5 or 7) whose pass crosses them out; the 25 primes are outlined white cells](/courses/number-theory/sieve-grid.svg)
+
+The procedure, for a general limit $N$:
 
 1. Create a boolean array `is_prime` of size $N+1$, initialized to `True`. Set `is_prime[0]` and `is_prime[1]` to `False`.
 2. Loop $p$ from $2$ to $\sqrt{N}$.

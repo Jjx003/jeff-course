@@ -1,3 +1,7 @@
+# Continued Fractions
+
+How do you find the fraction with a small denominator that comes closest to $\sqrt 2$, or to $\pi$? Decimals will not tell you: $1.4142$ suggests $\frac{7071}{5000}$, while $\frac{99}{70}$ is already within $0.0001$ of $\sqrt 2$ with a denominator seventy times smaller. Continued fractions answer the question systematically.
+
 A finite continued fraction is an expression of the form:
 
 $$

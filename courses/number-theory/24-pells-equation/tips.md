@@ -7,6 +7,6 @@
 
 ### Historical Note
 
-Although named after John Pell by Euler, Pell had little to do with the equation! It was extensively studied by Indian mathematicians centuries earlier. Brahmagupta (in 628 CE) developed the *chakravala* method to solve it, and Bhaskara II found the solution for $D=61$ in the 12th century, long before Fermat posed it as a challenge in Europe.
+The name is a mistake: Euler attributed to John Pell a solution method that was actually William Brouncker's, and the label stuck. Indian mathematicians had studied the equation for centuries before. Brahmagupta (628 CE) found the composition rule *bhāvanā*, which builds new solutions from known ones, much like multiplying $x + y\sqrt D$ above. The cyclic *chakravala* method, which finds a solution from scratch, was described by Jayadeva and refined by Bhāskara II (1150), who gave $x = 1766319049$, $y = 226153980$ for $D = 61$ as a worked example, five centuries before Fermat posed the same case as a challenge to European mathematicians in 1657. Lagrange gave the first complete proof that a solution exists for every non-square $D$.
 
 [Next up, let's write an algorithm to find these fundamental solutions!](/tracks/number-theory/problems/pells-equation-solver)

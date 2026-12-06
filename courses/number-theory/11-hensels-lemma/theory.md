@@ -1,105 +1,74 @@
 # Lifting Roots with Hensel's Lemma
 
+The Chinese Remainder Theorem reduces solving a polynomial congruence modulo $m$ to solving it modulo each prime power $p^k$ dividing $m$. Modulo a prime $p$ you can, at worst, try all $p$ residues. Modulo $p^k$ that brute force costs $p^k$ tries, which is hopeless for $p^k = 7^{20}$. Hensel's Lemma removes that cost: one root modulo $p$ determines, one digit at a time, a root modulo every power of $p$.
+
 ### The Core Idea
 
-Suppose we have a polynomial $f(x)$ with integer coefficients, and we want to find roots modulo $p^k$. 
-Imagine we have already found a root $r$ modulo $p$. This means $f(r) \equiv 0 \pmod{p}$.
-Can we find a related root $s$ modulo $p^2$ such that $s \equiv r \pmod{p}$?
-Since $s \equiv r \pmod{p}$, we can write $s = r + t p$ for some integer $t$.
-Hensel's Lemma gives us a way to solve for this $t$.
+Let $f(x)$ be a polynomial with integer coefficients, and suppose $r$ is a root modulo $p^k$, meaning $f(r) \equiv 0 \pmod{p^k}$. Any root $s$ modulo $p^{k+1}$ that reduces to $r$ modulo $p^k$ must have the form
+$$
+s = r + t p^k, \qquad t \in \{0, 1, \ldots, p-1\},
+$$
+since adding a multiple of $p^k$ is the only way to stay congruent to $r$ mod $p^k$. So lifting is a search over just $p$ values of $t$, and the lemma says that, under one condition, exactly one $t$ works and there is a formula for it.
+
+The formula involves the **formal derivative** $f'(x)$: the polynomial you get from the power rule, $(c x^n)' = n c x^{n-1}$, applied term by term. No limits are involved; it is pure algebra, and it has integer coefficients whenever $f$ does.
 
 ### The Formal Statement
 
-Let $f(x)$ be a polynomial with integer coefficients, and let $f'(x)$ be its formal derivative.
-Let $p$ be a prime, and let $k \ge 1$ be an integer.
-Suppose $r$ is an integer such that:
-
+**Theorem (Hensel's Lemma, simple root form):** Let $p$ be a prime, $k \ge 1$, and $f$ a polynomial with integer coefficients. Suppose $f(r) \equiv 0 \pmod{p^k}$ and
 $$
-f(r) \equiv 0 \pmod{p^k}
+f'(r) \not\equiv 0 \pmod{p}.
 $$
-
-This means $r$ is a root of $f(x)$ modulo $p^k$. Now we want to lift this to a root $s$ modulo $p^{k+1}$. We write $s = r + t p^k$.
-
-If **$f'(r) \not\equiv 0 \pmod{p}$**, then there exists a **unique** integer $t \pmod{p}$ such that:
-
+Then there is exactly one $t \in \{0, \ldots, p-1\}$ with $f(r + t p^k) \equiv 0 \pmod{p^{k+1}}$, namely
 $$
-f(r + t p^k) \equiv 0 \pmod{p^{k+1}}
+t \equiv -\frac{f(r)}{p^k} \cdot [f'(r)]^{-1} \pmod{p},
 $$
+where $\frac{f(r)}{p^k}$ is an ordinary integer (because $p^k \mid f(r)$) and $[f'(r)]^{-1}$ is the inverse of $f'(r)$ modulo $p$, which exists because $p \nmid f'(r)$.
 
-Furthermore, this $t$ is given by the formula:
+A root $r$ with $f'(r) \not\equiv 0 \pmod p$ is called **simple** (or nonsingular); one with $f'(r) \equiv 0 \pmod p$ is **singular**.
 
-$$
-t \equiv -\frac{f(r)}{p^k} \cdot [f'(r)]^{-1} \pmod{p}
-$$
+### Why It Works: a Two-Term Taylor Expansion
 
-### The Proof using Taylor Expansion
+Where does the formula come from? Expand $f(r + h)$ in powers of $h$ and notice that with $h = t p^k$, every term from $h^2$ onward is divisible by $p^{2k}$, hence by $p^{k+1}$. Try to finish the argument from there.
 
-Why does this work? It comes directly from the Taylor expansion of polynomials. 
-For any polynomial $f(x)$ and any numbers $x$ and $h$, we can write the Taylor expansion:
+> **Proof (Hensel's Lemma):** For a polynomial with integer coefficients,
+>
+> $$
+> f(r + h) = f(r) + f'(r)\,h + c_2 h^2 + c_3 h^3 + \cdots
+> $$
+>
+> where each $c_j = f^{(j)}(r)/j!$ is an *integer*: for a single term $x^n$ it is the binomial coefficient $\binom{n}{j} r^{n-j}$. Put $h = t p^k$. Since $k \ge 1$, $2k \ge k + 1$, so every term with $h^2$ or higher vanishes modulo $p^{k+1}$:
+>
+> $$
+> f(r + t p^k) \equiv f(r) + f'(r)\, t p^k \pmod{p^{k+1}}.
+> $$
+>
+> Write $f(r) = C p^k$ with $C = f(r)/p^k$. The right side is $p^k (C + f'(r) t)$, and $p^{k+1}$ divides it exactly when $p$ divides $C + f'(r)t$:
+>
+> $$
+> f'(r)\, t \equiv -C \pmod p.
+> $$
+>
+> Because $p \nmid f'(r)$, multiplying by the inverse of $f'(r)$ gives exactly one solution $t$ modulo $p$, the one in the formula. $\blacksquare$
 
-$$
-f(x + h) = f(x) + f'(x)h + \frac{f''(x)}{2!}h^2 + \dots
-$$
+### Worked Example: Square Roots of 2 Modulo Powers of 7
 
-Notice that since $f(x)$ has integer coefficients, the terms like $\frac{f''(x)}{2!}$ are also polynomials with integer coefficients (you can verify this by taking derivatives of $x^n$).
+Take $f(x) = x^2 - 2$, so $f'(x) = 2x$. Modulo $7$, $3^2 = 9 \equiv 2$, so $r = 3$ is a root, and $f'(3) = 6 \not\equiv 0 \pmod 7$: the root is simple.
 
-Let's plug in $x = r$ and $h = t p^k$:
+- **Lift to 49.** $f(3) = 7$, so $C = 1$. The inverse of $6$ mod $7$ is $6$ ($36 = 5 \cdot 7 + 1$). Then $t \equiv -1 \cdot 6 \equiv 1 \pmod 7$, giving $s = 3 + 1 \cdot 7 = 10$. Check: $10^2 = 100 = 2 + 2 \cdot 49$.
+- **Lift to 343.** Now $r = 10$, $k = 2$: $f(10) = 98 = 2 \cdot 49$, so $C = 2$; $f'(10) = 20 \equiv 6$, inverse $6$. Then $t \equiv -2 \cdot 6 = -12 \equiv 2 \pmod 7$, giving $s = 10 + 2 \cdot 49 = 108$. Check: $108^2 = 11664 = 2 + 34 \cdot 343$.
 
-$$
-f(r + t p^k) = f(r) + f'(r)(t p^k) + \frac{f''(r)}{2!}(t p^k)^2 + \dots
-$$
+The figure carries both roots, $3$ and $4 \equiv -3$, one level further:
 
-We are analyzing this modulo $p^{k+1}$. Look at the terms starting from the squared term:
-$(t p^k)^2 = t^2 p^{2k}$. Since $k \ge 1$, we know $2k \ge k+1$. Therefore, $p^{2k}$ is a multiple of $p^{k+1}$. 
-This means all terms involving $h^2, h^3,$ etc., are congruent to $0 \pmod{p^{k+1}}$.
+![Two columns of boxes lifting the roots of x squared equals 2 from mod 7 to mod 2401: 3, 10, 108, 2166 on the left and 4, 39, 235, 235 on the right, each arrow labelled with the digit t and each box showing the base-7 digits so far](/courses/number-theory/hensels-lift.svg)
 
-So the expansion radically simplifies:
-
-$$
-f(r + t p^k) \equiv f(r) + f'(r) t p^k \pmod{p^{k+1}}
-$$
-
-We want $r + t p^k$ to be a root modulo $p^{k+1}$, meaning we want this expression to be $0 \pmod{p^{k+1}}$:
-
-$$
-f(r) + f'(r) t p^k \equiv 0 \pmod{p^{k+1}}
-$$
-
-Since $r$ is a root modulo $p^k$, we know $f(r)$ is a multiple of $p^k$. Let's write $f(r) = C p^k$ for some integer $C = \frac{f(r)}{p^k}$.
-
-$$
-C p^k + f'(r) t p^k \equiv 0 \pmod{p^{k+1}}
-$$
-
-Divide the entire congruence by $p^k$ (this changes the modulo to $p^{k+1} / p^k = p$):
-$$
-C + f'(r) t \equiv 0 \pmod{p}
-$$
-
-$$
-f'(r) t \equiv -C \pmod{p}
-$$
-
-$$
-f'(r) t \equiv -\frac{f(r)}{p^k} \pmod{p}
-$$
-
-Since we assumed $f'(r) \not\equiv 0 \pmod{p}$, the value $f'(r)$ is coprime to $p$, meaning it has a modular inverse modulo $p$. We can solve for $t$:
-
-$$
-t \equiv -\frac{f(r)}{p^k} \cdot [f'(r)]^{-1} \pmod{p}
-$$
-
-This proves the existence and uniqueness of $t$, and gives us an explicit formula to calculate it!
+Each lift appends one base-7 digit $t$ and never changes the digits already found. Continuing forever produces an infinite base-7 expansion $\ldots 6213_7$ whose square is $2$ in a precise sense; module 29 makes that sense precise with the $p$-adic numbers.
 
 ### Newton's Method Analogy
 
-If you rearrange the formula for the lifted root $s = r + t p^k$, you get:
-
+Since $p^k \mid f(r)$, the inverse of $f'(r)$ modulo $p$ is enough to write the lift in one line:
 $$
-s = r - \frac{f(r)}{f'(r)}
+s \equiv r - f(r) \cdot [f'(r)]^{-1} \pmod{p^{k+1}}.
 $$
+Compare Newton's method from calculus, $x_{\text{new}} = x - f(x)/f'(x)$. Both correct a guess using the tangent line; in Newton's method "close" means a small difference in absolute value, here it means a difference divisible by a high power of $p$.
 
-This is exactly the formula for Newton-Raphson approximation in calculus! The only difference is we are operating in the world of modular arithmetic (specifically, $p$-adic numbers).
-
-![Hensel's Lift](/courses/number-theory/hensels-lift.svg)
+**Pitfall:** at a singular root the lemma says nothing, and anything can happen. For $f(x) = x^2 - 1$ and $p = 2$, $r = 1$ is a root mod 2 with $f'(1) = 2 \equiv 0$. Modulo 4 *both* candidate lifts $1$ and $3$ are roots, and modulo 8 all four odd residues $1, 3, 5, 7$ are, so roots multiply instead of lifting uniquely. For $f(x) = x^2 - 2$ and $p = 2$, $r = 0$ is a root mod 2 but neither $0$ nor $2$ is a root mod 4. Check $f'(r) \bmod p$ before using the formula.

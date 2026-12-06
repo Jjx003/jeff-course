@@ -4,7 +4,7 @@ Welcome to the Number Theory track! Number theory is one of the oldest and pures
 
 Before we can compute greatest common divisors or encrypt messages using prime numbers, we must build a rigorous foundation. In this first module, we will explore the fundamental concept of **divisibility**. 
 
-We will introduce formal notation, state the Division Algorithm, and practice constructing rigorous mathematical proofs using block LaTeX formatting. 
+We will introduce formal notation, state the Division Algorithm, and practice constructing rigorous proofs. Short proofs sit in collapsed boxes after each theorem: try the argument yourself first, then open the box to compare. 
 
 ## Learning Objectives
 
