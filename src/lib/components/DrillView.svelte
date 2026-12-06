@@ -109,8 +109,12 @@
   });
   let didPass = $derived(responses.length > 0 && accuracy >= targetAccuracy);
 
+  /** Until hydration the button is server-rendered HTML with no handler. */
+  let hydrated = $state(false);
+
   onMount(() => {
     if (!browser) return;
+    hydrated = true;
     progress = initialProgress;
     isComplete = initiallyCompleted;
     remainingSeconds = drill.roundSeconds ?? DEFAULT_SECONDS;
@@ -491,7 +495,7 @@
               <span class="stat-label">Best streak</span>
             </div>
           </div>
-          <button class="cta-primary" onclick={startRound}>Start drill</button>
+          <button class="cta-primary" onclick={startRound} disabled={!hydrated}>Start drill</button>
           <span class="hint">Press <kbd>Enter</kbd> to start. Type numbers only; suffixes are optional.</span>
         </section>
       {:else if phase === 'running' && currentPrompt}

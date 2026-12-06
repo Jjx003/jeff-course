@@ -223,7 +223,7 @@
           <h2>{s.next?.title}</h2>
           <p class="resume-meta">
             {TYPE_LABEL[s.next?.type ?? ''] ?? s.next?.type} · {s.next?.estimatedMinutes} min
-            · module {s.completed + 1} of {s.total}
+            · module {s.next?.position ?? s.completed + 1} of {s.total}
           </p>
         </div>
         <span class="resume-action">Continue <span aria-hidden="true">&rarr;</span></span>

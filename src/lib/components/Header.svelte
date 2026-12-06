@@ -103,8 +103,10 @@
   @media (max-width: 720px) {
     .site-header { min-height: 52px; padding: 0 0.75rem; }
     .brand { margin-right: 0.75rem; }
-    .brand-name, .breadcrumbs, .header-link:first-of-type { display: none; }
-    .header-actions { gap: 0.1rem; }
-    .profile-link { max-width: 7rem; border-color: transparent; }
+    /* Keep Review (the daily flashcard queue); Sessions is a power-user page. */
+    .brand-name, .breadcrumbs, .header-link:nth-of-type(2) { display: none; }
+    .header-actions { gap: 0.1rem; min-width: 0; }
+    .header-link { padding: 0.4rem 0.5rem; }
+    .profile-link { max-width: 6rem; min-width: 0; border-color: transparent; }
   }
 </style>

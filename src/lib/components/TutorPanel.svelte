@@ -357,9 +357,9 @@
 <svelte:window onkeydown={onWindowKeydown} />
 
 {#if !open}
-  <button class="tutor-launcher" onclick={toggleOpen} title="Ask the AI tutor (Ctrl+I)">
+  <button class="tutor-launcher" class:tutor-launcher-coding={isCoding} onclick={toggleOpen} title="Ask the AI tutor (Ctrl+I)" aria-label="Ask the AI tutor">
     <span class="tutor-launcher-glyph">✦</span>
-    Tutor
+    <span class="tutor-launcher-label">Tutor</span>
   </button>
 {:else}
   <aside class="tutor-panel" style="width: {width}px" aria-label="AI tutor">
@@ -531,15 +531,20 @@ OPENROUTER_MODEL={config.model}</pre>
 {/if}
 
 <style>
+  /* A slim vertical tab at mid-height on the right edge. Pinned to the bottom
+     corner it sat on top of whatever ended a page (a reading's "Next" link, a
+     quiz's last answer on a phone); here it lives in the page gutter. */
   .tutor-launcher {
     position: fixed;
     right: 0;
-    bottom: 4.5rem;
+    top: 50%;
+    transform: translateY(-50%);
+    writing-mode: vertical-rl;
     z-index: 60;
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-    padding: 0.5rem 0.8rem;
+    padding: 0.75rem 0.3rem;
     border: 1px solid rgb(var(--jc-slate-700));
     border-right: none;
     border-radius: 8px 0 0 8px;
@@ -558,6 +563,18 @@ OPENROUTER_MODEL={config.model}</pre>
   }
   .tutor-launcher-glyph {
     color: rgb(var(--jc-blue-400));
+  }
+  /* Coding pages run the editor edge to edge, so mid-height would sit on the
+     code. Low on the right is the output console's empty end instead. */
+  .tutor-launcher-coding {
+    top: auto;
+    bottom: 4.5rem;
+    transform: none;
+  }
+  @media (max-width: 640px) {
+    /* Phones have a ~16px gutter: show the glyph only. */
+    .tutor-launcher { padding: 0.6rem 0.15rem; }
+    .tutor-launcher-label { display: none; }
   }
 
   .tutor-panel {
@@ -660,7 +677,7 @@ OPENROUTER_MODEL={config.model}</pre>
     white-space: nowrap;
   }
   .tutor-scope-note {
-    color: #4b5b70;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.65rem;
   }
 
@@ -762,7 +779,7 @@ OPENROUTER_MODEL={config.model}</pre>
     line-height: 1.6;
     padding: 0.5rem 0.65rem;
     background: rgb(var(--jc-line2));
-    border: 1px solid #24344d;
+    border: 1px solid rgb(var(--jc-slate-700));
     border-radius: 6px;
   }
   .tutor-markdown {
@@ -780,8 +797,8 @@ OPENROUTER_MODEL={config.model}</pre>
     margin: 0 0 0.15rem;
     padding: 0.35rem 0.5rem;
     list-style: none;
-    border-left: 2px solid #24344d;
-    background: #121722;
+    border-left: 2px solid rgb(var(--jc-slate-700));
+    background: rgb(var(--jc-panel));
     border-radius: 0 4px 4px 0;
   }
   .tutor-step {
@@ -793,7 +810,7 @@ OPENROUTER_MODEL={config.model}</pre>
     line-height: 1.5;
   }
   .tutor-step-mark {
-    color: #3f8f5f;
+    color: rgb(var(--jc-green-500));
     font-size: 0.62rem;
     width: 0.7rem;
     flex-shrink: 0;
@@ -825,7 +842,7 @@ OPENROUTER_MODEL={config.model}</pre>
     padding: 0.5rem 0.65rem;
     border: 1px solid rgb(var(--jc-red-900));
     border-radius: 6px;
-    background: #2a0e0e;
+    background: rgb(var(--jc-red-500) / 0.1);
     color: rgb(var(--jc-red-300));
     font-size: 0.75rem;
     line-height: 1.5;
@@ -845,7 +862,7 @@ OPENROUTER_MODEL={config.model}</pre>
     cursor: pointer;
   }
   .tutor-retry:hover:not(:disabled) {
-    background: #451414;
+    background: rgb(var(--jc-red-500) / 0.2);
   }
   .tutor-retry:disabled {
     opacity: 0.4;
@@ -909,7 +926,7 @@ OPENROUTER_MODEL={config.model}</pre>
     gap: 0.5rem;
   }
   .tutor-composer-hint {
-    color: #3f4b5e;
+    color: rgb(var(--jc-slate-500));
     font-size: 0.65rem;
   }
   .tutor-send {

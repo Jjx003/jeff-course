@@ -235,7 +235,7 @@
     {:else}
       <section class="panel results">
         <div class="eyebrow">Session complete</div>
-        <h2>{reviewed} reviews</h2>
+        <h2>{reviewed} {reviewed === 1 ? 'review' : 'reviews'}</h2>
         <p>{tallies.again} again · {tallies.hard} hard · {tallies.good} good · {tallies.easy} easy</p>
         <div class="button-row">
           <a class="cta-primary" href="/review" data-sveltekit-reload>Reload queue</a>

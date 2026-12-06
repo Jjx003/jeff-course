@@ -8,7 +8,7 @@
   }
 
   interface Props {
-    data: { users: User[]; currentUserId: string | null };
+    data: { users: User[]; currentUserId: string | null; created: string | null };
     form?: { name?: string; error?: string; ok?: boolean };
   }
 
@@ -34,6 +34,12 @@
                 {#if user.id === data.currentUserId}<span class="ml-2 text-xs text-accent-300">Current</span>{/if}
               </p>
             </div>
+            {#if user.id !== data.currentUserId}
+              <form method="POST" action="/auth/sign-in?next=%2Ftracks">
+                <input type="hidden" name="userId" value={user.id} />
+                <button class="btn-ghost px-3 py-1.5 text-xs" type="submit" aria-label={`Switch to ${user.name}`}>Switch</button>
+              </form>
+            {/if}
           </div>
         {/each}
       </div>
@@ -43,8 +49,10 @@
         <h2 class="mb-4 text-sm font-semibold text-slate-100">Add profile</h2>
         {#if form?.error}
           <p class="mb-4 rounded border border-rose-900 bg-rose-950/40 px-3 py-2 text-sm text-rose-200">{form.error}</p>
-        {:else if form?.ok}
-          <p class="mb-4 rounded border border-emerald-900 bg-emerald-950/30 px-3 py-2 text-sm text-emerald-200">Profile created.</p>
+        {:else if data.created}
+          <p class="mb-4 rounded border border-emerald-900 bg-emerald-950/30 px-3 py-2 text-sm text-emerald-200">
+            Profile "{data.created}" created. Use Switch to start learning as them.
+          </p>
         {/if}
 
         <label class="mb-5 block text-sm font-medium text-slate-300">

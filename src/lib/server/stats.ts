@@ -357,8 +357,8 @@ function evalAchievement(id: AchievementId, ctx: AchievementContext): Achievemen
       let bestCount = 0;
       let bestTotal = 0;
       for (const t of ctx.tracks) {
-        const codingProblems = t.problems.filter((p) => p.type === 'coding');
-        const readings = t.problems.filter((p) => isNonCodingType(p.type));
+        const codingProblems = t.problems.filter((p) => !p.optional && p.type === 'coding');
+        const readings = t.problems.filter((p) => !p.optional && isNonCodingType(p.type));
         const total = codingProblems.length + readings.length;
         if (total === 0) continue;
         const solved =
@@ -721,7 +721,14 @@ export interface TrackLibrarySummary {
   completed: number;
   total: number;
   /** First unfinished core module in track order; null once the core is done. */
-  next: { slug: string; title: string; type: ModuleType; estimatedMinutes: number } | null;
+  next: {
+    slug: string;
+    title: string;
+    type: ModuleType;
+    estimatedMinutes: number;
+    /** 1-based position among the core modules, for "module 5 of 27". */
+    position: number;
+  } | null;
   /** Estimated minutes left across unfinished core modules. */
   remainingMinutes: number;
   /** Latest study heartbeat or completion in this track, or null if never touched. */
@@ -758,7 +765,7 @@ export async function getTrackLibrarySummaries(
     let completed = 0;
     let remainingMinutes = 0;
     let next: TrackLibrarySummary['next'] = null;
-    for (const p of core) {
+    for (const [i, p] of core.entries()) {
       const pid = `${t.slug}/${p.slug}`;
       const isDone = isNonCodingType(p.type)
         ? facts.readingCompletedAt.has(pid)
@@ -768,7 +775,7 @@ export async function getTrackLibrarySummaries(
         continue;
       }
       remainingMinutes += p.estimatedMinutes;
-      next ??= { slug: p.slug, title: p.title, type: p.type, estimatedMinutes: p.estimatedMinutes };
+      next ??= { slug: p.slug, title: p.title, type: p.type, estimatedMinutes: p.estimatedMinutes, position: i + 1 };
     }
     out[t.slug] = {
       completed,

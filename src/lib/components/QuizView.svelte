@@ -554,7 +554,7 @@
             </svg>
           </span>
           <span>
-            Quiz · {track.title} · Module {problem.order.toString().padStart(2, '0')}
+            {assessmentTitle} · {track.title} · Module {problem.order.toString().padStart(2, '0')}
           </span>
         </div>
         <h1 class="quiz-title">{problem.title}</h1>
@@ -785,7 +785,7 @@
                 Answer recorded. <kbd>Enter</kbd> {isLastQuestion ? 'to see results' : 'for next'}
               </span>
               <button class="cta-primary" onclick={nextQuestion}>
-                {isLastQuestion ? 'See results' : 'Next question ->'}
+                {isLastQuestion ? 'See results' : 'Next question →'}
               </button>
             </div>
           {/if}
@@ -1180,10 +1180,14 @@
     transition: transform 80ms ease, box-shadow 120ms ease, background 120ms ease;
   }
   .cta-primary:hover {
-    background: linear-gradient(180deg, #7077f3, #5b54ea);
+    background: linear-gradient(180deg, rgb(var(--jc-indigo-400)), rgb(var(--jc-indigo-600)));
     box-shadow: 0 1px 0 rgba(255, 255, 255, 0.1) inset, 0 8px 20px rgb(var(--jc-indigo-600) / 0.32);
   }
   .cta-primary:active { transform: translateY(1px); }
+  /* Paper inverts the shade ramp; keep white text on a dark fill there. */
+  :global([data-theme='paper']) .cta-primary {
+    background: linear-gradient(180deg, rgb(var(--jc-indigo-300)), rgb(var(--jc-indigo-200)));
+  }
 
   .cta-secondary {
     display: inline-flex;

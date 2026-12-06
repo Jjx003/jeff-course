@@ -9,7 +9,7 @@
 
   interface Props {
     data: { next: string; users: User[]; currentUserId: string | null };
-    form?: { error?: string };
+    form?: { error?: string; name?: string };
   }
 
   let { data, form }: Props = $props();
@@ -46,7 +46,15 @@
       {/each}
     </div>
 
-    <a class="manage-link" href="/auth/users">Manage profiles</a>
+    {#if data.currentUserId}
+      <a class="manage-link" href="/auth/users">Manage profiles</a>
+    {:else}
+      <form class="new-profile" method="POST" action={`/auth/sign-in?next=${encodeURIComponent(data.next)}`}>
+        <label for="new-profile-name">New here?</label>
+        <input id="new-profile-name" name="name" placeholder="Your name" autocomplete="name" required minlength="2" maxlength="40" value={form?.name ?? ''} />
+        <button class="manage-link" type="submit">Add profile</button>
+      </form>
+    {/if}
   </section>
 </main>
 
@@ -154,6 +162,30 @@
   }
   .manage-link:hover {
     border-color: rgb(var(--jc-slate-400));
-    color: #fff;
+    color: rgb(var(--jc-slate-50));
+  }
+  button.manage-link {
+    margin-top: 0;
+    background: none;
+    cursor: pointer;
+  }
+  .new-profile {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    margin-top: 2.75rem;
+    font-size: 0.85rem;
+    color: rgb(var(--jc-slate-400));
+  }
+  .new-profile input {
+    min-width: 0;
+    width: 12rem;
+    padding: 0.5rem 0.7rem;
+    border: 1px solid rgb(var(--jc-slate-600));
+    border-radius: 6px;
+    background: rgb(var(--jc-slate-900));
+    color: rgb(var(--jc-slate-100));
   }
 </style>

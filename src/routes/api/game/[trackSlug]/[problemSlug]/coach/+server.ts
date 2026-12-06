@@ -216,7 +216,7 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return json({ error: `The coach could not respond: ${message}` }, { status: 502 });
+    return json({ error: `The coach could not respond. ${message}` }, { status: 502 });
   }
 
   const feedback = parseFeedback(text);

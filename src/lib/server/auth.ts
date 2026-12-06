@@ -52,6 +52,15 @@ export async function createUser(args: {
   if (name.length < 2 || name.length > 40) {
     throw new Error('Name must be 2-40 characters.');
   }
+  // Names are how people pick themselves on the sign-in screen, so two that
+  // differ only in case would be indistinguishable there.
+  const clash = await dbAll<{ name: string }>(
+    'SELECT name FROM users WHERE lower(name) = lower(?) LIMIT 1',
+    [name]
+  );
+  if (clash.length > 0) {
+    throw new Error(`A profile named "${clash[0].name}" already exists.`);
+  }
   const id = args.useFirstUserId ? FIRST_USER_ID : randomUUID();
   const now = Date.now();
   await dbRun(
@@ -60,6 +69,14 @@ export async function createUser(args: {
     [id, name, args.role ?? 'learner', 'passwordless', now]
   );
   return { id, name, role: args.role ?? 'learner' };
+}
+
+/** Validation errors are written for people; anything else is a server fault. */
+export function profileError(err: unknown): string {
+  const message = err instanceof Error ? err.message : '';
+  if (/^(Name must|A profile named)/.test(message)) return message;
+  console.error('[auth] create profile failed:', err);
+  return 'Could not create that profile. Try a different name.';
 }
 
 export async function getUserById(id: string): Promise<AuthUser | null> {

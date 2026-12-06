@@ -199,7 +199,10 @@ export async function* streamChatCompletion(
 
   if (!res.ok || !res.body) {
     const detail = await res.text().catch(() => res.statusText);
-    throw new Error(`OpenRouter request failed (${res.status}): ${truncate(detail, 500)}`);
+    // The provider's body can carry account details and dashboard links; it
+    // belongs in the server log, not in front of a learner.
+    console.error(`[tutor] OpenRouter request failed (${res.status}): ${truncate(detail, 500)}`);
+    throw new Error(upstreamMessage(res.status, detail));
   }
 
   const reader = res.body.getReader();
@@ -254,6 +257,29 @@ export async function* streamChatCompletion(
     const calls = toolCalls.finish();
     if (calls.length > 0) yield { kind: 'tool-calls', calls };
   }
+}
+
+/** A learner-facing sentence for a failed upstream call. */
+export function upstreamMessage(status: number, detail = ''): string {
+  if (status === 401) {
+    return 'The AI service rejected the configured API key. Check OPENROUTER_API_KEY on the server.';
+  }
+  if (status === 402 || (status === 403 && /budget|credit|limit|quota/i.test(detail))) {
+    return 'The AI service account is out of credit or over its spending limit, so the AI features are paused. Everything else keeps working.';
+  }
+  if (status === 403) {
+    return 'The AI service refused the request (403). Check the API key and model settings on the server.';
+  }
+  if (status === 404) {
+    return 'The configured AI model was not found. Check OPENROUTER_MODEL on the server.';
+  }
+  if (status === 429) {
+    return 'The AI service is rate-limiting requests right now. Wait a moment and try again.';
+  }
+  if (status >= 500) {
+    return 'The AI service is having trouble right now. Try again in a minute.';
+  }
+  return `The AI service request failed (${status}). Try again, or check the server log.`;
 }
 
 function truncate(text: string, max: number): string {

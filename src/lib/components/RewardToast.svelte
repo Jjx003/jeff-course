@@ -30,6 +30,8 @@
     visible = true;
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = setTimeout(() => { visible = false; }, opts.durationMs ?? 3200);
+    // Every reward means the learner's totals moved; the header pill listens.
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('jc-progress'));
   }
 </script>
 

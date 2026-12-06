@@ -9,18 +9,32 @@
    */
   import { onMount } from 'svelte';
   import { browser } from '$app/environment';
+  import { afterNavigate } from '$app/navigation';
   import type { StatsSummary } from '$lib/types/gamification.js';
 
   let summary = $state<StatsSummary | null>(null);
 
-  onMount(async () => {
-    if (!browser) return;
+  async function refresh() {
     try {
       const { statsService } = await import('$lib/services/index.js');
       summary = await statsService.getSummary();
     } catch {
       summary = null;
     }
+  }
+
+  // The header outlives page navigations, so a single load on mount goes
+  // stale the moment a module grants points. Refresh on every reward toast
+  // (`jc-progress`) and after each client-side navigation.
+  afterNavigate(() => {
+    if (browser) void refresh();
+  });
+
+  onMount(() => {
+    if (!browser) return;
+    const onProgress = () => void refresh();
+    window.addEventListener('jc-progress', onProgress);
+    return () => window.removeEventListener('jc-progress', onProgress);
   });
 </script>
 

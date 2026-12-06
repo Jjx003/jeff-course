@@ -13,7 +13,7 @@
    *     fetches.
    */
 
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { browser } from '$app/environment';
 
   import Header from '$lib/components/Header.svelte';
@@ -34,7 +34,7 @@
   // We snapshot `data.initial` into a local `$state` array so polling can
   // mutate it in place. SvelteKit only re-runs the load function on a
   // navigation, so capturing the initial value here is intentional.
-  const initialSessions: SessionRecord[] = data.initial ?? [];
+  const initialSessions: SessionRecord[] = untrack(() => data.initial ?? []);
   let sessions = $state<SessionRecord[]>(initialSessions);
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let clockTimer: ReturnType<typeof setInterval> | null = null;

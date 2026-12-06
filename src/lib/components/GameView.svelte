@@ -230,9 +230,36 @@
   let sessionIndex = $state(0);
   let sessionResults = $state<Array<{ scenarioId: string; verdict: 'best' | 'ok' | 'bad' }>>([]);
 
+  /** Re-rolled at each session start so option order differs between runs. */
+  let shuffleSeed = $state(1);
+
+  /**
+   * Authors list the best line first, so the options are shuffled for display
+   * (otherwise "always pick option 1" masters every table). The order is a
+   * pure function of the seed, the scenario and its queue slot, so it stays
+   * put across re-renders. Attempts are recorded by action text, not index.
+   */
+  function shuffledOptions<T>(options: T[], key: string): T[] {
+    let h = shuffleSeed >>> 0;
+    for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 2654435761) >>> 0;
+    const out = [...options];
+    for (let i = out.length - 1; i > 0; i--) {
+      h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0;
+      h = (h ^ (h >>> 13)) >>> 0; // `^` yields a signed int; keep it unsigned
+      const j = h % (i + 1);
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+
   let currentScenario = $derived.by<GameScenario | null>(() => {
     const id = sessionQueue[sessionIndex];
-    return scenarios.find((s) => s.id === id) ?? null;
+    const s = scenarios.find((sc) => sc.id === id);
+    if (!s) return null;
+    return {
+      ...s,
+      decision: { ...s.decision, options: shuffledOptions(s.decision.options, `${s.id}:${sessionIndex}`) }
+    };
   });
 
   // ── Per-scenario state ────────────────────────────────────────────────
@@ -357,6 +384,7 @@
   function startSession(newMode: Mode) {
     if (scenarios.length === 0) return;
     mode = newMode;
+    shuffleSeed = (Math.random() * 2 ** 32) >>> 0;
     sessionQueue = newMode === 'learn' ? scenarios.map((s) => s.id) : buildSpacedQueue();
     if (sessionQueue.length === 0) sessionQueue = scenarios.map((s) => s.id);
     sessionIndex = 0;
@@ -403,6 +431,7 @@
       return;
     }
     const raw = (checkInputs[i] ?? '').trim().replace(/[%$,]/g, '');
+    if (raw === '') return;
     const value = Number(raw);
     if (!Number.isFinite(value)) return;
     const tolerance = step.check.tolerance ?? 0;
@@ -506,11 +535,45 @@
   }
 
   // ── Display helpers ───────────────────────────────────────────────────
-  const VERDICT_LABEL: Record<string, string> = {
-    best: 'Best line',
-    ok: 'Playable',
-    bad: 'Costly'
-  };
+  /**
+   * Verdict wording per variant. Poker talks in money, chess in lines; the
+   * critique table is diagnosing a drawing, where "well played" and "costs
+   * money" make no sense.
+   */
+  let verdictCopy = $derived(
+    variant === 'geometry'
+      ? {
+          label: { best: 'Right diagnosis', ok: 'Partly right', bad: 'Misdiagnosis' } as Record<string, string>,
+          best: 'Right diagnosis.',
+          ok: 'Partly right, but there was a sharper diagnosis.',
+          bad: 'That is not the fault in this drawing.',
+          bestPrefix: 'The fault',
+          tallyOk: 'partly right',
+          tallyBad: 'missed',
+          comeBack: 'Missed faults come back sooner'
+        }
+      : variant === 'chess'
+        ? {
+            label: { best: 'Best move', ok: 'Playable', bad: 'Mistake' } as Record<string, string>,
+            best: 'Well played.',
+            ok: 'Playable, but there was a better move.',
+            bad: 'That move gives something away.',
+            bestPrefix: 'Best move',
+            tallyOk: 'playable',
+            tallyBad: 'mistakes',
+            comeBack: 'Mistakes come back sooner'
+          }
+        : {
+            label: { best: 'Best line', ok: 'Playable', bad: 'Costly' } as Record<string, string>,
+            best: 'Well played.',
+            ok: 'Playable, but there was a better line.',
+            bad: 'That line costs money.',
+            bestPrefix: 'Best line',
+            tallyOk: 'playable',
+            tallyBad: 'costly',
+            comeBack: 'Costly lines come back sooner'
+          }
+  );
 
   function patternName(id: string): string {
     return patternById.get(id)?.name ?? id;
@@ -797,6 +860,7 @@
                             type="text"
                             inputmode={typeof step.check.answer === 'string' ? 'text' : 'decimal'}
                             placeholder="?"
+                            aria-label="Your answer"
                             bind:value={checkInputs[i]}
                             disabled={status === 'right' || status === 'revealed'}
                             onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submitCheck(i); } }}
@@ -886,7 +950,7 @@
                 <InlineMarkdown content={currentScenario.decision.prompt} />
               </div>
               <div class="decision-options">
-                {#each currentScenario.decision.options as option, i}
+                {#each currentScenario.decision.options as option, i (option.action)}
                   {@const chosen = chosenIndex === i}
                   {@const revealed = isAnswered}
                   <button
@@ -905,7 +969,7 @@
                     <span class="option-action">{option.action}</span>
                     {#if revealed && (chosen || option.verdict === 'best')}
                       <span class="option-verdict option-verdict-{option.verdict}">
-                        {VERDICT_LABEL[option.verdict]}
+                        {verdictCopy.label[option.verdict]}
                       </span>
                     {/if}
                   </button>
@@ -921,17 +985,17 @@
                 >
                   <div class="why-label">
                     {chosenOption.verdict === 'best'
-                      ? 'Well played.'
+                      ? verdictCopy.best
                       : chosenOption.verdict === 'ok'
-                        ? 'Playable — but there was a better line.'
-                        : 'That line costs money.'}
+                        ? verdictCopy.ok
+                        : verdictCopy.bad}
                   </div>
                   <MarkdownRenderer content={chosenOption.why} variant="compact" />
                   {#if chosenOption.verdict !== 'best'}
                     {@const best = currentScenario.decision.options.find((o) => o.verdict === 'best')}
                     {#if best}
                       <div class="why-best-line">
-                        <span class="why-best-label">Best line: {best.action}</span>
+                        <span class="why-best-label">{verdictCopy.bestPrefix}: {best.action}</span>
                         <MarkdownRenderer content={best.why} variant="compact" />
                       </div>
                     {/if}
@@ -1026,8 +1090,8 @@
               <div class="done-eyebrow">Session complete</div>
               <div class="done-score">
                 <span class="done-tally done-tally-best">{sessionTally.best} best</span>
-                <span class="done-tally done-tally-ok">{sessionTally.ok} playable</span>
-                <span class="done-tally done-tally-bad">{sessionTally.bad} costly</span>
+                <span class="done-tally done-tally-ok">{sessionTally.ok} {verdictCopy.tallyOk}</span>
+                <span class="done-tally done-tally-bad">{sessionTally.bad} {verdictCopy.tallyBad}</span>
               </div>
               <p class="done-sub">
                 {#if isComplete}
@@ -1037,7 +1101,7 @@
                   mode is where {copy.unitPlural} get checked off, cold.
                 {:else if progress}
                   {progress.learned}/{progress.totalScenarios} {copy.unitPlural} mastered so far.
-                  Costly lines come back sooner — that's the schedule working.
+                  {verdictCopy.comeBack} — that's the schedule working.
                 {/if}
               </p>
             </div>
@@ -1170,8 +1234,8 @@
     text-align: center;
   }
   .stat-card-due {
-    border-color: rgba(240, 180, 69, 0.4);
-    background: rgba(240, 180, 69, 0.06);
+    border-color: rgb(var(--jc-amber-400) / 0.4);
+    background: rgb(var(--jc-amber-400) / 0.06);
   }
   .stat-value {
     font-size: 1.4rem;
@@ -1211,8 +1275,8 @@
     align-items: flex-start;
     gap: 0.45rem;
     text-align: left;
-    background: linear-gradient(180deg, rgba(29, 107, 70, 0.12), rgb(var(--jc-panel)) 70%);
-    border: 1px solid #22443a;
+    background: linear-gradient(180deg, rgb(var(--jc-emerald-700) / 0.12), rgb(var(--jc-panel)) 70%);
+    border: 1px solid rgb(var(--jc-emerald-700) / 0.45);
     border-radius: 14px;
     padding: 1.1rem 1.1rem 1rem;
     cursor: pointer;
@@ -1220,8 +1284,8 @@
   }
   .mode-card:hover:not(:disabled) {
     transform: translateY(-2px);
-    border-color: #2f7c5a;
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+    border-color: rgb(var(--jc-emerald-600));
+    box-shadow: 0 10px 24px rgb(var(--jc-bg0) / 0.35);
   }
   .mode-card-disabled {
     opacity: 0.55;
@@ -1434,8 +1498,8 @@
     width: 28px;
     height: 28px;
     border-radius: 999px;
-    background: linear-gradient(160deg, #1d6b46, #0d3d2c);
-    color: #a7f3c9;
+    background: linear-gradient(160deg, rgb(var(--jc-emerald-700)), rgb(var(--jc-emerald-900)));
+    color: rgb(var(--jc-emerald-200));
     font-size: 0.9rem;
     flex-shrink: 0;
   }
@@ -1904,10 +1968,10 @@
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
-    background: linear-gradient(180deg, #22a05a, #178048);
+    background: linear-gradient(180deg, rgb(var(--jc-green-600)), rgb(var(--jc-green-700)));
     color: #fff;
     border: 1px solid rgb(var(--jc-green-500) / 0.4);
-    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 6px 16px rgba(23, 128, 72, 0.28);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 6px 16px rgb(var(--jc-green-700) / 0.28);
     padding: 0.6rem 1.1rem;
     border-radius: 8px;
     font-weight: 600;
@@ -1916,9 +1980,13 @@
     transition: transform 80ms ease, box-shadow 120ms ease;
   }
   .cta-primary:hover:not(:disabled) {
-    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.1) inset, 0 8px 20px rgba(23, 128, 72, 0.36);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.1) inset, 0 8px 20px rgb(var(--jc-green-700) / 0.36);
   }
   .cta-primary:active { transform: translateY(1px); }
+  /* Paper inverts the shade ramp; keep white text on a dark fill there. */
+  :global([data-theme='paper']) .cta-primary {
+    background: linear-gradient(180deg, rgb(var(--jc-green-300)), rgb(var(--jc-green-200)));
+  }
   .cta-primary:disabled { opacity: 0.55; cursor: not-allowed; }
 
   .cta-secondary {
@@ -1936,7 +2004,7 @@
     cursor: pointer;
     transition: border-color 120ms ease, background 120ms ease;
   }
-  .cta-secondary:hover { border-color: rgb(var(--jc-green-400)); background: #16211b; }
+  .cta-secondary:hover { border-color: rgb(var(--jc-green-400)); background: rgb(var(--jc-green-500) / 0.08); }
 
   .kbd-hint {
     font-size: 0.72rem;

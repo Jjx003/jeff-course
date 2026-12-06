@@ -1,11 +1,12 @@
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import { createUser, listUsers } from '$lib/server/auth.js';
+import { createUser, listUsers, profileError } from '$lib/server/auth.js';
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, url }) => {
   return {
     users: await listUsers(),
-    currentUserId: locals.user?.id ?? null
+    currentUserId: locals.user?.id ?? null,
+    created: url.searchParams.get('created')
   };
 };
 
@@ -13,12 +14,13 @@ export const actions: Actions = {
   create: async ({ request }) => {
     const form = await request.formData();
     const name = String(form.get('name') ?? '');
+    let created;
     try {
-      await createUser({ name, role: 'learner' });
+      created = await createUser({ name, role: 'learner' });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Could not create profile.';
-      return fail(400, { name, error: message });
+      return fail(400, { name, error: profileError(err) });
     }
-    return { ok: true };
+    // Redirect so a refresh doesn't re-post the form.
+    throw redirect(303, `/auth/users?created=${encodeURIComponent(created.name)}`);
   }
 };

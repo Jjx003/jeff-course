@@ -11,7 +11,7 @@
    * All persistence (drafts, run history, submissions) is handled client-side
    * via the service layer. The server only supplies static course content.
    */
-  import { onDestroy, onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { browser } from '$app/environment';
   import { beforeNavigate } from '$app/navigation';
 
@@ -502,7 +502,7 @@
   // changes, so onMount only runs once. Without this effect, the Monaco
   // editor keeps the previous problem's starter code, and the run/submit
   // panels show stale results when the user clicks Prev/Next.
-  let lastSeenProblemId = $state(problemId);
+  let lastSeenProblemId = $state(untrack(() => problemId));
   $effect(() => {
     if (problemId === lastSeenProblemId) return;
     lastSeenProblemId = problemId;
