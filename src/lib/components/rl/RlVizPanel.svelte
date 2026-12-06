@@ -46,6 +46,10 @@
   });
 
   let lastNote = $derived(viz.notes.length ? viz.notes[viz.notes.length - 1] : null);
+
+  // `curves` alone is used by measurement labs (GPU benchmarks) as well as
+  // training labs, so its wording avoids talking about agents and training.
+  let measuring = $derived(renderer === 'curves');
 </script>
 
 <div class="viz-panel">
@@ -53,11 +57,18 @@
     <div class="viz-empty">
       <div class="viz-empty-icon">⚗</div>
       <p class="viz-empty-title">
-        {running ? 'Waiting for telemetry…' : 'This lab visualizes training live.'}
+        {running
+          ? 'Waiting for telemetry…'
+          : measuring
+            ? 'This lab charts its measurements live.'
+            : 'This lab visualizes training live.'}
       </p>
       <p class="viz-empty-body">
         {#if running}
           The visualization appears as soon as your program announces its environment.
+        {:else if measuring}
+          Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> (or Run) and come back to this tab — each series
+          your program measures is charted here as the points arrive.
         {:else}
           Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> (or Run) and come back to this tab — learning curves,
           the environment, and your agent's behaviour render here while the code trains.
@@ -68,7 +79,7 @@
     <div class="viz-head">
       <span class="viz-env">{String(viz.run.env)}</span>
       {#if running}
-        <span class="viz-live"><span class="viz-live-dot"></span> training</span>
+        <span class="viz-live"><span class="viz-live-dot"></span> {measuring ? 'running' : 'training'}</span>
       {/if}
       {#if lastNote}
         <span class="viz-note">{lastNote}</span>

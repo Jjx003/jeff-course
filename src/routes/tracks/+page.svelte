@@ -1,14 +1,109 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Header from '$lib/components/Header.svelte';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
+
+  type TrackT = PageData['enrolledTracks'][number];
+  type Summary = PageData['summaries'][string];
+  type Filter = 'all' | 'active' | 'new' | 'done';
+  type Sort = 'recent' | 'progress' | 'remaining' | 'title';
 
   const DIFFICULTY_BADGE: Record<string, string> = {
     beginner: 'badge-green',
     intermediate: 'badge-yellow',
     advanced: 'badge-red'
   };
+
+  const TYPE_LABEL: Record<string, string> = {
+    reading: 'Reading',
+    coding: 'Coding',
+    quiz: 'Quiz',
+    test: 'Test',
+    drill: 'Drill',
+    flashcards: 'Flashcards',
+    game: 'Practice table',
+    construction: 'Construction'
+  };
+
+  const FILTERS: { id: Filter; label: string }[] = [
+    { id: 'all', label: 'All' },
+    { id: 'active', label: 'In progress' },
+    { id: 'new', label: 'Not started' },
+    { id: 'done', label: 'Finished' }
+  ];
+
+  const SORTS: { id: Sort; label: string }[] = [
+    { id: 'recent', label: 'Recently studied' },
+    { id: 'progress', label: 'Most progress' },
+    { id: 'remaining', label: 'Least time left' },
+    { id: 'title', label: 'A–Z' }
+  ];
+
+  const PREFS_KEY = 'jc-library-view';
+  let filter = $state<Filter>('all');
+  let sort = $state<Sort>('recent');
+  let query = $state('');
+  let now = $state(Date.now());
+
+  onMount(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}');
+      if (FILTERS.some((f) => f.id === saved.filter)) filter = saved.filter;
+      if (SORTS.some((s) => s.id === saved.sort)) sort = saved.sort;
+    } catch {
+      /* storage unavailable; defaults are fine */
+    }
+    now = Date.now();
+  });
+
+  function savePrefs(): void {
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify({ filter, sort }));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const EMPTY: Summary = { completed: 0, total: 0, next: null, remainingMinutes: 0, lastActiveAt: null };
+  function summaryOf(slug: string): Summary {
+    return data.summaries[slug] ?? EMPTY;
+  }
+
+  function statusOf(s: Summary): Exclude<Filter, 'all'> {
+    if (s.total > 0 && s.completed === s.total) return 'done';
+    // Opening a module logs study time, so only a finished module counts as started.
+    if (s.completed > 0) return 'active';
+    return 'new';
+  }
+
+  function ratioOf(s: Summary): number {
+    return s.total === 0 ? 0 : s.completed / s.total;
+  }
+
+  function hoursLabel(minutes: number): string {
+    if (minutes < 60) return `${Math.max(1, Math.round(minutes))} min`;
+    const hours = minutes / 60;
+    return `${hours < 10 ? Math.round(hours * 10) / 10 : Math.round(hours)}h`;
+  }
+
+  function agoLabel(at: number | null): string {
+    if (!at) return 'Not started';
+    const mins = Math.max(0, (now - at) / 60000);
+    if (mins < 60) return 'Just now';
+    const hours = mins / 60;
+    if (hours < 24) return `${Math.floor(hours)}h ago`;
+    const days = Math.floor(hours / 24);
+    if (days === 1) return 'Yesterday';
+    if (days < 7) return `${days}d ago`;
+    if (days < 60) return `${Math.floor(days / 7)}w ago`;
+    return `${Math.floor(days / 30)}mo ago`;
+  }
+
+  function continueHref(track: TrackT, s: Summary): string {
+    return s.next ? `/tracks/${track.slug}/problems/${s.next.slug}` : `/tracks/${track.slug}`;
+  }
 
   /** Optional modules are counted separately so this agrees with the "x / y" a
    *  track shows once you enrol, which excludes them. */
@@ -18,17 +113,8 @@
     return optional === 0 ? `${core} modules` : `${core} modules + ${optional} optional`;
   }
 
-  function progressOf(slug: string): { completed: number; total: number } {
-    return data.progressBySlug[slug] ?? { completed: 0, total: 0 };
-  }
-
-  function trackMinutes(track: PageData['enrolledTracks'][number]): number {
+  function totalMinutes(track: TrackT): number {
     return track.problems.reduce((sum, problem) => sum + problem.estimatedMinutes, 0);
-  }
-
-  function hoursLabel(track: PageData['enrolledTracks'][number]): string {
-    const hours = trackMinutes(track) / 60;
-    return `${Math.round(hours * 10) / 10}h`;
   }
 
   function confirmPause(event: SubmitEvent, title: string): void {
@@ -36,6 +122,66 @@
       event.preventDefault();
     }
   }
+
+  let counts = $derived.by(() => {
+    const c: Record<Filter, number> = { all: 0, active: 0, new: 0, done: 0 };
+    for (const t of data.enrolledTracks) {
+      c.all++;
+      c[statusOf(summaryOf(t.slug))]++;
+    }
+    return c;
+  });
+
+  let totalRemaining = $derived(
+    data.enrolledTracks.reduce((sum, t) => sum + summaryOf(t.slug).remainingMinutes, 0)
+  );
+
+  /** The most recently touched course that still has a next module. */
+  let resume = $derived.by(() => {
+    let best: TrackT | null = null;
+    let bestAt = 0;
+    for (const t of data.enrolledTracks) {
+      const s = summaryOf(t.slug);
+      if (s.next && s.lastActiveAt && s.lastActiveAt > bestAt) {
+        best = t;
+        bestAt = s.lastActiveAt;
+      }
+    }
+    return best;
+  });
+
+  let visibleTracks = $derived.by(() => {
+    const rows = data.enrolledTracks
+      .map((track) => ({ track, s: summaryOf(track.slug) }))
+      .filter(({ s }) => filter === 'all' || statusOf(s) === filter);
+    const byTitle = (a: TrackT, b: TrackT) => a.title.localeCompare(b.title);
+    rows.sort((a, b) => {
+      // Finished courses sink under every sort except A–Z; they need no attention.
+      if (sort !== 'title') {
+        const sink = Number(statusOf(a.s) === 'done') - Number(statusOf(b.s) === 'done');
+        if (sink !== 0) return sink;
+      }
+      switch (sort) {
+        case 'recent':
+          return (b.s.lastActiveAt ?? 0) - (a.s.lastActiveAt ?? 0) || byTitle(a.track, b.track);
+        case 'progress':
+          return ratioOf(b.s) - ratioOf(a.s) || byTitle(a.track, b.track);
+        case 'remaining':
+          return a.s.remainingMinutes - b.s.remainingMinutes || byTitle(a.track, b.track);
+        default:
+          return byTitle(a.track, b.track);
+      }
+    });
+    return rows;
+  });
+
+  let filteredCatalog = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return data.availableTracks;
+    return data.availableTracks.filter((t) =>
+      [t.title, t.description, ...t.tags].some((field) => field.toLowerCase().includes(q))
+    );
+  });
 </script>
 
 <Header crumbs={[{ label: 'Courses' }]} />
@@ -45,7 +191,15 @@
     <div>
       <p class="kicker">Your learning</p>
       <h1>My courses</h1>
-      <p>Keep the courses you are actively studying close at hand.</p>
+      {#if data.enrolledTracks.length > 0}
+        <p>
+          {counts.all} enrolled · {counts.active} in progress{totalRemaining > 0
+            ? ` · about ${hoursLabel(totalRemaining)} of study left`
+            : ''}
+        </p>
+      {:else}
+        <p>Keep the courses you are actively studying close at hand.</p>
+      {/if}
     </div>
     <a href="#discover" class="browse-link">Discover courses</a>
   </section>
@@ -60,35 +214,92 @@
       <a href="#discover" class="btn-primary">Browse courses</a>
     </section>
   {:else}
-    <section class="enrolled-grid" aria-label="Enrolled courses">
-      {#each data.enrolledTracks as track}
-        {@const progress = progressOf(track.slug)}
-        {@const ratio = progress.total === 0 ? 0 : progress.completed / progress.total}
-        <article class="course-card">
-          <a href="/tracks/{track.slug}" class="course-card-link">
-            <div class="card-topline">
-              <span class="badge {DIFFICULTY_BADGE[track.difficulty] ?? 'badge-blue'}">{track.difficulty}</span>
-              <span>{progress.completed} / {progress.total} modules</span>
+    {#if resume}
+      {@const s = summaryOf(resume.slug)}
+      <a class="resume-card" href={continueHref(resume, s)}>
+        <div class="resume-copy">
+          <p class="resume-kicker">Pick up where you left off · {agoLabel(s.lastActiveAt)}</p>
+          <p class="resume-course">{resume.title}</p>
+          <h2>{s.next?.title}</h2>
+          <p class="resume-meta">
+            {TYPE_LABEL[s.next?.type ?? ''] ?? s.next?.type} · {s.next?.estimatedMinutes} min
+            · module {s.completed + 1} of {s.total}
+          </p>
+        </div>
+        <span class="resume-action">Continue <span aria-hidden="true">&rarr;</span></span>
+        <div class="progress-track resume-progress"><span style="width: {ratioOf(s) * 100}%"></span></div>
+      </a>
+    {/if}
+
+    <div class="toolbar">
+      <div class="filters" role="tablist" aria-label="Filter courses">
+        {#each FILTERS as f}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === f.id}
+            class="filter-chip"
+            class:active={filter === f.id}
+            disabled={f.id !== 'all' && counts[f.id] === 0}
+            onclick={() => { filter = f.id; savePrefs(); }}
+          >
+            {f.label} <span class="chip-count">{counts[f.id]}</span>
+          </button>
+        {/each}
+      </div>
+      <label class="sort">
+        <span>Sort</span>
+        <select bind:value={sort} onchange={savePrefs}>
+          {#each SORTS as s}<option value={s.id}>{s.label}</option>{/each}
+        </select>
+      </label>
+    </div>
+
+    <section class="course-list" aria-label="Enrolled courses">
+      {#each visibleTracks as { track, s } (track.slug)}
+        {@const status = statusOf(s)}
+        {@const ratio = ratioOf(s)}
+        <article class="course-row" class:done={status === 'done'}>
+          <a href="/tracks/{track.slug}" class="row-main">
+            <div class="row-title">
+              <h2>{track.title}</h2>
+              <span class="diff-dot {DIFFICULTY_BADGE[track.difficulty] ?? 'badge-blue'}" title={track.difficulty}>
+                {track.difficulty}
+              </span>
             </div>
-            <h2>{track.title}</h2>
-            <p>{track.description}</p>
-            <div class="progress-track" aria-label="{Math.round(ratio * 100)}% complete">
-              <span style="width: {ratio * 100}%"></span>
+            <p class="row-next">
+              {#if status === 'done'}
+                Finished · all {s.total} core modules complete
+              {:else if s.next}
+                <span class="next-label">{status === 'new' ? 'Start with' : 'Next'}</span>
+                {s.next.title}
+              {/if}
+            </p>
+            <div class="row-progress">
+              <div class="progress-track"><span style="width: {ratio * 100}%"></span></div>
+              <span class="row-count">{s.completed}/{s.total}</span>
             </div>
           </a>
-          <div class="card-footer">
-            <div class="card-footer-meta">
-              <span>{hoursLabel(track)} total</span>
-              <form method="POST" action="?/unenroll" onsubmit={(event) => confirmPause(event, track.title)}>
-                <input type="hidden" name="trackSlug" value={track.slug} />
-                <button class="pause-button" type="submit">Pause</button>
-              </form>
-            </div>
-            <a href="/tracks/{track.slug}" class="course-action">
-              {progress.completed > 0 ? 'Continue' : 'Start course'} <span aria-hidden="true">&rarr;</span>
+          <div class="row-side">
+            <span class="row-when">{agoLabel(s.lastActiveAt)}</span>
+            <span class="row-left">
+              {status === 'done' ? hoursLabel(totalMinutes(track)) + ' total' : hoursLabel(s.remainingMinutes) + ' left'}
+            </span>
+          </div>
+          <div class="row-actions">
+            <a href={continueHref(track, s)} class="row-go" class:quiet={status === 'done'}>
+              {status === 'done' ? 'Review' : status === 'new' ? 'Start' : 'Continue'}
             </a>
+            <form method="POST" action="?/unenroll" onsubmit={(event) => confirmPause(event, track.title)}>
+              <input type="hidden" name="trackSlug" value={track.slug} />
+              <button class="pause-button" type="submit" title="Pause — remove from My courses, keep progress">
+                Pause
+              </button>
+            </form>
           </div>
         </article>
+      {:else}
+        <p class="catalog-empty list-empty">No courses match this filter.</p>
       {/each}
     </section>
   {/if}
@@ -105,8 +316,17 @@
     {#if data.availableTracks.length === 0}
       <p class="catalog-empty">You are enrolled in every available course.</p>
     {:else}
+      {#if data.availableTracks.length > 5}
+        <input
+          class="catalog-search"
+          type="search"
+          placeholder="Search by title, topic or tag"
+          aria-label="Search the catalog"
+          bind:value={query}
+        />
+      {/if}
       <div class="catalog-list">
-        {#each data.availableTracks as track}
+        {#each filteredCatalog as track (track.slug)}
           <article class="catalog-row">
             <a href="/tracks/{track.slug}" class="catalog-copy">
               <div class="catalog-title">
@@ -116,17 +336,19 @@
               <p>{track.description}</p>
               <div class="catalog-meta">
                 <span>{moduleCountLabel(track)}</span>
-                <span>{hoursLabel(track)}</span>
+                <span>{hoursLabel(totalMinutes(track))}</span>
                 {#each track.tags.slice(0, 2) as tag}<span>{tag}</span>{/each}
               </div>
             </a>
             <form method="POST" action="?/enroll">
               <input type="hidden" name="trackSlug" value={track.slug} />
               <button class="enroll-button" type="submit">
-                {progressOf(track.slug).completed > 0 ? 'Resume' : 'Enroll'}
+                {summaryOf(track.slug).completed > 0 ? 'Resume' : 'Enroll'}
               </button>
             </form>
           </article>
+        {:else}
+          <p class="catalog-empty list-empty">Nothing in the catalog matches “{query}”.</p>
         {/each}
       </div>
     {/if}
@@ -141,32 +363,73 @@
   h1, .discover-heading h2 { margin: 0; color: rgb(var(--jc-slate-50)); letter-spacing: -0.04em; }
   h1 { font-size: clamp(2rem, 4vw, 2.8rem); }
   .library-header p:last-child { margin: 0.6rem 0 0; color: rgb(var(--jc-slate-400)); font-size: 0.9rem; }
-  .browse-link { padding: 0.55rem 0.8rem; border: 1px solid rgb(var(--jc-slate-700)); border-radius: 8px; color: rgb(var(--jc-slate-300)); font-size: 0.78rem; font-weight: 650; text-decoration: none; }
+  .browse-link { padding: 0.55rem 0.8rem; border: 1px solid rgb(var(--jc-slate-700)); border-radius: 8px; color: rgb(var(--jc-slate-300)); font-size: 0.78rem; font-weight: 650; text-decoration: none; white-space: nowrap; }
   .empty-state { display: flex; align-items: center; gap: 1rem; padding: 1.4rem; border: 1px dashed rgb(var(--jc-slate-700)); border-radius: 13px; background: rgb(var(--jc-panel) / 0.65); }
   .empty-mark { display: grid; width: 42px; height: 42px; flex-shrink: 0; place-items: center; border-radius: 10px; background: rgb(var(--jc-blue-500) / 0.12); color: rgb(var(--jc-blue-400)); font-size: 1.35rem; }
   .empty-state div { flex: 1; }
   .empty-state h2 { margin: 0 0 0.25rem; color: rgb(var(--jc-slate-200)); font-size: 1rem; }
   .empty-state p { margin: 0; color: rgb(var(--jc-slate-500)); font-size: 0.8rem; }
-  .enrolled-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
-  .course-card { display: flex; min-height: 250px; flex-direction: column; padding: 1.4rem; border: 1px solid rgb(var(--jc-slate-700) / 0.68); border-radius: 13px; background: rgb(var(--jc-panel) / 0.82); color: inherit; transition: 150ms ease; }
-  .course-card:hover { transform: translateY(-2px); border-color: rgb(var(--jc-blue-400) / 0.55); background: rgb(var(--jc-bg6) / 0.95); }
-  .course-card-link { display: flex; min-height: 0; flex: 1; flex-direction: column; color: inherit; text-decoration: none; }
-  .card-topline, .card-footer, .catalog-meta { display: flex; align-items: center; gap: 0.65rem; color: rgb(var(--jc-slate-500)); font-size: 0.72rem; }
-  .card-topline { justify-content: space-between; }
-  .course-card-link h2 { margin: 1rem 0 0.55rem; color: rgb(var(--jc-slate-100)); font-size: 1.05rem; }
-  .course-card-link > p { display: -webkit-box; overflow: hidden; margin: 0; color: rgb(var(--jc-slate-400)); font-size: 0.82rem; line-height: 1.65; line-clamp: 3; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
-  .progress-track { height: 4px; margin-top: auto; overflow: hidden; border-radius: 999px; background: rgb(var(--jc-slate-800)); }
+
+  .progress-track { height: 4px; overflow: hidden; border-radius: 999px; background: rgb(var(--jc-slate-800)); }
   .progress-track span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, rgb(var(--jc-blue-600)), rgb(var(--jc-blue-400))); }
-  .card-footer { justify-content: space-between; padding-top: 0.9rem; }
-  .card-footer-meta { display: flex; align-items: center; gap: 0.65rem; }
-  .card-footer-meta form { display: flex; }
-  .course-action { color: rgb(var(--jc-blue-200)); font-weight: 700; text-decoration: none; }
-  .pause-button { padding: 0.25rem 0; border: 0; background: transparent; color: rgb(var(--jc-slate-500)); font: inherit; cursor: pointer; }
+
+  /* Resume hero */
+  .resume-card { position: relative; display: flex; align-items: center; gap: 1.5rem; margin-bottom: 1.75rem; padding: 1.3rem 1.4rem 1.6rem; overflow: hidden; border: 1px solid rgb(var(--jc-blue-400) / 0.35); border-radius: 13px; background: linear-gradient(135deg, rgb(var(--jc-blue-500) / 0.1), rgb(var(--jc-panel) / 0.85) 60%); color: inherit; text-decoration: none; transition: 150ms ease; }
+  .resume-card:hover { border-color: rgb(var(--jc-blue-400) / 0.7); }
+  .resume-copy { min-width: 0; flex: 1; }
+  .resume-kicker { margin: 0 0 0.6rem; color: rgb(var(--jc-blue-400)); font-size: 0.68rem; font-weight: 750; letter-spacing: 0.08em; text-transform: uppercase; }
+  .resume-course { margin: 0; color: rgb(var(--jc-slate-400)); font-size: 0.8rem; }
+  .resume-card h2 { margin: 0.2rem 0 0.35rem; color: rgb(var(--jc-slate-50)); font-size: 1.25rem; letter-spacing: -0.02em; }
+  .resume-meta { margin: 0; color: rgb(var(--jc-slate-500)); font-size: 0.75rem; }
+  .resume-action { flex-shrink: 0; padding: 0.6rem 1rem; border-radius: 9px; background: rgb(var(--jc-blue-500)); color: rgb(var(--jc-bg0)); font-size: 0.85rem; font-weight: 750; }
+  .resume-progress { position: absolute; right: 0; bottom: 0; left: 0; height: 3px; border-radius: 0; background: rgb(var(--jc-slate-800) / 0.6); }
+
+  /* Toolbar */
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 0.75rem; }
+  .filters { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .filter-chip { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.38rem 0.7rem; border: 1px solid rgb(var(--jc-slate-700) / 0.7); border-radius: 999px; background: transparent; color: rgb(var(--jc-slate-400)); font-size: 0.76rem; font-weight: 600; cursor: pointer; }
+  .filter-chip:hover:not(:disabled) { color: rgb(var(--jc-slate-200)); border-color: rgb(var(--jc-slate-600)); }
+  .filter-chip.active { border-color: rgb(var(--jc-blue-400) / 0.6); background: rgb(var(--jc-blue-500) / 0.12); color: rgb(var(--jc-blue-200)); }
+  .filter-chip:disabled { opacity: 0.4; cursor: default; }
+  .chip-count { color: rgb(var(--jc-slate-500)); font-variant-numeric: tabular-nums; }
+  .filter-chip.active .chip-count { color: rgb(var(--jc-blue-300)); }
+  .sort { display: flex; align-items: center; gap: 0.45rem; color: rgb(var(--jc-slate-500)); font-size: 0.74rem; }
+  .sort select { padding: 0.35rem 0.5rem; border: 1px solid rgb(var(--jc-slate-700) / 0.7); border-radius: 8px; background: rgb(var(--jc-panel)); color: rgb(var(--jc-slate-200)); font: inherit; font-size: 0.76rem; }
+
+  /* Enrolled list */
+  .course-list { overflow: hidden; border: 1px solid rgb(var(--jc-slate-700) / 0.58); border-radius: 13px; background: rgb(var(--jc-panel) / 0.7); }
+  .course-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 1.25rem; padding: 0.95rem 1.15rem; border-bottom: 1px solid rgb(var(--jc-slate-700) / 0.42); transition: background 120ms ease; }
+  .course-row:last-child { border-bottom: 0; }
+  .course-row:hover { background: rgb(var(--jc-bg6) / 0.6); }
+  .course-row.done { opacity: 0.72; }
+  .row-main { min-width: 0; color: inherit; text-decoration: none; }
+  .row-title { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+  .row-title h2 { overflow: hidden; margin: 0; color: rgb(var(--jc-slate-100)); font-size: 0.95rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+  .diff-dot { flex-shrink: 0; padding: 0.05rem 0.45rem; border-radius: 999px; font-size: 0.62rem; }
+  .row-next { overflow: hidden; margin: 0.25rem 0 0.55rem; color: rgb(var(--jc-slate-400)); font-size: 0.78rem; text-overflow: ellipsis; white-space: nowrap; }
+  .next-label { margin-right: 0.35rem; color: rgb(var(--jc-slate-500)); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+  .row-progress { display: flex; align-items: center; gap: 0.6rem; max-width: 420px; }
+  .row-progress .progress-track { flex: 1; }
+  .row-count { color: rgb(var(--jc-slate-500)); font-size: 0.7rem; font-variant-numeric: tabular-nums; }
+  .row-side { display: flex; flex-direction: column; align-items: flex-end; gap: 0.2rem; min-width: 88px; color: rgb(var(--jc-slate-500)); font-size: 0.72rem; white-space: nowrap; }
+  .row-when { color: rgb(var(--jc-slate-300)); }
+  .row-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 0.15rem; }
+  .row-actions form { display: flex; }
+  .row-go { min-width: 78px; padding: 0.45rem 0.75rem; border: 1px solid rgb(var(--jc-blue-400) / 0.42); border-radius: 8px; background: rgb(var(--jc-blue-600) / 0.1); color: rgb(var(--jc-blue-200)); font-size: 0.76rem; font-weight: 750; text-align: center; text-decoration: none; }
+  .row-go:hover { background: rgb(var(--jc-blue-600)); color: white; }
+  .row-go.quiet { border-color: rgb(var(--jc-slate-700)); background: transparent; color: rgb(var(--jc-slate-300)); }
+  .pause-button { padding: 0.1rem 0; border: 0; background: transparent; color: rgb(var(--jc-slate-600)); font-size: 0.68rem; cursor: pointer; opacity: 0; transition: opacity 120ms ease; }
+  .course-row:hover .pause-button, .pause-button:focus-visible { opacity: 1; }
   .pause-button:hover, .pause-button:focus-visible { color: rgb(var(--jc-slate-300)); text-decoration: underline; }
+  .list-empty { margin: 0; padding: 1.2rem; }
+
+  /* Catalog */
   .discover { margin-top: 4rem; padding-top: 2rem; border-top: 1px solid rgb(var(--jc-slate-700) / 0.48); scroll-margin-top: 1rem; }
   .discover-heading { margin-bottom: 1rem; }
   .discover-heading h2 { font-size: 1.55rem; }
   .discover-heading > span { color: rgb(var(--jc-slate-500)); font-size: 0.75rem; }
+  .catalog-search { width: 100%; margin-bottom: 0.75rem; padding: 0.55rem 0.8rem; border: 1px solid rgb(var(--jc-slate-700) / 0.7); border-radius: 9px; background: rgb(var(--jc-panel) / 0.7); color: rgb(var(--jc-slate-100)); font-size: 0.82rem; }
+  .catalog-search:focus { outline: none; border-color: rgb(var(--jc-blue-400) / 0.6); }
   .catalog-list { overflow: hidden; border: 1px solid rgb(var(--jc-slate-700) / 0.58); border-radius: 13px; background: rgb(var(--jc-panel) / 0.55); }
   .catalog-row { display: flex; align-items: center; gap: 1.25rem; padding: 1.05rem 1.15rem; border-bottom: 1px solid rgb(var(--jc-slate-700) / 0.42); }
   .catalog-row:last-child { border-bottom: 0; }
@@ -174,16 +437,25 @@
   .catalog-title { display: flex; align-items: center; gap: 0.65rem; }
   .catalog-title h3 { margin: 0; color: rgb(var(--jc-slate-200)); font-size: 0.9rem; }
   .catalog-copy > p { overflow: hidden; margin: 0.3rem 0 0.55rem; color: rgb(var(--jc-slate-400)); font-size: 0.76rem; text-overflow: ellipsis; white-space: nowrap; }
+  .catalog-meta { display: flex; align-items: center; gap: 0.65rem; color: rgb(var(--jc-slate-500)); font-size: 0.72rem; }
   .catalog-meta span + span::before { content: '/'; margin-right: 0.65rem; color: rgb(var(--jc-slate-700)); }
   .enroll-button { min-width: 78px; padding: 0.5rem 0.75rem; border: 1px solid rgb(var(--jc-blue-400) / 0.42); border-radius: 8px; background: rgb(var(--jc-blue-600) / 0.1); color: rgb(var(--jc-blue-200)); font-size: 0.76rem; font-weight: 750; cursor: pointer; }
   .enroll-button:hover { background: rgb(var(--jc-blue-600)); color: white; }
   .catalog-empty { color: rgb(var(--jc-slate-500)); font-size: 0.85rem; }
+
+  @media (hover: none) {
+    .pause-button { opacity: 1; }
+  }
   @media (max-width: 720px) {
     .tracks-main { padding: 2rem 1rem 4rem; }
     .library-header { align-items: flex-start; flex-direction: column; }
-    .enrolled-grid { grid-template-columns: 1fr; }
     .empty-state { align-items: flex-start; flex-wrap: wrap; }
     .empty-state .btn-primary { width: 100%; }
+    .resume-card { align-items: stretch; flex-direction: column; gap: 1rem; }
+    .resume-action { text-align: center; }
+    .toolbar { align-items: stretch; flex-direction: column; }
+    .course-row { grid-template-columns: minmax(0, 1fr) auto; gap: 0.75rem 1rem; }
+    .row-side, .diff-dot { display: none; }
     .catalog-row { align-items: stretch; flex-direction: column; }
     .catalog-row form, .enroll-button { width: 100%; }
   }

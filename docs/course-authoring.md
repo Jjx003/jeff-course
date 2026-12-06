@@ -82,6 +82,7 @@ Supported `type` values:
 | `drill` | `problem.md` plus `drill.yaml` |
 | `flashcards` | `problem.md` plus `cards.yaml`; optional `theory.md`, `tips.md` |
 | `game` | `problem.md` plus `game.yaml` — practice-table scenarios with guided, spaced-repetition, and AI-coach modes |
+| `construction` | `problem.md` plus `construction.yaml` — straightedge-and-compass tasks graded by perturbation |
 
 Only coding modules should include `languages`, `defaultLanguage`, starter code,
 or expected output.
@@ -194,11 +195,111 @@ A bare FEN line (no `fen:` key) also works. Diagram FENs are display-lenient
 (kings optional, for single-piece teaching boards); scenario FENs in chess
 game.yaml files are validated strictly.
 
+Geometry figures render from ```geom fences in the same places. The body is a
+small construction script, one directive per line, and the figure is *computed*
+rather than drawn — so a diagram of a bisector has a bisector in it by
+construction, and cannot quietly drift out of true while you edit around it.
+
+````markdown
+```geom
+size 520 300
+point V 20 30
+point A 92 44
+point B 48 88
+point R 44 38
+ray arm1 V A
+ray arm2 V B
+circle c V R
+meet P1 arm1 c 0
+meet P2 arm2 c 0
+circle c1 P1 V
+circle c2 P2 V
+meet M c1 c2 1
+ray bis V M
+accent bis
+angle A V M 1
+angle M V B 1
+nolabel M
+label V below-left
+caption One circle about the vertex, two about the cuts: the halving is forced.
+```
+````
+
+Objects: `point`, `line`, `seg`, `ray`, `circle`, `compass`, `meet` (an
+intersection, with a branch index), `poly`. Roles recolour an object —
+`given`, `aux`, `accent`, `error`, `ghost`, `ink` — and decorations add
+`tick`, `angle`, `right`, `arrow`, `dim`, `note`, `label`, `nolabel`,
+`dashed`, `hide`, and `ellipse`.
+
+`ellipse <centre> <end of major axis> <degree>` is the one thing in the
+language that is not a construction: an ellipse cannot be built with the two
+tools, so it is a decoration rather than a step, and `degree` is the ellipse
+degree the perspective track defines (0 is edge-on, 90 face-on). It exists
+because a figure about foreshortened circles that draws them as straight
+chords teaches the error it is warning against. Every role maps to a `--jc-*` theme token, so figures follow
+the reader's theme; never write a colour into a fence.
+
+Two authoring notes. A role or decoration naming an object that does not exist
+is a silent no-op at render time, so run `node tools/geometry-course-check.ts`
+— it reports unknown ids, degenerate figures (an intersection landing on a
+point you already had, say), and fences that fail to parse. And an auto-named
+object takes its id from its arguments: `seg B2 C` is `seg_B2C`, not
+`line_B2C`.
+
 Course images should live in `static/courses/<track-slug>/` and be referenced as:
 
 ```markdown
 ![Alt text](/courses/<track-slug>/figure.png)
 ```
+
+### Generated figures
+
+Most course figures are generated rather than drawn, by a per-course script in
+`tools/course-figures/` run with `uv run tools/course-figures/<course>_figures.py`.
+Generating them means a figure and the prose around it cannot drift apart: every
+number in a plot is either computed from a closed form the module states, or
+simulated with a fixed seed.
+
+Plots answer *how does this quantity behave*. For *what flows where* — a tile
+through a kernel, a block through a cache, a gradient through a layer — use the
+shared block-diagram toolkit in `tools/course-figures/diagramkit.py`:
+
+```python
+import diagramkit
+from diagramkit import Diagram
+
+diagramkit.WRITER = lambda fig, name, caption: _finish(fig, name, caption)
+
+def fig_example() -> None:
+    d = Diagram(80, caption_lines=3)
+    steps = d.column(50, 70, [("load a tile", "one block", "op"),
+                              ("update the running stats", None, "alt")], w=60)
+    d.group(steps, "for each tile", above=True)
+    d.finish("example.svg", "Three lines of caption.\nThe LaTeX or Markdown\naround it adds nothing.")
+```
+
+The kit exists to make a set of diagrams look like a set rather than like ten
+separate drawings. Geometry is on a grid 100 units wide; every offset is
+absolute rather than a fraction of the box it sits in (proportional padding is
+what makes differently-sized boxes look subtly wrong); there is one corner
+radius, one stroke weight, and at most three accents, used only where they mean
+something. Font size is tied to canvas width, so the same diagram is legible on
+a course page and after being scaled into a textbook column.
+
+Four checks run on every diagram as it is written, printing to stdout:
+
+| Check | Catches |
+|---|---|
+| overflow | a label wider or taller than its own box |
+| overlap | a label on top of another label, or on a box it does not own |
+| off-canvas | a label past the axes, clipped or spilling into the caption band |
+| caption band | a caption with more lines than the canvas reserved for it |
+
+Treat any of those as a build failure. They are the defects a reader sees at a
+glance and an author, having placed every piece deliberately, tends not to —
+eyeballing a preview has repeatedly missed a label overhanging its border by a
+millimetre. Set `FIG_PREVIEW_DIR` to also write PNGs while iterating; overlap is
+easier to judge rasterized.
 
 ## Coding Modules
 
@@ -366,6 +467,38 @@ Available generators: `square_color`, `find_square`, `name_square`,
 `material_count`, `square_of_pawn`. Keep this list in sync with
 `CHESS_DRILL_GENERATORS` in `src/lib/chess/drills.ts` and the validator in
 `tools/course-packs/manager.mjs`.
+
+### Geometry drill items
+
+`kind: geometry` works the same way against `src/lib/geometry/drills.ts`.
+These are *eye-calibration* drills: the point is to find out where your
+judgement is reliable and where it is not, so the generator computes both the
+figure and the truth, and the explanation names the bias rather than just the
+number.
+
+```yaml
+items:
+  - id: angles
+    kind: geometry
+    generator: angle_estimate
+    weight: 2
+  - id: thirds
+    kind: geometry
+    generator: divide_segment     # answered by tapping the figure
+```
+
+Available generators: `angle_estimate`, `angle_to_horizontal`,
+`ellipse_degree`, `divide_segment`, `vanishing_point`,
+`perspective_midpoint`, `compare_lengths`, `box_consistency`,
+`circle_centre`, `cylinder_axis`, `head_count`, `proportion_ratio`. Keep
+this list in sync with `GEOMETRY_DRILL_GENERATORS` in
+`tools/course-packs/manager.mjs`.
+
+A geometry generator may return a third answer form the other kinds do not
+have: **tap a point**. The learner clicks the figure, and after grading the
+figure shows both their tap and the true point inside its tolerance ring — the
+gap between the two is the lesson. Generators set their own tolerance, in
+figure units, which overrides any `tolerance` on the item.
 
 ### Tolerances
 
@@ -601,6 +734,160 @@ every FEN, confirms every SAN decision option is a legal move written in
 canonical notation (including `+`/`#` suffixes), and validates every
 ```chess fence in the chess tracks' Markdown and YAML.
 
+### Geometry game modules (`variant: geometry`)
+
+Setting `variant: geometry` renders each scenario as a *drawing with one
+geometric fault in it* — the critique table. The learner's job is to name the
+fault, which is the skill that transfers to their own work, because nobody
+hands you a drawing with a label saying which part is wrong. The
+Learn/Practice/AI-coach machinery is identical to the other variants.
+
+```yaml
+title: "The Critique Table"
+variant: geometry
+patterns:
+  - id: eyeballed-symmetry
+    name: "Symmetry judged, not constructed"
+    cue: "A halving that is nearly right. Halvings are never nearly right."
+scenarios:
+  - id: bisector-by-eye
+    pattern: eyeballed-symmetry
+    title: "A bisected angle"
+    setup:
+      history:                 # optional narrated context lines
+        - "The draughtsman needed the axis of symmetry between two edges."
+      geom: |                  # the figure, in the geom fence language
+        size 540 300
+        point V 16 18
+        ...
+    learn:
+      - say: "Start with what is claimed…"
+      - say: "Compare the two arcs…"
+        show:
+          geom: |              # appended to the setup fence for this step
+            error bis
+    decision:
+      prompt: "What is wrong with this drawing?"
+      options:
+        - { action: "The two arms are not the same length", verdict: bad, why: "…" }
+        - { action: "The halves are unequal", verdict: best, why: "…" }
+```
+
+A learn step's `show.geom` is *appended* to the setup fence rather than
+replacing it, which is why a step usually contains nothing but a role
+directive: `error bis` recolours an object already in the figure. Keep the
+step's prose from naming that object by its original colour, since the
+highlight is about to change it.
+
+
+## Construction Modules
+
+For drawing courses, use the [Geometry for Artists spine and studio
+rubric](geometry-for-artists.md). Teach each new method with a labelled
+worked example before asking for an independent construction. Show the
+intermediate marks where the next action would otherwise be ambiguous;
+follow the screen task with a paper drawing and a concrete error check.
+State whether a diagram is exact, a perspective projection, or an
+approximation. Attribute historical methods and label modern adaptations.
+Construction grades verify geometric relations, not the learner's drawing
+portfolio. Keep bundled figures readable at narrow widths and include alt
+text plus enough prose to identify their significant relationships.
+
+`construction.yaml`
+
+A construction module is a drafting table: straightedge, compass, and a set of
+tasks. What makes it gradeable is that the learner does not submit a *picture*.
+Every action builds a node in a dependency graph — this circle is centred on
+that point, this point is where those two objects cross — and the server
+replays that graph on a couple of dozen randomly jittered copies of the givens.
+A construction that is genuinely forced survives every copy. A point dropped
+where the answer looked like it should go survives none of them. That is the
+whole design, and it is the geometric analogue of hidden test cases: the
+learner sees one configuration, the grader tries many.
+
+```yaml
+title: "First Constructions"
+instructions: "Three tasks, in order."
+newPerSession: 3        # scheduling, as in flashcards
+maxPerSession: 8
+
+tasks:
+  - id: equilateral-triangle
+    title: "The equilateral triangle"
+    source: "Elements I.1"             # optional provenance line
+    par: 2                             # target step count; see costing below
+    tools: [line, circle, intersect]   # optional; omit for the full set
+    prompt: |
+      Given the segment **AB**, construct a point the same distance from A
+      as A is from B, and the same distance from B.
+    setup:                             # the givens, as a construction graph
+      - { kind: free, id: A, x: 30, y: 40, label: "A" }
+      - { kind: free, id: B, x: 78, y: 40, label: "B" }
+      - { kind: line, id: AB, a: A, b: B, span: segment }
+    goal:
+      find: point                      # point | line | circle | none
+      count: 1                         # >1 makes the learner mark each one
+      where:
+        - { is: equalLength, args: ["$", "A", "A", "B"], as: "your point is AB from A" }
+        - { is: equalLength, args: ["$", "B", "A", "B"], as: "your point is AB from B" }
+    hints:                             # opened one at a time
+      - "Every point at distance AB from A lies on one particular circle."
+    proof: |                           # revealed on success: why it cannot fail
+      Call the point C…
+    solution:                          # reference build, checked by the tooling
+      - { kind: circle, id: cA, center: A, through: B }
+      - { kind: circle, id: cB, center: B, through: A }
+      - { kind: intersect, id: C, of: [cA, cB], branch: 0 }
+```
+
+**Step kinds.** `free` (a placed point), `line` (`a`, `b`, and `span`:
+`line` | `ray` | `segment`), `circle` (`center`, `through`), `compass`
+(`center` plus a `from`/`to` radius — the rigid compass), and `intersect`
+(`of: [objA, objB]`, `branch: 0 | 1`).
+
+Only the `free` steps of `setup` are jittered, so a task can hand over a
+*structured* configuration — an equilateral triangle, a circle with its centre
+marked — and perturbation will move it around without breaking the structure.
+
+**Branches must be stable.** `branch` is not "whichever one the solver found
+first": intersections are ordered by a continuous rule, so branch 0 keeps
+naming the same point as the givens move. If a reference solution looks right
+but fails the grader, a flipped branch is the usual cause — try the other one
+before changing anything else.
+
+**Costing and `par`.** Intersections are free; lines, circles and chosen
+points cost one each. So `par` counts drawing actions rather than bookkeeping,
+and the nine-step reference solution for *Elements* I.2 has a `par` of 6. The
+content checker compares `par` against the reference solution's real cost and
+complains if they disagree.
+
+**Writing a goal.** `where` conditions use `$` for the single witness, or
+`$1`, `$2`, … when `count` is above 1 — and then `solutionMarks` lists which
+of the reference solution's step ids stand as its marked answers. `requires`
+holds conditions on the drawing as a whole, with no witness in them. The `as`
+text is what the learner is told is still missing, so write it as a condition
+("your point is AB away from A"), never as an assertion.
+
+The predicate vocabulary lives in `src/lib/geometry/predicates.ts`:
+`midpoint`, `equalLength`, `ratio`, `perpendicular`, `parallel`,
+`collinear`, `concurrent`, `onLine`, `onCircle`, `onSegment`,
+`equalAngle`, `angle`, `bisectsAngle`, `equilateral`, `regular`,
+`tangent`, `distinct`, `sameSide`, `centerOf`, `through`, `crossRatio`,
+`equalRatio`.
+
+The last two are the ones that make perspective tasks gradeable. **Cross ratio**
+survives projection, so it is how a task states a fact about the *scene* —
+"halfway along that wall" — as a checkable condition on the *picture*.
+**equalRatio** compares two ratios without naming a number, which is how you
+say "these two figures are the same height in the scene" when neither height is
+known and both change as the givens move.
+
+**Always run `node tools/geometry-course-check.ts`** after editing a
+construction. It puts every reference solution through the real grader, so a
+task that cannot be solved as specified fails the build rather than the
+learner.
+
+
 ## Generate, Review, Validate, Preview, Share
 
 Treat generation as the first draft, not the publication decision.
@@ -655,6 +942,8 @@ courses.
 - [ ] External links/resources, raw or rendered Markdown behavior, Mermaid,
   quiz/drill expressions, dependencies, and executable code were reviewed.
 - [ ] `npm run course:validate` passes and all warnings are resolved or recorded.
+- [ ] Track-specific checks pass: `node tools/chess-course-check.ts` for chess
+  content, `node tools/geometry-course-check.ts` for geometry content.
 - [ ] Course preview, enrollment/start, all used module types, navigation,
   completion states, and missing-tool behavior were exercised in the app.
 - [ ] Pack/folder includes provenance, review date, generated-content disclosure,

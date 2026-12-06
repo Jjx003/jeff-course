@@ -7,7 +7,9 @@
   import ProblemNav from '$lib/components/ProblemNav.svelte';
   import type { DrillConfig, DrillItem, DrillProgress, Problem, ProblemMeta, Track } from '$lib/types/course.js';
   import { generateChessPrompt, type ChessDrillBoard } from '$lib/chess/drills.js';
+  import { generateGeometryPrompt, type GeomFigure as GeomFigureSpec } from '$lib/geometry/drills.ts';
   import ChessBoard from '$lib/components/ChessBoard.svelte';
+  import GeomFigure from '$lib/components/GeomFigure.svelte';
 
   interface Props {
     track: Track;
@@ -32,11 +34,18 @@
     correct: number;
     explanation: string;
     suffix: string;
-    answerKind: 'numeric' | 'choice' | 'square';
+    answerKind: 'numeric' | 'choice' | 'square' | 'point';
     board?: ChessDrillBoard;
     choices?: string[];
     correctIndex?: number;
     correctSquare?: string;
+    /** Geometry items: the figure, the answer point, and the truth overlay. */
+    figure?: GeomFigureSpec;
+    correctPoint?: { x: number; y: number };
+    pointTolerance?: number;
+    reveal?: string;
+    /** Generator-supplied numeric slack, which wins over the item's own. */
+    generatedTolerance?: number;
   };
   type ResponseRecord = {
     prompt: GeneratedPrompt;
@@ -122,6 +131,7 @@
     currentIndex = 0;
     currentAnswer = '';
     answeredCurrent = null;
+    pickedPoint = null;
     remainingSeconds = drill.roundSeconds ?? DEFAULT_SECONDS;
     void refreshProgress();
   });
@@ -216,6 +226,25 @@
       };
     }
 
+    if (item.kind === 'geometry') {
+      const g = generateGeometryPrompt(item.generator ?? '', item.options ?? {});
+      return {
+        item,
+        prompt: g.prompt,
+        correct: g.correctNumber ?? 0,
+        explanation: g.explanation,
+        suffix: g.suffix ?? '',
+        answerKind: g.answerKind,
+        ...(g.figure ? { figure: g.figure } : {}),
+        ...(g.choices ? { choices: g.choices } : {}),
+        ...(g.correctIndex !== undefined ? { correctIndex: g.correctIndex } : {}),
+        ...(g.correctPoint ? { correctPoint: g.correctPoint } : {}),
+        ...(g.pointTolerance !== undefined ? { pointTolerance: g.pointTolerance } : {}),
+        ...(g.tolerance !== undefined ? { generatedTolerance: g.tolerance } : {}),
+        ...(g.reveal ? { reveal: g.reveal } : {})
+      };
+    }
+
     const names = Object.keys(item.params ?? {});
     const values = names.map((name) => randomParam((item.params ?? {})[name]));
     return {
@@ -240,6 +269,7 @@
     currentIndex = 0;
     currentAnswer = '';
     answeredCurrent = null;
+    pickedPoint = null;
     remainingSeconds = roundSeconds;
     itemStartedAt = Date.now();
     roundStartedAt = itemStartedAt;
@@ -275,7 +305,11 @@
     if (phase !== 'running' || !currentPrompt || answeredCurrent) return;
     if (currentPrompt.answerKind !== 'numeric') return;
     const numeric = Number(currentAnswer.replace(/[,%\s]/g, ''));
-    const tolerance = effectiveTolerance(currentPrompt.item, currentPrompt.correct);
+    // A generated item computes its own slack from the geometry it drew; an
+    // authored parametric item declares it in drill.yaml.
+    const tolerance =
+      currentPrompt.generatedTolerance ??
+      effectiveTolerance(currentPrompt.item, currentPrompt.correct);
     const isCorrect = Number.isFinite(numeric) && Math.abs(numeric - currentPrompt.correct) <= tolerance;
     recordResponse(currentAnswer, isCorrect);
   }
@@ -292,10 +326,25 @@
     recordResponse(square, square === currentPrompt.correctSquare);
   }
 
+  /** The learner's tap on a geometry figure, in figure space. */
+  let pickedPoint = $state<{ x: number; y: number } | null>(null);
+
+  function answerPoint(p: { x: number; y: number }) {
+    if (phase !== 'running' || !currentPrompt || answeredCurrent) return;
+    if (currentPrompt.answerKind !== 'point' || !currentPrompt.correctPoint) return;
+    pickedPoint = p;
+    const d = Math.hypot(p.x - currentPrompt.correctPoint.x, p.y - currentPrompt.correctPoint.y);
+    recordResponse(
+      `${Math.round(d)} off`,
+      d <= (currentPrompt.pointTolerance ?? 10)
+    );
+  }
+
   /** Human-readable correct answer for feedback and the review list. */
   function correctLabel(p: GeneratedPrompt): string {
     if (p.answerKind === 'choice') return p.choices?.[p.correctIndex ?? 0] ?? '';
     if (p.answerKind === 'square') return p.correctSquare ?? '';
+    if (p.answerKind === 'point') return 'the marked spot';
     return `${p.correct}${p.suffix}`;
   }
 
@@ -308,6 +357,7 @@
     currentIndex += 1;
     currentAnswer = '';
     answeredCurrent = null;
+    pickedPoint = null;
     itemStartedAt = Date.now();
   }
 
@@ -472,7 +522,31 @@
             </div>
           {/if}
 
-          {#if currentPrompt.answerKind === 'choice'}
+          {#if currentPrompt.figure}
+            <div class="drill-board">
+              <GeomFigure
+                figure={currentPrompt.figure}
+                reveal={answeredCurrent ? currentPrompt.reveal ?? '' : ''}
+                interactive={currentPrompt.answerKind === 'point' && !answeredCurrent}
+                picked={pickedPoint}
+                target={answeredCurrent ? currentPrompt.correctPoint ?? null : null}
+                tolerance={currentPrompt.pointTolerance ?? 0}
+                onPick={answerPoint}
+              />
+            </div>
+          {/if}
+
+          {#if currentPrompt.answerKind === 'point'}
+            <div class="answer-row">
+              {#if !answeredCurrent}
+                <span class="tap-hint">Tap the figure.</span>
+              {:else}
+                <button class="cta-primary" onclick={nextPrompt}>
+                  {currentIndex >= prompts.length - 1 ? 'Finish' : 'Next'}
+                </button>
+              {/if}
+            </div>
+          {:else if currentPrompt.answerKind === 'choice'}
             <div class="choice-row">
               {#each currentPrompt.choices ?? [] as choice, i}
                 <button

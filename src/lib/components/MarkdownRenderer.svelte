@@ -224,6 +224,36 @@
     }
   }
 
+  /**
+   * Upgrade ```geom fences to inline SVG geometry figures. Same shape as the
+   * chess pass: local, synchronous after the import, and a malformed block
+   * keeps its code fence rather than taking the page down with it.
+   */
+  async function upgradeGeomBlocks(root: HTMLElement | null | undefined) {
+    if (!root || !browser) return;
+    const blocks = root.querySelectorAll<HTMLElement>('pre > code.language-geom');
+    if (blocks.length === 0) return;
+
+    const { renderGeomFenceHtml } = await import('$lib/geometry/diagram.ts');
+    for (const codeEl of blocks) {
+      const pre = codeEl.parentElement;
+      if (!pre) continue;
+      const result = renderGeomFenceHtml(codeEl.textContent ?? '');
+      if ('error' in result) {
+        console.warn('[MarkdownRenderer] geom diagram error:', result.error, 'line', result.line);
+        pre.classList.add('mermaid-error');
+        continue;
+      }
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = result.html;
+      const figure = wrapper.firstElementChild as HTMLElement | null;
+      if (figure) {
+        makeDiagramExpandable(figure);
+        pre.replaceWith(figure);
+      }
+    }
+  }
+
   function enhanceImages(root: HTMLElement | null | undefined) {
     if (!root || !browser) return;
 
@@ -313,6 +343,7 @@
       assignHeadingIds(container);
       upgradeMermaidBlocks(container);
       upgradeChessBlocks(container);
+      upgradeGeomBlocks(container);
       enhanceImages(container);
     });
   }
@@ -371,6 +402,7 @@
     assignHeadingIds(container);
     upgradeMermaidBlocks(container);
     upgradeChessBlocks(container);
+    upgradeGeomBlocks(container);
     enhanceImages(container);
 
     // Re-render mermaid diagrams when the app theme changes (the Appearance
@@ -488,6 +520,29 @@
     align-items: center;
     gap: 0.5rem;
     margin: 1.5rem auto;
+  }
+
+  :global(.geom-diagram) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 1.6rem auto;
+    cursor: zoom-in;
+  }
+  :global(.geom-diagram svg) {
+    max-width: 100%;
+    height: auto;
+    border-radius: 0.5rem;
+    background: rgb(var(--jc-bg2));
+    border: 1px solid rgb(var(--jc-line2));
+    padding: 0.4rem;
+  }
+  :global(.geom-caption) {
+    font-size: 0.82rem;
+    color: rgb(var(--jc-slate-400));
+    text-align: center;
+    max-width: 44rem;
   }
   :global(.chess-diagram svg) {
     border-radius: 6px;

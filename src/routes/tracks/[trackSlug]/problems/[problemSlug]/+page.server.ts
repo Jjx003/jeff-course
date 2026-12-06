@@ -4,6 +4,7 @@ import { localCourseRepository } from '$lib/services/local/courseRepository.loca
 import { isReadingCompleted, isProblemCompleted, getQuizProgress, getDrillProgress } from '$lib/server/stats';
 import { getDeckProgress } from '$lib/server/flashcards';
 import { getGameProgress } from '$lib/server/games';
+import { getConstructionProgress } from '$lib/server/constructions';
 import { isEnrolled } from '$lib/server/enrollments';
 
 export const load: PageServerLoad = async ({ locals, params }) => {
@@ -61,6 +62,17 @@ export const load: PageServerLoad = async ({ locals, params }) => {
         )
       : null;
 
+  // Construction modules ride the practice-table scheduler, so their
+  // progress shape is identical to a game's.
+  const initialConstructionProgress =
+    problem.type === 'construction'
+      ? await getConstructionProgress(
+          locals.user!.id,
+          problemId,
+          (problem.construction?.tasks ?? []).map((t) => t.id)
+        )
+      : null;
+
   return {
     track,
     problem,
@@ -70,6 +82,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
     initialQuizProgress,
     initialDrillProgress,
     initialFlashcardProgress,
-    initialGameProgress
+    initialGameProgress,
+    initialConstructionProgress
   };
 };

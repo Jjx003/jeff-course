@@ -27,6 +27,7 @@ import type {
   DrillConfig,
   FlashcardDeck,
   GameConfig,
+  ConstructionConfig,
   RuntimeHint,
   VizConfig,
   VizRenderer,
@@ -75,6 +76,7 @@ function normalizeModuleType(value: string | undefined): ModuleType {
   if (value === 'drill') return 'drill';
   if (value === 'flashcards') return 'flashcards';
   if (value === 'game') return 'game';
+  if (value === 'construction') return 'construction';
   return 'coding';
 }
 
@@ -254,6 +256,12 @@ export function parseFullProblem(
     game = { ...(rawGame ?? {}), scenarios: rawGame?.scenarios ?? [] };
   }
 
+  let construction: ConstructionConfig | undefined;
+  if (meta.type === 'construction') {
+    const raw = readYaml<ConstructionConfig>(path.join(modulePath, 'construction.yaml'));
+    construction = { ...(raw ?? {}), tasks: raw?.tasks ?? [] };
+  }
+
   return {
     ...meta,
     tabs,
@@ -266,7 +274,8 @@ export function parseFullProblem(
     ...(quizQuestions !== undefined ? { quizQuestions } : {}),
     ...(drill !== undefined ? { drill } : {}),
     ...(deck !== undefined ? { deck } : {}),
-    ...(game !== undefined ? { game } : {})
+    ...(game !== undefined ? { game } : {}),
+    ...(construction !== undefined ? { construction } : {})
   };
 }
 

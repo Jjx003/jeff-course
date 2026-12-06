@@ -451,6 +451,27 @@ without rewarding idle time.
 | Secret or personal data inclusion | Generated examples, logs, drafts, or fixtures expose sensitive data | Use synthetic fixtures; scan assets and history; exclude learner content from shared packs and exports |
 | Maintenance decay | Time-sensitive material remains polished but stale | Named maintainer, review date, stale-claim inventory, issue and update path |
 
+## Geometry for artists revision (2026-09-19)
+
+- **Principles:** human-legible instruction (3), evidence before completion
+  (4), progressive capability (5), and proportional claims (10).
+- **Priority:** P0 assessment alignment and P1 readable instruction/feedback.
+- **Acceptance criterion:** the learner can follow a diagram into a specific
+  pencil action, reconstruct the method at a new size, and use it to diagnose
+  and correct a new drawing. Reading completion and drill scores alone do
+  not establish that outcome.
+- **Workstream:** course quality and learner experience; the course maintainer
+  owns historical attribution, diagram review, and the first learner trial.
+- **Evidence:** the [course spine and studio rubric](geometry-for-artists.md)
+  define transfer studies and distinguish verified constructions from
+  approximations. Human transfer-study review remains to be collected.
+- **Constructed drawing extension (2026-09-20):** the core route now reaches
+  heads, facial features, hands and a figure mannequin through rotating and
+  joining simple solids. Acceptance requires coherent orientation, observed
+  proportions and an explained correction on a new subject; quiz completion
+  alone is insufficient. Original staged figures expose the construction,
+  with transparent guides distinguished from visible contours.
+
 ## Decision Rules
 
 When priorities conflict, use this order:

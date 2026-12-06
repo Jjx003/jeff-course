@@ -22,11 +22,20 @@ study history. Course content lives in `courses/`. User progress lives in
 
 It ships with tracks in machine learning, biology, systems, math, databases,
 semiconductors, poker theory, a three-part chess set with its own
-interactive board, drills, and bots, and a reinforcement-learning track whose
+interactive board, drills, and bots, a three-part geometry-for-artists set
+built on a straightedge-and-compass drafting table that grades a construction
+by replaying it on perturbed givens — so a point placed by eye fails however
+right it looks — and a reinforcement-learning track whose
 coding labs stream live training visualizations — value heatmaps, learning
 curves, and replayable episodes render in the browser while your code trains.
 But the important part is the format: courses are meant to be generated,
 edited, copied, and shared.
+
+For the drawing-focused route through the three geometry tracks, see
+[Geometry for Artists](docs/geometry-for-artists.md): worked constructions,
+historical sources, paper practice, and a rubric for checking actual drawings.
+The route continues from solid forms into head and face construction, simple
+hands and feet, and a connected figure mannequin.
 
 ## Quick Start
 
@@ -194,6 +203,9 @@ jeff-course/
 | Chess II: Tactics & Checkmates | 15 |
 | Chess III: Strategy, Endgames & the Story of Chess | 16 |
 | Database Implementation in C++ | 17 |
+| Geometry I: The Drafting Table | 14 |
+| Geometry II: The Picture Plane | 16 |
+| Geometry III: Form, Pattern & Curve | 20 |
 | Immunology: From Recognition to Immune Engineering | 19 |
 | Model Optimization Systems | 21 |
 | Number Theory | 35 |

@@ -23,7 +23,13 @@ import { isEnrolled } from '$lib/server/enrollments';
 import { isTutorEnabled } from '$lib/server/tutor/config';
 import { streamChatCompletion } from '$lib/server/tutor/openrouter';
 import type { ChatMessage } from '$lib/server/tutor/openrouter';
-import type { ChessGameSetup, GameCoachFeedback, GameScenario, GameSetup } from '$lib/types/course';
+import type {
+  ChessGameSetup,
+  GameCoachFeedback,
+  GameScenario,
+  GameSetup,
+  GeometryGameSetup
+} from '$lib/types/course';
 import { parseFen } from '$lib/chess/engine';
 import { describePosition } from '$lib/chess/diagram';
 
@@ -61,8 +67,30 @@ Respond with ONLY a JSON object, no markdown fences, in exactly this shape:
 "corrections": specific board-fact or terminology fixes, each as "you said X, but Y" (empty array if none).
 Keep every string under 200 characters. Address the student as "you".`;
 
-function isChessSetup(setup: GameSetup | ChessGameSetup): setup is ChessGameSetup {
+const GEOMETRY_SYSTEM_PROMPT = `You are a precise but encouraging drawing instructor with a strong grounding in geometry. A student was shown a drawing containing (or suspected of containing) one geometric fault, and wrote out their diagnosis before choosing an answer. Your job is to grade the WRITTEN REASONING against the ideal diagnosis, not just the final choice: naming the right fault for the wrong reason scores low, and a wrong call backed by sound geometric observation scores better than a guess.
+
+Evaluate:
+1. Did they identify the actual geometric relation at fault (convergence to a single vanishing point, the minor axis of an ellipse lying on the cylinder's axis, the horizon sitting at eye level, a shadow consistent with one light, proportional division of a receding plane)?
+2. Is the reasoning geometrically correct, rather than a statement of taste? "It looks off" is not a diagnosis; "these two edges meet at two different points, so that face is not a rectangle in space" is.
+3. Do they use the vocabulary correctly (vanishing point, horizon, station point, picture plane, major/minor axis, foreshortening, similar triangles)?
+4. Did they say what would fix it?
+
+Respond with ONLY a JSON object, no markdown fences, in exactly this shape:
+{"alignment": <integer 0-100>, "verdict": "<one sentence overall judgement>", "strengths": ["..."], "gaps": ["..."], "corrections": ["..."]}
+
+"strengths": 1-3 things the student got right (empty array if none).
+"gaps": 1-3 decisive observations they missed or got wrong (empty array if none).
+"corrections": specific geometric or terminology fixes, each as "you said X, but Y" (empty array if none).
+Keep every string under 200 characters. Address the student as "you".`;
+
+type AnySetup = GameSetup | ChessGameSetup | GeometryGameSetup;
+
+function isChessSetup(setup: AnySetup): setup is ChessGameSetup {
   return typeof (setup as ChessGameSetup).fen === 'string';
+}
+
+function isGeometrySetup(setup: AnySetup): setup is GeometryGameSetup {
+  return typeof (setup as GeometryGameSetup).geom === 'string';
 }
 
 function describeScenario(s: GameScenario): string {
@@ -74,6 +102,13 @@ function describeScenario(s: GameScenario): string {
     lines.push(`FEN: ${setup.fen}`);
     const pos = parseFen(setup.fen);
     if (pos) lines.push(describePosition(pos));
+    if (setup.history?.length) lines.push(`Context:\n${setup.history.join('\n')}`);
+  } else if (isGeometrySetup(s.setup)) {
+    const setup = s.setup;
+    // The figure's own source is the most faithful description available:
+    // it names every point, line and circle the student can see, which is
+    // exactly the vocabulary their written diagnosis should use.
+    lines.push(`Figure (drawn from this source):\n${setup.geom}`);
     if (setup.history?.length) lines.push(`Context:\n${setup.history.join('\n')}`);
   } else {
     const setup = s.setup;
@@ -155,7 +190,15 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
   }
 
   const messages: ChatMessage[] = [
-    { role: 'system', content: problem.game?.variant === 'chess' ? CHESS_SYSTEM_PROMPT : POKER_SYSTEM_PROMPT },
+    {
+      role: 'system',
+      content:
+        problem.game?.variant === 'geometry'
+          ? GEOMETRY_SYSTEM_PROMPT
+          : problem.game?.variant === 'chess'
+            ? CHESS_SYSTEM_PROMPT
+            : POKER_SYSTEM_PROMPT
+    },
     {
       role: 'user',
       content: `${describeScenario(scenario)}\n\nStudent's chosen action: ${o.action}\n\nStudent's written reasoning:\n"""\n${note}\n"""`

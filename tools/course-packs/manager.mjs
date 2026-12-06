@@ -10,7 +10,7 @@ const cwd = process.cwd();
 const manifestPath = process.env.COURSE_PACKS_MANIFEST ?? path.join(cwd, 'data', 'course-packs.yaml');
 const repoDir = process.env.COURSE_PACKS_DIR ?? path.join(cwd, 'data', 'course-packs', 'repos');
 
-const MODULE_TYPES = new Set(['coding', 'reading', 'quiz', 'test', 'drill', 'flashcards', 'game']);
+const MODULE_TYPES = new Set(['coding', 'reading', 'quiz', 'test', 'drill', 'flashcards', 'game', 'construction']);
 const LANGUAGES = new Set(['python', 'cpp']);
 const DIFFICULTIES = new Set(['beginner', 'intermediate', 'advanced']);
 const QUESTION_TYPES = new Set(['multiple_choice', 'true_false', 'parametric']);
@@ -23,6 +23,7 @@ const MODULE_ARTIFACTS = new Set([
   'drill.yaml',
   'cards.yaml',
   'game.yaml',
+  'construction.yaml',
   'requirements.txt',
   'starter'
 ]);
@@ -333,6 +334,19 @@ function auditModuleMath(moduleDir, type, warnings) {
       yamlAudits.push([`cards.yaml card[${i}].back`, c.back]);
       yamlAudits.push([`cards.yaml card[${i}].hint`, c.hint]);
     });
+  } else if (type === 'construction') {
+    const con = safeAuditYaml(path.join(moduleDir, 'construction.yaml'));
+    (con?.tasks ?? []).forEach((task, i) => {
+      const id = task?.id ?? `task[${i}]`;
+      yamlAudits.push([`construction.yaml ${id}.prompt`, task?.prompt]);
+      yamlAudits.push([`construction.yaml ${id}.proof`, task?.proof]);
+      (task?.hints ?? []).forEach((h, j) =>
+        yamlAudits.push([`construction.yaml ${id}.hints[${j}]`, h])
+      );
+      (task?.goal?.where ?? []).forEach((w, j) =>
+        yamlAudits.push([`construction.yaml ${id}.goal.where[${j}].as`, w?.as])
+      );
+    });
   } else if (type === 'game') {
     const game = safeAuditYaml(path.join(moduleDir, 'game.yaml'));
     (game?.scenarios ?? []).forEach((s) => {
@@ -508,6 +522,24 @@ function validateDrill(filePath, issues) {
     }
     optionalNumber(item.weight, filePath, `${base}.weight`, issues, { min: 0 });
 
+    if (item.kind === 'geometry') {
+      // Eye-calibration item: the generator produces the figure, the answer
+      // form, and the answer, all from the same geometry.
+      if (
+        requireString(item.generator, filePath, `${base}.generator`, issues) &&
+        !GEOMETRY_DRILL_GENERATORS.has(item.generator)
+      ) {
+        issues.push(
+          diagnostic(
+            filePath,
+            `${base}.generator`,
+            `unknown geometry generator "${item.generator}" (expected one of: ${[...GEOMETRY_DRILL_GENERATORS].join(', ')})`
+          )
+        );
+      }
+      return;
+    }
+
     if (item.kind === 'chess') {
       // Board-vision item: the generator produces prompt, board, and answer.
       if (
@@ -552,6 +584,21 @@ const CHESS_DRILL_GENERATORS = new Set([
   'is_defended',
   'material_count',
   'square_of_pawn'
+]);
+
+const GEOMETRY_DRILL_GENERATORS = new Set([
+  'angle_estimate',
+  'angle_to_horizontal',
+  'ellipse_degree',
+  'divide_segment',
+  'vanishing_point',
+  'perspective_midpoint',
+  'compare_lengths',
+  'box_consistency',
+  'circle_centre',
+  'cylinder_axis',
+  'head_count',
+  'proportion_ratio'
 ]);
 
 const SQUARE_RE = /^[a-h][1-8]$/;
@@ -655,6 +702,198 @@ function validateCards(filePath, issues) {
   });
 }
 
+const GEOM_TOOLS = new Set(['line', 'circle', 'compass', 'intersect', 'point']);
+const GOAL_KINDS = new Set(['point', 'line', 'circle', 'none']);
+const STEP_KINDS = new Set(['free', 'line', 'circle', 'compass', 'intersect']);
+const PREDICATES = new Set([
+  'midpoint',
+  'equalLength',
+  'ratio',
+  'perpendicular',
+  'parallel',
+  'collinear',
+  'concurrent',
+  'onLine',
+  'onCircle',
+  'onSegment',
+  'equalAngle',
+  'angle',
+  'bisectsAngle',
+  'equilateral',
+  'regular',
+  'tangent',
+  'distinct',
+  'sameSide',
+  'centerOf',
+  'through',
+  'crossRatio',
+  'equalRatio'
+]);
+
+/**
+ * Structural validation of construction.yaml. This checks shape only -
+ * whether each task's own reference solution actually *solves* it is decided
+ * by `node tools/geometry-course-check.ts`, which runs the real grader.
+ */
+function validateConstruction(filePath, issues) {
+  const cx = readValidationYaml(filePath, issues);
+  if (!isObject(cx)) {
+    issues.push(diagnostic(filePath, '', 'expected a YAML object with a tasks list'));
+    return;
+  }
+  if (cx.title !== undefined) requireString(cx.title, filePath, 'title', issues);
+  if (cx.instructions !== undefined) requireString(cx.instructions, filePath, 'instructions', issues);
+  optionalNumber(cx.newPerSession, filePath, 'newPerSession', issues, { min: 1, integer: true });
+  optionalNumber(cx.maxPerSession, filePath, 'maxPerSession', issues, { min: 1, integer: true });
+
+  if (!Array.isArray(cx.tasks) || cx.tasks.length === 0) {
+    issues.push(diagnostic(filePath, 'tasks', 'expected a non-empty array'));
+    return;
+  }
+
+  const validateSteps = (steps, base, knownIds) => {
+    if (!Array.isArray(steps)) {
+      issues.push(diagnostic(filePath, base, 'expected an array of construction steps'));
+      return;
+    }
+    steps.forEach((step, i) => {
+      const sb = `${base}[${i}]`;
+      if (!isObject(step)) {
+        issues.push(diagnostic(filePath, sb, 'expected a step object'));
+        return;
+      }
+      if (!STEP_KINDS.has(step.kind)) {
+        issues.push(diagnostic(filePath, `${sb}.kind`, `expected one of: ${[...STEP_KINDS].join(', ')}`));
+        return;
+      }
+      if (!requireString(step.id, filePath, `${sb}.id`, issues)) return;
+      if (knownIds.has(step.id)) {
+        issues.push(diagnostic(filePath, `${sb}.id`, `duplicate step id "${step.id}"`));
+      }
+      // Every reference must already exist: a construction graph is built in
+      // order, and a forward reference is always an authoring mistake.
+      const refs =
+        step.kind === 'free'
+          ? []
+          : step.kind === 'line'
+            ? [step.a, step.b]
+            : step.kind === 'circle'
+              ? [step.center, step.through]
+              : step.kind === 'compass'
+                ? [step.center, step.from, step.to]
+                : Array.isArray(step.of)
+                  ? step.of
+                  : [];
+      if (step.kind === 'intersect' && (!Array.isArray(step.of) || step.of.length !== 2)) {
+        issues.push(diagnostic(filePath, `${sb}.of`, 'expected exactly two object ids'));
+      }
+      if (step.kind === 'free') {
+        optionalNumber(step.x, filePath, `${sb}.x`, issues);
+        optionalNumber(step.y, filePath, `${sb}.y`, issues);
+        if (typeof step.x !== 'number' || typeof step.y !== 'number') {
+          issues.push(diagnostic(filePath, sb, 'a free point needs numeric x and y'));
+        }
+      }
+      for (const ref of refs) {
+        if (typeof ref !== 'string' || !knownIds.has(ref)) {
+          issues.push(diagnostic(filePath, sb, `references unknown step "${ref}"`));
+        }
+      }
+      knownIds.add(step.id);
+    });
+  };
+
+  const ids = new Set();
+  cx.tasks.forEach((task, index) => {
+    const base = `tasks[${index}]`;
+    if (!isObject(task)) {
+      issues.push(diagnostic(filePath, base, 'expected a task object'));
+      return;
+    }
+    if (requireString(task.id, filePath, `${base}.id`, issues)) {
+      if (ids.has(task.id)) issues.push(diagnostic(filePath, `${base}.id`, `duplicate task id "${task.id}"`));
+      ids.add(task.id);
+    }
+    requireString(task.title, filePath, `${base}.title`, issues);
+    requireString(task.prompt, filePath, `${base}.prompt`, issues);
+    if (task.source !== undefined) requireString(task.source, filePath, `${base}.source`, issues);
+    if (task.proof !== undefined) requireString(task.proof, filePath, `${base}.proof`, issues);
+    optionalStringArray(task.hints, filePath, `${base}.hints`, issues);
+    optionalNumber(task.par, filePath, `${base}.par`, issues, { min: 1, integer: true });
+    optionalNumber(task.jitter, filePath, `${base}.jitter`, issues, { min: 0.005, max: 0.3 });
+    optionalNumber(task.samples, filePath, `${base}.samples`, issues, { min: 4, max: 200, integer: true });
+
+    if (task.tools !== undefined) {
+      if (!Array.isArray(task.tools) || !task.tools.every((t) => GEOM_TOOLS.has(t))) {
+        issues.push(diagnostic(filePath, `${base}.tools`, `expected a subset of: ${[...GEOM_TOOLS].join(', ')}`));
+      }
+    }
+
+    const setupIds = new Set();
+    validateSteps(task.setup, `${base}.setup`, setupIds);
+
+    if (!isObject(task.goal)) {
+      issues.push(diagnostic(filePath, `${base}.goal`, 'expected a goal object'));
+      return;
+    }
+    if (!GOAL_KINDS.has(task.goal.find)) {
+      issues.push(diagnostic(filePath, `${base}.goal.find`, `expected one of: ${[...GOAL_KINDS].join(', ')}`));
+    }
+    optionalNumber(task.goal.count, filePath, `${base}.goal.count`, issues, { min: 1, max: 12, integer: true });
+
+    const checkPredicates = (list, field) => {
+      if (list === undefined) return;
+      if (!Array.isArray(list)) {
+        issues.push(diagnostic(filePath, field, 'expected an array of predicates'));
+        return;
+      }
+      list.forEach((p, i) => {
+        const pb = `${field}[${i}]`;
+        if (!isObject(p)) {
+          issues.push(diagnostic(filePath, pb, 'expected a predicate object'));
+          return;
+        }
+        if (!PREDICATES.has(p.is)) {
+          issues.push(diagnostic(filePath, `${pb}.is`, `unknown predicate "${p.is}"`));
+        }
+        if (!Array.isArray(p.args) || !p.args.every((a) => typeof a === 'string')) {
+          issues.push(diagnostic(filePath, `${pb}.args`, 'expected an array of ids (or "$" placeholders)'));
+          return;
+        }
+        // Arguments must name a given, a solution step, or a witness slot.
+        for (const arg of p.args) {
+          if (/^\$\d*$/.test(arg)) continue;
+          if (setupIds.has(arg)) continue;
+          issues.push(
+            diagnostic(filePath, pb, `argument "${arg}" is neither a given nor a "$" witness placeholder`)
+          );
+        }
+      });
+    };
+    if (!Array.isArray(task.goal.where) || task.goal.where.length === 0) {
+      issues.push(diagnostic(filePath, `${base}.goal.where`, 'expected a non-empty array of predicates'));
+    } else {
+      checkPredicates(task.goal.where, `${base}.goal.where`);
+    }
+    checkPredicates(task.goal.requires, `${base}.goal.requires`);
+
+    if (task.solution !== undefined) {
+      validateSteps(task.solution, `${base}.solution`, new Set(setupIds));
+    } else {
+      issues.push(
+        diagnostic(filePath, `${base}.solution`, 'every task needs a reference solution so the checker can verify it')
+      );
+    }
+    if (task.solutionMarks !== undefined) {
+      optionalStringArray(task.solutionMarks, filePath, `${base}.solutionMarks`, issues);
+    } else if ((task.goal.count ?? 1) > 1) {
+      issues.push(
+        diagnostic(filePath, `${base}.solutionMarks`, `goal.count is ${task.goal.count}, so the solution must mark its answer objects`)
+      );
+    }
+  });
+}
+
 const GAME_STREETS = new Set(['preflop', 'flop', 'turn', 'river']);
 const GAME_VERDICTS = new Set(['best', 'ok', 'bad']);
 const CARD_CODE = /^(?:[2-9TJQKA])(?:[hdcs])$/;
@@ -667,10 +906,16 @@ function validateGame(filePath, issues) {
   }
   if (game.title !== undefined) requireString(game.title, filePath, 'title', issues);
   if (game.instructions !== undefined) requireString(game.instructions, filePath, 'instructions', issues);
-  if (game.variant !== undefined && game.variant !== 'poker' && game.variant !== 'chess') {
-    issues.push(diagnostic(filePath, 'variant', 'expected "poker" or "chess"'));
+  if (
+    game.variant !== undefined &&
+    game.variant !== 'poker' &&
+    game.variant !== 'chess' &&
+    game.variant !== 'geometry'
+  ) {
+    issues.push(diagnostic(filePath, 'variant', 'expected "poker", "chess", or "geometry"'));
   }
   const isChess = game.variant === 'chess';
+  const isGeometry = game.variant === 'geometry';
   optionalNumber(game.newPerSession, filePath, 'newPerSession', issues, { min: 1, integer: true });
   optionalNumber(game.maxPerSession, filePath, 'maxPerSession', issues, { min: 1, integer: true });
 
@@ -697,6 +942,10 @@ function validateGame(filePath, issues) {
           });
         }
       }
+    } else if (isGeometry) {
+      issues.push(
+        diagnostic(filePath, 'freePlay', 'geometry practice tables have no free-play mode')
+      );
     } else {
       optionalNumber(game.freePlay.startingStack, filePath, 'freePlay.startingStack', issues, { min: 1 });
       if (game.freePlay.blinds !== undefined) {
@@ -757,6 +1006,11 @@ function validateGame(filePath, issues) {
     const setup = scenario.setup;
     if (!isObject(setup)) {
       issues.push(diagnostic(filePath, `${base}.setup`, 'expected a setup object'));
+    } else if (isGeometry) {
+      // The figure is a ```geom fence body; parsing it properly is the job of
+      // tools/geometry-course-check.ts, which shares the real parser.
+      requireString(setup.geom, filePath, `${base}.setup.geom`, issues);
+      if (setup.history !== undefined) requireStringArray(setup.history, filePath, `${base}.setup.history`, issues);
     } else if (isChess) {
       validateFenString(setup.fen, filePath, `${base}.setup.fen`, issues);
       if (setup.orientation !== undefined && setup.orientation !== 'white' && setup.orientation !== 'black') {
@@ -802,10 +1056,29 @@ function validateGame(filePath, issues) {
           }
           if (step.show !== undefined) {
             if (!isObject(step.show)) {
-              issues.push(diagnostic(filePath, `${stepBase}.show`, 'expected { squares?, arrows? }'));
+              issues.push(diagnostic(filePath, `${stepBase}.show`, 'expected { squares?, arrows?, geom? }'));
             } else {
+              for (const key of Object.keys(step.show)) {
+                if (!['squares', 'arrows', 'geom'].includes(key)) {
+                  issues.push(
+                    diagnostic(filePath, `${stepBase}.show.${key}`, 'unknown key; expected squares, arrows or geom')
+                  );
+                }
+              }
               validateSquareList(step.show.squares, filePath, `${stepBase}.show.squares`, issues);
               validateArrowList(step.show.arrows, filePath, `${stepBase}.show.arrows`, issues);
+              if (step.show.geom !== undefined) {
+                if (!isGeometry) {
+                  issues.push(diagnostic(filePath, `${stepBase}.show.geom`, 'only valid with variant: geometry'));
+                } else {
+                  requireString(step.show.geom, filePath, `${stepBase}.show.geom`, issues);
+                }
+              }
+              if (isGeometry && (step.show.squares !== undefined || step.show.arrows !== undefined)) {
+                issues.push(
+                  diagnostic(filePath, `${stepBase}.show`, 'geometry scenarios highlight with geom, not squares/arrows')
+                );
+              }
             }
           }
           if (step.check !== undefined) {
@@ -956,6 +1229,14 @@ function validateTrack(trackDir) {
       const gamePath = path.join(moduleDir, 'game.yaml');
       if (!fs.existsSync(gamePath)) issues.push(diagnostic(gamePath, '', 'missing required file for game module'));
       else validateGame(gamePath, issues);
+    }
+    if (type === 'construction') {
+      const cxPath = path.join(moduleDir, 'construction.yaml');
+      if (!fs.existsSync(cxPath)) {
+        issues.push(diagnostic(cxPath, '', 'missing required file for construction module'));
+      } else {
+        validateConstruction(cxPath, issues);
+      }
     }
 
     auditModuleMath(moduleDir, type, warnings);

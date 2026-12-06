@@ -1,7 +1,7 @@
 import { fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { localCourseRepository } from '$lib/services/local/courseRepository.local';
-import { getStatsSummary } from '$lib/server/stats';
+import { getTrackLibrarySummaries } from '$lib/server/stats';
 import {
   enrollInTrack,
   getEnrolledTrackSlugs,
@@ -10,18 +10,16 @@ import {
 
 export const load: PageServerLoad = async ({ locals }) => {
   const tracks = await localCourseRepository.getAllTracks();
-  const [stats, enrolledSlugs] = await Promise.all([
-    getStatsSummary(locals.user!.id),
+  const [summaries, enrolledSlugs] = await Promise.all([
+    getTrackLibrarySummaries(locals.user!.id, tracks),
     getEnrolledTrackSlugs(locals.user!.id)
   ]);
-  // Provide a quick lookup of per-track progress (slug → {completed, total}).
-  const progressBySlug = Object.fromEntries(
-    stats.trackProgress.map((t) => [t.slug, { completed: t.completed, total: t.total }])
-  );
   return {
     enrolledTracks: tracks.filter((track) => enrolledSlugs.has(track.slug)),
     availableTracks: tracks.filter((track) => !enrolledSlugs.has(track.slug)),
-    progressBySlug
+    // Per-track progress, next module and last activity (all tracks, so paused
+    // courses in the catalog can still say "Resume").
+    summaries
   };
 };
 

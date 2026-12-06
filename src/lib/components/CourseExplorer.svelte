@@ -160,6 +160,7 @@
     if (problem.type === 'drill') return 'Drill';
     if (problem.type === 'flashcards') return 'Cards';
     if (problem.type === 'game') return 'Table';
+    if (problem.type === 'construction') return 'Build';
     return 'Code';
   }
 

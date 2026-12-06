@@ -28,6 +28,7 @@ export { apiQuizService as quizService } from './api/quizService.api.js';
 export { apiDrillService as drillService } from './api/drillService.api.js';
 export { apiFlashcardService as flashcardService } from './api/flashcardService.api.js';
 export { apiGameService as gameService } from './api/gameService.api.js';
+export { apiConstructionService as constructionService } from './api/constructionService.api.js';
 
 // Execution service
 export { localExecutionService as executionService } from './local/executionService.local.js';

@@ -37,6 +37,8 @@ Keep these aligned with this file:
 - `docs/course-authoring.md` - course file format and sharing workflow.
 - `docs/experience-plan.md` - product philosophy, experience priorities,
   quality gates, roadmap, ownership, and success measures.
+- `docs/geometry-for-artists.md` - drawing-course spine, historical provenance,
+  core/extension routes, paper-practice rubric, and revision review status.
 
 Use `docs/experience-plan.md` for durable product decisions. New learner or
 creator experiences should name the principle, priority, acceptance criterion,
@@ -167,6 +169,7 @@ jeff-course/
         drill.yaml           drill only
         cards.yaml           flashcards only
         game.yaml            game (practice-table) only
+        construction.yaml    construction (drafting-table) only
         requirements.txt     optional coding deps
         expected_output/     optional deterministic grading refs
   static/
@@ -227,9 +230,10 @@ Supported `type` values:
 | `coding` | Markdown files plus `starter/` | Optional `solution/`, `solution.md`, `requirements.txt`, `expected_output/`. |
 | `quiz` | `problem.md`, `quiz.yaml` | Immediate feedback. Passing attempt marks complete. |
 | `test` | `problem.md`, `quiz.yaml` | Same schema as quiz, but answers/explanations wait until results. |
-| `drill` | `problem.md`, `drill.yaml` | Timed generated practice. Items default to numeric-parametric; `kind: chess` items delegate to named generators in `src/lib/chess/drills.ts` that produce board-vision prompts (choice / tap-a-square / numeric answers) with engine-verified answers. |
+| `drill` | `problem.md`, `drill.yaml` | Timed generated practice. Items default to numeric-parametric; `kind: chess` items delegate to named generators in `src/lib/chess/drills.ts` that produce board-vision prompts (choice / tap-a-square / numeric answers) with engine-verified answers; `kind: geometry` items delegate to `src/lib/geometry/drills.ts` for eye-calibration prompts (angle, ratio, ellipse degree, vanishing point) answered by choice, number, or a tap on the figure. |
 | `flashcards` | `problem.md`, `cards.yaml` | SM-2 spaced-repetition deck; feeds the cross-course /review page. |
-| `game` | `problem.md`, `game.yaml` | Practice-table scenarios with guided Learn mode, spaced-repetition Practice mode (reuses the flashcard scheduler), and an AI-coach mode that grades written reasoning via the tutor model. `variant` selects the game system: `poker` (default) renders on the felt (`PokerTable.svelte`, `src/lib/poker/`); `chess` renders on an interactive board (`ChessScenarioStage.svelte`, `src/lib/chess/`) with FEN setups, square/arrow annotations per learn step, and SAN decision options. A `freePlay` config additionally offers session-local games against client-side bots — poker: heads-up NLHE (`src/lib/poker/bots.ts`, bots see only a `BotView`); chess: full games vs four difficulty tiers (`src/lib/chess/bots.ts`), optionally seeded from named FEN positions. Free play writes nothing to the DB. |
+| `game` | `problem.md`, `game.yaml` | Practice-table scenarios with guided Learn mode, spaced-repetition Practice mode (reuses the flashcard scheduler), and an AI-coach mode that grades written reasoning via the tutor model. `variant` selects the game system: `poker` (default) renders on the felt (`PokerTable.svelte`, `src/lib/poker/`); `chess` renders on an interactive board (`ChessScenarioStage.svelte`, `src/lib/chess/`) with FEN setups, square/arrow annotations per learn step, and SAN decision options; `geometry` renders a ```geom figure (`GeometryScenarioStage.svelte`) as a critique table, where each scenario is a drawing with one geometric fault to diagnose and a learn step may append fence lines to light up the offending object. A `freePlay` config additionally offers session-local games against client-side bots — poker: heads-up NLHE (`src/lib/poker/bots.ts`, bots see only a `BotView`); chess: full games vs four difficulty tiers (`src/lib/chess/bots.ts`), optionally seeded from named FEN positions. Free play writes nothing to the DB. |
+| `construction` | `problem.md`, `construction.yaml` | Straightedge-and-compass tasks drawn on `DraftingTable.svelte`. The learner builds a dependency graph of steps, not pixels; the server replays that graph on jittered givens and checks geometric predicates on every sample, so a point placed by eye fails however right it looks. See "Geometry" below. |
 
 Only coding modules should include `languages`, `defaultLanguage`, `starter/`,
 `requirements.txt`, or `expected_output/`.
@@ -245,7 +249,11 @@ label for multi-paragraph boxes — vocabulary in
 `docs/course-authoring.md`, mirroring the `/textbook` skill's LaTeX
 environments), and ```chess fences (FEN plus optional
 squares/arrows/orientation/caption/size lines) that render as static SVG
-board diagrams via `src/lib/chess/diagram.ts` — available in readings, quiz
+board diagrams via `src/lib/chess/diagram.ts`, and ```geom fences (a
+line-oriented construction script: `point` / `line` / `seg` / `circle` /
+`meet` plus role and decoration directives, including an `ellipse`
+decoration for foreshortened circles, which the two tools cannot construct) that render as static SVG figures
+via `src/lib/geometry/diagram.ts` — both available in readings, quiz
 stems/explanations, flashcards, drill explanations, and game.yaml text
 fields. Use `static/courses/<track-slug>/` for bundled images and reference
 them as `/courses/<track-slug>/<image>.png`.
@@ -260,6 +268,55 @@ under plain Node for tooling), `pieces.ts` + `diagram.ts` (SVG rendering),
 `node tools/chess-course-check.ts` engine-verifies every FEN, SAN option
 (legality + canonical +/# suffixes), and chess fence in the `courses/chess-*`
 tracks — run it whenever chess content changes.
+
+The geometry system lives in `src/lib/geometry/`: `kernel.ts` (points, lines,
+circles, the `Step` union, and `evaluate()`, which replays a construction graph
+and never throws), `predicates.ts` (the goal language — `midpoint`,
+`perpendicular`, `tangent`, `crossRatio`, `equalRatio` and eighteen others;
+`holds()` returns `null` for a sample it cannot judge, and a predicate with too
+few arguments is refused rather than thrown), `grader.ts` (perturbation grading: replay
+the learner's graph on ~24 jittered copies of the givens and require the goal
+predicate on all of them), `diagram.ts` (the ```geom fence), `drills.ts`
+(eye-calibration generators). Components:
+`DraftingTable.svelte` (the canvas and its tools), `ConstructionView.svelte`,
+`GeomFigure.svelte`, `GeometryScenarioStage.svelte`. Grading is server-side
+(`src/lib/server/constructions.ts`, `src/routes/api/construction/`) — the client
+submits the graph and never a verdict.
+
+Two things are load-bearing and easy to break. Intersections are ordered by a
+*continuous* rule (line x circle by parameter along p -> q, circle x circle by
+side of the centre line) so that `branch: 0` keeps meaning the same point as the
+givens move; without that, jitter would swap branches and every task would fail.
+And intersections are free in `stepCost()` while lines, circles and chosen
+points are not, so `par` counts drawing actions rather than bookkeeping.
+
+Geometry self-checks: `node tools/geometry-selfcheck.ts` (kernel sanity, branch
+stability under random jitter, classical constructions, and cheat cases that
+must be rejected). Geometry content checks: `node tools/geometry-course-check.ts`
+parses and renders every ```geom fence, runs every construction's reference
+solution through the real grader, checks `par` against the solution's actual
+cost, checks bundled Markdown image paths, and samples every drill generator — run it whenever geometry content
+changes.
+
+The geometry tracks teach drawing through worked examples followed by paper
+transfer exercises. Their studio rubric and historical scope live in
+`docs/geometry-for-artists.md`. Keep exact Euclidean constructions, perspective
+projection and observational approximations distinct. In particular,
+`ellipse_degree` and `cylinder_axis` drills use an orthographic model; their
+minor-axis/sine relationships are not universal perspective rules. App scores
+do not assess the learner's paper portfolio or establish drawing mastery.
+Geometry III modules 13–19 extend the core route from turned/joined solids
+to heads, facial features, hands and figure mannequins, followed by a studio
+capstone and reasoning quiz. Module 12 remains a foundation checkpoint with
+its original slug. Original orthographic scaffold figures are generated by
+`tools/generate-constructed-drawing-figures.py`; SVG and PNG use shared
+coordinates, with optional Pillow only for authoring. Transparent models
+retain internal guides and are not anatomical replicas or final contours.
+
+Intra-`src/lib/geometry/` imports use explicit `.ts` specifiers so the tooling
+runs under plain `node` type-stripping; `tsconfig.json` sets
+`allowImportingTsExtensions`, which is legal here because the config is
+`noEmit`.
 
 ### Live-lab visualization (`viz`)
 
@@ -281,6 +338,11 @@ dynamics in `src/lib/rl/gridworld.ts`, `cartpole.ts`, and `charlm.ts` must
 stay behaviourally identical to the Python environments embedded in the
 course starters (`courses/reinforcement-learning/`).
 
+The `curves` renderer is generic (one line chart per series) and is also
+used by measurement labs that are not RL, such as the GPU course's
+bandwidth-vs-stride and GFLOP/s charts; with `curves` the Lab tab's wording
+talks about measurements rather than training.
+
 Conventions for lab authors: telemetry and graded output go to stdout,
 per-step progress chatter goes to stderr, and every printed string should be
 ASCII (Windows pipes use cp1252). The grader strips `@viz ` lines from both
@@ -289,6 +351,25 @@ the Output console hides them at display time, so telemetry never affects
 grading or readability. Keep the renderer whitelist in sync across
 `src/lib/types/course.ts`, `RlVizPanel.svelte`, and the validator in
 `tools/course-packs/manager.mjs`.
+
+### GPU labs (CuPy + NVRTC)
+
+The `gpu-cuda-fundamentals` track's coding modules are real CUDA C++ kernels
+held in a Python string and compiled at runtime by NVRTC through CuPy, so
+they need an NVIDIA GPU and driver but no CUDA toolkit. Their
+`requirements.txt` is `numpy`, `cupy-cuda12x>=13`,
+`nvidia-cuda-runtime-cu12==12.*` and `nvidia-cuda-nvrtc-cu12==12.*` (about
+150 MB; do not add cuBLAS/cuRAND wheels, which are over 500 MB). Each lab
+starts with a short "environment plumbing" block that extends
+`site.getsitepackages()` with the `site-packages` entries on `sys.path`:
+`uv run --with-requirements` installs into a layered environment that
+`site.getsitepackages()` does not report, and CuPy's `cuda.pathfinder` looks
+there for the pip-installed CUDA headers and NVRTC. Keep that block when
+adding labs. Graded stdout holds only hardware-independent lines (booleans,
+exact integers); timings go to stderr. Measured figures read JSON written by
+`tools/course-figures/gpu_data/measure_<NN>.py`, and the artwork comes from
+`tools/course-figures/gpu_fundamentals_figures.py` plus per-module
+`gpu_figures_<NN>.py` files.
 
 For more examples, see `docs/course-authoring.md`.
 
@@ -553,6 +634,7 @@ API routes include:
 - `/api/drill/...`
 - `/api/flashcards/...`
 - `/api/game/[trackSlug]/[problemSlug]` (GET progress; `attempt`, `coach`, `reset` POST)
+- `/api/construction/[trackSlug]/[problemSlug]` (GET progress; `attempt`, `reset` POST — `attempt` grades a submitted step graph server-side)
 - `/api/study-time/heartbeat`
 
 ## Svelte 5 Conventions

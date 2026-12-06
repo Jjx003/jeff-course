@@ -30,10 +30,12 @@
   import PokerTable from '$lib/components/PokerTable.svelte';
   import FreePlayTable from '$lib/components/FreePlayTable.svelte';
   import ChessScenarioStage from '$lib/components/ChessScenarioStage.svelte';
+  import GeometryScenarioStage from '$lib/components/GeometryScenarioStage.svelte';
   import ChessFreePlay from '$lib/components/ChessFreePlay.svelte';
   import type {
     ChessFreePlayConfig,
     ChessGameSetup,
+    GeometryGameSetup,
     GameCoachFeedback,
     GameConfig,
     GameFreePlayConfig,
@@ -82,13 +84,41 @@
   let problemId = $derived(`${track.slug}/${problem.slug}`);
   let scenarios = $derived(game.scenarios ?? []);
   let patternById = $derived(new Map((game.patterns ?? []).map((p) => [p.id, p])));
-  let hasFreePlay = $derived(!!game.freePlay);
   let hasScenarios = $derived(scenarios.length > 0);
   let variant = $derived(game.variant ?? 'poker');
+  /**
+   * Free play exists for poker and chess. A `geometry` game.yaml declaring
+   * `freePlay` would otherwise render a card that opened the poker felt, so
+   * the variant is part of the test rather than only the render branch.
+   */
+  let hasFreePlay = $derived(!!game.freePlay && variant !== 'geometry');
 
   /** Domain-flavored copy so the same machinery reads right on felt and board. */
   let copy = $derived(
-    variant === 'chess'
+    variant === 'geometry'
+      ? {
+          eyebrowIcon: '△',
+          eyebrowLabel: 'Critique table',
+          unit: 'Drawing',
+          unitPlural: 'drawings',
+          attemptsLabel: 'Drawings diagnosed',
+          learnDesc:
+            'Guided walkthrough of every drawing. The coach points at the figure, shows you what to look for, and names the fault with you.',
+          practiceIcon: '◺',
+          practiceDesc:
+            "Cold diagnoses, no hand-holding. Spaced repetition deals the faults you're weakest at, mixing them so you learn to recognize them on sight.",
+          coachDesc:
+            'Write out your diagnosis before you choose — what looks wrong, which rule it breaks, what would fix it. The coach grades your reasoning, not just the click.',
+          coachPlaceholder:
+            'e.g. The ellipse on the cup rim has its minor axis tilted away from the cup’s axis, so the opening reads as sliced rather than cut square. The fix is to square the major axis to the axis line…',
+          nextLabel: 'Next drawing →',
+          enterHint: 'for the next drawing',
+          doneIcon: '△',
+          doneIconAlt: '◿',
+          masteredLine:
+            'Every fault in this set diagnosed at least once. The drawings will keep coming back due as the schedule stretches out.'
+        }
+      : variant === 'chess'
       ? {
           eyebrowIcon: '♞',
           eyebrowLabel: 'Practice board',
@@ -238,6 +268,11 @@
     if (mode === 'learn' && !allStepsDone && activeStep?.show) return activeStep.show;
     return null;
   });
+
+  /** Geometry: extra ```geom directives the active learn step wants drawn. */
+  let stepGeom = $derived(
+    mode === 'learn' && !allStepsDone ? (activeStep?.show?.geom ?? '') : ''
+  );
 
   let chosenOption = $derived(
     chosenIndex !== null ? (currentScenario?.decision.options[chosenIndex] ?? null) : null
@@ -603,7 +638,13 @@
           <section class="stat-grid">
             <div class="stat-card">
               <div class="stat-value">{progress?.learned ?? 0}<span class="stat-unit">/{scenarios.length}</span></div>
-              <div class="stat-label">{variant === 'chess' ? 'Positions mastered' : 'Scenarios mastered'}</div>
+              <div class="stat-label">
+              {variant === 'chess'
+                ? 'Positions mastered'
+                : variant === 'geometry'
+                  ? 'Drawings mastered'
+                  : 'Scenarios mastered'}
+            </div>
             </div>
             <div class="stat-card" class:stat-card-due={(progress?.due ?? 0) > 0}>
               <div class="stat-value">{progress?.due ?? 0}</div>
@@ -713,7 +754,12 @@
             </div>
           {/if}
 
-          {#if variant === 'chess'}
+          {#if variant === 'geometry'}
+            <GeometryScenarioStage
+              setup={currentScenario.setup as GeometryGameSetup}
+              highlight={stepGeom}
+            />
+          {:else if variant === 'chess'}
             <ChessScenarioStage
               setup={currentScenario.setup as ChessGameSetup}
               {stepShow}
@@ -736,7 +782,7 @@
             <div class="coach-steps">
               {#each learnSteps.slice(0, Math.min(stepIndex + 1, learnSteps.length)) as step, i}
                 <div class="coach-bubble" class:coach-bubble-active={i === stepIndex && !allStepsDone}>
-                  <span class="coach-avatar" aria-hidden="true">{variant === 'chess' ? '♞' : '♣'}</span>
+                  <span class="coach-avatar" aria-hidden="true">{variant === 'geometry' ? '△' : variant === 'chess' ? '♞' : '♣'}</span>
                   <div class="coach-copy">
                     <MarkdownRenderer content={step.say} variant="compact" />
                     {#if step.check}

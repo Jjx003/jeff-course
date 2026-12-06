@@ -53,6 +53,7 @@
     if (type === 'drill') return 'Drill';
     if (type === 'flashcards') return 'Cards';
     if (type === 'game') return 'Table';
+    if (type === 'construction') return 'Build';
     return 'Code';
   }
 
@@ -63,6 +64,7 @@
     if (type === 'drill') return 'type-drill';
     if (type === 'flashcards') return 'type-cards';
     if (type === 'game') return 'type-game';
+    if (type === 'construction') return 'type-build';
     return 'type-code';
   }
 </script>
@@ -432,6 +434,11 @@
     border-color: rgb(var(--jc-green-400) / 0.32);
     background: rgb(var(--jc-green-400) / 0.08);
     color: rgb(var(--jc-green-300));
+  }
+  .type-build {
+    border-color: rgb(var(--jc-sky-400) / 0.32);
+    background: rgb(var(--jc-sky-400) / 0.08);
+    color: rgb(var(--jc-sky-300));
   }
 
   /* Row variants */

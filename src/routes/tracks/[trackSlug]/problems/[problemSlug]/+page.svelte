@@ -29,6 +29,7 @@
   import DrillView from '$lib/components/DrillView.svelte';
   import FlashcardsView from '$lib/components/FlashcardsView.svelte';
   import GameView from '$lib/components/GameView.svelte';
+  import ConstructionView from '$lib/components/ConstructionView.svelte';
   import RewardToast from '$lib/components/RewardToast.svelte';
   import StudyTimeTracker from '$lib/components/StudyTimeTracker.svelte';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
@@ -67,6 +68,16 @@
   let isDrill      = $derived(problem.type === 'drill');
   let isDeck       = $derived(problem.type === 'flashcards');
   let isGame       = $derived(problem.type === 'game');
+  let isConstruct  = $derived(problem.type === 'construction');
+
+  /**
+   * Every module type that has no editor, runner, drafts or run history.
+   * Written once: this test appeared in four places, and when `construction`
+   * was added it reached only one of them - so drafting-table pages were
+   * loading Monaco state, hitting IndexedDB for submissions, and swallowing
+   * Ctrl+S for a code runner that was not on the page.
+   */
+  let isNonCoding = $derived(isReading || isAssessment || isDrill || isDeck || isGame || isConstruct);
 
   // ── Problem ID ────────────────────────────────────────────────────────
   let problemId = $derived(`${track.slug}/${problem.slug}`);
@@ -76,7 +87,7 @@
   // Set proper default once problem is available (skipped for reading/assessment modules,
   // which have no editor and may carry placeholder language values).
   $effect.pre(() => {
-    if (!isReading && !isAssessment && !isDrill && !isDeck && !isGame) currentLanguage = problem.defaultLanguage;
+    if (!isNonCoding) currentLanguage = problem.defaultLanguage;
   });
 
   // ── Editor ref ────────────────────────────────────────────────────────
@@ -407,8 +418,8 @@
       // non-fatal — toasts just won't show
     }
 
-    // Reading and assessment modules have no editor, runner, or drafts — stop here.
-    if (isReading || isAssessment || isDrill || isDeck || isGame) return;
+    // Modules with no editor, runner, or drafts — stop here.
+    if (isNonCoding) return;
 
     // Restore editor keybinding mode
     vimEnabled = localStorage.getItem(VIM_KEY) === 'true';
@@ -516,7 +527,7 @@
     // Next link lives.
     tabScroll?.scrollTo({ top: 0, behavior: 'auto' });
 
-    if (isReading || isAssessment || isDrill || isDeck || isGame || !services) return;
+    if (isNonCoding || !services) return;
 
     const svc = services;
     const pid = problemId;
@@ -1095,7 +1106,7 @@
   // as…" dialog to someone who just wanted to keep their work.
 
   function onWindowKeydown(e: KeyboardEvent) {
-    if (isReading || isAssessment || isDrill || isDeck || isGame) return;
+    if (isNonCoding) return;
     if (!(e.ctrlKey || e.metaKey)) return;
 
     const key = e.key.toLowerCase();
@@ -1171,7 +1182,7 @@
   trackSlug={track.slug}
   problemSlug={problem.slug}
   problemTitle={problem.title}
-  isCoding={!isReading && !isAssessment && !isDrill && !isDeck && !isGame}
+  isCoding={!isNonCoding}
   flushDraft={flushDraftForTutor}
   language={currentLanguage}
   activeTab={activeTabId}
@@ -1243,6 +1254,24 @@
         kind: 'points',
         title: '+5 pts',
         subtitle: `Table mastered · ${learned}/${total} scenarios`
+      });
+      void checkForNewAchievements(1400);
+    }}
+  />
+{:else if isConstruct}
+  <ConstructionView
+    {track}
+    {problem}
+    {prevProblem}
+    {nextProblem}
+    construction={problem.construction ?? { tasks: [] }}
+    initiallyCompleted={data.initiallyCompleted}
+    initialProgress={data.initialConstructionProgress}
+    onPassed={(solved, total) => {
+      toastRef?.show({
+        kind: 'points',
+        title: '+5 pts',
+        subtitle: `Constructions solved · ${solved}/${total}`
       });
       void checkForNewAchievements(1400);
     }}

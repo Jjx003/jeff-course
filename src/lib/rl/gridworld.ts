@@ -168,10 +168,17 @@ export function rolloutGreedy(
   let totalReward = 0;
   let reachedGoal = false;
   let fellInCliff = false;
+  // Goal and cliff cells are terminal: an episode never continues from one
+  // (the Python env's `transitions()` treats them as absorbing, value 0), so
+  // a drop there is an episode that has already ended.
+  if (isGoal(spec, r, c) || isCliff(spec, r, c)) {
+    return { frames, totalReward, reachedGoal: isGoal(spec, r, c), fellInCliff: isCliff(spec, r, c) };
+  }
+  // The loop is capped at maxSteps, so a policy that paces in place (e.g. a
+  // greedy agent bumping a wall with slip = 0) simply runs out of steps.
   for (let t = 0; t < spec.maxSteps; t++) {
     const a = greedyAction(q, cellIndex(spec, r, c));
     const res = stepGrid(spec, r, c, a, rand);
-    // Guard against a degenerate policy pacing in place forever with slip=0.
     frames.push([res.r, res.c]);
     totalReward += res.reward;
     r = res.r;

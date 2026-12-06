@@ -46,7 +46,15 @@ const READING_POINTS = 5;
  * passing a grader. These all record completion in `reading_completions`.
  */
 function isNonCodingType(type: ModuleType): boolean {
-  return type === 'reading' || type === 'quiz' || type === 'test' || type === 'drill' || type === 'flashcards' || type === 'game';
+  return (
+    type === 'reading' ||
+    type === 'quiz' ||
+    type === 'test' ||
+    type === 'drill' ||
+    type === 'flashcards' ||
+    type === 'game' ||
+    type === 'construction'
+  );
 }
 
 function pointsForCoding(difficulty: Difficulty): number {
@@ -690,7 +698,9 @@ export async function getCompletionsForTrack(
   if (!track) return [];
   return track.problems.map((p) => {
     const pid = `${trackSlug}/${p.slug}`;
-    const isCoding = p.type === 'coding';
+    // Same predicate as everywhere else in this file, so the track listing
+    // and the stats page cannot disagree about a module type.
+    const isCoding = !isNonCodingType(p.type as ModuleType);
     const completedAt = isCoding
       ? facts.firstSolveAt.get(pid) ?? null
       : facts.readingCompletedAt.get(pid) ?? null;
@@ -703,6 +713,72 @@ export async function getCompletionsForTrack(
       difficulty: p.difficulty
     };
   });
+}
+
+// ── Library summaries (used by the My courses page) ──────────────────────
+
+export interface TrackLibrarySummary {
+  completed: number;
+  total: number;
+  /** First unfinished core module in track order; null once the core is done. */
+  next: { slug: string; title: string; type: ModuleType; estimatedMinutes: number } | null;
+  /** Estimated minutes left across unfinished core modules. */
+  remainingMinutes: number;
+  /** Latest study heartbeat or completion in this track, or null if never touched. */
+  lastActiveAt: number | null;
+}
+
+export async function getTrackLibrarySummaries(
+  userId: string,
+  tracks: Track[]
+): Promise<Record<string, TrackLibrarySummary>> {
+  await dbReady;
+  const [facts, activityRows] = await Promise.all([
+    loadActivityFacts(userId),
+    dbAll<{ problem_id: string; last_at: number }>(
+      `SELECT problem_id, MAX(last_heartbeat_at) AS last_at FROM study_sessions
+       WHERE user_id = ? GROUP BY problem_id`,
+      [userId]
+    )
+  ]);
+
+  const lastByTrack = new Map<string, number>();
+  const bump = (pid: string, at: number | null | undefined) => {
+    if (!at) return;
+    const slug = pid.split('/')[0];
+    lastByTrack.set(slug, Math.max(lastByTrack.get(slug) ?? 0, Number(at)));
+  };
+  for (const row of activityRows) bump(row.problem_id, row.last_at);
+  for (const [pid, at] of facts.firstSolveAt) bump(pid, at);
+  for (const [pid, at] of facts.readingCompletedAt) bump(pid, at);
+
+  const out: Record<string, TrackLibrarySummary> = {};
+  for (const t of tracks) {
+    const core = t.problems.filter((p) => !p.optional);
+    let completed = 0;
+    let remainingMinutes = 0;
+    let next: TrackLibrarySummary['next'] = null;
+    for (const p of core) {
+      const pid = `${t.slug}/${p.slug}`;
+      const isDone = isNonCodingType(p.type)
+        ? facts.readingCompletedAt.has(pid)
+        : facts.firstSolveAt.has(pid);
+      if (isDone) {
+        completed++;
+        continue;
+      }
+      remainingMinutes += p.estimatedMinutes;
+      next ??= { slug: p.slug, title: p.title, type: p.type, estimatedMinutes: p.estimatedMinutes };
+    }
+    out[t.slug] = {
+      completed,
+      total: core.length,
+      next,
+      remainingMinutes,
+      lastActiveAt: lastByTrack.get(t.slug) ?? null
+    };
+  }
+  return out;
 }
 
 /** Is a single problem completed? Used by the problem page for the toast. */
