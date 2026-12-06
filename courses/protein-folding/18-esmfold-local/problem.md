@@ -1,17 +1,16 @@
-## Goal
+Four modules of architecture. Now thirty lines of Python that turn a string into
+a structure you can open in PyMOL. It is worth noticing how ordinary this feels,
+and how extraordinary it would have seemed in 2019.
 
-Load ESMFold, fold the same 30-residue myoglobin fragment from
-modules 11-12, and print:
+## What to build
 
-1. Time taken to load the model (typically dominated by weight
-   download and disk I/O on the first run).
-2. Time taken for the forward pass (the actual folding).
+Load ESMFold, fold the same 30-residue myoglobin fragment from modules 11–12,
+and print:
+
+1. Time to load the model — dominated by download and disk I/O on the first run.
+2. Time for the forward pass: the actual folding.
 3. Mean pLDDT across all residues.
-4. The first ~20 lines of the predicted PDB string.
-
-This is the simplest possible structure-prediction script — fewer
-than 30 lines of code — and it produces a file you can drop into
-PyMOL or RCSB's NGL viewer.
+4. The first 8 lines of the predicted PDB string.
 
 ![Myoglobin structure, PDB ID 1MBN](/courses/protein-folding/myoglobin-1mbn.png)
 
@@ -20,20 +19,19 @@ protein. Structure image from PDBe/RCSB PDB, PDB ID `1MBN`.*
 
 ## Hardware
 
-- **Recommended:** NVIDIA GPU with $\ge 16$ GB VRAM. ESMFold's
-  default settings need ~10 GB for a 30-residue peptide and grow
-  fast with sequence length.
-- **Acceptable:** $\ge 8$ GB VRAM with `model.trunk.set_chunk_size(64)`,
-  which trades time for memory.
-- **Not recommended:** CPU. ESMFold on CPU takes >10 minutes per
-  protein, often more. If you don't have a GPU, **read the code and
-  move to module 19** — that one runs CPU-fast.
+- **Recommended:** an NVIDIA GPU with ≥ 16 GB VRAM. With the backbone in FP16,
+  a 30-residue peptide needs roughly **6–7 GB**, and the requirement grows
+  quickly with length — theory.md has the table.
+- **Acceptable:** ≥ 8 GB VRAM with `model.trunk.set_chunk_size(64)`, trading
+  time for memory.
+- **Not recommended:** CPU. ESMFold on CPU is upwards of ten minutes per
+  protein. Without a GPU, read the code and move to module 19, which runs fast
+  on anything.
 
-The HuggingFace `transformers` port of ESMFold downloads ~10-13 GB
-of weights on first use (the ESM-2 3B backbone plus the structure
-module — see module 17 for why the public `facebook/esmfold_v1`
-ships the 3B-backbone variant rather than the 15B one from the
-paper). Subsequent runs are instant — weights are cached in
+The HuggingFace port downloads a single **8.44 GB** `pytorch_model.bin` on first
+use — the ESM-2 3B backbone plus the 690 M-parameter folding trunk and structure
+module. That is the paper's model, not a reduced variant; see module 17.
+Subsequent runs are instant, since the weights are cached in
 `~/.cache/huggingface/`.
 
 We use the HuggingFace port (`facebook/esmfold_v1` via
@@ -120,14 +118,18 @@ output. Higher = more confident; the column is the same per residue.
 
 ## What you should learn
 
-- **One forward pass** is all it takes to fold a protein. No MSA
-  search, no recycling loop, no Evoformer. The architectural sketch
-  in module 17 is real.
+- **One call to `infer_pdb`** is all it takes to fold a protein: no MSA
+  search, no alignment database, no Evoformer. What that call runs inside
+  is not a single pass — it is ESM-2 3B followed by a 48-block folding
+  trunk that **recycles**, exactly as module 17 sets out. What ESMFold
+  removes is the MSA, not the depth.
 - **pLDDT is your friend.** It tells you which parts of the prediction
   to trust. A typical run on a well-folded peptide gives mean pLDDT
   in the 70-90 range; below 50 means the model has no idea.
-- **Memory dominates.** The 30-residue peptide is the easy case; for
-  a 200-residue protein you'll need 16 GB and chunked attention.
+- **Memory dominates.** The 30-residue peptide is the easy case — the
+  weights alone set a ~6–7 GB floor. Past a few hundred residues the
+  $O(L^2)$ terms take over and you need chunked attention; theory.md
+  has the table.
 - **The output is a standard PDB** — you can open it directly in
   PyMOL, ChimeraX, or any web-based 3-D viewer.
 

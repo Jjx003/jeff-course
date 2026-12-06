@@ -1,50 +1,45 @@
 ## What an alignment actually is
 
-A pairwise alignment of two sequences `s` and `t` is a way to rewrite them
-with gap symbols (`-`) inserted such that:
-
-- Both rewritten strings have the same length.
-- Reading down the columns lines up "corresponding" residues.
-
-For example:
+A pairwise alignment of `s` and `t` inserts gap symbols into both so that the two
+rewritten strings have the same length and corresponding residues stack
+vertically. That is all it is — a choice of where to put the dashes.
 
 ```text
 s: M K T A Y G L S E R N
 t: M - T A Y G L T E R N
 ```
 
-Here `t` has a gap at position 2 (a deletion relative to `s`), and a
-substitution `S → T` at position 8. The aligned length is 11; the
-"identity" is the number of columns where both strings have the same
-letter (`M`, `T`, `A`, `Y`, `G`, `L`, `E`, `R`, `N` — 9 out of 11 non-gap
-columns).
+Here `t` has a deletion at position 2 and a `S → T` substitution at position 8.
+The alignment length is 11. **Identity** is counted over non-gap columns — there
+are 10 of those, and 9 of them match, so 90 %.
 
-## Substitution matrices: BLOSUM62
+**Pitfall:** the denominator matters and papers disagree about it. Identity over
+non-gap columns, over the alignment length including gaps, and over the shorter
+sequence's length are all in use, and they can differ by ten points or more on a
+gappy alignment. The exercise uses non-gap columns; say which one you mean.
 
-Not all mismatches are equally bad. Substituting one hydrophobic residue
-for another (`L → I`) is a much smaller change than substituting a
-positive for a negative residue (`K → D`). The classical way to encode
-this is with a **substitution matrix**.
+## BLOSUM62: not all mismatches are equal
 
-**BLOSUM62** (BLOcks SUbstitution Matrix, with 62 in the name referring
-to the sequence-identity threshold used when building it) is the
-canonical protein scoring matrix. It's a $20 \times 20$ table of log-odds
-scores:
+Swapping one hydrophobic residue for another (`L → I`) barely disturbs a protein.
+Swapping a positive for a negative (`K → D`) can destroy it. A **substitution
+matrix** encodes that difference as numbers.
+
+**BLOSUM62** — BLOcks SUbstitution Matrix, the 62 being the sequence-identity
+threshold used to build it — is the canonical protein matrix. It is a
+$20 \times 20$ table of log-odds scores:
 
 $$S_{ab} = \frac{1}{\lambda} \log_2 \frac{P_{ab}}{f_a f_b}$$
 
-where $P_{ab}$ is the observed frequency of aligned $(a, b)$ pairs in
-trusted alignments of moderately-related proteins, and $f_a$, $f_b$ are
-the background frequencies of each amino acid. Positive scores mean
-"more common than chance"; negative scores mean "rarely observed in
-related proteins".
+$P_{ab}$ is how often $a$ and $b$ are seen aligned in trusted alignments of
+moderately related proteins; $f_a$ and $f_b$ are the background frequencies.
+Positive means "more often than chance would give you"; negative means "rarely
+seen in related proteins".
 
-![BLOSUM62 substitution matrix](https://commons.wikimedia.org/wiki/Special:Redirect/file/BLOSUM62.png)
+![The full BLOSUM62 matrix rendered as a twenty-by-twenty grid of integers with the diagonal highlighted](https://commons.wikimedia.org/wiki/Special:Redirect/file/BLOSUM62.png)
 
-*BLOSUM62 as a full amino-acid substitution matrix. Image from Wikimedia
-Commons, Nothingserious, public domain.*
+*Image from Wikimedia Commons, Nothingserious, public domain.*
 
-Some example entries (rounded to integers, as in the standard matrix):
+A few entries:
 
 | | A | L | K | D |
 |---|---|---|---|---|
@@ -53,62 +48,75 @@ Some example entries (rounded to integers, as in the standard matrix):
 | K | -1 | -2 | 5 | -1 |
 | D | -2 | -4 | -1 | 6 |
 
-A perfect match gets the diagonal score (~4–11). Mismatches between
-similar residues are mildly negative (`A`/`L`: $-1$). Mismatches between
-chemically very different residues are strongly negative (`L`/`D`: $-4$).
+A match scores its diagonal entry, 4 to 11. A mismatch between similar residues
+is mildly negative. A mismatch between chemically opposite residues is strongly
+negative.
 
-This matrix is what powers BLAST, PSI-BLAST, and most classical protein
-alignment tools. Biopython provides it as `Bio.Align.substitution_matrices.load("BLOSUM62")`.
+> **Key idea:** BLOSUM62 is a *learned* model — estimated from data, not derived
+> from chemistry. It just happens to have been learned in 1992, from a few
+> thousand hand-curated alignments, with one shared table for all contexts. Keep
+> that framing: when module 10 argues that an attention head is a
+> context-dependent substitution matrix the model fits for itself, this is the
+> thing it is replacing.
 
-## Gap penalties: opening and extension
+Biopython loads it with
+`Bio.Align.substitution_matrices.load("BLOSUM62")`.
 
-Inserting a gap costs score. Standard "affine" gap penalties separate:
+## Gap penalties
 
-- **Gap open** — fixed cost for starting a new gap.
-- **Gap extend** — per-residue cost for extending an existing gap.
+Inserting a gap costs score, and the standard **affine** scheme separates two
+costs:
 
-Typical values for protein BLOSUM62 alignment are gap-open = $-10$ to $-12$
-and gap-extend = $-1$ to $-2$. The intuition: a single contiguous gap of
-length $k$ should be much cheaper than $k$ separate single-residue gaps,
-because indel mutations tend to happen in bursts.
+- **Gap open** — a fixed charge for starting a gap.
+- **Gap extend** — a per-residue charge for continuing one.
 
-In Biopython's modern API:
+Typical protein values are open $-10$ to $-12$ and extend $-1$ to $-2$. The
+reason to separate them: real insertions and deletions happen in bursts, so one
+contiguous gap of length $k$ should cost much less than $k$ separate single-residue
+gaps. A linear penalty — one charge per gap position — makes a five-residue indel
+five times as unlikely as a one-residue one, which does not match biology at all.
 
 ```python
+from Bio import Align
+from Bio.Align import substitution_matrices
+
 aligner = Align.PairwiseAligner()
-aligner.substitution_matrix = matlist.load("BLOSUM62")
+aligner.substitution_matrix = substitution_matrices.load("BLOSUM62")
 aligner.open_gap_score = -10
 aligner.extend_gap_score = -1
 ```
 
-Note that the Biopython defaults are `open_gap_score = 0` and
-`extend_gap_score = 0` — i.e. *free gaps*. Always override them for
-real protein alignment work; the exercise uses `-10 / -1`.
+**Pitfall (Biopython's defaults changed, and it will bite you):** through version
+1.85 all gap scores defaulted to **0** — free gaps, which produces nonsense
+alignments full of dashes. From **1.86** (October 2025) the default is **−1**.
+This course's `requirements.txt` pins `biopython>=1.83`, which resolves to a
+post-1.86 release today. Either way, always set the gap scores explicitly. The
+exercise's graded output is unaffected only because the solution overrides them.
 
-## Global vs local alignment
+**Aside (on "BLAST-style" penalties):** −10/−1 is a common textbook pairing and
+close to blastp's BLOSUM62 default of existence 11, extension 1, but it is not
+literally BLAST's scheme — and Biopython's `open_gap_score` charges the *first
+gap position* rather than adding a separate opening charge on top. Near enough for
+this exercise; not a claim to repeat in a paper.
 
-Two flavours:
+## Global versus local
 
-- **Global (Needleman–Wunsch, 1970)** — find the best alignment
-  spanning the *entire* length of both sequences. Best for comparing
-  homologous proteins of similar length.
-- **Local (Smith–Waterman, 1981)** — find the best-scoring **substring**
-  alignment. Best for finding shared domains within longer sequences.
+**Global** — Needleman–Wunsch, 1970. Best alignment spanning the *entire* length
+of both sequences. Right for homologous proteins of similar length.
 
-Biopython selects mode with `aligner.mode = "global"` or `"local"`.
-For evolutionarily related, similar-length proteins, global is the right
-default. BLAST uses a sophisticated local-alignment heuristic for
-database searches.
+**Local** — Smith–Waterman, 1981. Best-scoring *substring* alignment. Right for
+finding a shared domain inside two otherwise unrelated proteins.
 
-## Edit distance: the simpler cousin
+`aligner.mode = "global"` or `"local"`. For related, similar-length proteins
+global is the default to reach for; BLAST uses a heuristic local search because
+it is scanning a database of hundreds of millions of sequences and cannot afford
+the full dynamic program.
 
-Substitution-matrix alignment is the bioinformatician's version of a
-more general computer-science concept: **edit distance** (also called
-**Levenshtein distance**). Edit distance asks: what is the *minimum
-number* of single-character edits (insertions, deletions, substitutions)
-needed to transform one string into another?
+## Edit distance: the same algorithm with the biology removed
 
-The classical DP recurrence:
+Substitution-matrix alignment is the bioinformatics dialect of **edit distance**,
+also called Levenshtein distance: the minimum number of insertions, deletions and
+substitutions that turn one string into another.
 
 $$
 D[i, j] = \min \begin{cases}
@@ -118,40 +126,40 @@ D[i-1, j-1] + \mathbb{1}[s_i \neq t_j] & \text{(match or substitution)}
 \end{cases}
 $$
 
-with base cases $D[0, j] = j$ and $D[i, 0] = i$. Time $O(mn)$, space
-$O(mn)$ (reducible to $O(\min(m, n))$ with a rolling array).
+with $D[0, j] = j$ and $D[i, 0] = i$. Time $O(mn)$; space $O(mn)$, reducible to
+$O(\min(m, n))$ with a rolling array if you only need the score and not the
+traceback.
 
-This is exactly what Needleman–Wunsch does with **unit costs**. Replace
-"+1 for substitution" with "minus BLOSUM62 score" and "+1 for gap" with
-"gap penalty", and you have protein global alignment.
+Needleman–Wunsch is this recurrence with the unit costs replaced: "+1 for
+substitution" becomes "minus the BLOSUM62 score", "+1 for a gap" becomes the gap
+penalty, and the `min` becomes a `max`. If you have written edit distance in an
+interview, you have written protein alignment.
 
 ## The bridge to transformers
 
-Why bring up alignment in a course about modern protein ML? Because
-**transformer attention is essentially a continuous, learned version of
-sequence alignment**. We'll spend module 10 unpacking this idea, but
-here's the seed:
+Worth planting the seed now, because module 10 is built on it.
 
-- Alignment asks "given these two sequences, which positions correspond
-  to each other?" with discrete operations.
-- Attention asks "for each position in this sequence, which other
-  positions contain information that should be incorporated here?" with
-  continuous, learned similarity scores.
+Alignment asks: *given these two sequences, which positions correspond?* — and
+answers with discrete operations and a fixed scoring table.
 
-Both are similarity-mining algorithms over sequences. Both ultimately
-serve the same purpose in protein ML: figure out which residues in a
-known related sequence inform predictions about an unknown residue.
-Alignment does this *explicitly* with database hits; attention does it
-*implicitly* with weights learned from millions of pretraining sequences.
+Attention asks: *for each position in this sequence, which other positions hold
+information that belongs here?* — and answers with continuous, learned similarity
+scores.
 
-## Limitations of pairwise alignment
+Both are similarity-mining algorithms over sequences, and in protein ML both
+serve the same end: work out which residues in known related sequences should
+inform a prediction about an unknown one. Alignment does it explicitly, with
+database hits at inference time. Attention does it implicitly, with weights
+learned from millions of pretraining sequences. Modules 17 and 23 are, in the
+end, an argument about which of those is the better deal.
 
-Pairwise alignment is fast and accurate for *closely* related sequences
-(say, > 30 % identity). It degrades at lower identities because the
-BLOSUM scores get noisier — there's not enough conserved signal to
-overwhelm random mismatches. Below 20 % identity (the "twilight zone"),
-pairwise alignment often misses real homology.
+## Where pairwise alignment gives up
 
-The fix is to use *more* sequences: build a **multiple sequence
-alignment** of many homologs and look for consensus patterns. That's the
-topic of module 7.
+It works well above roughly 30 % identity. Below that the BLOSUM scores get
+noisier than the conserved signal, and between about 20 % and 35 % — Rost's
+**twilight zone** — pairwise alignment often misses real homology entirely. Below
+20 %, the "midnight zone", it almost always does.
+
+The fix is more sequences, not a better matrix: align many homologues at once and
+look for consensus. That is module 7, and it is also, in a straight line, why
+AlphaFold2 takes an MSA as input.

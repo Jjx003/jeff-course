@@ -45,9 +45,10 @@ Step by step:
 
 2. **Logit construction**: we draw 20 random logits from a
    $\mathcal{N}(0, 1.5^2)$ distribution, then bump the WT residue's
-   logit by `wt_bias = 2.0`. The bias produces ~30-50 %
-   recovery on average, which mimics published ProteinMPNN
-   benchmarks.
+   logit by `wt_bias = 2.0`. Against noise of that size the bias is
+   modest: it lifts recovery to roughly 20 % on average, up from the 5 %
+   of uniform sampling. It is a knob to turn, not a model of ProteinMPNN's
+   accuracy.
 
 3. **Temperature scaling**: divide logits by $\tau$ before softmax.
    $\tau = 1$ is the natural distribution; $\tau \to 0$ makes the
@@ -87,24 +88,32 @@ fixed-point percentage.
 
 ## Reading the output
 
-A typical run with `seed=0`, `temperature=1.0`, `wt_bias=2.0`:
+The run with `seed=0`, `temperature=1.0`, `wt_bias=2.0` — deterministic,
+because each sample seeds its own generator:
 
 ```text
-  1. MAEGLKWIVASR  log_prob =  -3.142   recovery = 12/12 (100.0%)
-  2. MAEGLKHIVASA  log_prob =  -8.917   recovery = 10/12 ( 83.3%)
-  3. NAEGAKHIIASR  log_prob = -14.583   recovery =  7/12 ( 58.3%)
-  4. ...
+  1. AAARGKWILALT  log_prob = -22.039  recovery =  5/12 ( 41.7%)
+  2. NMPSHEWYSRVQ  log_prob = -28.316  recovery =  1/12 (  8.3%)
+  3. IGQSYQWCIMGC  log_prob = -25.128  recovery =  1/12 (  8.3%)
+  4. AGIGQFEVVTGL  log_prob = -33.344  recovery =  2/12 ( 16.7%)
+  5. SIGMMYWVVKGR  log_prob = -21.485  recovery =  3/12 ( 25.0%)
 ```
 
-(Exact values depend on NumPy version; expected output is omitted.)
+(Expected output is omitted, because your own implementation will draw from
+NumPy in a different order and get different sequences.)
 
-Sample 1 happens to recover all 12 positions because the WT bias
-beat the noise on every draw — high recovery, high log-probability.
+Two things to read off it. First, recovery varies a lot sample to sample —
+41.7 % down to 8.3 % — which is what sampling at temperature 1.0 from a
+weakly-biased distribution looks like. Averaged over the five it is about
+20 %, against the 5 % uniform sampling would give: the `wt_bias` is doing
+something, but not much. Second, lower recovery goes with a more negative
+log-probability, because non-WT residues are on average lower-probability
+under the WT-biased distribution. Sample 1 is both the most WT-like and the
+least improbable; sample 4 is neither.
 
-Samples 2-5 progressively diverge from WT as the random seeds
-produce different outcomes. Lower recovery typically correlates
-with more-negative log-probability because non-WT residues are
-on average lower-probability under the WT-biased distribution.
+Note the gap to the real model: ProteinMPNN's 52.4 % comes from actually
+reading the backbone. The stub reads nothing, which is the point of the
+comparison.
 
 ## Why this stub is "fair-ish"
 

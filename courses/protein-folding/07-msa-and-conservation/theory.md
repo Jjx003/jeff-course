@@ -1,11 +1,7 @@
-# MSAs and Evolutionary Conservation
-
 ## What an MSA actually is
 
-A **multiple sequence alignment (MSA)** is a stack of sequences, all
-padded with gap symbols (`-`) so that every sequence has the same length
-and homologous positions sit in the same column. The output is a
-2-D matrix:
+A stack of sequences, padded with gaps so that every row has the same length and
+homologous positions share a column:
 
 ```text
         col 0   col 1   col 2   ...   col L-1
@@ -16,137 +12,129 @@ seq 3   M       G       L       ...   H
 seq N   V       E       K       ...   Y
 ```
 
-Where pairwise alignment (module 6) lines up *two* sequences, an MSA
-lines up *many* — usually hundreds to thousands of homologs of one
-"query" protein. Building one is a non-trivial dynamic-programming
-exercise that takes minutes to hours on real-world databases. We won't
-build an MSA from scratch in this course; we'll consume pre-built ones.
+Where pairwise alignment lines up two sequences, an MSA lines up hundreds to
+thousands of homologues of one query. Building a good one is not cheap — minutes
+to hours against real databases — and this course consumes pre-built alignments
+rather than constructing them.
 
-Tools you'll see in the wild:
+The tools you will meet:
 
-- **HHblits** — iterative profile-HMM search against the UniRef HMM
-  database. Slow but high-recall.
-- **jackhmmer** — iterative HMM search from HMMER. AlphaFold2's MSA
-  pipeline used jackhmmer for a long time.
-- **MMseqs2** — much faster alignment over big databases. ColabFold's
-  MSA service is built on it.
+- **HHblits** — iterative profile-HMM search against clustered UniRef. Slow,
+  high recall, still the quality bar.
+- **jackhmmer** — iterative HMM search from HMMER; AlphaFold2's pipeline leans on
+  it.
+- **MMseqs2** — much faster over large databases, and what ColabFold's hosted MSA
+  service runs on. This is the practical choice if you are folding more than a
+  handful of proteins.
 
-A real-world MSA for AlphaFold2 might be a $10{,}000 \times 400$ matrix
-of one query sequence plus 9,999 homologs spanning hundreds of millions
-of years of evolution.
+A production AlphaFold2 MSA might be a $10{,}000 \times 400$ matrix: one query
+and 9,999 relatives spanning hundreds of millions of years.
+
+**Key idea:** the MSA is where the compute goes. For most targets, building the
+alignment costs more wall-clock than running the network on it. That single
+economic fact is what makes module 17's "delete the MSA" argument interesting
+rather than merely clever.
 
 ## Two conservation scores
 
-The two most common ways to score "how conserved is this column":
-
-### Frequency of the most common residue
-
-The simplest score:
+**Frequency of the most common residue** is the simple one:
 
 $$f_i = \max_a \frac{n_{a,i}}{N}$$
 
-where $n_{a,i}$ is the number of sequences with residue $a$ at column
-$i$, and $N$ is the number of sequences in the MSA. $f_i = 1$ means
-"every sequence agrees"; $f_i = 1/N$ means "every sequence has a
-different residue".
+One means every sequence agrees; $1/N$ means they all differ.
 
-### Shannon entropy
-
-Information-theoretic and what almost every published method uses:
+**Shannon entropy** is what almost every published method uses:
 
 $$H_i = -\sum_a p_{a,i} \, \log_2 p_{a,i}, \qquad p_{a,i} = \frac{n_{a,i}}{N}$$
 
-Units of $H_i$ depend on the log base — `log_2` gives **bits**, `log` (natural) gives **nats**. In bioinformatics, bits are standard.
+Base 2 gives **bits**, which is the bioinformatics convention; natural log gives
+nats. For protein MSAs $H_i$ runs from 0 to $\log_2 20 \approx 4.32$, though the
+ceiling is never reached in practice because amino-acid frequencies are far from
+uniform even at unconstrained sites.
 
-For protein MSAs, $H_i$ ranges from $0$ (perfect conservation) to
-$\log_2 20 \approx 4.32$ (uniform over all 20 amino acids). The maximum
-is rarely seen in real data because amino-acid distributions are
-non-uniform even at random sites.
+The complementary quantity, **information content** $\log_2 20 - H_i$, is what
+gets plotted as a **sequence logo** — the stacked-letter figure in every
+protein-domain paper, where each letter's height is proportional to its
+contribution. Schneider & Stephens introduced it in 1990 and it has not been
+improved on.
 
-A common visualisation is the **information content** $\log_2 20 - H_i$,
-typically plotted as a **sequence logo** (Schneider & Stephens 1990) —
-a stacked-letter plot where letter heights are proportional to
-information content. You've seen these in every protein-domain paper
-ever written.
+## Gaps, and three defensible ways to handle them
 
-## What about gaps?
+Real alignments are mostly gaps in places. Your options:
 
-Real MSAs are full of gap columns. Three reasonable strategies:
+1. **Skip them.** Compute entropy over the residues actually present. Fine when
+   gaps are rare; this is what the exercise does implicitly.
+2. **Treat `-` as a 21st symbol.** A mostly-gap column then reads as strongly
+   conserved — "this position usually does not exist" — which is genuinely the
+   right answer for some structural inference.
+3. **Reweight the sequences.** If one species has been heavily sequenced, its
+   near-duplicates will dominate every column. Serious tools down-weight
+   redundant sequences before counting; GREMLIN and the DCA family all do this.
 
-1. **Skip gaps.** Compute entropy only over the residues actually
-   present. Best when gaps are rare.
-2. **Treat `-` as a 21st symbol.** A column that is mostly gaps becomes
-   highly conserved as "this position usually doesn't exist". Useful
-   for some structural inference tasks.
-3. **Reweight by sequence weights.** When the MSA has many near-duplicate
-   sequences (a common situation if one species has been heavily
-   sampled), down-weight the duplicates so they don't dominate the
-   statistics. This is what serious tools like GREMLIN do.
+**Pitfall:** option 3 is not optional at scale. A "deep" MSA of 10,000 sequences
+that is really 300 distinct organisms plus 9,700 near-duplicates has the
+statistical power of 300, and every conservation number you compute from it
+without reweighting is overconfident. Effective sequence count $N_{\text{eff}}$,
+not row count, is the number that matters.
 
-Our toy MSA in this exercise has no gaps, so we use strategy 1
-implicitly — the `Counter` only sees actual residues.
+## Conserved means load-bearing
 
-## Conservation $\Leftrightarrow$ structural / functional importance
+> **Key idea:** Conserved columns are conserved for a reason. Evolution preserves
+> residues that are doing something, and the something is usually structural or
+> catalytic.
 
-The single most valuable biological intuition:
+Three canonical cases:
 
-> **Conserved columns are conserved for a reason.**
+- **Active sites.** The catalytic Asp–His–Ser triad of the serine proteases is
+  essentially invariant across the whole superfamily. Mutate any one and the
+  enzyme stops.
+- **The buried core.** Turning a core `L` into a `K` typically destroys the
+  fold — you have put a charge where there is no water. Surface residues tolerate
+  substitution far more readily. Module 1's hydrophobicity rule, showing up as
+  evolutionary statistics.
+- **Disulfides.** Both cysteines of a bridge appear as conserved `C` columns, and
+  scanning an alignment for *paired* conserved cysteines is a real structural
+  fingerprinting trick.
 
-Evolution preserves residues that are doing something important.
-Examples:
+The converse is equally informative: **variable columns are variable for a
+reason too.** They are surface loops where identity does not matter, or
+specificity-determining positions where different family members diverged on
+purpose. A design method that treats all variation as noise will get those wrong.
 
-- **Active-site residues.** The catalytic Asp-His-Ser triad of serine
-  proteases is essentially invariant across the entire protease
-  superfamily. Mutate any of the three and the enzyme stops working.
-- **Buried hydrophobic core.** Mutating an `L` to `K` in the protein
-  core typically destroys folding. Surface residues, by contrast, can
-  often tolerate substantial substitution.
-- **Disulfide bridges.** The two cysteines of a disulfide bond *both*
-  show up as conserved Cs in the MSA — an experimentalist trick is to
-  scan an MSA for paired conserved Cs as a structural fingerprint.
+## Co-evolution: the signal in pairs of columns
 
-The flipside: **variable columns are variable for a reason too.** They're
-typically surface loops where amino-acid identity doesn't matter much,
-or specificity-determining residues where different family members
-evolved different functions.
+Single-column conservation tells you which positions matter alone. The richer
+signal is in *pairs*.
 
-## Co-evolution: the next layer up
-
-Single-column conservation tells you which positions matter on their
-own. But there's a richer signal hiding in *pairs* of columns: residues
-that change together. If column $i$ and column $j$ are physically in
-contact in the folded protein, then a mutation at $i$ that disrupts the
-contact tends to be compensated by a co-occurring mutation at $j$.
-Statistically, $i$ and $j$ "co-evolve".
-
-You can detect this by computing the **mutual information** of column
-pairs:
+If columns $i$ and $j$ are in physical contact in the folded protein, a mutation
+at $i$ that disrupts the contact tends to be compensated by a mutation at $j$.
+Over evolutionary time the two columns become statistically dependent. Detect
+that with **mutual information**:
 
 $$I(i, j) = \sum_{a, b} p_{ab,ij} \, \log_2 \frac{p_{ab,ij}}{p_{a,i}\, p_{b,j}}$$
 
-High $I(i,j)$ means columns $i$ and $j$ are not independent — and
-therefore likely in contact. This is the foundation of pre-AlphaFold
-contact predictors like **EVfold**, **PSICOV**, **GREMLIN**, and **DCA**.
+High $I(i,j)$ means the columns are not independent, and therefore that the
+residues are plausibly in contact.
 
-AlphaFold2's MSA stack (module 15) and outer-product-mean operation
-(module 16) are direct descendants of these co-evolution methods,
-extended to a learned end-to-end neural network.
+**Pitfall (why mutual information alone does not work):** correlation is
+transitive and contact is not. If $i$ touches $k$ and $k$ touches $j$, then $i$
+and $j$ will show high mutual information while being nowhere near each other.
+Raw MI contact maps are dominated by these phantom chains. Direct Coupling
+Analysis, PSICOV and GREMLIN all exist to strip the indirect couplings out by
+fitting a *global* model to the alignment rather than looking at pairs in
+isolation — and they are the direct ancestors of AlphaFold2's pair
+representation.
 
-## Why this all matters for ML
+## Why this matters for the rest of the course
 
-Three things to take away into the rest of the course:
-
-1. **PLMs are MSA replacements.** The whole point of ESM-2 and ESMFold
-   (modules 11-17) is that a protein language model's weights, trained
-   on hundreds of millions of sequences, *implicitly* contain the same
-   conservation and co-evolution signal you'd get from running an
-   explicit MSA — without the slow database search at inference time.
-2. **MSA-based fine-tuning ("evotuning") still helps.** Even with a
-   trained PLM, fitting it to a *specific* protein family's MSA can
-   improve downstream task accuracy. Module 22 (Cradle / Magnus Ross
-   blog) covers this.
-3. **Conservation is a useful prior for design.** When you're designing
-   a new protein, you usually want to leave conserved positions alone
-   (they're conserved for a reason) and explore variation at the
-   variable positions. Module 21 (ProteinMPNN) and module 22 use this
-   intuition heavily.
+1. **Protein language models are MSA replacements.** The claim of modules 11–17
+   is that ESM-2's weights, trained on hundreds of millions of individual
+   sequences, implicitly contain the same conservation and co-evolution signal —
+   without the database search at inference time.
+2. **Evotuning still helps.** Even with a pretrained PLM, fine-tuning it on one
+   protein family's alignment improves downstream accuracy. Module 22's pipeline
+   does exactly this.
+3. **Conservation is a design prior.** When designing, you generally leave
+   conserved positions alone and explore at the variable ones. Modules 21 and 22
+   lean on this heavily — and module 21's ProteinMPNN gives you a principled
+   version of the same instinct.

@@ -1,62 +1,72 @@
 ## Hints
 
-1. The starter file already has `from Bio import SeqIO` and `import io`.
-   Wrap the FASTA string in `io.StringIO`, pass to `SeqIO.parse`, and
-   take `list(...)[0]`.
+1. The starter already imports `SeqIO` and `io`. Wrap the FASTA string in
+   `io.StringIO`, pass it to `SeqIO.parse`, and take `list(...)[0]`.
 
-2. `record.description` gives you the full header. **The expected output
-   strips the leading `>`** — `SeqIO` already does this for you, so just
-   print `record.description` directly.
+2. `record.description` is the full header with the `>` already stripped, which
+   is exactly what the expected output wants. Print it directly.
 
-3. For counts, `collections.Counter(str(record.seq))` is one line.
+3. Counts are one line: `collections.Counter(str(record.seq))`.
 
-4. For formatting:
+4. The formatting is fussy on purpose — matching exact output is a skill:
 
-```python
-for aa in sorted("ACDEFGHIKLMNPQRSTVWY"):
-    count = counts.get(aa, 0)
-    pct = 100.0 * count / length
-    print(f"  {aa}: {count:>3} ({pct:>5.1f}%)")
-```
+   ```python
+   for aa in sorted("ACDEFGHIKLMNPQRSTVWY"):
+       count = counts.get(aa, 0)
+       pct = 100.0 * count / length
+       print(f"  {aa}: {count:>3} ({pct:>5.1f}%)")
+   ```
 
-   Mind the exact spacing — `:>3` right-aligns the count to 3 chars,
-   `:>5.1f` right-aligns the percentage to 5 chars including the decimal.
+   `:>3` right-aligns the count in three characters; `:>5.1f` right-aligns the
+   percentage in five, decimal point included.
 
-5. For "most frequent": `counts.most_common(1)[0]` returns a `(letter,
-   count)` tuple.
+5. `counts.most_common(1)[0]` returns a `(letter, count)` tuple.
 
 6. Hydrophobic fraction:
 
-```python
-HYDRO = set("AVLIMFW")
-hydro_count = sum(counts[a] for a in HYDRO)
-hydro_pct = 100.0 * hydro_count / length
-```
+   ```python
+   HYDRO = set("AVLIMFW")
+   hydro_pct = 100.0 * sum(counts[a] for a in HYDRO) / length
+   ```
 
 ## Sanity checks
 
-- The 20 individual amino-acid counts should sum to the sequence length
-  (myoglobin contains only the 20 standard amino acids — no `X`, no
-  selenocysteine).
-- Sum of all 20 percentages should round to 100.0 %.
-- The most-frequent residue in human myoglobin should be lysine (`K`)
-  with 20 copies. If you get something else, you're probably not
-  uppercasing the sequence or you have an off-by-one error somewhere.
+- The twenty counts should sum to the sequence length. Human myoglobin contains
+  only standard residues — no `X`, no selenocysteine — so nothing should be
+  unaccounted for.
+- The twenty percentages should round to 100.0.
+- The most frequent residue should be `K`, with 20 copies. If it is not, you are
+  probably not upper-casing the sequence, or you are counting the header.
 
-## Variations to try
+## Traps
 
-After you've got the exact expected output, mess around:
+**Pitfall (soft-masked lowercase):** some FASTA files lowercase low-complexity
+regions as a masking convention. `Counter` will happily give you separate `l` and
+`L` entries and your percentages will quietly be wrong. Always `.upper()` before
+counting.
 
-- Compute and print the **molecular weight** in Daltons using
-  `ProteinAnalysis(...).molecular_weight()`. (Should be around 17,200 Da
-  for human myoglobin.)
-- Compute the **GRAVY** score using `.gravy()`. Negative — confirms
-  myoglobin is soluble.
-- Compute the **isoelectric point** with `.isoelectric_point()`. Around
-  pH 7.4 for myoglobin.
-- Try swapping in the sequence of a known *membrane* protein (e.g.
-  bacteriorhodopsin) and watch the hydrophobic fraction jump above 50 %.
+**Pitfall (the letters that are not residues):** real sequences contain `X` (any),
+`B`, `Z`, `*` (stop) and `-` (alignment gap). Decide up front whether your code
+skips them, errors on them, or counts them — and then be consistent, because
+"percentage of residues" means something different under each choice.
 
-Next module: pairwise sequence alignment — compare two real protein
-sequences with BLOSUM62 and see how `MGLSDGEW...` lines up against a
-distant evolutionary cousin.
+**Pitfall (`record.id` is not the accession):** Biopython takes the first
+whitespace-separated token as the id, which for a UniProt header is the whole
+`sp|P02144|MYG_HUMAN` string. If you want the bare accession you have to split on
+`|` yourself.
+
+## Variations worth five minutes
+
+Once the exact output matches, break it:
+
+- `ProteinAnalysis(...).molecular_weight()` — about 17,184 Da for human myoglobin.
+- `.gravy()` — negative, confirming it is soluble.
+- `.isoelectric_point()` — around pH 7.4, which is why myoglobin is so soluble in
+  muscle cytoplasm.
+- Swap in a **membrane** protein such as bacteriorhodopsin and watch the
+  hydrophobic fraction jump past 50 %. That single number is a usable membrane
+  detector, and it is a nice demonstration that composition carries real signal
+  before any model is involved.
+
+Next: pairwise alignment — line `MGLSDGEW…` up against a distant evolutionary
+cousin and see what BLOSUM62 makes of it.

@@ -11,7 +11,8 @@ Quick-reference picks for 2026 structure-prediction and design work.
   AlphaFold3 if license permits, otherwise Boltz-2.** Both handle the
   full chemistry uniformly via the diffusion module.
 - **Quick triage on lots of orphan proteins → ESMFold (module 18) is
-  still acceptable.** No MSA search, single forward pass, fast. Quality
+  still acceptable.** No MSA search and no alignment database, so it is
+  fast even though its folding trunk recycles like AF2's. Quality
   is lower than AF3 / Boltz-2 but the throughput is unbeatable for
   large-scale screening.
 - **You're learning and just want the simplest example → ESMFold.**

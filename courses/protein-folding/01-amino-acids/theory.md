@@ -1,92 +1,93 @@
-![General amino-acid structure: shared backbone and variable side chain](/courses/protein-folding/wiki-amino-acid-zwitterions.svg)
+## The lookup table
 
-*The shared backbone and variable side chain `R` common to all 20 standard
-amino acids. Image from Wikimedia Commons, Tim Vickers / GYassineMrabet,
-CC BY 3.0.*
+One-letter codes, three-letter codes, names, and rough side-chain character.
+Keep it open; do not memorise it.
 
-## The full amino-acid lookup table
-
-The one-letter codes, three-letter codes, full names, and approximate
-properties of the 20 standard amino acids. Memorising this table is *not*
-necessary, but having it handy makes reading the biology literature much
-easier.
-
-| 1-letter | 3-letter | Name | Side-chain category |
+| 1-letter | 3-letter | Name | Side-chain character |
 |---|---|---|---|
 | A | Ala | Alanine | Small hydrophobic |
 | R | Arg | Arginine | Positively charged |
 | N | Asn | Asparagine | Polar |
 | D | Asp | Aspartate | Negatively charged |
-| C | Cys | Cysteine | Polar / disulfide-forming |
+| C | Cys | Cysteine | Polar; forms disulfides |
 | E | Glu | Glutamate | Negatively charged |
 | Q | Gln | Glutamine | Polar |
-| G | Gly | Glycine | Smallest / flexible |
-| H | His | Histidine | Positively charged at neutral pH |
+| G | Gly | Glycine | Smallest; flexible |
+| H | His | Histidine | Mostly neutral at pH 7.4; easily protonated |
 | I | Ile | Isoleucine | Hydrophobic |
 | L | Leu | Leucine | Hydrophobic |
 | K | Lys | Lysine | Positively charged |
-| M | Met | Methionine | Hydrophobic (sulfur-containing) |
+| M | Met | Methionine | Hydrophobic, sulfur-containing |
 | F | Phe | Phenylalanine | Aromatic, hydrophobic |
 | P | Pro | Proline | Rigid kink |
 | S | Ser | Serine | Polar |
 | T | Thr | Threonine | Polar |
-| W | Trp | Tryptophan | Aromatic, hydrophobic |
+| W | Trp | Tryptophan | Aromatic, hydrophobic, largest |
 | Y | Tyr | Tyrosine | Aromatic, polar |
 | V | Val | Valine | Hydrophobic |
 
-## Why no B, J, O, U, X, Z?
+## The six missing letters
 
-The IUPAC one-letter alphabet reserves a handful of letters for situations
-where the exact identity of a residue is uncertain or non-standard:
+`B`, `J`, `O`, `U`, `X` and `Z` are absent from the standard alphabet because
+IUPAC reserved them for uncertainty and for two rare extras:
 
-- **B** = either `D` (Asp) or `N` (Asn) — used when the experiment can't tell
-  which.
-- **Z** = either `E` (Glu) or `Q` (Gln) — same idea.
-- **J** = either `I` (Ile) or `L` (Leu) — these two have identical masses in
-  mass spectrometry and are sometimes indistinguishable.
-- **X** = any amino acid — used as a wildcard when the residue is unknown.
-- **U** = selenocysteine — a rare 21st amino acid found in a few enzymes.
-- **O** = pyrrolysine — even rarer 22nd amino acid, only in some archaea
-  and bacteria.
+- **B** — `D` or `N`, when the experiment cannot tell which.
+- **Z** — `E` or `Q`, same idea.
+- **J** — `I` or `L`, which have identical masses and are sometimes
+  indistinguishable by mass spectrometry.
+- **X** — any amino acid; the wildcard.
+- **U** — selenocysteine, a genuine 21st amino acid in a handful of enzymes.
+- **O** — pyrrolysine, rarer still, in some archaea and bacteria.
 
-For machine learning, most protein language model vocabularies include the
-20 standard letters, plus `X`, plus a `<MASK>` / `<PAD>` / `<CLS>` token or
-two for transformer machinery.
+Protein language model vocabularies typically carry the 20 letters plus `X` and a
+few of the ambiguity codes, plus the transformer's own `<mask>`, `<pad>` and
+`<cls>` tokens. Module 9 takes ESM-2's vocabulary apart token by token.
 
-## The genetic code in one paragraph
+## The genetic code, compressed
 
-DNA is read in **codons** — triplets of nucleotides like `ATG` or `TAC`. Each
-codon maps to exactly one amino acid (with a few special codons signalling
-"stop translation"). There are $4^3 = 64$ possible codons and only 20 amino
-acids, so the code is **redundant**: most amino acids are encoded by 2–6
-different codons. The codon `ATG` always means "start here, and add a
-methionine", which is why so many proteins begin with `M`.
+DNA is read in **codons** — nucleotide triplets like `ATG` or `TAC`. Each codon
+maps to exactly one amino acid, with a few reserved for "stop". There are
+$4^3 = 64$ codons and only 20 amino acids, so the code is **redundant**: most
+amino acids have 2–6 codons.
 
-This redundancy is also why **synonymous mutations** (DNA changes that don't
-alter the protein sequence) are common — most random single-letter DNA
-changes either change nothing or change one amino acid to a similar one.
+`ATG` encodes methionine wherever it appears in the reading frame, and the first
+in-frame `ATG` additionally serves as the start signal — which is why so many
+proteins begin with `M`.
 
-## Side-chain pKa and pH
+**Key idea:** Redundancy is why **synonymous mutations** — DNA changes that leave
+the protein unchanged — are so common, and why most random single-letter DNA
+changes either do nothing or swap one amino acid for a chemically similar one.
+Evolution's mutational neighbourhood is gentler than random.
 
-A few amino acids are **titratable** — their charge depends on the pH of the
-surrounding solution. Inside a cell (pH ≈ 7.4):
+## pKa: the residues whose charge is negotiable
 
-- `D` and `E` are usually deprotonated, carrying a `−1` charge.
-- `K` and `R` are usually protonated, carrying a `+1` charge.
-- `H` sits right at the borderline — its imidazole side chain has a pKa
-  around 6.0, so a small drop in local pH can flip it from neutral to `+1`.
+A few side chains are **titratable** — their charge depends on the local pH.
+Inside a cell, at pH ≈ 7.4:
 
-Histidine's tunable charge is why it shows up so often in enzyme active
-sites: shuttling a proton in and out is a routine catalytic move.
+- `D` and `E` are deprotonated, carrying `−1`.
+- `K` and `R` are protonated, carrying `+1`.
+- `H` is the interesting one. Its imidazole side chain has a pKa near 6.0, so at
+  pH 7.4 it is **mostly neutral** — but a small drop in local pH, or a nearby
+  negative charge, flips it to `+1`.
 
-## Stereochemistry: only L-amino acids
+> **Intuition (why histidine is everywhere in active sites):** an enzyme that needs
+> to accept a proton at one step and release it at the next needs a side chain
+> poised exactly at the boundary. Histidine is the only one of the twenty that sits
+> there at physiological pH. Everything else is committed.
 
-Every amino acid except glycine has a chiral alpha carbon — there are two
-mirror-image versions, "L" and "D". Almost all amino acids in living
-proteins are the **L** form. D-amino acids exist in nature but are rare and
-specialised (bacterial cell walls, a few peptide antibiotics, certain
-neurotransmitters). When you see a protein sequence written as letters,
-assume L-amino acids unless explicitly told otherwise.
+## Only L-amino acids
 
-Why does life pick L? Nobody is sure. It's one of the oldest unresolved
-questions in origin-of-life chemistry.
+Every amino acid except glycine has a chiral alpha carbon, so it comes in two
+mirror-image forms, L and D. Essentially all amino acids in living proteins are
+the **L** form. D-amino acids exist — bacterial cell walls, a few peptide
+antibiotics, certain neurotransmitters — but they are rare and specialised. When
+you see a protein written as letters, assume L unless told otherwise.
+
+This is not a cosmetic detail: chirality is what makes the Ramachandran plot in
+module 2 asymmetric, and it is why right-handed α-helices dominate and
+left-handed ones are a curiosity.
+
+> **History:** Why life picked L rather than D is one of the oldest unresolved
+> questions in origin-of-life chemistry. Circularly polarised starlight,
+> amplification by crystallisation, and pure frozen accident have all been argued
+> for. Nobody knows.

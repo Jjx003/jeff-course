@@ -40,8 +40,8 @@ There are two equivalent ways to insert a `<mask>` token:
 1. **In-place tensor edit** (used here). Tokenize the full sequence,
    then overwrite one token in `input_ids` with the mask ID. No
    string parsing.
-2. **String substitution.** Build `SEQUENCE[:13] + "<mask>" +
-   SEQUENCE[14:]` and pass it through the tokenizer; the
+2. **String substitution.** Build `SEQUENCE[:14] + "<mask>" +
+   SEQUENCE[15:]` and pass it through the tokenizer; the
    ESM tokenizer treats `<mask>` as a single special token.
 
 We use option 1 because it never depends on the tokenizer's special-
@@ -51,12 +51,16 @@ checkpoints.
 After tokenization the input layout is:
 
 ```
-input_ids = [<cls>, M, G, L, S, D, G, E, W, Q, L, V, L, N, <mask>, W, G, K, ..., <eos>]
-indices     0      1  2  3  4  5  6  7  8  9 10 11 12 13 14       15 16 17       L+1
+input_ids = [<cls>, M, G, L, S, D, G, E, W, Q, L, V, L, N, V, <mask>, G, K, ..., <eos>]
+indices     0      1  2  3  4  5  6  7  8  9 10 11 12 13 14 15      16 17       L+1
 ```
 
-The mask token sits at token index 14 (1-based residue index 14, plus
-1 for `<cls>` minus 1 for the residue we replaced).
+The mask sits at **token index 15**, replacing the tryptophan. The arithmetic:
+residue 15 is string index 14, and `<cls>` at position 0 shifts everything by one,
+so the 1-based residue number and the 0-based token index coincide. That
+coincidence is convenient and it is also exactly the kind of thing that produces
+an off-by-one when you stop checking it — print the decoded tokens once and
+confirm the `<mask>` landed where the `W` was.
 
 ### Forward pass and logit extraction
 

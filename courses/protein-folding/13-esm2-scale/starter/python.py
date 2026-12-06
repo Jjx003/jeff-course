@@ -85,8 +85,14 @@ def main() -> None:
 
     # TODO 4: Print the comparison table at the end (size, top-1, p, time).
 
-    # The 15B model rarely fits on a single desktop GPU. Wrap the load +
-    # a 1-token forward pass in try/except so the script still finishes.
+    # TODO 5: Guard the 15B attempt BEFORE calling from_pretrained.
+    #         `from_pretrained` downloads all seven shards (~60 GB) before it
+    #         can raise an OOM, so try/except alone is not a guard — it just
+    #         makes you pay for the download first. Require an explicit opt-in
+    #         (e.g. os.environ.get("ESM_TRY_15B") == "1"), then check free disk
+    #         (shutil.disk_usage) and free VRAM (torch.cuda.mem_get_info()),
+    #         and print a "skipping, and here is why" line otherwise.
+    #         Only if all three pass should you run the code below.
     print(f"Attempting to load {MODEL_15B[0]} (likely to fail) ...")
     try:
         tok_15b = AutoTokenizer.from_pretrained(MODEL_15B[0])

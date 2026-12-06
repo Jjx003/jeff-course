@@ -1,32 +1,24 @@
-## The conceptual move
+Modules 5 through 8 built one chain of ideas: sequences, then pairwise alignment
+under BLOSUM62, then multiple alignments, then conservation. Every step asked the
+same question — *given a query and a database of relatives, which positions
+correspond, and how sure are we?*
 
-Modules 5, 6, and 7 built up a chain: amino-acid sequences → pairwise
-alignment under BLOSUM62 → multiple sequence alignments → conservation
-scores. Each step asked the same underlying question: **given a query
-sequence and a database of related sequences, which positions
-correspond, and how confident are we?**
+This module is the leap. If you take one thing from the whole course, take this:
 
-Module 10 makes the conceptual leap to encoder transformers. The
-single most useful thing to internalise:
+> **Claim:** An encoder transformer is a continuous, learned, parameterised fuzzy
+> string matching algorithm. Attention is the matching step. The model's weights
+> are the compressed pattern database it matches against.
 
-> **An encoder transformer is a continuous, learned, parameterised
-> version of a fuzzy string matching algorithm. Attention is the
-> matching step; the model's weights are the compressed pattern
-> database it matches against.**
+The framing is Chris Hayduk's, from his *Understanding Protein Language Models*
+series, and it is the single most useful mental model for protein language models
+this course knows. Once you have it, ESM-2's successes and its failures both
+follow almost without further argument.
 
-This framing is due to Chris Hayduk's PLM primer. It is, in the
-author's view, the single most useful mental model for protein
-language models. Once you have it, ESM-2's behaviour — including all
-its surprising successes and surprising failures — follows almost
-trivially.
+## Hard matching: edit distance
 
-## A quick refresher: edit distance as DP
-
-Edit distance is the simplest possible "alignment" algorithm. Given
-two strings $s$ (length $m$) and $t$ (length $n$), the **edit
-distance** $D[i, j]$ — the minimum number of single-character
-insertions, deletions, or substitutions to turn $s_{1..i}$ into
-$t_{1..j}$ — satisfies:
+The simplest alignment algorithm. For strings $s$ (length $m$) and $t$ (length
+$n$), the edit distance $D[i, j]$ — the fewest insertions, deletions and
+substitutions turning $s_{1..i}$ into $t_{1..j}$ — satisfies
 
 $$
 D[i, j] = \min \begin{cases}
@@ -36,18 +28,16 @@ D[i-1, j-1] + \mathbb{1}[s_i \ne t_j] & \text{(match or substitute)}
 \end{cases}
 $$
 
-with base cases $D[0, j] = j$ and $D[i, 0] = i$. The recurrence runs
-in $O(mn)$ time and gives an optimal alignment via standard DP
-backtracking.
+with $D[0, j] = j$ and $D[i, 0] = i$. $O(mn)$ time, and standard backtracking
+recovers the alignment.
 
-**The substitution score is hard-coded:** $0$ if the letters match,
-$1$ otherwise. Every mismatch is penalised the same.
+The substitution cost is hard-coded: 0 for a match, 1 for anything else. Every
+mismatch is equally bad.
 
-## BLOSUM62 alignment: the first soft step
+## Soft matching: BLOSUM62
 
-Module 6's pairwise alignment under BLOSUM62 generalises the
-recurrence by replacing the hard-coded mismatch cost with a
-**substitution score** $S(a, b)$ from a $20 \times 20$ table:
+Module 6's alignment generalises the recurrence by replacing that hard-coded cost
+with a real-valued **substitution score** $S(a, b)$ from a $20 \times 20$ table:
 
 $$
 \text{score}[i, j] = \max \begin{cases}
@@ -57,123 +47,114 @@ $$
 \end{cases}
 $$
 
-with affine gap penalty $g$ and a base case of $0$ for global alignment.
+with a linear gap penalty $g$ and base cases $\text{score}[i, 0] = -ig$,
+$\text{score}[0, j] = -jg$ for global alignment. (Affine gaps, which is what
+module 6 actually uses, need Gotoh's three-matrix version — the recurrence above
+is the one-matrix simplification.)
 
-The substitution score $S(a, b)$ is no longer "right or wrong" — it's
-a real number that says *how chemically similar* $a$ and $b$ are.
-$S(L, I) = +2$ (similar hydrophobics). $S(K, D) = -1$ (charge
-opposites). $S(C, C) = +9$ (cysteines stand alone — disulfide
-relevance).
+Now $S(L, I) = +2$, because two similar hydrophobics are near-interchangeable.
+$S(K, D) = -1$, because those are opposite charges. $S(C, C) = +9$, because a
+cysteine is doing something no other residue can.
 
-Two things have happened:
+Two things changed, and both matter:
 
-1. **The matching is now soft.** A pair of similar residues counts as
-   evidence for alignment, not just an exact match.
-2. **The substitution scores are *empirical*.** BLOSUM62 was estimated
-   from frequencies of aligned residue pairs in real, trusted protein
-   alignments. It encodes a small piece of the prior structure of the
-   protein universe.
+1. **Matching is soft.** Similar residues count as partial evidence, not just
+   exact matches.
+2. **The scores are empirical.** BLOSUM62 was *estimated from data* — frequencies
+   of aligned pairs in trusted alignments. It is a small, frozen, hand-built model
+   of the protein universe's prior.
 
-Hold onto this idea — empirical similarity scores derived from data —
-because attention is going to do the same thing on steroids.
+Hold on to the second one.
 
-## Attention as soft similarity lookup
+## Attention: the same operation, learned
 
-Self-attention takes a sequence of $L$ vectors $\mathbf{x}_1, \dots, \mathbf{x}_L \in \mathbb{R}^d$ and produces a sequence of $L$ output vectors $\mathbf{y}_1, \dots, \mathbf{y}_L$ via the formula
+Self-attention takes $L$ vectors $\mathbf{x}_1, \dots, \mathbf{x}_L \in \mathbb{R}^d$
+and returns $L$ vectors:
 
-$$\mathbf{y}_i = \sum_{j=1}^{L} \alpha_{ij}\, \mathbf{V} \mathbf{x}_j$$
+$$\mathbf{y}_i = \sum_{j=1}^{L} \alpha_{ij}\, \mathbf{V}^\top \mathbf{x}_j$$
 
-where the attention weights $\alpha_{ij}$ are computed from learned
-linear projections $\mathbf{Q}, \mathbf{K} \in \mathbb{R}^{d \times d_k}$:
+with weights from learned projections
+$\mathbf{Q}, \mathbf{K} \in \mathbb{R}^{d \times d_k}$:
 
-$$\alpha_{ij} = \frac{\exp\left(\frac{(\mathbf{Q}\mathbf{x}_i)^\top (\mathbf{K}\mathbf{x}_j)}{\sqrt{d_k}}\right)}{\sum_{j'=1}^{L} \exp\left(\frac{(\mathbf{Q}\mathbf{x}_i)^\top (\mathbf{K}\mathbf{x}_{j'})}{\sqrt{d_k}}\right)}$$
+$$\alpha_{ij} = \frac{\exp\!\left(\frac{(\mathbf{Q}^\top\mathbf{x}_i)^\top (\mathbf{K}^\top\mathbf{x}_j)}{\sqrt{d_k}}\right)}{\sum_{j'} \exp\!\left(\frac{(\mathbf{Q}^\top\mathbf{x}_i)^\top (\mathbf{K}^\top\mathbf{x}_{j'})}{\sqrt{d_k}}\right)}$$
 
-Stripping the notation, attention does exactly three things:
+Three steps, stripped of notation:
 
-1. Compute a **query** $\mathbf{q}_i = \mathbf{Q}\mathbf{x}_i$, a **key**
-   $\mathbf{k}_j = \mathbf{K}\mathbf{x}_j$, and a **value**
-   $\mathbf{v}_j = \mathbf{V}\mathbf{x}_j$ for every position.
-2. Score the similarity of position $i$'s query against every
-   position's key: $s_{ij} = \mathbf{q}_i^\top \mathbf{k}_j / \sqrt{d_k}$.
-3. Softmax-normalise the row of scores into a probability distribution
-   $\alpha_{ij}$, then take the weighted average of the values.
+1. Project each position into a **query**, a **key** and a **value**.
+2. Score position $i$'s query against every key:
+   $s_{ij} = \mathbf{q}_i^\top \mathbf{k}_j / \sqrt{d_k}$.
+3. Softmax the row into a distribution and take the weighted average of the
+   values.
 
-Compare this to BLOSUM62 alignment. The substitution score $S(s_i, t_j)$
-is the analogue of the dot product $\mathbf{q}_i^\top \mathbf{k}_j / \sqrt{d_k}$, except:
+Here is that operation run on real BLOSUM62 numbers, so the analogy is not just
+rhetorical:
 
-- BLOSUM62 is a $20 \times 20$ fixed table; attention is a
-  $d_k$-dimensional **dot product** that's real-valued and learned.
-- BLOSUM62 was estimated from a curated alignment dataset; attention's
-  $\mathbf{Q}, \mathbf{K}$ matrices are estimated by gradient descent
-  on a much bigger, much messier dataset (UniRef, BFD, MGnify — hundreds
-  of millions of sequences).
-- BLOSUM62 has the same score for every alignment task; attention's
-  weights are layer-specific and head-specific, so different layers
-  and heads can specialise (one head looks at near neighbours, another
-  at far long-range structural pairs, etc.).
+![Three panels. Left, the BLOSUM62 row for tryptophan scored against nine other residues as a horizontal bar chart, green for positive and red for negative. Middle, those same scores pushed through softmax at three temperatures, showing a sharp distribution at low temperature and a nearly flat one at high temperature. Right, the full twenty-by-twenty BLOSUM62 matrix softmaxed row-wise and drawn as a heatmap, which is a fixed attention matrix.](/courses/protein-folding/10-attention-lookup.svg)
 
-The softmax step plays the role of the "argmax over alignments" in
-edit distance — it picks out the best match — but does it *softly*, so
-gradients flow through it.
+The right-hand panel is the punchline. Softmax BLOSUM62 row-wise and you have
+literally built an attention matrix — a fixed one, shared by every context, with
+hand-estimated scores. An attention head is that object, except:
 
-## The compressed-database view
+| | BLOSUM62 | An attention head |
+|---|---|---|
+| Score function | fixed $20 \times 20$ lookup | $d_k$-dimensional dot product |
+| Fitted from | a few thousand curated alignments, 1992 | UniRef, by gradient descent |
+| Context-dependence | none — one table for everything | scores depend on the whole sequence |
+| How many | one | dozens of layers × dozens of heads |
 
-Where does the "database" come from? In classical alignment, the
-database is the explicit MSA — a stack of homologous sequences you
-search against at inference time. In a transformer, **the database is
-compressed into the model's weights**.
+**Key idea:** the softmax plays the role of "pick the best alignment", but softly,
+so that gradients flow through it. That is the whole trick that lets the
+substitution table be *learned* rather than counted.
+
+## The database lives in the weights
+
+In classical alignment the database is explicit: an MSA you search at inference
+time. In a transformer it has been compressed into the parameters.
 
 ```mermaid
 flowchart LR
-    pretrain["Pretraining<br/>200M+ sequences from UniRef"] --> weights["Model weights<br/>Q, K, V, FFN biases"]
-    query["New query<br/>sequence x"] --> attention["Self-attention layers<br/>compare x against compressed weights"]
+    pretrain["Pretraining<br/>~65M unique UniRef sequences"] --> weights["Model weights<br/>Q, K, V, FFN"]
+    query["New query<br/>sequence x"] --> attention["Self-attention layers<br/>match x against the weights"]
     weights --> attention
     attention --> repr["Per-residue<br/>contextual representation"]
 ```
 
-During pretraining, the masked-language-model objective (module 11)
-forces the network to absorb statistical patterns — conservation,
-co-evolution, secondary-structure preferences, motif occurrence — into
-the parameters of every layer. At inference, each attention layer's
-$\mathbf{Q}, \mathbf{K}, \mathbf{V}$ matrices act as a **compressed,
-learned reference database** that the new query is matched against.
+Masked-language-model pretraining (module 11) is what forces the network to
+absorb the statistics — conservation, co-evolution, secondary-structure
+preference, motif frequency — into its parameters. At inference, every layer's
+$\mathbf{Q}$, $\mathbf{K}$ and $\mathbf{V}$ act as a compressed reference the new
+query is matched against.
 
-The match happens at every position simultaneously. Position $i$'s
-representation gets updated by mixing information from all other
-positions, weighted by how relevant they are *to that specific query*.
-What you get out is no longer a single residue's letter — it's a
-high-dimensional summary of "this residue, in the context of every
-other residue in this sequence, interpreted through the lens of every
-pattern this model has ever seen during training".
+**Notation:** ESM-2's corpus is UniRef and nothing else — roughly 43 M UniRef50
+training clusters, sampled from ~138 M UniRef90 sequences, about 65 M unique
+sequences seen. BFD is ProtTrans's corpus; MGnify is one of AlphaFold's MSA
+databases. Papers get this wrong constantly.
 
-## Multi-head attention
+What comes out is not a letter. It is a high-dimensional summary of *this
+residue, in the context of every other residue in this sequence, interpreted
+through every pattern the model absorbed during training.*
 
-A single attention head can only learn one similarity function at a
-time. Multi-head attention runs $h$ separate heads in parallel,
-splitting the embedding into $h$ chunks of dimension $d/h$:
+## Multi-head attention: several substitution matrices at once
+
+One head learns one similarity function. Multi-head attention runs $h$ of them
+in parallel over $d/h$-dimensional slices:
 
 $$\text{MultiHead}(\mathbf{X}) = \text{Concat}(\text{head}_1, \dots, \text{head}_h) \mathbf{W}^O$$
 
 $$\text{head}_k = \text{Attention}(\mathbf{X} \mathbf{W}_k^Q,\, \mathbf{X} \mathbf{W}_k^K,\, \mathbf{X} \mathbf{W}_k^V)$$
 
-Different heads specialise. Empirical work on protein transformers
-(Vig et al, Rao et al) shows distinct heads that learn:
+Probing work on protein transformers finds heads that specialise: one attends
+four residues ahead, which is an α-helix detector; one attends to distant
+residues with matching secondary structure, which is β-sheet pairing; one
+broadcasts to `<cls>` as a whole-sequence summary; several end up encoding
+something very like BLOSUM62's substitution structure.
 
-- A "look at residues 4 ahead" head — captures alpha-helix structure
-  ($i, i+4$ contacts).
-- A "look at far-distant residues with similar secondary structure"
-  head — captures beta-sheet pairing.
-- A "broadcast to <CLS>" head — useful for whole-sequence summary.
-- Heads that effectively encode the BLOSUM62 substitution structure.
+In the analogy: **multi-head attention is many substitution matrices running in
+parallel, each hunting a different kind of pattern.**
 
-Multi-head attention is, in this analogy, *multiple* substitution
-matrices working in parallel — each looking for a different type of
-pattern.
+## The encoder block
 
-## The full encoder block
-
-A single transformer encoder block is multi-head attention + a
-**feedforward network (FFN)** + residual connections + layer norm:
+Multi-head attention plus a feedforward network, with residuals and layer norm:
 
 ```mermaid
 flowchart TB
@@ -188,73 +169,60 @@ flowchart TB
     add2 --> y["x_out"]
 ```
 
-The FFN is
-
 $$\text{FFN}(\mathbf{x}) = \mathbf{W}_2 \, \sigma(\mathbf{W}_1 \mathbf{x} + \mathbf{b}_1) + \mathbf{b}_2$$
 
-with $\mathbf{W}_1 \in \mathbb{R}^{4d \times d}$, $\mathbf{W}_2 \in \mathbb{R}^{d \times 4d}$, and a non-linearity $\sigma$ (typically GELU). The 4x widening is a convention from the original
-*Attention Is All You Need* paper that has stuck.
+with $\mathbf{W}_1 \in \mathbb{R}^{4d \times d}$,
+$\mathbf{W}_2 \in \mathbb{R}^{d \times 4d}$ and GELU in the middle. The
+four-times widening is a convention from *Attention Is All You Need* that simply
+never got revisited.
 
-The FFN's role in the fuzzy-matching analogy: it's a per-position
-transformation that **stores patterns**. Recent mechanistic
-interpretability work treats FFN layers as a sparse key-value memory:
-the input pattern from attention selects a small number of "memory
-slots", and the FFN reads the corresponding values out. Combined with
-attention (which mixes information across positions), the FFN gives
-the model a place to *memorise* and *retrieve* learned motifs.
+> **Intuition (what the FFN is for):** attention moves information *between*
+> positions; the FFN transforms each position on its own. Mechanistic
+> interpretability work reads FFN layers as a sparse key-value memory — the
+> pattern arriving from attention selects a few memory slots and the layer reads
+> their values out. Attention finds the relevant context; the FFN is where
+> memorised motifs live.
 
-A full encoder stacks $N$ of these blocks. Information flows up the
-stack: early layers handle shallow patterns (local syntax,
-near-residue similarity), late layers handle deep ones (global fold,
-function annotation).
+Stack $N$ of these and information moves up: early layers handle local syntax and
+near-neighbour similarity, late layers handle global fold and function.
 
-## Why this analogy keeps paying off
+## Three predictions the analogy makes
 
-Three concrete predictions the analogy makes:
+**PLMs implicitly know about MSAs.** If attention is fuzzy alignment against a
+compressed database, and the database was built from tens of millions of
+sequences many of which are each other's homologues, then a new query's attention
+pattern should resemble its MSA statistics — without any MSA at inference. That
+is precisely the observation ESMFold is built on (module 17).
 
-### 1. PLMs implicitly know about MSAs
+**A bigger database matches better.** More parameters compress more patterns and
+give sharper attention. ESM-2's 8 M → 15 B sweep (module 13) is the experiment.
 
-If attention is fuzzy alignment over a compressed database, and the
-database is built from millions of sequences — many of which are
-homologs of each other — then the attention scores for a new query
-should look like its **MSA-derived** statistics, even though we never
-showed the model an MSA at inference. This is exactly what Lin et al
-(2023) used to motivate ESMFold (module 17).
+**The model fails where its database is thin.** A query from a tiny,
+undersampled family has less compressed signal to draw on, attention gets
+fuzzier, predictions degrade.
 
-### 2. Bigger compressed database = better matching
-
-A model with more parameters can compress more patterns into its
-weights and produce sharper, more discriminating attention scores. The
-$8M \to 15B$ scaling sweep of ESM-2 (module 13) is the empirical
-realisation.
-
-### 3. The model's weakness is anywhere the database is sparse
-
-If your query is from a tiny, undersampled protein family, the
-compressed weights have less signal to draw on, attention scores get
-fuzzier, and predictions degrade. This is why ESMFold underperforms
-AlphaFold2 on proteins with deep MSAs but matches or exceeds it on
-proteins with shallow MSAs — the relative weight of "what the model
-memorised" vs "what an MSA would have shown you" tips one way or the
-other.
+**Pitfall:** that third prediction is often stretched into "ESMFold therefore
+beats AlphaFold2 on shallow-MSA proteins". It does not. ESMFold degrades *more
+gracefully* as the alignment thins, which is a genuinely interesting and much
+weaker claim. What ESMFold does beat is AlphaFold2 run with no MSA at all — 0.68
+against 0.37 lDDT on CASP14. The honest version of the prediction is: ESMFold
+matches AlphaFold2 where the language model has low perplexity on the target, and
+falls behind where perplexity is high.
 
 ## Recap
 
-- **Edit distance** is hard alignment. Mismatch cost is 1.
-- **BLOSUM62 alignment** is soft alignment with empirical, real-valued
-  substitution scores from a $20 \times 20$ table.
-- **Attention** is *learned* soft alignment with a real-valued
-  similarity function $\mathbf{q}^\top \mathbf{k} / \sqrt{d_k}$ — a
-  continuous, parameterised generalisation of a substitution matrix.
-- **Multi-head attention** runs many alignment-similarity functions in
-  parallel, each looking for a different type of pattern.
-- **The transformer's weights are a compressed, learned database** of
-  the patterns in the pretraining corpus. Self-attention compares each
-  query position against this compressed database and pulls in
-  relevant evidence.
-- **The FFN** is per-position pattern memory that complements attention.
-- **Pretraining with masked-language-modelling** (module 11) is what
-  forces the weights to compress the right patterns.
+- **Edit distance** is hard alignment; every mismatch costs 1.
+- **BLOSUM62 alignment** is soft alignment with real-valued, empirically
+  estimated substitution scores.
+- **Attention** is soft alignment with a *learned* similarity function
+  $\mathbf{q}^\top\mathbf{k}/\sqrt{d_k}$ — a continuous, context-dependent
+  generalisation of a substitution matrix.
+- **Multi-head attention** is many such matrices at once.
+- **The weights are a compressed database** of the pretraining corpus, and
+  attention is the query against it.
+- **The FFN** is per-position pattern memory.
+- **Masked-language-model pretraining** is what forces the right things into the
+  compression.
 
-Now we're ready to actually run this machinery. Module 11 loads
-ESM-2, masks a residue, and watches the transformer fill in the gap.
+Now run it. Module 11 loads ESM-2, masks a residue, and watches the model fill
+the gap.

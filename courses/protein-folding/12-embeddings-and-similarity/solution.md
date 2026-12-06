@@ -72,10 +72,15 @@ list almost always includes:
 - The `G` and `K` of the same motif (cosine ~0.88-0.92).
 - A handful of conserved hydrophobic positions on either side of `WGK`.
 
-The mean cross-similarity is in the range 0.55-0.65, which is
-dramatically higher than the ~0.4 you'd see for two unrelated
-proteins. This single number is a usable "how related are these two
-proteins?" zero-shot score.
+The mean cross-similarity lands somewhere around 0.55–0.65 for this pair.
+
+**Pitfall:** resist reading that as "0.6 means related, 0.4 means not". ESM-2's
+final-layer embeddings are strongly **anisotropic** — they occupy a narrow cone
+rather than spreading over the sphere — so cosine similarity between genuinely
+unrelated residues is much higher than intuition suggests, often well above 0.4.
+The comparison that means something is *relative*: this pair against a baseline
+you measure yourself on unrelated proteins, with the same model and the same
+layer. Measure your own baseline before you trust any absolute threshold.
 
 ## Why "embedding cosine" works as a similarity score
 

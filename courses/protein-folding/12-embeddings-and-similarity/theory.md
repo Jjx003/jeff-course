@@ -40,32 +40,31 @@ benchmarks report.
 
 ## What does the embedding actually contain?
 
-A useful exercise: imagine the 1280-dim embedding for a residue is
-arranged into 1280 "feature detectors" the model has learned. Empirical
-analyses of PLM embeddings (Vig et al, Rao et al, Rives et al) suggest
-the dimensions encode roughly:
+A useful picture: imagine the 1280-dimensional embedding as a bank of learned
+feature detectors. Probing studies find that the representation carries, among
+other things:
 
-- Amino-acid identity (~20 dimensions).
-- Local secondary-structure preference (~20 dimensions).
-- Burial / surface accessibility.
-- Disorder propensity.
-- Local sequence context features (e.g. "this position sits in a
-  hydrophobic cluster").
-- Higher-order features extending up to global fold class and family
-  membership.
+- amino-acid identity;
+- local secondary-structure preference;
+- burial versus surface accessibility;
+- disorder propensity;
+- local context, such as "this position sits inside a hydrophobic cluster";
+- and higher-order features running up to fold class and family membership.
 
-Plus a long tail of less interpretable features, all of which
-contribute marginally to the model's downstream predictions. Linear
-probes (training a small linear classifier on the embeddings) recover
-canonical biological annotations — secondary structure, contact maps,
-function — at much higher accuracy than the same probe applied to
-one-hot encodings of the raw sequence.
+**Pitfall:** do not attach dimension counts to that list. It is tempting to say
+"about 20 dimensions for identity, about 20 for secondary structure", and you
+will see such breakdowns quoted, but no probing paper supports them — the
+features are distributed and entangled across the whole vector, not allocated to
+disjoint slots. What the papers do show is that a **linear probe** on the
+embedding recovers secondary structure, contacts and function far better than
+the same probe on a one-hot encoding of the raw sequence. That is a claim about
+linear decodability, not about which coordinate holds what.
 
 ## Why the conserved motif pops out
 
-The `WGK` motif at the start of the E-helix is conserved across the
-globin family for structural reasons (it sits at a critical kink
-between helices A and E). When ESM-2 was trained on millions of
+The `WGK` motif is conserved across the globin family for structural reasons:
+its tryptophan is position A12, near the C-terminal end of helix A, buried in
+the hydrophobic core where almost nothing else fits. When ESM-2 was trained on
 globin sequences, every time the model saw a `WGK` the gradient
 signal pushed those positions' embeddings towards a specific direction
 in the 1280-dim space — call it the "globin-WGK direction".

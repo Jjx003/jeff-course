@@ -3,10 +3,14 @@
 ESMFold's structure module is a slimmed-down AlphaFold2 structure
 module. It takes:
 
-- Per-residue ESM-2 embeddings: $\mathbf{s} \in \mathbb{R}^{L \times d}$ (with $d = 5120$ for 15B).
-- A pair representation built from the embeddings:
-  $\mathbf{z}_{ij} = \text{LinearProj}(\mathbf{s}_i, \mathbf{s}_j)$ —
-  typically a learned outer-product-like projection.
+- Per-residue ESM-2 embeddings: $\mathbf{s} \in \mathbb{R}^{L \times d}$ with
+  $d = 2560$, the 3 B backbone's hidden size.
+- **ESM-2's attention maps**, which seed the pair representation alongside the
+  embeddings — not the embeddings alone. This matters: the attention maps are
+  the thing Rao et al. showed already encode contacts.
+- A pair representation $\mathbf{z}_{ij}$ built from both by a learned
+  outer-product-like projection — the **Seq2Pair** operation, which is the
+  single-sequence analogue of module 16's outer product mean.
 
 And applies $\sim$8 layers of Invariant Point Attention (IPA),
 interleaved with backbone-frame updates. The output is a per-residue
@@ -131,8 +135,9 @@ relevant option.
 
 Rerunning module 10's framing through the ESMFold lens:
 
-- **The compressed database** is now ESM-2 15B's full set of
-  parameters (~30 GB in FP16).
+- **The compressed database** is ESM-2 3B's parameters — about 6 GB in FP16,
+  which is a striking size for something standing in for an alignment pipeline
+  over hundreds of millions of sequences.
 - **The query** is a single sequence — no MSA needed.
 - **The retrieved match** is the per-residue embedding tensor, which
   encodes structural / co-evolutionary context implicitly.
@@ -176,7 +181,8 @@ seen the same arc with explicit knowledge graphs (compressed into
 LLMs) and explicit retrieval databases (sometimes compressed,
 sometimes still useful as RAG).
 
-For proteins, the compression is *just* good enough at 15B parameters
-to dethrone the explicit MSA pipeline for most practical use cases —
-but not so absolute that the explicit pipeline becomes irrelevant.
-The two systems are likely to coexist for years.
+For proteins the compression is good enough at **3 B** parameters to make the
+explicit MSA optional for a large class of work, and not so good that the
+explicit pipeline became irrelevant. Both are still in use, and the choice
+between them is the decision tree above — which is a more interesting outcome
+than either side winning outright.

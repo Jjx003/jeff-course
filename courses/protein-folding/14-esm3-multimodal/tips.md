@@ -1,11 +1,11 @@
 ## Going deeper
 
-- **Hayes et al, 2024** — *Simulating 500 million years of evolution with a language model* — [https://www.evolutionaryscale.ai/blog/esm3-release](https://www.evolutionaryscale.ai/blog/esm3-release). The official ESM3 release blog post. Excellent for the high-level story and the esmGFP case study.
+- **Hayes et al.** — *Simulating 500 million years of evolution with a language model*. Peer-reviewed as **Science 387:850–858 (2025)**, [doi:10.1126/science.ads0018](https://www.science.org/doi/10.1126/science.ads0018); the 2024 [release post](https://www.evolutionaryscale.ai/blog/esm3-release) is still the best short version of the story and the esmGFP case study. Cite the Science paper.
 - **The ESM3 paper preprint** — [https://www.biorxiv.org/content/10.1101/2024.07.01.600583](https://www.biorxiv.org/content/10.1101/2024.07.01.600583). Full technical details on the structure tokenisation, function vocabulary, training objective, and ablations.
 - **van den Oord et al, 2017** — *Neural Discrete Representation Learning* — [https://arxiv.org/abs/1711.00937](https://arxiv.org/abs/1711.00937). The original VQ-VAE paper that ESM3's structure tokeniser builds on.
 - **Chang et al, 2022** — *MaskGIT: Masked Generative Image Transformer* — [https://arxiv.org/abs/2202.04200](https://arxiv.org/abs/2202.04200). The iterative-denoising decoding strategy ESM3 uses for generation.
 - **AlphaFold3 paper, Abramson et al, 2024** — *Accurate structure prediction of biomolecular interactions with AlphaFold 3* — [https://www.nature.com/articles/s41586-024-07487-w](https://www.nature.com/articles/s41586-024-07487-w). The diffusion-based parallel system. Worth reading alongside ESM3 to compare design choices.
-- **Magnus Ross's "Idiot's guide to lead optimisation"** — Magnus Ross blog. Discusses why pure-sequence PLMs are insufficient for serious design work and how multimodal models change the game.
+- **Magnus Ross, *An idiot's guide to lead optimisation for proteins*** — [magnusross.github.io](https://magnusross.github.io/posts/protein-lead-optimisation-1/). Why pure-sequence PLMs are insufficient for serious design work, and how multimodal models change it. Module 22 is built on this series.
 - **Hayduk's PLM primer Part IV** — covers the von Neumann argument and ESM3 in compact form. Highly recommended as a companion read.
 
 ## Common confusions

@@ -85,8 +85,8 @@ published TM-scores.
 
 ## GDT_TS: the CASP standard
 
-Until AlphaFold2, the dominant metric in CASP competitions was
-**GDT_TS** (Global Distance Test, Total Score):
+The long-standing primary metric in CASP — still primary today — is **GDT_TS**
+(Global Distance Test, Total Score):
 
 $$\text{GDT\_TS} = \frac{1}{4}\!\left[\frac{n_1}{L} + \frac{n_2}{L} + \frac{n_4}{L} + \frac{n_8}{L}\right] \times 100$$
 
@@ -95,10 +95,10 @@ $d$ Å of the true position after optimal alignment. So GDT_TS
 ranges 0-100; it averages the fraction of residues within 1, 2, 4,
 8 Å of true position.
 
-GDT_TS is more discriminating than RMSD at the high-quality end of
-predictions: it's nearly saturated at 95+ for AlphaFold2, while
-RMSD continues to drop slightly. CASP's classical "this prediction
-is essentially correct" threshold is GDT_TS > 90.
+GDT_TS discriminates better than RMSD at the high-quality end: AlphaFold2's
+CASP14 median GDT_TS was **92.4** (module 4), in the low 90s rather than saturated,
+while RMSD keeps inching down without saying much. CASP's conventional "this
+prediction is essentially correct" threshold is GDT_TS above 90.
 
 GDT_TS isn't included in the exercise but you'll see it in any
 AlphaFold2 / ESMFold / RoseTTAFold paper.
@@ -115,11 +115,25 @@ within reference radius $R = 15$ Å. For each such pair, count it
 "good" if the difference between predicted and reference distances
 is within $\tau$. Average over $\tau \in \{0.5, 1, 2, 4\}$ Å.
 
-lDDT is **superposition-free** — it doesn't require Kabsch
-alignment because it operates on pairwise distances rather than
-absolute positions. This makes it robust to multi-domain
-flexibility (a hinged protein that's "right" in shape but "wrong"
-in inter-domain orientation gets a high lDDT but a low RMSD).
+lDDT is **superposition-free**: it never needs a Kabsch alignment, because it
+compares pairwise distances rather than absolute positions. That makes it robust
+to inter-domain motion — a hinged protein whose two halves are each perfect but
+whose relative orientation is wrong gets a **high lDDT and a high RMSD**.
+
+That divergence is the single most useful fact about these metrics, and it is
+worth seeing measured rather than asserted:
+
+![Four panels. Three synthetic 120-residue backbones drawn against the same native: one with every atom about one angstrom off, one with two perfect rigid halves at a thirty-degree hinge, one with a perfect fold and a twenty-residue tail flung away. The fourth panel gives RMSD in angstroms above, and GDT-TS, TM-score and lDDT below, for all three.](/courses/protein-folding/19-structure-metrics.svg)
+
+**Key idea:** read the third case. A structure with a perfect fold and one loose
+tail scores **4.16 Å RMSD** — which sounds like a failed prediction — and
+**0.94 lDDT**, which is nearly perfect. Both numbers are correct. They are
+answering different questions, and only one of them is the question you usually
+mean.
+
+The hinge case is the mirror image: RMSD condemns it, lDDT is relatively
+forgiving, because every local neighbourhood is intact and only the relationship
+between the two halves is wrong.
 
 **pLDDT** (AlphaFold / ESMFold) is the model's prediction of what
 lDDT would be against the (unknown) ground truth. Calibrated
@@ -143,27 +157,34 @@ In ML papers benchmarking structure prediction:
 
 ## Why fixed $d_0$ in our toy
 
-For real-world proteins, the variable $d_0(L)$ in TM-score is
-crucial — it makes TM-score comparable across protein sizes.
-With $d_0(L) = 1.24 \cdot (L - 15)^{1/3} - 1.8$:
+For real proteins the length-dependent $d_0$ is the whole point of TM-score: it
+is what makes the metric comparable across sizes. With
+$d_0(L) = 1.24 \sqrt[3]{L - 15} - 1.8$:
 
-| $L$ | $d_0$ |
+| $L$ | $d_0$ (Å) |
 |---|---|
-| 50 | 1.34 |
-| 100 | 3.15 |
-| 200 | 4.85 |
-| 500 | 7.85 |
-| 1000 | 10.07 |
+| 50 | 2.26 |
+| 100 | 3.65 |
+| 200 | 5.27 |
+| 500 | 7.94 |
+| 1000 | 10.54 |
 
-Notice $L = 50$ gives only $d_0 \approx 1.34$, but for $L < 15$ the
-formula gives non-real / negative numbers. The TM-score authors
-typically clamp $d_0$ to a minimum of 0.5 for very short fragments.
+Even at $L = 50$, $d_0$ is only about 2.3 Å — a tight tolerance, which is why
+short proteins are punished hard by TM-score. Below $L = 15$ the formula returns
+negative, meaningless values, so implementations clamp $d_0$ to a floor of 0.5.
 
-For our 5-residue toy, the formula gives nonsense, so we use the
-arbitrary fixed value $d_0 = 2.0$. The metric is still sensible —
-it's bounded in $[0, 1]$ and reduces to the standard form — but
-the absolute values aren't comparable to published TM-scores on
-real proteins.
+![Two panels. Left, the d-zero curve against chain length from 20 to 1000 residues, with markers and values at L equals 50, 100, 300 and 800. Right, the TM-score a uniform three-angstrom error would receive at each length, rising from below 0.2 for a short peptide to above 0.8 for a large protein, with reference lines at the same-fold threshold of 0.5 and the random-structure value of 0.17.](/courses/protein-folding/19-tm-score-d0.svg)
+
+**Key idea:** the right-hand panel is the argument for the whole metric. RMSD
+would report exactly 3.0 Å at every point on that curve. TM-score says a 3 Å
+error destroys a 40-residue peptide and is a good model of a 600-residue
+protein — which is the truth, and is why CASP reports GDT_TS and TM-score
+rather than ångströms.
+
+For this module's five-residue toy the formula gives nonsense, so the exercise
+fixes $d_0 = 2.0$. The metric still behaves — bounded in $[0, 1]$, same
+functional form — but its absolute values are not comparable to published
+TM-scores.
 
 ## Reading pLDDT distributions
 
@@ -189,10 +210,15 @@ RoseTTAFold, and AlphaFold3 alike.
 
 Real structure-evaluation pipelines use packages like:
 
-- `lDDT` ([http://lddt.protein-explorer.org/](http://lddt.protein-explorer.org/)) — official local-quality calculator.
-- `tmtools` (Python wrapper for TM-align) — superpositional alignment + TM-score.
-- `biotite.structure` — production-quality NumPy-native parsing and analysis.
-- DeepMind's `OpenStructure` toolkit — comprehensive for serious work.
+- **lDDT** — [SWISS-MODEL's calculator](https://swissmodel.expasy.org/lddt), or
+  OpenStructure's `compare-structures`.
+- **`tmtools`** — a Python wrapper for TM-align: superposition plus TM-score.
+- **`biotite.structure`** — production-quality, NumPy-native parsing and
+  analysis.
+- **OpenStructure** — [openstructure.org](https://openstructure.org/), from the
+  Schwede group at the SIB and the Biozentrum in Basel. Comprehensive, and the
+  thing CASP and CAMEO actually use to compute lDDT. (It has no connection to
+  DeepMind, despite what you may read.)
 
 For most ML applications you'll use these as black-box scoring
 functions. The toy implementation in this module is to ensure you

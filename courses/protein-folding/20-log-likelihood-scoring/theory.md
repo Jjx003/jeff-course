@@ -27,10 +27,18 @@ Why? Two intuitions:
    So $\Delta\text{PLL}$ is mostly a sum of $O(\text{number of
    mutations})$ informative terms, not a noisy sum of $O(L)$.
 
-Theoretical work by Wang & Cho (2019) and others has shown that PLL
-under a perfect MLM converges to the true log-likelihood under
-mild assumptions. In practice, the approximation is close enough
-for variant-effect prediction.
+**Pitfall (there is no convergence theorem here):** you will read that PLL under
+a perfect masked language model converges to the true log-likelihood. It does
+not, and no such result exists. Wang & Cho (2019) proposed *reading* an MLM as a
+Markov Random Field, which would make PLL principled; Goyal et al. (ICLR 2022)
+showed that interpretation does not hold — an MLM's masked conditionals are
+trained independently and need not be consistent with any single joint
+distribution, and the associated Gibbs sampler does not target the claimed
+distribution.
+
+PLL's standing in variant-effect prediction rests on **empirical performance**,
+not on a theorem. That is a perfectly respectable footing, and it is worth
+knowing it is the footing you are on.
 
 ## ESM-2's logit head and softmax
 
@@ -74,7 +82,8 @@ standard definition and the slight bias cancels in $\Delta\text{PLL}$.
 
 ## What ESM-2 has implicitly learned
 
-ESM-2 trained on UniRef50 (~50 M protein sequences). For our
+ESM-2 trained on UniRef50 — about 65 M unique sequences seen, sampled from the
+corresponding UniRef90 clusters (module 10). For our
 myoglobin fragment, the model has seen:
 
 - Hundreds of thousands of globin sequences (myoglobin, hemoglobin
@@ -109,11 +118,17 @@ et al, 2018 (DeepSequence) extended this with VAEs. Meier et al,
 as DeepSequence on many DMS datasets, **without any per-protein
 fine-tuning**.
 
-Concrete numbers from Meier et al 2021 across 41 DMS datasets:
+Concrete numbers from Meier et al. 2021, across 41 DMS datasets: **ESM-1v
+zero-shot reaches an average Spearman of about 0.51, statistically on par with
+DeepSequence and EVmutation, which are both also around 0.51.** The 5-model
+ensemble beats DeepSequence on 17 of the 41 datasets.
 
-- ESM-1v zero-shot: median Spearman ~0.43.
-- DeepSequence (per-protein): median Spearman ~0.40.
-- ESM-1b (older, smaller): median Spearman ~0.30.
+**Key idea:** the claim is **parity, not victory** — and parity is the
+interesting result. DeepSequence fits a VAE *per protein*, on that protein's own
+alignment. ESM-1v does the same job with no per-protein MSA and no per-protein
+training at all. A version of this that reports ESM-1v winning by 0.03 has
+reversed the point: the news is that a general model reached a specialist's
+accuracy for free.
 
 Cradle's "logiter" (module 22) takes this further: starting from
 ESM-2's PLL as the prior, fine-tune the model on assay data and use
@@ -144,25 +159,38 @@ plausibility" to "this specific assay's fitness landscape" (module
 
 ## Computational cost
 
-For a sequence of length $L$ on ESM-2 650M:
+For a sequence of length $L$ on ESM-2 650M, FP16, batch 1:
 
-- One forward pass: ~50-100 ms on a typical GPU (FP16, batch 1).
-- Full PLL (one mask per position): $L \times$ that = 1.5-3 s for
-  $L = 30$, 50-100 s for $L = 1000$.
-- Cost per million-mutation library: ~3 hours of GPU time for
-  $L = 30$, ~3 days for $L = 1000$.
+- One forward pass: ~50–100 ms on a typical GPU.
+- Full PLL — one mask per position — is $L$ of those: 1.5–3 s at $L = 30$,
+  50–100 s at $L = 1000$.
 
-Optimisations:
+Now scale that to a library and the arithmetic stops being comfortable. A
+million variants at $L = 30$ is $10^6 \times 30 \times 0.075\,\text{s}$ ≈
+**625 GPU-hours**. At $L = 1000$ it is about **870 GPU-days** — well over a
+year on one card.
 
-1. **Batch.** Compute multiple masked positions of the same
-   sequence in a single batch (memory-permitting).
-2. **Cache wild-type.** PLL of any single-mutant differs from WT
-   only at the mutation site. Compute WT PLL once and only the
-   single mutated-position log-prob per mutant.
-3. **Approximate.** Random-subset masking, as discussed in the
-   problem.md, trades a small amount of accuracy for a $5-10\times$
-   speedup.
+**Key idea:** nobody scores libraries with full PLL. The numbers above are why
+the masked-marginal shortcut below exists, not an alternative to it.
 
-For very large library scoring (e.g. 1 M variants), optimisation 2
-is essential. For our 4-variant exercise, the naive approach is
-fine.
+Three ways out, in increasing order of how much they actually help:
+
+1. **Batch.** Compute several masked positions of the same sequence in one
+   batch, memory permitting. A constant-factor win.
+2. **Use the masked-marginal approximation.** Mask position $i$ in the
+   **wild-type** sequence once, and read $\log p(\text{mut}) - \log p(\text{wt})$
+   off that single distribution. One forward pass per *variant* regardless of
+   $L$, which turns the million-variant library into roughly **20 GPU-hours**.
+
+   **Pitfall:** this is an approximation, not algebra. It is tempting to argue
+   that a single-mutant's PLL differs from the wild type's only at the mutated
+   site, so everything else cancels — but every other position $j \neq i$ is
+   being scored in a *different context*, with the mutated residue present and
+   unmasked, so those conditionals do shift. The shifts are usually small, and
+   this is precisely the scheme Meier et al. recommend and evaluate. Just do not
+   call it an identity.
+3. **Random-subset masking.** Mask a sample of positions rather than all of
+   them. Trades a little accuracy for a 5–10× speed-up, and is the right move
+   when you need whole-sequence PLL for multi-mutants.
+
+For the four-variant exercise here the naive approach is fine.

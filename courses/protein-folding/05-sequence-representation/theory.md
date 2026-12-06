@@ -1,57 +1,47 @@
-## FASTA in 30 seconds
+## FASTA in thirty seconds
 
-FASTA is the universal text format for biological sequences. The grammar
-fits on a postcard:
+The universal text format for biological sequences. The whole grammar:
 
 ```text
 >header line, free-form text after the >
 SEQUENCE LINE 1
 SEQUENCE LINE 2
-SEQUENCE LINE 3
 >second record's header
 ITS SEQUENCE
 ```
 
-Rules:
+- Each record starts with `>`.
+- The header is free-form. UniProt's convention is
+  `>sp|ACCESSION|ENTRY_NAME Protein name OS=organism OX=taxid GN=gene PE=… SV=…`,
+  with `sp` for reviewed SwissProt entries and `tr` for unreviewed TrEMBL ones.
+- The sequence wraps across lines; concatenate them.
+- Whitespace and case are ignored on parse.
 
-- The first character of each record is `>`.
-- The header line is free-form. By convention, UniProt headers look like
-  `>sp|ACCESSION|NAME OS=organism OX=taxid GN=gene` — `sp` for SwissProt,
-  `tr` for TrEMBL.
-- The sequence wraps onto multiple lines. Concatenating them gives the
-  actual sequence.
-- Whitespace and case are ignored when parsing.
+UniProt, NCBI nr, BFD and MGnify all ship as one enormous gzipped FASTA. A single
+file with hundreds of millions of records is routine, which is the main reason
+nobody writes their own parser twice.
 
-Most large databases (UniProt, NCBI nr, BFD, MGnify) distribute their
-sequences as one giant FASTA file (often gzipped). A single FASTA file
-with hundreds of millions of records is normal.
-
-## Biopython's SeqIO and SeqRecord
-
-Biopython's `Bio.SeqIO` is the standard parser. Its main idiom:
+## SeqIO and SeqRecord
 
 ```python
 from Bio import SeqIO
 
 for record in SeqIO.parse('myfile.fasta', 'fasta'):
-    print(record.id)         # accession (parsed from header)
-    print(record.description) # full header line (minus the leading >)
-    print(str(record.seq))    # the sequence as a string
-    print(len(record.seq))    # length
+    print(record.id)           # first whitespace-separated token of the header
+    print(record.description)  # the FULL header line, minus the leading '>'
+    print(str(record.seq))     # the sequence as a plain string
+    print(len(record.seq))
 ```
 
-Each iteration yields a **`SeqRecord`**:
+**Notation:** `record.description` is the entire header without the `>` — the id
+is *included* in it, not stripped out. This surprises people who expect it to be
+"the rest after the id". The exercise's expected output shows the full string, so
+you can see it directly.
 
-- `record.id` — parsed identifier (first whitespace-separated token of
-  the header).
-- `record.description` — the rest of the header.
-- `record.seq` — a **`Seq`** object, which acts like a string but knows
-  it's biological. Convert to a plain string with `str(record.seq)`.
-- `record.annotations` — extra metadata parsed from the header (more
-  populated for GenBank/EMBL formats than for plain FASTA).
+`record.seq` is a **`Seq`** object: string-like, sliceable, but aware it is
+biological. Convert with `str()` when you want certainty about behaviour.
 
-If you have the FASTA as a string (e.g. baked into the script), wrap it
-in `io.StringIO`:
+If the FASTA is a string rather than a file, wrap it:
 
 ```python
 import io
@@ -59,79 +49,61 @@ from Bio import SeqIO
 records = list(SeqIO.parse(io.StringIO(fasta_string), 'fasta'))
 ```
 
-## Computing composition
+## Composition, two ways
 
-The simplest approach is `collections.Counter`:
+The plain way:
 
 ```python
 from collections import Counter
 counts = Counter(str(record.seq))
-counts['L']  # how many leucines
+counts['L']
 ```
 
-For a more biology-aware analysis, use `Bio.SeqUtils.ProtParam`:
+The biology-aware way, once you want more than counts:
 
 ```python
 from Bio.SeqUtils.ProtParam import ProteinAnalysis
 
 pa = ProteinAnalysis(str(record.seq))
-pa.get_amino_acids_percent()  # dict like {'A': 0.078, 'C': 0.006, ...}
-pa.molecular_weight()         # in Daltons
-pa.isoelectric_point()        # pI
-pa.aromaticity()              # fraction of F + Y + W
-pa.gravy()                    # Grand Average of Hydrophobicity
+pa.get_amino_acids_percent()   # {'A': 0.078, 'C': 0.006, ...}
+pa.molecular_weight()          # daltons
+pa.isoelectric_point()         # pI
+pa.aromaticity()               # fraction of F + Y + W
+pa.gravy()                     # Grand Average of Hydropathy
 ```
 
-For this module's exercise we stick to plain `Counter` because it makes
-the formatting requirements explicit.
+The exercise sticks to `Counter` so the formatting requirements stay visible.
 
-## Why hydrophobicity matters
+## GRAVY: hydrophobicity as one number
 
-We saw in module 1 that hydrophobic residues drive folding (they cluster
-in the core, away from water). The **GRAVY score** (Grand Average of
-Hydropathy) is a single number summarising this:
+Module 1's hydrophobicity rule has a standard scalar summary, the **GRAVY**
+score — the mean Kyte–Doolittle hydropathy over the chain:
 
 $$\text{GRAVY} = \frac{1}{L} \sum_{i=1}^{L} \text{hydropathy}(x_i)$$
 
-where the per-residue hydropathy is the **Kyte-Doolittle** scale. Positive
-GRAVY means net hydrophobic (membrane proteins often score $> 0$);
-negative GRAVY means net hydrophilic (soluble globular proteins typically
-score $-0.5$ to $0$).
+Positive means net hydrophobic, which is the signature of a membrane protein.
+Negative means net hydrophilic; soluble globular proteins typically land between
+$-0.5$ and $0$. Myoglobin comes out around $-0.4$.
 
-Myoglobin is a soluble globular protein, so its GRAVY is mildly negative
-(around $-0.4$). Our "hydrophobic fraction" calculation in the exercise
-is a simpler proxy — just the fraction of residues in the canonical
-hydrophobic set `{A, V, L, I, M, F, W}`. About 35–40 % is typical for a
+The "hydrophobic fraction" the exercise computes is a cruder proxy — just the
+share of residues in `{A, V, L, I, M, F, W}` — and 35–40 % is typical for a
 soluble globular protein.
 
-## Common gotchas
+> **Intuition (why two measures of the same thing):** GRAVY weights each residue
+> by *how* greasy it is, so one tryptophan and one isoleucine contribute
+> differently. The set-membership fraction treats them alike. GRAVY is the better
+> single number; the fraction is easier to reason about and easier to compute by
+> hand, which is why both survive in the literature.
 
-- **Don't forget `str()`** when you index or count a `Seq` object —
-  Biopython makes this work via `__iter__` but explicit conversion to
-  `str` avoids surprises.
-- **Case sensitivity** — some FASTA files use lowercase letters to mean
-  "soft-masked" residues (low-complexity regions). Always `.upper()`
-  before counting.
-- **Non-standard letters** — real-world sequences sometimes contain
-  `X` (any), `B`, `Z`, `*` (stop codon), `-` (alignment gap). Decide
-  upfront whether your code skips, errors, or counts them.
-- **Header parsing** — Biopython treats only the first whitespace-
-  separated token of the header as the `id`. Some FASTA files have
-  semicolon-separated headers or other quirks; for serious work, parse
-  the header yourself if needed.
+## Where FASTA stops being the right tool
 
-## Real-world FASTA workflows
+- **Model inputs** are usually one sequence or a small batch, from a small file or
+  a database query. FASTA is fine.
+- **MSAs** are multi-record FASTA where every record has the same length, with
+  gaps as `-`. Still fine, and module 7 uses exactly this.
+- **Pretraining corpora** are millions to billions of records. At that scale
+  nobody parses text: the data lives in HDF5, LMDB or Arrow/Parquet, and FASTA
+  appears only at the edges.
 
-In real protein ML:
-
-- **Inputs to a model** are usually a single sequence (or a batch of
-  short sequences) loaded from a small FASTA file or a database query.
-- **MSAs** are stored as multi-record FASTA where every record has the
-  same alignment length (gaps shown as `-`).
-- **Pretraining datasets** for PLMs are millions or billions of records.
-  At that scale you usually use a binary format (HDF5, LMDB,
-  Arrow/Parquet) and only convert to/from FASTA at the edges.
-
-Biopython is the right tool for small/medium files (up to a few GB) and
-for one-off scripts. For pretraining-scale data, switch to
-`pyfastx`, `seqkit`, or custom binary loaders.
+Biopython is right for small and medium files and for one-off scripts. Past a few
+gigabytes, reach for `pyfastx`, `seqkit`, or a binary loader.

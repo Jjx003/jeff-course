@@ -1,14 +1,23 @@
-## Goal
+Here is the trick that makes protein language models useful rather than merely
+interesting: a model trained only to fill in blanks turns out to rank mutations
+by how much damage they do — with no fitness data, no assay, and no knowledge of
+the protein in question.
 
-Use ESM-2 650M as a **zero-shot variant-effect predictor**. Given a
-wild-type sequence and a few single-point mutants, compute each
-sequence's **pseudo-log-likelihood (PLL)** and confirm that
-mutations at conserved positions score worse.
+## What to build
 
-This is the building block under the Cradle "logiter" approach
-(module 22) — the model never saw the protein during training, never
-saw any assay data, but its log-probabilities still rank sequences
-in a way that correlates with fitness.
+Use ESM-2 650M as a **zero-shot variant-effect predictor**. Given a wild-type
+sequence and four single-point mutants, compute each sequence's
+**pseudo-log-likelihood** and confirm that mutations at conserved positions
+score worse.
+
+This is the primitive under module 22's whole pipeline. And there is more than
+one way to compute it — three, in fact, differing by three orders of magnitude
+in cost:
+
+![Three side-by-side panels describing scoring schemes. Wild-type marginal: one forward pass total, feed the wild-type sequence and read the log-probability difference at the mutated position. Masked marginal: one pass per mutated site, mask the position first then compare the two letters in that context. Pseudo-log-likelihood: L passes per sequence, mask every position in turn and sum.](/courses/protein-folding/20-scoring-schemes.svg)
+
+This module implements the third, because it is the definition. Theory.md
+explains why nobody uses it at scale.
 
 ![Myoglobin structure, PDB ID 1MBN](/courses/protein-folding/myoglobin-1mbn.png)
 
@@ -45,9 +54,9 @@ unlikely / unfit; a positive value means it's plausible.
 
 ## Setup
 
-- **Hardware**: NVIDIA GPU with ~6 GB VRAM. CPU works but is
-  glacially slow (~30 s per masked forward pass = ~30 minutes for
-  a 30-residue sequence).
+- **Hardware**: an NVIDIA GPU with ~6 GB VRAM. CPU works and is slower —
+  budget 1–2 s per masked forward pass, so roughly 3–5 minutes for all 150
+  passes across the wild type and four mutants at $L = 30$.
 - **Model**: `esm2_t33_650M_UR50D` (33 layers, 650 M parameters).
 - **Wild-type sequence**: same myoglobin N-terminal fragment as
   module 11 — `MGLSDGEWQLVLNVWGKVEADIPGHGQEVL` (30 residues).
@@ -123,10 +132,12 @@ versions; expected output is omitted for this reason.
   alanine mutations as worse than conservative changes, simply
   because tryptophan-at-conserved-positions is universal across the
   globin family in its training corpus.
-- **Cost.** PLL needs $L$ forward passes per sequence. For a 30-residue protein, that's manageable; for a 1000-residue protein,
-  600 GPU-seconds per sequence isn't free. Production tools amortise
-  by computing PLL once for wild-type and only re-evaluating the
-  affected positions for each mutant.
+- **Cost.** PLL needs $L$ forward passes per sequence — 50–100 s for a
+  1000-residue protein, and a year of GPU time for a million-variant library.
+  Production tools do not pay it: they use the **masked-marginal**
+  approximation, one pass per variant against the wild-type context. Theory.md
+  has the arithmetic and the caveat that it is an approximation rather than an
+  identity.
 - **Calibration.** PLL is not a true likelihood. The absolute number
   has limited meaning; the *difference* from wild-type is what
   matters.

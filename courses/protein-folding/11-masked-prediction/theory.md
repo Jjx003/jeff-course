@@ -7,20 +7,28 @@ English text. Given a sequence $\mathbf{x} = (x_1, \dots, x_L)$ and a
 random subset $\mathcal{M} \subset \{1, \dots, L\}$ of "masked"
 positions, the model is asked to maximise
 
-$$\mathcal{L}_{\text{MLM}}(\theta) = \sum_{i \in \mathcal{M}} \log p_\theta\!\left(x_i \,\big|\, \mathbf{x}_{\setminus i}\right)$$
+$$\mathcal{L}_{\text{MLM}}(\theta) = \sum_{i \in \mathcal{M}} \log p_\theta\!\left(x_i \,\big|\, \mathbf{x}_{\setminus \mathcal{M}}\right)$$
 
-where $\mathbf{x}_{\setminus i}$ is the sequence with position $i$
-replaced by `<mask>`. ESM-2 follows BERT in masking ~15 % of positions.
-Of those:
+where $\mathbf{x}_{\setminus \mathcal{M}}$ is the sequence with *every* masked
+position removed together — not one at a time. That detail matters when you get
+to scoring in module 20.
 
-- 80 % are replaced with `<mask>`.
-- 10 % are replaced with a random other amino acid.
-- 10 % are left unchanged.
+ESM-2 masks **15 %** of positions. The corruption applied to those positions is
+BERT's recipe, which ESM-1b used explicitly and fair-esm's code carries into
+ESM-2:
 
-The mixed strategy (versus 100 % `<mask>`) prevents the model from
-learning that `<mask>` is a special signal it should rely on; it has
-to be ready to predict any position from its context regardless of
-whether the input has been corrupted.
+![Three panels. Left, a bar drawn to scale showing fifteen percent of a sequence selected, and beneath it that selection split eighty, ten and ten percent into mask-token, random-residue and unchanged. Middle and right, the residue-frequency distributions of two columns from the module 7 alignment — one perfectly conserved and trivially easy to refill, one genuinely uncertain.](/courses/protein-folding/11-masked-prediction.svg)
+
+**Aside:** the ESM-2 paper itself states only the 15 %. The 80/10/10 split comes
+from BERT by way of ESM-1b and the reference implementation; it is almost
+certainly what ESM-2 does, but the paper's main text does not say so.
+
+> **Intuition (why not mask 100 % of the chosen positions):** because `<mask>`
+> never appears at inference. A model trained only on `<mask>` learns "attend
+> hard to the mask token", and then meets a sequence with no mask in it. The
+> 10 % random substitutions force the model to distrust every position, not just
+> the marked one, and the 10 % left unchanged stop it from assuming that any
+> position it is asked about must be wrong.
 
 ## Why does MLM training implicitly learn co-evolution?
 
@@ -40,9 +48,10 @@ position $i$.
 
 After billions of gradient steps over millions of sequences,
 **attention heads emerge that recover the same co-evolutionary signal
-an explicit MSA would give you**. This was empirically verified in
-Rao et al, 2021 — the attention maps of pretrained ESM-1 alone are
-enough to predict residue-residue contacts at MSA-comparable accuracy.
+an explicit MSA would give you**. Rao et al. (2021) showed this directly: the
+attention maps of pretrained **ESM-1b**, with no structural supervision at all,
+are enough to predict residue–residue contacts at accuracy comparable to
+MSA-based methods.
 
 The model never saw an MSA at training time. The signal is an emergent
 consequence of the MLM objective on a homology-rich corpus.
@@ -87,7 +96,7 @@ exactly this.
 After the transformer stack produces an $(L+2, d)$ representation,
 ESM-2 has a small **language-model head** on top:
 
-$$\text{logits}_i = \mathbf{W}_{\text{LM}}\, \text{LayerNorm}(\mathbf{h}_i) + \mathbf{b}_{\text{LM}}$$
+$$\text{logits}_i = \mathbf{W}_{\text{LM}}\,\text{LayerNorm}\!\big(\text{GELU}(\mathbf{W}_{\text{d}}\mathbf{h}_i + \mathbf{b}_{\text{d}})\big) + \mathbf{b}_{\text{LM}}$$
 
 where $\mathbf{h}_i$ is the final-layer hidden state at position $i$
 and $\mathbf{W}_{\text{LM}} \in \mathbb{R}^{V \times d}$. The logits

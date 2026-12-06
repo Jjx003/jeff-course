@@ -80,11 +80,17 @@ After the basic output works:
    `plt.imshow(D < 8, cmap='gray_r')` for a quick visualisation.
    The hairpin structure should be obvious as the perpendicular
    anti-diagonal stripe.
-2. **Try a real structure.** Use `Bio.PDB.PDBList().retrieve_pdb_file("1UBQ")`
-   to download ubiquitin (76 residues), parse it, and run the same
-   analysis. Min CA-CA distance in a real protein is a remarkably
-   consistent ~3.8 Å. Max is bounded by the protein's overall size —
-   ~30 Å for ubiquitin.
+2. **Try a real structure.** Download ubiquitin (76 residues) and run the same
+   analysis:
+
+   ```python
+   Bio.PDB.PDBList().retrieve_pdb_file("1UBQ", file_format="pdb")
+   ```
+
+   The `file_format` argument is not optional any more — Biopython fetches mmCIF
+   by default, and `PDBParser` will choke on it. Min Cα–Cα in a real protein is a
+   remarkably consistent ~3.8 Å; the max is bounded by the protein's size, about
+   30 Å for ubiquitin.
 3. **Switch to heavy-atom contacts.** Instead of CA-CA distances,
    compute the minimum *over all heavy atoms* of residues $i$ and $j$.
    This is the contact definition used by some tools (it captures

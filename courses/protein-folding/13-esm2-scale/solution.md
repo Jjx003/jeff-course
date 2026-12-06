@@ -19,9 +19,10 @@ if device == "cuda":
     model = model.half().to(device)
 ```
 
-FP16 cuts memory in half compared to FP32, with negligible accuracy
-loss for ESM-2's MLM logits. On a 24 GB GPU you could fit the 3B
-model in FP32; on most consumer GPUs, FP16 is required for the 650M.
+FP16 halves memory against FP32 with negligible accuracy loss for ESM-2's
+logits. It is a convenience at 650 M rather than a requirement — the weights are
+only 2.6 GB in FP32 and fit any card with 4 GB. FP16 starts to matter around the
+3 B model on a 24 GB card.
 
 For the 15B model, even FP16 is not enough on consumer hardware —
 the weights alone are 30 GB.
@@ -131,8 +132,11 @@ model loading with explicit VRAM checks via
 
 The scaling story underlies several later modules:
 
-- **Module 17** (ESMFold vs MSA): ESMFold needs the 15B model to
-  match AlphaFold2 quality. Smaller PLMs underperform.
+- **Module 17** (ESMFold vs MSA): ESMFold is built on the **3 B** model, which
+  Lin et al. identified as the best accuracy/compute trade-off for folding —
+  not the 15 B. Its average accuracy is *below* AlphaFold2 (CASP14 TM-score 0.68
+  against 0.85), and the paper shows the size of that gap tracks the language
+  model's perplexity on the target: low perplexity, good structure.
 - **Module 22** (Lead optimisation): the choice of which size to
   evotune from is a real trade-off — bigger gives better embeddings
   but more compute cost per forward pass during the optimisation

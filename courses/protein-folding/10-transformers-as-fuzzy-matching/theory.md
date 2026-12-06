@@ -93,7 +93,7 @@ A useful contrast for those coming from CNN backgrounds:
 | Receptive field per layer | Fixed (kernel size) | Full sequence |
 | Long-range dependencies | Need many layers | Single layer |
 | Position dependence | Translation-equivariant | Position-aware via PE / RoPE |
-| Compute per token | $O(d k)$ per layer | $O(L d)$ per layer |
+| Compute per token | $O(k d^2)$ per layer | $O(L d)$ per layer |
 | Memory per layer | $O(L d)$ | $O(L^2 + L d)$ |
 
 For proteins, where long-range residue contacts dominate the fold
@@ -132,10 +132,16 @@ and abstracts as you ascend the stack.
 - **Late layers (21+)** carry abstract, task-aligned features —
   fold class, function category, contact-map predictions.
 
-This isn't a hard partition; it's a smooth gradient. A neat empirical
-demo (Rao et al, Vig et al): you can attach a contact-map prediction
-head to *any* layer and find that mid-to-late layers give the best
-contact predictions, with a bump near the very last layers.
+This is a smooth gradient, not a partition — and it is a useful working picture
+rather than a measured result.
+
+**Pitfall:** it is tempting to say "mid-to-late layers give the best contact
+predictions". Rao et al.'s method actually fits one logistic regression over
+*all* layers' heads jointly, so their result does not rank layers against each
+other at all. The defensible statement is that contact signal is distributed
+across heads and layers rather than concentrated in one place — which is
+precisely why module 12 has to make a choice about which layer to read, and why
+that choice is empirical.
 
 For module 12 we'll extract embeddings from a specific layer of ESM-2
 and see them as the "compressed-database lookup" output. The choice of

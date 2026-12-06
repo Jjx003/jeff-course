@@ -1,4 +1,9 @@
-## Goal
+Protein language models look enormous and mysterious from the outside. The first
+two operations in every single ESM-2 forward pass are: look the letter up in a
+table of 33 entries, then index a matrix. That is it. This module does exactly
+those two things, on the real model, so that nothing later can hide behind them.
+
+## What to build
 
 Use the **HuggingFace ESM-2 tokenizer** (the smallest checkpoint,
 `facebook/esm2_t6_8M_UR50D`, ~30 MB) to:
@@ -35,8 +40,12 @@ tokenizer) ships with **33 tokens**:
 |---|---|
 | Special | `<cls>`, `<pad>`, `<eos>`, `<unk>`, `<mask>` |
 | Standard amino acids (20) | `A C D E F G H I K L M N P Q R S T V W Y` |
-| IUPAC ambiguity codes | `B` (D/N), `Z` (E/Q), `X` (any), `U` (selenocysteine), `O` (pyrrolysine), `J` |
+| IUPAC ambiguity and non-canonical codes | `X` (any), `B` (D/N), `U` (selenocysteine), `Z` (E/Q), `O` (pyrrolysine) |
 | Filler / structural | `.`, `-`, `<null_1>` |
+
+**Pitfall:** `J` (I or L) is *not* in the ESM-2 vocabulary, despite being a
+standard IUPAC ambiguity code. Five specials, twenty residues, and eight extras
+gives exactly 33. If your count comes to 34 you have added `J` from memory.
 
 You don't need to memorise the exact integer assignments — the
 tokenizer object exposes them via `tokenizer.cls_token_id`,

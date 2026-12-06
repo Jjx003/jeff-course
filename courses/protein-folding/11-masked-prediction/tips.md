@@ -115,12 +115,12 @@ loops.
 
 ## Going deeper
 
-- **Lin et al, 2023** — *Evolutionary-scale prediction of atomic-level protein structure* — [https://www.science.org/doi/10.1126/science.ade2574](https://www.science.org/doi/10.1126/science.ade2574). The ESM-2 / ESMFold paper. Includes the empirical demonstration that scaling MLM training to 15B parameters produces structure-quality predictions without MSA search.
-- **Rives et al, 2019** — *Biological structure and function emerge from scaling unsupervised learning to 250 million protein sequences* — [https://www.biorxiv.org/content/10.1101/622803](https://www.biorxiv.org/content/10.1101/622803). The original ESM-1 paper, which first showed that PLM embeddings encode structural information.
+- **Lin et al, 2023** — *Evolutionary-scale prediction of atomic-level protein structure* — [https://www.science.org/doi/10.1126/science.ade2574](https://www.science.org/doi/10.1126/science.ade2574). The ESM-2 / ESMFold paper. It studies ESM-2 up to 15 B as a language model and shows that a sufficiently good one supports structure prediction with no MSA search — ESMFold itself is built on the 3 B checkpoint, which the paper identifies as the best accuracy-per-FLOP for folding.
+- **Rives et al., 2021** — *Biological structure and function emerge from scaling unsupervised learning to 250 million protein sequences* — *PNAS* 118(15) e2016239118 — [doi:10.1073/pnas.2016239118](https://doi.org/10.1073/pnas.2016239118). The original ESM-1 paper, which first showed that PLM embeddings encode structural information.
 - **HuggingFace ESM-2 model card** — [https://huggingface.co/facebook/esm2_t33_650M_UR50D](https://huggingface.co/facebook/esm2_t33_650M_UR50D). Weights, config, tokenizer JSON. Also lists every other ESM-2 size.
 - **`transformers` ESM source** — [https://github.com/huggingface/transformers/tree/main/src/transformers/models/esm](https://github.com/huggingface/transformers/tree/main/src/transformers/models/esm). The model + tokenizer implementation, ~1.5K lines of clean PyTorch.
 - **`fair-esm` GitHub** — [https://github.com/facebookresearch/esm](https://github.com/facebookresearch/esm). Meta's original release, in case you want to compare APIs or use the contact-prediction wrapper.
-- **Meier et al, 2021** — *Language models enable zero-shot prediction of the effects of mutations on protein function* — [https://www.biorxiv.org/content/10.1101/2021.07.09.450648](https://www.biorxiv.org/content/10.1101/2021.07.09.450648). Uses the same masked-prediction probabilities as a zero-shot variant-effect predictor — directly relevant to module 20.
+- **Meier et al, 2021** — *Language models enable zero-shot prediction of the effects of mutations on protein function* — NeurIPS 2021 — [https://proceedings.neurips.cc/paper/2021/hash/f51338d736f95dd42427296047067694-Abstract.html](https://proceedings.neurips.cc/paper/2021/hash/f51338d736f95dd42427296047067694-Abstract.html). Uses the same masked-prediction probabilities as a zero-shot variant-effect predictor — directly relevant to module 20.
 
 ## Things to try after
 

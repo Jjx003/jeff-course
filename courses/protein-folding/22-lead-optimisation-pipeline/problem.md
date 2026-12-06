@@ -1,16 +1,15 @@
-## What this module is
+Twenty-one modules of components. This one is the machine they go into.
 
-The capstone. We've spent the last 21 modules building up the
-individual components of modern ML-based protein design:
-representations, transformers, ESM-2, ESMFold, AlphaFold2,
-inverse folding, fitness scoring. Each of those is a *piece*. This
-module shows the **whole machine** that actually delivers a better
-protein at the end of a campaign — Cradle's *Logiter* lead
-optimisation pipeline, written up by Magnus Ross in his
-"[An idiot's guide to lead optimisation for proteins](https://magnusross.github.io/posts/protein-lead-optimisation-1/)".
+Every piece so far — representations, transformers, ESM-2, ESMFold,
+AlphaFold2, inverse folding, fitness scoring — has been a part. None of them on
+its own produces a better protein. What produces a better protein is a loop
+that runs for months, costs real money per iteration, and is bottlenecked on
+something no model can speed up: the wet lab.
 
-We'll walk through the diagram one component at a time, citing
-the modules where each piece was introduced.
+This module walks through one real version of that loop — Cradle's *Logiter*
+lead-optimisation pipeline, as written up by Magnus Ross in
+"[An idiot's guide to lead optimisation for proteins](https://magnusross.github.io/posts/protein-lead-optimisation-1/)"
+— naming the module each component came from.
 
 ## The lead optimisation problem
 
@@ -40,12 +39,12 @@ Here's the full flow we'll walk through:
 
 ```mermaid
 flowchart TD
-    P["Pretraining corpus<br/>~50M natural proteins"]
+    P["Pretraining corpus<br/>~65M natural proteins"]
     BASE["Base PLM<br/>masked language model<br/>(modules 9-11)"]
 
     T["Template sequence<br/>(starting protein)"]
     MSA["MSA search<br/>find homologs<br/>(module 7)"]
-    EVO["Evotuned model<br/>fine-tuned on family<br/>(module 15)"]
+    EVO["Evotuned model<br/>fine-tuned on family<br/>(module 7)"]
 
     LAB["Wet-lab assay<br/>96-well plates<br/>seq -> activity, stability"]
 
@@ -80,6 +79,15 @@ the `LAB` node) closes the loop: every round of wet-lab data
 re-trains the logiter and predictor. Generation uses the *current*
 versions of these models to propose the next batch of candidates.
 The inner cycle runs as long as time and reagents permit.
+
+The same thing, drawn as the loop it is:
+
+![A block diagram of the lead-optimisation campaign. A pretraining corpus feeds a base protein language model; a template sequence and that base model feed an evotuned model; the evotuned model feeds a logiter and a predictor, which together with a masking model feed a generation step proposing ninety-six sequences. Those go to a wet lab, whose assay data flows back in amber arrows to retrain both the logiter and the predictor.](/courses/protein-folding/22-lead-optimisation-loop.svg)
+
+**Key idea:** exactly one arrow in that diagram carries ground truth — the one
+coming out of the wet lab. Everything else is a model of it. Every design
+decision in the pipeline follows from that asymmetry, and from the fact that
+the arrow is slow and expensive while all the others are fast and free.
 
 ## Reading the diagram bottom-up
 
@@ -144,8 +152,9 @@ predictor (via supervised regression).
 ### The base PLM — pretrained on UniRef
 
 At the top of the diagram is the **base model**: a transformer-based
-masked language model, trained on ~50M natural protein sequences
-(UniRef50 is the standard corpus). This is an off-the-shelf
+masked language model, trained on tens of millions of natural protein
+sequences (UniRef50 is the standard corpus; ESM-2 sees about 65 M unique
+sequences, as module 10 sets out). This is an off-the-shelf
 ESM-2 (module 11) or comparable model.
 
 What does pretraining buy us?
@@ -182,9 +191,10 @@ of the target family. Suggestions are now relevant — they look
 like other members of the family — rather than just plausible
 proteins in general.
 
-This is exactly the explicit-co-evolution signal that AlphaFold2's
-Evoformer (module 15) extracts from the MSA. Evotuning is the
-"cheap, single-pass" way to get the same signal without an Evoformer.
+This is the same family-level signal that AlphaFold2's Evoformer (modules 15
+and 16) extracts from an MSA explicitly. Evotuning is the cheap single-pass
+route to it: fine-tune on the family's sequences and let the weights carry what
+the Evoformer would have computed.
 
 ### g-DPO — squeezing the assay data into preferences
 
@@ -256,7 +266,7 @@ sequence -> evotuned PLM (frozen) -> per-residue embeddings
 We freeze the evotuned model's weights and train just the head on
 the assay data. This is the cheapest possible supervised model on
 top of a learned representation — module 12's embeddings provide
-the features, and a few hundred parameters of head map them to
+the features, and a few hundred *thousand* parameters of head map them to
 fitness.
 
 Why split logiter (generative) from predictor (discriminative)?
@@ -335,17 +345,39 @@ that can be steered by structural and functional tokens — but as
 of 2026 we're still in the "template + assay" regime for serious
 campaigns.
 
+## What the whole apparatus is actually buying you
+
+It is worth being blunt about where the value comes from, because it is not
+where people assume.
+
+![Two panels. Left, best-variant activity against round for two campaigns of eight ninety-six-well plates each: random mutagenesis at a one percent hit rate, and model-proposed variants at eighteen percent, with an annotation showing how few rounds the guided campaign needs to pass eight random ones. Right, best variant after eight rounds plotted against the hit rate, rising steeply at low rates and flattening as the rate grows.](/courses/protein-folding/22-campaign-rounds.svg)
+
+Both panels come from a stated model rather than measured data — each well
+improves with some probability, the gain is exponential, the best variant
+carries forward, 400 campaigns averaged. Take the shape, not the values.
+
+**Key idea:** the pipeline's entire contribution is **raising the fraction of
+proposed variants that actually improve**. It does not test more wells; the
+plate is the plate. If evotuning and g-DPO do not move that hit rate on *your*
+target, every model in the diagram is decoration.
+
+And note where the right-hand curve is steepest. Going from 1 % to 5 % buys
+more than going from 20 % to 35 %. The first improvements to a proposal
+distribution are worth far more than the last ones — which is an argument for
+getting a mediocre model into the loop early rather than a good one late.
+
 ## What Cradle has shown
 
 Cradle's published results across multiple pharma partnerships
 (Novo Nordisk, Bayer, J&J) report:
 
-- 5-10× speedup over directed evolution for comparable quality
-  hits.
-- Successful optimisation campaigns for binding affinity,
-  thermostability, expression yield, and substrate specificity.
-- Wet-lab cycle time of ~weeks (vs ~months for traditional
-  approaches).
+- Successful campaigns for binding affinity, thermostability, expression yield
+  and substrate specificity.
+- Wet-lab cycle times of weeks rather than months.
+- **4–7× faster than rational design**, measured in wet-lab rounds — the
+  sourced figure, from the CRADLE-1 preprint below. (A "5–10× speed-up over
+  directed evolution" also circulates; this course could not source it, so
+  treat the 4–7× number as the citable one.)
 
 The system isn't magic — humans still design assays, choose
 starting templates, and curate data. But the pipeline as a whole
@@ -367,6 +399,30 @@ convergence than vanilla DPO. The pipeline architecture above is
 unchanged; the evidence base is stronger. Module 24 covers this
 update along with the rest of the 2024-2026 frontier.
 
+## Two things this pipeline does not do
+
+**It optimises one structure.** Every model in the diagram returns a single
+conformation, and the sequence-to-function map you are trying to improve very
+often depends on motion — a cryptic pocket that opens, a loop that closes over
+a substrate, an equilibrium between two states. This is now treated as the
+central limitation of the whole family of methods. **BioEmu** (Microsoft,
+*Science*, July 2025) is the state of the art in doing better: it emulates
+equilibrium *ensembles* rather than structures, produces thousands of
+independent conformations per hour on one GPU, was trained on more than 200 ms
+of molecular dynamics, reaches relative free energies accurate to about
+1 kcal/mol, and captures cryptic pockets and local unfolding — up to 100,000×
+faster than running the simulation. If your target's function is conformational,
+a single predicted structure is the wrong object.
+
+**It is dual-use, and the field now treats that seriously.** A *Science* paper
+in October 2025 showed that open protein-design tools could generate 76,089
+variants of 72 proteins of concern that **evaded the biosecurity screening used
+by DNA synthesis providers**. Patches were deployed globally after a ten-month
+confidential disclosure. This is why Biohub now runs pathogen and toxin
+guardrails on ESM, and it is the reason a module about actually making proteins
+should say so out loud. A pipeline that proposes sequences for synthesis is a
+pipeline with a screening obligation attached to it.
+
 ## Recap
 
 - Lead optimisation is the iterative wet-lab + ML loop that
@@ -375,10 +431,12 @@ update along with the rest of the 2024-2026 frontier.
   proposes mutations; the **predictor** is a regression head that
   scores candidates; the **masking model** decides where to
   mutate.
-- The pipeline chains pretraining (modules 9-11) -> evotuning
-  (modules 7, 15) -> g-DPO from assay pairs -> generation -> wet
-  lab -> back to evotuning. Every component reuses ideas from
-  earlier modules.
+- The pipeline chains pretraining (modules 9–11) → evotuning on the family
+  (module 7) → g-DPO from assay pairs → generation → wet lab → back to
+  evotuning. Every component reuses ideas from earlier modules.
+- Its whole contribution is **raising the hit rate** — the fraction of proposed
+  variants that improve. Nothing else about it matters if that number does not
+  move.
 - Wet-lab data is the only source of ground truth; everything
   else is interpolation. The masking + predictor + logiter triple
   exists to make the most of every plate of measurements.
@@ -393,7 +451,7 @@ you've learned further:
 
 1. Read [the Magnus Ross post](https://magnusross.github.io/posts/protein-lead-optimisation-1/) in full,
    plus its forthcoming Part 2 (covering generation in detail).
-2. Read the [Cradle whitepaper](https://www.cradle.bio/) for
+2. Read the [Cradle whitepaper](https://www.cradle.bio/whitepaper) for
    the company-side perspective.
 3. Build a tiny version yourself: take ESM-2 (module 11), evotune
    it on a small homolog set (module 7), train a predictor head

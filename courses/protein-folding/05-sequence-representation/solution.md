@@ -59,7 +59,7 @@ For human myoglobin:
 - Length 154 — matches the standard UniProt entry.
 - Lysine `K` is by far the most common residue. Myoglobin is famously
   lysine-rich, which contributes to its high pI and high solubility.
-- ~38 % hydrophobic — completely typical for a small globular protein
+- 37.0 % hydrophobic — completely typical for a small globular protein
   designed to live in the cytoplasm of a muscle cell.
 
 If your numbers are off, the usual cause is including the header line in

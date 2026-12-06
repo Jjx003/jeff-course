@@ -17,14 +17,15 @@ is deprecated). Loading `BLOSUM62` as the substitution matrix
 automatically gives you sensible diagonal scores for matches and reasonable
 penalties for mismatches.
 
-We **must** override the gap scores — Biopython's defaults are
-`open_gap_score = 0` and `extend_gap_score = 0`, i.e. *free gaps*.
-With free gaps the global aligner happily shatters the alignment into
-single-residue islands separated by gap runs, inflating the score and
-identity but producing a nonsense block. The values `-10` / `-1` are the
-canonical BLAST-style gap penalties for BLOSUM62; with them this
-particular pair has a single optimal alignment and the printed block is
-clean.
+We **must** override the gap scores. Biopython's defaults are weak and they
+moved: through 1.85 both `open_gap_score` and `extend_gap_score` were `0` —
+*free gaps* — and from 1.86 (October 2025) the default is `-1`. With free gaps
+the global aligner happily shatters the alignment into single-residue islands
+separated by gap runs, inflating the score and identity but producing a nonsense
+block. The values `-10` / `-1` are a common textbook pairing, close to but not
+identical with BLAST's 11/1 default for BLOSUM62; with them this particular pair
+has a single optimal alignment and the printed block is clean. Either way, set
+them explicitly rather than relying on a default.
 
 ### Reading the alignment
 
@@ -69,8 +70,9 @@ both come from the **globin family** and share a common ancestor that
 existed roughly 600 million years ago.
 
 Notice the **`WGKV`** motif near the middle of both sequences (columns
-14–17 of the alignment, all four positions match). This is the conserved
-beginning of the **E-helix**, a structurally critical piece of every
-globin fold. Conserved motifs like this are the fingerprints evolution
-leaves behind, and they're the signal that MSA-based methods exploit
+14–17 of the alignment, all four positions match). That tryptophan is
+position **A12** — near the C-terminal end of the **A helix**, buried in
+the hydrophobic core — and it is among the most conserved residues in the
+whole globin family. Conserved motifs like this are the fingerprints
+evolution leaves behind, and they are the signal MSA-based methods exploit
 (next module).

@@ -27,11 +27,19 @@ neural network**:
    residues. Outputs a per-residue feature vector that captures
    "what kind of environment is this position in".
 
-2. **Decoder** is autoregressive over the sequence: it predicts one
-   residue at a time, conditioned on the encoder context plus all
-   previously sampled residues. The model uses a fixed
-   **decoding order** (often the standard 1..N order) but can also
-   handle random or constrained orders.
+2. **Decoder** is autoregressive over the sequence: it predicts one residue at
+   a time, conditioned on the encoder context plus all previously sampled
+   residues. The decoding order is **random** — sampled fresh for each training
+   example and for each inference run.
+
+   > **Key idea (this is the paper's signature contribution, not a detail):**
+   > a left-to-right decoder can only ever condition on what precedes a
+   > position *in sequence*. Randomising the order means every position is
+   > sometimes decoded late, with everything else already fixed — so the same
+   > trained model can be asked to fill in **any subset** of positions with the
+   > rest held constant. That is what makes partial redesign, fixed-position
+   > design, and symmetric and multi-chain design possible at all. A fixed N→C
+   > order is precisely what ProteinMPNN does *not* use.
 
 3. The output of the decoder is, for each position, a 20-way
    softmax over amino acid identities. Sample with a temperature
@@ -49,15 +57,21 @@ neural network**:
 
 ## Why graph networks (and not a transformer)?
 
-ProteinMPNN uses **message passing on a k-nearest-neighbour graph**
-of residues, where each residue talks to its 30-48 spatial
-neighbours. This is more parameter-efficient than full
-self-attention because the operations respect the locality of
-backbone interactions.
+ProteinMPNN uses **message passing on a k-nearest-neighbour graph** of
+residues, with **k = 48** in the published configuration. Each residue talks to
+its 48 nearest neighbours in space, not in sequence. This is far more
+parameter-efficient than full self-attention because the operations respect the
+locality of backbone interactions.
 
-Modern alternatives (ESM-IF1, AlphaFold-Inverse-Fold) use full
-transformers. They're more accurate but also bigger; ProteinMPNN's
-sweet spot is "small, fast, runs on a 2 GB GPU".
+The concrete architecture is small enough to be worth stating: **3 encoder and
+3 decoder message-passing layers, hidden dimension 128**, for a total of about
+**1.7 M parameters**. That number stops being surprising once you see the
+layer count.
+
+Transformer-based alternatives such as **ESM-IF1** are bigger and, on their own
+benchmarks, somewhat more accurate. ProteinMPNN's sweet spot is "small, fast,
+runs on a 2 GB GPU, and you can sample a thousand designs while the alternative
+loads".
 
 The encoder-decoder structure is similar to a translation model:
 backbone is the source language, sequence is the target. Hayduk's
@@ -91,18 +105,26 @@ But it has issues:
   identically and have the same function. Recovery says nothing
   about it being good or bad as a design.
 
-State of the art on the standard benchmark (a held-out subset of
-the PDB):
+The number that matters from the ProteinMPNN paper:
 
-- ProteinMPNN: 49.4 % recovery.
-- ESM-IF1: 51.6 %.
-- AlphaFold-Inverse-Fold (paper-only): 55+ %.
+- **ProteinMPNN: 52.4 %** native sequence recovery on 402 monomer backbones.
+- **Rosetta, on the same task: 32.9 %.**
 
-These are on test sets averaged over hundreds of proteins. For an
-individual easy case (well-folded, lots of conserved residues),
-recovery can hit 70-80 %; for a particularly designable backbone
-with many valid sequences, recovery may be 30-40 % even for an
-excellent model.
+That comparison is the paper's actual point, and it is the one that usually
+gets dropped: a 1.7 M-parameter network beat the field's accumulated
+physics-based design machinery by nearly twenty points, while running orders of
+magnitude faster.
+
+**Pitfall (do not build a leaderboard out of these):** ESM-IF1 reports 51.6 %
+on *its own* CATH test set. That is a different benchmark with different
+proteins, so "ESM-IF1 51.6 beats ProteinMPNN 49.4" — a comparison you will see —
+is wrong twice over: wrong number for ProteinMPNN, and two numbers that were
+never measured on the same thing.
+
+Averages hide a lot. On an easy, tightly constrained backbone recovery reaches
+70–80 %; on a highly designable one with many valid sequences, an excellent
+model may only score 30–40 %. Which brings us to the real problem with this
+metric.
 
 ## Connecting forward and inverse folding
 
@@ -133,7 +155,11 @@ A typical protein-design pipeline:
    from PDB).
 2. Sample 100-1000 sequences via ProteinMPNN at $\tau = 0.1$.
 3. Fold each with ESMFold; keep those with TM-score > 0.9 to the
-   target backbone.
+   target backbone. That is a deliberately strict house threshold —
+   the field's usual self-consistency pass marks are scTM > 0.5 or
+   scRMSD < 2 Å, which module 21.5 shows are themselves two different
+   tests. Tightening it here is a way of buying margin before the
+   wet lab, not a different definition.
 4. Score each with ESM-2 PLL (module 20) for "general protein
    plausibility".
 5. Rank by combined score; pick top-10 for wet lab.
@@ -150,33 +176,45 @@ composition statistics of well-expressing soluble proteins (more
 charged surface residues, fewer cysteines, balanced
 hydrophobicity), and bakes those statistics into every sample.
 
-Side observations from the original paper:
+The most-cited version of that statistical bias is that ProteinMPNN-redesigned
+sequences tend to be **easier to express and more thermostable** than their
+wild-type counterparts. That much is well supported, and it is a real practical
+benefit: the model has absorbed "what a well-behaved soluble protein looks
+like" and applies it whether you asked or not.
 
-- Average net charge of ProteinMPNN sequences is more negative than
-  WT, presumably reflecting *E. coli* expression bias in the
-  training set.
-- Cysteine usage is significantly lower than WT.
-- Glycine and proline at loops are frequently substituted for other
-  small residues — the model effectively replaces flexibility-
-  enabling residues with rigidity-enabling ones.
-
-These biases are useful: ProteinMPNN-redesigned sequences are
-typically easier to express and more thermostable than wild-type.
+**Aside:** a set of more specific claims circulates about these
+biases — that ProteinMPNN sequences carry more negative net charge, use fewer
+cysteines, and swap glycine and proline out of loops. Treat them as unsourced;
+the last one is also chemically backwards, since proline *enforces* rigidity
+rather than enabling flexibility. If the composition shift matters for your
+work, measure it on your own designs rather than trusting folklore.
 
 ## Beyond recovery: real evaluation
 
 In practice, you evaluate inverse-folding output by:
 
 1. **Forward-fold** the sampled sequence and compare to the input
-   backbone (TM-score > 0.9).
+   backbone (TM-score > 0.9 here; see module 21.5 for the standard
+   scTM > 0.5 / scRMSD < 2 Å criteria and why they disagree).
 2. **Express in lab** and check solubility / stability.
 3. **Functional assay** — does it bind / catalyse / fluoresce?
 
-ProteinMPNN paper showed step 3 success rates of 50-90 % across
-several test cases (de novo binders, enzymes, miniproteins). That's
-remarkable — sampling from a generative model and getting
-functional proteins half the time, no MSA needed, no per-target
-fine-tuning.
+**Key idea:** step 1 is the one you should automate. Sample a sequence, fold it
+back with ESMFold or an AF3-class model, and compare the prediction to the
+backbone you started from — the **self-consistency TM-score**, scTM. It costs
+nothing beyond a forward pass, it is the field's actual standard, and it
+measures the thing you care about (does this sequence produce this shape?)
+rather than the thing recovery measures (does this sequence look like the one
+nature happened to pick?).
+
+You have everything needed to build that loop: module 18 runs ESMFold locally,
+and this module samples sequences. Wiring them together is the single highest
+value thing you can add to this course for yourself.
+
+**Pitfall:** scTM has a circularity problem worth naming. You are scoring a
+design with a model whose training distribution overlaps the design model's. A
+sequence can satisfy both models and still not fold in a tube. scTM is a
+necessary filter, not sufficient evidence.
 
 ## Failure modes
 
@@ -193,17 +231,25 @@ fine-tuning.
 
 ## ESM-IF1 and others
 
-ESM-IF1 (Hsu et al, 2022) uses a transformer instead of GNN, larger
-training set (incorporating AlphaFold2 predictions to augment the
-PDB), and reports ~52 % recovery vs ProteinMPNN's 49 %. Both are
-"fine for most users". Choose ProteinMPNN for low-VRAM or older
-workflow; choose ESM-IF1 if you already have ESM infrastructure
-and want the marginal accuracy.
+**ESM-IF1** (Hsu et al., 2022) swaps the graph network for a transformer and
+trains on a much larger set, augmenting the PDB with AlphaFold2 predictions. It
+reports 51.6 % recovery on its own CATH test set. Reach for it if you already
+have ESM infrastructure; reach for ProteinMPNN if you want something small,
+local and fast.
 
-AlphaFold-3 includes inverse folding capabilities natively (Abramson
-et al, 2024). It's the highest-quality option and supports
-multi-chain and ligand-conditioned design, but only via
-DeepMind's hosted server.
+**LigandMPNN** (Dauparas et al., *Nature Methods* 2025) is the one to know
+about now. Same architecture family, extended to condition on **non-protein
+atoms** — small molecules, nucleotides, metals — which is what you need for any
+enzyme or binder design where the point is the thing being bound. Sequence
+recovery near ligands jumps from 50.4 % to 63.3 %; near nucleotides from 35.2 %
+to 50.5 %; near metals from 36.0 % to 77.5 %. It is 2.62 M parameters.
 
-For most ML-meets-biology projects today, ProteinMPNN remains the
-default because it's small, fast, accurate enough, and runs locally.
+**Pitfall (two claims to unlearn):** there is no model called
+"AlphaFold-Inverse-Fold" — no paper, no repository, no weights — and any
+recovery figure attributed to it is fabricated. Separately, **AlphaFold3 does
+not do inverse folding**. It is a forward model: it predicts structures of
+complexes from given sequences and chemical components. It has no
+sequence-design mode. The ligand-aware inverse-folding tool is LigandMPNN.
+
+For most projects ProteinMPNN or LigandMPNN remains the default: small, fast,
+accurate enough, MIT-licensed, and running locally.

@@ -85,9 +85,10 @@ The five top-conserved columns are `L S D K V` at columns `1 2 5 6 9`.
 This is the synthetic stand-in for the conserved start of a globin
 fold's A-helix. In a real globin family alignment, you'd see the same
 shape: long stretches of low entropy at structurally critical positions
-(the heme-binding His, the F-helix kink, the proximal His, and the
-WGK motif near the start of the E-helix), interspersed with surface
-loops of high entropy where evolution has been free to wander.
+(the distal and proximal histidines that hold the heme, and the `WGK`
+motif whose tryptophan sits at position A12 in the A helix), interspersed
+with surface loops of high entropy where evolution has been free to
+wander.
 
 The exercise was deliberately hand-built — six sequences is a tiny
 sample size, and you can convince yourself by hand that "10 fully

@@ -13,8 +13,9 @@ HBB_FRAGMENT = "VHLTPEEKSAVTALWGKVNVDEVGGEALGRL"
 def main() -> None:
     # TODO 1: Create a PairwiseAligner in 'global' mode, load BLOSUM62, and
     #         set realistic affine gap scores (open=-10, extend=-1).
-    #         The Biopython defaults of 0 give free gaps and produce nonsense
-    #         alignments; -10 / -1 is the canonical BLAST-style choice.
+    #         The Biopython defaults are weak and version-dependent (0 through
+    #         1.85, -1 from 1.86), so always set them; -10 / -1 is the common
+    #         textbook pairing for BLOSUM62.
     aligner = ...
 
     # TODO 2: Compute alignments between MB_FRAGMENT and HBB_FRAGMENT,

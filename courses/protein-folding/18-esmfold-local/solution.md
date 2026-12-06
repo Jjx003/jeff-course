@@ -15,7 +15,7 @@ model.esm = model.esm.half()
 `EsmForProteinFolding` bundles ESM-2 (the `model.esm` attribute) +
 ESMFold's structure module trunk (`model.trunk`) + the all-atom
 decoder into a single `nn.Module`. The first
-`from_pretrained("facebook/esmfold_v1")` call downloads ~10-13 GB
+`from_pretrained("facebook/esmfold_v1")` call downloads an 8.44 GB checkpoint
 of weights to `~/.cache/huggingface/`.
 
 `low_cpu_mem_usage=True` streams the weights through `accelerate`
@@ -122,8 +122,10 @@ line:
 pdb_str = model.infer_pdb(SEQUENCE)
 ```
 
-This is the take-away from module 17 made concrete: ESMFold is a
-single forward pass. Everything else is plumbing.
+This is the take-away from module 17 made concrete: ESMFold needs no
+alignment, so folding is one call. Everything else here is plumbing.
+(Inside that call the folding trunk still recycles — "no MSA" is the
+claim, not "one pass".)
 
 ## Reading the result
 
@@ -146,9 +148,10 @@ mostly an alpha-helix. In a structure viewer:
 - A single dominant helix from residue 4 to ~25.
 - Loose coil at the N- and C-termini.
 - Standard right-handed helical pitch (3.6 residues per turn).
-- The conserved `WGK` motif (residues 15-17) sits at the start of
-  the E-helix in real globin structures; in our fragment it lives
-  near the end of the N-terminal helix instead.
+- The conserved `WGK` tryptophan (residue 15) sits in the **A helix** in
+  real globin structures — helix A runs from about residue 3 to 18 — and
+  the fragment reproduces that context faithfully, which is part of why
+  the prediction here is confident.
 
 If the prediction *isn't* mostly helical, something is off — likely
 a sequence error or a model failure on a particularly hard input.

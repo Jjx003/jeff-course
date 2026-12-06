@@ -158,9 +158,12 @@ correlation.
 
 For real projects:
 
-- **Cache wild-type logits.** Compute WT PLL once, then only
-  re-evaluate the mutated position(s) for each mutant. Speedup:
-  $L\times$ for single-point mutations.
+- **Use the masked-marginal approximation.** Mask position $i$ in the
+  *wild-type* sequence once and read $\log p(\text{mut}) - \log p(\text{wt})$
+  off that single distribution. One forward pass per variant instead of $L$.
+  Note that this is an approximation, not algebra: the unmutated positions are
+  scored in a different context in the mutant, so their conditionals do shift.
+  It is the scheme Meier et al. recommend, and theory.md works through why.
 - **Batch across variants.** Mask the same position $i$ across
   multiple sequences in one forward pass. Memory-bound but
   $4-8\times$ throughput improvement.
@@ -169,9 +172,10 @@ For real projects:
   prediction; they don't include `<mask>` in their vocabulary, and
   use a slightly different masking scheme. Often score better than
   ESM-2 for variant ranking (Meier et al, 2021).
-- **Compare to AlphaFold-based fitness scores.** AlphaFold2 also
-  has a "predicted fitness" mode via $\Delta\text{pLDDT}$. PLL is
-  cheaper and often comparable.
+- **Compare to an MSA-based predictor.** GEMME, EVmutation and
+  DeepSequence score variants from the alignment rather than from a
+  language model, and ProteinGym benchmarks all of them head-to-head.
+  PLL is cheaper and needs no per-protein alignment.
 
 Next module — module 21 — flips the problem: given a backbone
 structure, sample sequences that could fold into it. Inverse

@@ -1,8 +1,9 @@
 ## Recycling, in detail
 
-A subtle but powerful component of AlphaFold2: **recycling**. The
-Evoformer + structure module run *three times* per inference, with
-each iteration's outputs fed back as part of the inputs to the next.
+A subtle but powerful component of AlphaFold2: **recycling**. The Evoformer and
+structure module run **four times** per inference — one initial pass plus three
+recyclings, which is what `num_recycle = 3` means — with each iteration's
+outputs fed back as part of the next iteration's inputs.
 
 The recycling inputs are:
 
@@ -19,8 +20,8 @@ iteration. Conceptually:
 > for a second pass. Get a better structure. Iterate.
 
 Recycling adds about 3× compute but ~10-15 GDT_TS points of accuracy.
-ESMFold (next module) drops recycling for speed and pays the cost in
-accuracy.
+ESMFold (next module) keeps recycling — its folding trunk recycles too — and
+buys its speed elsewhere, by deleting the MSA search entirely.
 
 ## Why $c' = 32$?
 
@@ -136,8 +137,8 @@ The architectural advantages over the CNN baseline:
 1. **End-to-end gradient flow** from structure loss back through both
    the CNN and the DCA-replacement (= OPM). The CNN baselines treated
    DCA as a fixed feature extractor.
-2. **Iterative refinement** via Evoformer's 48 blocks + 3 recycling
-   passes. CNN baselines were single-pass.
+2. **Iterative refinement** via 48 Evoformer blocks run over four trunk
+   passes — 192 block evaluations in all. CNN baselines were single-pass.
 3. **Geometric structure module** that produced 3-D coordinates
    directly from the pair representation, end-to-end differentiable.
    CNN baselines used a separate 3-D fold-search (Rosetta or similar)

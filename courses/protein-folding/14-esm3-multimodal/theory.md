@@ -57,13 +57,22 @@ The function vocabulary is a union of several smaller taxonomies:
 - **Disulfide partner** (which other residue, if any, it pairs with)
 - **InterPro residue-level annotations** (specific motif positions)
 
-### Per-protein tokens
+### The function channel
 
-- **GO molecular function** (~40,000 terms, hierarchical)
-- **GO biological process** (~30,000 terms, hierarchical)
-- **GO cellular component** (~5,000 terms, hierarchical)
-- **InterPro family / superfamily / domain** (~50,000 entries)
-- **EC number** (enzyme classification, ~6,000 entries)
+**Pitfall:** it is natural to assume the function channel is a set of ontology
+vocabularies — one for GO molecular function, one for GO biological process, one
+for EC numbers, each with its own term count. It is not, and any source giving
+you those counts has made them up.
+
+What ESM3 actually has is a **hashed keyword vocabulary** built from InterPro's
+free-text descriptions together with their associated GO terms, plus a separate
+set of **binary residue-level InterPro annotations**. You prompt it with
+keywords, not identifiers.
+
+The consequence for using it: a function prompt is closer to a search query than
+to a database lookup. It generalises across phrasing, it degrades gracefully on
+terms it half-recognises, and it gives you no guarantee that a specific ontology
+term means what you assume it does.
 
 Each protein in the training set is annotated with a subset of these.
 The model is trained to:
@@ -126,17 +135,18 @@ partners".
 
 ## Implementation note: model availability
 
-ESM3's full weights are not as freely available as ESM-2 (some
-checkpoints require an EvolutionaryScale Forge account or commercial
-license). The open-source `esm` package (now under EvolutionaryScale
-ownership) exposes a small ESM3 demo model; production-grade
-checkpoints currently sit behind an API.
+This has changed substantially, and stale guidance is everywhere.
 
-For the rest of this course we use ESM-2 / ESMFold rather than ESM3
-because the open-source story is much cleaner. The conceptual
-framework you've built up — fuzzy matching, compressed databases,
-multi-stream attention — applies directly when you do gain access to
-ESM3.
+`esm3-sm-open-v1` is the **full 1.4 B-parameter ESM3**, not a demo. It launched
+under the Cambrian Open License and has since been relicensed to **MIT**; the
+weights are mirrored at `biohub/esm3-sm-open-v1` following Chan Zuckerberg
+Biohub's acquisition of EvolutionaryScale in November 2025. The 7 B and 98 B
+checkpoints remain gated.
+
+This course still uses ESM-2 and ESMFold for the hands-on modules, because the
+exercises need small models that run on a laptop and because the HuggingFace
+path is the best-maintained one. The conceptual apparatus — fuzzy matching,
+compressed databases, multi-stream attention — transfers directly.
 
 ## How ESM3 relates to AlphaFold3
 

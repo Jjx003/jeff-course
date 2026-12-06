@@ -1,23 +1,30 @@
-## Goal
+Module 6 compared two sequences and got a number — 33 % identity — that was real
+signal and barely distinguishable from noise. The fix is not a cleverer matrix.
+The fix is more sequences.
 
-Given a small **multiple sequence alignment (MSA)** of six globin-like
-sequences, compute and print:
+Stack a few hundred homologues into a **multiple sequence alignment** and each
+column becomes a little sample of what evolution has been willing to tolerate at
+that position. Columns that never change are load-bearing. Columns that change
+freely are not. That single observation carried the field for thirty years, and
+it is still the signal AlphaFold2 runs on.
 
-1. The MSA dimensions (`N` sequences × `L` columns).
-2. The **per-column Shannon entropy** in bits, the most common residue at
-   that column, and how often it appears.
-3. The **top 5 most-conserved columns** (lowest entropy), tied columns
-   broken by ascending column index.
+## What to build
 
-Use **Biopython** (`Bio.AlignIO`) to parse the embedded FASTA-style MSA
-into a `MultipleSeqAlignment` object, then walk the columns yourself
-with `align[:, col_idx]`. The entropy calculation is plain Python —
-`collections.Counter` plus `math.log2`.
+Given a small MSA of six globin-like sequences, print:
+
+1. The dimensions, `N` sequences × `L` columns.
+2. The **per-column Shannon entropy** in bits, the most common residue, and how
+   often it appears.
+3. The **five most-conserved columns** — lowest entropy, ties broken by ascending
+   column index.
+
+Parse with `Bio.AlignIO` into a `MultipleSeqAlignment`, then walk the columns
+with `align[:, col_idx]`. The entropy itself is plain Python: `Counter` and
+`math.log2`.
 
 ## Input
 
-The starter file embeds the alignment as a multi-line string. Every
-sequence is exactly 20 columns long (no gaps in this example):
+Every sequence is exactly 20 columns, no gaps:
 
 ```text
 >seq1
@@ -34,40 +41,40 @@ VLSPADKLDVKAAWGKVDAH
 ILSPADKTNVAAAWAKVGAH
 ```
 
-These are synthetic but globin-flavoured — most of them are tiny
-mutations away from the same hypothetical ancestor. A real MSA from
-HHblits or jackhmmer can have thousands of sequences and significant
-gap content; we use a small toy MSA so the maths is checkable by hand.
+These are synthetic but globin-flavoured — small mutations away from one
+hypothetical ancestor. A real jackhmmer or HHblits alignment runs to thousands of
+sequences with heavy gap content; six is small enough to check by hand, which is
+the point.
 
-![Protein multiple sequence alignment](https://commons.wikimedia.org/wiki/Special:Redirect/file/Protein_alignment.svg)
+Here is what you are about to compute:
 
-*A multiple sequence alignment turns related proteins into columns that can
-be counted, compared, and scored for conservation. Image from Wikimedia
-Commons, Nothingserious, public domain.*
+![Two panels. Top, a bar chart of per-column Shannon entropy across the twenty columns, green where a column is perfectly conserved, amber where it varies a little, red where it varies freely, with a dashed line at the 2.58-bit ceiling. Bottom, the six aligned sequences drawn as coloured cells, green for invariant columns and red for residues that differ from their column's consensus, with the entropy in bits printed under each column.](/courses/protein-folding/07-conservation-entropy.svg)
 
 ## The conservation score
 
-For column $i$, let $p_{a,i}$ be the fraction of sequences whose residue
-at column $i$ is amino acid $a$. The **Shannon entropy** of that column,
-in **bits**, is:
+For column $i$, let $p_{a,i}$ be the fraction of sequences carrying amino acid
+$a$ there. The **Shannon entropy** in bits:
 
 $$H_i = -\sum_{a} p_{a,i} \, \log_2 p_{a,i}$$
 
-The sum runs over the residues that actually appear in the column. If
-every sequence agrees, $H_i = 0$ (perfect conservation). If $k$ residues
-appear with equal probability, $H_i = \log_2 k$ — its theoretical
-maximum at that frequency profile.
+summed over the residues that actually appear. Every sequence agreeing gives
+$H_i = 0$. Six sequences all differing gives $\log_2 6 \approx 2.58$, the ceiling
+for this alignment.
 
-Here are the entropy values you'll see for this MSA:
-
-| Pattern in column | $H$ (bits) |
+| Pattern in a column | $H$ (bits) |
 |---|---|
-| 6 / 0 (perfectly conserved) | $0.0000$ |
+| 6 / 0 — perfectly conserved | $0.0000$ |
 | 5 / 1 split | $0.6500$ |
 | 4 / 2 split | $0.9183$ |
 | 4 / 1 / 1 split | $1.2516$ |
 
-Check by hand on the 5/1 case: $H = -\tfrac{5}{6}\log_2\tfrac{5}{6} - \tfrac{1}{6}\log_2\tfrac{1}{6} \approx 0.6500$.
+> **Try it:** verify the 5/1 case by hand before you run anything.
+>
+> **Answer:** $H = -\tfrac{5}{6}\log_2\tfrac{5}{6} - \tfrac{1}{6}\log_2\tfrac{1}{6}$.
+> The first term is $-0.8333 \times (-0.2630) = 0.2192$, the second is
+> $-0.1667 \times (-2.585) = 0.4308$. Sum: $0.6500$ bits. Note how little entropy
+> one dissenting sequence in six actually buys — which is exactly why six
+> sequences is a thin sample and thousands is the real regime.
 
 ## Required output (exact)
 
@@ -104,19 +111,18 @@ Col  6  'K' frequency 6/6
 Col  9  'V' frequency 6/6
 ```
 
-## What you should learn
+## What you should take away
 
-- An MSA stacks evolutionarily related sequences so that *columns*
-  represent homologous positions. Column statistics carry biological
-  signal that single-sequence statistics never could.
-- **Conservation $\Leftrightarrow$ structural / functional importance.**
-  Columns with low entropy are positions that evolution has refused to
-  tinker with — they're typically buried, catalytic, or critical for
-  folding. The conserved `W` at column 13 above is a stand-in for the
-  globin `WGK` motif, which sits at the start of the heme-binding
-  pocket.
-- Many ML methods for proteins (PSI-BLAST, GREMLIN, EVfold,
-  AlphaFold2's MSA stack, ESMFold's implicit pretraining) all ultimately
-  exploit MSA columns. Module 16 will show you the explicit "outer
-  product mean" operation that AlphaFold2 uses to turn this kind of
-  column statistic into structural predictions.
+- An MSA stacks related sequences so that **columns** represent homologous
+  positions. Column statistics carry signal no single sequence can.
+- **Low entropy means the position is load-bearing.** Conserved columns are
+  typically buried, catalytic, or structurally critical. The invariant `W` at
+  column 13 stands in for the globin `WGK` tryptophan — position A12, near the
+  end of the A helix, wedged into the hydrophobic core where nothing else fits.
+- Almost every classical protein method — PSI-BLAST, GREMLIN, EVfold,
+  AlphaFold2's MSA stack — is ultimately reading these columns. Module 16 shows
+  you the exact operation, the **outer product mean**, by which AlphaFold2 turns
+  column statistics into geometry.
+- And the whole argument of modules 11–17 is that a large enough language model
+  absorbs this signal into its weights, so you never have to build the alignment
+  at all.

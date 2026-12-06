@@ -1,8 +1,6 @@
-## Four levels of structure
-
-A protein's shape is described at four nested levels, each emerging from the
-one below. This vocabulary is so embedded in the field that every paper on
-structure prediction assumes you know it.
+A protein's shape gets described at four nested levels, and the vocabulary is so
+embedded in the field that every structure-prediction paper assumes you have it.
+Worth twenty minutes now to stop it being friction for the next twenty modules.
 
 ```mermaid
 flowchart LR
@@ -11,194 +9,197 @@ flowchart LR
     tertiary --> quaternary["Quaternary<br/>assembly of multiple chains"]
 ```
 
-We'll walk through each, then look at how they're stored on disk and what
-"structure prediction" actually means.
+## Primary: the sequence, and nothing else
 
-## Primary structure: the sequence
-
-The **primary structure** is just the amino-acid sequence. The chain of
-peptide-bonded residues, written `N` → `C` terminus (the convention is to
-start at the end with the free amino group, called the N-terminus, and read
-toward the end with the free carboxyl, the C-terminus).
+The **primary structure** is the amino-acid sequence, written N-terminus to
+C-terminus — from the end with the free amino group to the end with the free
+carboxyl.
 
 ```text
 N-terminus ── M G L S D G E W Q L V L N V W G K V E A D I ──→ C-terminus
 ```
 
-This is what AlphaFold2 and ESMFold take as input. **Everything else** —
-the helices, the fold, the assembly — is supposed to be implied by the
-sequence under the right physical conditions. That is the *protein folding
-problem*.
+This is all AlphaFold2 and ESMFold get as input. Everything below — the helices,
+the fold, the assembly — is supposed to follow from it under the right physical
+conditions. That supposition is the protein folding problem, and module 4 gives it
+the fifty years of history it deserves.
 
-## Secondary structure: helices and sheets
+## Secondary: two shapes and a shrug
 
-The **secondary structure** is the local 3D pattern of the backbone. Two
-patterns dominate, and a third "everything else" category fills the gaps:
+The **secondary structure** is the local pattern the backbone falls into. Two
+patterns dominate and a third category mops up the rest.
 
-- **α-helix (alpha-helix)** — the backbone coils into a right-handed spring.
-  Each turn of the helix is ≈ 3.6 residues. Hydrogen bonds form between the
-  carbonyl oxygen of residue *i* and the amide hydrogen of residue *i + 4*.
-  Sequences rich in `A`, `L`, `M`, `Q`, `E` tend to form helices.
-- **β-sheet (beta-sheet)** — multiple stretched-out strands of backbone sit
-  side-by-side and hydrogen-bond to each other, forming a pleated sheet.
-  The strands can run in the same direction (parallel) or opposite
-  directions (antiparallel). Sequences rich in `V`, `I`, `T`, `F`, `Y` tend
-  to form sheets.
-- **Loops, turns, and "coil"** — everything that isn't a helix or a sheet.
-  This is where the chain changes direction. Glycine and proline show up
-  here a lot.
+The **α-helix** is a right-handed spring, about 3.6 residues per turn, held
+together by a hydrogen bond from the carbonyl oxygen of residue $i$ to the amide
+hydrogen of residue $i+4$. Sequences rich in `A`, `L`, `M`, `Q` and `E` tend to
+form them.
 
-These three patterns ($\alpha$, $\beta$, coil) are the targets of classical
-"secondary-structure prediction" models (which are now almost obsolete
-because modern PLMs predict full 3D structure directly). Most proteins are
-about 30 % helix, 20 % sheet, 50 % loop, give or take.
+The **β-sheet** is several stretched-out strands lying side by side, hydrogen
+bonding across to their neighbours, pleated like a folded fan. Strands can run the
+same direction (parallel) or opposite directions (antiparallel). `V`, `I`, `T`,
+`F` and `Y` favour them.
 
-![Alpha helix highlighted in protein 1EFN](https://upload.wikimedia.org/wikipedia/commons/a/ad/Folding_proteine_1EFN_focussing_on_alpha_helix.png)
+Everything else — **loops, turns and coil** — is where the chain changes direction.
+Glycine and proline dominate here, for the reasons module 1 gave. A typical protein
+is roughly 30 % helix, 20 % sheet, 50 % loop.
 
-*An alpha helix as an actual local fold in a protein chain. Image from
-Wikimedia Commons, CC BY-SA 3.0.*
+![An alpha helix picked out in colour within the folded chain of protein 1EFN, the rest of the chain drawn in grey](https://upload.wikimedia.org/wikipedia/commons/a/ad/Folding_proteine_1EFN_focussing_on_alpha_helix.png)
 
-![Antiparallel beta sheet hydrogen bonding](https://upload.wikimedia.org/wikipedia/commons/b/b7/Beta_sheet_bonding_antiparallel-color.svg)
+*Image from Wikimedia Commons, Juergen Bode, CC BY-SA 3.0.*
 
-*An antiparallel beta sheet: neighboring strands run in opposite directions
-and hydrogen-bond across the sheet. Image from Wikimedia Commons,
-Fvasconcellos, public domain.*
+![Diagram of an antiparallel beta sheet, two extended strands running in opposite directions with hydrogen bonds drawn as dashed lines between backbone amides and carbonyls](https://upload.wikimedia.org/wikipedia/commons/b/b7/Beta_sheet_bonding_antiparallel-color.svg)
 
-## Tertiary structure: the fold of one chain
+*Image from Wikimedia Commons, Fvasconcellos, public domain.*
 
-The **tertiary structure** is the complete 3D arrangement of *one* polypeptide
-chain. It includes:
+### Why there are only two shapes
 
-- All the helices and sheets from the secondary structure.
-- How those secondary-structure elements pack against each other.
-- Where every atom of every side chain ends up in space.
-- The disulfide bridges (Cys–Cys) and salt bridges (charged side-chain pairs)
-  that pin the fold together.
+Here is the thing that makes secondary structure feel less arbitrary. Each residue
+has exactly two free rotations in its backbone — **φ** about the `N–Cα` bond and
+**ψ** about the `Cα–C` bond. (The third, **ω** about the peptide bond, is locked
+flat at 180°.) So the entire backbone of an $L$-residue protein is described by
+$2L$ numbers.
 
-When someone says "the structure of myoglobin", they usually mean its
-tertiary structure: a roughly globular bundle of eight α-helices wrapped
-around a heme group, with hydrophobic side chains pointing inward and polar
-side chains pointing outward (remember the hydrophobicity rule from module 1).
+Now plot every possible $(\varphi, \psi)$ and ask which ones a real chain can
+physically adopt without atoms overlapping. Almost none of them:
 
-![Myoglobin tertiary structure, PDB ID 1MBN](/courses/protein-folding/myoglobin-1mbn.png)
+![Two panels. Left, a Ramachandran map computed from hard-sphere sterics on a one-degree grid, showing a large allowed region in the upper left for beta sheets and another in the lower left for alpha helices, with a small right-hand island for left-handed helices and a much larger dashed region for glycine. Right, a helical wheel showing eighteen residues placed at one hundred degrees apart, with positions one, four, five, eight, twelve and fifteen highlighted on one face.](/courses/protein-folding/02-ramachandran.svg)
 
-*A single myoglobin chain: mostly alpha-helical tertiary structure wrapped
-around a heme group. Structure image from PDBe/RCSB PDB, PDB ID `1MBN`.*
+That map is not copied from a textbook — it is computed here by building a
+dipeptide at every $(\varphi, \psi)$ and rejecting the ones where two atoms
+overlap. The result is the famous Ramachandran plot, and the two big islands *are*
+the β-sheet and α-helix regions.
 
-## Quaternary structure: multiple chains together
+**Key idea:** Secondary structure has only two common shapes because sterics allow
+only two big islands. The α-helix and the β-sheet are not a design choice made by
+evolution; they are most of what a chain of L-amino acids can physically be.
 
-Many proteins only function as **assemblies of several chains**. The
-arrangement of those chains relative to each other is the **quaternary
-structure**.
+The right-hand panel is the other consequence of the helix geometry. At 100° of
+twist per residue, positions $i$, $i+3$, $i+4$ and $i+7$ all land on roughly the
+same side of the helix — which is why an **amphipathic helix**, greasy on one face
+and polar on the other, shows a 3-to-4 residue periodicity in its sequence. You can
+often spot one by eye.
 
-The canonical example is **hemoglobin**, the red oxygen carrier in your
-blood. It's made of *four* separate polypeptide chains (two `α` and two `β`,
-where the Greek letters here refer to two different protein subunits, not to
-secondary structure) that pack together to form the working oxygen carrier.
-Each chain on its own looks a lot like myoglobin, but only the four-chain
-assembly has the cooperative oxygen-binding behaviour that makes hemoglobin
-useful.
+## Tertiary: the fold of one chain
 
-![Hemoglobin tetramer, PDB ID 4HHB](/courses/protein-folding/hemoglobin-4hhb.png)
+The **tertiary structure** is the complete three-dimensional arrangement of one
+polypeptide chain: the helices and sheets, how they pack against each other, where
+every side-chain atom ends up, and the disulfide bridges and salt bridges pinning
+it all together.
 
-*Hemoglobin is quaternary structure in the literal sense: four related
-protein chains packed into one oxygen-carrying assembly. Structure image from
-PDBe/RCSB PDB, PDB ID `4HHB`.*
+When someone says "the structure of myoglobin" this is what they mean — a globular
+bundle of eight α-helices wrapped around a heme group, greasy side chains pointing
+in, polar ones pointing out, exactly as module 1's hydrophobicity rule predicts.
 
-AlphaFold2's original release predicted single-chain (tertiary) structures.
-AlphaFold-Multimer and AlphaFold3 added multi-chain (quaternary) prediction,
-which is dramatically harder because the model has to reason about how the
-chains find each other.
+![Ribbon view of a single myoglobin chain, eight alpha helices packed around a central heme group](/courses/protein-folding/myoglobin-1mbn.png)
 
-## The PDB file
+*Structure image from PDBe/RCSB PDB, PDB ID `1MBN`.*
 
-The standard file format for storing a protein structure is **PDB** (Protein
-Data Bank). Each line is one atom, with its 3D coordinates in Ångströms
-($1\ \text{Å} = 10^{-10}\ \text{m}$):
+## Quaternary: chains that need each other
+
+Plenty of proteins only work as **assemblies**. How the chains sit relative to each
+other is the **quaternary structure**.
+
+The canonical example is **haemoglobin**, the oxygen carrier in your blood: four
+separate chains, two α and two β — Greek letters here meaning two different
+subunits, nothing to do with secondary structure — packed into one unit. Each chain
+on its own looks a great deal like myoglobin. Only the assembled tetramer has the
+cooperative oxygen binding that makes haemoglobin useful, where binding one oxygen
+makes the next one easier.
+
+![Ribbon view of the haemoglobin tetramer, four related chains each with a heme group, packed into a single assembly](/courses/protein-folding/hemoglobin-4hhb.png)
+
+*Structure image from PDBe/RCSB PDB, PDB ID `4HHB`.*
+
+AlphaFold2's original release predicted single chains. AlphaFold-Multimer and then
+AlphaFold3 added assemblies, which is dramatically harder: the model now has to
+work out how the chains find each other, not just how each one folds.
+
+## How a structure sits on disk
+
+The classic file format is **PDB**. One line per atom, coordinates in ångströms
+($1\ \text{Å} = 10^{-10}\,\text{m}$), and — crucially — **fixed column positions**,
+not whitespace separation:
 
 ```text
-ATOM      1  N   MET A   1      24.277  8.374 -9.854  1.00 38.41  N
-ATOM      2  CA  MET A   1      24.404  9.859 -9.939  1.00 37.59  C
-ATOM      3  C   MET A   1      25.814 10.249 -10.359 1.00 35.99  C
-ATOM      4  O   MET A   1      26.748  9.450 -10.286 1.00 36.31  O
-ATOM      5  CB  MET A   1      24.070 10.495 -8.596  1.00 41.07  C
-...
+ATOM      1  N   MET A   1      24.277   8.374  -9.854  1.00 38.41           N
+ATOM      2  CA  MET A   1      24.404   9.859  -9.939  1.00 37.59           C
+ATOM      3  C   MET A   1      25.814  10.249 -10.359  1.00 35.99           C
+ATOM      4  O   MET A   1      26.748   9.450 -10.286  1.00 36.31           O
+ATOM      5  CB  MET A   1      24.070  10.495  -8.596  1.00 41.07           C
 ```
 
-The columns are: atom serial number, atom name (`N` = nitrogen,
-`CA` = alpha carbon, `C` = carbonyl carbon, etc.), residue name (`MET`),
-chain identifier (`A`), residue number (`1`), then the three Cartesian
-coordinates, plus occupancy and B-factor.
+Reading left to right: serial number, atom name (`N` nitrogen, `CA` alpha carbon,
+`C` carbonyl carbon, `O` carbonyl oxygen, `CB` beta carbon), residue name, chain
+id, residue number, the three Cartesian coordinates, occupancy, B-factor, and the
+element symbol right-justified at the end.
 
-For machine learning, the most-used view of a PDB file is just the
-**alpha-carbon trace**: the `(x, y, z)` of every `CA` atom in order. That
-gives you a polyline through space — enough to compute most structural
-similarity metrics, even though all the side-chain detail is thrown away.
+**Pitfall:** those columns are the format. A parser that splits on whitespace works
+until it meets a coordinate like `-124.277  -9.854`, where two fields run together
+with no space between them. Module 8 makes you parse this properly, by column.
 
-There's also a newer format, **mmCIF**, which is the official PDB archive
-format these days, but PDB-format files are still everywhere and most tools
-read both transparently.
+For most machine learning the only view that matters is the **alpha-carbon trace**:
+the `(x, y, z)` of every `CA` in order, a polyline through space. All the
+side-chain detail is thrown away and most structural similarity metrics do not miss
+it.
 
-## Distance maps: structure as an image
+There is also **mmCIF**, which has been the authoritative PDB archive format since
+2014 and is the only format large entries exist in at all. Most tools read both.
 
-A useful trick: instead of storing 3D coordinates, you can store the
-**pairwise distance matrix** between alpha carbons. For a protein of length
-$L$, that's an $L \times L$ matrix where entry $(i, j)$ is the distance in
-Ångströms between the alpha carbon of residue $i$ and the alpha carbon of
-residue $j$:
+## Structure as an image: distance and contact maps
+
+Instead of coordinates, store the pairwise distances. For a chain of length $L$
+that is an $L \times L$ matrix whose $(i, j)$ entry is the distance between the
+alpha carbons of residues $i$ and $j$:
 
 $$D_{ij} = \lVert \mathbf{r}_i^{\text{CA}} - \mathbf{r}_j^{\text{CA}} \rVert$$
 
-This matrix is the **distance map**. A thresholded version (typically at
-8 Å) is the **contact map**:
+That is the **distance map**. Threshold it — 8 Å is the usual choice — and you get
+the **contact map**:
 
 $$C_{ij} = \mathbb{1}\!\left[ D_{ij} < 8\ \text{Å} \right]$$
 
-Why does this matter? AlphaFold2 doesn't directly predict 3D coordinates —
-it predicts a *pair representation* that, at its heart, is doing
-residue-pair distance / contact prediction. The fold is then reconstructed
-from those pairwise distances. We'll see exactly how in modules 15–16.
+Both are just 2-D images; you can `plt.imshow` them. Helices show up as a thick
+band along the diagonal, sheets as off-diagonal stripes, and contacts between parts
+of the chain that are far apart in sequence — the rare, precious long-range
+contacts — as isolated bright spots. Those spots are what pin down the global fold.
 
-A distance map is also conveniently a 2D image — you can literally `plt.imshow`
-it. Contacts within helices show up as a thin diagonal band; contacts
-within sheets show up as off-diagonal stripes; contacts between far-apart
-parts of the chain (long-range contacts) are the rare but critical bright
-spots that nail down the global fold.
+> **Pitfall (a common misreading of AlphaFold2):** it is tempting to say that
+> AlphaFold2 predicts a distance map and then reconstructs coordinates from it.
+> That describes AlphaFold **1**, at CASP13. AlphaFold2's structure module outputs
+> per-residue backbone frames and atom coordinates *directly* from its single and
+> pair representations; the distogram survives only as an auxiliary training loss.
+> The pair representation certainly encodes pairwise geometry — that is why
+> distance maps are the right mental picture — but it is not the route to the
+> coordinates. Modules 15 and 16 take the real path apart.
 
-![Crambin compact structure, PDB ID 1CRN](/courses/protein-folding/crambin-1crn.png)
+![Ribbon view of crambin, a very small plant protein with two short helices and a beta hairpin](/courses/protein-folding/crambin-1crn.png)
 
-*Crambin is tiny, which makes it a useful mental model for alpha-carbon traces,
-distance maps, and contact maps. Structure image from PDBe/RCSB PDB, PDB ID
-`1CRN`.*
+*Crambin is tiny, which makes it the right mental model for alpha-carbon traces and
+contact maps. Structure image from PDBe/RCSB PDB, PDB ID `1CRN`.*
 
-## Why the hierarchy matters for ML
-
-The level-by-level decomposition isn't just biology jargon — it maps directly
-onto how modern protein ML works:
+## Why the hierarchy maps onto the tooling
 
 | Level | What you predict | Typical tool |
 |---|---|---|
-| Primary | (input — given) | — |
-| Secondary | helix / sheet / coil per residue | small CNN or PLM head |
-| Tertiary | full 3D fold of one chain | AlphaFold2, ESMFold |
-| Quaternary | how chains assemble | AlphaFold-Multimer, AlphaFold3 |
+| Primary | given as input | — |
+| Secondary | helix / sheet / coil per residue | a small head on a PLM |
+| Tertiary | full 3-D fold of one chain | AlphaFold2, ESMFold |
+| Quaternary | how the chains assemble | AlphaFold-Multimer, AlphaFold3, Boltz |
 
-A PLM like ESM-2 is trained only on primary structure (just sequence) but
-ends up implicitly encoding signal about all the higher levels. That is the
-whole reason ESMFold can predict tertiary structure from a sequence alone,
-with no MSA — a story we'll get to in modules 11–17.
+A protein language model like ESM-2 is trained on primary structure alone and ends
+up encoding signal about every level above it. That is the whole reason ESMFold can
+predict a tertiary structure from one sequence with no alignment — the story
+modules 11 through 17 tell.
 
 ## Recap
 
 - Four levels: **primary** (sequence), **secondary** (helix / sheet / coil),
-  **tertiary** (full single-chain fold), **quaternary** (multi-chain
-  assembly).
-- Each level is supposed to be implied by the one below under physiological
-  conditions.
-- The PDB file format stores every atom's `(x, y, z)`; the alpha-carbon
-  trace is enough for most ML purposes.
-- The **distance map** $D_{ij}$ between alpha carbons is a compact image-like
-  representation of tertiary structure and is what AlphaFold2 effectively
-  predicts.
+  **tertiary** (one chain's full fold), **quaternary** (multi-chain assembly).
+- Only two secondary-structure shapes are common because **sterics allow only two
+  large regions** of the $(\varphi, \psi)$ plane.
+- PDB files are **fixed-column**; the alpha-carbon trace is enough for most ML.
+- The **distance map** is structure as an image — but AlphaFold2 outputs
+  coordinates directly, with the distogram only as an auxiliary loss.
 
-Next module: *how* a chain finds its fold — the thermodynamics of folding.
+Next: why a chain folds at all, and why it does not take longer than the age of the
+universe.

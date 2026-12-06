@@ -1,4 +1,9 @@
-## Goal
+You now have a predicted structure. How good is it? The honest answer is that
+"good" is four different questions with four different answers, and choosing
+the wrong one is how people end up rejecting correct predictions and shipping
+broken ones.
+
+## What to build
 
 Three short tasks, all on toy embedded PDB structures so the output
 is fully deterministic:
@@ -69,7 +74,7 @@ we only read the B-factors.
 ![Protein contact map, PDB ID 2QIP chain A](https://commons.wikimedia.org/wiki/Special:Redirect/file/Protein_Contact_Map%2C_2-Color%2C_2QIP-A.png)
 
 *A contact map reduces a 3D protein structure to residue pairs that are close
-in space. Image from Wikimedia Commons, Chuck.sweet, CC BY-SA 3.0.*
+in space. Image from Wikimedia Commons, Chuck.sweet, public domain.*
 
 ## RMSD formula
 

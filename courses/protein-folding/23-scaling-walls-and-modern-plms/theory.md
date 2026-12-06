@@ -81,7 +81,7 @@ The de facto consensus in 2026 looks something like:
 A simple way to see the perplexity vs transfer split: under the standard
 MLM objective the gradient at every step is
 
-$$\nabla_\theta\, \mathbb{E}_{x \sim D}\!\left[\sum_{i \in \text{mask}} -\log p_\theta(x_i \mid x_{\setminus i})\right]$$
+$$\nabla_\theta\, \mathbb{E}_{x \sim D}\!\left[\sum_{i \in \mathcal{M}} -\log p_\theta(x_i \mid \mathbf{x}_{\setminus \mathcal{M}})\right]$$
 
 which is a likelihood-ratio gradient with respect to the *training
 distribution* $D$. There is no term that ties $\theta$ to the
@@ -100,8 +100,10 @@ choices around those ideas that have moved on.
 
 A non-exhaustive list of recent directions worth tracking:
 
-- **Structure-tokenised models** beyond ProSST (e.g. Foldseek-style
-  3Di tokenisation feeding into a transformer).
+- **Structure-tokenised models** beyond ProSST. Foldseek-style 3Di
+  tokenisation feeding a transformer is no longer speculative —
+  **SaProt** (650 M) does exactly this and is benchmarked on ProteinGym,
+  as are the SaESM-2 / SaAMPLIFY retrofits in problem.md.
 - **Joint diffusion + transformer models** that blur the line between
   ESM3 (discrete denoising) and AlphaFold3 (continuous diffusion), see
   module 24.

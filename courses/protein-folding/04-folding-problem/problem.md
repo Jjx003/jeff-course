@@ -1,211 +1,235 @@
-## The problem statement
-
-> **Given an amino-acid sequence, predict the 3D structure of the folded
+> **Given an amino-acid sequence, predict the 3-D structure of the folded
 > protein.**
 
-That's the protein folding problem. One sentence to state, fifty years to
-solve. From Anfinsen's 1961 ribonuclease experiment to AlphaFold2's 2020
-CASP14 results, this was *the* grand challenge of computational biology.
+One sentence to state. Fifty years to answer. From Anfinsen's ribonuclease
+experiment to AlphaFold2's CASP14 result, this was *the* grand challenge of
+computational biology — the one the field organised itself around, held a biennial
+contest for, and then quite suddenly stopped needing to.
 
-Why is it so important?
+This module is the history. It is the shortest path to understanding why everyone
+who was in the room in December 2020 still talks about it that way.
 
-- **A protein's function follows from its structure.** Knowing the structure
-  tells you which residues are surface-accessible, what the active site
-  looks like, where drugs might bind.
-- **Experimental structure determination is slow and expensive.** A typical
-  crystal structure takes months of work and tens of thousands of dollars.
-  We have ~$250{,}000$ experimentally-solved structures in the PDB after
-  five decades of intense effort.
-- **There are hundreds of millions of known protein sequences.** UniProt
-  has $\sim 250\ \text{million}$ entries. Until 2021, the structure was
-  known for less than 0.1 % of them.
-- **Drug design needs structures.** Most modern drug discovery starts with
-  the 3D structure of a disease-causing protein. No structure → no
-  rational drug design.
+## Why anyone cared
 
-The economic and scientific payoff for a fast, accurate sequence-to-
-structure model was clear for decades. The actual model just took a while
-to arrive.
+**Function follows from structure.** The structure tells you which residues are on
+the surface, what the active site looks like, and where a drug might bind. Sequence
+on its own tells you very little of that directly.
 
-![Ribonuclease A structure, PDB ID 7RSA](/courses/protein-folding/ribonuclease-a-7rsa.png)
+**Experiments are slow.** A crystal structure is months of work and tens of
+thousands of dollars, and plenty of proteins simply refuse to crystallise. Five
+decades of intense global effort produced on the order of 200,000 experimentally
+solved structures.
 
-*Ribonuclease A is the molecule behind Anfinsen's classic folding experiment:
-sequence plus the right conditions can be enough to recover a stable structure.
-Structure image from PDBe/RCSB PDB, PDB ID `7RSA`.*
+**Sequences are cheap.** UniProt holds hundreds of millions of protein sequences,
+and metagenomic databases hold billions more. Until 2021 the structure was known
+for well under 0.1 % of them.
 
-## A short timeline
+**Drug discovery needs structures.** No structure, no structure-based design. The
+gap above is a very large amount of biology nobody could work on.
+
+![Ribbon view of ribonuclease A, a kidney-shaped domain of twisted beta sheet folded around three short helices](/courses/protein-folding/ribonuclease-a-7rsa.png)
+
+*The molecule Anfinsen made his argument on. Structure image from PDBe/RCSB PDB,
+PDB ID `7RSA`.*
+
+## A timeline
 
 ```mermaid
 flowchart TB
-    a1961["1961: Anfinsen<br/>refolds ribonuclease in vitro<br/>(sequence determines structure)"]
-    a1968["1968: Levinthal's paradox<br/>(folding must be biased, not random search)"]
-    a1971["1971: First protein structure<br/>added to PDB (myoglobin, 1958 work)"]
-    a1994["1994: CASP1<br/>blind prediction contest begins"]
-    a2000["2000s: Homology modelling<br/>(Rosetta, I-TASSER) dominates"]
-    a2010["2010s: Co-evolution methods<br/>(DCA, GREMLIN, EVfold) take off"]
-    a2018["CASP13 (2018): AlphaFold1<br/>wins decisively but isn't shocking"]
-    a2020["CASP14 (2020): AlphaFold2<br/>achieves near-experimental accuracy"]
-    a2021["2021: AlphaFold2 open-sourced<br/>+ EBI database goes live"]
-    a2022["2022: ESMFold (no MSA needed!)<br/>2024: AlphaFold3<br/>2024: ESM3 multimodal"]
-    a1961 --> a1968 --> a1971 --> a1994 --> a2000 --> a2010 --> a2018 --> a2020 --> a2021 --> a2022
+    a1961["1961: Anfinsen refolds ribonuclease<br/>in vitro — sequence determines structure"]
+    a1968["1968: Levinthal's paradox<br/>folding must be biased, not a search"]
+    a1971["1971: the Protein Data Bank is founded<br/>with seven structures"]
+    a1994["1994: CASP1<br/>the blind prediction contest begins"]
+    a2000["2000s: homology modelling<br/>Rosetta, I-TASSER, Modeller"]
+    a2010["2010s: co-evolution methods<br/>DCA, PSICOV, GREMLIN, EVfold"]
+    a2018["CASP13, 2018: AlphaFold1 wins<br/>decisively but not shockingly"]
+    a2020["CASP14, 2020: AlphaFold2 reaches<br/>near-experimental accuracy"]
+    a2021["2021: AlphaFold2 open-sourced,<br/>the EBI database goes live"]
+    a2022["2022: ESMFold drops the MSA"]
+    a2024["2024: AlphaFold3 and ESM3;<br/>Nobel Prize in Chemistry"]
+    a2026["2025-26: open AF3-class models<br/>Boltz, Chai, Protenix, OpenFold3"]
+    a1961 --> a1968 --> a1971 --> a1994 --> a2000 --> a2010 --> a2018 --> a2020 --> a2021 --> a2022 --> a2024 --> a2026
 ```
 
-## CASP: the blind benchmark
+> **History (the first structure):** Kendrew's 1958 myoglobin model was the first
+> protein structure ever solved, and it won him a Nobel. It was not the first thing
+> in the PDB — the archive was founded in 1971 with seven structures, and myoglobin
+> entered it as `1MBN` in 1976.
 
-The reason we can confidently say AlphaFold2 "solved" the folding problem
-is the **Critical Assessment of Structure Prediction (CASP)** experiment.
-CASP is a community-run blind contest that has happened every two years
-since 1994.
+## CASP: why we can believe the result
 
-The protocol:
+The reason anyone can say AlphaFold2 "solved" this, rather than "scored well on a
+benchmark", is the **Critical Assessment of Structure Prediction** — a community
+contest run every two years since 1994.
 
-1. CASP organisers collect amino-acid sequences whose 3D structures have
-   *just* been determined experimentally but **not yet released publicly**.
-2. Predictor groups have a few weeks to submit their predicted structures.
-3. The experimental structures are then released, and predictions are
-   scored against them.
+The protocol is the whole point:
 
-This setup eliminates the "trained on the test set" problem. Predictions
-must be made from sequence alone, with no peeking. The main scoring
-metric is **GDT_TS** (Global Distance Test, Total Score), which roughly
-measures the fraction of residues whose alpha carbons are within a few
-Ångströms of the true position after optimal alignment. A score of 100
-means perfect; ≥ 90 means "experimental-quality"; ≤ 50 means "topology
-mostly wrong".
+1. Organisers collect sequences whose structures have *just* been determined
+   experimentally and **not yet released**.
+2. Predictor groups get a few weeks to submit.
+3. The experimental structures are released and predictions are scored.
 
-## The pre-AlphaFold era
+**Key idea:** CASP is temporally held out by construction. You cannot have trained
+on the answer, because the answer did not exist in public when you trained. Almost
+every accuracy number in this field that is *not* from CASP or a similarly
+time-split benchmark deserves suspicion — a great many published numbers are
+measuring memorisation.
 
-Through CASP1 (1994) to CASP12 (2016), no method came close to consistent
-high-quality prediction. The best methods at the time fell into a few
-families:
+The headline metric is **GDT_TS**, roughly the fraction of residues whose alpha
+carbons land within a few ångströms of the truth after optimal superposition, out
+of 100. Module 19 defines it properly and shows you why it exists.
 
-**Homology modelling** — if a sequence has a known structural homolog
-(another protein with similar sequence whose structure is in the PDB),
-copy the homolog's fold and adjust the side chains. Works very well when
-the homolog is close (sequence identity > 40 %), badly when it isn't.
-Dominant tools: **Modeller**, **I-TASSER**.
+## The pre-AlphaFold era, and why it plateaued
 
-**Fragment assembly** — chop the sequence into short windows (~9 residues),
-find PDB structures whose sequences match those windows, glue the
-fragments together by sampling backbone angles. **Rosetta** (David Baker's
-lab) is the canonical example.
+From CASP1 through CASP12, nothing came close to consistent high-quality
+prediction. Three families of method dominated.
 
-**Co-evolution methods** — for a sequence with many evolutionary homologs,
-build an MSA and infer which residue pairs co-evolve. Co-evolving pairs
-are likely to be in physical contact. Then use those contact predictions
-to guide a fold. **GREMLIN**, **EVfold**, **PSICOV**, **DCA** were the
-main methods. These were the first ML-ish methods to work, and they
-provided much of the conceptual foundation that AlphaFold2 builds on.
+**Homology modelling.** If your sequence has a close relative whose structure is
+known, copy that fold and fix up the side chains. Excellent above ~40 % sequence
+identity, poor below it, useless for a genuinely novel fold. *Modeller*,
+*I-TASSER*.
 
-The best of these methods, on hard CASP targets (no obvious homolog), got
-GDT_TS scores around 30-40. Useful but not solving the problem.
+**Fragment assembly.** Chop the sequence into ~9-residue windows, look up PDB
+structures whose sequences match those windows, and glue the fragments together by
+sampling backbone angles. *Rosetta*, from David Baker's lab, is the canonical
+example — and the same codebase later became the design tool everything in Part 5
+descends from.
 
-## CASP14, 2020: the moment everything changed
+**Co-evolution.** Build a deep alignment of homologues and ask which pairs of
+columns vary together. A pair that co-varies is likely in physical contact, because
+a destabilising mutation at one position gets rescued by a compensating mutation at
+the other. Feed the predicted contacts to a folding routine. *DCA*, *PSICOV*,
+*GREMLIN*, *EVfold*. These were the first methods that worked from sequence alone
+for novel folds, and they are the direct conceptual ancestors of everything in
+modules 15 and 16.
 
-At CASP14, AlphaFold2 (a transformer-based model from DeepMind) scored a
-median GDT_TS of **92.4** across all targets. The next-best group scored
-**~75**. The previous CASP best was around 50.
+On hard CASP targets — the ones with no usable homolog — the best of these reached
+GDT_TS around 30–40. Useful. Not a solution.
 
-This isn't a normal benchmark improvement. **GDT_TS > 90 means the
-prediction is comparable in accuracy to an experimentally-determined
-structure**. The community's reaction was something between "the problem
-is solved" and "the problem is solved enough to retire". The lead CASP
-organiser, John Moult, was quoted in *Nature*: "In some sense the problem
-is solved."
+## Levinthal, with the numbers
 
-AlphaFold2 won the **Nobel Prize in Chemistry in 2024** for its lead
-authors (Demis Hassabis and John Jumper, with David Baker sharing it for
-his decades of Rosetta work and later RoseTTAFold contributions).
+Before going on, it is worth seeing the arithmetic that made everyone think this
+was impossible in the first place.
+
+![Two panels. Left, a log-scale plot of the time to exhaustively search three-to-the-N conformations at 0.1 picoseconds each against chain length, crossing the age of the universe at around forty residues, with a green band marking where real proteins actually fold. Right, the same chain simulated as a biased random walk, showing that a weak four-to-one preference for forming native contacts collapses the search to something plottable on a linear axis.](/courses/protein-folding/04-levinthal.svg)
+
+Give each residue three accessible backbone conformations and sample one every
+0.1 ps. A forty-residue peptide already exhausts the lifetime of the universe.
+Real proteins of ten times that length fold in milliseconds.
+
+**Key idea:** Levinthal's paradox was never about the number. It was about the
+assumption that produces the number — that the chain samples blindly. Give it even
+a weak downhill bias and the whole thing collapses, as the right-hand panel shows.
+The same lesson applies to the *prediction* problem: you do not search the
+conformation space, you learn a map into it.
+
+## CASP14, December 2020
+
+AlphaFold2 scored a median **GDT_TS of 92.4** across all targets. On the
+free-modelling targets — the hard ones, no usable homolog — it scored 87 to 93,
+with a median of 88.5, while the next-best group's predictions on those targets
+ranged from 43 to 76.
+
+That is not a normal benchmark improvement. It is a different regime.
+
+> **Aside (on "experimental quality"):** you will read everywhere, including in
+> earlier drafts of this course, that GDT_TS above 90 is "comparable to the
+> agreement between two independent experimental determinations of the same
+> protein". It is a reasonable-sounding claim and it is repeated constantly, but
+> the primary measurement behind it is hard to find. Treat it as the field's
+> folklore about its own metric rather than as a number you can cite. What is
+> solid: at CASP14 the assessors, who are not given to hyperbole, said the
+> single-domain problem was essentially done.
+
+The 2024 Nobel Prize in Chemistry followed. It is usually miscited, so: one half
+went to **David Baker**, "for computational protein design", and one half jointly
+to **Demis Hassabis and John Jumper**, "for protein structure prediction". Baker's
+half is for design — the Rosetta lineage that leads to ProteinMPNN and RFdiffusion
+— not for prediction.
 
 ## What AlphaFold2 actually does
 
-A one-paragraph summary, because we'll spend modules 15–16 on the details:
+One paragraph, since modules 15 and 16 spend themselves on the details.
 
-> AlphaFold2 takes a sequence, builds a **multiple sequence alignment
-> (MSA)** of evolutionarily-related proteins by searching huge databases,
-> and feeds both the sequence and the MSA through a transformer-based
-> network called the **Evoformer**. The Evoformer's job is to compute a
-> "pair representation" — an $L \times L$ tensor that effectively predicts
-> the pairwise distance / contact relationship between every pair of
-> residues. A separate **structure module** then turns the pair
-> representation into actual 3D coordinates by iterative refinement.
+> AlphaFold2 takes a sequence, searches enormous databases to build a **multiple
+> sequence alignment** of evolutionary relatives, and feeds both through a
+> transformer-based trunk called the **Evoformer**. The Evoformer maintains two
+> tensors — an MSA representation and an $L \times L$ **pair representation** that
+> encodes the geometric relationship between every pair of residues — and lets them
+> talk to each other. A **structure module** then reads out backbone frames and
+> atom coordinates directly.
 
-The MSA is doing most of the work. It encodes evolutionary signal: which
-residue pairs co-evolve (and are therefore likely in contact), which
-positions are conserved (and therefore structurally critical). The
-Evoformer is the machinery that distills that signal into structural
-predictions. The structure module is "just" the final geometry step.
+The MSA carries most of the signal. Run AlphaFold2 on a single sequence with no
+alignment and CASP14 accuracy drops to about 0.37 lDDT, against 0.85 with the full
+pipeline.
 
-The catch: the MSA has to come from somewhere. Building a good MSA means
-searching billions-of-sequences databases (UniRef, BFD, MGnify) and
-running alignment algorithms. This is **slow** — typically minutes per
-protein, sometimes hours.
+**Pitfall:** that number is often quoted as though it were the paper's ablation. It
+is not. AlphaFold2's own ablation replaces the raw MSA with its first- and
+second-order statistics and finds the loss real but not catastrophic; the largest
+single ablation in the paper is removing the structure module's invariant point
+attention together with recycling. "Without the MSA the model collapses" is true of
+the deployed system on hard targets, and is not an architectural fact.
 
-## ESMFold, 2022: replacing the MSA with a language model
+The catch with MSAs is cost. Building a good one means searching databases of
+billions of sequences and running alignment — minutes per protein, sometimes hours,
+and it dwarfs the network forward pass.
 
-If a transformer language model could *implicitly* encode the same
-evolutionary signal in its weights, you wouldn't need to do MSA search at
-inference time. The 2022 paper introducing **ESMFold** showed that a
-sufficiently large pretrained protein language model (ESM-2, 15B parameters)
-can do exactly that.
+## ESMFold, 2022: delete the alignment
 
-ESMFold's structure prediction accuracy is somewhat below AlphaFold2 on
-proteins with deep MSAs, but it's *much* faster — a single forward pass
-through a transformer instead of a multi-stage pipeline with database
-searches — and it can even *exceed* AlphaFold2 on proteins with shallow
-MSAs (no good evolutionary signal available).
+If a language model could hold the same evolutionary signal *in its weights*, you
+would not need to search anything at inference time. That is ESMFold's whole idea:
+take **ESM-2 3B**, a protein language model trained only on individual sequences,
+and feed its internal representations to a folding trunk in place of an MSA.
 
-This is the conceptual shift that modules 11–17 explore in depth.
+It works. Not as well as AlphaFold2 with a real alignment — CASP14 mean lDDT 0.68
+against 0.85 — but far faster, and it degrades much more gracefully when
+evolutionary signal is thin. Modules 11 through 17 build this idea from the ground
+up.
 
-## ESM3 and beyond, 2024
+**Pitfall:** a claim you will meet, including in earlier versions of this course,
+is that ESMFold *beats* AlphaFold2 on proteins with shallow MSAs. It does not. It
+falls off more slowly, which is a different and less exciting statement. What it
+does beat is AlphaFold2 run in single-sequence mode, 0.68 against 0.37 — an
+apples-to-apples comparison that is genuinely the point.
 
-The latest twist, also in 2024: **ESM3** (from EvolutionaryScale, the
-Meta spin-out) integrates **sequence, structure, and function** into a
-single multimodal transformer. Instead of just "sequence → structure",
-ESM3 lets you condition on any combination of partial sequence, partial
-structure, and desired function, and generate the rest.
+## ESM3, 2024: more than one modality
 
-The flashy demo: ESM3 designed a fully novel **fluorescent protein**
-(`esmGFP`) whose sequence is only 58 % identical to any natural GFP, and
-which fluoresces brightly when expressed in the lab. The model essentially
-invented a new protein family in silico. Module 14 covers ESM3 in detail.
+**ESM3** integrates sequence, structure and function into one multimodal
+transformer. Rather than sequence → structure, you can condition on any partial
+combination of the three and generate the rest.
 
-## Significance
+The demonstration that got the attention: ESM3 designed a novel fluorescent
+protein, **esmGFP**, differing by 96 mutations over 229 residues from the closest
+known fluorescent protein — 58 % identity — and it fluoresced brightly when
+expressed. Module 14 takes the model apart and is careful about what that number
+does and does not mean.
 
-Why does the structure-prediction breakthrough matter so much?
+## Where this leaves things
 
-- The **AlphaFold Protein Structure Database** (released 2021, expanded
-  2022) now contains predicted structures for **over 200 million
-  proteins** — essentially all known protein sequences in UniProt.
-  Before 2021, ~$200{,}000$ structures had been solved experimentally
-  *ever*.
-- **Drug discovery** workflows can now start with a high-quality predicted
-  structure for *any* target, including the ones nobody has crystallised.
-- **Function annotation** becomes much faster: an unstructured "this gene
-  is unknown" entry can become "this looks like a kinase with the
-  following predicted active site" in seconds.
-- **Protein design** (the topic of Part 5) leans heavily on accurate
-  structure prediction as the "scoring step" — if you design a new
-  sequence and the structure predictor says it folds into the shape you
-  wanted, that's strong evidence it will actually work.
+- The **AlphaFold Protein Structure Database** holds predicted structures for over
+  200 million proteins, against roughly 200,000 solved experimentally in the whole
+  history of the field.
+- **Drug discovery** can now start from a structure for essentially any target.
+- **Function annotation** goes from "unknown gene product" to "probably a kinase,
+  with this active site" in seconds.
+- **Protein design** uses structure prediction as its scoring step: design a
+  sequence, fold it, check it came out the shape you wanted. Part 5 of this course
+  is about exactly that loop — and module 24 is about how much you should trust it.
 
-The whole rest of this course is about understanding the machinery behind
-these breakthroughs and learning to use them yourself.
+The rest of the course is the machinery behind all of this, and how to run it
+yourself.
 
 ## Recap
 
-- The **protein folding problem** is "predict 3D structure from amino-acid
-  sequence". Stated in the 1960s, "solved enough to publish" in 2020.
-- **CASP** is the blind biennial benchmark that proved AlphaFold2's win
-  is real (not a training-set artefact).
-- Pre-AlphaFold methods (homology modelling, fragment assembly,
-  co-evolution) plateaued around GDT_TS ~50.
-- **AlphaFold2** uses MSAs + transformers + an iterative structure module
-  to hit GDT_TS ~92 — comparable to experimental quality.
-- **ESMFold** replaces the MSA with a pretrained protein language model,
-  trading some accuracy for speed and the ability to handle MSA-poor
-  sequences.
-- **ESM3** goes multimodal: sequence + structure + function in one model.
+- The **folding problem** — 3-D structure from sequence — was stated in the 1960s
+  and answered, for single-domain proteins, in 2020.
+- **CASP** is the blind benchmark that makes the claim credible. Prefer
+  temporally-held-out numbers to everything else.
+- Pre-AlphaFold methods plateaued around GDT_TS 30–40 on hard targets.
+- **AlphaFold2** reached a median GDT_TS of 92.4 by combining MSAs, a transformer
+  trunk and a geometric structure module.
+- **ESMFold** swaps the MSA for a language model's weights: faster, less accurate
+  on well-aligned targets, more graceful when alignments are thin.
+- **ESM3** adds structure and function as generation-time modalities.
 
-We've now done all the biology background we'll need. From here on the
-course gets hands-on — starting with Biopython in module 5.
+Biology background done. From here it is hands-on, starting with Biopython.

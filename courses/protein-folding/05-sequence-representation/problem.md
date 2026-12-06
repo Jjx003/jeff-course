@@ -1,25 +1,24 @@
-## Goal
+Four modules of biology; now some code. This one is deliberately easy — it exists
+so that the tools are in your hands before the ideas get hard.
 
-Parse the FASTA-formatted text below for **human myoglobin** and produce a
-summary of its amino-acid composition.
+## What to build
 
-Specifically, your script must print:
+Parse the FASTA below for **human myoglobin** and print a composition summary:
 
-1. The sequence's UniProt header line (the first line, starting with `>`).
-2. The sequence length (number of residues).
+1. The UniProt header line, minus the leading `>`.
+2. The sequence length.
 3. The **count** and **percentage** of each of the 20 standard amino acids,
-   sorted alphabetically by one-letter code. Percentages rounded to one
-   decimal place.
-4. The single most-frequent amino acid (its letter and its count).
-5. The fraction of **hydrophobic** residues (`A V L I M F W`), printed to
-   one decimal place as a percentage.
+   alphabetically by one-letter code, percentages to one decimal place.
+4. The most frequent amino acid, with its count.
+5. The fraction of **hydrophobic** residues (`A V L I M F W`), as a percentage to
+   one decimal place.
 
-Use **Biopython** (`from Bio import SeqIO`) to do the parsing. Don't write
-your own FASTA parser.
+Use **Biopython** (`from Bio import SeqIO`) for the parsing. Do not write your own
+FASTA parser — the whole point of the exercise is that you never should.
 
 ## Input
 
-The starter file embeds the FASTA as a string literal. You parse it with
+The starter file embeds the FASTA as a string literal; parse it with
 `SeqIO.parse(io.StringIO(fasta), 'fasta')`.
 
 ```text
@@ -61,16 +60,37 @@ Most frequent: K (count 20)
 Hydrophobic fraction (AVLIMFW):  37.0%
 ```
 
-## What you should learn
+## Before you run it: read the numbers
 
-- FASTA is just `>header\n SEQUENCE \n`. Real-world FASTA files often
-  contain many records and lines wrapped at 60–80 columns.
-- Biopython's `SeqIO` gives you a `SeqRecord` whose `.seq` attribute is a
-  `Seq` object — a string-like wrapper that knows it represents biological
-  sequence.
-- Counting amino acids is just `collections.Counter(str(seq))`. The
-  `ProteinAnalysis` class in `Bio.SeqUtils.ProtParam` can do this and a
-  lot more (molecular weight, isoelectric point, aromaticity) — but for
-  this exercise stick to plain `Counter` so you can see the pieces.
-- **Hydrophobicity matters.** ~38 % hydrophobic is typical for a globular
-  protein; remember the hydrophobicity rule from module 1.
+That output is worth ten seconds of attention before you produce it.
+
+**One cysteine in 154 residues.** Myoglobin has no disulfide bridges — it does not
+need them, because it folds in the reducing interior of a cell where disulfides
+would not survive anyway. Secreted proteins look very different.
+
+**Twenty lysines, two arginines.** Both are positively charged, so why the
+ten-to-one split? Partly codon usage, partly that arginine's guanidinium group is
+bulkier and binds more tightly to things; composition is not just chemistry.
+
+**37 % hydrophobic**, which is the number you will compute. That is squarely
+typical for a soluble globular protein, and it is the hydrophobic-core rule from
+module 1 showing up as a summary statistic.
+
+> **Try it:** before running the script, guess which letter is most common. Most
+> people guess `L` (leucine), which is the most common amino acid across all
+> proteins.
+>
+> **Answer:** here it is `K` at 20, with `L` second at 17. Myoglobin is unusually
+> lysine-rich — it is a small, highly soluble, highly charged protein that has to
+> stay dissolved at high concentration in muscle. Composition follows from what a
+> protein has to do, not only from what proteins generally look like.
+
+## What you should take away
+
+- FASTA is `>header`, newline, sequence. Real files hold many records with lines
+  wrapped at 60–80 columns, and the wrapping means you cannot treat one line as
+  one sequence.
+- `SeqIO` gives you a `SeqRecord` whose `.seq` is a `Seq` — string-like, but aware
+  that it is biological.
+- Counting is `collections.Counter(str(seq))`. `Bio.SeqUtils.ProtParam` will do
+  this and much more, but here the point is to see the pieces.

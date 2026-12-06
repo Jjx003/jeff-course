@@ -90,9 +90,9 @@ The borderline case is the pair (3, 6): distance $\sqrt{7.6^2 + 3.8^2} = \sqrt{7
 
 ### Min and max
 
-- **Min non-zero**: 3.800 Å. There are many adjacent pairs at this
-  distance — every $(i, i\pm 1)$ within a row, plus the kink pair
-  (5, 6), plus the cross-row stacks (1, 10) and (5, 6).
+- **Min non-zero**: 3.800 Å. Many pairs sit at exactly this distance —
+  every $(i, i\pm 1)$ within a row, the kink pair (5, 6), and the four
+  cross-row stacks (1, 10), (2, 9), (3, 8) and (4, 7).
 - **Max**: $\sqrt{15.2^2 + 3.8^2} = \sqrt{245.48} \approx 15.668$ Å,
   achieved by the diagonally-opposite pairs (1, 6) and (5, 10).
 

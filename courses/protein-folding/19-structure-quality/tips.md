@@ -84,7 +84,7 @@ The expected output uses these specific formats:
 - **Kabsch, 1976** — *A solution for the best rotation to relate two sets of vectors* — the original Kabsch alignment paper. Surprisingly readable; one page.
 - **Zhang & Skolnick, 2004** — *Scoring function for automated assessment of protein structure template quality* — [https://onlinelibrary.wiley.com/doi/10.1002/prot.20264](https://onlinelibrary.wiley.com/doi/10.1002/prot.20264). The original TM-score paper. Includes the $d_0(L)$ derivation.
 - **Mariani et al, 2013** — *lDDT: a local superposition-free score for comparing protein structures and models using distance difference tests* — [https://academic.oup.com/bioinformatics/article/29/21/2722/195896](https://academic.oup.com/bioinformatics/article/29/21/2722/195896). The lDDT paper.
-- **Zemla et al, 1999** — *Processing and analysis of CASP3 protein structure predictions* — [https://www.sciencedirect.com/science/article/abs/pii/S0907444999003480](https://www.sciencedirect.com/science/article/abs/pii/S0907444999003480). The original GDT_TS paper.
+- **Zemla et al, 1999** — *Processing and analysis of CASP3 protein structure predictions*, *Proteins* 37(S3):22–29 — [doi:10.1002/(SICI)1097-0134(1999)37:3+<22::AID-PROT5>3.0.CO;2-W](https://doi.org/10.1002/(SICI)1097-0134(1999)37:3+%3C22::AID-PROT5%3E3.0.CO;2-W). The original GDT_TS paper.
 - **TM-align tool** — [https://zhanggroup.org/TM-align/](https://zhanggroup.org/TM-align/). Reference C++ implementation; the Python wrapper `tmtools` is a thin binding.
 - **OpenStructure / lDDT online server** — [https://swissmodel.expasy.org/lddt/](https://swissmodel.expasy.org/lddt/). Browser-based lDDT computation; useful sanity check.
 
@@ -98,9 +98,10 @@ The expected output uses these specific formats:
    shape is the "sensitivity curve" — small $d_0$ is harsh, large
    $d_0$ is forgiving.
 3. **Use the real TM-score formula.** For a 50-residue protein,
-   compute $d_0(50) = 1.24 \cdot 35^{1/3} - 1.8 \approx 1.34$. Re-run
-   the metric on a real prediction and compare to a published
-   TM-score from `tmtools`.
+   $d_0(50) = 1.24 \cdot 35^{1/3} - 1.8 \approx 2.26$ Å. Re-run the metric on a
+   real prediction and compare against `tmtools`. (Check the arithmetic
+   yourself: $35^{1/3} = 3.271$, times 1.24 is 4.056, minus 1.8 is 2.256. This
+   is the kind of number that gets copied wrong and then reasoned from.)
 4. **Hinge-bend test.** Build a "two-domain" toy where one domain is
    rotated relative to the other. Compute RMSD before and after
    Kabsch — RMSD will be high (the domains can't both align). Then

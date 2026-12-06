@@ -16,7 +16,10 @@ So protein tokenizers are essentially:
 2. Add a few special tokens for transformer machinery.
 3. Optionally handle padding and attention masks for batching.
 
-That's it. ESM-2's tokenizer is ~50 lines of Python.
+That is genuinely all of it. HuggingFace's `tokenization_esm.py` is about 150
+lines, and most of them are special-token bookkeeping. Compare that to a BPE
+tokenizer for natural language, which needs a learned merge table of tens of
+thousands of entries — proteins already come pre-tokenised by nature.
 
 ## ESM-2's exact vocabulary
 
@@ -118,9 +121,15 @@ and key vectors at attention time, by an angle proportional to
 position. The dot product $\mathbf{q}_i \cdot \mathbf{k}_j$ then
 naturally depends on the relative position $i - j$.
 
-RoPE is more expressive than additive sinusoidal encodings, generalises
-better to sequences longer than seen in training, and has effectively
-become the standard for modern transformers (LLaMA, ESM-2, Gemma, etc.).
+RoPE encodes *relative* position directly in the attention dot product, which is
+the property that matters, and it removes the fixed position-embedding table
+entirely. It has become the standard for modern transformers — Llama, ESM-2,
+Gemma and essentially everything else.
+
+**Pitfall:** you will read that RoPE "generalises to sequences longer than it was
+trained on". Vanilla RoPE extrapolates *poorly* past its training length — which
+is precisely why NTK-aware scaling and YaRN exist. For proteins this rarely
+bites, since sequences are short, but do not carry the claim into an LLM context.
 
 We won't dig into positional encodings in this module — the next
 module is the right place — but you'll see them implicitly in
@@ -150,10 +159,15 @@ batch_converter = alphabet.get_batch_converter()
 _, _, tokens = batch_converter([("seq1", "MGLSDGEW")])
 ```
 
-Same vocabulary, slightly different API. It also uses different
-integer IDs for some tokens (e.g. `<cls>` is 0 in both, but the
-amino-acid order can differ from older ESM-1 alphabets). For this
-course we standardise on the HuggingFace integer assignments.
+Same vocabulary, different API — and the integer IDs are **identical**, because
+HuggingFace's `vocab.txt` was exported from fair-esm's ESM-2 alphabet. Only the
+older ESM-1 (non-1b) alphabet differs. This course standardises on the
+HuggingFace interface for everything.
+
+**Pitfall:** Meta archived `facebookresearch/esm` in August 2024. The weights
+are still MIT-licensed and the code still runs, but it receives no fixes and
+some of its documented paths have already rotted. The HuggingFace `transformers`
+port is the maintained route, and it is what every exercise here uses.
 
 ## Embedding dimensions in practice
 

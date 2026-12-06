@@ -1,21 +1,15 @@
-## Why an amino-acid alphabet?
+Every protein in every organism on Earth — the insulin in your blood, the keratin
+in your fingernails, the enzymes digesting your lunch, the antibodies patrolling
+your cells — is a chain built from the same twenty small molecules. Twenty. That
+is the entire parts list.
 
-Every protein in every organism on Earth is built from the same short list of
-small molecules called **amino acids**. The standard set has **20** members.
-String them together in different orders and you get insulin, hemoglobin,
-the keratin in your fingernails, the enzymes digesting your lunch, and the
-antibodies guarding your cells. Same alphabet — wildly different words.
+This is the fact the rest of the course runs on. A fixed, small vocabulary means
+a protein can be written as a string of letters, exactly like a sentence, and
+once something is a string you can do machine learning to it.
 
-![Insulin structure, PDB ID 4INS](/courses/protein-folding/insulin-4ins.png)
+## A protein is a word in a twenty-letter alphabet
 
-*Insulin is a small hormone, but it is still built from the same amino-acid
-alphabet as every other protein in this course. Structure image from PDBe/RCSB
-PDB, PDB ID `4INS`.*
-
-This is the single most important fact for the whole course: because there is
-a fixed, small vocabulary, **a protein can be written as a string of letters**,
-exactly like a sentence in English. Myoglobin, the oxygen-shuttling protein in
-your muscles, looks like this:
+Myoglobin, the oxygen-shuttling protein in your muscles, looks like this:
 
 ```text
 MGLSDGEWQLVLNVWGKVEADIPGHGQEVLIRLFKGHPETLEKFDKFKHLKSEDEMKASE
@@ -23,29 +17,32 @@ DLKKHGATVLTALGGILKKKGHHEAEIKPLAQSHATKHKIPVKYLEFISECIIQVLQSKH
 PGDFGADAQGAMNKALELFRKDMASNYKELGFQG
 ```
 
-A single character per amino acid. By convention the 20 standard amino acids
-get the letters `ACDEFGHIKLMNPQRSTVWY` — every letter of the alphabet *except*
-`B`, `J`, `O`, `U`, `X`, `Z`. (Some sources include `U` and `O` as the 21st and
-22nd "non-standard" amino acids — selenocysteine and pyrrolysine — but they
-appear in only a handful of proteins and we will ignore them.)
+![Ribbon view of insulin, a small two-chain hormone, with its helices packed against each other](/courses/protein-folding/insulin-4ins.png)
 
-![Myoglobin structure, PDB ID 1MBN](/courses/protein-folding/myoglobin-1mbn.png)
+*Insulin is one of the smallest proteins that does a serious job, and it is spelled
+from the same alphabet as everything else here. Structure image from PDBe/RCSB PDB,
+PDB ID `4INS`.*
 
-*Myoglobin is the sequence above folded into a compact oxygen-binding protein.
-Structure image from PDBe/RCSB PDB, PDB ID `1MBN`.*
+One character per amino acid. By convention the twenty standard residues take the
+letters `ACDEFGHIKLMNPQRSTVWY` — every letter except `B`, `J`, `O`, `U`, `X` and
+`Z`, which are reserved for ambiguity and for two rare non-standard residues.
+Theory.md has the full table if you want it; nobody memorises it.
 
-This text representation is what makes machine learning on proteins look so
-much like machine learning on natural language. Everything from BLAST to
-ESM-2 to AlphaFold2's MSA stack ultimately operates on these strings.
+![Ribbon view of myoglobin, eight alpha helices wrapped around a central heme pocket](/courses/protein-folding/myoglobin-1mbn.png)
 
-## The chemistry in one picture
+*The sequence above, folded. Structure image from PDBe/RCSB PDB, PDB ID `1MBN`.*
 
-![Amino-acid zwitterion diagram](/courses/protein-folding/wiki-amino-acid-zwitterions.svg)
+**Key idea:** This text representation is the whole reason machine learning on
+proteins looks so much like machine learning on natural language. BLAST, ESM-2 and
+AlphaFold2's MSA stack all ultimately operate on these strings.
 
-*The shared amino-acid backbone and the variable side chain `R`. Image from
-Wikimedia Commons, Tim Vickers / GYassineMrabet, CC BY 3.0.*
+## The backbone never changes; the side chain always does
 
-Every amino acid shares the same backbone:
+![The shared amino-acid backbone with its amino group, carboxyl group and variable R side chain, drawn as a zwitterion](/courses/protein-folding/wiki-amino-acid-zwitterions.svg)
+
+*Image from Wikimedia Commons, Tim Vickers / YassineMrabet, CC BY-SA 3.0.*
+
+Every amino acid is the same molecule with one part swapped out:
 
 ```text
         H
@@ -55,119 +52,110 @@ Every amino acid shares the same backbone:
         R
 ```
 
-- `H2N–` is an **amino group** (basic).
-- `–COOH` is a **carboxylic acid** (acidic).
-- The central carbon is the **alpha carbon** (`Cα`).
-- The **side chain** `R` is what makes the 20 amino acids different.
+An **amino group** (`H2N–`, basic) at one end, a **carboxylic acid** (`–COOH`,
+acidic) at the other, a central **alpha carbon** (`Cα`), and hanging off it the
+**side chain** `R` — the only thing that differs between the twenty.
 
-When two amino acids link, the carboxyl `–COOH` of one reacts with the amino
-`H2N–` of the next, losing a water molecule and forming a **peptide bond**.
-A chain of these linked amino acids is a **polypeptide**, and once it has a
-stable folded structure, it's a **protein**.
+Link two of them — the carboxyl of one reacting with the amino of the next,
+releasing a water molecule — and you get a **peptide bond**. A chain of these is a
+**polypeptide**; once it has a stable folded shape, it is a **protein**.
 
-![Peptide bond formation](https://upload.wikimedia.org/wikipedia/commons/4/44/Peptide_bond_formation.svg)
+![Two amino acids joining, with a water molecule released and a peptide bond forming between them](https://upload.wikimedia.org/wikipedia/commons/4/44/Peptide_bond_formation.svg)
 
-*Peptide-bond formation: two amino acids join and release water. Image from
-Wikimedia Commons, Yikrazuul, public domain.*
+*Peptide-bond formation. Image from Wikimedia Commons, Yikrazuul, public domain.*
 
-Once bonded into a chain, each individual amino acid is called a **residue**.
-You will see this word everywhere in the rest of the course — "residue 47 of
-the chain", "co-evolving residues", "per-residue embedding". It just means
-"one amino acid in its place inside the chain".
+**Notation:** Once bonded into a chain, an amino acid is called a **residue** — the
+part of the molecule that *remains* after the water left. You will meet this word
+constantly: "residue 47", "co-evolving residues", "per-residue embedding". It just
+means one amino acid in its place in the chain.
 
-## What the 20 side chains buy you
+## Twenty side chains, two axes
 
-The side chain `R` is where all the personality lives. The 20 standard amino
-acids cover a wide range of chemical behaviour with surprisingly few atoms:
+The side chain is where all the personality lives, and almost all of it is captured
+by two numbers: how much the side chain dislikes water, and how big it is.
 
-| Property | Typical letters | Why it matters |
+![Two panels. Left, a scatter of all twenty amino acids with Kyte-Doolittle hydropathy on the x-axis and side-chain volume on the y-axis, coloured by class, with glycine, proline, cysteine and tryptophan annotated. Right, the same hydropathy values as a sorted bar chart split at zero into a core-seeking half and a surface-seeking half.](/courses/protein-folding/01-side-chain-space.svg)
+
+Five rough classes cover the plot:
+
+| Class | Letters | What it buys the protein |
 |---|---|---|
-| Hydrophobic (greasy) | `A V L I M F W` | Buried in the protein core, away from water |
-| Polar (water-loving) | `S T N Q Y` | Form hydrogen bonds on the surface |
-| Positively charged | `K R H` | Salt bridges, DNA binding |
+| Hydrophobic (greasy) | `A V L I M F W` | Buried in the core, away from water |
+| Polar (water-loving) | `S T N Q Y` | Hydrogen bonds on the surface |
+| Positively charged | `K R` (and `H`, sometimes) | Salt bridges, DNA binding |
 | Negatively charged | `D E` | Salt bridges, active-site acids |
-| Special structure-formers | `G P C` | Glycine bends, proline kinks, cysteine bridges |
+| Structural oddballs | `G P C` | Bends, kinks and staples |
 
-Three of those special cases are worth remembering because they break the
-"every residue is the same except for R" pattern:
+Those last three break the "every residue is the same except for R" pattern badly
+enough to be worth knowing by name:
 
-- **Glycine (`G`)** has *no* side chain. Just a hydrogen. This makes it the
-  most flexible amino acid — it can sit in tight turns that no other residue
-  can fit into.
-- **Proline (`P`)** has a side chain that loops back and bonds to its own
-  backbone nitrogen. This makes it the *least* flexible amino acid — it kinks
-  the chain into a fixed angle, often breaking helices.
-- **Cysteine (`C`)** has a thiol (`–SH`) side chain that can form a covalent
-  **disulfide bond** with another cysteine. These bonds act like staples that
-  pin distant parts of the chain together.
+- **Glycine (`G`)** has no side chain at all — just a hydrogen. It is the most
+  flexible residue, and the only one that fits into the tightest turns.
+- **Proline (`P`)** has a side chain that loops back and bonds to its own backbone
+  nitrogen. It is the *least* flexible residue: it pins the chain at a fixed angle
+  and usually breaks a helix.
+- **Cysteine (`C`)** carries a thiol (`–SH`) that can form a covalent **disulfide
+  bond** with another cysteine. These are staples, pinning distant parts of the
+  chain together.
 
-![Glycine structural formula](https://commons.wikimedia.org/wiki/Special:Redirect/file/Glycin_-_Glycine.svg)
+![Structural formula of glycine, whose side chain is a single hydrogen atom](https://commons.wikimedia.org/wiki/Special:Redirect/file/Glycin_-_Glycine.svg)
 
-*Glycine: the side chain is only hydrogen. Image from Wikimedia Commons,
-NEUROtiker, public domain.*
+*Glycine. Image from Wikimedia Commons, NEUROtiker, public domain.*
 
-![L-proline structural formula](https://commons.wikimedia.org/wiki/Special:Redirect/file/L-Prolin_-_L-Proline.svg)
+![Structural formula of L-proline, whose side chain loops back to bond with the backbone nitrogen](https://commons.wikimedia.org/wiki/Special:Redirect/file/L-Prolin_-_L-Proline.svg)
 
-*Proline: the side chain loops back onto the backbone nitrogen. Image from
-Wikimedia Commons, NEUROtiker, public domain.*
+*Proline. Image from Wikimedia Commons, NEUROtiker, public domain.*
 
-![Cystine structural formula with disulfide bond](https://commons.wikimedia.org/wiki/Special:Redirect/file/%28R%2CR%29-Cystine_BLUE_Structural_Formulae.svg)
+![Structural formula of cystine, two cysteine residues joined by a disulfide bond](https://commons.wikimedia.org/wiki/Special:Redirect/file/%28R%2CR%29-Cystine_BLUE_Structural_Formulae.svg)
 
-*Cystine: two cysteines joined by a disulfide bond. Image from Wikimedia
-Commons, Jü, public domain.*
+*Cystine: two cysteines, stapled. Image from Wikimedia Commons, Jü, public domain.*
 
-Most of what a protein language model "learns" is the statistical pattern of
-which side chains tend to appear in which contexts. The biochemistry above is
-the underlying reason those patterns exist.
+Most of what a protein language model "learns" is which side chains tend to turn up
+in which contexts. The chemistry above is why those patterns exist at all.
 
-## The hydrophobicity rule
+## If you remember one thing: water hates grease
 
-If you only remember one thing from biochemistry for the rest of this course,
-remember this: **water hates grease**.
+Proteins fold in water. The hydrophobic side chains (`A V L I M F W`) huddle
+together in the **core** where water cannot reach them; the polar and charged ones
+line the **surface**, where they are perfectly happy.
 
-Proteins fold in water. The hydrophobic side chains (`A V L I M F W`) cluster
-together in the **core** of the folded protein where they are shielded from
-water. The polar and charged side chains line the **surface**, where they
-interact with the surrounding water and other molecules.
+**Key idea:** This single thermodynamic preference is the dominant driving force of
+protein folding. Hydrogen bonds, salt bridges, tight packing — all of it is
+fine-tuning on top of "get the grease out of the water". Module 3 does the
+arithmetic.
 
-This single thermodynamic preference is the dominant driving force of protein
-folding. Almost every other detail — hydrogen bonds, salt bridges, packing —
-is fine-tuning on top of it. We'll come back to it in module 3 when we look at
-folding thermodynamics.
+## Reading a sequence cold
 
-## A quick worked example: reading a sequence
-
-Take a tiny fragment of myoglobin:
+Here is a made-up eleven-residue peptide — not a fragment of any real protein, just
+eleven letters to practise on:
 
 ```text
 M K T A Y G L S E R N
 ```
 
-What can we already say just from the letters?
+Before reading on: which of these would you bet are on the surface, and which in
+the core?
 
-- `M` (methionine, hydrophobic) — start codon, very common as residue 1.
-- `K` (lysine, positively charged) — likely on the surface.
-- `T` (threonine, polar) — surface, can hydrogen-bond.
-- `A` (alanine, small hydrophobic) — happy on the surface or buried.
-- `Y G L` — aromatic / flexible / hydrophobic.
-- `S E R` — polar / negative / positive — almost certainly all on the surface.
-- `N` (asparagine, polar) — surface, hydrogen-bonds.
-
-That's already a structural hypothesis from text alone. A protein language
-model is just a *much* more sophisticated version of this kind of reasoning,
-trained on hundreds of millions of sequences.
+> **Answer:** `M` (methionine, hydrophobic) — a very common residue 1, since
+> translation starts there. `K` (lysine, `+`) — surface. `T` (threonine, polar) —
+> surface, hydrogen-bonding. `A` (alanine, small and mildly hydrophobic) — happy
+> anywhere. `Y G L` — aromatic, flexible, hydrophobic, so `L` at least is a core
+> candidate. `S E R` — polar, negative, positive: almost certainly all surface.
+> `N` (asparagine, polar) — surface.
+>
+> That is already a structural hypothesis from text alone. A protein language model
+> is a very much more sophisticated version of exactly this reasoning, trained on
+> hundreds of millions of sequences.
 
 ## Recap
 
-- Proteins are chains built from a fixed alphabet of **20 standard amino
-  acids**, represented by 20 letters.
-- Every amino acid shares the same backbone; the **side chain** is what
-  varies.
-- Side chains range from hydrophobic to polar to charged, plus three special
-  cases (`G`, `P`, `C`).
-- **Hydrophobic side chains cluster in the core; polar and charged side
-  chains line the surface.** This is the dominant force in folding.
-- Linked amino acids are called **residues**.
+- Proteins are chains built from a fixed alphabet of **20 standard amino acids**,
+  one letter each.
+- Every amino acid shares the same backbone; only the **side chain** varies.
+- Side chains run from hydrophobic through polar to charged, plus three structural
+  oddballs (`G`, `P`, `C`).
+- **Hydrophobic side chains go to the core, polar and charged ones to the surface.**
+  That is the dominant force in folding.
+- An amino acid inside a chain is a **residue**.
 
-In the next module we'll see what happens when those residues bond into a
-chain and start folding into shapes.
+Next: what happens when those residues start folding into shapes.

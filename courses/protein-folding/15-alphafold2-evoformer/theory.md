@@ -94,37 +94,61 @@ Compute per Evoformer block:
 - Outer product mean (module 16): $O(S L^2 c'^2) \approx 10^8$.
 - Triangle updates: $O(L^3 c_z)$ — this can dominate for long sequences.
 
-Total per block: ~10-20 GFLOPs. Across 48 blocks: ~500 GFLOPs.
+Total per block: ~10–20 GFLOPs; across 48 blocks, roughly **0.5–1 TFLOPs** per
+trunk pass.
 
-Forward pass time on an A100: ~1-2 minutes for a 200-residue protein.
-Most of the time goes to MSA search and recycling iterations
-(Evoformer is run multiple times, feeding outputs back as inputs).
+Here is how those terms trade off as the protein gets longer:
+
+![Two panels. Left, a log-log plot of GFLOPs per Evoformer block against sequence length for five operations — triangular updates, row attention, outer product mean, column attention and the MSA transition. Right, the same data as a stacked share plot, showing the cubic triangular term taking over most of the budget past a few hundred residues, with a dashed line marking the crossover.](/courses/protein-folding/15-evoformer-cost.svg)
+
+**Key idea:** at short lengths the $O(SL^2)$ MSA-side terms dominate; past a few
+hundred residues the $O(L^3)$ triangular operations take over and never give it
+back. That single crossover is why AlphaFold2 crops long targets, why the
+triangle updates are the memory story rather than the attention, and why every
+subsequent architecture has an opinion about them.
+
+**Pitfall:** a forward pass for a 200-residue protein is seconds to tens of
+seconds on an A100, not minutes. The minutes are **MSA search** — building the
+alignment against databases of billions of sequences before the network sees
+anything. Attributing that time to the model is a common and consequential
+mistake, because it makes ESMFold's speed-up look like an architectural win when
+most of it is simply not doing the database search.
 
 ## Why $S = 512$?
 
-AlphaFold2 trims its MSA to a maximum of 512 sequences (sub-sampled
-from a much deeper alignment) for tractability. The $O(S^2)$ scaling
-of column attention is the main reason — at $S = 1024$ it's 4× slower
-in column attention alone.
+AlphaFold2 clusters its MSA down to 512 rows for the main Evoformer, for
+tractability: column attention is $O(S^2)$, so $S = 1024$ would be four times
+the cost in that term alone.
 
-Empirically, accuracy plateaus once you have ~1000 sequences in the
-MSA. After 512 the marginal information from additional homologs is
-small and not worth the compute.
+**Pitfall:** it does not follow, and it is not true, that deeper alignments stop
+helping past 512. AlphaFold2 keeps the rest — an **Extra MSA Stack** processes
+up to **5,120 further sequences** with a cheaper block and feeds its output into
+the pair representation. The 512 cap is a statement about the cost of the
+expensive stack, not about where evolutionary information runs out. (The extra
+stack is one of the least-discussed parts of the architecture and one of the
+more important ones.)
 
 ## Recycling
 
-A subtle but important detail: AlphaFold2 runs the Evoformer (and
-structure module) **three times** in sequence, feeding the output of
-each iteration back as part of the input to the next. This is called
-**recycling** in the paper.
+AlphaFold2 runs the trunk — Evoformer plus structure module — **four times**,
+feeding each iteration's output back in as part of the next iteration's input.
+The paper's `num_recycle = 3` means three *recyclings* on top of one initial
+pass, which is `N_cycle = 4` in Algorithm 2 and the reason Figure 4b's x-axis
+runs over 192 = 48 × 4 blocks.
 
-Why? The first pass produces a rough fold; the second and third
-refine it. Recycling is the architectural realisation of the
-intuition that protein folding is iterative — fix some of the
-backbone first, then use that to predict more, then refine.
+**Notation:** "three recyclings" and "four passes" describe the same thing, and
+mixing them up throws every compute estimate off by 33 %. Module 16's arithmetic
+uses 48 × 4 = 192.
 
-ESMFold drops recycling (single forward pass) for speed but also
-ends up slightly less accurate as a result.
+The first pass produces a rough fold; the rest refine it. Recycling is the
+architectural form of the intuition that folding is iterative — pin down some
+backbone, use it to predict more, refine.
+
+**Pitfall (about ESMFold):** you will read that ESMFold drops recycling for
+speed, and that this explains its accuracy gap. It does not drop recycling.
+ESMFold has a 48-block folding trunk and recycles through it — HuggingFace
+exposes `num_recycles` on the model. What ESMFold drops is the MSA. Module 17
+gets this right; a great deal of secondary material does not.
 
 ## What the structure module does
 

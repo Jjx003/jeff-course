@@ -20,7 +20,7 @@ a head + a frozen base.
 
 No, but it's *built from* ESM-2. The logiter's pipeline is:
 
-ESM-2 (modules 9-11) -> evotune on family MSA (module 7+15) -> g-DPO on assay pairs -> logiter
+ESM-2 (modules 9-11) -> evotune on the family (module 7) -> g-DPO on assay pairs -> logiter
 
 Each step modifies the weights. You end up with a model that's
 ESM-2-like in architecture but quite different in what it
@@ -75,7 +75,7 @@ useful; combining them tends to outperform either alone.
 ## Going deeper
 
 - **Magnus Ross — *An idiot's guide to lead optimisation for proteins, Part 1*** — [https://magnusross.github.io/posts/protein-lead-optimisation-1/](https://magnusross.github.io/posts/protein-lead-optimisation-1/). The blog post this module is based on. Part 2 (when it appears) will cover the generation step in more detail.
-- **Cradle whitepaper** — [https://www.cradle.bio/](https://www.cradle.bio/). Cradle's company-facing description of the pipeline. Light on technical detail, but the diagrams and high-level claims align with Magnus Ross's writeup.
+- **Cradle whitepaper** — [https://www.cradle.bio/whitepaper](https://www.cradle.bio/whitepaper). Cradle's company-facing description of the pipeline. Light on technical detail, but the diagrams and high-level claims align with Magnus Ross's writeup.
 - **Rafailov et al, 2023** — *Direct Preference Optimization: Your Language Model is Secretly a Reward Model* — [https://arxiv.org/abs/2305.18290](https://arxiv.org/abs/2305.18290). The foundational DPO paper. The derivation in section 4 is the core math you should understand if you want to follow how g-DPO modifies it.
 - **Christiano et al, 2017** — *Deep reinforcement learning from human preferences* — [https://arxiv.org/abs/1706.03741](https://arxiv.org/abs/1706.03741). The classical RLHF approach DPO replaces.
 - **Hopf et al, 2017** — *Mutation effects predicted from sequence co-variation* — [https://www.nature.com/articles/nbt.3769](https://www.nature.com/articles/nbt.3769). EVmutation. The pre-PLM approach to fitness prediction.

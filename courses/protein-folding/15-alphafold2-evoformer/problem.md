@@ -1,3 +1,12 @@
+The Evoformer is the part of AlphaFold2 everyone points at and almost nobody can
+describe. It is forty-eight copies of one block, and that block does five things
+to two tensors. This module takes apart three of the five; module 16 does the
+one that matters most.
+
+Read this one slowly. It is the densest module in the course, and everything
+after it — ESMFold, AlphaFold3, the whole open co-folding family — is a variation
+on what is in here.
+
 ## What goes into AlphaFold2
 
 AlphaFold2 (Jumper et al, 2021) takes three inputs:
@@ -9,10 +18,17 @@ AlphaFold2 (Jumper et al, 2021) takes three inputs:
 3. **Templates** (optional) — a handful of similar PDB structures the
    network can use as starting hypotheses.
 
-The MSA is the load-bearing input. Without it, AlphaFold2's accuracy
-collapses (this is what motivates ESMFold; see module 17). With a deep
-MSA, the network has access to **co-evolutionary signal**: which
-residue pairs co-vary across evolutionary history.
+The MSA is the load-bearing input: with a deep one, the network has access to
+**co-evolutionary signal** — which residue pairs co-vary across evolutionary
+history. Run AlphaFold2 on a single sequence and CASP14 accuracy drops to about
+0.37 lDDT against 0.85 with the full pipeline, which is what motivates ESMFold
+in module 17.
+
+**Pitfall:** that is a statement about the deployed system on hard targets, not
+an architectural fact, and the paper's own ablation is gentler — it replaces the
+raw MSA with its first- and second-order statistics and finds the loss real but
+not catastrophic. "Remove the MSA and it collapses" is the kind of claim that
+survives because it is memorable.
 
 The output of the Evoformer is two tensors:
 
@@ -58,9 +74,14 @@ flowchart TB
     pair_in -.-> row
 ```
 
-The block runs both sides in parallel and exchanges information through
-the **outer product mean** (module 16) and the **pair-derived bias**
-in row attention. AlphaFold2 stacks 48 of these blocks.
+Or, drawn with the pair side's operations named rather than collapsed:
+
+![A block diagram of one Evoformer block. On the left, the MSA representation feeds row-wise attention, then column-wise attention, then an MSA transition. On the right, the pair representation feeds two triangular multiplicative updates, two triangular attentions, and a pair transition. Two coloured arrows cross between the stacks: the pair representation biasing row attention, and the outer product mean writing the MSA side's output back into the pair representation.](/courses/protein-folding/15-evoformer-block.svg)
+
+**Key idea:** the two stacks would be entirely independent were it not for the
+two coloured arrows. Everything interesting about the Evoformer is in those two
+crossings — the pair bias (this module) and the outer product mean (module 16).
+AlphaFold2 stacks 48 of these blocks and runs the whole stack four times.
 
 ## Row-wise gated self-attention with pair bias
 
@@ -232,16 +253,27 @@ and evolution iterate refinement.
 
 ### What replaced this
 
-AlphaFold3 (2024) keeps the pair representation as the core data
-structure but simplifies the Evoformer into the **Pairformer**: column
-attention is removed, sequences are processed independently, and the
-MSA stack is shallower. More compute is spent on pair-side operations
-because the downstream module — now a diffusion model over atom
-coordinates rather than an SE(3)-equivariant structure module — places
-heavier demands on the pair representation. The row attention + pair
-bias machinery you learn here remains the conceptual core. Module 24
-covers AF3 and its open AF3-class siblings (Boltz-2, Chai-1) in more
-detail.
+AlphaFold3 (2024) keeps the pair representation as the core data structure and
+splits the trunk in two.
+
+A shallow **MSA module** — just **4 blocks** — runs the outer product mean plus
+a cheaper operation called *pair-weighted averaging* in place of gated row
+attention, and then **throws the MSA representation away entirely**. Everything
+downstream is the **Pairformer**: 48 blocks operating on the single and pair
+representations only, with no MSA representation present at all. Triangle
+updates, triangle attention, and single-attention-with-pair-bias.
+
+**Pitfall:** it is often said that AF3 "simplified the Evoformer into a shallower
+Pairformer with column attention removed". Two things wrong with that. The
+Pairformer is the *same depth* as the Evoformer — 48 blocks — so it is a simpler
+block, not a shallower stack. And it does not contain a shallow MSA stack; the
+MSA is handled in a separate, earlier stage and then discarded.
+
+The reason for the change is downstream: AF3 replaces the SE(3)-equivariant
+structure module with a diffusion model over atom coordinates, which leans much
+harder on the pair representation. The row-attention-with-pair-bias machinery
+you are learning here is still the conceptual core. Module 24 covers AF3 and its
+open siblings.
 
 ## Recap
 

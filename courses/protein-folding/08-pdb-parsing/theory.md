@@ -101,10 +101,13 @@ The **contact map** at a given threshold $\tau$ is the binary matrix
 
 $$C_{ij}(\tau) = \mathbb{1}\!\left[D_{ij} < \tau\right]$$
 
-Standard thresholds are 8 Å (CA-CA, used in CASP) or 6 Å (heavy-atom
-minimum-distance, used by some other tools). 8 Å is roughly the
-distance at which two side chains can plausibly touch through their
-non-CA atoms.
+**Notation:** the standard thresholds are 8 Å between **Cβ atoms** (Cα for
+glycine, which has no Cβ) — that is CASP's definition — 8 Å Cα–Cα, which many ML
+papers use because it needs only the backbone trace, and 6 Å minimum heavy-atom
+distance, which is the most physical of the three. They do not agree with each
+other, so a contact-prediction number is meaningless without saying which one
+you used. 8 Å is roughly the range at which two side chains can plausibly touch
+through their non-backbone atoms.
 
 When you visualise a contact map as an image:
 
@@ -147,10 +150,15 @@ the chemistry community's CIF format. It's a key-value text format
 without column constraints. Biopython's `Bio.PDB.MMCIFParser` is the
 drop-in replacement. Most modern tools accept both.
 
-For the rest of this course we'll stick with PDB-format files because
-they're still ubiquitous and AlphaFold2 / ESMFold both *output* PDB by
-default. Just be aware that for any structure newer than ~2020, the
-authoritative format is mmCIF.
+This course sticks with PDB-format files because they are still everywhere and
+because AlphaFold2 and ESMFold both *emit* PDB by default.
+
+**Pitfall:** mmCIF has been the authoritative archive format since **2014**, not
+recently. The legacy PDB format is frozen, and large entries exist only as
+mmCIF — so a pipeline that assumes `.pdb` will simply fail to find the ribosome.
+Biopython's `PDBList.retrieve_pdb_file()` now downloads mmCIF by default, which
+means the common idiom of fetching an entry and handing it to `PDBParser` breaks
+unless you pass `file_format="pdb"` or switch to `MMCIFParser`.
 
 ## Beyond Biopython
 

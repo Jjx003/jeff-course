@@ -1,9 +1,7 @@
-# The Thermodynamics of Folding
+## The budget, line by line
 
-## Breaking down $\Delta G$
-
-The total free energy change on folding is conventionally decomposed into
-contributions from different physical interactions:
+The free energy change on folding is conventionally decomposed by interaction
+type:
 
 $$
 \Delta G_{\text{fold}} = \Delta G_{\text{hydrophobic}} + \Delta G_{\text{H-bonds}}
@@ -11,122 +9,124 @@ $$
 - T \Delta S_{\text{conformational}}
 $$
 
-Approximate magnitudes for a small (~100-residue) globular protein:
+Rough magnitudes for a ~100-residue globular protein:
 
-| Term | Sign | Magnitude (kcal/mol) | Comment |
+| Term | Sign | kcal/mol | Comment |
 |---|---|---|---|
-| Hydrophobic | favourable | $-50$ to $-100$ | Dominant driver |
-| Hydrogen bonds (net) | small favourable | $-5$ to $-15$ | Each ~0.5–1.5 kcal; many bonds, but unfolded chain has H-bonds to water too |
-| Electrostatics | small | $\pm 5$ | Salt bridges contribute a little; long-range repulsion can hurt |
-| van der Waals (packing) | small favourable | $-5$ to $-10$ | Tight packing in the core |
-| Conformational entropy | unfavourable | $+50$ to $+100$ | Folded chain is much more ordered |
-| **Total** | **favourable** | **$-5$ to $-15$** | Always close to zero! |
+| Hydrophobic | favourable | $-50$ to $-100$ | The dominant driver |
+| Hydrogen bonds, net | small favourable | $-5$ to $-15$ | Each worth 0.5–1.5, but the unfolded chain was hydrogen-bonded to water already |
+| Electrostatics | either way | $\pm 5$ | Salt bridges help a little; like charges repel |
+| van der Waals packing | small favourable | $-5$ to $-10$ | Tight core packing |
+| Conformational entropy | unfavourable | $+50$ to $+100$ | The folded chain is far more ordered |
+| **Total** | **favourable** | **$-5$ to $-15$** | Always close to zero |
 
-The dramatic cancellation between the large favourable terms (hydrophobic,
-packing, H-bonds) and the large unfavourable entropy term is what makes
-proteins marginally stable. Evolution has tuned them to be *just* stable
-enough to function and no more, presumably so they can be efficiently
-degraded and replaced.
+> **Key idea:** Nothing in that table is small except the answer. Two quantities
+> around $\pm 80\ \text{kcal/mol}$ cancel to leave ten. Every question about
+> protein stability — why a point mutation matters, why thermophile proteins are
+> only slightly different, why design is hard — is a question about a small
+> difference of large numbers.
 
-## Why so marginal?
+## Why evolution settled on marginal
 
-The biological explanation for marginal stability: cells *need* to turn
-proteins over. Stable cellular function requires regulated protein
-degradation (via the proteasome). A protein that was $-100\ \text{kcal/mol}$
-stable would be impossible to unfold and recycle.
+Two explanations, and both are probably true.
 
-Marginal stability is also a feature for evolution. A typical missense
-mutation changes $\Delta G_{\text{fold}}$ by about $\pm 1\ \text{kcal/mol}$.
-If the wild-type protein has $\Delta G = -10\ \text{kcal/mol}$, a small
-fraction of mutations push it to instability ($\Delta G \ge 0$) but most
-leave it functional. This is exactly the kind of softness that lets a
-protein family explore sequence space without losing function — and it's
-why **most random single-point mutations are tolerated**, a fact the
-g-DPO method in module 22 exploits.
+**Cells need to recycle.** Regulated protein turnover through the proteasome is
+how a cell changes what it is doing. A protein stabilised at
+$-100\ \text{kcal/mol}$ would be impossible to unfold and degrade on demand.
 
-## The Levinthal-funnel reconciliation
+**Marginal stability is evolvable.** A typical missense mutation shifts
+$\Delta G_{\text{fold}}$ by about $\pm 1\ \text{kcal/mol}$. Against a wild type at
+$-10$, most mutations leave the protein folded and a minority push it over the
+edge. That softness is what lets a protein family wander through sequence space
+without losing function — and it is exactly the property the g-DPO method in
+module 22 exploits when it assumes most proposed mutants will at least still fold.
 
-Levinthal's paradox (1968): a protein of length $L$ has roughly $10^L$
-conformations; even at $10^{13}$ samples per second, exhaustive search
-would take longer than the age of the universe. Yet proteins fold in
+## Levinthal, and how the funnel answers him
+
+Cyrus Levinthal's 1968 argument: give each residue roughly three accessible
+backbone conformations, and a 100-residue chain has about
+$3^{100} \approx 5 \times 10^{47}$ of them. Sampling at $10^{13}$ per second,
+exhaustive search takes vastly longer than the age of the universe. Yet the
+fastest small proteins fold in a few microseconds and typical ones in
 milliseconds.
 
-The folding funnel resolves this as follows. The chain doesn't sample
-configurations independently — it samples them in correlated, biased ways
-because:
+The resolution is not a smaller number; it is that the chain never samples
+independently. It samples in correlated, biased ways:
 
-1. Hydrophobic collapse is fast (sub-millisecond). The chain quickly
-   coalesces into a "molten globule" with the right rough shape.
-2. Local secondary structure forms next, biased by the local sequence.
-3. The molten globule then progressively tightens into the native fold.
+1. **Hydrophobic collapse** happens first and fast, sub-millisecond. The chain
+   coalesces into a "molten globule" with roughly the right overall shape and
+   almost none of the right detail.
+2. **Local secondary structure** forms next, biased by the local sequence — the
+   helix-formers become helix, the strand-formers become strand.
+3. The molten globule **tightens** into the native fold.
 
-Each step *prunes* huge swaths of the conformation space. By the time you
-get to step 3, only a tiny fraction of the original $10^L$ possibilities
-are still on the table.
+Each stage prunes most of what remains. By stage 3 a vanishing fraction of the
+original $5 \times 10^{47}$ is still on the table. Module 4 does this arithmetic
+with a figure.
 
 ## Molecular dynamics: the brute-force alternative
 
-If you want to simulate folding from first principles, the tool is
-**molecular dynamics (MD)**. You write down a force field (a classical
-potential energy function based on bond stretches, angles, torsions,
-electrostatics, van der Waals), put the protein in a box of explicit water,
-and integrate Newton's equations of motion in tiny ($\sim 1\ \text{fs}$)
-timesteps.
+If you want folding from first principles, the tool is **molecular dynamics**.
+Write a classical force field — bond stretches, angles, torsions, electrostatics,
+van der Waals — put the protein in a box of explicit water, and integrate Newton's
+equations in ~1 fs steps.
 
-Folding a small protein takes about $1\ \mu\text{s}$ of *biological* time,
-which is $10^9$ MD steps. Each step requires computing forces between every
-pair of atoms in the system (the protein plus thousands of waters). On a
-modern GPU you can simulate roughly $1\ \mu\text{s/day}$ for a small
-system, so folding a small protein from scratch takes about a day of GPU
-time. Anything bigger takes weeks.
+Now count. A *fast-folding* designed protein reaches its native state in about
+$1\ \mu\text{s}$ of biological time, which is $10^9$ steps. A modern GPU manages
+roughly $1\ \mu\text{s}$ of simulation per day for a small system, so that is
+about a day of GPU time — for the easiest case in the field. A typical protein
+folds in milliseconds, three orders of magnitude more, which is years of GPU time
+and not something anyone does casually.
 
-This is what folks did before AlphaFold2. The famous **D. E. Shaw Research**
-Anton supercomputer was purpose-built for MD; the **Folding@home** project
-crowdsources MD compute on volunteers' computers worldwide. The accuracy is
-respectable but the throughput is laughable compared to ML predictions.
+> **History:** This is what the field did before AlphaFold2. D. E. Shaw Research
+> built **Anton**, a supercomputer whose silicon does nothing but MD, to push the
+> accessible timescale into milliseconds. **Folding@home** went the other way and
+> crowdsourced the compute across hundreds of thousands of volunteer machines,
+> briefly becoming the most powerful computing system on Earth during the COVID
+> pandemic. The accuracy was respectable. The throughput was hopeless: a structure
+> a week against AlphaFold2's structure a second.
 
-ML structure prediction is so dominant now because it replaces $10^9$ MD
-steps with a single forward pass of a neural network. The trade-off is
-that ML doesn't tell you anything about *dynamics* — it gives you the
-folded structure, not the trajectory. For dynamics questions (which
-fluctuations matter for catalysis, how the protein responds to ligand
-binding) people still use MD, often *starting from* an AlphaFold2-predicted
-structure.
+ML prediction replaces $10^9$ integration steps with one forward pass. The
+trade-off is real and worth stating plainly: **MD gives you a trajectory, ML gives
+you a structure.** For questions about dynamics — which fluctuations matter for
+catalysis, how a protein responds to a ligand, whether a cryptic pocket opens —
+people still run MD, now usually starting from a predicted structure.
 
-## Chaperones and the "folding code" caveat
+## Chaperones, and a bias they leave in the data
 
-A non-negligible minority of proteins need help to fold. The two main
-classes:
+A minority of proteins need help:
 
-- **Hsp70 / Hsp90 family** — bind newly synthesised polypeptides and hold
-  them in folding-competent conformations.
-- **GroEL/GroES (in bacteria) / CCT (in eukaryotes)** — barrel-shaped
-  chambers that sequester misfolded clients away from the cytoplasm and
-  give them another shot at folding correctly.
+- **Hsp70 / Hsp90** bind newly synthesised chains and hold them in
+  folding-competent conformations. Hsp70 is present in bacteria and eukaryotes
+  alike.
+- **Chaperonins** — GroEL/GroES in bacteria, CCT/TRiC in eukaryotes — are
+  barrel-shaped chambers that sequester a misfolded client away from the cytoplasm
+  and give it another attempt in isolation.
 
-Chaperones don't add structural information that isn't in the sequence —
-they just lower the kinetic barriers. So Anfinsen's dogma still holds in
-the thermodynamic sense, but on a short enough timescale, some proteins
-*kinetically* require chaperones to find their native fold within their
-lifetime in the cell.
+Chaperones add no structural information the sequence lacks; they lower kinetic
+barriers. Anfinsen still holds thermodynamically. But on the timescale of a cell,
+some proteins genuinely require the help.
 
-For ML, this matters in one subtle way: training data is biased toward
-proteins that *did* fold without chaperone assistance (because that's what
-shows up in the PDB). Proteins that absolutely require chaperones may be
-underrepresented and harder to predict.
+**Pitfall (a training-data bias worth knowing about):** the PDB is biased toward
+proteins that folded well enough to be purified and crystallised. Obligate
+chaperone clients, aggregation-prone sequences and membrane proteins are all
+under-represented, and models trained on the PDB inherit that. When a prediction
+for such a protein looks oddly confident, this is one reason to be suspicious.
 
-## Cold denaturation: the other end
+## Cold denaturation
 
-Heating a protein unfolds it. So does, surprisingly, **cooling it enough**.
-At sufficiently low temperature, the hydrophobic effect weakens (water gets
-more ordered around hydrophobic surfaces *without* needing the side chain
-to be exposed) and the protein loses stability.
+Heating a protein unfolds it. So, surprisingly, does cooling it far enough.
 
-Most proteins are most stable somewhere between $0°\ \text{C}$ and
-$30°\ \text{C}$. This is just a curious thermodynamic fact, but it's a
-reminder that "folded" isn't a binary state — every protein has a
-**stability curve** $\Delta G(T)$ that peaks at some temperature.
+The mechanism follows directly from the hydrophobic effect being entropic. At low
+temperature the entropic penalty of ordering water around a nonpolar surface
+shrinks — there is less disorder to lose — so the driving force to bury greasy
+side chains weakens, and the fold loses its main support. Most proteins are most
+stable somewhere between 0 °C and 30 °C, with $\Delta G(T)$ tracing a curve that
+falls away at both ends.
 
-This is relevant for ML prediction in that the training data is mostly
-proteins folded at $20$ to $37°\ \text{C}$. Predicting structures at
-extreme temperatures (thermophiles, psychrophiles) is harder.
+It is a curiosity, but a useful one: it is the cleanest demonstration that "folded"
+is not a binary state, and it is a good check on whether you have internalised
+that the hydrophobic effect comes from water rather than from grease.
+
+For prediction, the practical consequence is that training data is almost all
+proteins folded at 20–37 °C. Thermophiles and psychrophiles are harder.

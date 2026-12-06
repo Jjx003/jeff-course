@@ -1,11 +1,11 @@
 ## Going deeper
 
 - **Lin et al, 2023** — *Evolutionary-scale prediction of atomic-level protein structure* — [https://www.science.org/doi/10.1126/science.ade2574](https://www.science.org/doi/10.1126/science.ade2574). The ESMFold paper. Section 3 has the head-to-head comparison with AlphaFold2 across MSA depth regimes.
-- **Hayduk's PLM primer Part III** — covers the ESMFold story and the implicit-MSA argument with extra narrative detail.
+- **Chris Hayduk, *Understanding Protein Language Models*** — [https://www.chrishayduk.com/p/understanding-protein-language-models-e1a](https://www.chrishayduk.com/p/understanding-protein-language-models-e1a). The series covers the ESMFold story and the implicit-MSA argument with extra narrative detail; modules 10 and 15 draw on it too.
 - **Jumper et al, 2021** — [https://www.nature.com/articles/s41586-021-03819-2](https://www.nature.com/articles/s41586-021-03819-2). For the AlphaFold2 side of the comparison.
 - **Abramson et al, 2024** — *Accurate structure prediction of biomolecular interactions with AlphaFold 3* — [https://www.nature.com/articles/s41586-024-07487-w](https://www.nature.com/articles/s41586-024-07487-w). For comparing to the latest from DeepMind.
 - **ColabFold** — [https://github.com/sokrypton/ColabFold](https://github.com/sokrypton/ColabFold). The community-friendly AlphaFold2 alternative with MMseqs2-based MSA search. Worth running once even just to see what an MSA pipeline looks like in practice.
-- **ESM Atlas** — [https://esmatlas.com/](https://esmatlas.com/). EvolutionaryScale's database of 600M+ ESMFold-predicted structures from metagenomic sources. A demonstration of the throughput advantage in action.
+- **ESM Metagenomic Atlas** — [https://esmatlas.com/](https://esmatlas.com/). The original database of 600M+ ESMFold-predicted structures from metagenomic sources, built by Meta's FAIR protein team. A demonstration of the throughput advantage in action. Note the naming collision flagged in problem.md: the 2026 "ESM Atlas" released by Chan Zuckerberg Biohub alongside ESMFold2 is a different, larger artefact.
 
 ## Common confusions
 
@@ -24,10 +24,10 @@ sequence came from which family.
 
 ### "If ESM-2 has implicit co-evolution, why isn't it perfect?"
 
-The information capacity of the weights is finite. ESM-2 15B has
-$\sim 60$ GB of parameters in FP32; the explicit MSAs of the 50M
-training sequences amount to far more raw data than that. Compression
-loses information.
+The information capacity of the weights is finite. ESMFold's ESM-2 3B backbone
+is about 12 GB of parameters in FP32; the explicit alignments of the ~65 M
+training sequences amount to far more raw data than that. Compression loses
+information, and the surprise is how little of the useful part it loses.
 
 The key empirical observation is *how much* is preserved: enough that
 ESM-2's contact-prediction accuracy from attention maps is comparable
@@ -49,27 +49,31 @@ accuracy applications.
 
 ### "Doesn't a single forward pass mean less reasoning?"
 
-You'd think so, but ESM-2's 33-layer (650M) or 48-layer (15B)
-transformer is doing a lot of work in that single pass. Each layer
-refines the per-residue representation by attending across all
-positions. After 33-48 layers, the representation has been
-"recycled" through attention and FFN many times — equivalent to
-several iterations of explicit refinement.
+The premise is wrong twice over. ESMFold is not a single pass: its **48-block
+folding trunk recycles**, exactly as AlphaFold2's does. And the 36-layer ESM-2
+3B backbone is itself doing a great deal of refinement before the trunk starts.
 
-AlphaFold2's 48 Evoformer blocks × 3 recycling passes = 144 effective
-attention/FFN cycles. ESMFold's 33-48 PLM layers × 8 IPA layers ≈
-40-50 cycles. The depth is comparable; AlphaFold2 just spreads it
-over fewer parameters per layer.
+The depth comparison, done honestly:
+
+- AlphaFold2: 48 Evoformer blocks × 4 trunk passes = 192 block evaluations,
+  plus 8 IPA iterations.
+- ESMFold: 36 PLM layers, then 48 trunk blocks with recycling, plus 8 IPA
+  iterations.
+
+These are the same order of magnitude. ESMFold is not a shallower system; it is
+a system fed by a different kind of input.
 
 ### "How big is the structure module compared to the PLM?"
 
-The PLM dominates. ESM-2 15B is 15 billion parameters; ESMFold's
-structure module is on the order of $10^7$-$10^8$ parameters. The
-folding-specific machinery is a small bolt-on; almost all the model
-capacity is in the language model.
+The PLM dominates, but not by as much as you may have read. ESMFold's folding
+machinery — the 48-block trunk plus the structure module — is about **690 M
+parameters** on top of the 3 B language model. That is roughly a fifth of the
+total, not the $10^7$-scale "thin decoder" the summaries describe. Calling
+ESMFold "ESM-2 with a head bolted on" understates the folding half by an order
+of magnitude.
 
-This is why "fold a protein" with ESMFold is essentially equivalent
-to "run ESM-2" plus a thin decoder.
+So "fold a protein with ESMFold" is *not* "run ESM-2 and decode". It is "run
+ESM-2, then run a substantial AlphaFold2-shaped trunk on what comes out".
 
 ## Things to do before module 18
 

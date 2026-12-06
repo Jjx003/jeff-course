@@ -1,4 +1,9 @@
-## Goal
+Module 11 ran one model and got a confident answer. This module runs five and
+watches the confidence arrive. It is the clearest demonstration in the course
+that "the model learned biology" is a statement about scale — and, read
+carefully, also the clearest demonstration of what scale does *not* buy.
+
+## What to build
 
 Compare five practical ESM-2 sizes — **8M, 35M, 150M, 650M, 3B** —
 on the masked-prediction task from module 11, then attempt the **15B**
@@ -29,7 +34,9 @@ identifier prefix `facebook/esm2_t<N>_<size>_UR50D` encodes:
   Note: it is **not** the hidden dim. The hidden dim grows with
   parameter count but is a separate axis (320 → 5120).
 - `<size>` — rough parameter count (8M → 15B).
-- `UR50D` — pretraining set: UniRef50, deduplicated.
+- `UR50D` — the pretraining set: UniRef50 clusters, with sequences resampled
+  each epoch from within the corresponding UniRef90 clusters. The `D` is for
+  that **dense sampling** scheme, not for "deduplicated" — a common misreading.
 
 | HuggingFace id | Layers | Params | Embed dim | VRAM (FP16, weights only) |
 |---|---|---|---|---|
@@ -40,8 +47,17 @@ identifier prefix `facebook/esm2_t<N>_<size>_UR50D` encodes:
 | `facebook/esm2_t36_3B_UR50D` | 36 | 3 B | 2560 | ~6 GB |
 | `facebook/esm2_t48_15B_UR50D` | 48 | 15 B | 5120 | ~30 GB |
 
-Add activations + matmul scratch on top of "weights only" — typical
-GPU footprint at inference is roughly 1.5-2× the weights column.
+![Three panels. Left, layers and embedding dimension for the six ESM-2 sizes as paired bars, showing depth growing slowly while width grows fast. Middle, weight memory in gigabytes on a log scale for fp32, bf16 and int8 across the six sizes, with a dashed line at the 24 GB capacity of a desktop card. Right, the share of a forward pass spent on attention against sequence length for four model sizes, with a marker at the median protein length of 350 residues.](/courses/protein-folding/13-esm2-family.svg)
+
+Two things in that figure are worth more than the table. **Depth barely grows
+while width explodes** — 6 layers to 48, but 320 dimensions to 5120 — so
+parameter count goes roughly as width squared. And at the lengths real proteins
+actually are, **attention is a minority of the FLOPs**: a protein language model
+is a width problem, not a long-context problem, which is why almost none of the
+long-context machinery from LLM work transfers here.
+
+Add activations and matmul scratch on top of the weights-only column — typical
+inference footprint is 1.5–2× it.
 
 The 15B model is **out of reach for typical desktop GPUs**. A simple
 "weights in FP16" calculation:
@@ -68,9 +84,17 @@ RTX 3090, 16 GB workstation cards with some pruning).
    - Wrap the load + forward in `try/except` so an OOM on one size
      doesn't abort the whole sweep.
 3. Print a comparison table at the end for everything that fit.
-4. Attempt to load the 15B model with a try/except and a single
-   1-token forward pass, reporting the failure mode (OOM, missing
-   weights, etc).
+4. Handle the 15B model — but **guard it before you call it**, then attempt a
+   single 1-token forward pass if the guard passes.
+
+> **Warning:** a bare `try/except` around `from_pretrained` is not a guard. It
+> downloads **~60 GB across seven shards** *before* it can possibly raise an
+> out-of-memory error, because the weights are fetched first; on CPU it may
+> never raise `OutOfMemoryError` at all and will simply swap for hours. The
+> reference solution therefore requires an explicit opt-in
+> (`ESM_TRY_15B=1`) and checks free disk and free VRAM
+> (`torch.cuda.mem_get_info()`) before touching the network. Skipping loudly,
+> with the reason, teaches the same lesson for free.
 
 ## Sequence
 
@@ -95,22 +119,22 @@ ESM-2 model size reference
   facebook/esm2_t48_15B_UR50D          15 B   5120        ~30 GB
 
 Loading facebook/esm2_t6_8M_UR50D ...
-  Parameters: 7,840,737
+  Parameters: 7,840,842
   Forward time (best of 3): 0.0123 s
   Masked position 15 top-1: K  p=0.1547
 
 Loading facebook/esm2_t12_35M_UR50D ...
-  Parameters: 33,665,889
+  Parameters: 33,994,018
   Forward time (best of 3): 0.0184 s
   Masked position 15 top-1: L  p=0.2731
 
 Loading facebook/esm2_t30_150M_UR50D ...
-  Parameters: 148,796,673
+  Parameters: 148,797,274
   Forward time (best of 3): 0.0312 s
   Masked position 15 top-1: W  p=0.5104
 
 Loading facebook/esm2_t33_650M_UR50D ...
-  Parameters: 651,765,424
+  Parameters: 652,357,590
   Forward time (best of 3): 0.0521 s
   Masked position 15 top-1: W  p=0.7421
 
@@ -127,9 +151,8 @@ Comparison
   650M     W       0.7421     0.0521
   3B       W       0.8612     0.1184
 
-Attempting to load facebook/esm2_t48_15B_UR50D (likely to fail) ...
-  15B load failed: OutOfMemoryError
-  This is expected on most desktop GPUs (15B needs ~30 GB VRAM).
+Skipping facebook/esm2_t48_15B_UR50D (set ESM_TRY_15B=1 to attempt it).
+  It needs a ~60 GB download and ~30 GB of VRAM in FP16.
 ```
 
 (Numbers vary; this is what a successful run looks like, not what the
@@ -150,10 +173,12 @@ scaling-wall story and the modern alternatives.
 
 ## What you should learn
 
-- **Scale matters, monotonically.** Inference quality on biologically
-  meaningful tasks is a smooth function of parameter count, all the
-  way up to 15B. There's no "diminishing returns at 650M" point —
-  bigger keeps being better, just at higher VRAM cost.
+- **Scale improves the pretraining objective monotonically** — masked-token
+  prediction, contact precision and structure emergence all rise smoothly from
+  8 M to 15 B. **Downstream transfer and zero-shot fitness do not.** On
+  ProteinGym, ESM-2 650 M (Spearman 0.414) is at or above 3 B (0.406). Hold both
+  facts: the curve you are about to measure is real, and it is not the curve
+  that matters for most applications. Module 23 is the whole argument.
 - **VRAM dominates the practical model choice.** Most users never run
   15B. 650M is the sweet spot for desktop GPUs; 3B for serious
   workstations; 15B for institutional clusters.

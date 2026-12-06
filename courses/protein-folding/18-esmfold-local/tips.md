@@ -21,7 +21,7 @@ if device == "cuda":
 load_time = time.perf_counter() - t0
 ```
 
-The first load downloads ~10-13 GB of weights from the HuggingFace
+The first load downloads an 8.44 GB checkpoint of weights from the HuggingFace
 hub. Be patient; it's a one-time cost cached under
 `~/.cache/huggingface/`.
 
@@ -114,7 +114,7 @@ into.
 - **Lin et al, 2023** — *Evolutionary-scale prediction of atomic-level protein structure* — [https://www.science.org/doi/10.1126/science.ade2574](https://www.science.org/doi/10.1126/science.ade2574). The ESMFold paper. Section 4 covers the structure module architecture and pLDDT calibration.
 - **HuggingFace `facebook/esmfold_v1`** — [https://huggingface.co/facebook/esmfold_v1](https://huggingface.co/facebook/esmfold_v1). Model card with example code, weights, and the underlying `EsmForProteinFolding` API reference.
 - **HuggingFace ESMFold blog post** — [https://huggingface.co/blog/deep-learning-with-proteins](https://huggingface.co/blog/deep-learning-with-proteins). Walkthrough of running ESMFold + ESM-2 from the `transformers` library.
-- **`fair-esm` ESMFold examples** — [https://github.com/facebookresearch/esm/tree/main/scripts/esmfold](https://github.com/facebookresearch/esm/tree/main/scripts/esmfold). Original FAIR scripts for batch inference, multi-chain folding, and confidence analysis. (`fair-esm[esmfold]` install requires openfold and can be fragile; the HF port above is easier in most environments.)
+- **`fair-esm` ESMFold script** — [https://github.com/facebookresearch/esm/blob/main/scripts/fold.py](https://github.com/facebookresearch/esm/blob/main/scripts/fold.py). The original FAIR batch-inference script. Two caveats: Meta **archived** this repository in August 2024, so it receives no fixes, and `fair-esm[esmfold]` needs openfold and is fragile to install. The HuggingFace port above is the maintained path.
 - **PyMOL** — [https://pymol.org/](https://pymol.org/). The standard structure visualisation tool. Free for non-commercial use.
 - **NGL viewer** — [http://nglviewer.org/](http://nglviewer.org/). Browser-based 3-D structure viewer; handles ESMFold PDBs directly.
 - **Mariani et al, 2013** — *lDDT: a local superposition-free score for comparing protein structures and models using distance difference tests* — [https://academic.oup.com/bioinformatics/article/29/21/2722/195896](https://academic.oup.com/bioinformatics/article/29/21/2722/195896). The original lDDT paper that pLDDT predicts.
@@ -127,13 +127,18 @@ into.
 2. **Try the HBB fragment** from module 12. Compare the predicted
    structure to the MB fragment — both should fold into similar
    helices.
-3. **Try a longer sequence.** Take the full 154-residue myoglobin
-   from module 5 and see how memory and time scale. You'll likely
-   need `chunk_size=64` or `32`.
-4. **Compare with a real PDB.** Download the experimental myoglobin
-   structure (PDB id `1MBN`), align with ESMFold's prediction (e.g.
-   in PyMOL: `align prediction, 1mbn`), and report the RMSD.
-   Should be 1-2 Å for a confident prediction.
+3. **Try a longer sequence.** Take the full 154-residue human myoglobin from
+   module 5 and watch memory and time scale. You will likely need
+   `chunk_size=64` or `32`.
+4. **Compare with a real PDB.** Align your prediction against an experimental
+   structure in PyMOL (`align prediction, 1mbn`) and report the RMSD — 1–2 Å
+   for a confident prediction.
+
+   **Pitfall:** `1MBN` is **sperm whale** myoglobin, 153 residues, not the
+   154-residue human sequence module 5 uses. They are close homologues and the
+   alignment will work, but the RMSD you get is between two different proteins.
+   For a like-for-like comparison use a human myoglobin entry, or at least say
+   which species you folded.
 
 Next module: structure quality metrics — RMSD, TM-score, lDDT — to
 quantify how close two predicted/experimental structures are.

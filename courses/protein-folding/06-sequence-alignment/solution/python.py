@@ -13,9 +13,10 @@ def main() -> None:
     aligner = Align.PairwiseAligner()
     aligner.mode = "global"
     aligner.substitution_matrix = substitution_matrices.load("BLOSUM62")
-    # PairwiseAligner's gap-score defaults are 0 (free gaps), which produces
-    # nonsense alignments. -10 / -1 is the canonical BLAST-style choice for
-    # BLOSUM62 and yields a single optimal alignment for this pair.
+    # PairwiseAligner's gap-score defaults are weak and version-dependent
+    # (0 -- free gaps -- through Biopython 1.85, -1 from 1.86), so set them
+    # explicitly. -10 / -1 is the common textbook pairing for BLOSUM62 and
+    # yields a single optimal alignment for this pair.
     aligner.open_gap_score = -10
     aligner.extend_gap_score = -1
 

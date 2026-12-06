@@ -1,17 +1,44 @@
-## Goal
+Everything so far has run one direction: sequence in, structure out. This
+module turns the arrow around, which is the direction that lets you *make*
+things rather than merely look at them.
 
-Run **inverse folding** on a small protein backbone: given a fixed
-3-D structure (just the backbone atoms — N, CA, C, O), generate
-candidate amino acid sequences that should fold into roughly the
-same shape. Print each candidate's per-residue log-probability sum
-and its **recovery** (percent identity to the wild-type sequence).
+And the model that does it is 1.7 million parameters — four orders of magnitude
+smaller than ESM-2 650M, and it beat thirty years of physics-based design
+software by twenty points. Worth sitting with for a moment.
 
-This is the **other half** of the protein-folding pipeline. Modules
-11-18 went `sequence -> structure`. ProteinMPNN goes
-`structure -> sequence`. Together they let you **redesign** a
-protein: take a structure you like, generate sequences that should
-fold into it, score them with ESM-2 PLL (module 20), and pick the
-best for wet-lab validation.
+## What to build
+
+Run **inverse folding** on a small backbone: given fixed 3-D coordinates for
+N, CA, C and O only, generate candidate sequences that should fold into roughly
+that shape. Print each candidate's summed per-residue log-probability and its
+**recovery** — percent identity to the wild-type sequence.
+
+Modules 11–18 went `sequence → structure`. This goes `structure → sequence`.
+Together they let you **redesign** a protein: take a shape you like, generate
+sequences for it, score them with module 20's PLL, and pick what goes to the
+bench.
+
+![Ribbon view of lysozyme, a mixed alpha-beta fold with four disulfide bridges](/courses/protein-folding/lysozyme-1lyz.png)
+
+*Inverse folding starts from a backbone like this one and asks which sequences
+are compatible with the shape. Structure image from PDBe/RCSB PDB, PDB ID
+`1LYZ`.*
+
+## What the real model sees
+
+Two design decisions carry most of ProteinMPNN's behaviour, and the figure is
+both of them:
+
+![Two panels. Left, a synthetic sixty-residue alpha-carbon trace with every residue joined to its six nearest neighbours in space by faint grey edges, showing that the input is a spatial graph rather than a chain. Right, a bar chart of a random decoding order over twenty-four positions, with an explanation that randomising the order is what allows any subset of positions to be held fixed.](/courses/protein-folding/21-proteinmpnn.svg)
+
+The encoder sees a **k-nearest-neighbour graph in space**, and its edges carry
+geometry — distances and orientations — not residue identities. It structurally
+cannot cheat by reading the original sequence, because the original sequence is
+not in the input.
+
+The decoder uses a **random decoding order**, resampled every run. That is the
+paper's key idea and the reason the same trained model can do partial redesign,
+fixed-position design and symmetric multi-chain design. Theory.md explains why.
 
 ![Lysozyme structure, PDB ID 1LYZ](/courses/protein-folding/lysozyme-1lyz.png)
 
@@ -31,15 +58,22 @@ PDB ID `1LYZ`.*
 
   ```bash
   git clone https://github.com/dauparas/ProteinMPNN
-  cd ProteinMPNN
-  pip install -e .
-  # Or (sometimes works):
-  # pip install git+https://github.com/dauparas/ProteinMPNN
+  python ProteinMPNN/protein_mpnn_run.py --help
   ```
 
-  ProteinMPNN's repo isn't a polished pip package; expect minor
-  surgery. If you can't get it installed in your environment, use
-  the **stub fallback** in the starter (described below).
+  **Pitfall:** there is no `pip install`. The repository has no `setup.py` and
+  no `pyproject.toml` — it is not a package, and both `pip install -e .` and
+  `pip install git+...` will fail. You clone it and run
+  `protein_mpnn_run.py` directly, which is what the README says.
+
+  It is **MIT-licensed** and ships weights trained at four backbone-noise
+  levels (0.02, 0.10, 0.20 and 0.30 Å) plus a `soluble_model_weights/`
+  directory. The noise level is a real knob: more training noise gives you a
+  model more tolerant of imperfect backbones, which matters when the backbone
+  came out of a generative model rather than a crystal.
+
+  If you cannot get it running, the **stub fallback** in the starter exercises
+  the same data flow.
 
 - **Inputs**: a small PDB structure (we embed a 12-residue toy
   backbone in the script) and a wild-type reference sequence.
@@ -57,10 +91,12 @@ the script falls back to a **stub** that simulates the inverse-folding flow:
    log-probability.
 4. Report the candidate, its log-prob, and its recovery to WT.
 
-The stub doesn't predict real backbones-to-sequences — it's purely
-for letting you exercise the data flow. The real ProteinMPNN's
-recovery on average across the PDB is ~50 %; the stub deliberately
-hovers around 30-50 % to mimic that range.
+The stub does not predict sequences from backbones — it exists so you can
+exercise the data flow. Real ProteinMPNN recovers **52.4 %** of native residues
+on 402 monomer backbones, against Rosetta's 32.9 %. The stub is nowhere near
+that — with the default bias it recovers roughly 20 % on average, against the
+5 % you would get from uniform sampling. It is a data-flow exercise, not a
+model.
 
 ## What you should produce
 
@@ -70,16 +106,19 @@ Backbone: 12 residues (chain A)
 Wild-type sequence: MAEGLKWIVASR
 
 Sampling 5 candidates at temperature = 1.0 ...
-  1. MAEGLKWIVASR  log_prob = -3.142   recovery = 12/12 (100.0%)
-  2. MAEGLKHIVASA  log_prob = -8.917   recovery = 10/12 ( 83.3%)
-  3. NAEGAKHIIASR  log_prob = -14.583  recovery =  7/12 ( 58.3%)
-  4. ...
-  5. ...
+  1. AAARGKWILALT  log_prob = -22.039  recovery =  5/12 ( 41.7%)
+  2. NMPSHEWYSRVQ  log_prob = -28.316  recovery =  1/12 (  8.3%)
+  3. IGQSYQWCIMGC  log_prob = -25.128  recovery =  1/12 (  8.3%)
+  4. AGIGQFEVVTGL  log_prob = -33.344  recovery =  2/12 ( 16.7%)
+  5. SIGMMYWVVKGR  log_prob = -21.485  recovery =  3/12 ( 25.0%)
 ```
 
-Exact numbers depend on the stub's random draws (we seed numpy for
-reproducibility within a single run). The platform does **not**
-grade exact values — `expected_output` is omitted.
+Those are the reference solution's exact numbers — the stub seeds NumPy per
+sample, so it is deterministic. Your own implementation will differ, because
+the sequences depend on how many draws you take and in what order. The platform
+does **not** grade exact values; `expected_output` is omitted. What should match
+is the *shape*: recovery well above the 5 % you would get by chance, well below
+100 %, and log-probabilities becoming more negative as recovery falls.
 
 ## Things to read off the output
 

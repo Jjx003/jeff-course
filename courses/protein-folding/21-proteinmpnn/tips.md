@@ -48,8 +48,8 @@ Notes:
 
 - We use `default_rng` for clean per-sample seeding.
 - `wt_bias = 2.0` makes the WT residue's logit 2 units higher than
-  the noise; this gives ~30-50 % recovery on average, which mimics
-  real ProteinMPNN behaviour.
+  the noise; against $\mathcal{N}(0, 1.5^2)$ logits that lifts recovery
+  to roughly 20 % on average — above chance, far below the real model.
 - The temperature parameter scales the logits before softmax;
   higher = more diverse, lower = more peaked.
 
@@ -103,20 +103,22 @@ your environment.
   PDB string is malformed.
 - All 5 sampled sequences should have the same length (12) as the
   WT.
-- With `wt_bias=2.0`, recovery should average 30-50 % across
-  samples. If you see 0 % across the board, your bias term has the
-  wrong sign or is being overwritten.
-- Total log-probability should be in the range $-1$ to $-30$ for a
-  12-residue sequence at $\tau=1.0$. If you're seeing $-300$, you
-  likely forgot to softmax (you're using raw logits).
+- With `wt_bias=2.0`, recovery should average somewhere around 20 % across
+  samples, with a lot of scatter between them — clearly above the 5 % that
+  uniform sampling gives, and nowhere near the real model's 52.4 %. If you
+  see 0 % across the board, your bias term has the wrong sign or is being
+  overwritten; if you see 100 %, it is being applied far too strongly.
+- Total log-probability should land roughly between $-20$ and $-35$ for a
+  12-residue sequence at $\tau = 1.0$. If you are seeing $-300$ you have
+  forgotten the softmax and are summing raw logits.
 
 ## Going deeper
 
 - **Dauparas et al, 2022** — *Robust deep learning–based protein sequence design using ProteinMPNN* — [https://www.science.org/doi/10.1126/science.add2187](https://www.science.org/doi/10.1126/science.add2187). The original ProteinMPNN paper. Includes recovery, expression, and de novo binder benchmarks.
-- **Hsu et al, 2022** — *Learning inverse folding from millions of predicted structures* — [https://www.biorxiv.org/content/10.1101/2022.04.10.487779](https://www.biorxiv.org/content/10.1101/2022.04.10.487779). The ESM-IF1 paper. Argues for transformer-based inverse folding scaled with AlphaFold-augmented training data.
+- **Hsu et al, 2022** — *Learning inverse folding from millions of predicted structures* — ICML 2022, PMLR 162 — [https://proceedings.mlr.press/v162/hsu22a.html](https://proceedings.mlr.press/v162/hsu22a.html). The ESM-IF1 paper. Argues for transformer-based inverse folding scaled with AlphaFold-augmented training data.
 - **Watson et al, 2023** — *De novo design of protein structure and function with RFdiffusion* — [https://www.nature.com/articles/s41586-023-06415-8](https://www.nature.com/articles/s41586-023-06415-8). RFdiffusion for backbone *generation*; pairs with ProteinMPNN for sequence design.
-- **Verkuil et al, 2022** — *Language models generalize beyond natural proteins* — [https://www.biorxiv.org/content/10.1101/2022.12.21.521521v1](https://www.biorxiv.org/content/10.1101/2022.12.21.521521v1). De novo design via ESM-IF1.
-- **AlphaFold3 paper** — *Accurate structure prediction of biomolecular interactions with AlphaFold 3* — [https://www.nature.com/articles/s41586-024-07487-w](https://www.nature.com/articles/s41586-024-07487-w). AlphaFold3 includes natively inverse-folding inference.
+- **Verkuil et al, 2022** — *Language models generalize beyond natural proteins* — [https://www.biorxiv.org/content/10.1101/2022.12.21.521521v1](https://www.biorxiv.org/content/10.1101/2022.12.21.521521v1). Fixed-backbone design and unconstrained de novo generation using **ESM2 alone** — a sequence-only language model with no structural training. That is the paper's whole thesis, and it is a striking counterpoint to this module.
+- **Dauparas et al., 2025** — *Atomic context-conditioned protein sequence design using LigandMPNN*, *Nature Methods* — [https://www.nature.com/articles/s41592-025-02626-1](https://www.nature.com/articles/s41592-025-02626-1). The ligand-, nucleotide- and metal-aware successor, and the tool to reach for when the binding partner is the point. **Not** AlphaFold3: as theory.md sets out, AF3 is a forward-folding model with no sequence-design mode.
 - **ProteinMPNN repo** — [https://github.com/dauparas/ProteinMPNN](https://github.com/dauparas/ProteinMPNN). Reference implementation; the README has install + usage instructions, and `examples/` has end-to-end scripts.
 
 ## Things to try after

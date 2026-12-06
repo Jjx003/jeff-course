@@ -1,141 +1,126 @@
-## CASP scoring metrics in a bit more detail
+## The metrics, briefly
 
-CASP has a few standard metrics. You'll see them in papers.
+Module 19 derives these properly and makes you implement them. This is enough to
+read a CASP table.
 
-**GDT_TS** (Global Distance Test, Total Score) — the average percentage of
-residues that, after optimal superposition, have their alpha carbons
-within $1$, $2$, $4$, and $8\ \text{Å}$ of the true position. The
-canonical "headline number". Range: 0–100.
+**GDT_TS** (Global Distance Test, Total Score) — after optimal superposition, the
+average of the percentages of residues whose alpha carbons fall within 1, 2, 4 and
+8 Å of the truth. Range 0–100.
 
-$$\text{GDT\_TS} = \frac{1}{4}\sum_{c \in \{1, 2, 4, 8\}} \%(\text{CA within } c\ \text{Å})$$
+$$\text{GDT\_TS} = \frac{1}{4}\sum_{c \in \{1, 2, 4, 8\}} \%(\text{C}\alpha \text{ within } c\ \text{Å})$$
 
-**TM-score** (Template Modelling score) — a length-normalised structural
-similarity score. Range: 0–1.
-
-- $\text{TM-score} < 0.17$: random.
-- $0.5 \le \text{TM-score}$: same fold.
-- $\text{TM-score} \ge 0.9$: experimental-quality match.
+**TM-score** — a length-normalised similarity, range 0–1. Below 0.17 is what two
+random structures score; 0.5 or above conventionally means "the same fold".
 
 $$
 \text{TM-score} = \max_{\text{align}} \left[ \frac{1}{L_{\text{ref}}}
 \sum_{i \in \text{aligned}} \frac{1}{1 + (d_i / d_0)^2} \right]
 $$
 
-where $d_i$ is the per-residue distance after superposition and $d_0$ is
-a length-dependent scale factor.
+with $d_0$ a length-dependent scale factor. That factor is the entire reason the
+metric exists, and module 19 has the figure.
 
-**lDDT** (local Distance Difference Test) — a *local* score that doesn't
-require global superposition. Compares pairwise distances within a small
-window. Robust to domain motions. Range: 0–100.
+**lDDT** (local Distance Difference Test) — a *local* score needing no
+superposition at all: it compares pairwise distances within a neighbourhood.
+Robust to domain motion, which turns out to matter enormously. Range 0–100.
 
-**pLDDT** — the *predicted* lDDT, output by AlphaFold2 and ESMFold per
-residue as a confidence estimate. We use it in module 19.
+**pLDDT** — the model's *predicted* lDDT, emitted per residue by AlphaFold2 and
+ESMFold as a confidence estimate. Module 19 uses it.
 
-## Co-evolution: the pre-AlphaFold deep insight
+## Co-evolution: the idea AlphaFold2 industrialised
 
-The conceptual ancestor of AlphaFold2's MSA stack is **co-evolutionary
-analysis**, which was the dominant pre-AlphaFold approach (and is still
-the source of most of AlphaFold2's predictive power).
+The conceptual ancestor of the Evoformer is **co-evolutionary analysis**, and it
+is worth understanding properly because AlphaFold2 is best read as a learned
+version of it.
 
-The intuition: when two residues are in direct physical contact in the
-folded structure, a destabilising mutation at one position is often
-"rescued" by a compensating mutation at the other. Over evolutionary time,
-this leaves a statistical signature in the MSA: the two columns are
-*correlated*.
+**Intuition:** two residues in physical contact constrain each other. A
+destabilising mutation at one position is often rescued by a compensating mutation
+at the other, so over evolutionary time the two alignment columns become
+statistically dependent. Find the dependent column pairs and you have found the
+contacts.
 
-But raw column-pair correlations are very noisy — they pick up indirect
-correlations (A correlates with B, B correlates with C, so A appears to
-correlate with C even though A and C aren't in contact). The methods that
-worked were those that fitted a **global statistical model** to the MSA
-and read off the "direct" couplings between columns:
+The catch — and the reason this took twenty years to work — is that raw column
+correlations are dominated by *indirect* effects. If A touches B and B touches C,
+then A and C will appear correlated even though they are nowhere near each other
+in space. Transitivity swamps the signal.
 
-- **Direct Coupling Analysis (DCA)** — fits a Potts model (pairwise
-  exponential-family distribution over the MSA) and uses the inverse
-  correlation matrix as a contact predictor.
-- **PSICOV** — similar idea with a sparse-precision regulariser.
-- **GREMLIN** — same idea, $L_1$-regularised pseudo-likelihood fit.
-- **EVfold** (Sander lab) — couples this to fold-prediction with the
-  predicted contacts as constraints.
+The methods that worked all fit a **global** statistical model to the alignment
+and read off the direct couplings:
 
-These methods worked surprisingly well — they could fold small proteins
-from sequence alone in the early 2010s. But they required *deep* MSAs
-(thousands of homologs) to work well, which excludes most novel proteins.
+- **Direct Coupling Analysis (DCA)** fits a Potts model — a pairwise
+  exponential-family distribution over alignment columns — and takes the coupling
+  matrix as the contact prediction.
+- **PSICOV** does the same with a sparse-precision-matrix regulariser.
+- **GREMLIN** uses an $L_1$-regularised pseudo-likelihood fit.
+- **EVfold** wires the predicted contacts into a folding routine as restraints.
 
-AlphaFold2 takes this Potts-model perspective and replaces the
-hand-engineered statistical model with a learned transformer. The
-**Evoformer** does essentially the same job as DCA, but with billions of
-parameters and an end-to-end training objective. The performance jump
-came partly from MSAs (already a known trick) and partly from finally
-having the right neural architecture.
+These genuinely folded small proteins from sequence alone in the early 2010s. Their
+limitation was data: they need *thousands* of homologues to fit the couplings, which
+rules out most novel proteins and most designed ones.
+
+**Key idea:** AlphaFold2 keeps the Potts-model perspective and throws away the
+hand-specified statistical model. The Evoformer does the same job as DCA — turn
+alignment statistics into pairwise geometry — with a learned, end-to-end-trained
+architecture. The jump came partly from MSAs, which were already a known trick, and
+partly from finally having the right architecture to consume them.
 
 ## RoseTTAFold and the open-source response
 
-In 2021, the **Baker lab** at the University of Washington released
-**RoseTTAFold**, an architecturally similar (three-track network with
-sequence, MSA, and 2D distance representations) but smaller, open-source
-model. RoseTTAFold isn't quite as accurate as AlphaFold2, but the source
-code and weights were available from day one, which catalysed the
-open-source protein ML ecosystem.
+In 2021 the **Baker lab** released **RoseTTAFold**: architecturally similar in
+spirit — a three-track network carrying sequence, MSA and 2-D distance
+representations — smaller, somewhat less accurate, and open from day one. That
+last part mattered more than the accuracy gap. It is the reason there was an
+open-source protein ML ecosystem at all in 2021–22, and the lineage runs directly
+to RFdiffusion and everything in module 24.
 
-David Baker shared the 2024 Nobel Prize with Hassabis and Jumper, partly
-for RoseTTAFold and partly for his decades of work on Rosetta-based
-protein design (ProteinMPNN, RFdiffusion — both of which we'll meet in
-Part 5).
+## The bias in every training set
 
-## The Anfinsen-style training-set caveat
+Every ML structure predictor is trained on the PDB, and the PDB is a biased sample
+of protein space:
 
-Every ML structure prediction model is trained on the PDB. The PDB is
-heavily biased:
+- Toward proteins that **crystallise well** — rigid, soluble, globular.
+- Toward **single domains**, because whole multi-domain proteins often will not
+  crystallise.
+- Toward the **medically and industrially interesting** — disease targets,
+  well-studied enzymes.
+- Away from **disordered**, **membrane-embedded** and **transient-complex**
+  proteins.
 
-- Toward proteins that **crystallise well** — typically rigid, soluble,
-  globular.
-- Toward **single-domain** examples — most multi-domain proteins won't
-  crystallise as a whole.
-- Toward **medically or industrially relevant** proteins — disease
-  targets, well-studied enzymes.
-- Away from **disordered**, **membrane-embedded**, and **transient
-  complex** proteins.
+**Pitfall:** models are most reliable exactly where the data is thickest, and the
+confidence score does not fully compensate. A confident-looking prediction for a
+membrane protein or a transient complex deserves more scepticism than the same
+score on a soluble enzyme. Membrane proteins in particular remain
+under-represented; AlphaFold2 nonetheless does reasonably on many of them, which
+is a happier outcome than the data distribution would predict.
 
-This bias means the models do best on what they were trained on (small
-globular soluble proteins) and progressively worse on harder cases.
-Membrane proteins were a known weakness until AlphaFold-Multimer added
-substantial data; ESM3 explicitly trains on a much broader structural
-distribution.
+## "Solved" — with six asterisks
 
-## Critical caveats around "the problem is solved"
+The shorthand is useful and the press release was an oversimplification. Still
+open:
 
-The headline "AlphaFold2 solved protein folding" is a useful shorthand
-but it's also a press-release oversimplification. Things still not solved:
+- **Conformational change.** You get one static structure. Real proteins move, and
+  for many of them the motion *is* the function.
+- **Disorder.** AlphaFold2 honestly reports low confidence and gives you nothing
+  usable in its place — no ensemble, no distribution.
+- **Assemblies and stoichiometry.** AlphaFold-Multimer and AlphaFold3 improved
+  this substantially and did not close it; CASP16's assessors called complex
+  prediction "an unsolved challenge".
+- **Small molecules.** AlphaFold3 and the open co-folding models made this a real
+  capability, and module 24 covers the serious caveat that came with it.
+- **Design.** Given a target shape, produce a sequence that folds into it. This is
+  a different problem, and it is what ProteinMPNN, RFdiffusion and ESM3 are for.
+- **Function.** Knowing the shape does not tell you what the protein does. This is
+  where multimodal models start to earn their keep.
 
-- **Multi-domain conformational change.** AlphaFold2 gives you one
-  static structure. Real proteins move.
-- **Intrinsically disordered regions.** AlphaFold2 honestly predicts
-  "low confidence" but doesn't give you a useful ensemble.
-- **Multi-chain assemblies and complex stoichiometries.** AlphaFold-
-  Multimer / AlphaFold3 improve this but it's far from solved.
-- **Protein–small-molecule interactions.** AlphaFold3 added some ligand
-  support; this is the new frontier.
-- **Designability** — given a target structure, generate a sequence that
-  will fold into it. AlphaFold2 doesn't do this directly; ProteinMPNN,
-  RFdiffusion, ESM3 do (with various trade-offs).
-- **Function prediction** — knowing the structure doesn't always tell
-  you what the protein does. This is where multimodal models like ESM3
-  start to help.
+**Key idea:** the folding problem is solved enough that "what shape is this
+protein?" is no longer the central question of computational biology. The central
+questions now are dynamics, design and function — which is exactly the shape of
+the second half of this course.
 
-The folding problem is solved enough that "what is this protein's
-structure?" is no longer the central question of computational biology.
-The central questions now are about dynamics, design, and function.
+## What each part of the course assumes from here
 
-## Why this matters for the rest of the course
-
-Almost every module from here on assumes some part of this story:
-
-- Modules 5–8 use **Biopython** to manipulate sequences and structures
-  — the lingua franca of computational biology since long before
-  AlphaFold.
-- Modules 9–14 build up to **ESM-2 and ESM3** — the protein language
-  models that replaced MSAs.
-- Modules 15–17 do the AlphaFold2 internals in detail — the MSA
-  representation, the Evoformer block, and the outer-product-mean trick.
-- Modules 20–22 cover **protein design and lead optimisation** — what
-  comes after structure prediction.
+- Modules 5–8: **Biopython**, the lingua franca of computational biology since
+  long before any of this.
+- Modules 9–14: **ESM-2 and ESM3** — the language models that replaced alignments.
+- Modules 15–17: AlphaFold2's internals, and ESMFold's argument against them.
+- Modules 20–24: **design and lead optimisation** — what happens after prediction.

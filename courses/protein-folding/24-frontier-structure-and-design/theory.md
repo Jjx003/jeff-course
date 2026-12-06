@@ -4,8 +4,11 @@ AlphaFold2's structure module produced coordinates by composing
 SE(3)-equivariant frame transformations: at each residue, the network
 emits an affine transform (a rotation and translation), and successive
 layers compose those transforms to build a chain. Side chains were
-parameterised separately as torsion angles around each carbon-carbon
-bond.
+parameterised separately as torsion angles $\chi_1$–$\chi_4$ about the
+rotatable side-chain bonds — not all of which are carbon–carbon; methionine's
+$\chi_3$ turns about a C–S bond, and serine and threonine rotamers involve
+oxygen. AF2 predicts seven torsions in total: $\omega$, $\varphi$, $\psi$ and
+$\chi_1$ through $\chi_4$.
 
 That design works beautifully for proteins, because proteins are chains
 of amino-acid frames with well-defined torsion topology. It does *not*
@@ -28,9 +31,14 @@ objective is the standard denoising loss:
 
 $$\mathcal{L} = \mathbb{E}_{t, \boldsymbol{\epsilon}}\, \lVert \hat{\mathbf{x}}_\theta(\mathbf{x}_t, t, \mathbf{z}) - \mathbf{x}_0 \rVert^2$$
 
-At inference time the model starts from pure Gaussian noise and runs a
-small number of denoising steps (typically ~20 in AF3 / Boltz-2),
-conditioning each step on $\mathbf{z}$.
+At inference the model starts from pure Gaussian noise and runs **200**
+denoising steps, conditioning each on $\mathbf{z}$. AF3's sample-diffusion
+default is 200 (Algorithm 18), and Boltz likewise defaults to 200.
+
+**Pitfall:** you will see ~20 quoted for this, including in earlier versions of
+this course. Twenty is the **training-time mini-rollout** used to train the
+confidence head, not the inference cost. Getting it wrong makes AF3's
+generation look an order of magnitude cheaper than it is.
 
 The crucial property is that the denoiser doesn't need to know anything
 about chain topology or torsion angles. As long as the training data
@@ -39,7 +47,7 @@ ligand, ion, modified residue), the same denoiser handles them all.
 That is what lets AF3 predict heterogeneous complexes with one
 mechanism instead of bolting on chemistry-specific heads.
 
-## Why the Pairformer can drop column attention
+## Why AF3 can drop column attention
 
 Module 15 introduced column attention as the channel through which
 *co-evolutionary signal* flows: by attending across the $S$ sequences
@@ -64,10 +72,17 @@ co-evolutionary signal is weaker, and the bias-pair-attention channel
 attention's marginal contribution shrinks until it becomes worth
 removing.
 
-The net effect is a simpler trunk: row attention with pair bias plus
-MSA transition plus outer-product mean, no column attention. The
-Pairformer block is smaller and trains faster than the Evoformer block
-while producing a richer pair representation.
+The net effect is a trunk split in two. The MSA work that survives — outer
+product mean plus pair-weighted averaging, no column attention and no gated row
+attention — is confined to a shallow **4-block MSA module**, after which the MSA
+representation is thrown away. The **Pairformer** that follows carries no MSA
+representation at all: 48 blocks of triangle updates, triangle attention and
+single-attention-with-pair-bias over the single and pair representations only.
+
+**Pitfall:** the Pairformer is the *same depth* as the Evoformer — 48 blocks
+either way. It is a **simpler block**, not a shallower stack, and it is a
+mistake to picture it as an Evoformer with a thinner MSA stack bolted on. It has
+no MSA stack.
 
 ## A note on what diffusion is doing here
 
@@ -78,10 +93,10 @@ intuition applies to AF3's structure prediction with one twist — the
 content. The diffusion module is doing relatively gentle denoising on a
 well-conditioned distribution, not free generation from scratch.
 
-This is why AF3's diffusion module needs far fewer sampling steps than
-an image diffusion model (~20 vs ~1000): the pair representation pins
-down which residues should be close to which, so the denoiser only has
-to refine that into atomic positions.
+This is why AF3's diffusion module needs meaningfully fewer sampling steps than
+an image diffusion model — 200 against roughly 1000. The pair representation
+has already pinned down which residues are near which, so the denoiser only has
+to turn that into atomic positions rather than invent the content.
 
 When you flip the same machinery around to generate structures (as
 RFdiffusion3 does), you remove the strong conditioning and let the
@@ -103,9 +118,9 @@ geometry, and recovery shoots up.
 
 This is the same general lesson as module 23's scaling wall: **giving
 the model the right modality outperforms throwing more parameters at
-sequence-only training**. LigandMPNN is ~10× smaller than the biggest
-ESM-2 and doesn't need scaling to dominate the sequence-recovery
-benchmark on its target task.
+sequence-only training**. LigandMPNN is **2.62 M** parameters against ESM-2
+15 B — about **5,000× smaller** — and it does not need scaling to dominate the
+sequence-recovery benchmark on its own task.
 
 ## How the AF3 → RFdiffusion3 inversion works
 
@@ -135,8 +150,8 @@ toward a desired specification. The mechanism is the same.
 
 | Module | Successor | What changed |
 |---|---|---|
-| Module 15 (Evoformer) | AF3 Pairformer | No column attention; deeper pair stack |
-| Module 16 (outer product mean) | AF3 Pairformer | Still present, but with shallower MSA input |
+| Module 15 (Evoformer) | AF3 MSA module + Pairformer | No column attention; same 48-block depth, simpler block, no MSA in the Pairformer |
+| Module 16 (outer product mean) | AF3 MSA module | Still present, but confined to the 4-block MSA stage that runs before the MSA is discarded |
 | Module 17 / 18 (ESMFold) | Boltz-2 | Open AF3-class supersedes single-pass PLM folding for production |
 | Module 21 (ProteinMPNN) | LigandMPNN, SolubleMPNN | Ligand + metal aware; soluble-only training |
 | Module 22 (Cradle pipeline) | CRADLE-1 preprint, g-DPO paper | Same architecture, now peer-track-published |

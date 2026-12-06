@@ -1,83 +1,94 @@
 ## Hints
 
-1. Parse the embedded FASTA into a `MultipleSeqAlignment`:
+1. Parse into a `MultipleSeqAlignment`:
 
-```python
-from io import StringIO
-from Bio import AlignIO
-align = AlignIO.read(StringIO(MSA_FASTA), "fasta")
-n_seqs = len(align)
-n_cols = align.get_alignment_length()
-```
+   ```python
+   from io import StringIO
+   from Bio import AlignIO
+   align = AlignIO.read(StringIO(MSA_FASTA), "fasta")
+   n_seqs = len(align)
+   n_cols = align.get_alignment_length()
+   ```
 
-2. `align[:, i]` returns the residues at column `i` as a string. That
-   string is exactly what you want to feed into `Counter`.
+2. `align[:, i]` returns column `i` as a string — exactly what `Counter` wants:
 
-```python
-from collections import Counter
-column = align[:, i]              # e.g. 'VVMVVV'
-counts = Counter(column)
-```
+   ```python
+   from collections import Counter
+   column = align[:, i]      # e.g. 'VVMVVV'
+   counts = Counter(column)
+   ```
 
-3. Compute Shannon entropy in bits:
+3. Entropy in bits:
 
-```python
-import math
-N = n_seqs
-H = 0.0
-for residue, n in counts.items():
-    p = n / N
-    H -= p * math.log2(p)
-```
+   ```python
+   import math
+   H = -sum((n / n_seqs) * math.log2(n / n_seqs) for n in counts.values())
+   ```
 
-4. The most common residue is `counts.most_common(1)[0]` — a `(letter, count)`
-   tuple.
+4. `counts.most_common(1)[0]` gives the `(letter, count)` tuple.
 
-5. For the "top 5 most-conserved columns" line, keep a list of
-   `(entropy, col_idx, most_common_letter, most_common_count)` tuples,
-   sort by `(entropy, col_idx)`, and take the first five.
+5. For the top-5 list, collect
+   `(entropy, col_idx, letter, count)` tuples, sort by `(entropy, col_idx)`, and
+   take the first five.
 
-6. The exact formatting matters. The expected output uses
-   `Col {i:>2}  H={H:.4f}  most_common={letter} ({count}/{N})`. Pay
-   attention to:
-   - Right-align column index to width 2.
-   - Two spaces between `Col NN` and the `H=` field.
-   - Print entropy to 4 decimals.
+6. Formatting: `Col {i:>2}  H={H:.4f}  most_common={letter} ({count}/{N})`. Two
+   spaces between the column index and `H=`; entropy to four decimals; index
+   right-aligned to width two.
 
 ## Sanity checks
 
-- The 10 perfectly-conserved columns should have $H = 0$ exactly. If
-  yours says `0.0000` you're fine; if it says `nan` you forgot to skip
-  zero-probability terms (you can't take `log(0)` — but `Counter` only
-  contains residues that *do* appear, so this shouldn't be an issue
-  unless you explicitly iterate over all 20 amino acids).
-- Total information content $\sum_i (\log_2 20 - H_i) \approx 76$ bits
-  for this MSA. Don't print this; just a sanity check.
-- The top-5 conservation list should contain `L S D K V` in column-index
-  order: `1, 2, 5, 6, 9`. If you see `H W K V A` you're sorting only by
-  entropy and not breaking ties consistently — check your sort key.
+- The ten perfectly conserved columns should be exactly `0.0000`. A `nan` means
+  you iterated over all twenty amino acids and hit $\log 0$ — `Counter` only
+  holds residues that actually appear, so stick to it.
+- Total information content $\sum_i (\log_2 20 - H_i) \approx 78.5$ bits for this
+  alignment. Do not print it; use it as a check.
+- The top-5 list should be columns `1, 2, 5, 6, 9` carrying `L S D K V`. If you
+  get `H W K V A` you are sorting on entropy alone and not breaking ties on
+  column index.
+
+## Traps
+
+**Pitfall (ties are the interesting part of this exercise):** ten of twenty
+columns have entropy exactly zero, so "the five most conserved" is entirely
+determined by the tie-break. Sorting on a float and hoping is how you get a
+result that changes between Python versions. Sort on `(entropy, col_idx)`
+explicitly.
+
+**Pitfall (six sequences is not a sample):** a 5/1 split scores 0.65 bits, which
+sounds meaningfully different from 0, but with six sequences that is one dissenter.
+Real conservation analysis needs hundreds of *effective* sequences, and the word
+"effective" is doing work — see the reweighting note in theory.md.
 
 ## Going deeper
 
-- **HHblits** — [https://github.com/soedinglab/hh-suite](https://github.com/soedinglab/hh-suite). The most-used tool for building MSAs from a query against the UniRef HMM database. Output: a stockholm-format MSA you can convert to FASTA.
-- **jackhmmer** — [http://hmmer.org/](http://hmmer.org/). The canonical iterative HMM search tool. AlphaFold2's MSA pipeline uses it (alongside HHblits).
-- **MMseqs2** — [https://github.com/soedinglab/MMseqs2](https://github.com/soedinglab/MMseqs2). Massively faster than HHblits / jackhmmer, with similar recall. **ColabFold** uses MMseqs2 to build AlphaFold2-quality MSAs in seconds via [https://search.mmseqs.com/](https://search.mmseqs.com/).
-- **Schneider & Stephens 1990** — *Sequence logos: a new way to display consensus sequences*. The original paper introducing sequence logos and the bits-of-information formulation.
-- **PFAM** — [https://www.ebi.ac.uk/interpro/entry/pfam/](https://www.ebi.ac.uk/interpro/entry/pfam/). A curated database of pre-built MSAs for every known protein family. Each PFAM entry comes with a sequence logo computed from the family MSA.
+- [HHblits](https://github.com/soedinglab/hh-suite) — the quality bar for MSA
+  construction; emits Stockholm format, convertible to FASTA.
+- [jackhmmer / HMMER](http://hmmer.org/) — the canonical iterative HMM search,
+  and part of AlphaFold2's pipeline.
+- [MMseqs2](https://github.com/soedinglab/MMseqs2) — far faster at similar
+  recall. **ColabFold** uses it to build AlphaFold2-quality MSAs in seconds
+  through its hosted server at `api.colabfold.com`. That is an API endpoint,
+  not a web page — opening it in a browser gives you a 404, which is expected.
+  Drive it from the [ColabFold notebook](https://colab.research.google.com/github/sokrypton/ColabFold/blob/main/AlphaFold2.ipynb)
+  instead. This is the practical route if you want a real MSA today without
+  installing anything.
+- Schneider & Stephens, *Sequence logos: a new way to display consensus
+  sequences* (1990) — the origin of both the logo and the bits formulation.
+- [Pfam](https://www.ebi.ac.uk/interpro/entry/pfam/) — curated pre-built
+  alignments for every known protein family, each with its own logo.
 
-## Things to try after
+## Things to try once it passes
 
-After your output matches:
+1. Introduce a gap column — replace one residue per sequence with `-` — and see
+   what your entropy does with it. Then implement strategy 2 from theory.md and
+   compare.
+2. Compute the frequency-of-most-common-residue score and confirm it tracks
+   $-H$ closely here. The two diverge most for columns with three or more
+   equally frequent residues, which this tiny alignment does not contain.
+3. Pull the real globin seed alignment, Pfam `PF00042`, and run the same
+   computation over thousands of sequences. The conserved core — including the
+   `WGK` tryptophan from module 6 — shows up as a long low-entropy stretch, and
+   the contrast with the surface loops is much starker than anything six
+   sequences can show you.
 
-1. Add a synthetic gap column (replace one residue per sequence with
-   `-`) and observe how your entropy treats it. Compare strategies 1
-   and 2 from the theory.
-2. Compute the **frequency-of-most-common-residue** score and confirm
-   it correlates closely with $-H$ in this small MSA — they'd diverge
-   most for columns with three or more equally-frequent residues.
-3. Pull a real PFAM entry's seed alignment (e.g. the globin family
-   PF00042) and compute conservation across thousands of sequences. The
-   E-helix region you saw in module 6 should jump out as a long stretch
-   of low entropy.
-
-Next module: parsing real 3-D structures from PDB files.
+Next: parsing real three-dimensional structures out of PDB files.

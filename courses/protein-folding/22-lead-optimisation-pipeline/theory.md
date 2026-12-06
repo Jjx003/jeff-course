@@ -32,9 +32,14 @@ that depends only on $\pi_\theta$ and $\pi_\text{ref}$:
 
 $$\mathcal{L}_\text{DPO}(x_w, x_l) = -\log \sigma\!\left(\beta\!\left[\log \frac{\pi_\theta(x_w)}{\pi_\text{ref}(x_w)} - \log \frac{\pi_\theta(x_l)}{\pi_\text{ref}(x_l)}\right]\right)$$
 
-You can train this directly on preference pairs without a separate
-reward model. That's the DPO miracle: convex optimisation on an
-analytically-derived loss.
+You can train this directly on preference pairs, with no separate reward model
+and no PPO rollouts. That is the DPO result: one analytically derived
+supervised loss where there used to be a two-stage pipeline.
+
+**Pitfall:** it is sometimes described as "convex optimisation". The loss is
+convex in the implicit reward *differences*, which is what makes the derivation
+work — it is emphatically not convex in the network parameters $\theta$.
+Optimising it is ordinary non-convex training with all the usual hazards.
 
 ## Why g-DPO instead of plain DPO
 

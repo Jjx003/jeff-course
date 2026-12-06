@@ -98,10 +98,11 @@ for rank, (name, _) in enumerate(sorted(variants, key=lambda v: -scores[v[0]]), 
 
 ## CPU fallback
 
-ESM-2 650M on CPU at FP32 takes ~30 s per forward pass. For 5
-sequences × 30 positions = 150 forward passes, that's ~75 minutes.
-If you're CPU-only and patient, replace `model.half().to(device)`
-with `model.to(device)` (FP32 is more accurate on CPU).
+ESM-2 650M on CPU at FP32 takes roughly 1–2 s per forward pass for a
+30-residue sequence. Five sequences × 30 positions is 150 passes, so budget
+3–5 minutes. Replace `model.half().to(device)` with `model.to(device)` —
+FP32 is both more accurate and faster on CPU, since most CPUs have no FP16
+path.
 
 If you don't want to wait, switch the `CHECKPOINT` to
 `"facebook/esm2_t6_8M_UR50D"` (the smallest ESM-2, ~30 MB), which
@@ -126,10 +127,10 @@ window of learned co-evolution).
 
 ## Going deeper
 
-- **Meier et al, 2021** — *Language models enable zero-shot prediction of the effects of mutations on protein function* — [https://www.biorxiv.org/content/10.1101/2021.07.09.450648v1](https://www.biorxiv.org/content/10.1101/2021.07.09.450648v1). The ESM-1v paper. Establishes PLL as a zero-shot variant-effect predictor.
+- **Meier et al, 2021** — *Language models enable zero-shot prediction of the effects of mutations on protein function* — NeurIPS 2021 — [https://proceedings.neurips.cc/paper/2021/hash/f51338d736f95dd42427296047067694-Abstract.html](https://proceedings.neurips.cc/paper/2021/hash/f51338d736f95dd42427296047067694-Abstract.html). The ESM-1v paper. Establishes PLL as a zero-shot variant-effect predictor.
 - **Hopf et al, 2017** — *Mutation effects predicted from sequence co-variation* — [https://www.nature.com/articles/nbt.3769](https://www.nature.com/articles/nbt.3769). The EVmutation paper. The earlier MSA-based approach that PLL competes with.
 - **Riesselman et al, 2018** — *Deep generative models of genetic variation capture the effects of mutations* — [https://www.nature.com/articles/s41592-018-0138-4](https://www.nature.com/articles/s41592-018-0138-4). DeepSequence; per-protein VAEs as a fitness proxy.
-- **Wang & Cho, 2019** — *BERT has a Mouth, and It Must Speak: BERT as a Markov Random Field Language Model* — [https://aclanthology.org/W19-2304/](https://aclanthology.org/W19-2304/). Theoretical justification for PLL on MLMs.
+- **Wang & Cho, 2019** — *BERT has a Mouth, and It Must Speak: BERT as a Markov Random Field Language Model* — [https://aclanthology.org/W19-2304/](https://aclanthology.org/W19-2304/). The Markov-Random-Field reading of an MLM, often cited as a justification for PLL. Read it alongside Goyal et al., ICLR 2022 — [https://arxiv.org/abs/2106.02736](https://arxiv.org/abs/2106.02736) — which shows the MRF interpretation does not hold, so PLL rests on empirical performance rather than a convergence theorem. theory.md has the argument.
 - **ProteinGym benchmark** — [https://www.proteingym.org/](https://www.proteingym.org/). Standardised evaluation suite for variant-effect predictors. ESM-1v, ESM-2, ESM-IF1, AlphaFold2, etc all evaluated head-to-head.
 
 ## Things to try after
@@ -145,10 +146,13 @@ window of learned co-evolution).
    sequence and compute PLL. Compare $\Delta\text{PLL}$ to the sum
    of the individual deltas. The difference is a measure of
    epistasis (under PLL).
-4. **Cache WT logits.** For each single-point mutant, only the
-   masked position $i$ contributes a different log-probability —
-   the other 29 positions give the same value as WT. Implement the
-   one-shot version and compare runtime.
+4. **Implement the masked-marginal shortcut.** Mask position $i$ in the
+   wild-type sequence once and read $\log p(\text{mut}) - \log p(\text{wt})$
+   straight off that distribution. One forward pass per variant instead of $L$.
+   Compare both the runtime and the *scores* against full $\Delta$PLL — they
+   will not be identical, because the other positions' conditionals do shift
+   when the mutated residue is present. Measuring how much they shift is the
+   most instructive part of this exercise.
 5. **Random-subset masking.** Mask 10% of positions per forward
    pass, run 10 passes total. Compare to the strict per-position
    PLL. You should see most of the signal at a fraction of the

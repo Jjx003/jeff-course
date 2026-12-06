@@ -1,25 +1,26 @@
 ## Why does scale help?
 
-The empirical observation: bigger PLMs are better at almost
-everything. A diagonal sweep of MLM perplexity, contact-prediction
-accuracy, structure-prediction accuracy (for ESMFold), and zero-shot
-variant-effect prediction all show monotone improvement from 8M to
-15B parameters.
+The empirical observation, and it needs stating carefully: **masked-token
+prediction, contact precision and the structure sweep improve monotonically**
+from 8 M to 15 B parameters. Downstream transfer and zero-shot fitness
+prediction do not, and this module's own final section and all of module 23 are
+about that gap.
 
-The compressed-database analogy from module 10 gives a clean
-explanation: a model with more parameters can store more compressed
-patterns. With $4 d^2$ params per attention block (and 4-8 such blocks
-plus FFN per layer, multiplied by 30+ layers), the largest models can
-in principle memorise extremely fine-grained sequence patterns —
-specific motifs, family-specific co-evolutionary signals, even
-patterns specific to single Pfam clans.
+The compressed-database analogy from module 10 explains the part that does hold.
+More parameters store more compressed patterns. Each transformer layer has one
+multi-head attention block — about $4d^2$ parameters across all heads — plus one
+FFN at roughly $8d^2$, so parameters go up as depth times width squared. The
+largest models can in principle hold extremely fine-grained patterns: specific
+motifs, family-specific co-evolutionary signals, even structure particular to a
+single Pfam clan.
 
-The practical scaling law (Lin et al, 2023) for ESM-2 was something
-like: **MLM loss decreases as a power law in parameter count, with
-exponent ~0.07-0.10**. Each doubling of parameters cuts the loss by
-~5-7 %. That sounds modest, but it compounds over 11 doublings
-(8M → 15B) to halve the loss, and downstream task accuracies improve
-disproportionately at the tail.
+**Pitfall:** you will see the scaling stated as a power law with a fitted
+exponent. Lin et al. fit no such exponent, and the arithmetic does not support
+the version that circulates. The real numbers, stated plainly in the paper: the
+8 M model reaches perplexity **10.45**, the 15 B model **6.37**. In per-token
+cross-entropy that is $\ln 10.45 = 2.35$ falling to $\ln 6.37 = 1.85$ — about a
+**21 % reduction** across roughly eleven doublings. Real, steady, and nothing
+like a halving.
 
 ## VRAM requirements, in detail
 
@@ -42,19 +43,26 @@ $$\text{VRAM} \approx \underbrace{1.3\text{ GB}}_{\text{weights}} + \underbrace{
 
 The $O(L^2)$ attention term is the long-sequence killer.
 
+**Pitfall:** that 1.4 GB assumes all 33 layers' attention maps are held at once,
+which only happens if you ask for them (`output_attentions=True`). At plain
+inference they are transient — roughly 42 MB per layer, freed as you go — so the
+realistic peak is well under the figure above. Request the maps and you pay it.
+
 ## Quantisation for inference
 
-When you can't fit the FP16 model, INT8 quantisation gives ~50 %
-memory reduction at the cost of small accuracy degradation:
+When the FP16 model will not fit, INT8 halves the weight memory again for a
+small accuracy cost. ESM-2 quantises reasonably well.
+
+**Pitfall:** `torch.ao.quantization.quantize_dynamic` is a **CPU-only** path —
+it dispatches to the fbgemm and qnnpack backends — so it cannot reduce GPU
+memory at all. For INT8 on a GPU, use `bitsandbytes`:
 
 ```python
-import torch.ao.quantization as quant
-quant_model = quant.quantize_dynamic(model, {torch.nn.Linear}, dtype=torch.qint8)
+model = EsmForMaskedLM.from_pretrained(name, load_in_8bit=True, device_map="auto")
 ```
 
-ESM-2 weights quantise reasonably well. For *training* use cases you
-don't quantise; for read-only inference at scale, INT8 + FP16 mixed
-precision is a solid trade-off.
+For training you do not quantise. For read-only inference at scale, INT8 weights
+with FP16 activations is a solid trade.
 
 ## Compute vs memory trade-offs
 
@@ -71,32 +79,45 @@ small-probability tail.
 
 ### Attention chunking for long sequences
 
-The native `fair-esm` API exposed `model.set_chunk_size(chunk_size)`,
-which processed the $L \times L$ attention matrix in chunks. The
-HuggingFace `EsmModel` doesn't expose that directly; for long
-sequences the canonical rescues are gradient checkpointing
-(`model.gradient_checkpointing_enable()`, but for training only) or
-running on `transformers` >= 4.36 with the Flash-Attention backend
-(`attn_implementation="flash_attention_2"`), which gets you the same
-memory profile via a fused kernel.
+`fair-esm` exposes `set_chunk_size()` — but on **ESMFold**, where it chunks the
+folding trunk's axial attention, not on the ESM-2 language model. There is no
+equivalent for the LM.
+
+**Pitfall:** HuggingFace's ESM implementation declares neither
+`_supports_flash_attn_2` nor `_supports_sdpa` as of v4.49, so passing
+`attn_implementation="flash_attention_2"` raises a `ValueError` on the versions
+this course pins. Your actual options for a long sequence are gradient
+checkpointing (`model.gradient_checkpointing_enable()`, training only), chunking
+the input yourself, or dropping to `fair-esm`.
 
 ## Quality scaling with model size
 
-Empirical observations from the ESM-2 paper:
+What the ESM-2 paper actually states in its main text is narrower than the
+sweeping table this section used to carry, and it is worth being exact:
 
-| Task | 8M | 35M | 150M | 650M | 3B | 15B |
-|---|---|---|---|---|---|---|
-| Long-range contact prediction (% precision) | 28 | 36 | 47 | 55 | 60 | 64 |
-| MLM perplexity (lower = better) | 13.4 | 9.8 | 7.6 | 6.4 | 5.7 | 5.1 |
-| ESMFold pTM (avg, CASP14) | 0.42 | 0.55 | 0.66 | 0.74 | 0.79 | 0.82 |
+| Quantity | 8 M | 15 B | Source |
+|---|---|---|---|
+| Masked-LM perplexity, held-out UniRef50 | **10.45** | **6.37** | Lin et al., main text |
+| Long-range contact precision | rises steadily across the sweep | — | Fig. 1B–D, plotted, not tabulated |
+| Structure accuracy from a structure head per LM size | rises steadily across the sweep | — | Fig. 1E, TM-score, not tabulated |
 
-(Numbers approximate; consult the paper for exact ones.)
+Intermediate perplexities, and the contact and structure curves, are in the
+figures and the supplementary rather than the running text. If you need the
+numbers, read them off there; do not copy a table from a course.
 
-For the masked-prediction task in this module, the trend is similar:
-the 8M model rarely top-1s the correct conserved residue at a high
-threshold, while the 650M model regularly gets it with > 70 %
-probability. The gap widens for harder positions where the
-co-evolutionary signal is more subtle.
+**Pitfall (a number to distrust):** an earlier version of this module carried a
+row labelled "ESMFold pTM (avg, CASP14)" running 0.42 → 0.82 across the sizes.
+It is not in the paper, and it cannot be right: ESMFold is built on **one**
+language model, the 3 B, and its real CASP14 figure is **TM-score 0.68** (CAMEO
+0.83) against AlphaFold2's 0.85 (CAMEO 0.88). A row ending at 0.82 would put
+ESMFold level with AlphaFold2, which is the opposite of the paper's finding.
+Fabricated tables of this shape are unusually common in secondary material on
+this subject; check the primary source for anything you plan to rely on.
+
+For this module's own masked-prediction task the trend is real and you will see
+it: the 8 M model rarely gets the conserved tryptophan as top-1 with any
+confidence, while the 650 M model routinely exceeds 70 %. The gap widens at
+harder positions where the co-evolutionary signal is subtler.
 
 ## The "compressed database" view at scale
 
@@ -145,8 +166,10 @@ Concrete data points:
 - **NVIDIA RTX 3090 (24 GB)**: same.
 - **NVIDIA A6000 (48 GB)**: fits 15B in INT8 quantisation, or 3B
   comfortably in FP16.
-- **CPU-only laptop**: can technically load 8M and run inference,
-  slowly. Anything bigger needs swap and is impractically slow.
+- **CPU-only laptop**: 8 M through 650 M all run fine — seconds to about a
+  minute for a short sequence, which is exactly what modules 11 and 12 do. 3 B
+  needs around 11 GB of RAM in FP32 and is slow but possible. 15 B is not
+  practical.
 
 If you have access to multiple GPUs, ESM-2's checkpoints can be
 sharded across devices; `accelerate` and `DeepSpeed` are the standard

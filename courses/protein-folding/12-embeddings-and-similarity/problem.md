@@ -1,16 +1,19 @@
-## Goal
+Module 11 read the model's *output* — a distribution over letters. This module
+reaches inside and takes the representation instead, which is what almost every
+practical application of a protein language model actually uses.
 
-Extract **per-residue embeddings** from ESM-2 650M for the two short
-globin fragments from module 6, then compute the pairwise **cosine
-similarity** between every cross-protein residue pair. Print the top-5
-most-similar residue pairs.
+## What to build
 
-Cosine similarity is the continuous, learned analogue of BLOSUM62
-alignment scoring: instead of looking up a $20 \times 20$ table, we
-compare two high-dimensional vectors that the model produced in
-context. Module 10 argued that this is what attention's similarity
-computation does internally; this module materialises the embeddings
-and compares them directly.
+Extract **per-residue embeddings** from ESM-2 650M for the two globin fragments
+from module 6, compute the **cosine similarity** between every cross-protein
+residue pair, and print the top five.
+
+**Key idea:** cosine similarity between contextual embeddings is the
+continuous, learned analogue of a BLOSUM62 lookup. Instead of reading a
+$20 \times 20$ table, you compare two high-dimensional vectors the model
+produced *in context* — so the same letter in two different environments gets
+two different vectors. Module 10 argued this is what attention does internally;
+here you materialise it and look.
 
 ## Sequences
 
@@ -21,9 +24,10 @@ MB_fragment : MGLSDGEWQLVLNVWGKVEADIPGHGQEVL  (30 residues, human myoglobin N-te
 HBB_fragment: VHLTPEEKSAVTALWGKVNVDEVGGEALGRL (31 residues, human haemoglobin beta N-term)
 ```
 
-These are evolutionary cousins. They share the conserved `WGK` motif
-that begins the E-helix in every globin, plus structural and
-chemical similarity in much of the rest of the chain.
+These are evolutionary cousins. They share the conserved `WGK` motif — whose
+tryptophan sits at position A12, near the end of helix A, wedged into the core
+of every globin — plus chemical similarity through much of the rest of the
+chain.
 
 ## The exercise
 
@@ -81,7 +85,7 @@ the verdict pending. A correct run looks roughly like:
 
 ```text
 Loading facebook/esm2_t33_650M_UR50D ...
-Model loaded. Parameters: 651,765,424
+Model loaded. Parameters: 652,357,590
 Running on: cuda
 
 MB_fragment  (length 30)
@@ -124,10 +128,11 @@ globin MSA.
 - **Conserved motifs pop out automatically.** The `WGK` motif wasn't
   highlighted in the input; it emerges as the top of the similarity
   ranking.
-- **Layer choice matters.** The final layer (33 in ESM-2 650M) is one
-  reasonable choice, but middle layers (e.g. 30-32) sometimes give
-  cleaner contact / similarity signal — see Rao et al, 2021. For this
-  exercise we use the final layer.
+- **Layer choice matters, and there is no rule.** The final layer (33, in ESM-2
+  650M) is a reasonable default; late-but-not-final layers (30–32 of 33) often
+  give cleaner similarity and contact signal. Which one is best is an empirical
+  question per task, and worth a sweep whenever it matters. This exercise uses
+  the final layer.
 
 ## Memory and runtime
 

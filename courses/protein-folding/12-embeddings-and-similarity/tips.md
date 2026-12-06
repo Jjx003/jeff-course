@@ -71,9 +71,9 @@ The `divmod(idx, sim.shape[1])` trick converts a flat index back into
 
 ## CPU fallback
 
-Same advice as module 11. Drop the `.cuda()` calls and expect ~30-60
-seconds per forward pass on a typical laptop. The pairwise similarity
-computation is millisecond-fast either way.
+Nothing to change — the starter already picks its device automatically. Expect
+roughly 30–60 seconds per forward pass on a laptop CPU. The pairwise similarity
+computation itself is milliseconds either way.
 
 ## Sanity checks
 
@@ -91,8 +91,8 @@ computation is millisecond-fast either way.
 
 ## Going deeper
 
-- **Rao et al, 2021** — *MSA Transformer* — [https://www.biorxiv.org/content/10.1101/2021.02.12.430858](https://www.biorxiv.org/content/10.1101/2021.02.12.430858). Shows that PLMs trained directly on MSAs produce per-residue embeddings that recover MSA-level structural signal explicitly.
-- **Rives et al, 2019** — *Biological structure and function emerge from scaling unsupervised learning to 250 million protein sequences* — [https://www.biorxiv.org/content/10.1101/622803](https://www.biorxiv.org/content/10.1101/622803). The paper that first demonstrated PLM embeddings encode secondary structure, contacts, and function.
+- **Rao et al, 2021** — *MSA Transformer* — ICML 2021, PMLR 139 — [https://proceedings.mlr.press/v139/rao21a.html](https://proceedings.mlr.press/v139/rao21a.html). Shows that PLMs trained directly on MSAs produce per-residue embeddings that recover MSA-level structural signal explicitly.
+- **Rives et al., 2021** — *Biological structure and function emerge from scaling unsupervised learning to 250 million protein sequences* — *PNAS* 118(15) e2016239118 — [doi:10.1073/pnas.2016239118](https://doi.org/10.1073/pnas.2016239118). The paper that first demonstrated PLM embeddings encode secondary structure, contacts, and function.
 - **HuggingFace ESM docs** — [https://huggingface.co/docs/transformers/model_doc/esm](https://huggingface.co/docs/transformers/model_doc/esm). The `EsmModel` / `EsmForMaskedLM` API used in this module, plus the full list of `facebook/esm2_*` checkpoints on the Hub.
 - **`fair-esm` representations example** — [https://github.com/facebookresearch/esm/blob/main/scripts/extract.py](https://github.com/facebookresearch/esm/blob/main/scripts/extract.py). The original embedding-extraction script from the Meta release; useful when you need richer per-layer outputs than the HuggingFace wrapper exposes.
 - **Brandes et al, 2022** — *ProteinBERT: a universal deep-learning model of protein sequence and function* — [https://academic.oup.com/bioinformatics/article/38/8/2102/6515282](https://academic.oup.com/bioinformatics/article/38/8/2102/6515282). An alternative PLM with explicit functional annotation pretraining tasks.

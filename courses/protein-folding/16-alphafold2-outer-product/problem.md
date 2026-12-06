@@ -1,3 +1,8 @@
+Module 15 showed the pair representation reaching into the MSA, as a bias on row
+attention. This module is the arrow going the other way, and it is one
+operation — three lines of maths, in my view the most elegant thing in the
+AlphaFold2 architecture.
+
 ## Where module 15 left off
 
 The Evoformer maintains two tensors:
@@ -46,7 +51,25 @@ In compact form:
 
 $$\boxed{\;\Delta \mathbf{z}_{ij} = \mathbf{W}^O\,\text{flatten}\!\left( \frac{1}{S} \sum_{k=1}^{S} \mathbf{a}_{k, i} \otimes \mathbf{b}_{k, j} \right)\;}$$
 
-That's the whole operation.
+That is the whole operation. In shapes:
+
+![A block diagram. The MSA rows at column i and the MSA rows at column j, each shape S by c, both feed an outer product taken per sequence, giving shape S by c by c. That is averaged over the S sequences to give c by c, then flattened and projected down to the pair channel dimension.](/courses/protein-folding/16-outer-product-mean.svg)
+
+> **Try it:** before reading on, answer two questions. Why an *outer* product
+> rather than a dot product? And why a *mean* over sequences rather than
+> concatenating them?
+>
+> **Answer:** A dot product would collapse the two columns to a single number,
+> and co-evolution lives precisely in *which channel at $i$ goes with which
+> channel at $j$* — the off-diagonal structure is the signal. The outer product
+> keeps all $c' \times c'$ of those pairings.
+>
+> The mean is forced by shape. The pair tensor has no sequence axis, so the $S$
+> axis has to go somewhere, and it has to go in a way that does not depend on
+> the order the homologues happened to arrive in. Averaging is the
+> permutation-invariant way to lose an axis. (Attention over $S$ would also be
+> permutation-equivariant and would cost $O(S^2)$ — which is exactly what column
+> attention does, one step earlier, at the point where it is affordable.)
 
 ```mermaid
 flowchart TB
@@ -148,10 +171,10 @@ Each Evoformer block applies, in order:
 5. Triangle multiplicative updates and triangle attention — pair-side
    refinement.
 
-Steps 1, 4, and 5 form a complete information loop: pair → MSA →
-pair-update → pair-refinement → next-block pair, etc. This loop runs
-48 times in a full AlphaFold2 forward pass, with three recycling
-iterations on top.
+Steps 1, 4 and 5 form a complete information loop: pair → MSA → pair-update →
+pair-refinement → next block. That loop runs 48 times per trunk pass, and the
+trunk runs **four** times — one initial pass plus three recyclings — so
+48 × 4 = **192** blocks execute for a single prediction.
 
 ## Connection to module 7's MSA conservation
 
@@ -191,25 +214,31 @@ Two reasons.
    secondary-structure-aware co-variation, etc. DCA collapses to a
    single scalar per pair.
 
-Empirically, OPM-based prediction (AlphaFold2) outperformed DCA-based
-prediction (EVfold, GREMLIN, etc.) by 30+ GDT_TS points on hard CASP
-targets when AlphaFold2 first arrived. The direction is clear: more
-expressive parameterisation + end-to-end training wins.
+**Pitfall (getting the comparison right):** it is tempting to say AlphaFold2
+beat DCA by thirty-odd GDT_TS points. Its actual CASP14 rivals were deep-learning
+groups in the trRosetta lineage; explicit DCA had been superseded several CASPs
+earlier. The real numbers: on free-modelling targets AlphaFold2 scored GDT_TS
+87–93, median 88.5, where the next-best group scored 43–76. The gap is enormous
+and it is a gap over *other neural methods*, which makes it more impressive, not
+less.
 
 ## Connection to ESM-2 and ESMFold
 
 A natural question: does ESMFold also have an outer-product-mean step?
 
-**No, it doesn't.** ESMFold's input is a single sequence, and it
-relies on ESM-2's pretrained PLM weights to *implicitly* carry the
-co-evolutionary signal. The structure module attached to ESM-2 takes
-the per-residue PLM embeddings directly into a pair representation
-without going through the MSA + OPM stack.
+**Not in this form — but closer than you would expect.** ESMFold has no MSA, so
+there is no mean over sequences to take. What its 48-block folding trunk does
+have is a **Seq2Pair** operation that plays the outer product mean's structural
+role for a single sequence, plus a **Pair2Seq** return path. The shape of the
+circuit survives; only the $S$ axis is gone.
 
-This is the architectural shift that module 17 explores. ESMFold is
-both faster (no MSA search, no $S \times L^2$ row attention) and
-slightly less accurate (the implicit signal is weaker than the
-explicit one), but it's a vastly simpler pipeline.
+And the pair representation is not seeded from the per-residue embeddings alone.
+ESMFold initialises it from **ESM-2's attention maps** as well — which, per
+module 11, are the very thing Rao et al. showed already encode contacts. The
+architecture is not ignoring co-evolution; it is reading it out of a place where
+the language model already put it.
+
+Module 17 is the full comparison.
 
 ## Recap
 

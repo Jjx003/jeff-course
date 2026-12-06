@@ -1,11 +1,12 @@
 ## Going deeper
 
 - **Jumper et al, 2021** — *Highly accurate protein structure prediction with AlphaFold* — [https://www.nature.com/articles/s41586-021-03819-2](https://www.nature.com/articles/s41586-021-03819-2). Specifically supplementary Algorithm 10: the outer product mean pseudocode. Worth reading line-by-line.
-- **Hayduk's PLM primer Part I** — covers the OPM in compact narrative form. The "consistent co-variation patterns survive averaging" intuition is paraphrased from there.
+- **Chris Hayduk, *Understanding Protein Language Models*, Part I: *Multiple Sequence Alignment in AlphaFold2*** — [https://www.chrishayduk.com/p/understanding-protein-language-models](https://www.chrishayduk.com/p/understanding-protein-language-models). Covers the OPM in compact narrative form; the "consistent co-variation patterns survive averaging" intuition is paraphrased from there.
 - **Morcos et al, 2011** — *Direct-coupling analysis of residue coevolution captures native contacts across many protein families* — [https://www.pnas.org/doi/10.1073/pnas.1111471108](https://www.pnas.org/doi/10.1073/pnas.1111471108). The DCA paper. Reads as a clean statistical-physics derivation that motivated everything that came after.
 - **Marks et al, 2011** — *Protein 3D Structure Computed from Evolutionary Sequence Variation* — [https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0028766](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0028766). Companion paper to Morcos. Established that DCA contacts are accurate enough to fold proteins. The conceptual ancestor of AlphaFold2.
 - **OpenFold** — [https://github.com/aqlaboratory/openfold](https://github.com/aqlaboratory/openfold). Their `outer_product_mean.py` is a clean reference PyTorch implementation.
-- **Ovchinnikov & Baker, 2017** — *Why does deep learning work for protein structure prediction?* — [https://www.cell.com/current-opinion-in-structural-biology/abstract/S0959-440X(17)30084-2](https://www.cell.com/current-opinion-in-structural-biology/abstract/S0959-440X\(17\)30084-2). A thoughtful retrospective on the DCA-to-deep-learning transition by two of the field's founders.
+- **Ovchinnikov et al., 2017** — *Protein structure determination using metagenome sequence data*, Science — [10.1126/science.aah4043](https://www.science.org/doi/10.1126/science.aah4043). What co-evolution methods could do at their peak, immediately before deep learning took over: 614 new protein families folded from metagenomic alignments alone.
+- **Mohammed AlQuraishi, *AlphaFold @ CASP13: What just happened?*** — [moalquraishi.wordpress.com](https://moalquraishi.wordpress.com/2018/12/09/alphafold-casp13-what-just-happened/). The best retrospective on the DCA-to-deep-learning transition, written at the moment it happened.
 
 ## Common confusions
 

@@ -2,6 +2,8 @@
 Reference solution for module 13.
 """
 
+import os
+import shutil
 import time
 
 import torch
@@ -131,11 +133,43 @@ def main() -> None:
         print(f"  {short:<8} {letter:<7} {prob:<10.4f} {t:<12.4f}")
 
     print()
-    print(f"Attempting to load {MODEL_15B[0]} (likely to fail) ...")
-    # The 15B checkpoint is ~30 GB in FP16 alone; an 80 GB A100 / H100 can
-    # fit it, almost nothing else can. We do a single 1-token forward
-    # pass to demonstrate the API and rely on try/except for the
-    # expected OOM / download failure on smaller hardware.
+    try_15b()
+
+
+def try_15b() -> None:
+    """Attempt the 15B load, but only behind an explicit opt-in.
+
+    `from_pretrained` downloads all seven shards (~60 GB) *before* it can
+    raise an out-of-memory error, so an unguarded attempt costs a learner an
+    hour and their disk quota to reach a message we can just print. We
+    therefore require ESM_TRY_15B=1 and check free disk and VRAM first.
+    """
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    name = MODEL_15B[0]
+
+    if os.environ.get("ESM_TRY_15B") != "1":
+        print(f"Skipping {name} (set ESM_TRY_15B=1 to attempt it).")
+        print("  It needs a ~60 GB download and ~30 GB of VRAM in FP16.")
+        return
+
+    free_disk_gb = shutil.disk_usage(".").free / 1e9
+    if free_disk_gb < 70:
+        print(f"Skipping {name}: only {free_disk_gb:.0f} GB free disk,")
+        print("  and the checkpoint is ~60 GB across seven shards.")
+        return
+
+    if device == "cuda":
+        free_vram_gb = torch.cuda.mem_get_info()[0] / 1e9
+        if free_vram_gb < 32:
+            print(f"Skipping {name}: {free_vram_gb:.0f} GB free VRAM,")
+            print("  and 15B needs ~30 GB in FP16. This is the normal outcome.")
+            return
+    else:
+        print(f"Skipping {name}: CPU only. It would not OOM, it would swap")
+        print("  for hours. This is the normal outcome.")
+        return
+
+    print(f"Attempting to load {name} ...")
     try:
         tok_15b = AutoTokenizer.from_pretrained(MODEL_15B[0])
         model_15b = EsmForMaskedLM.from_pretrained(MODEL_15B[0])

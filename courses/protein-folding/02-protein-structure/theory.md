@@ -1,118 +1,102 @@
-## Backbone angles: φ, ψ, ω
+## φ, ψ and ω, precisely
 
-The protein backbone has three rotatable bonds per residue:
+Three bonds per residue can in principle rotate:
 
-- **φ (phi)** — rotation around the `N–Cα` bond.
-- **ψ (psi)** — rotation around the `Cα–C` bond.
-- **ω (omega)** — rotation around the `C–N` (peptide) bond.
+- **φ (phi)** — about the `N–Cα` bond.
+- **ψ (psi)** — about the `Cα–C` bond.
+- **ω (omega)** — about the `C–N` peptide bond.
 
-Of these, $\omega$ is almost always locked at $180°$ (the peptide bond is
-planar and rigid). So really every residue contributes just two free
-rotational angles, $(\varphi, \psi)$.
+**Definition (why ω does not count):** the peptide `C–N` bond has partial
+double-bond character from resonance with the carbonyl, so the six atoms
+`Cα–C(=O)–N(–H)–Cα` are coplanar and ω is locked at 180° (*trans*). The cis form,
+ω ≈ 0°, costs a few kcal/mol and is essentially only seen before proline, where
+it appears in roughly 5 % of `X`–Pro bonds. Two free angles per residue, then, not
+three.
 
-This is the foundation of the **Ramachandran plot**: a 2D scatter of
-$(\varphi, \psi)$ for every residue in a protein. Almost all points cluster
-into three regions:
-
-- $\alpha$-helix region (lower-left).
-- $\beta$-sheet region (upper-left).
-- Left-handed helix region (small, upper-right — mostly glycines).
-
-The vast empty regions correspond to angle combinations that cause steric
-clashes between atoms. The fact that a protein's residues all live in these
-narrow allowed zones is the structural reason secondary structure is so
-limited in variety. Two angles per residue × $L$ residues = $2L$ degrees of
-freedom for the backbone, which is *much* smaller than the apparent
-combinatorial explosion suggests.
-
-## Why is folding fast at all? (Levinthal's paradox)
-
-If a 100-residue protein had ten possible conformations per residue, it
-would have $10^{100}$ total conformations. Even at $10^{13}$ samples per
-second, exhaustively searching that space would take longer than the age of
-the universe. Yet a typical protein folds in milliseconds.
-
-This is **Levinthal's paradox** (1968). The resolution is that protein
-folding is *not* a random search — it's biased by the **folding funnel**,
-where partially-correct intermediates are energetically favoured over fully
-random configurations. The chain finds its native fold by progressively
-locking down the right local structure, not by trying every possibility. We
-unpack the funnel idea in module 3.
+That planarity is doing more work than it looks. It removes a third of the
+backbone's degrees of freedom, it is what makes the Ramachandran map in problem.md
+two-dimensional and therefore drawable, and it is the reason a protein backbone can
+be reconstructed exactly from a list of torsions — the trick the next few modules
+lean on.
 
 ## How many distinct folds are there?
 
-Surprisingly few. Estimates from databases like SCOP and CATH (which
-classify all known tertiary structures) suggest there are only on the order
-of **a few thousand** distinct fold *topologies* — even though there are
-hundreds of thousands of different proteins.
+Strikingly few. CATH, which classifies every known tertiary structure, currently
+lists on the order of **1,400 topologies** — against hundreds of thousands of
+distinct proteins in the PDB and hundreds of millions of known sequences.
 
-This is one reason ML works as well as it does: the underlying structural
-"vocabulary" is small. Many sequences map to the same fold, and a learned
-model can transfer knowledge across them.
+**Key idea:** the structural vocabulary is small and the sequence vocabulary is
+enormous. Many unrelated sequences land on the same fold, which is precisely the
+redundancy a learned model can exploit — and a large part of why machine learning
+works as well as it does here.
 
-## Domains: the modular unit of folding
+## Domains: the unit that actually folds
 
-Most proteins longer than ~150 residues fold into multiple **domains** —
-semi-independent structural units that fold on their own and often
-correspond to a single function. A signalling protein might have one
-domain that binds DNA, another that binds a small molecule, and a third
-that anchors to the cell membrane. Each domain has its own fold from the
-"thousand folds" library.
+Most proteins longer than ~150 residues fold into several **domains** —
+semi-independent units that fold on their own and usually correspond to one
+function. A signalling protein might carry one domain that binds DNA, another that
+binds a small molecule, and a third that anchors it to the membrane, each drawn
+from the same small library of topologies.
 
-Domain decomposition matters for ML because:
+This matters for machine learning in three ways:
 
-- Most "single-domain" benchmarks (CASP targets, the original AlphaFold2
-  paper) implicitly assume one domain.
-- Multi-domain proteins have flexible linkers between domains, so the *full*
-  3D structure has parts that genuinely can move relative to each other.
-- Lead optimisation usually focuses on a single domain — the one that does
-  the function you care about.
+- Most benchmarks — CASP targets, the original AlphaFold2 evaluation — are
+  implicitly single-domain.
+- Multi-domain proteins have flexible linkers, so the full structure genuinely has
+  parts that move relative to each other. A single predicted structure is a
+  snapshot of something that is not static, and inter-domain orientation is the
+  thing prediction gets wrong most often. Module 19's metrics are built around
+  exactly this failure mode.
+- Lead optimisation almost always targets one domain: the one doing the job.
 
-## Crystallography vs cryo-EM vs NMR
+## Where structures come from
 
-![Protein crystals grown in space](https://upload.wikimedia.org/wikipedia/commons/a/ad/Protein_crystals_grown_in_space.jpg)
+![Protein crystals grown in microgravity, angular translucent blocks against a dark background](https://upload.wikimedia.org/wikipedia/commons/a/ad/Protein_crystals_grown_in_space.jpg)
 
-*Protein crystals grown for X-ray crystallography. Image from Wikimedia
-Commons / NASA Marshall Space Flight Center, public domain.*
+*Crystals grown for X-ray crystallography. Image from Wikimedia Commons / NASA
+Marshall Space Flight Center, public domain.*
 
-Three experimental methods produced essentially every structure in the PDB
-before AlphaFold2:
+Three experimental methods produced essentially every structure in the PDB before
+AlphaFold2, and every one of them is a compromise:
 
 | Method | Strength | Limitation |
 |---|---|---|
-| X-ray crystallography | High resolution (≤ 2 Å) | Needs a well-ordered crystal |
-| Cryo-electron microscopy | Works on huge / membrane / dynamic complexes | Resolution typically 3–4 Å |
-| NMR spectroscopy | Captures dynamics in solution | Limited to smaller proteins (≤ ~25 kDa) |
+| X-ray crystallography | High resolution, ≤ 2 Å | Needs a well-ordered crystal, which many proteins refuse to form |
+| Cryo-electron microscopy | Huge, membrane-bound and dynamic complexes | Resolution typically 3–4 Å |
+| NMR spectroscopy | Dynamics, in solution, no crystal | Small proteins only, ≲ 25 kDa |
 
-![Cryo-EM image of cell lysate](https://upload.wikimedia.org/wikipedia/commons/c/c0/Cryo-EM_image_of_C._thermophilum_lysate.jpg)
+![A noisy cryo-EM micrograph of cell lysate, grey speckle with faint particle outlines scattered across it](https://upload.wikimedia.org/wikipedia/commons/c/c0/Cryo-EM_image_of_C._thermophilum_lysate.jpg)
 
-*Cryo-EM begins from noisy particle images like this before reconstruction.
-Image from Wikimedia Commons, Pkastrit, CC BY-SA 4.0.*
+*What cryo-EM starts from, before reconstruction. Image from Wikimedia Commons,
+Pkastrit, CC BY-SA 4.0.*
 
-A PDB structure's resolution (in Ångströms — *lower* is better) is one of
-the first things to look at. A 1.5 Å crystal structure shows you atom
-positions with high confidence; a 4 Å cryo-EM map might show you the
-backbone trace but only approximate side chains.
+A structure's resolution, in ångströms and *lower is better*, is the first thing to
+check. A 1.5 Å crystal structure places atoms with confidence; a 4 Å cryo-EM map
+gives you a backbone trace and approximate side chains.
 
-AlphaFold2 / ESMFold predictions are usually evaluated against high-resolution
-crystal structures. The accuracy metric **pLDDT** that we'll meet in module
-19 is essentially an attempt to mimic per-residue crystallographic
-confidence.
+**Pitfall:** "solved structure" does not mean "ground truth". A crystal structure
+is a model fitted to a diffraction pattern, in a crystal lattice, often at 100 K,
+frequently with a bound cryoprotectant and sometimes with a mutation introduced to
+make it crystallise. Predictions are graded against these, so the ceiling on
+"accuracy" is the agreement between two independent experimental determinations of
+the same protein — not perfection.
 
-## A note on disordered regions
+The **pLDDT** score in module 19 is best read as an attempt to mimic per-residue
+crystallographic confidence.
 
-Not every part of every protein folds into a stable structure. **Intrinsically
-disordered regions (IDRs)** are stretches that remain floppy and adopt many
-conformations dynamically. Roughly 30 % of human proteins have substantial
-disordered regions, and many full proteins are intrinsically disordered.
+## Disorder: the part that has no structure
 
-For ML, disordered regions are tricky:
+Not every stretch of every protein folds. **Intrinsically disordered regions**
+stay floppy and sample many conformations. Roughly a third of human proteins carry
+a substantial disordered region, and some proteins are disordered end to end.
 
-- AlphaFold2 will assign them very low pLDDT scores — its honest way of
-  saying "I don't know, and the answer is probably 'no single structure
-  exists'".
-- Sequence-based PLMs still produce embeddings for these regions, and those
-  embeddings often capture function (e.g. binding partners) even without a
-  fold.
-- Designing disordered proteins is its own active research area, mostly
-  outside the scope of this course.
+For machine learning this is awkward in an instructive way:
+
+- AlphaFold2 gives these regions very low pLDDT, which is its honest way of saying
+  "no single structure exists here". Reading low pLDDT as "the model failed" is a
+  mistake; often it is the model being right.
+- Sequence-based PLMs still produce embeddings for disordered regions, and those
+  embeddings often capture function — binding partners, phosphorylation sites —
+  with no fold to hang it on.
+- Designing disordered proteins is an active field and almost entirely outside
+  this course.

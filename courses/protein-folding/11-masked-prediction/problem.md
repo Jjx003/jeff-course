@@ -1,9 +1,12 @@
-## Goal
+This is the first time the course runs a real protein language model. Six
+hundred and fifty million parameters, trained on tens of millions of sequences,
+and the entire interface is: delete one letter, ask what goes there.
 
-Load **ESM-2 650M** (the 33-layer version of Meta AI's protein
-language model) from the HuggingFace Hub, mask out one residue in a
-short sequence, run a forward pass, and print the model's top-5
-predictions for the masked position with their probabilities.
+## What to build
+
+Load **ESM-2 650M** (the 33-layer version of Meta's protein language model) from
+the HuggingFace Hub, mask one residue in a short sequence, run a forward pass,
+and print the top-5 predictions for the masked position with probabilities.
 
 This is the simplest possible demonstration that a pretrained PLM has
 absorbed something biologically meaningful into its weights. If the
@@ -80,7 +83,7 @@ doesn't grade them. A correct run prints something like:
 
 ```text
 Loading facebook/esm2_t33_650M_UR50D ...
-Model loaded. Parameters: 651,765,793
+Model loaded. Parameters: 652,357,590
 Running on: cuda
 
 Sequence (length 30):
@@ -99,15 +102,15 @@ Top-5 predicted amino acids for the masked position:
 Top-1 matches original ('W'): True
 ```
 
-Two things to notice:
+**Key idea:** look at the runners-up, not the winner. `Y`, `F` and `H` are all
+aromatic; `L` is hydrophobic. The model has not just memorised "the answer is
+W" — it has produced a *chemically graded* distribution over alternatives, which
+is exactly the learned substitution matrix module 10 predicted. Nothing told it
+that tryptophan resembles tyrosine. It read that off thirty million sequences.
 
-- The top-1 prediction is overwhelmingly the original `W`. The model
-  has implicitly learned that the `WGK` motif is highly conserved in
-  globin sequences, and it's confident.
-- The runners-up are mostly *aromatic / hydrophobic* (Y, F, H) — the
-  model is suggesting chemically similar substitutions, exactly what
-  the learned BLOSUM-style similarity function from module 10 should
-  do.
+The confidence is the other half of the story. Module 7 showed you that this
+position is invariant across the globin family; the model, which has never seen
+an alignment, has arrived at the same conclusion and priced it at 74 %.
 
 ## What you should learn
 

@@ -27,9 +27,11 @@ matrix per layer per head, multiplied by 36 layers and 40 heads
 (for the 3B ESM-2 backbone used by `facebook/esmfold_v1`),
 adds up.
 
-`model.trunk.set_chunk_size(N)` processes the structure-module
-attention matrix in chunks of $N$ rows at a time. Memory drops to
-$O(LN)$; time grows to $O(L^2/N)$ per layer. Common settings:
+`model.trunk.set_chunk_size(N)` processes the trunk's attention in chunks of
+$N$ rows at a time. Peak memory drops to $O(LN)$. Total FLOPs are **unchanged** —
+chunking does not remove work, it only avoids materialising the whole matrix —
+but wall-clock grows somewhat, because each layer now runs $\lceil L/N \rceil$
+smaller, less parallel matmuls instead of one big one. Common settings:
 
 - No chunking (`None`): fastest, biggest memory.
 - `chunk_size=128`: typical for medium proteins on 24 GB cards.
@@ -110,10 +112,10 @@ returns the PAE matrix too.
 
 In theory: any sequence. In practice, memory and time grow fast:
 
-| Length (residues) | VRAM (FP16) | Time (A100) |
+| Length (residues) | VRAM (FP16 backbone) | Time (A100) |
 |---|---|---|
-| 30 | ~3 GB | ~1 s |
-| 100 | ~4 GB | ~2 s |
+| 30 | ~6-7 GB | ~1 s |
+| 100 | ~7 GB | ~2 s |
 | 300 | ~8 GB | ~5 s |
 | 500 | ~12 GB | ~10 s |
 | 1000 | ~24 GB (chunked) | ~60 s |

@@ -1,9 +1,7 @@
 ## Hints
 
-The modern Biopython API (`Bio.Align.PairwiseAligner`) is what you want.
-`Bio.pairwise2` still works but is deprecated as of Biopython 1.80.
-
-Skeleton:
+Use the modern API, `Bio.Align.PairwiseAligner`. `Bio.pairwise2` still works but
+has been deprecated since Biopython 1.80.
 
 ```python
 from Bio import Align
@@ -12,97 +10,92 @@ from Bio.Align import substitution_matrices
 aligner = Align.PairwiseAligner()
 aligner.mode = "global"
 aligner.substitution_matrix = substitution_matrices.load("BLOSUM62")
-# Realistic affine gap penalties (BLOSUM62's `PairwiseAligner` defaults are
-# 0 / 0 — free gaps — which produce nonsense alignments).
-aligner.open_gap_score = -10
+aligner.open_gap_score = -10     # never rely on the defaults; see the traps
 aligner.extend_gap_score = -1
 
 alignments = aligner.align(seq_a, seq_b)
-best = alignments[0]   # highest-scoring alignment
+best = alignments[0]
 
-print(best)              # multi-line alignment block
-print(best.score)        # numeric score
+print(best)         # the multi-line alignment block
+print(best.score)
 ```
 
-### Computing identity manually
+### Computing identity
 
-The `Alignment` object's `.aligned` attribute gives you pairs of `(start,
-end)` index ranges for each maximally-matched block, but extracting the
-"identity %" is easier by walking the two aligned-with-gaps strings:
+`.aligned` gives you `(start, end)` index ranges for each matched block, but it
+is easier to walk the two gapped strings:
 
 ```python
-# In Biopython ≥ 1.81, best[0] and best[1] are the two aligned sequences
-# with `-` characters inserted at gap positions.
-aligned_a = str(best[0])
+aligned_a = str(best[0])     # Biopython >= 1.81: the aligned sequences, with '-'
 aligned_b = str(best[1])
 
-matches = sum(1 for a, b in zip(aligned_a, aligned_b)
-              if a == b and a != "-")
-total = len(aligned_a)  # alignment length including gaps
+matches = sum(1 for a, b in zip(aligned_a, aligned_b) if a == b and a != "-")
+total = len(aligned_a)
 non_gap_columns = sum(1 for a, b in zip(aligned_a, aligned_b)
                       if a != "-" and b != "-")
 ```
 
-Don't try to slice them out of `str(best)` directly — the modern
-`PairwiseAligner` prints a three-line block with `target` / `query` labels
-and index columns, not just the two raw sequences.
+Do not try to slice the sequences out of `str(best)` — that is a formatted
+three-line block with labels and index columns, not two raw strings.
 
-### Formatting
-
-Required output format (header, alignment, blank line, then the
-numeric fields):
+### Output format
 
 ```python
-print(f"Aligning MB_fragment vs HBB_fragment")
+print("Aligning MB_fragment vs HBB_fragment")
 print("Substitution matrix: BLOSUM62")
 print("Mode: global")
 print()
 print("Alignment:")
-print(best)                                       # multi-line block
+print(best)
 print(f"Score: {best.score:.1f}")
 print(f"Identity: {matches}/{non_gap_columns} ({100*matches/non_gap_columns:.1f}%)")
 print(f"Alignment length: {len(aligned_a)}")
 ```
 
-(The expected output rounds identity to one decimal, and the score uses
-one decimal. Match these.)
+## Traps
 
-## Common pitfalls
+**Pitfall (gap-score defaults, and they moved):** through Biopython 1.85 both gap
+scores defaulted to **0** — free gaps, which shreds an alignment into a mess of
+dashes. From 1.86 the default is **−1**. Since `requirements.txt` pins
+`biopython>=1.83` you cannot know which you get. Always set both explicitly.
 
-- **Sequence types.** Pass plain `str` objects to `aligner.align`, not
-  `Seq` objects, to avoid version-specific surprises.
-- **Multiple optimal alignments.** It's normal for `alignments` to have
-  many entries with the same top score. Pick `alignments[0]`.
-- **Identity denominators vary.** Some tools report identity over
-  alignment length (with gaps), others over non-gap columns, others
-  over the shorter sequence length. The expected output uses
-  "non-gap columns" (positions where neither sequence has `-`).
-- **Gap-score defaults** in Biopython's `PairwiseAligner` are
-  `open_gap_score = 0`, `extend_gap_score = 0`. That gives free gaps and
-  wild-looking alignments. **Override them** to the canonical BLAST values
-  `-10` / `-1` so the alignment looks like a real BLOSUM62 alignment and
-  is single-optimal.
+**Pitfall (identity denominators vary):** identity over non-gap columns, over
+alignment length including gaps, and over the shorter sequence are all in use and
+give different answers. The expected output uses **non-gap columns**.
 
-## Things to try after
+**Pitfall (many optimal alignments):** it is normal for `alignments` to contain
+several entries with the same top score. Take `alignments[0]` and move on; if
+that bothers you, it should — ties are one of the reasons two alignment tools can
+disagree on a real dataset while both being correct.
 
-Once your output matches:
+**Pitfall (sequence types):** pass plain `str` to `aligner.align`, not `Seq`
+objects, to avoid version-specific surprises.
 
-1. Switch `aligner.mode = "local"` and observe how the alignment block
-   changes — local alignment trims the unaligned ends.
-2. Try the Biopython defaults `aligner.open_gap_score = 0`,
-   `aligner.extend_gap_score = 0` (free gaps). The alignment fragments
-   itself into a mess as the solver inserts gaps wherever convenient —
-   a useful negative example of why gap penalties exist.
-3. Substitute the *full-length* MB and HBB sequences (not just fragments)
-   and observe the identity number. Real human myoglobin and hemoglobin
-   share about 25 % identity over the whole sequence — strong evidence
-   of common ancestry from a shared globin ancestor.
-4. Build your own scoring matrix where every match is +1 and every
-   mismatch is $-1$ (or even simpler: use `aligner.match_score = 1` and
-   `aligner.mismatch_score = -1` without a substitution matrix). This is
-   essentially Levenshtein distance, and you'll see how much BLOSUM62
-   helps.
+## Things to try once it passes
 
-Next module: scale up from two sequences to a whole *multiple sequence
-alignment*, and use per-column entropy to surface the residues that
-evolution refuses to touch.
+1. Switch to `aligner.mode = "local"` and watch the unaligned ends get trimmed
+   away.
+2. Set both gap scores to `0` and look at the result. It fragments into nonsense
+   as the solver inserts gaps wherever they are convenient. This is the best
+   possible argument for why gap penalties exist, and it takes ten seconds.
+3. Align the *full-length* myoglobin and haemoglobin β sequences rather than the
+   fragments. They share roughly 25 % identity over the whole length — squarely in
+   the twilight zone, and still unmistakably a family.
+4. Throw BLOSUM62 away: set `aligner.match_score = 1` and
+   `aligner.mismatch_score = -1` with no substitution matrix. That is essentially
+   Levenshtein distance, and comparing the two alignments shows you exactly how
+   much chemistry BLOSUM62 is smuggling in.
+
+## Going deeper
+
+- Needleman & Wunsch (1970) and Smith & Waterman (1981) are both short and both
+  readable. The algorithms have not changed.
+- Henikoff & Henikoff, *Amino acid substitution matrices from protein blocks*,
+  PNAS 1992 — where BLOSUM comes from, and worth skimming for how modest the
+  training data was.
+- Rost, *Twilight zone of protein sequence alignments*, Protein Engineering 1999
+  — [the twilight-zone paper](https://academic.oup.com/peds/article/12/2/85/1550637),
+  and the source of the 20–35 % band.
+
+Next: scale up from two sequences to a whole multiple alignment, and use
+per-column entropy to surface the residues evolution refuses to touch.

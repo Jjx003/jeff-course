@@ -77,28 +77,30 @@ We locate the mask programmatically (`(input_ids == mask_token_id).nonzero(...)`
 rather than hard-coding the token index — robust to any string the
 tokenizer might prepend.
 
-5. The 15B attempt should be wrapped in try/except:
+5. The 15B attempt needs a guard **in front of** `from_pretrained`, not a
+   `try/except` around it:
 
 ```python
-try:
+if os.environ.get("ESM_TRY_15B") != "1":
+    print("Skipping 15B (set ESM_TRY_15B=1 to attempt it).")
+elif shutil.disk_usage(".").free < 70e9:
+    print("Skipping 15B: not enough free disk for a ~60 GB download.")
+elif device != "cuda" or torch.cuda.mem_get_info()[0] < 32e9:
+    print("Skipping 15B: needs ~30 GB of free VRAM in FP16.")
+else:
     tok = AutoTokenizer.from_pretrained("facebook/esm2_t48_15B_UR50D")
-    m = EsmForMaskedLM.from_pretrained("facebook/esm2_t48_15B_UR50D")
-    if device == "cuda":
-        m = m.half().to(device)
-    # Single 1-token forward pass — just verifies the API works on the
-    # rare hardware that can fit the weights.
-    with torch.inference_mode():
+    m = EsmForMaskedLM.from_pretrained("facebook/esm2_t48_15B_UR50D").half().to(device)
+    with torch.inference_mode():          # single 1-token forward pass
         m(**tok("M", return_tensors="pt").to(device))
     print("15B loaded successfully (you have impressive hardware!)")
-except Exception as e:
-    print(f"15B load failed: {type(e).__name__}: {e}")
-    print("This is expected on most desktop hardware — the 15B model")
-    print("requires ~30 GB VRAM in FP16, beyond what consumer GPUs offer.")
 ```
 
-HuggingFace's `from_pretrained` will either succeed (and then likely
-OOM on `.to(device)`) or fail during the streaming weight load if the
-host RAM is too small. Either failure mode is caught here.
+**Pitfall:** the tempting version of this is a bare `try/except` around
+`from_pretrained`, on the theory that it will OOM and you will catch it. It
+will not — not before it has pulled all seven shards, about 60 GB, onto your
+disk, because the weights are downloaded before anything is moved to the
+device. On CPU it may never raise at all and will just swap. Check the
+resources first; the failure you want to demonstrate costs nothing to print.
 
 ## Memory tips
 
@@ -111,8 +113,13 @@ host RAM is too small. Either failure mode is caught here.
 
 ## Sanity checks
 
-- The actual `Parameters: ` printed line should match the size table
-  ($\pm$ rounding) — `7,840,737` for 8M, `651,765,424` for 650M.
+- The `Parameters:` line should land within a few hundred of the illustrative
+  output — about `7.84 M` for 8M and `652.36 M` for 650M. **Pitfall:** do not
+  expect an exact match. The number depends on which class you instantiated
+  (`EsmModel` and `EsmForMaskedLM` differ by the LM head and the pooler) and on
+  whether your `transformers` version registers the rotary `inv_freq` buffers as
+  parameters. Order of magnitude and the ratios between sizes are what the
+  exercise is about.
 - The 8M model's top-1 probability for the masked `W` is rarely
   > 30 %; the 650M's is typically > 70 %. If your numbers are close,
   something is wrong (most likely you're using the same model twice).
@@ -124,7 +131,7 @@ host RAM is too small. Either failure mode is caught here.
 - **Lin et al, 2023** — *Evolutionary-scale prediction of atomic-level protein structure* — [https://www.science.org/doi/10.1126/science.ade2574](https://www.science.org/doi/10.1126/science.ade2574). The ESM-2 paper. Section 2 describes the scaling sweep and downstream evaluation.
 - **Hoffmann et al, 2022** — *Training Compute-Optimal Large Language Models* — [https://arxiv.org/abs/2203.15556](https://arxiv.org/abs/2203.15556). The "Chinchilla" paper on language model scaling laws. Most of the intuition translates to PLMs.
 - **HuggingFace ESM model page** — [https://huggingface.co/facebook/esm2_t33_650M_UR50D](https://huggingface.co/facebook/esm2_t33_650M_UR50D). All six `facebook/esm2_*` checkpoints are siblings on the Hub; the model card lists weights, training details, and citation.
-- **`bitsandbytes`** — [https://github.com/TimDettmers/bitsandbytes](https://github.com/TimDettmers/bitsandbytes). The standard quantisation library for fitting big transformers on small GPUs.
+- **`bitsandbytes`** — [https://github.com/bitsandbytes-foundation/bitsandbytes](https://github.com/bitsandbytes-foundation/bitsandbytes). The standard quantisation library for fitting big transformers on small GPUs, and the only one of these that reduces *GPU* memory — `torch.ao.quantization` is CPU-only.
 - **`accelerate`** — [https://huggingface.co/docs/accelerate](https://huggingface.co/docs/accelerate). HuggingFace's library for sharding models across multiple GPUs / CPU offload. The way to run 15B on consumer hardware.
 
 ## Things to try after

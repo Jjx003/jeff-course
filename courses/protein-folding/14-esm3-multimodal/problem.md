@@ -1,3 +1,8 @@
+Everything so far has trained on one modality: letters. ESM-2 knows about
+structure only as an accident of predicting letters well. This module is about
+what happens when you stop making the model infer structure and function, and
+simply show them to it.
+
 ## The von Neumann ceiling
 
 In 1948 John von Neumann gave a series of lectures on self-replicating
@@ -96,26 +101,32 @@ start of the helix"; codebook entry 893 might be "residue is at a
 beta-turn with $i+1$ pointing into the page". The model effectively
 learns its own structural alphabet.
 
-## Tokenising function
+## The seven tracks, precisely
 
-Function tokens are easier: they're just discrete labels lifted from
-existing biological databases. ESM3 uses (roughly):
+"Sequence, structure and function" is the headline, and it undersells the actual
+design. ESM3 models **seven** tracks:
 
-- **Secondary structure** at each residue (helix / sheet / loop, from
-  DSSP).
-- **Solvent accessibility** at each residue (buried / exposed).
-- **InterPro / Pfam domain labels** at the residue and protein level.
-- **GO function annotations** at the protein level.
-- **Active-site / binding-site / disulfide-bond** flags.
+| Track | What it carries |
+|---|---|
+| Amino-acid sequence | the twenty letters, as usual |
+| Structure tokens | VQ-VAE codes, above |
+| Structure coordinates | the raw backbone, as a separate conditioning channel |
+| SS8 secondary structure | eight-state DSSP assignment per residue |
+| Quantised SASA | solvent-accessible surface area, discretised per residue |
+| Function keyword tokens | a **hashed** vocabulary derived from InterPro free-text descriptions and their associated GO terms |
+| InterPro annotations | binary residue-level flags |
 
-Each of these is a token in its own vocabulary. A residue's "function"
-column is a sparse multi-label slot — the model is trained to predict
-these labels from sequence/structure context, and conversely to
-condition on them when generating.
+**Pitfall:** the function channel is not a set of ontology vocabularies. There
+is no separate GO-molecular-function vocabulary, no GO-biological-process
+vocabulary, no EC-number vocabulary — and any source quoting term counts for
+those ("~40,000 GO MF terms", "~6,000 EC entries") has invented them. What ESM3
+actually does is hash InterPro descriptions and their GO terms into a keyword
+vocabulary, which is a looser and more robust thing: it generalises across
+phrasing rather than requiring an exact ontology match.
 
-In practice the function tokens form a long-tail distribution: the
-top few hundred Pfam domains cover most of biology, and the rare ones
-provide the tail of specialty knowledge.
+That distinction matters when you go to *use* the model. You prompt it with
+function keywords, not with a controlled-vocabulary identifier, and what you get
+back depends on how the keyword was distributed in the training text.
 
 ## The unified MLM objective
 
@@ -150,15 +161,21 @@ The setup:
 
 The model fills in the sequence to satisfy both prompts.
 
-The headline result: **esmGFP has only 58 % sequence identity to the
-nearest natural fluorescent protein**, yet it folds into the
-expected $\beta$-barrel and **fluoresces green when expressed in the
-lab**. That 58 % is far into evolutionary "twilight zone" territory —
-between any two natural GFPs you'd expect 70-90 % identity. Using the
-natural diversification rate of GFPs as a clock, EvolutionaryScale
-estimate this divergence is equivalent to **roughly 500 million years
-of natural evolution** — hence the title of the release paper,
-"*Simulating 500 million years of evolution with a language model*".
+The headline result: **esmGFP differs by 96 mutations over 229 residues — 58 %
+identity — from tagRFP, the closest known fluorescent protein**, and it still
+folds into the expected β-barrel and **fluoresces green in the lab**.
+
+Two caveats that get dropped in the retelling and are worth holding on to.
+First, tagRFP is an *engineered* variant of eqFP578, not a natural protein — so
+"58 % identity to the nearest natural fluorescent protein" overstates it
+slightly. Second, natural fluorescent proteins span an enormous identity range:
+above 90 % within a clade, down to roughly 20 % across clades. The claim is not
+that 58 % is unusually distant in absolute terms; it is that 58 % puts esmGFP
+well outside the cluster it was prompted from.
+
+Using GFPs' natural diversification rate as a clock, EvolutionaryScale estimate
+that divergence at **roughly 500 million years** of natural evolution — hence
+the paper's title.
 
 ![Green fluorescent protein beta barrel, PDB ID 1EMA](/courses/protein-folding/gfp-1ema.png)
 
@@ -216,17 +233,37 @@ ESM3 isn't magic. Some honest caveats:
   protein (rather than a known-function variant) is much harder. The
   field is moving in that direction; we are not there yet.
 
-### Sibling release: ESM Cambrian (December 2024)
+## Sizes, weights and licences, as of 2026
 
-EvolutionaryScale shipped **ESM Cambrian (ESMC)** alongside ESM3 as the
-representation-focused sibling: three sizes (300 M and 600 M open,
-6 B gated via Forge / SageMaker), same Cambrian Non-Commercial License,
-explicitly aimed at embedding and transfer tasks rather than generation.
-ESMC 300 M matches ESM-2 650 M quality at half the parameter count,
-which makes it the practical default for new representation work. ESM3
-remains the choice when you actually need multimodal conditioning;
-ESMC is what you reach for when you just want better embeddings.
-Module 23 covers the wider 2024-2026 PLM landscape.
+ESM3 ships at **1.4 B, 7 B and 98 B** parameters. `esm3-sm-open-v1` is the full
+1.4 B model — not a demo or a cut-down variant, which the documentation has
+sometimes implied. The 7 B and 98 B have no public weights; they are reachable
+only through Biohub's hosted API (see the warning below on where that API now
+lives).
+
+**ESM Cambrian (ESMC)**, released December 2024, is the representation-focused
+sibling: three sizes at **300 M, 600 M and 6 B**, aimed at embeddings and
+transfer rather than generation. ESMC 300 M matches ESM-2 650 M at half the
+parameters, which makes it the sensible default for new representation work.
+Reach for ESM3 when you genuinely need multimodal conditioning.
+
+> **Warning (the licensing has changed, and the old pages are still up):**
+> EvolutionaryScale was **acquired by Chan Zuckerberg Biohub in November 2025**.
+> The entire ESM line is now **MIT-licensed**, commercial use included, and the
+> weights live at [huggingface.co/biohub](https://huggingface.co/biohub) —
+> including the 6 B ESMC, which is no longer gated. **The Forge API has moved**:
+> `forge.evolutionaryscale.ai` now redirects to `biohub.ai`, and the client
+> classes still carry "Forge" in their names. Old instructions pointing at the
+> EvolutionaryScale endpoint for a non-commercial token are obsolete twice over
+> — wrong host, and no non-commercial restriction to gate.
+>
+> The trap: the old Cambrian Non-Commercial and Cambrian Open licence pages are
+> *still live* on evolutionaryscale.ai and still say non-commercial. They are
+> superseded. Trust the repository's `LICENSE.md`, not the policy pages. Biohub
+> does now apply biosecurity guardrails that block sequences and keywords
+> matching controlled pathogens and toxins.
+
+Module 23 covers the wider 2024–26 landscape.
 
 ## Recap
 
@@ -241,10 +278,10 @@ Module 23 covers the wider 2024-2026 PLM landscape.
 - **The unified MLM objective** lets the model condition on any
   subset of the three streams at inference time — sequence-to-structure,
   structure-to-sequence, function-conditioned generation.
-- **esmGFP** demonstrates the regime: a novel sequence (58 % identity
-  to the nearest natural fluorescent protein, ~500 million years of
-  natural evolutionary distance) that nonetheless folds and fluoresces
-  green in the wet lab.
+- **esmGFP** demonstrates the regime: 96 mutations over 229 residues from
+  tagRFP, the nearest known fluorescent protein — 58 % identity, an estimated
+  500 million years of natural evolutionary distance — and it still folds and
+  fluoresces in the wet lab.
 
 This is the end of Part 3 (protein language models). In the next two
 modules we go deep on the AlphaFold2 architecture — the precursor

@@ -5,21 +5,25 @@ landscape this module describes.
 
 ### For embeddings and representations
 
-- **Default: ESMC 300 M.** It matches ESM-2 650 M quality at roughly
-  half the size and is faster at inference. Non-commercial licence is
-  fine for research and personal projects.
-- **Need a permissive licence (commercial use, redistribution): ESM-2
-  650 M.** Still solid, MIT licensed, well-supported in HuggingFace.
-- **Need the absolute best representation, and licence permits: ESMC
-  6 B** via Forge / SageMaker. The 6 B → 600 M gain is real but small;
-  the 6 B → 300 M gain is larger.
+- **Default: ESMC 300 M** (`biohub/ESMC-300M`). It matches ESM-2 650 M quality
+  at roughly half the size, runs faster, and is **MIT-licensed** since the
+  Biohub acquisition — there is no longer a licensing reason to prefer
+  anything else.
+- **Want a well-understood baseline: ESM-2 650 M.** Also MIT, extremely
+  well-supported in HuggingFace, and what every number in this course was
+  checked against.
+- **Want the best representation available: ESMC 6 B** (`biohub/ESMC-6B`),
+  now open weights rather than API-gated. The 600 M → 6 B gain is real and
+  small; the 300 M → 6 B gain is larger but still not proportionate to the
+  twenty-fold size increase — which is this module's whole thesis showing up
+  inside one model family.
 
 ### For fitness prediction (zero-shot variant effects)
 
-- **Default: a structure-aware model.** ProSST currently leads
-  ProteinGym at 110 M parameters; VespaG (a tiny head on frozen
-  ESM-2 650 M) is the top sequence-only entry. Either is a better bet
-  than a larger sequence-only PLM.
+- **Default: a structure- or retrieval-aware model.** The ProteinGym leaders
+  are AIDO Protein-RAG and VenusREM at ρ 0.518, with ProSST (110 M) close
+  behind at 0.507; VespaG, a tiny head on frozen ESM-2 650 M, is the top
+  sequence-only entry at 0.458. Any of them beats a larger sequence-only PLM.
 - **If you have a deep MSA and can afford the inference cost: an
   MSA-conditioned PLM** like PoET or E1. These typically out-score
   sequence-only models when good MSAs are available.
@@ -29,8 +33,8 @@ landscape this module describes.
 
 ### For generation (de novo design, sampling)
 
-- **ESM3** if its non-commercial licence works for you and you want
-  multimodal conditioning.
+- **ESM3** when you want multimodal conditioning. `esm3-sm-open-v1` is the
+  full 1.4 B model and is now MIT-licensed; the 7 B and 98 B remain gated.
 - Otherwise **ESM-2 + fine-tuning** (evotuning, g-DPO, module 22) is
   still the workhorse. The scaling wall hurts transfer more than it
   hurts generation; ESM-2 at 650 M – 3 B remains useful for sampling.
@@ -64,8 +68,8 @@ by parameter count alone. Module 24 covers this in more detail.
 ### "Why does ProSST peak at 110 M when ESM-2 keeps improving to 3 B?"
 
 Two reasons. First, ProSST's training corpus is ~19 M AlphaFold DB
-structures — much smaller than UniRef50's ~50 M sequences. With less
-data, the optimal model size is smaller. Second, ProSST's effective
+structures — much smaller than the ~65 M unique sequences ESM-2 sees from
+UniRef50. With less data, the optimal model size is smaller. Second, ProSST's effective
 input dimensionality is higher (sequence + structure + position tokens),
 which gives more bits per residue and saturates earlier on parameter
 count.
@@ -91,12 +95,20 @@ and they don't need 10 B+ parameters to work.
 ## Going deeper
 
 - **Alex Rogozhnikov — *State of the wall in protein language models in 2026*** — [https://arogozhnikov.github.io/2026/02/01/protein-lms.html](https://arogozhnikov.github.io/2026/02/01/protein-lms.html). Comprehensive review of the scaling wall and the structure-aware / MSA-conditioned alternatives. Excellent reading-list anchor for this module.
-- **Pascal Notin — *Have we hit the scaling wall for protein language models?*** — [https://pascalnotin.substack.com/p/have-we-hit-the-scaling-wall-for](https://pascalnotin.substack.com/p/have-we-hit-the-scaling-wall-for). The late-2025 essay that crystallised the scaling-wall framing for the field, drawing on the ProteinGym leaderboard.
+- **Pascal Notin — *Have we hit the scaling wall for protein language models?*** — [pascalnotin.substack.com](https://pascalnotin.substack.com/p/have-we-hit-the-scaling-wall-for). The May 2025 essay that crystallised the framing for the field, drawing on the ProteinGym leaderboard.
+
+  **Pitfall:** both of the above are excellent and both are **syntheses of
+  leaderboard observations**, not published scaling-law results. For a course
+  that cites primary literature everywhere else, it is worth being explicit
+  about that — and about the fact that the peer-reviewed version below now
+  exists and says the same thing.
 - **EvolutionaryScale — ESM Cambrian 600 M (HuggingFace)** — [https://huggingface.co/EvolutionaryScale/esmc-600m-2024-12](https://huggingface.co/EvolutionaryScale/esmc-600m-2024-12). The official release page for ESMC 600 M, with the 300 M variant linked alongside. Includes the "ESMC 300 M matches ESM-2 650 M" benchmark plot.
 - **ProteinGym leaderboard** — [https://www.proteingym.org/](https://www.proteingym.org/). The standardised benchmark every model in this module is evaluated against. Worth scrolling through to see which architectures actually dominate.
-- **Li et al, 2024 — *Structure-informed Language Models (ProSST)*** — [https://arxiv.org/abs/2405.15793](https://arxiv.org/abs/2405.15793). ProSST's structure-token PLM with separate attention over sequence and structure.
-- **Fournier et al, 2024 — *Protein Language Models Need Better Data, Not More (AMPLIFY)*** — [https://arxiv.org/abs/2410.16729](https://arxiv.org/abs/2410.16729). The data-quality-over-quantity counterpoint.
-- **Marquet et al, 2024 — *VespaG: Tiny adapters on PLM embeddings*** — [https://www.biorxiv.org/content/10.1101/2024.04.24.590982](https://www.biorxiv.org/content/10.1101/2024.04.24.590982). The "tiny head on ESM-2 beats huge sequence-only models" approach.
+- **Li et al., NeurIPS 2024 — *ProSST: Protein Language Modeling with Quantized Structure and Disentangled Attention*** — [NeurIPS proceedings](https://proceedings.neurips.cc/paper_files/paper/2024/hash/3ed57b293db0aab7cc30c44f45262348-Abstract-Conference.html) ([preprint](https://www.biorxiv.org/content/10.1101/2024.04.15.589672)). The structure-token PLM with separate attention over sequence and structure.
+- **Fournier et al., 2024 — *Protein Language Models: Is Scaling Necessary?* (AMPLIFY)** — [biorxiv 2024.09.23.614603](https://www.biorxiv.org/content/10.1101/2024.09.23.614603). The data-quality-over-quantity counterpoint, and the source of the 350 M-beats-15 B result.
+- **Understanding language model scaling for protein fitness prediction** — *Nature Computational Science* (2026), [s43588-026-01010-z](https://www.nature.com/articles/s43588-026-01010-z). The peer-reviewed measurement of the decline, and the right thing to cite instead of a blog post.
+- **ProteinGym leaderboard** — [github.com/OATML-Markslab/ProteinGym](https://github.com/OATML-Markslab/ProteinGym). The summary CSVs are the primary source for every ranking in this module, and they move.
+- **Marquet et al., 2024 — *Expert-guided protein language models enable accurate and blazingly fast fitness prediction* (VespaG)** — *Bioinformatics* 40(11), [doi:10.1093/bioinformatics/btae621](https://doi.org/10.1093/bioinformatics/btae621). The "tiny head on ESM-2 beats huge sequence-only models" approach.
 - **Truong & Bepler, 2023 — *PoET: A generative model of protein families as sequences-of-sequences*** — [https://arxiv.org/abs/2306.06156](https://arxiv.org/abs/2306.06156). The original MSA-conditioned PLM.
 - **Profluent E1** — see Profluent Bio's release notes and the
   Rogozhnikov review above for the current published numbers.
