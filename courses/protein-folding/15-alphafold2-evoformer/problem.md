@@ -142,8 +142,10 @@ models including ESMFold's structure module.
 | Apply to values | — | $(S, L, c_h)$ |
 | Concatenate heads, project, gate | — | $(S, L, c_m)$ |
 
-The compute cost of row attention is dominated by the $(S, L, L)$
-attention scores: $O(S L^2 c_h)$ FLOPs.
+The part of row attention that grows fastest with length is the $(S, L, L)$
+score tensor: $O(S L^2 c_h)$ FLOPs per head. At $L = 200$ the projections, which
+grow only linearly in $L$, still cost about three times as much; the scores
+take over past about 640 residues (theory.md counts both).
 
 ## Column-wise gated self-attention
 

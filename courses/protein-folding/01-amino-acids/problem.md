@@ -74,7 +74,7 @@ means one amino acid in its place in the chain.
 The side chain is where all the personality lives, and almost all of it is captured
 by two numbers: how much the side chain dislikes water, and how big it is.
 
-![Two panels. Left, a scatter of all twenty amino acids with Kyte-Doolittle hydropathy on the x-axis and side-chain volume on the y-axis, coloured by class, with glycine, proline, cysteine and tryptophan annotated. Right, the same hydropathy values as a sorted bar chart split at zero into a core-seeking half and a surface-seeking half.](/courses/protein-folding/01-side-chain-space.svg)
+![Two panels. Left, a scatter of all twenty amino acids with Kyte-Doolittle hydropathy on the x-axis and mean residue volume, backbone included, on the y-axis, coloured by class, with glycine, proline, cysteine and tryptophan annotated. Right, the same hydropathy values as a sorted bar chart split at zero into a core-seeking half and a surface-seeking half.](/courses/protein-folding/01-side-chain-space.svg)
 
 Five rough classes cover the plot:
 

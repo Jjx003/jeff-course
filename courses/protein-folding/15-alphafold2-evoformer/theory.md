@@ -86,26 +86,45 @@ deep MSA:
 Memory of activations across 48 Evoformer blocks (with
 gradient-checkpointing): ~10-20 GB.
 
-Compute per Evoformer block:
+Compute per Evoformer block. To count it, take every matrix multiply in the
+block, count its multiply-accumulates (MACs) and double them, since one MAC is
+two FLOPs. The shapes are AlphaFold2's defaults: $c_m = 256$, $c_z = 128$, MSA
+attention with $h = 8$ heads of width $c_h = 32$, an outer-product width
+$c' = 32$, triangular attention with 4 heads of 32, triangular multiplication
+with 128 channels, and transitions that widen by 4. Each attention has five
+$c \times c$ projections (query, key, value, gate, output). At $S = 512$,
+$L = 200$:
 
-- Row attention (with pair bias): $O(S L^2 c_h h) = 512 \times 200^2 \times 32 \times 8 \approx 5 \cdot 10^9$ FLOPs.
-- Column attention: $O(L S^2 c_h h) = 200 \times 512^2 \times 32 \times 8 \approx 1.3 \cdot 10^{10}$ FLOPs.
-- MSA transition: $O(S L c_m \times 4 c_m) \approx 5 \cdot 10^7$ FLOPs.
-- Outer product mean (module 16): $O(S L^2 c'^2) \approx 10^8$.
-- Triangle updates: $O(L^3 c_z)$ — this can dominate for long sequences.
+- Row attention (with pair bias): projections $2 \cdot 5 S L c_m^2 \approx 67$ G,
+  plus scores and weighted sum $2 \cdot 2 S L^2 (h c_h) \approx 21$ G: **~88 GFLOPs**.
+- Column attention: the same 67 G of projections, plus $2 \cdot 2 L S^2 (h c_h) \approx 54$ G: **~121 GFLOPs**.
+- MSA transition: $2 \cdot S L \cdot 2 \cdot c_m \cdot 4 c_m \approx$ **107 GFLOPs**.
+- Outer product mean (module 16): the sum over $S$ of $c' \times c'$ outer
+  products for every pair, the projection of each flattened $c'^2$ vector to
+  $c_z$, and the two input projections,
+  $2\,(S L^2 c'^2 + L^2 c'^2 c_z + 2 S L c_m c') \approx 42 + 10 + 3$: **~56 GFLOPs**.
+- Triangular operations (two multiplicative updates, two attentions): the
+  $L^3$ contractions cost $2 \cdot (2 + 4) L^3 c_z \approx 12$ G and their
+  projections about 29 G: **~41 GFLOPs**.
+- Pair transition: $2 \cdot L^2 \cdot 2 \cdot c_z \cdot 4 c_z \approx$ **10 GFLOPs**.
 
-Total per block: ~10–20 GFLOPs; across 48 blocks, roughly **0.5–1 TFLOPs** per
-trunk pass.
+Total per block: **~420 GFLOPs**; across 48 blocks, roughly **20 TFLOPs** per
+trunk pass, before the Extra MSA Stack, the structure module, and recycling
+(three recycles make it four trunk passes).
 
 Here is how those terms trade off as the protein gets longer:
 
-![Two panels. Left, a log-log plot of GFLOPs per Evoformer block against sequence length for five operations — triangular updates, row attention, outer product mean, column attention and the MSA transition. Right, the same data as a stacked share plot, showing the cubic triangular term taking over most of the budget past a few hundred residues, with a dashed line marking the crossover.](/courses/protein-folding/15-evoformer-cost.svg)
+![Two panels. Left, a log-log plot of GFLOPs per Evoformer block against sequence length for six operations: triangular operations, outer product mean, row attention, column attention, MSA transition and pair transition. The five largest lines meet near 440 residues, after which the cubic triangular line is the highest. Right, the same data as a stacked share plot: the triangular share is about a tenth of the block at 200 residues, becomes the largest single term near 440, and passes half the block only near 1,540 residues, with dashed lines at both points.](/courses/protein-folding/15-evoformer-cost.svg)
 
-**Key idea:** at short lengths the $O(SL^2)$ MSA-side terms dominate; past a few
-hundred residues the $O(L^3)$ triangular operations take over and never give it
-back. That single crossover is why AlphaFold2 crops long targets, why the
-triangle updates are the memory story rather than the attention, and why every
-subsequent architecture has an opinion about them.
+**Key idea:** at a full MSA depth of 512 the block is mostly MSA-side work up to a
+few hundred residues. The $O(L^3)$ triangular operations become the single
+largest term near 440 residues and pass half the block's FLOPs only near 1,540.
+So, counted in FLOPs, the triangle is a slow takeover rather than a cliff. Where
+it bites first is **memory**: computed in one piece, triangular attention holds
+an $(L, L)$ score matrix for every row and head, $4 L^3$ numbers in all: 32
+million at $L = 200$, 4 billion at $L = 1000$. Implementations chunk it to
+survive, and that is why AlphaFold2 crops long targets during
+training and why every later architecture has an opinion about the triangle.
 
 **Pitfall:** a forward pass for a 200-residue protein is seconds to tens of
 seconds on an A100, not minutes. The minutes are **MSA search** — building the

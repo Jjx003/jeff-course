@@ -89,7 +89,7 @@ Three steps, stripped of notation:
 Here is that operation run on real BLOSUM62 numbers, so the analogy is not just
 rhetorical:
 
-![Three panels. Left, the BLOSUM62 row for tryptophan scored against nine other residues as a horizontal bar chart, green for positive and red for negative. Middle, those same scores pushed through softmax at three temperatures, showing a sharp distribution at low temperature and a nearly flat one at high temperature. Right, the full twenty-by-twenty BLOSUM62 matrix softmaxed row-wise and drawn as a heatmap, which is a fixed attention matrix.](/courses/protein-folding/10-attention-lookup.svg)
+![Three panels. Left, the BLOSUM62 row for isoleucine scored against nine residues as a horizontal bar chart, from plus four for isoleucine itself and plus three for valine down to minus three for lysine and aspartate. Middle, those same scores pushed through softmax at three temperatures: at temperature one half almost nine tenths of the weight sits on isoleucine, at one about two thirds, and at three under a third, with the rest spread across valine, leucine and methionine. Right, the full twenty-by-twenty BLOSUM62 matrix softmaxed row-wise and drawn as a heatmap, which is a fixed attention matrix.](/courses/protein-folding/10-attention-lookup.svg)
 
 The right-hand panel is the punchline. Softmax BLOSUM62 row-wise and you have
 literally built an attention matrix — a fixed one, shared by every context, with

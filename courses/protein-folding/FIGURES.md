@@ -26,7 +26,7 @@ easier to spot in a raster than in SVG.
 |---|---|---|
 | `01-side-chain-space.svg` | 01 | All twenty residues placed by Kyte–Doolittle hydropathy (1982) against mean residue volume (Zamyatnin 1972), plus the sorted hydropathy scale. |
 | `02-ramachandran.svg` | 02 | A Ramachandran map derived from hard-sphere sterics: an Ala dipeptide built at every (φ, ψ) on a 1° grid from standard bond geometry, scored against Ramachandran's own 1963 contact distances, minimised over a small range of τ. Plus a helical wheel from the 100° twist. |
-| `03-folding-funnel.svg` | 03 | A funnel from the stated model — width 1 − 0.94 Q^1.15, depth −11 Q^1.15 — with 30 seeded trajectories, beside the free-energy budget theory.md tabulates. |
+| `03-folding-funnel.svg` | 03 | A funnel from the stated model — width (1 − Q^1.15)^0.62, depth −11 Q^1.15 — with 16 seeded trajectories, beside the free-energy budget theory.md tabulates. |
 | `04-levinthal.svg` | 04 | 3^N conformations at 0.1 ps each, against a seeded 1-D biased-walk simulation of the same chain, 200 runs per length. |
 | `06-alignment-dp.svg` | 06 | The actual Needleman–Wunsch matrix for the exercise's two fragments under BLOSUM62 with affine gaps (−10 / −1), with traceback, resulting alignment, and six example substitution scores. |
 | `07-conservation-entropy.svg` | 07 | Per-column Shannon entropy of the six-sequence alignment the module's exercise loads, verbatim, with the alignment drawn and coloured by consensus. |
@@ -34,14 +34,14 @@ easier to spot in a raster than in SVG.
 | `11-masked-prediction.svg` | 11 | BERT's 15 % / 80-10-10 masking recipe drawn to scale, beside two real columns of the module 07 alignment as easy and hard prediction targets. |
 | `13-esm2-family.svg` | 13 | Published ESM-2 configurations; weight memory as bytes-per-parameter arithmetic; the attention share of FLOPs against sequence length from the module's own accounting. |
 | `15-evoformer-block.svg` | 15 | One Evoformer block as a diagram, with the two crossings between the MSA and pair stacks picked out in colour. |
-| `15-evoformer-cost.svg` | 15 | Per-operation FLOPs against sequence length from the shapes the module states (S = 512, c_m = 256, c_z = 128, 8 heads of 32), and the resulting budget share. |
+| `15-evoformer-cost.svg` | 15 | Per-operation FLOPs (projections included, 2 FLOPs per MAC) for the six Evoformer operations at AlphaFold2's default shapes (S = 512, c_m = 256, c_z = 128, 8 MSA heads and 4 triangle heads of 32, outer-product width 32), and the resulting budget share. |
 | `16-outer-product-mean.svg` | 16 | The outer product mean in shapes, as a diagram. |
 | `19-structure-metrics.svg` | 19 | RMSD, GDT-TS, TM-score and lDDT computed from their definitions on one synthetic 120-residue backbone under three perturbations — Kabsch superposition, a fragment search for TM-score, no superposition for lDDT. |
 | `19-tm-score-d0.svg` | 19 | The published d₀(L) curve, and the TM-score a fixed 3 Å error receives at each length. |
 | `20-scoring-schemes.svg` | 20 | The three variant-scoring schemes and their costs, as a diagram. |
 | `21-proteinmpnn.svg` | 21 | A k-nearest-neighbour graph over a synthetic Cα trace, and one seeded random decoding order. |
 | `22-lead-optimisation-loop.svg` | 22 | The Cradle campaign loop as a diagram, with the wet-lab feedback arrows picked out. |
-| `22-campaign-rounds.svg` | 22 | A stated model of a campaign — each of 96 wells improves with some probability, gains exponential, best variant carried forward, 400 campaigns averaged — against hit rate and against round. |
+| `22-campaign-rounds.svg` | 22 | A stated model of a campaign — each of 96 wells improves with some probability, gains exponential with one shared mean of 0.12, best variant carried forward, 400 campaigns averaged — against round, and (on a log axis) against hit rate. |
 
 ## PDB structure renders
 

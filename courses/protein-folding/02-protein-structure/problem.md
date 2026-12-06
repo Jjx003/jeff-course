@@ -62,12 +62,18 @@ $2L$ numbers.
 Now plot every possible $(\varphi, \psi)$ and ask which ones a real chain can
 physically adopt without atoms overlapping. Almost none of them:
 
-![Two panels. Left, a Ramachandran map computed from hard-sphere sterics on a one-degree grid, showing a large allowed region in the upper left for beta sheets and another in the lower left for alpha helices, with a small right-hand island for left-handed helices and a much larger dashed region for glycine. Right, a helical wheel showing eighteen residues placed at one hundred degrees apart, with positions one, four, five, eight, twelve and fifteen highlighted on one face.](/courses/protein-folding/02-ramachandran.svg)
+![Two panels. Left, a Ramachandran map computed from hard-sphere sterics on a one-degree grid, showing a large allowed region in the upper left for beta sheets and another in the lower left for alpha helices, a thin sliver near phi plus sixty degrees, and a much larger pale region inside a dashed line that only glycine can reach. The canonical left-handed helix point at phi plus fifty-seven, psi plus forty-seven is marked just outside the alanine sliver but inside the glycine region. Right, a helical wheel showing eighteen residues placed at one hundred degrees apart, with positions one, four, five, eight, twelve and fifteen highlighted on one face.](/courses/protein-folding/02-ramachandran.svg)
 
 That map is not copied from a textbook — it is computed here by building a
 dipeptide at every $(\varphi, \psi)$ and rejecting the ones where two atoms
 overlap. The result is the famous Ramachandran plot, and the two big islands *are*
-the β-sheet and α-helix regions.
+the β-sheet and α-helix regions. The pink point is the left-handed helix
+($\varphi \approx +57°$, $\psi \approx +47°$): in this hard-sphere model a
+residue with a Cβ clashes there by under a tenth of an ångström even at the most
+forgiving contact distances, while glycine, with no Cβ, reaches it freely. Real
+side chains can pay that small strain, but rarely do: the left-handed residues
+you find in real structures are mostly glycine, with asparagine and aspartate
+next.
 
 **Key idea:** Secondary structure has only two common shapes because sterics allow
 only two big islands. The α-helix and the β-sheet are not a design choice made by

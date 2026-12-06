@@ -111,11 +111,19 @@ GDT_TS around 30–40. Useful. Not a solution.
 Before going on, it is worth seeing the arithmetic that made everyone think this
 was impossible in the first place.
 
-![Two panels. Left, a log-scale plot of the time to exhaustively search three-to-the-N conformations at 0.1 picoseconds each against chain length, crossing the age of the universe at around forty residues, with a green band marking where real proteins actually fold. Right, the same chain simulated as a biased random walk, showing that a weak four-to-one preference for forming native contacts collapses the search to something plottable on a linear axis.](/courses/protein-folding/04-levinthal.svg)
+![Two panels. Left, a log-scale plot of the time to exhaustively search three-to-the-N conformations at 0.1 picoseconds each against chain length, crossing the age of the universe at sixty-five residues, with a green band marking where real proteins actually fold. Right, the same chain simulated as a biased random walk, showing that a weak four-to-one preference for forming native contacts makes the number of steps grow only linearly with chain length instead of exponentially.](/courses/protein-folding/04-levinthal.svg)
 
 Give each residue three accessible backbone conformations and sample one every
-0.1 ps. A forty-residue peptide already exhausts the lifetime of the universe.
-Real proteins of ten times that length fold in milliseconds.
+0.1 ps. A forty-residue peptide has $3^{40} \approx 1.2 \times 10^{19}$
+conformations, which takes about two weeks to visit. Every extra residue triples
+that, so by sixty-five residues the search outlasts the age of the universe.
+Real proteins five times that length fold in milliseconds.
+
+> **Derivation (where the crossing sits):** the universe is about
+> $13.8 \times 10^9$ years $\approx 4.35 \times 10^{17}$ s old. At $10^{-13}$ s
+> per conformation that buys $4.35 \times 10^{30}$ conformations. Solve
+> $3^N = 4.35 \times 10^{30}$: $N = \ln(4.35 \times 10^{30}) / \ln 3 \approx 70.6 / 1.10 \approx 64.2$,
+> so the first whole chain length past the line is $N = 65$, the red dot in the figure.
 
 **Key idea:** Levinthal's paradox was never about the number. It was about the
 assumption that produces the number — that the chain samples blindly. Give it even

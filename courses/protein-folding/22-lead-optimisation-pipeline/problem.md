@@ -350,21 +350,38 @@ campaigns.
 It is worth being blunt about where the value comes from, because it is not
 where people assume.
 
-![Two panels. Left, best-variant activity against round for two campaigns of eight ninety-six-well plates each: random mutagenesis at a one percent hit rate, and model-proposed variants at eighteen percent, with an annotation showing how few rounds the guided campaign needs to pass eight random ones. Right, best variant after eight rounds plotted against the hit rate, rising steeply at low rates and flattening as the rate grows.](/courses/protein-folding/22-campaign-rounds.svg)
+![Two panels. Left, best-variant activity against round for two campaigns of eight ninety-six-well plates each: random mutagenesis at a one percent hit rate, and model-proposed variants at eighteen percent, with an annotation showing how few rounds the guided campaign needs to pass eight random ones. Right, best variant after eight rounds against the hit rate on a log scale, rising steeply at low rates and flattening as the rate grows; arrows mark that going from one to five percent multiplies the result by about three, while going from twenty to thirty-five percent multiplies it by about one and a half.](/courses/protein-folding/22-campaign-rounds.svg)
 
-Both panels come from a stated model rather than measured data — each well
-improves with some probability, the gain is exponential, the best variant
-carries forward, 400 campaigns averaged. Take the shape, not the values.
+Both panels come from the same stated model rather than measured data — each
+well improves with some probability, the gain is exponential with mean 0.12,
+the best variant carries forward, 400 campaigns averaged. Take the shape, not
+the values.
 
 **Key idea:** the pipeline's entire contribution is **raising the fraction of
 proposed variants that actually improve**. It does not test more wells; the
 plate is the plate. If evotuning and g-DPO do not move that hit rate on *your*
 target, every model in the diagram is decoration.
 
-And note where the right-hand curve is steepest. Going from 1 % to 5 % buys
-more than going from 20 % to 35 %. The first improvements to a proposal
-distribution are worth far more than the last ones — which is an argument for
-getting a mediocre model into the loop early rather than a good one late.
+And note where the right-hand curve is steepest. Because improvements compound
+round on round, the fair way to compare two hit rates is as a multiplier on the
+final variant, which is why that panel has a log axis. Read that way, going from
+1 % to 5 % roughly triples the best variant (about 2× to about 6×), while going
+from 20 % to 35 % raises it by less than half again (about 17× to about 24×). In
+raw "×-starting-activity" units the second step adds more, but it starts from a
+base that is already eight times larger.
+
+> **Derivation (why the curve bends):** with $n = 96$ wells and hit rate $p$, a
+> plate holds about $np$ hits. The largest of $k$ exponential gains with mean
+> $g$ averages $g\,(1 + \tfrac12 + \dots + \tfrac1k) \approx g\,(\ln k + 0.58)$,
+> so each round multiplies activity by roughly $1 + g(\ln(np) + 0.58)$. The hit
+> rate enters through a logarithm: every doubling of $p$ adds the same
+> $g \ln 2$ to the per-round factor, whether you go from 1 % to 2 % or from 20 %
+> to 40 %. A fixed number of extra percentage points is therefore worth most
+> where $p$ is small.
+
+The first improvements to a proposal distribution are worth far more than the
+last ones — which is an argument for getting a mediocre model into the loop
+early rather than a good one late.
 
 ## What Cradle has shown
 

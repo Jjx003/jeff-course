@@ -29,7 +29,7 @@ are compatible with the shape. Structure image from PDBe/RCSB PDB, PDB ID
 Two design decisions carry most of ProteinMPNN's behaviour, and the figure is
 both of them:
 
-![Two panels. Left, a synthetic sixty-residue alpha-carbon trace with every residue joined to its six nearest neighbours in space by faint grey edges, showing that the input is a spatial graph rather than a chain. Right, a bar chart of a random decoding order over twenty-four positions, with an explanation that randomising the order is what allows any subset of positions to be held fixed.](/courses/protein-folding/21-proteinmpnn.svg)
+![Two panels. Left, a synthetic sixty-residue alpha-carbon helical hairpin, drawn on its side, with every residue joined to its twelve nearest neighbours in space by faint grey edges (the released model uses forty-eight), including edges across the hairpin, showing that the input is a spatial graph rather than a chain. Right, a bar chart of a random decoding order over twenty-four positions, with an explanation that randomising the order is what allows any subset of positions to be held fixed.](/courses/protein-folding/21-proteinmpnn.svg)
 
 The encoder sees a **k-nearest-neighbour graph in space**, and its edges carry
 geometry — distances and orientations — not residue identities. It structurally

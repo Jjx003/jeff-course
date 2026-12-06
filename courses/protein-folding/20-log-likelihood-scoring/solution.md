@@ -62,8 +62,16 @@ for name, seq in variants:
 We call `pll` on each variant. For a single-point mutation, the WT
 and mutant differ in only one residue, but the PLL of the mutant is
 re-computed from scratch — the model evaluates 30 conditionals for
-each. A more efficient implementation caches the WT logits and only
-re-evaluates the mutated position.
+each.
+
+It is tempting to cache the wild-type logits and re-evaluate only the mutated
+position. That is the **masked-marginal** scheme of theory.md, and it is an
+approximation rather than a free speed-up: every unmutated position $j \neq i$
+is scored in a different context once the mutated residue is present, so those
+conditionals really do shift. The shifts are usually small and the rankings
+usually survive — Meier et al. recommend the scheme on exactly those grounds —
+but $\Delta$PLL and the masked-marginal score are two different numbers, not
+two ways of computing one.
 
 ## Why W8A and W15A score so much worse
 
@@ -135,7 +143,10 @@ typical GPU:
 Scaling: for a 1000-residue protein and 50 mutants, you'd need
 50000 forward passes — about an hour. For a real Cradle-style
 library of $10^4-10^6$ variants, this is the bottleneck that
-motivates the WT-cache optimisation described in tips.md.
+motivates the masked-marginal shortcut — theory.md costs it out
+(roughly 625 GPU-hours of full PLL against about 20), and tips.md
+exercise 4 has you implement it and measure how far its scores
+drift from full $\Delta$PLL.
 
 ## Connection to module 22
 

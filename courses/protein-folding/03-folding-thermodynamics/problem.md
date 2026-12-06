@@ -83,7 +83,7 @@ Plot free energy against how much of the native structure has formed, and let th
 width of the plot stand for how many conformations exist at each level. You get a
 funnel.
 
-![Two panels. Left, a funnel whose width is conformational entropy and whose depth is energy, with thirty simulated trajectories wandering down its rugged interior to a single native state at the bottom. Right, a bar chart of the free-energy budget for a hundred-residue protein: a large favourable hydrophobic term, a smaller favourable bonding term, a large unfavourable chain-entropy term, and a small negative net result.](/courses/protein-folding/03-folding-funnel.svg)
+![Two panels. Left, a funnel whose width is conformational entropy and whose depth is energy, with sixteen simulated trajectories wandering down its rugged interior to a single native state at the bottom. Right, a bar chart of the free-energy budget for a hundred-residue protein: a large favourable hydrophobic term, a smaller favourable bonding term, a large unfavourable chain-entropy term, and a small negative net result.](/courses/protein-folding/03-folding-funnel.svg)
 
 The wide rim is the unfolded ensemble: astronomically many conformations, all at
 roughly the same high energy. The point at the bottom is the native fold. What

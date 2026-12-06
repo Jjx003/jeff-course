@@ -106,7 +106,9 @@ Top-1 matches original ('W'): True
 aromatic; `L` is hydrophobic. The model has not just memorised "the answer is
 W" — it has produced a *chemically graded* distribution over alternatives, which
 is exactly the learned substitution matrix module 10 predicted. Nothing told it
-that tryptophan resembles tyrosine. It read that off thirty million sequences.
+that tryptophan resembles tyrosine. It read that off the roughly 65 million
+unique UniRef sequences module 10 describes — 43 M UniRef50 clusters, sampled
+each epoch from their UniRef90 members.
 
 The confidence is the other half of the story. Module 7 showed you that this
 position is invariant across the globin family; the model, which has never seen
