@@ -43,6 +43,16 @@ you'll need for backpropagation.
 
    $$\frac{d\tanh}{dx} = 1 - \tanh(x)^2$$
 
+Plotted side by side, the six functions show why the derivatives matter as much
+as the activations themselves:
+
+![Left panel: ReLU is flat at 0 for negative x and rises with slope 1; sigmoid rises smoothly from 0 to 1 through 0.5 at x = 0; tanh rises from -1 to 1 through 0. Right panel: ReLU's derivative is 0 for negative x and 1 for positive x; sigmoid's derivative is a low bump peaking at 0.25 at x = 0 and falling to 0.018 at x = 4; tanh's derivative is a taller bump peaking at 1 and falling to near 0 by |x| = 3.](/courses/tensors/04-activations.svg)
+
+> **Key idea:** During backpropagation each activation multiplies the gradient
+> passing through it by its derivative. A derivative near 0 (a *saturated*
+> sigmoid or tanh) shrinks the gradient towards nothing; ReLU passes it through
+> unchanged wherever its input is positive.
+
 ### Requirements
 
 - All functions accept and return `np.ndarray`.

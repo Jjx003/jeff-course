@@ -56,4 +56,9 @@ def bench(fn, A, B, label):
     print(f"{label}: {(t1-t0)*1000:.1f} ms")
 ```
 
-You should see ikj outperform ijk by 2–5× for large matrices.
+In pure Python, do not expect ikj to win: interpreter overhead per element
+dwarfs the cost of a cache miss, and at $n = 160$ the course's `Tensor` gave
+roughly 1.0 s for ijk and 1.5 s for ikj (ikj also reads and writes `C[i, j]`
+in its inner loop). The cache effect shows up when the same experiment is
+written in C++ or uses NumPy arrays: see the loop-order figure in the theory
+page, where a compiled ikj loop was about twice as fast.

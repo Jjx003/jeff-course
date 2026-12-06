@@ -18,12 +18,7 @@ in reverse to compute gradients.
 When you write `L = (a * b + c) ** 2`, you are implicitly constructing a
 **directed acyclic graph** (DAG):
 
-```
-a ──┐
-    ├─ mul ─→ t1 ──┐
-b ──┘               ├─ add ─→ t2 ──── pow(2) ─→ L
-c ──────────────────┘
-```
+![Six boxes joined by arrows. a = 2 (grad -24) and b = -3 (grad 16) feed t1 = a*b = -6 (grad 8). t1 and c = 10 (grad 8) feed t2 = t1+c = 4 (grad 8), which feeds L = t2^2 = 16 (grad 1). The top line of each box is its forward value; the second line is the gradient of L with respect to that node.](/courses/tensors/07-autograd-graph.svg)
 
 Each node stores:
 - Its **output value** (computed during the forward pass).
@@ -56,7 +51,27 @@ For each operation $z = f(x, y)$, the `_backward` closure:
 | $z = x^n$ | $z = x^n$ | $\dot x \mathrel{+}= n x^{n-1} \cdot \dot z$ |
 | $z = \text{ReLU}(x)$ | $z = \max(0,x)$ | $\dot x \mathrel{+}= \mathbf{1}[z>0] \cdot \dot z$ |
 
-(Dot notation: $\dot z \equiv \frac{\partial L}{\partial z}$.)
+(Dot notation: $\dot z \equiv \frac{\partial L}{\partial z}$, the gradient
+stored in `z.grad`. This is shorthand for this page only, not a time derivative.)
+
+Check the table against the figure by running the backward pass by hand.
+
+> **Derivation (backward pass for $L = (ab + c)^2$):** Start with
+> $\dot L = 1$.
+>
+> - pow: $L = t_2^2$, so $\dot t_2 = 2 t_2 \cdot \dot L = 2 \cdot 4 \cdot 1 = 8$.
+> - add: $t_2 = t_1 + c$ passes the gradient through unchanged:
+>   $\dot t_1 = 8$ and $\dot c = 8$.
+> - mul: $t_1 = ab$ sends each input the *other* input times the incoming
+>   gradient: $\dot a = b \cdot \dot t_1 = -3 \cdot 8 = -24$ and
+>   $\dot b = a \cdot \dot t_1 = 2 \cdot 8 = 16$.
+>
+> These are the values the lab prints. Each step used only its own local rule
+> and the gradient handed to it, which is exactly what a `_backward` closure does.
+
+> **Key idea:** Every operation only needs to know its own local derivative.
+> The chain rule across the whole graph is assembled automatically by visiting
+> the nodes in reverse topological order and accumulating into `.grad`.
 
 ---
 

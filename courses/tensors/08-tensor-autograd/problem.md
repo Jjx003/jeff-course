@@ -57,6 +57,11 @@ the smaller one. To unbroadcast a gradient `g` back to shape `s`:
 2. Sum over any axis where `s` had size 1, keeping dims
    (`for axis, size in enumerate(s): if size == 1: g = g.sum(axis=axis, keepdims=True)`).
 
+> **Key idea:** Broadcasting in the forward pass *reuses* one element many
+> times; the backward pass therefore *sums* the gradients of all those uses.
+> Unbroadcasting is the `+=` rule from the scalar engine, applied to every
+> copy that broadcasting pretended to make.
+
 ### Gradient accumulation
 
 Use `+=` (not `=`) when accumulating into `.grad` so that tensors reused
@@ -68,7 +73,7 @@ in multiple branches of the graph receive contributions from all branches.
 
 ## What to Print
 
-Your `__main__` block should run two tests:
+Your `__main__` block should run three tests:
 
 **Test 1 — matmul gradient**
 

@@ -102,6 +102,9 @@ def broadcast_add(A: Tensor, B: Tensor) -> Tensor:
         # Map output index to input indices by clamping broadcast (size-1) dims to 0.
         a_idx = tuple(0 if pa[d] == 1 else out_idx[d] for d in range(ndim))
         b_idx = tuple(0 if pb[d] == 1 else out_idx[d] for d in range(ndim))
+        # Drop the padded leading axes: each input is indexed with its own rank.
+        a_idx = a_idx[ndim - len(A.shape):]
+        b_idx = b_idx[ndim - len(B.shape):]
 
         C[out_idx] = A[a_idx] + B[b_idx]
 

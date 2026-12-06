@@ -84,8 +84,9 @@ Values below `1e-5` confirm correctness.
 
 ## Common Bugs
 
-- **Missing `requires_grad` check**: gradients accumulate into leaf tensors
-  that never needed them, causing shape errors later.
+- **Missing `requires_grad` check**: the engine computes and stores gradients
+  for tensors that never needed them (constants, input data), which wastes time
+  and memory and makes a frozen tensor look as if it were being trained.
 - **Wrong transpose**: `dL/dA = dL/dC @ B.T` not `B @ dL/dC`. Check shapes.
 - **Broadcasting not unbroadcasted**: if operands had different shapes,
   the gradient must be summed back to the original shape before accumulating.

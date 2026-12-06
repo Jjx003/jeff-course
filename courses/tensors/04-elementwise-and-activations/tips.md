@@ -16,7 +16,10 @@ the latter reduces to a single scalar.
 
 The straightforward formula $1 / (1 + \exp(-x))$ is fine for this exercise.
 In production you'd use `scipy.special.expit` or `torch.sigmoid` which handle
-numerical edge cases (very large negative $x$ underflowing `exp`).
+numerical edge cases. For very negative $x$, `np.exp(-x)` **overflows** to `inf`
+(beyond about $x = -709$ in float64) and NumPy prints a warning, even though
+the result $1/(1 + \infty) = 0$ is still right. A stable version evaluates
+$e^{x}/(1 + e^{x})$ for negative $x$ instead, so the exponential never grows.
 
 ## Implementing Tanh Manually
 

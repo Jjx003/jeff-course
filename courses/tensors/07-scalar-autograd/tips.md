@@ -25,14 +25,17 @@ work seamlessly.
 
 ## Check Topological Order Visually
 
-For `L = (a * b + c) ** 2`, the expected topo order (before reversal) is:
+For `L = (a * b + c) ** 2`, one valid topo order (before reversal) is:
 
 ```
 a, b, (a*b), c, (a*b+c), L
 ```
 
-Reversed: `L, (a*b+c), (a*b), c, b, a`. Printing each node as you call
-`_backward()` helps confirm you have the right order.
+Reversed: `L, (a*b+c), (a*b), c, b, a`. Because `_prev` is a `set`, your
+traversal may visit siblings in a different order (for example `b` before `a`,
+or `c` before `a*b`). Any order is correct as long as every node comes after
+all of its inputs. Printing each node as you call `_backward()` helps confirm
+that.
 
 ## Implement Convenience Wrappers Last
 
@@ -56,27 +59,27 @@ correct. If the error is large, the most common culprits are:
 
 - Forgetting `+=` (using `=` instead).
 - Wrong sign in a backward rule.
-- Missing `self.data` dereference inside a closure (Python captures variables
-  by reference — use `self.data` at closure-definition time, not a local alias
-  that may change).
+- Reading the wrong variable inside a closure (see below).
 
-## Common Closure Bug
+## How Closures See Variables
 
-This is a subtle Python gotcha:
+A Python closure looks a variable up **when it runs**, not when it is created.
+That is exactly what `_backward` needs for `out.grad`: the closure is defined in
+the forward pass, but `out.grad` only gets its value later, during backward.
+
+The same rule can bite when a closure is created inside a loop:
 
 ```python
-# BUG: 'exp' is captured by reference — always reads the last value of exp
-def __pow__(self, exp):
-    out = Value(self.data ** exp, (self,))
-    def _backward():
-        self.grad += exp * ...   # 'exp' here refers to the enclosing scope
-    out._backward = _backward
-    return out
+fns = []
+for k in range(3):
+    fns.append(lambda: k)
+print([f() for f in fns])        # [2, 2, 2], not [0, 1, 2]
 ```
 
-In this case it's fine because `exp` is a parameter. But if you ever use a
-loop variable inside a closure, capture it explicitly:
-`lambda x=x: ...` or assign to a local name inside the function.
+All three lambdas share the one variable `k`, which is 2 by the time they run.
+Inside `__pow__` this cannot happen, because `exp` is a parameter of that one
+call and every call gets its own `exp`. If you ever build closures in a loop,
+bind the current value explicitly: `lambda k=k: k`.
 
 ## Next Steps
 

@@ -46,9 +46,26 @@ outputs** (interpreting the output as a probability).
 
 $$\sigma'(x) = \sigma(x)\,(1 - \sigma(x))$$
 
-This is derived by applying the quotient rule and noticing a beautiful self-referential
-structure. For a network output $\hat{y} = \sigma(z)$, the gradient with respect to $z$
-is just $\hat{y}(1 - \hat{y})$.
+The derivative needs no new exponentials: it is written entirely in terms of
+the value $\sigma(x)$ the forward pass already computed. Can you see where the
+factor $1 - \sigma(x)$ comes from?
+
+> **Derivation (sigmoid derivative):** Write $\sigma(x) = (1 + e^{-x})^{-1}$
+> and apply the chain rule:
+>
+> $$\sigma'(x) = -(1 + e^{-x})^{-2} \cdot (-e^{-x}) = \frac{e^{-x}}{(1 + e^{-x})^2}.$$
+>
+> Split the fraction into two factors:
+>
+> $$\sigma'(x) = \frac{1}{1 + e^{-x}} \cdot \frac{e^{-x}}{1 + e^{-x}}.$$
+>
+> The first factor is $\sigma(x)$. The second is
+> $\frac{(1 + e^{-x}) - 1}{1 + e^{-x}} = 1 - \sigma(x)$. So
+> $\sigma'(x) = \sigma(x)\,(1 - \sigma(x))$. Its largest value is at
+> $\sigma = \tfrac12$, that is $x = 0$, where it equals $\tfrac14$.
+
+For a network output $\hat{y} = \sigma(z)$, the gradient with respect to $z$
+is therefore just $\hat{y}(1 - \hat{y})$.
 
 ### Vanishing Gradient Problem
 
@@ -72,12 +89,24 @@ The relationship between the two is:
 
 $$\tanh(x) = 2\sigma(2x) - 1$$
 
+(Check: $2\sigma(2x) - 1 = \frac{2 - (1 + e^{-2x})}{1 + e^{-2x}} = \frac{1 - e^{-2x}}{1 + e^{-2x}}$,
+and multiplying top and bottom by $e^{x}$ gives $\frac{e^{x} - e^{-x}}{e^{x} + e^{-x}}$.)
+Differentiating both sides gives $\tanh'(x) = 4\sigma'(2x)$, which is why
+tanh's peak slope is $4 \times \tfrac14 = 1$.
+
 ### Derivative
 
 $$\tanh'(x) = 1 - \tanh(x)^2$$
 
 Like sigmoid, tanh saturates for large $|x|$, though its stronger gradient near 0
 (peak value 1 vs 0.25 for sigmoid) makes it somewhat less prone to vanishing gradients.
+
+---
+
+> **Pitfall:** "Vanishing" compounds. Backpropagation multiplies in one
+> activation derivative per layer, and a sigmoid contributes at most 0.25. Ten
+> sigmoid layers can therefore shrink a gradient by a factor of up to
+> $0.25^{10} \approx 10^{-6}$, before the weights in between are even counted.
 
 ---
 

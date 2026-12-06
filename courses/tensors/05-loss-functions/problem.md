@@ -1,5 +1,16 @@
 # Loss Functions and Their Gradients
 
+Training needs one number that says how wrong the model is, and the direction
+in which each prediction should move to make it less wrong. A **loss function**
+supplies the number; its gradient with respect to the predictions supplies the
+direction, and is the first quantity backpropagation computes. Here you
+implement the two classic losses, one for regression and one for binary
+classification, together with their gradients.
+
+Notation: $N$ is the number of examples, $y_{\text{pred},i}$ (also written
+$\hat{y}_i$) is the model's prediction for example $i$, and $y_{\text{true},i}$
+(also $y_i$) is its target.
+
 ## Your Task
 
 Implement two fundamental loss functions and their analytic gradients with respect
@@ -49,6 +60,10 @@ print(mse_grad(y_pred, y_true).round(4))    # [-0.05  0.1  -0.1   0.2 ]
 print(round(bce_loss(y_pred, y_true), 4))   # 0.2656
 print(bce_grad(y_pred, y_true).round(4))    # [-0.2778  0.3125 -0.3125  0.4167]
 ```
+
+> **Key idea:** Both gradients carry a factor $1/N$ because both losses are
+> means. Each prediction moves only $1/N$ of the loss, so doubling the batch
+> halves every per-example gradient while leaving the loss's scale unchanged.
 
 ## What to print
 

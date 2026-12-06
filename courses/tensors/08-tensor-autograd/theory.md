@@ -36,6 +36,24 @@ For $C = AB$ where $A \in \mathbb{R}^{m \times k}$ and $B \in \mathbb{R}^{k \tim
 
 $$\frac{\partial L}{\partial A} = \frac{\partial L}{\partial C} \cdot B^T \qquad \frac{\partial L}{\partial B} = A^T \cdot \frac{\partial L}{\partial C}$$
 
+These follow from the scalar chain rule applied to one entry at a time. Try
+$\partial L / \partial A_{il}$ yourself first.
+
+> **Derivation (matmul backward):** Entry $C_{ij} = \sum_{l} A_{il} B_{lj}$, so
+> $A_{il}$ appears in every entry of row $i$ of $C$, with coefficient $B_{lj}$ in
+> column $j$, and nowhere else. Summing over everything it touches:
+>
+> $$\frac{\partial L}{\partial A_{il}} = \sum_{j} \frac{\partial L}{\partial C_{ij}} \, B_{lj} = \sum_j \dot C_{ij} \,(B^T)_{jl} = (\dot C B^T)_{il}.$$
+>
+> Likewise $B_{lj}$ appears in every entry of column $j$ of $C$, with
+> coefficient $A_{il}$ in row $i$:
+>
+> $$\frac{\partial L}{\partial B_{lj}} = \sum_{i} A_{il}\,\dot C_{ij} = (A^T \dot C)_{lj}.$$
+>
+> For the lab's Test 1, $\dot C$ is all ones (the gradient of a sum), so
+> $\dot X = \mathbf{1}\, W^T$: every row of $\dot X$ is the vector of row sums of
+> $W$, $[0.1 + 0.2,\ 0.3 + 0.4] = [0.3,\ 0.7]$, as the expected output shows.
+
 **Shape check** (always verify shapes):
 
 | Quantity | Shape |
@@ -81,6 +99,8 @@ that was broadcast:
 ```python
 db = dC.sum(axis=0)   # shape (4,) — sum over the replicated axis
 ```
+
+![Left, forward: b with entries b0 to b3 on the top row of a 3 by 4 grid, with dashed copies of the same entries in the two rows below, labelled C = A + b, shape (3, 4). Right, backward: the upstream gradient dC as a 3 by 4 grid, rows 1 2 0 1, 0 1 1 1 and 2 0 1 1, with an arrow under each column into the sums 3 3 2 3, labelled db = dC.sum(axis=0), shape (4,), same as b.](/courses/tensors/08-unbroadcast.svg)
 
 General unbroadcast algorithm:
 1. Sum over any leading dimensions added during broadcast (`g.ndim > original.ndim`).

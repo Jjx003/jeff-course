@@ -41,6 +41,12 @@ Each `Value` object must have:
    - Build a **topological ordering** of the computation graph
    - Call `_backward()` on each node in **reverse topological order**
 
+> **Pitfall:** Every backward rule above uses `+=`. A value can feed more than
+> one operation (in `a * a`, `a` is both inputs of the same multiply), and each
+> use contributes its own share of the gradient. With `=`, the second
+> contribution overwrites the first: `a * a` at `a = 3` would report a gradient
+> of 3 instead of the correct $2a = 6$.
+
 Also implement these convenience wrappers using the primitives above:
 
 - `__neg__` — negation: `-self`
