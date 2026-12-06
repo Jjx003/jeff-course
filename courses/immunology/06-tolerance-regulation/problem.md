@@ -6,9 +6,12 @@ of CD4 T cells, but very few are `CD25-high FOXP3+`. The problem is not failure 
 make an immune response. It is failure to stop one.
 
 Random receptor assembly guarantees that self-reactive lymphocytes will be made.
-Tolerance is therefore not a blacklist of forbidden receptors. It is a layered
-control system that samples self during development, checks activation context in
-the periphery, and actively restrains responses in tissues.
+
+**Key idea:** tolerance is not a blacklist of forbidden receptors. It is a
+layered control system that samples self during development, checks activation
+context in the periphery, and actively restrains responses in tissues — which
+is why a single genetic lesion in the restraining lineage, as in this boy, can
+undo the whole arrangement.
 
 The first five modules explained how rare clones are generated, activated, and
 remembered. The same machinery creates the central problem of this module: useful
@@ -47,14 +50,19 @@ coverage. Peripheral tolerance handles what escapes and what changes later.
 ## AIRE turns the thymus into a molecular atlas
 
 Medullary thymic epithelial cells express proteins normally associated with
-pancreas, skin, eye, and other peripheral tissues. AIRE helps drive this unusual
-promiscuous gene expression. Antigen can be presented directly or transferred to
-thymic dendritic cells.
+pancreas, skin, eye, and other peripheral tissues. AIRE (the autoimmune
+regulator, a transcriptional regulator) helps drive this unusual promiscuous
+gene expression. Antigen can be presented directly or transferred to thymic
+dendritic cells.
 
 Human genetics provides a natural perturbation: biallelic **AIRE** loss causes
 autoimmune polyendocrine syndrome type 1, with characteristic organ-specific
-autoimmunity. The phenotype is strong evidence that broad thymic antigen display
-matters, but it does not mean AIRE is the only central-tolerance program.
+autoimmunity.
+
+**Pitfall:** a strong loss-of-function phenotype shows that a program
+*matters*; it does not show that the program is the *only* one. AIRE loss does
+not abolish negative selection, and much of the self proteome is displayed in
+the thymus without it.
 
 ![Thymus histology showing densely packed lymphocytes and a pale whorled Hassall corpuscle](/courses/immunology/tolerance-thymus-histology.jpg)
 
@@ -78,12 +86,17 @@ T cells: transfer of the appropriate CD4 regulatory population prevented disease
 Later depletion-and-transfer studies showed the converse: removing CD25-rich
 regulatory cells from a T-cell inoculum could unleash autoimmunity in a recipient.
 
-These experiments separate two ideas:
+These experiments separate two ideas.
 
-- **recessive tolerance** changes the dangerous clone itself by deletion, editing,
-  anergy, or inhibitory signaling;
-- **dominant tolerance** is imposed by another cell and can therefore be removed
-  or transferred.
+> **Definition (recessive vs dominant tolerance):**
+>
+> - **Recessive tolerance** changes the dangerous clone itself, by deletion,
+>   receptor editing, anergy, or inhibitory signaling. Nothing can be
+>   transferred, because the clone is simply absent or mute.
+> - **Dominant tolerance** is imposed on a competent clone by another cell. It
+>   can therefore be *removed* (depletion unleashes disease) and *transferred*
+>   (adding the cells prevents disease) — which is exactly the pair of results
+>   above.
 
 FOXP3 mutations in humans cause IPEX syndrome, while `Foxp3` mutation causes the
 scurfy phenotype in mice. Together, genetics and transfer experiments establish
@@ -92,8 +105,9 @@ T cells wearing a marker.
 
 ## Tregs alter the local accounting
 
-Tregs do not emit a single universal suppressive molecule. They change several
-terms in the activation balance introduced for innate cells and T-cell priming:
+Regulatory T cells (Tregs) do not emit a single universal suppressive molecule.
+They change several terms in the activation balance introduced for innate cells
+and T-cell priming:
 
 $$
 S_{\text{net}} = S_{\text{TCR}} + S_{\text{costim}} + S_{\text{cytokine}}
@@ -127,9 +141,10 @@ withdrawal while unrelated immunity remains intact.
 | graft survives after drug withdrawal | strongly supports durability | slow drug washout or low graft immunogenicity |
 | donor-specific unresponsiveness with third-party response intact | strongly supports specificity | assay does not reproduce graft tissue context |
 
-The evidentiary standard is counterfactual: would this immune system still answer
-a dangerous unrelated antigen while declining the target antigen after treatment
-has ended?
+**Key idea:** the evidentiary standard for tolerance is counterfactual and has
+two halves. Would this immune system still answer a dangerous unrelated antigen,
+*and* still decline the target antigen, after treatment has ended? A result that
+satisfies only the second half is suppression.
 
 ## Design a tolerance therapy
 

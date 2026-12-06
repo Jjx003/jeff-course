@@ -35,7 +35,13 @@ interferon and inflammation.*
 | DNA in cytosol | cGAS-STING | host DNA should be contained | interferon and inflammation |
 | membrane or ionic disruption | inflammasome sensors | reports altered cell physiology | IL-1 family cytokines, pyroptosis |
 
-PAMP and DAMP are descriptions, not verdicts. Mitochondrial DNA released by
+**Definition (PAMP, DAMP):** a pathogen-associated molecular pattern (PAMP)
+is a conserved microbial feature such as lipopolysaccharide or viral
+double-stranded RNA; a damage-associated molecular pattern (DAMP) is a host
+molecule that signals injury when it appears in the wrong place, such as
+extracellular ATP or released mitochondrial DNA.
+
+**Pitfall:** PAMP and DAMP are descriptions, not verdicts. Mitochondrial DNA released by
 injury can activate pathways also used against infection. Conversely, a virus
 can hide or antagonize the very signatures that would expose it.
 
@@ -71,9 +77,10 @@ inflammation. Surface C3b helps form more convertase and later C5 convertase.
 C5a recruits and activates cells; terminal components can form a membrane
 attack complex.
 
-The dramatic pore is not the whole story. For many bacteria, **opsonization**
-is the decisive result: C3 fragments turn a hard-to-grip capsule into a target
-for complement-receptor-bearing phagocytes.
+**Key idea:** the dramatic pore is not the whole story. For many bacteria,
+**opsonization** (coating a target so phagocytes can grip it) is the decisive
+result: C3 fragments turn a hard-to-grip capsule into a target for
+complement-receptor-bearing phagocytes.
 
 ### A small amplification model
 
@@ -83,6 +90,20 @@ branching ratio is $R=kq$.
 
 - $R<1$: deposition tends to die out.
 - $R>1$: deposition can amplify rapidly.
+
+Why is $R=1$ the dividing line rather than some other number?
+
+> **Derivation (the amplification threshold):** Start with one convertase. On
+> average it seeds $R$ new ones, each of which seeds $R$ more, so generation
+> $g$ holds $R^g$ convertases. The total ever formed is the geometric series
+>
+> $$1 + R + R^2 + \cdots = \frac{1}{1-R} \quad (R<1).$$
+>
+> With $R=0.8$ one seed yields about 5 convertases in total and stops; with
+> $R=0.95$ it yields 20. At $R\ge 1$ the series diverges: growth is limited only
+> by the supply of C3 and surface area. A regulator that trims $R$ from 1.1 to
+> 0.9 therefore changes the outcome from runaway coating to a self-limiting
+> trickle of about 10 convertases.
 
 Host regulators lower $k$, $q$, or convertase lifetime. A microbial surface
 that fails to recruit those regulators can cross the amplification threshold.
@@ -129,9 +150,9 @@ Real NK cells have many receptors and context-dependent weights. The table's
 purpose is to replace "missing self causes killing" with the more accurate idea
 of weighted activating and inhibitory evidence.
 
-This activating-minus-inhibitory structure returns in T-cell priming, tolerance,
-checkpoint blockade, and engineered receptors. The molecules and weights change;
-the reasoning pattern does not.
+**Key idea:** this activating-minus-inhibitory structure returns in T-cell
+priming, tolerance, checkpoint blockade, and engineered receptors. The
+molecules and weights change; the reasoning pattern does not.
 
 ## Inflammasomes use staged permission
 
@@ -150,9 +171,9 @@ A study finds high plasma IL-1 in severe disease. Which claim is justified?
 2. IL-1 marks inflammation but its causal role is unresolved.
 3. Blocking IL-1 must improve survival.
 
-Only claim 2 follows from association. Causal support would require genetics,
-timed perturbation, tissue measurements, or a well-controlled intervention,
-plus attention to infection risk.
+> **Answer:** only claim 2 follows from association. Causal support would
+> require genetics, timed perturbation, tissue measurements, or a
+> well-controlled intervention, plus attention to infection risk.
 
 ## Recap
 

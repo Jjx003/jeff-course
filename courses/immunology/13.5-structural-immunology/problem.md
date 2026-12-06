@@ -8,6 +8,10 @@ Not yet. It may reduce antibody binding, but it may instead alter protein foldin
 surface expression, glycosylation, conformational switching, or nothing measurable.
 Even a real binding change may not alter neutralization in the relevant tissue.
 
+**Key idea:** a predicted interface is a hypothesis about *which residues to
+mutate next*, not evidence that the interface controls the phenotype. Treat the
+model as an experiment-selection tool and the assay ladder as the verdict.
+
 This module connects the **Protein Folding and Design** course to immunology. It
 uses structure prediction as one measurement in the course-wide chain from
 recognition to context, compartment, time, and control.
@@ -55,8 +59,13 @@ stability, and cell-surface abundance. A whole-protein structure predictor does
 not reproduce that cellular pipeline.
 
 A peptide-MHC model can help inspect anchor residues and exposed TCR-facing side
-chains after a candidate peptide has been proposed. It cannot by itself show that
-the peptide is naturally processed or abundant enough for recognition. Confirm
+chains after a candidate peptide has been proposed.
+
+**Pitfall:** reading a confident peptide-MHC model as evidence of
+presentation. The model is given the peptide; it cannot say whether that peptide
+is ever produced. Module 4's chain of filters — expression, turnover, cleavage,
+transport, loading, surface stability — sits entirely upstream of what the
+predictor sees. Confirm
 those claims with immunopeptidomics, targeted mass spectrometry, or functional
 T-cell assays using cells that process the full-length antigen.
 
@@ -98,9 +107,17 @@ Confidence at one arrow does not automatically cross the next. For example:
 - binding does not prove receptor signaling, neutralization, or cell killing;
 - an ex vivo functional effect may not transport to the relevant tissue or patient.
 
-Use confidence metrics locally. Inspect uncertainty at the actual epitope or
-interface, compare alternative models and templates, and ask whether the model was
-evaluated on related complexes. A single global score can hide the uncertain loop
+> **Definition (three confidence questions, three metrics):** local per-residue
+> confidence (pLDDT-style) asks "is this residue's position reliable?";
+> pairwise error estimates (PAE-style) ask "is the *relative* placement of these
+> two residues reliable?"; and interface scores (ipTM-style) ask "is this
+> subunit arrangement reliable as a whole?" A complex can score well on the
+> first and badly on the other two, because two confidently folded monomers say
+> nothing about how they meet.
+
+**Pitfall:** quoting one global score. Inspect uncertainty at the actual
+epitope or interface, compare alternative models and templates, and ask whether
+the model was evaluated on related complexes — a mean hides the uncertain loop
 that carries the entire mechanistic claim.
 
 ## Worked escape investigation
@@ -116,8 +133,10 @@ an antibody salt bridge.
 6. **Rescue:** alter the antibody contact residue in a way predicted to restore complementarity.
 7. **Breadth:** test sera or an antibody panel, because escape from one clone is not population escape.
 
-The structure earns its place by choosing mutations and discriminating mechanisms.
-The causal claim comes from the pattern across controls, perturbation, and rescue.
+**Key idea:** the structure earns its place by choosing mutations and
+discriminating mechanisms, not by supplying the conclusion. The causal claim
+comes from the pattern across controls, perturbation, and rescue — step 4 and
+step 6 above are what make steps 3 and 5 interpretable.
 
 ## When structure is not the bottleneck
 

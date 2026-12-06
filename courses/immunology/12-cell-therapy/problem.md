@@ -9,11 +9,12 @@ goes further by selecting or engineering the receptor, signaling program, and
 starting population. The old constraints still apply: target presentation,
 trafficking, expansion, inhibitory context, escape, tolerance, and memory.
 
-![CAR activity depends on a target-density window, not target presence alone](/courses/immunology/im12-target-density-window.svg)
+![Antigen-density distributions for healthy and disease cells on a log axis, overlaid with two Hill activation curves: a shallow one that rises across both populations and a steep one that separates them](/courses/immunology/im12-target-density-window.svg)
 
-*CAR activity depends on target density. Low density may permit escape, while
-target expression on healthy tissue creates on-target/off-tumor toxicity; CAR
-affinity and signaling shift this window.*
+*CAR activity depends on target density, and both cell populations are
+distributions rather than labels. Receptor affinity slides the activation curve
+along the axis; its steepness decides whether the two populations can be
+separated at all.*
 
 ## Learning objectives
 
@@ -25,11 +26,17 @@ affinity and signaling shift this window.*
 
 ## Receptor architecture is product behavior
 
-A CAR combines binding domain, hinge/spacer, transmembrane region, activation
-domain, and costimulation. Geometry determines whether the epitope can be
-reached; affinity and receptor density affect low-density recognition; signaling
-changes expansion, persistence, exhaustion, and cytokine output. Stronger is not
-automatically safer or more durable.
+A chimeric antigen receptor (CAR) is a synthetic receptor that fuses an
+antibody-derived binding domain to T-cell signaling machinery: binding domain,
+hinge/spacer, transmembrane region, activation domain, and costimulation.
+Geometry determines whether the epitope can be reached; affinity and receptor
+density affect low-density recognition; signaling changes expansion,
+persistence, exhaustion, and cytokine output.
+
+**Pitfall:** assuming stronger signaling is better. High-affinity binding and
+powerful costimulation raise potency *and* on-target/off-tumour toxicity,
+cytokine release, and exhaustion — which is why some clinical designs
+deliberately use lower-affinity binders.
 
 ```mermaid
 flowchart LR
@@ -63,10 +70,26 @@ editing. Release testing should cover identity, viability, potency, sterility,
 vector/editing attributes, and unwanted populations, not cell count alone.
 
 **Concrete release decision.** Two lots each contain $2\times10^8$ viable cells.
-Lot A is 80% CAR-positive with 5% naive/stem-like cells; lot B is 45% CAR-positive
-with 35% naive/stem-like cells. Neither is automatically superior. The product
-specification must state whether immediate cytotoxic dose or proliferative
-fitness predicts the intended use, and the potency assay must test that claim.
+Lot A is 80% CAR-positive with 5% naive/stem-like cells; lot B is 45%
+CAR-positive with 35% naive/stem-like cells. Which should be released?
+
+> **Derivation (two lots, two dose definitions):** Count CAR-positive cells:
+> lot A delivers $0.80\times2\times10^8=1.6\times10^8$ and lot B
+> $0.45\times2\times10^8=0.9\times10^8$ — A wins by 1.8-fold on the dose that
+> appears on the label. Now count stem-like CAR cells, the subset that does most
+> of the expanding: A delivers $0.80\times0.05\times2\times10^8=8\times10^{6}$
+> and B $0.45\times0.35\times2\times10^8=3.15\times10^{7}$, so B wins by
+> 3.9-fold. Because expansion is exponential, the smaller lot can reach the
+> larger peak: at a doubling time of 1 day, B's advantage of 3.9-fold is worth
+> about $\log_2 3.9 \approx 2$ days of head start, while A's 1.8-fold initial
+> edge is erased in under one day.
+>
+> Neither lot is therefore automatically superior; the comparison depends
+> entirely on which quantity you call the dose.
+
+The product specification must state whether immediate cytotoxic dose or
+proliferative fitness predicts the intended use, and the potency assay must test
+that claim.
 
 ## Living-drug kinetics and toxicity
 
@@ -74,8 +97,13 @@ $$\frac{dC}{dt}=\big[r(A,t)-d(t)\big]C.$$
 
 This is the same growth-minus-loss equation used for natural clonal responses.
 $C$ is the CAR-cell population, $A$ is antigen burden or density, $r(A,t)$ is the
-effective expansion rate, and $d(t)$ is the loss rate. High antigen burden can drive a larger peak $C$, improving clearance while
-increasing cytokine-release risk. Neurotoxicity overlaps with, but is not simply
+effective expansion rate, and $d(t)$ is the loss rate.
+
+**Key idea:** the dependence of $r$ on $A$ is what makes a living drug unlike
+a small molecule. The target drives the dose: high antigen burden raises the
+peak $C$, improving clearance *and* increasing cytokine-release risk, and the
+peak then falls as the antigen it fed on disappears. No infused amount sets that
+trajectory by itself. Neurotoxicity overlaps with, but is not simply
 the same as, systemic cytokine release. On-target/off-tissue injury follows
 healthy target expression; prolonged lineage depletion creates a later infection
 and vaccine-response problem.
@@ -86,8 +114,11 @@ toxicity treatment. Each control has latency and failure modes.
 
 ## What would prove autoimmune reset?
 
-Deep remission after CD19-directed therapy is a signal, not by itself proof of
-restored tolerance. A convincing reset study needs remission off background
+**Pitfall:** reading deep remission after CD19-directed therapy as restored
+tolerance. It is a signal, and by module 6's standard it is at best depletion
+until drug-free durability and intact unrelated immunity are shown.
+
+A convincing reset study needs remission off background
 therapy, durable organ outcomes, B-cell and plasma-cell reconstitution, repertoire
 turnover, autoantibodies, vaccine responses, tissue measurements where feasible,
 infection surveillance, and a comparator.

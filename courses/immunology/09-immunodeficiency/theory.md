@@ -8,13 +8,20 @@ $$P(D\mid E)=\frac{P(E\mid D)P(D)}{P(E\mid D)P(D)+P(E\mid \neg D)P(\neg D)}.$$
 Here $D$ means the defect is present, $E$ is the observed evidence, $P(D)$ is the
 prior probability, and $P(D\mid E)$ is the updated probability after observing
 the evidence. A rare diagnosis becomes plausible when early onset, family structure, a distinctive
-organism, and a matching functional assay each contribute information. Avoid counting
-correlated clues twice: "opportunistic infection" and "Pneumocystis pneumonia" are
-not independent pieces of evidence.
+organism, and a matching functional assay each contribute information.
+
+**Pitfall:** counting correlated clues twice. Multiplying likelihood ratios is
+only valid for conditionally independent findings, and "opportunistic
+infection" and "*Pneumocystis* pneumonia" are nearly the same observation —
+chaining both inflates the posterior.
 
 ## Choose the test that splits the tree
 
-The expected value of a test depends on whether its possible results change action.
+**Key idea:** the value of a test is not its precision but whether any of its
+possible results would change what you do next. A test whose positive and
+negative outcomes lead to the same plan carries no information you can act on,
+however exact it is.
+
 A broad genetic panel may eventually identify a cause, but an absolute lymphocyte
 count and T/B/NK flow panel can immediately identify a dangerous combined defect and
 alter isolation, transfusion, live-vaccine, and treatment decisions.
@@ -33,14 +40,17 @@ Immune pathways overlap. A partial defect may be silent until pathogen burden ri
 anatomy is damaged, or a drug removes a compensating pathway. Conversely, a dramatic
 laboratory abnormality can have modest clinical effect when parallel defenses remain.
 
-This is why longitudinal phenotype and functional challenge often outperform one
-static measurement. The immune system is a network under load, not a collection of
-independent reference ranges.
+**Key idea:** the immune system is a network under load, not a collection of
+independent reference ranges. That is why longitudinal phenotype and functional
+challenge often outperform one static measurement, and why a normal panel during
+health does not exclude a defect that appears under stress.
 
 ## Correction does not rewind damage
 
-Gene addition, editing, enzyme replacement, or stem-cell transplantation can repair
-the causal immune defect while bronchiectasis, liver injury, chronic viral infection,
-or altered tissue niches persist. Trials should separately measure molecular
+**Pitfall:** treating molecular correction as clinical cure. Gene addition,
+editing, enzyme replacement, or stem-cell transplantation can repair the causal
+immune defect while bronchiectasis, liver injury, chronic viral infection, or
+altered tissue niches persist — which is also the argument for newborn screening
+rather than waiting for a phenotype. Trials should separately measure molecular
 correction, lineage reconstitution, immune function, infection burden, and existing
 organ damage.

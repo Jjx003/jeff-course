@@ -8,7 +8,7 @@ lymphocytes and antibody return through the blood.
 
 Immunity works because anatomy turns those separated events into one circuit.
 
-![Diagram tracing antigen and cell traffic from an infected fingertip through a draining lymph node and back to tissue](/courses/immunology/foundations-01-search-circuit.svg)
+![Block diagram of barrier tissue, draining lymph node and blood in a row, with afferent lymph carrying antigen from tissue to node, efferent lymph carrying selected clones from node to blood, naive lymphocytes entering the node from blood below, and a return path from blood back to the tissue](/courses/immunology/foundations-01-search-circuit.svg)
 
 *Antigen and dendritic cells travel from tissue to a draining node through
 afferent lymphatics. Naive lymphocytes mostly enter the node from blood, while
@@ -90,8 +90,9 @@ first question is whether this normal architecture is preserved or effaced.*
 5. **Days:** selected clones divide and change homing programs. They exit by
    efferent lymph, cross the thoracic duct into blood, and reach inflamed tissue.
 
-Notice the asymmetry: naive cells mostly search secondary lymphoid organs;
-effector cells are licensed to enter inflamed peripheral tissue.
+**Key idea:** the traffic is asymmetric. Naive cells mostly search secondary
+lymphoid organs; effector cells are licensed to enter inflamed peripheral
+tissue. A clone has to be found in the node before it can act in the finger.
 
 ## A rare-cell calculation
 
@@ -99,11 +100,21 @@ Suppose one relevant naive T cell occurs per $10^5$ naive T cells. A node lets a
 dendritic cell make productive contacts with roughly $5{,}000$ distinct naive T
 cells over a period of scanning. In a deliberately simple independent-sampling
 model, let $f=10^{-5}$ be the fraction of naive T cells that match and let
-$n=5{,}000$ be the number of distinct cells sampled. Then
+$n=5{,}000$ be the number of distinct cells sampled. Where does the formula for
+"at least one match" come from?
 
-$$
-P(\text{at least one matching T cell}) = 1-(1-10^{-5})^{5000} \approx 0.049.
-$$
+> **Derivation (probability of at least one match):** Each sampled cell fails
+> to match with probability $1-f$. If the $n$ samples are independent, all of
+> them fail with probability $(1-f)^n$. "At least one match" is the complement
+> of "every sample fails", so
+>
+> $$
+> P(\text{at least one matching T cell}) = 1-(1-f)^{n} = 1-(1-10^{-5})^{5000} \approx 0.049.
+> $$
+>
+> For small $f$, $\ln(1-f)\approx -f$, so $(1-f)^n \approx e^{-fn}$ and
+> $P \approx 1-e^{-fn}$. Here $fn = 0.05$ and $1-e^{-0.05} = 0.049$: the
+> expected number of matches, $fn$, is the only quantity that matters.
 
 One dendritic cell is not enough for reliability. Ten antigen-bearing dendritic
 cells sampling nonidentical cells raise the effective sample to $50{,}000$:
@@ -132,6 +143,10 @@ Use four labels when describing a cell:
 3. anatomical location;
 4. current input and output.
 
+**Pitfall:** reading a lineage marker as a function. "CD8 T cells in the
+tumor" says nothing yet about whether they are naive, exhausted, bystander, or
+killing; you need the other three labels before calling them protective.
+
 ## Data interpretation: where is the broken link?
 
 A mouse strain has normal marrow cell counts, normal thymic T-cell output, and
@@ -151,9 +166,9 @@ that a normal cell can fail as part of a broken route.
 
 ## Clonal selection in one sentence
 
-Receptor diversity is generated before this infection; antigen plus context
-selects rare pre-existing clones; their descendants preserve specificity while
-changing number, state, and location.
+**Key idea (clonal selection):** receptor diversity is generated before this
+infection; antigen plus context selects rare pre-existing clones; their
+descendants preserve specificity while changing number, state, and location.
 
 That mechanism creates both coverage and danger. Random receptor generation
 inevitably makes some self-reactive clones, so selection and peripheral

@@ -8,8 +8,25 @@ $y_{ij}$ is the measured outcome for cell $i$ in patient $j$; $x_{ij}$ is a
 cell-level predictor; $\beta_0$ and $\beta_1$ are the population intercept and
 association; $u_j$ is a patient-specific shift; and $\epsilon_{ij}$ is remaining
 cell-level variation. The final term states that patient shifts are modeled with
-variance $\sigma_u^2$. This does not fix a three-patient study, but it makes the dependence explicit.
-Biological replication comes from additional independent patients, not cells.
+variance $\sigma_u^2$. How much does the nesting actually cost you? The effect
+has a closed form.
+
+> **Derivation (effective sample size):** With $m$ cells per patient and
+> intraclass correlation
+> $\rho=\sigma_u^2/(\sigma_u^2+\sigma_\epsilon^2)$ — the share of variance that
+> is between patients rather than between cells — the variance of the mean
+> inflates by the design effect $1+(m-1)\rho$, so
+>
+> $$n_{\text{eff}} = \frac{n_{\text{cells}}}{1+(m-1)\rho}.$$
+>
+> Take 3 patients × 3,333 cells and a modest $\rho=0.1$. The design effect is
+> $1+3332\times0.1=334$, so $n_{\text{eff}} = 10{,}000/334 \approx 30$ — not
+> 10,000. Worse, as $m\to\infty$ the bound is $n_{\text{eff}}\to n_{\text{patients}}/\rho = 30$:
+> sequencing more cells from the same three people cannot pass that ceiling.
+
+**Key idea:** the model does not fix a three-patient study; it makes the
+dependence explicit. Biological replication comes from additional independent
+patients, not more cells.
 
 ## Compositional coordinates
 
@@ -24,8 +41,10 @@ absolute abundance, and the chosen reference still require biological care.
 
 ## Calibration and utility
 
-A model can rank patients well and still systematically predict probabilities
-that are too high. Check calibration in the deployment population. Decision
+**Pitfall:** confusing discrimination with calibration. A model can rank
+patients perfectly — AUROC 0.95 — and still predict probabilities that are
+uniformly far too high, because ranking is invariant to any monotone rescaling
+of the scores. Check calibration in the deployment population. Decision
 curves compare the net value of model-guided action with treat-all and treat-none
 strategies at clinically meaningful thresholds.
 
@@ -40,5 +59,9 @@ a label or feature-selection step.
 
 An inferred ligand-receptor edge becomes credible through spatial proximity,
 protein expression, receptor competence, perturbation, dose response, rescue,
-and a downstream functional readout. Agreement among algorithms is not an
-independent biological replication.
+and a downstream functional readout.
+
+**Pitfall:** counting algorithmic consensus as replication. Several
+cell-cell-interaction methods run on the *same* expression matrix with the same
+curated ligand-receptor database will agree by construction; that agreement
+contains no new biological evidence.

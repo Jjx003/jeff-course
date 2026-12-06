@@ -10,11 +10,12 @@ specific recognition, while the antibody Fc region recruits complement,
 phagocytes, NK cells, and tissue-specific transport systems introduced in the
 previous module.
 
-![Diagram separating antibody variable-region diversification from constant-region effector choice](/courses/immunology/foundations-03-antibody-design.svg)
+![Schematic of an immunoglobulin: two heavy chains forming a Y with two light chains alongside the arms, the paired variable tips marked as binding sites, interchain disulfides at the hinge, and the constant Fc stem below, with each region labelled by the job it does](/courses/immunology/foundations-03-antibody-architecture.svg)
 
-*V(D)J recombination and somatic hypermutation shape antigen binding. Class
-switching changes the heavy-chain constant region and effector function while
-usually preserving antigen specificity.*
+*One molecule, two jobs. V(D)J recombination and somatic hypermutation shape the
+variable tips and so decide what is recognized; class switching replaces the
+constant stem and so decides what happens next, leaving the binding site
+untouched.*
 
 ## Learning objectives
 
@@ -43,9 +44,14 @@ The physical format changes while target recognition can remain continuous.
 | Somatic hypermutation | activated B cell, germinal center | point mutations in variable region | often |
 | Class-switch recombination | activated B cell | replaces heavy-chain constant region | no, if variable region is unchanged |
 
-RAG proteins initiate V(D)J recombination. AID supports both somatic
-hypermutation and class switching, but the outcomes differ because the target
-regions and repair processes differ.
+RAG proteins (the recombination-activating gene enzymes) initiate V(D)J
+recombination. AID (activation-induced cytidine deaminase) supports both
+somatic hypermutation and class switching, but the outcomes differ because the
+target regions and repair processes differ.
+
+**Pitfall:** class switching is not a second round of specificity editing.
+An IgM-to-IgG switch swaps the constant region and leaves the variable region,
+and so the epitope, unchanged; any change in binding comes from hypermutation.
 
 ## Linked recognition: why B and T cells can cooperate safely
 
@@ -74,28 +80,57 @@ Three monoclonal antibodies bind the same viral protein:
 | B | $1\times10^6$ | $1\times10^{-2}$ | 10 nM | 80 nM |
 | C | $2\times10^5$ | $2\times10^{-4}$ | 1 nM | no neutralization |
 
+![Two panels: a semi-log occupancy curve showing that antibodies A and B reach half occupancy at 10 nM while antibody C reaches it at 1 nM, and a decay curve showing that after antigen is removed antibody A loses half its bound fraction in about 12 minutes while antibody B takes about 1 minute](/courses/immunology/im03-affinity-kinetics.svg)
+
+*The same equilibrium affinity can hide a tenfold difference in how long a
+complex survives. Occupancy depends only on $K_D$; complex lifetime depends only
+on $k_{off}$.*
+
 Antibodies A and B have the same equilibrium affinity but different kinetics.
 C binds most tightly yet does not neutralize, strongly suggesting that its
 epitope does not control entry or another essential viral step. A's potency may
 reflect epitope, geometry, or kinetic fit; the table alone cannot isolate which.
 
-For a one-site equilibrium model, fractional occupancy is
+How much of the antibody is actually bound at a given antigen concentration?
+Here $\theta$ is the fraction of binding sites occupied and $[L]$ is the free
+ligand concentration.
 
-$$
-\theta=\frac{[L]}{[L]+K_D}.
-$$
+> **Derivation (occupancy from $K_D$):** For a single site with
+> $A + L \rightleftharpoons AL$, equilibrium gives
+> $K_D = [A][L]/[AL]$, so $[AL] = [A][L]/K_D$. Occupancy is the bound fraction
+> of all sites:
+>
+> $$\theta = \frac{[AL]}{[A]+[AL]} = \frac{[A][L]/K_D}{[A] + [A][L]/K_D} = \frac{[L]}{[L]+K_D}.$$
+>
+> So $K_D$ is exactly the ligand concentration giving half occupancy, and the
+> curve is shallow: going from $\theta=0.1$ to $\theta=0.9$ takes an 81-fold
+> change in $[L]$, because $\theta/(1-\theta) = [L]/K_D$.
 
-Here $\theta$ is the fraction of binding sites occupied, $[L]$ is free ligand
-concentration, and $K_D$ is the ligand concentration that gives half occupancy
-in this simplified model. At $[L]=10$ nM, both A and B have $\theta=0.5$. That equal
+At $[L]=10$ nM, both A and B have $\theta=0.5$. That equal
 occupancy still does not imply equal performance in a dynamic infection assay.
 
 ## Affinity is not avidity
 
-Affinity describes one binding interaction. Avidity describes the combined
-stability of multiple contacts. Pentameric IgM can grip a repetitive surface
-through many modest-affinity sites; losing one contact need not release the
-whole complex. Geometry determines whether multivalency is possible.
+**Definition (affinity vs avidity):** affinity is the strength of one
+antibody-site/epitope interaction, summarized by $K_D$. Avidity is the combined
+stability of all the contacts a whole antibody makes with one target.
+
+Pentameric IgM can grip a repetitive surface through many modest-affinity
+sites; losing one contact need not release the whole complex. Geometry
+determines whether multivalency is possible. How large can that effect be?
+
+> **Derivation (why multivalency wins):** Suppose each of $v$ identical sites
+> dissociates independently with off-rate $k_{off}$, and the complex is only
+> released when all $v$ are simultaneously free. For a single site, the fraction
+> of time it is free at ligand concentration $[L]$ is $K_D/([L]+K_D)$. All $v$
+> free at once has probability $(K_D/([L]+K_D))^v$, so the apparent dissociation
+> constant behaves like $K_D^{\text{app}} \sim K_D^{\,v}$ in dimensionless terms:
+> two sites of $K_D = 10^{-6}$ M can give an apparent $10^{-10}$-ish grip, and
+> ten IgM sites far more. The bound is never reached in practice, because strain,
+> spacing, and the entropic cost of aligning rigid arms all reduce $v$ to the
+> number of sites that can engage at once. This is why avidity needs a
+> *repetitive, correctly spaced* surface: on a monomeric antigen $v = 1$ and
+> avidity is just affinity.
 
 ## Class switching changes deployment
 
@@ -123,8 +158,10 @@ unequal survival and proliferation signals. Selection does not directly "read"
 $K_D$. It rewards the cellular consequences of capture and presentation in a
 competitive environment.
 
-This can improve affinity while narrowing breadth. A lineage optimized for one
-viral strain may lose binding to a future variant.
+**Key idea:** germinal-center selection reads *cellular performance* — how
+much antigen a B cell captures, presents, and converts into T-cell help — not
+affinity directly. That is why it can improve affinity while narrowing breadth:
+a lineage optimized for one viral strain may lose binding to a future variant.
 
 ## Experimental design: choose a respiratory-virus antibody
 

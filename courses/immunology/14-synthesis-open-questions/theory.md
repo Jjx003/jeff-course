@@ -9,8 +9,11 @@ $Y(1)$ is the outcome the same study unit would have under intervention and
 $Y(0)$ is its outcome under control; only one can be observed for a unit. The
 expectation $\mathbb{E}$ averages that contrast over the target population.
 That quantity differs from effect among treated patients, per-protocol effect,
-or effect in a biomarker-positive subgroup. Naming the estimand prevents a
-mechanistic substudy from quietly replacing the clinical question.
+or effect in a biomarker-positive subgroup.
+
+**Key idea:** naming the estimand before collecting data prevents a mechanistic
+substudy from quietly replacing the clinical question. The subgroup where the
+mechanism is cleanest is rarely the population the decision concerns.
 
 ## A compact causal diagram
 
@@ -24,18 +27,23 @@ flowchart LR
     U --> S
 ```
 
-An association between measured state $X$ and outcome $Y$ may reflect host
-history $U$ or selective sampling $S$. Randomizing $A$ identifies an intervention
-effect, but mediation through $X$ requires stronger assumptions and time-aware
-measurement.
+**Pitfall:** promoting a mediator. An association between measured state $X$
+and outcome $Y$ may reflect host history $U$ (a common cause of both) or
+selective sampling $S$ (who ends up with a measurable $X$ at all). Randomizing
+$A$ identifies the intervention effect on $Y$, and still does not license "$A$
+works *through* $X$": mediation needs stronger assumptions and time-aware
+measurement, because $U$ remains unrandomized.
 
 ## Transportability
 
 An effect can change with age, prior exposure, HLA, microbiota, disease stage,
 site practice, or assay implementation. Report who was studied and test effect
-modification prospectively. External validity is not achieved by adding a more
-diverse test set after model development if the intervention pathway itself
-differs.
+modification prospectively.
+
+**Pitfall:** treating a diverse test set as transportability. Adding one after
+model development does nothing if the intervention pathway itself differs between
+settings — a vaccine schedule, an assay cutoff, or a standard of care can change
+the estimand rather than just the sample.
 
 ## Design discipline
 

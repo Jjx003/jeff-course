@@ -26,8 +26,10 @@ a claim whose evidence level and next decision are explicit.
 | mechanism | changing X changes Y through pathway M | perturbation, controls, rescue |
 | decision utility | using X improves outcomes | prospective comparison with current practice |
 
-Much frontier work legitimately reaches level one or two. The error is narrating
-level three or four as though it were already measured.
+**Key idea:** much frontier work legitimately reaches level one or two, and
+there is nothing wrong with that. The error is narrating level three or four as
+though it were already measured — and the fastest way to catch yourself doing it
+is to name the perturbation and rescue you have not yet run.
 
 ## Open questions framed as decisions
 
@@ -60,8 +62,11 @@ explanation.
 Compare three primary studies, ideally using different evidence types. Build a
 table with population/model, sample location, intervention or exposure,
 comparator, time points, endpoint, effect size, causal level, and main limitation.
-Do not average animal perturbation, retrospective prediction, and randomized
-human evidence into one undifferentiated conclusion.
+
+**Pitfall:** averaging animal perturbation, retrospective prediction, and
+randomized human evidence into one undifferentiated conclusion. They answer
+different questions, and the strongest-sounding sentence usually comes from the
+weakest design.
 
 ### Page 4: next experiment
 
@@ -99,8 +104,11 @@ large discovery-omics panel.
 Human genetics can support causal relevance over a lifetime but not drug timing.
 Animal models permit controlled perturbation but may misrepresent human tissue.
 Trials estimate intervention effects but often sample mechanism sparsely.
-Confidence rises when methods with different biases converge on the same narrow
-claim.
+
+**Key idea:** confidence rises when methods with *different biases* converge on
+the same narrow claim. Three studies sharing a bias — three mouse models, or
+three analyses of one cohort — converge without adding evidence, which is the
+same trap as algorithmic consensus in module 13.
 
 ## Final synthesis
 

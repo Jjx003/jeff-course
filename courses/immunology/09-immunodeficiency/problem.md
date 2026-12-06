@@ -32,9 +32,15 @@ flowchart TD
     M --> X
 ```
 
-Patterns are likelihood clues, not deterministic labels. Bronchiectasis, aspiration,
-cystic fibrosis, barrier injury, exposure, and immunosuppressive drugs can imitate
-primary immune defects.
+**Key idea:** the pathogen is evidence about the missing function, because each
+class of organism is held in check by a different arm. Encapsulated bacteria
+test opsonization, *Neisseria* tests the terminal complement components,
+catalase-positive organisms test the oxidative burst, and opportunists test
+cell-mediated immunity.
+
+**Pitfall:** these patterns are likelihood clues, not deterministic labels.
+Bronchiectasis, aspiration, cystic fibrosis, barrier injury, exposure, and
+immunosuppressive drugs can imitate primary immune defects.
 
 ## The bedside-to-bench matrix
 
@@ -47,8 +53,10 @@ primary immune defects.
 | T-cell/combined | thrush, chronic diarrhea, opportunists, live-vaccine disease | absolute lymphocyte count, T/B/NK subsets | proliferation or pathway/genetic assay |
 | splenic function | severe encapsulated bacteria | smear/anatomy/history | vaccine response and clinical context |
 
-Quantity and function must be separated. Present B cells do not guarantee antibody
-production. A normal neutrophil count does not guarantee oxidative killing.
+**Key idea:** quantity and function are separate measurements, and the table's
+two right-hand columns exist for that reason. Present B cells do not guarantee
+antibody production; a normal neutrophil count does not guarantee oxidative
+killing. Every row needs both a census and a performance test.
 
 ![Grocott methenamine silver-stained bronchoalveolar lavage smear showing clustered Pneumocystis cyst forms](/courses/immunology/immunodeficiency-pneumocystis-bal.jpg)
 
@@ -80,9 +88,13 @@ or antigen-receptor rearrangement. T/B/NK counts create useful phenotypic branch
 but counts alone do not reveal the gene. T-cell failure also impairs T-dependent
 antibody responses, so B cells may be present yet ineffective.
 
-Newborn screening measures T-cell receptor excision circles, by-products of TCR
-rearrangement that mark recent thymic production. A low result is a screen for poor
-T-cell output, not a final diagnosis. Early detection matters because infection and
+Newborn screening measures T-cell receptor excision circles (TRECs) — circular
+DNA by-products discarded during TCR gene rearrangement, which are diluted by
+later cell division and therefore mark *recent* thymic production.
+
+**Pitfall:** a low TREC count is a screen for poor T-cell output, not a final
+diagnosis. Prematurity, secondary lymphopenia, and syndromes with thymic
+hypoplasia all lower it, and the gene is identified later. Early detection matters because infection and
 organ damage can precede definitive stem-cell or gene-based therapy.
 
 ### Chronic granulomatous disease
@@ -94,7 +106,7 @@ a fluorescent substrate, directly testing function.
 
 ### Common variable immunodeficiency
 
-CVID is a heterogeneous phenotype of low immunoglobulin and poor specific-antibody
+Common variable immunodeficiency (CVID) is a heterogeneous phenotype of low immunoglobulin and poor specific-antibody
 responses, often with recurrent sinopulmonary infection and sometimes autoimmunity,
 lymphoproliferation, or enteropathy. It is a diagnosis assembled from phenotype,
 functional antibody failure, and exclusion of secondary causes, not one pathway.
@@ -104,6 +116,9 @@ functional antibody failure, and exclusion of secondary causes, not one pathway.
 Globally and in adult practice, acquired immunodeficiency is more common than a new
 monogenic diagnosis. Ask about malnutrition, HIV, diabetes, protein loss, malignancy,
 splenectomy, transplantation, chemotherapy, glucocorticoids, and targeted biologics.
+
+**Key idea:** in adult practice the prior favours an acquired cause, so the
+first question is not "which gene?" but "what changed?"
 
 Drug mechanism predicts risk. B-cell depletion may blunt new antibody responses;
 T-cell-directed therapy can enable opportunists; complement inhibition raises
@@ -137,10 +152,16 @@ raises the barrier to resistance, and permits substantial immune recovery. It do
 not reliably eliminate integrated, latent, or clonally maintained provirus. A cure
 claim must distinguish:
 
-- **suppression:** virus remains controlled while therapy continues;
-- **remission:** control persists for a defined period without therapy;
-- **eradication:** no replication-competent reservoir remains;
-- **prevention:** new infection is blocked.
+> **Definition (four claims that are not the same):**
+>
+> - **suppression:** virus remains controlled while therapy continues;
+> - **remission:** control persists for a defined period without therapy;
+> - **eradication:** no replication-competent reservoir remains;
+> - **prevention:** new infection is blocked.
+>
+> Only eradication is a cure in the ordinary sense, and it is the hardest to
+> demonstrate, because a negative reservoir assay bounds the reservoir rather
+> than showing it is empty.
 
 Broadly neutralizing antibodies may block diverse variants and recruit Fc effector
 functions, but viral diversity, escape, tissue access, and reservoir persistence
@@ -154,16 +175,22 @@ a hypothetical likelihood ratio of 40.
 
 As in the allergy module, a likelihood ratio tells how strongly evidence updates
 odds. "Prior" means before using this clue; "posterior" means after using it.
+What does the clue do to the 1% starting point?
 
-$$
-\text{prior odds}=\frac{0.01}{0.99}=0.0101,
-$$
-
-$$
-\text{posterior odds}=0.0101\times40=0.404,
-\qquad
-P=\frac{0.404}{1+0.404}\approx28.8\%.
-$$
+> **Derivation (updating on the Neisseria history):** Convert the prior
+> probability to odds, multiply by the likelihood ratio, convert back:
+>
+> $$\text{prior odds}=\frac{0.01}{0.99}=0.0101,$$
+>
+> $$\text{posterior odds}=0.0101\times40=0.404,
+> \qquad
+> P=\frac{0.404}{1+0.404}\approx28.8\%.$$
+>
+> A likelihood ratio of 40 is enormous — far stronger than most single clinical
+> findings — and it still leaves a 71% chance that this patient does *not* have
+> terminal-complement deficiency. That is what a 1% prior does. Note the
+> asymmetry of the odds scale: the same $LR=40$ applied to a 20% prior
+> (odds 0.25) gives odds 10, or 91%.
 
 The clue raises suspicion enormously but does not finish the diagnosis. CH50/AH50
 testing now has a rational place in the workup.
@@ -176,9 +203,10 @@ and vaccine responses to new antigens can become less durable. At the same time,
 chronological age poorly captures frailty, CMV history, nutrition, medication, and
 comorbidity.
 
-This mixed phenotype explains why "immune boosting" is a poor design goal. An older
-adult may need better antigen presentation and memory formation without more chronic
-inflammation.
+**Key idea:** this mixed phenotype is why "immune boosting" is a poor design
+goal. Aging raises some immune activity and lowers other activity at the same
+time; an older adult may need better antigen presentation and memory formation
+*without* more chronic inflammation, and a single scalar cannot express that.
 
 ## Take the consult
 

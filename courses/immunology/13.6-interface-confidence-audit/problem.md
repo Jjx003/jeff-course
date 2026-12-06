@@ -35,9 +35,12 @@ Treat two residues as an interface contact when:
 1. they belong to different chains; and
 2. their Euclidean distance is at most `5.0` angstroms.
 
-A contact is **confidence-supported** only when both residues have confidence at
-least `70.0`. A contact involving either lower-confidence residue is
-**uncertainty-dependent**.
+**Definition (confidence-supported contact):** a contact is
+*confidence-supported* only when **both** residues have confidence at least
+`70.0`. A contact involving either lower-confidence residue is
+*uncertainty-dependent*. The rule is deliberately conjunctive: a confident
+antibody residue touching an unreliable antigen loop is an unreliable contact,
+because the distance that defines it inherits the worse of the two errors.
 
 ## Tasks
 
@@ -70,8 +73,12 @@ floating-point value.
 
 `E101` and `K102` are good first perturbations because each participates in two
 contacts whose local geometry is confidence-supported. `Q103` also appears near
-the antibody, but its contacts depend on lower-confidence residues. That makes it
-a useful uncertainty target, not stronger evidence of a hotspot.
+the antibody, but its contacts depend on lower-confidence residues.
+
+**Key idea:** `Q103` is not demoted because the model says it is far away — it
+is demoted because the model does not know where it is. Low confidence is a
+reason to *measure*, not a reason to deprioritize the biology; it simply cannot
+support a ranking built on predicted distances.
 
 A mutation experiment still needs:
 
@@ -81,5 +88,7 @@ A mutation experiment still needs:
 - a cellular or neutralization assay;
 - ideally, a compensatory rescue.
 
-The code prioritizes experiments. It does not convert a predicted interface into
-proof of binding or immune escape.
+**Pitfall:** letting the ranked list become the finding. The code prioritizes
+experiments; it does not convert a predicted interface into proof of binding or
+immune escape, and a hotspot count of 2 is not a measured contribution to
+affinity.

@@ -24,8 +24,10 @@ amplification generally requires:
 3. short component lifetimes;
 4. soluble and membrane-bound inhibitors.
 
-Removing a brake can phenocopy excessive initiation. Therefore a high output
-does not tell you whether the input was too strong or regulation too weak.
+**Pitfall:** removing a brake can phenocopy excessive initiation. A high
+output therefore does not tell you whether the input was too strong or
+regulation too weak; only a measurement of the regulators, or an add-back of
+the missing one, separates the two.
 
 ## Timing can reverse interpretation
 
@@ -43,8 +45,11 @@ For a pathway measurement, always record:
 
 ## Trained immunity is not V(D)J memory
 
-Innate cells and progenitors can be metabolically and epigenetically
-reprogrammed, producing enhanced or damped later responses. This can persist,
-but it does not use clonally distributed rearranged antigen receptors. Compare
+**Definition (trained immunity):** a lasting change in how innate cells and
+their progenitors respond to a later, possibly unrelated, challenge, produced by
+metabolic and epigenetic reprogramming rather than by selection of clones.
+
+The change can persist, but it does not use clonally distributed rearranged
+antigen receptors. Compare
 memory systems by substrate, specificity, duration, and recall mechanism rather
 than by whether a second response is simply "bigger."

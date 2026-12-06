@@ -11,7 +11,7 @@ structures, whereas conventional TCRs recognize processed peptide-MHC. Linked
 recognition lets these two recognition systems cooperate without requiring
 them to bind the same molecular feature.
 
-![Diagram comparing endogenous MHC class I presentation, exogenous MHC class II presentation, and dendritic-cell cross-presentation](/courses/immunology/foundations-04-presentation-routes.svg)
+![Three parallel columns: cytosolic protein degraded in the cytosol and loaded onto MHC I for CD8 T cells; engulfed protein cleaved in an endosome and loaded onto MHC II for CD4 T cells; and engulfed material rerouted by a dendritic cell onto MHC I to prime a naive CD8 clone](/courses/immunology/foundations-04-presentation-routes.svg)
 
 *MHC I mainly displays cytosolic peptides to CD8 T cells, while MHC II displays
 endosomal peptides to CD4 T cells. Cross-presentation allows dendritic cells to
@@ -61,9 +61,10 @@ allele HLA-A*02. Researchers test four target cells:
 | 3 | no | yes | 3 |
 | 4 | no | no | 2 |
 
-The clone recognizes the **combination** of peptide and a particular MHC. It is
-not enough for the target to contain the peptide, and the MHC allele alone is
-not the antigen. This is MHC restriction as a data pattern.
+**Key idea (MHC restriction, as a data pattern):** the clone recognizes the
+**combination** of peptide and a particular MHC. It is not enough for the target
+to contain the peptide, and the MHC allele alone is not the antigen. Only the
+target with both scores above background.
 
 ### Controls that make the conclusion stronger
 
@@ -88,8 +89,15 @@ flowchart TD
   D -->|1 without adequate 2| B[Nonresponse, anergy, or tolerance]
 ```
 
-Signal 1 supplies antigen specificity. Signal 2 reports that an appropriately
-activated presenter is authorizing the response. Signal 3 biases differentiation.
+> **Definition (the three signals):**
+>
+> - **Signal 1** is TCR engagement of peptide-MHC: it supplies antigen
+>   specificity and nothing else.
+> - **Signal 2** is costimulation, chiefly CD28 binding CD80/CD86 on an
+>   activated presenter: it reports that the display is authorized.
+> - **Signal 3** is the cytokine context (for example IL-12 or IL-4): it biases
+>   which effector program the clone adopts.
+
 These categories are teaching abstractions; real contacts contain many positive,
 negative, mechanical, and metabolic inputs.
 
@@ -105,19 +113,33 @@ costimulation, and lymph-node context needed to activate a rare naive clone.
 Specialized dendritic cells can capture infected-cell material, migrate, and
 cross-present antigen to prime CD8 T cells.
 
-Priming and killing are different cellular conversations.
+**Key idea:** priming and killing are different cellular conversations. The
+same peptide-MHC I complex that is a sufficient *target* for an armed effector
+is an insufficient *stimulus* for a naive clone, because the naive cell also
+demands signal 2 and the lymph-node setting.
 
 ## Clonal expansion has startling arithmetic
 
-If one activated T cell divides once every 8 hours for 5 days with no loss, the
-upper-bound clone size is
+A naive clone specific for one viral peptide may number only a few hundred
+cells in a whole mouse. How does that become a detectable effector population
+within a week?
 
-$$
-N=2^{(5\times24)/8}=2^{15}=32{,}768.
-$$
+> **Derivation (doubling arithmetic):** Let $T$ be the division time and $t$
+> the elapsed time, so the number of divisions is $t/T$ and the descendants of
+> one cell number $N=2^{t/T}$. With $T=8$ h and $t=5$ days $=120$ h,
+>
+> $$N=2^{120/8}=2^{15}=32{,}768.$$
+>
+> Tetramer counts put the naive precursor pool for one epitope in a mouse at
+> roughly 100-1,000 cells, so starting from 200 the upper bound is
+> $200 \times 32{,}768 \approx 6.6\times10^{6}$ cells — which is the right order
+> of magnitude for a measurable peak response. Note how violently the answer
+> depends on $T$: slowing division from 8 h to 12 h drops the exponent from 15
+> to 10 and the clone from 32,768 to 1,024, a 32-fold loss from a 50% slowdown.
+> That sensitivity is why costimulation and cytokines, which change division
+> rate and survival rather than specificity, decide the size of a response.
 
-Here $N$ is the number of descendants from one starting cell and the exponent is
-the number of possible divisions. Real division is asynchronous and cells die or stop cycling, but exponential
+Real division is asynchronous and cells die or stop cycling, but exponential
 growth explains how a nearly undetectable precursor becomes a measurable
 effector population. It also explains why contraction is necessary after the
 antigen and inflammatory context disappear.

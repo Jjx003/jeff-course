@@ -12,11 +12,11 @@ This module is the first full synthesis. Follow one response through the anatomy
 of module 1, innate escalation of module 2, B-cell selection of module 3, and
 T-cell priming of module 4, then ask which products remain after contraction.
 
-![Timeline showing priming, clonal expansion, germinal-center selection, contraction, and recall with distinct antibody and cell populations](/courses/immunology/foundations-05-response-timeline.svg)
+![Two panels: a log-scale clone-size curve rising from 20 cells to about 20,000 by day 6, decaying onto a persistent pool of about 100, and climbing steeply again after a booster at day 60; and the booster dataset plotted, with the neutralization titre falling from 640 to 120 along a fitted 63-day half-life while memory B cells hold near 80 per million](/courses/immunology/foundations-05-response-timeline.svg)
 
-*Different parts of an immune response peak at different times. The y-axis is
-qualitative: falling effector counts during contraction can coexist with
-persistent antibody and memory cells.*
+*Different parts of a response run on different clocks. Falling effector counts
+during contraction coexist with a persistent memory pool, and a waning serum
+titre coexists with an intact cellular reserve.*
 
 ## Learning objectives
 
@@ -38,8 +38,11 @@ persistent antibody and memory cells.*
 | weeks to months | contraction and niche formation | falling effectors, persistent antibody |
 | later re-exposure | recall from antibody and memory cells | faster expansion and antibody increase |
 
-The ranges overlap and vary by pathogen, vaccine, route, age, and assay. Their
-value is to prevent a category error: "the immune response" is not one peak.
+The ranges overlap and vary by pathogen, vaccine, route, age, and assay.
+
+**Key idea:** their value is to prevent a category error. "The immune
+response" is not one peak but several, each with its own clock, so the day you
+draw blood decides which part of the response you are allowed to see.
 
 ## The T-B handoff
 
@@ -59,8 +62,10 @@ flowchart LR
   E --> G[Long-lived plasma cell]
 ```
 
-Spatial cycling matters. The germinal center repeatedly couples variation to a
-performance test; it is not a chamber where affinity simply rises with time.
+**Key idea:** spatial cycling is the mechanism. The germinal center
+repeatedly couples variation (dark-zone mutation and division) to a performance
+test (light-zone antigen capture and competition for help). It is not a chamber
+where affinity simply rises with time.
 
 ## Expansion and contraction as population dynamics
 
@@ -76,17 +81,27 @@ through death or departure. Their difference is the net rate $g(t)=r(t)-d(t)$.
 During priming, growth and survival signals make $g>0$. After pathogen control,
 antigen and inflammatory support decline, making $g<0$ for most effectors.
 
-If a clone grows from 20 to 20,000 cells in 6 days, its net exponential rate is
+Suppose a clone grows from 20 to 20,000 cells in 6 days and then falls to 600
+cells over the next 12 days. What net rates does that imply, and what do they
+mean in cell-division terms?
 
-$$
-g=\frac{\ln(20{,}000/20)}{6}\approx1.15\ \text{day}^{-1}.
-$$
-
-If it then falls to 600 cells over 12 days,
-
-$$
-g=\frac{\ln(600/20{,}000)}{12}\approx-0.29\ \text{day}^{-1}.
-$$
+> **Derivation (net rate from two measurements):** With $g$ constant over an
+> interval, $dN/dt = gN$ integrates to $N(t)=N_0e^{gt}$, so
+> $g=\ln(N/N_0)/t$. For the expansion phase,
+>
+> $$g=\frac{\ln(20{,}000/20)}{6}=\frac{\ln 1000}{6}\approx1.15\ \text{day}^{-1},$$
+>
+> and for the contraction phase,
+>
+> $$g=\frac{\ln(600/20{,}000)}{12}=\frac{-3.51}{12}\approx-0.29\ \text{day}^{-1}.$$
+>
+> Convert to doubling and halving times with $\ln 2/|g|$: the clone doubles
+> every $0.693/1.15 = 0.60$ days (about 14 hours) and then halves every
+> $0.693/0.29 = 2.4$ days. Note what $g$ does *not* tell you: a net
+> $1.15\ \text{day}^{-1}$ is equally consistent with division every 14 hours and
+> no death at all, or with division every 10 hours ($r=1.66$) against a death
+> rate of $d=0.51\ \text{day}^{-1}$. Separating $r$ from $d$ needs a second
+> measurement, such as a division-tracking dye.
 
 The same growth-minus-loss model will return for treatment-sensitive and resistant
 tumor clones and for engineered cell therapies. The biological causes of the
@@ -104,8 +119,10 @@ metabolism, cytokine access, and niche occupancy influence persistence.
 | Circulating memory T cell | recirculating antigen-experienced cell | surveillance and proliferative reserve |
 | Tissue-resident memory T cell | locally retained cell | rapid response at a particular barrier |
 
-A serum antibody assay measures a current product, not the full memory system.
-A peripheral-blood sample may miss cells lodged in skin, gut, lung, or marrow.
+**Pitfall:** reading a serum titer as "the memory." It measures one current
+product — antibody being secreted now — not the full memory system, and a
+peripheral-blood sample may miss cells lodged in skin, gut, lung, or marrow.
+A waning titer and intact recall capacity are perfectly compatible.
 
 ![Multicolor immunofluorescence of mouse bone marrow showing rare IgG2b-positive memory B cells among stromal and hematopoietic cells](/courses/immunology/memory-b-cell-bone-marrow.jpg)
 
@@ -130,8 +147,13 @@ Questions:
 4. Can the table distinguish new naive-clone recruitment from expansion of old
    memory clones? What additional data would help?
 
-The last question needs lineage or receptor-sequence information over time. A
-larger recall peak alone does not reveal which clones supplied it.
+> **Answer:** the CD8 row shows contraction most clearly (410 down to 55 by
+> day 28 and 18 by six months). The memory-B-cell row shows the durable reserve:
+> it holds at 72 per million while the titer falls from 640 to 120. The booster
+> says nothing about tissue-resident memory, because every measurement comes
+> from blood, and residence is defined by *not* being in blood. And the last
+> question needs lineage or receptor-sequence information over time: a larger
+> recall peak alone does not reveal which clones supplied it.
 
 ## Route changes the geography of memory
 
@@ -148,8 +170,11 @@ memory, relevant tissue cells, adverse inflammation, and challenge outcome.
 Existing antibody can neutralize quickly, memory clones begin at higher
 frequency, and experienced cells can respond rapidly. The same history can
 focus recall on familiar epitopes, mask alternative epitopes, or let memory
-clones outcompete useful naive clones. Memory is a head start, not a guarantee
-of perfect adaptation to a variant.
+clones outcompete useful naive clones.
+
+**Key idea:** memory is a head start, not a guarantee of perfect adaptation to
+a variant. The same elevated precursor frequency that makes recall fast also
+makes it conservative.
 
 ## Recap
 

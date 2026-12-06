@@ -5,10 +5,11 @@ vomiting, wheeze, and dizziness. Blood pressure is 78/42 mmHg. Her first peanut
 exposure did not cause this scene; it built the molecular apparatus that made the
 second exposure dangerous.
 
-Hypersensitivity types are mechanisms of injury, not grades of severity. Type I
-can kill in minutes, Type II can alter a receptor without killing a cell, Type III
-depends on soluble complexes and where they deposit, and Type IV is executed by T
-cells over hours to days.
+**Key idea:** hypersensitivity types are mechanisms of injury, not grades of
+severity. Type I can kill in minutes, Type II can alter a receptor without
+killing a cell, Type III depends on soluble complexes and where they deposit,
+and Type IV is executed by T cells over hours to days. The number tells you
+*what to look for and when*, never *how bad*.
 
 Autoimmunity classified disease by a self-directed causal loop. Hypersensitivity
 classification asks a different question: which immune effector produces injury?
@@ -47,9 +48,11 @@ sequenceDiagram
     M->>Barrier: Leak, bronchospasm, mucus, itch, recruitment
 ```
 
-Sensitization means allergen-specific IgE exists. Clinical allergy means exposure
-reproducibly causes symptoms. The distinction explains why a positive skin-prick
-or serum IgE test can coexist with eating the food safely.
+**Definition (sensitization vs clinical allergy):** *sensitization* means
+allergen-specific IgE exists and can be detected. *Clinical allergy* means
+exposure reproducibly causes symptoms. Sensitization is necessary but not
+sufficient, which is why a positive skin-prick or serum IgE test can coexist
+with eating the food safely.
 
 ## Why epinephrine comes first
 
@@ -63,8 +66,13 @@ Anaphylaxis joins several physiological failures at once:
 
 Intramuscular epinephrine addresses this system through alpha-adrenergic
 vasoconstriction and reduced edema, beta-1 cardiac support, and beta-2
-bronchodilation plus reduced mediator release. Antihistamines may improve itch and
-hives; they do not reliably reverse shock or airway compromise.
+bronchodilation plus reduced mediator release.
+
+**Pitfall:** treating anaphylaxis with an antihistamine. Histamine is one of
+several mediators and only one of the failures listed above; antihistamines may
+improve itch and hives, and do not reliably reverse shock or airway compromise.
+Epinephrine is first because it is the only agent acting on every item on the
+list.
 
 ## A threshold, not an allergen on/off switch
 
@@ -73,8 +81,11 @@ affinity and clonality, Fc-receptor density, inhibitory receptors, and tissue
 state. Cofactors such as exercise, infection, alcohol, or NSAID exposure can shift
 the response threshold. This is the course's activation-balance model again, but
 the inputs are not measured on a shared scale and do not justify a fitted-looking
-equation here. The useful prediction is that reaction thresholds can vary between
-days and that "the dose was small" does not settle risk.
+equation here.
+
+**Key idea:** the useful prediction is that one patient's reaction threshold
+varies between days, so a past tolerated exposure is not a safety guarantee and
+"the dose was small" does not settle risk.
 
 ![Historical clinical photograph showing raised linear wheals after stroking the skin in symptomatic dermographism](/courses/immunology/allergy-urticaria-plate.jpg)
 
@@ -117,18 +128,37 @@ expression, not a weaker response.
 controls. A larger allergen wheal shows sensitization, not necessarily clinical
 allergy; the exposure history remains essential.*
 
-Assume a food-specific IgE test has 90% sensitivity and 80% specificity. In 1,000
-children with a 5% pretest probability:
+Assume a food-specific IgE test has 90% sensitivity and 80% specificity, and is
+used to screen 1,000 children whose pretest probability of allergy is 5%. The
+counts fall out as follows.
 
 | Outcome | Allergic | Not allergic |
 |---|---:|---:|
 | positive test | 45 | 190 |
 | negative test | 5 | 760 |
 
-The positive predictive value is $45/(45+190) \approx 19\%$. In a child with a
-convincing immediate reaction history, the pretest probability is much higher and
-the same result means something different. Tests detect sensitization; history and,
-when appropriate and safe, controlled challenge establish clinical reactivity.
+![Two panels: positive predictive value plotted against prevalence for three tests, with the worked points at 1 percent, 5 percent and 10 percent marked; and a stacked bar chart of the 1,000 children showing 45 true and 190 false positives against 5 false and 760 true negatives](/courses/immunology/im07-base-rate-ppv.svg)
+
+*The same three assays appear across modules 7, 8 and 13. Along each curve the
+sensitivity and specificity never change; only the population does.*
+
+> **Derivation (the table, and why the negative result is the useful one):**
+> Of 1,000 children, $0.05 \times 1000 = 50$ are allergic and 950 are not.
+> Sensitivity 90% splits the 50 into 45 positive and 5 negative. Specificity 80%
+> splits the 950 into 760 negative and $0.20\times950 = 190$ false positives.
+> So
+>
+> $$\text{PPV}=\frac{45}{45+190}\approx19\%, \qquad \text{NPV}=\frac{760}{760+5}\approx99.3\%.$$
+>
+> A positive test leaves four children in five unaffected; a negative test is
+> close to conclusive. That asymmetry is typical of a sensitive, unspecific test
+> applied at low prevalence, and it is the reason these assays are better at
+> ruling allergy out than in.
+
+In a child with a convincing immediate reaction history, the pretest probability
+is much higher and the same positive result means something different. Tests
+detect sensitization; history and, when appropriate and safe, controlled
+challenge establish clinical reactivity.
 
 This is the same base-rate effect as the autoantibody example in the previous
 module. The next module converts the same reasoning into prior and posterior odds.

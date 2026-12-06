@@ -9,11 +9,12 @@ cell state, location, clonality, memory, or regulation. This module asks what ea
 assay actually observes and whether combined measurements can distinguish those
 states without losing the patient-level experimental design.
 
-![A systems-immunology model must survive patient-level splitting, external validation, and perturbation](/courses/immunology/im13-validation-pipeline.svg)
+![A row of five gates from discovery through split, validation and use to perturbation testing, with dashed arrows dropping to the three claims those gates license: association, prediction, and mechanism](/courses/immunology/im13-validation-pipeline.svg)
 
-*A model should move from discovery to patient-level testing, external validation,
-and a prospective or perturbation study. Thousands of cells improve measurement
-precision, but they do not replace independent patients.*
+*Each gate licenses one more word. A locked patient-level split buys
+"associated", an external site buys "predicts", and only perturbation with
+rescue buys "causes". Thousands of cells improve measurement precision; they do
+not replace independent patients.*
 
 ## Learning objectives
 
@@ -32,13 +33,20 @@ precision, but they do not replace independent patients.*
 | immunopeptidomics | displayed peptides | low-abundance and sampling coverage | what is presented? |
 | spatial profiling | neighborhoods and boundaries | molecular depth, area, or resolution | can effector and target meet? |
 
-Cell labels, inferred interactions, and clonotypes are outputs with uncertainty,
-not ground truth simply because software assigns a name.
+**Pitfall:** treating an annotation as an observation. Cell labels, inferred
+cell-cell interactions, and clonotype assignments are model outputs carrying
+uncertainty — a cluster called "exhausted CD8" is a hypothesis with a name, not
+a measurement of exhaustion.
 
 ## The patient is usually the replicate
 
-Ten thousand cells from three patients are not ten thousand independent tests.
-Cells share host genetics, treatment, processing, and tissue history. Aggregate
+**Key idea:** ten thousand cells from three patients are not ten thousand
+independent tests. Cells share host genetics, treatment, processing, and tissue
+history, so the effective sample size is closer to three — which is why
+cell-level p-values in single-cell papers can be astronomically small and
+meaningless at the same time.
+
+Aggregate
 to patient-level summaries, use hierarchical models, or otherwise preserve the
 nested design. For new-patient prediction, all cells and time points from one
 patient must stay in one fold; for cross-hospital use, hold out hospitals.
@@ -55,22 +63,33 @@ flowchart LR
 
 ## Worked metric example
 
-Suppose 10% of 1,000 candidate peptide-TCR pairs are true binders. A model with
-80% sensitivity finds 80 true positives. At 90% specificity, it also calls 90 of
-900 negatives positive. Precision is therefore
+Suppose 10% of 1,000 candidate peptide-TCR pairs are true binders, and a model
+has 80% sensitivity and 90% specificity. How many of the pairs it flags are
+worth testing in the lab?
 
-$$\frac{80}{80+90}=47\%.$$
+> **Derivation (precision at a screening base rate):** Of 1,000 candidates,
+> 100 are binders and 900 are not. Sensitivity 80% gives 80 true positives;
+> specificity 90% means a 10% false-positive rate, giving $0.10\times900=90$
+> false positives. Precision (the same quantity as positive predictive value)
+> is
+>
+> $$\frac{80}{80+90}=\frac{80}{170}=47\%.$$
+>
+> Now push the base rate down to a realistic screening level. At 1% binders,
+> the counts become 8 true and 99 false positives, so precision falls to
+> $8/107=7.5\%$ — thirteen wet-lab experiments per hit, from a model whose
+> sensitivity and specificity never changed. To get back to 47% precision at a
+> 1% base rate the specificity would have to reach 99.1%.
 
-The numerator is true-positive calls and the denominator is all positive calls.
-This is the same base-rate lesson seen with autoantibody and allergy tests: test
-performance alone does not determine how many positive results are useful. An apparently strong specificity still sends more false than true pairs to the
-lab. Report precision-recall curves, expected screen yield, and calibrated
-probabilities; AUROC alone hides the base-rate problem.
+This is the same base-rate lesson seen with the autoantibody and allergy tests
+in modules 7 and 8. Report precision-recall curves, expected screen yield, and
+calibrated probabilities; AUROC alone hides the base-rate problem.
 
 ## Compositional and batch traps
 
-Cell fractions sum to one. If one lineage doubles, every other fraction can fall
-without losing a cell. Pair proportions with absolute counts or use an explicit
+**Pitfall:** reading a falling cell fraction as cell loss. Fractions sum to
+one, so if one lineage doubles, every other fraction falls without a single cell
+being lost. Pair proportions with absolute counts or use an explicit
 compositional model. Never regress out a batch perfectly confounded with outcome:
 the algorithm cannot know which signal is biology.
 

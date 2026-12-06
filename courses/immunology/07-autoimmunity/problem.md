@@ -35,9 +35,11 @@ flowchart TD
     M -. restrain .-> O
 ```
 
-A trigger can disappear while the loop continues. That is why proving that an
-infection preceded disease is not the same as proving that persistent infection
-now drives disease.
+**Key idea:** a trigger can disappear while the loop continues. Injury
+releases more self antigen and more innate danger signals, which feed the
+autoreactive cells that caused the injury. That is why proving an infection
+preceded disease is not the same as proving persistent infection now drives it —
+and why therapy aimed at the original trigger can be useless.
 
 ## Four routes that should not be collapsed
 
@@ -48,10 +50,15 @@ now drives disease.
 | bystander activation | inflammatory context activates nearby autoreactive cells | activation without cross-reactive antigen recognition | inflammation happened nearby |
 | neoepitope formation | modification creates a newly recognized self determinant | modification-dependent binding and presentation | modified protein exists in diseased tissue |
 
-In rheumatoid arthritis, citrullination is mechanistically interesting because
-post-translational conversion of arginine changes peptide chemistry. But finding
-citrullinated proteins is not enough; the chain must include presentation,
-receptor recognition, and pathogenic consequence.
+In rheumatoid arthritis, citrullination — the post-translational conversion of
+arginine to citrulline, which removes a positive charge — is mechanistically
+interesting because it changes peptide chemistry, and so changes both MHC
+binding and receptor recognition.
+
+**Pitfall:** finding the modified protein in diseased tissue proves only that
+the modification happens there. The chain must also include presentation,
+receptor recognition, and pathogenic consequence; each of the four mechanisms
+above has a "weak shortcut" column for exactly this reason.
 
 ## Four patients, four network architectures
 
@@ -68,8 +75,12 @@ Immune complexes containing nuclear antigen and antibody circulate and lodge in
 vascular beds. Complement activation recruits inflammation and consumes
 components, so low C3/C4 can accompany active immune-complex disease. Yet inherited
 deficiency of early classical components can itself predispose to lupus by
-impairing debris clearance. "Low complement" can therefore be consequence or cause,
-depending on timing and genotype.
+impairing debris clearance.
+
+**Pitfall:** "low complement" is not one finding. In active disease it is a
+*consequence* (consumption by complexes); in C1q, C2, or C4 deficiency it is a
+*cause* (failed clearance of nuclear debris). Timing and genotype, not the
+number, tell you which you are looking at.
 
 ![Direct immunofluorescence of skin from a patient with lupus showing a bright band at the epidermal basement membrane and nuclear staining](/courses/immunology/autoimmunity-lupus-band.jpg)
 
@@ -100,23 +111,39 @@ course and exclusion of mimics.*
 
 ### Type 1 diabetes: two clocks are running
 
-Immune activity and beta-cell reserve are different state variables. A therapy can
-slow attack yet fail clinically if too little functional mass remains. Conversely,
-cell replacement without immune control places new beta cells into the same hostile
-environment.
+**Key idea:** immune activity and beta-cell reserve are different state
+variables, and clinical benefit needs both. A therapy can slow the attack yet
+fail if too little functional mass remains; cell replacement without immune
+control places new beta cells into the same hostile environment. This is why
+trial timing — screening on autoantibodies before hyperglycemia — matters as
+much as the drug.
 
 ## A biomarker is not a mechanism
 
-Imagine an autoantibody assay with 90% sensitivity and 90% specificity in a
-population where disease prevalence is 1%. Among 10,000 people:
+Imagine an autoantibody assay with 90% sensitivity (the fraction of true cases
+it calls positive) and 90% specificity (the fraction of healthy people it calls
+negative), used in a population where disease prevalence is 1%. A patient tests
+positive. How likely is disease?
 
-- about 90 true cases test positive;
-- about 990 healthy people test positive;
-- the positive predictive value is only $90/(90+990) \approx 8.3\%$.
+> **Derivation (positive predictive value):** Take 10,000 tested people. At 1%
+> prevalence, 100 have the disease and 9,900 do not. Sensitivity 90% gives
+> $0.90 \times 100 = 90$ true positives. Specificity 90% means a 10%
+> false-positive rate, giving $0.10 \times 9{,}900 = 990$ false positives. The
+> positive predictive value is the fraction of positives that are true:
+>
+> $$\text{PPV} = \frac{90}{90+990} = \frac{90}{1080} \approx 8.3\%.$$
+>
+> In general, with sensitivity $s$, specificity $p$, and prevalence $\pi$,
+>
+> $$\text{PPV}=\frac{s\pi}{s\pi+(1-p)(1-\pi)}.$$
+>
+> Move the same test into a clinic where 30% of those tested have the disease
+> and the arithmetic changes completely:
+> $0.9\times0.3 = 0.27$ against $0.1\times0.7 = 0.07$, so
+> $\text{PPV} = 0.27/0.34 \approx 79\%$. Nothing about the assay changed; only
+> the population did.
 
-The same test is far more useful in a high-risk clinic than as population
-screening. Pretest probability changes interpretation even when assay performance
-does not.
+Pretest probability changes interpretation even when assay performance does not.
 
 This begins a diagnostic thread that continues in allergy and immunodeficiency:
 sensitivity and specificity describe a test, but positive and negative predictive
@@ -145,8 +172,10 @@ damage exposing antigens, nonspecific cytokine activation, or treatment effects.
 | lymphocyte trafficking block | fewer new cells enter target organ | progression continues from compartmentalized resident cells |
 | immune reset | pathogenic repertoire contracts and rebuilds differently | relapse returns with the same clones and state |
 
-Clinical response says the perturbed node mattered. It does not automatically say
-that node initiated disease.
+**Key idea:** clinical response says the perturbed node mattered *in the
+current loop*. It does not say that node initiated disease, and it does not say
+the node is the only amplifier — anti-TNF nonresponse in rheumatoid arthritis
+makes both points at once.
 
 ## Case conference
 
