@@ -253,7 +253,7 @@ def main():
     success_rate = successes / EVAL_EPISODES
     avg_return = float(np.mean(returns))
     log(f"eval: success rate {success_rate:.2f}, avg return {avg_return:.2f}")
-    viz(t="note", text=f"eval: {success_rate:.0%} of {EVAL_EPISODES} slippery episodes reached the goal")
+    viz(t="note", text=f"eval: {successes}/{EVAL_EPISODES} slippery episodes reached the goal ({success_rate:.1%})")
 
     print(f"greedy policy reaches the goal in at least 80% of episodes: {success_rate >= 0.8}")
     print(f"average evaluation return above 0: {avg_return > 0.0}")

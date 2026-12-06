@@ -33,7 +33,7 @@ $$
 \widehat{\mathrm{KL}} = \log \pi_\theta(y \mid x) - \log \pi_{\text{ref}}(y \mid x)
 $$
 
-for each sampled $y$. PPO-style RLHF folds it into the reward, token by token; GRPO instead adds a KL estimate to the loss. In expectation over $y \sim \pi_\theta$ this is exactly $\mathrm{KL}(\pi_\theta \| \pi_{\text{ref}})$. A single sample's estimate is positive exactly when the policy now gives $y$ more probability than the reference did (and can be negative when it gives less) — "drift, priced."
+for each sampled $y$. PPO-style RLHF folds it into the reward, token by token; GRPO instead adds a KL estimate to the loss. In expectation over $y \sim \pi_\theta$ this is exactly $\mathrm{KL}(\pi_\theta \| \pi_{\text{ref}})$. A single sample's estimate is positive exactly when the policy now gives $y$ more probability than the reference did (and can be negative when it gives less) — "drift, priced." That sign remark is about this estimator, often called $k_1$. GRPO (DeepSeekMath, arXiv 2402.03300) uses a different per-token estimator instead, Schulman's $k_3$: writing $\rho = \pi_{\text{ref}}(y_t \mid \cdot)/\pi_\theta(y_t \mid \cdot)$ for the probability ratio of the sampled token, it uses $\rho - \log \rho - 1$. Because $\mathbb{E}_{\pi_\theta}[\rho] = 1$, its expectation is $\mathbb{E}[-\log \rho]$, the same KL, so it is still unbiased; and because $\log \rho \le \rho - 1$ for every $\rho > 0$, no single sample can be negative.
 
 **As regularization.** The objective $\max_\pi \mathbb{E}[r] - \beta\,\mathrm{KL}(\pi \| \pi_{\text{ref}})$ has a closed-form optimum:
 
