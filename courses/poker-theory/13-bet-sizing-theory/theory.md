@@ -42,7 +42,7 @@ A **merged range** contains many medium-strength hands — top pair, strong two-
 
 1. A small bet gets called by a wide portion of villain's range, including hands you beat
 2. A large bet would force villain to fold all the hands you beat and call only with hands that beat you
-3. Small bets also allow a wider bluff range (alpha is smaller, so fewer bluffs per value combo)
+3. Small bets also need only a few bluffs to stay balanced (alpha is smaller, so fewer bluffs per value combo)
 
 > **Rule of thumb:** Ask yourself "what happens when villain calls with a strong hand?" If you are crushed, you are polarised — use large bets. If you often still have the best hand, you are merged — use small bets.
 
@@ -68,47 +68,48 @@ If each bet of size $B_i$ grows the pot from $P_i$ to $P_i + 2B_i = g \cdot P_i$
 
 $$B_i = \frac{g - 1}{2} \cdot P_i$$
 
-After $n$ streets of geometric betting, the pot equals $g^n \cdot P_0$. The standard target is to bring the pot up to one starting stack $S$ — the *commitment point* where the next pot-sized bet would shove. Setting $g^n \cdot P_0 = S$:
+After $n$ streets of geometric betting the pot equals $g^n \cdot P_0$, and each player has put in half of the growth, $P_0(g^n - 1)/2$. The target is for that to be the whole stack, so the last bet is all-in:
 
-$$g^n = \frac{S}{P_0} \implies g = \left(\frac{S}{P_0}\right)^{1/n}$$
+$$\frac{P_0\,(g^n - 1)}{2} = S \implies g^n = 1 + \frac{2S}{P_0} \implies g = \left(1 + \frac{2S}{P_0}\right)^{1/n}$$
 
 Equivalently, using the **stack-to-pot ratio** (SPR) $= S / P_0$:
 
-$$\boxed{g = \text{SPR}^{1/n}, \qquad \text{bet each street} = \frac{g-1}{2} \times P_{\text{current}}}$$
+$$\boxed{g = \left(1 + 2\,\text{SPR}\right)^{1/n}, \qquad \text{bet each street} = \frac{g-1}{2} \times P_{\text{current}}}$$
 
-(For an exact all-in over $n$ streets the rigorous formula is $g = ((P_0 + 2S)/P_0)^{1/n}$, which is slightly larger. The simplified $g = \text{SPR}^{1/n}$ is the convention used throughout this course because it produces clean numbers and a natural "commitment point" target — the final street's bet then closes out the all-in.)
+A tempting shortcut, $g = \text{SPR}^{1/n}$, solves a different problem: it grows the pot to *one stack* ($g^n P_0 = S$), not the stacks into the pot. At SPR 8 over three streets it gives 50% bets that leave each player \$450 of \$800 behind after the river — no all-in at all.
 
 ### Worked Example
 
-**Setup:** Pot = \$100, effective stacks = \$800 (SPR = 8), 3 streets remaining (flop, turn, river).
+**Setup:** Pot = \$100, effective stacks = \$1,300 (SPR = 13), 3 streets remaining (flop, turn, river).
 
-$$g = 8^{1/3} = 2.0$$
+$$g = (1 + 26)^{1/3} = 27^{1/3} = 3$$
 
-| Street | Current pot | Bet = $(g-1)/2 \times P$ | New pot after call |
-|---|---|---|---|
-| Flop | \$100 | $(2-1)/2 \times 100 = \$50$ (50% pot) | \$200 |
-| Turn | \$200 | $(2-1)/2 \times 200 = \$100$ (50% pot) | \$400 |
-| River | \$400 | $(2-1)/2 \times 400 = \$200$ (50% pot) | \$800 |
+| Street | Current pot | Bet = $(g-1)/2 \times P$ | New pot after call | Behind |
+|---|---|---|---|---|
+| Flop | \$100 | $(3-1)/2 \times 100 = \$100$ (pot) | \$300 | \$1,200 |
+| Turn | \$300 | $(3-1)/2 \times 300 = \$300$ (pot) | \$900 | \$900 |
+| River | \$900 | $(3-1)/2 \times 900 = \$900$ — all-in | \$2,700 | \$0 |
 
-When SPR is a perfect cube, every street uses the same fraction of the current pot. After three 50%-pot bets the pot equals one starting stack (\$800), reaching the commitment point — each player has wagered \$350 of \$800 and the remaining \$450 is exactly one pot-sized shove from all-in. In general, $g$ will not be a round number, so the fraction varies — but the principle is identical.
+When $1 + 2\,\text{SPR}$ is a perfect $n$th power the fraction is round. At SPR 8 over three streets $g = 17^{1/3} \approx 2.571$ and every bet is about 78.6% of the pot: \$78.60 into \$100, about \$202 into \$257, then a \$519 shove into \$661.
 
 ```mermaid
 flowchart LR
-    A["Pot $100\nStacks $800\nSPR = 8"] -->|"Bet $50\n(50% pot)"| B["Pot $200\nStacks $750"]
-    B -->|"Bet $100\n(50% pot)"| C["Pot $400\nStacks $650"]
-    C -->|"Bet $200\n(50% pot)"| D["Pot $800\nCommitment point"]
+    A["Pot $100\nStacks $1,300\nSPR = 13"] -->|"Bet $100\n(pot)"| B["Pot $300\nBehind $1,200"]
+    B -->|"Bet $300\n(pot)"| C["Pot $900\nBehind $900"]
+    C -->|"Bet $900\n(pot, all-in)"| D["Pot $2,700\nAll-in"]
 ```
 
 ### Common SPR and Street Configurations
 
-| SPR | Streets | $g$ | Bet as % of pot |
+| SPR | Streets | $g = (1 + 2\,\text{SPR})^{1/n}$ | Bet as % of pot |
 |---|---|---|---|
-| 4 | 2 | 2.00 | 50% |
-| 8 | 3 | 2.00 | 50% |
-| 4 | 3 | 1.59 | 29% |
-| 9 | 2 | 3.00 | 100% (pot-sized) |
-| 27 | 3 | 3.00 | 100% (pot-sized) |
-| 16 | 2 | 4.00 | 150% (overbet) |
+| 1.5 | 2 | 2.00 | 50% |
+| 2 | 2 | 2.24 | 62% |
+| 4 | 2 | 3.00 | 100% (pot-sized) |
+| 7.5 | 2 | 4.00 | 150% (overbet) |
+| 3.5 | 3 | 2.00 | 50% |
+| 8 | 3 | 2.57 | 79% |
+| 13 | 3 | 3.00 | 100% (pot-sized) |
 
 **Key takeaway:** deep stacks (high SPR) require either many streets or large bet sizes to get all-in geometrically. Shallow stacks (low SPR) permit smaller bets per street.
 
@@ -175,7 +176,7 @@ flowchart TD
     C -->|Yes| E["Use small bets\n(25–50% pot)"]
     D --> F{"Planning to\nget all-in?"}
     E --> F
-    F -->|Yes| G["Calculate geometric\nratio g = SPR^(1/n)\nBet = (g-1)/2 × pot"]
+    F -->|Yes| G["Calculate geometric\nratio g = (1+2·SPR)^(1/n)\nBet = (g-1)/2 × pot"]
     F -->|No| H["Choose size based\non bluff:value ratio\nand MDF target"]
 ```
 
@@ -185,7 +186,7 @@ flowchart TD
 
 | Concept | Formula |
 |---|---|
-| Geometric ratio | $g = \left(\dfrac{S}{P}\right)^{1/n}$ |
+| Geometric ratio | $g = \left(1 + \dfrac{2S}{P}\right)^{1/n}$ |
 | Bet size each street | $B = \dfrac{g - 1}{2} \times P_{\text{current}}$ |
 | MDF at overbet (2× pot) | $\dfrac{P}{3P} = 33\%$ |
 | Bluff fraction for overbet (2× pot) | $\dfrac{B}{P+2B} = \dfrac{2P}{5P} = 40\%$ |
@@ -197,7 +198,7 @@ flowchart TD
 
 - **Polarised ranges** (strong hands + bluffs) → large bets to maximise fold equity and extract value
 - **Merged ranges** (medium hands) → small bets to get called by hands you beat
-- **Geometric sizing**: $g = \text{SPR}^{1/n}$; bet $(g-1)/2 \times$ current pot on each street to reach all-in evenly across $n$ streets
+- **Geometric sizing**: $g = (1 + 2\,\text{SPR})^{1/n}$; bet $(g-1)/2 \times$ current pot on each street to reach all-in evenly across $n$ streets
 - **Overbets** exploit nut-heavy range advantages on the river; require many bluffs (a 2× pot overbet needs a bluff fraction of $B/(P+2B) = 40\%$, i.e. a 3:2 value-to-bluff ratio)
 - **Protection bets** are small bets that deny equity to draws cheaply; closer to exploitative than pure GTO
 - **IP vs OOP**: in position can use larger sizes more freely; out of position should default to smaller bets

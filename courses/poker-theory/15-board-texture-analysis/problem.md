@@ -9,7 +9,13 @@ Before deciding whether to bet — and for how much — ask two questions:
 1. **Range advantage**: Which player's range contains more hands that connected with this board overall?
 2. **Nut advantage**: Which player's range contains more of the *strongest possible hands* (the nuts and near-nuts)?
 
-The player with range advantage earns the right to bet frequently. The player with nut advantage earns the right to bet *large* with a polarised strategy. These two properties can point in different directions, and the board type determines which matters more.
+**Key idea:** The player with range advantage earns the right to bet frequently. The player with nut advantage earns the right to bet *large* with a polarised strategy. These two properties can point in different directions, and the board type determines which matters more.
+
+Before looking at anyone's range, it helps to see how differently flops interact with cards in general. The figure counts, for six flops, what every possible two-card hand left in the deck holds:
+
+![Horizontal stacked bars for six flops showing the share of all 1,176 two-card hands that make two pair or better, have a flush draw or open-ended straight draw, have one pair, or have nothing. On the dry A, 7, 2 rainbow flop 61% of hands have nothing and almost none are drawing. The paired A A 7 and 7 7 2 flops give 25% of hands two pair or better and the rest nothing. The monotone K 9 4 flop has 33% drawing, the connected T 9 8 rainbow flop 28% and the wet J T 9 two-tone flop 31%, with only about a third of hands holding nothing.](/courses/poker-theory/board-texture-connectivity.svg)
+
+A dry board leaves most hands with nothing, so whatever the ranges are, there is little for the caller to fight back with and little that can change on the turn. A wet board puts a third of the deck on a draw — which is exactly why the caller's speculative hands come alive there.
 
 ## Dry Boards: The Pre-Flop Aggressor's Domain
 
@@ -29,7 +35,7 @@ The caller's range typically contains many suited connectors ($T\spadesuit 9\spa
 
 ## Paired Boards: Nut Advantage in Extremis
 
-A **paired board** like $A\spadesuit A\clubsuit 7\diamondsuit$ creates an extreme nut advantage for the pre-flop aggressor. A 3-bet or open-raise range contains $AA$ — all $\binom{4}{2} = 6$ combinations. The caller's range almost never contains $AA$: it re-raises pre-flop nearly universally, so it is absent from the calling range. The caller cannot credibly represent trip aces; the aggressor can.
+A **paired board** like $A\spadesuit A\clubsuit 7\diamondsuit$ creates an extreme nut advantage for the pre-flop aggressor. The strong hands here are trip aces, and only two aces remain unseen, so trips come from $Ax$ hands: $AK$, $AQ$, $AJ$, $AT$. An opening range is full of big aces; a calling range has fewer of them, because many big aces re-raise pre-flop instead of calling (and the single remaining $AA$ combo, quads, is almost always a pre-flop re-raise too). The caller cannot credibly represent trip aces; the aggressor can.
 
 **Strategic implication:** **Large polarised bets** (75–100% pot) are appropriate. The aggressor bets large with nut hands and bluffs; checks with medium-strength holdings to keep the pot small when the nuts are absent. For lower paired boards (e.g. $7\spadesuit 7\clubsuit 2\diamondsuit$), the dynamic is more symmetric — both players can have $7x$ — but the aggressor still tends to hold $77$ at higher frequency and retains a range advantage.
 
@@ -52,15 +58,15 @@ On a monotone board, even a set is a vulnerable hand. This often justifies check
 | Paired (high card) | A♠A♣7♦ | High (70–85%) | Large (75–100%) | Aggressor nut advantage (has AA) |
 | Paired (low card) | 7♠7♣2♦ | High (70–90%) | Small–Medium (33–50%) | Mostly static; both sides can have 7x |
 | Monotone | K♠9♠4♠ | Medium (50–65%) | Large (60–75%) | Flush draw protection critical |
-| Connected (two-tone) | T♥9♦8♣ | Low (35–50%) | Large (60–80%) | Caller range connects strongly |
+| Connected (rainbow) | T♥9♦8♣ | Low (35–50%) | Large (60–80%) | Caller range connects strongly |
 
 ## Texture Decision Framework
 
 ```mermaid
 flowchart TD
     Texture["Board Texture"] --> Dry["Dry / Static (A72r)"]
-    Texture --> Wet["Wet / Dynamic (JT9 suited)"]
-    Texture --> Paired["Paired (AA7 or 77A)"]
+    Texture --> Wet["Wet / Dynamic (JT9 two-tone)"]
+    Texture --> Paired["Paired (AA7 or 772)"]
     Dry --> DryAdv["Aggressor has range advantage"]
     Wet --> WetAdv["Caller often has range advantage"]
     Paired --> PairedAdv["Aggressor has nut advantage"]
@@ -76,13 +82,13 @@ A critical property of board texture is how much it *changes* on the turn:
 - A **static board** like $A\heartsuit 7\clubsuit 2\diamondsuit$ changes little when a $3\clubsuit$ arrives. The range dynamics that made the flop good for the aggressor remain intact on most turns.
 - A **dynamic board** like $J\spadesuit T\spadesuit 9\heartsuit$ can shift dramatically. A turn $Q\diamondsuit$ completes Broadway straights for the caller's range; an $8\spadesuit$ brings a straight flush possibility and overhauls the nut landscape entirely.
 
-Dynamic boards justify lower c-bet frequencies precisely because the aggressor's range advantage can evaporate on unfavourable turns. By checking more on the flop, the aggressor preserves equity for turns that improve their hands and avoids building a pot on a board that may soon favour the opponent.
+**Pitfall:** "I raised pre-flop, so I bet" ignores the turn. Dynamic boards justify lower c-bet frequencies precisely because the aggressor's range advantage can evaporate on unfavourable turns. By checking more on the flop, the aggressor preserves equity for turns that improve their hands and avoids building a pot on a board that may soon favour the opponent.
 
 ## Draws and the Protection Trade-Off
 
 On boards with flush or straight draws, the aggressor faces a genuine trade-off with their strong hands:
 
-- **Bet for protection**: Charge the draw a fee. If the caller holds a 35% equity flush draw, betting 60% pot makes calling a marginal decision — they need approximately 38% equity to call a 60% pot bet profitably, and they fall just short.
+- **Bet for protection**: Charge the draw a fee. A 60%-pot bet asks the caller for $0.6/(1 + 2 \times 0.6) \approx 27\%$ equity. A flush draw has about 35% if it could see both cards for this one price, but a flop call only buys the turn — about $9/47 \approx 19\%$ — so the draw needs implied odds to continue, and every turn bet charges it again. Checking instead hands it that card for free.
 - **Check for balance**: A checking range that contains some strong hands prevents the caller from automatically raising when the aggressor checks. Without strong hands in the checking range, check-raises become auto-profitable for the caller.
 
 GTO solutions on wet boards resolve this by betting some strong hands and checking others — the mix prevents exploitation in either direction. The proportion of strong hands checked is larger on wetter boards precisely because balance demands it.

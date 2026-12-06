@@ -18,15 +18,13 @@ Let the pot before the bet be $P$ and the bet size be $B$. A pure bluff — a ha
 
 $$\text{EV}_{\text{bluff}} = f \cdot P - (1 - f) \cdot B$$
 
-For a bluff to be immediately profitable, $\text{EV}_{\text{bluff}} \geq 0$:
+A bluff is immediately profitable when $\text{EV}_{\text{bluff}} \geq 0$. Solving that for $f$ takes three lines of algebra:
 
-$$f \cdot P - (1 - f) \cdot B \geq 0$$
-
-$$fP \geq B - fB$$
-
-$$f(P + B) \geq B$$
-
-$$f \geq \frac{B}{P + B}$$
+> **Derivation (MDF = pot / (pot + bet)):** Start from the profitability condition and collect the $f$ terms on one side:
+>
+> $$f \cdot P - (1 - f) \cdot B \geq 0 \;\Longrightarrow\; fP \geq B - fB \;\Longrightarrow\; f(P + B) \geq B \;\Longrightarrow\; f \geq \frac{B}{P + B}.$$
+>
+> So a zero-equity bluff shows a profit exactly when you fold at least $B/(P+B)$ of the time. Call that threshold $\alpha$. The most you may fold is $\alpha$; everything else, $1 - \alpha = (P + B - B)/(P + B) = P/(P + B)$, must continue.
 
 If you fold more than $\alpha = B/(P+B)$ of your range, a zero-equity bluff profits automatically — you are being exploited. Therefore you must fold **at most** $\alpha$ and continue (call or raise) with at least:
 
@@ -49,7 +47,11 @@ The table below shows MDF and $\alpha$ for the most common bet sizes. Memorising
 | 100% (pot-sized) | 50% | 50% |
 | 150% | 60% | 40% |
 
-**Key pattern:** as bet size grows, MDF falls. Larger bets demand a *narrower but stronger* defending range; smaller bets demand a *wider* one. Neither is automatically better — the right size depends on the bettor's range, which we will address in module 13.
+**Key idea:** as bet size grows, MDF falls. Larger bets demand a *narrower but stronger* defending range; smaller bets demand a *wider* one. Neither is automatically better — the right size depends on the bettor's range, which we will address in module 13.
+
+The table is seven points on two curves. Drawn out in full, they show how quickly MDF drops for small bets and how slowly it falls past pot size:
+
+![MDF and alpha plotted against bet size from 0 to 300% of the pot. MDF starts at 100% and falls through 80% at a quarter pot, 75% at a third, 67% at half pot, 57% at three-quarters and 50% at pot, then flattens to 40% at 150% and 33% at 200%. Alpha is its mirror image, rising from 0 and crossing MDF at 50% at a pot-sized bet.](/courses/poker-theory/mdf-alpha-vs-bet.svg)
 
 ---
 
@@ -152,7 +154,7 @@ Each arrow labelled "Continue" represents a street where the defender applies MD
 - **Alpha = B / (P + B)**: the maximum fold frequency, and simultaneously the bluff-to-value *ratio* (bluffs per value combo) in the bettor's range — but **not** the bluff fraction of the whole betting range, which is $B/(P+2B)$.
 - $\alpha + \text{MDF} = 1$: they are mathematically dual — two faces of the same equilibrium condition.
 - **Bluff combos = value combos × $\alpha$ = value × B/(P+B)**: for a 75% pot bet, about 5 bluffs for every 12 value combos (a 2.33:1 value-to-bluff ratio).
-- **Multi-street**: the fraction of your range that calls down all streets is $\text{MDF}_1 \times \text{MDF}_2 \times \text{MDF}_3$; only ~19% of the flop range reaches showdown against three consecutive pot-to-pot-size bets.
+- **Multi-street**: the fraction of your range that calls down all streets is $\text{MDF}_1 \times \text{MDF}_2 \times \text{MDF}_3$; only ~19% of the flop range reaches showdown against a half-pot, three-quarter-pot, pot-sized triple barrel.
 - Larger bets lower MDF, increase alpha, and compress the defending range — but require more bluffs in the bettor's range to stay balanced.
 
 **Next:** [Module 12 — MDF & Alpha Quiz](../12-mdf-quiz/) drills MDF, alpha, bluff:value ratios, and multi-street compounding on randomised numbers; then [Module 13 — Bet Sizing Theory](../13-bet-sizing-theory/) applies these frequencies to the question of *which size to choose*: when to use 33% pot versus 75% versus a full overbet, and how geometric sizing allows you to build toward an all-in across multiple streets.

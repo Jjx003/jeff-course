@@ -2,6 +2,12 @@
 
 Every action in poker takes place *somewhere*. Before cards are dealt, before ranges are formed, there is a fundamental structural asymmetry built into the game: **position**. Acting last gives you information; acting first denies it to you. This asymmetry compounds across every post-flop street, making position one of the most powerful edges in no-limit hold'em.
 
+The order is fixed by the seats, and it flips between pre-flop and the later streets:
+
+![Two rows of six seats in the order they act. Pre-flop the order is UTG, HJ, CO, BTN, SB, BB, so the big blind acts last. On the flop, turn and river it is SB, BB, UTG, HJ, CO, BTN, so the small blind acts first and the button acts last.](/courses/poker-theory/action-order.svg)
+
+**Definition:** You are **in position (IP)** in a pot when every remaining opponent must act before you on each post-flop street, and **out of position (OOP)** when you act first. The button is in position against everyone; the small blind is out of position against everyone, and the big blind against everyone except the small blind.
+
 ## In Position: Three Concrete Advantages
 
 When you are **in position (IP)** — acting after your opponent on every post-flop street — you have three concrete advantages:
@@ -20,11 +26,11 @@ The **out-of-position (OOP)** player must act first on every post-flop street wi
 
 2. **Equity denial.** OOP draws cannot take free cards; they must check-call, check-fold, or donk bet. The IP player decides whether to give a free card — and rationally, they give one when it benefits them (weak draws that can't call a bet) and charge when it doesn't.
 
-3. **Forced pot-building.** If the OOP player holds a strong hand and bets, the IP player can call with speculative hands that have implied odds, building the pot when the IP player has equity. The OOP player cannot check-raise on the river (no action follows), limiting late-street trapping.
+3. **Forced pot-building.** If the OOP player holds a strong hand and bets, the IP player can call with speculative hands that have implied odds, building the pot when the IP player has equity. If the OOP player checks to trap instead, the IP player can simply check behind — on the river that means a free showdown — so OOP traps only work when IP chooses to bet.
 
 ## Equity Realization: A Quantitative Lens
 
-**Equity realization (ER)** is the fraction of theoretical hand equity you actually capture over the distribution of run-outs and actions:
+**Definition:** **Equity realization (ER)** is the fraction of theoretical hand equity you actually capture over the distribution of run-outs and actions:
 
 $$\text{EV}(\text{hand}) = \text{Equity} \times \text{ER} \times \text{Pot}$$
 
@@ -53,7 +59,7 @@ Initiative **does** mean:
 - I can bet a meaningful frequency with my entire range without being systematically exploited.
 - On boards that strongly favour the caller's range (wet, connected), I still bet a portion of my range — just not the entire range.
 
-Think of initiative as a *prior*: absent board-texture information, the aggressor is more likely to have the stronger range. Board texture then updates that prior — sometimes dramatically (a JT9 board can reverse the advantage entirely).
+**Key idea:** Think of initiative as a *prior*: absent board-texture information, the aggressor is more likely to have the stronger range. Board texture then updates that prior — sometimes dramatically (a JT9 board can reverse the advantage entirely).
 
 ## The Check-Raise: OOP's Primary Weapon
 
@@ -63,7 +69,7 @@ The OOP player's most powerful tool is the **check-raise**. By checking and then
 2. Builds the pot with the strongest hands while IP's medium hands face a difficult decision
 3. Applies maximum pressure on the IP player's thin value bets and bluffs
 
-For a check-raise to be credible and unexploitable, it must be **polarised**: a mix of nut hands (sets, straights, two pair) and draws (flush draws, open-ended straight draws). Check-raising medium hands — top pair with a medium kicker, second pair — is generally incorrect because those hands benefit more from pot control than from pressure. They win at showdown but lose large pots to a re-raise.
+For a check-raise to be credible and unexploitable, it must be **polarised**: a mix of nut hands (sets, straights, two pair) and draws (flush draws, open-ended straight draws). **Pitfall:** Check-raising medium hands — top pair with a medium kicker, second pair — is generally incorrect because those hands benefit more from pot control than from pressure. They win at showdown but lose large pots to a re-raise, and the raise folds out exactly the worse hands they beat.
 
 The ratio of bluffs to value hands in the check-raising range must satisfy the MDF condition for the IP player facing the raise — the same algebra from Module 11 applies here.
 
@@ -102,7 +108,7 @@ Understanding position leads to several actionable principles:
 
 3. **OOP: check-raise draws, don't flat.** With flush draws and open-enders OOP, a check-raise is often better than a flat call. It denies the IP player a free card, builds equity into the pot with aggression, and prevents the pot from bloating with passive calls on multiple streets.
 
-4. **Size up when OOP bets.** OOP bets have less natural credibility because the caller has already seen the aggressor's action (or inaction). OOP value bets should be sized to extract maximum value: a 75% pot lead OOP defends the range better than a small probe.
+4. **Lead with a purpose.** When you do lead out of position, make it a polarised range — strong value and strong draws — sized to do a job (often half to three-quarters pot). A small lead with a medium hand only invites a raise you can't call.
 
 ## Recap
 

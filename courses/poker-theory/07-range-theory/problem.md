@@ -17,7 +17,7 @@ This module makes the shift from hand-level to range-level thinking. By the end 
 
 ## 1. What Is a Range?
 
-A **range** is the complete set of hands a player could hold at any point, weighted by probability, given everything we know about their actions in the hand so far.
+**Definition:** A **range** is the complete set of hands a player could hold at any point, weighted by probability, given everything we know about their actions in the hand so far.
 
 Before any cards are dealt, any player could hold any of the 1326 two-card combinations from a 52-card deck:
 
@@ -25,7 +25,7 @@ $$\binom{52}{2} = \frac{52 \times 51}{2} = 1326 \text{ combos}$$
 
 As soon as a player acts — opens, 3-bets, calls, folds — they reveal information that narrows their range. If a very tight UTG player open-raises, they have eliminated roughly 88% of those 1326 combos. If they then call a 3-bet (rather than 4-betting or folding), they eliminate more still. By the river, two or three streets of action have refined both players' ranges to a relatively narrow subset of the original 1326.
 
-> **Key insight:** You never "know" villain's exact hand. You maintain a *distribution* over their possible hands. Making good decisions means responding optimally to that distribution — not guessing a single hand.
+**Key idea:** You never "know" villain's exact hand. You maintain a *distribution* over their possible hands. Making good decisions means responding optimally to that distribution — not guessing a single hand.
 
 ---
 
@@ -65,25 +65,18 @@ Different positions at the table open very different ranges. Position is valuabl
 
 | Position | Typical open% | Approximate combos | Characteristics |
 |---|---|---|---|
-| UTG (under the gun) | ~12% | ~159 | Only premium hands: AA–TT, AK, AQ, KQs, suited broadways |
+| UTG (under the gun) | ~12% | ~159 | Pairs down to the middle, big broadways, a few suited aces and connectors |
 | MP (middle position) | ~18% | ~239 | Adds JJ–99, AJs, KQo, some suited connectors |
 | CO (cutoff) | ~27% | ~358 | Adds lower pairs 88–66, AT, KJ, more SCs |
 | BTN (button) | ~40% | ~530 | Adds small pairs, many suited hands, loose Ax |
 | SB (small blind) | ~45% | ~597 | Wide but out of position post-flop |
 | BB (big blind) | Defends ~60%+ vs BTN | ~800+ combos defended | Range is wide but reactive |
 
-A rough UTG opening range might look like this in the hand matrix (✓ = included):
+Here is one concrete tight UTG range drawn on the full matrix, with the combos each cell contributes. Counting it is exactly the arithmetic from the table above:
 
-```
-     A    K    Q    J    T    9    8    7    6    5    4    3    2
-A  [ AA] [AKs] [AQs] [AJs] [ATs]  --   --   --   --  [A5s] [A4s] [A3s]
-K  [AKo] [KK] [KQs] [KJs] [KTs]  --   --   --   --   --   --   --   --
-Q  [AQo] [KQo] [QQ] [QJs]  --   --   --   --   --   --   --   --   --
-J  [AJo]  --   --  [JJ]   --   --   --   --   --   --   --   --   --
-T   --    --   --   --  [TT]   --   --   --   --   --   --   --   --
-9   --    --   --   --   --  [99]   --   --   --   --   --   --   --
-...
-```
+![A 13 by 13 starting-hand matrix with pairs on the diagonal, suited hands above it and offsuit hands below. Shaded cells form a tight UTG range: pairs AA down to 66, suited AK to AT, A5s to A3s, KQs, KJs, KTs, QJs, QTs, JTs and T9s, and offsuit AK, AQ, AJ and KQ. The caption totals it as 9 pairs times 6 plus 14 suited times 4 plus 4 offsuit times 12, which is 158 of 1,326 combos, or 11.9%.](/courses/poker-theory/range-grid-utg.svg)
+
+Notice how lopsided the arithmetic is: the four offsuit hands contribute 48 combos, nearly as many as all nine pairs (54). Adding one offsuit hand to a range widens it three times as much as adding one suited hand.
 
 *A5s–A3s are included as "ace-blocker bluffs" — they unblock many of villain's calling combos while holding an ace that removes AA/AX combos from villain's range.*
 
@@ -121,7 +114,7 @@ On A72r:
 
 UTG holds **both range advantage and nut advantage** here. This gives them the initiative to bet large — villain cannot easily punish them because villain lacks the Ax combos to make strong calling hands.
 
-### Example: J♠ T♦ 9♥ (JT9 two-tone)
+### Example: J♠ T♠ 9♥ (JT9 two-tone)
 
 On a connected board like JT9:
 - BTN's calling range (which includes 87s, QJs, KQs, 76s, 65s) connects heavily — straights, open-ended straight draws, pair + draw combos
@@ -177,7 +170,7 @@ AKs has 4 combos (one per suit). If you hold A♠, the A♠K♠ combo is impossi
 
 1. **Deciding to bluff:** If you hold the A♠ on a board that contains A♥ Q♦ 7♣, your A♠ blocks many of villain's strongest value hands (AQ, AK, AA) — making your bluff less likely to run into a hero call with a top-pair monster.
 
-2. **Deciding to call a bluff:** If you're considering calling a river shove, ask "does villain's hand make more sense if they hold the blockers to my best holdings?" If you hold K♠J♠ on a board where the flush came in, villain cannot have the nut flush (A♠X♠), which makes their range slightly weaker — a small incentive to call.
+2. **Deciding to call a bluff:** If you're considering calling a river shove, ask which of villain's value hands your cards remove. If you hold the A♠ (without a second spade) on a board where three spades arrived, villain cannot have the nut flush (A♠X♠), which makes their value range slightly thinner — a small incentive to call.
 
 3. **Combo counting for bet sizing:** When you know you hold blockers to villain's value range, the relative frequency of value vs. bluff in their betting range shifts, affecting the EV of your calls.
 
@@ -190,8 +183,13 @@ Your bluffing hand: K♠J♠ (no ace, no queen)
 - Villain is more likely to call → bluffing is less attractive
 
 Your bluffing hand: A♠5♠ (an ace in your hand)
-- You **block** AA (3 combos instead of 6), AQ (4 combos instead of 12), AK (4 fewer combos)
+- With the A♥ already on the board, only three aces are unseen before you look at your hand. Your A♠ removes one of them:
+  - AA: $\binom{3}{2} = 3$ combos becomes $\binom{2}{2} = 1$
+  - AQ: $3 \times 3 = 9$ combos becomes $2 \times 3 = 6$ (three queens are unseen, the Q♦ is on the board)
+  - AK: $3 \times 4 = 12$ combos becomes $2 \times 4 = 8$
 - Villain's strong calling hands are fewer → bluffing with A♠5♠ is more profitable
+
+**Pitfall:** Count blockers against the cards that are still unseen, not against a fresh deck. The board removes combos before your hand does — on A♥ Q♦ 7♣ there are only 3 AA combos to start with, so your ace takes AA from 3 to 1, not from 6 to 3.
 
 This is why good players prefer to bluff with hands that include blockers to villain's calling range.
 
@@ -210,7 +208,7 @@ Every flop reorganises the relative strength of both players' ranges. The key fa
 - A low pair (226) mostly doesn't change the aggressor's range advantage; both players rarely held a 2.
 
 ### High-card boards
-- A board like AKQ massively favours the UTG opener, who 3-bets and has AK, AQ, KQ, AA in abundance.
+- A board like AKQ massively favours the UTG opener, whose range is full of AK, AQ, KQ and AA–QQ.
 - BTN's flatting range of suited connectors is nearly a blank on AKQ.
 
 ```mermaid

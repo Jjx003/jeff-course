@@ -2,19 +2,19 @@
 
 ## Geometric Sizing Across Streets
 
-Multi-street planning begins with geometric bet sizing (Module 13). For a starting stack-to-pot ratio SPR and $N$ streets of betting at a uniform per-street pot multiplier $g$, the condition to bring the pot up to the commitment point (pot equals one starting stack) is:
+Multi-street planning begins with geometric bet sizing (Module 13). For a starting stack-to-pot ratio SPR and $N$ streets of betting at a uniform per-street pot multiplier $g$, the stacks are all-in after the last street when the final pot holds the starting pot plus both stacks, $1 + 2\,\text{SPR}$ starting pots:
 
-$$g^N = \text{SPR}, \quad \text{so} \quad g = \text{SPR}^{1/N}$$
+$$g^N = 1 + 2\,\text{SPR}, \quad \text{so} \quad g = (1 + 2\,\text{SPR})^{1/N}$$
 
 Each bet of size $b$ grows the pot from $P$ to $P + 2b = g \cdot P$, so the per-street bet fraction is:
 
-$$\frac{b}{P} = \frac{g - 1}{2} = \frac{\text{SPR}^{1/N} - 1}{2}$$
+$$\frac{b}{P} = \frac{g - 1}{2} = \frac{(1 + 2\,\text{SPR})^{1/N} - 1}{2}$$
 
 **Example:** SPR = 8, $N = 3$ streets:
 
-$$g = 8^{1/3} = 2.0 \quad\Rightarrow\quad \frac{b}{P} = \frac{2 - 1}{2} = 0.5$$
+$$g = 17^{1/3} \approx 2.571 \quad\Rightarrow\quad \frac{b}{P} = \frac{2.571 - 1}{2} \approx 0.786$$
 
-Each street should bet 50% of the current pot — doubling the pot every street until the pot equals one starting stack, at which point the next pot-sized bet would shove. In practice, bet sizes are rounded (e.g. 50%, 50%, 50% jamming on the last street), but the geometric principle ensures consistency: if the flop bet is too small, the turn or river bet must be unrealistically large to reach the commitment point.
+Each street should bet about 79% of the current pot: \$79 into \$100, about \$202 into \$257, and a \$519 river shove into \$661 that is itself 79% of the pot. In practice bet sizes are rounded (e.g. 75%, 75%, then jam), but the geometric principle ensures consistency: if the flop bet is too small, the turn or river bet must be unrealistically large to get the stacks in. Three half-pot bets at SPR 8, for example, leave more than half of each stack behind after the river.
 
 ## Barrel Frequency and the MDF Constraint
 
@@ -86,7 +86,7 @@ Without a plan, $\text{EV}_{river}(r)$ is computed suboptimally — wrong sizing
 
 | Concept | Formula | Key Insight |
 |---|---|---|
-| Geometric sizing | $b/P = (\text{SPR}^{1/N} - 1)/2$ | Consistent per-street fraction to grow pot to one stack |
+| Geometric sizing | $b/P = ((1 + 2\,\text{SPR})^{1/N} - 1)/2$ | Consistent per-street fraction that gets the stacks in on the last street |
 | Turn bluff limit | bluffs $\leq \alpha_T \times$ value | MDF applies at every street |
 | Implied odds threshold | $I > [c(1-e) - eP] / P(\text{hit})$ | Win enough on later streets to justify call |
 | River bluff ratio | bluffs/value $= \alpha_R$ | Exact equilibrium; no future-street correction |

@@ -36,7 +36,7 @@ A **Nash equilibrium** is a strategy profile — one strategy per player — whe
 
 More informally: a Nash equilibrium is a mutual best-response. If both players are playing Nash equilibrium strategies, neither player regrets their strategy after seeing what the other player did.
 
-> **John Nash (1950):** In any finite two-player zero-sum game, a Nash equilibrium in mixed strategies always exists.
+**Theorem:** Every finite game — any number of players, any payoffs — has at least one Nash equilibrium in mixed strategies (John Nash, 1950). For the two-player zero-sum case this extends John von Neumann's minimax theorem (1928), which also says the equilibrium value is unique: both players' best guaranteed results meet at a single number.
 
 In the context of poker: there exists a pair of strategies (one for each player) such that neither player can do better by switching to any other strategy, regardless of what the other player does.
 
@@ -117,13 +117,19 @@ $$p_{\text{bluff}} \cdot (P + 2B) = B$$
 
 $$\boxed{p_{\text{bluff}} = \frac{B}{P + 2B}}$$
 
-This is the fraction of hero's betting range that should be bluffs to make villain exactly indifferent. Notice it equals the **pot odds villain is being laid** ($B/(P+2B)$) — the bluff share is set precisely so the bluff-catcher breaks even. It is **not** the same as alpha $= B/(P+B)$ (the defender's maximum fold frequency, derived next).
+This is the fraction of hero's betting range that should be bluffs to make villain exactly indifferent.
+
+**Key idea:** The equilibrium bluff share equals the **pot odds villain is being laid** ($B/(P+2B)$) — the bluff share is set precisely so the bluff-catcher breaks even. It is **not** the same as alpha $= B/(P+B)$ (the defender's maximum fold frequency, derived next).
 
 **Example:** Pot = \$100, bet = \$50.
 
 $$p_{\text{bluff}} = \frac{50}{100 + 2 \times 50} = \frac{50}{200} = \frac{1}{4} = 25\%$$
 
 One quarter of hero's \$50 (half-pot) bets should be bluffs, three quarters value — a **3:1 value-to-bluff ratio**.
+
+Seen from villain's chair, the indifference point is where the EV of calling with a bluff-catcher crosses zero. Each bet size has its own crossing:
+
+![EV of calling with a bluff-catcher against a 100-dollar pot, plotted against the share of the bettor's range that is bluffs, for half-pot, pot and twice-pot bets. Each line rises from minus the bet size at zero bluffs and crosses zero at 25%, 33% and 40% bluffs respectively; above the crossing calling wins, below it calling loses.](/courses/poker-theory/bluffcatcher-ev.svg)
 
 ```mermaid
 flowchart TD
@@ -169,7 +175,7 @@ GTO requires randomisation. In real play this might mean:
 How do you randomise in live play without a random number generator? Common techniques:
 
 1. **Card-suit-based**: use the suit of a specific card as a randomisation device (hearts → bet, other suits → check). Works well when you want a rough 25%/75% split.
-2. **Time-based**: mentally commit to a rule before looking at the river card ("if the river is a low card I bet, otherwise I check"), effectively using the card's arrival as randomness.
+2. **Clock-based**: glance at the second hand of a watch or the seconds on a clock and act on a rule fixed in advance ("bet if it reads 0–41 seconds" gives roughly 70%). The time is unrelated to your cards, so it is genuinely random from your opponent's point of view.
 3. **Simplify to pure strategies**: against opponents who are far from GTO, pure exploitative strategies often outperform mixed GTO strategies. Mixing matters most against strong, observant opponents.
 
 ---
@@ -181,15 +187,15 @@ GTO and exploitative play are not the same thing — and choosing between them i
 | | **GTO (Nash Equilibrium)** | **Exploitative** |
 |---|---|---|
 | **What it guarantees** | EV ≥ Nash equilibrium value — you cannot be exploited | No guarantee; you might be counter-exploited |
-| **Against a GTO opponent** | Breaks even (or wins due to rake advantage if you're the less-raked player) | Same result as GTO (GTO is also the best response to GTO) |
+| **Against a GTO opponent** | Breaks even (or wins due to rake advantage if you're the less-raked player) | Can't do better than GTO, and loses if the deviation uses actions the equilibrium never takes |
 | **Against a weak opponent** | Leaves EV on the table — doesn't maximise against mistakes | Captures maximum EV from opponents' deviations |
 | **Risk** | Low — the "safe floor" strategy | High — being exploited if your reads are wrong |
 
 ### The rock-paper-scissors analogy revisited
 
-Imagine you're playing RPS against someone who plays Rock 90% of the time:
+Imagine you're playing RPS against someone who plays Rock 90% of the time and Scissors the other 10%:
 
-- **GTO strategy**: play 1/3 each → EV ≈ 0 (you win 1/3 of the time when they play rock, lose 1/3 to paper, break even on scissors)
+- **GTO strategy**: play 1/3 each → EV = 0 exactly, whatever they do (against each of their throws you win a third, lose a third and tie a third)
 - **Exploitative strategy**: always play Paper → EV = +0.8 per game (90% wins, 10% losses)
 
 The exploitative strategy vastly outperforms GTO. **But** if your opponent notices and switches to Scissors, you lose 100% of the time. GTO is not the best play against a predictable opponent — it is the *safest* play against an unknown or unpredictable one.

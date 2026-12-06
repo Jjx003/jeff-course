@@ -4,7 +4,7 @@ You now have the complete toolkit. From Module 1's raw probability through Modul
 
 ## The Core Framework in One Sentence
 
-Every decision in poker reduces to: *estimate equity, calculate EV, compare to pot odds or MDF threshold, and act accordingly.* The mathematics is not complex — the skill is in the estimation.
+**Key idea:** Every decision in poker reduces to: *estimate equity, calculate EV, compare to pot odds or MDF threshold, and act accordingly.* The mathematics is not complex — the skill is in the estimation.
 
 After this reading, the final practice table — **The Felt: Final Table** — deals these exact steps as live decisions: ICM spots, multi-street plans, thin value bets, and range stories, with the AI coach available to audit your reasoning in your own words. Treat it as the real capstone; the final test then simply confirms what the table already proved.
 
@@ -15,6 +15,8 @@ For any decision point, the full process is:
 3. **Calculate or approximate EV** for each available action
 4. **Compare to the threshold** — pot odds for calls, MDF for defences, EV comparison for bets vs checks
 5. **Choose the highest-EV action** — or the mixed strategy that prevents exploitation
+
+![The five-step decision loop as a column of boxes: build both ranges (modules 01 and 07), read the board (modules 15 and 16), estimate the EV of each action (modules 05 and 17), compare to the threshold (modules 03, 11 and 18), and choose the action (modules 09 and 13).](/courses/poker-theory/decision-pipeline.svg)
 
 Every module in this course is a tool for one of these five steps. Combinatorics (Modules 1–2) feeds step 1. Pot odds and equity (Modules 3–4) power step 4. EV (Modules 5–6) is the criterion in step 5. Range theory (Modules 7–8) formalises step 1. GTO (Modules 9–10) shows what unexploitable execution of steps 3–5 looks like. MDF (Modules 11–12) is the defender's version of step 4. Bet sizing (Modules 13–14) optimises step 5 across multiple streets. Board texture (Module 15), position (Module 16), and multi-street planning (Module 17) contextualise steps 1–3 in real scenarios.
 
@@ -61,7 +63,7 @@ Solvers (GTO Wizard, PioSolver, Simple GTO Trainer) compute GTO equilibria for s
 **What solvers don't tell you:**
 - How to exploit a specific opponent's tendencies
 - How to adjust for live timing patterns, bet-sizing tells, or table dynamics
-- How to handle ICM situations in tournaments (Module 18 covers this special case)
+- How to handle ICM situations in tournaments, unless you use a tool built for them — a cash-game solve assumes chips are money (Module 18 covers why that breaks)
 - What the population in your specific player pool does on average
 
 **Correct study workflow with a solver:** Choose a specific, common spot — for example, c-betting as the pre-flop raiser on $K\heartsuit 7\diamondsuit 2\clubsuit$ 100BB deep in a single-raised pot. Run it. Study which hands bet, which check, and *why*. Focus on the EV differentials: which decisions have high EV cost if you deviate? Those are the spots where precision matters most. Don't memorise frequencies; understand the logic. Understanding transfers to new situations; memorised frequencies do not.
@@ -94,7 +96,9 @@ Two important caveats:
 
 **GTO assumes a fixed game structure.** Solver solutions are computed for a specific stack-to-pot ratio, specific position, and two players. Real games have stack depth variation, multi-way pots, unusual histories, and opponent-specific tendencies that the solver doesn't model. Use solver output as a reference point, not a script.
 
-**Population tendencies are real, exploitable edges.** In most player pools below a certain stakes threshold, opponents make systematic errors: folding too much to c-bets, calling too wide pre-flop, over-valuing top pair on all run-outs. A player who is 95% GTO and 5% exploitative against population tendencies outperforms a 100% GTO player against the same pool — because GTO is designed to be unexploitable, not to extract maximum EV from predictable mistakes.
+**Population tendencies are real, exploitable edges.** In most player pools below a certain stakes threshold, opponents make systematic errors: folding too much to c-bets, calling too wide pre-flop, over-valuing top pair on all run-outs. A player who stays close to GTO but deviates where the pool reliably errs can outperform a pure GTO player against the same pool — because GTO is designed to be unexploitable, not to extract maximum EV from predictable mistakes.
+
+**Pitfall:** "Exploitative" is not a licence to guess. A deviation is only worth making against a tendency you have actually observed (or a well-documented population leak); a deviation built on a hunch is just a mistake with a name.
 
 ## Closing Thought
 

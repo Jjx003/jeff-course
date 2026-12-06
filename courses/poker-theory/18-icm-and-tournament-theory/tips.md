@@ -18,7 +18,7 @@ Use this rule of thumb: ICM pressure is significant when (a) you are within 1–
 A practical framework: before calling a shove near the bubble, ask "Does my equity exceed pot odds by at least 5–10 percentage points?" If yes, call. If not, fold even if it's +cEV. Against a big stack's shove when you are a medium stack with a short stack at the table, add 10–15 points to your required equity. This is a rough heuristic, but it captures the directional logic of ICM without needing to compute exact dollar EV in real time.
 
 ### Hint 6 — Push-fold ranges feel very loose. Is that right?
-Yes, short stacks push much wider than most players expect. A 10bb stack should push close to any two cards from the button in an uncontested pot. The mathematics is straightforward: with 10bb and 1.5bb in antes/blinds, you have $1.5/11.5 = 13\%$ immediate pot equity if everyone folds. Your stack-to-pot ratio is so small that you only need your opponents to fold a relatively small fraction of the time for the push to be +EV. Wide push ranges are correct strategy, not recklessness.
+Yes — though not "any two cards". Short stacks push much wider than most players expect: at 10bb a no-ICM Nash chart shoves far beyond premium hands from the button (pairs, aces, many suited hands), and the range widens quickly as the stack shrinks. The arithmetic: you risk 10bb to win the 1.5bb of blinds, so a pure bluff would need $10/11.5 \approx 87\%$ folds. But a shove is never a pure bluff — even a weak hand has roughly 30% equity when called — and that equity slashes the folds you need. Wide push ranges are correct strategy, not recklessness.
 
 ---
 

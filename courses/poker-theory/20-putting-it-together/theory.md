@@ -13,7 +13,7 @@ Choose the action $a$ (fold, call, raise, bet size) that maximises expected valu
 | Situation | Approximation Used | Exact Criterion |
 |---|---|---|
 | Call vs fold decision | Pot odds: $e \geq c/(P+c)$, where $P$ is the pot already including villain's bet | EV(call) $\geq$ EV(fold) = 0 |
-| Bet size selection | Geometric sizing: $g = \text{SPR}^{1/N}$, $b/P = (g-1)/2$ | Maximise EV over $N$ streets |
+| Bet size selection | Geometric sizing: $g = (1 + 2\,\text{SPR})^{1/N}$, $b/P = (g-1)/2$ | Maximise EV over $N$ streets |
 | Bluff calibration | MDF: bluffs $= \alpha \cdot$ value | Defender indifference at equilibrium |
 | Range construction | GTO equilibrium (Nash) | No unilateral profitable deviation |
 | Tournament decision | ICM: $\Delta$prize equity $> \Delta$chip EV | Maximise prize-equity, not chip EV |

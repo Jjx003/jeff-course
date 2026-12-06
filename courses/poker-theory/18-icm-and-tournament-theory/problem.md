@@ -35,7 +35,7 @@ ICM converts a chip stack to dollar prize equity by summing over all finishing p
 
 $$\text{ICM equity} = \sum_{p=1}^{n} P(\text{finish in position } p) \times \text{Prize}(p)$$
 
-The finish-position probabilities are approximated by the **Malmuth-Harville formula**:
+The finish-position probabilities are approximated by the **Malmuth-Harville formula**. Read it as a recursion: first place is a chip-weighted lottery, and each later place is the same lottery re-run among the players who are left. Here $c_j$ is player $j$'s chip count and $T$ the total chips in play:
 
 $$P(\text{player } j \text{ finishes 1st}) = \frac{c_j}{T}$$
 
@@ -88,7 +88,11 @@ $$\text{ICM}(P_3) = 0.200 \times 500 + 0.266 \times 300 + 0.534 \times 200 = 100
 - P3 holds 20% of chips but \$287 in equity — **43% more** than the chip-proportional \$200. The short stack's chips are worth *more* per unit.
 - P1 and P2 each hold 40% of chips but only \$357 in equity — **11% less** than the chip-proportional \$400. The large stacks' chips are worth *less* per unit.
 
-This non-linearity is the heart of ICM. The chip leader does not hold the lion's share of the prize pool — they hold chips whose marginal value is diminishing.
+This non-linearity is the heart of ICM. The chip leader does not hold the lion's share of the prize pool — they hold chips whose marginal value is diminishing. Plotting one player's ICM equity as their stack grows from zero to every chip in play makes the shape visible:
+
+![ICM prize equity for one of three players against their chip count, with the other two splitting the rest evenly, in a 1,000-dollar pool paid 500, 300 and 200. The ICM curve starts at 200 dollars with zero chips and bends to only 500 dollars with all 10,000 chips, while the dashed chip-proportional line runs from 0 to 1,000. Marked points: 2,000 chips worth 287 dollars, 4,000 chips worth 357, and 8,000 chips after winning a flip worth 460.](/courses/poker-theory/icm-chip-value.svg)
+
+**Key idea:** The ICM curve is concave — it bends downward — so each extra chip is worth less than the last. That is the whole asymmetry in one picture: doubling from 4,000 to 8,000 chips adds \$103, while losing those 4,000 chips drops you to the \$200 third-place payout, a loss of \$157.
 
 ### The Chip-Flip: Why Chip-Neutral Can Mean Dollar-Negative
 
@@ -123,9 +127,7 @@ $$\$\text{EV(shove)} = q \times \text{ICM(stack if win)} + (1-q) \times \text{Pr
 
 The $EV calculation requires evaluating ICM at multiple possible stack sizes — which is why tournament decisions are typically supported by ICM calculators or pre-computed charts.
 
-**The fundamental ICM rule:**
-
-> The chips you might lose in a tournament are worth *more* in dollar terms than the chips you stand to gain.
+**Pitfall:** The fundamental ICM rule is that the chips you might lose in a tournament are worth *more* in dollar terms than the chips you stand to gain. A chip-EV calculation that says "call" is only the first half of a tournament decision.
 
 This asymmetry grows with three factors:
 1. **Size of pay jumps** — larger prize differences between adjacent positions amplify ICM pressure.
@@ -186,7 +188,7 @@ Optimal push ranges are derived from Nash equilibrium push-fold charts, which ba
 - Number of opponents who can act behind
 - ICM adjustments near the bubble and final table
 
-A useful simplified heuristic: **push any two cards with ≤ 8–10bb from the button** in a typical tournament structure (a standard Nash result for the no-ICM case). Add ICM conservatism as pay jumps become significant.
+Two features of the no-ICM Nash charts are worth remembering. Shove ranges widen fast as stacks shrink — at 10bb or less, push-or-fold is the whole decision — and they reach "any two cards" only at very short stacks of a few big blinds, not at 8–10bb. Then add ICM conservatism, mostly to *calling* ranges, as pay jumps become significant.
 
 ---
 
@@ -194,11 +196,11 @@ A useful simplified heuristic: **push any two cards with ≤ 8–10bb from the b
 
 At the final table every bust is a pay jump, creating several ICM-driven adjustments:
 
-**1. Short stack tightening.** Players near the bottom of the chip counts should push tighter than a neutral Nash chart suggests. Staying alive to ladder up the payout structure is worth more than winning a marginal chip flip.
+**1. Medium stacks tighten most.** A medium stack that is covered by the big stacks but sits above a shorter one has the most to lose: busting forfeits every pay jump the shorter stack would have handed it. It should *call* all-ins far tighter than chip EV suggests, and when a still shorter stack is about to bust, even the short stack can afford to fold marginal spots and ladder up.
 
 **2. Big stack exploitation.** A large stack can shove wide into medium stacks who cannot call without risking elimination. The big stack's ICM pressure when calling is low (they survive losing a hand easily); the medium stack's ICM pressure is high. This is the mathematical basis for "big stack bullying."
 
-**3. Pay jump awareness and stalling.** When one short stack is close to blinding out, every other player's ICM equity increases by waiting. Folding marginal spots — even slightly +cEV ones — to avoid being eliminated while the short stack is still alive is often the correct ICM play.
+**3. Pay jump awareness.** When one short stack is close to blinding out, every other player's ICM equity increases by waiting. Folding marginal spots — even slightly +cEV ones — to avoid being eliminated while the short stack is still alive is often the correct ICM play.
 
 **4. Heads-up collapse.** When only two players remain, ICM is irrelevant. There are two payout positions and two players: more chips = more expected money proportionally. Chip EV = $EV in heads-up.
 

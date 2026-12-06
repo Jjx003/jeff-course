@@ -8,7 +8,7 @@ This module derives the EV formula from first principles and applies it to calli
 
 ## The EV Formula
 
-If a decision has $n$ possible outcomes, each with probability $P_i$ and monetary result $V_i$ (positive = win, negative = loss), then:
+**Definition:** If a decision has $n$ possible outcomes, each with probability $P_i$ and monetary result $V_i$ (positive = win, negative = loss), its **expected value** is the probability-weighted average of the results:
 
 $$\text{EV} = \sum_{i=1}^{n} P_i \cdot V_i$$
 
@@ -55,11 +55,21 @@ Let:
 
 $$\text{EV(bluff)} = f \cdot P - (1-f) \cdot B$$
 
-The bluff is +EV when $f \cdot P > (1-f) \cdot B$, i.e. when:
+The bluff is +EV when $f \cdot P > (1-f) \cdot B$. Solving that inequality for $f$ gives the threshold; the algebra is short if you want to check it.
+
+> **Derivation (break-even fold frequency):** Expand the right-hand side and collect the $f$ terms:
+>
+> $$fP > B - fB \;\Longrightarrow\; f(P + B) > B \;\Longrightarrow\; f > \frac{B}{P + B}.$$
+>
+> The denominator $P + B$ is everything you can win or lose relative to checking: the pot you take when villain folds plus the bet you lose when he calls.
 
 $$f > \frac{B}{P + B}$$
 
-This is the **break-even fold frequency** — the minimum fraction of the time villain must fold for your bluff to be profitable.
+This is the **break-even fold frequency** — the minimum fraction of the time villain must fold for your bluff to be profitable. Plotting the EV against $f$ for three bet sizes shows each line crossing zero at exactly that point:
+
+![EV of a pure bluff into a 100-dollar pot plotted against villain's fold frequency for half-pot, pot and twice-pot bets. All three lines end at plus 100 dollars when villain always folds; they cross zero at 33%, 50% and 67% folds, and start at minus 50, 100 and 200 dollars when villain never folds.](/courses/poker-theory/bluff-ev-vs-fold.svg)
+
+Bigger bluffs need more folds to break even, but they also gain faster once they clear the bar: the slope of each line is $P + B$.
 
 ### Worked Example
 
@@ -96,7 +106,9 @@ At 100% equity ($q=1$, the pure nuts):
 
 $$\text{EV(value bet, nuts)} = c \cdot B$$
 
-Every unit of call frequency earns you one bet's worth of value from the bet itself (and you keep the pot regardless). The bet stops adding value once $q < \tfrac{1}{2}$: a hand that loses more than half the time *when called* is not a value bet — betting it just donates chips to villain's stronger calling range.
+Every unit of call frequency earns you one bet's worth of value from the bet itself (and you keep the pot regardless).
+
+**Pitfall:** The bet stops adding value once $q < \tfrac{1}{2}$: a hand that loses more than half the time *when called* is not a value bet — betting it just donates chips to villain's stronger calling range. The question is never "is my hand good?" but "is my hand good **against the hands that call**?"
 
 ### Worked Example
 
@@ -140,7 +152,7 @@ For a call decision, replace "you bet" with "you call" and the branches become "
 
 ## The Fundamental Insight
 
-Every poker decision reduces to the same question: **does this action have positive expected value?**
+**Key idea:** Every poker decision reduces to the same question: **does this action have positive expected value** — and is it higher than the alternatives?
 
 - Calling: $q > C/(P+C)$?
 - Bluffing: $f > B/(P+B)$?

@@ -65,7 +65,7 @@ Implied pot odds percentage = $C / (P + C + X)$. A large $X$ dramatically reduce
 
 **Example:** $P = 150$ (pot + bet), $C = 50$, $X = 200$ expected future profit.
 
-$$q^* = \frac{50}{150 + 200} = \frac{50}{350} \approx 14.3\%$$
+$$q^* = \frac{50}{150 + 50 + 200} = \frac{50}{400} = 12.5\%$$
 
 A hand with only 15% equity (≈ a gut-shot draw) now has a +EV call, despite raw pot odds of $50/200 = 25\%$ suggesting a fold. The key assumption is that $X$ is reliably collectable — this is where range-reading skill matters most.
 

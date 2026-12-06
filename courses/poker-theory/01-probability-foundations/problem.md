@@ -23,7 +23,9 @@ A standard deck has 52 cards: 13 ranks (2 through Ace) across 4 suits (clubs ♣
 
 ## Combinatorics: Counting Without Listing
 
-The number of ways to choose $k$ items from $n$ without regard to order is the **binomial coefficient**:
+Listing every two-card hand by hand would take 1,326 lines, so you need a way to count a set without writing it out.
+
+**Definition:** The **binomial coefficient** $\binom{n}{k}$ ("$n$ choose $k$") is the number of ways to choose $k$ items from $n$ when order doesn't matter. Here $n!$ ("$n$ factorial") means $n \times (n-1) \times \cdots \times 1$:
 
 $$\binom{n}{k} = \frac{n!}{k!\,(n-k)!}$$
 
@@ -82,7 +84,7 @@ This is why AK blocks aces: holding A♥K♥ removes two specific cards from the
 
 ## Outs: Counting Your Winners
 
-An **out** is any unseen card that will improve your hand to (likely) the best hand. Counting outs is the first step toward estimating your equity.
+**Definition:** An **out** is any unseen card that will improve your hand to (likely) the best hand. "Unseen" means not in your hand and not on the board — you can't see your opponent's cards, so you treat them as still in the deck. Counting outs is the first step toward estimating your equity.
 
 | Draw Type | Outs | Reasoning |
 |---|---|---|
@@ -92,7 +94,7 @@ An **out** is any unseen card that will improve your hand to (likely) the best h
 | Overcards (two) | 6 | 3 remaining of each overcard rank |
 | Pair → two pair or trips | 5 | 3 cards pair your kicker + 2 cards pair your top card |
 
-These are rough averages assuming a clean board (your outs are not "tainted" by giving the opponent a better hand). In real play you'll discount outs that might improve an opponent more.
+**Pitfall:** These counts assume clean outs. An out is *tainted* when the same card can give your opponent a better hand — the heart that completes your six-high flush also completes anyone's ace-high flush; the card that pairs the board can fill a full house. Count those at a discount, and never count one card twice when it appears in two of your draws (the T♦ that completes both your flush and your straight is one out, not two).
 
 ---
 
@@ -113,9 +115,19 @@ $$\text{Equity} \approx \text{outs} \times 2\% \quad (\text{one card to come})$$
 You hold A♥K♥. The flop comes Q♥7♥2♣. You have 9 flush outs.
 
 - **Two cards to come:** $9 \times 4 = 36\%$ equity (exact: ~35%)
-- **One card to come (turn):** $9 \times 2 = 18\%$ equity (exact: ~19.6%)
+- **One card to come (just the turn):** $9 \times 2 = 18\%$ equity (exact: $9/47 \approx 19.1\%$; from the turn to the river it is $9/46 \approx 19.6\%$)
 
-The rule is an approximation — it slightly overestimates when outs are high (>10) and is almost perfect for 4–9 outs. For a deeper derivation of exactly why it works, see `theory.md`.
+The rule is an approximation. The figure compares it with the exact count for every out total from 1 to 20:
+
+![Two panels comparing the Rule of 4 and Rule of 2 with exact hit probabilities for 1 to 20 outs. With two cards to come the dashed Rule-of-4 line tracks the exact curve up to about 9 outs and then runs above it, reaching 60% against an exact 54.1% at 15 outs; with one card to come the Rule-of-2 line sits slightly below the exact n/46 line.](/courses/poker-theory/equity-vs-outs.svg)
+
+The Rule of 4 is almost perfect for 4–9 outs and overestimates for big draws; the Rule of 2 slightly underestimates everywhere. If you want to know where the 4 comes from, and how to correct it for big draws, open the derivation.
+
+> **Derivation (why outs × 4 works, and when it breaks):** With $n$ outs and 47 unseen cards on the flop, you miss the turn with probability $(47-n)/47$ and then miss the river with probability $(46-n)/46$. You hit at least once with probability
+>
+> $$P(\text{hit}) = 1 - \frac{(47-n)(46-n)}{47 \cdot 46} = \frac{93n - n^2}{2162}.$$
+>
+> The first term, $93n/2162 \approx 4.3n\%$, is where "times 4" comes from. The second, $-n^2/2162 \approx -0.046n^2\%$, is the overlap you'd double-count if you simply added the turn and river chances. For 9 outs it is $38.7\% - 3.7\% = 35.0\%$, so the two errors in "×4" nearly cancel. For 15 outs the overlap is $10.4\%$ and outs × 4 = 60% overshoots the true 54.1%. A common fix above 8 outs is $4n - (n - 8)$: for 15 outs, $60 - 7 = 53\%$. With one card to come the exact answer is $n/46 \approx 2.17n\%$, so the Rule of 2 always runs slightly low. The full treatment is in `theory.md`.
 
 ---
 
@@ -130,6 +142,8 @@ With A♠ in your hand, only 3 Aces remain (A♥, A♦, A♣). The remaining AA 
 $$\binom{3}{2} = 3 \text{ combos of AA remaining}$$
 
 Down from 6 to 3 — you've cut the probability of running into Aces exactly in half. This "blocker effect" underpins advanced range construction and is explored further in Module 07 (Range Theory).
+
+**Key idea:** Every count in this course is "combos still possible given the cards you can see." Your own hand and the board are information: each card you hold deletes every opponent combo that needed it.
 
 ---
 

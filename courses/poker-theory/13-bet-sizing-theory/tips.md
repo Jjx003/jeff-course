@@ -4,11 +4,11 @@
 
 **Step 1 — Find SPR:** Divide effective stacks by the current pot. SPR = stacks / pot.
 
-**Step 2 — Find g:** Take the $n$th root of SPR, where $n$ = streets remaining. On a calculator: $g = \text{SPR}^{1/n}$.
+**Step 2 — Find g:** Double the SPR, add 1, and take the $n$th root, where $n$ = streets remaining. On a calculator: $g = (1 + 2\,\text{SPR})^{1/n}$. (The $1 + 2\,\text{SPR}$ is how many starting pots the final all-in pot holds.)
 
 **Step 3 — Find the bet:** Bet = $(g - 1) / 2 \times$ current pot. This gives the fraction of pot to bet on *this* street.
 
-**Mental check:** If $g = 2$, you bet 50% of pot each street. If $g = 3$, you bet pot-sized. If $g = 1.5$, you bet 25% of pot. Memorise these three anchors.
+**Mental check:** If $g = 2$, you bet 50% of pot each street. If $g = 3$, you bet pot-sized. If $g = 1.5$, you bet 25% of pot. Memorise these three anchors, and the stack depths that produce them over three streets: SPR 3.5 → half pot, SPR 13 → pot, SPR 1.2 → quarter pot.
 
 ---
 
