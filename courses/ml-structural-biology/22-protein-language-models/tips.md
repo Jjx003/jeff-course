@@ -21,6 +21,8 @@ argument in this part of the field.
 - Define grammaticality and semantic change, and explain why escape needs both.
 - How are contacts read out of attention, and what does that experiment not show?
 - Why is model likelihood unsuitable for comparing different proteins?
+- Why does the zero-shot score subtract the wild-type log-probability, and how do
+  you score a variant carrying five mutations at once?
 
 ## Common traps
 
@@ -35,7 +37,12 @@ argument in this part of the field.
   positions and by large families.
 - **Reading probing results as proof of mechanism.** Linear decodability under
   supervision shows information is present, not how it is used.
-- **Using raw likelihood across proteins.** It is biased by phylogenetic sampling.
+- **Using raw likelihood across proteins.** It is biased by phylogenetic
+  sampling, and for a masked model there is no sequence likelihood to use in the
+  first place — only a pseudo-log-likelihood, which does not normalise.
+- **Scoring a mutant by $\log p(\text{mt})$ instead of the log-odds.** Without
+  subtracting the wild type you are ranking positions by how constrained they
+  are, not variants by how damaging they are.
 - **Forgetting ESM-MSA-1b.** At comparable compute, using the alignment explicitly
   won — an inconvenient data point for the clean scaling story.
 

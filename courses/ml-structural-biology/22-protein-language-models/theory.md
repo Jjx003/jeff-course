@@ -71,10 +71,14 @@ Perplexity averaged over a random sample largely measures performance on those.
 modelling of signal peptides and transmembrane segments while getting no better
 at long-range contacts.
 
-The scaling curves in the ESM-2 paper handle this correctly by reporting
-perplexity *and* downstream structural accuracy, and showing they move together.
-That co-movement is the actual scientific claim; the perplexity curve alone would
-not support it.
+**Key idea:** The scaling curves in the ESM-2 paper handle this correctly by
+reporting perplexity *and* downstream structural accuracy, and showing they move
+together. **The co-movement is the scientific claim, not either curve.** A
+perplexity curve alone is compatible with a model that is getting better at
+signal peptides; an accuracy curve alone is compatible with better
+task-specific fitting. Only the two moving together supports "structural
+understanding emerges as a by-product of sequence modelling", which is the
+sentence the paper is actually arguing for.
 
 ## The single-sequence structure prediction gap, quantitatively
 

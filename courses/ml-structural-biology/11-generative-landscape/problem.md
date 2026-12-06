@@ -76,9 +76,9 @@ with $\boldsymbol{\epsilon} \sim \mathcal{N}(0, I)$, so the randomness is in
 $\boldsymbol{\epsilon}$ and gradients flow through $\boldsymbol{\mu}$ and
 $\boldsymbol{\sigma}$.
 
-**Why VAEs matter here specifically.** The single most important application of a
-VAE in structural biology is cryoDRGN (module 19), and the reason is that VAEs
-give you an *interpretable latent space*. In cryo-EM you do not primarily want to
+**Key idea:** The single most important application of a VAE in structural
+biology is cryoDRGN (module 19), and the reason is that VAEs give you an
+*interpretable latent space*. In cryo-EM you do not primarily want to
 generate new particles — you want to discover that your dataset contains a
 continuum of conformations and see how they are organised. A latent variable per
 particle, laid out in a low-dimensional space you can cluster and traverse, is
@@ -103,8 +103,8 @@ every layer must be invertible with a tractable Jacobian determinant. That rules
 out most useful architectures and forces designs like coupling layers, which
 split coordinates and transform half conditioned on the other half.
 
-Flows are central to this track for one reason: **Boltzmann generators**
-(module 25) need exact likelihoods. If you want to sample structures and reweight
+**Key idea:** Flows are central to this track for one reason: **Boltzmann
+generators** (module 25) need exact likelihoods. If you want to sample structures and reweight
 them to the Boltzmann distribution, you must know the probability with which you
 generated each sample, and a flow hands it to you in the same pass that produced
 the sample.
@@ -163,11 +163,12 @@ generation is a quality problem; in design it is a scientific failure.
 Both learn a *path* from noise to data, and train by regression on a target that
 is available in closed form given a data point.
 
-This is the property that made them win, and it is worth stating precisely: the
-training objective is a simple supervised regression — no adversarial game, no
-MCMC, no invertibility constraint, no posterior approximation. Everything hard
-has been moved into the *sampling* procedure, which takes many steps but is
-otherwise straightforward.
+This is the property that made them win, and it is worth stating precisely.
+
+**Key idea:** The training objective is a simple supervised regression — no
+adversarial game, no MCMC, no invertibility constraint, no posterior
+approximation. Everything hard has been moved into the *sampling* procedure,
+which takes many steps but is otherwise straightforward.
 
 For structural biology specifically, four properties matter:
 

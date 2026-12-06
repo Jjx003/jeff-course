@@ -34,9 +34,11 @@ By the end of this module you should be able to:
 
 ## X-ray crystallography: measuring intensities, not positions
 
-Roughly 80% of PDB entries come from crystallography — a share that is falling
-steadily as cryo-EM's grows, so check it rather than quoting this sentence in
-two years' time. The pipeline: purify the
+Roughly four in five entries in the archive come from crystallography, but the
+share of *new* depositions is falling fast: in 2025, 53% of depositions were
+crystallographic and 45% came from 3-D electron microscopy (RCSB PDB newsletter,
+2026 Q1). Check the figure rather than quoting this sentence in two years' time.
+The pipeline: purify the
 protein, coax it into a crystal — an ordered lattice of $10^{12}$ or more
 identical copies — shoot X-rays through it, and record the diffraction pattern.
 
@@ -52,10 +54,16 @@ transform of the structure factors:
 
 $$\rho(\mathbf{r}) = \frac{1}{V}\sum_{\mathbf{h}} |F(\mathbf{h})|\, e^{i\alpha(\mathbf{h})}\, e^{-2\pi i \mathbf{h}\cdot\mathbf{r}}$$
 
-The detector gives you $|F(\mathbf{h})| = \sqrt{I(\mathbf{h})}$. It does not give
-you the phase $\alpha(\mathbf{h})$. This is **the phase problem**, and it is
-severe: phases carry most of the structural information, so a map computed with
-correct amplitudes and wrong phases looks like the wrong molecule.
+Here $\mathbf{h}$ indexes the reflections (the reciprocal-lattice points),
+$F(\mathbf{h}) = |F(\mathbf{h})|e^{i\alpha(\mathbf{h})}$ is the complex structure
+factor, $V$ the unit-cell volume and $\mathbf{r}$ a position in the cell.
+
+**Definition (the phase problem):** The detector gives you
+$|F(\mathbf{h})| = \sqrt{I(\mathbf{h})}$. It does not give you the phase
+$\alpha(\mathbf{h})$, and without it the sum above cannot be evaluated.
+
+It is severe: phases carry most of the structural information, so a map computed
+with correct amplitudes and wrong phases looks like the wrong molecule.
 
 Phases are recovered by one of:
 
@@ -71,12 +79,14 @@ B-factors and occupancies are adjusted to minimise disagreement with the
 observed amplitudes, subject to stereochemical restraints (bond lengths, angles,
 planarity, no clashes). The reported $R$ and $R_{\text{free}}$ measure how well
 the final model's predicted amplitudes match the observed ones,
-$R_{\text{free}}$ on a held-out set of reflections. Brünger introduced it in 1992,
-for exactly the reason a machine-learning audience will recognise: a refinement
-with enough parameters can drive $R$ down by fitting noise, and only a held-out
-set reveals it. Crystallography adopted cross-validation as a *mandatory*
-reporting standard well before most of machine learning did, which is worth
-remembering when the two fields' methodological habits are being compared.
+$R_{\text{free}}$ on a held-out set of reflections.
+
+**History:** Brünger introduced $R_{\text{free}}$ in 1992, for exactly the reason
+a machine-learning audience will recognise: a refinement with enough parameters
+can drive $R$ down by fitting noise, and only a held-out set reveals it.
+Crystallography adopted cross-validation as a *mandatory* reporting standard
+well before most of machine learning did, which is worth remembering when the
+two fields' methodological habits are being compared.
 
 Three consequences for anyone using these coordinates as labels:
 
@@ -135,9 +145,11 @@ orientation, imaged at a signal-to-noise ratio well below 1. The reconstruction
 problem is to recover a 3-D density from hundreds of thousands of these.*
 
 Look carefully at that image, because it is the honest picture of what the data
-is. Individual particles are barely distinguishable from noise. The low dose is
-not a technical shortcoming that better detectors will fix — it is forced, since
-a dose high enough to give a clean single image destroys the specimen.
+is. Individual particles are barely distinguishable from noise.
+
+**Key idea:** The low dose is not a technical shortcoming that better detectors
+will fix — it is forced, since a dose high enough to give a clean single image
+destroys the specimen. Cryo-EM is a statistics problem by physical necessity.
 
 Each image is, to first order, a **2-D projection of the 3-D Coulomb potential**
 of one molecule, at an unknown orientation, corrupted by the microscope's
@@ -165,8 +177,9 @@ now determined that way. Structure image from PDBe/RCSB PDB, PDB ID `1FFK`.*
 
 ## Resolution, properly
 
-Resolution is a property of the **data**, not of the model. It states the finest
-spatial detail at which the experiment still holds reliable signal.
+**Definition (resolution):** A property of the **data**, not of the model: the
+finest spatial detail at which the experiment still holds reliable signal,
+quoted as a length $d$ in Å (equivalently a spatial frequency $1/d$).
 
 In cryo-EM it is established by **Fourier shell correlation**: split the particle
 set in half, reconstruct independently, and measure the correlation between the
@@ -222,7 +235,7 @@ Any model trained on the PDB inherits its selection:
 - **Medically and commercially interesting families.** Kinases, proteases,
   GPCRs, and viral proteins are enormously overrepresented relative to their
   share of sequence space.
-- **Redundant.** Cluster at 40% sequence identity and $\sim 2.3\times10^5$
+- **Redundant.** Cluster at 40% sequence identity and $\sim 2.5\times10^5$
   entries collapse to a few tens of thousands of clusters. Lysozyme alone has
   well over a thousand entries.
 - **A single conformation per entry**, usually with whatever ligand,

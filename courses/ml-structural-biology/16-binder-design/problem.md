@@ -60,10 +60,15 @@ proceeds.
 
 This is exactly the mechanism behind adversarial examples, applied
 constructively. Instead of finding an input that fools a classifier, you find an
-input that satisfies a structural objective. The same double-edged property
-applies: **you are optimising against the model's judgement, so you will find the
-places where the model is wrong.** Everything about how well hallucination works
-comes down to how hard the model is to fool.
+input that satisfies a structural objective.
+
+**Key idea:** Hallucination is adversarial-example generation pointed at a
+useful target, so it inherits the property that makes adversarial examples
+possible: an optimiser pushed hard against a learned judgement finds the regions
+where that judgement is wrong. Every design choice in BindCraft that looks
+fussy — the filter battery, the ProteinMPNN redesign step, the hydrophobicity
+cap — is there because of this one fact. How well hallucination works is
+entirely a question of how hard the predictor is to fool.
 
 Earlier work (Anishchenko et al., Norn et al.) established that this produces
 novel folds. BindCraft's contribution is making it work for binding, and
@@ -93,7 +98,7 @@ relative sizes say what the pipeline actually cares about:
 | Helicity control | $-0.3$ | Adjustable bias toward or away from all-helical solutions |
 | pLDDT | 0.1 | Per-residue confidence |
 | pAE across the interface | 0.1 | The two chains' relative placement is determined |
-| Termini distance | 0.1 | Keeps the chain ends where a fusion could be attached |
+| Termini distance | 0.1 (off) | Keeps the chain ends where a fusion could be attached — the weight is set, but `use_termini_distance_loss` is `false` in the default settings, so the term contributes nothing unless you switch it on |
 | ipTM | 0.05 | Interface confidence, as a small nudge |
 
 **Hydrophobicity is not in this list, and that is the interesting part.** It is
@@ -133,9 +138,23 @@ of hits, this is a large change.
 
 **How to read those numbers.** Success rate is per *tested* design, and the
 funnel matters: how many were generated, what fraction passed *in silico*
-filters, how many were ordered. The paper is reasonably transparent about this,
-and the honest summary is that the filters do a great deal of work — which is
-itself the finding, since filtering with a predictor is cheap and testing is not.
+filters, how many were ordered. Work out what a headline rate can and cannot
+pin down before reading the explanation — take two campaigns that both report
+"30% of tested designs bound" and ask whether they are the same achievement.
+
+> **Derivation (what a success rate does and does not fix):** Write the funnel as three numbers: $G$ designs generated, $T$ of them tested, $H$ of those binding. The reported rate is $r = H/T$. Two campaigns with the same $r$:
+>
+> *Campaign A.* $G = 10^6$ generated, filters pass one in $10^4$, so $T = 100$ tested and $H = 30$ bind. Per tested design, $30\%$. Per *generated* design, $30/10^6 = 3\times10^{-5}$, so $10^6/30 \approx 33{,}000$ designs generated per hit.
+>
+> *Campaign B.* $G = 300$ generated, all of them tested, $H = 90$ bind. Per tested design, $30\%$ again. Per generated design, also $30\%$ — and $300/90 = 3.3$ designs generated per hit.
+>
+> Identical headline, four orders of magnitude apart in $G/H$. The reason is structural: $r = H/T$ is a conditional probability given that a design survived the filters, so it says nothing at all about the filters, and the filters are where almost all of the selection happens. Campaign A's real achievement is a filter with a $3\times10^{-5}$ base rate pushed to $0.3$ — a $10^4$-fold enrichment. Campaign B's is a generator that is right one time in three.
+>
+> The quantity that is comparable across papers is therefore $G/H$, **designs generated per experimental success**, or equivalently $r$ quoted together with the filter pass rate. Neither is recoverable from $r$ alone, which is why a success rate reported without a funnel is not a number you can use.
+
+The paper is reasonably transparent about this, and the honest summary is that
+the filters do a great deal of work — which is itself the finding, since
+filtering with a predictor is cheap and testing is not.
 
 The variance across targets is also the interesting part. Some targets work
 easily and some barely at all, and the properties that make a target hard —
@@ -156,9 +175,11 @@ interface composition. Sampling from it produces candidates that are plausible
 before any optimisation happens.
 
 The obvious combination is to do both: sample from the prior, then optimise. This
-is what Didi et al.'s **Proteina-Complexa** (ICLR 2026) formalises, and it
-frames the two established approaches — conditional generative modelling and
-hallucination — as endpoints of one method rather than alternatives.
+is what Didi et al.'s **Proteina-Complexa** formalises — *Scaling Atomistic
+Protein Binder Design with Generative Pretraining and Test-Time Compute* (ICLR
+2026) — and it frames the two established approaches, conditional generative
+modelling and hallucination, as endpoints of one method rather than
+alternatives.
 
 Its components:
 
@@ -220,8 +241,15 @@ answer exactly. In binder design the "verifier" is another learned model —
 predicted ipTM, interface energy, self-consistency — and it is imperfect and
 correlated with the generator. So scaling test-time compute improves your score
 under the verifier, and the relationship between that score and experimental
-success degrades as you push further out on the sampling distribution. This is
-Goodhart's law with a compute knob attached.
+success degrades as you push further out on the sampling distribution.
+
+**Pitfall:** This is Goodhart's law with a compute knob attached, and the
+dangerous part is that the curve still looks healthy. More samples genuinely do
+raise the *in silico* score, monotonically and smoothly, so the plot in the
+paper is real. What the plot cannot show is that the correlation between that
+score and experimental success is weakening as you move into the tail where the
+verifier's errors live. A scaling curve measured entirely in verifier units is
+evidence about the verifier, not about the molecules.
 
 The practical consequences:
 

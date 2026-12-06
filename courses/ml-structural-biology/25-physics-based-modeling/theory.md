@@ -110,8 +110,11 @@ strongest.
 Worth understanding because it is the clearest case where ensembles pay for
 themselves commercially.
 
-A **cryptic pocket** is a binding site that is absent in the apo crystal
-structure and opens transiently through protein motion. Drug discovery has
+**Definition (cryptic pocket):** a binding site that is not apparent in the
+ground-state structure and opens transiently through protein motion, so that it
+exists only in a minor state of the equilibrium ensemble.
+
+Drug discovery has
 historically been limited to proteins with visible pockets, which is why so much
 of the proteome is called "undruggable" — protein–protein interaction surfaces in
 particular are flat and featureless in the ground state.

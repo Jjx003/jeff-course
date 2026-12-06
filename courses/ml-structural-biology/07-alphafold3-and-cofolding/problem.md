@@ -67,9 +67,10 @@ tensors only.
 
 Read this as an efficiency argument and a bet: the alignment's value can be
 extracted early and compressed, and the expensive capacity is better spent on the
-pair representation. Note carefully what was **not** removed. The triangle
-updates survive intact. That is the geometric prior DeepMind judged worth its
-cubic cost.
+pair representation.
+
+**Key idea:** Note carefully what was **not** removed. The triangle updates
+survive intact — the geometric prior DeepMind judged worth its cubic cost.
 
 ![The Pairformer module from the AlphaFold3 paper: a pair representation and a single representation passing through 48 blocks containing triangle updates using outgoing and incoming edges, triangle self-attention around starting and ending nodes, a transition, and single attention with pair bias](/courses/ml-structural-biology/af3-fig2a-pairformer.png)
 
@@ -118,8 +119,10 @@ compute, with accuracy improving.
 The seminar-worthy caveat: AF3 did not abandon inductive bias, it *relocated*
 it. The triangle updates stayed. What was dropped was equivariance in the
 decoder, where the model has abundant supervision and can afford to learn the
-symmetry. The general principle — inductive bias helps in the data-poor part of
-the model and hurts in the data-rich part — is a better summary than "priors
+symmetry.
+
+**Key idea:** Inductive bias helps in the data-poor part of a model and costs
+you in the data-rich part. That is a better summary of AlphaFold3 than "priors
 lose".
 
 **Local structure must now be learned.** A diffusion decoder over free atoms can
@@ -145,10 +148,12 @@ deterministic decoder and low-confidence regions came out as extended,
 unstructured ribbon. Low pLDDT became a useful disorder predictor. A generative
 decoder loses that property.
 
-The fix is **cross-distillation**: AF3 is trained partly on structures predicted
-by AlphaFold-Multimer, which renders disordered regions in the characteristic
-ribbon-like way, teaching AF3 to reproduce that appearance where disorder is
-expected. This is a candid and slightly unsatisfying solution — a generative model
+**Definition (cross-distillation):** Training AF3 partly on structures
+predicted by AlphaFold-Multimer, which renders disordered regions in the
+characteristic extended, ribbon-like way, so that AF3 learns to reproduce that
+appearance where disorder is expected.
+
+This is a candid and slightly unsatisfying solution — a generative model
 taught to mimic another model's visual convention for "I don't know" — and it is
 a good seminar topic. What *should* a generative structure model output for a
 disordered region? Arguably a diverse ensemble across samples, which is what the
@@ -189,12 +194,18 @@ depends on generating many candidates and ranking. Ranking is done with the
 model's own confidence, so the workflow is "sample widely and trust the
 confidence head", which inherits whatever calibration errors that head has.
 
-**Ligand results depend heavily on the evaluation set.** PoseBusters was
+**Pitfall:** Ligand results depend heavily on the evaluation set. PoseBusters was
 constructed to be post-training-cutoff, but ligand binding sites are extremely
 conserved across homologs; a novel complex of a known protein family with a known
 chemotype is not a hard generalisation test. Module 26 develops this properly.
 The finding is not that AF3's ligand results are wrong — it is that
 "beats docking on benchmark X" is a claim about benchmark X.
+
+The blind test came later. In CASP16 (2024), most leading groups built on
+AlphaFold-Multimer or AlphaFold3, and the assessors' overview judged AF3 a
+*modest* improvement over AlphaFold2-based pipelines; the DeepMind-independent
+"AlphaFold3 at CASP16" analysis found it slightly better on protein complexes.
+Real, incremental, and smaller than the gap between AF2 and everything before it.
 
 ## Confidence in AF3
 
@@ -215,17 +226,29 @@ methods (module 16) push against.
 ## The open AF3-class models
 
 AlphaFold3 was published in May 2024 without code or weights, which drew
-significant criticism about reproducibility. DeepMind released the **model code**
-in November 2024 under CC BY-NC-SA; the trained **parameters** remain available
-only on request, to academic users, under separate terms. So "AlphaFold3 is open
-source now" is literally true and does not mean you can run it.
+significant criticism about reproducibility. In November 2024 DeepMind released
+the **inference code** under CC BY-NC-SA 4.0. The trained **parameters** are a
+separate matter: they are granted on request, at Google DeepMind's discretion,
+for non-commercial use by non-commercial organisations, under terms that forbid
+sharing them outside your organisation.
 
-Within roughly a year, several open reimplementations and independent models
-appeared, notably **Boltz-1** and **Boltz-2** from MIT, and **Chai-1** from Chai
-Discovery. They follow the AF3 recipe — Pairformer-style trunk, diffusion
-decoder, all-atom tokens — with their own training data and engineering. Their
-terms differ too: Boltz ships permissively licensed weights, while Chai-1's are
-for non-commercial use. Read the licence before building on one.
+**Pitfall:** "AlphaFold3 is open source now" is true of the code and misleading
+about the model. An academic lab can apply for the weights and run it locally; a
+company cannot, and nobody may redistribute them.
+
+Meanwhile several independent AF3-class models appeared. They follow the AF3
+recipe — Pairformer-style trunk, diffusion decoder, all-atom tokens — with their
+own training data, engineering and licences. As of late 2026:
+
+| Model | Origin and date | Terms (check the repository before relying on this) |
+|---|---|---|
+| **Chai-1** | Chai Discovery, Sept 2024 | Code and weights Apache 2.0 (first released for non-commercial use, relicensed later) |
+| **Boltz-1**, **Boltz-2** | MIT; Boltz-2 with Recursion, June 2025 | MIT licence, code and weights; Boltz-2 adds binding-affinity prediction |
+| **Protenix** | ByteDance; v1 released Feb 2026 | v1 code and parameters Apache 2.0; the later Protenix-v2 weights are proprietary |
+| **OpenFold3** | OpenFold consortium; preview Oct 2025 | Apache 2.0; the project describes the final model as still in development |
+
+Licences in this space have changed after release more than once, so read the
+current licence file rather than a summary like this one.
 
 This matters beyond open science:
 
@@ -252,7 +275,8 @@ This matters beyond open science:
 - Reported gains over specialised tools are real but benchmark-dependent, and
   antibody–antigen performance improves with sample count, which reveals a
   ranking-dependent workflow.
-- Open AF3-class models — Boltz, Chai — provide replication and a base for
-  downstream methods.
+- Open AF3-class models — Boltz, Chai, Protenix, OpenFold3 — provide
+  replication and a base for downstream methods; AF3's own weights remain
+  non-commercial and by request.
 
 Next: how any of these numbers should be read at all.

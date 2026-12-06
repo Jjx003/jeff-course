@@ -49,6 +49,22 @@ or equivalently
 
 $$\mathbf{x}_t = \sqrt{\bar{\alpha}_t}\,\mathbf{x}_0 + \sqrt{1-\bar{\alpha}_t}\,\boldsymbol{\epsilon}, \qquad \boldsymbol{\epsilon}\sim\mathcal{N}(0,\mathbf{I})$$
 
+Why should $t$ rounds of noising collapse to a single Gaussian with exactly
+these coefficients? Try the induction before opening the box.
+
+> **Derivation (the closed-form marginal):** Suppose the claim holds at $t-1$,
+> so $\mathbf{x}_{t-1} = \sqrt{\bar\alpha_{t-1}}\,\mathbf{x}_0 + \sqrt{1-\bar\alpha_{t-1}}\,\boldsymbol{\epsilon}'$.
+> One more step gives
+> $\mathbf{x}_t = \sqrt{\alpha_t}\,\mathbf{x}_{t-1} + \sqrt{1-\alpha_t}\,\boldsymbol{\epsilon}_t$, so
+>
+> $$\mathbf{x}_t = \sqrt{\alpha_t\bar\alpha_{t-1}}\,\mathbf{x}_0 + \underbrace{\sqrt{\alpha_t(1-\bar\alpha_{t-1})}\,\boldsymbol{\epsilon}' + \sqrt{1-\alpha_t}\,\boldsymbol{\epsilon}_t}_{\text{independent zero-mean Gaussians}}.$$
+>
+> The mean coefficient is $\sqrt{\bar\alpha_t}$ by definition. Independent
+> Gaussians add in variance: $\alpha_t(1-\bar\alpha_{t-1}) + 1 - \alpha_t = 1 - \bar\alpha_t$.
+> So $\mathbf{x}_t \sim \mathcal{N}(\sqrt{\bar\alpha_t}\,\mathbf{x}_0,\,(1-\bar\alpha_t)\mathbf{I})$,
+> and the base case $t = 1$ is the one-step definition. The theory notes do the
+> two-step case explicitly.
+
 This is what makes training cheap: to get a training example at noise level $t$,
 sample $t$ uniformly, sample one $\boldsymbol{\epsilon}$, and compute
 $\mathbf{x}_t$ directly. No simulation of the chain.
@@ -106,12 +122,26 @@ on $-\log p_\theta(\mathbf{x}_0)$, which is what you minimise:
 
 $$\mathbb{E}\left[\underbrace{D_{\mathrm{KL}}(q(\mathbf{x}_T\mid\mathbf{x}_0)\|p(\mathbf{x}_T))}_{L_T,\ \text{no parameters}} + \sum_{t>1}\underbrace{D_{\mathrm{KL}}(q(\mathbf{x}_{t-1}\mid\mathbf{x}_t,\mathbf{x}_0)\|p_\theta(\mathbf{x}_{t-1}\mid\mathbf{x}_t))}_{L_{t-1}} - \underbrace{\log p_\theta(\mathbf{x}_0\mid\mathbf{x}_1)}_{L_0}\right]$$
 
-Each $L_{t-1}$ is a KL between two Gaussians with the same variance, which is
-just a scaled squared difference of means. Substituting the closed-form
-$\tilde{\boldsymbol{\mu}}_t$ and reparameterising the network to predict
-$\boldsymbol{\epsilon}$ rather than $\boldsymbol{\mu}$ gives
+Each $L_{t-1}$ compares two Gaussians, one known in closed form and one
+learned. Work out what that comparison reduces to, given the network outputs a
+noise estimate $\boldsymbol{\epsilon}_\theta(\mathbf{x}_t, t)$ rather than a mean.
 
-$$L_{t-1} = \frac{\beta_t^2}{2\sigma_t^2\alpha_t(1-\bar{\alpha}_t)}\left\|\boldsymbol{\epsilon} - \boldsymbol{\epsilon}_\theta\!\left(\sqrt{\bar{\alpha}_t}\mathbf{x}_0 + \sqrt{1-\bar{\alpha}_t}\boldsymbol{\epsilon},\ t\right)\right\|^2$$
+> **Derivation (from a KL to noise prediction):** Two Gaussians with the same
+> variance $\sigma_t^2\mathbf{I}$ have
+> $D_{\mathrm{KL}} = \frac{1}{2\sigma_t^2}\|\tilde{\boldsymbol{\mu}}_t - \boldsymbol{\mu}_\theta\|^2$
+> (plus a constant when the variances differ slightly). Substitute
+> $\mathbf{x}_0 = (\mathbf{x}_t - \sqrt{1-\bar\alpha_t}\,\boldsymbol{\epsilon})/\sqrt{\bar\alpha_t}$
+> into $\tilde{\boldsymbol{\mu}}_t$; the coefficients simplify to
+>
+> $$\tilde{\boldsymbol{\mu}}_t = \frac{1}{\sqrt{\alpha_t}}\left(\mathbf{x}_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\boldsymbol{\epsilon}\right).$$
+>
+> The network sees $\mathbf{x}_t$, so give its mean the same form with
+> $\boldsymbol{\epsilon}_\theta$ in place of $\boldsymbol{\epsilon}$. The
+> $\mathbf{x}_t$ terms cancel in the difference, leaving
+> $\frac{\beta_t}{\sqrt{\alpha_t}\sqrt{1-\bar\alpha_t}}(\boldsymbol{\epsilon}_\theta - \boldsymbol{\epsilon})$,
+> and squaring over $2\sigma_t^2$ gives
+>
+> $$L_{t-1} = \frac{\beta_t^2}{2\sigma_t^2\alpha_t(1-\bar{\alpha}_t)}\left\|\boldsymbol{\epsilon} - \boldsymbol{\epsilon}_\theta\!\left(\sqrt{\bar{\alpha}_t}\mathbf{x}_0 + \sqrt{1-\bar{\alpha}_t}\boldsymbol{\epsilon},\ t\right)\right\|^2.$$
 
 Ho et al.'s decisive empirical finding is that **dropping the weighting factor
 improves sample quality**:
@@ -122,12 +152,15 @@ Sample a data point, sample a timestep, sample noise, add it, ask the network
 what noise was added, take the squared error. Four lines of code.
 
 The weighting factor is large for small $t$ (nearly-clean inputs) and small for
-large $t$. Dropping it therefore up-weights the high-noise steps, where the
+large $t$: with $\sigma_t^2 = \beta_t$ and the linear schedule shown below it is
+$0.50$ at $t = 1$ and has fallen fiftyfold, to about $0.010$, by $t = 100$,
+where it stays. Dropping it therefore up-weights the high-noise steps, where the
 model is learning coarse global structure, relative to the low-noise steps where
-it is polishing detail. Sample quality improves; the ELBO gets worse. This is a
-deliberate trade of likelihood for perceptual quality, and it is worth
-remembering when someone claims diffusion models give you a principled
-likelihood — the version that works well is not the version that optimises the
+it is polishing detail. Sample quality improves; the ELBO gets worse.
+
+**Pitfall:** Claiming a diffusion model trained this way gives you a principled
+likelihood. Dropping the weights is a deliberate trade of likelihood for sample
+quality — the version that works well is not the version that optimises the
 bound.
 
 ## Three equivalent parameterisations
@@ -139,6 +172,17 @@ The network can predict any of three quantities, related deterministically:
 | Noise $\boldsymbol{\epsilon}_\theta$ | The DDPM default |
 | Clean data $\hat{\mathbf{x}}_0$ | $\hat{\mathbf{x}}_0 = (\mathbf{x}_t - \sqrt{1-\bar{\alpha}_t}\,\boldsymbol{\epsilon}_\theta)/\sqrt{\bar{\alpha}_t}$ |
 | Score $s_\theta = \nabla\log p(\mathbf{x}_t)$ | $s_\theta = -\boldsymbol{\epsilon}_\theta/\sqrt{1-\bar{\alpha}_t}$ |
+
+Where does the score row come from? Differentiate the log of the Gaussian
+$q(\mathbf{x}_t\mid\mathbf{x}_0)$ with respect to $\mathbf{x}_t$.
+
+> **Derivation (noise prediction is score estimation):**
+> $\log q(\mathbf{x}_t\mid\mathbf{x}_0) = -\frac{\|\mathbf{x}_t - \sqrt{\bar\alpha_t}\mathbf{x}_0\|^2}{2(1-\bar\alpha_t)} + \text{const}$,
+> so its gradient is $-(\mathbf{x}_t - \sqrt{\bar\alpha_t}\mathbf{x}_0)/(1-\bar\alpha_t) = -\boldsymbol{\epsilon}/\sqrt{1-\bar\alpha_t}$.
+> Regressing on $\boldsymbol{\epsilon}$ recovers its conditional mean given
+> $\mathbf{x}_t$, and averaging the conditional score over the unknown
+> $\mathbf{x}_0$ gives the marginal score (denoising score matching, Vincent
+> 2011). Hence $s_\theta = -\boldsymbol{\epsilon}_\theta/\sqrt{1-\bar\alpha_t}$.
 
 The score relationship is the bridge to module 11's energy-based view: predicting
 noise *is* estimating the gradient of the log-density of the noised data. Song
@@ -175,9 +219,9 @@ This is **classifier guidance**, and its importance here is hard to overstate:
   fixed motif, you add the corresponding term — Chroma's conditioners
   (module 17).
 
-A generative model you can steer at inference with an arbitrary differentiable
-objective is a fundamentally different tool from one that must be retrained per
-condition. Recall module 11: an energy-based view makes conditions additive, and
+**Key idea:** A generative model you can steer at inference with an arbitrary
+differentiable objective is a fundamentally different tool from one that must be
+retrained per condition. Recall module 11: an energy-based view makes conditions additive, and
 diffusion inherits that through the score.
 
 **Classifier-free guidance** is the trained-in variant: train one network with
@@ -208,7 +252,11 @@ translational component at every step.
 **Physical validity is not automatic.** A denoiser can output overlapping atoms
 or wrong chirality. Options are to represent structures so violations are
 impossible (frames, torsions), to add auxiliary losses, or to filter afterwards.
-AlphaFold3 chose the last two; RFdiffusion chose the first.
+AlphaFold3 chose the last two; RFdiffusion chose the first. The choice is not
+permanent: the Baker lab's RFdiffusion3 (preprint September 2025, code and
+weights released December 2025) treats individual atoms as the units being
+designed, so it can build proteins around ligands and nucleic acids — the same
+move to all-atom generation AlphaFold3 made for prediction.
 
 **Fewer steps than images.** Structure generation is usually strongly
 conditioned — on a sequence, a trunk representation, a motif — and strong

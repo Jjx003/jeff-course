@@ -23,18 +23,39 @@ By the end of this module you should be able to:
 
 ## RMSD, and why it is not enough
 
-Root-mean-square deviation, after optimal superposition:
+**Definition (RMSD):** For $N$ corresponding atoms with model positions
+$\mathbf{x}_i$ and reference positions $\hat{\mathbf{x}}_i$, after the model has
+been rigidly moved to best match the reference,
+$\mathrm{RMSD} = \sqrt{\frac{1}{N}\sum_{i=1}^{N} \| \mathbf{x}_i - \hat{\mathbf{x}}_i \|^2}$.
 
-$$\mathrm{RMSD} = \sqrt{\frac{1}{N}\sum_{i=1}^{N} \| \mathbf{x}_i - \hat{\mathbf{x}}_i \|^2}$$
+"Best match" hides a small optimisation problem that every superposition-based
+metric shares, and it has a closed-form answer.
+
+> **Derivation (optimal superposition, the Kabsch solution):** Translation
+> first: for any rotation, the sum of squares is minimised by moving both
+> centroids to the origin, so centre both point sets. Then minimise
+> $\sum_i \|R\mathbf{x}_i - \hat{\mathbf{x}}_i\|^2$ over rotations $R$. Expanding,
+> the squared norms do not depend on $R$, so this is the same as maximising
+> $\sum_i \hat{\mathbf{x}}_i^\top R\,\mathbf{x}_i = \mathrm{tr}(R H)$ with
+> $H = \sum_i \mathbf{x}_i\hat{\mathbf{x}}_i^\top$. Write the SVD
+> $H = U\Sigma V^\top$; the trace is maximised by $R = V D U^\top$ with
+> $D = \mathrm{diag}(1, 1, \operatorname{sign}\det(VU^\top))$. The sign
+> correction forbids a reflection, which would otherwise sneak in and superpose a
+> structure onto its mirror image.
 
 It is the obvious metric and it has two disqualifying problems for structure
 prediction.
 
-**It is dominated by the worst region.** Squaring means one domain misplaced by
-20 Å contributes more than a hundred residues misplaced by 2 Å. A prediction
+**It is dominated by the worst region.** Squaring means a 20-residue segment
+misplaced by 20 Å contributes $20 \times 400 = 8{,}000$ Å² to the sum, against
+$100 \times 4 = 400$ Å² for a hundred residues misplaced by 2 Å. A prediction
 where every domain is essentially perfect but the hinge angle between them is
 wrong scores terribly, even though it is far more useful than a prediction that
-is uniformly mediocre.
+is uniformly mediocre: a 150-residue chain with one perfect 100-residue domain
+(0.5 Å) and a second domain displaced by 10 Å scores
+$\sqrt{(100 \times 0.25 + 50 \times 100)/150} \approx 5.8$ Å (ignoring how
+re-superposition would share the error out), while the same chain uniformly
+3 Å off scores 3 Å.
 
 **It has no meaningful scale across lengths.** An RMSD of 5 Å is a disaster for a
 50-residue protein and a decent result for a 500-residue one. There is no
@@ -45,14 +66,18 @@ quantity whose meaning is local.
 
 ## GDT_TS
 
-The Global Distance Test, CASP's traditional headline metric. Superimpose model
-on reference (searching over superpositions to maximise the score), then count
-what fraction of residues fall within each of four distance cutoffs and average:
+The Global Distance Test is CASP's traditional headline metric.
 
-$$\mathrm{GDT\_TS} = \frac{P_1 + P_2 + P_4 + P_8}{4}$$
+**Definition (GDT_TS):** Superimpose model on reference, then for each cutoff
+$d \in \{1, 2, 4, 8\}$ Å find $P_d$, the largest percentage of $C_\alpha$ atoms
+that some superposition brings within $d$ Å of their reference positions (the
+search is repeated for each cutoff). Then
+$\mathrm{GDT\_TS} = (P_1 + P_2 + P_4 + P_8)/4$. GDT_HA, the high-accuracy
+variant, uses 0.5, 1, 2 and 4 Å.
 
-where $P_d$ is the percentage of $C_\alpha$ atoms within $d$ Å of their reference
-position. GDT_HA is the high-accuracy variant using 0.5, 1, 2 and 4 Å.
+For example, 40%, 60%, 80% and 95% within 1, 2, 4 and 8 Å give
+$(40 + 60 + 80 + 95)/4 = 68.75$ — a correct fold with substantial errors, by the
+table below.
 
 Because it counts residues under thresholds instead of averaging squared
 distances, a small badly-wrong region cannot dominate. Rough interpretation:
@@ -70,14 +95,20 @@ sense in which the problem was declared solved.
 
 ## TM-score
 
-The template-modelling score fixes the length problem explicitly:
+The template-modelling score fixes the length problem explicitly.
 
-$$\mathrm{TM\text{-}score} = \frac{1}{L_{\text{target}}}\sum_{i=1}^{L_{\text{aligned}}} \frac{1}{1 + (d_i/d_0)^2}, \qquad d_0 = 1.24\sqrt[3]{L_{\text{target}} - 15} - 1.8$$
+> **Definition (TM-score):** For a target of $L_{\text{target}}$ residues, of
+> which $L_{\text{aligned}}$ are aligned to the model with deviations $d_i$ after
+> the superposition that maximises the score,
+>
+> $$\mathrm{TM\text{-}score} = \frac{1}{L_{\text{target}}}\sum_{i=1}^{L_{\text{aligned}}} \frac{1}{1 + (d_i/d_0)^2}, \qquad d_0 = 1.24\sqrt[3]{L_{\text{target}} - 15} - 1.8\ \text{Å}.$$
 
 Each aligned residue contributes a value between 0 and 1 that decays smoothly
-with its deviation $d_i$, and the decay scale $d_0$ grows with protein length.
-That normalisation is the whole point: it makes the score comparable across
-sizes, so a fixed threshold means the same thing everywhere.
+with its deviation $d_i$, and the decay scale $d_0$ grows with protein length:
+$d_0 \approx 2.3$ Å at $L = 50$, $4.6$ Å at 150, $7.9$ Å at 500. That
+normalisation is the whole point: it makes the score comparable across sizes, so
+a fixed threshold means the same thing everywhere. The theory notes derive why
+it takes this form.
 
 The threshold everyone uses: **TM-score $> 0.5$ implies the same fold**, and
 below about 0.17 the score is what random unrelated structures produce. TM-score
@@ -101,23 +132,26 @@ The local distance difference test, and the metric most worth understanding
 because AlphaFold2's confidence head predicts it.
 
 lDDT is **superposition-free**. Instead of aligning the structures, it compares
-*distances*:
+*distances*.
 
-1. In the reference structure, take all atom pairs closer than an inclusion
-   radius $R_0 = 15$ Å (excluding pairs within the same residue).
-2. For each such pair, compare the distance in the model to the distance in the
-   reference.
-3. Count the distance as preserved if it agrees within 0.5, 1, 2 or 4 Å.
-4. lDDT is the average of the four preserved fractions, expressed as a
-   percentage.
+> **Definition (lDDT):** Let $\mathcal{P}$ be the set of atom pairs $(a,b)$ in
+> different residues whose reference distance is below the inclusion radius
+> $R_0 = 15$ Å, with $|\mathcal{P}| = M$. For each threshold
+> $t \in \{0.5, 1, 2, 4\}$ Å let $C_t$ count the pairs whose model distance
+> agrees with the reference within $t$. Then
+>
+> $$\mathrm{lDDT} = \frac{100}{4}\sum_{t} \frac{C_t}{M}.$$
+>
+> The per-residue score restricts $\mathcal{P}$ to pairs involving that
+> residue's atoms; lDDT-C$\alpha$ uses only $C_\alpha$ atoms.
 
 Because there is no superposition, a wrong domain arrangement does not corrupt
 the score for correctly built domains — the local environments are still right.
 This makes lDDT the natural metric for "is the local geometry correct", and it
 composes to a per-residue score, which is what pLDDT predicts.
 
-The trade is exactly the flip side: **lDDT is nearly blind to global
-arrangement.** A protein with two perfect domains hinged wrongly can score above
+**Pitfall:** The trade is exactly the flip side: lDDT is nearly blind to global
+arrangement. A protein with two perfect domains hinged wrongly can score above
 90. So lDDT and TM-score are complementary, and reporting only one is a choice
 that should be noticed.
 
@@ -140,11 +174,18 @@ Regenerate with `uv run tools/course-figures/ml_structural_biology_figures.py`.*
 ## Interfaces: DockQ
 
 For complexes, the question changes from "is the fold right" to "is the interface
-right". **DockQ** combines three CAPRI quantities into one score in $[0,1]$:
+right". DockQ combines three quantities from CAPRI, the community's blind
+docking assessment:
 
 - $f_{\text{nat}}$, the fraction of native residue–residue contacts recovered;
 - iRMSD, the RMSD of interface residues after superposing on the interface;
-- LRMSD, the ligand-chain RMSD after superposing on the receptor chain.
+- LRMSD, the ligand-chain RMSD (here "ligand" means the smaller chain) after
+  superposing on the receptor chain.
+
+**Definition (DockQ):** The two RMSDs are squashed into $[0,1]$ with the same
+kernel TM-score uses, with fixed scales of 1.5 Å and 8.5 Å, and the three terms
+are averaged:
+$\mathrm{DockQ} = \frac13\left(f_{\text{nat}} + \frac{1}{1+(\mathrm{iRMSD}/1.5)^2} + \frac{1}{1+(\mathrm{LRMSD}/8.5)^2}\right)$.
 
 Conventional bands: $\ge 0.80$ high quality, $0.49$–$0.80$ medium,
 $0.23$–$0.49$ acceptable, below that incorrect. Any paper reporting complex
@@ -165,8 +206,10 @@ same formula and the same stereochemistry it was given. That is a different thin
 from comparing against the answer, and it is what makes the suite usable
 prospectively on a target with no known structure.
 
-The standard reporting unit is therefore not "RMSD $\le 2$ Å" but "RMSD $\le 2$ Å
-**and** PoseBusters-valid". The gap between those two numbers is often
+**Key idea:** The honest reporting unit is not "RMSD $\le 2$ Å" but "RMSD
+$\le 2$ Å **and** PoseBusters-valid".
+
+The gap between those two numbers is often
 substantial for generative models, which is exactly the failure mode module 7
 predicted when the frame representation was dropped. Module 26 returns to it.
 
@@ -194,6 +237,17 @@ biologists were solving that year, sample sizes per category are small (tens of
 targets), and it evaluates a *system*, so a group's result mixes the model with
 its MSA pipeline and its ranking heuristics.
 
+**History:** CASP has kept running into the AlphaFold era, with a narrower
+headroom. CASP16 (2024) drew 110 groups running some 200 methods, most of them
+built on a version of AlphaFold; the assessors judged single-domain fold
+prediction nearly solved and RNA still a weak spot. In mid-2025 the experiment's
+NIH grant lapsed and Google DeepMind stepped in with a one-time gift covering
+about a year. CASP17 went ahead in 2026: modelling closed at the end of August,
+results were posted at the end of November, and the conference met in Rome on
+1–5 December 2026. Its assessment papers had not yet been published when this
+module was revised, so check predictioncenter.org before quoting CASP17
+results.
+
 This is the chart that a blind assessment makes possible, and no self-report
 could:
 
@@ -217,8 +271,8 @@ The standard defence is a **temporal split**: train on structures deposited
 before a cutoff, test on structures released after. This eliminates the crudest
 leakage — the test structure was not in training.
 
-It does not eliminate **homology leakage**. A protein deposited in 2024 may be
-70% identical to one deposited in 2004. The model has seen the fold, the binding
+**Pitfall:** A temporal split does not eliminate **homology leakage**. A protein
+deposited in 2024 may be 70% identical to one deposited in 2004. The model has seen the fold, the binding
 site, and most of the local geometry. Predicting the new one is closer to
 retrieval than to generalisation, and the reported accuracy is a mixture of the
 two with the proportion unstated.

@@ -25,16 +25,17 @@ from this section, take the habit of asking which exponent a paper actually
 implements, because $1/3$ and $2/5$ are close enough to be confused and far
 enough apart to change the covariance at large $N$.
 
-Now the size of the effect, worked out for a 300-residue protein. Ideal-chain
-scaling with a 3.8 Å virtual bond gives
+How big is the effect in practice? Work it out for a 300-residue protein before
+reading on — you have both formulas and the virtual-bond length is 3.8 Å, the
+$C_\alpha$–$C_\alpha$ spacing.
 
-$$R_g = 3.8\sqrt{300/6} = 3.8\sqrt{50} \approx 26.9\ \text{Å},$$
-
-against about 19 Å from the empirical fit. That is a factor of $1.4$ in radius
-and therefore about $2.8$ in volume — real, and worth building into the prior,
-but not the order-of-magnitude gap it is sometimes described as. A generative
-model starting from white noise begins each sample with a cloud roughly three
-times too voluminous and must contract it; the prior does that work for free.
+> **Derivation (how wrong white noise is, in numbers):** For an ideal chain of $N$ virtual bonds of length $b$, $\langle R_g^2\rangle = Nb^2/6$. With $N = 300$ and $b = 3.8$ Å,
+> $$R_g = 3.8\sqrt{300/6} = 3.8\sqrt{50} = 3.8 \times 7.07 = 26.9\ \text{Å}.$$
+> The empirical protein fit $R_g \approx 2.2\,N^{0.38}$ Å gives $2.2 \times 300^{0.38} = 2.2 \times 8.74 = 19.2$ Å.
+>
+> So the ratio of radii is $26.9/19.2 = 1.40$, and since volume goes as the cube, the ratio of volumes is $1.40^3 = 2.74$. **An unstructured prior starts every sample as a cloud about 1.4 times too wide and therefore about 2.8 times too voluminous.**
+>
+> That is a real discrepancy and worth building into the prior — but notice it is a factor of three in volume, not the order-of-magnitude gap it is sometimes described as. The honest statement of what the structured prior buys is "the model does not spend its early denoising steps contracting a coil and discovering that the chain is connected", not "white noise is hopeless".
 
 Chroma's construction makes the noise correlated so that samples drawn from the
 prior already have the right connectivity and the right density scaling. The
@@ -58,12 +59,14 @@ The trajectory then stays exactly on the symmetric subspace for all $t$. This is
 a hard constraint imposed by projection, not a guidance gradient, and it is
 strictly better when the constraint is a linear subspace.
 
-The general lesson: **prefer projection to guidance when the constraint defines a
-subspace or a manifold you can project onto.** Guidance is for constraints that
-are only expressible as a soft score. Fixed-coordinate substructure conditioning
-is also a projection (just overwrite the fixed coordinates each step, with an
-appropriately noised version), which is why motif scaffolding works so reliably
-compared with softer conditioners.
+**Key idea:** Prefer projection to guidance whenever the constraint defines a
+subspace or a manifold you can project onto. Projection is exact and holds at
+every timestep; guidance is approximate, needs a weight you have to tune, and
+can be overwhelmed by the prior. Fixed-coordinate substructure conditioning is
+also a projection — overwrite the fixed coordinates each step with an
+appropriately noised version — which is exactly why motif scaffolding is the
+most reliable conditional task in the module while shape and text conditioning
+are the fiddliest.
 
 ## Self-conditioning
 

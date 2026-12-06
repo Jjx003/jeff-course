@@ -1,10 +1,11 @@
 # AI scientists
 
 The seminar's last topic is not a method for structural biology but a claim about
-how the research itself might be done. Mitchener et al.'s Kosmos (arXiv 2025) is
-an agent that, given a dataset and an open-ended objective, runs for up to twelve
-hours performing cycles of data analysis, literature search and hypothesis
-generation, and writes a scientific report.
+how the research itself might be done. Mitchener et al.'s Kosmos
+(arXiv:2511.02824, November 2025; released by Edison Scientific, the FutureHouse
+spinout) is an agent that, given a dataset and an open-ended objective, runs for
+up to twelve hours performing cycles of data analysis, literature search and
+hypothesis generation, and writes a scientific report.
 
 It belongs at the end of this track for two reasons. It is the natural extension
 of everything before it — models that predict, determine, design and simulate,
@@ -40,9 +41,12 @@ Summarisation loses detail unevenly, and what gets dropped is not chosen by
 relevance to the objective. Errors compound: a wrong intermediate conclusion,
 once summarised into the running context, becomes an unquestioned premise.
 
-The practical consequence is that agent capability has been bounded by *number of
-actions before incoherence* rather than by the quality of any single action. This
-is the constraint Kosmos targets.
+**Key idea:** Agent capability here is bounded by *number of actions before
+incoherence*, not by the quality of any single action. That is an unusual place
+for a bottleneck to sit, and it means the useful intervention is architectural —
+change where the state lives — rather than a better model. Hold on to the
+distinction: most claims about agent progress are claims about per-action
+quality, and this one is not.
 
 ## The structured world model
 
@@ -76,7 +80,7 @@ Getting these right matters, because they are frequently repeated loosely.
 | Claim | Value |
 |---|---|
 | Run length | up to 12 hours |
-| Agent rollouts per run | over 200 |
+| Agent rollouts per run | 200 |
 | Code executed per run | ~42,000 lines on average |
 | Papers read per run | ~1,500 on average |
 | Statement accuracy | 79.4% overall, judged by independent scientists over 102 statements |
@@ -112,15 +116,21 @@ comparison is not stated. What is the accuracy rate of statements in a human-wri
 preprint? Nobody knows, because nobody measures it that way, and the honest
 answer is that it is not 100%.
 
-What makes the figure usable rather than alarming is the citation requirement.
-An unsourced 79.4% would be unusable — you cannot tell which fifth is wrong. With
-every statement traceable to code or a paper, the reader can check the ones the
-argument depends on. **Traceability converts an error rate into a verification
-cost**, and that is the actual contribution.
+**Key idea:** Traceability converts an error rate into a verification cost, and
+that is the actual contribution. An unsourced 79.4% would be unusable, because
+you cannot tell which fifth is wrong and so must re-derive everything. With
+every statement traceable to the code that produced it or the paper it came
+from, the reader checks only the statements the argument depends on — and the
+cost of using an imperfect system drops from "redo the work" to "audit the load-
+bearing claims".
 
-What it does not do: catch errors of omission, or errors where the code ran
-correctly and answered the wrong question. A citation to code that computed a
-correlation does not tell you whether that correlation was confounded.
+**Pitfall:** Traceability does not catch errors of omission, or errors where the
+code ran correctly and answered the wrong question. A citation to code that
+computed a correlation tells you the correlation was computed; it tells you
+nothing about whether it was confounded, whether a better analysis existed, or
+whether the finding that would have overturned it was simply never looked for.
+Those are the error classes that matter most in science and the ones citation
+cannot touch.
 
 ### What does "six months of research" mean?
 
@@ -187,11 +197,11 @@ imperfect verifier — appearing at the level of the scientific process rather t
 inside a design loop. The response is the same: verification that is independent
 of the generator, which in science means experiment.
 
-**Every skill this track built is a verification skill.** Knowing what a benchmark
-number means, what leakage does, what a metric is blind to, what a training
-distribution implies about failure modes, what an ensemble does and does not
-guarantee — these were always the seminar's real content, and they become more
-valuable, not less, as generation gets cheaper.
+**Key idea:** Every skill this track built is a verification skill. Knowing what
+a benchmark number means, what leakage does, what a metric is blind to, what a
+training distribution implies about failure modes, what an ensemble does and
+does not guarantee — these were always the seminar's real content, and they
+become more valuable, not less, as generation gets cheaper.
 
 That is the argument for reading papers the way modules 1 through 26 have been
 reading them. It was never about the papers.
@@ -201,7 +211,8 @@ reading them. It was never about the papers.
 - Long-horizon research agents fail by losing coherence: drifting from the
   objective, repeating work, and compounding errors as context is summarised.
 - Kosmos moves shared state into an explicit structured world model used by a
-  data analysis agent and a literature search agent, sustaining over 200 rollouts.
+  data analysis agent and a literature search agent, sustaining 200 rollouts per
+  run.
 - Reported: 12-hour runs, ~42,000 lines of code and ~1,500 papers per run, 79.4%
   statement accuracy, collaborator-reported equivalence to ~6 months of research,
   linear scaling to 20 cycles, 7 highlighted discoveries of which 3 independently

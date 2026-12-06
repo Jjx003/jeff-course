@@ -15,10 +15,12 @@ The three questions:
 3. **The computational question.** Can we write a program that predicts the
    native structure from the sequence?
 
-AlphaFold2 is a decisive answer to question 3 for most single-chain proteins. It
-is not an answer to question 1 or question 2, and it does not claim to be. It
-learned a mapping; it did not produce a folding code or a folding pathway. Keep
-this distinction sharp — a large fraction of confused discussion about "AI
+**Key idea:** AlphaFold2 is a decisive answer to question 3 for most
+single-chain proteins. It is not an answer to question 1 or question 2, and it
+does not claim to be. It learned a mapping; it did not produce a folding code or
+a folding pathway.
+
+Keep this distinction sharp — a large fraction of confused discussion about "AI
 solved protein folding" collapses these three.
 
 ## Learning objectives
@@ -48,10 +50,10 @@ PDB `7RSA` at 1.26 Å. 124 residues, four disulfide bonds buried in that fold, a
 — Anfinsen's point — the whole arrangement recoverable from the denatured chain
 with nothing added but the right solvent. Structure image from PDBe/RCSB PDB.*
 
-The conclusion — the **thermodynamic hypothesis** — is that for a small globular
-protein in its normal solvent, the native state is the global minimum of free
-energy, and the information specifying it is contained entirely in the sequence.
-No external template, no machine, no memory of how it was synthesised.
+**Definition (thermodynamic hypothesis):** For a small globular protein in its
+normal solvent, the native state is the global minimum of free energy, and the
+information specifying it is contained entirely in the sequence. No external
+template, no machine, no memory of how it was synthesised.
 
 This is why structure prediction from sequence is a well-posed problem at all.
 It is also, importantly, only approximately true:
@@ -82,19 +84,30 @@ Cyrus Levinthal's argument, made in a 1968 commentary and repeated in a 1969
 conference contribution. Worth knowing that Levinthal did not call it a paradox
 and did not think it was one — he raised the counting to argue that folding
 *must* follow directed pathways, which is close to the modern answer. The
-"paradox" framing was attached later by others. Take a 100-residue protein. Each residue has
-backbone dihedral angles $\phi$ and $\psi$; grant it a conservative three
-accessible rotameric states. Then the number of backbone conformations is
+"paradox" framing was attached later by others.
 
-$$N \approx 3^{100} \approx 5 \times 10^{47}.$$
+The count itself is worth doing. Take a 100-residue protein. Each residue has
+backbone dihedral angles $\phi$ and $\psi$ — the two rotatable bonds either side
+of its $C_\alpha$ — and grant each residue a conservative three accessible
+states. If the chain tried every conformation without preference, how long would
+it take?
 
-Suppose the chain could sample one conformation every $10^{-13}$ seconds, about
-the timescale of a single bond rotation. Searching them all takes
+> **Derivation (Levinthal's count):** Three states per residue, independently, for
+> 100 residues:
+>
+> $$N \approx 3^{100} \approx 5.2 \times 10^{47}.$$
+>
+> Suppose the chain samples one conformation every $10^{-13}$ seconds, about the
+> timescale of a single bond rotation, i.e. $10^{13}$ conformations per second.
+> Visiting them all takes
+>
+> $$t \approx \frac{5.2 \times 10^{47}}{10^{13}\ \text{s}^{-1}} \approx 5 \times 10^{34}\ \text{s} \approx \frac{5 \times 10^{34}}{3.16\times10^{7}\ \text{s/yr}} \approx 1.6 \times 10^{27}\ \text{years}.$$
+>
+> The universe is about $1.4\times10^{10}$ years old, so the ratio is
+> $1.6\times10^{27}/1.4\times10^{10} \approx 10^{17}$ — seventeen orders of
+> magnitude.
 
-$$t \approx \frac{5 \times 10^{47}}{10^{13}\ \text{s}^{-1}} \approx 5 \times 10^{34}\ \text{s} \approx 10^{27}\ \text{years},$$
-
-which exceeds the age of the universe by seventeen orders of magnitude. Real
-proteins fold in $10^{-6}$ to $10^{0}$ seconds.
+Real proteins fold in $10^{-6}$ to $10^{0}$ seconds.
 
 ![Timescale ladder from bond vibration to protein folding, contrasted with the Levinthal exhaustive-search estimate](/courses/ml-structural-biology/02-levinthal-timescales.svg)
 
@@ -110,10 +123,12 @@ landscape is biased toward the native state from almost everywhere. Folding is
 not a search through a list; it is descent on a sloped surface.
 
 This is worth stating carefully because the same error recurs in modern work.
-Any time someone computes a combinatorial count for a design or search space —
-$20^{L}$ possible sequences, $10^{60}$ drug-like molecules — the number is only
-meaningful if the objective over that space is uninformative. It rarely is, and
-the useful question is always about the shape of the landscape, not its size.
+
+**Pitfall:** Treating a combinatorial count as a difficulty measure. Any time
+someone computes the size of a design or search space — $20^{L}$ possible
+sequences, $10^{60}$ drug-like molecules — the number is only meaningful if the
+objective over that space is uninformative. It rarely is, and the useful
+question is always about the shape of the landscape, not its size.
 
 ## The funnel
 
@@ -170,17 +185,30 @@ kJ/mol, and they nearly cancel:
 | Unfavourable chain conformational entropy | order $+380$ kJ/mol |
 | **Net stability $\Delta G_{\text{fold}}$** | $\sim -20$ to $-60$ kJ/mol |
 
-Only the last row is measured. The net stability comes straight out of a
-denaturation experiment; the two terms above it are an illustrative decomposition,
-not an experimental result — calorimetry gives $\Delta H$ and $\Delta S$ for the
-whole transition, and splitting the entropy into chain and solvent contributions
-requires a model. Read the table as "two large numbers of opposite sign that
-nearly cancel", which is the robust part, and do not quote the individual figures
-as though they were measurements.
+**Pitfall:** Only the last row is measured. The net stability comes straight
+out of a denaturation experiment; the two terms above it are an illustrative
+decomposition, not an experimental result — calorimetry gives $\Delta H$ and
+$\Delta S$ for the whole transition, and splitting the entropy into chain and
+solvent contributions requires a model. Read the table as "two large numbers of
+opposite sign that nearly cancel", and do not quote the individual figures as
+though they were measurements.
 
-At 300 K, $RT \approx 2.5$ kJ/mol. So a typical native state is stable by the
-equivalent of a handful of hydrogen bonds — roughly eight to twenty-four $RT$.
-**Proteins are only marginally stable.**
+How stable is $-20$ to $-60$ kJ/mol, in the units thermal energy is measured in?
+The natural yardstick is $RT$, the gas constant times temperature.
+
+> **Derivation (stability in units of RT):** At 300 K,
+> $RT = 8.314\ \text{J mol}^{-1}\text{K}^{-1} \times 300\ \text{K} \approx 2.5$ kJ/mol.
+> So $20/2.5 = 8$ and $60/2.5 = 24$: the native state sits $8$–$24\,RT$ below
+> the unfolded state. For a two-state protein the equilibrium constant is
+> $K = [\text{U}]/[\text{N}] = e^{\Delta G_{\text{fold}}/RT}$, which gives
+> $e^{-8} \approx 3\times10^{-4}$ at the unstable end and
+> $e^{-24} \approx 4\times10^{-11}$ at the stable end. Now let a mutation cost
+> 10 kJ/mol $= 4\,RT$: the unfolded fraction rises by $e^{4} \approx 55$-fold,
+> and a protein that started at $8\,RT$ is left with $4\,RT$, about 2% unfolded
+> at any moment.
+
+That is the equivalent of a handful of hydrogen bonds. **Proteins are only
+marginally stable.**
 
 Two consequences you will use repeatedly:
 

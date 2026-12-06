@@ -84,12 +84,36 @@ $$\text{score}(x_i^{\text{mt}}) = \log p_\theta(x_i = \text{mt}\mid x_{\setminus
 A large negative score means the model finds the mutant much less likely in this
 context than the wild type, predicting a deleterious effect.
 
+Why a *difference* of log-probabilities, and not simply the mutant's
+probability? And what do you do when the variant has five mutations rather than
+one, given that a masked model never gives you a sequence likelihood at all?
+
+> **Derivation (log-odds, and the pseudo-log-likelihood for multi-mutants):** A masked language model does not define a joint distribution over sequences. What it gives you is a set of conditionals $p_\theta(x_i \mid x_{\setminus i})$ — one per position, each conditioned on everything else.
+>
+> *Why the difference.* The quantity you want is a ratio of likelihoods, $p(\text{mutant})/p(\text{wild type})$, and the two sequences differ at exactly one position $i$ while sharing the context $x_{\setminus i}$. So the shared context cancels:
+> $$\log\frac{p_\theta(\text{mt}\mid x_{\setminus i})}{p_\theta(\text{wt}\mid x_{\setminus i})} = \log p_\theta(x_i = \text{mt}\mid x_{\setminus i}) - \log p_\theta(x_i = \text{wt}\mid x_{\setminus i}).$$
+> The subtraction is what makes the number **comparable across positions**: a buried site has low entropy and every residue there scores low in absolute terms, so a raw $\log p(\text{mt})$ ranks positions by burial rather than variants by effect. The log-odds removes the position's baseline. This is why it is called the **masked-marginal** score: mask position $i$, read the marginal, take the difference.
+>
+> *Multiple mutations.* There is no joint likelihood to appeal to, so the field uses a **pseudo-log-likelihood**: the sum of per-position conditionals over all positions,
+> $$\mathrm{PLL}(x) = \sum_{i=1}^{L} \log p_\theta\!\left(x_i \mid x_{\setminus i}\right),$$
+> and scores a variant by $\mathrm{PLL}(\text{mutant}) - \mathrm{PLL}(\text{wild type})$. For a single mutation at $i$ this does *not* reduce exactly to the log-odds above, because mutating $x_i$ also changes the context for every other position's conditional — the two scores agree in ranking but not in value.
+>
+> **The honest caveat is that a PLL is not a log-probability.** The conditionals are not guaranteed to be consistent with any single joint distribution, so their sum does not normalise and cannot be compared across sequences of different length. That is fine for ranking variants of one protein, which is the only thing anyone uses it for, and it is why you cannot use these scores to do the Boltzmann reweighting of module 25.
+
 This correlates well with deep mutational scanning experiments across many
 proteins, with no training on any fitness data. The physical reason it works
 traces back to module 2: proteins are only marginally stable, so destabilising
 substitutions are strongly selected against, so they are rare in the training
-data, so the model assigns them low probability. **The model has learned a
-correlate of fitness by learning a distribution over sequences.**
+data, so the model assigns them low probability.
+
+**Key idea:** The model has learned a correlate of fitness by learning a
+distribution over sequences, and it did so because *selection already did the
+labelling*. Every sequence in UniProt is a survivor, so the training
+distribution is a record of what evolution tolerated — which is why a
+density-estimation objective with no fitness labels anywhere produces a fitness
+predictor. The same observation explains the limits: wherever selection was
+weak, or the family is absent from the database, there is nothing to have
+learned.
 
 Practical notes: the masked-marginal formulation above is the standard, and
 alternatives exist (mutant-marginal, pseudo-likelihood of the full mutated
@@ -126,7 +150,10 @@ The trade:
 | Speed | Minutes plus search | ~6× faster network at 384 residues; far more end to end |
 | Weakness | Shallow MSAs | Sequences unlike its training distribution |
 
-Two things in that table are usually reported badly.
+**Pitfall:** Both of the quantitative rows in that table are routinely reported
+in a way that misleads, and in opposite directions — the accuracy gap quoted at
+its smallest, the speedup quoted at its largest. Read both rows, in both
+columns, before repeating either.
 
 **The accuracy gap is not one number.** On CAMEO — recent PDB depositions, mostly
 with relatives in the databases — the gap is five TM-score points. On CASP14's
@@ -208,11 +235,12 @@ which suggests the model is retrieving family information from its weights rathe
 than reasoning from single-sequence physics. And AlphaFold3 kept the MSA, in a
 reduced role; if language models had subsumed it, they would not have.
 
-**The synthesis most people in the field would accept:** a language model is a
-*compressed, amortised* alignment. It stores the same evolutionary statistics in
-weights instead of computing them per query, which buys speed, coverage of
-families too small to align, and transfer — and which cannot conjure information
-about a family that was not in the training data. The failure modes coincide
+**Key idea:** A protein language model is a *compressed, amortised* alignment.
+It stores the same evolutionary statistics in weights instead of computing them
+per query, which buys speed, coverage of families too small to align, and
+transfer — and which cannot conjure information about a family that was not in
+the training data. That one sentence predicts both the successes and the failure
+modes, and it predicts that the failure modes coincide with alignment methods',
 because the underlying information is the same.
 
 This reframing suggests where the interesting questions are. Not "MSA or no MSA",

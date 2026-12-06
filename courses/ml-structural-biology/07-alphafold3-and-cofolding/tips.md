@@ -54,8 +54,8 @@ to discuss the paper.
 | Tokenization | 1 token per standard residue/nucleotide, 1 per non-standard atom |
 | Diffusion steps at inference | 200 (the ~20-step rollout is training-time only) |
 | ipTM triage convention | $>0.8$ confident interface, $<0.6$ unreliable |
-| AF3 availability | code released Nov 2024 (CC BY-NC-SA); weights by academic request only |
-| AF3-class alternatives | Boltz-1 and Boltz-2 (open weights), Chai-1 (non-commercial) |
+| AF3 availability | code released Nov 2024 (CC BY-NC-SA 4.0); weights on request, non-commercial organisations only |
+| AF3-class alternatives (late 2026) | Boltz-1/Boltz-2 (MIT licence), Chai-1 (Apache 2.0), Protenix v1 (Apache 2.0), OpenFold3 (Apache 2.0) |
 
 ## Productive extension
 

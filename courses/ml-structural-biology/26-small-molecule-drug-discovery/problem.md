@@ -56,8 +56,27 @@ pocket and a reasonably rigid receptor, works: success rates around 50–70% are
 typical on standard sets. **Affinity prediction is much worse** — the correlation
 between docking score and measured affinity is famously weak — typically below
 $0.3$ in $R^2$ across a chemical series, and not reliably above zero on the hard
-cases. Everyone in the field knows this, and it is worth
-carrying, because it is the gap between "found the pose" and "can rank compounds".
+cases.
+
+Why should one scoring function be decent at the first task and near-useless at
+the second, when both are the same function evaluated on the same complex? The
+answer is not "affinity is harder" but something sharper about which errors
+cancel.
+
+> **Derivation (why pose ranking survives a bad scoring function and affinity does not):** Write the score as the truth plus an error that splits into a part depending on the system and a part depending on the pose:
+> $$S(\text{pose}, \text{system}) = \Delta G_{\text{true}}(\text{pose}, \text{system}) + \varepsilon_{\text{sys}}(\text{system}) + \varepsilon_{\text{pose}}.$$
+> The system-dependent term collects everything the function gets systematically wrong about *this* protein and *this* ligand: desolvation of this pocket, the conformational entropy this ligand loses, this ligand's protonation state, the water network displaced here.
+>
+> *Pose ranking* compares two poses of one ligand in one pocket. Subtracting, $\varepsilon_{\text{sys}}$ cancels exactly — it is the same system on both sides. What remains is $\varepsilon_{\text{pose}}$, which is dominated by steric complementarity, the one thing an empirical function is genuinely good at. So pose ranking works.
+>
+> *Affinity prediction* compares ligand A in pocket P against ligand B in pocket Q, and now $\varepsilon_{\text{sys}}$ does **not** cancel — it differs between the two systems and enters the comparison directly. Since the system-dependent terms are the large and badly-modelled ones, they dominate.
+>
+> *Translate the residual into affinity.* From $\Delta G = RT\ln K_D$ (module 16), an energy error $\delta$ multiplies the predicted $K_D$ by $e^{\delta/RT}$. At 298 K, $RT = 2.48$ kJ/mol $= 0.59$ kcal/mol, so **1 kcal/mol of error is a factor of 5.4 in $K_D$**, and 2 kcal/mol is a factor of 29. Empirical scoring functions carry errors of several kcal/mol between systems, which is two to three orders of magnitude in $K_D$ — hence $R^2$ near zero.
+>
+> **This also explains why free-energy perturbation is organised the way it is.** FEP computes the free-energy *difference* between two closely related ligands in the same pocket, by alchemically morphing one into the other. That is deliberately the comparison in which $\varepsilon_{\text{sys}}$ cancels, which is why FEP is reliable on a congeneric series and much less so across chemotypes.
+
+That gap between "found the pose" and "can rank compounds" is worth carrying, and
+the error-cancellation argument is the reason it exists.
 
 ## The three docking regimes
 
@@ -110,10 +129,13 @@ Two findings, both important.
 
 **On a genuinely held-out set, deep-learning docking methods did not beat
 classical docking.** AutoDock Vina — a program from 2010 — came out ahead, and
-not narrowly: on the PoseBusters set the classical programs kept most of their
-sub-2 Å poses once validity was enforced, while DiffDock lost most of its.
-The large gains on PDBBind had been substantially attributable to the benchmark
-rather than to the methods.
+not narrowly. On the PoseBusters benchmark set, scoring poses as correct only if
+they are both within 2 Å RMSD *and* chemically valid, AutoDock Vina reached 58%
+and GOLD 55%, against **12% for DiffDock**, the best deep-learning method
+tested. DiffDock's RMSD-only rate was around 38%, so enforcing validity removed
+roughly two-thirds of its apparent successes, while the classical programs lost
+a couple of points. The large gains on PDBBind had been substantially
+attributable to the benchmark rather than to the methods.
 
 **Deep-learning methods produced physically invalid poses at a high rate.**
 Distorted bond lengths, wrong stereochemistry, non-planar aromatic rings, atoms
@@ -169,11 +191,23 @@ analogue.
 **2. Affinity prediction.** How tightly does it bind? This is what determines
 whether a compound is worth making. The physics-based gold standard is **free
 energy perturbation** — alchemically transforming one ligand into another in
-simulation and computing the free energy difference — which reaches about
-1 kcal/mol accuracy for congeneric series at a cost of GPU-hours to GPU-days per
-compound pair. Learned methods are far cheaper and, so far, less reliable outside
-their training distribution. Boltz-2's addition of affinity prediction alongside
-structure is the notable recent move in this direction.
+simulation and computing the free energy difference — which reaches roughly
+1–1.5 kcal/mol on congeneric series (large validation sets report RMSE in the
+0.9–1.4 kcal/mol range; "about 1 kcal/mol" is the figure usually quoted and sits
+at the optimistic edge) at a cost of GPU-hours to GPU-days per compound pair.
+By the derivation above, even the optimistic end of that is a factor of five in
+$K_D$ — which tells you how modest the gold standard is, and therefore how much
+room a cheap method has.
+
+Learned methods are far cheaper and, so far, less reliable outside their
+training distribution. Boltz-2's addition of affinity prediction alongside
+structure is the notable recent move in this direction: it reports accuracy
+approaching FEP on the FEP+ benchmark at over a thousand times lower cost, and
+won the CASP16 affinity track out of the box. The hedged reading as of late 2026
+is that independent evaluation finds it works well as a binary active/inactive
+classifier and shows limited precision at quantitative affinity *ranking* —
+which is exactly the distinction this section is built around, arriving from a
+new direction.
 
 **3. Virtual screening.** Given $10^6$–$10^9$ compounds, which few thousand should
 be tested? This needs only *ranking*, not accurate absolute affinity, and it needs
@@ -184,14 +218,21 @@ physicochemical properties — molecular weight, logP, charge — precisely so t
 cannot carry signal, but then choose decoys that are *topologically dissimilar*
 to the actives. That leaves a different giveaway: the actives share scaffolds
 with each other and the decoys do not, so a model can score well by recognising
-a chemotype while learning nothing about binding. Models trained on these sets
-have been shown to retain much of their performance with the protein masked out
-entirely.
+a chemotype while learning nothing about binding.
 
-The reason to be precise about which task a paper addresses: **success at pose
-prediction implies very little about the other two.** A model that places ligands
-correctly may rank them terribly, and most of the field's headline results are
-about pose.
+**Pitfall:** Models trained on these sets have been shown to retain much of
+their performance **with the protein masked out entirely**. That is the strongest
+diagnostic available in this area and it is cheap to run: if a
+structure-based screening model scores nearly as well without the structure, the
+structure was not what it was using. Ask for that ablation whenever a paper
+claims a structure-based screening result.
+
+**Key idea:** Success at pose prediction implies very little about affinity
+prediction or screening. The three tasks need different things — pose needs
+steric complementarity, affinity needs the system-dependent terms that cancel in
+pose ranking, screening needs only ranking but at a cost per compound six orders
+of magnitude lower. A model that places ligands beautifully may rank them
+terribly, and most of the field's headline results are about pose.
 
 ## How to read a claim in this area
 
@@ -220,8 +261,9 @@ A checklist, most of which generalises:
 - DiffDock modelled the pose manifold — translations, rotations, torsions — and
   reported large gains on PDBBind.
 - PoseBusters showed that on a genuinely held-out set those gains largely
-  disappeared against classical docking, and that generative methods produced
-  physically invalid poses at high rates. Validity checks became standard.
+  disappeared against classical docking — Vina 58% and GOLD 55% RMSD-and-valid
+  against DiffDock's 12% — and that generative methods produced physically
+  invalid poses at high rates. Validity checks became standard.
 - PDBBind leakage was the cause, and binding-site conservation makes this leakage
   worse than the protein-fold equivalent.
 - Pose prediction, affinity prediction and virtual screening are different tasks

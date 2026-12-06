@@ -29,7 +29,9 @@ difference rather than a calculation of it.
 ## Common traps
 
 - **Reading a success rate without the funnel.** Per-tested-design success says
-  nothing without knowing how many were generated and filtered.
+  nothing without knowing how many were generated and filtered. Two campaigns
+  can both report 30% and differ by four orders of magnitude in designs
+  generated per hit.
 - **Treating ipTM as affinity.** It is a learned correlate of "looks like a real
   complex", trained only on complexes that exist.
 - **Ignoring specificity.** A binder that binds is half a result.
@@ -44,8 +46,10 @@ difference rather than a calculation of it.
 
 | Quantity | Value |
 |---|---|
-| $RT$ at 300 K | ~2.5 kJ/mol |
+| $RT$ at 300 K | 2.49 kJ/mol (0.60 kcal/mol) |
+| Factor of 10 in $K_D$ | 5.7 kJ/mol (1.37 kcal/mol) |
 | Factor of 1000 in $K_D$ | ~17 kJ/mol |
+| 1 kcal/mol of prediction error | factor 5.4 in predicted $K_D$ |
 | Nanomolar binding | ~$-51$ kJ/mol |
 | Entropy cost of association | ~$+20$ to $+40$ kJ/mol |
 | BindCraft experimental success | ~10% to near-total, target-dependent |

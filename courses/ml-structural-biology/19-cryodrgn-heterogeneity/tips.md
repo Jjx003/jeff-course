@@ -29,6 +29,8 @@ argument, which is that the physics belongs in the forward model.
   and a check for each.
 - Why is UMAP cluster separation not evidence of discrete states?
 - What is the amortisation gap and which particles does it hurt most?
+- Derive the objective as an ELBO. What does $\beta$ correspond to physically,
+  and what does raising it do to your conclusions?
 
 ## Common traps
 
@@ -44,6 +46,9 @@ argument, which is that the physics belongs in the forward model.
   alignment all bias the populations.
 - **Choosing a large latent dimension for safety.** Extra capacity gets used for
   nuisance variation.
+- **Treating $\beta$ as a free hyperparameter.** It is $2\sigma^2/|D|$ — an
+  assumption about the noise level. Tuning it upward is declaring the data
+  noisier, which buys homogeneity by assumption.
 - **Quoting a resolution for a decoded volume.** Model outputs are not
   independently refined half-maps, and the FSC criterion does not straightforwardly
   apply.

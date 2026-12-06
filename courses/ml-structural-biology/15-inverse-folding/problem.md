@@ -13,6 +13,12 @@ the one right answer; design only has to find *an* answer.
 That asymmetry is why inverse folding worked well before structure prediction
 did, and why it remains the most reliable component of any design pipeline.
 
+**Key idea:** Inverse folding is the easy direction because its answer is
+allowed to be non-unique. Carry that one fact through the module: it explains
+the architecture (you only need to model a distribution over sequences, not
+locate a unique point), the field's standard metric and why that metric
+misleads, and why design pipelines lean on this step and fail at the others.
+
 ![Diagram of inverse folding, showing a fixed backbone converted into a residue graph with distance and orientation edge features, then decoded autoregressively into an amino-acid sequence](/courses/ml-structural-biology/15-inverse-folding.svg)
 
 *The backbone becomes a graph over residues with geometric edge features; a
@@ -101,9 +107,10 @@ sequences, including cases where Rosetta designs had failed.
 
 ## Why sequence recovery is the wrong objective
 
-The field's standard metric is **sequence recovery**: the fraction of positions
-where the designed residue matches the native one. It is convenient and it is
-misleading, in three ways.
+**Definition (sequence recovery):** the fraction of positions at which the
+designed residue matches the residue the native sequence puts on that backbone.
+It is the field's standard metric because it is a single number computable
+without any experiment — and it is misleading in three ways.
 
 **Perfect recovery is not the goal.** If a model reproduced the native sequence
 exactly it would have designed nothing. The useful output is a *different*
@@ -135,9 +142,13 @@ Better proxies, in increasing order of cost and value:
 standard *in silico* filter in every design paper from module 17 onward: design a
 sequence for a backbone, predict that sequence's structure with AlphaFold2 or
 ESMFold, and measure agreement with the intended backbone. It is a genuinely
-useful filter and it has an obvious circularity — you are checking a design
-against the same class of model the design pipeline is built on, so shared blind
-spots go undetected. Keep both facts in mind.
+useful filter, and it is not independent evidence.
+
+**Pitfall:** scTM is a consistency check, not a validation. You are scoring a
+design against the same class of model the pipeline is built on, so any blind
+spot the designer and the predictor share passes undetected. Both halves of that
+are true at once: designs that fail scTM almost never work experimentally, and
+designs that pass it have not been tested against anything outside the models.
 
 ## ESM-IF1 and training on predicted structures
 
@@ -164,6 +175,14 @@ does on purpose.
 Where it would not be legitimate: evaluating structure prediction against
 predicted structures, or training an ensemble model on predicted conformations,
 because in both cases the label noise is exactly the quantity of interest.
+
+There is a caveat the paper itself reports, and it is the more useful half of
+the lesson. The same augmentation made *smaller* inverse-folding models, the
+then state of the art, worse rather than better; only the much larger
+GVP-Transformer extracted a gain from the extra 12 million examples. So "noise
+is free augmentation" is not an unconditional law. It holds when the model has
+the capacity to absorb a large, noisily-labelled set, and inverts when it does
+not.
 
 ## Where inverse folding sits in a pipeline
 

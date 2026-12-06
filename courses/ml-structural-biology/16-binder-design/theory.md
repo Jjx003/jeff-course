@@ -1,8 +1,21 @@
 ## The thermodynamics the objective is standing in for
 
-Every *in silico* binder metric is a proxy for one number:
+Every *in silico* binder metric is a proxy for one number, the dissociation
+constant $K_D$ — the concentration of free binder at which half the target is
+occupied. It is tied to a free energy, and knowing which way round the relation
+goes is the difference between reading an affinity table and guessing at it.
 
 $$K_D = e^{\Delta G_{\text{bind}}/RT}, \qquad \Delta G_{\text{bind}} = G_{\text{complex}} - G_{\text{binder}} - G_{\text{target}}$$
+
+Here $R = 8.314$ J mol⁻¹ K⁻¹ is the gas constant, $T$ the absolute temperature,
+and $\Delta G_{\text{bind}}$ is negative for a binder that binds. Equivalently
+$\Delta G_{\text{bind}} = RT \ln K_D$, with $K_D$ in molar units.
+
+> **Derivation ($\Delta G = -RT \ln K_a$):** Binding is the equilibrium $B + T \rightleftharpoons BT$. At equilibrium the reaction free energy is zero, so the standard free-energy change is set by the mass-action ratio:
+> $$\Delta G = \Delta G^{\circ} + RT \ln\frac{[BT]}{[B][T]} = 0 \;\;\Longrightarrow\;\; \Delta G^{\circ} = -RT\ln K_a,$$
+> where $K_a = [BT]/([B][T])$ is the association constant. Since $K_D = 1/K_a$, flipping the sign of the logarithm gives $\Delta G^{\circ}_{\text{bind}} = +RT \ln K_D$ — negative exactly when $K_D < 1$ M, which every real affinity is.
+>
+> Two consequences worth having at your fingertips. The relation is logarithmic, so **orders of magnitude in affinity are linear in energy**: at 300 K, $RT = 8.314 \times 300 = 2494$ J/mol $= 2.49$ kJ/mol, and each tenfold improvement in $K_D$ costs $RT\ln 10 = 5.74$ kJ/mol (1.37 kcal/mol). And it runs the other way too: an energy *prediction* error of 1 kcal/mol — the figure the free-energy-calculation field quotes as its accuracy — is a factor of $e^{4.184/2.49} = 5.4$ in predicted $K_D$. Keep that number; module 26 leans on it.
 
 At 300 K with $RT \approx 2.5$ kJ/mol, useful affinities correspond to:
 
@@ -54,6 +67,14 @@ and the sum runs over the whole proteome. Three problems:
    trained on complexes that exist. Asking "would these two proteins bind" is
    out of distribution in a way that asking "how do these two proteins bind" is
    not — the model has essentially never been trained on negative examples.
+
+**Pitfall:** The third problem is the one that catches people, because the model
+answers anyway. Hand a cofolding model two proteins that have never met and it
+returns a complex, often a confident-looking one, because "how would these bind"
+is the only question it was ever trained to answer. A low confidence score is
+weak evidence of non-binding and a high one is not evidence of binding; the
+model was never shown what a non-interaction looks like, so it cannot have
+learned to report one.
 
 Current practice sidesteps all three: design for the target, then screen
 experimentally for cross-reactivity. The surface-hydrophobicity filter is a crude

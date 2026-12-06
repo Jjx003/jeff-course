@@ -1,21 +1,24 @@
 ## Deriving the closed-form marginal
 
 The one algebraic step worth doing by hand, because everything else follows.
+Start from one step,
+$\mathbf{x}_t = \sqrt{\alpha_t}\,\mathbf{x}_{t-1} + \sqrt{1-\alpha_t}\,\boldsymbol{\epsilon}_t$
+with fresh noise $\boldsymbol{\epsilon}_t \sim \mathcal{N}(0,\mathbf{I})$ at every
+step, and compose two of them.
 
-One step: $\mathbf{x}_t = \sqrt{\alpha_t}\,\mathbf{x}_{t-1} + \sqrt{1-\alpha_t}\,\boldsymbol{\epsilon}_t$.
-
-Two steps, substituting:
-
-$$\mathbf{x}_t = \sqrt{\alpha_t}\left(\sqrt{\alpha_{t-1}}\mathbf{x}_{t-2} + \sqrt{1-\alpha_{t-1}}\boldsymbol{\epsilon}_{t-1}\right) + \sqrt{1-\alpha_t}\boldsymbol{\epsilon}_t$$
-
-$$= \sqrt{\alpha_t\alpha_{t-1}}\,\mathbf{x}_{t-2} + \underbrace{\sqrt{\alpha_t(1-\alpha_{t-1})}\,\boldsymbol{\epsilon}_{t-1} + \sqrt{1-\alpha_t}\,\boldsymbol{\epsilon}_t}_{\text{sum of independent Gaussians}}$$
-
-Independent zero-mean Gaussians add in variance:
-$\alpha_t(1-\alpha_{t-1}) + (1-\alpha_t) = 1 - \alpha_t\alpha_{t-1}$. So the two-step
-noise is a single Gaussian with variance $1 - \alpha_t\alpha_{t-1}$. Induction
-gives
-
-$$\mathbf{x}_t = \sqrt{\bar{\alpha}_t}\,\mathbf{x}_0 + \sqrt{1-\bar{\alpha}_t}\,\boldsymbol{\epsilon}, \qquad \bar{\alpha}_t = \prod_{s=1}^t \alpha_s.$$
+> **Derivation (two steps of noising):** Substituting the step for
+> $\mathbf{x}_{t-1}$:
+>
+> $$\mathbf{x}_t = \sqrt{\alpha_t}\left(\sqrt{\alpha_{t-1}}\mathbf{x}_{t-2} + \sqrt{1-\alpha_{t-1}}\boldsymbol{\epsilon}_{t-1}\right) + \sqrt{1-\alpha_t}\boldsymbol{\epsilon}_t$$
+>
+> $$= \sqrt{\alpha_t\alpha_{t-1}}\,\mathbf{x}_{t-2} + \underbrace{\sqrt{\alpha_t(1-\alpha_{t-1})}\,\boldsymbol{\epsilon}_{t-1} + \sqrt{1-\alpha_t}\,\boldsymbol{\epsilon}_t}_{\text{sum of independent Gaussians}}$$
+>
+> Independent zero-mean Gaussians add in variance:
+> $\alpha_t(1-\alpha_{t-1}) + (1-\alpha_t) = 1 - \alpha_t\alpha_{t-1}$. So the
+> two-step noise is a single Gaussian with variance $1 - \alpha_t\alpha_{t-1}$.
+> Induction gives
+>
+> $$\mathbf{x}_t = \sqrt{\bar{\alpha}_t}\,\mathbf{x}_0 + \sqrt{1-\bar{\alpha}_t}\,\boldsymbol{\epsilon}, \qquad \bar{\alpha}_t = \prod_{s=1}^t \alpha_s.$$
 
 Note the coefficients always satisfy $(\sqrt{\bar\alpha_t})^2 + (\sqrt{1-\bar\alpha_t})^2 = 1$
 — the process is **variance-preserving**, which keeps activations at a consistent
@@ -28,7 +31,8 @@ more than the architecture in many settings.
 
 **Linear** (DDPM original): $\beta_t$ from $10^{-4}$ to $0.02$ over $T = 1000$.
 Simple, works, but destroys information too quickly at the end — the last ~20% of
-steps carry almost no signal and are nearly wasted.
+steps carry almost no signal and are nearly wasted (at $t = 800$ the signal
+coefficient $\sqrt{\bar\alpha_t}$ is already down to 0.04).
 
 **Cosine** (Nichol & Dhariwal): define
 $f(t) = \cos^2\!\left(\frac{t/T + s}{1+s}\cdot\frac{\pi}{2}\right)$ with a small
@@ -117,8 +121,8 @@ brings in the Jacobian of the change of variables:
 
 $$p_t(\omega) = \frac{1-\cos\omega}{\pi}\,f_t(\omega)$$
 
-Forgetting that factor is the classic implementation bug here: it oversamples
-small rotations, because the volume of the set of rotations by a small angle
+**Pitfall:** Forgetting that factor. Sampling $\omega$ from $f_t$ alone
+oversamples small rotations, because the volume of the set of rotations by a small angle
 vanishes like $\omega^2$ and the naive density does not know it. In practice
 $p_t(\omega)$ is precomputed on a grid and sampled by inverse transform.
 

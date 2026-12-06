@@ -7,18 +7,22 @@ of confused discussion comes from merging them:
 
 1. *The model's learned distribution captures organisation at every scale from
    codon to chromosome.* Supported by the generation results.
-2. *The model designed a functional genome.* Not supported by Evo 2's own
-   generation results, which were never synthesised or tested.
+2. *The model designed a functional genome.* Not supported by Evo 2's
+   *genome-scale* generation results, which were never synthesised or tested. Be
+   precise here: its shorter epigenome-guided designs **were** synthesised and
+   assayed, with experimentally validated chromatin accessibility, so the
+   blanket form of this claim is wrong.
 
 Write both, and write the experiment that would move claim 2 from unsupported to
 supported. That experiment — synthesis, transformation, viability — is the
 standard, and knowing it keeps the discussion grounded.
 
-Then note that the experiment has since been run, at one scale. Hie's group used
-Evo 1 and Evo 2 to generate ΦX174-templated phage genomes, synthesised ~302 of
-them, and got 16 viable phages (Science 2025, doi `10.1126/science.aec2657`). So
-claim 2 is now *supported for a templated 5 kb viral genome at ~5% yield* and
-still unsupported for a de novo bacterial chromosome.
+Then note that the experiment has since been run, at one scale. King et al. in
+Hie's group used Evo 1 and Evo 2 to generate ΦX174-templated phage genomes,
+synthesised roughly 300 of them, and got 16 viable phages (Science 393,
+eaec2657, 2026; preprint September 2025). So claim 2 is now *supported for a
+templated 5 kb viral genome at ~5% yield* and still unsupported for a de novo
+bacterial chromosome.
 
 That is the shape of the skill this module is really teaching. "Nobody has tested
 it" has a shelf life; "tested at this scale, on this kind of target, at this
@@ -34,8 +38,10 @@ currently true.
   relative to attention?
 - Give three reasons $k$-mer tokenization is wrong for DNA.
 - Name four things a genome model can represent that a protein model cannot.
-- What did sparse autoencoders find in Evo 2, and why is the secondary-structure
-  result notable?
+- What did sparse autoencoders find in Evo 2, and why is the protein-structure
+  result notable given that the model never saw a protein?
+- Which of Evo 2's generated sequences have been synthesised and tested, and
+  which have not?
 - What biosecurity measure did Evo 2 adopt, and what are its limits?
 
 ## Common traps
@@ -56,7 +62,8 @@ currently true.
 | Quantity | Value |
 |---|---|
 | Evo 2 parameters | 7 B and 40 B |
-| Evo 2 training data | OpenGenome2, ~9.3 trillion nt; ~8.8 trillion tokens actually trained on |
+| Evo 2 training data | OpenGenome2 dataset ~8.8 trillion bp; models trained on >9.3 trillion tokens (two training phases) |
+| Phage follow-up | ~300 synthesised, 16 viable (~5%); Science 393, eaec2657 (2026) |
 | Evo 2 context | up to 1 million tokens, single-nucleotide resolution |
 | Bacterial genome | $10^6$–$10^7$ nucleotides |
 | Human chromosome | $\sim 10^8$ nucleotides |

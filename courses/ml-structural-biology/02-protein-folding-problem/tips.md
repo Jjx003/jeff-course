@@ -3,15 +3,21 @@
 ## Do the arithmetic yourself
 
 Redo the Levinthal estimate for a 300-residue protein with 3 states per residue
-and a $10^{-13}$ s sampling time, then again with 2.5 states. Notice that the
-answer changes by tens of orders of magnitude and the conclusion does not move
-at all. That insensitivity is the actual lesson: the argument is not about the
-count.
+and a $10^{-13}$ s sampling time, then again with 2.5 states.
+
+> **Answer (Levinthal at L = 300):** $3^{300} = 10^{143.1}$ conformations, so
+> $10^{130}$ s, or about $4\times10^{122}$ years. With 2.5 states,
+> $2.5^{300} = 10^{119.4}$, giving about $8\times10^{98}$ years. The answer moved
+> by 24 orders of magnitude and the conclusion did not move at all. That
+> insensitivity is the actual lesson: the argument is not about the count.
 
 Then do the Boltzmann arithmetic. At 300 K with $RT = 2.5$ kJ/mol, what fraction
-of molecules sit in a state $7.5$ kJ/mol above the minimum? What about
-$15$ kJ/mol? You should get roughly 5% and 0.25%. Carry those two numbers; they
-recur every time a paper claims to have found a "hidden" conformational state.
+of molecules sit in a state $7.5$ kJ/mol above the minimum, relative to the
+minimum? What about $15$ kJ/mol?
+
+> **Answer (two Boltzmann factors):** $7.5/2.5 = 3\,RT$, so $e^{-3} \approx 5\%$;
+> $15/2.5 = 6\,RT$, so $e^{-6} \approx 0.25\%$. Carry those two numbers; they
+> recur every time a paper claims to have found a "hidden" conformational state.
 
 ## Retrieval prompts
 

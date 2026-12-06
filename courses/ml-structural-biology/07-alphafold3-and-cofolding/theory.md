@@ -30,9 +30,9 @@ The AF3 decoder achieves approximate rotational invariance by training on random
 rotations rather than by construction. Two consequences that a seminar should
 notice.
 
-**Approximate is not exact.** An equivariant network gives identical predictions
-for a rotated input, to floating-point precision. An augmentation-trained
-network gives *similar* predictions. The residual variation is small but nonzero,
+**Pitfall:** Approximate is not exact. An equivariant network gives identical
+predictions for a rotated input, to floating-point precision. An
+augmentation-trained network gives *similar* predictions. The residual variation is small but nonzero,
 and it means the model's output depends slightly on the arbitrary frame in which
 you supply the input. For most applications this is irrelevant. For anything
 where you compare two predictions quantitatively — a design loop scoring

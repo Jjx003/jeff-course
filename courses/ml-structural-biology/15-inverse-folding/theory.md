@@ -53,6 +53,14 @@ The cost is that the model has to represent many more conditionals with the same
 capacity, so a random-order model is slightly worse at any single ordering than a
 model trained for that ordering alone. Universally judged worth it.
 
+**Key idea:** Randomising the factorisation order converts a generative model
+into a *conditioning interface*. The capability that designers actually want —
+"hold these positions, resample the rest" — is not a feature anyone added; it is
+what you get for free once the model has been taught every ordering rather than
+one. Look for this move elsewhere: it is the same reason masked language models
+are useful for infilling and the same reason diffusion models accept
+inpainting.
+
 ## Sequence recovery, decomposed
 
 To see why recovery is a weak metric, decompose it by burial. A typical breakdown
@@ -78,9 +86,27 @@ encode.
 
 **Perplexity is the better distributional metric.** Perplexity per position on
 held-out native sequences measures whether the model's *distribution* is
-calibrated rather than whether its argmax matches. A model with perplexity 4 is
-effectively choosing among four plausible residues at each position, which is a
-more honest description of what inverse folding knows.
+calibrated rather than whether its argmax matches.
+
+> **Definition (perplexity):** $\mathrm{PPL} = \exp\bigl(-\frac{1}{L}\sum_i \log p(s_i^{\text{nat}} \mid \cdot)\bigr)$ — the exponentiated mean negative log-probability the model assigns to the native residues. Read it as an effective number of choices: perplexity 4 means the model is as uncertain as it would be choosing uniformly among four residues.
+
+The two metrics are not independent, and working out how they relate is the
+fastest way to see what a recovery number is actually reporting. Before reading
+on, guess: if a *calibrated* model reports perplexity 4, what recovery should
+you expect it to achieve?
+
+> **Derivation (recovery from perplexity):** Perplexity is the exponential of the entropy $H$ of the model's per-position distribution, so perplexity 4 means $H = \ln 4 = 1.386$ nats. Recovery is the probability that the argmax residue is the native one, which for a calibrated model is the mass $m$ the model puts on its top choice. Entropy alone does not pin $m$ down, but the two extreme distributions with $H = \ln 4$ bracket it.
+>
+> *Flat case.* Uniform over exactly 4 of the 20 residues, zero on the rest: $H = \ln 4$ and the argmax is an arbitrary tie, so recovery is $1/4 = 25\%$.
+>
+> *Peaked case.* Mass $m$ on the top residue and the remaining $1-m$ spread uniformly over the other 19. Then
+> $$H(m) = -m\ln m - (1-m)\ln\frac{1-m}{19}.$$
+> Solving $H(m) = \ln 4$ numerically gives $m = 0.728$, so recovery $\approx 73\%$.
+>
+> So perplexity 4 is consistent with anything from 25% to 73% recovery. A reported 52% sits comfortably inside that window, which is the point: **the two numbers constrain each other only loosely, so neither is a restatement of the other and neither can be inferred from the other.** Quoting one and omitting the other hides where in that window the model lives — and a model at the flat end and a model at the peaked end behave completely differently in a design pipeline, the first giving you diversity at every position and the second giving you a near-deterministic answer.
+
+So perplexity 4 is a more honest description of what inverse folding knows than
+52%, but the honest reading is "report both".
 
 ## Temperature and diversity
 
@@ -151,9 +177,10 @@ constraints, and it does not require the design to resemble anything in the PDB.
 
 Its disadvantages, which learned methods fixed: the energy function is
 hand-tuned and imperfect, particularly for solvation and electrostatics;
-optimisation is slow (minutes to hours per design, against about a second for
-ProteinMPNN on a 100-residue protein — two to three orders of magnitude, which is
-the honest figure; "milliseconds" is a common exaggeration); and
+optimisation is slow — the ProteinMPNN paper's own head-to-head figures are
+1.2 s against 258.8 s for a 100-residue protein on a single CPU, a factor of
+about 215, so a bit over two orders of magnitude is the honest number and
+"milliseconds" is a common exaggeration; and
 experimental success rates were low enough that campaigns tested hundreds of
 designs to find a few.
 

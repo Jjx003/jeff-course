@@ -45,8 +45,9 @@ give you.
 
 | Quantity | Value |
 |---|---|
-| PDB entries | $\sim 2.6 \times 10^5$ |
-| Fraction from crystallography / cryo-EM / NMR | $\sim 80\%$ / $\sim 14\%$ / $\sim 6\%$ |
+| PDB entries | $\sim 2.6 \times 10^5$ (passed 250,000 in March 2026) |
+| Whole archive | mostly crystallographic (roughly four in five); NMR $\sim 6\%$ |
+| 2025 depositions: crystallography / 3DEM / NMR | $53\%$ / $45\%$ / $1.3\%$ |
 | PDB clustered at 40% identity | a few tens of thousands of clusters |
 | Cryo-EM resolution criterion | FSC $=0.143$ between independent half-maps |
 | Backbone becomes traceable | around 4 Å |

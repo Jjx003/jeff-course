@@ -80,9 +80,12 @@ disguise.
 **Ligand level.** Tanimoto similarity on molecular fingerprints; scaffold splits
 are stronger than random splits.
 
-The reporting standard worth adopting: give a table of test-set size at each
-similarity threshold, and report your metric within each stratum. It takes an
-extra hour and it is the difference between a result and a claim.
+**Key idea:** The reporting standard worth adopting is a table of test-set size
+at each similarity threshold, with your metric reported within each stratum. It
+takes an extra hour and it is the difference between a result and a claim — and
+note that it is also the single intervention that would have prevented the two
+largest benchmark failures in this track, PDBBind's leakage (module 26) and the
+post-cutoff-is-not-clean problem (module 8).
 
 ## Statistical practice in this field
 
@@ -102,9 +105,12 @@ comparison on 200 cannot.
 best one, without correction, is a familiar way to produce a result that will not
 replicate. Hold out a final evaluation set you look at once.
 
-**Distributions, not means.** Structure prediction accuracy is strongly bimodal —
-targets are usually either essentially solved or badly wrong. A mean sits between
-two modes and describes neither. Show the distribution.
+**Pitfall:** Distributions, not means. Structure prediction accuracy is strongly
+bimodal — targets are usually either essentially solved or badly wrong — so a
+mean sits between the two modes and describes neither, and a difference of means
+between two methods can reflect a change in the *proportion* solved rather than
+any change in quality. Show the distribution; it is the same amount of work and a
+different claim.
 
 ## What makes a good seminar presentation
 

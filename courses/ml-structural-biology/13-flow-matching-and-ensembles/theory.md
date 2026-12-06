@@ -13,15 +13,23 @@ from:
 
 $$u_t(\mathbf{x}) = \mathbb{E}_{p(\mathbf{x}_1\mid\mathbf{x}_t = \mathbf{x})}\left[u_t(\mathbf{x}\mid\mathbf{x}_1)\right]$$
 
-Now use the standard fact that squared-error regression recovers the conditional
-mean: minimising
-$\mathbb{E}\|v_\theta(\mathbf{x}) - u_t(\mathbf{x}\mid\mathbf{x}_1)\|^2$
-over the joint distribution of $(\mathbf{x}, \mathbf{x}_1)$ gives
-$v_\theta^*(\mathbf{x}) = \mathbb{E}[u_t(\mathbf{x}\mid\mathbf{x}_1)\mid\mathbf{x}]$,
-which is exactly $u_t(\mathbf{x})$.
+Now show the two objectives have the same gradients. Expand both squares and
+compare them term by term.
 
-Expanding both objectives shows they differ only by a term independent of
-$\theta$, so their gradients are identical.
+> **Derivation (CFM and FM share gradients):** Write $v = v_\theta(\mathbf{x}, t)$,
+> $u = u_t(\mathbf{x})$ and $u_c = u_t(\mathbf{x}\mid\mathbf{x}_1)$, with
+> $(\mathbf{x}, \mathbf{x}_1)$ drawn jointly. Then
+>
+> $$\mathcal{L}_{\text{FM}} = \mathbb{E}\|v\|^2 - 2\,\mathbb{E}\langle v, u\rangle + \mathbb{E}\|u\|^2, \qquad \mathcal{L}_{\text{CFM}} = \mathbb{E}\|v\|^2 - 2\,\mathbb{E}\langle v, u_c\rangle + \mathbb{E}\|u_c\|^2.$$
+>
+> The first terms are identical. For the cross terms, $v$ depends only on
+> $\mathbf{x}$, so conditioning on $\mathbf{x}$ first (the tower property)
+> gives $\mathbb{E}\langle v, u_c\rangle = \mathbb{E}\langle v, \mathbb{E}[u_c\mid\mathbf{x}]\rangle = \mathbb{E}\langle v, u\rangle$,
+> using the mixture formula above. The last terms differ, but neither contains
+> $\theta$. So
+> $\mathcal{L}_{\text{CFM}} = \mathcal{L}_{\text{FM}} + \text{const}$ and the
+> gradients match. Equivalently: squared-error regression recovers the
+> conditional mean, $v_\theta^*(\mathbf{x}) = \mathbb{E}[u_c\mid\mathbf{x}] = u_t(\mathbf{x})$.
 
 **The same argument in diffusion:** the network regresses on a single noise
 sample $\boldsymbol{\epsilon}$, but the minimiser is
@@ -84,8 +92,10 @@ Sampling from it is straightforward because it is still Gaussian; the covariance
 is the inverse of a tridiagonal (graph Laplacian) matrix, and you can sample by
 eigendecomposition or by direct simulation of the chain.
 
-The general principle: **put known structure in the prior rather than making the
-model learn it.** Chroma (module 17) takes this further with a prior that also
+**Key idea:** Put known structure in the prior rather than making the model
+learn it.
+
+Chroma (module 17) takes this further with a prior that also
 encodes realistic radius-of-gyration scaling and chain non-crossing, so its
 samples start out looking like plausible globular polymers.
 
@@ -118,9 +128,9 @@ of both MD and the PDB, and it is used far less often than it should be.
 settle it, and the one that requires correct Boltzmann weights. Almost never
 reported for learned ensemble models, because they cannot compute it.
 
-A good rule when reading: **rank the evidence by how independent it is of the
-training distribution.** Agreement with held-out MD from the same force field is
-weak; agreement with an experimental observable is strong.
+**Key idea:** Rank the evidence by how independent it is of the training
+distribution. Agreement with held-out MD from the same force field is weak;
+agreement with an experimental observable is strong.
 
 ## What "faster than MD" does and does not mean
 

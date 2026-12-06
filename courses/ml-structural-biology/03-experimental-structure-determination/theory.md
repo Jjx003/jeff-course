@@ -5,8 +5,11 @@ cryo-EM and in every Fourier-domain method in this track.
 
 Take two images, $A$ and $B$. Fourier transform both. Now build a hybrid: use the
 *amplitudes* of $A$ with the *phases* of $B$, and inverse transform. The result
-looks like $B$. Amplitudes carry how much energy sits at each spatial frequency;
-phases carry where the features are. Structure is location.
+looks like $B$.
+
+**Key idea:** Amplitudes carry how much energy sits at each spatial frequency;
+phases carry where the features are. Structure is location, so losing the phases
+loses most of the structure.
 
 Crystallographic detectors integrate photon counts, and a photon count is
 proportional to $|F|^2$. The phase information is destroyed at the moment of
@@ -35,13 +38,18 @@ takes this apart.
 
 ## Fourier shell correlation in detail
 
-The FSC between two half-maps $V_1, V_2$ at spatial frequency shell $S_k$ is
+Resolution needs a number you can compute from the data alone, without knowing
+the answer. FSC supplies it by comparing two independent reconstructions.
 
-$$\mathrm{FSC}(k) = \frac{\sum_{\mathbf{q} \in S_k} V_1(\mathbf{q}) \overline{V_2(\mathbf{q})}}{\sqrt{\sum_{\mathbf{q} \in S_k} |V_1(\mathbf{q})|^2 \sum_{\mathbf{q} \in S_k} |V_2(\mathbf{q})|^2}}$$
-
-a normalised cross-correlation computed shell by shell in Fourier space. It
-starts near 1 at low frequency and decays; the resolution is quoted where it
-crosses a threshold.
+> **Definition (Fourier shell correlation):** For two half-maps whose Fourier
+> transforms are $V_1, V_2$, and a shell $S_k$ of Fourier-space points
+> $\mathbf{q}$ at spatial frequency $|\mathbf{q}| \approx k$,
+>
+> $$\mathrm{FSC}(k) = \frac{\sum_{\mathbf{q} \in S_k} V_1(\mathbf{q}) \overline{V_2(\mathbf{q})}}{\sqrt{\sum_{\mathbf{q} \in S_k} |V_1(\mathbf{q})|^2 \sum_{\mathbf{q} \in S_k} |V_2(\mathbf{q})|^2}}$$
+>
+> — a normalised cross-correlation computed shell by shell (the bar is complex
+> conjugation; the real part is reported). It starts near 1 at low frequency and
+> decays; the resolution is quoted where it crosses a threshold.
 
 The threshold conventions matter and are a recurring source of confusion:
 
@@ -74,15 +82,25 @@ A useful exercise: count degrees of freedom against observations.
 A 300-residue protein has about 2,400 non-hydrogen atoms, hence about 9,600
 parameters if you refine $x, y, z$ and an isotropic B-factor per atom.
 
-How many unique reflections does a 3 Å dataset provide? Count reciprocal lattice
-points inside a sphere of radius $1/d$ and divide by the symmetry:
+How many unique reflections does a 3 Å dataset provide? Take a 33 kDa protein
+(about 300 residues) crystallised in the common space group $P2_12_12_1$ with one
+molecule per asymmetric unit, and try it before opening the box.
 
-$$N_{\text{unique}} \approx \frac{4\pi}{3d^3}\cdot\frac{V_{\text{cell}}}{2\,n_{\text{sym}}}$$
+> **Derivation (counting reflections):** Reciprocal-lattice points have density
+> $V_{\text{cell}}$ per unit reciprocal volume, and the data extend to a sphere of
+> radius $1/d$, so there are $\frac{4\pi}{3d^3}V_{\text{cell}}$ points. Friedel
+> symmetry ($I(\mathbf{h}) = I(-\mathbf{h})$) halves that, and the
+> $n_{\text{sym}}$ symmetry operators of the space group divide it again:
+>
+> $$N_{\text{unique}} \approx \frac{4\pi}{3d^3}\cdot\frac{V_{\text{cell}}}{2\,n_{\text{sym}}}$$
+>
+> The Matthews coefficient — crystal volume per dalton of protein — is typically
+> 2.4 Å³/Da, so one molecule occupies $33{,}000 \times 2.4 \approx 7.9\times10^4$
+> Å³. $P2_12_12_1$ has $n_{\text{sym}} = 4$ copies per cell, so
+> $V_{\text{cell}} \approx 3.2\times10^5$ Å³. At $d = 3$ Å:
+> $\frac{4\pi}{81} \times \frac{3.2\times10^5}{8} \approx 0.155 \times 4.0\times10^4 \approx 6{,}200$.
 
-A 33 kDa protein at a typical Matthews coefficient of 2.4 Å³/Da, one molecule per
-asymmetric unit in $P2_12_12_1$, gives $V_{\text{cell}} \approx 3.2\times10^5$ Å³
-and $n_{\text{sym}} = 4$. That works out to roughly **6,000** unique reflections
-at 3 Å.
+That is roughly **6,000** unique reflections at 3 Å.
 
 Compare that with 9,600 parameters. The ratio of observations to parameters is
 **below one** — there is strictly less data than there are things to fit, and no
@@ -96,11 +114,12 @@ angles, planarity, chirality and non-bonded contacts are added as pseudo-
 observations from small-molecule crystallography, contributing thousands of
 effective observations.
 
-The consequence for machine learning is direct. A network trained to reproduce
-PDB coordinates at low resolution is partly learning the restraint library used
-by the refinement software. Perfect bond geometry in a predicted structure is
+**Key idea:** A network trained to reproduce PDB coordinates at low resolution
+is partly learning the restraint library used by the refinement software.
+
+Perfect bond geometry in a predicted structure is
 therefore weak evidence of physical understanding — which is exactly why
-validation suites like **PoseBusters** (module 26) check chemistry separately
+validation suites like **PoseBusters** (modules 8 and 26) check chemistry separately
 from accuracy, and why AlphaFold3's authors had to address the fact that a
 generative decoder can produce chemically implausible output that an
 equivariant, frame-based decoder could not.

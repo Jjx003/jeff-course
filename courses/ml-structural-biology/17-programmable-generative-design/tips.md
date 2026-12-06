@@ -53,8 +53,11 @@ does not mean.
 
 | Quantity | Value |
 |---|---|
-| Ideal chain scaling | $R_g \propto N^{1/2}$ |
+| Ideal chain scaling | $R_g \propto N^{1/2}$; $R_g = b\sqrt{N/6}$ |
 | Folded globular protein scaling | empirically $R_g \approx 2.2 N^{0.38}$ Å; Chroma's prior uses $N^{2/5}$ |
+| Cost of an unstructured prior, $N = 300$ | 26.9 Å ideal chain vs 19.2 Å observed — 1.4x in radius, 2.8x in volume |
+| Chroma crystal structures | `8TNM` 1.10 Å, `8TNO` 2.36 Å, ~1 Å backbone RMSD to design |
+| RFdiffusion's best structural evidence | 2.9 Å cryo-EM of the influenza binder complex (the oligomer work is nsEM class averages) |
 | Motif scaffolding success criterion | motif RMSD $\lesssim 1$ Å plus self-consistency; RFdiffusion uses pAE $< 5$ and scRMSD $< 2$ Å, not scTM $> 0.5$ |
 | Designed enzyme activity gap | orders of magnitude below natural in $k_{\text{cat}}/K_M$ |
 

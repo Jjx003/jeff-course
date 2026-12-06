@@ -34,7 +34,15 @@ neuron fire. Do this on a protein language model and you find some neurons that
 look interpretable — one fires on cysteines, another on transmembrane segments —
 and many that fire on unrelated-looking mixtures.
 
-The explanation is **superposition**. A model needs to represent far more
+The explanation is superposition.
+
+**Definition (superposition):** a network representing more features than it has
+dimensions, by assigning each feature a *direction* in activation space rather
+than a coordinate axis, and relying on the features being sparse — only a few
+active on any given input — to keep the interference between non-orthogonal
+directions tolerable.
+
+A model needs to do this because it must represent far more
 features than it has dimensions. A residue representation of a few hundred to a
 few thousand dimensions — 320 in ESM-2-8M, 1280 in the 650 M model — cannot
 allocate one dimension per concept when the number of relevant concepts —
@@ -84,11 +92,18 @@ $$\mathcal{L} = \underbrace{\left\|\mathbf{h} - \hat{\mathbf{h}}\right\|_2^2}_{\
 decoder is a candidate feature direction; the hope is that these align with
 concepts the model actually uses.*
 
-The $\ell_1$ penalty is doing the essential work. Without it, an overcomplete
-autoencoder trivially reconstructs its input and learns nothing. With it, the
-model must explain each activation using few features, which pushes it toward a
-dictionary whose elements correspond to *reusable* components rather than
-arbitrary directions.
+Each term in that objective is there to block a specific degenerate solution.
+Work out what goes wrong if you delete either one — the answers explain the
+whole method, including why the $\ell_1$ norm rather than a count of active
+features.
+
+> **Derivation (what each term in the SAE objective prevents):** *Drop the sparsity term.* Minimising $\|\mathbf{h} - \hat{\mathbf{h}}\|^2$ alone over an overcomplete dictionary has a trivial exact solution: set $W_{\text{enc}}$ to pick out $d$ of the $m$ features as a copy of $\mathbf{h}$ (shifted so the ReLU does not clip) and $W_{\text{dec}}$ to invert that. Reconstruction error zero, nothing learned — the autoencoder is an identity map wearing a wider hat. *Any* overcomplete autoencoder can do this, which is why the sparsity term is not a regulariser in the usual sense but the entire source of the method's content.
+>
+> *Drop the reconstruction term.* Minimising $\lambda\|\mathbf{f}\|_1$ alone gives $\mathbf{f} = 0$: a perfectly sparse code that carries no information. Reconstruction is what forces the dictionary to *span* what the model actually represents, so the pair of terms says "explain all of the activation, using as few pieces as possible".
+>
+> *Why $\ell_1$ and not $\ell_0$?* What you want is few *nonzero* features, which is the $\ell_0$ "norm" — a count. But $\ell_0$ has gradient zero almost everywhere and is discontinuous at zero, so it is useless to a gradient optimiser, and selecting a sparse support exactly is combinatorial. $\ell_1$ is the tightest convex relaxation of $\ell_0$, and crucially its subgradient at zero is a constant $\pm\lambda$, which means a feature pays a *fixed* price for being nonzero at all. That constant price is what drives coefficients exactly to zero rather than merely small, which $\ell_2$ would not do.
+>
+> **The cost of the relaxation is shrinkage.** Because $\ell_1$ penalises magnitude and not just support, every surviving feature is biased toward a smaller value than the reconstruction alone would want — so the SAE systematically under-estimates how strongly a feature fires. That single artefact is the reason for the Gated, TopK and JumpReLU variants in the theory notes, all of which are attempts to pay for the support without paying for the magnitude.
 
 The central hyperparameter is the reconstruction-sparsity trade-off. Too sparse
 and reconstruction degrades, meaning you are discarding information the model
@@ -110,7 +125,13 @@ annotation across a large set of proteins.
 
 **The result.** Thousands of features achieve high F1 against specific
 annotations — far more than can be found by examining individual neurons the same
-way. Concrete examples of what features detect: particular binding-site types,
+way, and the gap is worth quoting with its numbers. InterPLM reports up to 2,548
+interpretable features in a single layer, matching as many as 143 distinct
+Swiss-Prot concepts; the same analysis applied to individual *neurons* in the
+same layers finds at most 46 interpretable neurons, covering 15 concepts. That
+is roughly a fifty-fold increase in features found and a tenfold increase in
+concepts covered, which is the quantitative form of the superposition claim.
+Concrete examples of what features detect: particular binding-site types,
 structural motifs, periodic patterns corresponding to secondary structure,
 family-specific sequence signatures, and positional or compositional properties.
 
@@ -123,10 +144,16 @@ and family-level features.
 ways and deserves the most seminar attention. It could mean the model has learned
 biology that Swiss-Prot does not record — genuinely new structure worth
 investigating. Or it could mean those features are artefacts of the SAE, or
-correspond to statistical regularities with no biological content. **Swiss-Prot's
-coverage is the ceiling on what this evaluation can validate**, and a large
-fraction of features sitting above that ceiling is simultaneously the most
-exciting and least verifiable part of the result.
+correspond to statistical regularities with no biological content.
+
+**Key idea:** Swiss-Prot's coverage is the ceiling on what this evaluation can
+validate, and the unmatched features sit *above* that ceiling — so the
+evaluation cannot score them either way. Notice what that does to the
+inference: the matched features are evidence the method works, and the
+unmatched ones are evidence of nothing at all until a different kind of check is
+applied to them. "Most features have no annotation" is therefore not a result
+about the model. It is a statement about the annotation database, and reading it
+as a discovery claim is the characteristic error in this literature.
 
 InterPLM's response is to use a language model to generate natural-language
 descriptions of unannotated features from the proteins and positions that
@@ -175,11 +202,13 @@ training runs, does it appear at a sensible layer.
 already recorded can be scored, which biases the evaluation toward confirming
 known biology and cannot certify the novel part.
 
-**SAEs have their own failure modes.** Feature splitting — one concept fracturing
-into many near-duplicate features as the dictionary widens — and dead features
-that never activate are both common, and both distort feature counts. Reported
-numbers of "interpretable features" should be read with the expansion factor and
-the sparsity setting in hand.
+**Pitfall:** A feature count is not a measurement of the model. Feature
+splitting — one concept fracturing into many near-duplicate features as the
+dictionary widens — means the count scales with the expansion factor you chose,
+and dead features that never activate inflate the denominator. So "we found
+10,000 interpretable features" is reporting a property of *your SAE*, not of
+ESM-2, unless the expansion factor and the sparsity setting come with it. Two
+papers' feature counts are not comparable without both.
 
 **Reproducibility across seeds is the minimum bar** and is not always reported.
 If two SAEs trained with different seeds on the same activations find different

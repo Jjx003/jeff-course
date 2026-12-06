@@ -1,19 +1,8 @@
-## Proving the Fourier slice theorem
+## What the Fourier slice theorem buys a generative model
 
-Two lines, and worth doing once so the result stops feeling like magic.
-
-Let $p(x,y) = \int V(x,y,z)\,dz$ be the projection along $z$. Its 2-D Fourier
-transform is
-
-$$\hat{p}(k_x,k_y) = \iint p(x,y)\,e^{-2\pi i(k_x x + k_y y)}\,dx\,dy = \iiint V(x,y,z)\,e^{-2\pi i(k_x x + k_y y)}\,dx\,dy\,dz$$
-
-The 3-D Fourier transform of $V$ evaluated at $k_z = 0$ is
-
-$$\hat{V}(k_x,k_y,0) = \iiint V(x,y,z)\,e^{-2\pi i(k_x x + k_y y + 0\cdot z)}\,dx\,dy\,dz$$
-
-These are the same integral. So $\hat{p}(k_x,k_y) = \hat{V}(k_x,k_y,0)$: the
-transform of the projection is the $k_z = 0$ slice. For a projection along a
-rotated direction, rotate the slice accordingly.
+The theorem itself is proved in the main article; what follows is the
+consequence that actually shapes the architecture of every learned
+reconstruction method in modules 19 and 20.
 
 **Why this makes generative modelling of images cheap.** To render an image from
 a volume model at pose $R$, you do not integrate along a ray. You evaluate
@@ -65,18 +54,14 @@ Two contributions:
 The recorded contrast is then $\sin\chi$ for the phase-contrast part plus
 $\cos\chi$ for the small amplitude-contrast part.
 
-**Estimating the first zero.** Ignoring $C_s$ and amplitude contrast, the first
-zero of $\sin\chi$ after the origin is where $\chi = \pi$:
-
-$$\pi\lambda\,\Delta z\,k^2 = \pi \implies k = \frac{1}{\sqrt{\lambda\,\Delta z}}, \qquad d = \sqrt{\lambda\,\Delta z}$$
-
-At 300 kV ($\lambda = 0.0197$ Å) and $\Delta z = 1$ µm $= 10^4$ Å:
-$d = \sqrt{0.0197 \times 10^4} \approx 14$ Å. So a 1 µm defocus image transmits
-every spatial frequency *coarser* than 14 Å with the same sign, and oscillates in
-sign at frequencies finer than that. Say it in resolution and the word is
-"coarser"; say it in spatial frequency and the word is "below" — the two
-conventions run in opposite directions and swapping them mid-sentence is the
-easiest mistake to make in this whole topic.
+**Reading the first zero in both languages.** The main article derives
+$d = \sqrt{\lambda\,\Delta z}$, which is 14 Å at 300 kV and 1 µm defocus. Note
+how to say what that means, because this is the easiest mistake to make in the
+whole topic. A 1 µm defocus image transmits every spatial frequency *coarser*
+than 14 Å with the same sign, and oscillates in sign at frequencies finer than
+that. Say it in resolution and the word is "coarser"; say it in spatial
+frequency and the word is "below" — $d = 1/k$, so the two conventions run in
+opposite directions, and swapping them mid-sentence inverts the claim.
 
 This is the trade-off in choosing defocus. **High defocus** gives strong
 low-frequency contrast — particles are easy to see and align — but the first zero
@@ -91,10 +76,12 @@ Two preprocessing steps that matter because they set the resolution ceiling
 before any reconstruction algorithm runs.
 
 **Beam-induced motion.** The specimen physically moves during exposure — the ice
-deforms as electrons deposit energy. Modern detectors record the exposure as a
-movie of many frames, and motion correction estimates and removes the drift,
-locally as well as globally. Without it, the image is a blurred average over the
-motion and high-resolution information is gone.
+deforms as electrons deposit energy. The direct-electron counting detectors that
+arrived in 2012–13 — the hardware change Kühlbrandt named the "resolution
+revolution" in *Science* in 2014 — record the exposure as a movie of many frames
+rather than one integrated image, and motion correction estimates and removes
+the drift, locally as well as globally. Without it, the image is a blurred
+average over the motion and high-resolution information is gone.
 
 **Dose weighting.** Because high-resolution information is destroyed first,
 later movie frames contribute less at high frequency. Dose weighting filters each
@@ -126,7 +113,26 @@ empty in a few).
 
 It is worth knowing what an FSC curve looks like and how a single resolution
 number is extracted from one, precisely so that you can see how much the number
-throws away:
+throws away.
+
+**Definition (Fourier shell correlation):** split the particles into two halves,
+reconstruct each independently, and for each shell of spatial frequency compute
+the normalised complex correlation between the two half-maps' coefficients in
+that shell. The result is a curve from 1 at low frequency to 0 at high. The
+reported resolution is the frequency at which the curve falls through a threshold
+— and that threshold is **0.143**, which looks arbitrary until you work out
+where it comes from.
+
+> **Derivation (why 0.143):** Let $\mathrm{SSNR}$ be the spectral signal-to-noise ratio in a shell. For two independent half-maps with the same signal and independent noise, the standard relation is
+> $$\mathrm{FSC}_{1/2} = \frac{\mathrm{SSNR}_{1/2}}{1 + \mathrm{SSNR}_{1/2}} \;\;\Longleftrightarrow\;\; \mathrm{SSNR}_{1/2} = \frac{\mathrm{FSC}_{1/2}}{1 - \mathrm{FSC}_{1/2}}.$$
+> Now note what you actually deposit: not a half-map but the **full** map, built from twice as many particles. Noise variance falls as $1/N$ while signal is unchanged, so $\mathrm{SSNR}_{\text{full}} = 2\,\mathrm{SSNR}_{1/2}$.
+>
+> Rosenthal and Henderson (2003) then asked what full-map quality you want to declare as the resolution limit, and chose the frequency at which the full map correlates with the *true* structure at 0.5 — the same half-correlation standard crystallography had long used. The correlation of a noisy map with the noise-free signal is
+> $$C = \sqrt{\frac{\mathrm{SSNR}_{\text{full}}}{1 + \mathrm{SSNR}_{\text{full}}}}.$$
+> Set $C = 1/2$ and solve backwards. $C^2 = 1/4$ gives $\mathrm{SSNR}_{\text{full}} = 1/3$, so $\mathrm{SSNR}_{1/2} = 1/6$, so
+> $$\mathrm{FSC}_{1/2} = \frac{1/6}{1 + 1/6} = \frac{1}{7} = 0.1429.$$
+>
+> **0.143 is exactly $1/7$.** And the old 0.5 half-map criterion, read through the same chain, corresponds to a full-map-versus-truth correlation of $\sqrt{2/3} = 0.82$ — far stricter than anyone intended, which is why maps judged at FSC 0.5 were being reported at a resolution noticeably worse than the data supported. The two criteria are not two opinions about the same quantity; they are the same standard applied to two different maps.
 
 ![Two plots: Fourier shell correlation between half-maps against spatial frequency for three envelope B-factors, each crossing the 0.143 criterion at a different resolution; and the resolution at that crossing against the number of particles averaged, improving from about 9 Å at a thousand particles to about 3 Å at a million](/courses/ml-structural-biology/18-fsc-resolution.svg)
 

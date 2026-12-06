@@ -6,6 +6,11 @@ around 2018 and by 2024 had rewritten the methods sections of all four of its
 core problems. This track walks through those four problems in the order a
 seminar would, anchored to the papers that moved each one.
 
+**History:** The field's arrival was marked publicly in October 2024, when the
+Nobel Prize in Chemistry went half to David Baker "for computational protein
+design" and half jointly to Demis Hassabis and John Jumper "for protein structure
+prediction" — two of the four problems below, recognised in the same year.
+
 The problems are easier to keep apart if you sort them by what is given and what
 is unknown.
 
@@ -29,11 +34,13 @@ it, how to respect rotational and translational symmetry, how to model a
 distribution rather than a point estimate, and how to evaluate a prediction
 against experimental ground truth that is itself a model fitted to noisy data.
 
-That last point deserves emphasis early. **A PDB entry is not an observation.**
-It is a model that a human refined against a diffraction pattern or a density
-map until it fit well enough. Every "ground truth" in this field is a previous
-inference. Module 3 makes this concrete; it changes how you read benchmark
-numbers for the rest of the track.
+That last point deserves emphasis early, because it changes how you read
+benchmark numbers for the rest of the track.
+
+**Key idea:** A PDB entry is not an observation. It is a model that a human
+refined against a diffraction pattern or a density map until it fit well enough.
+Every "ground truth" in this field is a previous inference — module 3 makes this
+concrete.
 
 ## Learning objectives
 
@@ -75,11 +82,12 @@ $1.5 \times 10^8$ protein sequences against roughly $2.6 \times 10^5$
 experimentally determined structures — a gap of several hundredfold, and four to
 five orders of magnitude if you count metagenomic collections instead. Name the
 database when you quote a ratio here; the "thousandfold gap" is a slogan that
-happens to sit between two defensible numbers. Nearly every advance in this field
-is, at bottom, a new way to convert cheap sequence data into constraints on
-expensive structure. Coevolution analysis did it explicitly; language models do
-it implicitly; self-distillation does it by turning confident predictions into
-training data.
+happens to sit between two defensible numbers.
+
+**Key idea:** Nearly every advance in this field is, at bottom, a new way to
+convert cheap sequence data into constraints on expensive structure. Coevolution
+analysis did it explicitly; language models do it implicitly; self-distillation
+does it by turning confident predictions into training data.
 
 ## The three lenses
 
@@ -177,6 +185,13 @@ reasons that recur in almost every module:
    homolog in the PDB is, in effect, partly memorised. Temporal splits help and
    do not solve it, because a protein deposited in 2024 may be 60% identical to
    one deposited in 2004.
+
+**Pitfall:** Quoting one headline number for a whole assessment. The CASP16
+assessors (2024 round, published 2025) called single-domain fold prediction
+nearly solved, while reporting that even the leading groups predicted only
+slightly more than half of the protein-complex targets to high accuracy. Same
+round, same methods, two very different sentences — which one you quote is a
+choice about the target distribution.
 
 ## Recap
 

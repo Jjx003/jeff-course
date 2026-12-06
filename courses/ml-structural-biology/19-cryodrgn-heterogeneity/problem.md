@@ -5,8 +5,10 @@ accordingly. CryoDRGN replaces that assumption with a latent variable: each
 particle image gets its own coordinate in a continuous conformational space, and
 the "structure" being fit is a *function* from that space to volumes.
 
-Zhong, Bepler, Davis and Berger introduced the method at ICLR 2020 and reported
-its application to real datasets in Nature Methods 2021. It is the cleanest
+Zhong, Bepler, Davis and Berger introduced the method at ICLR 2020
+(*Reconstructing continuous distributions of 3D protein structure from cryo-EM
+images*) and reported its application to real datasets in Nature Methods 2021.
+It is the cleanest
 example in this track of a machine-learning method that succeeds by taking the
 physics of the forward model seriously rather than by replacing it.
 
@@ -109,7 +111,20 @@ The loss is the standard VAE objective:
 
 $$\mathcal{L} = \underbrace{\frac{1}{|D|}\sum_{\mathbf{k}}\left|\hat{I}_i(\mathbf{k}) - \mathrm{CTF}_i(\mathbf{k})\,V_\theta(R_i^\top\mathbf{k},\mathbf{z}_i)\,e^{-2\pi i\mathbf{k}\cdot\mathbf{t}_i}\right|^2}_{\text{reconstruction, in Fourier space}} + \beta\, D_{\mathrm{KL}}\!\left(q_\phi(\mathbf{z}\mid I_i)\,\|\,\mathcal{N}(0,I)\right)$$
 
-Two things to notice.
+Why *that* loss, and not some other reasonable-looking combination of a
+data-fit term and a regulariser? It is worth seeing that both terms and their
+relative weight fall out of one quantity, because the answer tells you what
+$\beta$ is actually doing.
+
+> **Derivation (the cryoDRGN objective is an ELBO):** The model is $p(\hat I_i, \mathbf{z}) = p(\hat I_i \mid \mathbf{z})\,p(\mathbf{z})$ with prior $p(\mathbf{z}) = \mathcal{N}(0, I)$. We want to maximise $\log p(\hat I_i)$, which requires the intractable integral $\int p(\hat I_i\mid\mathbf{z})p(\mathbf{z})\,d\mathbf{z}$. Introduce any distribution $q_\phi(\mathbf{z}\mid \hat I_i)$ and apply Jensen's inequality:
+> $$\log p(\hat I_i) = \log \mathbb{E}_{q_\phi}\!\left[\frac{p(\hat I_i\mid\mathbf{z})p(\mathbf{z})}{q_\phi(\mathbf{z}\mid \hat I_i)}\right] \;\ge\; \underbrace{\mathbb{E}_{q_\phi}\big[\log p(\hat I_i\mid \mathbf{z})\big] - D_{\mathrm{KL}}\big(q_\phi \,\|\, p(\mathbf{z})\big)}_{\text{the ELBO}}.$$
+> Now put the physics into the likelihood. Assume the noise in each Fourier component is independent complex Gaussian with variance $\sigma^2$, which module 18's shot-noise argument justifies to first order. Then
+> $$\log p(\hat I_i \mid \mathbf{z}) = -\frac{1}{2\sigma^2}\sum_{\mathbf{k}}\Big|\hat I_i(\mathbf{k}) - \mathrm{CTF}_i(\mathbf{k})\,V_\theta(R_i^\top\mathbf{k},\mathbf{z})\,e^{-2\pi i\mathbf{k}\cdot\mathbf{t}_i}\Big|^2 + \text{const},$$
+> which is the squared-error term above, up to the factor $1/2\sigma^2$ and a constant independent of $\theta,\phi$. Maximising the ELBO is therefore minimising $\mathcal{L}$ with $\beta = 2\sigma^2/|D|$.
+>
+> **So $\beta$ is not a free knob — it is an assumption about the noise level.** Raising $\beta$ is declaring the images noisier, which tells the model to trust the prior over the data and pushes toward posterior collapse: one average structure, and the false conclusion that the sample is homogeneous. Lowering it declares the images cleaner than they are, and the latent starts absorbing anything that varies. The reason $\beta$ gets tuned by hand in practice is that the true per-image noise variance is not known and the Gaussian-independence assumption is only approximate.
+
+Two further things to notice.
 
 **The physics is in the loss, not the network.** The CTF and the pose are applied
 analytically. The network never has to learn them, and they cannot be fitted away
@@ -117,10 +132,10 @@ analytically. The network never has to learn them, and they cannot be fitted awa
 as a mixture of everything that varies.
 
 **The KL term controls the latent geometry.** As module 11's theory notes
-described, too much weight gives posterior collapse (one average structure, and
-the false conclusion that the sample is homogeneous); too little gives a latent
+described, too much weight gives posterior collapse; too little gives a latent
 space you cannot interpolate through. In practice cryoDRGN uses a modest latent
-dimension — 8 or 10 — which itself acts as a capacity constraint.
+dimension — 8 or 10 — which itself acts as a capacity constraint, and the
+dimension does work that $\beta$ would otherwise have to do.
 
 ## Reading a latent space
 
@@ -173,16 +188,19 @@ conformation. Candidates for what it will happily encode instead:
   latent space contains two mirror-image clusters, you are seeing a pose
   ambiguity, not two conformations.
 
-**UMAP is not a measurement.** UMAP's cluster separation and inter-cluster
-distances are not faithful to the latent geometry — the algorithm is designed to
-exaggerate local structure. A UMAP plot showing three tidy islands is
-consistent with a continuum. Use PCA alongside it, and treat the volumes as the
+**Pitfall:** UMAP is not a measurement. Its cluster separation and
+inter-cluster distances are not faithful to the latent geometry — the algorithm
+is designed to exaggerate local structure, so a UMAP plot showing three tidy
+islands is fully consistent with an underlying continuum. Counting islands in a
+UMAP and reporting that number of states is the single most common error in
+papers using these methods. Use PCA alongside it, and treat the volumes as the
 evidence.
 
-The general principle is the one from module 11 in a concrete setting: **an
-unsupervised model tells you that something varies, not what.** The scientific
-work is attributing the variation, and that requires the checks above rather than
-a better plot.
+**Key idea:** An unsupervised model tells you that something varies, not what
+varies. That is module 11's principle in a concrete setting, and it is why the
+checks above are not optional hygiene but the actual scientific work — the
+attribution step is the one that converts "this axis exists" into a claim about
+a molecule, and no amount of better plotting substitutes for it.
 
 ## Recap
 

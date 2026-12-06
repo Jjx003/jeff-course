@@ -42,9 +42,18 @@ of roughly **20–60 e⁻/Å²** over the whole exposure.
 That number is the origin of every difficulty that follows. Electrons deposit
 energy; a dose high enough to give a clean image of a single protein destroys it
 long before the image is recorded. High-resolution information is lost first —
-by a few e⁻/Å², detail beyond about 4 Å is already degraded. So the exposure is
-kept low, each image is dominated by shot noise, and the signal is recovered by
-**averaging over hundreds of thousands of particles**.
+Grant and Grigorieff's critical-exposure measurements put the dose at which 4 Å
+information has decayed to $1/e$ at about 5 e⁻/Å², so a few electrons per
+square Ångström is already enough to degrade detail at that scale. So the
+exposure is kept low, each image is dominated by shot noise, and the signal is
+recovered by **averaging over hundreds of thousands of particles**.
+
+**Key idea:** Every hard thing about cryo-EM descends from the dose limit. You
+cannot have a good image of one particle, ever, at any price — so the method
+must be statistical, which forces the large datasets, which forces the
+pose-estimation problem, which is what makes the field
+machine-learning-shaped. Read the rest of this module as consequences of one
+number.
 
 Return to the micrograph from module 3 and note what the individual particles
 look like: barely distinguishable smudges. That is the input.
@@ -79,16 +88,22 @@ equation cryoDRGN's decoder evaluates directly in the next module.
 
 The result that makes 3-D reconstruction from 2-D images possible.
 
-> The 2-D Fourier transform of a projection of a 3-D function equals a central
-> planar slice through the 3-D Fourier transform of that function, taken
-> perpendicular to the projection direction.
+**Theorem (Fourier slice):** The 2-D Fourier transform of a projection of a 3-D
+function equals a central planar slice through the 3-D Fourier transform of that
+function, taken perpendicular to the projection direction:
+$$\widehat{P_R V}(k_x, k_y) = \hat{V}\!\left(R^\top (k_x, k_y, 0)^\top\right).$$
 
-$$\widehat{P_R V}(k_x, k_y) = \hat{V}\!\left(R^\top (k_x, k_y, 0)^\top\right)$$
+It is a one-line proof once you write both transforms out, and it is worth doing
+rather than reading, because the whole of cryo-EM reconstruction is this
+statement.
 
-The proof is two lines: projecting along $z$ in real space is evaluating at
-$k_z = 0$ in Fourier space, because
-$\int V(x,y,z)\,dz = \hat{V}\text{-transform evaluated with }k_z = 0$ along that
-axis.
+> **Derivation (Fourier slice theorem):** Take $R = I$ without loss of generality (rotating $V$ rotates $\hat V$ the same way). The projection along $z$ is $p(x,y) = \int V(x,y,z)\,dz$. Its 2-D transform is
+> $$\hat p(k_x,k_y) = \iint p(x,y)\,e^{-2\pi i (k_x x + k_y y)}\,dx\,dy = \iiint V(x,y,z)\,e^{-2\pi i (k_x x + k_y y)}\,dx\,dy\,dz.$$
+> Now write down the 3-D transform of $V$ and set $k_z = 0$:
+> $$\hat V(k_x,k_y,0) = \iiint V(x,y,z)\,e^{-2\pi i (k_x x + k_y y + 0\cdot z)}\,dx\,dy\,dz.$$
+> The two right-hand sides are **the same triple integral**, character for character, because $e^{-2\pi i \cdot 0 \cdot z} = 1$. So $\hat p(k_x,k_y) = \hat V(k_x,k_y,0)$, and the general $R$ follows by rotating coordinates.
+>
+> Note where the content is. Projection integrates away $z$; evaluating at $k_z = 0$ integrates away $z$ with a weight of exactly 1. **Losing a dimension in real space and sampling a plane in Fourier space are literally the same operation**, which is why no approximation enters anywhere and why the theorem holds for any $V$ with a transform at all.
 
 The consequence reframes the whole problem. Each particle image, once you know
 its orientation, gives you the values of $\hat{V}$ on one plane through the
@@ -123,9 +138,25 @@ The cost is that this conversion is frequency-dependent and oscillatory:
 
 $$\mathrm{CTF}(\mathbf{k}) = -\sqrt{1-A^2}\,\sin\chi(\mathbf{k}) - A\cos\chi(\mathbf{k}), \qquad \chi(\mathbf{k}) = \pi\lambda\,\Delta z\,|\mathbf{k}|^2 - \tfrac{\pi}{2}C_s\lambda^3|\mathbf{k}|^4$$
 
-with $\lambda$ the electron wavelength (about 0.0197 Å at 300 kV), $\Delta z$ the
-defocus, $C_s$ the spherical aberration, and $A$ the fractional amplitude
-contrast (typically 0.07–0.10).
+with $\lambda$ the electron wavelength (0.0197 Å at 300 kV, from the
+relativistic de Broglie relation), $\Delta z$ the defocus, $C_s$ the spherical
+aberration (about 2.7 mm on a Titan Krios), and $A$ the fractional amplitude
+contrast (typically 0.07–0.10). $\chi$ is the **wave aberration function**: the
+phase, in radians, that the lens adds to a ray leaving the specimen at spatial
+frequency $|\mathbf{k}|$ relative to one leaving along the axis.
+
+Where does the first zero sit, and what sets it? That one number is the whole
+practical content of the formula — it is the frequency above which the image
+starts recording with alternating sign. Try to get it from $\chi$ before opening
+the box; you only need to ask when $\sin\chi$ first vanishes.
+
+> **Derivation (the first CTF zero, and why Scherzer defocus is not what cryo-EM uses):** Set $A = 0$ and ignore the $C_s$ term for a moment, so $\mathrm{CTF} \propto \sin\chi$ with $\chi = \pi\lambda\Delta z\,k^2$. The transfer is zero when $\chi = \pi$ (the $\chi = 0$ crossing at $k=0$ is the DC term), so
+> $$\pi\lambda\,\Delta z\,k^2 = \pi \;\;\Longrightarrow\;\; k = \frac{1}{\sqrt{\lambda\,\Delta z}} \;\;\Longrightarrow\;\; d = \frac{1}{k} = \sqrt{\lambda\,\Delta z}.$$
+> At 300 kV, $\lambda = 0.0197$ Å. A 1 µm defocus is $10^4$ Å, so $d = \sqrt{0.0197 \times 10^4} = \sqrt{197} = 14.0$ Å. At 0.5 µm it is 9.9 Å, at 2 µm 19.9 Å, at 3 µm 24.3 Å. **Every frequency coarser than $d$ is transmitted with a single sign; beyond it the CTF oscillates**, and higher defocus pushes that boundary to coarser resolution — which is exactly the trade: more low-frequency contrast for an earlier onset of oscillation.
+>
+> *How much did dropping $C_s$ cost?* At $\Delta z = 1$ µm the full $\chi$ reaches $0.997\pi$ at the $C_s$-free zero, so the approximation is off by 0.3%. The $C_s$ term grows as $k^4$ against the defocus term's $k^2$, so it is 3% of the defocus term at 4 Å and 13% at 2 Å: negligible for locating the *first* zero at normal defocus, not negligible for the high-frequency zeros that matter at atomic resolution. That is why CTF-fitting software keeps the term even though hand calculations drop it.
+>
+> *The Scherzer condition, for contrast.* High-resolution electron microscopy picks the defocus that makes the $C_s$ term cancel the defocus term over the widest possible band, $\Delta z_{\text{Sch}} = \sqrt{1.5\,C_s\lambda}$. With $C_s = 2.7$ mm $= 2.7\times10^7$ Å, that is $\sqrt{1.5 \times 2.7\times10^7 \times 0.0197} = 893$ Å, or **0.09 µm**. Cryo-EM runs at 0.5–3 µm, five to thirty times further out. The reason is the one above: Scherzer optimises the *transfer band*, and cryo-EM needs the low-frequency contrast that lets you find a particle in a field of noise at all, and will pay for it with zeros it can fill in from other images.
 
 Two conventions to pin down before using this formula, both of which differ
 between software packages and cause sign errors that are hard to spot:
@@ -137,13 +168,22 @@ between software packages and cause sign errors that are hard to spot:
   transfer negative, which corresponds to protein appearing dark on a light
   background — the convention most cryo-EM images are displayed in.
 
-Note also that the equation as written has no **envelope**. Real transfer decays
-at high frequency from beam coherence, energy spread, specimen motion and
+**Definition (spatial frequency and resolution):** A spatial frequency
+$k$ has units of inverse length, and the resolution it corresponds to is simply
+$d = 1/k$. So "signal out to 3 Å" means "signal out to $k = 0.333$ Å⁻¹", and
+every statement in this module can be read in either language. Two conversions
+worth automating: a pixel size $p$ puts the Nyquist limit at $d = 2p$, and a
+$B$-factor envelope $\exp(-Bk^2/4)$ attenuates by $\exp(-B/4d^2)$ at
+resolution $d$.
+
+Note also that the CTF equation as written has no **envelope**. Real transfer
+decays at high frequency from beam coherence, energy spread, specimen motion and
 detector response, typically modelled as a Gaussian $\exp(-B k^2/4)$ in
-amplitude. The plots below show the bare oscillation, which is the right thing
-for seeing where the zeros are and the wrong thing for judging how much signal
-survives at high frequency — that is what the FSC curves later in this module
-are for.
+amplitude. The decay is severe where it matters: with $B = 100$ Å², amplitude is
+multiplied by 0.78 at 10 Å, 0.21 at 4 Å and 0.06 at 3 Å. The plots below show
+the bare oscillation, which is the right thing for seeing where the zeros are
+and the wrong thing for judging how much signal survives at high frequency —
+that is what the FSC curves in this module's theory notes are for.
 
 What this does to the data:
 
@@ -182,19 +222,26 @@ defocus varies across a micrograph and with the specimen's tilt.
 
 Concretely: at typical dose, the SNR of a single particle image is on the order
 of $0.01$–$0.1$ as a ratio of **powers** — signal variance over noise variance.
-In amplitude that is a factor of 3 to 10, not 10 to 100.
+Taking square roots, the corresponding **amplitude** SNR is 0.1–0.3, meaning the
+noise amplitude exceeds the signal amplitude by a factor of 3 to 10 — not by 10
+to 100, which is what the power figures look like if you forget to take the
+root.
 
-Fix that convention before doing any arithmetic here, because the two gain rules
-belong to different ones. Averaging $N$ aligned images multiplies the **power**
-SNR by $N$ and therefore the **amplitude** SNR by $\sqrt{N}$; both are correct,
-and quoting "SNR improves as $\sqrt{N}$" alongside "SNR is 0.01" silently mixes
-them. This track uses the power convention for stated SNR values and the
-$\sqrt{N}$ rule for gains, which is the usual practice in the field — so when you
-compute how many particles you need to reach a target, work in amplitude and
-square at the end. It is why datasets contain $10^5$–$10^6$ particles. It is also why 2-D classification — clustering
-particles by appearance and averaging within clusters — is the standard first
-look at a dataset: a class average of a thousand particles is the first point in
-the pipeline where you can see what the molecule looks like.
+**Pitfall:** Fix the power-versus-amplitude convention before doing any
+arithmetic here, because the two gain rules belong to different ones. Averaging
+$N$ aligned images multiplies the **power** SNR by $N$ and therefore the
+**amplitude** SNR by $\sqrt{N}$. Both statements are correct, and quoting "SNR
+improves as $\sqrt{N}$" alongside "SNR is 0.01" silently mixes them — the first
+is an amplitude rule and the second a power figure. This track states SNR values
+as powers and gains as $\sqrt{N}$, which is the field's usual practice, so to
+work out how many particles reach a target: convert both SNRs to amplitudes,
+take the ratio, and square it.
+
+That quadratic cost is why datasets contain $10^5$–$10^6$ particles. It is also
+why 2-D classification — clustering particles by appearance and averaging within
+clusters — is the standard first look at a dataset: a class average of a
+thousand particles is the first point in the pipeline where you can see what the
+molecule looks like.
 
 This is what all that averaging buys — a density map, which is the actual output
 of a reconstruction:

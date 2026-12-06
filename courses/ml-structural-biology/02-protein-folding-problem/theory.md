@@ -46,13 +46,22 @@ $\alpha_L$ rare for non-glycine residues. So call it $\sim 2$–$3$ effective
 backbone states per residue rather than a continuum. Side-chain rotamers add
 another factor of $\sim 3$ per residue for the residues that have them.
 
-For $L = 100$:
+Redo the count for $L = 100$ with those tighter numbers, letting about 80 of the
+100 residues carry a side chain with rotamers:
 
-$$N_{\text{backbone}} \approx 2.5^{100} \approx 10^{40}, \qquad N_{\text{all-atom}} \approx 10^{40} \times 3^{80} \approx 10^{78}.$$
+> **Derivation (tighter counts):** Backbone only, 2.5 states per residue:
+> $2.5^{100} = 10^{100\log_{10}2.5} = 10^{39.8} \approx 10^{40}$. Adding three
+> rotamers for each of 80 side chains multiplies by
+> $3^{80} = 10^{80\log_{10}3} = 10^{38.2}$, so
+>
+> $$N_{\text{backbone}} \approx 10^{40}, \qquad N_{\text{all-atom}} \approx 10^{40} \times 3^{80} \approx 10^{78}.$$
+>
+> At $10^{13}$ conformations per second even the smaller number needs
+> $10^{27}$ s, or about $3\times10^{19}$ years.
 
-Even the tightest reasonable bound leaves the exhaustive-search time absurd. The
-point of the exercise is that **no refinement of the counting rescues the flat
-landscape assumption**; only the landscape's shape can.
+**Key idea:** Even the tightest reasonable bound leaves the exhaustive-search
+time absurd. No refinement of the counting rescues the flat-landscape
+assumption; only the landscape's shape can.
 
 There is a modern echo worth noticing. When a design paper reports that it
 searched $10^{6}$ candidates out of $20^{60}$ possible sequences, the ratio is
@@ -82,8 +91,25 @@ They are drawn with conventions that are easy to misread.
   order of milliseconds, and a plain MD trajectory reaches microseconds.
 - **Populations follow the Boltzmann distribution.** Two states differing by
   $\Delta G$ have population ratio $e^{-\Delta G / RT}$. A state $2\,RT$ above the
-  minimum is populated at about 13%; at $5\,RT$, under 1%. This is the arithmetic
-  behind "the second conformation is real but you will not see it in a crystal".
+  minimum is populated at about 13% of the minimum's population; at $5\,RT$,
+  under 1%. This is the arithmetic behind "the second conformation is real but
+  you will not see it in a crystal".
+
+Both exponentials in that list are worth checking once, with $RT = 2.49$ kJ/mol
+at 300 K.
+
+> **Derivation (populations and rates from free energies):** Populations:
+> $e^{-2} = 0.135$ and $e^{-5} = 0.0067$, the 13% and "under 1%" above. (As a
+> fraction of a two-state system rather than a ratio, $2\,RT$ gives
+> $1/(1+e^{2}) = 12\%$.) Rates: in transition-state theory
+> $k = \kappa\,(k_BT/h)\,e^{-\Delta G^{\ddagger}/RT}$, so adding
+> $6$ kJ/mol of barrier multiplies the rate by $e^{-6/2.49} = e^{-2.4} \approx 1/11$.
+> With the Eyring prefactor $k_BT/h \approx 6\times10^{12}\ \text{s}^{-1}$ and
+> $\kappa = 1$, a $60$ kJ/mol barrier gives
+> $k \approx 6\times10^{12} \times e^{-24.1} \approx 2\times10^{2}\ \text{s}^{-1}$,
+> a timescale of about 5 ms. The prefactor is the soft part: for large
+> conformational changes the effective prefactor is usually much smaller than
+> $k_BT/h$, which only makes the process slower.
 
 ## Where the folding literature's language survives in ML papers
 

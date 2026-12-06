@@ -23,13 +23,16 @@ By the end of this module you should be able to:
 
 ## Continuous normalizing flows
 
-Define a time-dependent vector field $v_\theta(\mathbf{x}, t)$ and let it
-transport samples by an ODE:
+The idea is to generate by *transport*: move every point of a simple
+distribution along a smooth flow until the cloud as a whole looks like data.
 
-$$\frac{d\mathbf{x}_t}{dt} = v_\theta(\mathbf{x}_t, t), \qquad t \in [0,1]$$
-
-Start at $\mathbf{x}_0 \sim p_0$ (a simple prior), integrate to $t=1$, and you
-have a sample from the induced distribution $p_1$. Change the vector field and
+> **Definition (continuous normalizing flow):** A learned, time-dependent vector
+> field $v_\theta(\mathbf{x}, t)$ that transports samples by the ODE
+>
+> $$\frac{d\mathbf{x}_t}{dt} = v_\theta(\mathbf{x}_t, t), \qquad t \in [0,1].$$
+>
+> Start at $\mathbf{x}_0 \sim p_0$ (a simple prior), integrate to $t=1$, and you
+> have a sample from the induced distribution $p_1$. Change the vector field and
 you change $p_1$. This is a continuous normalizing flow, and it is extremely
 expressive: no invertibility constraint on any layer, because the ODE is
 invertible automatically by running it backwards.
@@ -64,9 +67,11 @@ $u_t(\mathbf{x}\mid\mathbf{x}_1)$. Then
 
 $$\mathcal{L}_{\text{CFM}} = \mathbb{E}_{t,\ \mathbf{x}_1 \sim p_{\text{data}},\ \mathbf{x} \sim p_t(\cdot\mid\mathbf{x}_1)}\left\|v_\theta(\mathbf{x},t) - u_t(\mathbf{x}\mid\mathbf{x}_1)\right\|^2$$
 
-and the theorem is that **$\mathcal{L}_{\text{CFM}}$ and $\mathcal{L}_{\text{FM}}$
-have the same gradients with respect to $\theta$.** Minimising the conditional
-objective learns the marginal vector field.
+**Theorem (conditional flow matching; Lipman et al. 2023):**
+$\mathcal{L}_{\text{CFM}}$ and $\mathcal{L}_{\text{FM}}$ differ by a constant
+independent of $\theta$, so they have the same gradients. Minimising the
+conditional objective learns the marginal vector field. (Derivation in the
+theory notes.)
 
 The reason is the same one that makes diffusion work: regressing on a random
 target whose conditional expectation is the true target recovers the true target,
@@ -75,10 +80,26 @@ random target is the noise; here it is the conditional velocity.
 
 ## The optimal-transport path
 
-The simplest useful choice of conditional path is a straight line. With
-$\mathbf{x}_0 \sim \mathcal{N}(0,I)$ and a data point $\mathbf{x}_1$:
+The simplest useful choice of conditional path is a straight line from a noise
+sample $\mathbf{x}_0 \sim \mathcal{N}(0,I)$ to a data point $\mathbf{x}_1$:
 
-$$\mathbf{x}_t = (1-t)\,\mathbf{x}_0 + t\,\mathbf{x}_1, \qquad u_t(\mathbf{x}\mid\mathbf{x}_1) = \mathbf{x}_1 - \mathbf{x}_0$$
+$$\mathbf{x}_t = (1-t)\,\mathbf{x}_0 + t\,\mathbf{x}_1.$$
+
+What velocity does a point on this path have? Differentiate before opening the
+box.
+
+> **Derivation (the straight-line target):** Holding the pair
+> $(\mathbf{x}_0, \mathbf{x}_1)$ fixed,
+> $\frac{d\mathbf{x}_t}{dt} = -\mathbf{x}_0 + \mathbf{x}_1$, so
+>
+> $$u_t(\mathbf{x}_t\mid\mathbf{x}_0, \mathbf{x}_1) = \mathbf{x}_1 - \mathbf{x}_0,$$
+>
+> the same at every $t$. (Strictly this conditions on the pair; Lipman et al.'s
+> version conditions on $\mathbf{x}_1$ alone and lets the path's width shrink to a
+> small $\sigma_{\min}$, which gives the same target as $\sigma_{\min} \to 0$.)
+> The network never sees the pair, only $\mathbf{x}_t$, so what it learns is the
+> average of $\mathbf{x}_1 - \mathbf{x}_0$ over all pairs whose lines pass through
+> that point at that time — the marginal field of the theorem above.
 
 The training target is a constant vector — the displacement from noise to data.
 The whole algorithm is:
@@ -116,8 +137,8 @@ that image: "an input embedding module very similar to AlphaFold's template
 embedding stack", prepended to the pairwise folding trunk. Feed a noisy structure
 through it and ask for the corresponding clean one, and you have a denoiser.
 
-Be precise about what is and is not reused here, because it is a point people get
-wrong. The template *idea* is reused; the template stack itself is not. The new
+**Pitfall:** Saying AlphaFlow "reuses the template stack". The template *idea*
+is reused; the template stack itself is not. The new
 embedding module has its own weights, and the whole model is then fine-tuned. The
 authors describe the result as a "thin wrapper" around a well-validated
 single-structure predictor — thin, but not zero.
@@ -170,9 +191,9 @@ corresponding MD.
 This is where the seminar discussion should go, because ensemble evaluation is
 genuinely hard and the field has not settled it.
 
-**Diversity alone is meaningless.** Any model can produce diverse output by adding
-noise. The claim must be that the *distribution* is right, not that the samples
-differ.
+**Pitfall:** Diversity alone is meaningless. Any model can produce diverse
+output by adding noise. The claim must be that the *distribution* is right, not
+that the samples differ.
 
 **The baselines that matter:**
 

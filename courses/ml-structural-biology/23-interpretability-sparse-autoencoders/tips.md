@@ -27,6 +27,8 @@ sits on this ladder is the whole skill.
 - Why is best-threshold F1 against annotations optimistic, and what baseline
   fixes it?
 - Why is causal intervention necessary given a good correlational match?
+- Why $\ell_1$ rather than $\ell_0$, and what artefact does that relaxation
+  introduce?
 
 ## Common traps
 
@@ -50,6 +52,8 @@ sits on this ladder is the whole skill.
 | SAE expansion factor | typically 8–32× |
 | Active features per residue ($\ell_0$) | order of tens |
 | Near-orthogonal directions in $\mathbb{R}^d$ | grows as $\exp(c\epsilon^2 d)$ |
+| InterPLM, features vs neurons | up to 2,548 interpretable features per layer across 143 Swiss-Prot concepts, against at most 46 interpretable neurons across 15 |
+| InterPLM training data | SAEs on layers 1–6 of ESM-2-8M, 5 M UniRef50 sequences |
 
 ## Productive extension
 

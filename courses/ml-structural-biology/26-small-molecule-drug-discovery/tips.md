@@ -25,7 +25,10 @@ catches nearly every overstated claim in this area.
 - What two things did the PoseBusters analysis find?
 - Why is binding-site leakage worse than fold leakage?
 - What is the decoy problem in virtual screening benchmarks?
-- What accuracy does free energy perturbation achieve, at what cost?
+- What accuracy does free energy perturbation achieve, at what cost, and what
+  factor in $K_D$ does that correspond to?
+- Why does a scoring function's error cancel in pose ranking but not in affinity
+  prediction?
 
 ## Common traps
 
@@ -47,8 +50,10 @@ catches nearly every overstated claim in this area.
 |---|---|
 | Pose success criterion | RMSD $\le 2$ Å, and PoseBusters-valid |
 | Classical docking pose success | ~50–70%, regime-dependent |
-| Docking score vs affinity correlation | weak, often $R^2 < 0.5$ |
-| FEP accuracy | ~1 kcal/mol on congeneric series |
+| PoseBusters headline | Vina 58%, GOLD 55%, DiffDock 12% (RMSD $\le 2$ Å and PB-valid) |
+| Docking score vs affinity correlation | weak, typically $R^2 \lesssim 0.3$ across a series, near zero on hard cases |
+| FEP accuracy | ~1–1.5 kcal/mol on congeneric series (RMSE 0.9–1.4 in large validations) |
+| 1 kcal/mol of energy error | factor 5.4 in $K_D$ at 298 K |
 | FEP cost | GPU-hours to GPU-days per compound pair |
 | Ligand pose manifold | $\mathbb{R}^3 \times SO(3) \times \mathbb{T}^m$, $m \lesssim 10$ |
 | Screening library sizes | $10^6$–$10^9$ compounds |

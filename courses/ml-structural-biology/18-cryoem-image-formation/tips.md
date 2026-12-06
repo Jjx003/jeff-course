@@ -19,7 +19,10 @@ module 21 makes them automatic.
 - State the Fourier slice theorem and give its one-line proof.
 - Why is defocus deliberate rather than a defect?
 - What happens to information at a CTF zero, and how is that addressed?
-- What is the SNR of a single particle image, and how does averaging help?
+- What is the SNR of a single particle image, how does averaging help, and which
+  of the two gain rules goes with which convention?
+- Why does cryo-EM defocus 5 to 30 times further out than the Scherzer
+  condition?
 - List the unknowns per particle in the joint estimation problem.
 - What is the difference between compositional and continuous conformational
   heterogeneity?
@@ -52,7 +55,11 @@ module 21 makes them automatic.
 | Electron wavelength at 300 kV | 0.0197 Å |
 | Typical defocus range | 0.5–3 µm |
 | Amplitude contrast | 0.07–0.10 |
-| First CTF zero | $\sqrt{\lambda \Delta z}$ |
+| Spherical aberration, Titan Krios | $C_s \approx 2.7$ mm |
+| 4 Å critical exposure | ~5 e⁻/Å² (Grant & Grigorieff 2015) |
+| First CTF zero | $d = \sqrt{\lambda \Delta z}$ — 10 Å at 0.5 µm, 14 Å at 1 µm, 24 Å at 3 µm |
+| Scherzer defocus, by contrast | $\sqrt{1.5 C_s \lambda} = 0.09$ µm — 5–30x below what cryo-EM uses |
+| Resolution and spatial frequency | $d = 1/k$ |
 | Nyquist resolution | $2 \times$ pixel size |
 | Box size rule of thumb | 1.5–2× particle diameter |
 

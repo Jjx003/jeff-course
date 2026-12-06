@@ -71,9 +71,14 @@ gaps sit, and how conservation varies along the chain.
 | MSA representation $\mathbf{m}$ | $(s, L, c_m = 256)$ | one feature vector per (sequence, residue) |
 | Pair representation $\mathbf{z}$ | $(L, L, c_z = 128)$ | one feature vector per residue pair |
 
-The pair representation is the load-bearing object. It is where geometry lives:
-by the end of the Evoformer it encodes, implicitly, the distances and relative
-orientations of every residue pair. It is also the direct descendant of the
+Here $s$ is the number of MSA sequences in the working set and $L$ the chain
+length.
+
+**Key idea:** The pair representation is the load-bearing object. It is where
+geometry lives: by the end of the Evoformer it encodes, implicitly, the
+distances and relative orientations of every residue pair.
+
+It is also the direct descendant of the
 distogram and the DCA coupling matrix from module 5 — the same $L \times L$ shape,
 but with a learned 128-dimensional vector per entry instead of a hand-chosen
 scalar or distance histogram.
@@ -134,9 +139,25 @@ embeddable in three dimensions — a strong constraint that eliminates almost al
 of the space. Triangle updates give the network a mechanism to propagate
 information along these constraints without ever computing coordinates.
 
-The cost is $O(L^3 c_z)$, which dominates the Evoformer for long sequences. This
-single term is why AlphaFold2 memory grows so quickly with length and why every
-AF-class model since has spent engineering effort here.
+That expressiveness has a price you can read straight off the update formula.
+Count the work before opening the box.
+
+> **Derivation (the cubic cost):** There are $L^2$ edges $(i,j)$. Each update
+> sums over $L$ intermediates $k$, and each term is an elementwise product of two
+> $c_z$-vectors, so one triangle multiplicative update costs
+>
+> $$L^2 \times L \times c_z = L^3 c_z\ \text{multiply-adds}.$$
+>
+> Triangle attention has the same shape: for each of the $L$ rows, an
+> $L \times L$ attention over $(j,k)$ with per-head width $c$. At $L = 384$ and
+> $c_z = 128$ that is $384^3 \times 128 \approx 7.2\times10^9$ multiply-adds
+> (about 14.5 GFLOP) per update; at $L = 1{,}500$ it is
+> $(1500/384)^3 \approx 60$ times larger.
+
+The $O(L^3 c_z)$ term dominates the Evoformer for long sequences. It is why
+AlphaFold2's cost grows so quickly with length — together with the $L^2$
+activations the triangle operations keep around — and why every AF-class model
+since has spent engineering effort here.
 
 ![Two plots: pair-tensor memory in megabytes against chain length on log axes, with a line for one tensor and a line for one retained copy per block, and a bar chart comparing quadratic memory growth with cubic triangle-update growth relative to a 300-residue chain](/courses/ml-structural-biology/06-evoformer-cost.svg)
 
@@ -180,10 +201,27 @@ IPA is attention with three additive contributions to the logits:
 
 $$a_{ij} \propto \underbrace{\frac{q_i^\top k_j}{\sqrt{c}}}_{\text{content}} + \underbrace{b(\mathbf{z}_{ij})}_{\text{pair}} - \underbrace{\frac{\gamma}{2}\sum_p \left\| T_i \circ \vec{q}_i^{\,p} - T_j \circ \vec{k}_j^{\,p} \right\|^2}_{\text{geometry}}$$
 
-The geometric term is invariant to any global rigid motion, because applying the
-same transform to all frames leaves the pairwise distances unchanged. So the
-attention weights are invariant, the frame updates are equivariant, and the
-whole module respects SE(3) by construction rather than by augmentation.
+Here $T_i = (R_i, t_i)$ is residue $i$'s frame, $T_i \circ \vec{q}$ maps a point
+from local to global coordinates, $\vec{q}_i^{\,p}$ and $\vec{k}_j^{\,p}$ are the
+$p$-th query and key points, and $\gamma$ is a learned per-head weight. Why is the
+geometric term unchanged when the whole molecule is moved?
+
+> **Derivation (IPA's invariance):** Move the molecule by a global rigid motion
+> $G$, so every frame becomes $G \circ T_i$. The points the network emits are in
+> local coordinates and do not change, so each global point becomes
+> $G \circ T_i \circ \vec{q}_i^{\,p}$. A rigid motion preserves distances:
+>
+> $$\left\| G \circ T_i \circ \vec{q}_i^{\,p} - G \circ T_j \circ \vec{k}_j^{\,p} \right\| = \left\| T_i \circ \vec{q}_i^{\,p} - T_j \circ \vec{k}_j^{\,p} \right\|.$$
+>
+> The content and pair terms never saw coordinates at all. So every logit, hence
+> every attention weight, is unchanged; and because the update to each frame is
+> computed in that frame's own local coordinates and then composed with it, the
+> updated frames move with $G$ — equivariance.
+
+So the attention weights are invariant, the frame updates are equivariant, and
+the whole module respects SE(3) by construction rather than by augmentation. (A
+mirror reflection also preserves distances, but it is not a proper rigid motion
+and cannot be written as a frame; theory notes, "Chirality".)
 
 Conceptually IPA is a message-passing scheme in which residues communicate about
 where they are relative to each other, in a way that does not depend on where the
@@ -194,14 +232,15 @@ whole molecule sits.
 The Frame Aligned Point Error is the loss on coordinates, and it is more
 carefully designed than it first appears.
 
-For every ordered pair of a frame $i$ and an atom $j$: express the predicted atom
-position in frame $i$'s local coordinates, do the same for the true atom in the
-true frame $i$, and measure the distance. Then average over all $(i,j)$ pairs,
-with a clamp:
+> **Definition (FAPE):** For every ordered pair of a frame $i$ and an atom $j$,
+> express the predicted atom position $\vec{x}_j$ in the predicted frame $T_i$'s
+> local coordinates, do the same for the true atom $\hat{\vec{x}}_j$ in the true
+> frame $\hat{T}_i$, and measure the distance. Average over all pairs, with a
+> clamp:
+>
+> $$\mathcal{L}_{\text{FAPE}} = \frac{1}{Z}\cdot\frac{1}{N_{\text{frames}} N_{\text{atoms}}} \sum_{i,j} \min\left( d_{\text{clamp}},\ \left\| T_i^{-1} \circ \vec{x}_j - \hat{T}_i^{-1} \circ \hat{\vec{x}}_j \right\| \right)$$
 
-$$\mathcal{L}_{\text{FAPE}} = \frac{1}{Z}\cdot\frac{1}{N_{\text{frames}} N_{\text{atoms}}} \sum_{i,j} \min\left( d_{\text{clamp}},\ \left\| T_i^{-1} \circ \vec{x}_j - \hat{T}_i^{-1} \circ \hat{\vec{x}}_j \right\| \right)$$
-
-with $d_{\text{clamp}} = 10$ Å — applied to backbone frames in 90% of
+Here $d_{\text{clamp}} = 10$ Å — applied to backbone frames in 90% of
 mini-batches and to side chains always — and $Z = 10$ Å, a length-scale
 normaliser that makes the loss dimensionless so it can be summed against the
 cross-entropy terms with fixed weights. The $Z$ is easy to drop when quoting the
@@ -230,9 +269,9 @@ the outputs of each pass (the pair representation, the single representation, an
 the predicted $C_\beta$ coordinates) added into the inputs of the next. Gradients
 are taken only through the final pass, so the memory cost is one pass, not four.
 
-The off-by-one is worth nailing down, because the paper's own figure says
-"Recycling (three times)" and the code says `num_recycle = 3`. Three *recyclings*
-means one initial pass plus three more: `Ncycle = 4` in Algorithm 2. You can read
+**Pitfall:** The off-by-one. The paper's own figure says "Recycling (three
+times)" and the code says `num_recycle = 3`. Three *recyclings* means one
+initial pass plus three more: `Ncycle = 4` in Algorithm 2. You can read
 the four straight off Figure 4b, whose x-axis runs over 192 Evoformer blocks —
 48 blocks, four times through.
 
@@ -316,9 +355,10 @@ ways of extracting more from unlabelled sequence, which is what the authors
 themselves conclude. Notice that the honest version of the data reading is *not*
 "the MSA is the biggest term" — Figure 4a does not say that.
 
-One caution the authors raise and that transfers to any ablation study you read:
-components with overlapping roles can each look optional alone and be essential
-together. The IPA-and-recycling pair is the paper's own dramatic example.
+**Pitfall:** A caution the authors raise that transfers to any ablation study
+you read: components with overlapping roles can each look optional alone and be
+essential together. The IPA-and-recycling pair is the paper's own dramatic
+example.
 
 Module 7 provides evidence for both sides. AlphaFold3 dropped IPA and the
 equivariant decoder and got better; it kept the pair representation and the
@@ -365,11 +405,36 @@ structure are aligned on residue $i$. It is the *relative* confidence, and it is
 the only way to answer "are these two domains correctly positioned with respect
 to each other?"
 
-The distinction matters constantly in practice: a two-domain protein can have
-pLDDT above 90 everywhere and a PAE matrix showing two confident blocks with high
-error between them. Both domains are right; their relative arrangement is
-unknown. Anyone using predicted structures for interface analysis needs PAE, and
-the ipTM score used to screen predicted complexes is derived from it.
+Both heads are easier to trust once you know what they compute. Neither
+outputs a number directly; each predicts a *distribution* over binned errors,
+and the confidence is that distribution's mean.
+
+> **Derivation (what the confidence heads compute):** **pLDDT.** For residue $i$
+> the head outputs probabilities $p_i(b)$ over 50 bins of lDDT-C$\alpha$, each
+> 2 points wide with centres $v_b = 1, 3, \dots, 99$. Training uses
+> cross-entropy against the *realised* lDDT-C$\alpha$ of the model's own
+> prediction, and the reported score is the expectation
+> $\mathrm{pLDDT}_i = \sum_b p_i(b)\,v_b$.
+>
+> **PAE.** Define the aligned error exactly as in FAPE: put residue $j$'s
+> $C_\alpha$ into residue $i$'s frame in both prediction and truth,
+> $e_{ij} = \| T_i^{-1}\circ\vec{x}_j - \hat{T}_i^{-1}\circ\hat{\vec{x}}_j \|$.
+> The head predicts a distribution $p_{ij}(b)$ over 64 bins of $e_{ij}$, 0.5 Å
+> wide, and $\mathrm{PAE}_{ij} = \sum_b p_{ij}(b)\,c_b$ with $c_b$ the bin
+> centres. It is not symmetric: aligning on $i$ and reading $j$ is a different
+> question from the reverse.
+>
+> **pTM** reuses the same distribution. Pass each possible error through the
+> TM-score kernel $f(e) = 1/(1 + (e/d_0)^2)$ (module 8), average over $j$, and
+> take the best alignment frame:
+> $\mathrm{pTM} = \max_i \frac{1}{L}\sum_j \sum_b p_{ij}(b)\,f(c_b)$.
+> ipTM restricts $j$ to residues on other chains than $i$, which is why it
+> scores interfaces.
+
+**Pitfall:** Reading high pLDDT as a correct arrangement. A two-domain protein
+can have pLDDT above 90 everywhere and a PAE matrix showing two confident blocks
+with high error between them. Both domains are right; their relative arrangement
+is unknown. Anyone using predicted structures for interface analysis needs PAE.
 
 ## Recap
 

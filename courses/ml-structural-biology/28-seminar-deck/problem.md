@@ -1,6 +1,6 @@
 # Deck: the whole seminar
 
-Fifty-nine cards spanning modules 11–27 — generative modelling, design, cryo-EM,
+Sixty cards spanning modules 11–27 — generative modelling, design, cryo-EM,
 language models, physics, drug discovery, and agents. Together with the
 structure-prediction deck in module 10, this covers the facts the track expects
 you to carry.

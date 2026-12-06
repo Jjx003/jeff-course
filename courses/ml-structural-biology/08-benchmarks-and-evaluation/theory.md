@@ -4,15 +4,23 @@ TM-score's normalisation constant
 
 $$d_0(L) = 1.24 \sqrt[3]{L - 15} - 1.8$$
 
-is not arbitrary. It was fitted so that the expected TM-score between two
-*randomly related* structures is approximately constant — about 0.17 — regardless
-of length.
+is not arbitrary. Zhang and Skolnick (2004) fitted it so that the expected
+TM-score between two *randomly related* structures is approximately constant —
+about 0.17 — regardless of length. Why should the length dependence be a cube
+root?
 
-The reasoning: a globular protein of $L$ residues has radius of gyration scaling
-roughly as $L^{1/3}$, since volume is proportional to mass. So the typical
-distance between corresponding residues of two unrelated structures of that
-length also scales as $L^{1/3}$. Making the score's decay length scale the same
-way makes the random baseline flat.
+> **Derivation (the cube-root scaling):** A globular protein is compact, so its
+> volume is proportional to its mass, hence to $L$. A radius — the radius of
+> gyration $R_g$ in particular — therefore scales as $L^{1/3}$. Superpose two
+> unrelated structures of the same length and the typical deviation between
+> corresponding residues is a fraction of the molecule's size, so it too scales
+> as $L^{1/3}$. Each residue contributes $1/(1+(d_i/d_0)^2)$, which depends only
+> on the ratio $d_i/d_0$. If $d_0 \propto L^{1/3}$ as well, that ratio — and so
+> the average contribution of a random pair — stops depending on $L$. The
+> constants $1.24$, $-15$ and $-1.8$ are the fit that makes the small-$L$ end
+> behave; the $L^{1/3}$ is the physics. Check the values:
+> $d_0(50) = 1.24 \times 35^{1/3} - 1.8 = 1.24 \times 3.27 - 1.8 \approx 2.3$ Å
+> and $d_0(500) = 1.24 \times 485^{1/3} - 1.8 = 1.24 \times 7.86 - 1.8 \approx 7.9$ Å.
 
 Two consequences:
 
@@ -37,10 +45,16 @@ Take a reference structure and a model. For the reference:
    count $C_t$.
 3. $\mathrm{lDDT} = \frac{100}{4} \sum_t \frac{C_t}{M}$.
 
-Worked example: $M = 10{,}000$ pairs, with $C_{0.5} = 6{,}000$,
-$C_1 = 8{,}000$, $C_2 = 9{,}200$, $C_4 = 9{,}800$. Then
+Try it on $M = 10{,}000$ pairs, with $C_{0.5} = 6{,}000$, $C_1 = 8{,}000$,
+$C_2 = 9{,}200$, $C_4 = 9{,}800$:
 
-$$\mathrm{lDDT} = \frac{100}{4}\left(0.60 + 0.80 + 0.92 + 0.98\right) = \frac{100 \times 3.30}{4} = 82.5.$$
+> **Answer (lDDT from counts):** The preserved fractions are 0.60, 0.80, 0.92 and
+> 0.98, so
+>
+> $$\mathrm{lDDT} = \frac{100}{4}\left(0.60 + 0.80 + 0.92 + 0.98\right) = \frac{100 \times 3.30}{4} = 82.5.$$
+>
+> Notice the tightest threshold costs the most: 40% of distances are off by more
+> than 0.5 Å, and that single term pulls the score down by 10 points.
 
 The per-residue version restricts $\mathcal{P}$ to pairs involving atoms of that
 residue, which is what pLDDT predicts.
@@ -64,11 +78,13 @@ positional uncertainty of a few tenths of an Ångström in the core and more tha
 1 Å in flexible loops, side-chain rotamers that may be modelled in the wrong
 alternate conformation, and a specific conformation shaped by crystal packing.
 Two independent determinations of the same protein by different groups do not
-agree at 100 lDDT — the folklore figure is somewhere in the 90s, and it is
-folklore: it is widely repeated in this field without a primary measurement
-behind it. Treat the direction as solid and the number as unsourced, and if you
-need it for an argument, measure it yourself on PDB pairs of the same sequence
-from different depositors.
+agree at 100 lDDT.
+
+**Pitfall:** The folklore figure for that agreement is "somewhere in the 90s",
+and it is folklore: it is widely repeated in this field without a primary
+measurement behind it. Treat the direction as solid and the number as
+unsourced, and if you need it for an argument, measure it yourself on PDB pairs
+of the same sequence from different depositors.
 
 So a paper improving median lDDT from 92 to 93 is reporting a real number that
 may or may not correspond to a real improvement in physical accuracy. The honest
@@ -120,9 +136,8 @@ GDT points between mid-ranked groups are frequently not significant. Its value i
 that the hard cases are deliberately included and the blindness is airtight.
 CAMEO's value is the sample size and the ability to see trends over time.
 
-For the seminar, the pairing to remember is that **CASP tells you about the
-frontier and CAMEO tells you about the typical case**, and a method can look very
-different in the two.
+**Key idea:** CASP tells you about the frontier and CAMEO tells you about the
+typical case, and a method can look very different in the two.
 
 ## A note on wet-lab validation as a metric
 

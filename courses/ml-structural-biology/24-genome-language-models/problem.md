@@ -47,8 +47,13 @@ because the interesting genomic phenomena are the long-range ones. An enhancer
 can sit hundreds of kilobases from the gene it regulates. Modelling that
 relationship requires holding both in context.
 
-So genome models need context lengths in the $10^5$–$10^6$ range as a matter of
-biology, not of convenience.
+**Key idea:** The context length is set by the biology, not by the engineering.
+Protein language models got away with short contexts because a protein *is* a
+short sequence; a genome model that cannot hold a megabase cannot see the
+relationship a megabase-distant enhancer has to its gene, and therefore cannot
+represent regulation at all. That is why context length is the architectural
+question in this module rather than a tuning detail — $10^5$–$10^6$ tokens is a
+requirement handed down by the object being modelled.
 
 ![Ribbon rendering of a B-form DNA dodecamer duplex, two antiparallel sugar-phosphate backbones in green and blue winding around each other with the base pairs drawn as flat blocks stacked between them](/courses/ml-structural-biology/struct-bdna-dodecamer-1bna.png)
 
@@ -97,11 +102,18 @@ underlying trade-off is the same.
 
 ## Evo 2's scale and results
 
-**Training data.** OpenGenome2, roughly 9.3 trillion nucleotides spanning
-bacteria, archaea, eukaryotes and phage. The *dataset* is 9.3 T nt; the models
-were trained on **8.8 trillion tokens** of it, so the two figures are not
-interchangeable even though tokens are single nucleotides here — genuinely all domains of life, which is
-the paper's title claim and a real departure from Evo 1's prokaryotic focus.
+**Training data.** OpenGenome2, about **8.8 trillion base pairs** spanning
+bacteria, archaea, eukaryotes and phage — genuinely all domains of life, which
+is the paper's title claim and a real departure from Evo 1's prokaryotic focus.
+
+Note the two figures and keep them straight, because they are easy to swap: the
+*dataset* is 8.8 T bp, and the models were trained on **more than 9.3 trillion
+tokens** — more tokens than the dataset has nucleotides. The excess is not a
+typo and not a tokenizer artefact (tokens are single nucleotides here); it comes
+from the two-phase training schedule, a short-context pretraining pass followed
+by a long-context extension pass, which sees some of the corpus more than once.
+Dataset size and token budget are different quantities and neither substitutes
+for the other.
 
 **Models.** 7 billion and 40 billion parameters, with context up to 1 million
 tokens.
@@ -117,19 +129,25 @@ the majority of what genome-wide association studies find and cannot interpret.
 **Interpretability.** Sparse autoencoders applied to Evo 2's activations, exactly
 the method from module 23, recover features corresponding to biological elements
 — exon–intron boundaries, transcription factor binding motifs, and, notably,
-features tracking protein secondary structure. A DNA model that has learned about
-$\alpha$-helices is a striking result: the model was never shown a protein, let
-alone a structure, and the information had to be inferred from codon statistics
-in coding regions.
+features tracking protein secondary structure. A DNA model that has learned
+something about protein secondary structure is a striking result: the model was
+never shown a protein, let alone a structure, and the information had to be
+inferred from codon statistics in coding regions. (The paper describes these as
+protein-structure features; be careful not to upgrade that into a claim about
+specific named elements, which is more than the published evidence states.)
 
 **Generation.** Sequences at genome scale — mitochondrial genomes, minimal
 bacterial genomes, and yeast chromosome-scale sequences — with plausible gene
 content and organisation.
 
 **Inference-time guidance.** Generation steered by an external predictor, in the
-paper's case to design sequences with specified epigenomic properties. This is the
-guidance pattern from module 12 in a sequence setting: an external scorer shapes
-generation without retraining.
+paper's case to design sequences with specified epigenomic properties. This is
+the guidance pattern from module 12 in a sequence setting: an external scorer
+shapes generation without retraining. Note that these designs were *tested* —
+the Nature version reports experimentally validated chromatin accessibility
+patterns for sequences generated under predictor guidance with inference-time
+search. That matters for the argument in the next section, where the key
+distinction turns out to be which generation result you are talking about.
 
 ## What genome-scale generation demonstrates
 
@@ -141,9 +159,16 @@ plausible arrangements, appropriate density of coding regions, recognisable
 regulatory structure, plausible codon usage. That is a real and non-trivial
 capability, and it is not something you could get from a short-context model.
 
-**What it does not show.** That the generated sequence would function. Sequence
-plausibility and biological viability are different properties, and the Evo 2
-paper's generation results speak only to the first.
+**What it does not show.** That the generated sequence would function.
+
+**Pitfall:** Sequence plausibility and biological viability are different
+properties, and the *genome-scale* generation results speak only to the first —
+no generated mitochondrial, minimal-bacterial or yeast-chromosome sequence has
+been synthesised and booted. Be precise about which result you are discussing,
+because the same paper's shorter epigenome-guided designs *were* synthesised and
+assayed. "Evo 2's generated sequences were never tested" is now false as a blanket
+statement and true of the genome-scale ones, and a seminar that blurs the two
+will be corrected from the floor.
 
 The right comparison is Craig Venter's synthetic cell work, where a minimal
 bacterial genome was designed, chemically synthesised, and booted in a host cell —
@@ -160,14 +185,18 @@ candidate sequences worth testing.
 That last sentence is not the end of the story, and the update is instructive
 about how fast this particular gap can close.
 
-In September 2025, Hie's group and collaborators used Evo 1 and Evo 2 to generate
+King et al. — Hie's group and collaborators — used Evo 1 and Evo 2 to generate
 whole bacteriophage genomes on a ΦX174 template, chemically synthesised the
-candidates, and transfected them into *E. coli*. Of roughly 302 designs, **16
-produced viable, propagating phage**, some replicating substantially faster than
-the natural template; cryo-EM showed one using an evolutionarily distant
-packaging protein, and a cocktail of the designs overcame ΦX174 resistance in
-three bacterial strains. Published as *Generative design of bacteriophages with
-genome language models* (Science, doi `10.1126/science.aec2657`).
+candidates, and transfected them into *E. coli*. Of roughly 300 synthesised
+designs, **16 produced viable, propagating phage** (about 5%), some replicating
+substantially faster than the natural template; cryo-EM showed one using an
+evolutionarily distant packaging protein, and a cocktail of the designs cleared
+ΦX174-resistant *E. coli* where a cocktail of natural phages did not. First
+posted as a preprint in September 2025 and published in August 2026 as
+*Generative design of bacteriophages with genome language models*, Science 393,
+eaec2657 (2026) — note the gap between those two dates, because citing the
+preprint date as the publication year is exactly the error this section is about
+to warn you against.
 
 So the honest position as of now is narrower and more interesting than "untested":
 
@@ -181,11 +210,13 @@ Note also what the 5% tells you: the model is a *candidate generator*, and the
 selection is done by the wet lab. That is a real and useful capability, and it is
 still not the same thing as designing a genome that works.
 
-Two lessons worth carrying out of this. First, "no one has tested it yet" is the
-most perishable kind of claim in a fast-moving field — it is a statement about
-the calendar, not about the method, and it should always be dated. Second, when
-the test does arrive, read what was actually tested: a templated 5 kb phage is
-enormous evidence about phages and weak evidence about chromosomes.
+**Key idea:** Two lessons, and they are both about how to date a claim. "No one
+has tested it yet" is the most perishable kind of statement in a fast-moving
+field — it is a fact about the calendar, not about the method, so it should
+always carry a date and should be re-checked before you repeat it. And when the
+test does arrive, read what was actually tested: a templated 5 kb phage is
+enormous evidence about phages and weak evidence about chromosomes. Both lessons
+generalise to every "current state of the art" claim in this track.
 
 ## Biosecurity
 
@@ -225,8 +256,9 @@ capability boundary most clearly.
   few attention layers gives cheap long-range mixing plus precise retrieval.
 - Single-nucleotide resolution is required for variant effect prediction and
   costs sequence length, which the architecture must absorb.
-- Evo 2: 7B and 40B parameters, an OpenGenome2 corpus of ~9.3 trillion nucleotides
-  across all domains with ~8.8 trillion tokens trained on,
+- Evo 2: 7B and 40B parameters, an OpenGenome2 corpus of ~8.8 trillion base pairs
+  across all domains, trained on more than 9.3 trillion tokens across two
+  training phases,
   1M-token context, zero-shot variant effects including non-coding regions,
   SAE-recovered biological features, genome-scale generation, and inference-time
   guidance.

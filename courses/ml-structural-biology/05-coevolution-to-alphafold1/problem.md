@@ -50,6 +50,33 @@ apart. Coupling is transitive through $k$, so $i$ and $j$ will show substantial
 mutual information anyway. In a protein with a well-connected core, this chaining
 produces far more spurious high-MI pairs than true ones.
 
+You can see both the problem and its cure in the smallest possible example:
+three positions in a chain $i - k - j$, with real couplings only along the two
+edges. Model each column as a standardised Gaussian variable — a continuous
+stand-in for amino-acid identity — so everything is computable by hand.
+
+> **Derivation (indirect correlation, and how a global model removes it):** Let
+> the two true contacts each have correlation $\rho_{ik} = \rho_{kj} = 0.6$, and
+> let $i$ and $j$ interact only through $k$. Then $i$ and $j$ inherit a
+> correlation $\rho_{ij} = \rho_{ik}\rho_{kj} = 0.36$. For Gaussian variables
+> $\mathrm{MI} = -\tfrac12\ln(1-\rho^2)$, so
+>
+> $$\mathrm{MI}_{ik} = -\tfrac12\ln(0.64) = 0.22\ \text{nats}, \qquad \mathrm{MI}_{ij} = -\tfrac12\ln(1-0.1296) = 0.07\ \text{nats}.$$
+>
+> The non-contact scores a third of a true contact. With a dozen such paths
+> through a protein core, spurious pairs outrank real ones.
+>
+> Now fit a *joint* model instead. For a Gaussian the analogue of the Potts
+> couplings is the inverse covariance (precision) matrix, and inverting
+>
+> $$C = \begin{pmatrix} 1 & 0.6 & 0.36 \\ 0.6 & 1 & 0.6 \\ 0.36 & 0.6 & 1 \end{pmatrix} \quad\text{gives}\quad C^{-1} = \begin{pmatrix} 1.5625 & -0.9375 & 0 \\ -0.9375 & 2.125 & -0.9375 \\ 0 & -0.9375 & 1.5625 \end{pmatrix}.$$
+>
+> The $(i,j)$ entry is exactly zero: once $k$ is accounted for, $i$ and $j$ carry
+> no information about each other. Mean-field DCA does precisely this — it
+> estimates $J_{ij} \approx -(C^{-1})_{ij}$ from the alignment's covariance
+> matrix — which is why it separates direct from indirect coupling and raw MI
+> cannot.
+
 **Direct-coupling analysis (DCA)** solves this with a global statistical model
 instead of pairwise statistics. Fit a Potts model — a Markov random field over
 the sequence:
@@ -79,8 +106,9 @@ with shallow alignments got nothing, and that limitation defined the field's
 difficulty distribution until protein language models (module 22) attacked it
 from a different direction.
 
-Be careful with the symbol. In the primary literature the $5L$ rule of thumb is
-usually quoted against the **raw** number of aligned sequences, while $N_{\text{eff}}$
+**Pitfall:** Confusing the two sequence counts. In the primary literature the
+$5L$ rule of thumb is usually quoted against the **raw** number of aligned
+sequences, while $N_{\text{eff}}$
 — the reweighted count, which downweights near-identical homologs by cluster size
 — is strictly smaller, sometimes by an order of magnitude for a redundantly
 sampled family. The two are routinely conflated, including in this track's drill,
@@ -89,7 +117,23 @@ a paper means: $5L$ raw sequences from a redundant family can be worth far less
 than $5L$ effective ones.
 
 It is worth seeing where that depth requirement comes from, because it is not a
-tuning constant — it is parameter counting.
+tuning constant — it is parameter counting. Before opening the box, count the
+Potts model's parameters for $q = 21$ states (20 amino acids plus a gap) and
+compare them with the number of residues an alignment of $N$ sequences supplies.
+
+> **Derivation (why the depth requirement grows with length):** Fields contribute
+> $Lq$ parameters and couplings $\binom{L}{2}q^2$. At $L = 300$ that is
+> $300 \times 21 = 6{,}300$ fields against $44{,}850 \times 441 \approx 2.0\times10^7$
+> couplings. The alignment supplies $NL$ observed residues, so the ratio of
+> parameters to observations is
+>
+> $$\frac{\binom{L}{2}q^2}{NL} = \frac{(L-1)\,q^2}{2N}.$$
+>
+> Keeping that ratio fixed as proteins get longer requires $N \propto L$: a
+> depth requirement that scales linearly with length, which is the shape of the
+> $5L$ rule. Even at $N = 5L = 1{,}500$ the ratio is $299 \times 441 / 3{,}000 \approx 44$
+> parameters per observed residue, so DCA only works because it is heavily
+> regularised and because almost all true couplings are near zero.
 
 ![Two log-scale plots: the number of Potts-model parameters against chain length, split into single-site fields and pairwise couplings; and the number of parameters per observed residue for several alignment depths, with a reference line at one parameter per observation](/courses/ml-structural-biology/05-dca-parameters.svg)
 
@@ -187,8 +231,8 @@ These extra predictions constrain the fold much more tightly, and they went into
 Rosetta's energy function as restraints. trRosetta was more accurate than
 AlphaFold1 on many targets while being far smaller and faster.
 
-The lesson generalises: **the representation of pairwise geometry is a design
-choice with large consequences**. Contacts → distances → distances plus
+**Key idea:** The representation of pairwise geometry is a design choice with
+large consequences. Contacts → distances → distances plus
 orientations was a steady increase in the information content of the pair
 representation, and AlphaFold2's pair tensor is the continuation of that
 trajectory — an unconstrained learned vector per pair instead of a hand-chosen
@@ -247,8 +291,9 @@ enough to be used as a filter in real pipelines. Module 6 takes it apart.
 - Coevolution between alignment columns encodes spatial contacts; mutual
   information conflates direct with indirect coupling, and direct-coupling
   analysis fits a global Potts model to separate them.
-- DCA needs roughly $5L$ effective sequences, which defined the field's
-  difficulty distribution.
+- DCA needs roughly $5L$ aligned sequences (a raw count, usually; fewer if
+  measured as $N_{\text{eff}}$), which defined the field's difficulty
+  distribution.
 - Supervised networks over the $L \times L$ pair map turned contact prediction
   into an image-like learning problem, establishing the pair representation that
   every later model keeps.

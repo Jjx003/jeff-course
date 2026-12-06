@@ -17,7 +17,8 @@ than surprising.
 - Why does gradient descent on pose fail where gradient descent on volume works?
 - Roughly how many orientations does a 7.5° sampling of $SO(3)$ contain, and how
   does that scale with the angular step?
-- What does cryoDRGN-AI search and what does it optimise by gradient?
+- What does cryoDRGN-AI search for, what does it then refine by gradient, and why
+  is "search for pose, gradients for the rest" the wrong summary?
 - Name ModelAngelo's three information sources.
 - Explain how a density map can become a sequence database query.
 - Write the guided-sampling score decomposition CryoBoltz uses.
@@ -46,9 +47,10 @@ than surprising.
 |---|---|
 | $SO(3)$ orientations at 7.5° | $\sim 3.5\times10^4$ (and $\times 8$ per halving of the step) |
 | Scaling with angular step | $\propto \Delta^{-3}$; halving the step is 8× |
-| ModelAngelo accuracy regime | maps at ~3.5 Å or better |
+| ModelAngelo working range | maps at ~3.5–4 Å or better (up to 80% of deposited residues built at 3.5–4 Å local resolution); manual inspection advised beyond |
 | $C_\alpha$–$C_\alpha$ spacing | 3.8 Å |
-| Guidance schedule | coarse/global early, local/fine late |
+| CryoBoltz schedule, experimental maps | 100 unguided / 50 global / 25 local / 25 relaxation |
+| FSC threshold | 0.143, which is exactly $1/7$ — the full map correlating with truth at 0.5 |
 
 ## Productive extension
 

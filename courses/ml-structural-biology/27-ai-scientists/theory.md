@@ -21,11 +21,13 @@ it in the literature, write it up. Kosmos, and the AI Scientist line of work. Th
 is the hardest to evaluate because the output is a *document*, and documents are
 judged by human readers.
 
-The trend to notice: as the scope widens, the verifier gets weaker. A retrieval
-agent can be checked against sources; an experimental platform is checked by
-nature; an end-to-end research agent is checked by whether a scientist finds the
-report convincing — which is a proxy for correctness that is known to be
-imperfect in humans too.
+**Key idea:** As the scope widens, the verifier gets weaker. A retrieval agent
+can be checked against sources; an experimental platform is checked by nature;
+an end-to-end research agent is checked by whether a scientist finds the report
+convincing — a proxy for correctness known to be imperfect in humans too. So the
+systems with the most impressive scope are systematically the ones whose claims
+are hardest to check, and the two facts are not independent. When a paper widens
+the scope, look for what it did to keep a verifier.
 
 ## What a structured world model is doing, mechanically
 

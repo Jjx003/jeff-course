@@ -28,14 +28,14 @@ cancel, and the missing physics dominates:
   guessed.
 
 Free energy perturbation addresses all of these by simulating explicitly, which
-is why it achieves roughly 1 kcal/mol on congeneric series and why it costs
+is why it achieves roughly 1–1.5 kcal/mol on congeneric series and why it costs
 GPU-hours to GPU-days per compound pair. It is also why FEP is used late in
 optimisation on tens of compounds rather than early on millions.
 
 A learned affinity model that generalised across chemotypes would have to
 implicitly capture all of the above. That it has not yet happened is unsurprising,
 though the reason is not a simple shortage of rows. BindingDB alone holds on the
-order of three million measurements. The problems are that they are aggregated
+order of three million measurements as of late 2026. The problems are that they are aggregated
 across assays run under different conditions and so are not mutually calibrated;
 that only a small minority come with a structure of the complex; and that they
 are heavily biased toward optimised compounds within a handful of well-studied

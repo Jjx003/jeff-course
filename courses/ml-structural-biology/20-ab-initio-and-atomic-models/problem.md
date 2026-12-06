@@ -63,27 +63,32 @@ Levy et al. (Nature Methods 2025) address exactly this: **ab initio
 reconstruction of heterogeneous datasets**, with no starting model and no
 assumption of homogeneity during pose estimation.
 
-The key methodological idea is a **hybrid strategy**: exhaustive search where the
-landscape is rough, gradient-based optimisation where it is smooth.
+The key methodological idea is a **hybrid strategy**: search to find the right
+basin, gradients to polish once you are in it.
 
-- **Pose** gets search. The orientation landscape is non-convex and multimodal,
-  so orientations are found by evaluating a discretised set and taking the best,
-  in the spirit of classical projection matching but integrated into the learned
-  framework.
-- **Volume and conformation** get gradients. The neural representation from
+- **Pose** gets search *first*. The orientation landscape is non-convex and
+  multimodal, so each particle's orientation is located by a hierarchical grid
+  search — evaluate a coarse discretised set, keep the best candidates, refine
+  the grid around them — in the spirit of classical projection matching but
+  integrated into the learned framework. Those poses are then refined by
+  stochastic gradient descent along with everything else. So poses get both
+  treatments; what search supplies is the initialisation that gradients cannot
+  find for themselves.
+- **Volume and conformation** get gradients only. The neural representation from
   module 19 is differentiable and its parameters are fitted by stochastic
   gradient descent, jointly with the latent conformational variables.
 
-This division — search for the discrete-ish, badly-conditioned variables,
-gradients for the smooth high-dimensional ones — is a transferable lesson. It
-appears wherever a model has a small number of nuisance parameters with rough
-landscapes alongside many well-behaved ones, and it is a better answer than
-either pure search or pure gradient descent.
+**Key idea:** The division is not "search for pose, gradients for everything
+else" — it is **search where the landscape is rough, gradients once you are
+close**. That reading is the transferable one. It applies wherever a model has a
+few badly-conditioned nuisance parameters alongside many well-behaved ones, and
+it is better than either pure search (too expensive to run to convergence) or
+pure gradient descent (converges to the nearest wrong basin).
 
 The reported capabilities are the interesting part:
 
-- **New conformational states in large existing datasets**, meaning states that
-  earlier processing of the same data had missed.
+- **Conformational states recovered from large existing datasets** without the
+  homogeneous-pose-estimation step that could have biased them.
 - **Reconstruction from unfiltered datasets** — that is, without the careful
   particle curation that conventional pipelines require, which is significant
   because curation is where human judgement and its biases enter.
@@ -115,8 +120,11 @@ information**, which is the design insight:
 
 The architecture builds a backbone trace first, then refines residue identity and
 side-chain placement, iterating between the density evidence and the sequence
-constraint. Reported accuracy approaches what an expert produces, at maps of
-about 3.5 Å or better, in a fraction of the time.
+constraint. On maps at roughly 3.5–4 Å or better it builds most of the deposited
+residues — up to 80% in regions at 3.5–4 Å local resolution — in a fraction of
+the expert's time. Beyond that range the paper itself recommends manual
+inspection, which is the right way to quote the result: it is an expert-speed
+tool inside a resolution window, not a replacement for judgement outside it.
 
 ![Three stages inside a grey density isosurface: isolated predicted residue positions as dots; those dots joined into a graph with nearest-neighbour edges and then optimised into a connected chain; and finally a post-processed all-atom model with side chains threading through the density](/courses/ml-structural-biology/modelangelo-fig1a-pipeline.png)
 
@@ -147,9 +155,12 @@ residue identity at each position from density alone, assemble that into a
 profile, and search sequence databases with it. In effect, **the density map
 becomes a query for a sequence search**.
 
-That turns cryo-EM into a tool for identifying unknown proteins in a sample —
-relevant precisely for the in-situ direction cryoDRGN-AI points at, where you
-image a cellular region and do not know in advance what is in it.
+**Key idea:** A density map can be a *query*, not only an answer. Once you can
+read a per-position distribution over residues out of density, you have
+something a profile search accepts, and cryo-EM stops being "determine the
+structure of this known protein" and becomes "determine what is in this sample".
+That is the capability the in-situ direction cryoDRGN-AI points at needs, since
+when you image a region of a cell you do not know in advance what is in it.
 
 ## CryoBoltz: guidance instead of building
 
@@ -182,11 +193,14 @@ informative, it dominates; where it is not, the model's learned prior fills in
 plausible geometry. The prior degrades gracefully in exactly the regions that
 break a density-driven builder.
 
-The corresponding hazard is the same property viewed differently. In weak-density
-regions the output reflects the model's prior rather than the experiment, and the
-result does not announce which is which. Any structure produced this way needs a
-per-region statement of how much density support it had — the same demand module
-3 made of resolution reporting, and a good subject for seminar argument.
+**Pitfall:** The graceful degradation and the hazard are the same property seen
+from two sides. In weak-density regions the output reflects the model's prior
+rather than the experiment, and **the coordinates do not announce which**. Worse,
+the prior-filled regions will look *better* than the evidence-driven ones by
+every chemical criterion, because the prior was trained on well-refined
+structures. Any structure produced this way needs a per-region statement of how
+much density support it had — the same demand module 3 made of resolution
+reporting, and a good subject for seminar argument.
 
 ## Two routes, compared
 
@@ -208,9 +222,10 @@ not, with an explicit record of which regions came from which.
 - Ab initio reconstruction is hard because the pose landscape is rough and
   multimodal at low SNR, so gradients fail and exhaustive search is expensive;
   pose and conformation are confounded in heterogeneous samples.
-- CryoDRGN-AI hybridises search for poses with gradient optimisation for volume
-  and conformation, enabling ab initio heterogeneous reconstruction, use of
-  unfiltered datasets, and in-situ data.
+- CryoDRGN-AI locates poses by hierarchical search and then refines everything —
+  poses, volume and conformation — by gradient descent, enabling ab initio
+  heterogeneous reconstruction, use of unfiltered datasets, and in-situ data.
+  Search to find the basin, gradients to polish.
 - ModelAngelo builds atomic models by combining density, sequence and geometry,
   and can identify unknown proteins by turning a density-derived profile into a
   sequence database query.

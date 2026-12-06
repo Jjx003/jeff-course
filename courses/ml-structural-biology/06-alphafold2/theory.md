@@ -80,9 +80,9 @@ with roughly these roles:
   intermediate structure-module iteration, not just the last. Deep supervision;
   it stabilises the 8-layer recurrent decoder.
 - $\mathcal{L}_{\text{dist}}$: a distogram cross-entropy head on the pair
-  representation. This is AlphaFold1's objective, retained as an auxiliary task,
-  and the ablation shows it still helps — a nice example of a superseded method
-  surviving as a regulariser.
+  representation. This is AlphaFold1's objective, retained as an auxiliary task;
+  the ablation shows removing it costs only a little ("surprisingly small", in
+  the authors' words) — a superseded method surviving as a mild regulariser.
 - $\mathcal{L}_{\text{msa}}$: BERT-style masked prediction over the input MSA.
   Note the weight of 2.0, the largest in the list. AlphaFold2 is, in part, a
   masked language model over alignments — a bridge to module 22.
@@ -114,8 +114,10 @@ IPA's geometric term is invariant to rotation and translation but not to
 reflection, which is exactly the right symmetry group.
 
 If you take one transferable lesson from AlphaFold2's design, this is a good
-candidate: **match the invariance group of your loss and architecture to the
-symmetry group of the physical problem, and no larger.** Over-invariance loses
+candidate.
+
+**Key idea:** Match the invariance group of your loss and architecture to the
+symmetry group of the physical problem, and no larger. Over-invariance loses
 real information.
 
 ## MSA subsampling as an accidental ensemble tool

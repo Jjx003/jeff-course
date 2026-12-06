@@ -34,16 +34,21 @@ CASP14 commentaries, Simon and Silberg's *The Illustrated AlphaFold*, and Singer
 The claim that sequence data dwarfs structure data is worth pinning to numbers,
 because it is the economic fact that drives the field's architecture choices.
 
-| Resource | Approximate size (mid-2026) | Growth |
+| Resource | Approximate size (late 2026) | Growth |
 |---|---|---|
 | UniProtKB/TrEMBL (unreviewed sequences) | $\sim 1.5 \times 10^8$ entries | see the note below — this one is not monotonic |
-| UniRef50 (clustered at 50% identity) | $\sim 3.9 \times 10^7$ clusters | tracks TrEMBL |
+| UniRef50 (clustered at 50% identity) | $\sim 4.1 \times 10^7$ clusters | includes selected UniParc records, so it need not move with TrEMBL |
 | Metagenomic collections (BFD, MGnify) | $\sim 10^9$–$10^{10}$ sequences | growing fastest of all |
 | Protein Data Bank (experimental structures) | $\sim 2.6 \times 10^5$ entries | $1.5$–$1.8\times10^4$/year, roughly linear |
 | Distinct folds (CATH topologies, experimental) | $\sim 1.4 \times 10^3$ | close to flat since ~2010 |
 
-Check these numbers before quoting them. TrEMBL in particular is a cautionary
-case: it passed $2.5\times10^8$ accessions and then **shrank**, when UniProt
+Check these numbers before quoting them. (The sequence rows are from UniProt
+release 2026_04, November 2026: TrEMBL $1.54\times10^8$, UniRef50
+$4.12\times10^7$. The PDB passed 250,000 entries in March 2026.)
+
+**Pitfall:** Reading a database size as a measurement of nature. TrEMBL passed
+$2.5\times10^8$ accessions and then **shrank** — it still held about
+$2.0\times10^8$ in January 2026 and $1.5\times10^8$ by November — as UniProt
 restricted UniProtKB to reference-proteome proteins. A database size is a
 curation policy as much as a measurement, and "sequences are growing
 exponentially" is a claim about the metagenomic row, not this one.
@@ -69,12 +74,14 @@ Three consequences follow, and each one shows up as a design decision later:
 
 Since it recurs from module 5 onward, here is the vocabulary in one place.
 
-A function $f$ is **invariant** under a group $G$ if $f(g \cdot x) = f(x)$ for
-all $g \in G$: rotate the input, the output does not change. A predicted
-*distance matrix* is rotation-invariant.
+Write $g \cdot x$ for a group element $g$ (here, a rigid motion) acting on an
+input $x$.
 
-A function is **equivariant** if $f(g \cdot x) = g \cdot f(x)$: rotate the input
-and the output rotates identically. Predicted *coordinates* should be
+**Definition (invariance and equivariance):** A function $f$ is **invariant**
+under a group $G$ if $f(g \cdot x) = f(x)$ for all $g \in G$: rotate the input,
+the output does not change — a predicted *distance matrix* is rotation-invariant.
+It is **equivariant** if $f(g \cdot x) = g \cdot f(x)$: rotate the input and the
+output rotates identically — predicted *coordinates* should be
 rotation-equivariant.
 
 The relevant group for molecules is SE(3) — rotations plus translations — or
@@ -101,11 +108,14 @@ this properly.
 ## What "resolution" is not
 
 One term causes more confusion than any other when ML researchers enter this
-field. Resolution in structural biology is **not** pixel size and **not**
-positional accuracy. It is a statement about the highest spatial frequency at
-which the experimental data still contains reliable signal, established by a
+field.
+
+**Pitfall:** Reading resolution as pixel size or as positional accuracy. It is
+neither. It is a statement about the highest spatial frequency at which the
+experimental data still contains reliable signal, established by a
 reproducibility criterion (Fourier shell correlation for cryo-EM, or
-$I/\sigma(I)$ and $CC_{1/2}$ shells for crystallography).
+$I/\sigma(I)$ — mean intensity over its standard error — and the half-dataset
+correlation $CC_{1/2}$, in resolution shells, for crystallography).
 
 A rough guide to what becomes visible:
 

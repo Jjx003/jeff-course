@@ -10,3 +10,10 @@ immediately know the Nyquist limit is 2.2 Å and the box is 422 Å across — an
 therefore whether the claimed 2.4 Å reconstruction is near the sampling limit.
 
 Answers are whole numbers unless a decimal is requested.
+
+**Pitfall:** Two items here involve signal-to-noise, and they use the two
+different conventions from module 18 on purpose. A stated SNR value is a ratio of
+**powers**; the $\sqrt{N}$ averaging gain is an **amplitude** rule. Convert a
+power SNR to an amplitude SNR by taking its square root *before* applying
+$\sqrt{N}$, and the arithmetic comes out. Mixing them is the one mistake this
+drill is built to catch.

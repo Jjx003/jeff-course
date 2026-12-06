@@ -16,11 +16,12 @@ subsampling and AlphaFlow recover the same alternative conformations on a set of
 twelve transporters, and whether their disagreements correlate with MSA depth" is
 a project.
 
-The difference is that the second one has a result no matter how it comes out.
-Design your project so that every outcome is publishable-in-miniature: the
-negative result should be as interesting as the positive one. If the only good
-outcome is "my method beat the baseline", you have set yourself up to either
-succeed by luck or produce nothing.
+**Key idea:** The difference is that the second question has a result no matter
+how it comes out. Scope your project so every outcome is
+publishable-in-miniature — the negative result as interesting as the positive
+one. If the only good outcome is "my method beat the baseline", you have set
+yourself up to either succeed by luck or produce nothing, and which of those
+happens is not under your control.
 
 ## Five project shapes that work
 
@@ -69,10 +70,13 @@ Better strategies:
 - **Do not beat anything.** Characterisation and re-evaluation projects have no
   baseline to beat, which removes the risk entirely.
 
-Whatever you choose, run the baseline yourself rather than quoting its published
-number. Published numbers come from different test sets, different preprocessing,
-and different hardware, and the single most common reviewer objection in this
-field is that the comparison was not like-for-like.
+**Pitfall:** Run the baseline yourself rather than quoting its published number.
+Published numbers come from different test sets, different preprocessing and
+different hardware, and the single most common reviewer objection in this field
+is that the comparison was not like-for-like. A table mixing your measurements
+with numbers copied from three papers is not a comparison, and in this track you
+have seen what that produces: module 26's PDBBind results, and every design
+success rate quoted without its funnel.
 
 ## Budgeting compute honestly
 
@@ -115,8 +119,11 @@ Five paragraphs, and you should be able to write them before you start:
    positive, and the sentence if it is negative. If the negative sentence is
    "the experiment failed", redesign the project.
 
-Paragraph 5 is the one people skip and the one that determines whether the
-project works.
+**Key idea:** Paragraph 5 is the one people skip and the one that determines
+whether the project works. Writing both outcome sentences in advance is a test of
+the design rather than a writing exercise: if you cannot make the negative
+sentence interesting on paper, no amount of good execution will make it
+interesting later, and you have found out now rather than in week five.
 
 ## Common project ideas from this track
 

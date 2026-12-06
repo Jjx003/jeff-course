@@ -74,12 +74,25 @@ are connected and compact.*
 
 ## Conditioners
 
-The programmability claim rests on the guidance mechanism from module 12. Because
-sampling follows the score, and
+The programmability claim rests on the guidance mechanism from module 12. The
+whole framework stands on one identity, and it is two lines of Bayes' rule —
+worth writing out yourself before opening the box, because once you have seen
+where the additivity comes from you will never be confused about why
+conditioners compose.
 
 $$\nabla \log p(\mathbf{x}\mid\mathbf{y}) = \nabla\log p(\mathbf{x}) + \nabla\log p(\mathbf{y}\mid\mathbf{x}),$$
 
-any differentiable statement about a structure can be added as a term. Chroma
+> **Derivation (guidance is a sum of scores):** Bayes' rule gives
+> $$p(\mathbf{x}\mid\mathbf{y}) = \frac{p(\mathbf{x})\,p(\mathbf{y}\mid\mathbf{x})}{p(\mathbf{y})}.$$
+> Take logs, and the product becomes a sum:
+> $$\log p(\mathbf{x}\mid\mathbf{y}) = \log p(\mathbf{x}) + \log p(\mathbf{y}\mid\mathbf{x}) - \log p(\mathbf{y}).$$
+> Now differentiate with respect to $\mathbf{x}$. The last term is a constant in $\mathbf{x}$ — it is the marginal probability of the condition, with no $\mathbf{x}$ in it — so its gradient vanishes, leaving the identity above. **The normalising constant you cannot compute is exactly the term that differentiating removes**, which is why score-based sampling can condition on things whose posteriors are intractable.
+>
+> Two consequences. First, $k$ independent conditions multiply in probability, so their scores add: $\nabla\log p(\mathbf{x}\mid \mathbf{y}_1,\dots,\mathbf{y}_k) = \nabla\log p(\mathbf{x}) + \sum_j \nabla\log p(\mathbf{y}_j\mid\mathbf{x})$. Composability is not an engineering feature of Chroma; it is what addition does.
+>
+> Second, **classifier-free guidance** is the same identity rearranged. Rather than train a separate $p(\mathbf{y}\mid\mathbf{x})$, train one network on both conditional and unconditional inputs and read the condition's score off the difference: $\nabla\log p(\mathbf{y}\mid\mathbf{x}) = \nabla\log p(\mathbf{x}\mid\mathbf{y}) - \nabla\log p(\mathbf{x})$. Scaling that difference by $w$ and adding it back gives the usual guided score $(1+w)\,\nabla\log p(\mathbf{x}\mid\mathbf{y}) - w\,\nabla\log p(\mathbf{x})$, which for $w > 0$ oversamples the condition — sharper adherence, less diversity. Note that $w > 0$ is no longer sampling from any Bayesian posterior; it samples from one with the likelihood raised to the power $1+w$.
+
+So any differentiable statement about a structure can be added as a term. Chroma
 packages these as **conditioners**, and the important property is that they
 compose: applying two conditioners means adding two gradients, which corresponds
 to sampling from the product of the constraints.
@@ -106,12 +119,16 @@ Panel b is worth noting separately — the network predicts inter-residue
 same division of labour as AlphaFold2's pair representation and structure
 module.*
 
-The honest caveats. Guidance is approximate: adding gradient terms samples from
-something close to the product of distributions, not exactly it, and strong
-conditioners push samples off the data manifold — the failure mode from
-module 12's toy experiment. And a conditioner can only express what you can write
-down differentiably, which is why "bind this target with nanomolar affinity" is
-not on the list.
+**Pitfall:** The derivation above is exact for the *true* score and the *true*
+likelihood. In practice you have a learned score and a cheap differentiable
+surrogate for $p(\mathbf{y}\mid\mathbf{x}_t)$ evaluated on a noisy structure,
+and the identity's exactness does not survive either substitution. Adding
+gradient terms samples from something close to the product of the constraints,
+not exactly it, and a strongly weighted conditioner pushes samples off the data
+manifold — the failure mode from module 12's toy experiment, where the sample
+satisfies the constraint and is no longer a protein. And a conditioner can only
+express what you can write down differentiably, which is why "bind this target
+with nanomolar affinity" is not in the table.
 
 ## Motif scaffolding
 
@@ -194,11 +211,22 @@ scaffolding, symmetric oligomers, and binder design, with **cryo-EM and
 negative-stain electron microscopy** structures of designs matching their
 intended geometry closely — no crystal structures in that paper, which is worth
 knowing when you compare it against Chroma, whose experimental evidence includes
-deposited crystal structures (8TNM, 8TNO). Structural validation of a design is
-the strongest form of evidence available in the field, and it is what separated
-both from prior generative-model papers reporting only *in silico* metrics; the
-resolution and method still differ, and negative-stain EM at 15–25 Å confirms a
-shape while a 2 Å crystal structure confirms a fold.
+deposited crystal structures (`8TNM` at 1.10 Å and `8TNO` at 2.36 Å, both within
+about 1 Å backbone RMSD of their design models). Structural validation of a
+design is the strongest form of evidence available in the field, and it is what
+separated both from prior generative-model papers reporting only *in silico*
+metrics.
+
+Read the resolutions rather than the method names, though, because the two
+papers' evidence is closer than "EM versus crystallography" suggests.
+RFdiffusion's cryo-EM reconstruction of its influenza binder bound to
+haemagglutinin is at 2.9 Å and the paper describes the result as nearly
+identical to the design model — comparable evidence to Chroma's 2.36 Å
+structure. What *is* coarse is the negative-stain work on the symmetric
+oligomers: 2-D class averages at tens of Ångströms confirm shape and symmetry,
+not a fold. One paper's structural evidence can span both regimes, so the
+question to ask is always "at what resolution, on which design", never "did
+they solve a structure".
 
 ## What "designable" means, and how to read it
 
@@ -213,13 +241,16 @@ refold them, check agreement. Alongside it come:
   model is retrieving folds it memorised, which is not necessarily bad but is a
   different claim.
 
-The triangle among these three is where the actual argument lives. It is easy to
-be designable by generating idealised all-helical bundles, which every predictor
-is confident about. It is easy to be diverse by generating nonsense. It is easy
-to be novel by generating structures nothing recognises. **Report all three or
-the number is uninterpretable**, and be suspicious of any design paper whose
-generated structures are overwhelmingly helical — that is the known easy region
-of the space.
+The triangle among these three is where the actual argument lives.
+
+**Key idea:** Each of the three metrics is trivially maximised on its own, and
+each by a *degenerate* method: designable by emitting idealised all-helical
+bundles, which every predictor is confident about; diverse by emitting nonsense;
+novel by emitting structures nothing recognises. So a single number from this
+set carries no information about the model — only the joint position does.
+Report all three or the number is uninterpretable, and be suspicious of any
+design paper whose generated structures are overwhelmingly helical, because that
+is the known easy region of the space.
 
 ## Recap
 

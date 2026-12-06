@@ -68,8 +68,12 @@ runs into the symmetry problem: the encoder must output a distribution over
 $SO(3)$ rather than a point, and representing multimodal distributions on $SO(3)$
 is its own research problem.
 
-The general lesson: **differentiability is not the same as optimisability.** A
-smooth parameterisation of a rough objective buys nothing.
+**Key idea:** Differentiability is not the same as optimisability. A smooth
+parameterisation of a rough objective buys you a gradient that exists and points
+nowhere useful. The machine-learning reflex — make it differentiable and
+backpropagate — works because high-dimensional non-convexity is usually benign,
+and pose is the counterexample: three dimensions, real local optima, and a
+per-particle variable with no aggregate to average the noise over.
 
 ## How ModelAngelo turns density into a sequence query
 
@@ -121,13 +125,21 @@ voxels weighted by density, and then matches the predicted atoms to that cloud
 under a **Sinkhorn divergence** — an entropically regularised optimal-transport
 cost. That is a shape-matching objective with no notion of which atom belongs
 where, which is exactly right when the structure is still a diffuse cloud.
-**Local guidance** takes over later and does the familiar thing: score the
-density at each predicted atom position.
+**Local guidance** takes over later and does something subtler than "score the
+density where the atoms are": it *renders a simulated map* from the predicted
+atoms — a Gaussian per atom, blurred by a B-factor — and takes the gradient of
+the squared difference between that simulated map and the observed one. The
+distinction matters, because scoring density at atom centres rewards an atom for
+sitting on a peak while rendering-and-comparing also penalises density the model
+*failed* to account for.
 
-The trajectory runs in four phases: 100 unguided steps to let the model establish
-a topology, 50 steps of global guidance, 25 of local guidance, and 25 of
-relaxation with guidance withdrawn so the structure can settle back onto the
-model's own distribution.
+On experimental maps the trajectory runs in four phases: 100 unguided steps to
+let the model establish a topology, 50 steps of global guidance, 25 of local
+guidance, and 25 of relaxation with guidance withdrawn so the structure can
+settle back onto the model's own distribution. (The paper's schedule for
+synthetic maps is 125/25/25/25 — the real-data case needs the longer global
+phase, which is itself a small piece of evidence about how much harder real maps
+are.) The underlying predictor is Boltz-1.
 
 Two points generalise. First, the unguided prefix matters — guiding from step
 zero pushes the sampler off-distribution before it has anything to be pushed. So

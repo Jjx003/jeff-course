@@ -98,11 +98,24 @@ That last point is why practical workflows often use cryoDRGN as a *discovery*
 tool: find the states, extract the particles belonging to each, and refine them
 conventionally to produce a deposited map with a defensible resolution estimate.
 
+**The comparators to know by name**, since a paper in this area will be measured
+against them: cryoSPARC's **3D variability analysis** (Punjani & Fleet, *J Struct
+Biol* 2021), which fits a linear subspace of volumes rather than a neural field
+and is correspondingly more interpretable and less expressive; **cryoDRGN2**
+(ICCV 2021), which adds pose search so poses need not be supplied;
+**cryoDRGN-AI** / DRGN-AI (*Nature Methods* 2025), the *ab initio* version that
+module 20 takes up; and **RECOVAR** (*Nature Methods* 2025), which recovers a
+covariance-based linear representation with uncertainty estimates. The honest
+summary as of late 2026 is that the linear methods are easier to trust and the
+neural ones see more, and serious papers run both.
+
 ## Amortised inference and its cost
 
-The encoder is doing **amortised inference**: rather than optimising a separate
-latent for each particle, it learns a function from image to latent that
-generalises across the dataset.
+**Definition (amortised inference):** fitting one network that maps an
+observation to its posterior over latents, rather than running a separate
+optimisation per observation. The cost of inference is paid once, at training
+time, and *amortised* over every subsequent observation — hence the name.
+CryoDRGN's encoder is exactly this.
 
 The benefit is speed and scaling — a million particles is a million forward
 passes rather than a million optimisations.
@@ -113,8 +126,12 @@ systematic. For particles that are unusual — a rare state, a poorly picked box
 the encoder may map them to a generic region of the latent space, hiding exactly
 the rare states you were looking for.
 
-This is a general phenomenon worth carrying: **amortised inference is biased
-toward the typical**, and rare-event discovery is where it is weakest. Methods
+**Key idea:** Amortised inference is biased toward the typical. An encoder is
+trained to do well on average over the dataset, so it will spend its capacity on
+the bulk of the distribution and map outliers to wherever the bulk lives — which
+means the bias is worst precisely on rare states, the thing a heterogeneity
+analysis exists to find. Any result of the form "we found no rare state" from a
+purely amortised method is weak evidence. Methods
 that combine amortised encoding with per-particle refinement of the latent get the
 best of both, at more cost, and this is one of the directions the field has moved
 since.

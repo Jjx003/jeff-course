@@ -1,23 +1,29 @@
 ## The ELBO, derived
 
 Worth doing once, because the same decomposition explains why the KL term appears
-and what the "gap" is.
+and what the "gap" is. Start from the log marginal likelihood
+$\log p_\theta(\mathbf{x})$, which you cannot compute, and try to bound it using
+an encoder $q_\phi(\mathbf{z}\mid\mathbf{x})$ you choose.
 
-Start from the log marginal likelihood and introduce any distribution
-$q_\phi(\mathbf{z}\mid\mathbf{x})$:
+> **Derivation (the ELBO and its gap):** Multiply and divide by $q_\phi$ inside
+> the integral:
+>
+> $$\log p_\theta(\mathbf{x}) = \log \int p_\theta(\mathbf{x}, \mathbf{z})\,d\mathbf{z} = \log \mathbb{E}_{q_\phi}\!\left[\frac{p_\theta(\mathbf{x}, \mathbf{z})}{q_\phi(\mathbf{z}\mid\mathbf{x})}\right]$$
+>
+> $\log$ is concave, so by Jensen's inequality the log of an average is at least
+> the average of the log:
+>
+> $$\log p_\theta(\mathbf{x}) \ge \mathbb{E}_{q_\phi}\!\left[\log \frac{p_\theta(\mathbf{x}, \mathbf{z})}{q_\phi(\mathbf{z}\mid\mathbf{x})}\right] = \mathcal{L}_{\text{ELBO}}$$
+>
+> Expanding $p_\theta(\mathbf{x},\mathbf{z}) = p_\theta(\mathbf{x}\mid\mathbf{z})p(\mathbf{z})$ splits this into
+> $\mathbb{E}_{q_\phi}[\log p_\theta(\mathbf{x}\mid\mathbf{z})] - D_{\mathrm{KL}}(q_\phi\,\|\,p)$,
+> the reconstruction-minus-KL form. For the gap, write instead
+> $p_\theta(\mathbf{x},\mathbf{z}) = p_\theta(\mathbf{z}\mid\mathbf{x})\,p_\theta(\mathbf{x})$:
+> the ELBO becomes $\log p_\theta(\mathbf{x}) - \mathbb{E}_{q_\phi}[\log(q_\phi/p_\theta(\mathbf{z}\mid\mathbf{x}))]$, so
+>
+> $$\log p_\theta(\mathbf{x}) - \mathcal{L}_{\text{ELBO}} = D_{\mathrm{KL}}\!\left(q_\phi(\mathbf{z}\mid\mathbf{x}) \,\|\, p_\theta(\mathbf{z}\mid\mathbf{x})\right) \ge 0.$$
 
-$$\log p_\theta(\mathbf{x}) = \log \int p_\theta(\mathbf{x}, \mathbf{z})\,d\mathbf{z} = \log \mathbb{E}_{q_\phi}\!\left[\frac{p_\theta(\mathbf{x}, \mathbf{z})}{q_\phi(\mathbf{z}\mid\mathbf{x})}\right]$$
-
-By Jensen's inequality,
-
-$$\log p_\theta(\mathbf{x}) \ge \mathbb{E}_{q_\phi}\!\left[\log \frac{p_\theta(\mathbf{x}, \mathbf{z})}{q_\phi(\mathbf{z}\mid\mathbf{x})}\right] = \mathcal{L}_{\text{ELBO}}$$
-
-and expanding $p_\theta(\mathbf{x},\mathbf{z}) = p_\theta(\mathbf{x}\mid\mathbf{z})p(\mathbf{z})$ gives the familiar
-reconstruction-minus-KL form. The exact gap is
-
-$$\log p_\theta(\mathbf{x}) - \mathcal{L}_{\text{ELBO}} = D_{\mathrm{KL}}\!\left(q_\phi(\mathbf{z}\mid\mathbf{x}) \,\|\, p_\theta(\mathbf{z}\mid\mathbf{x})\right) \ge 0$$
-
-so the bound is tight exactly when the encoder matches the true posterior.
+The bound is tight exactly when the encoder matches the true posterior.
 
 **Why this matters for cryo-EM.** In cryoDRGN the latent $\mathbf{z}$ is the
 conformational state of a particle. The encoder is doing amortised inference:
@@ -41,8 +47,9 @@ advantageous to set $q_\phi(\mathbf{z}\mid\mathbf{x}) \approx p(\mathbf{z})$ and
 ignore the latent. The model then has zero KL cost and slightly worse
 reconstruction, which can be a better ELBO overall.
 
-The converse hazard is worse and more common in practice. If the latent has
-capacity to spare, it will encode *anything* that varies across images —
+**Pitfall:** The converse hazard is worse and more common in practice. If the
+latent has capacity to spare, it will encode *anything* that varies across
+images —
 including pose errors, defocus, ice thickness, and particle-picking artefacts.
 The result is a beautifully structured latent space whose axes correspond to
 nothing biological. Module 19 spends real time on how to tell these apart,

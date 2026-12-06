@@ -4,10 +4,14 @@ $N_{\text{eff}}$ appears in every MSA-based paper and is worth defining, because
 the raw sequence count is nearly meaningless — an alignment of 10,000 sequences
 that are all 95% identical to each other carries roughly the information of one.
 
-The standard definition downweights each sequence by the size of its cluster at
-some identity threshold $\theta$ (commonly 0.8):
-
-$$N_{\text{eff}} = \sum_{n=1}^{N} \frac{1}{m_n}, \qquad m_n = \left|\{ n' : \mathrm{seqid}(s_n, s_{n'}) > \theta \}\right|$$
+> **Definition (effective sequence count):** Downweight each of the $N$
+> aligned sequences $s_n$ by the size of its cluster at an identity threshold
+> $\theta$ (commonly 0.8):
+>
+> $$N_{\text{eff}} = \sum_{n=1}^{N} \frac{1}{m_n}, \qquad m_n = \left|\{ n' : \mathrm{seqid}(s_n, s_{n'}) > \theta \}\right|$$
+>
+> where $m_n$ counts the sequences (including $s_n$ itself) more than
+> $\theta$ identical to $s_n$.
 
 A sequence with no close relatives contributes 1; a cluster of 50 near-identical
 sequences contributes 1 in total. Papers also report $N_{\text{eff}}/\sqrt{L}$ or
@@ -79,10 +83,11 @@ The full potential added:
 One honest qualification about how much of this machinery mattered. The paper's
 own ablations report that removing the torsion potential, the reference
 correction, or the smoothed steric term each degraded accuracy only slightly. The
-distogram itself is what carries the result. Keep the reference correction in
-your mental model because the *idea* — divide out the background before treating
-a probability as an energy — recurs everywhere, not because dropping it broke
-AlphaFold1.
+distogram itself is what carries the result.
+
+**Key idea:** Keep the reference correction in your mental model because the
+*idea* — divide out the background before treating a probability as an energy —
+recurs everywhere, not because dropping it broke AlphaFold1.
 
 Note the shape of the failure this design allows: because the distogram is fixed
 before optimisation, a confidently wrong prediction cannot be revised. AlphaFold2
