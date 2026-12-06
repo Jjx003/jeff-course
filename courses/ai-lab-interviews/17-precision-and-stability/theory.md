@@ -45,6 +45,8 @@ The standard recipe:
 - **bf16 forward and backward.** This is where the speed comes from — tensor cores and halved memory traffic.
 - **fp32 reductions.** Norm statistics, softmax denominators, and loss reductions.
 
+![The mixed-precision loop in two halves. In the fp32 half: master weights at 4 bytes per parameter, Adam moments at 8 bytes per parameter, and the optimizer step. In the bf16 half: working weights at 2 bytes, the forward and backward matmuls, and gradients at 2 bytes. Master weights are cast to bf16, gradients flow back to the optimizer step, and the fp32 update returns to the master copy.](/courses/ai-lab-interviews/mixed-precision.svg)
+
 **Gotcha:** Net memory: 4 (master) + 2 (working) + 2 (gradients) + 8 (moments) = **16 bytes per parameter**, exactly the same as pure fp32. Mixed precision buys throughput, not memory. Say that out loud; it surprises people.
 
 ## fp8

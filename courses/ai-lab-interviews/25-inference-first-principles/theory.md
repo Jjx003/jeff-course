@@ -83,6 +83,8 @@ Consequences worth naming:
 
 **Repetition and frequency penalties** — subtract from the logits of tokens already generated. Blunt instruments, and they can damage legitimate repetition such as code indentation or a repeated name.
 
+![A vertical pipeline from next-token logits to a sampled token id: apply repetition and frequency penalties on the logits, divide by temperature T, truncate with top-k, top-p or min-p by setting the rest to minus infinity, renormalise with a softmax over the survivors, then sample. A note gives an example: top-p at 0.9 over probabilities 0.60, 0.20, 0.12, 0.05, 0.03 keeps three tokens.](/courses/ai-lab-interviews/sampling-pipeline.svg)
+
 **Pitfall:** The order matters: penalties, then temperature, then truncation, then renormalize. Getting it wrong changes behavior in ways that are hard to debug.
 
 # Speculative Decoding

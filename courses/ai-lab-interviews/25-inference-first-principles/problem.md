@@ -19,6 +19,8 @@ Continuous batching, GQA, weight-only quantization, KV-cache quantization, specu
 | Latency metric | time to first token (TTFT) | time per output token (TPOT) |
 | Scales with | prompt length (quadratically in attention) | context length (cache reads) |
 
+![Lifecycle of one request: the prompt of S tokens goes through a single compute-bound prefill pass that writes K and V for all S positions into the KV cache; then a memory-bound decode loop runs once per token, each decode step reading all t cache entries, sampling token t+1, and growing the cache by one entry, until end of sequence.](/courses/ai-lab-interviews/request-lifecycle.svg)
+
 They are different enough that serious serving systems schedule them separately — and "prefill/decode disaggregation" is a good thing to know the name of.
 
 ## What gets asked

@@ -37,6 +37,8 @@ Both panels are models, not measurements — they are there to fix the *shape* i
 
 **Pitfall (left panel — the pass@k illusion):** If you draw $k$ independent samples, the chance at least one is right is $1-(1-p)^k$, which climbs fast. Headline "pass@256" numbers are real but they answer a question you usually cannot ask in production: *which* of those 256 was right? With a verifier you can find out, and pass@k is a legitimate deployed metric. Without one you fall back to majority voting, which is capped by how often the modal answer is correct — a ceiling that does not move no matter how many samples you draw. This is exactly why verifiable domains and open-ended ones behave so differently, and it is the single most common place people overclaim.
 
+![Decision diagram: draw k independent samples at temperature above zero. If a checker exists, a verifier tests each sample and any passing one is shipped, so success is pass@k = 1 - (1 - p)^k, 89 percent by ten samples at p = 0.2. With no checker, a majority vote takes the most common final answer, capped by how often the modal answer is right, a ceiling more samples cannot raise.](/courses/ai-lab-interviews/verifier-vote.svg)
+
 **Right: diminishing returns, per problem.** Accuracy rises roughly linearly in log compute and then saturates at whatever that problem's ceiling is. The three curves are the three cases you should have ready:
 
 - **Within reach** — thinking longer converts to accuracy. This is the case everyone pictures.

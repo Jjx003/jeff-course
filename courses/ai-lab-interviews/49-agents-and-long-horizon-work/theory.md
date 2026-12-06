@@ -23,6 +23,8 @@ A model that fails loudly and recovers beats a model that is slightly more accur
 
 Every step appends observations. Tool outputs are verbose — a file listing, a stack trace, an HTTP response — and they arrive whether or not they turn out to matter. A long-running agent will exhaust any context window, and the interesting failures happen well before it is full.
 
+![The agent loop: the context (goal, transcript, tool results) goes to the model, which chooses an action or emits a final answer; a tool call is text the harness executes in the environment (shell, files, web); the environment returns a verbose observation that is appended to the context whether useful or not, so every lap grows the context.](/courses/ai-lab-interviews/agent-loop.svg)
+
 **The failure modes have names worth knowing:**
 
 - **Dilution.** The goal stated 200k tokens ago competes with a wall of recent tool output. Attention is finite; the original instruction gets crowded out.

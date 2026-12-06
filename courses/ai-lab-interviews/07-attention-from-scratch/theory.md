@@ -9,6 +9,8 @@ probs  = scores.softmax(dim=-1)
 out    = probs @ v                                        # (B, H, S, dh)
 ```
 
+![Data-flow diagram of one causal attention layer with tensor shapes on every edge: hidden states (B, S, d) projected to queries, keys and values, QK transpose of shape (B, H, S, S), division by the square root of d_h, the causal mask adding minus infinity above the diagonal, softmax over keys, multiplication by V giving (B, H, S, d_h), and a final head merge and output projection back to (B, S, d).](/courses/ai-lab-interviews/attention-dataflow.svg)
+
 ## First, what a reshape actually is
 
 The reshape below is the step people fumble, and it is much easier once you know what these operations do to memory rather than just what they do to shapes.

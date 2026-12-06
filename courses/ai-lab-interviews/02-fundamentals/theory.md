@@ -20,6 +20,8 @@ $$\frac{\partial L}{\partial W} = X^{\top} \frac{\partial L}{\partial Z} \qquad 
 
 $$\frac{\partial L}{\partial b} = \sum_{i=1}^{m} \frac{\partial L}{\partial Z_{i,:}}$$
 
+![Flow diagram of one linear layer's backward pass: X feeds Z = XW + b, the upstream gradient dL/dZ comes back from the rest of the network, and it produces dL/dX of shape (m, n_in) by multiplying with W transpose, dL/dW = X transpose times dL/dZ, and dL/db as a sum over rows, the last two summed over the batch; a dashed edge shows X cached from the forward pass.](/courses/ai-lab-interviews/backprop-linear.svg)
+
 **Key idea:** Notice the pattern. $X$ is not shared across the batch, so the batch dimension survives — a stack. $W$ is shared, so the batch dimension is contracted away by the matmul — a sum. $b$ is shared and has no other index, so it is a plain sum over rows. That is Rule 2, in equations.
 
 **Derivation (how to rebuild this live, without memorizing it):** Derive the Jacobian for a single example, where everything is clean and two-dimensional. Then ask, for each tensor, whether it is shared across the batch. Shared means contract; unshared means stack. You can reconstruct all three formulas in under a minute this way, which is what you want when an interviewer changes the setup on you.
