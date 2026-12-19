@@ -60,7 +60,7 @@ For each substantial concept, climb these rungs in order (skip none silently):
 
 ```latex
 \epigraph{A real, accurately attributed quote.}{Person, \emph{Source}, year}   % optional, see §8
-\chapter{Title}\label{ch:slug}
+\chapter{Title}\label{ch:NN}     % NN = two-digit chapter number, e.g. ch:03
 \begin{bridge} 2–4 sentences: what the reader has, what this chapter adds. \end{bridge}
 <Opening hook: a story, puzzle, or surprising fact — half a page, no heading.>
 \section{...}  ... 4–7 sections, each climbing the intuition ladder ...
@@ -77,8 +77,9 @@ Solutions go in a **separate file** `chapters/chNN-solutions.tex`, starting with
 `\section*{Chapter N: Title}` and then `\solution{N.1} ...` for every exercise,
 fully worked (not just answers).
 
-Length: **7,000–10,000 words of prose** in the chapter (roughly 18–28 typeset
-pages). Depth over breadth: if the plan lists more than fits, go deep on the
+Length: **6,000–8,500 words of prose** in the chapter (roughly 20–30 typeset
+pages including figures). Readers must not feel overwhelmed: a chapter is a
+sitting or two, not a week. Depth over breadth: if the plan lists more than fits, go deep on the
 core and give lighter topics a paragraph + forward pointer.
 
 ## 5. The boxes (and their budget)
@@ -113,6 +114,9 @@ teacher would draw on a whiteboard, then make it beautiful.
   (c) pgfplots for small inline plots. Prefer matplotlib for anything
   computed (surfaces, fields, distributions, training curves, heatmaps,
   small-multiples "strips" showing a process step by step).
+- **Synthetic data is disclosed:** if a plot uses synthetic stand-ins for a
+  real dataset (no internet: e.g. font-rendered digits instead of MNIST), the
+  caption says so and the prose doesn't claim real-dataset numbers from it.
 - **Must be truthful:** every plotted curve is computed from the actual math
   or a real simulation in the script (seeded RNG), never hand-drawn
   approximations of what a result "looks like". If you show a training curve,
@@ -121,8 +125,8 @@ teacher would draw on a whiteboard, then make it beautiful.
 - **Style:** light backgrounds, the volume accent + series palette
   (`lm.BLUE, lm.CORAL, lm.GREEN, lm.PURPLE, lm.GOLD, lm.GRAY`), direct labels
   on curves instead of legends where possible, annotations with arrows
-  (`lm.annotate`), no chart junk, no titles inside the figure (the caption is
-  the title). Text in figures ≥ 7pt at final size.
+  (`lm.annotate`), no chart junk. No figure-level titles (the caption is the
+  title); short panel labels like "(a) one-hot" above subplots are fine. Text in figures ≥ 7pt at final size.
 - **Small multiples** are wonderful for processes (gradient descent steps,
   diffusion noising, attention over time, k-means iterations).
 - **Sizes:** `\includegraphics[width=\linewidth]` in a `figure`; use
@@ -183,7 +187,9 @@ worse than omissions.
   `eq:ch03-composition`, `sec:ch03-rotations`, `def:ch03-linear-map`, etc.
   (theorem-box labels get the env prefix automatically: label `ch03-linear-map`
   → reference `def:ch03-linear-map`).
-- Cross-chapter references in the same volume: `Chapter~\ref{ch:slug}`.
+- Cross-chapter references in the same volume: `Chapter~\ref{ch:05}` — every
+  chapter is labelled `ch:NN`, so you can reference neighbours that are being
+  written in parallel.
   Other volumes: `\seevol{3}{Chapter 4}` (plain text, no \ref).
 - Don't use packages beyond the preamble. TikZ libraries available: arrows.meta,
   positioning, calc, shapes.geometric, decorations.pathreplacing, fit,

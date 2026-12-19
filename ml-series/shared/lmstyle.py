@@ -88,7 +88,7 @@ def setup(accent: str = "1A5276") -> None:
         "figure.dpi": 150,
         "savefig.bbox": "tight",
         "savefig.pad_inches": 0.04,
-        "pdf.fonttype": 42,
+        "pdf.fonttype": 3,
     })
 
 
