@@ -226,7 +226,7 @@ lm.save(fig, __file__, "ch03_training")
 rows = [(0, "before training"), (200, "200 steps"), (1000, "1,000 steps"),
         (5000, "5,000 steps"), ("cold", "5,000 steps,\ntemperature 0.5")]
 W = 72
-fig = plt.figure(figsize=(lm.WIDTHS["wide"], 4.1))
+fig = plt.figure(figsize=(lm.WIDTHS["wide"], 3.0))
 y = 0.98
 for key, label in rows:
     s = samples[key]
@@ -234,11 +234,11 @@ for key, label in rows:
     fig.text(0.0, y, label, ha="left", va="top", fontsize=8, color=lm.ACCENT,
              fontweight="bold", linespacing=1.15)
     for j, ln in enumerate(lines):
-        fig.text(0.205, y - j * 0.068, ln, ha="left", va="top", family="DejaVu Sans Mono",
+        fig.text(0.205, y - j * 0.075, ln, ha="left", va="top", family="DejaVu Sans Mono",
                  fontsize=7.3, color=lm.INK)
-    y -= 0.2
+    y -= 0.205
     if key != "cold":
-        fig.add_artist(plt.Line2D([0, 1], [y + 0.045, y + 0.045], color="#DDDDDD", lw=0.6))
+        fig.add_artist(plt.Line2D([0, 1], [y + 0.04, y + 0.04], color="#DDDDDD", lw=0.6))
 lm.save(fig, __file__, "ch03_samples")
 
 # ================================================================ figure: surprisal

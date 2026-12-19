@@ -4,8 +4,9 @@
                     several recurrent weights w; (b) fixed points of h -> tanh(w h)
   ch03_vanish.pdf   norm of the Jacobian dh_T/dh_k against the distance T-k in
                     random 64-unit tanh RNNs, for several recurrent gains
-  ch03_cliff.pdf    loss surface of a one-unit RNN with a cliff, and gradient
-                    descent with and without gradient-norm clipping
+  ch03_cliff.pdf    (a) loss surface of a one-unit RNN with a cliff, and gradient
+                    descent with and without gradient-norm clipping; (b) zoom on
+                    the clipped steps
 
 Everything is computed exactly from the equations in the chapter (seeded RNG).
 """
@@ -98,8 +99,8 @@ for g, c in gains:
     last = int(np.nonzero(m > 3e-9)[0][-1])
     if last == Tn - 1:
         ax.text(Tn + 0.8, m[-1], f"$g={g}$", color=c, va="center", fontsize=8)
-    else:
-        ax.text(last + 1.2, 1.5e-9, f"$g={g}$", color=c, va="bottom", fontsize=8)
+    else:                                   # label just right of where the curve leaves the frame
+        ax.text(last + 1.8, 4e-9, f"$g={g}$", color=c, va="bottom", ha="left", fontsize=8)
     print(f"g={g}: norm at distance 1,5,10,20,40: ", np.round(m[[1, 5, 10, 20, 40]], 5))
 d = np.arange(0, 61)
 ax.semilogy(d, 0.8 ** d, color=lm.GRAY, lw=0.9, ls=(0, (3, 2)))
@@ -164,10 +165,11 @@ print(f"unclipped lands at {plain[1]} loss {L1:.4f} |grad| there {np.linalg.norm
 for i in (1, 2, 3, 5, 10, 40):
     print(f"clipped step {i}: {clipd[i]} loss {loss_grad(*clipd[i])[0]:.5f}")
 
-fig, ax = lm.figure("text", aspect=0.66)
+fig, (ax, az) = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.75),
+                             gridspec_kw=dict(width_ratios=[1.5, 1], wspace=0.42))
 im = ax.imshow(LL, origin="lower", extent=[wg[0], wg[-1], bg[0], bg[-1]], aspect="auto",
                cmap=lm.cmap(), vmin=0, vmax=3)
-cb = fig.colorbar(im, ax=ax, fraction=0.045, pad=0.02)
+cb = fig.colorbar(im, ax=az, fraction=0.06, pad=0.04)
 cb.set_label("loss $(h_{25}-0.7)^2$", fontsize=8)
 cb.outline.set_visible(False)
 ax.contour(WW, BB, final_state(WW, BB), levels=[target], colors=[lm.GOLD], linewidths=0.9,
@@ -178,19 +180,48 @@ tmax = (bg[-1] - start[1]) / dvec[1]
 end = np.array(start) + 0.97 * tmax * dvec
 ax.annotate("", xy=tuple(end), xytext=start, arrowprops=dict(arrowstyle="-|>", color=lm.BLUE,
             lw=1.6, mutation_scale=10), zorder=5)
-ax.text(end[0] + 0.05, end[1] - 0.04, "unclipped step lands at\n"
+ax.text(end[0] + 0.05, end[1] - 0.03, "unclipped step lands at\n"
         f"$(w,b)=({plain[1][0]:.2f},\\,{plain[1][1]:.2f})$,\nwhere the gradient is $\\approx 10^{{-7}}$",
         color=lm.BLUE, fontsize=7.5, va="top")
-ax.plot(clipd[:, 0], clipd[:, 1], "-o", color=lm.INK, ms=2.4, lw=1.1, zorder=6)
-ax.plot(*start, "o", color="white", mec=lm.INK, ms=5.5, zorder=7)
-lm.annotate(ax, "clipped steps", xy=tuple(clipd[2]), xytext=(0.55, 0.3), color=lm.INK)
-lm.annotate(ax, "start", xy=start, xytext=(0.75, -0.25), color="white")
-lm.annotate(ax, "loss $=0$ ($h_{25}=0.7$)", xy=(0.9, float(bg[np.argmin(np.abs(final_state(0.9, bg) - target))])),
-            xytext=(0.45, 0.47), color=lm.GOLD)
-ax.text(0.5, -0.5, "high plateau:\n$h_{25}$ ends near $-1$", color="white", fontsize=8)
-ax.text(2.05, -0.15, "low valley:\n$h_{25}$ near $+1$", color=lm.INK, fontsize=8)
+ax.plot(*start, "o", color="white", mec=lm.INK, ms=5, zorder=7)
+# zoom window
+zw, zb = (1.17, 1.29), (-0.10, 0.02)
+ax.add_patch(plt.Rectangle((zw[0], zb[0]), zw[1] - zw[0], zb[1] - zb[0], fill=False,
+                           ec=lm.INK, lw=0.8, zorder=8))
+ax.text(zw[0] - 0.03, zb[0] - 0.02, "(b)", color=lm.INK, fontsize=7.5, ha="right", va="top")
+b_lab = float(bg[np.argmin(np.abs(final_state(1.75, bg) - target))])
+lm.annotate(ax, "loss $=0$ ($h_{25}=0.7$)", xy=(1.75, b_lab), xytext=(1.62, 0.17), color=lm.GOLD)
+ax.text(1.42, -0.53, "plateau: $h_{25}$\nends near $-1$", color="white", fontsize=7.5)
+ax.text(2.08, -0.36, "valley:\n$h_{25}$ near $+1$", color=lm.INK, fontsize=7.5)
 ax.set_xlim(wg[0], wg[-1])
 ax.set_ylim(bg[0], bg[-1])
 ax.set_xlabel("recurrent weight $w$")
 ax.set_ylabel("bias $b$")
+ax.set_title("(a) the loss surface", loc="left", fontsize=8.5)
+
+# (b) zoom on the start: the clipped steps
+zg_w = np.linspace(*zw, 300)
+zg_b = np.linspace(*zb, 300)
+ZW, ZB = np.meshgrid(zg_w, zg_b)
+az.imshow((final_state(ZW, ZB) - target) ** 2, origin="lower", extent=[*zw, *zb],
+          aspect="auto", cmap=lm.cmap(), vmin=0, vmax=3)
+az.contour(ZW, ZB, final_state(ZW, ZB), levels=[target], colors=[lm.GOLD], linewidths=1.0,
+           linestyles="dashed")
+az.annotate("", xy=tuple(np.array(start) + 0.012 * dvec), xytext=start,
+            arrowprops=dict(arrowstyle="-|>", color=lm.BLUE, lw=1.6, mutation_scale=10), zorder=5)
+az.text(zw[0] + 0.004, zb[1] - 0.006, "unclipped step:\nlength 6, off\nthe map",
+        color=lm.BLUE, fontsize=7.5, va="top")
+az.plot(clipd[:4, 0], clipd[:4, 1], "-o", color=lm.INK, ms=3, lw=1.2, zorder=6)
+az.plot(*start, "o", color="white", mec=lm.INK, ms=5.5, zorder=7)
+for i in (1, 2, 3):
+    az.text(clipd[i, 0] + 0.005, clipd[i, 1] - 0.002, f"{i}", color=lm.INK, fontsize=7.5,
+            va="center")
+az.text(start[0] - 0.005, start[1], "start", color=lm.INK, fontsize=7.5, va="center", ha="right")
+az.text(1.226, -0.062, "clipped steps\n(length 0.03 each)", color=lm.INK, fontsize=7.5,
+        va="center")
+az.set_xlim(*zw)
+az.set_ylim(*zb)
+az.set_xlabel("$w$")
+az.set_ylabel("$b$")
+az.set_title("(b) zoom: three clipped steps", loc="left", fontsize=8.5)
 lm.save(fig, __file__, "ch03_cliff")

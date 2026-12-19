@@ -98,7 +98,7 @@ for s in range(SEEDS):
     a1.plot(D + (s - 1.5) * 0.45, acc[:, s], "o", ms=3.2, color=lm.ACCENT, alpha=0.45, mew=0)
 a1.plot(D, acc.mean(1), color=lm.ACCENT, lw=1.8)
 a1.axhline(0.5, color=lm.GRAY, lw=0.8, ls=(0, (4, 3)))
-a1.text(D[-1], 0.535, "chance", color=lm.GRAY, fontsize=8, ha="right")
+a1.text(10, 0.455, "chance", color=lm.GRAY, fontsize=8, ha="center")
 a1.set_ylim(0.4, 1.05)
 a1.set_xlim(0, D[-1] + 3)
 a1.set_xlabel("delay $L$ (steps between the bit and the question)")

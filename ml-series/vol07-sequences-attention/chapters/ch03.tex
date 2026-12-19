@@ -1,0 +1,1473 @@
+% ============================================================
+% Volume 7, Chapter 3 — Recurrent Neural Networks
+% Figures: figures/src/ch03_gradients.py (memory, vanish, cliff),
+%          figures/src/ch03_delay.py (delayed-recall experiment),
+%          figures/src/ch03_charrnn.py (char-RNN on Newton's Opticks: training,
+%          samples, surprisal, neuron). Five TikZ diagrams inline (window vs.
+%          state, unrolling, BPTT flows, truncated BPTT, teacher forcing).
+% ============================================================
+\epigraph{There's something magical about Recurrent Neural Networks (RNNs).}{Andrej Karpathy, \emph{The Unreasonable Effectiveness of Recurrent Neural Networks}, 2015}
+\chapter{Recurrent Neural Networks}\label{ch:03}
+
+\begin{bridge}
+Chapter~\ref{ch:02} turned language into a prediction game: a language model
+assigns a probability to each next token given the ones before it. Every model
+we met there, from the trigram to Bengio's neural language model, looked back
+through a window of fixed width and was blind to everything outside it. This
+chapter builds a network with a \emph{memory}: a state vector that is updated
+once per token and can, in principle, carry information forever. We'll learn how
+to train it, discover why its memory fades in practice, and teach one to write
+in the style of Isaac Newton.
+\end{bridge}
+
+Try finishing this sentence: \emph{The keys that the man next door left on the
+table \underline{\hspace{2em}} missing.} You wrote ``are'', and you did it
+without effort, even though the word that decides the matter, \emph{keys}, sits
+ten words back, and the noun right next to the gap, \emph{table}, is
+singular. A trigram model sees only ``the table'' and votes for ``is''. Bengio's
+neural language model with a four-word window sees ``left on the table'' and has
+no idea that keys were ever mentioned.
+
+You managed because you didn't read the sentence as a pile of windows. You read
+it one word at a time and carried a running summary in your head, something like
+``the subject is plural, and I'm still waiting for its verb''. Each new word
+updated the summary; most words (\emph{that}, \emph{the}, \emph{man}) left the
+important part of it alone.
+
+That running summary is the whole idea of a \emph{recurrent neural network}.
+In the years just before the Transformer, RNNs were how machines read: they powered the neural machine
+translation systems that replaced phrase tables in the mid-2010s (Google
+Translate's 2016 overhaul used a deep stack of them), speech recognisers, and
+the first language models that convincingly beat $n$-grams. The Transformer
+eventually displaced them, but you can't understand why without understanding
+what they got right and where they got stuck. And the idea of a compact state
+updated token by token keeps coming back, most recently in the state-space
+models of \seevol{8}{Chapter 7}.
+
+% ------------------------------------------------------------
+\section{Reading with a running summary}\label{sec:ch03-why}
+
+Recall the bargain every language model in Chapter~\ref{ch:02} struck. The chain
+rule of probability, equation~\eqref{eq:ch02-chain}, says that the probability of a
+sequence factorises exactly into next-token predictions,\sidenote{Chapter~\ref{ch:02}
+wrote words as $w_t$. Here the inputs become vectors, so we write $x_t$ for the token at
+step $t$ and $\vect{x}_t$ for its vector.}
+\begin{equation}\label{eq:ch03-chain}
+  p(x_1, x_2, \dots, x_T) = \prod_{t=1}^{T} p(x_t \given x_1, \dots, x_{t-1}),
+\end{equation}
+but the conditioning history $x_1,\dots,x_{t-1}$ grows without limit, so the
+$n$-gram model chops it off and keeps only the last $n-1$ tokens. That's the
+\emph{Markov assumption}. Bengio's 2003 network kept the same assumption: it
+concatenated the embeddings of the previous $n-1$ words into one long vector and
+fed it to a hidden layer.
+
+Why not simply widen the window? For an $n$-gram the answer is sparsity: most
+long histories never occur in the training data, so their counts are zero. For
+Bengio's network the window is less fatal but still awkward, as
+Section~\ref{sec:ch02-neural} noted at its close. Its input layer
+grows linearly with the window, and because the embeddings are concatenated,
+each slot of the window has \emph{its own} block of first-layer weights.
+Whatever the network learns about the word ``keys'' in slot 3 has to be learned
+all over again for slot 7. And however wide you make the window, a sentence will
+come along that needs one more word.
+
+So here is the wish list for a better reader:
+\begin{enumerate}
+  \item it should condition on the \emph{whole} history, however long;
+  \item its number of parameters should not depend on the length of the input;
+  \item what it learns at one position should apply at every position.
+\end{enumerate}
+One design grants all three wishes at once. Instead of re-reading a window at
+every step, keep a fixed-size vector $\vect{h}_t$, the \emph{state}, and update
+it with the same rule each time a token arrives:
+\begin{equation}\label{eq:ch03-recurrence}
+  \vect{h}_t = f(\vect{h}_{t-1}, \vect{x}_t).
+\end{equation}
+Because $\vect{h}_{t-1}$ was itself computed from $\vect{h}_{t-2}$ and
+$\vect{x}_{t-1}$, and so on back to the start, $\vect{h}_t$ depends on every
+token so far (wish 1). The rule $f$ has a fixed set of parameters (wish 2), and
+it is the same rule at every step (wish 3).
+
+\begin{keyidea}
+A recurrent network replaces ``look at the last $n$ tokens'' with ``keep a
+running summary, and update it by the same learned rule at every step''.
+\end{keyidea}
+
+Figure~\ref{fig:ch03-window} contrasts the two ways of reading, and a homely
+picture captures the same idea.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1.3cm, y=1cm,
+  tok/.style={draw=black!25, fill=white, rounded corners=2pt, minimum width=1.12cm,
+    minimum height=0.6cm, font=\small\sffamily, inner sep=1pt},
+  st/.style={circle, draw=accent, fill=accent!10, minimum size=5.5mm, inner sep=0pt,
+    font=\scriptsize},
+  gap/.style={draw=lmcoral, fill=lmcoral!10, rounded corners=2pt, minimum width=1.12cm,
+    minimum height=0.6cm, font=\small\sffamily}]
+  \def\words{The,keys,that,the,man,next,door,left,on,the,table}
+  % (a) window
+  \node[font=\small\bfseries, anchor=west] at (-0.55,1.25) {(a) a fixed window};
+  \foreach \w [count=\i] in \words {
+    \node[tok] (a\i) at (\i-1,0.45) {\w};
+  }
+  \node[gap] (aq) at (11,0.45) {?};
+  \begin{scope}[on background layer]
+    \node[fill=lmgold!25, rounded corners=4pt, fit=(a8)(a11), inner sep=3pt] (win) {};
+  \end{scope}
+  \draw[lmarrow] (win.east) -- (aq.west);
+  \node[font=\footnotesize, text=lmgold!50!black, anchor=north] at (win.south)
+    {the window sees only these four words, and guesses ``is''};
+  \node[font=\footnotesize, text=black!50, anchor=north] at (a2.south) {\emph{keys}: out of sight};
+  % (b) running state
+  \node[font=\small\bfseries, anchor=west] at (-0.55,-0.95) {(b) a running state};
+  \foreach \w [count=\i] in \words {
+    \node[tok] (b\i) at (\i-1,-1.65) {\w};
+    \node[st] (h\i) at (\i-1,-2.65) {};
+    \draw[-{Stealth[length=1.5mm]}, black!45] (b\i.south) -- (h\i.north);
+  }
+  \node[gap] (bq) at (11,-1.65) {are};
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,...,10} {
+    \draw[lmarrow] (h\i) -- (h\j);
+  }
+  \draw[lmarrow] (h11.north east) -- (bq.south west);
+  \node[font=\footnotesize, text=accent!80!black, anchor=north] at (5,-3.0)
+    {each word updates one fixed-size summary $\mathbf{h}_t$; ``plural subject'' can ride along as long as needed};
+\end{tikzpicture}
+\caption{Two ways to predict the next word. (a) An $n$-gram or fixed-window
+neural model looks at the last few tokens and nothing else, so the plural subject
+\emph{keys} is invisible when the verb is chosen. (b) A recurrent network reads
+left to right, folding each word into a state vector that is passed along the
+chain. Nothing limits how far back the state can reach, although we'll see in
+Section~\ref{sec:ch03-vanish} that learning to reach far is another matter.}
+\label{fig:ch03-window}
+\end{widefigure}
+
+\begin{intuition}
+Think of reading with a small notepad that holds a fixed number of words, say
+twenty. After each new word you may rewrite the notepad however you like, but
+you may never look back at the page. A good reader learns what deserves a place
+on the pad (``subject: keys, plural'') and what can be scribbled over (``the
+man's door was next to someone's''). The notepad is $\vect{h}_t$; the rewriting
+habit is $f$. Training an RNN means learning a good note-taking habit from data.
+\end{intuition}
+
+The notepad picture also tells you the price of the design. The pad has a fixed
+size, so the summary must be lossy: a 128-number state cannot store a 10,000-word
+document verbatim. Deciding what to keep is the job training has to solve, and
+it's the job that, as we'll see, plain gradient descent finds surprisingly hard.
+
+
+% ------------------------------------------------------------
+\section{The recurrent cell}\label{sec:ch03-cell}
+
+What should $f$ be? The simplest choice that can learn anything interesting is
+one layer of a neural network, exactly the kind you built in Volume~5, with one
+twist: it takes \emph{two} inputs, the new token and its own previous output.
+
+\begin{definition}{The simple (Elman) recurrent network}{ch03-rnn}
+Let the input at step $t$ be a vector $\vect{x}_t \in \R^{D}$ (for text, a
+one-hot vector with $D = V = |\mathcal{V}|$, or a word embedding), and let the
+state have $H$ components. Starting from $\vect{h}_0 = \vect{0}$, the network
+computes, for $t = 1, 2, \dots, T$,
+\begin{align}
+  \vect{a}_t &= \mat{W}_{xh}\,\vect{x}_t + \mat{W}_{hh}\,\vect{h}_{t-1} + \vect{b}_h,
+  \label{eq:ch03-rnn-a}\\
+  \vect{h}_t &= \tanh(\vect{a}_t),\label{eq:ch03-rnn-h}
+\end{align}
+with $\tanh$ applied to each component. The parameters are the input weights
+$\mat{W}_{xh} \in \R^{H\times D}$, the recurrent weights
+$\mat{W}_{hh} \in \R^{H\times H}$ and the bias $\vect{b}_h \in \R^{H}$, and
+\emph{the same parameters are used at every step}. The vector
+$\vect{a}_t \in \R^H$ is the pre-activation and $\vect{h}_t \in (-1,1)^H$ the
+hidden state.
+\end{definition}
+
+Read equation~\eqref{eq:ch03-rnn-a} unit by unit. Hidden unit $i$ adds up two
+kinds of evidence: what the current token says (row $i$ of $\mat{W}_{xh}$ times
+$\vect{x}_t$) and what all the hidden units, itself included, were doing one step
+ago (row $i$ of $\mat{W}_{hh}$ times $\vect{h}_{t-1}$). The second term is the
+loop. Entry $(\mat{W}_{hh})_{ij}$ says how strongly unit $j$'s activity at the
+last step pushes unit $i$ now; a large positive diagonal entry lets a unit keep
+itself on.\sidenote{Time goes in the subscript, $\vect{h}_t$. The superscript
+$\vect{h}^{(\ell)}$ remains reserved for the layer index, as in Volume~5, and
+comes back when we stack recurrent layers in Chapter~\ref{ch:04}.}
+
+When $\vect{x}_t$ is one-hot for token number $k$, the product
+$\mat{W}_{xh}\vect{x}_t$ simply picks out column $k$ of $\mat{W}_{xh}$. That's
+the embedding lookup of Chapter~\ref{ch:01} in disguise: the columns of
+$\mat{W}_{xh}$ are learned vectors, one per token.
+
+\begin{history}{Jordan, Elman, and finding structure in time (1986--1990)}
+Feeding a network's activity back into itself is an old idea, but two
+cognitive scientists gave it the form we use. In 1986 Michael Jordan described a
+network whose \emph{outputs} were fed back as extra inputs at the next step. In
+1990 Jeffrey Elman, at the University of California, San Diego, published
+``Finding Structure in Time'', in which the \emph{hidden layer} was copied into a
+bank of ``context units'' and fed back: exactly
+equation~\eqref{eq:ch03-rnn-a}. Elman trained his ``simple recurrent network'' to
+predict the next letter in a stream of text with the spaces removed, and noticed
+that its prediction error rose at the beginning of each word and fell as the
+word went on: the network had discovered word boundaries that nobody had marked.
+Trained on words, its hidden states clustered into nouns and verbs, animate and
+inanimate. To this day the vanilla RNN is often called an \emph{Elman network}.
+We'll repeat his word-boundary observation with our own model in
+Section~\ref{sec:ch03-charrnn}.
+\end{history}
+
+\subsection{A one-unit network, by hand}
+
+The best way to feel what the loop does is to shrink everything to scalars.
+Take $H = D = 1$, so the network is
+\[
+  h_t = \tanh(w\,h_{t-1} + u\,x_t),
+\]
+with one recurrent weight $w$, one input weight $u$, and no bias.
+
+\begin{example}{A pulse and its echo}{ch03-pulse}
+Let $w = 0.5$, $u = 1$, $h_0 = 0$, and feed the input sequence
+$x = (1, 0, 0, \dots)$: a single pulse, then silence.
+\begin{align*}
+  h_1 &= \tanh(0.5\cdot 0 + 1\cdot 1) = \tanh(1) = 0.762,\\
+  h_2 &= \tanh(0.5\cdot 0.762 + 0) = \tanh(0.381) = 0.363,\\
+  h_3 &= \tanh(0.5\cdot 0.363) = \tanh(0.182) = 0.180,\\
+  h_4 &= \tanh(0.5\cdot 0.180) = \tanh(0.090) = 0.090.
+\end{align*}
+The pulse is long gone, but the state still remembers it, more faintly each step.
+For small arguments $\tanh(z)\approx z$, so from step 2 on the state roughly
+halves each time: $h_t \approx 0.762\times 0.5^{\,t-1}$.
+\end{example}
+
+After 20 steps the echo is about $0.762\times 0.5^{19}\approx 1.5\times10^{-6}$, gone
+for all practical purposes. So the recurrent weight sets the length of the memory, and
+Figure~\ref{fig:ch03-memory}(a) shows what happens as we turn it up. With
+$w = 0.9$ the echo fades more slowly, since each step now multiplies the state by
+roughly $0.9$. With $w = 1$ it fades more slowly still, but it still fades:
+$\tanh(z)$ is a little \emph{smaller} than $z$ for every $z>0$, so each step
+shaves a bit off. Something new happens when $w > 1$. The state doesn't fade at
+all; it climbs to a fixed value and stays there forever.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_memory.pdf}
+\caption{Memory in a one-unit RNN, $h_t = \tanh(w h_{t-1} + x_t)$. (a) The
+response to a single input pulse at $t=1$. For $w<1$ the echo decays roughly
+like $w^{t}$; at $w = 1$ it decays slowly; for $w = 2$ the unit latches on and
+holds the value $0.958$ indefinitely. (b) Why: the state settles where the curve
+$\tanh(wh)$ crosses the diagonal. For $w = 0.5$ the only crossing is at $0$; for
+$w = 2$ the origin becomes unstable and two new stable crossings appear at
+$\pm0.958$, a one-bit memory.}
+\label{fig:ch03-memory}
+\end{widefigure}
+
+Panel (b) explains the latch. With no input, the state evolves by repeatedly
+applying the map $h \mapsto \tanh(wh)$, and it comes to rest at a \emph{fixed
+point}, a value $h^*$ with $h^* = \tanh(wh^*)$: a place where the curve crosses
+the diagonal. The slope of $\tanh(wh)$ at the origin is $w$. If $w < 1$ the curve
+lies below the diagonal for all $h > 0$, so the only crossing is $h^* = 0$, and
+every state slides back to it. If $w > 1$ the curve starts out \emph{steeper}
+than the diagonal, so it must cross it again before flattening out near $1$.
+For $w = 2$ that happens at $h^* = 0.958$, and by symmetry at $-0.958$. Those two
+fixed points are stable, while the origin, where the slope is $2 > 1$, pushes
+states away. A unit like this is a switch: one strong input flips it to
+$+0.958$ or $-0.958$, and it stays flipped. That's a perfect one-bit memory, and
+we'll meet it again in Section~\ref{sec:ch03-vanish}, where it turns out to have
+a nasty side effect.
+
+\begin{whybox}{Why $\tanh$, and not the sigmoid or ReLU we use elsewhere?}
+Three properties make $\tanh$ the traditional choice for the recurrent update.
+\begin{itemize}
+  \item \emph{It is bounded.} The state is pushed through the same matrix
+    $\mat{W}_{hh}$ again and again. With an unbounded activation like ReLU, any
+    direction that $\mat{W}_{hh}$ stretches gets stretched at every step, and the
+    state can grow without limit over a long sequence. $\tanh$ keeps every
+    component in $(-1,1)$ no matter what. (A feedforward net doesn't have this
+    problem as badly, because each layer has a different matrix.)
+  \item \emph{It is zero-centred and symmetric.} A unit can say ``yes'' ($+1$),
+    ``no'' ($-1$) or ``don't know'' ($0$), and the resting state $\vect{h} = \vect{0}$
+    is a natural blank page.
+  \item \emph{Its slope is as large as a squashing function's can be.}
+    $\tanh'(z) = 1 - \tanh^2(z)$ equals $1$ at $z = 0$, whereas the sigmoid's slope
+    never exceeds $1/4$. Gradients in an RNN are multiplied by these slopes once
+    per time step, so a factor of $1/4$ per step would be ruinous; we'll quantify
+    this in Section~\ref{sec:ch03-vanish}.
+\end{itemize}
+ReLU recurrent networks can be made to work with careful initialisation (for
+instance, starting $\mat{W}_{hh}$ at the identity), and sigmoids reappear inside
+the gates of Chapter~\ref{ch:04}, where their $(0,1)$ range is exactly what's
+wanted.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Unrolling: one network, copied through time}\label{sec:ch03-unroll}
+
+A recurrent network has a loop in it, and loops are awkward: what does it even
+mean to backpropagate around a cycle? The trick that makes everything
+manageable is to \emph{unroll} the loop. For a given input sequence of length
+$T$, draw a separate copy of the cell for each time step and connect the copy at
+step $t-1$ to the copy at step $t$ (Figure~\ref{fig:ch03-unroll}). The loop
+becomes a chain, and the chain is an ordinary feedforward network, $T$ layers
+deep, in which every layer happens to use the same weights.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1.65cm, y=1.3cm,
+  cell/.style={draw=accent, fill=accent!10, rounded corners=3pt, minimum width=10mm,
+    minimum height=7mm, font=\small},
+  io/.style={draw=black!25, fill=white, rounded corners=2pt, minimum width=8mm,
+    minimum height=6mm, font=\small},
+  yout/.style={draw=lmcoral!70, fill=lmcoral!8, rounded corners=2pt, minimum width=8mm,
+    minimum height=6mm, font=\small},
+  wl/.style={font=\footnotesize, text=accent!75!black, inner sep=1pt}]
+  % folded
+  \node[cell] (f) at (0,0) {$\mathbf{h}_t$};
+  \node[io] (fx) at (0,-1.25) {$\mathbf{x}_t$};
+  \node[yout] (fy) at (0,1.25) {$\hat{\mathbf{y}}_t$};
+  \draw[lmarrow] (fx) -- node[wl, left=2pt] {$\mathbf{W}_{xh}$} (f);
+  \draw[lmarrow] (f) -- node[wl, left=2pt] {$\mathbf{W}_{hy}$} (fy);
+  \draw[lmarrow] (f.east) .. controls +(1.0,0.75) and +(1.0,-0.75) .. (f.east);
+  \node[wl] at (0.78,0.52) {$\mathbf{W}_{hh}$};
+  \node[font=\footnotesize, text=black!55] at (0,-2.0) {folded};
+  \node[font=\Large, text=black!45] at (1.6,0) {$=$};
+  % unrolled
+  \node[cell, draw=black!30, fill=black!4] (h0) at (2.35,0) {$\mathbf{h}_0$};
+  \foreach \t in {1,2,3,4} {
+    \node[cell] (h\t) at (2.2+1.5*\t,0) {$\mathbf{h}_{\t}$};
+    \node[io] (x\t) at (2.2+1.5*\t,-1.25) {$\mathbf{x}_{\t}$};
+    \node[yout] (y\t) at (2.2+1.5*\t,1.25) {$\hat{\mathbf{y}}_{\t}$};
+    \draw[lmarrow] (x\t) -- node[wl, right=1pt] {$\mathbf{W}_{xh}$} (h\t);
+    \draw[lmarrow] (h\t) -- node[wl, right=1pt] {$\mathbf{W}_{hy}$} (y\t);
+  }
+  \foreach \a/\b in {0/1,1/2,2/3,3/4} {
+    \draw[lmarrow] (h\a) -- node[wl, above=2pt] {$\mathbf{W}_{hh}$} (h\b);
+  }
+  \draw[lmarrow, dashed] (h4) -- ++(1.0,0);
+  \node[font=\footnotesize, text=black!55] at (5.95,-2.0)
+    {unrolled for $T=4$ steps: every copy shares the same three matrices};
+\end{tikzpicture}
+\caption{Unrolling a recurrent network. Left: the cell with its loop, the way
+it is defined. Right: the same computation drawn once per time step. The
+unrolled network is an ordinary feedforward network that is $T$ layers deep
+along the horizontal axis, with one crucial difference from Volume~5: every
+layer uses the same weights $\mathbf{W}_{hh}$, $\mathbf{W}_{xh}$ and
+$\mathbf{W}_{hy}$.}
+\label{fig:ch03-unroll}
+\end{widefigure}
+
+Unrolling isn't an approximation. For a particular input of length $T$, the
+unrolled network computes exactly the same numbers as the looped one; it's just
+a picture with the time steps laid out in space. A longer input simply unrolls
+into a longer chain, built from the same parts.
+
+\begin{whybox}{Why use the same weights at every step? Wouldn't separate weights per position be more flexible?}
+More flexible, yes; better, no. Three reasons.
+\begin{itemize}
+  \item \emph{The rules of reading don't depend on the clock.} How ``keys''
+    should change your expectations is the same whether it's the 3rd word or the
+    300th. Sharing weights builds that assumption into the model, the way a
+    convolutional network builds in the assumption that a cat's ear looks the
+    same anywhere in an image (\seevol{6}{Chapter 1}).
+  \item \emph{Variable length comes for free.} Per-position weights would need
+    a maximum length fixed in advance, and positions past the longest training
+    sentence would have untrained weights. Shared weights handle a sequence of any
+    length, including lengths never seen in training.
+  \item \emph{Every position is a training example for the same parameters.}
+    A 100-token sentence gives the shared weights 100 lessons. Per-position
+    weights would split the data so that each weight learns from only one
+    position's worth of examples. This is the same argument that made word
+    embeddings work in Chapter~\ref{ch:01}: shared parameters let evidence pool.
+\end{itemize}
+\end{whybox}
+
+\subsection{An RNN language model}
+
+To turn the state into predictions, put a softmax layer on top of each copy, as
+in the upper row of Figure~\ref{fig:ch03-unroll}:
+\begin{equation}\label{eq:ch03-output}
+  \vect{o}_t = \mat{W}_{hy}\,\vect{h}_t + \vect{b}_y, \qquad
+  \hat{\vect{y}}_t = \softmax(\vect{o}_t),
+\end{equation}
+with $\mat{W}_{hy} \in \R^{V\times H}$ and $\vect{b}_y \in \R^V$. The vector
+$\vect{o}_t$ holds one score (logit) per vocabulary item, and $\hat{\vect{y}}_t$
+is the model's probability distribution over the \emph{next} token, $x_{t+1}$.
+Because $\vect{h}_t$ depends on $x_1, \dots, x_t$ and nothing later,
+$\hat{\vect{y}}_t$ is a legitimate model of $p(x_{t+1}\given x_1,\dots,x_t)$, the
+very factor that the chain rule~\eqref{eq:ch03-chain} asks for, with no Markov
+truncation.
+
+Training uses the cross-entropy loss of \seevol{3}{Chapter 7}, summed over
+positions. Writing $y_t$ for the index of the true next token (so
+$y_t = x_{t+1}$) and $\vect{y}_t$ for its one-hot vector,
+\begin{equation}\label{eq:ch03-loss}
+  \mathcal{L} = \sum_{t=1}^{T} \mathcal{L}_t, \qquad
+  \mathcal{L}_t = -\log \hat{y}_{t, y_t} = -\vect{y}_t\T \log\hat{\vect{y}}_t .
+\end{equation}
+Because the chain rule~\eqref{eq:ch03-chain} writes the probability of the
+sequence as a product of these next-token factors, and the log of a product is the
+sum of the logs, this is exactly the negative log-probability that the model
+assigns to the whole sequence (given its first token). So minimising it is maximum likelihood, and dividing it by $T$
+gives the average cross-entropy per token that Chapter~\ref{ch:02} turned into
+perplexity.\sidenote{Whether you sum or average over positions only rescales the
+gradient by $1/T$, which the learning rate absorbs. Code usually averages, so
+that the loss doesn't depend on chunk length.}
+
+\begin{example}{Counting parameters}{ch03-params}
+The character model we'll train in Section~\ref{sec:ch03-charrnn} reads Shannon's
+27-symbol alphabet (a--z and space), so $D = V = 27$, and has $H = 128$ hidden
+units. Its parameters are
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+& shape & count\\
+\midrule
+$\mat{W}_{xh}$ & $128 \times 27$ & 3{,}456\\
+$\mat{W}_{hh}$ & $128 \times 128$ & 16{,}384\\
+$\vect{b}_h$ & $128$ & 128\\
+$\mat{W}_{hy}$ & $27 \times 128$ & 3{,}456\\
+$\vect{b}_y$ & $27$ & 27\\
+\midrule
+total & & 23{,}451\\
+\bottomrule
+\end{tabular}
+\end{center}
+That's all, whether the text is 10 characters or 10 million. Notice that the
+recurrent matrix holds 70\% of the parameters: most of the model's capacity is
+spent on deciding how the state evolves.
+\end{example}
+
+The forward pass is a short loop. Here it is in NumPy, with column vectors to
+match the equations:
+\begin{lstlisting}
+import numpy as np
+
+def rnn_forward(xs, h0, Wxh, Whh, Why, bh, by):
+    """xs: token ids. Returns states, next-token probs."""
+    hs, ps = [h0], []
+    for x in xs:
+        a = Wxh[:, x] + Whh @ hs[-1] + bh  # Wxh @ onehot(x)
+        hs.append(np.tanh(a))
+        o = Why @ hs[-1] + by              # logits
+        e = np.exp(o - o.max())
+        ps.append(e / e.sum())             # softmax
+    return hs, ps
+
+rng = np.random.default_rng(0)
+V, H = 27, 16
+shapes = [(H, V), (H, H), (V, H)]
+Wxh, Whh, Why = (rng.normal(0, 0.3, s) for s in shapes)
+bh, by, h0 = np.zeros(H), np.zeros(V), np.zeros(H)
+xs = [20, 8, 5, 0]       # "the ": space=0, a=1, ..., z=26
+hs, ps = rnn_forward(xs, h0, Wxh, Whh, Why, bh, by)
+# prints: 5 (27,) 1.0
+print(len(hs), ps[-1].shape, round(ps[-1].sum(), 6))
+\end{lstlisting}
+Two details deserve a comment. The loop is \emph{sequential}: you cannot compute
+$\vect{h}_3$ before $\vect{h}_2$. That limits how much a GPU can do in parallel,
+and it's one of the reasons the Transformer, which has no such loop, eventually
+won (Chapter~\ref{ch:06}). And the subtraction of \texttt{o.max()} before
+exponentiating is the standard guard against overflow; it changes nothing
+mathematically because softmax is unchanged by adding a constant to every logit.
+
+You might still feel uneasy about the fixed-size state. Can 128 numbers really
+summarise an arbitrarily long past? Not losslessly, of course: the state is a
+compressed summary, and what survives the compression is whatever training found
+useful for predicting the next token. In the idealised limit the capacity is
+startling. In the early 1990s Hava Siegelmann and Eduardo Sontag proved that a recurrent
+network of fixed size, with rational weights, a piecewise-linear squashing
+function and states held to unlimited precision, can simulate any Turing
+machine: anything a computer program can compute, it can compute too. Real networks, with finite precision and finite training, live
+far from that limit. The interesting question is not what an RNN can represent
+but what it can \emph{learn}, and that brings us to training.
+
+% ------------------------------------------------------------
+\section{Backpropagation through time}\label{sec:ch03-bptt}
+
+Because the unrolled network is a feedforward network, we already know how to
+train it: run backpropagation (\seevol{5}{Chapter 3}) on the unrolled graph. Used
+this way, backprop is called \emph{backpropagation through time} (BPTT). Nothing
+about the algorithm is new; what's new is the shape of the graph, and that shape
+has two consequences worth deriving carefully. First, the hidden state at each
+step receives gradient from two directions. Second, the gradient for each shared
+weight is a sum over time.\sidenote{The idea of unfolding a recurrent network in
+time and backpropagating through the copies appears in Rumelhart, Hinton and
+Williams' 1986 chapter that popularised backprop. The name is associated with
+Paul Werbos's 1990 paper ``Backpropagation through time: what it does and how to
+do it''.}
+
+\subsection{Two routes into every state}
+
+Look at $\vect{h}_t$ in Figure~\ref{fig:ch03-bptt}. It influences the loss along
+exactly two paths: upward, through its own prediction $\hat{\vect{y}}_t$ and loss
+$\mathcal{L}_t$; and rightward, through the next pre-activation $\vect{a}_{t+1}$,
+which carries its influence to \emph{every} later loss
+$\mathcal{L}_{t+1},\dots,\mathcal{L}_T$. The beautiful thing is that the
+rightward path is a single bottleneck: whatever $\vect{h}_t$ does to the future,
+it does through $\vect{a}_{t+1}$. So if we already know the gradient with respect
+to $\vect{a}_{t+1}$, the whole future is accounted for.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=3.1cm, y=1.55cm,
+  cell/.style={draw=accent, fill=accent!10, rounded corners=3pt, minimum width=10mm,
+    minimum height=7mm, font=\small},
+  hot/.style={draw=accent, fill=accent!25, very thick, rounded corners=3pt,
+    minimum width=10mm, minimum height=7mm, font=\small},
+  loss/.style={draw=lmcoral, fill=lmcoral!12, rounded corners=3pt, minimum width=9mm,
+    minimum height=6.5mm, font=\small},
+  io/.style={draw=black!25, fill=white, rounded corners=2pt, minimum width=8mm,
+    minimum height=6mm, font=\small},
+  fwd/.style={-{Stealth[length=1.8mm]}, accent!40, thick},
+  bwd/.style={-{Stealth[length=2.2mm]}, very thick, lmcoral!90!black},
+  bl/.style={font=\footnotesize, text=lmcoral!85!black, inner sep=1pt, align=center}]
+  \foreach \t in {1,2,3,4} {
+    \node[io] (x\t) at (\t,-1.1) {$\mathbf{x}_{\t}$};
+    \node[loss] (L\t) at (\t,1.15) {$\mathcal{L}_{\t}$};
+  }
+  \foreach \t in {1,3,4} { \node[cell] (h\t) at (\t,0) {$\mathbf{h}_{\t}$}; }
+  \node[hot] (h2) at (2,0) {$\mathbf{h}_{2}$};
+  \node[cell, draw=black!30, fill=black!4] (h0) at (0.15,0) {$\mathbf{h}_0$};
+  \foreach \t in {1,2,3,4} {
+    \draw[fwd] (x\t) -- (h\t);
+    \draw[fwd] ([xshift=-2.5mm]h\t.north) -- ([xshift=-2.5mm]L\t.south);
+    \draw[bwd] ([xshift=2.5mm]L\t.south) -- ([xshift=2.5mm]h\t.north);
+  }
+  \foreach \a/\b in {0/1,1/2,2/3,3/4} {
+    \draw[fwd] ([yshift=1.7mm]h\a.east) -- ([yshift=1.7mm]h\b.west);
+  }
+  \foreach \a/\b in {1/2,2/3,3/4} {
+    \draw[bwd] ([yshift=-1.7mm]h\b.west) -- ([yshift=-1.7mm]h\a.east);
+  }
+  \node[bl] (own) at (2.45,0.6) {own loss:\\ $\mathbf{W}_{hy}^{\mathsf{T}}(\hat{\mathbf{y}}_2-\mathbf{y}_2)$};
+  \draw[lmcoral!60, thin] (own.west) -- ([xshift=2.9mm]$(h2.north)!0.5!(L2.south)$);
+  \node[bl] (fut) at (2.45,-0.62) {all later losses:\\ $\mathbf{W}_{hh}^{\mathsf{T}}\boldsymbol{\delta}_3$};
+  \draw[lmcoral!60, thin] (fut.north) -- (2.45,-0.13);
+  \node[font=\footnotesize, text=black!60] at (2.5,-1.7)
+    {forward pass: faint arrows, left to right \quad backward pass: bold arrows, right to left};
+\end{tikzpicture}
+\caption{Backpropagation through time on a four-step unrolled network. Each loss
+$\mathcal{L}_t$ sends gradient straight down into its own state. In addition,
+gradient flows leftwards along the chain of states: the arrow arriving at
+$\mathbf{h}_2$ from the right carries the combined effect of $\mathcal{L}_3$ and
+$\mathcal{L}_4$, packaged as $\mathbf{W}_{hh}\T\boldsymbol{\delta}_3$. So the
+total gradient at $\mathbf{h}_2$ is the sum of exactly two terms, however long
+the sequence.}
+\label{fig:ch03-bptt}
+\end{widefigure}
+
+Let's name the two quantities that backprop passes around, following the
+convention of \seevol{5}{Chapter 3}:
+\[
+  \vect{g}_t \equiv \frac{\partial\mathcal{L}}{\partial\vect{h}_t} \in \R^H,
+  \qquad
+  \bm{\delta}_t \equiv \frac{\partial\mathcal{L}}{\partial\vect{a}_t} \in \R^H,
+\]
+the gradient of the \emph{total} loss with respect to the state and to the
+pre-activation at step $t$, both written as column vectors.
+
+\emph{The output error.} The derivative of softmax-plus-cross-entropy with
+respect to the logits is the famous ``prediction minus truth'', derived in
+\seevol{4}{Chapter 4}:
+$\partial\mathcal{L}_t/\partial\vect{o}_t = \hat{\vect{y}}_t - \vect{y}_t$. Since
+$\vect{o}_t = \mat{W}_{hy}\vect{h}_t + \vect{b}_y$, the upward route contributes
+$\mat{W}_{hy}\T(\hat{\vect{y}}_t - \vect{y}_t)$ to $\vect{g}_t$. (The transpose
+appears because we are pulling a gradient backwards through a matrix:
+$\partial(\mat{W}\vect{h})/\partial\vect{h} = \mat{W}$, and the chain rule for a
+gradient multiplies by the transpose of the Jacobian, \seevol{2}{Chapter 3}.)
+
+\emph{The future.} The rightward route goes through
+$\vect{a}_{t+1} = \mat{W}_{xh}\vect{x}_{t+1} + \mat{W}_{hh}\vect{h}_t + \vect{b}_h$,
+whose Jacobian with respect to $\vect{h}_t$ is $\mat{W}_{hh}$. By the same rule
+it contributes $\mat{W}_{hh}\T\bm{\delta}_{t+1}$.
+
+Adding the two routes, and then passing back through the elementwise $\tanh$,
+whose derivative is $\tanh'(a) = 1 - \tanh^2(a) = 1 - h^2$, gives the whole
+backward recursion:
+\begin{align}
+  \vect{g}_t &= \mat{W}_{hy}\T(\hat{\vect{y}}_t - \vect{y}_t)
+               + \mat{W}_{hh}\T\bm{\delta}_{t+1},
+  \label{eq:ch03-g}\\
+  \bm{\delta}_t &= (1 - \vect{h}_t\odot\vect{h}_t)\odot\vect{g}_t,
+  \label{eq:ch03-delta}
+\end{align}
+run for $t = T, T-1, \dots, 1$ and started with $\bm{\delta}_{T+1} = \vect{0}$,
+because nothing comes after the last step. Here $\odot$ is the elementwise
+product, and $1 - \vect{h}_t\odot\vect{h}_t$ means the vector with components
+$1 - h_{t,i}^2$.
+
+\subsection{Shared weights collect a sum}
+
+Now the weights. Each weight matrix is used at every time step, so its gradient
+is a sum of one contribution per step, and each contribution has the familiar
+``error times input'' form from Volume~5:
+\begin{align}
+  \frac{\partial\mathcal{L}}{\partial\mat{W}_{hh}} &= \sum_{t=1}^{T}\bm{\delta}_t\,\vect{h}_{t-1}\T,
+  &
+  \frac{\partial\mathcal{L}}{\partial\mat{W}_{xh}} &= \sum_{t=1}^{T}\bm{\delta}_t\,\vect{x}_t\T,
+  &
+  \frac{\partial\mathcal{L}}{\partial\vect{b}_h} &= \sum_{t=1}^{T}\bm{\delta}_t,
+  \notag\\
+  \frac{\partial\mathcal{L}}{\partial\mat{W}_{hy}} &= \sum_{t=1}^{T}(\hat{\vect{y}}_t-\vect{y}_t)\,\vect{h}_t\T,
+  &
+  \frac{\partial\mathcal{L}}{\partial\vect{b}_y} &= \sum_{t=1}^{T}(\hat{\vect{y}}_t-\vect{y}_t).
+  \label{eq:ch03-grads}
+\end{align}
+A quick shape check: $\bm{\delta}_t\vect{h}_{t-1}\T$ is an outer product of an
+$H$-vector with an $H$-vector, giving $H\times H$, the shape of $\mat{W}_{hh}$.
+Likewise $\bm{\delta}_t\vect{x}_t\T$ is $H\times D$ and
+$(\hat{\vect{y}}_t-\vect{y}_t)\vect{h}_t\T$ is $V\times H$. \checkmark
+
+\begin{whybox}{Why do the gradients of a shared weight add up?}
+Imagine, for a moment, that each time step had its own private copy of the
+recurrent matrix: $\mat{W}^{(1)}, \dots, \mat{W}^{(T)}$. The loss would be a
+function $\tilde{\mathcal{L}}(\mat{W}^{(1)},\dots,\mat{W}^{(T)})$, and backprop on
+the unrolled graph would give each copy its own gradient,
+$\partial\tilde{\mathcal{L}}/\partial\mat{W}^{(t)} = \bm{\delta}_t\vect{h}_{t-1}\T$.
+The real network is what you get by tying all the copies to one matrix:
+$\mathcal{L}(\mat{W}) = \tilde{\mathcal{L}}(\mat{W}, \mat{W}, \dots, \mat{W})$.
+
+Now apply the multivariable chain rule (\seevol{2}{Chapter 3}). Nudge $\mat{W}$
+slightly, and every copy moves by the same nudge, so the change in the loss is the
+sum of the changes caused through each copy:
+\[
+  \frac{\partial\mathcal{L}}{\partial\mat{W}}
+  = \sum_{t=1}^{T}\frac{\partial\tilde{\mathcal{L}}}{\partial\mat{W}^{(t)}}.
+\]
+If that feels too slick, check it on the simplest possible case: $f(x) = x\cdot x$
+is $g(a,b) = ab$ with both arguments tied to $x$. The partial derivatives are
+$\partial g/\partial a = b = x$ and $\partial g/\partial b = a = x$, and their sum
+$2x$ is indeed $f'(x)$. A shared weight is a variable that appears in many
+places, and its derivative collects a contribution from each place.
+\end{whybox}
+
+Let's watch all of this at work on numbers small enough to follow by hand.
+
+\begin{example}{BPTT by hand}{ch03-bptt}
+Return to the one-unit network $h_t = \tanh(w h_{t-1} + u x_t)$ with $w = 0.5$,
+$u = 1$, $h_0 = 0$ and input $x = (1, 0, 0)$. This time we ask it to
+\emph{remember} the pulse: the only loss is at the last step,
+$\mathcal{L} = \tfrac12(h_3 - 1)^2$. How should $w$ and $u$ change?
+
+\emph{Forward.} From Example~\ref{ex:ch03-pulse}, now to four decimals: $h_1 = 0.7616$,
+$h_2 = 0.3634$, $h_3 = 0.1797$, so $\mathcal{L} = \tfrac12(0.1797-1)^2 = 0.3364$.
+We'll need the slopes $1 - h_t^2$: $0.4200$, $0.8679$ and $0.9677$.
+
+\emph{Backward.} With the loss only at the end, the ``own loss'' route exists only
+at $t = 3$, where $g_3 = h_3 - 1 = -0.8203$. Then
+\begin{align*}
+  \delta_3 &= (1 - h_3^2)\,g_3 = 0.9677\times(-0.8203) = -0.7938,\\
+  \delta_2 &= (1 - h_2^2)\,w\,\delta_3 = 0.8679\times0.5\times(-0.7938) = -0.3445,\\
+  \delta_1 &= (1 - h_1^2)\,w\,\delta_2 = 0.4200\times0.5\times(-0.3445) = -0.0723.
+\end{align*}
+
+\emph{Weights.} Equation~\eqref{eq:ch03-grads} in one dimension:
+\begin{align*}
+  \frac{\partial\mathcal{L}}{\partial w}
+    &= \delta_3 h_2 + \delta_2 h_1 + \delta_1 h_0
+     = -0.2885 - 0.2624 + 0 = -0.5508,\\
+  \frac{\partial\mathcal{L}}{\partial u}
+    &= \delta_3 x_3 + \delta_2 x_2 + \delta_1 x_1 = 0 + 0 - 0.0723 = -0.0723.
+\end{align*}
+Both are negative, so gradient descent increases $w$ (a longer memory) and $u$ (a
+stronger pulse), which is exactly what would make $h_3$ larger. A finite-difference
+check, $(\mathcal{L}(w + \epsilon) - \mathcal{L}(w - \epsilon))/2\epsilon$ with
+$\epsilon = 10^{-6}$, gives $-0.55081$ and $-0.07234$. \checkmark
+
+Notice the size of the $\delta$s: $|\delta_1|$ is eleven times smaller than
+$|\delta_3|$, because each step back multiplied it by $w(1-h_t^2)$, a number below
+one. The input weight $u$ only touches the sequence at $t=1$, so it learns from
+the faintest signal of all. Hold that thought.
+\end{example}
+
+The general version is just as short in code. This continues the forward-pass
+listing above and finishes with a gradient check on one entry of
+$\mat{W}_{hh}$:
+\begin{lstlisting}
+def rnn_backward(xs, ys, hs, ps, Wxh, Whh, Why):
+    """ys[t]: target after xs[t]. Grads of summed loss."""
+    dWxh, dWhh = np.zeros_like(Wxh), np.zeros_like(Whh)
+    dWhy, dby = np.zeros_like(Why), np.zeros(len(Why))
+    dbh, dh_next = np.zeros(len(Whh)), np.zeros(len(Whh))
+    for t in reversed(range(len(xs))):
+        do = ps[t].copy(); do[ys[t]] -= 1  # yhat - y
+        dWhy += np.outer(do, hs[t + 1]); dby += do
+        dh = Why.T @ do + dh_next      # two routes in
+        da = (1 - hs[t + 1] ** 2) * dh # through tanh
+        dWxh[:, xs[t]] += da; dbh += da
+        dWhh += np.outer(da, hs[t])
+        dh_next = Whh.T @ da           # to step t-1
+    return dWxh, dWhh, dWhy, dbh, dby
+
+ys = [8, 5, 0, 20]                 # targets: "he t"
+def loss(W):
+    ps = rnn_forward(xs, h0, Wxh, W, Why, bh, by)[1]
+    return -sum(np.log(p[y]) for p, y in zip(ps, ys))
+g = rnn_backward(xs, ys, hs, ps, Wxh, Whh, Why)[1]
+D = np.zeros_like(Whh); D[3, 5] = 1e-5
+print(g[3, 5], (loss(Whh + D) - loss(Whh - D)) / 2e-5)
+\end{lstlisting}
+The line \texttt{dh = Why.T @ do + dh\_next} is equation~\eqref{eq:ch03-g}, the two
+routes; the line after it is equation~\eqref{eq:ch03-delta}; and the
+\texttt{+=} lines are the sums of equation~\eqref{eq:ch03-grads}. The two printed numbers, from backprop and from a finite difference, agree to about
+ten digits. (Python indexes \texttt{hs} from 0 with \texttt{hs[0]} $= \vect{h}_0$, so
+\texttt{hs[t+1]} is the state produced by input \texttt{xs[t]}.)
+
+\subsection{Truncated BPTT}
+
+BPTT has a cost that feedforward backprop doesn't: to run the backward pass you
+must have stored every state $\vect{h}_1,\dots,\vect{h}_T$ from the forward pass.
+Memory grows linearly with $T$, and the backward pass can't start until the
+forward pass has reached the end. For a book of half a million characters, a
+single forward-backward sweep over the whole text would be both enormous and
+painfully slow: one weight update per book.
+
+The universal fix is \emph{truncated} BPTT (Figure~\ref{fig:ch03-truncated}).
+Cut the long sequence into consecutive chunks of length $K$ (tens to a few
+hundred tokens). Run forward and backward on one chunk, update the weights, and
+move on to the next chunk, \emph{carrying the final hidden state forward} as the
+next chunk's $\vect{h}_0$. The forward pass therefore still sees an unbroken
+history, but gradients stop at the chunk boundary: no error signal travels more
+than $K$ steps back.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.64cm, y=1cm,
+  st/.style={circle, draw=accent, fill=accent!10, minimum size=4.2mm, inner sep=0pt},
+  fwd/.style={-{Stealth[length=1.4mm]}, accent!70, thick},
+  bwd/.style={-{Stealth[length=1.8mm]}, lmcoral!90!black, very thick}]
+  \foreach \i in {0,...,17} { \node[st] (s\i) at (\i,0) {}; }
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {0,...,16} {
+    \draw[fwd] (s\i) -- (s\j);
+  }
+  \foreach \c in {0,1,2} {
+    \pgfmathtruncatemacro{\a}{6*\c}
+    \pgfmathtruncatemacro{\b}{6*\c+5}
+    \begin{scope}[on background layer]
+      \node[fill=lmgold!18, rounded corners=3pt, fit=(s\a)(s\b), inner sep=3.5pt] {};
+    \end{scope}
+    \draw[bwd] ([yshift=-5.5mm]s\b.center) -- ([yshift=-5.5mm]s\a.center);
+    \node[font=\footnotesize, text=black!65] at (6*\c+2.5,0.6) {chunk \the\numexpr\c+1\relax};
+  }
+  \foreach \x in {5.5,11.5} {
+    \draw[lmcoral, thick] (\x-0.2,-0.73) -- (\x+0.2,-0.37);
+    \draw[lmcoral, thick] (\x-0.2,-0.37) -- (\x+0.2,-0.73);
+  }
+  \draw[fwd] (0,-1.25) -- (1,-1.25);
+  \node[font=\footnotesize, text=accent!80!black, anchor=west] at (1.15,-1.25)
+    {forward: the state is carried across boundaries};
+  \draw[bwd] (1,-1.7) -- (0,-1.7);
+  \node[font=\footnotesize, text=lmcoral!85!black, anchor=west] at (1.15,-1.7)
+    {backward: gradients stay inside a chunk ($K=6$ here) and are cut at $\times$};
+\end{tikzpicture}
+\caption{Truncated backpropagation through time. The forward pass runs
+continuously, handing each chunk's final state to the next chunk, so the model
+always reads with its full history. The backward pass is confined to each chunk:
+gradients flow at most $K$ steps back before they are cut.}
+\label{fig:ch03-truncated}
+\end{figure}
+
+The cut has a real cost. A dependency longer than $K$ steps can never produce a
+gradient, so the model can't be \emph{taught} it directly. In practice that cost
+is smaller than it sounds, for a reason that the next section makes painfully
+clear: in a vanilla RNN, gradients from more than a few dozen steps back are
+already too faint to matter.
+
+\begin{inpractice}
+In PyTorch the cut is a single line. After each chunk you write
+\texttt{h = h.detach()}, which keeps the \emph{value} of the hidden state but
+forgets how it was computed, so the next backward pass stops there. Forget that
+line and autograd keeps the entire history of the run in its graph: memory use
+climbs chunk after chunk and each backward pass gets slower, or PyTorch complains
+that you are trying to backward through a graph a second time. When training on
+a long text it's also standard to read $B$ different parts of the text in
+parallel, as $B$ independent ``streams'', each carrying its own hidden state from
+chunk to chunk. That is how we'll batch our character model.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Why the memory fades: vanishing and exploding gradients}\label{sec:ch03-vanish}
+
+The hand-worked example ended with a warning: each step back in time multiplied
+the gradient by a factor below one. That was not a quirk of the numbers. It is
+the central difficulty of recurrent networks, and once you see where it comes
+from, the next two chapters of this volume read as a sequence of attempts to
+escape it.
+
+\subsection{A product of Jacobians}
+
+Unroll the recursion~\eqref{eq:ch03-g}--\eqref{eq:ch03-delta} and ask how much of
+the gradient from the last loss, $\mathcal{L}_T$, reaches an early state
+$\vect{h}_k$. Every path from $\vect{h}_k$ to $\mathcal{L}_T$ runs along the chain
+$\vect{h}_k \to \vect{h}_{k+1} \to \dots \to \vect{h}_T$, so by the chain rule the
+relevant derivative is a product of one-step Jacobians:
+\begin{align}
+  \frac{\partial\vect{h}_T}{\partial\vect{h}_k}
+  &= \frac{\partial\vect{h}_T}{\partial\vect{h}_{T-1}}\,
+    \frac{\partial\vect{h}_{T-1}}{\partial\vect{h}_{T-2}}\cdots
+    \frac{\partial\vect{h}_{k+1}}{\partial\vect{h}_{k}},
+  \qquad\text{where}\label{eq:ch03-jacprod}\\
+  \frac{\partial\vect{h}_t}{\partial\vect{h}_{t-1}}
+  &= \diag(1 - \vect{h}_t\odot\vect{h}_t)\,\mat{W}_{hh}.\label{eq:ch03-jacstep}
+\end{align}
+The one-step Jacobian comes straight from differentiating
+$\vect{h}_t = \tanh(\mat{W}_{hh}\vect{h}_{t-1} + \dots)$: first the matrix
+$\mat{W}_{hh}$, then each component scaled by its $\tanh$ slope. The gradient that
+$\mathcal{L}_T$ delivers to $\vect{h}_k$ is
+$(\partial\vect{h}_T/\partial\vect{h}_k)\T\,\partial\mathcal{L}_T/\partial\vect{h}_T$.
+So the question ``does the gradient survive a trip of $T-k$ steps?'' is the
+question ``how big is a product of $T-k$ matrices?''.
+
+\emph{In one dimension} the answer is immediate. The product is
+$\prod_t w\,(1 - h_t^2)$, a product of $T-k$ numbers. If they are typically
+around $0.72$ (a value we'll actually measure in Figure~\ref{fig:ch03-delay}), then after 20 steps the gradient has shrunk by
+$0.72^{20}\approx 1.4\times10^{-3}$, and after 50 steps by
+$0.72^{50}\approx 7\times10^{-8}$. If they are typically above one, it grows just
+as fast. Repeated multiplication is geometric: there is no gentle middle ground.
+
+\emph{In many dimensions,} first ignore the $\tanh$ and consider a linear network,
+$\vect{h}_t = \mat{W}\vect{h}_{t-1}$, so that
+$\partial\vect{h}_T/\partial\vect{h}_k = \mat{W}^{T-k}$. You met powers of a matrix
+in \seevol{1}{Chapter 5}. If $\mat{W}$ has eigenvectors $\vect{q}_i$ with
+eigenvalues $\lambda_i$, then $\mat{W}^n\vect{q}_i = \lambda_i^n\vect{q}_i$: each
+eigen-direction is scaled by its own $\lambda_i^n$. Directions with
+$|\lambda_i| < 1$ vanish geometrically; directions with $|\lambda_i| > 1$ explode.
+
+\begin{example}{Two directions, two fates}{ch03-eigen}
+Take $\mat{W} = \begin{pmatrix}0.9 & 0\\ 0 & 1.1\end{pmatrix}$, whose eigenvalues
+differ by only $0.2$. After 50 steps,
+\[
+  \mat{W}^{50} = \begin{pmatrix}0.9^{50} & 0\\ 0 & 1.1^{50}\end{pmatrix}
+  = \begin{pmatrix}0.0052 & 0\\ 0 & 117.4\end{pmatrix}.
+\]
+A gradient travelling back 50 steps is shrunk 190-fold along the first axis and
+amplified more than a hundredfold along the second. The two directions now differ
+by a factor of $117.4/0.0052\approx 23{,}000$, and the only thing that changed was
+whether a number sat a little below or a little above one.
+\end{example}
+
+The $\tanh$ can only make things smaller, since its slope $1 - h^2$ never exceeds
+1. To turn that into a guarantee we need a way to measure the size of a matrix:
+the \emph{spectral norm} $\norm{\mat{A}}$, the largest factor by which $\mat{A}$
+can stretch any vector, which is its largest singular value $\sigma_{\max}(\mat{A})$
+(\seevol{1}{Chapter 6}). Its key property is that stretches compound at most
+multiplicatively, $\norm{\mat{A}\mat{B}} \le \norm{\mat{A}}\,\norm{\mat{B}}$: if
+$\mat{B}$ stretches by at most 2 and $\mat{A}$ by at most 3, the pair can't
+stretch by more than 6. Applying this to every factor
+of~\eqref{eq:ch03-jacprod}, and using $\norm{\diag(1-\vect{h}_t\odot\vect{h}_t)}\le 1$
+(a diagonal matrix stretches by at most its largest entry),
+\begin{equation}\label{eq:ch03-bound}
+  \norm{\frac{\partial\vect{h}_T}{\partial\vect{h}_k}}
+  \le \prod_{t=k+1}^{T}\norm{\diag(1-\vect{h}_t\odot\vect{h}_t)}\,\norm{\mat{W}_{hh}}
+  \le \sigma_{\max}(\mat{W}_{hh})^{\,T-k}.
+\end{equation}
+So if $\sigma_{\max}(\mat{W}_{hh}) < 1$, gradients from the distant past are
+\emph{guaranteed} to vanish exponentially. The converse doesn't hold: a large
+$\mat{W}_{hh}$ is necessary for explosion but not sufficient, because saturated
+units have tiny slopes that can cancel the stretching. This pair of statements,
+for $\tanh$ and for the sigmoid (whose slope bound of $1/4$ replaces the 1 above),
+is the core of Razvan Pascanu, Tom\'a\v{s} Mikolov and Yoshua Bengio's 2013 analysis
+``On the difficulty of training recurrent neural networks''.
+
+Figure~\ref{fig:ch03-vanish} measures the real thing in random 64-unit networks
+driven by random inputs. The recurrent matrix is a random orthogonal matrix (a
+rotation, possibly combined with a reflection) scaled by a gain $g$, so all its
+singular values equal $g$. For $g \le 1.2$ the gradient norm
+falls in a straight line on the log scale, which is to say exponentially; for
+$g = 2$ it grows; and only a narrow band in between keeps it roughly level, and
+even $g = 1.6$ ends up decaying once units start to saturate.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_vanish.pdf}
+\caption{How far back can a gradient travel? Each curve is the spectral norm of
+$\partial\mathbf{h}_T/\partial\mathbf{h}_k$ in a random 64-unit $\tanh$ RNN whose
+recurrent matrix is a random orthogonal matrix times a gain $g$ (geometric mean
+over 20 random networks and input sequences). Notice the straight lines on the
+log scale: exponential decay for $g\le1.2$, exponential growth for $g=2$. The
+dashed line is the guarantee~\eqref{eq:ch03-bound} for $g = 0.8$; the true curve
+falls even faster because the $\tanh$ slopes are below one.}
+\label{fig:ch03-vanish}
+\end{figure}
+
+\begin{intuition}
+Picture the gradient as a message whispered down a long line of people, from the
+loss at the end of the sentence back to the word that mattered. Each person passes
+on the message multiplied by their own factor. If everyone mumbles a little
+(factors below one), the message is inaudible after twenty people. If everyone
+shouts a little (factors above one), it's a deafening roar. Only if every factor is
+almost exactly one does the message arrive intact, and a single matrix
+$\mat{W}_{hh}$, shared by everyone in the line, has no easy way to arrange that for
+all directions and all inputs at once.
+\end{intuition}
+
+\subsection{What vanishing gradients do to learning}
+
+Vanishing gradients don't make training crash. They do something sneakier: they
+make long-range lessons invisible. The weight update is a sum of contributions
+from every pair of (cause, effect) time steps, and when the effect comes many
+steps after the cause, its contribution is multiplied by a tiny number and
+drowned out by the short-range contributions. The network happily learns
+everything local and never notices what it's missing.
+
+To watch this happen, we can set a vanilla RNN a task that \emph{only} has a
+long-range answer. At step 1 the network sees a random bit, $+1$ or $-1$. For the
+next $L-1$ steps it sees random distractor bits on a second input line. At the
+end it must report the first bit. That's all: one bit, held for $L$ steps. A
+32-unit network with a well-behaved (orthogonal) initialisation, the Adam
+optimiser and gradient clipping was trained from scratch for each delay $L$.
+Figure~\ref{fig:ch03-delay} shows the outcome.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_delay.pdf}
+\caption{The delayed-recall experiment: report a bit seen $L$ steps ago, while
+ignoring random distractors. (a) Test accuracy of a 32-unit vanilla RNN trained
+for 1,200 steps (dots: four random seeds; line: their mean). Delays up to 20 are
+learned perfectly; by $L = 40$ every run is stuck at chance. (b) The reason,
+measured at initialisation: the gradient reaching the first step is smaller than
+the gradient at the last step by a factor that shrinks exponentially with $L$
+(roughly $0.72$ per step), down to about $3\times10^{-9}$ at $L = 60$.}
+\label{fig:ch03-delay}
+\end{widefigure}
+
+The cliff in panel (a) is striking. Up to $L = 20$ every run solves the task
+perfectly. Between $25$ and $30$ some seeds succeed and some fail. From $L = 40$ on,
+every run fails, sitting at the 50\% accuracy of a coin flip. The network isn't
+too small: 32 units can store one bit easily, as the one-unit latch of
+Figure~\ref{fig:ch03-memory} shows. The problem is in panel (b). At $L = 40$ the
+gradient that would teach the network to write the bit into its state arrives
+about half a million times weaker than the gradient at the last step, and it is the same story
+for every relevant weight. The lesson is in the data; the gradient just can't carry
+it that far. Notice also how abrupt the failure is. A delay of 25 is not learned
+``a bit worse'' than a delay of 20: each run either picks up the faint long-range
+signal or never notices it, because the short-range gradient terms, which carry no
+information about the first bit, drown it out.
+
+\begin{whybox}{The one-unit latch stores a bit forever. Why can't gradient descent teach it to?}
+Go back to the latch with $w = 2$ (Figure~\ref{fig:ch03-memory}). Its memory is
+reliable \emph{because} the fixed point $h^* = 0.958$ is stable: if noise nudges the
+state, the nudge dies away and the state returns. How fast? The slope of the
+update at the fixed point is $w\,(1 - h^{*2}) = 2\times(1 - 0.958^2) = 0.166$, so a
+nudge shrinks by a factor of $0.166$ per step.
+
+But ``how much does a small change in $h_k$ change $h_T$?'' is exactly the
+derivative $\partial h_T/\partial h_k$ that backprop needs, and we've just computed it:
+about $0.166^{\,T-k}$. After ten steps that is $1.6\times10^{-8}$. The very
+stability that lets the latch ignore disturbances also makes it ignore the
+gradient.
+
+This is the dilemma that Yoshua Bengio, Patrice Simard and Paolo Frasconi
+formalised in 1994. To store information robustly, the dynamics must be
+\emph{contracting} around the memory state, so that small perturbations fade. But
+contraction means the Jacobians~\eqref{eq:ch03-jacstep} are small, so gradients
+vanish. A plain RNN can hold a memory or learn from a distant gradient, but it
+struggles to do both.
+\end{whybox}
+
+So the diagnosis is old, older than most of the systems in this volume, and it
+was made twice, independently.
+
+\begin{history}{Hochreiter's diploma thesis (1991) and the long-term dependency problem}
+The vanishing gradient was first analysed carefully by Sepp Hochreiter in his
+1991 diploma thesis at the Technical University of Munich, supervised by Jürgen
+Schmidhuber. Written in German, it showed that error signals flowing backwards
+in time in a recurrent network tend either to shrink or to blow up exponentially,
+and so for years it was little known outside a small circle. Three years later Bengio, Simard
+and Frasconi published ``Learning long-term dependencies with gradient descent is
+difficult'' (1994), which reached the same conclusion from a dynamical-systems
+angle and brought the problem to wide attention. Hochreiter and Schmidhuber's
+answer, the long short-term memory network of 1997, is the subject of
+Chapter~\ref{ch:04}. It took the better part of two decades for the field to
+appreciate how good an answer it was.
+\end{history}
+
+\subsection{Exploding gradients and the cliff}
+
+The opposite failure is louder. When the Jacobian product grows, a gradient can
+be thousands of times larger than usual, and a single update can throw the
+weights somewhere useless. Explosions tend to happen near sharp transitions in
+the network's behaviour, where a small change in the weights flips which fixed
+point the state ends up in. Figure~\ref{fig:ch03-cliff} shows such a place in the
+loss surface of a one-unit network,
+$h_t = \tanh(w h_{t-1} + b)$, run for 25 steps from $h_0 = 0.5$ with loss
+$(h_{25} - 0.7)^2$. On one side of a curve in the $(w,b)$ plane the state slides
+down to near $-1$; on the other it climbs to near $+1$. Between them the loss
+drops off a cliff.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_cliff.pdf}
+\caption{A cliff in the loss surface of a one-unit RNN,
+$h_t=\tanh(wh_{t-1}+b)$, run 25 steps from $h_0=0.5$, with loss $(h_{25}-0.7)^2$.
+(a) Dark: the state ends near $-1$ (loss about 2.9). Light: it ends near $+1$ (loss
+about 0.09). The zero-loss set (dashed gold) hugs the cliff edge. At the white dot,
+right on the edge, the gradient has norm 61, and an unclipped step with learning
+rate $0.1$ (blue) leaps off the map to $(w,b) = (2.77, 5.77)$, where every unit is
+saturated, the gradient is about $10^{-7}$ and training stalls. (b) Zooming into the
+small box: with the gradient norm clipped to $0.3$, three short steps walk up the
+slope onto the zero-loss curve. Notice that the first clipped step points exactly
+along the unclipped one; only its length differs.}
+\label{fig:ch03-cliff}
+\end{widefigure}
+
+Look at what happens to gradient descent there. At the white dot the gradient
+has norm 61; a learning rate that is perfectly sensible elsewhere turns it into a
+step of length 6, which flings the parameters to $(w,b) = (2.77, 5.77)$. That point
+has a loss of $0.09$, not a disaster in itself, but every unit is saturated, the
+gradient is about $10^{-7}$, and learning stops for good. The gradient was
+\emph{correct}; it just described the slope of a wall, and a wall's slope tells
+you nothing about what lies beyond it.
+
+The standard remedy, popularised for RNNs by the same 2013 paper of Pascanu, Mikolov
+and Bengio and now used when training almost every large network, Transformers
+included, is almost embarrassingly simple: if the gradient is too long, shorten it.
+
+\begin{definition}{Gradient-norm clipping}{ch03-clip}
+Given a gradient $\vect{g}$ (all parameters' gradients stacked into one vector)
+and a threshold $c > 0$, replace $\vect{g}$ by
+\begin{equation}\label{eq:ch03-clip}
+  \vect{g} \leftarrow
+  \begin{cases}
+    \vect{g} & \text{if } \norm{\vect{g}} \le c,\\[2pt]
+    \dfrac{c}{\norm{\vect{g}}}\,\vect{g} & \text{if } \norm{\vect{g}} > c,
+  \end{cases}
+\end{equation}
+before the optimiser uses it. The direction is unchanged; only the length is
+capped at $c$.
+\end{definition}
+
+For instance, with $c = 1$ a gradient $\vect{g} = (3, -4)$ has norm $5$ and is
+replaced by $(0.6, -0.8)$: same direction, length 1. In
+Figure~\ref{fig:ch03-cliff}(b), clipping at $c = 0.3$ turns the catastrophic leap
+into steps of length $\eta c = 0.1\times0.3 = 0.03$, and three of them reach the
+zero-loss curve. (The path bends because each step recomputes the gradient at its
+new position, and the slope's direction changes as we leave the steepest part of
+the wall.)
+
+\begin{whybox}{Doesn't clipping give the wrong gradient? And why not just use a smaller learning rate?}
+Clipping changes the gradient's length but not its direction, so the clipped step
+still points downhill: its dot product with the true gradient is positive. What it
+discards is the gradient's magnitude, and near a cliff the magnitude is
+meaningless anyway. A gradient describes the loss only in a tiny neighbourhood; a
+huge gradient means that neighbourhood is tiny, so a short step is the only one
+you can trust.
+
+A smaller learning rate would also tame the cliff, but it would slow down every
+other step too, and cliffs are rare. In the character model of the next section,
+clipping at $c = 1$ fired on only 6 of 5,000 updates. Clipping is an airbag, not a
+brake: it does nothing until the moment it's needed.
+
+Why clip the \emph{norm} rather than each component separately? Clipping
+components to $[-c, c]$ can change the direction: $(12, -5)$ clipped
+componentwise to $[-1, 1]$ becomes $(1, -1)$, which points $22^\circ$ away from the
+original. Norm clipping gives $(0.92, -0.38)$, the same direction.
+\end{whybox}
+
+Clipping handles explosions, but nothing in this section cures vanishing.
+Careful initialisation helps a little: starting $\mat{W}_{hh}$ as an orthogonal
+matrix, whose singular values are all 1, keeps the product of Jacobians from
+shrinking at first, which is why our delayed-recall networks could reach $L = 20$
+at all. But as soon as units leave the linear part of $\tanh$, the slopes drop below
+one and the decay returns. The real fix is architectural. If the state were updated
+by \emph{adding} a change instead of being rewritten through a squashing function,
+the Jacobian from one step to the next could sit close to the identity matrix, and
+the whispered message could pass down the line almost unchanged. That is the idea
+behind the LSTM's cell state, and Chapter~\ref{ch:04} builds it gate by gate.
+
+\begin{keyidea}
+Backpropagating through $T-k$ steps multiplies the gradient by $T-k$ Jacobians,
+$\diag(1 - \vect{h}_t\odot\vect{h}_t)\,\mat{W}_{hh}$. Products of many factors shrink
+or grow exponentially, so a vanilla RNN learns short-range structure easily and
+long-range structure barely at all. Clipping tames the explosions; vanishing needs
+a new architecture.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Teaching an RNN to write}\label{sec:ch03-charrnn}
+
+Enough warnings. A vanilla RNN, for all its short memory, is a remarkably capable
+language model, and the most fun way to see that is to train one on characters
+and let it write. In 2011 Ilya Sutskever, James Martens and Geoffrey Hinton
+trained a character-level recurrent network (a ``multiplicative'' variant of
+the one in this chapter) on Wikipedia and showed that its
+samples, though nonsense, were full of real words and plausible syntax. In 2015
+Andrej Karpathy's blog post ``The Unreasonable Effectiveness of Recurrent Neural
+Networks'' (the source of this chapter's epigraph) did the same for Shakespeare,
+Wikipedia markup, \LaTeX{} and the Linux source code, and introduced a generation of
+students to language modelling.
+
+We'll do it with the exact model of Example~\ref{ex:ch03-params}: a 128-unit Elman
+network over the 27 symbols a--z and space, with 23,451 parameters, trained on the
+cleaned text of Isaac Newton's \emph{Opticks}, the same book we used in
+Chapter~\ref{ch:02}. The text has 526,767 characters. We hold out every tenth block
+of 5,000 characters for validation (50,000 characters in all) and train on the
+remaining 476,767.
+
+\subsection{Teacher forcing}
+
+During training, what do we feed in at step $t$? The natural choice is the true
+character $x_t$ from the text, regardless of what the model predicted at step
+$t-1$. This is called \emph{teacher forcing}: the teacher keeps forcing the correct
+history onto the student. It's what the loss~\eqref{eq:ch03-loss} already assumes,
+since each $\hat{\vect{y}}_t$ is computed from the true prefix. When we \emph{generate}
+text, there is no true next character, so the model must feed on its own output:
+sample a character from $\hat{\vect{y}}_t$, feed it in as $\vect{x}_{t+1}$, and
+repeat. Figure~\ref{fig:ch03-teacher} shows both modes.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1.25cm, y=1cm,
+  cell/.style={draw=accent, fill=accent!10, rounded corners=3pt, minimum width=8mm,
+    minimum height=6.5mm, font=\small},
+  ch/.style={draw=black!25, fill=white, rounded corners=2pt, minimum width=6mm,
+    minimum height=5.5mm, font=\small\ttfamily},
+  pr/.style={draw=lmcoral!70, fill=lmcoral!8, rounded corners=2pt, minimum width=6mm,
+    minimum height=5.5mm, font=\small\ttfamily},
+  tg/.style={font=\scriptsize, text=black!55}]
+  % (a) training
+  \node[font=\small\bfseries, anchor=west] at (-0.6,1.95) {(a) training: teacher forcing};
+  \foreach \c [count=\i] in {t,h,e,\textvisiblespace} {
+    \node[ch] (xa\i) at (\i-1,-0.9) {\c};
+    \node[cell] (ha\i) at (\i-1,0) {};
+  }
+  \foreach \c [count=\i] in {h,e,\textvisiblespace,r} {
+    \node[pr] (ya\i) at (\i-1,0.95) {\c};
+  }
+  \foreach \i in {1,...,4} {
+    \draw[lmarrow] (xa\i) -- (ha\i);
+    \draw[lmarrow] (ha\i) -- (ya\i);
+  }
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,2,3} { \draw[lmarrow] (ha\i) -- (ha\j); }
+  \node[tg, anchor=west] at (3.4,0.95) {targets: the true next characters};
+  \node[tg, anchor=west] at (3.4,-0.9) {inputs: always the true text};
+  % (b) generation
+  \node[font=\small\bfseries, anchor=west] at (7.2,1.95) {(b) generation: free running};
+  \foreach \i in {1,...,4} { \node[cell] (hb\i) at (6.8+\i,0) {}; }
+  \node[ch] (xb1) at (7.8,-0.9) {t};
+  \foreach \c [count=\i] in {h,e,\textvisiblespace,s} {
+    \node[pr] (yb\i) at (6.8+\i,0.95) {\c};
+    \draw[lmarrow] (hb\i) -- (yb\i);
+  }
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,2,3} {
+    \draw[lmarrow] (hb\i) -- (hb\j);
+    \draw[-{Stealth[length=1.8mm]}, thick, lmcoral!80!black, rounded corners=4pt]
+      (yb\i.north) -- ++(0,0.3) -- ++(0.5,0) -- ++(0,-2.45) -- ++(0.5,0) -- ([yshift=-0.2cm]hb\j.south);
+  }
+  \draw[lmarrow] (xb1) -- (hb1);
+  \node[tg, anchor=north, align=center] at (9.3,-1.25)
+    {each sampled character becomes the next input};
+\end{tikzpicture}
+\caption{Teacher forcing versus free running. (a) During training the network
+always reads the true text and is scored on predicting the next true character;
+its own predictions are never fed back. (b) During generation there is no true
+text, so each character the model samples (coral) is fed in as the next input.
+The model is therefore trained on one kind of history and used on another.}
+\label{fig:ch03-teacher}
+\end{widefigure}
+
+Teacher forcing has two big virtues. It gives a clean, low-variance training signal
+at every position, and it means each training chunk is a fixed sequence, known in
+advance, so the whole chunk's predictions and losses can be computed in one forward
+pass. (For an RNN the steps still run one after another, but for the Transformer
+teacher forcing will let every position be processed simultaneously, one of the
+keys to its speed in Chapter~\ref{ch:07}.) The name goes back at least to Ronald
+Williams and David Zipser's work on training recurrent networks in 1989.
+
+\begin{pitfall}
+Teacher forcing creates a mismatch between training and use, often called
+\emph{exposure bias}. During training the model only ever sees perfect histories;
+during generation it sees its own, imperfect ones. One unlikely sample (a
+misspelling, a wrong word) puts the state somewhere it never visited in training,
+the next prediction is worse, and errors can snowball. You'll see the symptom in our
+samples below: they read well for a few words and then drift. Remedies exist, such as
+\emph{scheduled sampling} (Bengio, Vinyals, Jaitly and Shazeer, 2015), which
+gradually replaces some true inputs with the model's own samples during training,
+but teacher forcing remains the default for training language models of every kind,
+including today's large ones.
+\end{pitfall}
+
+\subsection{Training it}
+
+The training recipe combines everything in this chapter with the optimiser craft
+of Volume~5. We read the training text as 32 parallel streams and run truncated
+BPTT on chunks of 64 characters, carrying each stream's state from chunk to chunk.
+Each update therefore covers $32\times64 = 2{,}048$ characters. We use Adam
+(\seevol{5}{Chapter 6}) with a learning rate that decays from $3\times10^{-3}$ to
+$3\times10^{-4}$ along a cosine schedule, clip the gradient norm at $c = 1$, and
+initialise $\mat{W}_{hh}$ as $0.9$ times a random orthogonal matrix (obtained, for
+instance, as the $\mat{Q}$ factor of the QR decomposition of a matrix of Gaussian
+noise), so that every singular value starts at $0.9$. Five thousand
+updates (about 10 million characters, roughly 21 passes over the training text) take
+about a minute on a single CPU core.
+
+Figure~\ref{fig:ch03-training} shows validation bits per character as training
+proceeds, against character-level versions of Chapter~\ref{ch:02}'s $n$-gram
+models, trained on the same characters.\sidenote{Bits per character is the per-character cross-entropy measured
+in bits, $\log_2$ of the per-character perplexity. Our final 1.78 bits/char is a
+perplexity of $2^{1.78}\approx3.4$: the model is as uncertain as if it were choosing
+uniformly among about three and a half characters.} The baselines use Chapter~\ref{ch:02}'s interpolated absolute discounting
+($D = 0.75$), which is Kneser--Ney without the continuation counts. (Chapter~\ref{ch:02}
+measured \emph{word}-level perplexities, so these character-level numbers are new,
+and not comparable with the ones there.)
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_training.pdf}
+\caption{Training a 128-unit character RNN on Newton's \emph{Opticks}. The curve
+is bits per character on the 50,000 held-out characters, measured every 250 updates;
+dashed lines are smoothed $n$-gram models fitted to the same training text. The RNN
+passes the unigram, bigram and trigram within the first two million characters and
+ends at 1.78 bits/char, better than the 4-gram (1.87) but not as good as the 5-gram
+(1.63) on a corpus this small.}
+\label{fig:ch03-training}
+\end{figure}
+
+The comparison is worth reading honestly. On half a megabyte of text, a well-smoothed
+5-gram still wins. That's not a failure of the idea; it reflects how small this
+experiment is. The 5-gram stores 34,616 distinct five-character sequences plus all
+the shorter ones (about 52,000 counts in total) and can never look more than four
+characters back. The RNN gets within striking distance with 23,451 parameters, a
+minute of training and a state that summarises the entire history. When the data and
+the network grow, the balance tips decisively: Tom\'a\v{s} Mikolov and colleagues showed
+in 2010 that recurrent language models beat well-tuned $n$-gram models on
+speech-recognition benchmarks, and the gated networks of Chapter~\ref{ch:04} widened
+the gap much further.
+
+\subsection{What it writes}
+
+Generating text is a loop: start from a short prompt to warm up the state, then
+repeatedly compute $\hat{\vect{y}}_t$, draw a character from it, and feed that
+character back in. Figure~\ref{fig:ch03-samples} shows what the same network writes
+at four moments in its training, each time prompted with ``the''.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_samples.pdf}
+\caption{Samples from the character RNN at four points in training, each a
+continuation of the prompt ``the'' (first two lines of a 150-character sample,
+drawn by sampling from $\hat{\mathbf{y}}_t$ at every step). Before training the
+output is uniform noise. After 200 updates the model has learned the frequency of
+spaces and a few short words (\emph{the}, \emph{of}, \emph{and}). After 1,000, most
+strings are word-shaped and some are real Newtonian words (\emph{glass},
+\emph{from}). After 5,000, most words are real, though the phrases between them
+only half make sense. The
+last row samples from a sharpened distribution (temperature $0.5$): fluent, very
+Newtonian, and repetitive.}
+\label{fig:ch03-samples}
+\end{widefigure}
+
+Watch the order in which things are learned: first the alphabet's frequencies, then
+spaces and the shortest words, then word shapes, then real words, then the local
+glue between words. That's the order of increasing range. Each stage needs
+information from a little further back, and the vanilla RNN climbs this ladder
+until its fading gradients stop it, at roughly the level of phrases. A sentence that
+makes sense from start to finish is beyond it.
+
+The last row uses a trick you'll meet properly in \seevol{8}{Chapter 6}:
+\emph{temperature}. Dividing the logits by a temperature $\tau<1$ before the softmax,
+$\hat{y}_{t,i} \propto \exp(o_{t,i}/\tau)$, sharpens the distribution towards the most
+likely characters; $\tau > 1$ flattens it. At $\tau = 0.5$ the model plays it safe
+and produces fluent, extremely Newtonian prose (\emph{the refraction of the suns
+of the sines of the prism}), at the price of variety.
+
+\subsection{Where the surprise lives}
+
+A language model is a machine for being surprised, and \emph{where} it is surprised
+tells you what it has learned. The surprisal of a character is
+$-\log_2 \hat{y}_{t,y_t}$, the number of bits the model ``pays'' for it
+(\seevol{3}{Chapter 7}). Figure~\ref{fig:ch03-surprisal}(a) plots it, letter by
+letter, along a passage from the validation text.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_surprisal.pdf}
+\caption{Where the character RNN is surprised. (a) Surprisal
+$-\log_2\hat{y}_{t,y_t}$ of each character of a validation passage (the bar above
+each letter is the cost of predicting that letter from everything before it; ``\textvisiblespace''
+is a space). First letters of words (coral) are expensive, later letters cheap,
+spaces almost free. (b) Averaged over all 50,000 validation characters: the first
+letter of a word costs 3.7 bits, the second 2.0, and from the fifth letter on
+1.1--1.4 bits. Spaces cost 0.5 bits.}
+\label{fig:ch03-surprisal}
+\end{widefigure}
+
+The pattern is unmistakable: tall bars at the start of each word, short bars after.
+Once the network has seen \emph{oppo}, the rest of \emph{opposite} is nearly free;
+the expensive decision is which word to start. It's the same pattern Elman saw in
+1990, and it's also Shannon's guessing game from Chapter~\ref{ch:02} played by a
+machine: human guessers, too, need many tries at the start of a word and few at the
+end. Averaged over the whole validation set (panel b), the first letter of a word
+costs 3.7 bits, nearly the 4.1 bits per character that the unigram model pays,
+while letters from the fifth on cost about a third of that.
+
+\subsection{Looking inside the state}
+
+Can we see the running summary itself? Each of the 128 hidden units is a number
+between $-1$ and $1$ at every step, so we can paint a unit's activity over the text it
+is reading. Most units, painted this way, look like noise: each carries a little of
+many features at once. But a few have crisp jobs. We searched all 128 units for the
+one whose activity best tracked a simple feature, ``the character just read is the
+first letter of a word'', and found unit 55, whose activation correlates with that
+feature at $-0.78$ (the typical unit's correlation is only about $\pm0.25$).
+Figure~\ref{fig:ch03-neuron} paints it over a validation passage, with the sign
+flipped so that warm means ``on''.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_neuron.pdf}
+\caption{One hidden unit (unit 55 of 128) painted over 248 characters of validation
+text; dots are spaces. Coral cells mean the unit is strongly active after reading
+that character, blue cells mean it is strongly inactive. It switches on for the
+first letter of each word and off again for the rest, a ``we've just started a new
+word'' detector. In the alphabet list on the second and third lines, where every
+letter is its own word, it fires at every letter. This unit was chosen as the
+best match out of 128; most units are far less tidy.}
+\label{fig:ch03-neuron}
+\end{widefigure}
+
+Nobody told the network that words exist. It invented a word-start detector because
+knowing ``I'm at the start of a word'' is enormously useful for predicting the next
+letter: it's exactly when the surprisal of Figure~\ref{fig:ch03-surprisal} is high
+and a different strategy is needed. Karpathy, Justin Johnson and Li Fei-Fei went
+hunting for such units in larger character models in 2015 and found cells that
+tracked whether the text was inside a quotation, or how far along the current line
+it was. Finding and explaining units like these grew into a whole research
+programme, which you'll meet in its modern form as mechanistic interpretability in
+\seevol{8}{Chapter 8}.
+
+\begin{inpractice}
+A few habits make character RNNs (and later, every autoregressive model) behave.
+Carry the hidden state across chunks during training, but \texttt{detach} it; reset
+it only at the start of the text. Warm up the state with a prompt before sampling,
+since a cold $\vect{h}_0 = \vect{0}$ is a state the model only met at the very start of
+training streams. Clip gradients; a threshold between 1 and 5 is typical, and if
+clipping fires on most steps the learning rate is probably too high. And when you
+judge samples, remember that a temperature below 1 makes any model look more fluent
+than it is.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch03-summary}
+
+We began with a sentence whose verb depended on a word ten positions back, out of
+reach of any fixed window. The recurrent network answered with a running summary:
+one state vector, updated by the same learned rule at every step, so that its
+predictions can depend on the entire history with a fixed number of parameters.
+Unrolling turned the loop into a deep feedforward network with shared weights, and
+backpropagation through time turned out to be ordinary backprop on that unrolled
+graph, with two routes into every state and a sum over time for every weight. The
+same unrolling revealed the catch: gradients that travel back through time are
+multiplied by one Jacobian per step, so they vanish or explode exponentially.
+Clipping fixes the explosions. Vanishing leaves a vanilla RNN learning local
+structure beautifully, as our Newtonian char-RNN showed, and long-range structure
+hardly at all.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain why fixed-window language models cannot use distant context,
+    and how a recurrent state $\vect{h}_t = f(\vect{h}_{t-1},\vect{x}_t)$ conditions on
+    the whole history with a fixed number of parameters.
+  \item You can write down the Elman RNN and its softmax output layer with every shape,
+    count its parameters, and run a forward pass by hand or in NumPy.
+  \item You can explain the memory of a one-unit RNN: geometric decay for $w<1$, and a
+    latch with stable fixed points for $w>1$.
+  \item You can explain why recurrent weights are shared across time, and why the
+    gradient of a shared weight is a sum over time steps.
+  \item You can derive backpropagation through time, including the two routes into
+    each state, and carry it out on a small example with a finite-difference check.
+  \item You can explain truncated BPTT: what carrying the state forward keeps and what
+    cutting the gradient loses.
+  \item You can derive the product-of-Jacobians form of $\partial\vect{h}_T/\partial\vect{h}_k$,
+    bound it by $\sigma_{\max}(\mat{W}_{hh})^{T-k}$, and explain why stable memories and
+    vanishing gradients go together.
+  \item You can apply gradient-norm clipping and explain why it preserves the direction
+    of descent.
+  \item You can describe teacher forcing, exposure bias, and how a character-level RNN
+    is trained, sampled from and inspected.
+\end{itemize}
+\end{recap}
+
+The vanilla RNN's problem is not that it can't hold a memory, but that gradients
+can't teach it to. Chapter~\ref{ch:04} changes the cell itself. The long short-term
+memory network of Hochreiter and Schmidhuber adds a second state that is updated by
+\emph{addition}, guarded by learned gates that decide what to write, what to keep and
+what to read, so that gradients can travel along it for hundreds of steps. We'll draw
+that cell one gate at a time, see exactly why its gradients survive, meet its
+streamlined cousin the GRU, and then stack and reverse recurrent layers to read in
+both directions at once.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+\item \easy \emph{(Explain in words.)} A friend says: ``A trigram model and an RNN
+  both predict the next word from the previous ones, so they're basically the same.''
+  Using the sentence \emph{The keys that the man next door left on the table
+  \underline{\hspace{1.5em}} missing}, explain in a short paragraph what the RNN can
+  do that the trigram cannot, and name one reason the RNN might \emph{still} get it
+  wrong.
+
+\item \easy \emph{(Forward pass.)} A two-unit RNN with no bias reads a two-symbol
+  alphabet $\{\mathtt{a},\mathtt{b}\}$. Its input weights map $\mathtt{a}$ to
+  $(1, 0)\T$ and $\mathtt{b}$ to $(0, 1)\T$ (that is, $\mat{W}_{xh} = \mat{I}$ with
+  one-hot inputs), and
+  \[
+    \mat{W}_{hh} = \begin{pmatrix} 0.5 & -1\\ 1 & 0.5\end{pmatrix}.
+  \]
+  Starting from $\vect{h}_0 = \vect{0}$, compute $\vect{h}_1$ and $\vect{h}_2$ for the
+  input \texttt{ab}, to three decimal places. Then compute $\vect{h}_2$ for the input
+  \texttt{ba} and confirm that the state depends on order.
+
+\item \easy \emph{(Counting.)} A character RNN reads $V = 96$ printable characters
+  and has $H = 512$ hidden units. How many parameters does it have, and what fraction
+  sits in $\mat{W}_{hh}$? Roughly how many multiply--add operations does one step of
+  the forward pass need (state update plus output layer), and why does the input
+  term cost almost nothing?
+
+\item \medium \emph{(Derivation.)} Suppose the recurrent nonlinearity is ReLU instead
+  of $\tanh$: $\vect{h}_t = \max(\vect{0}, \vect{a}_t)$. (a) Rewrite the backward
+  recursion~\eqref{eq:ch03-g}--\eqref{eq:ch03-delta}. (b) Show that the one-step Jacobian
+  is $\mat{M}_t\mat{W}_{hh}$ where $\mat{M}_t$ is a diagonal matrix of zeros and ones.
+  (c) If $\mat{W}_{hh} = \mat{I}$ and all units stay active, what is
+  $\partial\vect{h}_T/\partial\vect{h}_k$? Why does this make identity initialisation
+  attractive for ReLU RNNs, and what danger does it bring?
+
+\item \medium \emph{(Spectral radius is not the whole story.)} Consider the linear
+  RNN $\vect{h}_t = \mat{W}\vect{h}_{t-1}$ with
+  $\mat{W} = \begin{pmatrix}0.5 & 2\\ 0 & 0.9\end{pmatrix}$. (a) What are the
+  eigenvalues of $\mat{W}$? (b) Show by induction that the top-right entry of
+  $\mat{W}^n$ is $5\,(0.9^n - 0.5^n)$. (c) Find the $n$ at which that entry is largest,
+  and its value. (d) What does this tell you about using eigenvalues alone to predict
+  whether gradients will vanish over the first few steps?
+
+\item \medium \emph{(The latch.)} For the one-unit RNN $h_t = \tanh(w h_{t-1})$ with
+  no input: (a) Show that $h^* = 0$ is always a fixed point and that it is stable if
+  $w < 1$ and unstable if $w > 1$. (b) Show that for $w > 1$ there are exactly two
+  other fixed points, $\pm h^*$. (c) For $w = 2$, find $h^*$ to three decimals by
+  iterating the map, and compute the factor by which a small perturbation shrinks per
+  step. (d) In two or three sentences, connect your answer to the claim that robust
+  memory and learnable memory pull in opposite directions.
+
+\item \hard \emph{(The bound, and its limits.)} (a) Prove that for the network of
+  Definition~\ref{def:ch03-rnn},
+  $\norm{\partial\vect{h}_T/\partial\vect{h}_k} \le \sigma_{\max}(\mat{W}_{hh})^{T-k}$,
+  stating each property of the spectral norm you use. (b) Repeat for a network that
+  uses the logistic sigmoid instead of $\tanh$, and show that gradients are guaranteed to
+  vanish whenever $\sigma_{\max}(\mat{W}_{hh}) < 4$. (c) Give a concrete one-unit
+  example in which $|w| > 1$ yet $\partial h_T/\partial h_0 \to 0$ as $T\to\infty$, and
+  explain why ``large weights'' do not by themselves cause explosions.
+
+\item \medium \emph{(Clipping.)} A gradient is $\vect{g} = (12, -5, 0)$ and the
+  threshold is $c = 1$. (a) Compute the norm-clipped gradient. (b) Compute the
+  componentwise-clipped gradient (each entry clipped to $[-1,1]$) and the angle between
+  it and $\vect{g}$. (c) Prove that for any $\vect{g}\ne\vect{0}$ the norm-clipped
+  gradient has a positive dot product with $\vect{g}$, so a small enough step along it
+  decreases the loss.
+
+\item \medium \emph{(Coding: sampling with temperature.)} Using \texttt{rnn\_forward}'s
+  cell from this chapter, write a function
+  \texttt{sample(h, x, n, Wxh, Whh, Why, bh, by, temp, rng)} that starts from state
+  \texttt{h} and input id \texttt{x}, and returns \texttt{n} sampled token ids,
+  feeding each sample back in. Then explain what happens to the samples as
+  \texttt{temp}~$\to 0$ and as \texttt{temp}~$\to\infty$, in terms of the distribution
+  $\hat{\vect{y}}_t$.
+\end{exlist}
