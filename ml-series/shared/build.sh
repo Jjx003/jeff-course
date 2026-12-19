@@ -8,7 +8,9 @@ set -euo pipefail
 shopt -s nullglob
 
 # 1. Figure scripts: figures/src/*.py -> figures/*.pdf (only when stale).
-for py in figures/src/*.py; do
+pattern="figures/src/*.py"
+[ $# -ge 1 ] && pattern="figures/src/${1}_*.py"   # chapter preview: only its own scripts
+for py in $pattern; do
   base="$(basename "$py" .py)"
   # a script may emit several PDFs; re-run if the script is newer than its stamp
   stamp="figures/src/.${base}.stamp"
