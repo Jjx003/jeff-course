@@ -1,0 +1,1309 @@
+% ============================================================
+% Volume 8, Chapter 1 — Tokens: How Text Becomes Numbers
+% Figures: figures/src/ch01_*.py (matplotlib; helper ch01_bpelib.py holds a
+% small byte-level BPE trained on a frozen snapshot of this series' own
+% prose, ch01_corpus.txt.gz). TikZ inline: pipeline, UTF-8 table,
+% merge-order encoding ladder, unigram lattice.
+% ============================================================
+\chapter{Tokens: How Text Becomes Numbers}\label{ch:01}
+
+\begin{bridge}
+\textsc{Volume~7} built the Transformer: a machine that takes a sequence of
+symbols, turns each into a vector by looking it up in an embedding table, and
+predicts the next symbol. Through all of it we quietly assumed that text
+arrives already chopped into symbols from a fixed vocabulary. This chapter
+opens that box. We will see why neither letters nor words make good symbols,
+build the byte-pair encoding algorithm that nearly every large language model
+uses, meet its cousins WordPiece and Unigram, and learn which strange
+behaviours of chatbots are really tokenizer behaviours in disguise.
+\end{bridge}
+
+For a while in 2024, a favourite party trick was to ask a chatbot a question
+a six-year-old can answer: \emph{how many times does the letter r appear in
+the word ``strawberry''?} Model after model, systems that could write sonnets
+and pass bar-exam questions, would confidently answer \emph{two}. People
+argued about what this meant. Was it proof that language models don't really
+understand anything? A sign of sloppy reasoning?
+
+The real explanation is stranger and more mundane. The model never saw the
+letters. Before a single neuron fires, the text is cut into chunks called
+\emph{tokens}, and each chunk is replaced by an integer. A tokenizer like the
+small one we will train in this chapter turns the word into four pieces,
+\texttt{\textvisiblespace st}, \texttt{raw}, \texttt{ber} and \texttt{ry}
+(the \texttt{\textvisiblespace} marks a space), and hands the network four
+numbers.\marginfig{ch01_strawberry.pdf}{``\,strawberry'' as cut by the small
+tokenizer we train in this chapter. The network receives only the four
+integers.} Asking how many r's are in token 890 is a bit like asking you to
+spell a word you have only ever heard spoken, never seen written: you know
+perfectly well what it means, but the spelling is second-hand knowledge.
+
+So the very first layer of every language model is not a layer at all. It is
+a piece of fixed, pre-computed bookkeeping that decides what the model's
+``words'' are. Get it wrong and the model wastes capacity, struggles with
+numbers, charges some languages several times more than others, and
+occasionally goes haywire on strings it has never properly learned. Get it
+right and you have one of the quiet enablers of the whole large-language-model
+era. Let's build one.
+
+% ------------------------------------------------------------
+\section{From strings to integers}\label{sec:ch01-pipeline}
+
+A neural network is a function on vectors. The Transformer of
+\seevol{7}{Chapter 6} expects its input as a sequence of vectors
+$\vect{x}_1, \dots, \vect{x}_n \in \R^d$, and it produces, at every position,
+a probability distribution over a fixed, finite list of possible next symbols.
+Text is neither vectors nor a finite list: it is a string of characters, of
+any length, in any of the world's writing systems. Something has to stand in
+between. That something is the \emph{tokenizer}, and Figure~\ref{fig:ch01-pipeline}
+shows where it sits.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=1.17cm, y=1cm,
+  chip/.style={draw=accent, fill=accent!8, rounded corners=2pt,
+    font=\footnotesize\ttfamily, inner sep=2.6pt, text height=1.5ex, text depth=0.35ex},
+  idn/.style={font=\footnotesize\ttfamily, text=accent!85!black},
+  stp/.style={font=\footnotesize\itshape, text=black!60, align=right, anchor=east},
+  dn/.style={-{Stealth[length=1.6mm]}, black!35}]
+  \node[draw=black!25, fill=black!3, rounded corners=3pt, font=\small,
+    inner sep=4pt] (txt) at (4,3.35) {I love strawberry jam.};
+  \foreach \t/\d [count=\i from 0] in {I/73, {\textvisiblespace love}/3464,
+      {\textvisiblespace st}/330, raw/890, ber/422, ry/709,
+      {\textvisiblespace j}/608, am/334, ./46} {
+    \node[chip] (c\i) at (\i,2.25) {\t};
+    \node[idn] (n\i) at (\i,1.3) {\d};
+    \draw[dn] (c\i.south) -- (n\i.north);
+    \foreach \k/\s in {0/22,1/55,2/12,3/40} {
+      \pgfmathsetmacro{\sh}{int(mod(\s*(\i+3)+17*\k,60)+8)}
+      \fill[accent!\sh!white, draw=accent!40] ($(\i,0.55)+(-0.1,-0.2*\k)$) rectangle ++(0.2,-0.18);
+    }
+    \draw[dn] (n\i.south) -- (\i,0.6);
+  }
+  \draw[dn] (txt.south) -- (4,2.55);
+  \node[stp] at (-0.45,3.35) {text};
+  \node[stp] at (-0.45,2.25) {tokens};
+  \node[stp] at (-0.45,1.3) {IDs};
+  \node[stp] at (-0.45,0.2) {vectors\\$\vect{x}_i\in\R^d$};
+  \node[font=\scriptsize, text=black!55, anchor=west] at (4.15,2.85) {tokenizer: \emph{encode}};
+  \node[lmnode, minimum width=9.6cm] (tf) at (4,-1.45) {Transformer: one probability for each of the $V$ tokens in the vocabulary};
+  \foreach \i in {0,...,8} { \draw[dn] (\i,-0.25) -- (\i,-1.13); }
+\end{tikzpicture}
+\caption{The journey from a string to the network and back. The tokenizer
+cuts the text into tokens and replaces each token by its integer ID; the
+model's first layer swaps each ID for one row of the embedding matrix
+$\mat{E}\in\R^{V\times d}$. Notice that ``I'' and ``.'' get IDs 73 and 46:
+in a byte-level tokenizer the first 256 IDs are simply the byte values, and
+those are the ASCII codes of the letter I and the full stop. (IDs are from
+the small tokenizer trained in this chapter.)}
+\label{fig:ch01-pipeline}
+\end{figure}
+
+The tokenizer is a pair of functions. Its \emph{encoder} turns a string into
+a list of integers, each between $0$ and $V-1$, where $V$ is the size of the
+vocabulary. The model's first layer then does exactly what
+\seevol{7}{Chapter 1} taught: integer $i$ selects row $i$ of an embedding
+matrix, which is the same as multiplying a one-hot vector by that matrix. At
+the other end, the model's final layer produces $V$ scores, a softmax turns
+them into probabilities, we pick a next token, and the tokenizer's
+\emph{decoder} turns the chosen integer back into text.
+
+\begin{definition}{Tokenizer}{ch01-tokenizer}
+A \emph{tokenizer} with vocabulary size $V$ is a pair of maps
+\begin{equation}
+\mathrm{enc} : \mathcal{S} \to [V]^{*}, \qquad
+\mathrm{dec} : [V]^{*} \to \mathcal{S},
+\end{equation}
+where $\mathcal{S}$ is the set of all strings, $[V] = \{0,1,\dots,V-1\}$, and
+$[V]^{*}$ is the set of finite sequences of integers from $[V]$. Each integer is a
+\emph{token ID}; the piece of text it stands for is a \emph{token}. We require
+the tokenizer to be \emph{lossless}: $\mathrm{dec}(\mathrm{enc}(s)) = s$ for
+every string $s$.
+\end{definition}
+
+Losslessness matters more than it looks. If the encoder threw information
+away (lower-casing everything, say, or dropping accents) the model could never
+produce that information again, because it can only ever output tokens.
+
+Why integers, and not something cleverer? Because the network must treat
+tokens as \emph{categories}. Byte value 97 is ``a'' and 98 is ``b'', but
+feeding the number 97 into a network would invite it to treat ``a'' and ``b''
+as nearly the same thing and ``a'' and ``z'' as very different, which is
+nonsense. An integer used only as an index into a learned table carries no
+such false geometry: the model is free to learn whatever vector each token
+deserves.
+
+\subsection{Text is already numbers: Unicode and UTF-8}
+
+Before we can cut text we need to know what it is made of inside a computer.
+The answer comes in two layers. \emph{Unicode} assigns every character in
+(almost) every writing system a number called its \emph{code point}, written
+\texttt{U+} followed by hexadecimal digits: ``A'' is \texttt{U+0041}, ``é''
+is \texttt{U+00E9}, the euro sign is \texttt{U+20AC}, and a smiling-face
+emoji is \texttt{U+1F642}. There is room for over a million code points, and
+about 150,000 are assigned today.
+
+A million possible symbols is far too many to store at a fixed width
+efficiently, so the second layer, \emph{UTF-8}, writes each code point as a
+sequence of one to four \emph{bytes} (integers from 0 to 255).
+Figure~\ref{fig:ch01-utf8} shows the scheme. The rule is designed so that
+ordinary English text, which uses only code points below 128, costs exactly
+one byte per character and is byte-for-byte identical to old-fashioned ASCII.
+
+\begin{figure}[ht]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}l c l l@{}}
+\toprule
+code points & bytes & bit pattern & example\\
+\midrule
+\texttt{0000}--\texttt{007F} & 1 & \texttt{0\textcolor{accent}{xxxxxxx}} & A $\to$ \texttt{41}\\
+\texttt{0080}--\texttt{07FF} & 2 & \texttt{110\textcolor{accent}{xxxxx} 10\textcolor{accent}{xxxxxx}} & é $\to$ \texttt{C3 A9}\\
+\texttt{0800}--\texttt{FFFF} & 3 & \texttt{1110\textcolor{accent}{xxxx} 10\textcolor{accent}{xxxxxx} 10\textcolor{accent}{xxxxxx}} & \texteuro{} $\to$ \texttt{E2 82 AC}\\
+\texttt{10000}--\texttt{10FFFF} & 4 & \texttt{11110\textcolor{accent}{xxx} 10\textcolor{accent}{xxxxxx}}\,$\times 3$ & \texttt{F0 9F 99 82}\\
+\bottomrule
+\end{tabular}
+\caption{How UTF-8 writes a code point (in hexadecimal, after the
+\texttt{U+}) as bytes. The last example is the smiling-face emoji
+\texttt{U+1F642}. The coloured
+\texttt{\textcolor{accent}{x}}'s are filled with the code point's bits, most
+significant first. Notice the prefixes: a byte starting \texttt{0} is a
+complete character, \texttt{110}/\texttt{1110}/\texttt{11110} announce a
+2-, 3- or 4-byte character, and \texttt{10} marks a continuation byte. Latin
+letters cost 1 byte; Cyrillic, Greek, Arabic and accented letters 2;
+Chinese, Japanese, Korean and Hindi characters 3.}
+\label{fig:ch01-utf8}
+\end{figure}
+
+\begin{example}{Encoding ``café'' in UTF-8}{ch01-cafe}
+The letters c, a, f are below \texttt{U+0080}, so each is one byte equal to
+its code point: \texttt{63}, \texttt{61}, \texttt{66} in hexadecimal
+(99, 97, 102 in decimal). The ``é'' is \texttt{U+00E9}, which lies in the
+two-byte range. In binary, $\texttt{E9}_{16} = 1110\,1001_2$; padded to the
+11 bits that the two-byte pattern holds, that is $000\,1110\,1001$. Split it
+as the first 5 bits and the last 6 bits:
+\[
+\underbrace{00011}_{\text{5 bits}}\;\underbrace{101001}_{\text{6 bits}}
+\quad\Longrightarrow\quad
+\texttt{110}\,00011 = \texttt{C3}_{16}, \qquad
+\texttt{10}\,101001 = \texttt{A9}_{16}.
+\]
+So ``café'' is the five bytes \texttt{63 61 66 C3 A9}: four characters, five
+bytes. A tokenizer that works on bytes sees five symbols.
+\end{example}
+
+This gives us a first, perfectly good tokenizer for free: let the tokens be
+the 256 possible bytes. The vocabulary is tiny ($V=256$), every string in
+every language can be encoded, and decoding is exact. Its only flaw is the
+one we turn to next: the sequences are \emph{long}.
+
+\begin{history}{UTF-8 on a placemat (1992)}
+By the early 1990s the Unicode effort was under way, but how to store its
+characters was still being argued over. In September 1992, Ken Thompson and
+Rob Pike of Bell Labs, then working on the Plan~9 operating system, sketched
+the encoding now called UTF-8, by Pike's later account on a placemat in a New
+Jersey diner. Its virtues are exactly the ones a tokenizer designer loves:
+ASCII text is unchanged, no character's bytes ever appear inside another
+character's encoding, and you can find the start of a character from any
+position by skipping continuation bytes. Today the overwhelming majority of
+web pages are served as UTF-8, which is why ``a string of bytes'' is the
+natural raw material for a modern tokenizer.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Characters, words, or something in between?}\label{sec:ch01-granularity}
+
+Every tokenizer answers one question: \emph{how big should a token be?}
+Figure~\ref{fig:ch01-granularity} shows three answers applied to the same
+sentence. Cutting into characters gives 40 tokens. Cutting into words gives 6,
+but two of them are \texttt{[UNK]}, the ``unknown'' token, because our word
+vocabulary had never seen \emph{Tokenizers} or \emph{unbelievably}. Cutting
+into subwords gives 15 tokens and loses nothing.
+
+\begin{widefigure}[ht]
+\includegraphics[width=\linewidth]{ch01_granularity.pdf}
+\caption{One sentence, three tokenizers. (a) Characters (here also bytes): no
+unknowns, but long. (b) Words, with a vocabulary of every word seen at least
+twice in our training corpus: short, but rare words collapse to the
+uninformative \texttt{[UNK]}. (c) Byte-level BPE with a 4,256-token
+vocabulary: common words stay whole (\texttt{\textvisiblespace long},
+\texttt{\textvisiblespace words}) while rare ones are spelled from familiar
+pieces (\texttt{\textvisiblespace un}, \texttt{be}, \texttt{lie}, \texttt{v}, \texttt{ably}).
+The corpus is a stand-in for web text: the English prose of Volumes~1--3 of
+this series.}
+\label{fig:ch01-granularity}
+\end{widefigure}
+
+Two costs pull in opposite directions. The first is the \textbf{vocabulary
+size} $V$. The model holds one $d$-dimensional embedding per token, and its
+output layer computes one score per token, so both the parameter count of
+those layers and the work of the final softmax grow in proportion to $V$. The
+second is the \textbf{sequence length} $n$: the number of tokens a given text
+becomes. Every token costs a full trip through the network, and
+self-attention compares every pair of tokens, at a cost that grows like $n^2$
+(\seevol{7}{Chapter 7}).
+
+\begin{whybox}{Why does sequence length matter so much? Isn't a longer sequence just more of the same text?}
+Three reasons, in increasing order of subtlety.
+
+\emph{Compute.} A language model does a full forward pass of work for every
+token. If characters make text 4.7 times longer than a subword tokenizer
+does (that is the ratio for our 8,000-merge tokenizer on our corpus), training and generation cost roughly
+4.7 times as much for the per-token parts of the network, and the
+attention part, which compares all pairs, costs about $4.7^2 \approx 22$ times
+as much.
+
+\emph{Context.} Models have a fixed context window measured in
+\emph{tokens}, say 4,096. At 4.7 bytes per token that is about 19,000
+characters of text, perhaps seven to ten printed pages; at one byte per token it
+is under two.
+
+\emph{Learning.} Predicting the next character is mostly spelling: after
+``straw'' the next letters of ``berry'' are nearly certain. A character-level
+model has to spend capacity and many layers just assembling words before it
+can start thinking about meaning. Longer tokens hand the network pre-assembled
+units, so more of its effort goes where we want it.
+\end{whybox}
+
+\subsection{Words: short sequences, endless vocabulary}
+
+Words look like the natural unit. They are what dictionaries list, and they
+are what the early language models of \seevol{7}{Chapter 2} counted. The
+trouble is how word frequencies are distributed. Figure~\ref{fig:ch01-zipf}(a)
+counts every word in our corpus and plots the counts against their rank, on
+logarithmic axes. The points fall roughly on a straight line of slope about
+$-1$: the $r$-th most common word appears roughly $1/r$ times as often as
+the most common one. This pattern, \emph{Zipf's law}, holds to a good
+approximation across a great many languages and kinds of text.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch01_zipf.pdf}
+\caption{Why word vocabularies fail. (a) Word counts against rank, on log
+scales: a handful of words are everywhere and a long tail is seen once or
+twice. (b) Train a word vocabulary on the first 80\% of the corpus and count
+how many words of the last 20\% it does not contain. Even keeping every word
+seen in training leaves about one word in twenty unknown, because new text
+brings new words (\emph{gaussians}, \emph{binomial}, \emph{Poisson}). A
+byte-level tokenizer never meets an unknown symbol. (Corpus: the prose of
+Volumes~1--3 of this series, about 160,000 words.)}
+\label{fig:ch01-zipf}
+\end{figure}
+
+A straight line on a log-log plot has a long, fat tail. Of the 6,709
+distinct words in our corpus, 2,418 appear exactly once. Panel~(b) shows the
+consequence. A vocabulary of the 1,000 most frequent words leaves 21\% of new
+text unknown; 5,000 words still leave 7\%; and even \emph{every} word from the
+training portion leaves 4.9\% of the held-out portion unknown. Some of those
+unknowns are new topics (the held-out text is about probability
+distributions), but many are just new forms of familiar words:
+\emph{gaussian} was in the training text, \emph{gaussians} was not. Real web
+text is far worse, with misspellings, names, URLs, code, hashtags and a
+hundred languages.
+
+Each unknown word becomes \texttt{[UNK]}, and \texttt{[UNK]} is poison twice
+over: the model cannot \emph{read} the word, and it can never \emph{write}
+it. A word-level vocabulary large enough to make unknowns rare would need
+millions of entries, most of them seen too rarely to learn good embeddings.
+And word splitting presupposes spaces, which Chinese, Japanese and Thai do
+not use between words.
+
+\subsection{Characters and bytes: tiny vocabulary, long sequences}
+
+The opposite extreme removes the unknown-word problem completely. With bytes
+as tokens, $V = 256$ and nothing is ever unknown. The price is length: our
+corpus has 5.76 bytes per word (counting the space), so the same text is
+about four to five times longer than with a good subword tokenizer, with all
+the costs in the whybox above. Byte- and character-level language models
+exist and are an active research topic, but the systems you use every day
+are not built that way.
+
+\subsection{Subwords: the compromise that won}
+
+The way out is to let token length vary with frequency. Common words (``the'',
+``network'', ``learn'') become single tokens. Rarer words are spelled from a
+few frequent pieces: prefixes like ``un'', suffixes like ``ing'' or
+``ably'', common stems. Truly odd strings fall back to individual bytes. The
+vocabulary stays modest (tens of thousands of tokens), sequences stay short
+(around four characters per token for English), and nothing is ever unknown.
+
+\begin{keyidea}
+Tokenization trades vocabulary size against sequence length. Subword
+tokenizers win by giving frequent strings their own tokens and spelling
+everything else from smaller pieces, down to single bytes if necessary.
+\end{keyidea}
+
+This idea echoes something you saw in \seevol{3}{Chapter 7}: an efficient
+code gives short codewords to frequent messages and long ones to rare
+messages. A subword vocabulary is a code for text, and, as we'll see, the
+most popular way to build one began life as a file-compression trick.
+
+% ------------------------------------------------------------
+\section{Byte-pair encoding, step by step}\label{sec:ch01-bpe}
+
+How do we decide which pieces deserve tokens? We could ask linguists for a
+list of prefixes and suffixes, but that would not cover code, names, emoji or
+the thousands of languages nobody had time to analyse. We want the data to
+decide. The algorithm that nearly every large language model uses for this is
+\emph{byte-pair encoding}, or BPE, and its core idea fits in one sentence:
+\emph{repeatedly find the most frequent pair of adjacent tokens and glue it
+into a new token.}
+
+\begin{intuition}
+Think of how people text. Nobody planned ``lol'', ``btw'' or ``tbh''; they
+appeared because certain letter sequences were typed so often that a
+shorthand paid for itself. BPE lets a corpus invent its own shorthand in the
+same way, one abbreviation at a time, always choosing the abbreviation that
+saves the most typing right now. After thousands of rounds, the common words
+have become single symbols, common word-pieces have their own symbols, and
+everything rare is still spelled out letter by letter.
+\end{intuition}
+
+\subsection{The training algorithm}
+
+BPE has a \emph{training} phase, run once on a large corpus to learn a list
+of merges, and an \emph{encoding} phase, which uses that list to cut any new
+text. Training goes like this.
+
+\begin{enumerate}
+\item \textbf{Pre-split and count.} Split the corpus into words (we will
+refine what ``word'' means in Section~\ref{sec:ch01-bytelevel}) and count how
+often each distinct word occurs. Merges never cross word boundaries, so from
+now on we work with this table of word counts rather than the raw text.
+\item \textbf{Start small.} Write every word as a sequence of single symbols
+(characters in our toy example, bytes in real systems). The initial
+vocabulary is the set of these symbols.
+\item \textbf{Count pairs.} For every pair of adjacent symbols $(a,b)$, add
+up how often it occurs, weighting each word by its count.
+\item \textbf{Merge.} Take the most frequent pair, add the new symbol $ab$ to
+the vocabulary, append the rule $(a,b)\to ab$ to the \emph{merge list}, and
+rewrite every word, replacing each adjacent $a$ followed by $b$ with $ab$.
+\item \textbf{Repeat} steps 3--4 until the vocabulary reaches the size you
+want.
+\end{enumerate}
+
+If two pairs tie for most frequent, any fixed rule will do. In this chapter
+we break ties in favour of the pair that appears first when reading the
+corpus table top to bottom, left to right.
+
+\begin{example}{Training BPE on seven words}{ch01-bpe-toy}
+Our corpus has seven distinct words with these counts:
+\begin{gather*}
+\text{play}\times6,\quad \text{played}\times4,\quad \text{playing}\times5,\quad
+\text{pray}\times2,\\ \text{praying}\times1,\quad \text{stay}\times3,\quad
+\text{staying}\times2.
+\end{gather*}
+Written as characters it is $4\cdot6+6\cdot4+7\cdot5+4\cdot2+7\cdot1+4\cdot3+7\cdot2
+= 124$ tokens, with a 12-symbol vocabulary
+$\{\text{p,l,a,y,e,d,i,n,g,r,s,t}\}$.
+
+\emph{Merge 1.} The pair (a,\,y) occurs once in every word, so its count is
+$6+4+5+2+1+3+2=23$, more than any other. We add \texttt{ay}. Every word
+loses one token per occurrence, so the corpus shrinks by 23 to 101 tokens.
+
+\emph{Merge 2.} Now (p,\,l) and (l,\,ay) both occur in play, played and
+playing: $6+4+5=15$ each. It's a tie; (p,\,l) appears first, so we add
+\texttt{pl}. Corpus: $101-15=86$ tokens.
+
+\emph{Merge 3.} (pl,\,ay) has count 15. Add \texttt{play}: 71 tokens.
+
+\emph{Merges 4 and 5.} The letters i, n, g always appear together, in
+playing, praying and staying, so (i,\,n) and then (in,\,g) each have count
+$5+1+2=8$. Add \texttt{in}, then \texttt{ing}: 63, then 55 tokens.
+
+\emph{Merge 6.} Three pairs tie at count 5: (play,\,ing), (s,\,t) and
+(t,\,ay). Reading the table in order, playing comes before stay, so we add
+\texttt{playing}: 50 tokens.
+
+\emph{Merges 7 and 8.} (s,\,t) then (st,\,ay), count 5 each: add
+\texttt{st} and \texttt{stay}. Final corpus: 40 tokens.
+
+After eight merges the vocabulary has $12+8=20$ symbols and the corpus has
+shrunk from 124 to 40 tokens. The learned merge list, in order, is
+\texttt{ay}, \texttt{pl}, \texttt{play}, \texttt{in}, \texttt{ing},
+\texttt{playing}, \texttt{st}, \texttt{stay}.
+\end{example}
+
+Figure~\ref{fig:ch01-bpe-toy} shows the same run as a strip of snapshots.
+Notice what the algorithm discovered without being told anything about
+English: the stem \texttt{play}, the suffix \texttt{ing}, and, because
+``playing'' is common, the whole word as one token. Notice too what it did
+\emph{not} discover. If we ran one more merge, the winner would be
+(play,\,e), giving the token \texttt{playe}, not the linguist's choice
+\texttt{ed}. BPE knows nothing about morphology; it only counts.
+
+\begin{widefigure}[ht]
+\includegraphics[width=\linewidth]{ch01_bpe_toy.pdf}
+\caption{Byte-pair encoding on a seven-word corpus, after 0, 1, 3, 5, 6 and 8
+merges. Each row is one word with its count; gold chips are the token created
+by that panel's merge. Notice how each merge removes exactly as many tokens
+as the pair's count (124 $\to$ 101 $\to \cdots \to$ 40), and how the
+vocabulary grows by one per merge.}
+\label{fig:ch01-bpe-toy}
+\end{widefigure}
+
+The bookkeeping in that example contains the key fact about BPE. Each time
+we replace the pair $(a,b)$ by $ab$, every occurrence turns two tokens into
+one. If the pair occurs $c_{ab}$ times (and no occurrences overlap; more on
+that in Exercise~\ref{ex:ch01-shrink}), the corpus gets shorter by exactly
+$c_{ab}$ tokens:
+\begin{equation}\label{eq:ch01-shrink}
+n_{\text{after}} = n_{\text{before}} - c_{ab}.
+\end{equation}
+So ``merge the most frequent pair'' means ``make the merge that shortens the
+corpus the most''. BPE is a \emph{greedy compressor}: at each step it adds
+the one vocabulary entry that saves the most tokens.
+You can check this against Figure~\ref{fig:ch01-bpe-toy}: the first merge,
+(a,\,y) with count 23, takes the corpus from 124 to 101 tokens, and the
+eighth, (st,\,ay) with count 5, from 45 to 40. Each merge also costs exactly
+one vocabulary slot, so the vocabulary size is always the base alphabet plus
+the number of merges. Vocabulary slots are the currency; tokens saved are
+what we buy with them.
+
+\begin{whybox}{Why merge the most frequent pair? Does that give the best possible vocabulary?}
+Equation~\eqref{eq:ch01-shrink} gives the reason for the choice: among all
+possible single merges, the most frequent pair shortens the corpus the most.
+That is the whole justification. There is no deep statistical principle
+behind it, only the hope that a vocabulary which compresses the training text
+well will compress future text well too, giving short sequences and tokens
+that are frequent enough to learn good embeddings for.
+
+But greedy is not the same as best. A merge that looks good now can block
+better merges later, because once two symbols are glued they can no longer
+pair with their other neighbours. Exercise~\ref{ex:ch01-greedy} gives a
+three-word corpus in which the most frequent first merge leads, after two
+merges, to a longer corpus than a less frequent first merge would. Finding the
+truly shortest encoding over all possible merge lists is a hard search
+problem, and in practice nobody bothers: the greedy answer is very good, fast
+to compute, and simple enough to implement in an afternoon.
+\end{whybox}
+
+\subsection{Encoding new text}
+
+Training gives us an ordered merge list. To encode a word we have never seen,
+we start from its characters (or bytes) and apply the merges \emph{in the
+order they were learned}: find the adjacent pair whose merge was learned
+earliest, merge it, and repeat until no adjacent pair is in the list.
+Figure~\ref{fig:ch01-encode} shows our toy tokenizer encoding the new word
+``replaying''.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  ch/.style={draw=accent!60, fill=accent!6, rounded corners=1.5pt,
+    font=\footnotesize\ttfamily, inner sep=2.2pt, text height=1.5ex, text depth=0.35ex},
+  nw/.style={ch, draw=lmgold, fill=lmgold!25},
+  note/.style={font=\footnotesize, text=black!60, anchor=west}]
+  \node[ch, anchor=west] (r0c0) at (0,-0.00) {r};
+  \node[ch, right=1.6pt of r0c0] (r0c1) {e};
+  \node[ch, right=1.6pt of r0c1] (r0c2) {p};
+  \node[ch, right=1.6pt of r0c2] (r0c3) {l};
+  \node[ch, right=1.6pt of r0c3] (r0c4) {a};
+  \node[ch, right=1.6pt of r0c4] (r0c5) {y};
+  \node[ch, right=1.6pt of r0c5] (r0c6) {i};
+  \node[ch, right=1.6pt of r0c6] (r0c7) {n};
+  \node[ch, right=1.6pt of r0c7] (r0c8) {g};
+  \node[note] at (4.6,-0.00) {start: 9 characters};
+  \node[ch, anchor=west] (r1c0) at (0,-0.62) {r};
+  \node[ch, right=1.6pt of r1c0] (r1c1) {e};
+  \node[ch, right=1.6pt of r1c1] (r1c2) {p};
+  \node[ch, right=1.6pt of r1c2] (r1c3) {l};
+  \node[nw, right=1.6pt of r1c3] (r1c4) {ay};
+  \node[ch, right=1.6pt of r1c4] (r1c5) {i};
+  \node[ch, right=1.6pt of r1c5] (r1c6) {n};
+  \node[ch, right=1.6pt of r1c6] (r1c7) {g};
+  \node[note] at (4.6,-0.62) {merge 1: a\,+\,y};
+  \node[ch, anchor=west] (r2c0) at (0,-1.24) {r};
+  \node[ch, right=1.6pt of r2c0] (r2c1) {e};
+  \node[nw, right=1.6pt of r2c1] (r2c2) {pl};
+  \node[ch, right=1.6pt of r2c2] (r2c3) {ay};
+  \node[ch, right=1.6pt of r2c3] (r2c4) {i};
+  \node[ch, right=1.6pt of r2c4] (r2c5) {n};
+  \node[ch, right=1.6pt of r2c5] (r2c6) {g};
+  \node[note] at (4.6,-1.24) {merge 2: p\,+\,l};
+  \node[ch, anchor=west] (r3c0) at (0,-1.86) {r};
+  \node[ch, right=1.6pt of r3c0] (r3c1) {e};
+  \node[nw, right=1.6pt of r3c1] (r3c2) {play};
+  \node[ch, right=1.6pt of r3c2] (r3c3) {i};
+  \node[ch, right=1.6pt of r3c3] (r3c4) {n};
+  \node[ch, right=1.6pt of r3c4] (r3c5) {g};
+  \node[note] at (4.6,-1.86) {merge 3: pl\,+\,ay};
+  \node[ch, anchor=west] (r4c0) at (0,-2.48) {r};
+  \node[ch, right=1.6pt of r4c0] (r4c1) {e};
+  \node[ch, right=1.6pt of r4c1] (r4c2) {play};
+  \node[nw, right=1.6pt of r4c2] (r4c3) {in};
+  \node[ch, right=1.6pt of r4c3] (r4c4) {g};
+  \node[note] at (4.6,-2.48) {merge 4: i\,+\,n};
+  \node[ch, anchor=west] (r5c0) at (0,-3.10) {r};
+  \node[ch, right=1.6pt of r5c0] (r5c1) {e};
+  \node[ch, right=1.6pt of r5c1] (r5c2) {play};
+  \node[nw, right=1.6pt of r5c2] (r5c3) {ing};
+  \node[note] at (4.6,-3.10) {merge 5: in\,+\,g};
+  \node[ch, anchor=west] (r6c0) at (0,-3.72) {r};
+  \node[ch, right=1.6pt of r6c0] (r6c1) {e};
+  \node[nw, right=1.6pt of r6c1] (r6c2) {playing};
+  \node[note] at (4.6,-3.72) {merge 6: play\,+\,ing; \emph{done}};
+\end{tikzpicture}
+\caption{Encoding the unseen word ``replaying'' with the merge list learned in
+Example~\ref{ex:ch01-bpe-toy}. At each step we apply the earliest-learned
+merge that matches somewhere in the word. Merges 7 and 8 (\texttt{st},
+\texttt{stay}) never match, and there is no merge for (r,\,e), so we stop at
+three tokens: \texttt{r}, \texttt{e}, \texttt{playing}.}
+\label{fig:ch01-encode}
+\end{figure}
+
+Encoding never fails. In the worst case no merge applies and the word stays
+as single characters, which are always in the vocabulary. (In our toy, a word
+with a letter outside the 12-letter alphabet would be stuck; in byte-level
+BPE, below, that cannot happen.)
+
+\begin{whybox}{Why apply merges in the order they were learned, instead of just grabbing the longest token that fits?}
+Greedy longest-match (``take the longest vocabulary entry that matches at the
+start, then repeat'') sounds simpler and often gives the same answer. But
+not always, and when it differs it produces segmentations the model has never
+seen.
+
+Here is a real case from the 4,000-merge tokenizer we train on our corpus in
+the next section. Merge \#21 created \texttt{\textvisiblespace d}, merge
+\#98 created \texttt{ay}, and merge \#304 created \texttt{ays} (from words like
+\emph{always} and \emph{ways}). Only much later, at merge \#2,953, did
+\texttt{\textvisiblespace day} appear. So during training, by the time
+\texttt{\textvisiblespace day} existed, every occurrence of ``\,days'' had
+long since been cut as \texttt{\textvisiblespace d\,|\,ays}, and that
+is the version the language model saw thousands of times. Applying merges in
+learned order reproduces it exactly. Greedy longest-match would produce
+\texttt{\textvisiblespace day\,|\,s}, a perfectly reasonable cut that
+the model has never encountered for this word.
+
+The general fact: applying the merges in learned order reproduces, for every
+word in the training corpus, exactly the segmentation that training
+produced, because it replays the same merges in the same sequence. Any other
+rule risks feeding the model token sequences it never learned to read.
+\end{whybox}
+
+\subsection{BPE in code}
+
+The whole training algorithm fits in about two dozen lines of plain Python.
+This version is quadratic and slow, fine for toys; real implementations keep
+the pair counts in a data structure and update only the words a merge touches,
+which is how our figures' tokenizer learns 8,000 merges on 160,000 words in a
+couple of seconds.
+
+\begin{lstlisting}
+from collections import Counter
+
+def train_bpe(word_counts, num_merges):
+    words = {tuple(w): c for w, c in word_counts.items()}
+    merges = []
+    for _ in range(num_merges):
+        # count adjacent pairs, weighted by word counts
+        pairs = Counter()
+        for w, c in words.items():
+            for a, b in zip(w, w[1:]):
+                pairs[a, b] += c
+        if not pairs:
+            break
+        # most frequent pair (max keeps the first on ties)
+        (a, b), _ = max(pairs.items(), key=lambda kv: kv[1])
+        merges.append((a, b))
+        # rewrite every word with the new symbol
+        new_words = {}
+        for w, c in words.items():
+            out, i = [], 0
+            while i < len(w):
+                if w[i:i + 2] == (a, b):
+                    out.append(a + b); i += 2
+                else:
+                    out.append(w[i]); i += 1
+            new_words[tuple(out)] = c
+        words = new_words
+    return merges
+\end{lstlisting}
+
+Calling it on the seven-word corpus with \lstinline{num_merges=8} returns
+exactly the merge list of Example~\ref{ex:ch01-bpe-toy}. (Python's
+\lstinline{max} returns the first maximal item it meets, and the
+\lstinline{Counter} remembers pairs in the order they were first seen, which
+implements our tie rule.)
+
+\begin{history}{From file compression to machine translation (1994--2016)}
+BPE was not invented for language. In February 1994, Philip Gage published
+``A New Algorithm for Data Compression'' in \emph{The C Users Journal}. His
+scheme scanned a file for the most common pair of adjacent bytes, replaced
+every occurrence with a single byte value that did not occur in the file, and
+recorded the substitution in a small table; then it repeated. It was simple,
+fast to decompress, and largely forgotten by the language community for two
+decades.
+
+In 2015, Rico Sennrich, Barry Haddow and Alexandra Birch at the University of
+Edinburgh were fighting the rare-word problem in neural machine translation:
+their systems could only produce words from a fixed vocabulary, so names and
+rare compounds came out as \texttt{[UNK]}. Their paper ``Neural Machine
+Translation of Rare Words with Subword Units'' (published at ACL 2016)
+adapted Gage's idea to learn merges over characters within words, and showed
+that translation of rare words improved. The method spread quickly through
+machine translation, and in 2019 OpenAI's GPT-2 made a byte-level version
+the default for large language models.
+\end{history}
+
+% ------------------------------------------------------------
+\section{BPE on real text: bytes, spaces, and vocabulary size}\label{sec:ch01-bytelevel}
+
+Our toy worked on characters of pre-split words. Scaling BPE up to web text
+forces three design decisions: what the starting symbols are, what counts as
+a ``word'' for pre-splitting, and when to stop merging.
+
+\subsection{Start from bytes}
+
+If the starting symbols are Unicode characters, the base vocabulary must
+contain every character that might ever appear. That is about 150,000
+possibilities, most of them vanishingly rare, and any character missing from
+the training corpus becomes an unknown token again. The GPT-2 paper's answer
+was to run BPE on the UTF-8 \emph{bytes} instead. The base vocabulary is then
+exactly the 256 byte values, every possible string is a sequence of them, and
+unknown tokens are impossible by construction. Common multi-byte characters
+(``é'' = \texttt{C3 A9}) simply get merged into single tokens early on,
+because their bytes always occur together; rare ones stay as two, three or
+four byte-tokens.
+
+The token IDs follow the construction: IDs 0--255 are the raw bytes, and merge
+number $k$ (counting from 1) creates token $255+k$. That is why the
+``I'' in Figure~\ref{fig:ch01-pipeline} has ID 73, its ASCII code.
+
+\subsection{Pre-split, and keep the space}
+
+Before counting, real tokenizers split text with a hand-written pattern (a
+regular expression) into chunks that merges may not cross: runs of letters,
+runs of digits, runs of punctuation, and whitespace. Without this, the most
+frequent ``pairs'' in English would include things like
+``\texttt{e}\textvisiblespace'' and ``\texttt{.\textvisiblespace T}'', and
+vocabulary slots would be wasted on fragments that straddle words.
+
+The space itself is not thrown away, because the tokenizer must stay lossless.
+The GPT-2 convention attaches a space to the \emph{front} of the word that
+follows it, so ``the cat'' pre-splits into \texttt{the} and
+\texttt{\textvisiblespace cat}.\sidenote{Printed vocabularies show this leading space with a stand-in
+character: GPT-2's files use a capital \.{G} with a dot above, SentencePiece a
+low bar (\rule{0.5em}{0.1em}). This book uses \texttt{\textvisiblespace}.} A consequence that surprises everyone the first
+time: \texttt{the}, \texttt{\textvisiblespace the}, \texttt{The} and
+\texttt{\textvisiblespace The} are four unrelated tokens with four unrelated
+embeddings. The model has to learn from data that they mean nearly the same
+thing.
+
+\subsection{Watching a real tokenizer learn}
+
+To see BPE at work on real text, we trained a byte-level BPE tokenizer with
+GPT-2-style pre-splitting on the English prose of Volumes~1--3 of this series,
+about 160,000 words. The very first merges it learns are
+\texttt{\textvisiblespace t}, \texttt{\textvisiblespace a}, \texttt{he},
+\texttt{\textvisiblespace the}, \texttt{in}, \texttt{\textvisiblespace s},
+\texttt{on}, \texttt{er}: the most common letter pairs of English and its
+most common word. Figure~\ref{fig:ch01-merge-strips} tokenizes a sentence
+that is not in the corpus using the first 0, 30, 300 and 3,000 merges.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch01_merge_strips.pdf}
+\caption{The same sentence under the same tokenizer stopped after 0, 30, 300
+and 3,000 merges. With 30 merges only the commonest fragments (\texttt{he},
+\texttt{\textvisiblespace the}) have formed; by 3,000, every word but one is a
+single token, and \emph{learns} is \texttt{\textvisiblespace learn} +
+\texttt{s}. Trained on our 160,000-word corpus of this series' own prose.}
+\label{fig:ch01-merge-strips}
+\end{figure}
+
+Figure~\ref{fig:ch01-merge-stats} shows the two sides of the bargain.
+Panel~(a) plots, for each merge, how many times the merged pair occurred,
+which by Equation~\eqref{eq:ch01-shrink} is how many tokens that merge saved.
+The first merge saves 22,689 tokens; merge 1,000 (\texttt{rows}) saves 83;
+merge 7,999 saves 2. Panel~(b) shows the result: the average token grows from
+1 byte to about 2.5 bytes after 400 merges, about 3.8 bytes after 2,000, and
+then creeps towards 4.7 bytes as the remaining merges pick off rarer and rarer
+words.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch01_merge_stats.pdf}
+\caption{Diminishing returns in BPE. (a) How often the pair chosen at each
+merge occurred, which equals the number of tokens that merge removed from the
+corpus (log scales). (b) Bytes per token on the whole corpus as the
+vocabulary grows; the right axis converts to tokens per word. Notice that the
+first thousand merges do most of the work. A real web corpus is millions of
+times larger, so its curve keeps paying off up to vocabularies of tens or
+hundreds of thousands.}
+\label{fig:ch01-merge-stats}
+\end{figure}
+
+\subsection{How big should the vocabulary be?}
+
+There is no formula; it is an engineering trade-off, settled by experiment.
+Larger vocabularies give shorter sequences but cost parameters: the embedding
+matrix has $V\times d$ entries, and so does the output layer unless the two
+are shared. For GPT-2, with $V = 50{,}257$ and $d=768$ in its smallest model,
+the embedding matrix alone has $50{,}257 \times 768 \approx 38.6$ million
+parameters, a sizeable fraction of a model with roughly 120 million in total.
+Rare tokens also get few training examples, so their embeddings are learned
+poorly. For a model with billions of parameters, a 100,000-token vocabulary is
+a small fraction of the total, which is part of why vocabularies have grown
+over time.
+
+Some well-known published sizes: GPT-2 used 50,257 tokens (256 bytes, 50,000
+merges and one special end-of-text token); BERT used about 30,000 WordPiece
+tokens; the original LLaMA models used 32,000; and Llama~3 moved to about
+128,000, a larger vocabulary that covers more languages and code
+efficiently.
+
+\begin{inpractice}
+\begin{itemize}
+\item \textbf{The tokenizer is trained first and then frozen.} It is fitted on
+a sample of the pretraining data before the model exists. Changing it later
+means the model's embedding and output layers no longer line up with the
+token IDs, so tokenizers outlive many model versions.
+\item \textbf{Special tokens} are added by hand, outside the merge process,
+and are never produced by encoding ordinary text: GPT-2 has
+\texttt{<|endoftext|>} to mark document boundaries, and chat models add more
+for roles and turns (\seevol{11}{Chapter 2}).
+\item \textbf{Rule of thumb for English:} with GPT-style tokenizers, one token
+is about four characters, or three-quarters of a word. API prices and context
+limits are quoted in tokens, so this is how to estimate cost.
+\item \textbf{Libraries:} nobody writes their own for production. OpenAI's
+\texttt{tiktoken}, Google's \texttt{SentencePiece} and Hugging Face's
+\texttt{tokenizers} implement everything in this chapter, quickly.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Other ways to cut: WordPiece and Unigram}\label{sec:ch01-wordpiece-unigram}
+
+BPE is the most common subword algorithm, but not the only one. Its two main
+rivals keep the subword idea and change the rule for choosing pieces. Both
+are worth knowing: WordPiece because BERT uses it (\seevol{7}{Chapter 8}),
+and Unigram because it introduces a genuinely different, probabilistic way of
+thinking about segmentation.
+
+\subsection{WordPiece: merge what belongs together}
+
+WordPiece was developed at Google by Mike Schuster and Kaisuke Nakajima for
+Japanese and Korean voice search (2012), and later used for Google's neural
+machine translation system and for BERT. Like BPE, it builds the vocabulary
+bottom-up by merging pairs. The difference is the score. The original paper
+describes choosing the merge that most increases the likelihood of the
+training data under a language model; the version usually implemented and
+taught today scores each pair by
+\begin{equation}\label{eq:ch01-wordpiece}
+\text{score}(a,b) = \frac{c_{ab}}{c_a\,c_b},
+\end{equation}
+where $c_{ab}$ is the count of the adjacent pair and $c_a$, $c_b$ are the
+counts of the two symbols on their own.
+
+\begin{whybox}{Why divide by the counts of the parts?}
+Because a pair can be frequent for a boring reason: its parts are frequent.
+In English, ``e'' and ``r'' are both very common letters, so ``er'' would
+show up often even if letters were scattered at random. The interesting
+pairs are those that occur together \emph{more often than chance predicts}.
+
+Let's make ``chance'' precise. Suppose the corpus has $N$ symbols in total,
+so a randomly chosen symbol is $a$ with probability $p_a = c_a/N$ and $b$
+with probability $p_b = c_b / N$. If neighbouring symbols were independent,
+a given adjacent position would hold $a$ then $b$ with probability $p_a p_b$,
+and there are about $N$ adjacent positions, so we would expect about
+\[
+\text{expected } c_{ab} \approx N\, p_a\, p_b = N\cdot\frac{c_a}{N}\cdot\frac{c_b}{N} = \frac{c_a c_b}{N}.
+\]
+The ratio of observed to expected count is therefore
+\[
+\frac{\text{observed}}{\text{expected}} = \frac{c_{ab}}{c_a c_b / N} = N\cdot\frac{c_{ab}}{c_a c_b}.
+\]
+Since $N$ is the same for every pair, ranking pairs by
+Equation~\eqref{eq:ch01-wordpiece} is the same as ranking them by how many
+times more often they co-occur than independence would predict. (Its
+logarithm is the \emph{pointwise mutual information} of $a$ and $b$, a cousin
+of the mutual information of \seevol{3}{Chapter 7}.) The winners are pairs
+whose parts rarely appear apart, like ``q'' and ``u''.
+\end{whybox}
+
+Figure~\ref{fig:ch01-wordpiece} plots both criteria for every pair of letters
+in our corpus. BPE's first choices are the high-count pairs \texttt{th},
+\texttt{he}, \texttt{in}, \texttt{an}, \texttt{er}. WordPiece's first choice
+is \texttt{qu}: ``q'' occurs 1,599 times and is followed by ``u'' 1,455 of
+those times, about 34 times more often than chance. Notice also the danger of
+the ratio: \texttt{zz} scores nearly as high from only 27 occurrences, because
+both letters are rare. Practical implementations guard against such flukes,
+for example by ignoring pairs below a minimum count.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch01_wordpiece.pdf}
+\caption{BPE and WordPiece disagree about what to merge first. Each dot is a
+pair of adjacent letters inside words of our corpus, placed by its count
+(horizontal) and by how many times more often it occurs than if letters were
+independent (vertical; the WordPiece score times $N$). BPE takes the
+rightmost dots, WordPiece the highest. Notice that the highest dots are not
+especially frequent: \texttt{zz} occurs only 27 times.}
+\label{fig:ch01-wordpiece}
+\end{figure}
+
+WordPiece also differs in how it encodes. BERT's tokenizer marks pieces that
+continue a word with a \texttt{\#\#} prefix (so ``playing'' might become
+\texttt{play}, \texttt{\#\#ing}) and cuts each word by \emph{greedy
+longest-match-first}: take the longest vocabulary entry that matches the start
+of the word, then the longest \texttt{\#\#}-entry that matches the rest, and
+so on. If some part of a word cannot be matched, the whole word becomes
+\texttt{[UNK]}, which is why BERT's vocabulary includes every single
+character it expects to see.
+
+\subsection{Unigram: choose the most probable way to read a word}
+
+The third approach, introduced by Taku Kudo in 2018, turns the problem
+around. Instead of building up a vocabulary by merging, start with a
+\emph{large} vocabulary of candidate pieces and give each piece $t$ a
+probability $p(t)$. A segmentation of a word into pieces $t_1, t_2, \dots,
+t_m$ is then treated as a sequence of independent draws, so its probability
+is a product:
+\begin{equation}\label{eq:ch01-unigram}
+P(t_1,\dots,t_m) = \prod_{k=1}^{m} p(t_k).
+\end{equation}
+This is a \emph{unigram language model} over tokens, the $n=1$ case of the
+$n$-gram models of \seevol{7}{Chapter 2}. Most words can be segmented in many
+ways, and the model gives each way a score. To encode a word, choose the
+segmentation with the highest probability.
+
+\begin{intuition}
+Picture the word as a row of stepping stones, one between each pair of
+letters, with a start stone and an end stone. Every vocabulary piece that
+matches part of the word is a plank from one stone to another, and each plank
+has a toll, $-\log p(t)$. Rare pieces have high tolls. Every route from start
+to end is a segmentation, and the cheapest route is the most probable
+segmentation, because adding tolls of $-\log p$ is the same as multiplying
+probabilities. Encoding is a cheapest-route problem.
+\end{intuition}
+
+Figure~\ref{fig:ch01-lattice} draws this picture, called a \emph{lattice},
+for the word ``redone'' and a small made-up vocabulary. Even this short word
+has 18 different segmentations using these pieces. Listing all of them would
+be fine here, but a word of length $n$ can have up to $2^{n-1}$
+segmentations (Exercise~\ref{ex:ch01-viterbi}), so we need something smarter.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=1.6cm, y=1cm,
+  st/.style={circle, draw=black!50, fill=white, inner sep=1.8pt, font=\footnotesize},
+  e/.style={black!45, thin},
+  best/.style={accent, very thick},
+  lab/.style={font=\footnotesize\ttfamily, fill=white, inner sep=1pt, text=black!80},
+  sc/.style={font=\footnotesize, text=accent!85!black}]
+  \foreach \i in {0,...,6} { \node[st] (s\i) at (\i,0) {\i}; }
+  % single letters along the baseline
+  \foreach \a/\b/\l in {0/1/r,1/2/e,2/3/d,3/4/o,4/5/n,5/6/e} {
+    \draw[e] (s\a) -- node[lab, above=0.5pt] {\l} (s\b);
+  }
+  % arcs above
+  \draw[best] (s0) to[bend left=45] node[lab, above, text=accent] {re} (s2);
+  \draw[e] (s0) to[bend left=55] node[lab, above] {red} (s3);
+  \draw[e] (s2) to[bend left=45] node[lab, above] {do} (s4);
+  \draw[best] (s2) to[bend left=50] node[lab, above, text=accent] {done} (s6);
+  % arcs below
+  \draw[e] (s3) to[bend right=45] node[lab, below] {on} (s5);
+  \draw[e] (s3) to[bend right=55] node[lab, below] {one} (s6);
+  \draw[e] (s4) to[bend right=35] node[lab, below, pos=0.6] {ne} (s6);
+  % best log-probability at each stone, in a row of its own
+  \foreach \i/\v in {0/0,1/{-6.21},2/{-3.91},3/{-5.52},4/{-8.52},5/{-9.43},6/{-9.21}} {
+    \node[sc] at (\i,-1.95) {$\v$};
+  }
+  \draw[black!20] (-0.3,-1.65) -- (6.3,-1.65);
+  \node[font=\footnotesize, text=black!60, anchor=east] at (-0.3,-1.95) {best $\log P$};
+\end{tikzpicture}
+\caption{The segmentation lattice for ``redone''. Stones $0$--$6$ sit between
+letters; each edge is a vocabulary piece (letters along the bottom line,
+longer pieces as arcs). Every path from stone 0 to stone 6 is a segmentation.
+The numbers in the bottom row are the best log-probability of any path reaching
+each stone, computed left to right as in Example~\ref{ex:ch01-redone}. The
+best complete path (thick) is \texttt{re}\,+\,\texttt{done}, with $\log P =
+-9.21$, beating the greedy longest-match answer \texttt{red}\,+\,\texttt{one}.}
+\label{fig:ch01-lattice}
+\end{figure}
+
+The smarter way is \emph{dynamic programming}, the same idea behind the
+Viterbi algorithm. Let $\mathrm{best}(j)$ be the highest log-probability of
+any segmentation of the first $j$ letters. Any segmentation of the first $j$
+letters ends with some last piece, covering letters $i+1$ to $j$, and the
+part before it must itself be a segmentation of the first $i$ letters. The
+best such segmentation has log-probability $\mathrm{best}(i)$, so
+\begin{equation}\label{eq:ch01-viterbi}
+\mathrm{best}(0) = 0, \qquad
+\mathrm{best}(j) = \max_{\substack{i<j \\ w_{i+1:j}\in\mathcal{V}}}
+\Bigl[\mathrm{best}(i) + \log p(w_{i+1:j})\Bigr],
+\end{equation}
+where $w_{i+1:j}$ is the substring from letter $i+1$ to letter $j$ and
+$\mathcal{V}$ is the vocabulary. We fill in $\mathrm{best}(1),
+\mathrm{best}(2), \dots$ in order, remember which $i$ won at each step, and
+at the end trace those choices backwards. The work is proportional to the
+word length times the length of the longest vocabulary piece, instead of
+exponential.
+
+Let's run it on Figure~\ref{fig:ch01-lattice}, with these natural-log
+probabilities for the pieces (made up for the example):
+\begin{center}
+\small
+\begin{tabular}{@{}*{6}{c}@{}}
+\toprule
+\texttt{r} & \texttt{e} & \texttt{d} & \texttt{o} & \texttt{n} & \texttt{re}\\
+$-6.21$ & $-4.61$ & $-5.52$ & $-5.12$ & $-4.83$ & $-3.91$\\
+\midrule
+\texttt{red} & \texttt{do} & \texttt{done} & \texttt{one} & \texttt{on} & \texttt{ne}\\
+$-5.52$ & $-4.61$ & $-5.30$ & $-4.42$ & $-3.91$ & $-5.81$\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{example}{Finding the best segmentation of ``redone''}{ch01-redone}
+Apply Equation~\eqref{eq:ch01-viterbi} one stone at a time.
+\begin{itemize}
+\item $\mathrm{best}(1)$: only \texttt{r}: $0 - 6.21 = -6.21$.
+\item $\mathrm{best}(2)$: \texttt{re} from 0 gives $-3.91$; \texttt{r}+\texttt{e}
+gives $-6.21-4.61=-10.82$. Best: $-3.91$ (via \texttt{re}).
+\item $\mathrm{best}(3)$: \texttt{red} from 0 gives $-5.52$; \texttt{d} from 2 gives
+$-3.91-5.52=-9.43$. Best: $-5.52$.
+\item $\mathrm{best}(4)$: \texttt{do} from 2 gives $-3.91-4.61=-8.52$; \texttt{o}
+from 3 gives $-5.52-5.12=-10.64$. Best: $-8.52$.
+\item $\mathrm{best}(5)$: \texttt{on} from 3 gives $-5.52-3.91=-9.43$; \texttt{n}
+from 4 gives $-8.52-4.83=-13.35$. Best: $-9.43$.
+\item $\mathrm{best}(6)$: \texttt{done} from 2: $-3.91-5.30=-9.21$; \texttt{one}
+from 3: $-5.52-4.42=-9.94$; \texttt{ne} from 4: $-8.52-5.81=-14.33$; \texttt{e} from
+5: $-9.43-4.61=-14.04$. Best: $-9.21$, via \texttt{done} from stone 2.
+\end{itemize}
+Tracing back: stone 6 came from stone 2 via \texttt{done}, and stone 2 from
+stone 0 via \texttt{re}. The best segmentation is \texttt{re}\,+\,\texttt{done},
+with probability $e^{-9.21}\approx 1.0\times10^{-4}$. The runner-up,
+\texttt{red}\,+\,\texttt{one}, has $e^{-9.94}\approx 4.8\times10^{-5}$, about
+half as likely. Greedy longest-match from the left would have grabbed
+\texttt{red} first and ended up with the runner-up.
+\end{example}
+
+\paragraph{Training a unigram tokenizer.} Where do the probabilities come
+from? If we knew the correct segmentation of every word in the corpus, we
+would just count pieces and normalise. We don't, so Kudo's method alternates,
+in the spirit of the EM algorithm of \seevol{4}{Chapter 7}: given the current
+probabilities, work out how often each piece is used across the likely
+segmentations of the corpus; then reset each $p(t)$ in proportion to that
+usage; repeat. The vocabulary starts much larger than wanted (for example,
+the most frequent substrings of the corpus) and is pruned in rounds: compute,
+for each piece, how much the corpus likelihood would drop if it were removed,
+and discard the pieces whose loss hurts least, always keeping single
+characters so every word stays encodable. Pruning stops at the target size.
+
+Because the unigram model assigns a probability to \emph{every}
+segmentation, it can also \emph{sample} them. Kudo's paper used this for
+\emph{subword regularisation}: during training of a translation model, each
+time a sentence is seen it is segmented a little differently (``re+done'' one
+time, ``red+one'' another), which makes the model more robust, much as data
+augmentation helps image models.
+
+\paragraph{SentencePiece.} The same year, Kudo and John Richardson released
+SentencePiece, a library that implements both BPE and Unigram and makes one
+more simplifying move: it treats the input as a raw stream of characters, with
+the space replaced by a visible symbol (the low bar
+\rule{0.5em}{0.1em}, Unicode \texttt{U+2581}), instead of relying on language-specific pre-splitting. That makes it
+work unchanged for languages without spaces. T5 uses a SentencePiece Unigram
+vocabulary of 32,000 pieces; the LLaMA family's first generations used
+SentencePiece in BPE mode.
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{@{}l *{3}{>{\raggedright\arraybackslash}X}@{}}
+\toprule
+ & BPE & WordPiece & Unigram\\
+\midrule
+builds vocabulary & bottom-up, by merging & bottom-up, by merging & top-down, by pruning\\
+chooses by & pair count $c_{ab}$ & $c_{ab}/(c_a c_b)$ & likelihood loss\\
+encodes by & replaying merges in order & greedy longest match & most probable path\\
+used in & GPT family, LLaMA & BERT & T5, many multilingual models\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ------------------------------------------------------------
+\section{When tokens bite}\label{sec:ch01-quirks}
+
+The tokenizer is invisible to users, but its fingerprints are everywhere. Many
+famous failures of language models are not failures of reasoning but
+consequences of what the model is actually shown.
+
+\subsection{Spelling and counting letters}
+
+Back to the strawberry. Our tokenizer splits ``\,strawberry'' as
+\texttt{\textvisiblespace st\,|\,raw\,|\,ber\,|\,ry}, and
+``\,STRAWBERRY'', which almost never appears in the training text, as nine
+small pieces. To count the r's, a model must have learned, from indirect
+evidence scattered across its training data, how each of its tens of
+thousands of tokens is spelled, and then combine that knowledge across tokens.
+Large models do learn a surprising amount of spelling this way, but it is
+second-hand knowledge, which is why letter-level tasks (counting letters,
+reversing words, finding rhymes, solving anagrams) stay unexpectedly hard.
+The same goes for capitalisation: \texttt{\textvisiblespace the} and
+\texttt{\textvisiblespace The} are unrelated IDs, and the connection between
+them is learned, not given.
+
+\subsection{Numbers and arithmetic}
+
+Numbers are where BPE's indifference to meaning hurts most.
+Figure~\ref{fig:ch01-numbers} shows how our tokenizer cuts four-digit numbers.
+``1999'' becomes \texttt{19\,|\,9\,|\,9}, ``2000'' becomes
+\texttt{2\,|\,000}, and ``2024'' becomes \texttt{2\,|\,02\,|\,4}.
+The chunks depend on which digit strings happened to be frequent in the
+training data, not on place value, so the ``same'' digit lands in a different
+position within a different token from one number to the next. Imagine
+learning column addition if the columns were drawn differently for every
+number.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch01_numbers.pdf}
+\caption{Numbers as our BPE tokenizer sees them. (a) A few years and numbers,
+cut by BPE (left) and split into single digits (right). (b) The number of
+tokens for every integer from 1000 to 9999 (rows: first two digits; columns:
+last two). Most need four tokens, but stripes of three and two appear wherever
+a digit pair was frequent in the corpus. Our corpus contains few numbers; a
+web-trained tokenizer has many more multi-digit tokens, and correspondingly
+more irregular cuts.}
+\label{fig:ch01-numbers}
+\end{figure}
+
+The fix many recent models adopt is the one in panel~(a)'s right-hand column:
+pre-split all numbers into individual digits, so that every number is
+tokenized consistently. The LLaMA paper (2023) did exactly this; other
+tokenizers cap digit runs at a few digits. It costs a few extra tokens per
+number and buys arithmetic that is far easier to learn.
+
+\subsection{Not all languages are equal}
+
+A tokenizer is trained on a corpus, and its merges reflect that corpus's
+languages. Figure~\ref{fig:ch01-multilingual} encodes one short greeting in
+eleven languages with our English-trained tokenizer. English costs 9 tokens.
+German and French, which share the Latin alphabet and many letter pairs with
+English, cost 14. Russian, Greek, Arabic, Hindi, Chinese, Japanese and Korean
+cost \emph{exactly their UTF-8 byte count}: our tokenizer never saw those
+scripts, so it learned no merges for them and falls back to one token per
+byte. The Hindi greeting costs 50 tokens, more than five times the English.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch01_multilingual.pdf}
+\caption{The same short greeting (``Hello, how are you?'' or its usual
+equivalent) in eleven languages: characters, UTF-8 bytes, and tokens under our
+English-only BPE. For scripts the tokenizer never saw, tokens equal bytes,
+and non-Latin scripts need two or three bytes per character. Tokenizers
+trained on multilingual data shrink these gaps but rarely close them.}
+\label{fig:ch01-multilingual}
+\end{figure}
+
+Real production tokenizers are trained on multilingual data and do much
+better than ours, but the effect does not vanish: languages that are rarer in
+the training data get fewer merges, so their text is split into more, shorter
+tokens. Studies of real tokenizers have found the same content costing
+several times more tokens in some languages than in English. Because usage is
+priced in tokens, and context windows are measured in tokens, speakers of
+those languages pay more for less context, and the model has to work harder
+to assemble their words. This is one reason newer models use larger
+vocabularies with more multilingual coverage.
+
+\subsection{Whitespace, code, and glitch tokens}
+
+Code is full of runs of spaces for indentation. A tokenizer whose training
+data had little code spends a token on every few spaces; tokenizers designed
+with code in mind include tokens for long runs of whitespace, which can make
+the same program much shorter in tokens.
+
+Sometimes a token is in the vocabulary but almost absent from the model's
+training data. This can happen because the tokenizer and the model were
+trained on different data. In early 2023, researchers probing models that use
+GPT-2's tokenizer found a cluster of such \emph{glitch tokens}, the best known
+being \texttt{\textvisiblespace SolidGoldMagikarp}, which appears to be a
+username that was frequent in the tokenizer's training text but rare in the
+model's. Asked to repeat it, models would
+evade, substitute a different word, or behave erratically. The explanation is
+simple once you see it: the token's embedding had hardly been updated since
+initialisation, so the model had no idea what it meant.
+
+\begin{pitfall}
+\textbf{Ending a prompt with a space.} In a GPT-style tokenizer the space
+belongs to the \emph{next} word: ``\,dog'' is normally one token,
+\texttt{\textvisiblespace dog}. If your prompt ends in ``My favourite animal
+is the\textvisiblespace'', the trailing space becomes its own token, and the
+model must continue from a token boundary it rarely saw in training (a lone
+space followed by a word without its usual leading space). Outputs get
+noticeably worse or stranger. The fix: end prompts without trailing
+whitespace, and let the model produce the space as part of its next token.
+\end{pitfall}
+
+\subsection{Comparing models with different tokenizers}
+
+Finally, the tokenizer affects how we \emph{measure} models. In
+\seevol{7}{Chapter 2} we met perplexity, the exponential of the average
+negative log-likelihood per token. Two models with different tokenizers
+average over different numbers of tokens for the same text, so their
+perplexities are not comparable.
+
+\begin{whybox}{Why can't we compare perplexities across tokenizers, and what do we use instead?}
+Take a fixed text of $B$ bytes. Model~A's tokenizer cuts it into $n_A$ tokens;
+model~B's into $n_B$. Each model assigns the text a probability, the product
+of its next-token probabilities, and $-\log_2$ of that is the number of bits
+the model needs to encode the text (\seevol{3}{Chapter 7}). Call these totals
+$L_A$ and $L_B$ bits. They \emph{are} comparable: both measure how well the
+model predicts the same bytes.
+
+Perplexity divides by the number of tokens first: $\mathrm{PPL}_A =
+2^{L_A/n_A}$. A model whose tokens are long has fewer, harder-to-predict
+tokens, so its per-token perplexity looks worse even if it predicts the text
+just as well. The fix is to divide by something both models share, the bytes:
+\begin{equation}\label{eq:ch01-bpb}
+\text{bits per byte} = \frac{L}{B}
+= \frac{n}{B}\cdot\frac{L}{n}
+= \frac{\log_2 \mathrm{PPL}}{\text{bytes per token}}.
+\end{equation}
+The middle step multiplies and divides by $n$; the last uses
+$L/n = \log_2\mathrm{PPL}$ and $B/n = $ bytes per token.
+\end{whybox}
+
+This is why papers that compare models with different tokenizers report
+bits per byte (or bits per character) rather than perplexity. A small example
+shows how much the choice can matter.
+
+\begin{example}{The model with worse perplexity is better}{ch01-worse-ppl}
+Model~A has per-token perplexity 20 with a tokenizer averaging 4.0 bytes per
+token. Model~B has perplexity 12 with 3.0 bytes per token. By
+Equation~\eqref{eq:ch01-bpb},
+\begin{align*}
+\text{A:}\quad \frac{\log_2 20}{4.0} &= \frac{4.32}{4.0} = 1.08 \text{ bits per byte},\\
+\text{B:}\quad \frac{\log_2 12}{3.0} &= \frac{3.58}{3.0} = 1.19 \text{ bits per byte}.
+\end{align*}
+Model~A needs fewer bits to encode the same text, so it is the better
+predictor, despite its higher perplexity. Sanity check: if both used the same
+tokenizer, the bytes-per-token denominators would match and lower perplexity
+would mean fewer bits per byte, as it should.
+\end{example}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch01-summary}
+
+A language model never reads text. It reads a sequence of integers chosen by
+a tokenizer that was trained before the model existed and frozen ever since.
+Whole words make short sequences but leave an endless tail of unknowns;
+bytes cover everything but make sequences long. Subword tokenizers sit in
+between, and byte-level BPE, a greedy compressor that repeatedly merges the
+most frequent adjacent pair, is the workhorse of modern language models.
+WordPiece changes the merge score to observed-over-expected; Unigram turns
+segmentation into a probabilistic cheapest-path problem. And because the
+tokenizer decides what the model sees, it leaves fingerprints on spelling,
+arithmetic, multilingual fairness, prompt formatting and even how we compare
+models.
+
+If you keep one practical habit from this chapter, make it this: when a
+language model does something odd with letters, digits, spacing or an
+unfamiliar language, look at the tokens before blaming its reasoning. More
+often than you would expect, the explanation is sitting right there in how the
+text was cut.
+
+\begin{recap}
+\begin{itemize}
+\item You can explain why a network needs text as integer IDs, and trace a
+string through tokenizer, embedding lookup and output softmax.
+\item You can encode a character in UTF-8 by hand and say why byte-level
+tokenizers can never meet an unknown symbol.
+\item You can explain the trade-off between vocabulary size and sequence
+length, and why both word-level and character-level tokenization fall short.
+\item You can train BPE by hand on a small corpus, and explain why each merge
+shortens the corpus by exactly the pair's count.
+\item You can encode new text by replaying merges in learned order, and
+explain why greedy longest-match is not equivalent.
+\item You can derive the WordPiece score as an observed-over-expected ratio.
+\item You can find the most probable Unigram segmentation of a word with
+dynamic programming.
+\item You can explain how tokenization causes trouble with spelling, numbers,
+non-English text and trailing spaces, and convert perplexity to bits per
+byte to compare models fairly.
+\end{itemize}
+\end{recap}
+
+We now know what a token is. The next question is what to feed the model,
+and how much. Chapter~\ref{ch:02} turns to the pretraining recipe: next-token
+prediction as compression (a theme this chapter has already hinted at), where
+trillions of tokens of training text come from, and how they are filtered,
+deduplicated and mixed. Tokens will also be the currency of
+Chapter~\ref{ch:03}, where the size of a training run is measured in exactly
+the units we built here.
+
+\exercisesection
+\begin{exlist}
+\item\label{ex:ch01-unk} \easy Explain in words why a byte-level BPE tokenizer
+can encode any string without an unknown token, while a word-level tokenizer
+cannot. What does the byte-level tokenizer pay instead, and for which kinds of
+text is that price highest?
+
+\item\label{ex:ch01-utf8} \easy Write the UTF-8 bytes (in hexadecimal) of
+``naïve'' (the ``ï'' is \texttt{U+00EF}) and of the euro sign \texttt{U+20AC}.
+How many bytes does each take, and how many tokens would a tokenizer with no
+merges produce for ``naïve''?
+
+\item\label{ex:ch01-handbpe} \medium Run BPE by hand for four merges on the
+corpus
+\[
+\text{tea}\times6,\quad \text{ten}\times4,\quad \text{tent}\times3,\quad
+\text{net}\times5,\quad \text{nets}\times2,
+\]
+starting from characters and breaking ties by first appearance (reading the
+list left to right, each word left to right). Give each merge, its count, and
+the total number of tokens after each merge.
+
+\item\label{ex:ch01-order} \medium A BPE tokenizer learned these merges, in
+this order: (1) e\,+\,r, (2) o\,+\,n, (3) t\,+\,o, (4) to\,+\,n.
+\begin{enumerate}[label=(\alph*)]
+\item Encode ``toner'' by applying merges in learned order.
+\item Encode it by greedy longest-match over the same vocabulary.
+\item Which segmentation would the model have seen during training if
+``toner'' had been in the training corpus? Explain.
+\end{enumerate}
+
+\item\label{ex:ch01-shrink} \medium (a) Show that replacing every
+non-overlapping occurrence of an adjacent pair $(a,b)$ by a new symbol shortens
+the corpus by exactly the number of replacements, and that after $K$ merges the
+vocabulary has (base size)\,$+\,K$ symbols. (b) The word ``aaaa'' contains the
+pair (a,\,a) three times if you count overlapping positions. How many tokens
+does merging (a,\,a) remove from it? What does this mean for the pair counts
+in step 3 of the algorithm?
+
+\item\label{ex:ch01-viterbi} \medium (a) Show that if every substring of an
+$n$-letter word is in the vocabulary, the word has exactly $2^{n-1}$
+segmentations. (b) Using the probabilities of Example~\ref{ex:ch01-redone},
+remove \texttt{done} from the vocabulary and find the best segmentation of
+``redone'' again.
+
+\item\label{ex:ch01-greedy} \hard Consider the corpus
+$\text{and}\times1$, $\text{ana}\times5$, $\text{nana}\times2$.
+(a) Run two merges of BPE and report the final number of tokens. (b) Now
+force the first merge to be (a,\,n) instead, then make the best second merge.
+How many tokens remain? (c) What does this say about BPE as an optimiser?
+
+\item\label{ex:ch01-bpb} \hard (a) Derive Equation~\eqref{eq:ch01-bpb}
+starting from the definition of perplexity as $\exp$ of the average
+negative log-likelihood per token in nats. (b) A model reports a per-token
+perplexity of 8.0 on a test set of 1,000,000 bytes that its tokenizer cuts
+into 250,000 tokens. Compute its bits per byte and the total number of bits it
+needs to encode the test set. (c) A rival with a byte-level tokenizer (no
+merges) claims a per-byte perplexity of 2.0. Which model is better?
+
+\item\label{ex:ch01-pmi} \hard (a) Show that ranking pairs by the WordPiece
+score \eqref{eq:ch01-wordpiece} is equivalent to ranking them by pointwise
+mutual information $\log\frac{p_{ab}}{p_a p_b}$ with $p_{ab}=c_{ab}/N$. (b)
+Suppose two symbols always occur together, so $c_a=c_b=c_{ab}=c$. Compute the
+score as a function of $c$ and explain why this creates a bias towards rare
+pairs. Suggest a simple fix.
+
+\item\label{ex:ch01-code} \medium (Coding.) Write a function
+\lstinline{encode(word, merges)} that applies a BPE merge list in learned order,
+as in Figure~\ref{fig:ch01-encode}. Test it with the merge list of
+Example~\ref{ex:ch01-bpe-toy} on ``replaying'', ``staying'' and ``prayed'',
+and check the results by hand.
+\end{exlist}

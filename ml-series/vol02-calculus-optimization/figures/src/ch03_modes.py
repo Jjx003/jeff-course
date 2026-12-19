@@ -78,8 +78,8 @@ def main():
     print("n:", ns); [print(k, np.round(v, 2)) for k, v in res.items()]
 
     fig, ax = lm.figure("text", aspect=0.6)
-    ax.loglog(ns, res["num"], "o-", color=lm.GRAY, ms=3.5, lw=1.4)
     ax.loglog(ns, res["fwd"], "o-", color=lm.BLUE, ms=3.5, lw=1.6)
+    ax.loglog(ns, res["num"], "s--", color=lm.GRAY, ms=3.0, lw=1.2, dashes=(4, 2.5))
     ax.loglog(ns, res["rev"], "o-", color=lm.CORAL, ms=3.5, lw=1.8)
     ax.text(36, 190, "central differences ($2n$ evaluations)", color="#5d626b",
             fontsize=8, ha="center", va="bottom", rotation=31)

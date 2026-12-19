@@ -86,8 +86,8 @@ def fig_logparabola():
     ax.axhline(0, color="#BBBBBB", lw=0.6, zorder=0)
     ax.set_xlabel("$x$"); ax.set_ylabel(r"$-x^2/(2\sigma^2)$")
     ax.set_title("(a) an upside-down parabola", loc="left", fontsize=8.5)
-    ax.text(-1.05, -4.7, r"$\sigma=0.6$", color=lm.CORAL, fontsize=8, ha="right")
-    ax.text(2.55, -4.6, r"$\sigma=1$", color=A, fontsize=8, ha="center")
+    ax.text(0, -4.55, r"$\sigma=0.6$", color=lm.CORAL, fontsize=8, ha="center", va="center")
+    ax.text(3.05, -3.85, r"$\sigma=1$", color=A, fontsize=8, ha="left", va="center")
     ax.text(3.0, -1.0, r"$\sigma=1.7$", color=lm.BLUE, fontsize=8, ha="left", va="bottom")
     ax = axes[1]
     for s, c in sig:

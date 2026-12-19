@@ -85,6 +85,7 @@ def fig_zoo():
              ("(c) saddle", (3.0, -1.0), "mixed signs"),
              ("(d) flat trough", (3.0, 0.0), "one $\\lambda=0$")]
     Q = rot(30)
+    AZ = [-60, -60, -15, -95]   # per-panel viewpoints that show each shape best
     fig = plt.figure(figsize=(lm.WIDTHS["wide"], 3.3))
     w = 0.25
     s = np.linspace(-1.6, 1.6, 121); X, Y = np.meshgrid(s, s)
@@ -92,12 +93,26 @@ def fig_zoo():
         H = Q @ np.diag(lams) @ Q.T
         Z = 0.5*(H[0, 0]*X**2 + 2*H[0, 1]*X*Y + H[1, 1]*Y**2)
         ax = fig.add_axes([i*w - 0.01, 0.50, w + 0.02, 0.45], projection="3d")
-        rr, tt = np.meshgrid(np.linspace(0, 1.6, 30), np.linspace(0, 2*np.pi, 73))
-        PX, PY = rr*np.cos(tt), rr*np.sin(tt)
-        PZ = 0.5*(H[0, 0]*PX**2 + 2*H[0, 1]*PX*PY + H[1, 1]*PY**2)
+        # Domain chosen so the rim is as tidy as possible: an ellipse that is a
+        # level set for the bowl and dome, a disc for the saddle, and a strip
+        # aligned with the eigenvectors for the flat trough.
+        rr, tt = np.meshgrid(np.linspace(0, 1, 30), np.linspace(0, 2*np.pi, 97))
+        if lams[1] == 0:
+            a, b = np.meshgrid(np.linspace(-0.75, 0.75, 31), np.linspace(-1.6, 1.6, 61))
+            Z1, Z2 = a, b
+        elif lams[0]*lams[1] > 0:
+            R = 1.7
+            Z1 = R*rr*np.cos(tt)/np.sqrt(abs(lams[0])); Z2 = R*rr*np.sin(tt)/np.sqrt(abs(lams[1]))
+        else:
+            Z1, Z2 = 1.25*rr*np.cos(tt), 1.25*rr*np.sin(tt)
+        PX = Q[0, 0]*Z1 + Q[0, 1]*Z2; PY = Q[1, 0]*Z1 + Q[1, 1]*Z2
+        PZ = 0.5*(lams[0]*Z1**2 + lams[1]*Z2**2)
+        lo = min(PZ.min(), -0.2); hi = max(PZ.max(), 0.2)
         ax.plot_surface(PX, PY, PZ, cmap=TERRAIN, rstride=1, cstride=1, lw=0.1,
-                        edgecolor=(1, 1, 1, 0.3), vmin=PZ.min() - 0.3*np.ptp(PZ), vmax=PZ.max())
-        bare3d(ax); ax.view_init(elev=24, azim=-28); ax.set_box_aspect((1, 1, 0.75), zoom=1.3)
+                        edgecolor=(1, 1, 1, 0.25), vmin=lo - 0.35*(hi - lo), vmax=hi)
+        ax.scatter([0], [0], [0], s=9, color=lm.CORAL, depthshade=False, zorder=10)
+        bare3d(ax); ax.computed_zorder = False
+        ax.view_init(elev=28, azim=AZ[i]); ax.set_box_aspect((1, 1, 0.7), zoom=1.25)
         fig.text(i*w + 0.02, 0.99, title, fontsize=8.5, va="top")
         ax2 = fig.add_axes([i*w + 0.03, 0.07, w - 0.06, 0.40])
         if lams[1] == 0:
@@ -207,8 +222,8 @@ def fig_linefit():
         v = V[:, k]
         Lt = ((((wstar[0] + t[:, None]*v[0])*x + wstar[1] + t[:, None]*v[1]) - y)**2).mean(-1)
         ax.plot(t, Lt, color=cols[k], lw=1.8)
-    ax.text(0.55, 3.4, "across the\nvalley", color=lm.CORAL, fontsize=7.5)
-    ax.text(0.25, 1.05, "along the valley", color=lm.BLUE, fontsize=7.5)
+    ax.text(0, 3.3, "across the\nvalley", color=lm.CORAL, fontsize=7.5, ha="center", va="bottom")
+    ax.text(0.72, 1.0, "along the\nvalley", color=lm.BLUE, fontsize=7.5, va="bottom")
     ax.set_ylim(0, 5); ax.set_xlim(-1.5, 1.5)
     ax.set_xlabel("distance $t$ from the minimum", labelpad=1)
     ax.set_ylabel("loss", labelpad=1)

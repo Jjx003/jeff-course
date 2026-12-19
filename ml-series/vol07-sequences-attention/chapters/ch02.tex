@@ -1,0 +1,1252 @@
+% ============================================================
+% Volume 7, Chapter 2 — Language Modelling Before Deep Learning
+% Figures: figures/src/ch02_*.py (matplotlib). ch02_corpus.py is the shared
+% helper: it loads Newton's Opticks (ch02_opticks.txt.gz, public domain),
+% makes the train/validation/test split and implements the n-gram models.
+% Two TikZ diagrams inline (chain rule vs Markov window; Bengio's network).
+% Logs: \log is the natural log (nats), \log_2 means bits, as in Vol. 3.
+% ============================================================
+\chapter{Language Modelling Before Deep Learning}\label{ch:02}
+
+\begin{bridge}
+Chapter~\ref{ch:01} turned words into vectors, and \seevol{3}{Chapter 7} taught you to
+measure surprise in bits. This chapter puts words back in order. We'll build machines
+that assign a probability to every possible sentence by predicting it one word at a
+time: first by counting, as language technology did for half a century, and then with
+the small neural network of 2003 in which learned word vectors first appeared. Along the
+way we'll meet the yardstick every language model is still judged by, perplexity.
+\end{bridge}
+
+Here is a game. I'll show you the start of a sentence from Isaac Newton's
+\emph{Opticks}, one word at a time, and you guess the next word. \emph{``The rays of
+\dots''} What comes next? You probably said \emph{light}, and you would have been right
+65 times out of 100 in that book. Now try \emph{``The \dots''}. That one is much harder:
+it could be \emph{same}, \emph{rays}, \emph{first}, \emph{prism}, or hundreds of other
+words. You have just felt the central fact of this chapter. Each word of a sentence is
+uncertain, but how uncertain depends enormously on what came before.
+
+Claude Shannon, the founder of information theory, played exactly this game with human
+subjects around 1950. He showed them a passage letter by letter and counted how many
+guesses they needed for each letter. People were astonishingly good at it: given a long
+enough stretch of preceding text, they often got the next letter on the first try. From
+the counts Shannon estimated that English carries only about one bit of information per
+letter, far less than the $\log_2 27 \approx 4.75$ bits it would carry if letters and
+spaces were chosen at random. Most of what we write is predictable from what we have
+already written.
+
+A machine that plays Shannon's game is called a \emph{language model}. You carry one in
+your pocket: the three suggested words above your phone's keyboard come from one. The
+speech recogniser that decides you said ``recognise speech'' rather than ``wreck a nice
+beach'' consults one. And ChatGPT is, at its core, a language model of enormous size that
+plays the guessing game over and over, each guess becoming part of the text it guesses
+from next (\seevol{8}{Chapter 2}). This chapter is about how such machines were built
+before deep learning, why the obvious method of counting runs out of road, and how a
+small neural network found a way around the roadblock.
+
+% ------------------------------------------------------------
+\section{What is a language model?}\label{sec:ch02-lm}
+
+A language model answers one question: \emph{how probable is this piece of text?} That
+sounds academic until you notice how many problems reduce to it. A speech recogniser
+hears an ambiguous sound and must choose between candidate transcriptions; it picks the
+one that is both acoustically plausible and probable as English. A translation system
+proposes several French-to-English renderings and prefers the one that reads most like
+English. A spelling corrector knows that ``their'' and ``there'' are both words, but only
+one is probable after ``over''. In each case the language model is the part of the
+system that knows what the language sounds like.
+
+\subsection{Probabilities for sentences}
+
+Fix a vocabulary $\mathcal{V}$ of word types, as in Chapter~\ref{ch:01}. A sentence is a
+sequence $w_1, w_2, \dots, w_T$ of words from $\mathcal{V}$, which we'll abbreviate as
+$w_{1:T}$. (Generally, $w_{i:j}$ means $w_i, w_{i+1}, \dots, w_j$.)
+
+\begin{definition}{Language model}{ch02-lm}
+A \emph{language model} is a probability distribution over finite sequences of words:
+it assigns to every sequence $w_{1:T}$, of every length $T \ge 0$, a probability
+$p(w_{1:T}) \ge 0$, and these probabilities sum to one over all sequences of all lengths.
+\end{definition}
+
+That definition hides a monster. Even with a modest vocabulary of $10{,}000$ words, there
+are $10{,}000^{20} = 10^{80}$ sequences of length twenty, about as many as there are atoms
+in the observable universe. We can't store a probability for each, and we will never see
+more than a vanishing fraction of them. We need a way to describe the distribution with a
+manageable number of pieces.
+
+\subsection{The chain rule: one word at a time}
+
+The way in is a fact you already know from \seevol{3}{Chapter 1}: the definition of
+conditional probability, $p(a, b) = p(a)\,p(b \given a)$. Apply it to a three-word
+sentence, treating the first word as $a$ and the remaining two as $b$:
+\begin{align*}
+  p(w_1, w_2, w_3) &= p(w_1)\, p(w_2, w_3 \given w_1) \\
+                   &= p(w_1)\, p(w_2 \given w_1)\, p(w_3 \given w_1, w_2),
+\end{align*}
+where the second line used the same rule again, inside the world where $w_1$ is already
+known. Repeating the trick for a sentence of any length gives the \emph{chain rule of
+probability}:
+\begin{equation}\label{eq:ch02-chain}
+  p(w_{1:T}) = \prod_{t=1}^{T} p(w_t \given w_{1:t-1}),
+\end{equation}
+where for $t = 1$ the condition $w_{1:0}$ is empty and the factor is just $p(w_1)$.
+
+Notice what has happened. Equation~\eqref{eq:ch02-chain} is not an approximation; it holds
+for any distribution whatsoever. But it changes the question. Instead of assigning one
+number to each of $10^{80}$ sentences, we now need to answer, over and over, a much more
+familiar question: \emph{given the words so far, what is the probability distribution of
+the next word?} That is a classification problem with $|\mathcal{V}|$ classes, the same
+shape of problem as the softmax classifiers of \seevol{4}{Chapter 4}. Every language
+model in this volume and the next, from the humblest counting model to the largest
+Transformer, is a machine for answering it. Figure~\ref{fig:ch02-chain}(a) pictures one
+factor of the product.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  w/.style={draw=black!25, rounded corners=2pt, minimum height=6.2mm, inner xsep=4pt,
+            font=\small\itshape, fill=white},
+  hw/.style={w, draw=accent!80, fill=accent!12},
+  fw/.style={w, text=black!35, draw=black!12},
+  q/.style={w, draw=lmcoral, fill=lmcoral!14, font=\small\bfseries, text=lmcoral!80!black},
+  lab/.style={font=\footnotesize\sffamily, text=black!70}]
+  % ---- row (a)
+  \node[lab, anchor=west] at (-0.35,0.75) {(a) the chain rule conditions on everything so far};
+  \node[hw] (a0) at (0,0) {\upshape\texttt{<s>}};
+  \node[hw, right=2pt of a0] (a1) {the};
+  \node[hw, right=2pt of a1] (a2) {rays};
+  \node[hw, right=2pt of a2] (a3) {of};
+  \node[hw, right=2pt of a3] (a4) {light};
+  \node[hw, right=2pt of a4] (a5) {are};
+  \node[q, right=12pt of a5] (aq) {?};
+  \draw[lmarrow] (a5.east) -- (aq.west);
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, black!50]
+    ([yshift=-3pt]a1.south west) -- ([yshift=-3pt]a5.south east)
+    node[midway, below=5pt, lab] {history $w_{1:t-1}$ (grows without limit)};
+  \node[anchor=west, font=\small] at ([xshift=10pt]aq.east) {$p(w_t \given w_{1:t-1})$};
+  % ---- row (b)
+  \begin{scope}[yshift=-2.25cm]
+  \node[lab, anchor=west] at (-0.35,0.75) {(b) a trigram model keeps only the last two words};
+  \node[fw] (b0) at (0,0) {\upshape\texttt{<s>}};
+  \node[fw, right=2pt of b0] (b1) {the};
+  \node[fw, right=2pt of b1] (b2) {rays};
+  \node[fw, right=2pt of b2] (b3) {of};
+  \node[hw, right=2pt of b3] (b4) {light};
+  \node[hw, right=2pt of b4] (b5) {are};
+  \node[q, right=12pt of b5] (bq) {?};
+  \draw[lmarrow] (b5.east) -- (bq.west);
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, black!50]
+    ([yshift=-3pt]b4.south west) -- ([yshift=-3pt]b5.south east)
+    node[midway, below=5pt, lab] {last $n-1=2$ words};
+  \node[anchor=west, font=\small] at ([xshift=10pt]bq.east) {$\approx p(w_t \given w_{t-2}, w_{t-1})$};
+  \end{scope}
+\end{tikzpicture}
+\caption{One factor of a language model. (a) The chain
+rule~\eqref{eq:ch02-chain} predicts each word from the entire history, which is exact
+but leaves us with a history that grows without limit. (b) The Markov assumption of
+Section~\ref{sec:ch02-ngrams} forgets all but the last $n-1$ words (here $n=3$), so the
+same short history recurs often enough to be counted. The symbol \texttt{<s>} marks the
+start of the sentence.}
+\label{fig:ch02-chain}
+\end{figure}
+
+\subsection{Where sentences start and stop}
+
+Two small bookkeeping symbols make everything tidier. We imagine every sentence begins
+with a start symbol \texttt{<s>}, so that the first word is predicted ``after
+\texttt{<s>}'' like any other word, and ends with an end symbol \texttt{</s>}, which the
+model must predict just like a word. The sentence \emph{the rays of light are refracted}
+is therefore scored as
+\begin{multline*}
+  p(\text{the} \given \text{\texttt{<s>}})\; p(\text{rays} \given \text{\texttt{<s>} the})
+  \cdots p(\text{refracted} \given \text{\texttt{<s>} the rays of light are}) \\
+  \times p(\text{\texttt{</s>}} \given \text{\texttt{<s>} the rays of light are refracted}).
+\end{multline*}
+The start symbol is a convenience. The end symbol is a necessity, for a reason that is
+worth slowing down for.
+
+\begin{whybox}{Why must the model predict the end of the sentence?}
+Suppose we left \texttt{</s>} out, and used~\eqref{eq:ch02-chain} with only the real
+words. Take the simplest possible model: every word is independent and equally likely,
+$p(w_t \given w_{1:t-1}) = 1/|\mathcal{V}|$. Then each sentence of length $T$ gets
+probability $|\mathcal{V}|^{-T}$. There are $|\mathcal{V}|^T$ sentences of length $T$, so
+the sentences of length 1 together have probability $1$, and so do the sentences of length
+2, and so do those of length 3, and so on. Summed over all lengths, the ``total
+probability'' is infinite. We have not built a distribution over sentences at all, only a
+separate distribution for each length, with nothing to say how likely each length is.
+
+Now add the end symbol. Let the model say \texttt{</s>} with probability $q$ at every
+step, and otherwise pick one of the $|\mathcal{V}|$ words uniformly, each with probability
+$(1-q)/|\mathcal{V}|$. A particular sentence of $T$ words then has probability
+$\big((1-q)/|\mathcal{V}|\big)^T q$, and all $|\mathcal{V}|^T$ sentences of length $T$
+together have probability $(1-q)^T q$. Summing over lengths with the geometric series
+$\sum_{T\ge0} r^T = 1/(1-r)$ for $0 \le r < 1$,
+\[
+  \sum_{T=0}^{\infty} (1-q)^T q = \frac{q}{1-(1-q)} = 1 .
+\]
+The end symbol is what turns ``one distribution per length'' into one distribution over
+all sentences. It also gives the model a say in how long sentences are, which matters:
+a model that never predicts \texttt{</s>} would ramble forever when generating.
+\end{whybox}
+
+\subsection{Generating text}
+
+The chain rule also tells us how to \emph{write} with a language model, not just score
+text. Start with \texttt{<s>}. Ask the model for the distribution of the next word,
+draw a word from it at random, append it, and repeat until the model draws \texttt{</s>}.
+Because each word is drawn from exactly the conditional distribution in the chain rule,
+the finished sentence is a sample from $p(w_{1:T})$. This is precisely how ChatGPT
+produces its answers, one token at a time, with refinements such as temperature that
+\seevol{8}{Chapter 6} will cover.
+
+\begin{keyidea}
+By the chain rule, a probability distribution over whole sentences is the same thing as a
+rule for predicting the next word from the words so far. Building a language model means
+building a next-word predictor; scoring a sentence means multiplying its next-word
+probabilities; generating means sampling from them one word at a time.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Counting: \texorpdfstring{$n$}{n}-gram models}\label{sec:ch02-ngrams}
+
+The most direct way to estimate $p(w_t \given w_{1:t-1})$ is to look at a large body of
+text, find every place where the history $w_{1:t-1}$ occurs, and count what came next.
+Figure~\ref{fig:ch02-nextword} does exactly this for our running example, using about
+$78{,}000$ words of Newton's \emph{Opticks}. With no context at all, the best guess is
+\emph{the}, but it is right only one time in ten, and the distribution is spread over
+thousands of words. As the context grows to \emph{the rays of}, the distribution
+collapses onto a handful of candidates. Context is information, and the entropy figures
+under each panel measure how much.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_nextword.pdf}
+  \caption{Shannon's guessing game played by counting, on Newton's \emph{Opticks}. Each
+  panel shows the six most frequent next words after a context, with their relative
+  frequencies, the number of times the context occurs in the training text, and the
+  entropy of the whole next-word distribution. Notice how a longer context sharpens the
+  prediction (from $8.3$ bits, like a fair choice among about 300 words, down to $2$ bits),
+  but also how quickly the number of cases shrinks: \emph{the rays of} occurs only 43
+  times in the book.}
+  \label{fig:ch02-nextword}
+\end{widefigure}
+
+The figure also shows the catch. The context \emph{the} occurs $7{,}747$ times; \emph{the
+rays of} occurs $43$ times. A typical sentence of \emph{Opticks} is more than forty words
+long, and almost every forty-word history in it occurs exactly once in the whole book,
+so counting what follows it would tell us nothing. The full history is too specific to
+count. We have to forget some of it.
+
+\subsection{The Markov assumption}
+
+An \emph{$n$-gram model} keeps only the last $n-1$ words of the history:
+\begin{equation}\label{eq:ch02-markov}
+  p(w_t \given w_{1:t-1}) \approx p(w_t \given w_{t-n+1:t-1}).
+\end{equation}
+An $n$-gram is a run of $n$ consecutive words, and the model is built from statistics of
+such runs. With $n=1$ (a \emph{unigram} model) every word is predicted from nothing, by its
+overall frequency. With $n=2$ (a \emph{bigram} model) each word is predicted from the one
+before it; with $n=3$ (a \emph{trigram} model) from the two before it, as in
+Figure~\ref{fig:ch02-chain}(b). To give the first words a full-length history we pad the
+start of each sentence with $n-1$ copies of \texttt{<s>}.
+
+Assumption~\eqref{eq:ch02-markov} is called a \emph{Markov assumption}: the future depends
+on the past only through a short recent window. It is certainly false for language.
+Whether a sentence ends in \emph{he} or \emph{she} can depend on a name thirty words back;
+whether a verb is \emph{is} or \emph{are} depends on a subject that may be far away. But
+false assumptions can still be useful ones, and this one buys something precious:
+histories short enough to recur. The trigram history \emph{light are} appears in many
+different sentences, so we can count what follows it. We are trading a little bias for a
+large reduction in variance, the bargain of \seevol{4}{Chapter 3}, and the choice of $n$
+is the knob that sets the price.
+
+\begin{history}{Andrey Markov counts vowels (1913)}
+The idea of predicting a symbol from the one before it is older than computers. In 1913
+the Russian mathematician Andrey Markov took the opening $20{,}000$ letters of Alexander
+Pushkin's verse novel \emph{Eugene Onegin}, classified each as a vowel or a consonant, and
+counted how often a vowel followed a vowel, a consonant followed a vowel, and so on. He
+showed that the letters were far from independent (a vowel made the next letter much more
+likely to be a consonant), and that a model in which each letter depends only on the
+previous one captured the statistics well. He was partly making a point in a dispute
+about whether the law of large numbers needed independence; it doesn't, and his
+dependent chains of letters were the demonstration. The \emph{Markov chains} that grew from
+this paper (\seevol{1}{Chapter 5}) now run through all of probability, from PageRank to the
+MCMC samplers of \seevol{3}{Chapter 8}. Language was where they began.
+\end{history}
+
+\subsection{Estimating the probabilities: just count}
+
+How should we turn counts into probabilities? Write $c(\cdot)$ for the number of times a
+sequence of words occurs in the training text. For a bigram model, the natural estimate is
+the fraction of times the history $v$ was followed by $w$:
+\begin{equation}\label{eq:ch02-mle}
+  \hat p(w \given v) = \frac{c(v\,w)}{\sum_{w'} c(v\,w')} = \frac{c(v\,w)}{c(v)} ,
+\end{equation}
+where $c(v\,w)$ counts the bigram ``$v$ then $w$'' and $c(v)$ counts the occurrences of $v$
+that are followed by something (every occurrence, once \texttt{</s>} is included). For a
+trigram model, replace the one-word history $v$ by a two-word history $u\,v$, and so on.
+
+This is more than common sense: it is the maximum-likelihood estimate. Here is why. The
+log-likelihood of the training text under a bigram model is, by the chain rule and the
+Markov assumption, a sum over every position in the text of $\log p(w_t \given w_{t-1})$.
+Group the terms by which bigram they involve: the bigram $v\,w$ contributes $\log p(w
+\given v)$ once for each of its $c(v\,w)$ occurrences, so
+\[
+  \ell = \sum_{v}\sum_{w} c(v\,w)\,\log p(w \given v) .
+\]
+The parameters for different histories $v$ appear in separate inner sums, so we can
+maximise each inner sum on its own, subject to $\sum_w p(w \given v) = 1$. Each one is
+exactly the categorical maximum-likelihood problem of \seevol{3}{Chapter 6}, with counts
+$c(v\,w)$ for the outcomes $w$. There a Lagrange multiplier showed that the answer is the
+observed fraction: set the derivative of $\sum_w c(v\,w)\log\theta_w -
+\lambda(\sum_w\theta_w - 1)$ with respect to $\theta_w$ to zero, getting $c(v\,w)/\theta_w
+= \lambda$; summing $\theta_w = c(v\,w)/\lambda$ over $w$ forces $\lambda = c(v)$. That is
+equation~\eqref{eq:ch02-mle}.
+
+\begin{example}{A bigram model by hand}{ch02-toy}
+Take a training text of three sentences:
+\begin{center}
+\emph{the cat sat on the mat} \quad\; \emph{the dog sat on the log} \quad\;
+\emph{the cat saw the dog}
+\end{center}
+Padded, the first is \texttt{<s>} \emph{the cat sat on the mat} \texttt{</s>}. The word
+\emph{the} occurs six times, followed by \emph{cat} twice, \emph{dog} twice, \emph{mat}
+once and \emph{log} once, so
+\[
+  \hat p(\text{cat} \given \text{the}) = \tfrac{2}{6} = \tfrac13, \quad
+  \hat p(\text{dog} \given \text{the}) = \tfrac13, \quad
+  \hat p(\text{mat} \given \text{the}) = \hat p(\text{log} \given \text{the}) = \tfrac16 .
+\]
+Figure~\ref{fig:ch02-toy}(a) shows the whole table. Now score the new sentence \emph{the
+dog sat on the mat}, which never occurred but is built from bigrams that did:
+\begin{align*}
+  p &= \hat p(\text{the} \given \text{\texttt{<s>}})\,
+       \hat p(\text{dog} \given \text{the})\,
+       \hat p(\text{sat} \given \text{dog})\,
+       \hat p(\text{on} \given \text{sat})\,
+       \hat p(\text{the} \given \text{on})\,
+       \hat p(\text{mat} \given \text{the})\,
+       \hat p(\text{\texttt{</s>}} \given \text{mat}) \\
+    &= 1 \times \tfrac13 \times \tfrac12 \times 1 \times 1 \times \tfrac16 \times 1
+     = \tfrac{1}{36} \approx 0.028 .
+\end{align*}
+So far so good. But the equally sensible \emph{the dog saw the cat} needs $\hat
+p(\text{saw} \given \text{dog})$, and \emph{dog} was never followed by \emph{saw}. That
+factor is $0/2 = 0$, so the whole sentence gets probability exactly zero. One unseen
+bigram vetoes the sentence. Remember this; Section~\ref{sec:ch02-zeros} is about it.
+\end{example}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_toy.pdf}
+  \caption{The bigram model of Example~\ref{ex:ch02-toy}, as a table of $p(w_t \given
+  w_{t-1})$: one row per history, one column per next word, each row summing to one.
+  (a) Maximum likelihood: most cells are zero, including the outlined one,
+  $p(\text{saw} \given \text{dog})$, which gives \emph{the dog saw the cat} probability
+  zero. (b) Add-one smoothing (Section~\ref{sec:ch02-smoothing}): every cell is now
+  positive, but notice how much probability has drained away from the bigrams that
+  actually occurred; $p(\text{dog} \given \text{the})$ falls from $1/3$ to $1/5$.}
+  \label{fig:ch02-toy}
+\end{widefigure}
+
+Here is the whole bigram model in code: counting, scoring and generating.
+\begin{lstlisting}
+import math, random
+from collections import Counter, defaultdict
+corpus = ["the cat sat on the mat", "the dog sat on the log",
+          "the cat saw the dog"]
+counts = defaultdict(Counter)              # counts[prev][next]
+for line in corpus:
+    words = ["<s>"] + line.split() + ["</s>"]
+    for prev, nxt in zip(words, words[1:]):
+        counts[prev][nxt] += 1
+def prob(nxt, prev):                       # maximum-likelihood estimate
+    return counts[prev][nxt] / sum(counts[prev].values())
+def perplexity(line):                      # see Section 2.3
+    words = ["<s>"] + line.split() + ["</s>"]
+    logp = sum(math.log(prob(n, p)) for p, n in zip(words, words[1:]))
+    return math.exp(-logp / (len(words) - 1))
+def generate(rng):
+    word, out = "<s>", []
+    while True:
+        nexts = counts[word]
+        word = rng.choices(list(nexts), weights=list(nexts.values()))[0]
+        if word == "</s>":
+            return " ".join(out)
+        out.append(word)
+print(prob("dog", "the"), perplexity("the dog sat on the mat"))
+print([generate(random.Random(1)) for _ in range(3)])
+\end{lstlisting}
+It prints $0.333\ldots$ and $1.67$ (we'll meet perplexity in a moment), followed by three
+generated sentences. Calling \texttt{perplexity("the dog saw the cat")} crashes with
+\texttt{math domain error}: Python refusing to take the logarithm of the zero we found by
+hand.
+
+\subsection{What \texorpdfstring{$n$}{n}-gram models sound like}
+
+Shannon's 1948 paper, \emph{A Mathematical Theory of Communication}, contains a famous
+sequence of ``approximations to English''. He generated text from letter models and word
+models of increasing order, without a computer: to sample from a word bigram model, he
+would open a book at a random page, find the current word, and write down whatever word
+followed it there. The results crept steadily towards English.
+
+Figure~\ref{fig:ch02-samples} repeats his experiment on \emph{Opticks}, with a computer
+doing the page-turning. At the level of characters, a uniform model produces alphabet soup;
+a model that knows letter frequencies produces soup with the right ingredients; by $n=4$
+real words appear, and by $n=6$ whole phrases. At the level of words, the unigram model
+gives Newton's vocabulary in random order, the bigram model gives locally grammatical
+fragments, and by $n=4$ the text reads like Newton on a confused day.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_samples.pdf}
+  \caption{Approximations to Newton. Random samples from character and word $n$-gram
+  models trained on the whole of \emph{Opticks} (maximum likelihood, no smoothing). A
+  character model with $n=4$ predicts each letter from the previous three. Notice how
+  structure accumulates with $n$: letter frequencies, then pronounceable fragments, then
+  words, then phrases. Notice also the highlighted run in the word 4-gram sample: 23
+  consecutive words copied verbatim from Query 31 near the end of the book. With so few
+  continuations available for each long history, the model can only replay its training
+  text.}
+  \label{fig:ch02-samples}
+\end{widefigure}
+
+That last sample deserves a second look. The highlighted stretch is not an imitation of
+Newton; it \emph{is} Newton, word for word, because most four-word histories in the book
+occur only once and so have only one possible continuation. A high-order $n$-gram model
+trained on a small text doesn't generalise. It memorises. To say how badly, we need a way
+to score a language model, which is the subject of the next section.
+
+% ------------------------------------------------------------
+\section{Measuring a language model: perplexity}\label{sec:ch02-perplexity}
+
+Suppose two people hand you language models trained on \emph{Opticks}. Which is better?
+The honest test is the one we use for every learning machine (\seevol{4}{Chapter 1}): keep
+some text aside that neither model saw during training, and ask how well each one
+predicts it. We split the book's $2{,}181$ sentences into contiguous blocks and use 80\%
+of the blocks for training, 10\% for \emph{validation} (choosing settings) and 10\% as a
+\emph{test} set, touched only to report final numbers.
+
+\subsection{From likelihood to perplexity}
+
+A model that predicts the test text well assigns it high probability, so the obvious
+score is the likelihood $p(\text{test text})$. Two problems arise at once. The number is
+absurdly small (the test text has nearly $9{,}000$ words, each contributing a factor
+around $1/100$), and it depends on the length of the text, so we can't compare it across
+test sets. Both are fixed by asking for the \emph{per-word} probability: the number $\bar p$
+that, multiplied by itself once for each word, gives the same total. That is the geometric
+mean. Its reciprocal is the perplexity.
+
+\begin{definition}{Perplexity}{ch02-ppl}
+Let a test text contain $N$ predicted tokens $w_1, \dots, w_N$ (words and \texttt{</s>}
+symbols, but not \texttt{<s>}, which is never predicted). The \emph{perplexity} of a
+language model $p$ on the text is
+\begin{equation}\label{eq:ch02-ppl}
+  \mathrm{PPL}
+  = p(w_{1:N})^{-1/N}
+  = \exp\!\Big(-\frac1N \sum_{t=1}^{N} \log p(w_t \given w_{1:t-1})\Big)
+  = 2^{\,-\frac1N \sum_t \log_2 p(w_t \given w_{1:t-1})} .
+\end{equation}
+\end{definition}
+
+The three forms are the same number. The first is the reciprocal geometric mean. For the
+second, take logs of the first: $\log \mathrm{PPL} = -\frac1N \log p(w_{1:N})$, and by the
+chain rule~\eqref{eq:ch02-chain} the log of the product is the sum of the logs. The third
+just uses base 2 instead of base $e$, since $2^{x\log_2 a}$ and $e^{x\log a}$ both equal
+$a^x$.
+
+The exponent in the third form is something you've met. In \seevol{3}{Chapter 7} the
+\emph{surprisal} of an outcome with probability $p$ was $-\log_2 p$ bits, and the average
+surprisal of a model on data drawn from the true distribution was the
+\emph{cross-entropy}. The exponent is exactly the model's average surprisal per word on the
+test text, an estimate of the cross-entropy $H$ between the true distribution of the
+language and the model. So
+\[
+  \mathrm{PPL} = 2^{H_{\text{bits}}} = e^{H_{\text{nats}}} ,
+\]
+the relation previewed in \seevol{3}{Chapter 7}. Minimising perplexity, minimising average
+surprise, minimising cross-entropy loss and maximising likelihood are four names for one
+goal. When a neural language model is trained with the cross-entropy loss of
+\seevol{5}{Chapter 3}, its loss in nats is the log of its perplexity.
+
+\subsection{What the number means}
+
+Perplexity has a pleasant interpretation: it is the \emph{effective number of equally
+likely choices} the model is torn between at each word.
+
+\begin{intuition}
+Imagine a model that, at every step, spreads its probability evenly over exactly $k$
+words, one of which is always the right one. Every factor in~\eqref{eq:ch02-ppl} is $1/k$,
+so the perplexity is exactly $k$: the model is as uncertain as a fair $k$-sided die.
+Real models are never uniform, but perplexity still converts their uncertainty into a die
+size. Figure~\ref{fig:ch02-perplexity} shows a fair six-sided die and a loaded twenty-sided
+one whose probabilities fall off steeply. Both have perplexity 6: the loaded die has more
+faces, but it mostly lands on the first few, so it is no harder to predict than the fair
+one. A language model with perplexity 100 is, on average, as unsure of each next word as
+if it were choosing uniformly among 100 candidates.
+\end{intuition}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch02_perplexity.pdf}
+  \caption{Two dice with the same perplexity. (a) A fair die: six equally likely faces,
+  perplexity 6. (b) A loaded twenty-sided die whose face probabilities shrink by a factor
+  of about $0.63$ from each face to the next. It has more possible outcomes, but its
+  entropy is the same $\log_2 6 \approx 2.58$ bits, so its perplexity is also 6.}
+  \label{fig:ch02-perplexity}
+\end{figure}
+
+Two sanity checks follow straight from the definition. Since every probability is at most
+1, every surprisal is at least 0 and $\mathrm{PPL} \ge 1$, with equality only for a model
+that is certain of every word and always right. And a model that knows nothing, giving
+every word in the vocabulary probability $1/|\mathcal{V}|$, has perplexity exactly
+$|\mathcal{V}|$. Any model worth having must beat that. Our \emph{Opticks} vocabulary has
+$2{,}476$ entries, so $2{,}476$ is the perplexity of ignorance; Figure~\ref{fig:ch02-nextword}
+showed that a unigram model already gets down to about 300.
+
+\begin{example}{Perplexity by hand}{ch02-ppl-toy}
+In Example~\ref{ex:ch02-toy}, the sentence \emph{the dog sat on the mat} had probability
+$1/36$. It contains seven predicted tokens (six words and \texttt{</s>}), so
+\[
+  \mathrm{PPL} = \Big(\frac{1}{36}\Big)^{-1/7} = 36^{1/7}
+  = e^{(\ln 36)/7} = e^{3.584/7} = e^{0.512} \approx 1.67 .
+\]
+The model is as unsure as a coin-and-a-bit: most steps were certain (probability 1), and
+the uncertainty came from two steps, the choice of \emph{dog} ($1/3$) and of \emph{mat}
+($1/6$), and one coin flip, the choice of \emph{sat} after \emph{dog} ($1/2$). The
+perplexity spreads that uncertainty evenly over all seven steps. For \emph{the dog saw
+the cat}, with probability zero, the perplexity is infinite.
+\end{example}
+
+Perplexity is an average, and averages hide detail. Figure~\ref{fig:ch02-surprisal} opens
+one up, showing the surprisal of each word of a test sentence from \emph{Opticks} under a
+unigram model and under a trigram model (smoothed, as Section~\ref{sec:ch02-smoothing} will
+explain). Context helps most where you would expect: \emph{red} after \emph{yellow and}, and
+\emph{violet} after \emph{blue and}, are far less surprising to the trigram model.
+\emph{Fainter} remains surprising to both; it is a rare word, and neither model has any way
+to see it coming.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_surprisal.pdf}
+  \caption{Where the bits go. Surprisal, in bits, of each token of a test sentence from
+  \emph{Opticks} under a unigram model (grey) and a Kneser--Ney trigram model (dark
+  red), both trained on the training split. The perplexity is $2$ raised to the
+  average height of the bars. Notice that the trigram model wins most on predictable
+  words in familiar patterns (\emph{and}, \emph{red}, \emph{violet}, the end of the
+  sentence), and occasionally loses: after \emph{red were}, a combination it never saw,
+  \emph{much} surprises it more than it surprises the unigram model.}
+  \label{fig:ch02-surprisal}
+\end{widefigure}
+
+\begin{pitfall}
+Perplexities are comparable only when the models predict the same tokens from the same
+vocabulary. Our models replace words seen fewer than twice in training with a single
+symbol \texttt{<unk>} (``unknown''), which covers about 4\% of the test words. Predicting
+\texttt{<unk>} is much easier than predicting the specific rare word it replaced, so
+shrinking the vocabulary always lowers perplexity, without making the model any better at
+English. In the extreme, a vocabulary consisting of \texttt{<unk>} and \texttt{</s>}
+reaches a perplexity near 1 and predicts nothing useful. The same caution applies to
+modern models with different tokenizers (\seevol{8}{Chapter 1}): convert to bits per
+character before comparing.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{The problem of zeros}\label{sec:ch02-zeros}
+
+We now have a model and a yardstick. Let's train $n$-gram models of every order from 1 to
+5 on the training text and measure them. Figure~\ref{fig:ch02-smoothing}(a) shows the
+result on the training text itself, and it looks like a triumph: perplexity falls from
+about 305 for the unigram model to $30.7$ for bigrams, $4.6$ for trigrams and $1.3$ for
+5-grams. A perplexity of $1.3$ means the 5-gram model is almost never in doubt.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_smoothing.pdf}
+  \caption{Training is not testing. (a) On the training text, maximum-likelihood
+  $n$-gram models look better and better as $n$ grows (line, left axis). But the bars
+  (right axis) show the share of test-text words to which each model gives probability
+  exactly zero, making its test perplexity infinite: 23\% for bigrams, 90\% for 5-grams.
+  (b) Test perplexity once zeros are removed by smoothing, with each method's setting
+  tuned on the validation text. Notice that add-one and add-$k$ get \emph{worse} as the
+  context grows, while interpolation and Kneser--Ney improve and then level off. All
+  numbers are from \emph{Opticks} (78{,}000 training words).}
+  \label{fig:ch02-smoothing}
+\end{widefigure}
+
+On the test text the triumph evaporates. The bars in Figure~\ref{fig:ch02-smoothing}(a)
+show the share of test words that the model gives probability zero, because the $n$-gram
+ending in that word never appeared in training. For bigrams it is 23\%; for 5-grams, 90\%.
+A single zero anywhere makes the probability of the whole test text zero and its
+perplexity infinite. Measured honestly, every model except the unigram scores infinity.
+This is overfitting (\seevol{4}{Chapter 3}) in its purest form: the 5-gram model has
+memorised which continuations occurred and has no idea that anything else could occur.
+
+\subsection{Why more data won't save us}
+
+Surely the fix is more text? It helps, but much more slowly than you'd hope.
+Figure~\ref{fig:ch02-sparsity}(a) shows why. Rank the words of \emph{Opticks} from most to
+least frequent and plot each word's count against its rank on logarithmic axes: the points
+fall close to a straight line of slope $-1$, meaning the $r$-th most common word occurs
+roughly $1/r$ as often as the most common. This is \emph{Zipf's law}, named after the
+linguist George Kingsley Zipf, who documented it across many languages in the 1930s and
+1940s. Its consequence is a very long tail of rare words: of the $4{,}130$ distinct words in
+\emph{Opticks}, $1{,}410$, a third, occur exactly once.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_sparsity.pdf}
+  \caption{Why counting runs out of data. (a) Zipf's law: the number of occurrences of
+  each word of \emph{Opticks} against its frequency rank, on log--log axes, with a line
+  proportional to $1/\text{rank}$ for comparison. A third of all distinct words occur only
+  once. (b) The share of the test text's $n$-grams that never occur in the training
+  text, as the training text grows. Notice how slowly the curves fall: with all
+  $78{,}000$ training words, 63\% of the test trigrams and 83\% of the 4-grams are still
+  new.}
+  \label{fig:ch02-sparsity}
+\end{widefigure}
+
+Combinations of words are rarer still, and their tail is longer.
+Figure~\ref{fig:ch02-sparsity}(b) grows the training text from 5\% to 100\% of its size and
+tracks the share of test $n$-grams never seen in training. Single words are mostly covered
+early. Bigrams improve steadily but slowly. Trigrams and 4-grams barely move: even with
+the whole training text, most of the test trigrams are brand new. Multiply the text by a
+thousand and you'll still find, in the next page anyone writes, plenty of perfectly
+ordinary word combinations that you have never seen. In language, the unseen is not an
+exotic corner case. It is most of what happens.
+
+So the question is not \emph{whether} the model will meet unseen $n$-grams but \emph{what
+probability} it should give them. The maximum-likelihood answer, zero, is the one answer
+we know to be wrong.
+
+% ------------------------------------------------------------
+\section{Smoothing: sharing probability with the unseen}\label{sec:ch02-smoothing}
+
+\emph{Smoothing} is the family of techniques that take some probability away from the
+events we have seen and give it to the ones we haven't. The name comes from the effect on
+a distribution: the jagged maximum-likelihood estimate, all spikes and zeros, gets
+smoothed out. Every smoothing method must answer two questions. \emph{How much} probability
+should the unseen get in total? And \emph{how should it be shared out} among the unseen
+candidates? The methods below answer those questions with increasing intelligence.
+
+\subsection{Add-one: pretend you saw everything once}
+
+The simplest idea is to add one to every count before normalising, as if every possible
+bigram had been seen once more than it really was:
+\begin{equation}\label{eq:ch02-add1}
+  p_{\text{add-1}}(w \given v) = \frac{c(v\,w) + 1}{c(v) + |\mathcal{V}|} ,
+\end{equation}
+where the denominator gains $|\mathcal{V}|$ because each of the $|\mathcal{V}|$ possible next words
+received one extra pretend count, keeping the row summing to one. You met this rule in
+\seevol{3}{Chapter 6} as \emph{Laplace smoothing}: it is the posterior mean of the
+next-word probabilities under a uniform Dirichlet prior, and it goes back to Laplace's
+\emph{rule of succession}. Its more general cousin, \emph{add-$k$} smoothing, adds a
+pretend count $k$ (often much less than 1) instead, giving $(c(v\,w)+k)/(c(v)+k|\mathcal{V}|)$.
+
+On the toy corpus, Figure~\ref{fig:ch02-toy}(b) shows the effect. The fatal zero is gone:
+$p(\text{saw} \given \text{dog}) = (0+1)/(2+9) = 1/11$, since \emph{dog} occurred twice and
+nine different tokens can follow a word. But look at what it cost. $p(\text{dog}
+\given \text{the})$ fell from $1/3$ to $(2+1)/(6+9) = 1/5$. The sentence \emph{the dog sat on
+the mat}, which the unsmoothed model liked (probability $1/36$), now gets
+$4/166{,}375 \approx 2.4\times10^{-5}$, barely more than the never-seen \emph{the dog saw the
+cat} at $1/45{,}375 \approx 2.2\times10^{-5}$. The model has stopped distinguishing what it
+saw from what it didn't.
+
+On real text it is worse. The unseen continuations of a history $v$ get, in total, the
+pretend counts of all the words that never followed $v$, divided by $c(v)+|\mathcal{V}|$. In
+\emph{Opticks}, \emph{the} is followed by $843$ distinct words in its $7{,}747$ occurrences, so
+add-one hands the other $2{,}476 - 843 = 1{,}633$ words a total of $1{,}633/(7{,}747 +
+2{,}476) \approx 16\%$ of the probability after \emph{the}. For a rarer history the theft is
+staggering. \emph{Quarter} occurs 17 times, followed by 8 distinct words; add-one gives the
+2{,}468 unseen words $2{,}468/(17+2{,}476) \approx 99\%$ of the probability, leaving 1\% for
+the continuations that actually happened. Figure~\ref{fig:ch02-smoothing}(b) shows the
+consequence: add-one bigrams are \emph{worse} than the unigram model, and longer histories,
+being rarer, make it worse still. Tuning $k$ on validation text (the best values are tiny,
+around $0.01$ to $0.001$) helps, but add-$k$ still collapses as $n$ grows, because it
+shares the unseen mass \emph{uniformly}, as if after \emph{the rays of} the word
+\emph{refracted} were as plausible as \emph{light}'s rivals \emph{every} and \emph{all}.
+
+\subsection{Interpolation: ask the shorter histories}
+
+Here is a better idea. When the trigram history \emph{rays of} has never been followed by
+\emph{yellow}, we don't have to guess blindly. We can ask the bigram model how likely
+\emph{yellow} is after \emph{of}, and the unigram model how likely \emph{yellow} is at all.
+Shorter histories are seen more often, so their estimates are less precise about context
+but much more reliable. \emph{Linear interpolation} mixes them:
+\begin{equation}\label{eq:ch02-interp}
+  p_{\text{int}}(w \given u\,v) = \lambda\, \hat p(w \given u\,v)
+     + (1-\lambda)\, p_{\text{int}}(w \given v) ,
+\end{equation}
+where $\hat p$ is the maximum-likelihood estimate~\eqref{eq:ch02-mle}, $0 \le \lambda \le 1$,
+and the bigram $p_{\text{int}}(w \given v)$ is itself interpolated with the unigram in the
+same way. (The unigram is mixed with the uniform distribution $1/|\mathcal{V}|$ so that even
+a word never seen at all keeps a sliver of probability.) If a history never occurred,
+$\hat p$ is undefined and we use the lower order alone.
+
+Is $p_{\text{int}}$ still a probability distribution? Sum over $w$: the first term gives
+$\lambda \times 1$ and the second $(1-\lambda)\times 1$, if the lower-order model sums to
+one, which by the same argument it does, all the way down to the uniform distribution.
+This scheme was introduced by Frederick Jelinek and Robert Mercer at IBM in 1980 and is
+often called \emph{Jelinek--Mercer smoothing}. A closely related scheme, \emph{backoff},
+uses the highest-order estimate when its count is positive and falls back (``backs off'')
+to the shorter history only when it is zero; Slava Katz's 1987 version, with discounts
+chosen so that everything still sums to one, was a workhorse of speech recognition.
+
+How should we choose $\lambda$? Not on the training text.
+
+\begin{whybox}{Why tune $\lambda$ on held-out text instead of the training text?}
+On the training text, every $n$-gram the model is asked about has, by definition, been
+seen, so the maximum-likelihood trigram estimate is never zero and is exactly tuned to
+that text. Any weight given to the lower orders only blurs a perfect fit. So the
+likelihood of the training text is maximised by $\lambda = 1$, which is pure maximum
+likelihood, the model with 60\% zeros on new trigrams.
+
+The thing $\lambda$ is for, insurance against the unseen, only shows up on text the counts
+didn't come from. So we hold out a validation set and choose the $\lambda$ that gives it
+the lowest perplexity. The margin figure here shows the sweep for our trigram model: too
+little interpolation and unseen trigrams are punished; too much and the trigram
+information is thrown away. The best value, $\lambda = 0.5$, is a genuine compromise. This
+is the general principle of \seevol{4}{Chapter 3}: parameters that control complexity must
+be tuned on data that the ordinary parameters were not fitted to.
+\end{whybox}
+\marginfig{ch02_lambda.pdf}{Validation perplexity of an interpolated trigram model on
+\emph{Opticks} as the weight $\lambda$ on the trigram estimate varies. The optimum is near
+$0.5$.}
+
+Interpolation transforms the picture (blue curve in Figure~\ref{fig:ch02-smoothing}(b)):
+bigrams now beat unigrams, $108$ against $281$, and trigrams improve again to $97$. The
+curve then levels off rather than collapsing. Adding a longer history can no longer make
+things much worse, because the model can learn to lean on the shorter ones.
+
+\subsection{How much to hold back: the Good--Turing insight}
+
+Interpolation takes a fixed share of probability from every history. But histories differ.
+After \emph{the}, followed by 843 different words, a new word is quite likely to turn up next
+time. After \emph{an}, almost always followed by a handful of words (\emph{inch},
+\emph{angle}, \emph{image}\ldots), a new continuation is rarer. Can we estimate, from the
+counts alone, how much probability the unseen deserves?
+
+Astonishingly, yes. The answer comes from wartime code-breaking. Look at the counts of
+the things you \emph{have} seen, and in particular at how many of them were seen exactly
+once.
+
+\begin{history}{Alan Turing, I.~J.~Good, and the probability of the unseen (1940s--1953)}
+At Bletchley Park during the Second World War, Alan Turing and his assistant Irving John
+(Jack) Good faced a statistical problem in attacking the German Enigma cipher: estimating
+how likely each of thousands of possible settings was, from a limited log of past
+traffic, when many possibilities had never been observed. Turing devised an estimator
+for the probability of the unseen; after the war Good worked out its theory and published it in 1953, in
+\emph{Biometrika}, as ``The population frequencies of species and the estimation of
+population parameters'', framed in terms of an ecologist sampling animals and wondering
+how many species remain undiscovered. Good credited the key idea to Turing. Forty years
+later the \emph{Good--Turing estimator} became one of the foundations of language
+modelling, a fine example of an idea waiting decades for its application.
+\end{history}
+
+\begin{whybox}{Why should the number of things seen once tell us about things never seen?}
+Here is the argument, with no formulas at first. Imagine your training text has $N$ tokens
+and you remove one at random. How often will the removed token be of a type that no longer
+appears anywhere in the remaining text? Exactly when it was the only occurrence of its
+type: a type seen once. If $N_1$ types were seen once, the chance is $N_1/N$. Removing one
+token and predicting it from the rest is a miniature version of the real situation,
+predicting the next token of new text from everything seen so far. So a good estimate of
+the probability that the next token is of a never-seen type is
+\[
+  P(\text{new}) \approx \frac{N_1}{N} .
+\]
+The same trick estimates the seen types. Write $N_r$ for the number of types seen exactly
+$r$ times. A removed token whose type appears $r$ times in the rest must have had $r+1$
+occurrences in total; there are $(r+1)N_{r+1}$ such tokens, so the chance is
+$(r+1)N_{r+1}/N$. That probability belongs to the types seen $r$ times in the remaining
+text, and there are $N_r$ of them (approximately, for large $N$), so each gets
+$(r+1)N_{r+1}/(N N_r)$. Writing this as $r^*/N$ defines the Good--Turing \emph{adjusted
+count}:
+\begin{equation}\label{eq:ch02-gt}
+  r^* = (r+1)\,\frac{N_{r+1}}{N_r} .
+\end{equation}
+A type seen $r$ times should be treated as if it had been seen $r^*$ times, which is
+typically a little less than $r$. The amount shaved off funds the unseen.
+\end{whybox}
+
+Does it work? Figure~\ref{fig:ch02-goodturing} tests it on \emph{Opticks}. We split the
+training sentences into two halves, A and B, of about $40{,}000$ words each. For each
+bigram seen $r$ times in half A, we look up how many times it occurs in half B, and
+average. Half B is fresh text, so these averages are what a perfect estimator would
+predict. Kenneth Church and William Gale ran this kind of \emph{held-out} experiment on
+newswire bigrams in 1991. The Good--Turing estimates, computed from half A alone, track
+the held-out truth closely. Most striking is the unseen bigrams: Good--Turing predicts
+that $N_1/N = 11{,}900/39{,}617 = 30.0\%$ of the bigrams in new text will be ones never
+seen before, and in half B the true figure is $29.9\%$.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_goodturing.pdf}
+  \caption{Testing Good--Turing on \emph{Opticks}. (a) Count of counts: $N_r$, the number
+  of distinct bigrams seen exactly $r$ times in half A of the training text. (b) For the
+  bigrams seen $r$ times in half A, their average count in the other half, B (dots),
+  and the Good--Turing adjusted count $r^*$ computed from half A alone (diamonds). Notice
+  that the dots sit below the diagonal, close to the dashed line $r - 0.8$: a bigram seen
+  $r$ times will next time be seen, on average, about $0.8$ fewer times. Bigrams unseen in A
+  have an expected count in B of $0.0020$; Good--Turing predicts $0.0019$.}
+  \label{fig:ch02-goodturing}
+\end{widefigure}
+
+The figure reveals something simpler, too. For $r \ge 2$ the held-out counts sit roughly
+a constant distance below $r$, about $0.8$ to $0.9$ here (Church and Gale found a similar
+constant on their much larger corpus). A bigram seen three times will, in an equal amount of
+new text, turn up a little over twice. Raw Good--Turing is awkward in practice, because
+$N_{r+1}$ is noisy or zero for large $r$, but this observation suggests a cleaner recipe:
+just subtract a constant.
+
+\subsection{Kneser--Ney: subtract a constant, and back off cleverly}
+
+\emph{Absolute discounting} subtracts a fixed discount $D$ (typically $0.75$) from every
+positive count and gives the freed probability to a lower-order model. For bigrams:
+\begin{equation}\label{eq:ch02-absdisc}
+  p(w \given v) = \frac{\max\big(c(v\,w) - D,\, 0\big)}{c(v)}
+                  + \lambda(v)\, p_{\text{lower}}(w) .
+\end{equation}
+The weight $\lambda(v)$ isn't a free parameter; it is fixed by requiring the probabilities to
+sum to one. Let $N_{1+}(v\,\bullet)$ be the number of \emph{distinct} words that follow $v$
+in training (the $\bullet$ stands for ``any word''). Each of those $N_{1+}(v\,\bullet)$
+seen bigrams loses exactly $D$ from its count (all counts are at least 1, and $D < 1$, so
+the $\max$ never clips), so the first term sums over $w$ to $\big(c(v) - D\,N_{1+}(v\,\bullet)\big)/c(v)$.
+For the total to be one, the second term must supply the rest, and since $p_{\text{lower}}$
+sums to one,
+\begin{equation}\label{eq:ch02-kn-lambda}
+  \lambda(v) = \frac{D\, N_{1+}(v\,\bullet)}{c(v)} .
+\end{equation}
+This is the Good--Turing insight in a new form. A history followed by many different words
+($N_{1+}$ large relative to $c(v)$) is one where novelty is common, and it hands more
+probability to the unseen. A history that is always followed by the same few words keeps
+nearly all of its probability for them.
+
+The second improvement, due to Reinhard Kneser and Hermann Ney in 1995, is subtler and
+concerns \emph{which} lower-order distribution to use. The obvious choice is the unigram
+frequency. Here is why it is wrong. In \emph{Opticks} the word \emph{inch} occurs 99 times,
+about as often as \emph{particles} (106 times). But \emph{inch} occurs only in the phrase
+\emph{an inch}: all 99 occurrences follow \emph{an}. \emph{Particles}, in contrast, follows
+35 different words. Now suppose the model needs the probability of each word after a
+history where neither has been seen, say after \emph{the}. The lower-order distribution
+only matters for histories like this one, where the bigram itself is unseen. And in that
+situation the right question is not ``how common is this word?'' but ``how readily does
+this word turn up after new histories?''. For \emph{inch}, essentially never: if the
+previous word isn't \emph{an}, the next word is almost certainly not \emph{inch}.
+
+\begin{definition}{Interpolated Kneser--Ney (bigram)}{ch02-kn}
+Let $D \in (0,1)$, let $N_{1+}(v\,\bullet)$ be the number of distinct words following $v$
+and $N_{1+}(\bullet\,w)$ the number of distinct words preceding $w$ in the training text,
+and let $N_{1+}(\bullet\,\bullet)$ be the number of distinct bigram types. Then
+\begin{equation}\label{eq:ch02-kn}
+  p_{\text{KN}}(w \given v) = \frac{\max\big(c(v\,w) - D, 0\big)}{c(v)}
+     + \frac{D\, N_{1+}(v\,\bullet)}{c(v)}\, p_{\text{cont}}(w),
+  \qquad
+  p_{\text{cont}}(w) = \frac{N_{1+}(\bullet\,w)}{N_{1+}(\bullet\,\bullet)} .
+\end{equation}
+The \emph{continuation probability} $p_{\text{cont}}(w)$ is the share of distinct bigram types
+that end in $w$: how many different contexts $w$ has been seen to complete.
+\end{definition}
+
+The continuation probability is a distribution: summing $N_{1+}(\bullet\,w)$ over all
+$w$ counts every distinct bigram type exactly once, by its last word, giving
+$N_{1+}(\bullet\,\bullet)$. So equation~\eqref{eq:ch02-kn} still sums to one, by the same
+argument as before. For higher orders the recipe recurses: a trigram model discounts
+trigram counts and interpolates with a bigram distribution built from continuation counts
+($N_{1+}(\bullet\,v\,w)$, the number of distinct words preceding the bigram $v\,w$), which in
+turn interpolates with $p_{\text{cont}}$.
+
+\begin{example}{Kneser--Ney after \emph{the}}{ch02-kn}
+In the \emph{Opticks} training text, \emph{the} occurs $c(\text{the}) = 7{,}747$ times,
+followed by $N_{1+}(\text{the}\,\bullet) = 843$ distinct words, and there are
+$N_{1+}(\bullet\,\bullet) = 27{,}349$ distinct bigram types. With $D = 0.75$, the weight on the
+lower order is
+\[
+  \lambda(\text{the}) = \frac{0.75 \times 843}{7{,}747} = 0.0816 .
+\]
+\emph{The inch} never occurs, so $p_{\text{KN}}(\text{inch} \given \text{the})$ is the
+lower-order term alone. \emph{Inch} has exactly one distinct predecessor, so
+\[
+  p_{\text{KN}}(\text{inch} \given \text{the}) = 0.0816 \times \frac{1}{27{,}349}
+  \approx 3.0 \times 10^{-6} .
+\]
+Absolute discounting with an ordinary unigram would instead give $0.0816 \times
+99/79{,}849 \approx 1.0\times10^{-4}$, more than thirty times as much, wasting probability on
+a continuation that never happens. For a word that \emph{is} seen after \emph{the}, the
+first term dominates: \emph{the particles} occurs 40 times, and \emph{particles} has 35
+distinct predecessors, so
+\[
+  p_{\text{KN}}(\text{particles} \given \text{the}) = \frac{40 - 0.75}{7{,}747}
+    + 0.0816 \times \frac{35}{27{,}349} = 0.00507 + 0.00010 = 0.00517 ,
+\]
+almost exactly the maximum-likelihood value $40/7{,}747 = 0.00516$. Kneser--Ney leaves
+well-attested probabilities nearly alone and spends its ingenuity on the unseen.
+\end{example}
+
+The dark red curve in Figure~\ref{fig:ch02-smoothing}(b) shows the payoff: Kneser--Ney beats
+every other method at every order, reaching a test perplexity of $80$ with trigrams and
+$77$ with 4- and 5-grams, against $97$ to $102$ for interpolation. In 1998 Stanley Chen and
+Joshua Goodman published a careful comparison of smoothing methods across corpora of many
+sizes and found the same ordering; their variant, \emph{modified Kneser--Ney}, which uses
+three discounts depending on whether a count is 1, 2, or 3 and above, became the standard
+for the next fifteen years.
+
+\begin{inpractice}
+$n$-gram models never went away. Fast toolkits such as KenLM (Kenneth Heafield, 2011) build
+modified Kneser--Ney 5-gram models from billions of words, and for years they were the
+language-model component of speech recognisers and machine translation systems. In 2007
+a team at Google trained $n$-gram models on trillions of words of web text in a paper
+prophetically titled \emph{Large Language Models in Machine Translation}; at that scale they
+found that a crude, unnormalised scheme they called \emph{stupid backoff} worked about as
+well as Kneser--Ney, because with enough data almost every common $n$-gram has been seen.
+Today small $n$-gram models still do useful jobs inside the pipelines of large neural ones:
+the CCNet pipeline (2019), for example, trained 5-gram models on Wikipedia and kept only
+web pages whose perplexity under them was low, a quick way to filter out gibberish from
+pretraining data (\seevol{8}{Chapter 2}).
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Bengio's neural language model}\label{sec:ch02-neural}
+
+Kneser--Ney is clever, but look at the ceiling it hit: past trigrams, longer histories
+bought almost nothing. The models had the information in principle and couldn't use it,
+because the histories were too rare to count. And no amount of clever smoothing addresses
+the deeper problem, which is that an $n$-gram model treats every word as an unrelated
+symbol.
+
+\subsection{The curse of dimensionality, for words}
+
+Suppose the training text contains \emph{the light was refracted by the prism} but never
+\emph{the light was refracted by the lens}. To an $n$-gram model, \emph{prism} and
+\emph{lens} are as different as \emph{prism} and \emph{elephant}: whatever it learned about
+\emph{refracted by the prism} transfers not one jot to the lens. All it can do is back off
+to shorter histories, discarding exactly the context that made \emph{lens} likely. A person
+knows that lenses and prisms are both pieces of glass that bend light, and would expect the
+same things to happen to and around them.
+
+In 2003 Yoshua Bengio, R\'ejean Ducharme, Pascal Vincent and Christian Jauvin made this the
+centre of a paper called \emph{A Neural Probabilistic Language Model}. They gave the problem
+its name, the \emph{curse of dimensionality}: to model the joint distribution of ten
+consecutive words from a vocabulary of $100{,}000$, a table needs up to $100{,}000^{10} =
+10^{50}$ entries, and no conceivable corpus can fill it. Their example has become famous.
+Having seen \emph{the cat is walking in the bedroom}, a model ought to find \emph{a dog was
+running in a room} more probable, because \emph{dog} is like \emph{cat}, \emph{a} like
+\emph{the}, \emph{running} like \emph{walking}, \emph{room} like \emph{bedroom}. Counting
+can't see any of those likenesses. Their proposal was to learn them.
+
+\subsection{The model}
+
+The idea has three parts. Give every word a learned vector, a row of an embedding table
+$\mat{C}$, exactly as in Chapter~\ref{ch:01}. Feed the vectors of the previous $n-1$ words
+into a neural network. Let the network output a probability for every word in the
+vocabulary. Then train the vectors and the network together, by gradient descent, to
+predict the next word. Figure~\ref{fig:ch02-bengio} shows the architecture.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  cell/.style={draw=black!30, minimum width=3.2mm, minimum height=3.2mm, inner sep=0pt},
+  lab/.style={font=\footnotesize, text=black!70},
+  wd/.style={draw=black!30, rounded corners=2pt, font=\small\itshape, minimum height=5.6mm,
+             minimum width=11mm, fill=white}]
+  % input words
+  \foreach \w/\x/\c [count=\i] in {the/0/lmblue, rays/2.6/lmgreen, of/5.2/lmpurple} {
+    \node[wd] (w\i) at (\x,0) {\w};
+    \foreach \k in {0,...,4} \node[cell, fill=\c!35] (e\i\k) at (\x-0.64+\k*0.32, 1.25) {};
+    \draw[lmarrow, black!45] (w\i.north) -- ++(0,0.62);
+  }
+  \node[lab, anchor=north] at (w1.south) {$w_{t-3}$};
+  \node[lab, anchor=north] at (w2.south) {$w_{t-2}$};
+  \node[lab, anchor=north] at (w3.south) {$w_{t-1}$};
+  \node[draw=accent!60, dashed, rounded corners=4pt, fit=(e10)(e34), inner sep=5pt] (tab) {};
+  \node[lab, anchor=west, align=left] at ([xshift=4pt]tab.east)
+    {look up rows of the\\ \emph{shared} table $\mat{C}\in\R^{|\mathcal{V}|\times d}$};
+  % concatenation
+  \foreach \i/\c in {1/lmblue,2/lmgreen,3/lmpurple}
+    \foreach \k in {0,...,4}
+      \node[cell, fill=\c!35] (x\i\k) at ({1.3+(\i-1)*1.6+\k*0.32}, 2.55) {};
+  \foreach \i in {1,2,3} \draw[lmfaint, -{Stealth[length=1.6mm]}] (e\i2.north) -- (x\i2.south);
+  \node[lab, anchor=west] at ([xshift=6pt]x34.east) {concatenate: $\vect{x}\in\R^{(n-1)d}$};
+  % hidden layer
+  \foreach \k in {0,...,7} \node[cell, fill=accent!25] (h\k) at ({1.48+\k*0.42}, 3.75) {};
+  \foreach \k in {0,2,4,7} \draw[lmfaint] (x12.north) -- (h\k.south);
+  \foreach \k in {1,3,5,6} \draw[lmfaint] (x32.north) -- (h\k.south);
+  \foreach \k in {2,5} \draw[lmfaint] (x22.north) -- (h\k.south);
+  \node[lab, anchor=west] at ([xshift=6pt]h7.east) {$\vect{h} = \tanh(\mat{W}\vect{x}+\vect{b})\in\R^{H}$};
+  % output distribution
+  \foreach \v [count=\k from 0] in {0.05,0.12,0.03,0.08,1.0,0.06,0.15,0.04,0.1,0.07,0.03,0.18,0.05,0.09,0.04,0.11,0.06,0.03}
+    \fill[accent!70] ({0.35+\k*0.27}, 4.95) rectangle ++(0.19, {0.9*\v});
+  \draw[black!40] (0.25,4.95) -- (5.25,4.95);
+  \node[font=\scriptsize\itshape, text=accent!80!black] at ({0.35+4*0.27+0.095}, 6.08) {light};
+  \foreach \k in {0,3,7} \draw[lmfaint] (h\k.north) -- ({0.35+(2*\k+1)*0.27}, 4.92);
+  \foreach \k in {1,5} \draw[lmfaint] (h\k.north) -- ({0.35+(2*\k+3)*0.27}, 4.92);
+  \node[lab, anchor=west, align=left] at (5.5,5.3)
+    {$\softmax(\mat{U}\vect{h}+\vect{c})$:\\ $p(w_t \given w_{t-3}, w_{t-2}, w_{t-1})$\\
+     for all $|\mathcal{V}|$ words};
+\end{tikzpicture}
+\caption{Bengio's neural language model, drawn for a context of $n-1=3$ words. Each
+context word selects its row of the embedding table $\mat{C}$ (the same table for every
+position); the three vectors are concatenated, passed through a $\tanh$ hidden layer, and
+mapped by a softmax to a probability for every word in the vocabulary. Notice that the
+vectors, not the words, are what the network sees, so similar words lead to similar
+predictions.}
+\label{fig:ch02-bengio}
+\end{figure}
+
+In symbols, for a context of $n-1$ words:
+\begin{align}
+  \vect{x} &= \big[\mat{C}_{w_{t-n+1}};\; \dots;\; \mat{C}_{w_{t-1}}\big]
+     && \in \R^{(n-1)d}, \label{eq:ch02-nplm-x}\\
+  \vect{h} &= \tanh(\mat{W}\vect{x} + \vect{b})
+     && \in \R^{H}, \label{eq:ch02-nplm-h}\\
+  p(w_t = j \given w_{t-n+1:t-1}) &= \softmax(\mat{U}\vect{h} + \vect{c})_j
+     && \text{for } j = 1, \dots, |\mathcal{V}|. \label{eq:ch02-nplm-p}
+\end{align}
+Here $\mat{C} \in \R^{|\mathcal{V}| \times d}$ is the embedding table, and $\mat{C}_{w}$ is
+the row for word $w$, written as a column vector; the semicolons stack the $n-1$ vectors
+on top of one another into one long vector $\vect{x}$. The hidden layer has weights
+$\mat{W} \in \R^{H \times (n-1)d}$ and bias $\vect{b} \in \R^H$, and the output layer has
+$\mat{U} \in \R^{|\mathcal{V}| \times H}$ and $\vect{c} \in \R^{|\mathcal{V}|}$. Shapes check:
+$\mat{W}\vect{x}$ is $(H\times(n-1)d)$ times $((n-1)d \times 1)$, giving $H \times 1$;
+$\mat{U}\vect{h}$ is $(|\mathcal{V}| \times H)$ times $(H\times 1)$, one score per word.
+(Bengio and colleagues also allowed optional direct connections from $\vect{x}$ to the
+output, which we leave out.)
+
+Everything here is the machinery of Volume 5: a multilayer network with one hidden layer,
+a softmax output, trained by backpropagation. The loss for one position is the
+cross-entropy $-\log p(w_t \given \text{context})$, and the average loss over a text, in
+nats, is exactly the log of the model's perplexity~\eqref{eq:ch02-ppl}. Training to
+minimise the loss \emph{is} training to minimise perplexity. The gradient flows all the way
+back into $\mat{C}$, but only into the rows of the words in the context; as
+Chapter~\ref{ch:01} showed, an embedding lookup sends its gradient to a single row.
+
+\begin{whybox}{Why does sharing word vectors beat the curse of dimensionality?}
+An $n$-gram model has a separate, independent parameter for every history: learning that
+\emph{the rays of} is followed by \emph{light} tells it nothing about \emph{the beams of}.
+In the neural model, a history is not a symbol but a point $\vect{x}$ in $\R^{(n-1)d}$, and
+the network computes the prediction as a smooth function of that point, built from
+$\tanh$, matrix products and a softmax. Nearby points give nearby predictions.
+
+So if \emph{rays} and \emph{beams} end up with similar vectors, the two histories are
+nearby points and receive similar predictions automatically, whether or not \emph{the beams
+of} was ever seen. And there is a force pushing them to be similar: two words that are
+followed by the same things in training receive similar gradients, since the loss wants
+the same output from both, so their vectors are pulled the same way. This is the
+distributional hypothesis of Chapter~\ref{ch:01} working inside a predictor. Every training
+sentence now teaches the model about a whole neighbourhood of sentences that resemble it.
+That is how the neural model generalises to combinations it has never seen, without
+counting them.
+\end{whybox}
+
+The parameter count tells the same story. A table for $n$-grams needs up to
+$|\mathcal{V}|^n$ entries, exponential in the context length. The neural model needs
+$|\mathcal{V}|d$ for the embeddings, $H(n-1)d + H$ for the hidden layer and $|\mathcal{V}|H +
+|\mathcal{V}|$ for the output: growing the context by one word adds only $Hd$ parameters.
+
+\begin{example}{Counting parameters}{ch02-params}
+Take $|\mathcal{V}| = 10{,}000$, a context of $n-1 = 4$ words, $d = 100$ and $H = 200$. The
+embedding table has $10{,}000 \times 100 = 1{,}000{,}000$ parameters; the hidden layer
+$200 \times 400 + 200 = 80{,}200$; the output layer $10{,}000 \times 200 + 10{,}000 =
+2{,}010{,}000$. The total is about $3.1$ million, and making the context ten words long would
+add only $6 \times 100 \times 200 = 120{,}000$ more. A 5-gram table over the same vocabulary
+has $10^{20}$ potential entries. Notice also where the work is: producing each prediction
+takes $2{,}000{,}000$ multiply-adds in the output layer alone, one score for every word in the
+vocabulary, against $80{,}000$ in the hidden layer. That softmax over the whole vocabulary
+made these models slow to train in 2003, and taming it was a research topic for a decade
+(the negative sampling of Chapter~\ref{ch:01} was one answer).
+\end{example}
+
+\subsection{A neural model of Newton}
+
+Let's train one. Our version has a context of three words, $d = 30$ dimensional embeddings
+and $H = 80$ hidden units, $282{,}146$ parameters in all, about 70\% of them in the output
+layer. We train it with Adam (\seevol{5}{Chapter 6}) on minibatches of 256 positions,
+with dropout on the hidden layer (\seevol{5}{Chapter 7}), for six passes through the
+training text, about a minute on a laptop CPU in plain NumPy.
+Figure~\ref{fig:ch02-nplm} shows how its perplexity evolves.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch02_nplm_train.pdf}
+  \caption{Training a small neural language model on \emph{Opticks}. Perplexity on the
+  training text (grey) and on the validation text (dark red) during six epochs, against
+  the Kneser--Ney 4-gram model (dashed) and a mixture of the two models (dotted). Notice
+  the widening gap between the training and validation curves, the network starting to
+  memorise; and notice that the mixture is far better than either model alone.}
+  \label{fig:ch02-nplm}
+\end{figure}
+
+On validation text the neural model reaches a perplexity of $77$, close to but not quite
+as good as the Kneser--Ney 4-gram model's $72$. On the test text the gap is similar: $86$
+against $78$. On a corpus of $78{,}000$ words, a single book, half a century of
+careful smoothing still holds the advantage. Bengio and colleagues trained on corpora of
+one million and fourteen million words, where the neural model came out clearly ahead.
+
+But the most interesting number is the dotted line. Take the two models' predicted
+probabilities for each word and average them, giving the Kneser--Ney model weight
+$0.55$ (chosen on the validation text). The mixture's validation perplexity is $61$, and its
+test perplexity $66$: about 15\% better than the best $n$-gram model. A mixture can only beat
+both of its components by that much if they make \emph{different} mistakes. The $n$-gram
+model is sharp on phrases it has seen; the neural model is better at combinations it hasn't,
+by analogy. Bengio and colleagues saw the same thing: their best results came from
+combining the network with an $n$-gram model.
+
+And there is a bonus. Nobody told the network anything about the meaning of words, yet its
+embedding table now holds word vectors of exactly the kind Chapter~\ref{ch:01} built
+deliberately. Figure~\ref{fig:ch02-embed} shows the cosine similarities between the learned
+vectors of a few groups of words. The colours have found each other; so have the numbers,
+the comparatives, and the pronouns. To predict Newton's next word well, the network had to
+learn that \emph{red} and \emph{violet} behave alike, because they keep the same company.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_embed.pdf}
+  \caption{Word vectors learned as a by-product of predicting the next word. (a) Cosine
+  similarities between the 30-dimensional embedding vectors of 24 words in four groups
+  (outlined), taken from the neural model of Figure~\ref{fig:ch02-nplm}. Notice the bright
+  blocks on the diagonal: words within a group have similar vectors (average cosine $0.4$
+  to $0.7$), words in different groups do not (average $0.04$). (b) The five nearest
+  neighbours of some words over the whole vocabulary. Many are apt (\emph{three}:
+  \emph{five, six, twelve, four, two}); others are noise from training on a single book.}
+  \label{fig:ch02-embed}
+\end{widefigure}
+
+\begin{history}{Bengio's neural language model and its long fuse (2000--2013)}
+Yoshua Bengio's group at the Universit\'e de Montr\'eal presented the first version of the
+neural probabilistic language model at the NIPS conference in 2000, and the full paper
+appeared in the \emph{Journal of Machine Learning Research} in 2003. It showed, on two
+corpora, that the network beat the best smoothed $n$-gram models of the day, and it
+introduced, almost in passing, the learned word embedding.
+
+The field did not switch overnight. The models were expensive to train, mostly because of
+the softmax over the whole vocabulary, and $n$-gram models trained on vastly more data were
+hard to beat in practice. Work continued: Holger Schwenk used neural language models in
+speech recognition in the mid-2000s; Frederic Morin and Bengio proposed a hierarchical
+softmax in 2005 to cut the cost of the output layer; Ronan Collobert and Jason Weston
+showed in 2008 that word vectors learned this way helped many language tasks at once. In
+2010 Tom\'a\v{s} Mikolov and colleagues replaced the fixed window with a recurrent network
+(Chapter~\ref{ch:03}), and in 2013 Mikolov stripped the model down to word2vec
+(Chapter~\ref{ch:01}). Bengio shared the 2018 Turing Award with Geoffrey Hinton and Yann
+LeCun for the work that made deep learning practical.
+\end{history}
+
+\subsection{What is still missing}
+
+Bengio's model removed the counting bottleneck, but it kept one feature of the $n$-gram
+world: the fixed window. It sees exactly $n-1$ words of history, and everything before them
+is invisible. Making the window larger means making $\vect{x}$ and $\mat{W}$ larger, and
+each position in the window gets its own slice of $\mat{W}$, so what the model learns
+about a word in position $t-1$ doesn't transfer to the same word in position $t-5$. Real
+language has dependencies that stretch across a sentence and beyond: a subject and its
+verb, a question and its answer, a character introduced on page one. Handling them needs
+a model whose memory isn't a window of fixed width but something that can carry
+information forward for as long as it is needed.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch02-summary}
+
+A language model is a probability distribution over sentences, and the chain rule turns it
+into a next-word predictor. The $n$-gram model makes prediction tractable by forgetting
+all but the last $n-1$ words, and estimates each next-word distribution by counting, which
+is the maximum-likelihood answer. We measured models by perplexity, the reciprocal
+geometric-mean probability of held-out text, equal to two raised to the cross-entropy in
+bits and interpretable as an effective number of choices. Measured that way, unsmoothed
+$n$-gram models fail completely, because Zipf's law guarantees that most $n$-grams in new
+text were never seen. Smoothing fixes this by redistributing probability: add-one does it
+crudely, interpolation by mixing in shorter histories, Good--Turing by estimating the
+unseen mass from the things seen once, and Kneser--Ney by subtracting a constant and backing
+off to continuation counts. Finally, Bengio's neural model replaced counts with learned
+word vectors and a smooth function of them, generalising by similarity, and learning word
+embeddings along the way.
+
+\begin{recap}
+\begin{itemize}
+  \item You can derive the chain rule of probability for sentences and explain why a
+    language model is equivalent to a next-word predictor, and why it needs an end symbol.
+  \item You can build a bigram or trigram model by counting, prove that the count ratio is
+    the maximum-likelihood estimate, score a sentence, and generate text from it.
+  \item You can define perplexity, show that its three forms agree, relate it to
+    cross-entropy in bits or nats, and interpret it as an effective number of choices.
+  \item You can explain, using Zipf's law, why unseen $n$-grams dominate new text and why
+    unsmoothed models have infinite test perplexity.
+  \item You can apply add-one, add-$k$ and interpolation smoothing, and explain why the
+    interpolation weight must be tuned on held-out text.
+  \item You can derive the Good--Turing estimate from the leave-one-out argument and use it
+    to estimate the probability of the unseen.
+  \item You can compute interpolated Kneser--Ney probabilities, derive the weight
+    $\lambda(v)$ from normalisation, and explain why continuation counts beat raw frequency.
+  \item You can write down Bengio's neural language model with all its shapes, count its
+    parameters, and explain why shared word vectors let it generalise where counting cannot.
+\end{itemize}
+\end{recap}
+
+Both the $n$-gram model and Bengio's network look at the past through a window of fixed
+width, and both are blind to anything outside it. Chapter~\ref{ch:03} removes the window.
+A recurrent neural network reads a sentence one word at a time and carries a running
+summary, a hidden state, from each word to the next, so that in principle the prediction
+of the hundredth word can depend on the first. In principle; making it work in practice
+will take us through backpropagation through time, a fresh encounter with vanishing
+gradients, and, in Chapter~\ref{ch:04}, the gated memories that tamed them.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item\label{exr:ch02-explain} \easy A friend trains a 5-gram model, without smoothing, on
+    every novel in a large library, and argues that with this much text the model will
+    rarely meet an unseen 5-gram. Explain in words, using Zipf's law and
+    Figure~\ref{fig:ch02-sparsity}, why the friend is wrong, and what will happen to the
+    model's perplexity on a newly published novel.
+
+  \item\label{exr:ch02-bigram} \easy Using the toy corpus of Example~\ref{ex:ch02-toy}
+    (maximum-likelihood bigrams), compute the probability and the perplexity of the
+    sentence \emph{the cat sat on the log}. Then list every sentence of exactly two words
+    (plus \texttt{</s>}) that the model gives positive probability, with its probability.
+
+  \item\label{exr:ch02-units} \easy (a) A model has an average cross-entropy of $7$ bits per
+    word on a test text. What is its perplexity? (b) Another reports a loss of $4.2$ nats per
+    word. What is its perplexity, and what is its loss in bits? (c) Show that a model
+    giving every word probability $1/|\mathcal{V}|$ has perplexity $|\mathcal{V}|$ on any
+    text.
+
+  \item\label{exr:ch02-length} \medium A bigram model over a vocabulary of real words plus
+    \texttt{</s>} has the property that, after every real word and after \texttt{<s>}, it
+    predicts \texttt{</s>} with probability $q$. (a) Show that the probability that a
+    sentence sampled from the model has exactly $T$ real words is $(1-q)^T q$. (b) Find the
+    expected sentence length. (c) Our \emph{Opticks} sentences average about 44 words. What
+    value of $q$ would match that average?
+
+  \item\label{exr:ch02-addk} \medium Consider a history $v$ followed in training by $c(v)$
+    tokens, with counts $c(v\,w)$. (a) Show that add-$k$ smoothing gives a probability
+    distribution over the $|\mathcal{V}|$ possible next words. (b) Show that the total
+    probability it gives to the next words never seen after $v$ is
+    $k\,(|\mathcal{V}| - N_{1+}(v\,\bullet))/(c(v) + k|\mathcal{V}|)$. (c) Using the
+    \emph{Opticks} numbers for \emph{the} ($c = 7{,}747$, $N_{1+} = 843$, $|\mathcal{V}| =
+    2{,}476$), compute this total for $k = 1$ and $k = 0.01$, and compare it with the
+    Good--Turing-style estimate $N_{1+}(v\,\bullet)/c(v)$ of how often \emph{the} is followed
+    by something new (the fraction of its occurrences that introduced a new follower).
+
+  \item\label{exr:ch02-gt} \medium In a small text of $N = 200$ tokens, the count of counts
+    is $N_1 = 60$, $N_2 = 20$, $N_3 = 9$, $N_4 = 5$. (a) What probability does Good--Turing
+    give to the next token being of a never-seen type? (b) Compute the adjusted counts $r^*$
+    for $r = 1, 2, 3$. (c) Compute the probability Good--Turing gives to one particular type
+    seen once, and compare it with the maximum-likelihood probability.
+
+  \item\label{exr:ch02-kn} \medium (a) Show that the continuation probabilities
+    $p_{\text{cont}}(w)$ of Definition~\ref{def:ch02-kn} sum to one. (b) Show that
+    $p_{\text{KN}}(w \given v)$ sums to one over $w$ for any history $v$ with $c(v) > 0$.
+    Where does your argument use $D < 1$? (c) In a training text the history \emph{an} occurs
+    262 times, followed by 71 distinct words. Using the numbers of Example~\ref{ex:ch02-kn},
+    compute $p_{\text{KN}}(\text{inch} \given \text{an})$ given that \emph{an inch} occurs
+    99 times, with $D = 0.75$.
+
+  \item\label{exr:ch02-params} \medium A Bengio-style model has vocabulary $|\mathcal{V}| =
+    50{,}000$, context $n - 1 = 5$, embeddings of size $d = 64$ and $H = 256$ hidden units.
+    (a) Count its parameters, layer by layer. (b) How many multiply-adds does one forward
+    prediction take, and what fraction is spent in the output layer? (c) How many parameters
+    would a context of 20 words add? Compare with the number of possible 6-grams.
+
+  \item\label{exr:ch02-nested} \hard Let $\ell_n$ be the log-likelihood of a training text
+    under the maximum-likelihood $n$-gram model fitted to that same text (each sentence
+    padded with $n-1$ start symbols). Prove that $\ell_{n+1} \ge \ell_n$, so training
+    perplexity can never increase with $n$. (Hint: show that the $(n+1)$-gram model family
+    contains a model that assigns every sentence exactly the same probability as the fitted
+    $n$-gram model.) Why does this \emph{not} imply that test perplexity decreases with $n$?
+
+  \item\label{exr:ch02-code} \medium (Coding) Extend the bigram listing of
+    Section~\ref{sec:ch02-ngrams} to an interpolated bigram model,
+    $p(w \given v) = \lambda \hat p(w \given v) + (1-\lambda)\hat p(w)$, where $\hat p(w)$ is
+    the unigram frequency of $w$ among predicted tokens. Train it on the three toy sentences,
+    compute the perplexity of \emph{the dog saw the cat} for $\lambda \in \{0.5, 0.9, 0.99\}$,
+    and explain the trend.
+\end{exlist}

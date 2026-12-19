@@ -334,14 +334,15 @@ def fig_convergence():
             cross = abs(x[0] * v1[1] - x[1] * v1[0])       # stable angle via atan2
             errs.append(np.degrees(np.arctan2(cross, abs(x @ v1))))
         errs = np.array(errs)
-        ok = errs > 2e-8
+        ok = errs > 1e-12
         ax.semilogy(ks[ok], errs[ok], "o-", color=col, ms=2.8, lw=1.3)
-        pos = {0.5: (14.9, 2.5e-7, "left"), 1.0: (14.5, 3e-3, "left"), 1.8: (17, 0.9, "left")}[l2]
+        pos = {0.5: (6.0, 1e-10, "left"), 1.0: (14.5, 3e-3, "left"), 1.8: (17, 0.9, "left")}[l2]
         ax.text(pos[0], pos[1], lab, color=col, fontsize=8, va="center", ha=pos[2])
-    ax.set_xlabel(r"round $k$ (number of times $\mathbf{A}$ has been applied)")
+    ax.set_xlabel(r"round $k$ (number of times the matrix has been applied)")
     ax.set_ylabel(r"angle to $\mathbf{v}_1$ (degrees)")
     ax.set_xlim(0, 25)
-    ax.set_ylim(1e-7, 200)
+    ax.set_ylim(1e-12, 300)
+    ax.set_yticks([1e2, 1e-1, 1e-4, 1e-7, 1e-10])
     lm.save(fig, __file__, "ch05_convergence")
 
 

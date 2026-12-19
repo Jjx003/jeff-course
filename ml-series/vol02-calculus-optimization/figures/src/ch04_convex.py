@@ -49,7 +49,7 @@ def fig_convex_function():
     lm.annotate(ax, "chord dips\nbelow graph", xy=(-0.35, g(a) + (g(b) - g(a))*(-0.35 - a)/(b - a)),
                 xytext=(-2.85, 4.15), color=lm.CORAL)
     lm.annotate(ax, "local min:\na trap", xy=(xs[i_loc], gs[i_loc]), xytext=(0.75, 3.0), color=lm.WARN)
-    lm.annotate(ax, "global min", xy=(xs[i_glob], gs[i_glob]), xytext=(-2.9, -0.6), color=lm.GREEN)
+    lm.annotate(ax, "global min", xy=(xs[i_glob], gs[i_glob]), xytext=(-1.0, -0.85), color=lm.GREEN)
     ax.set_title("(c) not convex", loc="left", fontsize=8.5)
     for ax in axs:
         ax.set_xlim(-3, 3); ax.set_ylim(-1.0, 4.8)

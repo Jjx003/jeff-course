@@ -177,14 +177,14 @@ def fig_det_area():
     sq = np.array([[0, -1], [1, -1], [1, 0], [0, 0.0]])
     ax.add_patch(Polygon(sq @ A.T, closed=True, facecolor=lm.ACCENT, alpha=0.28,
                          edgecolor=lm.ACCENT, lw=1.0, zorder=3))
-    r, c0 = 0.45, np.array([-1.0, 0.5])
+    r, c0 = np.sqrt(0.5 / np.pi), np.array([-1.0, 0.5])   # disk of area 0.5
     th = np.linspace(0, 2 * np.pi, 200)
     img = (c0 + r * np.column_stack([np.cos(th), np.sin(th)])) @ A.T
     ax.fill(img[:, 0], img[:, 1], facecolor=lm.CORAL, alpha=0.3, edgecolor=lm.CORAL, lw=1.0,
             zorder=3)
-    ax.text(3.7, -1.15, "image of a\nunit square:\narea $3$", fontsize=7.8, color=lm.ACCENT,
+    ax.text(3.7, -1.15, "a unit square\nbecomes a\nparallelogram\nof area $3$", fontsize=7.8, color=lm.ACCENT,
             ha="right", va="top", bbox=LB, zorder=9)
-    ax.text(-3.7, 2.7, "image of a disk\nof area $%.2f$:\narea $%.2f$" % (np.pi * r * r,
+    ax.text(-3.7, 2.7, "a disk of area $%.1f$\nbecomes an ellipse\nof area $%.1f$" % (np.pi * r * r,
             3 * np.pi * r * r), fontsize=7.8, color=lm.CORAL, va="top", bbox=LB, zorder=9)
     ax.set_xlim(-3.8, 3.8); ax.set_ylim(-2.85, 2.85); ax.set_aspect("equal")
     ax.set_xticks([]); ax.set_yticks([])
@@ -247,7 +247,7 @@ def fig_parallelepiped():
         ax = fig.add_axes([i / 3, 0.0, 1 / 3, 0.88], projection="3d")
         box3d(ax, M, lm.ACCENT)
         ax.set_xlim(0, 3); ax.set_ylim(0, 6); ax.set_zlim(0, 6)
-        ax.set_box_aspect((3, 6, 6), zoom=1.05)
+        ax.set_box_aspect((3, 6, 6), zoom=1.2)
         ax.view_init(elev=18, azim=-58)
         ax.set_xticks([0, 1, 2, 3]); ax.set_yticks([0, 2, 4, 6]); ax.set_zticks([0, 2, 4, 6])
         ax.tick_params(labelsize=7, pad=-2)

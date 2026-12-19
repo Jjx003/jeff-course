@@ -165,15 +165,14 @@ def fig_bowl():
     ax.contourf(Cg, Mg, S, levels=np.concatenate([[0], levels, [S.max()]]),
                 cmap=lm.cmap(), alpha=0.9)
     cl = ax.contour(Cg, Mg, S, levels=levels, colors="white", linewidths=0.6)
-    ax.clabel(cl, fmt=lambda v: "%.1f" % v, fontsize=7, inline_spacing=2)
     ax.plot(*XHAT, marker="*", ms=12, color=lm.GOLD, mec=lm.INK, mew=0.6, zorder=6)
     ax.plot(*WORSE, "o", ms=6, color=lm.CORAL, mec="white", mew=0.7, zorder=6)
     ax.plot(10.0, 1.5, "s", ms=5, color=lm.GREEN, mec="white", mew=0.6, zorder=6)
-    lm.annotate(ax, "least squares $\\hat{\\mathbf{x}}$\nSSE $= %.2f$" % smin, xy=XHAT,
+    lm.annotate(ax, "least squares $\\hat{\\mathbf{x}}$\n$\\mathcal{L} = %.2f$" % smin, xy=XHAT,
                 xytext=(11.3, 1.85), color=lm.INK)
-    lm.annotate(ax, "worse line\nSSE $= %.2f$" % sse(WORSE), xy=WORSE,
+    lm.annotate(ax, "worse line\n$\\mathcal{L} = %.2f$" % sse(WORSE), xy=WORSE,
                 xytext=(7.3, 1.35), color=lm.CORAL)
-    lm.annotate(ax, "the true spring\n(10, 1.5): SSE $= %.2f$" % sse(np.array([10, 1.5])),
+    lm.annotate(ax, "the true spring\n(10, 1.5): $\\mathcal{L} = %.2f$" % sse(np.array([10, 1.5])),
                 xy=(10.0, 1.5), xytext=(10.9, 1.13), color="#1F6E3A")
     ax.set_xlabel("intercept $c$ (cm)")
     ax.set_ylabel("slope $m$ (cm per kg)")

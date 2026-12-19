@@ -1,0 +1,1525 @@
+% ============================================================
+% Volume 2, Chapter 5 — Gradient Descent and Its Dynamics
+% Figures: figures/src/ch05_*.py (matplotlib; shared helpers in ch05_common.py);
+% one TikZ diagram inline (heavy ball versus Nesterov).
+% ============================================================
+\chapter{Gradient Descent and Its Dynamics}\label{ch:05}
+
+\begin{bridge}
+You can compute a gradient (Chapters~\ref{ch:02} and~\ref{ch:03}) and read a
+landscape's curvature from its Hessian (Chapter~\ref{ch:04}). Twice already
+we've taken a single step downhill and promised to come back to it. This
+chapter keeps that promise. We run gradient descent for many steps, analyse
+it exactly on a quadratic bowl, find out what the learning rate and the
+condition number really control, and then meet the three classic upgrades:
+line search, momentum, and Newton's method.
+\end{bridge}
+
+Here is a small experiment you can run in a dozen lines of Python. Take the
+little line-fitting problem we've carried since Chapter~\ref{ch:02}: four
+points, a line $\hat{y} = wx + b$, and the mean squared error as the loss.
+Start from the useless guess $w = b = 0$ and run gradient descent for $300$
+steps with learning rate $\eta = 0.23$. The loss settles at its minimum,
+$0.05$, correct to every digit the computer keeps. Now change the learning
+rate to $\eta = 0.24$, an increase of about four percent, and run it again.
+After $300$ steps the loss is about $436{,}000$, and climbing.
+
+Same data, same code, same starting point. One run finds the answer; the
+other flings the parameters off towards infinity. Figure~\ref{fig:ch05-knife}
+shows the two runs side by side. Something sharp happens between $0.23$ and
+$0.24$, and by the end of Section~\ref{sec:ch05-bowl} you'll be able to
+predict exactly where: at $\eta = 0.2380$, a number we'll compute from the
+Hessian of Chapter~\ref{ch:04} in one line.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_knife_edge.pdf}
+  \caption{A four-percent change in the learning rate decides everything.
+  Gradient descent on the line-fitting loss, started from $(w, b) = (0, 2.8)$
+  so that the zig-zag is visible (from $(0, 0)$ the story is the same). (a)
+  With $\eta = 0.23$ the iterates bounce across the valley, but each bounce
+  is smaller than the last. (b) With $\eta = 0.24$ each bounce is slightly
+  \emph{bigger} than the last. (c) The gap between the loss and its minimum,
+  on a logarithmic scale. Notice that both curves are straight lines: the gap
+  is multiplied by a fixed factor at every step, a little below one in the
+  first case and a little above one in the second.}
+  \label{fig:ch05-knife}
+\end{widefigure}
+
+That knife edge isn't a quirk of a toy problem. Anyone who has trained a
+neural network has met it: the learning rate is the first knob you tune,
+too small wastes days and too large produces a loss of \texttt{NaN}. This
+chapter explains where the edge comes from, why some problems are slow even
+on the safe side of it, and what the classic fixes buy you. The tool for all
+of it is the one Chapter~\ref{ch:04} built: near a minimum, every smooth
+landscape is a quadratic bowl, and on a quadratic bowl gradient descent can
+be solved \emph{exactly}.
+
+% ------------------------------------------------------------
+\section{Rolling downhill: the algorithm}\label{sec:ch05-algorithm}
+
+You've already seen the rule twice. Chapter~\ref{ch:01} found that nudging a
+knob by $h = -\eta L'(w)$ always lowers the loss if $\eta$ is small enough,
+and Chapter~\ref{ch:02} showed that $-\nabla\mathcal{L}$ is the direction of
+steepest descent. Gradient descent simply repeats that step.
+
+\begin{definition}{Gradient descent}{ch05-gd}
+Let $\mathcal{L}:\R^D \to \R$ be a differentiable loss, $\bm{\theta}_0 \in
+\R^D$ a starting point, and $\eta > 0$ the \emph{learning rate} (or
+\emph{step size}). Gradient descent produces the sequence
+\begin{equation}\label{eq:ch05-gd}
+  \bm{\theta}_{k+1} = \bm{\theta}_k - \eta\,\nabla\mathcal{L}(\bm{\theta}_k),
+  \qquad k = 0, 1, 2, \dots
+\end{equation}
+Both $\bm{\theta}_k$ and $\nabla\mathcal{L}(\bm{\theta}_k)$ are vectors in
+$\R^D$, one entry per parameter; $\eta$ is a scalar. We stop when the
+gradient is tiny ($\norm{\nabla\mathcal{L}(\bm{\theta}_k)} < \varepsilon$ for
+some tolerance $\varepsilon$), when the loss stops improving, or when we run
+out of time.
+\end{definition}
+
+Shape check: subtracting $\eta$ times a $D$-vector from a $D$-vector gives a
+$D$-vector, so the update typechecks. That's no accident; as
+Chapter~\ref{ch:03} noted, the gradient always has the same shape as the
+parameters it was taken with respect to.
+
+Let's watch it go. On the line-fitting loss, the gradient at line A, $(w, b)
+= (0, 0)$, is $(-14.5, -7)\T$ (Chapter~\ref{ch:02}). With $\eta = 0.05$ the
+first step goes to $(0.725, 0.35)$ and the loss drops from $15.5$ to $5.26$.
+Repeat from there and you get $(1.144, 0.556)$, then $(1.385, 0.679)$, and so
+on. Figure~\ref{fig:ch05-first-steps}(a) draws fifteen steps. Two things stand
+out. The steps get shorter as we go, even though $\eta$ never changes. And
+after a fast start, the path turns and creeps along the floor of the valley
+towards the best line at $(1.6, 1.1)$, making slower and slower progress.
+Both observations will turn out to be the whole story of this chapter in
+miniature.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_first_steps.pdf}
+  \caption{The first steps of gradient descent, and how far a step can go.
+  (a) Fifteen steps on the line-fitting loss from line A with $\eta = 0.05$.
+  Notice that the arrows shrink on their own as the ground flattens out.
+  (b) The loss after one step from line A, as a function of the step length
+  $t$ along $-\nabla\mathcal{L}$. The dashed tangent promises that longer
+  steps are always better; the true loss agrees only for small $t$, bottoms
+  out at $t \approx 0.119$, and beyond $t \approx 0.238$ a step makes things
+  worse.}
+  \label{fig:ch05-first-steps}
+\end{figure}
+
+\begin{whybox}{If $\eta$ is fixed, why do the steps get shorter?}
+Because the step is $\eta$ times the gradient, and the gradient shrinks as we
+approach the bottom. At a minimum the gradient is exactly zero
+(Chapter~\ref{ch:02}), and since the gradient of a smooth function changes
+smoothly, it is small \emph{near} the minimum too. So gradient descent
+automatically takes big steps on steep ground and small steps on gentle
+ground. On the line fit, the first step has length
+$0.05\,\norm{(-14.5, -7)} \approx 0.81$; by step fifteen the gradient has
+shrunk enough that a step is only about $0.006$ long. This self-braking is a
+blessing near the bottom, where it stops us overshooting, and a curse on
+long, gentle slopes, where it makes us crawl. Hold on to the second half of
+that sentence.
+\end{whybox}
+
+Figure~\ref{fig:ch05-first-steps}(b) explains why $\eta$ can't simply be
+made huge. It plots the loss we'd get by stepping a distance $t$ along the
+negative gradient from line A. The linear approximation of
+Chapter~\ref{ch:01} predicts a straight line going down forever: the bigger
+the step, the bigger the improvement. Reality is a parabola. For small $t$
+the tangent's prediction is excellent, but the ground curves back up, and
+past a certain length the step lands \emph{higher} than where it started.
+The gradient tells us which way is downhill; it says nothing about how far
+downhill continues. That second question is a question about curvature, and
+curvature is exactly what the Hessian measures. So the learning rate must be
+small compared with something about the Hessian, and the next two sections
+find out exactly what.
+
+Here is the whole algorithm in NumPy, run on the line fit at the three
+learning rates we've met so far.
+
+\begin{lstlisting}
+import numpy as np
+
+x = np.array([0., 1., 2., 3.])           # inputs
+y = np.array([1., 3., 4., 6.])           # targets
+
+def loss(theta):
+    w, b = theta
+    return np.mean((w * x + b - y) ** 2)
+
+def grad(theta):
+    w, b = theta
+    r = w * x + b - y                     # residuals
+    return np.array([2 * np.mean(r * x), 2 * np.mean(r)])
+
+def gradient_descent(grad, theta0, eta, steps):
+    theta = np.array(theta0, dtype=float)
+    for k in range(steps):
+        theta = theta - eta * grad(theta)
+    return theta
+
+for eta in [0.05, 0.23, 0.24]:
+    theta = gradient_descent(grad, [0.0, 0.0], eta, 300)
+    print(f"eta={eta}: theta={theta.round(4)}, loss={loss(theta):.4g}")
+\end{lstlisting}
+
+It prints $\bm{\theta} = (1.6, 1.1)$ with loss $0.05$ for the first two, and
+$\bm{\theta} \approx (-290, -136)$ with loss about $4.36 \times 10^5$ for the
+third. The core of the algorithm is the single line inside the loop. Every
+optimiser you'll meet in this series, up to the ones that train large
+language models, is a variation on that line.
+
+\begin{history}{Augustin-Louis Cauchy and the orbits (1847)}
+The method of steepest descent first appears in a three-page note that
+Augustin-Louis Cauchy presented to the Paris Academy of Sciences in 1847,
+titled \emph{Méthode générale pour la résolution des systèmes d'équations
+simultanées} (``General method for solving systems of simultaneous
+equations''). Cauchy, the same Cauchy who put limits on a rigorous footing
+(Chapter~\ref{ch:01}), was motivated by astronomy: computing the orbit of a
+celestial body leads to many equations in many unknowns, too tangled to
+solve by elimination. His idea was to combine all the equations into one
+non-negative function, the sum of their squares, which is zero exactly when
+every equation holds, and then to decrease that function by moving each
+unknown against its partial derivative. He also suggested choosing the
+length of each move by minimising along the chosen direction, the idea we'll
+meet in Section~\ref{sec:ch05-linesearch} as \emph{line search}. The note was
+brief and the method then saw little systematic study for about a century,
+until mathematicians such as Haskell Curry (1944) analysed its convergence.
+Today, in the form of stochastic gradient descent (Chapter~\ref{ch:07}), it
+trains essentially every neural network in existence.
+\end{history}
+
+% ------------------------------------------------------------
+\section{One knob: gradient descent on a parabola}\label{sec:ch05-parabola}
+
+To see what limits $\eta$, strip the problem down to its skeleton: one
+parameter and a perfect parabola,
+\begin{equation}\label{eq:ch05-parabola}
+  f(x) = \tfrac12\lambda x^2, \qquad \lambda > 0 .
+\end{equation}
+The minimum is at $x = 0$, and the curvature there is $f''(x) = \lambda$,
+the same everywhere. (The $\tfrac12$ is the usual convenience: it makes the
+second derivative come out as $\lambda$ rather than $2\lambda$.) The
+derivative is $f'(x) = \lambda x$, so one step of gradient descent is
+\begin{equation}\label{eq:ch05-parabola-step}
+  x_{k+1} = x_k - \eta\lambda x_k = (1 - \eta\lambda)\,x_k .
+\end{equation}
+Each step multiplies the position by the same number, $1 - \eta\lambda$.
+Applying that $k$ times,
+\begin{equation}\label{eq:ch05-parabola-solution}
+  x_k = (1 - \eta\lambda)^k\, x_0 .
+\end{equation}
+That's the complete solution: no approximation, no limit, just a power. Its
+behaviour depends only on the product $\eta\lambda$, the learning rate
+measured in units of the curvature, and there are exactly five things it can
+do, drawn in Figure~\ref{fig:ch05-regimes}.
+
+\begin{itemize}
+  \item $0 < \eta\lambda < 1$: the factor is between $0$ and $1$, so $x_k$
+        shrinks towards $0$ without changing sign. We creep in from one
+        side, quickly if $\eta\lambda$ is near $1$, slowly if it's near $0$.
+  \item $\eta\lambda = 1$: the factor is $0$, and we land exactly on the
+        minimum in one step. The learning rate $\eta = 1/\lambda$ is perfect.
+  \item $1 < \eta\lambda < 2$: the factor is between $-1$ and $0$. Each step
+        overshoots to the other side, but lands closer than it started. The
+        iterates zig-zag inwards.
+  \item $\eta\lambda = 2$: the factor is $-1$. We bounce between $x_0$ and
+        $-x_0$ forever.
+  \item $\eta\lambda > 2$: the factor is below $-1$. Each overshoot is bigger
+        than the last, and $\abs{x_k}$ grows without limit.
+\end{itemize}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_regimes.pdf}
+  \caption{Gradient descent on the parabola $f(x) = \tfrac12\lambda x^2$ has
+  exactly five behaviours, set by $\eta\lambda$. Top: each arrow is one step,
+  from the open circle at $x_0 = 1$. Bottom: the position $x_k$ against the
+  step number. Notice the dividing lines: below $\eta\lambda = 1$ the iterates
+  never cross the minimum, between $1$ and $2$ they cross it every step but
+  close in, and above $2$ every crossing lands higher up the opposite wall.}
+  \label{fig:ch05-regimes}
+\end{widefigure}
+
+So gradient descent on this parabola converges if and only if $\abs{1 -
+\eta\lambda} < 1$, which unpacks to $-1 < 1 - \eta\lambda < 1$, that is,
+\begin{equation}\label{eq:ch05-1d-condition}
+  0 < \eta < \frac{2}{\lambda} .
+\end{equation}
+And the speed of convergence is set by how close $\abs{1 - \eta\lambda}$ is
+to zero: after $k$ steps the distance to the minimum has been multiplied by
+$\abs{1 - \eta\lambda}^k$. Figure~\ref{fig:ch05-rate}(a) plots this
+\emph{shrink factor} against $\eta\lambda$. It's a V: zero at the perfect
+learning rate, rising linearly on either side, and crossing $1$ at $\eta\lambda
+= 2$, beyond which we diverge.
+
+\begin{example}{The parabola, by the numbers}{ch05-parabola}
+Take $\lambda = 4$, so $f(x) = 2x^2$, and start at $x_0 = 1$. The critical
+learning rate is $2/\lambda = 0.5$ and the perfect one is $1/\lambda = 0.25$.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+$\eta$ & factor $1 - 4\eta$ & iterates $x_0, x_1, x_2, x_3, \dots$ \\
+\midrule
+$0.1$  & $\phantom{-}0.6$ & $1,\ 0.6,\ 0.36,\ 0.216,\ \dots$ \\
+$0.25$ & $\phantom{-}0$   & $1,\ 0,\ 0,\ 0,\ \dots$ \\
+$0.4$  & $-0.6$ & $1,\ {-0.6},\ 0.36,\ {-0.216},\ \dots$ \\
+$0.6$  & $-1.4$ & $1,\ {-1.4},\ 1.96,\ {-2.744},\ \dots$ (diverging) \\
+\bottomrule
+\end{tabular}
+\end{center}
+Notice that $\eta = 0.1$ and $\eta = 0.4$ converge at exactly the same speed,
+one from one side and the other alternating sides: the V in
+Figure~\ref{fig:ch05-rate}(a) is symmetric about the perfect learning rate.
+\end{example}
+
+The number $2$ in \eqref{eq:ch05-1d-condition} will follow us through the
+whole chapter, in many dimensions and in disguise, so it's worth knowing
+exactly where it comes from.
+
+\begin{whybox}{Why is the limit exactly $2/\lambda$? Where does the $2$ come from?}
+From the symmetry of the parabola. From position $x$, the perfect step, of
+length $\abs{x}$, lands on the bottom; that step corresponds to $\eta =
+1/\lambda$. A step \emph{twice} as long, $\eta = 2/\lambda$, carries you past
+the bottom by the same distance again, to the mirror-image point $-x$, which
+has exactly the same height because $f(-x) = f(x)$. So a step of up to twice
+the perfect length lands lower than you started, and a step of more than
+twice the perfect length lands higher up the opposite wall. The $2$ is
+``twice the perfect step'', and the perfect step is $1/\lambda$ because the
+slope at $x$ is $\lambda x$: the steeper the curvature, the more the slope
+exaggerates how far away the bottom is, and the more we must scale it down.
+You can see the same $2$ in Figure~\ref{fig:ch05-first-steps}(b): the step
+that does no good at all, $t \approx 0.238$, is twice the best step, $t
+\approx 0.119$.
+\end{whybox}
+
+What about a parabola that isn't perfect? Any smooth one-variable loss $f$
+with a minimum at $x^\star$ looks like a parabola near the bottom: the
+second-order Taylor approximation of Chapter~\ref{ch:04}, applied to the
+derivative, says $f'(x) \approx f'(x^\star) + f''(x^\star)(x - x^\star) =
+f''(x^\star)(x - x^\star)$, since $f'(x^\star) = 0$. Writing $e_k = x_k -
+x^\star$ for the error, a gradient step gives
+\[
+  e_{k+1} = e_k - \eta f'(x_k) \approx \bigl(1 - \eta f''(x^\star)\bigr)\, e_k .
+\]
+So near any minimum, gradient descent behaves like our parabola with $\lambda
+= f''(x^\star)$, the curvature at the bottom. Far from the bottom the
+approximation may be poor, but the final approach, which is where all the
+digits of accuracy are won, is governed by the curvature.
+
+\begin{keyidea}
+On a parabola of curvature $\lambda$, each gradient step multiplies the
+distance to the minimum by $1 - \eta\lambda$. Convergence needs $0 < \eta <
+2/\lambda$, and $\eta = 1/\lambda$ is perfect. Near any minimum, $\lambda$ is
+the curvature there.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Many knobs: the quadratic bowl, exactly}\label{sec:ch05-bowl}
+
+Real models have many parameters, and many curvatures: Chapter~\ref{ch:04}
+showed that the curvature of a landscape depends on the direction, with the
+Hessian's eigenvalues as the extremes. One learning rate has to serve all
+directions at once. That is where the trouble starts.
+
+\subsection{The bowl and its gradient}
+
+Our model landscape is the quadratic bowl
+\begin{equation}\label{eq:ch05-bowl}
+  f(\bm{\theta}) = f^\star + \tfrac12(\bm{\theta} - \bm{\theta}^\star)\T
+  \mat{H}\,(\bm{\theta} - \bm{\theta}^\star),
+\end{equation}
+where $\bm{\theta}, \bm{\theta}^\star \in \R^D$, $f^\star$ is a number, and
+$\mat{H} \in \R^{D\times D}$ is symmetric and positive definite, with
+eigenvalues $0 < \lambda_1 \le \lambda_2 \le \dots \le \lambda_D$. We'll
+write $\lambda_{\min} = \lambda_1$ and $\lambda_{\max} = \lambda_D$. By
+Example~\ref{ex:ch04-three-hessians}(b) its Hessian is $\mat{H}$ everywhere,
+its gradient is
+\begin{equation}\label{eq:ch05-bowl-grad}
+  \nabla f(\bm{\theta}) = \mat{H}(\bm{\theta} - \bm{\theta}^\star),
+\end{equation}
+and since $\mat{H}$ is positive definite, the gradient vanishes only at
+$\bm{\theta}^\star$, the unique minimum, where $f = f^\star$.
+
+Why study this one landscape so closely? Two reasons. First, it isn't a toy:
+every least-squares problem is exactly of this form. Our line fit is
+\eqref{eq:ch05-bowl} with $\bm{\theta} = (w, b)\T$, $\bm{\theta}^\star = (1.6,
+1.1)\T$, $f^\star = 0.05$ and $\mat{H} = \bigl(\begin{smallmatrix} 7 & 3 \\ 3
+& 2\end{smallmatrix}\bigr)$ (Chapter~\ref{ch:04} showed that the loss equals
+its own second-order Taylor expansion). Second, near any strict minimum of
+\emph{any} smooth loss, the second-order Taylor approximation says the
+landscape looks like \eqref{eq:ch05-bowl}, with $\mat{H}$ the Hessian at the
+minimum. So whatever we learn here describes the final approach of gradient
+descent on every smooth problem, neural networks included.
+
+\subsection{The error, in eigen-coordinates}
+
+Track the error $\vect{e}_k = \bm{\theta}_k - \bm{\theta}^\star \in \R^D$.
+Subtract $\bm{\theta}^\star$ from both sides of the update
+\eqref{eq:ch05-gd} and use \eqref{eq:ch05-bowl-grad}:
+\begin{equation}\label{eq:ch05-error}
+  \vect{e}_{k+1} = \vect{e}_k - \eta\mat{H}\vect{e}_k = (\mat{I} - \eta\mat{H})\,\vect{e}_k,
+  \qquad\text{so}\qquad \vect{e}_k = (\mat{I} - \eta\mat{H})^k\,\vect{e}_0 .
+\end{equation}
+This is the parabola's update \eqref{eq:ch05-parabola-step} with the number
+$\lambda$ promoted to the matrix $\mat{H}$. Gradient descent on a quadratic
+is just repeated multiplication by the fixed matrix $\mat{I} - \eta\mat{H}$,
+the kind of repeated application Volume~1 analysed with eigenvectors
+(\seevol{1}{Chapter 5}). Let's do exactly that.
+
+Because $\mat{H}$ is symmetric, the spectral theorem gives $\mat{H} =
+\mat{Q}\mat{\Lambda}\mat{Q}\T$, where $\mat{Q} = [\vect{q}_1, \dots,
+\vect{q}_D]$ is orthogonal ($\mat{Q}\T\mat{Q} = \mat{I}$), its columns are
+unit eigenvectors, and $\mat{\Lambda} = \diag(\lambda_1, \dots, \lambda_D)$.
+Measure the error along the eigenvectors instead of along the parameter
+axes: define the eigen-coordinates $\vect{z}_k = \mat{Q}\T\vect{e}_k$, so
+that $z_{k,i} = \vect{q}_i\T\vect{e}_k$ is the component of the error along
+$\vect{q}_i$. Multiply \eqref{eq:ch05-error} on the left by $\mat{Q}\T$ and
+insert $\mat{I} = \mat{Q}\mat{Q}\T$ before $\vect{e}_k$:
+\begin{align*}
+  \vect{z}_{k+1} &= \mat{Q}\T(\mat{I} - \eta\mat{Q}\mat{\Lambda}\mat{Q}\T)\,\mat{Q}\,\mat{Q}\T\vect{e}_k
+  = \bigl(\mat{Q}\T\mat{Q} - \eta\,\mat{Q}\T\mat{Q}\,\mat{\Lambda}\,\mat{Q}\T\mat{Q}\bigr)\,\vect{z}_k \\
+  &= (\mat{I} - \eta\mat{\Lambda})\,\vect{z}_k .
+\end{align*}
+The matrix $\mat{I} - \eta\mat{\Lambda}$ is diagonal, so the coordinates
+don't talk to each other at all:
+\begin{equation}\label{eq:ch05-decoupled}
+  \boxed{\; z_{k,i} = (1 - \eta\lambda_i)^k\, z_{0,i}, \qquad i = 1, \dots, D. \;}
+\end{equation}
+Each eigen-direction is its own private parabola from
+Section~\ref{sec:ch05-parabola}, with curvature $\lambda_i$, and gradient
+descent runs $D$ independent copies of the one-variable story, one per
+eigenvalue, all with the same $\eta$.
+
+\begin{intuition}
+Figure~\ref{fig:ch05-decouple} shows this on the line fit with $\eta = 0.2$.
+In the $(w, b)$ coordinates of panel (a) the path is a confusing zig-zag. Rotate
+the picture so that the axes line up with the Hessian's eigenvectors, panel
+(b), and the zig-zag separates into two simple motions: across the valley
+(the steep direction, $\lambda_2 \approx 8.41$) the error flips sign and
+shrinks by the factor $1 - 0.2 \times 8.41 = -0.68$ each step; along the
+valley (the gentle direction, $\lambda_1 \approx 0.59$) it shrinks by $1 -
+0.2 \times 0.59 = 0.88$ each step without changing sign. Panel (c) plots the
+size of each coordinate on a log scale: two straight lines, two independent
+countdowns.
+\end{intuition}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_decouple.pdf}
+  \caption{In eigen-coordinates, gradient descent on a quadratic is $D$
+  separate parabolas. (a) The path on the line-fitting loss with $\eta =
+  0.2$, with the Hessian's eigenvectors drawn from the minimum. (b) The same
+  path in the coordinates $z_1$ (along the gentle eigenvector) and $z_2$
+  (along the steep one); the contours are now axis-aligned ellipses. (c)
+  $\abs{z_1}$ and $\abs{z_2}$ against the step number. Notice that the steep
+  coordinate, despite bouncing, dies out much faster than the gentle one; the
+  gentle coordinate is what keeps us waiting.}
+  \label{fig:ch05-decouple}
+\end{widefigure}
+
+\subsection{The learning-rate theorem}
+
+Everything we want now follows from \eqref{eq:ch05-decoupled}.
+
+\begin{theorem}{Gradient descent on a quadratic}{ch05-quadratic}
+Let $f$ be the quadratic bowl \eqref{eq:ch05-bowl}, with the eigenvalues of
+$\mathbf{H}$ between $\lambda_{\min} > 0$ and $\lambda_{\max}$, and run
+gradient descent with a fixed learning rate $\eta > 0$. Define the
+\emph{shrink factor}
+\begin{equation}\label{eq:ch05-rho}
+  \rho(\eta) = \max_i\, \abs{1 - \eta\lambda_i} = \max\bigl(\abs{1 - \eta\lambda_{\min}},\ \abs{1 - \eta\lambda_{\max}}\bigr).
+\end{equation}
+\begin{enumerate}[label=(\alph*)]
+  \item For every starting point, $\norm{\bm{\theta}_k - \bm{\theta}^\star}
+        \le \rho(\eta)^k\,\norm{\bm{\theta}_0 - \bm{\theta}^\star}$.
+  \item Gradient descent converges to $\bm{\theta}^\star$ from every starting
+        point if and only if $0 < \eta < 2/\lambda_{\max}$.
+  \item The shrink factor is smallest for $\eta^\star = 2/(\lambda_{\min} +
+        \lambda_{\max})$, where it equals
+        \begin{equation}\label{eq:ch05-best-rate}
+          \rho^\star = \frac{\lambda_{\max} - \lambda_{\min}}{\lambda_{\max} + \lambda_{\min}}
+          = \frac{\kappa - 1}{\kappa + 1},
+          \qquad \kappa = \frac{\lambda_{\max}}{\lambda_{\min}} .
+        \end{equation}
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+(a) An orthogonal matrix preserves lengths (\seevol{1}{Chapter 3}), so
+$\norm{\vect{e}_k} = \norm{\mat{Q}\T\vect{e}_k} = \norm{\vect{z}_k}$. By
+\eqref{eq:ch05-decoupled}, each $\abs{z_{k,i}} \le \rho^k\abs{z_{0,i}}$, so
+$\norm{\vect{z}_k}^2 = \sum_i z_{k,i}^2 \le \rho^{2k}\sum_i z_{0,i}^2 =
+\rho^{2k}\norm{\vect{z}_0}^2$. Take square roots. The middle expression in
+\eqref{eq:ch05-rho} is the largest of the numbers $\abs{1 - \eta\lambda_i}$;
+it equals the right-hand one because $1 - \eta\lambda$ decreases as
+$\lambda$ increases, so its largest absolute value over $\lambda_{\min} \le
+\lambda \le \lambda_{\max}$ occurs at an end.
+
+(b) If $0 < \eta < 2/\lambda_{\max}$, then for every $i$ we have $0 <
+\eta\lambda_i < 2$, so $\abs{1 - \eta\lambda_i} < 1$, so $\rho < 1$, and (a)
+gives convergence. Conversely, if $\eta \ge 2/\lambda_{\max}$, start at
+$\bm{\theta}_0 = \bm{\theta}^\star + \vect{q}_D$, the minimum plus the top
+eigenvector. Then $\vect{z}_0$ has a single non-zero entry, $z_{0,D} = 1$,
+and $z_{k,D} = (1 - \eta\lambda_{\max})^k$ has $\abs{1 - \eta\lambda_{\max}}
+\ge 1$, so the error never shrinks.
+
+(c) In \eqref{eq:ch05-rho}, $\abs{1 - \eta\lambda_{\min}}$ equals $1 -
+\eta\lambda_{\min}$ for the learning rates of interest ($\eta \le
+1/\lambda_{\min}$), a line falling as $\eta$ grows, while $\abs{1 -
+\eta\lambda_{\max}}$ equals $\eta\lambda_{\max} - 1$ once $\eta \ge
+1/\lambda_{\max}$, a line rising as $\eta$ grows. The larger of a falling and
+a rising line is smallest where they cross: $1 - \eta\lambda_{\min} =
+\eta\lambda_{\max} - 1$, giving $\eta^\star = 2/(\lambda_{\min} +
+\lambda_{\max})$. Substituting, $\rho^\star = 1 - 2\lambda_{\min}/(\lambda_{\min}
++ \lambda_{\max}) = (\lambda_{\max} - \lambda_{\min})/(\lambda_{\max} +
+\lambda_{\min})$; dividing top and bottom by $\lambda_{\min}$ gives
+$(\kappa - 1)/(\kappa + 1)$.
+\end{proof}
+
+Part (b) is the knife edge. The largest curvature alone decides whether we
+converge: the steepest direction is the one that overshoots first, and it
+doesn't matter how gentle the others are. Part (c) says what the best
+\emph{speed} is, and that depends only on the ratio $\kappa$, the condition
+number Chapter~\ref{ch:04} warned would be the villain of this chapter.
+Figure~\ref{fig:ch05-rate}(b) shows both on the line fit: the two V's of the
+two eigenvalues, and their upper envelope, the actual shrink factor.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_rate_curve.pdf}
+  \caption{The shrink factor per step. (a) For one curvature, $\abs{1 -
+  \eta\lambda}$ is a V with its point at the perfect learning rate $\eta =
+  1/\lambda$, crossing $1$ at $\eta = 2/\lambda$. (b) For the line fit, each
+  eigenvalue has its own V; the shrink factor is their upper envelope (black).
+  Notice that the steep V decides where the envelope crosses $1$ (at
+  $2/\lambda_{\max} \approx 0.238$), while the gentle V keeps the envelope
+  high everywhere: the best we can do is $0.868$ per step, at $\eta =
+  2/9$.}
+  \label{fig:ch05-rate}
+\end{figure}
+
+\begin{example}{The knife edge, explained}{ch05-knife}
+For the line fit, $\lambda_{\max} = (9 + \sqrt{61})/2 \approx 8.405$ and
+$\lambda_{\min} = (9 - \sqrt{61})/2 \approx 0.595$ (Chapter~\ref{ch:04}).
+\begin{itemize}
+  \item The critical learning rate is $2/\lambda_{\max} \approx 0.2380$. That's
+        the cliff between $0.23$ and $0.24$.
+  \item At $\eta = 0.23$: the steep factor is $1 - 0.23 \times 8.405 \approx
+        -0.933$ and the gentle factor is $1 - 0.23 \times 0.595 \approx
+        0.863$, so $\rho \approx 0.933$. Each step multiplies the steep error
+        component by $-0.933$: a bounce, but a shrinking one.
+  \item At $\eta = 0.24$: the steep factor is $1 - 0.24 \times 8.405 \approx
+        -1.017$. The steep component grows by $1.7\%$ per step. Since the loss
+        gap is a quadratic in the error, it grows by $1.017^2$ per step, and
+        after $300$ steps by about $1.017^{600} \approx 2.8 \times 10^4$.
+        Starting from the gap $15.45$ at line A, that's the $4.4 \times 10^5$
+        our code printed.
+  \item The best learning rate is $\eta^\star = 2/(\lambda_{\min} + \lambda_{\max})
+        = 2/9 \approx 0.222$ (the trace of $\mat{H}$ is $9$), with $\rho^\star
+        = \sqrt{61}/9 \approx 0.868$.
+\end{itemize}
+Curiously, $\eta = 0.23$ converges more slowly than $\eta = 0.222$, even though
+it's a bigger step: it has moved past the bottom of the envelope in
+Figure~\ref{fig:ch05-rate}(b), where the steep direction's bouncing, not the
+gentle direction's creeping, is the bottleneck.
+\end{example}
+
+The same arithmetic explains a trap that catches almost everyone once,
+because the critical learning rate depends on the scale of the loss as well
+as its shape.
+
+\begin{pitfall}
+\textbf{Sum or mean?} If you write the loss as a \emph{sum} over $N$ examples
+instead of a mean, every gradient and every Hessian eigenvalue is multiplied
+by $N$, so the safe learning rate $2/\lambda_{\max}$ is divided by $N$. A
+learning rate that worked on $100$ examples will blow up on $10{,}000$. It's
+tempting to think of $\eta$ as a property of the algorithm, but it only
+means something relative to the scale of the loss's curvature. Use the mean,
+and keep in mind that anything that rescales the loss (a weighting factor, a
+change of units in the targets) rescales the useful range of $\eta$ with it.
+\end{pitfall}
+
+\subsection{The condition number sets the pace}
+
+Even with the best learning rate, how many steps do we need? To shrink the
+error by a factor $10^6$ we need $\rho^k \le 10^{-6}$, that is $k \ge \ln
+10^6 / \ln(1/\rho)$. For large $\kappa$, $\rho^\star = (\kappa - 1)/(\kappa +
+1)$ is close to $1$, and
+\[
+  \ln\frac{1}{\rho^\star} = \ln\frac{\kappa + 1}{\kappa - 1}
+  = \ln\Bigl(1 + \frac1\kappa\Bigr) - \ln\Bigl(1 - \frac1\kappa\Bigr)
+  \approx \frac1\kappa + \frac1\kappa = \frac2\kappa,
+\]
+using the linear approximation $\ln(1 + u) \approx u$ for small $u$
+(Chapter~\ref{ch:01}). So
+\begin{equation}\label{eq:ch05-steps}
+  k \approx \frac{\kappa}{2}\,\ln 10^6 \approx 6.9\,\kappa \quad\text{steps}.
+\end{equation}
+The number of steps grows in proportion to the condition number. For the
+line fit, $\kappa \approx 14.1$ and the formula gives $97.4$, so $98$ steps, which is
+exactly what a run from line A takes. A
+condition number of $100$ costs about $690$ steps, and a condition number of
+$10^4$, common enough in practice, costs about $69{,}000$.
+Figure~\ref{fig:ch05-condition} shows the slowdown, and its signature shape.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_condition.pdf}
+  \caption{The condition number sets the pace. (a)--(c) Thirty steps of
+  gradient descent, each with its best learning rate $\eta^\star$, on bowls
+  whose Hessians have the same largest eigenvalue but condition numbers $1$,
+  $10$ and $50$. (d) The loss gap against the step number. Notice the
+  signature of ill-conditioning in (b) and (c): the path zig-zags violently
+  across the narrow valley while inching along it.}
+  \label{fig:ch05-condition}
+\end{widefigure}
+
+Why the zig-zag? Look at the two extreme factors at the best learning rate:
+\[
+  1 - \eta^\star\lambda_{\max} = -\frac{\kappa - 1}{\kappa + 1},
+  \qquad
+  1 - \eta^\star\lambda_{\min} = +\frac{\kappa - 1}{\kappa + 1} .
+\]
+They have the same size and opposite signs. Across the valley, the error
+flips sign at every step; along the valley, it shrinks without changing sign,
+and just as slowly. The learning rate is too big for the steep direction (it
+overshoots every time) and simultaneously too small for the gentle direction
+(it barely moves). No single number can be right for both, and $\eta^\star$
+is the compromise that makes them equally bad. When $\kappa = 1$ the bowl is
+round, both factors are $0$, and one step lands on the minimum, as in
+Figure~\ref{fig:ch05-condition}(a).
+
+This is why centring the inputs, as in the In Practice box of
+Chapter~\ref{ch:04}, matters so much: it changed the line fit's Hessian to
+$\diag(2.5, 2)$, with $\kappa = 1.25$. Then $\rho^\star = 0.25/2.25 \approx
+0.111$, and a millionfold reduction takes $7$ steps instead of $98$. Same
+problem, same answer, fourteen times faster, just by choosing better
+coordinates.
+
+\begin{whybox}{If one learning rate can't suit every direction, why not give each direction its own?}
+We would love to. If we knew the eigenvectors, we could step along each one
+with its own perfect learning rate $1/\lambda_i$, and by
+\eqref{eq:ch05-decoupled} every coordinate would hit zero in a single step.
+Writing that out in the original coordinates gives the update
+$\bm{\theta}_{k+1} = \bm{\theta}_k - \mat{H}^{-1}\nabla f(\bm{\theta}_k)$,
+which is Newton's method (Section~\ref{sec:ch05-newton}). The catch is that
+finding the eigenvectors, or inverting $\mat{H}$, is far more expensive than
+computing a gradient when there are millions of parameters. The practical
+compromise used to train neural networks gives each \emph{parameter} its own
+learning rate, rather than each eigen-direction, adapted on the fly from the
+history of its gradients. That is the idea behind AdaGrad, RMSProp and Adam
+(Chapter~\ref{ch:07}). It works best when the steep and gentle directions
+roughly line up with the parameter axes, which is exactly the situation that
+centring and normalising inputs try to create.
+\end{whybox}
+
+\subsection{Beyond quadratics: how small is small enough?}
+
+A real loss isn't a quadratic, and its Hessian changes from place to place.
+Does the $2/\lambda_{\max}$ rule survive? In a precise sense, yes. Suppose
+that everywhere along our path the Hessian's eigenvalues lie between $-L$
+and $L$ for some number $L > 0$: the landscape never bends more sharply than
+$L$ in any direction.\sidenote{Such an $f$ is called \emph{$L$-smooth}. The
+usual definition, that the gradient is Lipschitz with constant $L$, is
+equivalent for twice-differentiable functions.}
+
+\begin{theorem}{Sufficient decrease}{ch05-descent}
+If the Hessian of $f$ has all eigenvalues in $[-L, L]$ along the segment from
+$\bm{\theta}$ to $\bm{\theta} - \eta\vect{g}$, where $\vect{g} = \nabla
+f(\bm{\theta})$, then
+\begin{equation}\label{eq:ch05-descent}
+  f(\bm{\theta} - \eta\vect{g}) \le f(\bm{\theta}) - \eta\Bigl(1 - \frac{L\eta}{2}\Bigr)\norm{\vect{g}}^2 .
+\end{equation}
+In particular, every step with $0 < \eta < 2/L$ decreases $f$ (unless
+$\vect{g} = \vect{0}$), and $\eta = 1/L$ guarantees a decrease of at least
+$\norm{\vect{g}}^2/(2L)$.
+\end{theorem}
+
+\begin{proof}
+Walk along the step: let $\phi(t) = f(\bm{\theta} - t\vect{g})$ for $0 \le t
+\le \eta$. As in Chapter~\ref{ch:04}, $\phi'(t) = -\nabla f(\bm{\theta} -
+t\vect{g})\T\vect{g}$, so $\phi'(0) = -\norm{\vect{g}}^2$, and
+$\phi''(t) = \vect{g}\T\mat{H}(\bm{\theta} - t\vect{g})\,\vect{g}$, which by
+the eigenvalue bound on curvature (Chapter~\ref{ch:04}) lies between
+$-L\norm{\vect{g}}^2$ and $L\norm{\vect{g}}^2$. Taylor's theorem with $n = 1$
+(Theorem~\ref{thm:ch04-taylor}, with $M = L\norm{\vect{g}}^2$) bounds the
+error of the tangent line: $\phi(\eta) \le \phi(0) + \eta\phi'(0) +
+\tfrac12 L\norm{\vect{g}}^2\eta^2$. Substituting $\phi'(0)$ gives
+\eqref{eq:ch05-descent}. The factor $\eta(1 - L\eta/2)$ is positive exactly
+when $0 < \eta < 2/L$, and it is largest, equal to $1/(2L)$, at $\eta =
+1/L$.
+\end{proof}
+
+Read \eqref{eq:ch05-descent} as ``tangent's promise minus a curvature
+penalty''. The tangent promises a decrease of $\eta\norm{\vect{g}}^2$; the
+worst possible bending takes back up to $\tfrac12 L\eta^2\norm{\vect{g}}^2$.
+For small steps the promise wins, for large steps the penalty wins, and the
+crossover is at $\eta = 2/L$, the same $2$ as before. On the line fit, $L =
+\lambda_{\max} \approx 8.405$, and at line A the theorem guarantees that a
+step with $\eta = 1/L \approx 0.119$ lowers the loss by at least
+$259.25/(2 \times 8.405) \approx 15.42$. The actual decrease is $15.42$: the
+bound is nearly tight here because the gradient at line A points almost
+exactly along the steepest eigenvector.
+
+Two more facts complete the picture. Near a strict minimum $\bm{\theta}^\star$
+of any smooth loss, the gradient is approximately $\mat{H}^\star(\bm{\theta} -
+\bm{\theta}^\star)$, where $\mat{H}^\star$ is the Hessian at the minimum
+(this is the linear approximation of the gradient, whose Jacobian is the
+Hessian; Chapter~\ref{ch:04}). So the final approach follows
+Theorem~\ref{thm:ch05-quadratic} with $\mat{H} = \mat{H}^\star$: it is
+geometric, at rate $(\kappa - 1)/(\kappa + 1)$ with $\kappa$ the condition
+number at the minimum. And for convex functions that are not strictly bowl-shaped
+(for example, flat in some direction), the guarantee weakens from geometric
+to $f(\bm{\theta}_k) - f^\star \le L\norm{\bm{\theta}_0 -
+\bm{\theta}^\star}^2/(2k)$ with $\eta = 1/L$: the gap shrinks like $1/k$,
+so halving it takes twice as many steps rather than a fixed number more.
+
+\begin{inpractice}
+Nobody computes $\lambda_{\max}$ for a neural network before training it.
+Instead, practitioners try learning rates on a logarithmic grid ($1, 0.3,
+0.1, 0.03, \dots$), watch the first few hundred steps, and settle near the
+largest value that doesn't blow up, often backing off by a factor of a few
+for safety. That is the $2/\lambda_{\max}$ rule, found by experiment.
+(\seevol{5}{Chapter 8} turns this into a recipe.) Real networks add a twist our
+quadratic theory doesn't predict: in a study of full-batch gradient descent
+on neural networks, Jeremy Cohen and colleagues (2021) observed that the
+sharpness, the largest Hessian eigenvalue, tends to rise during training
+until it hovers around $2/\eta$, and the loss keeps going down anyway, in a
+bumpy, non-monotone way. They called it training at the \emph{edge of
+stability}. The landscape adapts to the learning rate as much as the other
+way round, which is one reason the theory of deep-learning optimisation is
+still an active research area.
+\end{inpractice}
+
+For the quadratic picture, though, the conclusions are sharp, and they are
+worth compressing into one sentence before we start trying to beat them.
+
+\begin{keyidea}
+On a quadratic bowl, gradient descent runs one independent parabola per
+eigen-direction. The largest eigenvalue caps the learning rate at
+$2/\lambda_{\max}$; the condition number $\kappa =
+\lambda_{\max}/\lambda_{\min}$ sets the pace, about $\kappa$ steps per
+constant factor of improvement, and a large $\kappa$ shows up as zig-zagging.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Choosing the step as you go: line search}\label{sec:ch05-linesearch}
+
+A fixed learning rate has to be chosen in advance, for the whole run, and
+the right value depends on curvatures we don't know. Cauchy's own suggestion
+was more adaptive: at every step, having chosen the direction $-\vect{g}_k$
+(with $\vect{g}_k = \nabla f(\bm{\theta}_k)$), choose the step length $t_k$
+by looking along that direction. This is \emph{line search}, and it comes in
+an idealised version and a practical one.
+
+\subsection{Exact line search}
+
+The idealised version picks the best possible step along the line,
+\[
+  t_k = \argmin_{t \ge 0}\, \phi(t), \qquad \phi(t) = f(\bm{\theta}_k - t\vect{g}_k),
+\]
+so that Figure~\ref{fig:ch05-first-steps}(b) is consulted at every step and we
+always land at the bottom of the slice. On the quadratic bowl we can find
+$t_k$ exactly. By \eqref{eq:ch05-bowl-grad}, the gradient at the point
+$\bm{\theta}_k - t\vect{g}_k$ is $\mat{H}(\bm{\theta}_k - t\vect{g}_k -
+\bm{\theta}^\star) = \vect{g}_k - t\mat{H}\vect{g}_k$. So
+\[
+  \phi'(t) = -\nabla f(\bm{\theta}_k - t\vect{g}_k)\T\vect{g}_k
+  = -\vect{g}_k\T\vect{g}_k + t\,\vect{g}_k\T\mat{H}\vect{g}_k ,
+\]
+and setting $\phi'(t) = 0$ gives
+\begin{equation}\label{eq:ch05-exact-step}
+  t_k = \frac{\vect{g}_k\T\vect{g}_k}{\vect{g}_k\T\mat{H}\vect{g}_k} .
+\end{equation}
+(The denominator is positive because $\mat{H}$ is positive definite, and
+$\phi'' = \vect{g}_k\T\mat{H}\vect{g}_k > 0$ confirms a minimum.) The
+denominator divided by $\vect{g}_k\T\vect{g}_k$ is the curvature in the
+direction of the gradient (Chapter~\ref{ch:04}), so $t_k$ is exactly ``one
+over the curvature along the line'', the perfect learning rate $1/\lambda$ of
+Section~\ref{sec:ch05-parabola}, recomputed for whichever direction we
+happen to be facing. At line A, $\vect{g}\T\vect{g} = 14.5^2 + 7^2 = 259.25$
+and $\vect{g}\T\mat{H}\vect{g} = 2178.75$, so $t_0 \approx 0.119$, the
+``best'' point of Figure~\ref{fig:ch05-first-steps}(b), and the step lands at
+$(1.725, 0.833)$ with loss $0.0759$.
+
+Surely always taking the best step fixes the zig-zag? It doesn't.
+Figure~\ref{fig:ch05-linesearch}(b) shows exact line search on the line fit:
+it zig-zags just as before, and every turn is a right angle.
+
+\begin{whybox}{Why does exact line search always turn through a right angle?}
+Because we stop at the lowest point of the line, and at the lowest point of a
+line, the line is tangent to a contour. In symbols: at the chosen $t_k$ we
+have $\phi'(t_k) = 0$, and $\phi'(t_k) = -\nabla f(\bm{\theta}_{k+1})\T
+\vect{g}_k$. So $\vect{g}_{k+1}\T\vect{g}_k = 0$: the new gradient, which is
+the next direction of travel, is perpendicular to the old one. That holds for
+any differentiable $f$, not just quadratics. In a long narrow valley, the
+gradient points mostly across the valley, so the path is forced into a
+staircase of perpendicular steps that crosses the valley again and again,
+never once pointing along it.
+\end{whybox}
+
+How fast is the staircase? A classical result, which follows from an
+inequality of Leonid Kantorovich, says that on a quadratic bowl exact line
+search shrinks the loss gap $f(\bm{\theta}_k) - f^\star$ by at least the
+factor $\bigl((\kappa - 1)/(\kappa + 1)\bigr)^2$ per step, and that some
+starting points achieve exactly this factor. Compare
+Theorem~\ref{thm:ch05-quadratic}: the best \emph{fixed} learning rate shrinks
+the error by $(\kappa - 1)/(\kappa + 1)$ per step, and since the gap is
+quadratic in the error, the gap by the square of that. Choosing the perfect
+step size at every step buys nothing in the worst case. The path in
+Figure~\ref{fig:ch05-linesearch}(b) starts at such a worst case, and its gap
+shrinks by $0.753 \approx (13.13/15.13)^2$ per step, exactly as predicted.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_linesearch.pdf}
+  \caption{Two kinds of line search. (a) Backtracking from line A with
+  $c = 0.3$: the trial step $t = 0.3$ lands above the green sufficient-decrease
+  line and is rejected; the halved step $t = 0.15$ lands below it and is
+  accepted. Any step in the shaded range would have been accepted. (b) Exact
+  line search on the line fit from a worst-case start. Notice the right angle
+  at every corner: each step ends where the line touches a contour, so the
+  next gradient is perpendicular to the last.}
+  \label{fig:ch05-linesearch}
+\end{figure}
+
+That is the most important lesson of this section, and it sets up the rest of
+the chapter. The trouble in a narrow valley is not the step \emph{size}; it's
+the step \emph{direction}. The negative gradient points across the valley,
+and no choice of length can make it point along. To fix that, we need to
+change the direction, either by remembering where we've been (momentum,
+Section~\ref{sec:ch05-momentum}) or by using the curvature (Newton,
+Section~\ref{sec:ch05-newton}).
+
+\subsection{Backtracking: good enough, cheaply}
+
+Exact line search is still useful, but outside quadratics, finding the exact
+minimum along a line is itself an optimisation problem, and solving one
+optimisation problem per step of another is expensive. In practice we settle
+for a step that is merely \emph{good enough}. The standard test, due to Larry
+Armijo (1966), asks for a decrease of at least a fraction $c$ of what the
+tangent promises:
+\begin{equation}\label{eq:ch05-armijo}
+  f(\bm{\theta}_k - t\vect{g}_k) \le f(\bm{\theta}_k) - c\,t\,\norm{\vect{g}_k}^2,
+  \qquad 0 < c < 1 .
+\end{equation}
+The right-hand side is a line through the current loss with a gentler slope
+than the tangent, the green line in Figure~\ref{fig:ch05-linesearch}(a).
+\emph{Backtracking line search} starts with a generous trial step $t$ (say,
+the last accepted step, or $1$) and halves it until \eqref{eq:ch05-armijo}
+holds. In the figure, with $c = 0.3$, the trial $t = 0.3$ gives loss $35.8$,
+far above the line's value $-7.8$, and is rejected; $t = 0.15$ gives $1.12$,
+below the line's $3.83$, and is accepted.
+
+Does the halving always stop? Yes, if curvature is bounded by $L$:
+Theorem~\ref{thm:ch05-descent} says $f(\bm{\theta}_k - t\vect{g}_k) \le
+f(\bm{\theta}_k) - t(1 - Lt/2)\norm{\vect{g}_k}^2$, and $1 - Lt/2 \ge c$
+whenever $t \le 2(1 - c)/L$. So every trial step below $2(1-c)/L$ passes, and
+halving gets below it after finitely many tries; the accepted step is never
+smaller than half of $2(1-c)/L$, unless the very first trial was already
+smaller still. Backtracking finds a safe step size automatically,
+without knowing $L$.
+
+Line search is a workhorse in classical numerical optimisation, and it's built
+into the quasi-Newton methods of Section~\ref{sec:ch05-newton}. It is rare in
+deep learning, for two reasons: each trial step costs a full evaluation of the
+loss, and the losses in deep learning are computed on small random batches of
+data, so ``did the loss go down?'' has a noisy answer (Chapter~\ref{ch:07}).
+There, the learning rate is usually set by a schedule instead.
+
+% ------------------------------------------------------------
+\section{Momentum: a ball with memory}\label{sec:ch05-momentum}
+
+Gradient descent is memoryless. At each step it looks only at the gradient
+under its feet, as if it had just been dropped there. A real ball rolling
+down a hillside behaves differently: it has inertia. That turns out to be
+exactly what a narrow valley calls for.
+
+\begin{intuition}
+Picture the zig-zag of Figure~\ref{fig:ch05-condition}(c). The gradient at
+each step has a large component across the valley, which flips sign every
+step, and a small component along the valley, which always points the same
+way. Now let the ball keep some of its previous velocity. The cross-valley
+pushes alternate, so they largely cancel when added up over several steps;
+the along-valley pushes agree, so they accumulate. The ball's memory acts as
+a filter: it damps the oscillation and amplifies the consistent drift. A
+heavy ball rolls along the valley floor instead of rattling between the
+walls.
+\end{intuition}
+
+\subsection{The heavy-ball method}
+
+Give the iterate a velocity $\vect{v}_k \in \R^D$, starting from $\vect{v}_0
+= \vect{0}$, and a \emph{momentum coefficient} $\beta \in [0, 1)$. Each step,
+the velocity decays by the factor $\beta$ (friction) and is pushed by the
+gradient; then the position moves by the velocity:
+\begin{equation}\label{eq:ch05-heavy-ball}
+  \vect{v}_{k+1} = \beta\,\vect{v}_k - \eta\,\nabla f(\bm{\theta}_k), \qquad
+  \bm{\theta}_{k+1} = \bm{\theta}_k + \vect{v}_{k+1} .
+\end{equation}
+With $\beta = 0$ this is plain gradient descent. Since $\vect{v}_k =
+\bm{\theta}_k - \bm{\theta}_{k-1}$ (the last move), we can eliminate the
+velocity and write the update in one line:
+\begin{equation}\label{eq:ch05-heavy-ball-2}
+  \bm{\theta}_{k+1} = \bm{\theta}_k - \eta\,\nabla f(\bm{\theta}_k)
+  + \beta\,(\bm{\theta}_k - \bm{\theta}_{k-1}) .
+\end{equation}
+A gradient step plus a fraction $\beta$ of the previous move. This is Boris
+Polyak's \emph{heavy-ball method}.
+
+Unrolling the velocity recursion shows what the memory remembers:
+\[
+  \vect{v}_{k+1} = -\eta\bigl(\nabla f(\bm{\theta}_k) + \beta\nabla f(\bm{\theta}_{k-1})
+  + \beta^2\nabla f(\bm{\theta}_{k-2}) + \dots + \beta^k\nabla f(\bm{\theta}_0)\bigr),
+\]
+an exponentially weighted sum of all past gradients, with the most recent
+counting most. Now we can make the intuition quantitative. If the gradient
+were a constant $\vect{g}$, the sum would approach $-\eta\vect{g}(1 + \beta +
+\beta^2 + \cdots) = -\eta\vect{g}/(1 - \beta)$, a geometric series. With
+$\beta = 0.9$, consistent gradients produce steps \emph{ten times} longer than
+plain gradient descent would. If instead the gradient alternated, $\vect{g},
+-\vect{g}, \vect{g}, \dots$, the sum would be $\eta\vect{g}(1 - \beta +
+\beta^2 - \cdots)$ in size, which is $\eta\vect{g}/(1 + \beta)$: a bit
+\emph{smaller} than one plain step. Momentum amplifies agreement and damps
+disagreement, the filter of the intuition box.
+
+\subsection{Momentum on a quadratic, exactly}
+
+As before, the quadratic bowl lets us solve everything. Subtract
+$\bm{\theta}^\star$ from \eqref{eq:ch05-heavy-ball-2} and use $\nabla
+f(\bm{\theta}_k) = \mat{H}\vect{e}_k$: $\vect{e}_{k+1} = \vect{e}_k -
+\eta\mat{H}\vect{e}_k + \beta(\vect{e}_k - \vect{e}_{k-1})$. Change to
+eigen-coordinates exactly as in Section~\ref{sec:ch05-bowl}, and each
+coordinate again evolves on its own. Dropping the index $i$, a single
+eigen-direction with curvature $\lambda$ obeys
+\begin{equation}\label{eq:ch05-hb-scalar}
+  e_{k+1} = s\,e_k - \beta\,e_{k-1}, \qquad s = 1 + \beta - \eta\lambda .
+\end{equation}
+This is a \emph{second-order} recurrence: each value depends on the two
+before it, because the ball remembers its last move. How fast does it decay?
+Try a solution of the form $e_k = r^k$. Substituting and dividing by
+$r^{k-1}$ gives the \emph{characteristic equation}
+\begin{equation}\label{eq:ch05-char}
+  r^2 - s\,r + \beta = 0 .
+\end{equation}
+Its roots satisfy $r_1 r_2 = \beta$ (the constant term of a monic quadratic is
+the product of its roots), and what happens next depends on its discriminant
+$s^2 - 4\beta$.
+
+\emph{Real roots} ($s^2 \ge 4\beta$). If the roots $r_1 \ne r_2$ are real,
+then $e_k = A r_1^k + B r_2^k$ solves \eqref{eq:ch05-hb-scalar} for any
+constants $A, B$ (each term does, and the recurrence is linear), and we can
+choose $A, B$ to match $e_0$ and $e_1$. In the long run the root of larger
+absolute value dominates. Since $\abs{r_1}\abs{r_2} = \beta$, the larger of
+the two is \emph{at least} $\sqrt{\beta}$, and strictly more unless the two
+have equal size.
+
+\emph{No real roots} ($s^2 < 4\beta$). Here is a neat trick that avoids
+complex numbers. Define the ``energy''
+\[
+  Q_k = e_k^2 - s\,e_k e_{k-1} + \beta\,e_{k-1}^2 .
+\]
+Factor $e_{k+1}$ out of the first two terms of $Q_{k+1}$, use the recurrence
+to replace $e_{k+1} - s e_k$ by $-\beta e_{k-1}$, and then use it again to
+replace the remaining $e_{k+1}$ by $s e_k - \beta e_{k-1}$:
+\begin{align*}
+  Q_{k+1} &= e_{k+1}(e_{k+1} - s e_k) + \beta e_k^2
+           = \beta\bigl(e_k^2 - e_{k+1}e_{k-1}\bigr) \\
+          &= \beta\bigl(e_k^2 - (s e_k - \beta e_{k-1})e_{k-1}\bigr)
+           = \beta\bigl(e_k^2 - s e_k e_{k-1} + \beta e_{k-1}^2\bigr) = \beta\, Q_k .
+\end{align*}
+So the energy is multiplied by exactly $\beta$ at every step: $Q_k = \beta^k
+Q_0$. Completing the square, $Q_k = (e_k - \tfrac{s}{2}e_{k-1})^2 + (\beta -
+\tfrac{s^2}{4})e_{k-1}^2$, and since $\beta - s^2/4 > 0$ here, $Q_k$ is
+positive unless both errors are zero, and
+\[
+  e_{k-1}^2 \le \frac{Q_k}{\beta - s^2/4} = \frac{\beta^k Q_0}{\beta - s^2/4} .
+\]
+Taking square roots, $\abs{e_{k-1}}$ shrinks like $(\sqrt{\beta})^k$. The pair
+$(e_k, e_{k-1})$ spirals inwards across a nest of ellipses $Q = $ constant,
+each one $\sqrt{\beta}$ times the size of the last, as the margin figure
+shows.\marginfig{ch05_ellipses.pdf}{Momentum with no real roots: the pair
+$(e_k, e_{k-1})$ spirals inwards across ellipses of constant energy, each
+$\sqrt\beta$ times the size of the last.} The decay rate is $\sqrt{\beta}$
+\emph{no matter what $\lambda$ is}, as long as $\lambda$ is in the no-real-roots
+range.
+
+That last fact is the heart of momentum, and Figure~\ref{fig:ch05-momentum-rate}(a)
+draws it. The condition $s^2 < 4\beta$ means $\abs{1 + \beta - \eta\lambda} <
+2\sqrt{\beta}$, which rearranges (subtract $1 + \beta$, then use $1 + \beta
+\pm 2\sqrt\beta = (1 \pm \sqrt\beta)^2$) to
+\begin{equation}\label{eq:ch05-band}
+  (1 - \sqrt{\beta})^2 < \eta\lambda < (1 + \sqrt{\beta})^2 .
+\end{equation}
+Inside this band of curvatures, every eigen-direction shrinks by the same
+factor $\sqrt\beta$ per step. Gradient descent's V has been flattened into a
+plateau. To tune momentum for a bowl, we just choose $\eta$ and $\beta$ so
+that the whole range $[\lambda_{\min}, \lambda_{\max}]$ fits in the band.
+Setting the band's ends at $\eta\lambda_{\min} = (1 - \sqrt\beta)^2$ and
+$\eta\lambda_{\max} = (1 + \sqrt\beta)^2$ and taking square roots,
+$\sqrt{\eta\lambda_{\min}} = 1 - \sqrt\beta$ and $\sqrt{\eta\lambda_{\max}} = 1 +
+\sqrt\beta$. Adding these two equations eliminates $\beta$; subtracting them
+and dividing by their sum eliminates $\eta$:
+\begin{equation}\label{eq:ch05-hb-tuning}
+  \eta = \frac{4}{\bigl(\sqrt{\lambda_{\max}} + \sqrt{\lambda_{\min}}\bigr)^2}, \qquad
+  \sqrt{\beta} = \frac{\sqrt{\lambda_{\max}} - \sqrt{\lambda_{\min}}}{\sqrt{\lambda_{\max}} + \sqrt{\lambda_{\min}}} ,
+\end{equation}
+which, dividing top and bottom by $\sqrt{\lambda_{\min}}$, is $\sqrt\beta =
+(\sqrt\kappa - 1)/(\sqrt\kappa + 1)$.
+Compare the shrink factor $(\sqrt\kappa - 1)/(\sqrt\kappa + 1)$ with gradient
+descent's $(\kappa - 1)/(\kappa + 1)$: the condition number has been replaced
+by its square root. Repeating the step count that led to \eqref{eq:ch05-steps},
+a millionfold reduction now takes about $6.9\sqrt\kappa$ steps instead of
+$6.9\kappa$.\sidenote{At the two ends of the band the roots coincide, and the
+solution picks up a factor $k$, as in $k\,r^k$; in practice that costs a few
+extra steps, not a different rate.}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_momentum_rate.pdf}
+  \caption{Momentum flattens the V. (a) The shrink factor per step in one
+  eigen-direction, against $\eta\lambda$: gradient descent's V (coral) and
+  the heavy ball's with $\beta = 0.5$ (blue). Inside the shaded band the heavy
+  ball shrinks every direction by exactly $\sqrt\beta$, whatever its
+  curvature. (b) Steps needed to shrink the error a millionfold, with the
+  best tuning of each method, against the condition number. The marked points
+  are the line fit ($\kappa \approx 14.1$) and $\kappa = 100$.}
+  \label{fig:ch05-momentum-rate}
+\end{figure}
+
+\begin{example}{Momentum on the line fit}{ch05-hb-numbers}
+With $\sqrt{\lambda_{\max}} \approx 2.899$ and $\sqrt{\lambda_{\min}} \approx 0.771$,
+\eqref{eq:ch05-hb-tuning} gives $\eta = 4/3.670^2 \approx 0.297$ and $\sqrt\beta
+\approx 2.128/3.670 \approx 0.580$, so $\beta \approx 0.336$. Every direction
+now shrinks by $0.580$ per step, against $0.868$ for the best plain gradient
+descent. A millionfold reduction takes $\ln 10^6/\ln(1/0.580) \approx 25.3$, so
+$26$ steps, instead of $98$. (Running it from line A takes $33$; the extra steps
+are the factor $k$ from the sidenote.) For $\kappa = 100$ the comparison is
+starker: shrink factors $0.818$ against $0.980$, about $69$ steps against
+$691$.
+\end{example}
+
+The improvement from $\kappa$ to $\sqrt\kappa$ is the single most important
+idea in optimisation acceleration. Figure~\ref{fig:ch05-momentum-paths} shows
+what it looks like on a valley with $\kappa = 50$. With the same learning rate,
+plain gradient descent drops to the valley floor and then crawls; the heavy
+ball overshoots the floor a few times, swings like a pendulum, and then rolls
+along the valley at speed.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_momentum_paths.pdf}
+  \caption{Momentum on a narrow valley ($\kappa = 50$). All three methods use
+  $\eta = 1/\lambda_{\max}$, and the two momentum methods use $\beta = 0.75$.
+  (a) Gradient descent: after one step to the valley floor it creeps, shrinking
+  the remaining error by only $2\%$ per step. (b) Heavy ball: it overshoots
+  across the valley, but its accumulated velocity carries it along the floor.
+  (c) Nesterov: the same idea with a correction that tames the overshoot. (d)
+  The loss gap against the step number. Notice that the momentum curves fall
+  at a steeper slope, with ripples from the swinging.}
+  \label{fig:ch05-momentum-paths}
+\end{widefigure}
+
+\subsection{Nesterov's look-ahead}
+
+Momentum's weakness is visible in Figure~\ref{fig:ch05-momentum-paths}(b): a
+heavy ball commits to its velocity before it looks where it's going, so it
+overshoots. In 1983 Yurii Nesterov proposed a small but consequential
+change: first take the momentum step, \emph{then} compute the gradient at the
+point you've arrived at, and correct from there.
+\begin{equation}\label{eq:ch05-nesterov}
+  \vect{v}_{k+1} = \beta\,\vect{v}_k - \eta\,\nabla f(\bm{\theta}_k + \beta\vect{v}_k), \qquad
+  \bm{\theta}_{k+1} = \bm{\theta}_k + \vect{v}_{k+1} .
+\end{equation}
+The only difference from \eqref{eq:ch05-heavy-ball} is \emph{where} the
+gradient is evaluated: at the look-ahead point $\bm{\theta}_k +
+\beta\vect{v}_k$, where momentum alone would carry us, instead of at
+$\bm{\theta}_k$. Figure~\ref{fig:ch05-nesterov} shows why this helps. If the
+momentum is about to carry the ball across the valley floor and up the far
+wall, the gradient at the look-ahead point already points back, and the
+correction applies the brakes \emph{before} the overshoot rather than one
+step after it.
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}[x=1.6cm, y=1.6cm, >={Stealth[length=2.2mm]}]
+    \foreach \dx/\name in {0/heavy ball, 2.85/Nesterov} {
+      \begin{scope}[xshift=\dx*1.6cm]
+        % valley: floor and two faint contours
+        \draw[lmfaint, dashed] (-0.35, 0) -- (2.2, 0);
+        \draw[accent!35] (-0.35, 1.0) .. controls (0.9, 0.86) .. (2.2, 0.74);
+        \draw[accent!35] (-0.35, -1.18) .. controls (0.9, -1.04) .. (2.2, -0.94);
+        \node[font=\scriptsize\itshape, text=black!45, anchor=north west] at (-0.35, -0.02) {valley floor};
+        \node[font=\small\bfseries, text=black!70, anchor=west] at (-0.35, 1.3) {\name};
+        % current point and momentum step
+        \fill[black!80] (0, 0.85) circle (1.6pt);
+        \node[font=\scriptsize, anchor=south] at (0, 0.88) {$\bm{\theta}_k$};
+        \draw[->, thick, black!45, dashed] (0, 0.85) -- (1.2, -0.3);
+        \node[font=\scriptsize, text=black!55, anchor=south west] at (0.62, 0.3) {$\beta\vect{v}_k$};
+      \end{scope}
+    }
+    % heavy ball: gradient measured at theta_k, then added at the tip of the momentum step
+    \draw[->, thick, lmcoral] (0, 0.85) -- (0.13, 0.25);
+    \node[font=\scriptsize, text=lmcoral, anchor=east] at (-0.02, 0.42) {$-\eta\nabla f(\bm{\theta}_k)$};
+    \draw[->, thick, lmcoral, densely dotted] (1.2, -0.3) -- (1.33, -0.9);
+    \fill[lmblue] (1.33, -0.9) circle (1.8pt);
+    \node[font=\scriptsize, text=lmblue, anchor=south west] at (1.38, -0.92) {$\bm{\theta}_{k+1}$: overshoots};
+    % Nesterov: gradient measured at the look-ahead point
+    \begin{scope}[xshift=2.85*1.6cm]
+      \draw[black!60, fill=white] (1.2, -0.3) circle (1.6pt);
+      \node[font=\scriptsize, text=black!60, anchor=north east] at (1.17, -0.32) {look-ahead};
+      \draw[->, thick, lmcoral] (1.2, -0.3) -- (1.29, -0.08);
+      \node[font=\scriptsize, text=lmcoral, anchor=north west] at (1.3, -0.3) {$-\eta\nabla f(\text{look-ahead})$};
+      \fill[lmgreen] (1.29, -0.08) circle (1.8pt);
+      \node[font=\scriptsize, text=lmgreen!70!black, anchor=south west] at (1.32, -0.06) {$\bm{\theta}_{k+1}$};
+    \end{scope}
+  \end{tikzpicture}
+  \caption{Where to measure the gradient. Both methods first coast by
+  $\beta\vect{v}_k$ (dashed), which here would carry the ball across the
+  valley floor. The heavy ball (left) adds the gradient step measured back at
+  $\bm{\theta}_k$, which still points down the near wall, and overshoots further.
+  Nesterov (right) measures the gradient at the look-ahead point, on the far
+  wall, where it already points back, and lands near the floor.}
+  \label{fig:ch05-nesterov}
+\end{figure}
+
+On a quadratic bowl, Nesterov's method with $\eta = 1/\lambda_{\max}$ and
+$\beta = (\sqrt\kappa - 1)/(\sqrt\kappa + 1)$ shrinks the error by about $1 -
+1/\sqrt\kappa$ per step (you'll verify this in
+Exercise~\ref{exr:ch05-nesterov}), the same square-root improvement as the
+heavy ball, with a slightly worse constant. Its real advantage lies beyond
+quadratics. For smooth convex functions in general, Nesterov proved that his
+method's loss gap shrinks like $1/k^2$, against $1/k$ for gradient descent,
+and a matching lower bound shows that no method that only uses gradient
+evaluations can guarantee anything faster in the worst case. The heavy ball,
+by contrast, has no such general guarantee: there are smooth convex
+functions, not quadratics, on which its quadratic-optimal tuning fails to
+converge. That is why Nesterov's version is called
+\emph{accelerated gradient descent}, and why it became the theoretical gold
+standard.
+
+\begin{history}{Boris Polyak and Yurii Nesterov (1964, 1983)}
+The heavy-ball method was introduced by the Soviet mathematician Boris Polyak
+in a 1964 paper on speeding up the convergence of iterative methods, where
+he analysed it on quadratics; its name comes from the physical picture of a
+heavy ball rolling with friction. Nearly two decades later Yurii Nesterov, then a young mathematician in
+Moscow, published a short paper (1983) with the look-ahead scheme and its
+$1/k^2$ guarantee, a rate that matches the best any gradient method can
+guarantee in the worst case. Both ideas spread slowly in the
+West. Momentum arrived in neural networks with the 1986 backpropagation paper
+of Rumelhart, Hinton and Williams, which already added a fraction of the
+previous weight change to each update. Nesterov's version became popular in
+deep learning after a 2013 study by Ilya Sutskever, James Martens, George Dahl
+and Geoffrey Hinton showed how much careful use of momentum mattered for
+training deep networks.
+\end{history}
+
+Momentum isn't magic outside the quadratic world, and the tuning formulas
+need $\lambda_{\max}$ and $\lambda_{\min}$, which we rarely know. But the
+qualitative lesson carries over remarkably well, and in practice a fixed
+$\beta = 0.9$ is the near-universal default.
+
+\begin{inpractice}
+In PyTorch, the optimiser \texttt{torch.optim.SGD} with the argument
+\texttt{momentum=0.9} gives the heavy ball, and adding
+\texttt{nesterov=True} gives a reformulation of Nesterov's method. PyTorch writes the update as $\vect{b} \leftarrow
+\beta\vect{b} + \nabla f$, $\bm{\theta} \leftarrow \bm{\theta} - \eta\vect{b}$;
+setting $\vect{v} = -\eta\vect{b}$ shows that this is exactly
+\eqref{eq:ch05-heavy-ball} when $\eta$ is constant. Notice that with $\beta =
+0.9$, steady gradients produce steps $1/(1-\beta) = 10$ times longer than
+$\eta$ alone suggests, so switching momentum on or off without retuning
+$\eta$ changes the effective step size tenfold. Momentum also survives inside
+Adam, the default optimiser for large language models, as a running average
+of gradients (\seevol{5}{Chapter 6}).
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Newton's method: using the curvature}\label{sec:ch05-newton}
+
+Momentum softens the condition number to its square root. Can we remove it
+entirely? The Wait-why box of Section~\ref{sec:ch05-bowl} already said how:
+give each eigen-direction its own learning rate $1/\lambda_i$. Here is the
+cleanest way to derive that, which also works away from quadratics.
+
+\subsection{Jump to the bottom of the model}
+
+At the current point $\bm{\theta}_k$, build the second-order Taylor model of
+Chapter~\ref{ch:04}, with $\vect{g} = \nabla f(\bm{\theta}_k)$ and $\mat{H} =
+\mat{H}(\bm{\theta}_k)$:
+\[
+  m(\vect{h}) = f(\bm{\theta}_k) + \vect{g}\T\vect{h} + \tfrac12\vect{h}\T\mat{H}\vect{h},
+  \qquad \vect{h} \in \R^D .
+\]
+Gradient descent trusts only the first two terms, the tangent plane, which
+has no bottom; that's why it needs a learning rate to say when to stop.
+Newton's method trusts all three, and if $\mat{H}$ is positive definite the
+model is a bowl with a bottom we can jump to. By
+Example~\ref{ex:ch04-three-hessians}(b), the model's gradient is $\vect{g} +
+\mat{H}\vect{h}$, and setting it to zero gives $\mat{H}\vect{h} = -\vect{g}$.
+
+\begin{definition}{Newton's method}{ch05-newton}
+Starting from $\bm{\theta}_0$, repeat
+\begin{equation}\label{eq:ch05-newton}
+  \bm{\theta}_{k+1} = \bm{\theta}_k - \mat{H}(\bm{\theta}_k)^{-1}\,\nabla f(\bm{\theta}_k),
+\end{equation}
+where $\mat{H}(\bm{\theta}_k) \in \R^{D \times D}$ is the Hessian at the
+current point. In practice we never form the inverse: we solve the linear
+system $\mat{H}\vect{h} = -\vect{g}$ for the step $\vect{h}$ (\seevol{1}{Chapter 4}).
+\end{definition}
+
+In one variable the step is $x_{k+1} = x_k - f'(x_k)/f''(x_k)$: gradient
+descent with learning rate $1/f''(x_k)$, the perfect learning rate of
+Section~\ref{sec:ch05-parabola} for the parabola that best fits $f$ at the
+current point. Figure~\ref{fig:ch05-newton-1d}(a) draws the picture: fit the
+parabola that matches $f$'s value, slope and curvature, jump to its bottom,
+and repeat. This is the minimisation version of the root-finding method you
+may have met in school, applied to the equation $f'(x) = 0$.\sidenote{The
+root-finding method goes back to Isaac Newton and Joseph Raphson in the late
+seventeenth century, who used it on polynomials; the general form using
+derivatives is usually credited to Thomas Simpson in the 1740s.}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_newton_1d.pdf}
+  \caption{Newton's method in one variable, on $f(x) = e^x - 2x$, whose
+  minimum is at $x^\star = \ln 2$. (a) At $x_0 = 0$, the best-fitting
+  parabola (gold, dashed) has its bottom at $x_1 = 1$; the parabola fitted
+  there (amber) has its bottom at $x_2 \approx 0.736$, already close to the
+  minimum. (b) The error against the step on a log scale. Notice that
+  gradient descent's error falls along a straight line (a fixed factor per
+  step), while Newton's falls off a cliff: each exponent roughly doubles.}
+  \label{fig:ch05-newton-1d}
+\end{figure}
+
+On the quadratic bowl \eqref{eq:ch05-bowl}, the model \emph{is} the function,
+so a single Newton step lands exactly on the minimum, from anywhere, whatever
+the condition number. Check it on the line fit from line A: we need $\mat{H}^{-1}
+= \frac15\bigl(\begin{smallmatrix} 2 & -3 \\ -3 & 7\end{smallmatrix}\bigr)$
+(swap the diagonal, negate the off-diagonal, divide by $\det\mat{H} = 5$), and
+\[
+  \mat{H}^{-1}\vect{g} = \tfrac15\begin{pmatrix} 2(-14.5) - 3(-7) \\ -3(-14.5) + 7(-7)\end{pmatrix}
+  = \tfrac15\begin{pmatrix} -8 \\ -5.5\end{pmatrix} = \begin{pmatrix} -1.6 \\ -1.1\end{pmatrix},
+\]
+so $\bm{\theta}_1 = (0, 0) - (-1.6, -1.1) = (1.6, 1.1)$, the best line, in
+one step. In eigen-coordinates you can see why: $\mat{H}^{-1}$ has
+eigenvalues $1/\lambda_i$, so the Newton step multiplies the gradient's
+component along $\vect{q}_i$, which is $\lambda_i z_i$, by $1/\lambda_i$, and
+subtracts exactly $z_i$. Every direction gets its own perfect learning rate.
+Another way to say it: Newton's method is gradient descent in the coordinates
+in which the bowl is round, the coordinates that centring inputs tried to
+approximate.
+
+\begin{example}{Digits doubling}{ch05-newton-digits}
+Minimise $f(x) = e^x - 2x$, for which $f'(x) = e^x - 2$, $f''(x) = e^x$, and
+the minimum is at $x^\star = \ln 2 = 0.693147180559\ldots$. The Newton step
+simplifies to $x_{k+1} = x_k - (e^{x_k} - 2)/e^{x_k} = x_k - 1 + 2e^{-x_k}$.
+From $x_0 = 0$:
+\begin{center}
+\begin{tabular}{@{}rll@{}}
+\toprule
+$k$ & $x_k$ & error $\abs{x_k - x^\star}$ \\
+\midrule
+$0$ & $0$ & $6.9 \times 10^{-1}$ \\
+$1$ & $1$ & $3.1 \times 10^{-1}$ \\
+$2$ & $0.735758882343$ & $4.3 \times 10^{-2}$ \\
+$3$ & $0.694042299919$ & $9.0 \times 10^{-4}$ \\
+$4$ & $0.693147581060$ & $4.0 \times 10^{-7}$ \\
+$5$ & $0.693147180560$ & $8.0 \times 10^{-14}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The number of correct digits goes $1, 3, 6, 13$: roughly doubling each step.
+Gradient descent with a safe fixed learning rate of $0.25$ needs eleven steps
+to get below an error of $10^{-3}$, and about thirty more to reach $10^{-13}$
+(Figure~\ref{fig:ch05-newton-1d}b).
+\end{example}
+
+Gradient descent gains a fixed number of digits per step; Newton seems to
+double the number it has. That isn't a coincidence of this example.
+
+\begin{whybox}{Why do the digits double?}
+Because each Newton step squares the error. Write $e_k = x_k - x^\star$.
+Taylor's theorem in Lagrange's form (Chapter~\ref{ch:04}), applied to $f'$
+around $x_k$ and evaluated at $x^\star$, says $f'(x^\star) = f'(x_k) +
+f''(x_k)(x^\star - x_k) + \tfrac12 f'''(\xi)(x^\star - x_k)^2$ for some $\xi$
+between them. The left side is $0$. Divide by $f''(x_k)$ and rearrange:
+\[
+  \underbrace{x_k - \frac{f'(x_k)}{f''(x_k)}}_{x_{k+1}} - x^\star
+  = \frac{f'''(\xi)}{2f''(x_k)}\,(x_k - x^\star)^2,
+\]
+that is, $e_{k+1} = \dfrac{f'''(\xi)}{2f''(x_k)}\,e_k^2$.
+If the error is $10^{-3}$, the next is about $10^{-6}$ times a constant: the
+exponent doubles. For $e^x - 2x$ the constant tends to $f'''(x^\star)/2f''(x^\star)
+= \tfrac12$, and you can check in the table that $9.0 \times 10^{-4} \approx
+\tfrac12(4.3 \times 10^{-2})^2$. This is called \emph{quadratic convergence},
+and it needs $f''(x^\star) > 0$: at a flat-bottomed minimum such as that of
+$x^4$, the constant blows up and Newton slows to a fixed factor per step
+(Exercise~\ref{exr:ch05-x4}). Gradient descent, by contrast, multiplies the
+error by a constant $1 - \eta f''(x^\star)$, which only adds a fixed number of
+digits per step.
+\end{whybox}
+
+\subsection{Why Newton doesn't train neural networks}
+
+One step on a quadratic, quadratic convergence on everything smooth: why
+does anyone use anything else? Four reasons, roughly in order of importance
+for machine learning.
+
+\emph{Memory.} The Hessian has $D^2$ entries. A modest network with a million
+parameters has a Hessian with $10^{12}$ entries, about four terabytes in
+single precision. For a model the size of GPT-3, with 175~billion parameters,
+the Hessian would have about $3 \times 10^{22}$ entries; at two bytes each,
+some sixty zettabytes, far beyond any computer ever built.
+
+\emph{Compute.} Solving $\mat{H}\vect{h} = -\vect{g}$ by elimination costs on
+the order of $D^3$ arithmetic operations (\seevol{1}{Chapter 4}), against
+about $D$ for a gradient step (once the gradient is known). For $D = 10^6$
+that's $10^{18}$ operations per step.
+
+\emph{Non-convexity.} Newton's step goes to the stationary point of the
+quadratic model, whatever kind it is. If $\mat{H}$ has a negative
+eigenvalue, the model is a saddle or a dome, and the step heads \emph{towards}
+its stationary point along that direction, which is uphill.
+
+\marginfig{ch05_saddle.pdf}{On $f = \tfrac12x^2 - \tfrac12y^2 + \tfrac14y^4$,
+Newton (gold) converges to the saddle at the cross; gradient descent (coral),
+from the same start, escapes to a minimum (star).}%
+\begin{pitfall}
+\textbf{Newton loves saddles.} Near a saddle, the quadratic model is a saddle
+too, and Newton jumps to its centre. On the function in the margin, started
+at $(1.2, 0.25)$, Newton's method converges to the saddle at the origin in a
+handful of steps, while gradient descent from the same start slides off the
+saddle into one of the two true minima. The loss landscapes of neural networks
+are thought to contain a great many saddle points (Chapter~\ref{ch:04}), so
+pure Newton is a poor fit for them. Practical second-order methods modify the Hessian to
+make it positive definite, for instance by adding a multiple of the identity,
+or flip the sign of steps along negative-curvature directions.
+\end{pitfall}
+
+\emph{Far from the minimum.} The quadratic model is only trustworthy nearby.
+Far away, a full Newton step can overshoot badly or even increase the loss.
+The standard fix is \emph{damped} Newton: use $-\mat{H}^{-1}\vect{g}$ as the
+direction, and choose the step length along it by backtracking
+(Section~\ref{sec:ch05-linesearch}). Near the minimum, the full step passes the
+test and quadratic convergence kicks in.
+
+Figure~\ref{fig:ch05-showdown} pits every method in this chapter against
+one another on a famous test problem, Howard Rosenbrock's ``banana'' function
+$f(x, y) = (1 - x)^2 + 100(y - x^2)^2$, whose minimum at $(1, 1)$ sits at the
+end of a long, curved, narrow valley. Its condition number at the minimum is
+about $2500$, and the valley bends, so no fixed coordinate change rounds it.
+Damped Newton reaches machine precision in $21$ steps. Gradient descent,
+after $2000$ steps, is still crawling along the valley. The momentum methods
+get there, in about $1400$ steps.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_showdown.pdf}
+  \caption{Every method of the chapter on the Rosenbrock function, from the
+  standard start $(-1.2, 1)$. The first-order methods all use $\eta = 0.001$,
+  and the momentum methods $\beta = 0.9$; Newton uses backtracking. (a)
+  Gradient descent (coral) and damped Newton (gold). (b) Heavy ball (blue)
+  and Nesterov (green), whose paths nearly coincide once they reach the
+  valley floor. (c) The loss against the step number, both on log scales.
+  Notice the gulf: Newton's curve plunges after twenty steps, the momentum
+  methods need over a thousand, and gradient descent is barely under way.}
+  \label{fig:ch05-showdown}
+\end{widefigure}
+
+\begin{inpractice}
+Newton's ideas survive at scale in cheaper forms. \emph{Quasi-Newton} methods
+such as BFGS (named after Broyden, Fletcher, Goldfarb and Shanno, who each
+published it in 1970) build up an approximation to $\mat{H}^{-1}$ from the
+changes in successive gradients, and the \emph{limited-memory} variant L-BFGS
+stores only the last few of those changes, so its memory is a small multiple
+of $D$. It's the default for medium-sized smooth problems such as logistic
+regression (it is the default solver for logistic regression in the
+scikit-learn library). Another trick is that
+the product $\mat{H}\vect{v}$ of the Hessian with a vector can be computed by
+automatic differentiation at the cost of a couple of gradients, without ever
+forming $\mat{H}$, which allows linear systems with $\mat{H}$ to be solved
+approximately by iterative methods. For deep networks, research methods such
+as K-FAC and Shampoo approximate the curvature in structured blocks. And the
+adaptive optimisers of Chapter~\ref{ch:07}, Adam above all, can be read as a
+very rough diagonal stand-in for Newton's per-direction learning rates.
+\end{inpractice}
+
+Step back and the chapter's methods form a ladder of trade-offs. Gradient
+descent and both momentum methods cost about the same per step, one gradient
+and a few vector operations, but need roughly $\kappa$ and $\sqrt\kappa$
+steps respectively per constant factor of improvement. Newton needs a
+handful of steps whatever $\kappa$ is, but each one costs a Hessian and a
+linear solve. Which rung is best depends on how large $D$ is and how badly
+conditioned the problem is; for modern neural networks, $D$ wins, and the
+cheap rungs are where the action is.
+
+\begin{keyidea}
+Newton's method jumps to the bottom of the local quadratic model,
+$\bm{\theta} \leftarrow \bm{\theta} - \mat{H}^{-1}\nabla f$. It is blind to
+the condition number and doubles the correct digits each step near a
+minimum, but it costs $D^2$ memory and $D^3$ compute and is attracted to
+saddles, so large-scale learning uses only cheap approximations of it.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch05-summary}
+
+Gradient descent is one line of code, and on a quadratic bowl it is one line
+of mathematics: the error is multiplied by $\mat{I} - \eta\mat{H}$ at every
+step, which in eigen-coordinates is one parabola per direction. The largest
+eigenvalue sets the cliff edge $2/\lambda_{\max}$; the condition number sets
+the pace and draws the zig-zag. Choosing the step size perfectly at every step
+(line search) does not cure the zig-zag, because the problem is the direction.
+Momentum changes the direction by remembering past steps and cuts the cost
+from $\kappa$ to $\sqrt\kappa$; Newton's method changes it by using the
+curvature and removes $\kappa$ altogether, at a price that large models
+cannot pay.
+
+\begin{recap}
+\begin{itemize}
+  \item You can state the gradient descent update, explain why its steps
+        shrink near a minimum even with a fixed learning rate, and implement
+        it in a few lines of NumPy.
+  \item You can solve gradient descent exactly on a parabola, $x_k = (1 -
+        \eta\lambda)^k x_0$, and name its five regimes.
+  \item You can derive the convergence condition $0 < \eta < 2/\lambda_{\max}$
+        on a quadratic bowl by changing to eigen-coordinates, and explain the
+        $2$ geometrically.
+  \item You can find the best fixed learning rate $2/(\lambda_{\min} +
+        \lambda_{\max})$ and its rate $(\kappa - 1)/(\kappa + 1)$, estimate
+        the number of steps as about $\kappa$ per constant factor, and
+        explain the zig-zag.
+  \item You can prove the sufficient-decrease inequality for $L$-smooth
+        functions, and use it to justify backtracking line search.
+  \item You can explain why exact line search turns at right angles and does
+        not beat the best fixed step in the worst case.
+  \item You can write the heavy-ball and Nesterov updates, analyse momentum on
+        a quadratic with the characteristic equation, and explain why its
+        rate depends on $\sqrt\kappa$.
+  \item You can derive Newton's method from the quadratic model, show that it
+        solves a quadratic in one step and that its errors square, and list
+        the reasons it isn't used to train large networks.
+\end{itemize}
+\end{recap}
+
+So far our knobs have been free to roam anywhere in $\R^D$. Many problems
+come with strings attached: probabilities must sum to one, a budget can't be
+exceeded, a weight vector must have unit length. Chapter~\ref{ch:06} asks how
+to descend when some directions are forbidden, and finds that the answer,
+Lagrange multipliers, is once again a statement about gradients and
+contours. Chapter~\ref{ch:07} then returns to gradient descent itself and
+adds the ingredient that every real training run has and this chapter
+ignored: noise.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)}
+  (a) A colleague's training run diverges at learning rate $0.01$ and
+  trains fine at $0.005$. Using Section~\ref{sec:ch05-bowl}, explain what is
+  likely happening in terms of the Hessian.
+  (b) Why doesn't choosing the best possible step size at every step (exact
+  line search) cure the zig-zagging of gradient descent in a narrow valley?
+  (c) Explain why momentum gives no benefit on a perfectly round bowl
+  ($\kappa = 1$).
+  (d) Give two reasons why Newton's method is not used to train a network
+  with a billion parameters.
+  \label{exr:ch05-words}
+
+  \item \easy Let $f(x) = 3x^2$.
+  (a) For which learning rates does gradient descent converge from every
+  starting point? Which learning rate is perfect?
+  (b) Starting from $x_0 = 1$ with $\eta = 0.3$, compute $x_1, x_2, x_3$, and
+  say which of the five regimes this is.
+  (c) Find a learning rate other than $\eta = 0.1$ that converges at exactly
+  the same speed as $\eta = 0.1$.
+  \label{exr:ch05-parabola}
+
+  \item \medium The In Practice box of Chapter~\ref{ch:04} centred the inputs
+  of the line fit, giving the Hessian $\mat{H} = \diag(2.5, 2)$.
+  (a) Find the largest learning rate for which gradient descent converges,
+  the best learning rate, and the best shrink factor.
+  (b) How many steps does the best learning rate need to shrink the error by
+  a factor $10^6$? Compare with the $98$ steps for the uncentred problem.
+  (c) Explain, in terms of the eigenvectors, why the centred problem doesn't
+  zig-zag diagonally across the $(w, b)$ plane.
+  \label{exr:ch05-centred}
+
+  \item \medium \emph{(Derivation.)} Exact line search on the quadratic bowl
+  \eqref{eq:ch05-bowl}.
+  (a) Starting from \eqref{eq:ch05-exact-step}, show that if the gradient
+  $\vect{g}_k$ happens to be an eigenvector of $\mat{H}$, the step lands
+  exactly on $\bm{\theta}^\star$.
+  (b) Show directly from the formula for $t_k$ that $\vect{g}_{k+1}\T
+  \vect{g}_k = 0$, using $\vect{g}_{k+1} = \vect{g}_k - t_k\mat{H}\vect{g}_k$.
+  (c) Verify the numbers in the text: from line A, $t_0 \approx 0.119$ and
+  $\bm{\theta}_1 \approx (1.725, 0.833)$.
+  \label{exr:ch05-exact}
+
+  \item \medium \emph{(Derivation.)} Let $f$ be bounded below by $f_{\inf}$ and
+  have all Hessian eigenvalues in $[-L, L]$ everywhere. Run gradient descent
+  with $\eta = 1/L$.
+  (a) Using Theorem~\ref{thm:ch05-descent}, show that
+  $\sum_{k=0}^{K-1}\norm{\nabla f(\bm{\theta}_k)}^2 \le 2L\bigl(f(\bm{\theta}_0)
+  - f_{\inf}\bigr)$.
+  (b) Deduce that the smallest gradient norm among the first $K$ steps is at
+  most $\sqrt{2L(f(\bm{\theta}_0) - f_{\inf})/K}$.
+  (c) This holds even for non-convex $f$, such as a neural network's loss.
+  What does it guarantee, and what does it \emph{not} guarantee?
+  \label{exr:ch05-nonconvex}
+
+  \item \medium Momentum on one eigen-direction.
+  (a) Show that the velocity form \eqref{eq:ch05-heavy-ball} and the one-line
+  form \eqref{eq:ch05-heavy-ball-2} produce the same iterates.
+  (b) Show that if $\eta\lambda > 2(1 + \beta)$, the heavy ball diverges in
+  that direction. (\emph{Hint:} evaluate the characteristic polynomial
+  $p(r) = r^2 - sr + \beta$ at $r = -1$, and remember that $p(r) \to +\infty$
+  as $r \to -\infty$.)
+  (c) For a bowl with $\lambda_{\max} = 1$ and $\lambda_{\min} = 0.01$, find the
+  tuned $\eta$ and $\beta$ from \eqref{eq:ch05-hb-tuning}, and compare the
+  shrink factor and the steps needed for a $10^6$ reduction with those of the
+  best plain gradient descent.
+  \label{exr:ch05-hb}
+
+  \item \hard \emph{(Derivation.)} Nesterov's method on a quadratic.
+  (a) Show that \eqref{eq:ch05-nesterov} can be written as
+  $\bm{\theta}_{k+1} = \vect{y}_k - \eta\nabla f(\vect{y}_k)$ with
+  $\vect{y}_k = \bm{\theta}_k + \beta(\bm{\theta}_k - \bm{\theta}_{k-1})$.
+  (b) On the bowl \eqref{eq:ch05-bowl}, show that one eigen-direction with
+  curvature $\lambda$ obeys $e_{k+1} = (1 - \eta\lambda)\bigl((1 + \beta)e_k -
+  \beta e_{k-1}\bigr)$.
+  (c) Take $\eta = 1/\lambda_{\max}$. What happens to the steepest direction?
+  (d) Take also $\beta = (\sqrt\kappa - 1)/(\sqrt\kappa + 1)$, and consider the
+  gentlest direction, where $a = 1 - \eta\lambda_{\min} = 1 - 1/\kappa$. Show
+  that the characteristic equation $r^2 - (1 + \beta)a\,r + \beta a = 0$ has a
+  repeated root, and that it equals $1 - 1/\sqrt\kappa$.
+  \label{exr:ch05-nesterov}
+
+  \item \medium \emph{(Coding.)} Write a NumPy function that runs gradient
+  descent and the heavy ball on the line-fitting loss from $\bm{\theta}_0 =
+  (0, 0)$ and returns the number of steps until $\norm{\bm{\theta}_k -
+  \bm{\theta}^\star} < 10^{-6}\norm{\bm{\theta}_0 - \bm{\theta}^\star}$. Use
+  the best fixed learning rate for gradient descent, and the tuning
+  \eqref{eq:ch05-hb-tuning} for the heavy ball. Compare with the predictions
+  in Example~\ref{ex:ch05-hb-numbers}.
+  \label{exr:ch05-code}
+
+  \item \hard \emph{(Derivation.)} Suppose we reparametrise, $\bm{\theta} =
+  \mat{A}\bm{\phi}$ for an invertible matrix $\mat{A} \in \R^{D\times D}$, and
+  define $g(\bm{\phi}) = f(\mat{A}\bm{\phi})$.
+  (a) Using the chain rule (Chapter~\ref{ch:03}), show that $\nabla g(\bm{\phi})
+  = \mat{A}\T\nabla f(\mat{A}\bm{\phi})$ and that the Hessian of $g$ is
+  $\mat{A}\T\mat{H}_f\mat{A}$.
+  (b) Show that a Newton step on $g$ from $\bm{\phi}$, mapped back by
+  $\mat{A}$, equals a Newton step on $f$ from $\mat{A}\bm{\phi}$. (Newton is
+  \emph{affine invariant}.)
+  (c) Show that the same is not true of gradient descent, unless
+  $\mat{A}\mat{A}\T = \mat{I}$. What does this say about why centring inputs
+  helps gradient descent but would not help Newton?
+  \label{exr:ch05-affine}
+
+  \item \medium Apply Newton's method to $f(x) = x^4$, whose minimum is at
+  $0$.
+  (a) Show that the iteration is $x_{k+1} = \tfrac23 x_k$.
+  (b) How many steps are needed to go from $x_0 = 1$ to $\abs{x_k} <
+  10^{-6}$? Why is this not quadratic convergence, and which assumption of
+  the Wait-why box on digits doubling fails?
+  \label{exr:ch05-x4}
+\end{exlist}

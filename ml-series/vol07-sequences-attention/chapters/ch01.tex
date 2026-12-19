@@ -1,0 +1,1376 @@
+% ============================================================
+% Volume 7, Chapter 1 — Words as Vectors
+% Figures: figures/src/ch01_*.py (matplotlib; ch01_corpus.py is the shared
+% synthetic corpus + SGNS trainer); three TikZ diagrams inline (lookup,
+% sliding window, skip-gram architecture).
+% ============================================================
+\epigraph{You shall know a word by the company it keeps.}{J.\,R.\ Firth, \emph{A Synopsis of Linguistic Theory, 1930--1955}, 1957}
+\chapter{Words as Vectors}\label{ch:01}
+
+\begin{bridge}
+You can build and train neural networks (Volume~5), and back in
+\seevol{1}{Chapter 1} you met the idea of an \emph{embedding}: a list of
+numbers for each word, arranged so that similar words sit close together. That
+chapter promised we would one day build embeddings from scratch. This is the
+day. We'll learn how raw, unlabelled text can be turned into word vectors whose
+geometry carries meaning, first by counting and then by prediction, and we'll
+discover that the two roads lead to the same place.
+\end{bridge}
+
+Here is a short story about a drink you have never heard of. \emph{She poured
+herself a glass of florp. The florp was cold and a little fizzy. Too much florp
+before bed keeps you awake.} What is florp? You can't be sure, but you'd bet it
+is something like cola or iced coffee, and you'd bet heavily against it being
+a kind of tree or a unit of length. Nobody gave you a definition. You worked it
+out from the company the word kept: \emph{glass of}, \emph{poured},
+\emph{cold}, \emph{fizzy}, \emph{keeps you awake}.
+
+A computer reading text starts out far worse off than you did with florp.
+To a machine, every word is florp. ``Cat'' is not a furry animal; it is
+symbol number 3{,}852 in a list, and ``dog'' is symbol number 1{,}207, and
+nothing about those two numbers says that the animals they name have anything in
+common. Yet the systems you use every day plainly do know that cats and dogs
+are alike. A search engine that finds ``cheap flights'' when you typed
+``inexpensive airfare'', a spam filter that catches a message it has never seen
+before, the language model behind ChatGPT: each of them begins by turning
+every word (or piece of a word) into a vector whose position encodes something
+like meaning.
+
+This chapter is about where those vectors come from. The surprise is that you
+need nothing but a large pile of ordinary text: no dictionary, no labels, just
+the florp trick, applied billions of times. We'll do it two ways: by \emph{counting} which words appear
+near which (Section~\ref{sec:ch01-counting}), and by training a tiny neural
+network to \emph{predict} a word's neighbours, the famous word2vec
+(Sections~\ref{sec:ch01-skipgram} and~\ref{sec:ch01-negsampling}). Then we'll
+prove that the second method is secretly doing the first
+(Section~\ref{sec:ch01-same}), and finish by asking what the resulting geometry
+really holds, including some things we might wish it didn't
+(Section~\ref{sec:ch01-geometry}).
+
+% ------------------------------------------------------------
+\section{Symbols have no geometry}\label{sec:ch01-symbols}
+
+Before we can do anything clever, we need a way to feed a word into a neural
+network at all. Networks eat vectors. Words are symbols. Something has to give.
+
+\subsection{One-hot vectors, again}
+
+Fix a \emph{vocabulary} $\mathcal{V}$, the set of all word types we care
+about, and number its members $1, 2, \dots, |\mathcal{V}|$. (A real vocabulary
+has tens of thousands to millions of entries; ours will be tiny.) The
+\emph{one-hot} vector for word number $i$ is the vector
+$\vect{x}_i \in \R^{|\mathcal{V}|}$ with a 1 in position $i$ and 0 everywhere
+else. You met these in \seevol{1}{Chapter 1}, where we noticed their fatal flaw:
+any two different one-hot vectors are exactly $\sqrt2$ apart, and their dot
+product is exactly zero. The representation knows that ``cat'' and ``dog'' are
+different words and has no opinion whatsoever about whether they are
+\emph{similar} words.
+
+That flaw is not just aesthetic. Watch what it does to learning. Suppose we
+train a sentiment classifier on movie reviews, feeding in one-hot words. Its
+first layer is a weight matrix, and each word's one-hot input touches exactly
+one column of it. If the training reviews contain ``terrific'' many times but
+never ``superb'', the column for ``superb'' never receives a single gradient
+update. At test time, a glowing review full of ``superb'' looks to the network
+like a review full of nothing. Everything it learned about ``terrific'' is
+locked away in a column that ``superb'' can't reach.
+
+\subsection{The embedding matrix is a lookup table}
+
+The fix is to give every word a short, dense vector, say $d = 300$ numbers,
+and to let words that behave alike share similar vectors. Stack these vectors
+as the rows of an \emph{embedding matrix} $\mat{E} \in \R^{|\mathcal{V}| \times d}$.
+Then getting word $i$'s vector out of the matrix is a matrix product with its
+one-hot vector:
+\begin{equation}\label{eq:ch01-lookup}
+  \vect{e}_i\T = \vect{x}_i\T \mat{E} ,
+\end{equation}
+because multiplying a row vector of all zeros except a 1 in position $i$ by
+$\mat{E}$ adds up ``0 times every row, except 1 times row $i$''
+(Figure~\ref{fig:ch01-lookup}). That is the row view of a matrix product from
+\seevol{1}{Chapter 3}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  cell/.style={draw=black!25, minimum width=5.2mm, minimum height=4.6mm,
+               inner sep=0pt, font=\scriptsize},
+  hot/.style={cell, fill=accent!70, text=white},
+  erow/.style={draw=black!25, minimum width=21mm, minimum height=4.6mm,
+               inner sep=0pt, fill=black!3},
+  ehot/.style={erow, fill=accent!18, draw=accent},
+  lab/.style={font=\footnotesize\itshape, text=black!65}]
+  % one-hot row vector
+  \foreach \v [count=\i] in {0,0,1,0,0,0} {
+    \ifnum\i=3 \node[hot] (x\i) at (0.52*\i,0) {\v};
+    \else \node[cell] (x\i) at (0.52*\i,0) {\v}; \fi }
+  \node[lab, above=1pt of x3] {cat};
+  \node[font=\small, below=3mm of x3, xshift=1.3mm] {$\vect{x}_{\text{cat}}\T \in \R^{1\times|\mathcal{V}|}$};
+  \node[font=\large] at (3.65,0) {$\times$};
+  % embedding matrix
+  \foreach \w [count=\i] in {the,a,cat,dog,car,king} {
+    \ifnum\i=3 \node[ehot] (e\i) at (6.0,{1.38-0.46*\i}) {};
+    \else \node[erow] (e\i) at (6.0,{1.38-0.46*\i}) {}; \fi
+    \node[lab, anchor=east] at ($(e\i.west)+(-0.05,0)$) {\w}; }
+  \foreach \i in {1,...,6} \foreach \k in {1,2,3} {
+    \draw[black!15] ($(e\i.south west)!{\k/4}!(e\i.south east)$) -- ($(e\i.north west)!{\k/4}!(e\i.north east)$); }
+  \node[font=\small, below=2.5mm of e6] {$\mat{E} \in \R^{|\mathcal{V}| \times d}$};
+  \node[font=\large] at (7.65,0) {$=$};
+  % result
+  \node[ehot] (r) at (9.15,0) {};
+  \foreach \k in {1,2,3} \draw[accent!40] ($(r.south west)!{\k/4}!(r.south east)$) -- ($(r.north west)!{\k/4}!(r.north east)$);
+  \node[font=\small, below=3mm of r] {$\vect{e}_{\text{cat}}\T \in \R^{1\times d}$};
+  \draw[lmarrow, accent!60, densely dashed] (e3.east) to[out=0, in=180] (r.west);
+\end{tikzpicture}
+\caption{Multiplying a one-hot row vector by the embedding matrix just copies
+out one row. The 1 in position ``cat'' selects the row labelled ``cat''
+(highlighted); every other row is multiplied by 0 and vanishes. The matrix
+has one row per word in the vocabulary and $d$ columns, one per embedding
+dimension (drawn here as $d=4$).}
+\label{fig:ch01-lookup}
+\end{figure}
+
+\begin{whybox}{If multiplying by a one-hot vector only copies a row, why talk about matrices at all?}
+In code, nobody does the multiplication: it would waste $|\mathcal{V}| \times
+d$ multiply-adds to produce one row. Libraries implement an ``embedding
+layer'' as an array lookup, \texttt{E[i]}. But thinking of it as the product
+$\vect{x}_i\T\mat{E}$ tells us two useful things for free.
+
+First, an embedding layer is an ordinary linear layer whose inputs happen to be
+one-hot, so everything from Volume~5 applies: it is trained by backpropagation
+like any other weight matrix. Second, it tells us what the gradient looks like.
+The derivative of $\vect{x}_i\T\mat{E}$ with respect to $\mat{E}$ is zero in
+every row except row $i$, so an update touches only the rows of the words that
+actually appeared in the current example. That is why embedding tables with
+millions of rows can be trained efficiently: each step edits a handful of rows
+and leaves the rest alone.
+\end{whybox}
+
+So the question is not \emph{how} to store word vectors; a matrix does that.
+The question is how to choose the numbers in it so that ``superb'' lands next to
+``terrific''. One option is to hire linguists: the WordNet project, begun at
+Princeton in the mid-1980s, hand-built a vast network of English words linked
+by relations like \emph{synonym} and \emph{is-a-kind-of}. It is a magnificent
+resource, and permanently out of date, since no committee can keep up with every
+new product name and slang term in every language. We want the data to choose
+the coordinates.
+
+% ------------------------------------------------------------
+\section{Counting the company words keep}\label{sec:ch01-counting}
+
+The florp story already contains the principle we need. It has a name.
+
+\begin{history}{Harris, Firth, and the distributional hypothesis (1950s)}
+In a 1954 paper titled ``Distributional Structure'', the American linguist
+Zellig Harris argued that words which occur in similar environments tend to
+have similar meanings, and that this similarity of distribution could be
+studied with the same rigour as anything else in linguistics. Three years later
+the British linguist J.\,R.\ Firth gave the idea its memorable slogan, the one
+at the top of this chapter. Around the same time, the philosopher Ludwig
+Wittgenstein had argued that the meaning of a word lies in how it is used.
+
+For decades this \emph{distributional hypothesis} was a linguist's principle
+rather than an engineer's tool: you need a lot of text and a lot of arithmetic
+to exploit it. Both arrived with digital text and cheap computing, and today it
+is the foundation under every learned word representation in this volume.
+\end{history}
+
+\subsection{A co-occurrence matrix}
+
+Let's turn ``the company a word keeps'' into numbers. Slide a \emph{window}
+over the text: for each word occurrence (call it the \emph{centre word}), the
+words within $m$ positions on either side are its \emph{context words}. Count,
+for every pair $(w, c)$, how many times $c$ appeared in the window around $w$.
+Call that count $X_{wc}$. The counts form the \emph{co-occurrence matrix}
+$\mat{X} \in \R^{|\mathcal{V}| \times |\mathcal{V}|}$: row $w$ is word $w$'s
+``company profile''.
+
+\begin{example}{Counting by hand}{ch01-counting}
+Take a four-sentence corpus and a window of $m=1$ (just the immediate
+neighbours, not crossing sentence boundaries):
+\begin{center}
+\emph{I drink hot tea.} \qquad \emph{I drink hot coffee.}\\
+\emph{I walk my dog.} \qquad \emph{My dog likes tea.}
+\end{center}
+(We ignore capitals and punctuation.) ``Tea'' occurs twice: once next to
+``hot'', once next to ``likes''. ``Coffee'' occurs once, next to ``hot''.
+``Dog'' occurs twice, next to ``my'' both times, and once next to ``likes''.
+So the three rows, restricted to the columns that are not all zero, are
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+ & hot & likes & my \\
+\midrule
+tea    & 1 & 1 & 0 \\
+coffee & 1 & 0 & 0 \\
+dog    & 0 & 1 & 2 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Using cosine similarity (\seevol{1}{Chapter 2}),
+$\cos(\text{tea}, \text{coffee}) = \frac{1}{\sqrt2 \cdot 1} \approx 0.71$,
+$\cos(\text{tea}, \text{dog}) = \frac{1}{\sqrt2\cdot\sqrt5} \approx 0.32$,
+and $\cos(\text{coffee}, \text{dog}) = 0$. Tea is judged more like coffee than
+like a dog, from four sentences and no definitions.
+\end{example}
+
+Notice that the matrix is symmetric: if $c$ is within $m$ words of $w$, then
+$w$ is within $m$ words of $c$, so $X_{wc} = X_{cw}$.
+
+Four sentences can't teach much, and in this book we have no internet to
+download a few billion words of real text. So for the rest of the chapter we
+use a \emph{synthetic} corpus, generated by a small random grammar that we
+wrote for the purpose: 30{,}000 short ``sentences'', 220{,}960 words in all,
+over a vocabulary of 120 word types. A typical sentence reads like a telegram
+from a distracted robot (\emph{the king in crown he reads}), but the grammar
+gives words realistic families: people, animals, foods, vehicles, occupations,
+plus function words such as \emph{the} and \emph{a}, and one word, \emph{bank},
+used in two senses. Every result below that mentions ``the corpus'' was
+computed on this synthetic text, with a window of $m=4$; real text is messier
+but behaves the same way.
+
+\subsection{The trouble with raw counts}
+
+Figure~\ref{fig:ch01-cooc}(a) shows a slice of the corpus's co-occurrence
+matrix. The first thing that jumps out is not meaning at all: it's the column
+for \emph{the}. Every noun appears next to \emph{the} constantly, so every row
+has a huge entry in that column, and that one column dominates any cosine
+similarity. In the full matrix, the raw-count rows for \emph{king} and
+\emph{cat} have a cosine similarity of $0.70$, almost entirely because both
+words keep company with \emph{the}.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch01_cooc.pdf}
+  \caption{A slice of the co-occurrence matrix of the synthetic corpus
+  (window $m=4$), before and after reweighting. (a) Raw counts $X_{wc}$:
+  the column for \emph{the} swamps everything, because every noun appears next
+  to it. (b) Positive PMI: the frequent, uninformative columns fade to almost
+  nothing and the informative ones light up, such as \emph{crown} and
+  \emph{palace} for the royals, \emph{he} for king and man, \emph{she} for queen
+  and woman, \emph{fur} and \emph{pet} for cat and dog.}
+  \label{fig:ch01-cooc}
+\end{widefigure}
+
+What we want to know is not ``how often does $c$ appear near $w$?'' but ``does
+$c$ appear near $w$ \emph{more often than we'd expect by chance}?'' The word
+\emph{the} appears near everything, so seeing it near \emph{king} tells us
+little. The word \emph{crown} appears near few things, so seeing it near
+\emph{king} tells us a lot. Probability theory has exactly the tool for
+``more than chance'': compare the joint probability with what independence
+would predict (\seevol{3}{Chapter 1}).
+
+\begin{definition}{Pointwise mutual information}{ch01-pmi}
+Let $|\mathcal{D}| = \sum_{w,c} X_{wc}$ be the total number of (centre,
+context) pairs, and let $X_w = \sum_c X_{wc}$ and $X_c = \sum_w X_{wc}$ be the
+row and column totals. Estimate the probabilities of a pair and of each word
+by their frequencies,
+\[
+  p(w,c) = \frac{X_{wc}}{|\mathcal{D}|}, \qquad
+  p(w) = \frac{X_w}{|\mathcal{D}|}, \qquad
+  p(c) = \frac{X_c}{|\mathcal{D}|}.
+\]
+The \emph{pointwise mutual information} of $w$ and $c$ is
+\begin{equation}\label{eq:ch01-pmi}
+  \operatorname{PMI}(w,c) = \log \frac{p(w,c)}{p(w)\,p(c)}
+  = \log \frac{X_{wc}\,|\mathcal{D}|}{X_w\,X_c}.
+\end{equation}
+The \emph{positive} PMI is $\operatorname{PPMI}(w,c) = \max\bigl(0,
+\operatorname{PMI}(w,c)\bigr)$. We use natural logarithms throughout.
+\end{definition}
+
+Read the fraction inside the log as a ratio of ``what happened'' to ``what
+independence predicts''. If $w$ and $c$ were independent, $p(w,c)$ would equal
+$p(w)p(c)$, the ratio would be 1 and the PMI would be $\log 1 = 0$. A positive
+PMI means the pair turns up together more often than chance; a negative PMI
+means less often. The second form in~\eqref{eq:ch01-pmi} comes from
+substituting the three estimates: the $|\mathcal{D}|$ in the numerator's
+denominator cancels against the $|\mathcal{D}|^2$ in the denominator's, leaving
+one $|\mathcal{D}|$ on top.\sidenote{PMI is the quantity whose average over all
+pairs, weighted by $p(w,c)$, is the mutual information of
+\seevol{3}{Chapter 7}. ``Pointwise'' means one pair at a time. Kenneth Church
+and Patrick Hanks brought it into computational linguistics in 1990.}
+
+\begin{example}{PMI of king with crown and with the}{ch01-pmi}
+In the corpus there are $|\mathcal{D}| = 1{,}167{,}680$ pairs. The row total
+for \emph{king} is $X_{\text{king}} = 6{,}470$. For the context \emph{crown}:
+$X_{\text{king,crown}} = 221$ and $X_{\text{crown}} = 9{,}434$, so
+\[
+  \operatorname{PMI}(\text{king},\text{crown})
+  = \log\frac{221 \times 1{,}167{,}680}{6{,}470 \times 9{,}434}
+  = \log 4.23 \approx 1.44 .
+\]
+For the context \emph{the}: $X_{\text{king,the}} = 1{,}556$, seven times more
+than with \emph{crown}, but $X_{\text{the}} = 166{,}093$, so
+\[
+  \operatorname{PMI}(\text{king},\text{the})
+  = \log\frac{1{,}556 \times 1{,}167{,}680}{6{,}470 \times 166{,}093}
+  = \log 1.69 \approx 0.53 .
+\]
+Seven times the count, well under half the PMI. Crown is a far more telling
+neighbour.
+\end{example}
+
+Why clip negative values to zero? Two reasons. Many pairs never occur at all
+($X_{wc} = 0$), and their PMI is $\log 0 = -\infty$, which no similarity
+computation can digest. And even finite negative PMIs are statistically flimsy:
+to be confident that two words appear together \emph{less} than chance, you need
+to have seen both of them a great many times. PPMI keeps the reliable,
+positive evidence and throws away the rest. Figure~\ref{fig:ch01-cooc}(b) shows
+the effect; after the switch, the cosine similarity of the \emph{king} and
+\emph{cat} rows drops from $0.70$ to $0.015$.
+
+\subsection{Compressing the counts with the SVD}
+
+The PPMI rows already work as word vectors, but they are awkward ones: as long
+as the vocabulary (hundreds of thousands of entries for real text) and mostly
+zeros. The singular value decomposition of \seevol{1}{Chapter 6} offers a way to
+squeeze them. Write the PPMI matrix as $\mat{M} = \mat{U}_M \mat{\Sigma}
+\mat{V}_M\T$, keep only the $d$ largest singular values and their singular
+vectors, and use the rows of
+\begin{equation}\label{eq:ch01-svd}
+  \mat{W} = \mat{U}_{M,d}\,\mat{\Sigma}_d \;\in\; \R^{|\mathcal{V}| \times d}
+\end{equation}
+as $d$-dimensional word vectors. By the Eckart--Young theorem, $\mat{W}
+\mat{V}_{M,d}\T$ is the best rank-$d$ approximation of $\mat{M}$ in the
+least-squares sense, so these short vectors retain as much of the PPMI matrix
+as any $d$ numbers per word can.\sidenote{Variants scale by
+$\mat{\Sigma}_d^{1/2}$ or drop $\mat{\Sigma}_d$ entirely, and some work better
+on benchmarks. The choice is a hyperparameter, not a law.} This recipe,
+applied to word-by-document counts rather than word-by-word counts, is
+\emph{latent semantic analysis}, introduced by Scott Deerwester and colleagues in
+1990 for information retrieval.
+
+Figure~\ref{fig:ch01-svd} shows what happens on our corpus with $d = 16$. The
+singular values fall off quickly, and the 16-dimensional vectors arrange
+themselves into clean families. Inside the ``people'' block there is even finer
+structure: \emph{king} is most similar to \emph{prince}, \emph{queen} to
+\emph{princess}.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch01_svd.pdf}
+  \caption{Word vectors by counting and compressing (synthetic corpus).
+  (a) The singular values of the $120 \times 120$ PPMI matrix decay quickly; we
+  keep the first 16. (b) Cosine similarities between the resulting 16-number
+  word vectors, with word labels coloured by family. Notice the bright blocks
+  along the diagonal (each family is internally similar) and the near-zero
+  similarity between families. Inside the people block, the brightest
+  off-diagonal cells pair words that share two of their three attributes,
+  such as king and prince (both male and royal).}
+  \label{fig:ch01-svd}
+\end{widefigure}
+
+\begin{whybox}{Why does throwing away dimensions make the vectors better, not worse?}
+It feels as though compressing must lose information, and it does: but much of
+what it loses is noise, and what it keeps is the shared structure. Consider two
+words that never appear in the same contexts as each other but both appear with
+words that \emph{do} overlap: \emph{superb} next to \emph{acting} and
+\emph{plot}, \emph{terrific} next to \emph{cast} and \emph{script}. In the raw
+PPMI rows their dot product is zero, because they have no context word in common.
+But \emph{acting}, \emph{plot}, \emph{cast} and \emph{script} share contexts with
+each other, so they line up along the same few singular directions. A rank-$d$
+approximation is forced to describe every row using only those $d$ shared
+directions, and both \emph{superb} and \emph{terrific} get described as ``lots of
+the movie-review direction''. The compression creates similarity from
+\emph{second-order} evidence: words with similar neighbours' neighbours.
+(There is also a blunt practical reason: for a million-word vocabulary,
+$|\mathcal{V}|\times|\mathcal{V}|$ is a trillion entries and
+$|\mathcal{V}| \times 300$ is 300 million.)
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Predicting the neighbours: skip-gram}\label{sec:ch01-skipgram}
+
+Counting and factorising works, and through the 1990s and 2000s it was the
+standard way to build word vectors. But it has a scaling problem: you must
+build the giant co-occurrence matrix before you can do anything, and the SVD of
+a matrix with millions of rows is expensive. In 2013 a very different recipe
+appeared, and swept the field within months.
+
+\begin{history}{word2vec (2013)}
+In 2013 Tom\'a\v{s} Mikolov and colleagues at Google published two papers:
+\emph{Efficient Estimation of Word Representations in Vector Space} (with Kai
+Chen, Greg Corrado and Jeffrey Dean) and \emph{Distributed Representations of
+Words and Phrases and their Compositionality} (adding Ilya Sutskever). Together
+they described two very simple models, \emph{skip-gram} and \emph{continuous
+bag-of-words}, and the tricks that made them fast, and they released the code as
+a small open-source tool called \texttt{word2vec}.
+
+The ideas had roots: Yoshua Bengio's group had learned word vectors inside a
+neural language model in 2003 (Chapter~\ref{ch:02}), and Ronan Collobert and
+Jason Weston had shown in 2008 that learned word vectors helped many language
+tasks at once. What word2vec added was speed: stripped down to almost nothing,
+it could chew through billions of words on ordinary machines, and its king
+$-$ man $+$ woman $\approx$ queen demonstration made ``word embedding'' a
+household term.
+\end{history}
+
+\subsection{The prediction task}
+
+The new idea is to stop counting and start \emph{predicting}. Slide the same
+window over the text, but instead of tallying pairs, treat each (centre,
+context) pair as a training example for a classifier: given the centre word,
+predict which word appears in its context. Figure~\ref{fig:ch01-window} shows the
+pairs the window generates. Nobody cares about this classifier's predictions;
+the network is a pretext. What we want is the word vectors it must invent to
+make good predictions.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  tok/.style={draw=black!25, rounded corners=2pt, minimum height=6mm,
+              inner xsep=3pt, font=\small\sffamily, fill=white},
+  ctx/.style={tok, draw=accent!60, fill=accent!8},
+  cen/.style={tok, draw=accent, fill=accent!75, text=white, font=\small\sffamily\bfseries},
+  pair/.style={font=\footnotesize\sffamily, text=black!75}]
+  \node[tok] (t1) {the};
+  \node[tok, right=1.5mm of t1] (t2) {king};
+  \node[ctx, right=1.5mm of t2] (t3) {wears};
+  \node[ctx, right=1.5mm of t3] (t4) {the};
+  \node[cen, right=1.5mm of t4] (t5) {crown};
+  \node[ctx, right=1.5mm of t5] (t6) {in};
+  \node[ctx, right=1.5mm of t6] (t7) {the};
+  \node[tok, right=1.5mm of t7] (t8) {palace};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, accent!70!black]
+    ($(t3.south west)+(0,-0.08)$) -- ($(t4.south east)+(0,-0.08)$)
+    node[midway, below=4pt, font=\footnotesize] {$m=2$ before};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, accent!70!black]
+    ($(t6.south west)+(0,-0.08)$) -- ($(t7.south east)+(0,-0.08)$)
+    node[midway, below=4pt, font=\footnotesize] {$m=2$ after};
+  \node[font=\footnotesize, text=accent!70!black, above=1.5mm of t5] {centre word $w_t$};
+  % generated pairs
+  \node[pair, anchor=west] (p) at ($(t1.west)+(0,-1.55)$)
+    {training pairs:\quad (crown, wears)\quad (crown, the)\quad (crown, in)\quad (crown, the)};
+  \node[pair, anchor=west, text=black!50] at ($(p.west)+(0,-0.5)$)
+    {next step: centre moves to \emph{in}, giving (in, the), (in, crown), (in, the), (in, palace)};
+\end{tikzpicture}
+\caption{The skip-gram window. Each word in turn becomes the centre (dark);
+each word within $m$ positions of it (light) becomes a context, and every
+(centre, context) combination is one training example. Notice that frequent
+pairs, like (crown, the), are generated many times: the counts of
+Section~\ref{sec:ch01-counting} are hiding in the training data.}
+\label{fig:ch01-window}
+\end{figure}
+
+\subsection{The model}
+
+Give every word \emph{two} vectors, both in $\R^d$: a \emph{centre} vector
+$\vect{v}_w$, used when the word is the centre, and a \emph{context} vector
+$\vect{u}_c$, used when it is a context. Stack them as rows of two matrices
+$\mat{V}, \mat{U} \in \R^{|\mathcal{V}| \times d}$. The model's guess for how
+likely $c$ is to appear near $w$ is a softmax over dot products:
+
+\begin{definition}{Skip-gram model}{ch01-skipgram}
+For a centre word $w$ and any word $c \in \mathcal{V}$,
+\begin{equation}\label{eq:ch01-skipgram}
+  p(c \given w) = \frac{\exp(\vect{u}_c\T \vect{v}_w)}
+  {\sum_{c' \in \mathcal{V}} \exp(\vect{u}_{c'}\T \vect{v}_w)} .
+\end{equation}
+Given a corpus $w_1, w_2, \dots, w_T$ and window size $m$, training maximises the
+log-likelihood of all the observed pairs,
+\begin{equation}\label{eq:ch01-sg-objective}
+  \ell(\mat{V}, \mat{U}) = \sum_{t=1}^{T} \sum_{\substack{-m \le j \le m\\ j \neq 0}}
+  \log p(w_{t+j} \given w_t),
+\end{equation}
+with the inner sum skipping positions that fall outside the text.
+\end{definition}
+
+If you squint, this is the softmax regression of \seevol{4}{Chapter 4} with a
+twist. There, the input $\vect{x}$ was a fixed feature vector and each class $c$
+had a weight vector; the score for class $c$ was a dot product. Here the
+``classes'' are the $|\mathcal{V}|$ possible context words, their weight vectors
+are the rows $\vect{u}_c$, and the ``input features'' $\vect{v}_w$ are
+\emph{also learned}. Maximising~\eqref{eq:ch01-sg-objective} is the same as
+minimising the cross-entropy between the model's predicted context distribution
+and the observed contexts. Figure~\ref{fig:ch01-skipgram} draws the model as a
+network: a one-hot input, an embedding lookup with no nonlinearity, a linear
+layer, and a softmax. That is the whole thing.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  vec/.style={draw=black!35, minimum width=4.2mm, inner sep=0pt, fill=black!3},
+  hot/.style={fill=accent!70},
+  lab/.style={font=\footnotesize, align=center},
+  op/.style={lmnode, font=\footnotesize\sffamily}]
+  % one-hot input (tall)
+  \foreach \i in {0,...,9} {
+    \ifnum\i=3 \node[vec, hot, minimum height=3.2mm] (x\i) at (0,{1.45-0.32*\i}) {};
+    \else \node[vec, minimum height=3.2mm] (x\i) at (0,{1.45-0.32*\i}) {}; \fi }
+  \node[lab, below=1mm of x9] {one-hot $\vect{x}_w$\\ $|\mathcal{V}|$ entries};
+  % centre vector (short)
+  \foreach \i in {0,...,3} \node[vec, minimum height=3.2mm, fill=lmblue!25] (v\i) at (2.6,{0.48-0.32*\i}) {};
+  \node[lab, below=1mm of v3] {centre vector\\ $\vect{v}_w$, $d$ entries};
+  % scores (tall)
+  \foreach \i in {0,...,9} \node[vec, minimum height=3.2mm, fill=lmpurple!15] (s\i) at (5.4,{1.45-0.32*\i}) {};
+  \node[lab, below=1mm of s9] {scores\\ $\vect{u}_{c}\T\vect{v}_w$ for every $c$};
+  % probabilities
+  \foreach \i/\h in {0/0.9,1/2.2,2/0.5,3/0.3,4/1.6,5/0.4,6/0.2,7/1.1,8/0.3,9/0.6} {
+    \fill[accent!65] (8.0,{1.45-0.32*\i-0.12}) rectangle ++({0.42*\h},0.24); }
+  \foreach \i in {0,...,9} \node[inner sep=0pt, minimum height=3.2mm] (p\i) at (8.0,{1.45-0.32*\i}) {};
+  \draw[black!40] (8.0,1.65) -- (8.0,-1.62);
+  \node[lab, anchor=north] at (8.45,-1.75) {$p(c \given w)$\\ sums to 1};
+  % arrows
+  \draw[lmarrow] (0.35,0) -- node[above, font=\footnotesize] {look up} node[below, font=\footnotesize] {row $w$ of $\mat{V}$} (2.2,0);
+  \draw[lmarrow] (3.0,0) -- node[above, font=\footnotesize] {multiply} node[below, font=\footnotesize] {by $\mat{U}$} (5.0,0);
+  \draw[lmarrow] (5.8,0) -- node[above, font=\footnotesize] {softmax} (7.85,0);
+\end{tikzpicture}
+\caption{The skip-gram model as a network. The centre word's one-hot vector
+selects its row of $\mat{V}$ (no nonlinearity), the context matrix $\mat{U}$
+turns that into one score per vocabulary word, and a softmax turns scores into a
+probability distribution over possible context words. Notice the shapes: the
+middle is narrow ($d$ numbers, typically a few hundred) and the two ends are as
+wide as the vocabulary.}
+\label{fig:ch01-skipgram}
+\end{figure}
+
+\subsection{The gradient: pull towards the truth, push away from the guess}
+
+To train by gradient ascent we need the derivative of one term of
+\eqref{eq:ch01-sg-objective}, $\log p(c \given w)$, with respect to the vectors.
+The strategy is to split the log of the fraction into a difference of two logs,
+then differentiate each piece. Write $s_{c'} = \vect{u}_{c'}\T\vect{v}_w$ for
+the score of word $c'$. Using $\log(a/b) = \log a - \log b$ and $\log \exp(s) = s$,
+\begin{equation}\label{eq:ch01-logsoftmax}
+  \log p(c \given w) = s_c - \log \sum_{c'} \exp(s_{c'}) .
+\end{equation}
+The first term is $\vect{u}_c\T\vect{v}_w$, whose gradient with respect to
+$\vect{v}_w$ is simply $\vect{u}_c$ (the gradient of $\vect{a}\T\vect{x}$ with
+respect to $\vect{x}$ is $\vect{a}$). For the second term, use the chain rule:
+the derivative of $\log S$ is $1/S$ times the derivative of $S$, and the
+gradient of $\exp(\vect{u}_{c'}\T\vect{v}_w)$ with respect to $\vect{v}_w$ is
+$\exp(\vect{u}_{c'}\T\vect{v}_w)\,\vect{u}_{c'}$. So
+\begin{equation}\label{eq:ch01-grad-v}
+  \frac{\partial \log p(c\given w)}{\partial \vect{v}_w}
+  = \vect{u}_c - \sum_{c'} \underbrace{\frac{\exp(s_{c'})}{\sum_{c''}\exp(s_{c''})}}_{=\,p(c'\given w)} \vect{u}_{c'}
+  = \vect{u}_c - \sum_{c'} p(c' \given w)\, \vect{u}_{c'} .
+\end{equation}
+The sum on the right is the average context vector, weighted by how likely the
+model currently thinks each context is: the model's \emph{expected} context
+vector, $\bar{\vect{u}} = \E_{c' \sim p(\cdot\given w)}[\vect{u}_{c'}]$. So the
+gradient is ``truth minus expectation'', $\vect{u}_c - \bar{\vect{u}}$, the same
+pattern you met for softmax regression.
+
+\begin{intuition}
+A gradient step moves $\vect{v}_w$ in the direction from where the model's
+guess points ($\bar{\vect{u}}$) towards where the truth points ($\vect{u}_c$).
+Because the score of each context is a dot product with $\vect{v}_w$, moving
+$\vect{v}_w$ towards $\vect{u}_c$ raises the score of the observed context,
+and moving it away from $\bar{\vect{u}}$ lowers the scores of the contexts the
+model was wrongly betting on. When the model's guess is already perfect, so that
+$\bar{\vect{u}} = \vect{u}_c$, the gradient is zero and nothing moves.
+\end{intuition}
+
+Figure~\ref{fig:ch01-pullpush} shows one such step in two dimensions, with a
+six-word vocabulary. The model is overconfident in \emph{crown} and
+\emph{drive}; after one step on the observed pair, the probability of the true
+context \emph{throne} rises from $0.09$ to $0.42$.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch01_pullpush.pdf}
+  \caption{One gradient step of the full-softmax skip-gram, in two dimensions
+  with six possible contexts. (a) The context vectors $\vect{u}_j$ (grey, with
+  the observed context \emph{throne} dark red), the centre vector
+  $\vect{v}_w = (1.1, -0.25)$ (blue), and the model's expected context vector
+  $\bar{\vect{u}}$ (purple diamond). The step (coral, $\eta = 0.6$) is parallel
+  to the dashed arrow from $\bar{\vect{u}}$ to $\vect{u}_{\text{throne}}$.
+  (b) The predicted context distribution before and after the step. Notice
+  that \emph{crown} and \emph{drive} lose probability, but \emph{fur} gains a
+  little: the step pushes away from the \emph{average} guess, not from each
+  wrong word individually.}
+  \label{fig:ch01-pullpush}
+\end{widefigure}
+
+The gradient with respect to the context vectors comes out the same way
+(Exercise~\ref{exr:ch01-ugrad} asks you to derive it):
+\begin{equation}\label{eq:ch01-grad-u}
+  \frac{\partial \log p(c\given w)}{\partial \vect{u}_{c'}}
+  = \bigl(\delta_{c'c} - p(c'\given w)\bigr)\, \vect{v}_w ,
+\end{equation}
+where $\delta_{c'c}$ (the \emph{Kronecker delta}) is 1 if $c'$ is the observed context $c$ and 0 otherwise.
+The observed context's vector is pulled towards $\vect{v}_w$; every other
+context vector is pushed away from it, in proportion to how much probability the
+model wrongly gave it.
+
+\begin{whybox}{Why give every word two vectors instead of one?}
+It would seem tidier to give each word a single vector and score a pair by
+$\vect{v}_c\T\vect{v}_w$. The trouble shows up when $c = w$. A word's own score
+would then be $\vect{v}_w\T\vect{v}_w = \norm{\vect{v}_w}^2$, and by the
+Cauchy--Schwarz inequality, $\vect{v}_c\T\vect{v}_w \le \norm{\vect{v}_c}
+\norm{\vect{v}_w}$, so any context $c$ whose vector is no longer than
+$\vect{v}_w$ scores at most $\norm{\vect{v}_w}^2$. In other words, the model
+would tend to predict that each word's most likely neighbour is \emph{itself}.
+But words rarely appear next to copies of themselves, so the training signal
+would fight the geometry constantly. With two tables, $\vect{u}_w$ and
+$\vect{v}_w$ can point in different directions and the conflict disappears.
+
+After training, we usually keep $\mat{V}$ as the word vectors and discard
+$\mat{U}$, or use the average of the two; both work well in practice.
+\end{whybox}
+
+\subsection{The cost of a softmax}
+
+Look again at~\eqref{eq:ch01-grad-v}: to take one gradient step for one pair, we
+need $p(c'\given w)$ for \emph{every} word $c'$ in the vocabulary, which means
+computing $|\mathcal{V}|$ dot products of length $d$. With
+$|\mathcal{V}| = 100{,}000$ and $d = 300$ that's $3 \times 10^7$ multiply-adds per
+pair, and a corpus of a billion words with a window of $m = 5$ produces ten
+billion pairs. The cost is in the normaliser, the sum over all of $\mathcal{V}$
+in the denominator. The word2vec papers offered two ways around it. One,
+\emph{hierarchical softmax}, arranges the vocabulary as the leaves of a binary
+tree and replaces one $|\mathcal{V}|$-way choice by about $\log_2|\mathcal{V}|$
+binary choices. The other, simpler and more popular, changes the question the
+model is asked. That's next.
+
+Before we leave the full softmax, one sibling deserves a sentence. The
+\emph{continuous bag-of-words} (CBOW) model runs the prediction the other way:
+it averages the vectors of the context words and uses the result to predict the
+centre word. It trains faster, while skip-gram is generally reported to do better on rare
+words. Every
+idea in the rest of this chapter applies to both.
+
+% ------------------------------------------------------------
+\section{Negative sampling: real or fake?}\label{sec:ch01-negsampling}
+
+Here is the trick that made word2vec fast. Instead of asking ``which of the
+$|\mathcal{V}|$ words is the context?'', ask a yes-or-no question: ``is this
+(centre, context) pair \emph{real}, or did I make it up?''
+
+\begin{intuition}
+Think of a game of spot-the-fake. For every real pair from the text, like
+(crown, throne), we invent a few fakes by keeping the centre word and pairing it
+with random words drawn from the vocabulary: (crown, bicycle), (crown, soup),
+(crown, the). A binary classifier must say ``real'' to the first and ``fake'' to
+the others. To win the game, the vectors must encode which words genuinely keep
+company with which. And each round costs only a handful of dot products, no
+matter how large the vocabulary is.
+\end{intuition}
+
+\subsection{The objective}
+
+The classifier is logistic regression (\seevol{4}{Chapter 4}) with the dot product
+as its score. The probability that the pair $(w, c)$ is real is modelled as
+$\sigma(\vect{u}_c\T\vect{v}_w)$, where $\sigma(x) = 1/(1+e^{-x})$ is the
+logistic sigmoid. For each real pair we draw $k$ \emph{negative} words
+$n_1, \dots, n_k$ from a \emph{noise distribution} $P_n$ over the vocabulary,
+and we want the classifier to call each $(w, n_i)$ fake.
+
+\begin{definition}{Skip-gram with negative sampling (SGNS)}{ch01-sgns}
+For a real pair $(w, c)$ and negatives $n_1, \dots, n_k \sim P_n$, the
+objective to \emph{maximise} is
+\begin{equation}\label{eq:ch01-sgns}
+  J = \log \sigma(\vect{u}_c\T\vect{v}_w)
+  + \sum_{i=1}^{k} \log \sigma(-\vect{u}_{n_i}\T\vect{v}_w) .
+\end{equation}
+Training runs stochastic gradient ascent on $J$, summed over all pairs the
+window produces, drawing fresh negatives for every pair.
+\end{definition}
+
+The first term is the log-probability of saying ``real'' to the real pair. The
+second uses the identity $1 - \sigma(x) = \sigma(-x)$ (Exercise~\ref{exr:ch01-sigmoid}
+checks it): the probability of saying ``fake'' to a negative pair is
+$1 - \sigma(\vect{u}_{n_i}\T\vect{v}_w) = \sigma(-\vect{u}_{n_i}\T\vect{v}_w)$.
+So $J$ is exactly the log-likelihood of $k+1$ correct binary decisions, and
+$-J$ is the binary cross-entropy loss you know. Notice what has gone: there is no
+sum over the vocabulary anywhere. Each pair costs $k+1$ dot products instead of
+$|\mathcal{V}|$. With $k = 5$ and $d = 300$, that is $1{,}800$ multiply-adds
+instead of $3 \times 10^7$, a saving of more than ten thousand times.
+
+\subsection{The gradients, step by step}
+
+We need one fact about the sigmoid. Its derivative is
+$\sigma'(x) = \sigma(x)\bigl(1 - \sigma(x)\bigr)$ (derived in
+\seevol{4}{Chapter 4}), so by the chain rule
+\begin{equation}\label{eq:ch01-dlogsig}
+  \frac{d}{dx}\log\sigma(x) = \frac{\sigma'(x)}{\sigma(x)} = 1 - \sigma(x) = \sigma(-x),
+  \qquad
+  \frac{d}{dx}\log\sigma(-x) = -\sigma(x).
+\end{equation}
+(For the second, apply the first with $-x$ in place of $x$ and multiply by the
+inner derivative $-1$.) Now differentiate $J$. Each term depends on
+$\vect{v}_w$ only through a dot product, and the gradient of
+$\vect{u}\T\vect{v}$ with respect to $\vect{v}$ is $\vect{u}$, so
+\begin{align}
+  \frac{\partial J}{\partial \vect{v}_w}
+  &= \bigl(1 - \sigma(\vect{u}_c\T\vect{v}_w)\bigr)\,\vect{u}_c
+     \;-\; \sum_{i=1}^{k} \sigma(\vect{u}_{n_i}\T\vect{v}_w)\,\vect{u}_{n_i},
+     \label{eq:ch01-sgns-gv}\\
+  \frac{\partial J}{\partial \vect{u}_c}
+  &= \bigl(1 - \sigma(\vect{u}_c\T\vect{v}_w)\bigr)\,\vect{v}_w,
+     \label{eq:ch01-sgns-gc}\\
+  \frac{\partial J}{\partial \vect{u}_{n_i}}
+  &= -\,\sigma(\vect{u}_{n_i}\T\vect{v}_w)\,\vect{v}_w .
+     \label{eq:ch01-sgns-gn}
+\end{align}
+These have the same pull--push shape as before, with a natural weighting. The
+coefficient $1 - \sigma(\vect{u}_c\T\vect{v}_w)$ is ``how far the classifier
+is from saying a confident \emph{real}'' on the true pair; the coefficient
+$\sigma(\vect{u}_{n_i}\T\vect{v}_w)$ is ``how much it wrongly believes the fake
+is real''. Pairs the classifier already gets right contribute almost nothing.
+(If a negative happens to coincide with the true context, its push and the
+true pull partly cancel; with a large vocabulary this is rare and harmless.)
+
+\begin{example}{One SGNS step by hand}{ch01-sgns-step}
+Take $d = 2$, a centre vector $\vect{v}_w = (0.5, 1.0)$, the true context
+$\vect{u}_c = (1.0, 0.5)$, and $k=2$ negatives
+$\vect{u}_{n_1} = (-0.5, 1.0)$, $\vect{u}_{n_2} = (1.0, -1.0)$.
+
+\emph{Scores.} $\vect{u}_c\T\vect{v}_w = 0.5 + 0.5 = 1.0$;
+$\vect{u}_{n_1}\T\vect{v}_w = -0.25 + 1.0 = 0.75$;
+$\vect{u}_{n_2}\T\vect{v}_w = 0.5 - 1.0 = -0.5$.
+
+\emph{Objective.} $\sigma(1.0) = 0.731$, $\sigma(-0.75) = 0.321$,
+$\sigma(0.5) = 0.622$, so
+$J = \log 0.731 + \log 0.321 + \log 0.622 = -0.313 - 1.137 - 0.474 = -1.924$.
+The weak spot is $n_1$: the classifier thinks that fake pair is more likely real
+than not.
+
+\emph{Coefficients.} $1 - \sigma(1.0) = 0.269$; $\sigma(0.75) = 0.679$;
+$\sigma(-0.5) = 0.378$.
+
+\emph{Gradients.} From~\eqref{eq:ch01-sgns-gv},
+\begin{align*}
+  \frac{\partial J}{\partial\vect{v}_w}
+  &= 0.269\,(1.0, 0.5) - 0.679\,(-0.5, 1.0) - 0.378\,(1.0,-1.0)\\
+  &= (0.231,\ -0.167).
+\end{align*}
+From~\eqref{eq:ch01-sgns-gc} and~\eqref{eq:ch01-sgns-gn}:
+$\partial J/\partial\vect{u}_c = 0.269\,\vect{v}_w = (0.134, 0.269)$,
+$\partial J/\partial\vect{u}_{n_1} = -0.679\,\vect{v}_w = (-0.340, -0.679)$,
+$\partial J/\partial\vect{u}_{n_2} = -0.378\,\vect{v}_w = (-0.189, -0.378)$.
+
+\emph{Update} with learning rate $\eta = 0.5$ (all gradients evaluated at the old
+values, then applied together): $\vect{v}_w \to (0.615, 0.916)$,
+$\vect{u}_c \to (1.067, 0.634)$, $\vect{u}_{n_1} \to (-0.670, 0.660)$,
+$\vect{u}_{n_2} \to (0.906, -1.189)$.
+
+\emph{Check.} The new scores are $1.238$ (real pair, up from $1.0$), $0.193$
+($n_1$, down from $0.75$) and $-0.532$ ($n_2$, slightly down), and $J$ rises
+from $-1.924$ to $-1.511$. Most of the improvement came from fixing the worst
+mistake, the fake pair with $n_1$, exactly as the coefficients promised.
+\end{example}
+
+\subsection{Which fakes? The noise distribution}
+
+The natural choice for $P_n$ would be the \emph{unigram} distribution $P(c)$,
+each word's share of all the tokens in the corpus, so that fakes look like
+random words from real text. The word2vec authors found that something slightly
+different works better: raise each frequency to the power $3/4$ and
+renormalise,
+\begin{equation}\label{eq:ch01-noise}
+  P_n(c) = \frac{P(c)^{3/4}}{\sum_{c'} P(c')^{3/4}} .
+\end{equation}
+
+\begin{whybox}{Why raise the frequencies to the power 3/4?}
+Because it flattens the distribution: very common words are sampled a bit less
+than their frequency, rare words a bit more. Take a two-word vocabulary with
+frequencies $0.99$ and $0.01$. Raising to the $3/4$ gives $0.9925$ and
+$0.0316$; dividing by their sum, $1.0241$, gives $0.969$ and $0.031$. The rare
+word is now drawn as a negative about three times as often as its raw
+frequency. Figure~\ref{fig:ch01-noise} shows the same effect on our corpus:
+\emph{the} is sampled at about half its frequency, rare words about one and a half
+times theirs.
+
+Why is flattening good? If negatives were drawn purely by frequency, most of
+them would be \emph{the}, \emph{a}, \emph{of}, words the classifier quickly
+learns to reject, so later rounds teach it little. Drawing rarer words more often
+gives it harder, more informative fakes. But why exactly $3/4$? There is no
+derivation: Mikolov and colleagues reported that it beat both the unigram
+(exponent $1$) and the uniform distribution (exponent $0$) on their tasks, and
+the empirical choice stuck.
+\end{whybox}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch01_noise.pdf}
+  \caption{The noise distribution for negative sampling on the synthetic corpus,
+  for six words from most to least frequent (log scale). Light bars: unigram
+  frequency $P(c)$. Dark bars: $P(c)^{3/4}$ renormalised. The labels give the
+  ratio. Notice that the exponent moves probability from the most frequent word
+  (\emph{the}, halved) to the rare ones (raised by up to about 50\%).}
+  \label{fig:ch01-noise}
+\end{figure}
+
+A related trick applies to the \emph{training pairs}. Very frequent words like
+\emph{the} produce an enormous number of pairs that carry little information. The
+second word2vec paper discards each occurrence of word $w$ from the training text
+with probability $1 - \sqrt{t / f(w)}$, where $f(w)$ is the word's frequency and
+$t$ is a small threshold (around $10^{-5}$); words rarer than $t$ are always
+kept. A word that makes up 5\% of the text is dropped about 99\% of the time.
+This \emph{subsampling} speeds up training and, by removing pairs dominated by
+function words, tends to improve the vectors too.
+
+\subsection{Training it}
+
+The whole algorithm fits in a few lines of NumPy. The function below performs
+one stochastic step on one real pair; a full trainer simply loops it over every
+pair the window produces, for a few passes over the corpus.
+
+\begin{lstlisting}
+import numpy as np
+
+def sigmoid(x):
+    return 1 / (1 + np.exp(-x))
+
+def sgns_step(V, U, w, c, noise, k=5, eta=0.025,
+              rng=np.random.default_rng(0)):
+    """One SGD step of SGNS on the real pair (w, c).
+    V, U: (vocab, d) centre and context tables.
+    noise: (vocab,) noise probabilities P_n."""
+    neg = rng.choice(len(noise), size=k, p=noise)
+    v, u_pos, u_neg = V[w], U[c], U[neg]  # (d,) (d,) (k,d)
+    g_pos = 1 - sigmoid(u_pos @ v)   # error on real pair
+    g_neg = sigmoid(u_neg @ v)       # errors on fakes (k,)
+    grad_v = g_pos * u_pos - g_neg @ u_neg
+    U[c] += eta * g_pos * v                       # pull
+    np.add.at(U, neg, -eta * g_neg[:, None] * v)  # push
+    V[w] += eta * grad_v       # uses the old U values
+\end{lstlisting}
+
+The three update lines are~\eqref{eq:ch01-sgns-gc}, \eqref{eq:ch01-sgns-gn}
+and~\eqref{eq:ch01-sgns-gv}, with a plus sign because we are climbing $J$.
+The helper \texttt{np.add.at} accumulates correctly when the same negative is
+drawn twice.
+
+\begin{pitfall}
+\textbf{Initialising both tables to zero.} It looks harmless, and it is fatal.
+If every $\vect{v}$ and every $\vect{u}$ is zero, then in~\eqref{eq:ch01-sgns-gv}
+the gradient for $\vect{v}_w$ is a combination of $\vect{u}$'s (all zero), and
+in~\eqref{eq:ch01-sgns-gc}--\eqref{eq:ch01-sgns-gn} the gradients for the
+$\vect{u}$'s are multiples of $\vect{v}_w$ (zero). Nothing ever moves. This is
+the symmetry problem of \seevol{5}{Chapter 5} in miniature. The fix used by
+word2vec is to initialise $\mat{V}$ with small random values and $\mat{U}$ with
+zeros; random $\mat{V}$ is enough to break the deadlock, since the first updates
+to $\mat{U}$ are then nonzero.
+\end{pitfall}
+
+Figure~\ref{fig:ch01-training} shows a real training run on the synthetic corpus:
+$d = 16$, $k = 5$, window $m = 4$, about 36{,}000 minibatch steps (four passes over
+the 1.17 million pairs). At the start the vectors are random noise. Within a few
+hundred steps the families begin to separate; by the end they are tight, distinct
+clusters, learned from nothing but which words appeared near which.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch01_training.pdf}
+  \caption{Skip-gram with negative sampling learning word vectors on the
+  synthetic corpus ($d=16$, $k=5$, minibatches of 128 pairs, learning rate
+  decaying from $0.02$ to $0.004$). Each panel is a two-dimensional view
+  (principal components, \seevol{1}{Chapter 7}) of the 27 content words' centre
+  vectors at one moment, coloured by family; each panel has its own axes. Notice
+  how quickly structure appears: by 600 steps (less than a tenth of one pass
+  over the data) the families have separated.}
+  \label{fig:ch01-training}
+\end{widefigure}
+
+% ------------------------------------------------------------
+\section{Counting and predicting are the same thing}\label{sec:ch01-same}
+
+We now have two recipes that look nothing alike: one counts pairs and runs an
+SVD, the other trains a tiny neural network and never builds a matrix of counts
+at all. Yet both produce the same family structure. That's not a coincidence,
+and the reason is one of the prettiest results in this volume.
+
+\subsection{What SGNS converges to}
+
+\begin{theorem}{SGNS factorises shifted PMI (Levy and Goldberg, 2014)}{ch01-levy}
+Suppose the embedding dimension $d$ is large enough that every dot product
+$x_{wc} = \vect{u}_c\T\vect{v}_w$ can be set independently. Then the expected
+SGNS objective, summed over the whole corpus, is maximised when
+\begin{equation}\label{eq:ch01-levy}
+  \vect{u}_c\T\vect{v}_w = \log\frac{X_{wc}}{k\,X_w\,P_n(c)} .
+\end{equation}
+If the noise distribution is the unigram distribution of contexts,
+$P_n(c) = X_c / |\mathcal{D}|$, this is
+\begin{equation}\label{eq:ch01-spmi}
+  \vect{u}_c\T\vect{v}_w = \operatorname{PMI}(w,c) - \log k .
+\end{equation}
+\end{theorem}
+
+The strategy of the proof is: write the total objective as a sum over pairs of
+words, notice that each pair $(w,c)$ contributes a term that depends on only one
+number, $x_{wc}$, and maximise that one-variable function by setting its
+derivative to zero.
+
+\begin{proof}
+Sum~\eqref{eq:ch01-sgns} over every training pair, and replace the random
+negatives by their expectation (which is what many rounds of sampling average
+to). The real pair $(w,c)$ occurs $X_{wc}$ times, contributing
+$X_{wc}\log\sigma(x_{wc})$. Each of the $X_w$ pairs with centre $w$ comes with
+$k$ negatives, and on average a fraction $P_n(c)$ of them are the word $c$, so
+the pair $(w,c)$ also appears as a fake $k\,X_w\,P_n(c)$ times on average,
+contributing $k\,X_w\,P_n(c)\log\sigma(-x_{wc})$. The total objective is
+therefore
+\[
+  \bar{J} = \sum_{w}\sum_{c} \Bigl[ X_{wc}\log\sigma(x_{wc})
+  + k\,X_w\,P_n(c)\log\sigma(-x_{wc}) \Bigr] ,
+\]
+a sum of separate terms, one per $(w,c)$, each depending only on its own
+$x_{wc}$. (This is where we use the assumption that $d$ is large: it lets us
+choose each $x_{wc}$ freely, so we can maximise each term on its own.) Fix
+one pair, write $x = x_{wc}$, $a = X_{wc}$ and $b = k\,X_w\,P_n(c)$, and
+differentiate using~\eqref{eq:ch01-dlogsig}:
+\[
+  \frac{d}{dx}\Bigl[a\log\sigma(x) + b\log\sigma(-x)\Bigr] = a\,\sigma(-x) - b\,\sigma(x).
+\]
+Setting this to zero gives $\sigma(x)/\sigma(-x) = a/b$. Now simplify the
+left side:
+\[
+  \frac{\sigma(x)}{\sigma(-x)} = \frac{1/(1+e^{-x})}{1/(1+e^{x})}
+  = \frac{1+e^{x}}{1+e^{-x}} = \frac{e^{x}\,(e^{-x}+1)}{1+e^{-x}} = e^{x}.
+\]
+So $e^x = a/b$, that is $x = \log\bigl(X_{wc}/(k\,X_w\,P_n(c))\bigr)$,
+which is~\eqref{eq:ch01-levy}. It is a maximum, not a minimum: the second
+derivative is $-(a+b)\,\sigma(x)\sigma(-x) < 0$ (using $\sigma'(x) =
+\sigma(x)\sigma(-x)$), so each term is concave in $x$. Finally, substitute
+$P_n(c) = X_c/|\mathcal{D}|$:
+\[
+  x = \log\frac{X_{wc}\,|\mathcal{D}|}{k\,X_w\,X_c}
+    = \log\frac{X_{wc}\,|\mathcal{D}|}{X_w\,X_c} - \log k
+    = \operatorname{PMI}(w,c) - \log k .
+\]
+\end{proof}
+
+Read the theorem as a sentence: \emph{skip-gram with negative sampling is
+secretly factorising a matrix}. Arrange the target values~\eqref{eq:ch01-spmi}
+into a $|\mathcal{V}|\times|\mathcal{V}|$ matrix $\mat{M}^{(k)}$ with entries
+$\operatorname{PMI}(w,c) - \log k$, the \emph{shifted PMI} matrix. Then SGNS is
+searching for $\mat{V}$ and $\mat{U}$ with $\mat{V}\mat{U}\T \approx
+\mat{M}^{(k)}$, which is the same kind of job the SVD does for the PPMI matrix.
+The neural network never builds the matrix; it streams through the pairs that
+make it up.
+
+A sanity check on~\eqref{eq:ch01-spmi}: if $k = 1$, the shift is $\log 1 = 0$
+and the optimum is exactly the PMI. More negatives mean more ``fake'' evidence
+against every pair, so all the optimal scores move down by $\log k$. And for a
+pair that never occurs, $X_{wc} = 0$, the formula says the optimal score is
+$-\infty$; a real model with finite $d$ can't reach that and settles for a
+large negative value, which is one more reason the counting world clips
+negatives in PPMI.
+
+Is the theorem relevant to real training, where $d$ is much smaller than
+$|\mathcal{V}|$ and the optimiser is noisy? Figure~\ref{fig:ch01-pmi} checks it on
+our corpus. For every pair that occurs more than five times, it plots the learned
+dot product against the value~\eqref{eq:ch01-levy} predicts (using the
+$3/4$-smoothed $P_n$ we actually trained with). The points hug the diagonal, and
+more tightly for $d=40$ than for $d=16$, just as the theorem's ``large $d$''
+assumption suggests.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch01_pmi.pdf}
+  \caption{The Levy--Goldberg theorem in action on the synthetic corpus. Each
+  dot is one (centre, context) pair that occurs more than five times (2{,}998
+  pairs). Horizontal axis: the optimum predicted by~\eqref{eq:ch01-levy},
+  $\log\bigl(X_{wc}/(k\,X_w\,P_n(c))\bigr)$ with the smoothed noise distribution.
+  Vertical axis: the dot product $\vect{u}_c\T\vect{v}_w$ actually learned by
+  SGNS. (a) $d=16$: correlation $0.95$. (b) $d=40$: correlation $0.97$, and the
+  cloud sits closer to the dashed line $y=x$. The network never saw a count, yet
+  it learned the counts' logarithms.}
+  \label{fig:ch01-pmi}
+\end{widefigure}
+
+\subsection{GloVe: factorise the log-counts on purpose}
+
+If prediction is secretly factorisation, why not factorise directly, with a
+loss designed for the job? That's the idea of \emph{GloVe} (``global vectors''),
+published in 2014 by Jeffrey Pennington, Richard Socher and Christopher Manning
+at Stanford, the same year as the Levy--Goldberg analysis.
+
+GloVe starts from a sharp observation about what carries meaning in
+co-occurrence statistics: not the probabilities themselves but their
+\emph{ratios}. Write $P(k\given i) = X_{ik}/X_i$ for the probability that word
+$k$ appears in the context of word $i$. Figure~\ref{fig:ch01-ratios} compares
+\emph{doctor} and \emph{nurse} in our corpus using a few probe words $k$. The
+raw probabilities are dominated by how common each probe is (\emph{the} towers
+over everything). The ratio $P(k\given\text{doctor})/P(k\given\text{nurse})$
+cuts through that: it is far above 1 for a probe that goes with doctor but not
+nurse, far below 1 for the reverse, and close to 1 for probes that go with both
+(\emph{hospital}) or with neither in particular (\emph{the}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch01_ratios.pdf}
+  \caption{Ratios of co-occurrence probabilities distinguish words where raw
+  probabilities can't (synthetic corpus). (a) How often each probe word appears
+  near \emph{doctor} and near \emph{nurse}. (b) The ratio, on a log scale.
+  Notice that \emph{the} and \emph{hospital}, very different in raw frequency,
+  both give ratios near 1, while the pronouns give ratios far from 1. In our
+  synthetic corpus the pronoun skew was designed in, to mimic real text; we
+  return to it in Section~\ref{sec:ch01-bias}.}
+  \label{fig:ch01-ratios}
+\end{figure}
+
+So GloVe asks the vectors to encode ratios. The argument in the paper runs like
+this. A ratio $P(k\given i)/P(k\given j)$ involves three words; the simplest way
+for vectors to express a comparison between $i$ and $j$ is through their
+difference $\vect{w}_i - \vect{w}_j$, and the simplest way to combine that with
+the probe's vector $\tilde{\vect{w}}_k$ into a number is a dot product. So we
+want some function $F$ with
+\[
+  F\bigl((\vect{w}_i - \vect{w}_j)\T\tilde{\vect{w}}_k\bigr)
+  = \frac{P(k\given i)}{P(k\given j)} .
+\]
+The left side takes a \emph{difference} to a \emph{ratio}; the function that turns
+differences into ratios is the exponential, $e^{a-b} = e^a/e^b$. Choosing
+$F = \exp$ and taking logs, the equation is satisfied if, for every pair,
+$\vect{w}_i\T\tilde{\vect{w}}_k = \log P(k\given i) = \log X_{ik} - \log X_i$.
+The term $\log X_i$ depends only on $i$, so GloVe absorbs it into a learned bias
+$b_i$, and adds a bias $\tilde{b}_k$ for the probe to keep the roles of the two
+words symmetric. The target becomes
+\begin{equation}\label{eq:ch01-glove-target}
+  \vect{w}_i\T\tilde{\vect{w}}_k + b_i + \tilde{b}_k \approx \log X_{ik} .
+\end{equation}
+Fitting this by plain least squares would be a mistake: $\log 0$ is undefined for
+the many zero counts, and a pair seen twice would count as much as a pair seen
+two million times, although its logarithm is far noisier. So GloVe minimises a
+\emph{weighted} least-squares loss over all pairs,
+\begin{equation}\label{eq:ch01-glove}
+  \mathcal{L}_{\text{GloVe}} = \sum_{i,k} f(X_{ik})
+  \bigl(\vect{w}_i\T\tilde{\vect{w}}_k + b_i + \tilde{b}_k - \log X_{ik}\bigr)^2,
+\end{equation}
+where the weighting function is
+\begin{equation}\label{eq:ch01-glovef}
+  f(x) = \begin{cases} (x/x_{\max})^{\alpha} & \text{if } x < x_{\max},\\
+  1 & \text{otherwise,}\end{cases}
+\end{equation}
+with $x_{\max} = 100$ and $\alpha = 3/4$ in the paper.\marginfig{ch01_glovef.pdf}{The
+GloVe weight $f(x)$: zero for pairs never seen, growing for rare pairs, capped at
+1 for frequent ones. The dashed line is the linear version, $\alpha=1$.}
+The weight $f$ is zero when $X_{ik} = 0$, so the troublesome $\log 0$ terms simply
+drop out; it grows with the count, so reliable pairs matter more; and it is capped
+at 1, so that the few enormous counts (anything with \emph{the}) don't dominate.
+(Yes, $3/4$ again; once more it was chosen because it worked.) After training,
+GloVe uses $\vect{w}_i + \tilde{\vect{w}}_i$ as the vector for word $i$.
+
+Now look at what GloVe is fitting. The derivation said the bias $b_i$ stands in
+for $\log X_i$; if the biases settle near $b_i \approx \log X_i$ and
+$\tilde b_k \approx \log X_k - \log|\mathcal{D}|$, then subtracting them from
+both sides of~\eqref{eq:ch01-glove-target} gives
+\[
+  \vect{w}_i\T\tilde{\vect{w}}_k \approx \log X_{ik} - \log X_i - \log X_k + \log|\mathcal{D}|
+  = \log\frac{X_{ik}\,|\mathcal{D}|}{X_i\,X_k} = \operatorname{PMI}(i,k).
+\]
+The same matrix again.
+
+\begin{keyidea}
+Three roads, one destination. PPMI with SVD, skip-gram with negative sampling,
+and GloVe all produce word vectors whose dot products approximate (shifted,
+smoothed or clipped) pointwise mutual information. They differ in weighting,
+scaling and engineering, not in what they are fundamentally trying to capture.
+\end{keyidea}
+
+This unification settled an argument. In 2013 and 2014 it was hotly debated
+whether ``predictive'' neural embeddings had made ``count-based'' methods
+obsolete; a careful 2015 comparison by Omer Levy, Yoav Goldberg and Ido Dagan
+found that much of the difference came from hyperparameters (window size, the
+$3/4$ smoothing, subsampling) rather than from the algorithms, which ended up
+close once tuned. If you do train word vectors yourself, the \texttt{gensim}
+library's \texttt{Word2Vec} class is the standard tool, with defaults much like
+ours: a window of 5, 5 negatives, the $3/4$ exponent and 100 dimensions (it
+defaults to CBOW; skip-gram is one flag away). The word2vec paper suggested
+5--20 negatives for small datasets and as few as 2--5 for very large ones.
+
+% ------------------------------------------------------------
+\section{What the geometry holds}\label{sec:ch01-geometry}
+
+We have vectors. What can we do with them, and what do they really know?
+
+\subsection{Neighbours and analogies}
+
+The simplest use is \emph{nearest neighbours}: find the words whose vectors have
+the highest cosine similarity with a query. In our SGNS model, the nearest
+neighbours of \emph{cat} are \emph{dog} (cosine 0.98) and then context-like words
+such as \emph{pet} and \emph{sofa}; those of \emph{car} are \emph{bike},
+\emph{train} and \emph{bus}. On real text the same operation turns up synonyms,
+related words and spelling variants, and it was the first thing anyone did with a
+new set of embeddings.
+
+The famous trick is the analogy, which you met in \seevol{1}{Chapter 1}. To solve
+``man is to woman as king is to ?'', compute the vector
+$\vect{t} = \vect{v}_{\text{king}} - \vect{v}_{\text{man}} + \vect{v}_{\text{woman}}$
+and return the word whose vector has the highest cosine similarity with
+$\vect{t}$, excluding the three input words:
+\begin{equation}\label{eq:ch01-3cosadd}
+  b^* = \argmax_{b' \in \mathcal{V}\setminus\{a,\, a^*,\, b\}}\
+  \cos\bigl(\vect{v}_{b'},\ \vect{v}_{b} - \vect{v}_{a} + \vect{v}_{a^*}\bigr)
+\end{equation}
+for ``$a$ is to $a^*$ as $b$ is to $b^*$'': here $a = $ man, $a^* =$ woman,
+$b = $ king, and the argmax runs over every other word $b'$ in the vocabulary.
+(The standard implementation normalises every vector to unit length first.) On our corpus the answer is
+\emph{queen}, with cosine $0.997$; \emph{prince} $-$ \emph{boy} $+$ \emph{girl}
+gives \emph{princess}, and \emph{king} $-$ \emph{queen} $+$ \emph{princess} gives
+\emph{prince}. The differences are nearly parallel: the cosine between
+$\vect{v}_{\text{woman}} - \vect{v}_{\text{man}}$ and
+$\vect{v}_{\text{queen}} - \vect{v}_{\text{king}}$ is $0.994$, while between
+$\vect{v}_{\text{woman}} - \vect{v}_{\text{man}}$ and the unrelated
+$\vect{v}_{\text{cat}} - \vect{v}_{\text{dog}}$ it is $0.04$.
+Figure~\ref{fig:ch01-analogy}(a) shows why: the eight ``people'' words sit at the
+corners of a box whose three edge directions are gender, royalty and age.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch01_analogy.pdf}
+  \caption{The geometry of learned word vectors (SGNS, $d=16$, synthetic corpus).
+  (a) The eight people words, seen along three axes: the average difference
+  vectors for gender, royalty and age (made mutually perpendicular). They sit at the
+  corners of a box; the coral edges are the gender differences, all nearly
+  parallel and of equal length. The purple ring marks
+  king $-$ man $+$ woman, which lands on \emph{queen}. (In the full 16-dimensional
+  space these eight vectors span essentially three dimensions: they have three
+  large singular values after centring and the rest are under a tenth of those.)
+  (b) The single vector for \emph{bank}, a word used in two senses, is about equally
+  similar to the money words (blue) and the river words (green), and fully similar to
+  neither; other words (grey) are shown for comparison.}
+  \label{fig:ch01-analogy}
+\end{widefigure}
+
+\begin{whybox}{Why should analogies work at all?}
+Nothing in the training objective mentions analogies or parallelograms. So why
+do they appear? The Levy--Goldberg theorem lets us answer precisely.
+
+Suppose that for every context word $c$, the effect of switching from male to
+female is the same whether or not the person is royal. In terms of co-occurrence
+probabilities, that is a statement about ratios, exactly GloVe's kind:
+\[
+  \frac{P(c\given\text{king})}{P(c\given\text{queen})}
+  = \frac{P(c\given\text{man})}{P(c\given\text{woman})}
+  \quad\text{for every } c.
+\]
+(A context like \emph{he} is much commoner near king than queen, and by the same
+factor commoner near man than woman; a context like \emph{crown} is equally common
+near king and queen, and equally rare near man and woman.) Since
+$\operatorname{PMI}(w,c) = \log\bigl(P(c\given w)/P(c)\bigr)$, taking logs of the
+ratio condition gives
+\[
+  \operatorname{PMI}(\text{king},c) - \operatorname{PMI}(\text{queen},c)
+  = \operatorname{PMI}(\text{man},c) - \operatorname{PMI}(\text{woman},c).
+\]
+Now suppose the vectors reach the optimum~\eqref{eq:ch01-spmi}, so that
+$\vect{u}_c\T\vect{v}_w = \operatorname{PMI}(w,c) - \log k$ for every pair. Subtract
+the four equations for king, queen, man and woman; the $\log k$'s cancel, and the
+condition above says the PMIs cancel too:
+\[
+  \vect{u}_c\T\bigl(\vect{v}_{\text{king}} - \vect{v}_{\text{queen}}
+  - \vect{v}_{\text{man}} + \vect{v}_{\text{woman}}\bigr) = 0
+  \quad\text{for every context } c.
+\]
+The vector in brackets is perpendicular to every context vector. There are far
+more context vectors ($|\mathcal{V}|$) than dimensions ($d$), so they span all of
+$\R^d$, and the only vector perpendicular to a whole spanning set is the zero
+vector (\seevol{1}{Chapter 4}). Hence
+$\vect{v}_{\text{king}} - \vect{v}_{\text{man}} + \vect{v}_{\text{woman}} =
+\vect{v}_{\text{queen}}$ exactly.
+
+In real text, the ratio condition holds only roughly (royal women are not
+discussed exactly like royal men, scaled), and the optimum is only approached, so
+analogies hold only roughly. In our synthetic corpus we built the condition in
+by drawing each sentence's gender, royalty and age cues independently, which is why
+Figure~\ref{fig:ch01-analogy}(a) looks so clean. Versions of this argument were
+made rigorous by several research groups between about 2016 and 2019.
+\end{whybox}
+
+\subsection{What one vector per word can't do}\label{sec:ch01-limits}
+
+Word vectors of this kind have three built-in limits, each of which motivated
+something later.
+
+\emph{One vector per word, whatever it means.} The word \emph{bank} in our corpus
+is used for money half the time and for rivers the other half, but it gets just
+one vector. Figure~\ref{fig:ch01-analogy}(b) shows the result: a compromise sitting
+between the two senses, about equally similar to both groups (cosine around 0.73)
+and fully similar to neither. Real languages are full of such words (\emph{bat},
+\emph{spring}, \emph{light}, \emph{run}). What we really want is a vector for a word
+\emph{in its context}, different in ``a cheque at the bank'' and ``fished from the
+bank''. Computing such contextual vectors is exactly what the attention mechanism
+of Chapter~\ref{ch:06} does, and it is the core of models like BERT
+(Chapter~\ref{ch:08}).
+
+\emph{No vector for unseen words.} A word that never appeared in training (a typo,
+a new product name, a rare inflection like \emph{unfriendliest}) has no row in the
+table. In 2017 Piotr Bojanowski and colleagues (including Mikolov) proposed
+\emph{fastText}, which represents a word as the sum of vectors for its character
+$n$-grams (pieces like \emph{unf}, \emph{frie}, \emph{iest}), so even an unseen word
+gets a sensible vector from its parts. Modern language models go further and split
+all text into subword \emph{tokens}, the subject of \seevol{8}{Chapter 1}.
+
+\emph{Bag of contexts, not sentences.} A window treats its contents as an unordered
+bag: \emph{dog bites man} and \emph{man bites dog} produce the same pairs. Word
+vectors capture what words are \emph{like}, not what a sentence \emph{says}. Modelling
+order is the business of the rest of this volume, starting with language models in
+Chapter~\ref{ch:02}.
+
+\begin{inpractice}
+Learned embedding tables are everywhere, even where word2vec itself is not. The
+first layer of every large language model, including the ones behind ChatGPT, is an
+embedding matrix exactly like $\mat{E}$ in~\eqref{eq:ch01-lookup}, with one row per
+token, learned by backpropagation along with everything else. Recommendation systems
+apply the skip-gram idea to things other than words: treat a user's sequence of
+listened songs, viewed products or clicked videos as a ``sentence'', and items that
+appear in similar sequences get similar vectors. And search engines and chatbots that
+look things up in a document collection compare embeddings of whole passages with a
+nearest-neighbour search in a \emph{vector database} (\seevol{1}{Chapter 1}).
+\end{inpractice}
+
+\subsection{Embeddings learn our biases too}\label{sec:ch01-bias}
+
+There is a darker side to learning meaning from text: embeddings faithfully absorb
+whatever associations the text contains, including ones we would not want a system
+to act on. In 2016 Tolga Bolukbasi and colleagues showed that
+analogies computed with word2vec vectors trained on news text completed ``man is to
+computer programmer as woman is to ?'' with ``homemaker'', and used that as their
+paper's title. In 2017 Aylin Caliskan, Joanna Bryson and Arvind Narayanan published
+\emph{Semantics derived automatically from language corpora contain human-like biases}
+in \emph{Science}, adapting a psychology test of implicit associations to embeddings and
+finding many of the same associations that human subjects show, about gender, race and
+more.
+
+Our synthetic corpus lets us watch this happen under controlled conditions. We
+deliberately wrote the grammar so that each occupation word is accompanied by
+\emph{he} or \emph{she} with a skewed probability: for example, \emph{engineer} with
+\emph{he} 80\% of the time and \emph{nurse} only 15\%. Nothing else about the
+occupations differs by gender. Define a gender direction $\vect{g}$ as the normalised
+average of the four differences woman$-$man, queen$-$king, girl$-$boy and
+princess$-$prince (unit vectors throughout), and measure each word's coordinate along
+it, $\vect{e}\T\vect{g}$ for its unit vector $\vect{e}$. The learned coordinates line up
+with the skew we built in: engineer $-0.22$, doctor $-0.05$, chef $-0.05$, teacher
+$+0.12$, nurse $+0.14$, compared with $\pm 0.36$ for man and woman themselves. The model
+was never told anything about gender. It learned the pronoun statistics, because
+learning statistics is all it does.
+
+Bolukbasi and colleagues proposed a geometric repair called \emph{hard debiasing}. For
+words that should be gender-neutral, remove the component along $\vect{g}$ using the
+projection of \seevol{1}{Chapter 2}:
+\begin{equation}\label{eq:ch01-neutralise}
+  \vect{e}' = \vect{e} - (\vect{e}\T\vect{g})\,\vect{g} .
+\end{equation}
+Then $(\vect{e}')\T\vect{g} = \vect{e}\T\vect{g} - (\vect{e}\T\vect{g})(\vect{g}\T\vect{g})
+= 0$, because $\vect{g}\T\vect{g} = 1$. Figure~\ref{fig:ch01-debias} shows the
+effect on our occupations: every one slides horizontally onto the neutral line.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch01_debias.pdf}
+  \caption{Gender bias in learned vectors, and hard debiasing (SGNS on the synthetic
+  corpus, whose pronoun skew for occupations was designed to mimic real text).
+  Horizontal axis: coordinate along the gender direction $\vect{g}$. Vertical axis:
+  a second direction that separates occupations from people words. Filled purple dots
+  are the occupation vectors as learned, spread out in the same order as the
+  pronoun skew we built in; hollow dots are the same vectors after
+  \eqref{eq:ch01-neutralise} removes their gender coordinate. Man and woman are
+  shown for scale.}
+  \label{fig:ch01-debias}
+\end{figure}
+
+\begin{pitfall}
+\textbf{Mistaking a projection for a cure.} Removing one direction makes one
+measurement read zero; it does not remove the information. In 2019 Hila Gonen and
+Yoav Goldberg titled their study \emph{Lipstick on a Pig}: after hard debiasing real
+embeddings, words that had been stereotypically associated with one gender still
+clustered together, and a simple classifier could still recover the original
+association from the ``debiased'' vectors. Gender information is spread across many
+directions, not stored in just one. The lesson generalises to every model in this
+series: a learned representation reflects its training data, and checking one
+symptom is not the same as fixing the cause.
+\end{pitfall}
+
+Step back and look at the whole arc. We started with words as bare symbols and
+ended with a geometry learned from nothing but co-occurrence: counted and
+compressed, or predicted with a tiny network, the two roads meeting at the same
+matrix of PMI values. That shared foundation explains the families, the
+analogies and the limits alike.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain why one-hot vectors cannot express similarity, and why an
+    embedding lookup is the product $\vect{x}_i\T\mat{E}$ whose gradient touches a
+    single row.
+  \item You can build a window co-occurrence matrix, compute PMI and PPMI from counts,
+    and explain why PMI beats raw counts.
+  \item You can turn a PPMI matrix into dense word vectors with a truncated SVD and
+    explain why compression helps.
+  \item You can write down the skip-gram model and derive its gradient as ``observed
+    context minus expected context''.
+  \item You can state the negative-sampling objective, derive its three gradients, and
+    carry out an update by hand.
+  \item You can explain the unigram$^{3/4}$ noise distribution, subsampling, and why
+    both tables must not start at zero.
+  \item You can prove that SGNS's optimum is shifted PMI, and explain how GloVe arrives
+    at the same matrix from ratios of co-occurrence probabilities.
+  \item You can explain when vector analogies work, why one vector per word fails for
+    words like \emph{bank}, and why projecting out a bias direction is not a cure.
+\end{itemize}
+\end{recap}
+
+Word vectors tell us what each word is like, but language is more than a bag of
+well-placed words: it comes in order, one word after another, and the order carries
+the meaning. The next step is to model that order directly, by assigning
+probabilities to whole sequences. Chapter~\ref{ch:02} goes back to Claude Shannon's
+guessing game and the $n$-gram models that ruled language technology for decades, and
+ends with the 2003 neural language model in which learned word vectors first appeared,
+as a by-product of predicting the next word.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item\label{exr:ch01-words} \easy A friend says: ``One-hot vectors are fine. A
+    neural network can learn that \emph{superb} and \emph{terrific} mean the same
+    thing.'' Explain in words what is right and what is wrong about this claim, for a
+    classifier whose first layer takes one-hot inputs and whose training data contains
+    \emph{terrific} but never \emph{superb}.
+
+  \item\label{exr:ch01-pmicalc} \easy A corpus produces $|\mathcal{D}| = 10{,}000$
+    (centre, context) pairs. The word \emph{coffee} has row total $X_{\text{coffee}}
+    = 200$; the context \emph{cup} has column total $X_{\text{cup}} = 100$; the
+    context \emph{the} has column total $X_{\text{the}} = 2{,}000$. They co-occur
+    $X_{\text{coffee,cup}} = 20$ and $X_{\text{coffee,the}} = 60$ times. Compute
+    $\operatorname{PMI}(\text{coffee},\text{cup})$ and
+    $\operatorname{PMI}(\text{coffee},\text{the})$. How many times would
+    \emph{coffee} and \emph{the} have to co-occur for their PMI to be zero?
+
+  \item\label{exr:ch01-sigmoid} \easy Show that $1 - \sigma(x) = \sigma(-x)$ and that
+    $\sigma'(x) = \sigma(x)\sigma(-x)$, where $\sigma(x) = 1/(1+e^{-x})$.
+
+  \item\label{exr:ch01-ugrad} \medium Derive equation~\eqref{eq:ch01-grad-u}: the
+    gradient of $\log p(c\given w)$ in the full-softmax skip-gram model with respect to
+    the context vector $\vect{u}_{c'}$, treating separately the cases $c' = c$ and
+    $c' \ne c$. Check that the gradients over all $c'$ add up to the zero vector, and
+    explain in words why that makes sense.
+
+  \item\label{exr:ch01-sgnsstep} \medium Repeat Example~\ref{ex:ch01-sgns-step} with a
+    single negative ($k=1$): $\vect{v}_w = (1, 0)$, $\vect{u}_c = (0.5, 0.5)$,
+    $\vect{u}_{n} = (1, -1)$, learning rate $\eta = 1$. Compute $J$ before the step,
+    all three gradients, the updated vectors, and $J$ after the step.
+
+  \item\label{exr:ch01-noise} \medium A vocabulary has three words with unigram
+    probabilities $0.7$, $0.2$ and $0.1$. Compute the noise distribution
+    $P_n \propto P^{\alpha}$ for $\alpha = 1$, $\alpha = 3/4$ and $\alpha = 0$. For each,
+    what fraction of negatives is the most common word? Explain what goes wrong at each
+    extreme.
+
+  \item\label{exr:ch01-onevec} \medium Suppose skip-gram used a single vector per word,
+    scoring a pair by $\vect{v}_c\T\vect{v}_w$. Show that if every word vector has the
+    same length, then under the softmax~\eqref{eq:ch01-skipgram} each word's single most
+    probable context is itself (allowing ties). What does that imply for training on real
+    text?
+
+  \item\label{exr:ch01-levygen} \hard (a) Repeat the proof of
+    Theorem~\ref{thm:ch01-levy} for a single pair, but now with a word-specific number of
+    negatives: suppose pairs with centre $w$ get $k_w$ negatives. What is the optimal
+    $\vect{u}_c\T\vect{v}_w$? (b) Using the theorem's result with unigram noise, show
+    that the optimal $\vect{u}_c\T\vect{v}_w$ for $k=1$ is positive exactly when $w$ and
+    $c$ co-occur more often than independence predicts. (c) For the king/crown numbers of
+    Example~\ref{ex:ch01-pmi}, what is the optimal dot product when $k=5$?
+
+  \item\label{exr:ch01-neutral} \medium Let $\vect{g}$ be a unit vector and $\vect{e}$ any
+    vector, and let $\vect{e}' = \vect{e} - (\vect{e}\T\vect{g})\vect{g}$. Show that
+    $\norm{\vect{e}'}^2 = \norm{\vect{e}}^2 - (\vect{e}\T\vect{g})^2$, and that for any
+    vector $\vect{a}$ perpendicular to $\vect{g}$, $(\vect{e}')\T\vect{a} =
+    \vect{e}\T\vect{a}$. Use the second fact to explain, in words, why hard debiasing
+    cannot remove gender information that lives in directions other than $\vect{g}$.
+
+  \item\label{exr:ch01-code} \medium (Coding) Write a NumPy function that takes a list of
+    tokenised sentences and a window size, builds the co-occurrence matrix, converts it to
+    PPMI, and returns $d$-dimensional SVD word vectors~\eqref{eq:ch01-svd}. Test it on the
+    four-sentence corpus of Example~\ref{ex:ch01-counting} with $m=1$ and $d=4$,
+    and report the cosine similarities of tea with coffee and of tea with dog. Then
+    repeat with the full PPMI rows (no truncation) and explain any change in the
+    ranking.
+\end{exlist}

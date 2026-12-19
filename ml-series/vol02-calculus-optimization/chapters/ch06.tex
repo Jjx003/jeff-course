@@ -1,0 +1,1456 @@
+% ============================================================
+% Volume 2, Chapter 6 — Constraints and Lagrange Multipliers
+% Figures: figures/src/ch06_*.py (matplotlib); one TikZ diagram inline
+% (forces from a wire and a wall).
+% Running example: the point of the unit circle / unit disk nearest a = (2,1).
+% Conventions: equality constraints h_j(x) = 0 with multipliers lambda_j;
+% inequality constraints g_i(x) <= 0 with multipliers mu_i >= 0;
+% Lagrangian L = f + sum lambda_j h_j + sum mu_i g_i (we always minimise).
+% ============================================================
+\epigraph{On ne trouvera point de Figures dans cet Ouvrage.\\
+(No figures will be found in this work.)}{Joseph-Louis Lagrange,
+preface to \emph{M\'ecanique analytique}, 1788}
+\chapter{Constraints and Lagrange Multipliers}\label{ch:06}
+
+\begin{bridge}
+You can compute gradients and Hessians, recognise convex landscapes, and roll
+downhill on them with gradient descent. All of that assumed you were free to
+walk anywhere. This chapter adds fences: equality and inequality constraints,
+the Lagrange multiplier that turns a fenced problem back into an unfenced one,
+the KKT conditions that handle walls you may lean on but not cross, and duality,
+which hands you a guaranteed lower bound on the best answer for free.
+\end{bridge}
+
+You're hiking a trail that skirts the southern flank of a mountain. The trail
+never reaches the summit; it curves around below it, climbs for a while, then
+drops away again. Somewhere along it is the trail's highest point, and you'd
+like to find it from a contour map alone.
+
+Figure~\ref{fig:ch06-trail} shows the situation, and also the answer. Away
+from the highest point, the trail \emph{crosses} contour lines: walking along
+it, you pass from one height to another. At the highest point it doesn't
+cross; it just grazes one contour, touching it without passing through. If it
+did cross, it would carry you onto higher ground a few steps later, so the
+point wouldn't be the highest after all. The best point on the trail is
+a point of \emph{tangency}.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_trail.pdf}
+  \caption{The highest point of a trail is not the summit. (a) A hill (purple
+  surface) and a trail across its flank (coral); the dashed curve is the
+  trail's shadow on the map. (b) The same scene as a contour map. Notice that
+  the trail crosses contour after contour, except at its highest point (gold
+  dot), where it runs exactly along the gold contour for an instant. That
+  tangency is the whole idea of this chapter.}
+  \label{fig:ch06-trail}
+\end{widefigure}
+
+That one observation, turned into algebra by Joseph-Louis Lagrange in the
+eighteenth century, is the subject of this chapter. It matters to us because
+machine learning is full of trails. A model that outputs probabilities must
+keep them non-negative and summing to one. Principal component analysis looks
+for the best direction \emph{of unit length}. A support vector machine wants
+the widest possible margin \emph{while classifying every training point
+correctly}. Reinforcement-learning methods for training game-playing agents
+and chatbots often insist that each update keep the new policy close to the
+old one. In each case we optimise, but only over a restricted set.
+
+Lagrange's trick is to pay for each constraint with one extra number, the
+\emph{multiplier}, and in exchange get back an ordinary unconstrained problem
+of the kind Chapters~\ref{ch:01}--\ref{ch:05} taught us to solve. Better
+still, the multiplier turns out to mean something: a force, a price, and, in
+a support vector machine, a vote.
+
+% ------------------------------------------------------------
+\section{Optimising on a leash}\label{sec:ch06-leash}
+
+Let's first say precisely what problem we're solving. We'll always
+\emph{minimise}, because that's what we do to losses; maximising $f$ is the
+same as minimising $-f$.
+
+\begin{definition}{Constrained optimisation problem}{ch06-problem}
+A \emph{constrained optimisation problem in standard form} is
+\begin{equation}\label{eq:ch06-standard}
+  \begin{aligned}
+    \text{minimise }  \quad & f(\vect{x}) && \vect{x} \in \R^D,\\
+    \text{subject to} \quad & h_j(\vect{x}) = 0, && j = 1, \dots, p,\\
+                            & g_i(\vect{x}) \le 0, && i = 1, \dots, m.
+  \end{aligned}
+\end{equation}
+Here $f$ is the \emph{objective}, each $h_j\colon \R^D \to \R$ is an
+\emph{equality constraint} and each $g_i\colon \R^D \to \R$ is an
+\emph{inequality constraint}. The points satisfying every constraint form the
+\emph{feasible set} $\mathcal{F}$. The \emph{optimal value} is $p^* =
+\min_{\vect{x} \in \mathcal{F}} f(\vect{x})$, and a feasible $\vect{x}^*$ with
+$f(\vect{x}^*) = p^*$ is a \emph{solution}. An inequality constraint is
+\emph{active} at $\vect{x}$ if $g_i(\vect{x}) = 0$ and \emph{inactive} if
+$g_i(\vect{x}) < 0$.
+\end{definition}
+
+Any constraint can be put in this form by moving everything to one side. ``The
+weights sum to one'' becomes $h(\vect{w}) = w_1 + \dots + w_D - 1 = 0$;
+``$x$ is at least $3$'' becomes $g(x) = 3 - x \le 0$.\sidenote{The letters
+follow the convention of Boyd and Vandenberghe's \emph{Convex Optimization}:
+$h$ for equalities, $g$ for inequalities.} Here is a sample of the constraints
+that appear across this series:
+\begin{itemize}
+  \item \emph{Probability vectors:} $\vect{p} \in \R^K$ with $p_k \ge 0$ and
+        $\sum_k p_k = 1$. Every classifier's output, every mixture model's
+        weights (\seevol{4}{Chapter 7}).
+  \item \emph{Unit vectors:} $\norm{\vect{u}}^2 = 1$. The directions found by
+        principal component analysis (\seevol{1}{Chapter 7}).
+  \item \emph{Margins:} $y_n(\vect{w}\T\vect{x}_n + b) \ge 1$ for every
+        training example. The support vector machine (\seevol{4}{Chapter 5}).
+  \item \emph{Trust regions:} ``don't move more than $\delta$ from where you
+        are'', $\norm{\bm{\theta} - \bm{\theta}_{\text{old}}}^2 \le \delta^2$,
+        or a version that measures distance between probability
+        distributions, as in the TRPO method of reinforcement learning (2015).
+\end{itemize}
+
+Throughout the chapter we'll use one running example, small enough to draw
+and to solve by hand, rich enough to show every idea.
+
+\begin{example}{The nearest point on a circle}{ch06-running}
+Let $\vect{a} = (2, 1)\T$. Which point of the unit circle $x^2 + y^2 = 1$ is
+nearest to $\vect{a}$? In standard form: minimise $f(\vect{x}) =
+\norm{\vect{x} - \vect{a}}^2 = (x-2)^2 + (y-1)^2$ subject to $h(\vect{x}) =
+x^2 + y^2 - 1 = 0$. (Minimising the squared distance is the same as
+minimising the distance, and it avoids a square root.)
+
+Without the constraint the answer is $\vect{x} = \vect{a}$, with $f = 0$. But
+$\vect{a}$ is not on the circle, so the constraint changes the answer. Your
+geometric instinct probably says the nearest point lies on the ray from the
+origin towards $\vect{a}$, at $\vect{a}/\norm{\vect{a}} = (2, 1)\T/\sqrt5
+\approx (0.894, 0.447)\T$. We'll confirm this in
+Section~\ref{sec:ch06-tangency}, and the method we use will not need any
+instinct.
+\end{example}
+
+One natural approach is to use the constraint to eliminate a variable. On the
+circle, $y = \pm\sqrt{1 - x^2}$, so we could minimise $(x - 2)^2 +
+(\sqrt{1 - x^2} - 1)^2$ over $x \in [-1, 1]$, then do the same for the minus
+sign, and compare. That works here, but it already shows the cracks.
+
+\begin{whybox}{Why not just solve the constraint for one variable and substitute?}
+Sometimes you should. If the constraint is $x + y = 10$, substituting $y = 10
+- x$ is quick and perfectly correct (Exercise~\ref{exr:ch06-fence} does it both
+ways). But substitution breaks down in three ways.
+
+\emph{You may not be able to solve the constraint.} Try isolating $y$, or $x$,
+in $x e^y + y e^x = 1$: the usual algebraic moves get you nowhere, even though
+the curve is perfectly smooth.
+
+\emph{Even when you can, you may create artificial trouble.} The circle splits
+into two branches, $y = +\sqrt{1 - x^2}$ and $y = -\sqrt{1 - x^2}$, and you
+must treat each separately. Worse, $dy/dx = -x/\sqrt{1 - x^2}$ blows up at
+$x = \pm 1$, so the substituted function has infinite slope at the ends of its
+domain. Nothing is wrong with the circle there; the trouble was created by
+singling out $y$.
+
+\emph{It doesn't scale.} With a thousand variables and fifty constraints you
+would have to solve for fifty variables in terms of the other nine hundred and
+fifty. The bookkeeping alone is hopeless.
+
+Lagrange's method sidesteps all three problems. It never solves the constraint
+for anything, and it treats every variable the same way.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{The tangency principle}\label{sec:ch06-tangency}
+
+Let's turn the hiker's observation into an equation, using the running example
+as our trail. Figure~\ref{fig:ch06-tangency}(a) shows the circle on top of the
+contours of $f$, which are circles centred on $\vect{a}$. At five points
+around the circle we've drawn two arrows: $-\nabla f$, the direction in which
+$f$ decreases fastest (Chapter~\ref{ch:02}), and $\nabla h$, which is
+perpendicular to the circle because the circle is a contour of $h$.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_tangency.pdf}
+  \caption{Tangency, seen up close. (a) At each point of the circle, the
+  downhill arrow $-\nabla f$ (coral) splits into a part across the circle and a
+  part along it (gold). The constraint forbids moving across, but you may
+  slide along, so a gold arrow means ``slide this way to do better''. At
+  P$_1$ and P$_4$ there is no gold arrow: $-\nabla f$ points straight across
+  the circle, parallel to $\nabla h$ (purple). (b) The value of $f$ as you
+  walk around the circle. Notice that P$_1$ and P$_4$ are exactly where
+  this curve is flat: the minimum and the maximum.}
+  \label{fig:ch06-tangency}
+\end{widefigure}
+
+Look at P$_2$. The constraint says we must stay on the circle, so we can't
+follow $-\nabla f$ directly. But we can split $-\nabla f$ into a part
+perpendicular to the circle and a part along it, and the part along it (gold)
+is a direction we \emph{are} allowed to move in. Sliding a little that way
+lowers $f$, so P$_2$ is not the minimum. The same goes for P$_3$ and P$_5$.
+
+The only points where there's no gold arrow are P$_1$ and P$_4$, where
+$-\nabla f$ points straight across the circle. There, every allowed direction
+is perpendicular to the gradient, so moving along the circle changes $f$ only
+at second order. These are the candidates for the minimum and the maximum,
+and panel (b) confirms that they are exactly where the function, walked
+around the circle, has zero slope. At both, $\nabla f$ and $\nabla h$ lie
+along the same line.
+
+\subsection{The derivation}
+
+Now the same argument in symbols, so that it works in any number of dimensions.
+Suppose $\vect{x}^*$ minimises $f$ on the set where $h(\vect{x}) = 0$. Take any
+smooth path $\vect{x}(t)$ that stays inside the constraint set and passes
+through $\vect{x}^*$ at $t = 0$, so $h(\vect{x}(t)) = 0$ for every $t$ and
+$\vect{x}(0) = \vect{x}^*$. Its velocity $\vect{v} = \vect{x}'(0)$ is a
+direction in which we're allowed to move.
+
+\emph{Step 1: allowed directions are perpendicular to $\nabla h$.} The function
+$t \mapsto h(\vect{x}(t))$ is constantly zero, so its derivative is zero. By
+the chain rule (Chapter~\ref{ch:03}),
+\begin{equation}\label{eq:ch06-tangent-h}
+  0 = \frac{d}{dt} h(\vect{x}(t)) \Big|_{t=0} = \nabla h(\vect{x}^*)\T \vect{v} .
+\end{equation}
+
+\emph{Step 2: the best point sees no first-order change along allowed
+directions.} The function $t \mapsto f(\vect{x}(t))$ has a minimum at $t = 0$,
+because $\vect{x}(t)$ is always feasible and $\vect{x}^*$ is the best feasible
+point. A smooth one-variable function has zero derivative at a minimum
+(Chapter~\ref{ch:01}), so by the chain rule again,
+\begin{equation}\label{eq:ch06-tangent-f}
+  0 = \frac{d}{dt} f(\vect{x}(t)) \Big|_{t=0} = \nabla f(\vect{x}^*)\T \vect{v} .
+\end{equation}
+
+\emph{Step 3: compare.} In two dimensions the constraint set is a curve, and
+its allowed directions at $\vect{x}^*$ form a single line, the tangent line.
+Equations~\eqref{eq:ch06-tangent-h} and~\eqref{eq:ch06-tangent-f} say that
+$\nabla h$ and $\nabla f$ are both perpendicular to that line. In the plane
+only one direction is perpendicular to a given line, so (provided $\nabla h
+\ne \vect{0}$) the two gradients must be parallel: $\nabla f(\vect{x}^*) =
+-\lambda \nabla h(\vect{x}^*)$ for some number $\lambda$.
+
+\begin{theorem}{Lagrange condition, one constraint}{ch06-lagrange}
+Let $f$ and $h$ have continuous first partial derivatives near $\vect{x}^*$,
+and suppose $\vect{x}^*$ is a local minimiser or local maximiser of $f$ on the
+set $\{\vect{x} : h(\vect{x}) = 0\}$. If $\nabla h(\vect{x}^*) \ne \vect{0}$,
+then there is a number $\lambda$, the \emph{Lagrange multiplier}, with
+\begin{equation}\label{eq:ch06-lagrange}
+  \nabla f(\vect{x}^*) + \lambda \nabla h(\vect{x}^*) = \vect{0} .
+\end{equation}
+\end{theorem}
+
+Our derivation covered the minimum in the plane; the maximum is identical
+(with $f$ replaced by $-f$, which just changes the sign of $\lambda$), and the
+general dimension comes next. The rigorous proof also needs one more
+ingredient, a guarantee that enough paths $\vect{x}(t)$ exist inside the
+constraint set; that is the implicit function theorem, which any advanced
+calculus text proves. The geometry, though, is entirely in Steps 1--3.
+
+Two remarks before we use it. First, the sign in front of $\lambda$ is a
+convention. Since $\lambda$ can be any number, writing $\nabla f = -\lambda
+\nabla h$ or $\nabla f = \lambda \nabla h$ says the same thing. We chose the
+plus sign in~\eqref{eq:ch06-lagrange} because it makes the multipliers of
+inequality constraints come out non-negative in Section~\ref{sec:ch06-kkt}.
+Second, the theorem is \emph{necessary}, not sufficient: it finds every
+candidate, minima and maxima alike, and we must then compare them.
+
+\begin{example}{Solving the running example}{ch06-running-solved}
+With $f(\vect{x}) = \norm{\vect{x} - \vect{a}}^2$ and $h(\vect{x}) =
+\norm{\vect{x}}^2 - 1$, the gradients are $\nabla f = 2(\vect{x} - \vect{a})$
+and $\nabla h = 2\vect{x}$ (the gradient of $\norm{\vect{x}}^2$, from
+Chapter~\ref{ch:02}). Condition~\eqref{eq:ch06-lagrange} reads
+\[
+  2(\vect{x} - \vect{a}) + 2\lambda\vect{x} = \vect{0}
+  \quad\Longrightarrow\quad (1 + \lambda)\vect{x} = \vect{a}
+  \quad\Longrightarrow\quad \vect{x} = \frac{\vect{a}}{1 + \lambda}
+\]
+(dividing by $1 + \lambda$, which can't be zero since $\vect{a} \ne
+\vect{0}$). So every candidate lies on the line through the origin and
+$\vect{a}$, just as instinct said. To find $\lambda$, substitute into the
+constraint:
+\[
+  \norm{\vect{x}}^2 = \frac{\norm{\vect{a}}^2}{(1 + \lambda)^2} = \frac{5}{(1+\lambda)^2} = 1
+  \quad\Longrightarrow\quad 1 + \lambda = \pm\sqrt5 .
+\]
+The plus sign gives $\lambda = \sqrt5 - 1 \approx 1.236$ and $\vect{x} =
+(2, 1)\T/\sqrt5 \approx (0.894, 0.447)\T$, with $f = (\sqrt5 - 1)^2 \approx
+1.528$. The minus sign gives $\lambda = -\sqrt5 - 1 \approx -3.236$ and
+$\vect{x} = -(2, 1)\T/\sqrt5$, with $f = (\sqrt5 + 1)^2 \approx 10.472$.
+These are P$_1$ and P$_4$ of Figure~\ref{fig:ch06-tangency}. The circle is
+closed and bounded, so $f$ attains both a minimum and a maximum on
+it,\sidenote{This is the extreme value theorem: a continuous function on a
+closed, bounded set attains its extremes.} and both must be among the
+candidates. Comparing values, the nearest point is $\vect{x}^* = \vect{a} /
+\sqrt5$ with $p^* = (\sqrt5 - 1)^2$, and the farthest is the opposite point.
+Sanity check: the distance from $\vect{a}$ to the nearest point should be
+$\norm{\vect{a}} - 1 = \sqrt5 - 1$, and indeed $\sqrt{p^*} = \sqrt5 - 1$.
+\end{example}
+
+\subsection{More than one constraint}
+
+With several equality constraints $h_1 = \dots = h_p = 0$ the feasible set is
+smaller: in three dimensions, the sphere $x^2 + y^2 + z^2 = 1$ is a surface,
+but the sphere together with the plane $x + z = 0$ is a circle, a tilted ring.
+Steps 1 and 2 go through unchanged: any allowed direction $\vect{v}$ is
+perpendicular to \emph{every} $\nabla h_j(\vect{x}^*)$, and at an optimum it's
+also perpendicular to $\nabla f(\vect{x}^*)$. Step 3 needs a little linear
+algebra.
+
+Stack the constraint gradients as the rows of the Jacobian $\mat{J} \in
+\R^{p \times D}$ of $\vect{h} = (h_1, \dots, h_p)\T$ (Chapter~\ref{ch:02}).
+Step 1 says every allowed direction satisfies $\mat{J}\vect{v} = \vect{0}$,
+so it lies in the null space of $\mat{J}$; and when the rows of $\mat{J}$ are
+linearly independent, the allowed directions fill that whole null
+space.\sidenote{This is again where the implicit function theorem does the
+rigorous work.} Step 2 says $\nabla f$ is perpendicular to all of them. The
+vectors perpendicular to the null space of a matrix form its row space
+(\seevol{1}{Chapter 4}, the four fundamental subspaces). So $\nabla f$ is a
+combination of the rows of $\mat{J}$, the constraint gradients:
+\begin{equation}\label{eq:ch06-lagrange-many}
+  \nabla f(\vect{x}^*) + \sum_{j=1}^p \lambda_j \nabla h_j(\vect{x}^*) = \vect{0}
+  \qquad\text{for some } \lambda_1, \dots, \lambda_p \in \R .
+\end{equation}
+This holds at any local optimum where the constraint gradients are linearly
+independent, the natural generalisation of $\nabla h \ne \vect{0}$.
+Figure~\ref{fig:ch06-two-constraints} shows it on the tilted ring, where we
+look for the highest point, so $f(\vect{x}) = z$ and $\nabla f = (0, 0,
+1)\T$. At the top of the ring, $\vect{x}^* = (-1, 0, 1)\T/\sqrt2$, the sphere's
+normal $\nabla h_1 = 2\vect{x}^* = (-\sqrt2, 0, \sqrt2)\T$ and the plane's
+normal $\nabla h_2 = (1, 0, 1)\T$ combine to give the vertical:
+$\tfrac{1}{2\sqrt2}\nabla h_1 + \tfrac12 \nabla h_2 = (0, 0, 1)\T$, as you can
+check component by component.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.82\linewidth]{ch06_two_constraints.pdf}
+  \caption{Two constraints in three dimensions. The sphere and the plane meet
+  in a circle, the feasible set. At the ring's highest point (gold), the only
+  allowed direction is the tangent to the circle (green), which is
+  perpendicular to both normals $\nabla h_1$ and $\nabla h_2$. Notice that the
+  gradient of the height, $\nabla f$ (coral), lies in the gold plane spanned
+  by the two normals: it is a combination of them, with no component along the
+  circle.}
+  \label{fig:ch06-two-constraints}
+\end{figure}
+
+\begin{keyidea}
+At a constrained optimum, $f$ has no first-order change along any allowed
+direction, so $\nabla f$ is perpendicular to the feasible set. Equivalently,
+$\nabla f$ is a combination of the constraint gradients, with the Lagrange
+multipliers as coefficients.
+\end{keyidea}
+
+One caution before we move on. The hypothesis $\nabla h(\vect{x}^*) \ne
+\vect{0}$ in Theorem~\ref{thm:ch06-lagrange} looks like a technicality, the
+kind of fine print you skim. It isn't.
+
+\begin{pitfall}
+The theorem needs $\nabla h(\vect{x}^*) \ne \vect{0}$, and this depends on
+\emph{how the constraint is written}, not just on the set it describes.
+The circle can also be written as $h(\vect{x}) = (x^2 + y^2 - 1)^2 = 0$. But
+then $\nabla h = 4(x^2 + y^2 - 1)\,\vect{x}$, which is $\vect{0}$ at
+\emph{every} point of the circle, so~\eqref{eq:ch06-lagrange} collapses to
+$\nabla f = \vect{0}$, which fails at the true answer. Squaring the
+constraint destroyed the information Lagrange's method needs. If your
+Lagrange equations have no solution although a minimum clearly exists, look
+for points where the constraint gradients vanish or are linearly dependent,
+and check them separately (Exercise~\ref{exr:ch06-cusp} has a curve where this
+happens however you write it).
+\end{pitfall}
+
+The idea of attaching a multiplier to each constraint is older than calculus
+textbooks usually let on, and it came from physics before it came to
+optimisation.
+
+\begin{history}{Joseph-Louis Lagrange (1736--1813)}
+Lagrange was born in Turin as Giuseppe Lodovico Lagrangia and was largely
+self-taught in mathematics; while still a teenager he corresponded with
+Leonhard Euler about problems of maxima and minima. He later succeeded Euler
+at the Berlin Academy, and spent his final decades in Paris. His
+\emph{M\'ecanique analytique} (1788) rebuilt mechanics on algebra and
+calculus, and its preface famously boasts that the book contains no figures
+at all (see this chapter's epigraph; this chapter breaks his rule more than a dozen times).
+Multipliers appear there as a way to handle constrained systems, such as a
+bead forced to slide along a wire. Lagrange later presented the same device
+as a general method for maxima and minima under side conditions, which is how
+it reached optimisation and, two centuries later, machine learning.
+\end{history}
+
+% ------------------------------------------------------------
+\section{The Lagrangian, and what a multiplier is worth}\label{sec:ch06-lagrangian}
+
+Condition~\eqref{eq:ch06-lagrange-many} looks like a gradient set to zero, and
+it is one, of a cleverly chosen function.
+
+\begin{definition}{Lagrangian}{ch06-lagrangian}
+For the problem of minimising $f(\vect{x})$ subject to $h_j(\vect{x}) = 0$,
+$j = 1, \dots, p$, the \emph{Lagrangian} is the function of $D + p$ variables
+$\vect{x} \in \R^D$ and $\bm{\lambda} = (\lambda_1, \dots, \lambda_p)\T \in \R^p$
+given by
+\begin{equation}\label{eq:ch06-lagrangian}
+  \mathcal{L}(\vect{x}, \bm{\lambda}) = f(\vect{x}) + \sum_{j=1}^p \lambda_j h_j(\vect{x}) .
+\end{equation}
+\end{definition}
+
+Set all of its partial derivatives to zero. The derivatives with respect to
+$\vect{x}$ give $\nabla f + \sum_j \lambda_j \nabla h_j = \vect{0}$, which is
+the Lagrange condition~\eqref{eq:ch06-lagrange-many}. The derivative with
+respect to $\lambda_j$ is just $h_j(\vect{x})$, because $\lambda_j$ appears
+only in the term $\lambda_j h_j(\vect{x})$; setting it to zero gives back the
+$j$th constraint. So
+\begin{equation}\label{eq:ch06-stationary}
+  \nabla_{\vect{x}} \mathcal{L} = \vect{0} \ \text{ and } \ \nabla_{\bm{\lambda}} \mathcal{L} = \vect{0}
+  \quad\Longleftrightarrow\quad
+  \text{\eqref{eq:ch06-lagrange-many} holds and } \vect{x} \text{ is feasible.}
+\end{equation}
+This is the bargain we were promised: the constrained critical points of $f$
+are exactly the ordinary, unconstrained critical points of $\mathcal{L}$. We
+have $D + p$ unknowns and $D + p$ equations, and no constraint has to be
+solved for anything.
+
+\begin{example}{The point of a line nearest the origin}{ch06-line}
+Minimise $f(x, y) = x^2 + y^2$ subject to $x + 2y = 5$. The Lagrangian is
+$\mathcal{L} = x^2 + y^2 + \lambda(x + 2y - 5)$, and its three partial
+derivatives are
+\[
+  \frac{\partial \mathcal{L}}{\partial x} = 2x + \lambda = 0, \qquad
+  \frac{\partial \mathcal{L}}{\partial y} = 2y + 2\lambda = 0, \qquad
+  \frac{\partial \mathcal{L}}{\partial \lambda} = x + 2y - 5 = 0 .
+\]
+The first two give $x = -\lambda/2$ and $y = -\lambda$. Substituting into the
+third, $-\lambda/2 - 2\lambda = 5$, so $\lambda = -2$, and then $(x, y) = (1,
+2)$ with $p^* = 1 + 4 = 5$.
+
+Sanity check: this is the projection of the origin onto a line
+(\seevol{1}{Chapter 4}). The answer $(1, 2)$ is a multiple of the line's
+normal vector $(1, 2)$, as a projection should be, and the distance from the
+origin to the line $x + 2y = 5$ is $5/\norm{(1,2)} = 5/\sqrt5 = \sqrt5$, whose
+square is $p^* = 5$.
+\end{example}
+
+\subsection{A saddle, not a valley}
+
+Since the answer is a critical point of $\mathcal{L}$, it's tempting to hand
+$\mathcal{L}$ to the gradient descent of Chapter~\ref{ch:05} and let it roll
+to the answer. That doesn't work, and the reason is worth understanding.
+
+\begin{whybox}{If the answer is a critical point of the Lagrangian, why can't we just minimise the Lagrangian?}
+Because the critical point is a saddle, never a minimum. Take the smallest
+possible example: minimise $x^2$ subject to $x = 1$. The Lagrangian is
+$\mathcal{L}(x, \lambda) = x^2 + \lambda(x - 1)$, and setting its partial
+derivatives $2x + \lambda$ and $x - 1$ to zero gives the critical point $(x,
+\lambda) = (1, -2)$. Figure~\ref{fig:ch06-saddle} shows the surface.
+
+Fix $\lambda$, and $\mathcal{L}$ is an upward parabola in $x$: a valley. Fix
+$x$, and $\mathcal{L}$ is a \emph{straight line} in $\lambda$ with slope $x -
+1$. Any straight line with nonzero slope runs off to $-\infty$ in one
+direction, so for every infeasible $x$ we can make $\mathcal{L}$ as negative as
+we like by choosing $\lambda$. Gradient descent on $(x, \lambda)$ would typically
+do exactly that, running off to infinity instead of converging. In the language of Chapter~\ref{ch:04}, the
+Hessian of $\mathcal{L}$ in the variables $(x, \lambda)$ is $\left(
+\begin{smallmatrix} 2 & 1 \\ 1 & 0 \end{smallmatrix}\right)$, with eigenvalues
+$1 \pm \sqrt2 \approx 2.41$ and $-0.41$: one up, one down, a saddle.
+
+This is always so. Every multiplier enters $\mathcal{L}$ linearly, so
+$\mathcal{L}$ is never bounded below in $\bm{\lambda}$. The right picture is a
+game: $\vect{x}$ tries to make $\mathcal{L}$ small while $\bm{\lambda}$ tries
+to make it large. Taking gradient \emph{descent} steps in $\vect{x}$ and
+gradient \emph{ascent} steps in $\bm{\lambda}$ is a real algorithm for
+constrained problems, and the same min--max structure returns, in a very
+different setting, when generative adversarial networks pit two networks
+against each other (\seevol{10}{Chapter 3}).
+\end{whybox}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_saddle.pdf}
+  \caption{The Lagrangian of ``minimise $x^2$ subject to $x = 1$'' is a saddle.
+  (a) The surface over the $(x, \lambda)$ plane. (b) Its contours. Along the
+  green line ($\lambda$ held at $-2$), $\mathcal{L}$ is a bowl in $x$ with its
+  bottom at the saddle point. Along the coral line ($x$ held at $1$),
+  $\mathcal{L}$ doesn't change with $\lambda$ at all; along any other vertical
+  line it's a tilted straight line, unbounded below. Notice that no direction
+  of descent ever settles at the gold point.}
+  \label{fig:ch06-saddle}
+\end{widefigure}
+
+\subsection{The multiplier is a price}
+
+So far $\lambda$ has been scaffolding: introduced to make the equations work
+and discarded once we have $\vect{x}^*$. But it carries real information.
+Suppose the constraint has a dial on it: $\phi(\vect{x}) = c$ for some
+function $\phi$ and a number $c$ we can choose, so $h(\vect{x}) = \phi(\vect{x})
+- c$. Each value of $c$ gives a different problem, with solution
+$\vect{x}^*(c)$, multiplier $\lambda^*(c)$ and optimal value $p^*(c) =
+f(\vect{x}^*(c))$. How fast does the best value change as we turn the dial?
+
+\begin{theorem}{Sensitivity}{ch06-sensitivity}
+If $\vect{x}^*(c)$ is differentiable in $c$, then
+\begin{equation}\label{eq:ch06-sensitivity}
+  \frac{d p^*}{d c} = -\lambda^*(c) .
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+By the chain rule, $\frac{d p^*}{dc} = \nabla f(\vect{x}^*)\T \frac{d
+\vect{x}^*}{dc}$. The Lagrange condition says $\nabla f(\vect{x}^*) =
+-\lambda^* \nabla \phi(\vect{x}^*)$ (note $\nabla h = \nabla \phi$, since $c$
+is a constant). So
+\[
+  \frac{d p^*}{dc} = -\lambda^* \, \nabla \phi(\vect{x}^*)\T \frac{d \vect{x}^*}{dc} .
+\]
+The remaining factor is a derivative we know: the solution is always
+feasible, so $\phi(\vect{x}^*(c)) = c$ for every $c$, and differentiating both
+sides with respect to $c$ (chain rule on the left) gives $\nabla
+\phi(\vect{x}^*)\T \frac{d\vect{x}^*}{dc} = 1$. Hence $\frac{dp^*}{dc} =
+-\lambda^*$.
+\end{proof}
+
+Let's test it on both examples. For the line, the constraint $x + 2y = c$ has
+solution $(c/5, 2c/5)$ (the same calculation as before with $5$ replaced by
+$c$), so $p^*(c) = c^2/25 + 4c^2/25 = c^2/5$, and $dp^*/dc = 2c/5 = 2$ at $c =
+5$. And $-\lambda^* = 2$. For the running example, write the circle as
+$x^2 + y^2 = c$, a circle of radius $\sqrt c$. The nearest point is at
+distance $\sqrt5 - \sqrt c$ from $\vect{a}$, so $p^*(c) = (\sqrt5 - \sqrt
+c)^2$, whose derivative at $c = 1$ is $-(\sqrt5 - 1)/\sqrt1 = -(\sqrt5 - 1)$,
+which is $-\lambda^*$ once more. Concretely, enlarging $c$ from $1$ to $1.01$
+should lower the best squared distance by about $0.01 \times 1.236 =
+0.0124$; the exact change is $0.0123$.\marginfig{ch06_sensitivity.pdf}{The best
+value $p^*(c)$ for the circle $x^2 + y^2 = c$. At $c = 1$ its slope is
+$-\lambda^* = -(\sqrt5 - 1)$, the tangent line drawn in coral.}
+
+Economists call a multiplier a \emph{shadow price}: if $c$ were a budget, then
+$-\lambda^*$ would be how much extra profit one more unit of budget buys. In
+machine learning the same reading tells you which constraints are expensive.
+A constraint with a large multiplier is one the optimum is straining against;
+loosening it a little would lower the loss a lot. A constraint with a
+multiplier near zero is barely binding, and you could tighten it almost for
+free.
+
+\begin{keyidea}
+A Lagrange multiplier is the price of its constraint: $-\lambda^*$ is the rate
+at which the best achievable value changes as the constraint is relaxed.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Inequality constraints: walls instead of wires}\label{sec:ch06-kkt}
+
+Most constraints in machine learning are inequalities: probabilities are at
+least zero, a margin is at least one, a step is at most $\delta$ long.
+Change the running example accordingly: find the point of the \emph{disk}
+$x^2 + y^2 \le 1$ nearest to $\vect{a}$. In standard form, the constraint is
+$g(\vect{x}) = \norm{\vect{x}}^2 - 1 \le 0$.
+
+Figure~\ref{fig:ch06-kkt-cases} shows the two things that can happen. If the
+unconstrained minimiser lies inside the disk, as in panel (a), the constraint
+is irrelevant: the solution is the unconstrained one, and the boundary plays
+no role. If it lies outside, as with our $\vect{a} = (2, 1)\T$ in panel (b),
+the best we can do is the nearest boundary point, and there the constraint
+behaves exactly like the equality constraint of the previous section.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_kkt_cases.pdf}
+  \caption{An inequality constraint is either slack or active. The feasible
+  disk is green; the star is the unconstrained minimiser $\vect{a}$.
+  (a) $\vect{a} = (0.35, 0.25)$ is feasible, so it is the answer, and the
+  constraint plays no part. (b) $\vect{a} = (2, 1)$ is outside, the answer sits
+  on the boundary, and $-\nabla f$ points \emph{out} of the disk, along
+  $\nabla g$. (c) A boundary point that satisfies the tangency condition but is
+  not optimal: here $-\nabla f$ points \emph{into} the disk, so stepping inside
+  improves $f$. Notice that the sign of $\mu$ is what separates (b) from (c).}
+  \label{fig:ch06-kkt-cases}
+\end{widefigure}
+
+\emph{Case 1: the constraint is inactive}, $g(\vect{x}^*) < 0$. Then
+$\vect{x}^*$ has room to move in every direction, so it must be an ordinary
+unconstrained local minimiser, and $\nabla f(\vect{x}^*) = \vect{0}$.
+
+\emph{Case 2: the constraint is active}, $g(\vect{x}^*) = 0$. Then
+$\vect{x}^*$ is in particular the best point on the boundary curve $g = 0$, so
+the Lagrange condition holds: $\nabla f(\vect{x}^*) + \mu \nabla
+g(\vect{x}^*) = \vect{0}$ for some number $\mu$. But now there's an extra
+requirement, because we are also allowed to step \emph{inside}. The gradient
+$\nabla g$ points outwards, towards larger $g$, out of the feasible set. If
+$-\nabla f$ had any inward component, stepping inward would lower $f$, and
+$\vect{x}^*$ wouldn't be optimal. So $-\nabla f$ must point outwards, along
+$+\nabla g$, which means $\mu \ge 0$. That is the difference between panels
+(b) and (c).
+
+Both cases fit one formula if we set $\mu = 0$ in Case 1: $\nabla f + \mu\nabla
+g = \vect{0}$ with $\mu \ge 0$, and at least one of $\mu$ and $g(\vect{x}^*)$
+equal to zero. That last clause can be written as a single equation,
+\begin{equation}\label{eq:ch06-cs}
+  \mu \, g(\vect{x}^*) = 0 ,
+\end{equation}
+called \emph{complementary slackness}: either the constraint is slack ($g <
+0$) and its multiplier is zero, or the multiplier is positive and the
+constraint is tight ($g = 0$). (Both can be zero at once, in the borderline
+case where the unconstrained minimiser lies exactly on the boundary.)
+
+\begin{intuition}
+Think of $-\nabla f$ as a force pushing a small ball downhill. An equality
+constraint is a \emph{wire} threaded through the ball: the wire can push the
+ball either way across itself, so at equilibrium it supplies whatever
+sideways force is needed, $-\lambda\nabla h$ with $\lambda$ of either sign.
+An inequality constraint is a \emph{wall}. A wall can push the ball back, but
+it cannot pull it; it can only push into the allowed region, in the direction
+$-\nabla g$. So the wall's force is $-\mu \nabla g$ with $\mu \ge 0$. And
+a wall the ball isn't touching exerts no force at all: $\mu = 0$ unless $g =
+0$. Equilibrium, ``push plus constraint forces $= \vect{0}$'', is exactly
+$-\nabla f - \lambda\nabla h - \mu\nabla g = \vect{0}$.
+Figure~\ref{fig:ch06-forces} draws the three situations.
+\end{intuition}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[>={Stealth[length=2mm]}, font=\small,
+  lab/.style={font=\footnotesize, align=center, text width=3.9cm, anchor=north}]
+  % (a) bead on a wire
+  \begin{scope}
+    \draw[very thick, black!65] plot[smooth, tension=0.8] coordinates {(-0.1,0.5) (0.9,1.35) (1.7,1.55) (2.5,1.35) (3.3,0.6)};
+    \fill[accent!70] (1.7,1.55) circle (0.13);
+    \draw[->, very thick, lmcoral] (1.7,1.42) -- (1.7,0.45) node[below, font=\footnotesize] {$-\nabla f$};
+    \draw[->, very thick, lmpurple] (1.7,1.68) -- (1.7,2.65) node[above, font=\footnotesize] {wire's push $-\lambda\nabla h$};
+    \node[lab] at (1.6,-0.25) {(a) a wire pushes either way, so $\lambda$ may have any sign};
+  \end{scope}
+  % (b) ball pressed against a wall
+  \begin{scope}[xshift=4.4cm]
+    \fill[lmgreen!12] (0,0.2) rectangle (2.9,2.8);
+    \fill[pattern=north east lines, pattern color=black!45] (-0.35,0.2) rectangle (0,2.8);
+    \draw[thick, black!70] (0,0.2) -- (0,2.8);
+    \fill[accent!70] (0.2,1.5) circle (0.2);
+    \draw[->, very thick, lmcoral] (1.75,1.72) -- (0.45,1.72) node[pos=0, right, font=\footnotesize] {$-\nabla f$};
+    \draw[->, very thick, lmpurple] (0.45,1.28) -- (1.75,1.28) node[right, font=\footnotesize] {$-\mu\nabla g$};
+    \node[font=\footnotesize, black!70, rotate=90] at (-0.55,1.5) {wall $g = 0$};
+    \node[font=\footnotesize, lmgreen!50!black] at (1.6,2.45) {allowed: $g < 0$};
+    \node[lab] at (1.3,-0.25) {(b) touching the wall: it can only push, so $\mu \ge 0$};
+  \end{scope}
+  % (c) ball resting away from the wall
+  \begin{scope}[xshift=8.75cm]
+    \fill[lmgreen!12] (0,0.2) rectangle (2.9,2.8);
+    \fill[pattern=north east lines, pattern color=black!45] (-0.35,0.2) rectangle (0,2.8);
+    \draw[thick, black!70] (0,0.2) -- (0,2.8);
+    \draw[accent!60, thick] plot[domain=0.6:2.8, samples=30] (\x, {0.45+0.55*(\x-1.7)*(\x-1.7)});
+    \fill[accent!70] (1.7,0.65) circle (0.2);
+    \node[font=\footnotesize, align=center] at (1.7,1.55) {at rest:\\ $\nabla f = \vect{0}$};
+    \node[lab] at (1.3,-0.25) {(c) not touching the wall: no force, so $\mu = 0$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Multipliers as forces. (a) A bead on a wire: at equilibrium the push
+$-\nabla f$ is perpendicular to the wire, and the wire pushes back equally.
+(b) A ball pressed against a wall (hatched) is held by the wall's push, which
+points into the allowed region. (c) A ball resting in a hollow away from the
+wall feels no force from it. Notice that the sign condition $\mu \ge 0$ and
+complementary slackness $\mu g = 0$ are just ``walls push, never pull'' and
+``untouched walls do nothing''.}
+\label{fig:ch06-forces}
+\end{figure}
+
+Let's watch the two cases and the sign condition at work on the simplest wall
+there is, in one dimension, where every step can be drawn.
+
+\begin{example}{The simplest wall: projecting onto $x \ge 0$}{ch06-relu}
+Minimise $f(x) = (x - a)^2$ subject to $x \ge 0$, for a given number $a$. In
+standard form $g(x) = -x \le 0$, so $g'(x) = -1$ and the conditions read
+\[
+  2(x - a) - \mu = 0, \qquad x \ge 0, \qquad \mu \ge 0, \qquad \mu x = 0 .
+\]
+Complementary slackness splits the work into two cases. If $x > 0$, then
+$\mu = 0$, so $x = a$, which is allowed only if $a > 0$. If $x = 0$, then $\mu
+= -2a$, which is allowed only if $a \le 0$. So
+\[
+  x^* = \max(a, 0), \qquad \mu^* = \max(-2a, 0) .
+\]
+The solution is the ReLU of $a$, the activation function used in most neural
+networks (\seevol{5}{Chapter 5}). Figure~\ref{fig:ch06-relu} shows the three
+regimes. When $a < 0$ the multiplier $\mu^* = -2a$ is exactly the slope $f'(0)
+= -2a$ with which the parabola presses against the wall, as the force picture
+predicts.
+\end{example}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_relu.pdf}
+  \caption{Projecting $a$ onto $x \ge 0$, for three values of $a$. The
+  feasible half-line is shaded; the dashed part of each parabola is
+  forbidden. (a) The unconstrained minimiser is feasible: the wall is
+  untouched and $\mu^* = 0$. (b) The borderline case: the minimiser sits on the
+  wall but needs no push, so $\mu^* = 0$ too. (c) The minimiser is behind the
+  wall; the best feasible point is $x^* = 0$, and the multiplier equals the
+  slope with which $f$ presses on the wall.}
+  \label{fig:ch06-relu}
+\end{figure}
+
+Notice the asymmetry that has crept in. The multiplier of the equality
+constraint in Section~\ref{sec:ch06-tangency} could be positive or negative,
+and both signs gave genuine answers (one the nearest point, one the farthest).
+The multiplier of a wall must be non-negative. It's worth pinning down why.
+
+\begin{whybox}{Why must the multiplier of an inequality be non-negative, when an equality multiplier can be anything?}
+Figure~\ref{fig:ch06-kkt-cases} gave a geometric reason and
+Figure~\ref{fig:ch06-forces} a mechanical one (walls only push). The
+sensitivity theorem gives a third, and it explains the asymmetry. Write the constraint
+with a dial, $\phi(\vect{x}) \le c$. Turning $c$ up \emph{enlarges} the feasible
+set: every point that was allowed is still allowed, plus some new ones. The
+best value over a larger set can only be as good or better, so $p^*(c)$ never
+increases as $c$ grows: $dp^*/dc \le 0$. Since $\mu^* = -dp^*/dc$ (the same
+proof as Theorem~\ref{thm:ch06-sensitivity}, applied when the constraint is
+active), $\mu^* \ge 0$.
+
+For an equality $\phi(\vect{x}) = c$, turning the dial doesn't enlarge the
+feasible set; it \emph{moves} it, and moving it can help or hurt. Push the
+line of Example~\ref{ex:ch06-line} away from the origin and the best value
+gets worse; push it towards the origin and it gets better. So $\lambda^*$ can
+have either sign.
+\end{whybox}
+
+\subsection{The KKT conditions}
+
+Put equalities and inequalities together and you have the conditions every
+optimisation library checks.
+
+\begin{theorem}{Karush--Kuhn--Tucker (KKT) conditions}{ch06-kkt}
+Consider problem~\eqref{eq:ch06-standard}, with $f$, $g_i$ and $h_j$ having
+continuous first partial derivatives, and define the Lagrangian
+\begin{equation}\label{eq:ch06-lagrangian-full}
+  \mathcal{L}(\vect{x}, \bm{\lambda}, \bm{\mu}) = f(\vect{x})
+  + \sum_{j=1}^p \lambda_j h_j(\vect{x}) + \sum_{i=1}^m \mu_i g_i(\vect{x}) .
+\end{equation}
+If $\vect{x}^*$ is a local minimiser, and the gradients of the equality
+constraints and of the \emph{active} inequality constraints at $\vect{x}^*$
+are linearly independent, then there exist $\bm{\lambda} \in \R^p$ and
+$\bm{\mu} \in \R^m$ such that
+\begin{align}
+  \nabla f(\vect{x}^*) + \textstyle\sum_j \lambda_j \nabla h_j(\vect{x}^*) + \sum_i \mu_i \nabla g_i(\vect{x}^*) &= \vect{0}, \label{eq:ch06-kkt1}\\
+  h_j(\vect{x}^*) = 0 \ \text{ and } \ g_i(\vect{x}^*) &\le 0, \label{eq:ch06-kkt2}\\
+  \mu_i &\ge 0, \label{eq:ch06-kkt3}\\
+  \mu_i \, g_i(\vect{x}^*) &= 0 \label{eq:ch06-kkt4}
+\end{align}
+for every $i$ and $j$. These four conditions are called \emph{stationarity},
+\emph{primal feasibility}, \emph{dual feasibility} and \emph{complementary
+slackness}.
+\end{theorem}
+
+Each line is something we've already met. Stationarity is the tangency
+principle, with the inactive constraints switched off by complementary
+slackness; dual feasibility is ``walls only push''. The linear-independence
+assumption is one of several ``constraint qualifications'' that rule out
+degenerate corners like the one in the pitfall of
+Section~\ref{sec:ch06-tangency}; a full proof, which needs more machinery
+than the derivation we gave, is in Chapter 5 of Boyd and Vandenberghe's
+\emph{Convex Optimization} (2004) and in most optimisation texts.
+
+On its own, the KKT theorem is a filter: it rules points \emph{out}. For convex
+problems it also rules them \emph{in}, and the proof is a pleasant reuse of
+Chapter~\ref{ch:04}.
+
+\begin{theorem}{KKT is sufficient for convex problems}{ch06-kkt-sufficient}
+Suppose $f$ and every $g_i$ are convex and differentiable, and every $h_j$ is
+affine (of the form $\vect{c}\T\vect{x} - d$). If $(\vect{x}^*,
+\bm{\lambda}, \bm{\mu})$ satisfy~\eqref{eq:ch06-kkt1}--\eqref{eq:ch06-kkt4},
+then $\vect{x}^*$ is a global minimiser.
+\end{theorem}
+
+\begin{proof}
+Fix $\bm{\lambda}$ and $\bm{\mu}$, and view $\mathcal{L}$ as a function of
+$\vect{x}$ alone. It is convex: $f$ is convex, each $\mu_i g_i$ is a
+non-negative multiple of a convex function, and each $\lambda_j h_j$ is affine.
+Stationarity says its gradient vanishes at $\vect{x}^*$, so by the tangent test
+for convex functions (Chapter~\ref{ch:04}), $\mathcal{L}(\vect{x}) \ge
+\mathcal{L}(\vect{x}^*)$ for every $\vect{x}$. Now take any feasible
+$\vect{x}$. Then
+\[
+  f(\vect{x}) \;\ge\; f(\vect{x}) + \sum_j \lambda_j \underbrace{h_j(\vect{x})}_{=\,0} + \sum_i \underbrace{\mu_i g_i(\vect{x})}_{\le\, 0}
+  \;=\; \mathcal{L}(\vect{x}) \;\ge\; \mathcal{L}(\vect{x}^*) \;=\; f(\vect{x}^*),
+\]
+where the last equality holds because $h_j(\vect{x}^*) = 0$ and $\mu_i
+g_i(\vect{x}^*) = 0$ for every $i$.
+\end{proof}
+
+So for convex problems, solving the KKT conditions \emph{is} solving the
+problem. Here is the disk again, done properly.
+
+\begin{example}{The disk, with the KKT conditions}{ch06-disk}
+Minimise $\norm{\vect{x} - \vect{a}}^2$ subject to $\norm{\vect{x}}^2 - 1 \le
+0$. Stationarity reads $2(\vect{x} - \vect{a}) + 2\mu\vect{x} = \vect{0}$, so
+$\vect{x} = \vect{a}/(1 + \mu)$, exactly as for the circle. Now use
+complementary slackness to split into cases.
+
+\emph{Inactive ($\mu = 0$):} then $\vect{x} = \vect{a}$, which is feasible only
+if $\norm{\vect{a}} \le 1$.
+
+\emph{Active ($\norm{\vect{x}} = 1$):} then $1 + \mu = \pm\norm{\vect{a}}$, and
+dual feasibility $\mu \ge 0$ forces the plus sign: $\mu = \norm{\vect{a}} - 1$,
+which is non-negative only if $\norm{\vect{a}} \ge 1$.
+
+For $\vect{a} = (2, 1)\T$ only the active case survives, giving $\vect{x}^* =
+\vect{a}/\sqrt5$ and $\mu^* = \sqrt5 - 1$, the circle's answer, now with
+a certificate: the problem is convex, so Theorem~\ref{thm:ch06-kkt-sufficient}
+says this is the global minimum. The far point $-\vect{a}/\sqrt5$, which the
+circle version had to consider, is gone, because it would need $\mu = -\sqrt5
+- 1 < 0$. For $\vect{a} = (0.35, 0.25)\T$, with $\norm{\vect{a}} \approx
+0.43$, the inactive case gives the answer $\vect{x}^* = \vect{a}$, and the
+active case would need $\mu \approx -0.57$: that is the fake of
+Figure~\ref{fig:ch06-kkt-cases}(c), rejected by the sign condition.
+\end{example}
+
+That case-by-case pattern (guess which constraints are active, solve, check
+every condition) is how KKT problems are solved by hand, and it has one
+classic trap.
+
+\begin{pitfall}
+When you solve KKT conditions by cases, it's tempting to stop at the first
+case that produces a point. Always check \emph{all four} conditions for each
+candidate, and especially the sign of every $\mu_i$. A boundary point with a
+negative multiplier is a place where the wall is ``pulling'', which means you
+would do better by stepping away from it. And for non-convex problems, even a
+point that passes every check is only a candidate: it can be a local minimum
+that isn't global, or not a minimum at all.
+\end{pitfall}
+
+The conditions themselves have a tangled history, with an unusual twist about
+who gets the credit.
+
+\begin{history}{Karush, Kuhn and Tucker (1939, 1951)}
+In 1951 the mathematicians Harold Kuhn and Albert Tucker published
+``Nonlinear Programming'' in the proceedings of a Berkeley symposium, stating
+the optimality conditions for inequality constraints that made modern
+constrained optimisation possible. For years the conditions carried only
+their names. But William Karush had derived essentially the same conditions
+in his 1939 master's thesis at the University of Chicago, which was never
+published, and Fritz John had published a closely related result in 1948.
+Decades later Kuhn himself drew attention to Karush's priority, and the
+conditions are now usually called KKT. It's a reminder that ideas often appear
+more than once, and that recognition sometimes arrives late.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Duality: lower bounds for free}\label{sec:ch06-duality}
+
+Suppose a colleague hands you a feasible point $\hat{\vect{x}}$ for some large
+constrained problem and claims it's within $0.1\%$ of optimal. How could you
+check that without solving the problem yourself? A feasible point gives an
+\emph{upper} bound, $p^* \le f(\hat{\vect{x}})$, since the optimum is at least
+as good as any feasible point. What you need is a matching \emph{lower} bound.
+The Lagrangian manufactures one for every choice of multipliers.
+
+\begin{definition}{Dual function}{ch06-dual}
+For problem~\eqref{eq:ch06-standard} with Lagrangian~\eqref{eq:ch06-lagrangian-full},
+the \emph{dual function} is
+\begin{equation}\label{eq:ch06-dual}
+  q(\bm{\lambda}, \bm{\mu}) = \min_{\vect{x} \in \R^D} \mathcal{L}(\vect{x}, \bm{\lambda}, \bm{\mu}) ,
+\end{equation}
+the minimum over \emph{all} $\vect{x}$, feasible or not. (When the minimum
+isn't attained, use the greatest lower bound, which may be $-\infty$.)
+\end{definition}
+
+Minimising over all $\vect{x}$, rather than just the feasible ones, sounds
+like cheating, and it is exactly what makes $q$ easy to compute: an
+unconstrained problem. The surprise is that this cheat still produces a
+guarantee.
+
+\begin{theorem}{Weak duality}{ch06-weak}
+For every $\bm{\lambda} \in \R^p$ and every $\bm{\mu} \ge \vect{0}$,
+$q(\bm{\lambda}, \bm{\mu}) \le p^*$.
+\end{theorem}
+
+\begin{proof}
+Let $\vect{x}$ be any feasible point. The term $\sum_j \lambda_j
+h_j(\vect{x})$ is zero, and each term $\mu_i g_i(\vect{x})$ is a non-negative
+number times a non-positive one, so $\mathcal{L}(\vect{x}, \bm{\lambda},
+\bm{\mu}) \le f(\vect{x})$. A minimum over all of $\R^D$ is at most the value
+at this particular $\vect{x}$, so $q(\bm{\lambda}, \bm{\mu}) \le
+\mathcal{L}(\vect{x}, \bm{\lambda}, \bm{\mu}) \le f(\vect{x})$. This holds
+for every feasible $\vect{x}$, so it holds for the best one: $q \le p^*$.
+\end{proof}
+
+That's all there is to it, and it's remarkably general: no convexity, no
+smoothness, no regularity. Let's compute the dual function for the running
+example and see how good these bounds are.
+
+\begin{example}{The dual of the disk problem}{ch06-disk-dual}
+For $\mathcal{L}(\vect{x}, \mu) = \norm{\vect{x} - \vect{a}}^2 +
+\mu(\norm{\vect{x}}^2 - 1)$ with $\mu \ge 0$, the function of $\vect{x}$ is a
+convex quadratic, so its minimum is where its gradient $2(\vect{x} -
+\vect{a}) + 2\mu\vect{x}$ vanishes: $\vect{x} = \vect{a}/(1 + \mu)$. Then
+$\vect{x} - \vect{a} = -\frac{\mu}{1+\mu}\vect{a}$, and substituting,
+\begin{align*}
+  q(\mu) &= \frac{\mu^2}{(1+\mu)^2}\norm{\vect{a}}^2 + \mu\left(\frac{\norm{\vect{a}}^2}{(1+\mu)^2} - 1\right)\\
+  &= \frac{\mu(\mu + 1)}{(1+\mu)^2}\norm{\vect{a}}^2 - \mu
+  = \frac{5\mu}{1 + \mu} - \mu ,
+\end{align*}
+using $\norm{\vect{a}}^2 = 5$. Every value is a lower bound on $p^* \approx
+1.528$: for instance $q(0.3) \approx 0.854$ and $q(3) = 0.75$. The best bound
+comes from maximising $q$. Setting $q'(\mu) = 5/(1+\mu)^2 - 1 = 0$ gives $1 +
+\mu = \sqrt5$, the same $\mu^* = \sqrt5 - 1$ as before, and
+\[
+  q(\mu^*) = \frac{5(\sqrt5 - 1)}{\sqrt5} - (\sqrt5 - 1) = (\sqrt5 - 1)(\sqrt5 - 1) = p^* .
+\]
+The best lower bound is not just close to $p^*$; it \emph{equals} it.
+\end{example}
+
+The problem of finding the best lower bound,
+\begin{equation}\label{eq:ch06-dual-problem}
+  \text{maximise } q(\bm{\lambda}, \bm{\mu}) \quad \text{subject to } \bm{\mu} \ge \vect{0},
+\end{equation}
+is called the \emph{dual problem}, and its optimal value $d^*$ satisfies
+$d^* \le p^*$ by weak duality. The original problem is, by contrast, the
+\emph{primal}. The difference $p^* - d^*$ is the \emph{duality gap}. In our
+example the gap is zero, which is called \emph{strong duality}.
+
+\subsection{The picture behind duality}
+
+Why should the best lower bound ever be exact? Figure~\ref{fig:ch06-duality}
+gives a beautiful way to see what's going on. Map each point $\vect{x}$ to the
+pair of numbers $(g(\vect{x}), f(\vect{x}))$: how badly it violates the
+constraint, and how good its objective is. As $\vect{x}$ ranges over the
+plane, these pairs fill out the shaded region of panel (a). The feasible
+points are those with $g \le 0$, to the left of the vertical axis, so $p^*$ is
+the lowest point of the region on or left of that axis.
+
+Now look at the Lagrangian $f + \mu g$. The pairs where it takes a fixed value
+$q$ form the straight line $f = q - \mu g$, of slope $-\mu$, which crosses the
+vertical axis at height $q$. Minimising $\mathcal{L}$ over $\vect{x}$ means
+sliding this line down until it just touches the region from below. Its height
+at the axis is then $q(\mu)$. Since the line lies entirely below the region,
+and $p^*$ is a point of the region on the axis, the line meets the axis below
+$p^*$. That is weak duality, drawn.
+
+Different slopes give different lines, and the dual problem picks the slope
+whose supporting line crosses the axis highest. When the lower edge of the
+region is convex, as in panel (a), one line can touch the region exactly at
+$p^*$: the coral line, with slope $-\mu^*$. Then $d^* = p^*$. When the region
+is not convex, as in panel (c), every supporting line may pass beneath $p^*$,
+leaving a gap.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_duality.pdf}
+  \caption{Duality as supporting lines. (a) For the disk problem, every
+  $\vect{x}$ gives a point $(g(\vect{x}), f(\vect{x}))$; together they fill
+  the purple region, and the feasible ones lie in the green strip $g \le 0$.
+  Each line of slope $-\mu$ resting under the region crosses the vertical axis
+  at $q(\mu)$, below $p^*$ (gold). The coral line, with $\mu^* = \sqrt5 - 1$,
+  touches exactly at $p^*$. (b) The dual function $q(\mu)$; the grey dots are
+  the grey lines in (a). Notice that it is concave and peaks precisely at
+  $p^*$. (c) A non-convex problem, minimise $f(x) = (x^2 - 1)^2 - x/2$
+  subject to $x \le 0$. The region is now the graph of $f$, and the best
+  supporting line (coral) rests on both wells, crossing the axis at $d^* =
+  0$, well below $p^* \approx 0.48$.}
+  \label{fig:ch06-duality}
+\end{widefigure}
+
+Panel (c) is worth a second look. Its problem is to minimise $f(x) = (x^2 -
+1)^2 - x/2$ subject to $x \le 0$. The best feasible point is near $x =
+-0.93$, with $p^* \approx 0.483$. But for $\mu = 1/2$, the Lagrangian is
+$(x^2 - 1)^2 - x/2 + x/2 = (x^2 - 1)^2$, whose minimum is $0$, so $q(1/2) = 0$,
+and no $\mu$ does better (Exercise~\ref{exr:ch06-gap} asks you to check). The
+dual sees the deeper well at $x = +1$, which the constraint forbids, and can't
+help being pulled down by it.
+
+One more property makes the dual problem attractive. Whatever $f$, $g_i$ and
+$h_j$ are, $q$ is \emph{concave}. For each fixed $\vect{x}$, the Lagrangian is
+an affine function of $(\bm{\lambda}, \bm{\mu})$; and $q$ is the minimum of
+this family of affine functions. Taking $\theta \in [0, 1]$ and two
+multiplier vectors $\bm{\nu}_1, \bm{\nu}_2$ (each standing for a pair
+$(\bm{\lambda}, \bm{\mu})$), affinity gives
+$\mathcal{L}(\vect{x}, \theta\bm{\nu}_1 + (1-\theta)\bm{\nu}_2) =
+\theta\mathcal{L}(\vect{x}, \bm{\nu}_1) + (1-\theta)\mathcal{L}(\vect{x},
+\bm{\nu}_2) \ge \theta q(\bm{\nu}_1) + (1 - \theta) q(\bm{\nu}_2)$, and
+minimising the left side over $\vect{x}$ gives $q(\theta\bm{\nu}_1 +
+(1-\theta)\bm{\nu}_2) \ge \theta q(\bm{\nu}_1) + (1-\theta)q(\bm{\nu}_2)$,
+the definition of concavity. So the dual is always a convex problem
+(maximising a concave function over the convex set $\bm{\mu} \ge
+\vect{0}$), even when the primal is a tangle of local minima. Its answer may
+be a loose bound, but at least it is a bound you can compute reliably.
+
+When is there no gap? The cleanest sufficient condition is this.
+
+\begin{theorem}{Strong duality under Slater's condition}{ch06-slater}
+Suppose $f$ and every $g_i$ are convex, every $h_j$ is affine, and there is a
+\emph{strictly feasible} point: some $\vect{x}$ with $h_j(\vect{x}) = 0$ for
+all $j$ and $g_i(\vect{x}) < 0$ for all $i$. Then $d^* = p^*$, and the dual
+optimum is attained.
+\end{theorem}
+
+We won't prove it here; the standard proof makes the picture of
+Figure~\ref{fig:ch06-duality}(a) rigorous by separating two convex sets with a
+hyperplane, and is in Chapter 5 of Boyd and Vandenberghe. For our disk, the
+origin is strictly feasible ($g(\vect{0}) = -1 < 0$), which is why the gap
+closed.
+
+\begin{whybox}{Why would anyone want a lower bound instead of the answer?}
+Three reasons, each of which shows up in practice.
+
+\emph{Certificates.} If you have a feasible $\hat{\vect{x}}$ and multipliers
+$\hat{\bm{\mu}} \ge \vect{0}$, then $q(\hat{\bm{\lambda}}, \hat{\bm{\mu}}) \le p^*
+\le f(\hat{\vect{x}})$, so the gap $f(\hat{\vect{x}}) - q(\hat{\bm{\lambda}},
+\hat{\bm{\mu}})$ bounds how far $\hat{\vect{x}}$ is from optimal, without
+knowing $p^*$. That is how many convex-optimisation solvers decide when to
+stop: they shrink the gap until it is below your tolerance. Your colleague's
+$0.1\%$ claim can be checked this way.
+
+\emph{A different, sometimes easier problem.} The dual has one variable per
+constraint instead of one per primal variable, and its structure can be
+simpler. The support vector machine is the famous case: its dual depends on
+the training data only through dot products $\vect{x}_n\T\vect{x}_m$, which
+opens the door to the kernel trick (\seevol{4}{Chapter 5}).
+
+\emph{Bounds on hard problems.} For non-convex problems, which can be
+impossible to solve exactly, the dual is still a convex problem, and its value
+tells you how good the best possible answer could be.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Constraints at work in machine learning}\label{sec:ch06-ml}
+
+Time to put the machinery to work. We'll derive where the softmax comes from,
+build an algorithm that projects onto the set of probability vectors, see PCA
+fall out in one line, and meet the support vectors that gave a famous classifier
+its name.
+
+\subsection{Maximum entropy, and where the softmax comes from}
+
+Suppose all you know about a loaded die is that its average roll is $4.5$
+instead of the fair $3.5$. What probabilities $p_1, \dots, p_6$ should you
+assign to its faces? Many distributions have average $4.5$. The principle of
+\emph{maximum entropy}, championed by the physicist E.~T. Jaynes in 1957, says:
+choose the one that is otherwise as spread out, as noncommittal, as possible.
+
+To make ``spread out'' precise we need a number that measures it. That number
+is the \emph{entropy}
+\begin{equation}\label{eq:ch06-entropy}
+  H(\vect{p}) = -\sum_{k=1}^K p_k \ln p_k ,
+\end{equation}
+with the convention $0 \ln 0 = 0$. If one outcome is certain, every term is
+zero, so $H = 0$; if all $K$ outcomes are equally likely, $H = -K \cdot
+\tfrac1K \ln\tfrac1K = \ln K$, which we're about to see is the largest
+possible value. Why this formula and not another is a story about surprise
+and information that belongs to \seevol{3}{Chapter 7}; for now, treat $H$ as
+a smooth function that is large for spread-out distributions and small for
+concentrated ones.
+
+So the problem is to maximise $H(\vect{p})$, that is, minimise $\sum_k p_k \ln
+p_k$, subject to $\sum_k p_k = 1$, $\sum_k k\,p_k = m$ (the average roll),
+and $p_k \ge 0$. Let's set the non-negativity constraints aside for a moment
+(a whybox below explains why we may) and form the Lagrangian with
+multipliers $\lambda$ and $-\beta$ for the two equalities:
+\[
+  \mathcal{L} = \sum_{k} p_k \ln p_k + \lambda\Bigl(\sum_k p_k - 1\Bigr) - \beta\Bigl(\sum_k k\,p_k - m\Bigr) .
+\]
+(We wrote $-\beta$ rather than $+\beta$ only so that the answer comes out
+tidy; for an equality constraint the sign of a multiplier is ours to choose.)
+Since $\frac{d}{dp}(p \ln p) = \ln p + 1$ by the product rule, the derivative
+with respect to $p_k$ is
+\[
+  \frac{\partial\mathcal{L}}{\partial p_k} = \ln p_k + 1 + \lambda - \beta k = 0
+  \quad\Longrightarrow\quad
+  p_k = e^{-1-\lambda}\, e^{\beta k} .
+\]
+The factor $e^{-1-\lambda}$ is the same for every face, and the constraint
+$\sum_k p_k = 1$ fixes it: it must be $1/Z$ with $Z = \sum_{j=1}^6 e^{\beta
+j}$. So
+\begin{equation}\label{eq:ch06-gibbs}
+  p_k = \frac{e^{\beta k}}{\sum_{j} e^{\beta j}} ,
+\end{equation}
+with the single remaining number $\beta$ chosen to make the average equal to
+$m$. The objective is convex (its Hessian is diagonal with entries $1/p_k >
+0$) and the constraints are affine, so by
+Theorem~\ref{thm:ch06-kkt-sufficient} this stationary point is the global
+answer.
+
+\begin{example}{The loaded die}{ch06-die}
+Without the average constraint, there is no $\beta$, and~\eqref{eq:ch06-gibbs}
+gives $p_k = 1/6$: the fair die is the most spread-out distribution of all,
+confirming that $\ln K$ is the largest possible entropy. With $m = 3.5$ the
+answer is the same, with $\beta = 0$. For $m = 4.5$, the average of
+\eqref{eq:ch06-gibbs} is an increasing function of $\beta$, and solving
+$\sum_k k\,p_k = 4.5$ numerically (by bisection, say) gives $\beta \approx
+0.371$ and
+\[
+  \vect{p} \approx (0.054,\ 0.079,\ 0.114,\ 0.165,\ 0.240,\ 0.347) ,
+\]
+with entropy $H \approx 1.614$, a little below $\ln 6 \approx 1.792$. Each face
+is $e^{0.371} \approx 1.45$ times as likely as the one below it. This is the
+answer E.~T. Jaynes gave to exactly this puzzle, which he used as a teaching
+example. Figure~\ref{fig:ch06-maxent} shows it beside other averages.
+\end{example}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_maxent.pdf}
+  \caption{Maximum-entropy distributions for a six-sided die with a prescribed
+  average (gold line). Each is of the form $p_k \propto e^{\beta k}$ (dashed
+  curve), with $\beta$ tuned to hit the average. Notice how a fair average
+  gives the uniform distribution, and how pushing the average towards $6$
+  concentrates the mass and lowers the entropy $H$.}
+  \label{fig:ch06-maxent}
+\end{widefigure}
+
+Now replace the face values $k$ by arbitrary scores $s_1, \dots, s_K$, and ask
+for the most spread-out distribution with a given expected score. The same
+calculation gives $p_k = e^{\beta s_k} / \sum_j e^{\beta s_j}$, which is the
+softmax of the scaled scores, $\softmax(\beta\vect{s})$. So the softmax at
+the output of every classifier and every language model is not an arbitrary
+squashing function: it is the maximum-entropy distribution consistent with
+the scores. The multiplier $\beta$ is an inverse temperature; when ChatGPT-style
+models sample with ``temperature $T$'', they divide the scores by $T$, that is,
+use $\beta = 1/T$. Large $\beta$ (low temperature) piles the probability onto
+the top score; $\beta = 0$ (infinite temperature) spreads it evenly.
+
+\begin{whybox}{Where did the constraints $p_k \ge 0$ go?}
+We dropped them, and the KKT conditions justify it after the fact. The answer
+\eqref{eq:ch06-gibbs} has every $p_k > 0$, so every inequality $-p_k \le 0$ is
+inactive. Complementary slackness then sets its multiplier to zero, and the
+stationarity condition is exactly the one we solved. Since the problem is
+convex, all KKT conditions holding means we have the global optimum.
+
+There's also an intuitive reason the optimum never sits on a wall. The slope of
+$p \ln p$ is $\ln p + 1$, which plunges to $-\infty$ as $p \to 0^+$. So taking a
+tiny amount of probability from a likely face and moving it onto a face with
+probability zero lowers $\sum p_k \ln p_k$ at an unboundedly steep rate: some
+improvement is always available. Entropy abhors a zero. (The
+projection in the next subsection is different: its objective has finite
+slope at zero, and there the walls do get used.)
+\end{whybox}
+
+\subsection{Projecting onto the probability simplex}
+
+The set of probability vectors in $\R^K$, $\Delta = \{\vect{x} : x_i \ge 0,\
+\sum_i x_i = 1\}$, is called the \emph{probability simplex}. For $K = 3$ it is
+a triangle with corners $(1,0,0)$, $(0,1,0)$ and $(0,0,1)$. A basic
+computational task is: given any vector $\vect{v} \in \R^K$, find the
+probability vector nearest to it,
+\[
+  \text{minimise } \tfrac12 \norm{\vect{x} - \vect{v}}^2 \quad \text{subject to }
+  \textstyle\sum_i x_i = 1, \quad x_i \ge 0 .
+\]
+It's needed, for instance, whenever an algorithm takes a gradient step on
+probabilities and must return to $\Delta$ afterwards. The problem is convex,
+so KKT will give the answer with a certificate.
+
+Write the constraints as $h = \sum_i x_i - 1 = 0$ and $g_i = -x_i \le 0$, with
+multipliers $\tau$ and $\mu_i$. Stationarity for coordinate $i$ reads $x_i -
+v_i + \tau - \mu_i = 0$, and complementary slackness is $\mu_i x_i = 0$. Two
+cases again, one per coordinate:
+\begin{itemize}
+  \item if $x_i > 0$, then $\mu_i = 0$ and $x_i = v_i - \tau$, which needs
+        $v_i > \tau$;
+  \item if $x_i = 0$, then $\mu_i = \tau - v_i$, and dual feasibility $\mu_i
+        \ge 0$ needs $v_i \le \tau$.
+\end{itemize}
+Both cases are captured by
+\begin{equation}\label{eq:ch06-simplex}
+  x_i = \max(v_i - \tau,\ 0) ,
+\end{equation}
+where the single number $\tau$ must make the entries sum to one. Picture
+$\vect{v}$ as a bar chart and $\tau$ as a water level: everything sticking
+out above the water is kept, everything below is set to zero, and the level
+is chosen so that what sticks out has total height one
+(Figure~\ref{fig:ch06-simplex}b). Since $\sum_i \max(v_i - \tau, 0)$ is
+continuous and decreases steadily as $\tau$ rises until it reaches zero, exactly
+one level works.
+
+To find it, sort the entries in decreasing order, $u_1 \ge u_2 \ge \dots \ge
+u_K$. If exactly the top $k$ entries survive, the sum condition $\sum_{i \le
+k}(u_i - \tau) = 1$ gives $\tau = (u_1 + \dots + u_k - 1)/k$; this is
+consistent if the $k$th entry is above the level and the next one isn't. Try
+$k = 1, 2, \dots$ until it is:
+
+\begin{lstlisting}
+import numpy as np
+
+def project_simplex(v):
+    """Nearest point to v with x >= 0 and sum(x) = 1."""
+    u = np.sort(v)[::-1]             # largest first
+    for k in range(1, len(u) + 1):
+        tau = (u[:k].sum() - 1) / k  # if top k survive
+        below = u[k] if k < len(u) else -np.inf
+        if u[k - 1] > tau >= below:  # consistent?
+            return np.maximum(v - tau, 0.0), tau
+
+v = np.array([1.4, 1.0, 0.75, 0.2, -0.2, -0.5])
+x, tau = project_simplex(v)
+print(x.round(4), x.sum().round(10), round(tau, 4))
+# [0.6833 0.2833 0.0333 0.     0.     0.    ] 1.0 0.7167
+
+mu = x - v + tau               # multipliers of x_i >= 0
+print(mu.round(4))
+# [0.     0.     0.     0.5167 0.9167 1.2167]
+\end{lstlisting}
+
+\noindent The last two lines check the KKT conditions numerically: the
+multipliers are zero exactly where $x_i > 0$ and positive where the wall $x_i
+= 0$ is in use.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_simplex.pdf}
+  \caption{Projection onto the probability simplex. (a) For $K = 3$, the
+  plane $x_1 + x_2 + x_3 = 1$ seen face-on; the simplex is the green triangle.
+  Points inside stay put; points beyond an edge drop perpendicularly onto it;
+  points in the corner regions (between the dotted lines) all land on the
+  corner. (b) The water-level rule~\eqref{eq:ch06-simplex} for $\vect{v} = (1.4,
+  1.0, 0.75, 0.2, -0.2, -0.5)$: the purple parts above the level $\tau$ are
+  the output. (c) The projection is sparse, with three exact zeros, while the
+  softmax of the same scores gives every entry some probability.}
+  \label{fig:ch06-simplex}
+\end{widefigure}
+
+Panel (c) of Figure~\ref{fig:ch06-simplex} shows why this matters beyond
+housekeeping. Applied to a network's scores, the projection is an alternative
+to the softmax, introduced in 2016 under the name \emph{sparsemax}. Unlike the
+softmax, whose entries are never exactly zero (Figure~\ref{fig:ch06-simplex}c
+and the whybox above), sparsemax hands exactly zero probability to hopeless
+options, which can make a model's choices easier to read.
+
+\subsection{PCA in one line}
+
+In \seevol{1}{Chapter 7}, the first principal direction of a dataset is the
+unit vector $\vect{u}$ along which the data vary most, which means maximising
+$\vect{u}\T\mat{S}\vect{u}$ for the (symmetric) covariance matrix $\mat{S}
+\in \R^{D \times D}$, subject to $\norm{\vect{u}}^2 = 1$. As a minimisation,
+the Lagrangian is $\mathcal{L} = -\vect{u}\T\mat{S}\vect{u} +
+\lambda(\vect{u}\T\vect{u} - 1)$. Using $\nabla(\vect{u}\T\mat{S}\vect{u}) =
+2\mat{S}\vect{u}$ for symmetric $\mat{S}$ (Chapter~\ref{ch:03}), stationarity
+gives
+\[
+  -2\mat{S}\vect{u} + 2\lambda\vect{u} = \vect{0}
+  \quad\Longrightarrow\quad
+  \mat{S}\vect{u} = \lambda\vect{u} .
+\]
+The candidates are the unit eigenvectors of $\mat{S}$, and the multiplier
+\emph{is} the eigenvalue. The objective at a candidate is $\vect{u}\T\mat{S}\vect{u}
+= \lambda\vect{u}\T\vect{u} = \lambda$, so the best candidate is the
+eigenvector with the largest eigenvalue, recovering the bound $\vect{u}\T
+\mat{H}\vect{u} \le \lambda_{\max}$ that we used for curvature in
+Chapter~\ref{ch:04}. For $\mat{S} = \left(\begin{smallmatrix} 3 & 1 \\ 1 & 2
+\end{smallmatrix}\right)$, the eigenvalues are $(5 \pm \sqrt5)/2 \approx 3.618$
+and $1.382$, so no unit direction has variance above $3.618$.
+
+\subsection{Support vectors}
+
+Our last example is a preview of \seevol{4}{Chapter 5}. Given training points
+$\vect{x}_n \in \R^D$ with labels $y_n \in \{-1, +1\}$, a linear classifier
+predicts the sign of $\vect{w}\T\vect{x} + b$. If the classes can be separated
+by a line, many lines do it; the \emph{maximum-margin} classifier picks the
+one with the widest empty corridor around it. Requiring $y_n(\vect{w}\T\vect{x}_n
++ b) \ge 1$ for every $n$ puts each training point on the correct side of the
+corridor whose edges are the lines $\vect{w}\T\vect{x} + b = \pm 1$. The
+distance from a point $\vect{x}$ to the line $\vect{w}\T\vect{x} + b = 0$ is
+$\abs{\vect{w}\T\vect{x} + b}/\norm{\vect{w}}$ (a projection, as in
+\seevol{1}{Chapter 2}), so each edge is $1/\norm{\vect{w}}$ from the middle
+and the corridor has width $2/\norm{\vect{w}}$. Widest corridor means smallest
+$\norm{\vect{w}}$:
+\[
+  \text{minimise } \tfrac12\norm{\vect{w}}^2 \quad \text{subject to } 1 - y_n(\vect{w}\T\vect{x}_n + b) \le 0, \quad n = 1, \dots, N .
+\]
+With multipliers $\mu_n \ge 0$, the Lagrangian is $\tfrac12\norm{\vect{w}}^2 +
+\sum_n \mu_n\bigl(1 - y_n(\vect{w}\T\vect{x}_n + b)\bigr)$. Stationarity with
+respect to $\vect{w}$ and $b$ gives
+\begin{equation}\label{eq:ch06-svm}
+  \vect{w} = \sum_{n=1}^N \mu_n y_n \vect{x}_n, \qquad \sum_{n=1}^N \mu_n y_n = 0 .
+\end{equation}
+Now complementary slackness does something lovely. For any training point
+strictly outside the corridor, its constraint is slack, so $\mu_n = 0$, and it
+contributes nothing to $\vect{w}$. Only the points lying exactly on the edges
+of the corridor can have $\mu_n > 0$. These are the \emph{support vectors}:
+the classifier is built from them alone, and you could delete every other
+training point without changing the answer. Figure~\ref{fig:ch06-svm} shows a
+small example, solved numerically, in which three of the twenty-four points do
+all the work.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.9\linewidth]{ch06_svm.pdf}
+  \caption{A maximum-margin classifier on $24$ synthetic points (randomly
+  generated). Only the three circled points touch the edges of the corridor
+  (dashed); their multipliers $\mu_n$ are positive, and every other point has
+  $\mu_n = 0$ by complementary slackness. Notice that $\vect{w} = \sum_n \mu_n
+  y_n \vect{x}_n$ uses only the circled points: moving any other point, so long
+  as it stays outside the corridor, changes nothing.}
+  \label{fig:ch06-svm}
+\end{figure}
+
+\subsection{Three ways to obey a constraint in practice}
+
+If you read the code of a modern deep-learning system, you'll rarely see a
+Lagrange multiplier. Constraints are everywhere, though; they're just
+handled in one of three ways, all of which this chapter explains.
+Figure~\ref{fig:ch06-three-ways} shows each on the running disk problem.
+
+\emph{Reparameterise:} write the constrained variable as a function of an
+unconstrained one, and optimise that instead. Probabilities are written as a
+softmax of free scores; positive quantities, such as standard deviations, as
+the exponential of free numbers. In panel (a), the disk is parameterised as
+$\vect{x} = \tanh(\norm{\vect{z}})\,\vect{z}/\norm{\vect{z}}$ for $\vect{z}
+\in \R^2$, and plain gradient descent on $\vect{z}$ creeps towards the
+answer.
+
+\emph{Project:} take an ordinary gradient step, then snap back to the
+nearest feasible point. For the disk the snap is just $\vect{x} \mapsto
+\vect{x}/\max(1, \norm{\vect{x}})$; for the simplex, it's the
+\texttt{project\_simplex} function above. Panel (b) shows projected gradient
+descent sliding along the boundary to the answer.
+
+\emph{Penalise:} drop the constraint and add a cost for violating it, or for
+merely approaching it. Panel (c) minimises $f(\vect{x}) +
+\rho\norm{\vect{x}}^2$ for a range of $\rho$; the minimiser is $\vect{a}/(1 +
+\rho)$, which slides from $\vect{a}$ towards the origin as $\rho$ grows. At
+$\rho = \mu^* = \sqrt5 - 1$ it lands exactly on the constrained answer
+$\vect{a}/\sqrt5$. This is no coincidence: the penalised objective at $\rho =
+\mu^*$ is $\mathcal{L}(\vect{x}, \mu^*)$ plus a constant, and in a convex
+problem satisfying the KKT conditions, $\vect{x}^*$ minimises
+$\mathcal{L}(\vect{x}, \mu^*)$ (that was the first step in the proof of
+Theorem~\ref{thm:ch06-kkt-sufficient}).
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_three_ways.pdf}
+  \caption{Three practical ways to respect the constraint $\norm{\vect{x}} \le
+  1$ while minimising $\norm{\vect{x} - \vect{a}}^2$; the gold dot is the
+  answer. (a) Gradient descent on an unconstrained $\vect{z}$, mapped into the
+  disk. Notice that the iterates can approach the boundary but never reach it.
+  (b) Projected gradient descent: each grey dashed step leaves the disk and the
+  purple dotted snap returns it, so the path slides along the edge.
+  (c) Penalties: the minimiser of $f + \rho\norm{\vect{x}}^2$ for $\rho$ from
+  $0$ upwards. It crosses the circle at exactly $\rho = \mu^*$.}
+  \label{fig:ch06-three-ways}
+\end{widefigure}
+
+\begin{inpractice}
+\begin{itemize}
+  \item \emph{Weight decay is a Lagrangian in disguise.} Adding
+        $\rho\norm{\vect{w}}^2$ to a loss is the penalty method of panel (c).
+        For each $\rho$ there is a norm budget $c$ for which it solves
+        ``minimise the loss subject to $\norm{\vect{w}}^2 \le c$''
+        (Exercise~\ref{exr:ch06-penalty}), which is why ridge regression and
+        norm-constrained least squares are two faces of one idea
+        (\seevol{4}{Chapter 3}).
+  \item \emph{Reparameterisations reach boundaries only in the limit.} A
+        softmax output is never exactly $0$, and panel (a)'s iterates never
+        reach the circle. If the true answer lies on a boundary, a
+        reparameterised optimiser will approach it ever more slowly; projection
+        gets there exactly.
+  \item \emph{Projection is common for simple sets:} clipping to a box,
+        rescaling to a norm ball, and \texttt{project\_simplex}. Some networks
+        (the original dropout paper is an example) cap the norm of each unit's
+        incoming weights and project after every step.
+  \item \emph{Penalties with learned multipliers.} When fine-tuning language
+        models with reinforcement learning from human feedback, a penalty on
+        the KL divergence from the original model keeps the policy close to it,
+        a soft version of a trust-region constraint; some methods adapt the
+        penalty's weight during training, much like a multiplier updated by
+        gradient ascent.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch06-summary}
+
+One picture has carried the whole chapter: at the best feasible point, there
+is no allowed direction that goes downhill. For a smooth equality constraint
+that means the gradient of $f$ is perpendicular to the feasible set, a
+combination of constraint gradients whose coefficients are the Lagrange
+multipliers. For a wall it means the same, plus a sign: the wall may push but
+not pull, and an untouched wall does nothing. Folding the multipliers into
+one function, the Lagrangian, turned constrained problems into saddle-point
+problems, and minimising the Lagrangian over $\vect{x}$ alone gave the dual
+function, a lower bound that, for convex problems, is exact. Along the way the
+multipliers kept turning out to mean something: a force, a price, an
+eigenvalue, an inverse temperature, a support vector's weight.
+
+\begin{recap}
+\begin{itemize}
+  \item You can put a constrained problem in standard form and explain why
+        substituting the constraint is often impractical.
+  \item You can derive the tangency principle: at a constrained optimum,
+        $\nabla f + \sum_j \lambda_j \nabla h_j = \vect{0}$, and explain it
+        with the picture of a trail grazing a contour.
+  \item You can form the Lagrangian, find its critical points, and explain why
+        they are saddles rather than minima.
+  \item You can interpret a multiplier as a price, $dp^*/dc = -\lambda^*$, and
+        verify it on an example.
+  \item You can state and apply the KKT conditions, explain why inequality
+        multipliers are non-negative (walls push, never pull), and use
+        complementary slackness to split a problem into cases.
+  \item You can prove that the KKT conditions are sufficient for convex
+        problems.
+  \item You can compute a dual function, prove weak duality, picture it with
+        supporting lines, and recognise when strong duality holds.
+  \item You can derive the softmax as a maximum-entropy distribution, project
+        onto the probability simplex, and explain what makes a support vector.
+\end{itemize}
+\end{recap}
+
+Everything so far has assumed we can compute the gradient exactly. For a
+machine-learning loss that is an average over millions of training examples,
+an exact gradient costs a full pass through the data for every single step.
+Chapter~\ref{ch:07} takes the obvious shortcut, estimating the gradient from a
+small random batch, and finds that the resulting noisy descent is not only
+cheaper but, in surprising ways, better.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+\item \easy Without equations, explain to a friend why the highest point of a
+  trail on a hillside is a point where the trail runs along a contour line, and
+  why the hill's gradient is perpendicular to the trail there. What happens if
+  the trail happens to pass right over the summit?
+  \label{exr:ch06-words}
+
+\item \easy Maximise $xy$ subject to $x + y = 10$ (equivalently, minimise
+  $-xy$). (a) Solve by substituting $y = 10 - x$. (b) Solve with a Lagrange
+  multiplier, using $\mathcal{L} = -xy + \lambda(x + y - 10)$. (c) Replace
+  $10$ by $c$, find the optimal value $p^*(c)$ of the minimisation, and check
+  that $dp^*/dc = -\lambda^*$ at $c = 10$.
+  \label{exr:ch06-fence}
+
+\item \medium Let $\vect{a} \in \R^D$ be nonzero and $b \in \R$. Minimise
+  $\norm{\vect{x}}^2$ subject to $\vect{a}\T\vect{x} = b$. Find $\vect{x}^*$,
+  $\lambda^*$ and $p^*$, check the sensitivity theorem, and interpret the answer
+  geometrically.
+  \label{exr:ch06-leastnorm}
+
+\item \medium Use the KKT conditions to find the point of the box $[0, 1]^D$
+  nearest to a given $\vect{v} \in \R^D$, together with all the multipliers.
+  (Write each coordinate's two constraints as $-x_i \le 0$ and $x_i - 1 \le
+  0$.)
+  \label{exr:ch06-box}
+
+\item \medium Minimise $f(x, y) = x$ subject to $h(x, y) = y^2 - x^3 = 0$.
+  (a) Show that the minimum is at the origin. (b) Show that the Lagrange
+  condition $\nabla f + \lambda\nabla h = \vect{0}$ has no solution on the
+  curve. (c) Explain what went wrong, with a sketch of the curve.
+  \label{exr:ch06-cusp}
+
+\item \medium A random variable takes the values $1, 2, 3$ and has mean
+  $2.5$. Find its maximum-entropy distribution exactly. (Hint: write $r =
+  e^\beta$ and get a quadratic equation in $r$.) What happens as the
+  prescribed mean approaches $3$?
+  \label{exr:ch06-maxent}
+
+\item \medium For the non-convex problem of Figure~\ref{fig:ch06-duality}(c),
+  minimise $f(x) = (x^2 - 1)^2 - x/2$ subject to $x \le 0$: (a) show that
+  $q(1/2) = 0$; (b) show that $q(\mu) \le 0$ for every $\mu \ge 0$, so $d^* = 0$;
+  (c) show that $p^* > 0$, so there is a duality gap.
+  \label{exr:ch06-gap}
+
+\item \hard Let $\mat{A} \in \R^{M \times D}$ have linearly independent rows
+  and $\vect{b} \in \R^M$. For the problem ``minimise $\tfrac12\norm{\vect{x}}^2$
+  subject to $\mat{A}\vect{x} = \vect{b}$'': (a) derive the dual function
+  $q(\bm{\lambda})$; (b) maximise it; (c) recover $\vect{x}^*$ and show that
+  $d^* = p^*$. Which matrix from \seevol{1}{Chapter 6} appears?
+  \label{exr:ch06-dual}
+
+\item \hard Let $f$ be any function and $\rho \ge 0$. Suppose $\vect{w}_\rho$
+  minimises $f(\vect{w}) + \rho\norm{\vect{w}}^2$ over all $\vect{w}$. Show that
+  $\vect{w}_\rho$ also solves ``minimise $f(\vect{w})$ subject to
+  $\norm{\vect{w}}^2 \le c$'' with $c = \norm{\vect{w}_\rho}^2$. Then, for the
+  running example $f(\vect{x}) = \norm{\vect{x} - \vect{a}}^2$, find $c$ as a
+  function of $\rho$ and check that $c = 1$ when $\rho = \mu^*$.
+  \label{exr:ch06-penalty}
+
+\item \medium \emph{Coding.} Using \texttt{project\_simplex}, write projected
+  gradient descent to minimise $\norm{\mat{M}\vect{x} - \vect{b}}^2$ over the
+  probability simplex in $\R^3$, with
+  \[
+    \mat{M} = \begin{pmatrix} 1 & 2 & 0\\ 0 & 1 & 1\\ 1 & 0 & 1\\ 2 & 1 & 1\end{pmatrix},
+    \qquad \vect{b} = \begin{pmatrix} 0.4\\ 0.1\\ 1.0\\ 1.0\end{pmatrix}.
+  \]
+  Report $\vect{x}^*$, then recover the multipliers from the stationarity
+  condition and verify all four KKT conditions numerically.
+  \label{exr:ch06-coding}
+\end{exlist}

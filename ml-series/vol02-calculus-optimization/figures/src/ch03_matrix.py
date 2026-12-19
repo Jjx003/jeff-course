@@ -35,8 +35,8 @@ def fig_pullback():
             base = c * grad / (grad @ grad)
             P = base[None, :] + s[:, None] * perp[None, :]
             strong = abs(c - round(c)) < 1e-9
-            ax.plot(P[:, 0], P[:, 1], color=lm.CORAL, lw=0.8 if strong else 0.4,
-                    alpha=0.55 if strong else 0.3, zorder=1)
+            ax.plot(P[:, 0], P[:, 1], color=lm.CORAL, lw=1.1 if strong else 0.45,
+                    alpha=0.75 if strong else 0.25, zorder=1)
         ax.set_xlim(-lim, lim); ax.set_ylim(-lim, lim); ax.set_aspect("equal")
         ax.set_xticks([]); ax.set_yticks([])
         for sp in ("left", "bottom"):
@@ -83,7 +83,7 @@ def fig_outer():
     ax.imshow(G, cmap=cm, norm=norm, aspect="equal")
     for i in range(m):
         for j in range(n):
-            ax.text(j, i, f"{G[i, j]:.2f}".replace("-0.00", "0.00"), ha="center", va="center", fontsize=7.2,
+            ax.text(j, i, f"{G[i, j]:.2f}".replace("-0.00", "0.00"), ha="center", va="center", fontsize=7.5,
                     color="white" if abs(G[i, j]) > 1.1 else lm.INK)
     ax.set_xticks([]); ax.set_yticks([])
     for sp in ax.spines.values():
@@ -92,28 +92,28 @@ def fig_outer():
     axx = fig.add_axes([0.2, 0.72, 0.6, 0.1033])
     axx.imshow(x[None, :], cmap=cm, norm=norm, aspect="equal")
     for j in range(n):
-        axx.text(j, 0, f"{x[j]:.1f}", ha="center", va="center", fontsize=7.2,
+        axx.text(j, 0, f"{x[j]:.1f}", ha="center", va="center", fontsize=7.5,
                  color="white" if abs(x[j]) > 1.1 else lm.INK)
     axx.set_xticks([]); axx.set_yticks([])
     # abar as a column on the left
     axa = fig.add_axes([0.085, 0.06, 0.1, 0.62])
     axa.imshow(abar[:, None], cmap=cm, norm=norm, aspect="equal")
     for i in range(m):
-        axa.text(0, i, f"{abar[i]:.1f}", ha="center", va="center", fontsize=7.2,
+        axa.text(0, i, f"{abar[i]:.1f}", ha="center", va="center", fontsize=7.5,
                  color="white" if abs(abar[i]) > 1.1 else lm.INK)
     axa.set_xticks([]); axa.set_yticks([])
     for a in (axx, axa):
         for sp in a.spines.values():
             sp.set_visible(True); sp.set_color("#999999"); sp.set_linewidth(0.6)
     fig.text(0.5, 0.86, r"input $\mathbf{x}\in\mathbb{R}^6$ (what came in)", ha="center", fontsize=8)
-    fig.text(0.07, 0.37, r"$\nabla_{\mathbf{a}}\mathcal{L}\in\mathbb{R}^4$" "\n(blame on\neach output)",
+    fig.text(0.07, 0.37, r"$\bar{\mathbf{u}}\in\mathbb{R}^4$" "\n(blame on\neach output)",
              ha="right", va="center", fontsize=8)
-    fig.text(0.82, 0.37, r"$\nabla_{\mathbf{W}}\mathcal{L} = \nabla_{\mathbf{a}}\mathcal{L}\,\mathbf{x}^{\top}$"
+    fig.text(0.82, 0.37, r"$\bar{\mathbf{W}} = \bar{\mathbf{u}}\,\mathbf{x}^{\top}$"
              "\n" r"$\in\mathbb{R}^{4\times 6}$", ha="left", va="center", fontsize=8)
     # call-outs
     fig.text(0.82, 0.18, "row 3 is zero:\noutput 3 had\nno effect on $\\mathcal{L}$", ha="left", va="center",
-             fontsize=7, color="#555a62")
-    fig.text(0.82, 0.6, "column 2 is zero:\ninput 2 was 0", ha="left", va="center", fontsize=7, color="#555a62")
+             fontsize=7.5, color="#555a62")
+    fig.text(0.82, 0.6, "column 2 is zero:\ninput 2 was 0", ha="left", va="center", fontsize=7.5, color="#555a62")
     lm.save(fig, __file__, "ch03_outer")
 
 

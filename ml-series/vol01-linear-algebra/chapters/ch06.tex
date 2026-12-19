@@ -1,0 +1,1692 @@
+% ============================================================
+% Volume 1, Chapter 6 — The Singular Value Decomposition
+% Figures: figures/src/ch06_geometry.py, ch06_photo.py, ch06_ratings.py,
+% ch06_pinv.py, ch06_condition.py (matplotlib); two TikZ diagrams inline
+% (shapes of the factors; the four subspaces).
+% Running examples: Chapter 5's A = [[1.5, 0.5], [1, 1]] (sigma ~ 2.065, 0.484);
+% M = [[3, 0], [4, 5]] = U Sigma V^T with sigma = 3 sqrt5, sqrt5,
+% v1 = (1,1)/sqrt2, v2 = (-1,1)/sqrt2, u1 = (1,3)/sqrt10, u2 = (-3,1)/sqrt10;
+% B = [[3, 2, 2], [2, 3, -2]] with sigma = 5, 3; Chapter 4's singular
+% matrix [[2, 4], [1, 2]] = 5 u1 v1^T for the pseudoinverse.
+% All numbers checked in NumPy.
+% ============================================================
+\chapter{The Singular Value Decomposition}\label{ch:06}
+
+\begin{bridge}
+You can find the special directions that a square matrix leaves unturned,
+and you know that symmetric matrices are the best case of all: a pure stretch
+along perpendicular axes. But most matrices in machine learning are neither
+square nor symmetric. This chapter shows that \emph{every} matrix, of any
+shape, is a rotation, a stretch along perpendicular axes, and another
+rotation. That one fact lets us compress photographs, find the hidden tastes
+in a table of movie ratings, ``invert'' matrices that have no inverse, and
+measure how much a computation can be trusted.
+\end{bridge}
+
+A black-and-white photograph is a matrix. The portrait at the right of
+Figure~\ref{fig:ch06-opening} is 600 pixels tall and 512 wide, and each pixel
+is a brightness between 0 (black) and 1 (white), so the picture is a table
+of $600 \times 512 = 307{,}200$ numbers. Now look at the other four panels.
+Each is built from far fewer numbers. The one labelled ``rank 20'' uses
+$22{,}260$ of them, about 7\% of the original, and you have no trouble
+recognising the person, her uniform, or the flag behind her. At ``rank 50''
+(18\% of the numbers) you have to look carefully to tell it from the real
+thing.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_opening.pdf}
+  \caption{A photograph rebuilt from a few of its singular-value layers. Each
+  panel keeps the first $k$ layers of the SVD of a $600\times 512$ greyscale
+  photograph (Rear Admiral Grace Hopper, a pioneer of computer programming,
+  in her official U.S.\ Navy portrait) and lists how many numbers that
+  takes. Notice how rank 1 is only a blurry plaid of brightness, while by
+  rank 20 the face, glasses and flag are all there.}
+  \label{fig:ch06-opening}
+\end{widefigure}
+
+Where did the savings come from? Not from clever tricks about faces or flags:
+the method knows nothing about pictures. It simply finds the best way to
+write the matrix as a sum of very simple layers, each of which is a single
+column of numbers times a single row, and lists the layers in order of
+importance. Keep the first twenty and throw the rest away. The tool that
+does this is the \emph{singular value decomposition}, or SVD.
+
+The SVD is the payoff of everything in this volume so far. It answers the
+question Chapter~\ref{ch:05} left hanging, about the axes of the ellipse
+that a non-symmetric matrix makes from a circle. It works for every matrix,
+including the tall, thin data tables and the rectangular weight matrices of
+neural networks, where eigenvectors don't even make sense. And it is
+astonishingly useful: it is behind the recommendation engines that suggest
+what you should watch next, behind the routines that fit lines to data in
+every statistics package, and behind the low-rank tricks used to fine-tune
+today's large language models. We'll build it from the ground up, starting
+with a circle.
+
+% ------------------------------------------------------------
+\section{Every matrix turns circles into ellipses}\label{sec:ch06-geometry}
+
+Chapter~\ref{ch:05} ended with a puzzle. A symmetric matrix turns the unit
+circle into an ellipse whose axes are its eigenvectors. A non-symmetric
+matrix, such as our old friend
+\[
+  \mat{A} = \begin{pmatrix} 1.5 & 0.5 \\ 1 & 1 \end{pmatrix},
+\]
+also turns the circle into an ellipse, but its eigenvectors, at $45^\circ$
+and about $117^\circ$, are not perpendicular and don't point along the
+ellipse's axes (Figure~\ref{fig:ch05-symmetric}). So what does point along
+the axes? And is there anything special about the arrows that land there?
+
+\subsection{A perpendicular pair that stays perpendicular}
+
+Figure~\ref{fig:ch06-circle-ellipse} answers both questions. On the left is
+the unit circle with several pairs of perpendicular unit arrows. In the
+middle, each arrow has been fed through $\mat{A}$. Most perpendicular pairs
+come out skewed: the grey pairs are no longer at right angles. But one pair,
+coloured orange and green and labelled $\vect{v}_1$ and $\vect{v}_2$, is
+special. Its two arrows come out \emph{still} perpendicular, and they land
+exactly on the long and short axes of the ellipse.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_circle_ellipse.pdf}
+  \caption{The singular vectors of Chapter~\ref{ch:05}'s matrix
+  $\mat{A}$. (a) The unit circle, with a few perpendicular pairs of unit
+  arrows. (b) Their images under $\mat{A}$. The grey pairs come out skewed,
+  but the orange--green pair $\vect{v}_1, \vect{v}_2$ lands on the
+  perpendicular axes of the ellipse, as $\sigma_1\vect{u}_1$ and
+  $\sigma_2\vect{u}_2$. The dashed purple eigenvector lines miss the axes.
+  (c) For the pair at angle $\theta$, the dot product of the two images.
+  Notice that it starts positive, must come back negative at
+  $\theta = 90^\circ$, and so crosses zero: that crossing is the special
+  pair.}
+  \label{fig:ch06-circle-ellipse}
+\end{widefigure}
+
+Let's give the pieces names. Write the lengths of the two images as
+$\sigma_1$ and $\sigma_2$ (the Greek letter sigma), with $\sigma_1 \ge
+\sigma_2$, and write their directions as unit vectors $\vect{u}_1$ and
+$\vect{u}_2$. Then
+\begin{equation}\label{eq:ch06-avsu}
+  \mat{A}\vect{v}_1 = \sigma_1\vect{u}_1, \qquad
+  \mat{A}\vect{v}_2 = \sigma_2\vect{u}_2 .
+\end{equation}
+For this $\mat{A}$ the numbers are $\sigma_1 \approx 2.065$ and $\sigma_2
+\approx 0.484$, with $\vect{v}_1$ at about $30.1^\circ$ and $\vect{u}_1$ at
+about $41.4^\circ$. The $\sigma$'s are the \emph{singular values} of
+$\mat{A}$; the $\vect{v}$'s are its \emph{right singular vectors} and the
+$\vect{u}$'s its \emph{left singular vectors}. (``Right'' and ``left'' will
+make sense in a moment, when $\vect{v}$'s and $\vect{u}$'s end up on the
+right and left of a product.)
+
+Compare \eqref{eq:ch06-avsu} with the eigen-equation $\mat{A}\vect{v} =
+\lambda\vect{v}$. An eigenvector must come out pointing the same way it went
+in, which is a lot to ask, and often impossible. A singular vector is allowed
+to turn: $\vect{v}_1$ comes out along a \emph{different} direction
+$\vect{u}_1$. What we insist on instead is that a perpendicular pair of
+inputs gives a perpendicular pair of outputs. That turns out to be a demand
+every matrix can meet.
+
+\begin{whybox}{Why must such a perpendicular pair exist at all?}
+For $2\times 2$ matrices there's a lovely argument that needs nothing but
+a continuous curve. Take the unit arrow at angle $\theta$,
+$\vect{x}_\theta = (\cos\theta, \sin\theta)\T$, and its partner a quarter
+turn further on, $\vect{y}_\theta = (-\sin\theta, \cos\theta)\T$. Measure how
+far their images are from perpendicular with the dot product
+\[
+  f(\theta) = (\mat{A}\vect{x}_\theta)\cdot(\mat{A}\vect{y}_\theta).
+\]
+We want a $\theta$ with $f(\theta) = 0$.
+
+Now turn the pair a further quarter turn. The arrow at $\theta + 90^\circ$
+is $\vect{y}_\theta$, and \emph{its} partner, at $\theta + 180^\circ$, is
+$-\vect{x}_\theta$. So
+\[
+  f(\theta + 90^\circ) = (\mat{A}\vect{y}_\theta)\cdot(-\mat{A}\vect{x}_\theta)
+  = -f(\theta).
+\]
+The same pair, with roles swapped and one arrow flipped, gives the same dot
+product with the opposite sign. So if $f(0)$ is positive, $f(90^\circ)$ is
+negative (or the other way round). And $f$ is built from sines and cosines by
+multiplying and adding, so its graph is an unbroken curve; an unbroken curve
+can't get from above the axis to below it without crossing it. Somewhere
+between $0^\circ$ and $90^\circ$, $f(\theta) = 0$, and that $\theta$ is our
+pair. Panel (c) of Figure~\ref{fig:ch06-circle-ellipse} shows the curve for
+our $\mat{A}$: $f(0) = 1.75$, and the crossing is at $\theta \approx 30.1^\circ$.
+(If $f(0) = 0$ already, the pair at $\theta = 0$ works.)
+
+This argument doesn't extend easily to more dimensions. Section~\ref{sec:ch06-finding}
+gives one that works in every dimension and, as a bonus, tells us how to
+compute the pair.
+\end{whybox}
+
+Why do the special arrows land on the ellipse's axes? Every point of the
+unit circle is $\vect{x} = c_1\vect{v}_1 + c_2\vect{v}_2$ with $c_1^2 +
+c_2^2 = 1$ (the $\vect{v}$'s are perpendicular unit vectors, so these are
+just coordinates in a rotated frame, as in Chapter~\ref{ch:02}). Its image is
+$\mat{A}\vect{x} = c_1\sigma_1\vect{u}_1 + c_2\sigma_2\vect{u}_2$. In the
+perpendicular frame $\vect{u}_1, \vect{u}_2$, the image therefore has
+coordinates $(\sigma_1 c_1, \sigma_2 c_2)$: the circle has been stretched by
+$\sigma_1$ along one axis and by $\sigma_2$ along the other. That is an
+ellipse with semi-axes $\sigma_1$ and $\sigma_2$ pointing along
+$\vect{u}_1$ and $\vect{u}_2$. The puzzle from Chapter~\ref{ch:05} is solved:
+the axes of the ellipse are the left singular vectors, and the singular
+values are its semi-axis lengths.
+
+\subsection{Rotate, stretch, rotate}
+
+Now package \eqref{eq:ch06-avsu} as matrices, just as Chapter~\ref{ch:05}
+packaged eigenvectors. Put $\vect{v}_1, \vect{v}_2$ in the columns of
+$\mat{V}$ and $\vect{u}_1, \vect{u}_2$ in the columns of $\mat{U}$. Column by
+column, $\mat{A}\mat{V}$ has columns $\mat{A}\vect{v}_1 = \sigma_1\vect{u}_1$
+and $\mat{A}\vect{v}_2 = \sigma_2\vect{u}_2$, and so does $\mat{U}\mat{\Sigma}$
+with $\mat{\Sigma} = \diag(\sigma_1,\sigma_2)$ (multiplying by a diagonal
+matrix on the right scales the columns). So $\mat{A}\mat{V} =
+\mat{U}\mat{\Sigma}$. Both $\mat{U}$ and $\mat{V}$ have orthonormal columns,
+so they are orthogonal matrices, and $\mat{V}^{-1} = \mat{V}\T$
+(Chapter~\ref{ch:05}). Multiplying both sides on the right by $\mat{V}\T$:
+\begin{equation}\label{eq:ch06-svd2}
+  \mat{A} = \mat{U}\mat{\Sigma}\mat{V}\T .
+\end{equation}
+\gotchanote{Here $\mat{\Sigma}$ is the diagonal matrix of singular values,
+not a covariance matrix; Volume~3 uses the same letter for covariances.}%
+Read it right to left, as a sequence of three machines acting on an input
+$\vect{x}$. First $\mat{V}\T$: it computes the dot products
+$\vect{v}_i\cdot\vect{x}$, the coordinates of $\vect{x}$ in the $\vect{v}$
+frame, which is a rigid rotation of the plane carrying $\vect{v}_1$ to
+$\vect{e}_1$ and $\vect{v}_2$ to $\vect{e}_2$. Then $\mat{\Sigma}$ stretches
+along the coordinate axes, by $\sigma_1$ and $\sigma_2$. Finally $\mat{U}$
+rotates $\vect{e}_1$ to $\vect{u}_1$ and $\vect{e}_2$ to $\vect{u}_2$.
+
+\begin{intuition}
+Every matrix does the same three things: turn the input so that its two
+favourite perpendicular directions line up with the axes, stretch along the
+axes, then turn the result to face the output's favourite directions.
+Figure~\ref{fig:ch06-rss} acts it out on a circle and a letter F. Unlike
+eigen-decomposition, which uses a single, possibly skewed, set of axes for
+input and output, the SVD gets to use \emph{two} sets, and both are
+perpendicular. That extra freedom is why it never fails.
+\end{intuition}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_rss.pdf}
+  \caption{The matrix $\mat{M} = \bigl(\begin{smallmatrix} 3 & 0 \\ 4 & 5
+  \end{smallmatrix}\bigr)$ acting as rotate, stretch, rotate. (a) The unit
+  circle, a letter F and the right singular vectors. (b) $\mat{V}\T$ rotates
+  by $-45^\circ$, carrying $\vect{v}_1, \vect{v}_2$ to the axes. (c)
+  $\mat{\Sigma}$ stretches by $\sigma_1 = 3\sqrt5 \approx 6.71$ and $\sigma_2
+  = \sqrt5 \approx 2.24$ (panels (c) and (d) are drawn at a smaller
+  scale). (d) $\mat{U}$ rotates by $71.6^\circ$. Notice that the grid lines
+  stay straight and evenly spaced throughout, and that the final picture is
+  exactly what $\mat{M}$ does in one go.}
+  \label{fig:ch06-rss}
+\end{widefigure}
+
+Figure~\ref{fig:ch06-rss} uses a matrix with friendlier numbers than
+$\mat{A}$, namely $\mat{M} = \bigl(\begin{smallmatrix} 3 & 0 \\ 4 & 5
+\end{smallmatrix}\bigr)$, which we'll take apart by hand in the next section.
+Its right singular vectors are $\vect{v}_1 = (1,1)\T/\sqrt2$ and $\vect{v}_2
+= (-1,1)\T/\sqrt2$, so $\mat{V}\T$ is the rotation by $-45^\circ$; it then
+stretches by $6.71$ and $2.24$, and $\mat{U}$ rotates by $71.6^\circ$.
+\sidenote{Strictly, $\mat{U}$ and $\mat{V}$ are orthogonal matrices, so each
+is a rotation, possibly combined with a reflection. ``Rotate'' is our
+shorthand for both.}%
+
+\subsection{Any shape at all}
+
+Nothing in this story needs the matrix to be square. A $3\times 2$ matrix
+takes inputs in $\R^2$ to outputs in $\R^3$, and it turns the unit circle into
+an ellipse lying flat in some plane inside $\R^3$. A $2\times 3$ matrix takes
+the unit ball in $\R^3$ and squashes it onto a filled ellipse in the plane;
+one input direction gets crushed flat. In each case the pattern is the same:
+a perpendicular frame in the input space, a perpendicular frame in the output
+space, and stretch factors connecting them.
+
+\begin{theorem}{The singular value decomposition}{ch06-svd}
+Let $\mat{A}\in\R^{m\times n}$ have rank $r$, and let $p = \min(m, n)$. Then
+\begin{equation}\label{eq:ch06-svd}
+  \mat{A} = \mat{U}\mat{\Sigma}\mat{V}\T ,
+\end{equation}
+where
+\begin{itemize}
+  \item $\mat{U}\in\R^{m\times m}$ is orthogonal; its columns
+        $\vect{u}_1,\dots,\vect{u}_m$ are the \emph{left singular vectors};
+  \item $\mat{V}\in\R^{n\times n}$ is orthogonal; its columns
+        $\vect{v}_1,\dots,\vect{v}_n$ are the \emph{right singular vectors};
+  \item $\mat{\Sigma}\in\R^{m\times n}$ is zero except on its diagonal, which
+        holds the \emph{singular values} $\sigma_1\ge\sigma_2\ge\dots\ge
+        \sigma_p \ge 0$. Exactly $r$ of them are nonzero.
+\end{itemize}
+Column by column, $\mat{A}\vect{v}_i = \sigma_i\vect{u}_i$ for $i\le p$,
+and $\mat{A}\vect{v}_i = \vect{0}$ for $i > p$.
+\end{theorem}
+
+Look at the shapes. For a tall matrix ($m > n$), $\mat{\Sigma}$ is tall too:
+an $n\times n$ diagonal block with $m - n$ rows of zeros underneath. Those
+zero rows multiply the last $m - n$ columns of $\mat{U}$ by nothing, so those
+columns never actually contribute to $\mat{A}$. Dropping them gives the
+\emph{thin} (or economy) SVD, which is what software usually hands you
+(Figure~\ref{fig:ch06-shapes}). Dropping even more, the columns that go with
+zero singular values, leaves the \emph{compact} SVD with just $r$ columns in
+each of $\mat{U}$ and $\mat{V}$. For a wide matrix ($m < n$) everything is
+mirrored: $\mat{\Sigma}$ has $n - m$ extra columns of zeros, and they wipe out
+the last $n - m$ rows of $\mat{V}\T$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.36cm, y=0.36cm, font=\small,
+  blk/.style={draw=accent, fill=accent!10, line width=0.6pt},
+  dimblk/.style={draw=accent!50, fill=black!4, dashed, line width=0.5pt},
+  lab/.style={font=\footnotesize, black!70}]
+  % ---- full SVD (top row)
+  \node[anchor=east, font=\footnotesize\itshape, black!60, align=right] at (-0.8, 3) {full\\SVD};
+  \draw[blk] (0,0) rectangle (3,6);   \node at (1.5,3) {$\mat{A}$};
+  \node[lab] at (1.5,-0.8) {$m\times n$};
+  \node at (4,3) {$=$};
+  \draw[blk] (5,0) rectangle (8,6);
+  \draw[dimblk] (8,0) rectangle (11,6);
+  \node at (6.5,3) {$\mat{U}$};
+  \node[lab] at (8,-0.8) {$m\times m$};
+  \draw[blk] (12,3) rectangle (15,6);
+  \draw[dimblk] (12,0) rectangle (15,3);
+  \draw[accent, line width=1.1pt] (12.25,5.75) -- (14.75,3.25);
+  \node[lab] at (13.5,-0.8) {$m\times n$};
+  \node[font=\footnotesize] at (14.1,5.2) {$\mat{\Sigma}$};
+  \node[lab] at (13.5,1.5) {zeros};
+  \draw[blk] (16,3) rectangle (19,6);  \node at (17.5,4.5) {$\mat{V}\T$};
+  \node[lab] at (17.5,2.2) {$n\times n$};
+  % ---- thin SVD (bottom row)
+  \begin{scope}[yshift=-3.6cm]
+  \node[anchor=east, font=\footnotesize\itshape, black!60, align=right] at (-0.8, 3) {thin\\SVD};
+  \draw[blk] (0,0) rectangle (3,6);   \node at (1.5,3) {$\mat{A}$};
+  \node[lab] at (1.5,-0.8) {$m\times n$};
+  \node at (4,3) {$=$};
+  \draw[blk] (5,0) rectangle (8,6);   \node at (6.5,3) {$\mat{U}$};
+  \node[lab] at (6.5,-0.8) {$m\times n$};
+  \draw[blk] (12,3) rectangle (15,6);
+  \draw[accent, line width=1.1pt] (12.25,5.75) -- (14.75,3.25);
+  \node[font=\footnotesize] at (14.1,5.2) {$\mat{\Sigma}$};
+  \node[lab] at (13.5,2.2) {$n\times n$};
+  \draw[blk] (16,3) rectangle (19,6); \node at (17.5,4.5) {$\mat{V}\T$};
+  \node[lab] at (17.5,2.2) {$n\times n$};
+  \end{scope}
+\end{tikzpicture}
+\caption{The shapes of the factors for a tall matrix ($m > n$). Top: in the
+full SVD, $\mat{\Sigma}$ carries $m - n$ rows of zeros (shaded), which
+multiply the last $m - n$ columns of $\mat{U}$ (shaded) by nothing. Bottom:
+the thin SVD simply leaves both out. Notice that the inner sizes always
+match, so the products make sense.}
+\label{fig:ch06-shapes}
+\end{figure}
+
+\begin{keyidea}
+Every matrix $\mat{A}\in\R^{m\times n}$ is $\mat{U}\mat{\Sigma}\mat{V}\T$:
+a rotation of the input space, a stretch along perpendicular axes (by the
+singular values, which are never negative), and a rotation of the output
+space. It sends the perpendicular directions $\vect{v}_i$ to the
+perpendicular directions $\vect{u}_i$, stretched by $\sigma_i$.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Finding the SVD}\label{sec:ch06-finding}
+
+The circle argument tells us that the special pair exists in two dimensions,
+but not how to find it, and not why it exists in a thousand. For that we use
+the trick promised at the end of Chapter~\ref{ch:05}.
+
+\subsection{The trick: look at $\mat{A}\T\mat{A}$}
+
+Here is the idea in one line. If $\vect{v}_i$ and $\vect{v}_j$ are
+perpendicular inputs whose outputs are perpendicular too, then
+\[
+  0 = (\mat{A}\vect{v}_i)\cdot(\mat{A}\vect{v}_j)
+    = (\mat{A}\vect{v}_i)\T(\mat{A}\vect{v}_j)
+    = \vect{v}_i\T\mat{A}\T\mat{A}\vect{v}_j ,
+\]
+using the transpose rule $(\mat{A}\vect{v}_i)\T = \vect{v}_i\T\mat{A}\T$ from
+Chapter~\ref{ch:03}. So the question ``which perpendicular inputs stay
+perpendicular?'' is really a question about the square matrix
+$\mat{A}\T\mat{A}$. And $\mat{A}\T\mat{A}$ is symmetric, which means the
+spectral theorem (Theorem~\ref{thm:ch05-spectral}) hands us a perpendicular
+set of eigenvectors for free. Let's check that they do the job, one step at
+a time. The strategy: (1) show $\mat{A}\T\mat{A}$ is symmetric with
+eigenvalues that are never negative; (2) show its eigenvectors, fed through
+$\mat{A}$, stay perpendicular; (3) read off the $\sigma$'s and $\vect{u}$'s;
+(4) fill in any missing $\vect{u}$'s; (5) assemble.
+
+\emph{Step 1: $\mat{A}\T\mat{A}$ is symmetric, with eigenvalues $\ge 0$.}
+It is $n\times n$, and by the rule $(\mat{X}\mat{Y})\T = \mat{Y}\T\mat{X}\T$,
+$(\mat{A}\T\mat{A})\T = \mat{A}\T(\mat{A}\T)\T = \mat{A}\T\mat{A}$. So the
+spectral theorem applies: there is an orthonormal basis
+$\vect{v}_1,\dots,\vect{v}_n$ of $\R^n$ with $\mat{A}\T\mat{A}\vect{v}_i =
+\lambda_i\vect{v}_i$, and the $\lambda_i$ are real. Number them so that
+$\lambda_1\ge\lambda_2\ge\dots\ge\lambda_n$. To see that none is negative,
+multiply the eigen-equation on the left by $\vect{v}_i\T$:
+\begin{equation}\label{eq:ch06-lambda-pos}
+  \lambda_i = \lambda_i\,\vect{v}_i\T\vect{v}_i
+  = \vect{v}_i\T\mat{A}\T\mat{A}\vect{v}_i
+  = (\mat{A}\vect{v}_i)\T(\mat{A}\vect{v}_i)
+  = \norm{\mat{A}\vect{v}_i}^2 \;\ge\; 0 .
+\end{equation}
+(The first step uses $\vect{v}_i\T\vect{v}_i = \norm{\vect{v}_i}^2 = 1$.)
+Equation \eqref{eq:ch06-lambda-pos} says more than $\lambda_i\ge 0$: it says
+$\lambda_i$ is exactly the squared length of $\mat{A}\vect{v}_i$.
+
+\emph{Step 2: perpendicular in, perpendicular out.} For $i\ne j$, the same
+computation gives
+\[
+  (\mat{A}\vect{v}_i)\cdot(\mat{A}\vect{v}_j)
+  = \vect{v}_i\T\mat{A}\T\mat{A}\vect{v}_j
+  = \vect{v}_i\T(\lambda_j\vect{v}_j)
+  = \lambda_j\,\vect{v}_i\cdot\vect{v}_j = 0 .
+\]
+The images of the $\vect{v}$'s are mutually perpendicular. That's the whole
+secret.
+
+\emph{Step 3: singular values and left singular vectors.} Define
+$\sigma_i = \sqrt{\lambda_i}$, which by \eqref{eq:ch06-lambda-pos} is the
+length $\norm{\mat{A}\vect{v}_i}$. Let $r$ be the number of nonzero
+$\sigma$'s, so $\sigma_1\ge\dots\ge\sigma_r > 0$ and $\sigma_i = 0$ for $i >
+r$. For $i\le r$, divide each image by its length to get a unit vector:
+\begin{equation}\label{eq:ch06-u-from-v}
+  \vect{u}_i = \frac{\mat{A}\vect{v}_i}{\sigma_i}, \qquad\text{so that}\qquad
+  \mat{A}\vect{v}_i = \sigma_i\vect{u}_i \quad (i = 1,\dots,r).
+\end{equation}
+By step 2 these $\vect{u}$'s are perpendicular to each other, and by
+construction each has length 1: they are orthonormal. For $i > r$,
+$\norm{\mat{A}\vect{v}_i} = \sigma_i = 0$, so $\mat{A}\vect{v}_i = \vect{0}$:
+those $\vect{v}$'s lie in the null space.
+
+Is this $r$ the rank? Yes. Any output $\mat{A}\vect{x}$ can be expanded using
+the coordinates of $\vect{x}$ in the $\vect{v}$ basis, $\vect{x} = \sum_i
+(\vect{v}_i\cdot\vect{x})\vect{v}_i$, and then
+\[
+  \mat{A}\vect{x} = \sum_{i=1}^{n}(\vect{v}_i\cdot\vect{x})\,\mat{A}\vect{v}_i
+  = \sum_{i=1}^{r}(\vect{v}_i\cdot\vect{x})\,\sigma_i\vect{u}_i .
+\]
+So every output is a mix of $\vect{u}_1,\dots,\vect{u}_r$, and each
+$\vect{u}_i = \mat{A}(\vect{v}_i/\sigma_i)$ is itself an output. The
+$r$ orthonormal (hence independent) vectors $\vect{u}_1,\dots,\vect{u}_r$
+are therefore a basis of the column space, whose dimension, the rank, is $r$.
+
+\emph{Step 4: fill in the rest of $\mat{U}$.} If $r < m$ we need $m - r$
+more columns for $\mat{U}$, perpendicular to the first $r$ and to each other.
+The natural place to look is the left null space $N(\mat{A}\T)$, which
+Chapter~\ref{ch:04} showed has dimension $m - r$ and is perpendicular to the
+column space. To get an \emph{orthonormal} basis of it, apply the spectral
+theorem again, this time to the symmetric $m\times m$ matrix
+$\mat{A}\mat{A}\T$. Its eigenvectors with eigenvalue 0 are the
+$\vect{y}$'s with $\mat{A}\mat{A}\T\vect{y} = \vect{0}$, and these are exactly
+the vectors of $N(\mat{A}\T)$: if $\mat{A}\T\vect{y} = \vect{0}$ then
+certainly $\mat{A}\mat{A}\T\vect{y} = \vect{0}$, and conversely
+$\mat{A}\mat{A}\T\vect{y} = \vect{0}$ gives $0 = \vect{y}\T\mat{A}\mat{A}\T
+\vect{y} = \norm{\mat{A}\T\vect{y}}^2$, so $\mat{A}\T\vect{y} = \vect{0}$.
+The spectral theorem provides an orthonormal set of $m - r$ of them; call
+them $\vect{u}_{r+1},\dots,\vect{u}_m$.
+
+\emph{Step 5: assemble.} Equation \eqref{eq:ch06-u-from-v} for $i\le r$ and
+$\mat{A}\vect{v}_i = \vect{0}$ for $i > r$ say, column by column, that
+$\mat{A}\mat{V} = \mat{U}\mat{\Sigma}$, where $\mat{\Sigma}$ is the $m\times
+n$ matrix with $\sigma_1,\dots,\sigma_r$ on its diagonal and zeros
+elsewhere. (Column $i$ of $\mat{U}\mat{\Sigma}$ is $\sigma_i\vect{u}_i$, or
+$\vect{0}$ when there is no nonzero $\sigma_i$ in column $i$ of
+$\mat{\Sigma}$.) Multiplying on the right by $\mat{V}\T = \mat{V}^{-1}$
+gives $\mat{A} = \mat{U}\mat{\Sigma}\mat{V}\T$. That proves
+Theorem~\ref{thm:ch06-svd}.
+
+Two by-products are worth writing down. First, the left singular vectors are
+eigenvectors of $\mat{A}\mat{A}\T$, with the same eigenvalues
+$\sigma_i^2$: using \eqref{eq:ch06-u-from-v},
+$\mat{A}\mat{A}\T\vect{u}_i = \mat{A}\mat{A}\T\mat{A}\vect{v}_i/\sigma_i =
+\mat{A}(\sigma_i^2\vect{v}_i)/\sigma_i = \sigma_i^2\vect{u}_i$. Second,
+there's a mirror image of \eqref{eq:ch06-u-from-v} that goes backwards:
+\begin{equation}\label{eq:ch06-v-from-u}
+  \mat{A}\T\vect{u}_i = \frac{\mat{A}\T\mat{A}\vect{v}_i}{\sigma_i}
+  = \frac{\sigma_i^2\vect{v}_i}{\sigma_i} = \sigma_i\vect{v}_i
+  \qquad (i\le r).
+\end{equation}
+$\mat{A}$ carries $\vect{v}_i$ to $\sigma_i\vect{u}_i$, and $\mat{A}\T$
+carries $\vect{u}_i$ back to $\sigma_i\vect{v}_i$. When $\mat{A}$ is wide,
+$\mat{A}\mat{A}\T$ is the smaller of the two matrices, and it's easier to
+find the $\vect{u}$'s first and then get the $\vect{v}$'s from
+\eqref{eq:ch06-v-from-u}.
+
+\subsection{Two worked examples}
+
+\begin{example}{The SVD of $\mat{M}$ by hand}{ch06-M}
+Let $\mat{M} = \bigl(\begin{smallmatrix} 3 & 0 \\ 4 & 5
+\end{smallmatrix}\bigr)$. \emph{Step 1.}
+\[
+  \mat{M}\T\mat{M} = \begin{pmatrix} 3 & 4 \\ 0 & 5 \end{pmatrix}
+  \begin{pmatrix} 3 & 0 \\ 4 & 5 \end{pmatrix}
+  = \begin{pmatrix} 25 & 20 \\ 20 & 25 \end{pmatrix}.
+\]
+Its trace is 50 and its determinant $625 - 400 = 225$, so its eigenvalues
+solve $\lambda^2 - 50\lambda + 225 = (\lambda - 45)(\lambda - 5) = 0$. For
+$\lambda_1 = 45$, $\mat{M}\T\mat{M} - 45\mat{I} = \bigl(\begin{smallmatrix}
+-20 & 20 \\ 20 & -20\end{smallmatrix}\bigr)$, so $v_1 = v_2$ and
+$\vect{v}_1 = (1,1)\T/\sqrt2$. For $\lambda_2 = 5$,
+$\bigl(\begin{smallmatrix} 20 & 20 \\ 20 & 20\end{smallmatrix}\bigr)$ gives
+$\vect{v}_2 = (-1,1)\T/\sqrt2$.
+
+\emph{Step 3.} $\sigma_1 = \sqrt{45} = 3\sqrt5 \approx 6.708$ and $\sigma_2 =
+\sqrt5\approx 2.236$. Then
+\begin{align*}
+  \vect{u}_1 &= \frac{\mat{M}\vect{v}_1}{\sigma_1}
+  = \frac{1}{3\sqrt5}\cdot\frac{1}{\sqrt2}\begin{pmatrix} 3 \\ 9 \end{pmatrix}
+  = \frac{1}{\sqrt{10}}\begin{pmatrix} 1 \\ 3 \end{pmatrix},\\
+  \vect{u}_2 &= \frac{\mat{M}\vect{v}_2}{\sigma_2}
+  = \frac{1}{\sqrt5}\cdot\frac{1}{\sqrt2}\begin{pmatrix} -3 \\ 1 \end{pmatrix}
+  = \frac{1}{\sqrt{10}}\begin{pmatrix} -3 \\ 1 \end{pmatrix}.
+\end{align*}
+\emph{Check:} $\vect{u}_1\cdot\vect{u}_2 = (-3 + 3)/10 = 0$, as step 2
+promised. So
+\[
+  \mat{M} = \underbrace{\frac{1}{\sqrt{10}}\begin{pmatrix} 1 & -3 \\ 3 & 1
+  \end{pmatrix}}_{\mat{U}}
+  \underbrace{\begin{pmatrix} 3\sqrt5 & 0 \\ 0 & \sqrt5 \end{pmatrix}}_{\mat{\Sigma}}
+  \underbrace{\frac{1}{\sqrt2}\begin{pmatrix} 1 & 1 \\ -1 & 1
+  \end{pmatrix}}_{\mat{V}\T} .
+\]
+\emph{Check by multiplying out.} Multiplying by $\mat{\Sigma}$ on the right
+scales the \emph{columns} of $\mat{U}$, giving columns $\sigma_1\vect{u}_1 =
+\frac{\sqrt5}{\sqrt{10}}(3,9)\T$ and $\sigma_2\vect{u}_2 =
+\frac{\sqrt5}{\sqrt{10}}(-3,1)\T$. The front factors combine to
+$\frac{\sqrt5}{\sqrt{10}\,\sqrt2} = \frac12$, so
+\[
+  \mat{U}\mat{\Sigma}\mat{V}\T = \frac12\begin{pmatrix} 3 & -3 \\ 9 & 1
+  \end{pmatrix}\begin{pmatrix} 1 & 1 \\ -1 & 1 \end{pmatrix}
+  = \frac12\begin{pmatrix} 6 & 0 \\ 8 & 10 \end{pmatrix} = \mat{M}.~\checkmark
+\]
+
+\emph{Geometry.} The columns of $\mat{V}$ are the unit vectors at angles
+$45^\circ$ and $135^\circ$, so $\mat{V}$ is the rotation by $45^\circ$ of
+Chapter~\ref{ch:03}, and $\mat{V}\T$ undoes it. The first column of
+$\mat{U}$ points at the angle $\phi$ with $\tan\phi = 3$, and the second is a
+quarter turn further on, so $\mat{U}$ is the rotation by $\phi\approx
+71.6^\circ$. A
+final sanity check: $\sigma_1\sigma_2 = 3\sqrt5\cdot\sqrt5 = 15 = \det\mat{M}$.
+Rotations don't change area, so the stretch must account for all of it.
+\end{example}
+
+The singular vectors in this example came with a choice of sign. We could
+equally have taken $\vect{v}_1 = -(1,1)\T/\sqrt2$; then
+\eqref{eq:ch06-u-from-v} would have flipped $\vect{u}_1$ as well, and the
+product would be unchanged. That's fine, as long as each $\vect{u}_i$ is
+computed \emph{from} its $\vect{v}_i$. It is tempting to skip that step.
+
+\begin{whybox}{The $\vect{u}$'s are eigenvectors of $\mat{A}\mat{A}\T$. Why not just compute them that way, separately from the $\vect{v}$'s?}
+Because an eigenvector is only determined up to sign, and two separate
+computations have no way to agree on the signs. For $\mat{M}$,
+$\mat{M}\mat{M}\T = \bigl(\begin{smallmatrix} 9 & 12 \\ 12 & 41
+\end{smallmatrix}\bigr)$ has eigenvalues 45 and 5, and a library is equally
+entitled to return $(1,3)\T/\sqrt{10}$ or $(-1,-3)\T/\sqrt{10}$ for the first.
+Suppose it returns the second and you pair it with $\vect{v}_1 =
+(1,1)\T/\sqrt2$. Then the first layer of the product (we'll meet layers in
+Section~\ref{sec:ch06-lowrank}) changes sign, and instead of $\mat{M}$ you
+get $\bigl(\begin{smallmatrix} 0 & -3 \\ -5 & -4 \end{smallmatrix}\bigr)$.
+With a repeated eigenvalue it's worse: the eigenvectors aren't even pinned
+down to a line, and independently chosen $\vect{u}$'s and $\vect{v}$'s
+generally won't match at all. Formula \eqref{eq:ch06-u-from-v} ties each
+$\vect{u}_i$ to its $\vect{v}_i$, so $\mat{A}\vect{v}_i = \sigma_i\vect{u}_i$
+holds by construction.
+\end{whybox}
+
+Now a rectangular example, where the four subspaces of Chapter~\ref{ch:04}
+appear on their own.
+
+\begin{example}{A wide matrix}{ch06-wide}
+Let $\mat{B} = \bigl(\begin{smallmatrix} 3 & 2 & 2 \\ 2 & 3 & -2
+\end{smallmatrix}\bigr)\in\R^{2\times 3}$. It is wide, so start with the
+small matrix
+\[
+  \mat{B}\mat{B}\T = \begin{pmatrix} 9 + 4 + 4 & 6 + 6 - 4 \\ 6 + 6 - 4 & 4 + 9 + 4
+  \end{pmatrix} = \begin{pmatrix} 17 & 8 \\ 8 & 17 \end{pmatrix}.
+\]
+Trace 34, determinant $289 - 64 = 225$: $\lambda^2 - 34\lambda + 225 =
+(\lambda - 25)(\lambda - 9)$. So $\sigma_1 = 5$, $\sigma_2 = 3$, with
+eigenvectors $\vect{u}_1 = (1,1)\T/\sqrt2$ and $\vect{u}_2 = (1,-1)\T/\sqrt2$
+(the matrix $\bigl(\begin{smallmatrix} 17 & 8 \\ 8 & 17
+\end{smallmatrix}\bigr)$ adds the two entries of $(1,1)$ and subtracts those
+of $(1,-1)$). Now go backwards with \eqref{eq:ch06-v-from-u},
+$\vect{v}_i = \mat{B}\T\vect{u}_i/\sigma_i$:
+\[
+  \vect{v}_1 = \frac{1}{5\sqrt2}\begin{pmatrix} 5 \\ 5 \\ 0 \end{pmatrix}
+  = \frac{1}{\sqrt2}\begin{pmatrix} 1 \\ 1 \\ 0 \end{pmatrix},
+  \qquad
+  \vect{v}_2 = \frac{1}{3\sqrt2}\begin{pmatrix} 1 \\ -1 \\ 4 \end{pmatrix}.
+\]
+These have length 1 and are perpendicular ($1 - 1 + 0 = 0$). A third
+right singular vector must be perpendicular to both; solving
+$v_1 + v_2 = 0$ and $v_1 - v_2 + 4v_3 = 0$ gives $\vect{v}_3 =
+(2,-2,-1)\T/3$. Check: $\mat{B}\vect{v}_3 = \frac13(6 - 4 - 2,\ 4 - 6 + 2)\T
+= \vect{0}$. So
+\[
+  \mat{B} = \underbrace{\tfrac{1}{\sqrt2}\begin{pmatrix} 1 & 1 \\ 1 & -1
+  \end{pmatrix}}_{\mat{U}}
+  \underbrace{\begin{pmatrix} 5 & 0 & 0 \\ 0 & 3 & 0 \end{pmatrix}}_{\mat{\Sigma}}
+  \underbrace{\begin{pmatrix} 1/\sqrt2 & 1/\sqrt2 & 0 \\ 1/(3\sqrt2) & -1/(3\sqrt2) & 4/(3\sqrt2) \\
+  2/3 & -2/3 & -1/3 \end{pmatrix}}_{\mat{V}\T}.
+\]
+Geometrically: $\mat{B}$ takes the unit ball in $\R^3$, crushes the
+$\vect{v}_3$ direction flat, and stretches the result into a filled ellipse
+with semi-axes 5 along $\vect{u}_1$ and 3 along $\vect{u}_2$.
+\end{example}
+
+\subsection{The four subspaces, with perpendicular bases}
+
+Example~\ref{ex:ch06-wide} quietly sorted $\R^3$ into the directions
+$\mat{B}$ uses ($\vect{v}_1, \vect{v}_2$) and the direction it destroys
+($\vect{v}_3$). That happens for every matrix. Look back at what the
+derivation proved:
+\begin{itemize}
+  \item $\vect{u}_1,\dots,\vect{u}_r$ are an orthonormal basis of the column
+        space $C(\mat{A})$ (step 3);
+  \item $\vect{u}_{r+1},\dots,\vect{u}_m$ are an orthonormal basis of the left
+        null space $N(\mat{A}\T)$ (step 4);
+  \item $\vect{v}_{r+1},\dots,\vect{v}_n$ lie in the null space $N(\mat{A})$
+        (step 3). There are $n - r$ of them, they are independent, and
+        $N(\mat{A})$ has dimension $n - r$ (Theorem~\ref{thm:ch04-rank-nullity}),
+        so they are a basis of it;
+  \item $\vect{v}_1,\dots,\vect{v}_r$ lie in the row space $C(\mat{A}\T)$,
+        because \eqref{eq:ch06-v-from-u} writes each as
+        $\mat{A}\T(\vect{u}_i/\sigma_i)$, an output of $\mat{A}\T$. There are
+        $r$ of them, independent, in a space of dimension $r$, so they are a
+        basis of it.
+\end{itemize}
+Figure~\ref{fig:ch06-subspaces} redraws Chapter~\ref{ch:04}'s big picture
+with these bases in place. The SVD doesn't just find the four subspaces; it
+gives each an orthonormal basis, and it pairs the bases up so that the
+matrix's action is as simple as it could possibly be: $\vect{v}_i \mapsto
+\sigma_i\vect{u}_i$ on the row space, $\vect{v}_i\mapsto\vect{0}$ on the null
+space.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  sp/.style={draw=accent, fill=accent!8, rounded corners=2pt, line width=0.6pt,
+             minimum width=3.3cm, align=center, inner sep=3pt, font=\footnotesize},
+  nsp/.style={draw=lmcoral!80!black, fill=lmcoral!7, rounded corners=2pt,
+             line width=0.6pt, minimum width=3.3cm, align=center, inner sep=3pt,
+             font=\footnotesize}]
+  \node[sp, minimum height=1.75cm] (row) at (0,1.1)
+    {row space $C(\mat{A}\T)$\\[2pt] dimension $r$\\[2pt]
+     basis $\vect{v}_1,\dots,\vect{v}_r$};
+  \node[nsp, minimum height=1.35cm] (nul) at (0,-1.0)
+    {null space $N(\mat{A})$\\[2pt] dimension $n-r$\\[2pt]
+     basis $\vect{v}_{r+1},\dots,\vect{v}_n$};
+  \node[sp, minimum height=1.75cm] (col) at (6.6,1.1)
+    {column space $C(\mat{A})$\\[2pt] dimension $r$\\[2pt]
+     basis $\vect{u}_1,\dots,\vect{u}_r$};
+  \node[nsp, minimum height=1.35cm] (lnul) at (6.6,-1.0)
+    {left null space $N(\mat{A}\T)$\\[2pt] dimension $m-r$\\[2pt]
+     basis $\vect{u}_{r+1},\dots,\vect{u}_m$};
+  \node[font=\footnotesize\itshape, black!60] at (0,2.35) {inputs: $\R^n$};
+  \node[font=\footnotesize\itshape, black!60] at (6.6,2.35) {outputs: $\R^m$};
+  \node[font=\scriptsize, black!55, rotate=90] at (-1.9,0.05) {perpendicular};
+  \node[font=\scriptsize, black!55, rotate=90] at (8.5,0.05) {perpendicular};
+  \draw[lmarrow] (row.east) -- node[above, font=\footnotesize] {$\mat{A}\vect{v}_i = \sigma_i\vect{u}_i$}
+    node[below, font=\scriptsize, black!60] {stretch by $\sigma_i > 0$} (col.west);
+  \coordinate (zero) at (3.3,-1.0);
+  \fill[black!70] (zero) circle (1.6pt) node[below=2pt, font=\footnotesize] {$\vect{0}$};
+  \draw[lmarrow, lmcoral!80!black] (nul.east) -- node[above, font=\footnotesize] {$\mat{A}\vect{v}_i = \vect{0}$} (zero);
+\end{tikzpicture}
+\caption{The four fundamental subspaces of Chapter~\ref{ch:04}, now with
+orthonormal bases from the SVD. The right singular vectors split the input
+space into the row space and the null space; the left singular vectors split
+the output space into the column space and the left null space. Notice that
+$\mat{A}$ does the simplest possible thing in these bases: each $\vect{v}_i$
+of the row space goes to a stretched $\vect{u}_i$, and the null space goes
+to zero.}
+\label{fig:ch06-subspaces}
+\end{figure}
+
+\subsection{Singular values versus eigenvalues}
+
+It's natural to wonder how all this relates to Chapter~\ref{ch:05}. For
+the matrices Chapter~\ref{ch:05} liked best, it's the same thing.
+
+\begin{whybox}{Isn't the SVD of a symmetric matrix just its eigen-decomposition? What happens to negative eigenvalues?}
+If $\mat{S}$ is symmetric with eigenvalues all $\ge 0$, then
+$\mat{S} = \mat{Q}\mat{\Lambda}\mat{Q}\T$ from the spectral theorem already
+has the form $\mat{U}\mat{\Sigma}\mat{V}\T$ with $\mat{U} = \mat{V} =
+\mat{Q}$ and $\mat{\Sigma} = \mat{\Lambda}$. The two decompositions coincide.
+
+A negative eigenvalue can't be a singular value, since singular values are
+lengths. The sign moves into $\mathbf{U}$ instead. Take $\mat{S} =
+\diag(1, -2)$. It sends $\vect{e}_2$ to $-2\vect{e}_2$, which is
+$2\cdot(-\vect{e}_2)$: a stretch by 2 in the direction $-\vect{e}_2$. So
+$\sigma_1 = 2$ with $\vect{v}_1 = \vect{e}_2$ and $\vect{u}_1 =
+-\vect{e}_2$, and $\sigma_2 = 1$ with $\vect{v}_2 = \vect{u}_2 =
+\vect{e}_1$. In general, for symmetric matrices the singular values are the
+absolute values $\abs{\lambda_i}$, sorted.
+
+For non-symmetric matrices the two ideas really part ways. Eigenvectors are
+directions the matrix doesn't turn, measured in a single frame; they need a
+square matrix, and they may be complex or too few. Singular vectors are a
+pair of perpendicular frames, one for inputs and one for outputs, and they
+always exist. A rotation by $30^\circ$ has no real eigenvectors, but its
+singular values are $1$ and $1$ (it stretches nothing). The shear
+$\bigl(\begin{smallmatrix} 1 & 1 \\ 0 & 1\end{smallmatrix}\bigr)$ has the
+single eigenvalue 1 with only one eigen-line, but two perfectly good singular
+values, $1.618$ and $0.618$ (Exercise~\ref{exr:ch06-special} shows they are
+the golden ratio and its reciprocal).
+\end{whybox}
+
+Even for non-symmetric matrices the two kinds of number aren't strangers.
+Because rotations don't change area, the stretch $\mat{\Sigma}$ accounts for
+all of a square matrix's area scaling, so $\abs{\det\mat{A}} =
+\sigma_1\sigma_2\cdots\sigma_n$; and since every eigenvector is just one
+particular input, its stretch factor $\abs{\lambda}$ can be no bigger than
+the largest stretch $\sigma_1$ and no smaller than the smallest,
+$\sigma_n$. (Exercises~\ref{exr:ch06-derive} and~\ref{exr:ch06-hard} make
+both arguments precise.) For the shear, the eigenvalue $1$ sits between
+$0.618$ and $1.618$, and $\det = 1 = 1.618\times 0.618$. In code, all of
+this is one function call.
+
+\begin{inpractice}
+In NumPy, \texttt{U, s, Vt = np.linalg.svd(A)} returns the singular values
+as a 1-D array \texttt{s} in decreasing order, and returns $\mat{V}\T$, not
+$\mat{V}$; that's why the variable is called \texttt{Vt}. Pass
+\texttt{full\_matrices=False} for the thin SVD, which for a tall matrix
+saves a lot of memory. Checking Example~\ref{ex:ch06-M}:
+\begin{lstlisting}
+import numpy as np
+M = np.array([[3.0, 0.0],
+              [4.0, 5.0]])
+U, s, Vt = np.linalg.svd(M)
+print(s)             # [6.7082 2.2361]
+print(U * np.sqrt(10))    # cols (1,3), (-3,1)
+print(Vt.T * np.sqrt(2))  # cols (1,1), (-1,1)
+print(np.allclose(U @ np.diag(s) @ Vt, M))  # True
+\end{lstlisting}
+The first line prints $3\sqrt5$ and $\sqrt5$, and the columns match
+our hand computation up to sign: when we ran it, NumPy returned both vectors
+of the first pair with their signs flipped, which, as we saw, changes
+nothing. Library routines do
+\emph{not} form $\mat{A}\T\mat{A}$, for reasons Section~\ref{sec:ch06-condition}
+will make clear; they use algorithms descended from Gene Golub and William
+Kahan's 1965 method, which works on $\mat{A}$ directly. The cost for an
+$m\times n$ matrix with $m\ge n$ grows like $mn^2$, so a full SVD of a
+million-by-thousand matrix is a serious computation. When you only need the
+top few singular values, iterative and randomised methods (for instance
+\texttt{scipy.sparse.linalg.svds}) are far cheaper.
+\end{inpractice}
+
+
+
+% ------------------------------------------------------------
+\section{Layers, and the best low-rank approximation}\label{sec:ch06-lowrank}
+
+Now we can explain the photograph.
+
+\subsection{A sum of rank-one layers}
+
+Chapter~\ref{ch:03} showed that a product of matrices can be computed as a
+sum of outer products: column $p$ of the left factor times row $p$ of the
+right factor, added over $p$. Apply that to $(\mat{U}\mat{\Sigma})\mat{V}\T$.
+Column $i$ of $\mat{U}\mat{\Sigma}$ is $\sigma_i\vect{u}_i$ and row $i$ of
+$\mat{V}\T$ is $\vect{v}_i\T$; the terms with $\sigma_i = 0$ vanish. So
+\begin{equation}\label{eq:ch06-layers}
+  \mat{A} = \sigma_1\vect{u}_1\vect{v}_1\T + \sigma_2\vect{u}_2\vect{v}_2\T
+  + \dots + \sigma_r\vect{u}_r\vect{v}_r\T .
+\end{equation}
+Each term is a \emph{rank-one layer}: an $m\times n$ matrix whose $(a, b)$
+entry is $\sigma_i$ times (entry $a$ of $\vect{u}_i$) times (entry $b$ of
+$\vect{v}_i$). Every row of a layer is a multiple of the same row
+$\vect{v}_i\T$ and every column a multiple of the same column $\vect{u}_i$.
+For an image, that makes each layer a plaid, like a tartan woven from one
+vertical pattern and one horizontal pattern, as Figure~\ref{fig:ch06-layers}
+shows.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_layers.pdf}
+  \caption{Four rank-one layers $\vect{u}_i\vect{v}_i\T$ of the photograph in
+  Figure~\ref{fig:ch06-opening}. The curve on the left of each panel is
+  $\vect{u}_i$ (one number per pixel row) and the curve on top is
+  $\vect{v}_i\T$ (one number per pixel column); the image is their outer
+  product, with orange for positive entries and blue for negative ones.
+  Notice that layer 1 is positive everywhere (it carries the overall
+  brightness), while later layers add and subtract finer and finer
+  stripes, with smaller and smaller weights $\sigma_i$.}
+  \label{fig:ch06-layers}
+\end{widefigure}
+
+How big is each layer? The unit vectors $\vect{u}_i$ and $\vect{v}_i$
+contribute no size of their own, so the weight $\sigma_i$ says everything
+(we'll make this precise in a moment). The SVD lists the layers in
+decreasing order of importance. That suggests the obvious compression:
+keep the first $k$ and drop the rest,
+\begin{equation}\label{eq:ch06-Ak}
+  \mat{A}_k = \sigma_1\vect{u}_1\vect{v}_1\T + \dots + \sigma_k\vect{u}_k\vect{v}_k\T .
+\end{equation}
+This has rank $k$ (its column space is spanned by $\vect{u}_1,\dots,
+\vect{u}_k$), and storing it takes $k$ columns of $m$ numbers, $k$ rows of $n$
+numbers and $k$ weights: $k(m + n + 1)$ numbers instead of $mn$. For the
+photograph, $k = 20$ gives $20\times(600 + 512 + 1) = 22{,}260$, the figure
+quoted at the start of the chapter.
+
+\subsection{Measuring the size of a matrix}
+
+To say that $\mat{A}_k$ is a \emph{good} approximation we need a way to
+measure how far apart two matrices are. Two measures are standard, and the
+SVD gives a neat formula for both.
+
+The \emph{Frobenius norm} treats the matrix as one long list of numbers, as
+if we had flattened it into a vector the way Chapter~\ref{ch:01} flattened
+an image, and takes the ordinary length:
+\[
+  \norm{\mat{A}}_F = \sqrt{\textstyle\sum_{i,j} a_{ij}^2}\,.
+\]
+For images this is the natural choice: $\norm{\mat{A} - \mat{B}}_F^2$ adds up
+the squared brightness errors over all pixels. The \emph{spectral norm}
+instead measures the matrix as a machine, by the most it can stretch any unit
+vector:
+\[
+  \norm{\mat{A}}_2 = \max_{\norm{\vect{x}} = 1}\ \norm{\mat{A}\vect{x}} .
+\]
+\sidenote{Named after Ferdinand Georg Frobenius (1849--1917). The spectral
+norm is also called the operator norm or the 2-norm of a matrix.}%
+Both are easy to read off the SVD.
+
+\begin{lemma}{Norms from singular values}{ch06-norms}
+For any $\mat{A}$ with singular values $\sigma_1\ge\dots\ge\sigma_r > 0$,
+\[
+  \norm{\mat{A}}_2 = \sigma_1, \qquad
+  \norm{\mat{A}}_F = \sqrt{\sigma_1^2 + \sigma_2^2 + \dots + \sigma_r^2}\,.
+\]
+\end{lemma}
+
+\begin{proof}
+\emph{Spectral norm.} Take any unit vector $\vect{x}$ and write it in the
+$\vect{v}$ basis: $\vect{x} = \sum_i c_i\vect{v}_i$ with $c_i =
+\vect{v}_i\cdot\vect{x}$. Since the $\vect{v}$'s are orthonormal,
+$\norm{\vect{x}}^2 = \sum_i c_i^2 = 1$ (Pythagoras in the rotated frame).
+Then $\mat{A}\vect{x} = \sum_{i\le r} c_i\sigma_i\vect{u}_i$, and since the
+$\vect{u}$'s are orthonormal too,
+\[
+  \norm{\mat{A}\vect{x}}^2 = \sum_{i\le r}\sigma_i^2c_i^2
+  \;\le\; \sigma_1^2\sum_{i\le r} c_i^2 \;\le\; \sigma_1^2 .
+\]
+(The first inequality replaces each $\sigma_i$ by the largest one.) So no
+unit vector is stretched by more than $\sigma_1$, and $\vect{x} = \vect{v}_1$
+is stretched by exactly $\sigma_1$.
+
+\emph{Frobenius norm.} $\norm{\mat{A}}_F^2$ is the sum of the squared lengths
+of the columns of $\mat{A}$. Multiplying on the left by an orthogonal
+$\mat{Q}$ replaces each column $\vect{a}$ by $\mat{Q}\vect{a}$, which has the
+same length (Chapter~\ref{ch:05}), so $\norm{\mat{Q}\mat{A}}_F =
+\norm{\mat{A}}_F$. Transposing a matrix doesn't change the sum of its
+squared entries, so also $\norm{\mat{A}\mat{Q}}_F = \norm{\mat{Q}\T\mat{A}\T}_F
+= \norm{\mat{A}\T}_F = \norm{\mat{A}}_F$. Applying both facts,
+$\norm{\mat{A}}_F = \norm{\mat{U}\mat{\Sigma}\mat{V}\T}_F =
+\norm{\mat{\Sigma}}_F$, and the only nonzero entries of $\mat{\Sigma}$ are
+the $\sigma_i$.
+\end{proof}
+
+A quick check on $\mat{M}$: $\norm{\mat{M}}_F^2 = 9 + 0 + 16 + 25 = 50$, and
+$\sigma_1^2 + \sigma_2^2 = 45 + 5 = 50$.~\checkmark{} The lemma also makes
+precise the remark that each layer's size is its weight: the matrix
+$\vect{u}_i\vect{v}_i\T$ has a single singular value, 1, so both of its
+norms equal 1.
+
+Now apply the lemma to the error of truncation. The matrix we threw away,
+\[
+  \mat{A} - \mat{A}_k = \sigma_{k+1}\vect{u}_{k+1}\vect{v}_{k+1}\T + \dots
+  + \sigma_r\vect{u}_r\vect{v}_r\T ,
+\]
+is written in exactly the form \eqref{eq:ch06-layers}, with orthonormal
+$\vect{u}$'s and $\vect{v}$'s, so it \emph{is} an SVD, with singular values
+$\sigma_{k+1},\dots,\sigma_r$. Therefore
+\begin{equation}\label{eq:ch06-trunc-error}
+  \norm{\mat{A} - \mat{A}_k}_2 = \sigma_{k+1}, \qquad
+  \norm{\mat{A} - \mat{A}_k}_F = \sqrt{\sigma_{k+1}^2 + \dots + \sigma_r^2}\,.
+\end{equation}
+The error of the truncation is exactly the size of what we dropped.
+
+\subsection{No rank-$k$ matrix does better}
+
+That's a good approximation. The remarkable fact is that it's the
+\emph{best} one: no matrix of rank $k$, however cleverly chosen, gets closer.
+
+\begin{theorem}{Eckart--Young}{ch06-eckart-young}
+Let $\mat{A}$ have singular values $\sigma_1\ge\sigma_2\ge\dots$, and let
+$\mat{A}_k$ be its truncation \eqref{eq:ch06-Ak}. For every matrix $\mat{B}$
+of the same shape with $\rank\mat{B}\le k$,
+\[
+  \norm{\mat{A} - \mat{B}}_2 \ge \sigma_{k+1} = \norm{\mat{A} - \mat{A}_k}_2
+  \quad\text{and}\quad
+  \norm{\mat{A} - \mat{B}}_F \ge \norm{\mat{A} - \mat{A}_k}_F .
+\]
+\end{theorem}
+
+The proof for the spectral norm is a lovely use of dimension counting from
+Chapter~\ref{ch:04}. The strategy: find a single unit vector $\vect{w}$ that
+$\mat{B}$ destroys but $\mat{A}$ stretches by at least $\sigma_{k+1}$; then
+$\mat{A} - \mat{B}$ stretches it by at least $\sigma_{k+1}$ too.
+
+\begin{proof}[Proof for the spectral norm]
+Let $\mat{A}, \mat{B}\in\R^{m\times n}$ with $\rank\mat{B}\le k$. By the
+rank--nullity theorem the null space $N(\mat{B})$ has dimension at least
+$n - k$; pick a basis $\vect{b}_1,\dots,\vect{b}_{n-k}$ of $n - k$
+independent vectors in it. Alongside them put $\vect{v}_1,\dots,
+\vect{v}_{k+1}$, the first $k+1$ right singular vectors of $\mat{A}$. That
+is $(n - k) + (k + 1) = n + 1$ vectors in $\R^n$, and more than $n$ vectors
+in $\R^n$ are always dependent (Chapter~\ref{ch:04}). So some mix of them,
+with coefficients not all zero, is $\vect{0}$:
+\[
+  a_1\vect{b}_1 + \dots + a_{n-k}\vect{b}_{n-k}
+  = -(c_1\vect{v}_1 + \dots + c_{k+1}\vect{v}_{k+1}) =: \vect{w}.
+\]
+The vector $\vect{w}$ is not $\vect{0}$: if it were, the $\vect{b}$'s (which
+are independent) would force all $a$'s to be 0, and the $\vect{v}$'s would
+force all $c$'s to be 0, contradicting ``not all zero''. Scale it to length
+1. By its left-hand form, $\vect{w}$ is in $N(\mat{B})$, so $\mat{B}\vect{w} =
+\vect{0}$. By its right-hand form, it is a mix of $\vect{v}_1,\dots,
+\vect{v}_{k+1}$ with $\sum c_i^2 = 1$ (after rescaling), so exactly as in the
+proof of Lemma~\ref{lem:ch06-norms},
+\[
+  \norm{\mat{A}\vect{w}}^2 = \sum_{i=1}^{k+1}\sigma_i^2c_i^2
+  \ \ge\ \sigma_{k+1}^2\sum_{i=1}^{k+1}c_i^2 = \sigma_{k+1}^2 .
+\]
+(This time each $\sigma_i$ is replaced by the \emph{smallest} one present.)
+Hence $\norm{\mat{A} - \mat{B}}_2 \ge \norm{(\mat{A} - \mat{B})\vect{w}} =
+\norm{\mat{A}\vect{w}} \ge \sigma_{k+1}$.
+\end{proof}
+
+The Frobenius version follows from the same dimension-counting idea used
+more carefully (through an inequality of Hermann Weyl's about the singular
+values of a sum of two matrices). We won't need the details; they are in
+standard numerical linear algebra texts such as Golub and Van Loan's
+\emph{Matrix Computations}. Leon Mirsky showed in 1960 that the truncated SVD
+is the best rank-$k$ approximation in a whole family of norms that includes
+both of ours.
+
+The theorem carries two names, but its story involves several more people,
+because the SVD itself was discovered several times by mathematicians who
+didn't know about each other.
+
+\begin{history}{Five discoverers and a computer (1873--1965)}
+In 1873 the Italian geometer Eugenio Beltrami showed that a real square
+matrix could be brought to diagonal form by two different orthogonal
+changes of coordinates, one on each side, and that the diagonal entries come
+from the eigenvalues of $\mat{A}\T\mat{A}$, essentially our derivation. A
+year later Camille Jordan in France found the same result independently,
+and James Joseph Sylvester rediscovered it in 1889. In 1907 Erhard Schmidt
+developed an infinite-dimensional version for integral equations, together
+with the best-approximation property of this section, and
+Hermann Weyl studied how singular values behave under perturbation in 1912.
+In 1936 the psychologists' journal \emph{Psychometrika} published
+``The approximation of one matrix by another of lower rank'' by the
+physicist Carl Eckart and the mathematician Gale Young, who wanted to
+summarise tables of test scores with a few underlying factors; their name
+stuck to the approximation theorem, though Schmidt had it first.
+
+For decades the SVD was a theoretical tool, because nobody knew how to
+compute it reliably. That changed in 1965, when Gene Golub and William Kahan
+published a stable algorithm, refined by Golub and Christian Reinsch in
+1970. Within a few years it was in every serious numerical library, and the
+SVD went from a curiosity to one of the workhorses of scientific computing.
+\end{history}
+
+Let's watch the theorem at work on our small running example, where every
+number can be checked by hand.
+
+\begin{example}{The best rank-one copy of $\mat{M}$}{ch06-rank1}
+From Example~\ref{ex:ch06-M}, the first layer of $\mat{M}$ is
+\begin{align*}
+  \mat{M}_1 = \sigma_1\vect{u}_1\vect{v}_1\T
+  &= 3\sqrt5\cdot\frac{1}{\sqrt{10}}\begin{pmatrix} 1 \\ 3\end{pmatrix}
+  \frac{1}{\sqrt2}\begin{pmatrix} 1 & 1\end{pmatrix}\\
+  &= \frac{3\sqrt5}{\sqrt{20}}\begin{pmatrix} 1 & 1 \\ 3 & 3\end{pmatrix}
+  = \begin{pmatrix} 1.5 & 1.5 \\ 4.5 & 4.5\end{pmatrix},
+\end{align*}
+using $\sqrt{20} = 2\sqrt5$. The error is
+\[
+  \mat{M} - \mat{M}_1 = \begin{pmatrix} 1.5 & -1.5 \\ -0.5 & 0.5\end{pmatrix},
+\]
+which is the second layer $\sigma_2\vect{u}_2\vect{v}_2\T$. Its Frobenius
+norm is $\sqrt{2.25 + 2.25 + 0.25 + 0.25} = \sqrt5 = \sigma_2$, as
+\eqref{eq:ch06-trunc-error} predicts, and by Theorem~\ref{thm:ch06-eckart-young}
+no matrix of the form ``column times row'' gets closer to $\mat{M}$.
+\end{example}
+
+\subsection{Why photographs compress}
+
+Figure~\ref{fig:ch06-spectrum}(a) plots all 512 singular values of the
+photograph on a logarithmic scale. They fall off a cliff: $\sigma_1 \approx
+192$, $\sigma_{20}\approx 10$, $\sigma_{50}\approx 4.3$, and the last is
+about $0.008$. Panel (b) turns them into the relative error
+$\norm{\mat{X} - \mat{X}_k}_F/\norm{\mat{X}}_F$ of the best rank-$k$ copy,
+using \eqref{eq:ch06-trunc-error}. With 20 layers the error is 19\% of the
+picture's size; with 50 it is 11\%.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_spectrum.pdf}
+  \caption{Photographs are nearly low rank; static isn't. (a) The singular
+  values of the photograph of Figure~\ref{fig:ch06-opening} (blue) and of a
+  same-sized image of random static scaled to the same total size (orange).
+  (b) The relative error of the best rank-$k$ approximation of each, computed
+  from \eqref{eq:ch06-trunc-error}. Notice that the photograph's error
+  plunges within the first few dozen layers, while the static's error falls
+  almost in a straight line: every layer is as important as every other.}
+  \label{fig:ch06-spectrum}
+\end{figure}
+
+\begin{whybox}{Why does a photograph compress so well, when random static doesn't compress at all?}
+Because neighbouring pixels in a photograph are related. Most of a
+photograph is smooth patches and edges, so row 301 looks almost exactly like
+row 300, and the whole picture's rows are, to a good approximation, mixes of
+a handful of typical row patterns. ``Every row is a mix of $k$ patterns'' is
+precisely what rank $k$ means, so a few layers capture almost everything.
+
+In static, every pixel is an independent coin toss. Knowing row 300 tells
+you nothing about row 301, so there are no shared patterns to exploit. The
+singular values decline only gently (orange curve), the squared size of the
+matrix is spread almost evenly over all 512 layers, and keeping 20 of
+them leaves an error of 93\%. The SVD can only find structure that is there.
+\end{whybox}
+
+The same is true of most data that people care about: measurements of
+related quantities, sound, video, the activations of a neural network. Real
+data is rarely truly low rank, but it is very often \emph{nearly} low rank,
+which is all the SVD needs. (Image formats such as JPEG use the same
+principle, that a few patterns carry most of an image, but with a fixed set
+of cosine-wave patterns rather than patterns computed afresh for each
+picture.) Here is the whole compression experiment in NumPy; it reproduces
+the numbers above.
+
+\begin{lstlisting}
+import numpy as np
+import matplotlib
+from PIL import Image
+
+path = (matplotlib.get_data_path()
+        + "/sample_data/grace_hopper.jpg")
+img = Image.open(path).convert("L")        # greyscale
+X = np.asarray(img, dtype=float) / 255     # 600 x 512
+
+U, s, Vt = np.linalg.svd(X, full_matrices=False)
+print(U.shape, s.shape, Vt.shape)
+# (600, 512) (512,) (512, 512)
+
+def rank_k(k):            # the first k layers, added up
+    return U[:, :k] @ np.diag(s[:k]) @ Vt[:k, :]
+
+for k in [1, 5, 20, 50]:
+    X_k = rank_k(k)
+    err = np.linalg.norm(X - X_k) / np.linalg.norm(X)
+    # Eckart-Young: the size of what was dropped
+    pred = np.sqrt(np.sum(s[k:]**2) / np.sum(s**2))
+    print(k, round(err, 4), round(pred, 4))
+\end{lstlisting}
+The two error columns agree to every printed digit (0.5185, 0.3465, 0.1919,
+0.1090), as \eqref{eq:ch06-trunc-error} says they must. (\texttt{np.linalg.norm}
+of a matrix is the Frobenius norm by default.)
+
+\begin{keyidea}
+$\mat{A} = \sum_i\sigma_i\vect{u}_i\vect{v}_i\T$ lists a matrix's rank-one
+layers in order of importance. Keeping the first $k$ gives the best possible
+rank-$k$ approximation, with error exactly $\sigma_{k+1}$ in the spectral norm
+and $\sqrt{\sigma_{k+1}^2 + \sigma_{k+2}^2 + \cdots}$ in the Frobenius norm.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Low rank in the wild: the Netflix Prize}\label{sec:ch06-netflix}
+
+Images are a good demonstration, but the most famous success of low-rank
+thinking involved a much stranger matrix: a giant table of movie ratings,
+almost all of it blank.
+
+\subsection{Tastes are low rank}
+
+Imagine a table with one row per customer and one column per film, holding
+star ratings from 1 to 5. Why should such a table be nearly low rank? Because
+people's tastes aren't arbitrary. Someone who loves one space opera probably
+likes others; someone who enjoys gentle romantic comedies tends to enjoy
+several. If tastes were driven by just two hidden factors, say how much you
+like science fiction versus romance and how much you like light versus
+serious films, then each customer could be summarised by two numbers, each
+film by two numbers, and a rating would be roughly the dot product of the
+two. A table built that way is, apart from noise, a sum of two rank-one
+layers.
+
+Figure~\ref{fig:ch06-ratings} tests this on a small synthetic example. Forty
+imaginary customers rate twelve invented films. Behind the scenes each
+customer and each film was given a hidden two-number taste vector, and each
+rating is $3 + 1.2\times(\text{customer}\cdot\text{film})$ plus random
+noise, rounded to whole stars between 1 and 5. Panel (a) is the table: to
+the eye it is just a mess of shades. Panel (b) shows the singular values of
+the table after subtracting its overall average rating: two of them, 19.8 and
+16.3, tower over the rest, which are all below 3.6 and come from the noise
+and the rounding. Together the top two layers carry 89\% of the squared size
+of the table.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_ratings.pdf}
+  \caption{A synthetic ratings table is nearly rank two. (a) Ratings by 40
+  imaginary customers (rows) of 12 invented films (columns, coloured by
+  genre); darker is more stars. (b) Singular values of the table after
+  subtracting its mean rating: two stand out. (c) Each film placed at its
+  coordinates in the top two singular directions (coloured dots), with the
+  customers as grey dots. Notice that the four genres land in four separate
+  corners, although the SVD was never told any genres.}
+  \label{fig:ch06-ratings}
+\end{widefigure}
+
+Now the magic. Panel (c) places each film at its coordinates along the
+first two right singular vectors $\vect{v}_1$ and $\vect{v}_2$ (scaled by
+$\sigma_1$ and $\sigma_2$). The SVD was given nothing but a table of numbers,
+yet it has sorted the films into four clusters that are exactly the four
+genres: the vertical direction separates science fiction from romance, and
+the horizontal one separates light films from serious ones. In the same
+space, each customer sits at their coordinates from $\vect{u}_1$ and
+$\vect{u}_2$, and a customer's predicted rating for a film is (apart from the
+average, and up to the scaling) the dot product of their two points. The
+rank-2 approximation reproduces the actual star ratings with a typical error
+of about 0.4 stars, and it is even closer, about 0.24 stars, to the hidden
+noise-free ratings that generated the data: by keeping only the big layers,
+the SVD has partly filtered out the noise. This ``taste map'' is an
+embedding in exactly the sense of Chapter~\ref{ch:01}: customers and films
+become points, and nearness means compatibility.
+
+\subsection{The trouble with blanks}
+
+Real ratings tables have a catch: they are almost entirely empty. Nobody has
+seen every film. In the Netflix data described below, about 100~million
+ratings were spread over a table of roughly $480{,}000$ customers by
+$17{,}770$ films, so only about 1.2\% of the entries were filled in. The SVD
+needs every entry, and filling the blanks with zeros or averages would
+swamp the real signal.
+
+The fix that took over the field is to keep the low-rank \emph{form} but
+drop the decomposition. Give each customer $c$ an unknown vector
+$\vect{p}_c\in\R^k$ and each film $f$ an unknown vector $\vect{q}_f\in\R^k$,
+with $k$ perhaps 50, and choose all of them to make
+\[
+  \sum_{\text{observed }(c, f)}\bigl(r_{cf} - \vect{p}_c\cdot\vect{q}_f\bigr)^2
+\]
+as small as possible, summing only over the ratings that exist (usually
+plus a penalty that keeps the vectors from growing too large). Stack the
+$\vect{p}$'s as the rows of a matrix $\mat{P}$ and the $\vect{q}$'s as the
+rows of $\mat{Q}$; then the model says the whole table is approximately
+$\mat{P}\mat{Q}\T$, a matrix of rank at most $k$, exactly like a truncated
+SVD with the $\sigma$'s absorbed into the factors. There is no formula for
+the minimiser any more, but it can be found by rolling downhill, with the
+gradient descent methods of \seevol{2}{Chapter 5}. A predicted rating for an
+unseen film is then just $\vect{p}_c\cdot\vect{q}_f$. In the recommender
+literature this \emph{matrix factorisation} is often still loosely called
+``SVD''.
+
+\begin{history}{The Netflix Prize (2006--2009)}
+In October 2006 Netflix, then mainly a DVD-by-mail company, offered
+\$1{,}000{,}000 to anyone who could predict customers' ratings 10\% more
+accurately (in root-mean-square error) than its own system, Cinematch. It
+released about 100 million anonymised ratings to work with, and tens of
+thousands of teams from around the world took part.
+
+Within a couple of months, a programmer writing under the name Simon Funk published a
+blog post explaining how he had climbed the leaderboard with the
+low-rank factorisation described above, fitted by a simple gradient-descent
+loop, and his idea spread through the competition. A team of researchers
+from AT\&T Labs, Robert Bell, Yehuda Koren and Chris Volinsky, built
+increasingly refined versions of it, and in 2009 they described the approach
+for a general audience in ``Matrix Factorization Techniques for Recommender
+Systems''. The prize was finally won in September 2009 by
+\emph{BellKor's Pragmatic Chaos}, a merger of their team with two others, which
+blended hundreds of models. A rival coalition, \emph{The Ensemble}, matched
+their score on the final test, but BellKor's Pragmatic Chaos had submitted
+first, by a matter of minutes. The lasting lesson was the one in
+Figure~\ref{fig:ch06-ratings}: people's tastes live in a space of
+surprisingly few dimensions.
+\end{history}
+
+The same low-rank idea turns up all over modern machine learning. In 1990
+\emph{latent semantic analysis} applied the truncated SVD to a table of word
+counts in documents, so that documents about the same topic landed near each
+other even when they used different words, an early ancestor of the word
+embeddings of \seevol{7}{Chapter 1}. Today, when a large language model is
+fine-tuned for a new task, a popular method called LoRA (low-rank
+adaptation) freezes each big weight matrix $\mat{W}$ and learns only a
+low-rank change $\mat{P}\mat{Q}\T$ to add to it, which can cut the number of
+trainable numbers by a factor of thousands. Chapter~\ref{ch:07} returns to
+low rank in modern ML, and \seevol{11}{Chapter 2} derives LoRA in full.
+
+\begin{inpractice}
+Truncated SVD is a standard way to shrink a trained model or a dataset.
+A $4096\times 4096$ weight matrix holds about 16.8 million numbers; if its
+singular values decay quickly, replacing it by $\mat{A}_k$ with $k = 256$
+stores $256\times(4096 + 4096 + 1) \approx 2.1$ million, eight times fewer,
+and replaces one big matrix--vector product by two thin ones. Whether the
+accuracy survives depends entirely on how fast the singular values fall, so
+always plot them first, as in Figure~\ref{fig:ch06-spectrum}(a). In
+scikit-learn the class \texttt{TruncatedSVD} computes just the top $k$
+layers, and works on sparse matrices such as word-count tables without ever
+filling in the zeros.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{The pseudoinverse: inverting what can be inverted}\label{sec:ch06-pinv}
+
+Chapter~\ref{ch:04} met two kinds of trouble when running a machine
+backwards. A tall matrix has too few inputs to reach every output, so
+$\mat{A}\vect{x} = \vect{b}$ usually has no solution, and we settled for
+least squares. A matrix with a nontrivial null space destroys information,
+so even when there is a solution there are infinitely many. Least squares
+via the normal equations needed independent columns, and the inverse
+needed both problems to be absent. The SVD handles everything at once.
+
+\subsection{Undo each step}
+
+The idea is to undo $\mat{A} = \mat{U}\mat{\Sigma}\mat{V}\T$ one step at a
+time, in reverse order. The rotations are easy to undo: $\mat{U}$ is undone by
+$\mat{U}\T$ and $\mat{V}\T$ by $\mat{V}$. The stretch is the only problem. A
+stretch by $\sigma_i > 0$ is undone by shrinking by $1/\sigma_i$; a ``stretch
+by zero'' destroyed that direction, and nothing can bring it back, so we
+don't try. Define $\mat{\Sigma}^+\in\R^{n\times m}$ by transposing
+$\mat{\Sigma}$ and replacing each nonzero $\sigma_i$ by $1/\sigma_i$. For
+example,
+\[
+  \mat{\Sigma} = \begin{pmatrix} 5 & 0 \\ 0 & 0 \\ 0 & 0 \end{pmatrix}
+  \quad\Longrightarrow\quad
+  \mat{\Sigma}^+ = \begin{pmatrix} 1/5 & 0 & 0 \\ 0 & 0 & 0 \end{pmatrix}.
+\]
+
+\begin{definition}{Pseudoinverse}{ch06-pinv}
+The \emph{pseudoinverse} of $\mat{A} = \mat{U}\mat{\Sigma}\mat{V}\T \in
+\R^{m\times n}$ is the $n\times m$ matrix
+\begin{equation}\label{eq:ch06-pinv}
+  \mat{A}^+ = \mat{V}\mat{\Sigma}^+\mat{U}\T
+  = \sum_{i=1}^{r}\frac{1}{\sigma_i}\,\vect{v}_i\vect{u}_i\T .
+\end{equation}
+\end{definition}
+
+The sum form comes from the outer-product view again, exactly as for
+\eqref{eq:ch06-layers}. It is also sometimes called the Moore--Penrose
+inverse.\sidenote{After E.~H.~Moore, who defined it in 1920, and Roger
+Penrose, who rediscovered it in 1955, before he became famous for his work
+on black holes.} If $\mat{A}$ is square and invertible, all $n$ singular
+values are nonzero, $\mat{\Sigma}^+ = \mat{\Sigma}^{-1}$, and $\mat{A}^+ =
+\mat{V}\mat{\Sigma}^{-1}\mat{U}\T$ is the ordinary inverse: check that
+$\mat{A}\mat{A}^+ = \mat{U}\mat{\Sigma}\mat{V}\T\mat{V}\mat{\Sigma}^{-1}\mat{U}\T
+= \mat{U}\mat{\Sigma}\mat{\Sigma}^{-1}\mat{U}\T = \mat{U}\mat{U}\T = \mat{I}$.
+
+\subsection{What the pseudoinverse solves}
+
+What does $\vect{x}^+ = \mat{A}^+\vect{b}$ actually achieve when there is no
+inverse? The cleanest way to find out is to rewrite the least-squares problem
+in the SVD's own coordinates, where everything is diagonal.
+
+Use coordinates $\vect{c} = \mat{V}\T\vect{x}$ for the input (so $\vect{x} =
+\mat{V}\vect{c}$) and $\bm{\beta} = \mat{U}\T\vect{b}$ for the target (so
+$\beta_i = \vect{u}_i\cdot\vect{b}$). Rotations preserve lengths, so
+$\norm{\vect{x}} = \norm{\vect{c}}$, and
+\[
+  \norm{\vect{b} - \mat{A}\vect{x}} = \norm{\mat{U}\T(\vect{b} -
+  \mat{U}\mat{\Sigma}\mat{V}\T\vect{x})} = \norm{\bm{\beta} - \mat{\Sigma}\vect{c}} .
+\]
+Entry $i$ of $\mat{\Sigma}\vect{c}$ is $\sigma_ic_i$ for $i\le r$ and $0$
+for $i > r$. So the squared error splits into two sums:
+\begin{equation}\label{eq:ch06-ls-svd}
+  \norm{\vect{b} - \mat{A}\vect{x}}^2
+  = \underbrace{\sum_{i=1}^{r}(\beta_i - \sigma_ic_i)^2}_{\text{we control this}}
+  \;+\; \underbrace{\sum_{i=r+1}^{m}\beta_i^2}_{\text{nothing can change this}} .
+\end{equation}
+Read off the best choices. The first sum can be made exactly zero, and only
+by taking $c_i = \beta_i/\sigma_i$ for $i \le r$. The second sum doesn't
+involve $\vect{x}$ at all: it is the part of $\vect{b}$ along
+$\vect{u}_{r+1},\dots,\vect{u}_m$, the left null space, which no input can
+reach. And the coordinates $c_{r+1},\dots,c_n$ appear nowhere: they are the
+null-space directions, which $\mat{A}$ ignores, so every choice of them
+gives the same, smallest, error. Among all these equally good solutions, the
+\emph{shortest} has $\norm{\vect{x}}^2 = \norm{\vect{c}}^2 = \sum_i c_i^2$
+as small as possible, so it sets the free coordinates to zero. That
+solution is
+\[
+  \vect{x} = \sum_{i=1}^{r}\frac{\beta_i}{\sigma_i}\vect{v}_i
+  = \sum_{i=1}^{r}\frac{\vect{u}_i\cdot\vect{b}}{\sigma_i}\vect{v}_i
+  = \Bigl(\sum_{i=1}^{r}\frac{1}{\sigma_i}\vect{v}_i\vect{u}_i\T\Bigr)\vect{b}
+  = \mat{A}^+\vect{b} .
+\]
+
+\begin{theorem}{What the pseudoinverse solves}{ch06-pinv}
+For any $\mat{A}\in\R^{m\times n}$ and $\vect{b}\in\R^m$, the vector
+$\vect{x}^+ = \mat{A}^+\vect{b}$ minimises $\norm{\vect{b} -
+\mat{A}\vect{x}}$, and among all minimisers it is the unique one of
+smallest length. It lies in the row space of $\mat{A}$.
+\end{theorem}
+
+Figure~\ref{fig:ch06-pinv} shows the two halves of the job. On the output
+side, $\vect{b}$ is replaced by its shadow $\vect{p}$ on the column space,
+exactly as in Chapter~\ref{ch:04}. On the input side there may be a whole
+line (or plane) of inputs that hit $\vect{p}$, all differing by null-space
+vectors, and $\mat{A}^+$ picks the one with no null-space component at all,
+which is the one closest to the origin.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_pinv.pdf}
+  \caption{What the pseudoinverse chooses. (a) The single equation $x_1 +
+  2x_2 = 5$ has a line of solutions (gold); $\mat{A}^+\vect{b} = (1,2)\T$ is
+  the shortest, the foot of the perpendicular from the origin, and it lies on
+  the row space. (b)--(c) The singular matrix $\mat{A} =
+  \bigl(\begin{smallmatrix} 2 & 4 \\ 1 & 2\end{smallmatrix}\bigr)$ of
+  Chapter~\ref{ch:04} and $\vect{b} = (3,4)\T$. (b) On the output side
+  $\vect{b}$ is unreachable, so it is projected onto the column space,
+  giving $\vect{p}$. (c) On the input side a whole line of inputs produce
+  $\vect{p}$; the pseudoinverse picks the one in the row space. Notice the
+  right angles: both choices are perpendicular projections.}
+  \label{fig:ch06-pinv}
+\end{widefigure}
+
+\begin{example}{Inverting a matrix with no inverse}{ch06-pinv}
+Chapter~\ref{ch:04}'s singular matrix $\mat{A} = \bigl(\begin{smallmatrix} 2
+& 4 \\ 1 & 2\end{smallmatrix}\bigr)$ has no inverse, and its
+$\mat{A}\T\mat{A}$ is singular too, so the normal equations don't have a
+unique solution. But both its rows are multiples of $(1,2)$, so it is
+already a single layer:
+\[
+  \mat{A} = \begin{pmatrix} 2 \\ 1\end{pmatrix}\begin{pmatrix} 1 & 2\end{pmatrix}
+  = 5\cdot\underbrace{\tfrac{1}{\sqrt5}\begin{pmatrix} 2 \\ 1\end{pmatrix}}_{\vect{u}_1}
+  \underbrace{\tfrac{1}{\sqrt5}\begin{pmatrix} 1 & 2\end{pmatrix}}_{\vect{v}_1\T},
+\]
+pulling out the lengths $\sqrt5$ of $(2,1)$ and $(1,2)$, whose product is
+$\sigma_1 = 5$. (Rank 1, so there are no other nonzero singular values.)
+By \eqref{eq:ch06-pinv},
+\[
+  \mat{A}^+ = \frac15\,\vect{v}_1\vect{u}_1\T
+  = \frac15\cdot\frac15\begin{pmatrix} 1 \\ 2\end{pmatrix}\begin{pmatrix} 2 & 1\end{pmatrix}
+  = \frac{1}{25}\begin{pmatrix} 2 & 1 \\ 4 & 2\end{pmatrix}.
+\]
+For $\vect{b} = (3,4)\T$, which is not in the column space (that's the line
+through $(2,1)$), $\vect{x}^+ = \mat{A}^+\vect{b} = \frac{1}{25}(10, 20)\T =
+(0.4, 0.8)\T$. \emph{Checks:} $\mat{A}\vect{x}^+ = (0.8 + 3.2,\ 0.4 +
+1.6)\T = (4,2)\T = \vect{p}$, and the error $\vect{b} - \vect{p} = (-1,2)\T$
+is perpendicular to the column space, since $(-1)(2) + (2)(1) = 0$. Other
+inputs fit equally well, for instance $(0,1)\T$, since $\mat{A}(0,1)\T =
+(4,2)\T$ too; but $\norm{(0,1)\T} = 1$, while $\norm{\vect{x}^+} =
+\sqrt{0.8}\approx 0.894$. The pseudoinverse's answer is a multiple of
+$(1,2)$, so it lies in the row space, as Theorem~\ref{thm:ch06-pinv}
+promised.
+\end{example}
+
+When the columns of $\mat{A}$ are independent ($r = n$), there's only one
+least-squares solution, and Theorem~\ref{thm:ch06-pinv} says it must be the
+one from Chapter~\ref{ch:04}'s normal equations. Indeed the SVD confirms
+$\mat{A}^+ = (\mat{A}\T\mat{A})^{-1}\mat{A}\T$ directly. With
+$\mat{A}\T\mat{A} = \mat{V}\mat{\Sigma}\T\mat{U}\T\mat{U}\mat{\Sigma}\mat{V}\T
+= \mat{V}\mat{\Sigma}\T\mat{\Sigma}\mat{V}\T$, where
+$\mat{\Sigma}\T\mat{\Sigma} = \diag(\sigma_1^2,\dots,\sigma_n^2)$ is
+invertible, we get $(\mat{A}\T\mat{A})^{-1} = \mat{V}\diag(1/\sigma_i^2)
+\mat{V}\T$, and so
+\begin{align*}
+  (\mat{A}\T\mat{A})^{-1}\mat{A}\T
+  &= \mat{V}\diag(1/\sigma_i^2)\mat{V}\T\mat{V}\mat{\Sigma}\T\mat{U}\T\\
+  &= \mat{V}\bigl[\diag(1/\sigma_i^2)\,\mat{\Sigma}\T\bigr]\mat{U}\T
+  = \mat{V}\mat{\Sigma}^+\mat{U}\T ,
+\end{align*}
+because the bracket has $\sigma_i/\sigma_i^2 = 1/\sigma_i$ in position
+$(i, i)$ and zeros elsewhere. The pseudoinverse is the left inverse of
+Chapter~\ref{ch:04}, generalised to every matrix.
+
+\begin{pitfall}
+The recipe ``replace $\sigma_i$ by $1/\sigma_i$ unless it is zero'' is
+dangerous in floating-point arithmetic, where a singular value that ought
+to be zero comes out as $10^{-15}$ instead. Its reciprocal, $10^{15}$,
+then multiplies whatever rounding noise lies along that direction, and the
+answer is garbage. Practical routines such as \texttt{np.linalg.pinv} and
+\texttt{np.linalg.lstsq} therefore treat every singular value below a small
+cutoff, relative to $\sigma_1$, as exactly zero; both let you set the
+cutoff (\texttt{rcond}). More generally, \emph{small} singular values,
+not just zero ones, are where trouble lives, as the next section explains.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{How much can you trust the answer? The condition number}\label{sec:ch06-condition}
+
+Every number a computer stores is slightly wrong, and every measurement fed
+into a model is noisy. A well-behaved computation turns small errors in its
+input into small errors in its output. Some matrices are not well behaved,
+and the SVD tells us exactly which ones, and by how much.
+
+\subsection{Nearly parallel lines}
+
+Consider the system
+\[
+  x_1 + x_2 = 2, \qquad x_1 + 1.2x_2 = 2.2,
+\]
+whose solution is $(1, 1)$. Now nudge the second right-hand side from $2.2$
+to $2.4$, a change of about 7\% in the length of $\vect{b}$. Subtracting the
+equations gives $0.2x_2 = 0.4$, so $x_2 = 2$ and $x_1 = 0$: the solution has
+jumped from $(1,1)$ to $(0,2)$, a change as big as the solution itself.
+Figure~\ref{fig:ch06-condition}(a) shows why. The two equations are nearly
+parallel lines, so sliding one of them a little slides their crossing point
+a long way.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_condition.pdf}
+  \caption{An ill-conditioned system. (a) The lines $x_1 + x_2 = 2$ and $x_1
+  + 1.2x_2 = 2.2$ cross at $(1,1)$; nudging the second right-hand side to
+  $2.4$ moves the crossing to $(0,2)$. (b) Every $\vect{x}$ with
+  $\norm{\mat{A}\vect{x} - \vect{b}}\le 0.1$. For this matrix it is a long
+  thin ellipse (gold), stretched along $\vect{v}_2$ by $1/\sigma_2$; for a
+  well-conditioned matrix it is a small disc (blue). Notice that the
+  ellipse is long in exactly the direction in which the two lines nearly
+  agree.}
+  \label{fig:ch06-condition}
+\end{figure}
+
+The SVD explains the jump in one line. The solution of $\mat{A}\vect{x} =
+\vect{b}$ is $\vect{x} = \mat{A}^{-1}\vect{b} = \sum_i
+(\vect{u}_i\cdot\vect{b}/\sigma_i)\,\vect{v}_i$, so any change in $\vect{b}$
+along $\vect{u}_i$ is multiplied by $1/\sigma_i$ on its way into
+$\vect{x}$. Here $\mat{A} = \bigl(\begin{smallmatrix} 1 & 1 \\ 1 & 1.2
+\end{smallmatrix}\bigr)$ has $\sigma_1 \approx 2.105$ and $\sigma_2\approx
+0.0950$, so the component of the nudge along $\vect{u}_2$ is magnified about
+$10.5$ times. Panel (b) shows the same thing as a shape: the inputs that fit
+$\vect{b}$ to within $0.1$ fill an ellipse with semi-axes $0.1/\sigma_1
+\approx 0.05$ and $0.1/\sigma_2\approx 1.05$, the unit-circle picture of
+Section~\ref{sec:ch06-geometry} run backwards.
+
+\subsection{The condition number}
+
+What matters is not the size of $\sigma_2$ on its own, but how it compares
+with $\sigma_1$, because errors are usually judged relative to the size of
+the thing they're errors in.
+
+\begin{definition}{Condition number}{ch06-cond}
+The \emph{condition number} of an invertible matrix $\mat{A}\in\R^{n\times
+n}$ is the ratio of its largest to its smallest singular value,
+\[
+  \kappa(\mat{A}) = \frac{\sigma_1}{\sigma_n} \;\ge\; 1 .
+\]
+(For a singular matrix, $\kappa = \infty$. For a tall matrix with independent
+columns, the same ratio $\sigma_1/\sigma_n$ is used.)
+\end{definition}
+
+It is the ratio of the ellipse's longest axis to its shortest: $\kappa = 1$
+means the unit circle stays a circle (up to size), and a huge $\kappa$ means
+it is squashed nearly flat. Our matrix has $\kappa\approx 2.105/0.0950
+\approx 22$. The next theorem says what that number buys.
+
+\begin{theorem}{Error amplification}{ch06-amplify}
+Let $\mat{A}$ be invertible, $\mat{A}\vect{x} = \vect{b}$ with $\vect{b}\ne
+\vect{0}$, and $\mat{A}(\vect{x} + \delta\vect{x}) = \vect{b} +
+\delta\vect{b}$. Then
+\[
+  \frac{\norm{\delta\vect{x}}}{\norm{\vect{x}}}
+  \;\le\; \kappa(\mat{A})\,\frac{\norm{\delta\vect{b}}}{\norm{\vect{b}}} .
+\]
+\end{theorem}
+
+\begin{proof}
+The strategy is to bound the top and bottom of the left-hand side
+separately. Subtracting $\mat{A}\vect{x} = \vect{b}$ from the second equation
+leaves $\mat{A}\,\delta\vect{x} = \delta\vect{b}$, so $\delta\vect{x} =
+\mat{A}^{-1}\delta\vect{b}$. The matrix $\mat{A}^{-1} =
+\mat{V}\mat{\Sigma}^{-1}\mat{U}\T$ is itself written as an SVD (with the
+roles of $\mat{U}$ and $\mat{V}$ swapped), with singular values $1/\sigma_i$,
+the largest of which is $1/\sigma_n$. By Lemma~\ref{lem:ch06-norms} it
+stretches nothing by more than $1/\sigma_n$, so
+$\norm{\delta\vect{x}}\le\norm{\delta\vect{b}}/\sigma_n$. For the bottom,
+$\mat{A}$ stretches nothing by more than $\sigma_1$, so $\norm{\vect{b}} =
+\norm{\mat{A}\vect{x}}\le\sigma_1\norm{\vect{x}}$, that is,
+$1/\norm{\vect{x}}\le\sigma_1/\norm{\vect{b}}$. Multiplying the two
+inequalities (all quantities are positive) gives the result.
+\end{proof}
+
+The bound can't be improved: if $\vect{b}$ points along $\vect{u}_1$ (so
+$\vect{x}$ is as short as possible for its $\vect{b}$) and $\delta\vect{b}$
+points along $\vect{u}_n$ (so it is magnified as much as possible), both
+inequalities in the proof become equalities. In our example the nudge
+$\delta\vect{b} = (0, 0.2)\T$ was not quite the worst possible:
+$\norm{\delta\vect{b}}/\norm{\vect{b}} = 0.2/\sqrt{4 + 4.84}\approx 0.067$
+and $\norm{\delta\vect{x}}/\norm{\vect{x}} = \norm{(-1,1)}/\norm{(1,1)} = 1$,
+an amplification of about 15, within the guaranteed maximum of 22.
+
+The condition number also settles the puzzle from Chapter~\ref{ch:04}'s
+pitfall about determinants. The matrix $0.1\mat{I}$ of size $100\times 100$
+has determinant $10^{-100}$, yet all its singular values equal $0.1$, so
+$\kappa = 1$: it is perfectly conditioned. The determinant multiplies
+together all the stretches and so mixes up overall scale with lopsidedness;
+the condition number compares the biggest stretch with the smallest and
+doesn't care about scale at all ($\kappa(c\mat{A}) = \kappa(\mat{A})$ for
+any $c\ne 0$).
+
+\subsection{Digits lost in a computer}
+
+Computers store numbers in \emph{floating point}, a binary version of
+scientific notation. The standard ``double precision'' format keeps about 16
+significant decimal digits; the gap between 1 and the next representable
+number is $\varepsilon = 2^{-52}\approx 2.2\times 10^{-16}$, called
+\emph{machine epsilon}. So merely storing $\vect{b}$ can change it by a
+relative amount of order $\varepsilon$, and by Theorem~\ref{thm:ch06-amplify}
+that alone can change the solution by a relative amount of order
+$\kappa\varepsilon$. A useful rule of thumb follows: \emph{solving a system
+with condition number $10^q$ can cost you about $q$ of your 16 digits.} With
+$\kappa = 10^6$ you can trust roughly 10 digits; with $\kappa\approx
+10^{16}$ you can trust none, and the matrix is singular for all practical
+purposes.\sidenote{The term ``condition number'' was introduced by Alan Turing
+in a 1948 paper on rounding errors in matrix computations, written while
+he was working on early stored-program computers.}
+
+This finally explains a warning from Chapter~\ref{ch:04}: never form
+$\mat{A}\T\mat{A}$ when you don't have to.
+
+\begin{whybox}{Why does forming $\mat{A}\T\mat{A}$ lose twice as many digits?}
+Because it squares the condition number. From $\mat{A} =
+\mat{U}\mat{\Sigma}\mat{V}\T$ we found $\mat{A}\T\mat{A} =
+\mat{V}(\mat{\Sigma}\T\mat{\Sigma})\mat{V}\T$, which is an SVD of
+$\mat{A}\T\mat{A}$ with singular values $\sigma_i^2$. So
+\[
+  \kappa(\mat{A}\T\mat{A}) = \frac{\sigma_1^2}{\sigma_n^2} = \kappa(\mat{A})^2 .
+\]
+A least-squares problem with $\kappa(\mat{A}) = 10^5$, which should cost
+about 5 digits, costs about 10 if you go through the normal equations,
+because they ask you to solve a system whose matrix has $\kappa = 10^{10}$.
+Methods that work on $\mat{A}$ itself, such as the SVD route of
+Theorem~\ref{thm:ch06-pinv}, never see the squared condition number.
+\end{whybox}
+
+Figure~\ref{fig:ch06-digits} shows the difference in a real computation:
+fitting polynomials of increasing degree to 100 points, a classic
+ill-conditioned problem because the columns $1, t, t^2, \dots$ look more and
+more alike on $[0,1]$. The data are generated from known coefficients, so
+we can measure the error exactly. The normal equations track the
+$\kappa^2\varepsilon$ line and lose every digit by $\kappa\approx 10^8$; the
+SVD-based solver tracks the $\kappa\varepsilon$ line (or does even better)
+and still has about eight correct digits there.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_digits.pdf}
+  \caption{Rounding error in least squares, measured. Each dot is a
+  polynomial fit of degree 1 to 15 to 100 equally spaced points on $[0, 1]$,
+  with data generated from known coefficients (all equal to 1), solved in
+  double precision two ways. Notice that the normal equations (orange)
+  follow the $\kappa^2\varepsilon$ line and reach 100\% error, while the
+  SVD-based \texttt{np.linalg.lstsq} (blue) stays near or below
+  $\kappa\varepsilon$.}
+  \label{fig:ch06-digits}
+\end{figure}
+
+\begin{inpractice}
+\texttt{np.linalg.cond(A)} returns $\sigma_1/\sigma_n$; it's worth
+printing whenever a solver gives strange answers. Ill-conditioning in
+machine learning usually means \emph{redundant features}: two inputs that
+almost always move together (height in centimetres and in inches, or two
+nearly identical pixels) make the columns of the design matrix nearly
+dependent and $\sigma_n$ tiny. The standard cure is \emph{regularisation}:
+ridge regression (\seevol{4}{Chapter 3}) solves $(\mat{X}\T\mat{X} +
+\lambda\mat{I})\vect{w} = \mat{X}\T\vect{y}$, which in SVD terms replaces each
+dangerous $1/\sigma_i$ by the tame $\sigma_i/(\sigma_i^2 + \lambda)$, never
+larger than $1/(2\sqrt\lambda)$. The condition number also sets the speed of
+gradient descent on a least-squares loss, which slows to a crawl when
+$\kappa(\mat{X}\T\mat{X})$ is large (\seevol{2}{Chapter 5}). And in deep
+learning, the largest singular value of each weight matrix bounds how much
+the layer can amplify its input, which is why techniques such as spectral
+normalisation keep $\sigma_1$ in check.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch06-summary}
+
+Every matrix sends some perpendicular set of input directions
+$\vect{v}_i$ to a perpendicular set of output directions $\vect{u}_i$,
+stretched by the singular values $\sigma_i$. Written as matrices, $\mat{A} =
+\mat{U}\mat{\Sigma}\mat{V}\T$: rotate, stretch, rotate. The $\vect{v}$'s and
+$\sigma_i^2$'s are the eigenvectors and eigenvalues of the symmetric matrix
+$\mat{A}\T\mat{A}$, and the $\vect{u}$'s follow from $\vect{u}_i =
+\mat{A}\vect{v}_i/\sigma_i$; together they give orthonormal bases for all
+four fundamental subspaces. Written as layers, $\mat{A} =
+\sum\sigma_i\vect{u}_i\vect{v}_i\T$, and keeping the first $k$ layers gives
+the best rank-$k$ approximation (Eckart--Young), which is why photographs and
+ratings tables compress. Inverting the nonzero singular values gives the
+pseudoinverse, which solves every least-squares problem with the shortest
+possible answer. And the ratio $\sigma_1/\sigma_n$, the condition number,
+says how many digits a computation with $\mat{A}$ can lose.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain, with a picture, why every matrix turns the unit
+        circle into an ellipse, and identify the singular values and
+        singular vectors as its semi-axes and their pre-images.
+  \item You can read $\mat{A} = \mat{U}\mat{\Sigma}\mat{V}\T$ as rotate,
+        stretch, rotate, and state the shapes of the factors for tall and
+        wide matrices, including the thin SVD.
+  \item You can derive the SVD from the spectral theorem applied to
+        $\mat{A}\T\mat{A}$, and compute it by hand for small matrices,
+        getting each $\vect{u}_i$ from its $\vect{v}_i$ (or vice versa).
+  \item You can read orthonormal bases of the four fundamental subspaces
+        off the SVD, and explain how singular values differ from
+        eigenvalues.
+  \item You can write a matrix as a sum of rank-one layers, compute the
+        spectral and Frobenius norms from its singular values, and state
+        and prove (for the spectral norm) the Eckart--Young theorem.
+  \item You can explain why photographs and ratings tables are nearly low
+        rank, and how matrix factorisation handles missing ratings.
+  \item You can define the pseudoinverse, derive what it solves, and show
+        that it reduces to $\mat{A}^{-1}$ and to $(\mat{A}\T\mat{A})^{-1}
+        \mat{A}\T$ in the familiar cases.
+  \item You can define the condition number, prove the error-amplification
+        bound, estimate how many digits a computation can lose, and explain
+        why the normal equations square $\kappa$.
+\end{itemize}
+\end{recap}
+
+So far the SVD has been applied to matrices that \emph{are} things: a
+photograph, a ratings table, a system of equations. The next chapter points
+it at the most common matrix in machine learning, a data table with one row
+per example, and asks which directions the cloud of data points is most
+spread out along. The answer, \emph{principal component analysis}, turns out
+to be the SVD of the data table in disguise, and it connects straight back to
+the covariance matrices of Chapter~\ref{ch:05}.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} (a) Describe in words, with a
+  sketch, what each of $\mat{V}\T$, $\mat{\Sigma}$ and $\mat{U}$ does to the
+  unit circle for a $2\times 2$ matrix with singular values 3 and 1.
+  (b) Why can a singular value never be negative, even when the matrix has
+  negative eigenvalues? (c) What are the singular values of a rotation by
+  $30^\circ$, and why does it have singular vectors but no real
+  eigenvectors? (d) A $2\times 2$ matrix has $\sigma_2 = 0$. What does it
+  do to the unit circle, and what is its rank?
+  \label{exr:ch06-words}
+
+  \item \easy Find the SVD of $\mat{E} = \bigl(\begin{smallmatrix} 2 & 2 \\
+  -1 & 1 \end{smallmatrix}\bigr)$ by hand, starting from
+  $\mat{E}\T\mat{E}$. Check your answer by multiplying out, check that
+  $\sigma_1\sigma_2 = \abs{\det\mat{E}}$, and describe $\mat{E}$ as
+  rotate, stretch, rotate.
+  \label{exr:ch06-compute}
+
+  \item \easy \emph{(Special matrices.)} Find the singular values, and
+  singular vectors where asked, of: (a) $\diag(3, -4)$, giving a full SVD;
+  (b) the shear $\bigl(\begin{smallmatrix} 1 & 1 \\ 0 & 1
+  \end{smallmatrix}\bigr)$, showing that $\sigma_1 = \varphi =
+  (1 + \sqrt5)/2$ and $\sigma_2 = 1/\varphi$; (c) $5\mat{R}_\theta$, where
+  $\mat{R}_\theta$ is any rotation.
+  \label{exr:ch06-special}
+
+  \item \medium \emph{(A tall matrix.)} Let $\mat{C} = \Bigl(\begin{smallmatrix}
+  1 & 0 \\ 0 & 1 \\ 1 & 1 \end{smallmatrix}\Bigr)$. (a) Find its full SVD,
+  including a third left singular vector. (b) List orthonormal bases for its
+  four fundamental subspaces. (c) Compute $\mat{C}^+$ from the SVD, and
+  check that it equals $(\mat{C}\T\mat{C})^{-1}\mat{C}\T$. (d) Find the
+  least-squares solution of $\mat{C}\vect{x} = (1, 2, 0)\T$ and check that
+  the error is perpendicular to both columns.
+  \label{exr:ch06-tall}
+
+  \item \medium \emph{(Derivation.)} (a) Show that $\norm{\mat{A}}_F^2 =
+  \tr(\mat{A}\T\mat{A})$, and use the fact that the trace of a symmetric
+  matrix is the sum of its eigenvalues (Exercise~\ref{exr:ch05-trdet}) to
+  give a second proof that $\norm{\mat{A}}_F^2 = \sum_i\sigma_i^2$.
+  (b) For a square invertible $\mat{A} = \mat{U}\mat{\Sigma}\mat{V}\T$,
+  show that the singular values of $\mat{A}^{-1}$ are $1/\sigma_i$, and
+  deduce that $\kappa(\mat{A}^{-1}) = \kappa(\mat{A})$. (c) Show that
+  $\abs{\det\mat{A}} = \sigma_1\sigma_2\cdots\sigma_n$ for square
+  $\mat{A}$. (\emph{Hint:} first show that $\det\mat{Q} = \pm 1$ for an
+  orthogonal $\mat{Q}$.)
+  \label{exr:ch06-derive}
+
+  \item \medium \emph{(Low-rank approximation.)} (a) A $3\times 3$ matrix
+  has singular values 10, 3 and 0.5. Find the spectral and Frobenius norms
+  of the errors of its best rank-1 and rank-2 approximations, and each as a
+  percentage of the corresponding norm of the matrix. (b) A greyscale image
+  is $1000\times 800$. How many numbers does its rank-50 approximation
+  need, and what fraction of the original is that? For which ranks $k$ does
+  storing $\mat{A}_k$ use fewer numbers than storing the image itself?
+  (c) The matrix $\bigl(\begin{smallmatrix} 1 & 1 \\ 1 & 1.01
+  \end{smallmatrix}\bigr)$ is close to a rank-1 matrix. Find its best
+  rank-1 approximation numerically (to three decimals), and the spectral
+  norm of the error.
+  \label{exr:ch06-lowrank}
+
+  \item \medium \emph{(The pseudoinverse.)} (a) Use the SVD of the $1\times
+  3$ matrix $(1\ \ 2\ \ 2)$ to find the shortest solution of $x_1 + 2x_2 +
+  2x_3 = 9$. Show directly that every other solution is longer, using the
+  fact that it differs from yours by a vector perpendicular to yours.
+  (b) Using $\mat{A}^+ = \mat{V}\mat{\Sigma}^+\mat{U}\T$, prove that
+  $\mat{A}\mat{A}^+\mat{A} = \mat{A}$ and $\mat{A}^+\mat{A}\mat{A}^+ =
+  \mat{A}^+$. (c) Show that $\mat{A}\mat{A}^+ = \sum_{i\le r}
+  \vect{u}_i\vect{u}_i\T$, and explain why this is the projection onto the
+  column space.
+  \label{exr:ch06-pinv}
+
+  \item \medium \emph{(Conditioning.)} Let $\mat{A} = \bigl(\begin{smallmatrix}
+  1 & 1 \\ 1 & 1.001 \end{smallmatrix}\bigr)$. (a) Find its singular values
+  (it is symmetric and positive definite, so they are its eigenvalues) and
+  its condition number. (b) Solve $\mat{A}\vect{x} = (2, 2.001)\T$ and
+  $\mat{A}\vect{x} = (2, 2.002)\T$. (c) Compute the relative change in
+  $\vect{b}$ and in $\vect{x}$, and check Theorem~\ref{thm:ch06-amplify}.
+  (d) Roughly how many correct digits should you expect when solving a
+  system with this matrix in double precision? And with
+  $\mat{A}\T\mat{A}$?
+  \label{exr:ch06-cond}
+
+  \item \hard \emph{(Derivation.)} Let $\mat{A}\in\R^{n\times n}$ have
+  singular values $\sigma_1\ge\dots\ge\sigma_n$. (a) Show that
+  $\sigma_n\norm{\vect{x}}\le\norm{\mat{A}\vect{x}}\le
+  \sigma_1\norm{\vect{x}}$ for every $\vect{x}$. (b) Deduce that every real
+  eigenvalue $\lambda$ of $\mat{A}$ satisfies $\sigma_n\le\abs{\lambda}\le
+  \sigma_1$. Check this for the shear of Exercise~\ref{exr:ch06-special}.
+  (c) Show that $\sigma_2 = \max\{\norm{\mat{A}\vect{x}} :
+  \norm{\vect{x}} = 1,\ \vect{x}\perp\vect{v}_1\}$. (d) For a symmetric
+  $\mat{S} = \mat{Q}\mat{\Lambda}\mat{Q}\T$, construct an SVD explicitly
+  and conclude that the singular values are the $\abs{\lambda_i}$.
+  \label{exr:ch06-hard}
+
+  \item \medium \emph{(Coding.)} (a) Write a function
+  \texttt{top\_singular(A, iters)} that runs power iteration
+  (Chapter~\ref{ch:05}) on $\mat{A}\T\mat{A}$, without ever forming
+  $\mat{A}\T\mat{A}$ (multiply by $\mat{A}$, then by $\mat{A}\T$), and
+  returns estimates of $\sigma_1$, $\vect{v}_1$ and $\vect{u}_1$. (b) Test
+  it on a random $50\times 30$ matrix against \texttt{np.linalg.svd}.
+  (c) Subtract the first layer, $\mat{A} - \sigma_1\vect{u}_1\vect{v}_1\T$,
+  and run your function again to get $\sigma_2$. Why does that work?
+  (d) Explain why the error in $\vect{v}_1$ shrinks by roughly the factor
+  $(\sigma_2/\sigma_1)^2$ per iteration.
+  \label{exr:ch06-code}
+\end{exlist}

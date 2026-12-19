@@ -1,0 +1,1427 @@
+% ============================================================
+% Volume 8, Chapter 2 — The Pretraining Recipe
+% Figures: figures/src/ch02_*.py (matplotlib). ch02_tinylm.py trains a small
+% NumPy language model on the Chapter 1 corpus (frozen snapshot of this
+% series' prose) with the Chapter 1 BPE tokenizer (imports ch01_bpelib.py).
+% TikZ inline: document packing, data pipeline funnel, MinHash picture.
+% ============================================================
+\chapter{The Pretraining Recipe}\label{ch:02}
+
+\begin{bridge}
+Chapter~\ref{ch:01} turned text into tokens, and \textsc{Volume~7} built the
+decoder-only Transformer that predicts the next one. This chapter puts the two
+together and asks what happens when we train that machine on a large slice of
+the written internet. We will see why ``guess the next token'' is a far richer
+objective than it sounds (it is secretly compression), where trillions of
+tokens of training text come from, how they are filtered, deduplicated and
+mixed, and how this recipe produced the GPT series and the open models that
+followed.
+\end{bridge}
+
+In early 2019 a team at OpenAI tried a small experiment on their new language
+model, GPT-2. They gave it a news article, added the characters
+\texttt{TL;DR:} at the end, and let it continue. On internet forums
+``TL;DR'' (``too long; didn't read'') introduces a short summary of what came
+before, and that is what the model wrote: a few sentences summarising the
+article. Nobody had trained it to summarise. Nobody had shown it a single
+labelled example of an article paired with its summary. It had only ever been
+trained to do one thing: read a stretch of web text and guess what comes next.
+
+The summaries were not good. By the paper's own measurements they were only
+slightly better than picking three random sentences from the article. But the
+point was not the quality. The point was that the ability was there at all,
+uninvited, sitting inside a model whose only job was prediction. The same
+paper found the model could answer some trivia questions, translate a little
+French, and resolve ambiguous pronouns, all without any task-specific
+training. Its title said what the authors thought was going on: \emph{Language
+Models are Unsupervised Multitask Learners}.
+
+That experiment is the seed of everything in this volume. A large language
+model is made by a recipe with two ingredients: an \emph{objective}, which is
+almost embarrassingly simple, and \emph{data}, which is anything but. Getting
+the first right takes a page of mathematics. Getting the second right takes a
+small army of engineers and most of the craft. We'll take them in that order,
+then follow the recipe through the models that made it famous.
+
+% ------------------------------------------------------------
+\section{The objective: predict the next token}\label{sec:ch02-objective}
+
+Why care? Because every capability a base language model has, from grammar to
+trivia to arithmetic, was bought with one loss function. If we want to
+understand what these models learn, we have to understand exactly what that
+loss rewards.
+
+\subsection{One loss for everything}
+
+You met the idea in \seevol{7}{Chapter 8}: a decoder-only Transformer reads
+tokens left to right and, at every position, outputs a probability
+distribution over the vocabulary for the token that comes next. The reason
+this is enough to model whole documents is the chain rule of probability
+(\seevol{3}{Chapter 1}). Any joint distribution over a sequence of tokens
+$x_1, \dots, x_T$ factorises as
+\begin{equation}\label{eq:ch02-chain}
+p(x_1, x_2, \dots, x_T) = p(x_1)\, p(x_2 \given x_1)\, p(x_3 \given x_1, x_2)
+\cdots p(x_T \given x_1, \dots, x_{T-1})
+= \prod_{t=1}^{T} p(x_t \given x_{<t}),
+\end{equation}
+where $x_{<t}$ is shorthand for $x_1, \dots, x_{t-1}$ (and $x_{<1}$ is empty).
+This is not an approximation or a modelling assumption. It is an identity,
+true for every distribution. So a machine that can produce good next-token
+distributions can, multiplied together, assign a probability to any document
+at all.
+
+Training then follows the recipe of \seevol{3}{Chapter 6}: maximum
+likelihood. We want parameters $\bm{\theta}$ that make the training text as
+probable as possible. Taking the log turns the product into a sum, and putting
+a minus sign in front turns maximising into minimising.
+
+\begin{definition}{The pretraining objective}{ch02-objective}
+Let $p_{\bm{\theta}}(\cdot \given x_{<t})$ be the model's predicted
+distribution over a vocabulary of $V$ tokens at position $t$. For a batch of
+$B$ token sequences $\vect{x}^{(1)}, \dots, \vect{x}^{(B)}$, each of length $T$, the
+pretraining loss is the average negative log-probability of each actual next
+token:
+\begin{equation}\label{eq:ch02-loss}
+\mathcal{L}(\bm{\theta}) = -\frac{1}{BT}\sum_{b=1}^{B}\sum_{t=1}^{T}
+\log p_{\bm{\theta}}\bigl(x^{(b)}_t \given x^{(b)}_{<t}\bigr).
+\end{equation}
+Each term is the cross-entropy loss of \seevol{3}{Chapter 7} for one
+classification problem with $V$ classes, where the ``label'' is simply the
+token that really came next. The logarithm is natural, so $\mathcal{L}$ is
+measured in \emph{nats per token}.
+\end{definition}
+
+Notice what is missing: labels. Nobody annotated anything. The text supplies
+its own targets, because every token is the answer to the question ``what
+comes after everything before me?''. This is why the approach is called
+\emph{self-supervised}, and it is the single fact that made it possible to
+train on hundreds of billions of words rather than the few million that
+humans can afford to label.
+
+\subsection{From documents to training batches}
+
+Real documents have wildly different lengths: a tweet, a recipe, a
+200-page legal ruling. GPUs, on the other hand, want rectangular arrays. The
+standard trick, used from GPT-2 onwards, is \emph{packing}, shown in
+Figure~\ref{fig:ch02-packing}. Tokenize every document, glue a special
+end-of-text token onto the end of each, concatenate everything into one
+enormous stream, and slice the stream into rows of exactly $T$ tokens, the
+\emph{context length}. The input for a row is its $T$ tokens; the target is
+the same stretch shifted one place to the left.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=0.44cm, y=0.44cm,
+  tok/.style={minimum size=0.40cm, inner sep=0pt, draw=white, line width=0.6pt},
+  lab/.style={font=\footnotesize\itshape, text=black!60, anchor=east}]
+  % documents
+  \def\docA{5}\def\docB{8}\def\docC{9}
+  \node[lab] at (-0.6,6.6) {documents};
+  \foreach \i in {0,...,4} \node[tok, fill=lmblue!55] at (\i,6.6) {};
+  \foreach \i in {0,...,7} \node[tok, fill=lmcoral!60] at (\i+6.2,6.6) {};
+  \foreach \i in {0,...,8} \node[tok, fill=lmgreen!55] at (\i+15.4,6.6) {};
+  \node[font=\scriptsize, text=black!55] at (2,7.45) {A};
+  \node[font=\scriptsize, text=black!55] at (9.7,7.45) {B};
+  \node[font=\scriptsize, text=black!55] at (19.4,7.45) {C};
+  % stream
+  \node[lab] at (-0.6,4.6) {one stream};
+  \foreach \i in {0,...,24} {
+    \pgfmathtruncatemacro{\c}{\i<5 ? 1 : (\i==5 ? 0 : (\i<14 ? 2 : (\i==14 ? 0 : (\i<24 ? 3 : 0))))}
+    \ifcase\c \node[tok, fill=black!80] at (\i,4.6) {};
+      \or \node[tok, fill=lmblue!55] at (\i,4.6) {};
+      \or \node[tok, fill=lmcoral!60] at (\i,4.6) {};
+      \or \node[tok, fill=lmgreen!55] at (\i,4.6) {};
+    \fi
+  }
+  \foreach \x in {5,14,24} \node[font=\scriptsize, text=black!70] at (\x,3.75) {\textsc{eot}};
+  \draw[lmarrow] (11,6.0) -- (11,5.2);
+  % rows
+  \node[lab] at (-0.6,1.6) {rows of $T=8$};
+  \foreach \r in {0,1,2} {
+    \foreach \j in {0,...,7} {
+      \pgfmathtruncatemacro{\i}{8*\r+\j}
+      \pgfmathtruncatemacro{\c}{\i<5 ? 1 : (\i==5 ? 0 : (\i<14 ? 2 : (\i==14 ? 0 : (\i<24 ? 3 : 0))))}
+      \pgfmathsetmacro{\xx}{\j + 9*\r}
+      \ifcase\c \node[tok, fill=black!80] at (\xx,1.6) {};
+        \or \node[tok, fill=lmblue!55] at (\xx,1.6) {};
+        \or \node[tok, fill=lmcoral!60] at (\xx,1.6) {};
+        \or \node[tok, fill=lmgreen!55] at (\xx,1.6) {};
+      \fi
+    }
+    \node[font=\scriptsize, text=black!55] at (3.5+9*\r,0.75) {row \the\numexpr\r+1\relax};
+  }
+  \draw[lmarrow] (11,4.0) -- (11,2.2);
+  % one row: inputs and shifted targets
+  \node[lab] at (-0.6,-1.2) {input $x_t$};
+  \node[lab] at (-0.6,-2.6) {target $x_{t+1}$};
+  \foreach \j in {0,...,7} {
+    \pgfmathtruncatemacro{\i}{8+\j}
+    \pgfmathtruncatemacro{\c}{\i<14 ? 2 : (\i==14 ? 0 : 3)}
+    \pgfmathtruncatemacro{\k}{9+\j}
+    \pgfmathtruncatemacro{\d}{\k<14 ? 2 : (\k==14 ? 0 : 3)}
+    \pgfmathsetmacro{\xx}{1.6*\j+2}
+    \ifcase\c \node[tok, fill=black!80] (in\j) at (\xx,-1.2) {};
+      \or \or \node[tok, fill=lmcoral!60] (in\j) at (\xx,-1.2) {};
+      \or \node[tok, fill=lmgreen!55] (in\j) at (\xx,-1.2) {};
+    \fi
+    \ifcase\d \node[tok, fill=black!80] (out\j) at (\xx,-2.6) {};
+      \or \or \node[tok, fill=lmcoral!60] (out\j) at (\xx,-2.6) {};
+      \or \node[tok, fill=lmgreen!55] (out\j) at (\xx,-2.6) {};
+    \fi
+    \draw[-{Stealth[length=1.4mm]}, accent!70] (in\j.south) -- (out\j.north);
+  }
+  \node[font=\scriptsize, text=black!60, anchor=west, align=left] at (14.9,-1.9)
+    {8 predictions from\\one forward pass};
+  \draw[decorate, decoration={brace, amplitude=3pt, mirror}, black!40]
+    (8.6,1.15) -- (16.4,1.15);
+  \draw[black!30, densely dotted] (8.6,1.0) -- (1.6,-0.7);
+  \draw[black!30, densely dotted] (16.4,1.0) -- (13.6,-0.7);
+\end{tikzpicture}
+\caption{Packing documents into training rows. Each document gets an
+end-of-text token (\textsc{eot}, black) and all of them are concatenated into a
+single stream, which is cut into rows of exactly $T$ tokens regardless of
+where documents begin and end. Notice that row~2 straddles the end of
+document~B and the start of document~C, and that its targets are just its
+inputs shifted one place left, so the last target is the first token of the
+next row.}
+\label{fig:ch02-packing}
+\end{figure}
+
+The code is almost shorter than its description. Here it is on three toy
+``documents'' whose token IDs we make up, with ID $0$ playing end-of-text:
+
+\begin{lstlisting}
+import numpy as np
+EOT = 0
+docs = [[5, 9, 2, 7, 3], [8, 1, 1, 4, 6, 2, 9, 5], [3, 3, 7, 1, 8, 2, 6, 4, 9]]
+stream = np.concatenate([d + [EOT] for d in docs])   # 25 tokens
+T = 8
+n_rows = (len(stream) - 1) // T                      # need one extra for targets
+x = stream[:n_rows * T].reshape(n_rows, T)           # inputs,  shape (3, 8)
+y = stream[1:n_rows * T + 1].reshape(n_rows, T)      # targets, shape (3, 8)
+print(x[1]); print(y[1])
+# [1 4 6 2 9 5 0 3]
+# [4 6 2 9 5 0 3 3]
+\end{lstlisting}
+
+Row~2 (index 1) is the row in the figure: the tail of document~B, its
+end-of-text token, and the first token of document~C. The target row is the
+same stretch shifted by one. Notice the target $0$ in the sixth slot: when the
+model has read the last token of a document, the right answer is
+``end of text'', which is how a trained model learns to stop.
+
+\begin{whybox}{One row is one piece of text. Why does it count as $T$ training examples, all at once?}
+Because of the causal mask from \seevol{7}{Chapter 7}. Inside a decoder-only
+Transformer, position $t$ may attend only to positions $1, \dots, t$. So the
+output vector at position $t$ is a function of $x_1, \dots, x_t$ and nothing
+later: it is exactly what a separate model, shown only the prefix
+$x_{\leq t}$, would compute. Reading off the $T$ outputs of one forward pass
+therefore gives $T$ honest next-token predictions, one for each prefix length,
+with no peeking at the answers.
+
+Without the mask we would need $T$ separate forward passes, one per prefix,
+to get the same $T$ predictions: roughly $T$ times the work. With $T$ in the
+thousands, the mask is what makes training on trillions of tokens
+affordable. The examples are not independent, of course (they share a
+context), but each one is a genuine prediction problem with a genuine
+answer, and the loss in Equation~\eqref{eq:ch02-loss} simply averages over
+all of them.
+\end{whybox}
+
+\begin{pitfall}
+The single most common bug in a home-made training loop is forgetting the
+shift, so that the target at position $t$ is $x_t$ instead of $x_{t+1}$. The
+model then only has to copy its input, which (thanks to the causal mask) it
+can see. The loss plunges towards zero within a few hundred steps and you
+briefly believe you have built the best language model in history. If your
+loss looks too good to be true, check that \texttt{y} is \texttt{x} moved one
+place left.
+\end{pitfall}
+
+\subsection{What a loss number means}
+
+Let's make Equation~\eqref{eq:ch02-loss} concrete before we watch it fall.
+
+\begin{example}{Scoring four predictions}{ch02-loss}
+A model reads a short text and, at four successive positions, gives the
+token that actually came next probability $0.20$, $0.50$, $0.05$ and $0.90$.
+The four losses are
+\begin{equation*}
+-\ln 0.20 = 1.609,\quad -\ln 0.50 = 0.693,\quad -\ln 0.05 = 2.996,\quad
+-\ln 0.90 = 0.105 \text{ nats},
+\end{equation*}
+so the average is $5.404/4 = 1.351$ nats per token. Dividing by $\ln 2$ gives
+$1.949$ bits per token, and the perplexity (\seevol{7}{Chapter 2}) is
+$e^{1.351} = 3.86$: on average the model is as uncertain as if it were
+choosing among about four equally likely tokens. Notice how lopsided the
+terms are. The one bad guess ($0.05$) contributes more than half the total;
+the confident correct guess ($0.90$) costs almost nothing. Cross-entropy
+punishes confident mistakes far more than it rewards confident successes.
+\end{example}
+
+There is one loss value every practitioner knows by heart: the loss at the
+very start of training. A freshly initialised network knows nothing, so its
+best honest prediction is the uniform distribution over the $V$ tokens of the
+vocabulary, which gives every target probability $1/V$ and a loss of
+$-\ln(1/V) = \ln V$ nats. With GPT-2's vocabulary of $50{,}257$ tokens that is
+$\ln 50{,}257 \approx 10.82$. If your first logged loss is far above $\ln V$,
+the network is confidently wrong at initialisation (usually an output layer
+initialised too large); if it is far below, something is leaking the answer.
+
+Figure~\ref{fig:ch02-training-curve} shows a real pretraining run, just a
+very small one. The ``web'' is the prose of the first three volumes of this
+series (about $830$ thousand bytes), tokenized with the $1{,}256$-token BPE
+tokenizer we trained in Chapter~\ref{ch:01}. The model is a small neural
+language model in the style of Bengio's 2003 model (\seevol{7}{Chapter 2}):
+it embeds the previous four tokens, passes them through one hidden layer, and
+outputs a softmax over the vocabulary. It has about $430$ thousand parameters
+and was trained with Adam (\seevol{5}{Chapter 6}) for two passes over the
+text.\sidenote{The output layer starts at exactly zero here, so the first
+prediction is exactly uniform. Real models start with small random weights and
+land close to, not exactly on, $\ln V$.}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch02_training_curve.pdf}
+\caption{A tiny pretraining run, computed for this book. A 430-thousand-parameter
+neural language model learns to predict the next token of Volumes~1--3 of this
+series. The dashed lines are what simple counting achieves on the same
+held-out text. Notice that the run starts at exactly the uniform loss
+$\ln V$ and passes the unigram and bigram baselines, and that during the
+second pass the training loss keeps falling while the held-out loss (red)
+goes flat: the model has begun to memorise text it has seen before.}
+\label{fig:ch02-training-curve}
+\end{figure}
+
+Three dashed reference lines put the curve in context. The uniform guess
+costs $7.14$ nats. A model that only knows how common each token is (a
+\emph{unigram} model, built by counting) costs $6.16$ on unseen text. One
+that also knows which token tends to follow which (a \emph{bigram} model)
+gets to $4.45$. Our little network, seeing four tokens of context, ends at
+$4.12$ nats per token on text it never trained on. Real language models play
+exactly this game with a Transformer instead of an MLP, a context of
+thousands of tokens instead of four, and a training set millions of times
+larger. The largest of them end up at around $2$ nats per token or lower on
+web text (the exact figure depends on the data and the tokenizer).
+
+\begin{inpractice}
+\textbf{End-of-text tokens and document boundaries.} Because packing ignores
+document boundaries, a row can contain the end of one document and the start
+of an unrelated one, and by default the model may attend across the
+boundary. Most of the time this does little harm: the model quickly learns
+that text after an end-of-text token has nothing to do with text before it.
+Some training setups add a \emph{document mask} that blocks attention across
+boundaries, at a small cost in complexity. \textbf{Batch size is counted in
+tokens.} GPT-3's largest model, for example, used batches of $3.2$ million
+tokens, which with a context of $2{,}048$ is about $1{,}560$ rows per step.
+How to choose these numbers is a story for Chapter~\ref{ch:04}.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Prediction is compression}\label{sec:ch02-compression}
+
+Why care? ``Predict the next token'' sounds like autocomplete, a party trick
+for phone keyboards. The compression view explains why the same objective,
+pushed hard enough, forces a model to learn grammar, facts and even some
+reasoning, and it gives us a ruler for measuring progress that doesn't depend
+on any particular task.
+
+\subsection{Loss is file size}
+
+\seevol{3}{Chapter 7} ended with a remarkable fact. Given any model $q$ that
+assigns probabilities to the next symbol, \emph{arithmetic coding} turns it
+into a compressor whose output, for a text $x_1, \dots, x_T$, is within a
+couple of bits of
+\begin{equation}\label{eq:ch02-codelength}
+\sum_{t=1}^{T} -\log_2 q(x_t \given x_{<t}) \ \text{bits}.
+\end{equation}
+The receiver runs the same model, so at every step both sides know the same
+probabilities, and the code spends about $-\log_2 q$ bits on each symbol: few
+when the model expected it, many when it was surprised. Now compare
+Equation~\eqref{eq:ch02-codelength} with the pretraining loss,
+Equation~\eqref{eq:ch02-loss}. They are the same sum, up to the change of
+units from nats to bits (divide by $\ln 2$) and the average over tokens. So:
+
+\begin{keyidea}
+A language model's pretraining loss, summed over a text and converted to
+bits, is the size of that text after compressing it with the model. Lowering
+the loss and compressing the training data better are the same thing.
+\end{keyidea}
+
+Where do the bits go? Figure~\ref{fig:ch02-surprisal} takes one sentence
+from text our tiny model never trained on and colours each token by its
+\emph{surprisal}, $-\log_2 q(x_t \given x_{<t})$, the number of bits it would
+cost to encode. The pattern is the same for every language model ever
+trained. Tokens that \emph{finish} something (the \texttt{pp} and
+\texttt{ose} of ``suppose'', the \texttt{il} and \texttt{s} of ``tails'', the
+comma) are cheap. Tokens that \emph{start} something new, the choice of which
+word comes next, are expensive. The bits are spent exactly where the
+information is.
+
+\begin{widefigure}[ht]
+\includegraphics[width=\linewidth]{ch02_surprisal.pdf}
+\caption{Where the bits go. Each token of a held-out sentence is coloured by
+its surprisal (the number below it, in bits) under (a) bigram counts and (b)
+our tiny neural model, which sees four tokens of context. Notice that the
+endings of words are nearly free under both, that the neural model saves bits
+on predictable words like \texttt{\textvisiblespace the} and
+\texttt{\textvisiblespace time}, and that the content words that carry the
+sentence's meaning (\texttt{\textvisiblespace coin}, \texttt{\textvisiblespace
+ta}ils) stay expensive: a four-token context simply cannot know them.}
+\label{fig:ch02-surprisal}
+\end{widefigure}
+
+The neural model spends $123$ bits on the sentence, $18$ fewer than the
+bigram model. A much better model would spend far less. Every bit it saves
+has to come from \emph{knowing something}: that ``flip'' is usually followed
+by ``the coin'' in a chapter about probability, that a coin lands either
+heads or tails, that the sentence before was about a fifth flip so this one
+is probably about a sixth.
+
+\begin{whybox}{The model is only asked to predict text. Why would it learn facts, grammar, or reasoning?}
+Because each of those things is worth bits, and the loss counts every bit.
+Take the text ``The capital of France is'' followed by the token
+\texttt{\textvisiblespace Paris}. A model that has learned only that a city
+name usually comes next, and spreads its bets evenly over a thousand cities,
+pays $\log_2 1000 \approx 9.97$ bits for \texttt{\textvisiblespace Paris}. A
+model that knows the fact puts probability $0.9$ on it and pays
+$-\log_2 0.9 \approx 0.15$ bits. Knowing the fact saves almost $10$ bits
+every time it comes up, and on the internet it comes up a lot.
+
+The same accounting applies to everything else. Subject--verb agreement
+(``the dogs \underline{are}'') saves bits on every sentence. Keeping track of
+who ``she'' refers to saves bits in every story. Carrying the digits
+correctly saves bits on every worked sum that appears in the data, and
+following an argument saves bits on the conclusion. Gradient descent doesn't
+know or care what a ``fact'' is; it simply pushes the parameters in whatever
+direction lowers the loss, and over a large and varied corpus, storing facts
+and computing consequences are among the most reliable ways to do that.
+\end{whybox}
+
+This argument is the honest core of the claim that next-token prediction can
+teach a model ``about the world''. It also shows the limits. The model learns
+what helps predict \emph{text}, which is not the same as what is true: if the
+training data repeat a popular misconception often enough, predicting the
+misconception is what lowers the loss. And some text is genuinely
+unpredictable, a coin flip reported in a news story or a random password in
+a code sample, so the loss can never reach zero. Chapter~\ref{ch:03} will
+model the loss as an irreducible part, the entropy of the text itself, plus
+a part that shrinks as models and data grow.
+
+\begin{history}{The sentiment neuron (2017)}
+A year before GPT-1, Alec Radford, Rafal J\'ozefowicz and Ilya Sutskever at
+OpenAI trained a recurrent network (a multiplicative LSTM with $4{,}096$
+units) for one job: predict the next byte of Amazon product reviews, about
+82 million of them. When they looked inside, they found a single unit whose
+activation tracked whether the review was positive or negative. Nobody had
+told the model about sentiment; it had discovered that knowing the reviewer's
+mood was a good way to predict the next word. Used as a feature on its own,
+that one unit made a competitive sentiment classifier, and by clamping it high
+or low the authors could make the network write glowing or scathing reviews.
+The paper, \emph{Learning to Generate Reviews and Discovering Sentiment}, was
+an early, vivid demonstration that prediction quietly forces a model to
+represent the hidden causes of text, and it fed directly into the decision to
+pretrain a Transformer on books the following year.
+\end{history}
+
+\subsection{The learner is the compressor}
+
+There is a catch in the ``loss is file size'' story. To decompress, the
+receiver needs the model. If the model has billions of parameters, shouldn't
+we add the size of the parameters to the size of the file? Counted that way,
+a 100-gigabyte model compressing a 10-gigabyte corpus looks absurd.
+
+There is a beautiful way out, called \emph{prequential} (``predictive
+sequential'') coding. Instead of training first and then compressing, we
+compress \emph{while} training, and we never send the parameters at all. Both
+sender and receiver start with the same untrained model, the same random
+seed and the same training program. The sender encodes the first batch of
+text with the untrained model, then takes one training step on that batch.
+The receiver decodes the first batch (it has the same untrained model, so it
+can) and takes the identical training step, ending up with identical
+parameters. Then the second batch is encoded with the slightly trained model,
+and so on. Each batch is encoded by a model that has seen everything
+\emph{before} it, but not the batch itself, so every bit is honestly earned.
+
+\begin{whybox}{How can the receiver decode without ever being sent the model's weights?}
+Because it can rebuild them. Training is a deterministic computation: given
+the same starting parameters, the same data in the same order, the same
+random numbers and the same arithmetic, it produces the same parameters
+every time. The receiver gets the data one batch at a time, from the very
+code being decoded, so it can run the training itself, always one batch
+behind the sender. The only things it needs in advance are the training
+\emph{program} and the random seed, a few kilobytes that do not grow with the
+data. (In practice this requires bit-for-bit identical arithmetic on both
+sides, which is fiddly on GPUs, but it is a thought experiment about how much
+information the data contain, not a proposal for a file format.)
+\end{whybox}
+
+A tiny example shows the mechanics with a learner simple enough to run by
+hand.
+
+\begin{example}{Prequential coding with a counting learner}{ch02-prequential}
+Send the string \texttt{aaab} over the alphabet $\{\texttt{a},\texttt{b}\}$.
+The ``model'' is a counter: it predicts each symbol with probability
+(times seen so far $+1$)/(symbols seen so far $+2$), which is Laplace's
+rule of succession from \seevol{3}{Chapter 5}. Encoding left to right:
+\begin{align*}
+q(\texttt{a}) &= \tfrac{0+1}{0+2} = \tfrac12 &&\Rightarrow\ \log_2 2 = 1 \text{ bit},\\
+q(\texttt{a} \given \texttt{a}) &= \tfrac{1+1}{1+2} = \tfrac23 &&\Rightarrow\ \log_2 \tfrac32 \approx 0.585 \text{ bits},\\
+q(\texttt{a} \given \texttt{aa}) &= \tfrac{2+1}{2+2} = \tfrac34 &&\Rightarrow\ \log_2 \tfrac43 \approx 0.415 \text{ bits},\\
+q(\texttt{b} \given \texttt{aaa}) &= \tfrac{0+1}{3+2} = \tfrac15 &&\Rightarrow\ \log_2 5 \approx 2.322 \text{ bits}.
+\end{align*}
+The total is $4.32$ bits, which is $\log_2 20$, since the four probabilities
+multiply to $\tfrac12\cdot\tfrac23\cdot\tfrac34\cdot\tfrac15 = \tfrac1{20}$.
+The receiver decodes the first symbol with $q(\texttt{a}) = \tfrac12$, updates
+its own counts, and so on; at no point are the counts transmitted. The early
+symbols are expensive because the learner knows nothing yet; the cost of
+learning is paid in exactly those bits.
+\end{example}
+
+Figure~\ref{fig:ch02-prequential} runs the same procedure on our tiny neural
+model: the cost of each batch of training text, measured \emph{before} the
+model trains on it. The curve is a training curve, and the shaded area under
+it is the size of the compressed file, cost of learning included.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch02_prequential.pdf}
+\caption{Training as compression, computed for this book. (a) Bits per token
+that our tiny model needs for each new batch of text, before training on it.
+(b) The resulting file size compared with general-purpose compressors on the
+same $833$~kB of text. Notice that the first batches cost the full
+$\log_2 V \approx 10.3$ bits, that the curve falls fast and then slowly, and
+that a 430-thousand-parameter model learning from scratch already matches
+classic compressors; it does not yet beat the best of them, \texttt{bzip2}, on
+this small text.}
+\label{fig:ch02-prequential}
+\end{figure}
+
+The tiny model compresses the $833$~kB of training text to $213$~kB, about
+$2.0$ bits per byte, including everything it had to learn along the way.
+That beats \texttt{zlib} ($277$~kB) and \texttt{lzma} ($227$~kB) and is just
+behind \texttt{bzip2} ($205$~kB), decades-old algorithms engineered for
+exactly this job. Better learners with more data pull far ahead: the
+strongest text compressors on public benchmarks today are, at heart, neural
+next-symbol predictors run through an arithmetic coder.
+
+The prequential view also explains, in one picture, why bigger models and
+more data help. A model with more capacity can push the curve lower; more data
+stretches the curve to the right where it is lowest, so the expensive early
+batches become a smaller fraction of the total. The two effects, and how to
+balance them for a fixed budget, are the subject of Chapter~\ref{ch:03}. For
+now, notice that the area under a training curve is a single number that
+rewards both learning fast and learning well.
+
+% ------------------------------------------------------------
+\section{Where the text comes from}\label{sec:ch02-sources}
+
+Why care? The objective fits on one line and has barely changed since 2018.
+The data have changed enormously, and most of the difference between a
+mediocre model and an excellent one of the same size comes from what it was
+fed. The research reports behind open models now often spend more pages on
+data than on architecture.
+
+\subsection{How much is a trillion tokens?}
+
+Modern pretraining sets are measured in trillions of tokens. LLaMA, released
+by Meta in 2023, was trained on $1.4$ trillion; its successor Llama~3, a year
+later, on more than $15$ trillion. These numbers are too big to feel, so let's
+convert one. A common rule of thumb for English is that a token is about
+three-quarters of a word. Then $15$ trillion tokens is about $11$ trillion
+words. A person reading $250$ words a minute, without sleeping, eating or
+blinking, would need
+\begin{equation*}
+\frac{11 \times 10^{12}\ \text{words}}{250\ \text{words/min} \times 60 \times 24 \times 365\ \text{min/year}}
+\approx 86{,}000 \ \text{years}.
+\end{equation*}
+That is longer than our species has been writing by a factor of more than
+ten. No human-curated library is that large, which leaves essentially one
+source big enough: the public web.
+
+\subsection{The ingredients}
+
+Pretraining sets mix several kinds of text, each chosen for what it teaches.
+
+\begin{itemize}
+\item \textbf{Web pages} are the bulk: news, blogs, forums, product pages,
+recipes, fan fiction, government reports. They give breadth: every topic,
+register and style, much of it messy.
+\item \textbf{Books} give long, coherent, carefully edited text, the best
+source for learning to keep track of a plot or an argument over many pages.
+\item \textbf{Wikipedia} is small but dense with facts and consistently
+written.
+\item \textbf{Code} (for example from public GitHub repositories) teaches
+programming languages and, many practitioners believe, helps with structured,
+step-by-step reasoning more broadly.
+\item \textbf{Scientific papers} (arXiv, PubMed) and \textbf{mathematics}
+teach notation, technical vocabulary and formal argument.
+\item \textbf{Question-and-answer sites} such as StackExchange show questions
+paired with expert answers, close to how the finished model will be used.
+\end{itemize}
+
+The web portion almost always starts from \emph{Common Crawl}, a non-profit
+that has been crawling the web for well over a decade and gives away the
+results. Each crawl, released every month or two, contains billions of pages,
+and the full archive runs to petabytes. It is stored in two forms that
+matter here: WARC files, which keep the raw HTML of every page exactly as
+the crawler received it, and WET files, which hold a crude plain-text
+extraction.
+
+Raw HTML is mostly not prose. A typical news page contains the article, but
+also navigation menus, cookie banners, share buttons, comment sections,
+``related stories'', advertisements and a footer of legal links, all
+interleaved in the markup. The first job is \emph{text extraction}: find the
+main content and throw the rest away. The crude WET extraction keeps too much
+of this boilerplate, so most modern pipelines re-extract from the WARC files
+with dedicated tools that use the structure of the page (how long its text
+blocks are, how many links they contain) to guess which parts are the
+article.
+
+\subsection{The pipeline}
+
+After extraction comes a sequence of filters, each removing a different kind
+of unwanted text. Figure~\ref{fig:ch02-pipeline} shows the stages that
+appear, in some form, in nearly every published pipeline. The order matters
+for cost: cheap filters run first so that expensive ones see less data.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  stage/.style={draw=accent, fill=accent!#1, rounded corners=2.5pt,
+    font=\small\sffamily, minimum height=0.62cm, inner sep=2pt, align=center},
+  note/.style={font=\footnotesize\itshape, text=black!60, anchor=west, align=left},
+  dn/.style={-{Stealth[length=1.6mm]}, black!35}]
+  \foreach \i/\name/\w/\sh/\txt in {
+    0/{Common Crawl snapshots (raw HTML)}/6.4/22/{billions of pages per crawl},
+    1/{text extraction}/5.7/19/{drop markup, menus, ads, banners},
+    2/{language identification}/5.0/16/{keep pages in the languages wanted},
+    3/{heuristic filters}/4.4/13/{drop spam, lists, gibberish, boilerplate},
+    4/{quality classifier}/3.8/11/{keep text that resembles a reference set},
+    5/{deduplication}/3.2/9/{drop exact and near-duplicate copies},
+    6/{safety, privacy, decontamination}/3.0/7/{drop toxic text, personal data,\\benchmark test sets},
+    7/{tokenize and mix}/2.6/5/{combine with books, code, papers, wikis}} {
+    \node[stage=\sh, minimum width=\w cm] (s\i) at (0,-0.95*\i) {\name};
+    \node[note] at (3.55,-0.95*\i) {\txt};
+  }
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {0,...,6} \draw[dn] (s\i) -- (s\j);
+  \node[font=\footnotesize, text=accent!80!black] at (0,-7.55) {pretraining set: trillions of tokens};
+\end{tikzpicture}
+\caption{The stages of a typical web-data pipeline, cheapest first. Box widths
+suggest the shrinking volume but are not to scale: published pipelines report
+keeping roughly anywhere from a few percent to a few tens of percent of the
+text, depending on how aggressive they choose to be. Notice that only one
+stage, the quality classifier, involves a learned model of what ``good'' text
+looks like; the rest are rules and bookkeeping.}
+\label{fig:ch02-pipeline}
+\end{figure}
+
+\textbf{Language identification} is usually done by a small, fast linear
+classifier over character $n$-grams (the fastText library is a common
+choice), which outputs a probability for each language. Pages below a
+threshold for the target languages are dropped. The next two stages, rule
+filters and quality classifiers, are where the most consequential decisions
+are made, so they get a section of their own. Deduplication gets another.
+
+The last stages are about responsibility as much as quality. Pipelines remove
+or mask personal information such as email addresses and phone numbers,
+filter text flagged as toxic, and strip out copies of evaluation benchmarks so
+that test scores mean something (we'll return to that in
+Section~\ref{sec:ch02-mixing}). Which text may be used for training at all,
+and on what terms, is also a live legal and ethical question, with lawsuits
+over copyrighted material under way as this is written, and with some sites
+now asking crawlers to keep out. These questions are part of the recipe too,
+even though no equation settles them.
+
+% ------------------------------------------------------------
+\section{Cleaning the crawl}\label{sec:ch02-filtering}
+
+Why care? The web is mostly not the kind of text we want a model to imitate.
+A model's job is to predict its training data, so everything left in the
+data is something the model will spend capacity learning to produce, whether
+that is lucid explanation or an endless list of keywords stuffed into a page
+to fool search engines.
+
+\subsection{Rules of thumb}
+
+The cheapest filters are hand-written rules, and they catch a surprising
+amount of junk. Two influential sets come from Google's C4 corpus (built for
+the T5 model in 2019) and DeepMind's MassiveText (built for the Gopher model
+in 2021). C4's rules work line by line and page by page. Among them:
+\begin{itemize}
+\item keep only lines that end in terminal punctuation (a full stop,
+exclamation mark, question mark or closing quotation mark), and only lines
+with at least three words;
+\item discard any page with fewer than five sentences;
+\item discard pages containing ``lorem ipsum'' (placeholder text) or a curly
+bracket (usually a sign of code or leftover markup);
+\item discard pages containing any word from a list of obscene words.
+\end{itemize}
+Gopher's rules work on whole documents: keep a document only if it has
+between $50$ and $100{,}000$ words, if its mean word length is between $3$ and
+$10$ characters, if at least $80\%$ of its words contain a letter, and if it
+contains at least two of a handful of very common English words such as
+``the'', ``and'', ``to'' and ``of'', among other checks. Each rule is a cheap
+guess at some symptom: menus have short lines without punctuation, keyword
+spam has strange word-length statistics, gibberish lacks the little words
+that real sentences can't avoid.
+
+\begin{example}{C4's rules on a small page}{ch02-c4}
+Here is the extracted text of a short web page, one line per row:
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+line & ends in punctuation? & $\geq 3$ words?\\
+\midrule
+\texttt{Home | Products | Contact} & no & yes\\
+\texttt{Sign in to continue} & no & yes\\
+\texttt{The red fox is a small carnivore found across the north.} & yes & yes\\
+\texttt{It adapts well to cities, where it eats almost anything.} & yes & yes\\
+\texttt{(c) 2024 All rights reserved} & no & yes\\
+\texttt{Click here} & no & no\\
+\bottomrule
+\end{tabular}
+\end{center}
+The line rules delete the menu, the sign-in prompt, the footer and the
+button, leaving exactly the two sentences about foxes: a perfect cleaning
+job. Then the page rule asks for at least five sentences, finds two, and
+throws the whole page away, foxes included. Rules are blunt instruments:
+this one trades away short but perfectly good pages in return for removing a
+great many junk ones.
+\end{example}
+
+\subsection{Learned quality filters}
+
+Rules catch symptoms; they cannot recognise good writing. For that, pipelines
+train a classifier. The idea, used for GPT-3 in 2020, is pleasingly
+indirect. We don't have labels saying which web pages are ``high quality'',
+but we do have collections that we already trust: Wikipedia, published books,
+or pages that people chose to link to. So we train a binary classifier, such
+as the logistic regression of \seevol{4}{Chapter 4} over hashed word
+features, to tell documents from the trusted \emph{reference} collection
+(label $1$) apart from random crawled pages (label $0$). Its output, a score
+$s \in [0, 1]$, is then read as ``how much does this page look like the
+reference text?''. LLaMA's pipeline used the same trick with a different
+reference: pages that Wikipedia articles cite.
+
+The obvious next step is to keep every page with $s$ above some threshold.
+GPT-3 did something softer: it kept each document at random, with a
+probability that rises steeply with its score. Concretely, for each document
+it drew a random number $X$ from NumPy's \texttt{pareto} generator with shape
+parameter $\alpha = 9$ and kept the document if $X > 1 - s$. What does that
+rule actually do? Let's work it out.
+
+NumPy's \texttt{pareto}$(\alpha)$ draws from the \emph{Lomax} distribution,
+whose density on $x \geq 0$ is
+\begin{equation*}
+f(x) = \frac{\alpha}{(1+x)^{\alpha+1}}.
+\end{equation*}
+The probability of exceeding a value $c \geq 0$ is the area under the density
+to the right of $c$:
+\begin{equation*}
+P(X > c) = \int_c^\infty \frac{\alpha}{(1+x)^{\alpha+1}}\,dx
+= \Bigl[-(1+x)^{-\alpha}\Bigr]_c^\infty = 0 - \bigl(-(1+c)^{-\alpha}\bigr)
+= (1+c)^{-\alpha},
+\end{equation*}
+using the antiderivative $\tfrac{d}{dx}\bigl[-(1+x)^{-\alpha}\bigr] =
+\alpha(1+x)^{-\alpha-1}$. Setting $c = 1 - s$ (which is between $0$ and $1$
+because $s$ is) gives the keep probability
+\begin{equation}\label{eq:ch02-keep}
+P(\text{keep} \given s) = (2 - s)^{-\alpha}.
+\end{equation}
+Sanity check: a perfect score $s = 1$ gives $1^{-\alpha} = 1$, always kept.
+A score of $0$ gives $2^{-9} = 1/512$, kept about once in five hundred times.
+In between, $s = 0.9$ is kept with probability $1.1^{-9} \approx 0.42$ and
+$s = 0.5$ with probability $1.5^{-9} \approx 0.026$.
+Figure~\ref{fig:ch02-quality}(a) plots the curve for several values of
+$\alpha$; larger $\alpha$ makes the filter stricter.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch02_quality.pdf}
+\caption{Keeping documents by quality score. (a) The keep probability
+$(2-s)^{-\alpha}$ of Equation~\eqref{eq:ch02-keep}; GPT-3 used $\alpha = 9$.
+(b) The rule applied to a simulated crawl of $200{,}000$ documents whose
+scores are drawn from a synthetic distribution (most pages look unlike the
+reference text). Notice that the kept documents (purple) are concentrated at
+high scores but extend all the way down: even a tiny keep probability,
+applied to a great many low-scoring pages, lets a few through.}
+\label{fig:ch02-quality}
+\end{figure}
+
+Panel~(b) shows a surprise that is really the base-rate effect of
+\seevol{3}{Chapter 1} in disguise. In the simulated crawl, $1.5\%$ of
+documents survive, and nearly half of the survivors have scores below $0.5$.
+Each low-scoring page is unlikely to be kept, but there are so many of them
+that together they make up a large share of what's kept. That was the point:
+the GPT-3 authors chose the rule so as to take mostly documents the
+classifier liked while still letting through some that it did not.
+
+\begin{whybox}{Why not simply keep the documents with the highest scores?}
+Three reasons. First, \emph{diversity}. The reference set is a narrow slice
+of human writing: encyclopedic, formal, mostly standard English. A hard
+threshold keeps only text that looks like it, and the model never sees the
+informal, technical, regional or simply unusual text that a general-purpose
+model will meet. Random keeping with a steep but nonzero curve hedges against
+an overconfident classifier.
+
+Second, \emph{bias}. A classifier trained to recognise ``Wikipedia-like''
+text also learns what Wikipedia-like text is \emph{not}, and that can track
+dialect and identity rather than quality. A careful study of C4 (Dodge et
+al., 2021) found that its blocklist filter disproportionately removed text
+written in African-American English and text mentioning LGBTQ+ identities,
+much of it entirely benign. Filtering decides whose language the model
+learns.
+
+Third, \emph{supply}. As we'll see in Section~\ref{sec:ch02-mixing} and in
+Chapter~\ref{ch:03}, the best models want more tokens than the very best
+text can provide. A threshold so strict that it leaves too little data is a
+bad trade even if each surviving page is excellent.
+\end{whybox}
+
+The latest pipelines push the learned-filter idea further by asking a
+large language model to grade a sample of pages, for instance on how
+educational they are, and then training a small, fast classifier to imitate
+those grades over the whole crawl. Hugging Face's FineWeb-Edu (2024) did this
+and reported clear gains on knowledge-heavy benchmarks for models trained on
+the filtered text. Another line of work showed the opposite lesson about
+curation: the RefinedWeb dataset (2023) found that web data alone, if
+filtered and deduplicated carefully enough, could train models as good as
+those trained on hand-curated mixtures of books, papers and web text. Some
+groups go further still and train on text written by other models, such as
+synthetic textbooks; how far that can go is an active research question.
+
+% ------------------------------------------------------------
+\section{Deduplication}\label{sec:ch02-dedup}
+
+Why care? The web repeats itself relentlessly. The same news story is
+syndicated to hundreds of sites; the same licence text sits at the top of
+thousands of code files; the same product description appears on every shop
+that sells the product; templates, mirrors and scraped copies multiply
+everything. Duplicates hurt in three ways. They \emph{waste compute}, since
+the model pays to read the same thing again and again. They \emph{encourage
+memorisation}: text seen many times is far more likely to be regurgitated
+word for word, including any personal data it contains. And they
+\emph{distort the mixture}, silently upweighting whatever happens to be
+copied most. Studies that removed duplicates from standard corpora found that
+models trained on the cleaned data emitted memorised text much less often and
+were no worse, sometimes better, at everything else.
+
+\subsection{Exact copies are easy}
+
+Finding \emph{identical} documents is a solved problem. Compute a hash of
+each document (a function such as SHA-256 that maps any text to a fixed-size
+fingerprint, so that different texts almost never collide), sort or bucket
+the fingerprints, and keep one document per fingerprint. The same works for
+individual lines or paragraphs, which catches repeated boilerplate inside
+otherwise different pages. The cost is one pass over the data plus a sort,
+which scales to billions of documents.
+
+The hard part is \emph{near}-duplicates: the syndicated article with a
+different headline, the forum post quoted with one sentence added, the page
+that differs only in its date stamp. Hashing is useless here, because
+changing a single character changes the whole fingerprint.
+
+\begin{whybox}{Why not just compare every pair of documents and measure how similar they are?}
+Because there are far too many pairs. With $N$ documents there are
+$N(N-1)/2$ pairs. For a modest crawl of a billion documents that is
+\begin{equation*}
+\frac{10^9 \times (10^9 - 1)}{2} \approx 5 \times 10^{17} \ \text{pairs}.
+\end{equation*}
+Even at a billion comparisons per second, checking them all would take
+$5 \times 10^{8}$ seconds, about $16$ years, and real comparisons of
+long documents are much slower than one per nanosecond. We need a method
+whose cost grows like $N$, not $N^2$: one that looks at each document once
+and somehow sends similar documents to the same place. That is exactly what
+MinHash with locality-sensitive hashing does.
+\end{whybox}
+
+\subsection{Measuring overlap: shingles and Jaccard similarity}
+
+First we need a definition of ``nearly the same'' that a computer can
+check. Represent each document by its set of \emph{shingles}: all runs of
+$n$ consecutive words. With $n = 3$, ``the quick brown fox jumps'' becomes
+the set $\{$\textit{the quick brown}, \textit{quick brown fox},
+\textit{brown fox jumps}$\}$. Two documents that share most of their text
+share most of their shingles, regardless of where the shared text sits.
+
+\begin{definition}{Jaccard similarity}{ch02-jaccard}
+For two finite, non-empty sets $S$ and $T$, the Jaccard similarity is the
+size of their intersection divided by the size of their union:
+\begin{equation}\label{eq:ch02-jaccard}
+J(S, T) = \frac{\abs{S \cap T}}{\abs{S \cup T}} \in [0, 1].
+\end{equation}
+It is $1$ when the sets are identical and $0$ when they share nothing.
+Near-duplicate detection usually means finding pairs of documents whose
+shingle sets have $J$ above a threshold, often around $0.7$ to $0.8$.
+\end{definition}
+
+\begin{example}{One word changed}{ch02-jaccard}
+Compare
+``\textit{the quick brown fox jumps over the lazy dog near the river bank
+today}'' with the same sentence with \textit{jumps} replaced by
+\textit{leaps}. Each has $14$ words and so $14 - 3 + 1 = 12$ shingles of
+three words. The changed word is the fifth, and it appears in exactly three
+shingles: those starting at words $3$, $4$ and $5$ (\textit{brown fox
+jumps}, \textit{fox jumps over}, \textit{jumps over the}). So the two sets
+share $12 - 3 = 9$ shingles, each has $3$ of its own, and
+\begin{equation*}
+J = \frac{9}{9 + 3 + 3} = \frac{9}{15} = 0.6.
+\end{equation*}
+A one-word edit dropped the similarity to $0.6$ because this document is
+short: each edit destroys $n$ shingles, and $n$ out of $12$ is a lot. In a
+document of a thousand words the same edit would leave $J \approx 0.99$
+(Exercise~\ref{ex:ch02-shingle-length} works this out).
+\end{example}
+
+\subsection{MinHash: a fingerprint that preserves similarity}
+
+Computing $J$ needs both sets in hand, which brings back the all-pairs
+problem. The trick is to give each document a short \emph{signature}, a few
+hundred numbers, such that the fraction of positions where two signatures
+agree is an estimate of $J$. Here is the construction. Fix a random ordering
+of all possible shingles. The \emph{min-hash} of a set is the first of its
+shingles in that ordering. Figure~\ref{fig:ch02-minhash} shows why this
+simple rule carries information about overlap.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=0.82cm, y=1cm,
+  el/.style={circle, minimum size=0.44cm, inner sep=0pt, font=\scriptsize\sffamily, text=white},
+  both/.style={el, fill=accent!85},
+  onlyA/.style={el, fill=lmblue},
+  onlyB/.style={el, fill=lmcoral},
+  lab/.style={font=\footnotesize\itshape, text=black!60, anchor=east}]
+  % legend
+  \node[both] at (0.4,1.15) {}; \node[font=\footnotesize, anchor=west] at (0.65,1.15) {in both $S$ and $T$};
+  \node[onlyA] at (4.5,1.15) {}; \node[font=\footnotesize, anchor=west] at (4.75,1.15) {only in $S$};
+  \node[onlyB] at (7.6,1.15) {}; \node[font=\footnotesize, anchor=west] at (7.85,1.15) {only in $T$};
+  % ordering 1
+  \node[lab] at (-0.2,0) {ordering 1};
+  \foreach \s [count=\i from 0] in {both,onlyB,onlyA,both,both,onlyB,onlyA,both,onlyB} \node[\s] (p\i) at (\i*1.1+0.4,0) {};
+  \draw[thick, black!70] (p0) circle (0.3);
+  \node[font=\footnotesize, anchor=west, align=left] at (10.4,0) {first element is shared:\\min-hashes \textbf{agree}};
+  % ordering 2
+  \node[lab] at (-0.2,-1.3) {ordering 2};
+  \foreach \s [count=\i from 0] in {onlyA,onlyB,both,both,onlyA,both,onlyB,onlyB,both} \node[\s] (q\i) at (\i*1.1+0.4,-1.3) {};
+  \draw[thick, black!70] (q0) circle (0.3);
+  \draw[thick, black!70] (q1) circle (0.3);
+  \node[font=\scriptsize, text=lmblue!80!black] at (0.4,-1.85) {min of $S$};
+  \node[font=\scriptsize, text=lmcoral!80!black] at (1.5,-1.85) {min of $T$};
+  \node[font=\footnotesize, anchor=west, align=left] at (10.4,-1.3) {first element is not shared:\\min-hashes \textbf{differ}};
+  \draw[decorate, decoration={brace, amplitude=3pt}, black!40] (0.1,0.42) -- (9.5,0.42);
+  \node[font=\scriptsize, text=black!55] at (4.8,0.67) {the $9$ elements of $S \cup T$, in a random order};
+\end{tikzpicture}
+\caption{Why min-hashes agree with probability equal to the Jaccard
+similarity. Only the elements of $S \cup T$ matter, and here $4$ of the $9$
+are shared, so $J = 4/9$. Scan a random ordering from the left: the first
+element of the union is the first element of $S$ or of $T$ (or both). Notice
+that the two min-hashes agree exactly when that first element is a shared
+one (ordering~1), and differ when it belongs to only one set (ordering~2).}
+\label{fig:ch02-minhash}
+\end{figure}
+
+\begin{theorem}{MinHash}{ch02-minhash}
+Let $S$ and $T$ be finite, non-empty sets, and let $\pi$ be a uniformly
+random ordering of a universe containing both. Write $\min_\pi(S)$ for the
+element of $S$ that comes first in the ordering. Then
+\begin{equation}\label{eq:ch02-minhash}
+P\bigl(\min_\pi(S) = \min_\pi(T)\bigr) = J(S, T).
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+Let $z$ be the first element of $S \cup T$ in the ordering. Every element of
+$S$ is in $S \cup T$, so nothing in $S$ comes before $z$; if $z \in S$, then
+$z = \min_\pi(S)$. Likewise if $z \in T$, then $z = \min_\pi(T)$. Now there are
+two cases. If $z \in S \cap T$, both minima equal $z$, so they agree. If $z$ is
+in only one set, say $S$, then $\min_\pi(S) = z$ but $\min_\pi(T) \neq z$
+(as $z \notin T$), so they differ. Hence the minima agree if and only if
+$z \in S \cap T$. Finally, because the ordering is uniformly random, each of
+the $\abs{S \cup T}$ elements of the union is equally likely to come first
+among them (relabelling the elements cannot change the distribution of a
+uniformly random ordering). So
+$P(z \in S \cap T) = \abs{S \cap T}/\abs{S \cup T} = J(S,T)$.
+\end{proof}
+
+One random ordering gives one yes-or-no answer, which is a very noisy
+estimate. So we use $k$ independent orderings and count agreements. Each
+comparison is a Bernoulli trial with success probability $J$, so the fraction
+of agreements $\hat{J}$ has mean $J$ and, by the variance of a binomial
+proportion (\seevol{3}{Chapter 3}), standard deviation
+\begin{equation}\label{eq:ch02-minhash-sd}
+\mathrm{sd}(\hat{J}) = \sqrt{\frac{J(1-J)}{k}}.
+\end{equation}
+With $k = 128$ and $J = 0.5$ that is about $0.044$; with $k = 200$ about
+$0.035$. Figure~\ref{fig:ch02-dedup}(a) shows real MinHash estimates
+settling onto the true similarity as $k$ grows.
+
+In practice nobody stores a random ordering of all possible shingles. A
+random \emph{hash function} does the same job: map each shingle to an
+integer with $h(x) = (ax + b) \bmod p$ for a large prime $p$ and random $a,
+b$, and take the shingle with the smallest hash value. Here is the whole
+method, tested on the two fox sentences:
+
+\begin{lstlisting}
+import re, zlib
+import numpy as np
+
+def shingles(text, n=3):
+    """The set of word n-grams in text, each hashed to an integer."""
+    w = re.findall(r"\w+", text.lower())
+    return {zlib.crc32(" ".join(w[i:i + n]).encode()) for i in range(len(w) - n + 1)}
+
+P = 2**31 - 1                                    # a large prime
+rng = np.random.default_rng(0)
+k = 200                                          # number of hash functions
+a, b = rng.integers(1, P, k), rng.integers(0, P, k)
+
+def minhash(S):
+    x = np.array(sorted(S), dtype=np.int64) % P
+    return ((a[:, None] * x + b[:, None]) % P).min(axis=1)   # k minima
+
+def jaccard(S, T):
+    return len(S & T) / len(S | T)
+
+d1 = "the quick brown fox jumps over the lazy dog near the river bank today"
+d2 = "the quick brown fox leaps over the lazy dog near the river bank today"
+S, T = shingles(d1), shingles(d2)
+print(jaccard(S, T), np.mean(minhash(S) == minhash(T)))   # 0.6 0.61
+\end{lstlisting}
+
+The exact similarity is $0.6$, as we computed by hand; the $200$-number
+signatures estimate $0.61$, well within one standard deviation ($0.035$).
+
+\subsection{Locality-sensitive hashing: never compare most pairs}
+
+Signatures make each comparison cheap, but there are still $5 \times 10^{17}$
+pairs. The last idea, \emph{locality-sensitive hashing} (LSH) by
+\emph{banding}, avoids comparing most of them at all. Split each $k$-number
+signature into $b$ bands of $r$ numbers each ($k = br$). For each band, put
+every document into a bucket keyed by that band's $r$ numbers (just use them,
+or a hash of them, as a dictionary key). Two documents become a
+\emph{candidate pair} if they land in the same bucket in at least one band.
+Only candidate pairs get compared properly. Each document is touched once
+per band, so the cost grows like $N$.
+
+How likely is a pair with Jaccard similarity $s$ to become a candidate?
+Build it up one step at a time, using the theorem: each signature position
+agrees with probability $s$, independently.
+\begin{itemize}
+\item One band matches when all $r$ of its positions agree: probability $s^r$.
+\item So one band fails to match with probability $1 - s^r$.
+\item The pair is missed only if all $b$ bands fail, which (the bands use
+different hash functions, so they are independent) has probability
+$(1 - s^r)^b$.
+\item So the pair becomes a candidate with probability
+\end{itemize}
+\begin{equation}\label{eq:ch02-lsh}
+P(\text{candidate} \given s) = 1 - \bigl(1 - s^r\bigr)^b.
+\end{equation}
+Figure~\ref{fig:ch02-dedup}(b) plots this for $100$ hash functions split
+three ways. The curve is an S-shape: a soft threshold, below which pairs are
+almost never compared and above which they almost always are. With $b = 20$
+bands of $r = 5$, a pair with $s = 0.8$ is caught with probability
+$1 - (1 - 0.8^5)^{20} = 0.9996$, a pair with $s = 0.5$ with probability
+$0.47$, and an unrelated-looking pair with $s = 0.3$ with probability only
+$0.047$. The threshold sits roughly where $s^r = 1/b$, that is
+$s \approx (1/b)^{1/r}$, which is $0.55$ for these numbers: more rows per band
+moves it right, more bands moves it left.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch02_dedup.pdf}
+\caption{Near-duplicate detection, computed for this book. (a) MinHash
+estimates for three pairs of sets with exact Jaccard similarity $0.2$, $0.5$
+and $0.8$, as more hash functions are used; shaded bands are one standard
+deviation, $\sqrt{J(1-J)/k}$. (b) The probability that LSH banding with $b$
+bands of $r$ rows makes a pair a candidate, Equation~\eqref{eq:ch02-lsh}; the
+dashed diagonal is a single hash function. Notice how banding turns the
+straight diagonal into a sharp step whose position (dots, at
+$s = (1/b)^{1/r}$) we choose through $b$ and $r$.}
+\label{fig:ch02-dedup}
+\end{figure}
+
+\begin{inpractice}
+Production pipelines run exactly this recipe over billions of documents,
+typically with word 5-grams as shingles, on the order of a hundred hash
+functions, and a target similarity around $0.7$--$0.8$. Candidate pairs are
+checked (or simply trusted), grouped into clusters of mutual near-duplicates,
+and all but one document per cluster is dropped. Some pipelines add
+\emph{substring} deduplication on top: using a suffix array (a sorted index
+of every suffix of the corpus) they find long repeated passages, say $50$
+tokens or more, that appear in otherwise different documents, and remove the
+repeats. GPT-3's pipeline used MinHash-style fuzzy deduplication; so do
+most open datasets since.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Mixing, repeating, and keeping the test set clean}\label{sec:ch02-mixing}
+
+Why care? After filtering and deduplication we have several piles of clean
+text of very different sizes: a mountain of web pages, a hill of code, a few
+modest heaps of books, papers and Wikipedia. The final decision is how much
+of each to feed the model, and it shapes what the model is good at as much
+as anything else in the recipe.
+
+\subsection{Sampling weights and epochs}
+
+The training stream is built by sampling: each next document is drawn from
+source $i$ with probability $w_i$, the source's \emph{sampling weight}, with
+$\sum_i w_i = 1$. If the whole run consumes $D$ tokens, source $i$
+contributes about $w_i D$ of them. If the source itself contains $D_i$
+tokens, the model passes over it
+\begin{equation}\label{eq:ch02-epochs}
+\text{epochs}_i = \frac{w_i D}{D_i}
+\end{equation}
+times. Weights are deliberately \emph{not} proportional to size. Small,
+high-quality sources are \emph{upsampled} (seen several times) and the huge
+web pile is \emph{downsampled} (only partly used, or used about once).
+Figure~\ref{fig:ch02-mixtures} shows the published mixtures of two landmark
+models.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch02_mixtures.pdf}
+\caption{Two published pretraining mixtures: GPT-3 (2020; weights as
+published, rounded, so they sum to $101\%$) and LLaMA (2023). (a) The share
+of training tokens drawn from each source. (b) How many times each source was
+passed over. Notice that the web dominates both mixtures, yet Wikipedia and
+books are repeated two to three times while GPT-3 saw less than half of its
+filtered Common Crawl: weight follows quality, not size.}
+\label{fig:ch02-mixtures}
+\end{figure}
+
+\begin{example}{Reading a mixture table backwards}{ch02-mixture}
+The LLaMA paper reports that its $1.4$-trillion-token run sampled Wikipedia
+with weight $4.5\%$ and made $2.45$ passes over it. How big was its Wikipedia
+data? Rearranging Equation~\eqref{eq:ch02-epochs},
+\begin{equation*}
+D_{\text{wiki}} = \frac{w\,D}{\text{epochs}} = \frac{0.045 \times 1.4\times
+10^{12}}{2.45} \approx 2.6 \times 10^{10} \ \text{tokens},
+\end{equation*}
+about $26$ billion tokens (the dumps covered twenty languages, which is why
+it is larger than English Wikipedia alone). The same calculation for
+CommonCrawl, with weight $67\%$ and $1.10$ epochs, gives
+$0.67 \times 1.4\times 10^{12}/1.10 \approx 850$ billion tokens: thirty times
+more web text than Wikipedia, used only once.
+\end{example}
+
+\begin{whybox}{If Wikipedia is so good, why not use more of it instead of repeating it?}
+Because there isn't any more. The supply of edited, high-quality text is
+fixed, and it is small compared with the appetite of a large model. The
+choice is between showing the model the same good text again or showing it
+fresh text of lower quality. Each repetition is worth less than the last:
+the second time through, the model can partly lean on what it memorised, so
+it learns less per token, and with many repetitions it starts to overfit,
+just as in Figure~\ref{fig:ch02-training-curve}. A careful study of this
+trade-off (Muennighoff et al., 2023) found that up to about four epochs of
+repeated data were almost as good as fresh data, with returns falling off
+quickly beyond that. Mixtures are tuned so that the precious sources are
+repeated a few times, not dozens.
+\end{whybox}
+
+How are the weights chosen? Mostly by experiment: train a number of small
+models on different mixtures, evaluate them on a suite of benchmarks, and
+pick the mixture that does best, trusting that the ranking will carry over
+to the full-size model. There are also algorithms that tune the weights
+automatically using small proxy models. A further refinement is to change the
+mixture \emph{during} training: several recent reports describe ending the
+run with a short phase that upweights the highest-quality data (sometimes
+called \emph{annealing}, because it coincides with the learning rate decaying
+to zero), which gives a measurable boost for very little data.
+
+\subsection{Keeping the test set out}
+
+A model trained on a large slice of the internet has very likely seen
+copies of the benchmarks we use to evaluate it: exam questions get posted to
+forums, datasets get mirrored on GitHub. If the test questions and answers
+were in the training data, a high score may measure memory rather than
+ability. This is \emph{contamination}, and the standard defence is to search
+the training data for long word sequences that also occur in a benchmark and
+remove the overlapping documents. GPT-3's authors, for instance, looked for
+13-word overlaps between benchmarks and their training data.
+
+\begin{pitfall}
+Decontamination is easy to do badly. Exact $n$-gram matching misses
+benchmark questions that were paraphrased, translated or reformatted, and a
+check done once, before training, cannot account for benchmarks published
+afterwards. So a strong score on an old, popular benchmark should always be
+read with some suspicion. Volume~11 returns to this problem when it discusses
+how to evaluate finished assistants (\seevol{11}{Chapter 8}).
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{From GPT-1 to open models}\label{sec:ch02-lineage}
+
+Why care? The recipe of this chapter was not invented in one go. It was
+discovered, one model at a time, by people betting that the same simple
+objective would keep paying off as they scaled it up. Knowing that story
+makes it easier to read today's model announcements, and to notice what they
+leave out.
+
+\subsection{The GPT series}
+
+Table~\ref{tab:ch02-gpt} collects what OpenAI published about its first four
+GPT models. Each step multiplied the model size by roughly ten to a hundred
+and changed the data in an instructive way.
+
+\begin{table}[ht]
+\centering\small
+\caption{The GPT series, as described in each model's paper or report.}
+\label{tab:ch02-gpt}
+\begin{tabular}{@{}lllll@{}}
+\toprule
+model & year & parameters & context & pretraining data \\
+\midrule
+GPT-1 & 2018 & 117 million & 512 & BooksCorpus: about 7{,}000 unpublished books \\
+GPT-2 & 2019 & 1.5 billion & 1{,}024 & WebText: about 8 million web pages, 40 GB \\
+GPT-3 & 2020 & 175 billion & 2{,}048 & 300 billion tokens: filtered Common Crawl,\\
+      &      &             &         & WebText2, two book corpora, Wikipedia\\
+GPT-4 & 2023 & not disclosed & 8{,}192 and 32{,}768 & not disclosed \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{GPT-1} (Radford and colleagues, 2018, \emph{Improving Language
+Understanding by Generative Pre-Training}) was a 12-layer decoder-only
+Transformer trained to predict the next token of books. Books were chosen
+because they contain long stretches of connected text, so the model could
+learn long-range structure. But GPT-1 was not used on its own: for each task
+it was \emph{fine-tuned} on labelled examples, and the paper's message was
+that pretraining first made fine-tuning work much better, improving the state
+of the art on nine of the twelve tasks studied. This is the
+pretrain-then-fine-tune pattern you met with BERT in \seevol{7}{Chapter 8}.
+
+\textbf{GPT-2} (2019) changed two things: it was more than ten times larger,
+and it was trained on WebText, a new dataset built with a clever quality
+filter. The authors collected every outbound link posted on the forum Reddit
+that had received at least three ``karma'' (net upvotes), on the theory that
+humans had already judged those pages interesting, and scraped the pages
+behind them. This was the first quality filter in the GPT story, and its
+human-curated reference set lived on as a positive class for GPT-3's
+classifier. With GPT-2 the emphasis moved from fine-tuning to
+\emph{zero-shot} behaviour, like the \texttt{TL;DR:} summaries that opened
+this chapter.
+
+\begin{history}{GPT-2 and the staged release (2019)}
+When OpenAI announced GPT-2 in February 2019, it published the paper and a
+small version of the model but withheld the full 1.5-billion-parameter
+version, saying it was concerned about misuse such as mass-produced fake
+news. The decision was controversial. Some researchers called it a
+publicity stunt or argued that withholding models hindered science; others
+welcomed it as a first attempt to think about release norms before the
+technology got more powerful. OpenAI released progressively larger versions
+over the following months and the full model in November 2019, reporting
+that it had seen no strong evidence of misuse so far. Whatever one thinks of
+the decision, it started a debate about open versus closed release that runs
+through the rest of this section and is still not settled.
+\end{history}
+
+\textbf{GPT-3} (Brown and colleagues, 2020, \emph{Language Models are Few-Shot
+Learners}) was a hundred times larger again and was the first to use the full
+industrial pipeline of this chapter: a filtered and fuzzily deduplicated
+Common Crawl, a learned quality classifier with the Pareto keep rule of
+Section~\ref{sec:ch02-filtering}, and a hand-set mixture in which the best
+sources were repeated several times. Its headline discovery was that a large
+enough model could perform a new task from a few examples written into its
+prompt, with no fine-tuning at all; that phenomenon, in-context learning, is
+the subject of Chapter~\ref{ch:05}.
+
+\textbf{GPT-4} (2023) marks a turning point of a different kind. Its technical
+report described what the model could do, including accepting images as
+input, but explicitly declined to give its architecture, model size,
+hardware, training compute or how its dataset was built, citing the
+competitive landscape and the safety implications of large models. One
+methodological detail it did share will matter in Chapter~\ref{ch:03}: the
+team predicted GPT-4's final loss in advance from much smaller training runs.
+
+\subsection{The open models}
+
+As the leading labs stopped publishing details, a parallel tradition of open
+models grew up. Some groups release only the trained weights (``open
+weights''); a few release the training data and code as well, which is what
+lets researchers study the recipe itself.
+
+EleutherAI, a grassroots research collective, assembled \emph{The Pile}
+(2020), an 825-gibibyte mixture of 22 sources, and trained a series of open
+models on it, including the \emph{Pythia} suite (2023): models from 70
+million to 12 billion parameters, all trained on the same data in the same
+order, with many intermediate checkpoints, built specifically so that
+researchers could study how training unfolds. The BigScience workshop, a
+collaboration of over a thousand researchers, released \emph{BLOOM} (2022), a
+176-billion-parameter model trained on 46 natural languages and 13
+programming languages.
+
+The open model that changed the field most was Meta's \emph{LLaMA} (February
+2023): four models from 7 to 65 billion parameters, trained only on publicly
+available data with the mixture of Figure~\ref{fig:ch02-mixtures}. Its
+13-billion-parameter model outperformed the 175-billion-parameter GPT-3 on
+most of the benchmarks reported. The weights were released to researchers on
+request and quickly spread far more widely, and within weeks hobbyists were
+running, fine-tuning and modifying capable language models on their own
+computers. Llama~2 (July 2023) followed with weights available for commercial
+use and $2$ trillion training tokens, and Llama~3 (2024) with more than $15$
+trillion. A wave of other open-weight families followed from labs around the
+world, among them Mistral, Qwen and DeepSeek, and the Allen Institute's
+\emph{OLMo} (2024) went the whole way, releasing its training data (the
+Dolma corpus), code and checkpoints alongside the weights. Architecturally
+these models are close cousins of GPT-3, with a handful of upgrades
+(rotary position embeddings, gated feed-forward layers, grouped-query
+attention) that Chapter~\ref{ch:07} explains.
+
+Figure~\ref{fig:ch02-models} plots every model in this story for which both
+the parameter count and the number of training tokens were published. One
+trend leaps out. GPT-3 saw fewer than two tokens per parameter. LLaMA's
+smallest model saw about $140$; Llama~3's 8-billion-parameter model,
+nearly $1{,}900$. Models have been fed far more data relative to their size.
+Why that happened, starting with a 2022 paper that showed GPT-3 and its
+contemporaries had been badly under-fed, and continuing with the economics of
+serving a model to millions of users, is the story of Chapter~\ref{ch:03}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch02_models.pdf}
+\caption{Parameters $N$ against training tokens $D$ for published language
+models; gray squares are the large models of 2020--2022, coloured points are
+open-weight families (Llama~3 was trained on ``over 15 trillion'' tokens,
+plotted as 15 trillion). Diagonal lines mark constant tokens per parameter.
+Notice that the newer models sit on steeper and steeper diagonals: a
+7-to-8-billion-parameter model went from about $140$ tokens per parameter in
+2023 to nearly $2{,}000$ in 2024.}
+\label{fig:ch02-models}
+\end{figure}
+
+What comes out at the end of all this is a \emph{base model}: a superb
+document continuer that has absorbed an enormous amount of knowledge and
+skill, but that answers a question by continuing the document in whatever way
+the internet usually does, which might mean answering it, or might mean
+listing five more questions. Turning a base model into a helpful assistant is
+the work of post-training, the subject of Volume~11.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch02-summary}
+
+The pretraining recipe has one line of mathematics and a great deal of
+engineering. The mathematics is the next-token cross-entropy loss, which by
+the chain rule is the log-likelihood of whole documents, which by
+arithmetic coding is the size of the training text after compression. Every
+bit a model saves has to come from knowing something about the text, which
+is why prediction at scale teaches grammar, facts and some reasoning, and
+the prequential view shows that even the cost of learning can be counted in
+bits. The engineering is the data: Common Crawl extracted to text, filtered
+by language, by rules and by learned quality classifiers, deduplicated with
+MinHash and locality-sensitive hashing, mixed with books, code, papers and
+Wikipedia under carefully chosen weights, and scrubbed of benchmark
+questions. Following that recipe, the GPT series grew from 117 million to
+175 billion parameters in two years, and the open models that followed
+showed how much of the craft could be reproduced in public.
+
+\begin{recap}
+\begin{itemize}
+\item You can write down the pretraining loss, explain why it needs no
+labels, and say why one packed row of $T$ tokens yields $T$ predictions in
+one forward pass.
+\item You can sanity-check a training run: the initial loss should be about
+$\ln V$, and a loss that collapses towards zero usually means the targets
+were not shifted.
+\item You can explain why a model's summed loss in bits is the size of the
+compressed training text, and why lowering it requires learning facts and
+structure.
+\item You can describe prequential coding and compute a prequential code
+length for a simple counting learner.
+\item You can name the stages of a web-data pipeline and say what each one
+removes, and apply rule-based filters such as C4's to a page.
+\item You can derive the keep probability $(2 - s)^{-\alpha}$ of GPT-3's
+quality filter and explain why soft filtering keeps many low-scoring
+documents.
+\item You can compute Jaccard similarities of shingle sets, prove that
+min-hashes agree with probability $J$, and derive the LSH candidate
+probability $1 - (1 - s^r)^b$.
+\item You can convert between sampling weights, epochs and source sizes, and
+explain why high-quality sources are repeated only a few times.
+\item You can trace the GPT lineage and the rise of open models, and say what
+each step changed about the data.
+\end{itemize}
+\end{recap}
+
+We now have the whole recipe, but none of the quantities: how big should the
+model be, how many tokens should it see, and how much will its loss improve
+if we double either? Remarkably, those questions have quantitative answers.
+Chapter~\ref{ch:03} shows that loss falls along smooth power laws in model
+size, data and compute, derives the rule of thumb that training costs about
+$6ND$ floating-point operations, and follows the 2022 discovery that changed
+how every model since has been trained.
+
+\exercisesection
+\begin{exlist}
+\item\label{ex:ch02-init} \easy A colleague starts pretraining a model with a
+vocabulary of $V = 32{,}000$ tokens and reports a first-step loss of $10.4$
+nats per token. A second colleague, with the same vocabulary, reports $47$.
+Explain in words what each number tells you, and what you would check in the
+second case.
+
+\item\label{ex:ch02-units} \easy A model gives the true next tokens of a
+four-token text probabilities $0.5$, $0.25$, $0.8$ and $0.1$. Compute (a) the
+loss in nats per token, (b) the loss in bits per token, (c) the perplexity,
+and (d) the cost in bits per byte if the tokenizer averages $4$ bytes per
+token.
+
+\item\label{ex:ch02-preq-order} \medium (a) Using the counting learner of
+Example~\ref{ex:ch02-prequential}, compute the prequential code length of
+\texttt{abaa} and of \texttt{baaa}, and compare them with \texttt{aaab}.
+(b) Show that for any binary string with $n_a$ \texttt{a}'s and $n_b$
+\texttt{b}'s ($n = n_a + n_b$), the code length is
+$\log_2 \frac{(n+1)!}{n_a!\, n_b!}$ bits, whatever the order of the symbols.
+
+\item\label{ex:ch02-pareto} \medium For GPT-3's rule with $\alpha = 9$,
+suppose classifier scores were spread uniformly over $[0, 1]$. (a) What
+fraction of documents would be kept? (b) What fraction of the kept documents
+would have $s < 0.5$? (c) Explain in words why the answer to (b) is so
+different from the $45\%$ in the simulated crawl of
+Figure~\ref{fig:ch02-quality}(b).
+
+\item\label{ex:ch02-shingle-length} \medium A document has $L$ words and is
+represented by its set of word $n$-gram shingles. One word somewhere in the
+middle (at least $n$ words from either end) is replaced by a word that
+creates no shingle already in the document. (a) Show that the Jaccard
+similarity between the original and edited versions is
+$J = \frac{L - 2n + 1}{L + 1}$, assuming all shingles in each document are
+distinct. (b) Evaluate it for $n = 5$ with $L = 20$ and $L = 1000$.
+(c) Check your formula against Example~\ref{ex:ch02-jaccard}.
+
+\item\label{ex:ch02-lsh} \medium You have $k = 100$ MinHash values per
+document and want near-duplicates with $J \geq 0.8$ to be caught, while pairs
+with $J \leq 0.6$ are rarely compared. (a) Compute the candidate probability
+at $s = 0.9$, $0.8$ and $0.6$ for $(b, r) = (10, 10)$. (b) Do the same for
+$(20, 5)$. (c) Which setting would you choose, and what does the other one
+cost you?
+
+\item\label{ex:ch02-minhash-k} \hard (a) Show that the MinHash estimate
+$\hat{J}$ (the fraction of $k$ independent min-hashes that agree) is unbiased
+and derive its standard deviation, Equation~\eqref{eq:ch02-minhash-sd}.
+(b) How many hash functions are needed for a standard deviation of at most
+$0.02$ whatever the true $J$? (c) In the proof of
+Theorem~\ref{thm:ch02-minhash}, where exactly did we use that the ordering is
+uniformly random?
+
+\item\label{ex:ch02-mix} \medium A team plans a $2$-trillion-token run from
+three sources: web ($1.6$ trillion tokens available), code ($200$ billion)
+and books ($40$ billion). They want books to make up $10\%$ of training and
+code $15\%$. (a) How many epochs does each source get? (b) Following the
+rule of thumb of the whybox in Section~\ref{sec:ch02-mixing}, which source is
+a problem, and what is the largest book weight that keeps books at no more
+than four epochs?
+
+\item\label{ex:ch02-filter-bias} \easy Explain in words how a quality
+classifier trained to separate Wikipedia from random web pages could end up
+removing benign text written in a minority dialect, and suggest one change
+to the pipeline that would reduce the problem.
+
+\item\label{ex:ch02-lsh-code} \medium \emph{Coding.} Extend the MinHash
+listing in Section~\ref{sec:ch02-dedup} with LSH banding: a function that
+takes a list of documents, computes their signatures, splits each into $b$
+bands of $r$ values, and returns the set of candidate pairs (pairs of indices
+that share a bucket in at least one band). Test it on the two fox sentences
+plus one unrelated sentence with $b = 50$, $r = 4$.
+\end{exlist}

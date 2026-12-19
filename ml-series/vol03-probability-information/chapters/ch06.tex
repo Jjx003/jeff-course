@@ -1,0 +1,1428 @@
+% ============================================================
+% Volume 3, Chapter 6 — Estimation: Maximum Likelihood and MAP
+% Figures: figures/src/ch06_*.py (matplotlib); one TikZ diagram inline
+% (the serial-number line in the opening).
+% ============================================================
+\chapter{Estimation: Maximum Likelihood and MAP}\label{ch:06}
+
+\begin{bridge}
+Chapter~\ref{ch:03} gave us a zoo of distributions, each with a few
+parameters; Chapter~\ref{ch:04} singled out the Gaussian; and
+Chapter~\ref{ch:05} showed how to turn data into a full posterior belief
+about parameters. Often, though, we need a single best number, and we need
+to know how good that number is. This chapter builds the two estimators
+behind nearly every trained model, maximum likelihood and MAP, uncovers the
+loss functions and regularizers hiding inside them, and learns to grade an
+estimator by its bias and its variance.
+\end{bridge}
+
+During the Second World War the Allies badly wanted to know how many tanks German factories
+were building each month. Spies, interrogations and aerial photographs gave
+estimates, but they disagreed and tended to run high. A group of
+statisticians tried something different. Captured and destroyed German
+tanks carried serial numbers, stamped on the chassis, the gearboxes and other
+parts, and the numbers appeared to run in sequence. If the factory numbered
+its tanks $1, 2, 3, \dots, N$, then every captured tank was a random draw
+from that list, and the serial numbers were \emph{data} about the unknown
+$N$.
+
+Suppose five captured tanks carry the numbers 22, 63, 118, 170 and 245
+(Figure~\ref{fig:ch06-serials}). What is your best guess for $N$? It can't be
+less than 245, since tank 245 exists. It could be a million, but then it
+would be a remarkable coincidence that all five numbers landed so low. Most
+people's instinct is to say ``a bit more than 245'', and that instinct is
+right. The statisticians' version of it gave estimates far below the
+intelligence reports, and after the war, when German production records
+became available, the statisticians turned out to have been remarkably
+close.\sidenote{The work was described after the war by Richard Ruggles and
+Henry Brodie, ``An empirical approach to economic intelligence in World
+War II'', \emph{Journal of the American Statistical Association}, 1947.}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=0.034cm, y=1cm]
+  \draw[black!50, thick] (0,0) -- (245,0);
+  \draw[black!30, thick, dashed] (245,0) -- (330,0);
+  \foreach \t in {1, 50, 100, 150, 200, 250, 300} {
+    \draw[black!40] (\t,-0.08) -- (\t,0.08);
+    \node[below, font=\scriptsize, black!55] at (\t,-0.1) {\t};
+  }
+  \foreach \s in {22, 63, 118, 170, 245} {
+    \fill[accent] (\s,0) circle (2.4pt);
+    \node[above, font=\scriptsize, accent!80!black] at (\s,0.12) {\s};
+  }
+  \draw[decorate, decoration={brace, amplitude=4pt}, lmcoral] (245,0.55) -- (330,0.55)
+    node[midway, above=4pt, font=\small\sffamily, lmcoral] {where is $N$?};
+  \node[font=\small\sffamily, black!60, anchor=west] at (334,0) {\dots};
+\end{tikzpicture}
+\caption{Five serial numbers, drawn at random from tanks numbered $1$ to
+$N$. The largest is $245$, so $N \geq 245$. Notice how the five points
+are spread fairly evenly between $1$ and $245$, with gaps of roughly fifty:
+that regularity is a clue that $N$ is not much larger than $245$.}
+\label{fig:ch06-serials}
+\end{figure}
+
+This is \emph{estimation}: using data to pin down an unknown quantity in a
+model. It is also, almost word for word, what ``training'' means in machine
+learning. A language model has billions of unknown numbers instead of one,
+and its data is text instead of serial numbers, but the question is the
+same: which parameter values best explain what we saw? By the end of this
+chapter you'll have a principled answer to the tank question, you'll know
+why the obvious answer (245) is systematically too small, and you'll
+understand why minimizing squared error, adding weight decay and using
+cross-entropy are all the same idea wearing different clothes.
+
+% ------------------------------------------------------------
+\section{The likelihood: probability read backwards}\label{sec:ch06-likelihood}
+
+Every model in this volume so far has run in one direction: \emph{given} the
+parameter, what data should we expect? A coin with $\theta = 0.5$ produces
+seven heads in ten flips with probability $\binom{10}{7}0.5^{10} \approx
+0.117$. Estimation runs the other way. We have the seven heads; we want
+$\theta$.
+
+The trick is to keep the same formula but change what we let vary. For $N$
+flips with $k$ heads, the binomial formula from Chapter~\ref{ch:03} is
+\begin{equation}\label{eq:ch06-binom}
+  P(k \given \theta) = \binom{N}{k}\,\theta^{k}(1-\theta)^{N-k}.
+\end{equation}
+It has two inputs, the count $k$ and the parameter $\theta$. Picture all its
+values laid out in a table, with $\theta$ running along one axis and $k$
+along the other, as in Figure~\ref{fig:ch06-flip-table}a. Read the table
+down a column, holding $\theta$ fixed, and you get the distribution of $k$:
+eleven probabilities that sum to one (panel b). Read it along a row, holding
+$k$ fixed at the value we actually observed, and you get a curve over
+$\theta$ (panel c). That curve is the \emph{likelihood}.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_flip_table.pdf}
+  \caption{The binomial probabilities $P(k \given \theta)$ for $N = 10$
+  flips, shown as a table. (a) Darker cells are more probable. (b) A column
+  ($\theta = 0.5$) is an ordinary probability distribution over the eleven
+  possible counts. (c) The row for the observed $k = 7$ is the likelihood, a
+  smooth curve over $\theta$. Notice that the row peaks at $\theta = 0.7$,
+  that $\theta = 0.5$ (the purple dot) is less than half as high, and that
+  the area under the row is $1/11$, not $1$.}
+  \label{fig:ch06-flip-table}
+\end{widefigure}
+
+\begin{definition}{Likelihood}{ch06-likelihood}
+Let $p(\mathcal{D} \given \bm\theta)$ be the probability (or probability
+density) that a model with parameters $\bm\theta$ assigns to the observed
+data $\mathcal{D}$. Viewed as a function of $\bm\theta$ with the data held
+fixed, it is the \emph{likelihood}:
+\[
+  L(\bm\theta) = p(\mathcal{D} \given \bm\theta).
+\]
+If $\mathcal{D} = \{x_1, \dots, x_N\}$ consists of independent draws from
+$p(x \given \bm\theta)$ (an i.i.d.\ sample), the probability of the whole
+dataset is the product of the individual probabilities, so
+\begin{equation}\label{eq:ch06-iid-lik}
+  L(\bm\theta) = \prod_{n=1}^{N} p(x_n \given \bm\theta).
+\end{equation}
+\end{definition}
+
+Here $\bm\theta$ can be a single number (the coin's bias), a pair (a
+Gaussian's $\mu$ and $\sigma$) or a vector of a billion neural-network
+weights.\sidenote{We write $L$ for the likelihood and $\ell = \log L$ for
+the log-likelihood. The calligraphic $\mathcal{L}$ is reserved, as
+everywhere in the series, for a loss.} The likelihood compares parameter
+values against the evidence. In Figure~\ref{fig:ch06-flip-table}c,
+\[
+  \frac{L(0.7)}{L(0.5)} = \frac{0.7^{7}\,0.3^{3}}{0.5^{10}} \approx \frac{0.267}{0.117} \approx 2.28 ,
+\]
+so the data are about $2.3$ times more probable under $\theta = 0.7$ than
+under a fair coin. Notice that the $\binom{10}{7}$ cancelled. Constant
+factors that don't involve $\bm\theta$ never matter when we compare
+parameter values, which is why we'll drop them freely.
+
+\begin{whybox}{If the likelihood is built from probabilities, why isn't it a probability distribution over $\theta$?}
+Because it was normalized in the wrong direction. Each column of
+Figure~\ref{fig:ch06-flip-table}a sums to one over $k$; nothing forces a
+row to integrate to one over $\theta$. For $k = 7$, using the Beta
+integral from Chapter~\ref{ch:03},
+\[
+  \int_0^1 \binom{10}{7}\theta^7(1-\theta)^3\,d\theta
+  = 120 \cdot B(8, 4) = 120 \cdot \frac{7!\,3!}{11!} = \frac{1}{11}.
+\]
+(In fact every row of this table has area $1/11$, and $1/(N+1)$ in
+general.) So ``$L(0.7) = 0.27$'' does \emph{not} mean ``$\theta = 0.7$ with
+probability $0.27$''. Turning a likelihood into a genuine distribution over
+$\theta$ takes two more ingredients: a prior, to multiply by, and a
+normalizing constant, to divide by. That is exactly Bayes' theorem, and the
+result is the posterior of Chapter~\ref{ch:05}. Ronald Fisher coined the
+word ``likelihood'' precisely to keep people from confusing it with
+probability.
+\end{whybox}
+
+One more consequence of the definition is worth stating, because it
+surprises people. Suppose instead of deciding in advance to flip ten times,
+you had decided to flip until the third tail, and the third tail happened to
+arrive on flip ten (after seven heads). The probability of that outcome is
+$\binom{9}{7}\theta^7(1-\theta)^3$: the last flip must be a tail, and the
+other two tails can fall anywhere among the first nine. The constant
+differs, but as a function of $\theta$ the curve has exactly the same
+shape as before. Any method that looks only at the likelihood, as
+everything in this chapter does, will reach the same conclusion about
+$\theta$ whichever way you planned the experiment. This idea, that the data
+speak about $\bm\theta$ only through the shape of $L(\bm\theta)$, is called
+the \emph{likelihood principle}. Not every statistical method obeys it
+(whether it should is an old debate), but it is a useful lens: the
+likelihood is the data's testimony, summarized.
+
+\begin{keyidea}
+The likelihood is the probability of the observed data, read as a function
+of the parameters. It ranks parameter values by how well they explain the
+data, but it is not itself a probability distribution over them.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Maximum likelihood}\label{sec:ch06-mle}
+
+If the likelihood ranks parameter values, the simplest possible estimator
+picks the winner.
+
+\begin{definition}{Maximum likelihood estimate}{ch06-mle}
+The \emph{maximum likelihood estimate} (MLE) is the parameter value that
+makes the observed data most probable:
+\[
+  \hat{\bm\theta}_{\text{MLE}} = \argmax_{\bm\theta}\, L(\bm\theta)
+  = \argmax_{\bm\theta}\, \ell(\bm\theta),
+  \qquad \ell(\bm\theta) = \log L(\bm\theta) .
+\]
+\end{definition}
+
+The hat on $\hat{\bm\theta}$ marks an \emph{estimate}: a number computed
+from data, as opposed to the true but unknown $\bm\theta$. And the second
+form, maximizing the log, is how it's done in practice. For i.i.d.\ data
+the log turns the product~\eqref{eq:ch06-iid-lik} into a sum:
+\begin{equation}\label{eq:ch06-loglik}
+  \ell(\bm\theta) = \sum_{n=1}^{N} \log p(x_n \given \bm\theta),
+\end{equation}
+using $\log(ab) = \log a + \log b$ once for every factor.
+
+\begin{whybox}{Why maximize the log instead of the likelihood itself? Doesn't that change the answer?}
+It doesn't change the answer, because $\log$ is strictly increasing: if
+$L(\bm\theta_1) > L(\bm\theta_2)$ then $\log L(\bm\theta_1) > \log
+L(\bm\theta_2)$. Whatever $\bm\theta$ gives the largest $L$ also gives the
+largest $\log L$. (The maximum \emph{value} changes; its \emph{location}
+does not.) And there are three good reasons to switch.
+
+\emph{Sums are easier than products.} Differentiating a product of a
+thousand factors needs the product rule a thousand times; differentiating a
+sum just differentiates each term.
+
+\emph{Computers can't store tiny products.} Each factor is a probability,
+often much less than one, so the product shrinks exponentially with $N$.
+A thousand fair coin flips have probability $0.5^{1000} \approx 9 \times
+10^{-302}$, close to the smallest number a standard 64-bit float can
+represent, and beyond about $1{,}074$ flips the product is rounded to
+exactly zero. A model with a million training examples would have
+likelihood zero for every parameter value. The log-likelihood, $-1000 \log
+2 \approx -693$ for those thousand flips, is a perfectly ordinary number.
+
+\emph{The pieces become meaningful.} Each term $-\log p(x_n \given
+\bm\theta)$ is the ``surprise'' of one data point, and the total is
+additive across examples, just like a training loss averaged over a
+dataset. Chapter~\ref{ch:07} builds information theory on exactly these
+terms.
+\end{whybox}
+
+\subsection{The coin}
+
+Let's find the MLE for a coin with $k$ heads in $N$ flips. Dropping the
+constant $\binom{N}{k}$ (its log is an additive constant, which doesn't
+move the maximum),
+\[
+  \ell(\theta) = k \log\theta + (N - k)\log(1 - \theta), \qquad 0 < \theta < 1 .
+\]
+At a maximum of a smooth function the slope is zero (\seevol{2}{Chapter 1}).
+Differentiating, with $\frac{d}{d\theta}\log(1-\theta) = -\frac{1}{1-\theta}$
+by the chain rule,
+\[
+  \ell'(\theta) = \frac{k}{\theta} - \frac{N - k}{1 - \theta} = 0
+  \;\Longleftrightarrow\; k(1 - \theta) = (N - k)\theta
+  \;\Longleftrightarrow\; k = N\theta,
+\]
+where we multiplied both sides by $\theta(1-\theta) > 0$ and then expanded:
+$k - k\theta = N\theta - k\theta$. So
+\begin{equation}\label{eq:ch06-bern-mle}
+  \hat\theta_{\text{MLE}} = \frac{k}{N}.
+\end{equation}
+Is it a maximum rather than a minimum? The second derivative is
+$\ell''(\theta) = -k/\theta^2 - (N-k)/(1-\theta)^2$, which is negative
+everywhere, so $\ell$ is concave (an upside-down bowl) and the single
+point where its slope vanishes is its peak (\seevol{2}{Chapter 4}).
+
+The answer is the one you'd have guessed: the fraction of heads. That's
+reassuring rather than disappointing. A principle that disagreed with
+common sense in the simplest case would be hard to trust in the cases where
+common sense has nothing to say, like choosing a billion weights. For the
+ten flips, $\hat\theta = 0.7$, the peak in
+Figure~\ref{fig:ch06-flip-table}c.
+
+\begin{example}{The button, by maximum likelihood}{ch06-button-mle}
+In Example~\ref{ex:ch03-button} a new button on a website got $k = 12$
+clicks in $N = 100$ visits. Each visit is a Bernoulli trial with unknown
+click-through rate $\theta$. The log-likelihood is $\ell(\theta) = 12\log
+\theta + 88\log(1-\theta)$ and the MLE is $\hat\theta = 12/100 = 0.12$.
+Check by comparing with a neighbour: $\ell(0.12) = 12\log 0.12 + 88\log
+0.88 \approx -25.44 - 11.25 = -36.69$, while $\ell(0.10) \approx -27.63 -
+9.27 = -36.90$. The difference, $0.21$, means the data are $e^{0.21}
+\approx 1.2$ times more probable at $0.12$ than at $0.10$. That is not much,
+a first hint that 100 visits don't pin $\theta$ down very tightly.
+Section~\ref{sec:ch06-fisher} will turn that hint into an error bar.
+\end{example}
+
+Exactly the same reasoning works for a die, or for any categorical variable
+with $K$ outcomes and probabilities $\bm\theta = (\theta_1, \dots,
+\theta_K)$. If outcome $j$ occurred $N_j$ times, the log-likelihood is
+$\sum_j N_j \log\theta_j$, and the answer is again the observed fraction,
+$\hat\theta_j = N_j/N$. The one new wrinkle is that the $\theta_j$ must sum
+to one, so we can't set each derivative to zero independently. A Lagrange
+multiplier (\seevol{2}{Chapter 6}) handles the constraint: setting the
+derivative of $\sum_j N_j\log\theta_j - \lambda(\sum_j\theta_j - 1)$ to zero
+gives $N_j/\theta_j = \lambda$, so $\theta_j = N_j/\lambda$, and summing over
+$j$ forces $\lambda = N$. Notice what the categorical negative
+log-likelihood looks like per example: $-\log\theta_{y_n}$, minus the log
+of the probability the model gave to the class that actually occurred. That
+is the \emph{cross-entropy loss} that trains every image classifier and
+every language model, and Chapter~\ref{ch:07} will explain where its name
+comes from.
+
+\begin{history}{Ronald Fisher and the method of maximum likelihood (1912--1922)}
+Ronald Aylmer Fisher was just finishing his studies at Cambridge when he
+published, in 1912, a short paper proposing to fit frequency curves by choosing the
+parameters that make the observed sample most probable. Over the next
+decade, much of it spent analysing crop experiments at the Rothamsted
+agricultural research station, he developed the idea into a theory. His
+1922 paper ``On the mathematical foundations of theoretical statistics''
+gave the method its name, introduced the vocabulary statisticians still use
+for judging estimators (\emph{consistency}, \emph{efficiency},
+\emph{sufficiency}), and insisted on a sharp distinction between
+\emph{likelihood} and \emph{probability}, because he rejected the use of
+prior probabilities for parameters that Bayes and Laplace had relied on.
+The idea had forerunners (Gauss had justified least squares in 1809 by a
+maximum-probability argument, as Chapter~\ref{ch:04} recounted), but it
+was Fisher who made maximum likelihood a general method with a theory of
+how good it is. He also founded much of experimental design and was a
+major figure in population genetics; his views on eugenics, common among
+scientists of his era, have since been widely repudiated.
+\end{history}
+
+\subsection{The Gaussian}
+
+Now a continuous example with two parameters. Figure~\ref{fig:ch06-gauss-fit}a
+shows ten measurements of some quantity (synthetic, for illustration):
+\[
+  4.1,\ 4.8,\ 5.3,\ 5.6,\ 6.0,\ 6.2,\ 6.6,\ 7.1,\ 7.5,\ 8.4 .
+\]
+We model them as i.i.d.\ draws from $\mathcal{N}(\mu, \sigma^2)$ and want
+both parameters. For continuous data the likelihood is the product of the
+\emph{densities} at the observed points, the heights of the thin vertical
+lines in panel (a).\gotchanote{A density can exceed 1, so a likelihood
+built from densities can too. That's fine: only comparisons between
+parameter values matter.} Three candidate Gaussians are drawn. One is
+centred too far left, and several data points sit out in its thin tail
+where its density is tiny. One is too wide, so it spreads its probability
+over values that never occurred and has little left for the ones that did.
+The third makes the data most probable.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_gauss_fit.pdf}
+  \caption{Fitting a Gaussian by maximum likelihood to ten synthetic
+  measurements (black ticks). (a) Three candidates and their
+  log-likelihoods $\ell$; the thin vertical lines show the MLE's density at
+  each point, and $L$ is their product. (b) The log-likelihood over the
+  $(\mu, \sigma)$ plane, darker meaning higher, with the three candidates
+  marked. Notice that the peak is a single, well-defined summit, and that
+  the contours are steeper on the small-$\sigma$ side: claiming too little
+  noise is punished harder than claiming too much.}
+  \label{fig:ch06-gauss-fit}
+\end{figure}
+
+To find the third one exactly, write the log of the Gaussian density,
+$\log\mathcal{N}(x \given \mu, \sigma^2) = -\frac12\log(2\pi\sigma^2) -
+\frac{(x-\mu)^2}{2\sigma^2}$, and sum over the data:
+\begin{equation}\label{eq:ch06-gauss-ll}
+  \ell(\mu, \sigma^2) = -\frac{N}{2}\log(2\pi\sigma^2)
+  - \frac{1}{2\sigma^2}\sum_{n=1}^{N}(x_n - \mu)^2 .
+\end{equation}
+Panel (b) draws this surface. Its summit is where both partial derivatives
+vanish (\seevol{2}{Chapter 2}). For $\mu$, only the sum depends on $\mu$,
+and $\frac{\partial}{\partial\mu}(x_n - \mu)^2 = -2(x_n - \mu)$:
+\begin{align*}
+  \frac{\partial\ell}{\partial\mu} = \frac{1}{\sigma^2}\sum_{n=1}^{N}(x_n - \mu) = 0
+  \;&\Longleftrightarrow\; \sum_{n=1}^{N} x_n = N\mu \\
+  \;&\Longleftrightarrow\; \hat\mu = \frac1N\sum_{n=1}^{N} x_n = \bar{x} .
+\end{align*}
+The MLE of the mean is the sample mean, whatever $\sigma$ is. For the
+variance, treat $v = \sigma^2$ as the variable, so that the first term is
+$-\frac N2\log(2\pi v)$ with derivative $-\frac{N}{2v}$, and the second is
+$-\frac{1}{2v}\sum_n(x_n-\mu)^2$ with derivative $+\frac{1}{2v^2}\sum_n(x_n-\mu)^2$:
+\[
+  \frac{\partial\ell}{\partial v} = -\frac{N}{2v} + \frac{1}{2v^2}\sum_{n=1}^{N}(x_n - \mu)^2 = 0
+  \quad\Longleftrightarrow\quad
+  v = \frac1N\sum_{n=1}^{N}(x_n - \mu)^2 ,
+\]
+after multiplying through by $2v^2/N$. Plugging in $\hat\mu$ for $\mu$,
+\begin{equation}\label{eq:ch06-gauss-mle}
+  \hat\mu = \bar{x}, \qquad
+  \hat\sigma^2 = \frac1N\sum_{n=1}^{N}(x_n - \bar{x})^2 .
+\end{equation}
+This critical point is the only one, and $\ell \to -\infty$ as $\sigma
+\to 0$ or $\sigma \to \infty$ or $\abs{\mu} \to \infty$, so it is the global
+maximum. For our ten points, $\hat\mu = 6.16$ and $\hat\sigma^2 = 1.506$, so
+$\hat\sigma \approx 1.23$. The fitted Gaussian has the data's own mean and
+the data's own spread. Section~\ref{sec:ch06-bias} will find a small flaw in
+that $\frac1N$.
+
+In real systems nobody solves for the maximum by hand; they let gradient
+descent find it. The listing below minimizes the negative log-likelihood of
+our ten points with plain gradient descent, starting far from the answer.
+It parametrizes the spread by $\log\sigma$ rather than $\sigma$, a standard
+trick that keeps $\sigma = e^{\log\sigma}$ positive without any constraint.
+
+\begin{lstlisting}
+import numpy as np
+
+x = np.array([4.1, 4.8, 5.3, 5.6, 6.0,
+              6.2, 6.6, 7.1, 7.5, 8.4])
+N = len(x)
+
+def nll(mu, log_s):           # negative log-likelihood
+    s2 = np.exp(2 * log_s)
+    sq = ((x - mu) ** 2).sum()
+    return 0.5 * N * np.log(2 * np.pi * s2) + sq / (2 * s2)
+
+mu, log_s, eta = 0.0, 0.0, 0.01   # far-off start; step size
+for step in range(5000):
+    s2 = np.exp(2 * log_s)
+    g_mu = -(x - mu).sum() / s2             # d nll / d mu
+    g_ls = N - ((x - mu) ** 2).sum() / s2   # d nll / d log_s
+    mu, log_s = mu - eta * g_mu, log_s - eta * g_ls
+
+print("gradient descent:", np.round([mu, np.exp(log_s)], 4))
+print("closed form:     ", np.round([x.mean(), x.std()], 4))
+print("final nll:", round(nll(mu, log_s), 2))
+\end{lstlisting}
+
+Both lines print $\mu = 6.16$ and $\sigma = 1.2274$, and the final
+negative log-likelihood is $16.24$, matching the ``$\ell = -16.2$'' in
+Figure~\ref{fig:ch06-gauss-fit}a. (NumPy's \texttt{x.std()} divides by $N$
+by default, so it computes the MLE.) Replace the two-parameter Gaussian with
+a network that outputs $\mu$ for each input, and this loop is, in essence,
+how regression networks are trained.
+
+\subsection{When calculus fails: the tanks}
+
+\marginfig{ch06_tank_lik.pdf}{Likelihood of the five serial numbers as a
+function of the total $N$: zero below the largest serial, then falling.
+The peak is at the cliff edge.}
+Back to the tanks. The model says the $k = 5$ serial numbers are a random
+subset of $\{1, \dots, N\}$, every subset of size $k$ equally likely. There
+are $\binom{N}{k}$ such subsets, so the probability of the particular one we
+saw is
+\[
+  L(N) = \begin{cases} 1\big/\binom{N}{k} & \text{if } N \geq m, \\ 0 & \text{if } N < m, \end{cases}
+\]
+where $m = 245$ is the largest serial number observed. If $N < m$, tank
+$245$ couldn't exist, so the data are impossible. Once $N \geq m$, the
+likelihood \emph{falls} as $N$ grows, because $\binom{N}{k}$ grows: a
+bigger factory spreads its probability over more possible subsets. The
+likelihood (in the margin) is a cliff. Its maximum is at the edge, and no
+derivative is zero there; we found it by looking, not by calculus. So
+\[
+  \hat N_{\text{MLE}} = m = 245.
+\]
+This is the ``obvious'' answer, and it is guaranteed to be too small: the
+largest serial you happen to capture can equal $N$ but can never exceed it.
+Section~\ref{sec:ch06-bias} measures how much too small, and fixes it.
+
+\subsection{One equation for the whole zoo}
+
+The coin's MLE matched the fraction of heads; the Gaussian's matched the
+data's mean and spread. That is not a coincidence. In
+Chapter~\ref{ch:03} we wrote most of the zoo in exponential-family form,
+$p(x \given \bm\eta) = h(x)\exp\big(\bm\eta\T\vect{T}(x) - A(\bm\eta)\big)$,
+with natural parameter $\bm\eta$, sufficient statistic $\vect{T}(x)$ and
+log-normalizer $A$, and we showed that $\nabla A(\bm\eta) =
+\E[\vect{T}(x)]$. For i.i.d.\ data the log-likelihood is
+\[
+  \ell(\bm\eta) = \sum_{n=1}^{N}\log h(x_n) + \bm\eta\T\sum_{n=1}^{N}\vect{T}(x_n) - N A(\bm\eta).
+\]
+Setting its gradient to zero (the gradient of $\bm\eta\T\vect{c}$ is
+$\vect{c}$) gives $\sum_n\vect{T}(x_n) - N\nabla A(\bm\eta) = \vect{0}$,
+that is,
+\begin{equation}\label{eq:ch06-moment-match}
+  \underbrace{\E_{\hat{\bm\eta}}[\vect{T}(x)]}_{\text{what the model expects}}
+  = \underbrace{\frac1N\sum_{n=1}^{N}\vect{T}(x_n)}_{\text{what the data show}} .
+\end{equation}
+Maximum likelihood in an exponential family is \emph{moment matching}:
+tune the parameters until the model's average sufficient statistic equals
+the data's. For the Bernoulli, $T(x) = x$, so the model's mean $\theta$
+must equal the fraction of ones. For the Gaussian, $\vect{T}(x) = (x,
+x^2)$, so the model must reproduce the sample mean and the sample mean of
+$x^2$, which is exactly~\eqref{eq:ch06-gauss-mle}. For the Poisson, the
+rate $\lambda$ must equal the average count. And since $A$ is convex,
+$\ell$ is concave, so this one equation has at most one solution and it is
+the global maximum.
+
+Finally, a property that makes the MLE pleasant to work with. Suppose we had
+parametrized the coin by its log-odds $\eta = \log\frac{\theta}{1-\theta}$
+instead of $\theta$. The likelihood assigns a number to each \emph{coin},
+not to each label for the coin, so the best coin is the same whatever we
+call it: $\hat\eta = \log\frac{\hat\theta}{1-\hat\theta}$. In general, if
+$\bm\phi = g(\bm\theta)$ for a one-to-one function $g$, then
+$\hat{\bm\phi}_{\text{MLE}} = g(\hat{\bm\theta}_{\text{MLE}})$. This is
+called the \emph{invariance} of the MLE. It's why the listing above, which
+optimized $\log\sigma$, landed on $\log\hat\sigma$, and why the MLE of the
+standard deviation is simply $\hat\sigma = \sqrt{\hat\sigma^2}$. Hold on to
+this property; MAP estimation will lack it.
+
+% ------------------------------------------------------------
+\section{Every loss is a likelihood in disguise}\label{sec:ch06-losses}
+
+So far the data were single numbers. Supervised learning has pairs: an
+input $\vect{x}$ and a target $y$. We don't want the distribution of $y$
+alone; we want $p(y \given \vect{x})$, how the target depends on the input.
+The recipe extends without fuss: choose a model for $p(y \given \vect{x},
+\bm\theta)$, then maximize the \emph{conditional} likelihood
+\[
+  \ell(\bm\theta) = \sum_{n=1}^{N}\log p(y_n \given \vect{x}_n, \bm\theta).
+\]
+(We treat the inputs as given and model only how targets depend on them.)
+What comes out is something you've met before.
+
+\subsection{Gaussian noise gives squared error}
+
+Here is the simplest story for a regression target. The truth is a straight
+line, but each measurement is jittered by independent Gaussian noise:
+\begin{equation}\label{eq:ch06-linreg-model}
+  y = wx + b + \varepsilon, \qquad \varepsilon \sim \mathcal{N}(0, \sigma^2) .
+\end{equation}
+Adding the constant $wx + b$ to a Gaussian just shifts its mean
+(Chapter~\ref{ch:04}), so the model says $p(y \given x, w, b) =
+\mathcal{N}(y \given wx + b, \sigma^2)$: for each input there is a little
+Gaussian bump of possible targets, centred on the line.
+Figure~\ref{fig:ch06-regression-noise} draws three of the bumps.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_regression_noise.pdf}
+  \caption{The probabilistic view of fitting a line (synthetic data). At
+  every input $x$ the model places a Gaussian over the target $y$, centred
+  on the line; three of these bumps are drawn sideways. A data point's
+  likelihood is the height of its bump at the observed $y$, which is high
+  when its residual (grey segment) is short. Notice that every bump has the
+  same width: the model assumes the noise level doesn't depend on $x$.}
+  \label{fig:ch06-regression-noise}
+\end{figure}
+
+The log-likelihood of the whole dataset, written with $\hat{y}_n = wx_n +
+b$ for the line's prediction, is
+\begin{align}
+  \ell(w, b, \sigma^2) &= \sum_{n=1}^{N}\log\mathcal{N}(y_n \given \hat y_n, \sigma^2) \notag\\
+  &= -\frac{N}{2}\log(2\pi\sigma^2) - \frac{1}{2\sigma^2}\sum_{n=1}^{N}(y_n - \hat y_n)^2 .
+  \label{eq:ch06-linreg-ll}
+\end{align}
+Now look at what depends on $w$ and $b$. The first term doesn't. The
+second is a negative constant times the sum of squared residuals. So
+\begin{equation}\label{eq:ch06-mle-ls}
+  \argmax_{w, b}\ \ell(w, b, \sigma^2) = \argmin_{w, b}\ \sum_{n=1}^{N}(y_n - \hat y_n)^2 .
+\end{equation}
+Maximum likelihood under Gaussian noise \emph{is} least squares. The
+squared-error loss, which Gauss and Legendre used on planets two centuries
+ago and which you met as projection onto a column space in
+\seevol{1}{Chapter 4}, is the negative log-likelihood of a Gaussian, with
+the constants stripped off.
+
+\begin{whybox}{Where did $\sigma^2$ go? Don't we need to know the noise level to find the line?}
+No, and the reason is worth seeing. In~\eqref{eq:ch06-linreg-ll}, $\sigma^2$
+appears in two places: an additive term that doesn't involve $w$ or $b$,
+and the positive factor $\frac{1}{2\sigma^2}$ multiplying the sum of
+squares. Multiplying a function by a positive constant stretches it
+vertically but doesn't move its minimum. So whatever the noise level,
+the best line is the same: a noisier world should make us less sure of
+the line, not change our mind about where it is. Once we have the line,
+we can estimate $\sigma^2$ too. The derivative with respect to $\sigma^2$
+is identical in form to the Gaussian case of Section~\ref{sec:ch06-mle},
+with residuals in place of deviations from the mean, so $\hat\sigma^2 =
+\frac1N\sum_n(y_n - \hat y_n)^2$: the mean squared residual.
+\end{whybox}
+
+Finding the line itself is a short calculus exercise. Let's do it once by
+hand on a tiny dataset, so the formula has numbers attached.
+
+\begin{example}{A line through five points}{ch06-line}
+Take $x = (0, 1, 2, 3, 4)$ and $y = (1.1, 1.9, 3.2, 3.8, 5.0)$. To minimize
+$S(w, b) = \sum_n(y_n - wx_n - b)^2$, set both partial derivatives to zero.
+From $\partial S/\partial b = -2\sum_n(y_n - wx_n - b) = 0$ we get $b =
+\bar y - w\bar x$: the line passes through the point of means. Substituting
+that into $\partial S/\partial w = -2\sum_n x_n(y_n - wx_n - b) = 0$ gives
+$\sum_n x_n\big[(y_n - \bar y) - w(x_n - \bar x)\big] = 0$. We may replace
+the leading $x_n$ by $x_n - \bar x$, because $\bar x\sum_n(y_n - \bar y)$
+and $\bar x\sum_n(x_n - \bar x)$ are both zero, and solving for $w$ gives
+the familiar formula
+\[
+  \hat w = \frac{\sum_n (x_n - \bar x)(y_n - \bar y)}{\sum_n (x_n - \bar x)^2}.
+\]
+(Exercise~\ref{exr:ch06-ridge} does the general matrix version.) Here
+$\bar x = 2$ and $\bar y = 3$. The deviations are $x_n - \bar x = (-2, -1,
+0, 1, 2)$ and $y_n - \bar y = (-1.9, -1.1, 0.2, 0.8, 2.0)$, so the
+numerator is $3.8 + 1.1 + 0 + 0.8 + 4.0 = 9.7$ and the denominator is $4 +
+1 + 0 + 1 + 4 = 10$. Hence $\hat w = 0.97$ and $\hat b = 3 - 0.97 \times 2
+= 1.06$. The residuals are $(0.04, -0.13, 0.20, -0.17, 0.06)$, their
+squares sum to $0.091$, and the MLE of the noise variance is $\hat\sigma^2 =
+0.091/5 = 0.0182$, a noise standard deviation of about $0.13$.
+\end{example}
+
+\subsection{Other noise, other losses}
+
+The argument never used anything special about the Gaussian except the
+shape of its log. Change the noise model and you change the loss. Suppose
+the noise follows the Laplace distribution of Chapter~\ref{ch:04},
+$p(\varepsilon) = \frac{1}{2s}e^{-\abs{\varepsilon}/s}$, whose tails are
+much heavier. Then $-\log p(y_n \given \hat y_n) = \abs{y_n - \hat y_n}/s +
+\log 2s$, and maximum likelihood minimizes the sum of \emph{absolute}
+residuals instead of squared ones. Figure~\ref{fig:ch06-robust} shows why
+anyone would want that. Two wild outliers drag the least-squares line far
+off course, because squared error charges a residual of 5 twenty-five times
+as much as a residual of 1. The Laplace model expects the occasional big
+miss and charges it only five times as much, so the line stays with the
+bulk of the data. (For a model with only an intercept, this loss gives the
+median instead of the mean, as Chapter~\ref{ch:02} found.)
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_robust.pdf}
+  \caption{The noise model chooses the loss (synthetic data with two
+  outliers, in gold). (a) Maximum likelihood under Gaussian noise
+  (least squares, blue) is dragged towards the outliers; under Laplace noise
+  (least absolute deviations, coral) it follows the other sixteen points.
+  (b) The two noise densities, both with variance 1. (c) Their negative
+  logs, shifted to start at zero: these \emph{are} the losses. Notice how
+  the parabola keeps climbing steeply while the V grows only linearly, so
+  a large residual costs far more under the Gaussian.}
+  \label{fig:ch06-robust}
+\end{widefigure}
+
+\begin{keyidea}
+Choosing a loss function is choosing a noise model. Squared error assumes
+Gaussian noise, absolute error assumes Laplace noise, cross-entropy assumes
+a categorical outcome, and training by minimizing the loss is maximum
+likelihood.
+\end{keyidea}
+
+The same move produces the standard classification loss. If $y \in \{0,
+1\}$ and the model outputs a probability $\hat p = P(y = 1 \given
+\vect{x})$, then $y$ is a Bernoulli variable and $\log p(y \given \vect{x})
+= y\log\hat p + (1 - y)\log(1 - \hat p)$. Its negative is the \emph{binary
+cross-entropy}, the loss behind logistic regression (\seevol{4}{Chapter
+4}). For $K$ classes, the categorical gives the cross-entropy we met a few
+pages ago. And for counts, a Poisson model gives the ``Poisson loss''
+$\hat\lambda - y\log\hat\lambda$. Each of these is a negative log-likelihood; all
+that changes from one to the next is the story we tell about how the
+targets were generated.
+
+\begin{inpractice}
+Open the loss-function section of the PyTorch documentation and you'll
+find this chapter in disguise. \texttt{MSELoss} is the Gaussian negative
+log-likelihood with $\sigma$ fixed; \texttt{L1Loss} is the Laplace;
+\texttt{BCEWithLogitsLoss} and \texttt{CrossEntropyLoss} are the
+Bernoulli and categorical; \texttt{PoissonNLLLoss} and
+\texttt{GaussianNLLLoss} (which also lets the network predict $\sigma^2$
+for each input) say so in their names. When a model's errors look nothing
+like the assumed noise, say heavy-tailed or with a spread that grows with
+the input, switching the loss is often a better fix than switching the
+architecture. Pretraining a large language model is maximum likelihood on
+a vast scale: the loss is the categorical negative log-likelihood of each
+next token (\seevol{8}{Chapter 2}).
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{MAP: letting the prior vote}\label{sec:ch06-map}
+
+Maximum likelihood has an embarrassing failure mode. Flip a coin three
+times and see three heads. The MLE is $\hat\theta = 3/3 = 1$: the coin will
+never, ever land tails. Nobody believes that. We know coins, and three
+flips isn't nearly enough to overturn what we know. With small data, the
+MLE takes every accident in the sample at face value.
+
+The same failure, scaled up, is called \emph{overfitting}. A model with
+many parameters and little data will find parameter values that explain
+the training set's accidents perfectly and generalize badly
+(\seevol{4}{Chapter 3}). The fix, in both cases, is to let prior knowledge
+push back.
+
+\subsection{The most probable parameter}
+
+Chapter~\ref{ch:05} combined the likelihood with a prior $p(\bm\theta)$ to
+get the posterior,
+\[
+  p(\bm\theta \given \mathcal{D}) = \frac{p(\mathcal{D} \given \bm\theta)\,p(\bm\theta)}{p(\mathcal{D})} .
+\]
+The full posterior is the complete answer, but if we must report one
+number, a natural choice is its peak, the single most probable parameter
+value.
+
+\begin{definition}{Maximum a posteriori estimate}{ch06-map}
+The \emph{maximum a posteriori} (MAP) estimate is the mode of the
+posterior:
+\begin{align}
+  \hat{\bm\theta}_{\text{MAP}} &= \argmax_{\bm\theta}\ p(\bm\theta \given \mathcal{D}) \notag\\
+  &= \argmax_{\bm\theta}\ \Big[\,\underbrace{\log p(\mathcal{D} \given \bm\theta)}_{\text{log-likelihood}}
+  + \underbrace{\log p(\bm\theta)}_{\text{log-prior}}\,\Big] . \label{eq:ch06-map}
+\end{align}
+\end{definition}
+
+The second form takes the log of the posterior (allowed, since $\log$ is
+increasing, exactly as for the MLE) and splits it with $\log(ab/c) = \log a
++ \log b - \log c$. The evidence $p(\mathcal{D})$ became $-\log
+p(\mathcal{D})$, a constant that doesn't depend on $\bm\theta$, and
+vanished from the $\argmax$. That's a big practical win: the evidence is an
+integral over all parameter values, usually the hardest part of Bayesian
+inference, and MAP never needs it. MAP is the MLE with one extra term, and
+the term's job is to vote for parameter values the prior finds plausible.
+With a flat prior, $\log p(\bm\theta)$ is constant and MAP is just the MLE.
+
+For the coin with prior $\mathrm{Beta}(a, b)$, the log-posterior is, up to
+constants,
+\[
+  (k + a - 1)\log\theta + (N - k + b - 1)\log(1 - \theta),
+\]
+which has exactly the form of the coin's log-likelihood with $k$ replaced
+by $k + a - 1$ and $N$ by $N + a + b - 2$. So we can read off the answer
+from~\eqref{eq:ch06-bern-mle} without differentiating again:
+\begin{equation}\label{eq:ch06-beta-map}
+  \hat\theta_{\text{MAP}} = \frac{k + a - 1}{N + a + b - 2}
+  \qquad (a, b > 1).
+\end{equation}
+The prior acts like $a - 1$ extra heads and $b - 1$ extra tails, added to
+the real counts. With $\mathrm{Beta}(2, 2)$, a gentle prior that leans
+towards fairness, the estimate is $(k+1)/(N+2)$: add one pretend head and
+one pretend tail.\sidenote{Under the uniform prior $\mathrm{Beta}(1, 1)$
+the \emph{posterior mean} is also $(k+1)/(N+2)$, Laplace's rule of
+succession from Chapter~\ref{ch:03}. Same formula, different prior,
+different summary.} Three heads in three flips now gives $4/5 = 0.8$:
+heads-leaning, but tails remain possible. This is \emph{add-one} or
+\emph{Laplace smoothing}, the standard fix for zero counts in spam filters
+and $n$-gram language models (\seevol{7}{Chapter 2}).
+
+\begin{example}{The button, by MAP}{ch06-button-map}
+The prior in Example~\ref{ex:ch03-button} was $\mathrm{Beta}(3, 57)$, and
+the button got 12 clicks in 100 visits. By~\eqref{eq:ch06-beta-map},
+\[
+  \hat\theta_{\text{MAP}} = \frac{12 + 3 - 1}{100 + 3 + 57 - 2} = \frac{14}{158} \approx 0.089 .
+\]
+Compare: the MLE is $0.12$ and the posterior mean is $15/160 \approx
+0.094$. The MAP estimate sits between the prior's belief ($\approx 0.05$)
+and the data, pulled towards the prior by its 60 pseudo-visits of
+evidence. The mode is a little below the mean because this posterior,
+$\mathrm{Beta}(15, 145)$, is skewed to the right.
+\end{example}
+
+Figure~\ref{fig:ch06-estimates-vs-n} watches the estimators as simulated
+flips of a coin with $\theta = 0.3$ arrive. The MLE starts at $1$ (the
+first two flips were heads) and lurches around for a while. The MAP
+estimates start near $\frac12$, where their priors put them, and move more
+calmly, the stronger $\mathrm{Beta}(10, 10)$ prior most calmly of all. As
+data accumulate, the real counts swamp the handful of pretend ones and all
+three estimates converge on the truth.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_estimates_vs_n.pdf}
+  \caption{Three estimates of a coin's bias as 200 simulated flips (true
+  $\theta = 0.3$) arrive one at a time; the horizontal axis is
+  logarithmic. Notice the MLE's wild early swings (it declares the coin
+  always lands heads after two flips), how the priors damp them, and how
+  the prior's influence fades as $N$ grows.}
+  \label{fig:ch06-estimates-vs-n}
+\end{figure}
+
+\subsection{A Gaussian prior is weight decay}
+
+Now the connection that makes MAP central to machine learning. Go back to
+regression, but with many weights: the prediction is $\hat y_n =
+\vect{w}\T\vect{x}_n$, with $\vect{w} \in \R^{D}$ and each input
+$\vect{x}_n \in \R^{D}$ (a constant feature $1$ can play the role of the
+bias). Keep the Gaussian noise. As a prior, say that each weight is
+probably small: the $w_d$ are independent, each $\mathcal{N}(0, \tau^2)$.
+Then
+\begin{align*}
+  \log p(\vect{w}) = \sum_{d=1}^{D}\log\mathcal{N}(w_d \given 0, \tau^2)
+  &= -\frac{1}{2\tau^2}\sum_{d=1}^{D} w_d^2 + \text{const} \\
+  &= -\frac{1}{2\tau^2}\norm{\vect{w}}^2 + \text{const}.
+\end{align*}
+Add the log-likelihood~\eqref{eq:ch06-linreg-ll}, flip the sign to turn the
+maximization into a minimization, and multiply through by the positive
+constant $2\sigma^2$ (which doesn't move the minimum):
+\begin{equation}\label{eq:ch06-ridge}
+  \hat{\vect{w}}_{\text{MAP}} = \argmin_{\vect{w}}\
+  \Big[\sum_{n=1}^{N}(y_n - \vect{w}\T\vect{x}_n)^2 + \lambda\norm{\vect{w}}^2\Big],
+  \qquad \lambda = \frac{\sigma^2}{\tau^2} .
+\end{equation}
+This is \emph{ridge regression}, or squared-error loss plus an \emph{L2
+penalty}. In neural-network training the same penalty is called
+\emph{weight decay}, because its gradient $2\lambda\vect{w}$ pulls every
+weight towards zero at each step. And now the penalty strength $\lambda$
+has a meaning: it is the ratio of the noise variance to the prior variance.
+Noisy data (large $\sigma^2$) or a confident prior (small $\tau^2$) means
+trust the prior more; clean data or a vague prior means trust the data.
+Exercise~\ref{exr:ch06-ridge} solves~\eqref{eq:ch06-ridge} in closed form:
+$\hat{\vect{w}} = (\mat{X}\T\mat{X} + \lambda\mat{I})^{-1}\mat{X}\T\vect{y}$,
+where $\mat{X} \in \R^{N\times D}$ stacks the inputs as rows.
+
+\begin{intuition}
+Think of the two terms in~\eqref{eq:ch06-ridge} as two springs attached to
+the weight vector. The data term pulls it towards the least-squares
+solution; the prior term pulls it towards the origin. The MAP estimate is
+where the forces balance. In Figure~\ref{fig:ch06-map-ridge}a, with a
+single weight, the data's bowl and the penalty's bowl add up to a bowl
+whose bottom lies between theirs. In panel (b), with two weights, the
+data's contours are long thin ellipses (the two inputs are correlated, so
+the data can't tell the weights apart along one direction) and the prior's
+are circles. The MAP estimate sits where an ellipse just touches a circle,
+and as $\lambda$ grows it slides along the green path from the MLE to the
+origin. It moves furthest along the direction the data are least sure
+about.
+\end{intuition}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_map_ridge.pdf}
+  \caption{MAP estimation with a Gaussian prior is ridge regression. (a)
+  One weight: the negative log-likelihood (blue) and the negative log-prior
+  (gold) add to the negative log-posterior (green), whose minimum is pulled
+  from the MLE towards zero. (b) Two weights, fitted to eight synthetic
+  points with strongly correlated inputs. Blue: contours of the squared
+  error; gold: contours of $\norm{\vect{w}}^2$; green: the MAP estimate for
+  every $\lambda$ from $0$ to $\infty$. Notice that at the marked MAP point
+  the blue and gold contours are tangent, and that the path first moves
+  along the ellipses' long axis, the direction the data constrain least.}
+  \label{fig:ch06-map-ridge}
+\end{widefigure}
+
+Other priors give other penalties. A Laplace prior on each weight,
+$p(w_d) \propto e^{-\abs{w_d}/s}$, contributes $\frac1s\sum_d\abs{w_d}$, the
+\emph{L1 penalty} of the \emph{lasso}. Its sharp corner at zero tends to set
+some weights exactly to zero, which makes it a tool for selecting features;
+\seevol{4}{Chapter 3} explains the geometry. The pattern is the mirror
+image of Section~\ref{sec:ch06-losses}: there, the noise model chose the
+loss; here, the prior chooses the regularizer.
+
+\begin{keyidea}
+MAP is maximum likelihood plus a log-prior term. A Gaussian prior on the
+weights is an L2 penalty (weight decay), a Laplace prior is an L1 penalty,
+and the penalty strength is the ratio of noise variance to prior variance.
+\end{keyidea}
+
+\subsection{What MAP gives up}
+
+MAP is a convenient compromise, but it is a compromise. It reports the
+peak of the posterior and throws away the rest: how wide the posterior is,
+whether it is skewed, whether it has other peaks. For a skewed posterior
+the peak can be a poor summary, and in high dimensions the region near the
+peak may hold very little of the posterior's probability, much as the
+Gaussian ``soap bubble'' of Chapter~\ref{ch:04} holds almost no samples
+near its mean. There is also a subtler problem, one that the MLE doesn't
+have.
+
+\begin{pitfall}
+\emph{The MAP estimate depends on how you parametrize the model.} Take ten
+flips with seven heads and a uniform prior on $\theta$. The posterior is
+proportional to $\theta^7(1-\theta)^3$, whose peak is at $\theta = 0.7$. Now
+describe the same coin by its log-odds $\eta = \log\frac{\theta}{1-\theta}$.
+Densities transform with a Jacobian factor (Chapter~\ref{ch:02}): since
+$d\theta/d\eta = \theta(1-\theta)$, a uniform density on $\theta$ becomes
+the density $\theta(1-\theta)$ on $\eta$, and the posterior over $\eta$ is
+proportional to $\theta^8(1-\theta)^4$. Its peak is at $\theta = 8/12
+\approx 0.667$, not $0.7$. Same prior belief, same data, different
+``most probable value'', purely because we changed the label on the
+horizontal axis. The likelihood has no Jacobian (it isn't a density in
+$\bm\theta$), which is why the MLE is invariant and MAP is not. The fix is
+to remember that a mode is a property of a density \emph{and} a coordinate
+system; when it matters, report the posterior itself, or quantities like
+the posterior mean of the thing you actually care about.
+\end{pitfall}
+
+None of this stops MAP from being enormously useful. It is cheap (an
+optimization, not an integral), it fixes the small-data overconfidence of
+the MLE, and it explains regularizers that practitioners would otherwise
+choose by folklore. Almost every neural network is trained with weight
+decay, and so is, loosely, a MAP estimate under a Gaussian prior. The
+reading shouldn't be pushed too far: in practice $\lambda$ is tuned on
+validation data rather than derived from beliefs about $\tau$, and with
+adaptive optimizers such as Adam, penalizing the loss and shrinking the
+weights directly turn out not to be equivalent; the popular AdamW optimizer
+deliberately does the second (\seevol{5}{Chapter 6}). But it remains the
+best explanation of \emph{why} small weights are a sensible default.
+
+% ------------------------------------------------------------
+\section{Judging an estimator: bias and variance}\label{sec:ch06-bias}
+
+We now have several ways to turn data into a number: the MLE, MAP with
+various priors, the posterior mean. How do we decide which is better? We
+can't simply compare each estimate with the truth, because we don't know
+the truth; if we did, we wouldn't be estimating.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_darts.pdf}
+  \caption{Bias and variance as darts. Each dot is the estimate from one
+  imagined repetition of the experiment; the cross ($\times$) is their
+  average and the centre ($+$) is the true value. Notice that the two kinds
+  of error are independent of each other: an estimator can be unbiased but
+  scattered (second panel), or tightly clustered around the wrong value
+  (third).}
+  \label{fig:ch06-darts}
+\end{figure}
+
+The way out is a thought experiment. An estimator is a \emph{recipe}, a
+function $\hat\theta(\mathcal{D})$ from datasets to numbers. The dataset was
+random, so the estimate is a random variable: run the experiment again,
+collect fresh data, and you get a different estimate. The distribution of
+$\hat\theta$ across these imagined repetitions, with the true $\theta$ held
+fixed, is the estimator's \emph{sampling distribution}. A good recipe is
+one whose sampling distribution is concentrated tightly around the truth,
+whatever the truth happens to be. Figure~\ref{fig:ch06-darts} shows the
+two ways a recipe can fail, as darts thrown at a target: it can aim at the
+wrong place (bias), or it can scatter (variance).
+
+\begin{definition}{Bias, variance and mean squared error}{ch06-bias}
+Let $\hat\theta$ be an estimator of a parameter whose true value is
+$\theta$. Its \emph{bias} is how far its average lands from the truth, its
+\emph{variance} is how much it scatters, and its \emph{mean squared error}
+(MSE) is its average squared miss:
+\begin{align*}
+  \mathrm{Bias}(\hat\theta) &= \E[\hat\theta] - \theta, \\
+  \Var(\hat\theta) &= \E\big[(\hat\theta - \E[\hat\theta])^2\big], \\
+  \mathrm{MSE}(\hat\theta) &= \E\big[(\hat\theta - \theta)^2\big].
+\end{align*}
+All expectations are over the random dataset, with $\theta$ fixed. An
+estimator with zero bias for every $\theta$ is \emph{unbiased}.
+\end{definition}
+
+The three are tied together by a decomposition you'll see again and again.
+Write the miss as a scatter part plus an aim part, $\hat\theta - \theta =
+(\hat\theta - \E[\hat\theta]) + (\E[\hat\theta] - \theta)$, square it and
+take expectations. The second part is a constant (call it $\beta$, the
+bias), and the first has expectation zero, so the cross term vanishes:
+\begin{align}
+  \mathrm{MSE}(\hat\theta)
+  &= \E\big[(\hat\theta - \E[\hat\theta])^2\big] + 2\beta\,\underbrace{\E\big[\hat\theta - \E[\hat\theta]\big]}_{=\,0} + \beta^2 \notag\\
+  &= \Var(\hat\theta) + \mathrm{Bias}(\hat\theta)^2 . \label{eq:ch06-mse}
+\end{align}
+This is the same algebra as the ``best constant guess'' argument in
+Chapter~\ref{ch:02}. Total error is scatter plus squared aim.
+
+\subsection{The sample variance and its missing degree of freedom}
+
+The sample mean $\bar x$ is unbiased for $\mu$, with variance $\sigma^2/N$
+(Chapter~\ref{ch:02}). What about the Gaussian MLE of the variance,
+$\hat\sigma^2 = \frac1N\sum_n(x_n - \bar x)^2$? The key is an identity that
+relates deviations from the sample mean to deviations from the true mean.
+Write $x_n - \mu = (x_n - \bar x) + (\bar x - \mu)$, square, and sum over
+$n$:
+\begin{align*}
+  \sum_{n=1}^{N}(x_n - \mu)^2
+  &= \sum_{n=1}^{N}(x_n - \bar x)^2 + 2(\bar x - \mu)\underbrace{\sum_{n=1}^{N}(x_n - \bar x)}_{=\,N\bar x - N\bar x \,=\, 0} + N(\bar x - \mu)^2 .
+\end{align*}
+Rearranging and taking expectations, with $\E[(x_n - \mu)^2] = \sigma^2$
+for each of the $N$ terms and $\E[(\bar x - \mu)^2] = \Var(\bar x) =
+\sigma^2/N$,
+\begin{equation}\label{eq:ch06-ss-expect}
+  \E\Big[\sum_{n=1}^{N}(x_n - \bar x)^2\Big] = N\sigma^2 - N\cdot\frac{\sigma^2}{N} = (N - 1)\,\sigma^2 .
+\end{equation}
+Dividing by $N$ gives $\E[\hat\sigma^2] = \frac{N-1}{N}\sigma^2$: the MLE
+underestimates the variance, on average, by the factor $\frac{N-1}{N}$. For
+$N = 5$ that's a 20\% shortfall. Dividing by $N - 1$ instead gives the
+unbiased estimator
+\begin{equation}\label{eq:ch06-s2}
+  s^2 = \frac{1}{N - 1}\sum_{n=1}^{N}(x_n - \bar x)^2 ,
+\end{equation}
+a fix known as \emph{Bessel's correction}. For our ten measurements, $s^2 =
+15.064/9 \approx 1.674$, against $\hat\sigma^2 = 1.506$. This is what
+\texttt{np.var(x, ddof=1)} computes; plain \texttt{np.var(x)} gives the MLE.
+
+\begin{whybox}{Why $N - 1$? Where did the missing variance go?}
+The identity above holds the answer. The quantity we'd love to average is
+$(x_n - \mu)^2$, but we don't know $\mu$, so we use $\bar x$ in its place.
+And $\bar x$ is not just any stand-in: it is the number that makes
+$\sum_n(x_n - c)^2$ as small as possible over all $c$ (the best constant
+guess of Chapter~\ref{ch:02}). So the sum of squared deviations from
+$\bar x$ is always \emph{smaller} than from the true $\mu$, by exactly
+$N(\bar x - \mu)^2$. The data's centre has been fitted to the data, so the
+data look less spread out around it than they really are around $\mu$. On
+average the shortfall is $N \cdot \sigma^2/N = \sigma^2$, one data point's
+worth of variance. Statisticians say that estimating $\bar x$ ``used up
+one degree of freedom'': the $N$ deviations $x_n - \bar x$ must sum to
+zero, so only $N - 1$ of them are free to vary. The same accounting
+explains the $N - D$ you'll see in regression, where fitting $D$
+coefficients uses up $D$ degrees of freedom.
+\end{whybox}
+
+So is $s^2$ the better estimator? Not necessarily. Unbiasedness is about
+aim; MSE is about aim and scatter together. Figure~\ref{fig:ch06-var-estimators}a
+draws the exact sampling distributions of three variance estimators for
+$N = 5$ Gaussian observations, dividing by $N - 1$, $N$ and $N + 1$. The
+unbiased one is correctly centred but the most spread out; shrinking it
+towards zero (dividing by a larger number) introduces bias but cuts the
+variance by more. Panel (b) shows the result: for Gaussian data,
+dividing by $N + 1$ gives the lowest mean squared error of the three, at
+every sample size (Exercise~\ref{exr:ch06-divisor} proves it). For $N = 5$
+and $\sigma^2 = 1$ the MSEs are $0.50$, $0.36$ and $0.33$. In practice the
+difference matters only for small $N$, and people use $s^2$ because its
+lack of bias makes it easy to combine and reason about. But the lesson is
+general and important: \emph{unbiased does not mean best}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_var_estimators.pdf}
+  \caption{Three estimators of a Gaussian's variance, $\frac{1}{c}\sum_n(x_n -
+  \bar x)^2$ with $c = N - 1$, $N$ or $N + 1$, computed exactly (the sum of
+  squares follows a scaled chi-squared distribution). (a) Sampling
+  distributions for $N = 5$ and true $\sigma^2 = 1$, with each estimator's
+  mean marked by a dotted line. Only the green one is centred on the truth,
+  and it is also the most spread out. (b) Mean squared error against $N$.
+  Notice that the biased estimators win at every $N$, though the gap closes
+  as $N$ grows.}
+  \label{fig:ch06-var-estimators}
+\end{figure}
+
+\subsection{The tanks, resolved}
+
+Now we can finish the tank problem. The MLE was the largest serial number,
+$m$, and we suspected it was biased low. Here is a neat way to compute its
+average. Add two imaginary markers at $0$ and $N + 1$. The $k$ observed
+serial numbers split the stretch from $0$ to $N + 1$ into $k + 1$ gaps,
+and the gaps' lengths add up to $N + 1$. Because the serials are a
+uniformly random subset, every gap is in the same situation as every other
+(any list of gap lengths is exactly as likely as the same list reordered),
+so all $k + 1$ gaps have the same average length, $(N + 1)/(k + 1)$. The
+largest serial sits $k$ gaps above zero, so
+\begin{equation}\label{eq:ch06-tank-mean}
+  \E[m] = \frac{k\,(N + 1)}{k + 1} .
+\end{equation}
+For $k = 5$ captured tanks out of $N = 300$, $\E[m] = 5 \times 301/6
+\approx 251$: on average the MLE misses by about fifty tanks, which is
+about one gap. Solving~\eqref{eq:ch06-tank-mean} for $N$ suggests the
+corrected estimator
+\begin{equation}\label{eq:ch06-tank-unbiased}
+  \hat N = m\Big(1 + \frac1k\Big) - 1 = m + \frac{m}{k} - 1 ,
+\end{equation}
+which is unbiased: by linearity of expectation, $\E[\hat N] =
+\frac{k+1}{k}\E[m] - 1 = N + 1 - 1 = N$. Its form is pleasingly intuitive.
+The observed numbers have an average gap of about $m/k$, so add one
+average gap to the largest number you saw. (The $-1$ is there because
+the gaps reach up to the imaginary marker at $N + 1$, one beyond the last
+real serial.) For the five serials in
+Figure~\ref{fig:ch06-serials}, $\hat N = 245 + 49 - 1 = 293$. This is the
+kind of estimator the wartime statisticians used.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_tank_sampling.pdf}
+  \caption{Exact sampling distributions of two estimators of the number of
+  tanks, from $k = 5$ serial numbers when the true total is $N = 300$.
+  Blue: the largest serial $m$ (the MLE), which can never exceed $300$ and
+  averages about $251$. Green: the corrected estimator $m(1 + 1/k) - 1$,
+  which is centred on $300$. Notice that the correction stretches the
+  distribution as well as shifting it, so it trades a little extra variance
+  for removing the bias.}
+  \label{fig:ch06-tank-sampling}
+\end{figure}
+
+Figure~\ref{fig:ch06-tank-sampling} compares the two sampling
+distributions. Here the correction wins outright: the root-mean-squared
+error of $m$ is about $65$, of $\hat N$ about $50$. The decomposition
+explains why. The MLE's bias of about $49$ contributes $49^2 \approx 2{,}400$
+to its MSE, more than half the total, and removing it costs only a modest
+increase in variance.
+
+\subsection{Shrinkage: buying less variance with a little bias}
+
+The variance example showed that bias can be worth accepting. MAP
+estimators accept it deliberately. Compare the coin's MLE $k/N$ with the
+Laplace-smoothed estimate $(k+1)/(N+2)$. Since $k$ is binomial with mean
+$N\theta$ and variance $N\theta(1-\theta)$, linearity gives
+\[
+  \E\Big[\frac{k+1}{N+2}\Big] = \frac{N\theta + 1}{N + 2}, \qquad
+  \Var\Big(\frac{k+1}{N+2}\Big) = \frac{N\theta(1-\theta)}{(N+2)^2},
+\]
+so its bias is $\frac{N\theta + 1}{N+2} - \theta = \frac{1 - 2\theta}{N+2}$,
+pulling every estimate towards $\frac12$. The MLE is unbiased with variance
+$\theta(1-\theta)/N$. Figure~\ref{fig:ch06-shrinkage} plots both MSEs for
+$N = 10$. For coins that aren't too extreme, $0.14 < \theta < 0.86$, the
+biased estimator has the smaller MSE, because shrinking towards the middle
+cuts the variance by more than the squared bias it adds. For extreme coins
+the bias costs too much and the MLE wins. This is the
+\emph{bias--variance trade-off} in its simplest form. A prior is a bet: if
+the truth is roughly where the prior expects, shrinkage helps; if not, it
+hurts. With more data both MSEs shrink like $1/N$ and the difference
+fades.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_shrinkage.pdf}
+  \caption{Mean squared error of two estimators of a coin's bias from $N
+  = 10$ flips, computed exactly, as a function of the true $\theta$. The
+  MLE $k/N$ (blue) is unbiased; the smoothed estimate $(k+1)/(N+2)$
+  (green) splits into a variance (green, dashed) and a squared bias (gold,
+  dashed). Notice the shaded region where shrinkage wins, and that it loses
+  only for coins very close to $0$ or $1$.}
+  \label{fig:ch06-shrinkage}
+\end{figure}
+
+There is a third property worth naming. An estimator is \emph{consistent}
+if it converges to the true value as $N \to \infty$. The MLEs in this
+chapter all are: $k/N$ and $\bar x$ by the law of large numbers, and the
+MAP estimates because the prior's fixed pseudo-counts become negligible.
+Consistency is a guarantee about infinite data; the bias--variance
+decomposition is what matters for the data you have. \seevol{4}{Chapter 3} applies the same decomposition to a
+model's \emph{predictions}, where it explains overfitting and why
+regularization helps.
+
+% ------------------------------------------------------------
+\section{How sharp is the peak? Fisher information}\label{sec:ch06-fisher}
+
+Look again at Example~\ref{ex:ch06-button-mle}: moving from $\theta = 0.12$
+to $0.10$ changed the log-likelihood by only $0.21$. A likelihood with a
+broad, flat top means many parameter values explain the data almost
+equally well, so the estimate is uncertain. A sharp, narrow peak means the
+data rule out everything but a small range. Figure~\ref{fig:ch06-fisher}a
+shows the log-likelihoods of $N = 10$, $100$ and $1000$ flips, each with
+30\% heads. All three peak at $0.3$, but the peaks sharpen dramatically
+with $N$. Fisher's insight was that this sharpness, the curvature of the
+log-likelihood at its peak, measures how much information the data carry
+about $\theta$, and determines how accurate the MLE can be.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_fisher.pdf}
+  \caption{Curvature is information. (a) Bernoulli log-likelihoods for
+  $N = 10$, $100$ and $1000$ flips with 30\% heads, each shifted so its
+  peak is at zero, with dashed parabolas of curvature $-N\,I(\hat\theta)$.
+  Notice that the parabola fits better and better as $N$ grows. (b) The
+  exact sampling distribution of $\hat\theta = k/N$ for $N = 100$ and true
+  $\theta = 0.3$ (bars, rescaled to a density) against the Gaussian
+  $\mathcal{N}(\theta, 1/(N I(\theta)))$ predicted by the theory.}
+  \label{fig:ch06-fisher}
+\end{figure}
+
+\subsection{The score and the information}
+
+To make this precise, define the \emph{score} of one observation as the
+slope of its log-probability with respect to the parameter,
+\[
+  s(\theta; x) = \frac{\partial}{\partial\theta}\log p(x \given \theta)
+  = \frac{1}{p(x \given \theta)}\,\frac{\partial p(x \given \theta)}{\partial\theta} ,
+\]
+using the chain rule for $\log$. Two facts about the score do all the work.
+First, at the true parameter its average is zero. For a discrete $x$,
+\[
+  \E[s] = \sum_x p(x \given \theta)\cdot\frac{1}{p(x \given \theta)}\frac{\partial p(x \given \theta)}{\partial\theta}
+  = \frac{\partial}{\partial\theta}\sum_x p(x \given \theta) = \frac{\partial}{\partial\theta}\,1 = 0 ,
+\]
+and the same holds with an integral for continuous $x$ (assuming, as for all
+the families in this volume, that we may swap the derivative and the sum or
+integral). On average, the data don't push the parameter either way from
+its true value. Second, define the \emph{Fisher information} as the score's
+variance:
+\begin{equation}\label{eq:ch06-fisher}
+  I(\theta) = \Var(s) = \E[s^2] = -\E\Big[\frac{\partial^2}{\partial\theta^2}\log p(x \given \theta)\Big] .
+\end{equation}
+The last equality says that the information is also the average
+\emph{curvature} (the negative second derivative) of the log-probability.
+To see it, differentiate $s = p'/p$ (primes meaning $\partial/\partial\theta$)
+with the quotient rule: $s' = p''/p - (p'/p)^2 = p''/p - s^2$. Averaging,
+$\E[p''/p] = \sum_x p'' = \frac{\partial^2}{\partial\theta^2}\sum_x p = 0$
+by the same trick as before, so $\E[s'] = -\E[s^2]$.
+
+For the Bernoulli, $\log p(x \given \theta) = x\log\theta + (1-x)\log(1-\theta)$
+has second derivative $-x/\theta^2 - (1-x)/(1-\theta)^2$. Averaging with
+$\E[x] = \theta$,
+\begin{equation}\label{eq:ch06-bern-info}
+  I(\theta) = \frac{\theta}{\theta^2} + \frac{1-\theta}{(1-\theta)^2}
+  = \frac{1}{\theta} + \frac{1}{1-\theta} = \frac{1}{\theta(1-\theta)} .
+\end{equation}
+Information is smallest for a fair coin and grows without bound near
+$\theta = 0$ or $1$: if a coin almost never lands heads, a single head is
+very informative. For a Gaussian with known $\sigma$, the log-density's
+second derivative in $\mu$ is the constant $-1/\sigma^2$, so $I(\mu) =
+1/\sigma^2$: less noise, more information per observation. And because
+log-likelihoods of independent observations add, $N$ observations carry
+$N\,I(\theta)$: information accumulates linearly with data.
+
+\subsection{The MLE is approximately Gaussian}
+
+Here is where everything from this volume comes together. Write $S(\theta)
+= \sum_n s(\theta; x_n) = \ell'(\theta)$ for the total score, and let
+$\theta_0$ be the true value. The MLE satisfies $S(\hat\theta) = 0$. If
+$\hat\theta$ is close to $\theta_0$, a first-order Taylor expansion of $S$
+around $\theta_0$ (\seevol{2}{Chapter 4}) gives
+\[
+  0 = S(\hat\theta) \approx S(\theta_0) + (\hat\theta - \theta_0)\,S'(\theta_0)
+  \quad\Longrightarrow\quad
+  \hat\theta - \theta_0 \approx \frac{S(\theta_0)}{-S'(\theta_0)} .
+\]
+Now look at the top and the bottom separately. The top, $S(\theta_0)$, is a
+sum of $N$ independent scores, each with mean $0$ and variance
+$I(\theta_0)$; by the central limit theorem (Chapter~\ref{ch:04}) it is
+approximately $\mathcal{N}(0, N I(\theta_0))$. The bottom, $-S'(\theta_0)$,
+is a sum of $N$ independent curvatures, each with mean $I(\theta_0)$; by the
+law of large numbers (Chapter~\ref{ch:02}) it is close to $N I(\theta_0)$.
+Dividing a $\mathcal{N}(0, N I)$ variable by the constant $NI$ divides its
+variance by $(NI)^2$, so
+\begin{equation}\label{eq:ch06-asymptotic}
+  \hat\theta_{\text{MLE}} \;\approx\; \mathcal{N}\Big(\theta_0,\ \frac{1}{N\,I(\theta_0)}\Big)
+  \qquad\text{for large } N .
+\end{equation}
+This is the \emph{asymptotic normality} of the MLE. (Making ``$\approx$''
+rigorous takes some regularity conditions, which all the smooth families
+in this volume satisfy.) For the coin, $1/(N I(\theta)) = \theta(1-\theta)/N$,
+which happens to be the exact variance of $k/N$;
+Figure~\ref{fig:ch06-fisher}b shows how well the Gaussian matches the exact
+sampling distribution at $N = 100$. The same result connects back to the
+picture: near its peak the log-likelihood is roughly a parabola with
+curvature $-N I$, so the likelihood itself is roughly $\exp\!\big(-\frac{N
+I}{2}(\theta - \hat\theta)^2\big)$, the shape of a Gaussian with variance
+$1/(N I)$. Sharp peak, small variance.
+
+\begin{example}{An error bar for the button}{ch06-button-ci}
+For the button, $\hat\theta = 0.12$ from $N = 100$ visits. Plugging the
+estimate into~\eqref{eq:ch06-asymptotic}, the \emph{standard error} is
+\[
+  \sqrt{\frac{\hat\theta(1-\hat\theta)}{N}} = \sqrt{\frac{0.12 \times 0.88}{100}} \approx 0.032 .
+\]
+Since an approximately Gaussian estimate lands within $1.96$ standard
+deviations of its mean 95\% of the time (Chapter~\ref{ch:04}), the interval
+$0.12 \pm 1.96 \times 0.032$, or roughly $[0.056, 0.184]$, is an approximate
+95\% \emph{confidence interval}: a recipe that, over repeated experiments,
+captures the true rate about 95\% of the time. It is wide, as the
+log-likelihood's flat top warned us; to halve it you'd need four times as
+many visits, because the standard error shrinks like $1/\sqrt N$.
+\end{example}
+
+\subsection{A speed limit for estimators}
+
+The asymptotic variance $1/(N I)$ turns out to be more than a property of
+the MLE. It is a floor that no unbiased estimator can beat.
+
+\begin{theorem}{Cramér--Rao bound}{ch06-cramer-rao}
+Let $\tilde\theta$ be any unbiased estimator of $\theta$ computed from $N$
+i.i.d.\ observations of a model $p(x \given \theta)$ that is smooth in
+$\theta$. Then
+\[
+  \Var(\tilde\theta) \geq \frac{1}{N\,I(\theta)} .
+\]
+\end{theorem}
+
+\begin{proof}
+Let $S = \sum_n s(\theta; x_n)$ be the total score, which has mean $0$ and
+variance $N I(\theta)$. Write $p(\mathcal{D} \given \theta)$ for the
+probability of the whole dataset, so that $S = \partial_\theta\log
+p(\mathcal{D} \given \theta) = (\partial_\theta p(\mathcal{D} \given
+\theta))/p(\mathcal{D} \given \theta)$. Since $\E[S] = 0$, $\Cov(\tilde\theta,
+S) = \E[\tilde\theta S]$, and
+\begin{align*}
+  \E[\tilde\theta S] &= \sum_{\mathcal{D}} \tilde\theta(\mathcal{D})\,p(\mathcal{D} \given \theta)\,
+  \frac{\partial_\theta p(\mathcal{D} \given \theta)}{p(\mathcal{D} \given \theta)}
+  = \frac{\partial}{\partial\theta}\sum_{\mathcal{D}}\tilde\theta(\mathcal{D})\,p(\mathcal{D} \given \theta) \\
+  &= \frac{\partial}{\partial\theta}\E[\tilde\theta] = \frac{\partial\theta}{\partial\theta} = 1 ,
+\end{align*}
+using unbiasedness, $\E[\tilde\theta] = \theta$. A correlation lies between
+$-1$ and $1$ (Chapter~\ref{ch:02}), so $\Cov(\tilde\theta, S)^2 \leq
+\Var(\tilde\theta)\Var(S)$, that is, $1 \leq \Var(\tilde\theta)\cdot N
+I(\theta)$. Divide by $N I(\theta)$.
+\end{proof}
+
+The bound is named after Harald Cramér and C.~R.~Rao, who published it
+independently in the mid-1940s. For the coin, $\Var(k/N) = \theta(1-\theta)/N$
+equals the bound exactly, so no unbiased estimator of a coin's bias can do
+better than counting heads. For a Gaussian mean, $\Var(\bar x) = \sigma^2/N
+= 1/(N I)$ again. Estimators that reach the bound are called
+\emph{efficient}, one of Fisher's 1922 words. And
+equation~\eqref{eq:ch06-asymptotic} says the MLE reaches it asymptotically
+in every smooth model: with enough data, no unbiased method extracts more
+from the data than maximum likelihood does. That optimality, together with
+its consistency and invariance, is the theoretical reason maximum likelihood
+became the default way to fit models. (Biased estimators can dip below the
+bound, as the shrinkage example showed; the bound is a speed limit for
+unbiased ones.)
+
+\begin{keyidea}
+The Fisher information $I(\theta)$ is the average curvature of the
+log-likelihood. With $N$ observations the MLE is approximately
+$\mathcal{N}(\theta, 1/(N I(\theta)))$, and no unbiased estimator has
+smaller variance than $1/(N I(\theta))$.
+\end{keyidea}
+
+With many parameters, $I$ becomes a matrix, the expected negative Hessian
+of the log-probability, and its inverse plays the role of the covariance of
+the MLE. The Fisher information matrix reappears across machine learning:
+in natural-gradient optimizers, which precondition gradient descent with
+it; in methods for continual learning that protect weights the old task
+found informative; and in the local geometry of the KL divergence,
+Chapter~\ref{ch:07}'s measure of distance between distributions.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch06-summary}
+
+We started with a table of probabilities and read it sideways to get the
+likelihood, the data's testimony about the parameters. Picking its peak
+gave the maximum likelihood estimate, which matched common sense for coins
+and Gaussians, needed no calculus for the tanks, and reduced to moment
+matching across the exponential family. Applied to input--target pairs, the
+same principle turned out to be the reason behind squared error,
+absolute error and cross-entropy: every loss is a negative log-likelihood
+for some noise model. Adding a prior gave MAP, which tames small-data
+overconfidence and is the reason behind weight decay and L1 penalties. We
+then stepped back to judge estimators by their sampling distributions,
+splitting the mean squared error into variance plus squared bias, and saw
+that neither the unbiased choice nor the MLE is automatically best. Finally,
+the curvature of the log-likelihood, the Fisher information, told us how
+much any dataset can reveal, and showed that the MLE asymptotically
+extracts all of it.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain the difference between a likelihood and a
+        probability distribution, and compute likelihood ratios between
+        parameter values.
+  \item You can derive maximum likelihood estimates by maximizing the
+        log-likelihood, for the Bernoulli, categorical (with a Lagrange
+        multiplier) and Gaussian, and you can recognize when the maximum
+        must be found without derivatives.
+  \item You can explain why ML in an exponential family is moment
+        matching, and why the MLE is invariant to reparametrization.
+  \item You can show that least squares is maximum likelihood under
+        Gaussian noise, and translate between noise models and losses
+        (Laplace and absolute error, Bernoulli and cross-entropy).
+  \item You can derive MAP estimates, including the Beta--Bernoulli
+        formula, and show that a Gaussian prior gives ridge regression with
+        $\lambda = \sigma^2/\tau^2$.
+  \item You can explain why MAP depends on the parametrization and the
+        MLE does not.
+  \item You can decompose an estimator's mean squared error into variance
+        plus squared bias, and derive the bias of the variance MLE and the
+        tank-problem MLE.
+  \item You can compute the Fisher information, use it to put an
+        approximate error bar on an MLE, and state and prove the
+        Cramér--Rao bound.
+\end{itemize}
+\end{recap}
+
+One thread ran through the whole chapter without being named: the
+quantity $-\frac1N\sum_n\log p(x_n \given \bm\theta)$, the average surprise
+of the data under the model. Maximum likelihood makes it as small as
+possible. The next chapter, on information theory, gives this quantity its
+proper name, cross-entropy, shows that it measures how many bits a code
+built from the model would need to describe the data, and reveals that
+minimizing it is the same as minimizing a divergence between the world's
+distribution and the model's. Fitting a model, it turns out, is learning to
+compress.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \label{exr:ch06-words} \emph{(Explain in words.)} (a) A
+  friend says: ``The likelihood of $\theta = 0.7$ is $0.27$, so there's a
+  27\% chance the coin's bias is $0.7$.'' What's wrong with this? (b) A
+  spam filter estimates, for each word, the probability that it appears in
+  a spam email. The word ``zyzzyva'' appears in none of the 2,000 spam
+  emails in the training set. What probability does the MLE assign, what
+  goes wrong when a new spam email contains the word, and how does
+  Laplace smoothing help? (c) Explain why minimizing squared error
+  implicitly assumes something about the noise, and give one situation
+  where that assumption is badly wrong.
+
+  \item \easy \label{exr:ch06-poisson} A help desk records the number of
+  tickets arriving in each of six one-hour periods: $2, 0, 3, 1, 4, 2$.
+  Model the counts as i.i.d.\ Poisson with rate $\lambda$. (a) Write down
+  the log-likelihood $\ell(\lambda)$. (b) Show that the MLE is the sample
+  mean, and compute it. (c) Check that your answer agrees with the
+  moment-matching equation~\eqref{eq:ch06-moment-match}. (d) What is the
+  MLE of the probability that an hour has no tickets? (Use invariance.)
+
+  \item \medium \label{exr:ch06-exponential} Waiting times $t_1, \dots,
+  t_N$ are i.i.d.\ exponential with rate $\lambda$, $p(t \given \lambda) =
+  \lambda e^{-\lambda t}$. (a) Show that $\hat\lambda_{\text{MLE}} =
+  1/\bar t$. (b) Find the Fisher information $I(\lambda)$ and the
+  approximate standard error of $\hat\lambda$. (c) It is a fact that
+  $\sum_n t_n$ has the Gamma density $\lambda^N u^{N-1}e^{-\lambda u}/(N -
+  1)!$ for $u > 0$. Use it to show that $\E[\hat\lambda] =
+  \frac{N}{N-1}\lambda$ for $N \geq 2$, so the MLE is biased. Does this
+  contradict the invariance of the MLE, given that $\bar t$ is unbiased for
+  $1/\lambda$?
+
+  \item \medium \label{exr:ch06-median} \emph{(Derivation.)} Data $x_1 <
+  x_2 < \dots < x_N$ (with $N$ odd) are modelled as i.i.d.\ Laplace with
+  location $\mu$ and known scale $s$: $p(x \given \mu) =
+  \frac{1}{2s}e^{-\abs{x - \mu}/s}$. (a) Show that maximizing the
+  likelihood means minimizing $f(\mu) = \sum_n\abs{x_n - \mu}$. (b) Show
+  that, away from the data points, $f'(\mu)$ equals the number of data
+  points below $\mu$ minus the number above. (c) Conclude that the MLE is
+  the sample median. (d) For the data $1, 2, 3, 4, 100$, compare the MLEs
+  of the location under the Gaussian and Laplace models.
+
+  \item \medium \label{exr:ch06-gauss-map} \emph{(MAP for a Gaussian
+  mean.)} Observations $x_1, \dots, x_N$ are i.i.d.\ $\mathcal{N}(\mu,
+  \sigma^2)$ with $\sigma^2$ known, and the prior is $\mu \sim
+  \mathcal{N}(\mu_0, \tau^2)$. (a) Show that
+  \[
+    \hat\mu_{\text{MAP}} = \frac{(N/\sigma^2)\,\bar x + (1/\tau^2)\,\mu_0}{N/\sigma^2 + 1/\tau^2}.
+  \]
+  (b) Interpret this as a weighted average, and describe what happens as
+  $N \to \infty$, as $\tau^2 \to \infty$ and as $\tau^2 \to 0$. (c) Show that
+  the MAP estimate is biased (for fixed $\mu$), and compute its bias and
+  variance.
+
+  \item \medium \label{exr:ch06-ridge} \emph{(Ridge in matrix form.)} Let
+  $\mat{X} \in \R^{N\times D}$ have rows $\vect{x}_n\T$ and let $\vect{y}
+  \in \R^N$. (a) Show that the gradient of $J(\vect{w}) = \norm{\vect{y} -
+  \mat{X}\vect{w}}^2 + \lambda\norm{\vect{w}}^2$ is $-2\mat{X}\T(\vect{y} -
+  \mat{X}\vect{w}) + 2\lambda\vect{w}$, and deduce $\hat{\vect{w}} =
+  (\mat{X}\T\mat{X} + \lambda\mat{I})^{-1}\mat{X}\T\vect{y}$. (b) Explain
+  why $\mat{X}\T\mat{X} + \lambda\mat{I}$ is invertible for every $\lambda
+  > 0$, even when $\mat{X}\T\mat{X}$ is not. (c) If the columns of
+  $\mat{X}$ are orthonormal ($\mat{X}\T\mat{X} = \mat{I}$), show that the
+  ridge estimate is the least-squares estimate divided by $1 + \lambda$.
+  (d) Check that $\lambda = 0$ and $D = 2$ with columns $(1,1,1,1,1)$ and
+  $(0,1,2,3,4)$ reproduces Example~\ref{ex:ch06-line}.
+
+  \item \medium \label{exr:ch06-reparam} \emph{(MAP and coordinates.)}
+  With $k$ heads in $N$ flips and a uniform prior on $\theta$, (a) show
+  that the MAP estimate of $\theta$ is $k/N$; (b) show that the MAP
+  estimate of the log-odds $\eta$, converted back to a probability, is
+  $(k+1)/(N+2)$; (c) explain in a sentence or two why the MLE does not
+  suffer from this ambiguity.
+
+  \item \hard \label{exr:ch06-tanks} \emph{(The tank problem, by
+  counting.)} Serial numbers are a uniformly random $k$-subset of $\{1,
+  \dots, N\}$, and $m$ is the largest. (a) Explain why $P(m \leq j) =
+  \binom{j}{k}\big/\binom{N}{k}$ for $k \leq j \leq N$, and deduce $P(m =
+  j) = \binom{j-1}{k-1}\big/\binom{N}{k}$. (b) Using $j\binom{j-1}{k-1} =
+  k\binom{j}{k}$ and the identity $\sum_{j=k}^{N}\binom{j}{k} =
+  \binom{N+1}{k+1}$, show that $\E[m] = \frac{k(N+1)}{k+1}$, confirming the
+  gap argument. (c) With $k = 1$, what are the MLE and the unbiased
+  estimator? Does the unbiased one seem sensible?
+
+  \item \hard \label{exr:ch06-divisor} \emph{(The best divisor.)} For
+  i.i.d.\ $\mathcal{N}(\mu, \sigma^2)$ data, let $Q = \sum_n (x_n - \bar
+  x)^2$. You may use the facts that $\E[Q] = (N-1)\sigma^2$ and $\Var(Q) =
+  2(N-1)\sigma^4$. (a) For the estimator $cQ$, show that
+  $\mathrm{MSE}(cQ) = \sigma^4\big[c^2(N^2 - 1) - 2c(N - 1) + 1\big]$. (b)
+  Find the $c$ that minimizes it, and compare with $1/(N-1)$ and $1/N$.
+  (c) Evaluate all three MSEs for $N = 5$ and check them against
+  Figure~\ref{fig:ch06-var-estimators}.
+
+  \item \hard \label{exr:ch06-sim} \emph{(Coding.)} Write a NumPy program
+  that simulates 200,000 datasets of $N = 5$ draws from $\mathcal{N}(0,
+  4)$, computes the three variance estimators of
+  Figure~\ref{fig:ch06-var-estimators} for each, and estimates each one's
+  bias, variance and MSE. Compare with Exercise~\ref{exr:ch06-divisor}.
+  Then repeat for the tank problem with $N = 300$, $k = 5$: estimate the
+  bias and root-mean-squared error of $m$ and of $m(1 + 1/k) - 1$.
+\end{exlist}

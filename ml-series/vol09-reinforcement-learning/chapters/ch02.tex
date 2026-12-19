@@ -1,0 +1,1372 @@
+% ============================================================
+% Volume 9, Chapter 2 — Bandits and the Exploration Dilemma
+% Figures: figures/src/ch02_*.py (matplotlib); two TikZ diagrams inline.
+% Running example: three Bernoulli arms with success rates 0.3, 0.5, 0.6,
+% always coloured blue, gold and the volume accent (the best arm).
+% ============================================================
+\chapter{Bandits and the Exploration Dilemma}\label{ch:02}
+
+\begin{bridge}
+Chapter~\ref{ch:01} set up the full reinforcement learning problem: an agent,
+an MDP, rewards, returns and policies. This chapter throws most of it away on
+purpose. With a single situation repeated over and over, there are no states
+and no long-term consequences, only a choice among options whose payoffs you
+don't know. What remains is the exploration--exploitation dilemma in its
+purest form, and we'll learn to measure it (regret), to attack it three ways
+($\varepsilon$-greedy, upper confidence bounds, Thompson sampling), and to see
+it at work in the A/B tests that quietly run much of the web.
+\end{bridge}
+
+It's Friday night and you are choosing where to eat. There's the Thai place
+you have been to a dozen times: reliably good, never astonishing. There's the
+new ramen bar that opened last month, which you have never tried. It might be
+the best meal in town; it might be a sad bowl of salty water. If you always
+go back to the Thai place, you will never find out. If you keep trying new
+places, you'll eat a lot of mediocre dinners in the name of research.
+
+Now picture a casino with a row of slot machines. Each one pays out according
+to its own hidden odds, and some are more generous than others. Old slang
+calls a slot machine a \emph{one-armed bandit}: it has one lever, and it takes
+your money. Facing a whole row of them, a \emph{multi-armed bandit}, you have
+a fixed number of coins. Which levers do you pull? Every coin spent on a
+machine you're unsure about is a coin not spent on the one that looks best so
+far, but if you only ever play the one that looks best, a lucky first pull
+can fool you forever.
+
+This toy problem is one of the most useful in all of machine learning. A
+doctor running a clinical trial chooses which treatment the next patient
+receives. A news site chooses which of five headlines to show the next
+reader. A streaming service picks which thumbnail to put on a film, an ad
+server picks which advert to display, and a recommendation engine decides
+whether to show you something you've liked before or something new. Each
+decision both earns a reward \emph{and} produces information, and the tension
+between those two goals is what this chapter is about.
+
+% ------------------------------------------------------------
+\section{The multi-armed bandit problem}\label{sec:ch02-problem}
+
+Figure~\ref{fig:ch02-bandit} shows the setup. There are $K$ arms. Behind
+each arm sits a probability distribution over rewards, which the agent cannot
+see. At each step the agent pulls one arm, receives one reward drawn from that
+arm's distribution, and then decides what to pull next.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    machine/.style={draw=accent!70, fill=accent!5, rounded corners=4pt,
+      minimum width=20mm, minimum height=21mm},
+    lab/.style={font=\small\sffamily}]
+  \foreach \i/\x/\m/\s/\c in {1/0/-0.25/0.30/lmblue, 2/2.75/0.05/0.22/lmgold,
+                               3/5.5/0.22/0.26/accent} {
+    \node[machine] (m\i) at (\x, 0) {};
+    \node[lab, above=1pt of m\i.north] {arm \i};
+    \fill[\c!25] plot[variable=\t, domain=-0.75:0.75, samples=50, smooth]
+        (\x+\t, {-0.65 + 0.21/\s*exp(((\t-\m)^2)/(-2*\s*\s))})
+        -- (\x+0.75, -0.65) -- (\x-0.75, -0.65) -- cycle;
+    \draw[\c!90!black, thick] plot[variable=\t, domain=-0.75:0.75, samples=50, smooth]
+        (\x+\t, {-0.65 + 0.21/\s*exp(((\t-\m)^2)/(-2*\s*\s))});
+    \draw[black!40] (\x-0.8, -0.65) -- (\x+0.8, -0.65);
+    \node[font=\footnotesize, text=black!60] at (\x, 0.68) {$\mu_{\i} = \,?$};
+  }
+  \node[font=\Large, text=black!50] at (7.35, 0) {$\cdots$};
+  \node[machine] (mK) at (9.2, 0) {};
+  \node[lab, above=1pt of mK.north] {arm $K$};
+  \fill[lmpurple!25] plot[variable=\t, domain=-0.75:0.75, samples=50, smooth]
+      (9.2+\t, {-0.65 + 0.6*exp(((\t+0.1)^2)/(-2*0.35*0.35))})
+      -- (9.2+0.75, -0.65) -- (9.2-0.75, -0.65) -- cycle;
+  \draw[lmpurple!90!black, thick] plot[variable=\t, domain=-0.75:0.75, samples=50, smooth]
+      (9.2+\t, {-0.65 + 0.6*exp(((\t+0.1)^2)/(-2*0.35*0.35))});
+  \draw[black!40] (9.2-0.8, -0.65) -- (9.2+0.8, -0.65);
+  \node[font=\footnotesize, text=black!60] at (9.2, 0.68) {$\mu_K = \,?$};
+  \node[lmnode, minimum width=24mm] (agent) at (3.1, -3.0) {agent};
+  \draw[lmarrow] ([xshift=-6mm]agent.north) .. controls +(0, 0.8) and +(0, -0.8) ..
+      node[pos=0.45, left=6pt, font=\small] {pull arm $A_t = 2$} ([xshift=-2mm]m2.south);
+  \draw[lmarrow, lmcoral!90!black] ([xshift=3mm]m2.south) .. controls +(0, -0.8) and +(0, 0.8) ..
+      node[pos=0.55, right=6pt, font=\small, text=lmcoral!90!black]
+      {reward $R_t \sim p_2$} ([xshift=6mm]agent.north);
+\end{tikzpicture}
+\caption{A $K$-armed bandit. Each arm has its own reward distribution $p_a$
+(the hidden curves) with mean $\mu_a$. At step $t$ the agent pulls one arm
+$A_t$ and sees a single reward drawn from that arm's distribution, and
+nothing about the arms it didn't pull. The agent never sees the curves; it
+has to infer them from the rewards it collects.}
+\label{fig:ch02-bandit}
+\end{figure}
+
+\begin{definition}{The $K$-armed bandit}{ch02-bandit}
+A \emph{$K$-armed bandit} is a set of $K$ reward distributions $p_1, \dots,
+p_K$, one per arm, unknown to the agent. Arm $a \in \{1, \dots, K\}$ has
+mean reward
+\begin{equation}\label{eq:ch02-mu}
+  \mu_a = \E[R_t \given A_t = a].
+\end{equation}
+At each step $t = 1, 2, \dots, T$ the agent chooses an arm $A_t$, using only
+the arms it chose and the rewards it saw at steps $1, \dots, t-1$; it then
+receives a reward $R_t \sim p_{A_t}$, drawn independently of everything that
+came before. The goal is to make the expected total reward
+$\E\big[\sum_{t=1}^{T} R_t\big]$ as large as possible. We write $\mu^* =
+\max_a \mu_a$ for the best mean and $\Delta_a = \mu^* - \mu_a \geq 0$ for arm
+$a$'s \emph{gap}.
+\end{definition}
+
+\sidenote{Chapter~\ref{ch:01} gave action $A_t$ the reward $R_{t+1}$, to keep
+it in step with the next state. A bandit has no next state, so, like most
+bandit papers, we label the reward by the step that earned it: $A_t$ earns
+$R_t$.}
+
+Seen through the lens of Chapter~\ref{ch:01}, a bandit is an MDP with exactly
+one state. Every step looks the same, and your action changes nothing about
+the future except what you \emph{know}. That is what makes bandits the right
+place to study exploration in isolation: there is no credit assignment, no
+discounting, no planning ahead through states. If a method can't handle
+exploration here, it has no hope in a gridworld or a game of Go.
+
+It's worth being precise about how this differs from supervised learning.
+A classifier in training is told the right answer for every example: the
+feedback is \emph{instructive}. A bandit learner is only told how good the
+action it took was, the feedback is \emph{evaluative}, and it hears nothing
+about the actions it didn't take. Did the ramen bar's soup beat the Thai
+curry tonight? You'll never know, because you ate the curry. This missing
+counterfactual is the root of the whole difficulty.
+
+To make things concrete we'll use two bandits throughout. The first is the
+classic \emph{10-armed testbed} from Sutton and Barto's textbook: ten arms
+whose means $\mu_a$ are themselves drawn from a standard Gaussian, and whose
+rewards are Gaussian around those means with variance 1.
+Figure~\ref{fig:ch02-testbed} shows one such bandit. The noise is the point:
+arm~8 is the best, but a single pull of it can easily return less than a
+single pull of arm~6, the worst.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_testbed.pdf}
+\caption{One randomly generated instance of the 10-armed testbed. Each shaded
+shape shows the distribution of rewards from one arm (Gaussian, variance 1);
+the horizontal bar marks its mean $\mu_a$. Notice how much the distributions
+overlap: a handful of pulls is not enough to rank the arms reliably, even
+though arm~8 is better than the rest by a clear margin on average.}
+\label{fig:ch02-testbed}
+\end{figure}
+
+The second is smaller, so we can follow it by hand: three arms with
+Bernoulli rewards (1 for a ``win'', 0 for a ``loss''), with win
+probabilities
+\[
+  \mu_1 = 0.3, \qquad \mu_2 = 0.5, \qquad \mu_3 = 0.6 .
+\]
+Think of three versions of a web page, where a reward of 1 means the visitor
+signed up. Arm~3 is best, so $\mu^* = 0.6$, and the gaps are $\Delta_1 = 0.3$,
+$\Delta_2 = 0.1$ and $\Delta_3 = 0$. In every figure arm~1 is blue, arm~2 is
+gold and arm~3, the best, is green.
+
+\begin{keyidea}
+Every pull does two jobs: it earns a reward, and it buys information about
+the arm you pulled. \emph{Exploiting} means pulling the arm that looks best
+now, to earn; \emph{exploring} means pulling an arm you are unsure about, to
+learn. Doing well means trading these off, and the right trade depends on how
+much you know and how much time is left.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Estimating values, and the greedy trap}\label{sec:ch02-estimates}
+
+If we knew the means $\mu_a$, the problem would be solved: pull the arm with
+the largest $\mu_a$ every time. We don't, so the natural first move is to
+estimate them.
+
+\subsection{Sample averages, computed incrementally}
+
+After $t$ steps, let $N_t(a)$ be the number of times arm $a$ has been pulled,
+and let $Q_t(a)$ be the average of the rewards those pulls produced:
+\begin{equation}\label{eq:ch02-sample-avg}
+  Q_t(a) = \frac{1}{N_t(a)} \sum_{i=1}^{t} R_i\, \mathbb{I}[A_i = a],
+\end{equation}
+where the indicator $\mathbb{I}[A_i = a]$ is 1 if arm $a$ was pulled at step
+$i$ and 0 otherwise, so the sum adds up exactly the rewards that came from arm
+$a$: total reward from the arm, divided by the number of pulls.
+\sidenote{The series normally reserves $N$ for dataset size; here we follow
+the bandit literature (and Sutton and Barto) and use $N_t(a)$ for pull
+counts.}
+Each reward from arm $a$ is an independent draw with mean $\mu_a$, so by the
+law of large numbers (\seevol{3}{Chapter 2}) $Q_t(a) \to \mu_a$ as long as arm
+$a$ keeps getting pulled. That last condition will turn out to be the whole
+story.
+
+You could compute~\eqref{eq:ch02-sample-avg} by storing every reward and
+re-adding them each time, but there is a neater way that needs only the
+current average and the count. Focus on a single arm and write $R_1, R_2,
+\dots$ for \emph{its} rewards in order, and $Q_{n+1}$ for the average of the
+first $n$ of them. The strategy is to split off the newest reward and then
+rewrite the sum of the older ones in terms of their own average:
+\begin{align}
+  Q_{n+1} &= \frac{1}{n}\sum_{i=1}^{n} R_i
+           = \frac{1}{n}\Big(R_n + \sum_{i=1}^{n-1} R_i\Big) \notag\\
+          &= \frac{1}{n}\big(R_n + (n-1)\,Q_n\big)
+           \qquad\text{since } \textstyle\sum_{i=1}^{n-1} R_i = (n-1)Q_n \notag\\
+          &= \frac{1}{n}\big(R_n + n Q_n - Q_n\big)
+           = Q_n + \frac{1}{n}\big(R_n - Q_n\big). \label{eq:ch02-incremental}
+\end{align}
+The last line has a shape you'll see in nearly every algorithm in this
+volume:
+\[
+  \text{new estimate} \;=\; \text{old estimate} \;+\; \text{step size}
+  \times \big(\,\text{target} - \text{old estimate}\,\big).
+\]
+The bracket is an \emph{error}: how far the latest reward landed from what we
+predicted. We nudge the estimate a fraction of the way towards it. If this
+looks like a gradient descent step, it is one: it is stochastic gradient
+descent on the squared error $\tfrac12 (R_n - Q)^2$, with learning rate
+$1/n$.
+
+\begin{example}{Incremental averaging}{ch02-incremental}
+An arm returns rewards $1, 0, 0, 1, 1$. With the step size $1/n$, the first
+update gives $Q_2 = Q_1 + 1\cdot(1 - Q_1) = 1$ whatever $Q_1$ was. Then
+\begin{align*}
+  Q_3 &= 1 + \tfrac12 (0 - 1) = 0.5, &
+  Q_4 &= 0.5 + \tfrac13 (0 - 0.5) = 0.\overline{3}, \\
+  Q_5 &= 0.\overline{3} + \tfrac14 (1 - 0.\overline{3}) = 0.5, &
+  Q_6 &= 0.5 + \tfrac15 (1 - 0.5) = 0.6 .
+\end{align*}
+And indeed $(1 + 0 + 0 + 1 + 1)/5 = 0.6$: the incremental rule reproduces the
+plain average exactly, while storing only two numbers per arm.
+\end{example}
+
+\subsection{When the world drifts: constant step sizes}
+
+The $1/n$ step size treats the first reward and the hundredth as equally
+informative. That's right if the arm never changes. But a headline gets
+stale, a restaurant changes chefs, a user's tastes shift. In such
+\emph{nonstationary} problems we want recent rewards to count for more, and
+the simplest way is to freeze the step size at a constant $\alpha \in (0, 1]$:
+\[
+  Q_{n+1} = Q_n + \alpha\,(R_n - Q_n).
+\]
+To see what this does, unroll it. Each step rewrites the estimate as
+$Q_{n+1} = \alpha R_n + (1 - \alpha) Q_n$, so substituting the same formula for
+$Q_n$, then for $Q_{n-1}$, and so on,
+\begin{align*}
+  Q_{n+1} &= \alpha R_n + (1-\alpha)\big[\alpha R_{n-1} + (1-\alpha) Q_{n-1}\big]\\
+          &= \alpha R_n + (1-\alpha)\alpha R_{n-1} + (1-\alpha)^2 Q_{n-1} \\
+          &= \cdots
+           = (1-\alpha)^n Q_1 + \sum_{i=1}^{n} \alpha (1-\alpha)^{n-i} R_i .
+\end{align*}
+The reward from $n - i$ steps ago gets weight $\alpha(1-\alpha)^{n-i}$, which
+shrinks geometrically with age. This is an \emph{exponential recency-weighted
+average}. The weights, including the $(1-\alpha)^n$ left on the initial guess,
+add up to exactly 1 (Exercise~\ref{exr:ch02-weights}), so it really is a weighted
+average. Figure~\ref{fig:ch02-tracking} shows both the weights and the
+payoff: on an arm whose mean drifts, the constant-$\alpha$ estimate follows
+along while the sample average, anchored by its whole history, falls further
+and further behind.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_tracking.pdf}
+\caption{Sample averages versus a constant step size. (a) How much each of
+the last 20 rewards counts in the current estimate: the sample average weighs
+them all equally ($1/n$), while a constant $\alpha = 0.2$ gives
+geometrically more weight to recent rewards. (b) A simulated arm whose mean
+$\mu_t$ (dashed) drifts slowly; rewards are that mean plus unit-variance
+Gaussian noise. Notice that the sample average flattens out and stops
+tracking, while the $\alpha = 0.05$ estimate follows the drift, at the price
+of being noisier.}
+\label{fig:ch02-tracking}
+\end{widefigure}
+
+The price is noise: an estimate that forgets never settles down, because it
+is always dominated by its last $1/\alpha$ or so rewards. For a stationary
+arm, the sample average is the better choice. We'll stick with stationary
+bandits for most of the chapter and come back to drift when we discuss real
+systems.
+
+\subsection{The greedy trap}
+
+With estimates in hand, the natural algorithm is: pull each arm once to get
+started, and from then on always pull the arm with the highest $Q_t(a)$. This
+is the \emph{greedy} strategy. It sounds sensible, and it fails in a way worth
+understanding.
+
+Run it on the three-arm example. Arm~1, the worst, happens to pay out on its
+first pull, so $Q(1) = 1$. Arms~2 and~3 each happen to pay 0 on theirs. Greedy
+now pulls arm~1, which will slowly drift down towards $0.3$, but arms~2 and~3
+are stuck at $Q = 0$, and $0.3 > 0$. They will never be pulled again.
+Figure~\ref{fig:ch02-greedy}(a) shows exactly this happening in a simulation,
+and panel~(b) shows it is not a freak event: across 2{,}000 runs, greedy
+settles on a suboptimal arm 42\% of the time.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_greedy.pdf}
+\caption{The greedy trap on the three-arm Bernoulli example. (a) One
+simulated run: arm~1 wins on its first pull, arms~2 and~3 lose on theirs, and
+greedy never looks at them again. Arm~1's estimate converges to its true value
+$0.3$ (the dashed lines are the true means), but the better arms' estimates
+stay frozen at zero. (b) Over 2{,}000 simulated runs of 1{,}000 steps, the arm
+greedy pulled most often: the best arm only 58\% of the time.}
+\label{fig:ch02-greedy}
+\end{widefigure}
+
+\begin{whybox}{The estimates get better with more data, so why doesn't greedy fix itself?}
+Because greedy only collects more data on the arm it already likes, and that
+creates an asymmetry between two kinds of mistake.
+
+\emph{Overestimating} an arm is self-correcting. If an arm got lucky and
+looks better than it is, greedy keeps pulling it, its average regresses
+towards the truth, and eventually it loses its top spot.
+
+\emph{Underestimating} an arm is not. If a good arm got unlucky and looks
+worse than it is, greedy stops pulling it, so no new data arrives, so its
+estimate never changes, so greedy never pulls it. The error locks itself in.
+
+The law of large numbers only promises $Q_t(a) \to \mu_a$ for arms that are
+pulled infinitely often. Greedy breaks that condition for exactly the arms it
+has misjudged as bad. Every fix in this chapter is, at bottom, a way of making
+sure that no arm can be written off on too little evidence.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Keeping score: regret}\label{sec:ch02-regret}
+
+Before trying fixes, we need a way to say how well a strategy is doing. Total
+reward is the natural score, but it depends on the bandit: 600 wins in 1{,}000
+pulls is superb if the best arm pays 0.6 and dismal if it pays 0.9. What we
+really want to know is how much we lost by not knowing the answer in advance.
+
+\begin{definition}{Regret}{ch02-regret}
+The \emph{regret} of a strategy after $T$ steps is the expected reward it
+gave up relative to an oracle that knows the best arm and pulls it every
+time:
+\begin{equation}\label{eq:ch02-regret}
+  \mathrm{Regret}(T) = T \mu^* - \E\Big[\sum_{t=1}^{T} R_t\Big].
+\end{equation}
+\end{definition}
+
+Regret has a beautifully simple decomposition. The strategy is to replace each
+reward by the mean of the arm that produced it, and then group the steps by
+arm. First, for each step, the expected reward given the arm chosen is that
+arm's mean, $\E[R_t \given A_t] = \mu_{A_t}$; so by the tower rule of
+expectation (\seevol{3}{Chapter 2}), $\E[R_t] = \E[\mu_{A_t}]$. Then
+\begin{align}
+  \mathrm{Regret}(T)
+  &= \sum_{t=1}^{T} \E\big[\mu^* - \mu_{A_t}\big]
+   = \E\Big[\sum_{t=1}^{T} \Delta_{A_t}\Big] \notag\\
+  &= \E\Big[\sum_{a=1}^{K} \Delta_a \, N_T(a)\Big]
+   = \sum_{a=1}^{K} \Delta_a\, \E\big[N_T(a)\big]. \label{eq:ch02-decomp}
+\end{align}
+The step from the first line to the second regroups the sum: step $t$
+contributes $\Delta_{A_t}$, and arm $a$ is the one chosen on exactly $N_T(a)$
+of the $T$ steps, so the steps on which arm $a$ was pulled contribute
+$\Delta_a N_T(a)$ in total. The last step is linearity of expectation.
+
+In words: \emph{regret is the expected number of pulls of each bad arm, times
+how bad it is.} The best arm has $\Delta = 0$ and costs nothing. A slightly
+worse arm is cheap to pull; a terrible one is expensive. To keep regret small,
+we must pull each suboptimal arm as few times as possible, but, as the greedy
+trap showed, not so few that we never find out it's suboptimal.
+
+\begin{example}{Regret by counting}{ch02-regret}
+In the greedy run of Figure~\ref{fig:ch02-greedy}(a), after $T = 1{,}000$
+steps the counts are $N(1) = 998$, $N(2) = 1$, $N(3) = 1$. With gaps $0.3$,
+$0.1$ and $0$, that run lost
+\[
+  998 \times 0.3 + 1 \times 0.1 + 1 \times 0 = 299.5
+\]
+expected wins: almost exactly the $300$ that separate always-arm-1 from
+always-arm-3. A better strategy that ended with counts $(40, 60, 900)$ would
+have lost $40 \times 0.3 + 60 \times 0.1 = 18$. (Strictly,
+\eqref{eq:ch02-decomp} averages the counts over runs; here we are scoring
+single runs by the same formula.)
+\end{example}
+
+Figure~\ref{fig:ch02-regret} turns the definition into a picture. Panel~(a)
+plots, step by step, the expected reward of the arm each strategy chooses,
+averaged over many runs. The oracle sits on the line $\mu^* = 0.6$; regret is
+the area between that line and a strategy's curve. Panel~(b) accumulates that
+area. Pulling arms uniformly at random loses $\mu^* - \tfrac13(0.3 + 0.5 +
+0.6) \approx 0.133$ per step forever, a straight line. Greedy's line is
+shallower but still straight, because in a fixed fraction of runs it is stuck
+on the wrong arm for good.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_regret.pdf}
+\caption{What regret measures, on the three-arm Bernoulli example (averages
+over 2{,}000 simulated runs). (a) The expected reward $\E[\mu_{A_t}]$ of the arm
+chosen at step $t$. An oracle would sit on the dashed line at $\mu^* = 0.6$;
+the shaded gap under it is $\varepsilon$-greedy's regret. (b) Cumulative
+regret, the running total of that gap. Notice the difference in shape: random
+play, greedy and $\varepsilon$-greedy all grow along straight lines, while
+Thompson sampling's curve bends over and flattens.}
+\label{fig:ch02-regret}
+\end{widefigure}
+
+This suggests the right way to grade a bandit algorithm: by how its regret
+\emph{grows} with $T$. Linear growth, $\mathrm{Regret}(T) \approx cT$, means
+the strategy never stops making mistakes at a fixed rate: it hasn't really
+learned. What we want is \emph{sublinear} regret, where the average regret
+per step $\mathrm{Regret}(T)/T$ goes to zero, so that eventually the agent
+pulls the best arm almost all the time. The flattening curve in
+panel~(b) is the shape to aim for.
+
+One tempting strategy is worth dismissing with numbers before we go on:
+\emph{explore, then commit}. Pull every arm $m$ times, then pull the arm with
+the best average forever. The trouble is choosing $m$. If $m$ is too small,
+there's a fixed chance of committing to the wrong arm, and that mistake is
+paid on every one of the remaining steps: linear regret again. If $m$ is large
+enough to make that chance negligible, we pay $m \Delta_a$ on every bad arm
+up front, including arms that were plainly hopeless after a dozen pulls.
+The right $m$ depends on the gaps, which are exactly what we don't know.
+(You'll find the best $m$ for our three arms in Exercise~\ref{exr:ch02-etc}.)
+The strategies that work all \emph{adapt}: they explore an arm only as much as
+the evidence so far says it deserves.
+
+How small can regret be? There is a hard floor, and it is one of the most
+elegant results in the field.
+
+\begin{theorem}{Lai--Robbins lower bound (1985), Bernoulli case}{ch02-lai-robbins}
+Consider any strategy that, on every Bernoulli bandit, pulls each suboptimal
+arm only $o(T^{c})$ times in expectation, for every $c > 0$. (Such strategies
+are called \emph{consistent}: they are not tuned to one particular problem.)
+Then for every Bernoulli bandit and every suboptimal arm $a$,
+\begin{equation}\label{eq:ch02-lai-robbins}
+  \liminf_{T \to \infty} \frac{\E[N_T(a)]}{\ln T} \;\geq\;
+  \frac{1}{\KL\big(\mathrm{Bern}(\mu_a) \,\|\, \mathrm{Bern}(\mu^*)\big)} ,
+\end{equation}
+where the KL divergence between two Bernoulli distributions is
+\[
+  \KL\big(\mathrm{Bern}(p)\,\|\,\mathrm{Bern}(q)\big) = p \ln\frac{p}{q} +
+  (1-p)\ln\frac{1-p}{1-q}.
+\]
+Consequently, by the decomposition~\eqref{eq:ch02-decomp}, $\mathrm{Regret}(T)$
+eventually grows at least as fast as $C \ln T$, where
+\[
+  C = \sum_{a:\Delta_a > 0}
+  \frac{\Delta_a}{\KL\big(\mathrm{Bern}(\mu_a) \,\|\, \mathrm{Bern}(\mu^*)\big)} .
+\]
+\end{theorem}
+
+We won't prove this (the proof is a careful change-of-measure argument; see
+the lower-bound chapters of Lattimore and Szepesv\'ari's \emph{Bandit
+Algorithms}, 2020), but the statement is intuitive. The KL divergence
+(\seevol{3}{Chapter 7}) measures how distinguishable two distributions are:
+how much evidence one sample gives, on average, for ``this is arm $a$'' over
+``this arm is as good as the best''. If arm $a$'s rewards look very like the
+best arm's, the KL is small and many pulls are needed to tell them apart.
+\emph{Any} strategy that wants to work on every problem must take those
+pulls, and it must keep taking a few more as $T$ grows, because the cost of
+being wrong grows with the number of steps left.
+
+For our three arms the two divergences are
+\begin{align*}
+  \KL\big(\mathrm{Bern}(0.3)\,\|\,\mathrm{Bern}(0.6)\big)
+  &= 0.3 \ln\tfrac{0.3}{0.6} + 0.7 \ln\tfrac{0.7}{0.4} \approx 0.184,\\
+  \KL\big(\mathrm{Bern}(0.5)\,\|\,\mathrm{Bern}(0.6)\big)
+  &= 0.5 \ln\tfrac{0.5}{0.6} + 0.5 \ln\tfrac{0.5}{0.4} \approx 0.020,
+\end{align*}
+so the floor is about $(0.3/0.184 + 0.1/0.020)\ln T \approx 6.5 \ln T$. Notice
+that the near-miss arm~2 dominates: it is cheap to pull, but so hard to tell
+from arm~3 that it must be pulled about $49 \ln T$ times. So logarithmic
+regret is the best possible, and the race is to achieve it with the smallest
+constant.
+
+\begin{history}{Robbins, Lai, and the price of learning (1952--1985)}
+Herbert Robbins posed the bandit problem in its modern form in a 1952 paper,
+``Some aspects of the sequential design of experiments'', motivated by a
+statistician's question: if you may choose which experiment to run next based
+on the results so far, how should you choose? Through the 1950s and 1960s the
+problem acquired a reputation for being fiendishly hard. Peter Whittle later
+joked that during the Second World War it had so drained the energies of
+Allied analysts that someone proposed dropping it over Germany as the
+ultimate instrument of intellectual sabotage.
+
+Two breakthroughs changed the picture. In 1979 John Gittins showed that for
+the Bayesian version with discounted rewards, the optimal strategy has a
+surprisingly simple form: compute one number for each arm, its \emph{Gittins
+index}, and pull the arm with the largest. Then in 1985 Tze Leung Lai and
+Robbins proved the lower bound above and constructed strategies that match
+it, establishing that the true ``price of learning'' grows like $\ln T$. Their
+strategies added an optimistic bonus to each arm's estimate, the idea behind
+UCB in Section~\ref{sec:ch02-ucb}.
+\end{history}
+
+% ------------------------------------------------------------
+\section{The simplest fix: \texorpdfstring{$\varepsilon$}{epsilon}-greedy}\label{sec:ch02-epsgreedy}
+
+The greedy trap happens because some arms are never tried again. The bluntest
+possible cure is to try them anyway, at random, every so often. Fix a small
+number $\varepsilon \in [0, 1]$. At each step:
+\begin{itemize}
+  \item with probability $1 - \varepsilon$, \emph{exploit}: pull the arm with
+        the highest current estimate $Q_t(a)$ (breaking ties at random);
+  \item with probability $\varepsilon$, \emph{explore}: pull an arm chosen
+        uniformly at random from all $K$.
+\end{itemize}
+That's the whole algorithm, \emph{$\varepsilon$-greedy}. Because every arm is
+pulled with probability at least $\varepsilon/K$ at every step, every arm is
+pulled infinitely often as $T \to \infty$, every $Q_t(a)$ converges to
+$\mu_a$, and so the exploit step eventually picks the best arm. The trap is
+gone. Notice that the random pull can land on the greedy arm too: with $K = 3$
+arms and $\varepsilon = 0.1$, the greedy arm is chosen with probability
+$1 - \varepsilon + \varepsilon/K = 0.9 + 0.0\overline{3} \approx 0.933$, and
+each of the other two with probability $\varepsilon/K \approx 0.033$.
+
+Figure~\ref{fig:ch02-epsgreedy} reproduces the experiment that made the
+10-armed testbed famous. We generate 2{,}000 random testbed bandits, run each
+strategy on each for 1{,}000 steps, and average. Greedy ($\varepsilon = 0$)
+rises fastest at first, then stalls: it finds the best arm in only about a
+third of the bandits. With $\varepsilon = 0.1$ the agent explores enough to
+find the best arm in about 80\% of the bandits by step 1{,}000.
+$\varepsilon = 0.01$ learns more slowly but is still climbing at the end of
+the plot, and it will eventually overtake $\varepsilon = 0.1$, because once
+the best arm is known it wastes only 1\% of its pulls instead of 10\%.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_epsgreedy.pdf}
+\caption{$\varepsilon$-greedy on the 10-armed testbed, averaged over 2{,}000
+simulated bandits. (a) Average reward per step; the dashed line is what an
+oracle would earn. (b) The percentage of bandits in which the arm chosen at
+step $t$ is the best one. Notice that greedy plateaus at about one bandit in
+three, while $\varepsilon = 0.1$ keeps learning. Even $\varepsilon = 0.1$ can
+never pass about 91\%, because it spends a tenth of its pulls at random.}
+\label{fig:ch02-epsgreedy}
+\end{widefigure}
+
+That ceiling deserves a precise statement, because it reveals
+$\varepsilon$-greedy's weakness. On an exploration step, the agent pulls a
+uniformly random arm, which costs it the average gap
+$\bar\Delta = \frac1K \sum_a \Delta_a$ in expectation. Exploration steps
+happen with probability $\varepsilon$ at every step, forever, no matter how
+sure the agent already is. So
+\begin{equation}\label{eq:ch02-eps-linear}
+  \mathrm{Regret}(T) \;\geq\; \varepsilon\, \bar\Delta\, T ,
+\end{equation}
+which is linear in $T$. For our three arms with $\varepsilon = 0.1$, $\bar\Delta
+= (0.3 + 0.1 + 0)/3 \approx 0.133$, so $\varepsilon$-greedy loses at least
+$0.0133$ wins per step, or 1{,}333 by $T = 100{,}000$; the simulations in
+Figure~\ref{fig:ch02-showdown} later in the chapter land at about 1{,}350. The
+agent keeps paying for exploration long after it has stopped learning
+anything useful from it. (The $\varepsilon$ ceiling in
+Figure~\ref{fig:ch02-epsgreedy}(b) is the same effect: with probability $0.9$
+it exploits, and with probability $0.1 \times \tfrac{1}{10}$ the random pull
+lands on the best arm anyway, for at most $91\%$.)
+
+The natural repair is to let $\varepsilon$ shrink over time, for example
+$\varepsilon_t = \min(1, c/t)$. Exploration then thins out as the evidence
+accumulates, and with a well-chosen $c$ the regret becomes logarithmic. The
+catch is the phrase ``well-chosen'': the right constant depends on the gaps
+$\Delta_a$, which you don't know, and a bad choice gives either the greedy
+trap (too small) or wasted pulls (too large). A deeper problem is that
+$\varepsilon$-greedy explores \emph{blindly}. When it explores, it is as
+likely to pull an arm it has already tried 500 times and knows to be
+terrible as an arm it has barely touched. The next two methods explore with
+their eyes open.
+
+A related trick costs nothing to implement: \emph{optimistic initial
+values}. Start every estimate at a number far above any plausible reward,
+say $Q(a) = 5$ on the testbed, and act greedily. Every arm then disappoints on
+its first pulls, its estimate drops, and greedy moves on to the arms that
+still look wonderful, so all arms get tried several times before the
+estimates settle. It is a one-shot burst of exploration rather than a
+sustained one, so it does nothing for drifting arms, but the idea behind it,
+\emph{assume the best about what you haven't tried}, is the seed of the next
+section.
+
+\begin{inpractice}
+$\varepsilon$-greedy is crude, but it is everywhere, because it needs no
+model of uncertainty and works with any way of estimating values. You will
+meet it again in Chapter~\ref{ch:04}, as the standard way Q-learning explores
+a gridworld, and in Chapter~\ref{ch:05}, where DeepMind's Atari-playing DQN
+explores with an $\varepsilon$ that starts at 1 (pure random play) and decays
+to a small value over the first part of training. Rule of thumb: use a
+decaying schedule, keep a small floor if the environment can change, and when
+you have a principled estimate of uncertainty, use one of the methods below
+instead.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Optimism under uncertainty: UCB}\label{sec:ch02-ucb}
+
+Here's a different attitude. Instead of exploring at random, give every arm
+the benefit of the doubt: for each arm, ask ``how good could this arm
+plausibly be, given what I've seen?'', and pull the arm whose plausible best
+case is highest. This principle is called \emph{optimism in the face of
+uncertainty}.
+
+\begin{intuition}
+Draw each arm's estimate as a dot with an error bar above it, reaching up to
+the best value the arm could plausibly have. An arm tried only a few times has
+a long bar, because few pulls pin down little; an arm tried many times has a
+short one. Now always pull the arm whose bar reaches highest. One of two
+things happens. Either that arm really is good, in which case pulling it was
+the right call; or its high bar was just uncertainty, in which case the pull
+shrinks the bar, and the arm drops out of contention. Optimism can't stay
+wrong for long: each mistake buys exactly the information needed to stop
+making it.
+\end{intuition}
+
+To turn the picture into an algorithm we need a recipe for the length of the
+bar: a number, the \emph{bonus}, that we can add to $Q_t(a)$ and be confident
+the true mean lies below the result. That is a question about how far a
+sample average can stray from its mean, and the tool that answers it is
+Hoeffding's inequality.
+
+How long should the bar be? Volume~3 already suggests its shape. After $n$
+pulls, the sample average of rewards with standard deviation $\sigma$ has
+standard deviation $\sigma/\sqrt{n}$, the \emph{standard error}, and any
+reward confined to $[0,1]$ has $\sigma \leq \tfrac12$ (we'll see why
+shortly). So after 4 pulls an estimate is typically off by up to about $0.25$,
+after 100 pulls by about $0.05$, and after 10{,}000 by about $0.005$. A bar
+whose length shrinks like $1/\sqrt{N_t(a)}$ is the right shape. What we still
+need is the multiplier: how many standard errors make the bar safe? ``Two
+standard errors'' covers about 95\% of cases by the central limit theorem, but
+a bandit makes thousands of decisions, any one of which could be the moment
+the bar is too short, and the central limit theorem is only an approximation
+when $n$ is small. We need a guarantee that holds for every $n$ and that lets
+us push the failure probability as low as we like.
+Figure~\ref{fig:ch02-hoeffding} previews the tool that provides it, and shows
+how much sharper it is than the one you met in Volume~3.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_hoeffding.pdf}
+\caption{How likely is the average of $n$ fair-coin flips to exceed $0.6$?
+The exact binomial probability (coral, computed at every fifth $n$) against
+two upper bounds, on a log scale. Notice that Chebyshev's bound decays only
+like $1/n$ and flattens out, while Hoeffding's falls along a straight line on
+this log axis, exponentially, staying a modest factor above the truth.}
+\label{fig:ch02-hoeffding}
+\end{figure}
+
+\subsection{How far can an average stray? Hoeffding's inequality}
+
+\begin{theorem}{Hoeffding's inequality}{ch02-hoeffding}
+Let $X_1, \dots, X_n$ be independent random variables with values in $[0,1]$
+and common mean $\mu$, and let $\bar X_n = \frac1n \sum_{i=1}^{n} X_i$. Then
+for every $\varepsilon > 0$,
+\begin{equation}\label{eq:ch02-hoeffding}
+  P\big(\bar X_n \geq \mu + \varepsilon\big) \leq e^{-2n\varepsilon^2}
+  \qquad\text{and}\qquad
+  P\big(\bar X_n \leq \mu - \varepsilon\big) \leq e^{-2n\varepsilon^2}.
+\end{equation}
+\end{theorem}
+
+The proof applies Markov's inequality (\seevol{3}{Chapter 2}) to
+$e^{\lambda \bar X_n}$ rather than to $\bar X_n$ itself, bounds the resulting
+moment generating function using only the fact that each $X_i$ lies in
+$[0,1]$, and optimizes over $\lambda$; it takes about a page, and the
+concentration chapter of Lattimore and Szepesv\'ari's book gives it in full.
+What matters here is what the bound says, and why it is so much stronger than
+the tool you already have.
+
+\begin{whybox}{Where does $e^{-2n\varepsilon^2}$ come from, and why not just use Chebyshev?}
+Chebyshev's inequality (\seevol{3}{Chapter 2}) also bounds how far an average
+strays: since $\Var(\bar X_n) = \sigma^2/n$, it gives $P(\abs{\bar X_n - \mu}
+\geq \varepsilon) \leq \sigma^2/(n\varepsilon^2)$. That shrinks like $1/n$.
+Hoeffding's bound shrinks \emph{exponentially} in $n$.
+Figure~\ref{fig:ch02-hoeffding} compares them on fair-coin flips: by
+$n = 400$, Chebyshev's bound is $0.06$ while Hoeffding's is $0.0003$, much
+closer to the true $0.00004$.
+
+Where the exponent comes from is clearest through the central limit theorem
+(\seevol{3}{Chapter 4}). For large $n$, $\bar X_n$ is roughly Gaussian with
+variance $\sigma^2/n$, and a Gaussian's tail beyond $\varepsilon$ falls off
+like $e^{-\varepsilon^2/(2\sigma^2/n)} = e^{-n\varepsilon^2/(2\sigma^2)}$. A
+variable confined to $[0,1]$ has variance at most $\tfrac14$ (attained by a
+fair coin; Exercise~\ref{exr:ch02-hoeffding} asks why). Put $\sigma^2 =
+\tfrac14$ and the Gaussian tail becomes $e^{-2n\varepsilon^2}$. Hoeffding's
+inequality is that heuristic made exact: the worst-case-variance Gaussian
+tail, guaranteed for every $n$ rather than only in the limit, with no
+knowledge of the distribution beyond its range.
+
+Chebyshev only uses the variance, so it must allow for heavy-tailed
+distributions that put mass far from the mean. Bounded variables can't do
+that, and Hoeffding cashes in on it. For UCB the difference is decisive:
+we'll need failure probabilities like $t^{-4}$, and Chebyshev would demand
+bonuses so large that they'd be useless (Exercise~\ref{exr:ch02-hoeffding}).
+\end{whybox}
+
+
+\subsection{From a confidence bound to an algorithm}
+
+Now we can choose the bonus. After $t$ pulls in total, arm $a$ has been pulled
+$N_t(a)$ times and has average $Q_t(a)$. We want a bonus $b$ so large that the
+true mean is unlikely to sit above $Q_t(a) + b$. By the second half of
+Hoeffding's inequality, with $n = N_t(a)$ and rewards in $[0,1]$,
+\[
+  P\big(\mu_a \geq Q_t(a) + b\big) = P\big(Q_t(a) \leq \mu_a - b\big)
+  \leq e^{-2 N_t(a)\, b^2}.
+\]
+Pick a failure probability $\delta$ we're willing to tolerate, set the right
+side equal to it, and solve for $b$:
+\[
+  e^{-2N_t(a) b^2} = \delta
+  \;\iff\; 2 N_t(a)\, b^2 = \ln\tfrac{1}{\delta}
+  \;\iff\; b = \sqrt{\frac{\ln(1/\delta)}{2 N_t(a)}} .
+\]
+Which $\delta$? It should shrink as time goes on, since the more pulls remain,
+the costlier it is to be fooled. The classic choice is $\delta = t^{-4}$,
+which gives $\ln(1/\delta) = 4 \ln t$ and so
+\[
+  b = \sqrt{\frac{4 \ln t}{2 N_t(a)}} = \sqrt{\frac{2 \ln t}{N_t(a)}} .
+\]
+\sidenote{Why the fourth power? The analysis adds up the chance of a failure
+over every step and every possible count, and $t^{-4}$ makes that total
+finite. Other powers work too; they change only the constant 2.}
+
+\begin{definition}{UCB1}{ch02-ucb1}
+Pull each arm once. Then, after each $t \geq K$ pulls in total, pull next the
+arm with the largest \emph{upper confidence bound}
+\begin{equation}\label{eq:ch02-ucb1}
+  \mathrm{UCB}_t(a) = Q_t(a) + \sqrt{\frac{2 \ln t}{N_t(a)}} ,
+\end{equation}
+breaking ties at random. Here $Q_t(a)$ and $N_t(a)$ are arm $a$'s sample
+average and pull count after $t$ pulls, and rewards are assumed to lie in
+$[0, 1]$.
+\end{definition}
+
+The two terms are exploitation and exploration in one formula. $Q_t(a)$ says
+``this arm has paid well''; the bonus says ``we haven't looked at this arm
+much''. Neither needs a tuning knob: there is no $\varepsilon$ to choose.
+
+\begin{example}{One UCB1 decision}{ch02-ucb}
+After $t = 100$ pulls on the three-arm example, suppose the record is: arm~1
+pulled 10 times with average $0.30$; arm~2 pulled 30 times with average
+$0.50$; arm~3 pulled 60 times with average $0.60$. Here $2 \ln 100 \approx
+9.21$, and the upper confidence bounds are
+\begin{align*}
+  \mathrm{UCB}(1) &= 0.30 + \sqrt{9.21/10} \approx 0.30 + 0.960 = 1.260,\\
+  \mathrm{UCB}(2) &= 0.50 + \sqrt{9.21/30} \approx 0.50 + 0.554 = 1.054,\\
+  \mathrm{UCB}(3) &= 0.60 + \sqrt{9.21/60} \approx 0.60 + 0.392 = 0.992.
+\end{align*}
+UCB1 pulls arm~1, the one with the \emph{worst} average. It has been tried so
+rarely that $0.3$ might be bad luck. If it keeps failing, its bound falls
+fast: after four more losses in a row its bound is $1.029$, below arm~2's,
+and attention moves on (Exercise~\ref{exr:ch02-ucb}).
+\end{example}
+
+Figure~\ref{fig:ch02-ucb} follows a whole run. Early on, the bars are long
+and the arms take turns. As pulls accumulate, the bars shrink, the bad arm's
+bar falls below the others for longer and longer stretches, and most pulls
+go to arm~3. Notice the curious pattern in the last two panels: the tops of
+the three bars sit at almost exactly the same height. That's not a
+coincidence. Whenever one arm's bound pokes above the others it gets pulled,
+which lowers its bound; whenever an arm's bound sinks it is left alone, and
+its bonus slowly rises with $\ln t$. UCB1 is constantly levelling the bars.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_ucb_snapshots.pdf}
+\caption{One simulated run of UCB1 on the three-arm example, seen after 10,
+100, 1{,}000 and 10{,}000 pulls. Each bar spans from the estimate $Q_t(a)$
+(dot) to the upper confidence bound $Q_t(a) + \sqrt{2\ln t/N_t(a)}$; the
+dashes mark the true means, and the numbers below give the pull counts
+$N_t(a)$. Notice that the counts end up wildly unequal, yet the upper bounds
+end up level: the bad arm earns the same top as the good one by being pulled
+far less.}
+\label{fig:ch02-ucb}
+\end{widefigure}
+
+\begin{whybox}{Why $\ln t$? Why should the bonus of an arm I'm ignoring keep growing?}
+Look at the bonus of an arm you have stopped pulling: $N_t(a)$ is frozen, and
+$\ln t$ creeps up, so its bound slowly rises until, eventually, the arm gets
+another look. This is deliberate. If the bonus depended only on $N_t(a)$,
+an arm that got unlucky early would have a fixed bound forever, and if that
+bound sat below the others, we'd be back in the greedy trap. The growing
+$\ln t$ guarantees every arm is revisited infinitely often, which is what the
+law of large numbers needs.
+
+Why so slowly? Because the right amount of exploration is logarithmic.
+Each revisit of a bad arm costs its gap, and Lai and Robbins showed that a
+good strategy needs only about $\ln T$ of them. The bonus of an ignored arm
+grows like $\sqrt{\ln t}$, so it gets its next pull only after $t$ has grown
+by a multiplicative factor, not an additive one: revisits come at steps
+spaced roughly geometrically, and you can fit only logarithmically many of
+those into $T$ steps. A bonus that grew like $\sqrt{t}$ would revisit far too
+often, and a constant one not at all.
+\end{whybox}
+
+\subsection{How much does UCB1 regret?}
+
+\begin{theorem}{UCB1 regret bound (Auer, Cesa-Bianchi and Fischer, 2002)}{ch02-ucb-bound}
+For any $K$-armed bandit with rewards in $[0,1]$, UCB1 satisfies, for every
+$T$,
+\begin{equation}\label{eq:ch02-ucb-bound}
+  \mathrm{Regret}(T) \;\leq\; \sum_{a:\Delta_a > 0} \frac{8 \ln T}{\Delta_a}
+  \;+\; \Big(1 + \frac{\pi^2}{3}\Big) \sum_{a=1}^{K} \Delta_a .
+\end{equation}
+\end{theorem}
+
+The full proof is a few pages of careful bookkeeping, but its heart is a
+short argument we can give completely. It shows that a bad arm stops being
+pulled once it has been pulled about $8\ln T/\Delta_a^2$ times, unless one of
+the confidence bounds has failed.
+
+\begin{proof}[Proof sketch]
+Fix a suboptimal arm $a$ and write $*$ for the best arm. Suppose that at some
+step $t \leq T$ arm $a$ has already been pulled $N_t(a) \geq 8 \ln T / \Delta_a^2$
+times, and suppose both confidence bounds are telling the truth: the best
+arm's bound is above its mean, $\mathrm{UCB}_t(*) \geq \mu^*$, and arm $a$'s
+estimate is not too far above its mean, $Q_t(a) \leq \mu_a + b_a$, where $b_a
+= \sqrt{2 \ln t / N_t(a)}$ is arm $a$'s bonus. Because $t \leq T$ and
+$N_t(a) \geq 8 \ln T/\Delta_a^2$,
+\[
+  b_a = \sqrt{\frac{2 \ln t}{N_t(a)}}
+      \leq \sqrt{\frac{2 \ln T}{8 \ln T / \Delta_a^2}}
+      = \sqrt{\frac{\Delta_a^2}{4}} = \frac{\Delta_a}{2}.
+\]
+Then
+\[
+  \mathrm{UCB}_t(a) = Q_t(a) + b_a \leq \mu_a + 2 b_a \leq \mu_a + \Delta_a
+  = \mu^* \leq \mathrm{UCB}_t(*),
+\]
+so arm $a$ does not have the largest bound (apart from ties), and is not
+pulled. Hence arm $a$ is pulled more than $8 \ln T/\Delta_a^2$ times only on
+steps where a confidence bound fails. By Hoeffding with $\delta = t^{-4}$,
+failures are so rare that their expected number, summed over all steps and
+all possible counts, is at most $1 + \pi^2/3$. Therefore $\E[N_T(a)] \leq 8 \ln
+T/\Delta_a^2 + 1 + \pi^2/3$. Multiplying by $\Delta_a$ and summing over arms,
+as in the regret decomposition~\eqref{eq:ch02-decomp}, gives the theorem.
+\end{proof}
+
+Two things stand out. First, the regret is logarithmic, the shape Lai and
+Robbins said is the best possible, and it holds for every $T$, not just in
+the limit. Second, the bound blows up as a gap $\Delta_a \to 0$, which sounds
+alarming but isn't: an arm almost as good as the best costs almost nothing to
+pull, and a separate argument caps the regret at order
+$\sqrt{KT\ln T}$
+whatever the gaps. The constant 8 is loose. For our three arms at $T =
+10{,}000$ the bound gives about 984, while simulated UCB1 loses about 134. But
+there is a real gap to the Lai--Robbins floor of about $6.5 \ln T$, mostly
+because Hoeffding's bound treats every arm as if it had the worst-case
+variance $\tfrac14$. Refinements such as KL-UCB, which replace Hoeffding's
+bound by a sharper one built from the KL divergence, close that gap
+asymptotically.
+
+% ------------------------------------------------------------
+\section{Thompson sampling: let the posterior decide}\label{sec:ch02-thompson}
+
+UCB treats uncertainty as an interval and acts on its upper end. A Bayesian
+would say: uncertainty about a quantity is a whole probability distribution
+over it, so let's keep the whole distribution and use it. That leads to the
+oldest bandit algorithm of all, and one of the best.
+
+\subsection{Beliefs about each arm}
+
+For Bernoulli arms, Volume~3 already gave us everything we need. Put a
+uniform prior, $\mathrm{Beta}(1, 1)$, on each arm's unknown win probability
+$\theta_a$. After observing $S$ wins and $F$ losses from that arm, the
+posterior is
+\begin{equation}\label{eq:ch02-beta-post}
+  \theta_a \given \text{data} \;\sim\; \mathrm{Beta}(1 + S,\; 1 + F),
+\end{equation}
+the conjugate update of \seevol{3}{Chapter 5}: each win adds 1 to the first
+parameter and each loss adds 1 to the second. The posterior's mean,
+$(1+S)/(2+S+F)$, is close to the sample average once there's a reasonable
+amount of data, and its width shrinks like $1/\sqrt{S+F}$. It carries exactly
+the information UCB's error bars approximate, and more.
+
+\subsection{The algorithm: sample, then act greedily on the sample}
+
+\emph{Thompson sampling} is almost embarrassingly simple. At every step:
+\begin{enumerate}
+  \item For each arm $a$, draw one random value $\tilde\theta_a$ from its
+        current posterior.
+  \item Pull the arm with the largest draw, $A_t = \argmax_a \tilde\theta_a$.
+  \item Observe the reward and update that arm's posterior
+        with~\eqref{eq:ch02-beta-post}.
+\end{enumerate}
+In other words: imagine a world consistent with what you know, by sampling
+one, and act optimally in that imagined world. Next step, imagine a fresh one.
+
+Figure~\ref{fig:ch02-thompson} follows one run. At the start all three
+posteriors are flat, so the draws are uniform and each arm is equally likely
+to be chosen. After ten pulls, arm~2 has won all five of its tries and its
+posterior is piled up near 1; its draw is very likely to win. After a hundred
+pulls, arm~2 and arm~3 have overlapping posteriors, and the draws pick
+sometimes one, sometimes the other: that is exploration, happening exactly
+where the uncertainty is. By a thousand pulls, arm~3's posterior is a narrow
+spike near $0.6$ and it wins almost every draw, while arm~1, pulled only 19
+times, still has a wide posterior that nobody minds, because even its
+optimistic draws rarely beat $0.6$.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_thompson_strips.pdf}
+\caption{One simulated run of Thompson sampling on the three-arm example.
+Curves are the Beta posteriors of arm~1 (blue), arm~2 (gold) and arm~3
+(green) after $t$ pulls; short ticks on the axis mark the true win rates.
+Triangles show the random draw $\tilde\theta_a$ made from each posterior for
+the next pull, and the outlined triangle is the winner. Notice that
+uncertainty drives the choices: after 100 pulls the gold and green posteriors
+overlap and either can win the draw, while after 1{,}000 the green spike wins
+almost always.}
+\label{fig:ch02-thompson}
+\end{widefigure}
+
+Why does such a simple rule work? Because it explores in exact proportion to
+how plausible it is that exploring pays off.
+
+\begin{lemma}{Probability matching}{ch02-matching}
+At each step, Thompson sampling pulls each arm with probability equal to the
+posterior probability that this arm is the best:
+\[
+  P(A_t = a \given \text{data so far}) = P\big(\theta_a > \theta_{b}
+  \text{ for all } b \neq a \given \text{data so far}\big).
+\]
+\end{lemma}
+
+\begin{proof}
+Thompson sampling pulls arm $a$ exactly when $\tilde\theta_a$ is the largest
+of the draws. The draws $\tilde\theta_1, \dots, \tilde\theta_K$ are sampled
+from the posteriors of $\theta_1, \dots, \theta_K$, so the probability that
+$\tilde\theta_a$ is largest is the posterior probability that $\theta_a$ is
+largest. (Ties have probability zero for continuous posteriors.)
+\end{proof}
+
+\begin{example}{An unlucky best arm}{ch02-thompson}
+After 30 pulls in the run of Figure~\ref{fig:ch02-thompson}, the record was:
+arm~1, 3 wins in 8 pulls; arm~2, 10 wins in 20; arm~3, 0 wins in 2. The
+posteriors are $\mathrm{Beta}(4, 6)$, $\mathrm{Beta}(11, 11)$ and
+$\mathrm{Beta}(1, 3)$. Integrating numerically, the probability that each arm
+is the best is $0.26$, $0.63$ and $0.12$, so Thompson sampling pulls them
+with those probabilities. Arm~3, the truly best arm, lost both of its first
+tries and looks worst on paper (average $0$). Greedy would abandon it for
+good. Thompson sampling still gives it about one pull in eight, because a
+$\mathrm{Beta}(1,3)$ posterior still puts real probability on win rates
+above $0.5$. Figure~\ref{fig:ch02-matching} shows these posteriors, and
+confirms by simulation that 20{,}000 Thompson draws pick the arms in these
+proportions.
+\end{example}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_matching.pdf}
+\caption{Probability matching. (a) The three posteriors after 30 pulls of
+the run in Figure~\ref{fig:ch02-thompson}. (b) Pale bars: the posterior
+probability that each arm is the best, computed by numerical integration.
+Solid bars: the fraction of 20{,}000 Thompson draws that choose each arm.
+They agree, as the probability-matching lemma says they must. Notice that the
+truly best arm, arm~3, keeps a 12\% share despite having lost both of its
+first two pulls.}
+\label{fig:ch02-matching}
+\end{widefigure}
+
+\begin{whybox}{How can choosing at random beat choosing carefully? Isn't the sampling just noise?}
+The randomness isn't noise added to a good decision; it \emph{is} the
+decision, calibrated to what you know. Compare the alternatives. Greedy
+gives a $0.12$-probability-of-being-best arm a $0\%$ share, and so can never
+discover that it was the best all along. $\varepsilon$-greedy gives every
+non-greedy arm the same share, whether it is a near-miss worth checking or a
+proven dud. Thompson sampling gives each arm \emph{exactly} its probability of
+being the right choice. An arm that's almost certainly bad has an almost
+zero chance of being picked, so exploration costs almost nothing there; an
+arm that might well be the best gets pulled often, so the question is
+settled quickly.
+
+And the randomness switches itself off. As evidence accumulates, the best
+arm's probability of being best approaches 1, so Thompson sampling becomes
+greedy on its own, with no schedule to tune. In that sense it is greedy
+behaviour, but applied to a random plausible world rather than to the single
+most likely one, and that difference is enough to escape the trap.
+\end{whybox}
+
+How well does it do? Agrawal and Goyal proved in 2012 that Thompson sampling
+has logarithmic regret on Bernoulli bandits, and later work showed that it
+matches the Lai--Robbins constant asymptotically. In practice it is often
+the best of the methods in this chapter. Figure~\ref{fig:ch02-showdown} puts
+all four strategies on the three-arm example. Greedy and $\varepsilon$-greedy
+grow linearly; UCB1 and Thompson sampling bend over, and on a logarithmic
+time axis, panel~(b), their curves straighten into lines, the signature of
+$\ln T$ growth. Thompson sampling's line is far lower: about 29 lost wins by
+$T = 10{,}000$, against about 134 for UCB1.
+\sidenote{The Lai--Robbins floor $6.5\ln T$ describes the \emph{eventual}
+slope. At finite $T$ an algorithm can sit below the curve $6.5 \ln T$, as
+Thompson sampling does here; no consistent algorithm can stay below its slope
+forever.}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_showdown.pdf}
+\caption{Four strategies on the three-arm Bernoulli example: cumulative
+regret, averaged over simulated runs (1{,}000 runs for panel (a), 500 runs
+to $T = 100{,}000$ for panel (b)). (a) Linear time axis to $T = 10{,}000$.
+(b) The same strategies on a logarithmic time axis. Notice that on the log
+axis Thompson sampling's regret is close to a straight line, which means it
+grows like $\ln T$; UCB1 is still bending towards its straight-line regime,
+while greedy and $\varepsilon$-greedy shoot upward, the mark of linear regret.}
+\label{fig:ch02-showdown}
+\end{widefigure}
+
+Nothing in the recipe is specific to win-or-lose rewards. All Thompson
+sampling needs is a posterior over each arm's mean and a way to draw from it.
+For Gaussian rewards with known noise variance $\sigma^2$, a Gaussian prior on
+the mean is conjugate (\seevol{3}{Chapter 5}), and with a very broad prior the
+posterior after $n$ rewards averaging $\bar r$ is essentially
+$\mathcal{N}(\bar r, \sigma^2/n)$: draw from each arm's posterior and pull
+the arm with the largest draw. Notice how close this is to UCB. A Thompson
+draw lands about one standard error from the average, sometimes above and
+sometimes below, while UCB always adds a few standard errors on top. When the
+model is too complicated for an exact posterior, practitioners approximate,
+for instance by training a small ensemble of models on resampled data and
+consulting a randomly chosen member at each step. The principle survives:
+act greedily on one plausible version of the world.
+
+Here are all three methods on the three-arm example in under 25 lines of
+NumPy. Each strategy is a function that looks at the pull counts \texttt{N}
+and win counts \texttt{S} and returns an arm; the loop is shared.
+
+\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+mu = np.array([0.3, 0.5, 0.6])    # true win rates (hidden)
+K, T = len(mu), 10_000
+def eps_greedy(t, N, S, eps=0.1):
+    if rng.random() < eps: return rng.integers(K)
+    return np.argmax(S / N)
+def ucb1(t, N, S):
+    return np.argmax(S / N + np.sqrt(2 * np.log(t) / N))
+def thompson(t, N, S):
+    return np.argmax(rng.beta(S + 1, N - S + 1))
+
+def run(choose):
+    N = np.ones(K)                 # one pull per arm
+    S = (rng.random(K) < mu).astype(float)
+    regret = (mu.max() - mu).sum()
+    for t in range(K, T):          # t = pulls so far
+        a = choose(t, N, S)
+        S[a] += rng.random() < mu[a]   # win w.p. mu[a]
+        N[a] += 1
+        regret += mu.max() - mu[a]
+    return regret, N
+
+for f in (eps_greedy, ucb1, thompson):
+    print(f.__name__, run(f))
+\end{lstlisting}
+\end{minipage}
+
+One run prints regrets of about 142, 176 and 30 respectively, with Thompson
+sampling having pulled arm~3 on 9{,}812 of the 10{,}000 steps. (A single run
+is noisy; Figure~\ref{fig:ch02-showdown} averages hundreds.) Notice that the
+code computes regret from the true means, as in~\eqref{eq:ch02-decomp},
+rather than from the random rewards: the agent itself never touches
+\texttt{mu} except to generate rewards.
+
+\begin{history}{William R. Thompson's forgotten idea (1933)}
+The algorithm is named after William R. Thompson, who published it in 1933
+in \emph{Biometrika}, in a paper titled ``On the likelihood that one unknown
+probability exceeds another in view of the evidence of two samples''. His
+motivation was medical. When two treatments are being compared, a fixed
+50/50 split keeps giving half the patients the treatment that the evidence
+increasingly says is worse. Thompson proposed instead to allocate patients in
+proportion to the probability that each treatment is the better one:
+probability matching, nineteen years before
+Robbins framed the general problem.
+
+The idea then sat largely unused for decades, overshadowed by methods with
+cleaner theory. Its revival came from industry. In 2011, Olivier Chapelle
+and Lihong Li, then at Yahoo!, published ``An empirical evaluation of
+Thompson sampling'', showing on display advertising and news recommendation
+data that the old heuristic matched or beat the state of the art. Agrawal and
+Goyal's regret analysis followed a year later. Today Thompson sampling is a
+default choice in many recommendation and experimentation systems.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Bandits in the wild}\label{sec:ch02-wild}
+
+\subsection{A/B testing is a bandit problem}
+
+Every time a company tests a new version of a web page, a button colour, a
+pricing scheme or a search ranking, it faces a two-armed bandit: the current
+design A and the challenger B. The classical answer is the \emph{A/B test}.
+Decide in advance how many visitors you need, split them 50/50 at random,
+wait until the test finishes, run a significance test, and then send everyone
+to the winner.
+
+In the language of this chapter, a classical A/B test is \emph{explore, then
+commit}, with $m$ chosen by a statistician. Its exploration is completely
+non-adaptive: halfway through the test, even if B is winning by a mile, half
+of the visitors still see A.
+
+\begin{example}{The cost of a classical A/B test}{ch02-abtest}
+Page A converts 10\% of visitors and page B converts 12\%. To detect a
+difference this size with the conventional standards (a two-sided test at the
+5\% significance level with 80\% power), the standard sample-size formula
+for comparing two proportions asks for $n = 3{,}839$ visitors per page.
+\sidenote{The formula is $n = (z_{0.975} + z_{0.8})^2\,[p_A(1-p_A) +
+p_B(1-p_B)]/(p_B - p_A)^2$, with Gaussian quantiles $z_{0.975} \approx 1.96$,
+$z_{0.8} \approx 0.84$.}
+During the test, the 3{,}839 visitors who see A each convert with probability
+$0.02$ less than they would have on B, so the test costs about $3{,}839 \times
+0.02 \approx 77$ expected sign-ups, whatever happens afterwards. Over 20{,}000
+visitors, simulation gives a total regret of about 77 for the A/B test (it
+almost always picks B at the end) and about 29 for Thompson sampling, which
+starts shifting traffic to B within the first few hundred visitors
+(Figure~\ref{fig:ch02-abtest}).
+\end{example}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_abtest.pdf}
+\caption{A classical A/B test versus Thompson sampling, choosing between page
+A (10\% conversion) and page B (12\%) for 20{,}000 simulated visitors (2{,}000
+simulated runs). (a) The share of visitors shown the better page B. The A/B
+test holds it at 50\% for the 7{,}678 visitors of the test (shaded), then
+deploys the winner; Thompson sampling moves traffic to B gradually, as the
+evidence comes in. (b) Expected conversions lost relative to always showing
+B. Notice that nearly all of the A/B test's cost is paid during the test
+itself.}
+\label{fig:ch02-abtest}
+\end{widefigure}
+
+\begin{whybox}{If bandits lose fewer conversions, why does anyone still run classical A/B tests?}
+Because the two methods answer different questions. A bandit is built to
+\emph{earn} while learning: it minimizes regret. An A/B test is built to
+\emph{know}: at the end you have an unbiased estimate of the difference
+between A and B, a confidence interval and a $p$-value, with error rates you
+fixed in advance. Bandits starve the losing arm of data, so their estimate of
+how bad it was stays rough, and the adaptive allocation complicates
+standard significance tests.
+
+That matters when the decision is long-lived or high-stakes (a permanent
+redesign, a medical treatment, a pricing policy) and when you care about
+effects a short-term reward doesn't capture, such as whether users who saw B
+are still around next month. Bandits shine when the options are short-lived
+(today's headlines, this week's promotions), when there are many arms, or
+when every lost conversion hurts. Many companies use both: bandits to
+optimise continuously, A/B tests to make careful decisions.
+\end{whybox}
+
+The same tension appears in medicine, where Thompson first noticed it. In a
+\emph{response-adaptive} clinical trial, the probability of assigning each
+new patient to each treatment shifts towards the treatments that are doing
+better as results come in. Such designs are used, but cautiously: outcomes
+can take months to observe, patients who enrol late may differ from those
+who enrolled early, and regulators require the error guarantees that fixed
+designs provide. The bandit view names the trade-off precisely. Every
+patient is both a person to be treated as well as possible today and a
+source of evidence for every patient who comes after.
+
+\subsection{Contextual bandits: same dilemma, personalised}
+
+So far, the best arm was the same for everyone. Real systems usually know
+something about the situation before choosing: who the user is, what device
+they're on, what time it is. A sports fan and a gardener want different
+headlines. A \emph{contextual bandit} adds this: at each step the agent first
+observes a context vector $\vect{x}_t$, then chooses an arm, then sees the
+reward, and the goal is a \emph{policy} that maps contexts to arms. The
+methods of this chapter carry over by replacing ``the mean of arm $a$'' with a
+model of the expected reward given the context, for example a linear model
+$\vect{w}_a\T \vect{x}_t$, and putting confidence bounds or posteriors on
+its weights. A well-known example is the LinUCB algorithm, which Lihong Li
+and colleagues used in 2010 to choose stories for the Yahoo! front page.
+
+Contextual bandits sit exactly halfway between this chapter and the rest of
+the volume, as Figure~\ref{fig:ch02-ladder} shows. The context is like a
+state, but the agent's actions don't affect which context comes next. Lift
+that restriction, so that actions change future situations, and you have the
+full MDP of Chapter~\ref{ch:01}.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+    st/.style={circle, draw=accent, fill=accent!8, minimum size=9mm, inner sep=0pt, font=\small},
+    ac/.style={rectangle, rounded corners=2pt, draw=lmcoral!80!black, fill=lmcoral!8,
+               minimum size=5.5mm, inner sep=1pt, font=\footnotesize},
+    rw/.style={font=\footnotesize, text=lmcoral!80!black},
+    ttl/.style={font=\small\bfseries\sffamily, text=accent!70!black},
+    capt/.style={font=\footnotesize, text=black!65, align=center, text width=46mm, execute at begin node={\hyphenpenalty10000\relax}},
+    ar/.style={-{Stealth[length=1.6mm]}, thick, black!55}]
+  % ---- bandit
+  \node[ttl] at (0.8, 2.0) {Bandit};
+  \node[st] (s0) at (0, 0) {$s$};
+  \foreach \y/\n in {0.75/1, 0/2, -0.75/3} {
+    \node[ac] (a\n) at (1.5, \y) {$\n$};
+    \draw[ar] (s0) -- (a\n);
+    \node[rw, right=2pt of a\n] {$R_t$};
+  }
+  \draw[ar, accent!60, dashed] (a1.north west) to[out=150, in=70, looseness=1.2]
+      node[pos=0.55, above left=-1pt, font=\scriptsize, text=accent!70!black] {same $s$ again} (s0.north);
+  \node[capt] at (0.8, -2.05) {one situation, repeated;\\ actions earn rewards only};
+  % ---- contextual bandit
+  \node[ttl] at (6.0, 2.0) {Contextual bandit};
+  \node[font=\footnotesize, text=black!55, align=center] (w) at (4.4, 0) {world\\draws};
+  \node[st, fill=lmblue!10, draw=lmblue] (x1) at (5.7, 0.65) {$\vect{x}_t$};
+  \node[st, fill=lmgold!12, draw=lmgold!90!black] (x2) at (5.7, -0.65) {$\vect{x}_{t+1}$};
+  \node[ac] (b1) at (7.1, 0.65) {$A_t$};
+  \node[ac] (b2) at (7.1, -0.65) {$A_{t+1}$};
+  \draw[ar, black!35] (w) -- (x1); \draw[ar, black!35] (w) -- (x2);
+  \draw[ar] (x1) -- (b1); \draw[ar] (x2) -- (b2);
+  \node[rw, right=2pt of b1] {$R_t$};
+  \node[rw, right=2pt of b2] {$R_{t+1}$};
+  \node[capt] at (6.0, -2.05) {situation varies, drawn by the world;\\ actions earn rewards only};
+  % ---- MDP
+  \node[ttl] at (12.0, 2.0) {Full RL (MDP)};
+  \node[st] (m1) at (10.3, 0) {$S_t$};
+  \node[ac] (ma) at (11.45, 0) {$A_t$};
+  \node[st] (m2) at (12.75, 0) {$S_{t+1}$};
+  \node[ac] (mb) at (13.95, 0) {$A_{t+1}$};
+  \draw[ar] (m1) -- (ma);
+  \draw[ar, accent!80!black, very thick] (ma) -- node[rw, above=3pt] {$R_{t+1}$} (m2);
+  \draw[ar] (m2) -- (mb);
+  \draw[ar, black!35] (mb) -- ++(0.8, 0) node[right, text=black!45] {$\cdots$};
+  \node[capt] at (12.0, -2.05) {actions also change\\ which situation comes next};
+\end{tikzpicture}
+\caption{Three rungs of a ladder. A bandit faces one situation over and over;
+a contextual bandit sees a different situation (context) each time, drawn by
+the world regardless of what the agent did; in a full MDP, the action also
+decides the next state (the thick arrow). The exploration problem of this
+chapter is present on every rung; the credit-assignment problem, deciding
+which past action deserves credit for a reward, appears only on the last.}
+\label{fig:ch02-ladder}
+\end{widefigure}
+
+\begin{inpractice}
+A few lessons that production bandit systems learn the hard way.
+\emph{Feedback is delayed and batched}: conversions arrive minutes or days
+after the choice, and posteriors are usually updated in batches, which favours
+Thompson sampling, whose randomization keeps a batch from piling onto one arm.
+\emph{The world drifts}: click-through rates change with the news cycle and
+the season, so systems discount old data, with a constant step size as in
+Section~\ref{sec:ch02-estimates} or by periodically weakening the posterior.
+\emph{Rewards are proxies}: optimising clicks can reward clickbait, the
+bandit version of the reward-hacking problem from Chapter~\ref{ch:01}.
+And \emph{log your probabilities}: recording the probability with which each
+arm was chosen lets you later evaluate a different policy on the old data,
+by reweighting it, the importance sampling idea of \seevol{3}{Chapter 8}.
+\end{inpractice}
+
+Bandit ideas also turn up deep inside the methods to come. In
+Chapter~\ref{ch:04}, Q-learning explores with $\varepsilon$-greedy. In
+Chapter~\ref{ch:07}, the Monte Carlo tree search behind AlphaGo treats every
+node of the game tree as its own little bandit and chooses which move to
+explore with a UCB rule, an algorithm called UCT that Levente Kocsis and
+Csaba Szepesv\'ari introduced in 2006 as ``bandit based Monte-Carlo
+planning''. Exploration with uncertainty estimates also returns in
+Chapter~\ref{ch:08}, where an agent that knows what it doesn't know about its
+model of the world can go looking for the answers.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch02-summary}
+
+A bandit is reinforcement learning with the states stripped away, which
+leaves the exploration--exploitation dilemma standing alone. We estimated arm
+values with incremental averages, and saw that acting greedily on them fails
+because underestimates of an arm are never corrected once you stop pulling
+it. Regret gave us a precise score: the expected pulls of each bad arm times
+its gap, with a Lai--Robbins floor that grows like $\ln T$. $\varepsilon$-greedy
+escapes the greedy trap but explores blindly and forever, paying linear
+regret. UCB explores optimistically, adding a Hoeffding-derived bonus that
+shrinks with evidence and grows slowly with time, and provably achieves
+logarithmic regret. Thompson sampling keeps a posterior for every arm and
+acts greedily on a random draw from it, exploring each arm in proportion to
+its chance of being best, and in practice usually wins. The same ideas run
+A/B tests, recommendation systems, and, as we'll see, the search inside
+AlphaGo.
+
+\begin{recap}
+\begin{itemize}
+  \item You can define a $K$-armed bandit, its means $\mu_a$ and gaps
+        $\Delta_a$, and explain why it isolates exploration (an MDP with one
+        state, evaluative feedback).
+  \item You can derive the incremental update $Q_{n+1} = Q_n + \frac1n(R_n -
+        Q_n)$ and show that a constant step size gives an exponential
+        recency-weighted average suited to drifting arms.
+  \item You can explain why greedy action selection gets trapped: errors of
+        underestimation lock themselves in.
+  \item You can define regret, derive $\mathrm{Regret}(T) = \sum_a \Delta_a
+        \E[N_T(a)]$, and tell linear from logarithmic regret on a plot.
+  \item You can state the Lai--Robbins lower bound and explain its KL term.
+  \item You can run $\varepsilon$-greedy and show that a constant
+        $\varepsilon$ gives regret at least $\varepsilon\bar\Delta T$.
+  \item You can derive the UCB1 bonus $\sqrt{2\ln t/N_t(a)}$ from Hoeffding's
+        inequality and sketch why UCB1's regret is $O(\sum_a \ln T/\Delta_a)$.
+  \item You can implement Thompson sampling with Beta posteriors and prove
+        that it pulls each arm with its posterior probability of being best.
+  \item You can explain when a classical A/B test is preferable to a bandit,
+        and how contextual bandits lead towards full RL.
+\end{itemize}
+\end{recap}
+
+Everything in this chapter happened in a single, unchanging situation. The
+next chapter goes to the opposite extreme: many states, actions that move you
+between them, and rewards that may arrive long after the decision that earned
+them. To keep that complexity manageable, Chapter~\ref{ch:03} grants the agent
+a perfect model of the world and asks only how to \emph{plan} with it. The
+tool is Bellman's equation, and the first thing it will do is give a precise
+meaning to the word ``value'' we've been using for arms.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Two ways to fail.)} In your own words, explain why the
+  greedy strategy can pull a suboptimal arm forever, even with infinitely
+  many steps, but $\varepsilon$-greedy with a constant $\varepsilon > 0$
+  cannot. Then explain why $\varepsilon$-greedy with constant $\varepsilon$
+  still has linear regret. Your answer should use the phrase ``pulled
+  infinitely often''.\label{exr:ch02-words}
+
+  \item \easy \emph{(Incremental estimates.)} An arm returns the rewards $2,
+  0, 4, 1, 3$ in that order. (a) Using the sample-average update
+  $Q_{n+1} = Q_n + \frac1n(R_n - Q_n)$, compute $Q_2, \dots, Q_6$ and check
+  that $Q_6$ is the plain average. (b) Repeat with a constant step size
+  $\alpha = 0.5$ starting from $Q_1 = 0$. (c) How much weight does each
+  estimate give to the most recent reward, $R_5 = 3$?\label{exr:ch02-incremental}
+
+  \item \medium \emph{(Weights that add to one.)} For the constant step-size
+  update $Q_{n+1} = Q_n + \alpha(R_n - Q_n)$ with $0 < \alpha \leq 1$, prove by
+  induction that $Q_{n+1} = (1-\alpha)^n Q_1 + \sum_{i=1}^{n}
+  \alpha(1-\alpha)^{n-i} R_i$, and then show that the weights $(1-\alpha)^n$
+  and $\alpha(1-\alpha)^{n-i}$, $i = 1, \dots, n$, sum to 1. What happens to
+  the weight on $Q_1$ as $n \to \infty$, and what does that mean for the
+  choice of initial value?\label{exr:ch02-weights}
+
+  \item \medium \emph{(Regret by the numbers.)} A 4-armed Bernoulli bandit has
+  $\mu = (0.2, 0.4, 0.5, 0.55)$. (a) A strategy finishes $T = 2{,}000$ steps
+  with expected counts $\E[N_T(a)] = (30, 90, 280, 1{,}600)$. Compute its
+  regret. (b) Show that $\varepsilon$-greedy with constant $\varepsilon = 0.05$
+  has regret at least $cT$ on this bandit, find the constant $c$, and evaluate
+  the bound at $T = 2{,}000$. (c) Can you conclude from (a) and (b) which of
+  the two strategies has lower regret at $T = 2{,}000$?\label{exr:ch02-regret}
+
+  \item \medium \emph{(Following UCB1.)} Continue Example~\ref{ex:ch02-ucb}:
+  at $t = 100$, arm~1 has 3 wins in 10 pulls, arm~2 has 15 in 30, arm~3 has 36
+  in 60. Suppose arm~1 loses every time it is pulled. Compute the three upper
+  confidence bounds after each of arm~1's pulls (remember that $t$ grows by
+  one with each pull) and show that UCB1 pulls arm~1 exactly four times in a
+  row before switching. Which arm does it switch to?\label{exr:ch02-ucb}
+
+  \item \medium \emph{(An exact Thompson probability.)} Two Bernoulli arms
+  start with uniform priors. Arm~A is pulled once and wins; arm~B is pulled
+  once and loses. (a) Write down both posteriors. (b) Compute exactly the
+  probability that Thompson sampling pulls A next, by evaluating
+  $P(\theta_A > \theta_B)$ as a double integral. (c) Compare with the
+  sample-average greedy rule, and comment.\label{exr:ch02-thompson}
+
+  \item \hard \emph{(Why Hoeffding, not Chebyshev.)} (a) Show that a random
+  variable $X$ with values in $[0,1]$ has $\Var(X) \leq \tfrac14$. (Hint:
+  $X^2 \leq X$.) When is the bound attained? (b) Using Hoeffding's
+  inequality, derive the bonus $b$ for which $P(\mu_a \geq Q + b) \leq
+  \delta$ after $n$ pulls, and evaluate it for $n = 25$, $\delta = t^{-4}$,
+  $t = 100$. (c) Repeat (b) using Chebyshev's inequality with $\sigma^2 \leq
+  \frac14$, and comment on the result.\label{exr:ch02-hoeffding}
+
+  \item \hard \emph{(The heart of the UCB1 analysis.)} (a) Show that if
+  $N_t(a) \geq 8 \ln T/\Delta_a^2$ and $t \leq T$, then arm $a$'s bonus is at
+  most $\Delta_a/2$. (b) Show that if additionally $Q_t(a) \leq \mu_a +
+  \sqrt{2\ln t/N_t(a)}$ and $\mathrm{UCB}_t(*) \geq \mu^*$, then
+  $\mathrm{UCB}_t(a) \leq \mathrm{UCB}_t(*)$. (c) For the three-arm example
+  ($\Delta_1 = 0.3$, $\Delta_2 = 0.1$), how many pulls of each bad arm does the
+  argument allow by $T = 10{,}000$? The simulated UCB1 run in
+  Figure~\ref{fig:ch02-ucb} pulled them 91 and 989 times. What does this say
+  about the constant 8?\label{exr:ch02-ucbproof}
+
+  \item \medium \emph{(Coding: explore, then commit.)} Implement the
+  explore-then-commit strategy (pull each of the three arms $m$ times, then
+  commit to the best average) on the three-arm example with $T = 10{,}000$.
+  Estimate its regret by averaging 2{,}000 runs for $m \in \{5, 10, 25, 50,
+  100, 200, 400\}$. Which $m$ is best, and how does its regret compare with
+  UCB1 (about 134) and Thompson sampling (about 29)? What happens to the best
+  $m$ if arm~2's win rate is changed to $0.58$?\label{exr:ch02-etc}
+
+  \item \easy \emph{(Bandit or A/B test?)} For each situation, say whether
+  you would use a bandit algorithm or a classical A/B test, and why:
+  (a) choosing which of six headlines to show on a news story that will be
+  on the front page for four hours; (b) deciding whether to permanently
+  change a subscription price; (c) picking which of 40 thumbnail images to
+  show for each film in a streaming catalogue.\label{exr:ch02-ab}
+\end{exlist}

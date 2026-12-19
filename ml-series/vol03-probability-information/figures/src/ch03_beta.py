@@ -31,7 +31,7 @@ def fig_beta_gallery():
     ax = axes[1]
     for (a, b), c, (x, y) in zip([(2, 8), (8, 2), (3, 6), (30, 60)],
                                  [lm.CORAL, lm.PURPLE, lm.GOLD, A],
-                                 [(0.16, 3.75), (0.70, 3.85), (0.47, 2.0), (0.42, 5.4)]):
+                                 [(0.015, 3.85), (0.70, 3.85), (0.47, 2.0), (0.42, 5.4)]):
         ax.plot(th, stats.beta.pdf(th, a, b), color=c, lw=1.6)
         ax.text(x, y, f"({a},{b})", color=c, fontsize=7.5)
     ax.annotate("same mean $\\frac{1}{3}$,\n10 times the counts", xy=(0.36, 7.6),

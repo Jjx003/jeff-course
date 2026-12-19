@@ -128,7 +128,10 @@ def fig_quadratic():
             ax.plot([-u[0], u[0]], [-u[1], u[1]], [zmin, zmin], color=EIG, lw=1.0,
                     ls=(0, (4, 2)))
         ax.set_xlim(-1, 1); ax.set_ylim(-1, 1); ax.set_zlim(zmin, 2.4)
-        ax.view_init(elev=26, azim=-22)
+        ax.view_init(elev=22, azim=[-58, -22, -40][i])
+        rim = sc * (M[0, 0] * np.cos(tt) ** 2 + 2 * M[0, 1] * np.cos(tt) * np.sin(tt)
+                    + M[1, 1] * np.sin(tt) ** 2)
+        ax.plot(np.cos(tt), np.sin(tt), rim, color=lm.ACCENT, lw=0.7, alpha=0.8)
         ax.set_xticks([]); ax.set_yticks([]); ax.set_zticks([])
         for a in (ax.xaxis, ax.yaxis, ax.zaxis):
             a.pane.set_visible(False)

@@ -160,7 +160,7 @@ def fig_long_chain():
     ax.set_ylabel(r"length of $\mathbf{u}^{\top}\mathbf{J}_L\cdots\mathbf{J}_1$", labelpad=2)
     ax.text(15, 1e4, "scale 1.2: explodes", color=lm.CORAL, fontsize=8, ha="center", va="bottom", rotation=17)
     ax.text(45, 4, "scale 1.0: roughly steady", color="#555a62", fontsize=8, ha="center", va="bottom")
-    ax.text(20, 2e-6, "scale 0.8: vanishes", color=lm.BLUE, fontsize=8, ha="center", va="top", rotation=-25)
+    ax.text(14, 3e-4, "scale 0.8: vanishes", color=lm.BLUE, fontsize=8, ha="center", va="top", rotation=-21)
     ax.set_yticks([1e-6, 1e-4, 1e-2, 1, 1e2, 1e4, 1e6])
     lm.save(fig, __file__, "ch03_long_chain")
 

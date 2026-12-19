@@ -52,12 +52,16 @@ def fig_recipe():
         ax.set_title(t, fontsize=8, loc="left")
     # eigen-axes in (c)
     ax = axes[2]
+    import matplotlib.patheffects as pe
+    halo = [pe.Stroke(linewidth=3.0, foreground="white"), pe.Normal()]
     for i, c in [(0, lm.CORAL), (1, lm.BLUE)]:
-        v = U[:, i] * np.sqrt(lam[i])
-        ax.annotate("", xy=v, xytext=(0, 0), arrowprops=dict(arrowstyle="-|>", color=c, lw=1.1))
+        v = U[:, i] * np.sqrt(lam[i]) * (1 if i == 0 else -1)
+        ax.annotate("", xy=v, xytext=(0, 0), zorder=8,
+                    arrowprops=dict(arrowstyle="-|>", color=c, lw=1.4, shrinkA=0, shrinkB=0,
+                                    path_effects=halo))
     bb = dict(fc="white", ec="none", alpha=0.9, pad=0.3)
-    ax.text(2.4, 0.2, r"$\sqrt{8}\,\mathbf{u}_1$", color=lm.CORAL, fontsize=7.5, bbox=bb)
-    ax.text(-6.3, 2.2, r"$\sqrt{2}\,\mathbf{u}_2$", color=lm.BLUE, fontsize=7.5, bbox=bb)
+    ax.text(-0.2, 3.5, r"$\sqrt{8}\,\mathbf{u}_1$", color=lm.CORAL, fontsize=7.5, bbox=bb, ha="right", zorder=9)
+    ax.text(1.4, -2.3, r"$\sqrt{2}\,\mathbf{u}_2$", color=lm.BLUE, fontsize=7.5, bbox=bb, zorder=9)
     axes[3].scatter([mu[0]], [mu[1]], marker="+", s=40, color="#222222", zorder=7)
     axes[3].text(mu[0] + 0.6, mu[1] - 1.9, r"$\boldsymbol{\mu}$", fontsize=8.5,
                  bbox=dict(fc="white", ec="none", alpha=0.85, pad=0.2))
@@ -99,16 +103,17 @@ def fig_bubble():
     Ds = [(1, A), (2, lm.BLUE), (3, lm.PURPLE), (10, lm.CORAL)]
     for D, c in Ds:
         ax.plot(k, stats.chi2.cdf(k ** 2, D), color=c, lw=1.5)
-    ax.text(0.72, 0.62, "$D=1$", color=A, fontsize=8, ha="right")
-    ax.text(1.55, 0.53, "$D=2$", color=lm.BLUE, fontsize=8)
-    ax.text(2.0, 0.42, "$D=3$", color=lm.PURPLE, fontsize=8)
-    ax.text(3.0, 0.24, "$D=10$", color=lm.CORAL, fontsize=8)
+    # direct labels sitting on their own curves (white box interrupts the line)
+    onb = dict(fc="white", ec="none", pad=0.15)
+    for D, c, kk in [(1, A, 0.45), (2, lm.BLUE, 1.1), (3, lm.PURPLE, 1.62), (10, lm.CORAL, 3.25)]:
+        ax.text(kk, stats.chi2.cdf(kk ** 2, D), f"$D={D}$", color=c, fontsize=7.5,
+                ha="center", va="center", bbox=onb, zorder=4)
     ax.axvline(2, color="#BBBBBB", lw=0.6, ls=(0, (2, 2)), zorder=0)
     for D, c in Ds[:2]:
         p = stats.chi2.cdf(4, D)
         ax.scatter([2], [p], color=c, s=12, zorder=5)
     lm.annotate(ax, "95.4%", xy=(1.98, 0.954), xytext=(0.95, 0.96), color=A)
-    lm.annotate(ax, "86.5%", xy=(2.02, 0.86), xytext=(2.6, 0.6), color=lm.BLUE)
+    lm.annotate(ax, "86.5%", xy=(2.03, 0.86), xytext=(2.45, 0.70), color=lm.BLUE)
     ax.set_xlim(0, 4.2); ax.set_ylim(0, 1.05)
     ax.set_xlabel(r"$k$ (Mahalanobis radius)")
     ax.set_ylabel("probability inside")

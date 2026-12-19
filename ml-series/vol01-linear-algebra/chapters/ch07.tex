@@ -1,0 +1,1395 @@
+% ============================================================
+% Volume 1, Chapter 7 — Finding Structure: PCA and Low-Rank Thinking
+% Figures: figures/src/ch07_geometry.py (camera, shadows, tradeoff, plane,
+% regression, whitening, centering), ch07_faces.py (faces_gallery,
+% faces_recon, faces_map, scree), ch07_manifold.py (manifold); TikZ inline
+% (Pythagoras picture, LoRA diagram).
+% Running example: the four points of Example 5.x, (8,5), (6,3), (4,1), (2,3),
+% with C = [[5,2],[2,2]], eigenpairs (6, (2,1)/sqrt5) and (1, (-1,2)/sqrt5).
+% ============================================================
+\chapter{Finding Structure: PCA and Low-Rank Thinking}\label{ch:07}
+
+\begin{bridge}
+You can read the shape of a cloud of data from its covariance matrix: the
+eigenvectors point along the cloud's natural axes and the eigenvalues say how
+spread out it is along each. You can also split any matrix into
+rotate--stretch--rotate with the SVD and chop it down to its most important
+pieces. This chapter turns those two facts into a tool you will meet in every
+corner of machine learning: principal component analysis, the art of
+describing a high-dimensional cloud with a handful of well-chosen numbers. We
+derive it twice, watch it discover the hidden ingredients of a set of faces,
+learn to decide how much to keep, and then see where flat, linear thinking
+runs out, and where it quietly powers the fine-tuning of today's language
+models.
+\end{bridge}
+
+In 2008 a team of geneticists led by John Novembre published a result that
+looks like a conjuring trick. They had DNA measurements for more than a
+thousand people from across Europe. Each person was recorded as a long list of
+numbers, one for each of roughly two hundred thousand positions in the genome
+where people commonly differ. So each person was a point in a space with
+about two hundred thousand dimensions, and the whole study was a cloud of
+points in that space.
+
+Nobody can look at a cloud like that. So the team asked the computer a
+simple question: in which two directions is this cloud most spread out? They
+drew each person's shadow on the flat page spanned by those two directions,
+and only \emph{then} coloured each dot by the country the person came from.
+The computer had never been told anyone's nationality. Yet the picture that
+came out looked strikingly like a map of Europe, with Iberians in the
+south-west, Italians in the south, Scandinavians in the north, and each
+country's dots sitting roughly where that country is. The paper's title said
+it all: ``Genes mirror geography within Europe.''
+
+The tool behind that picture is called \emph{principal component analysis},
+or PCA. It is more than a century old, it fits in ten lines of NumPy, and it
+is still the first thing many data scientists try when they meet a new
+dataset. Its job is to find the few directions that matter in a cloud with
+far too many, and it rests entirely on the eigenvectors and singular values
+of the last two chapters. Let's build it from the ground up.
+
+% ------------------------------------------------------------
+\section{The best shadow}\label{sec:ch07-shadow}
+
+Start in a world small enough to see. Figure~\ref{fig:ch07-camera}(a) shows a
+cloud of points in three dimensions. It has some structure, three clumps, but
+from this angle they're hard to make out. Suppose we have to show this cloud
+to someone on a flat page. We'd shine a light at it and photograph its
+shadow on a wall, and we get to choose which wall.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_camera.pdf}
+  \caption{Choosing a wall for the shadow. (a) 270 synthetic points in three
+  dimensions: three clumps lying close to a tilted plane. (b)--(d) The
+  shadow of the same cloud on three different flat walls (planes through
+  the cloud's centre). On the worst wall two clumps land on top of each
+  other; on a random wall the picture is squashed; on the wall PCA picks,
+  the shadow keeps almost all of the spread and all three clumps stand
+  apart. The percentage is the share of the cloud's total variance that
+  survives in the shadow.}
+  \label{fig:ch07-camera}
+\end{widefigure}
+
+Panels (b)--(d) show three choices. On a bad wall the shadow collapses: two
+of the clumps fall on top of each other and the structure is lost. On a
+random wall it's better, but squashed. On the best wall the shadow is about
+as big as it can be, and the three clumps stand well apart. The best wall
+is the one that ``sees the cloud face-on'', and the numbers underneath tell
+us how to recognise it: its shadow keeps the most \emph{spread}.
+
+That is the whole idea of PCA. When the cloud lives in $\R^{784}$ (an image)
+or $\R^{200{,}000}$ (a genome) instead of $\R^3$, we can no longer walk around
+it looking for a good angle. But we can still ask for the flat wall, now of
+any dimension $k$ we like, on which the shadow is as spread out as possible.
+The answer turns out to be the top $k$ eigenvectors of the covariance
+matrix. Before proving that, let's understand the question properly in the
+simplest case: a cloud in the plane, and a ``wall'' that's just a line.
+
+\subsection{Two ways to judge a line}
+
+Figure~\ref{fig:ch07-shadows} shows 40 points in the plane and four lines
+through their centre. Each point casts a shadow on each line: we drop a
+perpendicular from the point to the line, exactly the projection of
+Chapter~\ref{ch:03}. There are two natural ways to say which line is best.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_shadows.pdf}
+  \caption{Four candidate lines through the centre of the same 40 synthetic
+  points. Black dots are data, blue dots their shadows on the line, and
+  orange segments the perpendicular distances thrown away. Under each panel:
+  the variance of the shadows (``spread'') and the mean squared length of
+  the orange segments (``leftover''). Notice that the two numbers always add
+  up to 7, so the line with the most spread, (b), is automatically the line
+  with the least leftover.}
+  \label{fig:ch07-shadows}
+\end{widefigure}
+
+\emph{Most spread.} The shadows are numbers along the line. If they're
+crammed together, as in panel (d), the line has thrown away the
+differences between the points. If they're spread out, as in panel (b), the
+line has kept them. So one goal is to make the variance of the shadows as
+large as possible.
+
+\emph{Least leftover.} Replacing each point by its shadow costs something:
+the orange segment, the part of the point the line can't describe. A second
+goal is to make those segments as short as possible, in the sense of the
+smallest mean squared length. This is a ``line of best fit'', but with
+\emph{perpendicular} distances, not the vertical ones of least squares.
+
+These look like different goals. One is about keeping, the other about
+losing. But look at the numbers under the panels: spread plus leftover is
+7 every time. Turn the line and spread is traded for leftover, one for one.
+So the two goals are the same goal. Here is why.
+
+\subsection{Pythagoras makes them the same}
+
+Put the origin at the centre of the cloud (we'll make that precise in a
+moment) and let the line run along a unit vector $\vect{u}$. A data point
+$\tilde{\vect{x}}$ splits into its shadow $(\vect{u}\T\tilde{\vect{x}})\,
+\vect{u}$, which has length $\abs{\vect{u}\T\tilde{\vect{x}}}$, and the
+leftover $\tilde{\vect{x}} - (\vect{u}\T\tilde{\vect{x}})\,\vect{u}$, which
+is perpendicular to the line (Chapter~\ref{ch:03} checked that perpendicularity).
+Figure~\ref{fig:ch07-pythagoras} shows the right-angled triangle this makes,
+and Pythagoras' theorem reads
+\begin{equation}\label{eq:ch07-pythag1}
+  \norm{\tilde{\vect{x}}}^2
+  = \underbrace{(\vect{u}\T\tilde{\vect{x}})^2}_{\text{shadow}^2}
+  + \underbrace{\norm{\tilde{\vect{x}} - (\vect{u}\T\tilde{\vect{x}})\,\vect{u}}^2}_{\text{leftover}^2}.
+\end{equation}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=1.55, >=Stealth]
+  \coordinate (O) at (0,0);
+  \coordinate (U) at (20:1);
+  \coordinate (X) at (2.6,2.4);
+  \coordinate (P) at ($(O)!(X)!(U)$);
+  \draw[accent!60, thick] ($(O)!-0.35!(P)$) -- ($(O)!1.45!(P)$)
+     node[right, font=\small, accent!80!black] {line along $\vect{u}$};
+  \fill[black] (O) circle (1.3pt) node[above left, font=\small] {centre};
+  \draw[->, very thick, black!80] (O) -- (X)
+     node[above, font=\small] {$\tilde{\vect{x}}$};
+  \draw[->, very thick, accent] (O) -- (P);
+  \draw[very thick, lmcoral] (P) -- (X);
+  \draw[black!60] ($(P)!0.18cm!(O)$) -- ($ ($(P)!0.18cm!(O)$)!0.18cm!90:(O) $) -- ($(P)!0.18cm!(X)$);
+  \path (O) -- (P) node[midway, below=3pt, sloped, font=\small, accent!80!black]
+     {shadow, length $\abs{\vect{u}\T\tilde{\vect{x}}}$};
+  \node[font=\small, lmcoral!80!black, anchor=west, align=left] at ($(X)+(0.25,-0.15)$)
+     {leftover (perpendicular\\to the line)};
+  \node[font=\small, black!75, left=4pt] at ($(O)!0.5!(X)$) {$\norm{\tilde{\vect{x}}}$};
+\end{tikzpicture}
+\caption{Shadow plus leftover. Each centred point $\tilde{\vect{x}}$ is the
+hypotenuse of a right-angled triangle whose other two sides are its shadow on
+the line and its leftover. The hypotenuse doesn't depend on the line, so
+whatever the line gains in shadow it must lose in leftover.}
+\label{fig:ch07-pythagoras}
+\end{figure}
+
+Now average \eqref{eq:ch07-pythag1} over all $N$ points. The left side
+becomes $\frac1N\sum_n\norm{\tilde{\vect{x}}_n}^2$, a fixed number that
+belongs to the cloud and has nothing to do with $\vect{u}$. On the right,
+the first term becomes the average squared shadow, which is the variance of
+the shadows (they have mean zero, as Chapter~\ref{ch:05} showed), and the
+second becomes the mean squared leftover. So
+\begin{equation}\label{eq:ch07-tradeoff}
+  \underbrace{\frac1N\sum_n\norm{\tilde{\vect{x}}_n}^2}_{\text{fixed}}
+  \;=\; \text{spread along } \vect{u} \;+\; \text{leftover}.
+\end{equation}
+A fixed total split into two parts: making one part as big as possible is
+the same as making the other as small as possible.
+Figure~\ref{fig:ch07-tradeoff} shows the split for every angle at once.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_tradeoff.pdf}
+  \caption{Spread and leftover as the line turns through every angle
+  $\theta$, for the cloud of Figure~\ref{fig:ch07-shadows}. The blue curve is
+  the spread of the shadows; the pink band above it, up to the dashed line,
+  is the leftover. The black dots mark panels (a) and (c) of
+  Figure~\ref{fig:ch07-shadows}. Notice that the best and worst angles are
+  exactly $90^\circ$ apart, at the eigenvectors of the covariance matrix.}
+  \label{fig:ch07-tradeoff}
+\end{figure}
+
+What's that fixed total? Write $\norm{\tilde{\vect{x}}_n}^2 =
+\tilde{x}_{n1}^2 + \dots + \tilde{x}_{nD}^2$ and swap the order of the two
+sums: $\frac1N\sum_n\norm{\tilde{\vect{x}}_n}^2 = \sum_j \bigl(\frac1N\sum_n
+\tilde{x}_{nj}^2\bigr)$. Each bracket is the variance of feature $j$, the
+diagonal entry $c_{jj}$ of the covariance matrix $\mat{C}$. So the total is
+the sum of the variances of all the features, the \emph{trace} of
+$\mat{C}$, which by \eqref{eq:ch05-trdet} is also the sum of its eigenvalues.
+We'll call it the \emph{total variance}. For the cloud in the figures,
+$\mat{C}$ is exactly the matrix $\bigl(\begin{smallmatrix} 5 & 2 \\ 2 & 2
+\end{smallmatrix}\bigr)$ from Chapter~\ref{ch:05} (the points were generated
+that way on purpose), so the total is $5 + 2 = 6 + 1 = 7$.
+
+\begin{keyidea}
+Projecting data onto a line (or a plane, or any flat subspace through its
+centre) splits the total variance into a part the projection keeps and a
+part it throws away. Maximising what is kept and minimising what is thrown
+away are the same problem.
+\end{keyidea}
+
+\subsection{Why centre?}
+
+All of this measured shadows from the centre of the cloud, the mean
+$\bar{\vect{x}} = \frac1N\sum_n\vect{x}_n$, by working with the centred points
+$\tilde{\vect{x}}_n = \vect{x}_n - \bar{\vect{x}}$. That isn't a cosmetic choice.
+\marginfig{ch07_centering.pdf}{Without centring, the ``best direction''
+(orange) just points from the origin to the cloud. After centring (blue) it
+follows the cloud's own long axis.}%
+Variance is about spread \emph{around the middle}; if we skip the centring,
+the ``direction of greatest spread'' gets dominated by the single fact that
+the whole cloud sits far from the origin, as the margin figure shows. We'll
+also see in Section~\ref{sec:ch07-minerr} that the best-fitting line, plane
+or subspace always passes through the mean, so measuring from there loses
+nothing.
+
+Forgetting to subtract the mean is the most common PCA bug, and it's
+tempting because the formulas look almost the same with or without it.
+Library routines such as scikit-learn's \texttt{PCA} centre for you; a
+hand-rolled \texttt{np.linalg.svd(X)} does not.\gotchanote{If the first
+principal direction looks like the average data point, you forgot to
+centre.} And when you later apply PCA to new data, subtract the \emph{same}
+mean you computed from the original data, not the new data's own mean.
+
+There is one more assumption hiding in ``most spread is best'', and it
+deserves to be said out loud.
+
+\begin{whybox}{Why should the direction with the most variance be the most important one?}
+It need not be, and it's worth knowing exactly when it is. PCA's bet is
+that \emph{large variation is signal and small variation is noise}. In the
+genetics study, the big differences between people track where their
+ancestors lived; the tiny ones are mostly individual quirks. In images of
+faces, big changes in pixel values come from lighting and the shape of the
+face; tiny ones are sensor noise. When the bet holds, the low-variance
+directions are exactly the ones we're happy to throw away.
+
+But the bet can lose. If you want to tell two kinds of point apart, the
+direction that separates them might carry very little variance: imagine two
+long, thin, parallel cigars side by side. PCA's top direction runs along the
+cigars and mixes the two kinds completely; the separating direction is the
+\emph{short} one. PCA never looks at labels, so it can't know. (Methods that
+do use labels, such as the classifiers of \seevol{4}{Chapter 4}, solve that
+problem.) And variance depends on units: measure one feature in millimetres
+instead of metres and its variance grows a millionfold, so PCA will suddenly
+find it fascinating. Section~\ref{sec:ch07-faces} returns to this.
+
+So ``most variance'' is a sensible default for compressing, denoising and
+visualising, not a law of nature.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{First derivation: chase the variance}\label{sec:ch07-maxvar}
+
+Let's now find the best directions properly, in any number of dimensions.
+We have $N$ data points $\vect{x}_1,\dots,\vect{x}_N\in\R^D$, centred as
+$\tilde{\vect{x}}_n$, with covariance matrix $\mat{C} = \frac1N\sum_n
+\tilde{\vect{x}}_n\tilde{\vect{x}}_n\T\in\R^{D\times D}$ (Definition~\ref{def:ch05-cov}).
+Since $\mat{C}$ is symmetric, the spectral theorem
+(Theorem~\ref{thm:ch05-spectral}) hands us an orthonormal basis of
+eigenvectors $\vect{q}_1,\dots,\vect{q}_D$ with real eigenvalues, and since
+$\mat{C}$ is positive semidefinite, none of them is negative. We number
+them from largest to smallest:
+\[
+  \lambda_1 \ge \lambda_2 \ge \dots \ge \lambda_D \ge 0 .
+\]
+
+\subsection{The first direction}
+
+Chapter~\ref{ch:05} did the hard work already. The variance of the shadows
+on a unit vector $\vect{u}$ is the quadratic form
+\[
+  \text{spread along } \vect{u} \;=\; \vect{u}\T\mat{C}\,\vect{u}
+\]
+by \eqref{eq:ch05-var-dir}. To recap the key step: writing $y_j =
+\vect{q}_j\T\vect{u}$ for the coordinates of $\vect{u}$ in the eigenvector
+basis, the form becomes
+\begin{equation}\label{eq:ch07-weighted}
+  \vect{u}\T\mat{C}\,\vect{u} = \lambda_1 y_1^2 + \lambda_2 y_2^2 + \dots + \lambda_D y_D^2,
+  \qquad y_1^2 + \dots + y_D^2 = 1,
+\end{equation}
+a weighted average of the eigenvalues. An average can't beat its largest
+ingredient, so the spread is at most $\lambda_1$, and it equals $\lambda_1$
+when all the weight sits on $y_1$, that is, when $\vect{u} = \vect{q}_1$
+(or $-\vect{q}_1$, which is the same line). That's \eqref{eq:ch05-rayleigh}.
+The direction of greatest spread is the top eigenvector of the covariance
+matrix, and the spread along it is the top eigenvalue.
+
+Look back at Figure~\ref{fig:ch07-tradeoff}: the blue curve is
+$\vect{u}\T\mat{C}\vect{u}$ for $\vect{u} = (\cos\theta, \sin\theta)\T$, and
+it peaks at height $\lambda_1 = 6$ at the angle of $\vect{q}_1 = (2,1)\T/\sqrt5$,
+which is $\arctan(1/2) \approx 26.6^\circ$.
+
+\subsection{The second direction, and the rest}
+
+One direction is rarely enough. The genetics map needed two; a decent
+picture of a face needs dozens. What should the second direction be?
+
+We want it to capture as much spread as possible, but it would be silly to
+pick $\vect{q}_1$ again, or anything close to it, because that spread has
+already been captured. The natural requirement is that the second direction
+be \emph{perpendicular} to the first, so that it describes something
+genuinely new. (In Section~\ref{sec:ch07-minerr} we'll see that this greedy
+recipe is not just natural but optimal.) So: among unit vectors with
+$\vect{u}\perp\vect{q}_1$, which has the largest $\vect{u}\T\mat{C}\vect{u}$?
+
+The weighted average answers it at once. Being perpendicular to $\vect{q}_1$
+means $y_1 = \vect{q}_1\T\vect{u} = 0$, so the weight on $\lambda_1$ is
+forced to be zero, and \eqref{eq:ch07-weighted} becomes a weighted average of
+$\lambda_2, \dots, \lambda_D$ alone. Its largest possible value is
+$\lambda_2$, reached at $\vect{u} = \vect{q}_2$. The same argument goes on:
+the best direction perpendicular to both $\vect{q}_1$ and $\vect{q}_2$ is
+$\vect{q}_3$, with spread $\lambda_3$, and so on down the list. The
+eigenvectors of $\mat{C}$, taken in order, are exactly the directions that
+greedily chase the remaining variance.
+
+\begin{definition}{Principal component analysis}{ch07-pca}
+Let $\mat{C}\in\R^{D\times D}$ be the covariance matrix of data
+$\vect{x}_1,\dots,\vect{x}_N\in\R^D$ with mean $\bar{\vect{x}}$, and let
+$\vect{q}_1,\dots,\vect{q}_D$ be orthonormal eigenvectors of $\mat{C}$ with
+eigenvalues $\lambda_1\ge\dots\ge\lambda_D\ge0$. Then:
+\begin{itemize}
+  \item $\vect{q}_i$ is the $i$-th \emph{principal direction} (often called
+        the $i$-th \emph{principal component}, or \emph{loading vector});
+  \item $\lambda_i$ is the variance of the data along $\vect{q}_i$;
+  \item keeping the first $k$ directions, collected as the columns of
+        $\mat{Q}_k = [\vect{q}_1\ \cdots\ \vect{q}_k]\in\R^{D\times k}$, each
+        data point gets $k$ \emph{scores}
+        \begin{equation}\label{eq:ch07-scores}
+          \vect{z}_n = \mat{Q}_k\T(\vect{x}_n - \bar{\vect{x}}) \in \R^k,
+          \qquad\text{that is,}\quad z_{ni} = \vect{q}_i\T\tilde{\vect{x}}_n;
+        \end{equation}
+  \item the \emph{explained variance ratio} of the first $k$ components is
+        \begin{equation}\label{eq:ch07-evr}
+          \frac{\lambda_1 + \dots + \lambda_k}{\lambda_1 + \dots + \lambda_D}.
+        \end{equation}
+\end{itemize}
+\end{definition}
+
+The scores are the new, short description of each point: its coordinates
+along the principal directions. A point in $\R^{D}$ becomes a point in
+$\R^k$. The word ``component'' is used loosely in practice, for the
+direction $\vect{q}_i$, for the score $z_{ni}$, and for the whole idea, so
+always check which one a writer means.\sidenote{Eigenvectors are only fixed
+up to sign: $-\vect{q}_i$ is just as good as $\vect{q}_i$. Two PCA programs
+can therefore return mirror-image scores. Nothing is wrong; flip one if you
+want them to match.}
+
+\begin{example}{PCA of four points}{ch07-four}
+Return to the four points of Example~\ref{ex:ch05-cov}: $(8,5)$, $(6,3)$,
+$(4,1)$, $(2,3)$. The mean is $(5,3)$, the centred points are $(3,2)$,
+$(1,0)$, $(-1,-2)$, $(-3,0)$, and the covariance matrix is
+$\mat{C} = \bigl(\begin{smallmatrix} 5 & 2 \\ 2 & 2 \end{smallmatrix}\bigr)$,
+with $\lambda_1 = 6$, $\vect{q}_1 = (2,1)\T/\sqrt5$ and $\lambda_2 = 1$,
+$\vect{q}_2 = (-1,2)\T/\sqrt5$.
+
+\emph{Scores.} Each score is a dot product with $\vect{q}_1$. For the first
+point, $z_{11} = (2\cdot 3 + 1\cdot 2)/\sqrt5 = 8/\sqrt5$; the others are
+$2/\sqrt5$, $-4/\sqrt5$ and $-6/\sqrt5$. Their mean is $0$ and their average
+square is $\frac14\cdot\frac{64 + 4 + 16 + 36}{5} = 6 = \lambda_1$, as
+promised.
+
+\emph{Explained variance.} Keeping one component keeps
+$\lambda_1/(\lambda_1 + \lambda_2) = 6/7 \approx 86\%$ of the total variance.
+
+\emph{Sanity check.} The scores on $\vect{q}_2$ are $1/\sqrt5$, $-1/\sqrt5$,
+$-3/\sqrt5$, $3/\sqrt5$, with average square $\frac14\cdot\frac{20}{5} = 1 =
+\lambda_2$. Together, $6 + 1 = 7 = 5 + 2$: rotating to the principal axes
+redistributes the variance without changing its total.
+\end{example}
+
+So the first derivation is done, and it was short, because the heavy lifting
+happened in Chapter~\ref{ch:05}. To summarise the recipe: centre the data,
+form the covariance matrix, take its top $k$ eigenvectors, and read off
+each point's scores by dot products.
+
+% ------------------------------------------------------------
+\section{Second derivation: the least lossy summary}\label{sec:ch07-minerr}
+
+The first derivation chose directions one at a time, each the best given the
+previous ones. That leaves a nagging doubt. Is the plane spanned by
+$\vect{q}_1$ and $\vect{q}_2$ really the best \emph{plane}? Perhaps some
+other pair of perpendicular directions, neither of them $\vect{q}_1$, does
+better as a team. Greedy choices are often not optimal (a hiker who always
+walks uphill rarely reaches the highest peak). This section settles the
+question by attacking the problem from the other side, through what we lose.
+
+\subsection{Compress, then reconstruct}
+
+Imagine using PCA to \emph{compress} data. Instead of storing $D$ numbers per
+point we store $k$ scores, and when we need the point back we rebuild an
+approximation from them. Pick any $k$ orthonormal directions
+$\vect{b}_1,\dots,\vect{b}_k\in\R^D$ (not necessarily eigenvectors), and
+collect them as the columns of $\mat{B}\in\R^{D\times k}$; orthonormal
+columns mean $\mat{B}\T\mat{B} = \mat{I}_k$. Compressing and rebuilding work
+like this:
+\begin{equation}\label{eq:ch07-recon}
+  \vect{z}_n = \mat{B}\T\tilde{\vect{x}}_n \in\R^k
+  \qquad\longrightarrow\qquad
+  \hat{\vect{x}}_n = \bar{\vect{x}} + \mat{B}\vect{z}_n
+  = \bar{\vect{x}} + \mat{B}\mat{B}\T\tilde{\vect{x}}_n \in\R^D .
+\end{equation}
+The rebuilt point $\hat{\vect{x}}_n$ lies on the flat $k$-dimensional
+subspace through the mean spanned by the $\vect{b}_i$, and it's the point of
+that subspace closest to $\vect{x}_n$. Here's why. The projection onto the
+column space of $\mat{B}$ is, by \eqref{eq:ch04-proj}, $\mat{P} =
+\mat{B}(\mat{B}\T\mat{B})^{-1}\mat{B}\T$. With orthonormal columns,
+$\mat{B}\T\mat{B} = \mat{I}_k$, so its inverse is $\mat{I}_k$ too and
+\begin{equation}\label{eq:ch07-proj}
+  \mat{P} = \mat{B}\mat{B}\T .
+\end{equation}
+So $\mat{B}\mat{B}\T\tilde{\vect{x}}_n$ is the shadow of $\tilde{\vect{x}}_n$
+on the subspace, and Chapter~\ref{ch:04} showed that the shadow is the
+closest point. Orthonormal directions make projection cheap: compute the $k$
+dot products $\vect{b}_i\T\tilde{\vect{x}}_n$, then add up
+$\sum_i(\vect{b}_i\T\tilde{\vect{x}}_n)\,\vect{b}_i$.
+
+The \emph{reconstruction error} is the mean squared distance between the
+points and their rebuilt versions,
+\begin{equation}\label{eq:ch07-error}
+  \mathcal{E}(\mat{B}) = \frac1N\sum_{n=1}^N \norm{\vect{x}_n - \hat{\vect{x}}_n}^2
+  = \frac1N\sum_{n=1}^N \norm{\tilde{\vect{x}}_n - \mat{B}\mat{B}\T\tilde{\vect{x}}_n}^2 ,
+\end{equation}
+where the second form uses $\vect{x}_n - \hat{\vect{x}}_n = (\bar{\vect{x}} +
+\tilde{\vect{x}}_n) - (\bar{\vect{x}} + \mat{B}\mat{B}\T\tilde{\vect{x}}_n)$.
+The best compression is the one that makes $\mathcal{E}$ smallest.
+Figure~\ref{fig:ch07-plane} shows the case $D = 3$, $k = 2$: a cloud, a
+plane, and the residuals whose squared lengths we're averaging.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\linewidth]{ch07_plane.pdf}
+  \caption{Reconstruction from two numbers per point. Seventy synthetic points
+  in $\R^3$ (black above the plane, grey below), the plane through their
+  mean spanned by the top two principal directions $\vect{q}_1, \vect{q}_2$,
+  each point's reconstruction on the plane (blue), and the residuals (orange),
+  which all run parallel to the third direction $\vect{q}_3$. No other plane
+  makes the average squared orange length smaller; here it equals
+  $\lambda_3 \approx 0.24$.}
+  \label{fig:ch07-plane}
+\end{figure}
+
+\subsection{The same trade-off, in $k$ dimensions}
+
+The Pythagoras argument from the line works for subspaces too. The residual
+$\tilde{\vect{x}}_n - \mat{P}\tilde{\vect{x}}_n$ is perpendicular to the
+subspace (that's what makes $\mat{P}\tilde{\vect{x}}_n$ the closest point),
+so it's perpendicular to the shadow $\mat{P}\tilde{\vect{x}}_n$, which lies in
+the subspace. Pythagoras gives
+\[
+  \norm{\tilde{\vect{x}}_n}^2 = \norm{\mat{B}\mat{B}\T\tilde{\vect{x}}_n}^2
+  + \norm{\tilde{\vect{x}}_n - \mat{B}\mat{B}\T\tilde{\vect{x}}_n}^2 .
+\]
+The shadow's squared length is simple to compute: its coordinates in the
+orthonormal basis $\vect{b}_1,\dots,\vect{b}_k$ are the dot products
+$\vect{b}_i\T\tilde{\vect{x}}_n$, so (Chapter~\ref{ch:02}) its squared length
+is $\sum_i(\vect{b}_i\T\tilde{\vect{x}}_n)^2$. Averaging over $n$, and
+using \eqref{eq:ch05-var-dir} once for each direction $\vect{b}_i$,
+\begin{equation}\label{eq:ch07-split}
+  \underbrace{\lambda_1 + \dots + \lambda_D}_{\text{total variance}}
+  \;=\; \underbrace{\sum_{i=1}^k \vect{b}_i\T\mat{C}\,\vect{b}_i}_{\text{captured variance}}
+  \;+\; \underbrace{\mathcal{E}(\mat{B})}_{\text{reconstruction error}} .
+\end{equation}
+Again a fixed total is split in two. \emph{Minimising the reconstruction
+error is exactly the same problem as maximising the captured variance}, now
+for $k$ directions chosen together. The only question left is which $k$
+orthonormal directions capture the most variance as a team.
+
+\subsection{The best team of directions}
+
+\begin{theorem}{The best $k$-dimensional subspace}{ch07-best}
+Let $\mat{C}$ have eigenvalues $\lambda_1\ge\dots\ge\lambda_D\ge0$ with
+orthonormal eigenvectors $\vect{q}_1,\dots,\vect{q}_D$. For any $k$
+orthonormal vectors $\vect{b}_1,\dots,\vect{b}_k\in\R^D$,
+\[
+  \sum_{i=1}^k \vect{b}_i\T\mat{C}\,\vect{b}_i \;\le\; \lambda_1 + \dots + \lambda_k ,
+\]
+with equality when $\vect{b}_i = \vect{q}_i$ for $i = 1,\dots,k$.
+Consequently the smallest possible reconstruction error with $k$ components
+is
+\begin{equation}\label{eq:ch07-min-error}
+  \mathcal{E}_{\min} = \lambda_{k+1} + \dots + \lambda_D ,
+\end{equation}
+the sum of the eigenvalues that were left out.
+\end{theorem}
+
+The proof is a lovely little argument about filling buckets, and it uses
+nothing beyond dot products. The strategy: rewrite the captured variance as
+$\sum_j\lambda_j w_j$ for some weights $w_j$, find out what values the
+weights are allowed to take, and then see that the best you can do is put all
+the weight on the top $k$ eigenvalues.
+
+\begin{proof}
+\emph{Step 1: weights.} By the spectral theorem in its outer-product form
+\eqref{eq:ch05-spectral-outer}, $\mat{C} = \sum_j\lambda_j\vect{q}_j\vect{q}_j\T$,
+so $\vect{b}_i\T\mat{C}\,\vect{b}_i = \sum_j\lambda_j(\vect{q}_j\T\vect{b}_i)^2$.
+Adding over $i$ and swapping the sums,
+\[
+  \sum_{i=1}^k \vect{b}_i\T\mat{C}\,\vect{b}_i = \sum_{j=1}^D \lambda_j w_j,
+  \qquad\text{where}\quad w_j = \sum_{i=1}^k (\vect{q}_j\T\vect{b}_i)^2 .
+\]
+
+\emph{Step 2: each weight is between 0 and 1.} It's a sum of squares, so
+$w_j\ge0$. For the upper bound, notice that $w_j$ is the squared length of the
+shadow of the unit vector $\vect{q}_j$ on the subspace spanned by the
+$\vect{b}_i$ (the same computation as above, with $\vect{q}_j$ in place of
+$\tilde{\vect{x}}_n$). A shadow can't be longer than the vector casting it,
+because by Pythagoras $\norm{\vect{q}_j}^2 = \text{shadow}^2 +
+\text{leftover}^2$. So $w_j\le\norm{\vect{q}_j}^2 = 1$.
+
+\emph{Step 3: the weights add up to $k$.} Swap the sums the other way:
+$\sum_j w_j = \sum_i\bigl(\sum_j(\vect{q}_j\T\vect{b}_i)^2\bigr)$. The inner
+sum adds up the squared coordinates of $\vect{b}_i$ in the orthonormal basis
+$\vect{q}_1,\dots,\vect{q}_D$, which is $\norm{\vect{b}_i}^2 = 1$. So
+$\sum_j w_j = k$.
+
+\emph{Step 4: fill the best buckets.} We now want to make
+$\sum_j\lambda_jw_j$ as large as possible with each $w_j$ between 0 and 1 and
+total weight $k$. Compare it with $\lambda_1 + \dots + \lambda_k$:
+\[
+  \sum_{j=1}^D\lambda_jw_j - \sum_{j=1}^k\lambda_j
+  = \sum_{j\le k}\lambda_j\,(w_j - 1) + \sum_{j>k}\lambda_j\,w_j .
+\]
+In the first sum, $w_j - 1\le0$ and $\lambda_j\ge\lambda_k$, so each term is
+at most $\lambda_k(w_j - 1)$. In the second, $w_j\ge0$ and
+$\lambda_j\le\lambda_k$, so each term is at most $\lambda_kw_j$. Hence the
+difference is at most $\lambda_k\bigl(\sum_{j\le k}(w_j - 1) + \sum_{j>k}w_j\bigr)
+= \lambda_k\bigl(\sum_j w_j - k\bigr) = 0$. That proves the inequality. With
+$\vect{b}_i = \vect{q}_i$, each $\vect{q}_i\T\mat{C}\vect{q}_i = \lambda_i$, so
+equality holds. Finally, \eqref{eq:ch07-split} turns the largest captured
+variance into the smallest error, $\sum_{j=1}^D\lambda_j - \sum_{j=1}^k\lambda_j$.
+\end{proof}
+
+\begin{intuition}
+Think of the eigenvalues as $D$ buckets, bucket $j$ paying $\lambda_j$ per
+litre. Choosing $k$ orthonormal directions amounts to pouring $k$ litres of
+water into the buckets (Step 3), with no bucket holding more than one litre
+(Step 2). However you choose the directions, the best you can earn is to fill
+the $k$ best-paying buckets to the brim. Tilting a direction away from the
+eigenvectors just spills some water into worse-paying buckets.
+\end{intuition}
+
+So the greedy recipe was right after all: the top $k$ eigenvectors aren't
+merely a sensible team, they're the best team, and the error they leave
+behind is precisely the variance in the directions we dropped. For the four
+points of Example~\ref{ex:ch07-four}, keeping one component should leave an
+error of $\lambda_2 = 1$. Check: the reconstructions $\bar{\vect{x}} +
+z_{n1}\vect{q}_1$ are $(8.2, 4.6)$, $(5.8, 3.4)$, $(3.4, 2.2)$ and $(2.6,
+1.8)$ (the first is $(5,3) + \frac{8}{\sqrt5}\cdot\frac{(2,1)}{\sqrt5} = (5,3)
++ 1.6\,(2,1)$), with squared errors $0.2$, $0.2$, $1.8$ and $1.8$, which
+average to exactly $1$. \checkmark
+
+\begin{keyidea}
+The top $k$ principal directions give the $k$-dimensional subspace that
+captures the most variance and, equivalently, reconstructs the data with the
+least mean squared error. That error equals the sum of the discarded
+eigenvalues, $\lambda_{k+1} + \dots + \lambda_D$.
+\end{keyidea}
+
+One assumption slipped by without comment. Every subspace in this section
+was forced through the mean, because we rebuilt each point as
+$\bar{\vect{x}} + \mat{B}\vect{z}_n$. Is that a restriction? Could a line or
+plane shifted away from the centre of the cloud fit it better? A careful
+reader should object here, so let's settle it.
+
+\begin{whybox}{Why must the best-fitting subspace pass through the mean? Couldn't a shifted one do better?}
+Let's allow any flat subspace $\{\vect{a} + \mat{B}\vect{z}\}$, shifted to
+pass through an arbitrary point $\vect{a}$, with $\mat{P} = \mat{B}\mat{B}\T$
+as before. The error of approximating $\vect{x}_n$ by its closest point is
+the squared length of $(\mat{I} - \mat{P})(\vect{x}_n - \vect{a})$, the part
+of $\vect{x}_n - \vect{a}$ perpendicular to the subspace. Split
+$\vect{x}_n - \vect{a} = \tilde{\vect{x}}_n + (\bar{\vect{x}} - \vect{a})$ and
+write $\vect{r}_n = (\mat{I} - \mat{P})\tilde{\vect{x}}_n$ and $\vect{c} =
+(\mat{I} - \mat{P})(\bar{\vect{x}} - \vect{a})$. Expanding a squared length
+as a dot product,
+\[
+  \sum_n\norm{\vect{r}_n + \vect{c}}^2
+  = \sum_n\norm{\vect{r}_n}^2 + 2\,\vect{c}\T\Bigl(\sum_n\vect{r}_n\Bigr) + N\norm{\vect{c}}^2 .
+\]
+The middle term vanishes, because $\sum_n\vect{r}_n = (\mat{I} - \mat{P})
+\sum_n\tilde{\vect{x}}_n = (\mat{I} - \mat{P})\vect{0} = \vect{0}$: centred
+points add up to zero. So the error is the through-the-mean error plus
+$N\norm{\vect{c}}^2\ge0$. Shifting can only hurt, unless the shift moves
+along the subspace ($\vect{c} = \vect{0}$), which changes nothing. It's the
+same reason the mean is the single point closest, on average, to all the
+data.
+\end{whybox}
+
+\subsection{Not the same as regression}
+
+Chapter~\ref{ch:04} fitted lines too, by least squares, and promised that a
+perpendicular-distance version would turn up here. Now it has. The first
+principal direction of a two-feature cloud is the line that minimises
+squared \emph{perpendicular} distances, a method called \emph{total least
+squares}, while ordinary least squares minimises squared \emph{vertical}
+distances. Figure~\ref{fig:ch07-regression} puts them side by side.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_regression.pdf}
+  \caption{Two different ``best lines'' through the same 36 synthetic
+  points, both passing through the mean ($+$). (a) Least squares predicts
+  $x_2$ from $x_1$ and minimises the vertical gaps (orange). (b) The first
+  principal direction treats both coordinates alike and minimises the
+  perpendicular gaps. Each panel shows the other line dashed. Notice that
+  the regression line is flatter: when $x_1$ is noisy, least squares
+  shrinks the slope towards zero.}
+  \label{fig:ch07-regression}
+\end{widefigure}
+
+They answer different questions. Regression singles out one variable as
+the thing to be predicted and puts all the error in it. PCA treats every
+coordinate symmetrically; there is no ``target'', just a cloud whose shape we
+want to describe. That's why PCA is called \emph{unsupervised}: it learns from
+the inputs alone, with no answers to imitate.
+
+\begin{history}{Karl Pearson (1901) and Harold Hotelling (1933)}
+Our two derivations are, in fact, the two historical ones. In 1901 the
+British statistician Karl Pearson published ``On lines and planes of closest
+fit to systems of points in space'' in the \emph{Philosophical Magazine}. His
+question was the second derivation's: which line or plane comes closest to a
+cloud of points, measuring distance perpendicularly, so that no variable is
+privileged? He found the answer in the axes of the ellipsoid that describes
+how the cloud is spread, the same ellipses we drew in Chapter~\ref{ch:05}.
+
+Thirty-two years later the American statistician and economist Harold
+Hotelling came at the problem from the first derivation's side. In ``Analysis of a complex of statistical
+variables into principal components'' (\emph{Journal of Educational
+Psychology}, 1933) he was thinking about batteries of mental tests: given
+scores on many correlated tests, find a few uncorrelated combinations that
+account for as much of the variation as possible. He coined the name
+\emph{principal components}. For more than a handful of variables the arithmetic was
+forbidding by hand; once electronic computers made eigenvectors of big
+matrices cheap, the method spread everywhere.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Computing PCA with the SVD}\label{sec:ch07-svd}
+
+So far the recipe has been: form the $D\times D$ covariance matrix, then
+find its eigenvectors. In practice almost nobody does that. Every serious
+PCA routine works directly on the centred data matrix with the singular value
+decomposition of Chapter~\ref{ch:06}, and the link between the two is one
+line of algebra.
+
+Stack the centred points as the rows of $\tilde{\mat{X}}\in\R^{N\times D}$,
+so that $\mat{C} = \frac1N\tilde{\mat{X}}\T\tilde{\mat{X}}$ by
+\eqref{eq:ch05-cov}. Write its SVD as
+\[
+  \tilde{\mat{X}} = \mat{U}\mat{\Sigma}\mat{V}\T ,
+\]
+with $\mat{U}\in\R^{N\times N}$ and $\mat{V}\in\R^{D\times D}$ orthogonal and
+$\mat{\Sigma}\in\R^{N\times D}$ holding the singular values
+$\sigma_1\ge\sigma_2\ge\dots\ge0$ on its diagonal.\sidenote{The bold
+$\mat{\Sigma}$ of the SVD is a matrix of singular values, not a covariance
+matrix. To avoid the clash, this chapter writes $\mat{C}$ for covariance.}
+Then
+\begin{equation}\label{eq:ch07-svd-cov}
+  \mat{C} = \frac1N\,(\mat{U}\mat{\Sigma}\mat{V}\T)\T(\mat{U}\mat{\Sigma}\mat{V}\T)
+  = \frac1N\,\mat{V}\mat{\Sigma}\T\mat{U}\T\mat{U}\mat{\Sigma}\mat{V}\T
+  = \mat{V}\Bigl(\frac{\mat{\Sigma}\T\mat{\Sigma}}{N}\Bigr)\mat{V}\T ,
+\end{equation}
+using $(\mat{A}\mat{B})\T = \mat{B}\T\mat{A}\T$ and $\mat{U}\T\mat{U} =
+\mat{I}$. The middle matrix $\mat{\Sigma}\T\mat{\Sigma}/N$ is $D\times D$ and
+diagonal, with entries $\sigma_i^2/N$ (and zeros if $D > N$). So
+\eqref{eq:ch07-svd-cov} is a spectral decomposition $\mat{Q}\mat{\Lambda}\mat{Q}\T$
+of $\mat{C}$, and we can read off:
+\begin{itemize}
+  \item the principal directions are the right singular vectors, $\vect{q}_i = \vect{v}_i$;
+  \item the variances are $\lambda_i = \sigma_i^2/N$;
+  \item the scores are $\tilde{\mat{X}}\mat{V} = \mat{U}\mat{\Sigma}$, so the
+        scores on component $i$ are $\sigma_i\vect{u}_i$.
+\end{itemize}
+(For the last one, multiply $\tilde{\mat{X}} = \mat{U}\mat{\Sigma}\mat{V}\T$
+on the right by $\mat{V}$ and use $\mat{V}\T\mat{V} = \mat{I}$.)
+
+This also ties PCA to the Eckart--Young theorem of Chapter~\ref{ch:06}. The
+reconstructed, centred data matrix is $\tilde{\mat{X}}\mat{Q}_k\mat{Q}_k\T$,
+which works out to $\sum_{i\le k}\sigma_i\vect{u}_i\vect{v}_i\T$, the SVD
+truncated after $k$ terms, and Eckart--Young says no matrix of rank $k$ is
+closer to $\tilde{\mat{X}}$ in the sum-of-squared-entries sense. That's the
+reconstruction-error theorem again, seen from the matrix's point of view:
+the leftover sum of squares is $\sum_{i>k}\sigma_i^2 =
+N(\lambda_{k+1} + \dots + \lambda_D)$, matching \eqref{eq:ch07-min-error}
+once we divide by $N$.
+
+Why go through the SVD instead of the covariance matrix? Mostly accuracy.
+Forming $\tilde{\mat{X}}\T\tilde{\mat{X}}$ squares the condition number
+(Chapter~\ref{ch:06}), so small eigenvalues can drown in rounding error;
+the SVD of $\tilde{\mat{X}}$ avoids ever forming that product. Here is the
+whole method, tested against the eigenvector route.
+
+\begin{lstlisting}
+import numpy as np
+
+def pca(X, k):
+    """PCA of the rows of X (N x D)."""
+    mean = X.mean(axis=0)
+    Xc = X - mean                   # centre
+    U, s, Vt = np.linalg.svd(Xc, full_matrices=False)
+    Q = Vt[:k].T                    # D x k: directions
+    lam = s**2 / len(X)             # all eigenvalues of C
+    Z = Xc @ Q                      # N x k: scores
+    return mean, Q, lam, Z
+
+rng = np.random.default_rng(0)
+A = np.array([[3, 0, 0], [1, 1, 0], [0, 0.5, 0.2]])
+X = rng.standard_normal((500, 3)) @ A
+mean, Q, lam, Z = pca(X, k=2)
+X_hat = mean + Z @ Q.T              # rebuild from 2 numbers
+err = np.mean(np.sum((X - X_hat)**2, axis=1))
+print(np.round(lam, 4))             # the three variances
+print(round(err, 4), round(lam[2], 4))
+C = (X - mean).T @ (X - mean) / len(X)
+print(np.allclose(np.linalg.eigvalsh(C)[::-1], lam))
+\end{lstlisting}
+
+It prints the three variances \texttt{[9.7864 1.0818 0.031]}, then
+\texttt{0.031 0.031}: the reconstruction error from two components equals
+the one eigenvalue we dropped, just as Theorem~\ref{thm:ch07-best} says.
+Finally \texttt{True}: the SVD route and the covariance route agree.
+
+\begin{inpractice}
+In real code you'd use scikit-learn's \texttt{PCA} class, with
+\texttt{n\_components=k}, which centres the data and uses the SVD exactly as above. Its attribute
+\texttt{explained\_variance\_ratio\_} lists the terms of \eqref{eq:ch07-evr}, one
+component at a time. (It divides by $N - 1$ rather than $N$, which scales every
+$\lambda_i$ by the same factor and changes nothing else.) For data too big
+for a full SVD, \emph{randomised} SVD finds the top few singular vectors
+without computing the rest. Two habits matter more than the library: fit the
+mean and the directions on your training data only, then apply that same
+transformation to validation and test data (fitting on everything quietly
+leaks information about the test set, \seevol{4}{Chapter 8}); and decide
+deliberately whether to standardise the features first
+(Section~\ref{sec:ch07-faces}).
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Eigenfaces, and how many components to keep}\label{sec:ch07-faces}
+
+Time to see PCA do something that feels like magic. In Chapter~\ref{ch:01} we
+turned an image into a vector by listing its pixel brightnesses. A
+$64\times64$ grey-scale image becomes a point in $\R^{4096}$, and a
+collection of face images becomes a cloud in that space. What are the
+principal directions of a cloud of faces?
+
+We'll answer with a stand-in dataset, because this book has to work without
+an internet connection. A small program draws 1,500 cartoon faces, each with
+randomly chosen lighting direction, overall brightness, face shape,
+hairline, eye position and size, eyebrows and mouth curve.
+Figure~\ref{fig:ch07-faces-gallery}(a) shows a few. They're far simpler than
+photographs, but PCA has no idea that they're faces at all: to PCA, each is
+just a list of 4,096 numbers.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_faces_gallery.pdf}
+  \caption{Eigenfaces of a synthetic dataset. (a) Nine of 1,500 cartoon faces
+  drawn by a program with random lighting, brightness, shape and
+  expression (no real photographs are used). (b) The mean face, and the
+  first eight principal directions displayed as images, blue for negative
+  entries and red for positive. Notice that $\vect{q}_1$ is a left--right
+  lighting gradient, $\vect{q}_2$ brightens the whole face, and
+  $\vect{q}_3$ moves the hairline: PCA has found the main ingredients of the
+  data without being told what they are.}
+  \label{fig:ch07-faces-gallery}
+\end{widefigure}
+
+\subsection{Faces made of faces}
+
+The mean face (panel (b), left) is a blurry average of everyone, exactly
+like the average digits of Chapter~\ref{ch:01}. The principal directions are
+vectors in $\R^{4096}$ too, so we can display them as images; they're
+nicknamed \emph{eigenfaces}. Since they're unit vectors with positive and
+negative entries, we colour them with blue for negative and red for
+positive. Adding a multiple of an eigenface to the mean face brightens the
+red pixels and darkens the blue ones (or the reverse, for a negative
+multiple).
+
+Look at what PCA found. The first eigenface is dark on one side and bright on
+the other: it's \emph{lighting from the left versus lighting from the
+right}, and it accounts for 36\% of all the variance. The second brightens
+the whole face: \emph{overall skin brightness}, 22\%. The third raises or
+lowers the hairline. Further down the list come eye height and face width,
+in increasingly tangled combinations.
+Figure~\ref{fig:ch07-faces-map} confirms that the first two scores really do
+measure lighting and brightness: colour each face by the lighting setting
+the program used, and the colour runs smoothly along the $\vect{q}_1$ axis;
+colour by brightness and it runs along $\vect{q}_2$.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_faces_map.pdf}
+  \caption{Every one of the 1,500 synthetic faces placed at its first two
+  scores. (a) Coloured by the lighting direction the drawing program used
+  (blue: light from one side, gold: from the other), with four faces shown
+  at their positions. (b) The same points coloured by overall brightness.
+  Notice that lighting changes along the horizontal axis and brightness along
+  the vertical one, although PCA was never told about either.}
+  \label{fig:ch07-faces-map}
+\end{widefigure}
+
+That lighting comes first is not an accident of our cartoon. Researchers
+working with real photographs found the same thing: the biggest pixel-level
+differences between two pictures of faces are often caused by the light, not
+the person, so the leading eigenfaces tend to describe illumination. PCA
+finds the biggest sources of variation, which aren't necessarily the ones
+you care about (the whybox of Section~\ref{sec:ch07-shadow} warned about this).
+
+\begin{history}{Eigenfaces (1987 and 1991)}
+In 1987 Lawrence Sirovich and Michael Kirby showed in
+the \emph{Journal of the Optical Society of America} that a collection of
+face photographs could be described remarkably well by a mean face and a
+few dozen principal directions, which they called a ``low-dimensional
+procedure for the characterization of human faces''. In 1991 Matthew Turk
+and Alex Pentland at the MIT Media Lab turned the idea into a face
+recognition system in ``Eigenfaces for recognition'' (\emph{Journal of
+Cognitive Neuroscience}). To recognise a person, project their photo onto
+the eigenfaces and find the known face whose scores are nearest: a
+nearest-neighbour search (Chapter~\ref{ch:01}) in a space of a few dozen
+dimensions instead of tens of thousands. It became one of the best-known early
+face recognition methods, and made ``eigen-'' something of a buzzword. Modern systems use deep networks
+instead (Volume~6), but they still turn each face into a vector and
+compare vectors, and the eigenfaces images remain the classic way to explain
+what a principal component looks like.
+\end{history}
+
+Now the payoff. Every face can be written as the mean face plus a weighted
+sum of eigenfaces, $\hat{\vect{x}} = \bar{\vect{x}} + z_1\vect{q}_1 + \dots +
+z_k\vect{q}_k$, and Figure~\ref{fig:ch07-faces-recon} shows what happens as
+$k$ grows. With one eigenface we get the mean face with the right lighting.
+By eight we have the hairline, eyes and brows. By 32 the reconstruction is
+hard to tell from the original, which needed 4,096 numbers; we used 32,
+plus the mean and the eigenfaces, which are shared by every face.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_faces_recon.pdf}
+  \caption{Rebuilding two synthetic faces from the mean plus $k$ eigenfaces,
+  for $k = 1, 2, 4, 8, 16, 32$. Above each column is the share of the
+  dataset's variance that $k$ components capture. Notice that lighting and
+  hair arrive first, eyes and brows next, and the mouth, which varies in
+  small, thin strokes, last; at $k = 16$ it's still a half-formed ghost.}
+  \label{fig:ch07-faces-recon}
+\end{widefigure}
+
+The eigenface pioneers faced a practical obstacle that a careful reader will
+spot immediately.
+
+\begin{whybox}{A $4096\times4096$ covariance matrix has nearly 17 million entries. Isn't finding its eigenvectors hopeless?}
+For one image size it's fine on a modern laptop, but photographs of $256
+\times 256$ pixels give $D = 65{,}536$, and a $D\times D$ matrix with over four
+billion entries. The way out is that there are usually far fewer images than
+pixels, $N\ll D$, and the $N\times N$ matrix $\tilde{\mat{X}}\tilde{\mat{X}}\T$,
+whose entries are dot products between \emph{images}, has the same nonzero
+eigenvalues.
+
+Here's the one-line proof. Suppose $\tilde{\mat{X}}\tilde{\mat{X}}\T\vect{w} =
+\mu\vect{w}$ with $\mu\neq0$. Multiply both sides on the left by
+$\tilde{\mat{X}}\T$:
+\[
+  \tilde{\mat{X}}\T\tilde{\mat{X}}\,(\tilde{\mat{X}}\T\vect{w}) = \mu\,(\tilde{\mat{X}}\T\vect{w}) .
+\]
+So $\vect{v} = \tilde{\mat{X}}\T\vect{w}$ is an eigenvector of
+$\tilde{\mat{X}}\T\tilde{\mat{X}} = N\mat{C}$ with the same eigenvalue $\mu$
+(and it isn't zero, since $\tilde{\mat{X}}\tilde{\mat{X}}\T\vect{w} =
+\mu\vect{w}\neq\vect{0}$). Normalise it to unit length and you have a
+principal direction. With 400 images you solve a $400\times400$ eigenproblem
+instead of a $65{,}536\times65{,}536$ one. Sirovich called this the
+\emph{method of snapshots}, and Turk and Pentland used the same trick. In SVD
+language it's no trick at all: $\tilde{\mat{X}}\tilde{\mat{X}}\T$ and
+$\tilde{\mat{X}}\T\tilde{\mat{X}}$ share the squared singular values, with
+eigenvectors $\vect{u}_i$ and $\vect{v}_i$ respectively (Chapter~\ref{ch:06}),
+and a good SVD routine exploits this automatically.
+\end{whybox}
+
+\subsection{How many components?}
+
+Every use of PCA comes with the same question: what should $k$ be? There's
+no single right answer, but there are good ways to think about it, and they
+all start from the eigenvalues. Figure~\ref{fig:ch07-scree} shows them for
+the face data.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_scree.pdf}
+  \caption{How much each component is worth, for the synthetic faces. (a) The
+  eigenvalues $\lambda_i$, each as a percentage of the total variance; a
+  plot like this is called a \emph{scree plot}. (b) The cumulative explained
+  variance ratio \eqref{eq:ch07-evr}, with the smallest $k$ that reaches 90\%,
+  95\% and 99\%. Notice the diminishing returns: the first 11 components
+  capture 90\% of the variance, but the last 9\% costs 37 more.}
+  \label{fig:ch07-scree}
+\end{widefigure}
+
+The name ``scree plot'' comes from geology: scree is the rubble that piles up
+at the foot of a cliff, and the plot looks like a cliff (a few big
+eigenvalues) followed by a long slope of rubble (many small ones). Here are
+the common ways to choose $k$.
+
+\begin{enumerate}
+  \item \emph{A variance threshold.} Keep the smallest $k$ whose explained
+        variance ratio reaches some target, often 90\%, 95\% or 99\%. For
+        our faces that's $k = 11$, $18$ or $48$ out of 4,096. It's simple and
+        has a clear meaning: by \eqref{eq:ch07-split}, the reconstruction
+        error is the remaining 10\%, 5\% or 1\% of the total variance.
+  \item \emph{The elbow.} Look for where the scree plot stops falling
+        steeply and flattens into rubble; the components after the elbow
+        are often mostly noise. Here the steep part ends around $k = 5$ or 6.
+        It's a judgement call, and honest people can disagree about where an
+        elbow is.
+  \item \emph{The purpose.} For drawing a picture, $k = 2$ or 3, full stop.
+        If PCA feeds a later model, such as a classifier, treat $k$ like any
+        other setting and pick the value that gives the best results on
+        validation data (\seevol{4}{Chapter 3}).
+\end{enumerate}
+
+\begin{example}{Reading a spectrum}{ch07-spectrum}
+A dataset with $D = 6$ features has covariance eigenvalues $10$, $5$,
+$2.5$, $1.2$, $0.8$, $0.5$, for a total variance of $20$. The cumulative
+explained variance ratios are
+\begin{gather*}
+  \tfrac{10}{20} = 50\%,\qquad \tfrac{15}{20} = 75\%,\qquad
+  \tfrac{17.5}{20} = 87.5\%,\\ \tfrac{18.7}{20} = 93.5\%,\qquad
+  \tfrac{19.5}{20} = 97.5\%,\qquad \tfrac{20}{20} = 100\% .
+\end{gather*}
+A 90\% threshold picks $k = 4$. With $k = 2$, the average squared
+reconstruction error is $\lambda_3 + \dots + \lambda_6 = 2.5 + 1.2 + 0.8 + 0.5
+= 5$, a quarter of the total. \emph{Sanity check:} $15 + 5 = 20$, captured plus
+lost.
+\end{example}
+
+All three rules take the eigenvalues at face value. But the eigenvalues
+themselves depend on a choice you may not realise you made, and it deserves a
+warning right next to the rules.
+
+\begin{pitfall}
+PCA is not blind to units. Suppose one feature is a height in metres (spread
+about $0.1$) and another a weight in kilograms (spread about $10$). The
+weight's variance is ten thousand times larger, so the first principal
+direction points almost exactly along ``weight'', whatever the data's real
+structure. Record the height in centimetres instead and the answer swings
+round, though nothing about the people has changed (Exercise~\ref{exr:ch07-units}
+works this out). When features are measured in different units, the usual
+fix is to \emph{standardise} first: subtract each feature's mean and divide by
+its standard deviation, so that every feature has variance 1. PCA on
+standardised data is PCA on the correlation matrix. When all features share
+a unit and a meaning, like the pixels of an image, don't standardise: there,
+a pixel that barely changes really is less informative.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Whitening: making a cloud round}\label{sec:ch07-whitening}
+
+PCA rotates the data onto its principal axes. One more step, a rescaling,
+makes the cloud perfectly round: every direction then has variance 1, and
+no two coordinates are correlated. This is called \emph{whitening}, and it
+shows up as a preprocessing step, inside some classic algorithms, and as the
+hidden idea behind a family of tricks in neural networks.
+
+Why would anyone want a round cloud? Because many methods behave best when
+features are on equal footing and uncorrelated. A stretched cloud makes
+distances lopsided (a step along the long axis counts the same as a step
+along the short one, though one is typical and the other extreme), and it
+makes the loss surfaces of some learning problems into long, narrow valleys,
+the situation that slows gradient descent down (\seevol{2}{Chapter 5}).
+Figure~\ref{fig:ch07-whitening} shows how to make it round, in two moves.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_whitening.pdf}
+  \caption{Whitening in two moves, on 220 synthetic points whose covariance
+  matrix is exactly $\mat{C} = \bigl(\begin{smallmatrix} 5 & 2 \\ 2 & 2
+  \end{smallmatrix}\bigr)$. The gold ellipses are drawn at one and two
+  standard deviations, and three points are highlighted so you can follow
+  them. (a) The centred data, with the principal directions. (b) Rotating
+  by $\mat{Q}\T$ lines the principal axes up with the coordinate axes:
+  covariance $\diag(6, 1)$. (c) Dividing each coordinate by its standard
+  deviation $\sqrt{\lambda_i}$ makes the cloud round: covariance $\mat{I}$.}
+  \label{fig:ch07-whitening}
+\end{widefigure}
+
+\emph{Rotate.} Use all $D$ principal directions as new axes: $\vect{y} =
+\mat{Q}\T\tilde{\vect{x}}$, where $\mat{Q} = [\vect{q}_1\ \cdots\
+\vect{q}_D]$. In these coordinates the covariance matrix is diagonal. To see
+it, note that the covariance of the transformed points is
+\[
+  \frac1N\sum_n\vect{y}_n\vect{y}_n\T
+  = \frac1N\sum_n\mat{Q}\T\tilde{\vect{x}}_n\tilde{\vect{x}}_n\T\mat{Q}
+  = \mat{Q}\T\mat{C}\mat{Q} = \mat{\Lambda},
+\]
+pulling the fixed matrices out of the sum, then using $\mat{C} =
+\mat{Q}\mat{\Lambda}\mat{Q}\T$ and $\mat{Q}\T\mat{Q} = \mat{I}$. The new
+coordinates are uncorrelated, with variances $\lambda_1,\dots,\lambda_D$.
+
+\emph{Rescale.} Divide each coordinate by its standard deviation,
+$z_i = y_i/\sqrt{\lambda_i}$, or in matrix form
+\[
+  \vect{z} = \mat{\Lambda}^{-1/2}\vect{y},
+  \qquad\text{where}\quad
+  \mat{\Lambda}^{-1/2} = \diag\bigl(1/\sqrt{\lambda_1},\dots,1/\sqrt{\lambda_D}\bigr).
+\]
+Putting the moves together:
+
+\begin{definition}{PCA whitening}{ch07-whitening}
+If every eigenvalue of $\mat{C}$ is positive, the whitened version of a data
+point $\vect{x}$ is
+\begin{equation}\label{eq:ch07-whiten}
+  \vect{z} = \mat{W}(\vect{x} - \bar{\vect{x}}),
+  \qquad \mat{W} = \mat{\Lambda}^{-1/2}\mat{Q}\T \in\R^{D\times D}.
+\end{equation}
+The whitened data have mean $\vect{0}$ and covariance matrix $\mat{I}$.
+\end{definition}
+
+The covariance claim is the same calculation as before with $\mat{W}$ in
+place of $\mat{Q}\T$:
+\[
+  \frac1N\sum_n\vect{z}_n\vect{z}_n\T = \mat{W}\mat{C}\mat{W}\T
+  = \mat{\Lambda}^{-1/2}\,\mat{Q}\T\mat{Q}\mat{\Lambda}\mat{Q}\T\mat{Q}\,\mat{\Lambda}^{-1/2}
+  = \mat{\Lambda}^{-1/2}\mat{\Lambda}\mat{\Lambda}^{-1/2} = \mat{I},
+\]
+where the last step works one diagonal entry at a time:
+$\frac{1}{\sqrt{\lambda_i}}\cdot\lambda_i\cdot\frac{1}{\sqrt{\lambda_i}} = 1$.
+
+\begin{whybox}{Why divide by $\sqrt{\lambda_i}$ and not by $\lambda_i$?}
+Because $\lambda_i$ is a \emph{variance}, the average of squared
+coordinates, and rescaling a coordinate by a factor $s$ multiplies its
+variance by $s^2$ (every squared value gets multiplied by $s^2$, and so does
+their average). To bring variance $\lambda_i$ down to 1 we need
+$s^2\lambda_i = 1$, so $s = 1/\sqrt{\lambda_i}$. Dividing by $\lambda_i$
+itself would leave variance $\lambda_i/\lambda_i^2 = 1/\lambda_i$, turning a
+long axis into a short one and vice versa. Units tell the same story: if the
+data are in centimetres, $\lambda_i$ is in square centimetres and
+$\sqrt{\lambda_i}$ in centimetres, so $y_i/\sqrt{\lambda_i}$ is a pure
+number, ``how many standard deviations along axis $i$''.
+\end{whybox}
+
+Whitening has a neat geometric meaning that ties back to the whybox at the
+end of Chapter~\ref{ch:05}. The squared length of a whitened point is
+\[
+  \norm{\vect{z}}^2 = \tilde{\vect{x}}\T\mat{Q}\mat{\Lambda}^{-1/2}
+  \mat{\Lambda}^{-1/2}\mat{Q}\T\tilde{\vect{x}}
+  = \tilde{\vect{x}}\T\mat{Q}\mat{\Lambda}^{-1}\mat{Q}\T\tilde{\vect{x}}
+  = \tilde{\vect{x}}\T\mat{C}^{-1}\tilde{\vect{x}},
+\]
+since $\mat{Q}\mat{\Lambda}^{-1}\mat{Q}\T$ is the inverse of
+$\mat{Q}\mat{\Lambda}\mat{Q}\T$ (multiply them and everything cancels). So
+whitening turns the data ellipse $\tilde{\vect{x}}\T\mat{C}^{-1}\tilde{\vect{x}}
+= 1$ into the unit circle, and ordinary distance after whitening is a
+``distance in standard deviations'' before it. That distance,
+$\sqrt{\tilde{\vect{x}}\T\mat{C}^{-1}\tilde{\vect{x}}}$, is called the
+\emph{Mahalanobis distance}, and it's the natural way to ask how unusual a
+data point is: two centimetres along a direction where the data barely
+vary is far more surprising than two centimetres along the long axis.
+
+\begin{example}{Whitening four points}{ch07-whiten}
+For the four points of Example~\ref{ex:ch07-four}, $\mat{Q} =
+\frac{1}{\sqrt5}\bigl(\begin{smallmatrix} 2 & -1 \\ 1 & 2
+\end{smallmatrix}\bigr)$ and $\mat{\Lambda} = \diag(6, 1)$. The rotated
+coordinates $\vect{y}_n = \mat{Q}\T\tilde{\vect{x}}_n$ are the two scores we
+computed there: $\frac{1}{\sqrt5}(8, 1)$, $\frac{1}{\sqrt5}(2, -1)$,
+$\frac{1}{\sqrt5}(-4, -3)$ and $\frac{1}{\sqrt5}(-6, 3)$. Dividing the first
+coordinate by $\sqrt6$ and the second by $1$ gives
+\[
+  \vect{z}_1 = \Bigl(\tfrac{8}{\sqrt{30}},\ \tfrac{1}{\sqrt5}\Bigr) \approx (1.461,\ 0.447),
+  \qquad
+  \vect{z}_2 \approx (0.365,\ -0.447),
+\]
+\[
+  \vect{z}_3 \approx (-0.730,\ -1.342),
+  \qquad
+  \vect{z}_4 \approx (-1.095,\ 1.342).
+\]
+\emph{Check.} The average of the squared first coordinates is
+$\frac14\cdot\frac{64 + 4 + 16 + 36}{30} = \frac{120}{120} = 1$; of the second,
+$\frac14\cdot\frac{1 + 1 + 9 + 9}{5} = 1$; and the average product is
+$\frac14\cdot\frac{8\cdot1 + 2\cdot(-1) + (-4)(-3) + (-6)\cdot3}{\sqrt{30}\sqrt5}
+= \frac14\cdot\frac{0}{\sqrt{150}} = 0$. Covariance $\mat{I}$. \checkmark
+\end{example}
+
+There's more than one whitening matrix. If $\mat{W}$ whitens, so does
+$\mat{R}\mat{W}$ for any orthogonal $\mat{R}$, because rotating a round cloud
+leaves it round. A popular choice is $\mat{R} = \mat{Q}$, which rotates back
+to the original axes: $\mat{W}_{\text{ZCA}} = \mat{Q}\mat{\Lambda}^{-1/2}\mat{Q}\T$.
+This ``zero-phase'' or ZCA whitening changes the data as little as possible
+while still making it round, so whitened images still look like (edge-enhanced)
+images. Neural networks rarely whiten in full, since computing and inverting
+covariance matrices for every layer is expensive. But batch normalisation
+(\seevol{5}{Chapter 7}) performs a cheap cousin of it: it centres and
+rescales each feature separately, ignoring the correlations between them.
+
+\begin{pitfall}
+Whitening divides by $\sqrt{\lambda_i}$, and the smallest eigenvalues are
+usually noise. Dividing by a tiny number blows that noise up to the same
+size as the real structure, so a whitened dataset can look far noisier than
+the original. The standard fixes are to drop the smallest components before
+rescaling (keep only the top $k$, then whiten those), or to divide by
+$\sqrt{\lambda_i + \varepsilon}$ for some small positive $\varepsilon$,
+which also rescues you when an eigenvalue is exactly zero.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Beyond flat: where PCA stops, and where low rank goes}\label{sec:ch07-beyond}
+
+PCA describes data with a flat subspace. That's its strength (simple,
+fast, optimal, with a closed-form answer) and its limitation. This last
+section looks at both sides: what happens when the structure in the data
+isn't flat, and why the idea of low rank has nonetheless become one of the
+most useful ideas in modern machine learning.
+
+\subsection{Curved structure}
+
+Figure~\ref{fig:ch07-manifold}(a) shows 500 points along a spiral. The
+structure is really one-dimensional: each point is described by a single
+number, how far along the spiral it sits. But no straight line captures it.
+PCA's first direction cuts across the spiral, and panel (b) shows the
+damage: points from the start, middle and end of the spiral get the same
+score, because their shadows on $\vect{q}_1$ coincide. Nor is this fixable
+by keeping more components; in two dimensions, keeping both components just
+gives back the original picture, with nothing summarised.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_manifold.pdf}
+  \caption{A shape that no straight line can summarise. (a) 500 synthetic
+  points along a noisy spiral, coloured by their position along it, with
+  the first principal direction (dashed). (b) Position along the spiral
+  against the PCA score: the colours fold back on themselves, so one score
+  value can mean three very different places. (c) The same against the single
+  coordinate found by Isomap, a nonlinear method that measures distance by
+  hopping between nearby points: position along the spiral is recovered
+  almost perfectly.}
+  \label{fig:ch07-manifold}
+\end{widefigure}
+
+Real data often behave like the spiral, only in many more dimensions. The
+\emph{manifold hypothesis} says that natural data, such as photographs,
+sounds or sentences, fill only a thin, curved, lower-dimensional sheet (a
+\emph{manifold}) inside their enormous ambient space. Turn your head and the
+photo of your face moves along a smooth curve in pixel space, but that
+curve is nowhere near straight: pixel values don't change linearly as you
+turn. Locally, on a small patch, a curved sheet looks flat, which is why
+PCA is still useful for small neighbourhoods and modest variations; globally,
+it bends.
+
+Nonlinear methods try to follow the bend. Panel (c) uses \emph{Isomap}
+(Tenenbaum, de Silva and Langford, 2000), which links each point to its
+nearest neighbours and measures distance by hopping from neighbour to
+neighbour along the data, rather than straight through empty space; the
+figure's script computes it from scratch. For visualisation, today's
+favourites are \emph{t-SNE} (van der Maaten and Hinton, 2008) and
+\emph{UMAP} (McInnes, Healy and Melville, 2018), which place points in two
+dimensions so that near neighbours stay near. They make striking pictures,
+but unlike PCA they don't try to preserve large distances, so their plots
+should be read for clusters and neighbourhoods, not for the distances between
+far-apart groups. The most
+powerful nonlinear method of all is to \emph{learn} the map with a neural
+network: an \emph{autoencoder} squeezes data through a narrow middle layer
+and learns to rebuild it, and with linear layers and squared error it learns
+exactly the PCA subspace (\seevol{10}{Chapter 2}).
+
+\subsection{Low rank everywhere}
+
+Step back from data clouds to matrices. PCA's reconstruction
+$\tilde{\mat{X}}\mat{Q}_k\mat{Q}_k\T$ is a rank-$k$ matrix that stands in
+for an $N\times D$ one, using $k(N + D)$ numbers instead of $ND$. The bet is
+the same as before: the important structure lives in a few directions.
+Modern machine learning makes this bet constantly, often about the model's
+parameters rather than its data.
+
+\emph{Embeddings.} In 1990, Deerwester and colleagues took a huge table counting
+how often each word appears in each document and replaced it with its
+truncated SVD. Each word became a short vector of a few hundred numbers, and
+words used in similar documents (``car'', ``automobile'') got similar
+vectors. They called it \emph{latent semantic analysis}, and it was an
+ancestor of the word vectors of Chapter~\ref{ch:01}. Much later, Levy and
+Goldberg (2014) showed that the famous word2vec method (\seevol{7}{Chapter 1})
+can be understood as implicitly factorising a large word-by-context matrix
+into a product of two thin ones. The recommendation systems of
+Chapter~\ref{ch:06} rest on the same idea: a giant users-by-items table is
+modelled as approximately low rank.
+
+\emph{Low-rank fine-tuning.} Large language models have weight matrices with
+millions of entries each, and adapting such a model to a new task by updating
+every weight is expensive. In 2021 Edward Hu and colleagues proposed
+\emph{LoRA} (low-rank adaptation): freeze the original weight matrix
+$\mat{W}\in\R^{d\times d}$ and learn only a low-rank \emph{change},
+\begin{equation}\label{eq:ch07-lora}
+  \mat{W}' = \mat{W} + \mat{B}\mat{A},
+  \qquad \mat{B}\in\R^{d\times r},\ \ \mat{A}\in\R^{r\times d},\ \ r\ll d .
+\end{equation}
+The product $\mat{B}\mat{A}$ is a $d\times d$ matrix, but its rank is at most
+$r$: each of its columns is a combination of the $r$ columns of $\mat{B}$
+(Chapter~\ref{ch:03}'s column view of a matrix product), so they all lie in
+an $r$-dimensional subspace. Figure~\ref{fig:ch07-lora} shows the
+arrangement.\sidenote{Here $\mat{A}$ and $\mat{B}$ are LoRA's own names for
+the two thin factors; they have nothing to do with the $\mat{B}$ of
+Section~\ref{sec:ch07-minerr}.}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  \node[lmnode, minimum width=2.0cm, minimum height=1.6cm] (W) at (0,1.0)
+        {$\mat{W}$ (frozen)\\{\footnotesize $d\times d$}};
+  \node[lmnode, fill=lmcoral!12, draw=lmcoral, minimum width=2.0cm, minimum height=0.45cm,
+        inner sep=1pt] (A) at (0,-1.0) {};
+  \node[font=\footnotesize, lmcoral!80!black, below=3pt] at (A.south) {$\mat{A}$: $r\times d$ (trained)};
+  \node[lmnode, fill=lmcoral!12, draw=lmcoral, minimum width=0.45cm, minimum height=1.6cm,
+        inner sep=1pt] (B) at (3.0,-1.0) {};
+  \node[font=\footnotesize, lmcoral!80!black, below=3pt] at (B.south) {$\mat{B}$: $d\times r$ (trained)};
+  \node (x) at (-3.4,0) {$\vect{x}$};
+  \coordinate (split) at (-2.0,0);
+  \node[circle, draw=accent, thick, inner sep=1pt, font=\normalsize] (plus) at (4.4,0) {$+$};
+  \node[right=8pt] (h) at (plus.east) {$\mat{W}\vect{x} + \mat{B}\mat{A}\vect{x}$};
+  \draw[thick, accent!80!black] (x) -- (split);
+  \draw[lmarrow] (split) |- (W.west);
+  \draw[lmarrow] (split) |- (A.west);
+  \draw[lmarrow] (A.east) -- node[above, font=\footnotesize] {$r$ numbers} (B.west);
+  \draw[lmarrow] (W.east) -| (plus.north);
+  \draw[lmarrow] (B.east) -| (plus.south);
+  \draw[lmarrow] (plus) -- (h);
+\end{tikzpicture}
+\caption{Low-rank adaptation. The big pretrained matrix $\mat{W}$ is left
+untouched. Next to it runs a narrow detour: $\mat{A}$ squeezes the input
+down to $r$ numbers and $\mat{B}$ expands them back to $d$. Only the two thin
+matrices are trained, and their product is a change to $\mat{W}$ of rank at
+most $r$.}
+\label{fig:ch07-lora}
+\end{figure}
+
+The savings are dramatic. With $d = 4096$, a full weight matrix has $4096^2 =
+16{,}777{,}216$ entries. With $r = 8$, the two factors have $2\times4096\times8
+= 65{,}536$, about $0.4\%$ as many. The bet, borne out in practice, is that the
+\emph{change} needed to adapt a model to a new task is far simpler than the
+model itself: a few new directions, not a whole new matrix. \seevol{11}{Chapter 2}
+derives LoRA in full and explains how it's trained.
+
+\begin{inpractice}
+Low rank is a habit of mind worth cultivating. When you meet a big matrix
+in machine learning, whether data, weights, gradients or attention scores,
+ask what its singular values look like. If they fall off quickly, the matrix
+is approximately low rank and can be stored, computed with or updated far
+more cheaply. LoRA adapters are now a standard way to customise open-weight
+language and image models on a single GPU, and the same observation drives
+techniques for compressing trained models (\seevol{12}{Chapter 8}). The
+first diagnostic is always the one from this chapter: a scree plot.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+PCA looks for the flat subspace that best describes a cloud of data. Pythagoras
+splits the total variance into a part a projection keeps and a part it loses,
+so ``keep the most spread'' and ``lose the least in reconstruction'' are one
+goal, and both lead to the top eigenvectors of the covariance matrix: one at
+a time by the weighted-average argument of Chapter~\ref{ch:05}, and all
+together by the bucket-filling theorem. The eigenvalues measure what each
+direction is worth, and the error of keeping $k$ is the sum of the rest. In
+practice the SVD of the centred data computes everything at once. On faces,
+PCA discovered lighting and brightness on its own; the scree plot and the
+explained variance ratio help choose $k$; a final rescaling whitens the data
+into a round cloud. Where data curve, nonlinear methods take over, but low
+rank remains one of the central economies of modern machine learning.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain PCA as choosing the best wall for a shadow, and say
+        precisely what ``best'' means in two equivalent ways.
+  \item You can show with Pythagoras that captured variance plus
+        reconstruction error equals the total variance, the trace of
+        $\mat{C}$.
+  \item You can derive the principal directions as the eigenvectors of the
+        covariance matrix, one at a time by maximising variance, and prove
+        that the top $k$ are the best $k$-dimensional subspace.
+  \item You can compute scores, reconstructions, explained variance ratios
+        and reconstruction errors, by hand for small data and with the SVD
+        in code.
+  \item You can explain why the data must be centred, why the best subspace
+        passes through the mean, and when to standardise the features.
+  \item You can explain what eigenfaces are, why $N\ll D$ makes them
+        cheap to compute, and how to choose the number of components.
+  \item You can whiten data, verify that its covariance becomes $\mat{I}$,
+        and relate whitening to the Mahalanobis distance.
+  \item You can explain why PCA fails on curved structure, name nonlinear
+        alternatives, and describe how low-rank factorisations such as LoRA
+        save parameters.
+\end{itemize}
+\end{recap}
+
+Throughout this volume, our objects have been vectors and matrices: one
+index or two. But a batch of colour images is a four-way array (image, row,
+column, colour), and the attention scores of a transformer have even more
+indices. The next and final chapter of this volume takes linear algebra to
+the shapes real code actually manipulates: tensors, batching, broadcasting
+and \texttt{einsum}, with an eye on how many operations a matrix product
+really costs, and a first look at the gradients that Volume~2 will use to
+train everything we've built.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} A colleague says: ``PCA finds the
+  directions that best explain the data.'' (a) Give two precise meanings of
+  ``best'' and explain, with a picture, why they lead to the same
+  directions. (b) Why must the data be centred first? (c) Describe a dataset
+  for which the top principal direction would be useless for telling two
+  groups of points apart.
+  \label{exr:ch07-words}
+
+  \item \easy Four data points are $(5,3)$, $(1,-1)$, $(4,0)$ and $(2,2)$.
+  (a) Find the mean, the centred points and the covariance matrix
+  $\mat{C}$. (b) Find the eigenvalues and unit eigenvectors of $\mat{C}$.
+  (c) Compute each point's score on $\vect{q}_1$ and its reconstruction from
+  one component. (d) Check that the mean squared reconstruction error equals
+  $\lambda_2$, and give the explained variance ratio of one component.
+  \label{exr:ch07-compute}
+
+  \item \easy The covariance matrix of a dataset with six features has
+  eigenvalues $12$, $6$, $3$, $1.5$, $0.9$ and $0.6$. (a) What is the total
+  variance? (b) Find the cumulative explained variance ratios. (c) What is the
+  smallest $k$ that keeps at least 95\% of the variance? (d) What is the mean
+  squared reconstruction error with $k = 2$?
+  \label{exr:ch07-spectrum}
+
+  \item \medium \emph{(Derivation.)} Let $\vect{z}_n = \mat{Q}_k\T\tilde{\vect{x}}_n$
+  be the PCA scores. Show that the scores have mean $\vect{0}$ and covariance
+  matrix $\frac1N\sum_n\vect{z}_n\vect{z}_n\T = \diag(\lambda_1,\dots,\lambda_k)$.
+  In words: different scores are uncorrelated, and score $i$ has variance
+  $\lambda_i$.
+  \label{exr:ch07-uncorrelated}
+
+  \item \medium For the data of Exercise~\ref{exr:ch07-compute}: (a) find the
+  PCA whitening matrix $\mat{W} = \mat{\Lambda}^{-1/2}\mat{Q}\T$ and check
+  that $\mat{W}\mat{C}\mat{W}\T = \mat{I}$; (b) find the ZCA whitening matrix
+  $\mat{Q}\mat{\Lambda}^{-1/2}\mat{Q}\T$ and check that it's symmetric;
+  (c) compute the Mahalanobis distance of the point $(5,3)$ from the mean in
+  two ways: as $\sqrt{\tilde{\vect{x}}\T\mat{C}^{-1}\tilde{\vect{x}}}$, and as
+  the length of its whitened version.
+  \label{exr:ch07-whiten}
+
+  \item \medium \emph{(The snapshot trick.)} (a) Show that if
+  $\tilde{\mat{X}}\T\tilde{\mat{X}}\vect{v} = \mu\vect{v}$ with $\mu\neq0$
+  then $\tilde{\mat{X}}\vect{v}$ is an eigenvector of
+  $\tilde{\mat{X}}\tilde{\mat{X}}\T$ with eigenvalue $\mu$. (b) You have 400
+  grey-scale photos of $100\times100$ pixels. What are the sizes of the two
+  matrices, and which would you rather eigen-decompose? (c) At most how many
+  nonzero eigenvalues can $\mat{C}$ have for this dataset, and why?
+  (\emph{Hint:} centred rows add up to zero.)
+  \label{exr:ch07-snapshot}
+
+  \item \hard \emph{(Units matter.)} Two features are measured for a group of
+  people: height and weight. In metres and kilograms, their covariance
+  matrix is $\mat{C} = \bigl(\begin{smallmatrix} 0.01 & 0.5 \\ 0.5 & 100
+  \end{smallmatrix}\bigr)$. (a) Find the angle between the first principal
+  direction and the weight axis. (b) Rewrite $\mat{C}$ with height in
+  centimetres, and find the new first principal direction. (c) Show that
+  after standardising, the covariance matrix is the same in both unit
+  systems, and find its principal directions. Which analysis would you
+  report, and why?
+  \label{exr:ch07-units}
+
+  \item \hard \emph{(Fitting a hyperplane.)} A hyperplane through the mean
+  with unit normal vector $\vect{n}$ is the set of points $\vect{x}$ with
+  $\vect{n}\T(\vect{x} - \bar{\vect{x}}) = 0$; it has dimension $D - 1$.
+  (a) Show that the mean squared perpendicular distance from the data to it
+  is $\vect{n}\T\mat{C}\,\vect{n}$. (b) Deduce that the best-fitting
+  hyperplane has normal $\vect{q}_D$, the eigenvector of the
+  \emph{smallest} eigenvalue, and that its error is $\lambda_D$. (c) Check
+  that this agrees with Theorem~\ref{thm:ch07-best} for $k = D - 1$, and find
+  the best-fitting line for the four points of Example~\ref{ex:ch07-four}.
+  \label{exr:ch07-hyperplane}
+
+  \item \medium \emph{(Coding.)} Generate $N = 1000$ points in $\R^{10}$ that
+  are ``rank 3 plus noise'': \texttt{X = Z @ M + 0.1 * E}, where \texttt{Z}
+  is $1000\times3$ and \texttt{E} is $1000\times10$ with standard normal
+  entries, and \texttt{M} is a fixed random $3\times10$ matrix. Using the
+  \texttt{pca} function of Section~\ref{sec:ch07-svd}, print the ten
+  eigenvalues and the cumulative explained variance. Where is the elbow? For
+  each $k = 0, 1, \dots, 10$, compute the mean squared reconstruction error
+  and confirm that it equals the sum of the discarded eigenvalues.
+  \label{exr:ch07-code}
+
+  \item \medium \emph{(Low rank.)} (a) Explain why $\mat{B}\mat{A}$, with
+  $\mat{B}\in\R^{d\times r}$ and $\mat{A}\in\R^{r\times d}$, has rank at most
+  $r$. (b) For a weight matrix of size $4096\times4096$, how many trainable
+  numbers does LoRA use with $r = 16$, and what fraction of the full matrix is
+  that? (c) LoRA starts training with $\mat{B} = \mat{0}$ (and $\mat{A}$
+  random). Explain why this means the adapted model starts out behaving
+  exactly like the original one.
+  \label{exr:ch07-lora}
+\end{exlist}

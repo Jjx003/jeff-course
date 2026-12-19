@@ -1,0 +1,1344 @@
+% ============================================================
+% Volume 8, Chapter 3 — Scaling Laws
+% Figures: figures/src/ch03_*.py (matplotlib).
+%   ch03_powerlaw.py    power laws on linear / log-log axes
+%   ch03_flopshare.py   attention's share of compute (margin)
+%   ch03_toylib.py      exactly solvable toy model (power-law spectrum, SGD)
+%   ch03_toy.py         spectrum, learning curves + frontier, extrapolation
+%   ch03_chinchilla.py  IsoFLOP valleys, (N,D) contours, tokens/param, over-training
+%   ch03_repeat.py      value of repeated data
+% TikZ inline: FLOP accounting for one weight matrix; Kaplan vs Chinchilla
+% allocation rectangles.
+% ============================================================
+\epigraph{The biggest lesson that can be read from 70 years of AI research is
+that general methods that leverage computation are ultimately the most
+effective, and by a large margin.}{Rich Sutton, \emph{The Bitter Lesson}, 2019}
+\chapter{Scaling Laws}\label{ch:03}
+
+\begin{bridge}
+We have a tokenizer (Chapter~\ref{ch:01}), a pile of filtered text and a
+training objective, next-token prediction (Chapter~\ref{ch:02}), and from
+\textsc{Volume~7} a Transformer to train. What we do not yet have is a plan:
+how big should the model be, how many tokens should it see, and what will we
+get for our money? This chapter shows that the answers follow surprisingly
+simple mathematical laws, derives the most famous rule of thumb in the field
+($C \approx 6ND$), and works out how to split a compute budget between model
+size and data.
+\end{bridge}
+
+In March 2023, OpenAI published the technical report for GPT-4. Most readers
+skipped straight to the exam scores, but tucked into the report is a plot
+that, to a scientist, is far more astonishing. It shows the final training
+loss of GPT-4, and next to it a prediction of that loss made \emph{before}
+the big run was finished, extrapolated from much smaller models trained the
+same way, using at most one ten-thousandth of the compute. The prediction
+landed almost exactly on the real value.
+
+Think about what that means. Training a frontier model costs a fortune and
+takes months. Yet its most basic score, how well it predicts the next token
+of held-out text, could be forecast from runs ten thousand times cheaper, the
+way an engineer predicts how a bridge will carry load from a model on a
+workbench. Neural networks are famous for being unpredictable black boxes.
+How can their \emph{training outcome} be this predictable?
+
+The answer is a family of empirical regularities called \emph{scaling laws}.
+They say that a language model's loss falls as a smooth power law in three
+quantities: the number of parameters, the number of training tokens, and the
+amount of computation spent. These laws turned large-model training from an
+expensive gamble into something closer to engineering. They also settled
+(and then unsettled, and settled again) a very practical question that two
+landmark papers answered differently: \emph{if you are given ten times more
+compute, should you spend it on a bigger model or on more data?} The second
+answer changed how essentially every large language model since 2022 has
+been trained. Let's see where it comes from.
+
+% ------------------------------------------------------------
+\section{The shape of progress: power laws}\label{sec:ch03-powerlaws}
+
+Before we look at any language model, we need to get comfortable with one
+mathematical shape, because it is the whole story of this chapter. Here is
+the question it answers: if a model with a million parameters reaches some
+loss, how much better does a model with ten million do? A hundred million?
+
+There are two natural guesses for how a quantity can shrink as we pour in
+more resources. It can shrink \emph{exponentially}, $y = e^{-cx}$, losing a
+fixed fraction for every fixed \emph{amount} added. Or it can shrink as a
+\emph{power law}, $y = x^{-\alpha}$, losing a fixed fraction for every fixed
+\emph{multiple}. Figure~\ref{fig:ch03-powerlaw}(a) shows one of each. On
+ordinary axes they look like cousins: both start at 1 and swoop down. But
+the exponential is gone almost at once, while the power law has a long,
+stubborn tail. Progress under a power law never stops, but it gets
+expensive.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_powerlaw.pdf}
+\caption{What a power law looks like. (a) On ordinary axes a power law and
+an exponential look alike at first, but the power law keeps a long tail.
+(b) On log--log axes the power law becomes a straight line, while the
+exponential plunges off a cliff. The coral staircase shows the power law's
+signature: every doubling of $x$ multiplies $y$ by the same factor,
+$2^{-1/2}\approx0.71$, no matter where you start. (c) A power law plus a
+constant floor bends towards the floor on log--log axes; subtract the floor
+and the straight line comes back. Notice that you cannot tell (a)'s two
+curves apart by eye near $x=1$, but (b) separates them instantly.}
+\label{fig:ch03-powerlaw}
+\end{widefigure}
+
+\begin{definition}{Power law}{ch03-powerlaw}
+A positive quantity $y$ follows a \emph{power law} in a positive variable $x$
+if
+\begin{equation}\label{eq:ch03-powerlaw}
+y = k\,x^{-\alpha}
+\end{equation}
+for constants $k>0$ (the \emph{scale}) and $\alpha$ (the \emph{exponent}).
+For the decreasing laws in this chapter, $\alpha > 0$. Equivalently,
+$y = (x_c/x)^{\alpha}$ with $x_c = k^{1/\alpha}$: then $x_c$ is the value of
+$x$ at which $y$ would equal 1.
+\end{definition}
+
+The defining property is the staircase in Figure~\ref{fig:ch03-powerlaw}(b).
+Multiply $x$ by any factor $m$ and see what happens to $y$:
+\begin{equation}\label{eq:ch03-scalefree}
+\frac{y(mx)}{y(x)} = \frac{k\,(mx)^{-\alpha}}{k\,x^{-\alpha}}
+= \frac{k\,m^{-\alpha}x^{-\alpha}}{k\,x^{-\alpha}} = m^{-\alpha}.
+\end{equation}
+The ratio depends only on $m$, not on $x$. Going from a million to two million
+parameters buys exactly the same \emph{fractional} improvement as going from a
+billion to two billion. Physicists call this property \emph{scale-free}:
+there is no special size at which things change character, and a plot of a
+small range looks just like a plot of a large range. An exponential is the
+opposite. There, $y(x+\Delta)/y(x)=e^{-c\Delta}$: it is fixed \emph{additions}
+that buy fixed fractions, so the hundredth million parameters would have to
+be worth as much as the first.
+
+\begin{whybox}{Why does a power law look like a straight line on log--log axes?}
+Take the logarithm of both sides of $y = k\,x^{-\alpha}$ and use the rules
+$\log(ab) = \log a + \log b$ and $\log(a^{p}) = p\log a$:
+\begin{equation*}
+\log y = \log k + \log\big(x^{-\alpha}\big) = \log k - \alpha \log x .
+\end{equation*}
+Now rename $Y = \log y$ and $X = \log x$. The equation reads
+$Y = \log k - \alpha X$: a straight line with slope $-\alpha$ and intercept
+$\log k$. Log--log axes simply plot $Y$ against $X$ while labelling the
+ticks with the original numbers. So a straight line on log--log paper
+\emph{is} a power law, and its slope \emph{is} the exponent (with a minus
+sign). The base of the logarithm does not matter: changing base multiplies
+both $X$ and $Y$ by the same constant, which leaves the slope unchanged.
+
+An exponential, by contrast, gives $\log y = -c\,x$, which is linear in $x$,
+not in $\log x$. On log--log axes that becomes $Y = -c\,e^{X}$, which curves
+downwards ever more steeply: the cliff in panel (b).
+\end{whybox}
+
+This is why every plot in the scaling-law literature has logarithmic axes.
+It is not decoration: it is the one choice of axes in which the law becomes
+a ruler-straight line, so that a glance tells you whether the law holds and
+what its exponent is.
+
+\begin{example}{What a small exponent means}{ch03-small-exponent}
+We will soon meet the measured exponent $\alpha \approx 0.076$ for how
+language-model loss falls with parameter count. How much better is a model
+ten times larger? By Equation~\eqref{eq:ch03-scalefree} with $m = 10$, the
+loss is multiplied by
+\begin{equation*}
+10^{-0.076} = e^{-0.076\,\ln 10} = e^{-0.175} \approx 0.839,
+\end{equation*}
+a drop of about 16\%. A doubling gives $2^{-0.076}\approx 0.949$, about 5\%.
+To \emph{halve} the loss we need $m^{-0.076} = \tfrac12$, so
+$m = 2^{1/0.076} = 2^{13.2} \approx 9{,}100$: a model nine thousand times
+larger. Tiny exponents mean that progress is real but costs orders of
+magnitude, which is exactly why language models grew from millions of
+parameters to hundreds of billions within a few years.
+\end{example}
+
+\subsection{The floor: irreducible loss}
+
+A pure power law goes all the way to zero. Real losses do not, and they
+should not. Figure~\ref{fig:ch03-powerlaw}(c) shows the shape we will
+actually use,
+\begin{equation}\label{eq:ch03-floor}
+\mathcal{L}(x) = E + k\,x^{-\alpha},
+\end{equation}
+a power law sitting on top of a constant $E$. On log--log axes this curve
+bends and flattens towards $E$; subtract $E$ and the straight line returns.
+The constant $E$ is called the \emph{irreducible loss}, and the power-law part
+is the \emph{reducible loss}.
+
+\begin{whybox}{Why can't the loss go all the way to zero?}
+The training loss of a language model is the cross-entropy between the true
+distribution of text, call it $p$, and the model's predictions $q$, measured
+in nats per token on held-out data (\seevol{3}{Chapter 7}; \seevol{7}{Chapter 2}).
+In \textsc{Volume~3} we split cross-entropy into two pieces:
+\begin{equation*}
+H(p, q) = H(p) + \KL(p \,\Vert\, q).
+\end{equation*}
+The KL divergence is never negative (Gibbs' inequality) and is zero only when
+$q = p$. So the very best possible model, one that knows the true
+distribution exactly, still pays $H(p)$, the entropy of text itself.
+
+And text really does have entropy. After ``The capital of France is'', the
+next token is nearly certain. After ``My favourite colour is'', it is not,
+and no amount of intelligence can make it so: the answer depends on who is
+writing. That leftover uncertainty, averaged over all the contexts in the
+data, is the floor $E$. Better models shrink only the KL term. (In practice
+the fitted $E$ also absorbs any limitation shared by every model in the
+study, such as the tokenizer or the context length, so treat it as ``the
+floor for this family of models'' rather than a measurement of the true
+entropy of English.)
+\end{whybox}
+
+How do we find $k$, $\alpha$ and $E$ from a handful of training runs? If we
+knew $E$, the whybox above tells us what to do: take logs of
+$\mathcal{L} - E$ and fit a straight line by least squares, exactly the
+linear regression of \seevol{4}{Chapter 2}. Since we do not know $E$, we try
+many candidate values and keep the one whose line fits best. The listing
+below does exactly that on twelve synthetic ``training runs'' generated from
+a known law with 0.5\% noise.
+
+\begin{lstlisting}
+import numpy as np
+
+def fit_power_law(x, y, E_grid):
+    """Fit y = E + k * x**(-b) by trying each floor E."""
+    best = None
+    for E in E_grid[E_grid < y.min()]:   # need y - E > 0
+        lx, ly = np.log(x), np.log(y - E)
+        slope, icpt = np.polyfit(lx, ly, 1)
+        pred = E + np.exp(icpt) * x**slope
+        sse = np.sum((np.log(y) - np.log(pred))**2)
+        if best is None or sse < best[0]:
+            best = (sse, E, np.exp(icpt), -slope)
+    return best[1:]                      # (E, k, b)
+
+rng = np.random.default_rng(0)
+C = np.logspace(18, 21, 12)              # twelve cheap runs
+noise = np.exp(0.005 * rng.standard_normal(12))
+L = 1.8 + 2e3 * C**-0.18 * noise
+E, k, b = fit_power_law(C, L, np.linspace(0, 2.5, 501))
+print(f"E = {E:.2f}, k = {k:.3g}, b = {b:.3f}")
+print(f"forecast at 1e24: {E + k * 1e24**-b:.3f}")
+print(f"truth    at 1e24: {1.8 + 2e3 * 1e24**-0.18:.3f}")
+\end{lstlisting}
+
+It prints $E = 1.79$, $b = 0.177$ (the truth was $1.8$ and $0.18$) and
+forecasts a loss of $1.890$ at a compute budget a thousand times beyond the
+largest ``run'', against a true value of $1.896$. Had we ignored the floor
+and fitted a pure power law, the forecast would have been about $1.51$:
+wildly optimistic. We will come back to this trap in
+Section~\ref{sec:ch03-limits}. With the shape in hand, we need the units of
+the horizontal axis.
+
+% ------------------------------------------------------------
+\section{Counting compute: where \texorpdfstring{$C \approx 6ND$}{C = 6ND} comes from}\label{sec:ch03-flops}
+
+The resource that actually limits a training run is computation: how many
+arithmetic operations the hardware must perform. We measure it in
+\emph{FLOPs}, floating-point operations, where one addition or one
+multiplication of two numbers counts as one FLOP.\sidenote{Careful with the
+capital S. ``FLOPs'' is a count of operations; ``FLOP/s'' is a rate,
+operations per second, the speed of the hardware. \textsc{Volume~12} is all
+about the latter.} A training run's \emph{compute} $C$ is the total number of
+FLOPs it performs. The goal of this section is a beautifully simple formula
+for $C$ that holds for any dense Transformer to within a few percent.
+
+One piece of notation first. Following the scaling-law literature, $N$ in
+this chapter is the number of \emph{parameters} of the model and $D$ is the
+number of \emph{training tokens}.\sidenote{A deliberate deviation from the
+series notation, where $N$ counts examples and $D$ is the input dimension.
+The scaling-law convention is universal in papers, so we adopt it here:
+read $D$ as ``data''.}
+
+\subsection{One weight matrix, one token}
+
+Almost all of a Transformer's arithmetic lives in matrix--vector products:
+the query, key, value and output projections of attention, and the two
+matrices of each feed-forward block (\seevol{7}{Chapter 7}). So let's count
+the cost of one weight matrix $\mat{W}\in\R^{m\times n}$ acting on the
+activation vector $\vect{x}\in\R^{n}$ of a single token,
+$\vect{y} = \mat{W}\vect{x}$. Each of the $m$ outputs is a dot product of
+length $n$: $n$ multiplications and $n-1$ additions, which we round to
+$2n$ FLOPs. Over all $m$ outputs that is
+\begin{equation}
+\text{forward cost} \approx 2mn \text{ FLOPs} = 2 \text{ FLOPs per weight}.
+\end{equation}
+Every weight is used exactly once per token, in one multiply and one add.
+
+Training also needs the backward pass. Backpropagation
+(\seevol{5}{Chapter 3}) receives the gradient of the loss with respect to
+the output, $\bm{\delta}_{\vect{y}} = \partial\mathcal{L}/\partial\vect{y}\in\R^{m}$,
+and must produce two things: the gradient with respect to the input,
+$\bm{\delta}_{\vect{x}} = \mat{W}\T\bm{\delta}_{\vect{y}}$, to pass further
+back; and the gradient with respect to the weights,
+$\partial\mathcal{L}/\partial\mat{W} = \bm{\delta}_{\vect{y}}\vect{x}\T$, to
+update $\mat{W}$. Figure~\ref{fig:ch03-flops} shows all three products side
+by side.
+
+
+\begin{whybox}{Why does the backward pass cost twice as much as the forward pass?}
+Count the two backward products just as we counted the forward one.
+$\bm{\delta}_{\vect{x}} = \mat{W}\T\bm{\delta}_{\vect{y}}$ is a matrix--vector
+product with the $n\times m$ matrix $\mat{W}\T$: $n$ dot products of length
+$m$, so $2mn$ FLOPs. The weight gradient
+$\bm{\delta}_{\vect{y}}\vect{x}\T$ is an outer product: $mn$ multiplications
+to form it, and $mn$ additions to add it into the running sum over all the
+tokens of the batch (the gradient of an average over tokens is the sum of
+per-token gradients, divided once at the end). Another $2mn$.
+
+So backward $= 4mn = 2\times$ forward. Intuitively: in the forward pass each
+weight does one job (scale an input); in the backward pass it does two
+(scale an incoming gradient, and get its own gradient computed). This is the
+``backprop costs about twice the forward pass'' rule from
+\seevol{5}{Chapter 3}, now with the bookkeeping exposed. One exception: the
+very first layer has no input gradient to compute, but in a deep network that
+saving is negligible.
+\end{whybox}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  mat/.style={draw=accent, fill=accent!10, minimum width=1.25cm, minimum height=1.25cm, font=\small},
+  vec/.style={draw=black!50, fill=black!6, minimum width=0.28cm, font=\scriptsize},
+  lab/.style={font=\footnotesize, text=black!70, align=center},
+  cost/.style={font=\footnotesize\bfseries, text=accent!80!black}]
+  % forward
+  \node[vec, minimum height=1.25cm] (x1) at (0,0) {};
+  \node[mat] (W1) at (1.15,0) {$\mat{W}$};
+  \node[vec, minimum height=1.0cm, fill=accent!25] (y1) at (2.3,0) {};
+  \node[font=\scriptsize, below=1pt of x1] {$\vect{x}$};
+  \node[font=\scriptsize, below=1pt of y1] {$\vect{y}$};
+  \draw[lmarrow] (x1.east) -- (W1.west);
+  \draw[lmarrow] (W1.east) -- (y1.west);
+  \node[lab, anchor=south] at (1.15,1.25) {forward\\$\vect{y}=\mat{W}\vect{x}$};
+  \node[cost] at (1.15,-1.05) {$2mn$ FLOPs};
+  % backward to inputs
+  \begin{scope}[xshift=4.0cm]
+  \node[vec, minimum height=1.0cm, fill=lmcoral!25] (d1) at (2.3,0) {};
+  \node[mat] (W2) at (1.15,0) {$\mat{W}\T$};
+  \node[vec, minimum height=1.25cm, fill=lmcoral!25] (dx) at (0,0) {};
+  \node[font=\scriptsize, below=1pt of d1] {$\bm{\delta}_{\vect{y}}$};
+  \node[font=\scriptsize, below=1pt of dx] {$\bm{\delta}_{\vect{x}}$};
+  \draw[lmarrow, lmcoral!80!black] (d1.west) -- (W2.east);
+  \draw[lmarrow, lmcoral!80!black] (W2.west) -- (dx.east);
+  \node[lab, anchor=south] at (1.15,1.25) {backward, to the input\\$\bm{\delta}_{\vect{x}}=\mat{W}\T\bm{\delta}_{\vect{y}}$};
+  \node[cost] at (1.15,-1.05) {$2mn$ FLOPs};
+  \end{scope}
+  % backward to weights
+  \begin{scope}[xshift=8.1cm]
+  \node[vec, minimum height=1.0cm, fill=lmcoral!25] (d2) at (0,0) {};
+  \node[vec, minimum width=1.25cm, minimum height=0.28cm] (xt) at (1.15,0.92) {};
+  \node[mat, fill=lmcoral!12, draw=lmcoral] (G) at (1.15,0) {$\nabla\mat{W}$};
+  \node[font=\scriptsize, below=1pt of d2] {$\bm{\delta}_{\vect{y}}$};
+  \node[font=\scriptsize, right=1pt of xt] {$\vect{x}\T$};
+  \draw[lmarrow, lmcoral!80!black] (d2.east) -- (G.west);
+  \draw[lmarrow, lmcoral!80!black] (xt.south) -- (G.north);
+  \node[lab, anchor=south] at (1.15,1.25) {backward, to the weights\\$\nabla\mat{W} \mathrel{+}= \bm{\delta}_{\vect{y}}\vect{x}\T$};
+  \node[cost] at (1.15,-1.05) {$2mn$ FLOPs};
+  \end{scope}
+  \draw[decorate, decoration={brace, mirror, amplitude=5pt}, black!50]
+    (-0.2,-1.4) -- (9.9,-1.4)
+    node[midway, below=6pt, font=\small] {total: $6mn$ FLOPs per token $=$ 6 FLOPs per weight per token};
+\end{tikzpicture}
+\caption{The FLOP bill for one weight matrix $\mat{W}\in\R^{m\times n}$ and
+one token. The forward pass touches every weight once (a multiply and an
+add). The backward pass touches every weight twice: once to send the
+gradient back to the input, once to accumulate the weight's own gradient.
+Notice that the three products have exactly the same size, which is why the
+backward pass costs twice the forward pass.}
+\label{fig:ch03-flops}
+\end{figure}
+
+\subsection{From one matrix to the whole run}
+
+Add up over every weight matrix in the network. If the network has $N$
+parameters, nearly all of them in such matrices, then one token costs about
+$2N$ FLOPs forward and $4N$ backward, $6N$ in total. A training run
+processes $D$ tokens, each going forward and backward once, so
+\begin{equation}\label{eq:ch03-6nd}
+\boxed{\;C \approx 6ND\;}
+\end{equation}
+This is the most used formula in large-scale deep learning. Notice what it
+does \emph{not} depend on: batch size, sequence length, number of layers,
+width. Rearranging the same parameters into a different shape costs the same,
+and splitting the tokens into larger or smaller batches costs the same.
+
+Two kinds of computation were swept under the rug, and it is worth lifting
+it to check that nothing large is hiding there.
+\begin{itemize}
+\item \emph{Attention scores.} The product $\mat{Q}\mat{K}\T$ and the
+weighted sum of values (\seevol{7}{Chapter 6}) involve no parameters at all,
+so $6N$ misses them. For one token in one layer, scoring against $n_{\mathrm{ctx}}$
+earlier positions costs about $2n_{\mathrm{ctx}}d_{\mathrm{model}}$ FLOPs,
+and so does the weighted sum. With a causal mask a token sees on average
+half the context, giving about $2n_{\mathrm{ctx}}d_{\mathrm{model}}$ per layer
+in total. A Transformer layer has about $12d_{\mathrm{model}}^2$ parameters
+(\seevol{7}{Chapter 7}), so its weight matmuls cost $24d_{\mathrm{model}}^2$
+forward FLOPs. The ratio is
+\begin{equation}\label{eq:ch03-attnratio}
+\frac{2n_{\mathrm{ctx}}d_{\mathrm{model}}}{24 d_{\mathrm{model}}^2}
+= \frac{n_{\mathrm{ctx}}}{12\,d_{\mathrm{model}}}.
+\end{equation}
+\marginfig{ch03_flopshare.pdf}{Attention's extra FLOPs as a percentage of
+$6N$, from Equation~\eqref{eq:ch03-attnratio}. Dots: the GPT-3 family at
+context 2048. Small, wide-context models pay most.}
+For the 175-billion-parameter GPT-3, with $d_{\mathrm{model}} = 12{,}288$ and
+$n_{\mathrm{ctx}}=2048$, this is about 1.4\%. For small models or very long
+contexts it can be tens of percent (see the margin figure), and then you add
+it back explicitly.
+\item \emph{Embeddings.} Looking up a token's embedding is indexing, not
+arithmetic, so the input embedding matrix costs essentially nothing even
+though it holds many parameters. The output layer that turns the final
+vector into $V$ vocabulary scores is a genuine matrix product and does count.
+This is one reason some papers count only ``non-embedding'' parameters; we
+will see in Section~\ref{sec:ch03-chinchilla} that the choice matters more
+than it looks.
+\end{itemize}
+Everything else (layer norms, softmaxes, activation functions, the optimizer
+update) costs a few FLOPs per \emph{activation} or per parameter per
+\emph{step}, not per parameter per token, and is negligible next to $6ND$.
+
+\begin{example}{The compute of GPT-3}{ch03-gpt3}
+GPT-3 has $N = 175\times10^{9}$ parameters and was trained on
+$D = 300\times10^{9}$ tokens. Equation~\eqref{eq:ch03-6nd} gives
+\begin{equation*}
+C \approx 6 \times (1.75\times10^{11}) \times (3\times10^{11})
+= 31.5\times10^{22} = 3.15\times10^{23}\ \text{FLOPs}.
+\end{equation*}
+The GPT-3 paper reports $3.14\times10^{23}$ FLOPs, a near-perfect match
+(the paper's own estimate was made the same way, so this checks our
+arithmetic more than the formula; the attention correction for this model is
+the 1.4\% computed above).
+
+What does that number mean in time? Papers often quote compute in
+\emph{petaflop/s-days}: one petaflop/s ($10^{15}$ FLOP/s) sustained for a
+day of $86{,}400$ seconds, i.e.\ $8.64\times10^{19}$ FLOPs. GPT-3's budget is
+$3.15\times10^{23}/8.64\times10^{19}\approx 3{,}650$ petaflop/s-days. For a
+feel: if a cluster of $1{,}000$ accelerators each sustained a (hypothetical,
+round) $10^{14}$ FLOP/s of useful work, it would deliver $10^{17}$ FLOP/s and
+need $3.15\times10^{6}$ seconds, about 36 days.
+\end{example}
+
+Sanity check on units: $N$ is a pure count, $D$ is a count of tokens, and 6
+is FLOPs per parameter per token, so $C$ comes out in FLOPs, as it should.
+From now on, whenever we talk about a training run, we can trade freely
+between the three quantities: fix any two of $N$, $D$ and $C$ and the third
+is determined. That trade is exactly what the scaling laws are about.
+
+% ------------------------------------------------------------
+\section{Kaplan's laws: loss as a function of scale}\label{sec:ch03-kaplan}
+
+In January 2020 a team at OpenAI led by Jared Kaplan posted a paper with an
+unassuming title, \emph{Scaling Laws for Neural Language Models}. They
+trained a great many Transformer language models on WebText2 (a corpus of
+web pages linked from Reddit), varying the model size from under a thousand
+to about 1.5 billion parameters, the data from tens of millions to over
+twenty billion tokens, and the shape of the network (depth, width, number of
+heads). Then they plotted the test loss against everything.
+
+\begin{history}{Physicists in the machine room (2017--2020)}
+Kaplan was a theoretical physicist, and it shows in the paper's instincts:
+find the few variables that matter, plot them on log--log axes, look for
+straight lines, and fit exponents. He was not the first to notice that
+learning curves follow power laws. Studies of how error falls with training
+set size go back at least to the early 1990s, and in 2017 Joel Hestness and
+colleagues at Baidu showed, in \emph{Deep Learning Scaling is Predictable,
+Empirically}, that power laws described translation, language modelling,
+image classification and speech recognition alike. What the 2020 paper added
+was a unified, quantitative picture for Transformer language models across
+model size, data and compute at once, a recipe for allocating a budget, and
+an explicit bet that the trends would continue far beyond the models
+measured. GPT-3, released a few months later and over a hundred times
+larger than the largest model in the study, was in part a test of that bet.
+\end{history}
+
+\subsection{Three straight lines}
+
+The headline result is three power laws. Each holds when the other
+resources are \emph{not} the bottleneck: the law in $N$ describes models
+trained on so much data that they have essentially converged; the law in $D$
+describes models big enough that size is not what limits them, trained with
+early stopping; the law in $C$ describes the best loss achievable with a
+given compute budget, choosing the model size wisely. With the loss
+$\mathcal{L}$ measured in nats per token on held-out WebText2:
+\begin{align}
+\mathcal{L}(N) &= \left(\frac{N_c}{N}\right)^{\alpha_N},
+& \alpha_N &\approx 0.076, & N_c &\approx 8.8\times10^{13}\ \text{parameters}, \label{eq:ch03-kaplanN}\\
+\mathcal{L}(D) &= \left(\frac{D_c}{D}\right)^{\alpha_D},
+& \alpha_D &\approx 0.095, & D_c &\approx 5.4\times10^{13}\ \text{tokens}, \label{eq:ch03-kaplanD}\\
+\mathcal{L}(C) &= \left(\frac{C_c}{C}\right)^{\alpha_C},
+& \alpha_C &\approx 0.050, & C_c &\approx 3.1\times10^{8}\ \text{PF-days}. \label{eq:ch03-kaplanC}
+\end{align}
+Here $N$ counts non-embedding parameters, and the constants $N_c, D_c, C_c$
+depend on the tokenizer and the dataset, so they mean nothing outside this
+setting. The exponents are the interesting part. For instance, a model with
+$1.5\times10^{9}$ parameters is predicted to reach
+$(8.8\times10^{13}/1.5\times10^{9})^{0.076} = (58{,}700)^{0.076}\approx 2.30$
+nats per token, and one with $10^{8}$ parameters about $2.83$.
+
+\begin{pitfall}
+Never compare raw loss values across papers, datasets or tokenizers. A loss
+of 2.3 nats per token on WebText2 with GPT-2's tokenizer and a loss of 1.98 on
+Chinchilla's data with a different tokenizer are not on the same scale:
+different text has different entropy, and different tokenizers cut it into
+different numbers of tokens (Chapter~\ref{ch:01} showed how to convert to
+bits per byte). Scaling laws are statements about \emph{trends within one
+setup}; the exponents travel much better than the constants.
+\end{pitfall}
+
+Kaplan's team found two further regularities that shaped the field. First,
+\emph{shape barely matters}: at a fixed number of parameters, models that
+were deep and narrow or shallow and wide reached nearly the same loss, over
+a wide range of aspect ratios. The parameter count is what counts. Second,
+the laws combine into a single formula for a model of size $N$ trained on $D$
+tokens,
+\begin{equation}\label{eq:ch03-kaplanND}
+\mathcal{L}(N, D) = \left[\left(\frac{N_c}{N}\right)^{\alpha_N/\alpha_D} + \frac{D_c}{D}\right]^{\alpha_D},
+\end{equation}
+which reduces to Equation~\eqref{eq:ch03-kaplanN} when $D\to\infty$ (the
+second term vanishes) and to Equation~\eqref{eq:ch03-kaplanD} when
+$N\to\infty$ (the first term vanishes, and $(D_c/D)^{\alpha_D}$ is what is
+left). When both are finite, whichever term is bigger dominates: that
+resource is the bottleneck.
+
+\subsection{Where do power laws come from?}
+
+These are empirical laws: nobody derived them in advance, and there is no
+complete theory of why they hold. But there is a simple model that produces
+them, and it gives a satisfying mental picture.
+
+\begin{whybox}{Where do power laws come from?}
+Imagine that predicting text well requires learning a huge number of
+separate ``pieces'': common words, grammar, frequent facts, rarer facts,
+idioms of particular fields, and so on, down a very long tail. Suppose the
+pieces differ in how much they matter, and that the $k$-th most important
+piece reduces the loss by an amount proportional to $k^{-(1+a)}$ for some
+$a>0$. Language is full of such distributions; Zipf's law for word
+frequencies (Chapter~\ref{ch:01}) is one. A model with capacity for $N$
+pieces learns the $N$ most important ones, and its remaining loss is the sum
+of everything it missed:
+\begin{equation*}
+\mathcal{L}(N) - E \;\propto\; \sum_{k=N+1}^{\infty} k^{-(1+a)}
+\;\approx\; \int_{N}^{\infty} t^{-(1+a)}\,dt
+\;=\; \left[\frac{t^{-a}}{-a}\right]_{N}^{\infty}
+\;=\; \frac{N^{-a}}{a}.
+\end{equation*}
+The sum is approximated by an integral because the terms change slowly;
+the integral is evaluated with the antiderivative of $t^{-(1+a)}$, which is
+$t^{-a}/(-a)$, and $t^{-a}\to0$ as $t\to\infty$ because $a>0$. The result
+is a power law in $N$ with exponent $a$. A long tail of ever-less-important
+things to learn \emph{becomes} a power law in model size.
+
+Figure~\ref{fig:ch03-spectrum} shows this for $a = 0.5$. The same story works
+for data: a piece of importance $k^{-(1+a)}$ is also rarer in the text, so a
+model must see more tokens before it can learn it, and the missed tail
+becomes a power law in $D$.
+\end{whybox}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_spectrum.pdf}
+\caption{A long tail of things to learn produces a power law. (a) Features
+sorted by importance, $\lambda_k = k^{-1.5}$; a model with $N=6$ parameters
+captures the first six (purple), and the coral area it misses is its excess
+loss. (b) That missed area, computed exactly for $N$ from 1 to $16{,}384$
+(dots), against the integral approximation $N^{-a}/a$ (line). Notice the
+straight line with slope $-0.5$: the exponent of the loss law is inherited
+directly from how fast the tail of importances thins out.}
+\label{fig:ch03-spectrum}
+\end{figure}
+
+We can push this toy all the way to a ``training run''. Make the pieces
+literal: a linear regression with independent input features whose variances
+are $\lambda_k = k^{-1.5}$, a teacher with random weights, a little label
+noise playing the role of the entropy $E=0.05$, and ``models'' that learn
+only the first $N$ weights by stochastic gradient descent on a stream of
+fresh examples. Each example is one ``token'', so a run with $D$ examples and
+$N$ weights costs $C = 6ND$ toy FLOPs. Because everything is linear and
+Gaussian, we can compute the \emph{exact} expected test loss after every step
+rather than estimate it from noisy simulations. (The script
+\texttt{ch03\_toylib.py} derives the one-line recursion it uses; the details
+do not matter here.)
+
+Figure~\ref{fig:ch03-toy}(a) shows the learning curves of fourteen model
+sizes, plotted against compute. Each curve falls as the model sees more data
+and then flattens at the floor set by its capacity: a small model simply
+cannot hold the tail. The striking thing is the lower envelope, the dashed
+coral line: the best loss reachable at each compute budget, picking the best
+model size for that budget. It is the \emph{compute frontier}, and it is a
+smooth power-law-like curve even though no single model follows it for long.
+Panel (b) shows which model size sits on the frontier at each budget: it
+climbs as a clean power law, $N_{\mathrm{opt}} \propto C^{0.40}$.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_toy_frontier.pdf}
+\caption{Scaling laws appearing in an exactly solvable toy model (synthetic:
+linear regression on power-law features, trained by SGD; curves are exact
+expected test losses). (a) Learning curves for model sizes $N=8$ to
+$32{,}768$, against compute $C=6ND$. Each size eventually stalls at its
+capacity floor. The dashed lower envelope is the compute frontier: below it
+nothing is reachable with that budget. (b) The model size on the frontier
+grows as a power of compute. Notice that at every budget the best model is
+one that is still improving when the budget runs out: the frontier is made
+of unfinished models.}
+\label{fig:ch03-toy}
+\end{widefigure}
+
+The toy reproduces the qualitative structure of Kaplan's real plots almost
+exactly, which is reassuring about the mental picture. It also exposes the
+central practical question. At every budget, the winner is a model that is
+still improving when the money runs out: train any smaller model longer and
+it hits its capacity floor; train any larger model and it sees too few
+tokens. So how fast should model size grow with compute? Kaplan's team fitted
+their real frontier and concluded
+\begin{equation}\label{eq:ch03-kaplanalloc}
+N_{\mathrm{opt}} \propto C^{0.73}, \qquad D_{\mathrm{opt}} \propto C^{0.27}.
+\end{equation}
+(The two exponents add to 1 because $C \approx 6ND$: if
+$N\propto C^{a}$ and $D \propto C^{b}$ then $C\propto C^{a+b}$.) Give
+Kaplan's recipe ten times more compute and it makes the model
+$10^{0.73}\approx 5.4$ times bigger but trains it on only
+$10^{0.27}\approx1.9$ times more tokens. Big models, they observed, are more
+\emph{sample-efficient}: they reach a given loss after fewer tokens. The
+advice that followed was memorable: \emph{train very large models and stop
+well before convergence}. GPT-3, with 175 billion parameters and ``only'' 300
+billion tokens, fitted this philosophy, and so did most large models of the
+following two years.
+
+\begin{keyidea}
+Loss falls as a power law in parameters, data and compute, each holding when
+the others are not the bottleneck. The best loss for a given compute budget
+traces a frontier made of models that are still improving when training
+stops, and the size of the model on that frontier grows as a power of the
+budget.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Chinchilla: compute-optimal training}\label{sec:ch03-chinchilla}
+
+Two years later, a team at DeepMind led by Jordan Hoffmann revisited the
+allocation question with a cleaner experimental design. Their answer, in the
+2022 paper \emph{Training Compute-Optimal Large Language Models}, was very
+different from Equation~\eqref{eq:ch03-kaplanalloc}: model size and data
+should grow \emph{at the same rate}. Most large models of the day, they
+argued, were far too big for the amount of data they had seen. Let's set
+the problem up properly and solve it ourselves.
+
+\subsection{The optimisation problem}
+
+We are given a compute budget $C$. We choose a model size $N$ and a number of
+tokens $D$, subject to $6ND = C$, to make the final loss as small as
+possible:
+\begin{equation}\label{eq:ch03-problem}
+\min_{N, D}\ \mathcal{L}(N, D) \quad\text{subject to}\quad 6ND = C .
+\end{equation}
+The constraint leaves one free choice: once you pick $N$, the data is
+$D = C/(6N)$. So for each budget the loss is a function of $N$ alone, and we
+can just plot it. Hoffmann's team did exactly that experimentally. They fixed
+nine compute budgets and, for each, trained models of many sizes, each for
+the number of tokens the budget allowed, with a learning-rate schedule
+matched to that length. Plotting final loss against $N$ for each budget gives
+the \emph{IsoFLOP curves} of Figure~\ref{fig:ch03-isoflop}(a).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_isoflop.pdf}
+\caption{IsoFLOP analysis, computed from the fitted loss surface of
+Equation~\eqref{eq:ch03-chinchilla} (with the replication constants given
+in the text). (a) Each curve fixes a compute budget and varies the split:
+small models (left) are capacity-starved, big models (right) are
+data-starved, and a valley lies in between. The coral dots mark the valley
+floors. (b) The floors as a function of compute: optimal parameters and
+optimal tokens both grow roughly as $C^{1/2}$. Open circles: the 70-billion-parameter
+Chinchilla, trained on 1.4 trillion tokens. Notice how flat each valley is
+near its floor: being off by a factor of two in size costs little.}
+\label{fig:ch03-isoflop}
+\end{figure}
+
+Every curve is a valley. Too far left, the model is too small and its
+capacity floor dominates; too far right, the model is so big that the budget
+buys it only a few tokens. The bottom of each valley is the compute-optimal
+size for that budget, and the bottoms line up along a power law. In this
+experiment (their ``Approach~2'') the fitted exponents were
+$N_{\mathrm{opt}} \propto C^{0.49}$ and $D_{\mathrm{opt}} \propto C^{0.51}$.
+Two other approaches, one taking the envelope of learning curves much as in
+Figure~\ref{fig:ch03-toy} and one fitting a formula to all the runs at once,
+gave $0.50/0.50$ and $0.46/0.54$. Three methods, one message: \emph{split new
+compute evenly between parameters and data}, in the sense that both grow as
+the square root of $C$.
+
+\subsection{Solving it on paper}
+
+The third approach is the one we can push through with algebra, and it
+explains \emph{why} the split comes out the way it does. Hoffmann's team
+fitted all their final losses (over 400 models from 70 million to 16
+billion parameters, trained on 5 to 500 billion tokens) to the form
+\begin{equation}\label{eq:ch03-chinchilla}
+\mathcal{L}(N, D) = E + \frac{A}{N^{\alpha}} + \frac{B}{D^{\beta}} .
+\end{equation}
+Each piece has a meaning. $E$ is the irreducible loss. $A/N^{\alpha}$ is the
+loss due to finite capacity: what a model of size $N$ would still get wrong
+even with infinite data. $B/D^{\beta}$ is the loss due to finite data: what
+any model trained on $D$ tokens still gets wrong, however big. The original
+fit gave $E=1.69$, $A=406.4$, $B=410.7$, $\alpha=0.34$, $\beta=0.28$. A
+careful replication in 2024 by Tamay Besiroglu and colleagues, refitting the
+data reconstructed from the paper's figures, found that the original fit was
+flawed and proposed $E=1.82$, $A=482.0$, $B=2085.4$, $\alpha=0.348$,
+$\beta=0.366$, which agree much better with the other two approaches. We use
+these replication constants in our figures.
+
+\begin{theorem}{Compute-optimal allocation}{ch03-optimal}
+Let $\mathcal{L}(N,D) = E + A N^{-\alpha} + B D^{-\beta}$ with
+$A, B, \alpha, \beta > 0$, and let $C>0$. Among all $(N, D)$ with $6ND = C$,
+the loss is minimised by
+\begin{equation}\label{eq:ch03-opt}
+N_{\mathrm{opt}} = G\left(\frac{C}{6}\right)^{\frac{\beta}{\alpha+\beta}},
+\qquad
+D_{\mathrm{opt}} = G^{-1}\left(\frac{C}{6}\right)^{\frac{\alpha}{\alpha+\beta}},
+\qquad
+G = \left(\frac{\alpha A}{\beta B}\right)^{\frac{1}{\alpha+\beta}} .
+\end{equation}
+At the optimum the two reducible terms stand in the fixed ratio
+$A N_{\mathrm{opt}}^{-\alpha} : B D_{\mathrm{opt}}^{-\beta} = \beta : \alpha$.
+\end{theorem}
+
+\begin{proof}
+The strategy: use the constraint to eliminate $D$, set the derivative with
+respect to $N$ to zero, and solve.
+
+\emph{Step 1: eliminate $D$.} From $6ND = C$, $D = C/(6N)$, so
+$D^{-\beta} = \left(C/(6N)\right)^{-\beta} = (6N/C)^{\beta}$. The loss along
+the constraint is
+\begin{equation*}
+f(N) = E + A N^{-\alpha} + B \left(\frac{6}{C}\right)^{\beta} N^{\beta}.
+\end{equation*}
+
+\emph{Step 2: differentiate.} Using $\frac{d}{dN}N^{p} = pN^{p-1}$,
+\begin{equation*}
+f'(N) = -\alpha A N^{-\alpha-1} + \beta B \left(\frac{6}{C}\right)^{\beta} N^{\beta-1}.
+\end{equation*}
+The first term is negative and the second positive. As $N\to0$ the first
+dominates (it blows up like $N^{-\alpha-1}$), so $f$ is decreasing; as
+$N\to\infty$ the second dominates, so $f$ is increasing. Setting $f'(N)=0$
+therefore finds the single minimum, the bottom of the IsoFLOP valley.
+
+\emph{Step 3: read off the balance condition.} Multiply $f'(N)=0$ through by
+$N$:
+\begin{equation*}
+\alpha A N^{-\alpha} = \beta B \left(\frac{6N}{C}\right)^{\beta} = \beta B D^{-\beta}.
+\end{equation*}
+This says $A N^{-\alpha} : B D^{-\beta} = \beta : \alpha$, the last claim of
+the theorem.
+
+\emph{Step 4: solve for $N$.} From the middle expression,
+$\alpha A N^{-\alpha} = \beta B\, 6^{\beta} C^{-\beta} N^{\beta}$. Collect the
+powers of $N$ on one side:
+\begin{equation*}
+N^{\alpha+\beta} = \frac{\alpha A}{\beta B}\left(\frac{C}{6}\right)^{\beta}
+\quad\Longrightarrow\quad
+N_{\mathrm{opt}} = \left(\frac{\alpha A}{\beta B}\right)^{\frac{1}{\alpha+\beta}}
+\left(\frac{C}{6}\right)^{\frac{\beta}{\alpha+\beta}} .
+\end{equation*}
+Finally $D_{\mathrm{opt}} = (C/6)/N_{\mathrm{opt}}
+= G^{-1}(C/6)^{1-\beta/(\alpha+\beta)} = G^{-1}(C/6)^{\alpha/(\alpha+\beta)}$.
+\end{proof}
+
+You can reach the same answer with the Lagrange multipliers of
+\seevol{2}{Chapter 6}; Exercise~\ref{ex:ch03-lagrange} asks you to, and to
+interpret the multiplier. The theorem is worth reading slowly, because every
+part of it says something.
+
+\begin{itemize}
+\item \emph{The exponents.} Parameters grow as $C^{\beta/(\alpha+\beta)}$ and
+data as $C^{\alpha/(\alpha+\beta)}$. The exponents add to 1, as they must.
+If capacity loss and data loss fall at the same rate ($\alpha=\beta$), both
+exponents are exactly $\tfrac12$. The replication constants give
+$\beta/(\alpha+\beta) = 0.366/0.714 = 0.51$ for $N$ and $0.49$ for $D$, the
+values in Figure~\ref{fig:ch03-isoflop}(b).
+\item \emph{The balance.} At the optimum the capacity loss and the data loss
+are comparable in size, in the ratio $\beta:\alpha$. That is intuitive: if
+the capacity term were much larger, you should shift compute from data to
+parameters, and vice versa. A good allocation never lets one bottleneck
+dwarf the other.
+\item \emph{Sanity check.} Suppose data stopped mattering, $B\to0$. Then
+$G\to\infty$ and $N_{\mathrm{opt}}\to\infty$: spend everything on the
+model and train it on a token or two. Silly but correct. Likewise $A\to0$
+sends all compute to data.
+\end{itemize}
+
+\begin{example}{Chinchilla's own budget}{ch03-chinchilla-budget}
+Chinchilla itself has $N = 70\times10^{9}$ parameters trained on
+$D = 1.4\times10^{12}$ tokens, so $C = 6\times(7\times10^{10})\times(1.4\times10^{12})
+= 5.88\times10^{23}$ FLOPs, and $C/6 = 9.8\times10^{22}$. With the
+replication constants:
+\begin{align*}
+\frac{\alpha A}{\beta B} &= \frac{0.3478\times482.01}{0.3658\times2085.43}
+= \frac{167.6}{762.9} = 0.2198,\\
+G &= 0.2198^{1/0.7136} = 0.2198^{1.401} = e^{1.401\,\ln 0.2198}\\
+&= e^{1.401\times(-1.515)} = e^{-2.123} \approx 0.1196,\\
+N_{\mathrm{opt}} &= 0.1196\times(9.8\times10^{22})^{0.5126} \approx 7.3\times10^{10},\\
+D_{\mathrm{opt}} &= \frac{9.8\times10^{22}}{7.3\times10^{10}} \approx 1.34\times10^{12}.
+\end{align*}
+About 73 billion parameters and 1.3 trillion tokens: essentially Chinchilla.
+The predicted loss there is $1.977$ nats per token, while Gopher, with the
+same order of compute spent on a 280-billion-parameter model and 300 billion
+tokens, is predicted to reach $2.002$. Check the balance: at the optimum
+$AN^{-\alpha} = 0.0803$ and $BD^{-\beta} = 0.0764$, whose ratio $1.052$ is
+exactly $\beta/\alpha = 0.3658/0.3478$.
+\end{example}
+
+The ratio $D_{\mathrm{opt}}/N_{\mathrm{opt}}$ came out at about 18 here.
+Because both quantities grow at nearly the same rate, this ratio barely
+changes with budget: it drifts from about 23 at $10^{20}$ FLOPs to about 16
+at $10^{26}$. Rounded, this is the most quoted rule of thumb in the field.
+
+\begin{keyidea}
+For a compute-optimal model, scale parameters and training tokens in equal
+proportion, both as roughly $\sqrt{C}$. In numbers: train on about 20 tokens
+per parameter, so that $C \approx 6N\cdot 20N = 120N^2$.
+\end{keyidea}
+
+That last form is handy for back-of-the-envelope planning. Given a budget of
+$10^{24}$ FLOPs, a compute-optimal model has $N\approx\sqrt{10^{24}/120}
+\approx 9\times10^{10}$ parameters and should see about $1.8\times10^{12}$
+tokens.
+
+\subsection{The picture: a tangent point}
+
+There is a lovely geometric way to see the whole result at once, and it is
+the figure to remember from this chapter.
+
+\begin{intuition}
+Draw the loss as a landscape over the plane of model size and data, both on
+log axes (Figure~\ref{fig:ch03-contours}). Its contour lines, the curves of
+equal loss, bend like the corner of an L: to reach a low loss you need
+\emph{both} a big model and lots of data, and pushing just one of them runs
+into the other's wall. A fixed compute budget, $6ND = C$, becomes
+$\log N + \log D = \log(C/6)$ on log axes: a straight diagonal line of slope
+$-1$. Walking along that line, the best point is where it just touches the
+lowest contour it can reach, the point of tangency. As the budget grows the
+line slides outwards, and the tangent points trace the compute-optimal path.
+Models far from that path, such as GPT-3 and Gopher, sit on higher contours
+than they could have reached with the same compute.
+\end{intuition}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_contours.pdf}
+\caption{The loss landscape over model size and data (contours of
+Equation~\eqref{eq:ch03-chinchilla} with the replication constants).
+Dashed lines are fixed compute budgets $C = 6ND$; the coral line joins the
+points where each budget line touches the lowest contour. Circles are
+published models placed by their parameter and token counts (the landscape
+was fitted to Chinchilla's data, so it predicts losses for that data, not
+the models' actual losses). Notice that GPT-3 and Gopher sit well below the
+path (too big, too few tokens), Chinchilla and LLaMA-65B sit on it, and the
+smaller LLaMA models sit far above it, which Section~\ref{sec:ch03-overtrain}
+explains.}
+\label{fig:ch03-contours}
+\end{figure}
+
+\subsection{Two answers to one question}
+
+Hold Kaplan's and Hoffmann's answers side by side and the difference is
+large. Figure~\ref{fig:ch03-rectangles} draws it as rectangles whose width
+is model size, whose height is data, and whose area is therefore compute.
+Starting from the same run, a hundred times more compute in Kaplan's recipe
+makes the model $100^{0.73}\approx 29$ times bigger and trains it on
+$100^{0.27} \approx 3.5$ times more data. In Chinchilla's recipe both grow
+tenfold. Same area, very different shapes.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.345cm, y=0.38cm]
+  \draw[-{Stealth[length=2mm]}, black!50] (0,0) -- (31.5,0) node[below left, font=\small, text=black!70] {model size $N$ (relative)};
+  \draw[-{Stealth[length=2mm]}, black!50] (0,0) -- (0,11.6) node[above right, font=\small, text=black!70] {tokens $D$ (relative)};
+  \fill[accent!12, draw=accent, thick] (0,0) rectangle (10,10);
+  \fill[lmgold!25, draw=lmgold!80!black, thick, fill opacity=0.85] (0,0) rectangle (28.84,3.47);
+  \fill[black!45] (0,0) rectangle (1,1);
+  \node[font=\scriptsize, anchor=south west, text=black!70] at (1.1,1.0) {today's run};
+  \node[font=\footnotesize, align=center, text=accent!85!black] at (5,7) {Chinchilla (2022)\\$N\times10$, $D\times10$};
+  \node[font=\footnotesize, align=center, text=lmgold!50!black] at (19.5,1.75) {Kaplan (2020): $N\times29$, $D\times3.5$};
+  \node[font=\footnotesize, align=left, text=black!70, anchor=west] at (12.0,8.2) {both rectangles have area $100$:\\the same compute, $C\propto ND$};
+\end{tikzpicture}
+\caption{How two recipes spend a hundredfold increase in compute. Width is
+the factor by which the model grows, height the factor by which the data
+grows, so area is the factor by which compute grows. Kaplan's exponents
+($N\propto C^{0.73}$) produce a long, flat rectangle: a much bigger model
+that sees little more data. Chinchilla's ($N\propto C^{0.5}$) produce a
+square. Notice that the gap widens with every increase in budget.}
+\label{fig:ch03-rectangles}
+\end{figure}
+
+\begin{history}{Gopher, Chinchilla and the undertrained giants (2021--2022)}
+In December 2021 DeepMind described Gopher, a 280-billion-parameter language
+model trained on 300 billion tokens, in line with the Kaplan-era practice
+that had also produced GPT-3 (175 billion parameters, 300 billion tokens)
+and Megatron--Turing NLG (530 billion parameters). A few months later the
+Chinchilla paper argued that all of these were badly undertrained. To prove
+the point, the team trained Chinchilla on the same order of compute as
+Gopher but with a quarter of the parameters and almost five times the data:
+70 billion parameters, 1.4 trillion tokens. Chinchilla outperformed Gopher on
+the large majority of the evaluations the team reported, and outperformed
+the larger GPT-3 and Megatron--Turing NLG as well, while being four times
+cheaper to run. ``Chinchilla-optimal'' entered the vocabulary of the field
+almost overnight, and the race to build ever-larger models turned, for a
+while, into a race to gather ever more tokens.
+\end{history}
+
+Both teams were careful, both had lots of compute, and both fitted power laws
+to real runs. So why did they disagree by so much?
+
+\begin{whybox}{Why did two careful teams get such different answers?}
+The main culprit identified by Hoffmann's team was the learning-rate
+schedule. Most training runs use a schedule that decays the learning rate
+towards zero by the end of the run (Chapter~\ref{ch:04} discusses why). In
+Kaplan's study, models were trained with a long schedule and the loss at an
+earlier point of a run was used as the loss ``for that many tokens''. But
+partway through a long schedule the learning rate is still high, so the
+loss there is \emph{worse} than a run planned to end at that point, whose
+learning rate would have finished decaying. Short training looked worse than
+it really is.
+
+Now follow the bias through. At a small budget, a big model gets few tokens,
+so it is evaluated early in its schedule and looks unfairly bad; a small
+model gets many tokens and is evaluated near the end, fairly. So at small
+budgets the measured best size is pushed \emph{down}. At large budgets every
+candidate sees many tokens and the bias fades. A curve of ``best size versus
+budget'' that is too low on the left and about right on the right is too
+steep: its exponent comes out too large, as $0.73$ did.
+
+Later re-analyses (by Tim Pearce and Jinyeop Song, and by Tomer Porian and
+colleagues, both in 2024) found further contributing factors, notably that
+Kaplan counted only non-embedding parameters, which shifts the fit most for
+small models, and that Kaplan's models were small, where such effects loom
+large. The lesson is not that one team was sloppy; it is that scaling-law
+exponents are sensitive to experimental choices that look innocent, and that
+every hyperparameter must be right \emph{at every scale} for the fit to
+mean anything.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Beyond compute-optimal: paying for inference}\label{sec:ch03-overtrain}
+
+Look again at Figure~\ref{fig:ch03-contours}. The small LLaMA models sit
+\emph{far} above the compute-optimal path: Meta trained its 7-billion-parameter
+LLaMA on a trillion tokens, about 150 tokens per parameter, and the 8-billion-parameter
+Llama~3 on over 15 trillion, nearly 1{,}900 per parameter
+(Figure~\ref{fig:ch03-tpp}). By Chinchilla's logic this wastes compute: the
+same FLOPs spent on a bigger model with fewer tokens would have reached a
+lower loss. Were these teams ignoring the Chinchilla paper, which their own
+paper cites?
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_tokens_per_param.pdf}
+\caption{Training tokens per parameter for some well-known models (published
+parameter and token counts). Gray: the Kaplan-era giants, with 1--2 tokens
+per parameter. Purple: compute-optimal models at about 20. Coral: small models
+deliberately trained far past the compute-optimal point. Notice the
+horizontal axis is logarithmic: Llama~3 8B saw about a hundred times more
+tokens per parameter than Chinchilla.}
+\label{fig:ch03-tpp}
+\end{figure}
+
+No. They were optimising a different bill. ``Compute-optimal'' means
+\emph{training}-compute-optimal: the cheapest way to produce a model of a
+given quality. But a model is trained once and then used, possibly by
+millions of people, for months. Every token it reads or writes in service
+costs a forward pass, about $2N$ FLOPs. If you will serve enough tokens, a
+smaller model that is cheaper on every single token can be worth extra
+training, even if that training is ``inefficient''.
+
+\subsection{The total bill}
+
+Let's make this precise. Suppose we need a model that reaches a target loss
+$\ell$ and will process $T$ tokens over its lifetime. For each model size
+$N$ there is a minimum amount of data $D(N)$ that reaches $\ell$; solving
+$E + AN^{-\alpha} + BD^{-\beta} = \ell$ for $D$ gives
+\begin{equation}\label{eq:ch03-dneeded}
+D(N) = \left(\frac{B}{\ell - E - AN^{-\alpha}}\right)^{1/\beta},
+\end{equation}
+valid only when $\ell - E - AN^{-\alpha} > 0$, i.e.\ when the model is big
+enough that its capacity floor $E + AN^{-\alpha}$ lies below the target. The
+lifetime cost is training plus inference:
+\begin{equation}\label{eq:ch03-total}
+\text{cost}(N) = \underbrace{6N\,D(N)}_{\text{training}} + \underbrace{2N\,T}_{\text{inference}} .
+\end{equation}
+As $N$ shrinks towards the smallest size that can reach $\ell$, $D(N)$
+explodes, so training cost blows up; as $N$ grows, inference cost grows in
+proportion. In between is a minimum. With $T=0$ it is exactly the
+compute-optimal model (minimising $6ND$ along a contour of constant loss is
+the same tangency as before, seen from the other side). Every token served
+adds $2NT$, a cost that punishes size, and pushes the minimum towards smaller
+models trained on more data. Figure~\ref{fig:ch03-overtrain} computes this
+from the fitted surface.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_overtrain.pdf}
+\caption{Lifetime compute (training plus inference) for models that all
+reach the same loss, the loss of a compute-optimal $10^{23}$-FLOP model
+(computed from Equation~\eqref{eq:ch03-chinchilla} with the replication
+constants). (a) Each curve adds a different number of lifetime tokens
+served; dots mark the cheapest size. (b) The best tokens-per-parameter ratio
+rises steeply once the model serves more tokens than it was trained on.
+Notice that for a heavily used model the optimum moves to a model several
+times smaller, trained on hundreds or thousands of tokens per parameter.}
+\label{fig:ch03-overtrain}
+\end{figure}
+
+\begin{example}{Is a half-size model worth it?}{ch03-halfsize}
+Take a budget of $C = 10^{23}$ FLOPs. Theorem~\ref{thm:ch03-optimal} with
+the replication constants gives $N_{\mathrm{opt}} = 2.94\times10^{10}$ and
+$D_{\mathrm{opt}} = 5.66\times10^{11}$ (19 tokens per parameter), reaching
+$\ell = 2.035$. Now halve the model: $N = 1.47\times10^{10}$. Its capacity
+term is $AN^{-\alpha} = 482.01\times(1.47\times10^{10})^{-0.3478} = 0.1402$,
+so Equation~\eqref{eq:ch03-dneeded} needs
+\begin{equation*}
+D = \left(\frac{2085.43}{2.035 - 1.82 - 0.1402}\right)^{1/0.3658}
+= \left(\frac{2085.43}{0.0747}\right)^{2.734} \approx 1.43\times10^{12}
+\end{equation*}
+tokens, 97 per parameter. Training costs
+$6\times(1.47\times10^{10})\times(1.43\times10^{12}) = 1.26\times10^{23}$
+FLOPs, 26\% more than the compute-optimal run. But every token served is
+cheaper by $2\times(2.94-1.47)\times10^{10} = 2.94\times10^{10}$ FLOPs. The
+extra $2.6\times10^{22}$ training FLOPs are repaid after
+$2.6\times10^{22}/2.94\times10^{10}\approx 8.8\times10^{11}$ tokens served:
+under a trillion tokens, a volume a popular deployed model can serve quickly.
+
+Push further and returns diminish sharply. A quarter-size model needs about
+$10^{13}$ tokens and 4.5 times the compute-optimal training cost, and no
+model below about $4.3\times10^{9}$ parameters can reach $\ell$ at all,
+because its capacity floor $E + AN^{-\alpha}$ is already above the target.
+\end{example}
+
+This is the reasoning the LLaMA paper (2023) made explicit: for a given level
+of quality, the preferred model is the one that is cheapest at inference, not
+the one fastest to train, and they observed that their 7-billion-parameter
+model was still improving after a trillion tokens. Sardana and Frankle
+formalised the trade-off later that year, adding inference to the scaling-law
+objective much as we did in Equation~\eqref{eq:ch03-total}. Training small
+models far beyond the compute-optimal point is often called
+\emph{over-training}, though nothing is ``over'' about it once you count the
+whole bill.
+
+\begin{inpractice}
+How the scaling-law budget is actually set, in rough order of what dominates:
+\begin{itemize}
+\item \emph{Frontier research models} that will mainly be studied or
+distilled sit near compute-optimal, about 20 tokens per parameter, because
+training dominates their cost.
+\item \emph{Workhorse deployed models} are trained far longer, often hundreds
+or thousands of tokens per parameter, because inference dominates. Small open
+models are the extreme case, since they will run on many machines for a long
+time.
+\item \emph{Memory and latency} matter too: a smaller model fits on fewer
+chips and answers faster (Chapter~\ref{ch:06} and \textsc{Volume~12}), a
+benefit our FLOP-only bill does not even count.
+\item \emph{Data supply} can cap the ratio from above: you cannot train on 15
+trillion good tokens if you do not have them. That is our next topic.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{When data runs out, and what the laws don't say}\label{sec:ch03-limits}
+
+The Chinchilla recipe has an uncomfortable implication. If tokens must grow
+as fast as parameters, then a model with ten times the compute needs about
+three times the data, and a hundred times the compute needs ten times the
+data. Compute keeps getting cheaper; human-written text does not get much
+more plentiful. Researchers at Epoch AI (Pablo Villalobos and colleagues)
+have estimated the total stock of usable public human-written text at a few
+hundred trillion tokens, and projected that frontier training runs would
+reach that scale sometime around the late 2020s or early 2030s. Whatever the
+exact date, Llama~3's 15 trillion tokens show that we are no longer many
+orders of magnitude away.
+
+\subsection{Is repeated data worth anything?}
+
+The obvious response is to train for several \emph{epochs}, passing over the
+same text more than once. Chapter~\ref{ch:02} explained why modern
+pretraining usually avoids this: large-scale runs aim to see each document
+roughly once. But how much worse is a repeated token than a fresh one?
+Niklas Muennighoff and colleagues measured this in \emph{Scaling
+Data-Constrained Language Models} (2023) by training hundreds of models on
+subsets of data repeated up to many times. They summarised the value of
+repetition with an \emph{effective data} formula: with $U$ unique tokens
+seen for $R$ extra passes beyond the first (so $1+R$ epochs in all),
+\begin{equation}\label{eq:ch03-effective}
+D_{\mathrm{eff}} = U + U R^{*}\left(1 - e^{-R/R^{*}}\right),
+\qquad R^{*}\approx 15 .
+\end{equation}
+The fitted constant $R^{*}$ came out at about 15.4. Each extra pass is worth
+less than the last, and the derivative tells us by how much:
+$dD_{\mathrm{eff}}/dR = U e^{-R/R^{*}}$, so a token seen for the
+$(R+1)$-th time is worth a fraction $e^{-R/R^{*}}$ of a fresh one
+(Figure~\ref{fig:ch03-repeat}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_repeat.pdf}
+\caption{What repeated data is worth, from the effective-data formula
+\eqref{eq:ch03-effective} with $R^{*}=15.4$. (a) Effective data as a multiple
+of the unique data: the first few epochs are almost as good as fresh text,
+but effective data can never exceed $1+R^{*}\approx16.4$ times the unique
+data, however long you train. (b) The worth of a token on its $k$-th pass
+relative to a fresh token, $e^{-(k-1)/R^{*}}$. Notice the gentle start: the
+second pass is still worth 94\%.}
+\label{fig:ch03-repeat}
+\end{figure}
+
+\begin{example}{Four epochs of a trillion tokens}{ch03-epochs}
+Suppose we have $U = 10^{12}$ unique high-quality tokens and want to train on
+$4\times10^{12}$ tokens, so four epochs and $R = 3$. Then
+\begin{align*}
+D_{\mathrm{eff}} &= 10^{12}\left[1 + 15.4\left(1 - e^{-3/15.4}\right)\right]\\
+&= 10^{12}\left[1 + 15.4\times0.177\right] = 3.73\times10^{12}.
+\end{align*}
+Four epochs are worth 3.73 epochs of fresh data, a loss of only 7\%. At 16
+epochs ($R=15$) the same formula gives $10.6\times10^{12}$: two-thirds of the
+nominal amount. Around four epochs, repetition is almost free; well beyond
+that, more passes mostly burn compute.
+\end{example}
+
+So data constraints bend the scaling laws rather than breaking them, at first.
+Beyond repetition, the levers being pulled are more diverse data (code, which
+many teams report helps with reasoning-style tasks; other languages; images and audio for
+multimodal models), better filtering to make each token count for more
+(Chapter~\ref{ch:02}), and synthetic data generated by other models, which
+\textsc{Volume~11} touches on. How far each lever stretches is an open
+question at the time of writing.
+
+\subsection{What the laws do not tell you}
+
+Scaling laws predict one number, the average next-token loss on text like
+the training data. That number is remarkably predictable. It is also not
+what anyone actually wants. Three cautions are worth carrying with you.
+
+\emph{First, smooth loss does not mean smooth abilities.} A task such as
+adding two five-digit numbers is scored right or wrong, and getting it right
+may require every one of several tokens to be right. If each token is correct
+with probability $p$, a five-token answer is correct with probability $p^{5}$,
+which can go from nearly 0 to nearly 1 over a narrow range of $p$. A steady
+decline in loss can therefore look like an ability switching on suddenly.
+Whether such ``emergent abilities'' are real thresholds or artefacts of how
+we score them is a lively debate, and it is the subject of
+Chapter~\ref{ch:05}.
+
+\emph{Second, the laws assume everything else is tuned.} Each point on a
+scaling plot is a model whose learning rate, batch size, initialisation and
+schedule were (we hope) right for its size, and the right values change with
+scale. The Kaplan--Chinchilla episode showed how much a mis-set schedule can
+distort a fit. Techniques for transferring hyperparameters across scales,
+such as $\mu$P, are part of the art of training giants in
+Chapter~\ref{ch:04}.
+
+\emph{Third, extrapolation is only as good as the functional form.} Fitting
+a straight line on log--log axes to small runs and extending it is
+tempting, and it works remarkably well \emph{if} the form is right. Leave out
+the floor and you will be confidently wrong.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_toy_extrap.pdf}
+\caption{Forecasting big runs from small ones, in the toy model of
+Figure~\ref{fig:ch03-toy}. Both dashed curves were fitted only to the purple
+points, budgets spanning a factor of a thousand. The power law with a
+constant floor (green) tracks the true frontier (gray) out to ten thousand
+times the largest fitted budget; the pure power law (gold) drifts below the
+truth and eventually even below the irreducible loss, which is impossible.
+Notice that across the fitted range the two forms are indistinguishable.}
+\label{fig:ch03-extrap}
+\end{figure}
+
+Figure~\ref{fig:ch03-extrap} makes the point with our toy. Over the fitted
+range the two forms agree to within the line width; ten thousand times
+further out, the pure power law predicts a loss 35\% lower than the truth,
+and its prediction keeps falling below the irreducible loss.
+
+\begin{pitfall}
+\emph{The tempting move:} fit $\log\mathcal{L}$ against $\log C$ with a
+straight line and extend it. \emph{Why it's tempting:} over a narrow range a
+power law with a floor is nearly straight on log--log axes, and the straight
+fit looks perfect. \emph{The trouble:} as the loss approaches the floor the
+true curve bends, and the straight line does not, so long extrapolations are
+too optimistic, eventually predicting losses below the entropy of the data.
+\emph{The fix:} fit $\mathcal{L} = E + kC^{-\gamma}$ with the floor as a free
+parameter (as in the listing of Section~\ref{sec:ch03-powerlaws}), check the
+fit on held-out larger runs before trusting it, and be suspicious of any
+forecast that extends far beyond the data.
+\end{pitfall}
+
+None of these cautions has stopped scaling laws from becoming everyday tools.
+Used with care (the right functional form, honest hyperparameter tuning at
+every size, and a healthy suspicion of long extrapolations) they are how
+modern training runs are planned.
+
+\begin{inpractice}
+How labs use scaling laws day to day:
+\begin{itemize}
+\item \emph{Before a big run}, train a ladder of small models (often spanning
+two to four orders of magnitude of compute) with the exact recipe of the big
+run, fit $\mathcal{L}(C)$ or $\mathcal{L}(N,D)$ including a floor, and
+forecast. The GPT-4 report describes fitting such a law, with an
+irreducible-loss term, to runs using at most one ten-thousandth of GPT-4's
+compute, and predicting its final loss accurately.
+\item \emph{To compare ideas}, compare scaling curves, not single runs. A
+change that helps a small model may help less (or more) at scale; what
+matters is whether it shifts the curve down or, better, steepens it. One
+handy summary is a ``compute multiplier'': how much more compute the old
+recipe would need to match the new one.
+\item \emph{To choose a configuration}, start from about 20 tokens per
+parameter, then move towards smaller, longer-trained models in proportion to
+how much the model will be used.
+\item \emph{During a run}, compare the live loss curve with the forecast; a
+run drifting above its predicted curve is the first sign of trouble,
+which is where Chapter~\ref{ch:04} picks up.
+\end{itemize}
+\end{inpractice}
+
+Finally, the laws in this chapter are about \emph{training} compute.
+Since around 2024, a second axis has become prominent: spending more compute
+when the model is \emph{used}, by letting it reason step by step for longer
+before answering. That kind of scaling has its own empirical laws, and it is
+the subject of \seevol{11}{Chapter 7}.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch03-summary}
+
+A language model's loss is the most predictable thing about it. It falls as
+a power law in the number of parameters, the number of training tokens and
+the compute spent, down towards a floor set by the entropy of text, and a
+power law is a straight line on log--log axes whose slope is the exponent.
+Compute itself is easy to count: every parameter costs about six FLOPs per
+training token, two forward and four backward, so $C\approx6ND$.
+
+Given a budget, the best model is the one that balances its capacity loss
+against its data loss. Kaplan's 2020 study concluded that models should grow
+much faster than data; Chinchilla's 2022 study, with schedules matched to
+each run's length, found that both should grow as $\sqrt{C}$, about 20
+tokens per parameter, a result we derived from the fitted loss surface by
+eliminating one variable and setting a derivative to zero. Geometrically, the
+compute-optimal model is where a line of constant compute touches the lowest
+loss contour. When the model will be used heavily, inference costs move the
+optimum towards smaller models trained far longer, which is why today's
+popular small models see thousands of tokens per parameter. And when unique
+data runs short, repeating it helps for a few epochs and then fades.
+
+\begin{recap}
+\begin{itemize}
+\item You can explain why a power law is a straight line on log--log axes,
+read its exponent as the slope, and compute what a given exponent means for
+a tenfold or thousandfold increase in scale.
+\item You can explain why loss has an irreducible floor, connect it to the
+entropy of text, and fit $\mathcal{L} = E + kx^{-\alpha}$ to data.
+\item You can derive $C\approx6ND$ by counting the FLOPs of the forward and
+backward passes for a weight matrix, and estimate when attention's extra
+cost matters.
+\item You can state Kaplan's three scaling laws and describe the compute
+frontier made of unfinished models.
+\item You can derive the compute-optimal allocation from
+$\mathcal{L}=E+AN^{-\alpha}+BD^{-\beta}$, including the balance condition,
+and turn a compute budget into a model size and token count.
+\item You can draw the tangency picture of compute-optimal training and place
+real models on it.
+\item You can explain why Kaplan and Chinchilla disagreed, and why fixed
+learning-rate schedules bias the exponent upwards.
+\item You can compute the lifetime cost of training plus inference and
+explain why heavily used models are trained far beyond 20 tokens per
+parameter.
+\item You can estimate the value of repeated data and name the limits of
+what scaling laws predict.
+\end{itemize}
+\end{recap}
+
+Scaling laws tell us what a run \emph{should} achieve if nothing goes wrong.
+At the scale of thousands of accelerators running for months, a great deal
+can go wrong: numbers overflow, losses spike, hardware fails, and a
+hyperparameter that was perfect at a billion parameters misbehaves at a
+hundred billion. Chapter~\ref{ch:04} is about the craft of keeping a giant
+training run on its predicted curve.
+
+\exercisesection
+\begin{exlist}
+\item\label{ex:ch03-words} \easy Explain in words, without equations, why the
+compute-optimal model for a training budget is usually \emph{not} the model
+a company should deploy to millions of users. Then explain why a research lab
+that only wants to study a model might choose the compute-optimal one anyway.
+
+\item\label{ex:ch03-budget} \easy A model with $N = 65\times10^{9}$ parameters
+is trained on $D = 1.4\times10^{12}$ tokens. (a) Estimate its training
+compute $C$ in FLOPs and in petaflop/s-days. (b) How many days would it take
+on $2{,}048$ accelerators, each sustaining $1.5\times10^{14}$ FLOP/s of
+useful work? (c) How many tokens per parameter is this, and how does it
+compare with the compute-optimal ratio?
+
+\item\label{ex:ch03-exponents} \medium Using Kaplan's exponents
+$\alpha_N = 0.076$ and $\alpha_C = 0.050$: (a) by what factor must the
+parameter count grow to reduce the converged loss by 10\%? (b) By what factor
+must compute grow to reduce the compute-frontier loss by 10\%? (c) Show that
+for any power law $y = kx^{-\alpha}$, the factor needed to multiply $y$ by
+$r<1$ is $r^{-1/\alpha}$, independent of the starting point.
+
+\item\label{ex:ch03-mlpflops} \medium (a) A two-layer MLP maps
+$\vect{x}\in\R^{d}$ to $\vect{h} = \mathrm{ReLU}(\mat{W}_1\vect{x})$ with
+$\mat{W}_1\in\R^{4d\times d}$, then to $\vect{y}=\mat{W}_2\vect{h}$ with
+$\mat{W}_2\in\R^{d\times4d}$ (no biases). Count the forward and backward FLOPs
+per token for the weight matrices, and show that the total is $6N$ where $N$
+is the number of parameters. (b) Explain why the ReLU itself does not change
+the answer appreciably. (c) Using Equation~\eqref{eq:ch03-attnratio}, at what
+context length does attention add 25\% to the forward FLOPs of a model with
+$d_{\mathrm{model}}=4096$?
+
+\item\label{ex:ch03-equal} \medium Specialise Theorem~\ref{thm:ch03-optimal}
+to the case $\alpha=\beta$. (a) Show that $N_{\mathrm{opt}}$ and
+$D_{\mathrm{opt}}$ both grow as $\sqrt{C}$ and that the ratio
+$D_{\mathrm{opt}}/N_{\mathrm{opt}}$ is the constant $(B/A)^{1/\alpha}$.
+(b) Show that at the optimum the capacity and data losses are exactly equal.
+(c) Explain in words why the model should be large when $A$ is large.
+
+\item\label{ex:ch03-original} \medium Repeat
+Example~\ref{ex:ch03-chinchilla-budget} with the \emph{original} Chinchilla
+constants $E=1.69$, $A=406.4$, $B=410.7$, $\alpha=0.34$, $\beta=0.28$ and
+the budget $C = 5.76\times10^{23}$ FLOPs. Compute the exponents of $N$ and
+$D$, then $N_{\mathrm{opt}}$, $D_{\mathrm{opt}}$ and their ratio. How do they
+compare with the 70-billion-parameter, 20-tokens-per-parameter Chinchilla,
+and with the replication constants? What does this tell you about how
+sensitive the allocation is to the fitted constants?
+
+\item\label{ex:ch03-lagrange} \hard (a) Solve problem~\eqref{eq:ch03-problem}
+with a Lagrange multiplier $\lambda$ for the constraint $6ND = C$, and show
+that you recover Theorem~\ref{thm:ch03-optimal}. (b) Show that at the optimum
+$\lambda = -\,d\mathcal{L}^{*}/dC$, where $\mathcal{L}^{*}(C)$ is the optimal
+loss, and interpret $\lambda$ in words. (c) Show that the optimal loss is
+itself a power law with a floor, $\mathcal{L}^{*}(C) = E + K C^{-\gamma}$ with
+$\gamma = \alpha\beta/(\alpha+\beta)$, and evaluate $\gamma$ for the
+replication constants.
+
+\item\label{ex:ch03-overtrain} \hard (a) Differentiate the lifetime cost
+\eqref{eq:ch03-total} with respect to $N$ and show that at the optimum
+\begin{equation*}
+6D(N) + 6N D'(N) + 2T = 0 .
+\end{equation*}
+(b) Using $D(N)$ from Equation~\eqref{eq:ch03-dneeded}, show that $D'(N)<0$,
+and explain why a larger $T$ moves the optimum to a smaller $N$. (c) With the
+numbers of Example~\ref{ex:ch03-halfsize}, find the lifetime number of tokens
+$T$ above which the half-size model is cheaper overall than the
+compute-optimal one.
+
+\item\label{ex:ch03-repeat} \medium You have $5\times10^{11}$ unique tokens and
+a budget that allows training on $3\times10^{12}$ tokens. (a) How many epochs
+is that, and what is the effective data according to
+Equation~\eqref{eq:ch03-effective}? (b) What fraction of the training tokens
+is ``wasted''? (c) What is the most effective data you could ever get from
+these unique tokens, and how many epochs gets you to 90\% of that ceiling?
+
+\item\label{ex:ch03-code} \medium (Coding.) Generate synthetic ``runs''
+$\mathcal{L}_i = E + kC_i^{-\gamma}$ with $E=2.0$, $k=300$, $\gamma = 0.15$,
+for twelve budgets $C_i$ log-spaced from $10^{17}$ to $10^{20}$, multiplied
+by noise $e^{0.01\varepsilon_i}$ with $\varepsilon_i\sim\mathcal{N}(0,1)$
+(multiply the whole loss).
+(a) Fit with the \lstinline{fit_power_law} function of
+Section~\ref{sec:ch03-powerlaws} and report $E$, $k$, $\gamma$. (b) Also fit
+a pure power law (a straight line in log--log). (c) Compare both forecasts
+with the truth at $C = 10^{23}$.
+\end{exlist}

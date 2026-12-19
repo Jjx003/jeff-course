@@ -1,0 +1,1476 @@
+% ============================================================
+% Volume 3, Chapter 7 — Information Theory for Learning
+% Figures: figures/src/ch07_*.py (matplotlib); three TikZ diagrams inline
+% (the yes/no question tree, the weather code tree, the information diagram).
+% Logs: \log_2 means bits; \log alone is the natural log (nats), as in
+% earlier chapters. Where a statement holds in any base we say so.
+% ============================================================
+\epigraph{The fundamental problem of communication is that of reproducing at
+one point either exactly or approximately a message selected at another
+point.}{Claude Shannon, \emph{A Mathematical Theory of Communication}, 1948}
+\chapter{Information Theory for Learning}\label{ch:07}
+
+\begin{bridge}
+Chapters~\ref{ch:01}--\ref{ch:05} taught us to describe uncertainty with
+probability, and Chapter~\ref{ch:06} turned data into parameter estimates by
+maximizing likelihood. Along the way one quantity kept appearing without a
+name: the average of $-\log p$, the ``surprise'' of the data under a model.
+This chapter gives it its name and its meaning. We'll measure information
+in bits, discover why cross-entropy is the loss that trains classifiers and
+language models, meet the KL divergence and its two personalities, measure
+how much one variable tells us about another, and see why a model that
+predicts well is, quite literally, a compressor.
+\end{bridge}
+
+Morse code has a secret. Tap out the letter E and you send a single dot. T
+is a single dash. But Q is dash--dash--dot--dash, and Z is
+dash--dash--dot--dot. The code that Samuel Morse and Alfred Vail developed
+for the electric telegraph in the late 1830s was not alphabetical and not
+arbitrary: the common letters got the short signals. The story often told
+is that Vail estimated how common each letter was by counting the pieces of
+type in a printer's cases.\sidenote{The type-counting story appears in many
+histories of the telegraph; how exactly the letter frequencies were
+estimated, and how the credit splits between Morse and Vail, is less
+certain. E is a single dot and T a single dash in every version of the
+code.} Every telegraph operator then spent less time tapping, because the
+symbols they sent most often were the cheapest to send.
+
+That was compression by instinct. A century later, Claude Shannon made it
+exact. He showed that a symbol that occurs with probability $p$ deserves a
+code of about $\log_2(1/p)$ binary digits, that on average no code can do
+better than a number he called the \emph{entropy}, and that this number
+measures, in a precise sense, how much \emph{information} the source
+produces. That last word sounds vague, but by the end of the next section it
+will be a number you can compute for a coin, a die, a weather report or a
+language.
+
+Here is why a machine learning book cares. When a language model like the
+one inside ChatGPT is trained, the number printed in its training log is
+measured in exactly Shannon's units: it is the average number of bits (or
+their cousins, nats) the model would need to encode the next token of its
+training text. Lowering the loss means shortening that code. The same
+quantity, under the name \emph{cross-entropy}, trains essentially every image
+classifier and spam filter, and its close relative, the \emph{KL divergence},
+sits at the heart of variational autoencoders and of the fine-tuning that
+turns a raw language model into a helpful assistant. All of it rests on one
+small idea: measuring surprise.
+
+% ------------------------------------------------------------
+\section{Surprise: how much does one outcome tell you?}\label{sec:ch07-surprise}
+
+Before we can talk about codes or losses we need a number for how
+informative a single outcome is. Let's find it with a game.
+
+I've picked a whole number from $1$ to $8$, each equally likely, and you
+must find it by asking yes/no questions. The smart strategy is to halve the
+possibilities every time: ``Is it $5$ or more?'', then ``Is it $7$ or
+more?'' (or ``$3$ or more?''), then a last question to separate the final
+two. Three questions always suffice, and no strategy can guarantee fewer,
+because three yes/no answers can distinguish at most $2^3 = 8$ cases.
+Figure~\ref{fig:ch07-questions} draws the strategy as a tree.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  q/.style={lmnode, minimum width=1.55cm, font=\footnotesize\sffamily, inner sep=3.5pt},
+  leaf/.style={circle, draw=accent, fill=accent!15, inner sep=0pt,
+    minimum size=5.6mm, font=\footnotesize\sffamily},
+  ans/.style={font=\scriptsize\sffamily, black!60},
+  level distance=1.05cm, edge from parent/.style={draw, black!45, thick},
+  level 1/.style={sibling distance=4.6cm},
+  level 2/.style={sibling distance=2.3cm},
+  level 3/.style={sibling distance=1.15cm}]
+  \node[q] {is it $\geq 5$?}
+    child {node[q] {is it $\geq 3$?}
+      child {node[q, minimum width=1.0cm] {$\geq 2$?}
+        child {node[leaf] {1} edge from parent node[ans, left] {n}}
+        child {node[leaf] {2} edge from parent node[ans, right] {y}}
+        edge from parent node[ans, left] {n}}
+      child {node[q, minimum width=1.0cm] {$\geq 4$?}
+        child {node[leaf] {3} edge from parent node[ans, left] {n}}
+        child {node[leaf] {4} edge from parent node[ans, right] {y}}
+        edge from parent node[ans, right] {y}}
+      edge from parent node[ans, above left] {no}}
+    child {node[q] {is it $\geq 7$?}
+      child {node[q, minimum width=1.0cm] {$\geq 6$?}
+        child {node[leaf] {5} edge from parent node[ans, left] {n}}
+        child {node[leaf] {6} edge from parent node[ans, right] {y}}
+        edge from parent node[ans, left] {n}}
+      child {node[q, minimum width=1.0cm] {$\geq 8$?}
+        child {node[leaf] {7} edge from parent node[ans, left] {n}}
+        child {node[leaf] {8} edge from parent node[ans, right] {y}}
+        edge from parent node[ans, right] {y}}
+      edge from parent node[ans, above right] {yes}};
+  \node[font=\footnotesize, accent!80!black, anchor=west] at (4.35,-1.05) {1 bit: 4 left};
+  \node[font=\footnotesize, accent!80!black, anchor=west] at (4.35,-2.10) {2 bits: 2 left};
+  \node[font=\footnotesize, accent!80!black, anchor=west] at (4.35,-3.15) {3 bits: 1 left};
+\end{tikzpicture}
+\caption{Finding one of eight equally likely numbers with yes/no questions.
+Each question halves the candidates, so every path from the top to a leaf
+has length three. Notice that each leaf has probability $1/8$ and sits at
+depth $\log_2 8 = 3$: the number of questions is the logarithm of one over
+the probability.}
+\label{fig:ch07-questions}
+\end{figure}
+
+Each answer to a well-chosen question, one whose two answers are equally
+likely, hands you exactly one \emph{bit} of information: it cuts your
+uncertainty in half. With $64$ equally likely possibilities you need $6$
+questions, since $2^6 = 64$; with $N$ you need $\log_2 N$. Each of those
+outcomes has probability $p = 1/N$, so learning which one happened gives
+you
+\[
+  \log_2 N = \log_2 \frac{1}{p} \text{ bits.}
+\]
+Shannon's move was to keep this formula even when the outcomes are not
+equally likely. An outcome of probability $1/2$ is worth one bit, one of
+probability $1/8$ is worth three bits, and one of probability $1/1000$ is
+worth about ten. Rare outcomes are informative; near-certain ones tell you
+almost nothing. ``The sun rose this morning'' carries essentially no
+information. ``It snowed in the Sahara'' carries a lot.
+
+\begin{definition}{Surprise (self-information)}{ch07-surprise}
+Let $x$ be an outcome with probability $p(x) > 0$. Its \emph{surprise}, or
+\emph{self-information}, is
+\[
+  s(x) = \log \frac{1}{p(x)} = -\log p(x).
+\]
+With $\log_2$ the unit is the \emph{bit}; with the natural log the unit is
+the \emph{nat}. Surprise is never negative, it is $0$ for a certain event
+($p = 1$), and it grows without bound as $p \to 0$.
+\end{definition}
+
+Figure~\ref{fig:ch07-surprise} plots the surprise against the probability on
+a logarithmic axis, where it becomes a straight line: each halving of $p$
+adds exactly one bit. The fair coin's heads sits at $1$ bit, a six on a die
+at $2.58$ bits, a particular card drawn from a shuffled deck at $5.70$ bits,
+and a one-in-a-million event at about $20$ bits, roughly the information in
+twenty coin flips all coming out as you called them.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch07_surprise.pdf}
+\caption{Surprise in bits, $\log_2(1/p)$, against the probability $p$ of an
+event (log scale). A certain event ($p = 1$, far right) carries no surprise
+at all. Notice that the line is straight: going from $p$ to $p/2$ always
+adds one bit, so a one-in-a-million event is about as surprising as
+calling twenty coin flips correctly in a row ($2^{20} \approx 10^6$).}
+\label{fig:ch07-surprise}
+\end{figure}
+
+\begin{whybox}{Why a logarithm? Why not just $1/p$, or $1-p$?}
+Because the logarithm is the only choice that behaves the way information
+should. Ask for a measure of surprise $f(p)$ with four properties:
+\begin{enumerate}
+  \item it depends only on the probability $p$;
+  \item it gets bigger as $p$ gets smaller;
+  \item surprises of \emph{independent} events add: learning two unrelated
+        facts gives you the sum of their informations, so since independent
+        probabilities multiply (Chapter~\ref{ch:01}),
+        $f(pq) = f(p) + f(q)$;
+  \item small changes in $p$ make small changes in $f$ (continuity).
+\end{enumerate}
+Now watch property~3 pin everything down. Put $p = q = 1$: $f(1) = 2f(1)$,
+so $f(1) = 0$. Call $c = f(1/2)$. Then $f(1/4) = f(\tfrac12\cdot\tfrac12) =
+2c$, and in general $f(2^{-k}) = kc$ for every whole number $k$. Fractions
+of a halving work too: if $r = m/n$ then $n$ copies of $2^{-r}$ multiply to
+$2^{-m}$, so $n f(2^{-r}) = f(2^{-m}) = mc$, giving $f(2^{-r}) = rc$. By
+continuity this holds for every real $r \geq 0$. Any probability can be
+written as $p = 2^{-r}$ with $r = \log_2(1/p)$, so
+\[
+  f(p) = c\,\log_2\frac{1}{p}.
+\]
+The only freedom left is the constant $c$, which just picks the units;
+$c = 1$ gives bits. The candidates in the question fail property~3: $1/(pq)
+\neq 1/p + 1/q$, and $1 - pq \neq (1-p) + (1-q)$.
+\end{whybox}
+
+\paragraph{Bits and nats.} Changing the base of the logarithm only rescales
+surprise, because $\log_2 x = \ln x / \ln 2$. One nat is $1/\ln 2 \approx
+1.443$ bits, and one bit is $\ln 2 \approx 0.693$ nats. Bits are natural
+for codes made of 0s and 1s; nats are natural for calculus, since
+$\tfrac{d}{dx}\ln x = 1/x$ has no stray constant. Machine learning code uses
+the natural log, so the losses printed by PyTorch are in nats.\sidenote{Ralph
+Hartley's 1928 paper ``Transmission of Information'' already measured
+information as the logarithm of the number of possible messages, using base
+10. The bit arrived with Shannon, who credited the word to John Tukey.} In
+this chapter $\log_2$ always means bits and a plain $\log$ means the natural
+log, matching earlier chapters; any statement that doesn't specify a base
+holds in every base.
+
+\begin{example}{Surprises, from dice to spam}{ch07-surprises}
+(a) A fair die shows a six: $s = \log_2 6 \approx 2.585$ bits, or $\ln 6
+\approx 1.792$ nats. Check the conversion: $2.585 \times 0.693 \approx
+1.792$.
+
+(b) Two independent dice both show six. The probability is $1/36$, so $s =
+\log_2 36 \approx 5.170$ bits, exactly twice part (a), as property~3
+promised.
+
+(c) A spam filter says an email is spam with probability $0.9$, and it is
+spam. The filter's surprise at the truth is $\log_2(1/0.9) \approx 0.152$
+bits: it saw this coming. A careless filter that said $0.01$ would have a
+surprise of $\log_2 100 \approx 6.644$ bits, more than forty times larger.
+Keep this example in mind: in Section~\ref{sec:ch07-cross} the surprise of
+the true label becomes the loss we train on.
+\end{example}
+
+% ------------------------------------------------------------
+\section{Entropy: the average surprise}\label{sec:ch07-entropy}
+
+Surprise describes one outcome after it happens. Often we want to describe a
+whole source \emph{before} we see anything: how unpredictable is this coin,
+this weather, this language? The natural answer is the surprise we should
+expect on average.
+
+\begin{definition}{Entropy}{ch07-entropy}
+Let $X$ be a discrete random variable with probability mass function
+$p(x)$. Its \emph{entropy} is the expected surprise,
+\begin{equation}\label{eq:ch07-entropy}
+  H(X) = \E\big[-\log p(X)\big] = \sum_x p(x)\log\frac{1}{p(x)}
+       = -\sum_x p(x)\log p(x),
+\end{equation}
+measured in bits with $\log_2$ and nats with $\log$. We also write $H(p)$
+when we want to emphasize the distribution rather than the variable. Terms
+with $p(x) = 0$ are taken to be $0$.
+\end{definition}
+
+The convention $0 \log 0 = 0$ isn't a fudge.\sidenote{As $p \to 0^+$,
+$p\log p = \log p / (1/p)$ has the form $-\infty/\infty$; by l'Hôpital's
+rule it behaves like $(1/p)/(-1/p^2) = -p \to 0$.} The function $p \log p$
+really does go to $0$ as $p$ shrinks, and it makes sense that an outcome
+that never happens contributes nothing to the average surprise.
+
+Take a coin with probability $\theta$ of heads. Heads has surprise
+$\log_2(1/\theta)$ and happens a fraction $\theta$ of the time; tails has
+surprise $\log_2(1/(1-\theta))$ and happens the rest of the time. So
+\begin{equation}\label{eq:ch07-binary-entropy}
+  H(\theta) = -\theta\log_2\theta - (1-\theta)\log_2(1-\theta) .
+\end{equation}
+Figure~\ref{fig:ch07-entropy-gallery}a plots it. A fair coin has exactly
+one bit of entropy, the most a coin can have. A coin that lands heads $90\%$
+of the time has only $0.47$ bits: you can usually guess the outcome, so
+learning it tells you less on average. At $99\%$ heads the entropy falls to
+$0.08$ bits, and a two-headed coin has none.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_entropy_gallery.pdf}
+\caption{Entropy measures spread. (a) The entropy of a coin as a function
+of its probability of heads: one bit when fair, falling to zero as the
+outcome becomes certain. (b) Six distributions over eight outcomes, ordered
+by entropy. Notice that the ``two-way'' and ``peaked'' distributions have
+similar entropies (about $1.4$--$1.5$ bits) despite looking different:
+entropy doesn't count humps, it measures how many outcomes are effectively
+in play. The uniform distribution reaches the maximum, $\log_2 8 = 3$ bits.}
+\label{fig:ch07-entropy-gallery}
+\end{widefigure}
+
+Panel (b) shows the same story with eight outcomes. A certain outcome has
+entropy zero; spreading probability out raises the entropy; the uniform
+distribution tops out at $\log_2 8 = 3$ bits, the number of questions in
+Figure~\ref{fig:ch07-questions}. These observations are true in general.
+
+\begin{keyidea}
+Entropy is the average surprise. For a variable with $K$ possible values,
+$0 \leq H(X) \leq \log K$. It is $0$ exactly when the outcome is certain,
+and $\log K$ exactly when all $K$ outcomes are equally likely.
+\end{keyidea}
+
+The lower bound is quick: every term $p(x)\log(1/p(x))$ is a product of
+something nonnegative with the logarithm of a number at least $1$, so no
+term is negative, and the sum is zero only if every term is, which forces
+each $p(x)$ to be $0$ or $1$. The upper bound needs a tool we'll build in
+Section~\ref{sec:ch07-kl}, and it falls out in one line there.
+
+\subsection{Entropy is the length of the best code}\label{sec:ch07-coding}
+
+So far ``bits'' has meant ``yes/no questions''. Shannon's deepest result
+says entropy also counts something very tangible: the length of a file.
+
+A weather station in a mountain valley radios one report per hour, chosen
+from four messages. Long records show sunny half the time, cloudy a quarter
+of the time, and rain and snow an eighth each. The obvious encoding uses two
+binary digits per report (00, 01, 10, 11). Can we do better on average?
+
+Morse's trick says yes: give sunny, the commonest report, the shortest
+codeword. Try
+\[
+  \text{sunny} \to \texttt{0}, \qquad
+  \text{cloudy} \to \texttt{10}, \qquad
+  \text{rain} \to \texttt{110}, \qquad
+  \text{snow} \to \texttt{111}.
+\]
+No codeword is the beginning of another (a \emph{prefix code}), so a stream
+of bits decodes without any separators: reading \texttt{0110100} from the
+left, the first \texttt{0} must be sunny, then \texttt{110} is rain,
+\texttt{10} is cloudy and the final \texttt{0} is sunny. The average length
+is
+\[
+  \tfrac12\cdot 1 + \tfrac14\cdot 2 + \tfrac18\cdot 3 + \tfrac18\cdot 3
+  = 1.75 \text{ bits per report,}
+\]
+a saving of one eighth. Now compute the entropy of the weather:
+\[
+  H = \tfrac12\log_2 2 + \tfrac14\log_2 4 + \tfrac18\log_2 8 + \tfrac18\log_2 8
+    = \tfrac12 + \tfrac12 + \tfrac38 + \tfrac38 = 1.75 \text{ bits.}
+\]
+The same number. That's no coincidence: each codeword's length is exactly
+the surprise of its message ($1$, $2$, $3$, $3$ bits), as
+Figure~\ref{fig:ch07-codetree} shows.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  inner/.style={circle, fill=black!40, inner sep=1.6pt},
+  leaf/.style={lmnode, minimum width=1.5cm},
+  bit/.style={font=\footnotesize\ttfamily, black!65, fill=white, inner sep=1pt},
+  e/.style={draw=black!45, thick}]
+  \node[inner] (r) at (0,0) {};
+  \node[leaf] (s) at (-2.0,-1.5) {sunny\\[-1pt] \texttt{0}};
+  \node[inner] (n1) at (1.4,-1.5) {};
+  \node[leaf] (c) at (-0.2,-3.0) {cloudy\\[-1pt] \texttt{10}};
+  \node[inner] (n2) at (2.9,-3.0) {};
+  \node[leaf] (ra) at (1.6,-4.5) {rain\\[-1pt] \texttt{110}};
+  \node[leaf] (sn) at (4.2,-4.5) {snow\\[-1pt] \texttt{111}};
+  \draw[e] (r) -- node[bit, pos=0.45] {0} (s.north);
+  \draw[e] (r) -- node[bit, pos=0.5] {1} (n1);
+  \draw[e] (n1) -- node[bit, pos=0.45] {0} (c.north);
+  \draw[e] (n1) -- node[bit, pos=0.5] {1} (n2);
+  \foreach \y in {-1.5,-3.0,-4.5} \draw[lmfaint, densely dotted] (5.0,\y) -- (5.3,\y);
+  \draw[e] (n2) -- node[bit, pos=0.45] {0} (ra.north);
+  \draw[e] (n2) -- node[bit, pos=0.45] {1} (sn.north);
+  \begin{scope}[font=\small, accent!80!black]
+    \node[anchor=west] at (5.4,-1.5) {$p = \tfrac12$: depth 1};
+    \node[anchor=west] at (5.4,-3.0) {$p = \tfrac14$: depth 2};
+    \node[anchor=west] at (5.4,-4.5) {$p = \tfrac18$: depth 3};
+  \end{scope}
+\end{tikzpicture}
+\caption{The weather code as a tree: read a codeword by following its bits
+from the top (0 = left, 1 = right). Every message sits at a leaf, so no
+codeword can be the start of another. Notice that each message's depth
+equals its surprise, $\log_2(1/p)$: frequent messages live near the top.}
+\label{fig:ch07-codetree}
+\end{figure}
+
+Could a cleverer code beat $1.75$? The tree shows why short codewords are a
+scarce resource. A codeword of length $\ell$ occupies a node at depth
+$\ell$, and everything below that node is then off limits to other
+codewords, since they would have it as a prefix. If you imagine extending
+the tree to some great depth $L$, a codeword of length $\ell$ blocks
+$2^{L-\ell}$ of the $2^L$ nodes at the bottom, a fraction $2^{-\ell}$, and
+different codewords block different nodes. The fractions can't add up to
+more than the whole:
+\begin{equation}\label{eq:ch07-kraft}
+  \sum_x 2^{-\ell(x)} \leq 1 .
+\end{equation}
+This is the \emph{Kraft inequality}. Making one codeword shorter uses up
+more of the budget, so others must get longer. The best way to spend the
+budget, Shannon proved, is to give each message a length close to its
+surprise.
+
+\begin{theorem}{Source coding theorem (Shannon, 1948)}{ch07-source-coding}
+For any prefix code for a source $X$ with codeword lengths $\ell(x)$, the
+average length satisfies $\E[\ell(X)] \geq H(X)$ (in bits). Conversely,
+there is a prefix code with $\E[\ell(X)] < H(X) + 1$, and by encoding
+blocks of $n$ symbols at a time one can get the average length per symbol
+below $H(X) + 1/n$, as close to $H(X)$ as desired.
+\end{theorem}
+
+We'll prove the lower bound in Section~\ref{sec:ch07-kl}, where it takes two
+lines. The upper bound comes from choosing $\ell(x) = \lceil
+\log_2(1/p(x)) \rceil$, the surprise rounded up: these lengths satisfy
+Kraft's inequality (because $2^{-\ell(x)} \leq p(x)$, and the $p(x)$ sum to
+$1$), so a prefix code with these lengths exists, and rounding up costs
+less than one bit per symbol. In practice the optimal prefix code is built
+by a beautifully simple algorithm due to David Huffman, which repeatedly
+merges the two least likely symbols into one.\sidenote{Huffman devised it
+in 1951 as a graduate student at MIT, in a term paper offered as an
+alternative to a final exam; it was published in 1952.} Exercise~\ref{exr:ch07-huffman}
+walks you through it.
+
+\begin{whybox}{A die roll is worth 2.58 bits. How can you send 0.58 of a bit?}
+You can't send a fraction of a binary digit for one roll, but you can for
+many. Code the rolls in groups. Five rolls have $6^5 = 7{,}776$ possible
+outcomes, which fits under $2^{13} = 8{,}192$, so you can number every
+five-roll sequence with $13$ binary digits: $13/5 = 2.6$ bits per roll,
+already close to $\log_2 6 \approx 2.585$. Longer groups get closer still.
+Entropy is a statement about \emph{averages over long runs}, exactly as an
+expected value in Chapter~\ref{ch:02} was a long-run average.
+
+Figure~\ref{fig:ch07-blocks} shows the same effect for a lopsided coin that
+lands heads $90\%$ of the time, whose entropy is $0.469$ bits. Coding each
+flip on its own costs a full bit, since no codeword can be shorter than one
+digit. Huffman-coding blocks of $n$ flips drives the cost per flip down
+towards the entropy, always staying between $H$ and $H + 1/n$.
+\end{whybox}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch07_blocks.pdf}
+\caption{Approaching the entropy by coding in blocks. For a coin with
+$P(\text{heads}) = 0.9$, each orange point is the average length per flip of
+an actual Huffman code built for all $2^n$ sequences of $n$ flips. Notice
+that the points fall quickly from $1$ bit towards the entropy line and
+always stay inside the shaded band between $H$ and $H + 1/n$, but not
+always monotonically.}
+\label{fig:ch07-blocks}
+\end{figure}
+
+These codes are not museum pieces. The DEFLATE format inside ZIP files,
+\texttt{gzip} and PNG images first replaces repeated strings by short
+back-references (``copy the 12 characters that appeared 300 characters
+ago'') and then Huffman-codes what remains. Every time you download a
+compressed file, the bits are being spent roughly in proportion to
+surprise.
+
+\begin{history}{Claude Shannon's communication theory (1948)}
+Claude Shannon (1916--2001) had already made one landmark contribution
+before he turned thirty: his 1937 master's thesis at MIT showed that
+Boolean logic could describe, and design, circuits of electrical switches,
+the idea underneath every digital computer. At Bell Telephone Laboratories
+he turned to the engineers' question of how much a telephone line or radio
+channel could carry. His answer, ``A Mathematical Theory of
+Communication'', appeared in two parts in the \emph{Bell System Technical
+Journal} in 1948. In one paper it defined information as a measurable
+quantity, introduced entropy and the bit, proved the source coding theorem,
+and showed that every noisy channel has a \emph{capacity}: below that rate,
+messages can be sent with as few errors as you like. It founded a field.
+Shannon himself was famously playful: he built juggling machines and a
+mechanical mouse that learned its way through a maze, and he wrote one of
+the first papers on programming a computer to play chess (1950).
+\end{history}
+
+\subsection{Continuous variables}\label{sec:ch07-differential}
+
+For a continuous random variable with density $p(x)$, the natural analogue
+of~\eqref{eq:ch07-entropy} replaces the sum by an integral:
+\begin{equation}\label{eq:ch07-differential}
+  h(X) = -\int p(x)\log p(x)\,dx ,
+\end{equation}
+the \emph{differential entropy}. For the Gaussian
+$\mathcal{N}(x \given \mu, \sigma^2)$ it comes out in two lines. The log
+density is $\log p(x) = -\tfrac12\log(2\pi\sigma^2) - (x-\mu)^2/(2\sigma^2)$.
+Negate it and take the expectation, using $\E[(X-\mu)^2] = \sigma^2$:
+\begin{equation}\label{eq:ch07-gauss-entropy}
+  h = \tfrac12\log(2\pi\sigma^2) + \frac{\sigma^2}{2\sigma^2}
+    = \tfrac12\log(2\pi\sigma^2) + \tfrac12
+    = \tfrac12\log\big(2\pi e\,\sigma^2\big),
+\end{equation}
+where the last step wrote $\tfrac12 = \tfrac12\log e$ (natural log).
+Wider Gaussians have more entropy, growing like $\log\sigma$.
+
+\begin{pitfall}
+Differential entropy is not a number of bits, and it can be negative. A
+uniform density on $[0, \tfrac12]$ has $p(x) = 2$ there, so its
+differential entropy is $-\int_0^{1/2} 2\log_2 2\,dx = -1$ bit. To see what went wrong, chop the line into bins of
+width $\Delta$. Bin $i$ has probability about $p(x_i)\Delta$, so the
+discrete entropy of the binned variable is
+\begin{align*}
+  -\sum_i p(x_i)\Delta\,\log\big(p(x_i)\Delta\big)
+  &= -\sum_i p(x_i)\Delta\log p(x_i) \\
+  &\qquad - \log\Delta\sum_i p(x_i)\Delta\\
+  &\approx h(X) + \log\frac{1}{\Delta},
+\end{align*}
+using $\log(ab) = \log a + \log b$ and $\sum_i p(x_i)\Delta \approx 1$.
+Pinning a real number down exactly takes infinitely many bits, and $h$ is
+what's left after that infinite part is subtracted. The fix: compare
+differential entropies with each other (the $\log(1/\Delta)$ cancels), or
+use the KL divergence of Section~\ref{sec:ch07-kl}, which is perfectly
+well behaved for densities.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Cross-entropy: the price of a wrong model}\label{sec:ch07-cross}
+
+Shannon's optimal code needs the true probabilities. In machine learning we
+never have them. We have a \emph{model}, a distribution $q$ that is our
+best guess at the true distribution $p$. What does it cost to act on the
+wrong distribution?
+
+Go back to the weather station. Suppose its code was designed by an
+engineer who believed all four reports were equally likely, so every
+codeword has length $\log_2(1/q(x)) = 2$. Under the true frequencies the
+average is, of course, $2$ bits, a quarter of a bit worse than the $1.75$
+we could have had. Worse, suppose the engineer had it backwards and built
+the code for $q = (\tfrac18, \tfrac18, \tfrac14, \tfrac12)$ (sunny,
+cloudy, rain, snow), with codeword lengths $3, 3, 2, 1$. Under the real
+weather,
+\[
+  \tfrac12\cdot 3 + \tfrac14\cdot 3 + \tfrac18\cdot 2 + \tfrac18\cdot 1
+  = 2.625 \text{ bits per report,}
+\]
+worse than the naive two-bit code. A confidently wrong model is worse than
+an honest ``I don't know''.
+
+\begin{definition}{Cross-entropy}{ch07-cross-entropy}
+Let $p$ and $q$ be distributions over the same discrete set. The
+\emph{cross-entropy} of $q$ relative to $p$ is the average surprise under
+$q$ of outcomes drawn from $p$:
+\begin{equation}\label{eq:ch07-cross-entropy}
+  H(p, q) = \E_{x\sim p}\big[-\log q(x)\big] = -\sum_x p(x)\log q(x) .
+\end{equation}
+In coding terms: the average length per symbol of a code built for $q$
+when the symbols actually come from $p$.
+\end{definition}
+
+The notation $\E_{x\sim p}$ just says which distribution the average is
+taken over. Note that the two arguments play different roles: $p$ supplies
+the outcomes, $q$ supplies the surprise. When $q = p$ the cross-entropy is
+the entropy, $H(p, p) = H(p)$. When $q \neq p$ it is always larger, and
+Section~\ref{sec:ch07-kl} will prove it:
+\begin{equation}\label{eq:ch07-gibbs-preview}
+  H(p, q) \geq H(p), \quad\text{with equality only when } q = p .
+\end{equation}
+Figure~\ref{fig:ch07-ce-curve} shows this for a coin. The truth is $p = 0.7$
+heads; the model says $q$. The cross-entropy is a bowl with its bottom
+exactly at $q = 0.7$, where it equals the entropy $H(0.7) = 0.88$ bits.
+Every other model pays a surcharge, and the surcharge (the shaded gap) is so
+important that it gets its own name in the next section.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch07_ce_curve.pdf}
+\caption{The cross-entropy $H(p, q)$ when flips come from a coin with
+$p = 0.7$ but are coded (or predicted) with probability $q$. The green floor
+is the entropy $H(p)$, which no model can beat. Notice that the curve
+touches the floor only at $q = p$, and that it shoots up as $q$ approaches
+$0$ or $1$: a model that is sure the coin never lands heads pays an
+unbounded price when it does.}
+\label{fig:ch07-ce-curve}
+\end{figure}
+
+\subsection{Cross-entropy as a loss function}\label{sec:ch07-ce-loss}
+
+Here is the step that turns a coding idea into the workhorse of machine
+learning. We want a model $q_{\bm\theta}$ with parameters $\bm\theta$ that
+is as close as possible to the data-generating distribution $p$, so we'd
+like to minimize $H(p, q_{\bm\theta})$. We can't compute it, because it's
+an average over $p$, which we don't know. But we have a dataset $x_1,
+\dots, x_N$ drawn from $p$, and by the law of large numbers
+(Chapter~\ref{ch:02}) the average over the sample approaches the average
+over $p$:
+\begin{equation}\label{eq:ch07-empirical-ce}
+  H(p, q_{\bm\theta}) \approx \frac{1}{N}\sum_{n=1}^{N} -\log q_{\bm\theta}(x_n) .
+\end{equation}
+The right-hand side is the average negative log-likelihood from
+Chapter~\ref{ch:06}. So \emph{maximum likelihood is minimizing the
+empirical cross-entropy}: the quantity that chapter left unnamed is the
+average number of nats a code built from the model would spend on each
+data point.
+
+Classification is the case you'll meet most often. An input $\vect{x}$ (an
+image, an email) has a true label $y \in \{1, \dots, K\}$. A network maps
+the input to $K$ real scores $\vect{z} = (z_1, \dots, z_K)$, called
+\emph{logits}, and the \emph{softmax} turns them into a distribution:
+\begin{equation}\label{eq:ch07-softmax}
+  q_k = \softmax(\vect{z})_k = \frac{e^{z_k}}{\sum_{j=1}^{K} e^{z_j}} ,
+  \qquad k = 1, \dots, K .
+\end{equation}
+The exponential makes every $q_k$ positive and the division makes them sum
+to one. The ``true distribution'' for this example puts all its mass on
+the observed label, $p = (0, \dots, 0, 1, 0, \dots, 0)$ with the $1$ in
+position $y$ (a \emph{one-hot} vector). The cross-entropy then has a single
+surviving term:
+\begin{equation}\label{eq:ch07-ce-onehot}
+  \mathcal{L} = H(p, q) = -\sum_k p_k\log q_k = -\log q_y .
+\end{equation}
+The loss is simply the surprise of the correct answer, exactly
+Example~\ref{ex:ch07-surprises}(c). Averaged over a training set, it is the
+\emph{cross-entropy loss}. For two classes with $q = P(y = 1)$ it becomes
+the familiar \emph{binary cross-entropy}, $-[\,y\log q + (1-y)\log(1-q)\,]$,
+which picks out $-\log q$ when $y = 1$ and $-\log(1-q)$ when $y = 0$.
+
+To train with gradient descent we need the derivative of $\mathcal{L}$ with
+respect to the logits, and it turns out to be the friendliest gradient in
+machine learning. Substitute the softmax into $-\log q_y$ and use $\log(a/b)
+= \log a - \log b$:
+\[
+  \mathcal{L} = -\log\frac{e^{z_y}}{\sum_j e^{z_j}}
+              = -z_y + \log\sum_{j} e^{z_j} .
+\]
+Differentiate with respect to one logit $z_k$. The first term gives $-1$
+if $k = y$ and $0$ otherwise. For the second, the chain rule gives
+$\frac{1}{\sum_j e^{z_j}}\cdot e^{z_k}$, which is just $q_k$. So
+\begin{equation}\label{eq:ch07-ce-grad}
+  \frac{\partial\mathcal{L}}{\partial z_k} = q_k - p_k,
+  \qquad\text{that is,}\qquad
+  \nabla_{\vect{z}}\mathcal{L} = \vect{q} - \vect{p} .
+\end{equation}
+Prediction minus target. Logits of wrong classes are pushed down in
+proportion to the probability they stole, and the true class's logit is
+pushed up in proportion to the probability it is missing.
+
+\begin{example}{A three-class prediction}{ch07-three-class}
+A network looks at a photo and outputs logits $\vect{z} = (2, 1, -1)$ for
+the classes (cat, dog, fox). The exponentials are $(7.389, 2.718, 0.368)$,
+summing to $10.475$, so the softmax gives $\vect{q} \approx (0.705, 0.259,
+0.035)$.
+
+If the photo is a cat, the loss is $-\ln 0.705 \approx 0.349$ nats
+($0.504$ bits), and the gradient is $\vect{q} - \vect{p} \approx (-0.295,
+0.259, 0.035)$: a gradient-descent step, which moves against the gradient,
+raises the cat logit and lowers the other two.
+
+If the photo is a fox, the loss is $-\ln 0.035 \approx 3.35$ nats, ten times
+larger, and the gradient $(0.705, 0.259, -0.965)$ calls for a big change:
+the model was confidently wrong.
+\end{example}
+
+The gradient~\eqref{eq:ch07-ce-grad} is so tidy that it's worth asking
+whether it's a happy accident of this particular loss. It isn't, and seeing
+why answers a question that every newcomer asks.
+
+\begin{whybox}{Why train classifiers with cross-entropy rather than squared error?}
+You could, in principle, train with the squared distance $\norm{\vect{q} -
+\vect{p}}^2$ between the predicted and one-hot distributions. Two reasons
+not to.
+
+\emph{It's the likelihood.} By Chapter~\ref{ch:06}, minimizing
+$-\log q_y$ is maximum likelihood for a categorical model of the label, with
+all the good properties that brings. Squared error is the likelihood of
+Gaussian noise, a strange model for a label that is either ``cat'' or
+``fox''.
+
+\emph{It keeps learning when the model is badly wrong.} Take two classes
+and a sigmoid output $q = \sigma(z) = 1/(1 + e^{-z})$, with true label
+$1$. The sigmoid's derivative is $\sigma'(z) = e^{-z}/(1 + e^{-z})^2 =
+\sigma(z)\,(1 - \sigma(z))$, which you can check by writing $e^{-z}/(1+e^{-z})
+= 1 - \sigma(z)$. Then by the chain rule
+\begin{align*}
+  \frac{\partial}{\partial z}\big(-\log q\big) &= -\frac{1}{q}\,q(1-q) = -(1-q),\\
+  \frac{\partial}{\partial z}(1-q)^2 &= -2(1-q)\,q(1-q) .
+\end{align*}
+When the model is confidently wrong, $q \approx 0$, cross-entropy's
+gradient has size $1 - q \approx 1$: full speed ahead. Squared error's has
+an extra factor of $q$ and nearly vanishes: at $q = 0.01$ it is $0.0196$
+against cross-entropy's $0.99$, fifty times weaker, precisely when the
+model most needs correcting. Figure~\ref{fig:ch07-ce-vs-mse} shows both.
+The $\log$ in cross-entropy exactly cancels the flattening of the sigmoid
+(and, the same way, of the softmax).
+\end{whybox}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch07_ce_vs_mse.pdf}
+\caption{Cross-entropy versus squared error for a sigmoid output $q$ when the
+true label is $1$. (a) The losses: cross-entropy grows without bound as
+$q \to 0$, squared error never exceeds $1$. (b) The size of the gradient with
+respect to the logit $z$. Notice the shaded region on the left, where the
+model is confidently wrong: cross-entropy pushes hardest there, while
+squared error's push has almost vanished.}
+\label{fig:ch07-ce-vs-mse}
+\end{figure}
+
+Computing the loss needs one numerical precaution. Logits can be large, and
+$e^{1000}$ overflows a 64-bit float. Because the softmax is unchanged when
+the same constant is subtracted from every logit (the factor $e^{-c}$
+cancels between numerator and denominator), we subtract the largest logit
+first. The resulting ``log-sum-exp'' computation never overflows:
+
+\begin{lstlisting}
+import numpy as np
+
+def cross_entropy(logits, labels):
+    """Mean cross-entropy in nats.
+    logits: (N, K) scores; labels: (N,) ints in 0..K-1."""
+    z = logits - logits.max(axis=1, keepdims=True)
+    log_q = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
+    return -log_q[np.arange(len(labels)), labels].mean()
+
+logits = np.array([[2.0, 1.0, -1.0],   # true class 0
+                   [0.5, 2.5,  0.0]])  # true class 2
+labels = np.array([0, 2])
+ce = cross_entropy(logits, labels)
+print(ce, ce / np.log(2))   # 1.5229 nats = 2.1970 bits
+
+big = np.array([[1000.0, 0.0, -1000.0]])  # exp(1000) = inf
+print(cross_entropy(big, np.array([1])))  # 1000.0
+\end{lstlisting}
+
+\begin{inpractice}
+PyTorch's \texttt{nn.CrossEntropyLoss} takes raw logits, not probabilities,
+and applies the stable log-softmax internally; feeding it softmax outputs is
+a classic bug that silently squashes the gradients. Language models use the
+same loss over a vocabulary of tens of thousands of tokens, and their
+training curves report it in nats per token. A common refinement is
+\emph{label smoothing}: replace the one-hot target by, say, $0.9$ on the
+true class and $0.1$ spread over the rest. The loss is still a
+cross-entropy, but its minimum is no longer at $q_y = 1$, which discourages
+the network from pushing its logits towards infinity.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{KL divergence: the cost of being wrong}\label{sec:ch07-kl}
+
+Figure~\ref{fig:ch07-ce-curve} split the cross-entropy into two pieces: the
+entropy $H(p)$, which nobody can avoid, and a gap that is entirely the
+model's fault. That gap is the most important measure of mismatch between
+distributions in machine learning.
+
+\begin{definition}{Kullback--Leibler divergence}{ch07-kl}
+For distributions $p$ and $q$ over the same discrete set, the \emph{KL
+divergence} of $q$ from $p$ is
+\begin{equation}\label{eq:ch07-kl}
+\begin{aligned}
+  \KL(p \,\Vert\, q) &= H(p, q) - H(p)\\
+  &= \sum_x p(x)\log\frac{p(x)}{q(x)}
+  = \E_{x\sim p}\Big[\log\frac{p(x)}{q(x)}\Big] .
+\end{aligned}
+\end{equation}
+For densities the sum becomes an integral. Terms with $p(x) = 0$
+contribute $0$; if $q(x) = 0$ somewhere that $p(x) > 0$, the divergence is
+$+\infty$.
+\end{definition}
+
+The middle expression follows from the first by writing both entropies as
+sums and using $-\log q + \log p = \log(p/q)$. In coding terms, $\KL(p
+\,\Vert\, q)$ is the number of \emph{extra} bits per symbol you pay for
+using a code built for $q$ when the symbols come from $p$. For the weather
+station: the uniform code wastes $2 - 1.75 = 0.25$ bits per report, and the
+backwards code wastes $2.625 - 1.75 = 0.875$.
+
+\begin{history}{Solomon Kullback and Richard Leibler (1951)}
+Solomon Kullback and Richard Leibler were mathematicians who worked as
+codebreakers for the United States government, and the divergence that
+carries their names comes from their 1951 paper ``On Information and
+Sufficiency'' in the \emph{Annals of Mathematical Statistics}. They were
+connecting Shannon's new theory to statistics, asking how much information
+an observation carries for telling one hypothesis from another, and the
+quantity $\sum p\log(p/q)$ is their ``mean information for discrimination''.
+Kullback went on to write a book on information theory and statistics
+(1959). The same quantity also goes by \emph{relative entropy},
+\emph{information gain} and, in Bayesian statistics, the information a
+posterior gains over a prior.
+\end{history}
+
+The crucial fact is that the waste is never negative. Its proof is the one
+place in this chapter where we need Jensen's inequality from
+\seevol{2}{Chapter 4}: for a concave function such as $\log$, the
+function of an average is at least the average of the function, $\E[\log
+Y] \leq \log\E[Y]$, with equality only when $Y$ is constant.
+
+\begin{theorem}{Gibbs' inequality}{ch07-gibbs}
+For any distributions $p$ and $q$, $\KL(p \,\Vert\, q) \geq 0$, with
+equality if and only if $p = q$.
+\end{theorem}
+
+\begin{proof}
+If $q(x) = 0$ somewhere that $p(x) > 0$, the divergence is $+\infty$ and
+there's nothing to prove, so assume not. Sum only over the outcomes with
+$p(x) > 0$ and flip the fraction inside the log, which flips the sign:
+\[
+  -\KL(p \,\Vert\, q) = \sum_{x:\,p(x)>0} p(x)\log\frac{q(x)}{p(x)}
+  = \E_{x\sim p}\Big[\log\frac{q(x)}{p(x)}\Big] .
+\]
+This is the average of $\log Y$ for the random variable $Y = q(X)/p(X)$.
+By Jensen's inequality it is at most $\log\E[Y]$, and
+\[
+  \E[Y] = \sum_{x:\,p(x)>0} p(x)\,\frac{q(x)}{p(x)} = \sum_{x:\,p(x)>0} q(x) \leq 1 ,
+\]
+since we are summing some of $q$'s probabilities. So $-\KL(p \,\Vert\, q)
+\leq \log 1 = 0$. For equality we need both inequalities to be tight:
+Jensen's requires $q(x)/p(x)$ to be the same constant $c$ wherever
+$p(x) > 0$, and the last step requires $q$ to put all its mass where $p$
+does. Then $\sum q = c\sum p$ gives $1 = c$, so $q = p$.
+\end{proof}
+
+Small as it is, this theorem pays for several things we've been promised.
+
+\emph{The maximum entropy is $\log K$.} Take $q$ to be uniform over the $K$
+values, $q(x) = 1/K$. Then $\KL(p \,\Vert\, q) = \sum_x p(x)\log\big(p(x)K\big)
+= \log K - H(p)$, and Gibbs says this is $\geq 0$. So $H(p) \leq \log K$,
+with equality only for the uniform distribution. That settles the key idea
+of Section~\ref{sec:ch07-entropy}.
+
+\emph{No code beats the entropy.} Take any prefix code, with lengths
+$\ell(x)$, and turn its lengths into a distribution: $q(x) = 2^{-\ell(x)}/Z$
+with $Z = \sum_x 2^{-\ell(x)}$, which is at most $1$ by the Kraft
+inequality~\eqref{eq:ch07-kraft}. Then $\ell(x) = \log_2\frac{1}{q(x)} +
+\log_2\frac{1}{Z}$, and averaging over $p$,
+\[
+  \E[\ell(X)] = H(p, q) + \log_2\frac{1}{Z} \;\geq\; H(p, q) \;\geq\; H(p) ,
+\]
+using $Z \leq 1$ for the first inequality and Gibbs for the second. That is
+the lower half of the source coding theorem.
+
+\emph{Cross-entropy is minimized by the truth.} Since $H(p, q) = H(p) +
+\KL(p \,\Vert\, q)$, the cross-entropy is at least $H(p)$, with equality
+only at $q = p$. This proves~\eqref{eq:ch07-gibbs-preview}.
+
+\begin{whybox}{How can training minimize a divergence from a distribution it never sees?}
+Write the KL divergence from the data distribution $p$ to the model
+$q_{\bm\theta}$ as cross-entropy minus entropy:
+\[
+  \KL(p \,\Vert\, q_{\bm\theta}) = \underbrace{H(p, q_{\bm\theta})}_{\text{estimate from samples}}
+  \;-\; \underbrace{H(p)}_{\text{does not involve }\bm\theta} .
+\]
+The second term is a fixed property of the world. It is unknown, but it
+doesn't change when we change $\bm\theta$, so it doesn't affect which
+$\bm\theta$ is best. The first term we can estimate from data, as
+in~\eqref{eq:ch07-empirical-ce}. So minimizing the KL divergence,
+minimizing cross-entropy and maximizing likelihood all pick the same
+parameters. The unknown $H(p)$ only tells us where the floor is.
+
+That floor matters. Even a perfect model can't drive the loss to zero if
+the data are genuinely unpredictable: the next word of a sentence is
+uncertain even to a fluent human. A language model's loss approaches the
+entropy of language, not zero, which is why the scaling laws of
+\seevol{8}{Chapter 3} include an ``irreducible'' term.
+\end{whybox}
+
+
+\subsection{Two directions, two personalities}\label{sec:ch07-asymmetry}
+
+The KL divergence is not a distance in the geometric sense: it is not
+symmetric. Take two coins, a fair one $p = 0.5$ and a biased one $q = 0.9$.
+Then
+\begin{align*}
+  \KL(p \,\Vert\, q) &= 0.5\log_2\frac{0.5}{0.9} + 0.5\log_2\frac{0.5}{0.1}
+  \approx 0.737 \text{ bits},\\
+  \KL(q \,\Vert\, p) &= 0.9\log_2\frac{0.9}{0.5} + 0.1\log_2\frac{0.1}{0.5}
+  \approx 0.531 \text{ bits}.
+\end{align*}
+Using the biased coin's code on fair flips wastes more than the reverse,
+because the biased code made tails expensive ($\log_2 10 \approx 3.3$
+bits) and fair flips produce tails half the time.
+
+This asymmetry has a dramatic consequence when we \emph{fit} a simple $q$ to
+a complicated $p$, the situation in which KL divergences are used most.
+
+\begin{intuition}
+Read each direction as ``an average of $\log(\text{one}/\text{other})$,
+weighted by the first''. In $\KL(p \,\Vert\, q)$ the weights come from
+$p$, and the term $\log(p/q)$ blows up wherever $p$ has mass but $q$ is
+tiny. So $q$ must put \emph{some} mass everywhere $p$ does: this direction
+is \emph{mass-covering} (or zero-avoiding). In $\KL(q \,\Vert\, p)$ the
+weights come from $q$, so regions where $q$ is nearly zero cost nothing,
+however much mass $p$ has there; what is punished is $q$ putting mass where
+$p$ is tiny. So $q$ may ignore parts of $p$ entirely, as long as it stays
+where $p$ is large: this direction is \emph{mode-seeking} (or
+zero-forcing).
+\end{intuition}
+
+Figure~\ref{fig:ch07-kl-asym} makes it concrete. The target $p$ is an even
+mixture of two Gaussians centred at $\pm 2$ with standard deviation $0.7$,
+and we fit a single Gaussian $q$ by minimizing each divergence numerically.
+Minimizing $\KL(p \,\Vert\, q)$ gives a broad Gaussian with mean $0$ and
+standard deviation $2.12$, straddling both humps and putting its peak in
+the valley where $p$ has almost nothing. Minimizing $\KL(q \,\Vert\, p)$
+gives a narrow Gaussian sitting on one hump (mean $1.98$, standard
+deviation $0.73$), ignoring the other completely; the mirror-image fit on
+the left hump is equally good.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_kl_asym.pdf}
+\caption{Fitting one Gaussian $q$ to a two-humped $p$ (green). (a)
+Minimizing $\KL(p \,\Vert\, q)$ spreads $q$ over both humps, even though
+that puts mass in the valley where $p$ has little. (b) Minimizing
+$\KL(q \,\Vert\, p)$ locks onto one hump and ignores the other. (c) The
+same contrast in two dimensions, where $p$ is a correlated Gaussian and $q$
+must be axis-aligned: the forward fit is a wide circle covering $p$, the
+reverse fit a small circle that stays inside it. Notice in every panel that
+the forward fit overestimates the spread and the reverse fit
+underestimates it.}
+\label{fig:ch07-kl-asym}
+\end{widefigure}
+
+The forward fit has a tidy explanation. Up to the term $-H(p)$, which
+doesn't depend on $q$, minimizing $\KL(p \,\Vert\, q)$ means minimizing
+$\E_p[-\log q(X)] = \E_p\big[\tfrac12\log(2\pi\sigma^2) +
+(X-\mu)^2/(2\sigma^2)\big]$. That is exactly the Gaussian negative
+log-likelihood from Chapter~\ref{ch:06}, with an average over $p$ in place
+of an average over data, so the minimum is at the mean and variance of
+$p$: here mean $0$ and variance $0.7^2 + 2^2 = 4.49$, the spread of each
+hump plus the spread between them. The reverse fit has no closed form, but
+its value tells a story too: $\KL(q \,\Vert\, p) \approx 0.686$ nats, very
+close to $\log 2 \approx 0.693$. Near the right hump $p$ is about half of a
+single Gaussian (the other half of its mass is far away), so $\log(q/p)$
+is roughly $\log 2$ wherever $q$ lives. Measured the other way round, that
+narrow fit is a disaster: $\KL(p \,\Vert\, q) \approx 6.8$ nats, because
+$q$ is vanishingly small on the left hump where $p$ has half its mass.
+
+Which direction is ``right'' depends less on taste than on what you can
+compute. The forward direction needs averages over $p$, and you can get
+those whenever you have samples from $p$, which is why it is the direction
+of ordinary training. The reverse direction needs averages over $q$, which
+is what you can compute when $p$ is a distribution you can evaluate up to a
+constant but not sample from, such as a Bayesian posterior.
+
+\begin{inpractice}
+\textbf{Where each direction lives.} \emph{Forward,} $\KL(p_{\text{data}}
+\,\Vert\, q_{\bm\theta})$: every model trained by maximum likelihood,
+including every language model; also \emph{knowledge distillation}, where
+a small student network is trained on a large teacher's full output
+distributions (\seevol{12}{Chapter 8}). \emph{Reverse,} $\KL(q \,\Vert\,
+p)$: variational inference, which approximates an intractable posterior by
+a simple $q$; it underlies the EM algorithm's ELBO (\seevol{4}{Chapter 7})
+and variational autoencoders (\seevol{10}{Chapter 2}), and it explains why
+such approximations tend to be overconfident. \emph{Both, as a leash:} when
+a language model is fine-tuned from human feedback, a penalty $\KL(\pi
+\,\Vert\, \pi_{\text{ref}})$ keeps the tuned policy $\pi$ from drifting too
+far from the original model $\pi_{\text{ref}}$ (\seevol{11}{Chapter 4}).
+GANs, in their original form, implicitly minimize a symmetrized relative,
+the Jensen--Shannon divergence (\seevol{10}{Chapter 3}).
+\end{inpractice}
+
+\subsection{KL divergence up close: Fisher information returns}\label{sec:ch07-fisher}
+
+Chapter~\ref{ch:06} measured how sharply the data pin down a parameter
+with the Fisher information $I(\theta) = -\E\big[\partial^2_\theta\log p(x
+\given \theta)\big]$, and promised that it describes the local shape of the
+KL divergence. Here is that connection.\marginfig{ch07_fisher_kl.pdf}{KL
+between Bernoulli coins with $\theta_0 = 0.3$ and $\theta$, in nats, both
+directions. Near $\theta_0$ both hug the dashed parabola $\frac12
+I(\theta_0)(\theta - \theta_0)^2$ with $I = 1/0.21$; far away they part.}
+Compare a model with parameter $\theta$ to a slightly different one with
+parameter $\theta + \delta$. Write $\ell(\theta; x) = \log p(x \given
+\theta)$ and expand it in a Taylor series in $\delta$ (\seevol{2}{Chapter
+4}):
+\[
+  \ell(\theta + \delta; x) = \ell(\theta; x) + \delta\,\ell'(\theta; x)
+  + \tfrac12\delta^2\,\ell''(\theta; x) + O(\delta^3),
+\]
+with primes meaning derivatives in $\theta$. The KL divergence averages the
+difference of log-probabilities over $p(x \given \theta)$:
+\begin{align*}
+  \KL(p_\theta \,\Vert\, p_{\theta+\delta})
+  &= \E\big[\ell(\theta; x) - \ell(\theta + \delta; x)\big]\\
+  &= -\delta\,\E[\ell'] - \tfrac12\delta^2\,\E[\ell''] + O(\delta^3) .
+\end{align*}
+The first expectation is the average score, which Chapter~\ref{ch:06}
+showed is zero. The second is minus the Fisher information. So
+\begin{equation}\label{eq:ch07-kl-fisher}
+  \KL(p_\theta \,\Vert\, p_{\theta+\delta}) \approx \tfrac12\, I(\theta)\,\delta^2 .
+\end{equation}
+For small changes the KL divergence is a quadratic bowl whose curvature is
+the Fisher information, and the two directions agree up to this order (the
+margin figure shows them parting only further out). With many parameters
+$I$ becomes a matrix and the bowl an ellipsoid. This is the geometry behind
+\emph{natural gradient} methods, which measure the size of an update step
+by how much it changes the model's distribution rather than how far it
+moves the raw parameters.
+
+\subsection{Maximum entropy: assume nothing you don't know}\label{sec:ch07-maxent}
+
+Chapters~\ref{ch:03} and~\ref{ch:04} made two claims that we can now
+prove: that exponential families are the ``least committal'' distributions
+given their expected statistics, and that the Gaussian is the least
+committal distribution with a given mean and variance. The principle behind
+both is \emph{maximum entropy}: if all you know about a distribution is a
+few averages, choose the distribution that matches them and is otherwise as
+uncertain as possible. Any lower-entropy choice would be claiming knowledge
+you don't have. With no constraints at all on $K$ outcomes, the principle
+gives the uniform distribution, as we just proved.
+
+\begin{theorem}{Maximum entropy}{ch07-maxent}
+Let $\vect{T}(x)$ be a vector of statistics and suppose the
+exponential-family distribution
+\[
+  q^*(x) = \frac{1}{Z}\exp\big(\bm\eta\T\vect{T}(x)\big),
+  \qquad Z = \sum_x \exp\big(\bm\eta\T\vect{T}(x)\big),
+\]
+satisfies $\E_{q^*}[\vect{T}(X)] = \vect{t}$ for a target vector
+$\vect{t}$. Then every distribution $p$ with $\E_p[\vect{T}(X)] =
+\vect{t}$ has $H(p) \leq H(q^*)$, with equality only if $p = q^*$. The same
+holds for densities, with integrals and differential entropy.
+\end{theorem}
+
+\begin{proof}
+The log of $q^*$ is linear in the statistics: $\log q^*(x) =
+\bm\eta\T\vect{T}(x) - \log Z$. So the cross-entropy of $q^*$ relative to
+\emph{any} $p$ with the right averages is
+\[
+  H(p, q^*) = -\E_p\big[\bm\eta\T\vect{T}(X) - \log Z\big]
+  = -\bm\eta\T\vect{t} + \log Z ,
+\]
+which depends on $p$ only through $\vect{t}$. Since $q^*$ has those same
+averages, the same computation with $p = q^*$ gives $H(q^*) =
+-\bm\eta\T\vect{t} + \log Z$ too. Hence $H(p, q^*) = H(q^*)$, and
+\[
+  H(q^*) - H(p) = H(p, q^*) - H(p) = \KL(p \,\Vert\, q^*) \geq 0
+\]
+by Gibbs' inequality, with equality only if $p = q^*$.
+\end{proof}
+
+If you're wondering where the exponential form came from in the first
+place, it is what Lagrange multipliers produce (\seevol{2}{Chapter 6}).
+Maximize $-\sum_x p(x)\log p(x)$ subject to $\sum_x p(x) = 1$ and
+$\sum_x p(x)\vect{T}(x) = \vect{t}$. Setting the derivative of the
+Lagrangian with respect to one $p(x)$ to zero gives $-\log p(x) - 1 +
+\lambda_0 + \bm\eta\T\vect{T}(x) = 0$, so $\log p(x)$ is a constant plus
+$\bm\eta\T\vect{T}(x)$: an exponential family. The theorem confirms that
+this stationary point really is the maximum.
+
+For a real-valued $x$ with known mean and variance, take $\vect{T}(x) = (x,
+x^2)$. The maximum-entropy density is proportional to $\exp(\eta_1 x +
+\eta_2 x^2)$ with $\eta_2 < 0$, and completing the square shows that is a
+Gaussian. So among all densities with variance $\sigma^2$, the Gaussian has
+the largest differential entropy, $\tfrac12\log(2\pi e\sigma^2)$.
+Figure~\ref{fig:ch07-maxent} compares it with two rivals of the same
+variance.\sidenote{The rivals are maximum-entropy answers to other
+questions: the uniform for a fixed interval with no other constraint, and
+the Laplace for a fixed mean absolute deviation $\E|x - \mu|$.}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch07_maxent.pdf}
+\caption{Three densities with mean $0$ and variance $1$, with their
+differential entropies in bits. Notice that the Gaussian, which commits to
+nothing beyond its mean and variance, has the most entropy; the uniform's
+hard edges and the Laplace's sharp peak are extra structure that the
+variance alone doesn't call for.}
+\label{fig:ch07-maxent}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{Mutual information: what one variable says about another}\label{sec:ch07-mi}
+
+Does a pixel's colour tell you whether the photo contains a cat? Does a word
+in an email tell you whether it's spam? Does a medical test tell you whether
+you're ill? Each is a question about how much knowing one variable reduces
+uncertainty about another, and entropy lets us answer in bits.
+
+We need two more entropies, both direct extensions of the definition. The
+\emph{joint entropy} of two variables is just the entropy of the pair,
+$H(X, Y) = -\sum_{x,y} p(x, y)\log p(x, y)$. The \emph{conditional
+entropy} $H(X \given Y)$ is the uncertainty about $X$ that remains once $Y$
+is known, averaged over the values of $Y$:
+\[
+  H(X \given Y) = \sum_y p(y)\,H(X \given Y = y)
+  = -\sum_{x, y} p(x, y)\log p(x \given y) ,
+\]
+where the second form uses $p(y)p(x \given y) = p(x, y)$. These obey a
+\emph{chain rule} that mirrors the product rule of probability. Since
+$p(x, y) = p(y)\,p(x \given y)$, taking logs gives $\log p(x, y) = \log
+p(y) + \log p(x \given y)$; multiply by $-p(x, y)$ and sum over $x$ and
+$y$:
+\begin{equation}\label{eq:ch07-chain}
+  H(X, Y) = H(Y) + H(X \given Y) .
+\end{equation}
+(For the first term, $\sum_{x} p(x, y) = p(y)$ leaves $-\sum_y p(y)\log
+p(y)$.) In words: the uncertainty in the pair is the uncertainty in $Y$
+plus whatever uncertainty in $X$ is left over.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+  \def\r{1.55}
+  \begin{scope}
+    \clip (0,0) circle (\r);
+    \fill[accent!35] (1.8,0) circle (\r);
+  \end{scope}
+  \draw[accent!90!black, thick] (0,0) circle (\r);
+  \draw[lmcoral, thick] (1.8,0) circle (\r);
+  \node[font=\small] at (-0.72,0) {$H(X \given Y)$};
+  \node[font=\small] at (2.52,0) {$H(Y \given X)$};
+  \node[font=\small] at (0.9,0) {$I(X;Y)$};
+  \node[font=\small, accent!90!black] at (-1.3,1.55) {$H(X)$};
+  \node[font=\small, lmcoral] at (3.1,1.55) {$H(Y)$};
+  \draw[decorate, decoration={brace, amplitude=5pt, mirror}, black!55]
+    (-\r,-\r-0.15) -- (1.8+\r,-\r-0.15)
+    node[midway, below=6pt, font=\small, black!70] {$H(X, Y)$: everything inside either circle};
+\end{tikzpicture}
+\caption{An information diagram. Each circle's area stands for an entropy;
+the overlap is the mutual information, and the parts outside it are the
+conditional entropies. Notice how the pictures encode the identities:
+$H(X) = H(X \given Y) + I(X;Y)$, and $H(X,Y)$ is the union. (The picture is
+a memory aid, not a theorem; with three or more variables the
+``overlaps'' can be negative.)}
+\label{fig:ch07-venn}
+\end{figure}
+
+\begin{definition}{Mutual information}{ch07-mi}
+The \emph{mutual information} between random variables $X$ and $Y$ is the
+reduction in uncertainty about $X$ from learning $Y$:
+\begin{equation}\label{eq:ch07-mi}
+  I(X; Y) = H(X) - H(X \given Y) .
+\end{equation}
+\end{definition}
+
+The definition looks lopsided, but it isn't. Substitute $H(X \given Y) =
+H(X, Y) - H(Y)$ from the chain rule to get
+\begin{equation}\label{eq:ch07-mi-sym}
+  I(X; Y) = H(X) + H(Y) - H(X, Y) ,
+\end{equation}
+which is symmetric in $X$ and $Y$, so $Y$ tells you exactly as much about
+$X$ as $X$ tells you about $Y$. The diagram in Figure~\ref{fig:ch07-venn}
+is a handy way to remember all these relations. And there is a third form,
+the most revealing: writing every entropy as an expectation over $p(x, y)$
+and combining the logs,
+\begin{equation}\label{eq:ch07-mi-kl}
+  I(X; Y) = \sum_{x, y} p(x, y)\log\frac{p(x, y)}{p(x)\,p(y)}
+  = \KL\big(p(x, y) \,\Vert\, p(x)\,p(y)\big) .
+\end{equation}
+Mutual information is the divergence between the actual joint distribution
+and the one you'd have if $X$ and $Y$ were independent. By Gibbs'
+inequality it is never negative, and it is zero exactly when $p(x, y) =
+p(x)p(y)$ for all $x, y$: \emph{zero mutual information means
+independence}, a much stronger statement than zero correlation.
+
+
+\begin{example}{How much does a medical test tell you?}{ch07-test-mi}
+Return to the test from Chapter~\ref{ch:01}: a disease $D$ with base rate
+$1\%$, a test that detects $95\%$ of cases and wrongly flags $5\%$ of
+healthy people. The joint distribution of disease and test result $T$ is
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+ & $T = +$ & $T = -$ \\
+\midrule
+diseased & $0.0095$ & $0.0005$ \\
+healthy  & $0.0495$ & $0.9405$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+with $P(T = +) = 0.059$. In bits, using the coin entropy
+\eqref{eq:ch07-binary-entropy}: $H(D) = H(0.01) \approx 0.0808$, $H(T) =
+H(0.059) \approx 0.3235$, and the joint entropy over the four cells is
+$H(D, T) \approx 0.3672$. So
+\[
+  I(D; T) = 0.0808 + 0.3235 - 0.3672 \approx 0.0371 \text{ bits,}
+\]
+and the uncertainty left after testing is $H(D \given T) = H(D) - I(D;T)
+\approx 0.0437$ bits. The test removes about $46\%$ of our uncertainty
+about the disease. In absolute terms that is a tiny number of bits, but
+there were very few to begin with: with a $1\%$ base rate you were already
+fairly sure you were healthy.
+\end{example}
+
+Look more closely at the two possible test results, though, and something
+odd appears.
+
+\begin{whybox}{Can learning something make you \emph{more} uncertain?}
+Yes, for a particular outcome; never on average. In the example, a
+positive result raises the probability of disease from $0.01$ to $0.161$
+(Chapter~\ref{ch:01}), so the entropy of your belief \emph{rises} from
+$H(0.01) \approx 0.081$ bits to $H(0.161) \approx 0.637$ bits. You were
+nearly sure of being healthy; now you're genuinely unsure. A negative
+result drops the entropy to $H(0.00053) \approx 0.0065$ bits. The average
+over results, weighted by how often each happens, is
+\[
+  0.059 \times 0.637 + 0.941 \times 0.0065 \approx 0.0437 \text{ bits} ,
+\]
+which is $H(D \given T)$, and less than the $0.081$ you started with.
+Because $I(X;Y) \geq 0$, conditioning can never increase entropy on
+average: $H(X \given Y) \leq H(X)$. Information can surprise you, but it
+can't hurt you in expectation.
+\end{whybox}
+
+Figure~\ref{fig:ch07-mi-tables} shows three joint distributions of two
+variables with four values each. All three have the same uniform marginals,
+so $H(X) = H(Y) = 2$ bits; only the way the variables are tied together
+changes. When they're independent, $I = 0$. When $Y$ is a noisy copy of $X$
+(equal to $X$ with probability $0.7$, otherwise one of the other three
+values at random), $I = 0.64$ bits, so a glimpse of $Y$ removes about a
+third of the uncertainty about $X$. When $Y$ determines $X$ exactly, $I =
+H(X) = 2$ bits. Notice that the exact copy in panel (c) is shuffled: $y =
+1$ means $x = 2$, and so on. Mutual information doesn't care, because it
+looks only at probabilities, never at the values themselves. That is what
+makes it so general: it detects any kind of dependence, linear or not, and
+works for categories like ``cat'' and ``fox'' where a correlation would
+make no sense.\sidenote{For two jointly Gaussian variables with correlation
+$\rho$, the Gaussian entropy formula gives $I = -\tfrac12\log(1 -
+\rho^2)$: zero at $\rho = 0$, infinite as $|\rho| \to 1$. Only for
+Gaussians does correlation tell the whole story.}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch07_mi_tables.pdf}
+\caption{Three joint distributions $p(x, y)$, each with uniform marginals
+($H(X) = H(Y) = 2$ bits). (a) Independent: knowing $y$ changes nothing.
+(b) A noisy copy: $y = x$ with probability $0.7$. (c) An exact copy with the
+labels shuffled. Notice that the mutual information climbs from $0$ to the
+full $2$ bits as the mass concentrates, and that panel (c), a perfect but
+nonlinear relation, scores the maximum.}
+\label{fig:ch07-mi-tables}
+\end{figure}
+
+One more property deserves a mention because it constrains every pipeline
+you'll ever build. If $Z$ is computed from $Y$ alone (a feature extracted
+from an image, a layer of a network applied to the previous layer), then
+$I(X; Z) \leq I(X; Y)$: processing can't create information about $X$ that
+wasn't already in $Y$. This is the \emph{data processing inequality}. A
+network can make information about the label easier to \emph{use}, but
+each layer can only keep or discard it.
+
+\begin{inpractice}
+Mutual information appears wherever we ask ``how informative is this?''
+Decision trees choose each split to maximize the \emph{information gain},
+which is the mutual information between the split and the label
+(\seevol{4}{Chapter 6}). Feature-selection methods rank inputs by their
+mutual information with the target. Contrastive representation learning,
+including the image--text training behind CLIP (\seevol{6}{Chapter 7}),
+uses a loss called InfoNCE that can be read as maximizing a lower bound on
+the mutual information between two views of the same thing. Estimating
+mutual information for high-dimensional continuous data is hard, which is
+why such bounds are used instead of the quantity itself.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Compression is prediction}\label{sec:ch07-compression}
+
+We started with Morse code and ended up training classifiers. This last
+section closes the loop and shows that the connection runs both ways: a
+good predictor is a good compressor, and the loss of a language model is,
+quite literally, the size of a file.
+
+The key tool is \emph{arithmetic coding}, a scheme developed in the 1970s
+that achieves the entropy limit without block-coding tricks. Imagine the
+interval from $0$ to $1$. To send the first symbol, slice the interval into
+pieces whose widths are the model's probabilities for each possible symbol,
+and keep the slice of the symbol that actually occurred. Then slice
+\emph{that} piece in proportion to the model's probabilities for the second
+symbol, keep the right slice, and so on. Figure~\ref{fig:ch07-arith} runs
+the process for a three-letter alphabet with $q(\texttt{a}) = 0.6$,
+$q(\texttt{b}) = 0.3$ and $q(\texttt{c}) = 0.1$, sending the message
+\texttt{acb}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch07_arith.pdf}
+\caption{Arithmetic coding of the message \texttt{acb} under a model with
+$q(\texttt{a}) = 0.6$, $q(\texttt{b}) = 0.3$, $q(\texttt{c}) = 0.1$. Each row
+rescales the slice kept from the row above. Notice that the final interval
+$[0.576, 0.594)$ has width equal to the probability of the whole message,
+$0.018$, and that the six-digit binary fraction $0.100101_2 = 0.578125$
+identifies it (with every continuation of those digits still inside it).}
+\label{fig:ch07-arith}
+\end{figure}
+
+After the whole message, we're left with an interval whose width is the
+product of the probabilities of the symbols, which is the model's
+probability of the entire message: here $0.6 \times 0.1 \times 0.3 =
+0.018$. To tell the receiver which interval it is, we send a binary
+fraction that lies inside it, together with all its continuations. An
+interval of width $w$ always contains such a fraction with at most
+$\lceil\log_2(1/w)\rceil + 1$ digits, because the numbers with $k$ binary
+digits are spaced $2^{-k}$ apart, so once $2^{-k} \leq w/2$ one of them,
+with everything that can follow it, fits inside. Here $\log_2(1/0.018)
+\approx 5.8$, so seven digits are guaranteed to suffice, and six happen to. The receiver, who
+runs the same model, repeats the slicing and reads off the symbols. The
+model's probabilities can change from symbol to symbol, so the scheme works
+just as well with a model that predicts each symbol from the ones before
+it. By the chain rule of probability, $q(x_1, \dots, x_T) = \prod_t q(x_t
+\given x_1, \dots, x_{t-1})$, so the length of the code is
+\begin{equation}\label{eq:ch07-code-length}
+  \log_2\frac{1}{q(x_1, \dots, x_T)}
+  = \sum_{t=1}^{T} -\log_2 q(x_t \given x_1, \dots, x_{t-1}) \text{ bits.}
+\end{equation}
+The right-hand side is the cross-entropy loss of a next-token predictor,
+summed over the text (and converted to bits). That is the whole story in
+one equation.
+
+\begin{intuition}
+A predictor and a compressor are the same machine seen from two sides.
+Every time the model assigns high probability to what actually comes next,
+the interval shrinks only a little and the code grows by only a fraction of
+a bit. Every time it's surprised, the interval shrinks a lot and the code
+grows by many bits. So the size of the compressed file is exactly the
+model's total surprise, and a better predictor produces a smaller file.
+Running the argument backwards, any good compressor implicitly contains a
+good predictor.
+\end{intuition}
+
+To see this on real text, Figure~\ref{fig:ch07-ngram} trains a series of
+simple character models. Each predicts the next letter from the previous
+$k$ letters by counting how often each letter followed each context in a
+training text, with a small constant added to every count so that unseen
+combinations don't get probability zero. The training text is
+Chapters~\ref{ch:01}--\ref{ch:05} of this book, reduced to lower-case
+letters and spaces (about $224{,}000$ characters), and each model is scored
+by its cross-entropy, in bits per character, on Chapter~\ref{ch:06}, which
+it never saw. Knowing nothing costs $\log_2 27 \approx 4.75$ bits per
+character. Knowing only how common each letter is cuts that to $4.10$.
+Looking back four letters gets down to $1.93$ bits, better than the
+general-purpose compressor \texttt{zlib} manages on the same text ($2.65$).
+Beyond that, the curves split: on the training text the cost keeps falling,
+but on unseen text it rises, because long contexts are mostly ones the
+model has never seen. That gap is overfitting, measured in bits.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{ch07_ngram.pdf}
+\caption{Compression is prediction, on the text of this book. Character
+models that look back $k$ letters are trained on Chapters 1--5 and tested
+on Chapter 6 (letters and spaces only). Notice that the cost on unseen text
+bottoms out at four letters of context and then climbs, while the cost on
+the training text keeps falling; the best model beats the general-purpose
+compressor \texttt{zlib} on the same text.}
+\label{fig:ch07-ngram}
+\end{figure}
+
+Language-modelling papers usually report this cross-entropy in another
+form. The \emph{perplexity} of a model on a text is
+\begin{equation}\label{eq:ch07-perplexity}
+  \mathrm{PPL} = 2^{H_{\text{bits}}} = e^{H_{\text{nats}}} ,
+\end{equation}
+where $H$ is the average cross-entropy per symbol. It turns bits back into
+a count: a model with perplexity $M$ is exactly as uncertain, on average, as
+one choosing uniformly among $M$ options. The uniform character model has
+perplexity $27$; the letter-frequency model $2^{4.10} \approx 17$; our best
+four-letter model about $2^{1.93} \approx 3.8$. Looking back four letters,
+the model is as unsure as if it were picking among about four letters.
+\seevol{7}{Chapter 2} develops perplexity properly for word-level language
+models, and \seevol{8}{Chapter 2} takes the compression view of
+pretraining to its modern conclusion.\sidenote{Shannon estimated the
+entropy of English himself in 1951, in ``Prediction and Entropy of Printed
+English'', by asking people to guess text letter by letter. With long
+contexts his bounds put it somewhere between roughly $0.6$ and $1.3$ bits
+per letter, far below our simple models.}
+
+\begin{inpractice}
+When you compare reported losses, check the units and the token. A loss of
+$2.0$ nats per token is $2.0/\ln 2 \approx 2.89$ bits per token, a
+perplexity of $e^{2} \approx 7.4$, and models with different tokenizers
+split text into different numbers of tokens, so their per-token numbers
+aren't directly comparable. Converting to bits per character (or per byte)
+of the original text puts every model on the same footing, which is how
+compression benchmarks such as the Hutter Prize, a long-running prize for
+compressing a fixed excerpt of Wikipedia, compare their entries.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+We began by asking how much an outcome tells us, and the requirement that
+independent surprises add forced the answer $\log(1/p)$. Averaging
+surprise gave entropy, which turned out to be both the number of yes/no
+questions needed on average and the length of the best possible code.
+Using a model $q$ instead of the truth $p$ costs the cross-entropy $H(p,
+q)$; estimated from data it is the average negative log-likelihood, and for
+classifiers it is the loss $-\log q_y$ with its clean gradient $\vect{q} -
+\vect{p}$. The gap between cross-entropy and entropy is the KL divergence,
+never negative by Gibbs' inequality, which in turn proved that entropy is
+at most $\log K$, that no code beats the entropy, that maximum likelihood
+minimizes a divergence, and that exponential families and the Gaussian
+are maximum-entropy distributions. Its two directions have opposite
+personalities, mass-covering and mode-seeking. Mutual information
+measured how much one variable reveals about another, as a KL divergence
+from independence. Finally, arithmetic coding showed that a predictor's
+total surprise is a file size, so lowering a language model's loss is
+learning to compress.
+
+\begin{recap}
+\begin{itemize}
+  \item You can compute the surprise of an outcome in bits or nats, convert
+        between them, and explain why the logarithm is forced by additivity
+        over independent events.
+  \item You can compute the entropy of a discrete distribution, state its
+        bounds $0 \leq H \leq \log K$, and explain what a fractional number
+        of bits means.
+  \item You can build a prefix code, check the Kraft inequality, and
+        explain why entropy is the limit of compression.
+  \item You can define cross-entropy, show that empirical cross-entropy is
+        the average negative log-likelihood, and derive the softmax
+        cross-entropy gradient $\vect{q} - \vect{p}$.
+  \item You can explain why cross-entropy, not squared error, is the right
+        classification loss, and compute it stably from logits.
+  \item You can prove Gibbs' inequality and use it to show that maximum
+        likelihood minimizes $\KL(p_{\text{data}} \,\Vert\, q_{\bm\theta})$
+        and that exponential families maximize entropy.
+  \item You can predict how forward and reverse KL fits differ
+        (mass-covering versus mode-seeking) and say where each is used.
+  \item You can compute joint and conditional entropies and mutual
+        information from a table, and explain why $H(X \given Y) \leq H(X)$
+        on average but not for every observation.
+  \item You can explain why a model's cross-entropy is a compressed file
+        size and convert a loss into perplexity.
+\end{itemize}
+\end{recap}
+
+Almost every quantity in this chapter was an expectation: entropy averages
+surprise over $p$, cross-entropy averages it under one distribution while
+scoring with another, KL and mutual information are averages of log-ratios.
+For a coin or a four-message weather station we could add up every term.
+For a distribution over images or sentences there are astronomically many
+terms, and the sums become impossible. The way out is to replace the sum by
+an average over samples, as we already did in~\eqref{eq:ch07-empirical-ce}.
+Chapter~\ref{ch:08} makes that idea into a toolkit: how to draw samples
+from complicated distributions, how to estimate expectations from them, and
+how to know how far to trust the answer.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \label{exr:ch07-words} \emph{(Explain in words.)} (a) A
+  colleague's language model reaches a training loss of $1.8$ nats per
+  token and stops improving. They suspect a bug because ``a perfect model
+  should get zero loss''. What else could be going on? (b) A friend calls
+  the KL divergence ``the distance between two distributions''. What is
+  right about this, and what is wrong? (c) Why does a classifier that
+  outputs a probability of exactly $0$ for some class risk an infinite
+  cross-entropy loss, and what do practical systems do to avoid it?
+
+  \item \easy \label{exr:ch07-die} A loaded die shows six with probability
+  $\tfrac12$ and each other face with probability $\tfrac1{10}$. (a) Find
+  the surprise, in bits, of rolling a six and of rolling a one. (b) Find
+  the entropy in bits and in nats, and compare with a fair die. (c) A
+  friend codes the rolls with a code designed for a fair die. How many bits
+  per roll does that waste, on average, compared with the best code?
+
+  \item \medium \label{exr:ch07-huffman} Huffman's algorithm builds an
+  optimal prefix code: repeatedly merge the two least probable symbols (or
+  merged groups) into one node whose probability is their sum, until one
+  node remains; then read codewords off the tree. (a) Apply it to five
+  symbols with probabilities $(0.4, 0.2, 0.2, 0.1, 0.1)$ and find the
+  average codeword length. (b) Compute the entropy and confirm that
+  $H \leq \E[\ell] < H + 1$. (c) Check the Kraft inequality for your code.
+  (d) Compare with the code whose lengths are $\lceil\log_2(1/p)\rceil$.
+
+  \item \medium \label{exr:ch07-bce} \emph{(Derivation.)} For a binary
+  classifier with output $q = \sigma(z)$ and label $y \in \{0, 1\}$, the
+  binary cross-entropy is $\mathcal{L} = -[\,y\log q + (1-y)\log(1-q)\,]$.
+  Show that $\partial\mathcal{L}/\partial z = q - y$. Then show that this
+  is the two-class case of~\eqref{eq:ch07-ce-grad} by writing a two-class
+  softmax with logits $(0, z)$.
+
+  \item \medium \label{exr:ch07-kl-gauss} \emph{(Derivation.)} Show that for
+  two one-dimensional Gaussians,
+  \[
+    \KL\big(\mathcal{N}(\mu_1, \sigma_1^2) \,\Vert\, \mathcal{N}(\mu_2, \sigma_2^2)\big)
+    = \log\frac{\sigma_2}{\sigma_1} + \frac{\sigma_1^2 + (\mu_1 - \mu_2)^2}{2\sigma_2^2} - \frac12
+  \]
+  in nats. Evaluate it both ways round for $\mathcal{N}(0, 1)$ and
+  $\mathcal{N}(1, 4)$, and explain in words which direction is larger and
+  why. (This formula is used in every variational autoencoder.)
+
+  \item \medium \label{exr:ch07-umbrella} On a quarter of days it rains
+  ($X = 1$). On rainy days you carry an umbrella ($Y = 1$) with probability
+  $0.8$; on dry days with probability $0.1$. (a) Write the joint table.
+  (b) Compute $H(X)$, $H(Y)$, $H(X, Y)$ and $I(X; Y)$ in bits. (c) Verify
+  your $I(X; Y)$ using the KL form~\eqref{eq:ch07-mi-kl}. (d) What fraction
+  of the uncertainty about rain does seeing your umbrella remove?
+
+  \item \medium \label{exr:ch07-fisher-gauss} Use the result of
+  Exercise~\ref{exr:ch07-kl-gauss} to compute
+  \[
+    \KL\big(\mathcal{N}(\mu, \sigma^2) \,\Vert\, \mathcal{N}(\mu + \delta, \sigma^2)\big)
+  \]
+  exactly. Find the
+  Fisher information of $\mathcal{N}(\mu, \sigma^2)$ with respect to $\mu$
+  and check that the approximation~\eqref{eq:ch07-kl-fisher} is exact here.
+
+  \item \medium \label{exr:ch07-code} \emph{(Coding.)} Write a function that
+  computes the entropy, in bits per character, of the letter frequencies of
+  a string, and another that returns, in bits per character, the size of
+  the string after compression with Python's built-in \texttt{zlib}
+  module. Apply both to the string
+  \texttt{"abracadabra "} repeated 2{,}000 times, and to a random shuffle of
+  the same characters. Explain why \texttt{zlib} beats the letter-frequency
+  entropy by a huge margin on one string and loses to it on the other.
+
+  \item \hard \label{exr:ch07-geometric} \emph{(Maximum entropy.)} Among all
+  distributions on the whole numbers $0, 1, 2, \dots$ with mean $\mu > 0$, find the one
+  with maximum entropy, using the maximum entropy theorem with $T(x) = x$.
+  Show that it is a geometric distribution $p(k) = (1 - r)r^k$, find $r$ in
+  terms of $\mu$, and show that its entropy is $(1+\mu)\log(1+\mu) -
+  \mu\log\mu$ nats. For $\mu = 3$, compare with the Poisson distribution of
+  the same mean, whose entropy is about $1.93$ nats.
+
+  \item \hard \label{exr:ch07-subadd} \emph{(Proof.)} (a) Show that
+  $H(X, Y) \leq H(X) + H(Y)$, with equality if and only if $X$ and $Y$ are
+  independent. (b) Show that for discrete variables $H(X \given Y) \geq
+  0$, and deduce that $I(X; Y) \leq \min\big(H(X), H(Y)\big)$. (c) Give an
+  example in which $I(X;Y) = H(X)$, and describe what it means.
+\end{exlist}

@@ -178,7 +178,7 @@ def fig_three_outcomes():
 def fig_elimination():
     fig, axs = plt.subplots(1, 3, figsize=(lm.WIDTHS["wide"], 2.45))
     fig.subplots_adjust(wspace=0.06, left=0.005, right=0.995, top=0.8, bottom=0.02)
-    xl, yl = (-0.6, 4.4), (-1.4, 3.4)
+    xl, yl = (-2.3, 4.4), (-1.4, 3.4)
     stages = [
         ("(a) start", [(2, -1, 3, ROW1), (1, 1, 3, ROW2)], [],
          [r"$2x_1 - x_2 = 3$", r"$x_1 + x_2 = 3$"]),
@@ -196,14 +196,14 @@ def fig_elimination():
         ax.plot(2, 1, "o", ms=6, color=lm.ACCENT, zorder=8)
         setwin(ax, xl, yl)
         ax.set_title(title, loc="left", fontsize=9)
-        ax.text(-0.5, -1.3, labels[0], color=ROW1, fontsize=8.5, bbox=LB, zorder=9)
-        ax.text(-0.5, -0.75, labels[1], color=ROW2, fontsize=8.5, bbox=LB, zorder=9)
+        ax.text(-2.2, -1.25, labels[0], color=ROW1, fontsize=8.5, bbox=LB, zorder=9)
+        ax.text(-2.2, -0.6, labels[1], color=ROW2, fontsize=8.5, bbox=LB, zorder=9)
     # rotation hints
-    for ax, (cx, cy, txt) in zip(axs[1:], [(3.3, 2.15, "line 2 swings\nto horizontal"),
-                                            (3.45, 3.25, "line 1 swings\nto vertical")]):
-        ax.text(cx, cy, txt, fontsize=7.8, color=lm.GRAY, ha="center", va="top", bbox=LB,
+    for ax, (cx, cy, ha, txt) in zip(axs[1:], [(3.3, 2.15, "center", "line 2 swings\nto horizontal"),
+                                                (-2.2, 3.25, "left", "line 1 swings\nto vertical")]):
+        ax.text(cx, cy, txt, fontsize=7.8, color=lm.GRAY, ha=ha, va="top", bbox=LB,
                 zorder=9)
-    axs[0].text(2.25, 1.05, r"$(2,1)$", color=lm.ACCENT, fontsize=9, va="bottom")
+    axs[0].text(2.4, 0.95, r"$(2,1)$", color=lm.ACCENT, fontsize=9, va="center")
     lm.save(fig, __file__, "ch04_elimination")
 
 

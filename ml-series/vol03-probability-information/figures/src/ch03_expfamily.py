@@ -35,7 +35,7 @@ def fig_logpartition():
     ax.text(-4.8, 3.6, r"$A(\eta)=\log(1+e^{\eta})$", color=A, fontsize=8.5, ha="left")
     ax.set_xlim(-5, 5); ax.set_ylim(-0.3, 5.3)
     ax.set_xlabel(r"natural parameter $\eta$ (log-odds)")
-    ax.set_ylabel(r"log-normaliser $A(\eta)$")
+    ax.set_ylabel(r"log-normalizer $A(\eta)$")
     ax.set_title("(a) a convex bowl; its slopes are means", loc="left", fontsize=8.5)
 
     ax = axes[1]
@@ -44,7 +44,7 @@ def fig_logpartition():
         ax.plot([e0, e0], [0, sig(e0)], color=c, lw=0.7, ls=(0, (2, 2)))
         ax.plot([-5, e0], [sig(e0), sig(e0)], color=c, lw=0.7, ls=(0, (2, 2)))
         ax.scatter([e0], [sig(e0)], s=16, color=c, zorder=4)
-    ax.text(0.6, 0.30, "slope of $A$ at $\\eta$:\n" r"$\sigma(\eta)=1/(1+e^{-\eta})$",
+    ax.text(2.3, 0.22, "slope of $A$ at $\\eta$:\n" r"$\sigma(\eta)=1/(1+e^{-\eta})$",
             color=A, fontsize=8.5, ha="left")
     ax.set_xlim(-5, 5); ax.set_ylim(0, 1.04)
     ax.set_yticks([0, 0.5, 1])

@@ -1,0 +1,1593 @@
+% ============================================================
+% Volume 3, Chapter 8 — Sampling and Monte Carlo
+% Figures: figures/src/ch08_*.py (matplotlib); two TikZ diagrams inline
+% (the three-state Metropolis chain; the reparameterization graph).
+% ============================================================
+\epigraph{Any one who considers arithmetical methods of producing random
+digits is, of course, in a state of sin.}{John von Neumann, \emph{Various
+Techniques Used in Connection with Random Digits}, 1951}
+\chapter{Sampling and Monte Carlo}\label{ch:08}
+
+\begin{bridge}
+We can now write down distributions for almost anything: the zoo of
+Chapter~\ref{ch:03}, the Gaussians of Chapter~\ref{ch:04}, the posteriors
+of Chapter~\ref{ch:05}. Writing a distribution down is not the same as
+computing with it, though: expectations are integrals, and most integrals
+can't be done by hand. This chapter replaces integration by averaging over
+random samples, and builds the tools for drawing those samples, from
+one-line tricks to Markov chains that can explore a posterior whose
+normalizing constant nobody knows.
+\end{bridge}
+
+Here's a question with a simple answer that is very hard to compute: if you
+shuffle a deck of cards and deal a game of solitaire, what is the chance you
+can win it? In principle this is a counting problem. There are $52!
+\approx 8 \times 10^{67}$ orderings of the deck, and for each one you could
+ask whether some sequence of legal moves clears the table. In practice the
+counting is hopeless; you could not list the orderings if every atom on
+Earth were a computer.
+
+But there is a lazy alternative. Deal a hundred games, play them out, and
+count how many you win. If you win 9, your estimate is about 9\%. It
+won't be exact, but you can deal a thousand games, or a million, and the
+law of large numbers (Chapter~\ref{ch:02}) promises the fraction will home
+in on the true probability. You have traded an impossible calculation for
+a long, boring, but entirely mechanical experiment, and boring mechanical
+experiments are exactly what computers are for.
+
+That trade is the \emph{Monte Carlo method}, and it is one of the most
+consequential ideas in computing. It's how physicists simulate nuclear
+reactors and how banks price risk. It's also all over machine learning.
+Every time ChatGPT writes a word, it \emph{samples} that word from a
+probability distribution. Every image a diffusion model paints starts life
+as a sample of random noise. AlphaGo chose its moves partly by playing out
+thousands of random continuations of the game. And every step of
+stochastic gradient descent estimates an average over the whole training
+set from a small random batch, which is a Monte Carlo estimate in all but
+name. This chapter is about how to draw samples from a distribution, and
+how to turn samples into answers.
+
+% ------------------------------------------------------------
+\section{The Monte Carlo idea: integrals as averages}\label{sec:ch08-mc}
+
+Let's start with the simplest Monte Carlo experiment there is: estimating
+$\pi$ by throwing darts. Draw the unit square, $[0,1]\times[0,1]$, and
+inside it the quarter of a circle of radius 1 centred at the corner. The
+square has area 1 and the quarter disc has area $\pi/4$. Now throw darts
+so that each lands at a uniformly random point of the square. The chance
+that a dart lands inside the quarter disc is the ratio of the areas,
+$\pi/4$. So the fraction of darts that land inside estimates $\pi/4$, and
+four times that fraction estimates $\pi$.
+
+Figure~\ref{fig:ch08-pi}a shows 1000 such darts, of which 804 landed
+inside, giving $\hat\pi = 3.216$. That's not great, but it's not bad for
+a method that involves no geometry beyond checking whether $x^2 + y^2 \leq
+1$. Panel (b) shows what happens as we keep throwing: twenty independent
+runs, each wobbling at first and then settling down towards $3.14159\dots$,
+and all of them staying inside a funnel that narrows steadily.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_pi.pdf}
+  \caption{Estimating $\pi$ by throwing random darts. (a) 1000 darts
+  uniform on the unit square; the fraction inside the quarter circle
+  estimates $\pi/4$. (b) Running estimates $\hat\pi_N$ for twenty
+  independent runs (one highlighted) as the number of darts grows to
+  100,000. Notice that the dashed funnel, which the theory of this section
+  predicts will contain about 95\% of runs at each $N$, narrows like
+  $1/\sqrt N$: on this logarithmic axis, every factor of 100 in darts
+  buys one more correct digit.}
+  \label{fig:ch08-pi}
+\end{widefigure}
+
+\subsection{The general recipe}
+
+Nothing in the dart experiment is special to circles. Let's rewrite it in
+the language of Chapter~\ref{ch:02}. Let $\vect{x} = (x_1, x_2)$ be a
+uniform random point of the square and let $f(\vect{x}) = 4$ if $x_1^2 +
+x_2^2 \leq 1$ and $0$ otherwise. Then $\E[f(\vect{x})] = 4 \cdot P(\text{inside})
+= \pi$. Our estimate was the \emph{sample average} of $f$ over the darts.
+So we were really estimating an expectation by an average, and since an
+expectation of a continuous variable is an integral, we were estimating
+an integral.
+
+That is the whole idea, and it works for any distribution and any function.
+
+\begin{definition}{Monte Carlo estimator}{ch08-mc}
+Let $p(\vect{x})$ be a distribution and $f$ a function, and suppose we
+want $\mu = \E_{p}[f(\vect{x})] = \int f(\vect{x})\,p(\vect{x})\,d\vect{x}$
+(a sum, for discrete $\vect{x}$). Draw $\vect{x}_1, \dots, \vect{x}_N$
+independently from $p$. The \emph{Monte Carlo estimator} of $\mu$ is
+\begin{equation}\label{eq:ch08-mc}
+  \hat\mu_N = \frac{1}{N}\sum_{n=1}^{N} f(\vect{x}_n) .
+\end{equation}
+\end{definition}
+
+\sidenote{In this chapter $N$ counts samples that \emph{we} draw, not data
+we were given. The two play the same role: both are i.i.d.\ draws that we
+average over.}%
+The subscript $p$ on $\E_p$ just says which distribution the expectation is
+taken under. This becomes important later in the chapter, when we'll draw
+samples from one distribution in order to learn about another.
+
+How good is $\hat\mu_N$? Since the $f(\vect{x}_n)$ are i.i.d.\ random
+variables with mean $\mu$, this is exactly the setting of the law of large
+numbers, and we can borrow its two key facts.
+
+\begin{theorem}{Accuracy of Monte Carlo}{ch08-mc-var}
+If $f(\vect{x})$ has finite variance $\sigma_f^2 = \Var_p(f(\vect{x}))$, then
+\begin{equation}\label{eq:ch08-mc-var}
+  \E[\hat\mu_N] = \mu
+  \qquad\text{and}\qquad
+  \Var(\hat\mu_N) = \frac{\sigma_f^2}{N},
+\end{equation}
+so the typical error is $\sigma_f/\sqrt N$. For large $N$, $\hat\mu_N$ is approximately $\mathcal{N}(\mu, \sigma_f^2/N)$, so
+$\hat\mu_N \pm 2\sigma_f/\sqrt N$ contains $\mu$ about 95\% of the time.
+\end{theorem}
+
+\begin{proof}
+The mean and variance are Equation~\eqref{eq:ch02-var-mean} of
+Chapter~\ref{ch:02} applied to the variables $f(\vect{x}_n)$: linearity of
+expectation gives $\E[\hat\mu_N] = \mu$, and independence kills the
+covariances, so the variance of the average is $\sigma_f^2/N$. The
+approximate normality is the central limit theorem of
+Chapter~\ref{ch:04}. Two standard deviations either side of a Gaussian's
+mean hold $95.4\%$ of its probability.
+\end{proof}
+
+In practice we don't know $\sigma_f$ either, but we can estimate it from the
+same samples, with the sample standard deviation $s_f$ of the values
+$f(\vect{x}_n)$. The quantity $s_f/\sqrt{N}$ is called the \emph{standard
+error} of the estimate, and quoting ``estimate $\pm$ two standard errors'' is
+the honest way to report any Monte Carlo result. Here is a general-purpose
+estimator in a few lines of NumPy, applied to the darts.
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+
+def monte_carlo(f, sample, N):
+    """Estimate E[f(X)] from N draws, with std. error."""
+    fx = f(sample(N))
+    return fx.mean(), fx.std(ddof=1) / np.sqrt(N)
+
+# pi = E[f(X)], X a uniform dart in the unit square,
+# f(X) = 4 inside the quarter circle and 0 outside
+darts = lambda N: rng.random((N, 2))
+f = lambda xy: 4.0 * ((xy**2).sum(axis=1) <= 1)
+for N in [100, 10_000, 1_000_000]:
+    est, se = monte_carlo(f, darts, N)
+    print(f"N = {N:>9,}: {est:.4f} +/- {2*se:.4f}")
+\end{lstlisting}
+
+It prints $2.9200 \pm 0.3570$, then $3.1516 \pm 0.0327$, then $3.1410 \pm
+0.0033$. Each time the true value lies inside the quoted interval, and each
+hundredfold increase in $N$ shrinks the interval tenfold.
+
+\begin{example}{How many darts for three decimal places?}{ch08-darts}
+Here $f$ takes the value 4 with probability $p = \pi/4 \approx 0.785$ and 0
+otherwise, so $f = 4B$ for a Bernoulli variable $B$, and
+$\sigma_f^2 = 16\,p(1-p)$, giving $\sigma_f = 4\sqrt{0.785 \times 0.215}
+\approx 1.64$. That's the $1.64$ in the funnel of
+Figure~\ref{fig:ch08-pi}b.
+
+With $N = 10{,}000$ darts the typical error is $1.64/\sqrt{10{,}000} =
+0.016$, so we can trust about two decimal places. To be 95\% sure of the
+third decimal place, say within $\pm0.0005$, we need $2 \times 1.64/\sqrt N
+\leq 0.0005$, that is
+\[
+  N \geq \Big(\frac{2 \times 1.64}{0.0005}\Big)^2 \approx 4.3 \times 10^{7} .
+\]
+Forty-three million darts for three digits. Each extra digit costs a
+hundred times more work.
+\end{example}
+
+The $1/\sqrt N$ rate is Monte Carlo's great weakness: for low-dimensional
+integrals, classical methods leave it in the dust. Its great strength is
+what the rate does \emph{not} depend on.
+
+\begin{history}{Ulam, von Neumann, Metropolis and the name (1946--1949)}
+The solitaire question of the opening is not made up. The mathematician
+Stanislaw Ulam later recalled that the idea came to him in 1946 while he
+was recovering from an illness and playing solitaire: the combinatorics of
+the game defeated him, and it struck him that dealing out many games and
+counting the wins would be far more practical. Working at Los Alamos, he
+saw that the same trick could follow neutrons through matter one random
+collision at a time, and he described it to John von Neumann, who worked out
+how to run such calculations on the new electronic computer ENIAC.
+Nicholas Metropolis suggested the code name ``Monte Carlo'', after the
+casino in Monaco, reportedly because Ulam had an uncle who would borrow
+money from relatives to go gambling there. The first public description was
+Metropolis and Ulam's paper ``The Monte Carlo Method'' (1949). The idea of
+estimating a number by random experiments is much older (Buffon's
+eighteenth-century needle problem ties the chance that a needle dropped on
+a floor of planks crosses a crack to $\pi$, and people later dropped
+needles to estimate $\pi$), and Enrico Fermi had quietly used sampling calculations
+in the 1930s, but it was the electronic computer that turned a curiosity
+into a method.
+\end{history}
+
+\subsection{Why randomness beats a grid}
+
+The obvious non-random way to compute an integral over the unit cube
+$[0,1]^d$ is a grid: chop each axis into $n$ pieces, evaluate $f$ at the
+centre of each of the resulting $n^d$ little boxes, and average. (This is
+the \emph{midpoint rule}.) In one dimension it is superb. Within a box of
+width $h = 1/n$ centred at $c$, Taylor's theorem (\seevol{2}{Chapter 4})
+gives $f(x) \approx f(c) + f'(c)(x - c) + \tfrac12 f''(c)(x - c)^2$. The
+linear term integrates to zero over the box by symmetry, so the error comes
+only from the quadratic term, which is of size $h^2$ per unit length. With
+$n = 1000$ points the error is typically well under $10^{-6}$, while Monte
+Carlo with 1000 points has an error of around $\sigma_f/30$.
+
+Now count the cost in $d$ dimensions. A grid with $n$ points per axis needs
+$M = n^d$ evaluations, so $n = M^{1/d}$ and the error, still about $h^2 =
+1/n^2$, is about $M^{-2/d}$. In ten dimensions, a grid with just four
+points per axis already costs $4^{10} \approx 10^6$ evaluations, and four
+points per axis is nowhere near enough to capture a curved function. Monte
+Carlo's error, $\sigma_f/\sqrt M$, has an exponent that doesn't involve $d$ at
+all. Figure~\ref{fig:ch08-dimension} shows the race for the function
+$f(\vect{x}) = \prod_{i=1}^{d} \tfrac{\pi}{2}\sin(\pi x_i)$, whose
+integral over the cube is exactly 1 in every dimension. In one dimension
+the grid wins by a mile. In three, it still edges ahead. In ten, the grid
+has barely started while Monte Carlo is already accurate to a few parts in
+a thousand. The exponents $M^{-2/d}$ and $M^{-1/2}$ cross at $d = 4$, and
+machine learning lives in thousands or millions of dimensions.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch08_dimension.pdf}
+  \caption{Grid versus Monte Carlo for integrating
+  $\prod_i \frac{\pi}{2}\sin(\pi x_i)$ over $[0,1]^d$. Solid: error of the
+  midpoint grid as its number of points grows; in $d = 10$ there are only
+  four affordable grids (1, 2, 3 and 4 points per axis, marked). Dashed:
+  the typical Monte Carlo error $\sigma_f/\sqrt M$, with circles showing
+  actual single runs. Notice that the Monte Carlo lines all have the same
+  slope, whatever the dimension, while the grid's slope flattens as $d$
+  grows.}
+  \label{fig:ch08-dimension}
+\end{figure}
+
+\begin{whybox}{Why doesn't the Monte Carlo error depend on the dimension? Surely a 1000-dimensional integral is harder than a one-dimensional one.}
+Look at what the proof of Theorem~\ref{thm:ch08-mc-var} used: the samples
+$f(\vect{x}_n)$ are independent numbers with some variance $\sigma_f^2$.
+Each sample is a single number, however many coordinates went into
+computing it. The average of $N$ independent numbers has variance
+$\sigma_f^2/N$, full stop. The dimension never enters the argument.
+
+That doesn't make high dimensions free. The dimension can hide inside the
+constant $\sigma_f$: in Figure~\ref{fig:ch08-dimension}, $\sigma_f$ grows
+from $0.48$ in one dimension to $2.68$ in ten, because a product of ten
+wobbly factors is wobblier than one. What Monte Carlo escapes is the
+\emph{exponential} blow-up of a grid, whose number of points must multiply
+with every axis you add. Monte Carlo never tries to cover the space. It
+asks only for a representative handful of points, and a representative
+handful is just as easy to draw in a thousand dimensions as in one, as long
+as we can sample from $p$. That last condition is where all the difficulty
+moves, and it occupies the rest of the chapter.
+\end{whybox}
+
+Monte Carlo is already at work in the systems you use. A minibatch gradient
+in stochastic gradient descent is $\hat\mu_N$ with $f$ the per-example
+gradient and $p$ the training set, which is why its noise shrinks like
+$1/\sqrt{B}$ in the batch size $B$ (\seevol{2}{Chapter 7}). The test-set
+accuracy of a classifier is a Monte Carlo estimate of its true accuracy,
+and should come with a standard error. In both cases, the hard part was
+handed to us: the training set \emph{is} a sample. When we want an
+expectation under a distribution that we can only write down as a formula,
+we have to manufacture the samples ourselves.
+
+\begin{keyidea}
+To estimate an expectation, average over samples. The error shrinks like
+$\sigma_f/\sqrt N$ whatever the dimension, so the whole difficulty of
+Monte Carlo lies in drawing samples from the right distribution.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Making randomness: from uniform to anything}\label{sec:ch08-transform}
+
+Every sampler in this chapter, and in every machine learning library, is
+built on one primitive: a stream of numbers that behave like independent
+draws from the uniform distribution on $[0, 1)$. Where do those come from?
+
+A computer is a deterministic machine, so it can't produce true randomness
+by calculation alone, which is von Neumann's joke in this chapter's
+epigraph. What it produces instead are \emph{pseudo-random numbers}: a
+long sequence generated by a fixed rule from a starting value called the
+\emph{seed}, designed so that no statistical test we care about can tell it
+apart from genuinely random draws. The sequence is completely determined by
+the seed, which is a feature: run the same program with the same seed and
+you get the same ``random'' results, which is how experiments are made
+reproducible.\sidenote{NumPy's \texttt{default\_rng} uses a generator
+called PCG64. Physical randomness, from electronic noise for example, is
+used for cryptographic keys, where predictability would be a disaster.}
+From here on, we'll take a good uniform generator for granted and ask how to
+turn uniform numbers into samples from any other distribution.
+
+\subsection{The inverse-CDF method}
+
+You've already met the discrete version of the answer. In
+Chapter~\ref{ch:03} we sampled from a categorical distribution, say a
+language model choosing the next word among ``mat'' (probability $0.5$),
+``sofa'' ($0.3$) and ``roof'' ($0.2$), by laying the probabilities end to end
+along $[0, 1)$ and seeing which slice a uniform number $u$ lands in.
+Figure~\ref{fig:ch08-inverse-cdf}b redraws that procedure with the
+\emph{cumulative} distribution function (CDF) $F$ of Chapter~\ref{ch:02}.
+The slice boundaries $0.5$, $0.8$ and $1$ are exactly the heights of $F$'s
+staircase, and ``which slice does $u$ land in?'' becomes ``where does the
+horizontal line at height $u$ first meet the staircase?'' With $u = 0.83$
+that's ``roof''.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_inverse_cdf.pdf}
+  \caption{The inverse-CDF method turns uniform numbers into samples. (a)
+  For the exponential distribution, ten evenly spaced values of $u$ are
+  pushed across to the CDF and down to the $x$-axis. Notice how the
+  arrows bunch together where $F$ rises steeply, which is exactly where the
+  density is high; below, 20,000 samples made this way match the density
+  $e^{-x}$. (b) The same procedure for a categorical distribution, whose CDF
+  is a staircase: $u = 0.83$ meets the staircase at the riser of ``roof''.
+  The bar chart shows the frequencies from 20,000 draws against the true
+  probabilities (black ticks).}
+  \label{fig:ch08-inverse-cdf}
+\end{widefigure}
+
+Panel (a) does the same thing for a continuous distribution, the
+exponential with rate 1, whose CDF is $F(x) = 1 - e^{-x}$ for $x \geq 0$.
+Take a uniform $u$, find the $x$ where $F(x) = u$, and report $x$. Ten
+evenly spaced values of $u$ give ten values of $x$ that bunch up near
+$0$, where $F$ is steep, and spread out in the tail, where $F$ is nearly
+flat. A steep part of $F$ catches a lot of the vertical axis, and so it
+catches a lot of the uniform numbers. Since the steepness of $F$ is the
+density $p = F'$, values of $x$ come out with frequency proportional to
+$p(x)$, which is exactly what we want.
+
+\begin{theorem}{Inverse-CDF sampling}{ch08-inverse}
+Let $F$ be a continuous, strictly increasing CDF, and let $U$ be uniform on
+$(0, 1)$. Then $X = F^{-1}(U)$ has CDF $F$.
+\end{theorem}
+
+\begin{proof}
+Because $F$ is strictly increasing, applying it to both sides of an
+inequality preserves the inequality, so $F^{-1}(U) \leq x$ happens exactly
+when $U \leq F(x)$. Therefore
+\[
+  P(X \leq x) = P\big(F^{-1}(U) \leq x\big) = P\big(U \leq F(x)\big) = F(x),
+\]
+where the last step uses $P(U \leq u) = u$ for a uniform variable on $(0,
+1)$ and any $u$ in $[0, 1]$.
+\end{proof}
+
+The same proof works for any CDF at all, including staircases, if we
+define $F^{-1}(u)$ to be the smallest $x$ with $F(x) \geq u$; that is the
+``first meets the staircase'' rule of panel (b). So the categorical
+sampler of Chapter~\ref{ch:03} and the exponential sampler are the same
+algorithm.
+
+\begin{example}{Waiting times and next words}{ch08-inverse}
+\emph{Exponential.} Customers arrive at a rate of $\lambda = 2$ per minute,
+so the waiting time has CDF $F(x) = 1 - e^{-2x}$ (Chapter~\ref{ch:03}). To
+invert, solve $u = 1 - e^{-2x}$ for $x$: $e^{-2x} = 1 - u$, so
+\[
+  x = F^{-1}(u) = -\tfrac{1}{2}\ln(1 - u) .
+\]
+A uniform draw $u = 0.3$ gives $x = -\tfrac12\ln 0.7 \approx 0.178$ minutes.
+(Since $1 - U$ is also uniform, libraries often use $-\tfrac1\lambda \ln U$
+instead, the formula of Exercise~\ref{exr:ch02-exp}.)
+
+\emph{Categorical.} With probabilities $(0.5, 0.3, 0.2)$ for (mat, sofa,
+roof), the CDF heights are $0.5$, $0.8$ and $1$. The draw $u = 0.83$
+exceeds $0.8$ but not $1$, so the smallest outcome with $F \geq 0.83$ is
+``roof''. A draw of $u = 0.42$ would give ``mat''.
+\end{example}
+
+\subsection{Transforming samples you already have}
+
+The inverse-CDF method needs $F^{-1}$ in a formula, and for many important
+distributions there isn't one. The Gaussian is the famous example: its CDF
+is an integral with no closed form (Chapter~\ref{ch:04}), so its inverse
+has none either. Often the way out is to build the samples we need from
+samples we already have, using the transformations of earlier chapters.
+
+\begin{itemize}
+  \item Once we can draw standard Gaussians $z \sim \mathcal{N}(0, 1)$,
+        the shift and stretch $x = \mu + \sigma z$ gives $x \sim
+        \mathcal{N}(\mu, \sigma^2)$ (Chapter~\ref{ch:04}).
+  \item In $D$ dimensions, draw $\vect{z} \in \R^D$ with independent
+        standard Gaussian entries and set $\vect{x} = \bm\mu + \mat{A}\vect{z}$
+        with $\mat{A}\mat{A}\T = \mat{\Sigma}$; then $\vect{x} \sim
+        \mathcal{N}(\bm\mu, \mat{\Sigma})$. This is the stretch-rotate-shift
+        construction of Section~\ref{sec:ch04-mvn}, run as a recipe.
+  \item Standard Gaussians themselves can be made two at a time from two
+        independent uniforms $u_1, u_2$ by the \emph{Box--Muller transform},
+        \[
+          z_1 = \sqrt{-2\ln u_1}\,\cos(2\pi u_2), \qquad
+          z_2 = \sqrt{-2\ln u_1}\,\sin(2\pi u_2),
+        \]
+        which Exercise~\ref{exr:ch08-boxmuller} derives with the
+        change-of-variables formula of Chapter~\ref{ch:02}.
+\end{itemize}
+
+This style of sampling, ``draw something simple, then push it through a
+function'', will return at the end of the chapter as the
+reparameterization trick, and it's the whole idea behind generative models
+that turn random noise into images (\seevol{10}{Chapters 1--6}).
+
+\begin{pitfall}
+Transformations and inverse CDFs need a distribution that we understand
+completely: we must know its normalizing constant and be able to invert or
+construct it. The distributions we most want to sample in machine learning,
+posteriors $p(\bm\theta \given \mathcal{D}) \propto p(\mathcal{D} \given
+\bm\theta)\,p(\bm\theta)$, are the opposite. We can evaluate them up to an
+unknown constant at any point we like, and that is all
+(Section~\ref{sec:ch05-evidence}). It's tempting to think that a formula for
+the density is all a sampler needs. It isn't, and the remaining methods of
+this chapter exist precisely to sample from densities known only up to a
+constant.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Rejection sampling: darts under a curve}\label{sec:ch08-rejection}
+
+The dart experiment that estimated $\pi$ contains a second idea, hiding in
+plain sight. The darts that landed inside the quarter circle were uniformly
+spread over the quarter circle. Throwing darts uniformly at a big, easy shape
+and keeping only the ones that land inside a small, awkward shape gives
+uniform samples from the awkward shape. Rejection sampling applies this to
+the region under a density curve.
+
+Suppose we want samples from a density $p(x) = \tilde p(x)/Z$, where we
+can evaluate the unnormalized $\tilde p$ but don't know $Z = \int \tilde
+p(x)\,dx$. Figure~\ref{fig:ch08-rejection}a shows such a $\tilde p$ with
+two bumps. Pick a \emph{proposal} distribution $q$ that we \emph{can}
+sample from (here a broad Gaussian), and a constant $M$ large enough that
+the curve $M q(x)$ lies above $\tilde p(x)$ everywhere. This curve is
+called the \emph{envelope}. Now throw darts uniformly under the envelope,
+and keep those that land under $\tilde p$.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_rejection.pdf}
+  \caption{Rejection sampling. (a) Each dart picks $x$ from the proposal
+  $q$ (a Gaussian with standard deviation $1.8$), then a height uniformly
+  between $0$ and the envelope $M q(x)$. Darts under the unnormalized target
+  $\tilde p$ (green) are kept; the rest (grey) are thrown away. Notice that
+  the envelope touches the target near $x = 2$: $M$ is as small as it can
+  be. (b) The $x$-values of the accepted darts from a longer run, against
+  the normalized target $\tilde p/Z$. The histogram matches, even though
+  $Z$ was never computed.}
+  \label{fig:ch08-rejection}
+\end{widefigure}
+
+\begin{definition}{Rejection sampling}{ch08-rejection}
+Let $\tilde p(x) \geq 0$ be an unnormalized target, $q$ a proposal density
+we can sample from, and $M$ a constant with $M q(x) \geq \tilde p(x)$ for
+all $x$. Repeat until a sample is accepted:
+\begin{enumerate}
+  \item draw $x \sim q$;
+  \item draw $u$ uniform on $[0, M q(x)]$;
+  \item if $u \leq \tilde p(x)$, accept and return $x$; otherwise reject and
+        start again.
+\end{enumerate}
+\end{definition}
+
+\subsection{Why it works}
+
+The proof has two steps, both about darts.
+
+\emph{Step 1: the pair $(x, u)$ is uniform under the envelope.} The pair
+has joint density $q(x)$ (for $x$) times $1/(Mq(x))$ (for $u$, uniform on
+an interval of length $Mq(x)$), which is $1/M$, a constant, everywhere
+under the envelope. A constant density over a region is what ``uniform
+over the region'' means.
+
+\emph{Step 2: keeping the darts under $\tilde p$ leaves them uniform
+under $\tilde p$, and a uniform point under a curve has its $x$ distributed
+in proportion to the curve's height.} The first half holds because
+throwing away the points outside a subregion doesn't change the relative
+chances of the points inside it. For the second half, slice the region
+under $\tilde p$ into thin vertical strips of width $dx$. The strip at $x$
+has area $\tilde p(x)\,dx$, out of a total area of $Z$, so a uniform point
+lands in it with probability $\tilde p(x)\,dx/Z = p(x)\,dx$. That is the
+statement that the accepted $x$ has density $p$.
+
+The same picture tells us the cost. Each dart is accepted with probability
+equal to the fraction of the envelope's area that lies under $\tilde p$:
+\begin{equation}\label{eq:ch08-accept}
+  P(\text{accept}) = \frac{\text{area under } \tilde p}{\text{area under } Mq}
+  = \frac{Z}{M},
+\end{equation}
+since $q$ integrates to 1. For the target in Figure~\ref{fig:ch08-rejection},
+$Z/M \approx 0.40$, and indeed 287 of the 700 darts in panel (a) were
+accepted. A tight envelope wastes few darts; a loose one wastes many.
+
+\begin{whybox}{We don't know $Z$. Why doesn't rejection sampling need it?}
+Because a constant factor in the target only changes \emph{how many} darts
+we accept, never \emph{where} the accepted ones are. Doubling $\tilde p$
+doubles the height of the curve at every $x$, which doubles every strip's
+area and leaves their \emph{proportions} unchanged; the accepted $x$-values
+have the same distribution. (We'd need a bigger $M$ to keep the envelope on
+top, which changes the acceptance rate $Z/M$, but not the shape of the
+output.) The algorithm only ever compares $u$ with $\tilde p(x)$ at a
+point, which needs no integral at all. This is the first appearance of a
+theme that runs through the rest of the chapter: methods that need only
+\emph{ratios} or \emph{comparisons} of densities can ignore the normalizing
+constant, and that is exactly what makes them usable on Bayesian
+posteriors.
+\end{whybox}
+
+Here is a case small enough to work through by hand.
+
+\begin{example}{Sampling a Beta(2, 5) with uniform darts}{ch08-beta}
+The density of $\mathrm{Beta}(2, 5)$ is proportional to $\tilde p(x) =
+x(1 - x)^4$ on $[0, 1]$ (Chapter~\ref{ch:03}). Use the uniform proposal
+$q(x) = 1$ on $[0, 1]$. The smallest valid $M$ is the maximum of $\tilde
+p$. Setting the derivative to zero,
+\[
+  \tilde p'(x) = (1 - x)^4 - 4x(1 - x)^3 = (1 - x)^3(1 - 5x) = 0
+  \quad\Rightarrow\quad x = \tfrac15,
+\]
+so $M = \tilde p(\tfrac15) = \tfrac15 \cdot (\tfrac45)^4 = 0.08192$. The
+normalizing constant is $Z = \int_0^1 x(1 - x)^4\,dx = B(2, 5) = \frac{1!\,4!}{6!}
+= \frac{1}{30}$, so the acceptance rate is $Z/M = (1/30)/0.08192 \approx
+0.41$. On average we throw $1/0.41 \approx 2.5$ darts per sample.
+Exercise~\ref{exr:ch08-rejection} finds a proposal that does better.
+\end{example}
+
+\subsection{The curse of dimension, again}
+
+\marginfig{ch08_rejection_dim.pdf}{Rejection sampling's acceptance rate for
+a $d$-dimensional standard Gaussian target with a proposal only 10\%
+wider in every direction. The line is the exact rate $1.1^{-d}$; circles
+are simulated.}%
+Rejection sampling is exact and simple, and in one or two dimensions it is
+often the best tool available. In high dimensions it collapses. Suppose the
+target is a standard Gaussian in $d$ dimensions and the proposal is a
+Gaussian whose standard deviation is $1.1$ in every direction, only 10\%
+too wide. In one dimension the ratio $p(x)/q(x) = 1.1\,e^{-x^2(1 -
+1/1.1^2)/2}$ is largest at $x = 0$, where it equals $1.1$, so $M = 1.1$; in
+$d$ dimensions the densities are products over coordinates, so $M =
+1.1^d$, and the acceptance rate is $1.1^{-d}$. For $d = 100$ that's $7
+\times 10^{-5}$; for $d = 1000$, about $10^{-42}$ (the margin figure shows
+the decay). A slightly-too-wide proposal is a tiny error in each direction,
+but the waste compounds multiplicatively across directions. And this was
+the friendly case, with a proposal of exactly the right shape.
+
+The lesson is general: methods that throw independent darts at the whole
+space must aim them well, and in high dimensions aiming well is about as
+hard as the original problem. We'll meet two responses. Importance sampling
+keeps every dart but weights it. Markov chain Monte Carlo stops throwing
+independent darts altogether and takes a walk instead.
+
+% ------------------------------------------------------------
+\section{Importance sampling: keep every dart, but weight it}\label{sec:ch08-importance}
+
+Rejection sampling throws away most of its work. Importance sampling
+doesn't throw anything away. Instead of accepting or rejecting a sample
+drawn from the wrong distribution, it keeps the sample and corrects for the
+mistake with a weight. It's also the natural tool for a problem where plain
+Monte Carlo fails embarrassingly: estimating the probability of a rare
+event.
+
+\subsection{A rare event}
+
+Suppose a quantity $X$ is standard Gaussian, and we care about the
+probability that it exceeds 4, perhaps because $X$ measures the load on a
+bridge or the loss on a portfolio, and ``above 4'' means disaster. The
+exact answer, from tables of the Gaussian CDF, is $P(X > 4) \approx 3.17
+\times 10^{-5}$, about one in 31,600. Plain Monte Carlo draws $N$ values
+from $\mathcal{N}(0, 1)$ and counts the fraction above 4. With $N = 10{,}000$
+we expect about $0.3$ hits, so most runs see none at all and report a
+probability of exactly zero. Figure~\ref{fig:ch08-importance}b shows 2000
+such runs: in 72\% of them, nothing happened.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_importance.pdf}
+  \caption{Importance sampling. (a) To estimate the tiny probability that a
+  standard Gaussian $p$ exceeds 4, draw instead from the proposal $q =
+  \mathcal{N}(4, 1)$, which puts half its samples in the rare region. (b)
+  2000 repetitions with $N = 10{,}000$ samples each. Plain Monte Carlo
+  (grey) can only report multiples of $10^{-4}$ and usually reports zero;
+  importance sampling (green) lands within about 8\% of the truth (dotted)
+  every time. (c) A warning: estimating $\E_p[X^2] = 1$ with a proposal
+  narrower than $p$. Notice that the coral runs look as if they are
+  settling down, but below the truth, and then jump when a rare sample
+  with an enormous weight arrives. With a proposal wider than $p$ (blue)
+  all is well.}
+  \label{fig:ch08-importance}
+\end{widefigure}
+
+The problem is that $p = \mathcal{N}(0, 1)$ almost never visits the region
+we care about. So let's sample from a distribution that does, such as
+$q = \mathcal{N}(4, 1)$, centred right on the danger zone
+(Figure~\ref{fig:ch08-importance}a), and fix up the answer afterwards.
+
+\subsection{The identity}
+
+The fix-up is one line of algebra, and it's worth seeing in general,
+because nothing in it is specific to Gaussians or rare events. All we need
+is a proposal density $q$ that we can sample from and that doesn't rule out
+anything that matters: $q(\vect{x})$ must be positive wherever
+$f(\vect{x})p(\vect{x})$ is nonzero. (Otherwise some region that
+contributes to the answer would never be sampled at all, and no weighting
+could recover its contribution.) Then multiply and divide by $q$ inside the
+integral:
+\begin{align}
+  \E_p[f(\vect{x})] &= \int f(\vect{x})\,p(\vect{x})\,d\vect{x}
+  = \int f(\vect{x})\,\frac{p(\vect{x})}{q(\vect{x})}\,q(\vect{x})\,d\vect{x}
+  \notag\\
+  &= \E_q\big[f(\vect{x})\,w(\vect{x})\big],
+  \qquad\text{where } w(\vect{x}) = \frac{p(\vect{x})}{q(\vect{x})} .
+  \label{eq:ch08-is}
+\end{align}
+The right-hand side is an expectation under $q$, so plain Monte Carlo with
+samples from $q$ estimates it:
+\begin{equation}\label{eq:ch08-is-est}
+  \hat\mu_N^{\text{IS}} = \frac1N\sum_{n=1}^N f(\vect{x}_n)\,w(\vect{x}_n),
+  \qquad \vect{x}_n \sim q .
+\end{equation}
+The \emph{importance weight} $w(\vect{x})$ is the correction. Where $q$
+over-samples relative to $p$ ($q > p$), each sample counts for less than
+one; where $q$ under-samples, each counts for more. By
+Theorem~\ref{thm:ch08-mc-var}, applied to the function $fw$ under $q$, the
+estimator is unbiased for \emph{every} valid proposal, and its variance is
+$\Var_q(fw)/N$.
+
+For the rare event, $f(x) = 1$ if $x > 4$ and $0$ otherwise, and the weight
+is a ratio of two Gaussian densities with the same width, so the
+$\sqrt{2\pi}$'s cancel:
+\[
+  w(x) = \frac{e^{-x^2/2}}{e^{-(x - 4)^2/2}} = e^{-x^2/2 + (x^2 - 8x + 16)/2}
+  = e^{8 - 4x} .
+\]
+A sample at $x = 4.5$, a typical hit, gets weight $e^{-10} \approx 4.5
+\times 10^{-5}$: one sample from $q$ in that spot stands in for a tiny
+fraction of a sample from $p$. Panel (b) shows the result. Every one of the
+2000 importance-sampling runs lands between $2.95$ and $3.43 \times 10^{-5}$.
+
+\begin{example}{How much did importance sampling buy?}{ch08-rare}
+Compare variances per sample. Plain Monte Carlo averages a Bernoulli
+variable with success probability $P = 3.17 \times 10^{-5}$, whose variance
+is $P(1 - P) \approx 3.17 \times 10^{-5}$. Its standard deviation, $5.6
+\times 10^{-3}$, is about 178 times $P$ itself. For importance sampling we
+need $\Var_q(fw) = \E_q[f^2w^2] - P^2$. Since $f^2 = f$ and $q\,w^2 = p\,w$,
+\begin{align*}
+  \E_q[f^2w^2] &= \int_4^\infty w(x)^2\,q(x)\,dx = \int_4^\infty w(x)\,p(x)\,dx \\
+  &= \int_4^\infty e^{8 - 4x}\,\frac{e^{-x^2/2}}{\sqrt{2\pi}}\,dx
+  \approx 4.53 \times 10^{-9}
+\end{align*}
+(evaluated numerically), so $\Var_q(fw) \approx 4.53 \times 10^{-9} - (3.17
+\times 10^{-5})^2 \approx 4.52 \times 10^{-9}$, a standard deviation of $6.7
+\times 10^{-5}$, about $2.1$ times $P$. The ratio of variances is about
+$7000$: to match one importance-sampling run, plain Monte Carlo would need
+7000 times as many samples. With $N = 10{,}000$, the relative error drops from
+about $178/\sqrt{N} = 178\%$ to $2.1/\sqrt{N} = 2.1\%$.
+\end{example}
+
+\subsection{Choosing the proposal}
+
+The variance of the importance-sampling estimator is
+\begin{equation}\label{eq:ch08-is-var}
+  \Var_q(fw) = \E_q[f^2w^2] - \mu^2
+  = \int \frac{f(\vect{x})^2\,p(\vect{x})^2}{q(\vect{x})}\,d\vect{x} - \mu^2,
+\end{equation}
+using $q w^2 = p^2/q$. Everything about choosing $q$ is in the fraction
+$f^2p^2/q$. Wherever $|f|p$ is large, $q$ had better not be small, or the
+integrand explodes. In fact the best possible choice makes $q$ exactly
+proportional to $|f|p$, and when $f \geq 0$ that choice gives zero
+variance (Exercise~\ref{exr:ch08-zero-var}). That ideal is useless in
+practice, because normalizing it requires the very integral we're
+estimating, but it is the right target to aim at: \emph{put your samples
+where $|f|p$ is large}.
+
+\begin{whybox}{If the estimator is unbiased for every proposal, why does the proposal matter so much?}
+Unbiased means right \emph{on average over many runs}. It says nothing
+about how far a single run strays. Look at panel (c) of
+Figure~\ref{fig:ch08-importance}. To estimate $\E_p[X^2]$ for $p =
+\mathcal{N}(0, 1)$ we used $q = \mathcal{N}(0, 0.5^2)$, which is
+\emph{narrower} than $p$. The weight is $w(x) = \tfrac12 e^{3x^2/2}$, which is
+modest near the middle but astronomical in the tails, where $q$ almost never
+goes but $p$ often does. Most of the time no tail sample arrives, the
+weights are smallish, and the running estimate sits below 1 looking
+converged. Occasionally a tail sample does arrive, with a weight in the
+hundreds or thousands, and the estimate jumps. The average over runs \emph{is} right,
+but it is carried by rare, enormous contributions. Here
+Equation~\eqref{eq:ch08-is-var} contains $\int x^4 p^2/q\,dx \propto \int
+x^4 e^{x^2}\,dx = \infty$: the variance is infinite, and no amount of
+sampling makes a single run reliable. The fix is a proposal with
+\emph{heavier} tails than $p$, like the blue $\mathcal{N}(0, 2^2)$, whose
+weights are bounded by 2.
+\end{whybox}
+
+Panel (c) is worth remembering, because the failure it shows is silent.
+An importance-sampling estimate with infinite or huge variance doesn't
+announce itself: it looks stable, and its standard error, computed from the
+same samples, looks small, because the samples that would reveal the
+problem haven't arrived yet. The protection is in the choice of proposal:
+make sure $q$ has tails at least as heavy as $p$ (or as $|f|p$) in every
+direction. A useful diagnostic is to look at the weights themselves: if one
+or two of them account for most of their total, distrust the estimate.
+
+\subsection{When $p$ is known only up to a constant}
+
+If $p = \tilde p/Z$ with $Z$ unknown, we can't compute $w = p/q$, but we can
+compute the unnormalized weight $\tilde w = \tilde p/q = Zw$. Applying
+Equation~\eqref{eq:ch08-is} with $f = 1$ shows that $\E_q[\tilde w] = Z\,\E_q[w] =
+Z\int p\,d\vect{x} = Z$, so the average of the $\tilde w_n$ estimates $Z$ itself.
+Dividing one estimate by the other gives the \emph{self-normalized}
+importance sampler
+\begin{equation}\label{eq:ch08-snis}
+  \hat\mu_N^{\text{SN}} = \frac{\sum_n \tilde w_n f(\vect{x}_n)}{\sum_n \tilde w_n},
+  \qquad \tilde w_n = \frac{\tilde p(\vect{x}_n)}{q(\vect{x}_n)},
+\end{equation}
+a weighted average with weights summing to one, in which $Z$ cancels. It is
+slightly biased for finite $N$ (a ratio of unbiased estimates isn't unbiased)
+but converges to the right answer as $N \to \infty$. The size of the
+weights also measures how well $q$ matches $p$. The \emph{effective sample
+size} $N_{\text{eff}} = (\sum_n \tilde w_n)^2/\sum_n \tilde w_n^2$ equals $N$
+when all weights are equal and $1$ when a single weight dominates; it's
+roughly the number of samples from $p$ that the weighted sample is worth.
+
+In high dimensions, importance sampling meets the same wall as rejection
+sampling: a proposal slightly mismatched in each of $d$ directions produces
+weights that are products of $d$ factors, and products of many random
+factors are wildly uneven, so the effective sample size collapses.
+Importance sampling shines when the proposal can be made good: in rare-event
+simulation, in low dimensions, and as a correction for small mismatches.
+
+\begin{inpractice}
+Importance weights are everywhere in reinforcement learning, where an agent
+often learns from experience collected by an older version of itself. To
+estimate how well the new policy $\pi_{\text{new}}$ would do using actions
+drawn from the old one, each reward is reweighted by the ratio
+$\pi_{\text{new}}(a \given s)/\pi_{\text{old}}(a \given s)$, which is
+Equation~\eqref{eq:ch08-is} with $p = \pi_{\text{new}}$ and $q =
+\pi_{\text{old}}$. The PPO algorithm used to fine-tune chat assistants
+clips this ratio to a narrow range, a blunt but effective guard against the
+huge-weight problem of panel (c) (\seevol{9}{Chapter 6};
+\seevol{11}{Chapter 4}). The same ratio, under the name ``likelihood
+ratio'', is how rare failure probabilities are estimated for safety-critical
+systems, in the spirit of our bridge example.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Markov chain Monte Carlo: sampling by wandering}\label{sec:ch08-mcmc}
+
+Rejection and importance sampling both throw independent darts at the
+whole space and so must know, in advance, roughly where the probability is.
+In a posterior over a million neural-network weights, nobody knows that.
+Markov chain Monte Carlo (MCMC) takes a different approach, the way you
+might explore a dark, unfamiliar city: instead of being dropped at random
+locations, you walk, one step at a time, preferring to step towards busier
+streets. Each sample is a small random modification of the previous one.
+The samples are no longer independent, but the walk can find its own way
+to where the probability is, and once there, it can be designed to spend
+time in each region \emph{in proportion to its probability}. Then the
+walker's path is a sample from $p$, and averages along the path are Monte
+Carlo estimates.
+
+\subsection{Random walks that settle down}
+
+A \emph{Markov chain} is a random process $x_0, x_1, x_2, \dots$ in which
+the next state depends only on the current one, through fixed transition
+probabilities $T(y \given x) = P(x_{t+1} = y \given x_t = x)$. You met
+these in \seevol{1}{Chapter 5}, with PageRank's random surfer. Collect the
+transition probabilities in a matrix $\mat{M}$ whose entry in row $y$ and
+column $x$ is $T(y \given x)$, so that each column holds the distribution
+of the next state given the current one, and sums to 1. If the vector
+$\vect{p}_t$ lists the probabilities of each state at time $t$, the law of
+total probability (Chapter~\ref{ch:01}) gives $\vect{p}_{t+1} =
+\mat{M}\vect{p}_t$. A distribution that doesn't change under one more step, $\mat{M}\vect{p}
+= \vect{p}$, or written out entry by entry,
+\begin{equation}\label{eq:ch08-stationary}
+  \sum_x T(y \given x)\,p(x) = p(y) \qquad\text{for every state } y,
+\end{equation}
+is a \emph{stationary distribution}. In Volume 1 we saw that it's an
+eigenvector of $\mat{M}$ with eigenvalue 1, and that when every state can
+reach every other and the chain doesn't cycle with a fixed period,
+$\vect{p}_t$ converges to it from any starting point. The walker
+\emph{forgets where it started}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    st/.style={circle, draw=#1, fill=#1!20, line width=0.9pt, inner sep=0pt,
+               font=\small\sffamily\bfseries, text=#1!60!black},
+    tr/.style={-{Stealth[length=2.1mm]}, line width=0.75pt, black!55, shorten >=1pt, shorten <=1pt},
+    lab/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+  \node[st=lmblue,   minimum size=9.0mm]  (A) at (0, 0) {A};
+  \node[st=lmgold,   minimum size=11.0mm] (B) at (5, 0) {B};
+  \node[st=lmpurple, minimum size=14.2mm] (C) at (2.5, -2.7) {C};
+  \draw[tr] (A) to[bend left=14] node[lab, above] {$\frac12$} (B);
+  \draw[tr] (B) to[bend left=14] node[lab, below] {$\frac13$} (A);
+  \draw[tr] (A) to[bend left=14] node[lab, above right] {$\frac12$} (C);
+  \draw[tr] (C) to[bend left=14] node[lab, below left] {$\frac15$} (A);
+  \draw[tr] (B) to[bend left=14] node[lab, below right] {$\frac12$} (C);
+  \draw[tr] (C) to[bend left=14] node[lab, above left] {$\frac{3}{10}$} (B);
+  \draw[tr] (B) to[out=30, in=-30, looseness=6] node[lab, right] {$\frac16$} (B);
+  \draw[tr] (C) to[out=-60, in=-120, looseness=5] node[lab, below] {$\frac12$} (C);
+  \node[font=\scriptsize, black!60, left=3pt of A] {$p = 0.2$};
+  \node[font=\scriptsize, black!60, above=3pt of B] {$p = 0.3$};
+  \node[font=\scriptsize, black!60, left=4pt of C] {$p = 0.5$};
+\end{tikzpicture}
+\caption{A three-state Markov chain built by the Metropolis algorithm to
+have stationary distribution $p = (0.2, 0.3, 0.5)$; each circle's area is
+proportional to its target probability, and each arrow is labelled with the
+probability of taking it from its tail. Notice that the flows balance in
+every pair: in the long run the walker goes from A to B at rate $0.2 \times
+\frac12 = 0.1$ and from B to A at rate $0.3 \times \frac13 = 0.1$.}
+\label{fig:ch08-chain-diagram}
+\end{figure}
+
+Figure~\ref{fig:ch08-chain-diagram} shows a three-state chain, and
+Figure~\ref{fig:ch08-chain} shows it forgetting. Started at A with
+certainty, its distribution swings to $(0, \frac12, \frac12)$ after one
+step and then oscillates in towards $(0.2, 0.3, 0.5)$, with the error
+shrinking by a factor of 3 at every step. (The factor is the chain's second
+eigenvalue, $-\frac13$, whose minus sign causes the alternating
+overshoot.) Started at B, it arrives at the same place. Panel (b) shows
+the more practical fact: a \emph{single} walker, followed for long enough,
+spends 20\% of its time in A, 30\% in B and 50\% in C. That is a law of
+large numbers for Markov chains, called the \emph{ergodic theorem}: under
+the same conditions that guarantee convergence, averages of $f(x_t)$ along
+one long path converge to $\E_p[f(x)]$.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_chain.pdf}
+  \caption{The chain of Figure~\ref{fig:ch08-chain-diagram} forgets its
+  start. (a) The exact distribution $\mat{M}^t\vect{p}_0$ after $t$ steps,
+  starting from A (solid) or from B (dashed). Notice that both settle on
+  $(0.2, 0.3, 0.5)$ within about five steps. (b) One simulated walker: the
+  fraction of its first $t$ steps spent in each state converges to the same
+  numbers. The inset shows its first forty moves, including the repeats
+  where it stayed put.}
+  \label{fig:ch08-chain}
+\end{widefigure}
+
+In PageRank we were \emph{given} the chain and wanted its stationary
+distribution. MCMC turns the problem around: we're given the distribution
+$p$ and want to \emph{design} a chain that has it as its stationary
+distribution, using only the unnormalized $\tilde p$. Checking
+Equation~\eqref{eq:ch08-stationary} directly involves a sum over all
+states, which is what we can't afford. Fortunately there's a local
+condition that's much easier to arrange.
+
+\begin{intuition}
+Picture a large crowd of walkers, all following the same chain
+independently, spread over the states in proportion to $p$. Think of the
+states as towns and the walkers as people moving between them each day.
+The crowd's distribution stays the same if every town gains as many people
+as it loses each day. A strong way to guarantee that is to balance the
+traffic on every road separately: the number of people going from town $x$
+to town $y$ equals the number coming back from $y$ to $x$. If every road
+carries equal traffic both ways, no town can gain or lose anyone. This
+road-by-road balance is \emph{detailed balance}, and it involves only two
+states at a time.
+\end{intuition}
+
+In symbols: if the crowd is spread according to $p$, the traffic from $x$
+to $y$ each day is the fraction of walkers at $x$, which is $p(x)$, times
+the probability that each of them moves to $y$, which is $T(y \given x)$.
+
+\begin{theorem}{Detailed balance implies stationarity}{ch08-db}
+If a distribution $p$ and a chain with transition probabilities $T$ satisfy
+\begin{equation}\label{eq:ch08-db}
+  p(x)\,T(y \given x) = p(y)\,T(x \given y) \qquad\text{for all states } x, y,
+\end{equation}
+then $p$ is a stationary distribution of the chain.
+\end{theorem}
+
+\begin{proof}
+Sum both sides of Equation~\eqref{eq:ch08-db} over $x$, for a fixed $y$:
+\[
+  \sum_x p(x)\,T(y \given x) = \sum_x p(y)\,T(x \given y)
+  = p(y) \sum_x T(x \given y) = p(y),
+\]
+because the walker must go \emph{somewhere} from $y$, so $\sum_x T(x \given
+y) = 1$. The left side is the probability of being at $y$ after one step
+when the current state has distribution $p$, so this is
+Equation~\eqref{eq:ch08-stationary}. (For continuous states, replace the
+sums by integrals.)
+\end{proof}
+
+\subsection{The Metropolis algorithm}
+
+Here is a recipe that satisfies detailed balance for any target. From the
+current state $x$, propose a move to a nearby state $y$, drawn from a
+\emph{symmetric} proposal distribution $g(y \given x)$, one for which
+proposing $x \to y$ is exactly as likely as proposing $y \to x$. A
+Gaussian step, $y = x + s\,\varepsilon$ with $\varepsilon \sim
+\mathcal{N}(\vect{0}, \mat{I})$ and step size $s$, is the standard choice.
+Then decide whether to take the step: uphill moves, to more probable
+states, are always taken, and downhill moves are taken only sometimes.
+
+\begin{definition}{The Metropolis algorithm}{ch08-metropolis}
+Given an unnormalized target $\tilde p$, a symmetric proposal $g$ and a
+starting state $x_0$, for $t = 0, 1, 2, \dots$:
+\begin{enumerate}
+  \item propose $y \sim g(\cdot \given x_t)$;
+  \item compute the acceptance probability
+        $\displaystyle \alpha = \min\!\Big(1, \frac{\tilde p(y)}{\tilde p(x_t)}\Big)$;
+  \item with probability $\alpha$ \emph{accept}, setting $x_{t+1} = y$;
+        otherwise \emph{reject}, setting $x_{t+1} = x_t$.
+\end{enumerate}
+The sequence $x_0, x_1, x_2, \dots$ is the chain; every $x_{t}$, including
+repeats, is recorded as a sample.
+\end{definition}
+
+Notice that $\tilde p$ appears only as a ratio, so the unknown $Z$ cancels:
+$\tilde p(y)/\tilde p(x) = p(y)/p(x)$. A walker at the summit of a
+posterior happily wanders down into the foothills, but the further down a
+proposed step goes, the less likely it is to be accepted, in exactly the
+right proportion.
+
+\emph{Why detailed balance holds.} Take two different states $x \neq y$.
+To move from $x$ to $y$ the walker must propose $y$ and then accept it, so
+$T(y \given x) = g(y \given x)\,\min(1, p(y)/p(x))$. Multiplying by
+$p(x)$, and moving $p(x)$ inside the minimum,
+\[
+  p(x)\,T(y \given x) = g(y \given x)\,\min\big(p(x),\, p(y)\big).
+\]
+The right side is symmetric in $x$ and $y$: the minimum doesn't care about
+order, and $g(y \given x) = g(x \given y)$ by assumption. So swapping the
+roles of $x$ and $y$ gives the same number, which is
+Equation~\eqref{eq:ch08-db}. (For $x = y$ there is nothing to check.) By
+Theorem~\ref{thm:ch08-db}, $p$ is stationary.
+
+\begin{example}{Building the three-state chain}{ch08-three}
+Target $p = (0.2, 0.3, 0.5)$ on states A, B, C. Proposal: from any state,
+propose one of the two others with probability $\frac12$ each (symmetric).
+From A, both B and C are uphill, so both are always accepted:
+$T(\mathrm{B} \given \mathrm{A}) = T(\mathrm{C} \given \mathrm{A}) =
+\frac12$, and $T(\mathrm{A} \given \mathrm{A}) = 0$. From B, a move to A
+is downhill and accepted with probability $0.2/0.3 = \frac23$, so
+$T(\mathrm{A} \given \mathrm{B}) = \frac12 \cdot \frac23 = \frac13$; the
+uphill move to C gives $T(\mathrm{C} \given \mathrm{B}) = \frac12$; the
+remaining $\frac16$ is the chance of staying put after a rejection. From C
+both moves are downhill: $T(\mathrm{A} \given \mathrm{C}) = \frac12 \cdot
+\frac{0.2}{0.5} = \frac15$ and $T(\mathrm{B} \given \mathrm{C}) = \frac12
+\cdot \frac{0.3}{0.5} = \frac{3}{10}$, leaving $\frac12$ to stay. With
+columns for the current state,
+\[
+  \mat{M} = \begin{pmatrix} 0 & \frac13 & \frac15 \\[2pt]
+  \frac12 & \frac16 & \frac{3}{10} \\[2pt]
+  \frac12 & \frac12 & \frac12 \end{pmatrix},
+  \qquad
+  \mat{M}\begin{pmatrix} 0.2 \\ 0.3 \\ 0.5 \end{pmatrix}
+  = \begin{pmatrix} 0 + 0.1 + 0.1 \\ 0.1 + 0.05 + 0.15 \\ 0.1 + 0.15 + 0.25 \end{pmatrix}
+  = \begin{pmatrix} 0.2 \\ 0.3 \\ 0.5 \end{pmatrix}. \checkmark
+\]
+The traffic on each road balances: $0.2 \cdot \frac12 = 0.3 \cdot \frac13$
+for A--B, $0.2 \cdot \frac12 = 0.5 \cdot \frac15$ for A--C, and $0.3
+\cdot \frac12 = 0.5 \cdot \frac{3}{10}$ for B--C. This is the chain of
+Figures~\ref{fig:ch08-chain-diagram} and~\ref{fig:ch08-chain}.
+\end{example}
+
+For a continuous target the algorithm is just as short. Here it is in
+NumPy, working with $\log\tilde p$ rather than $\tilde p$, because the
+densities of realistic models are products of many small numbers that
+would underflow to zero (comparing $\log u < \log\tilde p(y) - \log\tilde
+p(x)$ is the same test as $u < \tilde p(y)/\tilde p(x)$).
+
+\begin{lstlisting}
+import numpy as np
+
+def metropolis(log_p, x0, step, n_steps, rng):
+    """Random-walk Metropolis (log_p up to a const)."""
+    x, lp = x0, log_p(x0)
+    samples, accepted = np.empty(n_steps), 0
+    for t in range(n_steps):
+        y = x + step * rng.standard_normal()  # symmetric
+        lq = log_p(y)
+        # accept with probability min(1, p(y)/p(x))
+        if np.log(rng.random()) < lq - lp:
+            x, lp = y, lq
+            accepted += 1
+        samples[t] = x       # if rejected, x repeats
+    return samples, accepted / n_steps
+
+# the unnormalized two-bump target of Section 8.3
+log_p = lambda x: np.logaddexp(
+    np.log(0.6) - (x + 1.2)**2 / 0.405,
+    -(x - 1.3)**2 / 0.98)
+rng = np.random.default_rng(0)
+xs, rate = metropolis(log_p, 4.0, 1.5, 50_000, rng)
+print(f"acceptance {rate:.2f}, "
+      f"mean {xs[1000:].mean():.3f}")
+\end{lstlisting}
+
+It prints an acceptance rate of $0.56$ and a mean of $0.607$; the exact
+mean of the normalized target, a weighted average of the two bumps'
+centres, is $0.604$.
+
+\begin{whybox}{When a proposal is rejected, why record the old point again, instead of trying until something is accepted?}
+Because the repeats are how the chain says ``this place is important''.
+Think of a walker at the peak of $p$: almost every proposal from there goes
+downhill and many are rejected, so the walker records the peak several
+times before leaving. A walker in the low tail accepts nearly every
+proposal (most go uphill) and records each tail point once. Those repeat
+counts are exactly what make the time spent in each region proportional to
+$p$.
+
+If you instead retried until a move was accepted, you would delete the
+repeats at the peaks, and the samples would over-represent the tails. In
+the three-state example, from C you'd always move on (to A with
+probability $\frac{2}{5}$, to B with $\frac35$), and the chain's
+stationary distribution would no longer be $(0.2, 0.3, 0.5)$. The
+mathematical version: $T(x \given x)$, the probability of staying put, is
+part of the transition rule, and the proof of detailed balance relied on the
+remaining $T(y \given x)$ being exactly $g\cdot\min(1, p(y)/p(x))$, with
+the leftover probability assigned to staying.
+\end{whybox}
+
+\subsection{Tuning the walk: step size, burn-in and correlated samples}
+
+The Metropolis algorithm is correct for any step size, but its
+\emph{efficiency} depends enormously on the choice.
+Figure~\ref{fig:ch08-stepsize} runs it on the two-bump target from the
+rejection-sampling section with three step sizes, each for 5000
+iterations, starting from $x_0 = 4$, out in the tail.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_stepsize.pdf}
+  \caption{Random-walk Metropolis on the two-bump target with three step
+  sizes. Top: the trace $x_t$ over 5000 iterations, starting at $x_0 =
+  4$. Bottom: histograms of the samples after iteration 500, against the
+  target (black). Notice that (a) tiny steps are almost always accepted but
+  the walker crawls, visiting each bump in long stretches, so its histogram
+  is badly lopsided; (c) huge steps are almost always rejected, so the
+  trace is a staircase of long flat repeats; (b) a medium step mixes
+  well.}
+  \label{fig:ch08-stepsize}
+\end{widefigure}
+
+With tiny steps (panel a), nearly every proposal is accepted, because a
+tiny step barely changes $p$; but the walker crawls, and in 5000
+iterations it crosses the valley between the bumps only a few times. The
+histogram is lopsided, not because the algorithm is wrong but because the
+chain hasn't run long enough to average out its slow wanderings. With huge
+steps (panel c), most proposals land far out in the tails and are rejected:
+only 10\% are accepted, and the trace is a staircase of repeats. A
+medium step (panel b) accepts about half its proposals, crosses the valley
+constantly, and its histogram matches the target. A common rule of thumb
+is to tune the step size until somewhere between a quarter and a half of
+proposals are accepted.\sidenote{Theory for idealized high-dimensional
+targets suggests an acceptance rate near 23\% is best; in one dimension,
+higher rates (around 40--50\%) do better.}
+
+Two more practical points come out of the traces. First, the starting
+point $x_0 = 4$ was atypical, and the early part of the chain still
+remembers it. It's standard to discard an initial stretch of the chain,
+called \emph{burn-in} or \emph{warm-up}, before averaging; we threw away
+the first 500 iterations. Second, consecutive samples are similar, and
+that has a cost we can measure.
+
+\begin{whybox}{Successive samples from the chain are correlated. Doesn't the law of large numbers need independent samples?}
+The proof in Chapter~\ref{ch:02} used independence, but only to make the
+covariances vanish in the variance of a sum. The ergodic theorem guarantees
+that chain averages still converge to the right answer, and keeping the
+covariances shows what correlation costs. Suppose the chain has reached its
+stationary distribution, $f(x_t)$ has variance $\sigma_f^2$, and the
+correlation between $f(x_t)$ and $f(x_{t+k})$ is $\rho_k$, the
+\emph{autocorrelation at lag $k$}. By the variance-of-a-sum rule of
+Chapter~\ref{ch:02}, the variance of a sum is the sum of all the
+covariances, and there are $N - k$ pairs of samples that are $k$ apart:
+\[
+  \Var\Big(\sum_{t=1}^{N} f(x_t)\Big)
+  = N\sigma_f^2 + 2\sum_{k=1}^{N-1}(N - k)\,\rho_k\sigma_f^2 .
+\]
+Dividing by $N^2$, and assuming $\rho_k$ dies out long before $k$ gets
+near $N$ (so that $(N - k)/N \approx 1$ wherever $\rho_k$ matters),
+\[
+  \Var(\hat\mu_N) \approx \frac{\sigma_f^2}{N}\Big(1 + 2\sum_{k=1}^{\infty}\rho_k\Big)
+  = \frac{\sigma_f^2}{N_{\text{eff}}},
+  \qquad N_{\text{eff}} = \frac{N}{1 + 2\sum_{k \geq 1}\rho_k} .
+\]
+So the average of $N$ correlated samples is as accurate as the average of
+$N_{\text{eff}}$ independent ones. This \emph{effective sample size} is
+what an MCMC run is really worth.
+\end{whybox}
+
+Figure~\ref{fig:ch08-autocorr} shows the autocorrelations of the three
+chains. With step size $0.1$, a sample is still strongly correlated with
+the one 200 steps earlier, and 4500 samples (after burn-in) are worth only
+about $5$ independent ones. With step size $1.5$ the correlation is gone
+within about twenty steps and the same 4500 samples are worth about 530.
+The huge step size sits in between, about 270, because its long runs of
+repeats are perfectly correlated.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch08_autocorr.pdf}
+  \caption{Autocorrelation $\rho_k$ between samples $k$ steps apart, for the
+  three chains of Figure~\ref{fig:ch08-stepsize} (after burn-in), with the
+  effective sample sizes they imply out of 4500 samples. Notice how slowly
+  the tiny-step chain forgets: its effective sample size is only a rough
+  estimate, because even 4500 steps is too short to see its correlation die
+  out.}
+  \label{fig:ch08-autocorr}
+\end{figure}
+
+The real payoff is in more dimensions, where rejection and importance
+sampling give up. Figure~\ref{fig:ch08-metro2d} runs Metropolis, with
+two-dimensional Gaussian steps, on a curved, banana-shaped target. The
+walker starts in a region of tiny probability, climbs into the banana
+within a few dozen steps, and then explores its whole length, including the
+long arms, without ever having been told where the banana is.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_metro2d.pdf}
+  \caption{Metropolis in two dimensions on a banana-shaped target,
+  $\log\tilde p(\vect{x}) = -x_1^2/3.38 - (x_2 - 0.6x_1^2 + 1)^2/0.405$
+  (contours in green), with Gaussian steps of size $0.5$. (a) The first 80 proposals from a poor starting point: accepted
+  moves in black, rejected proposals as coral crosses. Notice that the
+  rejected proposals are mostly those that would have left the banana. (b)
+  Every 12th sample after a burn-in of 2000, from a run of 60,000 steps;
+  about half of all proposals were accepted.}
+  \label{fig:ch08-metro2d}
+\end{widefigure}
+
+One last generalization. If the proposal isn't symmetric (for instance, if
+it deliberately prefers steps in some direction), the acceptance
+probability needs a correction for the imbalance in proposing:
+\begin{equation}\label{eq:ch08-mh}
+  \alpha = \min\!\Big(1,\; \frac{\tilde p(y)\,g(x \given y)}{\tilde p(x)\,g(y \given x)}\Big).
+\end{equation}
+This is the \emph{Metropolis--Hastings} algorithm. Running the same
+detailed-balance check as before,
+\[
+  p(x)\,g(y \given x)\,\alpha = \min\big(p(x)\,g(y \given x),\; p(y)\,g(x \given y)\big),
+\]
+which is again symmetric in $x$ and $y$. When $g$ is symmetric the correction factor is 1
+and we are back to Metropolis.
+
+\subsection{Gibbs sampling: one coordinate at a time}
+
+Sometimes a high-dimensional distribution is hard to sample as a whole, but
+easy to sample \emph{one coordinate at a time}, given all the others. The
+conditionals of a multivariate Gaussian are Gaussian (Chapter~\ref{ch:04});
+in many Bayesian models, conjugacy (Chapter~\ref{ch:03}) makes each
+parameter's conditional a Beta, Gamma or Dirichlet. \emph{Gibbs sampling}
+exploits this. For $\vect{x} = (x_1, \dots, x_D)$, one sweep replaces each
+coordinate in turn by a fresh draw from its conditional given the current
+values of all the others:
+\begin{align*}
+  x_1 &\sim p(x_1 \given x_2, x_3, \dots, x_D), \\
+  x_2 &\sim p(x_2 \given x_1, x_3, \dots, x_D), \\[-4pt]
+  &\;\;\vdots \\[-2pt]
+  x_D &\sim p(x_D \given x_1, x_2, \dots, x_{D-1}) .
+\end{align*}
+There's no proposal to tune and nothing is ever rejected.
+
+\emph{Why it works.} Each single update leaves $p$ unchanged. Suppose
+$\vect{x}$ is currently distributed according to $p$, and we redraw $x_1$.
+The other coordinates, call them $\vect{x}_{-1}$, keep their marginal
+distribution $p(\vect{x}_{-1})$, and the new $x_1$ is drawn from $p(x_1
+\given \vect{x}_{-1})$. So the new joint distribution is
+$p(\vect{x}_{-1})\,p(x_1 \given \vect{x}_{-1}) = p(\vect{x})$, by the
+product rule. If one update preserves $p$, so does a whole sweep.
+(Exercise~\ref{exr:ch08-gibbs} shows that a Gibbs update is a
+Metropolis--Hastings step whose acceptance probability is always exactly 1.)
+
+\begin{example}{Gibbs for a correlated Gaussian}{ch08-gibbs}
+Let $(x_1, x_2)$ be a standard bivariate Gaussian with correlation $\rho$:
+means 0, variances 1, covariance $\rho$. By the conditioning formula of
+Theorem~\ref{thm:ch04-conditional}, with $\Sigma_{ba} = \rho$ and
+$\Sigma_{aa} = \Sigma_{bb} = 1$,
+\[
+  x_1 \given x_2 \sim \mathcal{N}(\rho\,x_2,\; 1 - \rho^2),
+  \qquad
+  x_2 \given x_1 \sim \mathcal{N}(\rho\,x_1,\; 1 - \rho^2) .
+\]
+A sweep is therefore two lines: $x_1 \leftarrow \rho x_2 + \sqrt{1 -
+\rho^2}\,z$, then $x_2 \leftarrow \rho x_1 + \sqrt{1 - \rho^2}\,z'$, with
+fresh standard Gaussians $z, z'$. With $\rho = 0.6$ and a current state of
+$x_2 = 2$, the new $x_1$ is drawn from $\mathcal{N}(1.2, 0.64)$, a
+standard deviation of $0.8$.
+\end{example}
+
+Each Gibbs update moves parallel to a coordinate axis, so the path is a
+staircase (Figure~\ref{fig:ch08-gibbs}). That's fine when the coordinates
+are nearly independent, but when they are strongly correlated the
+conditional standard deviation $\sqrt{1 - \rho^2}$ is tiny ($0.24$ for
+$\rho = 0.97$) and the staircase creeps along the narrow ridge in tiny
+steps. Strong correlation between the coordinates you update separately is
+Gibbs sampling's characteristic weakness.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch08_gibbs.pdf}
+  \caption{Gibbs sampling on a standard bivariate Gaussian (contours at 1,
+  2 and 3 Mahalanobis units), 25 sweeps from the black square. Each
+  half-step moves along one axis. Notice that (a) with moderate correlation
+  the staircase reaches the bulk of the distribution in a couple of sweeps,
+  while (b) with $\rho = 0.97$ the steps are so short that 25 sweeps barely
+  cover the ridge.}
+  \label{fig:ch08-gibbs}
+\end{figure}
+
+\begin{history}{From hard disks to Bayesian statistics (1953--1990)}
+The algorithm of this section first appeared in ``Equation of State
+Calculations by Fast Computing Machines'', published in 1953 in the
+\emph{Journal of Chemical Physics} by Nicholas Metropolis, Arianna
+Rosenbluth, Marshall Rosenbluth, Augusta Teller and Edward Teller. They
+wanted average properties of a system of interacting particles, whose
+distribution over configurations is known only up to a hopeless
+normalizing constant, and they ran their random walk on MANIAC, an early
+computer at Los Alamos. The method carries Metropolis's name as first
+author, though later recollections suggest that the Rosenbluths did much of
+the actual work. In 1970 the statistician W.~Keith Hastings generalized it
+to asymmetric proposals. Gibbs sampling was named by the brothers Stuart and
+Donald Geman in a 1984 paper on restoring noisy images, after the physicist
+Josiah Willard Gibbs, whose distributions they were sampling. For decades
+these methods lived mostly in physics. Then, around 1990, Alan Gelfand and
+Adrian Smith showed statisticians how Gibbs sampling could compute
+posteriors for models that had been out of reach, and Bayesian statistics
+was transformed almost overnight.
+\end{history}
+
+MCMC remains the workhorse of applied Bayesian statistics, and its main
+practical difficulty is not running it but knowing when to trust the
+output.
+
+\begin{inpractice}
+\textbf{Trusting an MCMC run.} A chain that hasn't mixed looks perfectly
+reasonable from the inside: panel (a) of Figure~\ref{fig:ch08-stepsize}
+gives a confident, wrong histogram. Practitioners therefore run several
+chains (often four) from deliberately scattered starting points and check
+that they agree; the standard summary, $\hat R$ (``R-hat''), compares the
+spread between chains with the spread within them, and values close to 1
+are reassuring. They also report effective sample sizes rather than raw
+sample counts, discard warm-up iterations, and look at trace plots. Mature
+tools such as Stan and PyMC automate all of this, using gradient-based
+samplers, so that you write down $\log\tilde p$ for your model and get back
+posterior samples with diagnostics.
+\end{inpractice}
+
+The random-walk proposals of this section scale poorly to thousands of
+dimensions, and the modern descendants use the gradient of $\log \tilde p$
+to propose long, informed moves; Hamiltonian Monte Carlo, which (in an adaptive
+form) is the engine inside Stan, is the best known. Gradient-guided random walks of a related kind,
+called Langevin dynamics, are one way to understand how diffusion models
+generate images (\seevol{10}{Chapter 6}).
+
+\begin{keyidea}
+MCMC builds a random walk whose long-run fraction of time in each region
+is proportional to $p$. Detailed balance, arranged by the Metropolis
+accept/reject rule, guarantees it, and only ratios $\tilde p(y)/\tilde
+p(x)$ are needed, so the normalizing constant never appears. The price is
+correlated samples, measured by the effective sample size.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Gradients of expectations: the reparameterization trick}\label{sec:ch08-reparam}
+
+So far the distribution $p$ has been fixed and we've wanted an expectation
+under it. A different problem arises constantly in modern machine
+learning: the distribution has parameters that we are \emph{learning}, and
+we need the \emph{gradient} of an expectation with respect to those
+parameters. Write the distribution as $q_{\bm\phi}(\vect{x})$, with
+parameters $\bm\phi$, and the objective as
+\begin{equation}\label{eq:ch08-objective}
+  J(\bm\phi) = \E_{\vect{x} \sim q_{\bm\phi}}\big[f(\vect{x})\big]
+  = \int f(\vect{x})\,q_{\bm\phi}(\vect{x})\,d\vect{x} .
+\end{equation}
+A variational autoencoder learns to encode an image as a distribution over
+codes, and its training loss is an expectation over codes sampled from that
+distribution (\seevol{10}{Chapter 2}). A reinforcement-learning agent
+chooses actions from a distribution $\pi_{\bm\phi}(a \given s)$, and wants
+to maximize the expected reward (\seevol{9}{Chapter 6}). In both cases we
+want $\nabla_{\bm\phi}J$ to run gradient descent (\seevol{2}{Chapter 5}), and
+the integral is intractable.
+
+Monte Carlo estimates $J$ easily: sample, evaluate, average. The gradient
+is the trouble. The parameters affect $J$ only through \emph{which}
+$\vect{x}$'s get sampled, and once a sample is drawn it's just a number;
+the sampling step has no derivative to backpropagate through
+(Figure~\ref{fig:ch08-reparam-graph}a). There are two ways out.
+
+\subsection{The score-function estimator}
+
+The first is a trick with logarithms. Move the gradient inside the
+integral (allowed for well-behaved $q$ and $f$), where it acts only on
+$q_{\bm\phi}$ because $f$ doesn't depend on $\bm\phi$. Then use
+$\nabla_{\bm\phi} q_{\bm\phi} = q_{\bm\phi}\,\nabla_{\bm\phi}\log q_{\bm\phi}$,
+which is the chain rule for the logarithm, $\nabla\log q = \nabla q/q$, read
+backwards:
+\begin{align}
+  \nabla_{\bm\phi}J
+  &= \int f(\vect{x})\,\nabla_{\bm\phi}q_{\bm\phi}(\vect{x})\,d\vect{x}
+  = \int f(\vect{x})\,\nabla_{\bm\phi}\log q_{\bm\phi}(\vect{x})\;q_{\bm\phi}(\vect{x})\,d\vect{x}
+  \notag\\
+  &= \E_{q_{\bm\phi}}\big[f(\vect{x})\,\nabla_{\bm\phi}\log q_{\bm\phi}(\vect{x})\big].
+  \label{eq:ch08-score}
+\end{align}
+The gradient is again an expectation under $q_{\bm\phi}$, so Monte Carlo
+applies: sample $\vect{x}_n \sim q_{\bm\phi}$ and average $f(\vect{x}_n)\,
+\nabla_{\bm\phi}\log q_{\bm\phi}(\vect{x}_n)$. The factor
+$\nabla_{\bm\phi}\log q_{\bm\phi}$ is the \emph{score} of
+Chapter~\ref{ch:06}, so this is called the \emph{score-function
+estimator}; in reinforcement learning it's the heart of the REINFORCE
+algorithm. Its great virtue is generality: it needs $f$ only as a black box
+(no derivative of $f$), and it works for discrete $\vect{x}$ too. Its
+weakness is variance. It nudges $\bm\phi$ to make each sample more or less
+likely according to $f$'s value, but it never uses \emph{how} $f$ changes
+near the sample.
+
+\subsection{Moving the randomness out of the way}
+
+The second way out uses the ``push simple noise through a function'' idea
+of Section~\ref{sec:ch08-transform}. A sample from $\mathcal{N}(\mu,
+\sigma^2)$ can be made as
+\begin{equation}\label{eq:ch08-reparam}
+  x = \mu + \sigma\,\varepsilon, \qquad \varepsilon \sim \mathcal{N}(0, 1) .
+\end{equation}
+All the randomness now lives in $\varepsilon$, whose distribution doesn't
+depend on the parameters, and $x$ is an ordinary differentiable function
+of $\mu$, $\sigma$ and $\varepsilon$. So the expectation over $x$ can be
+rewritten as an expectation over $\varepsilon$, and the gradient can move
+inside, where the chain rule (\seevol{2}{Chapter 3}) handles it:
+\begin{equation}\label{eq:ch08-reparam-grad}
+\begin{aligned}
+  \frac{\partial}{\partial\mu}\E\big[f(\mu + \sigma\varepsilon)\big]
+  &= \E\big[f'(\mu + \sigma\varepsilon)\big],\\
+  \frac{\partial}{\partial\sigma}\E\big[f(\mu + \sigma\varepsilon)\big]
+  &= \E\big[f'(\mu + \sigma\varepsilon)\,\varepsilon\big].
+\end{aligned}
+\end{equation}
+Each is estimated by averaging over samples of $\varepsilon$. This is the
+\emph{reparameterization trick}. In general, whenever $\vect{x} =
+g_{\bm\phi}(\bm\varepsilon)$ for a differentiable $g$ and noise
+$\bm\varepsilon$ with a fixed distribution, $\nabla_{\bm\phi}\E[f(\vect{x})] =
+\E[\nabla_{\bm\phi}f(g_{\bm\phi}(\bm\varepsilon))]$; for a multivariate Gaussian,
+$g$ is the stretch-rotate-shift map $\bm\mu + \mat{A}\bm\varepsilon$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    rnd/.style={circle, draw=lmcoral, fill=lmcoral!12, line width=0.8pt,
+                font=\small, inner sep=1.5pt, minimum size=9mm},
+    par/.style={lmnode, minimum width=8mm},
+    fwd/.style={-{Stealth[length=2mm]}, thick, black!60},
+    bwd/.style={-{Stealth[length=2mm]}, thick, accent, dashed}]
+  % (a)
+  \node[font=\small\sffamily, anchor=west] at (-0.6, 1.55) {(a) sampling blocks the gradient};
+  \node[par] (mu1) at (0, 0.6) {$\mu$};
+  \node[par] (s1)  at (0, -0.6) {$\sigma$};
+  \node[rnd] (x1)  at (1.9, 0) {$x$};
+  \node[font=\scriptsize, lmcoral!80!black, below=1pt of x1] {$x \sim \mathcal{N}(\mu, \sigma^2)$};
+  \node[par] (f1)  at (3.7, 0) {$f(x)$};
+  \draw[fwd] (mu1) -- (x1); \draw[fwd] (s1) -- (x1); \draw[fwd] (x1) -- (f1);
+  \draw[bwd] (f1.north) to[bend right=40] ($(x1.north)+(0.15,0.05)$);
+  \draw[bwd, -] (x1.north west) to[bend right=30] ($(mu1.east)+(0.45,0.35)$);
+  \node[text=lmcoral, font=\large\bfseries] at ($(mu1.east)+(0.5,0.38)$) {$\times$};
+  % (b)
+  \begin{scope}[xshift=6.3cm]
+  \node[font=\small\sffamily, anchor=west] at (-0.6, 1.55) {(b) reparameterized};
+  \node[par] (mu2) at (0, 0.6) {$\mu$};
+  \node[par] (s2)  at (0, -0.6) {$\sigma$};
+  \node[rnd] (e2)  at (1.9, -1.35) {$\varepsilon$};
+  \node[font=\scriptsize, lmcoral!80!black, right=1pt of e2] {$\varepsilon \sim \mathcal{N}(0, 1)$};
+  \node[par] (x2)  at (1.9, 0) {$x = \mu + \sigma\varepsilon$};
+  \node[par] (f2)  at (4.2, 0) {$f(x)$};
+  \draw[fwd] (mu2) -- (x2); \draw[fwd] (s2) -- (x2); \draw[fwd] (e2) -- (x2);
+  \draw[fwd] (x2) -- (f2);
+  \draw[bwd] (f2.north) to[bend right=35] (x2.north);
+  \draw[bwd] (x2.north west) to[bend right=25] (mu2.north east);
+  \draw[bwd] (x2.south west) to[bend left=25] (s2.south east);
+  \end{scope}
+\end{tikzpicture}
+\caption{Why sampling needs reparameterizing. Solid arrows: the forward
+computation; dashed green arrows: gradients flowing backwards. (a) When
+$x$ is drawn directly from a distribution with parameters $\mu$ and
+$\sigma$, the random draw has no derivative with respect to them, and the
+backward pass stops. (b) Drawing the noise $\varepsilon$ separately makes
+$x$ a deterministic, differentiable function of $\mu$ and $\sigma$, so
+ordinary backpropagation reaches them. The randomness hasn't gone; it has
+moved to a side input that needs no gradient.}
+\label{fig:ch08-reparam-graph}
+\end{figure}
+
+\begin{example}{Two gradient estimators, one answer}{ch08-reparam}
+Let $f(x) = x^2$ and $x \sim \mathcal{N}(\mu, \sigma^2)$, with $\mu = 1$ and
+$\sigma = 0.5$. Exactly, $J = \E[x^2] = \mu^2 + \sigma^2$ (variance plus
+squared mean), so $\partial J/\partial\mu = 2\mu = 2$ and $\partial
+J/\partial\sigma = 2\sigma = 1$.
+
+\emph{Reparameterization.} With $f'(x) = 2x$, Equation~\eqref{eq:ch08-reparam-grad}
+gives the one-sample estimate $2(\mu + \sigma\varepsilon) = 2 + \varepsilon$ for
+$\partial J/\partial\mu$. Its mean is 2, as it should be, and its variance
+is $\Var(\varepsilon) = 1$. For $\sigma$, the estimate $2(\mu +
+\sigma\varepsilon)\varepsilon$ has mean $2\mu\E[\varepsilon] +
+2\sigma\E[\varepsilon^2] = 2\sigma = 1$. \checkmark
+
+\emph{Score function.} The log-density is $\log q = -(x - \mu)^2/(2\sigma^2)
++ \text{const}$, so its derivative with respect to $\mu$ is $(x -
+\mu)/\sigma^2$, and the one-sample estimate of $\partial J/\partial\mu$ is
+$x^2(x - \mu)/\sigma^2$. Its mean is also 2, but
+Exercise~\ref{exr:ch08-variance} shows that its variance is $\mu^4/\sigma^2 +
+14\mu^2 + 15\sigma^2 = 21.75$, almost 22 times larger.
+\end{example}
+
+Figure~\ref{fig:ch08-reparam-var} shows the difference. Both estimators are
+centred on the true gradient, but half of the single-sample score-function
+estimates have the wrong sign. Both shrink like $1/\sqrt N$ when averaged,
+so the gap never closes: the score-function estimator needs about 22 times
+as many samples for the same accuracy. In bigger problems, with many
+parameters and complicated $f$, the gap is often far larger.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch08_reparam_var.pdf}
+  \caption{Estimating $\partial\E[x^2]/\partial\mu$ for $x \sim
+  \mathcal{N}(1, 0.5^2)$; the true value is 2. (a) Histograms of 200,000
+  one-sample estimates. Notice that the score-function estimates pile up
+  near zero, half of them on the wrong side, with a long right tail that
+  pulls their average back to 2. (b) The standard deviation of the
+  $N$-sample average: lines are the exact values $\sqrt{21.75/N}$ and
+  $\sqrt{1/N}$, circles are simulated.}
+  \label{fig:ch08-reparam-var}
+\end{figure}
+
+\begin{inpractice}
+The reparameterization trick is what made variational autoencoders
+trainable (Kingma and Welling, 2013; independently Rezende, Mohamed and
+Wierstra, 2014): the encoder outputs a mean and a
+standard deviation, a code is sampled as $\bm\mu + \bm\sigma \odot
+\bm\varepsilon$ (with $\odot$ meaning elementwise multiplication), and the
+loss is backpropagated straight through the sample. Deep learning libraries
+build it in: in PyTorch, a distribution's \texttt{rsample()} method draws a
+reparameterized sample that gradients flow through, while
+\texttt{sample()} does not. The trick needs a \emph{continuous} variable
+and a differentiable $f$. A language model choosing a discrete token has no
+$\mu + \sigma\varepsilon$ to differentiate, which is why reinforcement
+learning on discrete actions, including the fine-tuning of chat models,
+relies on score-function estimators made usable by variance-reduction
+tricks (\seevol{9}{Chapter 6}).
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch08-summary}
+
+Monte Carlo replaces an integral with an average over random samples. Its
+error shrinks like $\sigma_f/\sqrt N$ in any dimension, which makes it slow
+for small problems and indispensable for large ones, and it moves all the
+difficulty into one question: how do we draw samples from $p$? When we know
+$p$ completely, we transform uniform numbers through the inverse CDF or
+build samples from simpler ones. When we know $p$ only up to a constant,
+rejection sampling keeps the darts that land under the curve, and
+importance sampling keeps every dart but weights it by $p/q$; both work
+beautifully when the proposal is well aimed and both collapse in high
+dimensions. Markov chain Monte Carlo gives up independence and walks
+instead, using the Metropolis rule (or Gibbs's coordinate-wise updates) to
+make the time spent in each region proportional to $p$, at the cost of
+correlated samples. Finally, when the distribution itself is being learned,
+we can estimate gradients of expectations either with the general but noisy
+score-function estimator or, for continuous variables, by reparameterizing
+the sample as a differentiable function of fixed noise.
+
+\begin{recap}
+\begin{itemize}
+  \item You can write any expectation as a Monte Carlo average, report it
+        with a standard error, and compute how many samples a target
+        accuracy requires.
+  \item You can explain why the Monte Carlo error rate doesn't depend on
+        the dimension, while a grid's cost grows exponentially with it.
+  \item You can sample from a distribution by inverting its CDF, for both
+        continuous and discrete variables, and prove that the method works.
+  \item You can carry out rejection sampling, derive its acceptance rate
+        $Z/M$, and explain why it fails in high dimensions.
+  \item You can derive the importance-sampling identity, compute importance
+        weights, and explain why a proposal with light tails can give
+        infinite variance.
+  \item You can state detailed balance, prove that it implies
+        stationarity, and show that the Metropolis acceptance rule
+        satisfies it without knowing the normalizing constant.
+  \item You can diagnose an MCMC run through acceptance rates, burn-in,
+        autocorrelation and effective sample size, and run Gibbs sampling
+        when the conditionals are easy.
+  \item You can derive the score-function and reparameterization gradient
+        estimators and explain why the second usually has much lower
+        variance.
+\end{itemize}
+\end{recap}
+
+This chapter closes the volume. We began with probability as bookkeeping
+for belief and built, chapter by chapter, the machinery of uncertainty: random
+variables and their summaries, the distributions that keep turning up, the
+Gaussian, Bayes' theorem, likelihoods, information, and now the practical
+art of computing with all of it by sampling. Volume~4 puts this machinery
+to work on the central question of the series: what does it mean for a
+machine to learn from data? You'll see linear regression arise as maximum
+likelihood, classification losses as cross-entropies, regularizers as
+priors, and the EM algorithm as a way of fitting models with hidden
+variables (\seevol{4}{Chapters 1--8}). Every one
+of those methods, at some point, averages over randomness, so the tools of
+this chapter will be along for the whole ride.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \label{exr:ch08-words} \emph{(Explain in words.)} (a) A
+  colleague's Monte Carlo estimate has a standard error of $0.02$, and they
+  need $0.002$. They plan to run ten times as many samples. Will that be
+  enough? (b) A friend running Metropolis notices that the chain often
+  repeats the same value several times in a row, decides this is wasteful,
+  and deletes consecutive duplicates before computing averages. What goes
+  wrong? (c) Why can't the reparameterization trick be used directly when a
+  language model samples a discrete token?
+
+  \item \easy \label{exr:ch08-inverse} Use the inverse-CDF method to find a
+  formula turning a uniform $u \in (0, 1)$ into a sample from (a) the
+  density $p(x) = 3x^2$ on $[0, 1]$; (b) the Cauchy density $p(x) =
+  \frac{1}{\pi(1 + x^2)}$ on $\R$, whose CDF is $F(x) = \frac12 +
+  \frac1\pi\arctan x$. (c) Evaluate both for $u = 0.125$.
+
+  \item \medium \label{exr:ch08-antithetic} \emph{(Monte Carlo accuracy, and
+  a free improvement.)} We estimate $I = \int_0^1 e^x\,dx = e - 1$ as
+  $\E[e^U]$ with $U$ uniform on $(0, 1)$. (a) Compute $\Var(e^U)$ exactly,
+  and find how many samples make two standard errors at most $0.001$. (b)
+  Now use pairs: $Y = \frac12\big(e^U + e^{1 - U}\big)$. Show that $\E[Y] =
+  I$, compute $\Cov(e^U, e^{1-U})$ and hence $\Var(Y)$. (c) Each $Y$ costs
+  two evaluations of $e^x$. Per evaluation, how much better is $Y$ than plain
+  Monte Carlo? Explain in a sentence why pairing $U$ with $1 - U$ helps.
+
+  \item \medium \label{exr:ch08-rejection} \emph{(Rejection sampling.)} (a)
+  Show that the number of proposals needed to get one accepted sample has a
+  geometric distribution, and that its mean is $M/Z$. (b) For the
+  $\mathrm{Beta}(2, 5)$ target of Example~\ref{ex:ch08-beta}, use instead
+  the proposal $q(x) = 4(1 - x)^3$ on $[0, 1]$ (a $\mathrm{Beta}(1, 4)$
+  density, which is easy to sample by inverting its CDF). Find the smallest
+  valid $M$ for the normalized target $p(x) = 30x(1 - x)^4$, and the new
+  acceptance rate. (c) Give the inverse-CDF formula for sampling from $q$.
+
+  \item \medium \label{exr:ch08-zero-var} \emph{(The perfect proposal.)}
+  Let $f(\vect{x}) \geq 0$ and $\mu = \E_p[f] > 0$. (a) Show that $q^\star(\vect{x})
+  = f(\vect{x})p(\vect{x})/\mu$ is a valid density, and that with this
+  proposal every importance-weighted term $f(\vect{x}_n)w(\vect{x}_n)$
+  equals $\mu$ exactly, so the estimator has zero variance. (b) Why is this
+  useless as an algorithm, and what practical advice does it still give?
+  (c) For $f(x) = 1$ when $x > 4$ (and 0 otherwise) and $p = \mathcal{N}(0, 1)$, describe
+  $q^\star$, and explain why $\mathcal{N}(4, 1)$ was a sensible stand-in.
+
+  \item \medium \label{exr:ch08-twostate} \emph{(Metropolis by hand.)} A
+  target on two states has $p(1) = 0.25$, $p(2) = 0.75$. The proposal always
+  proposes the other state. (a) Write down the Metropolis transition matrix
+  $\mat{M}$ (columns for the current state) and check that $\mat{M}\vect{p} =
+  \vect{p}$ and detailed balance. (b) Find the eigenvalues of $\mat{M}$. (c)
+  Starting in state 1, show that the probability of being in state 1 after
+  $t$ steps is $0.25 + 0.75(-\frac13)^t$, and evaluate it for $t = 1, 2, 3$.
+
+  \item \hard \label{exr:ch08-gibbs} \emph{(Gibbs is Metropolis--Hastings.)}
+  Consider updating coordinate $x_1$ of $\vect{x} = (x_1, \vect{x}_{-1})$ by
+  proposing $\vect{y} = (y_1, \vect{x}_{-1})$ with $y_1 \sim p(y_1 \given
+  \vect{x}_{-1})$. Using Equation~\eqref{eq:ch08-mh}, show that the
+  Metropolis--Hastings acceptance probability is exactly 1.
+
+  \item \medium \label{exr:ch08-code} \emph{(Coding.)} The density $p(x)
+  \propto e^{-x^4/4}$ has no standard name and an awkward normalizing
+  constant. (a) Use the Metropolis sampler of Section~\ref{sec:ch08-mcmc}
+  to estimate $\E[x^2]$ under it, discarding a burn-in. (b) Check your
+  answer against the exact value $2\,\Gamma(\frac34)/\Gamma(\frac14)
+  \approx 0.676$ (from \texttt{scipy.special.gamma}), or by numerical
+  integration. (c) Try step sizes $0.1$, $1$ and $10$ and report the
+  acceptance rates.
+
+  \item \hard \label{exr:ch08-variance} \emph{(Why reparameterize?)} With
+  $x = \mu + \sigma\varepsilon$, $\varepsilon \sim \mathcal{N}(0, 1)$ and
+  $f(x) = x^2$, as in Example~\ref{ex:ch08-reparam}: (a) show that the
+  one-sample reparameterization estimate of $\partial J/\partial\mu$ has
+  variance $4\sigma^2$; (b) show that the one-sample score-function estimate
+  $x^2(x - \mu)/\sigma^2$ has variance $\mu^4/\sigma^2 + 14\mu^2 +
+  15\sigma^2$. You may use $\E[\varepsilon^2] = 1$, $\E[\varepsilon^4] = 3$
+  and $\E[\varepsilon^6] = 15$, and that odd powers of $\varepsilon$ have mean
+  zero. (c) What happens to each variance as $\sigma \to 0$? Interpret.
+
+  \item \hard \label{exr:ch08-boxmuller} \emph{(Box--Muller.)} Let $U_1, U_2$
+  be independent uniforms on $(0, 1)$, and set $R = \sqrt{-2\ln U_1}$,
+  $\Theta = 2\pi U_2$, $Z_1 = R\cos\Theta$, $Z_2 = R\sin\Theta$. (a) Use the
+  one-dimensional change-of-variables formula to find the density of $R$,
+  and note the distribution of $\Theta$. (b) Using the polar-coordinates
+  change of variables (whose Jacobian determinant is $r$, so $p_{Z_1, Z_2}(z_1,
+  z_2) = p_{R,\Theta}(r, \theta)/r$), show that $Z_1$ and $Z_2$ are
+  independent standard Gaussians.
+\end{exlist}

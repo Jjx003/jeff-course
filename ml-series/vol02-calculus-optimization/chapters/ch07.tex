@@ -1,0 +1,1410 @@
+% ============================================================
+% Volume 2, Chapter 7 — Noisy Descent: Stochastic Optimization
+% Figures: figures/src/ch07_*.py (matplotlib; shared helpers in ch07_common.py);
+% one TikZ diagram inline (shuffling a dataset into minibatches).
+% Running example: the four-point line fit of Chapters 2, 4 and 5,
+% with per-example losses ell_n(w, b) = (w x_n + b - y_n)^2.
+% Conventions: g-hat for a stochastic gradient estimate; sigma^2 for the
+% total variance of the per-example gradients; B for the batch size.
+% ============================================================
+\chapter{Noisy Descent: Stochastic Optimization}\label{ch:07}
+
+\begin{bridge}
+You can run gradient descent, predict when it converges from the Hessian, and
+speed it up with momentum (Chapter~\ref{ch:05}). Every step so far has used
+the exact gradient. This chapter swaps it for a cheap, noisy estimate built
+from a handful of examples, works out exactly what that noise does, and meets
+the tools that tame it: learning-rate schedules and the adaptive methods
+AdaGrad, RMSProp and Adam. It ends with a surprise: the noise may be doing us
+a favour.
+\end{bridge}
+
+The ImageNet dataset that kicked off the deep-learning boom in 2012 has about
+$1.3$ million training images. Its loss is an average over all of them, so
+its exact gradient is an average too: to take \emph{one} step of gradient
+descent, you'd have to push all $1.3$ million images through the network and
+back. Then you'd take a second step, and do it all again. Large language
+models like the one behind ChatGPT train on far more data still. At that
+price, gradient descent as Chapter~\ref{ch:05} described it is a non-starter.
+
+So everyone cheats. They take a few hundred images at random, compute the
+gradient on just those, step, and grab another few hundred. The gradient is
+wrong every single time. And it works spectacularly well.
+
+Figure~\ref{fig:ch07-hook} shows the cheat in action on a problem small
+enough to compute everything exactly: fitting a linear model with $20$
+weights to $10{,}000$ synthetic examples. The black curve is honest gradient
+descent with a well-chosen learning rate; each of its dots costs a full pass
+through the data. The coral curve takes one example at a time. Measured by
+the work done (the number of single-example gradients computed), the noisy
+method has got closer to the best possible fit after a \emph{tenth} of one
+pass than the honest method gets after ten full passes. That's a hundredfold
+saving.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_hook.pdf}
+  \caption{Noisy steps beat exact ones, measured by the work done. A linear
+  model with $20$ weights is fitted to $10{,}000$ synthetic examples by
+  minimising the mean squared error. The vertical axis is the gap between
+  the current loss and the best possible loss (log scale). Notice the
+  horizontal axis: it counts single-example gradients, so one full-batch step
+  costs $10{,}000$ of them. Notice also that the noisy curves stop improving
+  and jiggle at a floor, and that the floor is lower for the minibatch.}
+  \label{fig:ch07-hook}
+\end{figure}
+
+Look closely, though, and you'll see the price. The noisy curves don't keep
+going down. They hit a floor and jiggle there, while gradient descent, slow
+but steady, eventually sails past them. This chapter is about both halves of
+that picture: why a wrong gradient can be so much better than a right one,
+and what to do about the floor.
+
+% ------------------------------------------------------------
+\section{The loss is an average}\label{sec:ch07-average}
+
+Let's go back to our old friend, the line fit with four data points $(0,
+1)$, $(1, 3)$, $(2, 4)$, $(3, 6)$ and the mean squared error
+\[
+  \mathcal{L}(w, b) = \frac{1}{4}\sum_{n=1}^{4} \bigl(w x_n + b - y_n\bigr)^2 .
+\]
+Each term in that sum belongs to one data point. Give it a name: the
+\emph{per-example loss} $\ell_n(w, b) = (w x_n + b - y_n)^2$ measures how
+badly the line misses point $n$ alone. Then the loss is just the average of
+four per-example losses, $\mathcal{L} = \frac14(\ell_1 + \ell_2 + \ell_3 +
+\ell_4)$.
+
+That shape is not special to line fitting. Almost every loss in machine
+learning is an average over training examples: the spam filter is scored on
+each email, the image classifier on each picture, the language model on each
+next word. So we'll work in general.
+
+\begin{definition}{Empirical risk}{ch07-empirical-risk}
+Let $\mathcal{D} = \{(\vect{x}_n, y_n)\}_{n=1}^N$ be a training set of $N$
+examples, $\bm{\theta} \in \R^D$ the model's parameters, and
+$\ell_n(\bm{\theta})$ the loss of the model on example $n$ (a number). The
+\emph{empirical risk} is the average per-example loss,
+\begin{equation}\label{eq:ch07-risk}
+  \mathcal{L}(\bm{\theta}) = \frac{1}{N}\sum_{n=1}^N \ell_n(\bm{\theta}) .
+\end{equation}
+\end{definition}
+
+The word \emph{risk} is statistics' name for expected loss, and
+\emph{empirical} means ``measured on the data we happen to have''. What we
+really care about is how the model does on data it hasn't seen;
+\seevol{4}{Chapter 1} makes that distinction properly. For this chapter,
+$\mathcal{L}$ is simply the function we minimise.
+
+Because differentiation is linear (the derivative of a sum is the sum of the
+derivatives, Chapter~\ref{ch:01}), the gradient of an average is the average
+of the gradients:
+\begin{equation}\label{eq:ch07-grad-average}
+  \nabla\mathcal{L}(\bm{\theta}) = \frac{1}{N}\sum_{n=1}^N \nabla\ell_n(\bm{\theta}) .
+\end{equation}
+Each $\nabla\ell_n(\bm{\theta})$ is a vector in $\R^D$, the direction in
+which example $n$ alone would like the parameters to go uphill. The full
+gradient is their average. Computing it costs $N$ per-example gradients, and
+that factor of $N$ is the whole problem.
+
+\begin{example}{Four examples, four opinions}{ch07-four-opinions}
+Take line A, $(w, b) = (0, 0)$. By the chain rule, $\nabla\ell_n = 2r_n\,(x_n,
+1)\T$, where $r_n = w x_n + b - y_n$ is the residual (the same calculation as
+in Chapter~\ref{ch:02}, without the averaging). At line A the residuals are
+$-1, -3, -4, -6$, so the four per-example gradients are
+\[
+  \nabla\ell_1 = \begin{pmatrix} 0 \\ -2 \end{pmatrix}\!,\quad
+  \nabla\ell_2 = \begin{pmatrix} -6 \\ -6 \end{pmatrix}\!,\quad
+  \nabla\ell_3 = \begin{pmatrix} -16 \\ -8 \end{pmatrix}\!,\quad
+  \nabla\ell_4 = \begin{pmatrix} -36 \\ -12 \end{pmatrix}\!.
+\]
+Their average is $\frac14(-58, -28)\T = (-14.5, -7)\T$, which is exactly the
+gradient of $\mathcal{L}$ at line A that we found in Chapter~\ref{ch:02}.
+\checkmark\ Notice how different the four vectors are: point 1 barely cares
+about the slope, while point 4, far out at $x = 3$, has more leverage than
+the other three combined.
+\end{example}
+
+Now look at the best line, $(1.6, 1.1)$. Its residuals are $0.1$, $-0.3$, $0.3$
+and $-0.1$, small but not zero, because no straight line passes through all four
+points. The per-example gradients are
+\[
+  (0, 0.2)\T, \quad (-0.6, -0.6)\T, \quad (1.2, 0.6)\T \quad\text{and}\quad (-0.6, -0.2)\T .
+\]
+They add up to zero, as they must at a minimum
+of $\mathcal{L}$, but \emph{none of them is zero}. At the bottom of the
+valley the examples are still arguing; they just cancel each other out. Hold
+on to that fact. It is the root of the floor in Figure~\ref{fig:ch07-hook}.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_per_example.pdf}
+  \caption{Every example pulls towards its own perfect lines. (a) The four
+  points, the current line $(w, b) = (2.4, 0.2)$ (gray) and its residuals.
+  (b) In the parameter plane, the lines of perfect fit for each example
+  ($\ell_n = 0$, coloured), with the contours of $\mathcal{L}$ behind. At the
+  current parameters (black dot), each arrow is the step $-0.15\,\nabla\ell_n$
+  that example $n$ alone would take; the black arrow is their average, the
+  gradient-descent step. Notice that each coloured arrow is perpendicular to
+  its own line: an example only wants to reach \emph{some} line that fits it.
+  (c) Zoom on the dashed square, around the best line (star). The same four
+  arrows, at the same scale, still point in different directions, but now
+  they cancel exactly.}
+  \label{fig:ch07-per-example}
+\end{widefigure}
+
+Figure~\ref{fig:ch07-per-example} draws the argument. A single example can't
+pin down a line: any line through point $n$ fits it perfectly, and in the
+$(w, b)$ plane those lines form a straight line of their own, $w x_n + b =
+y_n$. Example $n$'s gradient points straight away from that line, since
+$\nabla\ell_n = 2r_n(x_n, 1)\T$ is perpendicular to it (the vector $(x_n,
+1)\T$ is the normal of the line $x_n w + b = y_n$, as in \seevol{1}{Chapter 2}).
+Only by averaging all four opinions do we get a single best point.
+
+\begin{intuition}
+Think of training as a tug-of-war with $N$ people pulling on the parameters,
+each towards their own preferred spot. Gradient descent asks every single
+person, every single step, and moves in the average direction. That's fair,
+but if $N$ is a million, it's slow. Stochastic gradient descent asks a
+random handful each step instead. Any one handful can be badly off, but
+nobody is favoured: over many steps, everyone gets heard in proportion to how
+hard they pull.
+\end{intuition}
+
+There's a second reason the cheap estimate works so well, beyond fairness:
+real datasets repeat themselves. Imagine a dataset that is $10$ identical
+copies of the same $1{,}000$ examples. Its full gradient is exactly the
+gradient of one copy, yet it costs ten times as much to compute. Nobody
+builds datasets like that on purpose, but a million photos contain thousands
+of very similar cats, and a web-scale text corpus says ``the cat sat on the
+mat'' in a thousand nearly identical ways. Much of the work in an exact
+gradient is spent confirming what a small sample already said.
+
+% ------------------------------------------------------------
+\section{A gradient from a handful of examples}\label{sec:ch07-estimate}
+
+To talk about a gradient built from randomly chosen examples, we need a
+small amount of probability: just enough to say what ``on average'' means
+when we pick examples at random. \seevol{3}{Chapter 2} develops the general
+theory. Here everything is finite, and every average is an ordinary average.
+
+\subsection{Picking an example at random}
+
+Pick an index $I$ from $\{1, \dots, N\}$ so that every index is equally
+likely, each with probability $1/N$. Anything computed from $I$, like the
+per-example loss $\ell_I(\bm{\theta})$, is then a \emph{random quantity}: its
+value depends on which example we happened to draw.
+
+\begin{definition}{Expectation and variance over a random index}{ch07-expectation}
+If $Z$ depends on a uniformly random index $I \in \{1, \dots, N\}$, taking
+the value $z_n$ when $I = n$, its \emph{expectation} (or mean) is the
+average over all equally likely outcomes,
+\[
+  \E[Z] = \frac{1}{N}\sum_{n=1}^N z_n .
+\]
+If $Z$ depends on several indices $I_1, \dots, I_B$ drawn
+\emph{independently} (each uniform, each drawn without regard to the
+others), then all $N^B$ combinations are equally likely and $\E[Z]$ is the
+average over all of them. For a vector-valued $\vect{Z}$ with mean
+$\bm{\mu} = \E[\vect{Z}]$, the \emph{variance} is the expected squared
+distance from the mean, $\E\bigl[\norm{\vect{Z} - \bm{\mu}}^2\bigr]$, and its
+square root, the \emph{standard deviation}, measures the typical size of the
+deviation, in the same units as $\vect{Z}$.
+\end{definition}
+
+Two facts follow straight from ``expectation is an average''. First,
+\emph{linearity}: $\E[a\vect{Z} + b\vect{W}] = a\,\E[\vect{Z}] +
+b\,\E[\vect{W}]$ for constants $a, b$, because averaging a sum is the same as
+summing the averages. Second, the expectation of a constant is that constant.
+
+\subsection{An honest estimate}
+
+Here is the cheap gradient. Draw one example $I$ at random and use its
+gradient alone,
+\[
+  \hat{\vect{g}} = \nabla\ell_I(\bm{\theta}) .
+\]
+The hat marks an \emph{estimate}. It is a random vector in $\R^D$: draw again
+and you get a different one. But it is not biased in any direction.
+
+\begin{theorem}{The stochastic gradient is unbiased}{ch07-unbiased}
+If $I$ is uniform on $\{1, \dots, N\}$, then $\E\bigl[\nabla\ell_I(\bm{\theta})\bigr]
+= \nabla\mathcal{L}(\bm{\theta})$. The same holds for the minibatch gradient
+\begin{equation}\label{eq:ch07-minibatch}
+  \hat{\vect{g}}_B = \frac{1}{B}\sum_{b=1}^{B} \nabla\ell_{I_b}(\bm{\theta})
+\end{equation}
+built from any $B$ indices $I_1, \dots, I_B$, each uniform on $\{1, \dots,
+N\}$ (drawn independently or not).
+\end{theorem}
+
+\begin{proof}
+By the definition of expectation, $\E[\nabla\ell_I(\bm{\theta})] = \frac1N
+\sum_n \nabla\ell_n(\bm{\theta})$, which is $\nabla\mathcal{L}(\bm{\theta})$
+by \eqref{eq:ch07-grad-average}. For the minibatch, linearity gives
+$\E[\hat{\vect{g}}_B] = \frac1B\sum_b \E[\nabla\ell_{I_b}(\bm{\theta})]$, and
+each of the $B$ terms equals $\nabla\mathcal{L}(\bm{\theta})$ by the first
+part, because each $I_b$ on its own is uniform.
+\end{proof}
+
+``Unbiased'' means right on average. It does not mean right. At line A, a
+single example gives one of the four vectors in
+Example~\ref{ex:ch07-four-opinions}, and none of them is $(-14.5, -7)\T$:
+the estimate is \emph{always} wrong. That should make you uneasy.
+
+\begin{whybox}{If the estimate is wrong almost every time, how can following it work?}
+Because we don't follow it once; we follow it thousands of times, and its
+errors are not all in the same direction. Suppose the learning rate is small,
+so that over the next $m$ steps the parameters hardly move and the true
+gradient stays roughly $\vect{g}$. Each noisy step is then $-\eta(\vect{g} +
+\vect{e}_k)$, where the error $\vect{e}_k$ averages to zero. Add up $m$ of
+them: the signal part is $-m\eta\vect{g}$, which grows in proportion to $m$.
+The error part is $-\eta(\vect{e}_1 + \dots + \vect{e}_m)$, a sum of errors
+pointing every which way; as we're about to prove, its typical length grows
+only like $\sqrt{m}$. After $100$ steps the signal has grown $100$-fold and
+the accumulated error only $10$-fold. A small learning rate turns many
+wrong steps into one nearly right one. That is also the catch: it only works
+if the learning rate is small enough, which is where the floor of
+Figure~\ref{fig:ch07-hook} will come from.
+\end{whybox}
+
+\subsection{Minibatches, shuffling and epochs}
+
+In practice, nobody uses a single example per step, and nobody draws indices
+completely independently. The standard recipe, drawn in
+Figure~\ref{fig:ch07-epochs}, is to shuffle the dataset into a random order,
+cut it into consecutive \emph{minibatches} of $B$ examples (commonly $32$ to
+a few thousand), and take one step per minibatch. One sweep through the whole
+shuffled dataset, $N/B$ steps, is called an \emph{epoch}; then you reshuffle
+and go again. Within an epoch every example is used exactly once, so this is
+sampling \emph{without replacement}. Each minibatch is still an unbiased
+estimate, because each position in a random shuffle is equally likely to hold
+any example, which is all Theorem~\ref{thm:ch07-unbiased} needs.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    ex/.style={draw=white, line width=0.6pt, minimum width=0.62cm, minimum height=0.62cm,
+               font=\footnotesize\sffamily, text=white, inner sep=0pt},
+    lab/.style={font=\small, text=black!70}]
+  \def\cols{{"lmblue","lmcoral","lmgreen","lmpurple","lmgold","lmblue",
+             "lmcoral","lmgreen","lmpurple","lmgold","lmblue","lmcoral"}}
+  % the dataset in its original order
+  \foreach \i in {1,...,12} {
+    \pgfmathparse{\cols[\i-1]}\edef\mycol{\pgfmathresult}
+    \node[ex, fill=\mycol!85] (a\i) at (0.64*\i, 0) {\i};
+  }
+  \node[lab, anchor=east] at (0.15, 0) {dataset};
+  % shuffled order
+  \foreach \j/\i [count=\p] in {7/7,2/2,11/11,5/5,9/9,1/1,12/12,4/4,8/8,3/3,10/10,6/6} {
+    \pgfmathparse{\cols[\i-1]}\edef\mycol{\pgfmathresult}
+    \node[ex, fill=\mycol!85] (s\p) at (0.64*\p, -1.45) {\i};
+  }
+  \node[lab, anchor=east] at (0.15, -1.45) {shuffled};
+  \draw[lmarrow] (4.16, -0.45) -- node[right, lab, font=\footnotesize] {random permutation} (4.16, -1.0);
+  % batches
+  \foreach \b/\first/\last in {1/1/4, 2/5/8, 3/9/12} {
+    \draw[decorate, decoration={brace, amplitude=4pt, mirror}, thick, black!55]
+      ([yshift=-3pt]s\first.south west) -- ([yshift=-3pt]s\last.south east)
+      node[midway, below=5pt, font=\small] (g\b) {$\hat{\vect{g}}_{\b}$};
+  }
+  \foreach \b in {1,2,3} {
+    \node[lmnode, below=0.45cm of g\b, minimum width=1.6cm] (st\b) {step \b};
+    \draw[lmarrow] (g\b) -- (st\b);
+  }
+  \draw[lmarrow] (st1) -- (st2); \draw[lmarrow] (st2) -- (st3);
+  \draw[decorate, decoration={brace, amplitude=5pt}, thick, accent!70!black]
+    ([yshift=4pt]a1.north west) -- ([yshift=4pt]a12.north east)
+    node[midway, above=6pt, font=\small, text=accent!70!black]
+    {one epoch: every example used once, $N/B$ steps};
+\end{tikzpicture}
+\caption{How minibatch SGD walks through a dataset. Here $N = 12$ and $B =
+4$. The examples are shuffled into a random order and cut into consecutive
+minibatches; each minibatch gives one gradient estimate and one step. After
+$N/B = 3$ steps every example has been used once (an epoch), and the data are
+reshuffled for the next epoch. Notice that a step only needs the $B$ examples
+of its own minibatch, so its cost doesn't depend on $N$ at all.}
+\label{fig:ch07-epochs}
+\end{figure}
+
+\subsection{How noisy? Variance and batch size}
+
+Unbiasedness says the estimate is centred on the truth. The next question is
+how far from the truth it typically lands, and how that depends on $B$. The
+natural yardstick is the spread of the per-example gradients themselves. Write
+\[
+  \sigma^2(\bm{\theta}) = \frac{1}{N}\sum_{n=1}^N
+    \bigl\lVert \nabla\ell_n(\bm{\theta}) - \nabla\mathcal{L}(\bm{\theta}) \bigr\rVert^2
+\]
+for the \emph{gradient variance}: the average squared distance of a single
+example's gradient from the full gradient. By
+Definition~\ref{def:ch07-expectation}, it is the variance of a one-example
+estimate. At line A it is $\frac14\bigl(14.5^2 + 5^2 + 8.5^2 + 1^2 + 1.5^2 +
+1^2 + 21.5^2 + 5^2\bigr) = 199.75$, so a one-example estimate typically misses
+by about $\sqrt{199.75} \approx 14.1$, nearly as long as the true gradient
+itself ($\norm{(-14.5, -7)} \approx 16.1$). That's noisy.
+
+\begin{theorem}{Averaging shrinks the variance by $B$}{ch07-variance}
+Let $I_1, \dots, I_B$ be independent and uniform on $\{1, \dots, N\}$. Then the
+minibatch gradient \eqref{eq:ch07-minibatch} satisfies
+\begin{equation}\label{eq:ch07-variance}
+  \E\Bigl[\bigl\lVert \hat{\vect{g}}_B - \nabla\mathcal{L}(\bm{\theta}) \bigr\rVert^2\Bigr]
+  = \frac{\sigma^2(\bm{\theta})}{B} .
+\end{equation}
+The typical error, the square root of this, is $\sigma/\sqrt{B}$.
+\end{theorem}
+
+The strategy of the proof is to write the error as an average of $B$
+deviations, expand the squared length of that average into $B^2$ dot
+products, and show that only the $B$ ``diagonal'' ones survive.
+
+\begin{proof}
+Fix $\bm{\theta}$ and write $\vect{u}_n = \nabla\ell_n - \nabla\mathcal{L}$
+for example $n$'s deviation from the full gradient. By
+\eqref{eq:ch07-grad-average} the deviations sum to zero: $\sum_n \vect{u}_n
+= \vect{0}$. The minibatch error is their average over the batch,
+$\hat{\vect{g}}_B - \nabla\mathcal{L} = \frac1B \sum_b \vect{u}_{I_b}$, so its
+squared length is
+\[
+  \Bigl\lVert \frac1B\sum_{b=1}^B \vect{u}_{I_b}\Bigr\rVert^2
+  = \frac{1}{B^2}\sum_{b=1}^B\sum_{c=1}^B \vect{u}_{I_b}\T\vect{u}_{I_c},
+\]
+using $\norm{\vect{v}}^2 = \vect{v}\T\vect{v}$ and multiplying out the sums.
+Take expectations term by term (linearity). There are two kinds of terms.
+\begin{itemize}
+  \item \emph{Diagonal terms}, $b = c$. Then $\E\bigl[\norm{\vect{u}_{I_b}}^2\bigr]
+  = \frac1N\sum_n \norm{\vect{u}_n}^2 = \sigma^2$, because $I_b$ is uniform.
+  There are $B$ of these.
+  \item \emph{Cross terms}, $b \ne c$. The pair $(I_b, I_c)$ is equally
+  likely to be any of the $N^2$ pairs $(i, j)$, so
+  \[
+    \begin{aligned}
+    \E\bigl[\vect{u}_{I_b}\T\vect{u}_{I_c}\bigr]
+    &= \frac{1}{N^2}\sum_{i=1}^N\sum_{j=1}^N \vect{u}_i\T\vect{u}_j \\
+    &= \Bigl(\frac1N\sum_{i}\vect{u}_i\Bigr)\T\Bigl(\frac1N\sum_{j}\vect{u}_j\Bigr)
+    = \vect{0}\T\vect{0} = 0 .
+    \end{aligned}
+  \]
+  There are $B(B - 1)$ of these, and every one is zero.
+\end{itemize}
+Adding up, $\E\bigl[\norm{\hat{\vect{g}}_B - \nabla\mathcal{L}}^2\bigr] =
+\frac{1}{B^2}\,(B\sigma^2 + 0) = \sigma^2/B$.
+\end{proof}
+
+The cross terms vanish because independent draws don't conspire: knowing
+that one example's deviation points left tells you nothing about the next
+one's, and on average the products cancel. This is the precise version of
+the ``errors grow like $\sqrt m$'' claim in the last Wait, Why box: a sum of
+$m$ independent errors has $m$ times the variance of one, so its typical
+length is $\sqrt m$ times as big.
+
+\begin{example}{Every possible minibatch of two}{ch07-b2}
+At line A, draw $B = 2$ indices independently. There are $4^2 = 16$ equally
+likely ordered pairs, and you can check by listing them all that the average
+squared error of $\hat{\vect{g}}_2$ is $99.875$, exactly $199.75/2$ as
+Theorem~\ref{thm:ch07-variance} predicts. The typical error falls from $14.1$
+to $\sqrt{99.875} \approx 10.0$. If instead the two examples must be
+different (sampling without replacement, as within a shuffled epoch), there
+are $12$ ordered pairs and the average squared error is $66.58$, smaller
+still: you can't draw the same lopsided example twice.
+Exercise~\ref{ex:ch07-without} shows that without replacement the variance
+is $\frac{\sigma^2}{B}\cdot\frac{N - B}{N - 1}$, which here is
+$\frac{199.75}{2}\cdot\frac23 \approx 66.58$. \checkmark
+\end{example}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_noise_cloud.pdf}
+  \caption{Bigger batches, smaller clouds, diminishing returns. A line is
+  fitted to $1{,}000$ synthetic points; at one fixed $(w, b)$ we draw $400$
+  gradient estimates for each batch size. (a) Each dot is one estimate,
+  plotted by its two components; the white circle is the true gradient and
+  the dashed circle has radius $\sigma/\sqrt{B}$. The single-example
+  gradients fan out along the directions $(x_n, 1)\T$, as in
+  Figure~\ref{fig:ch07-per-example}. (b) The root-mean-square error against
+  $B$ on log--log axes. Notice the slope of $-1/2$: every factor of $100$ in
+  batch size buys only a factor of $10$ in accuracy. Without replacement the
+  error dives to zero as $B$ approaches $N$, when the minibatch \emph{is} the
+  dataset.}
+  \label{fig:ch07-noise-cloud}
+\end{widefigure}
+
+Figure~\ref{fig:ch07-noise-cloud} shows the theorem on a bigger dataset. The
+clouds of estimates shrink as $B$ grows and settle around the true gradient,
+but slowly. On log--log axes the error falls on a line of slope $-\frac12$.
+When $B$ is small compared with $N$, it makes no practical difference whether
+we sample with or without replacement; the two only part ways when the batch
+is a sizeable fraction of the whole dataset.
+
+\begin{whybox}{Why does doubling the batch only shrink the noise by $\sqrt2$, not by $2$?}
+Because what adds up is variance, the \emph{squared} error, and we measure
+noise by its square root. Doubling $B$ halves the variance $\sigma^2/B$, which
+divides its square root by $\sqrt2 \approx 1.41$. The deeper reason is the
+proof above: errors of independent examples partly cancel, but only
+partly. If $B$ errors all pointed the same way, their average would be no
+smaller than one of them; if they cancelled perfectly, the average would be
+zero. Random directions sit in between, and ``in between'' works out to
+exactly $1/\sqrt B$. You may have met the same law in opinion polls: to halve
+a poll's margin of error you must quadruple the number of people asked.
+\end{whybox}
+
+This square-root law is the economics of the whole chapter. A minibatch of
+$B$ costs $B$ times as much as a single example but is only $\sqrt B$ times
+more accurate. So, per unit of computation, small batches give more
+information. The cap on how small to go is hardware, not mathematics.
+
+\begin{inpractice}
+A GPU computes the gradients of $256$ examples in barely more time than one,
+because it processes the batch in parallel. So in practice the batch size is
+chosen to fill the hardware: big enough that the GPU isn't idle, typically a
+few dozen to a few thousand examples per device. Beyond that, larger batches
+reduce noise but cost proportionally more time per step. Empirical studies
+(McCandlish and colleagues at OpenAI, 2018, among others) found that each
+task has a rough \emph{critical batch size}: below it, doubling $B$ nearly
+halves the number of steps needed; above it, extra examples per step are
+largely wasted. Section~\ref{sec:ch07-sgd} will show why, and
+\seevol{5}{Chapter 6} and \seevol{12}{Chapter 5} return to batch size
+at scale.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Stochastic gradient descent and the noise floor}\label{sec:ch07-sgd}
+
+We can now state the algorithm that trains essentially every neural network
+in existence.
+
+\begin{definition}{Stochastic gradient descent}{ch07-sgd}
+Given per-example losses $\ell_1, \dots, \ell_N$, a starting point
+$\bm{\theta}_0 \in \R^D$, a batch size $B$ and learning rates $\eta_0,
+\eta_1, \dots > 0$, \emph{stochastic gradient descent} (SGD) repeats, for $k
+= 0, 1, 2, \dots$:
+\begin{enumerate}
+  \item choose a minibatch $\mathcal{B}_k$ of $B$ indices at random (in
+  practice, the next $B$ entries of a shuffled order);
+  \item compute $\hat{\vect{g}}_k = \frac1B\sum_{n \in \mathcal{B}_k}
+  \nabla\ell_n(\bm{\theta}_k)$;
+  \item update $\bm{\theta}_{k+1} = \bm{\theta}_k - \eta_k\,\hat{\vect{g}}_k$.
+\end{enumerate}
+\end{definition}
+
+It's gradient descent with $\nabla\mathcal{L}$ replaced by
+$\hat{\vect{g}}_k$, and with permission for the learning rate to change from
+step to step (we'll need that soon). Strictly, ``SGD'' meant $B = 1$, and
+``minibatch SGD'' the general case, but today everyone says SGD for both.
+Here it is in NumPy, on synthetic data:
+
+\begin{lstlisting}
+import numpy as np
+
+rng = np.random.default_rng(0)
+N, D = 10_000, 20
+X = rng.standard_normal((N, D))      # synthetic data
+w_true = rng.standard_normal(D)
+y = X @ w_true + 0.5 * rng.standard_normal(N)
+
+def sgd(X, y, eta=0.01, B=32, epochs=5):
+    N, D = X.shape
+    w = np.zeros(D)
+    for epoch in range(epochs):
+        order = rng.permutation(N)   # reshuffle
+        for s in range(0, N, B):
+            idx = order[s:s + B]     # next minibatch
+            r = X[idx] @ w - y[idx]  # residuals (B,)
+            g = 2 * X[idx].T @ r / len(idx)   # (D,)
+            w -= eta * g
+        loss = np.mean((X @ w - y) ** 2)
+        print(f"epoch {epoch+1}: loss {loss:.4f}")
+    return w
+
+w = sgd(X, y)
+w_best = np.linalg.lstsq(X, y, rcond=None)[0]
+print("best:", np.mean((X @ w_best - y) ** 2).round(4))
+\end{lstlisting}
+
+The gradient line is the matrix form of the line-fit gradient from
+Chapter~\ref{ch:03}: with residuals $\vect{r} = \mat{X}_{\mathcal{B}}\vect{w}
+- \vect{y}_{\mathcal{B}}$ for the batch rows, the gradient of the batch's
+mean squared error is $\frac{2}{B}\mat{X}_{\mathcal{B}}\T\vect{r}$, which has
+shape $D$, as a gradient must. Run it and the loss after the first epoch is
+$0.2517$, against a best possible $0.2497$; the next four epochs wander
+between $0.2506$ and $0.2515$ without getting meaningfully closer. Most of
+the progress happened in the first fraction of the first epoch, and then
+progress stopped. Let's understand both.
+
+\subsection{Watching SGD on the line fit}
+
+Figure~\ref{fig:ch07-sgd-paths} runs SGD with $B = 1$ on our four-point line
+fit, with the same fixed learning rate $\eta = 0.05$ that Chapter~\ref{ch:05}
+used for gradient descent. For the first several steps the two paths look
+alike: far from the minimum, every example agrees that the line is terrible,
+so every per-example gradient points roughly the same way and the noise is
+small compared with the signal. Near the bottom the story changes. Gradient
+descent creeps smoothly in. SGD arrives quickly, but then it keeps dancing
+around the minimum forever, in a little cloud whose size doesn't shrink.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_sgd_paths.pdf}
+  \caption{SGD gets close fast, then dances. The four-point line fit from
+  line A, with $\eta = 0.05$ for both methods; SGD uses one example per step,
+  reshuffling the four examples every four steps. (a) The first $60$ steps.
+  (b) Zoom on steps $200$ to $2000$ near the best line: with a constant
+  learning rate SGD fills a cloud (coral); with a shrinking one, $\eta_k =
+  0.05/(1 + k/25)$, it creeps in (blue). (c) The gap to the best loss.
+  Notice that constant-$\eta$ SGD levels off at a floor of about $0.009$,
+  while the shrinking schedule keeps descending.}
+  \label{fig:ch07-sgd-paths}
+\end{widefigure}
+
+\begin{whybox}{Gradient descent's steps shrank to nothing near the minimum. Why don't SGD's?}
+In Chapter~\ref{ch:05}, gradient descent braked automatically: its step is
+$\eta$ times the gradient, and the gradient shrinks to zero at the minimum.
+SGD's step is $\eta$ times a \emph{per-example} gradient, and we saw in
+Section~\ref{sec:ch07-average} that at the best line the per-example
+gradients are not zero: they are $(0, 0.2)\T$, $(-0.6, -0.6)\T$, $(1.2,
+0.6)\T$, $(-0.6, -0.2)\T$. They cancel on average, but each one, on its own,
+kicks the parameters away from the minimum. The gradient variance at the
+best line is $\sigma^2 = 0.74$, not zero. So even sitting exactly on the
+minimum, an SGD step moves us a typical distance of about $\eta\sigma =
+0.05 \times 0.86 \approx 0.04$. The only ways to stop the dance are to shrink
+$\eta$, to shrink $\sigma$ (bigger batches), or to have a model so flexible
+that it fits every example exactly, so that every per-example gradient
+vanishes at the minimum. That last case is less exotic than it sounds: large
+neural networks can often fit their training sets almost perfectly.
+\end{whybox}
+
+\subsection{The noise floor, exactly}
+
+Chapter~\ref{ch:05} learned everything about gradient descent from one
+parabola. Let's do the same for SGD. Take $f(x) = \frac12\lambda x^2$ with
+$\lambda > 0$, and suppose that each step sees the true gradient $\lambda
+x_k$ plus a random error $\xi_k$:
+\begin{equation}\label{eq:ch07-noisy-step}
+  x_{k+1} = x_k - \eta\,(\lambda x_k + \xi_k) = (1 - \eta\lambda)\,x_k - \eta\,\xi_k .
+\end{equation}
+The errors have mean zero, $\E[\xi_k] = 0$ (an unbiased gradient), and
+variance $\E[\xi_k^2] = \sigma^2$. And each $\xi_k$ is drawn fresh, independently
+of all the earlier ones, just as each new minibatch is.
+
+Since $x_k$ is now random, we track two summaries of it: its mean $m_k =
+\E[x_k]$, and its variance $v_k = \E\bigl[(x_k - m_k)^2\bigr]$, the squared
+spread around the mean.
+
+\emph{The mean.} Take expectations of \eqref{eq:ch07-noisy-step}. By linearity
+and $\E[\xi_k] = 0$,
+\[
+  m_{k+1} = (1 - \eta\lambda)\,m_k, \qquad\text{so}\qquad m_k = (1 - \eta\lambda)^k x_0 .
+\]
+That is exactly gradient descent (Chapter~\ref{ch:05}): on average, the noise
+does nothing at all.
+
+\emph{The variance.} Subtract the mean recursion from
+\eqref{eq:ch07-noisy-step} to get the deviation recursion $x_{k+1} - m_{k+1}
+= (1 - \eta\lambda)(x_k - m_k) - \eta\,\xi_k$. Square it:
+\[
+  (x_{k+1} - m_{k+1})^2 = (1 - \eta\lambda)^2 (x_k - m_k)^2
+    - 2\eta(1 - \eta\lambda)(x_k - m_k)\,\xi_k + \eta^2\xi_k^2 .
+\]
+Now take expectations. The first term gives $(1 - \eta\lambda)^2 v_k$ and the
+last gives $\eta^2\sigma^2$. The middle term vanishes: $x_k$ depends only on
+the earlier errors $\xi_0, \dots, \xi_{k-1}$, and $\xi_k$ is drawn
+independently of them, so we may first average over the fresh draw $\xi_k$
+with everything else held fixed, which gives $(x_k - m_k)\cdot\E[\xi_k] = 0$.
+(It's the same argument as the cross terms in Theorem~\ref{thm:ch07-variance}:
+a fresh, independent, zero-mean error is uncorrelated with everything that
+came before.) Therefore
+\begin{equation}\label{eq:ch07-var-recursion}
+  v_{k+1} = (1 - \eta\lambda)^2\, v_k + \eta^2\sigma^2, \qquad v_0 = 0 .
+\end{equation}
+Each step, the old spread is shrunk by the factor $(1 - \eta\lambda)^2$, the
+same contraction that pulls the mean in, and a fresh dose $\eta^2\sigma^2$ of
+noise is added. When $0 < \eta < 2/\lambda$ the factor is less than one, and
+the two effects balance at the value $v_\infty$ where $v_\infty = (1 -
+\eta\lambda)^2 v_\infty + \eta^2\sigma^2$. Solving, and using $1 - (1 -
+\eta\lambda)^2 = \eta\lambda(2 - \eta\lambda)$,
+\begin{equation}\label{eq:ch07-vinf}
+  v_\infty = \frac{\eta^2\sigma^2}{\eta\lambda(2 - \eta\lambda)}
+  = \frac{\eta\,\sigma^2}{\lambda\,(2 - \eta\lambda)} .
+\end{equation}
+
+\begin{theorem}{The noise floor of SGD on a parabola}{ch07-floor}
+For the noisy iteration \eqref{eq:ch07-noisy-step} with $0 < \eta < 2/\lambda$,
+the mean converges to the minimum like gradient descent, $m_k = (1 -
+\eta\lambda)^k x_0$, while the variance rises to $v_\infty$ in
+\eqref{eq:ch07-vinf}. The expected loss satisfies
+\begin{equation}\label{eq:ch07-floor}
+  \E[f(x_k)] = \underbrace{\tfrac12\lambda\, m_k^2}_{\text{shrinks like GD}}
+  + \underbrace{\tfrac12\lambda\, v_k}_{\text{rises to a floor}} ,
+\end{equation}
+and as $k \to \infty$ it converges to the \emph{noise floor}
+\begin{equation}\label{eq:ch07-floor-limit}
+  \frac{\eta\,\sigma^2}{2\,(2 - \eta\lambda)}
+  \;\approx\; \frac{\eta\,\sigma^2}{4}
+  \qquad\text{when } \eta\lambda \text{ is small.}
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+The mean and the limit of the variance were derived above. To see that $v_k$
+actually converges to $v_\infty$, subtract the fixed-point equation from
+\eqref{eq:ch07-var-recursion}: $v_{k+1} - v_\infty = (1 - \eta\lambda)^2 (v_k
+- v_\infty)$, so the gap shrinks by a constant factor less than one each
+step. For the loss, expand $x_k^2 = \bigl(m_k + (x_k - m_k)\bigr)^2 = m_k^2 +
+2m_k(x_k - m_k) + (x_k - m_k)^2$ and take expectations. The middle term
+averages to zero because $\E[x_k - m_k] = 0$, leaving $\E[x_k^2] = m_k^2 +
+v_k$. Multiply by $\frac12\lambda$, let $k \to \infty$ (so $m_k \to 0$), and
+substitute \eqref{eq:ch07-vinf}.
+\end{proof}
+
+The identity $\E[x^2] = m^2 + v$ inside that proof is worth remembering:
+average squared distance from the target $=$ (squared distance of the average)
+$+$ (spread). Statisticians call it the bias--variance decomposition, and
+\seevol{4}{Chapter 3} will meet it again in a different role.
+
+Theorem~\ref{thm:ch07-floor} is the whole story of constant-step SGD in one
+line. The loss has two parts. The first is gradient descent's, and it decays
+geometrically, at the speed set by $\eta\lambda$ exactly as in
+Chapter~\ref{ch:05}. The second is new: a floor, proportional to $\eta$ and to
+the noise variance $\sigma^2$. Figure~\ref{fig:ch07-noise-floor} checks it
+against simulation.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_noise_floor.pdf}
+  \caption{Noisy gradient descent on the parabola $f(x) = \frac12x^2$ with
+  gradient noise of variance $\sigma^2 = 1$, starting at $x_0 = 4$. (a) Twelve
+  runs with $\eta = 0.1$. Their average follows gradient descent exactly
+  (black), but individual runs spread out until the band reaches a fixed
+  width. (b) The expected excess loss, from $3000$ simulated runs (solid)
+  and from Theorem~\ref{thm:ch07-floor} (dashed), for three constant
+  learning rates and a shrinking one. Notice the trade-off: a larger $\eta$
+  reaches its floor sooner, but its floor is higher, in proportion to $\eta$.
+  Only the shrinking schedule keeps going down.}
+  \label{fig:ch07-noise-floor}
+\end{widefigure}
+
+\begin{example}{Reading the floor}{ch07-floor-numbers}
+With $\lambda = 1$, $\sigma^2 = 1$ and $\eta = 0.1$, as in
+Figure~\ref{fig:ch07-noise-floor}(a): $v_\infty = 0.1/(1 \times 1.9) \approx
+0.0526$, so runs end up spread around the minimum with a standard deviation
+of $\sqrt{0.0526} \approx 0.23$, and the expected excess loss settles at
+$\frac12 \times 0.0526 \approx 0.026$. Halve the learning rate to $\eta =
+0.05$ and the floor becomes $0.05/(2 \times 1.95) \approx 0.0128$, about half.
+The price: the mean now shrinks by $0.95$ per step instead of $0.9$, so
+getting from $x_0 = 4$ down to the floor takes about twice as many steps.
+\end{example}
+
+The same analysis works in many dimensions. On a quadratic bowl, rotate to
+the Hessian's eigen-directions as in Chapter~\ref{ch:05}; along direction
+$i$, with curvature $\lambda_i$, the iteration is a noisy parabola with its
+own share $\sigma_i^2$ of the noise variance, and contributes its own floor
+$\eta\sigma_i^2/(2(2 - \eta\lambda_i))$. The shares add up to the total,
+$\sum_i \sigma_i^2 = \sigma^2$, because a vector's squared length is the sum
+of its squared coordinates in any orthonormal basis (rotations preserve
+lengths; \seevol{1}{Chapter 3}).
+So for small $\eta$ the total floor is still about $\eta\sigma^2/4$, with
+$\sigma^2$ the gradient variance at the minimum. For the line fit, $\sigma^2
+= 0.74$ and $\eta = 0.05$ give $0.05 \times 0.74/4 \approx 0.009$, which is
+just where the coral curve of Figure~\ref{fig:ch07-sgd-paths}(c) levels off.
+(The agreement is partly luck: on the line fit the noise isn't a fixed
+additive error but changes with $(w, b)$, and with independent rather than
+shuffled sampling the simulated floor comes out nearer $0.015$. The formula
+gets the size and, above all, the scaling right.)
+
+\begin{keyidea}
+On average, SGD moves exactly like gradient descent; around that average it
+jitters. With a constant learning rate the jitter settles at a floor of about
+$\eta\sigma^2/(4B)$ in loss, proportional to the learning rate and to the
+gradient variance $\sigma^2/B$ of a minibatch. Fast and rough, or slow and
+precise: a fixed $\eta$ can't be both.
+\end{keyidea}
+
+The floor formula, with $\sigma^2$ replaced by the minibatch variance
+$\sigma^2/B$, also explains the rule of thumb that practitioners call the
+\emph{linear scaling rule} (popularised by Goyal and colleagues at Facebook in
+2017, who used it to train an ImageNet classifier in an hour): when you
+multiply the batch size by $k$, multiply the learning rate by $k$ too. The
+floor $\eta\sigma^2/(4B)$ depends only on the ratio $\eta/B$, so it stays put,
+while each step now moves $k$ times further. One step with batch $kB$ then
+does the work of $k$ steps with batch $B$. The rule must break eventually,
+though: the learning rate can't exceed the stability limit $2/\lambda_{\max}$
+of Chapter~\ref{ch:05}, however large the batch. That's the critical batch
+size of the last In Practice box: once $\eta$ is pinned at the stability
+limit, bigger batches only lower a floor that's no longer the bottleneck.
+
+\begin{pitfall}
+\emph{Forgetting to shuffle.} Datasets often arrive sorted: all the cats,
+then all the dogs; all of January's transactions, then February's. Feed
+those to SGD in order and each stretch of steps sees a biased sample. The
+model learns ``everything is a cat'', then ``everything is a dog'', and the
+loss curve oscillates from epoch to epoch. Theorem~\ref{thm:ch07-unbiased}
+needs each minibatch to be a fair sample of the whole dataset. The fix costs
+one line: shuffle, ideally afresh every epoch, as the listing above does.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Taming the noise: learning-rate schedules}\label{sec:ch07-schedules}
+
+The floor is proportional to $\eta$, so the obvious fix is to make $\eta$
+smaller over time: big steps early, while we're far away and the signal
+dominates; small steps late, when we're close and the noise dominates. The
+blue curves in Figures~\ref{fig:ch07-sgd-paths} and~\ref{fig:ch07-noise-floor}
+did exactly that, and kept going down where constant learning rates
+stalled. But how fast should $\eta_k$ shrink? Too fast and we stop before we
+arrive; too slow and the noise never settles.
+
+\subsection{The Robbins--Monro conditions}
+
+The classic answer is a pair of conditions on the sequence of learning rates:
+\begin{equation}\label{eq:ch07-rm}
+  \sum_{k=0}^{\infty} \eta_k = \infty
+  \qquad\text{and}\qquad
+  \sum_{k=0}^{\infty} \eta_k^2 < \infty .
+\end{equation}
+Under these conditions, plus technical assumptions that hold for problems like
+ours (an unbiased gradient estimate with bounded variance, and a loss with a
+single minimum that the gradient reliably points away from, such as a
+strictly convex quadratic), SGD converges to the minimum. The standard example
+is $\eta_k = c/(k + k_0)$ for constants $c, k_0 > 0$: the harmonic series
+$\sum 1/k$ diverges, while $\sum 1/k^2$ converges.\sidenote{Group the
+harmonic series as $1 + \frac12 + (\frac13 + \frac14) + (\frac15 + \dots +
+\frac18) + \cdots$. Each bracket is at least $\frac12$, so the sum passes any
+bound. The squares, by contrast, add up to $\pi^2/6 \approx 1.645$.}
+
+\begin{whybox}{Why must the learning rates add up to infinity, while their squares add up to something finite?}
+Each condition guards against one way of failing.
+
+\emph{The first is about distance.} The step at time $k$ has length $\eta_k$
+times a gradient, and gradients have some typical size $G$. So all the steps
+together can carry us a distance of at most about $G\sum_k\eta_k$. If that
+sum were finite, a starting point far enough from the minimum could never
+reach it, no matter how long we ran. On the parabola it's visible directly:
+the mean is $m_k = x_0\prod_j (1 - \eta_j\lambda)$, and since $1 - a \le
+e^{-a}$, this is at most $x_0 e^{-\lambda\sum_j\eta_j}$, which reaches zero
+only if $\sum\eta_j = \infty$.
+
+\emph{The second is about noise.} Step $k$ adds a random kick $\eta_k\xi_k$
+of variance $\eta_k^2\sigma^2$, and independent kicks add their variances
+(Theorem~\ref{thm:ch07-variance} again). If $\sum\eta_k^2$ is finite, then
+the kicks still to come after step $K$ have total variance
+$\sigma^2\sum_{k \ge K}\eta_k^2$, the tail of a convergent series, which
+shrinks to zero as $K$ grows. The jitter eventually dies out. With a constant
+$\eta$ the tail is infinite, and the jitter never stops: that's the floor.
+
+The schedule $c/k$ threads the needle: it shrinks fast enough for the noise
+to die out, but slowly enough that the total distance is unlimited.
+\end{whybox}
+
+How fast does it converge? On the parabola with $\eta_k = c/k$, the variance
+recursion \eqref{eq:ch07-var-recursion} holds with $\eta$ replaced by
+$\eta_k$ (the derivation never used that $\eta$ was constant). Try the guess
+$v_k \approx A/k$. Expanding $(1 -
+c\lambda/k)^2 \approx 1 - 2c\lambda/k$ and keeping terms of order $1/k^2$,
+the recursion says
+\[
+  \frac{A}{k+1} - \frac{A}{k} \approx -\frac{2c\lambda A}{k^2} + \frac{c^2\sigma^2}{k^2} .
+\]
+The left side is $-A/(k(k+1)) \approx -A/k^2$, so $A(2c\lambda - 1) =
+c^2\sigma^2$, that is, $v_k \approx c^2\sigma^2/\bigl((2c\lambda - 1)k\bigr)$
+provided $c\lambda > \frac12$. The variance, and with it the excess loss,
+decays like $1/k$. In Figure~\ref{fig:ch07-noise-floor}(b), $\eta_k = 2/(k +
+5)$ and $\lambda = \sigma = 1$, so the excess loss should be about
+$\frac12\cdot\frac{4}{3k}$, which is $2.2 \times 10^{-4}$ at $k = 3000$: what
+the simulation shows. Notice the condition $c\lambda > \frac12$. If $c$ is
+too small for the curvature, convergence becomes slower than $1/k$, and in a
+many-dimensional problem the gentlest direction has the smallest $\lambda$.
+This sensitivity is one reason why pure $1/k$ schedules are less popular in
+deep learning than in the textbooks.
+
+\begin{history}{Robbins, Monro, and the stochastic approximation (1951)}
+Herbert Robbins and Sutton Monro, statisticians at the University
+of North Carolina, were not thinking about machine learning when they wrote
+``A Stochastic Approximation Method'' (\emph{Annals of Mathematical
+Statistics}, 1951). Their problem was to find the setting $x$ at which some
+average response hits a target, when each experiment returns only a noisy
+measurement: the classic illustration is finding the dose of a drug that
+produces an effect in a given fraction of patients. They proposed nudging
+$x$ after each measurement by a step $a_n$ proportional to the error, and
+proved it converges when $\sum a_n = \infty$ and $\sum a_n^2 < \infty$.
+Kiefer and Wolfowitz extended the idea to finding a maximum the following
+year. The same update reappeared in engineering at the end of the decade:
+Bernard Widrow and his student Ted Hoff at Stanford built ADALINE, an
+adaptive linear neuron trained one example at a time by their
+``least mean squares'' rule (1960), which is precisely SGD on the squared
+error. Seventy-odd years later, the descendants of the 1951 update train
+models with billions of parameters.
+\end{history}
+
+\subsection{Schedules people actually use}
+
+Deep-learning practice uses the Robbins--Monro insight, big steps then small
+ones, without its exact recipe. Four common shapes appear in
+Figure~\ref{fig:ch07-schedules}(a):
+
+\begin{itemize}
+  \item \emph{Constant.} Simple, and fine if you're happy to stop at the
+  floor.
+  \item \emph{Step decay.} Hold $\eta$ fixed, then divide it by $10$ (say)
+  when the loss stops improving, and repeat. The ResNet image classifiers of
+  2015 were trained this way.
+  \item \emph{Inverse-time ($1/t$) decay.} $\eta_k = \eta_0/(1 + k/T)$, the
+  Robbins--Monro shape with a time scale $T$.
+  \item \emph{Warmup then cosine.} Ramp $\eta$ up linearly from near zero over
+  the first few percent of training, then let it glide down along half a
+  cosine wave, $\eta_k = \frac12\eta_0\bigl(1 + \cos(\pi k/K)\bigr)$ for the
+  remaining $K$ steps. This shape, popularised by Loshchilov and Hutter
+  (2017), is a common default for training large models today.
+\end{itemize}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_schedules.pdf}
+  \caption{Learning-rate schedules, and what they do. (a) Four schedules over
+  $16$ epochs. (b) Minibatch SGD ($B = 32$) on the synthetic regression of
+  Figure~\ref{fig:ch07-hook} under each schedule, averaged over $8$ runs.
+  Notice the staircase: each time step decay divides $\eta$ by $10$, the loss
+  drops almost at once to a floor about $10$ times lower, just as
+  Theorem~\ref{thm:ch07-floor} predicts. The schedules that end with the
+  smallest learning rate end with the lowest loss.}
+  \label{fig:ch07-schedules}
+\end{widefigure}
+
+Figure~\ref{fig:ch07-schedules}(b) shows the consequences, and our theory
+explains every feature of it. The constant schedule sits at its floor. Step
+decay produces a staircase: when $\eta$ drops by $10\times$, the floor
+$\eta\sigma^2/(4B)$ drops by $10\times$, and the loss falls to it in a few
+hundred steps. If you've ever seen a training curve with sudden cliffs at
+particular epochs, this is what you were looking at. The cosine schedule
+spends most of its time at a high learning rate, making fast progress at a
+high floor, and then lowers the floor smoothly at the end. Why the warmup at
+the start? Early in training, the parameters are random, the gradients can
+be large, and the landscape can be sharply curved, so a full-size step risks
+overshooting the stability limit $2/\lambda_{\max}$ of Chapter~\ref{ch:05}
+before the network has settled into a calmer region. Ramping up gives it
+time. (For adaptive methods like Adam there's a second reason, which we'll
+meet in a moment.) \seevol{5}{Chapter 6} and \seevol{8}{Chapter 4} return to
+schedules for large networks.
+
+One more trick deserves a sentence because it's both old and newly fashionable:
+\emph{averaging the iterates}. Instead of reporting the final, jittering
+$\bm{\theta}_K$, report the average of the last few hundred or thousand
+iterates. The jitter is centred on the minimum, so averaging it cancels much
+of it out, for the same $1/\sqrt{m}$ reason as a minibatch. Polyak and
+Juditsky (1992) showed that this can be as good, in theory, as the best
+possible schedule. Modern versions keep an exponential moving average of the
+weights, the same kind of average we're about to meet in Adam.
+
+% ------------------------------------------------------------
+\section{A learning rate for every parameter}\label{sec:ch07-adaptive}
+
+Schedules adjust the learning rate over \emph{time}. The other weakness of
+plain SGD is that it uses the same learning rate for every \emph{parameter}.
+Chapter~\ref{ch:05} showed why that hurts: in a valley with curvature
+$\lambda_{\max}$ across and $\lambda_{\min}$ along, a learning rate small
+enough for the steep direction crawls in the gentle one, and the condition
+number $\kappa = \lambda_{\max}/\lambda_{\min}$ sets the pace. Newton's method
+would fix this by dividing by the curvature, but it costs far too much for a
+model with millions of parameters. Chapter~\ref{ch:05} promised a cheaper
+compromise: give each \emph{parameter} its own learning rate, adapted on the
+fly from the history of its own gradients.
+
+There's a second motivation that's specific to stochastic training: rare
+features. In a model that reads text, the weight attached to the word
+``the'' receives a gradient in almost every minibatch, while the weight for
+``serendipity'' receives one once in a blue moon. A single learning rate
+can't suit both: the frequent weight wants small, careful steps, and the
+rare one should make the most of its few chances.
+
+\subsection{AdaGrad: divide by the gradients you've seen}
+
+The first widely used answer, AdaGrad (Duchi, Hazan and Singer, 2011), keeps
+a running total of each parameter's squared gradients and divides by its
+square root. All operations below act \emph{element-wise}, separately on each
+of the $D$ coordinates: $\hat{\vect{g}}_k^2$ means the vector of squared
+components, and the division and square root are taken component by
+component.
+\begin{equation}\label{eq:ch07-adagrad}
+  \vect{s}_k = \vect{s}_{k-1} + \hat{\vect{g}}_k^2, \qquad
+  \bm{\theta}_k = \bm{\theta}_{k-1} - \frac{\eta}{\sqrt{\vect{s}_k} + \epsilon}\,\hat{\vect{g}}_k ,
+\end{equation}
+with $\vect{s}_0 = \vect{0}$ and a tiny $\epsilon$ (say $10^{-8}$) to avoid
+dividing by zero. Here we number steps from $k = 1$, so $\hat{\vect{g}}_k$ is
+the estimate at $\bm{\theta}_{k-1}$. Parameter $i$ effectively uses the
+learning rate $\eta/\sqrt{s_{k,i}}$. A parameter whose gradients have been
+large gets a small rate; a parameter whose gradients have been small or rare
+gets a large one. And because $\vect{s}_k$ only ever grows, each rate
+shrinks over time. If a parameter's gradients have a steady typical size $G$,
+then $s_{k,i} \approx kG^2$ and its rate is about $\eta/(G\sqrt k)$: AdaGrad
+comes with a built-in decaying schedule. For convex problems that's a
+virtue. For deep networks, where training runs for a long time over a
+changing landscape, it's a flaw: the rates decay towards zero and learning
+grinds to a halt.
+
+\subsection{RMSProp: forget the distant past}
+
+The fix is to replace the running total by a running \emph{average} that
+forgets old gradients. An \emph{exponential moving average} with decay
+$\beta \in [0, 1)$ updates
+\[
+  a_k = \beta\,a_{k-1} + (1 - \beta)\,z_k .
+\]
+Unrolling it, $a_k = (1 - \beta)\bigl(z_k + \beta z_{k-1} + \beta^2 z_{k-2} +
+\cdots\bigr)$ when $a_0 = 0$: a weighted average in which each value's weight
+is $\beta$ times the weight of the value after it. After about $1/(1 - \beta)$
+steps a value's weight has fallen by a factor of $\beta^{1/(1-\beta)} \approx
+1/e$,\sidenote{Using $(1 - \frac1n)^n \approx e^{-1}$ with $n = 1/(1 -
+\beta)$.} so the average effectively remembers the last $1/(1 - \beta)$
+values: about $10$ for $\beta = 0.9$, about $1000$ for $\beta = 0.999$.
+
+RMSProp applies this to the squared gradients:
+\begin{equation}\label{eq:ch07-rmsprop}
+  \vect{v}_k = \beta\,\vect{v}_{k-1} + (1 - \beta)\,\hat{\vect{g}}_k^2, \qquad
+  \bm{\theta}_k = \bm{\theta}_{k-1} - \frac{\eta}{\sqrt{\vect{v}_k} + \epsilon}\,\hat{\vect{g}}_k ,
+\end{equation}
+with $\beta = 0.9$ a typical choice. Now $\sqrt{v_{k,i}}$ is the
+root-mean-square (RMS) of parameter $i$'s recent gradients, which is where the
+name comes from, and the rates no longer decay to zero.
+
+\begin{whybox}{Why divide by the square root of the average \emph{squared} gradient, rather than by the average gradient?}
+Three reasons, from simplest to deepest.
+
+\emph{Signs.} The average gradient can be zero or negative: a parameter that's
+being pushed left and right in turn has an average gradient near zero.
+Dividing by it would blow up or flip the step. The squared gradients are
+never negative, so their average is a safe denominator.
+
+\emph{Size, including noise.} $\sqrt{v_{k,i}}$ measures how big parameter
+$i$'s gradients typically are, whichever way they point. A parameter whose
+gradient is large and consistent gets its steps scaled down; one whose
+gradient is small gets them scaled up.
+
+\emph{Units.} Suppose a parameter is measured in metres and the loss in
+dollars. A gradient has units of dollars per metre, so plain SGD's step $\eta
+g$ has units of $\eta$ times dollars per metre, and only works if $\eta$ is
+secretly measured in metres squared per dollar. In $g/\sqrt{v}$, the units of
+the gradient cancel, so the step $\eta\,g/\sqrt{v}$ is measured in units of
+$\eta$, and $\eta$ can simply be ``how far a parameter should move per step''.
+The same cancellation makes the step unchanged if you multiply the loss by
+any positive constant (Exercise~\ref{ex:ch07-adam}): you no longer need to
+re-tune the learning rate because someone rescaled the loss.
+
+One honest caveat: Chapter~\ref{ch:05}'s ideal per-direction rate was
+$1/\lambda_i$, one over the \emph{curvature}. Dividing by the RMS
+\emph{gradient} is not the same thing. It's a cheap heuristic that tends to
+help when steep directions also have large gradients, and when the steep and
+gentle directions line up with the parameter axes.
+\end{whybox}
+
+\subsection{Adam: momentum plus RMSProp}
+
+Adam (Kingma and Ba, 2014) combines RMSProp's per-parameter scaling with the
+momentum of Chapter~\ref{ch:05}, implemented as a second exponential moving
+average, this time of the gradients themselves:
+\begin{align}
+  \vect{m}_k &= \beta_1\vect{m}_{k-1} + (1 - \beta_1)\,\hat{\vect{g}}_k ,
+  & \vect{v}_k &= \beta_2\vect{v}_{k-1} + (1 - \beta_2)\,\hat{\vect{g}}_k^2 ,
+  \label{eq:ch07-adam-avg}\\
+  \hat{\vect{m}}_k &= \frac{\vect{m}_k}{1 - \beta_1^k} ,
+  & \hat{\vect{v}}_k &= \frac{\vect{v}_k}{1 - \beta_2^k} ,
+  \label{eq:ch07-adam-bias}\\
+  \bm{\theta}_k &= \bm{\theta}_{k-1} - \eta\,\frac{\hat{\vect{m}}_k}{\sqrt{\hat{\vect{v}}_k} + \epsilon} ,
+  \label{eq:ch07-adam-step}
+\end{align}
+starting from $\vect{m}_0 = \vect{v}_0 = \vect{0}$, with all operations
+element-wise. The paper's defaults, still the usual starting point, are $\eta
+= 0.001$, $\beta_1 = 0.9$, $\beta_2 = 0.999$ and $\epsilon = 10^{-8}$.
+
+Read the update in two halves. The numerator $\hat{\vect{m}}_k$ is a smoothed
+gradient: averaging the last ten or so noisy minibatch gradients cancels some
+of their noise and, like the heavy ball, builds up speed along directions
+where the gradient is consistent. The denominator $\sqrt{\hat{\vect{v}}_k}$ is
+RMSProp's per-parameter scale. When a parameter's gradient is consistent, the
+ratio $\hat m_{k,i}/\sqrt{\hat v_{k,i}}$ is close to $\pm1$, and the parameter
+moves about $\eta$ per step, whatever the size of its gradient. When its
+gradient is mostly noise, flipping sign from batch to batch, the average
+$\hat m_{k,i}$ is small compared with the RMS, and the parameter moves less.
+Adam takes confident steps where the gradients agree and cautious ones where
+they don't.
+
+The middle line, \eqref{eq:ch07-adam-bias}, is the \emph{bias correction}.
+Because both averages start at zero, they're too small at first. If the
+gradient were a constant $g$, the first average would be $m_1 = (1 -
+\beta_1)g$, only a tenth of $g$, then $m_2 = (1 - \beta_1)(1 + \beta_1)g = (1 -
+\beta_1^2)g$, and in general $m_k = (1 - \beta_1)(1 + \beta_1 + \cdots +
+\beta_1^{k-1})g = (1 - \beta_1^k)g$ by the geometric-series formula.
+Dividing by $1 - \beta_1^k$ removes exactly this shortfall.\marginfig{ch07_bias_correction.pdf}{A running
+average with $\beta = 0.9$ of noisy gradients whose true mean is $1$ (gray
+dots). The raw average (coral) starts at zero and takes dozens of steps to
+catch up; the bias-corrected one (purple) is right from the start.}
+The correction matters most for $\vect{v}$: with $\beta_2 = 0.999$, the raw
+average would take thousands of steps to warm up, and dividing by a too-small
+$\sqrt{\vect{v}}$ would make the early steps far too large. (Even with the
+correction, $\hat{\vect{v}}$ is based on only a few gradients early on, so
+it's a noisy estimate. That's the second reason why warmup helps adaptive
+methods.) \seevol{5}{Chapter 6} derives Adam's behaviour in more detail and
+introduces AdamW, the variant with ``decoupled weight decay'' that most large
+models use today.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_adaptive.pdf}
+  \caption{Five optimisers in a long, narrow, axis-aligned valley,
+  $f(\bm{\theta}) = \frac12(0.05\,\theta_1^2 + 10\,\theta_2^2)$ (horizontal:
+  the gentle $\theta_1$; vertical: the steep $\theta_2$), with gradient noise
+  of standard deviation $0.2$ in each coordinate. Each panel shows $100$ steps
+  from the same start (circle), with the positions after $25$, $50$ and $100$
+  steps marked; learning rates were hand-tuned for each method (SGD $0.15$,
+  just under its limit $2/\lambda_{\max} = 0.2$). Notice that plain SGD drops
+  quickly down the steep wall but then crawls along the valley floor, while
+  the adaptive methods stride along it at a steady pace. The loss panel uses
+  the same colours as the method panels. The ranking depends on the problem
+  and the tuning; the qualitative contrast is the point.}
+  \label{fig:ch07-adaptive}
+\end{widefigure}
+
+Figure~\ref{fig:ch07-adaptive} lines the methods up on Chapter~\ref{ch:05}'s
+nemesis, a valley with condition number $\kappa = 200$, now with noisy
+gradients. Plain SGD's learning rate is capped at $2/\lambda_{\max} = 0.2$ by
+the steep direction, so along the gentle direction it shrinks its distance to
+the minimum by only a factor $1 - 0.15 \times 0.05 = 0.9925$ per step, and
+after $100$ steps it has covered barely half of the way. Momentum helps, as
+Chapter~\ref{ch:05} predicted, at the price of big swings across the valley.
+The three adaptive methods divide each coordinate's step by that coordinate's
+own gradient scale: the steep coordinate, with its large gradients, is
+damped, and the gentle one, with its small gradients, is boosted. They walk
+straight down the valley floor. AdaGrad does particularly well here, because
+on a fixed convex bowl its decaying rates are exactly what's needed to fight
+the noise at the end.
+
+\begin{history}{An optimiser from a lecture slide (2012--2014)}
+RMSProp may be the most influential algorithm never published in a paper.
+Geoffrey Hinton presented it in a lecture of his online course \emph{Neural
+Networks for Machine Learning} on Coursera in 2012, with the one-line
+summary ``divide the gradient by a running average of its recent
+magnitude''. For years, research papers that used it could only cite the
+slides. Two years later Diederik Kingma and Jimmy Ba combined it with
+momentum and bias correction in ``Adam: A Method for Stochastic
+Optimization'' (posted in 2014, presented at ICLR in 2015), which became one
+of the most cited papers in all of machine learning. Its convergence proof later
+turned out to have a flaw (Reddi, Kale and Kumar, 2018, constructed simple
+convex problems on which Adam fails to converge), a reminder that an
+algorithm can be enormously useful before it is fully understood.
+\end{history}
+
+So which optimiser should you reach for? No theorem picks a winner: as
+Figure~\ref{fig:ch07-adaptive} warns, the ranking depends on the problem and
+on how carefully each method is tuned. But a decade of collective experience
+has produced sensible defaults.
+
+\begin{inpractice}
+For neural networks, Adam (or AdamW) with the default $\beta$s and a learning
+rate tuned on a logarithmic grid around $10^{-3}$ or $3 \times 10^{-4}$ is the
+default first choice, particularly for transformers, the architecture behind
+language models (\seevol{7}{Chapter 6}). Well-tuned SGD with momentum remains
+competitive, and is sometimes preferred, for convolutional image classifiers
+(\seevol{6}{Chapter 4}). Either way, pair the optimiser with a schedule:
+adaptive methods rescale each parameter's step, but they don't remove the
+noise floor, so the learning rate still needs to come down at the end.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{The hidden gift of noise}\label{sec:ch07-gift}
+
+So far, noise has been the enemy: a price paid for cheap gradients, a floor
+to be fought with schedules. To finish, let's look at a twist that has kept
+researchers busy for a decade. On the landscapes of real neural networks, the
+noise may be steering SGD towards \emph{better} solutions, not just
+noisier ones.
+
+\subsection{Sharp and flat minima}
+
+A neural network's loss has many minima, not one (Chapter~\ref{ch:04}), and
+they differ in shape. Some sit at the bottom of narrow, steep-walled pits;
+others in broad, gently curved basins. In the language of
+Chapter~\ref{ch:04}, a \emph{sharp} minimum has large Hessian eigenvalues and
+a \emph{flat} one has small ones. Gradient descent with a small step doesn't
+care: it rolls into whichever basin it starts in. SGD cares a great deal.
+
+Figure~\ref{fig:ch07-flat-sharp}(a) shows a one-dimensional toy landscape
+with two minima: a sharp one at $\theta \approx -1.5$ with curvature about
+$42$, slightly deeper, and a wide one at $\theta \approx 1.15$ with curvature
+about $0.84$, slightly shallower. We start $4000$ runs at random points and
+run each one for $4000$ steps with $\eta = 0.044$, first without noise and
+then with gradient noise of standard deviation $\sigma = 2$. Without noise,
+$34\%$ of runs end in the sharp minimum: exactly the ones that started in its
+basin. With noise, only $8\%$ do. Panel (b) shows a typical noisy run that
+starts in the sharp pit, jitters violently there for a few hundred steps,
+gets thrown out, and settles in the wide basin for good.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_flat_sharp.pdf}
+  \caption{Noise prefers wide basins. (a) A toy loss with a sharp, slightly
+  deeper minimum and a wide, slightly shallower one; the dotted line marks
+  the hilltop between their basins. Bars: where $4000$ runs end, started
+  uniformly on $[-3.5, 3.5]$, for gradient descent (gray, $\eta = 0.044$) and
+  for the same iteration with added gradient noise of standard deviation
+  $2$ (coral). (b) One noisy run that starts in the sharp basin. Notice how
+  much more it jitters there than in the wide basin, even though the noise
+  added to the gradient is the same everywhere.}
+  \label{fig:ch07-flat-sharp}
+\end{widefigure}
+
+We can explain this with the noise floor. The spread of SGD around a minimum
+of curvature $\lambda$ has standard deviation $\sqrt{v_\infty} =
+\sqrt{\eta\sigma^2/(\lambda(2 - \eta\lambda))}$ by \eqref{eq:ch07-vinf}. In the
+wide basin, $\eta\lambda \approx 0.037$ and the standard deviation is about
+$0.33$, small compared with a basin about a couple of units across. In the
+sharp pit, $\eta\lambda \approx 1.83$, uncomfortably close to the stability
+limit of $2$, and the factor $1/(2 - \eta\lambda) \approx 6$ amplifies the
+noise: the standard deviation is about $0.16$, larger than the pit's
+half-width (about $0.12$, in this toy). The run can't stay inside a hole
+narrower than its own jitter. And if $\eta$ were larger than $2/42 \approx
+0.048$, even noise-free gradient descent couldn't stay in the sharp minimum,
+by Chapter~\ref{ch:05}'s stability condition; large learning rates and noise
+both push in the same direction.
+
+\begin{intuition}
+Shake a tray covered in dimples of different shapes, with a marble on it.
+Gentle shaking leaves the marble wherever it is. Stronger shaking pops it out
+of small, narrow dimples, but it stays in broad, deep bowls, because it can't
+get enough of a kick to climb out of them. The learning rate and the batch
+size set how hard SGD shakes: the floor $\eta\sigma^2/(4B)$ grows with $\eta$
+and shrinks with $B$, so physicists would call $\eta/B$ a
+\emph{temperature}. Hot runs only settle in wide basins.
+\end{intuition}
+
+Why would anyone \emph{want} a wide basin? A long-standing hypothesis says
+that flat minima generalise better: if the loss barely changes when the
+parameters wiggle, then the model shouldn't be fragile to the small
+differences between training data and new data. Hochreiter and Schmidhuber
+argued this in a 1997 paper called simply ``Flat Minima'', and Keskar and
+colleagues (2017) reported that training with very large batches, which
+means less noise, tends to find sharper minima that generalise worse. But
+the story is not settled. Dinh and colleagues (2017) showed that a network
+can be reparameterised so that a flat minimum becomes sharp without changing
+the function it computes at all, so ``sharpness'' depends on how you measure
+it. Treat the connection between noise, flatness and generalisation as a
+strong lead, not a theorem. The broader idea, that the training algorithm
+itself prefers some solutions over others without any explicit penalty, is
+called \emph{implicit regularisation}; \seevol{4}{Chapter 3} introduces
+regularisation, and \seevol{5}{Chapter 7} returns to the loss landscape of
+deep networks.
+
+\subsection{Looking at a real landscape}
+
+How can we see the landscape of a model with hundreds or millions of
+parameters? We can't draw a million-dimensional surface, but we can draw
+slices through it. Two simple slicing methods are widely used.
+
+The first, from Goodfellow, Vinyals and Saxe (2015), is a straight line:
+evaluate the loss along $(1 - \alpha)\bm{\theta}_0 + \alpha\bm{\theta}_K$ from
+the initial parameters ($\alpha = 0$) to the trained ones ($\alpha = 1$) and
+beyond. The second picks two directions in parameter space and draws the loss
+on the plane they span, as a contour map. Choosing the directions at random
+is the approach popularised by Li and colleagues (2018); a useful alternative,
+when we want to see the training path, is to use the two directions along
+which the path itself varied most, found by the principal component analysis
+of \seevol{1}{Chapter 7}.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_landscape.pdf}
+  \caption{Training a real (small) network with SGD, and slicing its
+  landscape. A network with two hidden layers of $24$ tanh units (697
+  parameters) learns to separate two interleaved spirals of $400$ synthetic
+  points, with minibatches of $16$ and a squared-error loss; it reaches
+  $99\%$ accuracy. (a) The loss of each minibatch (coral) and of the whole
+  training set (black); the learning rate is divided by $10$ at step $9000$.
+  Notice the plateaus followed by sudden drops. (b) The loss along the
+  straight line from the initial to the final parameters. (c) The loss on the
+  plane through the final parameters (star) spanned by the two principal
+  directions of the training path, with the path projected onto it
+  (together these two directions capture about $99\%$ of the path's
+  variation).}
+  \label{fig:ch07-landscape}
+\end{widefigure}
+
+Figure~\ref{fig:ch07-landscape} does both for a small network, with
+$697$ parameters, trained by minibatch SGD on a synthetic two-spirals task.
+Panel (a) shows the two faces of the training loss. Each minibatch's loss
+(coral) is wildly noisy, spanning a factor of ten or more from one step to
+the next; the full training loss (black) is much smoother, with long
+plateaus broken by sudden drops as the network discovers new features of the
+spiral. When the learning rate is divided by ten, the noise floor drops, just
+as in Figure~\ref{fig:ch07-schedules}. Panel (b) shows the straight-line
+slice: the loss stays high for a while, then falls into the final valley,
+which looks smooth and simple along this one line. Panel (c) shows the 2D
+slice: a curved valley that the path follows, gradually, to its end. These
+pictures are partial. Every slice shows only two of $697$ directions, and
+it's easy to read too much into them. But they're one of the few ways we have
+to look at where a network has been, and they show the curving valleys and
+plateaus that make deep-learning optimisation so different from the bowls
+of Chapter~\ref{ch:05}.
+
+\begin{keyidea}
+SGD's noise is not only a cost. A noisy optimiser can't settle into a minimum
+narrower than its own jitter, so the learning rate and batch size act like a
+temperature that biases training towards wide, flat basins, which are
+widely believed, though not proven, to generalise better.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+A machine-learning loss is an average over examples, so its gradient is too,
+and computing it exactly costs a full pass through the data. Stochastic
+gradient descent replaces it with the average over a random minibatch: an
+unbiased estimate whose variance is $\sigma^2/B$, so its error shrinks only
+like $1/\sqrt B$. Because many small noisy steps add up their signal faster
+than their noise, SGD makes enormous progress per unit of work. Its price is
+the noise floor: with a constant learning rate it jitters around the minimum,
+at a level proportional to $\eta\sigma^2/B$. Schedules lower the floor over
+time, guided by the Robbins--Monro conditions; adaptive methods (AdaGrad,
+RMSProp, Adam) rescale each parameter's step by its own gradient history; and
+the noise itself, acting like a temperature, nudges training towards wide
+basins.
+
+\begin{recap}
+\begin{itemize}
+  \item You can write a loss as an empirical risk, express its gradient as an
+        average of per-example gradients, and explain why a full gradient is
+        too expensive for large datasets.
+  \item You can define expectation and variance for randomly chosen examples,
+        and prove that a minibatch gradient is unbiased.
+  \item You can prove that the minibatch variance is $\sigma^2/B$, explain
+        why the cross terms vanish, and explain the square-root law of
+        diminishing returns in batch size.
+  \item You can state SGD with shuffling, minibatches and epochs, and
+        implement it in a few lines of NumPy.
+  \item You can derive the noise floor $\eta\sigma^2/(2(2 - \eta\lambda))$ of
+        constant-step SGD on a parabola, and use it to explain the
+        linear scaling rule and the staircases in training curves.
+  \item You can state the Robbins--Monro conditions, explain what each one
+        prevents, and recognise common schedules (step, $1/t$, warmup plus
+        cosine).
+  \item You can write the AdaGrad, RMSProp and Adam updates, explain what
+        dividing by the RMS gradient buys and what it doesn't, and derive
+        Adam's bias correction.
+  \item You can explain how noise biases SGD towards flat minima, and describe
+        honestly what is and isn't known about flatness and generalisation.
+\end{itemize}
+\end{recap}
+
+This chapter closes Volume~2. You can now differentiate anything that
+computes, read a landscape's shape from its Hessian, roll downhill with or
+without fences, and do it with noisy gradients at scale: the complete
+toolkit that training a neural network requires. Along the way we kept
+borrowing ideas we never properly built: averages over random choices,
+variance, independence, and the claim, repeated since Chapter~\ref{ch:02},
+that squared error is a sensible loss. Volume~3 builds those ideas from the
+ground up. It turns probability from the small kit we used here into a full
+language, and in doing so explains where loss functions come from in the
+first place.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)}
+  (a) The minibatch gradient is unbiased. Explain in a sentence or two what
+  that means, and why unbiasedness alone doesn't guarantee that SGD with a
+  constant learning rate reaches the minimum.
+  (b) A colleague's training loss stops improving and fluctuates around a
+  plateau. They conclude the model has converged as far as it can. Give an
+  alternative explanation based on this chapter, and describe a cheap
+  experiment that distinguishes the two.
+  (c) Why does multiplying the loss by $100$ change the behaviour of SGD but
+  not of Adam (with $\epsilon$ negligible)?
+  \label{ex:ch07-words}
+
+  \item \easy \emph{(Computation.)} For the four-point line fit at the line
+  $(w, b) = (1, 1)$:
+  (a) compute the four per-example gradients and check that their average is
+  the full gradient;
+  (b) compute the gradient variance $\sigma^2$ and the typical error of a
+  one-example estimate, and compare it with $\norm{\nabla\mathcal{L}}$;
+  (c) find the smallest batch size $B$ (with independent draws) for which the
+  typical error $\sigma/\sqrt B$ is at most half of $\norm{\nabla\mathcal{L}}$.
+  \label{ex:ch07-compute}
+
+  \item \medium \emph{(Derivation.)} Suppose the $B$ indices of a minibatch
+  are drawn \emph{without replacement}: all ordered lists of $B$ distinct
+  indices are equally likely. Show that
+  \[
+    \E\Bigl[\bigl\lVert\hat{\vect{g}}_B - \nabla\mathcal{L}\bigr\rVert^2\Bigr]
+    = \frac{\sigma^2}{B}\cdot\frac{N - B}{N - 1} .
+  \]
+  Check the cases $B = 1$ and $B = N$. (Hint: follow the proof of
+  Theorem~\ref{thm:ch07-variance}; for the cross terms you'll need the average
+  of $\vect{u}_i\T\vect{u}_j$ over pairs with $i \ne j$, which you can get
+  from $\norm{\sum_i\vect{u}_i}^2 = 0$.)
+  \label{ex:ch07-without}
+
+  \item \medium \emph{(Computation.)} Noisy gradient descent runs on $f(x) =
+  \frac12\lambda x^2$ with $\lambda = 2$, gradient-noise variance $\sigma^2 =
+  4$, $\eta = 0.1$ and $x_0 = 3$.
+  (a) Compute $v_\infty$, the standard deviation of the iterates at
+  stationarity, and the floor of the expected excess loss.
+  (b) After how many steps does the gradient-descent part of the expected
+  loss, $\frac12\lambda m_k^2$, first drop below the floor?
+  (c) With minibatches the noise variance is $\sigma^2/B$. To halve the
+  floor you could halve $\eta$, or change $B$. By what factor must $B$
+  change? Which option costs more computation per step, and which one slows
+  down the approach to the floor?
+  \label{ex:ch07-floor}
+
+  \item \medium \emph{(Schedules.)} Consider $\eta_k = c/k^p$ for $k \ge 1$,
+  with $c > 0$ and $p > 0$.
+  (a) Show that $\sum_k 1/k^q$ diverges if $q \le 1$ and converges if $q >
+  1$. (Hint: group the terms with $2^j \le k < 2^{j+1}$.)
+  (b) For which $p$ does $\eta_k$ satisfy both Robbins--Monro conditions?
+  (c) Is $\eta_k = 0.1/\sqrt k$ a Robbins--Monro schedule? What about the
+  cosine schedule of Section~\ref{sec:ch07-schedules}, which reaches zero at
+  a fixed step $K$ and stops?
+  \label{ex:ch07-rm}
+
+  \item \medium \emph{(Adam.)}
+  (a) Show that if every gradient estimate equals the same vector $\vect{g}$,
+  Adam's bias-corrected averages satisfy $\hat{\vect{m}}_k = \vect{g}$ and
+  $\hat{\vect{v}}_k = \vect{g}^2$ for every $k \ge 1$. What is the size of each
+  coordinate's step (with $\epsilon = 0$)?
+  (b) Show that if the loss is multiplied by a constant $c > 0$, Adam's
+  sequence of iterates is unchanged when $\epsilon = 0$. Is the same true of
+  AdaGrad? Of SGD with momentum?
+  (c) Without bias correction, what would the first step be, with $\beta_1 =
+  0.9$, $\beta_2 = 0.999$, $\epsilon = 0$? Compare it with the corrected first
+  step.
+  \label{ex:ch07-adam}
+
+  \item \hard \emph{(When the noise vanishes at the minimum.)} Suppose every
+  per-example loss is minimised at the same point:
+  $\ell_n(\theta) = \frac12 a_n(\theta - \theta^\star)^2$ with $a_n > 0$, for
+  $n = 1, \dots, N$. Run SGD with one uniformly random example per step and a
+  constant $\eta$.
+  (a) Show that $\E\bigl[(\theta_{k+1} - \theta^\star)^2\bigr] = \rho\,
+  \E\bigl[(\theta_k - \theta^\star)^2\bigr]$ with $\rho = \frac1N\sum_n (1 -
+  \eta a_n)^2$, so that SGD converges to $\theta^\star$ with no noise floor
+  whenever $\rho < 1$.
+  (b) For $N = 2$, $a_1 = 1$, $a_2 = 3$: find the range of $\eta$ for which
+  $\rho < 1$, and the $\eta$ that minimises $\rho$. Compare with gradient
+  descent on $\mathcal{L} = \frac12(\ell_1 + \ell_2)$.
+  (c) Explain why this situation is relevant to large neural networks.
+  \label{ex:ch07-interp}
+
+  \item \hard \emph{(Sharp minima.)}
+  (a) Using Chapter~\ref{ch:05}'s analysis, explain why gradient descent with
+  a constant learning rate $\eta$ cannot converge to a minimum whose
+  Hessian has an eigenvalue larger than $2/\eta$, even if it starts very close
+  to it.
+  (b) For the toy landscape of Figure~\ref{fig:ch07-flat-sharp}, with
+  curvatures $41.7$ (sharp) and $0.84$ (wide), $\eta = 0.044$ and noise
+  standard deviation $\sigma = 2$, use \eqref{eq:ch07-vinf} to compute the
+  stationary standard deviation in each basin. Then compute it again for
+  $\eta = 0.022$, and predict whether halving the learning rate makes runs
+  more or less likely to stay in the sharp minimum.
+  \label{ex:ch07-sharp}
+
+  \item \medium \emph{(Coding.)} Modify the SGD listing of
+  Section~\ref{sec:ch07-sgd} so that each minibatch is drawn independently
+  with replacement (\texttt{idx = rng.integers(0, N, B)}), run it for $20$
+  epochs' worth of steps, and report the average excess loss
+  $\mathcal{L}(\vect{w}) - \mathcal{L}^\star$ over the second half of the
+  run (evaluating it a few times per epoch). Measure this floor for $\eta
+  \in \{0.0025, 0.005, 0.01\}$ with $B = 32$, and for $B \in \{8, 32, 128\}$
+  with $\eta = 0.01$. Do your measurements scale like $\eta/B$? Compute the
+  gradient variance $\sigma^2$ at the least-squares solution and compare your
+  floors with $\eta\sigma^2/(4B)$. Finally, switch back to reshuffling each
+  epoch and see what changes.
+  \label{ex:ch07-code}
+\end{exlist}

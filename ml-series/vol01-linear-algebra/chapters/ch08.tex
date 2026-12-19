@@ -1,0 +1,1746 @@
+% ============================================================
+% Volume 1, Chapter 8 — Tensors, Shapes, and Computing in Bulk
+% Figures: figures/src/ch08_arrays.py (broadcast, silent_bug),
+% ch08_data.py (image_tensor, distances), ch08_cost.py (timing; real
+% measurements), ch08_gradient.py (gradient); TikZ inline (ladder, layout,
+% diagrams, attention shapes, square).
+% Running bug: predictions of shape (N,1) minus targets of shape (N,),
+% y = (3,1,4,1,5), yhat = (2.5,1.5,4,0.5,5.5): MSE 0.20 intended, 5.72 actual.
+% ============================================================
+\chapter{Tensors, Shapes, and Computing in Bulk}\label{ch:08}
+
+\begin{bridge}
+You now speak the language of vectors and matrices fluently: products,
+inverses, eigenvectors, the SVD, PCA. But the arrays that real machine
+learning code pushes around have more than two indices (a batch of colour
+images has four), and the code rarely works on one example at a time. This
+last chapter of the volume takes linear algebra to the shapes real programs
+manipulate: tensors, broadcasting, \texttt{einsum}, how arrays sit in memory,
+what a matrix product really costs, and a first taste of the matrix calculus
+that Volume~2 will use to train everything.
+\end{bridge}
+
+Here is a story that has happened, in some form, to a great many people who
+write machine-learning code. You build a small model to predict house prices.
+You have $N$ houses, and your targets sit in an array \texttt{y} holding $N$
+prices. Your model produces its predictions as an array \texttt{y\_hat} with
+$N$ rows and one column, because that's what a layer with one output neuron
+naturally makes. You compute the mean squared error with the line everybody
+writes,
+\begin{center}
+\texttt{loss = ((y\_hat - y)**2).mean()}
+\end{center}
+and you start training. Nothing crashes. The loss goes down, then levels off.
+The model is \ldots\ fine? Then you look at the predictions and find that it
+predicts almost the same price for every single house.
+
+No error, no warning from NumPy, a plausible-looking number, and a model that
+has learned nothing useful. The culprit is not the model, the data or the
+optimiser. It's a \emph{shape}. By the end of Section~\ref{sec:ch08-broadcasting}
+you'll be able to say exactly what that innocent line computed, why the model
+ended up predicting the average price for everything, and how to make the
+bug impossible.
+
+Shapes are the grammar of machine-learning code. The last seven chapters
+told us \emph{what} to compute; this one is about computing it \emph{in
+bulk}, for thousands of examples at once, correctly and fast.
+
+% ------------------------------------------------------------
+\section{Tensors: boxes of numbers with many sides}\label{sec:ch08-tensors}
+
+A grayscale digit from Chapter~\ref{ch:01} is a $28\times28$ grid of
+brightnesses, a matrix. A colour photo needs three numbers per pixel (how
+much red, green and blue), so it's a grid of little lists: to find one
+number you need three indices, row, column and colour. A batch of 32 colour
+photos needs four: which photo, row, column, colour. Programs need a name for
+``a box of numbers indexed by any number of indices'', and the name machine
+learning settled on is \emph{tensor}.
+
+Figure~\ref{fig:ch08-ladder} shows the ladder. A single number has no index
+at all. A vector has one, a matrix two. Stack several matrices of the same
+size and you get a box with three indices; line up several such boxes and you
+get four. There's no reason to stop, and real code routinely uses five or
+six.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\footnotesize]
+  % a sheet of r x c cells with top-left corner at (#1,#2)
+  \newcommand{\sheet}[5]{%
+    \fill[#5!14] (#1,#2) rectangle ++(#4*0.36,-#3*0.36);
+    \draw[#5!75!black, line width=0.45pt, step=0.36, shift={(#1,#2)}]
+      (0,0) grid (#4*0.36,-#3*0.36);
+    \draw[#5!75!black, line width=0.7pt] (#1,#2) rectangle ++(#4*0.36,-#3*0.36);}
+  \tikzset{lab/.style={align=center, anchor=north, font=\footnotesize}}
+  % scalar
+  \sheet{0}{-0.54}{1}{1}{accent}
+  \node at (0.18,-0.72) {\scriptsize 7};
+  \node[lab] at (0.18,-1.75) {scalar\\ndim 0\\\texttt{()}};
+  % vector
+  \sheet{1.25}{0}{4}{1}{accent}
+  \node[lab] at (1.43,-1.75) {vector\\ndim 1\\\texttt{(4,)}};
+  % matrix
+  \sheet{2.45}{0}{4}{3}{accent}
+  \node[lab] at (2.99,-1.75) {matrix\\ndim 2\\\texttt{(4, 3)}};
+  % 3-tensor: three sheets, back to front
+  \foreach \k in {2,1,0} {
+    \pgfmathsetmacro{\ox}{4.4+0.24*\k}
+    \pgfmathsetmacro{\oy}{0.22*\k}
+    \sheet{\ox}{\oy}{4}{3}{lmcoral}
+  }
+  \node[lab] at (5.18,-1.75) {3-tensor\\ndim 3\\\texttt{(3, 4, 3)}};
+  % 4-tensor: two 3-tensors
+  \foreach \b in {0,1} {
+    \foreach \k in {2,1,0} {
+      \pgfmathsetmacro{\ox}{7.0+1.95*\b+0.24*\k}
+      \pgfmathsetmacro{\oy}{0.22*\k}
+      \sheet{\ox}{\oy}{4}{3}{lmpurple}
+    }
+  }
+  \node[lab] at (8.75,-1.75) {4-tensor\\ndim 4\\\texttt{(2, 3, 4, 3)}};
+\end{tikzpicture}
+\caption{The ladder of tensors. Each rung adds one index, called an
+\emph{axis}. The shape lists how many positions each axis has, outermost
+first: the 3-tensor is three $4\times3$ sheets, and the 4-tensor is two such
+stacks. Notice that each rung is just a list of copies of the rung below
+it.}
+\label{fig:ch08-ladder}
+\end{figure}
+
+\subsection{The vocabulary: axes, shape, size}
+
+\begin{definition}{Tensor, axis, shape}{ch08-tensor}
+In machine learning, a \emph{tensor} is a rectangular array of numbers with
+any number of indices. Each index position is an \emph{axis} (also called a
+dimension or mode), numbered from 0. The number of axes is the tensor's
+\emph{order} (NumPy calls it \texttt{ndim}). The \emph{shape} is the list
+$(n_0, n_1, \dots, n_{K-1})$ of the number of positions along each axis, and
+the entry at index $(i_0, i_1, \dots, i_{K-1})$, with $0\le i_k < n_k$, is
+written $T[i_0, i_1, \dots, i_{K-1}]$. The \emph{size}, the total number of
+entries, is the product $n_0 n_1\cdots n_{K-1}$.
+\end{definition}
+
+So a vector $\vect{x}\in\R^D$ is a tensor of shape \texttt{(D,)}, a matrix
+$\mat{W}\in\R^{m\times n}$ is a tensor of shape \texttt{(m, n)}, and a
+scalar is a tensor of shape \texttt{()}, the empty list (the product of no
+numbers is 1, so a scalar has size 1, as it should). We'll write shapes in
+typewriter font with parentheses, the way NumPy and PyTorch print them; the
+odd-looking comma in \texttt{(4,)} is how Python writes a list with one
+item.\sidenote{Code counts from 0, so axis 0 is the first axis. Maths in this
+book counts entries from 1, as in $x_1$. When we index tensors with square
+brackets, $T[i, j]$, we follow the code and count from 0.}
+
+Two words trip people up. ``Dimension'' is overloaded: a vector in
+$\R^{784}$ lives in a 784-dimensional space, but as an array it has one axis,
+and ``a 3-D tensor'' means three axes, not three entries. And some libraries
+call the number of axes the tensor's \emph{rank}.\gotchanote{Tensor ``rank'' = number of
+axes. Matrix rank (Chapter~4) = number of independent columns. Unrelated!}
+That has nothing to do with the rank of a matrix from Chapter~\ref{ch:04}: a
+$1000\times1000$ matrix has two axes whatever its rank is. This book says
+\emph{order} or \emph{number of axes} to stay out of trouble.
+
+The word itself raises a question for anyone who has met it elsewhere.
+
+\begin{whybox}{Isn't a ``tensor'' something from physics, from relativity? Is this the same thing?}
+Related, but not the same. To a physicist, a tensor is a geometric object
+that exists independently of any coordinate system: a vector, a linear map,
+or something that eats several vectors and returns a number, linearly in
+each. Pick a basis and it becomes an array of numbers, its
+\emph{components}; change the basis and the components change by a
+prescribed rule. You've seen this with matrices: in Chapter~\ref{ch:05} one
+linear machine had the matrix $\mat{A}$ in the standard basis and the
+diagonal $\mat{\Lambda}$ in the eigenvector basis, with $\mat{A} =
+\mat{V}\mat{\Lambda}\mat{V}^{-1}$. For a physicist the machine is the
+tensor; $\mat{A}$ and $\mat{\Lambda}$ are two arrays of components
+describing it.
+
+Machine learning borrowed the word and dropped the transformation rule. Our
+``tensor'' is just the array, with no promise about changes of coordinates
+(what would it even mean to ``rotate'' the axis that lists the photos in a
+batch?). Every physicist's tensor, written in a basis, gives an ML tensor,
+but most ML tensors aren't components of anything geometric. When an ML
+library says tensor, read ``array with $K$ axes''.
+\end{whybox}
+
+\subsection{What the axes mean}
+
+A tensor's shape tells you how many numbers there are; it does not tell you
+what they mean. That's a convention you have to know, and getting it wrong is
+one of the commonest sources of bugs. Here are the conventions you'll meet
+most often in this series:
+
+\begin{itemize}
+  \item \emph{Tabular data}, the design matrix of Chapter~\ref{ch:01}:
+        $\mat{X}$ of shape \texttt{(N, D)}, one row per example, one column per
+        feature.
+  \item \emph{A colour image}: \texttt{(H, W, 3)}, height by width by colour
+        channel, or \texttt{(3, H, W)} with the channels first.
+  \item \emph{A batch of images}: \texttt{(B, H, W, 3)} or \texttt{(B, 3, H,
+        W)}, where $B$ is the batch size.
+  \item \emph{A batch of sentences} after each word (more precisely, each
+        \emph{token}) has been turned into an embedding vector as in
+        Chapter~\ref{ch:01}: \texttt{(B, T, D)}, with $T$ tokens per sentence
+        and $D$ numbers per token.
+  \item \emph{Attention scores} in a Transformer: \texttt{(B, h, T, T)}, one
+        $T\times T$ table of query--key dot products (Chapter~\ref{ch:02})
+        for each of $h$ ``heads'' and each sentence in the batch.
+\end{itemize}
+
+Figure~\ref{fig:ch08-image-tensor} makes the image case concrete. A tiny
+picture of $36\times48$ pixels is really three $36\times48$ matrices, one per
+colour, and a batch of four pictures is a box with four axes. The leading
+axis, the one that says ``which example'', is called the \emph{batch axis},
+and it has a special status: almost every operation treats each example along
+it independently. Section~\ref{sec:ch08-cost} explains why we bother to
+process examples in batches at all.
+
+\begin{widefigure}[tbp]
+  \includegraphics[width=\linewidth]{ch08_image_tensor.pdf}
+  \caption{An image is a tensor with three axes. (a) A small synthetic
+  landscape, $36\times48$ pixels. (b) The same picture as three sheets of
+  numbers, one per colour channel (brighter means a larger number), giving
+  shape \texttt{(36, 48, 3)}. Notice that the sun is bright in the red and
+  green sheets but dark in the blue one: yellow light is red plus green.
+  (c) Four such pictures stacked along a new leading axis, the batch axis,
+  make a tensor of shape \texttt{(4, 36, 48, 3)}. The pictures are drawn by
+  formula, not photographed.}
+  \label{fig:ch08-image-tensor}
+\end{widefigure}
+
+\begin{example}{How big is a batch?}{ch08-batch-size}
+A common setting for training image classifiers is a batch of 32 colour
+images of $224\times224$ pixels. As a tensor of shape \texttt{(32, 224, 224,
+3)} it has
+\[
+  32\times224\times224\times3 = 4{,}816{,}896
+\]
+entries. Stored as standard 32-bit floating-point numbers (\texttt{float32},
+4 bytes each) that's $19{,}267{,}584$ bytes, about 19\,MB, just for the input
+of a single training step. The activations a large network computes from it
+can be many times bigger, which is why memory, not arithmetic, is often what
+limits the batch size (\seevol{12}{Chapter 4}).
+\end{example}
+
+\subsection{Indexing, slicing, and collapsing an axis}
+
+Three operations let you take tensors apart, and the rules for what they do to
+the shape are worth saying out loud. Take a batch of images \texttt{imgs} of
+shape \texttt{(B, H, W, 3)}.
+
+\emph{An integer index removes its axis.} \texttt{imgs[0]} is the first image,
+shape \texttt{(H, W, 3)}: we fixed the batch index, so that axis is gone.
+\texttt{imgs[0, 10, 20]} is one pixel, shape \texttt{(3,)}, and
+\texttt{imgs[0, 10, 20, 2]} is one number, its blue value.
+
+\emph{A slice keeps its axis, shorter.} \texttt{imgs[:, :, :, 0]} uses a bare
+colon (``everything'') on the first three axes and the integer 0 on the last,
+giving the red channel of every image, shape \texttt{(B, H, W)}. But
+\texttt{imgs[:8]} keeps all four axes and selects the first eight images,
+shape \texttt{(8, H, W, 3)}.
+
+\emph{A reduction collapses the axes it runs over.} Summing, averaging or
+taking the maximum \emph{along} an axis combines all the entries that differ
+only in that index, and the axis disappears. \texttt{imgs.mean(axis=0)} averages
+the images, shape \texttt{(H, W, 3)}: the ``average picture'' of the batch.
+\texttt{imgs.mean(axis=(1, 2, 3))} averages everything \emph{except} the batch
+axis, shape \texttt{(B,)}: one overall brightness per image. If you want to
+keep a collapsed axis around with length 1, say \texttt{keepdims=True}; the
+second example would then have shape \texttt{(B, 1, 1, 1)}, and we'll see in
+the next section why that can be handy.
+
+\begin{keyidea}
+An ML tensor is an array with any number of axes. Its shape says how many
+positions each axis has; a separate convention says what each axis
+\emph{means}. Indexing with an integer removes an axis, slicing keeps it, and
+reducing along an axis collapses it.
+\end{keyidea}
+
+The phrase ``along axis 0'' confuses nearly everyone at first, so here's a
+picture to hold on to. For a matrix, \texttt{X.sum(axis=0)} runs \emph{down}
+the rows, moving along axis 0, and squashes them together, leaving one number
+per column. ``Along axis $k$'' means ``the index $i_k$ is the one that varies
+and gets summed away.'' For a design matrix of shape \texttt{(N, D)}, the
+mean along axis 0 is the mean example, the $\bm{\mu}$ of PCA in
+Chapter~\ref{ch:07}, of shape \texttt{(D,)}.
+
+
+The word itself has had a winding career, and it's a nice example of how
+mathematical vocabulary migrates.
+
+\begin{history}{From stretched crystals to GPUs: the word ``tensor'' (1840s--today)}
+William Rowan Hamilton used the word \emph{tensor} in the 1840s, in his work
+on quaternions, for something else entirely: the stretching factor, or
+length, of a quaternion (from the Latin \emph{tendere}, to stretch). The
+modern sense comes from elasticity, the study of how materials stretch. The
+stress inside a crystal isn't a single number or a single arrow: the force
+across a small surface depends on which way that surface faces, and the rule
+taking ``facing direction'' to ``force'' is a linear map, a matrix of
+components. The German physicist Woldemar Voigt used ``tensor'' for such
+quantities in his crystal physics around 1898.
+
+Meanwhile the mathematics was being built by Gregorio Ricci-Curbastro, who
+developed what he called the \emph{absolute differential calculus} from the
+1880s, and his student Tullio Levi-Civita; their joint survey of 1900 set out
+the rules for how components change with coordinates. Albert Einstein learned
+this calculus (with help from his friend, the mathematician Marcel Grossmann)
+and made it the language of general relativity in 1915. Along the way, in
+1916, he introduced the habit of leaving out summation signs that we'll meet
+in Section~\ref{sec:ch08-einsum}.
+
+The word reached machine learning a century later through software:
+libraries such as Theano and, above all, Google's TensorFlow (released in
+2015) called their arrays tensors, and PyTorch followed.
+\end{history}
+
+So much for what a tensor \emph{is}. The interesting part is what happens
+when we start doing arithmetic with tensors whose shapes don't match.
+
+
+
+% ------------------------------------------------------------
+\section{Broadcasting: arithmetic between mismatched shapes}\label{sec:ch08-broadcasting}
+
+In Chapter~\ref{ch:01} we insisted that you can only add vectors of the same
+length. Then in Chapter~\ref{ch:07} we centred a dataset by subtracting the
+mean $\bm{\mu}$ from every example, and in Chapter~\ref{ch:03} a batched
+neural-network layer added the bias $\vect{b}\T$ to every row of
+$\mat{X}\mat{W}\T$. In both cases a matrix of shape \texttt{(N, D)} meets a
+vector of shape \texttt{(D,)}, and the intended meaning is plain: apply the
+vector to every row. Rather than loop over rows, every array library combines
+arrays of \emph{different} shapes element by element by pretending the
+smaller one has been copied enough times to match. NumPy calls the rule
+\emph{broadcasting}, and every major library uses the same version.
+
+\subsection{The rule}
+
+Figure~\ref{fig:ch08-broadcast} shows three cases before we state the rule.
+In (a), a $3\times4$ matrix plus a length-4 vector: the vector is treated as
+a single row and copied down to fill three rows (the dashed cells are the
+imaginary copies), and then the two $3\times4$ arrays are added entry by
+entry. In (b), \emph{both} arrays stretch: a column of three numbers is copied
+across, a row of four is copied down, and the sum is a $3\times4$ addition
+table. In (c), a $3\times4$ matrix meets a length-3 vector, and broadcasting
+refuses: the vector would have to be a row, and a row of 3 can't be lined up
+with rows of 4.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.9\linewidth]{ch08_broadcast.pdf}
+  \caption{Broadcasting, cell by cell. Solid cells hold real numbers; dashed
+  grey cells are copies that are never actually made. (a) A row of four
+  biases is stretched down to meet a $3\times4$ matrix. (b) A column and a
+  row both stretch, producing an addition table: entry $(i,j)$ is
+  $u_i + v_j$. (c) The trailing sizes are 4 and 3, which can't be reconciled,
+  so the operation is an error. Notice that shapes are compared from the
+  right-hand end.}
+  \label{fig:ch08-broadcast}
+\end{figure}
+
+\begin{definition}{Broadcasting}{ch08-broadcasting}
+To combine two arrays element by element (with $+$, $-$, $\times$, $\div$,
+comparisons and so on), compare their shapes as follows.
+\begin{enumerate}
+  \item Line the two shapes up at their \emph{right-hand} ends. If one has
+        fewer axes, pad it on the left with 1s until both have the same
+        number of axes.
+  \item Compare the sizes axis by axis. Two sizes are \emph{compatible} if
+        they are equal or if one of them is 1. If any pair is incompatible,
+        the operation is an error.
+  \item The result has, on each axis, the larger of the two sizes. Along any
+        axis where an array has size 1, its single slice is reused for every
+        position, as if copied.
+\end{enumerate}
+\end{definition}
+
+Let's run the rule on the figure's three cases, writing the padded shapes one
+above the other.
+\[
+\begin{array}{lccl}
+\text{(a)} & \texttt{(3, 4)} & \texttt{(4,)}\to\texttt{(1, 4)} & \Rightarrow\ \texttt{(3, 4)}\\
+\text{(b)} & \texttt{(3, 1)} & \texttt{(1, 4)}                 & \Rightarrow\ \texttt{(3, 4)}\\
+\text{(c)} & \texttt{(3, 4)} & \texttt{(3,)}\to\texttt{(1, 3)} & \Rightarrow\ 4 \text{ vs } 3:\ \text{error}
+\end{array}
+\]
+In (a), the padding makes the vector a $1\times4$ row; the first axis
+compares 3 with 1 (compatible, stretch the 1) and the second compares 4 with
+4. In (c) the second axis compares 4 with 3, and no amount of stretching can
+make those equal.
+
+Two quick sanity checks. A scalar has shape \texttt{()}, which pads to all
+1s, so it's compatible with everything: \texttt{X * 2} doubles every entry,
+exactly the scalar multiplication of Chapter~\ref{ch:01}. And two arrays of
+identical shape need no stretching at all, giving ordinary element-wise
+arithmetic. Broadcasting doesn't replace the old rules; it extends them.
+
+\begin{example}{Centring a dataset, and an addition table}{ch08-centre}
+Take three examples with two features, say a house's number of bedrooms and
+its area in square metres:
+\[
+  \mat{X} = \begin{pmatrix} 1 & 100 \\ 2 & 300 \\ 3 & 500\end{pmatrix},
+  \qquad \texttt{X.shape} = \texttt{(3, 2)}.
+\]
+The mean along axis 0 is $\bm{\mu} = (2,\ 300)$, shape \texttt{(2,)}. Then
+\texttt{X - mu} pads $\bm{\mu}$ to \texttt{(1, 2)}, stretches it to
+\texttt{(3, 2)}, and subtracts:
+\[
+  \mat{X} - \bm{\mu} = \begin{pmatrix} 1-2 & 100-300 \\ 2-2 & 300-300 \\ 3-2 & 500-300\end{pmatrix}
+  = \begin{pmatrix} -1 & -200 \\ 0 & 0 \\ 1 & 200 \end{pmatrix}.
+\]
+Each column now has mean zero, as PCA requires. Dividing by the per-feature
+standard deviations, another array of shape \texttt{(2,)}, would standardise
+the features in the same way.
+
+For case (b) of the figure, \texttt{u = np.array([[0], [100], [200]])} has
+shape \texttt{(3, 1)} and \texttt{v = np.array([[1, 2, 3, 4]])} has shape
+\texttt{(1, 4)}, and \texttt{u + v} is the table with entries $u_i + v_j$,
+from $0 + 1 = 1$ in the top-left corner to $200 + 4 = 204$ in the bottom-right.
+Replace $+$ by $\times$ and you get the table $u_i v_j$: that's the outer
+product $\vect{u}\vect{v}\T$ of Chapter~\ref{ch:03}, computed without any
+matrix multiplication at all.
+\end{example}
+
+You'll often need to turn a vector of shape \texttt{(n,)} into a column
+\texttt{(n, 1)} or a row \texttt{(1, n)} on purpose, to steer the
+broadcasting. NumPy writes this as \texttt{u[:, None]} and \texttt{u[None, :]}:
+indexing with \texttt{None} inserts a new axis of length 1 at that spot
+(PyTorch also offers \texttt{u.unsqueeze(1)} and \texttt{u.unsqueeze(0)}). So
+the outer product of two plain vectors is \texttt{u[:, None] * v[None, :]}.
+This little trick, ``add an axis of length 1 so the arrays stretch the way
+you want'', is the heart of nearly every clever broadcasting expression.
+
+\begin{whybox}{Why line the shapes up from the right, and not from the left?}
+Because of where conventions put the axes. Look back at the list in
+Section~\ref{sec:ch08-tensors}: the \emph{batch-like} axes (which example,
+which image, which head) come first, and the axes that describe a single item
+(its features, its colour channels) come last. A per-feature quantity, such
+as a bias, a mean or a scale, has the shape of the \emph{last} axes only.
+
+Right-alignment makes that one quantity work no matter how many batch axes
+sit in front. A bias of shape \texttt{(D,)} can be added to one example
+\texttt{(D,)}, to a batch \texttt{(B, D)}, or to a batch of sentences
+\texttt{(B, T, D)}: in each case the padding puts its $D$ against the last
+axis and stretches over everything else. Aligned from the left,
+the same bias would need reshaping to \texttt{(1, D)} or \texttt{(1, 1, D)}
+depending on the batch. Aligning on the right is what lets code written for
+one example run, untouched, on a batch.
+
+The price is that a ``channels-first'' image \texttt{(3, H, W)} \emph{doesn't}
+broadcast against a per-channel \texttt{(3,)}: the 3 meets $W$. There you
+reshape the correction to \texttt{(3, 1, 1)} first.
+\end{whybox}
+
+\subsection{All the distances at once}
+
+Here's a more impressive use. In Chapter~\ref{ch:01} we measured how similar
+two items are by the distance between their vectors, and nearest-neighbour
+methods need the distance from every point to every other. Given $N$ points
+in the rows of $\mat{X}$, shape \texttt{(N, D)}, we want the $N\times N$ table
+$D_{ij} = \lVert\vect{x}_i - \vect{x}_j\rVert$.
+
+With broadcasting it's one line. \texttt{X[:, None, :]} has shape \texttt{(N,
+1, D)} and \texttt{X[None, :, :]} has shape \texttt{(1, N, D)}. Their
+difference broadcasts to \texttt{(N, N, D)}, and its entry $[i, j, :]$ is the
+vector $\vect{x}_i - \vect{x}_j$. Square, sum along the last axis, take the
+square root:
+\begin{lstlisting}
+D = np.sqrt(((X[:, None, :] - X[None, :, :])**2).sum(axis=-1))
+\end{lstlisting}
+(axis $-1$ means ``the last axis'', counting from the end).
+Figure~\ref{fig:ch08-distances} shows the result for 60 points in three
+clusters. Sorting the points by cluster makes the structure jump out: small
+distances (dark) within each cluster, large ones (light) between clusters.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\linewidth]{ch08_distances.pdf}
+  \caption{Every pairwise distance, from one broadcasting expression. (a) 60
+  synthetic points in three clusters; one distance is marked. (b) The
+  $60\times60$ table of distances, with points sorted by cluster (the
+  coloured bars). Notice the dark diagonal (each point is at distance 0
+  from itself), the dark blocks (points in the same cluster are close) and
+  the symmetry $D_{ij} = D_{ji}$.}
+  \label{fig:ch08-distances}
+\end{figure}
+
+Elegant, but look at that intermediate array: \texttt{(N, N, D)}. For
+$N = 10{,}000$ points with $D = 768$ features (a typical size for text
+embeddings), it has $7.68\times10^{10}$ entries, about 307 gigabytes in
+\texttt{float32}. The final table, $N\times N$, needs only 400 megabytes.
+Broadcasting's imaginary copies become very real once you compute with
+them.
+
+The fix is the expansion from Chapter~\ref{ch:02},
+\[
+  \lVert\vect{x}_i - \vect{x}_j\rVert^2 = \lVert\vect{x}_i\rVert^2 -
+  2\,\vect{x}_i\cdot\vect{x}_j + \lVert\vect{x}_j\rVert^2 .
+\]
+All the dot products
+$\vect{x}_i\cdot\vect{x}_j$ together form the matrix $\mat{X}\mat{X}\T$,
+shape \texttt{(N, N)}, and if \texttt{sq} holds the squared lengths, shape
+\texttt{(N,)}, then
+\begin{lstlisting}
+D2 = sq[:, None] - 2 * X @ X.T + sq[None, :]
+\end{lstlisting}
+gives the squared distances using a column, a matrix and a row: three arrays
+broadcast to \texttt{(N, N)}, and nothing bigger is ever made. The figure's
+script computes the table both ways and checks they agree. This is how
+serious nearest-neighbour libraries do it: one big matrix product plus
+broadcasting.
+
+\subsection{The silent bug, explained}
+
+Now we can solve the opening mystery. The targets \texttt{y} had shape
+\texttt{(N,)}; the predictions \texttt{y\_hat} had shape \texttt{(N, 1)}.
+Run the rule: \texttt{(N, 1)} against \texttt{(N,)}$\,\to\,$\texttt{(1, N)}.
+The first axis compares $N$ with 1, the second 1 with $N$, both compatible.
+The result has shape \texttt{(N, N)}, and entry $[i, j]$ is $\hat{y}_i - y_j$:
+the prediction for house $i$ minus the price of house $j$, for \emph{every}
+pair. Figure~\ref{fig:ch08-silent-bug} shows it for five houses.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\linewidth]{ch08_silent_bug.pdf}
+  \caption{The silent bug, for five targets $y = (3, 1, 4, 1, 5)$ and
+  predictions $\hat{y} = (2.5, 1.5, 4, 0.5, 5.5)$. (a) The intended
+  differences $\hat{y}_i - y_i$, shape \texttt{(5,)}. (b) What
+  \texttt{y\_hat - y} actually computes when \texttt{y\_hat} has shape
+  \texttt{(5, 1)}: all 25 differences $\hat{y}_i - y_j$. Notice that the
+  numbers you wanted are still there, on the diagonal, buried among 20 that
+  compare unrelated houses; the ``mean squared error'' is 5.72 instead of
+  0.20.}
+  \label{fig:ch08-silent-bug}
+\end{figure}
+
+The mean of the squares of that table is
+\[
+  \frac{1}{N^2}\sum_{i=1}^{N}\sum_{j=1}^{N}(\hat{y}_i - y_j)^2 ,
+\]
+and that's the quantity the training loop dutifully minimised. Which value of
+$\hat{y}_i$ makes it smallest? Only the terms with that $i$ involve
+$\hat{y}_i$, so we need the number $c$ minimising $\sum_j (c - y_j)^2$, the
+total squared distance from $c$ to all the targets. That's the mean,
+$c = \bar{y}$. (Expanding, $\sum_j (c - y_j)^2 = Nc^2 - 2c\sum_j y_j +
+\sum_j y_j^2$, a parabola in $c$ whose lowest point is at $c = \frac1N\sum_j
+y_j$.) So the buggy loss is minimised by predicting the average price for
+every house, regardless of its features. Exactly the behaviour we saw.
+
+\begin{pitfall}
+\textbf{Mixing shapes \texttt{(N,)} and \texttt{(N, 1)}.} A vector and a
+one-column matrix hold the same numbers, and most operations treat them
+alike, so it's tempting to think the difference doesn't matter. It matters
+the moment they meet in element-wise arithmetic: broadcasting turns
+\texttt{(N, 1)} with \texttt{(N,)} into an \texttt{(N, N)} table, silently.
+\emph{The fix:} make shapes explicit at every boundary. Flatten predictions
+with \texttt{y\_hat.reshape(-1)} or \texttt{y\_hat[:, 0]} before comparing,
+or add an assertion such as \texttt{assert y\_hat.shape == y.shape} in the
+loss function. Recent versions of PyTorch print a warning for exactly this
+mismatch in their mean-squared-error loss, which tells you how often it
+happens.
+\end{pitfall}
+
+Here is the whole section in a few lines.
+
+\begin{keyidea}
+Broadcasting compares shapes from the right; sizes must match or be 1, and
+size-1 axes are stretched by imaginary copying. Adding an axis of length 1
+(\texttt{[:, None]}) steers it on purpose; forgetting one, or having one you
+didn't expect, makes it silently compute the wrong thing.
+\end{keyidea}
+
+Broadcasting is a small rule with large consequences, and like most good
+ideas in array programming it has a long ancestry.
+
+\begin{history}{From APL to NumPy: thinking in whole arrays (1962--2006)}
+In 1962 Kenneth Iverson published \emph{A Programming Language}, the book
+that gave the language APL its name. APL's radical idea was that an operation
+like $+$ should apply to whole arrays at once, with no loops in sight, and
+that adding a single number to an array should simply apply it everywhere.
+Iverson received the Turing Award, computing's highest honour, in 1979; his
+award lecture was titled ``Notation as a Tool of Thought'', a fair summary of
+this whole chapter.
+
+Scientific Python grew up with the same idea. A package called Numeric
+appeared in the mid-1990s, a rival called Numarray followed, and in 2006
+Travis Oliphant merged the two into NumPy, whose broadcasting rules are the
+ones in our definition. PyTorch, JAX and TensorFlow later adopted them
+almost verbatim, which is why code that broadcasts correctly in one usually
+broadcasts correctly in all of them.
+\end{history}
+
+
+% ------------------------------------------------------------
+\section{How a tensor sits in memory}\label{sec:ch08-memory}
+
+A tensor is a box with many sides, but your computer's memory has no sides
+at all: it's one enormously long row of numbered slots. How a tensor is laid
+out along that row decides which operations are free, which are slow, and
+which give silently scrambled answers.
+
+\begin{intuition}
+Think of memory as one very long street of numbered houses, one number per
+house. A matrix is a grid of people who must all move onto that street,
+usually row by row: the first row takes the first houses, then the second
+row, and so on. To find the person in row $i$, column $j$, you need no map of
+the grid, only two step lengths: how many houses to walk for the next column
+(one) and for the next row (a whole row's worth). Those step lengths are the
+\emph{strides}, and they are all the bookkeeping a tensor library keeps.
+\end{intuition}
+
+\subsection{Row-major order and strides}
+
+Figure~\ref{fig:ch08-layout} shows a $3\times4$ matrix holding the numbers 0
+to 11. In \emph{row-major} order, also called C order after the
+programming language, the rows are laid end to end: 0, 1, 2, 3 (row 0), then
+4, 5, 6, 7 (row 1), then 8 to 11. NumPy and PyTorch use this order by
+default. The alternative, \emph{column-major} or Fortran order, lays the
+columns end to end instead: 0, 4, 8, then 1, 5, 9, and so on. It's the
+default in Fortran, MATLAB, Julia and R, which is worth knowing if you ever
+pass arrays between languages.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\footnotesize,
+    cellA/.style={draw=accent!80!black, fill=accent!14, minimum size=5.6mm, inner sep=0pt},
+    cellB/.style={draw=lmcoral!80!black, fill=lmcoral!16, minimum size=5.6mm, inner sep=0pt},
+    cellC/.style={draw=lmgreen!80!black, fill=lmgreen!16, minimum size=5.6mm, inner sep=0pt},
+    hop/.style={-{Stealth[length=1.5mm]}, line width=0.6pt}]
+  % ---- (a) logical matrix
+  \node[anchor=west] at (-0.3, 3.35) {(a) the matrix \texttt{A}, shape \texttt{(3, 4)}};
+  \foreach \r/\st in {0/cellA, 1/cellB, 2/cellC} {
+    \foreach \c in {0,...,3} {
+      \pgfmathtruncatemacro{\v}{4*\r+\c}
+      \node[\st] at (0.3+0.56*\c, 2.75-0.56*\r) {\v};
+    }
+  }
+  % ---- (b) its transpose, a view
+  \node[anchor=west] at (5.0, 3.35) {(b) \texttt{A.T}, shape \texttt{(4, 3)}};
+  \foreach \r in {0,...,3} {
+    \foreach \c/\st in {0/cellA, 1/cellB, 2/cellC} {
+      \pgfmathtruncatemacro{\v}{4*\c+\r}
+      \node[\st, minimum size=4.6mm] at (5.35+0.46*\c, 2.85-0.46*\r) {\scriptsize\v};
+    }
+  }
+  \node[anchor=west, align=left, text=black!65] at (6.75, 2.15)
+     {same twelve numbers,\\no copy made: only\\the strides change};
+  % ---- (c) row-major memory strip
+  \node[anchor=west] at (-0.3, 0.95) {(c) row-major memory: \texttt{A} has strides \texttt{(4, 1)}, \texttt{A.T} has strides \texttt{(1, 4)}};
+  \foreach \k in {0,...,11} {
+    \pgfmathtruncatemacro{\r}{int(\k/4)}
+    \ifcase\r \def\st{cellA}\or \def\st{cellB}\or \def\st{cellC}\fi
+    \node[\st, minimum width=7.6mm] (m\k) at (0.1+0.76*\k, -0.45) {\k};
+  }
+  % A's strides: +1 for next column, +4 for next row (arcs above)
+  \draw[hop, accent!80!black] (m0.north) to[bend left=60] node[above=-1pt, font=\scriptsize] {$+1$} (m1.north);
+  \node[font=\scriptsize, text=accent!80!black, anchor=west] at (1.25, 0.25) {next column};
+  \draw[hop, accent!80!black] (m5.north) to[bend left=22] node[above=-1pt, font=\scriptsize] {$+4$: next row of \texttt{A}} (m9.north);
+  % A.T row 0 traversal: 0 -> 4 -> 8 (arcs below)
+  \draw[hop, black!60] (m0.south) to[bend right=25] (m4.south);
+  \draw[hop, black!60] (m4.south) to[bend right=25] (m8.south);
+  \node[font=\scriptsize, text=black!70, anchor=west] at (6.6, -1.15) {row 0 of \texttt{A.T}: hop by 4};
+  % ---- (d) column-major strip
+  \node[anchor=west] at (-0.3, -1.9) {(d) the same matrix \texttt{A} in column-major order, strides \texttt{(1, 3)}};
+  \foreach \k/\v in {0/0,1/4,2/8,3/1,4/5,5/9,6/2,7/6,8/10,9/3,10/7,11/11} {
+    \pgfmathtruncatemacro{\r}{int(\v/4)}
+    \ifcase\r \def\st{cellA}\or \def\st{cellB}\or \def\st{cellC}\fi
+    \node[\st, minimum width=7.6mm] at (0.1+0.76*\k, -2.55) {\v};
+  }
+\end{tikzpicture}
+\caption{One matrix, one long line of memory. (a) A $3\times4$ matrix,
+coloured by row. (b) Its transpose. (c) In row-major order the rows are laid
+end to end. To step to the next column of \texttt{A} you move 1 slot; to
+step to the next row, 4 slots. The transpose \texttt{A.T} reads the
+\emph{same} slots with the two step sizes swapped, so making it costs
+nothing. (d) Column-major order stores the columns end to end instead.
+Notice that in (c) walking along a row of \texttt{A} visits neighbouring
+slots, while walking along a row of \texttt{A.T} jumps around.}
+\label{fig:ch08-layout}
+\end{figure}
+
+\begin{definition}{Strides}{ch08-strides}
+A tensor with shape $(n_0, \dots, n_{K-1})$ is stored as a block of memory
+starting at some address, together with a list of \emph{strides}
+$(s_0, \dots, s_{K-1})$: $s_k$ is how far apart in memory two entries are
+whose indices differ by 1 on axis $k$ and agree elsewhere. The entry
+$T[i_0, \dots, i_{K-1}]$ lives at
+\begin{equation}\label{eq:ch08-offset}
+  \text{address} = \text{start} + i_0 s_0 + i_1 s_1 + \dots + i_{K-1}s_{K-1}.
+\end{equation}
+For a row-major tensor, the last axis has stride 1 (counted in entries), and
+each earlier stride is the product of all the sizes after it:
+$s_k = n_{k+1}n_{k+2}\cdots n_{K-1}$.
+\end{definition}
+
+Look at \eqref{eq:ch08-offset} for a moment: the address is the start plus
+the dot product of the index vector with the stride vector, Chapter~\ref{ch:02}
+turning up somewhere you might not have expected it. Libraries usually count
+strides in bytes rather than entries, so NumPy reports a $3\times4$ array of
+8-byte numbers as having strides \texttt{(32, 8)}: a row is 4 numbers of 8
+bytes each.
+
+\begin{example}{Finding an entry}{ch08-strides}
+A \texttt{float32} tensor (4 bytes per entry) of shape \texttt{(2, 3, 4)} in
+row-major order has strides, in entries, of $(3\cdot4,\ 4,\ 1) = (12, 4, 1)$,
+which is $(48, 16, 4)$ in bytes, exactly what NumPy prints for
+\texttt{np.zeros((2, 3, 4), dtype=np.float32).strides}. The entry
+$T[1, 2, 3]$ is
+\[
+  1\cdot48 + 2\cdot16 + 3\cdot4 = 48 + 32 + 12 = 92 \text{ bytes}
+\]
+past the start, which is entry number $92/4 = 23$. That's the last of the
+$2\cdot3\cdot4 = 24$ entries, numbered 0 to 23, as it should be: $[1, 2, 3]$
+is the last index in every axis.
+\end{example}
+
+\subsection{Views: reshaping reality for free}
+
+Here's the payoff of strides. Many operations that seem to rearrange a tensor
+don't touch the numbers at all. They create a new \emph{view}: a new shape
+and a new list of strides pointing into the same memory.
+
+\emph{Transposing swaps strides.} In Figure~\ref{fig:ch08-layout}(c),
+\texttt{A} has strides $(4, 1)$ and \texttt{A.T} has strides $(1, 4)$. Entry
+$[j, i]$ of the transpose is found at $j\cdot1 + i\cdot4$, which is exactly
+where entry $[i, j]$ of \texttt{A} lives. Transposing a matrix with a billion
+entries takes the same few nanoseconds as transposing one with four.
+
+\emph{Slicing scales strides.} Every other column, \texttt{A[:, ::2]}, is the
+view with strides $(4, 2)$: step 2 slots to reach the next kept column.
+
+\emph{Broadcasting uses stride zero.} Here's the secret behind
+Figure~\ref{fig:ch08-broadcast}'s imaginary copies. When NumPy stretches a row
+of shape \texttt{(4,)} to \texttt{(3, 4)}, it makes a view whose stride along
+the stretched axis is 0. Moving to the ``next row'' moves zero slots, landing
+on the same four numbers again. The copies are never made because, with
+stride 0, every row \emph{is} the original row. (\texttt{np.broadcast\_to}
+shows you such a view: its strides for our example are \texttt{(0, 8)}.)
+
+\emph{Reshaping relabels.} \texttt{A.reshape(2, 6)} or \texttt{A.reshape(12)}
+keeps the twelve numbers in memory order and simply groups them differently:
+new shape, new strides, same slots.\sidenote{A view shares memory with the
+original, so writing into a view changes the original too. Use
+\texttt{.copy()} (NumPy) or \texttt{.clone()} (PyTorch) when you need an
+independent array.}
+
+The catch is in that last item. Reshape reads the entries in row-major order
+and pours them into the new shape in the same order. If the tensor really is
+stored that way (it's \emph{contiguous}), that's free; if it's a transpose
+or a strided slice, the library must first copy the numbers into a fresh
+row-major block. (PyTorch's \texttt{.view()} refuses non-contiguous tensors,
+\texttt{.contiguous()} makes the copy explicitly, and \texttt{.reshape()}
+copies only when it must.) Worse than the cost is the meaning: reshape and
+transpose both rearrange numbers into a new shape, and grabbing the wrong one
+never crashes.
+
+\begin{pitfall}
+\textbf{Using \texttt{reshape} where you needed a transpose.} Suppose two
+tokens each carry six numbers, \texttt{X = np.arange(12).reshape(2, 6)}, so
+token 0 holds $0,\dots,5$ and token 1 holds $6,\dots,11$. A Transformer
+splits each token's six numbers into 3 heads of 2 and wants the result
+arranged as (head, token, number), shape \texttt{(3, 2, 2)}. The tempting
+line \texttt{X.reshape(3, 2, 2)} has the right shape but gives head 0 the
+blocks $(0, 1)$ and $(2, 3)$: two pieces of \emph{token 0}, now posing as two
+different tokens. The correct version first splits each token,
+\texttt{X.reshape(2, 3, 2)}, shape (token, head, number), and then swaps the
+first two axes with \texttt{.transpose(1, 0, 2)}, giving head 0 the pieces
+$(0, 1)$ and $(6, 7)$, one from each token. \emph{The fix:} reshape only to
+split or merge axes that are \emph{next to each other}, and use a transpose
+to reorder axes. If an axis has to move past another, it's a transpose.
+\end{pitfall}
+
+\subsection{Why the order of a loop matters}
+
+Layout matters for speed too. A processor fetches memory not one number at a
+time but in \emph{cache lines} of neighbouring bytes, commonly 64, kept in
+small fast memories called caches. Walking along a row of a row-major matrix
+uses every number in each fetched line; walking down a column uses one per
+line and wastes the rest, which on a large matrix can be several times
+slower for identical arithmetic. That's why optimised libraries care which
+index changes fastest, and why ``make it contiguous'' is a common
+performance fix.
+
+\begin{inpractice}
+The same tensor of images can be stored ``channels first'', shape
+\texttt{(B, C, H, W)} (often written NCHW, PyTorch's default), or
+``channels last'', \texttt{(B, H, W, C)} (NHWC, TensorFlow's default). In
+NHWC the three colour values of a pixel sit next to each other in memory; in
+NCHW each channel is a separate contiguous image. Which is faster depends on
+the operation and the hardware, and modern GPU libraries often prefer
+channels-last for convolutions. Two habits save hours of debugging: print
+\texttt{.shape} (and, when speed matters, \texttt{.is\_contiguous()} or
+\texttt{.strides}) whenever you're unsure, and convert layouts once, at the
+start of a pipeline, rather than transposing back and forth.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{\texttt{einsum}: one notation for every product}\label{sec:ch08-einsum}
+
+Count the products we've met: dot product, matrix times vector, matrix times
+matrix, outer product, transpose, trace (the sum of the diagonal, the total
+variance of Chapter~\ref{ch:07}), and now batched versions of them all, each
+with its own library function and its own rules about axes. Attention needs
+yet another: a dot product between every query and every key, for every head
+of every sentence. Rather than memorise a function per case, we can borrow a
+century-old notation from physics and let one function read it.
+
+\subsection{Index notation, and the disappearing sum}
+
+Go back to the entry rule for matrix multiplication, \eqref{eq:ch03-matmul-entries}:
+\[
+  c_{ij} = \sum_{k} a_{ik}\, b_{kj} .
+\]
+Look at what the letters are doing. The index $k$ appears twice on the right
+and not at all on the left: it's the one being summed over, and it ties the
+columns of $\mat{A}$ to the rows of $\mat{B}$. The indices $i$ and $j$ each
+appear once on the right and survive on the left: they label the entries of
+the answer. The summation sign tells us nothing the letters didn't already
+say. Einstein noticed the same thing in his relativity calculations, which
+were full of such sums, and in 1916 simply stopped writing the $\Sigma$:
+an index repeated in a product is understood to be summed. That's the
+\emph{Einstein summation convention}.
+
+NumPy's \texttt{np.einsum}, PyTorch's \texttt{torch.einsum} and their cousins
+in other libraries take this idea and make it explicit. You describe the
+product as a string: one group of letters per input, an arrow, then the
+letters of the output. Matrix multiplication is
+\begin{center}
+\texttt{np.einsum('ik,kj->ij', A, B)}
+\end{center}
+which reads: $\mat{A}$'s axes are called $i$ and $k$, $\mat{B}$'s are $k$ and
+$j$, and the answer keeps $i$ and $j$.
+
+\begin{definition}{The \texttt{einsum} rule}{ch08-einsum}
+In an \texttt{einsum} expression, each input gets one letter per axis, and
+the letters after the arrow name the axes of the output, in order. Then:
+\begin{enumerate}
+  \item Axes that share a letter, in one input or across several, are run
+        \emph{together}: they must have the same size, and only entries with
+        equal indices along them are combined.
+  \item For each assignment of values to all the letters, multiply the
+        selected entries of the inputs together.
+  \item Add up the products over every letter that does \emph{not} appear
+        in the output. The letters that do appear index the result.
+\end{enumerate}
+\end{definition}
+
+The rule sounds abstract, but it's a recipe for a set of nested loops, and
+that's the best way to think about it.
+
+\begin{intuition}
+Read an \texttt{einsum} string as a loop over every letter. For
+\texttt{'ik,kj->ij'}, picture
+\begin{center}
+\texttt{for i: for j: for k:\ \ C[i,j] += A[i,k] * B[k,j]}
+\end{center}
+starting from \texttt{C} full of zeros. Each letter is a loop variable;
+writing the same letter in two places means ``use the same loop variable
+there''; a letter missing from the output is one whose loop adds into the
+same output cell over and over, which is exactly a sum. Once you can turn a
+string into loops in your head, you can read any \texttt{einsum}, and write
+one for any product you can describe with loops. (The library doesn't
+actually run Python loops, of course. PyTorch, for instance, rewrites an
+\texttt{einsum} as the same fast matrix products that \texttt{@} uses, and
+NumPy does too if you pass \texttt{optimize=True}.)
+\end{intuition}
+
+Table~\ref{tab:ch08-einsum} is a gallery. Notice how each familiar operation
+becomes a short string, and how a letter's presence or absence in the output
+decides whether it's kept or summed: \texttt{'i,i->i'} multiplies two vectors
+entry by entry, while \texttt{'i,i->'} adds those products up into the dot
+product.
+
+\begin{table}[tbp]
+\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Operation & In symbols & \texttt{einsum} string & Output shape \\
+\midrule
+dot product            & $\sum_i x_i y_i$             & \texttt{'i,i->'}        & \texttt{()} \\
+element-wise product   & $x_i y_i$                    & \texttt{'i,i->i'}       & \texttt{(n,)} \\
+outer product          & $x_i y_j$                    & \texttt{'i,j->ij'}      & \texttt{(m, n)} \\
+matrix $\times$ vector & $\sum_j a_{ij} x_j$          & \texttt{'ij,j->i'}      & \texttt{(m,)} \\
+matrix $\times$ matrix & $\sum_k a_{ik} b_{kj}$       & \texttt{'ik,kj->ij'}    & \texttt{(m, n)} \\
+transpose              & $a_{ji}$                     & \texttt{'ij->ji'}       & \texttt{(n, m)} \\
+trace                  & $\sum_i a_{ii}$              & \texttt{'ii->'}         & \texttt{()} \\
+column sums            & $\sum_i a_{ij}$              & \texttt{'ij->j'}        & \texttt{(n,)} \\
+quadratic form         & $\sum_{i,j} x_i a_{ij} y_j$  & \texttt{'i,ij,j->'}     & \texttt{()} \\
+batched matmul         & $\sum_k a_{bik} b_{bkj}$     & \texttt{'bik,bkj->bij'} & \texttt{(B, m, n)} \\
+\bottomrule
+\end{tabular}
+\caption{A gallery of products as \texttt{einsum} strings. A letter that
+appears in the output is kept; a letter that appears only in the inputs is
+summed over. In the batched product, $b$ appears everywhere, so it is
+neither summed nor mixed: each batch element is multiplied separately.}
+\label{tab:ch08-einsum}
+\end{table}
+
+\begin{example}{A quadratic form, three ways}{ch08-bilinear}
+Take $\vect{x} = (1, 2)\T$, $\mat{A} = \bigl(\begin{smallmatrix} 1 & 2\\ 3 &
+4\end{smallmatrix}\bigr)$ and $\vect{y} = (1, -1)\T$, and compute
+$\vect{x}\T\mat{A}\vect{y}$.
+
+\emph{As matrix products:} $\mat{A}\vect{y} = (1 - 2,\ 3 - 4)\T = (-1,
+-1)\T$, and then $\vect{x}\T(\mat{A}\vect{y}) = 1\cdot(-1) + 2\cdot(-1) = -3$.
+
+\emph{As the einsum rule says,} \texttt{'i,ij,j->'}: no letter survives, so
+sum $x_i a_{ij} y_j$ over all four combinations of $i$ and $j$:
+\[
+  \underbrace{1\cdot1\cdot1}_{i=1,j=1} + \underbrace{1\cdot2\cdot(-1)}_{i=1,j=2}
+  + \underbrace{2\cdot3\cdot1}_{i=2,j=1} + \underbrace{2\cdot4\cdot(-1)}_{i=2,j=2}
+  = 1 - 2 + 6 - 8 = -3 .
+\]
+\emph{In code:} \texttt{np.einsum('i,ij,j->', x, A, y)} returns $-3.0$, the
+same as \texttt{x @ A @ y}. Three routes, one number, as it must be: the
+einsum string is just the sum written without its $\Sigma$.
+\end{example}
+
+\subsection{Pictures of products}
+
+There's a lovely way to draw these expressions, shown in
+Figure~\ref{fig:ch08-diagrams}. Draw each tensor as a shape with one ``leg''
+per axis: a vector has one leg, a matrix two. Joining two legs means ``these
+axes share a letter and are summed''. Legs left dangling are the free
+letters, the axes of the answer. So the number of loose legs is the order of
+the result: a dot product, with no loose legs, is a scalar; a matrix product,
+with two, is a matrix. Physicists use such \emph{tensor network diagrams}
+to keep track of products of many tensors, and they are a fine way to check
+an \texttt{einsum} string before you type it.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+    vec/.style={circle, draw=accent!80!black, fill=accent!12, line width=0.8pt, minimum size=6.5mm, inner sep=0pt},
+    mt/.style={rectangle, rounded corners=2pt, draw=lmcoral!80!black, fill=lmcoral!14, line width=0.8pt, minimum size=6.5mm, inner sep=0pt},
+    leg/.style={line width=1.1pt, black!70},
+    jn/.style={line width=1.6pt, accent},
+    lbl/.style={font=\scriptsize, text=black!70},
+    dcap/.style={font=\footnotesize, anchor=north, align=center}]
+  % (a) dot product
+  \begin{scope}[shift={(0,0)}]
+    \node[vec] (x) at (0,0) {$\vect{x}$};
+    \node[vec] (y) at (1.6,0) {$\vect{y}$};
+    \draw[jn] (x) -- node[above, lbl] {$i$} (y);
+    \node[dcap] at (0.8,-0.65) {dot product\\\texttt{'i,i->'}\\0 loose legs: scalar};
+  \end{scope}
+  % (b) matrix times vector
+  \begin{scope}[shift={(4.0,0)}]
+    \node[mt] (A) at (0.6,0) {$\mat{A}$};
+    \node[vec] (x) at (2.0,0) {$\vect{x}$};
+    \draw[leg] (A) -- node[above, lbl] {$i$} ++(-1.0,0);
+    \draw[jn] (A) -- node[above, lbl] {$j$} (x);
+    \node[dcap] at (0.8,-0.65) {matrix $\times$ vector\\\texttt{'ij,j->i'}\\1 loose leg: vector};
+  \end{scope}
+  % (c) matrix times matrix
+  \begin{scope}[shift={(8.3,0)}]
+    \node[mt] (A) at (0.3,0) {$\mat{A}$};
+    \node[mt] (B) at (1.7,0) {$\mat{B}$};
+    \draw[leg] (A) -- node[above, lbl] {$i$} ++(-0.95,0);
+    \draw[jn] (A) -- node[above, lbl] {$k$} (B);
+    \draw[leg] (B) -- node[above, lbl] {$j$} ++(0.95,0);
+    \node[dcap] at (1.0,-0.65) {matrix $\times$ matrix\\\texttt{'ik,kj->ij'}\\2 loose legs: matrix};
+  \end{scope}
+  % (d) outer product
+  \begin{scope}[shift={(0,-3.3)}]
+    \node[vec] (x) at (0.2,0) {$\vect{x}$};
+    \node[vec] (y) at (1.4,0) {$\vect{y}$};
+    \draw[leg] (x) -- node[left, lbl] {$i$} ++(0,0.7);
+    \draw[leg] (y) -- node[right, lbl] {$j$} ++(0,0.7);
+    \node[dcap] at (0.8,-0.65) {outer product\\\texttt{'i,j->ij'}\\nothing joined: matrix};
+  \end{scope}
+  % (e) trace
+  \begin{scope}[shift={(4.0,-3.3)}]
+    \node[mt] (A) at (0.8,0) {$\mat{A}$};
+    \draw[jn] (A.west) .. controls +(-0.7,0) and +(-0.45,0) .. node[left, lbl, pos=0.6] {$i$} ($(A.north)+(0,0.45)$)
+               .. controls +(0.45,0) and +(0.7,0) .. (A.east);
+    \node[dcap] at (0.8,-0.65) {trace\\\texttt{'ii->'}\\a leg joined to itself};
+  \end{scope}
+  % (f) quadratic form
+  \begin{scope}[shift={(8.3,-3.3)}]
+    \node[vec] (x) at (-0.1,0) {$\vect{x}$};
+    \node[mt] (A) at (1.0,0) {$\mat{A}$};
+    \node[vec] (y) at (2.1,0) {$\vect{y}$};
+    \draw[jn] (x) -- node[above, lbl] {$i$} (A);
+    \draw[jn] (A) -- node[above, lbl] {$j$} (y);
+    \node[dcap] at (1.0,-0.65) {$\vect{x}\T\mat{A}\vect{y}$\\\texttt{'i,ij,j->'}\\0 loose legs: scalar};
+  \end{scope}
+\end{tikzpicture}
+\caption{Tensor network diagrams. Each tensor is a node with one leg per
+axis (circles are vectors, squares matrices). A joined leg (thick blue) is
+a shared letter that is summed over; loose legs are the axes of the result.
+Notice that counting loose legs tells you the shape of the answer before you
+compute anything, and that the trace is a matrix whose two legs are joined to
+each other.}
+\label{fig:ch08-diagrams}
+\end{figure}
+
+\begin{whybox}{How can leaving out the summation sign possibly be unambiguous?}
+Because in the products we actually write, the letters already carry the
+information: every summed index appears twice in the inputs and not in the
+output. Einstein noticed that in his calculations this was \emph{always} the
+pattern, so the $\Sigma$ was pure redundancy.
+
+The classic convention does get stuck in one place: when you want an index
+repeated \emph{without} summing it. The element-wise product
+$x_i y_i$, kept as a vector, has a repeated $i$ that should not be summed.
+Physics notation handles that with an awkward ``no sum'' remark.
+\texttt{einsum} handles it cleanly by making you write the output: in
+\texttt{'i,i->i'} the letter $i$ appears after the arrow, so it's kept, and in
+\texttt{'i,i->'} it doesn't, so it's summed. With the output written out, the
+rule is simple and complete: \emph{a letter is summed if and only if it is
+missing from the output}. Nothing is left to guess.
+\end{whybox}
+
+\subsection{Case study: the scores of multi-head attention}
+
+Here's where \texttt{einsum} earns its keep. In Chapter~\ref{ch:02} we scored
+one query against a few keys by dot products. A real Transformer does this
+for a batch of $B$ sentences, each $T$ tokens long, and it does it $h$ times
+in parallel, once per \emph{head}, each head looking at its own slice of $d$
+numbers out of the $D = h\cdot d$ numbers that describe each token
+(\seevol{7}{Chapter 6} explains why several heads help). We want, for every
+sentence $b$, head $h$, query position $q$ and key position $k$, the dot
+product of the query vector with the key vector:
+\[
+  S[b, h, q, k] = \sum_{d} Q[b, h, q, d]\; K[b, h, k, d] ,
+\]
+where, as is customary in code, we let each letter double as the name of
+an axis and its index. Read off the letters: $b$ and $h$ appear in both
+inputs and the output (batch-like, never mixed), $q$ and $k$ each appear in
+one input and the output (they index the answer), and $d$ appears in both
+inputs but not the output (it's summed: that's the dot product). The
+\texttt{einsum} string writes itself: \texttt{'bhqd,bhkd->bhqk'}.
+Figure~\ref{fig:ch08-attention} traces the shapes from the input batch to the
+score tensor, including the reshape-then-transpose of the pitfall in
+Section~\ref{sec:ch08-memory}.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+    sh/.style={draw=accent!70, fill=accent!7, rounded corners=2pt, inner sep=2.5pt, font=\scriptsize\ttfamily, minimum height=5mm},
+    op/.style={font=\scriptsize, text=black!70, align=center},
+    ar/.style={-{Stealth[length=1.6mm]}, thick, accent!80!black}]
+  \node[sh] (X) at (-0.6,0) {X:\,(B, T, D)};
+  % query row
+  \node[sh] (q1) at (2.3, 0.85) {(B, T, D)};
+  \node[sh] (q2) at (4.6, 0.85) {(B, T, h, d)};
+  \node[sh, fill=lmgreen!12, draw=lmgreen!70] (Q) at (7.2, 0.85) {Q:\,(B, h, T, d)};
+  % key row
+  \node[sh] (k1) at (2.3,-0.85) {(B, T, D)};
+  \node[sh] (k2) at (4.6,-0.85) {(B, T, h, d)};
+  \node[sh, fill=lmgreen!12, draw=lmgreen!70] (K) at (7.2,-0.85) {K:\,(B, h, T, d)};
+  \draw[ar] (X.east) -- (q1.west);
+  \node[op] at (0.95, 0.72) {$\mat{W}_Q$};
+  \draw[ar] (X.east) -- (k1.west);
+  \node[op] at (0.95,-0.72) {$\mat{W}_K$};
+  \draw[ar] (q1) -- node[op, above] {reshape} (q2);
+  \draw[ar] (k1) -- node[op, below] {reshape} (k2);
+  \draw[ar] (q2) -- node[op, above] {transpose} (Q);
+  \draw[ar] (k2) -- node[op, below] {transpose} (K);
+  % scores
+  \node[sh, fill=lmcoral!12, draw=lmcoral!70] (S) at (7.2,-2.45) {S:\,(B, h, T, T)};
+  \draw[ar] (Q.east) to[out=0, in=0, looseness=1.1] node[op, right, pos=0.55] {\texttt{einsum}\\\texttt{'bhqd,bhkd}\\\texttt{->bhqk'}} (S.east);
+  \draw[ar] (K.south) -- (S.north);
+\end{tikzpicture}
+\caption{The shapes inside multi-head attention scores. Each token vector
+(length $D$) is multiplied by a query matrix and a key matrix; the result is
+split into $h$ heads of $d$ numbers (a reshape, which only splits the last
+axis) and the head axis is moved in front of the token axis (a transpose).
+One \texttt{einsum} then takes a dot product over $d$ for every sentence,
+head, query and key. Notice that the batch and head axes ride along
+untouched from start to finish.}
+\label{fig:ch08-attention}
+\end{figure}
+
+Here it is in NumPy, with a loop-based check:
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+B, T, h, d = 2, 5, 4, 8     # batch, tokens, heads, head size
+D = h * d                   # numbers per token: 32
+X = rng.standard_normal((B, T, D))         # token vectors
+Wq = rng.standard_normal((D, D)) / np.sqrt(D)
+Wk = rng.standard_normal((D, D)) / np.sqrt(D)
+
+def split_heads(Z):         # (B, T, D) -> (B, h, T, d)
+    return Z.reshape(B, T, h, d).transpose(0, 2, 1, 3)
+
+Q = split_heads(X @ Wq.T)   # queries, (B, h, T, d)
+K = split_heads(X @ Wk.T)   # keys,    (B, h, T, d)
+S = np.einsum('bhqd,bhkd->bhqk', Q, K) / np.sqrt(d)
+print(S.shape)              # (2, 4, 5, 5)
+
+# check one sentence b and one head k with plain loops
+b, k = 1, 2
+rows = [[Q[b, k, i] @ K[b, k, j] for j in range(T)]
+        for i in range(T)]
+loops = np.array(rows) / np.sqrt(d)
+print(np.allclose(S[b, k], loops))         # True
+\end{lstlisting}
+
+Two comments. \texttt{X @ Wq.T} works on a tensor with three axes because
+\texttt{@} treats all axes but the last two as batch axes (broadcasting them),
+so every token of every sentence is multiplied at once. And the
+\texttt{einsum} line could equally be \texttt{Q @ K.swapaxes(-1, -2)}, a
+batched product with the transposed keys; the \texttt{einsum} version just
+says what it means. (The division by $\sqrt{d}$ is the scaling mentioned at
+the end of Chapter~\ref{ch:02}.)
+
+\begin{keyidea}
+An \texttt{einsum} string names every axis with a letter. Shared letters are
+aligned; letters missing from the output are summed; the rest index the
+result. Any product you can write as nested loops over indices, you can write
+as one \texttt{einsum}.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Counting the cost}\label{sec:ch08-cost}
+
+Training a large language model is so expensive that its budget is quoted in
+arithmetic operations. Happily, almost all the arithmetic in machine learning
+is matrix multiplication, and matrix multiplication is easy to count.
+
+\subsection{FLOPs}
+
+A \emph{FLOP} is one floating-point operation: one addition or one
+multiplication of two real numbers. (Speeds are quoted in FLOP/s: a GFLOP/s is
+$10^9$ per second, a TFLOP/s $10^{12}$.)
+
+\emph{A dot product} of two length-$n$ vectors needs $n$ multiplications and
+$n - 1$ additions, about $2n$ FLOPs.
+
+\emph{A matrix times a vector}, $(m\times n)$ times $n$, is $m$ dot products
+of length $n$: about $2mn$ FLOPs, two per entry of the matrix.
+
+\emph{A matrix product} $(m\times k)(k\times n)$ has $mn$ entries, each a
+length-$k$ dot product, so it costs about
+\begin{equation}\label{eq:ch08-matmul-flops}
+  \text{FLOPs}(\mat{A}\mat{B}) \approx 2mkn .
+\end{equation}
+This is the inpractice note of Chapter~\ref{ch:03} again: there we counted
+$mkn$ multiply--adds, and each multiply--add is two FLOPs.
+
+\emph{Element-wise operations}, such as adding two $m\times n$ arrays or
+applying ReLU, cost about one FLOP per entry, $mn$: cheap next to a matrix
+product of similar size, which is why counting matrix products is usually
+enough.
+
+The loop picture of \texttt{einsum} gives a rule that covers all of these at
+once. For a product of two tensors, the innermost statement
+\texttt{out[...] += a[...] * b[...]} runs once for every combination of
+values of \emph{all} the letters, and does one multiplication and one
+addition. So
+\begin{equation}\label{eq:ch08-einsum-flops}
+  \text{FLOPs} \approx 2 \times (\text{product of the sizes of all the letters}).
+\end{equation}
+For \texttt{'ik,kj->ij'} that's $2mkn$ again. For the attention scores the
+letters $b, h, q, k, d$ have sizes $B, h, T, T, d$, so the cost is $2\cdot
+B\cdot h\cdot T^2\cdot d = 2BT^2D$, using $hd = D$. The $T^2$ is the famous quadratic cost of attention:
+double the length of the text and the score computation costs four times as
+much, which is why long contexts are expensive (\seevol{7}{Chapter 7}).
+
+\subsection{Where you put the parentheses}
+
+Matrix multiplication is associative, $(\mat{A}\mat{B})\vect{x} =
+\mat{A}(\mat{B}\vect{x})$, so the answer doesn't depend on the grouping. The
+cost does. With $\mat{A}$ and $\mat{B}$ both $n\times n$:
+\begin{itemize}
+  \item $(\mat{A}\mat{B})\vect{x}$ first forms $\mat{A}\mat{B}$ for $2n^3$
+        FLOPs, then multiplies by $\vect{x}$ for $2n^2$ more;
+  \item $\mat{A}(\mat{B}\vect{x})$ does two matrix--vector products, $2n^2$
+        each, $4n^2$ in all.
+\end{itemize}
+For $n = 1000$ that's about $2\times10^9$ FLOPs against $4\times10^6$, a
+factor of 500, for the same vector. Exercise~\ref{exr:ch03-cost} explored this
+in Chapter~\ref{ch:03}; the moral is worth repeating: \emph{multiply by the
+vector as early as you can}. Libraries can pick the cheapest grouping for you
+(\texttt{np.linalg.multi\_dot} does, and so does \texttt{np.einsum} with
+\texttt{optimize=True}), but only if you hand them the whole chain at once.
+
+\begin{example}{The cost of a small network}{ch08-mlp-flops}
+A classic digit classifier takes $28\times28 = 784$ pixel values, has one
+hidden layer of 512 neurons, and outputs 10 scores, one per digit. Process a
+batch of 64 images. Using the batched layer of Chapter~\ref{ch:03},
+$\mat{X}\mat{W}\T$:
+\begin{itemize}
+  \item layer 1: $\mat{X}$ is $64\times784$, $\mat{W}_1\T$ is $784\times512$,
+        so $2\cdot64\cdot784\cdot512 = 51{,}380{,}224$ FLOPs;
+  \item layer 2: $64\times512$ times $512\times10$, so
+        $2\cdot64\cdot512\cdot10 = 655{,}360$ FLOPs.
+\end{itemize}
+Total: $52{,}035{,}584$, about $5.2\times10^7$ FLOPs. Adding the biases
+($64\times(512 + 10)$ additions) and the ReLUs ($64\times512$) costs under
+$70{,}000$ more, a rounding error. Notice the pattern: the network has
+$784\cdot512 + 512\cdot10 = 406{,}528$ weights, and the cost is exactly
+$2\times64\times406{,}528$. \emph{A forward pass costs about two FLOPs per
+weight per example.}
+\end{example}
+
+That last rule scales all the way up. A Transformer language model with $P$
+parameters spends roughly $2P$ FLOPs per token on its forward pass, since
+nearly all its parameters sit in weight matrices that each token is
+multiplied by once. Training also needs the backward pass of
+\seevol{5}{Chapter 3}, which costs about twice as much again, giving the
+widely used estimate of about $6P$ FLOPs per training token (popularised by
+the 2020 ``scaling laws'' paper of Kaplan and colleagues at OpenAI). Multiply
+by the number of tokens in the training set and you have the compute budget
+that \seevol{8}{Chapter 3} and Volume~12 will discuss.
+
+\subsection{Arithmetic is cheap; moving numbers is not}
+
+Counting FLOPs predicts how much work there is. It doesn't predict how long
+the work takes, and Figure~\ref{fig:ch08-timing} shows why. Panel (a) times
+the multiplication of two $n\times n$ matrices. The NumPy curve has slope 3
+on the log--log plot for large $n$, the $n^3$ of
+\eqref{eq:ch08-matmul-flops}. The Python triple loop has the same slope,
+but sits hundreds of times higher: same arithmetic, vastly different
+speed.\sidenote{The loop pays the Python interpreter's overhead on every one
+of the $n^3$ multiply--adds. The library pays it once per call.}
+
+\begin{widefigure}[tbp]
+  \includegraphics[width=\linewidth]{ch08_timing.pdf}
+  \caption{Real measurements, on one core of the computer that built this
+  book (best of several runs). (a) Seconds to multiply two $n\times n$
+  matrices: a pure-Python triple loop against NumPy's \texttt{@}. Both
+  follow the $n^3$ of the FLOP count, but the library is hundreds of times
+  faster. (b) Useful arithmetic achieved per second: $2n^3$ FLOPs per matrix
+  product, $2n^2$ per matrix--vector product, $n^2$ per element-wise
+  addition, each divided by its measured time. Notice that the matrix
+  product climbs to tens of GFLOP/s while the other two, which do only a
+  couple of operations for every number they read, stay near the floor.
+  Your machine's numbers will differ; the shapes won't.}
+  \label{fig:ch08-timing}
+\end{widefigure}
+
+Panel (b) is the surprise. Once $n$ passes a few dozen, the matrix product
+runs at tens of billions of useful FLOPs per second on one core; the
+matrix--vector product and the element-wise addition manage a small
+fraction of that. Their arithmetic isn't harder. The difference is how much
+arithmetic each does \emph{per number fetched}: a processor can multiply far
+faster than memory can deliver operands, so the useful measure is the
+\emph{arithmetic intensity}, FLOPs per number moved. An element-wise addition of two $n\times n$ arrays reads $2n^2$
+numbers, writes $n^2$, and does $n^2$ FLOPs: about $\tfrac13$ of a FLOP per
+number. A matrix--vector product reads the $n^2$ entries of the matrix once
+and does two FLOPs with each: an intensity of about 2. But a product of two
+$n\times n$ matrices moves only $3n^2$ numbers (two inputs, one output) while
+doing $2n^3$ FLOPs, an intensity of $\tfrac{2}{3}n$, which \emph{grows} with
+the size: every number fetched is used $n$ times. Libraries arrange the work
+in cache-sized blocks so that this reuse actually happens.
+
+\begin{whybox}{Why is one big matrix product so much faster than many small ones, when the arithmetic is the same?}
+Take a layer with a $D\times D$ weight matrix $\mat{W}$ and a batch of $B$
+input vectors. Done one example at a time, that's $B$ matrix--vector
+products. Each one reads all $D^2$ weights from memory to do $2D^2$ FLOPs:
+intensity about 2, and the processor mostly waits.
+
+Stack the inputs as the columns of a $D\times B$ matrix and do one product
+instead. It still needs $2BD^2$ FLOPs, the same total. But now the weights
+are read once and reused for all $B$ examples: the numbers moved are $D^2$
+(weights) $+\,BD$ (inputs) $+\,BD$ (outputs), so the intensity is
+\[
+  \frac{2BD^2}{D^2 + 2BD} = \frac{2BD}{D + 2B} \approx 2B
+  \qquad\text{when } B \ll D .
+\]
+For $D = 4096$ and $B = 64$ the exact value is $2\cdot64\cdot4096/(4096 +
+128)\approx 124$ FLOPs per number, against 2 for the one-at-a-time version.
+Same arithmetic, sixty times less waiting per FLOP. That's the real reason
+networks are trained on batches, and why the batch axis in
+Section~\ref{sec:ch08-tensors} gets such special treatment. It's also why a
+chatbot that writes one token at a time, for one user, is limited by memory
+speed rather than arithmetic, and why serving many users together, in one
+batch, is so much cheaper per user (\seevol{12}{Chapter 7}).
+\end{whybox}
+
+GPUs push this to an extreme. A modern GPU has thousands of arithmetic units
+and \emph{tensor cores} that multiply small blocks of matrices in a single
+instruction; only operations with high arithmetic intensity, chiefly big
+matrix products, get anywhere near its peak. The routines that do the work
+descend from the Basic Linear Algebra Subprograms (BLAS), first standardised
+in the late 1970s, whose general matrix multiply, \texttt{GEMM}, NumPy and
+PyTorch still call today. The precise picture, the \emph{roofline model}, is
+the subject of \seevol{12}{Chapter 2}.
+
+\begin{inpractice}
+Rules of thumb for estimating cost:
+\begin{itemize}
+  \item A matrix product $(m\times k)(k\times n)$ costs $2mkn$ FLOPs; for an
+        \texttt{einsum}, multiply the sizes of all the letters and double.
+  \item A dense layer costs about 2 FLOPs per weight per example; a
+        Transformer about $2P$ per token forward and $6P$ per token for
+        training.
+  \item Element-wise operations are nearly free in FLOPs but not in time:
+        they are limited by memory traffic, which is why frameworks
+        \emph{fuse} chains of them into a single pass over the data.
+  \item Never loop in Python over the entries, or even the examples, of a
+        large array. Batch the work into big tensor operations instead.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{A first taste of matrix calculus}\label{sec:ch08-gradients}
+
+This volume has been about \emph{using} matrices. Machine learning is about
+\emph{choosing} them: a network is trained by nudging every weight in
+whichever direction makes its errors smaller, which needs, for each weight,
+how much the error changes when that weight is nudged. That collection of
+sensitivities is the \emph{gradient}, and computing it is the job of the
+calculus of Volume~2. With only this volume's algebra, though, we can already
+see what a gradient is, learn the shape rule that keeps gradient code honest,
+derive formulas that appear everywhere, and keep a promise made in
+Chapter~\ref{ch:04}.
+
+\subsection{The change caused by a small nudge}
+
+Start with one number. Take $f(x) = x^2$ and nudge $x$ by a small amount
+$h$. Expanding,
+\begin{equation}\label{eq:ch08-square}
+  f(x + h) = (x + h)^2 = x^2 + 2xh + h^2 .
+\end{equation}
+Figure~\ref{fig:ch08-square} draws this as areas. A square of side $x$ grows
+into a square of side $x + h$; the extra area is two thin strips, each $x$ by
+$h$, plus a tiny corner square, $h$ by $h$. With $x = 3$ and $h = 0.1$ the
+area goes from 9 to $9.61 = 9 + 0.6 + 0.01$: the strips contribute $0.6$, the
+corner only $0.01$. Shrink the nudge to $h = 0.01$ and the strips give
+$0.06$ while the corner gives $0.0001$. Each time $h$ shrinks tenfold, the
+strips shrink tenfold but the corner shrinks a hundredfold.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\footnotesize]
+  \def\x{3.0} \def\h{0.55}
+  \fill[accent!12] (0,0) rectangle (\x,\x);
+  \fill[lmgreen!30] (\x,0) rectangle (\x+\h,\x);
+  \fill[lmgreen!30] (0,\x) rectangle (\x,\x+\h);
+  \fill[lmcoral!45] (\x,\x) rectangle (\x+\h,\x+\h);
+  \draw[accent!80!black, line width=0.8pt] (0,0) rectangle (\x+\h,\x+\h);
+  \draw[accent!80!black, line width=0.5pt] (\x,0) -- (\x,\x+\h) (0,\x) -- (\x+\h,\x);
+  \node at (\x/2,\x/2) {$x^2$};
+  \node[rotate=90] at (\x+\h/2,\x/2) {$xh$};
+  \node at (\x/2,\x+\h/2) {$xh$};
+  \node[font=\scriptsize] at (\x+\h/2,\x+\h/2) {$h^2$};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (0,-0.08) -- node[below=4pt] {$x$} (\x,-0.08);
+  \draw[decorate, decoration={brace, amplitude=3pt, mirror}] (\x,-0.08) -- node[below=4pt] {$h$} (\x+\h,-0.08);
+  % the numbers
+  \node[anchor=west, align=left] at (4.5,2.6) {$x = 3$:};
+  \node[anchor=west] at (4.5,1.95) {$h = 0.1$:\quad $9.61 = 9 + \textcolor{lmgreen!70!black}{0.6} + \textcolor{lmcoral!80!black}{0.01}$};
+  \node[anchor=west] at (4.5,1.35) {$h = 0.01$:\quad $9.0601 = 9 + \textcolor{lmgreen!70!black}{0.06} + \textcolor{lmcoral!80!black}{0.0001}$};
+  \node[anchor=west, align=left, text=black!70] at (4.5,0.45) {strips: proportional to $h$\\corner: shrinks like $h^2$, far faster};
+\end{tikzpicture}
+\caption{Why only the part proportional to $h$ matters for small nudges.
+Growing a square of side $x$ by $h$ adds two strips of area $xh$ (green) and
+a corner of area $h^2$ (orange). Notice in the numbers on the right that the
+corner becomes negligible much faster than the strips: for small $h$ the
+change in area is, to an excellent approximation, $2x\cdot h$.}
+\label{fig:ch08-square}
+\end{figure}
+
+So for small nudges the change in $f$ is, very nearly, $2x\cdot h$: a fixed
+number times the size of the nudge. That number, $2x$, says how sensitive
+$f$ is to $x$ at this point; it's the slope of the graph of $x^2$, called
+the \emph{derivative}. The recipe we just used, expand $f(x + h)$ and read
+off the coefficient of the part that is proportional to $h$, is all we'll
+need. (Volume~2, Chapter~1 makes ``very nearly'' precise with limits, and
+shows that this is the derivative's best definition: the best linear
+approximation to the change.)
+
+\subsection{Many inputs: the gradient}
+
+Now let $f$ take a vector $\vect{x}\in\R^D$ and return one number, like a
+loss. A nudge is a vector $\vect{h}$. Expand $f(\vect{x} + \vect{h})$ and
+sort the terms by how many factors of $\vect{h}$'s entries they contain: none
+(that's $f(\vect{x})$), exactly one (these add up to $g_1h_1 + \dots +
+g_Dh_D$, a dot product $\vect{g}\cdot\vect{h}$), or two or more (like the
+corner square, these fade far faster as the nudge shrinks).
+
+\begin{definition}{Gradient (a preview)}{ch08-gradient}
+Let $f:\R^D\to\R$. If, for every small nudge $\vect{h}\in\R^D$,
+\[
+  f(\vect{x} + \vect{h}) = f(\vect{x}) + \vect{g}\cdot\vect{h} +
+  (\text{terms with two or more factors from } \vect{h}),
+\]
+then the vector $\vect{g}\in\R^D$ is the \emph{gradient} of $f$ at
+$\vect{x}$, written $\nabla f(\vect{x})$. Its entry $g_i$ is the sensitivity
+of $f$ to $x_i$ alone: nudging only $x_i$, by $t$, changes $f$ by about
+$g_i t$.
+\end{definition}
+
+The last sentence comes from choosing $\vect{h} = t\,\vect{e}_i$, a nudge
+along the $i$-th axis only; then $\vect{g}\cdot\vect{h} = g_i t$. Volume~2
+calls $g_i$ a \emph{partial derivative}.
+
+Notice the \emph{shape rule} hidden in the definition: $\vect{g}\cdot\vect{h}$
+only makes sense if $\vect{g}$ has the same shape as $\vect{h}$, which has the
+same shape as $\vect{x}$. \emph{The gradient of a scalar with respect to some
+variable always has the shape of that variable.} If the variable is a weight
+matrix $\mat{W}$ of shape \texttt{(m, n)}, the gradient is an \texttt{(m,
+n)} array, and ``$\vect{g}\cdot\vect{h}$'' becomes the sum of $g_{ij}h_{ij}$
+over all entries (\texttt{'ij,ij->'}). That's why every PyTorch parameter's
+\texttt{.grad} has exactly the parameter's shape.
+
+\emph{Linear functions.} Take $f(\vect{x}) = \vect{a}\cdot\vect{x}$ for a fixed
+vector $\vect{a}$. Then $f(\vect{x}+\vect{h}) = \vect{a}\cdot\vect{x} +
+\vect{a}\cdot\vect{h}$ exactly, by the distributive law, with no higher terms
+at all. So
+\begin{equation}\label{eq:ch08-grad-linear}
+  \nabla(\vect{a}\cdot\vect{x}) = \vect{a} .
+\end{equation}
+This is the margin promise of Chapter~\ref{ch:02} kept: the gradient of the
+spam score $\vect{w}\cdot\vect{x}$ is the weight vector $\vect{w}$, the
+direction in which the score rises fastest.
+
+\emph{Quadratic forms.} Now take $f(\vect{x}) = \vect{x}\T\mat{A}\vect{x}$
+for a square matrix $\mat{A}\in\R^{D\times D}$, the quadratic forms of
+Chapter~\ref{ch:05}. The strategy is the same as for $x^2$: expand, then
+collect the part with one factor of $\vect{h}$. Using the distributive law
+twice,
+\begin{align}
+  f(\vect{x} + \vect{h}) &= (\vect{x} + \vect{h})\T\mat{A}(\vect{x} + \vect{h}) \notag\\
+  &= \vect{x}\T\mat{A}\vect{x} + \vect{h}\T\mat{A}\vect{x} + \vect{x}\T\mat{A}\vect{h}
+     + \vect{h}\T\mat{A}\vect{h} . \label{eq:ch08-quad-expand}
+\end{align}
+The first term is $f(\vect{x})$ and the last has two factors of $\vect{h}$,
+so it's the ``corner''. The middle two terms are the linear part, and we want
+them in the form $\vect{g}\cdot\vect{h}$. The first already is:
+$\vect{h}\T\mat{A}\vect{x} = (\mat{A}\vect{x})\cdot\vect{h}$. For the second,
+use the fact that a single number equals its own transpose, together with the
+reversal rule \eqref{eq:ch03-transpose-product} for transposing a product:
+\[
+  \vect{x}\T\mat{A}\vect{h} = \bigl(\vect{x}\T\mat{A}\vect{h}\bigr)\T
+  = \vect{h}\T\mat{A}\T\vect{x} = (\mat{A}\T\vect{x})\cdot\vect{h}.
+\]
+Adding the two, the linear part is $(\mat{A}\vect{x} + \mat{A}\T\vect{x})\cdot\vect{h}$,
+so
+\begin{equation}\label{eq:ch08-grad-quad}
+  \nabla\bigl(\vect{x}\T\mat{A}\vect{x}\bigr) = (\mat{A} + \mat{A}\T)\,\vect{x},
+\end{equation}
+and if $\mat{A}$ is symmetric, so that $\mat{A}\T = \mat{A}$, this is
+$2\mat{A}\vect{x}$. The symmetric case is the matrix twin of ``the derivative of $ax^2$ is
+$2ax$''. \emph{Shape check:} $\mat{A}$ is $D\times D$ and $\vect{x}$ has
+length $D$, so the gradient has length $D$, the shape of $\vect{x}$.
+
+\begin{example}{Checking a gradient by nudging}{ch08-grad}
+Let $\mat{A} = \bigl(\begin{smallmatrix} 2 & 1.5\\ -0.5 & 1\end{smallmatrix}\bigr)$,
+so $f(\vect{x}) = \vect{x}\T\mat{A}\vect{x} = 2x_1^2 + (1.5 - 0.5)x_1x_2 +
+x_2^2 = 2x_1^2 + x_1x_2 + x_2^2$. At $\vect{x} = (1, 1)\T$, $f = 4$, and
+\eqref{eq:ch08-grad-quad} predicts
+\[
+  \nabla f = (\mat{A} + \mat{A}\T)\vect{x}
+  = \begin{pmatrix} 4 & 1\\ 1 & 2\end{pmatrix}\begin{pmatrix}1\\1\end{pmatrix}
+  = \begin{pmatrix} 5\\ 3\end{pmatrix}.
+\]
+Test it. Nudge $x_1$ by $0.01$: $f(1.01, 1) = 2(1.0201) + 1.01 + 1 =
+4.0502$, a change of $0.0502$, against the predicted $5\times0.01 = 0.05$.
+Nudge $x_2$ by $0.01$: $f(1, 1.01) = 2 + 1.01 + 1.0201 = 4.0301$, against
+the predicted $3\times0.01 = 0.03$. In each case the leftover ($0.0002$ and
+$0.0001$) is the tiny corner term. The tempting answer $2\mat{A}\vect{x} =
+(7, 1)\T$ would predict changes of $0.07$ and $0.01$, both badly wrong.
+\end{example}
+
+Figure~\ref{fig:ch08-gradient} shows this gradient as a field of arrows over
+the contour lines of $f$. The correct arrows point straight uphill, crossing
+each contour at right angles (a fact Volume~2, Chapter~2 proves for every
+gradient); the arrows of the tempting $2\mat{A}\vect{x}$ cut across the
+contours at odd slants.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\linewidth]{ch08_gradient.pdf}
+  \caption{Gradients of the quadratic form $f(\mathbf{x}) =
+  \mathbf{x}^{\mathsf{T}}\mathbf{A}\mathbf{x}$ for the non-symmetric matrix
+  of Example~\ref{ex:ch08-grad}, drawn at points on two contour lines
+  (darker shading means larger $f$; arrows are scaled down). (a) The true
+  gradient $(\mathbf{A} + \mathbf{A}^{\mathsf{T}})\mathbf{x}$ points
+  straight uphill, perpendicular to the contours. (b) The tempting
+  $2\mathbf{A}\mathbf{x}$ does not. Notice that the error is worst where
+  the non-symmetric part of $\mathbf{A}$ pushes sideways along the
+  contours.}
+  \label{fig:ch08-gradient}
+\end{figure}
+
+\begin{whybox}{Why $\mat{A} + \mat{A}\T$, and not simply $2\mat{A}$?}
+Because a quadratic form can't ``see'' the non-symmetric part of its matrix,
+but $2\mat{A}\vect{x}$ can. In Example~\ref{ex:ch08-grad}, the entries $1.5$
+and $-0.5$ off the diagonal only ever appear in $f$ through their sum: both
+multiply the same product $x_1x_2$, so $f$ is $2x_1^2 + 1\cdot x_1x_2 +
+x_2^2$ whether those entries are $(1.5, -0.5)$, $(0.5, 0.5)$ or $(3, -2)$.
+Any matrix with the same diagonal and the same off-diagonal sums gives the
+same function, and so must give the same gradient. The formula
+$(\mat{A} + \mat{A}\T)\vect{x}$ passes that test, since it uses only the
+sums $a_{ij} + a_{ji}$. The formula $2\mat{A}\vect{x}$ doesn't: it would
+give three different answers for one function.
+
+That's also why Chapter~\ref{ch:05} insisted on symmetric matrices for
+quadratic forms. Replacing $\mat{A}$ by its symmetric part
+$\tfrac12(\mat{A} + \mat{A}\T)$ never changes the function, and for a
+symmetric matrix the two formulas agree: $\mat{A} + \mat{A}\T = 2\mat{A}$.
+\end{whybox}
+
+\emph{Vector outputs.} If the function returns a vector, like
+$\vect{g}(\vect{x}) = \mat{A}\vect{x}$ with $\mat{A}\in\R^{m\times n}$, then
+$\vect{g}(\vect{x} + \vect{h}) = \mat{A}\vect{x} + \mat{A}\vect{h}$: the change
+is exactly $\mat{A}\vect{h}$, so the ``derivative'' of a linear map is the
+matrix itself. In general the matrix of sensitivities of outputs to inputs is
+the \emph{Jacobian}, of shape (outputs, inputs), the star of Volume~2,
+Chapters~2 and~3.
+
+\subsection{Least squares, from the bottom of the bowl}
+
+Now the payoff. In Chapter~\ref{ch:04} we fitted a line by least squares,
+found the best fit by a geometric argument about perpendicular projections,
+and promised that calculus would give the same answer. We can keep that
+promise now. In machine-learning notation, with data $\mat{X}\in\R^{N\times D}$,
+targets $\vect{y}\in\R^N$ and weights $\vect{w}\in\R^D$, the loss is
+\[
+  \mathcal{L}(\vect{w}) = \norm{\mat{X}\vect{w} - \vect{y}}^2 ,
+\]
+the same as Chapter~\ref{ch:04}'s $\norm{\vect{b} - \mat{A}\vect{x}}^2$ with
+the letters renamed. Write $\vect{r} = \mat{X}\vect{w} - \vect{y}$ for the
+residuals, and nudge the weights to $\vect{w} + \vect{h}$. The residuals
+become $\vect{r} + \mat{X}\vect{h}$, so, expanding the squared length as a
+dot product,
+\[
+  \mathcal{L}(\vect{w} + \vect{h}) = (\vect{r} + \mat{X}\vect{h})\cdot(\vect{r} + \mat{X}\vect{h})
+  = \vect{r}\cdot\vect{r} + 2\,\vect{r}\cdot(\mat{X}\vect{h}) + \norm{\mat{X}\vect{h}}^2 .
+\]
+The first term is $\mathcal{L}(\vect{w})$ and the last is the corner. The
+linear part is $2\,\vect{r}\T\mat{X}\vect{h} = 2(\mat{X}\T\vect{r})\cdot\vect{h}$,
+using $\vect{r}\T\mat{X} = (\mat{X}\T\vect{r})\T$. Therefore
+\begin{equation}\label{eq:ch08-grad-ls}
+  \nabla\mathcal{L}(\vect{w}) = 2\mat{X}\T(\mat{X}\vect{w} - \vect{y}).
+\end{equation}
+\emph{Shape check:} $\mat{X}\T$ is $D\times N$ and the residual has length
+$N$, so the gradient has length $D$, the shape of $\vect{w}$. \emph{Sanity
+check:} with a single feature ($D = 1$) this says the derivative of
+$\sum_n (x_n w - y_n)^2$ with respect to $w$ is $2\sum_n x_n(x_n w - y_n)$,
+which is what expanding each square and differentiating term by term gives.
+
+At the bottom of the bowl the gradient must be zero. Here's why. If
+$\vect{g} = \nabla\mathcal{L}(\vect{w})$ were not zero, nudge the weights a
+little \emph{against} it, $\vect{h} = -t\vect{g}$ for a small $t > 0$. The
+linear part of the change is $\vect{g}\cdot(-t\vect{g}) = -t\norm{\vect{g}}^2$,
+which is negative, and for small enough $t$ the corner term, proportional to
+$t^2$, can't make up the difference. The loss would go down, so we weren't at
+the bottom. Setting \eqref{eq:ch08-grad-ls} to zero gives
+\[
+  \mat{X}\T\mat{X}\,\vect{w} = \mat{X}\T\vect{y},
+\]
+the normal equations \eqref{eq:ch04-normal}, now obtained from ``the bottom
+of a bowl is flat'' instead of ``the error is perpendicular to the column
+space''. In fact the two arguments say the same thing:
+$\mat{X}\T(\mat{X}\vect{w} - \vect{y}) = \vect{0}$ means the residual has
+zero dot product with every column of $\mat{X}$, which is exactly the
+perpendicularity of Chapter~\ref{ch:04}. Geometry and calculus agree, as
+promised.
+
+For a quick check with numbers, take three points $(0, 1)$, $(1, 2)$, $(2,
+4)$ and fit $y \approx w_1 + w_2 t$, so the rows of $\mat{X}$ are $(1, t_n)$:
+\[
+  \mat{X} = \begin{pmatrix} 1 & 0\\ 1 & 1\\ 1 & 2\end{pmatrix},\quad
+  \vect{y} = \begin{pmatrix}1\\2\\4\end{pmatrix},\quad
+  \mat{X}\T\mat{X} = \begin{pmatrix} 3 & 3\\ 3 & 5\end{pmatrix},\quad
+  \mat{X}\T\vect{y} = \begin{pmatrix} 7\\ 10\end{pmatrix}.
+\]
+Starting from $\vect{w} = \vect{0}$, the gradient is $2\mat{X}\T(\vect{0} -
+\vect{y}) = (-14, -20)\T$: both entries negative, so increasing either weight
+lowers the loss. Solving the normal equations with the $2\times2$ inverse of
+Chapter~\ref{ch:04} gives $\vect{w} = \frac16\bigl(\begin{smallmatrix} 5 & -3\\
+-3 & 3\end{smallmatrix}\bigr)(7, 10)\T = (\tfrac56, \tfrac32)\T$. There the
+residuals are $(-\tfrac16, \tfrac13, -\tfrac16)$, and $\mat{X}\T\vect{r} =
+(-\tfrac16 + \tfrac13 - \tfrac16,\ 0 + \tfrac13 - \tfrac13)\T = (0, 0)\T$:
+a flat bottom.
+
+Gradient formulas are easy to get subtly wrong, so practitioners check them
+numerically, nudging each weight in turn and comparing with the formula,
+just as we did by hand:
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+X = rng.standard_normal((50, 3))   # data, shape (50, 3)
+y = rng.standard_normal(50)        # targets, shape (50,)
+w = rng.standard_normal(3)         # weights, shape (3,)
+
+def loss(w):
+    r = X @ w - y                  # residuals, (50,)
+    return r @ r                   # sum of squares
+
+grad = 2 * X.T @ (X @ w - y)       # the formula, (3,)
+
+# check: nudge each weight in turn, both ways, by h
+h = 1e-5
+numeric = np.array([(loss(w + h*e) - loss(w - h*e)) / (2*h)
+                    for e in np.eye(3)])
+# prints (3,) and a difference of about 1e-9
+print(grad.shape, np.abs(grad - numeric).max())
+\end{lstlisting}
+\sidenote{Nudging both ways and dividing the difference by $2h$ cancels the
+corner terms of a quadratic exactly; for other functions it leaves a much
+smaller error than a one-sided nudge. \seevol{2}{Chapter 1} explains why.}%
+The two agree to about nine decimal places, the limit set by rounding. Notice
+the comment \texttt{shape (50,)} next to \texttt{y}: had the targets been a
+column \texttt{(50, 1)}, the residual would have broadcast to \texttt{(50,
+50)}, our silent bug once more.
+
+Once you can compute a gradient, you can roll downhill, $\vect{w} \leftarrow
+\vect{w} - \eta\,\nabla\mathcal{L}(\vect{w})$ for a small step size $\eta$,
+again and again. For least squares that's a slow way to solve a problem we
+can solve exactly; for a neural network, where no formula exists, it's the
+only game in town. That is \emph{gradient descent}, the subject of
+\seevol{2}{Chapter 5}; the machinery that computes gradients automatically,
+with exactly this chapter's shape discipline, is \seevol{5}{Chapter 4}.
+
+\begin{keyidea}
+To find a gradient, expand $f(\vect{x} + \vect{h})$ and read off the vector
+that multiplies $\vect{h}$ in the part with one factor of $\vect{h}$. The
+gradient always has the shape of the variable. Three results to remember:
+$\nabla(\vect{a}\cdot\vect{x}) = \vect{a}$,
+$\nabla(\vect{x}\T\mat{A}\vect{x}) = (\mat{A} + \mat{A}\T)\vect{x}$, and
+the least-squares gradient \eqref{eq:ch08-grad-ls}.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch08-summary}
+
+Machine-learning code runs on tensors processed in bulk. Broadcasting lets
+mismatched shapes meet (and, carelessly used, silently computes the wrong
+thing); strides explain why transposes are free and reshapes are not
+transposes; \texttt{einsum} writes every product in one notation; FLOP
+counts and arithmetic intensity explain what computation costs and why
+batching pays. And expanding $f(\vect{x} + \vect{h})$ gave us our first
+gradients, and the normal equations of Chapter~\ref{ch:04} from the flat
+bottom of a bowl.
+
+\begin{recap}
+\begin{itemize}
+  \item You can state a tensor's order, shape and size, describe what each
+        axis means in common conventions, and predict the shape after
+        indexing, slicing or reducing along an axis.
+  \item You can explain how an ML tensor relates to a physicist's tensor,
+        and why ``tensor rank'' is not matrix rank.
+  \item You can apply the broadcasting rule to any two shapes, use
+        \texttt{[:, None]} to steer it, and spot and fix the
+        \texttt{(N, 1)}-versus-\texttt{(N,)} bug.
+  \item You can compute strides and memory addresses, explain why transposes,
+        slices and broadcasts are free views, and tell when a reshape needs
+        a transpose first.
+  \item You can translate products between symbols, loops and
+        \texttt{einsum} strings, including batched multi-head attention
+        scores.
+  \item You can count the FLOPs of matrix products, choose the cheaper
+        grouping of a chain, estimate the cost of a network, and explain with
+        arithmetic intensity why batching makes computation faster.
+  \item You can derive $\nabla(\vect{a}\cdot\vect{x}) = \vect{a}$,
+        $\nabla(\vect{x}\T\mat{A}\vect{x}) = (\mat{A} + \mat{A}\T)\vect{x}$
+        and the least-squares gradient, check them by nudging, and recover the
+        normal equations by setting the gradient to zero.
+\end{itemize}
+\end{recap}
+
+That completes Volume~1. You can now describe data as points, measure them
+with dot products, transform them with matrices, solve and invert, find the
+directions that survive, factor any matrix with the SVD, compress clouds with
+PCA, and write all of it as efficient tensor code. What you can't yet do is
+\emph{learn} the matrices, find the weights that make a model good. For
+that we need to know how a loss changes when we turn millions of dials at
+once, and how to walk downhill on a surface we can't see. That's Volume~2:
+calculus and optimisation, starting from the derivative as the best linear
+approximation, the idea you met here in the corner of a growing square.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} A colleague says: ``A 3-D tensor is a
+  vector in $\R^3$, and since this weight tensor has rank 4, it must be a
+  full-rank matrix.'' (a) Untangle the two meanings of ``dimension'' and the
+  two meanings of ``rank'' at work here. (b) In two or three sentences,
+  explain how an ML tensor differs from a physicist's tensor.
+  \label{exr:ch08-words}
+
+  \item \easy For each pair of shapes, give the shape of the result of an
+  element-wise operation, or say why it is an error: (a) \texttt{(5, 3)} and
+  \texttt{(3,)}; (b) \texttt{(5, 3)} and \texttt{(5,)}; (c) \texttt{(5, 1)}
+  and \texttt{(1, 3)}; (d) \texttt{(8, 1, 6, 1)} and \texttt{(7, 1, 5)};
+  (e) \texttt{(2, 3, 4)} and \texttt{(3, 1)}; (f) \texttt{(4,)} and
+  \texttt{(4, 1)}. For (b), show how to insert an axis so that the intended
+  ``one number per row'' operation works.
+  \label{exr:ch08-broadcast}
+
+  \item \easy A ten-second video clip at 30 frames per second, each frame
+  $1080\times1920$ pixels in colour, is stored as a tensor with one byte per
+  number. (a) What is its shape (frames first, channels last), and how many
+  bytes does it occupy? (b) How big is it after conversion to
+  \texttt{float32}? (c) Write the expression for the average frame and give
+  its shape.
+  \label{exr:ch08-video}
+
+  \item \medium Write an \texttt{einsum} string for each operation, and give
+  the output shape: (a) the sum of all entries of a matrix; (b) the diagonal
+  of a square matrix, as a vector; (c) the dot product of row $n$ of
+  $\mat{X}$ with row $n$ of $\mat{Y}$, for every $n$, where both are
+  \texttt{(N, D)}; (d) $\mat{X}\T\mat{X}$ for $\mat{X}$ of shape \texttt{(N,
+  D)}; (e) a weight matrix $\mat{W}$ of shape \texttt{(m, n)} applied to every
+  token of a tensor of shape \texttt{(B, T, n)}. Then say in words what
+  \texttt{'ij,jk,kl->il'} and \texttt{'bi,bj->bij'} compute, and use
+  \eqref{eq:ch08-einsum-flops} to count the FLOPs of (d).
+  \label{exr:ch08-einsum}
+
+  \item \medium A \texttt{float64} array \texttt{A} has shape \texttt{(4, 5)}
+  and is stored in row-major order. (a) What are its strides in bytes, and how
+  far from the start is \texttt{A[2, 3]}? (b) Give the strides of
+  \texttt{A.T}, \texttt{A[::2]} and \texttt{A[:, 1:4]}, and the starting
+  offset of the last. (c) Explain why \texttt{A.reshape(20)} can be a view but
+  \texttt{A.T.reshape(20)} must copy the data.
+  \label{exr:ch08-strides}
+
+  \item \medium (a) Let $\mat{A}$ be $1000\times10$, $\mat{B}$ be
+  $10\times1000$ and $\mat{C}$ be $1000\times10$. Count the FLOPs of
+  $(\mat{A}\mat{B})\mat{C}$ and of $\mat{A}(\mat{B}\mat{C})$. (b) In a
+  Transformer layer with batch $B$, sequence length $T$ and width $D$, compare
+  the cost of the attention scores, $2BT^2D$, with the cost of computing the
+  queries, $\mat{X}\mat{W}_Q\T$. For which lengths $T$ do the scores cost more?
+  Evaluate both for $B = 8$, $T = 2048$, $D = 1024$.
+  \label{exr:ch08-flops}
+
+  \item \medium \emph{(Derivation.)} \emph{Ridge regression} adds a penalty
+  on large weights to least squares: $\mathcal{L}(\vect{w}) =
+  \norm{\mat{X}\vect{w} - \vect{y}}^2 + \lambda\norm{\vect{w}}^2$, with
+  $\lambda > 0$. Using the nudge method, find $\nabla\mathcal{L}$, check its
+  shape, and show that the gradient vanishes when $(\mat{X}\T\mat{X} +
+  \lambda\mat{I})\vect{w} = \mat{X}\T\vect{y}$. Explain why this matrix is
+  invertible even when $\mat{X}\T\mat{X}$ is not. (Volume~4, Chapter~3
+  explains why the penalty helps.)
+  \label{exr:ch08-ridge}
+
+  \item \hard \emph{(Derivation.)} Gradients with respect to a matrix.
+  For a function of a matrix $\mat{W}\in\R^{m\times n}$, the gradient
+  $\mat{G}$ is the $m\times n$ array with $f(\mat{W} + \mat{H}) = f(\mat{W}) +
+  \sum_{i,j} g_{ij}h_{ij} + (\text{higher terms})$. (a) Show that for
+  $f(\mat{W}) = \vect{a}\T\mat{W}\vect{b}$, with $\vect{a}\in\R^m$ and
+  $\vect{b}\in\R^n$, the gradient is the outer product $\vect{a}\vect{b}\T$.
+  (b) Show that for $f(\mat{W}) = \norm{\mat{W}\vect{x} - \vect{y}}^2$ the
+  gradient is $2(\mat{W}\vect{x} - \vect{y})\vect{x}\T$. Check that both
+  have the shape of $\mat{W}$. (This outer-product form is the heart of
+  backpropagation, \seevol{5}{Chapter 3}.)
+  \label{exr:ch08-matgrad}
+
+  \item \hard Arithmetic intensity and batching. A layer has a $D\times D$
+  weight matrix and processes a batch of $B$ vectors at once, with intensity
+  $2BD/(D + 2B)$ FLOPs per number moved (the whybox of
+  Section~\ref{sec:ch08-cost}). (a) For $D = 1024$, find the smallest batch
+  size with intensity at least 100. (b) What happens to the intensity as
+  $B\to\infty$, and why does that make sense? (c) Explain why a chatbot
+  serving one user, generating one token at a time, gets little benefit from
+  a faster arithmetic unit.
+  \label{exr:ch08-intensity}
+
+  \item \medium \emph{(Coding.)} Write a function
+  \texttt{sq\_dists(A, B)} that returns the matrix of squared distances
+  between the rows of \texttt{A} (shape \texttt{(M, D)}) and the rows of
+  \texttt{B} (shape \texttt{(N, D)}) using the expansion
+  $\norm{\vect{a}}^2 - 2\,\vect{a}\cdot\vect{b} + \norm{\vect{b}}^2$ and
+  broadcasting, without forming any array of shape \texttt{(M, N, D)}. Check
+  it against the direct broadcasting version on random data. Why can it
+  return tiny negative numbers, and how would you fix that?
+  \label{exr:ch08-code}
+\end{exlist}

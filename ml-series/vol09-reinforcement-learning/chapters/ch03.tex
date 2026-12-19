@@ -1,0 +1,1609 @@
+% ============================================================
+% Volume 9, Chapter 3 — Planning with Bellman
+% Figures: figures/src/ch03_*.py (matplotlib; ch03_mdp.py holds the shared
+% MDP definitions and solvers and prints the numbers quoted in the text);
+% three TikZ diagrams inline (road map, backup diagrams, GPI).
+% Running examples (from Chapter 1): the thermostat MDP (gamma = 0.9) for
+% hand calculations, and the slippery bridge gridworld (gamma = 1) for
+% pictures.
+% ============================================================
+\epigraph{An optimal policy has the property that whatever the initial state
+and initial decision are, the remaining decisions must constitute an optimal
+policy with regard to the state resulting from the first
+decision.}{Richard Bellman, \emph{Dynamic Programming}, 1957}
+\chapter{Planning with Bellman}\label{ch:03}
+
+\begin{bridge}
+Chapter~\ref{ch:01} turned ``make the number big'' into a precise problem: an
+agent following a policy in a Markov decision process, scored by its expected
+discounted return. Chapter~\ref{ch:02} studied exploration in a world with a
+single state. This chapter goes to the opposite extreme: many states, but a
+world whose rule book $p(s', r \given s, a)$ we know completely. Then finding
+the best policy is pure computation, and the tool for it, the Bellman
+equation, is the idea that every later chapter of this volume reuses.
+\end{bridge}
+
+Suppose you want to drive from home to a friend's house across town, and you
+have a map with the typical travel time on every stretch of road
+(Figure~\ref{fig:ch03-roadmap}). How do you find the fastest route? You could
+list every possible route and add up its times, but the number of routes
+explodes as the map grows. Here is a better way, and it is so natural that
+you've probably used it on a puzzle-book maze: start at the \emph{end}.
+
+The friend's house is $0$ minutes from the friend's house. Junction C is one
+road away, $3$ minutes. Junction D is $5$. Now step back one more layer.
+From A you could go to C ($7 + 3 = 10$ minutes in total) or to D
+($4 + 5 = 9$), so the best you can do from A is $9$. From B, going via C
+takes $2 + 3 = 5$ and via D takes $6 + 5 = 11$, so B is $5$ minutes from the
+goal. Finally, from home: via A is $2 + 9 = 11$, via B is $4 + 5 = 9$. The
+fastest trip takes $9$ minutes, and you can read off the route by following,
+at each junction, the road that achieved its minimum: home, B, C, friend.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    jn/.style={circle, draw=accent, fill=accent!8, minimum size=8mm, inner sep=0pt,
+               font=\sffamily\small},
+    rd/.style={thick, black!35},
+    best/.style={line width=2.2pt, accent!85!black},
+    tm/.style={font=\footnotesize, fill=white, inner sep=1.2pt, text=black!75},
+    togo/.style={font=\scriptsize\bfseries, text=lmcoral!85!black}]
+  \node[jn] (H) at (0,0) {home};
+  \node[jn] (A) at (2.5,1.25) {A};
+  \node[jn] (B) at (2.5,-1.25) {B};
+  \node[jn] (C) at (5,1.25) {C};
+  \node[jn] (D) at (5,-1.25) {D};
+  \node[jn, fill=lmgreen!18, draw=lmgreen!80!black] (G) at (7.5,0) {goal};
+  \draw[best] (H) -- (B); \draw[best] (B) -- (C); \draw[best] (C) -- (G);
+  \draw[rd] (H) -- node[tm] {2} (A);
+  \node[tm] at ($(H)!0.5!(B)$) {4};
+  \draw[rd] (A) -- node[tm, pos=0.5] {7} (C);
+  \draw[rd] (A) -- node[tm, pos=0.27] {4} (D);
+  \node[tm] at ($(B)!0.27!(C)$) {2};
+  \draw[rd] (B) -- node[tm] {6} (D);
+  \node[tm] at ($(C)!0.5!(G)$) {3};
+  \draw[rd] (D) -- node[tm] {5} (G);
+  \node[togo, above=1pt of A] {9 to go};
+  \node[togo, below=1pt of B] {5 to go};
+  \node[togo, above=1pt of C] {3 to go};
+  \node[togo, below=1pt of D] {5 to go};
+  \node[togo, below=1pt of H] {9 to go};
+  \node[togo, below=1pt of G] {0 to go};
+  \draw[lmfaint, -{Stealth[length=2mm]}, thick] (6.9,-1.95) -- node[below, font=\scriptsize\itshape, text=black!55] {work backwards from the goal} (0.6,-1.95);
+\end{tikzpicture}
+\caption{Finding the fastest route by working backwards. Numbers on roads
+are travel times in minutes; the coral label at each junction is the best
+possible time from there to the goal, computed from the labels of the
+junctions one road further on. Notice that the tempting first move (A is only
+2 minutes away) is a trap: the best route starts with the slower road to B.}
+\label{fig:ch03-roadmap}
+\end{figure}
+
+Two things happened there that are worth slowing down for. First, we never
+compared whole routes. Each junction's label was computed from the labels of
+its neighbours, one addition and one minimum per road. Second, notice
+\emph{why} that was allowed: if the best route from home passes through B,
+then the part of it after B must itself be the best route from B. (If there
+were a faster way from B, you could splice it in and beat the ``best''
+route.) That observation is Bellman's \emph{principle of optimality}, the
+epigraph of this chapter, and the method of building answers from the answers
+to smaller versions of the same question is \emph{dynamic programming}.
+
+The labels have a name in reinforcement learning: they are \emph{values}.
+Turn travel times into negative rewards and ``time to go'' becomes ``return
+still to come'', and the junction labels become exactly the expected return
+from each state. A reinforcement learning problem differs from the road map
+in three ways: roads are slippery (actions have random outcomes), the map has
+loops (so there is no last layer to start from), and we might care about a
+policy that isn't the best one. This chapter handles all three. We'll define
+values for any policy, derive the equations that tie them together, solve
+those equations, and then use them to climb, one improvement at a time, to an
+optimal policy. Along the way we will finally settle the question
+Chapter~\ref{ch:01} left hanging: in the slippery bridge gridworld, should
+the agent cross the bridge or take the long way round?
+
+Throughout, the agent knows the MDP: the dynamics $p(s', r \given s, a)$, and
+hence the transition probabilities $p(s' \given s, a)$ and expected rewards
+$r(s, a)$. This is called \emph{planning}, as opposed to \emph{learning},
+because the agent can work everything out in its head before taking a single
+step. It's a luxury that real agents rarely have, but you can't build
+learning methods without first understanding what they're trying to compute.
+
+% ------------------------------------------------------------
+\section{How good is a state? Value functions}\label{sec:ch03-values}
+
+Chapter~\ref{ch:01} scored a policy with one number, its expected return
+$J(\pi) = \E_\pi[G_0]$ from the start. That's the right thing to optimise, but
+it's too coarse to compute with. The road map showed why: to get the label
+at home we needed the labels everywhere else. So let's give every state its
+own score.
+
+\begin{definition}{State-value and action-value functions}{ch03-values}
+Fix a policy $\pi$. The \emph{state-value function} of $\pi$ gives, for each
+state $s \in \mathcal{S}$, the expected return when starting in $s$ and
+following $\pi$:
+\begin{equation}\label{eq:ch03-v}
+v_\pi(s) = \E_\pi\big[\,G_t \given S_t = s\,\big].
+\end{equation}
+The \emph{action-value function} of $\pi$ gives, for each state $s$ and
+action $a \in \mathcal{A}$, the expected return when starting in $s$, taking
+action $a$ first, and following $\pi$ from then on:
+\begin{equation}\label{eq:ch03-q}
+q_\pi(s, a) = \E_\pi\big[\,G_t \given S_t = s,\, A_t = a\,\big].
+\end{equation}
+Here $G_t = \sum_{k \ge 0} \gamma^k R_{t+k+1}$ is the return of
+Chapter~\ref{ch:01}, and $\E_\pi$ averages over everything random: the
+policy's choices and the environment's responses. For a finite MDP, $v_\pi$
+is a table of $\abs{\mathcal{S}}$ numbers and $q_\pi$ a table of
+$\abs{\mathcal{S}} \times \abs{\mathcal{A}}$ numbers.
+\end{definition}
+
+\sidenote{Why no $t$ on the left? Neither the dynamics nor the policy changes
+over time, so the future starting from $s$ is statistically the same whenever
+you happen to be in $s$. The value can't depend on the clock.}%
+Read $v_\pi(s)$ as ``how well things will go from here, on average, if I keep
+behaving like this'', and $q_\pi(s,a)$ as ``how well things will go if I do
+$a$ now and then go back to behaving like this''. The second one is the
+question you ask when you're tempted to deviate: \emph{what if, just this
+once, I did something else?} We'll need it in Section~\ref{sec:ch03-improve}.
+
+Figure~\ref{fig:ch03-values} shows the state values of the two gridworld
+policies from Chapter~\ref{ch:01}, computed with the method of the next
+section. A value function is a map of the world as seen through one policy.
+Notice how values climb towards the goal along each policy's route, and how
+much they depend on the policy away from it. Under the long way round, the
+bottom-right corner of the board is a decent place to be ($7.1$ and $8.2$:
+the policy walks straight up to the goal), but the bottom row under the pits
+is dreadful (as low as $-8.8$), because the policy walks the agent left
+\emph{under} the pits, back towards the start, risking a slip with every
+step. Under the bridge policy the same cells are worth more, because it heads
+for the goal.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_values.pdf}
+\caption{State values $v_\pi(s)$ of the two policies of Chapter~\ref{ch:01}
+in the slippery bridge gridworld ($\gamma = 1$; arrows show each policy's
+action; green is good, coral is bad). The value at S is the policy's expected
+return $J(\pi)$, so these are the exact numbers that the Monte Carlo
+estimates of Chapter~\ref{ch:01} were converging to. Notice that the values
+of the two policies agree near the goal, where both do the same thing, and
+disagree wildly in the bottom row, where they don't.}
+\label{fig:ch03-values}
+\end{figure}
+
+Two small identities connect the new objects to each other and to the old
+one. Both are the law of total expectation (\seevol{3}{Chapter~2}): to
+average over everything, first average within each case, then average the
+cases. If the start state is drawn from $p_0$, conditioning on it gives
+\begin{equation}\label{eq:ch03-J}
+J(\pi) = \E_\pi[G_0] = \sum_{s} p_0(s)\, \E_\pi[G_0 \given S_0 = s]
+       = \sum_{s} p_0(s)\, v_\pi(s).
+\end{equation}
+In the gridworld $p_0$ puts all its mass on S, so $J(\pi) = v_\pi(\mathrm{S})$.
+And conditioning $v_\pi(s)$ on which action the agent picks first, which it
+does with probability $\pi(a \given s)$, gives
+\begin{equation}\label{eq:ch03-v-from-q}
+v_\pi(s) = \sum_{a} \pi(a \given s)\; q_\pi(s, a).
+\end{equation}
+The value of a state is the policy-weighted average of the values of the
+actions available there. For a deterministic policy that always picks
+$\mu(s)$, the average has a single term: $v_\pi(s) = q_\pi(s, \mu(s))$.
+
+\begin{whybox}{Why bother with a value for every state, when all we want is $J(\pi)$ from the start?}
+Three reasons, in increasing order of importance.
+
+First, the agent doesn't stay at the start. Slips and the policy's own
+choices take it all over the board, so to know how well things go from S
+you have to know how well things go from wherever S leads.
+
+Second, and this is the computational heart of the chapter, the values of
+different states are \emph{linked}. The road map's label at home was a
+simple function of the labels at A and B. In the next section we'll show the
+same is true in any MDP: each state's value is the expected immediate reward
+plus the discounted values of the states it leads to. One number on its own
+has no such equation; a whole table of them does, and the equation is what
+lets us compute them.
+
+Third, values tell us how to \emph{improve}. To decide whether a different
+action in state $s$ would help, we need to know how good the places it leads
+to are. A single number $J(\pi)$ can't tell us that; the table $v_\pi$ can
+(Section~\ref{sec:ch03-improve}).
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{The Bellman expectation equation}\label{sec:ch03-bellman}
+
+The return has a recursive heart, which we met in Chapter~\ref{ch:01}:
+\begin{equation}\label{eq:ch03-recursion}
+G_t = R_{t+1} + \gamma\, G_{t+1}.
+\end{equation}
+The return from now is the next reward plus the discounted return from the
+next step on. Values are expected returns, so it's natural to take
+expectations of both sides and hope that a recursion between values falls
+out. One does. The derivation is short, but it has one step everybody finds
+slippery, so we'll take it slowly.
+
+\subsection{The derivation}
+
+Our strategy: condition on $S_t = s$, split the expectation according to
+what happens on the first step (which action, which next state, which
+reward), and then recognise what's left as a value.
+
+Start from the definition, and substitute the recursion:
+\begin{equation*}
+v_\pi(s) = \E_\pi[G_t \given S_t = s] = \E_\pi[R_{t+1} + \gamma G_{t+1} \given S_t = s].
+\end{equation*}
+The first step is random in three ways: the agent picks $A_t = a$ with
+probability $\pi(a \given s)$, then the world produces $S_{t+1} = s'$ and
+$R_{t+1} = r$ with probability $p(s', r \given s, a)$. By the law of total
+expectation, we can average over these three outcomes on the outside:
+\begin{equation*}
+v_\pi(s) = \sum_a \pi(a \given s) \sum_{s'} \sum_r p(s', r \given s, a)\;
+\E_\pi\big[R_{t+1} + \gamma G_{t+1} \given S_t = s, A_t = a, S_{t+1} = s', R_{t+1} = r\big].
+\end{equation*}
+Inside the conditional expectation, $R_{t+1}$ is no longer random: we've
+conditioned on it being $r$. So by linearity of expectation the inner term is
+\begin{equation*}
+r + \gamma\, \E_\pi\big[G_{t+1} \given S_t = s, A_t = a, S_{t+1} = s', R_{t+1} = r\big].
+\end{equation*}
+And here comes the slippery step. The remaining expectation is the expected
+return from time $t+1$ on, given everything that happened up to and including
+the arrival in $s'$. By the Markov property, that history doesn't matter once
+we know $s'$, so this is just $\E_\pi[G_{t+1} \given S_{t+1} = s']$, which is
+$v_\pi(s')$ by definition. (The whybox below makes this step precise.)
+Putting the pieces together:
+\begin{equation}\label{eq:ch03-bellman-v-full}
+v_\pi(s) = \sum_a \pi(a \given s) \sum_{s', r} p(s', r \given s, a)\,\big[\,r + \gamma\, v_\pi(s')\,\big].
+\end{equation}
+
+This is the \emph{Bellman expectation equation}. It's often easier to use in
+a slightly different form, where the reward and the next state have been
+averaged separately. Splitting the bracket into its two terms,
+\begin{equation*}
+\sum_{s', r} p(s', r \given s, a)\, r = r(s, a),
+\qquad
+\sum_{s', r} p(s', r \given s, a)\, v_\pi(s') = \sum_{s'} p(s' \given s, a)\, v_\pi(s'),
+\end{equation*}
+where the first is the definition of the expected reward $r(s,a)$ and the
+second sums out $r$ to get the transition probability $p(s' \given s, a)$
+(both from Chapter~\ref{ch:01}). So, equivalently,
+\begin{equation}\label{eq:ch03-bellman-v}
+v_\pi(s) = \sum_a \pi(a \given s) \Big[\, r(s, a) + \gamma \sum_{s'} p(s' \given s, a)\, v_\pi(s')\,\Big].
+\end{equation}
+The bracket is the value of taking action $a$ and then following $\pi$, in
+other words $q_\pi(s, a)$; the outer sum is
+Equation~\eqref{eq:ch03-v-from-q}. Reading off the bracket gives the
+companion equation for action values:
+\begin{equation}\label{eq:ch03-bellman-q}
+q_\pi(s, a) = r(s, a) + \gamma \sum_{s'} p(s' \given s, a)\, v_\pi(s')
+            = r(s, a) + \gamma \sum_{s'} p(s' \given s, a) \sum_{a'} \pi(a' \given s')\, q_\pi(s', a').
+\end{equation}
+
+\begin{whybox}{Why can the expected future return, given the whole first step, be replaced by $v_\pi(s')$?}
+We need
+$\E_\pi[G_{t+1} \given S_t = s, A_t = a, S_{t+1} = s', R_{t+1} = r]
+= \E_\pi[G_{t+1} \given S_{t+1} = s']$.
+Think about what $G_{t+1} = R_{t+2} + \gamma R_{t+3} + \cdots$ depends on: the
+trajectory from time $t+1$ onwards, $A_{t+1}, S_{t+2}, R_{t+2}, A_{t+2},
+\dots$. Chapter~\ref{ch:01} showed that the probability of any such
+continuation is a product of factors
+$\pi(a_{t+1} \given s_{t+1})\, p(s_{t+2}, r_{t+2} \given s_{t+1}, a_{t+1})
+\cdots$, one for each choice and each response. Every factor depends only on
+the current state and action, and the first one only on $s_{t+1} = s'$. None
+of them mentions $s$, $a$ or $r$. So the conditional distribution of the
+future given the past and $S_{t+1} = s'$ is the same as given $S_{t+1} = s'$
+alone, and so is any expectation computed from it.
+
+Two assumptions did the work: the environment is Markov, and the policy
+looks only at the current state. If either failed (a policy that remembered
+the last action, say), the past would leak into the future and the step
+would be wrong. That's one more reason the Markov property was worth fussing
+over in Chapter~\ref{ch:01}.
+\end{whybox}
+
+Let's collect what we've derived in one place, together with a claim we're
+about to need.
+
+\begin{theorem}{Bellman expectation equations}{ch03-bellman}
+For any policy $\pi$ in a finite MDP with $\gamma < 1$, the value functions
+$v_\pi$ and $q_\pi$ satisfy, for every state $s$ and action $a$,
+\begin{align*}
+v_\pi(s) &= \sum_a \pi(a \given s) \Big[\, r(s, a) + \gamma \sum_{s'} p(s' \given s, a)\, v_\pi(s')\,\Big],\\
+q_\pi(s, a) &= r(s, a) + \gamma \sum_{s'} p(s' \given s, a) \sum_{a'} \pi(a' \given s')\, q_\pi(s', a').
+\end{align*}
+Moreover, $v_\pi$ is the \emph{only} function that satisfies the first
+system, and $q_\pi$ the only one that satisfies the second.
+\end{theorem}
+
+We've just derived the equations. The ``only'' part, which is what lets us
+compute $v_\pi$ by \emph{solving} the equations, is proved in a whybox a
+couple of pages from here, once we've written the system as a matrix.
+(Episodic tasks with $\gamma = 1$, like our gridworld, need one extra
+condition, discussed there too.)
+
+Figure~\ref{fig:ch03-backup} draws the equations as \emph{backup diagrams}, a
+notation from Sutton and Barto's textbook. Open circles are states, solid dots
+are state--action pairs, and time flows downwards. To compute the value at the
+top, you look one step ahead to all the possible futures at the bottom,
+weight each by its probability, and ``back up'' their values to the root.
+Every algorithm in this chapter, and most in this volume, is a variation on
+that one move.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    st/.style={circle, draw=accent!80!black, fill=white, thick, minimum size=4.2mm, inner sep=0pt},
+    ac/.style={circle, fill=accent!80!black, minimum size=2.3mm, inner sep=0pt},
+    ed/.style={black!55, thick},
+    lb/.style={font=\scriptsize, text=black!70},
+    ttl/.style={font=\footnotesize, text=accent!60!black},
+    mx/.style={lmcoral, thick}]
+  % (a) v_pi
+  \begin{scope}[xshift=0cm]
+    \node[st] (r) at (0,0) {};
+    \node[ac] (a1) at (-0.55,-0.85) {}; \node[ac] (a2) at (0.55,-0.85) {};
+    \foreach \i/\x in {1/-0.85,2/-0.25,3/0.25,4/0.85} \node[st] (s\i) at (\x,-1.75) {};
+    \draw[ed] (r) -- (a1); \draw[ed] (r) -- (a2);
+    \draw[ed] (a1) -- (s1); \draw[ed] (a1) -- (s2); \draw[ed] (a2) -- (s3); \draw[ed] (a2) -- (s4);
+    \node[lb, right=1pt of r] {$s$};
+    \node[lb] at (0.7,-0.32) {$\pi$};
+    \node[lb, right=1pt of a2] {$a$};
+    \node[lb] at (1.05,-1.28) {$p,\,r$};
+    \node[lb, right=1pt of s4] {$s'$};
+    \node[ttl] at (0,-2.45) {(a) $v_\pi$};
+  \end{scope}
+  % (b) q_pi
+  \begin{scope}[xshift=3.0cm]
+    \node[ac] (r) at (0,0) {};
+    \node[st] (a1) at (-0.55,-0.85) {}; \node[st] (a2) at (0.55,-0.85) {};
+    \foreach \i/\x in {1/-0.85,2/-0.25,3/0.25,4/0.85} \node[ac] (s\i) at (\x,-1.75) {};
+    \draw[ed] (r) -- (a1); \draw[ed] (r) -- (a2);
+    \draw[ed] (a1) -- (s1); \draw[ed] (a1) -- (s2); \draw[ed] (a2) -- (s3); \draw[ed] (a2) -- (s4);
+    \node[lb, right=1pt of r] {$s, a$};
+    \node[lb] at (0.75,-0.32) {$p,\,r$};
+    \node[lb, right=1pt of a2] {$s'$};
+    \node[lb] at (0.98,-1.28) {$\pi$};
+    \node[lb, right=1pt of s4] {$a'$};
+    \node[ttl] at (0,-2.45) {(b) $q_\pi$};
+  \end{scope}
+  % (c) v_*
+  \begin{scope}[xshift=6.0cm]
+    \node[st] (r) at (0,0) {};
+    \node[ac] (a1) at (-0.55,-0.85) {}; \node[ac] (a2) at (0.55,-0.85) {};
+    \foreach \i/\x in {1/-0.85,2/-0.25,3/0.25,4/0.85} \node[st] (s\i) at (\x,-1.75) {};
+    \draw[ed] (r) -- (a1); \draw[ed] (r) -- (a2);
+    \draw[ed] (a1) -- (s1); \draw[ed] (a1) -- (s2); \draw[ed] (a2) -- (s3); \draw[ed] (a2) -- (s4);
+    \draw[mx] ($(r)!0.55!(a1)$) arc[start angle=237, end angle=303, radius=0.53];
+    \node[lb, text=lmcoral!90!black] at (0,-0.75) {max};
+    \node[lb, right=1pt of r] {$s$};
+    \node[lb, right=1pt of a2] {$a$};
+    \node[lb] at (1.05,-1.28) {$p,\,r$};
+    \node[lb, right=1pt of s4] {$s'$};
+    \node[ttl] at (0,-2.45) {(c) $v_*$};
+  \end{scope}
+  % (d) q_*
+  \begin{scope}[xshift=9.0cm]
+    \node[ac] (r) at (0,0) {};
+    \node[st] (a1) at (-0.55,-0.85) {}; \node[st] (a2) at (0.55,-0.85) {};
+    \foreach \i/\x in {1/-0.85,2/-0.25,3/0.25,4/0.85} \node[ac] (s\i) at (\x,-1.75) {};
+    \draw[ed] (r) -- (a1); \draw[ed] (r) -- (a2);
+    \draw[ed] (a1) -- (s1); \draw[ed] (a1) -- (s2); \draw[ed] (a2) -- (s3); \draw[ed] (a2) -- (s4);
+    \draw[mx] ($(a1)!0.5!(s1)$) arc[start angle=242, end angle=298, radius=0.62];
+    \draw[mx] ($(a2)!0.5!(s3)$) arc[start angle=242, end angle=298, radius=0.62];
+    \node[lb, text=lmcoral!90!black] at (0,-1.55) {max};
+    \node[lb, right=1pt of r] {$s, a$};
+    \node[lb] at (0.75,-0.32) {$p,\,r$};
+    \node[lb, right=1pt of a2] {$s'$};
+    \node[lb, right=1pt of s4] {$a'$};
+    \node[ttl] at (0,-2.45) {(d) $q_*$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Backup diagrams. Open circles are states, solid dots are
+state--action pairs; read each diagram from the top down as ``to value the
+root, look one step ahead''. (a) and (b) are the Bellman expectation
+equations: average over the policy's choices ($\pi$) and the world's
+responses ($p$, with reward $r$ on the way). (c) and (d) are the optimality
+equations of Section~\ref{sec:ch03-optimal}: the coral arc means the agent
+takes the \emph{best} branch instead of averaging. Notice that the
+environment's branching is always averaged; only the agent's can be
+maximised.}
+\label{fig:ch03-backup}
+\end{figure}
+
+\subsection{Solving it for the thermostat}
+
+Let's put numbers in. Recall the thermostat from Chapter~\ref{ch:01}: states
+\textsf{cold}, \textsf{comfy}, \textsf{hot}; actions \textsf{on}, \textsf{off};
+$\gamma = 0.9$; rewards and transitions in the table below (copied from
+Chapter~\ref{ch:01}).
+\begin{center}
+\small
+\begin{tabular}{@{}ll ccc c@{}}
+\toprule
+$s$ & $a$ & $p(\textsf{cold}\given s,a)$ & $p(\textsf{comfy}\given s,a)$ & $p(\textsf{hot}\given s,a)$ & $r(s,a)$ \\
+\midrule
+\textsf{cold}  & \textsf{on}  & 0.2 & 0.8 & 0   & $-1.5$ \\
+\textsf{cold}  & \textsf{off} & 1   & 0   & 0   & $-1$ \\
+\textsf{comfy} & \textsf{on}  & 0   & 0.4 & 0.6 & $0.5$ \\
+\textsf{comfy} & \textsf{off} & 0.5 & 0.5 & 0   & $1$ \\
+\textsf{hot}   & \textsf{on}  & 0   & 0   & 1   & $-1.5$ \\
+\textsf{hot}   & \textsf{off} & 0   & 0.7 & 0.3 & $-1$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{example}{The value of ``heat only when cold''}{ch03-thermo-eval}
+The policy picks \textsf{on} in \textsf{cold} and \textsf{off} elsewhere. It's
+deterministic, so each state's sum over actions in
+Equation~\eqref{eq:ch03-bellman-v} has one term. Writing $c, m, h$ for
+$v_\pi(\textsf{cold}), v_\pi(\textsf{comfy}), v_\pi(\textsf{hot})$ and reading
+the rows \textsf{cold}/\textsf{on}, \textsf{comfy}/\textsf{off} and
+\textsf{hot}/\textsf{off} of the table:
+\begin{align*}
+c &= -1.5 + 0.9\,(0.2\,c + 0.8\,m),\\
+m &= \phantom{-}1 \phantom{.5} + 0.9\,(0.5\,c + 0.5\,m),\\
+h &= -1 \phantom{.5} + 0.9\,(0.7\,m + 0.3\,h).
+\end{align*}
+Three linear equations in three unknowns. The first two don't involve $h$
+(the policy never heats a comfy room, so it never reaches \textsf{hot}), so
+solve those first. Collecting terms: $0.82\,c = -1.5 + 0.72\,m$ and
+$0.55\,m = 1 + 0.45\,c$. The second gives $m = (1 + 0.45\,c)/0.55$;
+substituting into the first and multiplying through by $0.55$,
+\begin{equation*}
+0.451\,c = -0.825 + 0.72 + 0.324\,c
+\quad\Longrightarrow\quad 0.127\,c = -0.105
+\quad\Longrightarrow\quad c = -0.8268.
+\end{equation*}
+Then $m = (1 - 0.3720)/0.55 = 1.1417$, and the third equation,
+$0.73\,h = -1 + 0.63\,m = -0.2807$, gives $h = -0.3845$.
+
+\emph{Check}: plug back into the comfy equation:
+$1 + 0.9\,(0.5 \times (-0.8268) + 0.5 \times 1.1417) = 1 + 0.9 \times 0.1575
+= 1.1417$. \checkmark{} So the policy's expected return from a cold morning
+is $J(\pi) = v_\pi(\textsf{cold}) = -0.827$, which is the exact value
+promised in Chapter~\ref{ch:01}; its Monte Carlo estimate there,
+$-0.86 \pm 0.02$, was within two standard errors of it.
+\end{example}
+
+Look at what just happened. In Chapter~\ref{ch:01} we estimated this number
+by simulating ten thousand mornings of a hundred steps each and got it to
+about two decimal places. Here we got it to four in a few lines of algebra,
+with no randomness at all. That's the payoff for knowing the model.
+
+\subsection{The matrix form}
+
+Three equations by substitution is fine; thirty-two is not. Linear algebra
+(\seevol{1}{Chapter~4}) packages the whole system into one line. Number the
+states $1, \dots, \abs{\mathcal{S}}$ and collect the values into a column
+vector $\vect{v}_\pi \in \R^{\abs{\mathcal{S}}}$. The policy, averaged
+together with the dynamics, defines two more objects:
+\begin{equation}\label{eq:ch03-Ppi}
+r_\pi(s) = \sum_a \pi(a \given s)\, r(s, a),
+\qquad
+P_\pi(s, s') = \sum_a \pi(a \given s)\, p(s' \given s, a).
+\end{equation}
+The vector $\vect{r}_\pi \in \R^{\abs{\mathcal{S}}}$ holds the expected
+immediate reward in each state under $\pi$, and the matrix $\mat{P}_\pi \in
+\R^{\abs{\mathcal{S}} \times \abs{\mathcal{S}}}$ holds the probability of
+moving from state $s$ (row) to state $s'$ (column) in one step when following
+$\pi$. Each row of $\mat{P}_\pi$ is a probability distribution, so its entries
+are non-negative and sum to $1$: a matrix like that is called
+\emph{(row-)stochastic}. Swapping the order of the sums in
+Equation~\eqref{eq:ch03-bellman-v} shows that its right-hand side is
+$r_\pi(s) + \gamma \sum_{s'} P_\pi(s, s')\, v_\pi(s')$, which is the $s$-th
+entry of $\vect{r}_\pi + \gamma \mat{P}_\pi \vect{v}_\pi$. So the whole
+system is
+\begin{equation}\label{eq:ch03-matrix}
+\vect{v}_\pi = \vect{r}_\pi + \gamma\, \mat{P}_\pi \vect{v}_\pi
+\qquad\Longleftrightarrow\qquad
+(\mat{I} - \gamma \mat{P}_\pi)\, \vect{v}_\pi = \vect{r}_\pi,
+\end{equation}
+where the second form moves $\gamma \mat{P}_\pi \vect{v}_\pi$ to the left and
+uses $\vect{v}_\pi = \mat{I} \vect{v}_\pi$. (Shapes: $\mat{I} - \gamma
+\mat{P}_\pi$ is $\abs{\mathcal{S}} \times \abs{\mathcal{S}}$, and both sides are
+vectors of length $\abs{\mathcal{S}}$.) This is a square linear system, and
+if the matrix is invertible its unique solution is
+\begin{equation}\label{eq:ch03-solve}
+\boxed{\;\vect{v}_\pi = (\mat{I} - \gamma \mat{P}_\pi)^{-1}\, \vect{r}_\pi.\;}
+\end{equation}
+For the thermostat policy above,
+\begin{equation*}
+\mat{P}_\pi = \begin{pmatrix} 0.2 & 0.8 & 0 \\ 0.5 & 0.5 & 0 \\ 0 & 0.7 & 0.3 \end{pmatrix},
+\qquad
+\vect{r}_\pi = \begin{pmatrix} -1.5 \\ 1 \\ -1 \end{pmatrix},
+\qquad
+\vect{v}_\pi = \begin{pmatrix} -0.827 \\ 1.142 \\ -0.385 \end{pmatrix},
+\end{equation*}
+exactly as before. In code it is one call,
+\texttt{np.linalg.solve(np.eye(S) - gamma * P\_pi, r\_pi)}.
+
+\begin{whybox}{Is $\mat{I} - \gamma \mat{P}_\pi$ always invertible?}
+For $\gamma < 1$, yes. A square matrix is invertible exactly when the only
+vector it sends to zero is the zero vector (\seevol{1}{Chapter~4}). So
+suppose $(\mat{I} - \gamma \mat{P}_\pi)\vect{x} = \vect{0}$, that is,
+$\vect{x} = \gamma \mat{P}_\pi \vect{x}$. Let $\norm{\vect{x}}_\infty =
+\max_s \abs{x(s)}$ be the largest entry in absolute value (the
+$L_\infty$ or \emph{max} norm of \seevol{1}{Chapter~2}). Each entry of
+$\mat{P}_\pi \vect{x}$ is a weighted average of the entries of $\vect{x}$
+(the weights are a row of $\mat{P}_\pi$: non-negative, summing to $1$), and an
+average can't be bigger than the biggest thing averaged:
+\begin{equation*}
+\abs{(\mat{P}_\pi \vect{x})(s)} = \Big|\sum_{s'} P_\pi(s,s')\, x(s')\Big|
+\le \sum_{s'} P_\pi(s,s')\, \abs{x(s')} \le \norm{\vect{x}}_\infty.
+\end{equation*}
+So $\norm{\vect{x}}_\infty = \gamma \norm{\mat{P}_\pi \vect{x}}_\infty \le
+\gamma \norm{\vect{x}}_\infty$, which for $\gamma < 1$ forces
+$\norm{\vect{x}}_\infty = 0$. Only the zero vector is sent to zero, so the
+matrix is invertible, the solution~\eqref{eq:ch03-solve} exists, and it is
+unique. That is the ``only'' in Theorem~\ref{thm:ch03-bellman}.
+
+There's a bonus. The same averaging bound shows that the geometric series
+$\mat{I} + \gamma \mat{P}_\pi + \gamma^2 \mat{P}_\pi^2 + \cdots$ converges (its
+$k$-th term changes any vector by at most $\gamma^k$ times its largest entry),
+and multiplying it by $\mat{I} - \gamma \mat{P}_\pi$ telescopes to $\mat{I}$,
+just like $(1-x)(1 + x + x^2 + \cdots) = 1$ for numbers. So
+\begin{equation}\label{eq:ch03-neumann}
+(\mat{I} - \gamma \mat{P}_\pi)^{-1} = \sum_{k=0}^{\infty} \gamma^k \mat{P}_\pi^k .
+\end{equation}
+Entry $(s, s')$ of $\mat{P}_\pi^k$ is the probability of being in $s'$ after
+$k$ steps from $s$, so this says $\vect{v}_\pi = \sum_k \gamma^k \mat{P}_\pi^k
+\vect{r}_\pi$: the expected reward at step $k$, discounted and summed, which
+is precisely the definition of the expected return. Notice also that every
+entry of~\eqref{eq:ch03-neumann} is non-negative. We'll need that fact in
+Section~\ref{sec:ch03-improve}.
+
+For $\gamma = 1$ the answer is no: the rows of $\mat{P}_\pi$ sum to $1$, so
+$\mat{P}_\pi \vect{1} = \vect{1}$ and $(\mat{I} - \mat{P}_\pi)\vect{1} =
+\vect{0}$. The fix for episodic tasks comes next.
+\end{whybox}
+
+\subsection{Back to the bridge}
+
+The gridworld is episodic with $\gamma = 1$, so we have to deal with the
+terminal states. Their value is zero by definition (no reward ever follows),
+so we simply leave them out of the vector: $\vect{v}_\pi$ lists only the $28$
+non-terminal cells, and $\mat{P}_\pi$ is the $28 \times 28$ matrix of
+probabilities of moving between \emph{non-terminal} cells. Rows of cells from
+which the agent can fall into a pit or reach the goal now sum to less than
+$1$; the missing probability is the chance that the episode ends. As long as
+the policy is sure to end the episode eventually, from every cell, the same
+argument as in the whybox goes through (with ``probability of still being in
+the game after many steps'' playing the role of $\gamma^k$), and
+$\mat{I} - \mat{P}_\pi$ is invertible.
+
+Solving the two $28 \times 28$ systems gives the values in
+Figure~\ref{fig:ch03-values}: $J = v_\pi(\mathrm{S}) = -2.37$ for the bridge
+and $-1.72$ for the long way round. These are the dotted lines of
+Chapter~\ref{ch:01}'s Monte Carlo plot, now computed exactly in a
+millisecond.
+
+\begin{pitfall}
+\textbf{Evaluating a policy that never finishes.} With $\gamma = 1$, take the
+policy ``always walk up''. From the top row it bumps into the edge forever,
+paying $-1$ each step; its value there is $-\infty$, and $\mat{I} -
+\mat{P}_\pi$ is singular, so \texttt{np.linalg.solve} either fails or (worse)
+returns huge meaningless numbers from rounding error. The tempting mistake is
+to trust whatever comes out. The fix: use $\gamma = 1$ only when every policy
+you'll evaluate is guaranteed to terminate, or use $\gamma$ slightly below $1$,
+which makes every value finite (Chapter~\ref{ch:01}'s bound $\abs{G_t} \le
+R_{\max}/(1-\gamma)$).
+\end{pitfall}
+
+That completes the first half of planning: given a policy, we can score it
+exactly, in every state, without simulating a single episode.
+
+\begin{keyidea}
+The value of a state is the expected immediate reward plus the discounted
+value of where you land: $v_\pi(s) = \sum_a \pi(a\given s)\,[\,r(s,a) + \gamma
+\sum_{s'} p(s'\given s,a)\, v_\pi(s')\,]$. In matrix form, $\vect{v}_\pi =
+\vect{r}_\pi + \gamma \mat{P}_\pi \vect{v}_\pi$, a linear system with the unique
+solution $(\mat{I} - \gamma \mat{P}_\pi)^{-1}\vect{r}_\pi$.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Policy evaluation by successive approximation}\label{sec:ch03-iterative}
+
+If we can solve for $\vect{v}_\pi$ exactly, why would we ever do anything
+else? Because solving a linear system with $n$ unknowns by Gaussian
+elimination costs on the order of $n^3$ operations. For $28$ cells that's
+nothing. For a million states it's $10^{18}$, weeks or months of computing on a
+fast laptop, even before you worry about storing a million-by-million
+matrix. And from
+Chapter~\ref{ch:04} on, we won't have $\mat{P}_\pi$ at all, only samples from
+it. What survives into those settings is not the matrix inverse but a much
+humbler idea: \emph{guess, then repeatedly fix the guess using the Bellman
+equation}.
+
+\subsection{Turning the equation into an update}
+
+The Bellman equation says $\vect{v}_\pi$ is a \emph{fixed point} of the map
+$\vect{v} \mapsto \vect{r}_\pi + \gamma \mat{P}_\pi \vect{v}$: feed it in, and
+it comes out unchanged. So start anywhere, say $\vect{v}_0 = \vect{0}$, and
+keep applying the map:
+\begin{equation}\label{eq:ch03-ipe}
+\vect{v}_{k+1} = \vect{r}_\pi + \gamma \mat{P}_\pi \vect{v}_k,
+\qquad\text{that is,}\qquad
+v_{k+1}(s) = \sum_a \pi(a \given s)\Big[\, r(s,a) + \gamma \sum_{s'} p(s' \given s,a)\, v_k(s')\,\Big]
+\end{equation}
+for every state $s$. One application, which updates every state once, is
+called a \emph{sweep}. This is \emph{iterative policy evaluation}. Each sweep
+costs one matrix--vector product, about $n^2$ operations for a dense
+$\mat{P}_\pi$, and far fewer when each state has only a handful of possible
+successors, as in the gridworld (at most three).
+
+It has a lovely interpretation. Unroll the first few sweeps from
+$\vect{v}_0 = \vect{0}$: $\vect{v}_1 = \vect{r}_\pi$, then $\vect{v}_2 =
+\vect{r}_\pi + \gamma \mat{P}_\pi \vect{r}_\pi$, and in general (by induction,
+substituting each line into the next)
+\begin{equation}\label{eq:ch03-khorizon}
+\vect{v}_k = \sum_{j=0}^{k-1} \gamma^j \mat{P}_\pi^j\, \vect{r}_\pi .
+\end{equation}
+Since $\mat{P}_\pi^j \vect{r}_\pi$ is the expected reward $j$ steps from now,
+$v_k(s)$ is exactly the expected sum of the first $k$ discounted rewards from
+$s$: the value the policy would have if the world ended after $k$ steps. Each
+sweep lets the values ``see'' one step further into the future.
+
+\begin{example}{Two sweeps on the thermostat}{ch03-thermo-sweeps}
+Evaluate ``heat only when cold'' again, now by iteration from $\vect{v}_0 =
+\vect{0}$. The first sweep only sees the immediate reward: $\vect{v}_1 =
+\vect{r}_\pi = (-1.5,\ 1,\ -1)$. The second sweep looks one step further:
+\begin{align*}
+v_2(\textsf{cold})  &= -1.5 + 0.9\,(0.2 \times (-1.5) + 0.8 \times 1) = -1.5 + 0.9 \times 0.5 = -1.05,\\
+v_2(\textsf{comfy}) &= \phantom{-}1 + 0.9\,(0.5 \times (-1.5) + 0.5 \times 1) = 1 - 0.9 \times 0.25 = 0.775,\\
+v_2(\textsf{hot})   &= -1 + 0.9\,(0.7 \times 1 + 0.3 \times (-1)) = -1 + 0.9 \times 0.4 = -0.64 .
+\end{align*}
+The exact values are $(-0.827,\ 1.142,\ -0.385)$, so after two sweeps the
+largest error is $\abs{0.775 - 1.142} = 0.366$. Carrying on (by computer),
+the largest error is $0.134$ after $10$ sweeps, $0.047$ after $20$, and
+$0.0013$ after $50$. Each sweep shrinks the error by roughly the same
+factor, and after the first few that factor is $0.9 = \gamma$.
+\end{example}
+
+Figure~\ref{fig:ch03-evalstrip} shows the same process on the gridworld,
+evaluating the long way round. Watch the values as a front of information:
+after $k$ sweeps, a cell's value knows about rewards up to $k$ steps away.
+For the first few sweeps every cell far from the goal just accumulates
+$-1$ per step, and only cells within $k$ steps of the goal have heard of the
+$+10$. The good news spreads backwards along the policy's route, roughly one
+cell per sweep, until by $k = 32$ the values agree with the exact solution to
+three decimal places.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_evalstrip.pdf}
+\caption{Iterative policy evaluation of the long way round ($\gamma = 1$),
+starting from $\vect{v}_0 = \vect{0}$. Panel $k$ shows $\vect{v}_k$, the
+expected total of the first $k$ rewards; ``max error'' is
+$\norm{\vect{v}_k - \vect{v}_\pi}_\infty$. Notice the front of good news
+spreading back from the goal along the policy's route (up the right column,
+then left along the top), while cells it hasn't reached yet sink by about
+$1$ per sweep. Until the front arrives, those cells are \emph{more}
+pessimistic than the truth.}
+\label{fig:ch03-evalstrip}
+\end{widefigure}
+
+\subsection{Why it always converges}
+
+Does iteration always home in on $\vect{v}_\pi$, from any starting guess? For
+$\gamma < 1$ it does, and the proof is three lines. It rests on the same
+averaging fact we used to show $\mat{I} - \gamma\mat{P}_\pi$ is invertible.
+
+\begin{theorem}{Iterative policy evaluation converges}{ch03-ipe}
+Let $\gamma < 1$. For any starting vector $\vect{v}_0$, the iterates
+$\vect{v}_{k+1} = \vect{r}_\pi + \gamma \mat{P}_\pi \vect{v}_k$ satisfy
+\begin{equation*}
+\norm{\vect{v}_k - \vect{v}_\pi}_\infty \le \gamma^k\, \norm{\vect{v}_0 - \vect{v}_\pi}_\infty ,
+\end{equation*}
+so $\vect{v}_k \to \vect{v}_\pi$, with the error shrinking by at least a
+factor $\gamma$ per sweep.
+\end{theorem}
+
+\begin{proof}
+Subtract the Bellman equation $\vect{v}_\pi = \vect{r}_\pi + \gamma
+\mat{P}_\pi \vect{v}_\pi$ from the update. The reward vectors cancel, leaving
+$\vect{v}_{k+1} - \vect{v}_\pi = \gamma \mat{P}_\pi (\vect{v}_k - \vect{v}_\pi)$.
+Each entry of $\mat{P}_\pi \vect{x}$ is a weighted average of the entries of
+$\vect{x}$, so $\norm{\mat{P}_\pi \vect{x}}_\infty \le \norm{\vect{x}}_\infty$.
+Hence $\norm{\vect{v}_{k+1} - \vect{v}_\pi}_\infty \le \gamma \norm{\vect{v}_k
+- \vect{v}_\pi}_\infty$. Applying this $k$ times gives the bound.
+\end{proof}
+
+A map that shrinks the distance between any two inputs by at least a fixed
+factor less than $1$ is called a \emph{contraction}, and the proof above
+says the Bellman update is a contraction with factor $\gamma$ in the max
+norm. Contractions are wonderfully well behaved: they have exactly one fixed
+point, and repeatedly applying them from \emph{any} start converges to it.
+(That's the Banach fixed-point theorem, and the proof above is a special case
+of its proof.)
+
+\begin{intuition}
+Picture every possible value table as a point in a space with one axis per
+state; Figure~\ref{fig:ch03-contraction}(a) does this for a made-up MDP with
+two states, so the space is a plane. Measure distance by the largest
+difference in any coordinate, so the set of points within distance $d$ of
+$\vect{v}_\pi$ is a square of half-width $d$ centred on it. One sweep maps
+every point in the outer square into a square that is $\gamma$ times
+smaller, then the next sweep shrinks it by $\gamma$ again. Wherever you start,
+you are herded into ever-smaller squares, all centred on the same point.
+There is nowhere else to go.
+\end{intuition}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_contraction.pdf}
+\caption{The Bellman update is a contraction. (a) A toy two-state policy
+evaluation problem ($\mat{P}_\pi$ has rows $(0.6, 0.4)$ and $(0.3, 0.7)$,
+$\vect{r}_\pi = (2, -1)$, $\gamma = 0.75$), iterated from five starting
+guesses. The dashed squares have half-widths $6\gamma^k$: after $k$ sweeps
+every trajectory is inside square $k$. (b) Max-norm error on a log scale for
+the thermostat ($\gamma = 0.9$): iterative policy evaluation of ``heat only
+when cold'', and value iteration (Section~\ref{sec:ch03-optimal}). Notice that
+both settle into straight lines parallel to the dashed $\gamma^k$ bound: the
+error is multiplied by $0.9$ per sweep.}
+\label{fig:ch03-contraction}
+\end{widefigure}
+
+\sidenote{The gridworld has $\gamma = 1$, so the theorem doesn't apply
+directly. Convergence still holds there because every policy we evaluate
+ends the episode with probability $1$; the chance of still being in the game
+after many steps then plays the role of $\gamma^k$.}%
+The bound also tells you how many sweeps you need. To shrink an initial
+error by a factor of $10^{6}$ with $\gamma = 0.9$ takes $k$ with $0.9^k \le
+10^{-6}$, that is, $k \ge 6 \ln 10 / \ln(1/0.9) \approx 131.1$, so $132$ sweeps. With
+$\gamma = 0.99$ it's about $1375$. The effective horizon $1/(1-\gamma)$ of
+Chapter~\ref{ch:01} reappears as a computational cost: long-sighted agents
+are slower to evaluate, because information has to travel further.
+
+\begin{inpractice}
+Two small changes make iterative evaluation faster in practice. First, update
+the table \emph{in place}: when computing $v(s)$, use the new values of
+states already updated in this sweep instead of last sweep's. This is the
+Gauss--Seidel idea from numerical linear algebra; it still converges and
+usually needs fewer sweeps, because news can travel several cells in one
+sweep if states are visited in a good order (towards the start, away from the
+goal). Second, stop when the values stop changing:
+when $\norm{\vect{v}_{k+1} - \vect{v}_k}_\infty < \varepsilon$, the remaining
+error is at most $\gamma\varepsilon/(1-\gamma)$ (Exercise~\ref{ex:ch03-stop}).
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Improving a policy}\label{sec:ch03-improve}
+
+We can now score any policy, state by state. The real goal is to find a
+better one. The Bellman equation suggests how: it tells us the value of
+taking each action and then carrying on as before. If some action looks
+better than what the policy currently does, switch to it.
+
+\subsection{The view from one state}
+
+Go back to the bridge policy and look at its action values,
+$q_\pi(s, a) = r(s,a) + \gamma \sum_{s'} p(s' \given s, a)\, v_\pi(s')$, one
+number for each of the four actions in each cell. Once we know $\vect{v}_\pi$,
+each costs a single one-step look-ahead. Figure~\ref{fig:ch03-qgreedy}(a)
+draws them as four triangles per cell, each pointing in the direction its
+action pushes.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_qgreedy.pdf}
+\caption{One step of policy improvement, starting from the bridge policy.
+(a) Its action values $q_\pi(s, a)$: each cell is split into four triangles,
+one per action, coloured by value; black arrows are the policy's own
+actions. Gold outlines mark the seven cells where some other action has a
+higher $q_\pi$. (b) The greedy policy $\pi'$ and its exact values. Notice
+that $\pi'$ is at least as good as $\pi$ in \emph{every} cell (compare
+Figure~\ref{fig:ch03-values}a), including cells such as S where it didn't change
+its action at all.}
+\label{fig:ch03-qgreedy}
+\end{figure}
+
+Take the cell just right of the last pit, diagonally below-left of the goal:
+$(5, 1)$, if we number columns $0$--$6$ from the left and rows $0$--$4$ from
+the bottom. The bridge policy goes up from there,
+to the middle row and then right to the goal. Its value is $q_\pi = 6.45$.
+But going up risks a $10\%$ slip to the left, into a pit. Going right instead,
+to $(6,1)$, and then up the goal column has $q_\pi(s, \text{right}) = 7.95$:
+it reaches the goal just as fast and never brushes past a pit. The triangles
+make this kind of comparison visible at a glance, and the gold outlines mark
+the seven cells where the policy's own action isn't the best one according to
+its own values.
+
+The obvious move is to switch, in every one of those cells at once, to the
+action with the highest $q_\pi$. The result is the \emph{greedy} policy
+with respect to $q_\pi$:
+\begin{equation}\label{eq:ch03-greedy}
+\pi'(s) = \argmax_a\, q_\pi(s, a)
+        = \argmax_a \Big[\, r(s,a) + \gamma \sum_{s'} p(s' \given s,a)\, v_\pi(s')\,\Big].
+\end{equation}
+Panel (b) shows it and its exact values. The value at S rises from $-2.37$
+to $-2.23$, even though the action at S didn't change: the new policy
+recovers better after slips. And no cell got worse.
+
+\begin{whybox}{Each $q_\pi(s,a)$ assumes the \emph{old} policy everywhere else. Why is it safe to change actions in all states at once?}
+This is the natural worry. $q_\pi(s, a)$ answers ``what if I deviate here,
+once, and then behave as before?''. But the greedy policy deviates
+\emph{everywhere}, every time. After the first deviation, the agent doesn't
+go back to behaving as before; it deviates again. So the numbers we used to
+justify each switch are computed for a future that won't happen. Could two
+switches that each look good on their own combine badly?
+
+They can't, and the theorem below says why. The intuition: compare old and
+new policy one decision at a time. Taking the new action \emph{once} and then
+reverting is no worse than the old policy (that's what $q_\pi(s,a) \ge
+v_\pi(s)$ means). Now take the new action twice and then revert: the second
+deviation is also a ``once, then revert'' choice, made from wherever the
+first one led, so it is also no worse. Keep going, one more deviation at a
+time, and you never lose anything. In the limit you are following the new
+policy forever, and you still haven't lost anything. The proof turns this
+argument into three lines of algebra.
+\end{whybox}
+
+Here is the precise statement. It allows the new policy to be stochastic,
+which costs nothing extra and will be useful in a moment.
+
+\begin{theorem}{Policy improvement}{ch03-improve}
+Let $\pi$ and $\pi'$ be policies such that, for every state $s$,
+\begin{equation}\label{eq:ch03-improve-cond}
+\sum_a \pi'(a \given s)\, q_\pi(s, a) \;\ge\; v_\pi(s).
+\end{equation}
+Then $v_{\pi'}(s) \ge v_\pi(s)$ for every $s$. If the inequality is strict in
+some state, then $v_{\pi'}$ is strictly larger in that state. In particular,
+the greedy policy~\eqref{eq:ch03-greedy} is at least as good as $\pi$
+everywhere.
+\end{theorem}
+
+\begin{proof}
+By the Bellman equation~\eqref{eq:ch03-bellman-q}, the left-hand side
+of~\eqref{eq:ch03-improve-cond} is $\sum_a \pi'(a\given s)[r(s,a) + \gamma
+\sum_{s'} p(s'\given s,a)\, v_\pi(s')] = r_{\pi'}(s) + \gamma (\mat{P}_{\pi'}
+\vect{v}_\pi)(s)$, using the definitions~\eqref{eq:ch03-Ppi} for $\pi'$.
+So the condition says that the vector of ``one-step gains''
+\begin{equation*}
+\vect{d} = \vect{r}_{\pi'} + \gamma \mat{P}_{\pi'} \vect{v}_\pi - \vect{v}_\pi
+\end{equation*}
+has no negative entries. Now subtract $\vect{v}_\pi$ from the Bellman equation
+for the new policy, $\vect{v}_{\pi'} = \vect{r}_{\pi'} + \gamma
+\mat{P}_{\pi'}\vect{v}_{\pi'}$, adding and subtracting $\gamma
+\mat{P}_{\pi'}\vect{v}_\pi$:
+\begin{equation*}
+\vect{v}_{\pi'} - \vect{v}_\pi
+= \underbrace{\vect{r}_{\pi'} + \gamma \mat{P}_{\pi'}\vect{v}_\pi - \vect{v}_\pi}_{\vect{d}}
+  + \gamma \mat{P}_{\pi'} (\vect{v}_{\pi'} - \vect{v}_\pi).
+\end{equation*}
+Move the last term to the left: $(\mat{I} - \gamma \mat{P}_{\pi'})(\vect{v}_{\pi'}
+- \vect{v}_\pi) = \vect{d}$. Multiply by the inverse, written as the series
+\eqref{eq:ch03-neumann}:
+\begin{equation}\label{eq:ch03-improve-gain}
+\vect{v}_{\pi'} - \vect{v}_\pi = \sum_{k=0}^{\infty} \gamma^k \mat{P}_{\pi'}^k\, \vect{d}
+= \vect{d} + \gamma \mat{P}_{\pi'} \vect{d} + \gamma^2 \mat{P}_{\pi'}^2 \vect{d} + \cdots.
+\end{equation}
+Every $\mat{P}_{\pi'}^k$ has non-negative entries and $\vect{d} \ge 0$, so
+every term is $\ge 0$, and so is the sum. The first term alone is
+$\vect{d}$, so wherever $d(s) > 0$ the improvement is at least $d(s) > 0$.
+\end{proof}
+
+Equation~\eqref{eq:ch03-improve-gain} is worth reading in words. Entry
+$(s, s')$ of $\mat{P}_{\pi'}^k$ is the probability that the new policy, started
+in $s$, is in $s'$ after $k$ steps. So the total improvement from $s$ is the
+expected discounted sum of the one-step gains $d$ collected at every state the
+new policy visits. Each time the new policy passes through a state where it
+switched, it banks that state's gain, and it never visits a state where
+switching cost anything, because there aren't any. The gain $q_\pi(s,a) -
+v_\pi(s)$ of taking $a$ instead of following $\pi$ has a name, the
+\emph{advantage} of $a$ in $s$, and it will be the star of the policy-gradient
+methods in Chapter~\ref{ch:06}.
+
+\begin{example}{Improving ``always off''}{ch03-thermo-improve}
+Start with the thermostat policy that never heats. Its values, from its
+Bellman equations (solved as in Example~\ref{ex:ch03-thermo-eval}):
+$v(\textsf{cold}) = -1/(1 - 0.9) = -10$ (cold forever),
+$v(\textsf{comfy}) = -6.364$, $v(\textsf{hot}) = -6.862$. One look-ahead per
+state--action pair gives the action values, for example
+\begin{align*}
+q(\textsf{cold}, \textsf{on})  &= -1.5 + 0.9\,(0.2 \times (-10) + 0.8 \times (-6.364)) = -7.882,\\
+q(\textsf{comfy}, \textsf{on}) &= \phantom{-}0.5 + 0.9\,(0.4 \times (-6.364) + 0.6 \times (-6.862)) = -5.496,\\
+q(\textsf{hot}, \textsf{on})   &= -1.5 + 0.9 \times (-6.862) = -7.676,
+\end{align*}
+while each \textsf{off} action value equals the state's value (that's what
+the policy already does). Greedy picks \textsf{on} in \textsf{cold}
+($-7.882 > -10$) and in \textsf{comfy} ($-5.496 > -6.364$), and \textsf{off}
+in \textsf{hot} ($-6.862 > -7.676$). The new policy's values, from solving its
+Bellman equations, are $(-3.039,\ -1.378,\ -2.559)$: better in every state,
+as promised.
+
+Notice something odd: the new policy heats a \emph{comfy} room. That's
+because the look-ahead used the old policy's values, under which a room
+that cools down stays cold forever; anything that postpones that fate looks
+good. Improve once more, using the new values, and heating a comfy room no
+longer pays: $q(\textsf{comfy}, \textsf{on}) = -1.378 < q(\textsf{comfy},
+\textsf{off}) = -0.988$. The policy becomes ``heat only when cold'', with values
+$(-0.827,\ 1.142,\ -0.385)$, and a third look-ahead changes nothing.
+\end{example}
+
+\subsection{Policy iteration}
+
+That example ran the whole algorithm. Alternate the two steps until nothing
+changes:
+
+\begin{enumerate}
+  \item \emph{Initialise} with any deterministic policy $\pi_0$.
+  \item \emph{Evaluate}: compute $\vect{v}_{\pi_k}$ by solving
+        $(\mat{I} - \gamma \mat{P}_{\pi_k})\vect{v} = \vect{r}_{\pi_k}$ (or by
+        iterative evaluation).
+  \item \emph{Improve}: let $\pi_{k+1}(s) = \argmax_a [\, r(s,a) + \gamma
+        \sum_{s'} p(s' \given s,a)\, v_{\pi_k}(s')\,]$ in every state,
+        keeping $\pi_k(s)$ when it is among the best actions.
+  \item If $\pi_{k+1} = \pi_k$, stop. Otherwise go to step 2.
+\end{enumerate}
+
+This is \emph{policy iteration}, introduced by Ronald Howard in his 1960
+book \emph{Dynamic Programming and Markov Processes}. It always stops, and
+the argument is pleasingly simple. By the policy improvement theorem, each new
+policy is at least as good as the last in every state, and strictly better in
+at least one (if it were nowhere strictly better, no action would have
+changed, thanks to the tie rule in step 3). So no policy can ever appear
+twice. There are only finitely many deterministic policies,
+$\abs{\mathcal{A}}^{\abs{\mathcal{S}}}$ of them, so the sequence must end. And
+when it ends, the policy is greedy with respect to its own values, which, as
+the next section shows, means it is optimal.
+
+\begin{pitfall}
+\textbf{Flip-flopping between ties.} If two actions have exactly equal
+$q_\pi$ in some state and your \texttt{argmax} breaks ties arbitrarily (or by
+floating-point noise), policy iteration can switch back and forth between
+them forever while the values stay the same. The tempting fix, a maximum
+iteration count, hides the bug. The real fix is step 3's rule: only change
+an action if the new one is \emph{strictly} better (by more than a tiny
+tolerance), and stop when no action changes.
+\end{pitfall}
+
+Figure~\ref{fig:ch03-pistrip} runs policy iteration on the gridworld,
+starting from the worst sensible place: the uniformly random policy, which
+stumbles about for so long that its value at S is $-39$. The first
+improvement already points most cells roughly towards the goal ($-13.0$),
+the second fixes the long-way-round region ($-3.61$), and after four
+improvements the policy stops changing at $v(\mathrm{S}) = -1.65$, better
+than either of Chapter~\ref{ch:01}'s policies. Four steps, out of $4^{28}
+\approx 7 \times 10^{16}$ possible deterministic policies. In practice policy
+iteration nearly always needs only a handful of iterations, far fewer than
+its worst-case guarantee.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_pistrip.pdf}
+\caption{Policy iteration in the bridge gridworld, starting from the uniformly
+random policy $\pi_0$ (split arrows). Each panel shows a policy over its own
+exact values. Bottom right: the value of the start state after each
+evaluation (dotted line: $v_*(\mathrm{S})$). Notice how quickly the value
+climbs, from $-39$ to within $0.01$ of optimal in three improvements, and that
+the last improvement changes only a few arrows on the left, including the one
+at S.}
+\label{fig:ch03-pistrip}
+\end{widefigure}
+
+Here is the whole algorithm for the thermostat, with exact evaluation by a
+linear solve. Each line maps directly onto an equation of this chapter:
+\texttt{evaluate} is Equation~\eqref{eq:ch03-solve}, and the line computing
+\texttt{q} is the look-ahead of Equation~\eqref{eq:ch03-greedy}.
+
+\phantomsection\label{lst:ch03-pi}%
+\begin{lstlisting}
+import numpy as np
+
+# Thermostat (Chapter 1). States 0 cold, 1 comfy, 2 hot; actions 0 on, 1 off.
+P = np.array([[[.2, .8, 0], [1, 0, 0]],      # P[s, a, s']
+              [[0, .4, .6], [.5, .5, 0]],
+              [[0, 0, 1],   [0, .7, .3]]])
+r = np.array([[-1.5, -1], [.5, 1], [-1.5, -1]])  # r[s, a]
+gamma, S = 0.9, 3
+
+def evaluate(pi):                    # pi[s] = action; solve v = r_pi + g P_pi v
+    P_pi = P[np.arange(S), pi]       # (S, S) matrix
+    r_pi = r[np.arange(S), pi]       # (S,) vector
+    return np.linalg.solve(np.eye(S) - gamma * P_pi, r_pi)
+
+pi = np.array([1, 1, 1])             # start: always off
+while True:
+    v = evaluate(pi)
+    q = r + gamma * P @ v            # q[s, a] = r(s,a) + g sum_s' p(s'|s,a) v(s')
+    new = q.argmax(axis=1)
+    print(pi, v.round(3))
+    if np.array_equal(new, pi):
+        break
+    pi = new
+\end{lstlisting}
+It prints the three policies of Example~\ref{ex:ch03-thermo-improve},
+\texttt{[1 1 1]}, \texttt{[0 0 1]}, \texttt{[0 1 1]}, with their values, and
+stops. (The plain \texttt{argmax} is safe here because the thermostat has no
+exact ties; for a general MDP, add the tie rule from the pitfall above.)
+
+\begin{keyidea}
+Acting greedily with respect to a policy's own action values never makes
+things worse, anywhere, and makes things strictly better wherever an action
+changes. Alternating evaluation and greedy improvement, policy iteration,
+reaches an optimal policy in finitely many steps, usually very few.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Optimal values and value iteration}\label{sec:ch03-optimal}
+
+Policy iteration stops at a policy that is greedy with respect to its own
+values. We claimed that this makes it optimal. Let's define ``optimal''
+properly, prove the claim, and then see that it hands us a second algorithm.
+
+\begin{definition}{Optimal value functions}{ch03-optimal}
+The \emph{optimal state-value function} and \emph{optimal action-value
+function} are the best values achievable by any policy:
+\begin{equation*}
+v_*(s) = \max_\pi\, v_\pi(s),
+\qquad
+q_*(s, a) = \max_\pi\, q_\pi(s, a),
+\end{equation*}
+for every $s \in \mathcal{S}$ and $a \in \mathcal{A}$. A policy $\pi_*$ is
+\emph{optimal} if $v_{\pi_*}(s) = v_*(s)$ for every state $s$.
+\end{definition}
+
+The definition hides a question. The maximum is taken separately in each
+state, so a priori the best policy from the top-left corner might be a
+different policy from the best one from S. An optimal policy has to be best
+from every state \emph{at once}. Does one exist?
+
+\subsection{The Bellman optimality equation}
+
+Here is where policy iteration earns its keep. Suppose it has stopped at
+some deterministic policy $\pi$. Stopping means $\pi$ is already greedy with
+respect to its own values, so in every state its action achieves the best
+look-ahead: $v_\pi(s) = \max_a q_\pi(s, a)$. Now compare $\pi$ with
+\emph{any} other policy $\pi''$, deterministic or stochastic. Reuse the
+algebra of the policy improvement proof, with $\pi''$ in the role of the new
+policy. The one-step gains are
+\begin{equation*}
+d''(s) = \sum_a \pi''(a \given s)\, q_\pi(s, a) - v_\pi(s)
+\;\le\; \max_a q_\pi(s, a) - v_\pi(s) = 0,
+\end{equation*}
+because a weighted average of numbers can't exceed their maximum. The proof
+of Theorem~\ref{thm:ch03-improve} goes through word for word with every
+inequality reversed:
+$\vect{v}_{\pi''} - \vect{v}_\pi = \sum_k \gamma^k \mat{P}_{\pi''}^k
+\vect{d}'' \le \vect{0}$. No policy beats $\pi$ in any state. So $\pi$ is
+optimal, and we've proved the following.
+
+\begin{theorem}{Optimal policies and the Bellman optimality equation}{ch03-boe}
+In a finite MDP with $\gamma < 1$:
+\begin{enumerate}
+  \item There is an optimal policy, and it can be taken to be deterministic.
+  \item The optimal value function satisfies the \emph{Bellman optimality
+        equation}, for every state $s$:
+        \begin{equation}\label{eq:ch03-boe-v}
+        v_*(s) = \max_a \Big[\, r(s,a) + \gamma \sum_{s'} p(s' \given s,a)\, v_*(s')\,\Big],
+        \end{equation}
+        and it is the only function that does.
+  \item Equivalently, $q_*(s,a) = r(s,a) + \gamma \sum_{s'} p(s' \given s,a)\,
+        v_*(s')$, $v_*(s) = \max_a q_*(s,a)$, and
+        \begin{equation}\label{eq:ch03-boe-q}
+        q_*(s, a) = r(s,a) + \gamma \sum_{s'} p(s' \given s,a)\, \max_{a'} q_*(s', a').
+        \end{equation}
+  \item Any policy that is greedy with respect to $v_*$, that is, any $\pi$
+        with $\pi(s) \in \argmax_a q_*(s, a)$, is optimal.
+\end{enumerate}
+\end{theorem}
+
+We've shown parts 1--3, apart from uniqueness: the policy where policy
+iteration stops is deterministic and optimal, its values are $v_*$, and its
+values satisfy $v_*(s) = \max_a q_*(s, a)$, which written out is
+Equation~\eqref{eq:ch03-boe-v}. Uniqueness comes from a contraction argument
+in the next subsection. Part 4 then follows: if $\pi$ is greedy with respect to
+$v_*$, its Bellman expectation equation is satisfied by $v_*$ (the average
+over $\pi$'s choices equals the max, because $\pi$ only picks maximisers), and
+that equation has the unique solution $v_\pi$, so $v_\pi = v_*$.
+
+\sidenote{Could a policy that remembers the whole history, or changes with
+the clock, do better than $v_*$? No: the Markov property means the past
+carries no extra information about the future. Proving this carefully takes
+more machinery; see Puterman's \emph{Markov Decision Processes} (1994).}%
+This settles two promises from Chapter~\ref{ch:01}: every finite MDP has a
+deterministic optimal policy, and nothing is lost by restricting attention to
+policies that look only at the current state. It also matches the
+principle of optimality from the road map. Equation~\eqref{eq:ch03-boe-v} says
+the best you can do from $s$ is to pick the action that maximises the
+immediate reward plus the discounted value of where you land, \emph{assuming
+you act optimally from there on}. Compare it with the expectation
+equation~\eqref{eq:ch03-bellman-v}: the only change is that the policy's
+average $\sum_a \pi(a \given s)$ has become a $\max_a$. In the backup diagrams
+of Figure~\ref{fig:ch03-backup}(c,d), that is the coral arc.
+
+Part 3 deserves a second look, because it's the reason Chapter~\ref{ch:04}
+will learn $q_*$ rather than $v_*$. To act optimally using $v_*$, you still
+need the model, to do the look-ahead $r(s,a) + \gamma\sum_{s'} p(s'\given
+s,a) v_*(s')$. To act optimally using $q_*$, you just pick
+$\argmax_a q_*(s, a)$: the look-ahead has already been folded into the table.
+An agent that has learned $q_*$ can act optimally without ever knowing $p$.
+
+\subsection{Value iteration}
+
+The optimality equation is not linear (the max gets in the way), so we can't
+solve it with one call to \texttt{np.linalg.solve}. Policy iteration solves it
+indirectly, by alternating linear solves and maximisations. But we already
+know a trick for equations of the form ``$\vect{v}$ equals some update
+applied to $\vect{v}$'': iterate the update. Doing that with the optimality
+equation gives \emph{value iteration}:
+\begin{equation}\label{eq:ch03-vi}
+\boxed{\;v_{k+1}(s) = \max_a \Big[\, r(s,a) + \gamma \sum_{s'} p(s' \given s,a)\, v_k(s')\,\Big]
+\quad\text{for every } s.\;}
+\end{equation}
+Sweep until the values stop changing, then act greedily with respect to the
+final values. It's exactly the backward induction of the road map: from
+$\vect{v}_0 = \vect{0}$, $v_k(s)$ is the best expected return you can get if
+the world ends after $k$ steps, and each sweep adds one more step of look-ahead
+(just as each layer of junctions added one more road).
+
+\begin{example}{Value iteration on the thermostat}{ch03-thermo-vi}
+Start from $\vect{v}_0 = (0, 0, 0)$. With nothing ahead, sweep 1 just takes
+the best immediate reward in each state: \textsf{cold}: $\max(-1.5, -1) = -1$;
+\textsf{comfy}: $\max(0.5, 1) = 1$; \textsf{hot}: $\max(-1.5, -1) = -1$. So
+$\vect{v}_1 = (-1,\ 1,\ -1)$, and the greedy actions are \textsf{off},
+\textsf{off}, \textsf{off}: with one step to go, heating never pays.
+
+Sweep 2 computes both look-aheads in each state using $\vect{v}_1$:
+\begin{align*}
+\textsf{cold}:\;& \textsf{on}\ {-1.5} + 0.9\,(0.2 \times (-1) + 0.8 \times 1) = -0.96;
+                \quad \textsf{off}\ {-1} + 0.9 \times (-1) = -1.9,\\
+\textsf{comfy}:\;& \textsf{on}\ \phantom{-}0.5 + 0.9\,(0.4 \times 1 + 0.6 \times (-1)) = 0.32;
+                \quad \textsf{off}\ \phantom{-}1 + 0.9\,(0.5 \times (-1) + 0.5 \times 1) = 1,\\
+\textsf{hot}:\;& \textsf{on}\ {-1.5} + 0.9 \times (-1) = -2.4;
+                \quad \textsf{off}\ {-1} + 0.9\,(0.7 \times 1 + 0.3 \times (-1)) = -0.64 .
+\end{align*}
+Taking the larger in each row, $\vect{v}_2 = (-0.96,\ 1,\ -0.64)$, and the
+greedy policy is now \textsf{on}, \textsf{off}, \textsf{off}: with two steps
+to go, it's worth paying for heat in a cold room. That is already the optimal
+policy, although the values are still some way from
+$\vect{v}_* = (-0.827,\ 1.142,\ -0.385)$ (largest error $0.255$). Further
+sweeps refine the values without changing the policy; the error shrinks by a
+factor of about $0.9$ per sweep (Figure~\ref{fig:ch03-contraction}b).
+\end{example}
+
+The values in the middle of value iteration are not, in general, the values
+of any policy: they are $k$-step optimal values, a different thing. That
+makes value iteration's convergence look less obvious than iterative policy
+evaluation's. It isn't.
+
+\begin{whybox}{Why doesn't the max in value iteration spoil the contraction?}
+For policy evaluation we used ``an average can't exceed the largest thing
+averaged''. Value iteration takes a maximum after the averaging, and we need
+the max not to undo the shrinkage. The key fact: for any two functions $f$
+and $g$ of the action,
+\begin{equation*}
+\Big|\max_a f(a) - \max_a g(a)\Big| \;\le\; \max_a \abs{f(a) - g(a)}.
+\end{equation*}
+\emph{Proof.} Let $a^\circ$ be an action where $f$ is largest. Then
+$\max_a f(a) - \max_a g(a) \le f(a^\circ) - g(a^\circ) \le \max_a \abs{f(a) - g(a)}$,
+where the first step uses $\max_a g(a) \ge g(a^\circ)$. Swapping the roles of
+$f$ and $g$ bounds the difference the other way round. In words: if two
+lists of numbers differ by at most $\delta$ entry by entry, their maxima
+differ by at most $\delta$.
+
+Now apply it in one state, with $f(a) = r(s,a) + \gamma\sum_{s'} p(s'\given
+s,a)\, v(s')$ and $g(a)$ the same with $u$ in place of $v$. The rewards
+cancel in $f(a) - g(a)$, which is $\gamma$ times a weighted average of the
+differences $v(s') - u(s')$, so $\abs{f(a) - g(a)} \le \gamma\norm{\vect{v} -
+\vect{u}}_\infty$ for every $a$. The lemma then says the updated values at $s$
+differ by at most $\gamma\norm{\vect{v} - \vect{u}}_\infty$. This holds at
+every state, so the value-iteration update is a contraction with factor
+$\gamma$, exactly like the policy-evaluation update.
+
+Two consequences. It has exactly one fixed point (if $\vect{v}$ and $\vect{u}$
+were both fixed, $\norm{\vect{v} - \vect{u}}_\infty \le \gamma \norm{\vect{v} -
+\vect{u}}_\infty$ would force them to be equal), which is the uniqueness
+claimed in Theorem~\ref{thm:ch03-boe}. And value iteration converges to it from
+any start, with $\norm{\vect{v}_k - \vect{v}_*}_\infty \le
+\gamma^k\norm{\vect{v}_0 - \vect{v}_*}_\infty$.
+\end{whybox}
+
+Figure~\ref{fig:ch03-vistrip} runs value iteration on the gridworld. It looks
+like policy evaluation's spreading front of news, but now the arrows are
+being decided as the news arrives. Close to the goal, cells settle on their
+best action within a few sweeps; far away, all actions look equally bad
+(split arrows) until the front reaches them. After $21$ sweeps the greedy
+policy is optimal in every cell, although the values are still off by
+$0.03$; after $39$ sweeps the values are correct to six decimal places.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_vistrip.pdf}
+\caption{Value iteration in the bridge gridworld ($\gamma = 1$) from
+$\vect{v}_0 = \vect{0}$. Shading shows $\vect{v}_k$; arrows show the policy
+that is greedy with respect to it, with split arrows where several actions
+tie. Notice the front of decided arrows sweeping back from the goal, and that
+for the first few sweeps the values far from the goal just fall by $1$ per
+sweep: with a short horizon, all that's visible from there is the cost of
+walking.}
+\label{fig:ch03-vistrip}
+\end{widefigure}
+
+Which algorithm is better? They sit at two ends of a spectrum. Policy
+iteration does few, expensive iterations: each one evaluates a policy
+completely, by a linear solve or by many sweeps, and four were enough here.
+Value iteration does many cheap ones, each a single sweep with a max. In
+between lies \emph{modified policy iteration}: a few sweeps of policy
+evaluation between improvements, without waiting for the values to converge.
+Value iteration is the special case of one sweep, and policy iteration the
+limit of infinitely many. Which point on the spectrum is fastest depends on
+the problem, and all of them converge to $\vect{v}_*$ and $\pi_*$.
+
+\subsection{So: the bridge, or the long way round?}
+
+We can finally answer the question of Chapter~\ref{ch:01}. The optimal policy
+of the slippery bridge gridworld (Figure~\ref{fig:ch03-optimal}b, which shows
+the same policy as the last panel of Figure~\ref{fig:ch03-vistrip}) is
+neither of the two we compared there. From S it goes \emph{up}, the long way
+round, and its value is $v_*(\mathrm{S}) = -1.65$, a little better than the
+long way's $-1.72$. The improvement comes from what it does after a slip: the
+long-way policy of Chapter~\ref{ch:01}, knocked down into the bottom row,
+trudged back left under the pits, while the optimal policy heads right along
+the bottom row to the goal column. And if a slip lands it on the bridge row at
+$(1, 2)$, it crosses the bridge, because from there the bridge is shorter
+than going back.
+
+But look closely at the start. The optimal action values there are
+$q_*(\mathrm{S}, \text{up}) = -1.650$ and $q_*(\mathrm{S}, \text{right}) =
+-1.660$. The decision is a near tie, settled by a hundredth of a reward point.
+Change the problem slightly and it flips: with a discount factor below about
+$0.9995$, the optimal first move is onto the bridge, because discounting
+makes the extra steps of the long way, and the delay before the $+10$, a
+little more costly. So the honest answer to Chapter~\ref{ch:01}'s question is
+``it depends, and here it barely matters'', and finding that out took exact
+computation: no amount of staring at the map would have revealed it, and even
+Monte Carlo would need millions of episodes to tell $-1.650$ from $-1.660$.
+
+Figure~\ref{fig:ch03-optimal} shows how much the answer depends on the
+rewards. Make each step cheap ($-0.1$) and the optimal policy becomes
+wonderfully cautious: in the bridge row and the bottom row, it walks
+\emph{into the wall or the board's edge}. That looks like a bug until you work
+out what it does: the move fails $80\%$ of the time, leaving the agent where
+it is, and $20\%$ of the time it slips sideways, along the row. The agent is
+crab-walking, using slips as its only means of moving, because it's the only
+way to travel along that row with zero risk of falling into a pit, and with
+steps this cheap, safety is worth the wait. Make each step expensive ($-5$)
+and the opposite happens: from three cells near the pits, the optimal action
+is to \emph{jump in}. A pit costs $-10$ once; walking to the goal from there
+would cost more than that before the $+10$ arrives.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_optimal.pdf}
+\caption{Optimal policies of the bridge gridworld ($\gamma = 1$), for three
+step rewards, found by value iteration; shading shows $v_*$ (green good,
+coral bad). (a) Cheap steps: gold cells walk deliberately into a wall or the
+edge, crab-walking along the row on slips alone, never risking a pit.
+(b) The step reward of Chapter~\ref{ch:01}: the long way round from S, but
+the bridge from anywhere on the bridge row. (c) Expensive steps: the bridge
+from S, and in the dark-red cells the optimal action is to head straight into
+a pit. Notice that nothing about the map changed between panels, only one
+number in the reward.}
+\label{fig:ch03-optimal}
+\end{widefigure}
+
+\begin{pitfall}
+\textbf{The optimal policy is optimal for the reward you wrote, not the one
+you meant.} Planning is a merciless optimiser: it will find the crab walk and
+the pit dive if they score better, however absurd they look. It's tempting
+to treat a strange optimal policy as a bug in the solver. Usually the solver
+is right and the reward is wrong (Chapter~\ref{ch:01} called this reward
+hacking). Before blaming the algorithm, compute the returns of the behaviour
+you \emph{expected} and of the behaviour you \emph{got}, under your reward.
+The gap between them is the bug report.
+\end{pitfall}
+
+Planning, in short, turns a well-specified problem into its best possible
+behaviour, quirks and all, and it does so exactly.
+
+\begin{keyidea}
+The optimal values obey the Bellman optimality equation, $v_*(s) = \max_a
+[\,r(s,a) + \gamma\sum_{s'} p(s'\given s,a)\, v_*(s')\,]$, the expectation
+equation with the policy's average replaced by a max. Iterating it is value
+iteration, a $\gamma$-contraction that converges from any start; acting
+greedily with respect to $v_*$ (or simply taking $\argmax_a q_*(s,a)$) is
+optimal.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Dynamic programming: the idea and its curse}\label{sec:ch03-dp}
+
+Everything in this chapter is \emph{dynamic programming}: solving a big
+sequential decision problem by building its answer out of the answers to
+smaller, overlapping subproblems, with the Bellman equation as the glue. The
+name and the equations come from one remarkable mathematician.
+
+\begin{history}{Richard Bellman and dynamic programming (1950s)}
+Richard Bellman (1920--1984) developed the theory of multistage decision
+processes at the RAND Corporation in the early 1950s, and laid it out in his
+book \emph{Dynamic Programming} (1957), which states the principle of
+optimality quoted at the head of this chapter. He also coined the phrase
+``curse of dimensionality'', which we'll meet in a moment, and the shortest
+path algorithm now known as Bellman--Ford is partly his.
+
+Why ``dynamic programming''? ``Programming'' then meant planning or
+scheduling, as in the military's ``programs'' of activities and the ``linear
+programming'' of the same era, not writing code. In his autobiography,
+\emph{Eye of the Hurricane} (1984), Bellman told a famous story about the
+rest: the Secretary of Defense, Charles Wilson, so disliked the word
+``research'' that Bellman wanted a name that sounded impressive but that no
+politician could object to, and ``dynamic'' was, he said, impossible to use
+in a pejorative sense. It's a wonderful story, but Wilson took office in 1953
+and the term was already in print in Bellman's papers by 1952, so its details
+may have improved in the retelling.
+
+Within a few years others built on the foundation. In 1960 Ronald Howard's
+book \emph{Dynamic Programming and Markov Processes} introduced policy
+iteration, the algorithm of Section~\ref{sec:ch03-improve}. Bellman's
+equation went on to become the backbone of optimal control, operations
+research and economics, decades before reinforcement learning borrowed it.
+\end{history}
+
+\subsection{Generalised policy iteration}
+
+Step back and look at the shape of the algorithms. Each juggles two things,
+a value function and a policy, and two processes. \emph{Evaluation} pushes the
+values towards consistency with the policy ($\vect{v} \to \vect{v}_\pi$).
+\emph{Improvement} pushes the policy towards greediness with respect to the
+values ($\pi \to \text{greedy}(\vect{v})$). The two pull in slightly different
+directions: making the policy greedy usually makes the values out of date,
+and updating the values usually makes the policy no longer greedy. But they
+cooperate in the long run, and the only place where both are satisfied at
+once is where the values are $\vect{v}_*$ and the policy is optimal
+(Figure~\ref{fig:ch03-gpi}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    ln/.style={line width=1.1pt},
+    zz/.style={-{Stealth[length=1.8mm]}, thick, black!65}]
+  \coordinate (O) at (8.4,0);
+  \draw[ln, accent] (0,1.5) -- (O) node[pos=0.12, above, sloped, font=\small] {$\vect{v} = \vect{v}_\pi$};
+  \draw[ln, lmcoral] (0,-1.5) -- (O) node[pos=0.12, below, sloped, font=\small] {$\pi = \text{greedy}(\vect{v})$};
+  \fill[black!80] (O) circle (2.2pt);
+  \node[right, font=\small, align=left] at (O) {$\vect{v}_*,\ \pi_*$};
+  \fill[black!70] (0.7,0.15) circle (1.6pt) node[left, font=\footnotesize] {$\vect{v}_0, \pi_0$};
+  % zigzag between the lines: top line y = 1.5 - 1.5x/8.4, bottom y = -1.5 + 1.5x/8.4
+  \draw[zz] (0.7,0.15) -- (1.4,1.25);
+  \draw[zz] (1.4,1.25) -- (2.4,-1.07);
+  \draw[zz] (2.4,-1.07) -- (3.5,0.875);
+  \draw[zz] (3.5,0.875) -- (4.6,-0.68);
+  \draw[zz] (4.6,-0.68) -- (5.6,0.5);
+  \draw[zz] (5.6,0.5) -- (6.5,-0.34);
+  \draw[zz] (6.5,-0.34) -- (7.2,0.21);
+  \draw[zz] (7.2,0.21) -- (7.75,-0.12);
+  \node[font=\scriptsize\itshape, text=accent!80!black] at (2.05,1.55) {evaluation};
+  \node[font=\scriptsize\itshape, text=lmcoral!85!black] at (3.0,-1.38) {improvement};
+\end{tikzpicture}
+\caption{Generalised policy iteration. The upper line is the set of
+value--policy pairs in which the values are correct for the policy; the
+lower line, the pairs in which the policy is greedy for the values. Evaluation
+steps move towards the first, improvement steps towards the second, and each
+step undoes a little of the last one's work. Notice that the steps needn't go
+all the way to a line (that's modified policy iteration and value
+iteration); the zig-zag still closes in on the one point that lies on both.}
+\label{fig:ch03-gpi}
+\end{figure}
+
+Sutton and Barto call this pattern \emph{generalised policy iteration}, and it
+describes nearly every method in the rest of this volume. Chapter~\ref{ch:04}'s
+SARSA and Q-learning interleave tiny evaluation steps, estimated from single
+transitions, with greedy (or nearly greedy) action choices.
+Chapter~\ref{ch:06}'s actor--critic methods keep an explicit policy (the actor)
+and an explicit value estimate (the critic), and update them in alternation.
+Even AlphaZero (Chapter~\ref{ch:07}) fits: its search is an improvement
+operator, and its value network an evaluation. Once you see the zig-zag, you
+see it everywhere.
+
+\subsection{Two things dynamic programming needs}
+
+For all its elegance, everything in this chapter leaned on two luxuries.
+
+The first is \emph{a model}. Every update used $p(s' \given s, a)$ and
+$r(s,a)$ to compute an expectation exactly. Most agents don't get the rule
+book: a robot doesn't know the friction of the floor, and DQN didn't know the
+code of the Atari games. Chapter~\ref{ch:04} removes this requirement with a
+beautifully simple trick: replace the expectation over next states by a
+single sampled next state, the one the world actually produced, and average
+over many such updates.
+
+The second is \emph{a table}. Every sweep visited every state and stored a
+number for it. That's fine for $32$ cells, but the number of states explodes
+with the number of things the state has to describe. A robot arm whose state
+is $d$ joint angles, each chopped into just $10$ levels, has $10^d$ states.
+Bellman called this the \emph{curse of dimensionality}, and the margin figure
+shows how quickly it bites: even at a billion state updates per second, a
+single sweep takes ten seconds at $d = 10$, three years at $d = 17$, and
+longer than the age of the universe at $d = 27$. Board games are no kinder:
+the game of Go has around $10^{170}$ legal positions.
+\marginfig{ch03_curse.pdf}{The curse of dimensionality: time for one sweep
+over $10^d$ states at $10^9$ updates per second.}%
+Chapter~\ref{ch:05} attacks this by replacing the table with a neural network
+that generalises from states it has seen to states it hasn't, and
+Chapter~\ref{ch:07} by searching only the states that actually matter from
+the current position.
+
+There are cheaper ways to sweep, too. Nothing forces us to update every state
+in lockstep. \emph{Asynchronous} dynamic programming updates states one at a
+time, in any order, as long as no state is neglected forever, and still
+converges. That opens the door to updating the states that matter most, for
+example the ones whose values just changed a lot, or the ones an agent is
+actually visiting. Chapter~\ref{ch:08} returns to this idea when agents learn
+their own model of the world and use it to plan.
+
+\begin{inpractice}
+Bellman's recursion runs quietly inside a lot of everyday technology, usually
+in its deterministic, shortest-path form. Distance-vector routing protocols on
+computer networks, such as RIP, have each router repeatedly update its
+estimated distance to every destination from its neighbours' estimates:
+Bellman--Ford, run asynchronously across the internet. The Viterbi algorithm,
+which decodes the most likely hidden sequence in speech recognition and in
+error-correcting codes for digital communication, is dynamic programming over
+time steps, and so is the classic algorithm for aligning DNA sequences.
+Inventory planning and other operations-research problems use value and policy
+iteration directly. And in modern deep RL, the Bellman equation reappears as
+a loss function: DQN (Chapter~\ref{ch:05}) trains its network to make
+$q(s, a)$ match $r + \gamma \max_{a'} q(s', a')$, the optimality
+equation~\eqref{eq:ch03-boe-q} with one sampled next state.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch03-summary}
+
+We began with a road map and a simple idea: work backwards from the goal,
+building each junction's best time out of its neighbours' best times. The rest
+of the chapter made that idea work in a world with randomness and loops. The
+value $v_\pi(s)$ of a state is the expected return from there under a policy,
+and taking expectations of the return's recursion $G_t = R_{t+1} + \gamma
+G_{t+1}$ gave the Bellman expectation equation, a linear system
+$\vect{v}_\pi = \vect{r}_\pi + \gamma\mat{P}_\pi\vect{v}_\pi$ that we can solve
+exactly or by repeated sweeps, which converge because each sweep is a
+contraction. Acting greedily with respect to a policy's action values never
+hurts and usually helps; alternating evaluation and improvement (policy
+iteration) reaches an optimal policy in a handful of steps, and that policy is
+deterministic and best from every state at once. Its values obey the Bellman
+optimality equation, whose iteration (value iteration) is a second route to
+the same place. In the gridworld, exact planning revealed an optimal policy
+that hedges between Chapter~\ref{ch:01}'s two routes, and showed how
+dramatically, and sometimes absurdly, the optimal behaviour depends on the
+reward.
+
+\begin{recap}
+\begin{itemize}
+  \item You can define $v_\pi$, $q_\pi$, $v_*$ and $q_*$, explain what each
+        measures, and relate them: $v_\pi(s) = \sum_a \pi(a\given s)\,q_\pi(s,a)$,
+        $v_*(s) = \max_a q_*(s,a)$, and $J(\pi) = \sum_s p_0(s)\,v_\pi(s)$.
+  \item You can derive the Bellman expectation equation from $G_t = R_{t+1} +
+        \gamma G_{t+1}$, naming where the law of total expectation and the
+        Markov property are used.
+  \item You can evaluate a policy exactly by solving
+        $(\mat{I} - \gamma\mat{P}_\pi)\vect{v} = \vect{r}_\pi$, and explain why
+        the matrix is invertible when $\gamma < 1$ and what goes wrong when
+        $\gamma = 1$.
+  \item You can run iterative policy evaluation by hand, interpret $\vect{v}_k$
+        as a $k$-step value, and prove that the error shrinks by a factor
+        $\gamma$ per sweep.
+  \item You can compute a greedy policy from $\vect{v}_\pi$, prove the policy
+        improvement theorem, and explain why changing actions in every state at
+        once is safe.
+  \item You can run policy iteration and value iteration, explain why each
+        converges, and compare their costs.
+  \item You can explain why a deterministic optimal policy exists, write down
+        the Bellman optimality equations for $v_*$ and $q_*$, and say why
+        knowing $q_*$ lets an agent act optimally without a model.
+  \item You can name dynamic programming's two requirements, a model and a
+        table, and the curse of dimensionality that makes the second one fail.
+\end{itemize}
+\end{recap}
+
+Planning needs the rule book. Next we take it away. In Chapter~\ref{ch:04} the
+agent must learn values from its own experience, one transition at a time,
+and the trick will be to keep the Bellman equations of this chapter while
+replacing their expectations by samples. Policy evaluation becomes
+temporal-difference learning, value iteration becomes Q-learning, and the
+zig-zag of generalised policy iteration carries on, now driven by data.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(In words.)} (a) Explain the difference between
+  $v_\pi(s)$ and $q_\pi(s, a)$ to someone who knows what a return is but has
+  never seen a value function. (b) Why is $v_*(s) \ge v_\pi(s)$ for every
+  policy and every state? (c) In value iteration from $\vect{v}_0 = \vect{0}$,
+  what does $v_3(s)$ mean? Why is it, in general, not the value $v_\pi(s)$ of
+  any single policy $\pi$?
+  \label{ex:ch03-words}
+
+  \item \easy \emph{(Always on.)} For the thermostat with $\gamma = 0.9$,
+  evaluate the policy that always heats by writing down and solving its three
+  Bellman equations. (Hint: start with \textsf{hot}.) Then compute $J(\pi)$
+  from a cold start and compare it with the Monte Carlo estimate
+  $-12.239 \pm 0.015$ from Chapter~\ref{ch:01}'s exercises.
+  \label{ex:ch03-alwayson}
+
+  \item \medium \emph{(One more sweep, and a check.)} (a) Carry out the third
+  sweep of value iteration on the thermostat, starting from
+  $\vect{v}_2 = (-0.96,\ 1,\ -0.64)$ of Example~\ref{ex:ch03-thermo-vi}, and
+  find the greedy policy. (b) Verify that $\vect{v}_* = (-0.8268,\ 1.1417,\
+  -0.3845)$ satisfies the Bellman optimality equation in the state
+  \textsf{comfy}, and find the margin by which \textsf{off} beats \textsf{on}
+  there.
+  \label{ex:ch03-vi3}
+
+  \item \medium \emph{(Bellman equations for $q$.)} Starting from the
+  definition $q_\pi(s,a) = \E_\pi[G_t \given S_t = s, A_t = a]$ and the
+  recursion $G_t = R_{t+1} + \gamma G_{t+1}$, derive
+  $q_\pi(s, a) = r(s,a) + \gamma \sum_{s'} p(s'\given s,a) \sum_{a'} \pi(a'\given s')\,
+  q_\pi(s', a')$, saying where you use the Markov property. Then deduce the
+  optimality equation~\eqref{eq:ch03-boe-q} for $q_*$ from the
+  equation~\eqref{eq:ch03-boe-v} for $v_*$.
+  \label{ex:ch03-qbellman}
+
+  \item \medium \emph{(When to stop.)} In iterative policy evaluation with
+  $\gamma < 1$, show that
+  \begin{equation*}
+  \norm{\vect{v}_{k+1} - \vect{v}_\pi}_\infty \le \frac{\gamma}{1-\gamma}\,
+  \norm{\vect{v}_{k+1} - \vect{v}_k}_\infty .
+  \end{equation*}
+  (Hint: write $\vect{v}_{k+1} - \vect{v}_\pi$ as $\gamma
+  \mat{P}_\pi(\vect{v}_k - \vect{v}_{k+1}) + \gamma \mat{P}_\pi(\vect{v}_{k+1} -
+  \vect{v}_\pi)$.) If you stop when successive iterates differ by less than
+  $10^{-3}$ and $\gamma = 0.99$, how large can the error be?
+  \label{ex:ch03-stop}
+
+  \item \medium \emph{(Now or later.)} An MDP has three states. In state A
+  the agent can \emph{stay}, earning $+1$ and remaining in A, or \emph{go},
+  earning $0$ and moving to B. From B the only action earns $0$ and moves to C.
+  From C the only action earns $+3$ and remains in C. Everything is
+  deterministic. (a) Write the Bellman equations for the policy that always
+  stays and for the policy that goes, and solve them for $v(\mathrm{A})$.
+  (b) For which $\gamma$ is going optimal? (c) Check your answer by running two
+  sweeps of value iteration by hand from $\vect{v}_0 = \vect{0}$ with
+  $\gamma = 0.9$, and explain why the greedy action in A after two sweeps is
+  still \emph{stay}.
+  \label{ex:ch03-nowlater}
+
+  \item \medium \emph{(Visits in disguise.)} Let $\mat{M} = (\mat{I} -
+  \gamma\mat{P}_\pi)^{-1}$ with $\gamma < 1$. (a) Using
+  Equation~\eqref{eq:ch03-neumann}, show that every row of $\mat{M}$ sums to
+  $1/(1-\gamma)$. (b) Explain why $M(s, s')$ is the expected discounted number
+  of visits to $s'$ starting from $s$. (c) For the thermostat's ``heat only when
+  cold'' policy, compute the first row of $\mat{M}$ (numerically is fine) and
+  use it to explain the value $v_\pi(\textsf{cold}) = -0.827$ as a weighted sum
+  of immediate rewards.
+  \label{ex:ch03-visits}
+
+  \item \hard \emph{(Greedy is nearly optimal.)} Let $\vect{v}$ be any value
+  table with $\norm{\vect{v} - \vect{v}_*}_\infty \le \varepsilon$, and let
+  $\pi$ be greedy with respect to it. Show that
+  \begin{equation*}
+  v_\pi(s) \ge v_*(s) - \frac{2\gamma\varepsilon}{1-\gamma}
+  \quad\text{for every } s.
+  \end{equation*}
+  (Hint: write $T_\pi \vect{u} = \vect{r}_\pi + \gamma\mat{P}_\pi \vect{u}$ and
+  $T\vect{u}$ for the value-iteration update. Bound $\norm{\vect{v}_\pi -
+  \vect{v}_*}_\infty$ using $\vect{v}_\pi = T_\pi\vect{v}_\pi$, $\vect{v}_* =
+  T\vect{v}_*$, $T_\pi \vect{v} = T\vect{v}$, and the contraction property of
+  each.) Why does this justify stopping value iteration early and acting
+  greedily?
+  \label{ex:ch03-greedybound}
+
+  \item \hard \emph{(Policy iteration's guarantee.)} (a) Show that the
+  sequence of values $\vect{v}_{\pi_0}, \vect{v}_{\pi_1}, \dots$ produced by
+  policy iteration is non-decreasing in every entry, and that no policy can
+  appear twice. (b) Conclude that policy iteration terminates after at most
+  $\abs{\mathcal{A}}^{\abs{\mathcal{S}}}$ improvements. (c) Show that, after
+  $k$ improvements, $\norm{\vect{v}_{\pi_k} - \vect{v}_*}_\infty \le
+  \gamma^k\norm{\vect{v}_{\pi_0} - \vect{v}_*}_\infty$, so policy iteration is
+  never slower than value iteration counted in iterations. (Hint: show
+  $\vect{v}_{\pi_{k+1}} \ge T\vect{v}_{\pi_k}$, using $T\vect{v}_{\pi_k} =
+  T_{\pi_{k+1}}\vect{v}_{\pi_k}$ and the monotonicity of $T_{\pi_{k+1}}$.)
+  \label{ex:ch03-piguarantee}
+
+  \item \medium \emph{(Code: how patient should a thermostat be?)} Adapt the
+  listing on page~\pageref{lst:ch03-pi} to run value iteration instead of policy
+  iteration (stop when successive iterates differ by less than $10^{-10}$).
+  Find the optimal thermostat policy for $\gamma = 0.1$, $0.5$ and $0.9$. Then
+  find, to two decimal places, the smallest $\gamma$ at which heating a cold
+  room becomes optimal, and explain the answer in terms of the effective
+  horizon $1/(1-\gamma)$.
+  \label{ex:ch03-code}
+\end{exlist}
