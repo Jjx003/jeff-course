@@ -1,0 +1,350 @@
+% ============================================================
+% Volume 5, Chapter 3 — Backpropagation, Carefully
+% Figures: figures/src/ch03_*.py (matplotlib); TikZ diagrams inline.
+% ============================================================
+\chapter{Backpropagation, Carefully}\label{ch:03}
+
+\begin{bridge}
+You can write down a multilayer network, push numbers through it, and you know
+that the right weights exist for almost any task. What you can't yet do is
+find them. Gradient descent (\seevol{2}{Chapter 5}) will find them if someone
+hands it the derivative of the loss with respect to every weight. This chapter
+derives the algorithm that computes all those derivatives at once, by hand
+first and then in matrix form, and shows how to check it and what it costs.
+\end{bridge}
+
+Imagine a mixing desk with a million knobs and one meter. The meter shows how
+badly the music sounds, and your job is to make the needle go down. You are
+allowed to look at the meter as often as you like, but each look costs you
+one full play-through of the song. The obvious strategy is to wiggle one knob,
+play the song, see whether the needle moved, put the knob back, and go on to
+the next. After a million and one play-throughs you know which way to turn
+every knob, and you turn them all a little. Then you start again.
+
+That is how gradient descent would train a neural network if nothing cleverer
+existed. The knobs are the weights, the meter is the loss, and a play-through
+is a forward pass over the training batch. For a network with a million
+weights, modest by today's standards, each step of training would cost a
+million forward passes. The language models behind ChatGPT have hundreds of
+billions of weights (GPT-3, described in 2020, had 175~billion), and they take
+hundreds of thousands of steps. The arithmetic is hopeless.
+
+The remarkable fact at the heart of deep learning is that you don't have to
+wiggle the knobs one at a time. There is an algorithm that, after one forward
+pass and one backward pass, tells you which way to turn \emph{every} knob and
+how sensitive the meter is to each one, for roughly the price of three
+play-throughs, no matter how many knobs there are. It is called
+\emph{backpropagation}, and it is nothing more exotic than the chain rule from
+\seevol{2}{Chapter 3}, applied in a clever order with careful bookkeeping.
+
+We are going to derive it three times, each time at a higher altitude: on a
+chain of three weights where every number fits on one line, on a tiny network
+worked entirely by hand, and finally in matrix form for a network of any size.
+By the end, the algorithm will feel less like a trick and more like the only
+sensible way to organise the calculation.
+
+% ------------------------------------------------------------
+\section{One loss, a million knobs}\label{sec:ch03-problem}
+
+Let's be precise about what we need. A network with parameters
+$\bm{\theta} = (\theta_1, \dots, \theta_P)$ (all the weights and biases of all
+the layers, strung out into one long list of $P$ numbers) computes a
+prediction $\hat{\vect{y}}$ from an input $\vect{x}$, and a loss function
+compares the prediction with the target $\vect{y}$. Averaged over a batch, the
+loss $\mathcal{L}(\bm{\theta})$ is a single number that depends on every one of
+the $P$ parameters. Gradient descent improves the parameters by stepping
+against the gradient:
+\begin{equation}\label{eq:ch03-gd}
+  \bm{\theta} \leftarrow \bm{\theta} - \eta\,\nabla_{\bm{\theta}}\mathcal{L},
+  \qquad
+  \nabla_{\bm{\theta}}\mathcal{L} =
+  \Big(\frac{\partial\mathcal{L}}{\partial\theta_1}, \dots,
+       \frac{\partial\mathcal{L}}{\partial\theta_P}\Big)\T .
+\end{equation}
+Each partial derivative $\partial\mathcal{L}/\partial\theta_i$ answers one
+question: if I nudge parameter $i$ by a tiny amount and leave everything else
+alone, how fast does the loss change, and in which direction? It is the slope
+of a one-dimensional slice through the loss landscape. You'll see such slices,
+computed for a real (if tiny) network, in Figure~\ref{fig:ch03-slices} once we
+have the machinery.
+
+Why is this hard? For logistic regression in \seevol{4}{Chapter 4} we wrote
+the gradient down as a formula, $(\hat y - y)\vect{x}$, because each weight
+touched the output through exactly one multiplication. In a network, a weight
+in the first layer changes one hidden unit, which changes \emph{every} unit in
+the next layer, each of which changes every unit in the layer after that, and
+so on to the loss. Figure~\ref{fig:ch03-blame} shows how quickly the
+influence of a single weight fans out. Working out
+$\partial\mathcal{L}/\partial\theta_i$ means accounting for all of those
+routes at once. This is the \emph{credit assignment problem} from
+Chapter~\ref{ch:01}, in calculus form: how much of the blame for the loss
+belongs to this particular weight?
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=2.2cm, y=0.78cm,
+  unit/.style={circle, draw=accent!70, fill=accent!6, minimum size=5.6mm,
+               inner sep=0pt, thick},
+  inp/.style={circle, draw=black!40, fill=black!4, minimum size=5.6mm,
+              inner sep=0pt, thick},
+  hot/.style={circle, draw=lmcoral, fill=lmcoral!18, minimum size=5.6mm,
+              inner sep=0pt, very thick},
+  edge/.style={black!13, line width=0.4pt},
+  route/.style={lmgold!85!black, line width=0.85pt}]
+  \foreach \i in {1,...,4} \node[inp] (x\i) at (0,{2.5-\i}) {};
+  \foreach \i in {1,...,5} \node[unit] (a\i) at (1,{3-\i}) {};
+  \foreach \i in {1,...,5} \node[unit] (b\i) at (2,{3-\i}) {};
+  \foreach \i in {1,2,3} \node[unit] (o\i) at (3,{2-\i}) {};
+  \node[hot, minimum size=8mm, font=\small] (L) at (3.85,0) {$\mathcal{L}$};
+  \node[hot] at (a2) {};
+  \begin{scope}[on background layer]
+    \foreach \i in {1,...,4} \foreach \j in {1,...,5} \draw[edge] (x\i) -- (a\j);
+    \foreach \i in {1,...,5} \foreach \j in {1,...,5} \draw[edge] (a\i) -- (b\j);
+    \foreach \i in {1,...,5} \foreach \j in {1,2,3} \draw[edge] (b\i) -- (o\j);
+    \foreach \j in {1,...,5} \draw[route] (a2) -- (b\j);
+    \foreach \i in {1,...,5} \foreach \j in {1,2,3} \draw[route] (b\i) -- (o\j);
+    \foreach \j in {1,2,3} \draw[route] (o\j) -- (L);
+    \draw[lmcoral, line width=1.6pt] (x2) -- (a2);
+  \end{scope}
+  \node[font=\footnotesize, text=lmcoral!85!black, align=center, anchor=south]
+     at (0.45,2.25) {nudge this\\one weight};
+  \draw[-{Stealth[length=1.6mm]}, lmcoral!85!black, thin] (0.45,2.2) -- ($(x2)!0.5!(a2)+(0,0.12)$);
+  \node[font=\footnotesize, text=lmgold!60!black, align=center, anchor=north]
+     at (2.5,-2.75) {its effect reaches the loss\\along $5\times 3 = 15$ routes};
+  \foreach \l/\xx in {input/0, hidden 1/1, hidden 2/2, output/3}
+     \node[font=\footnotesize, text=black!60] at (\xx,2.75) {\l};
+\end{tikzpicture}
+\caption{The credit assignment problem. Changing one first-layer weight (coral)
+changes one hidden unit, but that unit feeds every unit in the next layer,
+and those feed every output, so the change reaches the loss along many routes
+at once (gold). Even in this toy network there are 15; in a real network with
+dozens of layers of hundreds of units the number of routes is astronomical.
+Backpropagation accounts for all of them without ever listing them.}
+\label{fig:ch03-blame}
+\end{figure}
+
+\subsection{The obvious approach, and its price}
+
+There is one method that needs no cleverness at all. A derivative is a limit
+of slopes, so approximate it by a slope:
+\begin{equation}\label{eq:ch03-fd}
+  \frac{\partial\mathcal{L}}{\partial\theta_i}
+  \approx
+  \frac{\mathcal{L}(\bm{\theta} + h\,\vect{e}_i) - \mathcal{L}(\bm{\theta} - h\,\vect{e}_i)}{2h},
+\end{equation}
+where $\vect{e}_i$ is the vector with a 1 in position $i$ and zeros
+elsewhere, and $h$ is small, say $10^{-5}$. This is the \emph{centred finite
+difference} you met in \seevol{2}{Chapter 1}: nudge the knob both ways, watch
+the meter, divide. It is honest, easy to code, and, as we'll see in
+Section~\ref{sec:ch03-gradcheck}, extremely useful as a lie detector.
+
+But count the cost. Each parameter needs two evaluations of the loss, and
+each evaluation is a full forward pass. One gradient therefore costs $2P$
+forward passes. Worse, a single forward pass itself costs work proportional
+to $P$ (every weight takes part in one multiply-add per example, as we'll
+check in Section~\ref{sec:ch03-cost}), so the total grows like $P^2$. Double
+the network and the gradient takes four times as long.
+
+Figure~\ref{fig:ch03-cost}(a) shows real measurements. For a network with a
+few hundred parameters the finite-difference gradient already takes a hundred
+times longer than backpropagation; at a quarter of a million parameters the
+gap is about five orders of magnitude, and growing. Backpropagation's curve
+runs parallel to that of a single forward pass, a small constant factor above
+it. That constant factor, about three, is what we're going to derive.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_cost.pdf}
+  \caption{What a gradient costs. (a) Measured time to compute the full
+  gradient of a two-hidden-layer ReLU network (batch of 32, NumPy on one CPU
+  core) by centred finite differences and by backpropagation, as the number of
+  parameters grows. Finite differences need two forward passes per parameter,
+  so their cost grows like $P^2$ (slope 2 on these log--log axes);
+  backpropagation stays a small constant factor above one forward pass.
+  Absolute times depend on the machine; the slopes don't. (b) Exact counts of
+  multiply-adds per example, layer by layer, for a 784--512--512--512--10
+  network. The backward pass does two matrix products per layer where the
+  forward pass did one, except in layer 1, where nothing needs to be sent on to
+  the input. Notice that the total backward work is between one and two times
+  the forward work.}
+  \label{fig:ch03-cost}
+\end{widefigure}
+
+\subsection{What we need from calculus}
+
+The only tool we need is the chain rule, so let's restate it in the form
+we'll use. If a quantity $z$ depends on $y$, and $y$ depends on $x$, then
+\begin{equation}\label{eq:ch03-chain1}
+  \frac{dz}{dx} = \frac{dz}{dy}\,\frac{dy}{dx}.
+\end{equation}
+Read it as a statement about nudges: a nudge $\Delta x$ causes a nudge
+$\Delta y \approx (dy/dx)\,\Delta x$, which causes
+$\Delta z \approx (dz/dy)\,\Delta y$. Multiply the exchange rates along the
+way. When $x$ influences $z$ through \emph{several} intermediate quantities
+$y_1,\dots,y_m$ at once, the nudges add up, giving the multivariable chain rule
+of \seevol{2}{Chapter 3}:
+\begin{equation}\label{eq:ch03-chainmulti}
+  \frac{\partial z}{\partial x}
+  = \sum_{k=1}^{m} \frac{\partial z}{\partial y_k}\,\frac{\partial y_k}{\partial x}.
+\end{equation}
+These two equations are the whole of the mathematics in this chapter.
+Everything else is deciding in which order to apply them so that nothing is
+computed twice.
+
+% ------------------------------------------------------------
+\section{A chain of three weights}\label{sec:ch03-chain}
+
+Start with the skinniest network imaginable: one input, two hidden layers of
+one unit each, one output, and no biases. It is a chain:
+\begin{equation}\label{eq:ch03-chainnet}
+  a_1 = w_1 x,\quad h_1 = \sigma(a_1),\quad
+  a_2 = w_2 h_1,\quad h_2 = \sigma(a_2),\quad
+  \hat y = w_3 h_2,\quad
+  \mathcal{L} = \tfrac12(\hat y - y)^2 .
+\end{equation}
+Here $\sigma$ is the logistic sigmoid, whose derivative from
+Chapter~\ref{ch:01} is $\sigma'(a) = \sigma(a)\big(1-\sigma(a)\big)$. Take
+$x = 1$, target $y = 1$, and weights $w_1 = 0.5$, $w_2 = -1$, $w_3 = 2$.
+The forward pass, rounding to three decimals as we go:
+\[
+  a_1 = 0.5,\quad h_1 = \sigma(0.5) = 0.622,\quad
+  a_2 = -0.622,\quad h_2 = \sigma(-0.622) = 0.349,\quad
+  \hat y = 0.698,\quad \mathcal{L} = 0.045.
+\]
+The prediction is a bit low. We want all three derivatives
+$\partial\mathcal{L}/\partial w_1$, $\partial\mathcal{L}/\partial w_2$ and
+$\partial\mathcal{L}/\partial w_3$.
+
+\subsection{The naive way: one chain rule per weight}
+
+Each weight influences the loss along a single path, so each derivative is a
+product of exchange rates along that path, by the one-variable chain
+rule~\eqref{eq:ch03-chain1}. Writing out every factor:
+\begin{align}
+  \frac{\partial\mathcal{L}}{\partial w_3}
+  &= \frac{\partial\mathcal{L}}{\partial\hat y}\cdot h_2, \label{eq:ch03-w3}\\
+  \frac{\partial\mathcal{L}}{\partial w_2}
+  &= \frac{\partial\mathcal{L}}{\partial\hat y}\cdot w_3\cdot\sigma'(a_2)\cdot h_1,
+  \label{eq:ch03-w2}\\
+  \frac{\partial\mathcal{L}}{\partial w_1}
+  &= \frac{\partial\mathcal{L}}{\partial\hat y}\cdot w_3\cdot\sigma'(a_2)\cdot w_2
+     \cdot\sigma'(a_1)\cdot x. \label{eq:ch03-w1}
+\end{align}
+Each factor is one link: $\partial\hat y/\partial h_2 = w_3$ because
+$\hat y = w_3 h_2$; $\partial h_2/\partial a_2 = \sigma'(a_2)$; and so on, with
+the last factor being the derivative of the quantity the weight multiplies
+($\partial a_2/\partial w_2 = h_1$, for instance). The very first factor is
+$\partial\mathcal{L}/\partial\hat y = \hat y - y$, where the $\tfrac12$ in the
+loss cancels the 2 from differentiating the square.
+
+Now look at those three lines side by side. The long product in
+\eqref{eq:ch03-w1} \emph{begins} with the whole of \eqref{eq:ch03-w2} except
+its last factor, which in turn begins with \eqref{eq:ch03-w3} except its last
+factor. If we computed each line from scratch, we'd recompute the shared
+beginning over and over. In a chain of 100 weights, the naive approach does
+$1 + 2 + \dots + 100 \approx 5000$ multiplications of links; but if we evaluate
+from the loss end and keep the running product, we need about 200.
+
+\subsection{The clever way: run the product backwards}
+
+So let's name the running products. For each intermediate quantity $v$ in the
+chain, write $\bar v$ for $\partial\mathcal{L}/\partial v$, the sensitivity of
+the loss to that quantity.\sidenote{The bar notation $\bar v$ for
+$\partial\mathcal{L}/\partial v$ is common in the automatic-differentiation
+literature, where it's called the \emph{adjoint} of $v$. We use it only in this
+section; from Section~\ref{sec:ch03-four} on, the sensitivities to
+pre-activations get their traditional name, $\delta$.} Start at the loss and
+walk backwards, each time multiplying by one local derivative:
+\begin{align*}
+  \bar{\hat y} &= \hat y - y = 0.698 - 1 = -0.302,\\
+  \bar h_2 &= \bar{\hat y}\cdot w_3 = -0.302 \times 2 = -0.603,\\
+  \bar a_2 &= \bar h_2\cdot\sigma'(a_2) = -0.603 \times 0.227 = -0.137,
+    &&\text{using } \sigma'(a_2) = h_2(1-h_2) = 0.349\times0.651,\\
+  \bar h_1 &= \bar a_2\cdot w_2 = -0.137\times(-1) = 0.137,\\
+  \bar a_1 &= \bar h_1\cdot\sigma'(a_1) = 0.137\times0.235 = 0.032,
+    &&\text{using } \sigma'(a_1) = h_1(1-h_1) = 0.622\times0.378.
+\end{align*}
+Each weight's derivative is now a single multiplication: the sensitivity of
+the quantity the weight produces, times the quantity the weight multiplies.
+\[
+  \frac{\partial\mathcal{L}}{\partial w_3} = \bar{\hat y}\, h_2 = -0.105,\qquad
+  \frac{\partial\mathcal{L}}{\partial w_2} = \bar a_2\, h_1 = -0.085,\qquad
+  \frac{\partial\mathcal{L}}{\partial w_1} = \bar a_1\, x = 0.032.
+\]
+Check one against the naive formula: \eqref{eq:ch03-w2} gives
+$(-0.302)(2)(0.227)(0.622) = -0.085$. \checkmark\ The signs make sense, too.
+The prediction is too low, so we want $\hat y$ to rise; gradient descent moves
+each weight \emph{against} its derivative, so it will increase $w_3$ (more of
+the positive $h_2$), increase $w_2$ (since $\partial\mathcal{L}/\partial w_2 <
+0$), which pushes $h_2$ up, and decrease $w_1$ slightly. Why decrease $w_1$?
+Because a smaller $h_1$, multiplied by the negative $w_2$, makes $a_2$ less
+negative and so $h_2$ larger.
+
+Figure~\ref{fig:ch03-chain} lays the whole computation out as two passes over
+the same chain: values flow left to right, sensitivities flow right to left.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=2.42cm, y=1cm,
+  val/.style={draw=accent, fill=accent!8, rounded corners=3pt, minimum width=9mm,
+              minimum height=6.5mm, font=\small, inner sep=2pt},
+  loss/.style={draw=lmcoral, fill=lmcoral!12, rounded corners=3pt, minimum width=9mm,
+              minimum height=6.5mm, font=\small, inner sep=2pt},
+  fwd/.style={-{Stealth[length=2mm]}, thick, accent!80!black},
+  bwd/.style={-{Stealth[length=2mm]}, thick, lmcoral!90!black},
+  op/.style={font=\footnotesize, text=accent!70!black, fill=white, inner sep=1pt},
+  fv/.style={font=\footnotesize, text=black!80},
+  bv/.style={font=\footnotesize, text=lmcoral!85!black},
+  lf/.style={font=\scriptsize, text=lmcoral!75!black}]
+  \foreach \n/\lab/\xx in {x/{x}/0, a1/{a_1}/1, h1/{h_1}/2, a2/{a_2}/3, h2/{h_2}/4, y/{\hat y}/5}
+    \node[val] (\n) at (\xx,0) {$\lab$};
+  \node[loss] (L) at (6,0) {$\mathcal{L}$};
+  \foreach \u/\v/\o in {x/a1/{\times w_1}, a1/h1/{\sigma}, h1/a2/{\times w_2},
+                        a2/h2/{\sigma}, h2/y/{\times w_3}, y/L/{\tfrac12(\cdot-y)^2}}
+    \draw[fwd] (\u) -- node[op, above=1pt] {$\o$} (\v);
+  % forward values
+  \foreach \n/\v in {x/1, a1/0.500, h1/0.622, a2/-0.622, h2/0.349, y/0.698, L/0.045}
+    \node[fv, above=8mm of \n] {$\v$};
+  \node[font=\footnotesize\itshape, text=accent!70!black, anchor=east] at (-0.35,0.95) {forward values};
+  % backward row
+  \foreach \n/\lab/\xx in {a1/{\bar a_1}/1, h1/{\bar h_1}/2, a2/{\bar a_2}/3, h2/{\bar h_2}/4, y/{\bar{\hat y}}/5}
+    \node[bv] (b\n) at (\xx,-1.25) {$\lab$};
+  \node[bv] (bL) at (6,-1.25) {$1$};
+  \foreach \n/\v in {a1/0.032, h1/0.137, a2/-0.137, h2/-0.603, y/-0.302}
+    \node[bv, below=1mm of b\n] {$\v$};
+  \foreach \u/\v/\f in {bL/by/{\hat y - y}, by/bh2/{\times w_3}, bh2/ba2/{\times\sigma'(a_2)},
+                        ba2/bh1/{\times w_2}, bh1/ba1/{\times\sigma'(a_1)}}
+    \draw[bwd] (\u) -- node[lf, above=0pt] {$\f$} (\v);
+  \node[font=\footnotesize\itshape, text=lmcoral!85!black, anchor=east] at (-0.35,-1.25) {sensitivities};
+  % weight gradients
+  \foreach \xx/\w/\expr/\v in {0.5/1/{\bar a_1 x}/0.032, 2.5/2/{\bar a_2 h_1}/-0.085, 4.5/3/{\bar{\hat y} h_2}/-0.105}
+    \node[draw=lmcoral!60, fill=lmcoral!6, rounded corners=2pt, font=\footnotesize, inner sep=3pt]
+      at (\xx,-2.65) {$\dfrac{\partial\mathcal{L}}{\partial w_{\w}} = \expr = \v$};
+\end{tikzpicture}
+\caption{Backpropagation on a chain. Top: the forward pass computes and
+\emph{stores} every intermediate value. Middle: the backward pass starts from
+$\partial\mathcal{L}/\partial\mathcal{L} = 1$ at the right and multiplies by
+one local derivative per link, producing the sensitivity
+$\bar v = \partial\mathcal{L}/\partial v$ of the loss to every intermediate
+quantity. Bottom: each weight's derivative is one product, the sensitivity
+just after the weight times the value just before it. Notice that the local
+derivatives $\sigma'(a_1)$ and $\sigma'(a_2)$ need the stored forward values,
+which is why the forward pass must come first.}
+\label{fig:ch03-chain}
+\end{widefigure}
+
+\begin{keyidea}
+Backpropagation computes the sensitivity of the loss to every intermediate
+quantity, once, starting at the loss and walking backwards. Each weight's
+derivative is then one multiplication: (sensitivity of what the weight feeds)
+$\times$ (what the weight multiplies).
+\end{keyidea}
+
+Notice something else in the numbers: the sensitivities shrink as they travel
+backwards, from $-0.302$ at the output to $0.032$ at $a_1$. Each pass through
+a sigmoid multiplies by $\sigma'(a) \le \tfrac14$, so in a chain of twenty
+sigmoid layers the signal reaching the first layer could be smaller by a
+factor of $4^{20} \approx 10^{12}$, unless the weights happen to compensate.
+This is the \emph{vanishing gradient problem} glimpsed in
+Chapter~\ref{ch:01}, and it is the subject of Chapter~\ref{ch:05}. For now, just
+notice that backpropagation makes it visible: the size of every layer's
+gradient is the product of all the local derivatives between it and the loss.

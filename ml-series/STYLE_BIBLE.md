@@ -217,3 +217,12 @@ fixed by editing:
    delight.
 6. **Conformance** — anatomy (§4), boxes and budget (§5), notation (§7),
    LaTeX mechanics (§9), exercises + full solutions.
+
+## 11. Working alongside other agents
+
+Many chapters are written at the same time in this one container. Keep
+scratch files (verification scripts, test builds) in a private directory such
+as `/tmp/claude-0/s/548860356467/scratchpad/v<vol>c<ch>/`, never at the top
+of a shared scratch folder, and never edit another chapter's files.
+Margin notes (`\sidenote`, `\gotchanote`) are safe inside boxes; they fall
+back to non-stacking notes there, so keep them short.

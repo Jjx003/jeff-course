@@ -1,0 +1,1667 @@
+% ============================================================
+% Volume 2, Chapter 3 — The Chain Rule and Computational Graphs
+% Figures: figures/src/ch03_chain.py, ch03_modes.py, ch03_matrix.py
+% (matplotlib); six TikZ diagrams inline (paths and matrix products, the
+% running computational graph, the diamond chain, the forward and reverse
+% sweeps, and the two ways to parenthesise a chain of Jacobians).
+% ============================================================
+\epigraph{Civilization advances by extending the number of important
+operations which we can perform without thinking about them.}{Alfred North
+Whitehead, \emph{An Introduction to Mathematics}, 1911}
+\chapter{The Chain Rule and Computational Graphs}\label{ch:03}
+
+\begin{bridge}
+Chapter~\ref{ch:01} gave you the chain rule for one variable: when functions
+are chained, their derivatives multiply. Chapter~\ref{ch:02} gave you
+gradients and Jacobians, the derivatives of functions of many variables. This
+chapter puts the two together, then turns the result into an algorithm. By the
+end you'll understand exactly how software computes the gradient of a loss with
+respect to millions of parameters for the price of a few evaluations of the
+loss: the trick at the heart of backpropagation.
+\end{bridge}
+
+Here is a puzzle. A language model has a billion parameters, and training it
+means computing, over and over, the gradient of its loss: a billion partial
+derivatives, one per parameter. Chapter~\ref{ch:02} gave us one way to do it,
+by nudging each parameter up and down and watching the loss. That costs two
+evaluations of the whole model per parameter, so two billion evaluations for a
+single gradient. Even at a brisk tenth of a second per evaluation, that one
+gradient would take about six years, and training needs hundreds of thousands
+of them.
+
+And yet a library like PyTorch hands you that same gradient, exact up to
+rounding, in roughly the time it takes to evaluate the model two or three times.
+Not two billion times. Three. That isn't an approximation or a hardware trick.
+It's a consequence of two facts you already know, combined in a clever order.
+
+The first fact is the chain rule. A neural network is a long chain of simple
+functions, so its derivative is a long product of simple derivatives. The
+second fact comes from Volume~1: matrix multiplication is \emph{associative},
+$(\mat{A}\mat{B})\mat{C} = \mat{A}(\mat{B}\mat{C})$. Both bracketings give the
+same answer, but they can cost wildly different amounts of arithmetic. Once the
+chain rule is written as a product of Jacobian matrices, the whole difference
+between hopeless and effortless turns out to be a choice of where to put the
+parentheses. Backpropagation, the algorithm that trains every modern neural
+network from image classifiers to ChatGPT, is the right choice.
+
+To get there, we'll first grow the chain rule up to many variables, then draw
+computations as graphs so that the chain rule becomes mechanical bookkeeping,
+then compare the two natural ways of doing that bookkeeping (forward and
+reverse), and finally collect a toolkit of matrix derivatives with a habit of
+checking shapes that catches most mistakes before they happen.
+
+% ------------------------------------------------------------
+\section{The chain rule grows up}\label{sec:ch03-chain}
+
+\subsection{Stretches multiply: a recap with one neuron}
+
+In Chapter~\ref{ch:01} we found that if $y = g(f(x))$, then
+\[
+  \frac{dy}{dx} = g'\bigl(f(x)\bigr)\, f'(x),
+\]
+Equation~\eqref{eq:ch01-chain}. The picture was of two stretches in a row
+(Figure~\ref{fig:ch01-chain}): zoomed in, $f$ stretches a tiny interval by
+$f'(x)$, then $g$ stretches the result by $g'$, so the overall stretch is the
+product. Nothing stops us chaining more than two functions. For $y =
+f_3(f_2(f_1(x)))$, apply the rule twice and you get a product of three
+factors,
+\[
+  \frac{dy}{dx} = f_3'(u_2)\, f_2'(u_1)\, f_1'(x),
+  \qquad\text{where } u_1 = f_1(x),\ u_2 = f_2(u_1),
+\]
+and so on for any number of links. Each factor is evaluated at the point where
+that link actually receives its input. Here's the smallest example that looks
+like machine learning.
+
+\begin{example}{The chain rule inside one neuron}{ch03-neuron}
+A single artificial neuron with weight $w$ and bias $b$ receives an input $x$,
+computes the weighted sum $a = wx + b$, squashes it with the sigmoid
+$\sigma(a) = 1/(1 + e^{-a})$ to produce a prediction $\hat{y} = \sigma(a)$, and
+is scored against a target $y$ by the squared error $\mathcal{L} = (\hat{y} -
+y)^2$. We want $d\mathcal{L}/dw$: how the error responds to the weight.
+
+Take $x = 2$, $b = -1$, $y = 1$ and current weight $w = 0.5$. The chain is
+$w \mapsto a \mapsto \hat{y} \mapsto \mathcal{L}$. Going forward:
+$a = 0.5 \cdot 2 - 1 = 0$, then $\hat{y} = \sigma(0) = 0.5$, then $\mathcal{L}
+= (0.5 - 1)^2 = 0.25$. Now the three local slopes:
+\begin{align*}
+  \frac{da}{dw} &= x = 2, \\
+  \frac{d\hat{y}}{da} &= \sigma(a)\bigl(1 - \sigma(a)\bigr) = 0.5 \times 0.5 = 0.25
+     && \text{(Equation~\eqref{eq:ch01-sigmoid-deriv})}, \\
+  \frac{d\mathcal{L}}{d\hat{y}} &= 2(\hat{y} - y) = 2(0.5 - 1) = -1 .
+\end{align*}
+Multiplying,
+\[
+  \frac{d\mathcal{L}}{dw} = \frac{d\mathcal{L}}{d\hat{y}}\cdot\frac{d\hat{y}}{da}\cdot\frac{da}{dw}
+  = (-1)(0.25)(2) = -0.5 .
+\]
+\emph{Check.} Central differences with $h = 0.01$ give
+$\bigl(\mathcal{L}(0.51) - \mathcal{L}(0.49)\bigr)/0.02 = (0.245025 -
+0.255025)/0.02 = -0.49998$. \checkmark\ The negative sign says that increasing
+$w$ lowers the error, which makes sense: the neuron's output $0.5$ is below
+the target $1$, and a larger weight pushes it up.
+\end{example}
+
+Notice what each factor needed to know. The sigmoid's slope only needed the
+value of $a$; the squared error's slope only needed $\hat{y}$ and $y$. No link
+had to understand the whole chain. That locality is what will let a computer
+differentiate a chain of thousands of links, each of which knows only its own
+little derivative.
+
+\subsection{Two routes: walking across a landscape}
+
+Now let the chain branch. Picture a hiker walking around a circular path on the
+hill $h(x, y) = 10 - x^2 - 2y^2$, the same hill as in
+Figure~\ref{fig:ch02-compass}. At time $t$ she is at $\bigl(x(t), y(t)\bigr) =
+(\cos t, \sin t)$. The height she feels under her boots is a function of time
+alone, $h\bigl(x(t), y(t)\bigr)$, but time affects that height by \emph{two
+routes}: through her east--west position $x$ and through her north--south
+position $y$. Figure~\ref{fig:ch03-path} shows the walk from above and the
+height she experiences.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_path.pdf}
+  \caption{The chain rule along a path. (a) A hiker walks anticlockwise around
+  the unit circle on the hill $h = 10 - x^2 - 2y^2$. At $t = \pi/4$ her
+  velocity $\vect{x}'(t)$ (blue) and the gradient $\nabla h$ (coral) make an
+  obtuse angle, so she is walking downhill. (b) The height she feels as a
+  function of time. Its slope at $t = \pi/4$ is the dot product of the two
+  arrows in (a), $-1$. Notice that she is highest where she crosses the
+  $x$-axis and lowest where she crosses the $y$-axis, where the hill falls
+  away fastest.}
+  \label{fig:ch03-path}
+\end{widefigure}
+
+How fast is her height changing? Let a small time $\Delta t$ pass. Her
+position changes by $\Delta x \approx x'(t)\,\Delta t$ and $\Delta y \approx
+y'(t)\,\Delta t$. By the linearisation of Chapter~\ref{ch:02},
+Equation~\eqref{eq:ch02-linearisation}, those two small moves change the
+height by
+\[
+  \Delta h \approx \frac{\partial h}{\partial x}\,\Delta x + \frac{\partial h}{\partial y}\,\Delta y
+           \approx \frac{\partial h}{\partial x}\,x'(t)\,\Delta t + \frac{\partial h}{\partial y}\,y'(t)\,\Delta t .
+\]
+Divide by $\Delta t$ and let it shrink:
+\begin{equation}\label{eq:ch03-path}
+  \frac{d}{dt}\, h\bigl(x(t), y(t)\bigr)
+  = \frac{\partial h}{\partial x}\,\frac{dx}{dt} + \frac{\partial h}{\partial y}\,\frac{dy}{dt}
+  = \nabla h\bigl(\vect{x}(t)\bigr)\T\,\vect{x}'(t),
+\end{equation}
+where $\vect{x}(t) = \bigl(x(t), y(t)\bigr)\T$ is the position and
+$\vect{x}'(t) = \bigl(x'(t), y'(t)\bigr)\T$ the velocity. Along each route
+the derivatives multiply, exactly as in one variable. Then the routes' contributions add.
+
+Let's put in numbers at $t = \pi/4$, where $x = y = \tfrac{\sqrt2}{2}$. The
+gradient is $\nabla h = (-2x, -4y)\T = (-\sqrt2, -2\sqrt2)\T$, and the
+velocity is $\vect{x}'(t) = (-\sin t, \cos t)\T = (-\tfrac{\sqrt2}{2},
+\tfrac{\sqrt2}{2})\T$. The $x$-route contributes $(-\sqrt2)(-\tfrac{\sqrt2}{2}) =
++1$: she is moving west, towards the ridge line $x = 0$, which raises her. The
+$y$-route contributes $(-2\sqrt2)(\tfrac{\sqrt2}{2}) = -2$: she is moving
+north, away from it, down the steeper side of the hill. Net rate: $1 - 2 =
+-1$. As a check, substitute first: $h = 10 - \cos^2 t - 2\sin^2 t = 9 - \sin^2
+t$, so $dh/dt = -2\sin t\cos t$, which at $t = \pi/4$ is $-2 \cdot \tfrac12 =
+-1$. \checkmark
+
+\begin{whybox}{Why do the contributions from different routes add, rather than multiply?}
+Within a single route, effects are passed along like a relay: the change in
+$t$ \emph{causes} a change in $x$, which \emph{causes} a change in $h$. Each
+stage scales what it receives, and scalings in sequence multiply.
+
+Different routes aren't in sequence; they act side by side. The move in $x$
+and the move in $y$ each produce their own small change in height, and the
+question is how those two changes combine. The linearisation answers it: up
+close, $h$ is a linear function of the step, $\Delta h \approx \nabla h\T
+(\Delta x, \Delta y)\T$, and linear functions turn a sum of inputs into a sum
+of outputs. There is an interaction between the two moves (changing $x$ alters
+how sensitive $h$ is to $y$), but it's a product of two small quantities,
+$\Delta x\,\Delta y$, and so it shrinks like $(\Delta t)^2$ and vanishes from
+the derivative. It's the same reason the little corner square dropped out of
+the product rule in Figure~\ref{fig:ch01-product}.
+
+The slogan to keep: \emph{multiply along a path, add across paths.}
+\end{whybox}
+
+\subsection{The chain rule for Jacobians}
+
+Equation~\eqref{eq:ch03-path} is the special case of a general rule, and in
+Jacobian language it is beautifully compact. Let $\vect{f}:\R^n\to\R^k$ and
+$\vect{g}:\R^k\to\R^m$, and consider the composition $\vect{z} =
+\vect{g}(\vect{f}(\vect{x}))$, which maps $\R^n$ to $\R^m$ through the middle
+space $\R^k$. Write $\vect{u} = \vect{f}(\vect{x})$ for the intermediate point.
+Chapter~\ref{ch:02} told us that near their base points both maps are
+approximately linear, Equation~\eqref{eq:ch02-jacobian-lin}:
+\[
+  \vect{f}(\vect{x} + \vect{h}) \approx \vect{u} + \mat{J}_{\vect{f}}(\vect{x})\,\vect{h},
+  \qquad
+  \vect{g}(\vect{u} + \vect{k}) \approx \vect{g}(\vect{u}) + \mat{J}_{\vect{g}}(\vect{u})\,\vect{k}.
+\]
+Nudge $\vect{x}$ by $\vect{h}$. Then $\vect{u}$ moves by $\vect{k} \approx
+\mat{J}_{\vect{f}}(\vect{x})\,\vect{h}$, and feeding that into the second
+approximation,
+\[
+  \vect{g}\bigl(\vect{f}(\vect{x} + \vect{h})\bigr) \approx \vect{g}(\vect{u}) +
+  \mat{J}_{\vect{g}}(\vect{u})\,\mat{J}_{\vect{f}}(\vect{x})\,\vect{h}.
+\]
+The matrix multiplying $\vect{h}$ is the Jacobian of the composition.
+
+\begin{theorem}{Chain rule}{ch03-chain}
+Let $\vect{f}:\R^n\to\R^k$ be differentiable at $\vect{x}$ and
+$\vect{g}:\R^k\to\R^m$ be differentiable at $\vect{u} = \vect{f}(\vect{x})$.
+Then $\vect{g}\circ\vect{f}$ is differentiable at $\vect{x}$, and
+\begin{equation}\label{eq:ch03-chain}
+  \underbrace{\mat{J}_{\vect{g}\circ\vect{f}}(\vect{x})}_{m\times n}
+  = \underbrace{\mat{J}_{\vect{g}}\bigl(\vect{f}(\vect{x})\bigr)}_{m\times k}\;
+    \underbrace{\mat{J}_{\vect{f}}(\vect{x})}_{k\times n} .
+\end{equation}
+\end{theorem}
+
+Here ``differentiable'' for a vector function means what
+Definition~\ref{def:ch02-differentiable} means, applied to every output
+component: the linearisation's error, divided by $\norm{\vect{h}}$, goes to
+zero as $\vect{h}\to\vect{0}$. Check the shapes before anything else: an
+$m\times k$ matrix times a $k\times n$ matrix is $m\times n$, one row per
+output of $\vect{g}$ and one column per input of $\vect{f}$, as a Jacobian of a
+map $\R^n\to\R^m$ must be. The inner dimensions match because they both count
+the coordinates of the middle space.
+
+\begin{proof}[Proof sketch]
+Our ``$\approx$'' argument is the whole idea; the only thing to check is that
+the errors really are negligible. Write $\mat{A} = \mat{J}_{\vect{f}}(\vect{x})$
+and $\mat{B} = \mat{J}_{\vect{g}}(\vect{u})$, and define the leftover errors by
+$\vect{f}(\vect{x} + \vect{h}) = \vect{u} + \mat{A}\vect{h} + \vect{r}(\vect{h})$
+and $\vect{g}(\vect{u} + \vect{k}) = \vect{g}(\vect{u}) + \mat{B}\vect{k} +
+\vect{s}(\vect{k})$, where $\norm{\vect{r}(\vect{h})}/\norm{\vect{h}} \to 0$ and
+$\norm{\vect{s}(\vect{k})}/\norm{\vect{k}} \to 0$. Put $\vect{k} =
+\mat{A}\vect{h} + \vect{r}(\vect{h})$, the actual change in $\vect{u}$. Then
+\[
+  \vect{g}\bigl(\vect{f}(\vect{x} + \vect{h})\bigr) - \vect{g}(\vect{u})
+  = \mat{B}\mat{A}\vect{h} + \underbrace{\mat{B}\,\vect{r}(\vect{h}) + \vect{s}(\vect{k})}_{\text{error}} .
+\]
+A matrix stretches any vector by at most its largest singular value
+(\seevol{1}{Chapter 6}); call the largest singular values of $\mat{A}$ and
+$\mat{B}$ $\alpha$ and $\beta$. The first error term has length at most
+$\beta\norm{\vect{r}(\vect{h})}$, which is negligible compared with
+$\norm{\vect{h}}$. For the second, note that $\norm{\vect{k}} \le
+\alpha\norm{\vect{h}} + \norm{\vect{r}(\vect{h})} \le (\alpha + 1)\norm{\vect{h}}$
+once $\vect{h}$ is small, so
+\[
+  \frac{\norm{\vect{s}(\vect{k})}}{\norm{\vect{h}}}
+  \le (\alpha + 1)\,\frac{\norm{\vect{s}(\vect{k})}}{\norm{\vect{k}}} \to 0
+\]
+(and if $\vect{k}$ happens to be $\vect{0}$, then $\vect{s}(\vect{k}) =
+\vect{0}$ anyway). Both error terms vanish faster than $\norm{\vect{h}}$, so
+$\mat{B}\mat{A}$ is the Jacobian of the composition.
+\end{proof}
+
+Figure~\ref{fig:ch03-composition} shows the theorem as geometry. A tiny square
+around the input point is carried by $\vect{f}$ to a patch that is almost a
+parallelogram, the one spanned by the columns of $\mat{J}_{\vect{f}}$. Then
+$\vect{g}$ carries that patch to another near-parallelogram. Volume~1,
+Chapter~3 taught us that doing one linear map after another is the same as
+applying the product of their matrices. So the overall local map is
+$\mat{J}_{\vect{g}}\mat{J}_{\vect{f}}$. There's a bonus: determinants
+multiply, $\det(\mat{B}\mat{A}) = \det\mat{B}\,\det\mat{A}$, so the
+area-scaling factors of the two stages multiply too.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_composition.pdf}
+  \caption{Composing two nonlinear maps composes their local linear maps. (a)
+  A small grid around $\vect{x} = (1, 2)$, with the two basis directions drawn
+  as arrows. (b) Its image under $\vect{f}(\vect{x}) = (x_1^2 - x_2,\ x_1x_2)$:
+  a slightly curved patch (gold) that is close to the parallelogram (dashed)
+  predicted by $\mat{J}_{\vect{f}}$. The arrows are the columns of
+  $\mat{J}_{\vect{f}}$, scaled by the cell size. (c) The image under
+  $\vect{g}(\vect{u}) = (u_1u_2,\ u_1 + u_2^2)$ of the patch in (b), next to
+  the parallelogram predicted by the product $\mat{J}_{\vect{g}}\mat{J}_{\vect{f}}$.
+  Notice the area factors multiply, $4\times 9 = 36$, and that the agreement is
+  only approximate because the cell is not infinitesimal.}
+  \label{fig:ch03-composition}
+\end{widefigure}
+
+\begin{example}{A chain of two maps, with numbers}{ch03-twomaps}
+Take the maps of Figure~\ref{fig:ch03-composition}, $\vect{f}(x_1, x_2) =
+(x_1^2 - x_2,\ x_1x_2)\T$ and $\vect{g}(u_1, u_2) = (u_1u_2,\ u_1 + u_2^2)\T$, at
+$\vect{x} = (1, 2)\T$. First the forward computation: $\vect{u} =
+\vect{f}(1, 2) = (1 - 2,\ 2)\T = (-1, 2)\T$, and $\vect{z} = \vect{g}(-1, 2) =
+(-2,\ -1 + 4)\T = (-2, 3)\T$.
+
+Each Jacobian is a table of partial derivatives (rows are outputs, columns are
+inputs), evaluated where its map receives its input:
+\[
+  \mat{J}_{\vect{f}}(\vect{x}) =
+  \begin{pmatrix} 2x_1 & -1 \\ x_2 & x_1 \end{pmatrix}
+  = \begin{pmatrix} 2 & -1 \\ 2 & 1 \end{pmatrix},
+  \qquad
+  \mat{J}_{\vect{g}}(\vect{u}) =
+  \begin{pmatrix} u_2 & u_1 \\ 1 & 2u_2 \end{pmatrix}
+  = \begin{pmatrix} 2 & -1 \\ 1 & 4 \end{pmatrix}.
+\]
+Note that $\mat{J}_{\vect{g}}$ is evaluated at $\vect{u} = (-1, 2)\T$, not at
+$\vect{x}$. The chain rule says
+\[
+  \mat{J}_{\vect{g}\circ\vect{f}}(\vect{x})
+  = \begin{pmatrix} 2 & -1 \\ 1 & 4 \end{pmatrix}
+    \begin{pmatrix} 2 & -1 \\ 2 & 1 \end{pmatrix}
+  = \begin{pmatrix} 2\cdot2 + (-1)\cdot2 & 2\cdot(-1) + (-1)\cdot1 \\
+                    1\cdot2 + 4\cdot2 & 1\cdot(-1) + 4\cdot1 \end{pmatrix}
+  = \begin{pmatrix} 2 & -3 \\ 10 & 3 \end{pmatrix}.
+\]
+\emph{Check by brute force.} Substituting, $\vect{g}(\vect{f}(\vect{x})) =
+\bigl(x_1^3x_2 - x_1x_2^2,\ \ x_1^2 - x_2 + x_1^2x_2^2\bigr)\T$. Its partial
+derivatives at $(1, 2)$ are $3x_1^2x_2 - x_2^2 = 2$, $x_1^3 - 2x_1x_2 = -3$,
+$2x_1 + 2x_1x_2^2 = 10$ and $-1 + 2x_1^2x_2 = 3$. \checkmark\ The determinants
+are $\det\mat{J}_{\vect{f}} = 4$, $\det\mat{J}_{\vect{g}} = 9$ and
+$\det\mat{J}_{\vect{g}\circ\vect{f}} = 6 + 30 = 36$, the area factors in the
+figure.
+\end{example}
+
+The hiker's formula is the case where $\vect{f}$ is the path, a map from $\R$
+(time) to $\R^2$ (position) whose Jacobian is the $2\times1$ velocity column
+$\vect{x}'(t)$, and $g$ is the height, a map from $\R^2$ to $\R$ whose Jacobian
+is the $1\times2$ row $\nabla h\T$. Their product is $1\times1$: the number
+$\nabla h\T\vect{x}'(t)$, exactly Equation~\eqref{eq:ch03-path}.
+
+\subsection{Multiply along paths, add across them}
+
+Where did ``multiply along a path, add across paths'' go in
+Equation~\eqref{eq:ch03-chain}? It's hiding inside the definition of matrix
+multiplication. Entry $(i, j)$ of the product is
+\begin{equation}\label{eq:ch03-paths}
+  \frac{\partial z_i}{\partial x_j}
+  = \bigl[\mat{J}_{\vect{g}}\mat{J}_{\vect{f}}\bigr]_{ij}
+  = \sum_{k} \frac{\partial z_i}{\partial u_k}\,\frac{\partial u_k}{\partial x_j} .
+\end{equation}
+Read it as a statement about routes. Input $x_j$ can influence output $z_i$
+through each of the intermediate variables $u_1, \dots, u_k$. Along the route
+through $u_k$, the two stretches multiply; then the routes add.
+Figure~\ref{fig:ch03-paths-matrix} draws this. This one formula is the entire
+chain rule; everything else in the chapter is about organising it efficiently.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  var/.style={circle, draw=black!45, fill=white, minimum size=8mm, inner sep=0pt},
+  hot/.style={-{Stealth[length=2.2mm]}, very thick, accent!85!black},
+  cold/.style={-{Stealth[length=1.8mm]}, black!22},
+  lab/.style={font=\scriptsize, fill=white, inner sep=1pt, text=accent!70!black}]
+  \node[var] (x1) at (0, 0.9) {$x_1$};
+  \node[var] (x2) at (0,-0.9) {$x_2$};
+  \node[var] (u1) at (3.6, 1.8) {$u_1$};
+  \node[var] (u2) at (3.6, 0) {$u_2$};
+  \node[var] (u3) at (3.6,-1.8) {$u_3$};
+  \node[var] (z1) at (7.2, 0.9) {$z_1$};
+  \node[var] (z2) at (7.2,-0.9) {$z_2$};
+  \foreach \u in {u1,u2,u3} {
+    \draw[cold] (x2) -- (\u);
+    \draw[cold] (\u) -- (z1);
+  }
+  \draw[hot] (x1) -- node[lab, pos=0.55, above, sloped] {$\partial u_1/\partial x_1$} (u1);
+  \draw[hot] (x1) -- node[lab, pos=0.55, above, sloped] {$\partial u_2/\partial x_1$} (u2);
+  \draw[hot] (x1) -- node[lab, pos=0.62, below, sloped] {$\partial u_3/\partial x_1$} (u3);
+  \draw[hot] (u1) -- node[lab, pos=0.45, above, sloped] {$\partial z_2/\partial u_1$} (z2);
+  \draw[hot] (u2) -- node[lab, pos=0.5, above, sloped] {$\partial z_2/\partial u_2$} (z2);
+  \draw[hot] (u3) -- node[lab, pos=0.5, below, sloped] {$\partial z_2/\partial u_3$} (z2);
+  \node[font=\footnotesize, text=black!60, above=4pt of u1] {middle space $\R^3$};
+  \node[font=\footnotesize, text=black!60, above=4pt of x1] {input $\R^2$};
+  \node[font=\footnotesize, text=black!60, above=4pt of z1] {output $\R^2$};
+\end{tikzpicture}
+\caption{The chain rule as a sum over paths. Input $x_1$ can reach output $z_2$
+by three routes, one through each intermediate variable (highlighted). Along a
+route the two edge derivatives multiply; the three products add. The result,
+$\sum_k (\partial z_2/\partial u_k)(\partial u_k/\partial x_1)$, is exactly
+entry $(2, 1)$ of the matrix product $\mat{J}_{\vect{g}}\mat{J}_{\vect{f}}$:
+row $2$ of $\mat{J}_{\vect{g}}$ dotted with column $1$ of $\mat{J}_{\vect{f}}$.}
+\label{fig:ch03-paths-matrix}
+\end{figure}
+
+Chapter~\ref{ch:02} left us with exactly this kind of composition. A layer of a
+neural network computes $\vect{s} = \sigma(\mat{W}\vect{x} + \vect{b})$: first
+the affine map $\vect{a} = \mat{W}\vect{x} + \vect{b}$, whose Jacobian is
+$\mat{W}$, then the elementwise nonlinearity, whose Jacobian is the diagonal
+matrix $\diag\bigl(\sigma'(a_1), \dots, \sigma'(a_m)\bigr)$
+(Example~\ref{ex:ch02-layer}). By Theorem~\ref{thm:ch03-chain},
+\[
+  \mat{J}_{\vect{s}}(\vect{x}) = \diag\bigl(\sigma'(\vect{a})\bigr)\,\mat{W},
+\]
+where $\sigma'(\vect{a})$ means $\sigma'$ applied to each entry of $\vect{a}$.
+Multiplying by a diagonal matrix on the left scales the rows, so row $i$ of
+$\mat{W}$ gets multiplied by $\sigma'(a_i)$. For instance, with
+\[
+  \mat{W} = \begin{pmatrix} 2 & 0 \\ 1 & -1 \\ -0.5 & 0.5 \end{pmatrix},\quad
+  \vect{x} = \begin{pmatrix} 1 \\ 2 \end{pmatrix},\quad \vect{b} = \vect{0},
+  \qquad
+  \vect{a} = \begin{pmatrix} 2 \\ -1 \\ 0.5 \end{pmatrix},
+\]
+and the ReLU, whose slope is $1$ for positive inputs and $0$ for negative ones,
+the Jacobian is $\diag(1, 0, 1)\,\mat{W}$: the matrix $\mat{W}$ with its second
+row wiped out. The inactive unit blocks every route that passes through it.
+
+\begin{pitfall}
+The most common chain-rule slip is evaluating the outer derivative at the wrong
+place. In $\bigl(g(f(x))\bigr)' = g'(f(x))\,f'(x)$, the factor $g'$ is
+evaluated at $f(x)$, the value $g$ actually receives, not at $x$. For
+$\sin(x^2)$ the derivative is $\cos(x^2)\cdot 2x$, not $\cos(x)\cdot 2x$.
+In Example~\ref{ex:ch03-twomaps}, evaluating $\mat{J}_{\vect{g}}$ at
+$\vect{x} = (1, 2)$ instead of $\vect{u} = (-1, 2)$ would give a wrong
+answer. The fix is a habit: always compute the forward values first, then
+evaluate each local derivative at the input its function really received. As
+we'll see, software does exactly this.
+\end{pitfall}
+
+\subsection{Long chains}
+
+A deep network is a composition of many layers, so its Jacobian is a product
+of many Jacobians, $\mat{J}_L \cdots \mat{J}_2\mat{J}_1$. Products of many
+factors are temperamental. Multiply fifty numbers that are each about $0.8$
+and you get about $10^{-5}$; fifty that are each about $1.2$ give about
+$10^4$. Matrices behave the same way, as Figure~\ref{fig:ch03-long-chain}
+shows by simulation: depending on the typical scale of each Jacobian, the
+product either dies away or blows up exponentially with depth. When the
+product dies, a network's early layers receive almost no learning signal; when
+it blows up, training becomes unstable. These are the \emph{vanishing} and
+\emph{exploding gradient} problems, and taming them (with careful
+initialisation, better nonlinearities, normalisation and residual connections)
+is a story for \seevol{5}{Chapters 5 and~7}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch03_long_chain.pdf}
+  \caption{Products of many Jacobians vanish or explode. Each thin line starts
+  from a random unit row vector $\vect{u}\T$ and multiplies it by one random
+  $64\times64$ matrix after another (entries drawn from a Gaussian with standard deviation $s/8$, so that $s$ sets the
+  typical stretch); thick lines are the medians of 12 runs. These are
+  synthetic stand-ins for the Jacobians of linear layers. Notice the straight
+  lines on the log scale: the length changes by roughly the same factor
+  $s$ per layer, so after $60$ layers it has changed by about $s^{60}$.}
+  \label{fig:ch03-long-chain}
+\end{figure}
+
+\begin{keyidea}
+The derivative of a composition is the product of the derivatives of its
+pieces, each evaluated where that piece receives its input:
+$\mat{J}_{\vect{g}\circ\vect{f}}(\vect{x}) = \mat{J}_{\vect{g}}(\vect{f}(\vect{x}))\,
+\mat{J}_{\vect{f}}(\vect{x})$. Entry by entry, that says: multiply along each
+path from input to output, then add over paths.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Computational graphs}\label{sec:ch03-graphs}
+
+A real model isn't written as one tidy composition $\vect{g}\circ\vect{f}$. It's
+a program: thousands or billions of elementary operations (additions,
+multiplications, exponentials, matrix products), whose results are fed into
+later operations, sometimes into several of them at once. To apply the chain
+rule to a program, we need a picture of how its values flow. That picture is
+the computational graph.
+
+\subsection{From formula to graph}
+
+Here is a small function that will be our companion for the next three
+sections:\sidenote{This little function is a standard teaching example in the
+automatic-differentiation literature. It's small enough to do by hand but has
+everything that matters: a variable used twice, and branches that merge.}
+\begin{equation}\label{eq:ch03-running}
+  f(x_1, x_2) = \ln x_1 + x_1x_2 - \sin x_2 .
+\end{equation}
+A computer evaluates it one elementary step at a time, giving each
+intermediate result a name. At $(x_1, x_2) = (2, 5)$:
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+step & operation & value at $(2, 5)$ \\
+\midrule
+$v_1$ & $\ln x_1$       & $0.69315$ \\
+$v_2$ & $x_1 \times x_2$ & $10$ \\
+$v_3$ & $\sin x_2$      & $-0.95892$ \\
+$v_4$ & $v_1 + v_2$     & $10.69315$ \\
+$v_5$ & $v_4 - v_3$     & $11.65207 = f$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent
+(Angles are in radians, so $\sin 5$ is negative: $5$ radians is a little
+past $1.5\pi$.) This list is called an \emph{evaluation trace}. Draw each step
+as a node and connect each node to the nodes whose values it uses, and you get
+Figure~\ref{fig:ch03-graph}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  op/.style={circle, draw=accent, fill=accent!8, thick, minimum size=9mm, inner sep=0pt},
+  inp/.style={rectangle, rounded corners=2pt, draw=black!50, fill=white, minimum size=7mm},
+  ed/.style={-{Stealth[length=2.2mm]}, thick, black!55},
+  der/.style={font=\scriptsize, fill=white, inner sep=1.2pt, text=black!75},
+  valn/.style={font=\footnotesize, text=lmblue!85!black}]
+  \node[inp] (x1) at (0, 1.25) {$x_1$};
+  \node[inp] (x2) at (0,-1.25) {$x_2$};
+  \node[op] (v1) at (3.0, 2.1) {$\ln$};
+  \node[op] (v2) at (3.0, 0) {$\times$};
+  \node[op] (v3) at (3.0,-2.1) {$\sin$};
+  \node[op] (v4) at (6.0, 1.05) {$+$};
+  \node[op] (v5) at (9.0, 0) {$-$};
+  \node (f) at (10.6, 0) {$f$};
+  \node[valn, left=2pt of x1] {$2$};
+  \node[valn, left=2pt of x2] {$5$};
+  \node[valn, above=1pt of v1] {$v_1 = 0.693$};
+  \node[valn, above=1pt of v2, xshift=4mm] {$v_2 = 10$};
+  \node[valn, below=1pt of v3] {$v_3 = -0.959$};
+  \node[valn, above=1pt of v4] {$v_4 = 10.693$};
+  \node[valn, above=1pt of v5] {$v_5 = 11.652$};
+  \draw[ed] (x1) -- node[der, pos=0.5] {$\tfrac{1}{x_1} = 0.5$} (v1);
+  \draw[ed] (x1) -- node[der, pos=0.42] {$x_2 = 5$} (v2);
+  \draw[ed] (x2) -- node[der, pos=0.42] {$x_1 = 2$} (v2);
+  \draw[ed] (x2) -- node[der, pos=0.5] {$\cos x_2 = 0.284$} (v3);
+  \draw[ed] (v1) -- node[der] {$1$} (v4);
+  \draw[ed] (v2) -- node[der] {$1$} (v4);
+  \draw[ed] (v4) -- node[der] {$1$} (v5);
+  \draw[ed] (v3) -- node[der] {$-1$} (v5);
+  \draw[ed] (v5) -- (f);
+\end{tikzpicture}
+\caption{The computational graph of $f(x_1, x_2) = \ln x_1 + x_1x_2 - \sin x_2$.
+Values flow left to right; each node's value at $(2, 5)$ is in blue. Each edge
+carries a \emph{local derivative} (grey label): the partial derivative of the
+node it enters with respect to the node it leaves, here evaluated at $(2, 5)$.
+Notice that $x_1$ and $x_2$ each feed two nodes.}
+\label{fig:ch03-graph}
+\end{figure}
+
+\begin{definition}{Computational graph}{ch03-graph}
+A \emph{computational graph} is a directed graph without cycles. Its source
+nodes are the inputs; every other node $v$ holds the result of an elementary
+operation applied to the values of its \emph{parents}, the nodes with edges
+into $v$. A node's \emph{children} are the nodes it feeds. Evaluating the
+nodes in an order where every parent comes before its children (a
+\emph{topological order}) computes the function.
+\end{definition}
+
+``Elementary'' just means an operation whose partial derivatives we know in
+closed form: $+$, $\times$, $\ln$, $\sin$, $\exp$, and, in practice, bigger
+blocks like a matrix product or a whole softmax. ``Without cycles'' means no
+value depends on itself, so there is always a valid order in which to evaluate
+the nodes. (A recurrent network looks like it has a cycle, but unrolling it
+over time removes it, as \seevol{7}{Chapter 3} will show.)
+
+\subsection{Local derivatives on the edges}
+
+Now label every edge with a number: the partial derivative of the child with
+respect to that parent, holding the child's other parents fixed. These are the
+derivatives of single elementary operations, so they're easy. For $v_2 =
+x_1x_2$, the edge from $x_1$ gets $\partial v_2/\partial x_1 = x_2 = 5$ and
+the edge from $x_2$ gets $\partial v_2/\partial x_2 = x_1 = 2$. For $v_5 = v_4
+- v_3$ the two edges get $+1$ and $-1$. All the labels are in
+Figure~\ref{fig:ch03-graph}. Notice that they depend on the \emph{values} at
+the nodes: the label $x_2 = 5$ on the edge out of $x_1$ is only known once the
+forward computation has happened. That detail will matter later.
+
+\subsection{The chain rule on a graph}
+
+How does $f$ respond to a nudge in $x_1$? Equation~\eqref{eq:ch03-paths}, applied
+node by node, gives the answer in words: find every directed path from $x_1$ to
+the output, multiply the edge labels along each path, and add up the
+products. In our graph there are two paths out of $x_1$:
+\[
+  x_1 \to v_1 \to v_4 \to v_5: \quad 0.5 \times 1 \times 1 = 0.5,
+  \qquad
+  x_1 \to v_2 \to v_4 \to v_5: \quad 5 \times 1 \times 1 = 5,
+\]
+so $\partial f/\partial x_1 = 5.5$. From $x_2$ there are also two:
+\[
+  x_2 \to v_2 \to v_4 \to v_5: \quad 2 \times 1 \times 1 = 2,
+  \qquad
+  x_2 \to v_3 \to v_5: \quad 0.28366 \times (-1) = -0.28366,
+\]
+so $\partial f/\partial x_2 = 1.71634$. Check against the formula: $\partial
+f/\partial x_1 = 1/x_1 + x_2 = 0.5 + 5 = 5.5$ and $\partial f/\partial x_2 =
+x_1 - \cos x_2 = 2 - 0.28366 = 1.71634$. \checkmark
+
+Why is this legitimate? Each node is a function of its parents, so the
+multivariable chain rule says the sensitivity of anything downstream to a node
+is the sum, over that node's children, of (edge label)~$\times$~(sensitivity
+of the downstream thing to the child). Unfold that recursion all the way to the
+output and you get exactly the sum over paths of products along paths.
+
+\subsection{Too many paths}
+
+Summing over paths is correct, but as an algorithm it's a disaster. Look at
+the chain of ``diamonds'' in Figure~\ref{fig:ch03-diamond}, where each stage
+splits a value into two branches and merges them again (as happens whenever a
+quantity is used twice, like $x_1$ above). Every diamond doubles the number of
+paths, so $L$ diamonds have $2^L$ paths. A computation with $100$ such stages,
+modest by deep-learning standards, would have $2^{100} \approx 1.3\times10^{30}$
+paths; listing them at a billion per second would take about forty trillion
+years.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  var/.style={circle, draw=black!50, fill=white, minimum size=7mm, inner sep=0pt},
+  mid/.style={circle, draw=accent, fill=accent!8, minimum size=4.5mm, inner sep=0pt},
+  ed/.style={-{Stealth[length=2mm]}, thick, black!50},
+  lab/.style={font=\scriptsize, inner sep=1pt}]
+  \foreach \i in {0,1,2,3} {
+    \node[var] (x\i) at (3.0*\i, 0) {$x_\i$};
+  }
+  \foreach \i/\j in {0/1, 1/2, 2/3} {
+    \node[mid] (p\j) at (3.0*\i + 1.5, 0.8) {};
+    \node[mid] (q\j) at (3.0*\i + 1.5, -0.8) {};
+    \draw[ed, lmblue] (x\i) -- (p\j);
+    \draw[ed, lmblue] (p\j) -- (x\j);
+    \draw[ed, lmcoral] (x\i) -- (q\j);
+    \draw[ed, lmcoral] (q\j) -- (x\j);
+    \node[lab, text=lmblue!85!black, above=1pt of p\j] {$\alpha_\j$};
+    \node[lab, text=lmcoral!85!black, below=1pt of q\j] {$\beta_\j$};
+  }
+\end{tikzpicture}
+\caption{Why we never enumerate paths. Each diamond offers an upper route
+(product of its two edge labels $\alpha_k$) and a lower route ($\beta_k$).
+Three diamonds give $2^3 = 8$ paths from $x_0$ to $x_3$, and $L$ diamonds give
+$2^L$. But the sum of the $2^L$ path products factors as
+$(\alpha_1 + \beta_1)(\alpha_2 + \beta_2)\cdots(\alpha_L + \beta_L)$, which takes
+only about $2L$ operations to compute.}
+\label{fig:ch03-diamond}
+\end{figure}
+
+The way out is the distributive law. With three diamonds, the eight path
+products are $\alpha_1\alpha_2\alpha_3 + \alpha_1\alpha_2\beta_3 +
+\alpha_1\beta_2\alpha_3 + \dots + \beta_1\beta_2\beta_3$, and that sum is
+exactly what you get by expanding $(\alpha_1 + \beta_1)(\alpha_2 +
+\beta_2)(\alpha_3 + \beta_3)$. The factored form adds the two routes through
+each diamond first, then multiplies the stage totals. Shared sub-paths are
+computed once and reused instead of being recomputed inside every path that
+contains them.
+
+There are two natural ways to carry out that sharing. We can start at the
+inputs and accumulate derivatives as we move \emph{forward} through the graph,
+computing $(\alpha_1 + \beta_1)$, then multiplying in $(\alpha_2 + \beta_2)$,
+and so on. Or we can start at the output and accumulate as we move
+\emph{backward}, computing $(\alpha_3 + \beta_3)$ first. For this chain the two
+cost the same. For the graphs of machine learning they don't, and the
+difference is the rest of this chapter.
+
+\begin{keyidea}
+A computational graph turns differentiation into bookkeeping. Label each edge
+with the local derivative of a single operation; then any derivative of the
+output is a sum, over paths, of products of labels. We never list the paths:
+we factor the sum by sweeping through the graph once, either forward from the
+inputs or backward from the output.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Forward mode: pushing nudges through the graph}\label{sec:ch03-forward}
+
+\subsection{Tangents ride along}
+
+The forward strategy answers the question \emph{``if I nudge one input, how
+does everything downstream move?''} Pick an input, say $x_1$. For every node
+$v$ we'll compute, alongside its value, its \emph{tangent}
+\[
+  \dot{v} = \frac{\partial v}{\partial x_1},
+\]
+the rate at which $v$ changes as $x_1$ is nudged.\sidenote{The dot here is not
+Newton's time derivative from Chapter~\ref{ch:01}; it's the
+automatic-differentiation community's standard name for ``derivative with
+respect to whichever input we chose''.} The inputs get the starting values, or
+\emph{seed}, $\dot{x}_1 = 1$ (an input moves at unit rate with itself) and
+$\dot{x}_2 = 0$ (we're holding $x_2$ fixed). After that, each node's tangent
+comes from its parents' tangents by the chain rule with routes:
+\begin{equation}\label{eq:ch03-tangent}
+  \dot{v} = \sum_{p\,\in\,\text{parents}(v)} \frac{\partial v}{\partial p}\,\dot{p} .
+\end{equation}
+This is Equation~\eqref{eq:ch03-path} again, with $x_1$ playing the role of
+time: $v$ depends on $x_1$ through each of its parents, and the routes add.
+Since a node's parents are always processed before it, every tangent we need is
+ready when we need it. We simply run the evaluation trace with an extra column.
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+node & value & tangent rule & tangent ($\dot{x}_1 = 1,\ \dot{x}_2 = 0$) \\
+\midrule
+$v_1 = \ln x_1$    & $0.69315$  & $\dot{v}_1 = \dot{x}_1 / x_1$                  & $0.5$ \\
+$v_2 = x_1x_2$     & $10$       & $\dot{v}_2 = \dot{x}_1 x_2 + x_1\dot{x}_2$     & $5$ \\
+$v_3 = \sin x_2$   & $-0.95892$ & $\dot{v}_3 = \cos(x_2)\,\dot{x}_2$             & $0$ \\
+$v_4 = v_1 + v_2$  & $10.69315$ & $\dot{v}_4 = \dot{v}_1 + \dot{v}_2$            & $5.5$ \\
+$v_5 = v_4 - v_3$  & $11.65207$ & $\dot{v}_5 = \dot{v}_4 - \dot{v}_3$            & $5.5$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent
+The final tangent is $\dot{v}_5 = \partial f/\partial x_1 = 5.5$, as before.
+Figure~\ref{fig:ch03-forward} shows the same sweep on the graph: the
+tangents ride along with the values, left to right.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  op/.style={circle, draw=accent, fill=accent!8, thick, minimum size=9mm, inner sep=0pt},
+  inp/.style={rectangle, rounded corners=2pt, draw=black!50, fill=white, minimum size=7mm},
+  ed/.style={-{Stealth[length=2.2mm]}, very thick, lmblue!70},
+  der/.style={font=\scriptsize, fill=white, inner sep=1.2pt, text=black!60},
+  tan/.style={font=\footnotesize, text=lmblue!85!black}]
+  \node[inp] (x1) at (0, 1.25) {$x_1$};
+  \node[inp] (x2) at (0,-1.25) {$x_2$};
+  \node[op] (v1) at (3.0, 2.1) {$\ln$};
+  \node[op] (v2) at (3.0, 0) {$\times$};
+  \node[op] (v3) at (3.0,-2.1) {$\sin$};
+  \node[op] (v4) at (6.0, 1.05) {$+$};
+  \node[op] (v5) at (9.0, 0) {$-$};
+  \node (f) at (10.8, 0) {$\dfrac{\partial f}{\partial x_1}$};
+  \node[tan, left=2pt of x1] {$\dot{x}_1 = 1$};
+  \node[tan, left=2pt of x2] {$\dot{x}_2 = 0$};
+  \node[tan, above=1pt of v1] {$\dot{v}_1 = 0.5$};
+  \node[tan, above=1pt of v2, xshift=4mm] {$\dot{v}_2 = 5$};
+  \node[tan, below=1pt of v3] {$\dot{v}_3 = 0$};
+  \node[tan, above=1pt of v4] {$\dot{v}_4 = 5.5$};
+  \node[tan, above=1pt of v5] {$\dot{v}_5 = 5.5$};
+  \draw[ed] (x1) -- node[der] {$\times 0.5$} (v1);
+  \draw[ed] (x1) -- node[der, pos=0.42] {$\times 5$} (v2);
+  \draw[ed] (x2) -- node[der, pos=0.42] {$\times 2$} (v2);
+  \draw[ed] (x2) -- node[der] {$\times 0.284$} (v3);
+  \draw[ed] (v1) -- node[der] {$\times 1$} (v4);
+  \draw[ed] (v2) -- node[der] {$\times 1$} (v4);
+  \draw[ed] (v4) -- node[der] {$\times 1$} (v5);
+  \draw[ed] (v3) -- node[der] {$\times(-1)$} (v5);
+  \draw[ed] (v5) -- (f);
+\end{tikzpicture}
+\caption{Forward mode on the running example, seeded to find $\partial
+f/\partial x_1$. Each node's tangent (blue) is the sum, over incoming edges, of
+the parent's tangent times the edge's local derivative. Notice that the seed
+$\dot{x}_2 = 0$ silences the whole lower branch. One sweep yields the
+derivative with respect to one input; finding $\partial f/\partial x_2$ needs a
+second sweep with seed $(\dot{x}_1, \dot{x}_2) = (0, 1)$.}
+\label{fig:ch03-forward}
+\end{figure}
+
+To get $\partial f/\partial x_2$ we run the sweep again with the seed
+$(\dot{x}_1, \dot{x}_2) = (0, 1)$. The tangents are then $\dot{v}_1 = 0$,
+$\dot{v}_2 = x_1 = 2$, $\dot{v}_3 = \cos 5 = 0.28366$, $\dot{v}_4 = 2$ and
+$\dot{v}_5 = 2 - 0.28366 = 1.71634$. One sweep per input.
+
+\subsection{Dual numbers: forward mode in twenty lines}
+
+Forward mode is so mechanical that a programming language can do it for you,
+using a lovely algebraic trick. Invent a symbol $\varepsilon$ with the single
+rule $\varepsilon^2 = 0$ (but $\varepsilon \neq 0$), and work with \emph{dual
+numbers} $a + \dot{a}\,\varepsilon$. Add them the obvious way. Multiply them
+and watch what happens:
+\[
+  (a + \dot{a}\,\varepsilon)(b + \dot{b}\,\varepsilon)
+  = ab + (\dot{a}\,b + a\,\dot{b})\,\varepsilon + \dot{a}\dot{b}\,\varepsilon^2
+  = ab + (\dot{a}\,b + a\,\dot{b})\,\varepsilon .
+\]
+The $\varepsilon$ part of the product is the product rule. The rule
+$\varepsilon^2 = 0$ is the algebraic version of ``squares of tiny things are
+negligible'', made exact. For any differentiable function we define $g(a +
+\dot{a}\,\varepsilon) = g(a) + g'(a)\,\dot{a}\,\varepsilon$, which is the
+linearisation with nothing left over. So if you evaluate any program on dual
+numbers, the real parts compute the values and the $\varepsilon$ parts compute
+the tangents. In Python:
+
+\begin{lstlisting}
+import math
+
+class Dual:
+    """A number a + b*eps with eps**2 = 0: value a, tangent b."""
+    def __init__(self, val, dot=0.0):
+        self.val, self.dot = val, dot
+    def __add__(self, o):
+        return Dual(self.val + o.val, self.dot + o.dot)
+    def __sub__(self, o):
+        return Dual(self.val - o.val, self.dot - o.dot)
+    def __mul__(self, o):                     # product rule
+        return Dual(self.val * o.val,
+                    self.dot * o.val + self.val * o.dot)
+
+def log(u): return Dual(math.log(u.val), u.dot / u.val)
+def sin(u): return Dual(math.sin(u.val), math.cos(u.val) * u.dot)
+
+def f(x1, x2):                                # ordinary-looking code
+    return log(x1) + x1 * x2 - sin(x2)
+
+print(f(Dual(2.0, 1.0), Dual(5.0, 0.0)).dot)  # df/dx1: 5.5
+print(f(Dual(2.0, 0.0), Dual(5.0, 1.0)).dot)  # df/dx2: 1.7163378...
+\end{lstlisting}
+
+The function \texttt{f} looks like ordinary code; nothing in it mentions
+derivatives. Yet the seeds \texttt{Dual(2.0, 1.0)} and \texttt{Dual(5.0, 0.0)}
+make it return $\partial f/\partial x_1$, and the evaluation order of Python
+itself carries out the forward sweep. Dual numbers were studied by the
+mathematician William Kingdon Clifford in the 1870s, long before anyone
+wanted to differentiate a computer program.
+
+\subsection{What forward mode computes, and what it costs}
+
+Step back to the Jacobian picture. Suppose the graph computes
+$\vect{f}:\R^n\to\R^m$ as a chain $\vect{f} = \vect{f}_L\circ\dots\circ\vect{f}_1$,
+and seed the inputs with any vector $\vect{v} \in \R^n$ instead of a single
+$1$. The tangent of the first intermediate layer is $\mat{J}_1\vect{v}$, the
+next is $\mat{J}_2(\mat{J}_1\vect{v})$, and so on. Forward mode evaluates
+\begin{equation}\label{eq:ch03-jvp}
+  \mat{J}_{\vect{f}}\,\vect{v} = \mat{J}_L\Bigl(\cdots\bigl(\mat{J}_2(\mat{J}_1\vect{v})\bigr)\cdots\Bigr),
+\end{equation}
+bracketing the chain-rule product from the \emph{right}, so that every step is a
+matrix times a vector. The result is called a \emph{Jacobian--vector product}
+(JVP): the directional derivative of every output at once, in the direction
+$\vect{v}$. Crucially, no Jacobian is ever formed as a matrix. Each node just
+applies its local rule, such as $\dot{v}_2 = \dot{x}_1x_2 + x_1\dot{x}_2$,
+which costs a few arithmetic operations, about as much as computing the node's
+value. So one forward-mode sweep costs a small constant multiple of one
+evaluation of $\vect{f}$.
+
+What it can't do is get more than one direction per sweep. Seeding with the
+basis vector $\vect{e}_j$ produces $\mat{J}_{\vect{f}}\vect{e}_j$, column $j$
+of the Jacobian. A full Jacobian, or a full gradient, needs one sweep per
+input: $n$ sweeps. That's perfect when there are few inputs and many outputs
+(how does an entire simulated trajectory respond to one physical constant?)
+and hopeless when there are many inputs and one output, which is precisely the
+situation of a loss and its parameters.
+
+% ------------------------------------------------------------
+\section{Reverse mode: pulling blame back from the output}\label{sec:ch03-reverse}
+
+\subsection{Adjoints flow backwards}
+
+The reverse strategy turns the question around: \emph{``this output: how
+sensitive is it to each thing upstream?''} For every node $v$ we compute its
+\emph{adjoint}
+\[
+  \bar{v} = \frac{\partial f}{\partial v},
+\]
+the rate at which the final output $f$ would change if we could reach into the
+computation and nudge $v$ directly, letting everything downstream of $v$
+recompute. The output's adjoint is $\bar{f} = 1$. Every other node's adjoint
+comes from its \emph{children}, again by the chain rule with routes: $v$
+influences $f$ only through the nodes it feeds, so
+\begin{equation}\label{eq:ch03-adjoint}
+  \bar{v} = \sum_{c\,\in\,\text{children}(v)} \bar{c}\,\frac{\partial c}{\partial v} .
+\end{equation}
+Compare with Equation~\eqref{eq:ch03-tangent}: the same local derivatives,
+but now summed over children instead of parents. A node's children all come
+after it, so we must process nodes in \emph{reverse} order, starting from the
+output. Here's the reverse sweep for our running example:
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+adjoint & rule (from children) & value \\
+\midrule
+$\bar{v}_5$ & $1$ (the output)                                         & $1$ \\
+$\bar{v}_4$ & $\bar{v}_5 \cdot \partial v_5/\partial v_4 = \bar{v}_5\cdot 1$  & $1$ \\
+$\bar{v}_3$ & $\bar{v}_5 \cdot \partial v_5/\partial v_3 = \bar{v}_5\cdot(-1)$ & $-1$ \\
+$\bar{v}_2$ & $\bar{v}_4 \cdot 1$                                       & $1$ \\
+$\bar{v}_1$ & $\bar{v}_4 \cdot 1$                                       & $1$ \\
+$\bar{x}_2$ & $\bar{v}_2\cdot x_1 + \bar{v}_3\cdot\cos x_2 = 2 - 0.28366$ & $1.71634$ \\
+$\bar{x}_1$ & $\bar{v}_1\cdot(1/x_1) + \bar{v}_2\cdot x_2 = 0.5 + 5$    & $5.5$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent
+One sweep, and \emph{both} partial derivatives fall out at the bottom.
+Figure~\ref{fig:ch03-reverse} draws it.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  op/.style={circle, draw=accent, fill=accent!8, thick, minimum size=9mm, inner sep=0pt},
+  inp/.style={rectangle, rounded corners=2pt, draw=black!50, fill=white, minimum size=7mm},
+  ed/.style={{Stealth[length=2.2mm]}-, very thick, lmcoral!75},
+  der/.style={font=\scriptsize, fill=white, inner sep=1.2pt, text=black!60},
+  adj/.style={font=\footnotesize, text=lmcoral!85!black}]
+  \node[inp] (x1) at (0, 1.25) {$x_1$};
+  \node[inp] (x2) at (0,-1.25) {$x_2$};
+  \node[op] (v1) at (3.0, 2.1) {$\ln$};
+  \node[op] (v2) at (3.0, 0) {$\times$};
+  \node[op] (v3) at (3.0,-2.1) {$\sin$};
+  \node[op] (v4) at (6.0, 1.05) {$+$};
+  \node[op] (v5) at (9.0, 0) {$-$};
+  \node (f) at (10.6, 0) {$\bar{f} = 1$};
+  \node[adj, left=2pt of x1, align=right] {$\bar{x}_1 = 0.5 + 5$\\$= 5.5$};
+  \node[adj, left=2pt of x2, align=right] {$\bar{x}_2 = 2 - 0.284$\\$= 1.716$};
+  \node[adj, above=1pt of v1] {$\bar{v}_1 = 1$};
+  \node[adj, above=1pt of v2, xshift=4mm] {$\bar{v}_2 = 1$};
+  \node[adj, below=1pt of v3] {$\bar{v}_3 = -1$};
+  \node[adj, above=1pt of v4] {$\bar{v}_4 = 1$};
+  \node[adj, above=1pt of v5] {$\bar{v}_5 = 1$};
+  \draw[ed] (x1) -- node[der] {$\times 0.5$} (v1);
+  \draw[ed] (x1) -- node[der, pos=0.42] {$\times 5$} (v2);
+  \draw[ed] (x2) -- node[der, pos=0.42] {$\times 2$} (v2);
+  \draw[ed] (x2) -- node[der] {$\times 0.284$} (v3);
+  \draw[ed] (v1) -- node[der] {$\times 1$} (v4);
+  \draw[ed] (v2) -- node[der] {$\times 1$} (v4);
+  \draw[ed] (v4) -- node[der] {$\times 1$} (v5);
+  \draw[ed] (v3) -- node[der] {$\times(-1)$} (v5);
+  \draw[ed] (v5) -- (f);
+\end{tikzpicture}
+\caption{Reverse mode on the running example. Starting from $\bar{f} = 1$ at
+the output, adjoints (coral) flow right to left: each node's adjoint is the
+sum, over outgoing edges, of the child's adjoint times the edge's local
+derivative. Notice the two places where two contributions meet ($x_1$ and
+$x_2$, which each fed two nodes): their contributions add. One sweep yields the
+derivative of $f$ with respect to every input.}
+\label{fig:ch03-reverse}
+\end{figure}
+
+Written as code, the reverse sweep is a forward pass that remembers what it
+computed, followed by the adjoint rules in reverse order:
+
+\begin{lstlisting}
+import math
+x1, x2 = 2.0, 5.0
+# Forward sweep: compute, and remember, every intermediate value.
+v1 = math.log(x1)
+v2 = x1 * x2
+v3 = math.sin(x2)
+v4 = v1 + v2
+v5 = v4 - v3                      # f = 11.652...
+# Reverse sweep: adjoints, from the output back to the inputs.
+v5_bar = 1.0
+v4_bar = v5_bar * 1.0             # v5 = v4 - v3
+v3_bar = v5_bar * (-1.0)
+v1_bar = v4_bar * 1.0             # v4 = v1 + v2
+v2_bar = v4_bar * 1.0
+x2_bar = v3_bar * math.cos(x2)    # v3 = sin(x2)
+x1_bar = v2_bar * x2              # v2 = x1 * x2 ...
+x2_bar += v2_bar * x1             # ... x2 has two children: accumulate
+x1_bar += v1_bar / x1             # v1 = log(x1): x1's second child
+print(x1_bar, x2_bar)             # 5.5 1.7163378...
+\end{lstlisting}
+
+\noindent
+The two \texttt{+=} lines are where the routes add.\gotchanote{Overwriting
+(\texttt{=}) instead of accumulating (\texttt{+=}) at a node with several
+children is the classic bug in hand-written backward passes.} The general
+engine that writes such code for you, for any program, is built in
+\seevol{5}{Chapter 4}.
+
+\begin{intuition}
+Think of forward mode as a \emph{ripple}: drop a pebble at one input and
+follow how the disturbance spreads through everything downstream. One ripple
+tells you how every output responds to that one input.
+
+Think of reverse mode as an \emph{inquiry into blame}: start from one output
+and ask, of each node feeding it, ``how much of a change here would have
+changed the result?'', then pass the question further upstream, splitting and
+merging the blame along the way. One inquiry tells you how that one output
+depends on every input. A loss has one output and millions of inputs, so it
+wants an inquiry, not a million ripples.
+\end{intuition}
+
+\subsection{Where the parentheses go}
+
+In Jacobian language, seed the output side with a row vector $\vect{u}\T$
+(for a scalar output, simply the number $1$). The adjoints of the last
+intermediate layer are $\vect{u}\T\mat{J}_L$, the next are
+$(\vect{u}\T\mat{J}_L)\mat{J}_{L-1}$, and so on. Reverse mode evaluates
+\begin{equation}\label{eq:ch03-vjp}
+  \vect{u}\T\mat{J}_{\vect{f}} = \Bigl(\cdots\bigl((\vect{u}\T\mat{J}_L)\mat{J}_{L-1}\bigr)\cdots\Bigr)\mat{J}_1,
+\end{equation}
+bracketing the same product from the \emph{left}, so that every step is a row
+vector times a matrix. The result is a \emph{vector--Jacobian product} (VJP).
+For a scalar function $f:\R^n\to\R$, the Jacobian is the single row
+$\nabla f\T$, and with $\vect{u} = 1$ one VJP is the \emph{entire gradient}.
+
+\begin{whybox}{If $(\mat{A}\mat{B})\mat{C} = \mat{A}(\mat{B}\mat{C})$, how can the order possibly matter?}
+Associativity promises the same \emph{answer}, not the same \emph{effort}.
+Multiplying a $p\times q$ matrix by a $q\times r$ matrix takes $pqr$
+multiplications: each of the $pr$ entries of the result is a dot product of
+length $q$.
+
+Take a scalar loss of $n = 1000$ inputs computed through two layers of
+width $1000$. Its Jacobian is a product $\mat{J}_3\mat{J}_2\mat{J}_1$ with
+shapes $1\times1000$, $1000\times1000$ and $1000\times1000$.
+\begin{itemize}
+  \item Reverse, from the left: $\vect{u}\T\mat{J}_3$ is free ($\vect{u} = 1$);
+        $(\mat{J}_3\mat{J}_2)$ costs $1\cdot1000\cdot1000 = 10^6$, giving a
+        $1\times1000$ row; multiplying that row by $\mat{J}_1$ costs another
+        $10^6$. Total: $2\times10^6$.
+  \item Forward, from the right: $(\mat{J}_2\mat{J}_1)$ is a $1000\times1000$
+        times $1000\times1000$ product costing $10^9$; then $\mat{J}_3$ times
+        the result costs $10^6$. Total: about $10^9$.
+\end{itemize}
+Same gradient, five hundred times the work. The reason is visible in the
+shapes (Figure~\ref{fig:ch03-parentheses}): starting from the thin end keeps
+every intermediate result a thin row, while starting from the wide end builds
+fat matrices. (Forward mode really computes $\mat{J}_2\mat{J}_1$ one column at
+a time, as $1000$ separate JVPs, but the arithmetic is the same.)
+\end{whybox}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, x=1cm, y=1cm]
+  \def\d{1.3} \def\n{2.6} \def\t{0.16}
+  \tikzset{matm/.style={draw=accent, fill=accent!12, thick},
+           thinm/.style={draw=lmcoral, fill=lmcoral!25, thick},
+           fatm/.style={draw=lmblue, fill=lmblue!20, thick},
+           stp/.style={-{Stealth[length=2mm]}, thick, black!60}}
+  % the chain
+  \node[anchor=west, font=\small\bfseries, text=black!70] at (-0.2, 1.25) {the chain};
+  \draw[matm] (0,-\t/2) rectangle (\d, \t/2);
+  \node[below=6pt] at (\d/2, -\d/2) {$\mat{J}_3$: $1\times d$};
+  \draw[matm] (1.6,-\d/2) rectangle (1.6+\d, \d/2);
+  \node[below=6pt] at (1.6+\d/2, -\d/2) {$\mat{J}_2$: $d\times d$};
+  \draw[matm] (3.2,-\d/2) rectangle (3.2+\n, \d/2);
+  \node[below=6pt] at (3.2+\n/2, -\d/2) {$\mat{J}_1$: $d\times n$};
+  % reverse
+  \begin{scope}[shift={(0,-2.9)}]
+    \node[anchor=west, font=\small\bfseries, text=lmcoral!85!black] at (-0.2, 0.75) {reverse mode: start at the thin end};
+    \draw[thinm] (0,-\t/2) rectangle (\d, \t/2);
+    \node[below=3pt] at (\d/2, -\t/2) {$\mat{J}_3\mat{J}_2$: $1\times d$};
+    \draw[stp] (\d+0.15, 0) -- node[above] {cost $d\,n$} (\d+1.45, 0);
+    \draw[thinm] (\d+1.6,-\t/2) rectangle (\d+1.6+\n, \t/2);
+    \node[below=3pt] at (\d+1.6+\n/2, -\t/2) {$\nabla f\T$: $1\times n$};
+    \node[anchor=west, text=lmcoral!85!black] at (\d+1.8+\n, 0) {total $d^2 + dn$};
+  \end{scope}
+  % forward
+  \begin{scope}[shift={(0,-5.1)}]
+    \node[anchor=west, font=\small\bfseries, text=lmblue!85!black] at (-0.2, 1.05) {forward mode: start at the wide end};
+    \draw[fatm] (0,-\d/2) rectangle (\n, \d/2);
+    \node[below=3pt] at (\n/2, -\d/2) {$\mat{J}_2\mat{J}_1$: $d\times n$};
+    \draw[stp] (\n+0.15, 0) -- node[above] {cost $d\,n$} (\n+1.45, 0);
+    \draw[thinm, draw=lmblue, fill=lmblue!20] (\n+1.6,-\t/2) rectangle (\n+1.6+\n, \t/2);
+    \node[below=3pt] at (\n+1.6+\n/2, -\t/2) {$\nabla f\T$: $1\times n$};
+    \node[anchor=west, text=lmblue!85!black] at (2*\n+1.8, 0) {total $d^2n + dn$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two ways to parenthesise the same chain $\mat{J}_3\mat{J}_2\mat{J}_1$
+for a scalar function of $n$ inputs computed through a layer of width $d$.
+Reverse mode first forms the thin row $\mat{J}_3\mat{J}_2$ (cost $d^2$), and
+every intermediate stays one row tall. Forward mode first forms the fat block
+$\mat{J}_2\mat{J}_1$ (cost $d^2n$). Notice that the final step costs the same
+in both; all the difference is in the size of what is carried along.}
+\label{fig:ch03-parentheses}
+\end{figure}
+
+The general pattern follows directly. For $\vect{f}:\R^n\to\R^m$, a full
+Jacobian costs about $n$ forward sweeps (one per column) or about $m$ reverse
+sweeps (one per row). Forward mode wins when $n \ll m$; reverse mode wins when
+$m \ll n$. Training a model is the extreme case of the second: one scalar loss
+($m = 1$), millions or billions of parameters ($n$ huge). Figure~\ref{fig:ch03-cost}
+shows the difference measured on a real (small) network: the costs of
+central differences and of forward mode both grow in proportion to $n$, while
+reverse mode stays at about two evaluations no matter how many inputs there
+are.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch03_cost.pdf}
+  \caption{The cost of a full gradient, measured. A network with $n$ inputs
+  and two hidden layers of $256$ tanh units was differentiated with respect to
+  its inputs by central differences, by forward mode ($n$ JVPs) and by reverse
+  mode (one VJP), all written in NumPy and timed on one CPU core. Times are
+  divided by the time of one plain evaluation. Notice that both lines in the
+  upper group have slope $1$ on these log--log axes (cost proportional to
+  $n$), while reverse mode is flat. Absolute timings vary between machines;
+  the slopes don't.}
+  \label{fig:ch03-cost}
+\end{figure}
+
+Why ``about two'' or ``about three''? Look at one linear layer, $\vect{a} =
+\mat{W}\vect{x}$ with $\mat{W} \in \R^{m\times n}$. Its forward computation is
+one matrix--vector product, $mn$ multiplications. In the backward sweep we need
+the adjoint of the input, $\bar{\vect{x}} = \mat{W}\T\bar{\vect{a}}$, another
+$mn$ multiplications (Section~\ref{sec:ch03-matrix} derives this formula). In
+the figure we only asked for derivatives with respect to the inputs, so the
+backward sweep cost about one more forward pass: two in total. When training,
+we also need the adjoint of the weights, which Section~\ref{sec:ch03-matrix}
+shows costs another $mn$. So for a network made mostly of matrix products, the
+backward sweep costs about twice the forward sweep, and a full gradient about
+three forward passes' worth of arithmetic, \emph{whatever the number of
+parameters}. In 1983 Walter Baur and Volker Strassen proved a general version:
+for any function computed by a sequence of arithmetic operations, all the
+partial derivatives together cost at most a constant multiple of the work of
+computing the function itself. This is sometimes called the \emph{cheap
+gradient principle}.
+
+\begin{keyidea}
+Forward mode computes Jacobian--vector products, one input direction per
+sweep. Reverse mode computes vector--Jacobian products, one output per sweep.
+For a scalar loss, one reverse sweep gives the gradient with respect to every
+parameter for a small constant multiple of the cost of evaluating the loss.
+\emph{Backpropagation} is reverse mode applied to a neural network's loss.
+\end{keyidea}
+
+\subsection{The price: memory}
+
+Reverse mode is not free of charge. Its cost is paid in memory rather than
+arithmetic.
+
+\begin{whybox}{Why does reverse mode have to remember the whole forward pass?}
+Look at the local derivatives the backward sweep uses: $1/x_1$, $x_2$, $x_1$,
+$\cos x_2$. Every one of them depends on a \emph{value} from the forward
+computation. In forward mode that's no problem, because the tangent of each
+node is computed at the same moment as its value, and then both can be
+forgotten as soon as the node's children have used them.
+
+Reverse mode can't start until the forward computation has finished and
+produced $f$; only then is $\bar{f} = 1$ known. It then visits the nodes in
+the opposite order, so the first local derivative it needs belongs to the
+\emph{last} node computed, and the last one it needs belongs to the
+\emph{first}. Every intermediate value must therefore still be available when
+the backward sweep reaches it: either stored during the forward pass or
+recomputed. Memory grows with the number of nodes in the graph, which for a
+neural network means with every activation of every layer, for every example
+in the batch.
+\end{whybox}
+
+That memory bill shapes how large models are trained.
+
+\begin{inpractice}
+In PyTorch, running the forward computation records the graph as it goes
+(along with the values the backward sweep will need); calling
+\texttt{loss.backward()} then runs the reverse sweep and deposits each
+parameter's derivative in its \texttt{.grad} attribute. JAX exposes the
+building blocks directly: \texttt{jax.jvp} (forward mode),
+\texttt{jax.vjp} (reverse mode) and \texttt{jax.grad} (a VJP with seed $1$).
+For big networks the stored activations, not the parameters, often dominate
+training memory. A standard remedy, \emph{gradient checkpointing}, keeps only
+some activations and recomputes the rest during the backward sweep, buying
+memory with extra arithmetic (\seevol{12}{Chapter 4}).
+\end{inpractice}
+
+The idea of running the chain rule backwards has a surprisingly tangled
+history, because it was found several times, by people in different fields who
+mostly didn't read each other's work.
+
+\begin{history}{Who invented reverse mode? (1960s--1980s)}
+Forward-mode automatic differentiation by computer goes back at least to
+R.~E.~Wengert's 1964 paper ``A simple automatic derivative evaluation
+program'', which carried derivatives along with values step by step, much as
+our tangent table does. Around the same time, control engineers optimising
+flight paths, notably Henry Kelley and Arthur Bryson, were using closely
+related backward ``adjoint'' calculations.
+
+The reverse mode in the general form of this chapter, for an arbitrary
+sequence of elementary operations, is usually credited to Seppo Linnainmaa,
+who described it in his 1970 master's thesis at the University of Helsinki.
+He wasn't thinking about learning at all: he wanted to estimate how rounding
+errors accumulate through a long numerical computation, a question about the
+sensitivity of a final result to every intermediate step.
+
+Paul Werbos proposed using this kind of backward calculation to train
+networks in his 1974 Harvard PhD thesis. The idea reached a wide audience
+with the 1986 \emph{Nature} paper ``Learning representations by
+back-propagating errors'' by David Rumelhart, Geoffrey Hinton and Ronald
+Williams, which showed networks learning useful internal features and gave
+the method its lasting name. \seevol{5}{Chapter 1} tells that part of the
+story. Meanwhile, Baur and Strassen's 1983 theorem had shown from the
+computer-science side why the method had to be cheap.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Matrix calculus with shape discipline}\label{sec:ch03-matrix}
+
+Neural networks are written in vectors and matrices, not in scalar nodes like
+$v_1$ and $v_2$. We'd like to run the reverse sweep with whole vectors and
+matrices as the nodes, and to have a small toolkit of formulas, such as
+``the derivative of the loss with respect to a weight matrix is \dots'', that
+we can trust without grinding through indices each time.
+
+\subsection{One rule: gradients pull back through transposed Jacobians}
+
+Suppose a scalar loss $\mathcal{L}$ depends on a vector $\vect{x}\in\R^n$
+only through an intermediate vector $\vect{u} = \vect{f}(\vect{x})\in\R^k$.
+The loss as a function of $\vect{u}$ has a $1\times k$ Jacobian, the row
+$\nabla_{\vect{u}}\mathcal{L}\T$ (recall from Chapter~\ref{ch:02} that the
+Jacobian of a scalar function is its gradient laid on its side). The chain
+rule, Theorem~\ref{thm:ch03-chain}, gives the $1\times n$ Jacobian of
+$\mathcal{L}$ as a function of $\vect{x}$:
+\[
+  \nabla_{\vect{x}}\mathcal{L}\T = \nabla_{\vect{u}}\mathcal{L}\T\;\mat{J}_{\vect{f}}(\vect{x}).
+\]
+That's a VJP, exactly one step of reverse mode. Transposing both sides, and
+using $(\mat{A}\mat{B})\T = \mat{B}\T\mat{A}\T$, turns it into a statement
+about column gradients:
+\begin{equation}\label{eq:ch03-pullback}
+  \underbrace{\nabla_{\vect{x}}\mathcal{L}}_{n\times1}
+  = \underbrace{\mat{J}_{\vect{f}}(\vect{x})\T}_{n\times k}\;\underbrace{\nabla_{\vect{u}}\mathcal{L}}_{k\times 1} .
+\end{equation}
+This is the only rule we need. Every formula in the rest of the section is
+Equation~\eqref{eq:ch03-pullback} applied to a particular $\vect{f}$, plus the
+``add across routes'' rule when a variable is used more than once.
+
+\begin{whybox}{Where did the transpose come from?}
+The algebraic answer is above: reverse mode multiplies a \emph{row} vector by
+the Jacobian from the left, and to keep gradients as columns (our convention
+since Chapter~\ref{ch:02}) we transpose everything, which moves
+$\mat{J}$ to the other side as $\mat{J}\T$.
+
+The geometric answer is better. $\mat{J}$ and $\mat{J}\T$ travel in opposite
+directions (Figure~\ref{fig:ch03-pullback}). $\mat{J}$ carries a \emph{nudge}
+forwards: a step $\vect{h}$ in input space becomes the step $\mat{J}\vect{h}$
+in output space. $\mat{J}\T$ carries a \emph{gradient} backwards: it takes the
+sensitivity of the loss to the outputs and returns the sensitivity to the
+inputs. The two must agree about every nudge. The change in loss caused by
+$\vect{h}$ is, to first order,
+\[
+  \nabla_{\vect{u}}\mathcal{L}\T(\mat{J}\vect{h}) = (\mat{J}\T\nabla_{\vect{u}}\mathcal{L})\T\vect{h},
+\]
+using $\vect{a}\T(\mat{J}\vect{h}) = (\mat{J}\T\vect{a})\T\vect{h}$, the
+defining property of the transpose (\seevol{1}{Chapter 3}). The left side
+measures the effect of the nudge in output space; the right side measures it
+in input space. The transpose is precisely what makes the bookkeeping balance.
+\end{whybox}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_pullback.pdf}
+  \caption{The Jacobian pushes nudges forward; its transpose pulls gradients
+  back. (b) In output space, the loss has gradient $\nabla_{\vect{u}}\mathcal{L}$
+  (coral), and its lines of equal (linearised) loss are perpendicular to it;
+  thick lines are one unit of loss apart. (a) In input space, the same lines
+  pulled back through $\mat{J}$ are perpendicular to
+  $\mat{J}\T\nabla_{\vect{u}}\mathcal{L}$, which is therefore the gradient
+  with respect to $\vect{x}$. A nudge $\vect{h}$ (blue) and its image
+  $\mat{J}\vect{h}$ cross the same lines, so they change the loss by the same
+  amount, $1.83$. The matrix here is $\mat{J} = \bigl(\begin{smallmatrix}1.2 &
+  0.8\\-0.3 & 1.0\end{smallmatrix}\bigr)$.}
+  \label{fig:ch03-pullback}
+\end{widefigure}
+
+From now on we'll use a shorthand that is standard in the literature on
+automatic differentiation: for any quantity $\vect{u}$ in the computation,
+write $\bar{\vect{u}} = \nabla_{\vect{u}}\mathcal{L}$ for its adjoint, the
+gradient of the final loss with respect to it. Equation~\eqref{eq:ch03-pullback}
+reads $\bar{\vect{x}} = \mat{J}_{\vect{f}}\T\bar{\vect{u}}$. The
+golden rule of shapes is then simple to state: \emph{an adjoint always has the
+same shape as the thing it's the adjoint of.} The adjoint of a vector in
+$\R^n$ is in $\R^n$; the adjoint of an $m\times n$ matrix is an $m\times n$
+matrix. That's what makes gradient descent, $\bm{\theta} \leftarrow
+\bm{\theta} - \eta\,\bar{\bm{\theta}}$, typecheck.
+
+\subsection{A linear layer}
+
+The workhorse of every network is $\vect{u} = \mat{W}\vect{x} + \vect{b}$, with
+$\mat{W}\in\R^{m\times n}$, $\vect{x}\in\R^n$ and $\vect{b},\vect{u}\in\R^m$.
+Suppose the reverse sweep has already delivered $\bar{\vect{u}}\in\R^m$, the
+gradient of the loss with respect to the layer's output. We want the adjoints
+of all three inputs.
+
+\emph{The input.} As a function of $\vect{x}$, the layer's Jacobian is
+$\mat{W}$ (Example~\ref{ex:ch02-layer}), so by
+Equation~\eqref{eq:ch03-pullback}
+\begin{equation}\label{eq:ch03-xbar}
+  \bar{\vect{x}} = \mat{W}\T\bar{\vect{u}} \qquad (n\times m \text{ times } m\times 1 = n\times1).
+\end{equation}
+The forward pass multiplies by $\mat{W}$; the backward pass multiplies by
+$\mat{W}\T$.
+
+\emph{The bias.} The Jacobian of $\vect{u}$ with respect to $\vect{b}$ is the
+identity (each $u_i = \dots + b_i$), so $\bar{\vect{b}} = \bar{\vect{u}}$.
+
+\emph{The weights.} Here a new question arises, because $\mat{W}$ is a matrix.
+We'll work entry by entry. The loss depends on the single entry $W_{ij}$ only
+through $u_i = \sum_k W_{ik}x_k + b_i$; no other output contains $W_{ij}$. So
+there is just one route, and
+\[
+  \frac{\partial\mathcal{L}}{\partial W_{ij}}
+  = \frac{\partial\mathcal{L}}{\partial u_i}\,\frac{\partial u_i}{\partial W_{ij}}
+  = \bar{u}_i\,x_j .
+\]
+The matrix whose $(i,j)$ entry is $\bar{u}_i x_j$ is the outer product of the
+column $\bar{\vect{u}}$ with the row $\vect{x}\T$:
+\begin{equation}\label{eq:ch03-wbar}
+  \bar{\mat{W}} = \bar{\vect{u}}\,\vect{x}\T \qquad (m\times1 \text{ times } 1\times n = m\times n).
+\end{equation}
+
+\begin{whybox}{The input is a whole matrix. Shouldn't its Jacobian be a three-dimensional array?}
+It would be, if we built it. The Jacobian of $\vect{u}$ with respect to
+$\mat{W}$ has one entry for every pair of an output $u_i$ and a weight
+$W_{jk}$: an $m\times m\times n$ array, mostly zeros (since $\partial
+u_i/\partial W_{jk} = 0$ unless $j = i$). For a $4096\times4096$ layer that
+would be about $6.9\times10^{10}$ numbers.
+
+But reverse mode never needs a Jacobian, only its product with the incoming
+adjoint, and that product collapses to the tidy outer product above. This is
+a general lesson: think in terms of ``given $\bar{\vect{u}}$, what is the
+adjoint of each input?'', and you'll never meet anything bigger than the
+inputs themselves. If you like, flatten $\mat{W}$ into a long vector of
+length $mn$; then everything is an ordinary vector Jacobian, and
+Equation~\eqref{eq:ch03-wbar} is the VJP folded back into a matrix.
+\end{whybox}
+
+Equation~\eqref{eq:ch03-wbar} has a lovely reading, drawn in
+Figure~\ref{fig:ch03-outer}. The weight $W_{ij}$ connects input $j$ to output
+$i$, and its gradient is (blame arriving at its output)~$\times$~(signal
+arriving at its input). A weight attached to an input that was zero gets no
+gradient, because changing it would have changed nothing. A weight feeding an
+output that didn't affect the loss gets none either.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\linewidth]{ch03_outer.pdf}
+  \caption{The gradient of a weight matrix is an outer product. Each entry of
+  $\bar{\mat{W}} = \bar{\vect{u}}\,\vect{x}\T$ is the product of the blame
+  $\bar{u}_i$ on its row's output (left) and the input $x_j$ in its column
+  (top); colours run from blue (negative) to coral (positive). Notice the whole
+  column of zeros under the zero input and the whole row of zeros beside the
+  output whose blame is zero.}
+  \label{fig:ch03-outer}
+\end{figure}
+
+\subsection{Elementwise functions}
+
+Activation functions act on each entry separately: $\vect{s} =
+\sigma(\vect{a})$ means $s_i = \sigma(a_i)$. Their Jacobian is the diagonal
+matrix $\diag(\sigma'(\vect{a}))$, which is its own transpose, so
+Equation~\eqref{eq:ch03-pullback} gives $\bar{\vect{a}} =
+\diag(\sigma'(\vect{a}))\,\bar{\vect{s}}$. Multiplying a vector by a diagonal
+matrix just multiplies the entries pairwise, an operation common enough to
+have its own symbol, the \emph{elementwise} (or Hadamard) product $\odot$:
+$(\vect{p}\odot\vect{q})_i = p_iq_i$. So
+\begin{equation}\label{eq:ch03-elementwise}
+  \bar{\vect{a}} = \sigma'(\vect{a}) \odot \bar{\vect{s}} .
+\end{equation}
+Building the $m\times m$ diagonal matrix would waste $m^2 - m$ zeros; the
+elementwise product needs $m$ multiplications. Once again the VJP is cheaper
+than the Jacobian.
+
+\subsection{A small catalogue}
+
+The table below collects the backward rules you'll use most. In each row the
+forward operation produces $\vect{u}$ (or a scalar $\mathcal{L}$), the
+incoming adjoint $\bar{\vect{u}}$ is given, and the right-hand column gives
+the adjoints of the operation's inputs. The last column is the shape check.
+Every row follows from Equation~\eqref{eq:ch03-pullback} or from the
+entry-by-entry argument we used for $\bar{\mat{W}}$.
+
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+forward & backward & shapes \\
+\midrule
+$\vect{u} = \mat{W}\vect{x} + \vect{b}$ &
+  $\bar{\vect{x}} = \mat{W}\T\bar{\vect{u}}$,\;
+  $\bar{\mat{W}} = \bar{\vect{u}}\vect{x}\T$,\;
+  $\bar{\vect{b}} = \bar{\vect{u}}$ &
+  $n$;\ $m\times n$;\ $m$ \\
+$\vect{u} = \sigma(\vect{a})$ (each entry) &
+  $\bar{\vect{a}} = \sigma'(\vect{a})\odot\bar{\vect{u}}$ & $m$ \\
+$\vect{u} = \vect{p} + \vect{q}$ &
+  $\bar{\vect{p}} = \bar{\vect{u}}$,\; $\bar{\vect{q}} = \bar{\vect{u}}$ & $m$;\ $m$ \\
+$\vect{u} = \vect{p}\odot\vect{q}$ &
+  $\bar{\vect{p}} = \bar{\vect{u}}\odot\vect{q}$,\; $\bar{\vect{q}} = \bar{\vect{u}}\odot\vect{p}$ & $m$;\ $m$ \\
+$\vect{x}$ used in two places &
+  $\bar{\vect{x}} = $ sum of the two adjoints it receives & $n$ \\
+\midrule
+$\mathcal{L} = \vect{c}\T\vect{x}$ & $\bar{\vect{x}} = \vect{c}\ (\times\bar{\mathcal{L}})$ & $n$ \\
+$\mathcal{L} = \norm{\vect{x}}^2$ & $\bar{\vect{x}} = 2\vect{x}\ (\times\bar{\mathcal{L}})$ & $n$ \\
+$\mathcal{L} = \vect{x}\T\mat{A}\vect{x}$ & $\bar{\vect{x}} = (\mat{A} + \mat{A}\T)\vect{x}\ (\times\bar{\mathcal{L}})$ & $n$ \\
+\midrule
+$\mat{U} = \mat{X}\mat{W}\T$ (a batch) &
+  $\bar{\mat{X}} = \bar{\mat{U}}\mat{W}$,\; $\bar{\mat{W}} = \bar{\mat{U}}\T\mat{X}$ &
+  $N\times n$;\ $m\times n$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The scalar rows are the gradients from Example~\ref{ex:ch02-workhorse}, times
+the incoming adjoint $\bar{\mathcal{L}}$ (which is $1$ if $\mathcal{L}$ is the
+final loss). The last row is the batched linear layer: stack $N$ examples as
+the rows of $\mat{X}\in\R^{N\times n}$, so that row $\ell$ of $\mat{U}$ is
+$(\mat{W}\vect{x}_\ell)\T$. Since the same $\mat{W}$ is used once for every
+example, the ``add across routes'' rule says its adjoint is the sum of the
+per-example outer products, $\sum_\ell \bar{\vect{u}}_\ell\vect{x}_\ell\T$,
+which is exactly the matrix product $\bar{\mat{U}}\T\mat{X}$ (multiplying
+matrices is a sum of outer products of columns with rows, \seevol{1}{Chapter
+3}). Exercise~\ref{exr:ch03-batch} asks you to verify it entry by entry.
+
+The shape column is more than decoration. It suggests a quick way to
+\emph{guess} a backward rule: the answer must have the shape of the variable,
+and it must be built from the incoming adjoint and the other inputs. For
+$\bar{\mat{W}}$ in the linear layer, the only way to make an $m\times n$
+matrix from $\bar{\vect{u}}\in\R^m$ and $\vect{x}\in\R^n$ is
+$\bar{\vect{u}}\vect{x}\T$; for $\bar{\vect{x}}$, the only way to make an
+$n$-vector from $\mat{W}$ and $\bar{\vect{u}}$ is $\mat{W}\T\bar{\vect{u}}$.
+
+\begin{pitfall}
+Shape-matching is a check, not a proof. It fails exactly when it's needed most,
+with square matrices. If $\mat{W}$ is $n\times n$, then $\mat{W}\bar{\vect{u}}$
+and $\mat{W}\T\bar{\vect{u}}$ have the same shape, and both
+$\bar{\vect{u}}\vect{x}\T$ and $\vect{x}\bar{\vect{u}}\T$ are $n\times n$.
+Only one of each pair is right. The fix: when you guess a rule from shapes,
+confirm it on one entry with an index calculation, or numerically with a
+gradient check like the one below, using deliberately non-square, non-symmetric
+test matrices.
+\end{pitfall}
+
+\subsection{Putting the rules to work}
+
+Let's see the toolkit in action twice: once to rederive a gradient we already
+know, and once on a small layer with numbers.
+
+\begin{example}{Least squares, the chain-rule way}{ch03-lsq}
+In Chapter~\ref{ch:02} we fitted a line $\hat{y} = wx + b$ to the four points
+$(0,1), (1,3), (2,4), (3,6)$ by minimising the mean squared error. Put the
+parameters in $\bm{\theta} = (w, b)\T$ and the inputs in the design matrix
+$\mat{X}\in\R^{4\times2}$ whose rows are $(x_n, 1)$. Then the predictions are
+$\mat{X}\bm{\theta}$, and
+\[
+  \mathcal{L}(\bm{\theta}) = \tfrac{1}{N}\norm{\vect{r}}^2,
+  \qquad \vect{r} = \mat{X}\bm{\theta} - \vect{y} .
+\]
+Two links: $\bm{\theta}\mapsto\vect{r}$ (linear, Jacobian $\mat{X}$) and
+$\vect{r}\mapsto\mathcal{L}$ (a scaled squared norm). Backwards:
+$\bar{\vect{r}} = \tfrac{2}{N}\vect{r}$ from the catalogue, then
+$\bar{\bm{\theta}} = \mat{X}\T\bar{\vect{r}}$ by Equation~\eqref{eq:ch03-pullback}:
+\[
+  \nabla_{\bm{\theta}}\mathcal{L} = \tfrac{2}{N}\,\mat{X}\T(\mat{X}\bm{\theta} - \vect{y}).
+\]
+Shapes: $\mat{X}\T$ is $2\times4$ and the residual is $4\times1$, giving
+$2\times1$, the shape of $\bm{\theta}$. \checkmark
+
+\emph{Numbers.} At $\bm{\theta} = \vect{0}$, $\vect{r} = -\vect{y} =
+(-1, -3, -4, -6)\T$, and
+\[
+  \tfrac{2}{4}\mat{X}\T\vect{r}
+  = \tfrac12\begin{pmatrix} 0 & 1 & 2 & 3 \\ 1 & 1 & 1 & 1\end{pmatrix}
+    \begin{pmatrix} -1 \\ -3 \\ -4 \\ -6 \end{pmatrix}
+  = \tfrac12\begin{pmatrix} -29 \\ -14 \end{pmatrix}
+  = \begin{pmatrix} -14.5 \\ -7 \end{pmatrix},
+\]
+the same gradient Chapter~\ref{ch:02} found by computing partial derivatives
+one at a time, now in two lines and for any number of parameters.
+\end{example}
+
+The second example is a single neural-network layer from start to finish:
+forward sweep, then backward sweep, one catalogue rule per step.
+
+\begin{example}{Backward through one layer}{ch03-layer}
+Take the layer from Section~\ref{sec:ch03-chain}: $\mat{W} = \bigl(\begin{smallmatrix}
+2 & 0\\ 1 & -1\\ -0.5 & 0.5\end{smallmatrix}\bigr)$, $\vect{b} = \vect{0}$,
+input $\vect{x} = (1, 2)\T$, ReLU activation, and a squared-error loss
+against the target $\vect{y} = (1, 1, 1)\T$:
+\[
+  \vect{a} = \mat{W}\vect{x} + \vect{b}, \qquad \vect{s} = \mathrm{ReLU}(\vect{a}),
+  \qquad \mathcal{L} = \tfrac12\norm{\vect{s} - \vect{y}}^2 .
+\]
+\emph{Forward.} $\vect{a} = (2, -1, 0.5)\T$, $\vect{s} = (2, 0, 0.5)\T$,
+$\vect{s} - \vect{y} = (1, -1, -0.5)\T$, and $\mathcal{L} = \tfrac12(1 + 1 +
+0.25) = 1.125$. (The $\tfrac12$ in the loss is a common convenience: it
+cancels the $2$ that differentiating a square produces.)
+
+\emph{Backward.} The gradient of $\tfrac12\norm{\vect{s} - \vect{y}}^2$ with
+respect to $\vect{s}$ is $\bar{\vect{s}} = \vect{s} - \vect{y} = (1, -1,
+-0.5)\T$. The ReLU's slopes at $\vect{a}$ are $(1, 0, 1)$, so by
+Equation~\eqref{eq:ch03-elementwise} $\bar{\vect{a}} = (1, 0, 1)\odot(1, -1,
+-0.5) = (1, 0, -0.5)\T$. Then, by the linear-layer rules,
+\[
+  \bar{\mat{W}} = \bar{\vect{a}}\,\vect{x}\T
+  = \begin{pmatrix} 1 \\ 0 \\ -0.5\end{pmatrix}\begin{pmatrix} 1 & 2\end{pmatrix}
+  = \begin{pmatrix} 1 & 2 \\ 0 & 0 \\ -0.5 & -1\end{pmatrix},
+  \quad
+  \bar{\vect{b}} = \begin{pmatrix} 1 \\ 0 \\ -0.5\end{pmatrix},
+  \quad
+  \bar{\vect{x}} = \mat{W}\T\bar{\vect{a}} = \begin{pmatrix} 2.25 \\ -0.25\end{pmatrix}.
+\]
+\emph{Check one entry.} Increase $W_{12}$ by $\delta$. Then $a_1 = 2 + 2\delta$,
+still positive, so $s_1 = 2 + 2\delta$ and $\mathcal{L} = \tfrac12\bigl((1 +
+2\delta)^2 + 1 + 0.25\bigr)$, whose derivative at $\delta = 0$ is $\tfrac12
+\cdot 2 \cdot 1 \cdot 2 = 2$. That matches $\bar{W}_{12} = 2$. \checkmark\ The
+middle row of $\bar{\mat{W}}$ is zero because the second unit is switched off:
+no small change to its weights affects the loss.
+\end{example}
+
+Stack such layers and repeat the backward step once per layer, and you have
+backpropagation through a whole network. \seevol{5}{Chapter 3} does exactly
+that, carefully, and Volume~5, Chapter~4 builds a small engine that applies
+the catalogue automatically to any program. Whichever way you derive a rule,
+test it. Here is the test for the layer rules, written as a numerical
+gradient check (Chapter~\ref{ch:02}) on a non-square layer with a tanh
+activation:
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+m, n = 3, 4
+W, b = rng.standard_normal((m, n)), rng.standard_normal(m)
+x, y = rng.standard_normal(n), rng.standard_normal(m)
+
+def loss(W):                             # L = ||tanh(Wx + b) - y||^2
+    return np.sum((np.tanh(W @ x + b) - y) ** 2)
+
+# Backward pass, one identity per line.
+a = W @ x + b
+s = np.tanh(a)
+s_bar = 2 * (s - y)                      # gradient of ||s - y||^2
+a_bar = (1 - s ** 2) * s_bar             # elementwise: times tanh'(a)
+W_bar = np.outer(a_bar, x)               # outer product, shape (m, n)
+
+# Check every entry of W_bar by central differences.
+h, W_num = 1e-6, np.zeros_like(W)
+for i in range(m):
+    for j in range(n):
+        E = np.zeros_like(W); E[i, j] = h
+        W_num[i, j] = (loss(W + E) - loss(W - E)) / (2 * h)
+print(np.max(np.abs(W_bar - W_num)))     # tiny: about 7e-10
+\end{lstlisting}
+
+\noindent
+The line \texttt{(1 - s ** 2) * s\_bar} uses $\tanh'(a) = 1 - \tanh^2(a)$
+(Exercise~\ref{exr:ch01-tanh}), and \texttt{*} on NumPy arrays is the
+elementwise product $\odot$. Agreement to about nine decimal places is the
+sign of a correct rule; a transposed or misplaced factor would show up as an
+error of order one.
+
+\begin{keyidea}
+To differentiate matrix expressions, never build big Jacobians. Pass adjoints
+backwards with $\bar{\vect{x}} = \mat{J}\T\bar{\vect{u}}$, which gives the
+catalogue: $\bar{\vect{x}} = \mat{W}\T\bar{\vect{u}}$ and $\bar{\mat{W}} =
+\bar{\vect{u}}\vect{x}\T$ for a linear layer, $\sigma'(\vect{a})\odot\bar{\vect{s}}$
+for an activation, sums for reused variables. An adjoint always has the shape
+of its variable.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch03-summary}
+
+The chain rule says that the derivative of a composition is the product of the
+derivatives of its pieces, each evaluated where that piece receives its input.
+In many variables the pieces are Jacobians and the product is a matrix
+product, $\mat{J}_{\vect{g}\circ\vect{f}} = \mat{J}_{\vect{g}}\mat{J}_{\vect{f}}$;
+entry by entry, that means multiplying along each route from input to output
+and adding over routes. Writing a computation as a graph, with a local
+derivative on every edge, turns this into mechanical bookkeeping, and the
+distributive law lets us do the bookkeeping in a single sweep instead of
+enumerating exponentially many paths. Sweeping forward from the inputs (forward
+mode) computes Jacobian--vector products, one input direction at a time;
+sweeping backward from the output (reverse mode) computes vector--Jacobian
+products, one output at a time. A loss has one output and many inputs, so
+reverse mode delivers its whole gradient for a few evaluations' worth of work,
+paid for by storing the forward pass. That is backpropagation. Finally, in
+matrix form a backward step is always $\bar{\vect{x}} = \mat{J}\T\bar{\vect{u}}$,
+which yields a small catalogue of rules, checked by shapes and confirmed by
+computer.
+
+\begin{recap}
+\begin{itemize}
+  \item You can apply the chain rule to long chains of one-variable functions,
+        evaluating each factor at the input its function receives.
+  \item You can differentiate a function along a path, $\tfrac{d}{dt}h(\vect{x}(t))
+        = \nabla h\T\vect{x}'(t)$, and explain why contributions multiply
+        along a route and add across routes.
+  \item You can state, use and sketch the proof of the Jacobian chain rule
+        $\mat{J}_{\vect{g}\circ\vect{f}}(\vect{x}) = \mat{J}_{\vect{g}}(\vect{f}(\vect{x}))\,\mat{J}_{\vect{f}}(\vect{x})$,
+        including its shape check.
+  \item You can draw the computational graph of a formula, label its edges
+        with local derivatives, and compute derivatives as sums over paths.
+  \item You can carry out forward mode (tangents, dual numbers) and reverse
+        mode (adjoints) by hand on a small graph.
+  \item You can explain, by counting multiplications, why reverse mode is the
+        right choice for a scalar loss of many parameters, and why it costs
+        memory.
+  \item You can derive and use the backward rules $\bar{\vect{x}} =
+        \mat{W}\T\bar{\vect{u}}$, $\bar{\mat{W}} = \bar{\vect{u}}\vect{x}\T$
+        and $\bar{\vect{a}} = \sigma'(\vect{a})\odot\bar{\vect{s}}$, check
+        their shapes, and verify them numerically.
+\end{itemize}
+\end{recap}
+
+We can now compute the gradient of any loss we can write down, cheaply and
+exactly. The gradient tells us which way is downhill and how steep the
+slope is right here. It doesn't tell us how the slope itself changes as we
+move: whether we're in a round bowl, a long narrow valley, or balanced on a
+saddle. That information lives in the second derivatives, and
+Chapter~\ref{ch:04} collects them into the Hessian matrix (which, fittingly,
+is the Jacobian of the gradient), uses them to tell minima from maxima and
+saddles, and identifies the friendly class of convex functions, where every
+valley floor is the lowest point of all.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} A friend says: ``Forward mode and
+  reverse mode compute the same derivatives using the same local
+  derivatives, so they must cost the same.'' (a) Explain, without formulas,
+  what is right about this and what is wrong. (b) Describe one situation in
+  which forward mode is the better choice, and say why.
+  \label{exr:ch03-words}
+
+  \item \easy A point moves along the path $x(t) = \cos t$, $y(t) = \sin t$,
+  and $f(x, y) = x^2y$. (a) Use Equation~\eqref{eq:ch03-path} to find
+  $\tfrac{d}{dt}f\bigl(x(t), y(t)\bigr)$ at $t = \pi/3$, showing the
+  contribution of each route. (b) Check by substituting first and
+  differentiating directly.
+  \label{exr:ch03-path}
+
+  \item \medium Let $\vect{f}(x_1, x_2) = (x_1 + x_2,\ x_1x_2)\T$ and
+  $\vect{g}(u_1, u_2) = (u_1^2,\ u_1 - u_2,\ e^{u_2})\T$.
+  (a) Compute $\mat{J}_{\vect{f}}(1, 2)$, $\mat{J}_{\vect{g}}$ at the right
+  point, and their product. (b) Check by writing out $\vect{g}(\vect{f}(\vect{x}))$
+  and differentiating directly. (c) What are the shapes of the two Jacobians?
+  Is the product $\mat{J}_{\vect{f}}\mat{J}_{\vect{g}}$ even defined?
+  \label{exr:ch03-twomaps}
+
+  \item \medium Let $f(x, y, z) = (x + y)\,z + (xz)^2$.
+  (a) Break $f$ into elementary steps and draw its computational graph,
+  labelling each edge with its local derivative.
+  (b) Evaluate the graph at $(x, y, z) = (1, 2, 3)$.
+  (c) Run forward mode with the seed $(\dot{x}, \dot{y}, \dot{z}) = (1, 0, 0)$.
+  (d) Run reverse mode to find all three partial derivatives in one sweep,
+  and check them against the formula.
+  (e) How many sweeps would forward mode need to get the whole gradient?
+  \label{exr:ch03-graph}
+
+  \item \medium \emph{(Derivation.)} (a) For $\vect{u} = \mat{W}\vect{x}$ with
+  $\mat{W}\in\R^{m\times n}$, write $u_i = \sum_k W_{ik}x_k$ and derive
+  $\bar{\vect{x}} = \mat{W}\T\bar{\vect{u}}$ directly, entry by entry, from
+  Equation~\eqref{eq:ch03-paths}. (b) For a batch, $\mat{U} =
+  \mat{X}\mat{W}\T + \vect{1}\vect{b}\T$ with $\mat{X}\in\R^{N\times n}$,
+  $\vect{b}\in\R^m$ and $\vect{1}\in\R^N$ the all-ones vector. Show that
+  $\bar{\mat{W}} = \bar{\mat{U}}\T\mat{X}$, $\bar{\mat{X}} = \bar{\mat{U}}\mat{W}$
+  and $\bar{\vect{b}} = \bar{\mat{U}}\T\vect{1}$, and check every shape.
+  \label{exr:ch03-batch}
+
+  \item \medium \emph{(Counting.)} A function is the composition of four maps
+  whose Jacobians have shapes $\mat{J}_4: 1\times100$, $\mat{J}_3:
+  100\times500$, $\mat{J}_2: 500\times500$ and $\mat{J}_1: 500\times20$.
+  (a) Count the multiplications needed to form $\mat{J}_4\mat{J}_3\mat{J}_2\mat{J}_1$
+  from the left (reverse mode) and from the right (forward mode).
+  (b) Repeat with $\mat{J}_4$ replaced by a $100\times100$ matrix (so the
+  function has $100$ outputs). Which order wins now, and why?
+  \label{exr:ch03-count}
+
+  \item \medium \emph{(Coding.)} Extend the \texttt{Dual} class of
+  Section~\ref{sec:ch03-forward} with division and an \texttt{exp} function,
+  so that it can handle ordinary Python numbers mixed with dual numbers (for
+  example \texttt{1 + d} and \texttt{1 / d}). Use it to compute the
+  derivative of the sigmoid $\sigma(x) = 1/(1 + e^{-x})$ at $x = 0.5$, and
+  compare with $\sigma(x)\bigl(1 - \sigma(x)\bigr)$.
+  \label{exr:ch03-dual}
+
+  \item \easy \emph{(Shapes.)} A loss $\mathcal{L}$ depends on $\mat{W}\in\R^{3\times5}$
+  and $\vect{x}\in\R^5$ through $\vect{u} = \mat{W}\vect{x}$, and you know
+  $\bar{\vect{u}}\in\R^3$. For each expression, say whether it has the right
+  shape to be $\bar{\mat{W}}$, $\bar{\vect{x}}$, or neither:
+  (a) $\bar{\vect{u}}\vect{x}\T$; (b) $\vect{x}\bar{\vect{u}}\T$;
+  (c) $\mat{W}\T\bar{\vect{u}}$; (d) $\mat{W}\bar{\vect{u}}$;
+  (e) $\bar{\vect{u}}\T\mat{W}$.
+  \label{exr:ch03-shapes}
+
+  \item \hard \emph{(Softmax.)} The softmax $\vect{s} = \softmax(\vect{a})$ of
+  $\vect{a}\in\R^K$ has entries $s_i = e^{a_i}/\sum_{k=1}^K e^{a_k}$.
+  (a) Show that $\partial s_i/\partial a_j = s_i(\delta_{ij} - s_j)$, where
+  $\delta_{ij}$ is $1$ if $i = j$ and $0$ otherwise, so that
+  $\mat{J} = \diag(\vect{s}) - \vect{s}\vect{s}\T$.
+  (b) Show that the VJP is $\mat{J}\T\bar{\vect{s}} = \vect{s}\odot\bigl(\bar{\vect{s}} -
+  (\vect{s}\T\bar{\vect{s}})\,\vect{1}\bigr)$, and that computing it this way
+  takes about $3K$ multiplications instead of the $K^2$ needed to build $\mat{J}$.
+  (c) Evaluate it for $\vect{s} = (\tfrac16, \tfrac26, \tfrac36)\T$ and
+  $\bar{\vect{s}} = (1, 0, 0)\T$, and explain why the entries sum to zero.
+  \label{exr:ch03-softmax}
+
+  \item \hard \emph{(The cyclic rule.)} Three quantities $x, y, z$ are linked
+  by one equation $F(x, y, z) = 0$, so that each can be viewed as a function
+  of the other two (assume all the partial derivatives of $F$ are nonzero).
+  (a) By applying the chain rule to $F\bigl(x(y, z), y, z\bigr) = 0$, show that
+  $\partial x/\partial y = -F_y/F_x$, where $F_x = \partial F/\partial x$ and so on.
+  (b) Deduce that $\dfrac{\partial x}{\partial y}\,\dfrac{\partial y}{\partial z}\,
+  \dfrac{\partial z}{\partial x} = -1$, the fact promised in the
+  ``Wait, why?'' box of Section~\ref{sec:ch01-notation}.
+  (c) Verify it for $F = xy - z$.
+  \label{exr:ch03-cyclic}
+\end{exlist}

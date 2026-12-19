@@ -1,0 +1,1427 @@
+% ============================================================
+% Volume 6, Chapter 2 — Anatomy of a Convolutional Network
+% Figures: figures/src/ch02_*.py (matplotlib); three TikZ diagrams inline
+% (channels, 1x1 convolution, whole-network architecture).
+% ============================================================
+\chapter{Anatomy of a Convolutional Network}\label{ch:02}
+
+\begin{bridge}
+Chapter~\ref{ch:01} gave you the central operation of computer vision: slide
+a small filter across an image and take a weighted sum at every position. You
+saw why that is a good idea (nearby pixels belong together, and a cat is a cat
+wherever it sits in the frame). But one filter on one grey image is a long way
+from a network that recognises faces. Here we assemble the whole machine:
+many channels in and out, padding and stride, pooling, receptive fields, and
+the arithmetic of shapes, parameters and compute that lets you read any
+architecture diagram at a glance.
+\end{bridge}
+
+Take a photo on your phone and shrink it to $224 \times 224$ pixels, the size
+that a generation of image classifiers was trained on. With three colour
+values per pixel, that's $224 \times 224 \times 3 = 150{,}528$ numbers. Now
+feed it to the kind of network we built in Volume~5: flatten it into a vector
+and connect every number to each of, say, 1{,}000 hidden units. That first
+layer alone has $150{,}528 \times 1{,}000 \approx 150$ million weights, more than
+twice as many as the entire AlexNet network that kicked off the deep learning
+boom in 2012 (Chapter~\ref{ch:03}). And it would still have to learn,
+separately, that a cat in the top-left corner and a cat in the bottom-right
+corner are both cats.
+
+The convolutional alternative is almost absurdly frugal. A layer of 64
+filters, each $3 \times 3$ pixels across and reaching through the three colour
+channels, has $64 \times 27$ weights plus 64 biases: $1{,}792$ numbers in
+total, about 84{,}000 times fewer. Same input, same kind of output (a pile of
+64 feature maps), a sliver of the parameters.
+
+But that frugality raises a puzzle. Each of those filters looks at the image
+through a $3 \times 3$ keyhole: nine pixels at a time. How can a stack of
+keyhole-peepers recognise a face that fills the whole frame? And how do we
+get from Chapter~\ref{ch:01}'s single filter on a grey image to the dense
+lines in every vision paper, things like ``conv $3\times3$, 128, stride 2''?
+Answering both questions is an anatomy lesson. By the end of it you'll be able
+to take any convolutional network, trace the shape of the data through every
+layer, say how far each neuron can ``see'', and count its parameters and its
+arithmetic in your head.
+
+% ------------------------------------------------------------
+\section{Many maps in, many maps out}\label{sec:ch02-channels}
+
+Let's start from what Chapter~\ref{ch:01} built. A grey-scale image is a grid
+of numbers $x_{i,j}$, and a filter is a small grid of weights $w_{u,v}$, say
+$K \times K$ of them. Sliding the filter over the image and taking a weighted
+sum at each position gives a new grid, the \emph{feature map}:
+\begin{equation}\label{eq:ch02-single}
+  y_{i,j} = \sum_{u=0}^{K-1} \sum_{v=0}^{K-1} w_{u,v}\, x_{i+u,\, j+v} .
+\end{equation}
+(Strictly this is cross-correlation, not convolution; as Chapter~\ref{ch:01}
+explained, deep learning calls it convolution anyway, and so will
+we.)\sidenote{A change of letters from Chapter~\ref{ch:01}, which wrote the
+kernel as $\mat{K}$ with size $k_h\times k_w$: filters are almost always
+square, and we'll want $K$ for their size, so the weights become $w_{u,v}$.
+Indices still count from 0.} With
+an edge-detecting filter, $y_{i,j}$ is large wherever there's an edge near
+position $(i,j)$. A feature map is a \emph{map of where a pattern occurs}.
+
+Real networks need two generalisations. First, the input usually has several
+values per pixel: a colour photo has a red, a green and a blue value at each
+position, so it's three grids stacked, one per \emph{channel}. Second, one
+pattern is never enough. We want detectors for vertical edges, horizontal
+edges, blobs of colour, corners, and so on, so a layer applies many filters
+and produces many feature maps. Those maps, stacked, become the channels of
+the next layer's input. After the first layer, ``channel'' no longer means a
+colour; it means ``the output of one detector''.
+
+\subsection{A filter is a block, not a square}
+
+How should one filter combine three input channels? The answer the whole
+field settled on is simple: the filter gets its own $K \times K$ slice of
+weights for \emph{each} input channel. Each slice is slid over its own
+channel exactly as in Equation~\eqref{eq:ch02-single}, and the resulting
+partial maps are \emph{added} into a single output map. So a filter for a
+3-channel input is a $3 \times K \times K$ block of numbers, and its output
+is still one map. Use $C_{\text{out}}$ such filters and you get
+$C_{\text{out}}$ output maps. Figure~\ref{fig:ch02-channels} shows the whole
+arrangement.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[line join=round, font=\small]
+  \def\cs{0.27}
+  \def\ox{0.34} \def\oy{0.26}
+  % ---------- input: 3 cards of 8x8, drawn back to front
+  \foreach \c/\col in {2/lmblue,1/lmgreen,0/lmcoral} {
+    \begin{scope}[shift={(\c*\ox,\c*\oy)}]
+      \fill[white] (0,0) rectangle (8*\cs,8*\cs);
+      \fill[\col!14] (0,0) rectangle (8*\cs,8*\cs);
+      \draw[\col!35, very thin, step=\cs] (0,0) grid (8*\cs,8*\cs);
+      \draw[\col!80!black, thin] (0,0) rectangle (8*\cs,8*\cs);
+      \fill[accent, opacity=0.55] (3*\cs,3*\cs) rectangle (6*\cs,6*\cs);
+      \draw[accent!80!black, thick] (3*\cs,3*\cs) rectangle (6*\cs,6*\cs);
+    \end{scope}}
+  \foreach \x/\y in {3/3,6/3,3/6,6/6}
+    \draw[accent!80!black, densely dashed, thin] (\x*\cs,\y*\cs) -- ++(2*\ox,2*\oy);
+  \node[align=center, anchor=north] at (1.3,-0.12) {input $\mat{X}$: $C_{\text{in}}=3$ maps\\ of size $8\times 8$};
+  \node[align=center, font=\footnotesize, text=accent!80!black] (wl) at (1.25,3.15) {a $3\times3$ window through\\all 3 channels};
+  \draw[accent!80!black, -{Stealth[length=1.6mm]}] (wl.south) ++(-0.35,0) -- (4.5*\cs,6*\cs+0.05);
+  % ---------- filters: 4 mini-decks of three 3x3 cards
+  \foreach \f/\col [count=\i] in {0/accent,1/lmpurple,2/lmgold,3/lmblue} {
+    \begin{scope}[shift={(4.5,3.3-\i*0.78)}]
+      \foreach \c in {2,1,0} {
+        \begin{scope}[shift={(\c*0.12,\c*0.09)}]
+          \fill[white] (0,0) rectangle (0.54,0.54);
+          \fill[\col!30] (0,0) rectangle (0.54,0.54);
+          \draw[\col!60!black, very thin, step=0.18] (0,0) grid (0.54,0.54);
+          \draw[\col!70!black, thin] (0,0) rectangle (0.54,0.54);
+        \end{scope}}
+    \end{scope}}
+  \node[align=center, anchor=north] at (4.92,-0.12) {$C_{\text{out}}=4$\\ filters, each\\ $3\times3\times3$};
+  % ---------- output: 4 cards of 6x6
+  \foreach \c/\col in {3/lmblue,2/lmgold,1/lmpurple,0/accent} {
+    \begin{scope}[shift={(7.1+\c*\ox,0.3+\c*\oy)}]
+      \fill[white] (0,0) rectangle (6*\cs,6*\cs);
+      \fill[\col!14] (0,0) rectangle (6*\cs,6*\cs);
+      \draw[\col!35, very thin, step=\cs] (0,0) grid (6*\cs,6*\cs);
+      \draw[\col!80!black, thin] (0,0) rectangle (6*\cs,6*\cs);
+    \end{scope}}
+  \foreach \c/\col in {3/lmblue,2/lmgold,1/lmpurple,0/accent}
+    \fill[\col!85!black, opacity={1-0.2*\c}] (7.1+\c*\ox+3*\cs,0.3+\c*\oy+2*\cs) rectangle ++(\cs,\cs);
+  \draw[black!60, densely dashed, thin] (7.1+3.5*\cs,0.3+2.5*\cs) -- ++(3*\ox,3*\oy);
+  \node[align=center, anchor=north] at (8.4,-0.12) {output $\mat{Y}$: $C_{\text{out}}=4$ maps\\ of size $6\times6$};
+  % ---------- arrows
+  \draw[lmarrow] (2.85,1.5) to[out=10,in=180] (4.35,1.7);
+  \draw[lmarrow] (5.5,1.7) to[out=0,in=170] (7.95,1.05);
+\end{tikzpicture}
+\caption{A convolutional layer with three input channels and four filters.
+Each filter is a $3\times3\times3$ block: a $3\times3$ slice for each input
+channel. Placed over one $3\times3$ window (it reaches through all three
+channels, as the dashed lines show), each filter produces one number, and the
+four numbers land at the same position in the four output maps. Sliding the
+window over every position fills in all four maps. Notice that the output has
+as many channels as there are filters, whatever the number of input channels.}
+\label{fig:ch02-channels}
+\end{figure}
+
+Here is the precise version. Because we're now juggling three or four
+indices at once, it pays to be careful about shapes.\sidenote{Bold capitals
+like $\mat{X}$ here denote arrays with three or four indices (tensors, in the
+sense of \seevol{1}{Chapter 8}), not just matrices. Italic $W$ is an image
+width; bold $\mat{W}$ is the weight array.}
+
+\begin{definition}{Convolutional layer}{ch02-conv-layer}
+A convolutional layer takes an input $\mat{X} \in \R^{C_{\text{in}} \times H
+\times W}$ ($C_{\text{in}}$ maps, each $H$ rows by $W$ columns) and has
+weights $\mat{W} \in \R^{C_{\text{out}} \times C_{\text{in}} \times K \times
+K}$ ($C_{\text{out}}$ filters, each a $C_{\text{in}} \times K \times K$ block)
+and biases $\vect{b} \in \R^{C_{\text{out}}}$ (one per filter). Its output
+$\mat{Y}$ has $C_{\text{out}}$ maps, with entries
+\begin{equation}\label{eq:ch02-conv}
+  y_{o,i,j} \;=\; b_o \;+\; \sum_{c=0}^{C_{\text{in}}-1}\; \sum_{u=0}^{K-1}\; \sum_{v=0}^{K-1}
+  w_{o,c,u,v}\; x_{c,\; i+u,\; j+v} ,
+\end{equation}
+where $o$ indexes output maps, $c$ input channels, $(u,v)$ positions inside
+the filter and $(i,j)$ positions in the output. Without padding, $i$ runs
+from $0$ to $H-K$ and $j$ from $0$ to $W-K$, so each output map is $(H-K+1)
+\times (W-K+1)$. In a network, a nonlinearity such as ReLU is then applied to
+every entry of $\mat{Y}$.
+\end{definition}
+
+Read Equation~\eqref{eq:ch02-conv} from the inside out. The two inner sums
+over $u$ and $v$ are Chapter~\ref{ch:01}'s single-channel filter applied to
+channel $c$. The outer sum over $c$ adds those partial maps together. And the
+whole thing is done once for each output map $o$, with that filter's own
+weights. If $C_{\text{in}} = C_{\text{out}} = 1$, it collapses back to
+Equation~\eqref{eq:ch02-single} plus a bias. A good habit: whenever you meet a
+formula like this, check the case you already understand.
+
+\begin{example}{One filter, two channels}{ch02-two-channel}
+Take a two-channel $3 \times 3$ input and one $2\times2\times2$ filter with
+bias $b = 1$:
+\begin{gather*}
+  \mat{X}_{0} = \begin{pmatrix} 1 & 2 & 0 \\ 0 & 1 & 3 \\ 2 & 1 & 0 \end{pmatrix},\qquad
+  \mat{X}_{1} = \begin{pmatrix} 0 & 1 & 1 \\ 2 & 0 & 1 \\ 1 & 0 & 2 \end{pmatrix},\\[4pt]
+  \mat{W}_{0} = \begin{pmatrix} 1 & 0 \\ 0 & -1 \end{pmatrix},\qquad
+  \mat{W}_{1} = \begin{pmatrix} 0 & 1 \\ 1 & 0 \end{pmatrix},
+\end{gather*}
+where $\mat{X}_c$ is input channel $c$ and $\mat{W}_c$ is the filter's slice
+for that channel. The output is a single map of size $(3-2+1) \times (3-2+1)
+= 2 \times 2$.
+
+\emph{Top-left output, $y_{0,0}$.} The window covers the top-left $2\times2$
+of each channel. Channel 0 contributes $1\cdot1 + 0\cdot2 + 0\cdot0 +
+(-1)\cdot1 = 0$. Channel 1 contributes $0\cdot0 + 1\cdot1 + 1\cdot2 + 0\cdot0
+= 3$. Adding the bias, $y_{0,0} = 0 + 3 + 1 = 4$.
+
+\emph{Top-right, $y_{0,1}$.} Shift the window one column right. Channel 0:
+$1\cdot2 + 0 + 0 + (-1)\cdot3 = -1$. Channel 1: $0 + 1\cdot1 + 1\cdot0 + 0 =
+1$. So $y_{0,1} = -1 + 1 + 1 = 1$.
+
+The same procedure for the bottom row gives $y_{1,0} = -1 + 1 + 1 = 1$ and
+$y_{1,1} = 1 + 1 + 1 = 3$. So
+\[
+  \mat{Y} = \begin{pmatrix} 4 & 1 \\ 1 & 3 \end{pmatrix}.
+\]
+Notice that two input channels became \emph{one} output map: the channels are
+summed away, and only the filter count decides how many maps come out.
+\end{example}
+
+Why sum the channels rather than, say, keep them separate? Because summing
+lets one filter respond to a \emph{combination} of channels, and some of the
+most useful patterns are combinations. Figure~\ref{fig:ch02-rgb-filter} shows
+a filter whose red slice is a left-to-right edge detector and whose green
+slice is the same detector with its sign flipped. On the light grey square,
+red and green brighten by the same amount at each edge, so the two partial
+maps cancel exactly and the output is silent. On the red disk, red brightens
+while green darkens, so the two partial maps \emph{agree} and the output
+lights up. No filter on a single channel, and no filter on a grey-scale
+version of the image, could tell these two edges apart. The first layer of a
+network trained on colour photos typically learns some filters of this
+colour-opponent kind, alongside plain edge detectors; Chapter~\ref{ch:05} shows how we can see
+them.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_rgb_filter.pdf}
+  \caption{One three-channel filter at work on a synthetic image (a light grey
+  square and a red disk on a grey background). Each slice of the filter is
+  slid over its own channel, and the three partial maps are summed into a
+  single output map (orange for positive, blue for negative). Notice that the
+  red and green partial maps both respond to the grey square's edges, but
+  with opposite signs, so they cancel. At the red disk they reinforce. The
+  filter responds only to edges where red and green change in opposite
+  directions, such as red against grey.}
+  \label{fig:ch02-rgb-filter}
+\end{widefigure}
+
+\begin{whybox}{Why does a filter reach through \emph{all} the input channels, but only a small patch of space?}
+Because the reasons for keeping filters small apply to space and not to
+channels.
+
+We keep filters spatially small because of locality: a pixel's nearest
+neighbours tell you a lot about it, and a pixel 100 positions away tells you
+almost nothing about whether there's an edge \emph{here}. Space has a
+geometry, with near and far, and small filters exploit it.
+
+Channels have no such geometry. At a given position, the 64 channels are 64
+different descriptions of the same spot (``vertical edge?'', ``reddish?'',
+``corner?''), and their order is arbitrary: shuffle the filters of the
+previous layer and you shuffle the channels without changing what the network
+can compute. There's no sense in which channel 5 is ``near'' channel 6 and
+``far'' from channel 40, so there's no principled way to pick a small subset
+to look at, and the useful patterns (like red-versus-green) may combine any of
+them. Reaching through all channels is also affordable, because there are
+only tens or hundreds of channels, not tens of thousands of pixels. (Some
+efficient architectures do restrict which channels a filter sees; we'll meet
+the most extreme version, the \emph{depthwise} convolution, in
+Section~\ref{sec:ch02-1x1}.)
+\end{whybox}
+
+There's a second way to read a stack of feature maps that will be useful
+throughout this volume.
+
+\begin{intuition}
+Think of the $C$ feature maps as $C$ transparent sheets laid on top of each
+other, each one marked wherever its pattern was found. Now push a skewer
+straight down through the stack at one position $(i,j)$. It pierces $C$
+numbers, one per sheet: a \emph{vector} in $\R^{C}$ that describes the image
+around that spot (``strong vertical edge, a little red, no corner\dots'').
+A convolutional layer reads the vectors in a small window of positions and
+writes a new, richer descriptive vector at each position. Early layers
+describe tiny patches in terms of edges and colours; deeper layers describe
+larger regions in terms of textures, parts and eventually objects.
+\end{intuition}
+
+Hold on to that skewer; it will turn out to be the key to the strangest
+filter size of all, $1\times1$. For now, the one thing to take away is this.
+
+\begin{keyidea}
+A convolutional layer turns $C_{\text{in}}$ maps into $C_{\text{out}}$ maps.
+Each output map comes from one filter, a $C_{\text{in}} \times K \times K$
+block of weights that looks at a small window of space but through all the
+input channels at once.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Padding, stride, and the output-size formula}\label{sec:ch02-size}
+
+Look again at Figure~\ref{fig:ch02-channels}: an $8 \times 8$ input became a
+$6 \times 6$ output. In general a $K \times K$ filter can only be placed
+where it fits entirely inside the image, so an $N$-pixel-wide input gives an
+output of width $N - K + 1$. The classic LeNet-5 network (Chapter~\ref{ch:03})
+starts this way: a $32 \times 32$ digit image and $5 \times 5$ filters give
+$28 \times 28$ feature maps.
+
+Losing a few pixels per layer sounds harmless, but it compounds. Ten layers of
+$5\times5$ filters would shrink a $32\times32$ image by 40 pixels in each
+direction, which is to say, out of existence. There's a subtler problem too.
+Figure~\ref{fig:ch02-border-counts}(a) counts how many filter placements
+cover each pixel of an $8\times8$ image: interior pixels are used 9 times,
+edge pixels 3 times or fewer, and each corner pixel exactly once. Whatever is
+at the border of the image gets far less say in the output.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.85\linewidth]{ch02_border_counts.pdf}
+  \caption{How many placements of a $3\times3$ filter cover each pixel of an
+  $8\times8$ image. (a) Without padding, the corners are seen once and the
+  interior nine times, and the output shrinks to $6\times6$. (b) With one
+  ring of zeros around the image, every real pixel is covered at least four
+  times and the output stays $8\times8$. Notice that padding narrows the gap
+  between border and interior but doesn't close it: the corners still get
+  less attention.}
+  \label{fig:ch02-border-counts}
+\end{figure}
+
+\subsection{Padding}
+
+The usual fix is to surround the image with a border of zeros before
+convolving. Adding $P$ rings of zeros turns an $N$-wide input into an $(N +
+2P)$-wide one (the 2 because the zeros go on both sides), so the output width
+becomes $N + 2P - K + 1$. Choose
+\begin{equation}\label{eq:ch02-same}
+  P = \frac{K-1}{2}
+\end{equation}
+and the output width is $N + (K-1) - K + 1 = N$: the map keeps its size. This
+is called \emph{same} padding, and its opposite, no padding at all, is called
+\emph{valid} padding (every output uses only valid, real pixels). With same
+padding you can stack as many layers as you like without the maps shrinking,
+and border pixels are used more often, as
+Figure~\ref{fig:ch02-border-counts}(b) shows.
+
+You might worry that the zeros are fake data. They are, a little: a filter
+placed at the border sees some ``black'' pixels that aren't in the photo.
+Networks cope with this well in practice; there is even evidence that they
+learn to use the zeros as a cue for ``this is near the edge of the
+image''.\sidenote{Zeros aren't
+the only option. Frameworks also offer \emph{reflection} padding (mirror the
+image at its edge) and \emph{replicate} padding (repeat the edge pixels),
+popular in image-generation networks where border artefacts are visible.}
+
+\begin{whybox}{Why are filters almost always odd-sized: $1\times1$, $3\times3$, $5\times5$, $7\times7$?}
+Two reasons, both about having a centre.
+
+First, an odd filter has a middle pixel, so each output can be thought of as
+``the response at this input position'', with the filter centred on it. A
+$2\times2$ filter has no middle: its output belongs half a pixel up and to
+the left of somewhere, and stacking such layers drifts the feature maps
+steadily away from the image they describe.
+
+Second, same padding needs $P = (K-1)/2$ zeros on each side, which is a whole
+number only when $K$ is odd. For $K = 4$ you'd need $1.5$ rings of zeros;
+in practice you put 1 on one side and 2 on the other, and the map is
+shifted by half a pixel. Nothing breaks, but it's untidy, and the whole field
+quietly settled on odd sizes. (The exceptions, like the $2 \times 2$ windows
+used for pooling in Section~\ref{sec:ch02-pooling}, are cases where the goal
+is to shrink the map, so staying aligned matters less.)
+\end{whybox}
+
+\subsection{Stride}
+
+Sometimes we want a layer to \emph{shrink} the map, on purpose. A
+$224\times224$ map with 64 channels holds over three million numbers, and
+every later layer has to process all of them. Since neighbouring outputs of a
+filter tend to be similar anyway (the windows overlap in most of their
+pixels), we can afford to compute only some of them. The \emph{stride} $S$ is
+the step between successive filter placements: $S = 1$ is the ordinary
+slide-by-one convolution, and $S = 2$ evaluates the filter at every second
+position in each direction, producing a map about half as wide and half as
+tall, a quarter of the size. In Equation~\eqref{eq:ch02-conv}, stride
+simply changes which input pixels output $(i,j)$ reads:
+\begin{equation}\label{eq:ch02-conv-stride}
+  y_{o,i,j} = b_o + \sum_{c}\sum_{u}\sum_{v} w_{o,c,u,v}\; \tilde{x}_{c,\; Si+u,\; Sj+v},
+\end{equation}
+where $\tilde{\mat{X}}$ is the input after padding. Output $(i,j)$'s window
+now starts at row $Si$ and column $Sj$.
+
+Figure~\ref{fig:ch02-pad-stride} draws every filter placement in one
+dimension for four combinations of padding and stride. Study it for a
+minute; every case of the formula we're about to derive is in there.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_pad_stride.pdf}
+  \caption{Every placement of a width-3 filter along a row of $N$ pixels (one
+  bar per placement), with the output each placement produces. Grey cells
+  are zero padding. (a) No padding: 7 inputs give 5 outputs. (b) One zero on
+  each side keeps 7 outputs. (c) Stride 2 with padding: placements start at
+  every second cell, giving 4 outputs. (d) Stride 2 on 8 inputs without
+  padding: after the third placement there's no room for a fourth, so the last
+  pixel is never read. That is what the floor in the formula is doing.}
+  \label{fig:ch02-pad-stride}
+\end{widefigure}
+
+\begin{theorem}{Output size of a convolution}{ch02-output-size}
+A filter of size $K$ applied with padding $P$ and stride $S$ to an input of
+width $N$ produces an output of width
+\begin{equation}\label{eq:ch02-output-size}
+  N_{\text{out}} = \left\lfloor \frac{N + 2P - K}{S} \right\rfloor + 1 ,
+\end{equation}
+where $\lfloor z \rfloor$ (the \emph{floor} of $z$) is the largest whole
+number not greater than $z$. The same formula, with the height in place of
+$N$, gives the output height.
+\end{theorem}
+
+\begin{proof}[Derivation]
+Our strategy is to list the positions where the filter can start, and count
+them. After padding, the row has $N + 2P$ cells, numbered $0$ to $N + 2P - 1$.
+A placement starting at cell $s$ covers cells $s$ to $s + K - 1$, so it fits
+if and only if $s + K - 1 \le N + 2P - 1$, that is, $s \le N + 2P - K$.
+Write $M = N + 2P - K$ for this last allowed start.
+
+With stride $S$, the starts are $0, S, 2S, 3S, \dots$, so the $t$-th
+placement (counting from $t=0$) starts at $s = tS$. It fits exactly when $tS
+\le M$, which is $t \le M/S$. Since $t$ must be a whole number, the allowed
+values are $t = 0, 1, \dots, \lfloor M/S \rfloor$, and there are $\lfloor M/S
+\rfloor + 1$ of them (the $+1$ counts $t = 0$). Each placement gives one
+output, which proves Equation~\eqref{eq:ch02-output-size}.
+\end{proof}
+
+Check it against the figure. Panel (a): $\lfloor (7 + 0 - 3)/1 \rfloor + 1 =
+5$. Panel (c): $\lfloor (7 + 2 - 3)/2 \rfloor + 1 = 3 + 1 = 4$. Panel (d):
+$(8 + 0 - 3)/2 = 2.5$, whose floor is $2$, so there are $3$ outputs. The
+fractional part that the floor throws away is exactly the leftover pixel at
+the end that no placement reaches. For $S = 1$ the floor does nothing and we
+recover $N + 2P - K + 1$, the padded version of the valid-convolution width.
+
+\begin{pitfall}
+The floor discards pixels without any warning. In
+Figure~\ref{fig:ch02-pad-stride}(d) the last column of the image never
+influences the output, and no framework will complain. The same floor bites
+networks that shrink a map and later enlarge it again (Chapter~\ref{ch:06}):
+a $57$-wide map halved by $2\times2$ pooling becomes $28$ wide, doubled again
+becomes $56$, and the two no longer line up. The fix is to choose sizes so
+that $N + 2P - K$ is divisible by $S$, one reason many architectures want
+input sizes that are multiples of 32.
+\end{pitfall}
+
+Output-size arithmetic is worth drilling until it is automatic, because you
+will do it every time you read or build a network.
+
+\begin{example}{Output-size drill}{ch02-size-drill}
+Apply Equation~\eqref{eq:ch02-output-size} to some layers you'll meet in
+real architectures (all square, so one width suffices):
+
+\smallskip
+\begin{center}
+\begin{tabular}{@{}lccccl@{}}
+\toprule
+layer & $N$ & $K$ & $P$ & $S$ & $N_{\text{out}}$ \\ \midrule
+LeNet-style & 32 & 5 & 0 & 1 & $\lfloor 27/1 \rfloor + 1 = 28$ \\
+$3\times3$, same padding & 56 & 3 & 1 & 1 & $\lfloor 55/1 \rfloor + 1 = 56$ \\
+$3\times3$, stride 2 & 56 & 3 & 1 & 2 & $\lfloor 55/2 \rfloor + 1 = 28$ \\
+$7\times7$, stride 2 & 224 & 7 & 3 & 2 & $\lfloor 223/2 \rfloor + 1 = 112$ \\
+$1\times1$ & 14 & 1 & 0 & 1 & $\lfloor 13/1 \rfloor + 1 = 14$ \\ \bottomrule
+\end{tabular}
+\end{center}
+\smallskip
+
+Two patterns are worth remembering. With $K = 3, P = 1$ (or more generally
+same padding), stride 1 keeps the size and stride 2 halves it, rounding up
+when $N$ is odd. And a $1\times1$ filter with no padding never changes the
+size, which will matter in Section~\ref{sec:ch02-1x1}.
+\end{example}
+
+One more knob deserves a sentence. A \emph{dilated} filter spreads its $K$
+taps out with gaps: with dilation $d$, consecutive taps are $d$ pixels apart,
+so a $3\times3$ filter with $d=2$ covers a $5\times5$ area while still having
+only 9 weights. The filter then spans $d(K-1) + 1$ pixels, and that is what
+replaces $K$ in Equation~\eqref{eq:ch02-output-size}. Dilated filters are a
+cheap way to see a wider area and turn up in segmentation networks
+(Chapter~\ref{ch:06}); for ordinary filters $d = 1$ and nothing changes.
+
+Here is a complete convolutional layer in NumPy, written for clarity rather
+than speed. It implements Equation~\eqref{eq:ch02-conv-stride} directly and
+lets us check the output-size formula.
+
+\begin{lstlisting}
+import numpy as np
+
+def conv2d(x, w, b, stride=1, pad=0):
+    # x: (C_in,H,W)  w: (C_out,C_in,K,K)  b: (C_out,)
+    C_out, C_in, K, _ = w.shape
+    x = np.pad(x, ((0, 0), (pad, pad), (pad, pad)))
+    H_out = (x.shape[1] - K) // stride + 1
+    W_out = (x.shape[2] - K) // stride + 1
+    y = np.empty((C_out, H_out, W_out))
+    for i in range(H_out):
+        for j in range(W_out):
+            r, c = i * stride, j * stride
+            patch = x[:, r:r+K, c:c+K]       # (C_in, K, K)
+            y[:, i, j] = np.tensordot(w, patch, axes=3) + b
+    return y
+
+rng = np.random.default_rng(0)
+x = rng.standard_normal((3, 32, 32))
+w = rng.standard_normal((16, 3, 5, 5))
+y = conv2d(x, w, np.zeros(16), stride=2, pad=2)
+print(y.shape)   # floor((32 + 4 - 5)/2) + 1 = 16
+\end{lstlisting}
+
+The program prints \texttt{(16, 16, 16)}: 16 output maps (one per filter),
+each $16\times16$. The \texttt{np.pad} line adds \texttt{pad} zeros on each
+side of the two spatial axes but none along the channel axis. Notice that \texttt{np.tensordot(w, patch, axes=3)} does
+all the work of the triple sum in Equation~\eqref{eq:ch02-conv}: it
+multiplies each filter's $C_{\text{in}}\times K\times K$ block entrywise with
+the patch and adds everything up, for all $C_{\text{out}}$ filters at once.
+Real libraries compute exactly the same numbers, but rearrange the work into
+large matrix multiplications that run thousands of times faster on a GPU.
+
+% ------------------------------------------------------------
+\section{Pooling: summarising neighbourhoods}\label{sec:ch02-pooling}
+
+A strided convolution shrinks a map by computing fewer outputs. \emph{Pooling}
+shrinks a map by summarising it. Chop each feature map into small windows,
+typically $2 \times 2$, and replace each window by a single number: its
+maximum (\emph{max pooling}) or its average (\emph{average pooling}).
+Figure~\ref{fig:ch02-pool-numbers} does this by hand.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.9\linewidth]{ch02_pool_numbers.pdf}
+  \caption{Pooling a $4\times4$ feature map with $2\times2$ windows and
+  stride 2. Each coloured block of four becomes one number: its largest
+  value (outlined) for max pooling, its mean for average pooling. Notice
+  that the map shrinks to a quarter of its size, and that max pooling keeps
+  only the strongest response in each block.}
+  \label{fig:ch02-pool-numbers}
+\end{figure}
+
+Three facts about pooling make it easy to work with:
+\begin{itemize}
+  \item It works on each channel separately. A $64$-channel map pools into a
+  $64$-channel map, so pooling changes the height and width but never the
+  number of channels.
+  \item Its output size follows the same formula,
+  Equation~\eqref{eq:ch02-output-size}, with $K$ the window size and $S$ the
+  step. The standard choice $K = S = 2$, $P = 0$ gives $\lfloor (N-2)/2
+  \rfloor + 1 = \lfloor N/2 \rfloor$: it halves the width and height.
+  \item It has no weights. Nothing in it is learned.
+\end{itemize}
+
+So what does it buy us? The first benefit is the obvious one: a quarter of
+the numbers, so every later layer is cheaper. The second is subtler. Think of
+what a max-pooled value \emph{means}. If the input map marks vertical edges,
+then a max-pooled output says ``somewhere in this $2\times2$ block there is a
+vertical edge, this strong''. It doesn't say exactly where. Move the edge by
+one pixel within the block and the pooled value doesn't change at all.
+
+Figure~\ref{fig:ch02-pool-shift} measures this. We take an image, compute a
+vertical-edge feature map, pool it, and compare the result with what we get
+from the same image shifted sideways by a few pixels. Without pooling, the
+feature map of a 2-pixel-shifted image is almost unrelated to the original
+one (the similarity drops to about $0.17$), because thin edges that moved two
+pixels no longer overlap their old positions. After $4 \times 4$ max pooling,
+the same shift leaves the representation largely intact (about $0.74$).
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_pool_shift.pdf}
+  \caption{Pooling buys tolerance to small shifts. Left: a glyph image, its
+  vertical-edge feature map (ReLU of a Sobel-like filter), and that map after
+  $4\times4$ max pooling, for the original and a copy shifted 3 pixels right.
+  The feature maps differ pixel for pixel; the pooled maps look much alike.
+  Right: cosine similarity between the pooled maps of an image and its
+  shifted copy, averaged over ten font-rendered digits (synthetic stand-ins
+  for real photos) and over every alignment with the pooling grid. Notice
+  that bigger pools tolerate bigger shifts, but that none of the curves stays
+  flat: pooling gives tolerance, not true invariance.}
+  \label{fig:ch02-pool-shift}
+\end{widefigure}
+
+Be careful how far you take this. The curves in
+Figure~\ref{fig:ch02-pool-shift} all fall: pooling makes a representation
+\emph{tolerant} to small shifts, not \emph{invariant} to them, and the
+tolerance is bought by throwing away precise position. For recognising a
+digit or a dog, that's a good trade, since we care \emph{that} the whiskers
+are there more than exactly where. For tasks that need positions (drawing a
+box around every pedestrian for a self-driving car, say) it's a cost, and
+Chapter~\ref{ch:06} will have to work to recover the lost detail.
+
+\begin{history}{Why the max? From complex cells to max pooling (1959--2010)}
+Pooling is one of the most direct borrowings from neuroscience in a
+convolutional network. Recall from Chapter~\ref{ch:01} that Hubel and Wiesel
+found \emph{simple} cells, which respond to an edge at a precise position and
+orientation, and \emph{complex} cells, which respond to an edge of the right
+orientation anywhere within a somewhat larger area, as if they combined many
+simple cells. Fukushima's Neocognitron (1980) copied this motif with its
+S-cells and C-cells, and LeCun's LeNet-5 (1998) had ``subsampling'' layers that
+added up each $2\times2$ block and scaled the result by a learned weight:
+average pooling in all but name.
+
+The max came later. In a 1999 Nature Neuroscience paper, ``Hierarchical
+models of object recognition in cortex'', Maximilian Riesenhuber and Tomaso
+Poggio argued that the cortex's pooling is better modelled by a maximum than
+by a sum: a sum mixes together everything in the window, so clutter can drown
+out a good match, while a max reports the best match. Over the following
+decade, empirical comparisons in computer vision generally favoured max
+pooling for recognition, and by the ImageNet breakthroughs
+(Chapter~\ref{ch:03}) it was standard.
+\end{history}
+
+Pooling has no weights, but it still sits in the middle of a network that is
+trained by backpropagation, so gradients must flow through it. That raises a
+question.
+
+\begin{whybox}{How does the gradient get through a max, which isn't a smooth function?}
+Look at max pooling locally. For a single window, $y = \max(x_1, x_2, x_3,
+x_4)$. Suppose $x_2$ is the largest, strictly. Then if you wiggle any one input
+by a tiny amount, $x_2$ stays the largest, so $y = x_2$ throughout the
+wiggle. Locally, max pooling \emph{is} the function ``copy $x_2$'', whose
+derivatives are
+\[
+  \frac{\partial y}{\partial x_2} = 1, \qquad
+  \frac{\partial y}{\partial x_1} = \frac{\partial y}{\partial x_3}
+  = \frac{\partial y}{\partial x_4} = 0 .
+\]
+By the chain rule, the gradient arriving at $y$ from above is passed
+unchanged to the winning input, and the losers get zero. Max pooling acts as
+a \emph{gradient router}. (Only at exact ties is the max not differentiable,
+like ReLU at 0; frameworks just send the gradient to one of the tied
+inputs.)
+
+In Figure~\ref{fig:ch02-pool-numbers}, if the gradients arriving at the four
+pooled outputs are $g_1, g_2, g_3, g_4$ (reading row by row), the gradient
+with respect to the $4\times4$ input has $g_1$ at the cell holding 6, $g_2$
+in the top-right block at its 2, $g_3$ at the 3 and $g_4$ at the 5, and zeros at the other twelve cells. Average pooling is even
+simpler: $y = \tfrac14(x_1 + x_2 + x_3 + x_4)$, so every input in the window
+receives a quarter of the gradient.
+\end{whybox}
+
+You don't strictly need pooling to shrink maps: a stride-2 convolution does
+it too, and learns \emph{how} to summarise rather than always taking the max.
+A 2014 paper by Jost Tobias Springenberg and colleagues, ``Striving for
+Simplicity: The All Convolutional Net'', showed that replacing max pooling
+with strided convolutions could match its accuracy, and many modern networks
+(including the residual networks of Chapter~\ref{ch:04}) do most of their
+shrinking with strided convolutions, keeping at most one pooling layer near
+the input. Either way, the pattern is the same: as we go deeper, maps get
+smaller.
+
+% ------------------------------------------------------------
+\section{Receptive fields: how small filters see big things}\label{sec:ch02-rf}
+
+Now we can resolve the keyhole puzzle from the start of the chapter. A
+$3\times3$ filter in the first layer sees 9 pixels. But a $3 \times 3$ filter
+in the \emph{second} layer looks at 9 first-layer outputs, and each of those
+already summarises a $3 \times 3$ patch of the image. Together they cover a
+$5\times5$ patch. Every layer widens the view.
+
+\begin{intuition}
+Pick one neuron in a deep layer and trace its inputs backwards. It reads a
+small window of the layer below; each neuron in that window reads a window
+of the layer below \emph{that}; and so on down to the image. The set of
+pixels you reach fans out like an upside-down pyramid standing on the image.
+The base of that pyramid is everything the neuron could possibly respond to:
+its \emph{receptive field}. Small filters keep each step of the pyramid
+narrow, but a deep stack of steps still ends in a wide base.
+\end{intuition}
+
+Figure~\ref{fig:ch02-rf-cone} draws the pyramid in one dimension, which is
+all we need: for square filters, the vertical and horizontal directions
+behave identically and independently, so a receptive field of width $r$ in
+one dimension means an $r\times r$ square in two.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_rf_cone.pdf}
+  \caption{The receptive field of one top-layer neuron (filled dots and dark
+  lines trace everything it depends on). Each neuron is drawn above the
+  centre of the inputs it can see. (a) Three layers of width-3 filters with
+  stride 1: the view grows by 2 per layer, from 1 to 3 to 5 to 7. (b) The same
+  three layers, but the first has stride 2, so neighbouring neurons in
+  layer~1 are 2 inputs apart. Every later layer now widens the view by 4
+  instead of 2, giving 11. Notice that stride early in the network makes
+  everything above it see further.}
+  \label{fig:ch02-rf-cone}
+\end{widefigure}
+
+\begin{definition}{Receptive field}{ch02-receptive-field}
+The \emph{receptive field} of a neuron (one entry of one feature map) is the
+set of input pixels whose values can affect it. For networks built from
+convolutions and pooling, it is a square, and we write $r_\ell$ for its width
+for neurons in layer~$\ell$, with $r_0 = 1$ (an input pixel sees itself).
+\end{definition}
+
+\subsection{A recurrence for receptive fields}
+
+Figure~\ref{fig:ch02-rf-cone}(b) hints that we need to track one more
+quantity besides $r_\ell$: how far apart, in input pixels, two
+\emph{neighbouring} neurons of layer~$\ell$ are. Call this the \emph{jump}
+$j_\ell$. Input pixels are 1 apart, so $j_0 = 1$. A layer with stride
+$S_\ell$ keeps only every $S_\ell$-th position of the layer below, so its
+neighbours are $S_\ell$ times further apart:
+\begin{equation}\label{eq:ch02-jump}
+  j_\ell = j_{\ell-1}\, S_\ell .
+\end{equation}
+
+Now the receptive field. A neuron in layer $\ell$ reads $K_\ell$ consecutive
+neurons of layer $\ell-1$. Each of these sees $r_{\ell-1}$ input pixels, and
+consecutive ones are shifted by $j_{\ell-1}$ pixels relative to each other.
+So the union of their views is the first one's $r_{\ell-1}$ pixels, plus
+$j_{\ell-1}$ new pixels for each of the remaining $K_\ell - 1$ neurons:
+\begin{equation}\label{eq:ch02-rf}
+  r_\ell = r_{\ell-1} + (K_\ell - 1)\, j_{\ell-1} .
+\end{equation}
+(The ``plus $j_{\ell-1}$ new pixels each'' step assumes the views overlap or
+touch, so that no gaps appear; that holds whenever $j_{\ell-1} \le
+r_{\ell-1}$, which is true for every sensible network.) Pooling layers fit
+the same recurrence, with $K_\ell$ the window size and $S_\ell$ the step.
+
+Check this against the figure. Panel (a): $K = 3, S = 1$ throughout, so the
+jump stays 1 and $r$ goes $1 \to 3 \to 5 \to 7$. Panel (b): layer 1 gives
+$r_1 = 1 + 2\cdot1 = 3$ and $j_1 = 2$; layer 2 gives $r_2 = 3 + 2\cdot2 = 7$;
+layer 3 gives $r_3 = 7 + 2\cdot 2 = 11$. Both match the dots.
+
+Unrolling the recurrence gives a closed form that makes the structure plain:
+\begin{equation}\label{eq:ch02-rf-closed}
+  r_L = 1 + \sum_{\ell=1}^{L} (K_\ell - 1) \prod_{m=1}^{\ell-1} S_m ,
+\end{equation}
+where the empty product (for $\ell = 1$) is 1. Each layer adds its filter
+size minus one, \emph{multiplied by the product of all the strides below
+it}. Filter sizes add; strides multiply. For a plain stack of $L$ layers of
+$3\times3$ filters with stride 1, every term is $2$ and $r_L = 2L + 1$.
+
+\begin{example}{Receptive field of a small network}{ch02-rf-example}
+Consider the layers conv $3\times3$ (stride 1), conv $3\times3$ (stride 1),
+max pool $2\times2$ (stride 2), conv $3\times3$ (stride 1), conv $3 \times 3$
+(stride 1), max pool $2\times2$ (stride 2). Run
+Equations~\eqref{eq:ch02-jump} and \eqref{eq:ch02-rf} layer by layer,
+starting from $r_0 = 1, j_0 = 1$:
+\begin{center}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+layer & $K, S$ & $r_\ell = r_{\ell-1} + (K-1)j_{\ell-1}$ & $j_\ell = j_{\ell-1}S$ \\ \midrule
+conv & 3, 1 & $1 + 2\cdot1 = 3$ & 1 \\
+conv & 3, 1 & $3 + 2\cdot1 = 5$ & 1 \\
+pool & 2, 2 & $5 + 1\cdot1 = 6$ & 2 \\
+conv & 3, 1 & $6 + 2\cdot2 = 10$ & 2 \\
+conv & 3, 1 & $10 + 2\cdot2 = 14$ & 2 \\
+pool & 2, 2 & $14 + 1\cdot2 = 16$ & 4 \\ \bottomrule
+\end{tabular}
+\end{center}
+So each neuron after the second pool sees a $16 \times 16$ patch of the
+input. The two convolutions after the first pool each added 4, twice what the
+first two added, because the pool had doubled the jump.
+\end{example}
+
+Figure~\ref{fig:ch02-rf-growth} shows what this means for deep networks.
+With stride 1 throughout, the receptive field grows only linearly, by 2
+pixels per layer: you'd need over a hundred $3\times3$ layers before a
+neuron could see a whole $224\times224$ image. Pooling (or striding) after
+every few layers changes the picture completely, because each halving
+doubles the jump and thus doubles the growth rate of everything above it. The
+VGG-style pattern of Chapter~\ref{ch:03}, thirteen $3\times3$ layers in
+five blocks with a pool after each block, reaches a receptive field of 196
+pixels at its last convolution. Dilated filters whose dilation doubles at
+every layer grow faster still, exponentially, without shrinking the map at
+all.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.85\linewidth]{ch02_rf_growth.pdf}
+  \caption{Receptive-field width against depth, computed from
+  Equation~\eqref{eq:ch02-rf}. With $3\times3$ filters and stride 1 (blue),
+  the field grows by just 2 pixels per layer. Adding a $2\times2$ pool after
+  each block of two or three layers (orange; the block pattern of the VGG
+  networks of Chapter~\ref{ch:03}) makes the growth accelerate. Dilations
+  $1, 2, 4, 8, \dots$ (purple) give exponential growth. Notice how far below
+  the dashed line the plain stack stays.}
+  \label{fig:ch02-rf-growth}
+\end{figure}
+
+The recurrence also explains one of the favourite design choices of modern
+vision networks. Two stacked $3\times3$ layers have receptive field $1 + 2 + 2
+= 5$, the same as a single $5\times5$ layer. But with $C$ channels in and
+out, the two $3 \times 3$ layers have $2 \times 9C^2 = 18C^2$ weights (as
+Section~\ref{sec:ch02-counting} will show), against $25C^2$ for the
+$5\times5$, and they get a nonlinearity in between, so they can compute
+richer functions. Three $3\times3$ layers match a $7\times7$ with $27C^2$
+weights against $49C^2$. This argument was central to the VGG networks,
+which we meet in Chapter~\ref{ch:03}.
+
+\subsection{The effective receptive field is smaller}
+
+There's a catch, and it's worth knowing about. The receptive field tells you
+which pixels \emph{can} affect a neuron. It doesn't say they all affect it
+equally, and in fact they don't. Look again at
+Figure~\ref{fig:ch02-rf-cone}(a): the central input pixel is connected to the
+top neuron by many paths through the network, while each of the two outermost
+pixels is connected by exactly one. Pixels near the centre get many votes.
+
+We can make this precise in a simple case. Take a one-dimensional stack of
+$L$ layers whose filters all have the three weights $\tfrac13, \tfrac13,
+\tfrac13$, with no nonlinearity. Then the output is a weighted sum of input
+pixels, and the weight on the pixel at offset $t$ from the centre is the
+number of paths from it to the output times $(\tfrac13)^L$. A path is a
+sequence of $L$ steps, each moving $-1$, $0$ or $+1$ positions, that adds up
+to $t$. So the weight on offset $t$ is exactly the probability that a sum of
+$L$ independent steps, each equally likely to be $-1$, $0$ or $+1$, comes out
+to $t$. Each step has mean 0 and variance $\tfrac13(1 + 0 + 1) =
+\tfrac23$; variances of independent variables add (\seevol{3}{Chapter 2}),
+so the sum has variance $2L/3$; and by the central limit theorem
+(\seevol{3}{Chapter 4}) its distribution is close to a Gaussian. The
+influence profile is a bell curve whose width grows like $\sqrt{L}$, while
+the receptive field grows like $2L + 1$.
+
+Figure~\ref{fig:ch02-erf} shows the two-dimensional version (it is just the
+product of two of these profiles, one per direction). After 16 layers the
+receptive field is $33$ pixels wide, but along each direction 95\% of the
+influence comes from the central 13 pixels. Wenjie Luo and colleagues, who introduced the term
+\emph{effective receptive field} in a 2016 paper, found the same qualitative
+picture in deeper networks with nonlinearities, both freshly initialised and
+trained: a roughly Gaussian blob, considerably smaller than the theoretical
+receptive field. The practical moral is to give your network a receptive
+field comfortably larger than the objects you want it to recognise.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_erf.pdf}
+  \caption{The effective receptive field of a stack of $L$ layers of
+  $3\times3$ averaging filters (every weight $\tfrac19$, no nonlinearity), a
+  simplified setting in which it can be computed exactly. Heatmaps: how
+  strongly each input pixel influences the centre output; the dashed square is
+  the theoretical receptive field. Middle: the centre row for $L = 16$,
+  with the Gaussian predicted by the central limit theorem. Right: the width
+  of the central region holding 95\% of the influence grows like $\sqrt{L}$,
+  while the theoretical width grows like $2L+1$. Notice how much of each
+  dashed square is nearly empty.}
+  \label{fig:ch02-erf}
+\end{widefigure}
+
+\begin{keyidea}
+Stacking layers grows the receptive field: each layer adds $(K - 1)$ times
+the product of the strides below it. Filter sizes add, strides multiply, and
+the influence is concentrated near the centre.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Counting parameters and arithmetic}\label{sec:ch02-counting}
+
+Two numbers describe the cost of any layer: how many \emph{parameters} it has
+(memory to store, numbers to learn) and how much \emph{arithmetic} it takes
+to run. For convolutional layers both are easy to count, and the counts
+explain a lot about how architectures are designed.
+
+\subsection{Parameters}
+
+Read the shapes off Definition~\ref{def:ch02-conv-layer}. There are
+$C_{\text{out}}$ filters, each a $C_{\text{in}} \times K \times K$ block, plus
+one bias per filter:
+\begin{equation}\label{eq:ch02-params}
+  \#\text{params} = C_{\text{out}} \left( C_{\text{in}} K^2 + 1 \right) .
+\end{equation}
+For the opening example, $C_{\text{in}} = 3$, $K = 3$ and $C_{\text{out}} =
+64$ give $64 \times (27 + 1) = 1{,}792$.
+
+The striking thing about Equation~\eqref{eq:ch02-params} is what's missing:
+$H$ and $W$. The same 1{,}792 numbers process a $32\times32$ thumbnail or a
+$4000 \times 3000$ photo, because the same filter is reused at every
+position. This \emph{weight sharing} is exactly what translation
+equivariance (Chapter~\ref{ch:01}) bought us, and it's where the 84{,}000-fold
+saving over the fully connected layer came from.
+
+Weight sharing also shapes how the layer learns. Chapter~\ref{ch:01}
+showed, for a single channel, that a shared kernel weight collects one
+gradient contribution from every position where it was used, and that the
+sum is itself a cross-correlation of the input with the error map. The
+multi-channel layer works the same way. The weight $w_{o,c,u,v}$ appears in
+every output $y_{o,i,j}$ of map $o$, multiplied by $x_{c,\,i+u,\,j+v}$, so by
+the chain rule (\seevol{2}{Chapter 3}), writing $\delta_{o,i,j} = \partial
+\mathcal{L} / \partial y_{o,i,j}$ for the gradient that backpropagation
+delivers to each output,
+\begin{equation}\label{eq:ch02-weight-grad}
+  \frac{\partial \mathcal{L}}{\partial w_{o,c,u,v}}
+  = \sum_{i}\sum_{j} \delta_{o,i,j}\; x_{c,\, i+u,\, j+v} ,
+\end{equation}
+and likewise $\partial \mathcal{L}/\partial b_o = \sum_{i,j}\delta_{o,i,j}$.
+Each filter slice $c$ of filter $o$ gets its gradient by sliding the gradient
+map $\delta_o$ over input channel $c$: the backward pass is made of
+convolutions too, which is why libraries can run it with the same fast
+machinery as the forward pass. (The gradient with respect to the
+\emph{input} is also a convolution, with the filter flipped; it reappears in
+Chapter~\ref{ch:06} under the name \emph{transposed convolution}.)
+
+\subsection{Arithmetic}
+
+Now the cost of running the layer. Each output number $y_{o,i,j}$ is a
+weighted sum over a $C_{\text{in}}\times K\times K$ block, which takes
+$C_{\text{in}} K^2$ multiplications, each followed by an addition into the
+running total. A multiplication followed by an addition is called a
+\emph{multiply--add}, or MAC (for ``multiply--accumulate''). There are
+$C_{\text{out}} \times H_{\text{out}} \times W_{\text{out}}$ output numbers,
+so
+\begin{equation}\label{eq:ch02-macs}
+  \#\text{MACs} = H_{\text{out}}\, W_{\text{out}}\; C_{\text{out}}\, C_{\text{in}}\, K^2 ,
+\end{equation}
+ignoring the bias additions, which are comparatively few. People often quote
+FLOPs (floating-point operations) instead; a MAC is two of them, one multiply
+and one add, so FLOPs $\approx 2 \times$ MACs.\gotchanote{Papers are
+inconsistent: some report MACs and call them FLOPs. Check before comparing.}
+
+Compare Equations~\eqref{eq:ch02-params} and~\eqref{eq:ch02-macs}. Apart from
+the bias, the MAC count is the parameter count times $H_{\text{out}}
+W_{\text{out}}$: each weight is used once per output position. That's the
+other face of weight sharing. Parameters are cheap; the arithmetic is not.
+
+\begin{example}{The cost of a first layer}{ch02-first-layer}
+Our opening layer has 64 filters of size $3\times3\times3$ with same padding
+on a $3 \times 224 \times 224$ image. Output size: $\lfloor (224 + 2 - 3)/1
+\rfloor + 1 = 224$, so the output is $64 \times 224 \times 224$. Parameters
+(Equation~\eqref{eq:ch02-params}): $64 \times 28 = 1{,}792$. Multiply--adds
+(Equation~\eqref{eq:ch02-macs}):
+\[
+  224 \times 224 \times 64 \times 3 \times 9 = 86{,}704{,}128 \approx 87 \text{ million}.
+\]
+Each of the 1{,}728 weights is used $224 \times 224 = 50{,}176$ times. And the
+output holds $64 \times 224 \times 224 \approx 3.2$ million numbers, more than
+twenty times the size of the input image.
+\end{example}
+
+That contrast between a tiny parameter count and a large amount of work is
+easy to forget, and forgetting it leads to a common misjudgement.
+
+\begin{pitfall}
+It's tempting to read a small parameter count as ``small and fast''. For
+convolutional networks the two are nearly unrelated. A layer with $1{,}792$
+parameters can cost 87 million multiply--adds, while a fully connected layer
+with half a million parameters costs half a million. If you need a network
+that runs quickly on a phone, count MACs (and memory traffic), not
+parameters.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{The curious $1\times1$ convolution}\label{sec:ch02-1x1}
+
+Here is a filter that seems to make no sense: $K = 1$. A $1\times1$ filter
+looks at a single pixel. It has no neighbours to compare, so it can't detect
+an edge or a corner or anything spatial. And yet $1\times1$ convolutions are
+everywhere in modern networks, from GoogLeNet (Chapter~\ref{ch:03}) and
+ResNet (Chapter~\ref{ch:04}) to the efficient networks that run in your
+phone's camera app. What are they for?
+
+Remember the skewer from Section~\ref{sec:ch02-channels}: at each position,
+the stack of $C_{\text{in}}$ maps holds a vector $\vect{x}_{i,j} \in
+\R^{C_{\text{in}}}$ describing that spot. Set $K = 1$ in
+Equation~\eqref{eq:ch02-conv} and the sums over $u$ and $v$ disappear:
+\begin{equation}\label{eq:ch02-1x1}
+  y_{o,i,j} = b_o + \sum_{c} w_{o,c}\, x_{c,i,j}
+  \qquad\text{that is,}\qquad
+  \vect{y}_{i,j} = \mat{W}\vect{x}_{i,j} + \vect{b},
+\end{equation}
+with $\mat{W} \in \R^{C_{\text{out}}\times C_{\text{in}}}$ an ordinary matrix.
+A $1\times1$ convolution is a \emph{fully connected layer applied to every
+pixel's channel vector separately, with the same weights at every pixel}.
+It doesn't mix information across space at all; it mixes information across
+channels. Figure~\ref{fig:ch02-1x1} draws it.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[line join=round, font=\small]
+  \def\cs{0.25} \def\ox{0.22} \def\oy{0.17}
+  % ---------- input deck: 6 channels of 6x6
+  \foreach \c in {5,4,3,2,1,0} {
+    \begin{scope}[shift={(\c*\ox,\c*\oy)}]
+      \fill[white] (0,0) rectangle (6*\cs,6*\cs);
+      \fill[lmblue!12] (0,0) rectangle (6*\cs,6*\cs);
+      \draw[lmblue!30, very thin, step=\cs] (0,0) grid (6*\cs,6*\cs);
+      \draw[lmblue!70!black, thin] (0,0) rectangle (6*\cs,6*\cs);
+    \end{scope}}
+  \foreach \c in {5,4,3,2,1,0}
+    \fill[accent!85!black, opacity={1-0.12*\c}] (\c*\ox+2*\cs,\c*\oy+3*\cs) rectangle ++(\cs,\cs);
+  \draw[accent!80!black, densely dashed, thin] (2.5*\cs,3.5*\cs) -- ++(5*\ox,5*\oy);
+  \node[align=center, anchor=north] at (1.3,-0.1) {input: $C_{\text{in}}=6$\\ maps of $6\times6$};
+  % ---------- matrix W (3 x 6)
+  \begin{scope}[shift={(3.25,0.79)}]
+    \foreach \r in {0,1,2}
+      \foreach \c in {0,...,5}
+        \draw[lmpurple!80!black, fill=lmpurple!18] (\c*0.36,{(2-\r)*0.36}) rectangle ++(0.36,0.36);
+    \node[anchor=north, align=center] at (1.08,-0.89) {$\mat{W}$ \footnotesize($3\times 6$)};
+    \node[anchor=south, align=center, font=\footnotesize, text=lmpurple!70!black] at (1.08,1.12) {the same $\mat{W}$\\at every pixel};
+  \end{scope}
+  % ---------- column vector x (6 entries)
+  \begin{scope}[shift={(5.65,0.25)}]
+    \foreach \i in {0,...,5}
+      \draw[accent!80!black, fill=accent!25] (0,{(5-\i)*0.36}) rectangle ++(0.36,0.36);
+    \node[anchor=north, align=center] at (0.18,-0.35) {$\vect{x}_{i,j}$};
+  \end{scope}
+  \node at (6.4,1.33) {$=$};
+  % ---------- output vector (3 entries)
+  \begin{scope}[shift={(6.75,0.79)}]
+    \foreach \i in {0,1,2}
+      \draw[lmgreen!70!black, fill=lmgreen!30] (0,{(2-\i)*0.36}) rectangle ++(0.36,0.36);
+    \node[anchor=north, align=center] at (0.18,-0.89) {$\vect{y}_{i,j}$};
+  \end{scope}
+  % ---------- output deck: 3 channels
+  \begin{scope}[shift={(8.0,0.45)}]
+  \foreach \c in {2,1,0} {
+    \begin{scope}[shift={(\c*\ox,\c*\oy)}]
+      \fill[white] (0,0) rectangle (6*\cs,6*\cs);
+      \fill[lmgreen!12] (0,0) rectangle (6*\cs,6*\cs);
+      \draw[lmgreen!35, very thin, step=\cs] (0,0) grid (6*\cs,6*\cs);
+      \draw[lmgreen!70!black, thin] (0,0) rectangle (6*\cs,6*\cs);
+    \end{scope}}
+  \foreach \c in {2,1,0}
+    \fill[lmgreen!60!black, opacity={1-0.2*\c}] (\c*\ox+2*\cs,\c*\oy+3*\cs) rectangle ++(\cs,\cs);
+  \draw[lmgreen!50!black, densely dashed, thin] (2.5*\cs,3.5*\cs) -- ++(2*\ox,2*\oy);
+  \node[align=center, anchor=north] at (0.95,-0.55) {output: $C_{\text{out}}=3$\\ maps of $6\times6$};
+  \end{scope}
+  \draw[lmarrow] (1.6,2.85) to[out=40,in=120] node[pos=0.5, above, font=\footnotesize, text=accent!70!black] {one pixel's 6 channel values} (5.83,2.55);
+  \draw[lmarrow] (7.2,1.33) to[out=0,in=200] (8.55,1.4);
+\end{tikzpicture}
+\caption{A $1\times1$ convolution from 6 channels to 3. At each pixel, the 6
+channel values form a vector $\vect{x}_{i,j}$, which is multiplied by the
+$3\times6$ weight matrix $\mat{W}$ to give the 3 output channel values at the
+same pixel. Notice that nothing crosses between pixels: the layer is a small
+fully connected layer, applied independently, with the same weights, at all
+36 positions.}
+\label{fig:ch02-1x1}
+\end{figure}
+
+\begin{example}{A $1\times1$ convolution by hand}{ch02-1x1-example}
+Suppose three channels at some pixel hold $\vect{x}_{i,j} = (0.2,\ 0.9,\ 0.4)\T$,
+and a $1\times1$ layer with two filters has
+\[
+  \mat{W} = \begin{pmatrix} 1 & 0 & -1 \\ 0.5 & 0.5 & 0.5 \end{pmatrix},
+  \qquad \vect{b} = \begin{pmatrix} 0 \\ -0.5 \end{pmatrix}.
+\]
+Then
+\[
+  \vect{y}_{i,j} = \begin{pmatrix} 0.2 - 0.4 \\ 0.5(0.2 + 0.9 + 0.4) - 0.5 \end{pmatrix}
+  = \begin{pmatrix} -0.2 \\ 0.25 \end{pmatrix},
+\]
+and after a ReLU, $(0,\ 0.25)\T$. The first filter asks ``is channel 0
+stronger than channel 2 here?''; the second asks ``is the total activity here
+above $1$?''. Every pixel gets the same two questions. Parameters:
+Equation~\eqref{eq:ch02-params} with $K = 1$ gives $2 \times (3 + 1) = 8$,
+which is just the six entries of $\mat{W}$ and the two biases.
+\end{example}
+
+Because the same matrix acts on every pixel, a $1\times1$ convolution on a
+$C_{\text{in}}\times H\times W$ input is one big matrix product: lay the
+$HW$ channel vectors side by side as the columns of a $C_{\text{in}}\times HW$
+matrix, multiply by $\mat{W}$ on the left, and you have all $HW$ output
+vectors at once. Nothing could be friendlier to a GPU.
+
+\begin{whybox}{If a $1\times1$ convolution is a fully connected layer, how is it different from the fully connected layers at the end of a network?}
+They differ in what they connect. The fully connected layer after
+``flatten'' in a classifier sees \emph{every} number in the stack at once,
+all channels at all positions, and has a separate weight for each pair of
+(input number, output number). From a $C_{\text{in}}\times H\times W$ stack
+to $m$ outputs, that's $C_{\text{in}}HWm$ weights, and it can mix information
+from opposite corners of the image.
+
+A $1\times1$ convolution connects only the $C_{\text{in}}$ numbers at
+\emph{one} position to the $C_{\text{out}}$ numbers at \emph{the same}
+position, and reuses that one $C_{\text{out}}\times C_{\text{in}}$ matrix
+everywhere. It has $C_{\text{out}}C_{\text{in}}$ weights regardless of $H$ and
+$W$, keeps the spatial layout intact, and never mixes positions. In the
+language of Chapter~\ref{ch:01}, it is translation equivariant, while the
+classifier's fully connected layer is not. The two coincide only when the map
+is $1\times1$ to begin with, as it is after global average pooling
+(Section~\ref{sec:ch02-assembly}).
+\end{whybox}
+
+So what are $1\times1$ convolutions \emph{for}? Three things.
+
+\emph{Changing the number of channels cheaply.} Suppose a map has 256
+channels and we want to apply a $3\times3$ convolution that keeps 256
+channels. By Equation~\eqref{eq:ch02-params} (ignoring biases) that costs
+$256 \times 256 \times 9 = 589{,}824$ weights. Alternatively: squeeze to 64
+channels with a $1\times1$ layer ($256 \times 64 = 16{,}384$ weights), do the
+$3\times3$ convolution on 64 channels ($64 \times 64 \times 9 = 36{,}864$),
+and expand back to 256 with another $1\times1$ ($64 \times 256 = 16{,}384$).
+That's $69{,}632$ weights in total, about 8.5 times fewer, and the MAC count
+falls by the same factor because all three layers keep the same spatial size.
+This squeeze--process--expand sandwich is the \emph{bottleneck block}
+at the heart of the deeper ResNets (Chapter~\ref{ch:04}).
+
+\emph{Adding depth and nonlinearity per pixel.} A $1\times1$ convolution
+followed by a ReLU is a tiny one-layer neural network run at every pixel.
+Stack a couple and each pixel's description is transformed by a small
+multilayer perceptron, at little cost.
+
+\emph{Making per-pixel predictions.} If the final layer of a network has a
+$1\times1$ convolution with one output channel per class, it produces a
+class score at every pixel: exactly what segmentation needs
+(Chapter~\ref{ch:06}).
+
+\begin{history}{Network in Network (2013)}
+The $1\times1$ convolution as a design element comes from a short, influential
+paper by Min Lin, Qiang Chen and Shuicheng Yan of the National University of
+Singapore, titled simply ``Network In Network''. Their observation was that a
+convolutional filter is a \emph{linear} detector: a single weighted sum per
+window. They proposed replacing it with a small multilayer perceptron slid
+over the image (an ``mlpconv'' layer), and noted that this is the same as an
+ordinary convolution followed by $1\times1$ convolutions with nonlinearities
+between them. The same paper introduced \emph{global average pooling},
+which we'll meet in a moment. Within a year, the GoogLeNet team at Google
+cited it as the inspiration for using $1\times1$ convolutions to shrink the
+channel count before expensive $3\times3$ and $5\times5$ filters, the idea
+that made their Inception modules affordable (Chapter~\ref{ch:03}).
+\end{history}
+
+Taken to its logical end, splitting the ``space'' and ``channel'' jobs gives
+the \emph{depthwise separable} convolution used in efficient networks such as
+MobileNets (2017). First a \emph{depthwise} convolution applies one $K\times
+K$ filter to each input channel separately, with no mixing across channels at
+all (the opposite extreme from the whybox in
+Section~\ref{sec:ch02-channels}). Then a $1\times1$ convolution mixes the
+channels. For typical sizes this cuts the cost of a $3\times3$ layer by a
+factor of eight or nine; Exercise~\ref{ex:ch02-separable} has you derive the
+exact ratio.
+
+\begin{keyidea}
+A $1\times1$ convolution is a fully connected layer applied to each pixel's
+channel vector, with the same weights everywhere. It mixes channels, not
+space, which makes it the cheap way to change a network's width.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Putting it together: a whole network}\label{sec:ch02-assembly}
+
+We have all the parts. A classic convolutional network for classification
+stacks them in a fixed rhythm: a few convolutions with ReLUs, then a pool;
+repeat, typically doubling the number of channels each time the maps are
+halved. That's the \emph{feature extractor}. At the end, the final small,
+deep stack of maps is turned into a vector and fed to one or two fully
+connected layers and a softmax (\seevol{4}{Chapter 4}), which produce the
+class probabilities. That's the \emph{classifier}.
+Figure~\ref{fig:ch02-architecture} shows a small network of this kind for
+$32\times32$ colour images with ten classes (the size of the classic CIFAR-10
+benchmark).
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[line join=round, font=\footnotesize,
+  pics/vbox/.style n args={3}{code={% thickness, face size, colour
+    \fill[#3!22] (0,0) rectangle (#1,#2);
+    \fill[#3!10] (0,#2) -- ++(0.5*#2,0.34*#2) -- ++(#1,0) -- (#1,#2) -- cycle;
+    \fill[#3!38] (#1,0) -- ++(0.5*#2,0.34*#2) -- ++(0,#2) -- (#1,#2) -- cycle;
+    \draw[#3!65!black, thin] (0,0) rectangle (#1,#2)
+      (0,#2) -- ++(0.5*#2,0.34*#2) -- ++(#1,0) -- ++(0,-#2) -- ++(-0.5*#2,-0.34*#2)
+      (#1,#2) -- ++(0.5*#2,0.34*#2);}}]
+  % faces: 32->2.2, 16->1.1, 8->0.55, 4->0.275; thickness proportional to channels
+  \pic at (0,0) {vbox={0.06}{2.2}{lmgray}};
+  \pic at (1.55,0) {vbox={0.24}{2.2}{accent}};
+  \pic at (1.85,0) {vbox={0.24}{2.2}{accent}};
+  \pic at (3.75,0) {vbox={0.24}{1.1}{lmblue}};
+  \pic at (4.85,0) {vbox={0.48}{1.1}{accent}};
+  \pic at (5.4,0) {vbox={0.48}{1.1}{accent}};
+  \pic at (6.95,0) {vbox={0.48}{0.55}{lmblue}};
+  \pic at (8.0,0) {vbox={0.96}{0.55}{accent}};
+  \pic at (9.02,0) {vbox={0.96}{0.55}{accent}};
+  \pic at (10.75,0) {vbox={0.96}{0.275}{lmblue}};
+  \fill[lmpurple!25] (12.65,0) rectangle ++(0.14,2.6); \draw[lmpurple!70!black, thin] (12.65,0) rectangle ++(0.14,2.6);
+  \fill[lmpurple!25] (13.55,0.7) rectangle ++(0.14,1.2); \draw[lmpurple!70!black, thin] (13.55,0.7) rectangle ++(0.14,1.2);
+  \fill[lmgreen!30] (14.35,1.05) rectangle ++(0.14,0.5); \draw[lmgreen!60!black, thin] (14.35,1.05) rectangle ++(0.14,0.5);
+  \foreach \x/\t in {0.55/{\strut input\\$C=3$\\$32\times32$},
+                     2.6/{\strut conv, conv\\$C=32$\\$32\times32$},
+                     4.3/{\strut pool\\$C=32$\\$16\times16$},
+                     5.95/{\strut conv, conv\\$C=64$\\$16\times16$},
+                     7.35/{\strut pool\\$C=64$\\$8\times8$},
+                     9.15/{\strut conv, conv\\$C=128$\\$8\times8$},
+                     11.4/{\strut pool\\$C=128$\\$4\times4$},
+                     12.72/{\strut flatten\\2048},
+                     13.62/{\strut FC\\256},
+                     14.42/{\strut FC\\10}}
+    \node[align=center, anchor=north] at (\x,-0.12) {\t};
+  \foreach \a/\b in {1.25/1.5, 3.3/3.7, 4.45/4.8, 6.55/6.9, 7.5/7.95, 10.25/10.7, 11.95/12.55, 12.85/13.5, 13.75/14.3}
+    \draw[-{Stealth[length=1.5mm]}, black!45] (\a,0.45) -- (\b,0.45);
+  \node[anchor=west, font=\footnotesize, text=lmgreen!50!black, align=left] at (14.55,1.3) {softmax\\$\to$ 10 class\\probabilities};
+  \draw[decorate, decoration={brace, amplitude=5pt}, black!50] (0,3.25) -- (11.6,3.25)
+    node[midway, above=6pt, font=\small] {feature extractor: convolutions and pooling};
+  \draw[decorate, decoration={brace, amplitude=5pt}, black!50] (12.55,3.25) -- (14.6,3.25)
+    node[midway, above=6pt, font=\small] {classifier};
+\end{tikzpicture}
+\caption{A small convolutional network for $32\times32$ colour images. Each
+box is a stack of feature maps: its face shows the spatial size and its
+thickness the number of channels $C$. Every convolution is $3\times3$ with
+same padding, followed by a ReLU; every pool is $2\times2$ max pooling with
+stride 2. Notice the rhythm: each time the maps halve in width and height,
+the channel count doubles, so the boxes get smaller but thicker. At the end
+the $128\times4\times4$ stack is flattened into a vector of 2048 numbers for
+the fully connected classifier.}
+\label{fig:ch02-architecture}
+\end{widefigure}
+
+Now we can do what was promised at the start: trace this network completely.
+Table~\ref{tab:ch02-network} applies every formula of this chapter to every
+layer, the output size (Equation~\eqref{eq:ch02-output-size}), the parameters
+(Equation~\eqref{eq:ch02-params}), the multiply--adds
+(Equation~\eqref{eq:ch02-macs}) and the receptive field
+(Equation~\eqref{eq:ch02-rf}). A fully connected layer from $n$ inputs to $m$
+outputs counts as $m(n+1)$ parameters and $nm$ multiply--adds. Try a couple
+of rows yourself before reading them.
+
+\begin{table}[t]
+\centering
+\small
+\caption{A complete trace of the network in
+Figure~\ref{fig:ch02-architecture}. Shapes are channels $\times$ height
+$\times$ width. Pooling costs a few comparisons per output and is not counted
+as multiply--adds. The receptive field (RF) is in input pixels, with the jump
+in brackets.}
+\label{tab:ch02-network}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+layer & output shape & parameters & MACs & RF (jump) \\ \midrule
+input & $3\times32\times32$ & -- & -- & 1 (1) \\
+conv $3\times3$, 32 & $32\times32\times32$ & 896 & 884{,}736 & 3 (1) \\
+conv $3\times3$, 32 & $32\times32\times32$ & 9{,}248 & 9{,}437{,}184 & 5 (1) \\
+max pool $2\times2$ & $32\times16\times16$ & 0 & -- & 6 (2) \\
+conv $3\times3$, 64 & $64\times16\times16$ & 18{,}496 & 4{,}718{,}592 & 10 (2) \\
+conv $3\times3$, 64 & $64\times16\times16$ & 36{,}928 & 9{,}437{,}184 & 14 (2) \\
+max pool $2\times2$ & $64\times8\times8$ & 0 & -- & 16 (4) \\
+conv $3\times3$, 128 & $128\times8\times8$ & 73{,}856 & 4{,}718{,}592 & 24 (4) \\
+conv $3\times3$, 128 & $128\times8\times8$ & 147{,}584 & 9{,}437{,}184 & 32 (4) \\
+max pool $2\times2$ & $128\times4\times4$ & 0 & -- & 36 (8) \\
+flatten & $2048$ & 0 & -- & \\
+fully connected & $256$ & 524{,}544 & 524{,}288 & \\
+fully connected & $10$ & 2{,}570 & 2{,}560 & \\ \midrule
+total & & 814{,}122 & 39{,}160{,}320 & \\ \bottomrule
+\end{tabular}
+\end{table}
+
+Take the second $3\times3$ convolution with 64 filters as a sample row. Its
+input is $64\times16\times16$, and same padding keeps the size, so the
+output is $64\times16\times16$. Parameters: $64 \times (64 \times 9 + 1) =
+64 \times 577 = 36{,}928$. Multiply--adds: $16 \times 16 \times 64 \times 64
+\times 9 = 9{,}437{,}184$. Receptive field: the previous row had $r = 10$
+and jump 2, so $r = 10 + 2 \times 2 = 14$.
+
+Three lessons jump out of the table, and Figure~\ref{fig:ch02-params-macs}
+makes them visible.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch02_params_macs.pdf}
+  \caption{Where the cost of the network in
+  Figure~\ref{fig:ch02-architecture} goes, computed from
+  Table~\ref{tab:ch02-network}. (a) Almost two thirds of the parameters sit
+  in a single fully connected layer (blue), and the conv layers' share grows
+  with depth. (b) The arithmetic is the other way round: the convolutions
+  do almost all of it, and the fully connected layers almost none. Notice
+  that conv2, conv4 and conv6 cost exactly the same.}
+  \label{fig:ch02-params-macs}
+\end{widefigure}
+
+\emph{First, parameters and arithmetic live in different places.} The first
+fully connected layer holds 64\% of all parameters but does about 1\% of the
+work. The convolutions are the other way round. This is the pitfall of
+Section~\ref{sec:ch02-counting} made concrete.
+
+\emph{Second, halving the size while doubling the channels keeps the cost
+per layer constant.} The second conv of every block costs exactly
+$9{,}437{,}184$ MACs. That's no coincidence: Equation~\eqref{eq:ch02-macs} is
+proportional to $H W C_{\text{in}} C_{\text{out}}$, and going from $H\times
+W$ maps with $C$ channels to $\tfrac{H}{2}\times\tfrac{W}{2}$ maps with $2C$
+channels multiplies it by $\tfrac12 \cdot \tfrac12 \cdot 2 \cdot 2 = 1$.
+(The first conv of each new block costs half as much because its input still
+has the old, smaller channel count.) That is why the ``halve and double''
+rhythm is so common: every stage gets an equal share of the compute.
+
+\emph{Third, the receptive field ends up covering the image.} After the last
+pool, each of the $4 \times 4$ positions sees a $36\times36$ patch, more than
+the whole $32\times32$ image (the excess falls on the zero padding). So the
+2048 numbers handed to the classifier each summarise one detector's response
+over a large, overlapping region of the picture, which is just what a
+classifier needs.
+
+\subsection{Global average pooling}
+
+The flatten-then-fully-connected ending has an awkward property: the first
+fully connected layer's size depends on the final map size, so it dominates
+the parameter count (here, 524{,}544 of 814{,}122), and the network only
+accepts images of exactly the size it was built for. Network in Network's
+alternative, \emph{global average pooling}, simply averages each of the
+final 128 maps over all its positions, giving a vector of 128 numbers no
+matter how big the maps are. Feed that to a single fully connected layer
+with 10 outputs ($10 \times 129 = 1{,}290$ parameters) and the whole network
+shrinks from 814{,}122 to 288{,}298 parameters, with almost no change in the
+arithmetic. Most modern classification networks end this way, and it has a
+bonus: because every class score is then an average of per-position
+evidence, we can map \emph{where} the evidence came from, an idea
+Chapter~\ref{ch:05} develops into class activation maps.
+
+\begin{inpractice}
+Frameworks store these arrays in a fixed order, and getting it wrong is the
+most common shape bug in vision code. PyTorch stores a batch of images as
+$N \times C \times H \times W$ (``channels first'') and a convolution's
+weights as $C_{\text{out}} \times C_{\text{in}} \times K \times K$, exactly
+as in Definition~\ref{def:ch02-conv-layer}. TensorFlow and Keras default to
+$N \times H \times W \times C$ (``channels last'') and store kernels as $K
+\times K \times C_{\text{in}} \times C_{\text{out}}$. Image files and most
+image libraries use height $\times$ width $\times$ channels. Keras lets you
+say \texttt{padding="same"} or \texttt{"valid"}; PyTorch asks for the
+number $P$ (and accepts \texttt{"same"} only for stride 1). When a model
+refuses to run, print the shape after every layer and compare it with your
+own trace.
+\end{inpractice}
+
+The table also hides a cost that surprises almost everyone the first time.
+During training, backpropagation needs every layer's output from the forward
+pass, so all of them must be kept in memory until the backward pass reaches
+them. For our network that's about 129{,}000 numbers per image (add up the
+output shapes in Table~\ref{tab:ch02-network}, skipping the flatten, which
+merely relabels the last pool's output), so a batch of 256 images
+needs about 33 million stored numbers, roughly 130 megabytes in 32-bit
+floats, against just over 3 megabytes for all 814{,}122 weights. In
+convolutional networks it's usually the \emph{activations}, not the weights,
+that fill the GPU, and they are what limit batch size and image resolution;
+Volume~12 returns to tricks for trading this memory for extra computation.
+
+% ------------------------------------------------------------
+\begin{recap}
+\begin{itemize}
+  \item You can state the shapes of a convolutional layer's input, weights,
+  biases and output, and compute an output map entry by hand from
+  Equation~\eqref{eq:ch02-conv}.
+  \item You can explain why each filter spans all input channels but only a
+  small window of space, and how summing over channels lets one filter detect
+  combinations such as colour-specific edges.
+  \item You can derive the output-size formula $\lfloor (N+2P-K)/S \rfloor +
+  1$ by counting filter placements, and use it fluently, including same
+  padding and the pixels a floor silently discards.
+  \item You can describe max and average pooling, what they buy (smaller maps,
+  tolerance to small shifts) and what they cost (precise position), and how
+  gradients flow through them.
+  \item You can compute a receptive field layer by layer with $r_\ell =
+  r_{\ell-1} + (K_\ell-1)j_{\ell-1}$, and explain why the effective receptive
+  field is smaller and roughly Gaussian.
+  \item You can count a layer's parameters, $C_{\text{out}}(C_{\text{in}}K^2 +
+  1)$, and multiply--adds, $H_{\text{out}}W_{\text{out}}C_{\text{out}}C_{\text{in}}K^2$,
+  and explain why the two live in different parts of a network.
+  \item You can explain what a $1\times1$ convolution computes and why
+  bottlenecks and depthwise separable convolutions save so much.
+  \item You can trace a complete convolutional network layer by layer, as in
+  Table~\ref{tab:ch02-network}.
+\end{itemize}
+\end{recap}
+
+You now know how to read the blueprint of any convolutional network. What
+you don't yet know is which blueprints actually work, and why the field
+took more than twenty years to get from LeNet's handful of layers to networks
+that could rival people at recognising objects. That story turns on a
+dataset of fourteen million labelled images, a pair of gaming graphics cards,
+and a 2012 result that changed the field overnight. It's the subject of
+Chapter~\ref{ch:03}.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} A friend says: ``A convolutional
+  layer for $1000 \times 1000$ photos must have far more parameters than one
+  for $32\times32$ thumbnails.'' What is wrong with this claim, and what
+  really does grow with the image size? Use
+  Equations~\eqref{eq:ch02-params} and~\eqref{eq:ch02-macs} in your answer.
+  \label{ex:ch02-explain}
+
+  \item \easy \emph{(Output-size drill.)} Give the output width for each
+  layer: (a) $N=28$, $K=5$, $P=2$, $S=1$; (b) $N=28$, $K=3$, $P=0$, $S=2$;
+  (c) $N=112$, max pool $K=3$, $P=1$, $S=2$; (d) $N=15$, $K=4$, $P=1$, $S=3$;
+  (e) $N = 64$, $K = 3$, dilation $d = 2$, $P = 2$, $S = 1$. In which of
+  (a)--(d) does the floor discard part of the input?
+  \label{ex:ch02-drill}
+
+  \item \medium \emph{(The AlexNet puzzle.)} The first layer of AlexNet
+  (Chapter~\ref{ch:03}) applies $11\times11$ filters with stride 4 and
+  produces $55\times55$ maps. The paper describes the input as $224\times224$.
+  (a) Show that with $N = 224$ and no padding, the formula does not give 55
+  without the floor, and find what the floor gives. (b) What input size $N$
+  with $P = 0$ makes $(N - 11)/4 + 1 = 55$ exactly? (c) Which paddings $P$
+  would make $N = 224$ give 55?
+  \label{ex:ch02-alexnet}
+
+  \item \medium \emph{(Receptive fields.)} A network begins with a $7\times7$
+  convolution with stride 2, then a $3\times3$ max pool with stride 2, then
+  two $3\times3$ convolutions with stride 1. (a) Compute $r_\ell$ and $j_\ell$
+  after each layer. (b) Check your final answer with
+  Equation~\eqref{eq:ch02-rf-closed}. (c) How many further $3\times3$,
+  stride-1 layers would be needed for the receptive field to reach 100 pixels?
+  \label{ex:ch02-rf}
+
+  \item \medium \emph{(Derivation.)} (a) Prove the closed form
+  Equation~\eqref{eq:ch02-rf-closed} from the recurrences
+  Equations~\eqref{eq:ch02-jump} and~\eqref{eq:ch02-rf}, by induction on $L$.
+  (b) Show that $L$ stride-1 layers of $K\times K$ filters have receptive
+  field $L(K-1)+1$. (c) A stack of $n$ layers of $3\times3$ filters and a
+  single $(2n+1)\times(2n+1)$ layer have the same receptive field. With $C$
+  channels in and out of every layer, and ignoring biases, show that the stack
+  has fewer weights for every $n \ge 2$.
+  \label{ex:ch02-rf-proof}
+
+  \item \medium \emph{(Depthwise separable convolution.)} A layer maps
+  $C_{\text{in}}$ channels to $C_{\text{out}}$ channels with $K\times K$
+  filters on $H\times W$ maps (same padding, stride 1). (a) Write the
+  multiply--adds of an ordinary convolution and of a depthwise separable one
+  (a $K\times K$ depthwise convolution, one filter per input channel, then a
+  $1\times1$ convolution to $C_{\text{out}}$ channels). (b) Show that the
+  ratio separable/ordinary is $1/C_{\text{out}} + 1/K^2$. (c) Evaluate both
+  counts and the ratio for $C_{\text{in}} = 64$, $C_{\text{out}} = 128$,
+  $K = 3$, $H = W = 56$.
+  \label{ex:ch02-separable}
+
+  \item \medium \emph{(Gradients through pooling.)} A $4\times4$ map
+  \[
+    \begin{pmatrix} 2 & 7 & 1 & 0 \\ 3 & 5 & 4 & 4 \\ 0 & 1 & 9 & 2 \\ 6 & 0 & 3 & 8 \end{pmatrix}
+  \]
+  is pooled with $2\times2$ windows and stride 2. The gradients arriving at
+  the four pooled outputs are $\begin{pmatrix} 1 & -2 \\ 0.5 & 3 \end{pmatrix}$.
+  (a) Compute the max-pooled output and the gradient with respect to the
+  $4\times4$ input. (b) Repeat for average pooling. (c) The top-right window
+  contains a tie. What does that mean for the derivative there?
+  \label{ex:ch02-poolgrad}
+
+  \item \hard \emph{(The effective receptive field.)} Consider $L$ layers of
+  1-D filters with weights $(\tfrac13, \tfrac13, \tfrac13)$, stride 1, no
+  nonlinearity. (a) Compute by hand the weights that the output places on the
+  input pixels for $L = 1$ and $L = 2$, and check that the $L=2$ weights are
+  proportional to the number of paths in Figure~\ref{fig:ch02-rf-cone}(a).
+  (b) Show that the weights always sum to 1, and explain why they form the
+  probability distribution of a sum of $L$ independent steps uniform on
+  $\{-1, 0, 1\}$. (c) Find the variance of that distribution, and use it to
+  estimate, for $L = 50$, the width of the central region that holds about
+  95\% of the influence. Compare with the theoretical receptive field.
+  \label{ex:ch02-erf}
+
+  \item \medium \emph{(Coding.)} Extend the \texttt{conv2d} function of
+  Section~\ref{sec:ch02-size} with a \texttt{dilation} argument $d$, so that
+  filter tap $(u,v)$ reads input position $(Si + du,\ Sj + dv)$. Check on
+  random inputs that the output width is $\lfloor (N + 2P - d(K-1) - 1)/S
+  \rfloor + 1$, and check that a $1\times1$ convolution computed by your
+  function agrees with \texttt{np.einsum("oc,chw->ohw", W, x)}.
+  \label{ex:ch02-code}
+\end{exlist}

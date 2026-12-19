@@ -1,0 +1,1325 @@
+% ============================================================
+% Volume 6, Chapter 1 — Images, Filters, and Convolution
+% Figures: figures/src/ch01_*.py (matplotlib); two TikZ diagrams inline.
+% ============================================================
+\epigraph{What does it mean, to see? The plain man's answer (and Aristotle's,
+too) would be, to know what is where by looking.}{David Marr, \emph{Vision}, 1982}
+\chapter{Images, Filters, and Convolution}\label{ch:01}
+
+\begin{bridge}
+You can build, train and debug a fully connected network, and you know that a
+photo can be flattened into one long vector. This chapter shows why
+flattening is the wrong way to look at an image, and introduces the operation
+that replaces it: convolution, a small set of weights slid across the whole
+picture. By the end you'll know what it computes, why it is exactly the right
+tool for images, where the idea came from, and how a network learns its own
+filters.
+\end{bridge}
+
+Back in \seevol{1}{Chapter 1} we turned images into points: flatten a
+$28\times 28$ picture of a digit into a list of 784 numbers, and two pictures
+are ``similar'' when their points are close. Let's put that idea to a small
+test. Figure~\ref{fig:ch01-shift-puzzle}(b) shows a 3. Panel (a) shows
+\emph{exactly the same} 3, slid three pixels to the right, about a tenth of
+the image's width. Panel (c) shows an 8.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch01_shift_puzzle.pdf}
+  \caption{A small shift is a big move in pixel space. The dashed outline in
+  (a) marks where the 3 used to be. As flattened vectors, the shifted 3 is
+  more than twice as far from the original as the 8 is, and farther than
+  every other digit from 0 to 9. (Digits are rendered from a font, a
+  synthetic stand-in for handwriting.)}
+  \label{fig:ch01-shift-puzzle}
+\end{figure}
+
+Any person would say that (a) and (b) are the same thing and (c) is
+different. Pixel space says the opposite. The distance from the 3 to its
+shifted copy is $10.8$; the distance from the 3 to the 8 is $4.5$. Of all
+the digits in that font, the shifted 3 is the farthest from the original. A
+nearest-neighbour classifier would call it almost anything before it called it
+a 3.
+
+The problem isn't the distance formula. It's that a flattened vector has no
+idea which pixels are next to which. Shift the drawing, and the ink lands on a
+completely different set of coordinates, so as far as the vector is concerned
+it's a brand new pattern. A fully connected network on flattened pixels has
+the same blindness: the weights that learned to spot a 3 in the middle of the
+frame know nothing about a 3 near the edge. It has to learn ``3'' separately
+at every position, from examples at every position.
+
+Your visual system doesn't work like that, and neither does any modern vision
+system, from the face unlock on your phone to the cameras of a self-driving
+car. They're built on an operation that keeps the grid, looks at small
+neighbourhoods, and applies the same detector everywhere. That operation is
+\emph{convolution}, and it is the foundation of this whole volume.
+
+% ------------------------------------------------------------
+\section{Images are grids of numbers}\label{sec:ch01-images}
+
+Before we slide anything across an image, let's be precise about what an
+image is to a computer. Nothing here is new: it's the tensor bookkeeping of
+\seevol{1}{Chapter 8} applied to pictures.
+
+\subsection{A greyscale image is a matrix}
+
+A greyscale image is a rectangle of $H$ rows and $W$ columns of pixels, and
+each pixel holds one brightness. That's a matrix, $\mat{X} \in \R^{H \times
+W}$, with entry $X_{i,j}$ giving the brightness in row $i$ and column $j$.
+Figure~\ref{fig:ch01-tensor}(b) zooms into an $8\times 8$ patch of a
+photograph to show the actual numbers: bright forehead in the upper rows
+(values around 150--180), the dark frame of a pair of glasses below (values
+around 20--50).\sidenote{The photo is a public-domain portrait of Grace Hopper
+(1906--1992), the computing pioneer who built one of the first compilers. It
+ships with the plotting library matplotlib, so it's available wherever this
+book's figure scripts run.}
+
+Two conventions are worth fixing now. First, brightness is usually stored as
+a whole number from 0 (black) to 255 (white), one byte per pixel, and
+converted to a decimal between 0 and 1 before any arithmetic. Second, the
+row index $i$ counts \emph{downwards} from the top-left corner, the way you
+read a page, not upwards like the $y$-axis on a graph. In this chapter we
+also count from zero, so the top-left pixel is $X_{0,0}$.\sidenote{Volume~1
+numbered pixels from 1. We switch to 0 here so that every formula matches
+the code, where arrays start at index 0. Also note that $\mat{X}$ is now a
+single image, not a design matrix.}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch01_tensor.pdf}
+  \caption{An image is a tensor. (a) A colour photograph of 600 rows and 512
+  columns. (b) Zooming into the small gold square shows that each pixel is
+  just a number; here, greyscale brightness from 0 to 255. Notice the sharp
+  drop between the fifth and sixth rows, where the forehead meets the frame of
+  the glasses: that jump is what an edge \emph{is}, numerically. (c) A colour
+  image stores three such grids, one each for red, green and blue light.}
+  \label{fig:ch01-tensor}
+\end{widefigure}
+
+\subsection{A colour image is a stack of matrices}
+
+A colour pixel needs three numbers: how much red, green and blue light to
+mix. So a colour image is three matrices of the same size stacked on top of
+one another (Figure~\ref{fig:ch01-tensor}(c)), and each matrix is called a
+\emph{channel}. The whole thing is a three-dimensional tensor $\mat{X} \in
+\R^{C \times H \times W}$ with $C = 3$ channels. When we train on many images
+at once, we stack a batch of $N$ of them into a four-dimensional tensor of
+shape $N \times C \times H \times W$.
+
+\begin{example}{How many numbers is a photo?}{ch01-photo-size}
+A Full HD frame is 1920 pixels wide and 1080 pixels tall. As a colour image
+it holds
+\[
+  3 \times 1080 \times 1920 = 6{,}220{,}800 \text{ numbers.}
+\]
+Stored as bytes (one per number), that's about $6.2$ megabytes. As 32-bit
+floats for a neural network (4 bytes each), it's $6{,}220{,}800 \times 4
+\approx 24.9$ megabytes, for a single frame. A fully connected layer reading
+this frame as a flat vector would need 6.2 million weights for \emph{every}
+unit in its first hidden layer. Keep that number in mind.
+\end{example}
+
+That's a lot of numbers, and in code they arrive with a layout and a type
+that you have to get right before any learning can happen.
+
+\begin{inpractice}
+Libraries disagree about where the channel axis goes. PyTorch uses
+``channels first'', $N \times C \times H \times W$; image files, NumPy image
+readers and TensorFlow (by default) use ``channels last'', $N \times H \times
+W \times C$. Mixing them up rarely crashes your code but silently scrambles
+every image, so when a vision model mysteriously learns nothing, print a
+tensor's shape and check which axis has length 3. And remember the type:
+images load as 8-bit integers, while networks expect floats, usually rescaled
+to $[0,1]$ and then standardised per channel.
+\end{inpractice}
+
+\subsection{What makes images special}
+
+If an image is just a tensor, why can't we treat it like any other input?
+Look again at Figure~\ref{fig:ch01-tensor}(b) and notice two things.
+
+First, \emph{neighbouring pixels are related}. Values change gradually across
+the forehead, then jump at the glasses. Knowing one pixel tells you a lot about
+the pixel next to it and almost nothing about a pixel 300 columns away. The
+interesting structure (edges, corners, textures) lives in small
+neighbourhoods. Call this \emph{locality}.
+
+Second, \emph{the same kind of structure can appear anywhere}. An edge is an
+edge whether it's on a forehead or on a flag; a cat's ear is a cat's ear in the
+top-left corner or the bottom-right. The statistics of small patches don't
+depend much on where in the picture the patch sits. Call this
+\emph{stationarity}.
+
+A fully connected layer ignores both facts: every output unit looks at every
+pixel, with a separate weight for each one. The rest of this chapter builds an
+operation that uses both facts instead.
+
+% ------------------------------------------------------------
+\section{Filters: a sliding dot product}\label{sec:ch01-filters}
+
+Here's the plan in one sentence: pick a tiny grid of weights, slide it over
+every position of the image, and at each position compute one number from the
+pixels underneath. Let's see why anyone would want that, in one dimension
+first, where we can draw everything.
+
+\subsection{One dimension first}
+
+Take one row of a photo that crosses an edge: dark pixels, then bright ones.
+Real images are noisy, so the row looks like the jagged dots in
+Figure~\ref{fig:ch01-signal1d}(a). Call the brightness at position $n$ by
+the name $x_n$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch01_signal1d.pdf}
+  \caption{Two filters on a one-dimensional signal. (a) A synthetic noisy row
+  of pixels: about 50 up to position 29, about 190 from position 30. The gold
+  band is one placement of a five-pixel window. (b) Averaging each window
+  smooths the noise but keeps the step. (c) The difference filter measures
+  change: on the raw signal it is jagged, because noise is change too; on the
+  smoothed signal it gives one clean bump exactly at the edge.}
+  \label{fig:ch01-signal1d}
+\end{figure}
+
+Suppose we want to smooth away the noise. A natural idea is to replace each
+pixel by the average of a window of five pixels:
+\[
+  y_n = \tfrac15 x_n + \tfrac15 x_{n+1} + \tfrac15 x_{n+2} + \tfrac15 x_{n+3}
+        + \tfrac15 x_{n+4}.
+\]
+That's a weighted sum with the weights $\vect{k} = (\frac15, \frac15, \frac15,
+\frac15, \frac15)$; then the window slides one step and we do it again. The
+result, panel (b), is much smoother.\sidenote{Strictly, $y_n$ averages the
+window that \emph{starts} at $n$, so the output is shifted two places
+relative to the input. The figure plots each output at the centre of its
+window.}
+
+Now suppose we want to \emph{find} the edge. An edge is where brightness
+changes fast, and you know from \seevol{2}{Chapter 1} how to measure change: a
+derivative, approximated numerically by a difference. The centred difference
+$\frac12(x_{n+2} - x_n)$ estimates the slope at position $n+1$. That's again a
+weighted sum over a sliding window, now with weights $\vect{k} = (-\frac12, 0,
+\frac12)$. On the raw signal it's a mess (panel (c), grey), because every
+noisy wiggle is a change. On the smoothed signal it's beautiful (panel (c),
+coral): near zero on the flat parts, and one clear bump at position 30, right
+where the dark pixels end and the bright ones begin.
+
+So with one recipe, a weighted sum over a sliding window, we got two very
+different tools just by changing the weights. In general, for a signal
+$\vect{x}$ and a short list of weights $\vect{k} = (k_0, \dots, k_{K-1})$,
+\begin{equation}\label{eq:ch01-xcorr1d}
+  y_n = \sum_{m=0}^{K-1} k_m \, x_{n+m}.
+\end{equation}
+The list $\vect{k}$ is called a \emph{filter} or \emph{kernel}. Notice that
+Equation~\eqref{eq:ch01-xcorr1d} is a dot product: the kernel dotted with the
+window of $K$ pixels starting at position $n$.
+
+\subsection{Two dimensions}
+
+Images are two-dimensional, so the window becomes a little square and the
+kernel becomes a little matrix. Figure~\ref{fig:ch01-slide} shows the process
+on a $5\times 5$ image with a $3\times 3$ kernel. Place the kernel over the
+top-left $3\times 3$ patch of the image, multiply each kernel weight by the
+pixel underneath, add up the nine products, and write the total in the
+top-left cell of the output. Slide one column right and repeat. At the end of
+the row, move down one row and start again from the left.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    px/.style={minimum size=6.2mm, inner sep=0pt, font=\small, draw=black!25},
+    lab/.style={font=\small, text=black!70, align=center}]
+  % ---- input image
+  \foreach \row [count=\i from 0] in {{2,2,2,8,8},{2,2,2,8,8},{2,2,8,8,8},{2,2,8,8,8},{2,8,8,8,8}} {
+    \foreach \v [count=\j from 0] in \row {
+      \pgfmathtruncatemacro{\shade}{\v*5}
+      \node[px, fill=black!\shade] at (\j*0.62, -\i*0.62) {\v};
+    }
+  }
+  \draw[accent, line width=1.4pt, rounded corners=1pt]
+    (0.62-0.31, 0.31) rectangle (3*0.62+0.31, -2*0.62-0.31);
+  \node[lab] at (1.24, -3.2) {image $\mat{X}$ \footnotesize($5\times5$)};
+  % ---- kernel
+  \begin{scope}[xshift=4.35cm, yshift=-0.62cm]
+    \foreach \row [count=\i from 0] in {{-1,0,1},{-1,0,1},{-1,0,1}} {
+      \foreach \v [count=\j from 0] in \row {
+        \ifnum\v<0 \def\fc{lmblue!22}\else\ifnum\v>0 \def\fc{lmcoral!22}\else\def\fc{white}\fi\fi
+        \node[px, fill=\fc] at (\j*0.62, -\i*0.62) {$\v$};
+      }
+    }
+    \draw[accent, line width=1.4pt, rounded corners=1pt]
+      (-0.31, 0.31) rectangle (2*0.62+0.31, -2*0.62-0.31);
+    \node[lab] at (0.62, -2.58) {kernel $\mat{K}$ \footnotesize($3\times3$)};
+  \end{scope}
+  \node[font=\Large] at (3.68, -1.24) {$\star$};
+  \node[font=\Large] at (6.35, -1.24) {$=$};
+  % ---- output
+  \begin{scope}[xshift=7.05cm, yshift=-0.62cm]
+    \foreach \row [count=\i from 0] in {{6,18,12},{12,18,6},{18,12,0}} {
+      \foreach \v [count=\j from 0] in \row {
+        \node[px, fill=accent!\v] at (\j*0.62, -\i*0.62) {\v};
+      }
+    }
+    \draw[accent, line width=1.4pt, rounded corners=1pt]
+      (0.62-0.31, 0.31) rectangle (0.62+0.31, -0.31);
+    \node[lab] at (0.62, -2.58) {output $\mat{Y}$ \footnotesize($3\times3$)};
+  \end{scope}
+  \draw[lmarrow, rounded corners=6pt] (1.86, 0.31) -- (1.86, 0.8) -- (7.67, 0.8) -- (7.67, -0.28);
+  % ---- the arithmetic
+  \node[font=\small, anchor=west] at (-0.3, -3.95)
+    {$Y_{0,1} = (-1)(2+2+2) + 0\,(2+2+8) + (1)(8+8+8) = -6 + 0 + 24 = 18$};
+\end{tikzpicture}
+\caption{Cross-correlation, the operation deep learning calls convolution.
+The kernel sits over the outlined window (rows 0--2, columns 1--3), each
+weight multiplies the pixel beneath it, and the nine products add up to one
+output number, $Y_{0,1} = 18$. Sliding the window to every position fills the
+output. Notice that the output is large where the window straddles the
+boundary between dark (2) and bright (8) pixels, and zero in the bottom-right
+corner, where the window sees only 8s.}
+\label{fig:ch01-slide}
+\end{figure}
+
+Written with symbols, this is the definition at the heart of the volume.
+
+\begin{definition}{2D cross-correlation (``convolution'' in deep learning)}{ch01-xcorr}
+Let $\mat{X} \in \R^{H \times W}$ be an image and $\mat{K} \in \R^{k_h \times
+k_w}$ a kernel. Their \emph{cross-correlation} is the matrix $\mat{Y} = \mat{X}
+\star \mat{K}$ with entries
+\begin{equation}\label{eq:ch01-xcorr2d}
+  Y_{i,j} = \sum_{a=0}^{k_h-1} \sum_{b=0}^{k_w-1} K_{a,b}\, X_{i+a,\, j+b},
+\end{equation}
+for every position $(i, j)$ at which the kernel fits entirely inside the
+image: $0 \le i \le H - k_h$ and $0 \le j \le W - k_w$. So $\mat{Y} \in
+\R^{(H-k_h+1)\times(W-k_w+1)}$. Each output entry is the dot product of the
+kernel with the $k_h \times k_w$ patch of $\mat{X}$ whose top-left corner is
+at $(i,j)$.
+\end{definition}
+
+The name is unfortunate, and we'll untangle it in
+Section~\ref{sec:ch01-convolution}: mathematicians reserve ``convolution''
+for a version in which the kernel is flipped first. Every deep learning
+library, though, computes Equation~\eqref{eq:ch01-xcorr2d} and calls it
+convolution, and so will we whenever we're talking about neural networks.
+The symbol $\star$ will always mean exactly this unflipped operation.
+
+\begin{example}{Finding a boundary}{ch01-boundary}
+Let's finish the calculation of Figure~\ref{fig:ch01-slide}. The image has a
+ragged boundary between a dark region (value 2) and a bright region (value
+8), and the kernel is
+\[
+  \mat{K} = \begin{pmatrix} -1 & 0 & 1 \\ -1 & 0 & 1 \\ -1 & 0 & 1 \end{pmatrix}.
+\]
+For any window, this kernel subtracts the sum of the window's left column from
+the sum of its right column: it measures how much brighter the right side is
+than the left.
+
+\emph{Position $(0,0)$}: the window is rows 0--2, columns 0--2. Left column
+$2+2+2 = 6$, right column $2+2+8 = 12$, so $Y_{0,0} = 12 - 6 = 6$.
+
+\emph{Position $(0,1)$}: left column (column 1) sums to 6, right column
+(column 3) sums to 24, so $Y_{0,1} = 18$, as in the figure.
+
+\emph{Position $(2,2)$}: rows 2--4, columns 2--4 are all 8s. Left and right
+columns both sum to 24, so $Y_{2,2} = 0$.
+
+Doing all nine positions gives
+\[
+  \mat{Y} = \begin{pmatrix} 6 & 18 & 12 \\ 12 & 18 & 6 \\ 18 & 12 & 0 \end{pmatrix}.
+\]
+The biggest responses, 18, run diagonally from the top-middle to the
+bottom-left, tracing the staircase where dark meets bright. The kernel has
+found the boundary.
+\end{example}
+
+In code, Definition~\ref{def:ch01-xcorr} is two loops and a dot product.
+This version is slow (real libraries are thousands of times faster) but it
+computes exactly the same numbers:
+\begin{lstlisting}
+import numpy as np
+
+def conv2d(X, K):
+    """'Valid' 2D cross-correlation (deep learning's
+    'convolution')."""
+    H, W = X.shape
+    kh, kw = K.shape
+    Y = np.zeros((H - kh + 1, W - kw + 1))
+    for i in range(Y.shape[0]):
+        for j in range(Y.shape[1]):
+            # dot product of the kernel with the patch under it
+            Y[i, j] = np.sum(X[i:i+kh, j:j+kw] * K)
+    return Y
+
+X = np.array([[2, 2, 2, 8, 8],
+              [2, 2, 2, 8, 8],
+              [2, 2, 8, 8, 8],
+              [2, 2, 8, 8, 8],
+              [2, 8, 8, 8, 8]])
+K = np.array([[-1, 0, 1],
+              [-1, 0, 1],
+              [-1, 0, 1]])
+print(conv2d(X, K))   # rows: [6 18 12] [12 18 6] [18 12 0]
+\end{lstlisting}
+
+You may have noticed that the output is smaller than the input: a $5\times 5$
+image gave a $3\times 3$ output.
+
+\begin{whybox}{Why does the output shrink, and by exactly that much?}
+Because we only compute outputs where the kernel fits entirely inside the
+image. Count the positions along one row. A kernel of width $k_w$ placed with
+its left edge at column $j$ covers columns $j$ through $j + k_w - 1$. The
+last column of the image is $W-1$, so we need $j + k_w - 1 \le W - 1$, that
+is, $j \le W - k_w$. The allowed values $j = 0, 1, \dots, W - k_w$ number
+$W - k_w + 1$. The same count down the rows gives $H - k_h + 1$. For our
+example, $5 - 3 + 1 = 3$.
+
+Equivalently, a $k \times k$ kernel (with $k$ odd) centred on a pixel needs
+$(k-1)/2$ neighbours on every side, so a border that thick gets no output.
+This convention is called \emph{valid} convolution. Stack many layers and the
+shrinking adds up, which is why real networks usually pad the image with zeros
+first. Padding, along with skipping positions (\emph{stride}), is the first
+topic of Chapter~\ref{ch:02}.
+\end{whybox}
+
+Now step back and ask what this computation \emph{means}. Each output is a dot
+product between the kernel and a patch, and in \seevol{1}{Chapter 2} you met
+the dot product as a measure of alignment: it's largest when the two vectors
+point the same way. So the output at $(i,j)$ is large when the patch there
+\emph{looks like the kernel}: brighter where the kernel is positive, darker
+where it is negative.
+
+\begin{keyidea}
+A kernel is a tiny template. Cross-correlating an image with it asks every
+patch of the image the same question, ``how much do you look like this
+template?'', and records the answers in a new image of the same layout,
+called a \emph{feature map}.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{A toolbox of hand-designed filters}\label{sec:ch01-handdesigned}
+
+For decades before deep learning, image processing was largely the craft of
+choosing good kernels by hand. The classic kernels are worth knowing for their
+own sake (your phone's camera app still uses them), and they show what kinds of
+templates are useful, which will make the filters that networks \emph{learn}
+much less mysterious. Figure~\ref{fig:ch01-gallery} applies eight of them to
+the photograph.
+
+\begin{widefigure}[t]
+  \centering
+  \includegraphics[width=0.9\linewidth]{ch01_gallery.pdf}
+  \caption{Hand-designed filters applied to the photograph (in greyscale,
+  halved to $300\times256$ pixels). Insets show each kernel; blue entries are
+  negative, coral positive. The bottom row uses the same colours for the
+  output: white is zero, coral positive, blue negative. Notice how (e) lights
+  up on vertical edges (the sides of the face and glasses), (f) on horizontal
+  ones (the brim of the cap, the top of the glasses), and (g) combines both
+  into a line drawing.}
+  \label{fig:ch01-gallery}
+\end{widefigure}
+
+\subsection{Blurring}
+
+The simplest kernel is the \emph{box blur}: a $k\times k$ grid of equal weights
+$1/k^2$, which replaces every pixel by the average of its neighbourhood (panel
+(b), with $k=5$). It leaves blocky artefacts, because a pixel just inside the
+box counts fully while one just outside counts not at all. The gentler
+\emph{Gaussian blur} uses weights that follow the bell curve of
+\seevol{3}{Chapter 4}, falling off smoothly with distance from the centre:
+\begin{equation}\label{eq:ch01-gaussian}
+  K_{a,b} \propto \exp\!\left(-\frac{a^2 + b^2}{2\sigma^2}\right),
+\end{equation}
+where $a$ and $b$ are measured from the kernel's centre and the weights are
+scaled to add up to 1. The width $\sigma$ sets how much blur you get (panel
+(c) uses $\sigma = 2$ pixels, truncated to a $13\times 13$ kernel).
+
+\begin{whybox}{Why do the blur weights add up to 1, and an edge detector's to 0?}
+Feed each kernel a perfectly flat patch, every pixel equal to some value
+$c$. The output is $\sum_{a,b} K_{a,b}\, c = c \sum_{a,b} K_{a,b}$.
+
+For a blur, we want a flat region to stay exactly as bright as it was, so we
+need $\sum K_{a,b} = 1$. If the weights added to 2, the blurred image would
+come out twice as bright.
+
+For an edge detector, we want a flat region to give \emph{no} response at all,
+because there is no edge there. That requires $\sum K_{a,b} = 0$. The kernel
+of Example~\ref{ex:ch01-boundary} has three $-1$s, three 0s and three $+1$s,
+which is why it output exactly 0 in the all-8 corner. So the sum of the
+weights tells you what a filter does to the average brightness of a region:
+keep it (sum 1), remove it (sum 0), or rescale it.
+\end{whybox}
+
+\subsection{Edges and the image gradient}
+
+The 1D experiment of Figure~\ref{fig:ch01-signal1d} taught us two things:
+an edge detector should take a difference, and it works much better on
+smoothed data. The \emph{Sobel} kernels, named after Irwin Sobel, who
+proposed them with Gary Feldman in the late 1960s, bake both lessons into a
+single $3\times3$ kernel:
+\begin{equation}\label{eq:ch01-sobel}
+  \mat{S}_x = \begin{pmatrix} -1 & 0 & 1 \\ -2 & 0 & 2 \\ -1 & 0 & 1 \end{pmatrix},
+  \qquad
+  \mat{S}_y = \begin{pmatrix} -1 & -2 & -1 \\ 0 & 0 & 0 \\ 1 & 2 & 1 \end{pmatrix}.
+\end{equation}
+The output $\mat{G}_x = \mat{X} \star \mat{S}_x$ is large and positive where
+the image gets brighter from left to right, and large and negative where it
+gets darker; $\mat{G}_y = \mat{X} \star \mat{S}_y$ does the same from top to
+bottom (rows count downwards). Panels (e) and (f) of
+Figure~\ref{fig:ch01-gallery} show the two maps.
+
+\begin{whybox}{Why does the Sobel kernel have a 2 in the middle?}
+Because it's secretly two filters in one. Write $\mat{S}_x$ as an
+\emph{outer product} (\seevol{1}{Chapter 3}) of a column and a row:
+\[
+  \mat{S}_x
+  = \begin{pmatrix} 1 \\ 2 \\ 1 \end{pmatrix}
+    \begin{pmatrix} -1 & 0 & 1 \end{pmatrix}
+  = \begin{pmatrix} 1\cdot(-1) & 1\cdot 0 & 1 \cdot 1 \\
+                    2\cdot(-1) & 2\cdot 0 & 2 \cdot 1 \\
+                    1\cdot(-1) & 1\cdot 0 & 1 \cdot 1 \end{pmatrix}.
+\]
+The row $(-1, 0, 1)$ takes a horizontal difference, our derivative estimate
+from the 1D experiment (times 2). The column $(1, 2, 1)$ averages three rows
+vertically, with weights $\frac14, \frac12, \frac14$ after scaling: a
+miniature Gaussian blur that trusts the middle row most. So $\mat{S}_x$
+\emph{smooths vertically and differentiates horizontally}: the ``smooth
+first, then difference'' recipe of Figure~\ref{fig:ch01-signal1d}(c), with the
+smoothing at right angles to the difference so it doesn't blur away the edge
+it's trying to measure.
+
+A kernel that factors like this is called \emph{separable}, which has a
+practical payoff: filtering with the column and then the row costs $3 + 3 =
+6$ multiplications per pixel instead of 9, and for a $k \times k$ kernel, $2k$
+instead of $k^2$. Exercise~\ref{ex:ch01-separable} connects this to the rank
+of the kernel.
+\end{whybox}
+
+The pair $(G_x, G_y)$ at a pixel is a numerical estimate of the
+\emph{gradient} of the brightness, the vector of partial derivatives from
+\seevol{2}{Chapter 2}. Everything you learned there carries over. The gradient
+points in the direction in which brightness increases fastest, and it is
+perpendicular to the contours of constant brightness. Along an edge,
+brightness stays roughly constant (dark on one side and bright on the other,
+all the way along), so an edge runs along the contours, and the gradient
+points straight across it, from dark towards bright. Its length,
+\begin{equation}\label{eq:ch01-edge-strength}
+  \sqrt{G_x^2 + G_y^2},
+\end{equation}
+measures how sharp the edge is: that's the line drawing in
+Figure~\ref{fig:ch01-gallery}(g). Figure~\ref{fig:ch01-gradient} shows the
+directions too.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch01_gradient.pdf}
+  \caption{The image gradient from the two Sobel filters. (a) On a synthetic
+  soft-edged blob, the arrows $(G_x, G_y)$ all point across the edge, towards
+  the bright interior. (b) Each pixel of the photograph coloured by its
+  gradient direction (see the wheel) and faded to white where the edge is
+  weak. Notice that opposite sides of each lens get opposite colours: the
+  gradient knows which side is dark.}
+  \label{fig:ch01-gradient}
+\end{figure}
+
+\begin{example}{Reading an edge off a $3\times3$ patch}{ch01-sobel-patch}
+Here is a patch where a bright region fills the bottom-right corner:
+\[
+  \mat{P} = \begin{pmatrix} 20 & 20 & 20 \\ 20 & 20 & 100 \\ 20 & 100 & 100 \end{pmatrix}.
+\]
+For $G_x$, multiply entry by entry with $\mat{S}_x$ and add. The middle column
+is multiplied by 0. The left column contributes $-(20) - 2(20) - (20) = -80$
+and the right column $20 + 2(100) + 100 = 320$, so $G_x = 240$. For $G_y$,
+the middle row is multiplied by 0; the top row contributes $-(20) - 2(20) -
+(20) = -80$ and the bottom row $20 + 2(100) + 100 = 320$, so $G_y = 240$.
+
+The gradient $(240, 240)$ points equally rightwards and downwards: diagonally
+towards the bright corner. The edge runs perpendicular to that, from
+bottom-left to top-right, and you can see it in $\mat{P}$, where the 100s form
+a diagonal boundary. Its strength is $\sqrt{240^2 + 240^2} = 240\sqrt2 \approx
+339$.
+\end{example}
+
+Notice that $G_x$ and $G_y$ can be negative: a bright-to-dark edge gives the
+opposite sign from a dark-to-bright one. That sign carries real information
+(it's what gives opposite sides of each lens opposite colours in
+Figure~\ref{fig:ch01-gradient}(b)), and it is easy to destroy by accident.
+
+\begin{pitfall}
+Don't run an edge filter on raw 8-bit pixels. Sobel outputs range from
+$-1020$ to $+1020$ (that's $\pm 4 \times 255$), but an 8-bit unsigned integer
+only holds 0 to 255. Depending on the library, out-of-range values either wrap
+around ($-1$ becomes 255, so the two kinds of edge look alike) or are clipped
+to 0 (so half your edges vanish). Both produce a plausible-looking picture,
+which is what makes them dangerous. Convert to floats first.
+\end{pitfall}
+
+Panel (d) of Figure~\ref{fig:ch01-gallery} \emph{sharpens}, by a trick
+called unsharp masking. The difference between an image and a blurred copy
+contains exactly the fine detail that blurring removed, so adding some of that
+difference back exaggerates the detail. Because $\star$ is linear in the
+kernel, $\mat{X}\star(\mat{K}_1 + \mat{K}_2) = \mat{X}\star\mat{K}_1 +
+\mat{X}\star\mat{K}_2$, the whole recipe is a single filter: with the identity
+kernel $\mat{I}_\delta$ (1 in the centre, 0 elsewhere) and a blur $\mat{B}$,
+its kernel is $\mat{I}_\delta + \lambda(\mat{I}_\delta - \mat{B})$. Panel (d)
+uses $\lambda = 4$ and a $\mat{B}$ that averages the four nearest neighbours,
+giving 5 in the centre and $-1$ on each side. Panel (h), the Laplacian, is a
+second-derivative filter that responds to thin lines and spots;
+Exercise~\ref{ex:ch01-laplacian} derives it.
+
+\begin{inpractice}
+Hand-designed filters built a whole field. The Canny edge detector (John
+Canny, 1986), still a default in image libraries, is Gaussian smoothing plus
+Sobel-style gradients plus some clever clean-up. The best image features of
+the 2000s, SIFT (David Lowe, 1999 and 2004) and HOG (Navneet Dalal and Bill
+Triggs, 2005), were essentially histograms of gradient directions over small
+cells, fed into classifiers like the SVMs of \seevol{4}{Chapter 5}. Each took
+experts years to refine. The turn this volume describes is the realisation
+that a network could learn its own filters, and better ones, from data.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Convolution proper, and why it flips}\label{sec:ch01-convolution}
+
+It's time to settle the naming question. In mathematics, signal processing and
+probability, \emph{convolution} means something very slightly different from
+Equation~\eqref{eq:ch01-xcorr1d}.
+
+\begin{definition}{Convolution}{ch01-conv}
+For one-dimensional signals $\vect{x}$ and $\vect{k}$, indexed by all
+integers (with entries taken to be zero outside some finite range), the
+\emph{convolution} $\vect{x} * \vect{k}$ is the signal with entries
+\begin{equation}\label{eq:ch01-conv1d}
+  (\vect{x} * \vect{k})_n = \sum_{m} x_m\, k_{n-m},
+\end{equation}
+where the sum runs over all integers $m$. In two dimensions,
+$(\mat{X} * \mat{K})_{i,j} = \sum_{a}\sum_{b} X_{a,b}\, K_{i-a,\, j-b}$.
+\end{definition}
+
+Compare this with cross-correlation, $(\vect{x} \star \vect{k})_n =
+\sum_m k_m\, x_{n+m}$. In the convolution the kernel's index runs
+\emph{backwards} ($n - m$ decreases as $m$ increases). Substitute $m' = n - m$
+in Equation~\eqref{eq:ch01-conv1d} to get $\sum_{m'} k_{m'}\, x_{n-m'}$, and
+the relationship is plain: convolution is cross-correlation with the kernel
+flipped end to end. In two dimensions the kernel is flipped both left--right
+and top--bottom, which is a $180^\circ$ rotation.
+
+The cleanest way to see the difference is to feed in the simplest possible
+image: a single bright pixel, called an \emph{impulse}, as in
+Figure~\ref{fig:ch01-flip}. Cross-correlation stamps a rotated copy of the
+kernel around the impulse; convolution stamps the kernel itself.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.85\linewidth]{ch01_flip.pdf}
+  \caption{The impulse test. A kernel with entries 1 to 9 is applied to an
+  image that is zero except for a single pixel of value 1 (zero-padded so the
+  outputs keep its size). Cross-correlation produces the kernel rotated by
+  $180^\circ$; true convolution produces an upright copy.}
+  \label{fig:ch01-flip}
+\end{figure}
+
+Why would anyone want the flipped version? Because it is the version with
+the nice algebra.
+
+\emph{The impulse gives back the kernel.} If $\vect{x}$ is an impulse at
+position 0 ($x_0 = 1$, all other entries 0), the sum in
+Equation~\eqref{eq:ch01-conv1d} has a single surviving term and
+$(\vect{x} * \vect{k})_n = k_n$. So the kernel is literally the response to
+an impulse, which engineers call the \emph{impulse response}. We'll see in
+Section~\ref{sec:ch01-equivariance} that this is no accident.
+
+\emph{Order doesn't matter.} Convolution is commutative, $\vect{x} * \vect{k}
+= \vect{k} * \vect{x}$: the substitution $m' = n - m$ above turned the sum
+into $\sum_{m'} k_{m'}\, x_{n-m'}$, which is the definition of
+$(\vect{k}*\vect{x})_n$. So there is no real distinction between ``signal''
+and ``kernel''. (Cross-correlation is not commutative;
+Exercise~\ref{ex:ch01-commute} shows that swapping its arguments reverses the
+output.)
+
+\emph{Filters compose into filters.} Convolution is associative:
+\begin{equation}\label{eq:ch01-assoc}
+  (\vect{x} * \vect{k}_1) * \vect{k}_2 = \vect{x} * (\vect{k}_1 * \vect{k}_2).
+\end{equation}
+To check it, expand the left side at position $n$ as a double sum and swap the
+order of summation:
+\begin{align*}
+  \big((\vect{x} * \vect{k}_1) * \vect{k}_2\big)_n
+  &= \sum_l \Big(\sum_m x_m\, k_{1,\,l-m}\Big) k_{2,\,n-l} \\
+  &= \sum_m x_m \sum_l k_{1,\,l-m}\, k_{2,\,n-l}.
+\end{align*}
+Substituting $l = m + j$, the inner sum becomes $\sum_j k_{1,j}\,
+k_{2,\,(n-m)-j} = (\vect{k}_1 * \vect{k}_2)_{n-m}$, and what's left is
+$\sum_m x_m (\vect{k}_1*\vect{k}_2)_{n-m}$, the right side. So blurring an
+image twice is the same as blurring it once with a single, combined kernel,
+and any chain of filters collapses into one filter.
+
+You've actually met convolution before, under a different name. Roll two
+independent dice (\seevol{3}{Chapter 2}). The probability that their total is
+$n$ is a sum over the ways to split $n$ between them:
+\[
+  P(\text{total} = n) = \sum_m P(\text{first} = m)\, P(\text{second} = n - m),
+\]
+which is exactly Equation~\eqref{eq:ch01-conv1d} with $\vect{x}$ and $\vect{k}$
+both equal to the probability list $\vect{p} = (\frac16, \dots, \frac16)$ of a
+single die. The distribution of a sum of independent variables is the
+convolution of their distributions.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\linewidth]{ch01_dice.pdf}
+  \caption{Convolution in probability. (a) One fair die. (b) The total of two
+  dice has distribution $\vect{p} * \vect{p}$, a triangle peaking at 7 with
+  probability $\frac{6}{36}$. (c) For four dice, $\vect{p}$ convolved with
+  itself three times is already very close to a Gaussian.}
+  \label{fig:ch01-dice}
+\end{figure}
+
+Figure~\ref{fig:ch01-dice} shows what happens when we keep convolving: the
+flat distribution of one die becomes a triangle for two and nearly a bell
+curve for four, the central limit theorem of \seevol{3}{Chapter 4} in action.
+The same mathematics applies to images. By associativity, blurring with a box
+three times is a single blur whose kernel is the box convolved with itself
+three times, and that kernel is already nearly Gaussian. Lots of small blurs
+add up to a Gaussian blur.
+
+\begin{whybox}{If deep learning libraries don't flip the kernel, why does everyone call it convolution?}
+Because, for a layer whose kernel is \emph{learned}, the flip makes no
+difference at all. Suppose a network computes $\mat{X} * \mat{K}$ with a true
+convolution. The network that computes $\mat{X} \star \mat{K}'$, where
+$\mat{K}'$ is $\mat{K}$ rotated by $180^\circ$, produces identical outputs.
+Gradient descent on the first finds some $\mat{K}$; on the second it finds the
+rotated twin $\mat{K}'$; the predictions are the same. Since the unflipped
+version is a little simpler to implement, that's what libraries compute, and
+the older name stuck.
+
+The distinction matters only when a kernel has a fixed meaning: when you copy
+one from a signal-processing textbook, say, or move pretrained weights between
+libraries. Kernels that are unchanged by a $180^\circ$ rotation (the blurs,
+the Laplacian) give the same answer either way. The Sobel kernels do not:
+rotating $\mat{S}_x$ negates it.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Translation equivariance}\label{sec:ch01-equivariance}
+
+We started this chapter with a 3 that moved three pixels and became
+unrecognisable to a flattened-pixel classifier. Convolution's most important
+property is that it handles exactly this situation gracefully.
+
+\begin{intuition}
+Imagine sliding a sheet of tracing paper with a template drawn on it over a
+picture, and writing down a score at each position. Now shift the picture
+three centimetres to the right and do it again. Every score is the same as
+before; each just gets written down three centimetres further right. The
+template doesn't know or care where it is on the page. That is all
+translation equivariance says.
+\end{intuition}
+
+Figure~\ref{fig:ch01-equivariance}(a) makes this concrete with real
+computation. Going right then down, we shift the image and then filter it.
+Going down then right, we filter it and then shift the result. For a
+convolution, the two routes give the same answer, down to the last decimal.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch01_equivariance.pdf}
+  \caption{Translation equivariance. (a) The filter is Sobel edge strength
+  (two convolutions, then Equation~\eqref{eq:ch01-edge-strength} at each
+  pixel). Shift-then-filter and filter-then-shift give identical images: the
+  largest pixel difference is 0. (b) A filter whose weights depend on position
+  (a vertical-edge detector on the left half of the frame, a horizontal-edge
+  detector on the right). Now the routes disagree: after the shift, the 3
+  lands where the weights differ, and only its horizontal strokes survive.}
+  \label{fig:ch01-equivariance}
+\end{widefigure}
+
+To state this precisely we need a name for shifting. For a 1D signal, let
+$\mathcal{S}_t$ be the operation ``shift right by $t$ places'':
+\[
+  (\mathcal{S}_t \vect{x})_n = x_{n-t}.
+\]
+The minus sign is easy to get backwards, so check it: the new signal at
+position $n$ holds what the old one had at $n - t$, so whatever used to be at
+position 5 is now at position $5 + t$. That's a shift to the right.
+
+\begin{theorem}{Convolutions commute with shifts}{ch01-equivariance}
+For any signal $\vect{x}$, kernel $\vect{k}$ and integer shift $t$,
+\[
+  (\mathcal{S}_t \vect{x}) \star \vect{k} = \mathcal{S}_t (\vect{x} \star \vect{k})
+  \quad\text{and}\quad
+  (\mathcal{S}_t \vect{x}) * \vect{k} = \mathcal{S}_t (\vect{x} * \vect{k}).
+\]
+The same holds in two dimensions, for shifts in both directions at once.
+\end{theorem}
+
+\begin{proof}
+For cross-correlation, apply the definition of $\star$, then the definition of
+the shift:
+\begin{align*}
+  \big((\mathcal{S}_t \vect{x}) \star \vect{k}\big)_n
+  &= \sum_m k_m\, (\mathcal{S}_t\vect{x})_{n+m}
+   = \sum_m k_m\, x_{(n-t)+m} \\
+  &= (\vect{x}\star\vect{k})_{n-t}
+   = \big(\mathcal{S}_t(\vect{x}\star\vect{k})\big)_n .
+\end{align*}
+The second line reads the sum as the cross-correlation at position $n - t$.
+For true convolution, the same steps give $\sum_m x_{m-t}\,k_{n-m}$;
+substituting $m' = m - t$ turns this into $\sum_{m'} x_{m'}\, k_{(n-t)-m'} =
+(\vect{x}*\vect{k})_{n-t}$. In two dimensions, repeat with a shift $(t_1,
+t_2)$ and two indices.
+\end{proof}
+
+This property is called \emph{translation equivariance}: transform the input
+(translate it), and the output transforms in the same way. Two things the
+theorem does \emph{not} say are worth spelling out.
+
+First, it is about signals that are zero outside some region. A real image has
+borders, and a shift pushes content off one edge and drags zeros (or new
+content) in at the other, so equivariance holds exactly only away from the
+borders. In Figure~\ref{fig:ch01-equivariance} the background is black, so
+nothing is lost. (Chapter~\ref{ch:02} shows that strides break exact
+equivariance too.)
+
+Second, equivariance is not \emph{invariance}. An invariant output wouldn't
+change at all when the input shifts. For a classifier's final answer (``this
+is a 3''), invariance is what we want. For the intermediate feature maps
+(``there's a curved stroke \emph{here}''), equivariance is what we want,
+because where things are relative to each other is how you tell a 3 from an 8.
+Convolutional networks get the first from the second: equivariant feature maps,
+followed at the very end by an operation that throws away position, such as
+averaging each feature map over all positions. Chapter~\ref{ch:02} builds
+this.
+
+Equivariance also survives stacking. Applying a function such as ReLU to each
+pixel separately commutes with shifting, and by
+Theorem~\ref{thm:ch01-equivariance} so does each convolution, so a whole stack
+of convolutions and pixelwise nonlinearities is equivariant too. A deep
+network built this way detects a feature anywhere once it has learned to
+detect it somewhere.
+
+\subsection{Convolution is the only way}
+
+Here is the deeper fact, and the real reason convolution sits at the centre of
+computer vision. We didn't just find \emph{an} operation that commutes with
+shifts. Among linear operations, it's the only one.
+
+\begin{theorem}{Linear plus shift-equivariant means convolution}{ch01-only-conv}
+Let $T$ be any operation that maps 1D signals (indexed by the integers, zero
+outside a finite range) to signals, and suppose $T$ is
+\begin{itemize}
+  \item linear: $T(\alpha\vect{x} + \beta\vect{y}) = \alpha T\vect{x} + \beta
+        T\vect{y}$, and
+  \item shift-equivariant: $T(\mathcal{S}_t\vect{x}) = \mathcal{S}_t(T\vect{x})$
+        for every shift $t$.
+\end{itemize}
+Then $T$ is a convolution: $T\vect{x} = \vect{x} * \vect{h}$, where $\vect{h}
+= T\bm{\delta}$ is what $T$ does to the impulse $\bm{\delta}$ (the signal with
+$\delta_0 = 1$ and all other entries 0).
+\end{theorem}
+
+\begin{proof}
+The strategy is to break any signal into impulses, push each impulse through
+$T$ separately, and add the results.
+
+\emph{Step 1: every signal is a sum of shifted impulses.} The shifted impulse
+$\mathcal{S}_m\bm{\delta}$ is 1 at position $m$ and 0 elsewhere. So
+$\vect{x} = \sum_m x_m\, \mathcal{S}_m\bm{\delta}$: at position $n$, only the
+$m = n$ term is non-zero, and it contributes $x_n$. (The sum has finitely many
+non-zero terms, because $\vect{x}$ is zero outside a finite range.)
+
+\emph{Step 2: linearity.} Apply $T$ term by term:
+$T\vect{x} = \sum_m x_m\, T(\mathcal{S}_m\bm{\delta})$.
+
+\emph{Step 3: shift-equivariance.} $T(\mathcal{S}_m\bm{\delta}) =
+\mathcal{S}_m(T\bm{\delta}) = \mathcal{S}_m\vect{h}$, the impulse response
+shifted to position $m$. Its entry at position $n$ is $h_{n-m}$.
+
+\emph{Step 4: read off position $n$.} Together, $(T\vect{x})_n = \sum_m x_m\,
+h_{n-m}$, which is Equation~\eqref{eq:ch01-conv1d}: $T\vect{x} =
+\vect{x}*\vect{h}$.
+\end{proof}
+
+Notice where the flip came from. Nobody chose it; it fell out of the
+bookkeeping. The input at position $m$ contributes a copy of $\vect{h}$
+starting at $m$, so the output at $n$ collects $h_{n-m}$. That is why
+mathematicians put the flip in the definition: it's the natural form of every
+shift-equivariant linear map. (The same proof works in two dimensions, with an
+impulse at every pixel.)
+
+\begin{keyidea}
+If you want a linear layer that treats every position in the image the same
+way, so that a pattern is processed identically wherever it appears, you have
+no choice: it must be a convolution. Translation equivariance isn't a lucky
+side effect of convolution; it's the defining property.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Cats, cells, and the Neocognitron}\label{sec:ch01-biology}
+
+The idea of looking at an image through many small, local, repeated detectors
+did not come from mathematics. It came from the brain, by way of some
+remarkable experiments on cats.
+
+\begin{history}{Hubel and Wiesel find the edge detectors (1959)}
+In the late 1950s, David Hubel and Torsten Wiesel, working at Johns Hopkins
+University, recorded the electrical activity of single neurons in the primary
+visual cortex of anaesthetised cats while projecting patterns onto a screen
+in front of the animal. The standard stimuli of the day, small spots of
+light, did very little. As Hubel later told the story, the breakthrough came
+almost by accident: as they slid a glass slide into the projector, the faint
+straight edge of its shadow swept across the screen, and the cell they were
+recording from fired furiously.
+
+The cells, it turned out, cared about \emph{lines and edges at particular
+orientations} in small regions of the visual field. Their 1959 paper,
+``Receptive fields of single neurones in the cat's striate cortex'', and a
+longer one in 1962 described \emph{simple cells}, which respond to an edge or
+bar at one orientation and position, and \emph{complex cells}, which respond to
+the same orientation over a range of nearby positions, perhaps by combining
+several simple cells. Hubel and Wiesel shared the 1981 Nobel Prize in
+Physiology or Medicine (with Roger Sperry).
+\end{history}
+
+The region of the visual field that a neuron responds to is called its
+\emph{receptive field}, and a simple cell behaves remarkably like a
+convolution kernel. Light on some parts of its receptive field excites it
+(``ON'' regions) and light on others inhibits it (``OFF'' regions), so its
+response is roughly a weighted sum of the light on its patch of retina, with
+positive and negative weights: a dot product with a template. Neuroscientists
+often model these receptive fields with \emph{Gabor filters}, a stripe pattern
+multiplied by a Gaussian bump. Figure~\ref{fig:ch01-simple-complex} computes
+what such a model predicts.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch01_simple_complex.pdf}
+  \caption{Model simple and complex cells (computed from the model, not
+  recorded from neurons). (a) The simple cell's receptive field: a Gabor
+  filter with an excitatory vertical stripe between inhibitory ones. Its
+  response is the dot product with the stimulus, with negative values set to
+  zero. (b) Its response to a bright bar through the centre falls off quickly
+  as the bar tilts away from vertical (gold marks show the bar's tilt). (c) As
+  a vertical bar slides sideways, the simple cell responds only near one
+  position. The complex cell, modelled as the maximum over 13 simple cells
+  with shifted receptive fields, responds over a wide range of positions.}
+  \label{fig:ch01-simple-complex}
+\end{widefigure}
+
+Look at panel (c) with this chapter's vocabulary. A simple cell at one
+position computes one entry of a feature map. A whole sheet of simple cells,
+one per position, all with the same receptive-field shape, would compute the
+entire feature map: a convolution. And the complex cell, which takes the
+maximum over nearby simple cells, gives an answer that barely changes when the
+bar moves a little, a local step towards invariance. A maximum over a small
+neighbourhood of a feature map is what Chapter~\ref{ch:02} will call
+\emph{max pooling}.
+
+It was a Japanese engineer who turned this picture into a machine.
+
+\begin{history}{Kunihiko Fukushima's Neocognitron (1980)}
+Kunihiko Fukushima, working at the research laboratories of the Japanese
+broadcaster NHK, had been building neural network models of vision through the
+1970s. In 1980 he published ``Neocognitron: A self-organizing neural network
+model for a mechanism of pattern recognition unaffected by shift in position''
+in \emph{Biological Cybernetics}. It alternated two kinds of layers, named in
+homage to Hubel and Wiesel: \emph{S-cells}, which detect local features, and
+\emph{C-cells}, which combine nearby S-cells to tolerate small shifts. All the
+S-cells in one plane shared the same input weights, so each plane applied one
+feature detector at every position: a convolution, in our language. Stacked
+S--C stages detected larger, more complex patterns built from simpler ones,
+and the network could recognise handwritten characters even when shifted or
+somewhat distorted.
+
+What it lacked was backpropagation: its weights were set by a self-organising,
+unsupervised learning rule, not by gradient descent on a loss. Training the
+whole stack end to end with backprop arrived at the end of the 1980s, with
+Yann LeCun and colleagues' work on reading handwritten ZIP codes. That story
+opens Chapter~\ref{ch:03}.
+\end{history}
+
+Figure~\ref{fig:ch01-hierarchy} sketches the architecture. Apart from the
+learning rule and some details, it's the blueprint of the convolutional
+networks in the next three chapters.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+    lab/.style={font=\footnotesize\sffamily, align=center, text=black!75},
+    plane/.style={draw=accent!70!black, line width=0.5pt}]
+  % each layer: x position / number of planes / plane size / fill strength
+  \foreach \X/\n/\s/\f in
+      {0/1/1.9/6, 1.55/3/1.6/14, 3.1/3/1.15/24, 4.45/4/0.95/14, 5.75/4/0.65/24, 6.95/5/0.45/14} {
+    \foreach \k in {1,...,\n} {
+      \pgfmathsetmacro{\xo}{\X + 0.13*(\k-1)}
+      \pgfmathsetmacro{\yo}{-\s/2 - 0.03*(\k-1)}
+      \draw[plane, fill=accent!\f] (\xo, \yo) -- ++(0.32*\s, 0.22*\s) -- ++(0, \s)
+        -- ++(-0.32*\s, -0.22*\s) -- cycle;
+    }
+  }
+  \foreach \k in {0,...,9} {
+    \fill[accent!80!black] (8.25, 0.85 - 0.19*\k) circle (0.055);
+  }
+  \foreach \a/\b in {0.72/1.5, 2.25/3.05, 3.68/4.4, 4.98/5.7, 6.16/6.9, 7.3/8.05} {
+    \draw[lmarrow] (\a, 0.05) -- (\b, 0.05);
+  }
+  \node[lab] at (0.3, 1.55) {input};
+  \node[lab] at (2.0, 1.55) {S$_1$};
+  \node[lab] at (3.4, 1.55) {C$_1$};
+  \node[lab] at (4.75, 1.55) {S$_2$};
+  \node[lab] at (5.98, 1.55) {C$_2$};
+  \node[lab] at (7.15, 1.55) {S$_3$, C$_3$};
+  \node[lab] at (8.25, 1.25) {output};
+  \draw[decorate, decoration={brace, mirror, amplitude=4pt}, black!50]
+    (1.5, -1.35) -- (2.6, -1.35);
+  \node[lab, anchor=north] at (1.6, -1.5) {S-cells: one\\shared template\\per plane\\(\emph{convolution})};
+  \draw[decorate, decoration={brace, mirror, amplitude=4pt}, black!50]
+    (3.05, -1.35) -- (3.85, -1.35);
+  \draw[black!40, thin] (3.45, -1.52) -- (3.75, -1.68);
+  \node[lab, anchor=north] at (4.4, -1.5) {C-cells:\\combine nearby\\S-cells\\(\emph{pooling})};
+  \node[lab, anchor=north] at (6.9, -1.5) {each stage sees\\a larger region\\and more complex\\patterns};
+\end{tikzpicture}
+\caption{The layout of Fukushima's Neocognitron (schematic). Each slab is a
+plane of cells covering the whole image. Each plane of S-cells applies one
+feature detector at every position; each C-layer combines neighbouring
+S-cells. From stage to stage the planes get smaller (coarser in position) and
+more numerous (more kinds of feature). Modern convolutional networks keep this
+layout and train it with backpropagation.}
+\label{fig:ch01-hierarchy}
+\end{figure}
+
+It's worth being honest about how far the analogy goes. Real visual cortex has
+massive feedback connections, neurons that spike rather than output real
+numbers, and much that we still don't understand. Convolutional networks were
+\emph{inspired} by the biology; they are not a faithful model of it. But the
+core insight, that vision starts with many copies of small local detectors and
+builds complexity in layers, has held up remarkably well.
+
+% ------------------------------------------------------------
+\section{From hand-designed to learned filters}\label{sec:ch01-learned}
+
+We now have every piece we need to turn convolution into a neural network
+layer and train it. The first step is to see that a convolution, for all its
+sliding, is an ordinary linear layer in disguise.
+
+\subsection{Convolution as a very special matrix}
+
+Every operation that is linear in its input can be written as a matrix
+multiplying a vector (\seevol{1}{Chapter 3}), and cross-correlation is linear
+in $\vect{x}$. So which matrix is it? Take a 1D signal of length 8 and a kernel
+$(k_0, k_1, k_2)$, giving an output of length $8 - 3 + 1 = 6$. Output $y_0 =
+k_0 x_0 + k_1 x_1 + k_2 x_2$, so row 0 of the matrix is $(k_0, k_1, k_2, 0, 0,
+0, 0, 0)$. Output $y_1$ uses $x_1, x_2, x_3$, so row 1 is the same three
+numbers shifted one place right, and so on down:
+\[
+  \mat{W} =
+  \begin{pmatrix}
+    k_0 & k_1 & k_2 & 0 & 0 & 0 & 0 & 0\\
+    0 & k_0 & k_1 & k_2 & 0 & 0 & 0 & 0\\
+    \vdots & & \ddots & \ddots & \ddots & & & \vdots\\
+    0 & 0 & 0 & 0 & 0 & k_0 & k_1 & k_2
+  \end{pmatrix} \in \R^{6 \times 8},
+  \qquad \vect{y} = \mat{W}\vect{x}.
+\]
+Figure~\ref{fig:ch01-toeplitz} draws it next to the matrix of a dense layer.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch01_toeplitz.pdf}
+  \caption{Three weight matrices. (a) A dense layer from 8 inputs to 6
+  outputs: every entry is its own weight. (b) A 1D convolution with a 3-tap
+  kernel: most entries are zero (grey), and every row holds the same three
+  weights, shifted one column per row. (c) A $3\times3$ convolution on a
+  $4\times4$ image flattened row by row: each output uses three pixels from
+  each of three consecutive image rows. Matching colours are one shared
+  weight.}
+  \label{fig:ch01-toeplitz}
+\end{figure}
+
+Two things have happened, and they're the two facts about images from
+Section~\ref{sec:ch01-images}. \emph{Locality}: most entries are forced to be
+zero, because each output only looks at a small window of the input. This is
+the \emph{sparse connectivity} of a convolutional layer. \emph{Stationarity}:
+the non-zero entries are not free, because every row reuses the same three
+numbers. This is \emph{weight sharing}, and it's exactly what buys translation
+equivariance. (A matrix that is constant along each diagonal like this is
+called a \emph{Toeplitz} matrix.) In two dimensions, panel (c), the same
+pattern repeats one level up, within and across the blocks of image rows.
+
+\begin{whybox}{If a convolution is just a matrix multiplication, why not use a dense layer and let it learn the right matrix?}
+A dense layer \emph{could} represent any convolution: set most weights to zero
+and tie the rest together. The trouble is that it would have to discover this
+structure from data, with an astronomical number of knobs. Count them for a
+greyscale $224\times224$ image mapped to a hidden layer of the same size:
+\[
+  \underbrace{(224 \times 224)}_{\text{outputs}} \times
+  \underbrace{(224 \times 224)}_{\text{inputs}}
+  = 50{,}176^2 \approx 2.5 \times 10^9 \text{ weights},
+\]
+about 10 gigabytes in 32-bit floats, for one layer. A $3\times3$ convolution
+producing the same-sized feature map (with padding) has 9 weights plus a bias.
+Fewer parameters means less data needed and less overfitting
+(\seevol{4}{Chapter 3}), and every training image teaches the shared kernel
+something at all 50{,}176 positions at once.
+
+Structure is also knowledge. Constraining the layer to be a convolution builds
+in our belief that images are local and stationary, an \emph{inductive bias}
+in the sense of \seevol{4}{Chapter 1}. When the belief is right, as it is for
+natural images, it's an enormous head start. A dense layer would also have to
+learn the 3 at every position separately: the failure we began with.
+\end{whybox}
+
+A convolutional layer in its simplest form, then, cross-correlates its input
+$\mat{X}$ with a learnable kernel $\mat{K}$, adds a learnable bias $b$ to
+every entry, and applies a nonlinearity pixel by pixel:
+\begin{equation}\label{eq:ch01-conv-layer}
+  \mat{H} = \mathrm{ReLU}(\mat{X} \star \mat{K} + b).
+\end{equation}
+The result $\mat{H}$ is a feature map, a picture of where the learned template
+matched. A real layer computes many feature maps at once, each with its own
+kernel, and reads from many input channels (for a colour image the kernel
+becomes $3\times k\times k$, spanning all three channels). That bookkeeping,
+and the arithmetic of how big everything is, is the business of
+Chapter~\ref{ch:02}.
+
+\subsection{Learning a kernel by gradient descent}
+
+To train $\mat{K}$ we need the gradient of a loss with respect to it. Let's
+derive it in the simplest setting: a single-channel convolution with no
+nonlinearity, and a squared-error loss against a target map $\mat{T}$ of the
+same size as $\mat{Y} = \mat{X}\star\mat{K}$,
+\begin{equation}\label{eq:ch01-loss}
+  \mathcal{L}(\mat{K}) = \frac{1}{2M}\sum_{i,j} \big(Y_{i,j} - T_{i,j}\big)^2,
+\end{equation}
+where $M$ is the number of output pixels. Write $E_{i,j} = Y_{i,j} -
+T_{i,j}$ for the error map.
+
+The strategy is the chain rule of \seevol{2}{Chapter 3}: find how each output
+depends on one kernel weight, then add up the contributions. Fix one weight
+$K_{a,b}$. Every output depends on it, because the same kernel is used at
+every position. From Equation~\eqref{eq:ch01-xcorr2d}, $Y_{i,j}$ contains the
+term $K_{a,b}X_{i+a,j+b}$ and no other term involving $K_{a,b}$, so
+$\partial Y_{i,j}/\partial K_{a,b} = X_{i+a,\,j+b}$. Differentiating the loss
+(the $\frac12$ cancels the 2 from the square) and summing over all outputs,
+\begin{equation}\label{eq:ch01-kernel-grad}
+  \frac{\partial \mathcal{L}}{\partial K_{a,b}}
+  = \frac1M \sum_{i,j} E_{i,j}\, \frac{\partial Y_{i,j}}{\partial K_{a,b}}
+  = \frac1M \sum_{i,j} E_{i,j}\, X_{i+a,\,j+b}
+  = \frac1M\,(\mat{X} \star \mat{E})_{a,b}.
+\end{equation}
+The last step reads the sum as Equation~\eqref{eq:ch01-xcorr2d} with the
+error map $\mat{E}$ playing the role of the kernel. So the gradient for the
+kernel is itself a cross-correlation: of the input with the error map.
+
+Check the shapes. For a $k\times k$ kernel, $\mat{X}$ is $H\times W$ and
+$\mat{E}$ is $(H-k+1)\times(W-k+1)$, so their valid cross-correlation has
+height $H - (H-k+1) + 1 = k$ and likewise width $k$: the shape of the kernel,
+as it must be. There's an intuition in it, too. Because of weight sharing,
+each kernel weight's gradient is a sum of $M$ contributions, one per position:
+``here the output was too high, and the pixel this weight touched was bright,
+so lower the weight a little''.
+
+Now an experiment. Take the photograph as $\mat{X}$, and let the target be
+$\mat{T} = \mat{X} \star \mat{S}_x$, the photo filtered with the Sobel
+kernel. Start from a random $3\times3$ kernel and run plain gradient descent
+with Equation~\eqref{eq:ch01-kernel-grad}. Can gradient descent rediscover
+Sobel? Figure~\ref{fig:ch01-learn} shows that it can.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch01_learn.pdf}
+  \caption{Learning a filter from examples. The input is the greyscale
+  photograph (mean subtracted), the target is the photograph filtered with
+  $\mat{S}_x$, and a random $3\times3$ kernel is trained by gradient descent
+  using Equation~\eqref{eq:ch01-kernel-grad}, with learning rate $\eta =
+  1/\lambda_{\max}$. By step 100 the kernel has Sobel's shape; by step 3000
+  it matches to two decimal places. Notice the loss: a fast plunge, then a
+  long, slow tail.}
+  \label{fig:ch01-learn}
+\end{widefigure}
+
+The slow tail is an old friend. The loss in Equation~\eqref{eq:ch01-loss} is a
+quadratic function of the nine kernel weights, so everything from
+\seevol{2}{Chapter 5} applies: gradient descent converges if $\eta <
+2/\lambda_{\max}$, where $\lambda_{\max}$ is the largest eigenvalue of the
+Hessian, and its speed is governed by the condition number. Here the Hessian is
+the average of $\vect{p}\vect{p}\T$ over the image's $3\times3$ patches
+$\vect{p}$ (each flattened to 9 numbers), which is their covariance matrix
+because we subtracted the mean. Neighbouring pixels in a photo are strongly
+correlated, so this matrix is badly conditioned: its largest eigenvalue is
+about 850 times its smallest, and some directions in kernel space are learned
+very slowly. Real networks face the same issue, which is part of why the
+optimisers and normalisation tricks of \seevol{5}{Chapters 6 and~7} matter.
+
+Of course, here we told the network what we wanted by building the target with
+Sobel. A real network is never given its filters' targets. It's trained end to
+end on a task such as ``name the object'', and each first-layer kernel's
+gradient arrives by backpropagation from the loss at the top. The remarkable
+empirical fact is that networks trained this way on natural photos discover
+first-layer filters strikingly like the ones in this chapter.
+
+\begin{inpractice}
+When Krizhevsky, Sutskever and Hinton trained AlexNet on ImageNet in 2012
+(Chapter~\ref{ch:03}), they published a picture of its 96 learned first-layer
+kernels. Many are oriented edge and stripe detectors, much like Gabor filters
+at various angles and scales; others are blobs of colour. Nobody designed
+them. They emerged because detecting oriented edges first is apparently a very
+good start for recognising objects, which is what Hubel and Wiesel's cats had
+been doing all along. Chapter~\ref{ch:05} looks at what the \emph{deeper}
+layers learn.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch01-summary}
+
+We began with a 3 that moved three pixels and became, in pixel space, the
+least 3-like digit of all. The cure was to respect the grid: look at small
+neighbourhoods, and use the same detector everywhere. Cross-correlation, the
+sliding dot product that deep learning calls convolution, does both. Its
+kernels can blur, sharpen and find edges; true convolution adds a flip and
+buys clean algebra. Among linear maps, convolution is the only one that
+commutes with shifts, which is why a feature learned in one place works
+everywhere. Biology got there first, from Hubel and Wiesel's cells to
+Fukushima's Neocognitron. And because a convolution is a sparse,
+weight-shared matrix, it is vastly cheaper than a dense layer, and its kernel
+can be learned by gradient descent.
+
+\begin{recap}
+\begin{itemize}
+  \item You can describe greyscale and colour images as tensors of shape
+        $H\times W$, $C\times H\times W$ and $N\times C\times H\times W$, and
+        compute how many numbers and bytes they occupy.
+  \item You can compute a valid 2D cross-correlation by hand, state its output
+        size $(H-k_h+1)\times(W-k_w+1)$, and explain why it shrinks.
+  \item You can explain a feature map as ``how much each patch looks like the
+        kernel'', using the dot product as a similarity.
+  \item You can design and interpret blur, sharpen and Sobel kernels, explain
+        why their weights sum to 1 or 0, and read an edge's direction and
+        strength from the gradient $(G_x, G_y)$.
+  \item You can state the difference between convolution and
+        cross-correlation, show convolution is commutative and associative, and
+        explain why the flip doesn't matter for learned kernels.
+  \item You can prove that convolution is translation equivariant, distinguish
+        equivariance from invariance, and prove that every linear
+        shift-equivariant map is a convolution.
+  \item You can trace the line from Hubel and Wiesel's simple and complex cells
+        to Fukushima's Neocognitron, and map S-cells and C-cells onto
+        convolution and pooling.
+  \item You can write a convolution as a sparse, weight-shared (Toeplitz)
+        matrix, count the parameters it saves, and derive the gradient of a
+        loss with respect to a kernel.
+\end{itemize}
+\end{recap}
+
+So far, our convolutions have had one input channel, one kernel and one output
+map, and have quietly shrunk the image at every step. Real convolutional
+networks stack dozens of layers, each reading many channels and writing many
+more, with padding to control the size, strides and pooling to shrink it on
+purpose, and receptive fields that grow until a single unit can see the whole
+image. Chapter~\ref{ch:02} takes this anatomy apart piece by piece, and drills
+the arithmetic of shapes and parameter counts until it becomes second nature.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} A network must decide whether a photo
+  contains a cat. (a) Explain, without formulas, why we want its
+  \emph{intermediate} feature maps to be translation \emph{equivariant} but its
+  \emph{final} answer to be translation \emph{invariant}. (b) Give an example of
+  a vision task where you would \emph{not} want the final output to be
+  invariant to shifts.
+  \label{ex:ch01-equi-words}
+
+  \item \easy A training batch holds 32 colour images of $224\times224$ pixels.
+  (a) What is its shape in PyTorch's channels-first convention? (b) How many
+  numbers does it contain, and how many megabytes as 32-bit floats? (c) A
+  single $224\times224$ channel is cross-correlated (valid, no padding) with a
+  $3\times3$ kernel, the result with another $3\times3$ kernel, and that with a
+  $5\times5$ kernel. What is the final size?
+  \label{ex:ch01-shapes}
+
+  \item \easy Let
+  \[
+    \mat{X} = \begin{pmatrix} 1 & 2 & 0 & 1 \\ 0 & 1 & 3 & 1 \\ 2 & 1 & 0 & 0 \\
+    1 & 0 & 1 & 2 \end{pmatrix},
+    \qquad
+    \mat{K} = \begin{pmatrix} 1 & 0 \\ 0 & -1 \end{pmatrix}.
+  \]
+  (a) Compute the valid cross-correlation $\mat{X}\star\mat{K}$. (b) Compute
+  the valid true convolution, by cross-correlating with the kernel rotated by
+  $180^\circ$. (c) How are the two answers related, and why?
+  \label{ex:ch01-handcalc}
+
+  \item \medium \emph{(Dice and polynomials.)} (a) Using convolution, find the
+  distribution of the total of three fair dice, and the probability that the
+  total is 10. (b) Multiply out $(1 + 2z + 3z^2)(4 + 5z)$ and compare the
+  coefficients with the convolution of the lists $(1,2,3)$ and $(4,5)$. Explain
+  why multiplying polynomials \emph{is} convolving their coefficient lists.
+  (c) Use (b) to give a one-line reason why convolution is commutative and
+  associative.
+  \label{ex:ch01-dice}
+
+  \item \medium \emph{(Derivation.)} (a) Show that cross-correlation is not
+  commutative by computing every non-zero entry of $\vect{x}\star\vect{k}$ and
+  of $\vect{k}\star\vect{x}$ for $\vect{x} = (1, 2, 3)$ and $\vect{k} = (1,
+  -1)$, treating both as signals on the integers that are zero outside the
+  listed entries (at positions 0, 1, 2 and 0, 1). (b) Prove that in general
+  $(\vect{k}\star\vect{x})_n = (\vect{x}\star\vect{k})_{-n}$: swapping the
+  arguments reverses the output.
+  \label{ex:ch01-commute}
+
+  \item \medium \emph{(Separable kernels and rank.)} (a) Write the
+  $5\times5$ box-blur kernel as an outer product $\vect{u}\vect{v}\T$.
+  (b) A $k\times k$ kernel costs $k^2$ multiplications per output pixel;
+  a separable one, applied as a column filter then a row filter, costs $2k$.
+  Compute both for the $13\times13$ Gaussian of Figure~\ref{fig:ch01-gallery}.
+  (c) Explain why a non-zero kernel is separable exactly when its rank
+  (\seevol{1}{Chapter 4}) is 1. (d) Show that the Laplacian kernel
+  $\mat{L}$, with rows $(0, 1, 0)$, $(1, -4, 1)$ and $(0, 1, 0)$, is not
+  separable, but is a sum of two separable kernels.
+  \label{ex:ch01-separable}
+
+  \item \medium \emph{(The Laplacian.)} (a) Using Taylor expansions
+  (\seevol{2}{Chapter 4}), show that $f(x-1) - 2f(x) + f(x+1) \approx f''(x)$.
+  (b) Explain how this gives the Laplacian kernel $\mat{L}$ of
+  Exercise~\ref{ex:ch01-separable}, which estimates $\frac{\partial^2
+  f}{\partial x^2} + \frac{\partial^2 f}{\partial y^2}$. (c) Show that its
+  response is exactly 0 on any linear ramp $X_{i,j} = \alpha i + \beta j +
+  \gamma$. (d) What is its response to a single bright pixel of value 1 on a
+  black background, and how does that explain the spots and lines in
+  Figure~\ref{fig:ch01-gallery}(h)?
+  \label{ex:ch01-laplacian}
+
+  \item \hard \emph{(Backprop through a convolution.)} Let $\mat{Y} =
+  \mat{X}\star\mat{K}$ (valid), with $\mat{X}\in\R^{H\times W}$ and
+  $\mat{K}\in\R^{k\times k}$, and let $\mat{G}$ hold the gradients of some loss
+  with respect to the outputs, $G_{i,j} = \partial\mathcal{L}/\partial
+  Y_{i,j}$. (a) Show that
+  \[
+    \frac{\partial\mathcal{L}}{\partial X_{p,q}} = \sum_{a=0}^{k-1}\sum_{b=0}^{k-1}
+    K_{a,b}\, G_{p-a,\,q-b},
+  \]
+  where $G_{i,j}$ is taken to be 0 when $(i,j)$ lies outside $\mat{G}$.
+  (b) Recognise this as a \emph{true} convolution, and state the size of the
+  result. (c) Check the formula on the 1D case $\vect{x} = (x_0, x_1, x_2)$,
+  $\vect{k} = (k_0, k_1)$ by writing out $y_0, y_1$ and differentiating
+  directly. (d) What happened to the flip?
+  \label{ex:ch01-backprop}
+
+  \item \medium \emph{(Coding.)} (a) Write a faster \texttt{conv2d} that loops
+  over the $k_h k_w$ kernel entries instead of the output positions (each
+  iteration adds a scaled, shifted slice of $\mat{X}$ to the output), and
+  check that it agrees with the listing in Section~\ref{sec:ch01-filters} on
+  a random $50\times 60$ image. (b) Verify Theorem~\ref{thm:ch01-equivariance}
+  numerically: embed a random $10\times10$ image in a $30\times30$ field of
+  zeros, shift it, and compare filter-then-shift with shift-then-filter.
+  (c) Repeat (b) with a random dense matrix in place of the convolution.
+  \label{ex:ch01-coding}
+
+  \item \hard \emph{(Circular signals.)} On signals of length $N$ that wrap
+  around (position $N$ is position 0 again), define the circular shift
+  $(\mathcal{S}_1\vect{x})_n = x_{(n-1) \bmod N}$. (a) Adapt the proof of
+  Theorem~\ref{thm:ch01-only-conv} to show that every linear map $T$ on
+  $\R^N$ that commutes with $\mathcal{S}_1$ is a circular convolution with
+  $\vect{h} = T\bm{\delta}$. (b) Write out the $4\times4$ matrix of $T$ for
+  $\vect{h} = (h_0, h_1, h_2, h_3)$, and describe its pattern. (c) Why was it
+  enough to check commuting with $\mathcal{S}_1$, rather than with every
+  shift?
+  \label{ex:ch01-circulant}
+\end{exlist}

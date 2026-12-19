@@ -1,0 +1,1530 @@
+% ============================================================
+% Volume 4, Chapter 4 — Classification: Drawing Boundaries
+% Figures: figures/src/ch04_*.py (matplotlib); two TikZ diagrams inline
+% (the two roads to a posterior; the summary map).
+% ============================================================
+\epigraph{Probability theory is nothing but common sense reduced to
+calculation.}{Pierre-Simon Laplace, \emph{Essai philosophique sur les
+probabilités}, 1814}
+\chapter{Classification: Drawing Boundaries}\label{ch:04}
+
+\begin{bridge}
+Chapters~\ref{ch:01}--\ref{ch:03} taught you to fit a model, judge it
+honestly and keep it from overfitting, mostly with real-valued targets. Now the
+answer is a category: spam or not, which digit, which disease. This chapter
+shows how to turn probabilities into decisions, two different ways of
+getting those probabilities, the workhorse models that implement them
+(logistic regression, softmax regression, naive Bayes), and how to check
+whether a model's ``70\%'' really means 70\%.
+\end{bridge}
+
+Your card is swiped at a petrol station four hundred miles from home at two in
+the morning. Somewhere in your bank, a model looks at the transaction and
+reports: \emph{probability of fraud, 3\%}. Should the bank block your card?
+
+Most people's first instinct is ``no, obviously not: it's 97\% likely to be
+you''. But follow the money. Suppose (these figures are invented, but the
+shape of the argument is real) that letting a fraudulent payment through
+costs the bank about \$500, while wrongly blocking a genuine one costs about
+\$10 in support calls and an annoyed customer. Blocking every transaction
+like this one costs, on average, $0.97 \times \$10 = \$9.70$ in annoyed
+customers. Letting them all through costs $0.03 \times \$500 = \$15$ in fraud.
+Blocking is cheaper. The bank should block the card even though it is
+almost certainly you.
+
+Two lessons hide in that little calculation, and they shape the whole chapter.
+First, a probability is not a decision: the same 3\% calls for different actions
+depending on what mistakes cost. Second, the calculation is only as good as
+the 3\%. If the model's ``3\%'' cases are really fraudulent 0.3\% of the time,
+or 30\%, the arithmetic is garbage. So we need models that produce
+probabilities, and probabilities we can trust. Classification, the task of
+putting things into categories, turns out to be the art of producing exactly
+that, and then drawing a boundary in the right place.
+
+% ------------------------------------------------------------
+\section{From probabilities to decisions}\label{sec:ch04-decision}
+
+Let's start at the end of the pipeline. Suppose someone hands us the true
+conditional probabilities $p(y \given \vect{x})$ for every input. What is the
+best possible classifier? Answering this first tells us what all the
+learning in the rest of the chapter is \emph{for}.
+
+\subsection{The Bayes classifier}
+
+We'll work with $K$ classes, labelled $y \in \{1, \dots, K\}$ (or $y \in
+\{0, 1\}$ when there are two), and a classifier $h$ that maps an input
+$\vect{x}$ to a predicted class $\hat{y} = h(\vect{x})$. In
+Chapter~\ref{ch:01} we scored classifiers by their \emph{risk} under the 0--1
+loss, which is the probability of a mistake:
+\begin{equation}\label{eq:ch04-risk}
+  R(h) = \E_{(\vect{x}, y) \sim p}\big[\, \mathbb{I}[h(\vect{x}) \neq y] \,\big].
+\end{equation}
+The trick to minimising this is to split the expectation into two stages: first
+draw $\vect{x}$, then draw its label $y$ from $p(y \given \vect{x})$. Averaging
+in that order (the \emph{law of total expectation} from \seevol{3}{Chapter~2}),
+\begin{equation}\label{eq:ch04-risk-split}
+  R(h) = \E_{\vect{x}}\Big[\, \underbrace{\textstyle\sum_{k=1}^{K}
+         p(y{=}k \given \vect{x})\, \mathbb{I}[h(\vect{x}) \neq k]}_{\text{risk at this } \vect{x}} \,\Big]
+       = \E_{\vect{x}}\big[\, 1 - p\big(y{=}h(\vect{x}) \given \vect{x}\big) \,\big].
+\end{equation}
+The second step is just bookkeeping: the indicator switches off exactly one
+term of the sum, the one with $k = h(\vect{x})$, so we're adding up all the
+class probabilities except that one, and they total $1$ minus it.
+
+Now look at what's inside the expectation. At each $\vect{x}$, the classifier
+picks one class, and it pays $1 - p(\text{that class} \given \vect{x})$. To
+make the payment as small as possible, pick the class whose probability is
+largest.
+
+\begin{theorem}{The Bayes classifier}{ch04-bayes-classifier}
+Among all classifiers, the risk~\eqref{eq:ch04-risk} is minimised by
+\begin{equation}\label{eq:ch04-bayes-rule}
+  h^\star(\vect{x}) = \argmax_{k}\; p(y{=}k \given \vect{x}),
+\end{equation}
+the \emph{Bayes classifier}. Its risk,
+$R^\star = \E_{\vect{x}}\big[1 - \max_k p(y{=}k \given \vect{x})\big]$, is the
+\emph{Bayes error}: the smallest error rate any classifier can achieve on this
+problem.
+\end{theorem}
+
+\begin{proof}
+Fix any classifier $h$ and any input $\vect{x}$. Since
+$p(y{=}h^\star(\vect{x}) \given \vect{x}) \ge p(y{=}h(\vect{x}) \given
+\vect{x})$ by the definition of $h^\star$, the risk at $\vect{x}$ in
+Equation~\eqref{eq:ch04-risk-split} is no larger for $h^\star$ than for $h$.
+Averaging an inequality that holds at every $\vect{x}$ preserves it, so
+$R(h^\star) \le R(h)$.
+\end{proof}
+
+\begin{whybox}{Why are we allowed to minimise the risk one $\vect{x}$ at a time?}
+Because the risk is an average of non-negative pieces, and each piece depends
+only on the decision made at its own $\vect{x}$. Choosing a class for
+$\vect{x} = 0.3$ has no effect on what you pay at $\vect{x} = 1.7$. It's like
+minimising your total grocery bill when every item can be bought at any shop:
+buy each item where it's cheapest, and the total takes care of itself.
+
+The argument quietly relies on $h$ being free to be \emph{any} function. If
+you restrict yourself to a hypothesis class (say, straight-line boundaries),
+choices at different inputs become tied together and the shopping analogy
+breaks: you might have to accept a bad decision here to get good ones there.
+That's why the Bayes classifier is a benchmark, not a recipe: it is the best
+over all functions, and it needs the true $p(y \given \vect{x})$, which we
+never have.
+\end{whybox}
+
+\subsection{Back to the world of Chapter 1}
+
+Chapter~\ref{ch:01} built a little world we could see completely: two equally
+likely classes, and one feature $x$ that is Gaussian with standard deviation
+$1$, centred at $-1$ for class 0 and $+1$ for class 1. There we found by brute
+force that the best threshold is $t^\star = 0$, with error $\Phi(-1) \approx
+0.159$, and promised that Chapter~4 would show how to get it on paper. Here it is.
+
+\begin{example}{The Bayes classifier for two overlapping Gaussians}{ch04-bayes-1d}
+Bayes' theorem (\seevol{3}{Chapter~5}) gives the posterior:
+\[
+  p(y{=}1 \given x) = \frac{p(x \given y{=}1)\, p(y{=}1)}
+     {p(x \given y{=}1)\, p(y{=}1) + p(x \given y{=}0)\, p(y{=}0)} .
+\]
+The priors are both $\tfrac12$ and cancel. Divide top and bottom by the
+numerator:
+\[
+  p(y{=}1 \given x) = \frac{1}{1 + \dfrac{p(x \given y{=}0)}{p(x \given y{=}1)}}.
+\]
+The two Gaussian densities share the factor $1/\sqrt{2\pi}$, so their ratio is
+\[
+  \frac{p(x \given y{=}0)}{p(x \given y{=}1)}
+  = \frac{e^{-(x+1)^2/2}}{e^{-(x-1)^2/2}}
+  = e^{\left[(x-1)^2 - (x+1)^2\right]/2}
+  = e^{\left[-4x\right]/2} = e^{-2x},
+\]
+using $(x-1)^2 - (x+1)^2 = (x^2 - 2x + 1) - (x^2 + 2x + 1) = -4x$. Therefore
+\[
+  p(y{=}1 \given x) = \frac{1}{1 + e^{-2x}} .
+\]
+This exceeds $\tfrac12$ exactly when $e^{-2x} < 1$, that is, when $x > 0$. So
+the Bayes classifier says ``class 1'' for $x > 0$, the threshold we found by
+brute force, and the Bayes error is $\Phi(-1) \approx 0.159$: no cleverness,
+no amount of data, can beat 15.9\% in this world.
+\end{example}
+
+The function $1/(1 + e^{-a})$ that just fell out of the algebra is called the
+\emph{logistic sigmoid}, written $\sigma(a)$. Keep an eye on it: it will turn
+up in every section of this chapter. Figure~\ref{fig:ch04-bayes-decision}(a)
+and~(b) show the world and its posterior $\sigma(2x)$, an S-shaped ramp from
+``surely class 0'' on the left to ``surely class 1'' on the right, crossing
+$\tfrac12$ at the boundary.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_bayes_decision.pdf}
+  \caption{From a posterior to a decision. (a) The world of
+  Chapter~\ref{ch:01}; the Bayes classifier splits it at $x = 0$, and the grey
+  overlap is the Bayes error, which no classifier can avoid. (b) The posterior
+  $p(y{=}1 \given x) = \sigma(2x)$. Thresholding it at $\tfrac12$ gives the
+  split at $x = 0$; if a miss costs ten times a false alarm, the right
+  threshold drops to $\tfrac{1}{11}$, which moves the boundary to $x \approx
+  -1.15$. (c) Expected cost of each threshold under the two cost settings.
+  Notice that each curve bottoms out exactly where the posterior rule says it
+  should.}
+  \label{fig:ch04-bayes-decision}
+\end{widefigure}
+
+\subsection{When mistakes have different prices}
+
+Back to the bank. The 0--1 loss charges the same for every mistake, but real
+mistakes rarely cost the same. Missing a cancer is worse than a false alarm
+that leads to a second test; letting spam through is a minor irritation
+while losing a job offer to the spam folder is a disaster.
+
+So let's write down a \emph{cost matrix}: $C_{kj}$ is the cost of predicting
+class $j$ when the truth is $k$, with $C_{kk} = 0$. At a given $\vect{x}$ the
+truth is uncertain, so predicting $j$ has expected cost
+$\sum_k C_{kj}\, p(y{=}k \given \vect{x})$. The same one-$\vect{x}$-at-a-time
+argument as before says: \emph{predict the class with the smallest expected
+cost.} With two classes, call the cost of a false alarm (predicting 1 when
+the truth is 0) $c_{\text{FP}}$, for \emph{false positive}, and the cost of a miss
+$c_{\text{FN}}$, for \emph{false negative}. Writing $q = p(y{=}1 \given
+\vect{x})$, predicting 1 costs $c_{\text{FP}}(1 - q)$ on average and
+predicting 0 costs $c_{\text{FN}}\, q$. Predict 1 when
+\[
+  c_{\text{FN}}\, q > c_{\text{FP}}\, (1 - q)
+  \iff q\,(c_{\text{FN}} + c_{\text{FP}}) > c_{\text{FP}}
+  \iff q > \frac{c_{\text{FP}}}{c_{\text{FP}} + c_{\text{FN}}} .
+\]
+With equal costs this is the familiar $q > \tfrac12$. For the bank,
+$c_{\text{FP}} = 10$ and $c_{\text{FN}} = 500$, so the threshold is $10/510
+\approx 2\%$, and a 3\% fraud probability is over the line.
+
+\begin{example}{A cost-sensitive medical test}{ch04-costs}
+In the world of Chapter~\ref{ch:01}, think of class 1 as ``sick''. Suppose a
+missed case costs 10 times a false alarm: $c_{\text{FN}} = 10$,
+$c_{\text{FP}} = 1$. The threshold on the posterior becomes $1/11 \approx
+0.091$. Since the posterior is $\sigma(2x)$, we need $\sigma(2x) > 1/11$, that
+is $1/(1 + e^{-2x}) > 1/11$, so $e^{-2x} < 10$ and $x > -\tfrac12 \ln 10
+\approx -1.15$.
+
+How much does this help? With threshold $t$, the false-alarm probability is
+$\tfrac12\big(1 - \Phi(t+1)\big)$ and the miss probability is
+$\tfrac12\Phi(t-1)$, exactly as in Chapter~\ref{ch:01}. At $t = 0$ both are
+$0.079$, for an expected cost of $1 \times 0.079 + 10 \times 0.079 \approx
+0.873$. At $t = -1.15$ the false alarms rise to $0.280$ but misses fall to
+$0.0079$, for an expected cost of $0.280 + 10 \times 0.0079 \approx 0.359$:
+less than half. The cost-aware rule makes \emph{more} mistakes, but cheaper
+ones. Figure~\ref{fig:ch04-bayes-decision}(c) confirms that $t = -1.15$
+really is the bottom of the cost curve.
+\end{example}
+
+Notice how neatly the work has divided. Everything about \emph{what we
+want} (the costs) sits in the threshold. Everything about \emph{what the
+world is like} sits in $p(y \given \vect{x})$. Change the costs and you
+simply move the threshold; there is no need to retrain anything.
+\sidenote{A third option is to refuse: say ``not sure'' and pass the case to a
+human when $\max_k p(y{=}k \given \vect{x})$ is below some level. This
+\emph{reject option} is how many medical and banking systems work.}%
+This is why most classifiers in practice are built to output probabilities
+rather than bare labels.
+
+\begin{keyidea}
+A good decision needs two ingredients kept separate: the posterior
+$p(y \given \vect{x})$, which describes the world, and the costs, which
+describe what you care about. Learning's job is the posterior.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Two roads to the posterior}\label{sec:ch04-generative}
+
+We never have the true posterior; we have training data. There are two
+broad ways to turn data into an estimate of $p(y \given \vect{x})$, drawn in
+Figure~\ref{fig:ch04-roads}.
+
+The \textbf{generative} road models how the data is \emph{generated}: first
+nature picks a class $y$ with probability $p(y)$, then it produces an input
+from that class's distribution $p(\vect{x} \given y)$. Learn both pieces from
+data, and Bayes' theorem turns them into the posterior, exactly as in
+Example~\ref{ex:ch04-bayes-1d}. The \textbf{discriminative} road skips the
+story of how inputs arise and models $p(y \given \vect{x})$ directly, as a
+function of $\vect{x}$ with adjustable parameters, fitted so that it predicts
+the training labels well.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    box/.style={lmnode, text width=27mm, minimum height=11mm},
+    small/.style={font=\scriptsize\sffamily, text=black!60, align=center},
+    lab/.style={font=\scriptsize\itshape, text=black!65, align=center}]
+  \node[lmnode, minimum height=11mm, text width=13mm] (data) at (0, 0) {training\\data};
+  \node[box] (gen) at (3.5, 1.25) {model $p(\vect{x} \given y)$\\ and $p(y)$};
+  \node[box] (disc) at (3.5, -1.25) {model $p(y \given \vect{x})$\\ directly};
+  \node[lmnode, fill=lmgold!18, draw=lmgold!80!black, text width=18mm, minimum height=11mm] (post) at (7.0, 0) {posterior\\ $p(y \given \vect{x})$};
+  \node[lmnode, text width=13mm, minimum height=11mm] (dec) at (9.6, 0) {decision};
+  \draw[lmarrow] (data.north east) -- (gen.west);
+  \draw[lmarrow] (data.south east) -- (disc.west);
+  \draw[lmarrow] (gen.east) -- node[lab, above right=-1pt] {Bayes'\\theorem} (post.north west);
+  \draw[lmarrow] (disc.east) -- (post.south west);
+  \draw[lmarrow] (post) -- node[lab, above] {+ costs} (dec);
+  \node[small, above=1pt of gen] {\textsc{generative}: LDA, QDA, naive Bayes};
+  \node[small, below=1pt of disc] {\textsc{discriminative}: logistic \& softmax regression};
+  \draw[lmarrow, dashed, black!45] (data.south) to[out=-70, in=-110, looseness=0.55]
+     node[lab, pos=0.82, below=1pt] {fit a boundary only (SVM, Chapter~\ref{ch:05})} (dec.south);
+\end{tikzpicture}
+\caption{Two roads to a posterior. A generative model learns how each class
+produces inputs and uses Bayes' theorem to invert that; a discriminative
+model learns the posterior directly. Either way the decision step is the
+same. The faint dashed path is a third option we'll meet in
+Chapter~\ref{ch:05}: learn a boundary and never bother with probabilities.}
+\label{fig:ch04-roads}
+\end{figure}
+
+We'll walk the generative road first, because it explains \emph{why} the
+discriminative models look the way they do.
+
+\subsection{Any two-class posterior is a sigmoid}
+
+Example~\ref{ex:ch04-bayes-1d} contained a move that works for any two-class
+problem, so let's redo it in general. Write $\pi_k = p(y{=}k)$ for the prior
+probability of class $k$.\sidenote{Here $\pi_k$ is a probability, not
+$3.14159\ldots$; this is the standard notation for class priors.} Bayes'
+theorem, divided top and bottom by the numerator, gives
+\begin{equation}\label{eq:ch04-posterior-sigmoid}
+  p(y{=}1 \given \vect{x})
+  = \frac{p(\vect{x} \given y{=}1)\,\pi_1}{p(\vect{x} \given y{=}1)\,\pi_1 + p(\vect{x} \given y{=}0)\,\pi_0}
+  = \frac{1}{1 + e^{-a(\vect{x})}} = \sigma\big(a(\vect{x})\big),
+\end{equation}
+where
+\begin{equation}\label{eq:ch04-logodds}
+  a(\vect{x}) = \log \frac{p(\vect{x} \given y{=}1)\,\pi_1}{p(\vect{x} \given y{=}0)\,\pi_0} .
+\end{equation}
+(We wrote the ratio $p(\vect{x} \given y{=}0)\pi_0 / p(\vect{x} \given
+y{=}1)\pi_1$ as $e^{-a}$, which is just the definition of $a$ rearranged.)
+Since $\pi_1 p(\vect{x} \given y{=}1)$ and $\pi_0 p(\vect{x} \given y{=}0)$
+are proportional to the two posteriors, $a(\vect{x})$ is also
+$\log\big[p(y{=}1 \given \vect{x}) / p(y{=}0 \given \vect{x})\big]$, the
+\emph{log-odds} of class 1. This is an identity, not a modelling choice:
+every two-class posterior is the sigmoid of its log-odds. The modelling
+happens when we decide what $a(\vect{x})$ looks like.
+
+\subsection{Gaussian classes with a shared shape: LDA}
+
+The simplest interesting generative model makes each class a multivariate
+Gaussian (\seevol{3}{Chapter~4}), with its own mean $\bm{\mu}_k \in \R^D$ but
+a \emph{shared} covariance matrix $\mat{\Sigma} \in \R^{D \times D}$: the
+classes are the same shape of cloud, centred in different places.
+
+\begin{theorem}{Shared-covariance Gaussians have linear log-odds}{ch04-lda}
+If $p(\vect{x} \given y{=}k) = \mathcal{N}(\vect{x} \given \bm{\mu}_k,
+\mat{\Sigma})$ for $k = 0, 1$, then $a(\vect{x}) = \vect{w}\T\vect{x} + b$
+with
+\begin{equation}\label{eq:ch04-lda-wb}
+  \vect{w} = \mat{\Sigma}^{-1}(\bm{\mu}_1 - \bm{\mu}_0) \in \R^D, \qquad
+  b = -\tfrac12 \bm{\mu}_1\T\mat{\Sigma}^{-1}\bm{\mu}_1
+      + \tfrac12 \bm{\mu}_0\T\mat{\Sigma}^{-1}\bm{\mu}_0
+      + \log\frac{\pi_1}{\pi_0} .
+\end{equation}
+So $p(y{=}1 \given \vect{x}) = \sigma(\vect{w}\T\vect{x} + b)$ and the
+decision boundary $\vect{w}\T\vect{x} + b = 0$ is a hyperplane.
+\end{theorem}
+
+The strategy of the proof: write out the log of each Gaussian, notice that
+the messy quadratic parts are identical for both classes, and watch them
+cancel.
+
+\begin{proof}
+The log of a Gaussian density is
+$\log \mathcal{N}(\vect{x} \given \bm{\mu}, \mat{\Sigma}) = -\tfrac12
+(\vect{x} - \bm{\mu})\T\mat{\Sigma}^{-1}(\vect{x} - \bm{\mu}) - \tfrac12
+\log\det(2\pi\mat{\Sigma})$. Substituting into~\eqref{eq:ch04-logodds} and
+using $\log(AB/CD) = \log A - \log C + \log(B/D)$, the normalising terms
+$-\tfrac12\log\det(2\pi\mat{\Sigma})$ are the same for both classes and cancel:
+\[
+  a(\vect{x}) = -\tfrac12 (\vect{x} - \bm{\mu}_1)\T\mat{\Sigma}^{-1}(\vect{x} - \bm{\mu}_1)
+                + \tfrac12 (\vect{x} - \bm{\mu}_0)\T\mat{\Sigma}^{-1}(\vect{x} - \bm{\mu}_0)
+                + \log\frac{\pi_1}{\pi_0}.
+\]
+Expand each quadratic form. Because $\mat{\Sigma}^{-1}$ is symmetric,
+$\bm{\mu}\T\mat{\Sigma}^{-1}\vect{x} = \vect{x}\T\mat{\Sigma}^{-1}\bm{\mu}$
+(a number equals its own transpose), so
+\[
+  (\vect{x} - \bm{\mu})\T\mat{\Sigma}^{-1}(\vect{x} - \bm{\mu})
+  = \vect{x}\T\mat{\Sigma}^{-1}\vect{x} - 2\bm{\mu}\T\mat{\Sigma}^{-1}\vect{x}
+    + \bm{\mu}\T\mat{\Sigma}^{-1}\bm{\mu}.
+\]
+The term $\vect{x}\T\mat{\Sigma}^{-1}\vect{x}$ appears once with $-\tfrac12$
+and once with $+\tfrac12$, so it cancels. What's left is
+\[
+  a(\vect{x}) = \bm{\mu}_1\T\mat{\Sigma}^{-1}\vect{x} - \bm{\mu}_0\T\mat{\Sigma}^{-1}\vect{x}
+     - \tfrac12\bm{\mu}_1\T\mat{\Sigma}^{-1}\bm{\mu}_1 + \tfrac12\bm{\mu}_0\T\mat{\Sigma}^{-1}\bm{\mu}_0
+     + \log\frac{\pi_1}{\pi_0},
+\]
+and the first two terms are $(\bm{\mu}_1 - \bm{\mu}_0)\T\mat{\Sigma}^{-1}\vect{x}
+= \big(\mat{\Sigma}^{-1}(\bm{\mu}_1 - \bm{\mu}_0)\big)\T\vect{x} =
+\vect{w}\T\vect{x}$, again by symmetry of $\mat{\Sigma}^{-1}$.
+\end{proof}
+
+Sanity check against Example~\ref{ex:ch04-bayes-1d}: there $D = 1$,
+$\mu_1 = 1$, $\mu_0 = -1$, $\Sigma = 1$ and equal priors, so $w = 2$ and
+$b = -\tfrac12 + \tfrac12 + 0 = 0$. The posterior is $\sigma(2x)$, as before.
+
+To use the theorem on data, estimate the pieces by maximum likelihood
+(\seevol{3}{Chapter~6}): $\hat\pi_k$ is the fraction of training examples in
+class $k$, $\hat{\bm{\mu}}_k$ is the average of the class-$k$ inputs, and
+$\hat{\mat{\Sigma}}$ is the \emph{pooled} covariance, the average of
+$(\vect{x}_n - \hat{\bm{\mu}}_{y_n})(\vect{x}_n - \hat{\bm{\mu}}_{y_n})\T$
+over all $N$ examples, each measured from its own class mean. Then plug into
+Equation~\eqref{eq:ch04-lda-wb}. This recipe is called \emph{linear
+discriminant analysis} (LDA). Training is one pass of averaging, with no
+iterative optimisation at all.
+
+\begin{example}{A boundary that ignores a feature}{ch04-lda-example}
+Take $D = 2$, equal priors, $\bm{\mu}_0 = (0, 0)\T$, $\bm{\mu}_1 = (2, 1)\T$
+and
+$\mat{\Sigma} = \begin{psmallmatrix} 1 & 0.5 \\ 0.5 & 1 \end{psmallmatrix}$.
+The inverse of a $2 \times 2$ matrix
+$\begin{psmallmatrix} a & b \\ c & d \end{psmallmatrix}$ is
+$\frac{1}{ad - bc}\begin{psmallmatrix} d & -b \\ -c & a \end{psmallmatrix}$
+(\seevol{1}{Chapter~4}), so with $ad - bc = 0.75$,
+\[
+  \mat{\Sigma}^{-1} = \frac{1}{0.75}\begin{pmatrix} 1 & -0.5 \\ -0.5 & 1 \end{pmatrix}
+  = \begin{pmatrix} 4/3 & -2/3 \\ -2/3 & 4/3 \end{pmatrix}, \qquad
+  \vect{w} = \mat{\Sigma}^{-1}\begin{pmatrix} 2 \\ 1 \end{pmatrix}
+  = \begin{pmatrix} 8/3 - 2/3 \\ -4/3 + 4/3 \end{pmatrix}
+  = \begin{pmatrix} 2 \\ 0 \end{pmatrix}.
+\]
+And $b = -\tfrac12 \bm{\mu}_1\T\mat{\Sigma}^{-1}\bm{\mu}_1 = -\tfrac12
+\bm{\mu}_1\T\vect{w} = -\tfrac12(2 \cdot 2 + 1 \cdot 0) = -2$. The posterior is
+$\sigma(2x_1 - 2)$, and the boundary is the vertical line $x_1 = 1$.
+
+The second feature gets weight \emph{zero}, even though the class means differ
+in $x_2$. Why? Within each class, $x_2$ is correlated with $x_1$
+(covariance $0.5$), so the class-1 cloud, shifted by $2$ in $x_1$, is
+``expected'' to sit $0.5 \times 2 = 1$ higher in $x_2$ for that reason alone.
+The observed shift in $x_2$ is exactly $1$: it carries no information that
+$x_1$ didn't already provide.
+\end{example}
+
+Figure~\ref{fig:ch04-lda}(a) draws this example. Notice that the boundary is
+\emph{not} perpendicular to the line joining the means, which is what you'd
+get from a naive ``closest mean'' rule. The covariance tilts it.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_lda.pdf}
+  \caption{Generative classifiers with Gaussian classes. Ellipses mark one
+  and two standard deviations; shading is the posterior (blue: class 0,
+  coral: class 1); the solid curve is $p(y{=}1 \given \vect{x}) = 0.5$ and the
+  dashed curves are $0.1$ and $0.9$. (a) A shared covariance gives a straight
+  boundary, here $x_1 = 1$, with normal vector $\vect{w} = (2, 0)$; notice that
+  it is not perpendicular to the dotted line joining the means. (b) When the
+  classes have different covariances, the quadratic terms no longer cancel
+  and the boundary curves, here wrapping all the way around the tight class.
+  The sample points are synthetic and only decorate.}
+  \label{fig:ch04-lda}
+\end{widefigure}
+
+If the classes have different covariances $\mat{\Sigma}_0 \neq
+\mat{\Sigma}_1$, the proof breaks at one line: the terms
+$\vect{x}\T\mat{\Sigma}_1^{-1}\vect{x}$ and
+$\vect{x}\T\mat{\Sigma}_0^{-1}\vect{x}$ no longer cancel, and the log-odds is
+a quadratic function of $\vect{x}$. The boundary becomes a curve (an
+ellipse, parabola or hyperbola in two dimensions), as in
+Figure~\ref{fig:ch04-lda}(b). This is \emph{quadratic discriminant
+analysis} (QDA). It's more flexible, but it must estimate a full covariance
+matrix for every class, which is a lot of numbers, and Chapter~\ref{ch:03}
+taught us what happens when a model has many parameters and little data.
+
+\begin{history}{Ronald Fisher and the irises (1936)}
+In 1936 the statistician Ronald Fisher published ``The use of multiple
+measurements in taxonomic problems'' in the \emph{Annals of Eugenics}. His
+question: given several measurements of a flower, what single combination of
+them best tells two species apart? His answer was a weighted sum
+$\vect{w}\T\vect{x}$ whose weights make the difference between the class
+averages as large as possible \emph{relative to the spread within each
+class}. Fisher posed it without assuming Gaussians; its weights come out
+proportional to $\mat{\Sigma}^{-1}(\bm{\mu}_1 - \bm{\mu}_0)$, the same
+direction as Theorem~\ref{thm:ch04-lda}, which is why both go by the name
+``linear discriminant''.
+
+He illustrated the method on measurements collected by the botanist Edgar
+Anderson: sepal length and width and petal length and width for 50 flowers
+from each of three iris species. The \emph{iris dataset} became perhaps the
+most reused dataset in the history of statistics and machine learning, and it
+still ships with most data-science software. The journal's name is a
+reminder of a darker side of the story: Fisher, like many scientists of his
+time, was a committed eugenicist.
+\end{history}
+
+\subsection{The discriminative shortcut}
+
+Step back and look at what Theorem~\ref{thm:ch04-lda} says: under its
+assumptions, the posterior has the form $\sigma(\vect{w}\T\vect{x} + b)$. We
+estimated $\bm{\mu}_0$, $\bm{\mu}_1$, $\mat{\Sigma}$ and the priors only to
+combine them into $\vect{w}$ and $b$. For $D = 100$ features, that's $200$
+mean entries, $5{,}050$ distinct covariance entries (a symmetric matrix has
+$D(D+1)/2$ of them) and a prior, all to produce $101$ numbers. Why not
+estimate the $101$ numbers directly?
+
+That is the discriminative idea, and the model it leads to is
+\emph{logistic regression}, the subject of the next section. Neither road is
+always better. The generative road makes stronger assumptions; when they're
+right, it squeezes more out of a small dataset, and it gives you $p(\vect{x})$
+for free, which can flag inputs unlike anything seen in training. The
+discriminative road assumes less, so it degrades gracefully when the
+Gaussian story is wrong, and with plenty of data it is usually at least as
+accurate. A well-known 2001 study by Andrew Ng and Michael Jordan made this
+trade-off precise for naive Bayes (Section~\ref{sec:ch04-naive-bayes})
+against logistic regression: the generative model tends to win with little
+data and the discriminative one with lots.
+
+\begin{whybox}{If LDA and logistic regression both produce $\sigma(\vect{w}\T\vect{x} + b)$, don't they give the same answer?}
+Same \emph{form}, different \emph{fitting}, and usually different numbers.
+LDA chooses $\vect{w}, b$ indirectly: it fits Gaussians that make the
+inputs \emph{and} labels likely, maximising $\prod_n p(\vect{x}_n, y_n)$.
+Logistic regression chooses $\vect{w}, b$ to make the labels likely
+\emph{given} the inputs, maximising $\prod_n p(y_n \given \vect{x}_n)$, and
+doesn't care at all how the inputs are distributed.
+
+If the data really are shared-covariance Gaussians, both estimates converge
+to the same $\vect{w}$ as $N$ grows. If they aren't (say one class is a
+banana-shaped cloud, or has outliers far from the boundary), LDA's Gaussian
+fit is pulled around by points that say nothing about where the boundary
+should go, while logistic regression focuses on the labels it has to
+predict. Exercise~\ref{exr:ch04-lda-softmax} shows the same story with $K$
+classes.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Logistic regression}\label{sec:ch04-logistic}
+
+Logistic regression is the most widely used classifier in the world. It
+scores credit applications, predicts which patients will be readmitted to
+hospital, decides which ad you're likely to click, and serves as the
+baseline every fancier model must beat. It's also exactly one artificial
+neuron (Volume~5 builds networks out of millions of them). Let's build it
+carefully.
+
+\subsection{From log-odds to the sigmoid}
+
+We want a model of $q(\vect{x}) = p(y{=}1 \given \vect{x})$ that is as simple
+as possible. Simplest of all would be linear, $q = \vect{w}\T\vect{x} + b$, as in
+Chapter~\ref{ch:02}. But a linear function runs off to $\pm\infty$, and a
+probability must stay in $[0, 1]$. We need a change of scale that unfolds
+$[0, 1]$ onto the whole number line.
+
+The trick, which gamblers have used for centuries, is to talk about
+\emph{odds}. A probability $q$ corresponds to odds $q/(1 - q)$: probability
+$0.75$ is odds of $3$ to $1$. Odds live in $[0, \infty)$, which is better but
+still bounded on one side. Take a logarithm and the last boundary goes too:
+the \emph{log-odds} $\log\frac{q}{1-q}$ runs over all real numbers, with
+probability $\tfrac12$ at $0$ and certainty pushed off to $\pm\infty$.
+Figure~\ref{fig:ch04-logodds} draws the mapping.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch04_logodds.pdf}
+  \caption{Three ways to say how likely something is. Each line joins a
+  probability (top) to its log-odds (bottom), labelled with the odds in
+  between. Notice the stretching at the ends: going from $0.9$ to $0.95$
+  moves the log-odds as far as going from $0.5$ to $0.75$. On the log-odds
+  scale, evidence for and against a class adds up symmetrically.}
+  \label{fig:ch04-logodds}
+\end{figure}
+
+Section~\ref{sec:ch04-generative} showed that the log-odds is linear in
+$\vect{x}$ when the classes are shared-covariance Gaussians. Logistic
+regression simply \emph{assumes} it is linear, whatever the classes look
+like:
+\begin{equation}\label{eq:ch04-logit-linear}
+  \log\frac{q(\vect{x})}{1 - q(\vect{x})} = \vect{w}\T\vect{x} + b .
+\end{equation}
+To get $q$ back, write $a = \vect{w}\T\vect{x} + b$ and solve. Exponentiate
+both sides: $q/(1 - q) = e^{a}$. Multiply out: $q = e^{a} - e^{a} q$. Collect
+the $q$ terms: $q(1 + e^{a}) = e^{a}$. Divide: $q = e^{a}/(1 + e^{a})$, and
+divide top and bottom by $e^{a}$ to get $q = 1/(1 + e^{-a})$, our sigmoid.
+
+\begin{definition}{Logistic regression}{ch04-logreg}
+For inputs $\vect{x} \in \R^D$ and labels $y \in \{0, 1\}$, logistic
+regression models
+\begin{equation}\label{eq:ch04-logreg}
+  p(y{=}1 \given \vect{x}) = \sigma(\vect{w}\T\vect{x} + b),
+  \qquad
+  \sigma(a) = \frac{1}{1 + e^{-a}},
+\end{equation}
+with weights $\vect{w} \in \R^D$ and bias $b \in \R$. The number
+$a = \vect{w}\T\vect{x} + b$ is the model's log-odds for class 1 (often called
+the \emph{logit}, or \emph{score}). We write $\hat{p} = \sigma(a)$ for the
+predicted probability; the predicted label is then $\hat{y} = 1$ if $\hat{p}$
+exceeds the threshold from Section~\ref{sec:ch04-decision}.
+\end{definition}
+
+\sidenote{Chapter~\ref{ch:02} hid the intercept inside $\vect{w}$ with a
+constant feature $1$. Here we keep $b$ separate because it has its own
+geometric meaning.}%
+Despite its name, logistic regression is a \emph{classification} method.
+The ``regression'' is historical: it regresses the log-odds on $\vect{x}$.
+
+Two properties of $\sigma$ will do a lot of work for us. First, it's
+symmetric about $\tfrac12$:
+\begin{equation}\label{eq:ch04-sigma-sym}
+  \sigma(-a) = \frac{1}{1 + e^{a}} = \frac{e^{-a}}{e^{-a} + 1} = 1 - \frac{1}{1 + e^{-a}} = 1 - \sigma(a),
+\end{equation}
+where the second step multiplies top and bottom by $e^{-a}$ and the third
+uses $\frac{e^{-a}}{1+e^{-a}} = \frac{(1 + e^{-a}) - 1}{1 + e^{-a}}$. So the
+probability of class 0 is $1 - \sigma(a) = \sigma(-a)$: flipping the sign of
+the score swaps the classes. Second, its derivative is expressed through
+itself. By the chain rule (\seevol{2}{Chapter~3}),
+\begin{equation}\label{eq:ch04-sigma-deriv}
+  \sigma'(a) = \frac{d}{da}(1 + e^{-a})^{-1} = \frac{e^{-a}}{(1 + e^{-a})^2}
+  = \underbrace{\frac{1}{1 + e^{-a}}}_{\sigma(a)} \cdot \underbrace{\frac{e^{-a}}{1 + e^{-a}}}_{1 - \sigma(a)}
+  = \sigma(a)\big(1 - \sigma(a)\big).
+\end{equation}
+The slope is largest, $\tfrac14$, at $a = 0$, and dies away in both
+directions as the sigmoid flattens towards $0$ or $1$.
+
+\begin{history}{From population growth to the logit (1838--1958)}
+The S-curve is older than classification. In 1838 the Belgian mathematician
+Pierre-François Verhulst proposed it as a model of population growth:
+nearly exponential at first, then levelling off as resources run out. In a
+paper of 1845 he named the curve \emph{logistique}, for reasons he never fully
+explained.
+
+A century later the curve found a new job in \emph{bioassay}, the problem of
+how the probability that an insect dies depends on the dose of a poison. In
+1944 Joseph Berkson argued for modelling that probability with the logistic
+curve, and coined the word \emph{logit} for the log-odds, by analogy with
+the rival ``probit'' model built on the Gaussian cumulative distribution. The
+statistician David Cox then laid out the general method of regressing a
+binary outcome on several explanatory variables in ``The regression analysis
+of binary sequences'' (1958), and logistic regression became a staple of
+medicine, economics and the social sciences long before anyone called it
+machine learning.
+\end{history}
+
+\subsection{The geometry of the boundary}
+
+The model says ``class 1 is more likely'' exactly when $\hat{p} >
+\tfrac12$, which happens exactly when $a = \vect{w}\T\vect{x} + b > 0$. So the
+decision boundary is the set where $\vect{w}\T\vect{x} + b = 0$: a line in two
+dimensions, a plane in three, a \emph{hyperplane} in general. Three facts
+about it, each a one-liner with the dot product of \seevol{1}{Chapter~2}.
+
+\emph{$\vect{w}$ points straight across the boundary.} Take any two points
+$\vect{x}_A, \vect{x}_B$ on the boundary. Subtracting
+$\vect{w}\T\vect{x}_A + b = 0$ from $\vect{w}\T\vect{x}_B + b = 0$ gives
+$\vect{w}\T(\vect{x}_B - \vect{x}_A) = 0$. Every direction \emph{along} the
+boundary is perpendicular to $\vect{w}$, so $\vect{w}$ is the boundary's
+normal vector, pointing towards class 1.
+
+\emph{The score measures distance.} Write any point as $\vect{x} =
+\vect{x}_\perp + r\,\vect{w}/\norm{\vect{w}}$, where $\vect{x}_\perp$ is the
+nearest point on the boundary and $r$ is the signed distance from it
+(positive on the class-1 side). Then
+\begin{equation}\label{eq:ch04-distance}
+  a = \vect{w}\T\vect{x}_\perp + b + r\,\frac{\vect{w}\T\vect{w}}{\norm{\vect{w}}}
+    = 0 + r\,\norm{\vect{w}},
+  \qquad\text{so}\qquad
+  r = \frac{\vect{w}\T\vect{x} + b}{\norm{\vect{w}}} .
+\end{equation}
+In particular, the origin ($\vect{x} = \vect{0}$) sits at signed distance
+$b/\norm{\vect{w}}$: the bias slides the boundary along $\vect{w}$.
+
+\emph{The length of $\vect{w}$ sets the confidence.} Combining these,
+$\hat{p} = \sigma(\norm{\vect{w}}\, r)$. Along any line crossing the
+boundary at right angles, the probability rises as a sigmoid in the
+distance $r$, and $\norm{\vect{w}}$ is how fast it rises.
+Figure~\ref{fig:ch04-lr-geometry} shows all three.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_lr_geometry.pdf}
+  \caption{Logistic regression as a tilted ramp. (a) The predicted
+  probability over the plane for $\vect{w} = (1.5, 1)$, $b = -1.5$. Contours
+  of equal probability (labelled along the top) are straight lines parallel to the boundary; $\vect{w}$ is
+  perpendicular to them and points uphill; the bias sets the boundary's
+  distance $|b|/\norm{\vect{w}}$ from the origin. The coral segment is the
+  distance from a point $\vect{x}$ to the boundary,
+  Equation~\eqref{eq:ch04-distance}. (b) A slice along $\vect{w}$: scaling
+  $\vect{w}$ keeps the boundary in place but makes the step steeper. Notice
+  that with $3\vect{w}$ the model is nearly certain one unit from the
+  boundary.}
+  \label{fig:ch04-lr-geometry}
+\end{widefigure}
+
+\begin{intuition}
+Picture logistic regression as a ramp laid across input space. The
+direction of $\vect{w}$ says which way the ramp climbs, $b$ says where its
+midpoint is, and $\norm{\vect{w}}$ says how steep it is. Every point's
+probability is just its height on the ramp. Training is the business of
+tilting and sliding the ramp until it is high under the class-1 points and
+low under the class-0 points, without being steeper than the data justify.
+\end{intuition}
+
+\subsection{Where the loss comes from: cross-entropy}
+
+To fit $\vect{w}$ and $b$ we need a loss. We'll derive it rather than pick
+it, using maximum likelihood (\seevol{3}{Chapter~6}), just as
+Chapter~\ref{ch:02} derived squared error from Gaussian noise.
+
+Given $\vect{x}_n$, the model says $y_n$ is a Bernoulli random variable
+(\seevol{3}{Chapter~3}) with success probability $\hat{p}_n =
+\sigma(\vect{w}\T\vect{x}_n + b)$. A compact way to write both cases at once
+is
+\[
+  p(y_n \given \vect{x}_n) = \hat{p}_n^{\,y_n}\,(1 - \hat{p}_n)^{1 - y_n},
+\]
+which reads $\hat{p}_n$ when $y_n = 1$ (the second factor becomes $1$) and
+$1 - \hat{p}_n$ when $y_n = 0$. Assuming the examples are independent (the
+i.i.d.\ assumption of Chapter~\ref{ch:01}), the likelihood of all the labels
+is the product $\prod_n p(y_n \given \vect{x}_n)$. As usual we take logs to
+turn the product into a sum, negate so that smaller is better, and divide by
+$N$ to make it an average:
+\begin{equation}\label{eq:ch04-bce}
+  \mathcal{L}(\vect{w}, b) = -\frac{1}{N}\sum_{n=1}^{N}
+    \Big[\, y_n \log \hat{p}_n + (1 - y_n) \log (1 - \hat{p}_n) \,\Big].
+\end{equation}
+This is the \emph{binary cross-entropy} loss, also called the \emph{log
+loss}. The name comes from \seevol{3}{Chapter~7}: each term is the
+cross-entropy between the ``true'' distribution, which puts all its mass on
+the observed label, and the model's distribution $(\hat{p}_n, 1 -
+\hat{p}_n)$. Maximising likelihood and minimising cross-entropy are the same
+thing.
+
+There's a tidier way to see a single term. Define the \emph{margin}
+$z_n = (2y_n - 1)\, a_n$, which is $+a_n$ for a class-1 example and $-a_n$
+for a class-0 example; it's positive when the example is on the correct side
+of the boundary. If $y_n = 1$, the loss term is $-\log\sigma(a_n) =
+\log(1 + e^{-a_n})$. If $y_n = 0$, it's $-\log(1 - \sigma(a_n)) = -\log
+\sigma(-a_n) = \log(1 + e^{a_n})$, using Equation~\eqref{eq:ch04-sigma-sym}.
+Both cases are
+\begin{equation}\label{eq:ch04-margin-loss}
+  \ell_n = \log\big(1 + e^{-z_n}\big).
+\end{equation}
+Figure~\ref{fig:ch04-losses}(a) plots it. For a confidently correct example
+($z_n \gg 0$) the loss is nearly zero. For a confidently wrong one ($z_n \ll
+0$) it grows like $-z_n$, a straight line: the penalty keeps climbing for as
+long as the model stays wrong.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_losses.pdf}
+  \caption{Why classification uses cross-entropy. (a) The loss on one
+  example as a function of its margin $z$ (positive means correctly
+  classified). The 0--1 loss is what we ultimately care about but is flat
+  almost everywhere, so it gives no gradient; cross-entropy is a smooth
+  stand-in that keeps penalising confident mistakes. Squared error between
+  $\hat{p}$ and $y$ saturates at $1$. (The hinge loss is previewed for
+  Chapter~\ref{ch:05}.) (b) The size of each loss's gradient with respect to
+  the score $a$. Notice that squared error's gradient vanishes exactly where
+  the model is most wrong.}
+  \label{fig:ch04-losses}
+\end{widefigure}
+
+\begin{whybox}{Why not fit the sigmoid with squared error, like in regression?}
+You can, and people did, but it works badly, for two reasons you can see in
+Figure~\ref{fig:ch04-losses}.
+
+First, \emph{it gives up on hopeless cases}. The squared-error term $(\hat{p}
+- y)^2$ is at most $1$, however wrong the model is. Its gradient with
+respect to the score is $2(\hat{p} - y)\,\sigma'(a) = 2(\hat{p} - y)\,
+\hat{p}(1 - \hat{p})$, and the factor $\hat{p}(1 - \hat{p})$ goes to zero as
+$\hat{p}$ approaches $0$ or $1$. So an example the model gets confidently
+wrong, with $\hat{p} \approx 0$ when $y = 1$, produces almost no push to fix
+it. Cross-entropy's gradient with respect to the score is just $\hat{p} - y$
+(we'll derive it in a moment): the factor $\hat{p}(1-\hat{p})$ has cancelled,
+so confident mistakes get the strongest push of all.
+
+Second, \emph{convexity}. As a function of $\vect{w}$, squared error through a
+sigmoid is not convex in general, so gradient descent can get stuck on
+plateaus. Cross-entropy is convex in $(\vect{w}, b)$, as we'll prove below.
+And of course cross-entropy is not an arbitrary choice: it's what maximum
+likelihood hands you once you believe the labels are Bernoulli.
+\end{whybox}
+
+\subsection{The gradient, and why there's no formula}
+
+Now we differentiate. The strategy is to differentiate one loss term with
+respect to the score $a$ first, then use the chain rule to get to $\vect{w}$
+and $b$.
+
+For one example, $\ell = -y\log\sigma(a) - (1 - y)\log(1 - \sigma(a))$. Using
+Equation~\eqref{eq:ch04-sigma-deriv},
+\[
+  \frac{d}{da}\log\sigma(a) = \frac{\sigma'(a)}{\sigma(a)} = 1 - \sigma(a),
+  \qquad
+  \frac{d}{da}\log\big(1 - \sigma(a)\big) = \frac{-\sigma'(a)}{1 - \sigma(a)} = -\sigma(a).
+\]
+So
+\begin{equation}\label{eq:ch04-dl-da}
+  \frac{\partial \ell}{\partial a} = -y\big(1 - \sigma(a)\big) + (1 - y)\,\sigma(a)
+  = -y + y\sigma(a) + \sigma(a) - y\sigma(a) = \sigma(a) - y = \hat{p} - y .
+\end{equation}
+Prediction minus truth. Since $a = \vect{w}\T\vect{x} + b$, we have
+$\partial a / \partial \vect{w} = \vect{x}$ and $\partial a / \partial b = 1$,
+and averaging over examples gives
+\begin{equation}\label{eq:ch04-grad}
+  \nabla_{\vect{w}}\mathcal{L} = \frac{1}{N}\sum_{n=1}^{N} (\hat{p}_n - y_n)\,\vect{x}_n
+     = \frac{1}{N}\mat{X}\T(\hat{\vect{p}} - \vect{y}),
+  \qquad
+  \frac{\partial \mathcal{L}}{\partial b} = \frac{1}{N}\sum_{n=1}^{N} (\hat{p}_n - y_n),
+\end{equation}
+where $\mat{X} \in \R^{N \times D}$ is the design matrix (rows are examples)
+and $\hat{\vect{p}}, \vect{y} \in \R^N$ stack the predictions and labels.
+Shape check: $\mat{X}\T$ is $D \times N$ and $\hat{\vect{p}} - \vect{y}$ is
+$N \times 1$, so the gradient is $D \times 1$, one entry per weight.
+
+Compare this with linear regression, whose squared-error gradient is
+$\frac{2}{N}\mat{X}\T(\mat{X}\vect{w} - \vect{y})$: the same ``error times
+input'' shape, with $\hat{\vect{p}}$ in place of $\mat{X}\vect{w}$. Each
+example pushes $\vect{w}$ along its own input vector, in proportion to how
+wrong its prediction was.
+
+In linear regression we set the gradient to zero and solved the normal
+equations. Here, setting~\eqref{eq:ch04-grad} to zero gives $\sum_n
+\big(\sigma(\vect{w}\T\vect{x}_n + b) - y_n\big)\vect{x}_n = \vect{0}$, and
+$\vect{w}$ is trapped inside $N$ different sigmoids. There's no way to
+isolate it, so there is no closed-form solution. Instead we roll downhill
+with gradient descent (\seevol{2}{Chapter~5}). That is safe because the
+loss is convex. Differentiating the gradient once more (with the bias folded
+in as a weight on a constant feature $1$, so that $\tilde{\vect{x}}_n =
+(\vect{x}_n, 1)$ and $\tilde{\vect{w}} = (\vect{w}, b)$), the Hessian is
+\[
+  \mat{H} = \frac{1}{N}\sum_{n=1}^{N} \hat{p}_n(1 - \hat{p}_n)\, \tilde{\vect{x}}_n\tilde{\vect{x}}_n\T,
+  \qquad
+  \vect{v}\T\mat{H}\vect{v} = \frac{1}{N}\sum_{n=1}^{N} \hat{p}_n(1 - \hat{p}_n)\,(\vect{v}\T\tilde{\vect{x}}_n)^2 \ge 0
+\]
+for every vector $\vect{v}$, since each term is a non-negative weight times
+a square. A positive semi-definite Hessian everywhere means a convex function
+(\seevol{2}{Chapter~4}), so any point where the gradient vanishes is a global
+minimum. No bad local minima, ever.
+
+\begin{example}{Logistic regression on the eight points of Chapter 1}{ch04-fit8}
+Chapter~\ref{ch:01} drew eight training points from the world of
+Example~\ref{ex:ch04-bayes-1d}:
+\[
+  \text{class 0: } x = -1.8,\ -1.1,\ -0.2,\ 0.4; \qquad
+  \text{class 1: } x = -0.6,\ 0.7,\ 1.3,\ 2.0 .
+\]
+\emph{Start} at $w = b = 0$. Every score is $0$, so every $\hat{p}_n =
+\sigma(0) = \tfrac12$ and the loss is $-\log\tfrac12 = \log 2 \approx 0.693$:
+a coin flip.
+
+\emph{Gradient.} Every residual $\hat{p}_n - y_n$ is $+\tfrac12$ for class 0
+and $-\tfrac12$ for class 1. So $\partial\mathcal{L}/\partial b =
+\frac18\big(4 \cdot \tfrac12 - 4 \cdot \tfrac12\big) = 0$, and
+\[
+  \frac{\partial \mathcal{L}}{\partial w}
+  = \frac{1}{8}\Big[\tfrac12(-1.8 - 1.1 - 0.2 + 0.4) - \tfrac12(-0.6 + 0.7 + 1.3 + 2.0)\Big]
+  = \frac{1}{8}\Big[\tfrac12(-2.7) - \tfrac12(3.4)\Big] = -0.38125 .
+\]
+\emph{Step} with learning rate $\eta = 1$: $w \leftarrow 0 - 1 \times
+(-0.38125) = 0.381$, $b$ stays $0$. The loss drops to $0.573$.
+
+\emph{Keep going.} After 10 steps $(w, b) \approx (1.35, -0.08)$; after about
+a hundred, gradient descent has converged to $w \approx 1.659$,
+$b \approx -0.138$, with loss $0.442$. The boundary sits where $wx + b = 0$,
+at $x = 0.138/1.659 \approx 0.08$, and the model says, for example,
+$p(y{=}1 \given x{=}1) = \sigma(1.521) \approx 0.82$.
+
+\emph{Compare with the truth.} The true posterior is $\sigma(2x)$, so the
+ideal values are $w = 2$, $b = 0$, and the true $p(y{=}1 \given x{=}1)$ is
+$\sigma(2) \approx 0.88$. Eight examples got us remarkably close. Curiously,
+the truth scores \emph{worse} on these eight points (loss $0.449$) than the
+fitted model does ($0.442$): the fit has adapted a little to the quirks of
+its sample, the overfitting of Chapter~\ref{ch:03} in miniature.
+\end{example}
+
+Figure~\ref{fig:ch04-fit8} shows that run. The code is short enough to
+read in one breath:
+
+\begin{lstlisting}
+import numpy as np
+
+# the eight training examples of Chapter 1
+x = np.array([-1.8, -1.1, -0.2, 0.4, -0.6, 0.7, 1.3, 2.0])
+y = np.array([0, 0, 0, 0, 1, 1, 1, 1.0])
+X = x[:, None]                     # design matrix, shape (N, D) = (8, 1)
+
+def sigmoid(a):
+    return 1 / (1 + np.exp(-a))
+
+w, b, eta = np.zeros(X.shape[1]), 0.0, 1.0
+for step in range(200):
+    p = sigmoid(X @ w + b)         # predicted probabilities, shape (8,)
+    grad_w = X.T @ (p - y) / len(y)
+    grad_b = np.mean(p - y)
+    w, b = w - eta * grad_w, b - eta * grad_b
+
+p = sigmoid(X @ w + b)
+loss = -np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))
+print(w, b, loss)          # [1.659...] -0.138... 0.4418...
+print(p.mean(), y.mean())  # 0.5 0.5
+\end{lstlisting}
+
+That last line is no accident; we'll see why in
+Section~\ref{sec:ch04-calibration}.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_fit8.pdf}
+  \caption{Fitting logistic regression to the eight points of
+  Chapter~\ref{ch:01} by gradient descent. (a) The fitted probability curve
+  after 1, 3 and 10 steps (light to dark) and at convergence, with the true
+  posterior $\sigma(2x)$ dashed. Class-0 points are drawn at height 0 and
+  class-1 points at height 1. Notice how each step makes the curve steeper as
+  well as shifting it. (b) The same run as a path on the contours of the
+  cross-entropy $\mathcal{L}(w, b)$. The bowl is convex, so the path can only
+  end at the single minimum, close to (but not at) the truth.}
+  \label{fig:ch04-fit8}
+\end{widefigure}
+
+\subsection{When the data are too easy}
+
+There's one situation where this machinery misbehaves, and it catches
+everybody once.
+
+\begin{pitfall}
+\emph{Perfectly separable data sends the weights to infinity.} Suppose some
+line separates the training classes perfectly, so every margin $z_n$ is
+positive for some $(\vect{w}, b)$. Now double $\vect{w}$ and $b$: every margin
+doubles, and every loss term $\log(1 + e^{-z_n})$ shrinks. Double again, and
+it shrinks again. The loss approaches $0$ but never reaches it, so there is
+no minimum, and gradient descent keeps lengthening $\vect{w}$ forever
+(Figure~\ref{fig:ch04-separable}). The predicted probabilities harden into
+0s and 1s: a model that is certain about everything, which is a terrible
+model of a noisy world. It's tempting to read the zero training loss as
+success, and with many features relative to examples, separability is the
+norm rather than the exception (Chapter~\ref{ch:03}).
+
+\emph{The fix} is the ridge penalty of Chapter~\ref{ch:03}: minimise
+$\mathcal{L}(\vect{w}, b) + \frac{\lambda}{2}\norm{\vect{w}}^2$. Longer
+$\vect{w}$ now costs something, the objective has a unique finite minimum,
+and probabilities stay sensible. Early stopping (also Chapter~\ref{ch:03})
+works too. Most libraries apply an L2 penalty by default for exactly this
+reason.
+\end{pitfall}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch04_separable.pdf}
+  \caption{Logistic regression on separable data. (a) After $10$, $10^2$,
+  $10^3$ and $10^5$ steps of gradient descent the fitted curve keeps
+  steepening towards a vertical cliff. (b) Without a penalty the weight grows
+  without bound (roughly like the logarithm of the number of steps); with an
+  L2 penalty, $\lambda = 0.01$, it settles at a finite value.}
+  \label{fig:ch04-separable}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{More than two classes: softmax regression}\label{sec:ch04-softmax}
+
+Handwritten digits have ten classes. ImageNet has a thousand. A language
+model choosing the next token picks from a vocabulary of tens of thousands.
+We need a version of logistic regression for $K$ classes.
+
+\subsection{Scores, exponentials, and a normaliser}
+
+The generative road tells us what to build. With $K$ classes, Bayes' theorem
+reads
+\[
+  p(y{=}k \given \vect{x}) = \frac{p(\vect{x} \given y{=}k)\,\pi_k}{\sum_{j=1}^{K} p(\vect{x} \given y{=}j)\,\pi_j}
+  = \frac{e^{a_k(\vect{x})}}{\sum_{j=1}^{K} e^{a_j(\vect{x})}},
+  \qquad a_k(\vect{x}) = \log\big(p(\vect{x} \given y{=}k)\,\pi_k\big),
+\]
+where the second form just writes each positive number as $e^{\log(\cdot)}$.
+For shared-covariance Gaussians, every $a_k$ contains the same quadratic term
+$-\tfrac12\vect{x}\T\mat{\Sigma}^{-1}\vect{x}$ (and the same normalising
+constant), and a term shared by every $a_k$ cancels between numerator and
+denominator, leaving scores that are linear in $\vect{x}$
+(Exercise~\ref{exr:ch04-lda-softmax}). The discriminative move, as before,
+is to assume linear scores directly.
+
+\begin{definition}{Softmax regression}{ch04-softmax}
+For $K$ classes, give each class a weight vector $\vect{w}_k \in \R^D$ and
+bias $b_k$; stack them as the rows of $\mat{W} \in \R^{K \times D}$ and a
+vector $\vect{b} \in \R^K$. The \emph{scores} (or logits) are
+$\vect{a} = \mat{W}\vect{x} + \vect{b} \in \R^K$, and the model is
+\begin{equation}\label{eq:ch04-softmax}
+  p(y{=}k \given \vect{x}) = \softmax(\vect{a})_k = \frac{e^{a_k}}{\sum_{j=1}^{K} e^{a_j}} .
+\end{equation}
+The outputs are positive and sum to $1$, so they form a categorical
+distribution (\seevol{3}{Chapter~3}). This model is also called
+\emph{multinomial logistic regression}.
+\end{definition}
+
+\emph{Sanity check: two classes.} With $K = 2$, divide top and bottom by
+$e^{a_1}$:
+\[
+  p(y{=}1 \given \vect{x}) = \frac{e^{a_1}}{e^{a_1} + e^{a_2}}
+  = \frac{1}{1 + e^{-(a_1 - a_2)}} = \sigma(a_1 - a_2).
+\]
+Softmax with two classes is logistic regression with score $a_1 - a_2$. In
+general, $\log\big[p(y{=}k \given \vect{x}) / p(y{=}j \given \vect{x})\big] =
+a_k - a_j$: \emph{differences} of scores are log-odds between pairs of
+classes.
+
+That also explains a quirk. Add the same number $c$ to every score: each
+$e^{a_k}$ gets multiplied by $e^{c}$, which cancels between numerator and
+denominator, so the probabilities don't change. Only differences of scores
+matter. (So the parameters are redundant: adding the same vector to every
+$\vect{w}_k$ changes nothing. Libraries don't mind, and an L2 penalty
+removes the ambiguity anyway.)
+
+\begin{whybox}{Why exponentiate the scores? Wouldn't dividing each score by their sum do?}
+Dividing by the sum fails immediately: scores can be negative or zero, and
+then ``probabilities'' come out negative or undefined. You'd need to make the
+scores positive first, and the exponential is the natural way, for three
+reasons.
+
+It's what the generative derivation produced: scores are log-probabilities
+(up to a shared constant), and exponentiating undoes the log. It makes score
+differences mean log-odds, the scale on which, as Figure~\ref{fig:ch04-logodds}
+showed, evidence adds up. And it gives the clean gradient we're about to
+derive.
+
+The name says what it does. Softmax is a \emph{soft} version of ``pick the
+maximum'': if one score is far above the rest, its probability approaches
+$1$; if all scores are equal, every class gets $1/K$. Dividing all scores by
+a \emph{temperature} $T$ before the softmax interpolates between the two,
+sharper for $T < 1$ and flatter for $T > 1$, a knob you'll meet again when
+language models choose their next word (\seevol{8}{Chapter~6}).
+\end{whybox}
+
+\subsection{The loss and its gradient}
+
+Represent the label of example $n$ as a \emph{one-hot} vector $\vect{y}_n
+\in \{0, 1\}^K$, with a $1$ in the position of the true class and $0$
+elsewhere.\sidenote{So bold $\vect{y}_n$ is the one-hot vector and $y_n$, as
+before, the class number; $y_{nk}$ is entry $k$ of $\vect{y}_n$.} Write
+$\hat{\vect{p}}_n = \softmax(\vect{a}_n)$. The categorical likelihood of the
+label is $\prod_k \hat{p}_{nk}^{\,y_{nk}}$ (only the true class's factor
+survives), and its average negative log is the \emph{cross-entropy loss}:
+\begin{equation}\label{eq:ch04-ce}
+  \mathcal{L}(\mat{W}, \vect{b}) = -\frac{1}{N}\sum_{n=1}^{N}\sum_{k=1}^{K} y_{nk}\log \hat{p}_{nk}
+  = -\frac{1}{N}\sum_{n=1}^{N} \log \hat{p}_{n, y_n}.
+\end{equation}
+In words: the average surprise (\seevol{3}{Chapter~7}) at the true label.
+With $K = 2$ it reduces to the binary cross-entropy~\eqref{eq:ch04-bce}.
+
+For the gradient, take one example and drop the subscript $n$. The log of a
+softmax splits nicely, since $\log(e^{a_k}/S) = a_k - \log S$:
+\[
+  \ell = -\sum_{k} y_k \log \hat{p}_k = -\sum_k y_k \Big(a_k - \log\sum_j e^{a_j}\Big)
+       = -\sum_k y_k a_k + \log\sum_j e^{a_j},
+\]
+where the last step uses $\sum_k y_k = 1$ (exactly one entry of a one-hot
+vector is $1$). Differentiating with respect to one score $a_k$: the first sum
+contributes $-y_k$, and the chain rule on the log gives
+$e^{a_k}/\sum_j e^{a_j} = \hat{p}_k$. So
+\begin{equation}\label{eq:ch04-softmax-grad}
+  \frac{\partial \ell}{\partial a_k} = \hat{p}_k - y_k,
+  \qquad
+  \nabla_{\vect{w}_k}\mathcal{L} = \frac{1}{N}\sum_{n=1}^{N} (\hat{p}_{nk} - y_{nk})\,\vect{x}_n,
+  \qquad
+  \nabla_{\mat{W}}\mathcal{L} = \frac{1}{N}(\hat{\mat{P}} - \mat{Y})\T\mat{X},
+\end{equation}
+where $\hat{\mat{P}}, \mat{Y} \in \R^{N \times K}$ stack the predicted and
+one-hot vectors as rows. (Shape check: $(\hat{\mat{P}} - \mat{Y})\T\mat{X}$
+is $K \times D$, like $\mat{W}$.) Prediction minus truth again, now one
+entry per class. Exercise~\ref{exr:ch04-jacobian} re-derives it the long way,
+through the Jacobian of the softmax.
+
+\begin{example}{One softmax step by hand}{ch04-softmax-example}
+Three classes, one example with scores $\vect{a} = (2, 1, -1)$ whose true
+class is $2$. Exponentiating, $e^{2} \approx 7.389$, $e^{1} \approx 2.718$,
+$e^{-1} \approx 0.368$, which sum to $10.475$, so
+\[
+  \hat{\vect{p}} \approx (0.705,\ 0.259,\ 0.035), \qquad
+  \ell = -\log 0.259 \approx 1.349 .
+\]
+The gradient with respect to the scores is $\hat{\vect{p}} - \vect{y}
+\approx (0.705,\ -0.741,\ 0.035)$. Gradient descent moves opposite the
+gradient: it pushes the score of class 1 (wrongly favourite) down hard,
+pulls the true class's score up, and barely touches class 3, which was
+already unlikely. Notice that the three entries sum to zero, as they must:
+both $\hat{\vect{p}}$ and $\vect{y}$ sum to $1$.
+\end{example}
+
+\subsection{What the regions look like}
+
+The predicted class is the one with the largest score (the exponential and
+the shared denominator don't change which is largest). Between classes $k$
+and $j$, the boundary is where $a_k = a_j$, that is, $(\vect{w}_k -
+\vect{w}_j)\T\vect{x} + (b_k - b_j) = 0$: a hyperplane. Class $k$'s region is
+where $a_k$ beats every other score, the intersection of $K - 1$ half-spaces,
+so every region is \emph{convex} (any straight segment between two points of
+a region stays inside it). Figure~\ref{fig:ch04-softmax} shows three classes
+carving up the plane, and the probability that each class receives.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_softmax.pdf}
+  \caption{Softmax regression with three classes, fitted by gradient descent
+  to synthetic data. (a) The decision regions are convex wedges separated by
+  straight lines that meet at a single point. (b)--(d) The probability of each
+  class; the dashed curve marks $0.5$. Notice that the probabilities change
+  fastest near the boundaries and that, far from the data, the model is
+  confidently sure about whichever wedge you are in, whether or not it has
+  ever seen anything there.}
+  \label{fig:ch04-softmax}
+\end{widefigure}
+
+\begin{inpractice}
+Never compute $e^{a_k}$ directly when scores can be large: $e^{1000}$
+overflows to infinity, and the division returns \texttt{nan}. Use the
+shift-invariance: subtract $m = \max_k a_k$ from every score first, so the
+largest exponential is $e^{0} = 1$. For the loss, compute $\log\sum_j
+e^{a_j} = m + \log\sum_j e^{a_j - m}$, the \emph{log-sum-exp} trick. This is
+why deep-learning libraries ask for raw scores, not probabilities: PyTorch's
+\texttt{CrossEntropyLoss}, for instance, takes logits and applies the stable
+log-softmax internally. Every image classifier and every language model ends
+in exactly this layer: a matrix that produces scores, a softmax, and a
+cross-entropy loss (Volume~5 onwards).
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Naive Bayes: generative, cheap, and surprisingly good}\label{sec:ch04-naive-bayes}
+
+Back to the generative road, for a problem where the Gaussian models of
+Section~\ref{sec:ch04-generative} are hopeless: text. Represent an email by
+how often each word of a vocabulary appears in it. With a vocabulary of
+$V = 50{,}000$ words, a full covariance matrix would have over a billion
+entries, and a full joint distribution over which words appear has
+$2^{50{,}000}$ cases. We need an assumption that makes the class-conditional
+distribution tractable.
+
+\subsection{The naive assumption}
+
+\emph{Naive Bayes} assumes that, once you know the class, the features are
+independent:
+\begin{equation}\label{eq:ch04-naive}
+  p(\vect{x} \given y) = \prod_{d=1}^{D} p(x_d \given y).
+\end{equation}
+In words: if you already know an email is spam, learning that it contains
+``free'' tells you nothing more about whether it contains ``click''. That's
+plainly false (spam that says ``free'' probably also says ``click''), which
+is where the ``naive'' comes from. But it shrinks the problem enormously:
+instead of one gigantic joint distribution per class, we need $D$ tiny
+one-dimensional ones.
+
+For word counts, the standard choice is the \emph{multinomial} model: an
+email of class $y$ is a bag of words drawn one at a time, each word $v$
+with probability $\theta_{v \given y}$. If word $v$ appears $c_v$ times, then
+up to a factor that doesn't depend on the class,
+\begin{equation}\label{eq:ch04-multinomial}
+  p(\vect{x} \given y) \propto \prod_{v=1}^{V} \theta_{v \given y}^{\,c_v},
+  \qquad
+  \hat{\theta}_{v \given y} = \frac{n_{v,y}}{n_{y}},
+\end{equation}
+where the maximum-likelihood estimate counts $n_{v,y}$, the number of times
+word $v$ occurs in training emails of class $y$, out of $n_y$ words in that
+class altogether. Training is counting.
+
+\subsection{A spam filter you can run in your head}
+
+Here is a (very) small training set, four spam and four ordinary (``ham'')
+emails, summarised by how often five words occur. The counts are invented
+for the example.
+
+\begin{center}
+\small
+\begin{tabular}{lcccccc}
+\toprule
+ & ``free'' & ``money'' & ``click'' & ``meeting'' & ``report'' & total \\
+\midrule
+spam ($n_{v,\mathrm{s}}$) & 6 & 4 & 5 & 0 & 1 & 16 \\
+ham ($n_{v,\mathrm{h}}$)  & 1 & 2 & 1 & 6 & 6 & 16 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent A new email arrives: ``free click meeting''. Is it spam?
+
+\begin{pitfall}
+\emph{One zero vetoes everything.} The raw estimate is
+$\hat{\theta}_{\text{meeting} \given \text{spam}} = 0/16 = 0$. Since naive
+Bayes multiplies probabilities, any email containing ``meeting'' gets
+$p(\vect{x} \given \text{spam}) = 0$ and can never be spam, however much it
+shouts FREE MONEY CLICK. One unlucky gap in the training data becomes
+absolute certainty.
+
+\emph{The fix} is \emph{Laplace smoothing}: pretend every word was seen once
+more than it was,
+\[
+  \hat{\theta}_{v \given y} = \frac{n_{v,y} + 1}{n_{y} + V}.
+\]
+(Adding $1$ to each of the $V$ counts adds $V$ to the total, so the estimates
+still sum to $1$.) This is the posterior mean under a uniform Dirichlet prior
+on $\bm{\theta}$ (\seevol{3}{Chapter~3}): a Bayesian way of saying ``unseen
+doesn't mean impossible''.
+\end{pitfall}
+
+With $V = 5$, smoothing gives denominators $16 + 5 = 21$, so the spam
+probabilities are $(7, 5, 6, 1, 2)/21$ and the ham probabilities are
+$(2, 3, 2, 7, 7)/21$. The priors are equal ($4$ emails each), so by
+Equation~\eqref{eq:ch04-logodds} the log-odds of spam is
+\[
+  a = \log\frac{\pi_{\mathrm{s}}}{\pi_{\mathrm{h}}}
+    + \log\frac{\theta_{\text{free} \given \mathrm{s}}}{\theta_{\text{free} \given \mathrm{h}}}
+    + \log\frac{\theta_{\text{click} \given \mathrm{s}}}{\theta_{\text{click} \given \mathrm{h}}}
+    + \log\frac{\theta_{\text{meeting} \given \mathrm{s}}}{\theta_{\text{meeting} \given \mathrm{h}}}
+  = 0 + \log\tfrac{7}{2} + \log\tfrac{6}{2} + \log\tfrac{1}{7}.
+\]
+That's $1.253 + 1.099 - 1.946 = 0.405$, and $p(\text{spam} \given \vect{x}) =
+\sigma(0.405) = 0.6$. (Exactly $0.6$, in fact: the odds are $\tfrac72 \times 3
+\times \tfrac17 = 1.5$, and odds of $1.5$ to $1$ is a probability of
+$1.5/2.5$.) ``Free'' and ``click'' argue for spam; ``meeting'' argues
+strongly against; spam wins narrowly. Figure~\ref{fig:ch04-nb} draws the
+tally.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_nb_evidence.pdf}
+  \caption{Naive Bayes keeps score in log-odds. (a) Each word's weight of
+  evidence, $\log(\theta_{v \given \mathrm{spam}} / \theta_{v \given
+  \mathrm{ham}})$, from the smoothed counts in the text. (b) Classifying
+  ``free click meeting'': start from the prior log-odds ($0$, since the
+  classes are equally common), add each word's weight, and pass the total
+  through the sigmoid. Notice that a classifier you can compute with a
+  pencil is already a linear model: a bias plus a weighted sum of counts.}
+  \label{fig:ch04-nb}
+\end{widefigure}
+
+\subsection{Naive Bayes is a linear classifier in disguise}
+
+Look at the shape of that calculation. In general the log-odds is
+\begin{equation}\label{eq:ch04-nb-linear}
+  a(\vect{x}) = \underbrace{\log\frac{\pi_{\mathrm{s}}}{\pi_{\mathrm{h}}}}_{b}
+     + \sum_{v=1}^{V} c_v \underbrace{\log\frac{\theta_{v \given \mathrm{s}}}{\theta_{v \given \mathrm{h}}}}_{w_v}
+     = \vect{w}\T\vect{c} + b ,
+\end{equation}
+a linear function of the word-count vector $\vect{c}$, passed through a
+sigmoid. That is \emph{exactly} the form of logistic regression. Naive Bayes
+and logistic regression are a generative--discriminative pair: same model
+family, but naive Bayes sets each weight by counting, independently of the
+others, in one pass over the data, while logistic regression sets all the
+weights jointly by minimising cross-entropy. Counting is fast and needs
+little data; joint fitting can account for words that travel together.
+(The same holds for any naive Bayes model whose features come from
+exponential-family distributions; the Gaussian version with a shared
+variance per feature is a special case of LDA with a diagonal covariance.)
+
+\sidenote{Multiplying thousands of probabilities like $10^{-5}$ underflows to
+zero in floating point. Working with sums of logs, as in
+Equation~\eqref{eq:ch04-nb-linear}, avoids the problem entirely.}%
+\begin{whybox}{The independence assumption is obviously false. Why does naive Bayes work at all?}
+Because classification only needs the log-odds to land on the right side of
+the threshold, not to be accurate. Suppose two words almost always appear
+together, say ``click'' and ``here''. Naive Bayes counts their evidence
+twice, as if they were two separate witnesses when really there was one. The
+log-odds is inflated, but usually in the direction it was already
+pointing, so the decision often doesn't change. Pedro Domingos and Michael
+Pazzani analysed this in 1997 and showed that naive Bayes can make optimal
+0--1 decisions even when its independence assumption is badly violated.
+
+The bill comes due in the \emph{probabilities}. Double-counted evidence
+pushes them towards $0$ and $1$: naive Bayes is typically overconfident. If
+you only need labels, that's often fine. If you need to plug the
+probabilities into a cost calculation like the bank's, it isn't, which is the
+subject of the next section.
+\end{whybox}
+
+\begin{inpractice}
+Naive Bayes was the engine of the first widely used learned spam filters.
+Mehran Sahami and colleagues at Microsoft Research described a Bayesian
+junk-mail filter in 1998, and Paul Graham's 2002 essay ``A Plan for Spam''
+popularised the approach among programmers; within a few years, filters
+built on the same counting idea shipped in email clients and servers.
+Today naive Bayes remains a strong baseline for text classification (topic
+labelling, sentiment, language identification) because it trains in
+seconds, needs little data, and updates trivially as new examples arrive:
+just increment the counts.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Can you trust the probabilities?}\label{sec:ch04-calibration}
+
+Return to the bank one last time. Its rule ``block if the fraud
+probability exceeds 2\%'' assumed that when the model says 3\%, about 3\% of
+such transactions really are fraudulent. A weather forecaster makes the
+same promise: of all the days on which she says ``30\% chance of rain'', it
+should rain on about 30\%. A model that keeps this promise is called
+calibrated.
+
+\begin{definition}{Calibration}{ch04-calibration}
+A binary classifier with predicted probabilities $\hat{p}(\vect{x})$ is
+\emph{calibrated} if, for every value $q$ it outputs,
+\[
+  \Pr\big(y = 1 \given \hat{p}(\vect{x}) = q\big) = q .
+\]
+Among all inputs where the model says $q$, a fraction $q$ really are
+class 1.
+\end{definition}
+
+Calibration is a different property from accuracy. A model that always
+outputs the base rate (say $0.5$ when classes are balanced) is perfectly
+calibrated and useless; a model can rank every case correctly and still be
+wildly overconfident. To check calibration, group test examples by their
+predicted probability into bins, say $[0, 0.1), [0.1, 0.2), \dots$, and in
+each bin compare the average prediction with the fraction that were actually
+class 1. Plotting one against the other gives a \emph{reliability diagram};
+a calibrated model lies on the diagonal.
+
+Figure~\ref{fig:ch04-calibration} shows reliability diagrams for a dataset
+built to trip naive Bayes up. Each example has six features that are all
+noisy copies of one hidden signal, so within a class they are strongly
+correlated, exactly the situation the whybox above warned about. On 50{,}000
+test points, naive Bayes and logistic regression have the same accuracy,
+68.5\% and 68.4\%. But naive Bayes counts the one signal six times over: it
+pushes more than a third of its predictions above 90\%, and of those, only
+75\% turn out to be class 1. Logistic regression sits on the diagonal.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_calibration.pdf}
+  \caption{Reliability diagrams on synthetic data whose six features share one
+  hidden signal. Top: for each bin of predicted probability, the fraction of
+  test points that were really class 1 (dashed: perfect calibration).
+  Bottom: how the predictions are spread. (a) Naive Bayes double-counts
+  correlated evidence and is badly overconfident; its predictions pile up
+  near $0$ and $1$. (b) Logistic regression, same accuracy, is close to
+  calibrated. (c) Rescaling naive Bayes's log-odds with Platt scaling,
+  fitted on separate data, repairs its calibration without changing a single
+  decision at the $\tfrac12$ threshold.}
+  \label{fig:ch04-calibration}
+\end{widefigure}
+
+\subsection{Why cross-entropy rewards honesty}
+
+Why does logistic regression come out calibrated? Part of the answer is a
+property of the log loss itself. Fix an input whose true probability of
+class 1 is $q$, and suppose the model reports $p$. Its expected loss on that
+input is
+\[
+  f(p) = -q\log p - (1 - q)\log(1 - p),
+\qquad
+  f'(p) = -\frac{q}{p} + \frac{1 - q}{1 - p} .
+\]
+Setting $f'(p) = 0$ gives $q(1 - p) = (1 - q)p$, so $p = q$, and $f''(p) =
+q/p^2 + (1-q)/(1-p)^2 > 0$ confirms it's a minimum. \emph{The best thing to
+report, on average, is the truth.} A loss with this property is called a
+\emph{proper scoring rule}. The 0--1 loss is not one: it only cares which
+side of $\tfrac12$ you land on, so it never rewards getting $0.7$ rather than
+$0.95$ right. Exercise~\ref{exr:ch04-proper} checks a few others.
+
+The second part of the answer is visible in the gradient. At the minimum of
+the training loss, $\partial\mathcal{L}/\partial b = 0$ in
+Equation~\eqref{eq:ch04-grad} says
+\[
+  \frac{1}{N}\sum_{n=1}^{N} \hat{p}_n = \frac{1}{N}\sum_{n=1}^{N} y_n :
+\]
+the average predicted probability equals the fraction of class-1 examples.
+That's why the code listing printed $0.5$ twice. The weight gradient adds
+one such balance condition per feature, $\sum_n \hat{p}_n x_{nd} = \sum_n
+y_n x_{nd}$. These conditions don't guarantee calibration in every bin (and
+they hold on the \emph{training} data, which an overfitted model may
+flatter), but they explain why a well-specified, well-regularised logistic
+regression usually lands near the diagonal.
+
+\subsection{Repairing a miscalibrated model}
+
+What if your model ranks well but its probabilities are off, like naive
+Bayes here? Keep the model and learn a correction. Take its score $s$ (its
+log-odds) on a held-out \emph{calibration set} that wasn't used for
+training, and fit a one-feature logistic regression
+\[
+  p(y{=}1 \given s) = \sigma(\alpha s + \beta)
+\]
+on those examples. This is \emph{Platt scaling}, introduced by John Platt in
+1999 to turn the outputs of support vector machines (Chapter~\ref{ch:05})
+into probabilities. For our naive Bayes, the fitted $\alpha \approx 0.2$:
+the correction divides the overconfident log-odds by about five, which is
+roughly what you'd expect from counting a single signal six times. Since
+$\alpha > 0$ and $\beta$ is tiny, the scores keep their order and the
+decisions at threshold $\tfrac12$ barely change, but the probabilities
+become trustworthy (Figure~\ref{fig:ch04-calibration}(c)).
+
+\begin{inpractice}
+Calibration matters whenever probabilities feed a further calculation:
+cost-sensitive thresholds, medical risk scores, combining the outputs of
+several models, or deciding when a system should defer to a human. Modern
+neural networks are often overconfident; a 2017 study by Chuan Guo and
+colleagues found that many deep image classifiers were badly calibrated, and
+that a one-parameter fix, dividing all logits by a learned temperature $T$
+before the softmax (\emph{temperature scaling}, Platt scaling's multi-class
+cousin), largely repairs it. Always fit the correction on data the model
+was not trained on. Chapter~\ref{ch:08} returns to measuring calibration
+alongside the other metrics of honest evaluation.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch04-summary}
+
+We began with a decision and worked backwards. The Bayes classifier says:
+pick the most probable class, or more generally the one with the smallest
+expected cost, so a classifier's real job is to estimate $p(y \given
+\vect{x})$. The generative road estimates it by modelling each class and
+inverting with Bayes' theorem; the discriminative road estimates it
+directly. Along both roads the same formula kept appearing, and
+Figure~\ref{fig:ch04-map} gathers the routes: shared-covariance Gaussians,
+naive Bayes with word counts, and logistic regression all produce a log-odds
+that is linear in the input, passed through a sigmoid; with $K$ classes, a
+softmax of linear scores. They differ only in how they choose the weights.
+Maximum likelihood with Bernoulli or categorical labels gave us the
+cross-entropy loss, a convex bowl with the ``prediction minus truth''
+gradient, and a proper scoring rule that rewards honest probabilities. And
+we learned to check that honesty with a reliability diagram, and to repair it
+when it fails.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    src/.style={lmnode, text width=33mm, minimum height=12mm},
+    hub/.style={draw=accent!70!black, fill=lmgold!15, rounded corners=3pt, very thick,
+      font=\small\sffamily, inner sep=6pt, align=center, text width=33mm, minimum height=14mm},
+    lab/.style={font=\scriptsize\sffamily, text=black!65, align=center, inner sep=1.5pt}]
+  \node[src] (lda) at (0, 2.3) {\textbf{LDA}\\ Gaussians, shared $\mat{\Sigma}$};
+  \node[src] (nb) at (0, 0) {\textbf{Naive Bayes}\\ independent word counts};
+  \node[src] (lr) at (0, -2.3) {\textbf{Logistic regression}\\ assume it directly};
+  \node[hub] (hub) at (6.1, 0) {$p(y{=}1 \given \vect{x})$\\[2pt] $= \sigma(\vect{w}\T\vect{x} + b)$};
+  \node[src, fill=accent!4] (sm) at (6.1, -2.6) {$K$ classes:\\ $\softmax(\mat{W}\vect{x} + \vect{b})$};
+  \draw[lmarrow] (lda.east) -- node[lab, above, sloped] {$\vect{w} = \mat{\Sigma}^{-1}(\bm{\mu}_1 - \bm{\mu}_0)$} (hub.north west);
+  \draw[lmarrow] (nb.east) -- node[lab, above] {$w_v$ = log count ratio} (hub.west);
+  \draw[lmarrow] (lr.east) -- node[lab, below, sloped] {minimise cross-entropy} (hub.south west);
+  \draw[lmarrow, dashed] (hub.south) -- node[lab, right] {generalise} (sm.north);
+  \node[lab, above=2pt of hub, text width=36mm] {choose a threshold\\from the costs};
+\end{tikzpicture}
+\caption{Four routes to one formula. Two generative models (top) and one
+discriminative model (bottom) all end with a sigmoid of a linear score; they
+differ in how the weights are chosen: by plugging in estimated means and
+covariances, by counting, or by minimising cross-entropy. With more than two
+classes, the sigmoid becomes a softmax.}
+\label{fig:ch04-map}
+\end{figure}
+
+\begin{recap}
+\begin{itemize}
+  \item You can derive the Bayes classifier, explain why it minimises the
+        error rate, and compute the Bayes error for a simple world.
+  \item You can turn a posterior into a decision under unequal costs,
+        including the threshold $c_{\text{FP}}/(c_{\text{FP}} + c_{\text{FN}})$.
+  \item You can explain the generative and discriminative approaches and the
+        trade-off between them.
+  \item You can show that every two-class posterior is the sigmoid of its
+        log-odds, and derive the linear boundary of LDA (and why unequal
+        covariances curve it).
+  \item You can define logistic regression from the log-odds, prove
+        $\sigma(-a) = 1 - \sigma(a)$ and $\sigma' = \sigma(1 - \sigma)$, and
+        read $\vect{w}$, $b$ and $\norm{\vect{w}}$ off the geometry of the
+        boundary.
+  \item You can derive the cross-entropy loss from the Bernoulli
+        likelihood, compute its gradient $\frac1N\mat{X}\T(\hat{\vect{p}} -
+        \vect{y})$, prove it is convex, and train the model by gradient
+        descent.
+  \item You can explain why separable data breaks unregularised logistic
+        regression, and fix it.
+  \item You can use softmax regression, derive its gradient $\hat{\vect{p}}
+        - \vect{y}$, and compute it stably with the log-sum-exp trick.
+  \item You can build a naive Bayes text classifier with Laplace smoothing,
+        show it is a linear classifier, explain why it is overconfident, and
+        diagnose and repair miscalibration with a reliability diagram and
+        Platt scaling.
+\end{itemize}
+\end{recap}
+
+Every boundary in this chapter was a flat hyperplane, and logistic regression
+chose its hyperplane by likelihood. Two questions are left hanging. When the
+classes can be separated, there are infinitely many separating hyperplanes
+and the likelihood can't decide among them (it just sends $\norm{\vect{w}}$
+to infinity); is there a principled best one? And what if no hyperplane
+will do, because the boundary must curve? Chapter~\ref{ch:05} answers both
+at once: choose the boundary with the widest margin, discover that the
+answer depends on the data only through dot products, and then replace those
+dot products with \emph{kernels} that bend the boundary into any shape
+without ever leaving the comfort of linear algebra.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} A colleague says: ``Our fraud model
+  gave this transaction a 30\% fraud probability, so it's probably fine: we
+  only act when fraud is more likely than not.'' Identify two separate
+  problems with this reasoning, one about decisions and one about the model,
+  and say what information you would need to settle each.
+  \label{exr:ch04-words}
+
+  \item \easy \emph{(Computation.)} (a) Compute $\sigma(0)$, $\sigma(2)$ and
+  $\sigma(-2)$, and check that $\sigma(2) + \sigma(-2) = 1$. (b) Compute
+  $\softmax(1, 2, 3)$ and $\softmax(101, 102, 103)$. Why are they equal, and
+  which would overflow if computed naively in floating point? (c) For scores
+  $(a_1, a_2) = (0.5, -1)$, compute the softmax and check that its first entry
+  equals $\sigma(a_1 - a_2)$.
+  \label{exr:ch04-compute}
+
+  \item \medium \emph{(Costs and priors.)} In the world of
+  Chapter~\ref{ch:01} (equal priors, $x \given y{=}0 \sim \mathcal{N}(-1,
+  1)$, $x \given y{=}1 \sim \mathcal{N}(1, 1)$): (a) with $c_{\text{FP}} = 1$
+  and $c_{\text{FN}} = 4$, find the threshold on the posterior, the
+  corresponding threshold on $x$, and the expected cost, and compare with the
+  expected cost of the threshold $x = 0$. (b) Now keep equal costs but
+  change the priors to $p(y{=}1) = 0.2$. Find the Bayes classifier's
+  threshold on $x$ and its error rate.
+  \label{exr:ch04-costs}
+
+  \item \medium \emph{(Derivation.)} (a) Show that the inverse of the
+  sigmoid is the logit, $\sigma^{-1}(q) = \log\frac{q}{1-q}$. (b) Show that
+  $\sigma(a) = \tfrac12\big(1 + \tanh(a/2)\big)$, so the sigmoid is a
+  shifted and rescaled hyperbolic tangent. (c) Show that $\sigma''(a) =
+  \sigma(a)(1 - \sigma(a))(1 - 2\sigma(a))$ and use it to confirm that
+  $\sigma'$ is largest at $a = 0$.
+  \label{exr:ch04-sigmoid}
+
+  \item \medium \emph{(Derivation.)} Extend Theorem~\ref{thm:ch04-lda} to $K$
+  classes: if $p(\vect{x} \given y{=}k) = \mathcal{N}(\vect{x} \given
+  \bm{\mu}_k, \mat{\Sigma})$ with priors $\pi_k$, show that $p(y{=}k \given
+  \vect{x}) = \softmax(\vect{a})_k$ with $a_k = \vect{w}_k\T\vect{x} + b_k$,
+  and find $\vect{w}_k$ and $b_k$. Explain why the terms you discard are
+  allowed to be discarded.
+  \label{exr:ch04-lda-softmax}
+
+  \item \medium \emph{(Separability.)} (a) For the separable data $x = -1, 1$
+  with labels $y = 0, 1$ and no bias, write the logistic loss
+  $\mathcal{L}(w)$ and show that $\mathcal{L}'(w) < 0$ for every $w$, so
+  there is no minimiser. (b) Add the penalty $\frac{\lambda}{2}w^2$ and show
+  that the minimiser now exists and is unique. (c) For $\lambda = 0.1$, find
+  it numerically (a few Newton or bisection steps on the derivative suffice).
+  \label{exr:ch04-separable}
+
+  \item \medium \emph{(Naive Bayes by hand.)} Using the smoothed spam and ham
+  word probabilities of Section~\ref{sec:ch04-naive-bayes}: (a) classify
+  ``money report click'' and ``meeting meeting free''. (b) Repeat the
+  classification of ``free click meeting'' \emph{without} smoothing and
+  explain the result. (c) Suppose spam is three times as common as ham in
+  the incoming stream. How does the answer to ``free click meeting''
+  change, and which single number in Equation~\eqref{eq:ch04-nb-linear}
+  absorbs the change?
+  \label{exr:ch04-nb}
+
+  \item \hard \emph{(The softmax Jacobian.)} (a) Show that $\partial
+  \hat{p}_j / \partial a_k = \hat{p}_j(\delta_{jk} - \hat{p}_k)$, where
+  $\delta_{jk}$ is $1$ if $j = k$ and $0$ otherwise. (b) Use the chain rule
+  $\partial\ell/\partial a_k = \sum_j (\partial\ell/\partial\hat{p}_j)
+  (\partial\hat{p}_j/\partial a_k)$ with $\ell = -\sum_j y_j\log\hat{p}_j$
+  to re-derive $\partial\ell/\partial a_k = \hat{p}_k - y_k$. (c) Write the
+  Jacobian as a matrix $\mat{J} = \diag(\hat{\vect{p}}) -
+  \hat{\vect{p}}\hat{\vect{p}}\T$ and show that $\mat{J}\vect{1} = \vect{0}$.
+  Which property of the softmax does this express?
+  \label{exr:ch04-jacobian}
+
+  \item \hard \emph{(Proper scoring rules.)} For a true probability $q$ and
+  a reported probability $p$, the expected loss under a scoring rule is
+  $q\,\ell(p, 1) + (1-q)\,\ell(p, 0)$. (a) Show that the \emph{Brier score}
+  $\ell(p, y) = (p - y)^2$ is proper: its expected value is minimised at
+  $p = q$. (b) Show that the absolute loss $\ell(p, y) = |p - y|$ is not:
+  find the minimising $p$ as a function of $q$. (c) Explain in a few
+  sentences what kind of model each of these two losses would encourage, and
+  why that matters for calibration.
+  \label{exr:ch04-proper}
+
+  \item \medium \emph{(Coding.)} Extend the logistic-regression listing to
+  softmax regression with $K = 3$. Generate 50 points from each of three
+  Gaussian blobs in two dimensions (centres $(-1.5, -0.6)$, $(1.5, -0.8)$,
+  $(0, 1.5)$, standard deviation $0.8$), train by gradient descent on the
+  cross-entropy using a numerically stable softmax, and report the training
+  accuracy. Then verify the balance condition of
+  Section~\ref{sec:ch04-calibration} for $K$ classes: at convergence, the
+  average predicted probability of each class equals that class's frequency
+  in the training set. Why does the bias vector $\vect{b}$ guarantee this?
+  \label{exr:ch04-code}
+\end{exlist}
