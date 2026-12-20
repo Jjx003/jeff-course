@@ -128,7 +128,8 @@ def fig_many_lines():
         ax.plot(xs, -(w[0] * xs + b) / w[1], color=lm.GRAY, lw=0.9, alpha=0.85, zorder=1)
     draw_points(ax, X, y)
     tidy(ax, lim, "(a) every grey line separates the data")
-    ax.text(2.85, -2.2, "all have zero\ntraining error", ha="right", fontsize=7.5, color="#555555")
+    ax.text(2.85, -2.2, "all have zero\ntraining error", ha="right", fontsize=7.5, color="#555555",
+            bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.9), zorder=5)
     # (b) maximum margin
     ax = axs[1]
     a, b, f = svm_dual(X, y)
@@ -143,7 +144,12 @@ def fig_many_lines():
     m = 1 / np.linalg.norm(w)
     ax.annotate("", xy=p0 + m * u, xytext=p0 - m * u,
                 arrowprops=dict(arrowstyle="<|-|>", color=lm.INK, lw=0.9, shrinkA=0, shrinkB=0))
-    ax.text(*(p0 + np.array([-0.95, 0.35])), "the street", fontsize=7.5, color=lm.INK)
+    tdir = np.array([-u[1], u[0]])
+    if tdir[1] < 0:
+        tdir = -tdir
+    ax.text(*(p0 + 0.3 * tdir - 0.42 * u), "the street", fontsize=7.5, color=lm.INK, ha="center", va="center",
+            rotation=np.degrees(np.arctan2(u[1], u[0])),
+            bbox=dict(boxstyle="round,pad=0.12", fc="#EDE7DF", ec="none"))
     sv = X[(a > 0) & (y > 0)][0]
     lm.annotate(ax, "support\nvectors", sv + np.array([0.08, 0.05]), (2.05, -1.55), color=lm.INK)
     tidy(ax, lim, "(b) the one with the widest street")

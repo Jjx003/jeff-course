@@ -56,7 +56,7 @@ def main():
         i = int(np.where(ps == p)[0][0]) if p in ps else None
         if i is not None:
             print(f"p = {p:4d}: expected test {EXP[i]:.4f}   our dataset {ONE[i]:.4f}   train {TR[i]:.2e}")
-    fig = plt.figure(figsize=(lm.WIDTHS["wide"], 4.3))
+    fig = plt.figure(figsize=(lm.WIDTHS["wide"], 3.95))
     gs = fig.add_gridspec(2, 3, height_ratios=[1.35, 1], hspace=0.62, wspace=0.12)
     ax = fig.add_subplot(gs[0, :])
     ax.axvspan(0.8, N, color=lm.GOLD, alpha=0.07, lw=0)

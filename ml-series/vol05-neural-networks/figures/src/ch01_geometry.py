@@ -46,16 +46,21 @@ XX, YY, Z = shade(a1, w, b, lim)
 a1.contour(XX, YY, Z, levels=[0], colors=[lm.INK], linewidths=1.3)
 foot = -b / nw**2 * w                     # closest boundary point to origin
 arrow(a1, foot, foot + 1.25 * w / nw, lm.ACCENT, lw=1.8)
-a1.text(*(foot + 1.25 * w / nw + np.array([0.05, 0.22])), r"$\mathbf{w}$",
+# right-angle marker where w meets the boundary
+u_n, u_t = w / nw, np.array([-w[1], w[0]]) / nw
+sq = 0.22
+a1.plot(*np.array([foot + sq * u_t, foot + sq * (u_t + u_n), foot + sq * u_n]).T,
+        color=lm.ACCENT, lw=0.8, zorder=6)
+a1.text(*(foot + 1.25 * w / nw + np.array([0.12, -0.32])), r"$\mathbf{w}$",
         color=lm.ACCENT, fontsize=10)
-x = np.array([1.2, 2.4])
+x = np.array([1.45, 2.3])
 a1.scatter(*x, s=26, color=lm.INK, zorder=7)
-a1.text(x[0] + 0.12, x[1] + 0.12, r"$\mathbf{x}$", fontsize=9.5)
+a1.text(x[0] + 0.14, x[1] + 0.06, r"$\mathbf{x}$", fontsize=9.5, va="bottom")
 dist = (w @ x + b) / nw
 proj = x - dist * w / nw
 a1.plot([x[0], proj[0]], [x[1], proj[1]], color=lm.GOLD, lw=1.4, ls=(0, (3, 1.5)), zorder=6)
 lm.annotate(a1, "signed distance\n" r"$(\mathbf{w}\cdot\mathbf{x}+b)/\|\mathbf{w}\|$",
-            xy=(x + proj) / 2, xytext=(-2.85, 0.75), color=lm.WARN, ha="left", va="center")
+            xy=(x + proj) / 2, xytext=(-2.85, 1.9), color=lm.WARN, ha="left", va="center")
 a1.text(2.85, -0.9, r"$\hat y=+1$", color=lm.ACCENT, fontsize=8.5, ha="right")
 a1.text(-2.85, -1.7, r"$\hat y=-1$", color=lm.CORAL, fontsize=8.5, ha="left")
 a1.text(2.45, -2.6, r"$\mathbf{w}\cdot\mathbf{x}+b=0$", fontsize=8, color=lm.INK,
@@ -82,8 +87,9 @@ a2.scatter(*xp, s=40, color=lm.ACCENT, edgecolor="white", zorder=8)
 a2.text(w0[0] + 0.08, w0[1] - 0.28, r"old $\mathbf{w}$", color=lm.GRAY, fontsize=8.5)
 a2.text(w1[0] + 0.10, w1[1] + 0.05, r"new $\mathbf{w}+\mathbf{x}$", color=lm.ACCENT,
         fontsize=8.5, ha="left")
-a2.text(xp[0] - 0.12, xp[1] + 0.30, r"$\mathbf{x}$ ($y=+1$)", color=lm.GREEN, fontsize=8.5,
-        ha="right")
+a2.text(xp[0] - 0.22, xp[1] + 0.12, r"$\mathbf{x}$ ($y=+1$)", color=lm.GREEN, fontsize=8.5,
+        ha="right", va="bottom", zorder=9,
+        bbox=dict(boxstyle="round,pad=0.1", fc="white", ec="none", alpha=0.9))
 a2.text(-2.5, -1.95, "old\nboundary", color=lm.GRAY, fontsize=7.5, ha="left", va="center")
 a2.text(-2.55, 0.75, "new\nboundary", color=lm.INK, fontsize=7.5, ha="left", va="center")
 a2.set_title("(b) one update", loc="left", fontsize=9)

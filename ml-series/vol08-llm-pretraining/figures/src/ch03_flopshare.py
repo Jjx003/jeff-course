@@ -22,7 +22,7 @@ ax.loglog(gpt3, [100 * 2048 / (12 * x) for x in gpt3], "o", ms=2.6, color=A, zor
 ax.text(640, 2.6, "context 2k", color=A, fontsize=7.6)
 ax.text(1900, 48, "context 8k", color=lm.CORAL, fontsize=7.6)
 ax.text(4300, 0.68, "GPT-3\n175B", color=A, fontsize=7.4)
-ax.set_xlabel("width $d_{\\mathrm{model}}$", labelpad=1, fontsize=7.8)
+ax.set_xlabel("width $d$", labelpad=1, fontsize=7.8)
 ax.set_ylabel("extra FLOPs (%)", labelpad=1, fontsize=7.8)
 ax.tick_params(labelsize=7.4)
 ax.set_ylim(0.6, 150)

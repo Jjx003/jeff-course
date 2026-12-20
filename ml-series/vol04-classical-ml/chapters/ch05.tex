@@ -1,0 +1,1571 @@
+% ============================================================
+% Volume 4, Chapter 5 — Kernels, SVMs, and Gaussian Processes
+% Figures: figures/src/ch05_*.py (matplotlib: ch05_lift, ch05_svm, ch05_gp);
+% two TikZ diagrams inline (the anatomy of the street; the summary map).
+% ============================================================
+\chapter{Kernels, SVMs, and Gaussian Processes}\label{ch:05}
+
+\begin{bridge}
+Chapter~\ref{ch:04} drew boundaries with logistic regression, and left two
+questions hanging: when many lines separate the data, which is best, and what
+do we do when no line will do? This chapter answers both. We'll pick the line
+with the widest margin (the support vector machine), discover that it touches
+the data only through dot products, and then swap those dot products for
+\emph{kernels}, which bend the boundary into any shape. The same trick, dressed
+in probability, gives Gaussian processes: Bayesian regression with infinitely
+many basis functions and honest error bars.
+\end{bridge}
+
+A thermometer reads your temperature and has to decide: healthy or not? A
+reading of \SI{37}{\celsius} is fine. So is \SI{36.5}{\celsius}. But
+\SI{39.5}{\celsius} is a fever, and \SI{34}{\celsius} is hypothermia. Trouble
+lies at \emph{both} ends. Every classifier of Chapter~\ref{ch:04} with one input
+draws a single threshold, ``sick above $t$, healthy below'', and no single
+threshold can capture ``healthy in the middle''.
+
+Here's the trick that rescues us. Don't feed the model the temperature $x$
+alone; feed it the pair $(x, x^2)$. In the plane with coordinates $(x, x^2)$,
+the readings lie on a parabola, and the healthy middle of the parabola sits
+\emph{below} the two sick ends. A straight line, a perfectly ordinary linear
+boundary, now slices the healthy readings off from the sick ones. A curved
+problem became a flat one, just by adding a dimension.
+
+The same thing works in two dimensions. Figure~\ref{fig:ch05-lift}(a) shows a
+ring of red points surrounded by a ring of blue ones, a pattern no line can
+split. Add a third coordinate, $x_1^2 + x_2^2$, the squared distance from the
+centre, and the inner ring stays low while the outer ring rises up the sides of
+a bowl (panel b). Now a flat plane separates them. Seen from above (panel c),
+that plane is a circle.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_lift.pdf}
+  \caption{Lifting turns a curved boundary into a flat one. (a) Two rings
+  (synthetic data): every line misclassifies a large chunk of one class.
+  (b) Lift each point to height $x_1^2 + x_2^2$. The inner ring stays near
+  the bottom of the bowl, the outer ring sits higher, and a horizontal plane
+  separates them. (c) The points where the plane meets the bowl form a circle,
+  so a \emph{linear} boundary in three dimensions is a \emph{curved} one in
+  the original two.}
+  \label{fig:ch05-lift}
+\end{widefigure}
+
+So why not always lift? Because the number of new coordinates explodes. A
+small greyscale image has $784$ pixels ($28 \times 28$). Using every product
+of up to three pixels as a feature gives about 81 million features (we'll
+count them exactly later). Fitting 81 million weights is hopeless, and that is
+only degree three.
+
+This chapter shows that, astonishingly, we can have the lift without paying for
+it. Certain algorithms only ever look at the data through dot products between
+pairs of examples, and for many lifts the dot product of two lifted points can
+be computed in the original space, cheaply, without building the lifted vectors
+at all. That is the \emph{kernel trick}. To get there, we'll first answer the
+other question Chapter~\ref{ch:04} left open, \emph{which} line to draw, since
+the answer to that question is what reveals the dot products.
+
+% ------------------------------------------------------------
+\section{The widest street}\label{sec:ch05-margin}
+
+\subsection{Many lines, one best}
+
+Figure~\ref{fig:ch05-many-lines}(a) shows two well-separated clouds of points
+and a fan of grey lines. Every one of them classifies the training data
+perfectly; on training error alone they are all tied. Logistic regression
+can't break the tie either: as we saw at the end of Chapter~\ref{ch:04}, on
+separable data its weights run off to infinity and it settles for any
+separating line.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_many_lines.pdf}
+  \caption{Which separating line? (a) Every grey line separates the two
+  classes perfectly, so training error cannot choose between them. Notice how
+  some of them graze a point: nudge that point slightly and it would land on
+  the wrong side. (b) The maximum-margin line sits in the middle of the widest
+  empty street between the classes. Only the three circled points, the
+  \emph{support vectors}, touch the edges of the street; they alone
+  determine where it goes. Synthetic data.}
+  \label{fig:ch05-many-lines}
+\end{widefigure}
+
+Yet your eye has an opinion. The lines that pass a hair's breadth from some
+point feel risky: measure that point again with a little noise and it might
+land on the wrong side. The line you would draw by hand runs down the middle of
+the gap, as far as possible from both classes. Panel (b) makes this precise.
+Picture the boundary as the centre line of a street, and widen the street
+symmetrically until it bumps into data on both sides. The best line is the
+centre of the \emph{widest} such street. Half the street's width is called the
+\emph{margin}, and the classifier that maximises it is the \emph{maximum-margin
+classifier}, the heart of the \emph{support vector machine} (SVM).
+
+Notice something else in panel (b): the street is pinned in place by just three
+points sitting on its edges. Delete any of the other points, or move them
+around without entering the street, and nothing changes. These special points
+are the \emph{support vectors} (each one is a vector $\vect{x}_n$, and they
+hold up, or ``support'', the street). Remember this; it will become a
+superpower later.
+
+\begin{whybox}{Why should the widest street generalise best?}
+Three complementary reasons, none of them a full proof (that belongs to
+learning theory, Chapter~\ref{ch:08}).
+
+\emph{Robustness.} New test points are rarely copies of training points; they
+are more like noisy variants of them. If every training point is at least a
+distance $\rho$ from the boundary, then any test point within $\rho$ of a
+training point is classified the same way as its neighbour. A wide margin buys
+tolerance to exactly this kind of jitter.
+
+\emph{Fewer ways to be clever.} Among all lines, the ones that fit through a
+wide gap form a much smaller, tamer family than all separating lines. A smaller
+family has less room to fit noise, which is the bias--variance lesson of
+Chapter~\ref{ch:03} in another guise. Chapter~\ref{ch:08} turns this into
+bounds whose strength depends on the margin rather than on the number of
+features.
+
+\emph{Only a few points matter.} If you leave out one training point that is
+not a support vector and refit, you get the same street, which still
+classifies the left-out point correctly. So in leave-one-out cross-validation
+(Chapter~\ref{ch:03}: refit $N$ times, each time testing on the one point left
+out), mistakes can only happen on support vectors, and the
+leave-one-out error is at most (number of support vectors)$/N$.
+Exercise~\ref{exr:ch05-loo} asks you to prove this. Few support vectors, good
+expected performance.
+\end{whybox}
+
+\subsection{Measuring the street}
+
+Time for symbols. We'll make one change from Chapter~\ref{ch:04}: labels are
+now $y_n \in \{-1, +1\}$ rather than $\{0, 1\}$.\sidenote{This is the
+standard SVM convention. It lets ``correct side'' be written as the single
+condition $y_n f(\vect{x}_n) > 0$.} As there, a linear classifier computes a
+\emph{score}
+\[
+  f(\vect{x}) = \vect{w}\T\vect{x} + b, \qquad \vect{w} \in \R^D,\ b \in \R,
+\]
+and predicts the sign of $f(\vect{x})$. The boundary is the hyperplane
+$f(\vect{x}) = 0$. Chapter~\ref{ch:04} showed that $\vect{w}$ is perpendicular
+to it and that the signed distance from a point $\vect{x}$ to the boundary is
+$f(\vect{x}) / \norm{\vect{w}}$. Multiply by the label and we get a distance
+that is positive exactly when the point is on its correct side:
+\begin{equation}\label{eq:ch05-geo-margin}
+  \rho_n = \frac{y_n\,(\vect{w}\T\vect{x}_n + b)}{\norm{\vect{w}}} .
+\end{equation}
+The margin of the classifier is the smallest of these, $\min_n \rho_n$, the
+clearance of the closest point. We want to choose $\vect{w}$ and $b$ to make it
+as large as possible.
+
+There is a wrinkle that turns out to be a gift. If you multiply $\vect{w}$ and
+$b$ by any positive number $c$, the boundary doesn't move (the points with
+$c f(\vect{x}) = 0$ are the same as those with $f(\vect{x}) = 0$), and each
+$\rho_n$ is unchanged because $c$ cancels between top and bottom of
+\eqref{eq:ch05-geo-margin}. Every boundary is described by a whole family of
+$(\vect{w}, b)$ pairs. We are free to pick one representative from each
+family, and we'll pick the one that makes the closest point's score exactly
+one:
+\begin{equation}\label{eq:ch05-canonical}
+  \min_n\; y_n\,(\vect{w}\T\vect{x}_n + b) = 1 .
+\end{equation}
+This isn't an assumption about the data; it's a choice of units, like
+agreeing to measure in metres. With that choice, the margin is simply
+$\min_n \rho_n = 1 / \norm{\vect{w}}$, the edges of the street are the two
+hyperplanes $f(\vect{x}) = +1$ and $f(\vect{x}) = -1$, and the full width of the
+street is $2/\norm{\vect{w}}$. Figure~\ref{fig:ch05-street} labels all the
+pieces.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=0.92,
+    negpt/.style={circle, fill=lmblue, draw=white, inner sep=2.1pt},
+    pospt/.style={circle, fill=lmcoral, draw=white, inner sep=2.1pt},
+    sv/.style={circle, draw=black!80, thick, inner sep=4.2pt},
+    lab/.style={font=\footnotesize\sffamily, text=black!70}]
+  \begin{scope}[rotate=18]
+    \fill[lmgold!14] (-1,-2.7) rectangle (1,2.7);
+    \draw[dashed, lmblue, thick] (-1,-2.7) -- (-1,2.7);
+    \draw[dashed, lmcoral, thick] (1,-2.7) -- (1,2.7);
+    \draw[very thick, black!85] (0,-2.7) -- (0,2.7);
+    \draw[decorate, decoration={brace, amplitude=5pt, mirror}, black!70]
+      (-1,-2.85) -- node[below=7pt, font=\footnotesize, text=black] {width $2/\norm{\vect{w}}$} (1,-2.85);
+    \draw[lmarrow] (0,1.5) -- (1.7,1.5) node[right, font=\small] {$\vect{w}$};
+    % negatives
+    \node[negpt] at (-1,0.55) {}; \node[sv] at (-1,0.55) {};
+    \node[negpt] at (-1,-1.35) {}; \node[sv] at (-1,-1.35) {};
+    \node[negpt] at (-2.3,1.6) {}; \node[negpt] at (-1.9,-0.35) {};
+    \node[negpt] at (-2.7,-1.7) {}; \node[negpt] at (-3.1,0.6) {};
+    % positives
+    \node[pospt] at (1,-0.45) {}; \node[sv] at (1,-0.45) {};
+    \node[pospt] at (2.0,0.75) {}; \node[pospt] at (2.6,-1.75) {};
+    \node[pospt] at (1.8,2.2) {}; \node[pospt] at (3.0,0.2) {};
+    % a generic point and its distance
+    \node[pospt] (q) at (2.45,-1.05) {};
+    \draw[black!70, densely dotted, thick] (2.45,-1.05) -- (0,-1.05);
+    \node[font=\footnotesize, fill=white, inner sep=1pt] at (1.55,-1.32) {$f(\vect{x})/\norm{\vect{w}}$};
+  \end{scope}
+  \node[font=\footnotesize, text=lmblue!80!black, anchor=east] at (-1.85,2.35) {$f(\vect{x}) = -1$};
+  \node[font=\footnotesize, anchor=south] at (-0.83,2.62) {$f(\vect{x}) = 0$};
+  \node[font=\footnotesize, text=lmcoral!80!black, anchor=west] at (0.2,2.95) {$f(\vect{x}) = +1$};
+  \node[lab] at (-3.2,-1.4) {predict $-1$};
+  \node[lab] at (3.9,0.9) {predict $+1$};
+  \node[lab, align=left, anchor=west] at (3.05,-2.0) {ringed: support\\ vectors, $y_n f(\vect{x}_n) = 1$};
+\end{tikzpicture}
+\caption{The anatomy of the street. The boundary $f(\vect{x}) = 0$ runs down
+the middle; its edges are where the score is $\pm 1$; the weight vector
+$\vect{w}$ points across the street towards the $+1$ class. Any point's
+distance from the boundary is its score divided by $\norm{\vect{w}}$, so the
+street's half-width (the margin) is $1/\norm{\vect{w}}$. Notice that making
+$\norm{\vect{w}}$ \emph{smaller} makes the street \emph{wider}.}
+\label{fig:ch05-street}
+\end{figure}
+
+Maximising $1/\norm{\vect{w}}$ is the same as minimising $\norm{\vect{w}}$,
+which is the same as minimising $\tfrac12\norm{\vect{w}}^2$ (squaring is
+increasing for non-negative numbers, and it removes an awkward square root;
+the $\tfrac12$ just tidies the derivative). The condition
+\eqref{eq:ch05-canonical} says the closest point has score $1$, so
+\emph{every} point has $y_n f(\vect{x}_n) \ge 1$. In fact we can simply impose
+these inequalities and let the optimiser do the rest: if all of them held
+strictly, we could shrink $\vect{w}$ and $b$ a little and still satisfy them,
+lowering the objective, so at the optimum at least one of them holds with
+equality, which is \eqref{eq:ch05-canonical} again.
+
+\begin{definition}{Hard-margin support vector machine}{ch05-hard}
+Given separable data $\{(\vect{x}_n, y_n)\}_{n=1}^N$ with $\vect{x}_n \in
+\R^D$ and $y_n \in \{-1, +1\}$, the maximum-margin classifier solves
+\begin{equation}\label{eq:ch05-hard}
+\begin{aligned}
+  &\min_{\vect{w} \in \R^D,\; b \in \R}\ \tfrac12\norm{\vect{w}}^2 \\
+  &\text{subject to}\quad y_n\,(\vect{w}\T\vect{x}_n + b) \ge 1
+   \quad\text{for } n = 1, \dots, N .
+\end{aligned}
+\end{equation}
+Its margin is $1/\norm{\vect{w}}$. The points with $y_n(\vect{w}\T\vect{x}_n
++ b) = 1$ lie on the edges of the street and are its support vectors.
+\end{definition}
+
+This is a \emph{quadratic program}: a convex quadratic objective with linear
+inequality constraints. Convex problems have no bad local minima
+(\seevol{2}{Chapter~4}), and this one has a unique solution for $\vect{w}$
+because $\tfrac12\norm{\vect{w}}^2$ is strictly convex. Off-the-shelf solvers
+handle it. But a small example by hand shows what the solution looks like.
+
+\begin{example}{A street through four points}{ch05-four-points}
+Take two negatives, $A = (0, 0)$ and $B = (2, 0)$, and two positives,
+$C = (1, 2)$ and $D = (3, 3)$.
+
+\emph{An upper bound on the margin.} Any separating line must separate $C$
+from the whole segment joining $A$ and $B$ (if it put $A$ and $B$ on one side,
+it puts every point between them there too). The closest point of that
+segment to $C$ is $(1, 0)$, at distance $2$. A street between them can be at
+most $2$ wide, so the margin is at most $1$.
+
+\emph{A line that achieves it.} Guess that $A$, $B$ and $C$, the three points
+nearest the gap, are the support vectors, so their constraints hold with
+equality. Writing $\vect{w} = (w_1, w_2)$:
+\begin{align*}
+  A:&\quad -(0 + b) = 1 &&\Rightarrow\ b = -1, \\
+  B:&\quad -(2w_1 + b) = 1 &&\Rightarrow\ w_1 = 0, \\
+  C:&\quad w_1 + 2w_2 + b = 1 &&\Rightarrow\ w_2 = 1 .
+\end{align*}
+So $\vect{w} = (0, 1)$, $b = -1$, and the boundary is the horizontal line
+$x_2 = 1$. Check the remaining point: $D$ has score $3 - 1 = 2 \ge 1$, so it
+sits safely beyond the street, as a non-support vector should. The margin is
+$1/\norm{\vect{w}} = 1$, matching the upper bound, so no line can do better:
+this is the solution. (Section~\ref{sec:ch05-dual} will confirm it a second
+way.)
+
+A new point $\vect{x} = (2, 1.5)$ gets score $f = 0 \cdot 2 + 1 \cdot 1.5 - 1
+= 0.5 > 0$: class $+1$, but inside the street, so the classifier is not very
+sure.
+\end{example}
+
+% ------------------------------------------------------------
+\section{Soft margins and the hinge loss}\label{sec:ch05-soft}
+
+\subsection{When the street can't be empty}
+
+Real data are rarely separable. Two classes overlap, a label is wrong, one
+patient has an unusual reading. Then the constraints of \eqref{eq:ch05-hard}
+cannot all be satisfied and the problem has no solution at all. Even when the
+data happen to be separable, a single odd point near the other class can drag
+the hard-margin street into a narrow, contorted position. We want a street that
+is \emph{mostly} empty, and a way to trade a few violations against width.
+
+The fix, due to Corinna Cortes and Vladimir Vapnik in 1995, is to give each
+point a \emph{slack variable} $\xi_n \ge 0$ that measures by how much it
+violates its constraint:
+\begin{equation}\label{eq:ch05-soft}
+  \min_{\vect{w}, b, \bm{\xi}}\ \tfrac12\norm{\vect{w}}^2 + C\sum_{n=1}^N \xi_n
+  \quad\text{s.t.}\quad
+  y_n\,(\vect{w}\T\vect{x}_n + b) \ge 1 - \xi_n,\quad \xi_n \ge 0 .
+\end{equation}
+A point with $\xi_n = 0$ obeys the hard constraint. A point with $0 < \xi_n
+\le 1$ is inside the street but still on its correct side. A point with
+$\xi_n > 1$ is on the wrong side entirely. Each unit of slack costs $C > 0$,
+a knob we set. A large $C$ makes violations expensive, so the street narrows
+to avoid them. A small $C$ makes them cheap, so the optimiser happily widens
+the street at the cost of letting points in.
+
+\subsection{Slack is a loss in disguise}
+
+Here is a simplification that changes how we see the whole method. Fix
+$\vect{w}$ and $b$, and ask: what's the best value of each $\xi_n$? The
+objective wants $\xi_n$ as small as possible, and the constraints say
+$\xi_n \ge 1 - y_n f(\vect{x}_n)$ and $\xi_n \ge 0$. So the optimiser sets
+\[
+  \xi_n = \max\big(0,\ 1 - y_n f(\vect{x}_n)\big).
+\]
+Substituting this back eliminates the constraints and the slack variables
+altogether. Writing $z_n = y_n f(\vect{x}_n)$ for the margin of example $n$
+(the same $z_n$ as in Chapter~\ref{ch:04}, now with $\pm1$ labels), problem
+\eqref{eq:ch05-soft} becomes
+\begin{equation}\label{eq:ch05-hinge-obj}
+  \min_{\vect{w}, b}\ \ C\sum_{n=1}^N \max(0,\ 1 - z_n) \;+\; \tfrac12\norm{\vect{w}}^2 .
+\end{equation}
+The function $\ell_{\text{hinge}}(z) = \max(0, 1 - z)$ is the \emph{hinge
+loss}, named for its shape: flat at zero, then a straight line, with a kink
+(the hinge) at $z = 1$. Divide \eqref{eq:ch05-hinge-obj} by $CN$, which doesn't
+change the minimiser, and write $\lambda = 1/(CN)$:
+\begin{equation}\label{eq:ch05-svm-erm}
+  \min_{\vect{w}, b}\ \ \frac1N\sum_{n=1}^N \ell_{\text{hinge}}(z_n)
+    \;+\; \frac{\lambda}{2}\norm{\vect{w}}^2 .
+\end{equation}
+
+\begin{keyidea}
+The soft-margin SVM is regularised empirical risk minimisation: the average
+hinge loss plus a ridge penalty. Change the hinge to the logistic loss and you
+have L2-regularised logistic regression. ``Widest street'' and ``smallest
+weights'' are the same wish.
+\end{keyidea}
+
+So the SVM is not a stranger after all. It's the familiar template from
+Chapters~\ref{ch:01}--\ref{ch:04}, average loss on the training set plus a
+penalty on the weights, with a particular choice of loss. The parameter $C$ is
+just an inverse regularisation strength: large $C$ means small $\lambda$, a
+weak penalty, and a tight fit.
+
+Figure~\ref{fig:ch05-hinge} compares the hinge loss with the logistic loss of
+Chapter~\ref{ch:04} and the 0--1 loss we really care about. Both smooth losses
+lie above the 0--1 loss where it matters and grow linearly for confident
+mistakes, so both are sensible stand-ins. The difference is on the right. The
+logistic loss keeps decreasing forever: even a point with margin $z = 5$ pays a
+tiny loss and so exerts a tiny pull on the boundary. The hinge loss hits
+\emph{exactly zero} at $z = 1$ and stays there.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_hinge.pdf}
+  \caption{The hinge loss and its neighbours, as functions of the margin
+  $z = y f(\vect{x})$. Shading marks the three zones a point can be in: on
+  the wrong side ($z < 0$), inside the street ($0 \le z < 1$), or safely
+  outside it ($z \ge 1$). Notice that the hinge loss is exactly zero
+  throughout the safe zone, while the logistic loss is small but never zero.}
+  \label{fig:ch05-hinge}
+\end{figure}
+
+\begin{whybox}{Why does the hinge loss ignore most points, when the logistic loss doesn't?}
+Think of each training point as pulling on the boundary with a force equal to
+the slope of its loss (the gradient that gradient descent follows). For the
+logistic loss, Chapter~\ref{ch:04} found the gradient with respect to the
+score to be $\hat{p} - y$ in its $0/1$ labelling, which is never exactly zero:
+every point, however far from the boundary and however confidently correct,
+tugs a little. The boundary is a compromise among all $N$ points.
+
+For the hinge loss, the slope with respect to $z$ is $-1$ when $z < 1$ and $0$
+when $z > 1$. A point safely outside the street contributes nothing at all;
+moving it further away, or deleting it, changes nothing. Only points on or
+inside the street, or on the wrong side, have a say. That flat region is the
+whole reason SVM solutions are \emph{sparse}: they depend on a subset of the
+data, the support vectors. Section~\ref{sec:ch05-dual} will show the same
+fact from the other side, as most dual variables being exactly zero.
+\end{whybox}
+
+\subsection{Turning the knob}
+
+Figure~\ref{fig:ch05-soft-c} fits the same overlapping data with three values
+of $C$. With $C = 0.02$, slack is cheap: the street is wide, dozens of points
+sit inside it, and every one of them is a support vector. With $C = 100$,
+slack is expensive: the street narrows until only a handful of points touch
+it. In between lies a good compromise, and as with any regulariser, the way to
+find it is cross-validation (Chapter~\ref{ch:03}).
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_soft_c.pdf}
+  \caption{The same overlapping data (synthetic, 30 points per class) fitted
+  with three values of $C$. Shaded band: the street; ringed points: support
+  vectors, which here means every point on or inside the street or on the
+  wrong side. Small $C$ (left) buys a wide street with many points inside it;
+  large $C$ (right) squeezes the street until few points touch it. Notice
+  that the boundary itself moves much less than the street's width does.}
+  \label{fig:ch05-soft-c}
+\end{widefigure}
+
+Since \eqref{eq:ch05-svm-erm} is an ordinary unconstrained objective, we can
+minimise it with the gradient methods of \seevol{2}{Chapters~5 and~7}. The
+only snag is the kink at $z = 1$, where the hinge has no derivative. At a kink
+we can use any slope between the slopes on either side (such a value is called
+a \emph{subgradient}); the code below uses the slope $0$ there, which is
+legitimate because $0$ lies between $-1$ and $0$. With a step size that
+shrinks like $1/t$, subgradient descent converges to the minimum of a convex
+function like this one.
+
+\begin{lstlisting}
+import numpy as np
+
+def train_linear_svm(X, y, lam=0.01, steps=5000):
+    """Subgradient descent on mean hinge + (lam/2)|w|^2.
+    X: (N, D) inputs; y: (N,) labels in {-1, +1}."""
+    N, D = X.shape
+    w, b = np.zeros(D), 0.0
+    for t in range(1, steps + 1):
+        z = y * (X @ w + b)          # margins
+        active = z < 1               # hinge loss > 0
+        gw = lam * w - (y[active] @ X[active]) / N
+        gb = -y[active].sum() / N
+        eta = 1.0 / (lam * t)        # shrinking step
+        w, b = w - eta * gw, b - eta * gb
+    return w, b
+
+rng = np.random.default_rng(0)
+X = np.vstack([rng.normal(-1, 0.8, (30, 2)),
+               rng.normal(1, 0.8, (30, 2))])
+y = np.r_[-np.ones(30), np.ones(30)]
+w, b = train_linear_svm(X, y)
+z = y * (X @ w + b)
+print(w.round(3), round(b, 3))       # [1.689 1.227] -0.609
+print("accuracy:", np.mean(z > 0))   # 0.9333...
+print("SVs:", np.sum(z < 1 + 1e-3))  # 11
+\end{lstlisting}
+
+\noindent The gradient line is the hinge loss's force picture in code: only
+the \texttt{active} points (margin below one) contribute. A dedicated
+quadratic-programming solver applied to \eqref{eq:ch05-soft} with $C =
+1/(\lambda N)$ gives the same $\vect{w}$ and $b$ to three decimals.
+
+\begin{pitfall}
+\emph{An SVM score is not a probability.} It's tempting to read a large score
+$f(\vect{x})$ as ``very likely $+1$'', and the ranking is often sensible, but
+the hinge loss never asked the scores to mean anything beyond their sign and
+the street's edges. A point at $z = 3$ and one at $z = 30$ incur the same zero
+loss, so nothing in training ties the size of a score to how often such points
+are really positive, the way cross-entropy's honesty-rewarding property did in
+Chapter~\ref{ch:04}. If you need probabilities (to apply the cost-sensitive thresholds
+of Chapter~\ref{ch:04}, say), calibrate the scores on held-out data. Platt
+scaling, from Chapter~\ref{ch:04}, was invented for exactly this purpose: fit
+$\sigma(\alpha f(\vect{x}) + \beta)$ to held-out labels.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{The dual: the data speak only through dot products}\label{sec:ch05-dual}
+
+So far the SVM looks like regularised logistic regression with a different
+loss. Its real power comes from rewriting the optimisation problem in a second,
+equivalent form, the \emph{dual}. The dual will tell us three things: which
+points are support vectors, how the solution is built from them, and, most
+importantly, that the inputs appear only through dot products
+$\vect{x}_n\T\vect{x}_m$. That last fact is the door to kernels.
+
+We'll derive the dual for the hard margin, where the algebra is cleanest, and
+then see the one small change the soft margin makes.
+
+\subsection{Lagrange multipliers, one per point}
+
+\seevol{2}{Chapter~6} handled constrained problems by introducing a
+\emph{Lagrange multiplier} for each constraint. Recall the picture: at a
+constrained minimum, the objective would like to keep going downhill, and the
+active constraints push back like walls. Each multiplier measures how hard its
+wall pushes. A constraint that isn't touching the solution (inactive) pushes
+with force zero. For our problem we write each constraint as $g_n(\vect{w},
+b) = y_n(\vect{w}\T\vect{x}_n + b) - 1 \ge 0$ and give it a multiplier
+$\alpha_n \ge 0$, collected in $\bm{\alpha} = (\alpha_1, \dots,
+\alpha_N)\T$. The \emph{Lagrangian} is
+\begin{equation}\label{eq:ch05-lagrangian}
+  L(\vect{w}, b, \bm{\alpha}) = \tfrac12\norm{\vect{w}}^2
+    - \sum_{n=1}^N \alpha_n\big[\,y_n(\vect{w}\T\vect{x}_n + b) - 1\,\big].
+\end{equation}
+For this problem (convex objective, linear constraints), the conditions from
+\seevol{2}{Chapter~6}, the \emph{KKT conditions}, say that
+$(\vect{w}^\star, b^\star)$ is optimal exactly when there are multipliers
+$\alpha^\star_n \ge 0$ such that
+\begin{enumerate}[label=(\roman*)]
+  \item the gradient of $L$ with respect to $\vect{w}$ and $b$ vanishes
+        (\emph{stationarity}),
+  \item every constraint holds, $g_n \ge 0$ (\emph{feasibility}),
+  \item $\alpha^\star_n\, g_n(\vect{w}^\star, b^\star) = 0$ for every $n$
+        (\emph{complementary slackness}: a wall pushes only if touched).
+\end{enumerate}
+
+Now the strategy: we'll use stationarity to express $\vect{w}$ in terms of
+$\bm{\alpha}$, substitute back, and be left with a problem in $\bm{\alpha}$
+alone.
+
+Expanding the Lagrangian,
+\[
+  L = \tfrac12\vect{w}\T\vect{w}
+      - \sum_n \alpha_n y_n\,\vect{w}\T\vect{x}_n
+      - b\sum_n \alpha_n y_n + \sum_n \alpha_n .
+\]
+Setting the gradient with respect to $\vect{w}$ to zero (using
+$\nabla_{\vect{w}}\,\tfrac12\vect{w}\T\vect{w} = \vect{w}$ and
+$\nabla_{\vect{w}}\,\vect{w}\T\vect{x}_n = \vect{x}_n$):
+\begin{equation}\label{eq:ch05-w-expansion}
+  \vect{w} - \sum_n \alpha_n y_n \vect{x}_n = \vect{0}
+  \quad\Longrightarrow\quad
+  \vect{w} = \sum_{n=1}^N \alpha_n y_n\, \vect{x}_n .
+\end{equation}
+The derivative with respect to $b$ is
+\begin{equation}\label{eq:ch05-balance}
+  \frac{\partial L}{\partial b} = -\sum_n \alpha_n y_n = 0
+  \quad\Longrightarrow\quad
+  \sum_{n=1}^N \alpha_n y_n = 0 .
+\end{equation}
+Equation~\eqref{eq:ch05-w-expansion} is already remarkable: \emph{the optimal
+weight vector is a weighted combination of the training inputs}. And
+\eqref{eq:ch05-balance} says the total push from the positive class equals the
+total push from the negative class, a balance of forces that keeps the street
+from drifting sideways.
+
+Substitute \eqref{eq:ch05-w-expansion} into $L$. The $b$ term vanishes by
+\eqref{eq:ch05-balance}. The middle term is
+\[
+  \sum_n \alpha_n y_n\,\vect{w}\T\vect{x}_n
+  = \vect{w}\T\Big(\sum_n \alpha_n y_n \vect{x}_n\Big) = \vect{w}\T\vect{w},
+\]
+so
+\[
+  L = \tfrac12\vect{w}\T\vect{w} - \vect{w}\T\vect{w} + \sum_n\alpha_n
+    = \sum_n \alpha_n - \tfrac12\vect{w}\T\vect{w}.
+\]
+Finally, writing $\vect{w}\T\vect{w} = \big(\sum_n \alpha_n y_n
+\vect{x}_n\big)\T\big(\sum_m \alpha_m y_m \vect{x}_m\big)$ as a double sum
+gives:
+
+\begin{theorem}{The SVM dual}{ch05-dual}
+The hard-margin problem \eqref{eq:ch05-hard} has the same solution as
+\begin{equation}\label{eq:ch05-dual}
+\begin{aligned}
+  &\max_{\bm{\alpha}}\ \sum_{n=1}^N \alpha_n
+   - \frac12\sum_{n=1}^N\sum_{m=1}^N \alpha_n\alpha_m\, y_n y_m\,
+     \vect{x}_n\T\vect{x}_m \\
+  &\text{subject to}\quad \alpha_n \ge 0,\quad \sum_{n=1}^N \alpha_n y_n = 0,
+\end{aligned}
+\end{equation}
+with $\vect{w}$ recovered from \eqref{eq:ch05-w-expansion}. For the soft
+margin \eqref{eq:ch05-soft}, the dual is identical except that the
+multipliers are boxed in: $0 \le \alpha_n \le C$.
+\end{theorem}
+
+We have traded a problem in $\vect{w}$ and $b$ for a problem in
+$\bm{\alpha}$, with one unknown per training example and constraints so
+simple that specialised solvers can exploit them. But a careful reader should
+object: we set some derivatives to zero and substituted, and somehow a
+\emph{minimisation} turned into a \emph{maximisation}. Why should the answer
+be the same?
+
+\begin{whybox}{Why is maximising the dual the same as solving the original problem?}
+The argument has two halves, and both are short.
+
+\emph{The dual is a lower bound.} Take any $\bm{\alpha}$ with $\alpha_n \ge 0$
+and $\sum_n\alpha_n y_n = 0$, and any feasible $(\vect{w}, b)$, one with every
+$g_n \ge 0$. In the Lagrangian we subtract $\alpha_n g_n \ge 0$, so
+$L(\vect{w}, b, \bm{\alpha}) \le \tfrac12\norm{\vect{w}}^2$. The dual
+objective in \eqref{eq:ch05-dual}, call it $G(\bm{\alpha})$, is the
+\emph{smallest} value of $L$ over all $(\vect{w}, b)$ (that's what setting the
+gradient to zero found, since $L$ is a convex bowl in $\vect{w}$), so
+$G(\bm{\alpha}) \le L(\vect{w}, b, \bm{\alpha}) \le \tfrac12\norm{\vect{w}}^2$.
+Every dual value sits below every primal value: \seevol{2}{Chapter~6}'s
+``duality as lower bounds''.
+
+\emph{The bound is reached.} At the primal optimum, KKT hands us multipliers
+$\bm{\alpha}^\star$. By complementary slackness every term $\alpha^\star_n g_n$
+is zero, so $L(\vect{w}^\star, b^\star, \bm{\alpha}^\star) =
+\tfrac12\norm{\vect{w}^\star}^2$, and by stationarity $(\vect{w}^\star,
+b^\star)$ minimises $L(\cdot, \cdot, \bm{\alpha}^\star)$, so this value is
+$G(\bm{\alpha}^\star)$. A dual value equal to the primal optimum can't be beaten
+by any other dual value (they're all lower bounds), so $\bm{\alpha}^\star$
+maximises the dual, and the two optimal values coincide. Running the same
+inequalities backwards shows that any maximiser of the dual gives back the
+optimal $\vect{w}$ through \eqref{eq:ch05-w-expansion}.
+
+\emph{And the bias $b$?} Notice that $L$ is linear in $b$ with slope $-\sum_n
+\alpha_n y_n$. If that slope weren't zero, $L$ could be pushed to $-\infty$ by
+sliding $b$, and the lower bound would be useless. That is where the
+constraint $\sum_n\alpha_n y_n = 0$ in the dual comes from.
+\end{whybox}
+
+For the soft margin, the slack constraints $\xi_n \ge 0$ get multipliers
+$\mu_n \ge 0$ of their own, and the Lagrangian gains the terms $C\sum_n\xi_n +
+\sum_n \alpha_n\xi_n - \sum_n\mu_n\xi_n$. Setting $\partial L/\partial \xi_n
+= C - \alpha_n - \mu_n = 0$ makes all the $\xi$ terms cancel, leaving exactly
+the hard-margin dual, and $\mu_n = C - \alpha_n \ge 0$ forces $\alpha_n \le
+C$. That is the whole difference: a cap on how hard any single point can push.
+
+\subsection{Reading the solution}
+
+Complementary slackness, $\alpha_n\big[y_n f(\vect{x}_n) - 1\big] = 0$, says
+that for each point either $\alpha_n = 0$ or the point sits exactly on the edge
+of the street. Points strictly outside the street have $\alpha_n = 0$ and
+drop out of \eqref{eq:ch05-w-expansion} entirely. The support vectors are
+precisely the points with $\alpha_n > 0$. For the soft margin, the same
+reasoning applied to both sets of multipliers sorts the points into three
+groups, which Figure~\ref{fig:ch05-kkt} shows side by side with the dual
+variables:
+\begin{itemize}
+  \item safely outside the street ($z_n > 1$): $\alpha_n = 0$;
+  \item exactly on an edge ($z_n = 1$): $0 \le \alpha_n \le C$, usually strictly between;
+  \item inside the street or on the wrong side ($z_n < 1$): $\alpha_n = C$, the
+        maximum push.
+\end{itemize}
+(The last one follows because $z_n < 1$ needs $\xi_n > 0$, so $\mu_n\xi_n = 0$
+forces $\mu_n = 0$, and then $\alpha_n = C - \mu_n = C$.)
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_kkt.pdf}
+  \caption{The dual variables mirror the geometry. (a) A soft-margin SVM with
+  $C = 1$ on synthetic overlapping data (blue: $y = -1$, coral: $y = +1$).
+  Rings mark the support vectors: purple on an edge of the street, gold
+  inside it, black on the wrong side. (b) Each point's $\alpha_n$ plotted
+  against its margin $z_n$. Notice the three regimes: $\alpha_n = C$ for every
+  point with $z_n < 1$, a few values strictly between $0$ and $C$ exactly at
+  $z_n = 1$, and $\alpha_n = 0$ for the 46 points beyond the street, which
+  could be deleted without changing the fit.}
+  \label{fig:ch05-kkt}
+\end{widefigure}
+
+To make predictions we substitute \eqref{eq:ch05-w-expansion} into the score:
+\begin{equation}\label{eq:ch05-dual-predict}
+  f(\vect{x}) = \sum_{n \in \mathcal{S}} \alpha_n y_n\, \vect{x}_n\T\vect{x} + b,
+\end{equation}
+where $\mathcal{S}$ is the set of support vectors. For $b$, take any support
+vector $s$ that lies exactly on an edge, where $y_s f(\vect{x}_s) = 1$;
+multiplying by $y_s$ and using $y_s^2 = 1$ gives $f(\vect{x}_s) = y_s$, so
+$b = y_s - \sum_{n} \alpha_n y_n \vect{x}_n\T\vect{x}_s$. (In practice we average
+this over all such $s$ to dampen rounding errors.)
+
+\begin{example}{The four points, seen from the dual}{ch05-four-dual}
+Return to Example~\ref{ex:ch05-four-points}: $A = (0,0)$ and $B = (2,0)$ with
+$y = -1$; $C = (1,2)$ and $D = (3,3)$ with $y = +1$. We found $\vect{w} =
+(0, 1)$, $b = -1$, with $D$ outside the street, so $\alpha_D = 0$.
+Equation~\eqref{eq:ch05-w-expansion} then reads
+\[
+  (0, 1) = -\alpha_A(0, 0) - \alpha_B(2, 0) + \alpha_C(1, 2)
+         = (\alpha_C - 2\alpha_B,\ 2\alpha_C).
+\]
+The second coordinate gives $\alpha_C = \tfrac12$, the first gives $\alpha_B =
+\tfrac14$, and the balance condition \eqref{eq:ch05-balance}, $-\alpha_A -
+\alpha_B + \alpha_C = 0$, gives $\alpha_A = \tfrac14$. All three are
+non-negative, so all the KKT conditions hold, which certifies a second time
+that our guessed street is optimal. The dual objective is $\sum_n\alpha_n -
+\tfrac12\norm{\vect{w}}^2 = 1 - \tfrac12 = \tfrac12$, exactly the primal
+objective $\tfrac12\norm{\vect{w}}^2$.
+
+Notice that $C$, the point opposite the gap, pushes twice as hard as either
+of $A$ and $B$: it alone holds up its side of the street, while the
+negatives share the load. Predicting at $\vect{x} = (2, 1.5)$ with
+\eqref{eq:ch05-dual-predict} needs only dot products with the support vectors:
+$\vect{x}_A\T\vect{x} = 0$, $\vect{x}_B\T\vect{x} = 4$, $\vect{x}_C\T\vect{x} =
+5$, so $f = -\tfrac14 \cdot 0 - \tfrac14 \cdot 4 + \tfrac12 \cdot 5 - 1 = 0.5$,
+the same score as before.
+\end{example}
+
+Now look back at the dual \eqref{eq:ch05-dual} and the prediction
+\eqref{eq:ch05-dual-predict}, and ask where the input vectors appear. Not on
+their own, not coordinate by coordinate: only inside dot products,
+$\vect{x}_n\T\vect{x}_m$ during training and $\vect{x}_n\T\vect{x}$ during
+prediction. The SVM never needs to know the inputs themselves, only how they
+line up with each other. The table of all pairwise dot products,
+$\mat{G} = \mat{X}\mat{X}\T \in \R^{N \times N}$ with $G_{nm} =
+\vect{x}_n\T\vect{x}_m$, is called the \emph{Gram matrix}, and it is all the
+training algorithm ever sees.\sidenote{The dual has $N$ unknowns, one per
+example, whatever the dimension $D$. The primal has $D + 1$. That will matter
+enormously when $D$ becomes huge or infinite.}
+
+\begin{keyidea}
+In the dual, the SVM sees the data only through the dot products
+$\vect{x}_n\T\vect{x}_m$, and its solution is $\vect{w} = \sum_n \alpha_n y_n
+\vect{x}_n$, built from the few support vectors with $\alpha_n > 0$.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{The kernel trick}\label{sec:ch05-kernels}
+
+\subsection{Dot products of lifted points, without lifting}
+
+Let's return to the opening puzzle armed with the dual. Suppose we lift every
+input with a feature map $\bm{\phi}: \R^D \to \R^M$, as with the basis
+functions of Chapter~\ref{ch:02}, and run the SVM on the lifted points
+$\bm{\phi}(\vect{x}_n)$. Nothing in the last section cared what the inputs
+were, so the dual and the prediction simply become
+\begin{gather*}
+  \max_{\bm{\alpha}}\ \sum_n \alpha_n - \tfrac12\sum_{n,m}\alpha_n\alpha_m y_n y_m\,
+     \bm{\phi}(\vect{x}_n)\T\bm{\phi}(\vect{x}_m), \\
+  f(\vect{x}) = \sum_n \alpha_n y_n\, \bm{\phi}(\vect{x}_n)\T\bm{\phi}(\vect{x}) + b .
+\end{gather*}
+Everything depends on the lifted points only through
+$\bm{\phi}(\vect{x})\T\bm{\phi}(\vect{z})$. So here's the question that makes
+the chapter: can we compute that number \emph{without computing
+$\bm{\phi}$}?
+
+Try a concrete lift in two dimensions. Take every product of two
+coordinates, with a $\sqrt2$ on the cross term (you'll see why in a second):
+\[
+  \bm{\phi}(\vect{x}) = \big(x_1^2,\ \sqrt2\,x_1x_2,\ x_2^2\big)\T \in \R^3 .
+\]
+Compute the dot product of two lifted points $\vect{x}$ and $\vect{z}$:
+\[
+  \bm{\phi}(\vect{x})\T\bm{\phi}(\vect{z})
+  = x_1^2z_1^2 + 2\,x_1x_2z_1z_2 + x_2^2z_2^2
+  = (x_1z_1 + x_2z_2)^2
+  = (\vect{x}\T\vect{z})^2 ,
+\]
+where the middle step recognises the expansion $(a + c)^2 = a^2 + 2ac + c^2$
+with $a = x_1z_1$ and $c = x_2z_2$. (That's why the $\sqrt2$ was there: it
+turns the $2$ in the cross term into a perfect square.) The dot product in the
+lifted space is just the ordinary dot product, squared. For instance, with
+$\vect{x} = (1, 2)$ and $\vect{z} = (3, 1)$, we have $\vect{x}\T\vect{z} = 5$, so
+$(\vect{x}\T\vect{z})^2 = 25$; and the long way, $\bm{\phi}(\vect{x}) = (1,
+2\sqrt2, 4)$ and $\bm{\phi}(\vect{z}) = (9, 3\sqrt2, 1)$, gives $9 + 12 + 4 =
+25$. Same number, without ever building the lifted vectors.
+
+Since $x_1^2 + x_2^2$ is a linear combination of the lifted coordinates, a
+linear SVM in this lifted space can draw the circle of
+Figure~\ref{fig:ch05-lift}. And it can do so while only ever computing
+$(\vect{x}_n\T\vect{x}_m)^2$.
+
+\begin{definition}{Kernel}{ch05-kernel}
+A \emph{kernel} is a function $k: \R^D \times \R^D \to \R$ for which there
+exists a feature map $\bm{\phi}$ into some space with a dot product such that
+\begin{equation}\label{eq:ch05-kernel}
+  k(\vect{x}, \vect{z}) = \bm{\phi}(\vect{x})\T\bm{\phi}(\vect{z})
+  \quad\text{for all } \vect{x}, \vect{z} .
+\end{equation}
+For inputs $\vect{x}_1, \dots, \vect{x}_N$, the \emph{kernel matrix} (or Gram
+matrix) is $\mat{K} \in \R^{N\times N}$ with $K_{nm} = k(\vect{x}_n,
+\vect{x}_m)$.
+\end{definition}
+
+The \emph{kernel trick} is the move of taking any algorithm that touches the
+data only through dot products and replacing every $\vect{x}_n\T\vect{x}_m$
+with $k(\vect{x}_n, \vect{x}_m)$. The kernel SVM is then
+\begin{equation}\label{eq:ch05-kernel-svm}
+  f(\vect{x}) = \sum_{n \in \mathcal{S}} \alpha_n y_n\, k(\vect{x}_n, \vect{x}) + b,
+\end{equation}
+with the $\alpha_n$ found from the dual with $K_{nm}$ in place of
+$\vect{x}_n\T\vect{x}_m$. It is a linear classifier in the lifted space, and
+generally a curved one in the original space.
+
+\begin{example}{How much the trick saves}{ch05-poly-count}
+The \emph{polynomial kernel} $k(\vect{x}, \vect{z}) = (\vect{x}\T\vect{z} +
+1)^d$ generalises our example. Expanding it with the multinomial theorem
+produces every monomial (product of coordinates) of degree up to $d$, each
+with a positive coefficient, so it is the dot product of feature vectors
+containing all those monomials (suitably scaled). How many are there? A
+monomial of degree at most $d$ in $D$ variables is a choice of exponents
+$e_1, \dots, e_D \ge 0$ with $e_1 + \dots + e_D \le d$. Add a ``slack''
+exponent $e_0 = d - \sum_i e_i \ge 0$ and we're counting ways to write $d$ as a
+sum of $D + 1$ non-negative integers, which the stars-and-bars argument counts
+as $\binom{D + d}{d}$.
+
+For the $28 \times 28$ images of the opening, $D = 784$. With $d = 3$:
+\[
+  \binom{787}{3} = \frac{787 \cdot 786 \cdot 785}{6} = 80{,}931{,}145
+\]
+features, and with $d = 5$ about $2.5 \times 10^{12}$. Computing the kernel
+instead takes one dot product of $784$ terms, an addition, and raising to the
+power $d$: under two thousand arithmetic operations, whatever $d$ is.
+\end{example}
+
+\subsection{Which functions are kernels?}
+
+The trick lets us skip $\bm{\phi}$. It also lets us start from the other end:
+just write down a function $k(\vect{x}, \vect{z})$ that measures similarity
+and use it. But a function chosen freely might not correspond to any feature
+map, and then the SVM's dual could lose its bowl shape and the whole theory
+would collapse. We need a test.
+
+\begin{whybox}{If we never compute $\bm{\phi}$, how do we know a feature space exists at all?}
+There is a clean test that only looks at kernel matrices. A symmetric function
+$k$ is a kernel if and only if every kernel matrix it produces, on any finite
+set of points, is \emph{positive semidefinite} (PSD):
+$\vect{v}\T\mat{K}\vect{v} \ge 0$ for all $\vect{v} \in \R^N$
+(\seevol{1}{Chapter~5}).
+
+\emph{Kernels pass the test.} If $K_{nm} = \bm{\phi}(\vect{x}_n)\T
+\bm{\phi}(\vect{x}_m)$, then
+\[
+  \vect{v}\T\mat{K}\vect{v} = \sum_{n,m} v_n v_m\, \bm{\phi}(\vect{x}_n)\T\bm{\phi}(\vect{x}_m)
+  = \Big\lVert \sum_n v_n \bm{\phi}(\vect{x}_n) \Big\rVert^2 \ge 0 ,
+\]
+because the double sum is the dot product of the vector $\sum_n v_n
+\bm{\phi}(\vect{x}_n)$ with itself.
+
+\emph{Passing the test is enough.} On a finite set of points this is the
+spectral theorem in action. A symmetric PSD matrix factors as $\mat{K} =
+\mat{U}\mat{\Lambda}\mat{U}\T$ with orthonormal eigenvectors in $\mat{U}$ and
+eigenvalues $\lambda_i \ge 0$ on the diagonal of $\mat{\Lambda}$. Give point
+$n$ the feature vector $\bm{\psi}_n$ equal to row $n$ of
+$\mat{U}\mat{\Lambda}^{1/2}$ (the square root exists because no $\lambda_i$ is
+negative). Then $\bm{\psi}_n\T\bm{\psi}_m = (\mat{U}\mat{\Lambda}\mat{U}\T)_{nm}
+= K_{nm}$: we have built a feature map that reproduces the kernel. For
+\emph{all} inputs at once, not just a finite set, the corresponding result is
+Mercer's theorem (James Mercer, 1909), which builds $\bm{\phi}$ from the
+eigenfunctions of $k$ in the same spirit.
+
+So ``valid kernel'' and ``always gives PSD matrices'' are the same thing. The
+PSD property is also exactly what keeps the dual a concave bowl with a
+well-defined top, since its quadratic term is $-\tfrac12\bm{\alpha}\T
+(\vect{y}\vect{y}\T \odot \mat{K})\bm{\alpha}$, where $\odot$ is the entrywise
+product, and that matrix inherits PSD-ness from $\mat{K}$ (it equals
+$\diag(\vect{y})\,\mat{K}\,\diag(\vect{y})$).
+\end{whybox}
+
+In practice, nobody checks PSD-ness from scratch. Valid kernels can be
+combined into new valid kernels: sums of kernels, positive multiples, products
+of kernels, and $g(\vect{x})\,k(\vect{x}, \vect{z})\,g(\vect{z})$ for any
+function $g$ are all kernels (Exercise~\ref{exr:ch05-valid} proves some of
+these). And functions that look like similarities can fail: the squared
+distance $\norm{\vect{x} - \vect{z}}^2$ is \emph{not} a kernel, as the same
+exercise shows.
+
+\subsection{The Gaussian kernel: infinitely many features}
+
+The most popular kernel of all is the \emph{radial basis function} (RBF) or
+\emph{Gaussian} kernel,
+\begin{equation}\label{eq:ch05-rbf}
+  k(\vect{x}, \vect{z}) = \exp\!\Big(-\frac{\norm{\vect{x} - \vect{z}}^2}{2\ell^2}\Big),
+\end{equation}
+with a \emph{lengthscale} $\ell > 0$.\sidenote{Libraries often write
+$\exp(-\gamma\norm{\vect{x} - \vect{z}}^2)$ instead, so $\gamma =
+1/(2\ell^2)$. Large $\gamma$ means short $\ell$.} It is $1$ when $\vect{x} =
+\vect{z}$ and decays towards $0$ as they move apart, with $\ell$ setting how far
+``apart'' is. It reads naturally as a similarity score.
+
+What feature map produces it? Let's work it out in one dimension with $\ell =
+1$. Expand the square, $(x - z)^2 = x^2 - 2xz + z^2$, and split the exponential
+into three factors:
+\[
+  e^{-(x - z)^2/2} = e^{-x^2/2}\; e^{xz}\; e^{-z^2/2} .
+\]
+Now expand the middle factor with the Taylor series of the exponential,
+$e^{u} = \sum_{j=0}^{\infty} u^j/j!$, with $u = xz$:
+\[
+  e^{-(x - z)^2/2} = \sum_{j=0}^{\infty} e^{-x^2/2}\,\frac{x^j}{\sqrt{j!}}\;\cdot\;
+     e^{-z^2/2}\,\frac{z^j}{\sqrt{j!}} ,
+\]
+where we split each $1/j!$ into two factors of $1/\sqrt{j!}$, one for $x$ and
+one for $z$. That is a dot product of two \emph{infinitely long} vectors,
+$\bm{\phi}(x) = (\phi_0(x), \phi_1(x), \phi_2(x), \dots)$ with
+\[
+  \phi_j(x) = e^{-x^2/2}\,\frac{x^j}{\sqrt{j!}} .
+\]
+\marginfig{ch05_rbf_features.pdf}{The first six features $\phi_j(x) =
+e^{-x^2/2}x^j/\sqrt{j!}$, $j = 0, \dots, 5$, of the one-dimensional Gaussian
+kernel. Summing 30 of their products reproduces $k(0.7, -1.1) = 0.1979$ to
+machine precision.}%
+The margin figure shows the first few. The Gaussian kernel is the dot product
+in an infinite-dimensional feature space, a lift no computer could ever
+perform, and yet each kernel value costs one subtraction, one square and one
+exponential. This is the promise Chapter~\ref{ch:02} made: infinitely many
+basis functions, never computed.
+
+The kernel SVM \eqref{eq:ch05-kernel-svm} with the Gaussian kernel has a
+pleasantly concrete reading. The score $f(\vect{x}) = \sum_n \alpha_n y_n
+\exp(-\norm{\vect{x}_n - \vect{x}}^2/2\ell^2) + b$ is a sum of Gaussian bumps,
+one centred on each support vector, pointing up for positive support vectors
+and down for negative ones, with heights $\alpha_n$. It's the bump basis of
+Chapter~\ref{ch:02}, except that the bumps are placed on the data, not on a
+grid, and the SVM chooses which to keep.
+
+\begin{intuition}
+A kernel machine is a weighted vote of similar examples. To classify a new
+point, each support vector looks at it and asks ``how similar are you to
+me?''. That similarity, $k(\vect{x}_n, \vect{x})$, is multiplied by the
+support vector's vote $y_n$ and its influence $\alpha_n$, and the votes are
+added up. Points far from every support vector get a score near $b$; points
+near a cluster of positive support vectors get a large positive score. It is
+a close cousin of the nearest-neighbour classifier of Chapter~\ref{ch:01}, but
+with soft, distance-weighted votes from a learned, sparse set of examples.
+\end{intuition}
+
+The lengthscale controls the reach of each vote, and with it the complexity of
+the boundary. Figure~\ref{fig:ch05-rbf-width} fits an RBF-kernel SVM to the
+classic ``two moons'' pattern. With a tiny lengthscale, each bump is a narrow
+spike: the boundary wraps tightly around individual points, nearly every point
+becomes a support vector, and the fit is memorisation. With a huge lengthscale,
+the bumps are so broad that their sum is nearly linear across the data, and
+the moons' curves can't be followed. In between, the boundary traces the
+moons. Both $\ell$ and $C$ are regularisation knobs, to be chosen by
+cross-validation.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_rbf_width.pdf}
+  \caption{An RBF-kernel SVM ($C = 10$) on 100 synthetic ``two moons''
+  points, for three lengthscales. Solid line: boundary; dashed: edges of the
+  street; rings: support vectors. Test errors are measured on 2{,}000 fresh
+  points from the same distribution. Notice the overfit-to-underfit
+  progression from left to right, the same story as polynomial degree in
+  Chapter~\ref{ch:03}: the narrow kernel makes almost every point a support
+  vector and draws islands around them; the wide one is nearly a straight
+  line.}
+  \label{fig:ch05-rbf-width}
+\end{widefigure}
+
+\begin{inpractice}
+\emph{Scale your features.} The RBF kernel measures Euclidean distance, so a
+feature measured in metres and another in millimetres get wildly different
+say. Standardise each feature (zero mean, unit variance) first, as
+Chapter~\ref{ch:02} recommended for gradient methods. \emph{Search $C$ and
+$\ell$ together} on a logarithmic grid with cross-validation; they interact.
+\emph{Know the costs.} Training works with the $N \times N$ kernel matrix, and
+the widely used solvers, such as John Platt's SMO algorithm (1998) inside the
+LIBSVM library of Chih-Chung Chang and Chih-Jen Lin, which scikit-learn's
+\texttt{SVC} wraps, typically take time somewhere between quadratic and cubic
+in $N$. That is fine for thousands or tens of thousands of examples, and
+painful for millions. \emph{Kernels need not take vectors.} Anything you can
+compare with a valid kernel can be classified: there are kernels on strings
+(used for text and protein sequences), on sets, and on graphs.
+\end{inpractice}
+
+\subsection{Kernelising anything: ridge regression}
+
+The SVM is not the only algorithm that can be kernelised. Any method whose
+solution can be written in terms of dot products qualifies, and ridge
+regression, from Chapters~\ref{ch:02} and~\ref{ch:03}, is the cleanest
+example. It will also lead us straight to Gaussian processes.
+
+Ridge regression with features $\bm{\phi}$ minimises $\norm{\vect{y} -
+\mat{\Phi}\vect{w}}^2 + \lambda\norm{\vect{w}}^2$, where $\mat{\Phi} \in
+\R^{N \times M}$ has rows $\bm{\phi}(\vect{x}_n)\T$, and its solution satisfies
+$(\mat{\Phi}\T\mat{\Phi} + \lambda\mat{I})\vect{w} = \mat{\Phi}\T\vect{y}$
+(the normal equations of Chapter~\ref{ch:02} with $\lambda\mat{I}$ added). That's an $M
+\times M$ system, useless if $M$ is infinite. Here's the rearrangement. Move
+the $\mat{\Phi}\T\mat{\Phi}\vect{w}$ term to the right:
+\[
+  \lambda\vect{w} = \mat{\Phi}\T(\vect{y} - \mat{\Phi}\vect{w})
+  \quad\Longrightarrow\quad
+  \vect{w} = \mat{\Phi}\T\vect{a},
+  \quad\text{where } \vect{a} = \tfrac1\lambda(\vect{y} - \mat{\Phi}\vect{w}) \in \R^N .
+\]
+So $\vect{w} = \sum_n a_n\bm{\phi}(\vect{x}_n)$ is again a combination of the
+training points, just as \eqref{eq:ch05-w-expansion} was for the SVM. To find
+$\vect{a}$, substitute $\vect{w} = \mat{\Phi}\T\vect{a}$ into its own
+definition: $\lambda\vect{a} = \vect{y} - \mat{\Phi}\mat{\Phi}\T\vect{a}$. The
+matrix $\mat{\Phi}\mat{\Phi}\T$ has entries $\bm{\phi}(\vect{x}_n)\T
+\bm{\phi}(\vect{x}_m) = k(\vect{x}_n, \vect{x}_m)$; it is the kernel matrix
+$\mat{K}$. Therefore
+\begin{equation}\label{eq:ch05-krr}
+\begin{aligned}
+  \vect{a} &= (\mat{K} + \lambda\mat{I})^{-1}\vect{y}, \\
+  f(\vect{x}) &= \bm{\phi}(\vect{x})\T\vect{w} = \sum_{n=1}^N a_n\, k(\vect{x}_n, \vect{x})
+  = \vect{k}(\vect{x})\T(\mat{K} + \lambda\mat{I})^{-1}\vect{y},
+\end{aligned}
+\end{equation}
+where $\vect{k}(\vect{x}) \in \R^N$ collects the kernel values $k(\vect{x}_n,
+\vect{x})$ between the new point and each training point. This is
+\emph{kernel ridge regression}: an $N \times N$ system instead of an $M \times
+M$ one, and only kernel evaluations anywhere. Unlike the SVM, it is not sparse:
+every $a_n$ is typically nonzero, because the squared loss, like the logistic
+loss, never goes flat.
+
+Why did both methods produce weights of the form ``combination of training
+points''? There's a one-paragraph argument that works for any loss. Split any
+candidate $\vect{w}$ into a part $\vect{w}_\parallel$ in the span of the
+training features $\bm{\phi}(\vect{x}_1), \dots, \bm{\phi}(\vect{x}_N)$ and a
+part $\vect{w}_\perp$ perpendicular to all of them. The perpendicular part has
+no effect on any training prediction, since $\bm{\phi}(\vect{x}_n)\T
+\vect{w}_\perp = 0$, so it can't improve the loss; but it adds
+$\norm{\vect{w}_\perp}^2$ to the penalty (by Pythagoras, $\norm{\vect{w}}^2 =
+\norm{\vect{w}_\parallel}^2 + \norm{\vect{w}_\perp}^2$). So the optimum has
+$\vect{w}_\perp = \vect{0}$. This is the \emph{representer theorem}, and it is
+why ``loss plus ridge penalty'' and ``kernel'' go together so well.
+
+\begin{history}{Vapnik, a few colleagues, and the kernel era (1960s--2000s)}
+The maximum-margin hyperplane began in Moscow. In the 1960s, Vladimir Vapnik,
+working with Alexey Chervonenkis and others at the Institute of Control
+Sciences, developed the ``generalized portrait'' method, which found the
+separating hyperplane farthest from the data. The idea of treating a kernel
+as a dot product in a feature space appeared at the same institute, in work on
+``potential functions'' by Aizerman, Braverman and Rozonoer (1964), resting on
+mathematics Mercer had published in 1909. Vapnik and Chervonenkis also built
+the theory of generalisation that Chapter~\ref{ch:08} will meet as VC
+dimension.
+
+In the early 1990s Vapnik moved to AT\&T Bell Laboratories in New Jersey,
+where Bernhard Boser, Isabelle Guyon and Vapnik combined the two old ideas,
+maximum margin plus kernels, in a 1992 paper; Corinna Cortes and Vapnik added
+the soft margin in 1995 under the name ``support-vector networks'', testing it
+on handwritten digits. What followed was a decade in which kernel methods,
+with their convex training problems, unique solutions and strong theory, were
+the method to beat on everything from text categorisation to bioinformatics,
+and many researchers regarded neural networks as finicky and old-fashioned. That
+verdict was reversed around 2012, a story for \seevol{6}{Chapter~3}.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Gaussian processes: distributions over functions}\label{sec:ch05-gp}
+
+An SVM gives a boundary and nothing more: no probabilities, and no sense of
+where it's guessing. In Chapter~\ref{ch:02} we met a model that knew what it
+didn't know, Bayesian linear regression, whose error bars widened away from the
+data. But it had a fixed, finite set of basis functions that we had to choose.
+Can we have Bayesian error bars \emph{and} infinitely many basis functions?
+The kernel trick says yes, and the result is the \emph{Gaussian process}.
+It's the workhorse wherever each data point is expensive and knowing the
+uncertainty matters: tuning the hyperparameters of large models, designing
+experiments, mapping ore deposits, calibrating climate simulators.
+
+\subsection{From random weights to random functions}
+
+Start from Chapter~\ref{ch:02}. The model is $f(\vect{x}) =
+\vect{w}\T\bm{\phi}(\vect{x})$, and the prior on the weights is
+$\vect{w} \sim \mathcal{N}(\vect{0}, \tau^2\mat{I})$. Because the weights are
+random, so is the whole function $f$. Let's ask what the prior says about the
+function's values at some inputs $\vect{x}_1, \dots, \vect{x}_N$. Stack them in
+a vector $\vect{f} = (f(\vect{x}_1), \dots, f(\vect{x}_N))\T = \mat{\Phi}\vect{w}$.
+This is a linear map applied to a Gaussian vector, so it is Gaussian
+(\seevol{3}{Chapter~4}), with mean $\mat{\Phi}\,\E[\vect{w}] = \vect{0}$ and
+covariance (by the rule $\Cov(\mat{A}\vect{w}) = \mat{A}\Cov(\vect{w})\mat{A}\T$)
+\[
+  \Cov(\vect{f}) = \mat{\Phi}\,(\tau^2\mat{I})\,\mat{\Phi}\T = \tau^2\mat{\Phi}\mat{\Phi}\T,
+\]
+whose entry $(n, m)$ is $\tau^2\,\bm{\phi}(\vect{x}_n)\T\bm{\phi}(\vect{x}_m)$.
+That entry is a kernel. The weights have disappeared: the function values at any
+inputs are jointly Gaussian, with covariance given by the kernel $k(\vect{x},
+\vect{x}') = \tau^2\bm{\phi}(\vect{x})\T\bm{\phi}(\vect{x}')$. So why not skip
+the weights entirely, and write down the kernel directly? Choose the Gaussian
+kernel, and we have a prior over functions built from infinitely many basis
+functions, specified by one formula.
+
+\begin{definition}{Gaussian process}{ch05-gp}
+A random function $f$ is a \emph{Gaussian process} with mean function
+$m(\vect{x})$ and covariance function (kernel) $k(\vect{x}, \vect{x}')$,
+written $f \sim \mathcal{GP}(m, k)$, if for every finite set of inputs
+$\vect{x}_1, \dots, \vect{x}_N$ the vector of values is Gaussian,
+\begin{equation}\label{eq:ch05-gp}
+  \big(f(\vect{x}_1), \dots, f(\vect{x}_N)\big)\T \sim \mathcal{N}(\vect{m}, \mat{K}),
+\end{equation}
+with mean vector entries $m_n = m(\vect{x}_n)$ and covariance entries $K_{nm} =
+k(\vect{x}_n, \vect{x}_m)$.
+We'll use $m \equiv 0$ and the Gaussian kernel with an amplitude,
+$k(\vect{x}, \vect{x}') = \tau^2\exp\!\big(-\norm{\vect{x} - \vect{x}'}^2/2\ell^2\big)$.
+\end{definition}
+
+This definition quietly avoids a scary object, a Gaussian distribution over
+infinitely many numbers $f(\vect{x})$, one for every possible input. We never
+need it: every calculation involves only the finitely many inputs we actually
+care about, the training points and the test points. The definition is safe
+because the finite pieces fit together consistently. To get the distribution
+of fewer values from more, you marginalise, and marginalising a Gaussian just
+deletes the corresponding rows and columns of $\vect{m}$ and $\mat{K}$
+(\seevol{3}{Chapter~4}), which is exactly what you'd get by applying
+\eqref{eq:ch05-gp} to the smaller set directly.
+
+\begin{intuition}
+A function is just a very long vector, one entry per input. Lay a fine grid of
+200 inputs along the $x$-axis, and the function's values there form a vector
+in $\R^{200}$. A Gaussian process is an ordinary multivariate Gaussian over
+that vector, whose covariance matrix says how strongly each pair of entries
+moves together. The Gaussian kernel makes neighbouring entries move almost in
+lockstep and distant ones independently, so every draw is a smooth curve. Make
+the grid finer and nothing changes in spirit.
+\end{intuition}
+
+Figure~\ref{fig:ch05-gp-prior} shows this. Panel (a) is the covariance matrix
+on a grid: a bright diagonal band of width about $\ell$, where values are
+strongly correlated, fading to zero away from it. Panels (b) and (c) show
+functions drawn from the prior with two lengthscales.\sidenote{To draw
+$\vect{f} \sim \mathcal{N}(\vect{0}, \mat{K})$: factor $\mat{K} =
+\mat{L}\mat{L}\T$ (e.g.\ Cholesky), draw $\vect{u} \sim \mathcal{N}(\vect{0},
+\mat{I})$, set $\vect{f} = \mat{L}\vect{u}$. Then $\Cov(\vect{f}) =
+\mat{L}\mat{I}\mat{L}\T = \mat{K}$.} The lengthscale is literally the typical
+distance over which the function changes its mind; $\tau$ sets its typical
+height, with about 95\% of values within $\pm 2\tau$.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_gp_prior.pdf}
+  \caption{A Gaussian process prior with the Gaussian kernel, $\tau = 1$.
+  (a) The covariance $k(x, x')$ for $x, x' \in [-3, 3]$ with $\ell = 1$:
+  nearby inputs are strongly correlated, distant ones essentially
+  independent. (b) Five functions drawn from the prior with $\ell = 1$, each
+  sampled as a 121-dimensional Gaussian vector on a grid and drawn as a curve.
+  (c) The same with $\ell = 0.3$. Notice that the lengthscale sets how quickly
+  the functions wiggle, while their typical height is the same in both.}
+  \label{fig:ch05-gp-prior}
+\end{widefigure}
+
+\subsection{Conditioning on data}
+
+Now the data. We observe $y_n = f(\vect{x}_n) + \varepsilon_n$ with independent
+noise $\varepsilon_n \sim \mathcal{N}(0, \sigma^2)$, exactly the noise model of
+Chapter~\ref{ch:02}, and we want to predict $f_\star = f(\vect{x}_\star)$ at a
+new input. The strategy is short: write down the joint Gaussian of everything
+we know and want, then condition.
+
+Under the prior, $\vect{f}$ (at the training inputs) and $f_\star$ are jointly
+Gaussian with kernel covariances. The observations add independent noise, so
+$\vect{y} = \vect{f} + \bm{\varepsilon}$ has covariance $\mat{K} +
+\sigma^2\mat{I}$ (covariances of independent Gaussians add), while its
+covariance with $f_\star$ is unaffected by the noise:
+$\Cov(y_n, f_\star) = k(\vect{x}_n, \vect{x}_\star)$. Writing $\vect{k}_\star
+\in \R^N$ for the vector of these, the joint distribution is
+\[
+  \begin{pmatrix} \vect{y} \\ f_\star \end{pmatrix}
+  \sim \mathcal{N}\!\left(\vect{0},\
+  \begin{pmatrix} \mat{K} + \sigma^2\mat{I} & \vect{k}_\star \\
+                  \vect{k}_\star\T & k(\vect{x}_\star, \vect{x}_\star)\end{pmatrix}\right).
+\]
+\seevol{3}{Chapter~4} derived the conditional of a jointly Gaussian pair: if
+$(\vect{a}, \vect{b})$ has zero mean and covariance blocks $\mat{A}$
+(for $\vect{a}$), $\mat{B}$ (for $\vect{b}$) and $\mat{C}$ (between them), then
+$\vect{b} \given \vect{a} \sim \mathcal{N}(\mat{C}\T\mat{A}^{-1}\vect{a},\
+\mat{B} - \mat{C}\T\mat{A}^{-1}\mat{C})$. Matching $\vect{a} = \vect{y}$,
+$\vect{b} = f_\star$, $\mat{A} = \mat{K} + \sigma^2\mat{I}$, $\mat{C} =
+\vect{k}_\star$ and $\mat{B} = k(\vect{x}_\star, \vect{x}_\star)$:
+
+\begin{theorem}{Gaussian process regression}{ch05-gp-post}
+With prior $f \sim \mathcal{GP}(0, k)$ and Gaussian noise of variance
+$\sigma^2$, the posterior at a test input $\vect{x}_\star$ is
+$f_\star \given \vect{y} \sim \mathcal{N}(\mu_\star, s_\star^2)$ with
+\begin{equation}\label{eq:ch05-gp-mean}
+\begin{aligned}
+  \mu_\star &= \vect{k}_\star\T(\mat{K} + \sigma^2\mat{I})^{-1}\vect{y}, \\
+  s_\star^2 &= k(\vect{x}_\star, \vect{x}_\star)
+     - \vect{k}_\star\T(\mat{K} + \sigma^2\mat{I})^{-1}\vect{k}_\star .
+\end{aligned}
+\end{equation}
+For a new noisy \emph{observation} $y_\star$, add $\sigma^2$ to the variance.
+\end{theorem}
+
+Look at the mean: it is exactly kernel ridge regression \eqref{eq:ch05-krr}
+with $\lambda = \sigma^2$. The Bayesian and the regulariser agree again, as
+they did in Chapter~\ref{ch:02}, and the mean is again a sum of bumps,
+$\mu_\star = \sum_n a_n k(\vect{x}_n, \vect{x}_\star)$ with $\vect{a} = (\mat{K}
++ \sigma^2\mat{I})^{-1}\vect{y}$. What the GP adds is the variance. It starts
+from the prior variance $k(\vect{x}_\star, \vect{x}_\star) = \tau^2$ and
+subtracts a non-negative amount (the matrix $(\mat{K} + \sigma^2\mat{I})^{-1}$
+is positive definite), the part of our uncertainty that the data explain away.
+When $\vect{x}_\star$ is far from every training input, $\vect{k}_\star
+\approx \vect{0}$, nothing is subtracted, and we're back to the prior: mean
+$0$, variance $\tau^2$.\sidenote{Curiously, $s_\star^2$ doesn't involve
+$\vect{y}$ at all. How uncertain we are depends on \emph{where} we've looked,
+not on what we saw.}
+
+\begin{example}{A Gaussian process through two points}{ch05-gp-two}
+Take $\tau = 1$, $\ell = 1$, noise $\sigma^2 = 0.1$, and two observations:
+$y = 1$ at $x = 0$ and $y = 2$ at $x = 1$.
+
+\emph{The matrices.} $k(0, 1) = e^{-1/2} \approx 0.6065$, so
+\[
+  \mat{K} + \sigma^2\mat{I} = \begin{pmatrix} 1.1 & 0.6065 \\ 0.6065 & 1.1 \end{pmatrix},
+  \qquad \det = 1.1^2 - 0.6065^2 \approx 0.8421 .
+\]
+Using the $2 \times 2$ inverse $\begin{psmallmatrix} p & q \\ q & p
+\end{psmallmatrix}^{-1} = \frac{1}{p^2 - q^2}\begin{psmallmatrix} p & -q \\ -q &
+p \end{psmallmatrix}$, the bump weights are
+\begin{align*}
+  \vect{a} &= \frac{1}{0.8421}\begin{pmatrix} 1.1 \cdot 1 - 0.6065 \cdot 2 \\
+     -0.6065 \cdot 1 + 1.1 \cdot 2 \end{pmatrix} \\
+  &= \frac{1}{0.8421}\begin{pmatrix} -0.1131 \\ 1.5935 \end{pmatrix}
+  \approx \begin{pmatrix} -0.134 \\ 1.892 \end{pmatrix}.
+\end{align*}
+\emph{Predicting at $x_\star = 0.5$}, midway between the points:
+$\vect{k}_\star = (e^{-1/8}, e^{-1/8}) \approx (0.8825, 0.8825)$, so
+$\mu_\star = 0.8825\,(-0.134 + 1.892) \approx 1.55$. For the variance,
+since $\vect{k}_\star$ is $0.8825$ times $(1, 1)$, we need $(1, 1)$ sandwiched
+around the inverse, which adds up all four of its entries:
+\begin{align*}
+  \vect{k}_\star\T(\mat{K} + \sigma^2\mat{I})^{-1}\vect{k}_\star
+  &= 0.8825^2 \cdot \frac{2\,(1.1 - 0.6065)}{0.8421} \\
+  &\approx 0.7788 \cdot 1.172 \approx 0.913,
+\end{align*}
+so $s_\star^2 \approx 1 - 0.913 = 0.087$, a standard deviation of $0.30$. Between two nearby observations, we're fairly sure.
+
+\emph{Predicting at $x_\star = 2$}, one unit past the last point:
+$\vect{k}_\star = (e^{-2}, e^{-1/2}) \approx (0.1353, 0.6065)$, giving
+$\mu_\star \approx 0.1353(-0.134) + 0.6065(1.892) \approx 1.13$ and, by the
+same recipe, $s_\star^2 \approx 0.614$, a standard deviation of $0.78$. The
+mean is already sinking back towards the prior mean $0$, and the uncertainty
+is climbing back towards the prior's $1$.
+\end{example}
+
+Figure~\ref{fig:ch05-gp-two} draws this example. The weight $a_1$ is slightly
+\emph{negative}, which looks odd until you remember that the bump on the second
+point also covers the first; the small negative bump trims the excess so the
+sum passes near $y = 1$ at $x = 0$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_gp_two.pdf}
+  \caption{The two-point example drawn out. The posterior mean (red) is the
+  sum of two weighted kernel bumps (dashed), one on each observation; the
+  shaded band is $\pm 2$ posterior standard deviations of $f$. The error bars
+  at $x_\star = 0.5$ and $x_\star = 2$ are the two predictions computed in
+  Example~\ref{ex:ch05-gp-two}. Notice that the band is narrowest near the data
+  and opens to the prior's $\pm 2$ on either side.}
+  \label{fig:ch05-gp-two}
+\end{figure}
+
+Figure~\ref{fig:ch05-gp-posterior} shows the process as data accumulate. With
+no data, the posterior is the prior: a flat mean and a wide band. Each
+observation pinches the band near itself, and the posterior samples, which are
+plausible functions given everything seen so far, are forced through the
+pinch points. After ten points the band hugs the truth wherever there are
+data. Compare this with Chapter~\ref{ch:02}'s Bayesian linear regression:
+same behaviour, but without choosing any basis functions.
+
+\begin{history}{A mining engineer's guesswork: Krige and Matheron (1951--1960s)}
+One root of Gaussian process regression is a search for gold. In 1951 Danie Krige, a
+South African mining engineer, wrote a master's thesis on estimating the gold
+content of ore in the Witwatersrand mines from scattered borehole samples, by
+weighting nearby samples according to how values correlate with distance. In
+the early 1960s the French mathematician Georges Matheron gave the method a
+rigorous foundation and named it \emph{kriging} in Krige's honour; it became
+the standard tool of geostatistics. Its predictions are exactly the posterior
+mean \eqref{eq:ch05-gp-mean}.
+
+Machine learning arrived in the mid-1990s. Radford Neal showed that a
+Bayesian neural network with one hidden layer becomes a Gaussian process as the
+number of hidden units goes to infinity, and Christopher Williams and Carl
+Rasmussen (1996) showed that GP regression was a practical, competitive
+learning method. Their 2006 book \emph{Gaussian Processes for Machine
+Learning} remains the standard reference.
+\end{history}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_gp_posterior.pdf}
+  \caption{Gaussian process regression as data arrive (synthetic observations
+  of the dotted function $\sin 2x + 0.35x$ with noise $\sigma = 0.15$; kernel
+  with $\tau = 1$, $\ell = 0.8$). Red: posterior mean; band: $\pm 2$ posterior
+  standard deviations; thin curves: three functions drawn from the posterior.
+  Notice how each new point pinches the band and drags every posterior sample
+  through it, while far from the data the samples stay as free as in the
+  prior.}
+  \label{fig:ch05-gp-posterior}
+\end{widefigure}
+
+\subsection{Letting the data choose the kernel}
+
+We have been setting $\ell$, $\tau$ and $\sigma$ by hand. Chapter~\ref{ch:02}
+promised a second way to choose such settings, besides cross-validation:
+maximise the probability of the data with the function integrated out. For a
+Gaussian process this is a one-liner. Under the prior, $\vect{y} = \vect{f} +
+\bm{\varepsilon}$ is a sum of independent zero-mean Gaussians, so $\vect{y}
+\sim \mathcal{N}(\vect{0}, \mat{K}_y)$ with $\mat{K}_y = \mat{K} +
+\sigma^2\mat{I}$. Taking the log of the multivariate Gaussian density
+(\seevol{3}{Chapter~4}) at the observed $\vect{y}$:
+\begin{equation}\label{eq:ch05-evidence}
+  \log p(\vect{y} \given \ell, \tau, \sigma)
+  = \underbrace{-\tfrac12\,\vect{y}\T\mat{K}_y^{-1}\vect{y}}_{\text{data fit}}
+    \;\underbrace{-\;\tfrac12\log\det\mat{K}_y}_{\text{complexity}}
+    \;-\; \tfrac{N}{2}\log 2\pi .
+\end{equation}
+This is the \emph{marginal likelihood}, or \emph{evidence}: how probable the
+observed data were under the model, averaging over every function the prior
+allows. We choose the hyperparameters that maximise it, usually by gradient
+ascent. (For the two-point example it equals $-1.825 + 0.086 - 1.838 \approx
+-3.58$.)
+
+The two named terms pull in opposite directions, and
+Figure~\ref{fig:ch05-marglik} shows the tug of war on 20 noisy points as the
+lengthscale varies. The data-fit term rewards short lengthscales, which can
+follow every point. The complexity term rewards long ones. Their sum peaks in
+between, here at $\ell \approx 0.79$, where the fit (panel c) looks just right.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_marglik.pdf}
+  \caption{Choosing the lengthscale by the evidence (20 synthetic noisy
+  points; $\tau = 1$ and $\sigma = 0.2$ held fixed). (a) The data-fit and
+  complexity terms of Equation~\eqref{eq:ch05-evidence} and their sum, against
+  $\ell$. The data fit only gets worse as $\ell$ grows; the complexity term only
+  gets better; the evidence peaks between them. (b)--(d) The resulting
+  predictions at three lengthscales. Notice that the evidence prefers (c) by a
+  wide margin over both the wiggly fit (b) and the stiff one (d): even the
+  smaller gap, about 11 in log evidence between (b) and (c), is a likelihood
+  ratio of $e^{11}$, tens of thousands to one.}
+  \label{fig:ch05-marglik}
+\end{widefigure}
+
+\begin{whybox}{Why doesn't maximising the marginal likelihood just overfit, like maximising the training likelihood does?}
+Because the evidence is a probability distribution over \emph{datasets}, and
+probabilities must add up to one.
+
+A model with a short lengthscale can produce almost any dataset: wiggly,
+smooth, anything. To be able to produce so many, it must spread its
+probability thinly over all of them, so the density it assigns to the
+particular $\vect{y}$ we observed is low. A model with a long lengthscale can
+only produce smooth datasets, so it concentrates its probability on them: if
+our data happen to be smooth, it assigns them a high density; if not, it
+assigns them almost none. The determinant measures this spread. $\det
+\mat{K}_y$ is the product of $\mat{K}_y$'s eigenvalues, and it is
+proportional to the squared volume of the ellipsoid of datasets the model finds
+plausible; flexible models have big ellipsoids, a big $\log\det$, and a
+large penalty.
+
+So the evidence rewards the \emph{simplest model that explains the data},
+an automatic Occam's razor. Maximising the training likelihood has no such
+term: it scores only the fit, which always improves with flexibility. The
+razor is not foolproof (with many hyperparameters the evidence can overfit
+too), but for a handful of kernel settings it works remarkably well.
+\end{whybox}
+
+The whole method fits in a few lines. This listing computes the posterior
+mean and variance \eqref{eq:ch05-gp-mean} and the log evidence
+\eqref{eq:ch05-evidence}, and reproduces Example~\ref{ex:ch05-gp-two}:
+
+\begin{lstlisting}
+import numpy as np
+
+def rbf(A, B, ell=1.0, tau=1.0):
+    """tau^2 exp(-(a - b)^2 / 2 ell^2) for 1D inputs."""
+    D2 = (A[:, None] - B[None, :])**2
+    return tau**2 * np.exp(-D2 / (2 * ell**2))
+
+def gp_predict(X, y, Xs, ell=1.0, tau=1.0, s2=0.1):
+    """Posterior mean and variance of f at inputs Xs,
+    and the log evidence log p(y)."""
+    N = len(X)
+    Ky = rbf(X, X, ell, tau) + s2 * np.eye(N)  # (N, N)
+    Ks = rbf(X, Xs, ell, tau)                  # (N, M)
+    a = np.linalg.solve(Ky, y)                 # Ky^-1 y
+    mean = Ks.T @ a
+    V = np.linalg.solve(Ky, Ks)                # Ky^-1 Ks
+    var = tau**2 - np.sum(Ks * V, axis=0)
+    logdet = np.linalg.slogdet(Ky)[1]
+    log_ev = (-0.5 * y @ a - 0.5 * logdet
+              - 0.5 * N * np.log(2 * np.pi))
+    return mean, var, log_ev
+
+X = np.array([0.0, 1.0]); y = np.array([1.0, 2.0])
+mean, var, log_ev = gp_predict(X, y, np.array([0.5, 2.0]))
+print(mean.round(4), var.round(4), round(log_ev, 4))
+# [1.5514 1.1295] [0.0873 0.6138] -3.577
+\end{lstlisting}
+
+\noindent The line computing \texttt{var} evaluates
+$\vect{k}_\star\T\mat{K}_y^{-1}\vect{k}_\star$ for every test point at once:
+\texttt{V} is $\mat{K}_y^{-1}$ applied to every column of \texttt{Ks}, and
+multiplying entrywise by \texttt{Ks} and summing down the columns takes the
+dot products.
+
+\begin{inpractice}
+\emph{Cost.} Everything hinges on solving with the $N \times N$ matrix
+$\mat{K}_y$, which costs on the order of $N^3$ operations and $N^2$ memory.
+A few thousand points are easy on a laptop; beyond that, practitioners use
+approximations that summarise the data through a few hundred ``inducing
+points''. Implementations factor $\mat{K}_y$ once by Cholesky decomposition
+($\mat{K}_y = \mat{L}\mat{L}\T$ with $\mat{L}$ lower-triangular), then reuse
+the factor for the mean, the variance and the log determinant, which is $2
+\sum_i \log L_{ii}$. \emph{Where GPs shine:} small, expensive datasets where
+uncertainty drives decisions. The flagship is \emph{Bayesian optimisation}:
+to tune a costly system (the learning rate and depth of a network that takes
+a day to train, say), fit a GP to the results so far and choose the next
+setting to try where the GP's mean is promising or its uncertainty is large.
+DeepMind has described using it to tune AlphaGo, and it is a standard tool in
+hyperparameter-tuning services. The ``try where uncertain'' principle is the
+exploration idea that \seevol{9}{Chapter~2} develops for bandits.
+\emph{Classification} with GPs is possible too, but the Bernoulli likelihood
+breaks the all-Gaussian algebra, so it needs approximations.
+\end{inpractice}
+
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch05-summary}
+
+We started with two questions and found one idea. Asking for the
+\emph{widest} separating street gave the support vector machine, which turned
+out to be hinge loss plus a ridge penalty. Its dual revealed that the solution
+is built from a few support vectors and depends on the data only through dot
+products. Replacing those dot products with a kernel lifted the SVM into
+high- or even infinite-dimensional feature spaces at no extra cost, and bent
+its boundary into any shape. The same replacement turned ridge regression into
+kernel ridge regression, and putting a Gaussian prior on the function instead
+of the weights turned that into a Gaussian process, with the kernel ridge
+prediction as its mean, honest error bars around it, and the evidence to choose
+the kernel. Figure~\ref{fig:ch05-map} gathers the threads.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    box/.style={lmnode, font=\footnotesize\sffamily, text width=33mm, minimum height=24mm, anchor=north},
+    hub/.style={draw=accent!70!black, fill=lmgold!15, rounded corners=3pt, very thick,
+      font=\small\sffamily, inner sep=6pt, align=center, text width=70mm}]
+  \node[hub] (dot) at (0, 2.9) {an algorithm that sees the data only through
+     dot products $\vect{x}_n\T\vect{x}_m$\\[2pt]
+     {\itshape\color{accent!60!black} replace each one with $k(\vect{x}_n, \vect{x}_m)$}};
+  \node[box] (svm) at (-3.95, 1.2) {\textbf{SVM}\\ hinge loss + ridge\\[3pt]
+     sparse $\alpha_n$; a boundary,\\ no probabilities};
+  \node[box] (krr) at (0, 1.2) {\textbf{Kernel ridge}\\ squared loss + ridge\\[3pt]
+     $\vect{a} = (\mat{K} + \lambda\mat{I})^{-1}\vect{y}$;\\ every point counts};
+  \node[box] (gp) at (3.95, 1.2) {\textbf{Gaussian process}\\ Gaussian prior on $f$\\[3pt]
+     mean = kernel ridge\\ with $\lambda = \sigma^2$, plus\\ error bars and evidence};
+  \draw[lmarrow] (dot.south) -- (krr.north);
+  \draw[lmarrow] (dot.south) ++(-1.2,0) -- (svm.north);
+  \draw[lmarrow] (dot.south) ++(1.2,0) -- (gp.north);
+  \node[lmnode, fill=accent!4, text width=104mm, anchor=north] (pred) at (0, -2.3)
+     {every prediction is a weighted sum of bumps on the training points:\\[3pt]
+      $f(\vect{x}) = \sum_n a_n k(\vect{x}_n, \vect{x})$, plus $b$ for the SVM};
+  \draw[lmfaint, thick] (svm.south) -- (svm.south |- pred.north);
+  \draw[lmfaint, thick] (krr.south) -- (pred.north);
+  \draw[lmfaint, thick] (gp.south) -- (gp.south |- pred.north);
+\end{tikzpicture}
+\caption{One idea, three methods. Any algorithm that touches its inputs only
+through dot products can be kernelised. With the hinge loss it is the SVM;
+with the squared loss, kernel ridge regression; with a Gaussian prior on the
+function, a Gaussian process, whose mean is kernel ridge regression with
+$\lambda = \sigma^2$. Notice the common form of the prediction at the bottom
+(the SVM's coefficients are $a_n = \alpha_n y_n$).}
+\label{fig:ch05-map}
+\end{figure}
+
+Kernels never left. Today's neural networks learn their feature maps from data
+instead of fixing them in advance (Volume~5), but the kernel view keeps
+returning: in the infinite-width limit, networks behave like Gaussian
+processes and like kernel machines (the ``neural tangent kernel'' of Jacot,
+Gabriel and Hongler, 2018); the attention mechanism inside every large
+language model computes similarity-weighted averages that a kernel-method
+veteran would recognise at once (\seevol{7}{Chapter~6}); and Bayesian
+optimisation with GPs still tunes many of the models that replaced them.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain the maximum-margin principle, show that the margin of
+        a canonically scaled classifier is $1/\norm{\vect{w}}$, and write the
+        hard-margin SVM as a quadratic program.
+  \item You can solve a tiny SVM by hand, identify its support vectors, and
+        explain why only they determine the solution.
+  \item You can derive the soft-margin SVM, eliminate the slack variables to
+        obtain hinge loss plus a ridge penalty, and explain the role of $C$.
+  \item You can derive the dual with Lagrange multipliers, explain why it has
+        the same solution as the primal, and read off the three groups of
+        points ($\alpha_n = 0$, $0 < \alpha_n < C$, $\alpha_n = C$) from
+        complementary slackness.
+  \item You can state the kernel trick, verify a feature map such as
+        $(\vect{x}\T\vect{z})^2 = \bm{\phi}(\vect{x})\T\bm{\phi}(\vect{z})$,
+        count the features of a polynomial kernel, and test a kernel by
+        positive semidefiniteness.
+  \item You can show that the Gaussian kernel has an infinite feature map,
+        and explain how its lengthscale controls over- and underfitting.
+  \item You can kernelise ridge regression, and explain the representer
+        argument for why solutions are combinations of training points.
+  \item You can define a Gaussian process, derive its posterior mean and
+        variance by Gaussian conditioning, compute them by hand for a few
+        points, and choose hyperparameters by maximising the evidence.
+\end{itemize}
+\end{recap}
+
+Every method in this chapter, and in the four before it, predicts with a
+smooth combination of features: weighted sums, dot products, bumps. Tabular
+data, the spreadsheets of business and science, often reward something
+blunter: a sequence of yes-or-no questions such as ``is income above
+\$50{,}000?''. Chapter~\ref{ch:06} builds classifiers out of such questions,
+decision trees, and then shows how averaging many of them (random forests) or
+adding them one correction at a time (gradient boosting) produces some of the
+most accurate predictors in practical use, often beating every method we have
+met so far on tabular problems.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} You have trained a linear SVM and an
+  L2-regularised logistic regression on the same separable dataset. (a) You
+  add a new training point of class $+1$ far out on the $+1$ side, well beyond
+  the street. What happens to each model, and why? (b) Now you move one
+  non-support vector of the SVM a little, keeping it outside the street. Same
+  question. (c) In one or two sentences, explain what property of the hinge
+  loss is responsible.
+  \label{exr:ch05-words}
+
+  \item \easy \emph{(Computation.)} A linear classifier has $\vect{w} = (1,
+  -1)$ and $b = 0.5$. For the points $\vect{x}_1 = (2, 0)$, $y_1 = +1$;
+  $\vect{x}_2 = (0, 1)$, $y_2 = -1$; $\vect{x}_3 = (1, 1.2)$, $y_3 = +1$; and
+  $\vect{x}_4 = (0.5, 0.5)$, $y_4 = -1$: (a) compute each margin $z_n = y_n
+  f(\vect{x}_n)$ and its hinge loss; (b) say which zone of
+  Figure~\ref{fig:ch05-hinge} each point is in; (c) compute the geometric
+  distance of each point from the boundary and the width of the street.
+  \label{exr:ch05-compute}
+
+  \item \medium \emph{(An SVM by hand.)} In one dimension, take $x = -1$ with
+  $y = -1$, and $x = 1$ and $x = 3$ with $y = +1$. (a) Solve the hard-margin
+  problem \eqref{eq:ch05-hard} for $w$ and $b$, and give the margin. (b)
+  Find the dual variables $\alpha_1, \alpha_2, \alpha_3$ from
+  \eqref{eq:ch05-w-expansion} and \eqref{eq:ch05-balance}, and check that the
+  dual objective equals the primal one. (c) A fourth point $x = 0.5$ with
+  $y = -1$ is added. Without solving any optimisation problem, explain why
+  the old solution is no longer feasible, then find the new solution.
+  \label{exr:ch05-byhand}
+
+  \item \medium \emph{(Polynomial features.)} (a) For $\vect{x}, \vect{z}
+  \in \R^2$, find an explicit feature map $\bm{\phi}: \R^2 \to \R^6$ with
+  $(\vect{x}\T\vect{z} + 1)^2 = \bm{\phi}(\vect{x})\T\bm{\phi}(\vect{z})$, and
+  check that $6 = \binom{2 + 2}{2}$. (b) Check your map numerically for
+  $\vect{x} = (1, 2)$ and $\vect{z} = (3, 1)$. (c) Which conic sections (lines,
+  circles, ellipses, parabolas, hyperbolas) can a linear classifier in this
+  feature space draw in the original plane?
+  \label{exr:ch05-poly}
+
+  \item \medium \emph{(Valid and invalid kernels.)} (a) Show that $k(x, z) =
+  (x - z)^2$ on $\R$ is not a kernel, by finding two points whose kernel
+  matrix has a negative eigenvalue. (b) Using the PSD test, show that if $k_1$
+  and $k_2$ are kernels and $c > 0$, then $k_1 + k_2$, $c\,k_1$ and
+  $g(\vect{x})\,k_1(\vect{x}, \vect{z})\,g(\vect{z})$ (for any real function
+  $g$) are kernels. (c) Take as given that $e^{\vect{x}\T\vect{z}/\ell^2}$ is a
+  kernel (it's a limit of sums of polynomial kernels with positive
+  coefficients). Use (b) to prove that the Gaussian kernel
+  \eqref{eq:ch05-rbf} is a kernel.
+  \label{exr:ch05-valid}
+
+  \item \medium \emph{(A one-point Gaussian process.)} With $\tau = 1$,
+  $\ell = 1$ and $\sigma^2 = 0.25$, a GP observes $y = 1$ at $x = 0$. (a)
+  Find formulas for the posterior mean $\mu(x_\star)$ and variance
+  $s^2(x_\star)$ at any $x_\star$. (b) Evaluate them at $x_\star = 0, 1, 3$.
+  (c) Explain why the posterior mean at $x_\star = 0$ is not $1$, and what
+  happens to it as $\sigma^2 \to 0$ and as $\sigma^2 \to \infty$.
+  \label{exr:ch05-gp1}
+
+  \item \hard \emph{(Kernel ridge equals the GP mean.)} (a) Prove the
+  ``push-through'' identity $(\mat{\Phi}\T\mat{\Phi} + \lambda\mat{I}_M)^{-1}
+  \mat{\Phi}\T = \mat{\Phi}\T(\mat{\Phi}\mat{\Phi}\T + \lambda\mat{I}_N)^{-1}$
+  for $\lambda > 0$. (Hint: start from $\mat{\Phi}\T(\mat{\Phi}\mat{\Phi}\T +
+  \lambda\mat{I}) = (\mat{\Phi}\T\mat{\Phi} + \lambda\mat{I})\mat{\Phi}\T$.)
+  (b) Use it to show directly that the ridge prediction
+  $\bm{\phi}(\vect{x})\T\vect{w}$ equals \eqref{eq:ch05-krr}. (c) Show that
+  the posterior mean of Bayesian linear regression from Chapter~\ref{ch:02},
+  $\bm{\phi}_\star\T\vect{m}_N$, equals the GP mean \eqref{eq:ch05-gp-mean}
+  with kernel $k(\vect{x}, \vect{x}') = \tau^2\bm{\phi}(\vect{x})\T
+  \bm{\phi}(\vect{x}')$.
+  \label{exr:ch05-pushthrough}
+
+  \item \hard \emph{(Infinitely many bumps.)} Chapter~\ref{ch:02} built
+  curves from Gaussian bumps $\phi_c(x) = \exp(-(x - c)^2/2s^2)$ at a grid
+  of centres $c$. Imagine a bump at \emph{every} real centre, so that the dot
+  product $\sum_c \phi_c(x)\phi_c(x')$ becomes an integral. Show that
+  \[
+    \int_{-\infty}^{\infty} \phi_c(x)\,\phi_c(x')\,dc
+    = \sqrt{\pi}\,s\,\exp\!\Big(-\frac{(x - x')^2}{4s^2}\Big),
+  \]
+  so the limit is a Gaussian kernel with lengthscale $\ell = \sqrt2\,s$.
+  (Hint: complete the square in $c$, and use $\int e^{-u^2/s^2}du =
+  \sqrt\pi\,s$.)
+  \label{exr:ch05-bumps}
+
+  \item \hard \emph{(The leave-one-out bound.)} For the hard-margin SVM on
+  separable data, prove that the leave-one-out cross-validation error is at
+  most $|\mathcal{S}|/N$, where $\mathcal{S}$ is the set of points with
+  $\alpha_n > 0$. (Hint: show that if point $j$ has $\alpha_j = 0$, the
+  original $(\vect{w}, b, \bm{\alpha})$ with $\alpha_j$ removed satisfies all
+  the KKT conditions of the problem without point $j$.)
+  \label{exr:ch05-loo}
+
+  \item \medium \emph{(Coding.)} Use the \texttt{gp\_predict} listing. (a)
+  Generate data with
+\begin{lstlisting}
+rng = np.random.default_rng(12)
+X = np.sort(rng.uniform(-3, 3, 20))
+y = np.sin(2*X) + 0.35*X + rng.normal(0, 0.2, 20)
+\end{lstlisting}
+  (b) With $\tau
+  = 1$ and $\sigma^2 = 0.04$, compute the log evidence for 300 lengthscales
+  spaced evenly in $\log\ell$ between $0.05$ and $10$, and report the best
+  $\ell$. (c) Repeat with only the first 5 points of the sorted data, and
+  explain why the evidence is now much less decisive about $\ell$.
+  \label{exr:ch05-code}
+\end{exlist}

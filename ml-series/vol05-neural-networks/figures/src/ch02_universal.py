@@ -144,7 +144,8 @@ def fig_relu_approx():
 
 
 def fig_towers():
-    g = np.linspace(0, 1, 160)
+    n = 240                      # cell-centred grid: no sample sits exactly on a tile edge
+    g = (np.arange(n) + 0.5) / n
     X, Y = np.meshgrid(g, g)
     w = 60
     ridge_x = sig(w * (X - 0.4)) - sig(w * (X - 0.6))
@@ -157,7 +158,7 @@ def fig_towers():
     M = 8
     e = np.linspace(0, 1, M + 1)
     c = 0.5 * (e[:-1] + e[1:])
-    wt = 400
+    wt = 1500
     e = e.copy(); e[0], e[-1] = -1.0, 2.0
     RX = [sig(wt * (X - e[i])) - sig(wt * (X - e[i + 1])) for i in range(M)]
     RY = [sig(wt * (Y - e[j])) - sig(wt * (Y - e[j + 1])) for j in range(M)]

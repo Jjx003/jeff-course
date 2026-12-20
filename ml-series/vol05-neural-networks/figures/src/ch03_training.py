@@ -1,7 +1,7 @@
 """Chapter 3: backprop in action.
  - ch03_training: a 2-24-24-1 network (tanh hidden, sigmoid output,
    cross-entropy loss) trained by plain full-batch gradient descent
-   (eta = 0.5) on 200 points of a synthetic two-spirals dataset, with
+   (eta = 0.05) on 200 points of a synthetic two-spirals dataset, with
    gradients from the same hand-written backprop as the chapter's listing.
    Snapshots of the decision regions, plus the loss and training accuracy."""
 import sys, pathlib
@@ -50,8 +50,8 @@ def fb(X, Y, params):
     return loss, g, Hs[-1]
 
 
-snaps = [0, 300, 1000, 5000]
-T = 5000; eta = 0.5
+snaps = [0, 300, 2000, 8000]
+T = 8000; eta = 0.05
 hist_L, hist_acc, saved = [], [], {}
 for it in range(T + 1):
     if it in snaps:
@@ -78,16 +78,20 @@ for k, s in enumerate(snaps):
     ax.set_xticks([]); ax.set_yticks([]); ax.set_aspect("equal")
     for sp in ax.spines.values():
         sp.set_visible(False)
-    ax.set_title(f"step {s:,}".replace(",", "{,}") if s < 1000 else f"step {s}", fontsize=8.5)
-    ax.text(0.5, -0.06, f"{100*hist_acc[s]:.0f}% correct", transform=ax.transAxes, ha="center",
+    ax.set_title(f"step {s}", fontsize=8.5)
+    ax.text(0.5, -0.06, f"{100*hist_acc[s]:g}% correct", transform=ax.transAxes, ha="center",
             va="top", fontsize=7.5, color=lm.GRAY)
 ax = fig.add_subplot(gs[0, 4])
-pos = ax.get_position(); ax.set_position([pos.x0 + 0.06, pos.y0 + 0.02, pos.width - 0.06, pos.height - 0.02])
+pos = ax.get_position(); ax.set_position([pos.x0 + 0.095, pos.y0 + 0.02, pos.width - 0.095, pos.height - 0.02])
 ax.semilogy(np.arange(T + 1), hist_L, color=lm.ACCENT, lw=1.5)
 for s in snaps[1:]:
     ax.scatter([s], [hist_L[s]], s=14, color=lm.CORAL, zorder=4, edgecolor="white", lw=0.6)
 ax.set_xlabel("gradient-descent step", fontsize=8)
 ax.set_ylabel("cross-entropy loss", fontsize=8)
-ax.set_xticks([0, 2500, 5000], ["0", "2500", "5000"])
+ax.set_xticks([0, 4000, 8000], ["0", "4000", "8000"])
 ax.tick_params(labelsize=7)
+from matplotlib.ticker import NullFormatter, FixedLocator
+ax.yaxis.set_minor_formatter(NullFormatter())
+ax.yaxis.set_major_locator(FixedLocator([0.03, 0.1, 0.3]))
+ax.set_yticklabels(["0.03", "0.1", "0.3"])
 lm.save(fig, __file__, "ch03_training")

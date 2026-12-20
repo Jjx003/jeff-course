@@ -35,7 +35,7 @@ def fig_sawtooth():
             y = tent(y)
         p = count_pieces(x, y)
         print(f"depth {k}: {p} pieces with {2*k} ReLUs")
-        ax.plot(x, y, color=lm.ACCENT, lw=1.1)
+        ax.plot(x, y, color=lm.ACCENT, lw=1.1 if k < 5 else 0.6)
         ax.set_title(f"({lab}) {k} layer{'s' if k > 1 else ''}, {2*k} units", fontsize=8)
         ax.text(0.5, -0.33, f"{p} pieces", ha="center", fontsize=8, color=lm.CORAL)
         ax.set_xticks([]); ax.set_yticks([])
@@ -119,10 +119,18 @@ def fig_regions():
     # (c) piecewise-planar output surface, each facet tinted by its region colour
     s = 3
     rc = np.array(region_colors(r2, seed=r2))
-    fc = rc[id2[::s, ::s]]
-    ax3.plot_surface(X[::s, ::s], Y[::s, ::s], out[::s, ::s], facecolors=fc, linewidth=0,
-                     antialiased=False, rstride=1, cstride=1, shade=True, rasterized=True)
-    ax3.view_init(elev=32, azim=-60)
+    Xs, Ys, Zs = X[::s, ::s], Y[::s, ::s], out[::s, ::s]
+    # gentle Lambertian shading, computed here so the pastel region colours stay light
+    gy, gx = np.gradient(Zs, Ys[:, 0], Xs[0, :])
+    nrm = np.stack([-gx, -gy, np.ones_like(Zs)], -1)
+    nrm /= np.linalg.norm(nrm, axis=-1, keepdims=True)
+    light = np.array([-0.4, -0.6, 0.7]); light /= np.linalg.norm(light)
+    lam = np.clip(nrm @ light, 0, 1)
+    fc = rc[id2[::s, ::s]] * (0.72 + 0.28 * lam[..., None])
+    fc = np.clip(fc, 0, 1)
+    ax3.plot_surface(Xs, Ys, Zs, facecolors=fc, linewidth=0,
+                     antialiased=False, rstride=1, cstride=1, shade=False, rasterized=True)
+    ax3.view_init(elev=48, azim=-62)
     ax3.set_xticks([]); ax3.set_yticks([]); ax3.set_zticks([])
     ax3.xaxis.pane.set_alpha(0); ax3.yaxis.pane.set_alpha(0); ax3.zaxis.pane.set_alpha(0)
     for a in (ax3.xaxis, ax3.yaxis, ax3.zaxis):

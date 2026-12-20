@@ -1,7 +1,9 @@
-"""Chapter 2: XOR, solved by hand and by training.
- - ch02_xor_spaces:  hand-built step network. (a) input space with the two
-   hidden units' lines; (b) the same four points in hidden space, where one
-   line separates them.
+"""Chapter 2: XOR, solved by training.
+ - ch02_xor_hidden:  what a *learned* 2-2-1 network does to the plane.
+   Small multiples of one run (random start 4) at several training steps:
+   the unit square's grid and the four points mapped to hidden space
+   h = tanh(W1 x + b1), with the output unit's line (dashed) and its two
+   half-planes shaded.
  - ch02_xor_learned: a 2-2-1 network (tanh hidden, sigmoid output) trained by
    full-batch gradient descent on cross-entropy from different random starts.
    We report how many of 100 starts solve XOR. Gradients are computed by hand
@@ -26,46 +28,6 @@ def points(ax, P, labels, s=55):
             ax.scatter(*p, s=s, marker="o", color=C1, zorder=6)
 
 
-def fig_spaces():
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.35))
-    t = np.linspace(-0.6, 1.6, 10)
-    # (a) input space
-    a1.fill_between(t, 0.5 - t, 1.5 - t, color=C1, alpha=0.10, lw=0)
-    a1.plot(t, 0.5 - t, color=lm.GREEN, lw=1.4)
-    a1.plot(t, 1.5 - t, color=lm.PURPLE, lw=1.4)
-    a1.text(0.97, -0.45, "$h_1$ line", color=lm.GREEN, fontsize=8, va="bottom")
-    a1.text(1.38, 0.17, "$h_2$\nline", color=lm.PURPLE, fontsize=8, va="bottom", ha="center")
-    a1.text(0.5, 0.5, "only $h_1$ on", color=C1, fontsize=7.5, ha="center", va="center", rotation=-45)
-    points(a1, X, Y)
-    for p in X:
-        a1.annotate(f"({int(p[0])},{int(p[1])})", p, xytext=(5, -10), textcoords="offset points",
-                    fontsize=7.5, color=lm.GRAY)
-    a1.set_xlim(-0.5, 1.5); a1.set_ylim(-0.5, 1.5); a1.set_aspect("equal")
-    a1.set_xlabel("$x_1$"); a1.set_ylabel("$x_2$", rotation=0, labelpad=6)
-    a1.set_xticks([0, 1]); a1.set_yticks([0, 1])
-    a1.set_title("(a) input space", fontsize=9)
-    # (b) hidden space
-    step = lambda z: (z >= 0).astype(float)
-    H = np.stack([step(X.sum(1) - 0.5), step(X.sum(1) - 1.5)], 1)
-    t2 = np.linspace(-0.5, 1.5, 10)
-    a2.fill_between(t2, t2 - 0.5, -0.6, color=C1, alpha=0.10, lw=0)
-    a2.plot(t2, t2 - 0.5, color=lm.INK, lw=1.2, ls="--")
-    points(a2, H, Y)
-    a2.annotate("$(0,1)$ and $(1,0)$\nboth land here", (1, 0), xytext=(0.52, -0.45),
-                fontsize=7.5, color=lm.INK,
-                arrowprops=dict(arrowstyle="-|>", color=lm.INK, lw=0.7, shrinkB=6,
-                                connectionstyle="arc3,rad=0.2"))
-    a2.annotate("$(0,0)$", (0, 0), xytext=(5, -11), textcoords="offset points", fontsize=7.5, color=lm.GRAY)
-    a2.annotate("$(1,1)$", (1, 1), xytext=(-12, 8), textcoords="offset points", fontsize=7.5, color=lm.GRAY)
-    a2.text(0.30, 0.10, "output line", fontsize=7.5, rotation=45, rotation_mode="anchor", color=lm.INK)
-    a2.set_xlim(-0.5, 1.5); a2.set_ylim(-0.5, 1.5); a2.set_aspect("equal")
-    a2.set_xlabel("$h_1$"); a2.set_ylabel("$h_2$", rotation=0, labelpad=6)
-    a2.set_xticks([0, 1]); a2.set_yticks([0, 1])
-    a2.set_title("(b) hidden space", fontsize=9)
-    fig.tight_layout(w_pad=1.5)
-    lm.save(fig, __file__, "ch02_xor_spaces")
-
-
 def train(seed, steps=2000, lr=0.5, scale=1.0, width=2):
     rng = np.random.default_rng(seed)
     W1 = rng.normal(0, scale, (width, 2)); b1 = np.zeros(width)
@@ -78,6 +40,7 @@ def train(seed, steps=2000, lr=0.5, scale=1.0, width=2):
         dA = np.outer(dz, w2) * (1 - H ** 2)
         gW1 = dA.T @ X; gb1 = dA.sum(0)
         W1 -= lr * gW1; b1 -= lr * gb1; w2 -= lr * gw2; b2 -= lr * gb2
+    p = 1 / (1 + np.exp(-(np.tanh(X @ W1.T + b1) @ w2 + b2)))   # final predictions
     loss = -np.mean(Y * np.log(p + 1e-12) + (1 - Y) * np.log(1 - p + 1e-12))
     return W1, b1, w2, b2, p, loss
 
@@ -95,7 +58,7 @@ def fig_learned():
     wide = [train(s, width=4) for s in range(100)]
     n4 = sum(np.all((r[4] > 0.5) == (Y == 1)) for r in wide)
     print(f"width 4: solved from {n4} of 100 random starts")
-    show = [("w2", solved[0]), ("w2", solved[2]), ("w2", failed[0]), ("w4", 0)]
+    show = [("w2", 2), ("w2", 12), ("w2", failed[0]), ("w4", 0)]   # 12 is the run in ch02_xor_hidden
     g = np.linspace(-0.5, 1.5, 300)
     GX, GY = np.meshgrid(g, g)
     P = np.stack([GX.ravel(), GY.ravel()], 1)
@@ -126,6 +89,66 @@ def fig_learned():
     lm.save(fig, __file__, "ch02_xor_learned")
 
 
+def fig_hidden(seed=12, snaps=(0, 50, 90, 2000)):
+    """Small multiples: the hidden space of one 2-2-1 run as training proceeds."""
+    lo, hi, n = 0.0, 1.0, 11
+    ticks = np.linspace(lo, hi, n)
+    tt = np.linspace(lo, hi, 200)
+    fig, axes = plt.subplots(1, len(snaps), figsize=(lm.WIDTHS["wide"], 1.95))
+    g = np.linspace(-1.12, 1.12, 200)
+    G1, G2 = np.meshgrid(g, g)
+    for k, (ax, st) in enumerate(zip(axes, snaps)):
+        W1, b1, w2, b2, p, loss = train(seed, steps=st)
+        f = lambda P: np.tanh(P @ W1.T + b1)
+        out = w2[0] * G1 + w2[1] * G2 + b2
+        ax.contourf(G1, G2, (out > 0).astype(float), levels=[-0.5, 0.5, 1.5],
+                    colors=[lm.BLUE, lm.CORAL], alpha=0.14, zorder=0)
+        ax.contour(G1, G2, out, levels=[0], colors=lm.INK, linewidths=1.0,
+                   linestyles="--", zorder=2)
+        for c in ticks:
+            V = f(np.stack([np.full_like(tt, c), tt], 1))
+            Hh = f(np.stack([tt, np.full_like(tt, c)], 1))
+            ax.plot(V[:, 0], V[:, 1], color=lm.GOLD, lw=0.55, alpha=0.9, zorder=1)
+            ax.plot(Hh[:, 0], Hh[:, 1], color=lm.PURPLE, lw=0.55, alpha=0.7, zorder=1)
+        Hx = f(X)
+        points(ax, Hx, Y, s=30)
+        if k == 0 or st == snaps[-1]:
+            cen = Hx.mean(0)
+            merged = np.linalg.norm(Hx[1] - Hx[2]) < 0.1
+            for i in range(4):
+                if merged and i == 2:
+                    continue
+                q = Hx[i]
+                lab = "$(0,1),(1,0)$" if (merged and i == 1) else f"$({int(X[i,0])},{int(X[i,1])})$"
+                if k == 0:     # push labels away from the centre of the four points
+                    d = q - cen
+                    d = d / (np.linalg.norm(d) + 1e-9)
+                    off, ha = (9 * d[0], 9 * d[1] - 3), ("left" if d[0] >= 0 else "right")
+                else:          # final panel: keep labels inside the box
+                    if merged and i == 1:
+                        off, ha = (-6, -13), "center"
+                    else:
+                        off, ha = ((4, 6), "left") if q[0] < 0 else ((-6, 6), "right")
+                ax.annotate(lab, q, xytext=off, textcoords="offset points",
+                            fontsize=7, color=lm.INK, ha=ha, zorder=7,
+                            bbox=dict(fc="white", ec="none", alpha=0.75, pad=0.4))
+        ax.set_xlim(-1.12, 1.12); ax.set_ylim(-1.12, 1.12)
+        ax.set_xticks([-1, 0, 1]); ax.set_yticks([-1, 0, 1])
+        ax.tick_params(labelsize=7, length=2, pad=1.5)
+        ax.set_xlabel("$h_1$", labelpad=0)
+        if k == 0:
+            ax.set_ylabel("$h_2$", rotation=0, labelpad=4)
+        else:
+            ax.set_yticklabels([])
+        ax.set_title(f"step {st}, loss {loss:.2f}", fontsize=8.5)
+        ax.set_aspect("equal")
+        print(f"step {st}: loss {loss:.3f}, p={np.round(p, 2)}, H={np.round(Hx, 2).tolist()}")
+    print("final weights", np.round(W1, 2).tolist(), np.round(b1, 2).tolist(),
+          np.round(w2, 2).tolist(), round(b2, 2))
+    fig.tight_layout(w_pad=0.6)
+    lm.save(fig, __file__, "ch02_xor_hidden")
+
+
 if __name__ == "__main__":
-    fig_spaces()
+    fig_hidden()
     fig_learned()

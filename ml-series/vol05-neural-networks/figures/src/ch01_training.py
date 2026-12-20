@@ -63,12 +63,13 @@ for ax, k in zip(axes.flat, show):
     ax.scatter(*X[i], s=190, facecolor="none", edgecolor=lm.GOLD, lw=1.8, zorder=6)
     ax.set_xlim(*LIM); ax.set_ylim(*LIM); ax.set_aspect("equal")
     ax.set_xticks([]); ax.set_yticks([])
-    for s in ("left", "bottom"):
-        ax.spines[s].set_color("#bbbbbb")
+    for s in ("left", "bottom", "top", "right"):
+        ax.spines[s].set_visible(True); ax.spines[s].set_color("#bbbbbb")
     lab = f"after update {k} (final)" if k == K else f"after update {k}"
     ax.set_title(f"({'abcdef'[show.index(k)]}) {lab}", loc="left", fontsize=8.5)
     mk = mistakes(wk)
-    ax.text(0.97, 0.04, f"{mk} wrong", transform=ax.transAxes, ha="right", va="bottom",
-            fontsize=7.8, color=lm.WARN if mk else lm.GREEN)
+    ax.text(0.04, 0.96, f"{mk} wrong", transform=ax.transAxes, ha="left", va="top",
+            fontsize=8, color=lm.WARN if mk else lm.GREEN,
+            bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85))
 fig.subplots_adjust(wspace=0.08, hspace=0.22)
 lm.save(fig, __file__, "ch01_training")

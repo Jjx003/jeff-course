@@ -52,7 +52,7 @@ for yr, lab, lev, ha in EVENTS:
     if yr == 2016:
         dx = 0.8
     ax.text(yr + dx, lev + (0.06 if lev > 0 else -0.06), f"{lab}", ha=ha, va=va,
-            fontsize=6.9, color=lm.INK if yr in STAR else "#555555", linespacing=1.05)
+            fontsize=7.1, color=lm.INK if yr in STAR else "#555555", linespacing=1.05)
 ax.set_xlim(1935, 2030); ax.set_ylim(-3.0, 4.9)
 ax.axis("off")
 lm.save(fig, __file__, "ch01_timeline")

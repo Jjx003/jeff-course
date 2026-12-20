@@ -50,36 +50,47 @@ def perceptron(X, y):
 fig, (a1, a2) = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.5),
                              gridspec_kw=dict(width_ratios=[1, 1.15]))
 # (a)
-X, y = make(2, 36, 0.2)
+X, y = make(2, 30, 0.22)
 gam, u = best_margin(X, y)
 R = np.max(np.linalg.norm(X, axis=1))
 t = np.linspace(0, 2 * np.pi, 200)
 a1.plot(R * np.cos(t), R * np.sin(t), color=lm.GRAY, lw=0.8, ls=(0, (3, 2)))
 perp = np.array([-u[1], u[0]])
-L = 1.25
-for off, st in [(0, "-"), (gam, ":"), (-gam, ":")]:
-    p0, p1 = -L * perp + off * u, L * perp + off * u
-    a1.plot([p0[0], p1[0]], [p0[1], p1[1]], color=lm.INK if off == 0 else lm.GRAY,
-            lw=1.3 if off == 0 else 0.9, ls=st)
+perp = perp if perp[0] > 0 else -perp
+L = 1.3
 band = np.array([-L * perp + gam * u, L * perp + gam * u, L * perp - gam * u, -L * perp - gam * u])
-a1.fill(band[:, 0], band[:, 1], color=lm.GOLD, alpha=0.18, lw=0)
+a1.fill(band[:, 0], band[:, 1], color=lm.GOLD, alpha=0.22, lw=0)
+for off in (gam, -gam):
+    p0, p1 = -L * perp + off * u, L * perp + off * u
+    a1.plot([p0[0], p1[0]], [p0[1], p1[1]], color=lm.GOLD, lw=0.7, ls=(0, (2, 1.5)))
+a1.plot([-L * perp[0], L * perp[0]], [-L * perp[1], L * perp[1]], color=lm.INK, lw=1.3)
 P, Nn = X[y > 0], X[y < 0]
 a1.scatter(*P.T, s=16, color=lm.ACCENT, edgecolor="white", lw=0.4, zorder=4)
 a1.scatter(*Nn.T, s=13, marker="s", facecolor="white", edgecolor=lm.CORAL, lw=0.9, zorder=4)
-a1.annotate("", xy=0.85 * u, xytext=(0, 0),
-            arrowprops=dict(arrowstyle="-|>", color=lm.ACCENT, lw=1.5, shrinkA=0, shrinkB=0))
-a1.text(*(0.80 * u + np.array([0.08, -0.05])), r"$\mathbf{u}$", color=lm.ACCENT, fontsize=9.5)
-ang = np.arctan2(u[1], u[0]) + np.radians(150)
-far = R * np.array([np.cos(ang), np.sin(ang)])
-a1.plot([0, far[0]], [0, far[1]], color=lm.GRAY, lw=0.9)
-a1.text(far[0] * 0.62 - 0.17, far[1] * 0.62 + 0.0, "$R$", color=lm.INK, fontsize=9.5)
-side = perp if perp[0] > 0 else -perp
-lm.annotate(a1, r"margin $\gamma$", xy=1.12 * side + 0.5 * gam * u,
-            xytext=(0.35, -1.25), color=lm.WARN)
-a1.set_xlim(-1.3, 1.3); a1.set_ylim(-1.3, 1.3); a1.set_aspect("equal")
+# R: from the origin to the farthest point
+far = X[np.argmax(np.linalg.norm(X, axis=1))]
+a1.plot([0, far[0]], [0, far[1]], color=lm.INK, lw=0.9)
+mid = 0.5 * far; nrm = np.array([-far[1], far[0]]) / R
+a1.text(*(mid + 0.16 * nrm), "$R$", color=lm.INK, fontsize=9.5, ha="center", va="center",
+        bbox=dict(boxstyle="round,pad=0.08", fc="white", ec="none", alpha=0.8))
+# u: unit normal of the separating boundary, drawn from a point near the left end
+base = -0.55 * perp
+a1.annotate("", xy=base + 0.62 * u, xytext=base,
+            arrowprops=dict(arrowstyle="-|>", color=lm.ACCENT, lw=1.5, shrinkA=0, shrinkB=0,
+                            mutation_scale=9), zorder=7)
+a1.text(*(base + 0.5 * u - 0.1 * perp), r"$\mathbf{u}$", color=lm.ACCENT, fontsize=9.5,
+        ha="right", va="center")
+# gamma: half-width of the corridor, at the right end
+c = 1.12 * perp
+a1.annotate("", xy=c + gam * u, xytext=c,
+            arrowprops=dict(arrowstyle="<|-|>", color=lm.WARN, lw=0.9, shrinkA=0, shrinkB=0,
+                            mutation_scale=6), zorder=7)
+lm.annotate(a1, r"margin $\gamma$", xy=c + 0.5 * gam * u, xytext=(0.45, -1.32), color=lm.WARN)
+a1.set_xlim(-1.35, 1.35); a1.set_ylim(-1.35, 1.35); a1.set_aspect("equal")
 a1.set_xticks([]); a1.set_yticks([])
 a1.spines["left"].set_visible(False); a1.spines["bottom"].set_visible(False)
 a1.set_title("(a) radius and margin", loc="left", fontsize=9)
+print("panel (a): R", R, "gamma", gam)
 
 # (b)
 cols = {2: lm.ACCENT, 10: lm.GREEN, 50: lm.CORAL}
@@ -97,8 +108,13 @@ for D in (2, 10, 50):
     allb += list(B)
 lo, hi = min(allb) * 0.7, max(allb) * 1.4
 a2.plot([lo, hi], [lo, hi], color=lm.INK, lw=1.0)
-a2.text(hi * 0.55, hi * 0.17, "bound:\nmistakes $=(R/\\gamma)^2$", fontsize=7.5, ha="right",
-        va="top", rotation=0, color=lm.INK)
+a2.set_xscale("log"); a2.set_yscale("log")
+a2.set_xlim(lo, hi); a2.set_ylim(0.6, hi)
+fig.canvas.draw()
+p_lo, p_hi = a2.transData.transform([(lo, lo), (hi, hi)])
+rot = np.degrees(np.arctan2(p_hi[1] - p_lo[1], p_hi[0] - p_lo[0]))
+a2.text(400, 400 * 1.9, r"mistakes $=(R/\gamma)^2$", rotation=rot, rotation_mode="anchor",
+        ha="center", va="bottom", fontsize=7.8, color=lm.INK)
 a2.set_xscale("log"); a2.set_yscale("log")
 a2.set_xlabel(r"bound $(R/\gamma)^2$")
 a2.set_ylabel("mistakes made")
