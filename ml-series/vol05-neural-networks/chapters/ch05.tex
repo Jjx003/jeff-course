@@ -1,0 +1,1365 @@
+% ============================================================
+% Volume 5, Chapter 5 — Activations, Initialisation, and Signal Propagation
+% Figures: figures/src/ch05_*.py (matplotlib); two TikZ diagrams inline.
+% ============================================================
+\chapter{Activations, Initialisation, and Signal Propagation}\label{ch:05}
+
+\begin{bridge}
+You can build a network of any depth, and backpropagation hands you the
+gradient of the loss with respect to every weight. But a correct gradient can
+still be a useless one: in a deep network it may be a billion times too small
+in the early layers, or overflow to infinity. This chapter explains why, and
+fixes it with two decisions you make before training starts: which activation
+function to use, and how big to make the initial random weights.
+\end{bridge}
+
+Here is an experiment you can run in under a minute on a laptop. Take the
+disk-and-ring problem from Chapter~\ref{ch:02}: points near the origin are one
+class, points on a ring around them are the other. Build a network with
+twenty hidden layers of 32 sigmoid units, initialise the weights randomly
+with a carefully chosen scale (Glorot's rule, which we'll derive later in the
+chapter), and run plain gradient descent for a thousand steps. The loss starts at $0.693$ and is still $0.693$ at the
+end. That number is $\ln 2$, the cross-entropy of a classifier that says
+``50--50'' to everything (\seevol{3}{Chapter 7}). After a thousand steps the
+network has learned precisely nothing.
+
+Now change two things and nothing else. Swap every sigmoid for a ReLU, and
+make the random initial weights a little larger: in most layers, by a
+factor of $\sqrt2$, a number you can work out on the back of an envelope. Same data, same depth, same learning rate, same number
+of steps. This time the loss is below $0.02$ within about a hundred steps
+(Figure~\ref{fig:ch05-training}, which we'll meet properly at the end of the
+chapter).
+
+Nothing about the architecture's \emph{power} changed between the two runs;
+both networks can represent the solution easily. What changed is whether the
+training signal could survive the trip through twenty layers. This chapter is
+about that trip. We'll see that a deep network is, to a first approximation,
+a long product of numbers, that products of many numbers either vanish or
+explode unless each factor is close to 1, and that the activation function
+and the weight scale are exactly the two knobs that set those factors. Then
+we'll derive, from one short variance calculation, the initialisation schemes
+that every deep-learning library ships with: Glorot's and He's.
+
+% ------------------------------------------------------------
+\section{Depth is multiplication}\label{sec:ch05-depth}
+
+Why should depth be dangerous at all? Each layer of a network does something
+modest: a matrix multiplication and an element-wise nonlinearity. The trouble
+is that the effects of the layers \emph{compound}, the way interest does.
+
+\begin{intuition}
+Think of a deep network as a line of people playing the telephone game, where
+each person is also an amplifier with a volume knob. The input is whispered
+in at one end. If every knob is set a little below 1, the message gets
+quieter at each step, and after fifty people it is inaudible. If every knob
+is set a little above 1, the message gets louder at each step until it is a
+deafening, clipped roar that carries no information either. Only if the knobs
+sit very close to 1 does the message arrive at the far end at a sensible
+volume. Backpropagation then plays the same game in reverse, passing the
+error message back down the line, through the same amplifiers.
+\end{intuition}
+
+Figure~\ref{fig:ch05-chain} draws this picture. Let's make it precise,
+starting with the backward pass, because that is where training lives or
+dies.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.22cm, y=1cm,
+  lay/.style={draw=accent, fill=accent!8, rounded corners=3pt, minimum width=8.5mm,
+              minimum height=6.5mm, font=\footnotesize, inner sep=1pt},
+  io/.style={draw=black!40, fill=black!4, rounded corners=3pt, minimum width=7mm,
+              minimum height=6.5mm, font=\footnotesize, inner sep=1pt},
+  fwd/.style={-{Stealth[length=1.8mm]}, thick, accent!80!black},
+  bwd/.style={-{Stealth[length=1.8mm]}, thick, lmcoral!90!black},
+  rowlab/.style={font=\footnotesize, anchor=south west, inner sep=1pt}]
+  % the chain of layers
+  \node[io] (x) at (0,0) {$\vect{x}$};
+  \foreach \l in {1,...,6} \node[lay] (L\l) at (\l,0) {$\ell{=}\l$};
+  \node[io, draw=lmcoral, fill=lmcoral!12] (loss) at (7,0) {$\mathcal{L}$};
+  \draw[fwd] (x) -- (L1);
+  \foreach \l [evaluate=\l as \m using int(\l+1)] in {1,...,5} \draw[fwd] (L\l) -- (L\m);
+  \draw[fwd] (L6) -- (loss);
+  \draw[fwd] ([yshift=5mm]L1.north west) -- node[above, font=\footnotesize, text=accent!80!black]
+    {forward: the signal's size is multiplied by a gain $g$ per layer} ([yshift=5mm]L6.north east);
+  \draw[bwd] ([yshift=-5mm]L6.south east) -- node[below, font=\footnotesize, text=lmcoral!85!black]
+    {backward: the error's size is multiplied by a similar gain} ([yshift=-5mm]L1.south west);
+  % signal size rows: radius proportional to g^ell
+  \foreach \g/\y/\col/\name in {1.3/-2.55/lmcoral/{$g=1.3$: explodes}, 1.0/-3.6/accent/{$g=1$: survives}, 0.75/-4.5/lmblue/{$g=0.75$: vanishes}} {
+    \node[rowlab, text=\col!85!black] at (-0.25,\y+0.22) {\name};
+    \foreach \l in {0,...,6} {
+      \pgfmathsetmacro{\r}{0.13*(\g)^(\l)}
+      \fill[\col!75] (\l,\y) circle[radius=\r cm];
+    }
+  }
+  \draw[lmfaint, densely dotted] (-0.2,-1.6) -- (7.4,-1.6);
+\end{tikzpicture}
+\caption{Depth is multiplication. Top: a signal passes forwards through six
+layers to the loss, and the error passes backwards through the same layers.
+Bottom: the size of the signal at each layer (dot radius) if every layer
+multiplies it by the same gain $g$. Notice how quickly a gain only 30\%
+away from 1 gets out of hand: after six layers $1.3^6 \approx 4.8$ and
+$0.75^6 \approx 0.18$, and real networks have dozens of layers.}
+\label{fig:ch05-chain}
+\end{figure}
+
+\subsection{The backward pass as a product}
+
+\sidenote{Notation for this chapter: $\sigma$ always means the logistic
+sigmoid, and $\phi$ stands for a generic activation function. Chapter~\ref{ch:03}
+used $\sigma$ for both.}%
+Recall BP2 from Chapter~\ref{ch:03}, written with a generic activation
+$\phi$:
+\begin{equation}\label{eq:ch05-bp2}
+  \bm{\delta}^{(\ell)} =
+  \big(\mat{W}^{(\ell+1)\mathsf{T}}\bm{\delta}^{(\ell+1)}\big)
+  \odot\phi'\big(\vect{a}^{(\ell)}\big).
+\end{equation}
+An element-wise product with a vector $\vect{u}$ is the same as multiplying
+by the diagonal matrix with $\vect{u}$ on its diagonal: $\vect{v}\odot\vect{u}
+= \diag(\vect{u})\,\vect{v}$, because entry $j$ of either side is $u_jv_j$. So
+if we write
+$\mat{D}^{(\ell)} = \diag\big(\phi'(\vect{a}^{(\ell)})\big)$, an
+$n_\ell\times n_\ell$ matrix of local slopes, BP2 becomes a plain
+matrix--vector product, $\bm{\delta}^{(\ell)} = \mat{D}^{(\ell)}
+\mat{W}^{(\ell+1)\mathsf{T}}\bm{\delta}^{(\ell+1)}$. Apply it once to get
+$\bm{\delta}^{(L-1)}$ from $\bm{\delta}^{(L)}$, again to get
+$\bm{\delta}^{(L-2)}$, and so on down to the first layer:
+\begin{equation}\label{eq:ch05-backprod}
+  \bm{\delta}^{(1)} =
+  \mat{D}^{(1)}\mat{W}^{(2)\mathsf{T}}\,
+  \mat{D}^{(2)}\mat{W}^{(3)\mathsf{T}}\cdots
+  \mat{D}^{(L-1)}\mat{W}^{(L)\mathsf{T}}\;\bm{\delta}^{(L)} .
+\end{equation}
+The error signal that reaches layer 1 is the output error multiplied by
+$L-1$ matrices, each a weight matrix (transposed) followed by a diagonal
+matrix of activation slopes. By BP4, the first layer's weight gradient is
+$\bm{\delta}^{(1)}\vect{x}\T$, so its size is governed by this product too.
+
+Products of matrices are hard to think about, so first strip the picture to
+its bones: one unit per layer. Then every matrix is a single number,
+$\mat{W}^{(\ell)} = w_\ell$ and $\mat{D}^{(\ell)} = \phi'(a_\ell)$, and
+Equation~\eqref{eq:ch05-backprod} reads
+\begin{equation}\label{eq:ch05-scalarchain}
+  \delta_1 = \delta_L\prod_{\ell=2}^{L} w_\ell\,\phi'(a_{\ell-1})
+  = \delta_L\prod_{\ell=2}^{L} g_\ell,
+  \qquad g_\ell = w_\ell\,\phi'(a_{\ell-1}).
+\end{equation}
+Each layer contributes one factor $g_\ell$, its \emph{gain}: a weight times a
+slope. (You met this already in the three-weight chain of
+Chapter~\ref{ch:03}, where the sensitivities shrank as they travelled
+backwards.) If the typical gain is $g$, the error at layer 1 is about
+$g^{L-1}$ times the error at the output. Now feel how unforgiving
+exponentials are. Over fifty layers,
+\[
+  0.9^{50} \approx 0.0052, \qquad 1.1^{50} \approx 117, \qquad
+  0.5^{50} \approx 8.9\times10^{-16}.
+\]
+A gain just 10\% too small leaves the first layer with half a percent of the
+gradient the last layer gets; a gain of one half leaves it with a fraction
+comparable to the rounding error of double-precision arithmetic, about
+$10^{-16}$.
+
+\subsection{What a random matrix does to a vector}
+
+With many units per layer, the gains are matrices, and ``the size of a
+matrix'' is not a single number: a matrix stretches some directions and
+shrinks others (\seevol{1}{Chapter 6}). But for the \emph{random} matrices a
+network starts with, there is a typical stretch factor, and we can measure
+it. Fill an $n\times n$ matrix with independent entries drawn from
+$\mathcal{N}(0, c^2/n)$, multiply a vector by it, and on average the squared
+length gets multiplied by exactly $c^2$:
+$\E\norm{\mat{W}\vect{h}}^2 = c^2\norm{\vect{h}}^2$. (We'll prove a more
+general version of this in Section~\ref{sec:ch05-variance}; the $1/n$ in the
+variance is there to cancel the $n$ terms that each entry of
+$\mat{W}\vect{h}$ adds up.) So $c$ is the matrix version of the gain.
+
+Figure~\ref{fig:ch05-products} shows what happens when we push a vector
+through sixty such random layers, with no activation function at all, for
+five values of $c$. The behaviour is just as stark as the scalar arithmetic
+predicted: the signal's size follows $c^\ell$, a straight line on the
+logarithmic axis, and over sixty layers the five gains, which differ by no
+more than 25\% from 1, spread the signal over twelve orders of magnitude.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_products.pdf}
+\caption{A signal pushed through 60 random linear layers of width 100, with
+weights drawn from $\mathcal{N}(0, c^2/n)$. Solid lines: median over 40 random
+networks; bands: the middle 80\%; dashed: the prediction $c^\ell$. Notice that
+the vertical axis is logarithmic: every gain other than $c = 1$ sends the
+signal off exponentially, and even at $c=1$ the median drifts slightly
+downwards, a subtlety explained in Exercise~\ref{exr:ch05-drift}.}
+\label{fig:ch05-products}
+\end{figure}
+
+The same arithmetic governs the \emph{forward} pass. Without the
+nonlinearity, the activations at layer $\ell$ are
+$\vect{h}^{(\ell)} = \mat{W}^{(\ell)}\cdots\mat{W}^{(1)}\vect{x}$, the same
+kind of product. Vanishing activations mean that the output barely depends on
+the input: every image produces nearly the same prediction, and the network
+has, in effect, forgotten what it was shown. Exploding activations overflow,
+or slam every sigmoid or tanh unit into its flat region, where, as we'll see
+next, the gradient dies.
+
+These two failures have names. When the backward product shrinks, the early
+layers receive almost no gradient and barely learn; that is the
+\emph{vanishing gradient problem}. When it grows, gradient steps become
+enormous, the loss jumps around wildly, and sooner or later a number
+overflows and the loss becomes \texttt{NaN}; that is the \emph{exploding
+gradient problem}. Recurrent networks, which apply the same layer again and
+again through time, suffer from both in an especially pure form
+(\seevol{7}{Chapter 3}).
+
+\begin{keyidea}
+A deep network multiplies its forward signal and its backward error by one
+gain per layer, so their sizes scale like $g^{\text{depth}}$. To be trainable,
+a deep network needs every layer's gain close to 1. The gain is a weight times
+an activation slope, so the activation function and the scale of the initial
+weights are the two levers we control.
+\end{keyidea}
+
+The rest of the chapter pulls those levers in turn: first the activation
+function, then the weight scale.
+
+% ------------------------------------------------------------
+\section{Sigmoid and tanh: saturation and the one-quarter ceiling}\label{sec:ch05-saturation}
+
+For the first two decades of backpropagation, hidden units were almost always
+sigmoids or tanh units. They are smooth, bounded, and look pleasingly like
+the firing rate of a neuron. Let's look at them through the lens of gain,
+which means looking at their slopes.
+
+\subsection{Two slopes}
+
+The sigmoid $\sigma(a) = 1/(1+e^{-a})$ has the derivative we found in
+Chapter~\ref{ch:01}. Differentiating $(1+e^{-a})^{-1}$ with the chain rule,
+\[
+  \sigma'(a) = \frac{e^{-a}}{(1+e^{-a})^2}
+  = \underbrace{\frac{1}{1+e^{-a}}}_{\sigma(a)}\cdot
+    \underbrace{\frac{e^{-a}}{1+e^{-a}}}_{1-\sigma(a)}
+  = \sigma(a)\big(1-\sigma(a)\big).
+\]
+How big can this be? Write $p = \sigma(a)$, a number in $(0,1)$. Completing
+the square, $p(1-p) = \tfrac14 - (p-\tfrac12)^2$, which is at most
+$\tfrac14$, with equality only at $p=\tfrac12$, that is, at $a = 0$. So
+\begin{equation}\label{eq:ch05-quarter}
+  0 < \sigma'(a) \le \tfrac14 \quad\text{for every } a.
+\end{equation}
+For $\tanh a = (e^a-e^{-a})/(e^a+e^{-a}) = \sinh a/\cosh a$, the quotient
+rule (with $\sinh' = \cosh$ and $\cosh' = \sinh$) and the identity
+$\cosh^2 a-\sinh^2 a = 1$ give
+\[
+  \tanh'(a) = \frac{\cosh^2 a - \sinh^2 a}{\cosh^2 a} = 1-\tanh^2 a,
+\]
+which is at most 1, again with equality only at $a=0$.
+Figure~\ref{fig:ch05-saturation} plots both functions with their slopes.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_saturation.pdf}
+\caption{Sigmoid and tanh, with their slopes. (a) The sigmoid's slope peaks
+at $\tfrac14$; in the shaded regions ($\abs{a}>3$) it is below $0.05$. (b) The
+tanh slope peaks at 1 but falls just as fast; beyond $\abs{a} = 2$ it is
+below $0.08$. (c) The average slope $\E[\phi'(a)]$ when the pre-activations are
+spread out as $a\sim\mathcal{N}(0,\tau^2)$, computed numerically. Notice that
+as the pre-activations spread, the average slope collapses: wide
+pre-activations mean saturated units.}
+\label{fig:ch05-saturation}
+\end{widefigure}
+
+Two separate problems are visible in the figure.
+
+The first is the \emph{one-quarter ceiling} of the sigmoid. Even in the best
+case, a unit sitting at $a=0$, every sigmoid layer multiplies the backward
+error by at most $\tfrac14$ (times the weight). To keep the gain near 1, the
+weights would have to be around 4, which brings us straight to the second
+problem.
+
+The second is \emph{saturation}. Far from zero, both curves are flat, and a
+flat curve has zero slope. At $a = 5$ the sigmoid's slope is
+$\sigma'(5) \approx 0.0066$; at $a=3$, tanh's is $\tanh'(3) \approx 0.0099$. A
+saturated unit is like a light switch pushed hard against its stop: wiggling
+its input a little changes nothing, so it passes back almost no gradient, and
+its own incoming weights hardly learn. Panel (c) shows that this isn't a rare
+event. If the pre-activations of a layer are spread out with standard
+deviation $\tau = 4$, a typical tanh unit has an average slope around $0.2$,
+far below the ideal 1.
+
+These two problems pull in opposite directions, and the sigmoid is caught
+between them. Let's see it in numbers.
+
+\begin{example}{Ten sigmoids in a row}{ch05-sigchain}
+Take a chain of ten sigmoid units, $h_\ell = \sigma(a_\ell)$ with
+$a_\ell = w\,h_{\ell-1}$, input $h_0 = 0$, and the same weight $w$
+everywhere. Since $\partial h_\ell/\partial h_{\ell-1} = \sigma'(a_\ell)\,w$,
+the sensitivity of the top unit to the input, $\partial h_{10}/\partial
+h_0$, is the product of the ten gains $w\,\sigma'(a_\ell)$.
+
+\emph{Small weights, $w=1$.} The first pre-activation is $a_1 = 0$, so
+$h_1 = 0.5$ and $\sigma'(a_1) = 0.25$. Then $a_2 = 0.5$, $h_2 = 0.622$,
+$\sigma'(a_2) = 0.235$; then $a_3 = 0.622$, $h_3 = 0.651$, $\sigma'(a_3)=
+0.227$. The values settle quickly at $h \approx 0.659$, where the slope is
+$0.225$. The product of the ten gains is
+$0.250\times0.235\times0.227\times0.225^7 \approx 3.9\times10^{-7}$.
+
+\emph{Bigger weights, $w=4$,} to beat the ceiling. Now $a_2 = 4\times0.5 = 2$,
+$h_2 = 0.881$, $\sigma'(a_2) = 0.105$; then $a_3 = 3.52$, $h_3 = 0.971$,
+$\sigma'(a_3) = 0.028$; the chain settles at $h\approx0.981$, deep in
+saturation, with slope $0.019$ and gain $4\times0.019 = 0.076$. The product
+of the ten gains is about $7.2\times10^{-10}$, \emph{worse} than before.
+
+Turning up the weights to beat the ceiling drove the units into saturation,
+which cost more than it gained. (With hand-tuned biases one could hold a
+single input at the steep part of every curve, but not every input at
+once.)
+\end{example}
+
+Real networks have many units per layer, but the story is the same.
+Figure~\ref{fig:ch05-sigmoiddeep} looks inside a ten-layer sigmoid network of
+width 100 at the moment training starts. With the classic initialisation of
+the era, weights uniform on $(-1/\sqrt{n}, 1/\sqrt{n})$, the
+pre-activations are small, so every unit sits on the steep part of its curve
+with slope just under $\tfrac14$. Even so, the weight gradient shrinks by a
+factor of about 7 per layer going down, and the first layer receives a
+gradient about $10^{8}$ times smaller than the last. That factor of 7 is
+predictable: each layer multiplies the error by the slope, about $\tfrac14$,
+and by the typical stretch of a random layer, which for these weights is
+$\sqrt{1/3}\approx0.58$ (Section~\ref{sec:ch05-variance} shows where
+$\sqrt{n\Var(W)}$ comes from). The product is $0.144 \approx 1/6.9$. With
+much larger weights, of standard deviation $4/\sqrt{n}$ (about seven times
+the classic value), the gradient decays more slowly, but now a quarter of
+the units are saturated, with slopes below $0.05$, and the
+gradient still falls by a factor of 200 over ten layers.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_sigmoiddeep.pdf}
+\caption{A ten-layer sigmoid network (width 100) at initialisation, probed
+with a batch of 500 random Gaussian inputs and random labels. (a) Histogram
+of the local slopes $\sigma'(a)$ over every hidden unit and input (log
+vertical scale). With the classic initialisation they are all just under the
+$\tfrac14$ ceiling; with weights of standard deviation $4/\sqrt{n}$ they
+spread out and many units saturate. (b) The root-mean-square weight gradient
+in each layer. Notice the classic initialisation's straight line on the log
+scale: a factor of about 7 lost at every layer.}
+\label{fig:ch05-sigmoiddeep}
+\end{figure}
+
+\subsection{The trouble with being positive}
+
+The sigmoid has one more, subtler defect, and it explains why tanh was
+generally preferred long before ReLU came along.
+
+\begin{whybox}{Why should it matter that a sigmoid's outputs are always positive?}
+Consider a unit in layer $\ell+1$ whose inputs are the sigmoid outputs
+$h^{(\ell)}_k\in(0,1)$ of the layer below. By BP4, the gradient for its
+incoming weights is $\partial\mathcal{L}/\partial W_{jk} = \delta_j\,
+h^{(\ell)}_k$. For a single training example, $\delta_j$ is one number, and
+every $h^{(\ell)}_k$ is positive, so \emph{all} of the unit's incoming weight
+gradients have the same sign as $\delta_j$. A gradient step must then
+increase all of that unit's weights together or decrease them all together.
+If the best weights need some to go up and others to go down, the only way
+to get there is to zig-zag: a step up for everybody, then a step down for
+everybody, each time with slightly different proportions.
+
+Figure~\ref{fig:ch05-zigzag} shows exactly this for a two-weight unit trained
+one example at a time. With positive inputs, every update points into the
+first or third quadrant, and the path to $\vect{w}^\star = (1,-1)$, which lies
+in the fourth, is a staircase. With the same inputs shifted to have zero mean
+(and rescaled to the same mean square), updates can point in any direction,
+and the path heads straight for the target. There is an equivalent view in
+terms of curvature: inputs with a large common mean make the loss surface a
+long narrow valley (the elongated contours in panel (a)), and narrow valleys
+make gradient descent zig-zag, as you saw in \seevol{2}{Chapter 5}.
+
+The remedy is to make the inputs to every layer roughly zero-mean. For the
+raw data, that means standardising features (\seevol{4}{Chapter 3}); for
+hidden layers, it means choosing an activation that is symmetric about zero,
+such as tanh.
+\end{whybox}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_zigzag.pdf}
+\caption{Why zero-centred inputs help. A unit $\hat y = w_1x_1 + w_2x_2$ is
+trained on squared error, one example per step (30 steps, same learning
+rate), with targets from $\vect{w}^\star = (1,-1)$. Grey contours: the
+average loss. (a) Inputs drawn from $(0.25, 1)^2$, all positive, like sigmoid
+outputs: each update is a multiple of $\vect{x}$, so it lies along a
+direction with both components the same sign, and the path zig-zags.
+(b) The same inputs centred on zero: the path is direct.}
+\label{fig:ch05-zigzag}
+\end{figure}
+
+This is why Yann LeCun and colleagues, in an influential 1998 tutorial on
+practical training called \emph{Efficient BackProp}, recommended
+standardised inputs and symmetric activations like tanh over the sigmoid.
+Tanh is literally a rescaled, recentred sigmoid,
+$\tanh a = 2\sigma(2a)-1$, and differentiating that identity gives
+$\tanh'(a) = 4\sigma'(2a)$: four times the slope, centred on zero. That
+removes the ceiling and the sign problem in one go. It does nothing about
+saturation, though, and deep tanh networks remained temperamental.
+
+\begin{history}{The vanishing gradient problem is named (1991--2010)}
+In his 1991 diploma thesis at the Technical University of Munich, supervised
+by J\"urgen Schmidhuber, Sepp Hochreiter analysed why recurrent networks,
+which are deep in time, could not learn to connect events separated by more
+than a few steps: the backpropagated error is multiplied by one factor per
+step, and it either shrinks or blows up exponentially. The thesis was written
+in German and remained little known outside Germany for years. In 1994 Yoshua Bengio,
+Patrice Simard and Paolo Frasconi published the same diagnosis in English,
+under the blunt title \emph{Learning Long-Term Dependencies with Gradient
+Descent Is Difficult}. Hochreiter and Schmidhuber's answer for recurrent
+networks was the LSTM (1997; \seevol{7}{Chapter 4}).
+
+For deep feedforward networks the problem lingered. In 2006, Geoffrey Hinton
+and colleagues showed that a deep network could be trained if each layer was
+first \emph{pretrained}, one at a time, as an unsupervised model of the layer
+below, which gave the weights a sensible starting point. This revived the
+field's interest in depth. In 2010 Xavier Glorot and Yoshua Bengio asked
+whether pretraining was really necessary, in a paper titled
+\emph{Understanding the Difficulty of Training Deep Feedforward Neural
+Networks}. They tracked activations and gradients layer by layer during
+training, found sigmoid networks driving their top hidden layer into
+saturation, and traced much of the difficulty to the activation function and
+the initial weight scale. Their fix for the scale is Section~\ref{sec:ch05-variance}.
+\end{history}
+
+% ------------------------------------------------------------
+\section{ReLU and friends}\label{sec:ch05-relu}
+
+The rectified linear unit, $\operatorname{ReLU}(a) = \max(0,a)$, attacks the
+slope problem head on. Its derivative is
+\[
+  \operatorname{ReLU}'(a) =
+  \begin{cases} 1 & a > 0,\\ 0 & a < 0,\end{cases}
+\]
+(with the convention $\operatorname{ReLU}'(0) = 0$ from
+Chapter~\ref{ch:03}). For an active unit, the slope is exactly 1: no
+ceiling, and no saturation however large the input grows. Each diagonal
+matrix $\mat{D}^{(\ell)}$ in the product~\eqref{eq:ch05-backprod} now
+contains only zeros and ones, so it neither shrinks nor stretches the error;
+it simply switches some paths off. ReLU has two further virtues. It is
+cheap, one comparison instead of an exponential. And it is \emph{sparse}:
+for any given input, roughly half the units output exactly zero, so each
+input is processed by its own sub-network of active units.
+
+Rectifiers had been used in neural modelling before, but their rise in deep
+learning came quickly. In 2010 Vinod Nair and Geoffrey Hinton used them in
+restricted Boltzmann machines; in 2011 Xavier Glorot, Antoine Bordes and
+Yoshua Bengio showed in \emph{Deep Sparse Rectifier Neural Networks} that
+deep ReLU networks could be trained well by plain supervised learning,
+without pretraining; and in 2012 AlexNet (Chapter~\ref{ch:01}) used ReLUs
+throughout. The AlexNet paper reported that a four-layer convolutional
+network with ReLUs reached 25\% training error on the CIFAR-10 image dataset
+six times faster than the same network with tanh units. Within a couple of
+years ReLU was the default.
+
+But a slope of exactly 1 is not a cure-all, and it's worth being clear
+about why before we celebrate.
+
+\begin{whybox}{If ReLU's slope is exactly 1, how can gradients still vanish or explode?}
+Look again at Equation~\eqref{eq:ch05-backprod}: each layer contributes
+$\mat{D}^{(\ell)}\mat{W}^{(\ell+1)\mathsf{T}}$, a slope matrix \emph{and} a
+weight matrix. ReLU fixes the first factor, in the sense that it can no
+longer shrink the error below what the weights allow. The weights still set
+the gain.
+
+Worse, the zeros in $\mat{D}^{(\ell)}$ matter. If about half the units in a
+layer are inactive, half the entries of the error vector are zeroed at every
+layer, so on average the squared size of the error is halved by the
+switching alone. A ReLU network whose weights are scaled to preserve size in
+a \emph{linear} network therefore loses a factor of 2 in squared size per
+layer: $2^{-50}\approx10^{-15}$ over fifty layers. We'll watch this happen
+in Figure~\ref{fig:ch05-relusignal}, and fix it in
+Section~\ref{sec:ch05-variance} by making the weights a factor of $\sqrt2$
+larger.
+\end{whybox}
+
+\subsection{Dying ReLUs}
+
+The zero slope for negative inputs has a darker side. Suppose a big gradient
+step pushes a unit's bias far negative, so that $\vect{w}\T\vect{x}+b<0$ for
+every input in the training set. Then the unit outputs zero for every
+example, its slope is zero for every example, and by BP3 and BP4 its weights
+and bias receive exactly zero gradient, forever. The unit is \emph{dead}.
+Figure~\ref{fig:ch05-deadrelu} shows the geometry, and an experiment in which
+the fraction of dead units climbs steeply once the learning rate is too
+high.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_deadrelu.pdf}
+\caption{Dying ReLUs. (a) A ReLU unit is active on one side of the line
+$\vect{w}\T\vect{x}+b = 0$ (shaded). The data points on that side give it
+gradient. (b) After one oversized update makes $b$ very negative, the active
+side contains no data at all: every example gives output 0 and slope 0, so
+no gradient can ever bring the unit back. (c) Measured: the fraction of
+hidden units that output zero on every training point after 300 steps of
+gradient descent (three hidden layers of 64 ReLUs, He initialisation,
+synthetic two-spirals data; dots are 8 random seeds, the line is the median,
+diverged runs omitted). A few per cent are dead from the very start (with
+only two input dimensions, some deeper units happen to be negative for every
+input) and simply stay dead at small learning rates; at $\eta = 1$ about a
+quarter die, and at $\eta=1.5$ more than half.}
+\label{fig:ch05-deadrelu}
+\end{widefigure}
+
+\begin{pitfall}
+\emph{A network quietly full of dead units.} Nothing crashes when ReLUs die;
+the loss just stops improving sooner than it should, because part of the
+network has switched itself off. It's tempting to blame the architecture.
+Check first: run a batch through the network and count, for each layer, the
+units that are zero on every example. If the count is large, lower the
+learning rate (or warm it up gradually; Chapter~\ref{ch:06}), consider a
+leaky variant (below), and make sure the inputs are standardised so that no
+unit starts life on the wrong side of all the data.
+\end{pitfall}
+
+\subsection{The modern family}
+
+The obvious fix for dead units is to give the negative side a little slope.
+The \emph{leaky ReLU}, introduced by Andrew Maas, Awni Hannun and Andrew Ng in
+2013 for speech recognition, is $\max(\alpha a, a)$ with a small fixed
+$\alpha$, typically $0.01$. In 2015 Kaiming He and colleagues let the network
+learn $\alpha$ for each channel (the \emph{parametric} ReLU, or PReLU), in the
+same paper that introduced the initialisation we'll derive shortly. The
+\emph{exponential linear unit} (ELU) of Djork-Arn\'e Clevert and colleagues
+(2015) instead bends smoothly towards a floor at $-\alpha$, using
+$\alpha(e^a-1)$ for $a<0$.
+
+The two activations you are most likely to meet in a modern system are
+smooth relatives of ReLU, shown alongside it in
+Figure~\ref{fig:ch05-relufamily}.
+
+\begin{definition}{GELU and SiLU}{ch05-gelu}
+Let $\Phi(a) = P(Z\le a)$ for $Z\sim\mathcal{N}(0,1)$ be the standard normal
+cumulative distribution function, and $\sigma$ the logistic sigmoid. The
+\emph{Gaussian error linear unit} and the \emph{sigmoid linear unit} are
+\[
+  \operatorname{GELU}(a) = a\,\Phi(a),
+  \qquad
+  \operatorname{SiLU}(a) = a\,\sigma(a).
+\]
+Both map $\R\to\R$ and act element by element. SiLU is also called
+\emph{swish}.
+\end{definition}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_relufamily.pdf}
+\caption{ReLU and three relatives (top) and their slopes (bottom). The faint
+dashed line is the identity. Leaky ReLU is drawn with $\alpha = 0.1$ so the
+leak is visible; $0.01$ is the usual default. Notice that GELU and SiLU are
+smooth versions of ReLU that dip slightly below zero for small negative
+inputs, and that their slopes overshoot 1 a little before settling there.}
+\label{fig:ch05-relufamily}
+\end{widefigure}
+
+GELU was proposed by Dan Hendrycks and Kevin Gimpel in 2016. SiLU appeared
+in work on reinforcement learning by Stefan Elfwing, Eiji Uchibe and Kenji
+Doya (2017), and the same function, under the name swish, was found in 2017
+by Prajit Ramachandran, Barret Zoph and Quoc Le using an automated search
+over candidate activation functions. Their shapes are nearly identical: each
+is close to 0 for very negative inputs and close to $a$ for very positive
+ones, like ReLU, with a smooth bend in between and a shallow dip below zero
+(GELU's minimum is about $-0.17$, near $a = -0.75$; SiLU's is about $-0.28$,
+near $a=-1.28$).
+
+\begin{whybox}{Where does $a\,\Phi(a)$ come from? It looks pulled out of a hat.}
+Start from ReLU and write it as the input times a gate:
+$\operatorname{ReLU}(a) = a\cdot m$, where $m = 1$ if $a>0$ and $m=0$
+otherwise. The gate is a hard yes/no decision. Now soften the decision by
+making it random: let $m$ be 1 with probability $\Phi(a)$ and 0 otherwise.
+Big positive inputs are almost always let through ($\Phi(3) \approx 0.999$),
+big negative ones almost always blocked ($\Phi(-3)\approx0.001$), and inputs
+near zero are a coin flip ($\Phi(0)=\tfrac12$). This is a bit like dropout
+(Chapter~\ref{ch:07}), which zeroes units at random, except that here the
+chance of being kept depends on the input. The \emph{expected} output of
+this random gate is
+\[
+  \E[a\,m] = a\,\E[m] = a\big(1\cdot\Phi(a) + 0\cdot(1-\Phi(a))\big) = a\,\Phi(a),
+\]
+using the fact that $a$ is fixed while $m$ is random. GELU is ReLU with its
+hard gate replaced by the average of a soft, input-dependent one; this is
+how Hendrycks and Gimpel motivated it. Why $\Phi$ rather than some other
+S-shaped curve? Pre-activations in a network are often roughly Gaussian, which
+makes the normal CDF a natural choice, but nothing deep hangs on it: replace
+$\Phi$ by the sigmoid and you get SiLU. In fact $\sigma(1.702\,a)$ is within
+about $0.01$ of $\Phi(a)$ everywhere, so $a\,\sigma(1.702\,a)$ is a cheap and
+accurate approximation of GELU.
+\end{whybox}
+
+Do the dip and the smoothness matter? Smoothness means the slope changes
+gradually, with no corner at zero, which some optimisers and analyses
+prefer. The negative region has a small, nonzero slope, so units are much
+harder to kill. And for large positive inputs the slope settles at 1, so
+these functions keep ReLU's main virtue. In practice the differences among
+the members of the family are usually small compared with the difference
+between any of them and a sigmoid.
+
+\begin{inpractice}
+\emph{Which activation where.} ReLU remains the sensible default for
+multilayer perceptrons and convolutional networks (Volume~6). GELU is the
+standard choice inside Transformer language models of the BERT and GPT
+lineages (Volume~7), usually computed with the tanh approximation
+$\tfrac12a\big(1+\tanh\big(\sqrt{2/\pi}\,(a+0.044715\,a^3)\big)\big)$. SiLU
+appears in many vision models and, inside a gated unit called SwiGLU, in the
+feed-forward layers of LLaMA-style language models (\seevol{8}{Chapter 7}).
+Sigmoid and tanh have not disappeared: they are the right choice when a
+bounded output is the point, such as a probability at the output layer or
+the gates of an LSTM (\seevol{7}{Chapter 4}). What they are no longer used
+for is the hidden layers of deep feedforward networks.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Initialisation: breaking symmetry, choosing scale}\label{sec:ch05-init}
+
+With the slope factor tamed, the weights are what remain in the product, and
+the weights at the start of training are whatever we choose them to be.
+Initialisation has two jobs. The first is qualitative and easy to state; the
+second is quantitative and is where the real work is.
+
+\subsection{Job one: break the symmetry}
+
+The tidiest-looking starting point is to set every weight to zero. It is
+also one of the worst.
+
+\begin{whybox}{Why not just start all the weights at zero?}
+Take any layer and two of its hidden units, $j$ and $j'$. Suppose they start
+with identical incoming weights and identical outgoing weights, as they do
+if everything is zero, or indeed if everything equals any common value $c$.
+Then for every input they compute the same pre-activation and the same
+output, so in the forward pass they are indistinguishable. In the backward
+pass, BP2 gives $\delta_j = \phi'(a_j)\sum_k W_{kj}\delta_k$ and the same
+expression for $j'$; the outgoing weights $W_{kj}$ and $W_{kj'}$ are equal and
+so are the pre-activations, so $\delta_j = \delta_{j'}$. By BP4 their incoming
+weight gradients are then equal too, and by the same argument applied one
+layer up, so are their outgoing weight gradients. A gradient step therefore
+changes both units in exactly the same way, and they remain clones after
+every step, forever (Figure~\ref{fig:ch05-symmetry}). A layer of 512 cloned
+units computes one feature 512 times.
+
+With \emph{exactly} zero weights it's even worse in a tanh or ReLU network:
+every hidden output is $\phi(0)=0$, so every weight gradient
+$\delta_j h_k$ above the input vanishes, and BP2 multiplies every error by a
+zero weight, so nothing below the output layer ever receives a signal. Only
+the output bias learns.
+
+Randomness fixes this. Draw the initial weights independently at random and
+no two units start alike, so gradient descent can push them towards
+different features. Biases, on the other hand, can safely start at zero: the
+random weights already make the units different.
+\end{whybox}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.45cm, y=1.0cm,
+  inp/.style={circle, draw=black!45, fill=black!4, minimum size=6.5mm, inner sep=0pt, thick, font=\footnotesize},
+  hidA/.style={circle, draw=lmcoral, fill=lmcoral!25, minimum size=6.5mm, inner sep=0pt, thick, font=\footnotesize},
+  hidB/.style={circle, draw=lmblue, fill=lmblue!25, minimum size=6.5mm, inner sep=0pt, thick, font=\footnotesize},
+  hidC/.style={circle, draw=lmgreen, fill=lmgreen!25, minimum size=6.5mm, inner sep=0pt, thick, font=\footnotesize},
+  outn/.style={circle, draw=accent, fill=accent!8, minimum size=6.5mm, inner sep=0pt, thick, font=\footnotesize},
+  e/.style={black!35, line width=0.6pt},
+  wl/.style={font=\scriptsize, text=black!60, fill=white, inner sep=0.6pt}]
+  % (a) symmetric
+  \node[font=\small\bfseries, text=black!70, anchor=west] at (-0.3,1.35) {(a) equal weights};
+  \node[inp] (x1) at (0,0.5) {$x_1$}; \node[inp] (x2) at (0,-0.5) {$x_2$};
+  \node[hidA] (h1) at (1,0.5) {$h_1$}; \node[hidA] (h2) at (1,-0.5) {$h_2$};
+  \node[outn] (y) at (2,0) {$\hat y$};
+  \foreach \i in {1,2} \foreach \j in {1,2} \draw[e] (x\i) -- (h\j);
+  \draw[e] (h1) -- (y); \draw[e] (h2) -- (y);
+  \node[wl] at (0.5,0.82) {$c$}; \node[wl] at (0.5,-0.82) {$c$};
+  \node[wl] at (1.5,0.42) {$c$}; \node[wl] at (1.5,-0.42) {$c$};
+  \node[font=\footnotesize, text=lmcoral!85!black, align=center] at (1,-1.35) {$h_1 = h_2$ and $\delta_1=\delta_2$\\after every step};
+  % (b) random
+  \begin{scope}[shift={(3.6,0)}]
+  \node[font=\small\bfseries, text=black!70, anchor=west] at (-0.3,1.35) {(b) random weights};
+  \node[inp] (x1) at (0,0.5) {$x_1$}; \node[inp] (x2) at (0,-0.5) {$x_2$};
+  \node[hidB] (h1) at (1,0.5) {$h_1$}; \node[hidC] (h2) at (1,-0.5) {$h_2$};
+  \node[outn] (y) at (2,0) {$\hat y$};
+  \draw[e, line width=1.3pt] (x1) -- (h1); \draw[e, line width=0.4pt] (x2) -- (h1);
+  \draw[e, line width=0.5pt] (x1) -- (h2); \draw[e, line width=1.1pt] (x2) -- (h2);
+  \draw[e, line width=0.9pt] (h1) -- (y); \draw[e, line width=0.5pt] (h2) -- (y);
+  \node[font=\footnotesize, text=black!70, align=center] at (1,-1.35) {units differ, so they can\\learn different features};
+  \end{scope}
+\end{tikzpicture}
+\caption{The symmetry problem. (a) If two hidden units start with identical
+incoming and outgoing weights, they compute the same thing and receive the
+same gradient, so no amount of training can separate them. (b) Random
+initial weights (line thickness) make every unit different from the start.}
+\label{fig:ch05-symmetry}
+\end{figure}
+
+\subsection{Job two: choose the scale}
+
+Random, then; but random with what spread? Here the gain arguments of
+Section~\ref{sec:ch05-depth} come back with force, along with a fact about
+sums that is easy to underestimate.
+
+A unit's pre-activation $a = \sum_{k=1}^n W_k x_k$ adds up $n$ terms. If the
+terms are independent with zero mean, their variances add, so the variance
+of $a$ is $n$ times the variance of one term (\seevol{3}{Chapter 2}). The
+standard deviation therefore grows like $\sqrt n$. Draw the weights from
+$\mathcal{N}(0,1)$ and feed in standard normal inputs: with $n = 4$ inputs,
+$a$ has standard deviation 2; with $n = 1024$, it has standard deviation 32.
+A tanh unit fed numbers of size 32 is saturated beyond hope:
+$\tanh'(32)\approx 6\times10^{-28}$. Figure~\ref{fig:ch05-sqrtn} shows this
+widening, and its cure: scale the weights' standard deviation by
+$1/\sqrt{n}$, and the $\sqrt{n}$ cancels.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_sqrtn.pdf}
+\caption{Sums of $n$ random terms grow like $\sqrt{n}$. Histograms of a
+unit's pre-activation $a = \sum_{k=1}^n W_kx_k$ with $x_k\sim\mathcal{N}(0,1)$,
+over 200{,}000 random draws. (a) With $W_k\sim\mathcal{N}(0,1)$ the spread
+grows with the number of inputs (the $n=4$ peak is cut off). (b) With
+$W_k\sim\mathcal{N}(0,1/n)$ all three widths give standard deviation 1. Notice
+that the $n=4$ curve is more sharply peaked than a Gaussian; the bell shape
+only takes over for larger $n$, as the central limit theorem promises.}
+\label{fig:ch05-sqrtn}
+\end{figure}
+
+LeCun's 1998 tutorial already recommended exactly this: draw each unit's
+weights with standard deviation $1/\sqrt{n}$, where $n$ is the number of
+inputs to the unit, its \emph{fan-in}. That choice keeps one layer's
+pre-activations at a sensible size. Whether it keeps a \emph{deep} network
+healthy depends on what happens over many layers, and
+Figure~\ref{fig:ch05-tanhlayers} shows three choices for a ten-layer tanh
+network. A small fixed standard deviation of $0.01$ makes every layer
+multiply the signal by about $0.01\times\sqrt{256} = 0.16$, so the
+activations collapse towards zero: by layer 10 they are around $10^{-8}$. A
+standard deviation of 1 makes the pre-activations so large that every unit
+is pinned at $\pm1$, saturated, with zero slope. In between, weights of
+variance $1/n$ keep the activations spread over a healthy range for all ten
+layers, slowly narrowing. That middle row is Glorot's initialisation, and
+it's time to derive it.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_tanhlayers.pdf}
+\caption{Histograms of all activations in selected layers of a ten-layer tanh
+network (width 256, no biases, 1{,}000 Gaussian inputs) for three weight
+distributions. Top: $\mathcal{N}(0,0.01^2)$; the signal shrinks by a factor
+of about 6 per layer and vanishes. Middle: Glorot, $\mathcal{N}(0,1/n)$; the
+activations stay spread out, narrowing only slowly because tanh squashes
+its larger inputs. Bottom: $\mathcal{N}(0,1)$; every unit is saturated at
+$\pm1$ from the first layer on. Notice that the bottom row has the
+\emph{largest} activations and yet is the worst for learning: almost every
+unit is stuck at $\pm1$, where its slope is zero.}
+\label{fig:ch05-tanhlayers}
+\end{widefigure}
+
+% ------------------------------------------------------------
+\section{Variance preservation: deriving Glorot and He}\label{sec:ch05-variance}
+
+The plan is simple to state. At initialisation every weight, activation and
+error signal is a random variable, because the weights are random. We'll
+compute how the \emph{variance} of the pre-activations changes from one layer
+to the next going forwards, and how the variance of the error signals changes
+going backwards. Each turns out to be multiplied by a factor per layer, a
+gain. Then we choose the weight variance that makes that gain exactly 1.
+
+\subsection{Assumptions}
+
+We work at the moment of initialisation, with the forward pass
+$\vect{a}^{(\ell)} = \mat{W}^{(\ell)}\vect{h}^{(\ell-1)}$,
+$\vect{h}^{(\ell)} = \phi(\vect{a}^{(\ell)})$ of Chapter~\ref{ch:03}, and
+$\mat{W}^{(\ell)}\in\R^{n_\ell\times n_{\ell-1}}$. We assume:
+\begin{enumerate}[label=(A\arabic*)]
+  \item The entries $W^{(\ell)}_{jk}$ are independent and identically
+        distributed, with mean zero, variance $s_\ell^2$, and a distribution
+        symmetric about zero (a Gaussian or a uniform both qualify).
+  \item The weights of different layers are independent of each other and
+        of the input; the biases are zero.
+  \item Within a layer, all units are statistically alike, so we can speak of
+        ``the'' variance of a layer's pre-activations.
+\end{enumerate}
+Assumption (A2) has a useful consequence: $\vect{h}^{(\ell-1)}$ is computed
+from the input and the weights of layers $1$ to $\ell-1$ only, so it is
+independent of $\mat{W}^{(\ell)}$. The calculation rests on one small
+lemma.
+
+\begin{lemma}{Variance of a product}{ch05-prodvar}
+If $W$ and $X$ are independent random variables and $\E[W]=0$, then
+$\E[WX] = 0$ and
+\[
+  \Var(WX) = \Var(W)\,\E[X^2].
+\]
+\end{lemma}
+
+\begin{proof}
+Independence lets expectations of products factor:
+$\E[WX] = \E[W]\E[X] = 0$. Then
+\[
+  \Var(WX) = \E[W^2X^2] - (\E[WX])^2 = \E[W^2]\,\E[X^2] - 0,
+\]
+where $W^2$ and $X^2$ are independent because $W$ and $X$ are. Finally
+$\E[W^2] = \Var(W) + (\E[W])^2 = \Var(W)$.
+\end{proof}
+
+Notice what the lemma does \emph{not} say: it says $\E[X^2]$, not $\Var(X)$.
+That distinction will matter shortly.
+
+\subsection{Going forwards}
+
+Pick unit $j$ of layer $\ell$. Its pre-activation is a sum of $n_{\ell-1}$
+terms, $a^{(\ell)}_j = \sum_{k} W^{(\ell)}_{jk}\,h^{(\ell-1)}_k$. Its mean is
+zero, since by the lemma each term has mean zero. For its variance we need
+the variance of a sum, which is the sum of the variances plus the sum of the
+covariances of every pair of terms. The covariances vanish: for $k\neq m$,
+\begin{align*}
+  \Cov\big(W_{jk}h_k,\,W_{jm}h_m\big)
+  &= \E\big[W_{jk}W_{jm}h_kh_m\big] - \E[W_{jk}h_k]\,\E[W_{jm}h_m]\\
+  &= \E[W_{jk}]\,\E[W_{jm}]\,\E[h_kh_m] - 0 = 0,
+\end{align*}
+where we dropped the layer superscripts for readability and used the
+independence of the two weights from each other and from the $h$'s. (The
+activations $h_k$ and $h_m$ need \emph{not} be independent of each other;
+they share all the weights below them. The zero-mean weights kill the
+covariance anyway.) So the variance of the sum is the sum of the variances,
+and by the lemma each of the $n_{\ell-1}$ terms contributes
+$s_\ell^2\,\E[(h^{(\ell-1)}_k)^2]$:
+\begin{equation}\label{eq:ch05-fwdvar}
+  \Var\big(a^{(\ell)}\big) = n_{\ell-1}\,s_\ell^2\;\E\big[(h^{(\ell-1)})^2\big].
+\end{equation}
+This is exact, given the assumptions. Read it as a gain: the variance of the
+pre-activations is the fan-in, times the weight variance, times the mean
+square of the incoming activations.
+
+\begin{whybox}{Why $\E[h^2]$ and not $\Var(h)$? Aren't they the same thing?}
+They are the same only when $h$ has mean zero, since
+$\E[h^2] = \Var(h) + (\E[h])^2$. Tanh outputs at initialisation have mean
+zero, but ReLU outputs are never negative, so their mean is positive, and
+the mean matters. Picture a constant input $h_k = 1$ for every $k$: its
+variance is zero, yet $\sum_k W_{jk}\cdot1$ is a sum of $n$ random weights,
+with variance $n s^2$. Because the weights are random with mean zero, even a
+perfectly constant input produces a randomly spread pre-activation. What
+reaches the next layer is the \emph{whole} size of the input, mean included.
+
+Getting this wrong is costly. For a standard normal $a$, the ReLU output has
+mean $1/\sqrt{2\pi}\approx0.399$, mean square $\tfrac12$, and variance
+$\tfrac12 - \tfrac1{2\pi} \approx 0.341$. Designing the weights with
+$\Var(h)$ in place of $\E[h^2]$ would overestimate the needed weight variance
+by a factor of $0.5/0.341\approx1.47$ per layer, and after 50 layers the
+activations' mean square would be about $1.47^{50}\approx2\times10^{8}$ times
+too large.
+\end{whybox}
+
+To turn Equation~\eqref{eq:ch05-fwdvar} into a layer-to-layer recursion, we
+need $\E[h^2]$ in terms of $\Var(a)$ for the layer below. This depends on
+the activation.
+
+\emph{Tanh near zero.} If the pre-activations are small, $\tanh a\approx a$
+(the slope at zero is 1), so $\E[h^2]\approx\E[a^2]=\Var(a)$, and
+\[
+  \Var\big(a^{(\ell)}\big) \approx n_{\ell-1}\,s_\ell^2\,\Var\big(a^{(\ell-1)}\big).
+\]
+The gain is $n_{\ell-1}s_\ell^2$, and setting it to 1 gives
+$s_\ell^2 = 1/n_{\ell-1}$, LeCun's rule. (For larger inputs
+$\tanh^2 a < a^2$, so the true gain is a bit below 1; that is the slow
+narrowing in the middle row of Figure~\ref{fig:ch05-tanhlayers}.)
+
+\emph{ReLU.} Here the answer is exact. Given the layer below, $a^{(\ell)}_j$
+is a weighted sum with weights from a distribution symmetric about zero, so
+$a$ and $-a$ have the same distribution. Split $\E[a^2]$ according to the
+sign of $a$: $\E[a^2] = \E[a^2\,\mathbb{1}\{a>0\}] + \E[a^2\,\mathbb{1}\{a<0\}]$
+(the event $a=0$ has probability zero). By the symmetry the two pieces are
+equal, so each is $\tfrac12\E[a^2]$. But $\operatorname{ReLU}(a)^2 =
+a^2\,\mathbb{1}\{a>0\}$, so
+\[
+  \E\big[\operatorname{ReLU}(a)^2\big] = \tfrac12\,\E[a^2] = \tfrac12\Var(a).
+\]
+The ReLU throws away exactly half of the mean square. Substituting,
+\begin{equation}\label{eq:ch05-relufwd}
+  \Var\big(a^{(\ell)}\big) = \tfrac12\,n_{\ell-1}\,s_\ell^2\,\Var\big(a^{(\ell-1)}\big),
+\end{equation}
+and the gain is 1 when $s_\ell^2 = 2/n_{\ell-1}$. That missing factor of 2 is
+the halving we met in the whybox of Section~\ref{sec:ch05-relu}.
+
+\subsection{Going backwards}
+
+Now the error signals. Component $j$ of BP2 is
+\[
+  \delta^{(\ell)}_j = \phi'\big(a^{(\ell)}_j\big)
+  \sum_{k=1}^{n_{\ell+1}} W^{(\ell+1)}_{kj}\,\delta^{(\ell+1)}_k ,
+\]
+a slope times a sum of $n_{\ell+1}$ terms, the same shape as the forward
+sum but running over the units \emph{above}. To repeat the forward argument
+we need one more assumption, and it is only approximately true: that the
+weights $\mat{W}^{(\ell+1)}$ are independent of the error signals
+$\bm{\delta}^{(\ell+1)}$ and of the slopes $\phi'(\vect{a}^{(\ell)})$.
+Strictly, $\bm{\delta}^{(\ell+1)}$ depends on $\mat{W}^{(\ell+1)}$, through
+the slopes $\phi'(\vect{a}^{(\ell+1)})$ that those weights helped produce.
+But in a wide layer each individual weight has only a tiny influence on any
+one unit, and the approximation is excellent in practice, as
+Figure~\ref{fig:ch05-relusignal} will confirm. With it, the cross terms
+vanish exactly as before, the lemma applies to each term, and
+\begin{equation}\label{eq:ch05-bwdvar}
+  \E\big[(\delta^{(\ell)})^2\big] \approx
+  \E\big[\phi'(a^{(\ell)})^2\big]\;n_{\ell+1}\,s_{\ell+1}^2\;
+  \E\big[(\delta^{(\ell+1)})^2\big].
+\end{equation}
+(We track mean squares rather than variances, which sidesteps any question
+about the means; the errors in fact have mean zero, by the lemma.)
+
+The backward gain is the \emph{fan-out} of layer $\ell$, $n_{\ell+1}$, times
+the weight variance of the layer above, times the mean squared slope. For
+tanh near zero the slope is about 1, so the gain is $n_{\ell+1}s_{\ell+1}^2$.
+For ReLU the slope is 1 with probability $\tfrac12$ and 0 otherwise, so
+$\E[\phi'^2] = \tfrac12$ and the gain is $\tfrac12 n_{\ell+1}s_{\ell+1}^2$. In
+both cases, the condition for gain 1 has the same form as going forwards,
+but with fan-out in place of fan-in.
+
+\subsection{The recipes}
+
+For a weight matrix $\mat{W}^{(\ell)}$ with fan-in $n_{\text{in}} =
+n_{\ell-1}$ and fan-out $n_{\text{out}} = n_\ell$, the forward pass asks
+for $s^2 \propto 1/n_{\text{in}}$ and the backward pass for
+$s^2\propto 1/n_{\text{out}}$. When the layers have equal widths these agree.
+When they don't, no single variance satisfies both, and Glorot and Bengio
+proposed splitting the difference.
+
+\begin{theorem}{Glorot and He initialisation}{ch05-inits}
+Under assumptions (A1)--(A3), for a layer with fan-in $n_{\text{in}}$ and
+fan-out $n_{\text{out}}$:
+\begin{itemize}
+  \item \textbf{Glorot (or Xavier) initialisation}, for tanh-like activations
+        with slope 1 at zero: weight variance
+        \begin{equation}\label{eq:ch05-glorot}
+          s^2 = \frac{2}{n_{\text{in}}+n_{\text{out}}},
+        \end{equation}
+        which keeps the forward and backward gains equal to 1 when
+        $n_{\text{in}} = n_{\text{out}}$, and is a compromise between the two
+        otherwise.
+  \item \textbf{He (or Kaiming) initialisation}, for ReLU: weight variance
+        \begin{equation}\label{eq:ch05-he}
+          s^2 = \frac{2}{n_{\text{in}}},
+        \end{equation}
+        which keeps the forward gain exactly 1. (Using $2/n_{\text{out}}$
+        instead keeps the backward gain at 1; see below for why either is
+        enough.)
+\end{itemize}
+Either can be drawn from a Gaussian $\mathcal{N}(0,s^2)$ or from a uniform
+distribution $U(-r, r)$ with $r = \sqrt{3}\,s$.
+\end{theorem}
+
+\begin{proof}
+The variances come from setting the forward gains in
+Equations~\eqref{eq:ch05-fwdvar}--\eqref{eq:ch05-relufwd}, or the backward
+gain in~\eqref{eq:ch05-bwdvar}, equal to 1, as above. For Glorot's compromise,
+note that $2/(n_{\text{in}}+n_{\text{out}})$ is the reciprocal of the average
+of the two widths, so it lies between $1/n_{\text{in}}$ and $1/n_{\text{out}}$.
+For the uniform version, $U(-r,r)$ has density $1/(2r)$ on $(-r,r)$ and mean
+zero, so its variance is
+\[
+  \int_{-r}^{r} x^2\,\frac{dx}{2r} = \frac{1}{2r}\cdot\frac{2r^3}{3} =
+  \frac{r^2}{3}.
+\]
+Setting $r^2/3 = s^2$ gives $r = \sqrt3\,s$; for Glorot this is
+the familiar $r = \sqrt{6/(n_{\text{in}}+n_{\text{out}})}$.
+\end{proof}
+
+Why doesn't He's recipe need a compromise? Suppose the widths vary and we
+use the forward choice $s_\ell^2 = 2/n_{\ell-1}$ in every layer. Then the
+backward gain of layer $\ell$ is $\tfrac12\,n_{\ell+1}\cdot2/n_\ell =
+n_{\ell+1}/n_\ell$, and the product of these gains from the top hidden layer
+down to the first \emph{telescopes}: every width appears once on top and
+once on the bottom and cancels, leaving the ratio of the top hidden width to
+the first (Exercise~\ref{exr:ch05-telescope}). That is a fixed factor, not one
+that grows exponentially with depth, so preserving the forward pass exactly
+keeps the backward pass under control too. He and colleagues made exactly
+this observation.
+
+\begin{history}{From Xavier to Kaiming (2010--2015)}
+Glorot and Bengio's 2010 paper derived the normalised initialisation of
+Equation~\eqref{eq:ch05-glorot}, in its uniform form, from exactly the
+forward and backward variance argument above, and showed that it let deep
+tanh networks train markedly better than the standard initialisation of the
+time. The scheme is still often called \emph{Xavier initialisation}, after
+Glorot's first name. Five years later, Kaiming He, Xiangyu Zhang, Shaoqing
+Ren and Jian Sun redid the calculation for rectifiers in \emph{Delving Deep
+into Rectifiers: Surpassing Human-Level Performance on ImageNet
+Classification} (2015), the paper that also introduced PReLU. They showed
+that with their initialisation a 30-layer ReLU network trained from scratch,
+whereas with Glorot's initialisation it stalled. Later that year the same group
+introduced residual networks (Volume~6), and the two ideas together made
+networks with hundreds of layers routine.
+\end{history}
+
+Let's put numbers on the recipes.
+
+\begin{example}{Initialising a digit classifier}{ch05-mnist}
+A network for $28\times28$ images of handwritten digits has layers
+784--512--256--10, with ReLU hidden layers. The three weight matrices have
+(fan-in, fan-out) $=(784, 512)$, $(512, 256)$ and $(256, 10)$.
+
+\emph{He, Gaussian:} standard deviations $\sqrt{2/784} = 0.0505$,
+$\sqrt{2/512} = 0.0625$ and $\sqrt{2/256} = 0.0884$.
+
+\emph{Glorot, uniform} (if the hidden layers were tanh): limits
+$r = \sqrt{6/1296} = 0.0680$, $\sqrt{6/768} = 0.0884$ and
+$\sqrt{6/266} = 0.150$.
+
+Notice the scales: a few hundredths. Weights drawn from $\mathcal{N}(0,1)$
+would be twenty times too large in the first layer. Notice also that the
+output layer, a linear map to ten class scores, does not feed a ReLU, so
+the factor of 2 is not really needed there; it is common to use it anyway,
+or to initialise the output layer smaller still so that the initial
+predictions are close to uniform.
+\end{example}
+
+\subsection{Checking the theory}
+
+Theory with an approximation in it deserves an experiment.
+Figure~\ref{fig:ch05-relusignal} pushes a batch through a 50-layer ReLU
+network of width 256, then runs BP2 back down from a random error at the
+top, for three weight variances. The measured sizes follow the predicted
+gains, the dashed lines, almost perfectly. With $s^2 = 1/n$, LeCun's rule,
+which is also what Glorot gives when fan-in equals fan-out, each layer loses
+a factor of $\sqrt2$ in size, and after 50 layers both the activations and
+the errors are down by a factor of $10^{7}$. With $s^2 = 3/n$ they grow by
+$\sqrt{1.5}$ per layer, to $10^4$ and more. He's $2/n$ is flat in both
+directions.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_relusignal.pdf}
+\caption{Signal propagation in a 50-layer ReLU network (width 256, 512
+Gaussian inputs) for three weight variances $s^2$. (a) RMS size of the
+activations at each layer. (b) RMS size of the error signals, starting from a
+random error at layer 50 and travelling down via BP2. Dashed lines: the
+theory, a factor of $\sqrt{n s^2/2}$ per layer. Notice that the forward and
+backward pictures are mirror images, and that only He's $2/n$ keeps both
+level.}
+\label{fig:ch05-relusignal}
+\end{figure}
+
+You can reproduce the forward half in a few lines. The listing builds a
+50-layer ReLU network three times, with three weight variances, and prints
+the RMS activation at layers 1, 10 and 50.
+
+\begin{lstlisting}
+import numpy as np
+
+rng = np.random.default_rng(0)
+n, depth = 512, 50
+x = rng.standard_normal((1000, n))     # 1000 inputs
+
+for name, var in [("tiny 0.01^2", 0.01**2),
+                  ("LeCun 1/n", 1 / n),
+                  ("He 2/n", 2 / n)]:
+    h = x
+    for layer in range(1, depth + 1):
+        W = rng.standard_normal((n, n)) * np.sqrt(var)
+        h = np.maximum(0, h @ W.T)     # ReLU layer
+        if layer in (1, 10, 50):
+            print(f"{name:12s} layer {layer:2d}: "
+                  f"rms = {np.sqrt(np.mean(h**2)):.3g}")
+\end{lstlisting}
+It prints RMS values of $0.16$, $7.8\times10^{-9}$ and
+$1.2\times10^{-40}$ for the tiny weights (a gain of
+$0.01\sqrt{512/2}=0.16$ per layer); $0.709$, $0.0329$ and
+$2.83\times10^{-8}$ for LeCun's rule (a gain of $1/\sqrt2$ per layer); and
+$1$, $1.1$ and $0.699$ for He's. Fifty layers deep, He's network still
+carries a signal of the same size as its input.
+
+\begin{keyidea}
+Choose the weight variance so that each layer's gain is 1:
+$\Var(W) = (\text{gain factor})/n_{\text{in}}$, where the factor is 1 for
+tanh-like activations (Glorot, which averages fan-in and fan-out) and 2 for
+ReLU, which zeroes half its inputs (He).
+\end{keyidea}
+
+
+% ------------------------------------------------------------
+\section{Putting it together}\label{sec:ch05-practice}
+
+We can now read the experiment from the start of the chapter.
+Figure~\ref{fig:ch05-training} shows all four pairings of activation and
+initialisation on the disk-and-ring problem, twenty hidden layers deep.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_training.pdf}
+\caption{Training a 20-hidden-layer network (width 32) on a synthetic
+disk-versus-ring problem (400 points) with full-batch gradient descent,
+learning rate $0.05$, for four activation/initialisation pairings. Thin
+lines: three random seeds; bold: their median. Note the logarithmic step
+axis. Sigmoid units never leave $\ln 2$; ReLU with Glorot's variance sits on
+a plateau for about 400 steps before it finds its way; ReLU with He's
+variance is essentially solved within 100 steps. A fifth run, ReLU with
+weights from $\mathcal{N}(0, 0.5^2)$, is not shown: its loss on the first
+step is about $25{,}000$, and it overflows on the next.}
+\label{fig:ch05-training}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Sigmoid + Glorot} never moves. With twenty sigmoid layers, the
+        slopes alone shrink the error reaching the first layer by a factor
+        of at least $4^{19}\approx3\times10^{11}$, and Glorot-sized weights
+        do nothing to make that up. The output layer learns to predict
+        ``50--50'' and everything below it stays put.
+  \item \textbf{Tanh + Glorot} trains within a couple of hundred steps,
+        after an erratic start: the slopes at zero are 1 and the scale is right, but tanh's
+        squashing slowly erodes the signal (as in
+        Figure~\ref{fig:ch05-tanhlayers}), and saturation sets in as the
+        weights grow.
+  \item \textbf{ReLU + Glorot} gets there, eventually. With equal widths,
+        Glorot's variance is $1/n$, so the signal loses a factor of $\sqrt2$
+        per layer: by layer 20 the activations are about $2^{-10}\approx
+        10^{-3}$ times the input's size. The network's output barely depends
+        on its input, and it takes hundreds of steps for gradient descent to
+        grow the weights enough to escape.
+  \item \textbf{ReLU + He} trains at once.
+\end{itemize}
+The one-line summary of the chapter is the gap between the last two curves:
+the same activation, the same everything, except a factor of $\sqrt2$ in the
+standard deviation of the initial weights.
+
+Table~\ref{tab:ch05-pairings} collects the standard pairings of activation
+and initialisation.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Activations and the initialisations that go with them. The leaky
+ReLU entry is derived in Exercise~\ref{exr:ch05-leaky}; for GELU and SiLU
+there is no exact formula, and He's rule is the usual choice.}
+\label{tab:ch05-pairings}
+\begin{tabular}{@{}lll@{}}
+\toprule
+activation & weight variance & name \\
+\midrule
+tanh, linear & $2/(n_{\text{in}}+n_{\text{out}})$ & Glorot (Xavier) \\
+tanh, linear & $1/n_{\text{in}}$ & LeCun \\
+ReLU & $2/n_{\text{in}}$ & He (Kaiming) \\
+leaky ReLU, slope $\alpha$ & $2/\big((1+\alpha^2)\,n_{\text{in}}\big)$ & He, adjusted \\
+GELU, SiLU & $2/n_{\text{in}}$, approximately & He \\
+sigmoid & avoid in deep hidden layers & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{inpractice}
+\emph{What the libraries do.} PyTorch's \texttt{torch.nn.init} module
+provides Glorot's recipe (as \texttt{xavier\_uniform\_} and
+\texttt{xavier\_normal\_}) and He's (as \texttt{kaiming\_uniform\_} and
+\texttt{kaiming\_normal\_}), together with a helper,
+\texttt{calculate\_gain}, which returns $\sqrt2$ for ReLU and $5/3$ for tanh.
+The tanh value is a little above 1, which counteracts the slow shrinking of
+Figure~\ref{fig:ch05-tanhlayers}. Keras initialises dense layers with
+Glorot uniform weights and zero biases by default. Transformer language
+models usually do something simpler: GPT-2, for instance, like GPT-1 before
+it, drew its weights from $\mathcal{N}(0, 0.02^2)$, and it scaled the weights of the layers feeding
+its residual connections by $1/\sqrt{N}$, where $N$ is the number of such
+layers, so that the sum of $N$ residual contributions doesn't grow with
+depth. That works because those models contain normalisation layers
+(Chapter~\ref{ch:07}) that reset the scale of the signal throughout the
+network.
+\end{inpractice}
+
+Normalisation is one of several reasons why initialisation is less fragile
+in a modern network than in the plain stacks of this chapter, but it doesn't
+make the defaults safe everywhere.
+
+\begin{pitfall}
+\emph{Trusting the default in a deep plain network.} PyTorch's
+\texttt{nn.Linear} initialises its weights uniformly on
+$(-1/\sqrt{n_{\text{in}}}, 1/\sqrt{n_{\text{in}}})$, a variance of
+$1/(3n_{\text{in}})$. In a stack of plain ReLU layers, the forward gain in
+mean square is then $\tfrac12\cdot n_{\text{in}}\cdot 1/(3n_{\text{in}}) =
+\tfrac16$, so the RMS activation shrinks by $\sqrt6\approx2.4$ per layer, a
+factor of about $10^{-4}$ over ten layers (ignoring biases). Networks with
+normalisation layers or residual connections hardly notice. A deep MLP
+without them can look ``mysteriously untrainable''. If you build one,
+initialise it explicitly with \texttt{kaiming\_normal\_}.
+\end{pitfall}
+
+\subsection{Beyond matching variances}
+
+Variance preservation controls the \emph{average} gain of a layer. It says
+nothing about the spread of gains across directions: a random matrix
+stretches some directions more than others, which is why the bands in
+Figure~\ref{fig:ch05-products} widen with depth. One refinement, proposed by
+Andrew Saxe, James McClelland and Surya Ganguli in work published in 2014,
+is \emph{orthogonal initialisation}: draw a random orthogonal matrix (all
+singular values exactly 1, \seevol{1}{Chapter 6}) and scale it by the
+appropriate gain. In a linear network, an orthogonal matrix preserves every
+vector's length exactly, not just on average. A line of research around
+2016--2017 analysed signal propagation in very deep random networks more
+finely, and found that whether a network trains depends on whether it sits
+near a boundary between a regime where signals die out and one where they
+behave chaotically; Jeffrey Pennington, Samuel Schoenholz and Surya Ganguli
+showed in 2017 that with orthogonal weights and carefully tuned scales,
+even very deep sigmoid networks could be made to train well. These ideas
+are beyond our scope, but the core insight is the one we have used
+throughout: keep the per-layer gain at 1.
+
+Three more tools attack the same problem from other directions, and each has
+its chapter. Optimisers like Adam rescale each parameter's step by the size of
+its recent gradients, which partly compensates for layers whose gradients are
+too small or too large (Chapter~\ref{ch:06}). Normalisation layers re-standardise
+activations inside the network, and residual connections replace the long
+product of Equation~\eqref{eq:ch05-backprod} with something closer to a sum
+(Chapter~\ref{ch:07}; you previewed the second in
+Exercise~\ref{exr:ch03-residual}). And when gradients explode despite
+everything, \emph{gradient clipping} caps their size before each update
+(Chapter~\ref{ch:08}).
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch05-summary}
+
+A deep network is a long product. Going forwards, the signal is multiplied
+at each layer by a weight matrix and squeezed through an activation; going
+backwards, the error is multiplied by the transposed weights and the
+activation's slopes. Products of many factors vanish or explode unless each
+factor is close to 1, so a trainable deep network needs each layer's gain to
+be near 1, in both directions, at the moment training starts.
+
+The sigmoid makes that impossible: its slope never exceeds $\tfrac14$, and
+pushing the weights up to compensate drives it into saturation, where the
+slope is nearly zero; its positive outputs also make gradient descent
+zig-zag. Tanh fixes the ceiling and the centring but still saturates. ReLU's
+slope is exactly 1 wherever it is active, at the price of zeroing half of
+every signal and the risk of units dying; its smooth relatives GELU and SiLU
+power today's language models. With the activation chosen, the weight scale
+sets the gain, and a short variance calculation gives the answer:
+$\Var(W) = 2/(n_{\text{in}}+n_{\text{out}})$ for tanh-like units (Glorot) and
+$2/n_{\text{in}}$ for ReLU (He).
+
+% ------------------------------------------------------------
+\begin{recap}
+\begin{itemize}
+  \item You can write the backward pass of a deep network as a product of
+        weight and slope matrices, and explain why such products vanish or
+        explode exponentially with depth unless each layer's gain is near 1.
+  \item You can derive the slopes of the sigmoid and tanh, prove the
+        one-quarter ceiling, and explain how saturation kills gradients.
+  \item You can explain why non-zero-centred activations make gradient
+        descent zig-zag.
+  \item You can explain why ReLU helps, why it does not fix everything on its
+        own, and how and why ReLU units die.
+  \item You can define GELU and SiLU, derive GELU as the expectation of a
+        random input-dependent gate, and say where each family is used.
+  \item You can explain why weights must be initialised randomly, and why
+        their spread must scale like $1/\sqrt{\text{fan-in}}$.
+  \item You can derive the forward and backward variance recursions, and
+        from them Glorot's and He's initialisations, including the uniform
+        versions.
+  \item You can predict, from the weight variance alone, how fast the
+        activations and gradients of a deep ReLU network will grow or shrink,
+        and check it with a few lines of NumPy.
+\end{itemize}
+\end{recap}
+
+A well-initialised network starts training on the right foot, but the
+first step is only the first of many thousands. Plain gradient descent,
+which every experiment in this chapter used, is a slow and fussy way to take
+them: one learning rate for every parameter, no memory of where it has been,
+and a tendency to zig-zag along narrow valleys. Chapter~\ref{ch:06} builds the
+optimisers that actually train modern networks, from momentum to Adam and
+AdamW, along with the learning-rate schedules that go with them.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy\label{exr:ch05-words} A friend has built a 30-layer network
+  with sigmoid hidden units and small random weights, and finds that the
+  weights in the first few layers barely change during training, while the
+  last layers learn normally. (a) Explain in plain words, without equations,
+  why this happens. (b) Your friend switches to ReLU and keeps the same
+  weight distribution, and things improve but are still poor. Explain why
+  changing the activation alone may not be enough, and what else needs to
+  change.
+
+  \item \easy\label{exr:ch05-numbers} (a) Compute $\sigma'(0)$, $\sigma'(2)$,
+  $\sigma'(5)$, $\tanh'(0)$ and $\tanh'(2)$ to three significant figures.
+  (b) In a chain of six sigmoid layers whose weights all satisfy
+  $\abs{w_\ell}\le 2$, what is the largest possible factor by which the
+  error signal can grow from the top to the bottom, according to
+  Equation~\eqref{eq:ch05-scalarchain}? (Take the gain of each of the five
+  links to be at most $\abs{w}\cdot\tfrac14$.) (c) What does this say about
+  whether gradients can \emph{explode} in such a network?
+
+  \item \medium\label{exr:ch05-tanh} (a) Prove the identity
+  $\tanh a = 2\sigma(2a)-1$. (b) Differentiate it to show that
+  $\tanh'(a) = 4\sigma'(2a)$, and deduce the maximum slope of tanh from the
+  one-quarter ceiling. (c) Use $\sigma'(a)=\sigma(a)(1-\sigma(a))$ and part (a)
+  to rederive $\tanh'(a) = 1-\tanh^2 a$.
+
+  \item \medium\label{exr:ch05-init} An image classifier has fully connected
+  layers 3072--1024--1024--10 with ReLU hidden units. (a) Give the He
+  (Gaussian) standard deviation for each weight matrix. (b) Give the Glorot
+  uniform limit $r$ for each. (c) PyTorch's default draws from
+  $U(-1/\sqrt{n_{\text{in}}}, 1/\sqrt{n_{\text{in}}})$. What is its
+  standard deviation for each layer, and by what factor does it differ from
+  He's? (d) If the hidden part of this network were 20 ReLU layers of width
+  1024 with the PyTorch default and no normalisation, by roughly what factor
+  would the RMS activation shrink from the first hidden layer to the last?
+
+  \item \medium\label{exr:ch05-leaky} For the leaky ReLU $\phi(a) =
+  \max(\alpha a, a)$ with $0\le\alpha<1$, and a pre-activation $a$ whose
+  distribution is symmetric about zero: (a) show that
+  $\E[\phi(a)^2] = \tfrac{1+\alpha^2}{2}\E[a^2]$; (b) show that
+  $\E[\phi'(a)^2] = \tfrac{1+\alpha^2}{2}$; (c) deduce the weight variance
+  that preserves the forward variance, and check that it reduces to He's
+  for $\alpha=0$ and to LeCun's for $\alpha = 1$. (d) Evaluate the
+  correction factor $2/(1+\alpha^2)$ for $\alpha = 0.01$ and $\alpha=0.2$.
+
+  \item \medium\label{exr:ch05-symmetry} A network has two inputs, two tanh
+  hidden units and one linear output, with squared-error loss and no biases.
+  Every weight starts at the same value $c\neq0$. (a) For an input
+  $(x_1, x_2)$ and target $y$, show that $h_1 = h_2$, then that
+  $\delta_1 = \delta_2$, then that the gradients of the four first-layer
+  weights satisfy $\partial\mathcal{L}/\partial W_{11} =
+  \partial\mathcal{L}/\partial W_{21}$ and $\partial\mathcal{L}/\partial W_{12}
+  = \partial\mathcal{L}/\partial W_{22}$, and that the two output weights get
+  equal gradients. (b) Conclude by induction that the two hidden units
+  remain identical after any number of gradient steps, on any data. (c) What
+  is the network then effectively equivalent to?
+
+  \item \hard\label{exr:ch05-telescope} A ReLU network has widths
+  $n_0, n_1, \dots, n_{L}$ and is initialised with He's forward rule
+  $s_\ell^2 = 2/n_{\ell-1}$ in every layer. (a) Using
+  Equation~\eqref{eq:ch05-bwdvar}, show that the backward gain from hidden
+  layer $\ell+1$ down to hidden layer $\ell$ is $n_{\ell+1}/n_\ell$.
+  (b) Show that the mean square error signal at the first hidden layer is
+  $n_{L-1}/n_1$ times that at the last hidden layer. (c) Evaluate this for
+  widths 784--2048--1024--512--256--10. (d) Now suppose instead that every
+  layer uses Glorot's variance with these ReLU units. Find the backward gain
+  per layer, and show that for equal widths it is $\tfrac12$.
+
+  \item \hard\label{exr:ch05-gelu} (a) Show that
+  $\operatorname{GELU}'(a) = \Phi(a) + a\,\Phi'(a)$, where
+  $\Phi'(a) = e^{-a^2/2}/\sqrt{2\pi}$, and evaluate it at $a=0$.
+  (b) Show that $\operatorname{GELU}(a)-\operatorname{GELU}(-a) = a$ for
+  every $a$, and check that ReLU and SiLU satisfy the same identity. What
+  does it say about the graph of each function? (c) The minimum of GELU
+  occurs where its derivative is zero. Show that it lies between $a=-1$ and
+  $a=-0.5$, and use a few steps of bisection to locate it to two decimal
+  places. (d) Explain why $\operatorname{GELU}(a)\to0$ as $a\to-\infty$ even
+  though $a$ itself goes to $-\infty$.
+
+  \item \medium\label{exr:ch05-code} \emph{Coding.} Modify the listing of
+  Section~\ref{sec:ch05-variance} to use tanh instead of ReLU, with weight
+  variance $c^2/n$, and print the RMS activation at layers 1, 10 and 50 for
+  $c\in\{0.5, 1, 1.2, 5/3, 2, 4\}$. Also print the fraction of units with
+  $\abs{h}>0.99$ at layer 50. (a) Which values of $c$ make the signal vanish,
+  and how fast? (b) For $c>1$ the RMS settles at a constant. Explain why tanh
+  can't explode the forward signal the way ReLU can. (c) Explain why a large
+  $c$ is nonetheless bad for training, using the backward recursion.
+
+  \item \hard\label{exr:ch05-drift} \emph{Why the median drifts.} In
+  Figure~\ref{fig:ch05-products}, even at $c=1$ the median signal size ends
+  at about $0.75$ after 60 layers of width $n = 100$, although
+  $\E\norm{\mat{W}\vect{h}}^2 = \norm{\vect{h}}^2$ at every layer. Let
+  $R = \norm{\mat{W}\vect{h}}^2/\norm{\vect{h}}^2$ for
+  $\mat{W}$ with independent $\mathcal{N}(0,1/n)$ entries. (a) Show that
+  $(\mat{W}\vect{h})_j$ is $\mathcal{N}(0, \norm{\vect{h}}^2/n)$, so that
+  $R$ is an average of $n$ independent squared standard normals, with
+  $\E[R]=1$ and $\Var(R)=2/n$. (b) Use Jensen's inequality to show that
+  $\E[\log R]<0$. (c) Use a second-order Taylor expansion of $\log R$ about 1
+  to show that $\E[\log R]\approx-1/n$. (d) The log of the squared signal
+  size after $L$ layers is a sum of $L$ independent copies of $\log R$.
+  Predict the median signal size after 60 layers with $n=100$, and compare
+  with the figure.
+\end{exlist}

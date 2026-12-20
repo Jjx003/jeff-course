@@ -27,9 +27,8 @@ a1.plot(p, gini, color=lm.ACCENT)
 a1.plot(p, ent / 2, color=lm.PURPLE)
 a1.plot(p, mis, color=lm.GRAY)
 a1.text(0.5, 0.515, "entropy ÷ 2", color=lm.PURPLE, ha="center", va="bottom", fontsize=8.5)
-a1.text(0.5, 0.455, "Gini", color=lm.ACCENT, ha="center", va="top", fontsize=8.5)
-a1.text(0.80, 0.11, "misclassification", color=lm.GRAY, ha="left", va="center", fontsize=8.5)
-lm.annotate(a1, "", (0.86, 0.14), (0.9, 0.125), color=lm.GRAY)
+a1.text(0.64, 0.40, "Gini", color=lm.ACCENT, ha="center", va="center", fontsize=8.5)
+a1.text(0.5, 0.2, "misclassification", color=lm.GRAY, ha="center", va="center", fontsize=8.5)
 a1.set_xlabel("fraction of class 1 in the node, $p$")
 a1.set_ylabel("impurity")
 a1.set_ylim(0, 0.6)
@@ -51,13 +50,13 @@ for f, col in [(g, lm.ACCENT), (m, lm.GRAY)]:
 gc = (g(pl) + g(pr)) / 2
 a2.annotate("", xy=(pp, gc), xytext=(pp, g(pp)),
             arrowprops=dict(arrowstyle="<->", color=lm.ACCENT, lw=0.9, shrinkA=3, shrinkB=3))
-a2.text(pp - 0.02, (gc + g(pp)) / 2 + 0.005, "Gini\ngain\n0.05", color=lm.ACCENT, fontsize=7.5,
-        ha="right", va="center", linespacing=0.95)
+a2.text(pp - 0.03, (gc + g(pp)) / 2 + 0.006, "gain 0.05", color=lm.ACCENT, fontsize=7.5,
+        ha="right", va="center")
 lm.annotate(a2, "misclassification gain 0:\nchord lies on the line", (pp + 0.005, m(pp) - 0.005),
             (0.43, 0.06), color=lm.GRAY)
 a2.text(pl, g(pl) + 0.03, "left\nchild", ha="center", va="bottom", fontsize=7.5, linespacing=0.95)
-a2.text(pr + 0.01, g(pr) + 0.02, "right child", ha="left", va="bottom", fontsize=7.5)
-a2.text(pp + 0.015, g(pp) + 0.035, "parent", ha="left", va="bottom", fontsize=7.5)
+a2.text(pr, g(pr) + 0.04, "right child", ha="center", va="bottom", fontsize=7.5)
+lm.annotate(a2, "parent", (pp - 0.006, g(pp) + 0.008), (0.06, 0.43))
 a2.set_xlim(0, 0.6)
 a2.set_ylim(0, 0.6)
 a2.set_xticks([0, pl, pp, pr, 0.5])
@@ -104,20 +103,25 @@ for f, ax in enumerate(axes):
     ax.text(ts[k], gains[k] + 0.03, f"{ts[k]:g}: {gains[k]:.3f}", ha="center",
             va="bottom", color=lm.ACCENT, fontsize=8)
     # the applicants as a strip below the axis
+    seen = {}
     for i in range(len(y)):
         col = lm.CORAL if y[i] == 1 else lm.BLUE
         mk = "D" if y[i] == 1 else "o"
-        ax.plot([X[i, f]], [-0.07], mk, color=col, ms=5, mec="white", mew=0.5,
-                clip_on=False)
-        ax.text(X[i, f], -0.115, names[i], ha="center", va="top", fontsize=7,
-                color=lm.INK)
+        j = seen.get(X[i, f], 0)
+        seen[X[i, f]] = j + 1
+        ax.plot([X[i, f]], [-0.055 - 0.05 * j], mk, color=col, ms=5, mec="white",
+                mew=0.5, clip_on=False)
+    for v, cnt in seen.items():
+        lab = ",".join(names[i] for i in range(len(y)) if X[i, f] == v)
+        ax.text(v, -0.085 - 0.05 * (cnt - 1), lab, ha="center", va="top",
+                fontsize=7, color=lm.INK)
     ax.axhline(0, color="#999999", lw=0.6)
-    ax.set_ylim(-0.17, 0.45)
+    ax.set_ylim(-0.19, 0.45)
     ax.spines["bottom"].set_visible(False)
     ax.set_yticks([0, 0.1, 0.2, 0.3, 0.4])
     ax.set_xlabel(["income (\\$k)", "debt (% of income)"][f])
     ax.set_title(["(a) splitting on income", "(b) splitting on debt"][f], fontsize=9)
-    ax.tick_params(axis="x", length=0, pad=16)
+    ax.tick_params(axis="x", length=0, pad=3)
 axes[0].set_ylabel("Gini decrease")
 axes[0].set_xlim(18, 110)
 axes[1].set_xlim(5, 58)

@@ -175,7 +175,7 @@ ax.text(10.5, 100 * te.mean(0)[9] + 1.2, "test error", color=lm.CORAL,
         fontsize=8.5)
 jbest = int(np.argmin(te.mean(0)))
 lm.annotate(ax, "sweet spot", (depths[jbest], 100 * te.mean(0)[jbest]),
-            (depths[jbest] + 1.2, 100 * te.mean(0)[jbest] - 8), color=lm.ACCENT)
+            (depths[jbest] + 1.6, 100 * te.mean(0)[jbest] + 5.5), color=lm.ACCENT)
 ax.set_xlabel("maximum depth")
 ax.set_ylabel("error (%)")
 ax.set_xticks([1, 2, 4, 6, 8, 10, 12, 14])

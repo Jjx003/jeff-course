@@ -1,0 +1,327 @@
+% ============================================================
+% Volume 5, Chapter 4 — Solutions
+% ============================================================
+\section*{Chapter 4: Automatic Differentiation: Build Your Own}
+
+\solution{4.1}
+All three answer the same question: if I nudge an input, how fast does the
+output change? \emph{Numerical} differentiation answers it by experiment:
+nudge each input a little in each direction, rerun the code and divide the
+change in output by the size of the nudge. \emph{Symbolic} differentiation
+treats the code as one big formula and applies the rules of calculus to the
+formula, producing a new formula for the derivative. \emph{Automatic}
+differentiation applies the same rules, but to the individual arithmetic
+steps the code actually performs, with actual numbers, and glues the local
+derivatives together with the chain rule.
+
+PyTorch uses automatic differentiation, in reverse mode. Numerical
+differentiation would need two runs of the network per parameter, which for
+millions of parameters is millions of runs per training step, and it only
+approximates the derivative, with a step size that is hard to choose.
+Symbolic differentiation would need the whole program written as one
+formula, which is impossible for code with data-dependent loops and
+branches, and the derivative formulas of long computations swell
+exponentially (Figure~\ref{fig:ch04-swell}(a)). Reverse-mode AD is exact up to
+rounding and costs a small constant multiple of one run, whatever the number
+of parameters.
+
+Numerical differentiation remains the best \emph{checker}: it needs no
+knowledge of the code's insides, so it is an independent test of a
+hand-written backward pass or a custom autograd rule (gradient checking,
+Chapter~\ref{ch:03}).
+
+\solution{4.2}
+(a) Forward values: $c = ab = -6$, $d = c + b = -9$, $f = d^2 = 81$. The graph
+has edges $a\to c$, $b\to c$, $c\to d$, $b\to d$, $d\to f$; the node $b$ feeds
+two children.
+
+(b) Depth-first search from $f$ visits $d$, then $d$'s parents $c$ and $b$;
+$c$'s parents $a$ and $b$ are appended first. The list is
+$[a, b, c, d, f]$, so the backward functions are called in the order $f$,
+$d$, $c$, $b$, $a$ (the last two do nothing, being leaves). Step by step:
+\begin{itemize}
+  \item $f = d^2$: $\bar d \mathrel{+}= 2d\cdot\bar f = 2(-9)(1) = -18$.
+  \item $d = c + b$: $\bar c \mathrel{+}= \bar d = -18$, \ $\bar b \mathrel{+}= \bar d = -18$.
+  \item $c = ab$: $\bar a \mathrel{+}= b\,\bar c = (-3)(-18) = 54$, \
+        $\bar b \mathrel{+}= a\,\bar c = 2(-18) = -36$, so $\bar b = -18 - 36 = -54$.
+\end{itemize}
+Final gradients: $\bar f = 1$, $\bar d = -18$, $\bar c = -18$, $\bar a = 54$,
+$\bar b = -54$.
+
+(c) The node $b$ collects from $d$ (directly) and from $c$. By hand,
+$f(a,b) = (ab+b)^2$ gives
+$\partial f/\partial a = 2(ab+b)\cdot b = 2(-9)(-3) = 54$ and
+$\partial f/\partial b = 2(ab+b)\cdot(a+1) = 2(-9)(3) = -54$. Both match;
+notice that the factor $a + 1$ is exactly the sum of $b$'s two routes, $1$
+through $d$ and $a$ through $c$.
+
+\solution{4.3}
+Each new primitive follows the template of Section~\ref{sec:ch04-engine}:
+compute the value, record the parent, and leave a closure that adds
+(local derivative)$\times$(upstream gradient).
+\begin{lstlisting}
+def sin(self):
+    out = Value(math.sin(self.data), (self,), 'sin')
+    def _backward():
+        self.grad += math.cos(self.data) * out.grad
+    out._backward = _backward
+    return out
+
+def sigmoid(self):
+    s = 1 / (1 + math.exp(-self.data))
+    out = Value(s, (self,), 'sigmoid')
+    def _backward():                 # sigma' = s(1 - s)
+        self.grad += s * (1 - s) * out.grad
+    out._backward = _backward
+    return out
+
+Value.sin, Value.sigmoid = sin, sigmoid  # attach to class
+\end{lstlisting}
+(Writing them as methods inside the class works equally well.)
+
+(a) Running
+\begin{lstlisting}
+x1, x2 = Value(2.0), Value(5.0)
+f = x1.log() + x1 * x2 - x2.sin()
+f.backward()
+print(x1.grad, x2.grad)          # 5.5 1.7163378...
+\end{lstlisting}
+gives $5.5$ and $1.71634$. By hand: $\partial f/\partial x_1 = 1/x_1 + x_2 =
+0.5 + 5$ and $\partial f/\partial x_2 = x_1 - \cos x_2 = 2 - 0.28366$.
+
+(b) Replacing the composed \texttt{sigmoid} by \texttt{a.sigmoid()} gives the
+same three gradients, $0.03221$, $-0.08532$ and $-0.10531$, because both
+graphs compute the same function and the engine differentiates each
+correctly. The graphs differ in size: the composed sigmoid
+\texttt{1 / (1 + (-a).exp())} creates 8 nodes (the constant $-1$ and the
+product for the negation; the exponential; the constant $1$ and the sum; the
+power $-1$; the constant $1$ and the final product), against 1 for the
+primitive. With two sigmoids, the whole loss graph has 28 nodes with the
+composed version and 14 with the primitive (14 = the three weights, the
+constant input $1.0$, three products, two sigmoids, the constant $-1.0$ and
+the subtraction's sum, the square, the constant $0.5$ and the final
+product).
+
+\solution{4.4}
+(a) For \texttt{x * x}, both parents of the product are the same object
+$x$. With \texttt{=}, the closure first sets \texttt{x.grad} to
+$x\cdot\bar z = 3$ and then sets it \emph{again} to $x\cdot\bar z = 3$, so
+the result is $3$ instead of the correct $d(x^2)/dx = 6$. For \texttt{x + x}
+it gives $1$ instead of $2$. In both cases one of the two routes is lost.
+
+(b) The sweep runs in the order $\mathcal{L}$, $v$, $u$ (then the leaves).
+$\mathcal{L} = vu$ sets $\bar v = u = 6$ and $\bar u = v = 8$. Then $v = u+x$
+sets $\bar u = \bar v = 6$, \emph{overwriting} the 8, and sets $\bar x = 6$.
+Then $u = xy$ sets $\bar x = y\bar u = 18$, overwriting the 6, and
+$\bar y = x\bar u = 12$. The buggy engine reports $\bar x = 18$, $\bar y = 12$
+instead of $48$ and $28$.
+
+(c) The bug appears exactly when some node is used more than once (it has
+several children, or appears twice as a parent of one node), because only
+then do several contributions need to be added, and \texttt{=} keeps only
+the last one. On a pure chain, where every value is used once, the buggy
+engine gives correct answers, which is what makes the bug so sneaky.
+
+\solution{4.5}
+(a) Write $S = \sum_k e^{z_k}$, so $s_i = e^{z_i}/S$ and $\partial S/\partial
+z_j = e^{z_j}$. By the quotient rule,
+\[
+  \frac{\partial s_i}{\partial z_j}
+  = \frac{\delta_{ij}e^{z_i}\,S - e^{z_i}e^{z_j}}{S^2}
+  = \delta_{ij}\frac{e^{z_i}}{S} - \frac{e^{z_i}}{S}\frac{e^{z_j}}{S}
+  = s_i(\delta_{ij} - s_j).
+\]
+(Here $\partial e^{z_i}/\partial z_j = \delta_{ij}e^{z_i}$, since $e^{z_i}$
+depends only on $z_i$.)
+
+(b) By the VJP definition \eqref{eq:ch04-vjp},
+\[
+  \bar z_j = \sum_i \bar s_i\,\frac{\partial s_i}{\partial z_j}
+  = \sum_i \bar s_i\, s_i(\delta_{ij} - s_j)
+  = \bar s_j s_j - s_j\sum_i \bar s_i s_i
+  = s_j\big(\bar s_j - \bar{\vect{s}}\T\vect{s}\big),
+\]
+where the $\delta_{ij}$ picked out the single term $i = j$ from the first
+sum. In vector form,
+$\bar{\vect{z}} = \vect{s}\odot\big(\bar{\vect{s}} - (\bar{\vect{s}}\T\vect{s})\vect{1}\big)$.
+Cost: the dot product $\bar{\vect{s}}\T\vect{s}$ takes $n$ multiplications and
+$n-1$ additions; then $n$ subtractions and $n$ multiplications. About $4n$
+operations in all, using the $\vect{s}$ already computed in the forward pass.
+Forming the Jacobian would need $n^2$ entries and the product with it another
+$n^2$ multiply-adds; for a language model's vocabulary of tens of thousands of
+words, that is the difference between about $10^5$ and $10^9$ operations per
+position.
+
+(c) $e^{\vect{z}} = (1, 2, 3)$, so $S = 6$ and $\vect{s} = (\tfrac16,
+\tfrac13, \tfrac12)$. Then $\bar{\vect{s}}\T\vect{s} = \tfrac16$ and
+\[
+  \bar{\vect{z}} = \Big(\tfrac16\cdot\tfrac56,\ \tfrac13\cdot(-\tfrac16),\
+  \tfrac12\cdot(-\tfrac16)\Big) = \Big(\tfrac{5}{36},\ -\tfrac{2}{36},\
+  -\tfrac{3}{36}\Big) \approx (0.139, -0.056, -0.083).
+\]
+The entries sum to $(5 - 2 - 3)/36 = 0$. The reason: adding the same
+constant $t$ to every $z_k$ multiplies numerator and denominator of each $s_i$
+by $e^t$, so the softmax (and anything computed from it) doesn't change.
+The derivative in the direction $\vect{1}$ is therefore zero, and that
+derivative is $\sum_j \bar z_j$. Algebraically:
+$\sum_j s_j(\bar s_j - \bar{\vect{s}}\T\vect{s}) = \bar{\vect{s}}\T\vect{s} -
+(\bar{\vect{s}}\T\vect{s})\sum_j s_j = 0$, since the $s_j$ sum to 1.
+
+\solution{4.6}
+(a) Entry by entry, $Y_{nm} = Z_{nm}c_m$. Each $Z_{nm}$ affects only
+$Y_{nm}$, with $\partial Y_{nm}/\partial Z_{nm} = c_m$, so
+$\bar Z_{nm} = \bar Y_{nm}c_m$, that is $\bar{\mat{Z}} = \bar{\mat{Y}}\odot\vect{c}$
+(broadcast over rows), an $N\times M$ array like $\mat{Z}$. Each $c_m$
+affects the whole column $Y_{1m},\dots,Y_{Nm}$, with $\partial
+Y_{nm}/\partial c_m = Z_{nm}$, so
+\[
+  \bar c_m = \sum_{n=1}^N \bar Y_{nm}Z_{nm},
+\]
+the column sums of $\bar{\mat{Y}}\odot\mat{Z}$, a $1\times M$ array like
+$\vect{c}$.
+
+(b) In \texttt{\_\_mul\_\_} with \texttt{self} $=\mat{Z}$ and \texttt{other}
+$=\vect{c}$: \texttt{gs = other.data * out.grad} is $\vect{c}\odot\bar{\mat{Y}}$,
+already of shape $N\times M$, so \texttt{sum\_to} leaves it alone and
+$\bar{\mat{Z}}$ is right. \texttt{go = self.data * out.grad} is
+$\mat{Z}\odot\bar{\mat{Y}}$, of shape $N\times M$; \texttt{sum\_to(go, (1, M))}
+finds that axis 0 has target size 1 but actual size $N$, and sums it with
+\texttt{keepdims=True}, giving the $1\times M$ column sums: exactly
+$\bar{\vect{c}}$.
+
+(c) For $y = \sum_{n,m}Z_{nm}$, every $\partial y/\partial Z_{nm} = 1$, so
+$\bar Z_{nm} = \bar y$ for every entry: the backward pass copies the single
+number $\bar y$ into an array of the shape of $\mat{Z}$. That is precisely
+what broadcasting a scalar does. Forward broadcasting (copying) has a summing
+backward pass, and forward summing has a copying backward pass; each is the
+other's transpose.
+
+\solution{4.7}
+(a) Each diamond offers two routes from its input to its output (through
+$u$ and through $v$), and routes through consecutive diamonds combine freely,
+so there are $2^k$ routes. One step computes $x' = 2x\,(x+1) = 2x^2 + 2x$, so
+$dx'/dx = 4x + 2$, and by the chain rule the derivative of the last $x$ with
+respect to the first is the product of $4x_i + 2$ over the inputs $x_i$ of the
+$k$ steps. From $x_0 = 0.5$: $x_1 = 2(0.5)(1.5) = 1.5$, so for $k = 2$ the
+derivative is $(4\cdot0.5 + 2)(4\cdot1.5 + 2) = 4\times8 = 32$.
+
+(b) Let $C(k)$ be the number of calls made by \texttt{naive} started at the
+output of $k$ diamonds; a lone leaf costs $C(0) = 1$ call. The output node
+$x_k = u\,v$ costs one call, then the recursion enters $u$ and $v$. The node
+$u = $ \texttt{2 * x} is really \texttt{x * Value(2)}, so entering it costs
+one call for $u$, $C(k-1)$ for the subgraph below $x_{k-1}$, and one for the
+constant. The same holds for $v = $ \texttt{x + Value(1)}. Hence
+\[
+  C(k) = 1 + 2\big(1 + C(k-1) + 1\big) = 2C(k-1) + 5 .
+\]
+Adding 5 to both sides gives $C(k) + 5 = 2\,(C(k-1) + 5)$, so $C(k) + 5$
+doubles with every diamond: $C(k) + 5 = 2^k(C(0) + 5) = 6\cdot2^k$, and
+\[
+  C(k) = 6\cdot 2^k - 5 \qquad (7,\ 19,\ 43,\ 91,\ 187,\ \dots).
+\]
+Exponential in $k$.
+
+(c) For $k = 1$ the naive recursion reports $4$, which is correct; for
+$k = 2$ it reports $72$ instead of $32$. With one diamond, the only node
+reached twice is the leaf $x_0$, whose backward function does nothing;
+$u$ and $v$ are each reached once and each add their contribution to
+$\bar x_0$ once. With two diamonds, the middle node $x_1$ is reached twice,
+and it is not a leaf. Tracing it: after $x_2$ fires, $\bar u_2 = x_1 + 1 = 2.5$
+and $\bar v_2 = 2x_1 = 3$. Entering $u_2$ first adds $2\times2.5 = 5$ to
+$\bar x_1$, and $x_1$ fires immediately with this incomplete gradient,
+sending $5\times1.5 = 7.5$ to $\bar u_1$ and $5\times1 = 5$ to $\bar v_1$,
+which pass $15 + 5 = 20$ to $\bar x_0$. Then $v_2$ adds $3$ to $\bar x_1$
+(now $8$, the correct value), and $x_1$ fires again, adding $8\times1.5 = 12$
+to $\bar u_1$ (now $19.5$) and $8$ to $\bar v_1$ (now $13$). Then $u_1$ and
+$v_1$ fire again too, with their \emph{whole} accumulated gradients, passing
+$2\times19.5 + 13 = 52$ more to $\bar x_0$. Total: $20 + 52 = 72$. The first, premature firing
+is pure double counting.
+
+(d) Each diamond creates 5 nodes (the constants $2$ and $1$, and $u$, $v$ and
+the new $x$), so the graph has $5k + 1$ nodes and \texttt{backward()} makes
+exactly $5k+1$ calls to backward functions ($11$ for $k = 2$). The
+depth-first search visits each node once, thanks to the \texttt{visited} set,
+and looks along each edge once; the sweep calls each closure once, and each
+closure does work proportional to its number of parents. Total work is
+proportional to nodes plus edges: linear in the size of the graph, however
+many routes there are.
+
+\solution{4.8}
+Both new operations follow the Tensor templates: ReLU is elementwise with
+slope $[x > 0]$, and the sum's backward copies the incoming gradient to
+every entry (Exercise~\ref{exr:ch04-broadcast}(c)).
+\begin{lstlisting}
+def relu(self):
+    out = Tensor(np.maximum(self.data, 0), (self,), 'relu')
+    def _backward():
+        self.grad += (self.data > 0) * out.grad
+    out._backward = _backward
+    return out
+
+def tsum(self):
+    out = Tensor(self.data.sum(), (self,), 'sum')
+    def _backward():
+        self.grad += out.grad * np.ones_like(self.data)
+    out._backward = _backward
+    return out
+
+Tensor.relu, Tensor.sum = relu, tsum
+\end{lstlisting}
+A gradient checker: zero the gradients, run the engine's backward pass, then
+compare each entry with a centred difference.
+\begin{lstlisting}
+def gradcheck(f, tensors, h=1e-6):
+    for T in tensors:
+        T.grad = np.zeros_like(T.data)
+    f().backward()
+    worst = 0.0
+    for T in tensors:
+        for i in np.ndindex(T.data.shape):
+            old = T.data[i]
+            T.data[i] = old + h; up = f().data
+            T.data[i] = old - h; down = f().data
+            T.data[i] = old
+            num = (up - down) / (2 * h)
+            worst = max(worst, abs(num - T.grad[i]))
+    return worst
+
+rng = np.random.default_rng(0)
+X = Tensor(rng.normal(size=(5, 3)))
+W = Tensor(rng.normal(size=(3, 4)))
+b = Tensor(rng.normal(size=(1, 4)))
+print(gradcheck(lambda: (X @ W + b).relu().sum(), [X, W, b]))
+# about 2e-10
+\end{lstlisting}
+The largest discrepancy is about $2\times10^{-10}$, rounding error. (The
+function \texttt{f} rebuilds the graph on every call, so nudging
+\texttt{T.data} changes the result, as it should.)
+
+The check could fail for a correct implementation if some pre-activation
+$(\mat{X}\mat{W} + \vect{b})_{nm}$ lies within $h$ of zero. Then the two
+nudged evaluations land on opposite sides of the ReLU's corner, and the
+finite difference measures an average of the slopes $0$ and $1$, while the
+engine reports one of them. With random Gaussian inputs this is unlikely
+(here the smallest pre-activation has magnitude about $0.06$, far larger
+than $h = 10^{-6}$), but when a check of a ReLU network shows a few isolated
+failures, a kink is the first suspect.
+
+\solution{4.9}
+The code prints
+\begin{lstlisting}
+tensor(6.)
+tensor(12.)
+tensor(39.)
+\end{lstlisting}
+Line by line: $y = x^2$ records a \texttt{MulBackward0} node that saves both
+factors. The first \texttt{backward} computes $dy/dx = 2x = 6$ and, since
+\texttt{.grad} starts empty, \texttt{x.grad} becomes $6$;
+\texttt{retain\_graph=True} keeps the saved tensors. The second
+\texttt{backward} on the same graph computes $6$ again and \emph{adds} it:
+$12$. Then $z = x^3$ builds a new graph; its backward computes $3x^2 = 27$
+and adds that too: $12 + 27 = 39$. Nobody zeroed the gradient in between, so
+everything accumulates, exactly like the \texttt{+=} in our engine.
+
+Without \texttt{retain\_graph=True}, the first \texttt{backward} frees the
+tensors saved by \texttt{MulBackward0}, and the second \texttt{y.backward()}
+raises a \texttt{RuntimeError} beginning ``Trying to backward through the graph
+a second time''. The program stops before the last two prints.

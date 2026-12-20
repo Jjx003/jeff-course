@@ -59,7 +59,7 @@ slice_panel(axs[0], vals, Ls, W1[0, 1], gW1[0, 1], "W", "(a) vary $W^{(1)}_{12}$
 axs[0].set_ylabel(r"loss $\mathcal{L}$")
 lm.annotate(axs[0], "slope $-4$", xy=(-0.56, L0 + 0.25), xytext=(-0.3, 1.35), color=lm.CORAL)
 axs[0].axvline(-0.75, color=lm.GRAY, lw=0.6, ls=":", zorder=1)
-axs[0].text(-0.73, 2.22, "unit 1 off\nto the left", fontsize=7.5, color=lm.GRAY, ha="left", va="top")
+axs[0].text(-0.77, 1.9, "unit 1\nswitches\noff", fontsize=7.5, color=lm.GRAY, ha="right", va="top")
 
 # (b) W2_1
 vals = np.linspace(0.6, 4.2, 400); Ls = []

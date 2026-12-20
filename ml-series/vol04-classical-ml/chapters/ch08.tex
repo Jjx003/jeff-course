@@ -1,0 +1,1615 @@
+% ============================================================
+% Volume 4, Chapter 8 — Learning Theory and Honest Evaluation
+% Figures: figures/src/ch08_*.py (matplotlib: ch08_bounds, ch08_vc, ch08_nfl,
+% ch08_metrics, ch08_compare, ch08_hygiene); one TikZ diagram inline
+% (the confusion matrix).
+% ============================================================
+\epigraph{The first principle is that you must not fool yourself---and you
+are the easiest person to fool.}{Richard P. Feynman, \emph{Cargo Cult Science}
+(Caltech commencement address), 1974}
+\chapter{Learning Theory and Honest Evaluation}\label{ch:08}
+
+\begin{bridge}
+Seven chapters have handed you a toolkit of learners, from straight lines to
+boosted forests to Gaussian mixtures, and each time we judged them by a score
+on held-out data. This last chapter of the volume asks two questions we have
+been leaning on without examining. Why should a score on a finite sample tell
+us anything about the future, and how much data makes it trustworthy? And
+once we trust the principle, which numbers should we compute, how sure can we
+be of them, and what quietly breaks them in practice?
+\end{bridge}
+
+ImageNet is a collection of over a million labelled photographs that, from
+2010 onwards, served as the yardstick of computer vision. For most of that
+decade, an improvement in ImageNet test accuracy was the headline result of a
+new model, and thousands of papers reported their scores on the same fixed
+test set of 50{,}000 images. In Chapter~\ref{ch:01} we saw what that habit
+risks: every time a researcher peeks at a test set and adjusts something,
+the test score drifts a little further from the truth. A whole community
+peeking for a decade sounds like a recipe for fooling itself on a grand
+scale.
+
+So in 2019 Benjamin Recht, Rebecca Roelofs, Ludwig Schmidt and Vaishaal
+Shankar did something wonderfully direct. They built a \emph{new} test set,
+following the original collection process as closely as they could:
+same sources, same kinds of image, same labelling procedure. Then they
+scored dozens of published models on it. Accuracy fell for essentially
+every model, by roughly 11 to 14 percentage points. Yet the ranking barely moved: models that
+were better on the old test set were better on the new one, nearly in
+lockstep. The authors' analysis suggested the drop came mostly not from a
+decade of peeking, but from the new images being subtly \emph{different},
+slightly harder, despite everyone's best efforts to make them alike.
+
+That one study holds this whole chapter in miniature. Why should a score on
+one sample predict anything about another? How much does choosing a model
+inflate its score? What happens when the ``same'' distribution is not quite
+the same? Along the way we'll meet the metrics real systems are judged by
+and the tools for saying how sure we are. The theme throughout is Feynman's:
+the person most likely to be fooled by your results is you.
+
+% ------------------------------------------------------------
+\section{Why should the training error mean anything?}\label{sec:ch08-finite}
+
+Chapter~\ref{ch:01} left us with two facts about the empirical risk
+$\hat{R}_N(h)$, the average loss on $N$ training examples drawn i.i.d.\ from
+the data distribution $p$. For a hypothesis $h$ fixed \emph{before} seeing
+the data, Lemma~\ref{lem:ch01-unbiased} says $\hat{R}_N(h)$ is an unbiased
+estimate of the risk $R(h)$ with standard deviation $\sigma_h/\sqrt{N}$.
+For the hypothesis $\hat{h}$ that empirical risk minimisation \emph{chose},
+the training error is optimistic, because choosing the lowest of many noisy
+numbers favours the lucky ones.
+
+This section turns those two facts into a guarantee. The plan has two steps.
+First we'll show that for one fixed hypothesis, a large deviation between
+$\hat{R}_N(h)$ and $R(h)$ is not just unlikely but \emph{exponentially}
+unlikely in $N$. Then we'll pay for the act of choosing by demanding that
+every hypothesis in the class be estimated well at once. If they all are,
+then whichever one ERM picks is estimated well too.
+
+\subsection{How fast does an average settle?}
+
+Throughout this section the loss is bounded, $0 \le \ell \le 1$, as the
+0--1 loss is. Picture the training error of one fixed classifier whose true
+error rate is $R(h) = 0.2$. Each training example contributes a loss $L_n$
+that is 1 with probability $0.2$, so $N\hat{R}_N(h)$ is a binomial count.
+Figure~\ref{fig:ch08-hoeffding}(a) plots the distribution of $\hat{R}_N(h)$
+for three sample sizes: it piles up ever more tightly around $0.2$.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_hoeffding.pdf}
+  \caption{Averages settle fast. (a) The exact distribution of the training
+  error of one fixed classifier with true error rate $0.2$, for three
+  training-set sizes. The shaded zones are the ``misleading samples'' whose
+  training error is off by more than $\varepsilon = 0.05$. (b) The probability
+  of landing in those zones, on a log scale. Chebyshev's inequality only
+  promises a $1/N$ decay; the true probability falls exponentially, and
+  Hoeffding's bound captures that exponential rate. Notice the vertical
+  axis: by $N = 2000$ the exact probability is below one in a hundred million.}
+  \label{fig:ch08-hoeffding}
+\end{widefigure}
+
+How fast does the mass in the tails (the shaded zones) vanish? Volume~3
+gave us one answer. Chebyshev's inequality says that any random variable is
+more than $\varepsilon$ from its mean with probability at most its variance
+over $\varepsilon^2$; for our average that is
+$\Pr\big(\abs{\hat{R}_N - R} \ge \varepsilon\big) \le \sigma_h^2/(N\varepsilon^2)$.
+That is true, but panel~(b) shows it is wildly pessimistic: it decays like
+$1/N$, while the exact tail plunges in a straight line on a log scale, which
+means exponentially. The inequality that captures this is the workhorse of
+learning theory.
+
+\begin{theorem}{Hoeffding's inequality}{ch08-hoeffding}
+Let $L_1, \dots, L_N$ be independent random variables with values in
+$[0, 1]$ and common mean $\mu$, and let $\bar{L} = \frac1N\sum_{n} L_n$. Then
+for every $\varepsilon > 0$,
+\begin{equation}\label{eq:ch08-hoeffding}
+  \Pr\big(\bar{L} - \mu \ge \varepsilon\big) \le e^{-2N\varepsilon^2}
+  \qquad\text{and}\qquad
+  \Pr\big(\abs{\bar{L} - \mu} \ge \varepsilon\big) \le 2e^{-2N\varepsilon^2}.
+\end{equation}
+For variables with values in $[a, b]$, replace $\varepsilon^2$ by
+$\varepsilon^2/(b-a)^2$.
+\end{theorem}
+
+The proof is short and beautiful, and every step is something you already
+know, so let's do it. The strategy: Chebyshev squeezed information out of
+the second moment; we'll squeeze it out of \emph{all} moments at once by
+looking at $e^{s\bar{L}}$, whose expansion contains every power of $\bar{L}$.
+
+\begin{proof}
+\emph{Step 1: exponentiate and apply Markov.} Markov's inequality says that
+for a nonnegative random variable $Z$ and $a > 0$,
+$\Pr(Z \ge a) \le \E[Z]/a$.\sidenote{Markov in one line:
+$\E[Z] \ge \E\big[Z\,\mathbb{I}[Z \ge a]\big] \ge a\Pr(Z \ge a)$, because
+$Z \ge 0$ everywhere and $Z \ge a$ on the event.} Pick any $s > 0$. Since
+$u \mapsto e^{sNu}$ is increasing, the event $\bar{L} - \mu \ge \varepsilon$
+is the same as the event $e^{sN(\bar{L} - \mu)} \ge e^{sN\varepsilon}$, so
+\begin{align*}
+  \Pr(\bar{L} - \mu \ge \varepsilon)
+  &\le e^{-sN\varepsilon}\, \E\big[e^{sN(\bar{L}-\mu)}\big]
+  = e^{-sN\varepsilon}\, \E\Big[\prod_{n=1}^{N} e^{s(L_n - \mu)}\Big] \\
+  &= e^{-sN\varepsilon} \prod_{n=1}^{N} \E\big[e^{s(L_n - \mu)}\big].
+\end{align*}
+The middle step uses $N(\bar{L} - \mu) = \sum_n (L_n - \mu)$ and
+$e^{a+b} = e^a e^b$; the last uses independence (the expectation of a product
+of independent variables is the product of their expectations).
+
+\emph{Step 2: bound one factor.} Fix one $L = L_n$. On $[0, 1]$ the convex
+curve $e^{sx}$ lies below its chord from $(0, 1)$ to $(1, e^s)$, so
+$e^{sx} \le (1 - x) + x e^{s}$. Taking expectations,
+$\E[e^{sL}] \le 1 - \mu + \mu e^{s}$, and therefore
+\[
+  \E\big[e^{s(L - \mu)}\big] \le e^{\varphi(s)}, \qquad
+  \varphi(s) = -s\mu + \ln\!\big(1 - \mu + \mu e^{s}\big).
+\]
+Now $\varphi(0) = 0$, and differentiating,
+$\varphi'(s) = -\mu + q(s)$ with $q(s) = \mu e^s/(1 - \mu + \mu e^s)$, so
+$\varphi'(0) = 0$. One more derivative, by the quotient rule, gives
+$\varphi''(s) = q(s)\big(1 - q(s)\big)$, and since $q(s) \in [0, 1]$, this
+is at most $\tfrac14$ (the largest value of $q(1-q)$, reached at
+$q = \tfrac12$). Taylor's theorem with remainder (\seevol{2}{Chapter~4})
+says $\varphi(s) = \varphi(0) + s\varphi'(0) + \tfrac12 s^2\varphi''(\xi)$ for
+some $\xi$ between $0$ and $s$, so $\varphi(s) \le s^2/8$.
+
+\emph{Step 3: optimise.} Putting the pieces together,
+$\Pr(\bar{L} - \mu \ge \varepsilon) \le \exp\!\big({-sN\varepsilon} + Ns^2/8\big)$
+for every $s > 0$. The exponent is a parabola in $s$, smallest at
+$s = 4\varepsilon$, where it equals $-4N\varepsilon^2 + 2N\varepsilon^2 =
+-2N\varepsilon^2$. That's the first inequality. Applying it to the variables
+$1 - L_n$ bounds the lower tail by the same amount, and adding the two tails
+gives the factor of 2.
+\end{proof}
+
+Notice what the bound does \emph{not} need: the distribution of the losses,
+their variance, or a large-$N$ approximation. It holds for every $N$, which
+is exactly what we need to build guarantees. The price is that it can be
+looser than the central-limit estimate of Chapter~\ref{ch:01}.
+
+\begin{example}{A guaranteed error bar}{ch08-hoeffding-test}
+In Example~\ref{ex:ch01-error-bars} a classifier made 60 mistakes on 500 test
+examples, and the central limit theorem gave ``$12\% \pm 2.9\%$'' at about
+95\% confidence. What does Hoeffding say? Set the two-sided bound equal to
+$\delta = 0.05$ and solve for $\varepsilon$:
+\[
+  2e^{-2N\varepsilon^2} = \delta
+  \iff \varepsilon = \sqrt{\frac{\ln(2/\delta)}{2N}}
+  = \sqrt{\frac{\ln 40}{1000}} = \sqrt{\frac{3.689}{1000}} \approx 0.061 .
+\]
+So with probability at least 95\% the true error lies within $12\% \pm 6.1\%$.
+That's twice as wide as the Gaussian answer, because Hoeffding must hold for
+the worst-behaved distribution on $[0, 1]$, but it is a guarantee, not an
+approximation.
+\end{example}
+
+\subsection{From one hypothesis to many: the union bound}
+
+Hoeffding tells us that the training error of a \emph{fixed} hypothesis is
+rarely misleading. ERM, though, doesn't use a fixed hypothesis; it picks the
+one whose training error is smallest. That's the gap we must close, and it's
+the step people most often get confused by, so let's face it squarely.
+
+\begin{whybox}{Hoeffding already says each hypothesis's training error is close to its risk. Why isn't that enough?}
+Because the hypothesis ERM returns depends on the very sample it is scored
+on, and Hoeffding's inequality assumes the losses $L_n$ come from a
+hypothesis chosen in advance. Think of each hypothesis as having its own small
+chance of a ``misleading sample'', one on which its training error is far
+from its risk. For any single hypothesis that chance is tiny. But ERM
+searches for the hypothesis with the lowest training error, and a hypothesis
+whose sample happened to be misleadingly kind is exactly what such a search
+turns up. You met this in Figure~\ref{fig:ch01-peeking}: 1000 random guessers,
+each honest on its own, and the best of them scored 67\% by pure luck. To
+protect the chosen hypothesis, we must protect \emph{all} of them at once.
+\end{whybox}
+
+Figure~\ref{fig:ch08-union} makes this concrete. Each row is a hypothesis,
+each column an independent training set of $N = 200$, and a red cell marks a
+misleading sample for that hypothesis: its training error is more than
+$\varepsilon = 0.075$ from its risk. In each row only about 2\% of cells are
+red, as the tail calculation predicts. But look down the columns.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_union.pdf}
+  \caption{Why choosing costs something. Rows are hypotheses, columns are
+  60 independent training sets, and a red cell means that training set
+  misleads that hypothesis (training error off by more than $0.075$). The
+  gold strip marks training sets that mislead \emph{at least one}
+  hypothesis, which is the event that could fool ERM. (a) Unrelated
+  hypotheses (each makes its own independent mistakes, risk $0.3$): about 2\%
+  of cells are red, yet 93\% of training sets mislead someone. (b) Threshold
+  classifiers in the two-Gaussian world of Chapter~\ref{ch:01}: neighbouring
+  thresholds make almost the same mistakes, so the red cells stack into
+  columns and only 23\% of training sets are dangerous. (Simulated.)}
+  \label{fig:ch08-union}
+\end{widefigure}
+
+\begin{intuition}
+The danger is not ``some cell is red'' but ``some cell \emph{in this column}
+is red'', because a training set is a column, and on that column ERM may
+walk straight to the red cell. In panel~(a) the red cells are scattered, so
+almost every column contains one: with 100 unrelated hypotheses, a misleading
+hypothesis is nearly guaranteed to exist. The \emph{union bound} handles
+this by simply adding up the red cells: the probability that a column has at
+least one is at most the sum over rows of each row's red fraction. That is
+exactly right when the red cells never share a column and pessimistic when
+they do, as in panel~(b). Hold on to panel~(b); it is the door to the next
+section.
+\end{intuition}
+
+In symbols, the union bound says that for any events $A_1, \dots, A_M$,
+$\Pr(A_1 \text{ or } \dots \text{ or } A_M) \le \sum_m \Pr(A_m)$ (the
+probability of a union is at most the sum, with equality when the events
+can't overlap). Let $A_h$ be the event ``the sample misleads $h$''. Then
+\begin{align*}
+  \Pr\big(\exists\, h \in \mathcal{H}: \abs{\hat{R}_N(h) - R(h)} > \varepsilon\big)
+  &\le \sum_{h \in \mathcal{H}} \Pr\big(\abs{\hat{R}_N(h) - R(h)} > \varepsilon\big) \\
+  &\le \abs{\mathcal{H}} \cdot 2e^{-2N\varepsilon^2},
+\end{align*}
+using Hoeffding for each fixed $h$. Set the right-hand side equal to
+$\delta$, solve for $\varepsilon$, and we have the first theorem of learning
+theory.
+
+\begin{theorem}{Generalisation for a finite class}{ch08-finite}
+Let $\mathcal{H}$ be a finite hypothesis class, the loss take values in
+$[0, 1]$, and the $N$ training examples be i.i.d.\ from $p$. For any
+$\delta \in (0, 1)$, with probability at least $1 - \delta$ over the draw of
+the training set, \emph{every} $h \in \mathcal{H}$ satisfies
+\begin{equation}\label{eq:ch08-finite}
+  \abs{R(h) - \hat{R}_N(h)} \le \varepsilon_N,
+  \qquad
+  \varepsilon_N = \sqrt{\frac{\ln\abs{\mathcal{H}} + \ln(2/\delta)}{2N}} .
+\end{equation}
+On that event, the ERM hypothesis $\hat{h}$ is nearly as good as the best
+hypothesis in the class, $h^\star = \argmin_{h \in \mathcal{H}} R(h)$:
+\begin{equation}\label{eq:ch08-erm}
+  R(\hat{h}) \le R(h^\star) + 2\varepsilon_N .
+\end{equation}
+\end{theorem}
+
+The second claim is a three-link chain, worth reading slowly:
+\[
+  R(\hat{h}) \;\le\; \hat{R}_N(\hat{h}) + \varepsilon_N
+  \;\le\; \hat{R}_N(h^\star) + \varepsilon_N
+  \;\le\; R(h^\star) + 2\varepsilon_N .
+\]
+The first and third links use Equation~\eqref{eq:ch08-finite} (which holds for
+$\hat{h}$ and $h^\star$ because it holds for every $h$); the middle link is
+the definition of ERM, which picked $\hat{h}$ because its training error is
+the smallest. Notice how the uniform guarantee is what lets us apply the
+bound to a hypothesis that was chosen using the data.
+
+\begin{example}{How much data for a threshold?}{ch08-finite-example}
+Return to the threshold classifiers of Chapter~\ref{ch:01}, but restrict
+$t$ to a grid of $1000$ values so that $\abs{\mathcal{H}} = 1000$. With
+$N = 1000$ training examples and $\delta = 0.05$,
+\[
+  \varepsilon_N = \sqrt{\frac{\ln 1000 + \ln 40}{2000}}
+  = \sqrt{\frac{6.908 + 3.689}{2000}} = \sqrt{0.0053} \approx 0.073 .
+\]
+With 95\% confidence, every threshold's training error is within 7.3 points
+of its risk, and ERM's choice has risk at most $0.159 + 0.146 = 0.305$, where
+$0.159$ is the best achievable (Chapter~\ref{ch:01}). To guarantee
+$\varepsilon_N = 0.01$ instead, solve
+$N = (\ln 1000 + \ln 40)/(2 \times 0.01^2) \approx 53{,}000$.
+
+Now double the grid to 2000 thresholds. The numerator grows by only
+$\ln 2 \approx 0.69$, and $\varepsilon_N$ rises from $0.073$ to $0.075$.
+\end{example}
+
+That last observation is the deep message of the theorem. The price of
+choosing among $\abs{\mathcal{H}}$ hypotheses is $\ln\abs{\mathcal{H}}$, not
+$\abs{\mathcal{H}}$.\sidenote{Since $\ln\abs{\mathcal{H}} = (\ln 2)\log_2\abs{\mathcal{H}}$,
+and $\log_2\abs{\mathcal{H}}$ is the number of bits needed to name one
+hypothesis, the bound charges per bit of description. This is a precise
+version of Occam's razor: short descriptions generalise.}
+Doubling the class adds a constant; squaring it doubles the logarithm. And
+$N$ must grow like $1/\varepsilon^2$ to shrink the error bar, the familiar
+$\sqrt{N}$ law of statistics.
+
+\begin{keyidea}
+Hoeffding's inequality makes a large gap between training error and risk
+exponentially unlikely for any fixed hypothesis. The union bound pays for
+choosing among $\abs{\mathcal{H}}$ hypotheses, at a cost of only
+$\ln\abs{\mathcal{H}}$: with $N \gtrsim (\ln\abs{\mathcal{H}} + \ln(1/\delta))/\varepsilon^2$
+examples, ERM is guaranteed to be close to the best in its class.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Infinitely many hypotheses: the VC dimension}\label{sec:ch08-vc}
+
+Theorem~\ref{thm:ch08-finite} is lovely, but almost useless as it stands.
+The threshold classifiers with $t \in \R$ form an infinite class, as do the
+lines of logistic regression and the hyperplanes of support vector machines.
+With $\abs{\mathcal{H}} = \infty$, the bound says nothing at all. And yet ERM
+over all thresholds plainly works (Figure~\ref{fig:ch01-landscape} showed
+it). What did the theorem miss?
+
+Panel~(b) of Figure~\ref{fig:ch08-union} has the answer. The union bound
+treats every hypothesis as a separate gamble, but thresholds $t = 0.50$ and
+$t = 0.51$ are not separate gambles: on almost every sample they make
+exactly the same mistakes. What matters is not how many hypotheses there are,
+but how many genuinely \emph{different behaviours} they can show on the
+data.
+
+\subsection{Counting behaviours, not hypotheses}
+
+Take $N$ points $x_1 < x_2 < \dots < x_N$ on the line. A threshold
+classifier labels everything right of $t$ as 1, so as $t$ slides from left to
+right, the labelling of these points changes only when $t$ crosses a point.
+There are $N + 1$ gaps to put $t$ in (left of all points, between each
+neighbouring pair, right of all), so infinitely many thresholds produce only
+$N + 1$ distinct labellings of the sample. For the purpose of being misled by
+a sample of size $N$, the class behaves like a finite class of size $N + 1$.
+
+\begin{definition}{Growth function and shattering}{ch08-growth}
+For a class $\mathcal{H}$ of binary classifiers and points
+$\vect{x}_1, \dots, \vect{x}_N$, a \emph{dichotomy} is one labelling
+$\big(h(\vect{x}_1), \dots, h(\vect{x}_N)\big) \in \{0,1\}^N$ produced by
+some $h \in \mathcal{H}$. The \emph{growth function} $\Pi_{\mathcal{H}}(N)$
+is the largest number of distinct dichotomies on any $N$ points:
+\[
+  \Pi_{\mathcal{H}}(N) = \max_{\vect{x}_1, \dots, \vect{x}_N}
+  \Big|\big\{ \big(h(\vect{x}_1), \dots, h(\vect{x}_N)\big) : h \in \mathcal{H} \big\}\Big| .
+\]
+Since there are only $2^N$ labellings, $\Pi_{\mathcal{H}}(N) \le 2^N$. If
+some set of $N$ points receives all $2^N$ labellings, $\mathcal{H}$
+\emph{shatters} that set.
+\end{definition}
+
+For thresholds, $\Pi_{\mathcal{H}}(N) = N + 1$. The interesting question is
+how fast the growth function grows: like $2^N$, meaning the class can fit any
+labelling at all, or more slowly?
+
+\subsection{Shattering, and the VC dimension}
+
+Let's play the shattering game with lines in the plane: classifiers that
+predict 1 on one side of a line and 0 on the other. Can lines shatter three
+points? Figure~\ref{fig:ch08-shatter} answers by exhibiting all eight
+labellings of three points in a triangle, each with a line that achieves it.
+So $\Pi(3) = 8 = 2^3$.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_shatter.pdf}
+  \caption{Lines in the plane shatter three points, but no four. The first
+  eight panels show every labelling of three points (red: class 1, open
+  blue: class 0) with a line that produces it (the max-margin line, computed).
+  The last two show the two ways four points can sit (when no three are on a
+  line): at the corners of a convex quadrilateral, where the ``diagonal''
+  labelling defeats every line; or with one point inside the triangle of the
+  other three, where labelling the inner point alone defeats every line.
+  Notice that the impossibility is about geometry, not about how hard we
+  search.}
+  \label{fig:ch08-shatter}
+\end{widefigure}
+
+What about four points? Any four points in the plane fall into one of three
+cases. If three of them lie on a line, label the middle one of those three
+differently from its two neighbours; a line can't cut a segment's middle away
+from both its ends. If no three are collinear and the four form a convex
+quadrilateral, label the two diagonals differently (the XOR pattern of the
+ninth panel): the two segments joining same-class points cross, so any line
+separating the classes would have to separate the crossing point from
+itself. Otherwise one point lies inside the triangle of the other three;
+label it alone as class 1 (tenth panel), and since any half-plane containing
+the three outer points contains their whole triangle, no line works. So
+\emph{no} set of four points is shattered.
+
+\begin{definition}{VC dimension}{ch08-vc}
+The \emph{Vapnik--Chervonenkis dimension} $d_{\mathrm{VC}}(\mathcal{H})$ is the
+size of the largest set of points that $\mathcal{H}$ shatters. If
+$\mathcal{H}$ shatters arbitrarily large sets, $d_{\mathrm{VC}} = \infty$.
+\end{definition}
+
+Note the asymmetry in the definition: to show $d_{\mathrm{VC}} \ge d$ you
+need \emph{one} set of $d$ points that is shattered; to show
+$d_{\mathrm{VC}} < d + 1$ you must show that \emph{every} set of $d + 1$
+points has some labelling the class can't produce. From what we've done:
+\begin{itemize}
+  \item Thresholds on the line have $d_{\mathrm{VC}} = 1$. One point gets
+        both labels; for two points $x_1 < x_2$, the labelling ``$x_1$ is 1,
+        $x_2$ is 0'' is impossible.
+  \item Lines in the plane have $d_{\mathrm{VC}} = 3$ (Figure~\ref{fig:ch08-shatter}).
+  \item More generally, hyperplanes $\vect{w}\T\vect{x} + b = 0$ in $\R^D$ have
+        $d_{\mathrm{VC}} = D + 1$, which is the number of parameters
+        $(\vect{w}, b)$. Exercise~\ref{exr:ch08-hyperplane} shows that the
+        origin plus the $D$ unit vectors are shattered; the matching upper
+        bound follows from Radon's theorem in convex geometry (see
+        Shalev-Shwartz and Ben-David, \emph{Understanding Machine Learning},
+        2014, Section~9.1.3).
+\end{itemize}
+\gotchanote{VC dimension is not parameter count. The one-parameter class
+$h_\omega(x) = \mathbb{I}[\sin(\omega x) > 0]$ has infinite VC dimension.}%
+Linear classes make it tempting to equate VC dimension with the number of
+parameters, and it is a useful first guess, but the margin note shows it can
+fail spectacularly.
+
+Now the remarkable fact that makes VC dimension the right measure. If a class
+can't shatter $d + 1$ points, its growth function doesn't merely fall short
+of $2^N$; it collapses to a polynomial.
+
+\begin{theorem}{Sauer's lemma}{ch08-sauer}
+If $d_{\mathrm{VC}}(\mathcal{H}) = d < \infty$, then for all $N$,
+\begin{equation}\label{eq:ch08-sauer}
+  \Pi_{\mathcal{H}}(N) \le \sum_{i=0}^{d} \binom{N}{i}
+  \le \Big(\frac{eN}{d}\Big)^{d} \quad (\text{the last for } N \ge d).
+\end{equation}
+\end{theorem}
+
+The first inequality is proved by a clever induction on $N$ (see
+Shalev-Shwartz and Ben-David, 2014, Lemma~6.10). The second takes three
+lines. For $N \ge d$ we have $d/N \le 1$, so $(d/N)^d \le (d/N)^i$ for
+$i \le d$, and then
+\begin{align*}
+  \Big(\frac{d}{N}\Big)^{d} \sum_{i=0}^{d}\binom{N}{i}
+  &\le \sum_{i=0}^{d}\binom{N}{i}\Big(\frac{d}{N}\Big)^{i}
+  \le \sum_{i=0}^{N}\binom{N}{i}\Big(\frac{d}{N}\Big)^{i} \\
+  &= \Big(1 + \frac{d}{N}\Big)^{N} \le e^{d},
+\end{align*}
+by the binomial theorem and $1 + u \le e^u$. Multiply both sides by
+$(N/d)^d$.
+
+Figure~\ref{fig:ch08-growth}(a) shows the collapse for lines in the plane.
+Up to $N = 3$ the growth function tracks $2^N$; after that it follows
+$N^2 - N + 2$ (the exact count for points in general position, a classic
+result of Thomas Cover from 1965), comfortably under Sauer's cubic. By
+$N = 30$, lines can produce fewer than a thousand of the billion possible
+labellings.
+
+\subsection{The VC bound}
+
+The polynomial growth is what rescues the union bound. The idea of the proof,
+due to Vapnik and Chervonenkis, is to compare the training sample with an
+imaginary second ``ghost'' sample of the same size, and to show that if
+training errors are far from risks, they are probably also far from the
+ghost sample's errors. On the $2N$ points of the two samples combined, the
+class behaves like a finite class of at most $\Pi_{\mathcal{H}}(2N)$
+labellings, and a union bound over those finishes the job. The details are
+fiddly (Vapnik's \emph{The Nature of Statistical Learning Theory}, 1995,
+works them out); the result looks just like Theorem~\ref{thm:ch08-finite} with
+$\abs{\mathcal{H}}$ replaced by a growth function, and Sauer's lemma then
+turns $\ln\Pi_{\mathcal{H}}(2N)$ into $d\big(\ln(2N/d) + 1\big)$.
+
+\begin{theorem}{The VC generalisation bound}{ch08-vcbound}
+Let $\mathcal{H}$ be a class of binary classifiers with VC dimension $d$,
+with the 0--1 loss and $N > d$ i.i.d.\ training examples. For any
+$\delta \in (0,1)$, with probability at least $1 - \delta$, every
+$h \in \mathcal{H}$ satisfies
+\begin{equation}\label{eq:ch08-vcbound}
+  R(h) \le \hat{R}_N(h) +
+  \sqrt{\frac{d\big(\ln(2N/d) + 1\big) + \ln(4/\delta)}{N}} .
+\end{equation}
+\end{theorem}
+
+The constants in Equation~\eqref{eq:ch08-vcbound} are those of one standard
+form of the theorem; different books prove slightly different constants.
+The shape is what to remember: the gap shrinks like
+$\sqrt{d\ln N / N}$, so the amount of data needed grows roughly in proportion
+to the VC dimension.
+
+\begin{example}{The VC bound for lines in the plane}{ch08-vc-example}
+For lines in the plane, $d = 3$. With $\delta = 0.05$ we have
+$\ln(4/\delta) = \ln 80 \approx 4.38$. At $N = 1000$:
+\[
+  \sqrt{\frac{3\big(\ln(2000/3) + 1\big) + 4.38}{1000}}
+  = \sqrt{\frac{3(6.50 + 1) + 4.38}{1000}}
+  = \sqrt{\frac{26.9}{1000}} \approx 0.164 .
+\]
+So a line with 10\% training error has, with 95\% confidence, true error
+below about 26\%. At $N = 10{,}000$ the gap is $0.058$, and at
+$N = 100{,}000$ it is $0.020$: ten times the data buys roughly a factor of
+three, the $\sqrt{N}$ law again (slightly worse because of the $\ln N$).
+\end{example}
+
+How good are these numbers? Figure~\ref{fig:ch08-growth}(b) checks the bound
+against reality for the threshold classifiers of Chapter~\ref{ch:01}, where
+we can compute the true risk of every threshold. For each $N$, we simulate
+400 training sets and measure the actual worst gap
+$\sup_t \abs{\hat{R}_N(h_t) - R(h_t)}$ over \emph{all} thresholds. The bound
+falls with the right slope, but sits roughly two to three times too high.
+Notice also how small the true worst gap is: over infinitely many thresholds
+it is about the size Hoeffding gives for a single fixed threshold, because
+neighbouring thresholds are so strongly correlated.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_growth.pdf}
+  \caption{Polynomial growth, and how tight the bound is. (a) The number of
+  labellings that lines in the plane can produce on $N$ points (log scale).
+  It equals $2^N$ up to the VC dimension, 3, then follows the polynomial
+  $N^2 - N + 2$, below Sauer's bound. (b) For threshold classifiers in the
+  two-Gaussian world of Chapter~\ref{ch:01}: the VC bound with
+  $\delta = 0.05$ (green) and the actual worst-case gap between training error
+  and risk over all thresholds, exceeded by only 5\% of 400 simulated training
+  sets at each $N$ (red). Both fall like $1/\sqrt{N}$ on these log axes, but
+  the bound is a few times too large.}
+  \label{fig:ch08-growth}
+\end{widefigure}
+
+\subsection{Probably approximately correct}
+
+In 1984, from a completely different direction, the computer scientist
+Leslie Valiant asked what it should \emph{mean} for a class of concepts to be
+learnable, in the way complexity theory says what it means for a problem to
+be efficiently solvable. His answer gave the field its vocabulary.
+
+\begin{definition}{PAC learnability}{ch08-pac}
+A hypothesis class $\mathcal{H}$ is \emph{(agnostically) PAC learnable} if
+there is a learning algorithm and a function $N(\varepsilon, \delta)$ such that
+for every accuracy $\varepsilon > 0$, every confidence level $\delta \in (0,1)$
+and \emph{every} distribution $p(\vect{x}, y)$, the algorithm, given
+$N \ge N(\varepsilon, \delta)$ i.i.d.\ examples, returns a hypothesis $\hat{h}$
+with
+\[
+  R(\hat{h}) \le \min_{h \in \mathcal{H}} R(h) + \varepsilon
+  \qquad\text{with probability at least } 1 - \delta .
+\]
+\end{definition}
+
+Read the name backwards: the hypothesis is \emph{approximately correct}
+(within $\varepsilon$ of the best), \emph{probably} (with probability
+$1 - \delta$, since an unlucky sample can always fool us). The phrase ``every
+distribution'' makes this a worst-case notion: no assumptions about $p$.
+Valiant's original definition also demanded that the algorithm run in
+polynomial time, which is where the computer science enters.
+
+Combining the VC bound with a matching lower bound gives what is often
+called the \emph{fundamental theorem of statistical learning}: a class of
+binary classifiers is PAC learnable if and only if its VC dimension is
+finite, and then the number of examples needed is proportional to
+$(d + \ln(1/\delta))/\varepsilon^2$, up to constant factors (Shalev-Shwartz
+and Ben-David, 2014, Chapter~6). Finite VC dimension is not just enough for
+learning; it is necessary.
+
+\begin{history}{Vapnik, Chervonenkis and Valiant (1968--1989)}
+Learning theory grew from two roots that didn't know about each other at
+first. In Moscow, Vladimir Vapnik and Alexey Chervonenkis, whom you met in
+Chapter~\ref{ch:05} as pioneers of the maximum-margin idea, asked when the
+frequencies of events in a sample converge to their probabilities
+\emph{uniformly} over a whole family of events. Their answer, announced in
+1968 and published in full in 1971, introduced the growth function and the
+dimension that now bears their names. The combinatorial lemma at its heart
+was found independently around the same time by Norbert Sauer and by Saharon
+Shelah, the latter working in mathematical logic.
+
+In 1984 Leslie Valiant, then at Harvard, published ``A Theory of the
+Learnable'', which framed learning as a computational problem with
+probabilistic guarantees: the PAC model. In 1989 Anselm Blumer, Andrzej
+Ehrenfeucht, David Haussler and Manfred Warmuth showed that Vapnik and
+Chervonenkis's dimension was exactly the quantity that governs PAC
+learnability, uniting the two roots. Valiant received the Turing Award, often
+called computing's Nobel Prize, for 2010, with this work prominent in the
+citation. The tools also travelled: Hoeffding's inequality, the engine of
+every bound in this section, came from Wassily Hoeffding's 1963 paper on sums
+of bounded random variables, written with no thought of machine learning.
+\end{history}
+
+\subsection{What the bounds do and don't say}
+
+Here's a question that every student of learning theory eventually asks, and
+it deserves a straight answer.
+
+\begin{whybox}{Modern neural networks have far more parameters than training examples. Doesn't this theory say they can't work?}
+No. It says the theory can't \emph{vouch} for them, which is different. A
+generalisation bound must hold for every distribution and every hypothesis
+in the class, including the worst ones. A network that can fit random labels
+(Chapter~\ref{ch:03} described the 2017 experiments showing that large
+networks can) has an enormous VC dimension, so
+Equation~\eqref{eq:ch08-vcbound} gives a bound larger than 1: true, but
+useless. ``Vacuous'' is not the same as ``wrong''.
+
+The puzzle tells us that the VC dimension of the \emph{whole class} is the
+wrong thing to measure for these models. Gradient descent from a small random
+start reaches only a tame corner of the class, and the functions it finds on
+real data are far simpler than the worst ones the network could represent.
+Bounds that measure that corner instead (the size of the weights, the margin,
+how compressible the solution is) are an active research area, and some give
+non-vacuous guarantees for real networks. None yet explains deep learning's
+success completely; Volume~5 returns to the puzzle, and the double descent of
+Section~\ref{sec:ch03-double} is part of the same story.
+\end{whybox}
+
+The margin-based bounds that Chapter~\ref{ch:05} promised are the oldest
+example of measuring the corner instead of the class. Vapnik showed that if
+the data lie in a ball of radius $R$ and we only consider hyperplanes that
+separate them with margin at least $\rho$, the VC dimension of this
+restricted class is at most about $R^2/\rho^2 + 1$, \emph{however large the
+dimension $D$ is}. That is why a support vector machine in a feature space of
+millions of dimensions, or the infinite-dimensional space of an RBF kernel,
+can still generalise: what it pays for is the margin, not the dimension.
+
+So treat the bounds as a guide to \emph{shape} rather than a calculator:
+the gap grows with the richness of what we choose from, shrinks like
+$1/\sqrt{N}$, and the cost of choice is logarithmic in the number of
+options. For an actual number we still need a test set, which is where the
+second half of this chapter goes.
+
+\begin{keyidea}
+What matters for generalisation is not how many hypotheses a class contains
+but how many labellings it can produce on $N$ points. A class with finite VC
+dimension $d$ produces only polynomially many, so its training errors are
+uniformly close to its risks once $N$ is large compared with $d$. The bounds
+are loose in their constants but right in their shape.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{No free lunch}\label{sec:ch08-nfl}
+
+Chapter~\ref{ch:01} ended with a counting argument: three yes/no features,
+eight possible inputs, and a learner allowed to consider all $256$
+labellings learns nothing about the unseen inputs from the seen ones. We
+promised a careful version. Here it is, and it turns out to be a statement
+about \emph{every} learner, not just the unbiased one.
+
+Fix a finite input set $\mathcal{X}$ and binary labels. A \emph{world} is a
+target function $f: \mathcal{X} \to \{0, 1\}$ that labels each input. A
+learner sees the labels of the inputs in a training set $S \subset \mathcal{X}$
+and predicts labels for the rest. We measure it by its \emph{off-training-set
+accuracy}: the fraction of inputs outside $S$ that it labels correctly.
+
+\begin{theorem}{No free lunch, finite version}{ch08-nfl}
+Average over all $2^{\abs{\mathcal{X}}}$ possible worlds, each weighted
+equally. Then every learner, however it works, has expected off-training-set
+accuracy exactly $\tfrac12$.
+\end{theorem}
+
+\begin{proof}
+Fix the training inputs $S$ and one unseen input $\vect{x} \notin S$. Group
+the worlds by their labels on $S$. Within one group, the label $f(\vect{x})$
+is 0 in exactly half the worlds and 1 in the other half, because a world's
+labels on different inputs can be chosen independently. The learner's
+prediction at $\vect{x}$ depends only on what it saw, the labels on $S$, so
+it's the same throughout the group. Hence it is right in exactly half the
+worlds of each group, and so in half of all worlds. Averaging over the unseen
+inputs gives $\tfrac12$.
+\end{proof}
+
+Figure~\ref{fig:ch08-nfl} runs this on the cube $\{0,1\}^3$, with five
+corners seen and three unseen, averaged over all 56 ways of choosing which
+five are seen. Three learners compete: a nearest-neighbour vote (predict what
+the closest seen corners say), its \emph{contrarian} twin that always says
+the opposite, and a learner that always says 0. Over all 256 worlds the three
+tie at exactly 50\%. But restrict attention to the 104 worlds that a plane
+can separate, the ``smooth'' worlds where nearby corners tend to agree, and
+nearest neighbour wins with 64\% while the contrarian manages 36\%. The bill
+for that win is paid on the other 152 worlds, where the order reverses.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_nfl.pdf}
+  \caption{No free lunch, computed exactly. (a) The setting: labels on 5 of the
+  8 corners of a cube are seen (this world happens to be cut by a plane); the
+  learner must label the 3 unseen corners. (b) Accuracy on the unseen corners,
+  averaged over all 56 choices of seen corners. On worlds that a plane can
+  separate, the nearest-neighbour vote beats its contrarian 64\% to 36\%; on
+  the remaining worlds the contrarian wins 60\% to 40\%; over all 256 worlds,
+  every learner scores exactly 50\%. Notice that the gains and losses balance
+  to the last decimal: $104 \times 64.0\% + 152 \times 40.4\% = 128 =
+  256 \times 50\%$.}
+  \label{fig:ch08-nfl}
+\end{widefigure}
+
+David Wolpert proved general versions of this in a 1996 paper, ``The Lack
+of A Priori Distinctions Between Learning Algorithms'', and with William
+Macready gave the name \emph{no free lunch} to analogous results for
+optimisation in 1997. A version in the PAC language says that for any
+learner, some distribution makes it fail badly while a different learner
+succeeds on that same distribution (Shalev-Shwartz and Ben-David, 2014,
+Theorem~5.1); this is why the class of \emph{all} functions, with infinite
+VC dimension, is not PAC learnable.
+
+So does the theorem say learning is hopeless? Only if the world is chosen
+uniformly at random from all possible functions, and it isn't. Physical
+processes are mostly smooth, images are made of objects that persist when
+shifted, language has grammar. The theorem says that a learner's success
+comes from the match between its inductive bias and the structure of the
+problems it meets, and that no bias is best everywhere. When someone reports
+that algorithm A beats algorithm B, the honest reading is ``on problems like
+these'', which is one more reason to evaluate on data that looks like the
+problems you care about.
+
+% ------------------------------------------------------------
+\section{Beyond accuracy: measuring what matters}\label{sec:ch08-metrics}
+
+Theory told us that held-out scores can be trusted. Now: which scores? So
+far we have mostly counted mistakes. Here is why that is often the wrong
+thing to count.
+
+A bank screens card payments for fraud, and about 1 payment in 100 is
+fraudulent. A classifier that answers ``not fraud'' every single time is
+99\% accurate, and catches nothing. Accuracy treats a missed fraud and a
+false alarm as equally bad and lets the majority class swamp the minority,
+which is usually the class we built the classifier to find. The same is
+true of disease screening, spam, defects on a production line, and search
+results (where the ``positives'' are the few relevant pages among
+billions).
+
+\subsection{The confusion matrix}
+
+For a binary classifier, every prediction lands in one of four cells,
+depending on the truth and the prediction (Figure~\ref{fig:ch08-confusion}).
+By convention class 1 is the \emph{positive} class, the thing we are looking
+for.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily,
+    cell/.style={minimum width=3.1cm, minimum height=1.45cm, align=center,
+      draw=white, line width=1.6pt},
+    lab/.style={font=\footnotesize\sffamily, text=black!70, align=center}]
+  \node[cell, fill=accent!22]   (tp) at (0, 0)     {\textbf{TP}\\[-1pt]{\footnotesize true positive}\\[-2pt]{\footnotesize\itshape (a hit)}};
+  \node[cell, fill=lmgold!35]   (fn) at (3.1, 0)   {\textbf{FN}\\[-1pt]{\footnotesize false negative}\\[-2pt]{\footnotesize\itshape (a miss)}};
+  \node[cell, fill=lmblue!22]   (fp) at (0, -1.45) {\textbf{FP}\\[-1pt]{\footnotesize false positive}\\[-2pt]{\footnotesize\itshape (a false alarm)}};
+  \node[cell, fill=black!7]     (tn) at (3.1, -1.45) {\textbf{TN}\\[-1pt]{\footnotesize true negative}\\[-2pt]{\footnotesize\itshape (correctly ignored)}};
+  \node[lab, above=3pt of tp] {predicted 1};
+  \node[lab, above=3pt of fn] {predicted 0};
+  \node[lab, left=4pt of tp, anchor=east] {actually 1\\(positive)};
+  \node[lab, left=4pt of fp, anchor=east] {actually 0\\(negative)};
+  \draw[decorate, decoration={brace, amplitude=5pt}, black!50]
+    ($(fn.north east)+(0.12,-0.05)$) -- ($(fn.south east)+(0.12,0.05)$)
+    node[midway, right=7pt, lab, anchor=west]
+    {recall (TPR) $= \dfrac{\mathrm{TP}}{\mathrm{TP}+\mathrm{FN}}$};
+  \draw[decorate, decoration={brace, amplitude=5pt}, black!50]
+    ($(tn.north east)+(0.12,-0.05)$) -- ($(tn.south east)+(0.12,0.05)$)
+    node[midway, right=7pt, lab, anchor=west]
+    {FPR $= \dfrac{\mathrm{FP}}{\mathrm{FP}+\mathrm{TN}}$};
+  \draw[decorate, decoration={brace, amplitude=5pt, mirror}, black!50]
+    ($(fp.south west)+(0.05,-0.12)$) -- ($(fp.south east)+(-0.05,-0.12)$)
+    node[midway, below=7pt, lab]
+    {precision $= \dfrac{\mathrm{TP}}{\mathrm{TP}+\mathrm{FP}}$};
+\end{tikzpicture}
+\caption{The confusion matrix. Rows are the truth, columns the prediction.
+Recall and the false positive rate are computed along \emph{rows} (out of
+all actual positives, or all actual negatives); precision is computed down
+the first \emph{column} (out of everything the classifier flagged). Notice
+that only precision mixes the two rows, which is why it alone depends on how
+common positives are.}
+\label{fig:ch08-confusion}
+\end{figure}
+
+\begin{definition}{Rates from the confusion matrix}{ch08-rates}
+With TP, FP, FN, TN the counts of the four cells on a test set,
+\begin{align*}
+  \text{recall (or true positive rate, TPR)} &= \frac{\mathrm{TP}}{\mathrm{TP}+\mathrm{FN}}, &
+  \text{false positive rate (FPR)} &= \frac{\mathrm{FP}}{\mathrm{FP}+\mathrm{TN}}, \\
+  \text{precision} &= \frac{\mathrm{TP}}{\mathrm{TP}+\mathrm{FP}}, &
+  \text{accuracy} &= \frac{\mathrm{TP}+\mathrm{TN}}{\text{total}} .
+\end{align*}
+Recall is also called \emph{sensitivity}, and medical writing uses the
+\emph{specificity}, $\mathrm{TN}/(\mathrm{TN}+\mathrm{FP}) = 1 - \text{FPR}$.
+\end{definition}
+
+Each rate estimates a probability. Recall estimates
+$\Pr(\hat{y} = 1 \given y = 1)$: of the frauds, what fraction do we catch?
+The false positive rate estimates $\Pr(\hat{y} = 1 \given y = 0)$: of the
+honest payments, what fraction do we block? Precision estimates the
+reverse conditional, $\Pr(y = 1 \given \hat{y} = 1)$: when the alarm goes
+off, how often is it real? Reversing a conditional is a job for Bayes'
+theorem (\seevol{3}{Chapter~5}). Writing $\pi = \Pr(y = 1)$ for the
+\emph{prevalence} of positives,
+\begin{align}
+  \text{precision}
+  &= \frac{\Pr(\hat{y}{=}1 \given y{=}1)\,\pi}
+         {\Pr(\hat{y}{=}1 \given y{=}1)\,\pi + \Pr(\hat{y}{=}1 \given y{=}0)\,(1-\pi)}
+  \notag\\
+  &= \frac{\mathrm{TPR}\cdot\pi}{\mathrm{TPR}\cdot\pi + \mathrm{FPR}\cdot(1-\pi)} .
+  \label{eq:ch08-precision}
+\end{align}
+This is the base-rate trap of \seevol{3}{Chapter~1} wearing a lab coat. A
+screening test with 90\% recall and a 5\% false positive rate, applied where
+1\% of people have the disease, has precision
+$0.009/(0.009 + 0.0495) \approx 15\%$: about five out of six positive
+results are false alarms, even though the test sounds excellent.
+
+\begin{pitfall}
+\textbf{Reporting accuracy on imbalanced data.} ``Our model is 99\% accurate''
+sounds impressive and means nothing until you know the prevalence; on the
+fraud data above, doing nothing scores 99\%. It's tempting because accuracy
+is the default metric in most libraries and the number is always flattering
+when one class dominates. \textbf{The fix:} report the confusion matrix, or at
+least recall and precision for the class you care about, and always compare
+against the trivial baselines (``always the majority class'',
+``random in proportion to prevalence'').
+\end{pitfall}
+
+\subsection{Precision, recall, and F1}
+
+Precision and recall pull against each other. Flag more payments and you
+catch more fraud (recall up) but raise more false alarms (precision down).
+When a single number is wanted, the usual compromise is the \emph{F1 score},
+the harmonic mean of the two:
+\begin{equation}\label{eq:ch08-f1}
+  F_1 = \frac{2}{\dfrac{1}{\text{precision}} + \dfrac{1}{\text{recall}}}
+      = \frac{2\,\mathrm{TP}}{2\,\mathrm{TP} + \mathrm{FP} + \mathrm{FN}} .
+\end{equation}
+The second form follows by writing $1/\text{precision} = (\mathrm{TP}+\mathrm{FP})/\mathrm{TP}$
+and $1/\text{recall} = (\mathrm{TP}+\mathrm{FN})/\mathrm{TP}$, adding, and
+inverting.
+
+\begin{whybox}{Why the harmonic mean? Why not just average precision and recall?}
+Two reasons, one practical and one structural. Practically, the ordinary
+average can be gamed. Flag every payment as fraud and recall is 1, precision
+is the prevalence $0.01$, and the ordinary average is a respectable-looking
+$0.505$ for a useless classifier. The harmonic mean is
+$2/(1/0.01 + 1/1) \approx 0.0198$. It is dominated by the \emph{smaller} of
+the two numbers, so it only gets high when both are.
+
+Structurally, precision and recall are both ``hits out of something'':
+$\mathrm{TP}/(\mathrm{TP}+\mathrm{FP})$ and $\mathrm{TP}/(\mathrm{TP}+\mathrm{FN})$.
+They share a numerator and differ in their denominators. The harmonic mean of
+two such ratios averages the \emph{denominators}, as the second form of
+Equation~\eqref{eq:ch08-f1} shows:
+$\mathrm{TP}$ divided by the average of $\mathrm{TP}+\mathrm{FP}$ and
+$\mathrm{TP}+\mathrm{FN}$. That is the natural way to average rates with a
+common numerator, just as the harmonic mean is the right way to average
+speeds over equal distances. If misses and false alarms deserve different
+weights, the $F_\beta$ score generalises this, weighting recall $\beta$
+times as heavily as precision.
+\end{whybox}
+
+\subsection{Sweeping the threshold: ROC curves and AUC}
+
+Most classifiers don't output a label; they output a \emph{score}
+$s(\vect{x})$, such as logistic regression's probability or an SVM's signed
+distance to the boundary, and we predict 1 when the score exceeds a threshold
+$t$. Chapter~\ref{ch:04} showed that the right threshold depends on the
+costs of the two kinds of mistake (Example~\ref{ex:ch04-costs}). Often we
+don't know the costs yet, or different users have different ones. Can we
+judge the \emph{scorer} without committing to a threshold?
+
+\begin{intuition}
+Picture the scores of negatives and positives as two overlapping humps
+(Figure~\ref{fig:ch08-roc}(a)) and a vertical threshold line between them.
+Everything to the right is flagged. The area of the positive hump to the right
+is the recall; the area of the negative hump to the right is the false
+positive rate. Now slide the line from far right to far left. At first
+nothing is flagged: both rates are 0. At the end everything is flagged: both
+are 1. In between, each position of the line gives one point (FPR, TPR), and
+together they trace a curve from $(0, 0)$ to $(1, 1)$. A scorer that separates
+the humps well climbs steeply at first, catching positives while barely
+touching negatives. A useless scorer, whose humps coincide, moves along the
+diagonal.
+\end{intuition}
+
+That curve is the \emph{receiver operating characteristic} (ROC) curve, a
+name inherited from signal-detection work on radar receivers in the mid-20th
+century. Figure~\ref{fig:ch08-roc} draws it for Gaussian scores with
+negatives centred at 0, positives at $1.5$, and unit variance.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_roc.pdf}
+  \caption{From scores to an ROC curve. (a) Scores of negatives and positives
+  (Gaussians with means 0 and $1.5$, standard deviation 1). A threshold
+  $t = 1$ catches 69\% of positives (red area) at the cost of flagging 16\%
+  of negatives (hatched). (b) Sliding $t$ traces the ROC curve; the three
+  dots are $t = 2, 1, 0$. The dashed diagonal is what random guessing
+  achieves. Notice that each threshold is one operating point; the curve
+  shows all the trade-offs the scorer offers at once.}
+  \label{fig:ch08-roc}
+\end{widefigure}
+
+To summarise a whole ROC curve in one number, we take the area under it, the
+\emph{AUC}. A perfect scorer has $\mathrm{AUC} = 1$, random guessing
+$\tfrac12$. The area has a far more useful meaning than its geometry
+suggests.
+
+\begin{theorem}{AUC is a ranking probability}{ch08-auc}
+Let $s^+$ be the score of a randomly chosen positive and $s^-$ the score of
+a randomly chosen negative, drawn independently. Then
+\begin{equation}\label{eq:ch08-auc}
+  \mathrm{AUC} = \Pr(s^+ > s^-) + \tfrac12\Pr(s^+ = s^-) .
+\end{equation}
+On a test set with $P$ positives and $Q$ negatives, the area under the
+empirical ROC curve is the fraction of the $PQ$ (positive, negative) pairs in
+which the positive scores higher, counting ties as half.
+\end{theorem}
+
+\begin{proof}
+We prove the test-set version; the population version is its limit. Sort
+all examples by score, highest first, and lower the threshold past them one
+at a time. Each positive passed raises the TPR by $1/P$ (a step up); each
+negative passed raises the FPR by $1/Q$ (a step right). So the empirical ROC
+curve is a staircase on a $Q \times P$ grid of cells, each of area
+$1/(PQ)$, with one column per negative and one row per positive
+(Figure~\ref{fig:ch08-aucgrid}).
+
+Look at the column of one negative, with score $s^-$. The staircase steps
+right across this column at the moment the threshold passes $s^-$, and at
+that moment its height is the number of positives already passed, that is,
+the number with scores above $s^-$. So the cells under the staircase in this
+column are exactly the pairs (this negative, a positive that outscores it).
+Summing over columns, the area is (number of correctly ordered pairs)$/(PQ)$.
+If a positive and a negative tie, the staircase moves diagonally across their
+cell and takes half of it.
+\end{proof}
+
+So AUC answers a concrete question: shown one random positive and one random
+negative, how often does the scorer put them in the right order? An AUC of
+$0.86$ means 86\% of the time. For the Gaussian scores of
+Figure~\ref{fig:ch08-roc}, $s^+ - s^-$ is Gaussian with mean $1.5$ and
+variance $1 + 1 = 2$, so $\mathrm{AUC} = \Pr(s^+ - s^- > 0) = \Phi(1.5/\sqrt{2})
+\approx 0.856$, matching the area in the figure. In statistics this pair
+count is the Mann--Whitney $U$ statistic, a connection made explicit for ROC
+curves by James Hanley and Barbara McNeil in 1982.
+
+\begin{example}{Ten patients, by hand}{ch08-metrics-example}
+A model scores ten test patients. The four who are sick (positives) score
+$0.9, 0.8, 0.55, 0.4$; the six healthy ones score
+$0.7, 0.5, 0.35, 0.3, 0.2, 0.1$.
+
+\emph{At threshold $t = 0.45$}, the flagged patients are those scoring
+$0.9, 0.8, 0.7, 0.55, 0.5$. Of these, three are sick (TP $= 3$) and two
+healthy (FP $= 2$); the sick patient at $0.4$ is missed (FN $= 1$); the
+other four healthy patients are correctly ignored (TN $= 4$). So
+\begin{gather*}
+  \text{recall} = \tfrac34 = 0.75, \qquad
+  \text{FPR} = \tfrac26 \approx 0.33, \qquad
+  \text{precision} = \tfrac35 = 0.6, \\
+  F_1 = \frac{2 \cdot 3}{2 \cdot 3 + 2 + 1} = \tfrac23 \approx 0.67, \qquad
+  \text{accuracy} = \tfrac{7}{10}.
+\end{gather*}
+
+\emph{The AUC} needs no threshold. Count, for each sick patient, the healthy
+ones it outscores: $0.9$ beats all 6, $0.8$ beats all 6, $0.55$ beats 5 (all
+but $0.7$), and $0.4$ beats 4 ($0.35, 0.3, 0.2, 0.1$). That's $21$ of the
+$4 \times 6 = 24$ pairs, so $\mathrm{AUC} = 21/24 = 0.875$.
+Figure~\ref{fig:ch08-aucgrid} shows the same count as an area.
+\end{example}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch08_aucgrid.pdf}
+  \caption{The AUC is a count of correctly ordered pairs. Each cell pairs one
+  healthy patient (column) with one sick patient (row) from
+  Example~\ref{ex:ch08-metrics-example}. Walking down the ranked list, the ROC
+  staircase steps up for each sick patient and right for each healthy one
+  (divide the axes by 6 and 4 to get FPR and TPR). The shaded cells under it
+  are exactly the pairs where the sick patient scored higher: 21 of 24.
+  Notice the three white cells: each is a pair the model ranks the wrong way
+  round.}
+  \label{fig:ch08-aucgrid}
+\end{figure}
+
+\subsection{When positives are rare}
+
+Here is a property of ROC curves that is both a strength and a trap. TPR and
+FPR are each computed within one class (along one row of
+Figure~\ref{fig:ch08-confusion}), so neither depends on how many examples
+there are of each class. Change the prevalence from 50\% to 1\% and the ROC
+curve, and the AUC, do not move at all.
+
+Precision does move, as Equation~\eqref{eq:ch08-precision} showed.
+Figure~\ref{fig:ch08-prevalence}(a) shows why, using the same scorer as
+Figure~\ref{fig:ch08-roc} applied to 10{,}000 cases at 1\% prevalence. The
+negative hump is now 99 times taller than the positive one, so even its thin
+right tail outnumbers the positives above the threshold: 225 false alarms
+against 31 true positives at $t = 2$, a precision of 12\%. At 50\% prevalence,
+the same threshold gives a precision of 93\%. Panel~(b) plots the
+\emph{precision--recall curve} (precision against recall as $t$ varies) at
+three prevalences: same scorer, same ROC curve, three very different stories.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_prevalence.pdf}
+  \caption{Rare positives sink precision but not the ROC curve. (a) Expected
+  score counts among 10{,}000 cases at 1\% prevalence, same scorer as in
+  Figure~\ref{fig:ch08-roc}. Right of $t = 2$ (shaded), false alarms outnumber
+  hits about seven to one. (b) Precision--recall curves for the same scorer at
+  three prevalences; dotted lines mark each prevalence, the precision of
+  random flagging. The ROC curve, and so the AUC, is identical in all three
+  cases. Notice how much room there is to look good on an ROC plot and still
+  be useless as an alarm.}
+  \label{fig:ch08-prevalence}
+\end{widefigure}
+
+Neither view is wrong; they answer different questions. The ROC curve
+describes the scorer itself and transfers between populations with different
+prevalences. The precision--recall curve describes the experience of the
+person acting on the alarms in one particular population. When positives are
+rare and false alarms are what you'll be judged by, look at precision.
+
+\subsection{Scoring probabilities}
+
+AUC only cares about the \emph{order} of the scores; double every score and
+it is unchanged. When outputs are used as probabilities, as in the
+cost-sensitive thresholds of Chapter~\ref{ch:04}, their values matter too.
+Besides the log loss and the reliability diagrams of
+Section~\ref{sec:ch04-calibration}, two summaries are common. The
+\emph{Brier score} is the mean squared error of the predicted probability,
+\[
+  \mathrm{BS} = \frac{1}{N}\sum_{n=1}^{N}\big(\hat{p}_n - y_n\big)^2 ,
+\]
+which is, like the log loss, a proper scoring rule (its expected value is
+smallest when you report the true probability; Exercise~\ref{exr:ch08-brier}).
+For predictions $0.9, 0.6, 0.2$ on examples with labels $1, 0, 0$, it is
+$(0.01 + 0.36 + 0.04)/3 \approx 0.137$. The \emph{expected calibration error}
+(ECE) bins the predictions as in a reliability diagram and averages the gaps
+between each bin's mean prediction and its observed frequency, weighted by
+the fraction of examples in the bin. It measures calibration alone, so like
+accuracy it can be gamed: predicting the base rate for everyone has an ECE
+near zero.
+
+\begin{inpractice}
+\textbf{Choosing what to report.} Decide on the metric before you look at
+results, from how the model will be used. One known threshold: report the
+confusion matrix there, or the expected cost. Threshold chosen later or by
+others: the ROC curve and AUC, plus the precision--recall curve when
+positives are rare. Probabilities feeding later calculations: log loss or
+Brier score, and a reliability diagram. With many classes, average per-class
+recall and precision (\emph{macro} averaging) if rare classes matter as much
+as common ones. Search engines and recommenders use ranking cousins of these
+ideas, such as precision among the top $k$ results, because nobody looks past
+the first page.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{How sure are we? Comparing models honestly}\label{sec:ch08-compare}
+
+Every number in the last section was computed on a finite test set, so every
+one of them is a random variable. Chapter~\ref{ch:01} put an error bar on a
+single error rate. But the question we usually face is comparative: is the
+new model better than the old one, or did it just get a luckier test set?
+
+\subsection{Paired comparisons}
+
+Suppose models A and B are scored on the same 1000 test examples and make
+120 and 100 mistakes. The naive approach puts an error bar on each rate and
+asks whether they overlap. The standard errors are
+$\sqrt{0.12 \times 0.88/1000} \approx 0.0103$ and
+$\sqrt{0.10 \times 0.90/1000} \approx 0.0095$; treating the two estimates as
+independent, the difference $0.02$ has standard error
+$\sqrt{0.0103^2 + 0.0095^2} \approx 0.014$, only $1.4$ standard errors from
+zero. Inconclusive, it seems. But that analysis throws away the most
+informative fact we have.
+
+\begin{whybox}{Why compare the models on the same test examples, rather than on separate ones?}
+Because most of the noise in a test score comes from which examples happen
+to be in the test set, and models largely agree about which examples are
+hard. If both models are scored on the same examples, that shared luck
+cancels in the difference. In symbols: with $L^A_n$ and $L^B_n$ the losses of
+the two models on example $n$, the variance of the mean difference is
+$\big(\Var[L^A] + \Var[L^B] - 2\Cov[L^A, L^B]\big)/N$. The independent
+analysis above implicitly set the covariance to zero, but for two
+reasonable models it is large and positive, so pairing can shrink the
+error bar dramatically. Figure~\ref{fig:ch08-bootstrap} shows the effect.
+\end{whybox}
+
+With the same test examples, only the examples where the models
+\emph{disagree} carry information about which is better. Let $b$ be the
+number of examples A gets wrong and B gets right, and $c$ the number A gets
+right and B gets wrong. If the two models had equal risk, each disagreement
+would be equally likely to go either way, so given $b + c$ disagreements,
+$b$ would follow a $\mathrm{Binomial}(b + c, \tfrac12)$ distribution. This is
+\emph{McNemar's test}, published by the psychologist Quinn McNemar in 1947,
+and recommended for comparing classifiers by Thomas Dietterich in a widely
+cited 1998 study. For large $b + c$ the binomial is close to Gaussian with
+mean $(b+c)/2$ and standard deviation $\sqrt{b+c}/2$, which gives the
+statistic
+\begin{equation}\label{eq:ch08-mcnemar}
+  z = \frac{b - (b + c)/2}{\sqrt{b + c}/2} = \frac{b - c}{\sqrt{b + c}} ,
+\end{equation}
+to be compared with a standard Gaussian: $\abs{z} > 1.96$ is significant at
+the conventional 5\% level.
+
+\begin{example}{McNemar's test}{ch08-mcnemar}
+Of the 1000 test examples above, suppose both models are right on 860 and
+both wrong on 80. Model A alone is wrong on $b = 40$ and model B alone on
+$c = 20$. (Check: A's errors are $80 + 40 = 120$ and B's are $80 + 20 = 100$.)
+Then
+\[
+  z = \frac{40 - 20}{\sqrt{60}} = \frac{20}{7.75} \approx 2.58 ,
+\]
+and the two-sided probability of a value this extreme under equal risks is
+about $0.010$ (the exact binomial calculation gives $0.013$). The same
+data that looked inconclusive when we pretended the scores were independent
+give fairly strong evidence that B is better, because 60 disagreements
+splitting 40--20 is much less likely by chance than the raw error rates
+suggest.
+\end{example}
+
+\subsection{The bootstrap}
+
+McNemar's test works for error rates. What about the AUC, or F1, or the
+difference in AUC between two models? These are complicated functions of
+the whole test set, and deriving their standard errors by hand ranges from
+tedious to hopeless. The \emph{bootstrap} sidesteps the algebra with
+computation.
+
+The idea: the error bar of a statistic describes how it would vary if we
+could draw fresh test sets from $p$. We can't, but the test set itself is our
+best picture of $p$, so draw new ``test sets'' from \emph{it}: $N$ examples
+sampled \emph{with replacement} from the $N$ we have. Some examples appear
+twice, some not at all. Recompute the statistic on each resample, a few
+thousand times, and the spread of the results estimates its sampling
+variability. The middle 95\% of the resampled values is a simple
+approximate 95\% confidence interval (the \emph{percentile} interval). To
+compare two models, resample the examples once per round and score
+\emph{both} models on the same resample, which keeps the pairing.
+
+\begin{lstlisting}
+import numpy as np
+
+def auc(s, y):
+    """Fraction of (positive, negative) pairs ranked correctly."""
+    pos, neg = s[y == 1], s[y == 0]
+    wins = (pos[:, None] > neg[None, :]).mean()
+    ties = (pos[:, None] == neg[None, :]).mean()
+    return wins + 0.5 * ties
+
+rng = np.random.default_rng(0)
+n = 300                                   # size of the test set
+y = rng.integers(0, 2, n)
+hard = rng.normal(size=n)                 # difficulty both models share
+sA = 1.4 * y + hard + 0.5 * rng.normal(size=n)
+sB = 1.25 * y + hard + 0.5 * rng.normal(size=n)
+
+diffs = []
+for _ in range(2000):
+    i = rng.integers(0, n, n)             # resample the test set
+    diffs.append(auc(sA[i], y[i]) - auc(sB[i], y[i]))
+lo, hi = np.percentile(diffs, [2.5, 97.5])
+print(f"AUC A = {auc(sA, y):.3f}, AUC B = {auc(sB, y):.3f}")
+print(f"95% interval for A - B: [{lo:.3f}, {hi:.3f}]")
+\end{lstlisting}
+
+The listing simulates two scorers whose scores share a per-example
+``difficulty'', as real models' do, and prints AUCs of $0.866$ and $0.820$
+with a 95\% interval for the difference of $[0.018, 0.074]$. The interval
+excludes zero: A is better. Figure~\ref{fig:ch08-bootstrap} shows the
+resampled values. Judged separately, the two models' intervals overlap
+substantially; judged as a pair, the difference is clear, because on each
+resample the two AUCs rise and fall together (their correlation across
+resamples is about $0.8$).
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch08_bootstrap.pdf}
+  \caption{Bootstrapping a comparison. 2000 resamples of a synthetic test set
+  of 300 examples, as in the code listing. (a) Each model's AUC across
+  resamples, with 95\% percentile intervals (bars; dots are the AUCs on the
+  original test set). The intervals overlap (gold band). (b) The difference
+  in AUC, computed on the same resample each time: its interval,
+  $[0.018, 0.074]$, sits clear of zero. Notice how much narrower panel~(b)'s
+  histogram is than either of panel~(a)'s: shared luck cancels.}
+  \label{fig:ch08-bootstrap}
+\end{widefigure}
+
+\begin{history}{Bradley Efron and the bootstrap (1979)}
+The statistician Bradley Efron introduced the bootstrap in a 1979 paper in
+the \emph{Annals of Statistics}, ``Bootstrap Methods: Another Look at the
+Jackknife''. The name comes from the phrase about pulling yourself up by
+your own bootstraps, an apparently impossible feat, which is how resampling
+your own data to learn about its uncertainty first struck many people. It
+works because, for a large sample, the sample's own distribution is close to
+the population's, so variation between resamples mimics variation between
+real samples. What made the idea practical was cheap computing: a few
+thousand recomputations that would have taken weeks by hand take seconds on
+any laptop. Today it is one of the most widely used tools in applied
+statistics, and the same resampling idea powers the bagging of
+Chapter~\ref{ch:06}.
+\end{history}
+
+One caution: the bootstrap captures variability due to the \emph{test
+set}, not due to training. Retrain a neural network with a different random
+seed and its test score moves too, sometimes by more than the gap between
+two methods, so when training is random, also report the spread over
+several seeds.
+
+\subsection{Many comparisons, one test set}
+
+There is one more way to fool yourself with perfectly computed error bars:
+compute a lot of them. A 5\% significance level means that one comparison in
+twenty between equally good models will look significant by chance. Compare
+twenty variants against a baseline and you should \emph{expect} a spurious
+winner. This is the multiple-comparisons problem, and you have already met
+its solution in a different costume. If we want the probability of
+\emph{any} false alarm among $M$ tests to be at most $\delta$, the union bound
+says it suffices to run each test at level $\delta/M$. This is the
+\emph{Bonferroni correction}, and it is literally the same inequality that
+gave us Theorem~\ref{thm:ch08-finite}: a test set used to choose among $M$
+models is a training set for a hypothesis class of size $M$.
+
+That brings us back to ImageNet. Why didn't a decade of choices inflate the
+scores more than they did? Part of the answer is the logarithm in
+Theorem~\ref{thm:ch08-finite}: the price of choosing among $M$ models grows
+like $\sqrt{\ln M}$, and 50{,}000 test images make it small. Another part is
+panel~(b) of Figure~\ref{fig:ch08-union}: published models make highly
+correlated mistakes, so there were far fewer effectively different
+hypotheses than papers. What the reproduction found instead was the drop
+caused by a subtly different distribution, and that is where we go next.
+
+\begin{keyidea}
+Every metric computed on a test set has an error bar. Compare models on the
+same examples and analyse the pairs: McNemar's test for error rates, the
+paired bootstrap for anything else. Every extra comparison spends some of the
+test set's honesty; the union bound (Bonferroni) says how much.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{When the data lie: leakage and shift}\label{sec:ch08-hygiene}
+
+All of the theory above, and every error bar, rests on the i.i.d.\ assumption
+of Chapter~\ref{ch:01}: training examples, test examples and future cases are
+independent draws from one distribution $p$. In practice that assumption
+fails in two characteristic ways. Information from the test examples can
+\emph{leak} into training, making the test score too good to be true; or the
+future can differ from the past, making the test score irrelevant. Neither
+failure announces itself. Both produce a number that looks fine.
+
+\subsection{Leakage}
+
+\emph{Leakage} is any route by which information that won't be available at
+prediction time, or that comes from the evaluation data, gets into the model
+or its design. Chapter~\ref{ch:03} warned about the most common route:
+doing a data-dependent step, such as choosing features, on all the data before
+splitting it. Figure~\ref{fig:ch08-leakage} shows how large the effect can
+be. Sixty examples get random labels, so no feature can predict anything and
+the true accuracy of every classifier is exactly 50\%. We generate many
+candidate features of pure noise, keep the ten most correlated with the
+labels, and cross-validate a simple nearest-class-mean classifier. Select
+the ten using all sixty examples and cross-validation reports up to 92\%
+accuracy. Select them inside each fold, using only that fold's training part,
+and it correctly reports a coin flip.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch08_leakage.pdf}
+  \caption{Leakage manufactures accuracy from noise. Sixty examples with
+  coin-flip labels; candidate features are pure noise; the ten most
+  correlated with the labels are kept and a nearest-class-mean classifier is
+  cross-validated (5 folds; 40 repetitions per point, bands: middle 80\%).
+  Selecting features on all the data first (red) produces ever more
+  impressive scores as the pool of junk grows; selecting inside each fold
+  (blue) stays at the truth. (Synthetic data.)}
+  \label{fig:ch08-leakage}
+\end{figure}
+
+Why does the leaky curve climb with the number of candidates? Because
+selecting the ten best of $P$ noise features is ERM over a hypothesis class
+whose size grows with $P$, and Section~\ref{sec:ch08-finite} told us that the
+best of many noisy scores is optimistic. The held-out folds were part of that
+selection, so they inherit the optimism. Leakage is the union bound
+appearing where you didn't invite it.
+
+\begin{pitfall}
+\textbf{The many faces of leakage.} It is tempting to think leakage means a
+bug, but it more often comes from reasonable-looking choices.
+\emph{Preprocessing on all the data}: standardising, imputing missing values
+or selecting features before splitting. \emph{Target leakage}: a feature
+recorded \emph{after} the outcome, such as ``was prescribed antibiotics'' in a
+model predicting infection, or ``account closed'' in a model predicting
+customer departure. \emph{Group leakage}: several X-rays of one patient on both
+sides of the split (Chapter~\ref{ch:01}). \emph{Temporal leakage}: random
+splits of time-ordered data, so the model trains on the future.
+\textbf{The fix:} build the whole pipeline, every step that looks at the data,
+as one function that is fitted on training data only; split by the unit you
+will generalise over; ask, for every feature, ``would I actually have this
+value at the moment of prediction?''; and treat a result that is better than
+you expected as a bug report until proven otherwise.
+\end{pitfall}
+
+\subsection{Three kinds of shift}
+
+Now suppose there is no leakage, the test score is honest, and the model is
+deployed. Its performance can still collapse because the world it meets is
+not the world it was tested on. Writing $p_{\mathrm{train}}$ for the
+distribution that generated the training and test data and $p_{\mathrm{deploy}}$
+for the one the model meets in use, the joint distribution can be factored in
+two ways, $p(\vect{x}, y) = p(\vect{x})\,p(y \given \vect{x}) = p(y)\,p(\vect{x} \given y)$,
+and each factorisation suggests a way for things to change:
+\begin{itemize}
+  \item \emph{Covariate shift}: the inputs change, the rule doesn't.
+        $p_{\mathrm{deploy}}(\vect{x}) \ne p_{\mathrm{train}}(\vect{x})$ but
+        $p(y \given \vect{x})$ is the same. A skin-lesion classifier trained
+        mostly on light skin is deployed on a population with more dark
+        skin; a self-driving car trained in sunny weather meets snow.
+  \item \emph{Label shift}: the class frequencies change, the classes don't.
+        $p_{\mathrm{deploy}}(y) \ne p_{\mathrm{train}}(y)$ but
+        $p(\vect{x} \given y)$ is the same. A flu classifier trained in summer
+        is used in winter, when flu is common but looks the same.
+  \item \emph{Concept shift}: the rule itself changes. $p(y \given \vect{x})$
+        differs. What counts as spam evolves; a fraud pattern that was
+        innocent last year is criminal now. No reweighting can fix this; only
+        new labels can.
+\end{itemize}
+Real shifts are often mixtures; the ImageNet drop of the opening was
+mostly covariate shift, subtly different photographs of the same kinds of
+object. In a 2018 study of pneumonia detection from chest X-rays, a neural
+network turned out to be able to tell which hospital an image came from, and
+hospitals differed in how many of their patients had pneumonia. Part of what
+looked like diagnosis was hospital recognition, and performance dropped on
+hospitals outside the training data.
+
+\subsection{Correcting for shift}
+
+When the shift is of a known kind, the probability you learned in
+Volume~3 can partly undo it. Start with covariate shift. The risk we care
+about is the expected loss under $p_{\mathrm{deploy}}$; the data we have came
+from $p_{\mathrm{train}}$. Because $p(y \given \vect{x})$ is the same for
+both, the joint densities differ only in their $\vect{x}$-marginals, so
+multiplying and dividing by $p_{\mathrm{train}}(\vect{x})$ inside the
+expectation gives
+\begin{align}
+  R_{\mathrm{deploy}}(h)
+  &= \int p_{\mathrm{deploy}}(\vect{x})\, p(y \given \vect{x})\,
+     \ell\big(h(\vect{x}), y\big)\, d\vect{x}\, dy \notag\\
+  &= \int p_{\mathrm{train}}(\vect{x})\, p(y \given \vect{x})\,
+     \frac{p_{\mathrm{deploy}}(\vect{x})}{p_{\mathrm{train}}(\vect{x})}\,
+     \ell\big(h(\vect{x}), y\big)\, d\vect{x}\, dy \notag\\
+  &= \E_{(\vect{x}, y) \sim p_{\mathrm{train}}}\big[\, w(\vect{x})\, \ell\big(h(\vect{x}), y\big) \big],
+  \qquad w(\vect{x}) = \frac{p_{\mathrm{deploy}}(\vect{x})}{p_{\mathrm{train}}(\vect{x})} .
+  \label{eq:ch08-iw}
+\end{align}
+This is importance sampling (\seevol{3}{Chapter~8}) applied to the risk. It
+says: to estimate, or minimise, the deployment risk using training data,
+weight each training example by how much more common its input is in
+deployment than in training. (It requires $p_{\mathrm{train}}(\vect{x}) > 0$
+wherever $p_{\mathrm{deploy}}(\vect{x}) > 0$: no reweighting can tell you about
+inputs you never saw, which is the lesson of Figure~\ref{fig:ch01-shift}.)
+
+Figure~\ref{fig:ch08-covshift} shows the classic illustration, after a 2000
+paper by Hidetoshi Shimodaira. A straight line is fitted to data from a curve,
+so the model is misspecified and the best line depends on \emph{where} you
+need it to be good. Ordinary least squares makes it good where the training
+inputs are dense. Weighting each squared error by $w(x)$ makes it good
+where the deployment inputs are, cutting the deployment error from $5.87$ to
+$0.54$. The price is variance: a handful of training points with large
+weights now dominate the fit. A useful summary is the \emph{effective sample
+size} $\big(\sum_n w_n\big)^2 / \sum_n w_n^2$, which here is about 13 of the
+150 points.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch08_covshift.pdf}
+  \caption{Covariate shift and importance weighting. (a) Training inputs and
+  deployment inputs come from different distributions; the rule
+  $y = -x + x^3 + \text{noise}$ is the same for both. (b) A straight line
+  fitted by ordinary least squares (blue) is good where the training data
+  are; weighting each point by $w(x) = p_{\mathrm{deploy}}(x)/p_{\mathrm{train}}(x)$
+  (dot size) gives the red line, good where it will be used (shaded).
+  Notice that the weighted fit relies on the few training points that
+  happen to fall in the deployment region. (Synthetic data; the weights use
+  the true densities.)}
+  \label{fig:ch08-covshift}
+\end{figure}
+
+In practice the densities are unknown and $w(\vect{x})$ must itself be
+estimated, which is easier than it sounds. Pool a sample of training inputs
+(labelled ``0'') with unlabelled deployment inputs (labelled ``1''), train a
+probabilistic classifier to tell them apart, and convert its output
+$q(\vect{x})$ into a weight: by Bayes' theorem,
+$w(\vect{x}) = \big(q(\vect{x})/(1 - q(\vect{x}))\big)\cdot(n_0/n_1)$ with
+$n_0, n_1$ the two sample sizes (Exercise~\ref{exr:ch08-iw}).
+
+Label shift has an even neater correction, because Bayes' theorem lets us
+swap one prior for another. If $p(\vect{x} \given y)$ is unchanged, Bayes'
+theorem in the deployment world gives
+$p_{\mathrm{deploy}}(y \given \vect{x}) \propto p(\vect{x} \given y)\,p_{\mathrm{deploy}}(y)$,
+where $\propto$ means ``up to a factor that doesn't depend on $y$''. Bayes'
+theorem in the training world gives
+\[
+  p(\vect{x} \given y) =
+  \frac{p_{\mathrm{train}}(y \given \vect{x})\,p_{\mathrm{train}}(\vect{x})}{p_{\mathrm{train}}(y)} .
+\]
+Substituting, and dropping $p_{\mathrm{train}}(\vect{x})$, which doesn't
+depend on $y$,
+\begin{equation}\label{eq:ch08-labelshift}
+  p_{\mathrm{deploy}}(y \given \vect{x}) \;\propto\;
+  p_{\mathrm{train}}(y \given \vect{x}) \cdot \frac{p_{\mathrm{deploy}}(y)}{p_{\mathrm{train}}(y)} ,
+\end{equation}
+normalised so the probabilities sum to 1 over $y$.
+
+\begin{example}{Adjusting for a new prevalence}{ch08-labelshift}
+A classifier was trained on a balanced dataset, half positives, and outputs
+$p_{\mathrm{train}}(y{=}1 \given \vect{x}) = 0.7$ for some patient. It is
+deployed in a clinic where 10\% of patients are positive. Working with odds
+makes the normalisation automatic: by Equation~\eqref{eq:ch08-labelshift},
+the posterior odds are multiplied by the ratio of prior odds,
+\[
+  \frac{0.7}{0.3} \times \frac{0.1/0.9}{0.5/0.5} = 2.333 \times 0.111 = 0.259 ,
+\]
+and converting odds $o$ back to a probability, $o/(1 + o)$, gives
+$p_{\mathrm{deploy}}(y{=}1 \given \vect{x}) = 0.259/1.259 \approx 0.21$.
+The model's ``70\% sick'' becomes ``21\% sick'' in the new clinic. Nothing
+about the patient changed; what changed is how common the disease is among
+patients like them.
+\end{example}
+
+\subsection{Detecting shift, and feedback loops}
+
+The classifier trick above doubles as a shift detector. Train a model to
+distinguish training inputs from recent deployment inputs and measure its
+AUC on held-out data. Near $\tfrac12$, the two samples are indistinguishable
+to that model; well above $\tfrac12$, the inputs have shifted, and the
+features it relies on tell you how. Deployed systems also monitor the
+distribution of each input and of the model's own scores, and, when labels
+arrive, the metrics of Section~\ref{sec:ch08-metrics} over time.
+
+The trickiest shifts are the ones the model causes itself. A recommender
+system that shows you more videos of one kind collects more clicks on that
+kind and learns that you like it even more. A fraud model that blocks a
+pattern stops seeing labelled examples of it. A model used to decide where to
+send inspectors finds problems only where inspectors were sent. In each case
+the model's predictions shape the data it is later trained and evaluated on,
+a \emph{feedback loop}, and no test set drawn from that data can reveal
+it. The usual remedy is to keep a small fraction of decisions randomised, so
+that some data are collected independently of the model;
+\seevol{9}{Chapter~2} meets the same tension between exploiting what you know
+and exploring to learn more.
+
+\begin{inpractice}
+\textbf{A hygiene checklist.} (1)~Before looking at results, write down
+the metric, the split and the comparison. (2)~Split by the unit you will
+generalise over (patients, users, time) and lock the test set away. (3)~Fit
+every data-dependent step inside the training split, as one pipeline.
+(4)~Include trivial baselines and the strongest simple competitor you can
+find. (5)~Report error bars: paired tests or bootstrap, several seeds if
+training is random. (6)~Count the configurations you tried; correct for
+them or confirm the winner on fresh data. (7)~Ablate: remove one ingredient
+at a time. (8)~Check that test inputs look like deployment inputs, and
+monitor after deployment. (9)~When a result looks too good, hunt for leakage
+before celebrating.
+\end{inpractice}
+
+None of this is glamorous, and all of it matters. The same issues return at
+a larger scale with language models: test questions leaked into web-scale
+training data (\emph{contamination}), benchmarks reused until they saturate,
+models judged by other models (\seevol{11}{Chapter~8}).
+
+\begin{keyidea}
+Honest scores need honest data. Leakage makes test scores too good by
+letting evaluation data influence the model; shift makes them irrelevant by
+changing the world after the test. Known kinds of shift can be partly
+corrected with Bayes' theorem and importance weights; the rest must be
+detected, by comparing training and deployment data and monitoring the model
+in use.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch08-summary}
+
+We began with a rebuilt test set and two puzzles: why scores generalise at
+all, and why they can still drop. For one fixed hypothesis, Hoeffding's
+inequality makes a misleading sample exponentially unlikely; the union bound
+extends this to the hypothesis ERM chose, at a price of
+$\ln\abs{\mathcal{H}}$; for infinite classes, the VC dimension counts what
+really matters, the labellings a class can produce. The bounds are loose but
+shaped right, and no free lunch reminds us that they work only because real
+problems have structure. In practice, we replaced accuracy with the
+confusion matrix, precision, recall and the AUC; put error bars on
+comparisons with paired tests and the bootstrap; and saw how leakage and
+shift break the i.i.d.\ assumption that everything rests on.
+
+\begin{recap}
+\begin{itemize}
+  \item You can prove Hoeffding's inequality for bounded losses, and use it
+        to put a guaranteed error bar on a test score.
+  \item You can explain why the hypothesis ERM chose needs a uniform bound,
+        derive the finite-class bound with the union bound, and show that ERM
+        is then within $2\varepsilon_N$ of the best in its class.
+  \item You can compute growth functions and VC dimensions for simple
+        classes, prove that lines in the plane can't shatter four points, and
+        apply the VC bound and Sauer's lemma.
+  \item You can state what PAC learnability means, why the bounds are
+        vacuous for large neural networks without being wrong, and why margins
+        rather than dimensions control SVMs.
+  \item You can state and prove the finite no free lunch theorem and explain
+        what it does and doesn't imply.
+  \item You can compute a confusion matrix, precision, recall, F1, ROC points
+        and the AUC by hand, prove that the AUC is a ranking probability, and
+        explain how prevalence affects precision but not the ROC curve.
+  \item You can compare two models with McNemar's test and the paired
+        bootstrap, and correct for multiple comparisons.
+  \item You can recognise leakage, distinguish covariate, label and concept
+        shift, correct the first two with importance weights and Bayes'
+        theorem, and detect shift with a classifier.
+\end{itemize}
+\end{recap}
+
+That completes the classical toolkit. You can now fit models, regularise
+them, judge them honestly, and say how much to trust the judgement. In
+Volume~5 we turn to the learners that took over the field: neural networks.
+They are, in the language of this chapter, hypothesis classes so rich that
+the classical bounds say nothing about them, and yet they generalise
+remarkably well when trained with care. \seevol{5}{Chapter~1} begins with
+their dramatic history, from the first artificial neurons of the 1940s to
+the perceptron and its fall from grace, and by the end of that volume you
+will build, train and debug them yourself, using every habit of honest
+evaluation from this chapter.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} (a) Explain why the training error of
+  a hypothesis fixed in advance is an unbiased estimate of its risk, but the
+  training error of the hypothesis chosen by ERM is not. (b) A colleague says,
+  ``The VC bound for my neural network is larger than 1, so learning theory
+  proves my network can't generalise.'' What is wrong with this reasoning?
+  (c) A paper reports that its method beats ten others on one benchmark.
+  What does the no free lunch theorem say about how to read that claim?
+  \label{exr:ch08-words}
+
+  \item \easy A finite class contains $2^{20}$ hypotheses (for example, all
+  rules that use any subset of 20 yes/no features). Using
+  Theorem~\ref{thm:ch08-finite}, how many training examples guarantee, with
+  probability at least $0.99$, that every hypothesis's training error is
+  within $0.05$ of its risk? How does the answer change if the class has
+  $2^{40}$ hypotheses?
+  \label{exr:ch08-finite}
+
+  \item \medium (a) Show that intervals on the line ($h(x) = 1$ if
+  $a \le x \le b$, else $0$) have VC dimension 2. (b) Show that their growth
+  function is $\Pi(N) = \binom{N+1}{2} + 1$, and check it against Sauer's
+  lemma. (c) What is the VC dimension of axis-aligned rectangles in the
+  plane (1 inside the rectangle, 0 outside)? Prove your answer.
+  \label{exr:ch08-intervals}
+
+  \item \hard Show that hyperplane classifiers
+  $h(\vect{x}) = \mathbb{I}[\vect{w}\T\vect{x} + b > 0]$ in $\R^D$ shatter the
+  $D + 1$ points $\vect{0}, \vect{e}_1, \dots, \vect{e}_D$ (where $\vect{e}_d$
+  is the $d$-th unit vector), so their VC dimension is at least $D + 1$.
+  (Hint: for any desired labels $y_0, y_1, \dots, y_D \in \{0,1\}$, choose $b$
+  from $y_0$ and each $w_d$ from $y_d$.)
+  \label{exr:ch08-hyperplane}
+
+  \item \medium \emph{(The realisable case.)} Suppose some $h \in \mathcal{H}$
+  has zero risk and $\mathcal{H}$ is finite. Let ERM return any hypothesis
+  with zero training error. (a) Show that the probability that a fixed
+  hypothesis with risk greater than $\varepsilon$ has zero training error is
+  at most $(1 - \varepsilon)^N \le e^{-\varepsilon N}$. (b) Deduce that with
+  probability at least $1 - \delta$, ERM returns a hypothesis with risk at
+  most $\varepsilon$ whenever
+  $N \ge \big(\ln\abs{\mathcal{H}} + \ln(1/\delta)\big)/\varepsilon$.
+  (c) Compare with Theorem~\ref{thm:ch08-finite}: how does the dependence on
+  $\varepsilon$ differ, and why might that be?
+  \label{exr:ch08-realisable}
+
+  \item \medium A model scores eight test emails. Spam (positive) emails
+  score $0.95, 0.85, 0.6, 0.3$; legitimate ones score
+  $0.8, 0.45, 0.2, 0.1$. (a) At threshold $0.5$, write down the confusion
+  matrix and compute precision, recall, FPR, F1 and accuracy. (b) List the
+  ROC points as the threshold sweeps from above $0.95$ to below $0.1$.
+  (c) Compute the AUC by counting pairs, and check it against the area under
+  your staircase.
+  \label{exr:ch08-metrics}
+
+  \item \medium (a) A screening test has recall $0.95$ and false positive rate
+  $0.02$. Compute its precision at prevalences of 20\%, 2\% and 0.2\%.
+  (b) A classifier trained with 30\% positives outputs
+  $p_{\mathrm{train}}(y{=}1 \given \vect{x}) = 0.4$. Assuming label shift,
+  what probability should it report in a population with 5\% positives?
+  \label{exr:ch08-prevalence}
+
+  \item \medium \emph{(Proper scoring.)} An example has true probability $q$
+  of being positive, and a model reports $\hat{p}$. (a) Show that the expected
+  Brier loss $\E\big[(\hat{p} - y)^2\big]$ is minimised at $\hat{p} = q$.
+  (b) Show the same is \emph{not} true of the expected absolute loss
+  $\E\big[\abs{\hat{p} - y}\big]$: what does that loss encourage instead?
+  \label{exr:ch08-brier}
+
+  \item \medium Two classifiers are tested on the same 500 examples. Both
+  are right on 410 and both wrong on 50. Classifier A alone is right on 28,
+  and B alone on 12. (a) Compute both error rates. (b) Carry out McNemar's
+  test. Is the difference significant at the 5\% level? (c) Why would it be
+  a mistake to compare the two error rates as if they came from independent
+  test sets?
+  \label{exr:ch08-mcnemar}
+
+  \item \hard \emph{(Importance weights.)} (a) A probabilistic classifier is
+  trained to distinguish $n_0$ training inputs (label 0) from $n_1$
+  deployment inputs (label 1), and outputs the exact posterior
+  $q(\vect{x}) = \Pr(\text{deployment} \given \vect{x})$. Use Bayes' theorem to
+  show that $p_{\mathrm{deploy}}(\vect{x})/p_{\mathrm{train}}(\vect{x}) =
+  \frac{q(\vect{x})}{1 - q(\vect{x})}\cdot\frac{n_0}{n_1}$. (b) Let
+  $p_{\mathrm{train}} = \mathcal{N}(0, 1)$ and
+  $p_{\mathrm{deploy}} = \mathcal{N}(\mu, 1)$ in one dimension. Show that
+  $\E_{\mathrm{train}}[w(x)] = 1$ and
+  $\E_{\mathrm{train}}[w(x)^2] = e^{\mu^2}$. (c) Using
+  (b), explain why importance weighting becomes hopeless when the shift is
+  large, in terms of the effective sample size.
+  \label{exr:ch08-iw}
+
+  \item \medium \emph{(Coding.)} Reproduce the leakage experiment of
+  Figure~\ref{fig:ch08-leakage} in NumPy: 60 examples with balanced random
+  labels, 2000 features of Gaussian noise, keep the 10 features most
+  correlated with the label, and 5-fold cross-validate a nearest-class-mean
+  classifier, first selecting on all the data and then inside each fold.
+  Report both accuracies. Then explain, using the union bound, why the leaky
+  accuracy grows with the number of candidate features.
+  \label{exr:ch08-leakage}
+\end{exlist}

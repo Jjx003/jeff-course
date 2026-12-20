@@ -1,0 +1,1581 @@
+% ============================================================
+% Volume 6, Chapter 4 — Going Deeper: Residual Networks
+% Figures: figures/src/ch04_*.py (matplotlib); TikZ inline (construction
+% argument, residual block, unrolled paths, batch-norm axes, bottleneck,
+% scaling schematic, block comparison).
+% ============================================================
+\epigraph{Deeper neural networks are more difficult to train.}{Kaiming He,
+Xiangyu Zhang, Shaoqing Ren and Jian Sun, \emph{Deep Residual Learning for
+Image Recognition}, 2015}
+\chapter{Going Deeper: Residual Networks}\label{ch:04}
+
+\begin{bridge}
+You know the landmark networks of the ImageNet era and the wall they all hit:
+past about twenty layers, plain stacks of convolutions stopped getting
+better. This chapter is about the idea that knocked that wall down, the
+residual connection, which lets a block of layers add a correction to its
+input instead of replacing it. We'll see why plain deep networks fail, why
+one extra addition fixes them, how batch normalisation and bottleneck blocks
+complete the ResNet recipe, and how the same design was later scaled up
+(EfficientNet) and modernised (ConvNeXt).
+\end{bridge}
+
+Here is an experiment that sounds as if it can't fail. Take a network with
+20 layers that trains nicely. Make a copy with 56 layers: the same kind of
+layers, the same data, the same optimiser, just more of them. The bigger
+network can represent everything the smaller one can and more, so at the
+very least it should fit the training data as well.
+
+It doesn't. When Kaiming He and his colleagues ran this experiment on
+CIFAR-10, a standard dataset of small photos, the 56-layer network ended
+training with a \emph{higher} error than the 20-layer one. Not just on the
+test set, which might suggest overfitting, but on the training set, the
+very data it was being fitted to. Adding layers had made the network worse
+at the one thing gradient descent was directly asking it to do.
+
+Figure~\ref{fig:ch04-degradation}(a) shows the same thing happening in a
+small network of our own that you can rerun in a few seconds. With 8 or 20
+layers, the training loss falls steadily. With 44 layers, it barely moves
+from the level of random guessing. Panel (b) shows the same three depths
+with one change, which this chapter is about: each pair of layers now adds
+its output to its input, instead of replacing it. Now the deepest network is
+the best of the three.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch04_degradation.pdf}
+  \caption{Degradation in miniature. Fully connected networks of width 24,
+  with batch normalisation and ReLUs, are trained to classify a synthetic
+  three-armed spiral; curves show the loss on the whole training set
+  (lightly smoothed). (a) Plain networks: 20 layers train a little worse
+  than 8, and 44 layers barely leave the level of guessing. (b) The same
+  networks with residual connections: depth now helps. Notice that the
+  failure in (a) is a failure to fit the \emph{training} data, so it cannot
+  be overfitting. (A toy stand-in for the CIFAR-10 experiment of He et al.)}
+  \label{fig:ch04-degradation}
+\end{figure}
+
+That one change, a single addition per block, let the same team train a
+network with 152 layers that won the 2015 ImageNet challenge with a top-5
+error of 3.57\%, below the human estimate you met in Chapter~\ref{ch:03}.
+It is now one of the most widely used ideas in all of deep learning: the
+residual connection runs through the image models in your phone's camera,
+through the network that let AlphaGo Zero teach itself Go, and through every
+layer of the Transformers behind ChatGPT. By the end of this chapter you'll
+understand what it does, and why something so simple works so well.
+
+% ------------------------------------------------------------
+\section{The degradation problem}\label{sec:ch04-degradation}
+
+Chapter~\ref{ch:03} ended with a pattern. AlexNet had 8 weight layers; VGG
+showed that 16 were better; but VGG's authors found that 19 layers gave
+little further gain, and GoogLeNet needed extra classifiers bolted onto its
+middle to train 22. Everyone believed that depth was good for vision,
+because each layer builds features out of the features below it, edges into
+textures into parts into objects (Chapter~\ref{ch:01}). Yet beyond about
+twenty layers, depth stopped paying.
+
+The natural first guess is overfitting: a deeper network has more
+parameters, and too many parameters memorise the training data
+(\seevol{4}{Chapter 3}). But overfitting has a fingerprint: training error
+keeps falling while test error rises. Degradation has the opposite
+fingerprint. The training error itself gets worse.
+
+\begin{whybox}{Couldn't the deeper network just be overfitting?}
+No, and the reason is worth being precise about. Overfitting means the
+model fits the training set \emph{too well}, capturing noise that doesn't
+carry over to new data, so the gap between training and test error grows.
+In He et al.'s experiment, and in Figure~\ref{fig:ch04-degradation}(a), the
+deeper network fits the training set \emph{worse}. A model that can't fit
+its own training data is not memorising anything; it is failing to be
+optimised. More data or more regularisation, the usual cures for
+overfitting, would make this worse, not better.
+\end{whybox}
+
+\subsection{A deeper network can always do at least as well}
+
+Here is the argument that makes degradation so strange. It's a thought
+experiment, but a completely rigorous one.
+
+Suppose a shallow network with $L$ layers reaches some training loss
+$\mathcal{L}_{\text{shallow}}$. Build a deeper network with $L + K$ layers
+as follows: copy the shallow network's $L$ layers, weights and all, and set
+each of the $K$ extra layers to the \emph{identity}, a layer whose output
+equals its input. (For a fully connected layer, that's weight matrix
+$\mat{I}$ and zero bias, followed by a ReLU, which leaves its input alone
+when the input is non-negative, as the output of an earlier ReLU always is.)
+Figure~\ref{fig:ch04-construction} shows the construction. The deep network
+now computes exactly the same function as the shallow one, so it reaches
+exactly the same training loss.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  lay/.style={draw=accent!80!black, fill=accent!18, rounded corners=2pt,
+    minimum width=0.55cm, minimum height=1.05cm, inner sep=0pt},
+  idl/.style={draw=black!40, dashed, fill=black!3, rounded corners=2pt,
+    minimum width=0.55cm, minimum height=1.05cm, inner sep=0pt, text=black!55},
+  io/.style={font=\footnotesize, text=black!70}]
+  % shallow network
+  \node[io, anchor=east] (sin) at (0.35,2.4) {input};
+  \foreach \i in {1,...,4} \node[lay] (s\i) at (0.35+\i*0.85,2.4) {};
+  \node[io, anchor=west] (sout) at (4.35,2.4) {output};
+  \draw[lmarrow] (sin) -- (s1);
+  \foreach \i/\j in {1/2,2/3,3/4} \draw[lmarrow] (s\i) -- (s\j);
+  \draw[lmarrow] (s4) -- (sout);
+  \node[anchor=west, font=\small\bfseries, text=black!70] at (6.0,2.4) {shallow: $L$ layers};
+  % deep network
+  \node[io, anchor=east] (din) at (0.35,0.6) {input};
+  \foreach \i in {1,...,4} \node[lay] (d\i) at (0.35+\i*0.85,0.6) {};
+  \foreach \i/\x in {5/4.4,6/5.1,7/5.8,8/6.5} \node[idl] (d\i) at (\x,0.6) {$\mat{I}$};
+  \node[io, anchor=west] (dout) at (7.05,0.6) {output};
+  \draw[lmarrow] (din) -- (d1);
+  \foreach \i/\j in {1/2,2/3,3/4,4/5,5/6,6/7,7/8} \draw[lmarrow] (d\i) -- (d\j);
+  \draw[lmarrow] (d8) -- (dout);
+  \node[anchor=west, font=\small\bfseries, text=black!70] at (8.35,0.6) {deep: $L+K$};
+  % copy arrows
+  \foreach \i in {1,...,4} \draw[black!35, densely dotted, -{Stealth[length=1.6mm]}] (s\i.south) -- (d\i.north);
+  % braces
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, black!55]
+    ($(d1.south west)+(0,-0.12)$) -- ($(d4.south east)+(0,-0.12)$)
+    node[midway, below=5pt, font=\footnotesize, text=black!65] {copied};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, black!55]
+    ($(d5.south west)+(0,-0.12)$) -- ($(d8.south east)+(0,-0.12)$)
+    node[midway, below=5pt, font=\footnotesize, text=black!65] {$K$ identities};
+\end{tikzpicture}
+\caption{The construction argument. Copy a trained shallow network into the
+first $L$ layers of a deeper one and make every extra layer the identity:
+the deep network then computes exactly the same function, with exactly the
+same training loss. So the best deep network is at least as good as the
+best shallow one. Notice that nothing in the argument says gradient descent
+will \emph{find} this solution.}
+\label{fig:ch04-construction}
+\end{figure}
+
+So the best training loss available to the deep network is at most
+$\mathcal{L}_{\text{shallow}}$: there exists a setting of its weights that
+does at least that well, and possibly much better. When gradient descent
+returns a deep network that does \emph{worse}, the fault is not in what the
+network can represent. It's in our ability to find good weights. Degradation
+is an \emph{optimisation} problem.
+
+That observation contains the seed of the solution. The construction needed
+the extra layers to learn the identity, the function ``do nothing''. That
+sounds effortless, but for a stack of layers with ReLUs and batch normalisation
+it is a very specific, delicate setting of the weights, and nothing in
+gradient descent pulls the weights toward it. If doing nothing is so hard to
+learn, perhaps we should make it the default.
+
+\begin{whybox}{Isn't this just the vanishing-gradient problem again?}
+That was everyone's first suspicion, so He et al.\ checked. In
+\seevol{5}{Chapter 5} you saw how gradients shrink or grow as they pass back
+through many layers, and how careful initialisation keeps their size
+roughly constant; batch normalisation (\seevol{5}{Chapter 7}) helps further.
+The plain networks in the experiment used both, and the authors reported
+that the gradients reaching the early layers had healthy sizes. Neither the
+forward signal nor the backward one vanished, yet training still
+stalled.
+
+What does go wrong is still debated, and there is probably more than one
+culprit. ``Healthy'' is a matter of degree, and a gradient can be the right
+size yet nearly useless, because its direction changes wildly from one
+input to the next. Section~\ref{sec:ch04-why} shows both effects, and why
+a residual connection cures them.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Residual learning}\label{sec:ch04-residual}
+
+Here is the fix, in words. Suppose a few layers are supposed to compute
+some mapping $\mathcal{H}(\vect{x})$ of their input $\vect{x}$. Instead of
+asking them to produce $\mathcal{H}(\vect{x})$ directly, ask them to produce
+only the \emph{difference} between the output and the input,
+\[
+  \mathcal{F}(\vect{x}) = \mathcal{H}(\vect{x}) - \vect{x},
+\]
+and then add the input back on at the end. The block's output is
+$\mathcal{F}(\vect{x}) + \vect{x}$, which is $\mathcal{H}(\vect{x})$ again,
+so nothing has been lost in what the block can represent. What has changed
+is the \emph{default}. If the layers' weights are all zero, a plain block
+outputs nothing at all; a residual block outputs its input unchanged. Doing
+nothing, the solution the construction argument needed, is now the easiest
+thing in the world.\sidenote{Calligraphic $\mathcal{F}$ and $\mathcal{H}$
+are functions here, not sets; we follow the notation of the original
+paper.}
+
+The difference $\mathcal{F}(\vect{x})$ is called the \emph{residual}, the
+same word as the residuals of linear regression (\seevol{4}{Chapter 2}): the
+part that is left over after a simple baseline, here the identity, has
+done its share.
+
+\begin{intuition}
+Think of each block as an editor rather than an author. A plain block
+receives a draft and must write a whole new one from scratch, so a block
+that hasn't learned anything useful yet destroys the draft it was given. A
+residual block receives the draft and returns it with some tracked changes.
+A block that hasn't learned anything useful returns the draft untouched, and
+a block that has learned a little makes a small, useful edit. Stacking a
+hundred editors is safe in a way that stacking a hundred authors is not: the
+manuscript survives the passage.
+\end{intuition}
+
+\subsection{The residual block}
+
+In code and in pictures, the change is one extra arrow.
+Figure~\ref{fig:ch04-block} shows the block that He et al.\ used in their
+smaller networks: two $3\times3$ convolutions, each followed by batch
+normalisation, with a ReLU between them. The input skips around both
+convolutions along a \emph{shortcut} (also called a \emph{skip connection})
+and is added to their output, element by element, just before the final
+ReLU.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  op/.style={lmnode, minimum height=0.95cm, minimum width=1.55cm},
+  act/.style={draw=black!45, fill=black!4, rounded corners=3pt,
+    font=\footnotesize\sffamily, minimum height=0.95cm, minimum width=0.95cm},
+  sum/.style={circle, draw=accent!80!black, thick, fill=white, inner sep=1.5pt,
+    font=\normalsize}]
+  \coordinate (x) at (0,0);
+  \node[op] (c1) at (2.0,0) {$3\times3$ conv\\ + BN};
+  \node[act] (r1) at (3.75,0) {ReLU};
+  \node[op] (c2) at (5.5,0) {$3\times3$ conv\\ + BN};
+  \node[sum] (s) at (7.25,0) {$+$};
+  \node[act] (r2) at (8.55,0) {ReLU};
+  \node[anchor=west, font=\small] (y) at (9.55,0) {};
+  \fill[accent!80!black] (x) circle (1.6pt);
+  \node[anchor=east] at (-0.1,0) {$\vect{x}$};
+  \draw[lmarrow] (x) -- (c1);
+  \draw[lmarrow] (c1) -- (r1);
+  \draw[lmarrow] (r1) -- (c2);
+  \draw[lmarrow] (c2) -- (s);
+  \draw[lmarrow] (s) -- (r2);
+  \draw[lmarrow] (r2.east) -- ++(0.6,0) node[right] {$\vect{y}$};
+  % shortcut
+  \draw[lmarrow, very thick, lmblue!85!black, rounded corners=8pt]
+    (x) -- (0,1.25) -- (7.25,1.25) -- (s.north);
+  \node[font=\small, text=lmblue!70!black, fill=white, inner sep=2pt] at (3.75,1.25)
+    {shortcut: the identity, $\vect{x}$};
+  % brace for residual branch
+  \draw[decorate, decoration={brace, amplitude=5pt, mirror}, black!55]
+    (1.15,-0.65) -- (6.35,-0.65) node[midway, below=6pt] {residual branch $\mathcal{F}(\vect{x})$};
+\end{tikzpicture}
+\caption{A residual block. The input $\vect{x}$ takes two routes: through
+two convolutional layers, which compute the residual $\mathcal{F}(\vect{x})$,
+and along the shortcut, which carries $\vect{x}$ unchanged. The two are
+added before the final ReLU. Notice that the shortcut has no weights at
+all: if the branch outputs zero, the block passes its input straight
+through (apart from the ReLU, which a later variant removes).}
+\label{fig:ch04-block}
+\end{figure}
+
+\begin{definition}{Residual block}{ch04-residual-block}
+A residual block with input $\vect{x}$ (a stack of feature maps,
+$\vect{x} \in \R^{C\times H\times W}$) computes
+\begin{equation}\label{eq:ch04-residual}
+  \vect{y} = \sigma\big(\mathcal{F}(\vect{x}; \bm{\theta}) + \vect{x}\big),
+\end{equation}
+where $\mathcal{F}(\,\cdot\,; \bm{\theta})$, the \emph{residual branch}, is a
+small stack of layers with parameters $\bm{\theta}$ whose output has the
+same shape as $\vect{x}$, the addition is element by element, and $\sigma$
+is the ReLU. In the \emph{basic block} of Figure~\ref{fig:ch04-block},
+\[
+  \mathcal{F}(\vect{x}) = \mathrm{BN}_2\big(\mat{W}_2 * \sigma(\mathrm{BN}_1(\mat{W}_1 * \vect{x}))\big),
+\]
+where $\mat{W}_1, \mat{W}_2 \in \R^{C\times C\times 3\times 3}$ are
+convolution weights, $*$ denotes the convolutional layer of
+Definition~\ref{def:ch02-conv-layer}, and $\mathrm{BN}$ is batch
+normalisation (Section~\ref{sec:ch04-bn}).
+\end{definition}
+
+Two practical details complete the picture. First, the shortcut is
+nearly free: no parameters, and $CHW$ additions against $9C^2HW$
+multiply--adds for each $3\times3$ convolution
+(Equation~\eqref{eq:ch02-macs}). A residual network has exactly the same
+weights as its plain counterpart, which made the comparison in
+Figure~\ref{fig:ch04-degradation} fair.
+
+Second, the addition needs $\mathcal{F}(\vect{x})$ and $\vect{x}$ to have
+the same shape. Inside a stage of the network they do. But at the start of
+each new stage the network halves the resolution and doubles the number of
+channels (the VGG rule from Chapter~\ref{ch:03}), and then the shortcut has
+to change shape too. ResNets handle this with a \emph{projection shortcut}:
+a $1\times1$ convolution with stride 2 (Chapter~\ref{ch:02}), so the block
+computes $\sigma(\mathcal{F}(\vect{x}) + \mat{W}_s * \vect{x})$. The original
+paper also tried padding the extra channels with zeros, which works nearly
+as well. Either way, these are only a handful of the blocks; everywhere else,
+the shortcut is the bare identity.
+
+Why does the shortcut skip \emph{two} layers rather than one? With a single
+layer, the block would compute $\sigma(\mat{W}\vect{x} + \vect{x}) =
+\sigma\big((\mat{W} + \mat{I})\vect{x}\big)$ (ignoring batch norm for a
+moment): just an ordinary layer with its weight matrix nudged by
+$\mat{I}$, and the paper observed no advantage from it. With two layers, the
+branch contains a nonlinearity, so it can compute a genuinely nonlinear
+correction. Two or three layers per branch is the standard choice.
+
+\begin{example}{Shape-checking a downsampling block}{ch04-shapes}
+In ResNet-34, the first block of the third stage receives
+$\vect{x} \in \R^{128\times 28\times 28}$ and must output
+$256\times14\times14$. Its branch is a $3\times3$ convolution with 256
+filters, stride 2 and padding 1, then a $3\times3$ convolution with 256
+filters, stride 1 and padding 1. By the output-size formula of
+Chapter~\ref{ch:02}, the first gives $\lfloor (28 + 2 - 3)/2 \rfloor + 1 =
+14$, so $256\times14\times14$, and the second keeps it at
+$256\times14\times14$. The shortcut is a $1\times1$ convolution with 256
+filters and stride 2: $\lfloor (28 - 1)/2 \rfloor + 1 = 14$, so it also
+outputs $256\times14\times14$, and the shapes match for the addition.
+
+Weights (no biases, since batch norm follows each convolution, as
+Section~\ref{sec:ch04-bn} explains): $256\times128\times9 = 294{,}912$ for
+the first convolution, $256\times256\times9 = 589{,}824$ for the second, and
+$256\times128 = 32{,}768$ for the projection, which is just 3.6\% of the
+block.
+\end{example}
+
+\subsection{What happened when they tried it}
+
+He et al.\ built pairs of networks, plain and residual, identical except for
+the shortcuts, and trained them on ImageNet. With 18 layers, the two had
+almost the same top-1 error on the validation set: 27.9\% plain, 27.9\%
+residual. With 34 layers the plain network got \emph{worse}, 28.5\%, while
+the residual one improved to 25.0\%. The degradation had reversed. Then they
+went much further, to residual networks with 50, 101 and 152 layers
+(Section~\ref{sec:ch04-bottleneck}), each better than the last, and on
+CIFAR-10 they even trained one with over a thousand layers. That one was
+slightly \emph{worse} than a 110-layer network, but now the cause was the
+familiar one: overfitting a small dataset. The optimisation problem was
+gone.
+
+\begin{history}{Kaiming He's team and the 152-layer network (2015)}
+The residual network came from Kaiming He, Xiangyu Zhang, Shaoqing Ren and
+Jian Sun at Microsoft Research Asia in Beijing. Earlier that year the same
+group had worked out the initialisation for ReLU networks that bears He's
+name (\seevol{5}{Chapter 5}), so they knew how far careful initialisation
+could take a plain network, and where it stopped.
+
+Their paper, ``Deep Residual Learning for Image Recognition'', appeared in
+December 2015. Its networks took first place in the ImageNet
+classification, detection and localisation tasks that year, and in the COCO
+detection and segmentation challenges, which was unheard of: one idea had
+won nearly everything. The paper received the best paper award at CVPR 2016
+and has become one of the most cited scientific papers of the twenty-first
+century, in any field.
+\end{history}
+
+The idea of letting information bypass layers was not new; the next
+section's history box traces it back. What was new was the plainness of the
+shortcut, with no weights and no gates, just the identity, and the scale of
+the demonstration.
+
+\begin{keyidea}
+A residual block learns a correction $\mathcal{F}(\vect{x})$ and adds it to
+its input. It can represent anything a plain block can, but its default
+behaviour, with the branch near zero, is to pass its input through
+unchanged, so stacking more blocks can no longer make the network worse.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Why it works: highways for gradients}\label{sec:ch04-why}
+
+The ``easy to do nothing'' argument explains why a residual network is never
+\emph{worse} than a shallower one. It doesn't yet explain why deep residual
+networks train so well. For that we follow the gradient.
+
+To see the mechanism cleanly, drop the final ReLU in
+Equation~\eqref{eq:ch04-residual} for now, so each block computes
+\begin{equation}\label{eq:ch04-preact}
+  \vect{h}^{(\ell+1)} = \vect{h}^{(\ell)} + \mathcal{F}_\ell\big(\vect{h}^{(\ell)}\big),
+\end{equation}
+where $\vect{h}^{(\ell)}$ is the input to block $\ell$, flattened into one
+long vector of length $n$, and $\mathcal{F}_\ell$ is that block's
+branch.\sidenote{The best-performing modern variant drops that ReLU too,
+for exactly the reasons below; we'll meet it at the end of the section.}
+
+\subsection{The algebra of the shortcut}
+
+Start with what the signal does on the way forward. Apply
+Equation~\eqref{eq:ch04-preact} to block $\ell$, then to block $\ell+1$,
+and keep going up to some later block $L$:
+\begin{equation}\label{eq:ch04-unrolled}
+  \vect{h}^{(L)} = \vect{h}^{(\ell)} + \sum_{i=\ell}^{L-1}
+  \mathcal{F}_i\big(\vect{h}^{(i)}\big).
+\end{equation}
+Any later feature map is any earlier one \emph{plus a sum of corrections}.
+In a plain network, by contrast, $\vect{h}^{(L)}$ is a long chain of
+functions applied one after another to $\vect{h}^{(\ell)}$, and the earlier
+map survives only if every one of them preserves it.
+
+Now the backward pass. The loss $\mathcal{L}$ depends on
+$\vect{h}^{(\ell)}$ through $\vect{h}^{(L)}$, so by the chain rule
+(\seevol{2}{Chapter 3}) its gradient is the transposed Jacobian of
+$\vect{h}^{(L)}$ with respect to $\vect{h}^{(\ell)}$ times the gradient at
+the top. Each block contributes a factor. Differentiating
+Equation~\eqref{eq:ch04-preact}, the identity term gives the identity matrix
+and the branch gives its own Jacobian
+$\mat{J}_i = \partial \mathcal{F}_i / \partial \vect{h}^{(i)} \in
+\R^{n\times n}$:
+\begin{equation}\label{eq:ch04-block-jacobian}
+  \frac{\partial \vect{h}^{(i+1)}}{\partial \vect{h}^{(i)}} = \mat{I} + \mat{J}_i .
+\end{equation}
+Chaining blocks multiplies these, so
+\begin{equation}\label{eq:ch04-grad}
+  \frac{\partial \mathcal{L}}{\partial \vect{h}^{(\ell)}}
+  = \Big[(\mat{I} + \mat{J}_{L-1}) \cdots (\mat{I} + \mat{J}_{\ell+1})(\mat{I} + \mat{J}_\ell)\Big]\T
+  \frac{\partial \mathcal{L}}{\partial \vect{h}^{(L)}} .
+\end{equation}
+Compare the plain network, where the bracket would be
+$\mat{J}_{L-1}\cdots\mat{J}_\ell$: a product of many matrices, any one of
+which can shrink, inflate or scramble the gradient, and the damage
+compounds.
+
+To see what the $\mat{I}$'s buy, multiply out the bracket for two blocks:
+\begin{equation}\label{eq:ch04-expand}
+  (\mat{I} + \mat{J}_2)(\mat{I} + \mat{J}_1)
+  = \mat{I} + \mat{J}_1 + \mat{J}_2 + \mat{J}_2\mat{J}_1 .
+\end{equation}
+The first term is the key. Whatever the branches are doing, the gradient
+at the top of the network reaches block $\ell$ through that bare
+$\mat{I}$, \emph{completely unchanged}. Every block, however deep, gets a
+direct line to the loss. That is the ``gradient highway''. The other terms
+add corrections that pass through one branch, or two, and so on, but they
+can no longer cut off the direct term.
+
+\begin{example}{Ten small blocks}{ch04-ten-blocks}
+Let's put numbers on it with scalars. Take ten blocks, and suppose each
+branch has local derivative $a = 0.1$: it responds only weakly to its input,
+as a branch that has just started learning does.
+
+\emph{Plain network.} The gradient is multiplied by $a$ at each block:
+$0.1^{10} = 10^{-10}$. It has vanished.
+
+\emph{Residual network.} Each block multiplies by $1 + a = 1.1$, so the
+gradient is multiplied by $1.1^{10} \approx 2.594$. Expand the product
+with the binomial theorem to see where that comes from:
+\[
+  (1 + a)^{10} = \sum_{k=0}^{10} \binom{10}{k} a^k
+  = \underbrace{1}_{k=0} + \underbrace{1}_{k=1} + \underbrace{0.45}_{k=2}
+  + \underbrace{0.12}_{k=3} + \cdots
+\]
+The term with $k$ factors of $a$ collects the routes through exactly $k$
+branches: there are $\binom{10}{k}$ of them, each contributing $a^k$. The
+direct route ($k=0$) supplies 1; the ten routes through one branch supply
+$10\times0.1 = 1$ more; the 45 routes through two supply $45\times0.01 =
+0.45$. Routes through at most two branches carry $2.45/2.594 \approx 94\%$ of
+the gradient. The single route through all ten branches, the only one a
+plain network has, contributes $10^{-10}$.
+\end{example}
+
+Figure~\ref{fig:ch04-gradnorm} shows the real thing in our toy networks,
+now with 56 layers. For each block we measure the size of the gradient
+reaching it at initialisation, relative to the size at the top. In the plain
+network with batch normalisation, the gradient \emph{grows} going down,
+until at the bottom it is about 55{,}000 times larger than at the top. (Later
+theoretical work showed that batch normalisation tends to do this to deep
+plain stacks.) The early layers get enormous updates and the late layers
+tiny ones, which no single learning rate can serve. With shortcuts, the
+growth drops to a factor of about 37.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch04_gradnorm.pdf}
+  \caption{How big is the gradient that reaches each block? Toy networks
+  with 56 layers (27 blocks, batch norm, width 24) at initialisation, one
+  minibatch of spiral data, geometric mean over five initialisations, scaled
+  so the top block is 1. Notice the logarithmic axis: the plain network's
+  gradient grows about 55{,}000-fold from top to bottom, the residual
+  network's about 37-fold, and with every branch starting at zero
+  (Section~\ref{sec:ch04-bn}) it arrives at every block the same size.}
+  \label{fig:ch04-gradnorm}
+\end{figure}
+
+The third curve is the cleanest of all. If every branch starts out
+outputting exactly zero, every $\mat{J}_i$ is zero at initialisation,
+Equation~\eqref{eq:ch04-grad} collapses to the identity, and every block
+receives exactly the gradient at the top. The network starts as a shallow
+one, in effect, and grows into its depth as the branches learn. We'll see
+in Section~\ref{sec:ch04-bn} how to arrange this with one line of code.
+
+\begin{whybox}{If every block adds something on, why doesn't the signal grow without bound?}
+It can, and without care it does. Suppose the branch output
+$\mathcal{F}_\ell(\vect{h}^{(\ell)})$ is roughly uncorrelated with its input
+and has variance $v$ times the input's. Variances of uncorrelated sums add
+(\seevol{3}{Chapter 2}), so each block multiplies the variance by $1 + v$,
+and after $L$ blocks it has grown by $(1 + v)^L$. A branch initialised
+the He way preserves scale, $v \approx 1$, which would double the variance
+at every block: $2^{50} \approx 10^{15}$ after fifty. The gradients grow the
+same way.
+
+Residual networks avoid this by keeping the branches small or of fixed
+size. In a ResNet, each branch ends with batch normalisation, whose output
+has a variance set by its learned scale $\gamma$, \emph{whatever} the size
+of the block's input. If each branch adds a fixed variance $\gamma^2$, the
+variances add up only linearly:
+\[
+  \Var\big(\vect{h}^{(L)}\big) \approx \Var\big(\vect{h}^{(0)}\big) + L\gamma^2 ,
+\]
+growth that is gentle enough not to matter, and which shrinks the relative
+contribution of each later block, keeping each edit modest. Other recipes
+scale each branch's last layer down at initialisation, or set it to zero
+outright; the shared principle is that the shortcut must dominate at the
+start.
+\end{whybox}
+
+\subsection{Not just the size: the shape of the gradient}
+
+Gradient \emph{size} is only half the story. A plain network with the He
+initialisation and no batch normalisation keeps its gradient size roughly
+constant with depth, yet it is still hard to train when deep. Why?
+
+Look at what the gradient does as the input changes. In
+Figure~\ref{fig:ch04-shattered} we take networks with a single input $x$
+and a single output $f(x)$, initialise them randomly, and plot the derivative
+$df/dx$ as $x$ sweeps from $-2$ to $2$. For a shallow network it wanders
+smoothly: the gradient at one input tells you a lot about the gradient at
+nearby inputs. For a 50-layer plain network it looks like static. Nudge $x$
+by $0.05$ and the derivative is almost unrelated to what it was: the
+correlation between derivatives that far apart is 0.95 for the shallow
+network but only 0.44 for the deep plain one. David Balduzzi and colleagues,
+who made this picture first in 2017, called it the \emph{shattered gradients}
+problem.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch04_shattered.pdf}
+  \caption{Shattered gradients. The derivative $df/dx$ of a randomly
+  initialised network with one input and one output (width 200, ReLU, He
+  initialisation, no batch norm), plotted as the input sweeps across
+  $[-2, 2]$. (a) A shallow network's gradient changes gradually. (b) A
+  50-layer plain network's gradient looks like noise: neighbouring inputs get
+  unrelated gradients. (c) A 50-layer residual network's gradient is as
+  orderly as the shallow one's. Each curve is standardised; residual
+  branches start scaled down by a factor of 5 (see the whybox above).
+  After Balduzzi et al.\ (2017).}
+  \label{fig:ch04-shattered}
+\end{figure}
+
+Why does this matter for training? Gradient descent averages gradients over
+a minibatch and trusts the average to point somewhere useful. If each
+example's gradient points in an essentially random direction, the average
+is mostly noise. In a deep plain stack, tiny changes of input flip which
+ReLUs are on, reshuffling the whole product of Jacobians. The residual
+network's gradient, dominated by the identity path and short detours,
+inherits the orderliness of a shallow network
+(Figure~\ref{fig:ch04-shattered}(c)).
+
+\subsection{A residual network is an ensemble of paths}
+
+Equation~\eqref{eq:ch04-expand} hinted at a second way to look at all this.
+Each term in the expanded product is a \emph{path} through the network: the
+$\mat{I}$ term is the path that skips both blocks, $\mat{J}_1$ is the path
+that goes through block 1 and skips block 2, and so on. The same is true of
+the forward computation. Figure~\ref{fig:ch04-unrolled} unrolls three
+residual blocks: at each one, the signal either goes through the branch or
+around it, so there are $2\times2\times2 = 8$ paths from input to output,
+of lengths 0 to 3.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  br/.style={lmnode, minimum width=0.62cm, minimum height=0.5cm, inner sep=1pt},
+  sum/.style={circle, draw=accent!80!black, fill=white, inner sep=0.8pt, font=\footnotesize},
+  cell/.style={draw=accent!80!black, fill=accent!22, rounded corners=1.5pt,
+    minimum width=0.5cm, minimum height=0.32cm, inner sep=0pt, font=\scriptsize}]
+  % ---- left: three residual blocks
+  \begin{scope}
+    \fill[accent!80!black] (0,0) circle (1.4pt);
+    \node[left] at (0,0) {$\vect{h}^{(0)}$};
+    \foreach \i in {1,2,3} {
+      \node[sum] (s\i) at (\i*1.35,0) {$+$};
+      \node[br] (f\i) at (\i*1.35-0.67,0.75) {$\mathcal{F}_\i$};
+    }
+    \coordinate (s0) at (0,0);
+    \foreach \i/\p in {1/0,2/1,3/2} {
+      \draw[lmarrow] (s\p) -- (s\i);
+      \draw[-{Stealth[length=1.6mm]}, accent!80!black] (s\p) |- (f\i.west);
+      \draw[-{Stealth[length=1.6mm]}, accent!80!black] (f\i.east) -| (s\i.north);
+    }
+    \draw[lmarrow] (s3) -- ++(0.55,0) node[right] {$\vect{h}^{(3)}$};
+    \node[font=\footnotesize, text=black!65, align=center] at (2.0,-0.75) {three residual blocks};
+  \end{scope}
+  % ---- arrow
+  \node[font=\Large, text=black!45] at (5.85,0) {$=$};
+  % ---- right: 8 paths
+  \begin{scope}[shift={(6.6,1.55)}]
+    \node[font=\footnotesize\bfseries, text=black!60, anchor=west] at (-0.15,0.42) {path};
+    \node[font=\footnotesize\bfseries, text=black!60] at (3.55,0.42) {length};
+    \foreach \row/\a/\b/\c/\len [count=\r] in {
+        0/0/0/0/0, 1/1/0/0/1, 2/0/1/0/1, 3/0/0/1/1,
+        4/1/1/0/2, 5/1/0/1/2, 6/0/1/1/2, 7/1/1/1/3} {
+      \pgfmathsetmacro{\y}{-\row*0.43}
+      \draw[black!45] (0,\y) -- (2.95,\y);
+      \fill[black!45] (0,\y) circle (1pt);
+      \draw[-{Stealth[length=1.3mm]}, black!45] (2.8,\y) -- (3.0,\y);
+      \ifnum\a=1 \node[cell] at (0.7,\y) {$\mathcal{F}_1$}; \fi
+      \ifnum\b=1 \node[cell] at (1.45,\y) {$\mathcal{F}_2$}; \fi
+      \ifnum\c=1 \node[cell] at (2.2,\y) {$\mathcal{F}_3$}; \fi
+      \node[font=\footnotesize] at (3.55,\y) {\len};
+    }
+  \end{scope}
+\end{tikzpicture}
+\caption{Unrolling a residual network. Three residual blocks (left) are
+the same computation as the sum of eight paths (right): at each block a
+path either passes through the branch $\mathcal{F}_i$ or takes the
+shortcut. Notice that most paths are shorter than the network: one path of
+length 0, three of length 1, three of length 2 and only one, the path a
+plain network would have, of length 3.}
+\label{fig:ch04-unrolled}
+\end{figure}
+
+With $n$ blocks there are $2^n$ paths, and $\binom{n}{k}$ of them pass
+through exactly $k$ branches. A network with 54 blocks, such as the
+110-layer ResNet of the original CIFAR-10 experiments, contains $2^{54}
+\approx 1.8\times10^{16}$ paths, most of them about 27 blocks long (see
+the margin figure). Andreas Veit, Michael Wilber and Serge
+Belongie made this view precise in 2016. Because each branch, like the
+branches of Example~\ref{ex:ch04-ten-blocks}, tends to shrink the gradient
+that passes through it, long paths carry almost none of it. They measured
+that most of the gradient in a trained 110-layer ResNet flows along paths
+only 5 to 17 blocks long, which is 10 to 34 layers. A very deep residual
+network trains, in effect, as a huge ensemble of fairly shallow networks
+that share their weights.
+
+\marginfig{ch04_paths.pdf}{Paths of each length in a residual network with
+54 blocks ($\binom{54}{k}$, log scale). The shaded band, 5 to 17 blocks, is
+where Veit et al.\ measured most of the gradient to flow: a tiny minority
+of the paths.}
+
+\begin{intuition}
+A plain network is a single long chain: break any link and the whole
+thing fails. A residual network is more like a city's road network. There
+are countless routes from one side to the other, most traffic takes fairly
+short ones, and closing a single street causes a detour, not a collapse.
+\end{intuition}
+
+That picture makes a prediction you can test: delete a block from a trained
+network, and a plain network should collapse while a residual network should
+shrug. Veit et al.\ found exactly that in ImageNet networks: removing a
+single layer from VGG reduced it to chance, while removing a single block
+from a ResNet barely changed its error (the downsampling blocks, whose
+shortcuts are projections, were the exception). Figure~\ref{fig:ch04-lesion}(a) runs
+the same experiment on our toy networks. Deleting any block from the
+20-layer plain network sends its error to around guessing level. Deleting a
+block from the 44-layer residual network usually costs only a few
+percentage points, except near the input, where the early blocks do the
+heavy lifting of reshaping the raw coordinates.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch04_lesion.pdf}
+  \caption{What trained residual blocks do, in the toy networks of
+  Figure~\ref{fig:ch04-degradation}. (a) Delete one block at a time
+  (replacing it by the identity) and measure the training error. Every
+  deletion wrecks the plain network (grey); most deletions barely hurt the
+  44-layer residual network (orange). Dotted line: guessing. (b) In the
+  trained 44-layer residual network, the size of each block's correction
+  relative to its input. Notice that after the first block, every edit is
+  smaller than the signal it edits, and later edits are smaller still.}
+  \label{fig:ch04-lesion}
+\end{figure}
+
+Panel (b) checks the editor picture directly. For each block of the trained
+44-layer residual network, it compares the size of the correction
+$\mathcal{F}(\vect{x})$ with the size of the input $\vect{x}$. After the
+first block, every correction is smaller than its input, typically a
+quarter to a half of its size. He et al.\ found the same in their ImageNet
+and CIFAR networks: residual branches respond more weakly than the layers of
+plain networks, so that each block nudges the representation rather than
+remaking it.
+
+The ensemble view also explains a curious training trick called
+\emph{stochastic depth} (Gao Huang and colleagues, 2016): during training,
+skip each residual block at random, replacing it by the identity, and use
+all of them at test time. In a plain network this would be absurd; in a
+residual network it just samples a random subset of the paths, like dropout
+(\seevol{5}{Chapter 7}) at the level of whole blocks. It is part of the
+standard recipe for training large vision models today.
+
+\subsection{Keeping the highway clear}
+
+There's one blemish in the original block: the ReLU \emph{after} the
+addition. It sits on the shortcut, so the identity path isn't quite the
+identity, and Equation~\eqref{eq:ch04-unrolled} is only approximately true.
+In a follow-up paper in 2016, ``Identity Mappings in Deep Residual
+Networks'', He et al.\ rearranged the block so that batch norm and ReLU come
+\emph{before} each convolution, inside the branch:
+\[
+  \mathcal{F}(\vect{x}) = \mat{W}_2 * \sigma\big(\mathrm{BN}_2(\mat{W}_1 *
+  \sigma(\mathrm{BN}_1(\vect{x})))\big), \qquad
+  \vect{y} = \vect{x} + \mathcal{F}(\vect{x}).
+\]
+Nothing touches the shortcut now, so Equation~\eqref{eq:ch04-unrolled}
+holds exactly. This \emph{pre-activation} ResNet trained a 1{,}001-layer
+network on CIFAR-10 to 4.62\% test error, better than shallower versions.
+The same lesson, keep the shortcut a clean identity and do all the work in
+the branch, is exactly how modern Transformers are built: each of their
+sublayers computes $\vect{x} + \text{Sublayer}(\text{Norm}(\vect{x}))$, and
+the running sum of all those corrections is what interpretability
+researchers call the \emph{residual stream} (\seevol{7}{Chapter 7} and
+\seevol{8}{Chapter 8}).
+
+\begin{history}{Shortcuts before ResNet (1991--2015)}
+Sepp Hochreiter first analysed fading error signals in depth in his 1991
+diploma thesis, for recurrent networks, where ``depth'' is time. His and
+J\"urgen Schmidhuber's answer, the LSTM of 1997 (\seevol{7}{Chapter 4}),
+keeps a memory updated by \emph{adding} to it, so error signals can flow
+back through time undiminished: the same additive trick.
+
+In May 2015, seven months before ResNet, Rupesh Srivastava, Klaus Greff and
+Schmidhuber published \emph{highway networks}, which add a gated shortcut to
+every layer: $\vect{y} = \mathcal{H}(\vect{x})\odot T(\vect{x}) +
+\vect{x}\odot(1 - T(\vect{x}))$, where $T(\vect{x})$ is a learned sigmoid
+``gate'' between 0 and 1 and $\odot$ multiplies element by element. With the
+gates open, a highway layer becomes a residual one, and highway networks
+already trained far deeper than plain networks. Schmidhuber's group has
+argued that ResNets are a special case of their idea. ResNet's contribution
+was to show that the gates were unnecessary, that the pure identity worked
+better at scale, and to demonstrate it decisively on ImageNet.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Batch normalisation in convolutional networks}\label{sec:ch04-bn}
+
+Every convolution in a ResNet is followed by batch normalisation, and the
+gradient curve with $\gamma = 0$ in Figure~\ref{fig:ch04-gradnorm} depended
+on it. You met batch normalisation in \seevol{5}{Chapter 7} for fully
+connected layers, along with the debate about why it helps. Here we look at
+what changes when the layer is convolutional, which turns out to be one
+important decision and a few practical consequences.
+
+Recall the idea: for each feature, compute its mean and variance over the
+minibatch, standardise it to mean 0 and variance 1, then apply a learned
+scale $\gamma$ and shift $\beta$ so the network can choose whatever mean
+and spread suit it. For a fully connected layer, each unit is a feature.
+
+What counts as a feature in a convolutional layer, whose output is $C$ maps
+of $H\times W$ positions? One could treat each of the $CHW$ numbers as its
+own feature. Instead, everyone treats each \emph{channel} as one feature,
+and pools its statistics over the batch \emph{and over all positions}. Figure~\ref{fig:ch04-bn-axes}(a)
+shows which numbers share a mean and variance.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small, line join=round]
+  \def\s{0.34}   % cell size
+  \def\dx{0.26}  % oblique offset per batch item (x)
+  \def\dy{0.19}  % oblique offset per batch item (y)
+  % cube macro: C=6 (x), HW=5 (y), N=4 (depth)
+  \newcommand{\cube}[1]{%
+    \begin{scope}[shift={#1}]
+      % front face grid
+      \fill[black!3] (0,0) rectangle (6*\s,5*\s);
+      \draw[black!20, very thin, step=\s] (0,0) grid (6*\s,5*\s);
+      % top face
+      \fill[black!6] (0,5*\s) -- ++(4*\dx,4*\dy) -- ++(6*\s,0) -- ++(-4*\dx,-4*\dy) -- cycle;
+      \foreach \k in {1,...,3} \draw[black!20, very thin] (\k*\dx,5*\s+\k*\dy) -- ++(6*\s,0);
+      \foreach \c in {1,...,5} \draw[black!20, very thin] (\c*\s,5*\s) -- ++(4*\dx,4*\dy);
+      % right face
+      \fill[black!9] (6*\s,0) -- ++(4*\dx,4*\dy) -- ++(0,5*\s) -- ++(-4*\dx,-4*\dy) -- cycle;
+      \foreach \k in {1,...,3} \draw[black!20, very thin] (6*\s+\k*\dx,\k*\dy) -- ++(0,5*\s);
+      \foreach \r in {1,...,4} \draw[black!20, very thin] (6*\s,\r*\s) -- ++(4*\dx,4*\dy);
+      \draw[black!55] (0,0) rectangle (6*\s,5*\s);
+      \draw[black!55] (0,5*\s) -- ++(4*\dx,4*\dy) -- ++(6*\s,0) -- ++(0,-5*\s) -- ++(-4*\dx,-4*\dy);
+      \draw[black!55] (6*\s,5*\s) -- ++(4*\dx,4*\dy);
+    \end{scope}}
+  % ---- (a) batch norm
+  \cube{(0,0)}
+  \fill[accent, opacity=0.55] (2*\s,0) rectangle (3*\s,5*\s);
+  \fill[accent, opacity=0.40] (2*\s,5*\s) -- ++(4*\dx,4*\dy) -- ++(\s,0) -- ++(-4*\dx,-4*\dy) -- cycle;
+  \draw[accent!80!black, thick] (2*\s,0) rectangle (3*\s,5*\s);
+  \draw[accent!80!black, thick] (2*\s,5*\s) -- ++(4*\dx,4*\dy) -- ++(\s,0) -- ++(-4*\dx,-4*\dy);
+  \draw[accent!80!black, thick] (3*\s,5*\s) ++(4*\dx,4*\dy) -- ++(0,-0.06);
+  \node[font=\footnotesize] at (3*\s,-0.3) {channels $C$};
+  \node[font=\footnotesize, rotate=90] at (-0.3,2.5*\s) {positions $H\!\times\! W$};
+  \node[font=\footnotesize, rotate=36] at (7.0*\s+2*\dx,2*\dy-0.2) {batch $B$};
+  \node[font=\small, anchor=west] at (-0.4,3.05) {(a) batch norm};
+  % ---- (b) layer norm per position (ConvNeXt)
+  \cube{(4.6,0)}
+  \begin{scope}[shift={(4.6,0)}]
+    \fill[lmblue, opacity=0.6] (0,3*\s) rectangle (6*\s,4*\s);
+    \draw[lmblue!80!black, thick] (0,3*\s) rectangle (6*\s,4*\s);
+    \node[font=\footnotesize] at (3*\s,-0.3) {channels $C$};
+    \node[font=\footnotesize, rotate=90] at (-0.3,2.5*\s) {positions $H\!\times\! W$};
+    \node[font=\footnotesize, rotate=36] at (7.0*\s+2*\dx,2*\dy-0.2) {batch $B$};
+    \node[font=\small, anchor=west] at (-0.4,3.05) {(b) layer norm, per position};
+  \end{scope}
+\end{tikzpicture}
+\caption{Which activations share one mean and variance. The block holds a
+minibatch of feature maps: $B$ images (receding into the page), $C$
+channels (across) and $H\times W$ positions (flattened, up). (a) Batch
+normalisation in a convolutional network normalises each channel using all
+images and all positions: one shaded slab per channel. (b) The layer
+normalisation used by ConvNeXt (Section~\ref{sec:ch04-modern}) normalises
+each position of each image across its channels: one shaded row, on the
+front face only, so the other images in the batch play no part.}
+\label{fig:ch04-bn-axes}
+\end{figure}
+
+\begin{definition}{Batch normalisation for convolutional layers}{ch04-bn}
+Let a minibatch of feature maps have entries $z_{b,c,i,j}$: image $b \in
+\{1,\dots,B\}$, channel $c \in \{1,\dots,C\}$, position $(i,j)$ in an
+$H\times W$ grid. For each channel $c$, compute its mean and variance over
+the batch and all positions,
+\begin{equation}\label{eq:ch04-bn-stats}
+  \mu_c = \frac{1}{BHW}\sum_{b,i,j} z_{b,c,i,j}, \qquad
+  \sigma_c^2 = \frac{1}{BHW}\sum_{b,i,j} \big(z_{b,c,i,j} - \mu_c\big)^2,
+\end{equation}
+and output
+\begin{equation}\label{eq:ch04-bn}
+  \mathrm{BN}(z)_{b,c,i,j} = \gamma_c\, \frac{z_{b,c,i,j} - \mu_c}{\sqrt{\sigma_c^2 + \epsilon}} + \beta_c ,
+\end{equation}
+where $\gamma_c, \beta_c \in \R$ are learned (so $\bm{\gamma}, \bm{\beta}
+\in \R^C$, which is $2C$ parameters per layer) and $\epsilon$ is a small
+constant such as $10^{-5}$ that prevents division by zero.
+\end{definition}
+
+\begin{whybox}{Why share the statistics across positions, instead of normalising each position separately?}
+Because a channel is the \emph{same feature detector} at every position.
+The whole point of convolution is weight sharing: one filter slides
+everywhere, so a vertical edge produces the same response in the top-left
+corner as in the middle (the translation equivariance of
+Chapter~\ref{ch:01}). If each position had its own mean and variance, the
+same edge would be shifted and stretched differently depending on where it
+appeared, and the layer would no longer treat all positions alike. With
+one $\mu_c$, $\sigma_c$, $\gamma_c$ and $\beta_c$ per channel, the
+normalisation is the same at every position, and equivariance survives.
+
+There's a statistical bonus. Each per-channel statistic averages $BHW$
+numbers rather than $B$: with a batch of 32 and $56\times56$ maps, that's
+over 100{,}000 values per estimate instead of 32, so the mean and variance
+are far less noisy.
+\end{whybox}
+
+\begin{example}{Normalising one channel}{ch04-bn-numbers}
+Take a minibatch of $B = 2$ images, and look at one channel whose maps are
+$2\times2$:
+\[
+  \text{image 1: } \begin{pmatrix} 1 & 5 \\ 7 & 7 \end{pmatrix}, \qquad
+  \text{image 2: } \begin{pmatrix} 3 & 5 \\ 5 & 7 \end{pmatrix}.
+\]
+Pool all $BHW = 8$ numbers. Their sum is 40, so $\mu_c = 5$. The deviations
+from 5 are $-4, 0, 2, 2$ and $-2, 0, 0, 2$; their squares sum to $16 + 0 + 4
++ 4 + 4 + 0 + 0 + 4 = 32$, so $\sigma_c^2 = 32/8 = 4$ and $\sigma_c = 2$
+(we ignore the tiny $\epsilon$). Standardising gives
+\[
+  \begin{pmatrix} -2 & 0 \\ 1 & 1 \end{pmatrix}, \qquad
+  \begin{pmatrix} -1 & 0 \\ 0 & 1 \end{pmatrix},
+\]
+which has mean 0 and variance 1 across the eight entries. With learned
+$\gamma_c = 0.5$ and $\beta_c = 1$, the outputs are $0.5\times(\text{that}) +
+1$:
+\[
+  \begin{pmatrix} 0 & 1 \\ 1.5 & 1.5 \end{pmatrix}, \qquad
+  \begin{pmatrix} 0.5 & 1 \\ 1 & 1.5 \end{pmatrix},
+\]
+with mean $\beta_c = 1$ and standard deviation $\gamma_c = 0.5$.
+\end{example}
+
+\subsection{Training mode and test mode}
+
+During training, $\mu_c$ and $\sigma_c^2$ come from the current minibatch, so
+an image's output depends slightly on which other images share its batch.
+At test time we want a fixed function of each image alone, so batch norm
+keeps \emph{running averages} of $\mu_c$ and $\sigma_c^2$ during training
+(typically $\mu_{\text{run}} \leftarrow 0.9\,\mu_{\text{run}} +
+0.1\,\mu_c$ after each step) and uses those at test time. Libraries switch
+between the two behaviours with a mode flag, which leads to one of the most
+common bugs in deep learning.
+
+\begin{pitfall}
+Forgetting to switch a network into evaluation mode (in PyTorch,
+\texttt{model.eval()}) before testing. The network then normalises each
+test batch with that batch's own statistics. With large, well-mixed batches
+you may not notice; with a batch of one image, every channel's variance over
+a single small map is computed from that image alone and the predictions
+can be badly off. The reverse mistake, fine-tuning with batch norm stuck in
+evaluation mode, quietly stops the running statistics from adapting. If a
+model's accuracy differs mysteriously between training and testing, check
+the mode first.
+\end{pitfall}
+
+\subsection{Batch norm disappears at test time}
+
+At test time, Equation~\eqref{eq:ch04-bn} uses fixed numbers, so it is just
+a per-channel multiplication and addition. A convolution followed by an
+affine map per channel is itself a convolution, so we can merge the two.
+Write the convolution's output channel $c$ as $z_c = \mat{W}_c * \vect{x} +
+b_c$, where $\mat{W}_c$ is filter $c$. Then
+\begin{align}
+  \mathrm{BN}(z_c) &= \gamma_c\,\frac{\mat{W}_c * \vect{x} + b_c - \mu_c}{\sigma_c} + \beta_c \notag \\
+  &= \Big(\frac{\gamma_c}{\sigma_c}\mat{W}_c\Big) * \vect{x}
+     + \Big(\beta_c + \frac{\gamma_c\,(b_c - \mu_c)}{\sigma_c}\Big) \notag \\
+  &= \mat{W}'_c * \vect{x} + b'_c , \label{eq:ch04-fold}
+\end{align}
+where we write $\sigma_c$ for $\sqrt{\sigma_c^2+\epsilon}$, and the second
+line uses the fact that convolution is linear in the filter.
+So a trained conv--BN pair can be replaced by a single convolution with
+filter $\mat{W}'_c = (\gamma_c/\sigma_c)\,\mat{W}_c$ and bias $b'_c =
+\beta_c + \gamma_c(b_c - \mu_c)/\sigma_c$. Deployment tools do this
+``folding'' automatically, and batch norm costs nothing at inference. For
+example, with $\mu_c = 5$, $\sigma_c = 2$, $\gamma_c = 0.5$, $\beta_c = 1$
+and $b_c = 0$, the folded filter is $0.25\,\mat{W}_c$ and the folded bias is
+$1 + 0.5\times(0 - 5)/2 = -0.25$. Check on a pre-activation of $z = 9$:
+batch norm gives $0.5\times(9-5)/2 + 1 = 2$, and the folded layer gives
+$0.25\times 9 - 0.25 = 2$.
+
+Equation~\eqref{eq:ch04-fold} also shows why the convolutions in a ResNet
+have no bias. Batch norm subtracts the channel mean, which removes any
+constant $b_c$ the convolution adds; $\beta_c$ then supplies the only shift
+that matters. A bias before batch norm is a wasted parameter.
+
+\begin{inpractice}
+Two settings matter a lot when training residual networks with batch norm.
+First, initialise the $\gamma$ of the \emph{last} batch-norm layer in each
+residual branch to zero, as Priya Goyal and colleagues recommended in 2017.
+Every branch then outputs exactly zero at the start, every block is the
+identity, and gradients reach all blocks at full strength, the flat curve of
+Figure~\ref{fig:ch04-gradnorm}. In PyTorch's torchvision this is the
+\texttt{zero\_init\_residual=True} option. Second, batch norm needs
+reasonably large batches; with only a few images per device its statistics
+become too noisy. Detection and segmentation models, which work on big
+images and therefore small batches (Chapter~\ref{ch:06}), often freeze the
+statistics or switch to \emph{group normalisation} (Yuxin Wu and Kaiming
+He, 2018), which normalises groups of channels within each image and
+ignores the batch entirely.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Bottlenecks and the ResNet family}\label{sec:ch04-bottleneck}
+
+The basic block works well up to 34 layers, but it gets expensive as the
+network widens. In the last stage of a ResNet, the maps have 512 channels,
+and each $3\times3$ convolution then has $512\times512\times9 \approx 2.4$
+million weights. To go much deeper without the cost exploding, He et al.\
+borrowed the trick that made GoogLeNet affordable in Chapter~\ref{ch:03}:
+squeeze the channels with a $1\times1$ convolution, do the expensive spatial
+filtering on the thin version, then expand again.
+
+The \emph{bottleneck block} has three layers in its branch: a $1\times1$
+convolution that reduces the channels by a factor of 4, a $3\times3$
+convolution at the reduced width, and a $1\times1$ convolution that
+restores the original width, each followed by batch norm (and the first two
+by ReLUs). Figure~\ref{fig:ch04-bottleneck} draws it next to two basic
+blocks, with each layer's box as wide as its number of output channels.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily,
+  sum/.style={circle, draw=accent!80!black, fill=white, inner sep=0.8pt, font=\small},
+  ttl/.style={font=\small\rmfamily, anchor=south},
+  wts/.style={font=\small\rmfamily}]
+  % \lay{x}{y}{channels}{label inside}{colour}: box width proportional to channels
+  \newcommand{\lay}[5]{%
+    \node[draw=#5!80!black, fill=#5!22, rounded corners=2pt, minimum height=0.5cm,
+      minimum width=#3*0.0125cm, inner sep=0pt] at (#1,#2) {#4};}
+  \newcommand{\skipline}[2]{% x of block centre, x offset of shortcut
+    \draw[lmarrow, lmblue!85!black, rounded corners=5pt]
+      (#1,2.72) -- (#1-#2,2.72) -- (#1-#2,0.2) -- ++(#2-0.17,0);}
+  % ---------- (a) basic, 64
+  \node[ttl] at (0,2.95) {(a) basic, 64 ch.};
+  \draw[lmarrow] (0,2.9) -- (0,2.45);
+  \lay{0}{2.2}{64}{}{accent}   \node[anchor=west] at (0.5,2.2) {$3\times3$, 64};
+  \draw[lmarrow] (0,1.95) -- (0,1.55);
+  \lay{0}{1.3}{64}{}{accent}   \node[anchor=west] at (0.5,1.3) {$3\times3$, 64};
+  \draw[lmarrow] (0,1.05) -- (0,0.37);
+  \node[sum] at (0,0.2) {$+$};
+  \skipline{0}{0.8}
+  \node[wts] at (0,-0.35) {73{,}728 weights};
+  % ---------- (b) basic, 256
+  \begin{scope}[shift={(4.25,0)}]
+  \node[ttl] at (0,2.95) {(b) basic, 256 ch.};
+  \draw[lmarrow] (0,2.9) -- (0,2.45);
+  \lay{0}{2.2}{256}{$3\times3$, 256}{lmcoral}
+  \draw[lmarrow] (0,1.95) -- (0,1.55);
+  \lay{0}{1.3}{256}{$3\times3$, 256}{lmcoral}
+  \draw[lmarrow] (0,1.05) -- (0,0.37);
+  \node[sum] at (0,0.2) {$+$};
+  \skipline{0}{1.9}
+  \node[wts] at (0,-0.35) {1{,}179{,}648 weights};
+  \end{scope}
+  % ---------- (c) bottleneck, 256
+  \begin{scope}[shift={(8.65,0)}]
+  \node[ttl] at (0,2.95) {(c) bottleneck, 256 ch.};
+  \draw[lmarrow] (0,2.9) -- (0,2.55);
+  \lay{0}{2.35}{64}{}{lmgreen}  \node[anchor=west] at (0.5,2.35) {$1\times1$, 64};
+  \draw[lmarrow] (0,2.1) -- (0,1.85);
+  \lay{0}{1.65}{64}{}{accent}   \node[anchor=west] at (0.5,1.65) {$3\times3$, 64};
+  \draw[lmarrow] (0,1.4) -- (0,1.15);
+  \lay{0}{0.95}{256}{$1\times1$, 256}{lmgreen}
+  \draw[lmarrow] (0,0.7) -- (0,0.37);
+  \node[sum] at (0,0.2) {$+$};
+  \skipline{0}{1.9}
+  \node[wts] at (0,-0.35) {69{,}632 weights};
+  \end{scope}
+\end{tikzpicture}
+\caption{Three residual blocks, each box as wide as the number of channels
+its layer outputs (batch norms and ReLUs omitted). (a) A basic block on 64
+channels. (b) The same block on 256 channels costs 16 times as much. (c) The
+bottleneck block also takes and returns 256 channels, but does its $3\times3$
+filtering on only 64: it costs slightly \emph{less} than (a). Notice the
+hourglass shape: wide, narrow, narrow, wide.}
+\label{fig:ch04-bottleneck}
+\end{figure}
+
+\begin{example}{What the bottleneck saves}{ch04-bottleneck-save}
+Take maps of 256 channels at $56\times56$ resolution, as in the first stage
+of ResNet-50. Count weights with Equation~\eqref{eq:ch02-params}, ignoring
+biases (there are none) and batch norm's few parameters.
+
+\emph{Basic block on 256 channels:} two $3\times3$ convolutions,
+$2\times256\times256\times9 = 1{,}179{,}648$ weights.
+
+\emph{Bottleneck block:} $256\times64$ for the $1\times1$ reduction,
+$64\times64\times9$ for the $3\times3$, and $64\times256$ for the $1\times1$
+expansion:
+\[
+  16{,}384 + 36{,}864 + 16{,}384 = 69{,}632 \text{ weights}.
+\]
+That's $1{,}179{,}648 / 69{,}632 \approx 16.9$ times fewer. Since every
+weight is used once per output position (Chapter~\ref{ch:02}), the
+multiply--adds scale the same way: $69{,}632\times56\times56 \approx 218$
+million for the bottleneck against about 3.7 billion for the basic block.
+For comparison, a basic block on just 64 channels has $2\times64\times64\times9
+= 73{,}728$ weights: the bottleneck carries four times as many channels for
+slightly less work.
+\end{example}
+
+Isn't squeezing 256 channels into 64 a crippling loss of information? Less
+than you'd think, for the reason the Inception reductions worked: trained
+channels are highly redundant, and the squeeze is learned. And the shortcut
+carries all 256 channels around the bottleneck untouched; only the
+\emph{correction} passes through the narrow waist.
+
+\subsection{The family}
+
+With these two blocks, a whole ResNet is short to describe. A \emph{stem}
+does the early, cheap shrinking: a $7\times7$ convolution with 64 filters
+and stride 2, then a $3\times3$ max pool with stride 2, taking a $224\times
+224$ image to $64\times56\times56$. Four \emph{stages} of residual blocks
+follow, at resolutions $56$, $28$, $14$ and $7$; the first block of each
+stage after the first halves the resolution with stride 2 and doubles the
+channels, using a projection shortcut. Finally, global average pooling
+(Chapter~\ref{ch:02}) and a single fully connected layer produce the 1{,}000
+class scores. The variants differ only in the block type and in how many
+blocks each stage has (Table~\ref{tab:ch04-family}).
+
+\begin{table}[t]
+\centering
+\caption{The ResNet family. Depth counts weight layers: the stem convolution,
+two or three per block, and the final fully connected layer (for ResNet-50:
+$1 + 3\times16 + 1 = 50$). Parameters include batch norm's $\gamma$ and
+$\beta$; multiply--adds (MACs) are for one $224\times224$ image, counted with
+Equation~\eqref{eq:ch02-macs} for convolutions and fully connected layers
+(our counts, which agree with the paper's to within rounding). VGG-19 is shown for comparison.}
+\label{tab:ch04-family}
+\begin{tabular}{@{}lllrr@{}}
+\toprule
+Network & Block & Blocks/stage & Params & MACs \\
+\midrule
+ResNet-18  & basic      & 2, 2, 2, 2   & 11.7\,M & 1.8\,G \\
+ResNet-34  & basic      & 3, 4, 6, 3   & 21.8\,M & 3.7\,G \\
+ResNet-50  & bottleneck & 3, 4, 6, 3   & 25.6\,M & 3.9\,G \\
+ResNet-101 & bottleneck & 3, 4, 23, 3  & 44.5\,M & 7.6\,G \\
+ResNet-152 & bottleneck & 3, 8, 36, 3  & 60.2\,M & 11.3\,G \\
+\midrule
+VGG-19     & ---        & ---          & 143.7\,M & 19.6\,G \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Look at the last two rows of the table. ResNet-152 is eight times as deep as
+VGG-19, yet needs less than half the parameters and well under two thirds of the
+arithmetic, thanks to bottlenecks and global average pooling. The jump from
+ResNet-34 to ResNet-50 is instructive too: swapping each two-layer basic
+block for a three-layer bottleneck adds 16 layers but only about 5\% more
+arithmetic.
+
+You can check the parameter counts yourself. The listing below counts the
+weights of a bottleneck ResNet directly from the architecture; it reproduces
+the numbers in the table exactly, and those in standard libraries.
+
+\begin{lstlisting}
+def conv_bn(cin, cout, k):    # no bias; BN: 2 per channel
+    return cin * cout * k * k + 2 * cout
+
+def bottleneck(cin, mid, stride):
+    cout = 4 * mid
+    n = (conv_bn(cin, mid, 1) + conv_bn(mid, mid, 3)
+         + conv_bn(mid, cout, 1))
+    if stride != 1 or cin != cout:          # projection
+        n += conv_bn(cin, cout, 1)
+    return n, cout
+
+def resnet(blocks=(3, 4, 6, 3), classes=1000):
+    total, c = conv_bn(3, 64, 7), 64        # stem
+    for stage, nb in enumerate(blocks):
+        mid = 64 * 2 ** stage               # 64,128,256,512
+        for b in range(nb):
+            stride = 2 if (b == 0 and stage > 0) else 1
+            n, c = bottleneck(c, mid, stride)
+            total += n
+    return total + c * classes + classes    # final FC layer
+
+print(resnet())                 # ResNet-50:  25557032
+print(resnet((3, 4, 23, 3)))    # ResNet-101: 44549160
+print(resnet((3, 8, 36, 3)))    # ResNet-152: 60192808
+\end{lstlisting}
+
+Notice that the first block of stage 1 also gets a projection: its input has
+64 channels (from the stem) but its output has 256.
+
+\begin{inpractice}
+ResNet-50 became the workhorse of computer vision: for years the default
+\emph{backbone} (feature extractor) of detection and segmentation systems
+(Chapter~\ref{ch:06}), the standard starting point for transfer learning
+(Chapter~\ref{ch:07}), and a benchmark for training hardware. Downloaded
+today, ``ResNet-50'' is usually a variant (sometimes called v1.5) that puts
+each downsampling block's stride on the $3\times3$ convolution instead of
+the first $1\times1$; it is slightly more accurate and costs about 4.1
+billion multiply--adds instead of 3.9. The original recipe was SGD with
+momentum 0.9, batch size 256, weight decay $10^{-4}$, and a learning rate
+of 0.1 divided by 10 on plateaus.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{After ResNet: scaling up and modernising}\label{sec:ch04-modern}
+
+Once depth was no longer an obstacle, the questions changed. How should a
+network be made bigger: deeper, wider, or fed larger images? And when
+Transformers arrived in vision in 2020 and began winning benchmarks, was it
+because attention is better than convolution, or because of everything else
+that came with it? Two influential papers, one for each question, close
+this chapter.
+
+Many variations on the residual theme appeared first: \emph{Wide ResNets}
+(2016) with fewer, wider blocks; \emph{ResNeXt} (2017), which split each
+bottleneck's $3\times3$ convolution into parallel groups (the grouped
+convolution of Chapter~\ref{ch:03}); \emph{DenseNet} (2017), which
+concatenates instead of adding; and \emph{squeeze-and-excitation} blocks
+(2018), which let each branch reweight its channels using a summary of the
+whole image. All of them kept the shortcut.
+
+\subsection{EfficientNet: scaling in balance}
+
+You can make a convolutional network bigger in three ways
+(Figure~\ref{fig:ch04-scaling-schematic}): \emph{deeper}, \emph{wider}
+(more channels per layer), or at higher \emph{resolution} (larger input
+images). Before 2019, people usually turned one knob at a time.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, line join=round]
+  % \slab{x}{y}{w}{d}: a layer seen at an angle; w = channels, d = spatial size
+  \newcommand{\slab}[5]{%
+    \fill[#5!25] (#1-#3/2,#2) -- ++(#3,0) -- ++(#4*0.5,#4*0.32) -- ++(-#3,0) -- cycle;
+    \draw[#5!75!black, thin] (#1-#3/2,#2) -- ++(#3,0) -- ++(#4*0.5,#4*0.32) -- ++(-#3,0) -- cycle;
+    \fill[#5!45] (#1-#3/2,#2) -- ++(#3,0) -- ++(0,-0.07) -- ++(-#3,0) -- cycle;}
+  % \net{x}{width}{depth n}{spatial}{colour}{label}
+  \newcommand{\net}[6]{%
+    \foreach \k in {#3,...,1} {\slab{#1}{0.33*\k}{#2}{#4}{#5}}
+    \fill[black!10] (#1-#4*0.42,-0.25) -- ++(#4*0.84,0) -- ++(#4*0.5,#4*0.32) -- ++(-#4*0.84,0) -- cycle;
+    \draw[black!50, thin] (#1-#4*0.42,-0.25) -- ++(#4*0.84,0) -- ++(#4*0.5,#4*0.32) -- ++(-#4*0.84,0) -- cycle;
+    \node[anchor=north, align=center] at (#1+0.15,-0.4) {#6};}
+  \net{0}{0.7}{4}{0.8}{accent}{(a) baseline}
+  \net{2.35}{1.25}{4}{0.8}{lmpurple}{(b) wider}
+  \net{4.7}{0.7}{7}{0.8}{lmblue}{(c) deeper}
+  \net{7.05}{0.7}{4}{1.35}{lmgreen}{(d) higher\\resolution}
+  \net{9.55}{1.0}{6}{1.15}{accent}{(e) compound}
+  % annotations
+  \draw[lmpurple!80!black, {Stealth[length=1.4mm]}-{Stealth[length=1.4mm]}] (2.35-0.625,1.72) -- ++(1.25,0)
+    node[midway, above, font=\scriptsize] {channels};
+  \draw[lmblue!80!black, {Stealth[length=1.4mm]}-{Stealth[length=1.4mm]}] (5.7,0.3) -- (5.7,2.35)
+    node[midway, right, font=\scriptsize] {layers};
+  \node[font=\scriptsize, text=lmgreen!50!black, align=center] at (7.45,2.35) {bigger input\\image and maps};
+\end{tikzpicture}
+\caption{Three ways to make a network bigger, and the balanced fourth.
+Each slab is a layer: its width is the number of channels and its depth into
+the page the spatial size of its maps; the grey sheet at the bottom is the
+input image. EfficientNet's compound scaling (e) grows all three together,
+in fixed proportions.}
+\label{fig:ch04-scaling-schematic}
+\end{figure}
+
+The three knobs are not independent, though. A larger image spreads each
+object over more pixels, so the network needs more layers for its receptive
+field to cover an object (Chapter~\ref{ch:02}), and more channels to make use
+of the finer detail. Mingxing Tan and Quoc Le at Google, in their 2019
+\emph{EfficientNet} paper, measured this directly. Scaling any single
+dimension improved accuracy but the gains quickly flattened out, while
+scaling the three together bought more accuracy for the same arithmetic.
+They proposed to grow all three in fixed proportions, controlled by a single
+number.
+
+First, how does cost depend on each knob? Recall from Chapter~\ref{ch:02}
+that a convolutional layer costs $H_{\text{out}} W_{\text{out}}
+C_{\text{out}} C_{\text{in}} K^2$ multiply--adds. Multiply the resolution by
+$r$: both $H_{\text{out}}$ and $W_{\text{out}}$ grow by $r$, so the cost
+grows by $r^2$. Multiply every layer's width by $w$: both $C_{\text{in}}$
+and $C_{\text{out}}$ grow by $w$, so the cost grows by $w^2$. Multiply the
+number of layers by $d$: the cost grows by $d$. Altogether,
+\begin{equation}\label{eq:ch04-cost}
+  \text{cost} \;\propto\; d\, w^2\, r^2 .
+\end{equation}
+
+\begin{definition}{Compound scaling}{ch04-compound}
+Given a baseline network, choose constants $\alpha, \beta, \gamma \ge 1$
+with $\alpha\,\beta^2\,\gamma^2 \approx 2$. For a \emph{compound
+coefficient} $\phi \ge 0$, scale depth, width and resolution by
+\begin{equation}\label{eq:ch04-compound}
+  d = \alpha^{\phi}, \qquad w = \beta^{\phi}, \qquad r = \gamma^{\phi}.
+\end{equation}
+By Equation~\eqref{eq:ch04-cost}, the cost then grows by
+$(\alpha\beta^2\gamma^2)^\phi \approx 2^\phi$: each unit of $\phi$
+roughly doubles it.\sidenote{This $\gamma$ is unrelated to batch norm's
+scale; we keep the paper's letters.}
+\end{definition}
+
+The squares in the constraint come straight from Equation~\eqref{eq:ch04-cost}:
+width and resolution each enter the cost squared, depth only once. Tan and
+Le first found a good small baseline, EfficientNet-B0, by an automated
+\emph{neural architecture search} that traded accuracy against arithmetic.
+Then, at $\phi = 1$, they grid-searched the three constants and found
+$\alpha = 1.2$, $\beta = 1.1$, $\gamma = 1.15$. Finally they kept those
+constants fixed and scaled B0 up with larger and larger $\phi$, producing
+EfficientNet-B1 through B7.
+
+\begin{example}{Scaling with $\phi = 3$}{ch04-phi}
+Check the constraint first: $\alpha\beta^2\gamma^2 = 1.2\times1.21\times
+1.3225 \approx 1.920$, close to 2. With $\phi = 3$:
+depth grows by $1.2^3 = 1.728$, width by $1.1^3 = 1.331$, and resolution by
+$1.15^3 \approx 1.521$, so B0's $224\times224$ input becomes about
+$341\times341$. The cost grows by $1.920^3 \approx 7.08$, a bit less than
+$2^3 = 8$. Splitting the work by Equation~\eqref{eq:ch04-cost}: depth
+contributes a factor 1.73, width $1.331^2 \approx 1.77$ and resolution
+$1.521^2 \approx 2.31$, and indeed $1.73 \times 1.77 \times 2.31 \approx
+7.08$.
+\end{example}
+
+Figure~\ref{fig:ch04-scaling} plots how the three dimensions and the cost
+grow with $\phi$. Panel (b) shows the balance on a logarithmic scale: of
+each doubling of cost, about 28\% is spent on depth, 29\% on width and 43\%
+on resolution. No dimension is left behind.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch04_scaling.pdf}
+  \caption{Compound scaling with EfficientNet's constants ($\alpha = 1.2$,
+  $\beta = 1.1$, $\gamma = 1.15$). (a) Depth, width and resolution grow
+  together with $\phi$, each by a modest factor, while the cost grows by
+  $1.92^{\phi}$, a straight line on this doubling scale. (b) How one step of
+  $\phi$ shares out its extra cost, measured in logarithms: since $\log
+  \text{cost} = \log d + 2\log w + 2\log r$, the three shares are $\log 1.2$,
+  $2\log 1.1$ and $2\log 1.15$, as fractions of their sum.}
+  \label{fig:ch04-scaling}
+\end{figure}
+
+EfficientNet's blocks are residual too, though of a different shape from
+ResNet's. Its \emph{MBConv} block, inherited from the MobileNetV2 network
+for phones, is an \emph{inverted} bottleneck: narrow, wide, narrow. A
+$1\times1$ convolution expands the channels (usually sixfold), a cheap depthwise
+convolution (Chapter~\ref{ch:02}) filters each channel spatially, a
+squeeze-and-excitation step reweights the channels, and a final $1\times1$
+convolution projects back down. The shortcut joins the two narrow ends. The
+results were striking: the original B0 has 5.3 million parameters, and B7
+reached 84.3\% top-1 accuracy on ImageNet with 66 million parameters,
+better than much larger networks of the time.
+
+\begin{inpractice}
+EfficientNets are frugal with multiply--adds but not always fast. Depthwise
+convolutions and squeeze-and-excitation do little arithmetic per number
+they read from memory, and on GPUs memory traffic, not arithmetic, often
+sets the speed (the roofline of \seevol{12}{Chapter 2}). The same authors'
+EfficientNetV2 (2021) replaced some depthwise blocks with ordinary
+convolutions for exactly this reason. The lasting lesson of compound
+scaling is the principle, not the constants: when you are given more
+compute, grow depth, width and resolution together.
+\end{inpractice}
+
+\subsection{ConvNeXt: a ConvNet for the 2020s}
+
+In 2020 the Vision Transformer showed that the Transformer architecture from
+language, applied to an image chopped into patches, could match the best
+convolutional networks when trained on enough data (Chapter~\ref{ch:07}).
+Within a year, hierarchical vision Transformers such as the Swin
+Transformer were beating ResNets across classification, detection and
+segmentation. It looked as if convolution's decade was over.
+
+In 2022, Zhuang Liu, Saining Xie and colleagues at Facebook AI Research and
+UC Berkeley asked a pointed question in a paper titled ``A ConvNet for the
+2020s''. The Transformers had arrived bundled with a decade of other
+improvements: new optimisers, much longer training, heavy data
+augmentation, different block designs. How much of their advantage was
+attention, and how much was the bundle? To find out, they took a standard
+ResNet-50 and modernised it one step at a time toward the design of a Swin
+Transformer, without ever adding attention, measuring ImageNet accuracy at
+each step.
+
+The first step was not architectural at all. Simply training ResNet-50
+with a modern recipe (the AdamW optimiser of \seevol{5}{Chapter 6}, 300
+epochs instead of about 90, aggressive augmentations that mix images
+together, label smoothing and stochastic depth) raised its top-1 accuracy
+from 76.1\% to 78.8\%. A good part of the gap had never been about
+architecture.
+
+The architectural steps followed, each a small change you can now read.
+Blocks per stage went from $(3, 4, 6, 3)$ to $(3, 3, 9, 3)$, as in Swin. The
+stem became a single $4\times4$ convolution with stride 4, which cuts the
+image into non-overlapping patches like a Transformer's patch embedding.
+The $3\times3$ convolution became depthwise (each channel filtered
+separately), and the first stage widened from 64 to 96 channels. The
+bottleneck was inverted to narrow--wide--narrow, like MBConv and like a
+Transformer's feed-forward layer. The depthwise convolution moved to the top
+of the block and grew to $7\times7$. Finally, ReLUs after every layer gave
+way to a single GELU, batch norms to a single layer norm
+(Figure~\ref{fig:ch04-bn-axes}(b)), and downsampling moved into separate
+layers between stages.
+
+The result is the block on the right of Figure~\ref{fig:ch04-convnext}. Read
+it from the top: a $7\times7$ depthwise convolution mixes information
+\emph{across space}, separately in each channel; layer norm; then two
+$1\times1$ convolutions with a GELU between them mix information \emph{across
+channels}, separately at each position; and the shortcut adds the input
+back. The smallest model, ConvNeXt-T, has about 28.6 million parameters
+and 4.5 billion multiply--adds (our count), close to ResNet-50's budget, and
+reaches 82.0\% top-1 accuracy, ahead of the Swin Transformer of similar size
+at 81.3\%.
+
+\begin{widefigure}[t]
+\begin{tikzpicture}[font=\footnotesize\sffamily,
+  sum/.style={circle, draw=accent!80!black, fill=white, inner sep=0.8pt, font=\small},
+  tag/.style={font=\scriptsize\sffamily, text=black!60, anchor=west},
+  ttl/.style={font=\small\rmfamily, anchor=south}]
+  \newcommand{\lay}[5]{%
+    \node[draw=#5!80!black, fill=#5!22, rounded corners=2pt, minimum height=0.5cm,
+      minimum width=#3, inner sep=0pt] at (#1,#2) {#4};}
+  % ---------------- (a) ResNet bottleneck
+  \node[ttl] at (0,3.75) {(a) ResNet-50 bottleneck};
+  \draw[lmarrow] (0,3.7) -- (0,3.4);
+  \lay{0}{3.15}{1.5cm}{$1\times1$, 64}{lmblue}
+  \draw[lmarrow] (0,2.9) -- (0,2.45); \node[tag] at (0.1,2.67) {BN, ReLU};
+  \lay{0}{2.2}{1.5cm}{$3\times3$, 64}{accent}
+  \draw[lmarrow] (0,1.95) -- (0,1.5); \node[tag] at (0.1,1.72) {BN, ReLU};
+  \lay{0}{1.25}{3.0cm}{$1\times1$, 256}{lmblue}
+  \draw[lmarrow] (0,1.0) -- (0,0.62); \node[tag] at (0.1,0.8) {BN};
+  \node[sum] (sa) at (0,0.45) {$+$};
+  \draw[lmarrow] (sa.south) -- (0,-0.05); \node[tag] at (0.1,0.08) {ReLU};
+  \draw[lmarrow, lmblue!85!black, rounded corners=5pt] (0,3.55) -- (-1.85,3.55) -- (-1.85,0.45) -- (sa.west);
+  % ---------------- (b) ConvNeXt
+  \begin{scope}[shift={(5.4,0)}]
+  \node[ttl] at (0,3.75) {(b) ConvNeXt block};
+  \draw[lmarrow] (0,3.7) -- (0,3.4);
+  \lay{0}{3.15}{1.5cm}{d$7\times7$, 96}{accent}
+  \draw[lmarrow] (0,2.9) -- (0,2.45); \node[tag] at (0.1,2.67) {LN};
+  \lay{0}{2.2}{3.0cm}{$1\times1$, 384}{lmblue}
+  \draw[lmarrow] (0,1.95) -- (0,1.5); \node[tag] at (0.1,1.72) {GELU};
+  \lay{0}{1.25}{1.5cm}{$1\times1$, 96}{lmblue}
+  \draw[lmarrow] (0,1.0) -- (0,0.62);
+  \node[sum] (sb) at (0,0.45) {$+$};
+  \draw[lmarrow] (sb.south) -- (0,-0.05);
+  \draw[lmarrow, lmblue!85!black, rounded corners=5pt] (0,3.55) -- (-1.85,3.55) -- (-1.85,0.45) -- (sb.west);
+  \end{scope}
+  % ---------------- (c) Transformer block
+  \begin{scope}[shift={(10.6,0)}]
+  \node[ttl] at (0,3.75) {(c) Transformer block};
+  \draw[lmarrow] (0,3.7) -- (0,3.4); \node[tag, anchor=east] at (-0.1,3.5) {LN};
+  \lay{0}{3.15}{2.1cm}{self-attention}{accent}
+  \draw[lmarrow] (0,2.9) -- (0,2.67);
+  \node[sum] (sc1) at (0,2.5) {$+$};
+  \draw[lmarrow] (sc1.south) -- (0,2.0); \node[tag, anchor=east] at (-0.1,2.12) {LN};
+  \lay{0}{1.75}{3.0cm}{linear, $4\times$ wider}{lmblue}
+  \draw[lmarrow] (0,1.5) -- (0,1.25); \node[tag] at (0.1,1.37) {GELU};
+  \lay{0}{1.0}{1.5cm}{linear}{lmblue}
+  \draw[lmarrow] (0,0.75) -- (0,0.62);
+  \node[sum] (sc2) at (0,0.45) {$+$};
+  \draw[lmarrow] (sc2.south) -- (0,-0.05);
+  \draw[lmarrow, lmblue!85!black, rounded corners=5pt] (0,3.6) -- (1.85,3.6) -- (1.85,2.5) -- (sc1.east);
+  \draw[lmarrow, lmblue!85!black, rounded corners=5pt] (0,2.27) -- (2.1,2.27) -- (2.1,0.45) -- (sc2.east);
+  \end{scope}
+  % legend
+  \node[draw=accent!80!black, fill=accent!22, rounded corners=1.5pt, minimum width=0.4cm, minimum height=0.25cm] at (2.6,-0.55) {};
+  \node[anchor=west, font=\small\rmfamily] at (2.85,-0.55) {mixes across space};
+  \node[draw=lmblue!80!black, fill=lmblue!22, rounded corners=1.5pt, minimum width=0.4cm, minimum height=0.25cm] at (6.6,-0.55) {};
+  \node[anchor=west, font=\small\rmfamily] at (6.85,-0.55) {mixes across channels};
+\end{tikzpicture}
+\caption{Three residual blocks; wide boxes have four times the channels of
+narrow ones. (a) ResNet-50's bottleneck narrows, filters, and widens. (b) ConvNeXt's block
+(shown with 96 channels) inverts this: a $7\times7$ depthwise convolution
+(``d$7\times7$'') filters each channel spatially, then a wide two-layer
+channel mixer follows. (c) A pre-norm Transformer block has the same
+anatomy, with self-attention doing the spatial mixing and two shortcuts
+instead of one. Notice that all three are a shortcut plus a branch.}
+\label{fig:ch04-convnext}
+\end{widefigure}
+
+Look at Figure~\ref{fig:ch04-convnext} again and you'll notice that the
+ConvNeXt block and the Transformer block have the same anatomy: something
+that mixes information across positions, then a two-layer network, four
+times wider in the middle, that mixes across channels at each position, all
+wrapped around a shortcut. The difference is the spatial mixer. Attention
+computes its mixing weights from the data, and every position can look at
+every other; a $7\times7$ depthwise convolution uses fixed learned weights
+over a local neighbourhood. You'll meet attention properly in
+\seevol{7}{Chapter 6} and its use in vision in Chapter~\ref{ch:07}.
+
+The lesson of ConvNeXt is not that convolution beats attention, or the
+reverse; both remain in use, and hybrids are common. It is that
+architectures must be compared under the same training recipe, because a
+careful recipe can be worth as much as a new kind of layer. And underneath
+ResNet, EfficientNet, ConvNeXt and the Transformer lies the same skeleton: a
+highway carrying the signal through unchanged, and branches that each add a
+small correction.
+
+\begin{keyidea}
+EfficientNet showed that depth, width and resolution should grow together,
+since cost scales as $d\,w^2 r^2$. ConvNeXt showed that a modernised
+ResNet, with a Transformer-style block and training recipe but no
+attention, matches vision Transformers. Both kept the residual connection.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch04-summary}
+
+We began with a paradox: deep plain networks fit their \emph{training}
+data worse than shallow ones, although a deep network can always copy a
+shallow one and pad it with identity layers. Degradation is an optimisation
+problem. The residual block solves it by making the identity the default,
+so each block only learns a correction. The gradient then contains a direct
+identity term that reaches every block, and expanding the product of block
+Jacobians turns the network into an ensemble of $2^n$ paths, most of the
+gradient flowing along short ones. That is why residual gradients are well
+sized and well ordered where plain ones explode or shatter, and why deleting
+a block hardly hurts. Batch normalisation, pooled per channel, keeps the
+branches in check and folds away at test time; bottlenecks make great depth
+affordable; EfficientNet scales the recipe in balance; and ConvNeXt shows
+that a modernised ResNet still competes with vision Transformers, whose
+blocks share its skeleton.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain the degradation problem, why it is not overfitting,
+  and the construction argument that makes it an optimisation failure.
+  \item You can write down a residual block, shape-check it, and explain
+  when and how a projection shortcut is used.
+  \item You can derive the unrolled form of a residual network and the
+  identity term in its gradient, and expand the product of block Jacobians
+  into a sum over paths.
+  \item You can explain why the variance of the signal stays under control
+  in residual networks, and why zero-initialising each branch's last
+  batch-norm scale makes every block start as the identity.
+  \item You can describe shattered gradients and the ensemble-of-paths view,
+  and predict what deleting a block does to plain and residual networks.
+  \item You can compute batch normalisation for a convolutional layer by
+  hand, explain why its statistics are per channel, and fold a trained
+  conv--BN pair into a single convolution.
+  \item You can count the weights and multiply--adds of basic and
+  bottleneck blocks, and of a whole ResNet.
+  \item You can derive why a network's cost scales as $d\,w^2r^2$ and apply
+  EfficientNet's compound scaling rule.
+  \item You can describe the ConvNeXt block, how it differs from a ResNet
+  bottleneck, and what it shares with a Transformer block.
+\end{itemize}
+\end{recap}
+
+We can now build and train very deep networks that beat the human
+benchmark on ImageNet. But \emph{what} have they learned? Which
+pixels does a ResNet look at when it says ``husky'', what do its channels
+respond to, and why can an imperceptible change to a photo make it say
+something absurd? Chapter~\ref{ch:05} opens the black box.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} A colleague trains a 30-layer plain
+  convolutional network and a 60-layer one on the same data. The 60-layer
+  network ends with higher \emph{training} error. They propose adding
+  dropout and more data augmentation. Explain in a short paragraph why this
+  won't help, using the construction argument, and say what you would try
+  instead.
+  \label{ex:ch04-words}
+
+  \item \easy \emph{(Path arithmetic.)} A residual network has 6 blocks,
+  and every branch has scalar local derivative $a = 0.2$ (as in
+  Example~\ref{ex:ch04-ten-blocks}). (a) What factor does the gradient pick up
+  from the top of the network to the bottom? (b) How much of that comes from
+  paths through at most one branch? (c) What would the factor be in the plain
+  network made of the same six branches?
+  \label{ex:ch04-paths-calc}
+
+  \item \medium \emph{(The gradient with zero branches.)} Starting from
+  Equation~\eqref{eq:ch04-grad}, show that if every branch's last layer is a
+  batch norm with $\gamma = 0$, then at initialisation
+  $\partial\mathcal{L}/\partial\vect{h}^{(\ell)} =
+  \partial\mathcal{L}/\partial\vect{h}^{(L)}$ for every block $\ell$. Then
+  explain why the branches nevertheless start to learn: compute the gradient
+  with respect to $\gamma_c$ of that last batch norm, and say why it is not
+  zero.
+  \label{ex:ch04-zero-gamma}
+
+  \item \medium \emph{(Variance growth.)} The input to a residual network
+  has variance 1. Each of $L$ blocks adds a branch output uncorrelated with
+  its input. (a) If each branch output has variance equal to its input's,
+  what is the variance after $L = 20$ blocks? (b) If instead each branch ends
+  with batch norm with $\gamma = 0.5$, so that its output has variance
+  $0.25$, what is it? (c) In case (b), what fraction of the final variance
+  did the last block contribute? Comment on what this means for how much
+  each block can change the representation.
+  \label{ex:ch04-variance}
+
+  \item \medium \emph{(Batch norm by hand, and folded.)} One channel of a
+  convolutional layer produces, for a minibatch of two images with
+  $1\times3$ maps, the values $(2, 4, 6)$ and $(0, 4, 8)$. (a) Compute
+  $\mu_c$, $\sigma_c^2$ and the batch-norm outputs for $\gamma_c = 2$,
+  $\beta_c = -1$ (ignore $\epsilon$). (b) Suppose training has finished with
+  running statistics equal to these $\mu_c$ and $\sigma_c^2$, and the
+  convolution had bias $b_c = 1$. Give the folded filter scale and bias of
+  Equation~\eqref{eq:ch04-fold}, and check them on the input that produced
+  $z = 6$.
+  \label{ex:ch04-bn}
+
+  \item \medium \emph{(Bottleneck accounting.)} The third stage of
+  ResNet-50 works at $14\times14$ with bottleneck blocks of widths
+  $1024 \to 256 \to 256 \to 1024$. (a) Count the weights and multiply--adds of
+  one such block (not the first of the stage). (b) Do the same for a basic
+  block of two $3\times3$ convolutions on 1{,}024 channels. (c) By what factor
+  does the bottleneck save?
+  \label{ex:ch04-bottleneck}
+
+  \item \medium \emph{(Compound scaling.)} (a) Derive
+  Equation~\eqref{eq:ch04-cost} for a network whose layers are all
+  $3\times3$ convolutions with the same number of input and output channels.
+  (b) Keeping $\alpha = 1.2$ and $\beta = 1.1$, what value of $\gamma$ would
+  make $\alpha\beta^2\gamma^2$ exactly 2? (c) With the paper's constants,
+  what input resolution and what cost multiple (relative to B0) does
+  $\phi = 5$ give?
+  \label{ex:ch04-compound}
+
+  \item \hard \emph{(Which paths carry the gradient?)} In a residual network
+  with $n$ blocks, suppose a path through $k$ branches carries gradient
+  proportional to $c^k$ for some $0 < c < 1$, so the total gradient carried
+  by all paths of length $k$ is $g(k) = \binom{n}{k}c^k$. (a) Show that
+  $g(k+1)/g(k) = \frac{n-k}{k+1}\,c$, and use it to find the length $k^*$ that
+  carries the most gradient. (b) For $n = 54$ and $c = 0.25$, find $k^*$ and
+  compare it with the most common path length. (c) Relate your answer to
+  Veit et al.'s finding that most gradient flows along paths of 5 to 17
+  blocks.
+  \label{ex:ch04-paths}
+
+  \item \medium \emph{(Coding.)} Adapt the listing in
+  Section~\ref{sec:ch04-bottleneck} to count the parameters of ConvNeXt-T:
+  stem a $4\times4$ convolution from 3 to 96 channels with bias, then layer
+  norm; four stages with widths $(96, 192, 384, 768)$ and $(3, 3, 9, 3)$
+  blocks; each block a $7\times7$ depthwise convolution with bias, a layer
+  norm, a $1\times1$ convolution $d \to 4d$ with bias, a $1\times1$
+  convolution $4d \to d$ with bias, and a learned per-channel ``layer scale''
+  ($d$ numbers); between stages, a layer norm followed by a $2\times2$
+  convolution with stride 2 and bias that doubles the channels; at the end, a
+  layer norm and a fully connected layer to 1{,}000 classes. (A layer norm
+  over $d$ channels has $2d$ parameters.) Check that you get about 28.6
+  million.
+  \label{ex:ch04-code}
+\end{exlist}

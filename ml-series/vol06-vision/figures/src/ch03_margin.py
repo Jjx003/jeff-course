@@ -24,13 +24,13 @@ b.plot(a[a < 0], 0 * a[a < 0], color=lm.ACCENT, lw=1.4)
 b.plot(a[a > 0], 0 * a[a > 0] + 1, color=lm.ACCENT, lw=1.4)
 sat = np.abs(a) > 2
 b.fill_between(a, 0, 1.15, where=sat, color=lm.BLUE, alpha=0.08, lw=0)
-b.text(2.95, 0.3, "tanh\nstalls", fontsize=6.5, color=lm.BLUE, ha="center")
+b.text(2.95, 0.3, "tanh\nstalls", fontsize=7, color=lm.BLUE, ha="center")
 b.set_ylim(-0.08, 1.2); b.set_yticks([0, 0.5, 1])
 b.text(-3.9, 1.02, "slope", fontsize=7, color="#555555")
 b.set_xlabel("pre-activation $a$", fontsize=7.5)
 b.set_xticks([-4, -2, 0, 2, 4])
 for ax in (t, b):
-    ax.tick_params(labelsize=6.5)
+    ax.tick_params(labelsize=7)
     ax.axvline(0, color="#CCCCCC", lw=0.5, zorder=0)
 fig.subplots_adjust(hspace=0.12)
 lm.save(fig, __file__, "ch03_relu")
@@ -47,14 +47,23 @@ for j, rows in zip(range(12, 15), [(0, 1, 3, 4), (1, 2, 4, 5), (0, 2, 3, 5)]):
     T[list(rows), j] = 1                 # maps 12-14: four non-contiguous
 T[:, 15] = 1                             # map 15: all six
 print(T, T.sum(0), "weights", (T.sum(0) * 25 + 1).sum())
-fig, ax = plt.subplots(figsize=(1.7, 1.05))
-cmapc = np.where(T[..., None] == 1, np.array([[[0.686, 0.376, 0.102]]]), np.array([[[0.96, 0.95, 0.94]]]))
-ax.imshow(cmapc, aspect="equal", interpolation="nearest")
-ax.set_xticks([0, 6, 12, 15]); ax.set_xticklabels(["0", "6", "12", "15"], fontsize=5.5)
-ax.set_yticks(range(6)); ax.set_yticklabels(range(6), fontsize=5.5)
-ax.set_xticks(np.arange(-0.5, 16, 1), minor=True); ax.set_yticks(np.arange(-0.5, 6, 1), minor=True)
-ax.grid(which="minor", color="white", lw=0.6); ax.tick_params(which="both", length=0)
+fig, ax = plt.subplots(figsize=(1.7, 1.3))
+# draw with small gaps between the four groups of C3 maps
+xpos = np.array([j + (0 if j < 6 else 0.5 if j < 12 else 1.0 if j < 15 else 1.5) for j in range(16)])
+for j in range(16):
+    for i in range(6):
+        ax.add_patch(plt.Rectangle((xpos[j] - 0.45, i - 0.45), 0.9, 0.9, lw=0,
+                     color=lm.ACCENT if T[i, j] else "#EFEDEA"))
+for x0, x1, lab in [(0, 5, "3 inputs"), (6, 11, "4 inputs"), (12, 14, "4"), (15, 15, "6")]:
+    a0, a1 = xpos[x0] - 0.4, xpos[x1] + 0.4
+    ax.plot([a0, a1], [-0.95, -0.95], color="#80858C", lw=0.7, clip_on=False)
+    ax.text((a0 + a1) / 2, -1.2, lab, ha="center", va="bottom", fontsize=7, color="#555555")
+ax.set_xlim(-0.6, xpos[-1] + 0.6); ax.set_ylim(5.6, -0.6)
+ax.set_aspect("equal")
+ax.set_xticks(xpos[[0, 6, 12, 15]]); ax.set_xticklabels(["0", "6", "12", "15"], fontsize=7)
+ax.set_yticks(range(6)); ax.set_yticklabels(range(6), fontsize=7)
+ax.tick_params(which="both", length=0, pad=1.5)
 for sp in ax.spines.values():
     sp.set_visible(False)
-ax.set_xlabel("C3 map", fontsize=6.5, labelpad=1); ax.set_ylabel("S2 map", fontsize=6.5, labelpad=1)
+ax.set_xlabel("C3 map", fontsize=7, labelpad=1); ax.set_ylabel("S2 map", fontsize=7, labelpad=1)
 lm.save(fig, __file__, "ch03_c3")

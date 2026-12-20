@@ -1,0 +1,1765 @@
+% ============================================================
+% Volume 5, Chapter 4 — Automatic Differentiation: Build Your Own
+% Figures: figures/src/ch04_*.py (matplotlib; ch04_engine.py holds the
+% chapter's engine code verbatim and is imported by the others);
+% TikZ diagrams inline.
+% ============================================================
+\epigraph{Civilization advances by extending the number of important
+operations which we can perform without thinking about them.}{Alfred North
+Whitehead, \emph{An Introduction to Mathematics}, 1911}
+\chapter{Automatic Differentiation: Build Your Own}\label{ch:04}
+
+\begin{bridge}
+You can derive backpropagation for a multilayer network by hand, write it in
+matrix form, check it against finite differences and say what it costs. But
+every new layer, loss or architecture would need a new derivation. This
+chapter builds, line by line, a small engine that does the derivation for you
+for \emph{any} program made of simple operations, scales it from single
+numbers to whole arrays, and then opens up PyTorch to show the same machine at
+industrial size.
+\end{bridge}
+
+Suppose you have just finished Chapter~\ref{ch:03}'s backward pass for a
+multilayer perceptron, gradient-checked it, and watched it train. Then a
+colleague leans over and says: ``Nice. Can you try GELU instead of tanh? And
+add a skip connection around the second layer. Oh, and the loss should be
+label-smoothed.'' Each of those small changes alters the backward pass. You
+re-derive, re-code and re-check, and by the time it all works your colleague
+has three more ideas.
+
+For a long time this really was how neural-network research worked. In the
+Lua-based Torch library that many deep-learning groups used in the early
+2010s, every kind of layer was a module with a forward method and, written
+separately by hand, the methods for its backward pass. Inventing a new layer
+meant deriving its gradient on paper first. Today, a researcher who invents a
+new kind of attention writes only the forward computation and then calls
+\texttt{loss.backward()}. The gradient arrives, exact, for any program they
+can write. Nobody differentiates the program by hand, and nobody approximates
+the derivative with finite differences. Something reads the program and
+differentiates it.
+
+That something is \emph{automatic differentiation}, and the remarkable thing
+is how small its core is. We are going to build one, in about a hundred lines
+of plain Python, and train a neural network with it. Richard Feynman left a
+sentence on his blackboard at Caltech that fits this chapter perfectly:
+``What I cannot create, I do not understand.'' By the end you will have
+created an autodiff engine, and \texttt{loss.backward()} will never again be a
+black box.
+
+% ------------------------------------------------------------
+\section{Three ways to differentiate a program}\label{sec:ch04-three}
+
+Let's be clear about the job. We have a \emph{program}, a sequence of
+arithmetic steps that turns parameters into a loss, and we want the
+derivative of its output with respect to its inputs. There are three ways a
+computer can do this.
+
+\subsection{Numerically: wiggle and watch}
+
+The first you met in Chapter~\ref{ch:03}: nudge an input by a small $h$ in
+each direction, run the program twice, and divide the change in output by
+$2h$. It needs no knowledge of what's inside the program, which is its great
+virtue. Its vices are just as famous. It costs two runs \emph{per input}, so
+a gradient with respect to $P$ parameters costs $2P$ runs; and it is an
+\emph{approximation}, with a step $h$ that must be small enough to make the
+truncation error small but large enough to keep rounding error at bay. We use
+it as a lie detector for other methods, never as the method.
+
+\subsection{Symbolically: differentiate the formula}
+
+The second is what you do with pencil and paper, and what computer-algebra
+systems such as Mathematica or Python's SymPy do mechanically: write the
+output as one big formula, apply the rules of differentiation (sum rule,
+product rule, chain rule) to the formula, and get back a new formula for the
+derivative. It is exact, and for small formulas it is lovely.
+
+For long computations it goes wrong in an instructive way. Take the
+\emph{logistic map}, a one-line recurrence that is a classic example in the
+autodiff literature:
+\begin{equation}\label{eq:ch04-logistic}
+  l_0 = x, \qquad l_{k+1} = 4\,l_k\,(1 - l_k), \qquad k = 0, 1, \dots, n-1 .
+\end{equation}
+As a program it is three arithmetic operations per step (one subtraction and
+two multiplications), so $l_n$ costs $3n$ operations. As a formula, though,
+$l_{k+1}$ contains $l_k$ \emph{twice}, so writing $l_n$ out in terms of $x$
+roughly doubles its length at every step. Differentiating makes it worse:
+the product rule turns each product $uv$ into two products $u'v + uv'$, each
+containing a copy of the original pieces. Figure~\ref{fig:ch04-swell}(a)
+shows the sizes, counted by SymPy. After eight steps the symbolic derivative
+has about fourteen thousand operations, while the program that computes
+$l_8$ has 24. This blow-up is called \emph{expression swell}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch04_swell.pdf}
+  \caption{Three ways to differentiate the logistic map $l_n$ of
+  Equation~\eqref{eq:ch04-logistic}. (a) Number of arithmetic operations, as
+  counted by SymPy, in $l_n$ written out as a formula and in its symbolic
+  derivative $dl_n/dx$, compared with the program that computes $l_n$ ($3n$)
+  and with reverse-mode automatic differentiation ($8n$: the program plus five
+  operations per step for the backward pass). Notice the logarithmic axis:
+  the formulas grow exponentially, the programs linearly. (b) Relative error
+  of $dl_n/dx$ at $x = 0.2$ in double precision, against the exact value from
+  200-digit arithmetic. Finite differences with the common step $h=10^{-5}$
+  return garbage beyond about $n = 15$, because $l_n$ wiggles on scales
+  smaller than $h$; even a step chosen in hindsight, separately for each $n$,
+  stays well behind reverse mode. Reverse mode's error grows only because the
+  map is chaotic: it amplifies the rounding errors of computing $l_n$ itself.}
+  \label{fig:ch04-swell}
+\end{figure}
+
+\subsection{Automatically: differentiate the program}
+
+The third way sits between the other two. Like symbolic differentiation it
+uses the exact rules of calculus, so there is no step size and no truncation
+error. Like the numerical method it works with \emph{numbers}, at one
+particular input, rather than with formulas. It follows the program as it
+runs, operation by operation; each operation knows its own little derivative
+(the derivative of $\sin$ is $\cos$, of $uv$ is $u'v+uv'$), and the chain rule
+glues these local derivatives together into the derivative of the whole.
+Intermediate results are stored in variables and reused, exactly as the
+program reuses them, so nothing swells. Figure~\ref{fig:ch04-swell}(b) shows
+the payoff in accuracy: reverse mode agrees with 200-digit arithmetic about
+as well as the float64 computation of $l_n$ itself allows, while finite
+differences fall apart.
+
+You already know the theory from \seevol{2}{Chapter 3}: forward mode carries
+derivatives along with values, reverse mode sends adjoints backwards, and for
+a scalar loss reverse mode delivers the entire gradient for a small constant
+multiple of the cost of the program (the cheap gradient principle).
+Backpropagation is reverse mode applied to a network's loss. What we haven't
+done is turn that theory into software that works for \emph{any} program.
+That is this chapter's job.
+
+\begin{whybox}{Isn't automatic differentiation just symbolic differentiation done by a computer?}
+They use the same rules, so the confusion is natural, but they apply them to
+different objects and produce different things.
+
+Symbolic differentiation manipulates \emph{expressions} and returns an
+expression, valid for every input: from $\sin(x^2)$ it produces
+$2x\cos(x^2)$. Automatic differentiation manipulates \emph{numbers} at one
+input and returns a number: given $x = 3$, it computes $u = x^2 = 9$, then
+$\sin u$, and alongside them the numbers $du/dx = 6$ and $\cos(9)\times 6$.
+It never writes down a formula for the derivative.
+
+Two practical consequences follow. First, shared subexpressions stay shared:
+the program stores $l_k$ in a variable once, and the derivative computation
+reuses the stored value, so there's no swell. Second, AD handles \emph{any}
+code, including \texttt{if} statements, loops whose length depends on the
+data, and function calls, because it only ever sees the sequence of
+operations that actually ran. A symbolic system would need the whole program
+turned into a single formula first, and a loop that runs ``until the error is
+small enough'' has no such formula.
+\end{whybox}
+
+So automatic differentiation is exact like symbolic differentiation and
+cheap like running the program. The rest of the chapter is about how to build
+it.
+
+% ------------------------------------------------------------
+\section{Every program is a graph of tiny steps}\label{sec:ch04-graph}
+
+\subsection{A neuron, taken apart}
+
+Here is the smallest interesting program for us: one tanh neuron with one
+input, and a squared-error loss,
+\begin{equation}\label{eq:ch04-neuron}
+  \mathcal{L} = \big(\tanh(wx + b) - y\big)^2 .
+\end{equation}
+Take input $x = 1.5$, target $y = 1$, and parameters $w = 0.8$, $b = -0.2$.
+A computer evaluates this one elementary operation at a time, and if we give
+every intermediate result a name we get a list:
+\begin{align*}
+  p &= w\cdot x = 1.2, & a &= p + b = 1.0, & h &= \tanh a = 0.7616,\\
+  d &= h - y = -0.2384, & \mathcal{L} &= d^2 = 0.0568 .
+\end{align*}
+Draw each operation as a node, with arrows from the values it uses to the
+value it produces, and you have the \emph{computational graph} of
+Figure~\ref{fig:ch04-neuron}. Every program, however long, is such a graph:
+the forward pass computes the value in each box, from left to right.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=2.05cm, y=1cm,
+  vbox/.style={draw=accent!70, fill=accent!5, rounded corners=3pt, thick,
+    minimum width=15mm, inner sep=2.5pt, font=\footnotesize, align=center},
+  leaf/.style={vbox, draw=black!45, fill=black!3},
+  lossb/.style={vbox, draw=lmcoral, fill=lmcoral!8},
+  opn/.style={circle, draw=accent!60, fill=white, thick, minimum size=6.5mm,
+    inner sep=0pt, font=\small},
+  arr/.style={-{Stealth[length=1.8mm]}, thick, accent!70},
+  gl/.style={font=\scriptsize, text=lmcoral!85!black, fill=white, inner sep=1pt}]
+  \node[leaf] (w) at (0, 1.1) {$w$\\[1pt] $0.8$\\[1pt] \textcolor{lmcoral!85!black}{$-0.300$}};
+  \node[leaf] (x) at (0,-1.1) {$x$\\[1pt] $1.5$\\[1pt] \textcolor{lmcoral!85!black}{$-0.160$}};
+  \node[opn] (m) at (0.85, 0) {$\times$};
+  \node[vbox] (p) at (1.55, 0) {$p$\\[1pt] $1.2$\\[1pt] \textcolor{lmcoral!85!black}{$-0.200$}};
+  \node[leaf] (b) at (1.55,-1.9) {$b$\\[1pt] $-0.2$\\[1pt] \textcolor{lmcoral!85!black}{$-0.200$}};
+  \node[opn] (pl) at (2.3, 0) {$+$};
+  \node[vbox] (a) at (3.0, 0) {$a$\\[1pt] $1.0$\\[1pt] \textcolor{lmcoral!85!black}{$-0.200$}};
+  \node[opn, font=\scriptsize] (t) at (3.75, 0) {tanh};
+  \node[vbox] (h) at (4.45, 0) {$h$\\[1pt] $0.762$\\[1pt] \textcolor{lmcoral!85!black}{$-0.477$}};
+  \node[opn] (mi) at (5.2, 0) {$-y$};
+  \node[vbox] (d) at (5.9, 0) {$d$\\[1pt] $-0.238$\\[1pt] \textcolor{lmcoral!85!black}{$-0.477$}};
+  \node[opn, font=\scriptsize] (sq) at (6.65, 0) {$(\cdot)^2$};
+  \node[lossb] (L) at (7.35, 0) {$\mathcal{L}$\\[1pt] $0.0568$\\[1pt] \textcolor{lmcoral!85!black}{$1$}};
+  \draw[arr] (w) -- (m); \draw[arr] (x) -- (m); \draw[arr] (m) -- (p);
+  \draw[arr] (p) -- (pl); \draw[arr] (b) -| (pl); \draw[arr] (pl) -- (a);
+  \draw[arr] (a) -- (t); \draw[arr] (t) -- (h); \draw[arr] (h) -- (mi);
+  \draw[arr] (mi) -- (d); \draw[arr] (d) -- (sq); \draw[arr] (sq) -- (L);
+  % local derivatives
+  \node[gl, above=1.5mm of sq] {$\times 2d$};
+  \node[gl, above=1.5mm of mi] {$\times 1$};
+  \node[gl, above=1.5mm of t] {$\times (1-h^2)$};
+  \node[gl, above=1.5mm of pl] {$\times 1,\ \times 1$};
+  \node[gl] at (0.62, 0.75) {$\times x$};
+  \node[gl] at (0.62,-0.75) {$\times w$};
+  % legend
+  \node[vbox, anchor=west] (key) at (3.3, -1.9) {name\\[1pt] value\\[1pt] \textcolor{lmcoral!85!black}{gradient}};
+  \node[font=\footnotesize, text=black!65, anchor=west, align=left] at (4.15,-1.9)
+    {\textit{key:} the forward pass fills in the values, left to right;\\
+     the backward pass fills in the gradients, right to left};
+\end{tikzpicture}
+\caption{The computational graph of one tanh neuron and its squared-error
+loss, with every value our engine will store. Each box holds a name, the
+value from the forward pass and, in coral, the gradient
+$\partial\mathcal{L}/\partial(\text{that value})$ from the backward pass.
+Coral labels on the operations are their local derivatives. Notice that every
+gradient is the gradient to its right times one local derivative: for example
+$\bar a = \bar h\,(1-h^2) = -0.477\times0.420 = -0.200$. The addition passes
+$-0.200$ unchanged to both $p$ and $b$, and the multiplication sends each input
+the upstream gradient times the \emph{other} input.}
+\label{fig:ch04-neuron}
+\end{widefigure}
+
+\subsection{Gradients flow backwards, one local rule at a time}
+
+Now the reverse sweep of \seevol{2}{Chapter 3}. Write
+$\bar v = \partial\mathcal{L}/\partial v$ for the \emph{adjoint} (or simply
+the gradient) of any intermediate value $v$, the same notation as in
+Chapter~\ref{ch:03}. Start with $\bar{\mathcal{L}} = 1$ and walk backwards,
+multiplying by one local derivative per step:
+\begin{align*}
+  \bar d &= \bar{\mathcal{L}}\cdot 2d = 2(-0.2384) = -0.4768, &
+  \bar h &= \bar d\cdot 1 = -0.4768,\\
+  \bar a &= \bar h\,(1 - h^2) = -0.4768\times0.42 = -0.2002, &
+  \bar p &= \bar b = \bar a = -0.2002,\\
+  \bar w &= \bar p\cdot x = -0.2002\times1.5 = -0.3004, &
+  \bar x &= \bar p\cdot w = -0.1602 .
+\end{align*}
+The step for $\bar a$ used $\tanh'(a) = 1-\tanh^2(a) = 1-h^2$, which needs
+the stored forward value $h$; this is why the forward pass must keep its
+results. And the signs make sense: the neuron's output is below its target,
+so the loss would fall if $w$ or $b$ rose, which is what their negative
+gradients say.
+
+Look at what each step needed. To compute $\bar a$, the tanh node needed
+only three things: the gradient arriving from its output ($\bar h$), its own
+input or output value, and the derivative of tanh. It didn't need to know
+that a square came after it or that a multiplication came before. The
+multiplication node, likewise, needed only $\bar p$ and its two inputs. That
+locality is the whole secret of automatic differentiation.
+
+\begin{keyidea}
+Every operation only needs to know its own \emph{local} derivative. Given the
+gradient of the loss with respect to its output, it can produce the gradients
+with respect to its inputs. An engine that visits the operations in reverse
+order and lets each apply its local rule computes the gradient of any
+program built from those operations.
+\end{keyidea}
+
+\subsection{A small vocabulary of rules}
+
+So an autodiff engine is really a dictionary: for each primitive operation,
+the rule that turns the output's gradient $\bar z$ into the inputs'
+gradients. For the handful we need:
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+operation & forward & backward (added to input gradients)\\
+\midrule
+addition & $z = u + v$ & $\bar u \mathrel{+}= \bar z$, \ $\bar v \mathrel{+}= \bar z$\\
+multiplication & $z = u\,v$ & $\bar u \mathrel{+}= v\,\bar z$, \ $\bar v \mathrel{+}= u\,\bar z$\\
+power ($k$ fixed) & $z = u^k$ & $\bar u \mathrel{+}= k\,u^{k-1}\,\bar z$\\
+exponential & $z = e^u$ & $\bar u \mathrel{+}= z\,\bar z$\\
+logarithm & $z = \ln u$ & $\bar u \mathrel{+}= \bar z / u$\\
+tanh & $z = \tanh u$ & $\bar u \mathrel{+}= (1 - z^2)\,\bar z$\\
+ReLU & $z = \max(u, 0)$ & $\bar u \mathrel{+}= [u > 0]\,\bar z$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Here $[u>0]$ is 1 if $u > 0$ and 0 otherwise. Every rule is ``upstream
+gradient times local derivative'', with the local derivative taken from
+first-year calculus. The ``$\mathrel{+}=$'' is not a typo, and it carries the
+most important idea of the chapter after locality; we'll see why in a moment.
+
+\begin{intuition}
+It helps to think of each operation as a little gate that gradients flow
+back through, each with a personality (Figure~\ref{fig:ch04-gates}). An
+\emph{addition} is a distributor: it hands the incoming gradient, unchanged,
+to every input. A \emph{multiplication} is a swapper: each input receives the
+incoming gradient scaled by the \emph{other} input's value, so a big input
+makes its partner's gradient big. A \emph{ReLU} is a switch: open (gradient
+passes) if its input was positive, closed (gradient zero) if not. And a value
+that \emph{fans out} to several consumers is a collector: it receives a
+gradient from each and adds them up, because a nudge to it nudges every
+consumer at once.
+\end{intuition}
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  gate/.style={circle, draw=accent!70, fill=accent!6, thick, minimum size=8mm,
+    inner sep=0pt, font=\small},
+  arr/.style={-{Stealth[length=1.6mm]}, thick, accent!60},
+  fv/.style={font=\footnotesize, text=accent!80!black},
+  bv/.style={font=\footnotesize, text=lmcoral!85!black},
+  ttl/.style={font=\small\bfseries, text=black!70}]
+  % add
+  \begin{scope}[shift={(0,0)}]
+    \node[ttl] at (1.1, 1.55) {add: distributor};
+    \node[gate] (g) at (1.3, 0) {$+$};
+    \draw[arr] (0,0.6) -- (g); \draw[arr] (0,-0.6) -- (g); \draw[arr] (g) -- (2.4,0);
+    \node[fv, anchor=east] at (0,0.6) {$2$}; \node[fv, anchor=east] at (0,-0.6) {$-1$};
+    \node[fv, anchor=south] at (2.1,0.05) {$1$};
+    \node[bv, anchor=north] at (2.1,-0.05) {$0.5$};
+    \node[bv, anchor=north east] at (0.15,0.45) {$0.5$}; \node[bv, anchor=north east] at (0.15,-0.75) {$0.5$};
+  \end{scope}
+  % mul
+  \begin{scope}[shift={(4.2,0)}]
+    \node[ttl] at (1.1, 1.55) {multiply: swapper};
+    \node[gate] (g) at (1.3, 0) {$\times$};
+    \draw[arr] (0,0.6) -- (g); \draw[arr] (0,-0.6) -- (g); \draw[arr] (g) -- (2.4,0);
+    \node[fv, anchor=east] at (0,0.6) {$3$}; \node[fv, anchor=east] at (0,-0.6) {$-2$};
+    \node[fv, anchor=south] at (2.1,0.05) {$-6$};
+    \node[bv, anchor=north] at (2.1,-0.05) {$0.5$};
+    \node[bv, anchor=north east] at (0.15,0.45) {$-1$}; \node[bv, anchor=north east] at (0.15,-0.75) {$1.5$};
+  \end{scope}
+  % relu
+  \begin{scope}[shift={(8.4,0)}]
+    \node[ttl] at (1.1, 1.55) {ReLU: switch};
+    \node[gate, font=\scriptsize] (g) at (1.3, 0.45) {relu};
+    \node[gate, font=\scriptsize] (g2) at (1.3, -0.65) {relu};
+    \draw[arr] (0,0.45) -- (g); \draw[arr] (g) -- (2.4,0.45);
+    \draw[arr] (0,-0.65) -- (g2); \draw[arr] (g2) -- (2.4,-0.65);
+    \node[fv, anchor=south east] at (0.1,0.47) {$1.3$}; \node[fv, anchor=south] at (2.1,0.47) {$1.3$};
+    \node[bv, anchor=north east] at (0.1,0.43) {$0.5$}; \node[bv, anchor=north] at (2.1,0.43) {$0.5$};
+    \node[fv, anchor=south east] at (0.1,-0.63) {$-0.7$}; \node[fv, anchor=south] at (2.1,-0.63) {$0$};
+    \node[bv, anchor=north east] at (0.1,-0.67) {$0$}; \node[bv, anchor=north] at (2.1,-0.67) {$0.5$};
+  \end{scope}
+  % fan-out
+  \begin{scope}[shift={(12.6,0)}]
+    \node[ttl] at (1.0, 1.55) {fan-out: collector};
+    \node[circle, fill=accent!70, inner sep=1.6pt] (s) at (0.6,0) {};
+    \draw[thick, accent!60] (-0.2,0) -- (s);
+    \draw[arr] (s) -- (2.0,0.6); \draw[arr] (s) -- (2.0,-0.6);
+    \node[fv, anchor=south] at (-0.1,0.05) {$2$};
+    \node[bv, anchor=north] at (-0.1,-0.05) {$0.7$};
+    \node[bv, anchor=west] at (2.0,0.6) {$0.3$}; \node[bv, anchor=west] at (2.0,-0.6) {$0.4$};
+    \node[font=\scriptsize, text=black!55, anchor=west] at (2.0,0.95) {to one use};
+    \node[font=\scriptsize, text=black!55, anchor=west] at (2.0,-0.95) {to another};
+  \end{scope}
+\end{tikzpicture}
+\caption{Gradients flowing back through four kinds of gate. Forward values
+are in blue (above or beside each wire), gradients in coral (below), and the
+upstream gradient arriving at each output is $0.5$. Notice that addition
+copies it, multiplication scales it by the \emph{other} input
+($0.5\times(-2) = -1$ and $0.5\times 3 = 1.5$), ReLU either passes it or
+blocks it, and a value used twice adds the gradients coming back from its two
+uses ($0.3 + 0.4 = 0.7$).}
+\label{fig:ch04-gates}
+\end{widefigure}
+
+The last gate in that figure is the multivariable chain rule
+of \seevol{2}{Chapter 3} in miniature: when $v$ feeds several children $c$,
+\begin{equation}\label{eq:ch04-adjoint}
+  \bar v = \sum_{c\,\in\,\text{children}(v)} \bar c\,\frac{\partial c}{\partial v}.
+\end{equation}
+An engine doesn't evaluate this sum all at once. Each child, when its turn
+comes, adds its own term into $\bar v$. That is what ``$\mathrel{+}=$'' does,
+and it is why every gradient must start at zero.
+
+% ------------------------------------------------------------
+\section{Building the engine}\label{sec:ch04-engine}
+
+We now have the whole design: a value that remembers how it was made, a
+dictionary of local rules, and a sweep in reverse order. Let's write it. The
+code below is complete; put the listings of this section one after another in
+a file and they run.\sidenote{The engine follows the design of Andrej
+Karpathy's teaching library \emph{micrograd}, which popularised the idea that
+a working reverse-mode engine fits on a page. Ours differs in details.}
+
+\subsection{A number with a memory}
+
+The basic object is a \texttt{Value}: a wrapper around one floating-point
+number that also records where the number came from.
+
+\begin{lstlisting}
+import math
+
+class Value:
+    """A scalar that remembers how it was computed."""
+    def __init__(self, data, parents=(), op=''):
+        self.data = data          # the number itself
+        self.grad = 0.0           # dL/d(this node)
+        self._parents = parents   # its inputs
+        self._op = op             # op that made it
+        self._backward = lambda: None  # pushes grad back
+
+    def __repr__(self):
+        d, g = self.data, self.grad
+        return f"Value({d:.4g}, grad={g:.4g})"
+\end{lstlisting}
+
+The four attributes are the boxes of Figure~\ref{fig:ch04-neuron}, plus the
+arrows. \texttt{data} is the forward value. \texttt{grad} will hold
+$\partial\mathcal{L}/\partial(\text{this value})$; it starts at zero, as the
+``$\mathrel{+}=$'' rule demands. \texttt{\_parents} records the arrows into
+the node, so that the graph can be walked later. And \texttt{\_backward} is a
+small function, filled in by whichever operation creates the node, that knows
+how to pass this node's gradient back to its parents. A value we create
+directly, such as a weight, has no parents and a \texttt{\_backward} that does
+nothing.
+
+\subsection{Teaching it arithmetic}
+
+Python lets a class define what \texttt{+}, \texttt{*} and \texttt{**} mean
+for its objects, through specially named methods. Each of ours does two
+things: compute the result \emph{now}, and leave behind instructions for the
+backward pass \emph{later}.
+
+\begin{lstlisting}
+    def __add__(self, other):
+        if not isinstance(other, Value):
+            other = Value(other)       # e.g. v + 2
+        out = Value(self.data + other.data,
+                    (self, other), '+')
+        def _backward():           # local derivs: 1, 1
+            self.grad += out.grad
+            other.grad += out.grad
+        out._backward = _backward
+        return out
+
+    def __mul__(self, other):
+        if not isinstance(other, Value):
+            other = Value(other)       # e.g. v * 2
+        out = Value(self.data * other.data,
+                    (self, other), '*')
+        def _backward():    # local derivs: other, self
+            self.grad += other.data * out.grad
+            other.grad += self.data * out.grad
+        out._backward = _backward
+        return out
+
+    def __pow__(self, k):      # k: a plain number
+        out = Value(self.data ** k, (self,), f'**{k}')
+        def _backward():
+            self.grad += k * self.data**(k-1) * out.grad
+        out._backward = _backward
+        return out
+\end{lstlisting}
+
+Read \texttt{\_\_mul\_\_} slowly, because every other operation has the same
+shape. The first line lets us write \texttt{v * 2} by wrapping a plain
+number as a \texttt{Value}. The second computes the product and records both
+factors as parents. Then comes the clever part: we define a function
+\texttt{\_backward} \emph{inside} \texttt{\_\_mul\_\_}, attach it to the
+output, and return. The function is not run now. It runs during the backward
+pass, after \texttt{out.grad} has been filled in, and it then adds
+$v\,\bar z$ to $\bar u$ and $u\,\bar z$ to $\bar v$, exactly the
+multiplication row of our table.
+
+How can that inner function still refer to \texttt{self}, \texttt{other} and
+\texttt{out} long after \texttt{\_\_mul\_\_} has returned? Because Python
+functions defined inside other functions are \emph{closures}: they keep
+access to the variables that were in scope where they were defined.
+Figure~\ref{fig:ch04-closure} draws what one multiplication leaves in memory.
+Each node carries a tiny, personalised backward program, and the graph of
+nodes is held together by the parent pointers.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  obj/.style={draw=accent!70, fill=accent!5, thick, rounded corners=2pt,
+    font=\scriptsize\ttfamily, align=left, inner sep=3pt, text width=23mm},
+  clo/.style={draw=lmcoral!80, fill=lmcoral!6, thick, rounded corners=2pt,
+    font=\scriptsize\ttfamily, align=left, inner sep=4pt},
+  ptr/.style={-{Stealth[length=1.8mm]}, thick, accent!70},
+  cptr/.style={-{Stealth[length=1.6mm]}, lmcoral!80, dashed}]
+  \node[obj] (a) at (0, 1.3) {\textbf{a}\\ data = 3.0\\ grad = 0.0\\ \_parents = ()};
+  \node[obj] (b) at (0,-1.3) {\textbf{b}\\ data = -2.0\\ grad = 0.0\\ \_parents = ()};
+  \node[obj, text width=26mm] (c) at (3.9, 0) {\textbf{c = a * b}\\ data = -6.0\\ grad = 0.0\\ \_parents = (a, b)\\ \_backward = \textrm{\textcolor{lmcoral!85!black}{$\to$}}};
+  \node[clo] (f) at (8.35, 0) {def \_backward():\\ \ \ self.grad \ += other.data * out.grad\\ \ \ other.grad += self.data \ * out.grad\\[3pt] \textrm{\footnotesize\itshape remembers: self = a, other = b, out = c}};
+  \draw[ptr] ($(c.west)+(0,0.05)$) to[out=180, in=0] (a.east);
+  \draw[ptr] ($(c.west)+(0,-0.05)$) to[out=180, in=0] (b.east);
+  \draw[cptr] (c.east) -- (f.west);
+  \node[font=\scriptsize\ttfamily, text=accent!70!black] at (1.95, 1.4) {\_parents};
+\end{tikzpicture}
+\caption{What the line \texttt{c = a * b} leaves behind. The new node
+\texttt{c} stores its value and pointers to its parents, and carries a
+closure: a small function that remembers \texttt{a}, \texttt{b} and
+\texttt{c} and, when called during the backward pass, adds
+$b\,\bar c$ to $\bar a$ and $a\,\bar c$ to $\bar b$. Notice that nothing about
+derivatives is computed yet; the forward pass only \emph{records}.}
+\label{fig:ch04-closure}
+\end{figure}
+
+\subsection{Smooth functions, and a few for free}
+
+The nonlinear functions follow the same template, each with its own row of
+the table. Notice that \texttt{exp} and \texttt{tanh} express their
+derivative through their own \emph{output} (\texttt{out.data} and
+\texttt{t}), which the forward pass has already computed; reusing it saves
+recomputing an exponential.
+
+\begin{lstlisting}
+    def exp(self):
+        out = Value(math.exp(self.data), (self,), 'exp')
+        def _backward():                 # (e^u)' = e^u
+            self.grad += out.data * out.grad
+        out._backward = _backward
+        return out
+
+    def log(self):
+        out = Value(math.log(self.data), (self,), 'log')
+        def _backward():                 # (ln u)' = 1/u
+            self.grad += out.grad / self.data
+        out._backward = _backward
+        return out
+
+    def tanh(self):
+        t = math.tanh(self.data)
+        out = Value(t, (self,), 'tanh')
+        def _backward():           # tanh' = 1 - tanh^2
+            self.grad += (1 - t**2) * out.grad
+        out._backward = _backward
+        return out
+\end{lstlisting}
+
+\begin{lstlisting}
+    def relu(self):
+        out = Value(max(self.data, 0.0), (self,), 'relu')
+        def _backward():               # slope is 1 or 0
+            self.grad += (self.data > 0) * out.grad
+        out._backward = _backward
+        return out
+\end{lstlisting}
+
+Now something delightful. Subtraction, negation and division need no rules
+of their own, because they can be \emph{written} in terms of operations we
+already have: $-u = u\times(-1)$, $u - v = u + (-v)$, and
+$u/v = u\times v^{-1}$. If we define them that way, the engine differentiates
+them correctly without being told anything new, because it differentiates the
+pieces. The \texttt{r}-versions handle a plain number on the left, as in
+\texttt{1 - v} or \texttt{2 * v}.
+
+\begin{lstlisting}
+    def __neg__(self):         return self * -1
+    def __sub__(self, o):      return self + (-o)
+    def __truediv__(self, o):  return self * o**-1
+    def __radd__(self, o):     return self + o     # 2+v
+    def __rmul__(self, o):     return self * o     # 2*v
+    def __rsub__(self, o):     return (-self) + o  # 2-v
+    def __rtruediv__(self, o): return self**-1 * o # 2/v
+\end{lstlisting}
+
+The same trick scales up. A sigmoid is $1/(1 + e^{-a})$, so with these
+operations we can write \texttt{sigmoid = lambda a: 1 / (1 + (-a).exp())} and
+get its gradient for free. A dedicated rule would be faster (one node instead
+of five) but not more correct. Real libraries make exactly this trade-off,
+providing hand-written rules for common operations and letting everything
+else be composed.
+
+\subsection{The backward pass}\label{sec:ch04-backward}
+
+Every node now knows how to pass its gradient to its parents. What remains is
+to call those \texttt{\_backward} functions in the right order, and the right
+order matters. A node may only pass its gradient on once that gradient is
+\emph{complete}, that is, once every child that uses the node has added its
+contribution. So the children must all be processed first.
+
+An ordering of the nodes in which every node comes after all of its parents
+is called a \emph{topological order}. If we list the nodes in topological
+order and then walk the list \emph{backwards}, every node is reached after all
+of its children, which is exactly what we need. Here is the code; it is the
+heart of the engine.
+
+\begin{lstlisting}
+    def backward(self):
+        # 1. Order the nodes: each after all its parents.
+        order, visited = [], set()
+        def visit(v):
+            if v not in visited:
+                visited.add(v)
+                for p in v._parents:
+                    visit(p)
+                order.append(v)   # after all its parents
+        visit(self)
+        # 2. Seed dL/dL = 1, then sweep from the end.
+        self.grad = 1.0
+        for v in reversed(order):
+            v._backward()
+\end{lstlisting}
+
+Step 1 is a depth-first search from the output. The function \texttt{visit}
+first visits all of a node's parents, and their parents, and so on, and only
+then appends the node itself. So by the time a node is appended, all of its
+parents are already in the list: a topological order.\sidenote{Why can't a
+parent be ``visited but not yet appended'' when we reach it? Only nodes on
+the current chain of recursive calls are in that state, and reaching one of
+them again would mean a value depends on itself. Computations never do: a
+computational graph has no cycles.} The \texttt{visited} set makes sure each
+node is listed once, however many routes lead to it. Step 2 seeds the output
+with $\partial\mathcal{L}/\partial\mathcal{L} = 1$ and calls each node's
+backward function from the last node computed to the first.
+
+Why go to the trouble of sorting? Wouldn't it be simpler to start at the loss,
+call its \texttt{\_backward}, and then just recurse into each parent? This is
+the question everybody asks, and the answer is the reason
+Figure~\ref{fig:ch04-topo} exists.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  nd/.style={circle, draw=accent!70, fill=accent!6, thick, minimum size=8.5mm,
+    inner sep=0pt, font=\small},
+  lf/.style={nd, draw=black!45, fill=black!3},
+  arr/.style={-{Stealth[length=1.8mm]}, thick, accent!60},
+  num/.style={circle, fill=lmgold!85!black, text=white, font=\scriptsize\bfseries,
+    inner sep=0.6pt, minimum size=3.6mm},
+  ev/.style={font=\footnotesize, anchor=west, inner sep=1.5pt},
+  ttl/.style={font=\small\bfseries, text=black!70, anchor=west}]
+  % graph
+  \node[lf] (x) at (0, 0.9) {$x$};
+  \node[lf] (y) at (0,-0.9) {$y$};
+  \node[nd] (u) at (1.6,-0.9) {$u$};
+  \node[nd] (v) at (2.9, 0.9) {$v$};
+  \node[nd] (L) at (4.3, 0) {$\mathcal{L}$};
+  \draw[arr] (x) -- (u); \draw[arr] (y) -- (u);
+  \draw[arr] (x) -- (v); \draw[arr] (u) -- (v);
+  \draw[arr] (v) -- (L); \draw[arr] (u) -- (L);
+  \node[font=\scriptsize, text=black!60, below=0.5mm of u] {$u = xy$};
+  \node[font=\scriptsize, text=black!60, above=0.5mm of v] {$v = u + x$};
+  \node[font=\scriptsize, text=black!60, right=0.8mm of L] {$\mathcal{L} = vu$};
+  \foreach \n/\k in {x/1, y/2, u/3, v/4, L/5} \node[num] at ($(\n)+(-0.38,0.38)$) {\k};
+  \node[font=\scriptsize, text=lmgold!50!black, align=center] at (2.15,-2.0)
+     {gold: topological order ($x{=}2$, $y{=}3$)};
+  % correct sweep
+  \begin{scope}[shift={(5.2,1.55)}]
+    \node[ttl, text=accent!80!black] at (0,0) {reverse topological order};
+    \node[ev] at (0,-0.5) {$\mathcal{L}$: \ $\bar v \mathrel{+}= u = 6$, \ $\bar u \mathrel{+}= v = 8$};
+    \node[ev] at (0,-0.95) {$v$: \ $\bar u \mathrel{+}= \bar v = 6$, \ $\bar x \mathrel{+}= \bar v = 6$};
+    \node[ev, text=black!60] at (0,-1.4) {\phantom{$v$:} \ now $\bar u = 14$ is complete};
+    \node[ev] at (0,-1.85) {$u$: \ $\bar x \mathrel{+}= 14y$, \ $\bar y \mathrel{+}= 14x$};
+    \node[ev, text=accent!80!black] at (0,-2.35) {result: $\bar x = 48$, \ $\bar y = 28$ \ \checkmark};
+  \end{scope}
+  % naive
+  \begin{scope}[shift={(11.2,1.55)}]
+    \node[ttl, text=lmcoral!85!black] at (0,0) {naive recursion};
+    \node[ev] at (0,-0.5) {$\mathcal{L}$: \ $\bar v \mathrel{+}= 6$, \ $\bar u \mathrel{+}= 8$};
+    \node[ev] at (0,-0.95) {$v$: \ $\bar u \mathrel{+}= 6$, \ $\bar x \mathrel{+}= 6$};
+    \node[ev] at (0,-1.4) {$\hookrightarrow u$: \ $\bar x \mathrel{+}= 42$, \ $\bar y \mathrel{+}= 28$};
+    \node[ev] at (0,-1.85) {$u$ \textbf{again}: \ $\bar x \mathrel{+}= 42$, \ $\bar y \mathrel{+}= 28$};
+    \node[ev, text=lmcoral!85!black] at (0,-2.35) {result: $\bar x = 90$, \ $\bar y = 56$ \ (wrong)};
+  \end{scope}
+\end{tikzpicture}
+\caption{Why the backward pass sorts the graph first. The node $u$ is used
+twice, by $v$ and by $\mathcal{L}$. In reverse topological order (middle),
+$u$ fires once, after both of its children have added their contributions, so
+its gradient $\bar u = 14$ is complete when it is passed on. Naive recursion
+(right) calls $u$'s backward function once for every route that reaches it,
+here twice, and sends its gradient on twice. Notice that the error is not
+small: the gradient of $x$ comes out almost doubled.}
+\label{fig:ch04-topo}
+\end{widefigure}
+
+\begin{whybox}{Why can't \texttt{backward()} just recurse from the loss, calling each parent's \texttt{\_backward} as it goes?}
+Because a node with several children would be processed once per route that
+reaches it. Take $x = 2$, $y = 3$ and
+\[
+  u = xy, \qquad v = u + x, \qquad \mathcal{L} = v\,u ,
+\]
+so that $u = 6$, $v = 8$ and $\mathcal{L} = 48$. The correct gradients come
+from the chain rule with routes: $\mathcal{L}$ depends on $u$ directly and
+through $v$, so
+$\bar u = v + u\cdot\partial v/\partial u = 8 + 6 = 14$; then
+$\bar x = \bar v\cdot 1 + \bar u\cdot y = 6 + 42 = 48$ and
+$\bar y = \bar u\cdot x = 28$.
+
+Naive recursion starts at $\mathcal{L}$, which adds $6$ to $\bar v$ and $8$
+to $\bar u$, then recurses into $v$. That adds $6$ more to $\bar u$ (now
+$14$) and recurses into $u$, which sends $14y = 42$ to $\bar x$ and
+$14x = 28$ to $\bar y$. So far so good. But then the recursion unwinds back to
+$\mathcal{L}$, whose second parent is $u$, and calls $u$'s backward
+\emph{again}, sending another $42$ and $28$. Final answer: $\bar x = 90$,
+$\bar y = 56$, both wrong. (Visit the parents in the other order and you get
+a different wrong answer, $72$ and $44$, because then $u$ fires once too
+early, with an incomplete $\bar u = 8$.) Since every \texttt{\_backward}
+\emph{adds}, firing a node twice double-counts everything upstream of it.
+
+There's a second problem: speed. In a graph where the number of routes grows
+exponentially with depth, the naive recursion does exponential work
+(Exercise~\ref{exr:ch04-diamonds} counts it), while the sorted sweep calls each
+node's backward function exactly once. Sorting is what turns ``sum over all
+paths'' into ``visit each node once''.
+\end{whybox}
+
+\subsection{Does it work?}
+
+Let's test the engine on the chain of three weights that we worked by hand
+in Chapter~\ref{ch:03}: input $x = 1$, target $y = 1$, two sigmoid units, and
+weights $w_1 = 0.5$, $w_2 = -1$, $w_3 = 2$.
+
+\begin{lstlisting}
+def sigmoid(a):
+    return 1 / (1 + (-a).exp())  # from primitives
+
+x, y = 1.0, 1.0
+w1, w2, w3 = Value(0.5), Value(-1.0), Value(2.0)
+h1 = sigmoid(w1 * x)
+h2 = sigmoid(w2 * h1)
+loss = 0.5 * (w3 * h2 - y) ** 2
+loss.backward()
+print(w1.grad, w2.grad, w3.grad)
+# 0.03221...  -0.08532...  -0.10531...
+\end{lstlisting}
+
+Out come $0.0322$, $-0.0853$ and $-0.1053$: the numbers Chapter~\ref{ch:03}
+got by hand, to every digit it kept. Notice what we did \emph{not} do. We
+never told the engine the derivative of the sigmoid, never wrote $\delta$s,
+never thought about which layer comes first. We wrote the forward
+computation, in ordinary-looking code, and asked for the gradient.
+
+\begin{example}{The reverse sweep, by the engine's rules}{ch04-neuron}
+Let's follow the engine through the neuron of Figure~\ref{fig:ch04-neuron},
+written as \texttt{L = ((w*x + b).tanh() - 1.0)**2}. The forward pass creates
+the nodes in the order $w, x, p{=}w x, b, a{=}p{+}b, h{=}\tanh a$, then
+$-1.0$ wrapped as a constant node, $d{=}h + (-1)$, and finally
+$\mathcal{L} = d^2$. Depth-first search from $\mathcal{L}$ lists them in that
+same order, which is topological. The sweep runs it backwards:
+
+\smallskip
+\begin{tabular}{@{}lll@{}}
+node fired & rule applied & gradients after it fires\\
+\midrule
+$\mathcal{L} = d^2$ & $\bar d \mathrel{+}= 2d\,\bar{\mathcal{L}}$ & $\bar d = -0.4768$\\
+$d = h + c$ & $\bar h \mathrel{+}= \bar d$, \ $\bar c \mathrel{+}= \bar d$ & $\bar h = -0.4768$\\
+$h = \tanh a$ & $\bar a \mathrel{+}= (1-h^2)\,\bar h$ & $\bar a = -0.2002$\\
+$a = p + b$ & $\bar p \mathrel{+}= \bar a$, \ $\bar b \mathrel{+}= \bar a$ & $\bar p = \bar b = -0.2002$\\
+$p = w x$ & $\bar w \mathrel{+}= x\,\bar p$, \ $\bar x \mathrel{+}= w\,\bar p$ & $\bar w = -0.3004$, $\bar x = -0.1602$\\
+\end{tabular}
+\smallskip
+
+\noindent The leaves $w$, $x$, $b$ and the constant $c = -1$ have do-nothing
+backward functions. The answers match the hand computation of
+Section~\ref{sec:ch04-graph}, and a gradient check confirms them:
+$(\mathcal{L}(w + 10^{-5}) - \mathcal{L}(w - 10^{-5}))/(2\times 10^{-5}) =
+-0.3004$. Notice the constant node also received a gradient,
+$\bar c = -0.4768$, which nobody will ever read. Real engines skip such
+wasted work by marking which values need gradients at all; PyTorch's
+\texttt{requires\_grad} flag (Section~\ref{sec:ch04-pytorch}) does exactly this.
+\end{example}
+
+% ------------------------------------------------------------
+\section{A neural-network library in thirty lines}\label{sec:ch04-nn}
+
+With the engine in place, a neural network is just a convenient way of
+organising a lot of \texttt{Value}s. A neuron holds a weight per input and a
+bias; a layer is a list of neurons; a multilayer perceptron is a list of
+layers. None of them contains a single line about gradients.
+
+\begin{lstlisting}
+import random
+
+class Neuron:
+    def __init__(self, n_in, act=True):
+        std = n_in ** -0.5
+        self.w = [Value(random.gauss(0, std))
+                  for _ in range(n_in)]
+        self.b = Value(0.0)
+        self.act = act                  # apply tanh?
+    def __call__(self, x):      # x: numbers or Values
+        a = sum((wi * xi for wi, xi in zip(self.w, x)),
+                self.b)
+        return a.tanh() if self.act else a
+    def parameters(self):
+        return self.w + [self.b]
+
+class Layer:
+    def __init__(self, n_in, n_out, act=True):
+        self.neurons = [Neuron(n_in, act)
+                        for _ in range(n_out)]
+    def __call__(self, x):
+        return [n(x) for n in self.neurons]
+    def parameters(self):
+        return [p for n in self.neurons
+                for p in n.parameters()]
+\end{lstlisting}
+
+\begin{lstlisting}
+class MLP:
+    def __init__(self, sizes):        # e.g. [2, 8, 8, 1]
+        n = len(sizes) - 1    # no tanh on the last layer
+        self.layers = [Layer(sizes[i], sizes[i + 1],
+                             act=i < n - 1)
+                       for i in range(n)]
+    def __call__(self, x):
+        for layer in self.layers:
+            x = layer(x)
+        return x
+    def parameters(self):
+        return [p for l in self.layers
+                for p in l.parameters()]
+\end{lstlisting}
+
+The line \texttt{sum(\ldots, self.b)} starts from the bias and adds each
+$w_i x_i$, building the pre-activation $a = \vect{w}\T\vect{x} + b$ one node
+at a time. The weights start as small random numbers with standard deviation
+$1/\sqrt{n_\text{in}}$, a choice Chapter~\ref{ch:05} will justify.
+
+Now train it. Our task is the two-moons problem: 80 points in the plane, in
+two interlocking crescents, labelled $y \in \{0, 1\}$. The network
+$2\to8\to8\to1$ outputs one number $s$, a \emph{logit}, and the predicted
+probability of class 1 is $\sigma(s)$. The cross-entropy loss of
+\seevol{4}{Chapter 4} then simplifies nicely. Using
+$\ln\sigma(s) = -\ln(1 + e^{-s})$, $\ln(1-\sigma(s)) = -\ln(1+e^{s})$ and
+$\ln(1+e^{-s}) = \ln(1+e^{s}) - s$,
+\begin{align}
+  \ell(s, y) &= -y\ln\sigma(s) - (1-y)\ln\big(1-\sigma(s)\big) \notag\\
+  &= y\big(\ln(1+e^{s}) - s\big) + (1-y)\ln(1+e^{s}) \notag\\
+  &= \ln(1 + e^{s}) - y\,s , \label{eq:ch04-bce}
+\end{align}
+which uses only operations our engine knows.\sidenote{For very large logits
+$e^{s}$ overflows; production code uses a rearranged, stable form. Our logits
+stay small, so the simple form is fine here.} The training loop is the
+gradient descent of \seevol{2}{Chapter 5}, written out:
+
+\begin{lstlisting}
+model = MLP([2, 8, 8, 1])
+params = model.parameters()          # 105 Values
+for step in range(250):
+    loss = 0
+    for x, y in zip(X, Y):     # 80 points; y is 0 or 1
+        s = model(x)[0]                    # the logit
+        loss = loss + (1 + s.exp()).log() - y * s
+    loss = loss * (1 / len(X))      # mean cross-entropy
+    for p in params:
+        p.grad = 0.0          # forget the previous step
+    loss.backward()
+    for p in params:
+        p.data -= 0.3 * p.grad    # gradient-descent step
+\end{lstlisting}
+
+Figure~\ref{fig:ch04-moons} shows what happens. The initial random network
+draws a nearly straight boundary; within a couple of hundred steps the
+boundary has bent around the crescents and nearly every point is classified
+correctly. Every one of those gradients was computed by the hundred lines
+above, building and sweeping a graph of tens of thousands of \texttt{Value}
+nodes per step.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_moons.pdf}
+  \caption{A network trained by our own engine. A $2\to8\to8\to1$ tanh
+  network learns to separate a synthetic two-moons dataset (80 points) by
+  full-batch gradient descent with learning rate $0.3$, every gradient
+  computed by the scalar \texttt{Value} engine. Left: the decision regions
+  and the boundary $\sigma(s) = 0.5$ at four moments. Right: the
+  cross-entropy loss. The gold band is the same run repeated with the tensor
+  engine of Section~\ref{sec:ch04-tensors}, starting from the same weights;
+  the two loss curves agree to about $10^{-15}$, the level of floating-point
+  rounding, while the tensor engine took several hundred times less time per
+  step.}
+  \label{fig:ch04-moons}
+\end{widefigure}
+
+\begin{pitfall}
+Forgetting \texttt{p.grad = 0.0} before \texttt{loss.backward()}. Every
+backward function \emph{adds} into \texttt{.grad}, so without the reset each
+step's gradient is piled on top of all the previous ones. Nothing crashes:
+the loss just behaves strangely, usually lurching about or diverging, because
+the ``gradient'' has become a running sum of stale gradients. It is tempting
+to blame the learning rate. The fix is one line, and PyTorch users know it as
+\texttt{optimizer.zero\_grad()}.
+\end{pitfall}
+
+That accumulation isn't a design flaw to be worked around; it's the
+``$\mathrel{+}=$'' rule doing its job across calls instead of within one.
+Occasionally it is even exactly what you want: if a batch is too big to fit
+in memory, you can run backward on several small pieces in turn and let the
+gradients add up before taking one step. This is called \emph{gradient
+accumulation}.
+
+% ------------------------------------------------------------
+\section{From scalars to tensors}\label{sec:ch04-tensors}
+
+\subsection{Why scalars don't scale}
+
+Our engine is correct, but it is painfully slow, and it's worth seeing why.
+Every multiplication of a weight by an input is a separate Python object with
+its own closure. A network with $P$ parameters processing a batch of $B$
+examples builds a graph of roughly $2PB$ nodes every step (each weight
+contributes one multiplication and one addition per example), and Python
+touches every one of them twice. Figure~\ref{fig:ch04-scaling} measures it:
+the graph size and the time grow in proportion to the number of parameters.
+At four thousand parameters, tiny by modern standards, one gradient takes the
+scalar engine about a quarter of a second for a batch of 32. A large
+language model has tens of millions of times more parameters.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch04_scaling.pdf}
+  \caption{Scalar and tensor engines, measured. For $2\to w\to w\to1$ tanh
+  networks ($w = 2,\dots,64$) on a batch of 32 examples: (a) the number of
+  nodes in the computational graph; (b) the time for one gradient (forward
+  plus backward) on one CPU core. Notice that the scalar engine's graph, and
+  its time, grow in proportion to the parameter count, while the tensor
+  engine's graph has the same 25 nodes at every width, and its time barely
+  moves because NumPy does the arithmetic in compiled code. Absolute times
+  depend on the machine; the slopes don't.}
+  \label{fig:ch04-scaling}
+\end{figure}
+
+The cure is to change what a node \emph{is}. Instead of one number, let a
+node hold a whole array: a weight matrix, a batch of activations. Then
+``multiply every input by every weight and add them up'' is a single node, a
+matrix product, carried out by NumPy (or, on a GPU, by a library such as
+cuBLAS) in fast compiled code. The graph of a whole network shrinks from
+hundreds of thousands of nodes to a couple of dozen, as
+Figure~\ref{fig:ch04-scalar-tensor} shows.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  sn/.style={circle, fill=accent!55, inner sep=0pt, minimum size=1.5mm},
+  tn/.style={draw=accent!70, fill=accent!6, thick, rounded corners=2pt,
+    font=\scriptsize, inner sep=2.5pt, minimum height=5.5mm},
+  tarr/.style={-{Stealth[length=1.5mm]}, thick, accent!60}]
+  % scalar hairball: a 3-4-1 network on one example, drawn as its graph
+  \begin{scope}
+    \node[font=\small\bfseries, text=black!70, anchor=west] at (-0.2, 2.4) {scalar engine: one node per number};
+    \foreach \i in {1,2,3} \node[sn, fill=black!35] (in\i) at (0, {1.4-0.7*\i}) {};
+    \foreach \j in {1,...,4} {
+      \foreach \i in {1,2,3} {
+        \node[sn] (m\j\i) at (1.0, {1.85-0.25*\i-0.95*(\j-1)}) {};
+        \draw[black!25, line width=0.3pt] (in\i) -- (m\j\i);
+      }
+      \node[sn] (s\j) at (1.9, {1.35-0.95*(\j-1)}) {};
+      \foreach \i in {1,2,3} \draw[black!25, line width=0.3pt] (m\j\i) -- (s\j);
+      \node[sn] (t\j) at (2.6, {1.35-0.95*(\j-1)}) {};
+      \draw[black!25, line width=0.3pt] (s\j) -- (t\j);
+      \node[sn] (o\j) at (3.4, {1.35-0.95*(\j-1)}) {};
+      \draw[black!25, line width=0.3pt] (t\j) -- (o\j);
+    }
+    \node[sn] (os) at (4.2, -0.1) {};
+    \foreach \j in {1,...,4} \draw[black!25, line width=0.3pt] (o\j) -- (os);
+    \node[sn, fill=lmcoral] (ls) at (4.9, -0.1) {};
+    \draw[black!25, line width=0.3pt] (os) -- (ls);
+    \node[font=\scriptsize, text=black!60, align=center] at (2.4,-2.75)
+      {a $3\to4\to1$ network, \emph{one} example:\\ about 30 nodes (weights and biases not drawn);\\ multiply by the batch size, and grow with $P$};
+  \end{scope}
+  % tensor chain
+  \begin{scope}[shift={(8.6,0)}]
+    \node[font=\small\bfseries, text=black!70, anchor=west] at (-0.2, 2.4) {tensor engine: one node per array};
+    \node[tn, draw=black!40, fill=black!3] (X) at (0, 0.9) {$\mat{X}$ $(B{\times}3)$};
+    \node[tn] (mm1) at (1.8, 0.9) {$@\,\mat{W}_1$};
+    \node[tn] (ad1) at (3.3, 0.9) {$+\,\vect{b}_1$};
+    \node[tn] (th) at (4.7, 0.9) {tanh};
+    \node[tn] (mm2) at (1.8, -0.5) {$@\,\mat{W}_2$};
+    \node[tn] (ad2) at (3.3, -0.5) {$+\,\vect{b}_2$};
+    \node[tn, draw=lmcoral, fill=lmcoral!8] (lo) at (4.7, -0.5) {loss};
+    \draw[tarr] (X) -- (mm1); \draw[tarr] (mm1) -- (ad1); \draw[tarr] (ad1) -- (th);
+    \draw[tarr] (th.south) to[out=-90, in=90] ($(mm2.north)+(0.3,0)$);
+    \draw[tarr] (mm2) -- (ad2); \draw[tarr] (ad2) -- (lo);
+    \node[font=\scriptsize, text=black!60, align=center] at (2.4,-2.75)
+      {the same network, the \emph{whole batch}:\\ a handful of nodes, whatever $B$ and the layer widths;\\ each node does its arithmetic in compiled code};
+  \end{scope}
+\end{tikzpicture}
+\caption{The same network as two different graphs. Left: the scalar engine
+creates a node for every multiplication, sum and activation of every
+example (shown for a single example and a tiny network). Right: the tensor
+engine creates one node per array operation for the entire batch. Notice that
+the right-hand graph is just the network's forward pass written in matrix
+form, $\tanh(\mat{X}\mat{W}_1 + \vect{b}_1)\mat{W}_2 + \vect{b}_2$, as in
+Chapter~\ref{ch:02}.}
+\label{fig:ch04-scalar-tensor}
+\end{widefigure}
+
+\subsection{The contract: vector--Jacobian products}
+
+Each array operation now needs a backward rule, and here we must be careful.
+If $\mat{Y} = f(\mat{X})$ maps an array with $n$ entries to one with $m$
+entries, its derivative is an $m\times n$ Jacobian matrix. For a tanh applied
+to a batch of activations of shape $1000\times1000$, that's $10^6$ inputs,
+$10^6$ outputs and a Jacobian with $10^{12}$ entries: eight terabytes in
+float64, for one activation function.
+
+Fortunately the engine never needs the Jacobian. Recall from
+\seevol{2}{Chapter 3} what reverse mode actually computes: a
+\emph{vector--Jacobian product} (VJP). Each node receives the gradient of
+the loss with respect to its output, $\bar{\mat{Y}}$, an array of the same
+shape as $\mat{Y}$, and must return the gradient with respect to its input,
+\begin{equation}\label{eq:ch04-vjp}
+  \bar X_i = \sum_j \bar Y_j\,\frac{\partial Y_j}{\partial X_i},
+\end{equation}
+an array of the same shape as $\mat{X}$ (the indices $i$ and $j$ run over all
+entries, however the arrays are shaped). This is the fan-out rule
+\eqref{eq:ch04-adjoint} again: entry $X_i$ influences the loss through every
+output entry $Y_j$ that depends on it. The point is that we can usually
+compute the sum directly, exploiting the structure of $f$, at roughly the
+cost of computing $f$ itself.
+
+Figure~\ref{fig:ch04-jacobians} shows the structure for four everyday
+operations. For elementwise tanh, $Y_j$ depends only on $X_j$, so the
+Jacobian is diagonal and the sum in \eqref{eq:ch04-vjp} has one term:
+$\bar{\mat{X}} = \bar{\mat{Y}}\odot(1 - \mat{Y}^2)$, where $\odot$ means
+multiplying entry by entry. That's $10^6$ multiplications instead of a
+terabyte-sized matrix.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_jacobians.pdf}
+  \caption{Jacobians of four everyday operations, drawn as matrices (positive
+  entries coral, negative blue, zeros white), with the vector--Jacobian
+  product an engine computes instead. (a) An elementwise function has a
+  diagonal Jacobian. (b) A matrix product $\mat{Y} = \mat{X}\mat{W}$, with
+  $\mat{X}$ of shape $4\times3$, differentiated with respect to $\mat{W}$
+  ($3\times3$): each output depends on one column of $\mat{W}$, giving a
+  sparse, repeating pattern built from the entries of $\mat{X}$. (c) Softmax
+  is dense, because every output depends on every input through the
+  normalisation, yet its VJP costs only a few operations per entry. (d)
+  Adding a bias vector to every row copies it, so the Jacobian is a stack of
+  identity matrices and the VJP sums over the rows. Notice how much of each
+  matrix is zero or repetitive: the VJP formulas exploit exactly that
+  structure. All four Jacobians were checked against finite differences.}
+  \label{fig:ch04-jacobians}
+\end{widefigure}
+
+\subsection{The matrix product}
+
+The most important rule is the one for $\mat{Y} = \mat{X}\mat{W}$, with
+$\mat{X}\in\R^{N\times D}$ (a batch of $N$ inputs, one per row, as in the
+series' design-matrix convention), $\mat{W}\in\R^{D\times M}$ and so
+$\mat{Y}\in\R^{N\times M}$. You saw versions of it in \seevol{2}{Chapter 3}
+and Chapter~\ref{ch:03}, but it's worth deriving once more in the VJP
+language, because the method works for any operation.
+
+\emph{Strategy:} write one output entry as a sum, ask which outputs a given
+weight touches, and apply \eqref{eq:ch04-vjp}. Each output entry is
+\[
+  Y_{nm} = \sum_{d=1}^{D} X_{nd}\,W_{dm},
+  \qquad\text{so}\qquad
+  \frac{\partial Y_{nm}}{\partial W_{dm'}} =
+  \begin{cases} X_{nd} & \text{if } m' = m,\\ 0 & \text{otherwise.}\end{cases}
+\]
+The weight $W_{dm}$ appears in every row $n$ of column $m$ of $\mat{Y}$, and
+nowhere else. Summing over the outputs it touches,
+\begin{equation}\label{eq:ch04-matmul-W}
+  \bar W_{dm} = \sum_{n=1}^{N} \bar Y_{nm}\,X_{nd} = \big(\mat{X}\T\bar{\mat{Y}}\big)_{dm},
+  \qquad\text{so}\qquad
+  \bar{\mat{W}} = \mat{X}\T\bar{\mat{Y}} .
+\end{equation}
+In the same way $X_{nd}$ appears in every column of row $n$ of $\mat{Y}$, with
+coefficient $W_{dm}$, so
+$\bar X_{nd} = \sum_m \bar Y_{nm}W_{dm} = (\bar{\mat{Y}}\mat{W}\T)_{nd}$:
+\begin{equation}\label{eq:ch04-matmul-X}
+  \bar{\mat{X}} = \bar{\mat{Y}}\,\mat{W}\T .
+\end{equation}
+Shape check: $\mat{X}\T\bar{\mat{Y}}$ is $(D\times N)(N\times M) = D\times
+M$, the shape of $\mat{W}$; and $\bar{\mat{Y}}\mat{W}\T$ is $(N\times
+M)(M\times D) = N\times D$, the shape of $\mat{X}$. A gradient always has the
+shape of the thing it's the gradient of, and that alone is often enough to
+reconstruct the formula: there's only one way to multiply $\mat{X}$ and
+$\bar{\mat{Y}}$, with transposes, to get a $D\times M$ result.
+
+\begin{example}{A matrix-product VJP with numbers}{ch04-matmul}
+Let
+\[
+  \mat{X} = \begin{bmatrix}1&2\\3&-1\end{bmatrix},\quad
+  \mat{W} = \begin{bmatrix}2&0\\1&-1\end{bmatrix},\quad\text{so}\quad
+  \mat{Y} = \mat{X}\mat{W} = \begin{bmatrix}4&-2\\5&1\end{bmatrix},
+\]
+and let the loss be $\mathcal{L} = Y_{11} + 2Y_{22} = 4 + 2 = 6$. Then
+$\bar{\mat{Y}}$ has entries $\bar Y_{11} = 1$, $\bar Y_{22} = 2$ and zeros
+elsewhere (each entry is the coefficient of that $Y$ entry in
+$\mathcal{L}$), and
+\begin{align*}
+  \bar{\mat{W}} &= \mat{X}\T\bar{\mat{Y}}
+  = \begin{bmatrix}1&3\\2&-1\end{bmatrix}\begin{bmatrix}1&0\\0&2\end{bmatrix}
+  = \begin{bmatrix}1&6\\2&-2\end{bmatrix},\\
+  \bar{\mat{X}} &= \bar{\mat{Y}}\mat{W}\T
+  = \begin{bmatrix}1&0\\0&2\end{bmatrix}\begin{bmatrix}2&1\\0&-1\end{bmatrix}
+  = \begin{bmatrix}2&1\\0&-2\end{bmatrix}.
+\end{align*}
+Check two entries directly. Written out,
+$\mathcal{L} = (X_{11}W_{11} + X_{12}W_{21}) + 2(X_{21}W_{12} + X_{22}W_{22})$,
+so $\partial\mathcal{L}/\partial W_{12} = 2X_{21} = 6$ and
+$\partial\mathcal{L}/\partial X_{22} = 2W_{22} = -2$. Both match.
+\end{example}
+
+\subsection{Broadcasting, and why its gradient is a sum}
+
+One more rule completes a working tensor engine. When we write
+$\mat{X}\mat{W} + \vect{b}$ with $\mat{X}\mat{W}$ of shape $N\times M$ and the
+bias $\vect{b}$ of shape $1\times M$, NumPy \emph{broadcasts}: it behaves as
+though $\vect{b}$ were copied into every one of the $N$ rows
+(\seevol{1}{Chapter 8}). The forward pass is effortless. The backward pass
+must undo the copying, and Figure~\ref{fig:ch04-broadcast} shows how.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.55cm, y=0.55cm,
+  cl/.style={draw=accent!60, fill=accent!8, minimum size=5.5mm, inner sep=0pt, font=\scriptsize},
+  bl/.style={draw=lmgold!80!black, fill=lmgold!25, minimum size=5.5mm, inner sep=0pt, font=\scriptsize},
+  gl/.style={draw=lmcoral!70, fill=lmcoral!12, minimum size=5.5mm, inner sep=0pt, font=\scriptsize},
+  arr/.style={-{Stealth[length=1.8mm]}, thick, black!50}]
+  \node[font=\small\bfseries, text=black!70, anchor=west] at (-0.6, 3.0) {forward: copy $\vect{b}$ into every row};
+  \foreach \c/\v in {0/1, 1/-2, 2/0.5} \node[bl] at (\c, 0) {$\v$};
+  \node[font=\footnotesize] at (1, -1.0) {$\vect{b}$ \ $(1\times3)$};
+  \draw[arr] (3.0, 0) -- (4.4, 0);
+  \foreach \c/\v in {0/1, 1/-2, 2/0.5} \node[bl] at (5+\c, 1.5) {$\v$};
+  \foreach \r in {1,2,3} \foreach \c/\v in {0/1, 1/-2, 2/0.5}
+     \node[bl, opacity=0.5] at (5+\c, {1.5-\r}) {$\v$};
+  \node[font=\footnotesize] at (6, -3.1) {as if $N\times3$};
+  % backward
+  \begin{scope}[shift={(11.0,0)}]
+    \node[font=\small\bfseries, text=black!70, anchor=west] at (-0.6, 3.0) {backward: add the copies' gradients};
+    \foreach \r/\a/\b/\c in {0/0.1/0.3/-0.2, 1/0.2/-0.1/0.0, 2/-0.4/0.2/0.1, 3/0.3/0.1/0.4}
+       \foreach \cc/\v in {0/\a, 1/\b, 2/\c} \node[gl] at (\cc, {1.5-\r}) {$\v$};
+    \node[font=\footnotesize] at (1, -3.1) {$\bar{\mat{Y}}$ \ $(N\times3)$};
+    \draw[arr] (3.0, 0) -- node[above, font=\scriptsize, text=black!60] {sum} node[below, font=\scriptsize, text=black!60] {down} (4.4, 0);
+    \foreach \cc/\v in {0/0.2, 1/0.5, 2/0.3} \node[gl, draw=lmcoral, very thick] at (5+\cc, 0) {$\v$};
+    \node[font=\footnotesize] at (6, -1.0) {$\bar{\vect{b}}$ \ $(1\times3)$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Broadcasting forward, summing backward. Adding a bias row $\vect{b}$
+to an $N\times3$ matrix behaves as if $\vect{b}$ were copied into each of the
+$N$ rows. Each copy then receives its own gradient from $\bar{\mat{Y}}$, and
+since all the copies are the same variable, their gradients add: each entry
+of $\bar{\vect{b}}$ is a column sum of $\bar{\mat{Y}}$
+(for instance $0.1 + 0.2 - 0.4 + 0.3 = 0.2$). Notice that the gradient
+comes back with exactly the shape of $\vect{b}$.}
+\label{fig:ch04-broadcast}
+\end{figure}
+
+\begin{whybox}{Why does the bias gradient get summed over the batch?}
+Because the bias is one variable used $N$ times, and a variable used several
+times collects the gradients of all its uses: the fan-out rule
+\eqref{eq:ch04-adjoint}, or the collector gate of
+Figure~\ref{fig:ch04-gates}. Concretely, $Y_{nm} = Z_{nm} + b_m$ for every
+row $n$, so $\partial Y_{nm}/\partial b_{m'}$ is $1$ when $m' = m$ and $0$
+otherwise, and the VJP \eqref{eq:ch04-vjp} gives
+\[
+  \bar b_m = \sum_{n=1}^{N}\sum_{m'} \bar Y_{nm'}\,\frac{\partial Y_{nm'}}{\partial b_m}
+  = \sum_{n=1}^{N} \bar Y_{nm} .
+\]
+In words: nudging $b_m$ nudges the $m$-th output of \emph{every} example in
+the batch, so its effect on the loss is the sum of their effects.
+
+The same logic covers every kind of broadcast. A dimension that was
+stretched from size 1 must be summed back down to size 1; a dimension that
+broadcasting added in front must be summed away entirely. That is all the
+little helper \texttt{sum\_to} below does. (Its mirror image also holds:
+the backward of a \emph{sum} over an axis is a broadcast, copying the
+incoming gradient to every entry that was summed.)
+\end{whybox}
+
+\subsection{The tensor engine}
+
+Here is the whole tensor engine. The surprise is how little changes. A
+\texttt{Tensor} is a \texttt{Value} whose \texttt{data} and \texttt{grad} are
+NumPy arrays, and each operation's \texttt{\_backward} computes a VJP instead
+of a scalar product. The \texttt{backward()} method, topological sort and
+all, is inherited from \texttt{Value} \emph{without a single change}: the
+sweep doesn't care what a node holds, only that each node knows its own rule.
+(Its seed \texttt{self.grad = 1.0} is right as long as the loss is a single
+number, which it always is for us.)
+
+First, a module-level helper that implements the rule of the box above:
+summing a gradient back down to the shape of the variable it belongs to.
+
+\begin{lstlisting}
+def sum_to(g, shape):
+    """Sum g over broadcast axes, down to `shape`."""
+    while g.ndim > len(shape):  # axes added in front
+        g = g.sum(axis=0)
+    for i, n in enumerate(shape):  # stretched from 1
+        if n == 1 and g.shape[i] != 1:
+            g = g.sum(axis=i, keepdims=True)
+    return g
+\end{lstlisting}
+
+\noindent Then the class itself, with the matrix product of
+Equations~\eqref{eq:ch04-matmul-W} and \eqref{eq:ch04-matmul-X}:
+
+\begin{lstlisting}
+import numpy as np
+
+class Tensor(Value):          # inherits backward() as is
+    def __init__(self, data, parents=(), op=''):
+        data = np.asarray(data, dtype=float)
+        super().__init__(data, parents, op)
+        self.grad = np.zeros_like(self.data)
+
+    def __matmul__(self, other):           # Y = X @ W
+        out = Tensor(self.data @ other.data,
+                     (self, other), '@')
+        def _backward():
+            # X_bar = Y_bar W^T   and   W_bar = X^T Y_bar
+            self.grad += out.grad @ other.data.T
+            other.grad += self.data.T @ out.grad
+        out._backward = _backward
+        return out
+\end{lstlisting}
+
+\noindent Addition and elementwise multiplication broadcast, so their VJPs
+end with \texttt{sum\_to}:
+
+\begin{lstlisting}
+    def __add__(self, other):
+        if not isinstance(other, Tensor):
+            other = Tensor(other)
+        out = Tensor(self.data + other.data,
+                     (self, other), '+')
+        def _backward():
+            g = out.grad
+            self.grad += sum_to(g, self.data.shape)
+            other.grad += sum_to(g, other.data.shape)
+        out._backward = _backward
+        return out
+
+    def __mul__(self, other):           # elementwise
+        if not isinstance(other, Tensor):
+            other = Tensor(other)
+        out = Tensor(self.data * other.data,
+                     (self, other), '*')
+        def _backward():
+            gs = other.data * out.grad
+            go = self.data * out.grad
+            self.grad += sum_to(gs, self.data.shape)
+            other.grad += sum_to(go, other.data.shape)
+        out._backward = _backward
+        return out
+\end{lstlisting}
+
+The elementwise functions all have the form
+$\bar{\mat{X}} \mathrel{+}= f'(\mat{X})\odot\bar{\mat{Y}}$, so one helper
+serves them all, and the mean spreads its gradient evenly, since each of
+the $n$ entries contributes $1/n$ of the mean:
+
+\begin{lstlisting}
+    def _unary(self, value, slope, op):  # slope() = f'
+        out = Tensor(value, (self,), op)
+        def _backward():
+            self.grad += slope() * out.grad
+        out._backward = _backward
+        return out
+
+    def tanh(self):
+        t = np.tanh(self.data)
+        return self._unary(t, lambda: 1 - t**2, 'tanh')
+    def exp(self):
+        e = np.exp(self.data)
+        return self._unary(e, lambda: e, 'exp')
+    def log(self):
+        x = self.data
+        return self._unary(np.log(x), lambda: 1/x, 'log')
+
+    def mean(self):
+        out = Tensor(self.data.mean(), (self,), 'mean')
+        def _backward():
+            g = out.grad / self.data.size    # 1/n each
+            self.grad += g * np.ones_like(self.data)
+        out._backward = _backward
+        return out
+\end{lstlisting}
+
+Subtraction, negation and the reversed operations are inherited from
+\texttt{Value} too, and work because they are built from \texttt{+} and
+\texttt{*}. With about fifty new lines, the same two-moons network becomes
+\begin{lstlisting}
+H = (Tensor(X) @ W1 + b1).tanh()      # X: (80, 2)
+S = (H @ W2 + b2).tanh() @ W3 + b3    # logits (80, 1)
+loss = ((1 + S.exp()).log() - Tensor(Y) * S).mean()
+loss.backward()           # fills W1.grad, b1.grad, ...
+\end{lstlisting}
+where \texttt{W1} is a $2\times8$ \texttt{Tensor}, \texttt{b1} is $1\times8$,
+and so on. We checked every gradient this engine produces against finite
+differences (they agree to about $10^{-10}$), and the gold band in
+Figure~\ref{fig:ch04-moons} is this engine retracing the scalar engine's
+training run, step for step, several hundred times faster.
+
+\begin{keyidea}
+A tensor autodiff engine is the scalar engine with bigger nodes. Each array
+operation supplies a vector--Jacobian product: given the gradient with
+respect to its output, it returns the gradients with respect to its inputs,
+each with the shape of that input, without ever forming a Jacobian. The
+reverse topological sweep is unchanged.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Inside PyTorch's autograd}\label{sec:ch04-pytorch}
+
+You now understand PyTorch's automatic differentiation, called
+\emph{autograd}, better than many people who use it daily, because at heart
+it is the engine we just built. Let's map the correspondences and then look
+at what industrial strength adds.
+
+\subsection{The same machine, renamed}
+
+Here is a one-layer computation in PyTorch:
+\begin{lstlisting}
+import torch
+x = torch.randn(4, 3)           # data: no gradient
+W = torch.randn(3, 2, requires_grad=True)    # track
+b = torch.zeros(2, requires_grad=True)       # track
+h = torch.tanh(x @ W + b)
+loss = (h ** 2).mean()
+print(loss.grad_fn)
+# <MeanBackward0 object at 0x...>
+print(loss.grad_fn.next_functions)
+# ((<PowBackward0 object at 0x...>, 0),)
+loss.backward()
+print(W.grad.shape, b.grad.shape)
+# torch.Size([3, 2]) torch.Size([2])
+\end{lstlisting}
+
+Every tensor produced by an operation on tracked tensors carries a
+\texttt{grad\_fn}: an object that plays the role of our \texttt{\_backward}
+closure. Its \texttt{next\_functions} are our \texttt{\_parents}, except that
+PyTorch links backward functions to backward functions directly, so the graph
+it keeps is a graph of backward steps (Figure~\ref{fig:ch04-torchgraph}). The
+names tell you which VJP each one computes: \texttt{MmBackward0} is our
+matrix-product rule, \texttt{AddBackward0} includes the summing-down of broadcast axes,
+\texttt{TanhBackward0} multiplies by $1 - h^2$ using the saved output.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  fn/.style={draw=accent!70, fill=accent!6, thick, rounded corners=2pt,
+    font=\scriptsize\ttfamily, inner sep=3pt, minimum height=6mm},
+  acc/.style={fn, draw=lmgreen!70!black, fill=lmgreen!10},
+  non/.style={font=\scriptsize\ttfamily, text=black!45},
+  arr/.style={-{Stealth[length=1.6mm]}, thick, lmcoral!80},
+  sv/.style={font=\scriptsize, text=black!55}]
+  \node[fn, draw=lmcoral, fill=lmcoral!8] (mean) at (0,0) {MeanBackward0};
+  \node[fn] (pow) at (2.75,0) {PowBackward0};
+  \node[fn] (tanh) at (5.4,0) {TanhBackward0};
+  \node[fn] (add) at (8.0,0) {AddBackward0};
+  \node[fn] (mm) at (10.4,0.75) {MmBackward0};
+  \node[acc] (accb) at (10.4,-0.75) {AccumulateGrad};
+  \node[acc] (accW) at (12.9,0.75) {AccumulateGrad};
+  \node[non] (none) at (12.9,1.6) {None};
+  \draw[arr] (mean) -- (pow); \draw[arr] (pow) -- (tanh); \draw[arr] (tanh) -- (add);
+  \draw[arr] (add.east) -- (mm.west); \draw[arr] (add.east) -- (accb.west);
+  \draw[arr] (mm) -- (accW); \draw[arr, black!30, dashed] (mm.north east) -- (none);
+  \node[sv, below=1mm of pow] {saves \texttt{h}};
+  \node[sv, below=1mm of tanh] {saves \texttt{h}};
+  \node[sv, above=1mm of mm, xshift=-4mm] {saves \texttt{x}};
+  \node[sv, right=1mm of accb] {$\to$ \texttt{b.grad}};
+  \node[sv, below=1mm of accW] {$\to$ \texttt{W.grad}};
+  \node[sv, left=1mm of none] {for \texttt{x}:};
+  \node[font=\scriptsize\itshape, text=lmcoral!85!black] at (0,-0.75) {\texttt{loss.grad\_fn}};
+\end{tikzpicture}
+\caption{The graph PyTorch records for
+\texttt{loss = (torch.tanh(x @ W + b) ** 2).mean()}. Each box is a backward
+function (a \texttt{grad\_fn}); arrows follow \texttt{next\_functions}, the
+direction in which gradients flow. The tensors each one saves for its VJP are
+noted beneath it. At the leaves, \texttt{AccumulateGrad} adds the arriving
+gradient into the parameter's \texttt{.grad}, the ``$\mathrel{+}=$'' of our
+engine. Notice the \texttt{None} where \texttt{x} would be: \texttt{x} was
+created without \texttt{requires\_grad}, so no gradient is computed for it at
+all.}
+\label{fig:ch04-torchgraph}
+\end{widefigure}
+
+The rest of the vocabulary maps just as directly.
+\begin{itemize}
+  \item \textbf{Leaves and \texttt{requires\_grad}.} Tensors you create
+  yourself are \emph{leaves}. Only those marked \texttt{requires\_grad=True}
+  are tracked, and operations on untracked tensors record nothing. This fixes
+  the wasted work we noticed in Example~\ref{ex:ch04-neuron}, where our engine
+  dutifully computed a gradient for the constant $-1$.
+  \item \textbf{\texttt{.grad} accumulates.} When the sweep reaches a leaf,
+  the backward function called \texttt{AccumulateGrad} \emph{adds} into the
+  leaf's \texttt{.grad}, exactly as our closures do. That is why every training loop zeroes the gradients first.
+  \item \textbf{The graph is freed after use.} To save memory, PyTorch
+  releases the saved tensors as soon as the backward pass has used them, so
+  calling \texttt{loss.backward()} a second time on the same graph fails with
+  an error that begins ``Trying to backward through the graph a second
+  time''. Pass \texttt{retain\_graph=True} if you really mean it. Our engine
+  keeps everything, which is simpler and wasteful.
+  \item \textbf{Turning recording off.} Inside \texttt{with torch.no\_grad():}
+  no graph is recorded, which is what you want when evaluating a trained
+  model: it saves the memory of all the stored activations. And
+  \texttt{t.detach()} returns the same numbers as \texttt{t} cut off from the
+  graph, a wall gradients can't flow through.
+\end{itemize}
+
+\subsection{Define-by-run: the graph is a recording}
+
+Notice \emph{when} the graph gets built, in our engine and in PyTorch: while
+the forward code runs, one node per operation actually executed. Nothing
+analyses your source code. This style is called \emph{define-by-run}, and its
+consequence is that ordinary Python control flow just works. Consider
+\begin{lstlisting}
+def f(x):                   # x is a Value
+    y = x
+    while y.data < 10:      # a data-dependent loop
+        y = 2 * y
+    return y
+\end{lstlisting}
+For $x = 3$ the loop runs twice ($3\to6\to12$) and records two
+multiplications; for $x = 0.5$ it runs five times ($0.5\to1\to\dots\to16$) and
+records five. Each call builds its own graph (Figure~\ref{fig:ch04-dynamic}),
+and \texttt{backward()} on each gives the right derivative for that input:
+$2^2 = 4$ and $2^5 = 32$. A loop whose length depends on the data, a branch
+taken only for some inputs, a recursion over a tree-shaped sentence parse:
+the recording captures whatever actually happened.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  nd/.style={draw=accent!70, fill=accent!6, thick, rounded corners=2pt,
+    font=\scriptsize, inner sep=2.5pt, minimum width=8mm, minimum height=5.5mm},
+  lf/.style={nd, draw=black!45, fill=black!3},
+  ou/.style={nd, draw=lmcoral, fill=lmcoral!8},
+  arr/.style={-{Stealth[length=1.5mm]}, thick, accent!60}]
+  \node[font=\small, anchor=west, text=black!70] at (-0.6, 0.75) {\texttt{f(Value(3.0))}: two steps recorded};
+  \node[lf] (a0) at (0,0) {$3$};
+  \node[nd] (a1) at (1.6,0) {$6$};
+  \node[ou] (a2) at (3.2,0) {$12$};
+  \draw[arr] (a0) -- node[above, font=\scriptsize] {$\times2$} (a1);
+  \draw[arr] (a1) -- node[above, font=\scriptsize] {$\times2$} (a2);
+  \node[font=\footnotesize, text=lmcoral!85!black, anchor=west] at (3.8,0) {$dy/dx = 2^2 = 4$};
+  \begin{scope}[shift={(0,-1.6)}]
+    \node[font=\small, anchor=west, text=black!70] at (-0.6, 0.75) {\texttt{f(Value(0.5))}: five steps recorded};
+    \node[lf] (b0) at (0,0) {$0.5$};
+    \foreach \i/\v in {1/1, 2/2, 3/4, 4/8} \node[nd] (b\i) at (1.6*\i,0) {$\v$};
+    \node[ou] (b5) at (8.0,0) {$16$};
+    \foreach \i [evaluate=\i as \j using int(\i+1)] in {0,...,4}
+      \draw[arr] (b\i) -- node[above, font=\scriptsize] {$\times2$} (b\j);
+    \node[font=\footnotesize, text=lmcoral!85!black, anchor=west] at (8.6,0) {$dy/dx = 2^5 = 32$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Define-by-run. The same function, with a loop that runs until the
+value reaches 10, records a different graph for each input: the graph is a
+recording of what actually executed, not a translation of the source code.
+Notice that the derivative is correct for each input separately; the
+function is piecewise linear, and each recording captures the piece the
+input landed on.}
+\label{fig:ch04-dynamic}
+\end{figure}
+
+\begin{intuition}
+Think of the forward pass as a tape recorder running in the background. Every
+operation that happens is written onto the tape, along with the values its
+backward rule will need. Calling \texttt{backward()} plays the tape in
+reverse. The tape has no idea whether the operations came from a loop, an
+\texttt{if}, or a function you wrote five minutes ago; it only knows what was
+done, in what order, to what. This is why the literature calls such
+recordings \emph{tapes}, and why the same engine can differentiate a
+convolutional network, a transformer or a physics simulation.
+\end{intuition}
+
+That flexibility has a price: a graph rebuilt on every step is hard to
+optimise as a whole. The older \emph{define-and-run} style, used by Theano
+and the first version of TensorFlow, had you describe the complete graph
+first, as a data structure, and only then feed numbers through it. That made
+whole-graph optimisation easy but debugging miserable (you couldn't simply
+print an intermediate value), and loops had to be expressed with special graph
+operations. The field has largely settled on a hybrid: write define-by-run
+code, and let a compiler such as \texttt{torch.compile} or JAX's \texttt{jit}
+trace it into a graph and optimise that, for instance by fusing several
+elementwise operations into one GPU kernel (\seevol{12}{Chapter 2}).
+
+\begin{history}{From hand-written gradients to \texttt{loss.backward()} (2008--2020)}
+The ideas behind reverse mode are old (\seevol{2}{Chapter 3} tells that
+story, from Linnainmaa's 1970 thesis onwards), and general-purpose AD tools
+for Fortran and C programs existed by the 1990s. Deep learning adopted them
+slowly. Theano, developed in Yoshua Bengio's group at the University of
+Montreal and described in a 2010 paper, let researchers write a model as a
+symbolic graph in Python and get its gradient automatically, compiled for a
+GPU; it was the workhorse of many early deep-learning papers. Meanwhile the
+Lua-based Torch7 (2011) relied on modules with hand-written backward methods.
+
+Google released TensorFlow in November 2015, also in the define-and-run
+style. The same year, the Tokyo company Preferred Networks released Chainer,
+which built its graph on the fly as the code ran and popularised the term
+``define-by-run''. In academia, the Python package \emph{autograd}, by Dougal
+Maclaurin, David Duvenaud, Matthew Johnson and colleagues at Harvard, showed
+that plain NumPy code could be differentiated by recording operations as they
+executed. PyTorch, released by Facebook's AI research lab in early 2017,
+brought define-by-run to a large audience, and its developers credited
+Chainer and autograd among its inspirations. Theano's developers announced in
+2017 that they would stop developing it, TensorFlow made eager
+(define-by-run) execution its default with version 2.0 in 2019, and
+several of autograd's authors went on to build JAX at Google, which turns
+differentiation into a function transformation: \texttt{jax.grad(f)} is a
+new function.
+
+In 2020 Andrej Karpathy published micrograd, a scalar engine of roughly a
+hundred lines, much like Section~\ref{sec:ch04-engine}'s, as a teaching tool.
+That the core fits on a page is the quiet lesson of this history: the hard
+parts of a modern framework are speed, memory and hardware, not the calculus.
+\end{history}
+
+\subsection{Saved tensors, kinks, and custom rules}
+
+Three practical details round out the picture.
+
+\emph{Saved tensors and in-place operations.} The \texttt{tanh} closure of
+our tensor engine reads \texttt{t}, which is the very array stored as the
+output's \texttt{data}. Suppose that, between the forward and backward passes,
+some code overwrote that array in place, say with \texttt{out.data += 1}. Our
+engine would silently use the wrong numbers. PyTorch guards against this: each
+tensor has a version counter that every in-place operation increments, and
+each backward function checks that its saved tensors are unchanged. If they
+aren't, you get an error mentioning that ``one of the variables needed for
+gradient computation has been modified by an inplace operation''. The fix is
+to replace the in-place operation (\texttt{x += 1}, \texttt{x.relu\_()}) with
+its out-of-place twin (\texttt{x = x + 1}, \texttt{x.relu()}).
+
+\emph{Points where the derivative doesn't exist.} ReLU has a corner at zero,
+and so do $\abs{u}$ and $\max(u, v)$. What does an engine do there?
+
+\begin{whybox}{What does autograd do at a kink, like ReLU at exactly zero?}
+It follows a convention. At $u = 0$ the ReLU's left slope is 0 and its right
+slope is 1, so no derivative exists, and the engine must return
+\emph{something}. Our rule, \texttt{(self.data > 0) * out.grad}, returns 0;
+PyTorch's ReLU does the same. Any value between 0 and 1 would be a defensible
+choice: each is a \emph{subgradient}, the slope of a line that touches the
+function at the corner and stays below it everywhere.
+
+Why doesn't this break gradient descent? Because exact ties are rare. A
+pre-activation is a sum of many products of real-valued weights and inputs,
+so landing on exactly $0.0$ essentially never happens, and the convention
+only decides what is reported on the rare occasions it does. More generally,
+autodiff differentiates the program you wrote, branch by branch: at a point
+where an \texttt{if} switches from one formula to another, it reports the
+derivative of whichever branch actually ran. That is the right answer
+everywhere except exactly at the switch.
+\end{whybox}
+
+\emph{Writing your own rule.} Sometimes you want to give an operation its own
+backward rule even though autograd could compose one: for numerical
+stability, to save memory, or because the forward pass calls code autograd
+can't see. PyTorch's mechanism looks just like a method of our engine, with a
+context object \texttt{ctx} standing in for the closure's memory:
+
+\begin{lstlisting}
+class Tanh(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, a):
+        h = torch.tanh(a)
+        ctx.save_for_backward(h)    # what the VJP needs
+        return h
+
+    @staticmethod
+    def backward(ctx, h_bar):       # dL/d(output)
+        h, = ctx.saved_tensors
+        return h_bar * (1 - h**2)   # dL/d(input)
+
+a = torch.randn(5, requires_grad=True)
+y = Tanh.apply(a)
+\end{lstlisting}
+
+\begin{inpractice}
+\begin{itemize}
+  \item \textbf{Zero, backward, step.} Each training step makes three calls
+  in this order: \texttt{optimizer.zero\_grad()}, \texttt{loss.backward()}
+  and \texttt{optimizer.step()} (optimisers are the subject of
+  Chapter~\ref{ch:06}). Leaving out the first is the accumulation
+  pitfall of Section~\ref{sec:ch04-nn}.
+  \item \textbf{Evaluate under \texttt{torch.no\_grad()}.} Otherwise every
+  validation batch records a graph and stores its activations, wasting memory
+  for gradients nobody will use.
+  \item \textbf{Logging a loss? Use \texttt{loss.item()}}, which returns a
+  plain Python number. Appending the tensor \texttt{loss} itself to a list
+  keeps its entire graph, and all the activations it saved, alive.
+  \item \textbf{Test custom rules.} \texttt{torch.autograd.gradcheck}
+  compares a \texttt{Function}'s backward against finite differences, the
+  lie detector of Chapter~\ref{ch:03}, automated. Use double-precision
+  inputs for it.
+  \item \textbf{When memory runs out,} remember that every saved tensor in
+  Figure~\ref{fig:ch04-torchgraph} is kept until the backward pass. Gradient
+  checkpointing trades that memory for recomputation (\seevol{2}{Chapter 3};
+  \seevol{12}{Chapter 4}).
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Beyond the gradient}\label{sec:ch04-beyond}
+
+Our engine does one thing: one reverse sweep, giving the gradient of a scalar.
+Real frameworks expose the other combinations of the same ideas, and it's
+worth knowing they exist.
+
+\emph{Forward mode.} The dual-number trick of \seevol{2}{Chapter 3} computes
+Jacobian--vector products, one input direction per pass, with no tape and no
+stored activations. PyTorch offers it as \texttt{torch.func.jvp}, JAX as
+\texttt{jax.jvp}. It wins whenever there are few inputs and many outputs.
+
+\emph{Derivatives of derivatives.} Our backward closures compute with plain
+floats (\texttt{self.data}), so the backward pass itself is not recorded. If
+instead the backward rules were written with \texttt{Value} operations, the
+backward pass would build a graph of its own, and we could differentiate the
+gradient. PyTorch does exactly this when you call
+\texttt{torch.autograd.grad(loss, params, create\_graph=True)}. One important
+use is the \emph{Hessian--vector product}: for any vector $\vect{v}$,
+\[
+  \mat{H}\vect{v} = \nabla_{\bm{\theta}}\big(\nabla_{\bm{\theta}}\mathcal{L}\T\vect{v}\big),
+\]
+because the $i$-th entry of the right-hand side is
+$\partial_i\sum_j(\partial_j\mathcal{L})v_j = \sum_j H_{ij}v_j$. So one more
+backward pass through the gradient computation gives the curvature of the
+loss along $\vect{v}$ (\seevol{2}{Chapter 4}), at the cost of a few gradients
+and without ever forming the $P\times P$ Hessian.
+
+\emph{Gradients through anything differentiable.} Nothing in the engine knows
+about neural networks. Physicists differentiate simulations, graphics
+researchers differentiate renderers to recover a 3-D scene from photographs,
+and in later volumes you will meet gradients flowing through random sampling
+(the reparameterisation trick of \seevol{10}{Chapter 2}). Wherever a program computes a number you want to make smaller,
+an autodiff engine can tell you which way to turn every knob.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch04-summary}
+
+We set out to remove the most tedious and error-prone job in deep learning,
+deriving backward passes by hand, and found that the machine to do it is
+small. A program is a graph of primitive operations, each primitive knows
+its local derivative, a value used several times collects gradients from all
+its uses, and a reverse sweep in topological order visits each node once,
+after its gradient is complete. Scaling up changed only what a node holds:
+array-valued nodes supply vector--Jacobian products, and the sweep stays the
+same. PyTorch's autograd is this design with industrial additions: tracking
+only what needs gradients, freeing saved tensors after use, guarding them
+against in-place edits, and letting you write your own rules.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain the difference between numerical, symbolic and
+  automatic differentiation, and why expression swell and step-size trouble
+  don't afflict reverse-mode AD.
+  \item You can draw the computational graph of a small program, label every
+  node with its value and gradient, and carry out the reverse sweep by hand.
+  \item You can write the backward rule for a new primitive operation as
+  ``upstream gradient times local derivative'', and explain why every rule
+  must \emph{add} to the gradients of its inputs.
+  \item You can explain why the backward pass needs a topological order, and
+  show with a concrete graph how naive recursion double-counts.
+  \item You can build a working scalar autodiff engine and a small
+  neural-network library on top of it, and train a network with them.
+  \item You can derive the vector--Jacobian products of the matrix product,
+  elementwise functions, broadcasting and reductions, and check them by shape.
+  \item You can map PyTorch's \texttt{grad\_fn}, \texttt{requires\_grad},
+  \texttt{.grad}, \texttt{no\_grad} and \texttt{autograd.Function} onto the
+  engine you built, and explain define-by-run and its consequences.
+\end{itemize}
+\end{recap}
+
+You can now compute the gradient of any network you can write down, so the
+question changes from \emph{how} to compute gradients to \emph{what they look
+like}. In Chapter~\ref{ch:03} we saw sensitivities shrink as they travelled
+back through sigmoids. In a deep network that shrinking (or its opposite,
+explosion) can stop training altogether. Chapter~\ref{ch:05} uses the engine's
+view of a gradient as a product of local derivatives to understand why, and
+shows how the choice of activation function and of initial weights keeps the
+signal alive through dozens of layers.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy\label{exr:ch04-words} A friend who knows calculus but not
+  machine learning asks how PyTorch ``knows the derivative of my code''. In
+  a paragraph, explain the difference between numerical, symbolic and
+  automatic differentiation, and say which one PyTorch uses and why the
+  other two would be poor choices for training a network. When \emph{is}
+  numerical differentiation still useful?
+
+  \item \easy\label{exr:ch04-byhand} Consider \texttt{a = Value(2.0)},
+  \texttt{b = Value(-3.0)}, \texttt{c = a * b}, \texttt{d = c + b},
+  \texttt{f = d ** 2}.
+  (a) Draw the graph and compute every forward value.
+  (b) List the order in which \texttt{f.backward()} calls the
+  \texttt{\_backward} functions, and give the gradient of every node after
+  the sweep.
+  (c) Which node collects gradients from two places? Verify its gradient by
+  differentiating $f(a,b) = (ab + b)^2$ by hand.
+
+  \item \medium\label{exr:ch04-newops} \emph{(Coding.)} Add two primitives
+  to the \texttt{Value} class: \texttt{sin()} and \texttt{sigmoid()}, the
+  latter with its own backward rule $\sigma'(a) = \sigma(a)(1-\sigma(a))$.
+  (a) Use them to differentiate $f(x_1,x_2) = \ln x_1 + x_1x_2 - \sin x_2$ at
+  $(2, 5)$ and confirm the answers $5.5$ and $1.71634$ of
+  \seevol{2}{Chapter 3}. (b) Re-run the chain example of
+  Section~\ref{sec:ch04-engine} with the new \texttt{sigmoid} and confirm the
+  gradients are unchanged. How many nodes does each version of the graph have?
+
+  \item \medium\label{exr:ch04-overwrite} Suppose every \texttt{+=} in the
+  backward closures were mistakenly written as \texttt{=}.
+  (a) What gradient does \texttt{(x * x).backward()} give for \texttt{x =
+  Value(3.0)}? What about \texttt{(x + x).backward()}?
+  (b) What gradients does the graph $u = xy$, $v = u + x$, $\mathcal{L} = vu$
+  at $x = 2$, $y = 3$ give, compared with the correct $48$ and $28$?
+  (c) In one sentence, which property of a graph makes this bug show up?
+
+  \item \medium\label{exr:ch04-softmax} The softmax maps $\vect{z}\in\R^n$
+  to $s_i = e^{z_i}/\sum_k e^{z_k}$.
+  (a) Show that $\partial s_i/\partial z_j = s_i(\delta_{ij} - s_j)$, where
+  $\delta_{ij}$ is 1 if $i = j$ and 0 otherwise.
+  (b) Derive the VJP $\bar{\vect{z}} = \vect{s}\odot\big(\bar{\vect{s}} -
+  (\bar{\vect{s}}\T\vect{s})\,\vect{1}\big)$, and count its cost in
+  operations, compared with forming the Jacobian.
+  (c) Evaluate it for $\vect{z} = (0, \ln 2, \ln 3)$ and
+  $\bar{\vect{s}} = (1, 0, 0)$, and explain why the entries of
+  $\bar{\vect{z}}$ sum to zero.
+
+  \item \medium\label{exr:ch04-broadcast} Let $\mat{Z}\in\R^{N\times M}$ and
+  $\vect{c}\in\R^{1\times M}$, and let $\mat{Y} = \mat{Z}\odot\vect{c}$
+  (broadcast over rows). (a) Derive $\bar{\mat{Z}}$ and $\bar{\vect{c}}$ from
+  the VJP definition \eqref{eq:ch04-vjp}. (b) Show that the \texttt{\_\_mul\_\_}
+  method of the \texttt{Tensor} class computes exactly these. (c) What is
+  the backward rule for $y = \sum_{n,m} Z_{nm}$, and why is it ``a
+  broadcast''?
+
+  \item \hard\label{exr:ch04-diamonds} Build a chain of $k$ ``diamonds'':
+  starting from \texttt{x = Value(0.5)}, repeat $k$ times
+  \texttt{u = 2 * x; v = x + 1; x = u * v}.
+  (a) How many routes lead from the first $x$ to the last? What is the
+  correct derivative of the last $x$ with respect to the first, as a function
+  of $k$, and its value for $k = 2$?
+  (b) The naive recursion of Figure~\ref{fig:ch04-topo},
+  \texttt{def naive(v): v.\_backward(); [naive(p) for p in v.\_parents]},
+  started at the last node with its gradient set to 1, calls
+  \texttt{\_backward} $C(k)$ times. Find a recurrence for $C(k)$ (remember
+  that \texttt{2} and \texttt{1} become constant nodes) and solve it.
+  (c) What does the naive recursion report as the derivative for $k = 1$
+  and $k = 2$? Explain why it is right for $k=1$ but not for $k=2$.
+  (d) How many calls does \texttt{backward()} make? Why is the
+  topological-order sweep linear in the size of the graph?
+
+  \item \medium\label{exr:ch04-tensorops} \emph{(Coding.)} Add
+  \texttt{relu()} and \texttt{sum()} (over all entries) to the
+  \texttt{Tensor} class. Then write a function that gradient-checks any
+  \texttt{Tensor} computation against centred finite differences, and use it
+  to test \texttt{(X @ W + b).relu().sum()} for random $\mat{X}$ of shape
+  $5\times3$, $\mat{W}$ of shape $3\times4$ and $\vect{b}$ of shape
+  $1\times4$. Why could this particular check occasionally fail even though
+  the code is correct?
+
+  \item \medium\label{exr:ch04-torch} Predict exactly what this PyTorch
+  code prints, and explain each line using the ideas of
+  Section~\ref{sec:ch04-pytorch}.
+\begin{lstlisting}
+x = torch.tensor(3.0, requires_grad=True)
+y = x * x
+y.backward(retain_graph=True)
+print(x.grad)
+y.backward()
+print(x.grad)
+z = x ** 3
+z.backward()
+print(x.grad)
+\end{lstlisting}
+  What would happen if \texttt{retain\_graph=True} were removed?
+\end{exlist}

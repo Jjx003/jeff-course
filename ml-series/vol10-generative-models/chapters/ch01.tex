@@ -1,0 +1,1458 @@
+% ============================================================
+% Volume 10, Chapter 1 — The Generative Modelling Problem
+% Figures: figures/src/ch01_*.py (matplotlib); two TikZ diagrams inline
+% (the latent-variable story and the map of model families).
+% Notation: data x in R^D, latent z in R^d, data distribution p_data,
+% model p_theta.  \log is the natural log (nats) unless written \log_2.
+% ============================================================
+\epigraph{What I cannot create, I do not understand.}{Richard Feynman,
+\emph{written on his Caltech blackboard, found there after his death}, 1988}
+\chapter{The Generative Modelling Problem}\label{ch:01}
+
+\begin{bridge}
+You know how to describe uncertainty with probability distributions, how to
+fit them by maximum likelihood, and how a hidden variable can explain data,
+as in the Gaussian mixtures and EM of \seevol{4}{Chapter 7}. You have
+trained deep networks that look at an image and name what is in it. This
+chapter turns that arrow around. Instead of asking which label goes with an
+image, we ask for the distribution of images itself, so that a machine can
+judge how plausible a new image is and, more excitingly, produce new ones.
+We'll pin down exactly what that means, why it is hard, and what the main
+families of solutions look like, so that the rest of the volume can build
+them one by one.
+\end{bridge}
+
+Type ``a watercolour of a fox reading a newspaper on a train'' into an image
+generator and, a few seconds later, there it is: the fox, the newspaper, the
+blur of countryside through the window. No such picture existed anywhere
+before you asked. Ask again and you get a different fox, a different train,
+equally convincing. Ask ChatGPT the same question twice and you get two
+different answers, each of them fluent. Both systems are doing the same
+thing underneath: drawing a \emph{sample} from a probability distribution
+that they learned from data.
+
+To feel how strange that is, count. A small colour image, $64\times 64$
+pixels with three colour channels, is a list of $12{,}288$ numbers, each an
+integer from $0$ to $255$. The number of different such images is
+\[
+  256^{12{,}288} = 10^{12{,}288\,\log_{10} 256} \approx 10^{29{,}592} .
+\]
+For comparison, a common estimate of the number of atoms in the observable
+universe is about $10^{80}$. Almost all of those images are television
+static. The ones that look like \emph{anything} (a face, a street, a fox)
+form a fraction so small that writing it down needs tens of thousands of
+zeros after the decimal point. A generative model has to land in that tiny
+set every time, and land in a \emph{different} place each time, so that its
+foxes are varied and its faces belong to many different people.
+
+Richard Feynman's blackboard line, at the top of this chapter, is a fair
+summary of why researchers have chased this goal for decades. A system that
+can produce realistic images must have captured, somewhere in its
+parameters, what images are like: that faces have two eyes, that shadows
+fall away from the light, that a ``7'' is a stroke and a bar and not a
+cloud of dots. Generation is a demanding test of understanding.
+
+Before we build any machine that passes it, we need to be precise about
+what we are asking for. What exactly is a generative model? How can we
+learn a distribution when all we have is a pile of examples? Why are
+``scoring an image'' and ``producing an image'' two different abilities? And
+why does the geometry of high-dimensional data make all of this both harder
+and, surprisingly, easier than it looks?
+
+% ------------------------------------------------------------
+\section{From labels to data: what a generative model is}\label{sec:ch01-what}
+
+Every model in Volumes~5 and~6 answered a question
+\emph{about} an input. Show a network a photo $\vect{x}$ and it returns
+$p(y \given \vect{x})$, a distribution over labels $y$: ninety percent
+``cat'', eight percent ``fox''. \seevol{4}{Chapter 4} called this the
+\emph{discriminative} road. It also described a second, \emph{generative}
+road, which models how the inputs themselves come about. This volume walks
+the generative road all the way, usually with no labels at all.
+
+The starting point is an assumption you already make every time you train
+on a dataset. There is some process in the world (cameras pointed at
+scenes, people writing sentences, microphones recording speech) that
+produces data, and we model that process as a probability distribution over
+the space of possible data points. We call it the \emph{data distribution}
+and write it $p_{\text{data}}(\vect{x})$. We never get to see it. What we
+get is a dataset of $N$ examples drawn from it independently,
+$\mathcal{D} = \{\vect{x}_1, \dots, \vect{x}_N\}$, each a vector
+$\vect{x}_n \in \R^D$: the $784$ pixels of a $28\times 28$ greyscale image,
+say, or the $12{,}288$ numbers of the colour image above.
+
+\begin{definition}{Generative model}{ch01-generative-model}
+A \emph{generative model} is a family of probability distributions
+$p_{\bm\theta}(\vect{x})$ over the data space $\R^D$, indexed by parameters
+$\bm\theta$ (often the weights of neural networks), together with a way of
+choosing $\bm\theta$ from a dataset $\mathcal{D}$ drawn from an unknown
+$p_{\text{data}}$, so that $p_{\bm\theta} \approx p_{\text{data}}$. A
+\emph{conditional} generative model does the same for $p_{\bm\theta}(\vect{x}
+\given \vect{c})$, a distribution over data given some context $\vect{c}$,
+such as a text prompt or a class label.
+\end{definition}
+
+Text-to-image systems are conditional generative models: $\vect{c}$ is the
+prompt. So are language models: $\vect{c}$ is the conversation so far and
+$\vect{x}$ is the reply. Chapter~\ref{ch:07} is about steering generation
+with $\vect{c}$; until then, we'll mostly drop $\vect{c}$, because
+everything hard about generative modelling already shows up in plain
+$p_{\bm\theta}(\vect{x})$.
+
+What do we want from $p_{\bm\theta}$ once we have it?
+Figure~\ref{fig:ch01-threejobs} shows the two main jobs on a toy problem
+where the ``data'' are points in the plane, so $D = 2$. Panel (a) is the
+training set, 600 points shaped like two interleaving half-moons. We fitted
+a Gaussian mixture to them (a model you know from \seevol{4}{Chapter 7};
+here with 14 components).
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_threejobs.pdf}
+\caption{The two main jobs of a generative model, on synthetic
+two-dimensional data. (a) 600 training points. (b) Job one,
+\emph{evaluation}: a fitted Gaussian mixture assigns a density to every
+point of the plane (darker means higher). A point on the moons gets
+$\log p_{\bm\theta} \approx 0.1$, a point between them about $-8.7$: the
+second is roughly $6{,}000$ times less plausible. (c) Job two,
+\emph{generation}: 600 brand-new points sampled from the same model. Notice
+that they are not copies of the training points, yet they trace the same
+two moons.}
+\label{fig:ch01-threejobs}
+\end{widefigure}
+
+\emph{Job one is evaluation} (panel b): given any point $\vect{x}$, compute
+$p_{\bm\theta}(\vect{x})$, a number saying how plausible $\vect{x}$ is under
+the model. This is called \emph{density estimation}. It powers anomaly
+detection (a card transaction with a tiny density under a model of your
+spending deserves a second look) and compression (Shannon's link between
+probability and code length from \seevol{3}{Chapter 7} means a good density
+model is a good compressor).
+\sidenote{A density can exceed $1$, so $\log p$ can be positive, as at the
+first query point in panel (b). Only its integral over a region is a
+probability.}
+\emph{Job two is generation} (panel c): draw fresh samples $\vect{x} \sim
+p_{\bm\theta}$. That is what image generators, voice synthesisers and
+chatbots do. A third job will appear in Section~\ref{sec:ch01-latent}:
+explaining a data point by the hidden causes that produced it.
+
+Why is this so much harder than classification? A classifier choosing among
+$1000$ labels outputs about $\log_2 1000 \approx 10$ bits' worth of answer,
+and it is free to ignore most of the image as long as it latches onto
+something that predicts the label. A generator has no such luxury. It must
+commit to every pixel, and every pixel must agree with every other: a face
+with one perfect eye and one smeared eye is a failed sample, however good
+the first eye is. The output is enormous and its parts are tangled together.
+
+\subsection{A generative model on an index card}
+
+The cleanest way to see what $p_{\bm\theta}$ has to do is to shrink the
+problem until we can write the whole distribution down.
+
+\begin{example}{Two-by-two images}{ch01-tiny}
+Consider black-and-white images with four pixels, arranged in a $2\times 2$
+grid. Each pixel $x_i \in \{0, 1\}$ (white or black), so the data space has
+$2^4 = 16$ possible images. A generative model for them is simply a table
+of 16 probabilities that add to $1$, which takes $15$ free numbers (the
+sixteenth is $1$ minus the others).
+
+Suppose our data were mostly stripes: each of the four stripe images (top
+row black, bottom row black, left column black, right column black) has
+probability $0.2$, and the remaining $0.2$ is spread evenly over the other
+12 images, $0.2/12 \approx 0.0167$ each.
+\begin{itemize}
+  \item \emph{Evaluation} is a table lookup: $p(\text{top stripe}) = 0.2$,
+        $p(\text{checkerboard}) \approx 0.0167$.
+  \item \emph{Sampling} is rolling a loaded 16-sided die. Draw $u$ uniformly
+        from $[0, 1)$, walk down the table adding up probabilities, and stop
+        at the first image where the running total exceeds $u$ (the
+        inverse-CDF method of \seevol{3}{Chapter 8}).
+\end{itemize}
+Both jobs are easy. Now scale up to $28\times 28$ black-and-white images.
+The table needs $2^{784} - 1 \approx 10^{236}$ entries, and no computer
+that could ever be built will store it.
+\end{example}
+
+The table must be compressed, and there are two classic ways to try. The
+first changes nothing about the distribution, only how we write it. The
+chain rule of probability, applied to the pixels in some fixed order,
+gives exactly
+\begin{equation}\label{eq:ch01-chain}
+  p(x_1, x_2, \dots, x_D) = p(x_1)\, p(x_2 \given x_1)\, p(x_3 \given x_1, x_2)
+  \cdots p(x_D \given x_1, \dots, x_{D-1}) .
+\end{equation}
+For the $2\times 2$ images, the four factors need $1 + 2 + 4 + 8 = 15$
+numbers: the same count as the table, because nothing has been assumed yet.
+But~\eqref{eq:ch01-chain} turns one impossible question (``which of
+$10^{236}$ images?'') into $D$ manageable ones (``given the pixels so far,
+is the next one black?''), and if a neural network answers all of them with
+shared weights, the parameter count no longer explodes. That is the idea of
+\emph{autoregressive} models (Chapter~\ref{ch:04}), and it is also,
+word by word instead of pixel by pixel, exactly how the language models of
+Volume~8 work.
+
+The second way is to assume the pixels are independent:
+$p(\vect{x}) = \prod_i p(x_i)$. That needs only $784$ numbers, one
+probability of ink per pixel, and the maximum likelihood estimate of each is
+just the fraction of training images in which that pixel is black
+(\seevol{3}{Chapter 6}). It is a disaster, as we'll see in
+Figure~\ref{fig:ch01-pixels}: the samples are speckled blobs. Pixels in a
+pen stroke are not independent; knowing one is inked tells you a lot about
+its neighbours. All the difficulty of generative modelling lives in those
+dependencies.
+
+\begin{keyidea}
+A generative model is a compact, learnable stand-in for an impossibly large
+probability table over every possible data point. Each family of models in
+this volume is a different way of compressing that table without throwing
+away the dependencies that make data look real.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Learning a distribution from samples}\label{sec:ch01-mle}
+
+We have samples from $p_{\text{data}}$ and a family $p_{\bm\theta}$. How do
+we choose $\bm\theta$? The default answer, which most of this volume either
+uses directly or approximates, is the one from \seevol{3}{Chapter 6}:
+maximum likelihood. Pick the parameters under which the training data are
+most probable,
+\begin{equation}\label{eq:ch01-mle}
+  \bm\theta^\star = \argmax_{\bm\theta} \; \frac{1}{N}\sum_{n=1}^{N} \log p_{\bm\theta}(\vect{x}_n) .
+\end{equation}
+\seevol{3}{Chapter 7} gave this a second reading that is worth repeating
+here, because it tells us what maximum likelihood is really aiming at.
+Write the KL divergence from the data distribution to the model as an
+expectation and split the logarithm of the ratio:
+\begin{equation}\label{eq:ch01-kl}
+  \KL(p_{\text{data}} \,\Vert\, p_{\bm\theta})
+  = \E_{\vect{x}\sim p_{\text{data}}}\!\big[\log p_{\text{data}}(\vect{x})\big]
+  - \E_{\vect{x}\sim p_{\text{data}}}\!\big[\log p_{\bm\theta}(\vect{x})\big] .
+\end{equation}
+The first term is a fixed property of the world and does not involve
+$\bm\theta$. The second we cannot compute exactly, but by the law of large
+numbers it is approximated by the average in~\eqref{eq:ch01-mle}. So
+maximising the average log-likelihood is, up to that approximation,
+minimising $\KL(p_{\text{data}} \,\Vert\, p_{\bm\theta})$: making the model
+distribution as close as possible to the real one, in a direction of KL that
+punishes the model hard for giving low probability to anything real.
+
+\subsection{Keeping score: nats, bits and bits per dimension}
+
+The value of the average log-likelihood is also how density models are
+scored, so it helps to know the conventions. The quantity $-\log
+p_{\bm\theta}(\vect{x})$ is measured in nats (natural log) or bits
+($\log_2$), and for images it is almost always reported \emph{per
+dimension}:
+\begin{equation}\label{eq:ch01-bpd}
+  \text{bits per dimension} = \frac{-\log_2 p_{\bm\theta}(\vect{x})}{D}
+  = \frac{-\log p_{\bm\theta}(\vect{x})}{D \ln 2} .
+\end{equation}
+Dividing by $D$ makes numbers comparable across image sizes, and the bits
+have Shannon's meaning: roughly how many bits per pixel value a compressor
+built from the model would need.
+
+\begin{example}{Reading a likelihood}{ch01-bpd}
+A model assigns a $32\times 32$ colour image ($D = 3{,}072$ numbers) the
+log-likelihood $\log p_{\bm\theta}(\vect{x}) = -6{,}400$ nats. Then
+\[
+  \text{bits per dimension} = \frac{6{,}400}{3{,}072 \times 0.6931} \approx 3.01 .
+\]
+For calibration: a model that knew nothing, putting equal probability on all
+$256$ values of every 8-bit pixel value, would score $\log_2 256 = 8$ bits
+per dimension, whatever the image. This model needs only about three bits
+for each pixel value, so it has learned enough about images to predict
+most of each value before seeing it.
+\end{example}
+
+\begin{inpractice}
+Held-out bits per dimension was the standard scoreboard for image density
+models for years, and you'll still see it in papers on autoregressive models,
+flows and diffusion. Two details matter when you read those tables. The
+numbers are always measured on a \emph{test} set, never on training data,
+for reasons the next subsection makes vivid. And pixel values are really
+discrete (integers $0$ to $255$), while most models are continuous
+densities, so the papers add a little uniform noise to each value before
+computing densities, a step called \emph{dequantisation}
+(Chapter~\ref{ch:04}). Without it, a continuous model could cheat by
+piling infinite density onto the 256 exact integer values.
+\end{inpractice}
+
+\subsection{The memorisation trap}
+
+Maximum likelihood has a famous failure mode in generative modelling, and
+it is worth seeing in its purest form. Suppose our model family is so
+flexible that it contains \emph{every} distribution. Which one does
+maximum likelihood pick?
+
+For discrete data the answer is the \emph{empirical distribution}: the model
+that puts probability $1/N$ on each training example and zero on everything
+else (with duplicates getting $k/N$). This is the categorical maximum
+likelihood estimate of \seevol{3}{Chapter 6}, the observed frequencies. It
+is the best possible fit to the training data. It is also useless: sampling
+from it just replays the training set, and every image you didn't collect
+gets probability zero.
+
+For continuous data the same thing happens, only more dramatically. A
+classic density estimator, the \emph{kernel density estimate}, places a
+small Gaussian bump of width $h$ (the \emph{bandwidth}) on every training
+point and averages them:
+\begin{equation}\label{eq:ch01-kde}
+  p_h(x) = \frac{1}{N}\sum_{n=1}^{N} \mathcal{N}(x \given x_n, h^2) .
+\end{equation}
+Figure~\ref{fig:ch01-memorize} fits it to 40 points drawn from a known
+two-humped density. Watch what happens to the training likelihood as $h$
+shrinks. At a training point $x_m$, the bump centred on $x_m$ alone
+contributes $\frac{1}{N}\cdot\frac{1}{h\sqrt{2\pi}}$, which grows without
+limit as $h \to 0$. So the training log-likelihood climbs to infinity, and
+maximum likelihood on the training set would choose $h = 0$: a forest of
+infinitely tall, infinitely thin spikes, one on each training point. That
+is the continuous version of the empirical distribution.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_memorize.pdf}
+\caption{Overfitting a density. Forty points are drawn from a known
+two-humped density (grey) and a kernel density estimate with bandwidth $h$
+is fitted to them. (a) A tiny bandwidth puts a spike on every training
+point. (b) A moderate one recovers the shape. (c) A large one smears it out.
+(d) As $h$ shrinks, the average log-likelihood of the training points (grey)
+rises without bound, while that of 4,000 fresh points from the same density
+(magenta) peaks near $h \approx 0.38$ and then collapses. Notice that the
+best held-out score comes close to the score of the true density itself
+(dotted).}
+\label{fig:ch01-memorize}
+\end{widefigure}
+
+Fresh points tell the truth. A new point that doesn't coincide with a
+training point sits in the gaps between spikes, where the density is
+essentially zero, so its log-likelihood plunges towards $-\infty$. The
+magenta curve in panel (d) rises, peaks, and falls: at $h = 0.03$ the
+training points average $-0.63$ nats while fresh points average $-8.7$; at
+the best bandwidth, about $0.38$, fresh points average $-1.58$, close to
+the $-1.53$ that the true density itself achieves. This is the
+bias--variance trade-off of \seevol{4}{Chapter 3} wearing different
+clothes, and the cure is the same: judge the model on data it has not seen,
+and choose model families and training procedures that cannot simply
+memorise. The real goal was never ``fit the training set''. It was
+``approximate $p_{\text{data}}$'', and $p_{\text{data}}$ puts its
+probability on countless images that are not in $\mathcal{D}$.
+
+\begin{whybox}{Why not just hand back the training images? They are perfect samples.}
+They are, one at a time. Each training image really is a sample from
+$p_{\text{data}}$. But a model that only replays them fails both jobs.
+
+As a \emph{sampler}, it has no novelty: ask it for a face and you get one of
+the faces you already had. A generative model is valuable precisely because
+it produces things nobody photographed, painted or wrote down. As a
+\emph{density}, it is infinitely wrong. A new, perfectly ordinary image
+$\vect{x}$ gets probability zero, so the term $\log
+p_{\text{data}}(\vect{x})/p_{\bm\theta}(\vect{x})$ inside the
+KL~\eqref{eq:ch01-kl} is infinite there, and so is the divergence. Measured
+by the very quantity maximum likelihood is meant to minimise, the memoriser
+is the worst model there is.
+
+There is also a practical reason to care: models trained on people's
+photos, art and writing should not regurgitate them. Checking whether a
+generator copies its training data is part of evaluating it
+(Section~\ref{sec:ch01-judging}).
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Two different superpowers: evaluating and sampling}\label{sec:ch01-evalsample}
+
+In the index-card example, evaluating and sampling were equally easy: both
+read the same table. You might expect that to be true in general: once you
+``have'' a distribution, you can do anything with it. In high dimensions,
+nothing could be further from the truth. Evaluating $p_{\bm\theta}(\vect{x})$
+and drawing $\vect{x} \sim p_{\bm\theta}$ are separate abilities, and a
+model can be good at either without being good at the other. The first
+person to make that vivid did so with a stack of books.
+
+\begin{history}{Claude Shannon's text machine (1948)}
+In \emph{A Mathematical Theory of Communication} (1948), the paper that
+founded information theory (\seevol{3}{Chapter 7}), Claude Shannon wanted
+to show what statistical approximations to English look like. So he
+generated some, by hand. To produce text in which each word depends on the
+one before, he described opening a book at a random page and picking a word;
+then opening the book again at another random page, reading until that word
+turned up, and writing down the word that followed it; and repeating. The
+results are grammatical in short stretches and nonsense over longer ones,
+and they grow steadily more English-like as each word is made to depend on
+more of its predecessors.
+\sidenote{Shannon built letter-level approximations the same way, matching
+the previous letter instead of the previous word.}
+
+Notice what Shannon never wrote down: a single probability. The book
+\emph{was} his model of $p(\text{next word} \given \text{previous word})$,
+and flipping pages was his sampling algorithm. Seventy-odd years later, the
+same game (predict the next word, sample it, repeat) runs inside every
+chatbot, with a neural network in place of the book (\seevol{7}{Chapter 2}
+and Volume~8).
+\end{history}
+
+\subsection{A density you can't sample from}
+
+One natural way to define a distribution over a huge space is to write down
+a score saying how ``good'' each point is, and turn it into probabilities.
+An \emph{energy-based model} picks a function $E_{\bm\theta}(\vect{x})$, the
+\emph{energy}, low for plausible data and high for implausible data, and
+sets
+\begin{equation}\label{eq:ch01-ebm}
+  p_{\bm\theta}(\vect{x}) = \frac{\tilde p_{\bm\theta}(\vect{x})}{Z_{\bm\theta}},
+  \qquad \tilde p_{\bm\theta}(\vect{x}) = e^{-E_{\bm\theta}(\vect{x})},
+  \qquad Z_{\bm\theta} = \int_{\R^D} e^{-E_{\bm\theta}(\vect{x})}\, d\vect{x} .
+\end{equation}
+The \emph{unnormalised density} $\tilde p$ is easy to evaluate: one pass
+through whatever network computes $E_{\bm\theta}$. The \emph{normalising
+constant} $Z_{\bm\theta}$, which makes the total probability equal to $1$,
+is an integral over the whole space. The language is borrowed from
+statistical physics, where the probability of a state with energy $E$ is
+proportional to $e^{-E/kT}$ and $Z$ is the partition function.
+
+\begin{whybox}{Why can't we just compute the normalising constant?}
+In one dimension we can. Chop the line into, say, $1{,}000$ small intervals
+covering everywhere the density is non-negligible, evaluate $\tilde p$ at
+the centre of each, and add up value times width. That is a perfectly good
+approximation to the integral.
+
+Now try $D$ dimensions. A grid with even $10$ points per axis has
+$10^D$ points. For $D = 2$ that is $100$, fine. For $D = 20$ it is
+$10^{20}$, already hopeless. For a $28\times 28$ image, $D = 784$ and the
+grid has $10^{784}$ points, against roughly $10^{80}$ atoms in the
+observable universe. And a grid that coarse would miss the narrow regions
+where real images live anyway (Section~\ref{sec:ch01-manifold}). This
+exponential growth is the \emph{curse of dimensionality}.
+
+Monte Carlo (\seevol{3}{Chapter 8}) doesn't rescue us either. Writing $Z$
+as an average of $\tilde p$ over uniformly random points works in
+principle, but in high dimensions almost every random point is static with
+$\tilde p \approx 0$, so the average is dominated by points you will
+essentially never draw. The few regions that matter are exactly the ones
+we don't know how to find.
+\end{whybox}
+
+Not knowing $Z_{\bm\theta}$ has a price for each job. For evaluation, we
+can still \emph{compare} two points, because the ratio
+$p_{\bm\theta}(\vect{x})/p_{\bm\theta}(\vect{x}') = \tilde
+p_{\bm\theta}(\vect{x})/\tilde p_{\bm\theta}(\vect{x}')$ doesn't involve
+$Z$. But we can't say how probable a point is in absolute terms, so we
+can't report a likelihood, and training by maximum likelihood gets awkward
+because $\log Z_{\bm\theta}$ changes with $\bm\theta$.
+
+For sampling, even a known $Z$ wouldn't help much. In one dimension we
+could use the inverse-CDF method, but in high dimensions the only general
+tool is Markov chain Monte Carlo (\seevol{3}{Chapter 8}), which needs only
+ratios of $\tilde p$ and so ignores $Z$ entirely. The catch is speed.
+Figure~\ref{fig:ch01-mcmc} runs the Metropolis algorithm on the easiest
+interesting target imaginable: two identical round bumps in the plane. The
+chain starts in the left bump and explores it happily. It never reaches the
+right bump, which holds half the probability, in 20,000 steps. Each
+proposal moves only a short distance, and reaching the other bump would
+require a long run of uphill moves through a valley where $\tilde p$ is
+less than a millionth of its peak value.
+\sidenote{At the midpoint $x_1 = 0$ each bump's density is
+$e^{-3^2/(2\times 0.55^2)} \approx 3.5\times 10^{-7}$ of its peak.}
+Real data distributions have countless such bumps (one per digit class, one
+per breed of dog, one per style of handwriting) in hundreds of dimensions.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch01_mcmc.pdf}
+\caption{Knowing the density does not mean you can sample from it. (a) An
+unnormalised target $\tilde p(\vect{x})$ with two identical bumps, and the
+first 1,000 steps of a random-walk Metropolis chain started in the left
+one. (b) The chain's first coordinate over 20,000 steps. Notice that it
+never crosses to the right bump, so a histogram of these ``samples'' would
+claim the right half of the distribution doesn't exist.}
+\label{fig:ch01-mcmc}
+\end{figure}
+
+\subsection{A sampler with no density}
+
+Now the opposite situation. Here is the simplest possible recipe for
+generating data: draw some random numbers $\vect{z}$ from an easy
+distribution, such as a standard Gaussian, and push them through a function,
+\begin{equation}\label{eq:ch01-pushforward}
+  \vect{z} \sim \mathcal{N}(\vect{0}, \mat{I}_d), \qquad \vect{x} = \vect{g}_{\bm\theta}(\vect{z}),
+\end{equation}
+where $\vect{g}_{\bm\theta}: \R^d \to \R^D$ is, say, a neural network. The
+distribution of $\vect{x}$ that this produces is called the
+\emph{push-forward} of the Gaussian through $\vect{g}_{\bm\theta}$. Sampling
+costs one forward pass: as cheap as it gets. But what is the density of
+$\vect{x}$?
+
+\begin{example}{Pushing a Gaussian through a function}{ch01-lognormal}
+Take $d = D = 1$, $z \sim \mathcal{N}(0, 1)$ and $x = g(z) = e^z$. Sampling
+is one line of code: draw $z$, exponentiate. For the density, use the
+change-of-variables formula of \seevol{3}{Chapter 2}: if $g$ is increasing
+with inverse $g^{-1}$, then
+\[
+  p_x(x) = p_z\big(g^{-1}(x)\big)\,\left|\frac{d g^{-1}}{dx}\right| .
+\]
+Here $g^{-1}(x) = \ln x$ and $\frac{d}{dx}\ln x = 1/x$, so
+\[
+  p_x(x) = \frac{1}{x\sqrt{2\pi}}\, e^{-(\ln x)^2/2}, \qquad x > 0 ,
+\]
+the \emph{log-normal} density. At $x = 1$ it is $1/\sqrt{2\pi} \approx
+0.399$; at $x = e$ it is $e^{-1/2}/(e\sqrt{2\pi}) \approx 0.089$.
+
+This worked because $g$ was invertible and we could differentiate its
+inverse. For $x = z^2$ we would have to add up contributions from both
+square roots $\pm\sqrt{x}$. For a neural network $\vect{g}_{\bm\theta}:
+\R^{100} \to \R^{784}$ there is no inverse at all, and we'll see in
+Section~\ref{sec:ch01-manifold} that the density then doesn't merely
+become hard to compute: it fails to exist.
+\end{example}
+
+Models of the form~\eqref{eq:ch01-pushforward} are called \emph{implicit}:
+they define a distribution only through the procedure that samples from it.
+Generative adversarial networks (Chapter~\ref{ch:03}) are the famous
+example, and their training method, a contest between the generator and a
+critic, was invented precisely because there is no likelihood to maximise.
+Normalising flows (Chapter~\ref{ch:04}) take the other way out: they insist
+that $\vect{g}_{\bm\theta}$ be invertible with $d = D$, so that the
+change-of-variables formula applies, and they design networks whose
+Jacobian determinants are cheap.
+
+\begin{keyidea}
+Evaluating a density and drawing samples are different abilities. An
+energy-based model evaluates easily (up to a constant) but samples slowly;
+a push-forward model samples instantly but may have no density at all.
+Much of the design of every family in this volume is about getting both
+at a tolerable price.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Latent variables: a hidden cause behind every sample}\label{sec:ch01-latent}
+
+The push-forward recipe has a good idea buried in it: data might be
+produced by first choosing a few hidden quantities and then rendering them.
+Let's take that idea seriously.
+
+\begin{intuition}
+Think of every portrait photograph ever taken. Each one has $D$ in the
+millions of pixel values, but what makes one portrait differ from another
+is a much shorter list: who the person is, which way they're facing, the
+lighting, the expression, the background, the camera. If you knew that
+list, producing the pixels would be (in principle) a deterministic job for
+a renderer, plus a little sensor noise. A \emph{latent variable model} bets
+that data is made this way: first nature picks a short list of hidden
+causes $\vect{z}$, then it renders $\vect{x}$ from them. We see only
+$\vect{x}$; the causes are \emph{latent}, Latin for ``lying hidden''.
+\end{intuition}
+
+You have met one latent variable model already. The Gaussian mixture of
+\seevol{4}{Chapter 7} first rolls a $K$-sided die to pick a component $z$,
+then draws $\vect{x}$ from that component's Gaussian. There the latent was a
+single discrete choice. Modern generative models use continuous latents, a
+whole vector of them, and let neural networks do the rendering.
+
+\begin{definition}{Latent variable model}{ch01-lvm}
+A \emph{latent variable model} describes each data point $\vect{x} \in
+\R^D$ as generated in two steps from a hidden $\vect{z} \in \R^d$:
+\begin{enumerate}[label=\arabic*.]
+  \item draw $\vect{z}$ from a fixed \emph{prior} $p(\vect{z})$, usually
+        $\mathcal{N}(\vect{0}, \mat{I}_d)$;
+  \item draw $\vect{x}$ from a \emph{likelihood} (or \emph{decoder})
+        $p_{\bm\theta}(\vect{x} \given \vect{z})$, often
+        $\mathcal{N}\big(\vect{x} \given \vect{g}_{\bm\theta}(\vect{z}), \sigma^2\mat{I}_D\big)$
+        for a network $\vect{g}_{\bm\theta}: \R^d \to \R^D$.
+\end{enumerate}
+The model's density for an observed point is the \emph{marginal likelihood}
+\begin{equation}\label{eq:ch01-marginal}
+  p_{\bm\theta}(\vect{x}) = \int_{\R^d} p_{\bm\theta}(\vect{x} \given \vect{z})\, p(\vect{z})\, d\vect{z} ,
+\end{equation}
+by the sum rule with the sum replaced by an integral. Going backwards, from
+an observed $\vect{x}$ to the latents that could have produced it, is
+\emph{inference}, and Bayes' theorem gives the \emph{posterior}
+$p_{\bm\theta}(\vect{z} \given \vect{x}) = p_{\bm\theta}(\vect{x} \given
+\vect{z})\, p(\vect{z}) / p_{\bm\theta}(\vect{x})$.
+\end{definition}
+
+Figure~\ref{fig:ch01-lvm} draws the story. Generating runs left to right
+and is easy: sample the prior, run the decoder. Inference runs right to
+left and is the third job promised in Section~\ref{sec:ch01-what}: given a
+photo, which pose, lighting and identity produced it? Answering that gives
+a \emph{representation} of the data, a short code we can edit (turn the
+head, change the light) and decode again.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    latent/.style={circle, draw=accent, thick, fill=white, minimum size=12mm, font=\normalsize},
+    obs/.style={circle, draw=accent, thick, fill=accent!18, minimum size=12mm, font=\normalsize},
+    note/.style={font=\footnotesize, text=black!65, align=center}]
+  \node[latent] (z) at (0, 0) {$\vect{z}$};
+  \node[obs] (x) at (6.2, 0) {$\vect{x}$};
+  \draw[lmarrow] (z) to[bend left=18] node[above, font=\small, text=black!80, align=center]
+    {generate: $p_{\bm\theta}(\vect{x} \given \vect{z})$\\[-1pt]{\footnotesize (run the decoder $\vect{g}_{\bm\theta}$, add noise)}} (x);
+  \draw[-{Stealth[length=2.2mm]}, thick, dashed, black!55] (x) to[bend left=18] node[below, font=\small, text=black!70, align=center]
+    {infer: $p_{\bm\theta}(\vect{z} \given \vect{x})$\\[-1pt]{\footnotesize (which causes could have made this?)}} (z);
+  \node[note, left=4mm of z] (zl) {prior\\$p(\vect{z}) = \mathcal{N}(\vect{0}, \mat{I}_d)$};
+  \node[note, right=4mm of x] {observed\\data};
+  \node[note, below=13mm of z] {$d$ numbers: pose,\\lighting, identity, \dots};
+  \node[note, below=13mm of x] {$D$ numbers:\\every pixel};
+\end{tikzpicture}
+\caption{The story a latent variable model tells. A short hidden vector
+$\vect{z}$ (white: never observed) is drawn from a simple prior and decoded
+into a data point $\vect{x}$ (shaded: observed). Generation (solid arrow)
+is cheap. Inference (dashed arrow) inverts it with Bayes' theorem and is
+usually the hard direction. Notice that $d$ is typically much smaller than
+$D$.}
+\label{fig:ch01-lvm}
+\end{figure}
+
+\subsection{The simplest case: a straight line with noise}
+
+To see every piece of the definition with real numbers, take the decoder to
+be linear. This model, with $\vect{x} = \mat{W}\vect{z} + \bm\mu + $ noise,
+is called \emph{probabilistic PCA}, because its maximum likelihood solution
+recovers the principal subspace of \seevol{1}{Chapter 7}.
+
+\begin{example}{A one-dimensional latent in the plane}{ch01-ppca}
+Let $z \in \R$ with $z \sim \mathcal{N}(0, 1)$, and let
+\[
+  \vect{x} = \vect{w} z + \bm\epsilon, \qquad
+  \vect{w} = \begin{pmatrix} 2 \\ 1 \end{pmatrix}, \qquad
+  \bm\epsilon \sim \mathcal{N}(\vect{0}, \sigma^2 \mat{I}_2), \quad \sigma^2 = 0.25 ,
+\]
+with $z$ and $\bm\epsilon$ independent. Every sample is a random point on
+the line through the origin in direction $\vect{w}$, jittered by a little
+round noise.
+
+\emph{The marginal.} $\vect{x}$ is a linear combination of independent
+Gaussians, so it is Gaussian (\seevol{3}{Chapter 4}), and we only need its
+mean and covariance. By linearity of expectation, $\E[\vect{x}] = \vect{w}\,
+\E[z] + \E[\bm\epsilon] = \vect{0}$. Because $z$ and $\bm\epsilon$ are
+independent with mean zero, the cross terms vanish and
+\[
+  \Cov[\vect{x}] = \vect{w}\vect{w}\T \Var[z] + \sigma^2\mat{I}
+  = \begin{pmatrix} 4 & 2 \\ 2 & 1 \end{pmatrix} + \begin{pmatrix} 0.25 & 0 \\ 0 & 0.25 \end{pmatrix}
+  = \begin{pmatrix} 4.25 & 2 \\ 2 & 1.25 \end{pmatrix} = \mat{C} .
+\]
+So the integral~\eqref{eq:ch01-marginal} has the closed form $p(\vect{x}) =
+\mathcal{N}(\vect{x} \given \vect{0}, \mat{C})$: a long thin ellipse along
+the line.
+
+\emph{Evaluation.} $\det\mat{C} = 4.25 \times 1.25 - 2 \times 2 = 1.3125$
+and $\mat{C}^{-1} = \frac{1}{1.3125}\begin{psmallmatrix} 1.25 & -2 \\ -2 &
+4.25 \end{psmallmatrix}$. Compare two points at the same distance $\sqrt5$
+from the origin: $\vect{a} = (2, 1)\T$, on the line, and $\vect{b} = (-1,
+2)\T$, perpendicular to it. Their squared Mahalanobis distances are
+\[
+  \vect{a}\T\mat{C}^{-1}\vect{a} = \frac{1.25}{1.3125} \approx 0.952,
+  \qquad
+  \vect{b}\T\mat{C}^{-1}\vect{b} = \frac{26.25}{1.3125} = 20 .
+\]
+With $\log\mathcal{N}(\vect{x} \given \vect{0}, \mat{C}) = -\tfrac12
+\vect{x}\T\mat{C}^{-1}\vect{x} - \tfrac12\log\det\mat{C} - \log 2\pi$, we
+get $\log p(\vect{a}) \approx -2.45$ and $\log p(\vect{b}) \approx -11.97$.
+The point on the line is about $e^{9.5} \approx 14{,}000$ times more
+plausible.
+
+\emph{Inference.} Which $z$ produced $\vect{a}$? By Bayes, $p(z \given
+\vect{a}) \propto p(z)\,p(\vect{a} \given z) \propto \exp\!\big(-\tfrac12
+z^2 - \tfrac{1}{2\sigma^2}\norm{\vect{a} - \vect{w}z}^2\big)$. Expanding the
+square and keeping only terms with $z$, the exponent is
+\[
+  -\tfrac12\Big[z^2\Big(1 + \frac{\vect{w}\T\vect{w}}{\sigma^2}\Big)
+  - 2z\,\frac{\vect{w}\T\vect{a}}{\sigma^2}\Big] + \text{const},
+\]
+a quadratic in $z$, so the posterior is Gaussian. Completing the square,
+its precision (inverse variance) is the coefficient $1 +
+\vect{w}\T\vect{w}/\sigma^2 = 1 + 5/0.25 = 21$, and its mean is
+$(\vect{w}\T\vect{a}/\sigma^2)/21 = (5/0.25)/21 \approx 0.952$. So
+$p(z \given \vect{a}) = \mathcal{N}(z \given 0.952,\, 1/21)$: the data
+point says ``$z$ was almost certainly near $1$'', with standard deviation
+$\sqrt{1/21} \approx 0.22$. (It isn't exactly $1$, the value with
+$\vect{w}z = \vect{a}$, because the prior pulls $z$ gently towards $0$.)
+\end{example}
+
+\subsection{Deep latent variable models}
+
+Replace the straight line $\vect{w}z$ by a neural network
+$\vect{g}_{\bm\theta}(\vect{z})$ and you have the template for variational
+autoencoders (Chapter~\ref{ch:02}) and, with some squinting, for much of
+the rest of the volume. Figure~\ref{fig:ch01-latent} shows what it does,
+with a one-dimensional latent and a fixed curved decoder in the plane. With
+no noise, panel (b), every sample lands exactly on the curve
+$\vect{g}(z)$. With noise $\sigma$, each value of $z$ contributes a small
+round Gaussian blob around $\vect{g}(z)$, and the marginal
+density~\eqref{eq:ch01-marginal} is the average of all those blobs,
+weighted by the prior: an \emph{infinite mixture} of Gaussians, one per
+point of the curve. A Gaussian mixture has $K$ components; a deep latent
+variable model has a continuum of them, arranged along a surface that the
+network learns to bend into the shape of the data.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_latent.pdf}
+\caption{A latent variable model is an infinite mixture. (a) A
+one-dimensional latent $z \sim \mathcal{N}(0, 1)$; colour tracks the value
+of $z$. (b) A fixed decoder bends the line into a spiral arc in the plane;
+without noise, samples lie exactly on it. (c) With noise $\sigma = 0.12$,
+each $z$ contributes a round Gaussian blob (four drawn at two standard
+deviations), and the marginal density (shading) is their prior-weighted
+average, computed here by numerical integration over $z$. (d) More noise,
+$\sigma = 0.35$, blurs the arc into a broad smear. Notice how $\sigma$
+controls how tightly the model hugs a one-dimensional curve.}
+\label{fig:ch01-latent}
+\end{widefigure}
+
+The sanity check worth doing is $\sigma \to 0$. The blobs shrink onto the
+curve, the density along the curve grows like $1/\sigma$ (the probability
+near each point of the curve is squeezed into a strip of width about
+$\sigma$), and the density everywhere else falls to zero. Hold on to that
+observation; it is the manifold hypothesis of the next section in
+miniature.
+
+Training such a model by maximum likelihood means maximising $\log
+p_{\bm\theta}(\vect{x}_n)$, and here we hit a wall: for a neural decoder,
+the integral~\eqref{eq:ch01-marginal} has no closed form. The natural
+workaround is Monte Carlo. The integral is an expectation,
+$p_{\bm\theta}(\vect{x}) = \E_{\vect{z}\sim p(\vect{z})}[p_{\bm\theta}(\vect{x}
+\given \vect{z})]$, so draw $S$ latents from the prior and average. Here it
+is for the spiral model of Figure~\ref{fig:ch01-latent}, at a point on the
+curve, for several noise levels:
+\begin{lstlisting}
+import numpy as np
+
+def g(z):                       # the decoder: latent z -> point in the plane
+    phi, r = 0.6 + 1.05 * z, 1.3 + 0.3 * z
+    return np.stack([r * np.cos(phi), r * np.sin(phi)], axis=-1)
+
+def lik(x, z, sigma):           # p(x | z): a round Gaussian blob around g(z)
+    d2 = ((x - g(z)) ** 2).sum(-1)
+    return np.exp(-d2 / (2 * sigma**2)) / (2 * np.pi * sigma**2)
+
+rng = np.random.default_rng(0)
+x = g(np.array(0.5))                         # a point on the curve
+zq = np.linspace(-6, 6, 400001)              # fine grid for the exact answer
+prior = np.exp(-zq**2 / 2) / np.sqrt(2 * np.pi)
+for sigma in [0.3, 0.1, 0.03, 0.01]:
+    exact = (lik(x, zq, sigma) * prior).sum() * (zq[1] - zq[0])
+    z = rng.standard_normal((1000, 100))     # 1000 repeats of S = 100 draws
+    est = lik(x, z, sigma).mean(axis=1)      # naive Monte Carlo estimates
+    print(f"sigma={sigma:<5} exact p(x)={exact:7.3f}   "
+          f"typical error {np.abs(est / exact - 1).mean():5.0%}   "
+          f"estimates that are ~0: {np.mean(est < 0.01 * exact):4.0%}")
+\end{lstlisting}
+It prints:
+\begin{lstlisting}[language={}, basicstyle=\footnotesize\ttfamily]
+sigma=0.3   exact p(x)=  0.301   typical error   14%   estimates that are ~0:   0%
+sigma=0.1   exact p(x)=  0.905   typical error   28%   estimates that are ~0:   0%
+sigma=0.03  exact p(x)=  3.017   typical error   48%   estimates that are ~0:   2%
+sigma=0.01  exact p(x)=  9.051   typical error   88%   estimates that are ~0:  22%
+\end{lstlisting}
+Two things to notice. The exact density grows like $1/\sigma$, as the
+sanity check predicted. And the Monte Carlo estimate gets steadily worse as
+the model gets sharper: with $\sigma = 0.01$ and a hundred draws, more than
+one estimate in five is essentially zero.
+
+\begin{whybox}{Why does naive Monte Carlo fail when the model is sharp?}
+Look at the estimate from the point of view of $\vect{x}$. Only latents
+whose decoded point $\vect{g}(\vect{z})$ lands within a few $\sigma$ of
+$\vect{x}$ contribute anything; for all others $p(\vect{x} \given
+\vect{z})$ is astronomically small. Near the right latent $\vect{z}^\star$,
+moving $\vect{z}$ by $\delta$ moves $\vect{g}(\vect{z})$ by roughly
+$\abs{\vect{g}'(z^\star)}\,\delta$, so the useful latents form an interval
+of width about $\sigma/\abs{\vect{g}'}$. Draws from the prior land in it
+with probability proportional to $\sigma$. Halve $\sigma$ and you need
+twice as many draws for the same accuracy.
+
+With a $d$-dimensional latent, the useful region is a little box of side
+about $\sigma$ in each of $d$ directions, so the chance of hitting it
+scales like $\sigma^d$. For $d = 100$ and $\sigma = 0.1$ that is $10^{-100}$:
+a blind search for a needle in a 100-dimensional haystack. The prior
+doesn't know which $\vect{z}$ is relevant to this particular $\vect{x}$.
+The posterior $p_{\bm\theta}(\vect{z} \given \vect{x})$ does, which is why
+the fix, in Chapter~\ref{ch:02}, is to train a second network that
+\emph{guesses} the posterior for each $\vect{x}$ and to sample $\vect{z}$
+from that guess instead. You've seen the mathematical backbone already: the
+evidence lower bound used to justify EM in \seevol{4}{Chapter 7}.
+\end{whybox}
+
+So the price of a latent variable model is an integral we can't compute.
+Each family deals with it differently: variational autoencoders bound it
+(Chapter~\ref{ch:02}), GANs ignore it and never compute a likelihood
+(Chapter~\ref{ch:03}), flows make $\vect{g}$ invertible so the integral
+collapses to the change-of-variables formula (Chapter~\ref{ch:04}), and
+diffusion models use a sequence of latents so simple that the bound can be
+written in closed form (Chapter~\ref{ch:05}).
+
+% ------------------------------------------------------------
+\section{The manifold hypothesis: data is thin}\label{sec:ch01-manifold}
+
+Why should latent variable models work at all? Why should a list of $d$
+numbers, with $d$ far smaller than $D$, be enough to describe images? The
+answer is a claim about the shape of real data in its enormous ambient
+space, and it changes how we should think about every density in this
+volume.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch01_pixels.pdf}
+\caption{Where digits live in the space of $28 \times 28$ images. Row 1:
+images with every pixel uniformly random; you could draw for the rest of
+your life without hitting a digit. Row 2: digits (rendered from fonts with
+random size, slant and weight, a synthetic stand-in for handwritten digits).
+Row 3: samples from the best model that treats pixels as independent coins,
+each with that pixel's average ink over 2,000 digits. Row 4: walking in a
+straight line in pixel space, $(1-t)\vect{x}_A + t\vect{x}_B$, from a
+``3'' to the same ``3'' turned through $90^\circ$; the middle images are
+ghostly double exposures. Row 5: the same two endpoints joined by a path
+that stays among digit-like images, by rotating. Notice that rows 4 and 5
+start and end at the same points.}
+\label{fig:ch01-pixels}
+\end{figure}
+
+Start with Figure~\ref{fig:ch01-pixels}. The first row is what a typical
+point of $[0,1]^{784}$ looks like: static. Draw a million such images and
+not one will resemble a digit, because the digits occupy an unimaginably
+small part of the space. The third row shows how far an independent-pixel
+model gets: it puts ink in roughly the right region of the frame, but with
+no notion that inked pixels come in connected strokes.
+
+The last two rows tell the most important story. Take a ``3'' and the
+same ``3'' rotated by $90^\circ$; both are perfectly good images of digits.
+The straight line between them in $\R^{784}$ (row 4) passes through images
+that are not digits at all, double exposures in which one ``3'' fades out
+while the other fades in. Yet there \emph{is} a path between them that
+stays among digit images the whole way (row 5): rotate gradually. The set
+of digit images is connected, but it is curved. Straight lines cut corners
+through empty space.
+
+\subsection{A curve in 784 dimensions}
+
+We can make ``curved'' precise with an experiment. Take a single ``4''
+and rotate it through all 360 whole-degree angles. That gives 360 points in
+$\R^{784}$, and they are described by a single number, the angle. As the
+angle goes once around, the image comes back to where it started, so the
+points must lie on a closed loop. Figure~\ref{fig:ch01-loop}(a) projects
+them onto their first two principal components, and the loop is there:
+one-dimensional, closed, and perfectly smooth.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_loop.pdf}
+\caption{A one-dimensional manifold in a 784-dimensional space. (a) One
+``4'' rotated through 360 angles gives 360 points in $\R^{784}$. Projected
+onto their first two principal components they trace a closed loop;
+thumbnails show the images at every $45^\circ$. (b) The cumulative fraction
+of variance captured by the first $k$ principal components. Notice the
+contrast: one number (the angle) describes every image exactly, yet a flat
+subspace needs 11 dimensions to capture 90\% of the variance and 25 to
+capture 99\%, because the loop is curved.}
+\label{fig:ch01-loop}
+\end{widefigure}
+
+Panel (b) is the surprise. PCA, which can only find flat subspaces, needs
+11 components to capture 90\% of the variation of these images and 25 to
+capture 99\%, even though one number describes them perfectly. The loop
+winds through many directions of $\R^{784}$, so its flat shadow is fat. The
+\emph{intrinsic dimension} of this set (the number of coordinates needed to
+move around on it) is one; its \emph{ambient dimension} is 784; and
+linear methods badly overestimate the first.
+
+\begin{definition}{The manifold hypothesis}{ch01-manifold}
+The \emph{manifold hypothesis} is the claim that high-dimensional natural
+data, such as images, audio and text, concentrate near a set of much lower
+intrinsic dimension $d \ll D$ embedded in the ambient space $\R^D$: a
+\emph{manifold}, a surface that looks flat (like a piece of $\R^d$) when
+you zoom in on any small patch, but may be curved, folded and
+disconnected globally.
+\end{definition}
+
+Real handwritten digits vary in far more ways than rotation: thickness,
+slant, loop size, style, and so on, perhaps a few dozen in all. Estimating
+intrinsic dimension from data is a research problem in its own right, and
+published estimates for standard image datasets come out in the tens, far
+below ambient dimensions in the thousands or more. It is a hypothesis, not
+a theorem, but it is the working assumption behind nearly every generative
+model of images: a decoder $\vect{g}_{\bm\theta}: \R^d \to \R^D$ is, quite
+literally, a parametrisation of a $d$-dimensional surface in $\R^D$, and
+training bends that surface onto the data.
+\seevol{1}{Chapter 7} met this hypothesis as the reason PCA eventually
+fails; here it is the reason generative modelling is possible at all.
+
+\begin{intuition}
+Picture a large sheet of paper, crumpled into a ball and left in an empty
+room. The room is three-dimensional, the paper is two-dimensional, and an
+ant walking on the paper only ever needs two coordinates. Data points are
+ink dots on the paper. A straight line between two dots usually flies
+through the air of the room, which is the pixel-space crossfade of row 4.
+A generative model has two tasks: find the paper (the manifold), and learn
+where on it the ink is dense (the distribution along the manifold).
+\end{intuition}
+
+Three consequences of thin data will follow us through the volume. First,
+it justifies latent variables with $d \ll D$: the latent is a coordinate
+system on the sheet. Second, it explains why interpolation should happen
+in latent space, not pixel space: a straight line between two latent codes
+maps through the decoder to a curve on the sheet, so every image along the
+way looks real, which is how the smooth face-morphing videos made with
+GANs and VAEs work. Third, it creates a genuine mathematical puzzle.
+
+\begin{whybox}{If the data lie on a thin surface, what does $p(\vect{x})$ even mean?}
+A density $p(\vect{x})$ on $\R^D$ is defined so that probabilities are
+integrals, $P(\vect{x} \in A) = \int_A p(\vect{x})\,d\vect{x}$, and an
+integral over a region of zero volume is zero. A one-dimensional curve in
+the plane has zero area, and a $d$-dimensional surface in $\R^D$ with $d <
+D$ has zero volume. If \emph{all} the probability sits on such a surface,
+then the surface has probability $1$ but zero volume, and no function
+$p(\vect{x})$, however tall, can integrate to $1$ over a set of volume
+zero. The density does not exist. (Exercise~\ref{exr:ch01-circle} works
+this through for a circle.)
+
+We have already watched this happen. In the spiral model of
+Figure~\ref{fig:ch01-latent}, the density on the curve grew like
+$1/\sigma$ as the noise shrank; at $\sigma = 0$ (panel b) it would have to
+be infinite on the curve and zero elsewhere. The push-forward of
+Example~\ref{ex:ch01-lognormal} through a network $\R^{100} \to \R^{784}$
+is in the same situation.
+
+In practice there are three ways out, and you'll meet all of them. Keep a
+little noise, as in the latent model with $\sigma > 0$ or the
+dequantisation of image pixels: real data aren't exactly on the manifold
+anyway. Model the data in a latent space where it is not thin, which is
+what flows (Chapter~\ref{ch:04}) and latent diffusion (Chapter~\ref{ch:07})
+do. Or avoid densities altogether and compare distributions through
+samples, as GANs do (Chapter~\ref{ch:03}). Diffusion models
+(Chapter~\ref{ch:05}) combine the first idea with a twist: they add noise
+at many levels, from a whisper to a roar, and learn to undo each one.
+\end{whybox}
+
+\subsection{The strange geometry of high-dimensional Gaussians}
+
+Latent spaces have a geometry of their own, and since almost every model in
+this volume starts from a Gaussian prior $\mathcal{N}(\vect{0},
+\mat{I}_d)$, we had better understand it. In one or two dimensions a
+standard Gaussian is a bump centred on the origin, and samples cluster
+around the peak. In many dimensions that picture is badly wrong.
+
+Draw $\vect{z} \sim \mathcal{N}(\vect{0}, \mat{I}_D)$, so its coordinates
+$z_1, \dots, z_D$ are independent standard Gaussians, and look at its
+squared length $\norm{\vect{z}}^2 = \sum_i z_i^2$. By linearity of
+expectation, and $\E[z_i^2] = \Var[z_i] = 1$,
+\[
+  \E\big[\norm{\vect{z}}^2\big] = \sum_{i=1}^{D} \E[z_i^2] = D .
+\]
+For the spread, independence lets variances add. Each term has
+$\Var[z_i^2] = \E[z_i^4] - (\E[z_i^2])^2 = 3 - 1 = 2$, using the standard
+Gaussian's fourth moment $\E[z^4] = 3$, so $\Var\big[\norm{\vect{z}}^2\big]
+= 2D$. The squared length is $D$ give or take about $\sqrt{2D}$, a relative
+spread of $\sqrt{2/D}$ that shrinks as $D$ grows. Taking square roots, with
+the first-order approximation $\sqrt{D + \delta} \approx \sqrt{D} +
+\delta/(2\sqrt{D})$, the length itself is
+\begin{equation}\label{eq:ch01-shell}
+  \norm{\vect{z}} \approx \sqrt{D} \pm \frac{\sqrt{2D}}{2\sqrt{D}} = \sqrt{D} \pm \frac{1}{\sqrt2} .
+\end{equation}
+In $D = 1000$ dimensions, samples sit at distance about $31.6$ from the
+origin, give or take $0.7$, and essentially never anywhere near the origin,
+even though the origin is where the density is highest.
+Figure~\ref{fig:ch01-shell}(a) shows the exact distribution of
+$\norm{\vect{z}}$ for several $D$, with simulations on top: a thin
+\emph{shell}, at radius $\sqrt{D}$, that gets relatively thinner as $D$
+grows.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_shell.pdf}
+\caption{High-dimensional Gaussians live on a shell. (a) The exact density
+of the distance from the origin, $r = \norm{\vect{z}}$, for $\vect{z} \sim
+\mathcal{N}(\vect{0}, \mat{I}_D)$, with histograms of 2,000 simulated
+samples per $D$ on top; dotted ticks mark $\sqrt{D}$. (b) The reason, for
+$D = 100$ on a log scale: the density at a single point falls like
+$e^{-r^2/2}$, the amount of space at radius $r$ grows like $r^{D-1}$, and
+their product peaks sharply near $r = \sqrt{D-1}$. Notice in (a) that for
+$D \geq 10$ almost no samples fall anywhere near $r = 0$, the most likely
+point.}
+\label{fig:ch01-shell}
+\end{widefigure}
+
+\begin{whybox}{Why isn't the most likely point a typical sample?}
+Because ``likely'' is about density, and samples land where
+\emph{probability} is, which is density times volume. Ask how much
+probability lies at distance between $r$ and $r + dr$ from the origin.
+Every point there has the same density, proportional to $e^{-r^2/2}$,
+which is largest at $r = 0$. But the amount of space at that distance, the
+area of a sphere of radius $r$ in $\R^D$ times $dr$, is proportional to
+$r^{D-1}\,dr$, which is \emph{zero} at $r = 0$ and grows explosively. The
+probability at radius $r$ is the product, proportional to
+$r^{D-1}e^{-r^2/2}$ (panel b). Setting the derivative of its logarithm,
+$(D-1)/r - r$, to zero gives the peak at $r = \sqrt{D-1}$.
+
+In two dimensions the effect is mild: the most probable radius is $1$, not
+far from the peak at $0$. In 100 dimensions the space near the origin is a
+vanishingly small fraction of the space at radius $10$, so although each
+point near the origin is $e^{50} \approx 5 \times 10^{21}$ times denser
+than a typical sample, the region as a whole almost never gets visited.
+The most likely point is a rare, atypical one.
+\end{whybox}
+
+The practical upshot is real. If you interpolate linearly between two
+latent samples $\vect{z}_A$ and $\vect{z}_B$, the midpoint
+$\tfrac12(\vect{z}_A + \vect{z}_B)$ is itself Gaussian with covariance
+$\tfrac12\mat{I}$ (the covariances of two independent halves add to
+$\tfrac14\mat{I} + \tfrac14\mat{I}$), so its length is about
+$\sqrt{D/2} \approx 0.71\sqrt{D}$: well inside the shell, in a region the
+decoder never saw during training.
+
+\begin{inpractice}
+Because of the shell, practitioners often interpolate between latent codes
+along an arc of (roughly) constant length rather than a straight chord,
+using \emph{spherical linear interpolation} (``slerp''), so that every
+intermediate code looks like a typical draw from the prior. The same
+geometry explains a common knob for trading variety against quality:
+sampling latents from a Gaussian truncated to a smaller radius (the
+``truncation trick'' popularised by large GANs) or, for language models,
+lowering the sampling temperature (\seevol{8}{Chapter 6}). Both pull
+samples towards the high-density centre, which makes each one more
+reliable but makes the collection less diverse.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{A map of the territory}\label{sec:ch01-families}
+
+We now have the vocabulary to survey the families of generative models that
+the rest of the volume builds, and to see why there are several of them
+rather than one winner. One way to organise them is by how they turn
+randomness into a sample. Figure~\ref{fig:ch01-three-ways} shows the three
+basic strategies, all aimed at the same crescent-shaped target and all
+computed exactly from it, with no training.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_three_ways.pdf}
+\caption{Three ways to turn noise into a sample, for the same target (a
+crescent-shaped mixture of seven Gaussians). (a) Gaussian noise
+$\vect{z}$, with three coloured grid lines. (b) \emph{One leap}: a single
+fixed function maps each $\vect{z}$ straight to a sample; the coloured
+lines show where the grid lines of (a) land. (c) \emph{Piece by piece}:
+draw $x_1$ from its distribution (grey, bottom), then $x_2$ from its
+distribution given $x_1$ (magenta slices at three values of $x_1$).
+(d) \emph{Many small steps}: start from heavily noised data (grey dots; note
+the zoomed-out axes) and follow a gently curving path, computed from the
+exact noised density, back to the crescent (faint grey). Notice that all
+three produce the same distribution by very different routes.}
+\label{fig:ch01-three-ways}
+\end{widefigure}
+
+\emph{One leap} (panel b) is the push-forward~\eqref{eq:ch01-pushforward}:
+a single function $\vect{g}$ takes the noise to the data in one go. Here
+we built $\vect{g}$ by hand so that it maps the Gaussian \emph{exactly} onto
+the crescent; in practice it is a trained network. Variational
+autoencoders, GANs and normalising flows all generate this way, which is
+why they sample fast.
+\sidenote{The map in (b) is triangular: $x_1$ depends only on $z_1$, which
+is why the vertical grid lines stay vertical. Chapter~\ref{ch:04} shows
+that such maps are autoregressive models and flows at the same time.}
+
+\emph{Piece by piece} (panel c) is the chain rule~\eqref{eq:ch01-chain}:
+generate one coordinate, then the next given the first, and so on. Each
+step samples from a simple one-dimensional distribution, so the model can
+evaluate exact likelihoods, but generating $D$ coordinates takes $D$
+sequential steps. Autoregressive models (Chapter~\ref{ch:04}) work this
+way, and so does every large language model, one token at a time.
+
+\emph{Many small steps} (panel d) is the strategy behind diffusion models
+(Chapter~\ref{ch:05}) and flow matching (Chapter~\ref{ch:06}). Start from
+pure noise and move it towards the data a little at a time, each step
+guided by a network that knows, roughly, which direction is ``more like
+data'' at the current noise level. The paths in panel (d) were computed
+from the exact density of the noised crescent; learning that direction
+from data is the subject of those chapters. Many steps make sampling
+slower than one leap, but each step is a simple problem, which turns out to
+make training remarkably stable.
+
+A second way to organise the families is by what they let you compute,
+following the evaluating-versus-sampling split of
+Section~\ref{sec:ch01-evalsample}. Figure~\ref{fig:ch01-map} draws that
+map, in the spirit of a taxonomy Ian Goodfellow drew in his tutorial on
+GANs at the 2016 NIPS conference (now called NeurIPS), and Table~\ref{tab:ch01-families} summarises the
+trade-offs.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+    cat/.style={lmnode, minimum width=2.45cm, minimum height=0.95cm},
+    leaf/.style={lmnode, fill=white, align=left, text width=4.9cm, font=\footnotesize\sffamily, inner sep=4pt},
+    br/.style={black!45, thick}]
+  \node[cat, fill=accent!16] (root) at (0, 0) {a generative\\model $p_{\bm\theta}$};
+  \node[cat] (exp) at (3.3, 1.05) {defines a\\density};
+  \node[cat] (imp) at (3.3, -3.6) {defines only\\a sampler};
+  \node[cat] (tr) at (6.6, 3.0) {exact and\\computable};
+  \node[cat] (ap) at (6.6, 0.75) {bounded or\\approximate};
+  \node[cat] (un) at (6.6, -1.5) {known up to\\a constant $Z$};
+  \node[leaf] (ar) at (11.6, 3.62) {\textbf{autoregressive} \hfill Ch.~\ref{ch:04}\\piece by piece; LLMs, PixelCNN, WaveNet};
+  \node[leaf] (fl) at (11.6, 2.38) {\textbf{normalising flows} \hfill Ch.~\ref{ch:04}\\one invertible leap};
+  \node[leaf] (va) at (11.6, 1.37) {\textbf{variational autoencoders} \hfill Ch.~\ref{ch:02}\\one leap from a latent; a bound on $\log p$};
+  \node[leaf] (di) at (11.6, 0.13) {\textbf{diffusion, flow matching} \hfill Ch.~\ref{ch:05}--\ref{ch:06}\\many small steps; a bound, or exact via an ODE};
+  \node[leaf] (eb) at (11.6, -1.11) {\textbf{energy-based models} \hfill Sec.~\ref{sec:ch01-evalsample}\\$p \propto e^{-E}$; sampling by MCMC};
+  \node[leaf] (sc) at (11.6, -2.3) {\textbf{score-based models} \hfill Ch.~\ref{ch:06}\\learn $\nabla_{\vect{x}}\log p$, which ignores $Z$};
+  \node[leaf] (ga) at (11.6, -3.6) {\textbf{GANs} \hfill Ch.~\ref{ch:03}\\one leap; trained by a critic, no $\log p$};
+  \draw[br] (root.east) -- ++(0.25,0) |- (exp.west);
+  \draw[br] (root.east) -- ++(0.25,0) |- (imp.west);
+  \draw[br] (exp.east) -- ++(0.25,0) |- (tr.west);
+  \draw[br] (exp.east) -- ++(0.25,0) |- (ap.west);
+  \draw[br] (exp.east) -- ++(0.25,0) |- (un.west);
+  \draw[br] (tr.east) -- ++(0.3,0) |- (ar.west);
+  \draw[br] (tr.east) -- ++(0.3,0) |- (fl.west);
+  \draw[br] (ap.east) -- ++(0.3,0) |- (va.west);
+  \draw[br] (ap.east) -- ++(0.3,0) |- (di.west);
+  \draw[br] (un.east) -- ++(0.3,0) |- (eb.west);
+  \draw[br] (un.east) -- ++(0.3,0) |- (sc.west);
+  \draw[br] (imp.east) -- (ga.west);
+\end{tikzpicture}
+\caption{A map of the families of generative models, sorted by what they
+let you compute. Models on the upper branch define a density, exactly, up
+to a bound, or up to an unknown normalising constant; the lower branch
+defines a distribution only through its sampler. Notice that each leaf
+pairs a computational property with a way of sampling: no family gets
+exact densities, one-step sampling and unconstrained networks all at once.}
+\label{fig:ch01-map}
+\end{widefigure}
+
+\begin{table}[t]
+\centering
+\small
+\caption{The main families at a glance. ``Bound'' means training
+maximises a lower bound on $\log p_{\bm\theta}(\vect{x})$. Sampling cost
+counts sequential network evaluations per sample. These are typical
+characteristics, not laws; each later chapter discusses the exceptions.}
+\label{tab:ch01-families}
+\begin{tabularx}{\linewidth}{@{}l l l X@{}}
+\toprule
+Family & $\log p_{\bm\theta}(\vect{x})$ & Sampling & Strengths and weaknesses \\
+\midrule
+Autoregressive & exact & $D$ steps & excellent fits, simple training; slow sequential sampling \\
+Flows & exact & 1 pass & exact likelihoods; invertible layers constrain the network \\
+VAEs & bound & 1 pass & fast, gives an encoder; samples often blurry \\
+GANs & none & 1 pass & sharp samples; unstable training, can drop modes \\
+Diffusion & bound & many passes & top sample quality, stable training; slower sampling \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+No row wins every column, and that is the story of the field. Each family
+pays for its strengths somewhere, and much of the research of the last
+decade has been about cutting those prices: faster samplers for diffusion,
+more stable training for GANs, sharper samples for VAEs, more flexible
+layers for flows. Figure~\ref{fig:ch01-timeline} lays out how the families
+arrived.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_timeline.pdf}
+\caption{A timeline of generative modelling, one lane per family (years of
+the first paper or public release; the axis is broken between 2008 and
+2012). Notice the long quiet stretch before 2013 and how quickly the
+modern families arrived after it, all within about two years of each other,
+before diffusion and large autoregressive models took over around 2020.}
+\label{fig:ch01-timeline}
+\end{widefigure}
+
+The early decades belong largely to one research programme.
+
+\begin{history}{Learning to generate in order to recognise (1980s--2006)}
+Long before generative models were a consumer product, Geoffrey Hinton and
+his collaborators argued that learning to generate data was the right way
+for a machine to learn about the world at all. The \emph{Boltzmann machine}
+(Ackley, Hinton and Sejnowski, 1985) was an energy-based model of exactly
+the form~\eqref{eq:ch01-ebm}, with binary units and an energy borrowed from
+statistical physics; training it needed samples from the model, obtained
+by slow Markov chain sampling. The \emph{Helmholtz machine} (Dayan, Hinton,
+Neal and Zemel, 1995) paired a generative network with a recognition
+network that inferred latent causes, an ancestor of the encoder--decoder
+pair of the variational autoencoder.
+
+In 2006, Hinton, Osindero and Teh showed how to train \emph{deep belief
+networks} one layer at a time as generative models, and then use the
+learned layers to initialise a classifier. That result is widely credited
+with reigniting interest in deep networks. A 2007 paper by Hinton states
+the philosophy in its title: ``To recognize shapes, first learn to generate
+images''. The deep learning boom that followed (\seevol{5}{Chapter 1}) was
+eventually driven by plain supervised training instead, but the ambition
+survived, and from 2013 onwards it came roaring back with new tools.
+\end{history}
+
+% ------------------------------------------------------------
+\section{How do we know a generator is any good?}\label{sec:ch01-judging}
+
+A classifier has a simple report card: accuracy on held-out data. A
+generative model doesn't. If it is a density model we can report held-out
+log-likelihood, but if it only samples, what do we compare its samples
+\emph{to}? There is no ``correct'' fox for the prompt in the hook. What we
+can ask are three questions about a pile of samples:
+\begin{itemize}
+  \item \emph{Fidelity}: does each sample look like real data?
+  \item \emph{Diversity} (or \emph{coverage}): does the collection cover the
+        full variety of the real data, or only part of it?
+  \item \emph{Novelty}: are the samples new, or near-copies of training
+        examples?
+\end{itemize}
+These are different properties, and a model can score well on one and
+badly on another. More awkwardly, held-out likelihood does not line up with
+any of them neatly. Figure~\ref{fig:ch01-judging} makes this concrete with
+a target of eight tight Gaussian bumps on a circle and three hand-built
+``models''.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_judging.pdf}
+\caption{Fidelity, coverage and likelihood can disagree. (a) The target:
+eight tight Gaussian bumps on a circle (400 held-out points shown). (b) A
+model with the right bumps but only three of them. (c) One broad Gaussian
+with the target's mean and covariance. (d) The target itself. Under each
+model: the percentage of its 400 samples within three standard deviations
+of a target bump (dashed circles), how many bumps receive any samples, and
+the average log-likelihood of 5,000 held-out target points. Notice that
+the blur, whose samples are 91\% junk, beats the mode dropper on likelihood
+by a mile.}
+\label{fig:ch01-judging}
+\end{widefigure}
+
+The \emph{mode dropper} (b) has superb fidelity: 98\% of its samples land on
+a real bump, and any single sample is indistinguishable from real data. But
+it has forgotten five of the eight bumps, and its held-out log-likelihood
+is a catastrophic $-152$ nats per point, because real points from the
+missing bumps get almost no probability. The \emph{blur} (c) covers
+everything, but only 9\% of its samples land on a bump; by eye it is
+far worse. Yet its held-out log-likelihood, $-3.5$, beats the mode
+dropper's by about 149 nats per point. The true model (d) wins on all
+counts, with 99.8\% of its samples on a bump and a held-out log-likelihood
+of $-0.67$.
+
+This is the mass-covering behaviour of $\KL(p_{\text{data}} \,\Vert\,
+p_{\bm\theta})$ from \seevol{3}{Chapter 7} at work: maximum likelihood
+punishes a model ferociously for missing real data, and only mildly for
+wasting probability on junk. Eyeballing samples does the opposite: it
+punishes junk and is blind to whatever is missing. Neither alone is a
+complete report card.
+
+\begin{example}{Ninety-nine percent garbage, almost no penalty}{ch01-garbage}
+Take any model $p$ and mix it with a model of pure noise $q$, using the
+noise $99\%$ of the time:
+\[
+  p_{\text{mix}}(\vect{x}) = 0.01\,p(\vect{x}) + 0.99\,q(\vect{x}) .
+\]
+Ninety-nine of every hundred samples from $p_{\text{mix}}$ are static. How
+much likelihood does that cost? Since $q(\vect{x}) \geq 0$, we have
+$p_{\text{mix}}(\vect{x}) \geq 0.01\,p(\vect{x})$, and because $\log$ is
+increasing,
+\[
+  \log p_{\text{mix}}(\vect{x}) \;\geq\; \log p(\vect{x}) + \log 0.01
+  = \log p(\vect{x}) - 4.61 .
+\]
+So the log-likelihood of every test image drops by \emph{at most} $4.61$
+nats. For a $32\times 32$ colour image with $D = 3{,}072$, that is at most
+\[
+  \frac{4.61}{3{,}072 \times \ln 2} \approx 0.0022 \text{ bits per dimension},
+\]
+an invisible change next to scores of around three bits per dimension.
+A model can produce almost nothing but garbage and still post a nearly
+identical likelihood.
+\end{example}
+
+This argument comes from an influential 2016 paper by Lucas Theis, A\"aron
+van den Oord and Matthias Bethge, ``A note on the evaluation of generative
+models'', which showed that likelihood, sample quality and other common
+metrics can be largely independent of one another, and that a model must
+be evaluated with the application in mind. High-dimensional geometry adds
+a further twist. In 2019, Eric Nalisnick and colleagues reported that deep
+generative models trained on one image dataset could assign \emph{higher}
+likelihood to images from a quite different dataset than to the data they
+were trained on: models trained on everyday photos (CIFAR-10) gave higher
+likelihoods to pictures of house numbers (SVHN). The shell of
+Figure~\ref{fig:ch01-shell} hints at why this is less paradoxical than it
+sounds: in high dimensions, high density and typicality are different
+things, and a simple, smooth image can sit in a high-density region that
+real samples rarely visit.
+
+\begin{pitfall}
+\emph{Mistaking memorisation for quality.} A model that reproduces its
+training images will ace any test of fidelity: its samples are real
+images. The tempting mistake is to look at gorgeous samples and declare
+victory. The fix is to check novelty directly: for each of a batch of
+samples, find its nearest neighbours in the training set (in pixel space
+and in the feature space of a pretrained network) and look at them side by
+side. This is not a hypothetical worry. In 2023, Nicholas Carlini and
+colleagues showed that large diffusion models can, for some prompts,
+generate near-exact copies of individual images from their training data.
+\end{pitfall}
+
+So what do people actually use? Mostly, metrics that compare the
+\emph{distribution} of a large batch of samples with the distribution of
+real data, after mapping both through a pretrained image network so that
+the comparison happens in a space where distances mean something. The best
+known is the Fréchet Inception Distance (FID), alongside precision and
+recall scores that measure fidelity and coverage separately, and, for the
+final word, human judges. Building those tools, and understanding what
+they can and can't see, is the job of Chapter~\ref{ch:08}. For now the
+lesson is the one from Figure~\ref{fig:ch01-judging}: always ask what a
+number rewards and what it ignores.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch01-summary}
+
+A generative model is an attempt to capture $p_{\text{data}}$, the unknown
+distribution behind a dataset, in a form compact enough to learn. Writing
+the distribution as a table is hopeless in high dimensions, so every model
+compresses it, and the challenge is to compress without losing the
+dependencies that make data look real. Maximum likelihood is the default
+way to fit one, and it amounts to minimising $\KL(p_{\text{data}} \,\Vert\,
+p_{\bm\theta})$, but the best fit to the training set is a memoriser, so
+generalisation must be measured on held-out data.
+
+We saw that evaluating a density and drawing samples are different
+abilities: energy-based models can score points (up to a constant) but
+struggle to sample, while push-forward models sample instantly but may have
+no density at all. Latent variable models explain data through hidden
+causes and form infinite mixtures, at the cost of an integral we can't
+compute. The manifold hypothesis explains why a few latent dimensions can
+be enough, why straight lines in pixel space leave the data, and why
+densities on thin data need care; high-dimensional Gaussians, meanwhile,
+put their samples on a shell far from their peak. The families of
+generative models differ in how they turn noise into data (one leap, piece
+by piece, many small steps) and in what they let you compute, and judging
+them requires looking at fidelity, diversity and novelty, not just one
+number.
+
+\begin{recap}
+\begin{itemize}
+  \item You can define a generative model, distinguish it from a
+        discriminative one, and name its jobs: evaluating densities,
+        generating samples, and inferring latent causes.
+  \item You can explain why a full probability table over images is
+        impossible, how the chain rule rewrites it exactly, and why an
+        independent-pixel model fails.
+  \item You can show that maximum likelihood minimises
+        $\KL(p_{\text{data}} \,\Vert\, p_{\bm\theta})$, convert a
+        log-likelihood into bits per dimension, and explain why the best
+        training-set fit is a memoriser.
+  \item You can explain why normalising constants are intractable in high
+        dimensions, why MCMC can be slow, and why a push-forward model can
+        sample without having a density.
+  \item You can write down a latent variable model, compute its marginal
+        and posterior in the linear-Gaussian case, and explain why naive
+        Monte Carlo estimates of $p_{\bm\theta}(\vect{x})$ fail for sharp
+        models.
+  \item You can state the manifold hypothesis, distinguish intrinsic from
+        ambient dimension, and explain why data on a thin surface have no
+        density.
+  \item You can derive that samples of $\mathcal{N}(\vect{0}, \mat{I}_D)$
+        lie at distance about $\sqrt{D}$ from the origin, and explain why
+        the mode is not a typical sample.
+  \item You can place autoregressive models, flows, VAEs, GANs and
+        diffusion models on a map by how they sample and what they let you
+        compute.
+  \item You can explain why likelihood, fidelity, diversity and novelty
+        can disagree, and show that mixing in 99\% junk costs at most
+        $\log 100$ nats of likelihood.
+\end{itemize}
+\end{recap}
+
+The first family we'll build is the one that most directly answers the
+question this chapter left hanging: how do you train a latent variable
+model when its likelihood is an integral nobody can compute?
+Chapter~\ref{ch:02} starts from the plain autoencoder, a network that
+squeezes data through a narrow latent code and rebuilds it, finds out why
+that alone is not a generative model, and then derives the variational
+autoencoder from the evidence lower bound, complete with the
+reparameterisation trick that makes it trainable by gradient descent.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} For each task, say which job of a
+  generative model it needs (evaluating $p_{\bm\theta}(\vect{x})$, sampling,
+  or inferring latents), and whether a GAN, which only samples, could do it
+  directly: (a) flagging unusual network traffic; (b) producing new
+  training images for a classifier; (c) compressing a photo losslessly;
+  (d) changing the expression on a face in a photo while keeping its
+  identity.
+  \label{exr:ch01-jobs}
+
+  \item \easy \emph{(Computation: counting.)} Consider $3\times 3$
+  black-and-white images. (a) How many possible images are there, and how
+  many free numbers does a full probability table need? (b) Write the
+  number of free numbers needed by the chain-rule
+  factorisation~\eqref{eq:ch01-chain} with every conditional stored as a
+  full table, and check it equals your answer to (a). (c) How many numbers
+  does the independent-pixel model need? (d) For $28\times 28$ greyscale
+  images with 256 levels per pixel, how many decimal digits does the number
+  of possible images have?
+  \label{exr:ch01-count}
+
+  \item \medium \emph{(Computation: a linear latent model.)} In the model
+  of Example~\ref{ex:ch01-ppca}, change the noise to $\sigma^2 = 1$
+  (keeping $\vect{w} = (2, 1)\T$). (a) Find the covariance $\mat{C}$ of
+  $\vect{x}$ and $\log p(\vect{a})$ for $\vect{a} = (2, 1)\T$. (b) Find
+  the posterior $p(z \given \vect{a})$. (c) Compare with the example's
+  $\sigma^2 = 0.25$ and explain in words why the posterior mean moved
+  towards $0$ and the posterior became wider.
+  \label{exr:ch01-ppca}
+
+  \item \medium \emph{(Derivation: the memoriser.)} For one-dimensional
+  data $x_1, \dots, x_N$ (all distinct) and the kernel density
+  estimate~\eqref{eq:ch01-kde}, (a) show that the average training
+  log-likelihood is at least $-\log(N h\sqrt{2\pi})$, and conclude that
+  it tends to $+\infty$ as $h \to 0$. (b) Show that for a new point $x$
+  that is not one of the training points, $\log p_h(x) \to -\infty$ as $h
+  \to 0$.
+  \label{exr:ch01-kde}
+
+  \item \medium \emph{(Derivation: the shell.)} Let $\vect{z} \sim
+  \mathcal{N}(\vect{0}, \mat{I}_D)$ with $D = 512$. (a) Give the mean and
+  standard deviation of $\norm{\vect{z}}^2$, and approximate values for
+  the mean and standard deviation of $\norm{\vect{z}}$. (b) By what factor
+  is the density at the origin larger than the density at a point with
+  $\norm{\vect{z}}^2 = 512$? Give the answer as a power of $10$. (c) Two
+  independent samples $\vect{z}_A, \vect{z}_B$ are linearly interpolated.
+  What is the approximate length of the midpoint, and roughly how many of
+  its standard deviations is that below the typical length of a sample?
+  \label{exr:ch01-shell}
+
+  \item \medium \emph{(Computation and words: junk mixtures.)} A
+  colleague's model scores $3.10$ bits per dimension on $32\times 32$
+  colour test images. They mix it with a uniform-noise model, using the
+  noise with probability $\alpha$. (a) Using the argument of
+  Example~\ref{ex:ch01-garbage}, bound the new score in bits per dimension
+  for $\alpha = 0.99$ and for $\alpha = 0.999999$. (b) What fraction of
+  samples is junk in each case? (c) In two or three sentences, explain what
+  this says about using likelihood alone to choose between generators.
+  \label{exr:ch01-junk}
+
+  \item \hard \emph{(Derivation: no density on a circle.)} Let $u \sim
+  \text{Uniform}(0, 1)$ and $\vect{x} = (\cos 2\pi u, \sin 2\pi u)\T$, so
+  every sample lies on the unit circle. (a) Suppose $\vect{x}$ had a
+  density $p$ on $\R^2$. For $0 < \epsilon < 1$, let $A_\epsilon$ be the
+  ring of points at distance between $1 - \epsilon$ and $1 + \epsilon$ from
+  the origin. What is $P(\vect{x} \in A_\epsilon)$, and what is the area of
+  $A_\epsilon$? (b) Use the fact that, for any density, $\int_{A}
+  p(\vect{x})\,d\vect{x} \to 0$ as the area of $A$ shrinks to zero for
+  nested sets $A$ shrinking to a set of zero area (here, the circle), to
+  reach a contradiction. (c) Now add noise:
+  $\vect{x}' = \vect{x} + \sigma\bm\epsilon$ with $\bm\epsilon \sim
+  \mathcal{N}(\vect{0}, \mat{I}_2)$ and small $\sigma$. Argue that
+  $\vect{x}'$ has a density, and estimate its value at a point on the
+  circle by treating the circle as locally straight. How does it scale with
+  $\sigma$?
+  \label{exr:ch01-circle}
+
+  \item \medium \emph{(Coding: a stuck sampler.)} Write a random-walk
+  Metropolis sampler, in at most 20 lines of NumPy, for the one-dimensional
+  unnormalised density $\tilde p(x) = e^{-(x - a)^2/2} + e^{-(x + a)^2/2}$
+  (two unit-width bumps at $\pm a$), using Gaussian proposals with standard
+  deviation $1$, starting at $x = a$ and running $100{,}000$ steps. Count
+  how many times the chain crosses from one side of $0$ to the other, for
+  $a = 1, 2, 3, 4$. Explain the trend using the ratio $\tilde p(0)/\tilde
+  p(a)$.
+  \label{exr:ch01-mcmc}
+
+  \item \hard \emph{(Derivation: why the prior is a bad proposal.)} In a
+  latent variable model with $\vect{z} \sim \mathcal{N}(\vect{0},
+  \mat{I}_d)$ and $p(\vect{x} \given \vect{z}) = \mathcal{N}(\vect{x}
+  \given \vect{z}, \sigma^2\mat{I}_d)$ (the decoder is the identity, so $D
+  = d$), (a) find $p(\vect{x})$ exactly. (b) Find the posterior
+  $p(\vect{z} \given \vect{x})$. (c) For the naive estimator $\hat p =
+  \frac1S\sum_s p(\vect{x} \given \vect{z}_s)$ with $\vect{z}_s \sim
+  p(\vect{z})$, compute $\E[p(\vect{x} \given \vect{z})^2]$ and hence the
+  relative variance $\Var[\hat p]/p(\vect{x})^2$ at $\vect{x} =
+  \vect{0}$. Show that it grows like $(1/(2\sigma))^{d}/S$ for small
+  $\sigma$, and evaluate it for $d = 10$, $\sigma = 0.1$, $S = 1000$.
+  \label{exr:ch01-proposal}
+\end{exlist}

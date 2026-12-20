@@ -1,0 +1,1411 @@
+% ============================================================
+% Volume 4, Chapter 7 — Finding Groups: Clustering, Mixtures, and EM
+% Figures: figures/src/ch07_*.py (matplotlib: ch07_mixture1d, ch07_kmeans,
+% ch07_quantize, ch07_gmm, ch07_elbo, ch07_choosek; helpers in ch07_lib);
+% one TikZ diagram inline (the generative story of a mixture).
+% ============================================================
+\chapter{Finding Groups: Clustering, Mixtures, and EM}\label{ch:07}
+
+\begin{bridge}
+Every model in Chapters~\ref{ch:02}--\ref{ch:06} learned from examples that
+came with answers attached: a price, a class, a label. This chapter takes the
+answers away. With nothing but the inputs, can a machine still discover that
+they fall into groups, and say which point belongs where? We'll build the
+simplest clustering algorithm, $k$-means, then a probabilistic version, the
+Gaussian mixture model, and finally the EM algorithm that fits it, whose
+``lower bound'' idea reappears in Volume~10's generative models.
+\end{bridge}
+
+In the early 1890s the zoologist Raphael Weldon measured the shells of a
+thousand shore crabs from the Bay of Naples. Most of his measurements made
+the tidy bell-shaped histograms everyone expected of biological data. One did
+not. The ratio of the width of a crab's ``forehead'' to its body length gave
+a lopsided hump, steeper on one side than the other.
+
+Weldon took the puzzle to his friend Karl Pearson, and Pearson proposed a
+bold explanation: perhaps the crabs were not one population at all, but two,
+mixed together in the sample, each with its own perfectly ordinary bell curve.
+Nobody had labelled any crab as belonging to one group or the other. The
+groups, if they existed, were \emph{hidden}, and the only evidence for them
+was the shape of the pile.
+
+Figure~\ref{fig:ch07-hook} replays the idea on synthetic data. Panel (a) is a
+histogram of a thousand measurements with the single best-fitting Gaussian
+laid over it; the fit is visibly wrong, too low on the left and too high in
+the middle. Panel (b) fits a \emph{mixture} of two Gaussians instead, and the
+lopsided hump resolves into two overlapping groups. The data did not come
+with a ``group'' column. The algorithm inferred one.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_hook.pdf}
+  \caption{A lopsided hump can hide two groups. (a) A thousand synthetic
+  measurements (a stand-in, not Weldon's crabs) and the best single Gaussian,
+  fitted by maximum likelihood; it cannot bend to the data's shape. (b) A
+  mixture of two Gaussians, fitted by the EM algorithm of this chapter, matches
+  the histogram and reveals two overlapping groups (dashed). Notice that the
+  histogram has only one peak: the hidden structure is in its asymmetry.}
+  \label{fig:ch07-hook}
+\end{widefigure}
+
+That is the subject of this chapter: finding groups that nobody told us about.
+It is a strange kind of learning, with no right answers to check against, and
+it raises questions we never faced in the supervised chapters. What makes one
+grouping better than another? How many groups are there? And how can we fit a
+model with variables we never observe? The last question has a beautiful
+answer, the EM algorithm, and the idea behind it, a lower bound that can be
+pushed up until it touches the thing we really want, is one of the most
+reused ideas in machine learning.
+
+% ------------------------------------------------------------
+\section{Learning without answers}\label{sec:ch07-unsupervised}
+
+Chapter~\ref{ch:01} sorted learning problems into three kinds, and so far we
+have lived almost entirely in the first: supervised learning, where every
+input $\vect{x}_n$ comes with a target $y_n$. In \emph{unsupervised} learning
+the dataset is just $\mathcal{D} = \{\vect{x}_1, \dots, \vect{x}_N\}$, with
+each $\vect{x}_n \in \R^D$, and the goal is to find structure in it.
+\emph{Clustering} looks for one particular kind of structure: groups of
+points that are more like each other than like the rest.
+
+Clustering is everywhere once you look. A shop groups its customers into
+segments to decide who gets which offer (\seevol{1}{Chapter~1} drew exactly
+such a cloud and noticed that the ``average customer'' sat in the empty space
+between the clumps). A news site groups thousands of articles about the same
+event into one story. Biologists group genes whose activity rises and falls
+together, and astronomers group stars by colour and brightness. Photo apps
+group pictures of the same face without ever being told anyone's name. In
+none of these cases does anybody hand the algorithm a correct answer.
+
+There are two broad ways to think about what a cluster is, and this chapter
+follows both. The \emph{geometric} view says a cluster is a compact clump:
+points close to a common centre. That leads to $k$-means in
+Section~\ref{sec:ch07-kmeans}. The \emph{probabilistic} view says the data
+were generated by a process with a few hidden ``sources'', and a cluster is
+the set of points that one source produced. That leads to mixture models and
+the EM algorithm in Sections~\ref{sec:ch07-gmm}--\ref{sec:ch07-elbo}, and it
+will turn out to contain the geometric view as a special case.
+
+\begin{whybox}{If nobody tells us the right groups, how can a clustering be wrong?}
+In a sense it can't, and that is worth admitting up front. The same points
+can be grouped in several sensible ways: customers by spending habits or by
+age, animals by species or by habitat. Clustering is \emph{not} the
+recovery of some single true labelling written into the data.
+
+What we can do is say precisely what we want and then measure how well we got
+it. Each method in this chapter does that with a number. $k$-means scores a
+grouping by how tightly the points huddle around their group centres; a
+mixture model scores it by how probable it makes the data. Once the goal is a
+number, ``wrong'' has a meaning: a grouping is worse if another one scores
+better. The choice of score, like the choice of loss in supervised learning,
+is the inductive bias of Chapter~\ref{ch:01}, and it is ours to make. Every
+method finds the clusters its score rewards, and none can tell you whether
+those are the clusters you care about. That judgement stays with you.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{\texorpdfstring{$k$}{k}-means: centres and territories}\label{sec:ch07-kmeans}
+
+Let's start with the geometric view and make it precise. We want to split
+the data into $K$ groups, where $K$ is a number we choose (we'll worry about
+how in Section~\ref{sec:ch07-howmany}). Each group gets a \emph{centre}
+$\bm{\mu}_k \in \R^D$, a representative point, and each data point is
+assigned to exactly one group.
+
+\subsection{The objective}
+
+Record the assignments with indicator numbers $r_{nk}$: $r_{nk} = 1$ if
+point $n$ belongs to group $k$, and $0$ otherwise, so that each point has
+exactly one $1$ among $r_{n1}, \dots, r_{nK}$. (It's the one-hot encoding
+of Chapter~\ref{ch:04}, applied to a label we must invent rather than one we
+were given.) A good grouping keeps every point close to its own centre, so we
+score it by the total squared distance:
+\begin{equation}\label{eq:ch07-J}
+  J(\{r_{nk}\}, \{\bm{\mu}_k\}) = \sum_{n=1}^{N}\sum_{k=1}^{K} r_{nk}\,\norm{\vect{x}_n - \bm{\mu}_k}^2 .
+\end{equation}
+Only one term of the inner sum survives for each point (the one for its own
+group), so $J$ is simply ``each point's squared distance to its centre, added
+up''. It is called the \emph{within-cluster sum of squares}, or the
+\emph{distortion}.
+
+We want to choose both the assignments and the centres to make $J$ small.
+That is a hard problem: the assignments are discrete, and there are $K^N$
+ways to assign $N$ points to $K$ groups (for a thousand points and three
+groups, a number with 478 digits). Finding the very best grouping is
+NP-hard in general, so no known algorithm can do it quickly for large
+datasets. But there's a lovely trick. If we split the unknowns into two
+halves, each half is easy to optimise when the other is held fixed.
+
+\subsection{Two easy half-problems}
+
+\emph{Half-problem 1: the centres are fixed; choose the assignments.} Each
+point's term in $J$ involves only its own assignment, so we can choose them
+one point at a time (the same argument that gave us the Bayes classifier in
+Chapter~\ref{ch:04}). Point $n$ pays $\norm{\vect{x}_n - \bm{\mu}_k}^2$ if it
+joins group $k$, so it should join the group whose centre is nearest:
+\begin{equation}\label{eq:ch07-assign}
+  r_{nk} = \begin{cases} 1 & \text{if } k = \argmin_{j}\, \norm{\vect{x}_n - \bm{\mu}_j}^2, \\
+  0 & \text{otherwise.} \end{cases}
+\end{equation}
+(If two centres are exactly equally close, break the tie by any fixed rule,
+for instance keeping the point where it already is.)
+
+\emph{Half-problem 2: the assignments are fixed; choose the centres.} Now
+$J$ splits into $K$ separate pieces, one per centre:
+$J = \sum_k J_k$ with $J_k = \sum_n r_{nk}\norm{\vect{x}_n - \bm{\mu}_k}^2$.
+Each $J_k$ is a quadratic bowl in $\bm{\mu}_k$. Its gradient, using
+$\nabla_{\vect{v}}\norm{\vect{a} - \vect{v}}^2 = -2(\vect{a} - \vect{v})$
+(\seevol{2}{Chapter~2}), is
+\[
+  \nabla_{\bm{\mu}_k} J_k = -2\sum_{n=1}^{N} r_{nk}\,(\vect{x}_n - \bm{\mu}_k)
+  = -2\Big(\sum_{n} r_{nk}\vect{x}_n - N_k\,\bm{\mu}_k\Big),
+  \qquad N_k = \sum_{n=1}^{N} r_{nk},
+\]
+where $N_k$ is the number of points in group $k$. Setting the gradient to
+zero gives
+\begin{equation}\label{eq:ch07-update}
+  \bm{\mu}_k = \frac{1}{N_k}\sum_{n=1}^{N} r_{nk}\,\vect{x}_n ,
+\end{equation}
+the mean of the points in group $k$. Since $J_k$ is a sum of squared
+distances, a convex bowl, this stationary point is its minimum. (You may
+remember the same fact from \seevol{1}{Chapter~1}: the point that minimises
+the total squared distance to a set of points is their mean, and moving away
+from the mean by a distance $s$ adds exactly $N_k s^2$.)
+
+Alternate the two half-steps and you have the algorithm.
+
+\begin{definition}{$k$-means (Lloyd's algorithm)}{ch07-kmeans}
+Choose $K$ and initial centres $\bm{\mu}_1, \dots, \bm{\mu}_K$. Repeat until
+the assignments stop changing:
+\begin{enumerate}[label=\arabic*.]
+  \item \emph{Assignment step.} Assign each point to its nearest centre,
+        Equation~\eqref{eq:ch07-assign}.
+  \item \emph{Update step.} Move each centre to the mean of the points
+        assigned to it, Equation~\eqref{eq:ch07-update}.
+\end{enumerate}
+\end{definition}
+
+Figure~\ref{fig:ch07-kmeans-steps} shows it in action on 150 points, from a
+deliberately bad start with all three centres bunched in one corner. Watch
+the centres march out to the clumps. Each coloured region is the
+\emph{territory} of one centre, the set of locations nearer to it than to any
+other; the assignment step colours each point by the territory it falls in,
+and the update step moves each centre to the middle of its points, which
+redraws the territories for the next round.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_kmeans_steps.pdf}
+  \caption{Lloyd's algorithm on 150 synthetic points. (a) The start: three
+  centres bunched together. (b)--(e) Each panel shows one iteration: shaded
+  territories of the current centres (hollow crosses), points coloured by
+  their nearest centre, and arrows to the new centres (filled crosses) at the
+  means of their points. Notice that the territories are separated by straight
+  lines, and that the blue centre needs several iterations to escape from the
+  wrong clump. (f) The objective $J$ after every assignment (filled) and update
+  (hollow) step: it falls at every half-step and stops when nothing changes.}
+  \label{fig:ch07-kmeans-steps}
+\end{widefigure}
+
+\begin{intuition}
+Think of $K$ shops opening in a new town. Every resident shops at whichever
+is nearest (the assignment step). Then each shop, wanting to be convenient
+for its regulars, relocates to the middle of them (the update step). Some
+residents now find a different shop closer, and switch; the shops move
+again. The shuffling stops when no resident wants to switch, and at that
+point every shop stands at the centre of its own customers.
+\end{intuition}
+
+\subsection{Why it always stops}
+
+Look at panel (f) of Figure~\ref{fig:ch07-kmeans-steps}: $J$ never goes up.
+That's no accident. Each half-step \emph{exactly minimises} $J$ over its half
+of the unknowns while the other half is frozen, so it can't make $J$ larger
+than it was: the old values were among the options considered. An
+optimisation method that improves one block of variables at a time like this
+is called \emph{coordinate descent}, and $k$-means is coordinate descent on
+$J$.
+
+Coordinate descent alone only promises that $J$ keeps falling. For $k$-means
+we get more: the algorithm stops after finitely many steps. The
+centres are determined by the assignments (each is a mean), so the state of
+the algorithm is really just the assignment, and there are only finitely many
+of those. If an iteration changes any assignment, $J$ strictly decreases
+(the point that switched did so because its new centre was strictly closer),
+so no assignment can ever come back. A process that never revisits one of
+finitely many states must stop.
+
+\begin{keyidea}
+$k$-means is coordinate descent on the within-cluster sum of squares $J$:
+assign each point to its nearest centre, move each centre to the mean of its
+points, repeat. Each step lowers $J$, and the algorithm stops after finitely
+many steps, though not necessarily at the best grouping.
+\end{keyidea}
+
+\begin{example}{$k$-means by hand}{ch07-kmeans-hand}
+Six points on a line, $x = 1, 2, 4, 7, 9, 10$, and $K = 2$, starting from the
+(poor) centres $\mu_1 = 1$, $\mu_2 = 2$.
+
+\emph{Iteration 1.} Every point except $x = 1$ is closer to $\mu_2 = 2$, so
+the groups are $\{1\}$ and $\{2, 4, 7, 9, 10\}$, with
+$J = 0 + (0 + 4 + 25 + 49 + 64) = 142$. Updating, $\mu_1 = 1$ and
+$\mu_2 = 32/5 = 6.4$, and $J$ falls to $45.2$.
+
+\emph{Iteration 2.} The boundary between two centres on a line sits halfway
+between them, here at $(1 + 6.4)/2 = 3.7$. So $2$ switches: the groups become
+$\{1, 2\}$ and $\{4, 7, 9, 10\}$, with $J = 26.84$. The new means are $1.5$
+and $7.5$, and $J = 0.5 + 21 = 21.5$.
+
+\emph{Iteration 3.} The boundary is now at $4.5$, so $4$ switches: groups
+$\{1, 2, 4\}$ and $\{7, 9, 10\}$, $J = 15.5$. The means are $7/3 \approx 2.33$
+and $26/3 \approx 8.67$, and $J = 9.33$.
+
+\emph{Iteration 4.} The boundary is at $5.5$; nobody switches. Done. The
+sequence of $J$ values, $142 \to 45.2 \to 26.84 \to 21.5 \to 15.5 \to 9.33$,
+falls at every half-step, as promised. (Checking the few other ways of
+cutting this line into a left and a right group shows that $9.33$ is also the
+best possible here. In general we won't be so lucky.)
+\end{example}
+
+\subsection{Straight borders}
+
+The territories in Figure~\ref{fig:ch07-kmeans-steps} have straight edges, and
+it's worth seeing why. A point $\vect{x}$ is closer to $\bm{\mu}_j$ than to
+$\bm{\mu}_k$ when $\norm{\vect{x} - \bm{\mu}_j}^2 < \norm{\vect{x} -
+\bm{\mu}_k}^2$. Expanding both sides with
+$\norm{\vect{a} - \vect{b}}^2 = \norm{\vect{a}}^2 - 2\vect{a}\T\vect{b} +
+\norm{\vect{b}}^2$, the $\norm{\vect{x}}^2$ terms cancel and we're left with
+\[
+  2(\bm{\mu}_k - \bm{\mu}_j)\T\vect{x} < \norm{\bm{\mu}_k}^2 - \norm{\bm{\mu}_j}^2 ,
+\]
+a linear inequality in $\vect{x}$. The border between two territories is a
+hyperplane: the one perpendicular to the segment joining the two centres,
+through its midpoint. The territories themselves, cut out by several such
+hyperplanes, form what's called a \emph{Voronoi diagram}.
+
+This should feel familiar. Chapter~\ref{ch:04} showed that a generative
+classifier whose classes are Gaussians with a shared covariance has linear
+boundaries. ``Nearest centre'' is the special case where that shared
+covariance is a multiple of the identity and the classes are equally
+likely. Hold on to that connection; in Section~\ref{sec:ch07-gmm} it will
+grow into a whole model.
+
+\subsection{The code}
+
+Here is the whole algorithm. The one subtle line computes all $N \times K$
+squared distances at once by broadcasting, exactly as in
+\seevol{1}{Chapter~8}.
+
+\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+import numpy as np
+
+def kmeans(X, K, iters=100, seed=0):
+    rng = np.random.default_rng(seed)
+    # start from K distinct data points
+    C = X[rng.choice(len(X), K, replace=False)]
+    for _ in range(iters):
+        # assignment: squared distances, shape (N, K)
+        d2 = ((X[:, None, :] - C[None]) ** 2).sum(-1)
+        z = d2.argmin(axis=1)          # nearest centre
+        # update: each centre moves to its points' mean
+        C_new = C.copy()
+        for k in range(K):
+            if np.any(z == k):         # skip empty groups
+                C_new[k] = X[z == k].mean(axis=0)
+        if np.allclose(C_new, C):
+            break
+        C = C_new
+    J = ((X - C[z]) ** 2).sum()
+    return C, z, J
+
+X = np.array([1, 2, 4, 7, 9, 10.])[:, None]  # shape (6, 1)
+C, z, J = kmeans(X, K=2)
+print(C.ravel(), z, J)  # [8.667 2.333] [1 1 1 0 0 0] 9.33
+\end{lstlisting}
+\end{minipage}
+
+\noindent It finds the grouping of Example~\ref{ex:ch07-kmeans-hand}, but
+notice that it calls the right-hand group ``0''. Cluster numbers are
+arbitrary names, and any relabelling is an equally good answer, a fact that
+trips people up when comparing two runs.\sidenote{The test
+\texttt{np.any(z == k)} handles a centre that ends up with no points, whose
+mean is undefined; here it simply stays put. Libraries usually re-seed it
+at a far-away point instead.}
+
+\begin{whybox}{Why move each centre to the mean, and not, say, the median?}
+Because the objective measures \emph{squared} distance, and the mean is
+exactly the point that minimises total squared distance; we derived that in
+Equation~\eqref{eq:ch07-update}. The two steps of $k$-means are not a
+heuristic recipe that happens to work: each is the exact minimiser of the
+same $J$, which is what guarantees that $J$ falls.
+
+Change the objective and the update changes with it. If you score a
+grouping by the total \emph{absolute} (L1) distance $\sum_n \sum_k r_{nk}
+\norm{\vect{x}_n - \bm{\mu}_k}_1$, the best centre for a fixed group is the
+coordinate-wise \emph{median} (Exercise~\ref{exr:ch07-median}), and the
+algorithm is called $k$-medians. It is much less bothered by outliers: one
+wild point can drag a mean anywhere but barely nudges a median. The price is
+the same as in Chapter~\ref{ch:02}'s comparison of squared and absolute
+errors: a less smooth objective and a less tidy theory. Mix and match
+freely, but keep the two steps minimising the same score.
+\end{whybox}
+
+\subsection{Local minima, and a smarter start}
+
+Lloyd's algorithm always stops, but where it stops depends on where it
+started. Figure~\ref{fig:ch07-kmeans-init} shows the problem on data with five
+clumps. Panel (a) is the best grouping we found. Panel (b) is also a place
+where the algorithm stops: one centre is stuck between two clumps, two others
+share a single clump, and no single assignment or update step can fix that,
+because fixing it requires moving a centre across empty space, which makes
+$J$ worse before it gets better. Such a grouping is a \emph{local minimum} of
+$J$: better than all its neighbours, worse than the best.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_kmeans_init.pdf}
+  \caption{Where $k$-means stops depends on where it starts (synthetic data,
+  five clumps, $K = 5$). (a) The best grouping found. (b) A local minimum:
+  the gold centre straddles two clumps while blue and coral split one, and
+  no single step of the algorithm can repair it. (c) The final $J$ of 300
+  runs from random data points (grey) and 300 runs from the $k$-means++ start
+  (red). Most runs of either kind reach the best value; notice how many
+  fewer $k$-means++ runs get stuck.}
+  \label{fig:ch07-kmeans-init}
+\end{widefigure}
+
+Two cheap remedies are used everywhere. First, \emph{restart}: run the
+algorithm from several different starts and keep the run with the smallest
+$J$. With $61\%$ of random starts succeeding in panel (c), ten restarts all
+fail with probability about $0.39^{10} \approx 10^{-4}$. Second, start more
+cleverly. The \emph{$k$-means++} rule of David Arthur and Sergei Vassilvitskii
+(2007) picks the first centre at a random data point, and then each further
+centre at a data point chosen with probability proportional to its squared
+distance from the nearest centre chosen so far. Far-flung points, which are
+likely to sit in clumps that have no centre yet, are favoured, so the starting
+centres tend to spread out over the clumps. Arthur and Vassilvitskii proved
+that this start alone gives an expected $J$ within a factor of order $\log K$
+of the best possible. In panel (c), 88\% of $k$-means++ runs reach the best
+grouping, against 61\% of random starts.
+
+\begin{history}{One algorithm, many inventors (1950s--1960s)}
+$k$-means was discovered several times. The Polish mathematician Hugo
+Steinhaus described the idea of dividing a body into parts around centres in
+1956. At Bell Labs in 1957, the engineer Stuart Lloyd devised the two-step
+iteration while working on \emph{pulse-code modulation}: how to represent a
+continuously varying signal, like a voice, using only a few allowed levels.
+Choosing the levels so that the squared rounding error is as small as
+possible is exactly $k$-means in one dimension. Lloyd's memo circulated
+inside Bell Labs for decades and was formally published only in 1982, as
+``Least squares quantization in PCM'' in the \emph{IEEE Transactions on
+Information Theory}; by then others, including Edward Forgy in 1965, had
+published similar procedures. The name ``$k$-means'' comes from James
+MacQueen, who used it in 1967 for a version that updates the centres one
+point at a time. Its origin in signal compression is still visible in
+its other name, \emph{vector quantisation}.
+\end{history}
+
+\subsection{\texorpdfstring{$k$}{k}-means in the wild}
+
+That compression heritage is worth a picture. A colour image is a cloud of
+points in three dimensions, one point per pixel with coordinates (red, green,
+blue). Run $k$-means on that cloud with $K = 16$, replace every pixel by its
+centre, and you can store the image as a 16-colour palette plus a 4-bit index
+per pixel instead of 24 bits. Figure~\ref{fig:ch07-quantize} shows the result
+for several $K$. This \emph{colour quantisation} is
+one way to fit an image into a format with a small palette, such as GIF, which
+allows at most 256 colours.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_quantize.pdf}
+  \caption{Colour quantisation with $k$-means. Each pixel of a procedurally
+  generated image (synthetic, not a photograph) is a point in RGB space;
+  $k$-means finds $K$ representative colours (the swatches, which are the
+  centres) and each pixel is repainted with its nearest one. Notice how the
+  algorithm spends its colours: at $K = 8$ most go to the large smooth sky,
+  where banding would be most visible, and only one to the sun.}
+  \label{fig:ch07-quantize}
+\end{widefigure}
+
+\begin{inpractice}
+$k$-means is simple, fast (each iteration costs about $NKD$ operations) and
+still everywhere. \emph{Vector search:} the databases that let a chatbot
+retrieve relevant documents store millions of embedding vectors
+(\seevol{1}{Chapter~1}); many of them first run $k$-means to split the
+vectors into cells, and then search only the few cells nearest the query.
+Product quantisation, which compresses each embedding into a handful of
+cluster indices, is $k$-means applied to chunks of the vector.
+\emph{Learned codebooks:} the VQ-VAE of \seevol{10}{Chapter~2} turns images
+into sequences of discrete codes with a codebook that behaves much like a set
+of $k$-means centres. \emph{Rules of thumb:} put your features on comparable
+scales first (see the warning below), use $k$-means++ starts with several
+restarts (the defaults in common libraries), and remember that $J$ only
+measures squared distance, so $k$-means is happiest with round, similarly
+sized clumps.
+\end{inpractice}
+
+Of those rules of thumb, the first deserves more than a line, because it is
+the one that changes \emph{which} clusters you get rather than how quickly
+you get them. Everything $k$-means does flows from one choice: that the
+dissimilarity of two points is their squared Euclidean distance.
+
+\begin{pitfall}
+\emph{Units decide the clusters.} $k$-means measures plain Euclidean
+distance, so a feature measured in large numbers dominates one measured in
+small ones. Cluster customers by age (in years, spread $\sim 15$) and income
+(in dollars, spread $\sim 20{,}000$) and the age column might as well not
+exist: every distance is essentially an income difference. Switch income to
+thousands of dollars and you will get different clusters from the same
+people. It's tempting to treat the raw columns as ``the data'', but their
+units are an arbitrary choice that $k$-means takes literally. The usual fix is
+to \emph{standardise} each feature (subtract its mean, divide by its standard
+deviation) before clustering, or better, to think about which differences
+should count as large.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Mixtures: clusters as hidden causes}\label{sec:ch07-gmm}
+
+$k$-means has two blind spots, and Figure~\ref{fig:ch07-kmeans-vs-gmm}(a)
+shows both. First, its territories are always separated by perpendicular bisectors,
+so it can only carve space into convex pieces of roughly similar reach, and
+it has no notion of a cluster's \emph{shape} or \emph{size}. Given two long,
+parallel cigar-shaped groups and a small tight one, the best $k$-means can do
+is chop across the cigars. Second, every point is assigned all-or-nothing,
+even a point sitting right on a border, about which we should honestly be
+unsure.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_kmeans_vs_gmm.pdf}
+  \caption{When clusters have shapes. Synthetic data: two long parallel
+  clouds and a small tight one. (a) The best of 30 $k$-means runs cuts
+  straight across the long clouds: its straight, midway borders cannot
+  follow them. (b) A Gaussian mixture fitted by EM gives each cluster its own
+  covariance (ellipses at one and two standard deviations) and recovers all
+  three groups. Points are coloured by mixing the cluster colours in
+  proportion to their responsibilities, which here are nearly all close to
+  $0$ or $1$.}
+  \label{fig:ch07-kmeans-vs-gmm}
+\end{figure}
+
+Both blind spots disappear if we stop thinking of clusters as territories and
+start thinking of them as \emph{sources}: random processes, each producing
+points with its own centre, shape and frequency. This is the probabilistic
+view, and Chapter~\ref{ch:04} already did nearly all the work.
+
+\subsection{The generative story}
+
+Recall the generative road to classification of Chapter~\ref{ch:04}: nature
+picks a class $y$ with probability $\pi_y$, then draws $\vect{x}$ from that
+class's Gaussian. A \emph{mixture model} tells exactly the same story, with
+one change: we never get to see the class. To mark the difference, we'll call
+the hidden class $z$ instead of $y$, and call it a \emph{latent variable}
+(from the Latin for ``lying hidden'').
+
+\begin{definition}{Gaussian mixture model}{ch07-gmm}
+A \emph{Gaussian mixture model} (GMM) with $K$ components generates each
+data point $\vect{x}_n \in \R^D$ independently in two steps:
+\begin{enumerate}[label=\arabic*.]
+  \item pick a component $z_n \in \{1, \dots, K\}$ with probability
+        $p(z_n{=}k) = \pi_k$;
+  \item draw $\vect{x}_n \sim \mathcal{N}(\bm{\mu}_k, \mat{\Sigma}_k)$, where $k = z_n$.
+\end{enumerate}
+The parameters $\bm{\theta} = \{\pi_k, \bm{\mu}_k, \mat{\Sigma}_k\}_{k=1}^{K}$
+are the \emph{mixing weights} $\pi_k \ge 0$ with $\sum_k \pi_k = 1$, the
+means $\bm{\mu}_k \in \R^D$ and the covariance matrices $\mat{\Sigma}_k \in
+\R^{D \times D}$ (symmetric and positive definite). Summing out the unseen
+$z_n$ with the sum rule gives the density of an observed point,
+\begin{equation}\label{eq:ch07-mixture}
+  p(\vect{x} \given \bm{\theta}) = \sum_{k=1}^{K} p(z{=}k)\, p(\vect{x} \given z{=}k)
+  = \sum_{k=1}^{K} \pi_k\, \mathcal{N}(\vect{x} \given \bm{\mu}_k, \mat{\Sigma}_k) .
+\end{equation}
+\end{definition}
+
+Figure~\ref{fig:ch07-story} draws the story as a diagram. Panel (a) of
+Figure~\ref{fig:ch07-resp} draws the density~\eqref{eq:ch07-mixture} in one
+dimension: a weighted sum of bumps, each bump scaled down by its weight so
+that the total area is still $1$ (each Gaussian has area $1$ and the weights
+add up to $1$). With enough components, a mixture can imitate almost any
+smooth density, which is why mixtures are also a general-purpose tool for
+density estimation, not just for clustering.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    latent/.style={circle, draw=accent, thick, fill=white, minimum size=11mm, font=\normalsize},
+    obs/.style={circle, draw=accent, thick, fill=accent!18, minimum size=11mm, font=\normalsize},
+    par/.style={font=\normalsize, inner sep=3pt},
+    plate/.style={draw=black!45, rounded corners=4pt, inner xsep=9pt, inner ysep=8pt},
+    platelab/.style={font=\footnotesize, text=black!60, inner sep=3pt},
+    gstep/.style={font=\small, text=black!75, align=left, anchor=west}]
+  \node[par] (pi) at (0, 0) {$\bm{\pi}$};
+  \node[latent] (z) at (2.0, 0) {$z_n$};
+  \node[obs] (x) at (4.3, 0) {$\vect{x}_n$};
+  \node[par] (mu) at (7.3, 0.55) {$\bm{\mu}_k$};
+  \node[par] (S) at (7.3, -0.55) {$\mat{\Sigma}_k$};
+  \draw[lmarrow] (pi) -- (z);
+  \draw[lmarrow] (z) -- (x);
+  \draw[lmarrow] (mu) -- (x);
+  \draw[lmarrow] (S) -- (x);
+  \node[plate, fit=(z) (x)] (pn) {};
+  \node[platelab, anchor=north east] at (pn.south east) {$n = 1, \dots, N$};
+  \node[plate, fit=(mu) (S)] (pk) {};
+  \node[platelab, anchor=north east] at (pk.south east) {$k = 1, \dots, K$};
+  \node[gstep] at (-0.2, -2.0) {1.\ Roll a $K$-sided die with probabilities $\pi_1, \dots, \pi_K$; call the result $z_n = k$.};
+  \node[gstep] at (-0.2, -2.55) {2.\ Draw $\vect{x}_n$ from component $k$'s Gaussian, $\mathcal{N}(\bm{\mu}_k, \mat{\Sigma}_k)$.};
+  \node[gstep] at (-0.2, -3.1) {3.\ Hide $z_n$; keep only $\vect{x}_n$.};
+\end{tikzpicture}
+\caption{The generative story of a Gaussian mixture. Circles are random
+variables: the shaded $\vect{x}_n$ is observed, the white $z_n$ is latent
+(hidden). Arrows say ``is generated using''. A rounded box (a \emph{plate})
+means ``repeat for each index'': $N$ independent data points, $K$ components
+each with its own mean and covariance. Notice that this is exactly the
+generative classifier of Chapter~\ref{ch:04} with the label erased.}
+\label{fig:ch07-story}
+\end{figure}
+
+\subsection{Responsibilities: who made this point?}
+
+Suppose we know the parameters. A point $\vect{x}_n$ arrives. Which
+component produced it? We can't know for sure, but Bayes' theorem gives
+the posterior probability of each component, just as in Chapter~\ref{ch:04}:
+\begin{equation}\label{eq:ch07-resp}
+  r_{nk} = p(z_n{=}k \given \vect{x}_n, \bm{\theta})
+  = \frac{\pi_k\, \mathcal{N}(\vect{x}_n \given \bm{\mu}_k, \mat{\Sigma}_k)}
+         {\sum_{j=1}^{K} \pi_j\, \mathcal{N}(\vect{x}_n \given \bm{\mu}_j, \mat{\Sigma}_j)} .
+\end{equation}
+The number $r_{nk}$ is called the \emph{responsibility} that component $k$
+takes for point $n$. We've reused the letter $r$ from $k$-means on purpose:
+there, $r_{nk}$ was a hard $0$ or $1$; here it is a soft number between $0$
+and $1$, and for each point the responsibilities add up to $1$ (the
+numerators sum to the denominator). Each point is shared out among the
+components in proportion to how plausibly each could have produced it.
+
+Panel (b) of Figure~\ref{fig:ch07-resp} plots $r_1(x)$ and $r_2(x)$ across the
+line. Deep inside a component's territory, its responsibility is nearly $1$;
+in the overlap, the point is genuinely shared. With two components the
+responsibility is the logistic sigmoid of the log-odds, exactly as for
+Chapter~\ref{ch:04}'s two-class posteriors; with more, it's a softmax.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_resp.pdf}
+  \caption{A one-dimensional mixture, $\pi = (0.4, 0.6)$, $\mu = (-1.2,
+  1.5)$, $\sigma = (0.8, 1.1)$. (a) The density $p(x)$ (black) is the sum of
+  the weighted components $\pi_k\mathcal{N}_k$ (dashed). (b) The
+  responsibilities $r_1(x)$ and $r_2(x)$ split each location between the
+  components; at $x = 0.6$, component 1 takes only $0.09$ of the
+  responsibility, because component 2 is both wider there and more common.
+  (c) Equal weights and a shared standard deviation $\sigma$ that shrinks:
+  the soft responsibility hardens into a step at the midpoint between the
+  means, which is $k$-means' nearest-centre rule
+  (Section~\ref{sec:ch07-em}).}
+  \label{fig:ch07-resp}
+\end{widefigure}
+
+\begin{example}{Responsibilities, by hand}{ch07-resp}
+Take our six points $1, 2, 4, 7, 9, 10$ and a two-component mixture with
+$\pi_1 = \pi_2 = \tfrac12$, $\mu_1 = 2$, $\mu_2 = 8$ and a shared variance
+$\sigma^2 = 4$. Because the weights and variances are equal, everything but
+the exponents cancels in the log-odds of component 1:
+\[
+  \log\frac{\pi_1\,\mathcal{N}(x \given 2, 4)}{\pi_2\,\mathcal{N}(x \given 8, 4)}
+  = \frac{(x - 8)^2 - (x - 2)^2}{2 \cdot 4}
+  = \frac{-12x + 60}{8} = 7.5 - 1.5x ,
+\]
+using $(x - 8)^2 - (x - 2)^2 = (x^2 - 16x + 64) - (x^2 - 4x + 4)$. So
+$r_{n1} = \sigma(7.5 - 1.5x_n)$, the sigmoid $\sigma(a) = 1/(1 + e^{-a})$ of
+Chapter~\ref{ch:04}, and $r_{n2} = 1 - r_{n1}$:
+\begin{center}
+\small
+\begin{tabular}{lcccccc}
+\toprule
+$x_n$ & 1 & 2 & 4 & 7 & 9 & 10 \\
+log-odds $7.5 - 1.5x_n$ & $6$ & $4.5$ & $1.5$ & $-3$ & $-6$ & $-7.5$ \\
+$r_{n1}$ & 0.998 & 0.989 & 0.818 & 0.047 & 0.002 & 0.001 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The points $1$ and $2$ belong to component 1 beyond reasonable doubt; $4$
+mostly does, with an 18\% chance of having come from component 2. And unlike
+$k$-means, the model says so.
+\end{example}
+
+Notice what the example did \emph{not} need: any labels. Given the
+parameters, the responsibilities follow from Bayes' theorem alone. The
+missing piece, which the next section supplies, is a way to find the
+parameters themselves.
+
+\begin{keyidea}
+A Gaussian mixture is Chapter~\ref{ch:04}'s generative classifier with the
+labels hidden. Its responsibilities $r_{nk} = p(z_n{=}k \given \vect{x}_n)$
+are that classifier's posteriors: soft cluster assignments that say how
+sure we should be about each point.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Fitting a mixture: the EM algorithm}\label{sec:ch07-em}
+
+All of that assumed we knew $\bm{\theta}$. We don't; finding it is
+the whole problem. The natural approach, as always since \seevol{3}{Chapter~6},
+is maximum likelihood. The points are independent, so the log-likelihood is
+the sum of the logs of their mixture densities~\eqref{eq:ch07-mixture}:
+\begin{equation}\label{eq:ch07-loglik}
+  \ell(\bm{\theta}) = \log p(\mathcal{D} \given \bm{\theta})
+  = \sum_{n=1}^{N} \log \Big( \sum_{k=1}^{K} \pi_k\, \mathcal{N}(\vect{x}_n \given \bm{\mu}_k, \mat{\Sigma}_k) \Big).
+\end{equation}
+
+\begin{whybox}{For one Gaussian we just set the derivative to zero and read off the answer. Why can't we do that here?}
+For a single Gaussian, the log turns the density into something simple: $\log
+\mathcal{N}(x \given \mu, \sigma^2) = -\tfrac12\log(2\pi\sigma^2) - (x -
+\mu)^2/(2\sigma^2)$, a quadratic in $\mu$. Setting the derivative to zero gives
+a linear equation, and out pops the sample mean.
+
+In Equation~\eqref{eq:ch07-loglik} there's a \emph{sum inside the log}. The
+log of a sum doesn't break apart ($\log(a + b) \neq \log a + \log b$), so each
+term couples all $K$ components together. We can still differentiate, as
+we're about to, but the equations we get have the unknowns tangled up inside
+ratios of exponentials, the same way logistic regression's weights were
+trapped inside sigmoids (Chapter~\ref{ch:04}). There is no closed-form
+solution.
+
+There's a deeper way to see it. If we \emph{knew} each $z_n$, the problem
+would be easy: split the points by component and fit each Gaussian
+separately, which is exactly how LDA and QDA were fitted in
+Chapter~\ref{ch:04}. The sum inside the log is the price of not knowing.
+\end{whybox}
+
+\subsection{What the optimum must satisfy}
+
+Let's differentiate anyway, and see what the optimum must look like. Start
+with the mean $\bm{\mu}_k$. Only the $k$-th term inside each log depends on
+it. The derivative of a Gaussian density with respect to its mean is the
+density times $\mat{\Sigma}_k^{-1}(\vect{x} - \bm{\mu}_k)$ (differentiate the
+exponent $-\tfrac12(\vect{x} - \bm{\mu}_k)\T\mat{\Sigma}_k^{-1}(\vect{x} -
+\bm{\mu}_k)$ using $\nabla_{\vect{v}}\, \vect{v}\T\mat{A}\vect{v} =
+2\mat{A}\vect{v}$ for symmetric $\mat{A}$, from \seevol{2}{Chapter~3}). With
+the chain rule through the log,
+\[
+  \nabla_{\bm{\mu}_k}\ell
+  = \sum_{n=1}^{N} \underbrace{\frac{\pi_k\, \mathcal{N}(\vect{x}_n \given \bm{\mu}_k, \mat{\Sigma}_k)}
+     {\sum_j \pi_j\, \mathcal{N}(\vect{x}_n \given \bm{\mu}_j, \mat{\Sigma}_j)}}_{r_{nk}}
+     \,\mat{\Sigma}_k^{-1}(\vect{x}_n - \bm{\mu}_k) .
+\]
+The responsibilities have appeared on their own. Setting this to zero and
+multiplying on the left by $\mat{\Sigma}_k$ gives
+$\sum_n r_{nk}(\vect{x}_n - \bm{\mu}_k) = \vect{0}$, that is,
+\begin{equation}\label{eq:ch07-mstep-mu}
+  \bm{\mu}_k = \frac{1}{N_k}\sum_{n=1}^{N} r_{nk}\,\vect{x}_n ,
+  \qquad N_k = \sum_{n=1}^{N} r_{nk} .
+\end{equation}
+It's the $k$-means update~\eqref{eq:ch07-update} with soft assignments: a
+\emph{weighted} mean of all the points, each weighted by how much component
+$k$ is responsible for it. And $N_k$, a sum of fractions, is the
+\emph{effective} number of points in component $k$.
+
+The variances work the same way. In one dimension, with $v_k = \sigma_k^2$,
+the derivative of $\log\mathcal{N}(x \given \mu_k, v_k)$ with respect to
+$v_k$ is $-\frac{1}{2v_k} + \frac{(x - \mu_k)^2}{2v_k^2}$, exactly as when
+\seevol{3}{Chapter~6} fitted a single Gaussian. Through the log of the
+mixture, each point's contribution again picks up the factor $r_{nk}$:
+\[
+  \frac{\partial\ell}{\partial v_k} = \sum_{n=1}^{N} r_{nk}\Big(-\frac{1}{2v_k} + \frac{(x_n - \mu_k)^2}{2v_k^2}\Big) = 0 .
+\]
+Multiplying by $2v_k^2$ gives $-N_k v_k + \sum_n r_{nk}(x_n - \mu_k)^2 = 0$, so
+$v_k$ is the responsibility-weighted average squared deviation. The same steps
+in $D$ dimensions, with matrix calculus in place of ordinary derivatives,
+give the weighted covariance
+\begin{equation}\label{eq:ch07-mstep-sigma}
+  \mat{\Sigma}_k = \frac{1}{N_k}\sum_{n=1}^{N} r_{nk}\,(\vect{x}_n - \bm{\mu}_k)(\vect{x}_n - \bm{\mu}_k)\T .
+\end{equation}
+
+The mixing weights must satisfy the constraint $\sum_k \pi_k = 1$, which is a
+job for a Lagrange multiplier (\seevol{2}{Chapter~6}). Maximise
+$\ell(\bm{\theta}) + \lambda\big(\sum_k \pi_k - 1\big)$. Setting its
+derivative with respect to $\pi_k$ to zero gives
+\[
+  \sum_{n=1}^{N} \frac{\mathcal{N}(\vect{x}_n \given \bm{\mu}_k, \mat{\Sigma}_k)}
+     {p(\vect{x}_n \given \bm{\theta})} + \lambda = 0 .
+\]
+Multiply through by $\pi_k$, which turns each term of the sum into $r_{nk}$
+(compare Equation~\eqref{eq:ch07-resp}): $N_k + \lambda\pi_k = 0$. Summing
+this over $k$ gives $N + \lambda = 0$ (because $\sum_k N_k = \sum_n \sum_k
+r_{nk} = N$ and $\sum_k \pi_k = 1$), so $\lambda = -N$ and
+\begin{equation}\label{eq:ch07-mstep-pi}
+  \pi_k = \frac{N_k}{N} :
+\end{equation}
+the weight of a component is its share of the responsibility. All three
+results are what you'd write down by common sense if each point were split
+fractionally among the components.
+
+\subsection{Breaking the circle}
+
+Every formula in Equations~\eqref{eq:ch07-mstep-mu}--\eqref{eq:ch07-mstep-pi}
+has the responsibilities on the right-hand side, and the responsibilities
+\eqref{eq:ch07-resp} depend on the parameters. So these are not a solution,
+they are a condition a solution must satisfy: a chicken-and-egg loop. The
+parameters would be easy if we knew the responsibilities, and the
+responsibilities would be easy if we knew the parameters.
+
+So do what $k$-means did: alternate. Guess the parameters, compute the
+responsibilities, freeze them, solve for the parameters, and repeat.
+
+\begin{definition}{The EM algorithm for a Gaussian mixture}{ch07-em}
+Initialise $\bm{\theta}$ (for example, means from a $k$-means run,
+covariances equal to the data's overall covariance, equal weights). Repeat
+until $\ell(\bm{\theta})$ stops increasing:
+\begin{enumerate}[label=\arabic*.]
+  \item \emph{E-step} (expectation). With $\bm{\theta}$ fixed, compute every
+        responsibility $r_{nk}$ by Equation~\eqref{eq:ch07-resp}.
+  \item \emph{M-step} (maximisation). With the $r_{nk}$ fixed, update
+        $\bm{\mu}_k$, $\mat{\Sigma}_k$ and $\pi_k$ by
+        Equations~\eqref{eq:ch07-mstep-mu}, \eqref{eq:ch07-mstep-sigma}
+        and~\eqref{eq:ch07-mstep-pi}.
+\end{enumerate}
+\end{definition}
+
+Is that legitimate? Freezing the responsibilities while we change the
+parameters that determine them looks like cheating, and a careful reader
+should be suspicious. Section~\ref{sec:ch07-elbo} will prove that it isn't:
+every iteration increases the log-likelihood (or leaves it unchanged). For
+now, watch it work.
+
+\begin{example}{One EM iteration, by hand}{ch07-em-hand}
+Continue Example~\ref{ex:ch07-resp}: the six points, starting from
+$\pi = (\tfrac12, \tfrac12)$, $\mu = (2, 8)$, $\sigma^2 = (4, 4)$. The E-step
+is the table we just computed. Now the M-step.
+
+\emph{Effective counts.} $N_1 = \sum_n r_{n1} = 0.998 + 0.989 + 0.818 +
+0.047 + 0.002 + 0.001 \approx 2.855$, and $N_2 = 6 - N_1 \approx 3.145$.
+
+\emph{Means.} $\sum_n r_{n1}x_n \approx 0.998 + 1.978 + 3.270 + 0.332 + 0.022
++ 0.006 = 6.605$, so $\mu_1 \approx 6.605/2.855 = 2.314$. The points sum to
+$33$, so $\sum_n r_{n2}x_n = 33 - 6.605 = 26.395$ and $\mu_2 \approx
+26.395/3.145 = 8.391$. Both means moved outwards, towards the centres of
+their groups.
+
+\emph{Variances and weights.} The weighted squared deviations give
+$\sigma_1^2 \approx 1.87$ and $\sigma_2^2 \approx 2.83$: the components
+tighten around their points. The weights become $\pi \approx (0.476,
+0.524)$.
+
+\emph{Check.} The log-likelihood rises from $-14.94$ to $-14.22$. Further
+iterations give $-14.03$, $-13.99$, and the algorithm settles at
+$\mu \approx (2.34, 8.66)$, $\sigma^2 \approx (1.57, 1.57)$,
+$\pi \approx (0.50, 0.50)$, with $\ell \approx -13.99$. The means are almost
+exactly $k$-means' $7/3$ and $26/3$; the small differences come from the
+point $4$, which EM never assigns entirely to one side.
+\end{example}
+
+Figure~\ref{fig:ch07-em-steps} runs EM on the two-dimensional data of
+Figure~\ref{fig:ch07-kmeans-vs-gmm}, from a poor start of three round
+Gaussians. It is worth following one component through the panels. Early
+on, the green component swallows a long cloud \emph{and} the tight cluster,
+stretching into a huge ellipse. Gradually the points in the tight cluster are
+found to be better explained by a component of their own, the coral one cedes
+part of the long cloud, and by iteration 28 each component has settled on one
+group. Through all this shuffling, the log-likelihood in panel (f) only ever
+goes up.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_em_steps.pdf}
+  \caption{EM fitting a three-component Gaussian mixture (synthetic data).
+  Ellipses mark one and two standard deviations of each component; each point
+  is coloured by mixing the three colours in proportion to its
+  responsibilities, so a point the model is unsure about shows a blended
+  colour. (a) The start: three round components. (b)--(e) After 1, 3, 8 and 28
+  iterations. Notice the green component at first covering both a long cloud
+  and the small tight group, then letting go. (f) The log-likelihood after
+  each iteration: it rises quickly, creeps across a long plateau while the
+  components renegotiate, and never decreases.}
+  \label{fig:ch07-em-steps}
+\end{widefigure}
+
+\subsection{\texorpdfstring{$k$}{k}-means is EM with the uncertainty turned off}
+
+We've seen several hints that $k$-means and EM are relatives: the same
+letter $r_{nk}$, the same ``alternate two easy steps'' rhythm, the mean as
+the update. Here is the precise connection. Take a mixture in which every
+component has the same weight $\pi_k = 1/K$ and the same round covariance
+$\mat{\Sigma}_k = \varepsilon\mat{I}$, with $\varepsilon$ a fixed small
+number. The Gaussian density is then
+$\mathcal{N}(\vect{x} \given \bm{\mu}_k, \varepsilon\mat{I}) =
+(2\pi\varepsilon)^{-D/2}\exp\big(-\norm{\vect{x} - \bm{\mu}_k}^2 /
+2\varepsilon\big)$, the weights and normalising constants cancel in the
+responsibilities, and
+\[
+  r_{nk} = \frac{\exp\!\big(-\norm{\vect{x}_n - \bm{\mu}_k}^2/2\varepsilon\big)}
+               {\sum_j \exp\!\big(-\norm{\vect{x}_n - \bm{\mu}_j}^2/2\varepsilon\big)} .
+\]
+Let $d_j = \norm{\vect{x}_n - \bm{\mu}_j}^2$ and let $d_{\min}$ be the
+smallest of them. Divide top and bottom by $e^{-d_{\min}/2\varepsilon}$: each
+term becomes $e^{-(d_j - d_{\min})/2\varepsilon}$. For the nearest centre the
+exponent is $0$ and the term is $1$; for every other centre $d_j - d_{\min} >
+0$, and as $\varepsilon \to 0$ the term goes to $e^{-\infty} = 0$. So the
+responsibility of the nearest centre tends to $1$ and all others to $0$:
+the E-step becomes $k$-means' assignment step, and the M-step for the means,
+a weighted mean with $0/1$ weights, becomes $k$-means' update step.
+Figure~\ref{fig:ch07-resp}(c) shows the hardening in one dimension.
+
+In words, $k$-means is what EM becomes when every cluster is assumed to be a
+tiny round ball and the model is never allowed to be unsure. That explains
+both its speed and its blind spots, and it explains why practitioners often
+initialise EM with a $k$-means run: it's the same algorithm, run first in
+its crude, cheap form.
+
+\begin{pitfall}
+\emph{A mixture's likelihood can be infinite.} Put one component's mean
+exactly on a data point and shrink its variance. The Gaussian's peak height
+grows like $1/\sigma$ without limit, so that point's density, and with it the
+log-likelihood, goes to $+\infty$, while the other components keep every
+other point's density positive. With the six points of
+Example~\ref{ex:ch07-em-hand}, a broad component plus a second component
+centred on $x = 10$ with $\sigma^2 = 10^{-8}$ already scores $\ell \approx
+-8.7$, beating the sensible solution's $-13.99$, and $\ell$ grows by $\ln 10
+\approx 2.3$ every time $\sigma^2$ shrinks a hundredfold. Maximum likelihood,
+taken literally, prefers a component that has collapsed onto a single point.
+EM usually wanders towards the sensible local maximum instead, but in high
+dimensions or with tiny clusters it can fall into such a collapse, and the
+covariance matrix becomes singular.
+
+\emph{The fix:} keep variances away from zero. Add a small constant to the
+diagonal of every $\mat{\Sigma}_k$ after each M-step (scikit-learn's
+\texttt{GaussianMixture} does this by default), or put a prior on the
+covariances and do MAP estimation (\seevol{3}{Chapter~6}), or restart any
+component that collapses. $k$-means has no such problem: $J$ is a sum of
+squares, bounded below by zero.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Why EM works: the evidence lower bound}\label{sec:ch07-elbo}
+
+We have an algorithm that works but a justification that rests on a
+suspicious move: freezing the responsibilities while changing the parameters
+they depend on. This section removes the suspicion, and in doing so turns
+EM from a trick for mixtures into a general method for any model with hidden
+variables. The idea, a lower bound on the log-likelihood that we can push up
+in alternating steps, is the single most important idea in this chapter.
+
+\subsection{A general latent-variable model}
+
+Let's drop the specifics. Write $\mat{X}$ for all the observed data and
+$\mat{Z}$ for all the latent variables (for the mixture, $\mat{Z} = (z_1,
+\dots, z_N)$). A model gives the joint distribution $p(\mat{X}, \mat{Z}
+\given \bm{\theta})$, and we'd like to maximise the likelihood of what we
+actually observed,
+\[
+  \ell(\bm{\theta}) = \log p(\mat{X} \given \bm{\theta})
+  = \log \sum_{\mat{Z}} p(\mat{X}, \mat{Z} \given \bm{\theta}) .
+\]
+This is called the \emph{evidence}, or marginal likelihood; we met the name
+for Gaussian processes in Chapter~\ref{ch:05}. Again there's a sum inside a
+log. Our strategy: bring in an arbitrary probability distribution $q(\mat{Z})$
+over the latent variables, a guess about what they might be, and split the
+log-likelihood into two pieces, one we can work with and one we understand.
+
+\subsection{The decomposition}
+
+Take any distribution $q$ over the possible values of $\mat{Z}$ (we need
+$q(\mat{Z}) > 0$ wherever the posterior is positive, so no log below blows
+up). Then, line by line:
+\begin{align}
+  \log p(\mat{X} \given \bm{\theta})
+  &= \sum_{\mat{Z}} q(\mat{Z}) \log p(\mat{X} \given \bm{\theta})
+     \label{eq:ch07-d1}\\
+  &= \sum_{\mat{Z}} q(\mat{Z}) \log \frac{p(\mat{X}, \mat{Z} \given \bm{\theta})}{p(\mat{Z} \given \mat{X}, \bm{\theta})}
+     \label{eq:ch07-d2}\\
+  &= \sum_{\mat{Z}} q(\mat{Z}) \log \left( \frac{p(\mat{X}, \mat{Z} \given \bm{\theta})}{q(\mat{Z})}
+     \cdot \frac{q(\mat{Z})}{p(\mat{Z} \given \mat{X}, \bm{\theta})} \right)
+     \label{eq:ch07-d3}\\
+  &= \underbrace{\sum_{\mat{Z}} q(\mat{Z}) \log \frac{p(\mat{X}, \mat{Z} \given \bm{\theta})}{q(\mat{Z})}}_{\mathrm{ELBO}(q,\, \bm{\theta})}
+   \;+\; \underbrace{\sum_{\mat{Z}} q(\mat{Z}) \log \frac{q(\mat{Z})}{p(\mat{Z} \given \mat{X}, \bm{\theta})}}_{\KL\left(q \,\Vert\, p(\mat{Z} \given \mat{X}, \bm{\theta})\right)} .
+     \label{eq:ch07-d4}
+\end{align}
+The reasons: \eqref{eq:ch07-d1} multiplies by $1 = \sum_{\mat{Z}} q(\mat{Z})$
+(the log-likelihood doesn't depend on $\mat{Z}$, so it slides inside the
+sum); \eqref{eq:ch07-d2} uses the product rule $p(\mat{X}, \mat{Z}) =
+p(\mat{Z} \given \mat{X})\, p(\mat{X})$, rearranged to $p(\mat{X}) =
+p(\mat{X}, \mat{Z}) / p(\mat{Z} \given \mat{X})$; \eqref{eq:ch07-d3}
+multiplies and divides by $q(\mat{Z})$; and \eqref{eq:ch07-d4} splits the log
+of a product into a sum of logs.
+
+The second piece is the KL divergence of \seevol{3}{Chapter~7} between our
+guess $q$ and the true posterior over the latent variables. Gibbs' inequality
+says a KL divergence is never negative, and is zero exactly when the two
+distributions are equal. So the first piece is always a \emph{lower bound} on
+the log-evidence, and that is its name: the \emph{evidence lower bound}, or
+ELBO.\sidenote{Many books write the ELBO as $\mathcal{L}(q, \bm{\theta})$
+or $\mathcal{F}(q, \bm{\theta})$. We spell it out, since $\mathcal{L}$ means
+a loss in this series.}
+
+\begin{theorem}{The ELBO decomposition}{ch07-elbo}
+For any distribution $q$ over the latent variables,
+\begin{equation}\label{eq:ch07-elbo}
+\begin{aligned}
+  \log p(\mat{X} \given \bm{\theta}) &= \mathrm{ELBO}(q, \bm{\theta})
+    + \KL\big(q \,\Vert\, p(\mat{Z} \given \mat{X}, \bm{\theta})\big) \\
+  &\ge \mathrm{ELBO}(q, \bm{\theta}),
+\end{aligned}
+\end{equation}
+with equality if and only if $q(\mat{Z}) = p(\mat{Z} \given \mat{X},
+\bm{\theta})$.
+\end{theorem}
+
+\subsection{EM as coordinate ascent on the ELBO}
+
+The ELBO depends on two things, the guess $q$ and the parameters
+$\bm{\theta}$. Here's the plan: climb it by improving one at a time, the
+same coordinate trick that powered $k$-means.
+
+\emph{E-step: improve $q$ with $\bm{\theta}$ fixed.} The left side of
+Equation~\eqref{eq:ch07-elbo} doesn't involve $q$ at all. So making the ELBO
+as large as possible is the same as making the KL term as small as possible,
+which means setting it to zero: choose $q(\mat{Z}) = p(\mat{Z} \given
+\mat{X}, \bm{\theta})$, the posterior. For the mixture, the posterior over
+each $z_n$ is exactly the responsibilities~\eqref{eq:ch07-resp}. After this
+step the bound \emph{touches} the log-likelihood: ELBO $=$ log-likelihood.
+
+\emph{M-step: improve $\bm{\theta}$ with $q$ fixed.} Split the log of the
+fraction inside the ELBO:
+\begin{equation}\label{eq:ch07-Q}
+  \mathrm{ELBO}(q, \bm{\theta})
+  = \underbrace{\sum_{\mat{Z}} q(\mat{Z}) \log p(\mat{X}, \mat{Z} \given \bm{\theta})}_{\text{expected complete-data log-likelihood}}
+    \; \underbrace{- \sum_{\mat{Z}} q(\mat{Z}) \log q(\mat{Z})}_{\text{entropy of } q\text{; no } \bm{\theta}} .
+\end{equation}
+Only the first term involves $\bm{\theta}$. It's the log-likelihood we would
+have if we had observed $\mat{Z}$ (the ``complete data''), averaged over our
+guess about $\mat{Z}$; that averaging is the ``expectation'' that gives the
+E-step its name. Crucially, the log now sits \emph{directly on the joint},
+not on a sum over $\mat{Z}$. For the mixture, with $q$ given by the
+responsibilities, it is
+\[
+  \sum_{n=1}^{N}\sum_{k=1}^{K} r_{nk}\Big[\log \pi_k + \log\mathcal{N}(\vect{x}_n \given \bm{\mu}_k, \mat{\Sigma}_k)\Big],
+\]
+which separates into one weighted Gaussian fit per component plus a weighted
+count for the $\pi_k$. Maximising it gives precisely
+Equations~\eqref{eq:ch07-mstep-mu}--\eqref{eq:ch07-mstep-pi}, now with honest
+fixed weights $r_{nk}$ rather than weights that secretly depend on the
+answer.
+
+\begin{intuition}
+Picture the log-likelihood as a mountain ridge we can't climb directly,
+because we can't see its slope well. The E-step lays a smooth hill
+underneath the ridge, made from our current guess $q$, that touches the
+ridge exactly where we stand. The M-step walks to the top of that hill,
+which is easy, because the hill's formula has no sum inside a log. Since the
+hill lies entirely below the ridge, its top is no higher than the ridge
+above it; since the hill touched the ridge where we started, its top is no
+lower than our starting height. So the ridge above our new position is at
+least as high as where we began. Then we lay a new hill and repeat.
+\end{intuition}
+
+Figure~\ref{fig:ch07-elbo} draws this picture for real, on a stripped-down
+version of the six-point example in which only $\theta = \mu_2$ is learned.
+Here is the argument of the intuition box in symbols. Let $\bm{\theta}^{\text{old}}$
+be the current parameters, $q$ the posterior under them (so the KL term is
+zero), and $\bm{\theta}^{\text{new}}$ the maximiser of $\mathrm{ELBO}(q,
+\cdot)$. Then
+\begin{equation}\label{eq:ch07-monotone}
+  \ell(\bm{\theta}^{\text{new}})
+  \;\ge\; \mathrm{ELBO}(q, \bm{\theta}^{\text{new}})
+  \;\ge\; \mathrm{ELBO}(q, \bm{\theta}^{\text{old}})
+  \;=\; \ell(\bm{\theta}^{\text{old}}) .
+\end{equation}
+The first inequality is Theorem~\ref{thm:ch07-elbo} (the ELBO is a lower bound
+at \emph{any} $\bm{\theta}$); the second holds because the M-step maximised the
+ELBO, so its value can only have gone up; the equality holds because the
+E-step made the bound tight at $\bm{\theta}^{\text{old}}$. EM never decreases
+the log-likelihood. This is why every curve of log-likelihood in this
+chapter only goes up.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_elbo.pdf}
+  \caption{Why EM climbs, computed exactly for the six points $1, 2, 4, 7, 9,
+  10$ with a two-component mixture in which $\pi = (\tfrac12, \tfrac12)$,
+  $\sigma^2 = 4$ and $\mu_1 = 2$ are held fixed and only $\theta = \mu_2$ is
+  learned. (a) The log-likelihood $\ell(\theta)$ (black) and the bounds
+  $\mathrm{ELBO}(q_t, \theta)$ built by the E-step at $\theta^{(0)} = 3$ and
+  $\theta^{(1)} = 6.42$. Each bound lies below $\ell$ and touches it at the
+  current $\theta$; the M-step jumps to the bound's peak (open circle), and
+  the log-likelihood there (filled circle above it) is higher still. (b) The
+  same steps as a ledger, $\ell = \mathrm{ELBO} + \mathrm{KL}$: E-steps close
+  the KL gap, M-steps raise the ELBO and reopen a smaller gap.}
+  \label{fig:ch07-elbo}
+\end{widefigure}
+
+\begin{example}{The bound, by the numbers}{ch07-elbo-numbers}
+Use the set-up of Figure~\ref{fig:ch07-elbo}. At $\theta^{(0)} = 3$ the
+log-likelihood is $\ell = -24.42$, and after the E-step the ELBO equals it. The
+M-step maximises the bound, which here has its peak at the
+responsibility-weighted mean, $\theta^{(1)} = 6.42$. There the bound is $-18.70$:
+an improvement of $5.72$ nats in the ELBO. But the log-likelihood at
+$\theta^{(1)}$ is $-16.19$, better still, because a gap has reopened: the old
+responsibilities are no longer the posterior under the new $\theta$, and the
+KL term is $-16.19 - (-18.70) = 2.51$ nats. The next E-step closes that gap
+by recomputing the responsibilities, and the next M-step reaches $\theta^{(2)}
+= 7.88$ with $\ell = -14.98$. The steps shrink as the bound and the
+likelihood come to agree near the top.
+\end{example}
+
+Look again at the shape of the bounds in Figure~\ref{fig:ch07-elbo}(a). Each
+one is a parabola, a far simpler curve than $\ell$. That's no coincidence:
+with $q$ frozen, $\theta = \mu_2$ enters the ELBO only through the terms
+$r_{n2}\log\mathcal{N}(x_n \given \mu_2, 4)$, each a quadratic in $\mu_2$, so
+the M-step is a one-line formula. Simple bounds that touch a complicated
+function are the whole trick.
+
+\begin{whybox}{Where is the inequality hiding? Equation~\eqref{eq:ch07-d4} was an identity.}
+The decomposition is exact; the inequality comes from knowing that KL is
+never negative. You can also get the bound in one step with Jensen's
+inequality (\seevol{2}{Chapter~4}), which is how many books present it.
+Write the log-likelihood as the log of an average under $q$:
+\begin{align*}
+  \log \sum_{\mat{Z}} p(\mat{X}, \mat{Z} \given \bm{\theta})
+  &= \log \sum_{\mat{Z}} q(\mat{Z})\, \frac{p(\mat{X}, \mat{Z} \given \bm{\theta})}{q(\mat{Z})} \\
+  &\ge \sum_{\mat{Z}} q(\mat{Z}) \log \frac{p(\mat{X}, \mat{Z} \given \bm{\theta})}{q(\mat{Z})} .
+\end{align*}
+The log is concave, so the log of an average is at least the average of the
+logs. That's Jensen, and the right-hand side is the ELBO. What Jensen alone
+doesn't tell you is the \emph{size} of the gap. The decomposition does: the
+gap is exactly the KL divergence from $q$ to the posterior, which tells you
+precisely how to close it.
+\end{whybox}
+
+\subsection{Beyond mixtures: thinking in latent variables}
+
+Nothing in the argument used Gaussians or even mixtures. Whenever a model has
+the shape ``hidden $\mat{Z}$, observed $\mat{X}$'' and the
+complete-data problem (pretend you saw $\mat{Z}$) is easy, EM gives an
+algorithm: compute the posterior over what you didn't see, then solve the easy
+problem with that posterior as soft data. This way of modelling, inventing
+unobserved causes so that the observed data become simple, is called
+\emph{latent-variable thinking}, and it is one of the most productive habits
+in machine learning. A few places it pays off:
+
+\begin{itemize}
+  \item \emph{Missing values.} A table with blank cells is a latent-variable
+        problem in which the blanks are $\mat{Z}$. EM fills them with soft
+        guesses consistent with the model, rather than with an arbitrary
+        average.
+  \item \emph{Hidden Markov models}, used for decades in speech
+        recognition, where the hidden state is which sound is being spoken.
+        Their EM algorithm, the Baum--Welch algorithm, predates the general
+        theory.
+  \item \emph{Machine translation and tokenisation.} The statistical
+        translation systems of the 1990s treated which word translates which
+        as latent (\seevol{7}{Chapter~5}), and the unigram tokeniser used to
+        split text for some large language models is trained by EM, with the
+        segmentation of each word latent (\seevol{8}{Chapter~1}).
+  \item \emph{Variational autoencoders} (\seevol{10}{Chapter~2}). When the
+        posterior $p(\mat{Z} \given \mat{X}, \bm{\theta})$ is too complicated
+        to compute, as for a neural network that turns a latent code into an
+        image, we can't make the KL term zero. Instead we restrict $q$ to a
+        simple family, computed by a second network, and maximise the ELBO
+        over both $q$ and $\bm{\theta}$ by gradient ascent. Equation
+        \eqref{eq:ch07-elbo} is exactly the objective, and the KL term is the
+        price of an approximate posterior, the reverse KL whose
+        mode-seeking character \seevol{3}{Chapter~7} pictured.
+\end{itemize}
+
+\begin{history}{From Pearson's crabs to Dempster, Laird and Rubin (1894--1977)}
+Karl Pearson did fit his two-Gaussian mixture to Weldon's crabs, in a paper
+in the \emph{Philosophical Transactions of the Royal Society} in 1894. With
+no computers and no EM, he used his \emph{method of moments}: choose the five
+parameters so that the mixture's first several moments (mean, variance and so
+on) match the data's. The equations reduced to finding the roots of a
+polynomial of degree nine, a heroic calculation by hand.
+
+Over the next eight decades, special cases of the E-step/M-step iteration were
+discovered again and again, for missing data, for genetics and, around 1970,
+for hidden Markov models in the work of Leonard Baum and colleagues. In 1977
+Arthur Dempster, Nan Laird and Donald Rubin published ``Maximum
+likelihood from incomplete data via the EM algorithm'' in the \emph{Journal of
+the Royal Statistical Society}. They gave the general formulation, the name,
+the proof that the likelihood never decreases, and a long list of examples
+showing that all those special cases were one idea. It became one of the most
+cited papers in statistics. (Their convergence argument had a gap, which
+C.~F.~Jeff Wu repaired in 1983.) The view of EM as coordinate ascent on a
+single objective, used in this section, was popularised by Radford Neal and
+Geoffrey Hinton in 1998.
+\end{history}
+
+How fast does EM converge? Often quickly at first and slowly at the end, as
+Figure~\ref{fig:ch07-em-steps}(f) showed. Like $k$-means it finds a local
+maximum, not necessarily the global one, so the same remedies apply:
+sensible initialisation (usually from $k$-means) and several restarts.
+And like any likelihood method it can be pulled into the
+degenerate solutions of the pitfall above, which is why practical
+implementations keep every covariance slightly inflated.
+
+\begin{inpractice}
+\emph{Work in logs.} In high dimensions, a Gaussian density can be as small
+as $10^{-300}$, and the responsibilities' numerator and denominator both
+underflow to zero. Compute $\log \pi_k + \log\mathcal{N}(\vect{x}_n \given
+\bm{\mu}_k, \mat{\Sigma}_k)$ for each $k$ and normalise with the log-sum-exp
+trick of Chapter~\ref{ch:04}; a responsibility is just a softmax of these
+log-scores. \emph{Choose the covariance family.} Full covariances cost
+$D(D+1)/2$ numbers per component; with many features, diagonal or shared
+covariances (Chapter~\ref{ch:04}'s LDA assumption) are often more reliable.
+\emph{Monitor $\ell$.} It must never decrease; if it does, you have a bug.
+That free sanity check is one of EM's most practical virtues.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{How many clusters? And other ways to group}\label{sec:ch07-howmany}
+
+Every method so far took $K$ as given. Choosing it is the question everyone
+asks first and that clustering answers least cleanly.
+
+\subsection{The score always wants more}
+
+Our first instinct, picking the $K$ with the best score, fails at once.
+Adding a centre can never increase the best achievable $J$ (in the worst case,
+put the new centre on top of an old one and nothing changes), and with $K =
+N$, every point its own centre, $J = 0$. The same goes for the mixture's
+training log-likelihood, which keeps climbing as components are added.
+This is Chapter~\ref{ch:03}'s overfitting all over again: a training score
+always rewards flexibility.
+
+Figure~\ref{fig:ch07-choosek} shows three standard responses on data with
+four clumps. The \emph{elbow} heuristic (panel b) plots $J$ against $K$ and
+looks for the point where adding clusters stops paying off much; here the
+curve drops steeply until $K = 4$ and then flattens. It's the same idea as
+\seevol{1}{Chapter~7}'s scree plot for choosing the number of principal
+components, and it is just as subjective when the bend is gentle.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_choosek.pdf}
+  \caption{Choosing the number of clusters (synthetic data from four
+  clumps). (a) The data. (b) The $k$-means objective $J$ for $K = 1$ to $9$
+  (best of 10 runs each) always falls; it drops steeply up to $K = 4$ and
+  then flattens, an ``elbow''. (c) For Gaussian mixtures, $-2$ times the
+  training log-likelihood (grey) keeps falling too, but BIC, which adds a
+  penalty of $\ln N$ per parameter, is smallest at $K = 4$.}
+  \label{fig:ch07-choosek}
+\end{widefigure}
+
+For mixtures, the probabilistic view offers something more principled. One
+option is the method of Chapter~\ref{ch:03}: hold out some data and choose
+the $K$ that gives the highest log-likelihood on points the model wasn't
+fitted to. Another is to penalise complexity. The \emph{Bayesian information
+criterion} (BIC), introduced by Gideon Schwarz in 1978, scores a model with
+$P$ free parameters fitted to $N$ points by
+\begin{equation}\label{eq:ch07-bic}
+  \mathrm{BIC} = P \ln N - 2\,\ell(\hat{\bm{\theta}}),
+\end{equation}
+smaller being better. It comes from a large-$N$ approximation to the
+evidence of Chapter~\ref{ch:05}, which automatically balances fit against
+flexibility; we'll take the formula on trust here. For a full-covariance
+mixture in two dimensions each component has $2$ mean entries and $3$
+distinct covariance entries, and there are $K - 1$ free weights (the last is
+fixed by the sum to one), so $P = 5K + K - 1 = 6K - 1$. In
+Figure~\ref{fig:ch07-choosek}(c) the penalty overtakes the improving fit at
+$K = 4$.
+
+Honesty requires a caveat. None of these tools can decide what the
+\emph{right} number of groups is for your purpose; they can only tell you
+which $K$ is best supported by a particular model. If the clusters really are
+Gaussian blobs, BIC tends to find them. If they're not, it will happily use
+several components to describe one banana-shaped group. Often the most useful
+answer is a range of $K$ values, each examined by a person who knows what the
+data mean.
+
+\subsection{Hierarchical clustering: every \texorpdfstring{$K$}{K} at once}
+
+A different way out is to refuse to choose. \emph{Agglomerative
+hierarchical clustering} starts with every point in its own cluster and
+repeatedly merges the two closest clusters until only one remains. The
+history of merges forms a tree, the \emph{dendrogram} of
+Figure~\ref{fig:ch07-dendrogram}, in which the height of each join is the
+distance at which those clusters merged. Cutting the tree at any height gives
+a clustering, so all values of $K$ are available at once and you can read off
+which groupings are robust (long vertical stretches) and which are fragile.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_dendrogram.pdf}
+  \caption{Hierarchical clustering of 14 synthetic points with average
+  linkage. (a) The points, coloured by the three-cluster cut. (b) The
+  dendrogram: each join is drawn at the distance at which its two clusters
+  merged. Notice the long vertical stretches above the three coloured
+  subtrees: the three-group answer stays the same over a wide range of cut
+  heights, which is a sign that it is robust.}
+  \label{fig:ch07-dendrogram}
+\end{figure}
+
+The one design choice is what ``distance between two clusters'' means.
+\emph{Single linkage} uses the closest pair of points, one from each
+cluster, so clusters can grow into long chains (good for snaking shapes,
+bad when a few stray points bridge two groups). \emph{Complete linkage} uses
+the farthest pair and prefers compact clusters. \emph{Average linkage}, used
+in the figure, averages over all pairs. \emph{Ward's method} merges the pair
+whose union increases the within-cluster sum of squares $J$ the least, a
+close cousin of $k$-means. The price of all this flexibility is speed: a
+straightforward implementation needs all $N^2$ pairwise distances, which is
+fine for thousands of points but not for millions. Evolutionary biologists
+have drawn trees of this kind to relate species and genes for a long time,
+and the dendrogram is still the natural display when the groups themselves
+come in nested levels.
+
+Many more clustering methods exist. Density-based methods such as DBSCAN
+define clusters as dense regions separated by sparse ones, find their number
+automatically, and leave outliers unassigned; spectral clustering uses the
+eigenvectors of a similarity matrix (\seevol{1}{Chapter~5}) to untangle
+shapes like interlocking rings. They are worth knowing exist; the two ideas of
+this chapter, centres and mixtures, are the ones that echo through the rest
+of the series.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+We began with a hump that hid two groups and asked how a machine could find
+groups nobody labelled. The geometric answer was $k$-means: score a grouping
+by the within-cluster sum of squares and minimise it by coordinate descent,
+alternating nearest-centre assignment with moving each centre to its points'
+mean. It always stops, finds straight-edged territories, and can get stuck,
+which smart starts and restarts largely cure. The probabilistic answer was the
+Gaussian mixture, Chapter~\ref{ch:04}'s generative classifier with the labels
+hidden, whose responsibilities are soft, honest cluster memberships. Fitting it
+led to a chicken-and-egg loop, which the EM algorithm breaks by alternating an
+E-step (compute responsibilities) with an M-step (weighted refits); $k$-means
+turned out to be EM's hard, round-cluster limit. Finally, the evidence lower
+bound explained why EM works, and why the same idea, a bound that is tight
+at the current guess and easy to climb, reaches far beyond clustering.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain what clustering is, why it has no single right answer,
+        and how an objective turns ``good grouping'' into a number.
+  \item You can state the $k$-means objective, derive both steps of Lloyd's
+        algorithm as exact minimisations, and run it by hand.
+  \item You can prove that $k$-means stops after finitely many steps, explain
+        why it can stop at a local minimum, and describe $k$-means++ and
+        restarts as remedies.
+  \item You can show that $k$-means territories are separated by hyperplanes,
+        and explain why feature scaling changes the clusters.
+  \item You can write down a Gaussian mixture as a generative story with a
+        latent variable, and compute responsibilities with Bayes' theorem.
+  \item You can derive the EM updates for a Gaussian mixture, including the
+        mixing weights via a Lagrange multiplier, and carry out an iteration
+        by hand.
+  \item You can show that $k$-means is the small-variance limit of EM, and
+        explain why a mixture's likelihood can be infinite and how to guard
+        against it.
+  \item You can derive the decomposition $\log p(\mat{X} \given \bm{\theta}) =
+        \mathrm{ELBO} + \KL$, and use it to prove that EM never decreases the
+        log-likelihood.
+  \item You can choose the number of clusters with the elbow heuristic,
+        held-out likelihood or BIC, and read a dendrogram.
+\end{itemize}
+\end{recap}
+
+Every chapter so far has quietly assumed that we can tell when a model is
+good: a validation score, a log-likelihood, a BIC. But why should a score on
+the data we have predict performance on data we haven't seen? How many
+examples are enough? And which numbers should we report when the stakes are
+real? Chapter~\ref{ch:08} closes the volume by facing these questions
+squarely: the theory of generalisation, the metrics that go beyond accuracy,
+and the experimental hygiene that keeps us honest.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} (a) A colleague runs $k$-means for
+  $K = 1, \dots, 20$ on customer data and picks $K = 20$ ``because it has the
+  smallest $J$''. Explain what is wrong, and suggest two better ways to choose
+  $K$. (b) Another colleague's data form two concentric rings. $k$-means with
+  $K = 2$ splits them into a left half and a right half. Explain why, and
+  name a method from Section~\ref{sec:ch07-howmany} more likely to separate
+  the rings.
+  \label{exr:ch07-words}
+
+  \item \easy \emph{(Computation.)} Run $k$-means by hand on the six points
+  $(0, 0)$, $(2, 0)$, $(0, 2)$, $(3, 3)$, $(6, 5)$, $(5, 6)$ with $K = 2$,
+  starting from the centres $(0, 0)$ and $(2, 0)$. Report the assignments,
+  centres and $J$ after every half-step until convergence. Then compute $J$
+  for the grouping $\{(0,0), (2,0), (0,2), (3,3)\}$, $\{(6,5), (5,6)\}$, check
+  that it is also a place where $k$-means would stop, and say what this shows.
+  \label{exr:ch07-hand}
+
+  \item \medium \emph{(Derivation: medians.)} (a) For numbers $x_1, \dots,
+  x_N$, show that $f(m) = \sum_n \abs{x_n - m}$ is minimised by any median
+  of the $x_n$. (Hint: away from the data points, $f'(m)$ is the number of
+  points below $m$ minus the number above.) (b) Conclude that if $k$-means'
+  squared Euclidean distance is replaced by the L1 distance $\norm{\vect{x} -
+  \bm{\mu}}_1 = \sum_d \abs{x_d - \mu_d}$, the update step sets each
+  coordinate of each centre to the median of that coordinate over the
+  cluster. (c) For the cluster $\{1, 2, 3, 4, 100\}$, compare the mean and the
+  median, and explain which you would rather use as its centre.
+  \label{exr:ch07-median}
+
+  \item \medium \emph{(Derivation: round components.)} Suppose every
+  component of a mixture in $D$ dimensions has a round covariance
+  $\mat{\Sigma}_k = \sigma_k^2\mat{I}$. (a) Write $\log\mathcal{N}(\vect{x}
+  \given \bm{\mu}_k, \sigma_k^2\mat{I})$ explicitly. (b) Derive the M-step
+  update $\sigma_k^2 = \frac{1}{D N_k}\sum_n r_{nk}\norm{\vect{x}_n -
+  \bm{\mu}_k}^2$. (c) How many free parameters does such a mixture have,
+  compared with a full-covariance mixture?
+  \label{exr:ch07-spherical}
+
+  \item \medium \emph{(Computation: one EM step.)} Four points $x = 0, 2, 3,
+  6$, two components with fixed equal weights and a fixed shared variance
+  $\sigma^2 = 1$, and starting means $\mu_1 = 1$, $\mu_2 = 5$; only the means
+  are updated. (a) Show that the log-odds of component 1 is $12 - 4x$ and
+  compute all responsibilities. (b) Compute the updated means. (c) Compute
+  the log-likelihood before and after, and confirm that it increased.
+  (d) Repeat part (a) with $\sigma^2 = 0.1$, and relate the result to
+  $k$-means. What happens to the point $x = 3$, and why?
+  \label{exr:ch07-em-step}
+
+  \item \hard \emph{(When does a mixture have two peaks?)} Consider the
+  equal-weight mixture $p(x) = \tfrac12\mathcal{N}(x \given {-a}, 1) +
+  \tfrac12\mathcal{N}(x \given a, 1)$ with $a > 0$. (a) Show that $p'(0) = 0$
+  and that $p''(0)$ has the sign of $a^2 - 1$, so $x = 0$ is a local minimum
+  (a dip between two peaks) when $a > 1$. (b) Show that when $a \le 1$, $p$
+  is decreasing for all $x > 0$, so the mixture has a single peak. (Hint: for
+  $0 < x < a$, reduce the claim to $\operatorname{artanh}(u) > a^2u$ with $u
+  = x/a$, and use the series $\operatorname{artanh}(u) = u + u^3/3 + u^5/5 +
+  \cdots$.) (c) What does this say about the histogram in
+  Figure~\ref{fig:ch07-hook}?
+  \label{exr:ch07-bimodal}
+
+  \item \medium \emph{(Derivation: the E-step makes the bound tight.)} For a
+  Gaussian mixture and a single point $\vect{x}$, let $q(z{=}k) = r_k$ be the
+  responsibilities~\eqref{eq:ch07-resp}. Show directly, without quoting
+  Theorem~\ref{thm:ch07-elbo}, that
+  $\sum_k r_k\big[\log\big(\pi_k\mathcal{N}(\vect{x} \given \bm{\mu}_k,
+  \mat{\Sigma}_k)\big) - \log r_k\big] = \log p(\vect{x} \given
+  \bm{\theta})$. (Hint: what is $\pi_k\mathcal{N}(\vect{x} \given
+  \bm{\mu}_k, \mat{\Sigma}_k)/r_k$?)
+  \label{exr:ch07-tight}
+
+  \item \hard \emph{(The collapse, carefully.)} Take a one-dimensional
+  two-component mixture and data $x_1, \dots, x_N$ with at least two distinct
+  values. Fix $\mu_2 = x_1$, and fix $\pi_1 = \pi_2 = \tfrac12$ and any
+  $\mu_1$, $\sigma_1^2 > 0$. (a) Show that the log-likelihood tends to
+  $+\infty$ as $\sigma_2 \to 0$. (Hint: bound the term for $x_1$ from below
+  using only component 2, and the other terms using only component 1.)
+  (b) Show that if every variance is required to be at least $\varepsilon >
+  0$, the log-likelihood is bounded above. (c) Explain why $k$-means'
+  objective has no such problem.
+  \label{exr:ch07-collapse}
+
+  \item \medium \emph{(Coding.)} Implement EM for a one-dimensional Gaussian
+  mixture in NumPy (in at most about 20 lines), recording the log-likelihood
+  at every iteration. (a) Check your code on Example~\ref{ex:ch07-em-hand}:
+  from the same start, the first four log-likelihoods should be $-14.94$,
+  $-14.22$, $-14.03$, $-13.99$. (b) Generate 200 points, each drawn with
+  probability $0.3$ from $\mathcal{N}(-2, 0.5^2)$ and otherwise from
+  $\mathcal{N}(1.5, 1)$, fit two components, compare the estimates with the
+  truth, and verify that the log-likelihood never decreases.
+  \label{exr:ch07-code}
+
+  \item \easy \emph{(Counting parameters and BIC.)} (a) Show that a
+  full-covariance Gaussian mixture with $K$ components in $D$ dimensions has
+  $P = (K - 1) + KD + KD(D+1)/2$ free parameters, and check that this is $6K
+  - 1$ for $D = 2$. (b) Evaluate $P$ for $K = 10$ components on $D = 784$
+  features (the size of a small greyscale image), with full and with diagonal
+  covariances. (c) The fits in Figure~\ref{fig:ch07-choosek} ($N = 300$) reached
+  log-likelihoods $-1099.4$, $-1046.3$ and $-1033.7$ for $K = 3, 4, 5$.
+  Compute the three BIC values and say which $K$ BIC prefers.
+  \label{exr:ch07-bic}
+\end{exlist}

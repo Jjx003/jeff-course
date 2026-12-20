@@ -1,0 +1,1480 @@
+% ============================================================
+% Volume 4, Chapter 6 — Trees, Forests, and Boosting
+% Figures: figures/src/ch06_*.py (matplotlib; ch06_treelib.py is a small
+% CART implementation they share). Two TikZ diagrams inline (the loan tree;
+% bagging vs boosting).
+% ============================================================
+\chapter{Trees, Forests, and Boosting}\label{ch:06}
+
+\begin{bridge}
+Every model so far has predicted with a smooth formula: a weighted sum of
+features, a sigmoid of one, a combination of kernel bumps. This chapter
+predicts by asking questions instead. A decision tree is a learned flowchart of
+yes-or-no questions such as ``is debt above 32\% of income?''. On its own a
+tree is easy to read and easy to fool, but averaging hundreds of them (random
+forests) or adding them up one correction at a time (gradient boosting) yields
+some of the most accurate predictors ever built for spreadsheet-style data.
+\end{bridge}
+
+Think of the parlour game Twenty Questions. One player thinks of something;
+the other may ask up to twenty yes-or-no questions. ``Is it alive?'' ``Is it
+bigger than a bread box?'' ``Does it live in water?'' A good player never asks
+``Is it a hedgehog?'' on question one. They ask the question whose answer, yes
+or no, rules out about half of what's left. Twenty perfect halvings tell apart
+$2^{20} = 1{,}048{,}576$ possibilities, which is why the game is harder for the
+person thinking of the object than it first appears.
+
+Now imagine a bank that wants to predict which loan applicants will default.
+It could play the same game with each application: ``Is debt more than a third
+of income?'' If yes, ``Is income below \$70{,}000?'', and so on, until the
+remaining group is mostly defaulters or mostly not. A \emph{decision tree} is
+exactly this game, with the questions chosen automatically from data. The
+choice of each question will come straight out of the information theory of
+\seevol{3}{Chapter 7}: ask the question that tells you the most about the
+answer.
+
+Trees alone are only middling predictors. What makes them famous is what
+happens when you combine many. Leo Breiman's random forests (2001) average
+hundreds of deliberately randomised trees; gradient boosting, given its
+general form by Jerome Friedman at about the same time, builds a team of small
+trees in which each one fixes the mistakes of the team so far. Two decades
+later, when the data come as a table (rows of customers, columns of
+measurements), these two methods, and the boosting libraries descended from
+them such as XGBoost, are still the ones to beat, deep learning included. By
+the end of this chapter you'll know how each piece works, down to the formula
+XGBoost uses to score a split, and you'll have a fair idea of why.
+
+% ------------------------------------------------------------
+\section{Twenty questions}\label{sec:ch06-trees}
+
+Figure~\ref{fig:ch06-tree} shows a small tree learned from 300 synthetic loan
+applications. Each applicant has two features: annual income, in thousands of
+dollars, and existing debt as a percentage of that income. About 40\% of them
+defaulted. Panel (a) is the tree. To classify an applicant, start at the top
+and answer the question in each box, going left for ``yes'' and right for
+``no'', until you reach a coloured leaf. The leaf reports the fraction of the
+training applicants that landed there and defaulted.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+    q/.style={lmnode, font=\footnotesize\sffamily, inner sep=3.5pt},
+    leafb/.style={draw=lmblue, fill=lmblue!18, rounded corners=2pt,
+      font=\footnotesize\sffamily, inner sep=3pt, align=center, minimum width=11mm},
+    leafr/.style={draw=lmcoral, fill=lmcoral!20, rounded corners=2pt,
+      font=\footnotesize\sffamily, inner sep=3pt, align=center, minimum width=11mm},
+    e/.style={-{Stealth[length=1.8mm]}, black!55},
+    yes/.style={font=\scriptsize\sffamily, black!60, pos=0.45, fill=white, inner sep=1pt},
+    x=1.62cm, y=1cm]
+  \node[q] (r)  at (4.2, 0)    {debt $\le$ 31.8\%?\\[-1pt]{\scriptsize 300 applicants, 40\% defaulted}};
+  \node[q] (a)  at (1.5, -1.35) {income $\le$ 35.2?};
+  \node[q] (b)  at (6.9, -1.35) {income $\le$ 69.7?};
+  \node[leafr] (a1) at (0.35, -2.7) {83\%\\[-1pt]{\scriptsize (18)}};
+  \node[q] (a2) at (2.45, -2.7) {income $\le$ 71.8?};
+  \node[q] (b1) at (5.45, -2.7) {debt $\le$ 41.7\%?};
+  \node[q] (b2) at (8.35, -2.7) {debt $\le$ 43.9\%?};
+  \node[leafb] (a21) at (1.8, -4.0) {14\%\\[-1pt]{\scriptsize (69)}};
+  \node[leafb] (a22) at (3.1, -4.0) {0\%\\[-1pt]{\scriptsize (83)}};
+  \node[leafr] (b11) at (4.8, -4.0)  {82\%\\[-1pt]{\scriptsize (22)}};
+  \node[leafr] (b12) at (6.1, -4.0)  {100\%\\[-1pt]{\scriptsize (33)}};
+  \node[leafb] (b21) at (7.7, -4.0)  {32\%\\[-1pt]{\scriptsize (28)}};
+  \node[leafr] (b22) at (9.0, -4.0)  {77\%\\[-1pt]{\scriptsize (47)}};
+  \foreach \p/\c/\l in {r/a/yes, r/b/no, a/a1/yes, a/a2/no, b/b1/yes, b/b2/no,
+      a2/a21/yes, a2/a22/no, b1/b11/yes, b1/b12/no, b2/b21/yes, b2/b22/no}
+    \draw[e] (\p) -- node[yes] {\l} (\c);
+  \node[font=\small, anchor=west] at (-0.15, 0.1) {(a)};
+\end{tikzpicture}
+
+\medskip
+\begin{minipage}[c]{0.44\linewidth}
+\centering
+{\small (b)}\par
+\includegraphics[width=\linewidth]{ch06_partition.pdf}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.53\linewidth}
+\caption{A decision tree is a partition of the plane. (a) A depth-3 tree
+learned from 300 synthetic loan applications (income in thousands of
+dollars; debt as a percentage of income; each leaf had to keep at least 15
+applicants). Each leaf shows the percentage of its training applicants who
+defaulted and, in brackets, how many it holds; coral leaves predict
+``default''. (b) The same tree drawn as boxes: each question is a cut
+parallel to an axis, and each leaf is a rectangle with a constant
+prediction. Coral diamonds defaulted, blue dots repaid; the dashed line is
+the true 50\% boundary of the simulation, which the learner never sees.
+Notice the rough staircase the boxes build along its slanted part.}
+\label{fig:ch06-tree}
+\end{minipage}
+\end{widefigure}
+
+Panel (b) shows the same tree from a different angle, and it's the picture to
+keep in your head. Every question compares a single feature with a threshold,
+so geometrically it's a cut parallel to one of the axes. The first question,
+``debt $\le 31.8\%$?'', slices the plane into a lower and an upper half. Each
+later question slices one of the existing pieces in two. After all the cuts,
+the plane is tiled with rectangles, one per leaf, and within each rectangle
+the tree predicts the same thing everywhere. A tree is a box-maker.
+
+In words, then: a decision tree is a flowchart whose internal nodes each test
+one feature against a threshold, and whose leaves each hold a prediction. The
+prediction in a leaf is the simplest summary of the training examples that
+reached it: the majority class (or the class proportions) for classification,
+the average target for regression.
+
+\begin{definition}{Decision tree}{ch06-tree}
+A (binary, axis-aligned) \emph{decision tree} with $J$ leaves partitions the
+input space $\R^D$ into disjoint regions $R_1, \dots, R_J$, each an
+axis-aligned box produced by a sequence of tests of the form $x_d \le t$
+(feature $d \in \{1, \dots, D\}$, threshold $t \in \R$). It predicts
+\begin{equation}\label{eq:ch06-tree}
+  f(\vect{x}) = \sum_{j=1}^{J} w_j \, \mathbb{I}[\vect{x} \in R_j],
+\end{equation}
+where $w_j$ is the value stored in leaf $j$ and $\mathbb{I}[\cdot]$ is $1$ if
+its argument is true and $0$ otherwise. Exactly one indicator is $1$ for any
+$\vect{x}$, so $f(\vect{x})$ is simply the value of the leaf that $\vect{x}$
+lands in.
+\end{definition}
+
+Equation~\eqref{eq:ch06-tree} looks like the basis-function models of
+Chapter~\ref{ch:02}, $f(\vect{x}) = \sum_j w_j \phi_j(\vect{x})$, with
+``basis functions'' that are indicators of boxes. The crucial difference is
+that in Chapter~\ref{ch:02} we chose the basis functions in advance and only
+learned the weights. Here the boxes themselves are learned, and the hard part
+of learning a tree is choosing them. Once the boxes are fixed, the weights are
+easy: the best constant for a box is the average of the targets inside it, as
+we'll check in a moment.
+
+How do we choose the boxes? Not all at once: there are far too many ways to
+tile a space with rectangles. Instead, trees are grown from the top down, one
+question at a time:
+\begin{enumerate}
+  \item Start with all the training examples in a single node, the root.
+  \item Among all features $d$ and all thresholds $t$, find the question
+        ``$x_d \le t$?'' that best separates the examples in this node
+        (the next section makes ``best'' precise).
+  \item Send the examples that answer yes to a new left child and the rest to
+        a new right child.
+  \item Repeat steps 2--3 inside each child, until a stopping rule says the
+        node is pure enough, small enough, or deep enough. It then becomes a
+        leaf.
+\end{enumerate}
+This recipe goes by the name \emph{recursive partitioning},\sidenote{Older
+machine-learning papers call it top-down induction of decision trees.} and it is how the
+classic algorithms CART, ID3 and C4.5 all work. Two questions remain: what
+does ``best'' mean in step 2, and when do we stop in step 4? They're the
+subjects of the next two sections.
+
+Trees like this are everywhere that decisions need to be explained. A doctor's
+triage chart, a bank's credit policy and a call centre's script are all
+hand-written decision trees, and learned trees are popular precisely because a
+person can read them, check them and argue with them.
+
+\begin{inpractice}
+Trees earn their keep on messy tables. They need no feature scaling: a split
+depends only on the \emph{order} of a feature's values, so measuring income
+in dollars or in thousands, or even taking its logarithm (any increasing
+transformation), produces the same partition of the training data. They mix
+numeric and categorical features freely (a categorical feature is split by
+sending some categories left and the rest right). They shrug off irrelevant
+features, which simply never win a split, and they capture interactions
+(``high debt matters only for low incomes'') without anyone writing an
+interaction term. Missing values can be handled inside the tree, by CART's
+surrogate splits or by learning a default direction for missing entries, as
+XGBoost does. Their weaknesses are the flip side: piecewise-constant
+predictions, staircase boundaries for anything slanted, and an
+instability we'll meet in Section~\ref{sec:ch06-depth}.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Choosing the best question}\label{sec:ch06-splits}
+
+A good question is one whose answer leaves us less confused about the label.
+A node whose applicants all defaulted is perfectly unconfused, or \emph{pure}:
+we know what to predict. A node that is half defaulters and half not is as
+confused as a node can be. So we need a number, an \emph{impurity}, that is
+zero for a pure node and largest for an even mix, and then we pick the split
+that reduces it the most.
+
+\subsection{Three ways to score a node}
+
+Take a node holding $n$ training examples from $K$ classes, and let $p_k$ be
+the fraction of them in class $k$, so $p_1 + \dots + p_K = 1$. Three impurity
+measures are in common use.
+
+\begin{definition}{Impurity measures}{ch06-impurity}
+For a node with class fractions $p_1, \dots, p_K$:
+\begin{align}
+  \text{misclassification rate:}\quad & I_{\text{mis}} = 1 - \max_k p_k, \label{eq:ch06-mis}\\
+  \text{Gini impurity:}\quad & I_{\text{G}} = \sum_{k=1}^{K} p_k (1 - p_k) = 1 - \sum_{k=1}^{K} p_k^2, \label{eq:ch06-gini}\\
+  \text{entropy:}\quad & I_{\text{H}} = -\sum_{k=1}^{K} p_k \log_2 p_k , \label{eq:ch06-entropy}
+\end{align}
+where in the entropy a term with $p_k = 0$ counts as $0$.
+\end{definition}
+
+The misclassification rate is the fraction of the node we'd get wrong by
+predicting its majority class. Entropy is the old friend from
+\seevol{3}{Chapter 7}: the average number of bits needed to communicate the
+label of an example drawn from the node. The Gini impurity\sidenote{Named
+after the Italian statistician Corrado Gini, whose coefficient of inequality
+you may know from economics. The two are related but not the same quantity.}
+has a pleasant reading too: draw two examples at random from the node, with
+replacement; $I_{\text{G}}$ is the probability that their labels disagree.
+(The two draws land in classes $k$ and $k$ with probability $p_k^2$, so they
+agree with probability $\sum_k p_k^2$ and disagree with probability
+$1 - \sum_k p_k^2$. Exercise~\ref{exr:ch06-gini} asks for a second reading.)
+
+With two classes, write $p$ for the fraction in class 1. Then
+$I_{\text{mis}} = \min(p, 1-p)$, $I_{\text{G}} = p(1-p) + (1-p)p = 2p(1-p)$,
+and $I_{\text{H}} = -p\log_2 p - (1-p)\log_2(1-p)$.
+Figure~\ref{fig:ch06-impurity}(a) plots all three. Each is zero at $p = 0$ and
+$p = 1$ and peaks at $p = \tfrac12$. Gini and entropy are smooth hills of
+almost the same shape (entropy is drawn halved so the peaks match); the
+misclassification rate is a tent with a sharp top. That difference in shape
+will matter shortly.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_impurity.pdf}
+  \caption{Scoring a node. (a) Three impurity measures for a two-class node
+  with a fraction $p$ in class 1; entropy is halved so that the three peaks
+  line up. (b) Why the curvature matters. A node with $p = 0.2$ (open circle)
+  is split into two equal halves with $p = 0.04$ and $p = 0.36$ (dots). The
+  impurity after the split is the average of the children's impurities, the
+  midpoint of the dashed chord (square). For Gini the chord sags below the
+  curve, so the split registers as progress. For misclassification the chord
+  lies \emph{on} the straight side of the tent, and the split scores exactly
+  zero.}
+  \label{fig:ch06-impurity}
+\end{widefigure}
+
+\subsection{The value of a question}
+
+A question splits a node of $n$ examples into a left child with $n_L$ and a
+right child with $n_R = n - n_L$. Its value is how much it lowers the
+impurity, where the children's impurities are averaged with weights equal to
+the fractions of examples they receive.
+
+\begin{definition}{Impurity decrease}{ch06-decrease}
+For an impurity measure $I$, the \emph{impurity decrease} of splitting a node
+into children $L$ and $R$ is
+\begin{equation}\label{eq:ch06-decrease}
+  \Delta I = I(\text{parent}) - \frac{n_L}{n}\, I(L) - \frac{n_R}{n}\, I(R).
+\end{equation}
+Step 2 of recursive partitioning picks the feature $d$ and threshold $t$ with
+the largest $\Delta I$. When $I$ is entropy, $\Delta I$ is called the
+\emph{information gain}.
+\end{definition}
+
+Why weight by $n_L/n$ and $n_R/n$? Because a random example from the parent
+lands in the left child with probability $n_L/n$, so the weighted sum is the
+\emph{expected} impurity after we hear the answer. And with entropy, that
+makes the information gain exactly the mutual information between the answer
+to the question and the label, \seevol{3}{Chapter 7}'s ``how much does
+knowing one variable tell you about the other''. The best question is,
+literally, the most informative one.
+
+Since only finitely many examples sit in a node, only finitely many thresholds
+are worth trying. Sort the node's values of feature $d$; any threshold
+between the same two consecutive values sends the same examples left, so we
+need to try just one per gap. The convention is the midpoint. Let's do it by
+hand.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_split_scan.pdf}
+  \caption{Scanning for the best split in Example~\ref{ex:ch06-split}. Each
+  stem is one candidate threshold, halfway between consecutive applicants
+  (shown below the axis: coral diamonds defaulted, blue dots repaid); its
+  height is the Gini decrease. Notice that the best income split keeps a pure
+  group of three defaulters, but the best debt split does better by isolating
+  a pure group of four.}
+  \label{fig:ch06-split-scan}
+\end{widefigure}
+
+\begin{example}{Choosing the first question}{ch06-split}
+Ten applicants, A to J, each with income (\$k) and debt (\% of income); five
+defaulted (D) and five repaid (R):
+\begin{center}\small
+\begin{tabular}{@{}l*{10}{c}@{}}
+\toprule
+ & A & B & C & D & E & F & G & H & I & J \\
+\midrule
+income & 25 & 30 & 38 & 45 & 52 & 60 & 66 & 70 & 90 & 105 \\
+debt   & 40 & 15 & 45 & 10 & 35 & 20 & 25 & 50 & 30 & 15 \\
+label  & D & D & D & R & D & R & R & D & R & R \\
+\bottomrule
+\end{tabular}
+\end{center}
+The root has $p = 5/10$, so $I_{\text{G}} = 2 \cdot \tfrac12 \cdot \tfrac12 = 0.5$.
+
+\emph{Question 1: income $\le 41.5$?} (the gap between C and D). Yes:
+$\{$A, B, C$\}$, all defaulters, Gini $0$. No: the other seven, of whom two
+(E, H) defaulted, Gini $2 \cdot \tfrac27 \cdot \tfrac57 = \tfrac{20}{49}
+\approx 0.408$. Weighted average $\tfrac{3}{10}\cdot 0 + \tfrac{7}{10}\cdot
+0.408 = 0.286$, so $\Delta I_{\text{G}} = 0.5 - 0.286 = 0.214$.
+
+\emph{Question 2: debt $\le 32.5$?} (between I's 30 and E's 35). Yes:
+$\{$B, D, F, G, I, J$\}$, of whom only B defaulted, Gini $2\cdot\tfrac16
+\cdot\tfrac56 = \tfrac{10}{36} \approx 0.278$. No: $\{$A, C, E, H$\}$, all
+defaulters, Gini $0$. Weighted average $\tfrac{6}{10}\cdot 0.278 = 0.167$, so
+$\Delta I_{\text{G}} = 0.5 - 0.167 = 0.333$.
+
+Scanning every gap of both features (Figure~\ref{fig:ch06-split-scan}) shows
+that question 2 is the best of all seventeen candidates. With entropy the
+verdict is the same: the information gains are $0.396$ bits for question 1
+and $0.610$ bits for question 2. Inside the ``yes'' child only B is out of
+place, and the question ``income $\le 37.5$?'' isolates it. A two-question
+tree classifies all ten applicants correctly.
+\end{example}
+
+The example also shows a trait of trees: the root question on debt was
+chosen even though income, asked first, could have produced a pure leaf. The
+criterion doesn't chase pure leaves for their own sake; it rewards the
+question that reduces impurity most, averaged over \emph{everyone} in the
+node.
+
+\begin{whybox}{Why not just pick the split that makes the fewest mistakes?}
+Misclassification rate is what we ultimately care about, so it seems the
+natural yardstick. The trouble is that it can't see progress until a child's
+majority flips. Take a node of 100 applicants with 20 defaulters ($p = 0.2$)
+and a question that splits it into two halves of 50, one with 2 defaulters
+($p = 0.04$) and one with 18 ($p = 0.36$). That's a fine question: it finds a
+very safe group and a group nearly twice as risky as the parent. But both
+halves are still mostly repayers, so we'd predict ``repay'' everywhere both
+before and after, and make 20 mistakes either way. Misclassification gain:
+zero. Gini, by contrast, gives $0.32 - \tfrac12(0.0768 + 0.4608) = 0.051$,
+and entropy gives $0.129$ bits.
+
+Figure~\ref{fig:ch06-impurity}(b) shows the geometry. The children's
+fractions average back to the parent's ($\tfrac12 \cdot 0.04 + \tfrac12
+\cdot 0.36 = 0.2$; in general $\tfrac{n_L}{n} p_L + \tfrac{n_R}{n} p_R = p$,
+because the defaulters on the two sides add up to the parent's). So the
+weighted child impurity is a point on the chord joining the two children's
+points, directly above the parent's $p$. If the impurity curve is
+\emph{strictly concave}, bulging upwards like Gini and entropy, every chord
+lies strictly below the curve, so any split that changes the class mix at all
+scores a positive gain. This is Jensen's inequality from \seevol{2}{Chapter
+4}, applied to a concave function. The misclassification tent is straight on
+each side of $\tfrac12$, so when both children stay on the same side, the
+chord lies on the tent and the gain is zero. A greedy grower using it would
+stall at this node, even though a split now could set up excellent splits
+later.
+\end{whybox}
+
+In practice Gini and entropy almost always pick the same split, as you'd guess
+from their nearly identical shapes. Gini is the default in many libraries
+simply because it needs no logarithms.
+
+\subsection{Regression trees}
+
+For a real-valued target, the leaf predicts a number and the natural impurity
+is the squared error. If a node holds targets $y_1, \dots, y_n$ and predicts
+the constant $w$, its sum of squared errors is $\sum_i (y_i - w)^2$. The best
+$w$ is the mean: setting the derivative $-2\sum_i (y_i - w)$ to zero gives
+$w = \frac1n \sum_i y_i = \bar{y}$. So the impurity of a node is its
+\emph{sum of squared errors about its mean},
+\begin{equation}\label{eq:ch06-sse}
+  \mathrm{SSE} = \sum_{i=1}^{n} (y_i - \bar{y})^2,
+\end{equation}
+and a split is chosen to make $\mathrm{SSE}_L + \mathrm{SSE}_R$ as small as
+possible. (Dividing by $n$ turns SSE into the node's variance, so this is
+also called \emph{variance reduction}.) A regression tree's prediction is
+piecewise constant: a staircase in one dimension, a set of flat-topped
+blocks in two. We'll lean on regression trees heavily when we get to boosting,
+where even classification is done by fitting regression trees.
+
+\subsection{Searching quickly}
+
+How expensive is step 2? For one feature, sort the node's $n$ values, then
+sweep the threshold from left to right, moving one example at a time from
+the right child to the left. If we keep running counts of each class on the
+left (or running sums of $y$ and $y^2$, for regression), the impurity of both
+children can be updated in constant time per move. So one feature costs a sort
+plus a sweep, about $n \log n$ operations, and all $D$ features cost about
+$D\, n \log n$. Every example sits in exactly one node at each depth, so
+growing a whole level of the tree costs about $D\,N\log N$ for a training set
+of $N$, and a tree of depth $L$ costs about $L\,D\,N\log N$. That's cheap:
+trees on millions of rows train in seconds, which matters when, as we're about
+to see, we want hundreds of them.
+
+\begin{whybox}{Why grow the tree greedily, one question at a time? Why not search for the best tree?}
+Because finding the best tree is hopeless. Laurent Hyafil and Ronald Rivest
+proved in 1976 that constructing an optimal binary decision tree (in their
+case, one minimising the expected number of questions needed to identify each
+example) is NP-complete, which in practice means no known algorithm does it
+much faster than trying a vast number of trees. Even for a depth-3 tree on
+our ten applicants, the root can ask any of 17 questions, each child any of
+up to 16 more, and so on: the count multiplies at every node.
+
+Greedy growth is a gamble that the best question now is part of a good tree.
+It usually is, but not always. The classic failure is the exclusive-or
+pattern: label an example 1 when exactly one of two features is positive.
+Any single cut, on either feature, leaves both children half and half, so
+every first question has zero gain, even though two levels of questions
+classify everything perfectly (Exercise~\ref{exr:ch06-xor}). Real data rarely
+hide their structure that perfectly, and the ensembles later in the chapter
+soften the damage of any one tree's unlucky early choice.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{How deep should a tree grow?}\label{sec:ch06-depth}
+
+If we never stop splitting, every leaf eventually becomes pure (unless two
+examples have identical inputs and different labels), and the tree gets every
+training example right. You know from Chapter~\ref{ch:03} what to think of
+that. Figure~\ref{fig:ch06-depth} grows trees of increasing depth on the 300
+loan applications. Depth 1 is a single cut, far too crude. Depth 3 captures
+the broad shape, including a rough staircase along the slanted boundary. By
+depth 6 the tree has started carving out little boxes around individual
+applicants, and the fully grown tree has a private box for almost every
+unlucky defaulter on the ``safe'' side of the line and every lucky repayer on
+the ``risky'' side. Its training error is zero; its test error is worse than
+the depth-3 tree's.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_depth.pdf}
+  \caption{Deeper trees cut finer boxes. Trees of increasing maximum depth on
+  the 300 synthetic loan applications (shading shows the predicted class; the
+  dashed line is the true 50\% boundary). Training and test error are printed
+  in each panel; the test set has 20{,}000 fresh applicants. Notice the
+  fully grown tree's slivers and islands: each one exists to fit one or two
+  noisy training points, and none of them helps on new applicants.}
+  \label{fig:ch06-depth}
+\end{widefigure}
+
+Figure~\ref{fig:ch06-depth-curve} averages this experiment over fifty
+independent training sets, and the U-shape of Chapter~\ref{ch:03} appears on
+cue. Training error falls to zero as depth grows. Test error falls until
+depth 3, then climbs and levels off at around 18.6\%, well above the 12.9\%
+that even a perfect knowledge of the simulation would leave (the
+\emph{Bayes error} of Chapter~\ref{ch:04}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_depth_curve.pdf}
+  \caption{Depth is a flexibility knob. Training and test error of trees on
+  the synthetic loan data, averaged over 50 training sets of 300 applicants.
+  The dashed line is the Bayes error, the best any classifier could do. Past
+  depth 3 the extra boxes fit noise: training error keeps falling while test
+  error rises.}
+  \label{fig:ch06-depth-curve}
+\end{figure}
+
+In bias--variance language, depth trades one for the other, exactly as the
+polynomial degree did. A shallow tree has high bias: a handful of boxes can't
+follow a slanted boundary. A deep tree has low bias, since with enough boxes
+it can approximate any boundary, but very high variance: each leaf's
+prediction rests on one or two examples, so it's as noisy as a single
+observation.
+
+There are two standard cures. The first is to stop early, with rules such as
+a maximum depth, a minimum number of examples per leaf (the tree in
+Figure~\ref{fig:ch06-tree} required 15), or a minimum impurity decrease for a
+split to be accepted. The second, used by CART, is to grow the tree fully and
+then \emph{prune} it back. Cost-complexity pruning scores a tree $T$ by
+\begin{equation}\label{eq:ch06-prune}
+  C_\alpha(T) = \text{training error}(T) + \alpha\, J(T),
+\end{equation}
+where $J(T)$ is the number of leaves and $\alpha \ge 0$ is a price per leaf.
+For $\alpha = 0$ the full tree wins; as $\alpha$ grows, subtrees whose leaves
+don't pay for themselves are collapsed one by one, giving a nested sequence of
+smaller and smaller trees. You pick $\alpha$, and with it the tree, by
+cross-validation (Chapter~\ref{ch:03}). It's the same pattern as ridge and
+lasso: fit plus a penalty on complexity, with the penalty's weight chosen on
+held-out data.
+
+\begin{history}{From survey data to CART and C4.5 (1963--1993)}
+The first tree-growing program came out of social science. In 1963 the
+economists James Morgan and John Sonquist, at the University of Michigan,
+proposed AID (Automatic Interaction Detection) to search survey data for
+groups of people who differed in some outcome, by splitting the sample over
+and over on whichever variable separated the groups best. Statisticians were
+wary: searching that many splits looked like a recipe for finding patterns in
+noise, which, without pruning or validation, it was.
+
+The method grew up in the 1980s along two independent lines. In statistics,
+Leo Breiman, Jerome Friedman, Richard Olshen and Charles Stone published
+\emph{Classification and Regression Trees} (1984). CART introduced the Gini
+criterion, regression trees, cost-complexity pruning chosen by
+cross-validation, and surrogate splits for missing values, and gave the method
+a solid statistical footing. In machine learning, the Australian computer
+scientist J.~Ross Quinlan developed ID3, described in his 1986 paper
+``Induction of decision trees'', which split on information gain, followed by
+C4.5 (1993), which handled continuous features and missing values and became
+one of the most widely used learning programs of its era. The two communities
+arrived at nearly the same algorithm from different starting points, one
+thinking about prediction error and the other about information.
+\end{history}
+
+Pruned or not, a single tree has a deeper problem, and it's the one that
+motivates the rest of the chapter: it is \emph{unstable}. Change a few
+training examples and the root question may change, and then everything
+below it changes too, because every later question is asked of a different
+group. Figure~\ref{fig:ch06-bagging}(a) and (b), coming up shortly, show two
+fully grown trees trained on two resamplings of the same 300 applicants: their
+boxes look like they were drawn by different people. High variance, in the
+most literal sense.
+
+So a single tree is fast, flexible, readable and unreliable. The rest of the
+chapter keeps the first three qualities and repairs the fourth, not by
+building a better tree but by building many.
+
+% ------------------------------------------------------------
+\section{Bagging and random forests}\label{sec:ch06-forests}
+
+High variance means that the prediction depends a lot on the luck of which
+training set we happened to draw. The classic statistical answer to a noisy
+measurement is to take several and average them. Can we do the same with
+trees?
+
+\begin{intuition}
+In 1907 Francis Galton, whom you met in Chapter~\ref{ch:02}, analysed the
+entries in a weight-judging competition at a country fair: around 800
+visitors had each guessed the weight of an ox. Individual guesses were all
+over the place, but the middle value of the guesses landed within about one
+percent of the truth. The crowd beat almost every individual because their
+errors pointed in different directions and largely cancelled.
+
+The cancelling only works for errors that are \emph{not shared}. If every
+guesser had been told the same wrong rumour about the ox's breed, averaging
+their guesses would faithfully preserve the rumour's error. A crowd is wise in
+proportion to how independently its members err. Hold on to that sentence:
+it is the whole theory of random forests.
+\end{intuition}
+
+\subsection{How much does averaging help?}
+
+Let's make the intuition exact. Fix an input $\vect{x}$, and think of the
+predictions of $B$ models at $\vect{x}$ as random variables $Z_1, \dots, Z_B$
+(random because the training data, and any randomness in training, are
+random). Suppose each has the same variance $\sigma^2$, and each pair has the
+same correlation $\rho$, so $\Cov(Z_b, Z_c) = \rho\sigma^2$ for $b \ne c$.
+
+\begin{theorem}{Variance of an average of correlated predictions}{ch06-avg}
+Under these assumptions, the average $\bar{Z} = \frac1B\sum_{b=1}^{B} Z_b$ has
+variance
+\begin{equation}\label{eq:ch06-avg-var}
+  \Var(\bar{Z}) = \rho\,\sigma^2 + \frac{1 - \rho}{B}\,\sigma^2 .
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+The variance of a sum is the sum of all the covariances, each pair counted in
+both orders (\seevol{3}{Chapter 2}):
+$\Var\bigl(\sum_b Z_b\bigr) = \sum_{b}\sum_{c} \Cov(Z_b, Z_c)$. That double
+sum has $B$ diagonal terms with $b = c$, each equal to $\Var(Z_b) =
+\sigma^2$, and $B(B-1)$ off-diagonal terms, each equal to $\rho\sigma^2$. So
+\[
+  \Var\Bigl(\sum_b Z_b\Bigr) = B\sigma^2 + B(B-1)\rho\sigma^2 .
+\]
+Dividing the sum by $B$ divides its variance by $B^2$:
+\[
+  \Var(\bar{Z}) = \frac{\sigma^2}{B} + \frac{(B-1)\rho\sigma^2}{B}
+  = \frac{\sigma^2}{B} + \rho\sigma^2 - \frac{\rho\sigma^2}{B}
+  = \rho\sigma^2 + \frac{(1-\rho)\sigma^2}{B}.
+\]
+\end{proof}
+
+Read the two terms separately. The second shrinks like $1/B$: it's the part of
+the error that averaging removes, and with independent models ($\rho = 0$)
+it's all there is, so the variance falls as $\sigma^2/B$. The first term,
+$\rho\sigma^2$, doesn't depend on $B$ at all. It's the shared error, the
+rumour about the ox, and no amount of averaging touches it.
+Figure~\ref{fig:ch06-correlation} plots the formula: every curve flattens onto
+its floor, and the floor is set by the correlation. So to make averaging
+pay, we need models that are individually good (small $\sigma^2$) and that
+disagree with each other (small $\rho$).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_correlation.pdf}
+  \caption{Averaging removes only the unshared part of the error. The
+  variance of an average of $B$ models, each with variance $\sigma^2 = 1$ and
+  pairwise correlation $\rho$, from Equation~\eqref{eq:ch06-avg-var} (lines),
+  checked by simulation (dots). Notice that the curves flatten onto the
+  dotted floors $\rho\sigma^2$; independent models ($\rho = 0$) are the only
+  ones whose average keeps improving indefinitely.}
+  \label{fig:ch06-correlation}
+\end{figure}
+
+\begin{example}{Diminishing returns}{ch06-diminishing}
+Suppose a single tree's predicted probability at some $\vect{x}$ has standard
+deviation $0.2$ across training sets ($\sigma^2 = 0.04$), and two trees'
+predictions have correlation $\rho = 0.3$. Averaging ten trees gives
+$0.3 \times 0.04 + 0.7 \times 0.04/10 = 0.012 + 0.0028 = 0.0148$, a standard
+deviation of $0.122$. Averaging infinitely many gives $0.012$, a standard
+deviation of $0.110$. Ten trees already capture most of the benefit;
+the remaining $0.110$ can only be reduced by lowering the correlation.
+\end{example}
+
+\subsection{Bagging: many trees from one dataset}
+
+There's an obvious snag. Averaging $B$ models trained on $B$ independent
+training sets would be lovely, but we only have one training set. The way
+out is the \emph{bootstrap} (Bradley Efron, 1979),\sidenote{From ``pulling
+yourself up by your bootstraps'': the data are used to estimate their own
+variability.} which Chapter~\ref{ch:03}
+used to estimate variance: build a new training set by drawing $N$ examples
+from the original $N$ \emph{with replacement}. Some examples get drawn twice
+or three times, others not at all. Each such bootstrap sample is a plausible
+alternative dataset, a cheap stand-in for a parallel universe.
+
+\begin{definition}{Bagging}{ch06-bagging}
+\emph{Bagging} (bootstrap aggregating; Breiman, 1996) trains $B$ models
+$h_1, \dots, h_B$, each on its own bootstrap sample of the training set, and
+predicts with their average,
+\begin{equation}\label{eq:ch06-bagging}
+  \hat{f}(\vect{x}) = \frac{1}{B}\sum_{b=1}^{B} h_b(\vect{x}).
+\end{equation}
+For classification one averages the predicted class probabilities (or takes
+a majority vote of the predicted classes).
+\end{definition}
+
+Bagging works best for models that are unstable, with low bias and high
+variance, and fully grown trees are the perfect candidates. (Bagging a stable
+model like linear regression barely changes it: all the bootstrap fits come
+out nearly the same.) Figure~\ref{fig:ch06-bagging} shows the effect on the
+loan data. The two single trees in panels (a) and (b) disagree all over the
+place, and each scores 18\% test error. The average of 200 bagged trees in
+panel (c) is a softer, more sensible probability map, and its test error drops
+to 15\%. Each tree in the bag is just as overfitted as before; it's their
+disagreements that cancel.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_bagging.pdf}
+  \caption{Averaging unstable trees. (a), (b) Fully grown trees on two
+  bootstrap samples of the same 300 synthetic applications (only the points
+  each sample contains are drawn): same data source, very different boxes.
+  (c) The average of 200 such trees; shading now shows the predicted
+  probability of default, from blue (low) through white to coral (high).
+  (d) A random forest of 200 trees, each choosing every split from one
+  randomly chosen feature. With only two features there's little room for
+  the forest's extra randomness to help; Figure~\ref{fig:ch06-forest-curve}
+  shows a case where it does.}
+  \label{fig:ch06-bagging}
+\end{widefigure}
+
+\begin{whybox}{Why does each bootstrap sample leave out about a third of the data, and what can we do with it?}
+Fix one training example. A single draw picks it with probability $1/N$ and
+misses it with probability $1 - 1/N$. The $N$ draws are independent, so the
+example is missed by all of them with probability
+\[
+  \Bigl(1 - \frac1N\Bigr)^{N} \;\longrightarrow\; e^{-1} \approx 0.368
+  \quad\text{as } N \to \infty .
+\]
+(The limit is the standard one, $(1 + a/N)^N \to e^{a}$, with $a = -1$. You
+can see it by taking logs: $N\log(1 - 1/N) \approx N \cdot (-1/N) = -1$,
+using $\log(1 + u) \approx u$ for small $u$.) The approach is fast: for $N =
+10$ the probability is already $0.349$, and for $N = 100$ it's $0.366$. So
+each tree is trained on about $63\%$ of the distinct examples and never sees
+the other $37\%$, its \emph{out-of-bag} examples.
+
+That's a free validation set. For each training example, average the
+predictions of only those trees that didn't see it (about $0.37B$ of them),
+and compare with its label. The resulting \emph{out-of-bag (OOB) error} is an
+honest estimate of test error, like cross-validation (Chapter~\ref{ch:03})
+but without training a single extra model. The dashed curve in
+Figure~\ref{fig:ch06-forest-curve} shows it tracking the true test error once
+there are enough trees for every example to have a decent number of
+out-of-bag votes.
+\end{whybox}
+
+\subsection{Random forests: decorrelating the trees}
+
+Bagged trees are still more alike than we'd like. If one feature is a strong
+predictor, nearly every bootstrap tree will ask about it first, and trees that
+share their first question share a lot of their structure. That is exactly
+the $\rho\sigma^2$ floor of Equation~\eqref{eq:ch06-avg-var}. Breiman's fix,
+building on ideas of Tin Kam Ho (1995) and of Yali Amit and Donald Geman
+(1997), was to make the trees deliberately less greedy.
+
+\begin{history}{Leo Breiman (1928--2005) and random forests (2001)}
+Leo Breiman's career was unusual. Trained as a probabilist, he left a tenured
+professorship at UCLA to spend more than a decade as a freelance consultant,
+working on real prediction problems for clients, before joining the
+statistics department at Berkeley in 1980. The consulting years convinced him
+that statistics was too attached to tidy data models and too little
+interested in whether its methods predicted well. He co-wrote CART, introduced
+bagging in 1996, and in 2001 published ``Random Forests'' in the journal
+\emph{Machine Learning}. The paper combined bagging, random feature selection
+and out-of-bag estimation, and introduced the permutation measure of
+variable importance described below. The same year he published ``Statistical
+Modeling: The Two Cultures'', a polemic urging statisticians to take
+algorithmic, prediction-first modelling seriously. Both papers have aged
+remarkably well. Random forests remain a standard first thing to try on a
+new table of data.
+\end{history}
+
+Here is the recipe he settled on.
+
+\begin{definition}{Random forest}{ch06-rf}
+A \emph{random forest} is bagging of decision trees with one change: at every
+node, the split is chosen from a fresh random subset of $m$ of the $D$
+features rather than from all of them. Trees are usually grown deep, with
+little or no pruning. Common defaults are $m \approx \sqrt{D}$ for
+classification and $m \approx D/3$ for regression; $m = D$ is plain bagging.
+\end{definition}
+
+Restricting each split looks like sabotage: each tree now often has to make do
+with a second-best question, so it gets slightly worse on its own (a small
+increase in $\sigma^2$). But the trees stop all asking the same questions in
+the same order, so their errors become less correlated (a decrease in $\rho$),
+and the average benefits. We can measure this. In the experiment of
+Figure~\ref{fig:ch06-forest-curve}, with $D = 20$ features of which one is
+strong, ten weak and nine pure noise, the correlation between two fully grown
+trees' predictions at the same input, measured across 80 independent training
+sets, was about $0.07$ for bagging and about $0.03$ for a random forest with
+$m = 4$. The forest's test error settles at about 20\%, against about 23\%
+for bagging and 35\% for a single deep tree.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_forest_curve.pdf}
+  \caption{More trees never hurt a forest. Test error against the number of
+  trees for bagging and for a random forest ($m = 4$ of $D = 20$ features),
+  averaged over five synthetic training sets of 400 examples. The dashed
+  curve is the forest's out-of-bag estimate, drawn once 95\% of examples have
+  at least one out-of-bag tree; it starts high because early on each example
+  is judged by only a few trees, then tracks the true test error.}
+  \label{fig:ch06-forest-curve}
+\end{figure}
+
+Notice also what the curves do \emph{not} do: they don't turn back up. Adding
+trees to a forest only replaces the average of $B$ random trees with the
+average of more of them, which converges to a limit as $B \to \infty$. More
+trees cost computation but never cause overfitting, so the number of trees is
+not a knob that needs tuning; just use enough for the curve to flatten. (The
+forest can still overfit through its trees being too deep for very noisy data,
+but in practice deep trees are usually fine.) This makes random forests one of
+the most forgiving methods in machine learning: the defaults often work.
+
+\begin{keyidea}
+Averaging $B$ models leaves a variance of $\rho\sigma^2 + (1-\rho)\sigma^2/B$.
+Bagging creates many low-bias trees from bootstrap samples; random forests
+also randomise each split's candidate features to drive the correlation
+$\rho$ down.
+\end{keyidea}
+
+Random forests come with a built-in way to ask which features mattered. The
+quick version sums, for each feature, the impurity decreases of all splits
+that used it, across all trees. The more reliable version, from Breiman's
+paper, is \emph{permutation importance}: shuffle one feature's column in the
+out-of-bag (or held-out) data, breaking its link to the label, and measure how
+much the error rises.
+
+\begin{inpractice}
+A random forest is a strong, low-effort baseline for any tabular problem.
+Typical settings: a few hundred to a thousand trees (check that the OOB error
+has flattened), deep trees (a minimum leaf size of 1 for classification or
+about 5 for regression), and $m$ near $\sqrt{D}$, with perhaps a quick
+search over $m$ using the OOB error. Trees are independent, so training
+parallelises perfectly across processor cores. Be careful with the quick
+impurity-based importance: it is biased towards features with many possible
+split points (continuous features, or categorical features with many levels),
+which get more chances to win splits by luck, and it's computed on training
+data. Prefer permutation importance on held-out data, and remember that two
+strongly correlated features share their importance between them: shuffling
+one leaves its twin to carry the signal.
+\end{inpractice}
+
+Forests are the wisdom of crowds done carefully, but notice the limit built
+into Equation~\eqref{eq:ch06-avg-var}: averaging attacks variance only. If
+every tree is wrong in the same direction, say because each is a single
+split that can't possibly follow a curved boundary, the average is wrong in
+that direction too. Bias needs a different way of combining trees, and it
+came from an unexpected corner of theoretical computer science.
+
+% ------------------------------------------------------------
+\section{Boosting: learning from mistakes}\label{sec:ch06-boosting}
+
+Bagging builds its trees independently and in parallel, each one a full
+attempt at the whole problem. \emph{Boosting} builds them in sequence, and
+each new tree is not an attempt at the whole problem at all: it is trained to
+fix whatever the trees before it got wrong. Figure~\ref{fig:ch06-two-ensembles}
+puts the two plans side by side.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    box/.style={lmnode, font=\scriptsize\sffamily, minimum height=6mm},
+    dat/.style={draw=black!40, fill=black!4, rounded corners=3pt,
+      font=\scriptsize\sffamily, inner sep=4pt, align=center, minimum height=6mm},
+    ar/.style={-{Stealth[length=1.8mm]}, black!55},
+    x=1cm, y=1cm]
+  % ---- bagging
+  \node[font=\small\bfseries, anchor=west] at (-0.4, 1.35) {Bagging / random forest: in parallel};
+  \node[dat] (D) at (0, 0) {data};
+  \foreach \i/\yy in {1/0.75, 2/0, 3/-0.75} {
+    \node[dat] (S\i) at (2.0, \yy) {sample \i};
+    \node[box] (T\i) at (4.1, \yy) {deep tree $h_\i$};
+    \draw[ar] (D.east) -- (S\i.west);
+    \draw[ar] (S\i) -- (T\i);
+  }
+  \node[font=\scriptsize] at (4.1, -1.2) {$\vdots$};
+  \node[box, fill=accent!18] (avg) at (6.7, 0) {average\\$\frac1B\sum_b h_b$};
+  \foreach \i in {1,2,3} \draw[ar] (T\i.east) -- (avg.west);
+  \node[font=\scriptsize\itshape, text=black!60, align=left, anchor=west] at (7.75, 0)
+    {cuts variance};
+  % ---- boosting
+  \begin{scope}[yshift=-3.55cm]
+  \node[font=\small\bfseries, anchor=west] at (-0.4, 1.75) {Boosting: in sequence};
+  \node[dat] (D2) at (0, 0) {data};
+  \node[box] (B1) at (1.75, 0) {small tree $h_1$};
+  \node[dat] (R1) at (3.55, -0.85) {what's left};
+  \node[box] (B2) at (5.35, 0) {small tree $h_2$};
+  \node[dat] (R2) at (7.15, -0.85) {what's left};
+  \node[font=\scriptsize] (dots) at (8.4, 0) {$\cdots$};
+  \draw[ar] (D2) -- (B1);
+  \draw[ar] (B1) |- (R1);
+  \draw[ar] (R1) -| (B2);
+  \draw[ar] (B2) |- (R2);
+  \draw[ar] (R2) -| (dots);
+  \node[box, fill=accent!18] (sum) at (4.45, 1.0) {sum $F = h_1 + \eta h_2 + \eta h_3 + \cdots$};
+  \draw[ar, densely dotted] (B1) -- (sum);
+  \draw[ar, densely dotted] (B2) -- (sum);
+  \node[font=\scriptsize\itshape, text=black!60, anchor=west] at (7.75, 1.0) {cuts bias};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two ways to combine trees. Top: bagging and random forests train
+deep, low-bias trees independently on resampled data and average them, which
+cancels their variance. Bottom: boosting trains small, high-bias trees one
+after another, each on what the ensemble so far has failed to explain, and
+adds them up, which chips away at the bias. The factor $\eta$ is the learning
+rate of Section~\ref{sec:ch06-shrinkage}.}
+\label{fig:ch06-two-ensembles}
+\end{figure}
+
+\begin{intuition}
+Think of a golfer putting. The first putt gets the ball most of the way to
+the hole. The second putt doesn't start over from the tee: it starts from
+where the ball stopped, and aims at the remaining distance. The third aims at
+what's left after that. No single putt needs to be perfect; each just needs to
+reduce what remains. Boosting treats a model's errors the same way.
+\end{intuition}
+
+\subsection{Fitting the residuals}
+
+The simplest version is for regression with squared error. Start with the
+crudest possible model, a constant: $F_0(\vect{x}) = \bar{y}$, the mean
+target. Then repeat, for $m = 1, 2, \dots, M$:
+\begin{enumerate}
+  \item compute the \emph{residuals} $r_n = y_n - F_{m-1}(\vect{x}_n)$, what
+        the current model still gets wrong on each training example;
+  \item fit a small regression tree $h_m$ to the pairs $(\vect{x}_n, r_n)$;
+  \item update $F_m(\vect{x}) = F_{m-1}(\vect{x}) + \eta\, h_m(\vect{x})$.
+\end{enumerate}
+The final model is $F_M(\vect{x}) = \bar{y} + \eta\sum_{m=1}^{M}
+h_m(\vect{x})$. The number $\eta \in (0, 1]$ is a learning rate; set it to 1
+for now.\sidenote{XGBoost calls this parameter \texttt{eta}, with
+\texttt{learning\_rate} as an alias.} Figure~\ref{fig:ch06-boost-steps} runs this with \emph{stumps},
+trees with a single split (and with $\eta = 0.5$, for reasons we'll come to).
+The first stump catches the biggest pattern one cut can express, higher values
+to the left of $x \approx 0.4$; its residuals still show the dip and the jump,
+so the next stumps go after those; after fifty stumps the staircase follows
+the curve closely. Each individual stump is a dreadful model.
+Their sum is not.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_boost_steps.pdf}
+  \caption{Boosting fits what's left. Least-squares boosting with stumps and
+  learning rate $\eta = 0.5$ on 60 synthetic points (dashed: the true curve,
+  a sine wave plus a jump at $x = 0.62$). Top row: the ensemble after $m$
+  stumps. Bottom row: the residuals $y_n - F_{m-1}(x_n)$ that stump $m$ was
+  fit to (blue stems) and the stump itself (coral). Notice how the residuals
+  shrink and lose their structure, until by stump 50 there is little left but
+  noise.}
+  \label{fig:ch06-boost-steps}
+\end{widefigure}
+
+\begin{example}{Two rounds of boosting by hand}{ch06-boost}
+Five points: $x = 1, 2, 3, 4, 5$ with $y = 1, 2, 2, 6, 7$. Use stumps and
+$\eta = 1$.
+
+\emph{Start.} The best constant is the mean, $F_0 = 18/5 = 3.6$, which
+leaves residuals $(-2.6, -1.6, -1.6, 2.4, 3.4)$ with sum of squares $29.2$.
+
+\emph{Round 1.} Try each of the four thresholds on the residuals. Splitting
+at $x \le 3.5$ gives leaf means $(-2.6 - 1.6 - 1.6)/3 = -1.933$ and
+$(2.4 + 3.4)/2 = 2.9$. The squared deviations from those means are
+$0.444, 0.111, 0.111$ on the left and $0.25, 0.25$ on the right, a total of
+$1.167$, far below the other thresholds ($20.75$, $14.5$ and $14.75$). So $h_1 = -1.933$ for $x \le 3.5$
+and $2.9$ otherwise, and $F_1 = (1.667, 1.667, 1.667, 6.5, 6.5)$.
+
+\emph{Round 2.} New residuals: $(-0.667, 0.333, 0.333, -0.5, 0.5)$. Splitting
+again at $3.5$ would be useless: both leaf means are exactly $0$, because each
+leaf of $h_1$ was set to the mean of its residuals, which leaves residuals
+that average to zero on each side. The best stump is now $x \le 1.5$, with
+leaf values $-0.667$ and $(0.333 + 0.333 - 0.5 + 0.5)/4 = 0.167$. So
+$F_2 = (1, 1.833, 1.833, 6.667, 6.667)$, and the sum of squared residuals
+has fallen from $29.2$ to $1.167$ to $0.611$.
+\end{example}
+
+Two features of the method are worth noticing. First, boosting uses
+\emph{weak} trees on purpose: stumps, or trees of depth 2 to 6. A big tree
+would fit the residuals perfectly in round one and leave nothing for later
+rounds, just as a deep tree overfits on its own. Second, the depth of the
+trees controls which interactions the model can express. A stump looks at one
+feature, so a sum of stumps is an \emph{additive} model,
+$F(\vect{x}) = f_1(x_1) + \dots + f_D(x_D)$, where each feature acts on its
+own. Depth-2 trees can represent effects of pairs of features (``high debt
+matters only at low income''), depth-3 trees triples, and so on.
+
+\begin{history}{Can weak learners be made strong? (1988--2001)}
+Boosting began as a theoretical puzzle. Around 1988--89, Michael Kearns and
+Leslie Valiant asked whether a learner that does only slightly better than
+random guessing, a ``weak'' learner, could always be turned into one with
+arbitrarily small error. In 1990 Robert Schapire proved that the answer is
+yes, with a construction that trained learners on cleverly filtered data, and
+Yoav Freund soon found a more efficient scheme. In 1995 Freund and Schapire
+published \emph{AdaBoost}, which re-weights the training examples after each
+round so that the next learner concentrates on the ones the ensemble keeps
+getting wrong. It was simple, fast and startlingly effective, and the pair
+received the 2003 G\"odel Prize, a top award in theoretical computer
+science, for it.
+
+Statisticians then asked what AdaBoost was actually optimising. Jerome
+Friedman, Trevor Hastie and Robert Tibshirani showed in 2000 that it fits an
+additive model one term at a time to minimise an exponential loss. Friedman
+then generalised the idea to any differentiable loss in ``Greedy function
+approximation: a gradient boosting machine'' (2001); Llew Mason, Jonathan
+Baxter, Peter Bartlett and Marcus Frean reached a similar view at around the
+same time. That view is the subject of the next subsection.
+\end{history}
+
+\subsection{Gradient descent in function space}
+
+Fitting residuals is natural for squared error. But what should a tree fit if
+the loss is something else, such as the cross-entropy of
+Chapter~\ref{ch:04}? Friedman's answer comes from a change of viewpoint.
+
+Write the training loss as a function of the model's predictions at the
+training inputs,
+\begin{equation}\label{eq:ch06-loss}
+  \mathcal{L}(F) = \sum_{n=1}^{N} \ell\bigl(y_n, F(\vect{x}_n)\bigr).
+\end{equation}
+It depends on $F$ only through the $N$ numbers $F_n = F(\vect{x}_n)$. So,
+temporarily, think of those $N$ numbers as the parameters, a vector
+$\vect{F} = (F_1, \dots, F_N) \in \R^N$, and do gradient descent
+(\seevol{2}{Chapter 5}) on them directly:
+\begin{equation}\label{eq:ch06-fgd}
+  F_n \leftarrow F_n - \eta\, g_n, \qquad
+  g_n = \frac{\partial \ell(y_n, F_n)}{\partial F_n} .
+\end{equation}
+For squared error, $\ell = \tfrac12 (y - F)^2$, the derivative is
+$g_n = -(y_n - F_n)$, so the negative gradient $-g_n$ is exactly the residual.
+That's the punchline: \emph{fitting residuals is gradient descent on squared
+error}, with the predictions themselves as the parameters. (The $\tfrac12$
+is there only so the derivative comes out without a factor $2$.)
+
+For any other loss, the same reasoning says: fit the tree to the
+\emph{negative gradient} $r_n = -g_n$, called the \emph{pseudo-residuals}.
+Three common losses:
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+loss $\ell(y, F)$ & pseudo-residual $-\partial\ell/\partial F$ & best leaf constant\\
+\midrule
+squared: $\tfrac12(y - F)^2$ & $y - F$ & mean of residuals\\
+absolute: $\abs{y - F}$ & $\operatorname{sign}(y - F)$ & median of residuals\\
+log loss (cross-entropy) & $y - p$ & Newton step\\
+\bottomrule
+\end{tabular}
+\end{center}
+For the log loss, $F$ is a score (log-odds) and $p = \sigma(F)$ the predicted
+probability, exactly as in logistic regression; Chapter~\ref{ch:04} showed
+that the derivative of the cross-entropy with respect to the score is $p - y$,
+``prediction minus truth''. Each pseudo-residual is a little arrow saying
+which way, and how hard, example $n$ wants its score to move.
+
+\begin{whybox}{Why fit a tree to the gradient, instead of just subtracting the gradient from the predictions?}
+Because the update in Equation~\eqref{eq:ch06-fgd} only changes the
+predictions at the $N$ training points. It says nothing at all about any
+other input, which is where we actually need predictions; carried out to
+the end, it would simply memorise the training labels.
+Figure~\ref{fig:ch06-functional-gd} shows the fix. Panel (a) draws the
+negative gradient as arrows that exist only at the training points. Panel (b)
+fits a regression tree to them by least squares. The tree is a
+\emph{function}, defined for every $x$, that points in roughly the direction
+of the arrows: the best available approximation to the gradient among
+functions of a simple, generalisable shape. Stepping along the tree instead of
+the raw gradient moves the training predictions downhill \emph{and}
+extends the move to new inputs, borrowing strength from neighbouring
+examples. The tree is to boosting what the minibatch gradient was to
+stochastic gradient descent in \seevol{2}{Chapter 7}: not the exact
+gradient, but a usable estimate of it.
+\end{whybox}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_functional_gd.pdf}
+  \caption{Gradient boosting for classification (log loss) on 40 synthetic
+  points whose true probability of class 1 is a bump (dashed in (c)). (a) At
+  the start every point has the same predicted probability $p_n = 0.35$, the
+  base rate; the negative gradient $y_n - p_n$ is an arrow from the
+  prediction to the label. (b) A depth-2 regression tree fit to those numbers
+  gives a step function defined everywhere. (c) Adding trees ($\eta = 0.3$)
+  bends the probability towards the truth: after 1, 10 and 40 rounds.}
+  \label{fig:ch06-functional-gd}
+\end{widefigure}
+
+Putting the pieces together gives Friedman's algorithm. One refinement: the
+tree's structure (its boxes) is learned by fitting the pseudo-residuals with
+squared error, but the value in each leaf is then re-chosen to minimise the
+actual loss over the examples in that leaf, since that is what we really want
+to decrease.
+
+\begin{definition}{Gradient boosting}{ch06-gb}
+Given a differentiable loss $\ell$, a number of rounds $M$, a learning rate
+$\eta \in (0, 1]$ and a tree size:
+\begin{enumerate}
+  \item Initialise with the best constant, $F_0 = \argmin_c \sum_n \ell(y_n, c)$.
+  \item For $m = 1, \dots, M$:
+  \begin{enumerate}
+    \item compute pseudo-residuals $r_n = -\partial \ell(y_n, F)/\partial F$
+          at $F = F_{m-1}(\vect{x}_n)$;
+    \item fit a regression tree to $\{(\vect{x}_n, r_n)\}$, giving leaf
+          regions $R_1, \dots, R_J$;
+    \item set each leaf value to the best constant for the true loss,
+          \[ w_j = \argmin_w \sum_{\vect{x}_n \in R_j} \ell\bigl(y_n, F_{m-1}(\vect{x}_n) + w\bigr); \]
+    \item update $F_m(\vect{x}) = F_{m-1}(\vect{x}) + \eta \sum_j w_j\,\mathbb{I}[\vect{x} \in R_j]$.
+  \end{enumerate}
+  \item Output $F_M$ (for classification, $\sigma(F_M)$ is the probability).
+\end{enumerate}
+\end{definition}
+
+For squared error, step (c) gives the mean residual in each leaf, so nothing
+changes. For absolute error it gives the median, which makes the method
+robust to outliers (Exercise~\ref{exr:ch06-absolute}). For the log loss there
+is no closed form, so implementations take one Newton step
+(\seevol{2}{Chapter 5}) from $w = 0$, and that idea, taken seriously, is the
+heart of XGBoost in Section~\ref{sec:ch06-xgboost}.
+
+\subsection{Shrinkage, and when to stop}\label{sec:ch06-shrinkage}
+
+So far we set $\eta = 1$. Friedman found empirically that smaller learning
+rates, which he called \emph{shrinkage}, give better models, as long as you
+compensate with more trees. Figure~\ref{fig:ch06-shrinkage} shows this on a
+standard synthetic benchmark. With $\eta = 1$ the test error bottoms out
+after about ten trees and then gets worse. With $\eta = 0.3$ and $0.1$ it
+keeps improving for hundreds of trees and reaches a much lower floor. With
+$\eta = 0.03$ it is still improving at 2000 trees.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_shrinkage.pdf}
+  \caption{Smaller steps, better models, more trees. Gradient boosting with
+  depth-2 trees on Friedman's synthetic benchmark (10 inputs, 5 of them
+  relevant, noise variance 1; 300 training points, results averaged over
+  three training sets; both axes logarithmic). Solid: test error; dashed:
+  training error; dots: the best test error for each learning rate $\eta$.
+  Notice that training error always heads to zero eventually, while test
+  error turns up, and turns up later, and from a lower minimum, the smaller
+  $\eta$ is.}
+  \label{fig:ch06-shrinkage}
+\end{figure}
+
+\begin{whybox}{If a small learning rate just means more trees, why does it help at all?}
+Because the ensemble is built greedily, and greedy choices are hard to undo.
+With $\eta = 1$, the first tree grabs as much as it can of the residuals,
+noise included, using whatever boxes looked best on the first round; every
+later tree must work around those choices. With a small $\eta$, each tree
+contributes only a nudge, so the ensemble's shape is decided by the combined
+votes of many trees fitted to many slightly different residuals. No single
+greedy choice, and no single noisy example, can push it far.
+
+There's a second way to see it, via Chapter~\ref{ch:03}. Gradient descent
+with small steps, stopped early, behaves like ridge regularisation: the number
+of steps plays the role of $1/\lambda$. Boosting is gradient descent in
+function space, so with small $\eta$ it traces out a smooth path from a very
+simple model to a very complex one, and stopping at the right point picks a
+well-regularised model from that path. With $\eta = 1$ the path takes big
+jumps and can leap right over the good models.
+\end{whybox}
+
+The figure's other message is that every test curve eventually turns back
+up, while every training curve keeps falling towards zero. Each boosting round
+lowers the training loss a little more, so given enough rounds the ensemble
+will fit the noise. That is a sharp contrast with forests, and it catches
+people out.
+
+\begin{pitfall}
+\emph{More trees: harmless in a forest, harmful in boosting.} It's tempting to
+carry over the random-forest habit of using ``plenty of trees, just to be
+safe''. In boosting, the number of rounds $M$ is a real regularisation knob,
+like the number of gradient steps in Chapter~\ref{ch:03}'s early stopping. Fix: hold out a validation set (or use cross-validation),
+track its loss as trees are added, and stop when it hasn't improved for a
+while (say 50 rounds), keeping the best $M$ seen. Libraries call this
+\emph{early stopping}.
+\end{pitfall}
+
+Friedman added one more trick in 2002: fit each tree on a random half (or
+so) of the training examples. This \emph{stochastic gradient boosting}
+borrows a little of bagging's randomness, decorrelating successive trees,
+and it usually helps accuracy as well as speed. Here is least-squares
+boosting with stumps, in full.
+
+\begin{lstlisting}
+import numpy as np
+
+def fit_stump(x, r):
+    """Best single split of 1-D inputs x for targets r."""
+    o = np.argsort(x); xs, rs = x[o], r[o]
+    n, tot = len(x), r.sum()
+    k = np.arange(1, n)                   # k points go left
+    s = np.cumsum(rs)[:-1]                # left-hand sums
+    sse = -s**2/k - (tot - s)**2/(n - k)  # SSE + constant
+    sse[xs[1:] == xs[:-1]] = np.inf       # no split in ties
+    j = np.argmin(sse)
+    t = (xs[j] + xs[j+1]) / 2
+    return t, s[j]/k[j], (tot - s[j])/(n - k[j])
+
+def boost(x, y, M=100, eta=0.1):
+    F, trees = np.full(len(y), y.mean()), []
+    for m in range(M):
+        t, a, b = fit_stump(x, y - F)      # fit residuals
+        F += eta * np.where(x <= t, a, b)  # small step
+        trees.append((t, a, b))
+    return y.mean(), trees
+
+rng = np.random.default_rng(0)
+x = rng.uniform(0, 1, 200)
+y = np.sin(6*x) + 0.3*rng.standard_normal(200)
+F0, trees = boost(x, y)
+pred = F0 + 0.1*sum(np.where(x <= t, a, b)
+                    for t, a, b in trees)
+print(np.mean((y - pred)**2))         # training MSE: 0.086
+\end{lstlisting}
+
+The \texttt{sse} line uses the identity $\sum_i (y_i - \bar y)^2 = \sum_i y_i^2
+- (\sum_i y_i)^2/n$ on each side of the split; the $\sum_i y_i^2$ terms add up
+to the same total for every threshold, so they can be dropped. With
+\texttt{M=2, eta=1.0} on the five points of Example~\ref{ex:ch06-boost},
+\texttt{boost} reproduces the hand calculation.
+
+\begin{keyidea}
+Gradient boosting is gradient descent in function space: each round fits a
+small tree to the negative gradient of the loss at the training points, and
+adds a shrunken copy of it to the model. Bagging fights variance; boosting
+fights bias, and needs early stopping to keep from overfitting.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{XGBoost, and why trees still rule tables}\label{sec:ch06-xgboost}
+
+In 2014 a PhD student at the University of Washington, Tianqi Chen, released
+a gradient boosting library called XGBoost (``extreme gradient boosting''). It
+spread fast through the machine-learning competition community, and within a
+couple of years it was everywhere: the 2016 paper by Chen and Carlos Guestrin
+reports that of 29 winning solutions published on the Kaggle competition blog
+during 2015, 17 used XGBoost. Two rivals, Microsoft's LightGBM and Yandex's
+CatBoost, appeared within a few years, and the three became the standard
+tools for tabular prediction in industry: fraud detection, credit
+scoring, insurance pricing, ranking search results, predicting clicks on ads.
+
+Part of XGBoost's success was engineering. But at its core is a clean piece
+of mathematics that you now have every tool to derive: a second-order
+version of gradient boosting with regularisation built into the split
+criterion.
+
+\subsection{The regularised objective}
+
+At round $m$ we want the tree $h$ that most decreases a penalised
+loss,\sidenote{The XGBoost paper writes $T$ for the number of leaves, $f_t$
+for the tree and $h_i$ for the second derivative. We keep $J$ and $h$ from
+earlier sections and call the second derivative $\kappa_n$.}
+\begin{equation}\label{eq:ch06-xgb-obj}
+  \sum_{n=1}^{N} \ell\bigl(y_n, F_{m-1}(\vect{x}_n) + h(\vect{x}_n)\bigr)
+  \;+\; \gamma J \;+\; \frac{\lambda}{2}\sum_{j=1}^{J} w_j^2 ,
+\end{equation}
+where the tree $h$ has $J$ leaves with values $w_1, \dots, w_J$. The penalty
+charges $\gamma$ per leaf, like the pruning cost in
+Equation~\eqref{eq:ch06-prune}, and a ridge penalty $\lambda$ on the leaf
+values, like Chapter~\ref{ch:03}'s ridge regression.
+
+The strategy: approximate the loss by a quadratic, so that for a fixed tree
+shape the best leaf values can be found by completing the square, and then
+use the minimised objective to score candidate splits. Expand each loss term
+to second order in the small change $h_n = h(\vect{x}_n)$ (the Taylor
+expansion of \seevol{2}{Chapter 4}):
+\begin{equation}\label{eq:ch06-taylor}
+  \ell(y_n, F_n + h_n) \approx \ell(y_n, F_n) + g_n h_n + \tfrac12 \kappa_n h_n^2,
+\end{equation}
+where $F_n = F_{m-1}(\vect{x}_n)$, and $g_n = \partial \ell / \partial F_n$
+and $\kappa_n = \partial^2 \ell / \partial F_n^2$ are the first and second
+derivatives of the loss at the current prediction. For the log loss, $g_n = p_n - y_n$ and
+$\kappa_n = p_n(1 - p_n)$, using $\sigma' = \sigma(1-\sigma)$ from
+Chapter~\ref{ch:04}. For squared error $\tfrac12(y-F)^2$, $g_n = F_n - y_n$
+and $\kappa_n = 1$.
+
+Now group the training examples by the leaf they fall in. Every example in
+leaf $j$ gets $h_n = w_j$, so writing $G_j = \sum_{n \in j} g_n$ and
+$K_j = \sum_{n \in j} \kappa_n$ for the sums over that leaf, and dropping
+$\sum_n \ell(y_n, F_n)$, which doesn't depend on the tree, the objective
+becomes
+\begin{equation}\label{eq:ch06-xgb-quad}
+  \sum_{j=1}^{J} \Bigl[\, G_j w_j + \tfrac12 (K_j + \lambda)\, w_j^2 \Bigr] + \gamma J .
+\end{equation}
+Each bracket is a separate one-dimensional quadratic in its own $w_j$,
+opening upwards because $K_j + \lambda > 0$ (the log loss is convex, so every
+$\kappa_n \ge 0$). Setting its derivative $G_j + (K_j + \lambda) w_j$ to zero
+gives the best leaf value, and substituting back gives the bracket's minimum:
+\begin{align}
+  w_j^\star &= -\frac{G_j}{K_j + \lambda}, \label{eq:ch06-xgb-w}\\
+  G_j w_j^\star + \tfrac12 (K_j + \lambda)(w_j^\star)^2
+  &= -\frac{G_j^2}{K_j + \lambda} + \frac12\,\frac{G_j^2}{K_j + \lambda}
+  = -\frac12\,\frac{G_j^2}{K_j + \lambda} . \label{eq:ch06-xgb-score}
+\end{align}
+With $\lambda = 0$, $w_j^\star = -G_j/K_j$ is exactly one Newton step for the
+leaf: gradient divided by curvature. The $\lambda$ shrinks it towards zero,
+more so for leaves with little total curvature (few examples, or examples
+the model is already confident about).
+
+The minimised objective tells us how good a tree shape is, so it can score
+splits. Splitting a leaf with sums $(G, K)$ into children with $(G_L, K_L)$
+and $(G_R, K_R)$, where $G = G_L + G_R$ and $K = K_L + K_R$, changes the
+objective by the old leaf's score minus the two new ones, minus the extra
+leaf's price:
+\begin{equation}\label{eq:ch06-xgb-gain}
+  \text{Gain} = \frac12\left[ \frac{G_L^2}{K_L + \lambda} + \frac{G_R^2}{K_R + \lambda}
+    - \frac{G^2}{K + \lambda} \right] - \gamma .
+\end{equation}
+XGBoost grows each tree by choosing, at every node, the split with the largest
+gain, and doesn't split if the best gain is negative. That one formula
+replaces both the Gini criterion and the pruning rule: it scores splits by
+the loss we actually care about, and $\gamma$ prunes. For squared error with
+$\lambda = 0$ it reduces to ordinary variance reduction
+(Exercise~\ref{exr:ch06-xgb}), so it's a genuine generalisation of the
+regression tree.
+
+\begin{example}{Scoring a split the XGBoost way}{ch06-xgb}
+Four customers with labels $y = 1, 1, 1, 0$ sit in one leaf, and the current
+model gives each a score $F_n = 0$, so $p_n = \tfrac12$. Then $g_n = p_n - y_n
+= -\tfrac12$ for the three positives and $+\tfrac12$ for the negative, and
+every $\kappa_n = \tfrac12 \cdot \tfrac12 = \tfrac14$. Take $\lambda = 1$.
+
+\emph{No split:} $G = -\tfrac32 + \tfrac12 = -1$ and $K = 1$, so
+$w^\star = -(-1)/(1 + 1) = 0.5$, raising every probability to
+$\sigma(0.5) = 0.62$.
+
+\emph{Split off the negative:} $G_L = -1.5$, $K_L = 0.75$ and $G_R = 0.5$,
+$K_R = 0.25$. The leaf values are $w_L^\star = 1.5/1.75 = 0.857$ and
+$w_R^\star = -0.5/1.25 = -0.4$. The gain is
+\[
+  \tfrac12\left[\frac{2.25}{1.75} + \frac{0.25}{1.25} - \frac{1}{2}\right] - \gamma
+  = \tfrac12\,(1.286 + 0.2 - 0.5) - \gamma = 0.493 - \gamma .
+\]
+With $\gamma = 0$ the split is made; with $\gamma = 0.5$ the gain is
+$-0.007$, and this leaf stays whole. Without the ridge term ($\lambda = 0$)
+the leaf values would be the full Newton steps $1.5/0.75 = 2$ and
+$-0.5/0.25 = -2$; $\lambda = 1$ has more than halved them, which is
+exactly the caution you want when a leaf rests on one or three examples.
+\end{example}
+
+Around this core, XGBoost added careful engineering: it can bucket each
+feature's values into quantiles and search only the bucket boundaries instead
+of every gap; it learns a default direction for missing values at each split;
+it samples rows and columns like a random forest; and it is built to run fast
+on many cores. LightGBM pushed the histogram idea further and grows trees
+leaf by leaf, always splitting the leaf with the largest gain; CatBoost
+introduced a careful scheme for categorical features and uses symmetric
+trees that ask the same question across a whole level.
+
+\subsection{Why trees still win on tables}
+
+Deep neural networks (Volume 5 onwards) dominate images, audio and text. Yet on
+ordinary tables of heterogeneous columns, gradient-boosted trees are still very
+often the most accurate method, and nearly always the most convenient. A
+careful 2022 benchmark study by L\'eo Grinsztajn, Edouard Oyallon and Ga\"el
+Varoquaux, titled ``Why do tree-based models still outperform deep learning on
+typical tabular data?'', found tree ensembles ahead on medium-sized datasets
+and offered three reasons, each of which you can now picture.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_tabular.pdf}
+  \caption{What axis-aligned trees are good and bad at (all data synthetic).
+  (a) A target with sudden jumps: boosted stumps capture the cliffs crisply,
+  while a smooth model (a Gaussian process from Chapter~\ref{ch:05}, with its
+  lengthscale chosen by the marginal likelihood) must either round the cliffs
+  or wiggle on the flat parts, and does some of both. (b) A class boundary
+  along an axis: boosted depth-2 trees find it with a few splits. (c) The very
+  same data rotated by $45^\circ$: now the trees must build a staircase, and
+  the test error rises from 0.4\% to 6.8\%.}
+  \label{fig:ch06-tabular}
+\end{widefigure}
+
+First, real targets are often irregular: they jump at thresholds (an age limit,
+a tax bracket, a credit-score cut-off), which trees model with a single
+split, while neural networks, like the Gaussian process in
+Figure~\ref{fig:ch06-tabular}(a), are biased towards smooth functions.
+Second, tables often carry many uninformative columns; a tree simply never
+splits on them, while a network must learn to ignore them. Third, the columns
+of a table mean something individually: ``income'' and ``debt'' are not
+interchangeable directions the way the pixels of a shifted image are. Trees
+exploit exactly this, by splitting along the given axes, and
+panels (b) and (c) show the other side of the coin: rotate the features and
+the advantage evaporates. Add the practical points (no scaling, built-in
+handling of missing values and categories, training in minutes on a laptop,
+few hyperparameters that matter) and the persistence of trees is not a
+mystery. Research on deep learning for tables is active, and the gap has
+narrowed in places, but the boosted tree is still the baseline every new
+method has to beat.
+
+\begin{inpractice}
+A reasonable first recipe for a tabular problem, with XGBoost, LightGBM or
+CatBoost: learning rate $0.05$ to $0.1$; trees of depth 4 to 8 (or 16 to 64
+leaves); row and column subsampling around $0.8$; a validation set with early
+stopping to choose the number of trees, typically hundreds to a few thousand.
+Then tune, roughly in order of importance, the tree size, the learning rate
+(lower it and allow more trees as a final polish), the minimum examples or
+curvature per leaf, and $\lambda$. Use the log loss for classification and
+judge the result with the honest evaluation habits of Chapter~\ref{ch:08}:
+boosted trees fit fast and hard, so data leakage (a column that secretly
+encodes the answer) will be found and exploited immediately.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch06-summary}
+
+A decision tree carves the input space into boxes by asking one-feature
+threshold questions, chosen greedily to reduce a strictly concave impurity
+such as Gini or entropy. Grown deep, it has little bias but enormous
+variance. Bagging and random forests average many deep trees grown on
+bootstrap samples, and forests randomise each split to lower the
+correlation $\rho$ that sets the floor $\rho\sigma^2$ on what averaging can
+achieve. Boosting goes the other way: it adds small trees one at a time, each
+fitted to the negative gradient of the loss, so it is gradient descent in a
+space of functions; it reduces bias and needs shrinkage and early stopping.
+XGBoost sharpens boosting with a second-order expansion and a regularised
+split gain, and its descendants remain the methods to beat on tabular data.
+
+\begin{recap}
+\begin{itemize}
+  \item You can read a decision tree as a partition of the input space into
+        axis-aligned boxes, and write its prediction as
+        $\sum_j w_j \mathbb{I}[\vect{x} \in R_j]$.
+  \item You can compute Gini impurity, entropy and the impurity decrease of a
+        candidate split by hand, and find the best threshold by scanning the
+        gaps between sorted values.
+  \item You can explain, with the chord picture and Jensen's inequality, why
+        strictly concave impurities are preferred to the misclassification
+        rate, and why trees are grown greedily.
+  \item You can explain how depth, stopping rules and cost-complexity pruning
+        control a tree's bias and variance, and why single trees are
+        unstable.
+  \item You can derive the variance of an average of correlated models,
+        explain how bagging and random forests exploit it, and show that each
+        bootstrap sample leaves out about $e^{-1} \approx 37\%$ of the data.
+  \item You can show that fitting residuals is gradient descent on squared
+        error, derive pseudo-residuals for other losses, and run two rounds
+        of boosting by hand.
+  \item You can explain the role of the learning rate, why boosting (unlike a
+        forest) overfits with too many trees, and how early stopping fixes
+        it.
+  \item You can derive XGBoost's optimal leaf weights and split gain from a
+        second-order Taylor expansion, and apply them to numbers.
+  \item You can give three reasons tree ensembles remain strong on tabular
+        data, and one kind of structure they handle badly.
+\end{itemize}
+\end{recap}
+
+Every method in this volume so far has been \emph{supervised}: each training
+example came with a label, and learning meant predicting it. But most of the
+world's data arrives without labels, as piles of customer records, images or
+documents that nobody has annotated. Chapter~\ref{ch:07} asks what can be
+learned from inputs alone, starting with the most basic question of all:
+which examples belong together? Its answers, $k$-means, Gaussian mixtures and
+the EM algorithm, also introduce latent variables, a way of thinking that
+will return in force when we reach generative models.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} Random forests are usually built from
+  deep, unpruned trees, while gradient boosting usually uses shallow trees of
+  depth 2 to 6. (a) Explain this difference in terms of bias and variance.
+  (b) Predict what goes wrong if you swap the choices: a forest of stumps, and
+  boosting with fully grown trees and $\eta = 1$.
+  \label{exr:ch06-words}
+
+  \item \easy \emph{(Computation.)} A node holds 8 examples: 6 of class 1 and
+  2 of class 0. (a) Compute its misclassification rate, Gini impurity and
+  entropy. (b) A split sends 5 examples, all of class 1, to the left and the
+  other 3 (one of class 1, two of class 0) to the right. Compute the decrease
+  in each of the three impurities. (c) Does the misclassification rate see
+  this split as progress? Why, in terms of the chord picture?
+  \label{exr:ch06-compute}
+
+  \item \medium \emph{(Two readings of Gini.)} A node has class fractions
+  $p_1, \dots, p_K$. (a) Show that $1 - \sum_k p_k^2$ is the probability that
+  two examples drawn at random with replacement from the node have different
+  labels. (b) Show that it is also the expected error rate of a classifier
+  that, instead of predicting the majority class, predicts a random class
+  drawn with probabilities $p_1, \dots, p_K$. (c) Show that the Gini impurity
+  is largest, equal to $1 - 1/K$, when all $p_k = 1/K$.
+  \label{exr:ch06-gini}
+
+  \item \medium \emph{(Where greed fails.)} Take four points in the plane,
+  each repeated 25 times: $(1, 1)$ and $(-1, -1)$ with label 0, and $(1, -1)$
+  and $(-1, 1)$ with label 1. (a) Show that every axis-aligned split at the
+  root has a Gini decrease of exactly zero. (b) Show that a depth-2 tree
+  classifies all 100 examples correctly. (c) What does a greedy grower with
+  the rule ``stop if the best decrease is zero'' produce? What would happen
+  with a minimum-decrease rule of zero but splits still allowed?
+  \label{exr:ch06-xor}
+
+  \item \medium \emph{(Variance reduction, derived.)} A regression node holds
+  $n$ targets, split into a left group of $n_L$ with mean $\bar{y}_L$ and a
+  right group of $n_R$ with mean $\bar{y}_R$. Show that the decrease in the
+  sum of squared errors is
+  \[
+    \mathrm{SSE}_{\text{parent}} - \mathrm{SSE}_L - \mathrm{SSE}_R
+    = \frac{n_L n_R}{n}\,(\bar{y}_L - \bar{y}_R)^2 .
+  \]
+  What two things make a split valuable, according to this formula?
+  \label{exr:ch06-sse}
+
+  \item \medium \emph{(Bootstrap arithmetic.)} (a) For $N = 4$, what is the
+  exact probability that a given example is left out of a bootstrap sample?
+  (b) Show that the expected number of distinct examples in a bootstrap
+  sample of size $N$ is $N\bigl(1 - (1 - 1/N)^N\bigr)$, and evaluate it for
+  $N = 4$. (c) A forest of $B = 500$ trees is trained on $N = 1000$
+  examples. On average, how many trees contribute to each example's
+  out-of-bag prediction?
+  \label{exr:ch06-bootstrap}
+
+  \item \medium \emph{(The correlation floor.)} Use
+  Equation~\eqref{eq:ch06-avg-var} with $\sigma^2 = 1$ and $\rho = 0.2$.
+  (a) Compute the variance of the average for $B = 1, 5, 50$ and $B \to
+  \infty$. (b) What is the smallest $B$ for which the variance is within
+  5\% of its floor? (c) Since a variance can't be negative, show that $B$
+  models with a common pairwise correlation must have $\rho \ge -1/(B - 1)$.
+  What does this say about how ``anti-correlated'' a large ensemble can be?
+  \label{exr:ch06-floor}
+
+  \item \medium \emph{(Boosting with absolute error.)} (a) Derive the
+  pseudo-residuals for the loss $\abs{y - F}$. (b) Show that the constant $w$
+  minimising $\sum_{i=1}^{n} \abs{r_i - w}$ is a median of $r_1, \dots, r_n$.
+  (Hint: how does the sum change as $w$ moves right past a point?) (c) A leaf
+  receives residuals $-1, 0, 1, 2, 50$. Compare the leaf value under squared
+  and absolute loss, and explain why boosting with absolute loss is robust to
+  outliers.
+  \label{exr:ch06-absolute}
+
+  \item \hard \emph{(Inside XGBoost.)} (a) For squared error
+  $\ell = \tfrac12 (y - F)^2$ with $\lambda = 0$, show that the XGBoost leaf
+  value \eqref{eq:ch06-xgb-w} is the mean residual of the leaf, and that the
+  gain \eqref{eq:ch06-xgb-gain} with $\gamma = 0$ is half the decrease in the
+  sum of squared errors, so that XGBoost picks the same split as an ordinary
+  regression tree. (b) With $\lambda > 0$, show that the leaf value becomes
+  $\sum_{n \in j} r_n / (n_j + \lambda)$, where $n_j$ is the number of examples
+  in the leaf. Which familiar estimator is this? (c) For the log loss, a leaf
+  holds a single example with $y = 1$ that the model confidently gets wrong,
+  $p = 0.001$. Compute the leaf value for $\lambda = 0$ and for $\lambda = 1$,
+  and explain what $\lambda$ protects against.
+  \label{exr:ch06-xgb}
+
+  \item \medium \emph{(Coding: early stopping.)} Using the code listing in
+  Section~\ref{sec:ch06-shrinkage} and its data, use the first 150 points
+  for training and the last 50 for validation. Modify \texttt{boost} to track
+  the validation mean squared error after every round, and to stop when it
+  hasn't improved for 50 rounds (up to 2000 rounds). Report the best number
+  of rounds and the best validation error for $\eta = 1$ and $\eta = 0.1$.
+  \label{exr:ch06-code}
+\end{exlist}

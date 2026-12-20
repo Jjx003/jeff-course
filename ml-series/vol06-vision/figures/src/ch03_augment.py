@@ -34,7 +34,7 @@ print("eigenvalues", lam, "\nvectors (columns)\n", P)
 crops = [(0, 0, False, (0, 0)), (32, 20, True, (0, 0)), (12, 30, True, (0.3, -2.0))]
 cols = [lm.BLUE, lm.GOLD, lm.CORAL]
 fig = plt.figure(figsize=(lm.WIDTHS["wide"], 1.62))
-gs = fig.add_gridspec(1, 5, width_ratios=[1, 0.875, 0.875, 0.875, 1.05], wspace=0.16)
+gs = fig.add_gridspec(1, 6, width_ratios=[1, 0.875, 0.875, 0.875, 0.13, 1.0], wspace=0.16)
 ax = fig.add_subplot(gs[0, 0])
 ax.imshow(im)
 for (r, c, _, _), col in zip(crops, cols):
@@ -54,7 +54,7 @@ for k, ((r, c, flip, alpha), col) in enumerate(zip(crops, cols)):
         sp.set_visible(True)
     a.add_patch(Rectangle((-0.5, -0.5), 224, 224, fill=False, ec=col, lw=1.6))
     a.set_title(labels[k], fontsize=7.5, loc="left")
-a = fig.add_subplot(gs[0, 4])
+a = fig.add_subplot(gs[0, 5])
 rng = np.random.default_rng(0)
 idx = rng.choice(len(X), 2500, replace=False)
 a.scatter(X[idx, 0], X[idx, 2], c=X[idx], s=2.0, lw=0)
@@ -67,7 +67,7 @@ for i, (lab, col) in enumerate([("$\\mathbf{p}_1$", lm.INK), ("$\\mathbf{p}_2$",
            bbox=dict(boxstyle="round,pad=0.05", fc="white", ec="none", alpha=0.8))
 a.set_xlim(0, 1); a.set_ylim(0, 1); a.set_aspect("equal")
 a.set_xticks([0, 1]); a.set_yticks([0, 1])
-a.set_xlabel("red", fontsize=7.5, labelpad=-6); a.set_ylabel("blue", fontsize=7.5, labelpad=-1)
-a.tick_params(labelsize=6.5)
+a.set_xlabel("red", fontsize=7.5, labelpad=-6); a.set_ylabel("blue", fontsize=7.5, labelpad=-4)
+a.tick_params(labelsize=7)
 a.set_title("(e) pixel colours", fontsize=7.5, loc="left")
 lm.save(fig, __file__, "ch03_augment")
