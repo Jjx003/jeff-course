@@ -61,11 +61,11 @@ cols = [lm.GREEN] * 4 + [lm.CORAL] * 2
 for xi, e, s_, c in zip(x, est, se, cols):
     a2.errorbar(xi, e, yerr=s_, fmt="o", ms=5, color=c, mec="white", mew=0.7,
                 elinewidth=1.1, capsize=2, zorder=3)
-    a2.text(xi + 0.13, e + 0.03, f"{int(round(e * K))}/{K}", fontsize=6.8, color=c)
+    a2.text(xi + 0.13, e + 0.03, f"{int(round(e * K))}/{K}", fontsize=7, color=c)
 lm.annotate(a2, "value collapses:\nthe error is in step 4", xy=(4, est[4] + 0.04),
-            xytext=(1.6, 0.36), color=lm.CORAL)
+            xytext=(0.9, 0.3), color=lm.CORAL)
 a2.set_xticks(x)
-a2.set_xticklabels(steps, fontsize=6.6)
+a2.set_xticklabels(steps, fontsize=7)
 a2.set_xlim(-0.4, T + 0.5); a2.set_ylim(-0.05, 1.08)
 a2.set_ylabel("P(rollouts reach 12:10)")
 a2.set_title("(b) Monte Carlo labels for each prefix", loc="left", fontsize=8.5)

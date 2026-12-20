@@ -35,7 +35,7 @@ a1.annotate("", xy=(0.685, 0.016), xytext=(0.745, 0.016),
 a1.text(0.6, -0.052, "$p^*=\\frac{2}{3}$", color=lm.CORAL, fontsize=7.5, ha="center")
 a1.text(0.02, 0.105, "fix 0.10, break 0.05", color=lm.CORAL, fontsize=7.2)
 a1.text(0.3, 0.215, "fix 0.30, break 0.05", color=lm.ACCENT, fontsize=7.2)
-a1.text(0.6, 0.13, "fix 0.30, break 0", color=lm.GREEN, fontsize=7.2)
+a1.text(0.63, 0.15, "fix 0.30, break 0", color=lm.GREEN, fontsize=7.2)
 a1.text(0.98, 0.25, "squares: first drafts", fontsize=7, ha="right", color="#555555")
 a1.set_xlim(0, 1); a1.set_ylim(-0.07, 0.32)
 a1.set_xlabel("current accuracy $p$")

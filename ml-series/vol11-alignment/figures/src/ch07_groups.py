@@ -26,7 +26,7 @@ for ax, c in zip(axes, cases):
     for xi, a, ri in zip(x, A, r):
         if sd > 0 and (xi == 0 or xi == G - 1):
             ax.text(xi, a + (0.12 if a >= 0 else -0.12), f"{a:+.2f}".replace("-", "\u2212"),
-                    ha="center", va="bottom" if a >= 0 else "top", fontsize=6.8,
+                    ha="center", va="bottom" if a >= 0 else "top", fontsize=7.2,
                     color=lm.GREEN if ri else lm.CORAL)
     if sd == 0:
         for xi in x:
@@ -35,7 +35,8 @@ for ax, c in zip(axes, cases):
     ax.set_title(f"{c} of 8 correct", fontsize=8.5, loc="left")
     ax.set_xticks([])
     ax.spines["bottom"].set_visible(False)
-    ax.set_ylim(-2.4, 3.2)
+    ax.set_ylim(-3.3, 3.3)
+    ax.set_xlim(-0.9, G - 0.1)
 axes[0].set_ylabel("advantage $\\hat A_i$")
 for ax in axes[1:]:
     ax.tick_params(axis="y", length=0)

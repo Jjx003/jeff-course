@@ -58,14 +58,14 @@ assert abs(vote(0.6, 3) - 0.6 ** 3 - 3 * 0.6 ** 2 * 0.4
 Ls = np.array([1, 2, 3, 4, 6, 8, 11, 16, 23, 32, 45, 64])
 ns = np.array([1, 2, 3, 4, 6, 8, 11, 16, 23, 32])
 fig, axes = lm.figure("wide", aspect=0.36, ncols=3, sharey=True,
-                      gridspec_kw=dict(wspace=0.1))
+                      gridspec_kw=dict(wspace=0.16))
 names = ["(a) easy: 2 steps", "(b) medium: 5 steps", "(c) hard: 9 steps"]
 for d, ax in enumerate(axes):
     A = np.array([[vote(p_correct(d, L), n) for L in Ls] for n in ns])
     lx, ly = np.log2(Ls), np.log2(ns)
     im = ax.pcolormesh(lx, ly, A, cmap=lm.cmap(), vmin=0, vmax=1, shading="gouraud")
     cs = ax.contour(lx, ly, A, levels=[0.5, 0.9, 0.99], colors="white", linewidths=0.7)
-    ax.clabel(cs, fmt={0.5: "0.5", 0.9: "0.9", 0.99: "0.99"}, fontsize=6.5, inline=True)
+    ax.clabel(cs, fmt={0.5: "0.5", 0.9: "0.9", 0.99: "0.99"}, fontsize=7, inline=True)
     for B in (16, 64, 256):
         xx = np.linspace(0, 6, 50)
         yy = np.log2(B) - xx
@@ -75,7 +75,7 @@ for d, ax in enumerate(axes):
         cand = [(vote(p_correct(d, B / n), n), n) for n in ns if 1 <= B / n <= 64]
         best = max(cand)
         ax.plot(np.log2(B / best[1]), np.log2(best[1]), "*", ms=8, color=lm.GOLD,
-                mec="#7a5a00", mew=0.5, zorder=5)
+                mec="#7a5a00", mew=0.5, zorder=5, clip_on=False)
         print(names[d], "B", B, "best n", best[1], "acc", round(best[0], 3))
     ax.set_xticks(np.log2([1, 2, 4, 8, 16, 32, 64]))
     ax.set_xticklabels(["1", "2", "4", "8", "16", "32", "64"])
@@ -86,7 +86,7 @@ axes[0].set_yticklabels(["1", "2", "4", "8", "16", "32"])
 axes[0].set_ylabel("chains sampled, $n$ (majority vote)")
 bb = dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85)
 for B, nn in [(16, 10), (64, 22), (256, 22)]:
-    axes[0].text(np.log2(B / nn), np.log2(nn), f"{B}", color="#7a5a00", fontsize=6.6,
+    axes[0].text(np.log2(B / nn), np.log2(nn), f"{B}", color="#7a5a00", fontsize=7,
                  ha="center", va="center", bbox=bb, zorder=6)
 cb = fig.colorbar(im, ax=axes, fraction=0.025, pad=0.02)
 cb.set_label("accuracy", fontsize=8)

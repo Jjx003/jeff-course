@@ -40,7 +40,7 @@ a1.bar(x, opt, width=0.62, color=cols, alpha=0.85, zorder=2)
 a1.bar(x, ref, width=0.62, facecolor="none", edgecolor="#444444", lw=0.8,
        ls=(0, (2.2, 1.5)), zorder=3)
 for xi, v0, v1, o in zip(x, ref, opt, ok):
-    a1.text(xi, max(v0, v1) + 0.008, f"{v1:.2f}", ha="center", fontsize=6.8,
+    a1.text(xi, max(v0, v1) + 0.008, f"{v1:.2f}", ha="center", fontsize=7,
             color=lm.GREEN if o else lm.CORAL)
 a1.set_xticks(x)
 a1.set_xticklabels([f"$y_{{{i+1}}}$" for i in x], fontsize=7.5)

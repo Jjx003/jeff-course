@@ -23,7 +23,7 @@ for n, col, tx in [(30, lm.PURPLE, (0.085, 0.60)), (100, lm.ACCENT, (0.085, 0.76
     ax.text(100 * tx[0], tx[1], "$n=%d$" % n, color=col, fontsize=7.6, va="center")
     ax.plot([100 * px, 100 * tx[0] - 0.3], [(1 - px) ** n, tx[1]], color=col, lw=0.5)
 ax.set_xlim(0, 14); ax.set_ylim(0, 1)
-ax.set_xticks([0, 1, 3, 10]); ax.set_yticks([0, 0.5, 1])
+ax.set_xticks([1, 3, 10]); ax.set_yticks([0, 0.5, 1])
 ax.tick_params(labelsize=7.4)
 ax.set_xlabel("true success rate $p$ (%)", fontsize=7.8)
 ax.set_ylabel("P(no successes)", fontsize=7.8)

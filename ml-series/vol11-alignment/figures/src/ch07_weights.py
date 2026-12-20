@@ -42,7 +42,7 @@ fig, (a1, a2) = lm.figure("wide", aspect=0.36, ncols=2,
 for y, col, lab in curves:
     a1.plot(p, y / y.max(), color=col, lw=1.8 if col != lm.PURPLE else 1.3,
             ls="-" if col != lm.PURPLE else (0, (4, 2)))
-lm.annotate(a1, "REINFORCE", xy=(0.8, 0.64), xytext=(0.55, 0.38), color="#666666")
+lm.annotate(a1, "REINFORCE: $p(1-p)$", xy=(0.13, 0.13 * 0.87 / 0.25), xytext=(0.3, 0.16), color="#666666")
 a1.text(0.5, 1.035, "GRPO (ideal std)", color=lm.ACCENT, fontsize=7.5, ha="center")
 a1.text(0.86, 0.73, "GRPO,\n$G=8$", color=lm.PURPLE, fontsize=7.5)
 a1.text(0.16, 1.035, "keep one\nsuccess of 8", color=lm.GOLD, fontsize=7.5, ha="center", va="bottom")
