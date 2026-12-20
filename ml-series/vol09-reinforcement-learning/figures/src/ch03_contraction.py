@@ -44,7 +44,8 @@ for s, c in zip(starts, cols):
     a1.plot(pts[:7, 0], pts[:7, 1], "o", color=c, ms=2.8, mec="white", mew=0.4)
 a1.plot(*vstar, "*", color=lm.INK, ms=8, zorder=5)
 lm.annotate(a1, "$\\mathbf{v}_\\pi$, the\nfixed point", xy=vstar + [-0.2, 0.2],
-            xytext=(-2.6, 4.0))
+            xytext=(-2.75, 4.1), zorder=6,
+            bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="none", alpha=0.92))
 a1.set_xlim(vstar[0] - d0 - 0.5, vstar[0] + d0 + 0.5)
 a1.set_ylim(vstar[1] - d0 - 0.5, vstar[1] + d0 + 0.5)
 a1.set_aspect("equal")

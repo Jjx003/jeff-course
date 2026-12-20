@@ -100,9 +100,9 @@ def fig_dimension():
     ax.text(1.6, 2e-5, "Monte Carlo\n(dashed: typical error;\ncircles: actual runs)",
             fontsize=7.6, color=lm.INK, va="top")
     lm.annotate(ax, "", xy=(40, 0.15), xytext=(6, 3e-5))
-    ax.text(1.3e6, 2.7e-3, "$d=10$", color=lm.CORAL, fontsize=7.6, va="center", clip_on=False)
-    ax.text(1.3e6, 7.2e-4, "$d=3$", color=lm.PURPLE, fontsize=7.6, va="center", clip_on=False)
-    ax.text(1.3e6, 3.2e-4, "$d=1$", color=lm.BLUE, fontsize=7.6, va="center", clip_on=False)
+    ax.text(1.3e6, 3.4e-3, "$d=10$", color=lm.CORAL, fontsize=7.6, va="center", clip_on=False)
+    ax.text(1.3e6, 1.15e-3, "$d=3$", color=lm.PURPLE, fontsize=7.6, va="center", clip_on=False)
+    ax.text(1.3e6, 2.9e-4, "$d=1$", color=lm.BLUE, fontsize=7.6, va="center", clip_on=False)
     fig.tight_layout()
     lm.save(fig, __file__, "ch08_dimension")
 

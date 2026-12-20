@@ -25,24 +25,26 @@ ax = axs[0]
 ax.plot(x, pw, color=A, lw=1.8)
 ax.plot(x, ex, color=lm.GOLD, lw=1.8)
 ax.text(30, 0.24, "power law $x^{-1/2}$", color=A, fontsize=7.5)
-ax.text(5.5, 0.55, "exponential\n$e^{-(x-1)/2}$", color=lm.WARN, fontsize=7.5)
+ax.text(8, 0.5, "exponential\n$e^{-(x-1)/2}$", color=lm.WARN, fontsize=7.5)
 ax.set_xlim(0, 64); ax.set_ylim(0, 1.05)
 ax.set_xlabel("$x$", labelpad=1); ax.set_ylabel("$y$", labelpad=1)
 ax.set_title("(a) ordinary axes", fontsize=8.5, loc="left")
 
 ax = axs[1]
-xl = np.logspace(0, np.log10(64), 300)
+xl = np.logspace(0, np.log10(256), 400)
 ax.loglog(xl, xl ** -al, color=A, lw=1.8)
 ax.loglog(xl, np.exp(-(xl - 1) / 2), color=lm.GOLD, lw=1.8)
 # doubling staircase
-for k in range(0, 6):
+for k in range(0, 8):
     x0, x1 = 2 ** k, 2 ** (k + 1)
     ax.plot([x0, x1, x1], [x0 ** -al, x0 ** -al, x1 ** -al], color=lm.CORAL, lw=0.9)
-lm.annotate(ax, "each doubling of $x$:\n$y$ shrinks by $2^{-1/2}\\approx 0.71$",
-            xy=(16, 16 ** -al * 1.05), xytext=(1.12, 0.0075), color=lm.CORAL)
+ax.annotate("each doubling of $x$:\n$y$ shrinks by\n$2^{-1/2}\\approx 0.71$",
+            xy=(48, 32 ** -al), xytext=(19, 0.0068), fontsize=7.3, color=lm.CORAL,
+            arrowprops=dict(arrowstyle="-|>", color=lm.CORAL, lw=0.8, shrinkA=2,
+                            shrinkB=3, connectionstyle="arc3,rad=0.15"))
 ax.set_ylim(5e-3, 1.6)
 ax.set_xlabel("$x$ (log scale)", labelpad=1); ax.set_ylabel("$y$ (log scale)", labelpad=1)
-ax.text(1.12, 0.075, "exponential\nplunges", color=lm.WARN, fontsize=7.5)
+ax.text(1.1, 0.0068, "exponential\nplunges", color=lm.WARN, fontsize=7.5)
 ax.set_title("(b) log--log axes", fontsize=8.5, loc="left")
 
 ax = axs[2]

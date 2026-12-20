@@ -25,11 +25,11 @@ def fig_dice():
                 fontsize=7, color="#555555")
     ax.set_xticks(s)
     ax.set_yticks([0, 2/36, 4/36, 6/36])
-    ax.set_yticklabels(["0", r"$\frac{2}{36}$", r"$\frac{4}{36}$", r"$\frac{6}{36}$"])
+    ax.set_yticklabels(["0", "2/36", "4/36", "6/36"])
     ax.set_xlabel("sum $s$")
     ax.set_ylabel(r"$p(s)=P(S=s)$")
     ax.set_ylim(0, 0.2)
-    ax.text(12.6, 0.19, r"bar labels: ways out of 36", fontsize=7, color="#555555", ha="right", va="top")
+    ax.text(1.4, 0.195, r"bar labels: ways out of 36", fontsize=7, color="#555555", ha="left", va="top")
     ax.set_title("(a) probability mass function", loc="left", fontsize=8.5)
 
     ax = axes[1]
@@ -49,9 +49,9 @@ def fig_dice():
     ax.set_xlabel("$s$")
     ax.set_ylabel(r"$F(s)=P(S\leq s)$")
     # highlight F(4) = 6/36
-    lm.annotate(ax, r"$F(4)=\frac{6}{36}$: jump sizes" "\n" r"$\frac{1}{36}+\frac{2}{36}+\frac{3}{36}$",
-                xy=(4.15, 6/36), xytext=(7.6, 0.08), color=lm.CORAL)
-    lm.annotate(ax, "jump at 7\nhas height $\\frac{6}{36}$", xy=(7, 0.5), xytext=(8.3, 0.36), color=lm.CORAL)
+    lm.annotate(ax, r"$F(4)=6/36$: jump sizes" "\n" r"$1/36+2/36+3/36$",
+                xy=(4.15, 6/36), xytext=(6.9, 0.08), color=lm.CORAL)
+    lm.annotate(ax, "jump at 7\nhas height $6/36$", xy=(7, 0.5), xytext=(8.3, 0.36), color=lm.CORAL)
     ax.set_title("(b) cumulative distribution function", loc="left", fontsize=8.5)
     fig.tight_layout(w_pad=2.0)
     lm.save(fig, __file__, "ch02_dice")

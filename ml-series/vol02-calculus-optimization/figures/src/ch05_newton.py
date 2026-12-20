@@ -77,7 +77,7 @@ start(ax, p0)
 ax.plot([0], [0], "x", color=lm.INK, ms=4, mew=1.0)
 for yy in (-1, 1):
     star(ax, (0, yy), s=30)
-ax.text(1.05, -0.32, "Newton", color=lm.WARN, fontsize=7)
+ax.text(1.42, -0.42, "Newton", color=lm.WARN, fontsize=7, ha="right")
 ax.text(0.25, 1.22, "GD", color=C_GD, fontsize=7)
 ax.set_xlim(-1.5, 1.5); ax.set_ylim(-1.5, 1.5); ax.set_aspect("equal")
 ax.set_xticks([]); ax.set_yticks([]); frame(ax)
@@ -114,11 +114,12 @@ for i, names in enumerate([("GD", "Newton"), ("heavy ball", "Nesterov")]):
     for nm in names:
         col, P = runs[nm]
         if nm == "Newton":
-            ax.plot(P[:, 0], P[:, 1], "o-", color=col, ms=3.2, lw=1.0, mec=lm.INK, mew=0.5, zorder=5)
+            ax.plot(P[:, 0], P[:, 1], "--", color=lm.INK, lw=0.7, zorder=7)
+            ax.plot(P[:, 0], P[:, 1], "o", color=col, ms=3.4, mec=lm.INK, mew=0.6, zorder=8)
         else:
             ax.plot(P[:, 0], P[:, 1], "-", color=col, lw=1.5 if nm == "GD" else 1.1, zorder=6)
             if nm == "GD":
-                ax.plot([P[-1, 0]], [P[-1, 1]], "o", ms=3.5, color=col, zorder=7)
+                ax.plot([P[-1, 0]], [P[-1, 1]], "o", ms=4.2, color=col, mec="white", mew=0.6, zorder=9)
     start(ax, x0); star(ax, (1, 1))
     ax.set_xlim(-1.6, 1.6); ax.set_ylim(-0.6, 1.8)
     ax.set_xticks([-1, 0, 1]); ax.set_yticks([0, 1])
@@ -128,7 +129,7 @@ for i, names in enumerate([("GD", "Newton"), ("heavy ball", "Nesterov")]):
     frame(ax)
     fig.text(0.0 + i*0.31, 0.99, ["(a) GD and Newton", "(b) heavy ball and Nesterov"][i], fontsize=8.5, va="top")
     if i == 0:
-        lm.annotate(ax, "GD after\n2000 steps", xy=tuple(runs["GD"][1][-1]), xytext=(0.9, -0.5), color=C_GD)
+        lm.annotate(ax, "GD after 2000 steps", xy=tuple(runs["GD"][1][-1]), xytext=(-0.62, -0.45), color=C_GD, zorder=9)
         ax.text(-0.25, 1.35, "Newton:\n21 steps", color=lm.WARN, fontsize=7, ha="center")
 ax = fig.add_axes([0.70, 0.15, 0.29, 0.74])
 for nm, (col, P) in runs.items():

@@ -84,7 +84,7 @@ def fig_regression():
         ellipse(ax, (m, m), S, k, ec=A, lw=1.0, alpha=al, zorder=2)
     xs = np.linspace(150, 197, 10)
     ax.plot(xs, xs, color="#999999", lw=0.9, ls=(0, (4, 2)), zorder=2)
-    ax.text(199.0, 196.0, "$y=x$", color="#777777", fontsize=8, ha="right")
+    ax.text(198.0, 197.5, "$y=x$", color="#777777", fontsize=8, ha="left", va="center")
     ax.plot(xs, m + rho * (xs - m), color=A, lw=1.6, zorder=3)
     ax.text(197.3, 187.5, "$\\mathbb{E}[Y\\,|\\,X=x]$\nslope $\\rho=0.5$", color=A, fontsize=8, ha="left", va="center")
     cs = s * np.sqrt(1 - rho ** 2)
@@ -99,7 +99,7 @@ def fig_regression():
         ax.scatter([x0], [cmean], color=lm.CORAL, s=16, zorder=6, ec="white", lw=0.5)
     lm.annotate(ax, "fathers at 189 cm:\nsons average 182 cm", xy=(189.3, 181.6), xytext=(185.5, 156), color=lm.CORAL,
                 bbox=dict(fc="white", ec="none", alpha=0.85, pad=0.4), zorder=10)
-    lm.annotate(ax, "fathers at 161 cm:\nsons average 168 cm", xy=(160.6, 168.6), xytext=(150.8, 183.5), color=lm.CORAL,
+    lm.annotate(ax, "fathers at 161 cm:\nsons average 168 cm", xy=(160.6, 168.6), xytext=(150.8, 192.5), color=lm.CORAL,
                 bbox=dict(fc="white", ec="none", alpha=0.85, pad=0.4), zorder=10)
     ax.set_xlim(150, 208); ax.set_ylim(148, 202)
     ax.set_aspect("equal")

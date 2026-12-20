@@ -24,28 +24,36 @@ llama = [("CommonCrawl", 67.0, 1.10, "web"), ("C4", 15.0, 1.06, "web+"), ("GitHu
 col = {"web": "#CFC6DA", "web+": "#9C88B4", "books": lm.CORAL, "wiki": lm.GOLD,
        "code": lm.GREEN, "sci": lm.BLUE, "qa": lm.PURPLE}
 
-fig = plt.figure(figsize=(lm.WIDTHS["text"], 3.05))
-ax = fig.add_axes([0.0, 0.63, 1.0, 0.34])
-ax2 = fig.add_axes([0.36, 0.08, 0.62, 0.44])
+fig = plt.figure(figsize=(lm.WIDTHS["text"], 3.35))
+ax = fig.add_axes([0.0, 0.60, 1.0, 0.37])
+ax2 = fig.add_axes([0.36, 0.08, 0.62, 0.40])
 
 for yrow, (name, mix) in zip([1, 0], [("GPT-3 (2020)", gpt3), ("LLaMA (2023)", llama)]):
     x = 0
     for lab, w, ep, kind in mix:
         ax.barh(yrow, w, left=x, color=col[kind], height=0.56, edgecolor="white", lw=0.8)
         short = lab.split("\n")[0]
+        dark = kind in ("web+", "books", "code", "sci", "qa")
         if w >= 10:
             ax.text(x + w / 2, yrow, f"{short}  {w:g}%", ha="center", va="center", fontsize=7,
-                    color="white" if kind == "web+" else lm.INK)
+                    color="white" if dark else lm.INK)
+        elif w >= 3 and name.startswith("GPT"):
+            ax.text(x + w / 2, yrow, f"{w:g}", ha="center", va="center", fontsize=6.5,
+                    color="white" if dark else lm.INK)
         x += w
     ax.text(-1.5, yrow, name, ha="right", va="center", fontsize=8)
-# small segments labelled above/below
-ax.annotate("Books1 8%, Books2 8%, Wikipedia 3%", xy=(91, 1.3), xytext=(52, 1.55), fontsize=7,
-            color=lm.INK, arrowprops=dict(arrowstyle="-", lw=0.6, color="#777777"))
-ax.annotate("GitHub, Wikipedia, Books 4.5% each; ArXiv 2.5%; StackExchange 2%", xy=(91, -0.3),
-            xytext=(10, -0.62), fontsize=7, color=lm.INK,
-            arrowprops=dict(arrowstyle="-", lw=0.6, color="#777777"))
+ax.text(101, -0.42, "small LLaMA slices: GitHub, Wikipedia, Books 4.5% each; ArXiv 2.5%; StackExchange 2%",
+        fontsize=6.6, color="#555555", ha="right", va="top")
+# colour key
+key = [("web", "filtered web"), ("web+", "curated web"), ("books", "books"), ("wiki", "Wikipedia"),
+       ("code", "code"), ("sci", "papers"), ("qa", "Q&A")]
+kx = -24
+for kind, lab in key:
+    ax.add_patch(plt.Rectangle((kx, -1.12), 2.6, 0.26, color=col[kind], clip_on=False))
+    ax.text(kx + 3.4, -0.99, lab, fontsize=6.8, va="center")
+    kx += 3.4 + 1.3 * len(lab) + 4.0
 ax.set_xlim(-24, 101.5)
-ax.set_ylim(-0.85, 1.75)
+ax.set_ylim(-1.2, 1.75)
 ax.axis("off")
 ax.text(-24, 1.75, "(a) share of training tokens", fontsize=8.5, va="top")
 
@@ -71,5 +79,5 @@ ax2.spines["left"].set_visible(False)
 ax2.set_xlabel("epochs (passes over the source)")
 ax2.plot([2.55], [2.4], "s", color=lm.GRAY, ms=4.2); ax2.text(2.65, 2.4, "GPT-3", fontsize=7, va="center")
 ax2.plot([2.55], [1.5], "o", color=A, ms=4.5); ax2.text(2.65, 1.5, "LLaMA", fontsize=7, va="center")
-fig.text(0.0, 0.535, "(b) how often each source is repeated", fontsize=8.5, va="bottom")
+fig.text(0.0, 0.50, "(b) how often each source is repeated", fontsize=8.5, va="bottom")
 lm.save(fig, __file__, "ch02_mixtures")

@@ -1,0 +1,1336 @@
+% ============================================================
+% Volume 7, Chapter 8 — Three Families: Encoders, Decoders, and Both
+% Figures: figures/src/ch08_lessons.py (three ways to make a lesson from raw
+%          text: next word, masked words, dropped spans),
+%          figures/src/ch08_pretrain.py (toy pretrain-then-fine-tune
+%          experiment on synthetic reviews: accuracy vs number of labels),
+%          figures/src/ch08_blank.py (fill-the-blank vs next-character on
+%          Newton's Opticks, counting models),
+%          figures/src/ch08_masks.py (bidirectional, causal and prefix
+%          attention patterns),
+%          figures/src/ch08_timeline.py (the families 2017-2023, published
+%          parameter counts),
+%          figures/src/ch08_cache.py (why causal models can cache; the cost
+%          of generating n tokens).
+%          Five TikZ diagrams inline (the three families, the leak, BERT's
+%          input, fine-tuning heads, text-to-text).
+% ============================================================
+\epigraph{BERT is conceptually simple and empirically powerful.}{Jacob Devlin and colleagues, \emph{BERT}, 2018}
+\chapter{Three Families: Encoders, Decoders, and Both}\label{ch:08}
+
+\begin{bridge}
+Chapter~\ref{ch:07} opened up the Transformer and named every part: position
+vectors, the causal mask, the residual stream, layer norms, the feed-forward
+memory and the cost of it all. This chapter is about what people did with it. The
+same block, wired with or without a mask and trained on different games played
+with raw text, became three families of models: encoders like BERT, decoders like
+GPT, and encoder--decoders like T5. We'll meet each family, learn the recipe they
+share, \emph{pretrain on raw text, then fine-tune on a task}, and ask why the
+simplest of the three ended up writing almost everything.
+\end{bridge}
+
+Here are three little games. Try each one before reading on.
+\begin{center}
+\begin{tabular}{@{}l@{\quad}l@{}}
+\emph{Fill in the blank:} & the dog \rule{1.2em}{0.4pt} the man, and the man ran away.\\[2pt]
+\emph{Carry on writing:} & the dog bites the \rule{1.2em}{0.4pt}\\[2pt]
+\emph{Rewrite:} & translate English to German: \emph{The dog is tired.}
+\end{tabular}
+\end{center}
+You probably wrote \emph{bit} or \emph{bites}, then \emph{man} (or \emph{postman}),
+then \emph{Der Hund ist müde}, if you know some German. Notice how differently you
+played them. For the blank you looked both ways: \emph{the man ran away} on the
+right told you that the dog had done something alarming. For the second game there
+was no right-hand side to look at; you could only use what came before. For the
+third you read a whole sentence first and then wrote a different one.
+
+In 2018 and 2019, three research groups each took the Transformer of
+Chapters~\ref{ch:06} and~\ref{ch:07} and taught it one of these games, using
+nothing but enormous amounts of ordinary text. OpenAI's GPT learned to carry on
+writing. Google's BERT learned to fill in blanks. Google's T5 learned to rewrite
+one piece of text as another. Figure~\ref{fig:ch08-families} shows the three
+machines side by side. They are built from identical blocks; what differs is which
+tokens each position is allowed to look at, and what the model is asked to predict.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  tok/.style={draw=black!25, fill=white, rounded corners=2pt, font=\scriptsize\sffamily,
+    minimum height=4.6mm, minimum width=7mm, inner sep=1.2pt},
+  msk/.style={tok, draw=accent, fill=accent!85, text=white},
+  sen/.style={tok, draw=lmpurple, fill=lmpurple, text=white},
+  outp/.style={tok, draw=#1, fill=#1!10, text=#1!70!black},
+  stack/.style={draw=#1, fill=#1!8, rounded corners=3pt, font=\footnotesize\sffamily,
+    minimum height=10mm, align=center},
+  up/.style={-{Stealth[length=1.3mm]}, black!40},
+  ttl/.style={font=\small\bfseries, anchor=west},
+  note/.style={font=\scriptsize\itshape, text=black!60, align=center}]
+  % ---------------- (a) encoder
+  \node[ttl] at (-0.45,3.35) {(a) encoder: BERT};
+  \foreach \w/\x [count=\i] in {the/0, dog/0.85, MASK/1.85, the/2.85, man/3.7} {
+    \ifnum\i=3 \node[msk] (a\i) at (\x,0) {[MASK]};
+    \else \node[tok] (a\i) at (\x,0) {\w}; \fi
+    \draw[up] (a\i.north) -- (\x,0.6);
+  }
+  \node[stack=lmblue, minimum width=4.55cm] (A) at (1.85,1.15) {Transformer blocks\\[-1pt]{\scriptsize no mask: every token sees every token}};
+  \node[outp=accent] (ao) at (1.85,2.35) {bites};
+  \draw[up] (1.85,1.65) -- (ao.south);
+  \node[note] at (1.85,2.9) {predict only the hidden words};
+  % ---------------- (b) decoder
+  \begin{scope}[xshift=5.35cm]
+  \node[ttl] at (-0.45,3.35) {(b) decoder: GPT};
+  \foreach \w/\o [count=\i] in {the/dog, dog/bites, bites/the, the/man} {
+    \pgfmathsetmacro{\x}{0.9*(\i-1)}
+    \node[tok] (b\i) at (\x,0) {\w};
+    \draw[up] (b\i.north) -- (\x,0.6);
+    \node[outp=accent] (bo\i) at (\x,2.35) {\o};
+    \draw[up] (\x,1.65) -- (bo\i.south);
+  }
+  \node[stack=accent, minimum width=3.6cm] (B) at (1.35,1.15) {Transformer blocks\\[-1pt]{\scriptsize causal mask: see only the left}};
+  \node[note] at (1.35,2.9) {predict every next word};
+  \end{scope}
+  % ---------------- (c) encoder-decoder
+  \begin{scope}[xshift=9.65cm]
+  \node[ttl] at (-0.45,3.35) {(c) encoder--decoder: T5};
+  \foreach \w/\x [count=\i] in {the/0, dog/0.8, X/1.6, man/2.4} {
+    \ifnum\i=3 \node[sen] (c\i) at (\x,0) {$\langle$X$\rangle$};
+    \else \node[tok] (c\i) at (\x,0) {\w}; \fi
+    \draw[up] (c\i.north) -- (\x,0.6);
+  }
+  \node[stack=lmpurple, minimum width=3.15cm] (C1) at (1.2,1.15) {encoder\\[-1pt]{\scriptsize no mask}};
+  \node[stack=lmpurple, minimum width=3.0cm] (C2) at (5.4,1.15) {decoder\\[-1pt]{\scriptsize causal mask}};
+  \draw[-{Stealth[length=1.8mm]}, very thick, lmpurple] (C1.east) -- (C2.west);
+  \node[font=\scriptsize\sffamily, text=lmpurple!80!black, align=center] at (3.3,1.75) {cross-attention};
+  \foreach \o/\x [count=\i] in {X/4.275, bites/5.025, the/5.775, Y/6.525} {
+    \ifnum\i=1 \node[sen] (co\i) at (\x,2.35) {$\langle$X$\rangle$};
+    \else\ifnum\i=4 \node[sen] (co\i) at (\x,2.35) {$\langle$Y$\rangle$};
+    \else \node[outp=accent, minimum width=5.5mm] (co\i) at (\x,2.35) {\o}; \fi\fi
+    \draw[up] (\x,1.65) -- (co\i.south);
+  }
+  \node[note] at (5.4,2.9) {write out what was removed};
+  \node[note] at (5.4,0.05) {(reads its own\\earlier outputs)};
+  \end{scope}
+\end{tikzpicture}
+\caption{The three families, each shown at the moment of training. (a) An
+\emph{encoder} sees the whole corrupted sentence at once and predicts the hidden
+word. (b) A \emph{decoder} sees only the words to the left of each position and
+predicts the next word at every position simultaneously. (c) An
+\emph{encoder--decoder} reads a corrupted sentence with an unmasked encoder and
+writes out the missing pieces with a causal decoder that consults the encoder
+through cross-attention. Inside the shaded boxes, all three use the same
+Transformer block.}
+\label{fig:ch08-families}
+\end{widefigure}
+
+These three families shaped the next several years of the field. The encoders made
+search engines and text classifiers smarter. The encoder--decoders became the workhorses
+of translation and summarisation. And the decoder, the plain left-to-right language
+model that looked like the least ambitious of the three, grew into GPT-3 and then
+ChatGPT. By the end of this chapter you will understand each family well enough to
+build it, and you will be able to explain why it was the decoder that took over.
+
+% ------------------------------------------------------------
+\section{Pretrain, then fine-tune}\label{sec:ch08-pretrain}
+
+Before we meet the families, we need the idea they share. It solves a problem that
+anyone who has built a classifier knows well: \emph{labels are expensive}. To teach
+a network to spot sarcastic tweets, or to tell whether two questions on a help forum
+ask the same thing, someone has to label thousands of examples by hand. Raw text,
+by contrast, is practically free. There are billions of sentences on the web, in
+books and in Wikipedia, and none of them needs a human to annotate it.
+
+\subsection{Text is its own teacher}
+
+The trick is to invent a task whose labels come from the text itself. Hide part of
+a sentence and ask the model to guess it; the hidden part is the label. You've
+already met one such task. A language model (Chapter~\ref{ch:02}) predicts each
+word from the ones before it, and every word of every sentence is a free training
+example. Learning of this kind, where the supervision is manufactured from unlabelled
+data, is called \emph{self-supervised learning}.\sidenote{Some authors call it
+\emph{unsupervised pretraining}, which was the usual name in 2018. ``Self-supervised''
+is more precise: there \emph{is} a supervised loss; we just didn't pay anyone to
+make its labels.}
+
+Figure~\ref{fig:ch08-lessons} shows the three games of our opening turned into
+three ways of making lessons from one sentence of Newton's \emph{Opticks}, the
+book we used in Chapters~\ref{ch:02} and~\ref{ch:03}. A GPT-style model treats every
+word as the answer to the question ``what comes next?''. A BERT-style model hides a
+few words and asks for them back. A T5-style model cuts out whole spans and asks for
+them to be written out in order. We'll take each in turn in the sections that
+follow; for now, notice that none of the three needs a single human label.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_lessons.pdf}
+\caption{Three ways to turn raw text into training examples, applied to the first
+sentence of Newton's \emph{Opticks}. Targets are shown in red outline. (a) Next-word
+prediction: every word is a target. (b) Masked language modelling: a random 15\% of
+positions (here 3 of 18) are chosen and predicted; most chosen words become
+[MASK], some are swapped for a random word, and some are left as they are. (We
+drew corruptions with a seeded random generator and show the first draw that
+contained all three cases.) (c) Span corruption: whole spans are replaced by
+sentinel tokens $\langle$X$\rangle$, $\langle$Y$\rangle$, and the target lists the
+missing spans after their sentinels.}
+\label{fig:ch08-lessons}
+\end{widefigure}
+
+\subsection{The recipe}
+
+A model trained on one of these games is not yet useful for anything in particular.
+Nobody wants a machine that fills in blanks in Newton. The payoff comes in a second
+stage, when the same network, with its hard-won weights, is trained briefly on the
+task we actually care about.
+
+\begin{definition}{Pretraining and fine-tuning}{ch08-recipe}
+Let $\mathcal{U}$ be a large unlabelled corpus and
+$\mathcal{D} = \{(\vect{x}_i, y_i)\}_{i=1}^{N}$ a small labelled dataset for a
+task, where each $\vect{x}_i$ is a piece of text and $y_i$ its label. A network with
+parameters $\bm{\theta}$ is trained in two stages.
+\begin{enumerate}
+  \item \emph{Pretraining.} Minimise a self-supervised loss on the corpus,
+    \[
+      \hat{\bm{\theta}} = \argmin_{\bm{\theta}}\ \mathcal{L}_{\mathrm{pre}}(\bm{\theta};\,\mathcal{U}).
+    \]
+  \item \emph{Fine-tuning.} Add a small, randomly initialised \emph{head} with
+    parameters $\bm{\phi}$ that maps the network's output vectors to a prediction of
+    $y$. Starting from $\bm{\theta} = \hat{\bm{\theta}}$, minimise the task loss
+    \begin{equation}\label{eq:ch08-finetune}
+      \mathcal{L}_{\mathrm{task}}(\bm{\theta},\bm{\phi}) =
+      -\frac{1}{N}\sum_{i=1}^{N}\log p_{\bm{\theta},\bm{\phi}}(y_i\given\vect{x}_i)
+    \end{equation}
+    over \emph{both} $\bm{\theta}$ and $\bm{\phi}$, with a small learning rate and for
+    only a few passes over $\mathcal{D}$.
+\end{enumerate}
+\end{definition}
+
+The words ``small'' and ``few'' are doing real work. Pretraining might take weeks on
+a cluster of accelerators; fine-tuning typically takes minutes to hours on one.
+Because the starting point $\hat{\bm{\theta}}$ is already good, a small learning
+rate is enough to adapt it, and a large one would wipe out what pretraining built.
+An older and cheaper variant, called \emph{feature extraction}, freezes
+$\bm{\theta}$ entirely and trains only the head on the network's output vectors.
+That is how Chapter~\ref{ch:04}'s ELMo vectors were used.
+
+You have seen this pattern before, in images. A network pretrained to classify
+ImageNet photos learns edge detectors, texture detectors and object-part detectors,
+and fine-tuning it on a few hundred X-rays works far better than training from
+scratch (\seevol{6}{Chapter 7}). What was new in 2018 was that the pretraining task
+for text needed no labels at all, so the ``ImageNet'' of language could be as big as
+the written record.
+
+\begin{whybox}{Why should filling in blanks teach a model anything useful for spotting sentiment or answering questions?}
+Because doing the game well \emph{requires} the skills those tasks need. Consider the
+blank in \emph{The film was two hours of clichés and wooden acting. Overall, it was
+\rule{1.2em}{0.4pt}.} To give \emph{terrible} a higher probability than
+\emph{wonderful}, a model must work out that the review is negative, which is the
+sentiment task. To fill \emph{The Eiffel Tower is in the city of
+\rule{1.2em}{0.4pt}} it must have stored a fact. To fill \emph{The trophy didn't fit
+in the suitcase because it was too \rule{1.2em}{0.4pt}} it must reason about which
+object \emph{it} refers to. Billions of blanks, drawn from every kind of text, add up
+to a curriculum in grammar, word meaning, facts and a little reasoning, all of it
+needed to push the pretraining loss down.
+
+There is also a simpler, statistical reason, which the toy experiment of
+Figure~\ref{fig:ch08-pretrain} isolates. Words that can fill the same blanks get
+similar internal representations (this is Firth's distributional idea from
+Chapter~\ref{ch:01}). So if a few labelled examples teach the head that a review
+containing \emph{superb} is positive, the lesson transfers automatically to reviews
+containing \emph{excellent} or \emph{marvellous}, words the labelled set may never
+have contained. Pretraining tells the model which words behave alike; the labels only
+have to say which way each group points.
+\end{whybox}
+
+Figure~\ref{fig:ch08-pretrain} runs the recipe in miniature, small enough to see
+every moving part. The ``text'' is a synthetic collection of short reviews written
+with a made-up vocabulary of 300 words, in which 30 words lean positive and 30 lean
+negative but most words are about the topic of the review. Pretraining uses 20,000
+reviews \emph{without} their labels and builds 16-dimensional word vectors exactly
+as Chapter~\ref{ch:01} did, from co-occurrence counts, PPMI and the SVD. Then a
+logistic-regression head is trained on $N$ labelled reviews, using the average word
+vector of each review as its input. The comparison is the same head trained on raw
+word counts, with no pretraining. With 32 labels the pretrained model is right about
+90\% of the time; the model trained from scratch needs about four times as many
+labels to match it.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_pretrain.pdf}
+\caption{Pretraining makes labels go further: a toy experiment on synthetic
+reviews (not real data). Both classifiers are logistic regressions trained on the
+same $N$ labelled reviews; the pretrained one reads the average of word vectors
+learned beforehand from 20,000 \emph{unlabelled} reviews. Curves are means over 40
+random labelled sets; bands span the 10th to 90th percentiles. Notice that the gap
+is largest when labels are scarce and closes as they become plentiful.}
+\label{fig:ch08-pretrain}
+\end{figure}
+
+Notice where the gap is. With a thousand labels, the model trained from scratch has
+seen most of the sentiment words often enough to learn them one by one, and the two
+curves nearly meet. With a dozen labels, it has seen only a handful of them, and it
+is close to guessing on any review that uses the others. Real tasks are usually in
+the scarce regime: a few thousand labelled examples at most, and a vocabulary of tens
+of thousands of words. That is where pretraining changed everything.
+
+\begin{history}{The year of pretraining (2018)}
+The idea of pretraining a text model on unlabelled data and then fine-tuning it was
+in the air well before the Transformer. In 2015 Andrew Dai and Quoc Le pretrained
+LSTMs as language models and autoencoders, then fine-tuned them for text
+classification. But 2018 was the year it took over. In January, Jeremy Howard and
+Sebastian Ruder's ULMFiT fine-tuned a pretrained LSTM language model, with careful
+tricks such as unfreezing one layer at a time, and set new records on six text
+classification benchmarks. In February came ELMo (Chapter~\ref{ch:04}). In June,
+Alec Radford, Karthik Narasimhan, Tim Salimans and Ilya Sutskever at OpenAI released
+GPT, a Transformer decoder pretrained on about seven thousand unpublished books. In
+October, Google's BERT went further still. That summer Ruder wrote a widely read
+essay with the title ``NLP's ImageNet moment has arrived'', and it had: within two
+years, starting from a pretrained model became the default for nearly every task in
+natural language processing.
+\end{history}
+
+Pretraining, then, is a way of buying knowledge with computation instead of with
+labels. The three families differ in which game they play during pretraining, and
+that choice turns out to decide what each family is good at. We begin with the
+family that made the biggest splash in 2018.
+
+% ------------------------------------------------------------
+\section{Encoders: BERT and the masked language model}\label{sec:ch08-bert}
+
+Most language tasks that companies cared about in 2018 were tasks of
+\emph{understanding}, not writing: is this email spam, is this review positive,
+which passage answers this question, which words in this sentence are names of
+people. In every one of them the whole text is available before the model has to
+answer. A model reading a sentence to classify it has no reason to read only from
+left to right. Chapter~\ref{ch:06}'s pronoun \emph{it}, whose meaning was settled by
+\emph{tired} or \emph{wide} three words \emph{later}, shows what a one-sided reader
+throws away.
+
+How much does the right-hand side help? Figure~\ref{fig:ch08-blank} measures it on
+Newton's \emph{Opticks}, using the simplest possible models: Chapter~\ref{ch:02}'s
+smoothed counting models, at the level of characters, as in Chapter~\ref{ch:03}. One
+model predicts each character from the $k$ characters before it. The other predicts
+it from the same number of characters split between the two sides, about half
+before and half after: it fills a one-character blank. Both use identical smoothing
+and identical training text. With six characters of context, the one-sided model
+pays $1.60$ bits per character on held-out text; the two-sided model pays $0.46$.
+Panel (b) shows why: once the letters on both sides are known, most letters are
+nearly certain. The few expensive ones sit in short words such as \emph{is} and
+\emph{be}, where the surrounding letters would fit many different words.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_blank.pdf}
+\caption{Filling a blank is much easier than predicting what comes next. Counting
+models on the 27-symbol \emph{Opticks} text (letters and space), with
+Chapter~\ref{ch:03}'s smoothing and held-out set. (a) Cross-entropy against the total
+number of context characters $k$: \emph{left only} uses the $k$ characters before
+the target; \emph{both sides} uses about $k/2$ before and $k/2$ after. The left-only
+curve turns up beyond $k=5$ because a counting model runs out of data for long
+contexts; the gap between the curves is the point. (b) The cost of each character
+along one held-out phrase, for the two $k=6$ models (left-only in orange,
+both-sides in dark red). Dashed lines mark the averages over the phrase.}
+\label{fig:ch08-blank}
+\end{widefigure}
+
+So for understanding, we want every position to see both sides. A Transformer
+\emph{encoder} does that already: it is just the stack of blocks with no causal mask,
+as in the encoder half of Chapter~\ref{ch:06}'s translation model. The question is
+how to pretrain it. The obvious idea, predicting every word from all of the others,
+turns out not to work, and the reason is worth understanding.
+
+\begin{whybox}{Why can't we simply train an unmasked Transformer to predict every word from all the other words?}
+Let's try, and see what goes wrong. Feed in a sentence and ask the top vector at each
+position $t$ to predict the word $x_t$ at that same position. Without a mask,
+position $t$ can attend to its own input, so the network copies $x_t$ from input to
+output and learns nothing. Fine, you might say: forbid each position from attending
+to itself, and cut its residual path too. But the word still gets back, in two
+steps, as Figure~\ref{fig:ch08-leak} shows. In the first layer, position 3 attends
+to position 2 and picks up $x_2$, which it is perfectly entitled to see. In the
+second layer, position 2 attends to position 3 and reads $x_2$ back out of it. In
+any network of two or more unmasked layers, every word reaches every position,
+including its own. Devlin and colleagues put it this way: bidirectional
+conditioning would allow each word to ``indirectly see itself''.
+
+A left-to-right model has no such problem. With a causal mask, position $t$ predicts
+$x_{t+1}$ from positions $1,\dots,t$, and information only flows rightwards, so
+$x_{t+1}$ can never reach it, however many layers there are (Exercise~\ref{exr:ch08-causal}
+asks you to prove this). The way out for a two-sided model is to stop asking it to
+predict \emph{every} word in one pass. Remove a few words from the input entirely,
+replacing them with a placeholder, and predict only those. A removed word is not in
+the input anywhere, so it cannot leak.
+\end{whybox}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.55cm, y=1.1cm,
+  inp/.style={draw=black!25, fill=white, rounded corners=2pt, font=\small,
+    minimum width=8mm, minimum height=5.5mm},
+  hid/.style={circle, draw=accent!70, fill=accent!8, minimum size=6mm, inner sep=0pt},
+  e/.style={black!15},
+  leak/.style={-{Stealth[length=2.2mm]}, very thick, lmcoral},
+  lab/.style={font=\footnotesize\itshape, text=black!55, anchor=east}]
+  \foreach \i in {1,...,4} {
+    \node[inp] (x\i) at (\i,0) {$x_{\i}$};
+    \node[hid] (a\i) at (\i,1.35) {};
+    \node[hid] (b\i) at (\i,2.7) {};
+  }
+  \foreach \i in {1,...,4} {
+    \foreach \j in {1,...,4} {
+      \ifnum\i=\j\else
+        \draw[e] (x\j.north) -- (a\i.south);
+        \draw[e] (a\j.north) -- (b\i.south);
+      \fi
+    }
+  }
+  \draw[leak] (x2.north) -- (a3.south);
+  \draw[leak] (a3.north) -- (b2.south);
+  \draw[-{Stealth[length=2mm]}, thick, black!60] (b2.north) -- ++(0,0.5)
+    node[above, font=\small] {predict $x_2$};
+  \draw[black!40, thick, dashed] (x2.north) -- (a2.south);
+  \node[text=lmcoral!90!black, font=\bfseries] at ($(x2.north)!0.5!(a2.south)$) {$\times$};
+  \node[lab] at (0.55,0) {input};
+  \node[lab] at (0.55,1.35) {layer 1};
+  \node[lab] at (0.55,2.7) {layer 2};
+  \node[font=\footnotesize, text=lmcoral!85!black, align=left, anchor=west] at (4.35,2.0)
+    {$x_2$ gets back to\\its own position\\in two steps};
+\end{tikzpicture}
+\caption{Why a deep two-sided model can't be trained to predict every word at once.
+Even if each position is forbidden to read its own input (dashed, crossed out) and
+attends only to the other positions (grey lines), the word $x_2$ travels to
+position 3 in layer 1 and back to position 2 in layer 2 (orange path). The
+prediction of $x_2$ would be a copy.}
+\label{fig:ch08-leak}
+\end{figure}
+
+\subsection{Masked language modelling}
+
+That is the idea behind BERT, which stands for Bidirectional Encoder Representations
+from Transformers. Its authors borrowed the game from an old test of reading
+comprehension, the \emph{cloze} task, in which a reader fills in words deleted from
+a passage. Throughout this section a sequence of $n$ token ids is written
+$x_{1:n} = (x_1,\dots,x_n)$, as in Chapter~\ref{ch:07}.
+
+\begin{definition}{Masked language modelling (MLM)}{ch08-mlm}
+Given a training sequence $x_{1:n}$, choose a random set $\mathcal{M}\subset\{1,\dots,n\}$
+of positions with $\abs{\mathcal{M}}\approx 0.15\,n$. Build a corrupted sequence
+$\tilde{x}_{1:n}$: for each $t\in\mathcal{M}$, independently, set $\tilde{x}_t$ to the
+special token \texttt{[MASK]} with probability $0.8$, to a token drawn uniformly from
+the vocabulary with probability $0.1$, and leave $\tilde{x}_t = x_t$ with probability
+$0.1$; for $t\notin\mathcal{M}$, $\tilde{x}_t = x_t$. Run an encoder (no causal mask)
+on $\tilde{x}_{1:n}$, giving a top-layer vector $\vect{h}_t\in\R^d$ at each position,
+and let $p_{\bm{\theta}}(\cdot\given\tilde{x}_{1:n}) = \softmax(\mat{W}_U\T\vect{h}_t)$ be
+the predicted distribution over the vocabulary at position $t$. The MLM loss is
+\begin{equation}\label{eq:ch08-mlm}
+  \mathcal{L}_{\mathrm{MLM}}(\bm{\theta}) = -\frac{1}{\abs{\mathcal{M}}}
+  \sum_{t\in\mathcal{M}}\log p_{\bm{\theta}}\big(x_t\given\tilde{x}_{1:n}\big),
+\end{equation}
+averaged over training sequences and random choices of $\mathcal{M}$.
+\end{definition}
+
+Two details of the definition deserve a moment. The sum runs only over the chosen
+positions $\mathcal{M}$: the other 85\% of the output vectors are computed (the
+encoder can't avoid computing them) but receive no loss. And the target is always the
+\emph{original} word $x_t$, whatever the input showed at that position. Panel (b) of
+Figure~\ref{fig:ch08-lessons} is one draw of this corruption: \emph{the} became
+\texttt{[MASK]}, \emph{properties} became \emph{antimony}, and \emph{by} was left alone,
+yet all three are targets.
+
+\begin{example}{An MLM loss by hand}{ch08-mlm}
+Take the corrupted sentence of Figure~\ref{fig:ch08-lessons}(b), with
+$\mathcal{M}$ the positions of \emph{the}, \emph{properties} and \emph{by}. Suppose the
+model, reading the corrupted input, gives the correct words probabilities
+\[
+  p(\textit{the}) = 0.6,\qquad p(\textit{properties}) = 0.2,\qquad p(\textit{by}) = 0.9 .
+\]
+The losses at the three positions are $-\ln 0.6 = 0.511$, $-\ln 0.2 = 1.609$ and
+$-\ln 0.9 = 0.105$ nats, so equation~\eqref{eq:ch08-mlm} gives
+$\mathcal{L}_{\mathrm{MLM}} = (0.511 + 1.609 + 0.105)/3 = 0.742$ nats. The 15 other
+positions contribute nothing. The hardest target is the word that was replaced by a
+\emph{wrong} word: the model first has to notice that \emph{antimony} doesn't belong,
+and then work out what does.
+\end{example}
+
+\begin{whybox}{Why the 80/10/10 rule? Why not always replace the chosen words with \texttt{[MASK]}?}
+Because of what happens after pretraining. The \texttt{[MASK]} token never appears in
+real text, so a fine-tuned model never sees it. If, during pretraining, the only
+positions that mattered were always marked with \texttt{[MASK]}, the model could learn a
+lazy habit: compute careful representations at \texttt{[MASK]} positions and treat
+every ordinary word superficially, since an ordinary word was never a target. At
+fine-tuning time every word is ordinary, and those superficial representations are
+all the head would get.
+
+The two 10\% cases break the habit. A chosen word replaced by a random word, or left
+unchanged, looks like any other word, so the model can never be sure which visible
+words it will be quizzed on. Exercise~\ref{exr:ch08-bayes} uses Bayes' rule to show that
+an unchanged-looking word is a target only about 1.7\% of the time, which is rare
+enough not to disrupt anything but common enough that the model has to keep an
+accurate representation of every word, in case it is asked. The random replacements
+add a second skill, spotting a word that doesn't fit. Devlin and colleagues reported
+that the mixture fine-tuned slightly better than always masking; the exact
+proportions are a sensible choice rather than a law.
+\end{whybox}
+
+In code, the corruption takes a dozen lines. The function below applies it to one
+sequence of token ids and returns the corrupted input together with a target array
+that holds the original id at each chosen position and $-1$, meaning ``no loss'',
+everywhere else.
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+MASK = 0                         # id of [MASK]
+
+def mlm_corrupt(x, V, rate=0.15):
+    """BERT-style corruption of a sequence of ids."""
+    n = len(x)
+    k = round(rate * n)
+    chosen = rng.choice(n, size=k, replace=False)
+    u = rng.random(k)            # one uniform each
+    x_in = x.copy()
+    x_in[chosen[u < 0.8]] = MASK          # 80%
+    rnd = chosen[(u >= 0.8) & (u < 0.9)]  # 10%
+    x_in[rnd] = rng.integers(1, V, size=len(rnd))
+    target = np.full(n, -1)      # -1: no loss here
+    target[chosen] = x[chosen]   # other 10%: kept
+    return x_in, target
+
+x = rng.integers(1, 30000, size=512)  # fake ids
+x_in, target = mlm_corrupt(x, 30000)
+print((target >= 0).sum(),       # predicted
+      (x_in == MASK).sum(),      # shown as [MASK]
+      ((x_in != x) & (x_in != MASK)).sum())  # random
+\end{lstlisting}
+It prints \texttt{77 61 8}: of 512 tokens, 77 are chosen, 61 of them are shown as
+\texttt{[MASK]} and 8 as random tokens, and the remaining 8 are left as they were.
+
+\subsection{Sentence pairs, and a special token}
+
+Many understanding tasks are about \emph{two} pieces of text: does this answer
+match this question, does this sentence follow from that one. BERT was built to read
+pairs from the start. Its input is the first text and the second text joined into one
+sequence, with two special tokens: \texttt{[SEP]} marks the end of each text, and
+\texttt{[CLS]} (for ``classification'') is placed at the very front. Each position's
+input vector is the sum of three learned embeddings, of the token, of its position
+(a learned table, as in Section~\ref{sec:ch07-position}), and of its \emph{segment}, A
+for the first text and B for the second (Figure~\ref{fig:ch08-bertinput}).
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1.42cm, y=1cm,
+  emb/.style={draw=#1, fill=#1!10, rounded corners=2pt, font=\scriptsize,
+    minimum width=12mm, minimum height=5.5mm, inner sep=1pt},
+  wd/.style={font=\footnotesize\sffamily},
+  lab/.style={font=\footnotesize\itshape, text=black!60, anchor=east},
+  pl/.style={font=\footnotesize, text=black!50}]
+  \foreach \w/\s [count=\i from 0] in {{[CLS]}/A, the/A, animal/A, was/A, tired/A,
+      {[SEP]}/A, it/B, slept/B, {[SEP]}/B} {
+    \node[wd] at (\i,3.0) {\w};
+    \node[emb=lmgold] at (\i,2.2) {$\mathbf{e}_{\text{\w}}$};
+    \node[pl] at (\i,1.72) {$+$};
+    \ifx\s A
+      \node[emb=lmblue] at (\i,1.25) {$\mathbf{s}_{A}$};
+    \else
+      \node[emb=lmgreen] at (\i,1.25) {$\mathbf{s}_{B}$};
+    \fi
+    \node[pl] at (\i,0.77) {$+$};
+    \node[emb=lmgray] at (\i,0.3) {$\mathbf{p}_{\i}$};
+  }
+  \node[lab] at (-0.55,3.0) {input};
+  \node[lab] at (-0.55,2.2) {token};
+  \node[lab] at (-0.55,1.25) {segment};
+  \node[lab] at (-0.55,0.3) {position};
+\end{tikzpicture}
+\caption{BERT's input for a pair of texts. Each position's vector is the sum of a
+token embedding (a row of $\mathbf{E}$), a segment embedding saying which text the
+token belongs to, and a learned position embedding. The \texttt{[CLS]} token at the
+front has no meaning of its own; after fine-tuning, its top-layer vector serves as a
+summary of the whole input.}
+\label{fig:ch08-bertinput}
+\end{widefigure}
+
+To teach the model to relate the two texts, BERT added a second pretraining game
+alongside masked language modelling, \emph{next sentence prediction}. Half the time
+segment B really is the sentence that followed A in the book; half the time it is a
+random sentence from elsewhere. A small classifier on the top vector of
+\texttt{[CLS]} guesses which. That gave the \texttt{[CLS]} vector a job during
+pretraining, as a summary of the pair, which is why it is the natural input for a
+classification head later.
+
+\subsection{Fine-tuning an encoder}
+
+Here is where the encoder's design pays off. After pretraining, every top-layer
+vector $\vect{h}_t$ is a \emph{contextual} representation of token $t$: a vector that
+depends on the whole input, so the \emph{bank} of a river and the \emph{bank} that
+holds money finally get different vectors, as Chapter~\ref{ch:01} wished. A new task
+needs only a small head on top of these vectors, and Figure~\ref{fig:ch08-heads} shows
+the three heads that cover most uses.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  tok/.style={draw=black!25, fill=white, rounded corners=2pt, font=\scriptsize\sffamily,
+    minimum height=4.6mm, minimum width=7.5mm, inner sep=1pt},
+  enc/.style={draw=lmblue, fill=lmblue!8, rounded corners=3pt, font=\footnotesize\sffamily,
+    minimum height=8mm},
+  hv/.style={draw=lmblue!70, fill=lmblue!15, rounded corners=1.5pt, minimum width=5mm,
+    minimum height=3.6mm, inner sep=0pt},
+  hd/.style={draw=accent, fill=accent!10, rounded corners=2pt, font=\scriptsize\sffamily,
+    minimum height=4.6mm, inner sep=1.5pt, text=accent!80!black},
+  up/.style={-{Stealth[length=1.2mm]}, black!40},
+  ttl/.style={font=\small\bfseries, anchor=west}]
+  % (a) classification
+  \node[ttl] at (-0.45,3.55) {(a) classify the text};
+  \foreach \w [count=\i from 0] in {{[CLS]}, the, film, was, dull} {
+    \node[tok] (a\i) at (0.85*\i,0) {\w};
+    \draw[up] (a\i.north) -- (0.85*\i,0.62);
+    \node[hv] (ah\i) at (0.85*\i,1.62) {};
+    \draw[up] (0.85*\i,1.18) -- (ah\i.south);
+  }
+  \node[enc, minimum width=4.1cm] at (1.7,0.9) {pretrained encoder};
+  \node[hd] (ac) at (0,2.5) {$\mathrm{softmax}(\mathbf{W}_C\T\mathbf{h}_{\texttt{CLS}})$};
+  \draw[up] (ah0.north) -- (0,2.27);
+  \node[hd, anchor=west] at (1.45,2.5) {negative};
+  \draw[up] (ac.east) -- (1.45,2.5);
+  % (b) tagging
+  \begin{scope}[xshift=5.15cm]
+  \node[ttl] at (-0.45,3.55) {(b) label every token};
+  \foreach \w/\t [count=\i from 0] in {Isaac/PER, Newton/PER, left/--, Cambridge/LOC} {
+    \node[tok] (b\i) at (1.05*\i,0) {\w};
+    \draw[up] (b\i.north) -- (1.05*\i,0.62);
+    \node[hv] (bh\i) at (1.05*\i,1.62) {};
+    \draw[up] (1.05*\i,1.18) -- (bh\i.south);
+    \node[hd] (bt\i) at (1.05*\i,2.5) {\t};
+    \draw[up] (bh\i.north) -- (bt\i.south);
+  }
+  \node[enc, minimum width=4.05cm] at (1.575,0.9) {pretrained encoder};
+  \end{scope}
+  % (c) span
+  \begin{scope}[xshift=10.25cm]
+  \node[ttl] at (-0.45,3.55) {(c) find the answer span};
+  \foreach \w [count=\i from 0] in {Q, {[SEP]}, light, is, bent, by, glass} {
+    \node[tok, minimum width=6mm] (c\i) at (0.8*\i,0) {\w};
+    \draw[up] (c\i.north) -- (0.8*\i,0.62);
+  }
+  \foreach \i/\s/\e in {2/0.04/0.03, 3/0.06/0.05, 4/0.10/0.07, 5/0.12/0.08, 6/0.68/0.77} {
+    \node[hv] (ch\i) at (0.8*\i,1.62) {};
+    \draw[up] (0.8*\i,1.18) -- (ch\i.south);
+    \fill[lmcoral!80] (0.8*\i-0.17,2.1) rectangle ++(0.15,0.9*\s);
+    \fill[accent!80] (0.8*\i+0.02,2.1) rectangle ++(0.15,0.9*\e);
+  }
+  \node[enc, minimum width=5.3cm] at (2.4,0.9) {pretrained encoder};
+  \node[font=\scriptsize, text=lmcoral!90!black, anchor=east] at (3.0,2.75) {start};
+  \node[font=\scriptsize, text=accent!90!black, anchor=east] at (3.0,2.45) {end};
+  \end{scope}
+\end{tikzpicture}
+\caption{Three heads for fine-tuning an encoder. (a) Text classification: a linear
+layer and softmax on the top vector of \texttt{[CLS]}. (b) Token labelling, here
+names of people (PER) and places (LOC): the same small classifier applied to every
+token's top vector. (c) Extractive question answering: the question and a passage
+are read as a pair, and two learned vectors score every passage token as the start
+(orange bars) or end (red bars) of the answer. Here the predicted answer is
+\emph{glass}. (Illustrative probabilities.)}
+\label{fig:ch08-heads}
+\end{widefigure}
+
+In symbols, for a classification task with $K$ classes, the head is one matrix
+$\mat{W}_C\in\R^{d\times K}$ and a bias $\vect{b}_C\in\R^K$:
+\begin{equation}\label{eq:ch08-cls}
+  p(y\given \vect{x}) = \softmax\big(\mat{W}_C\T\vect{h}_{\texttt{[CLS]}} + \vect{b}_C\big).
+\end{equation}
+For question answering, where the answer is a stretch of the passage, the head is two
+vectors $\vect{s},\vect{e}\in\R^d$. The probability that the answer starts at passage
+token $i$ is $\exp(\vect{s}\cdot\vect{h}_i)/\sum_j\exp(\vect{s}\cdot\vect{h}_j)$, a
+softmax over the passage, and likewise for the end with $\vect{e}$; the predicted span
+is the pair $i\le j$ with the largest $\vect{s}\cdot\vect{h}_i + \vect{e}\cdot\vect{h}_j$.
+Training maximises the log-probability of the true start and end. In every case
+the whole encoder is fine-tuned along with the head, by backpropagation through
+equation~\eqref{eq:ch08-finetune}.
+
+\begin{example}{How big is a head, compared with BERT?}{ch08-bertparams}
+BERT-base has $L = 12$ blocks of width $d = 768$ with $H = 12$ heads, a WordPiece
+vocabulary of $\abs{\mathcal{V}} = 30{,}522$ tokens (\seevol{8}{Chapter 1} explains
+how such vocabularies are built), and 512 learned positions. Its blocks use the
+original post-LN arrangement of Section~\ref{sec:ch07-layernorm}, but the parameter
+count per block is the same, $12d^2 + 13d = 7{,}087{,}872$ by
+equation~\eqref{eq:ch07-params}. So
+\begin{align*}
+  \text{12 blocks} &: 85{,}054{,}464\\
+  \text{token embeddings} &: 30{,}522\times768 = 23{,}440{,}896\\
+  \text{position and segment embeddings} &: (512 + 2)\times768 = 394{,}752\\
+  \text{layer norm on the embeddings} &: 2\times768 = 1{,}536\\
+  \text{``pooler'' on \texttt{[CLS]}} &: 768\times768 + 768 = 590{,}592
+\end{align*}
+for a total of $109{,}482{,}240$, the ``110M'' of the paper. (The pooler is a $d\times d$
+layer with a tanh that the next-sentence classifier reads from.) A sentiment head with
+$K = 2$ has $768\times2 + 2 = 1{,}538$ parameters: about one hundred-thousandth of the
+model. Fine-tuning adds almost nothing; it mostly nudges what is already there.
+\end{example}
+
+BERT came in two sizes, BERT-base and BERT-large ($L = 24$, $d = 1024$, $H = 16$, about
+340 million parameters), pretrained on English Wikipedia (about 2.5 billion words) and a
+collection of books (about 800 million words). Its results were startling. Fine-tuned
+separately on each task, the one pretrained model set new records on eleven language
+tasks at once, and raised the score on GLUE, a benchmark that averages nine
+understanding tasks, from 72.8 to 80.5. Within a year Google was using BERT to help
+rank results for English-language web searches, and the paper won the best long paper
+award at its conference, NAACL 2019. Its name started a tradition: after ELMo and
+BERT, a surprising number of models were named after Sesame Street characters.
+
+\begin{inpractice}
+Fine-tuning a BERT-sized encoder is cheap and forgiving if you follow the original
+recipe: the AdamW optimiser (\seevol{5}{Chapter 6}) with a learning rate between
+$2\times10^{-5}$ and $5\times10^{-5}$, a short linear warmup, batches of 16 or 32
+examples, and two to four passes over the data. Higher learning rates tend to destroy
+the pretrained features, a failure known as \emph{catastrophic forgetting}. With small
+datasets, results vary noticeably from one random seed to the next, so try a few seeds
+and keep the best on the validation set. Libraries such as Hugging Face's
+\texttt{transformers} wrap all of this: loading a pretrained encoder with a fresh
+classification head is one line of code.
+\end{inpractice}
+
+Later work showed that some of BERT's choices mattered less than they seemed. In 2019
+Yinhan Liu and colleagues at Facebook trained the same architecture for longer, on ten
+times more text, with a fresh random mask each time a sentence was seen and without next
+sentence prediction, and found it did better; they called the result RoBERTa, and
+concluded that BERT had been significantly undertrained. Next sentence prediction,
+it turned out, was not needed.\sidenote{ELECTRA (Kevin Clark and colleagues, 2020)
+attacked another weakness: MLM learns from only 15\% of positions. It trains a small
+MLM to fill the blanks plausibly and the main model to say, for \emph{every} token,
+whether it was replaced.}
+
+\begin{pitfall}
+It is tempting to treat a pretrained encoder's output as a ready-made sentence
+vector: run BERT, take the \texttt{[CLS]} vector (or the average of the top-layer
+vectors), and compare sentences by cosine similarity. Without fine-tuning this works
+poorly. Nils Reimers and Iryna Gurevych found in 2019 that such vectors ranked
+sentence similarities worse than simply averaging the GloVe vectors of
+Chapter~\ref{ch:01}. Nothing in MLM asked the \texttt{[CLS]} vector to place similar
+sentences close together. The fix is to fine-tune for the job, for instance on pairs of
+sentences labelled as similar or not; encoders fine-tuned that way power most of
+today's semantic search and ``embedding'' services.
+\end{pitfall}
+
+\begin{keyidea}
+An encoder sees the whole text in both directions, which makes it excellent at
+understanding but means it cannot be trained to predict every word at once. Masked
+language modelling hides about 15\% of the tokens and predicts them from both sides;
+fine-tuning then adds a tiny head on top of the contextual vectors.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Decoders: GPT and the next-token game}\label{sec:ch08-gpt}
+
+The decoder family needs the least new machinery, because you already know it
+completely. A GPT-style model is exactly the decoder-only Transformer of
+Chapter~\ref{ch:07}: token and position embeddings, a stack of blocks whose attention
+carries the causal mask of Definition~\ref{def:ch07-causal}, and an unembedding that
+turns each top-layer vector into a distribution over the next token. Its pretraining
+game is the oldest one in this volume, the language modelling of Chapter~\ref{ch:02}.
+For a training sequence $x_{1:n}$ the loss is the average next-token cross-entropy,
+\begin{equation}\label{eq:ch08-clm}
+  \mathcal{L}_{\mathrm{LM}}(\bm{\theta}) = -\frac{1}{n-1}\sum_{t=1}^{n-1}
+  \log p_{\bm{\theta}}\big(x_{t+1}\given x_{1:t}\big),
+\end{equation}
+and thanks to the mask, all $n-1$ terms come out of one forward pass
+(Section~\ref{sec:ch07-mask}). Compare equation~\eqref{eq:ch08-mlm}: the masked loss
+averages over the 15\% of positions in $\mathcal{M}$, while this one averages over
+\emph{every} position. Keep that difference in mind; it will matter in
+Section~\ref{sec:ch08-won}.
+
+\subsection{GPT: a language model that can be fine-tuned}
+
+The first GPT (Radford and colleagues, 2018; the name stands for Generative
+Pre-Training) was a 12-block decoder with $d = 768$ and 12 heads, reading up to 512
+tokens at a time, pretrained on a collection of unpublished novels. On its own it could
+continue a passage plausibly. The paper's real contribution was showing how to
+fine-tune a left-to-right model on understanding tasks, and that required solving a
+small puzzle.
+
+An encoder has \texttt{[CLS]}, a position that sees everything. In a decoder, which
+position sees everything? Only the \emph{last} one: under the causal mask, position $t$
+has read tokens $1,\dots,t$, so position $n$ alone has read the whole input. GPT's
+answer was to write every task's input as a single sequence, add a special
+\emph{extract} token at the end, and put the classification head on that token's
+top vector (Figure~\ref{fig:ch08-gptformat}). Tasks with two texts were joined with a
+delimiter token. Tasks with no natural order between the two texts, such as ``are
+these sentences paraphrases?'', were run in both orders and the two final vectors
+added. Multiple-choice questions were run once per answer, and a softmax across the
+answers' scores picked one.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  sp/.style={draw=accent, fill=accent!80, text=white, rounded corners=2pt,
+    font=\scriptsize\sffamily, minimum height=4.8mm, inner sep=1.5pt},
+  tx/.style={draw=black!30, fill=white, rounded corners=2pt, font=\scriptsize\sffamily,
+    minimum height=4.8mm, inner sep=2pt},
+  hd/.style={draw=lmblue, fill=lmblue!10, rounded corners=2pt, font=\scriptsize\sffamily,
+    minimum height=4.8mm, inner sep=1.5pt},
+  lab/.style={font=\footnotesize\itshape, text=black!60, anchor=east},
+  ar/.style={-{Stealth[length=1.3mm]}, black!45}]
+  % classification
+  \node[lab] at (-0.15,0) {classification};
+  \node[sp, anchor=west] (s1) at (0,0) {start};
+  \node[tx, right=0.6mm of s1, minimum width=3.6cm] (t1) {text};
+  \node[sp, right=0.6mm of t1] (e1) {extract};
+  \node[hd, right=5mm of e1] (h1) {decoder $\to$ linear $\to$ softmax};
+  \draw[ar] (e1) -- (h1);
+  % entailment
+  \node[lab] at (-0.15,-0.8) {entailment};
+  \node[sp, anchor=west] (s2) at (0,-0.8) {start};
+  \node[tx, right=0.6mm of s2, minimum width=1.55cm] (p2) {premise};
+  \node[sp, right=0.6mm of p2] (d2) {delim};
+  \node[tx, right=0.6mm of d2, minimum width=1.25cm] (q2) {hypothesis};
+  \node[sp, right=0.6mm of q2] (e2) {extract};
+  \node[hd, right=5mm of e2] (h2) {decoder $\to$ linear $\to$ softmax};
+  \draw[ar] (e2) -- (h2);
+  % multiple choice
+  \node[lab] at (-0.15,-1.6) {multiple choice};
+  \foreach \k/\y in {1/-1.6, 2/-2.25, 3/-2.9} {
+    \node[sp, anchor=west] (s3\k) at (0,\y) {start};
+    \node[tx, right=0.6mm of s3\k, minimum width=1.55cm] (c3\k) {context};
+    \node[sp, right=0.6mm of c3\k] (d3\k) {delim};
+    \node[tx, right=0.6mm of d3\k, minimum width=1.25cm] (a3\k) {answer \k};
+    \node[sp, right=0.6mm of a3\k] (e3\k) {extract};
+    \node[hd, right=5mm of e3\k] (h3\k) {decoder $\to$ linear};
+    \draw[ar] (e3\k) -- (h3\k);
+  }
+  \node[hd, right=6mm of h32, minimum height=1.6cm, align=center] (sm) {softmax\\[-2pt]over\\[-2pt]answers};
+  \foreach \k in {1,2,3} \draw[ar] (h3\k.east) -- (sm.west |- h3\k.east);
+\end{tikzpicture}
+\caption{Fine-tuning a left-to-right model (after Radford and colleagues, 2018). Each
+task is written as one sequence with special tokens (dark red), and the head reads the
+top vector of the final \emph{extract} token, the only position that has seen the
+whole input. A multiple-choice question becomes one sequence per answer, scored
+separately and compared by a softmax.}
+\label{fig:ch08-gptformat}
+\end{figure}
+
+GPT also kept the language-modelling loss switched on during fine-tuning, as an
+auxiliary term,
+\begin{equation}\label{eq:ch08-aux}
+  \mathcal{L}_{\mathrm{fine}} = \mathcal{L}_{\mathrm{task}} + \lambda\,\mathcal{L}_{\mathrm{LM}},
+\end{equation}
+with $\lambda = 0.5$, which the authors found helped generalisation on the larger
+datasets. The result was a new state of the art on 9 of the 12 tasks they tested. A few
+months later BERT-base, deliberately built to the same size as GPT so the two could be
+compared, comfortably beat it on the GLUE benchmark, and Figure~\ref{fig:ch08-blank}
+tells you why: for understanding a sentence that is entirely visible, two sides beat one.
+For a while it looked as if the encoder had won.
+
+\subsection{GPT-2: every task is already in the text}
+
+OpenAI's next step went in a different direction. Instead of asking how to fine-tune a
+language model, Radford and colleagues asked whether fine-tuning was needed at all. Their
+2019 paper's title stated the hypothesis: \emph{Language Models are Unsupervised
+Multitask Learners}.
+
+The argument goes like this. A supervised task is a conditional distribution,
+$p(\text{output}\given\text{input})$, and a system that should do many tasks needs
+$p(\text{output}\given\text{input},\,\text{task})$. But all three can be written as text.
+The web is full of pages where a French sentence is followed by its English translation,
+or a long article by a one-line summary, or a question by its answer. A model trained to
+predict the next token of such text must, to do well, learn to translate, summarise and
+answer, because those are what predicting the next token \emph{means} on those pages. So
+the task can be specified by how the text is laid out. GPT-2's authors appended
+``TL;DR:'' (internet slang for ``too long; didn't read'') to news articles and let the
+model continue, and it produced rough summaries, without ever having been trained to
+summarise.
+
+GPT-2 itself was the GPT recipe made bigger: up to 48 blocks, $d = 1600$, 1.5 billion
+parameters, a 1024-token context, trained on about 40\,GB of text from some 8 million
+web pages that Reddit users had linked to and upvoted. Its zero-shot task performance was
+well below fine-tuned systems on most benchmarks, but it rose steadily with model size,
+and its continuations of a prompt were far more coherent than anything seen before.
+Turning these hints into a recipe, so that a model can be told the task in plain words or
+shown a few examples in its prompt, is the story of GPT-3 and of in-context learning in
+\seevol{8}{Chapter 5}.
+
+\begin{history}{A model held back: GPT-2 (2019)}
+OpenAI announced GPT-2 in February 2019 with a sample that became famous: given a
+two-sentence prompt about scientists discovering a herd of unicorns in the Andes, the
+model wrote several paragraphs of a plausible news story, quoting invented scientists.
+Worried that such text could be used for spam or disinformation, OpenAI released only
+its smallest model at first and published the larger ones in stages over the year, with
+the full 1.5-billion-parameter model in November 2019. The decision was widely debated:
+some researchers called it responsible caution, others publicity, and others argued that
+withholding models only hurt academic researchers. Whatever one thinks of it, it was the
+first time a language model had been treated as a possible hazard, and the arguments it
+started, about staged release, misuse and openness, have run through the field ever since.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Encoder--decoders: T5 and text-to-text}\label{sec:ch08-t5}
+
+The third family keeps both halves of the original Transformer. That might sound like
+a step backwards, but it fits one kind of task perfectly: \emph{read a whole input, then
+write a different output}. Translation is the original example, and summarisation,
+question answering with free-form answers, and rewriting text in a new style are others.
+The encoder reads the input in both directions, so it understands it as well as BERT
+would; the decoder writes the output left to right, so it can generate as GPT does; and
+cross-attention (Section~\ref{sec:ch06-block}) lets every step of the writing consult
+every word of the reading.
+
+\subsection{Text in, text out}
+
+The model that made this family famous was T5, from Colin Raffel and colleagues at Google
+(2019). The name stands for Text-to-Text Transfer Transformer, and its central idea was
+to make \emph{every} task a string-to-string problem. Classification? The output is the
+name of the class, spelled out. A similarity score between 1 and 5? The output is the
+number written as text, such as ``3.8''. The task itself is named by a short prefix at
+the start of the input (Figure~\ref{fig:ch08-t2t}). One model, one loss (the
+cross-entropy of the output tokens) and one decoding procedure then serve every task,
+and nothing about the architecture changes from one task to the next.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  inp/.style={draw=black!25, fill=white, rounded corners=2pt, font=\scriptsize,
+    text width=5.3cm, align=left, inner sep=3pt, anchor=east},
+  outp/.style={draw=accent!60, fill=accent!6, rounded corners=2pt, font=\scriptsize,
+    text width=2.75cm, align=left, inner sep=3pt, anchor=west},
+  ar/.style={-{Stealth[length=1.5mm]}, black!40}]
+  \node[draw=lmpurple, fill=lmpurple!10, rounded corners=3pt, minimum width=1.3cm,
+    minimum height=5.0cm, font=\small\sffamily] (m) at (6.25,-1.9) {T5};
+  \foreach \i/\x/\y in {
+      1/{\textbf{translate English to German:} That is good.}/{Das ist gut.},
+      2/{\textbf{cola sentence:} The course is jumping well.}/{not acceptable},
+      3/{\textbf{stsb sentence1:} The rhino grazed on the grass. \textbf{sentence2:} A rhino is grazing in a field.}/{3.8},
+      4/{\textbf{summarize:} After six hours of debate on Tuesday, the council voted to keep the town library open on Sundays.}/{council keeps library open on Sundays}} {
+    \pgfmathsetmacro{\yy}{-1.27*(\i-1)}
+    \node[inp] (i\i) at (5.2,\yy) {\x};
+    \node[outp] (o\i) at (7.3,\yy) {\y};
+    \draw[ar] (i\i.east) -- (m.west |- i\i.east);
+    \draw[ar] (m.east |- o\i.west) -- (o\i.west);
+  }
+\end{tikzpicture}
+\caption{Text-to-text: every task as a string in and a string out, in the format of the
+T5 paper. The bold prefix names the task: translation, a grammaticality judgement
+(the CoLA task), a similarity score between 1 and 5 (STS-B), and summarisation. The
+same model, loss and decoding procedure handle all four.}
+\label{fig:ch08-t2t}
+\end{figure}
+
+T5's pretraining game was a cousin of BERT's, adapted for a model that can write.
+Instead of masking single tokens, it removes whole \emph{spans} and asks the decoder to
+write them out.
+
+\begin{definition}{Span corruption}{ch08-span}
+Given a training sequence $x_{1:n}$, choose non-overlapping spans of consecutive tokens
+covering about 15\% of the sequence, with an average span length of 3 tokens. The
+encoder's input is $x_{1:n}$ with each span replaced by a single \emph{sentinel} token,
+the first span by $\langle\mathrm{X}\rangle$, the second by $\langle\mathrm{Y}\rangle$,
+and so on (each sentinel is a distinct token of the vocabulary). The decoder's target
+is each sentinel followed by the tokens it replaced, in order, ending with one further
+sentinel. The loss is the decoder's next-token cross-entropy over the target.
+\end{definition}
+
+\begin{example}{Span corruption by hand}{ch08-span}
+The T5 paper illustrates the objective with the sentence \emph{Thank you for inviting me
+to your party last week.}, 11 tokens if we count the full stop as one. Remove the spans
+\emph{for inviting} and \emph{last}. Then
+\begin{align*}
+  \text{encoder input:}&\quad \text{Thank you } \langle\mathrm{X}\rangle
+    \text{ me to your party } \langle\mathrm{Y}\rangle \text{ week .}\\
+  \text{decoder target:}&\quad \langle\mathrm{X}\rangle\text{ for inviting }
+    \langle\mathrm{Y}\rangle\text{ last }\langle\mathrm{Z}\rangle
+\end{align*}
+The input has $11 - 3 + 2 = 10$ tokens (three removed, two sentinels added), and the
+target has $3 + 3 = 6$ (the three removed tokens and three sentinels). For a longer
+sequence the saving is clearer. With $n = 500$, 15\% corrupted and spans of length 3,
+there are $75$ corrupted tokens in $25$ spans, so the input has $500 - 75 + 25 = 450$
+tokens and the target $75 + 25 + 1 = 101$: the decoder writes about a fifth as many
+tokens as it would if asked to reproduce the whole sentence.
+\end{example}
+
+The short target is the point. Predicting the uncorrupted 85\% of the text would teach
+the decoder mostly to copy, so T5 asks only for what is missing. And because the targets
+are spans rather than single tokens, the decoder practises what it will do later: writing
+several tokens in a row, each conditioned on the ones before.
+
+\begin{whybox}{An encoder--decoder has roughly twice the parameters of a decoder-only model with the same blocks. Why doesn't it cost twice as much to run?}
+Because each token goes through only one of the two stacks. Recall from
+Section~\ref{sec:ch07-cost} that a weight matrix costs two FLOPs per token per weight it
+is multiplied by. Take an encoder and a decoder with $L$ blocks each, width $d$, an input
+of $m$ tokens and an output of $k$ tokens. An encoder block has $12d^2$ weights, and only
+the $m$ input tokens pass through it: $24d^2 m$ FLOPs per block. A decoder block has the
+same $12d^2$ weights for self-attention and the FFN, plus $4d^2$ for cross-attention.
+The $k$ output tokens pass through the first $12d^2$ and through the cross-attention's
+query and output matrices ($2d^2$), costing $2\times 14d^2\times k = 28d^2 k$; the
+cross-attention's key and value matrices ($2d^2$) are applied once to each of the $m$
+encoder outputs, costing $4d^2 m$. Altogether,
+\[
+  \underbrace{24d^2 Lm}_{\text{encoder}} + \underbrace{4d^2 Lm + 28 d^2 L k}_{\text{decoder}}
+  = 28\,d^2 L\,(m+k).
+\]
+A decoder-only model with $L$ blocks, reading the input and output as one sequence of
+$m + k$ tokens, costs $24\,d^2 L\,(m+k)$. So the encoder--decoder has
+$12d^2L + 16d^2L = 28d^2L$ weights against $12d^2L$, more than twice as many, yet costs
+only $28/24\approx 1.17$ times as much per token, and exactly as much if we ignore
+cross-attention. (Attention scores add a term that grows with length in both models;
+it doesn't change the comparison much.)
+\end{whybox}
+
+T5's authors used their unified framework to run a careful survey of choices that
+earlier papers had made one at a time: architectures, objectives, datasets, model sizes
+and fine-tuning strategies. They compared the encoder--decoder with a decoder-only model
+and with a \emph{prefix} language model (Section~\ref{sec:ch08-masks}), at matched
+compute, and on their mix of benchmarks the encoder--decoder trained with span corruption
+came out ahead. Scaled up to 11 billion parameters and pretrained on a cleaned crawl of
+the web of about 750\,GB, which they called C4, it set records on many of those
+benchmarks. In the same month, Mike Lewis and colleagues at Facebook published BART, an
+encoder--decoder pretrained by corrupting text in several ways, such as deleting spans
+and shuffling sentences, and asking the decoder to reconstruct the original; it was
+especially strong at summarisation. Encoder--decoders remain common wherever input and
+output are different in kind. OpenAI's Whisper speech recogniser (2022), for
+instance, encodes audio and decodes text.
+
+% ------------------------------------------------------------
+\section{One block, three masks}\label{sec:ch08-masks}
+
+Step back and compare the three families as Chapter~\ref{ch:07} would: as the same
+Transformer block with a different attention mask. Figure~\ref{fig:ch08-masks} draws the
+three patterns as grids, with a filled cell wherever query $t$ may attend to key $s$.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_masks.pdf}
+\caption{The three families as three attention patterns; rows are queries and columns
+are keys, and a filled cell means ``may attend''. (a) An encoder lets every position see
+every position. (b) A decoder lets each position see itself and its left. (c) A
+\emph{prefix} pattern lets the first four positions (the input, $x$) see each other
+freely, while the output positions ($y$) see the whole input (purple) and the earlier
+outputs (orange). This is also the connectivity of an encoder--decoder, whose
+cross-attention is the purple block.}
+\label{fig:ch08-masks}
+\end{widefigure}
+
+\begin{intuition}
+Think of the mask as deciding what kind of reader each position is. Under the
+bidirectional mask every position is an \emph{editor} with the finished manuscript in
+front of it, free to read ahead and behind. Under the causal mask every position is an
+\emph{author} in the middle of writing, who can reread everything so far but cannot see
+words that don't exist yet. The prefix mask makes the first $m$ positions editors of a
+brief and the rest authors of the reply. Pretraining teaches each kind of reader the game
+that suits it: editors fill blanks, authors continue.
+\end{intuition}
+
+In the additive form of equation~\eqref{eq:ch07-mask}, where $M_{ts} = 0$ means
+``allowed'' and $-\infty$ means ``blocked'', the three masks are
+\begin{align}
+  M^{\text{bi}}_{ts} &= 0,\qquad
+  M^{\text{causal}}_{ts} = \begin{cases}0 & s\le t,\\ -\infty & s>t,\end{cases}\notag\\
+  M^{\text{prefix}}_{ts} &= \begin{cases}0 & s\le\max(t, m),\\ -\infty & \text{otherwise,}\end{cases}
+  \label{eq:ch08-masks}
+\end{align}
+where $m$ is the length of the prefix. Check the third: a query inside the prefix
+($t\le m$) may see every key up to $m$, the whole prefix; a query after it ($t>m$) may see
+every key up to $t$, which is the whole prefix and its own past. Setting $m = 0$ gives the
+causal mask, and $m = n$ the bidirectional one.
+
+A decoder-only model with the prefix mask is called a \emph{prefix language model}. It
+reads its prompt bidirectionally, like an encoder, and writes its answer causally, like a
+decoder, all in one stack. Its connectivity is the same as an encoder--decoder's; the
+differences are in the details. An encoder--decoder has separate weights for reading and
+writing, and its cross-attention always reads the encoder's \emph{final} layer, whereas a
+prefix LM's output positions read the input positions at the same layer. In 2019 Li Dong
+and colleagues trained a single network, UniLM, with all three masks in turn, so that the
+same weights could act as an encoder, a decoder or a prefix LM depending on the mask
+supplied. Table~\ref{tab:ch08-families} gathers the comparison.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{2.05cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+ & encoder & decoder & encoder--decoder\\
+\midrule
+attention & both directions & left only & both ways in, left only out, plus cross-attention\\[2pt]
+pretraining & masked LM & next token & span corruption\\[2pt]
+lessons & about $0.15n$ & $n-1$ & about $0.15n$, plus sentinels\\[2pt]
+natural jobs & classify, tag, retrieve, embed & generate, continue, chat & translate, summarise, transcribe\\[2pt]
+examples & BERT, RoBERTa, ELECTRA & GPT, GPT-2, GPT-3 & T5, BART, Whisper\\
+\bottomrule
+\end{tabularx}
+\caption{The three families at a glance. ``Lessons'' counts the predictions that receive a loss in a training sequence of $n$ tokens.}
+\label{tab:ch08-families}
+\end{table}
+
+
+% ------------------------------------------------------------
+\section{Why the decoder won}\label{sec:ch08-won}
+
+In 2019 a betting person would probably have backed the encoders, or perhaps the
+encoder--decoders. BERT and its descendants topped the understanding benchmarks, T5's
+careful survey favoured the encoder--decoder, and GPT's left-to-right reading looked
+like a handicap. Yet by 2023 nearly every large general-purpose language model,
+ChatGPT among them, was a decoder-only Transformer, and Figure~\ref{fig:ch08-timeline}
+shows how fast the decoders outgrew the rest. The encoders stayed at a few hundred
+million parameters; the decoders went from about a hundred million to hundreds of
+billions in four years. Why?
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_timeline.pdf}
+\caption{The three families from 2017 to 2023, each model placed at the date of its
+first public release and at the parameter count its authors gave for its largest
+version (log scale). Notice that the encoders stay near BERT's size while the decoders
+climb by more than three orders of magnitude. Ticks on the time axis mark the
+recurrent pretrained models of 2018 and ChatGPT, whose size was not published.}
+\label{fig:ch08-timeline}
+\end{widefigure}
+
+No single experiment settled the question, and part of the answer is history: OpenAI
+bet early and heavily on scaling up one simple model. But four reasons stand out, and
+together they make the outcome look less like an accident.
+
+\paragraph{1. The game is the job.} A decoder is pretrained to do exactly what we
+later want from it: produce text, one token after another. There is no
+\texttt{[MASK]} token that appears in training but never in use, and no new head to
+bolt on. Better still, GPT-2's observation means that almost any task can be posed as
+a continuation, so one pretrained model with no task-specific parts can attempt
+everything, from translation to arithmetic to writing code. An encoder needs a head
+and labelled data for each new task; a decoder needs only a prompt. When models grew
+large enough to follow prompts well (\seevol{8}{Chapter 5}), and later to be tuned to
+follow instructions (\seevol{11}{Chapter 2}), that generality became decisive.
+
+\paragraph{2. Every token teaches.} Look again at the two losses,
+equations~\eqref{eq:ch08-mlm} and~\eqref{eq:ch08-clm}. The masked loss gets a lesson
+from 15\% of the positions; the causal loss gets one from every position.
+
+\begin{example}{Counting the lessons}{ch08-lessons}
+Take one training sequence of $n = 512$ tokens. Masked language modelling chooses
+$\mathrm{round}(0.15\times512) = 77$ positions and computes a loss at those 77 only.
+A causal language model computes a loss at every position that has a next token:
+$511$ of them. The forward and backward passes cost about the same in both cases,
+since both run every token through every block. So, per FLOP, the decoder receives
+$511/77\approx 6.6$ times as many training signals. To see as many predictions as a
+decoder trained on a billion tokens, an MLM must read about $6.6$ billion.
+\end{example}
+
+The comparison is not quite fair to the encoder, because each of its predictions uses
+both sides and is a different, often harder, question. But the gap is large, and it
+was one of the motivations for ELECTRA, whose main model gets a lesson from every
+token. As the field discovered how reliably loss falls with more compute
+(\seevol{8}{Chapter 3}), a game that extracts more learning from every FLOP had an
+obvious appeal.
+
+\paragraph{3. Generation is cheap.} A decoder writes text one token at a time, and each
+new token needs a forward pass. But under the causal mask, adding a token at the end
+changes nothing at earlier positions, so their keys and values can be kept and reused,
+the KV cache that Section~\ref{sec:ch07-mask} mentioned. An encoder enjoys no such
+luck. If we tried to make BERT write, by appending a \texttt{[MASK]} at the end and
+filling it in, every new token would change the vectors at every earlier position,
+because those positions attend to it. Nothing can be reused, and the whole sequence
+must be re-encoded at every step.\sidenote{It can be done after a fashion: Alex Wang and
+Kyunghyun Cho (2019) sampled text from BERT by repeatedly masking and refilling
+positions. But the result is not a left-to-right probability model, and it is slow.}
+Figure~\ref{fig:ch08-cache} shows both halves of the argument: panel (a) measures which
+earlier vectors change when a token is appended, and panel (b) adds up the cost.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_cache.pdf}
+\caption{Why decoders generate cheaply. (a) Two small attention-only Transformers with
+random weights read 10 tokens, and then an 11th is appended. Bars show how much the
+top-layer vector at each earlier position changes. With a causal mask every change is
+exactly zero, so earlier keys and values can be cached; without the mask every position
+changes. (b) Total forward FLOPs to generate $n$ tokens one by one with a model the size
+of GPT-2 small ($d = 768$, $L = 12$), from equation~\eqref{eq:ch07-flops}. Re-encoding
+the whole sequence at every step costs about $n/2$ times as much as reusing cached work:
+530 times as much at $n = 1024$.}
+\label{fig:ch08-cache}
+\end{widefigure}
+
+The ratio in panel (b) has a simple origin. With a cache, step $t$ processes one new
+token, at a cost of about $L(24d^2 + 4td)$ FLOPs (equation~\eqref{eq:ch07-flops}, since
+the new token attends to $t$ keys). Re-encoding processes all $t$ tokens, at about
+$t$ times that. Summed over $t = 1,\dots,n$, the weight-matrix terms are
+$24d^2Ln$ against $24d^2L\,n(n+1)/2$, a ratio of $(n+1)/2$. Exercise~\ref{exr:ch08-gencost}
+includes the attention terms and finds 530 at $n = 1024$. For a model that is meant to
+write long answers for millions of users, a factor of several hundred is the difference
+between a product and a curiosity.
+
+\paragraph{4. One stack, one loss, all the text.} The decoder is the simplest of the
+three designs. There is one stack of identical blocks, one objective that uses every
+token, no special tokens, no choice of corruption rate or span length, and no decision
+about how to divide parameters between reading and writing. Its prompt is processed by
+the same weights as its answer, and it can be any length up to the context window. When
+the main question became how to turn more compute into a better model, simplicity was a
+virtue: every extra parameter went into the one thing that mattered.
+
+\begin{whybox}{Figure~\ref{fig:ch08-blank} showed that two-sided context fills a blank far better than one-sided context. If seeing both sides is so valuable, why did the one-sided model win?}
+Because the figure answers a different question from the one a generator faces. Filling
+a blank is easier when the right-hand side exists, but when a model writes, the
+right-hand side \emph{doesn't exist yet}: it is what the model is producing. Whatever
+architecture you use, text must eventually be generated in some order, and a
+left-to-right model is trained on exactly the predictions it will have to make. Its
+probabilities also add up to something whole. By the chain rule
+(equation~\eqref{eq:ch02-chain}), the product
+$\prod_t p(x_{t+1}\given x_{1:t})$ is the probability of an entire text, which can be
+scored, compared and sampled from. An encoder's predictions
+$p(x_t\given\text{everything else})$ give no such easy recipe.
+
+And for understanding, the decoder's handicap turned out to be smaller than it looked.
+A prompt is fully visible to every token that follows it, so by the time the model
+starts answering, its last positions have read the entire question, in the same way
+that GPT's \emph{extract} token had. With enough scale, and especially once fine-tuned
+to follow instructions, decoders became competitive with encoders on understanding tasks
+as well, while also being able to write.
+\end{whybox}
+
+None of this makes the other families obsolete. When you need to classify millions of
+documents an hour, or to turn every page of a library into a vector for semantic search,
+a fine-tuned encoder of a hundred million parameters is fast, cheap and very good, and
+encoders of this kind sit inside many search engines and recommendation systems. When
+input and output are different in kind, as in speech recognition or translation, the
+encoder--decoder's division of labour is still attractive. The decoder won the race to
+become a general-purpose writer, and that race happened to be the one that produced
+ChatGPT.
+
+\begin{inpractice}
+A rough guide to choosing a family today. If the task is a fixed classification,
+tagging or retrieval job with plenty of traffic and a modest amount of labelled data,
+fine-tune an encoder: it is small, fast and reads in both directions. If the input and
+output are separate sequences, especially of different kinds (audio to text,
+one language to another), consider an encoder--decoder. If the task is open-ended, or
+there are many different tasks, or almost no labelled data, start by prompting a
+pretrained decoder, and fine-tune it only if prompting falls short. When in doubt, try
+the cheapest option that might work on a held-out set before reaching for the biggest
+model.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch08-summary}
+
+The Transformer of Chapters~\ref{ch:06} and~\ref{ch:07} was trained in three ways, and
+each way made a family. All three rest on the same recipe: pretrain on raw text with a
+game whose labels come free, then fine-tune briefly on the task, because knowledge bought
+with computation makes labels go much further. \emph{Encoders} such as BERT use no mask,
+so each position reads both sides; since that lets every word leak to its own position,
+they are pretrained by hiding about 15\% of the tokens and predicting them, and they shine
+at understanding. \emph{Decoders} such as GPT use the causal mask and predict every next
+token; GPT showed they can be fine-tuned, and GPT-2 that tasks can simply be written into
+the text. \emph{Encoder--decoders} such as T5 read with one stack and write with the
+other, and make every task a string-to-string problem trained with span corruption. Seen
+as masks, the three are bidirectional, causal and prefix. The decoder won the race to
+general-purpose writing because its game is its job, every token teaches it, its work
+can be cached during generation, and its simplicity made it the easiest thing to scale.
+
+\begin{recap}
+\begin{itemize}
+  \item You can describe the pretrain-then-fine-tune recipe, say what self-supervised
+    learning is, and explain why pretraining makes labelled data go further.
+  \item You can explain why a deep bidirectional model can't be trained to predict every
+    word at once, and how masked language modelling avoids the leak.
+  \item You can apply BERT's 80/10/10 corruption, compute an MLM loss, and explain why
+    the chosen words are not always replaced by \texttt{[MASK]}.
+  \item You can attach classification, tagging and span heads to an encoder, and count
+    BERT-base's parameters.
+  \item You can explain how GPT fine-tuned a left-to-right model, and GPT-2's idea that
+    tasks can be posed as text to be continued.
+  \item You can write a span-corruption example, explain T5's text-to-text framing, and
+    show that an encoder--decoder costs about as much per token as a decoder with
+    fewer than half its parameters.
+  \item You can write the bidirectional, causal and prefix masks, and relate the prefix
+    mask to the encoder--decoder.
+  \item You can give four reasons the decoder-only design won for generation, and say
+    when an encoder or an encoder--decoder is still the better tool.
+\end{itemize}
+\end{recap}
+
+This chapter closes the volume. We began with words as points in space, taught networks
+to read them in order, gave the networks memory, then attention, and finally the
+Transformer, and now we know the three ways it is trained. Volume~8 takes the winning
+design, the decoder, and asks what happens when it is trained on a large part of the
+internet. It starts with a question we have skirted all along, how text becomes tokens
+in the first place (\seevol{8}{Chapter 1}), then follows the pretraining recipe and the
+scaling laws that predicted how much better each bigger model would be, and ends by
+looking inside a trained model to see what it has learned.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+\item \easy \emph{(Explain in words.)} For each task, say which family you would
+  choose and why, in a sentence or two: (a) flagging abusive comments on a busy website;
+  (b) autocompleting a line of computer code as it is typed; (c) translating product
+  manuals from English into Japanese; (d) finding past support tickets similar to a new
+  one. Then explain to a friend why a fine-tuned BERT can't simply be asked to write a
+  short story.
+  \label{exr:ch08-choose}
+
+\item \easy \emph{(Computation.)} A training sequence has $n = 128$ tokens. (a) Using
+  BERT's recipe, how many positions are chosen, and how many of them do you expect to be
+  shown as \texttt{[MASK]}, as a random token and unchanged? (b) How many predictions
+  does a causal language model make on the same sequence? (c) What fraction of all
+  input tokens does BERT show as \texttt{[MASK]}, on average?
+  \label{exr:ch08-count}
+
+\item \medium \emph{(Derivation.)} Under BERT's corruption, each position is chosen with
+  probability $0.15$, and a chosen position is masked, randomised or kept with
+  probabilities $0.8$, $0.1$, $0.1$. Ignore the tiny chance that a random replacement
+  equals the original word. (a) A position's input shows its original word. What is the
+  probability that it is a target? (b) A position's input is not \texttt{[MASK]}. What
+  is the probability that the word shown is \emph{not} the original? (c) Explain what
+  these two numbers mean for the representations BERT must keep at ordinary positions.
+  \label{exr:ch08-bayes}
+
+\item \medium \emph{(Computation.)} BERT-large has $L = 24$, $d = 1024$, $H = 16$,
+  $\abs{\mathcal{V}} = 30{,}522$, 512 learned positions, 2 segment embeddings, a layer
+  norm on the embeddings and a $d\times d$ pooler with bias, and $d_{\mathrm{ff}} = 4d$
+  with biases throughout. Count its parameters exactly, and compare with the ``340M'' of
+  the paper. What fraction is the token embedding table, and how does that compare with
+  BERT-base?
+  \label{exr:ch08-bertlarge}
+
+\item \medium \emph{(Derivation.)} (a) Prove by induction on the layer $\ell$ that in a
+  Transformer whose every attention sublayer uses the causal mask, the vector
+  $\vect{x}^{(\ell)}_t$ depends only on the input tokens $x_1,\dots,x_t$. You may use
+  that the FFN, layer norm and residual additions act on each position separately.
+  (b) Explain where the same argument breaks down without the mask, and connect your
+  answer to Figure~\ref{fig:ch08-leak}.
+  \label{exr:ch08-causal}
+
+\item \medium \emph{(Computation.)} (a) Apply span corruption to \emph{the dog bites the
+  man and the man runs away} (10 tokens), removing the spans \emph{bites the} and
+  \emph{runs}. Write the encoder input and the decoder target, and count their lengths.
+  (b) For a sequence of $n$ tokens with a fraction $r$ corrupted in spans of average
+  length $\ell$, show that the input has about $n(1 - r + r/\ell)$ tokens and the target
+  about $nr(1 + 1/\ell) + 1$. Evaluate for $r = 0.15$, $\ell = 3$.
+  \label{exr:ch08-span}
+
+\item \medium \emph{(Computation.)} An encoder--decoder and a decoder-only model both
+  have blocks of width $d = 1024$ and $L = 12$ blocks per stack. A task has inputs of
+  $m = 400$ tokens and outputs of $k = 100$ tokens. Using the counts in the whybox of
+  Section~\ref{sec:ch08-t5}, compute each model's weight-matrix parameters and its
+  weight-matrix FLOPs for one example (ignore attention scores and embeddings). Which
+  costs more to run, and by what factor?
+  \label{exr:ch08-encdec}
+
+\item \hard \emph{(Derivation.)} Using equation~\eqref{eq:ch07-flops}, a forward pass
+  of one block costs about $24d^2 + 4td$ FLOPs for a token that attends to $t$ positions.
+  (a) Show that generating $n$ tokens with a KV cache costs
+  $C_{\mathrm{cache}} = L\big(24d^2 n + 2dn(n+1)\big)$ FLOPs, starting from an empty
+  prompt. (b) Show that re-encoding the whole sequence at every step costs
+  $C_{\mathrm{re}} = L\big(12d^2 n(n+1) + \tfrac{2}{3}d\,n(n+1)(2n+1)\big)$. (c) Show that
+  $C_{\mathrm{re}}/C_{\mathrm{cache}}\to(n+1)/2$ when $n\ll d$, and evaluate the ratio
+  for $d = 768$, $L = 12$, $n = 1024$.
+  \label{exr:ch08-gencost}
+
+\item \medium \emph{(Coding.)} Write a NumPy function \texttt{prefix\_mask(n, m)} that
+  returns the $n\times n$ additive mask $\mat{M}^{\text{prefix}}$ of
+  equation~\eqref{eq:ch08-masks} (zeros and \texttt{-np.inf}; use 0-based indices).
+  Check that \texttt{m = 0} gives the causal mask and \texttt{m = n} gives all zeros.
+  Then use it in a single attention head with random weights to verify that changing a
+  token \emph{after} the prefix leaves the outputs at all prefix positions unchanged,
+  while changing a token \emph{inside} the prefix changes the outputs everywhere.
+  \label{exr:ch08-prefix}
+
+\item \medium \emph{(Explain in words.)} In Figure~\ref{fig:ch08-pretrain}, (a) explain
+  why the gap between the two curves is largest when labels are scarce and nearly
+  disappears with a thousand labels. (b) Suppose the 20,000 unlabelled reviews had been
+  about films while the labelled ones are about restaurants, with different sentiment
+  words. What would you expect to happen to the pretrained curve, and why? (c) What does
+  this suggest about choosing pretraining data for a real application?
+  \label{exr:ch08-transfer}
+\end{exlist}

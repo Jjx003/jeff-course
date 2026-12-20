@@ -1,0 +1,1463 @@
+% ============================================================
+% Volume 9, Chapter 7 — Search and Self-Play: AlphaGo to AlphaZero
+% Figures: figures/src/ch07_*.py (matplotlib). ch07_common.py holds
+% tic-tac-toe, the exact solvers (minimax and random-play values), UCT,
+% flat Monte Carlo and a tiny NumPy AlphaZero; every other script imports
+% it and prints the numbers quoted in the text. TikZ inline: the minimax /
+% alpha-beta tree, the four phases of MCTS, the AlphaGo pipeline, the
+% AlphaZero loop and the MuZero unrolled model.
+% Running example: the tic-tac-toe "trap" position .X...XO.. (O to move),
+% where random playouts prefer the losing centre.
+% Notation: V(s) is the minimax value for the player to move; N, W, Q are
+% search-tree statistics; P is a prior; p, v are network outputs; pi (bold)
+% is the search's visit distribution; z the game outcome.
+% ============================================================
+\chapter{Search and Self-Play: AlphaGo to AlphaZero}\label{ch:07}
+
+\begin{bridge}
+So far every agent in this volume has acted on reflex: a value table, a
+Q-network or a policy network looks at the state and answers at once.
+Chapter~\ref{ch:03} showed that an agent holding the rule book can do
+something richer, and plan. This chapter puts planning back into learning
+agents, for games whose rules we know exactly. We build game-tree search from
+minimax to Monte Carlo tree search, then watch AlphaGo marry it to the deep
+networks of Chapters~\ref{ch:05}--\ref{ch:06}, and AlphaZero turn search into
+a teacher that trains its own network from nothing but self-play.
+\end{bridge}
+
+On 10 March 2016, in a hotel in Seoul, a computer program played a move that
+the professionals watching thought was a mistake. It was the 37th move of the
+second game of a five-game match between DeepMind's AlphaGo and Lee Sedol,
+one of the strongest Go players of his generation. AlphaGo placed a black
+stone on the fifth line from the edge, high up beside a white stone, a
+``shoulder hit'' in a spot that centuries of Go wisdom said was too loose to be
+worth anything. Commentators were puzzled. Lee Sedol spent a long time
+studying it before replying.
+
+As the game unfolded, the stone turned out to be exactly where it needed to
+be. AlphaGo won that game, and the match, four games to one. DeepMind later
+reported that AlphaGo's own policy network, trained to imitate human experts,
+had estimated the chance of a human playing that move at around one in ten
+thousand. So the network's \emph{intuition} had not suggested it. Something
+else had: AlphaGo had \emph{thought ahead}, reading out thousands of possible
+continuations before choosing, and the reading told it to overrule the
+intuition.
+
+That combination, fast learned intuition steered by slow deliberate search,
+is the subject of this chapter. It is how AlphaGo beat Lee Sedol, how its
+successor AlphaZero taught itself chess, shogi and Go from the rules alone,
+and, as we'll see at the end, it is a close cousin of the ``thinking time''
+that modern reasoning language models spend before they answer.
+
+% ------------------------------------------------------------
+\section{Games as trees}\label{sec:ch07-trees}
+
+Board games are a special kind of reinforcement-learning problem, and the
+special part is a gift. In chess or Go we know the rules exactly: for every
+position and every move, we can compute the resulting position. In the
+language of Chapter~\ref{ch:01}, our own moves have known, deterministic
+dynamics. The only part of the environment we can't predict is the other
+player. And Chapter~\ref{ch:03} taught us what to do with a known model:
+\emph{plan}, by looking ahead and backing values up.
+
+In this chapter a \emph{game} means a two-player, turn-taking,
+deterministic game of \emph{perfect information} (both players see
+everything) that is \emph{zero-sum} (one player's win is the other's loss).
+Tic-tac-toe, checkers, chess, shogi and Go all qualify. Poker doesn't, because
+the cards are hidden, and backgammon doesn't, because of the dice; TD-Gammon
+(Chapter~\ref{ch:04}) handled those with learned values alone.
+
+\subsection{The game tree and its minimax values}
+
+Write down the current position, then every move you could make, then every
+reply your opponent could make to each of those, and so on until the games
+end. The result is a \emph{game tree}: positions are nodes, moves are edges,
+and the leaves are finished games labelled with their outcome. Figure~\ref{fig:ch07-minimax}
+shows a tiny one, two moves deep, with a score at each leaf.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+  maxn/.style={regular polygon, regular polygon sides=3, draw=accent, fill=accent!10,
+    thick, inner sep=0.6pt, minimum size=10.5mm, font=\small\bfseries},
+  minn/.style={regular polygon, regular polygon sides=3, shape border rotate=180,
+    draw=lmcoral, fill=lmcoral!10, thick, inner sep=0.6pt, minimum size=10.5mm,
+    font=\small\bfseries},
+  leaf/.style={draw=black!45, fill=black!4, rounded corners=1.5pt, minimum size=5.6mm,
+    font=\small},
+  pruned/.style={draw=black!25, dashed, fill=white, text=black!35, rounded corners=1.5pt,
+    minimum size=5.6mm, font=\small},
+  e/.style={black!50, semithick}, pe/.style={black!25, dashed}, best/.style={accent, very thick}]
+  \node[maxn] (r) at (0,0) {4};
+  \node[minn] (a) at (-3.4,-1.55) {4};
+  \node[minn] (b) at (0,-1.55) {2};
+  \node[minn] (c) at (3.4,-1.55) {1};
+  \foreach \x/\v [count=\i] in {-4.4/4,-3.4/7,-2.4/5} \node[leaf] (a\i) at (\x,-3.1) {\v};
+  \node[leaf] (b1) at (-1,-3.1) {2};
+  \node[pruned] (b2) at (0,-3.1) {9};
+  \node[pruned] (b3) at (1,-3.1) {6};
+  \node[leaf] (c1) at (2.4,-3.1) {8};
+  \node[leaf] (c2) at (3.4,-3.1) {1};
+  \node[pruned] (c3) at (4.4,-3.1) {3};
+  \draw[best] (r.south) -- (a.north);
+  \draw[e] (r.south) -- (b.north);
+  \draw[e] (r.south) -- (c.north);
+  \draw[best] (a.south) -- (a1.north);
+  \draw[e] (a.south) -- (a2.north); \draw[e] (a.south) -- (a3.north);
+  \draw[e] (b.south) -- (b1.north);
+  \draw[pe] (b.south) -- (b2.north); \draw[pe] (b.south) -- (b3.north);
+  \draw[e] (c.south) -- (c1.north); \draw[e] (c.south) -- (c2.north);
+  \draw[pe] (c.south) -- (c3.north);
+  \node[font=\footnotesize, text=accent!80!black, anchor=east] at (-4.85,0) {Max to move};
+  \node[font=\footnotesize, text=lmcoral!80!black, anchor=east] at (-4.85,-1.55) {Min to move};
+  \node[font=\footnotesize, text=black!60, anchor=east] at (-4.85,-3.1) {final scores};
+  \node[font=\footnotesize\itshape, text=black!45] at (0.5,-3.75) {grey leaves: alpha--beta never looks at them};
+\end{tikzpicture}
+\caption{A two-move game tree. Max (upward triangles) wants the final score
+high, Min (downward triangles) wants it low. Each node holds its minimax
+value, computed from the leaves up: Min nodes take the smallest child, the
+Max node the largest. Notice that Max's best move (thick line) leads to the
+subtree whose \emph{worst} case is best, not to the biggest leaf (9).}
+\label{fig:ch07-minimax}
+\end{figure}
+
+Call the player who moves at the root Max: they want the final score as high
+as possible. Their opponent, Min, wants it as low as possible. Now reason from
+the bottom up, the way Chapter~\ref{ch:01}'s backward induction did. At each
+Min node, Min will pick the child that is worst for Max, so the node is worth
+the \emph{smallest} of its children. At the Max node, Max picks the child that
+is best for them, so it is worth the \emph{largest}. Backing values up like
+this until you reach the root gives every position a value.
+
+\begin{definition}{Minimax value}{ch07-minimax}
+For a finite game tree, the \emph{minimax value} $V(s)$ of a position $s$ is
+defined recursively:
+\begin{equation}\label{eq:ch07-minimax}
+V(s) =
+\begin{cases}
+  u(s) & \text{if $s$ is terminal,}\\
+  \max_{a \in \mathcal{A}(s)} V(s_a) & \text{if Max is to move in $s$,}\\
+  \min_{a \in \mathcal{A}(s)} V(s_a) & \text{if Min is to move in $s$,}
+\end{cases}
+\end{equation}
+where $\mathcal{A}(s)$ is the set of legal moves in $s$, $s_a$ is the
+position reached by playing move $a$, and $u(s) \in \R$ is the final score of a
+terminal position from Max's point of view (for example $+1$ win, $0$ draw,
+$-1$ loss). A move achieving the max (or min) is a \emph{minimax move}.
+\end{definition}
+
+Here is the definition at work on the tree of Figure~\ref{fig:ch07-minimax}.
+
+\begin{example}{Backing up the tree}{ch07-backup}
+In Figure~\ref{fig:ch07-minimax} the left Min node sees leaves $4, 7, 5$ and
+is worth $\min(4,7,5) = 4$. The middle one is worth $\min(2,9,6) = 2$, the
+right one $\min(8,1,3) = 1$. The root is worth $\max(4, 2, 1) = 4$, so Max
+plays left. A greedy Max who just aimed for the largest leaf would go to the
+middle, hoping for the $9$, and Min would answer with the $2$.
+\end{example}
+
+Two simplifications make this formula friendlier to code. First, if we always
+score from the viewpoint of \emph{the player to move}, Min's minimum becomes a
+maximum of negated values, because the best outcome for Min is the negative
+of the worst outcome for Max. This \emph{negamax} form reads
+\begin{equation}\label{eq:ch07-negamax}
+V(s) = \max_{a \in \mathcal{A}(s)} \big(-V(s_a)\big)
+\qquad\text{for non-terminal } s,
+\end{equation}
+with $V(s)$ now meaning ``the value of $s$ for whoever is about to move''
+(Exercise~\ref{ex:ch07-negamax} checks that the two forms agree).
+\sidenote{In this chapter $V(s)$ is a minimax value, not the $v_\pi$ of a
+policy; $N$, $W$ and $Q$ will be counts and averages stored in a search tree.}
+Second, look at what Equation~\eqref{eq:ch07-negamax} is: Bellman's optimality
+equation from Chapter~\ref{ch:03}, with $\gamma = 1$, deterministic
+transitions and reward only at the end of the game, plus one twist. The
+``environment'' between two of our moves is an adversary, so every other
+$\max$ is really a $\min$.
+
+\begin{whybox}{Why assume the opponent plays perfectly? Real opponents make mistakes.}
+Because the minimax value is a \emph{guarantee}. If Max plays a minimax move
+at every turn, the final score is at least $V(s_0)$ \emph{whatever} Min does:
+Min's mistakes can only push it higher (Exercise~\ref{ex:ch07-guarantee}
+proves this by induction up the tree). Against a weak opponent you might do
+better by modelling their particular mistakes, but then you risk being
+punished when you guess wrong. In a zero-sum game, playing for the worst case
+is the only strategy that can't be exploited.
+
+If the opponent's policy were known and fixed, it would simply be part of
+the environment, and the game would become an ordinary MDP with an
+\emph{average} over their replies where minimax has a $\min$
+(Exercise~\ref{ex:ch07-negamax}). We rarely know it, and in self-play the
+opponent is ourselves, getting stronger.
+\end{whybox}
+
+\subsection{Solving tic-tac-toe}
+
+For a small enough game, Equation~\eqref{eq:ch07-negamax} can be evaluated
+exactly. Here is all of tic-tac-toe. A board is a 9-character string, cells
+numbered $0$ to $8$ row by row, and \texttt{value} returns $+1$, $0$ or $-1$
+for the player to move.
+
+\begin{lstlisting}
+from functools import lru_cache
+
+LINES = [(0,1,2), (3,4,5), (6,7,8), (0,3,6),
+         (1,4,7), (2,5,8), (0,4,8), (2,4,6)]
+
+def winner(b):         # b: 9 characters, "X.O......"
+    for i, j, k in LINES:
+        if b[i] != "." and b[i] == b[j] == b[k]:
+            return b[i]
+
+def moves(b):          # empty cells, unless game over
+    if winner(b): return []
+    return [i for i in range(9) if b[i] == "."]
+
+def player(b):         # X moves first
+    return "X" if b.count("X") == b.count("O") else "O"
+
+def play(b, m): return b[:m] + player(b) + b[m+1:]
+
+@lru_cache(maxsize=None)    # remember solved positions
+def value(b):          # +1/0/-1 for the player to move
+    if winner(b): return -1     # opponent made a line
+    if not moves(b): return 0   # board full: a draw
+    return max(-value(play(b, m)) for m in moves(b))
+
+print(value("." * 9))                # 0: a draw
+print(value.cache_info().currsize)   # 5478 positions
+\end{lstlisting}
+
+The answer $0$ says what every child eventually discovers: with perfect play,
+tic-tac-toe is a draw. The second number is more interesting. The full game
+tree has $549{,}946$ nodes (counting the empty board), but the cache holds
+only $5{,}478$ positions, because many different move orders reach the same
+board. Figure~\ref{fig:ch07-sizes}(a) shows the gap depth by depth. Caching
+positions turns the tree back into a graph, and it is the first of many tricks
+for searching less.
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_sizes.pdf}
+\caption{How big game trees get. (a) Tic-tac-toe, counted exhaustively: the
+game tree has $549{,}946$ nodes (grey) but only $5{,}478$ distinct positions
+(teal), because different move orders reach the same board. (b) The rough
+size $b^d$ of the tree for a breadth of $b$ moves per turn and a depth of $d$
+turns, with the estimates $b \approx 35, d \approx 80$ for chess and
+$b \approx 250, d \approx 150$ for Go quoted by the AlphaGo paper; tic-tac-toe's
+bar is its exact count of $255{,}168$ games. Notice the logarithmic axis: Go's
+bar is $280$ powers of ten past the number of atoms in the universe.}
+\label{fig:ch07-sizes}
+\end{widefigure}
+
+\subsection{The wall: breadth to the power of depth}
+
+Why not do the same for chess? If a game offers about $b$ legal moves per
+turn and lasts about $d$ turns, its tree has roughly $b^d$ leaves. The AlphaGo
+paper quotes $b \approx 35$, $d \approx 80$ for chess and $b \approx 250$,
+$d \approx 150$ for Go, which give $35^{80} \approx 3 \times 10^{123}$ and
+$250^{150} \approx 5 \times 10^{359}$ (Figure~\ref{fig:ch07-sizes}(b)). Even
+caching doesn't save us: Go has around $10^{170}$ legal positions. Exhaustive
+search is out, by hundreds of orders of magnitude.
+
+Classical game programs used two ideas to get around the wall. The first is
+to \emph{stop early}: search only $k$ moves ahead, and at the frontier replace
+the true value by a hand-written \emph{evaluation function} that guesses it,
+such as counting material in chess (a queen is worth about nine pawns, a rook
+five, and so on). The second is to \emph{prune}, which brings us back to the
+grey leaves of Figure~\ref{fig:ch07-minimax}.
+
+\emph{Alpha--beta pruning} rests on one observation. After searching the left
+subtree, Max knows they can get $4$. Now Max starts on the middle subtree and
+the first leaf is a $2$. Min, choosing there, can hold Max to $2$ or less, so
+the middle move is worth at most $2$, already worse than the $4$ in hand. No
+matter what the other two leaves say, Max won't play the middle move, so
+there's no point looking at them. The same happens on the right as soon as
+the $1$ appears. The algorithm carries two numbers down the tree, $\alpha$
+(the best score Max is already sure of) and $\beta$ (the best score Min is
+already sure of), and abandons any node whose value is proven to lie outside
+the window $(\alpha, \beta)$. It returns exactly the minimax value, never an
+approximation.
+
+How much does it save? It depends on move order. If the best moves happen to
+be searched first, alpha--beta examines about $b^{d/2}$ leaves instead of $b^d$
+(Knuth and Moore worked this out exactly in 1975), which means that in the
+same time you can search \emph{twice as deep}. With good move ordering and a
+good evaluation function, this was enough for chess.
+
+\begin{history}{From Shannon's paper to Deep Blue (1950--1997)}
+In 1950 Claude Shannon, the founder of information theory
+(\seevol{3}{Chapter~7}), published \emph{Programming a Computer for Playing
+Chess}. He laid out the plan chess programs would follow for half a century:
+minimax search to a limited depth, with an evaluation function at the
+frontier built from material, pawn structure and mobility. He also estimated
+the chess tree at around $10^{120}$ games (now called the Shannon number) to
+show that brute force alone would never do.
+
+Alpha--beta pruning was found independently by several people in the 1950s.
+Decades of engineering followed: move ordering, opening books, endgame
+databases, special-purpose hardware. In May 1997 IBM's Deep Blue, searching
+hundreds of millions of positions per second, beat the world champion Garry
+Kasparov in a six-game match. Ten years later Jonathan Schaeffer's team
+announced that checkers was \emph{solved}: like tic-tac-toe, it is a draw with
+perfect play.
+\end{history}
+
+Go resisted all of this, for two reasons. The breadth is brutal: with $250$
+moves per turn, even alpha--beta's square root leaves an impossible tree.
+Worse, nobody could write a good evaluation function. In chess, counting
+material is a decent first guess at who's winning. In Go every stone is
+identical, and a group of stones is worth a lot or nothing depending on
+whether it will eventually \emph{live} or be \emph{captured}, a question about
+the far future of the game. Strong players judge it by a trained eye that
+they struggle to put into rules. For decades the best Go programs were no
+match for a good amateur.
+
+% ------------------------------------------------------------
+\section{Letting random games do the judging}\label{sec:ch07-mc}
+
+If we can't write an evaluation function, maybe we can \emph{measure} one.
+Here is an idea that sounds too silly to work: to judge a position, play many
+games from it to the end, choosing every move uniformly at random, and see
+how often each side wins.
+
+\begin{intuition}
+Think of the random games as a crowd of hopeless players who know only the
+rules. Hand them a position and let them play it out a thousand times. If
+Black is in good shape, even hopeless players will see Black win more often,
+because most random continuations of a good position are still good. The
+crowd's win rate is a noisy thermometer for the position: crude, but it needs
+no human knowledge, and a bigger crowd reads it more precisely.
+\end{intuition}
+
+This is a Monte Carlo estimate in exactly the sense of \seevol{3}{Chapter 8}
+and Chapter~\ref{ch:04}: an expectation replaced by an average of samples. To
+keep everything between $0$ and $1$, as Chapter~\ref{ch:02}'s bandits did, we
+score each finished random game, called a \emph{playout} or \emph{rollout},
+as $1$ for a win, $\frac12$ for a draw and $0$ for a loss, from the viewpoint
+of a chosen player. (A score $w \in [0,1]$ corresponds to a value of $2w - 1$
+on the $\pm 1$ scale of Definition~\ref{def:ch07-minimax}.) Bernd Brügmann
+tried a version of this idea on Go as early as 1993.
+
+The simplest way to choose a move with it is \emph{flat Monte Carlo}: for
+each legal move, run $n$ playouts starting with that move, and play the move
+with the best average score.
+
+\subsection{A trap for the crowd}
+
+Flat Monte Carlo has a blind spot, and tic-tac-toe is small enough to show it
+exactly. Figure~\ref{fig:ch07-flatmc}(a) shows a position with X on cells $1$
+and $5$, O on cell $6$, and O to move. For each of O's six moves, the cell
+shows the \emph{exact} average score O would get from random playouts after
+that move, computed by recursing over every possible random game, along with
+the true minimax result.
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_flatmc.pdf}
+\caption{Flat Monte Carlo falls into a trap. (a) O to move. Each empty cell
+shows the expected score for O (win $1$, draw $\frac12$, loss $0$) if O plays
+there and both sides then move at random, computed exactly by enumerating
+every random game; colour shows the result under perfect play. Random
+playouts rate the centre highest ($0.633$), but it loses; the two corners
+($0.600$) win. (b) Simulated playouts after the centre and after a corner,
+with bands of two standard errors. Notice that the bands narrow around the
+\emph{wrong} ordering: more samples cure the noise, not the bias.}
+\label{fig:ch07-flatmc}
+\end{widefigure}
+
+Random playouts like the centre best, with an average score of $0.633$. But
+the centre \emph{loses}. After it, X replies on cell $2$, which threatens to
+complete the top row (cells $0,1,2$) and the right column (cells $2,5,8$) at
+once. O can block only one of them: a \emph{fork}, and X wins. Meanwhile the
+corner on cell $0$, which the playouts rate a little lower at $0.600$,
+actually \emph{wins} for O. It threatens the left column ($0,3,6$), forcing X
+to block on $3$; that block makes a threat of its own along the middle row,
+so O must take the centre; and now O threatens both diagonals at once, a fork
+of O's own. (The opposite corner, cell $8$, is the mirror image of cell $0$.)
+
+Why does the crowd get it wrong? After O takes the centre, X has five
+possible replies, and only one of them is the killing fork. A random X finds
+it one time in five. Minimax assumes X finds it every time. In
+Equation~\eqref{eq:ch07-minimax} terms, random playouts replace each $\max$
+and $\min$ by an \emph{average} over moves, so they estimate the value of a
+position under random play, not under good play. Figure~\ref{fig:ch07-flatmc}(b)
+shows the consequence: as the playouts pile up, the error bands shrink around
+the wrong answer. More samples remove the noise of the estimate, never its
+bias.
+
+Flat Monte Carlo has a second, more mundane flaw: it spends as many playouts
+on moves that look hopeless after a few dozen tries as on promising ones.
+Choosing which move to sample next is a multi-armed bandit
+(Chapter~\ref{ch:02}), and running UCB1 over the root moves does focus the
+playouts. But it only finds the best move \emph{under random continuation}
+faster. In the trap position, it homes in on the centre.
+
+\begin{keyidea}
+A Monte Carlo average estimates a position's value \emph{under the policy
+that generated the playouts}. To estimate its minimax value instead, the
+playouts must get better, at least in the lines of play that matter.
+\end{keyidea}
+
+So we want playouts that improve as we learn about the position. And we
+already have the information to improve them: the statistics we're gathering.
+That is the idea behind Monte Carlo tree search.
+
+% ------------------------------------------------------------
+\section{Monte Carlo tree search}\label{sec:ch07-mcts}
+
+Monte Carlo tree search (MCTS) keeps the random playouts but stops them
+from being uniformly random near the root. It grows a tree of positions,
+starting with just the current one, and stores statistics in every node: how
+many simulations have passed through it, and how well they went. Inside the
+tree, moves are chosen by a bandit rule that leans towards the moves that have
+done well. Below the tree, playouts are random as before. Each simulation
+adds one node, so the tree grows towards the lines of play that matter, and
+inside it the ``playout policy'' gets steadily smarter.
+
+\begin{widefigure}[tb]
+\centering
+\begin{tikzpicture}[
+  n/.style={circle, draw=accent!70, fill=white, thick, minimum size=4.6mm, inner sep=0pt},
+  hot/.style={circle, draw=accent, fill=accent!25, thick, minimum size=4.6mm, inner sep=0pt},
+  new/.style={circle, draw=lmcoral, fill=lmcoral!25, thick, minimum size=4.6mm, inner sep=0pt},
+  e/.style={black!40, semithick}, he/.style={accent, very thick, -{Stealth[length=1.8mm]}},
+  capt/.style={font=\footnotesize, text width=3.55cm, align=center, anchor=north}]
+  \tikzset{pics/basetree/.style={code={
+      \node[n] (-R) at (0,0) {}; \node[n] (-A) at (-0.8,-1) {}; \node[n] (-B) at (0.8,-1) {};
+      \node[n] (-C) at (-0.8,-2) {}; \node[n] (-D) at (0.35,-2) {}; \node[n] (-E) at (1.25,-2) {};
+      \draw[e] (-R) -- (-A); \draw[e] (-A) -- (-C); \draw[e] (-B) -- (-D);
+      \draw[e] (-R) -- (-B); \draw[e] (-B) -- (-E);}}}
+  % panel 1: selection
+  \pic (p1) at (0,0) {basetree};
+  \node[hot] at (p1-R) {}; \node[hot] at (p1-B) {}; \node[hot] at (p1-E) {};
+  \draw[he] (p1-R) -- (p1-B); \draw[he] (p1-B) -- (p1-E);
+  % panel 2: expansion
+  \pic (p2) at (4.05,0) {basetree};
+  \node[new] (p2-F) at (5.3,-3) {};
+  \draw[lmcoral, thick, dashed] (p2-E) -- (p2-F);
+  \node[font=\scriptsize, text=lmcoral!80!black, anchor=west] at (5.55,-3) {new};
+  % panel 3: simulation
+  \pic (p3) at (8.1,0) {basetree};
+  \node[new] (p3-F) at (9.35,-3) {};
+  \draw[lmcoral, thick] (p3-E) -- (p3-F);
+  \draw[lmcoral!80!black, semithick] (p3-F.south) -- (9.6,-3.4) -- (9.1,-3.65) -- (9.6,-3.9)
+    -- (9.15,-4.15) -- (9.5,-4.4) -- (9.35,-4.55);
+  \node[draw=lmgreen, fill=lmgreen!20, rounded corners=1pt, font=\scriptsize,
+    inner sep=1.5pt] at (9.35,-4.75) {win: $r=1$};
+  % panel 4: backup
+  \pic (p4) at (12.15,0) {basetree};
+  \node[new] (p4-F) at (13.4,-3) {};
+  \draw[lmcoral, thick] (p4-E) -- (p4-F);
+  \draw[accent, thick, -{Stealth[length=1.8mm]}] (p4-F.east) to[bend right=40] (p4-E.east);
+  \draw[accent, thick, -{Stealth[length=1.8mm]}] (p4-E.east) to[bend right=40] (p4-B.east);
+  \draw[accent, thick, -{Stealth[length=1.8mm]}] (p4-B.east) to[bend right=40] (p4-R.east);
+  \node[font=\scriptsize, text=accent!80!black, anchor=west] at (13.95,-3) {$W{+}r$};
+  \node[font=\scriptsize, text=accent!80!black, anchor=west] at (13.95,-2) {$W{+}(1{-}r)$};
+  \node[font=\scriptsize, text=accent!80!black, anchor=west] at (13.5,-0.95) {$W{+}r$};
+  % titles and captions
+  \foreach \x/\t in {0/1.\ Selection, 4.05/2.\ Expansion, 8.1/3.\ Simulation, 12.15/4.\ Backup}
+    \node[font=\small\bfseries, text=accent!80!black] at (\x+0.2,0.6) {\t};
+  \node[capt] at (0.2,-5.15) {From the root, follow the UCT rule from child to child until a node has an untried move.};
+  \node[capt] at (4.25,-5.15) {Add one new child, for an untried move.};
+  \node[capt] at (8.3,-5.15) {From the new node, play random moves to the end of the game.};
+  \node[capt] at (12.35,-5.15) {Add 1 to $N$ and the result to $W$ at every node on the path, flipping the viewpoint at each level.};
+\end{tikzpicture}
+\caption{One simulation of Monte Carlo tree search, in four phases. Circles are
+positions stored in the tree; the coral one is added by this simulation.
+Notice that only the part below the tree is random: inside it, moves are
+chosen by a bandit rule that gets smarter as statistics accumulate, and every
+simulation makes the tree one node bigger exactly where it went.}
+\label{fig:ch07-phases}
+\end{widefigure}
+
+Figure~\ref{fig:ch07-phases} shows one simulation: \emph{select} a path
+down the tree with a bandit rule, \emph{expand} the tree by one node,
+\emph{simulate} a random game from it, and \emph{back up} the result along
+the path. Repeat as many times as the clock allows, then play the root move
+that was visited most.
+
+The bandit rule is Chapter~\ref{ch:02}'s UCB1, applied separately at every
+node of the tree. Each node is its own little casino, and its children are
+the arms.
+
+\begin{definition}{UCT (Upper Confidence bounds applied to Trees)}{ch07-uct}
+Every node $s$ of the search tree stores its visit count $N(s)$. For each move
+$a$ with a child in the tree, it stores the number of simulations $N(s,a)$
+that took that move from $s$, and their total score $W(s,a)$, measured from
+the viewpoint of the player to move in $s$. The child's average score is
+$Q(s,a) = W(s,a)/N(s,a) \in [0,1]$. During selection, UCT chooses
+\begin{equation}\label{eq:ch07-uct}
+a^\star = \argmax_{a}\; \Big[\, Q(s,a) + c\,\sqrt{\frac{\ln N(s)}{N(s,a)}} \,\Big],
+\end{equation}
+where $c > 0$ is an exploration constant. With $c = \sqrt 2$ this is exactly
+UCB1, $Q + \sqrt{2\ln t / N}$, with the node's visit count $N(s)$ playing the
+role of the time step $t$.
+\end{definition}
+
+Two details are easy to get wrong. First, \emph{whose} score is $Q(s,a)$? It
+belongs to the player who chooses at $s$, because that is who the bandit at
+$s$ is working for. So when a playout ends in a result $r$ for one player,
+the backup adds $r$ at nodes where that player chose and $1 - r$ at nodes
+where the opponent chose, flipping at each level (the labels in
+Figure~\ref{fig:ch07-phases}, panel~4). This is the negamax sign flip of
+Equation~\eqref{eq:ch07-negamax}, in the $[0,1]$ scale. Second, every child
+must be tried once before the formula is used, since $N(s,a) = 0$ would make
+the bonus infinite; the expansion step takes care of that.
+
+\begin{example}{One UCT decision}{ch07-uctstep}
+A node $s$ has been visited $N(s) = 50$ times, and its three moves have
+statistics
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+move & $N(s,a)$ & $W(s,a)$ & $Q(s,a)$ \\
+\midrule
+A & 20 & 13.0 & 0.65 \\
+B & 25 & 17.5 & 0.70 \\
+C & 5  & 2.0  & 0.40 \\
+\bottomrule
+\end{tabular}
+\end{center}
+With $c = \sqrt 2$, the bonus is $\sqrt{2 \ln 50 / N(s,a)}$ and
+$2 \ln 50 = 7.824$:
+\begin{align*}
+\text{A:}&\quad 0.65 + \sqrt{7.824/20} = 0.65 + 0.626 = 1.276,\\
+\text{B:}&\quad 0.70 + \sqrt{7.824/25} = 0.70 + 0.559 = 1.259,\\
+\text{C:}&\quad 0.40 + \sqrt{7.824/5\phantom{0}} = 0.40 + 1.251 = 1.651.
+\end{align*}
+UCT picks C, the move with the \emph{worst} average, because five tries are
+not enough to rule it out. If C keeps losing, its average sinks while its
+bonus shrinks; after three more losses, A's score ($1.280$) overtakes C's
+($1.246$). Notice that A, not B, is next in line, even though B's average is
+higher: B has been explored more, so its bonus is smaller. The rule is
+constantly levelling the confidence bars, exactly as in Chapter~\ref{ch:02}.
+\end{example}
+
+Here is the whole algorithm, continuing the tic-tac-toe code from
+Section~\ref{sec:ch07-trees}. Each node stores $N$ and $W$ for the move that
+led \emph{into} it, measured for the player who made that move, which is the
+player to move at its parent: exactly the $N(s,a)$ and $W(s,a)$ the parent
+needs.
+
+\begin{lstlisting}
+import math, random
+
+class Node:
+    def __init__(self, b):
+        self.b, self.N, self.W = b, 0, 0.0
+        self.kids = {}             # move -> child Node
+
+def rollout(b):      # random game; score for the
+    me = player(b)   # player to move at the start
+    while moves(b):
+        b = play(b, random.choice(moves(b)))
+    w = winner(b)
+    return 0.5 if w is None else float(w == me)
+
+def uct(k, n):        # UCB1 score; n = parent visits
+    return k.W / k.N + math.sqrt(2 * math.log(n) / k.N)
+
+def simulate(node):  # score for who moved INTO node
+    if node.N == 0 or not moves(node.b):      # leaf
+        r = 1 - rollout(node.b)
+    else:
+        new = [m for m in moves(node.b)
+               if m not in node.kids]
+        if new:                           # expansion
+            m = new[0]
+            kid = node.kids[m] = Node(play(node.b, m))
+        else:                             # selection
+            kid = max(node.kids.values(),
+                      key=lambda k: uct(k, node.N))
+        r = 1 - simulate(kid)             # flip sides
+    node.N += 1; node.W += r              # backup
+    return r
+
+root = Node(".X...XO..")         # the trap: O to move
+for _ in range(5000): simulate(root)
+print({m: k.N for m, k in root.kids.items()})
+\end{lstlisting}
+
+Run it and one of the two winning corners collects over $90\%$ of the $5{,}000$
+visits, while the centre gets fewer than a hundred. The trap that fooled flat
+Monte Carlo doesn't fool the tree.
+
+\subsection{Why the tree escapes the trap}
+
+Figure~\ref{fig:ch07-tree} shows what the search builds. Early on the tree is
+broad and shallow and the root's children get similar numbers of visits:
+it's still mostly flat Monte Carlo. But under the centre move the search soon
+tries X's reply on cell $2$, and from then on the bandit at that node, which
+works for X, keeps choosing it, because it wins. The centre's average is
+dragged towards the value of X's \emph{best} reply rather than the average
+reply. In the run of Figure~\ref{fig:ch07-uctconv}(a), after $4{,}000$
+simulations the centre's average score for O has fallen to $0.48$ (from the
+$0.63$ that random playouts give it), while a corner's has risen to $0.95$.
+
+\begin{widefigure}[tbp]
+\includegraphics[width=\linewidth]{ch07_tree.pdf}
+\caption{The shape of a UCT search tree from the trap position, after $100$,
+$1{,}000$ and $10{,}000$ simulations of one run. Each rectangle is a node, its
+width is its share of the root's visits, and rows are depths below the root;
+colour is the average score from O's point of view. Notice how the tree is
+lopsided: by $10{,}000$ simulations almost all the effort, and all the depth,
+is spent proving that corner 0 wins, while the losing moves get a sliver
+each, just enough to keep confirming that they lose.}
+\label{fig:ch07-tree}
+\end{widefigure}
+
+The tree is also strikingly \emph{asymmetric}. Unlike minimax to a fixed
+depth, MCTS spends almost nothing on moves it has found to be bad and digs
+deep into the promising ones. That is what a strong human does when reading a
+position: glance at many candidate moves, discard most, and calculate the
+critical few to the end.
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_uctconv.pdf}
+\caption{UCT versus flat Monte Carlo on the trap position. (a) In one UCT run,
+the share of root visits for each move as the simulations accumulate: at
+first the centre (coral) gets as much attention as anything, then the
+visits drain towards corner 0. (b) Over $100$ runs, the fraction whose
+most-visited root move wins. Notice the curves cross: UCT becomes certain
+after a few hundred simulations, while flat Monte Carlo, even with UCB1
+focusing its playouts, becomes ever more sure of the losing centre.}
+\label{fig:ch07-uctconv}
+\end{widefigure}
+
+Figure~\ref{fig:ch07-uctconv}(b) measures this over many runs. With a few
+dozen simulations, both methods pick a winning move less than half the time
+(two of the six moves win). By a few hundred, UCT gets it right every time. Flat Monte Carlo goes the other way: the more playouts it has, the more
+reliably it chooses the centre. And unlike flat Monte Carlo, UCT comes with a
+guarantee.
+
+\begin{theorem}{UCT is consistent (Kocsis and Szepesvári, 2006)}{ch07-uct-consistent}
+In a finite game tree with scores in $[0,1]$, as the number of simulations
+grows, the average score $Q$ of each root move run by UCT converges to its
+minimax value, and the probability that the most-visited root move is not a
+minimax move goes to zero.
+\end{theorem}
+
+The proof, in their paper \emph{Bandit Based Monte-Carlo Planning}, is an
+induction from the leaves up. A node just above the terminal positions is an
+ordinary bandit, so UCB spends almost all its pulls on the best child and the
+node's average converges to that child's value. A node one level higher is
+then a bandit whose arms' averages converge to their minimax values, and so
+on up. The delicate part is that these arms are not the fixed, independent
+arms of Chapter~\ref{ch:02}: their averages drift as the subtrees below them
+improve. The theorem says nothing about \emph{how many} simulations you need,
+and in a big game that can be a great many. Making each simulation count is
+what the rest of this chapter is about.
+
+\begin{whybox}{Why play the most-visited move, and not the one with the highest average?}
+Because the visit count is the more reliable signal. A move with a high
+average but few visits may simply have been lucky: three wins from three
+simulations give an average of $1$, with huge uncertainty. The bandit rule
+already does the weighing for us: it only keeps sending simulations to a move
+if its average stays high under scrutiny, so after many simulations the
+most-visited move is the one that has survived the most scrutiny. In the
+limit of Theorem~\ref{thm:ch07-uct-consistent} the two choices agree. With a
+finite budget, ``most visited'' is the robust choice, and it is the one
+AlphaGo and AlphaZero use.
+\end{whybox}
+
+The early history of MCTS ran fast. Rémi Coulom coined the name ``Monte-Carlo
+tree search'' in 2006 for the method in his Go program Crazy Stone; the same
+year Kocsis and Szepesvári introduced UCT, and Sylvain Gelly and colleagues
+built it into the program MoGo. Monte Carlo programs quickly overtook
+everything else in computer Go and, with hand-crafted patterns making their
+rollouts smarter, climbed to strong amateur level on the full $19 \times 19$
+board. Professionals remained out of reach.
+
+\begin{pitfall}
+\emph{Backing up the score from the wrong side.} The most common bug in a
+first MCTS is adding the playout result to every node on the path with the
+same sign. Half the nodes then work for the wrong player: the opponent's
+bandit cheerfully picks the moves that are \emph{best for you}, and the search
+believes your position is wonderful. The tell-tale sign is a search that
+plays worse as you give it more simulations. The fix is the flip in the
+listing, \texttt{r = 1 - simulate(kid)}: store each node's statistics for the
+player who made the move into it, and convert at every level.
+\end{pitfall}
+
+Notice how little MCTS asks of us. It needs a simulator that can list the
+legal moves, play one, and recognise the end of the game. It needs no
+evaluation function, no opening book and no expert knowledge, and it improves
+smoothly as you give it more time. That generality is why it spread well
+beyond Go, and why the habits below are worth knowing.
+
+\begin{inpractice}
+\textbf{It's an anytime algorithm.} You can stop MCTS after any number of
+simulations and get a sensible answer, which suits game clocks and real-time
+control. \textbf{Keep the subtree.} After a move is played, the child's
+subtree is still valid; reuse it instead of starting from scratch.
+\textbf{Tune $c$.} The UCB1 value $\sqrt 2$ assumes scores in $[0,1]$ and
+independent arms; in practice $c$ is tuned per game.
+\textbf{Parallelise with ``virtual loss''.} When several threads search one
+tree, each temporarily counts its path as a loss so the others are steered
+elsewhere. Beyond games, MCTS has been used for scheduling, and in
+chemistry for planning how to synthesise molecules.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{AlphaGo: search guided by intuition}\label{sec:ch07-alphago}
+
+By 2015 the best Monte Carlo Go programs were strong amateurs, and they had
+run into two walls, one for each factor of $b^d$.
+
+The first is \emph{breadth}. When UCT reaches a fresh node, it must try every
+legal move once before its bandit rule can start comparing them: in Go, around
+$250$ moves, almost all of them absurd, where a strong human considers a
+handful. The second is \emph{depth}. A random playout in Go lasts a couple of
+hundred moves, and the crowd of hopeless players is a very noisy thermometer
+over that distance.
+
+AlphaGo's insight was that each wall could be lowered by a neural network
+trained for the job. A \emph{policy network} suggests which moves are worth
+searching, which cuts the breadth. A \emph{value network} judges a position at
+a glance, which cuts the depth, because the search can stop at a leaf and ask
+the network instead of playing on to the end.
+
+\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<9\baselineskip\newpage\fi
+\begin{intuition}
+Picture how a strong player thinks. Shown a position, they \emph{see} a few
+candidate moves at once, without being able to fully say why, and they have a
+feel for who's ahead: that's the policy and value networks, fast and learned
+from experience. Then they \emph{read}: ``if I go here, she goes there,
+then I\,\dots'': that's the tree search, slow and deliberate, able to catch
+the cases where intuition is wrong. Neither half is enough alone; AlphaGo is
+what you get when each makes the other better.
+\end{intuition}
+
+\subsection{The networks and how they were trained}
+
+To a convolutional network a Go board is a $19 \times 19$ image. Each point
+becomes a pixel with several channels: whether it holds a black stone, a white
+stone or nothing, plus (in the original AlphaGo) a few hand-designed features
+such as how many empty neighbouring points each group has. The same small
+filters slide over every patch of the board, so a shape learned in one corner
+is recognised everywhere.
+\sidenote{Convolutional networks are the subject of \seevol{6}{Chapters 1--2};
+here you only need ``a network that maps a board to numbers and shares its
+weights across positions''.}
+A \emph{policy network} ends in a softmax over the $361$ points, giving a
+probability $p(a \given s)$ for each move. A \emph{value network} ends in a
+single $\tanh$ unit, giving $v(s) \in [-1,1]$, a prediction of the final outcome
+for the player to move.
+
+From here on we follow the papers and score outcomes as
+$z \in \{-1, 0, +1\}$ (loss, draw, win), always from the viewpoint of the
+player to move, so values live in $[-1,1]$ and the negamax flip is
+$v \mapsto -v$.
+
+AlphaGo trained its networks in a pipeline of four stages
+(Figure~\ref{fig:ch07-alphago}).
+
+\begin{widefigure}[tb]
+\centering
+\begin{tikzpicture}[
+  box/.style={lmnode, text width=2.55cm, minimum height=1.25cm},
+  lab/.style={font=\scriptsize, text=black!65, align=center, text width=1.45cm},
+  ar/.style={lmarrow}]
+  \node[box, draw=black!45, fill=black!4] (H) at (0,0) {Human expert games\\(KGS server)};
+  \node[box] (SL) at (4.3,0) {SL policy network\\$p_{\text{SL}}(a \given s)$};
+  \node[box] (RL) at (8.6,0) {RL policy network\\$p_{\text{RL}}(a \given s)$};
+  \node[box] (V) at (12.9,0) {Value network\\$v(s)$};
+  \node[box, text width=3.1cm] (F) at (0,-2.6) {Fast rollout policy\\(linear softmax)};
+  \node[lmnode, text width=6.6cm, minimum height=1.25cm, draw=lmcoral, fill=lmcoral!8]
+     (M) at (8.6,-2.6) {\textbf{Monte Carlo tree search}\\
+     PUCT selection, leaf value $= \tfrac12 v + \tfrac12 \times$ rollout};
+  \draw[ar] (H) -- node[lab, above=2pt] {imitate\\human moves} (SL);
+  \draw[ar] (SL) -- node[lab, above=2pt] {copy, then\\policy\\gradient} (RL);
+  \draw[ar] (RL) -- node[lab, above=2pt] {self-play\\games;\\regress} (V);
+  \draw[ar] (H) -- node[lab, left=1pt, text width=1.6cm, align=right] {supervised} (F);
+  \draw[ar] (SL.south) -- node[lab, left=1pt, text width=1.4cm, align=right, pos=0.45] {prior\\$P(s,a)$} (SL.south |- M.north);
+  \draw[ar] (V.south) -- node[lab, right=1pt, text width=1.3cm, align=left, pos=0.45] {leaf\\value} (V.south |- M.north);
+  \draw[ar] (F) -- node[lab, above=1pt] {rollouts} (M);
+\end{tikzpicture}
+\caption{AlphaGo's training pipeline (top row) and how its parts meet in the
+search (bottom). Notice that the strongest network, the RL policy, is not
+used in the search at all: its job is to generate the self-play games from
+which the value network learns.}
+\label{fig:ch07-alphago}
+\end{widefigure}
+
+\begin{enumerate}
+  \item \textbf{Imitate.} A 13-layer \emph{SL policy network} $p_{\text{SL}}$
+        was trained by supervised learning on about $30$ million positions from
+        games on the KGS Go server, to predict the move the human played:
+        ordinary multiclass classification with a cross-entropy loss
+        (\seevol{4}{Chapter~4}). It predicted the expert's move $57\%$ of the
+        time, far above earlier attempts.
+  \item \textbf{Improve by self-play.} An \emph{RL policy network}
+        $p_{\text{RL}}$ started as a copy of $p_{\text{SL}}$ and played games
+        against randomly chosen earlier versions of itself. After each game
+        it was updated by REINFORCE (Chapter~\ref{ch:06}): with $z_t = \pm 1$
+        the final outcome for the player who moved at time $t$, each move's
+        log-probability was pushed up after wins and down after losses,
+        $\Delta\bm{\theta} \propto z_t\, \nabla_{\bm{\theta}} \log p_{\text{RL}}(a_t \given s_t)$.
+        It won more than $80\%$ of its games against $p_{\text{SL}}$.
+  \item \textbf{Learn to judge.} The \emph{value network} $v$ was trained by
+        regression, minimising $(z - v(s))^2$, on positions from games
+        $p_{\text{RL}}$ played against itself. Only \emph{one} position was
+        taken from each game.
+        \sidenote{Training on every position of each game overfitted badly:
+        successive positions differ by a stone and share one outcome, so the
+        network memorised games instead of learning to judge. Chapter~\ref{ch:05}'s
+        replay buffer fought the same correlation.}%
+  \item \textbf{Roll out fast.} A small linear softmax policy over local
+        patterns, trained on human moves, served for rollouts. It predicted
+        expert moves far less often than $p_{\text{SL}}$, but it was more than a
+        thousand times faster.
+\end{enumerate}
+
+\subsection{Searching with the networks}
+
+The search is MCTS with two changes. The first is the selection rule. When a
+node is expanded, AlphaGo evaluates $p_{\text{SL}}$ there once and stores the
+probabilities as \emph{priors} $P(s,a)$, one per move. Selection then chooses
+\begin{equation}\label{eq:ch07-puct}
+a^\star = \argmax_a \Big[\, Q(s,a) + c_{\text{puct}}\, P(s,a)\,
+          \frac{\sqrt{\sum_b N(s,b)}}{1 + N(s,a)} \,\Big],
+\end{equation}
+where $Q(s,a) \in [-1,1]$ is the average value of the simulations through
+$(s,a)$, for the player to move in $s$, and $c_{\text{puct}} > 0$ sets the
+strength of exploration. This rule is called \emph{PUCT} (a variant of a rule
+Christopher Rosin proposed in 2011, ``predictor + UCB'').
+
+Read the bonus term from the inside out. It is proportional to the prior, so
+moves the policy network likes get explored first, and moves it considers
+absurd are hardly explored at all: that is the breadth cut. It shrinks like
+$1/(1+N(s,a))$, faster than UCB's $1/\sqrt{N}$, so the prior's influence fades
+as evidence accumulates and $Q$ takes over. And it grows with the node's
+total visits $\sqrt{\sum_b N(s,b)}$, so a move with a decent prior that has
+been neglected for long enough always gets another look. Unlike UCB1, PUCT
+wasn't derived from a regret bound. It was chosen because it works, and the
+neat guarantees of Chapter~\ref{ch:02} don't carry over directly.
+
+\begin{example}{One PUCT decision}{ch07-puctstep}
+After $100$ simulations through a node, with $c_{\text{puct}} = 1.5$, the
+bonus is $c_{\text{puct}}\sqrt{100}\,P/(1+N) = 15\,P/(1+N)$; for move a,
+$15 \times 0.6/71 = 0.127$.
+\begin{center}
+\begin{tabular}{lccccc}
+\toprule
+move & $P(s,a)$ & $N(s,a)$ & $Q(s,a)$ & bonus & $Q$ + bonus \\
+\midrule
+a & 0.6 & 70 & $\phantom{-}0.10$ & 0.127 & 0.227 \\
+b & 0.3 & 25 & $\phantom{-}0.15$ & 0.173 & 0.323 \\
+c & 0.1 & 5  & $-0.20$ & 0.250 & 0.050 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The search picks b: a good average with room to grow. Move c has the biggest
+bonus, but its low prior and poor results keep it out. Under UCT, c's five
+visits would have earned it a large bonus regardless of what any network
+thought of it.
+\end{example}
+
+The second change is at the leaves. Instead of a rollout alone, AlphaGo scored
+a new leaf $s_L$ by mixing the value network's opinion with one fast rollout's
+outcome $z_L$:
+\begin{equation}\label{eq:ch07-mix}
+V(s_L) = (1 - \lambda)\, v(s_L) + \lambda\, z_L ,
+\end{equation}
+and backed $V(s_L)$ up the path with alternating signs. The two judges make
+different kinds of mistakes: the network is smooth but can misjudge an unusual
+position, while the rollout is noisy but actually plays the game. The paper
+found $\lambda = \frac12$, an equal mix, worked best. As in UCT, the move
+finally played is the root's most-visited.
+
+\begin{whybox}{The RL policy was stronger. Why did the search use the SL policy as its prior?}
+Because they were tried, and the SL policy made the stronger search. The
+AlphaGo paper's explanation is that humans choose among a \emph{diverse} set of
+promising moves, while the RL policy, trained to win, concentrates its
+probability on the single move it thinks best. A prior for search should do
+what the first does. Its job is to say which moves are \emph{worth
+considering}; the search decides which is best. A prior that puts nearly all
+its mass on one move starves the alternatives of simulations, and when its
+favourite is wrong the search may never find out.
+
+The RL policy's strength wasn't wasted: the value network learned from the
+games it played, and those games were much better than the SL policy's would
+have been. Strength, it turned out, mattered most for evaluation, and breadth
+for the prior.
+\end{whybox}
+
+Each ingredient pulled its weight. The paper's ablations found that searching
+with the value network alone, or with rollouts alone, was weaker than the
+mix, although even the version without rollouts beat every other Go program
+of the time. Its real test came against people.
+
+\begin{history}{Fan Hui, Lee Sedol and Move 37 (2015--2017)}
+In October 2015, in a closed-door match in London, AlphaGo beat Fan Hui, the
+European Go champion and a professional, five games to none: the first time a
+program had beaten a professional on a full board without a handicap. The
+paper, \emph{Mastering the game of Go with deep neural networks and tree
+search} by David Silver, Aja Huang and colleagues, appeared in \emph{Nature}
+in January 2016.
+
+Two months later came the match against Lee Sedol in Seoul, watched live by
+millions. AlphaGo won the first three games, including the game of Move~37.
+In the fourth, Lee Sedol found a brilliant move of his own, his 78th, a wedge
+in the centre that AlphaGo's search had not anticipated, and AlphaGo's play
+fell apart; it remains the only game AlphaGo ever lost to a human in
+official play.
+AlphaGo took the fifth, and the match, 4--1. A stronger version, AlphaGo
+Master, beat the world's top-ranked player Ke Jie 3--0 in May 2017. Lee Sedol
+retired from professional play in 2019, saying in interviews that AI had
+become an entity that could not be defeated.
+\end{history}
+
+% ------------------------------------------------------------
+\section{AlphaZero: search as a teacher}\label{sec:ch07-alphazero}
+
+AlphaGo was a magnificent piece of engineering, but a complicated one: four
+networks, human data, hand-designed input features, a separate rollout
+policy. In October 2017 DeepMind's \emph{AlphaGo Zero} threw most of it away.
+No human games: it learned from self-play alone, starting from random play.
+No hand-designed features: the input was just the stones on the board (with a
+short history). No rollouts. And one network instead of three, a residual
+network (the skip connections of \seevol{5}{Chapter~7}) with two output
+heads:
+\begin{equation}\label{eq:ch07-net}
+f_{\bm{\theta}}(s) = (\vect{p}, v),
+\end{equation}
+where $\vect{p} \in [0,1]^{|\mathcal{A}|}$ is a probability vector over moves
+(entries summing to $1$) and $v \in [-1,1]$ predicts the outcome for the player
+to move. After three days of training it beat the version that had defeated
+Lee Sedol by $100$ games to $0$.
+
+The surprising part is not that it got strong, but how simple the loop that
+made it strong is. Here it is.
+
+\begin{definition}{AlphaZero training loop}{ch07-alphazero}
+Start with a randomly initialised network $f_{\bm{\theta}}$. Repeat:
+\begin{enumerate}
+  \item \textbf{Search.} In each position $s_t$ of a game the network plays
+        against itself, run $n$ MCTS simulations with PUCT selection
+        \eqref{eq:ch07-puct}. When a leaf $s_L$ is expanded, set its priors
+        $P(s_L, \cdot) = \vect{p}$ and back up its value $v$ (with alternating
+        signs), where $(\vect{p}, v) = f_{\bm{\theta}}(s_L)$. There are no rollouts.
+  \item \textbf{Play.} Turn the root's visit counts into a \emph{search policy}
+        \begin{equation}\label{eq:ch07-temp}
+        \pi_t(a) = \frac{N(s_t, a)^{1/\tau}}{\sum_b N(s_t, b)^{1/\tau}},
+        \end{equation}
+        with a temperature $\tau > 0$, and sample the move $a_t \sim \bm{\pi}_t$.
+  \item \textbf{Record.} When the game ends, let $z_t \in \{-1, 0, +1\}$ be its
+        outcome from the viewpoint of the player to move at $s_t$, and store
+        the triples $(s_t, \bm{\pi}_t, z_t)$.
+  \item \textbf{Train.} Update $\bm{\theta}$ by stochastic gradient descent on
+        stored triples, minimising
+        \begin{equation}\label{eq:ch07-azloss}
+        \mathcal{L}(\bm{\theta}) = (z - v)^2 \;-\; \bm{\pi}\T \log \vect{p}
+        \;+\; c\,\norm{\bm{\theta}}^2 ,
+        \end{equation}
+        where $(\vect{p}, v) = f_{\bm{\theta}}(s)$, the log is taken entrywise,
+        and $c$ is a small weight-decay constant.
+\end{enumerate}
+\end{definition}
+
+Figure~\ref{fig:ch07-loop} draws the loop. The loss has three terms you
+already know. The first is the squared error of a value prediction, as in
+regression (\seevol{4}{Chapter~2}). The second is the cross-entropy between the
+search policy $\bm{\pi}$, used as a soft label, and the network's policy
+$\vect{p}$ (\seevol{3}{Chapter~7}): it is smallest when $\vect{p} =
+\bm{\pi}$. The third is weight decay (\seevol{5}{Chapter~7}). The policy head
+learns to predict what the search will conclude; the value head learns to
+predict who will win.
+
+\begin{example}{From visit counts to training targets}{ch07-targets}
+At a position $s_t$, a search's root visit counts for four legal moves are
+$N = (60, 25, 10, 5)$. With $\tau = 1$, Equation~\eqref{eq:ch07-temp} gives
+$\bm{\pi}_t = (0.60, 0.25, 0.10, 0.05)$. Suppose the network currently outputs
+$\vect{p} = (0.4, 0.4, 0.1, 0.1)$ and $v = 0.3$, and the player to move at
+$s_t$ goes on to win, so $z_t = +1$. The value term is $(1 - 0.3)^2 = 0.49$. The
+policy term is
+\begin{align*}
+-\bm{\pi}\T \log \vect{p}
+&= -\big(0.60 \ln 0.4 + 0.25 \ln 0.4 + 0.10 \ln 0.1 + 0.05 \ln 0.1\big) \\
+&= 0.85 \times 0.916 + 0.15 \times 2.303 = 0.779 + 0.345 = 1.124 ,
+\end{align*}
+so $\mathcal{L} \approx 1.61$ before weight decay. If $\vect{p}$ is a softmax
+of logits $\bm{\ell}$, the gradient of the policy term with respect to
+$\bm{\ell}$ is $\vect{p} - \bm{\pi} = (-0.20, 0.15, 0, 0.05)$ (the familiar
+softmax--cross-entropy gradient of \seevol{4}{Chapter~4}). A gradient step
+therefore raises the first move's logit and lowers the second's: the network
+moves towards the search.
+\end{example}
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+  box/.style={lmnode, text width=2.6cm, minimum height=1.1cm},
+  lab/.style={font=\scriptsize, text=black!65, align=center},
+  ar/.style={lmarrow}]
+  \node[box] (N) at (0,2.0) {network\\$f_{\bm{\theta}}(s) = (\vect{p}, v)$};
+  \node[box, draw=lmcoral, fill=lmcoral!8] (S) at (3.75,0) {MCTS at every move\\priors $\vect{p}$, leaf values $v$};
+  \node[box, draw=black!45, fill=black!4] (G) at (0,-2.0) {self-play game\\$a_t \sim \bm{\pi}_t$, \dots, outcome $z$};
+  \node[box, draw=black!45, fill=black!4] (D) at (-3.75,0) {training data\\$(s_t, \bm{\pi}_t, z_t)$};
+  \draw[ar] (N.east) to[bend left=25] node[lab, above right=-1pt] {guides} (S.north);
+  \draw[ar] (S.south) to[bend left=25] node[lab, below right=-1pt, align=left] {visit counts\\$\to \bm{\pi}_t$} (G.east);
+  \draw[ar] (G.west) to[bend left=25] node[lab, below left=-1pt] {record} (D.south);
+  \draw[ar] (D.north) to[bend left=25] node[lab, above left=-1pt, align=right] {minimise\\$(z{-}v)^2 - \bm{\pi}\T\!\log\vect{p}$} (N.west);
+  \node[font=\scriptsize\itshape, text=lmcoral!80!black, align=center] at (0,0.55) {improvement:\\search beats\\the network};
+  \node[font=\scriptsize\itshape, text=accent!80!black, align=center] at (0,-0.6) {distillation:\\network learns\\from search};
+\end{tikzpicture}
+\caption{The AlphaZero loop. The network guides the search; the search plays
+better than the network alone; its visit counts and the game's outcome become
+the network's training targets. Notice that this is Chapter~\ref{ch:03}'s
+generalised policy iteration with a tree search as the improvement step.}
+\label{fig:ch07-loop}
+\end{figure}
+
+\subsection{Why the loop climbs: search is policy improvement}
+
+Here is the heart of it. Searching with a network produces a \emph{better}
+policy than the network alone. The network's prior says ``these moves look
+good''; the search checks them by looking ahead, finds that one of them walks
+into a fork, and shifts its visits elsewhere. So the visit distribution
+$\bm{\pi}$ is, typically, a stronger policy than $\vect{p}$. Training $\vect{p}$
+towards $\bm{\pi}$ then makes the \emph{network} stronger, and the next search,
+starting from a better prior and better leaf values, is stronger still.
+
+You've seen this shape before. In Chapter~\ref{ch:03}, policy iteration
+alternated an improvement step (act greedily with respect to the current
+values) with an evaluation step (compute the new policy's values). In
+AlphaZero, the search is the improvement step, a much more powerful one than a
+one-step greedy look-ahead, and fitting $v$ to the outcomes $z$ of games
+played by the search is the evaluation step. The policy head adds a third
+ingredient: \emph{distillation}, compressing what an expensive search found
+into a network that can produce it in one forward pass. Thomas Anthony,
+Zheng Tian and David Barber described the same scheme independently in 2017,
+for the board game Hex, under a name that captures it well: \emph{expert
+iteration}, in which a slow expert (the search) and a fast apprentice (the
+network) take turns improving each other.
+
+\begin{keyidea}
+AlphaZero's search is a policy improvement operator: given a network, it
+produces a stronger policy $\bm{\pi}$. Training the network to imitate $\bm{\pi}$
+and to predict the outcomes $z$ of the search's games turns that improvement
+into a better network, and the loop repeats.
+\end{keyidea}
+
+We can watch this happen in miniature. Figures~\ref{fig:ch07-improve}
+and~\ref{fig:ch07-selfplay} come from a tiny AlphaZero for tic-tac-toe: a
+two-hidden-layer network with $64$ units per layer, $32$ simulations per move
+in self-play, and about half a minute of training in NumPy. It starts from
+random weights and sees no human games and no minimax values, only the rules
+and its own play.
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_improve.pdf}
+\caption{Search teaches the network, seen on the trap position (cells
+labelled; green labels win, coral labels lose). Purple bars: the network's
+prior $\vect{p}$; teal bars: the visit distribution $\bm{\pi}$ of a
+$50$-simulation search. (a) Before training, both are nearly flat. (b) After
+$60$ self-play games the network's favourite is cell $3$, a losing move, but
+the search already sends $32$ of its $50$ visits to the winning corner $0$.
+(c) After $2{,}160$ games the network has absorbed the lesson: its prior puts
+$0.70$ on corner $0$ and the search agrees completely. Notice the order:
+the search knows first, and the network learns it from the search.}
+\label{fig:ch07-improve}
+\end{widefigure}
+
+Figure~\ref{fig:ch07-improve} follows the trap position: early in training
+the network's prior is wrong, but the search, which can look ahead and see the
+forks, is already right, and its visit distribution becomes a training target.
+Figure~\ref{fig:ch07-selfplay} shows the whole learning curve. We measure the network on all $3{,}191$ \emph{decisive}
+positions of tic-tac-toe, those where at least one legal move is a mistake
+(a random legal move is optimal in $40.5\%$ of them). The raw network's top
+move climbs from chance to optimal in $87\%$ of them; with a $16$-simulation
+search on top, the figure reaches $97\%$. At every stage, network plus search
+beats network alone.
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_selfplay.pdf}
+\caption{A tiny AlphaZero learns tic-tac-toe from scratch. (a) The share of
+decisive positions in which the top move is optimal, for the raw network
+(purple, $\argmax \vect{p}$) and for a $16$-simulation search guided by it
+(teal). (b) The share of $80$ games lost against a perfect player, playing
+both sides. Notice that search on top of even an untrained network already
+plays reasonably (the tree reaches the end of this short game), and that the
+search stays ahead of the network it is built on throughout.}
+\label{fig:ch07-selfplay}
+\end{widefigure}
+
+\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<9\baselineskip\newpage\fi
+\begin{whybox}{Isn't this circular? The network learns from a search guided by the same network.}
+It would be, if the search added nothing. It adds two things the network
+doesn't have. The first is \emph{look-ahead}: the search checks the network's
+opinions against the consequences of moves, many plies deep, and that alone
+corrects many mistakes, the way checking a few variations corrects a hasty
+glance. The second is \emph{ground truth}: every game ends in a real win,
+loss or draw, decided by the rules, not by the network. The value head is
+trained on those outcomes, and the search reaches genuine terminal positions
+whenever it gets near the end of a game. A network
+that misjudges a position is corrected the next time play reaches it.
+
+This is the same reason bootstrapping works in Chapter~\ref{ch:04}: TD learns
+a guess from a guess, but real rewards keep entering at every step. What can
+go wrong is \emph{blind spots}: if the network is confident that some move is
+terrible, the search never explores it, self-play never contains it, and the
+mistake is never corrected. That is exactly what the exploration noise in the
+next subsection is for.
+\end{whybox}
+
+\subsection{Keeping self-play exploring}
+
+Self-play has the exploration problem of Chapter~\ref{ch:02} in a new form.
+If both sides always play the search's most-visited move, the same game is
+played over and over and the network learns about very few positions.
+AlphaZero uses two knobs (Figure~\ref{fig:ch07-explore}).
+
+The first is the \emph{temperature} $\tau$ in Equation~\eqref{eq:ch07-temp}.
+With $\tau = 1$, moves are sampled in proportion to their visit counts; as
+$\tau \to 0$, the distribution concentrates on the most-visited move, because
+raising counts to a large power $1/\tau$ makes the biggest one dominate. For
+the counts $(60, 25, 10, 5)$, $\tau = 1$ gives $(0.60, 0.25, 0.10, 0.05)$, and
+$\tau = 0.5$ squares the counts first, $(3600, 625, 100, 25)$, giving
+$(0.83, 0.14, 0.02, 0.01)$. AlphaGo Zero used $\tau = 1$ for the first $30$
+moves of each self-play game, to vary the openings, and played the
+most-visited move after that.
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_explore.pdf}
+\caption{AlphaZero's two exploration knobs. (a) The temperature in
+$\pi(a) \propto N(s,a)^{1/\tau}$ turns visit counts into move probabilities:
+$\tau = 1$ plays in proportion to visits, smaller $\tau$ sharpens towards the
+most-visited move, and $\tau \to 0$ always plays it. (b, c) One draw of
+Dirichlet noise over the $361$ points of a Go board, each grid shaded relative
+to its own largest entry. Notice that with $\alpha = 0.03$, AlphaZero's value
+for Go, the noise lands on a handful of random points (the top five carry
+$55\%$ of it), while $\alpha = 1$ spreads it thinly everywhere.}
+\label{fig:ch07-explore}
+\end{widefigure}
+
+The second knob is \emph{root noise}. Before searching from the root, the
+priors are mixed with random noise,
+\begin{equation}\label{eq:ch07-noise}
+P(s_0, a) = (1 - \varepsilon)\, p_a + \varepsilon\, \eta_a,
+\qquad \bm{\eta} \sim \mathrm{Dirichlet}(\alpha, \dots, \alpha),
+\end{equation}
+with $\varepsilon = 0.25$. A Dirichlet draw (\seevol{3}{Chapter~3}) is a random
+probability vector, and a small $\alpha$ makes it spiky: as
+Figure~\ref{fig:ch07-explore}(b) shows, most of its mass lands on a few
+random moves. So every search gives a few arbitrary moves a boost large
+enough to get them simulated, including moves the network has written off.
+Most turn out bad, but now and then one turns out good, and the network can
+learn that it was wrong. AlphaZero scaled $\alpha$ inversely with the typical
+number of legal moves: $0.3$ for chess, $0.15$ for shogi, $0.03$ for Go.
+
+\subsection{One algorithm, three games}
+
+At the end of 2017 DeepMind described \emph{AlphaZero} (published in
+\emph{Science} in 2018), the same algorithm with the Go-specific parts
+removed. It didn't exploit the board's symmetries, it allowed draws by
+learning the expected outcome, and it updated one network continuously rather
+than testing each new version against the old. Trained separately on chess,
+shogi and Go, from random play and the rules alone, it beat the strongest
+existing programs in each: Stockfish in chess, Elmo in shogi, and AlphaGo Zero
+in Go.
+
+What struck chess players most was how it won. AlphaZero examined nearly a
+thousand times fewer positions per second than Stockfish, a classical
+alpha--beta engine. It made up for it with judgement: its search was narrow
+and deep where Stockfish's was broad, and its style, willing to give up
+material for long-term pressure, struck many grandmasters as unusually
+human-like and creative. That is the policy and value networks at work: the
+intuition decides where to look, so the search can afford to look far.
+
+\begin{inpractice}
+\textbf{Open reproductions.} Volunteer projects reproduced the AlphaZero
+recipe in public: Leela Zero for Go and Leela Chess Zero for chess, with
+training games generated by computers donated by the community, and KataGo,
+which added refinements that made training far cheaper. \textbf{Compute is
+the price.} Every move of every training game costs hundreds of network
+evaluations, so self-play dominates the bill, and the original systems ran on
+thousands of specialised chips. \textbf{Knobs that matter.} The number of
+simulations per move, $c_{\text{puct}}$, the temperature schedule and the
+Dirichlet $\alpha$; and keeping a buffer of recent games, so the network
+doesn't forget positions its current self no longer reaches.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{MuZero: planning without the rulebook}\label{sec:ch07-muzero}
+
+AlphaZero needs no human knowledge, but it still leans on the rules in two
+places. To expand a node it must compute the position a move leads to, and to
+stop it must recognise when a game has ended and who won. For Go that's a few
+lines of code. For an Atari game, a robot or a recommendation system, there is
+no rulebook to call, only observations coming in.
+
+\emph{MuZero}, from Julian Schrittwieser and colleagues at DeepMind (a
+preprint in 2019, published in \emph{Nature} in 2020), removed that last
+dependence. Instead of being told the rules, it learns a model of the
+environment, and it learns only as much of a model as the search needs. One
+network with parameters $\bm{\theta}$ provides three functions:
+\begin{align}
+\text{representation:}&\quad \vect{s}^0 = h_{\bm{\theta}}(o_1, \dots, o_t), \label{eq:ch07-mu-h}\\
+\text{dynamics:}&\quad (r^k, \vect{s}^k) = g_{\bm{\theta}}(\vect{s}^{k-1}, a^k), \label{eq:ch07-mu-g}\\
+\text{prediction:}&\quad (\vect{p}^k, v^k) = f_{\bm{\theta}}(\vect{s}^k). \label{eq:ch07-mu-f}
+\end{align}
+Here $o_1, \dots, o_t$ are the observations so far (screens, or board
+positions), $\vect{s}^k \in \R^{d}$ is a learned \emph{hidden state} reached by
+imagining $k$ moves ahead, $a^k$ is the $k$-th imagined action, $r^k$ the
+predicted reward for taking it, and $(\vect{p}^k, v^k)$ are a policy and value
+as in AlphaZero.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+  st/.style={circle, draw=accent, fill=accent!12, thick, minimum size=8.5mm, inner sep=0pt, font=\small},
+  fn/.style={draw=lmcoral, fill=lmcoral!10, rounded corners=2pt, font=\small, minimum width=7mm, minimum height=6mm},
+  outp/.style={font=\footnotesize, text=black!70},
+  ar/.style={-{Stealth[length=1.8mm]}, semithick, black!60}]
+  \node[lmnode, draw=black!45, fill=black!4, text width=1.95cm] (o) at (-0.1,0) {observations\\$o_1,\dots,o_t$};
+  \node[st] (s0) at (2.45,0) {$\vect{s}^0$};
+  \node[fn] (g1) at (3.8,0) {$g$};
+  \node[st] (s1) at (5.15,0) {$\vect{s}^1$};
+  \node[fn] (g2) at (6.5,0) {$g$};
+  \node[st] (s2) at (7.85,0) {$\vect{s}^2$};
+  \node[font=\large, text=black!50] (dots) at (8.85,0) {$\cdots$};
+  \draw[ar] (o) -- node[above, outp] {$h$} (s0);
+  \draw[ar] (s0) -- (g1); \draw[ar] (g1) -- (s1); \draw[ar] (s1) -- (g2); \draw[ar] (g2) -- (s2);
+  \draw[ar] (s2) -- (dots);
+  \foreach \s/\k in {s0/0, s1/1, s2/2} {
+    \node[fn] (f\k) at ($(\s)+(0,1.25)$) {$f$};
+    \draw[ar] (\s) -- (f\k);
+    \node[outp, above=2pt of f\k] {$\vect{p}^{\k}, v^{\k}$};
+  }
+  \foreach \g/\k in {g1/1, g2/2} {
+    \node[outp] (a\k) at ($(\g)+(0,1.25)$) {$a^{\k}$};
+    \draw[ar] (a\k) -- (\g);
+    \node[outp] (r\k) at ($(\g)+(0,-1.1)$) {$r^{\k}$};
+    \draw[ar] (\g) -- (r\k);
+  }
+  \node[font=\footnotesize\itshape, text=black!45, anchor=west] at (-0.8,-1.1) {real};
+  \node[font=\footnotesize\itshape, text=accent!70!black, anchor=west] at (2.1,-1.6) {imagined, in a learned hidden space};
+\end{tikzpicture}
+\caption{MuZero's learned model, unrolled. The representation $h$ encodes
+real observations into a hidden state; the dynamics $g$ imagines the effect
+of an action, producing a predicted reward and the next hidden state; the
+prediction $f$ reads off a policy and value. Notice that no arrow ever leads
+back to an observation: the hidden states are never asked to look like the
+real world, only to predict rewards, values and policies.}
+\label{fig:ch07-muzero}
+\end{figure}
+
+The search is AlphaZero's, run inside the model (Figure~\ref{fig:ch07-muzero}).
+The root is $\vect{s}^0$; expanding a child applies $g$ to get its hidden
+state and reward, and a leaf is scored by $f$. In games with rewards along
+the way, such as Atari, each backed-up value is a discounted sum, the
+predicted reward plus $\gamma$ times the value below, exactly as in the
+Bellman equations of Chapter~\ref{ch:03}.
+
+Training ties the imagination to reality. Take a stored trajectory, pick a
+time $t$, and unroll the model $K$ steps (MuZero used $K = 5$) along the
+actions $a_{t+1}, \dots, a_{t+K}$ that were really taken. Each imagined step
+$k$ has three targets: the search policy $\bm{\pi}_{t+k}$ that was recorded when
+acting at time $t+k$, the reward $u_{t+k}$ actually observed, and a value
+target $z_{t+k}$, which is the game's final outcome in board games and an
+$n$-step return, observed rewards plus a bootstrapped value as in
+Chapter~\ref{ch:04}, in Atari. The loss sums AlphaZero's loss over the
+unrolled steps and adds a reward term:
+\begin{equation}\label{eq:ch07-muloss}
+\mathcal{L}(\bm{\theta}) = \sum_{k=0}^{K}\Big[(z_{t+k} - v^k)^2 - \bm{\pi}_{t+k}\T \log \vect{p}^k\Big]
+ + \sum_{k=1}^{K} (u_{t+k} - r^k)^2 + c\,\norm{\bm{\theta}}^2 .
+\end{equation}
+(MuZero actually replaced the squared errors by cross-entropies over a
+discretised range of values, a detail that helps when rewards vary wildly in
+scale.) Gradients flow back through every application of $g$ to $h$, so the
+whole chain is trained end to end, like an unrolled recurrent network.
+
+\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<9\baselineskip\newpage\fi
+\begin{whybox}{Why doesn't MuZero learn to predict the next screen, like a proper model?}
+Because a model that predicts everything spends its capacity on everything.
+An Atari screen is $210 \times 160$ pixels of which most are irrelevant to the
+score: background decoration, the exact flicker of a sprite. A model trained
+to reproduce them pixel-perfectly must model all that, and its small errors
+in irrelevant pixels can compound into nonsense after a few imagined steps.
+
+MuZero's model only has to get right the things the search actually uses: the
+rewards, the values and the policies along any sequence of actions. This idea
+is called \emph{value equivalence}: two models are as good as each other for
+planning if they predict the same returns, whatever their internal states
+look like. The price is that the hidden state is uninterpretable, and the
+model can't be reused for a different task with different rewards.
+Chapter~\ref{ch:08} explores the other side of this trade: models that do
+predict what the world will look like.
+\end{whybox}
+
+The results were remarkable for a system that was never told the rules. MuZero
+matched AlphaZero's superhuman play in Go, chess and shogi, and at the time of
+publication it set a new state of the art across the standard suite of $57$
+Atari games, the benchmark DQN had made famous in Chapter~\ref{ch:05}. Search
+had escaped board games.
+
+\subsection{Where search stops}
+
+The recipe has limits. It assumes perfect information: in poker, where you
+can't see your opponent's cards, the breakthroughs (Libratus in 2017 and
+Pluribus in 2019, from Noam Brown and Tuomas Sandholm) came from a different
+family of game-theoretic algorithms, built around counterfactual regret
+minimisation, though they too searched at play time. It is hungry for
+compute. And superhuman is not flawless: in 2023, researchers showed that
+programs trained adversarially against a top Go AI could find strategies that
+beat it, and a strong human amateur used such a strategy to win games against
+superhuman Go programs. Intuition learned by self-play still has blind spots
+where self-play never went.
+
+The idea itself has travelled far. Spending extra computation at decision time,
+searching over possibilities and checking them before committing, and then
+training the fast model on what the slow process found, is the logic behind
+today's reasoning language models, which generate and check long chains of
+thought before answering, and are trained by reinforcement learning on
+problems whose answers can be verified (\seevol{11}{Chapter~7}).
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+When the rules are known, an agent can plan. Minimax extends Bellman's
+optimality equation to an adversary, but the $b^d$ explosion rules out
+exhaustive search; evaluation functions and alpha--beta conquered chess, not
+Go. Random playouts estimate values under random play and can be fooled; MCTS
+fixes this by running a UCB bandit at every node of a growing tree, and
+provably converges to the minimax move. AlphaGo cut the search's breadth and
+depth with policy and value networks. AlphaZero dropped the human data and
+the rollouts: the search's visit counts and the games' outcomes train the
+network that guides the search, a loop of improvement and evaluation that
+climbs from random play to superhuman strength. MuZero learned the model too,
+planning in a hidden space trained only to predict rewards, values and
+policies.
+
+\begin{recap}
+\begin{itemize}
+  \item You can define the minimax value of a position, compute it on a small
+        tree, write it in negamax form, and explain its relation to the
+        Bellman optimality equation.
+  \item You can explain why exhaustive search fails ($b^d$), and how
+        evaluation functions and alpha--beta pruning push the wall back, and
+        why neither was enough for Go.
+  \item You can explain why flat Monte Carlo estimates a value under random
+        play, and construct a position where that misleads it.
+  \item You can carry out the four phases of MCTS, compute a UCT selection
+        by hand, back scores up with the correct viewpoint, and explain why
+        the most-visited move is played.
+  \item You can describe AlphaGo's four networks, how each was trained, and
+        how the PUCT rule and the mixed leaf evaluation use them.
+  \item You can state the AlphaZero training loop and its loss, compute
+        training targets from visit counts, and explain why search acts as a
+        policy improvement operator.
+  \item You can explain the roles of temperature and Dirichlet noise in
+        self-play exploration.
+  \item You can describe MuZero's representation, dynamics and prediction
+        functions, how they are trained, and why its hidden states need not
+        reconstruct observations.
+\end{itemize}
+\end{recap}
+
+MuZero's learned model was a means to an end: just enough of a world to
+search in. Chapter~\ref{ch:08} makes the model the main character. Agents
+that learn how the world works can practise in imagination (Dyna), plan in a
+learned latent space, learn from fixed datasets without acting at all
+(offline RL), and carry what they learned in simulation over to real robots.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(In words.)} (a) AlphaGo's policy network and value
+  network each attack one factor of the $b^d$ size of the game tree. Which
+  attacks which, and how? (b) Why does MCTS play the most-visited root move
+  rather than the move with the highest average? (c) Name the two things
+  AlphaZero needs from the rules of the game that MuZero learns instead.
+  \label{ex:ch07-words}
+
+  \item \easy \emph{(Minimax and alpha--beta.)} A Max node has three Min
+  children, whose leaves, from left to right, are $(5, 3, 8)$, $(6, 9, 7)$ and
+  $(1, 4, 2)$. (a) Compute every node's minimax value and Max's best move.
+  (b) Run alpha--beta left to right: which leaves are never examined?
+  (c) Reorder the children so that alpha--beta examines as few leaves as
+  possible. How many does it examine, and how does that compare with
+  $b^{\lceil d/2 \rceil} + b^{\lfloor d/2 \rfloor} - 1$ for $b = 3$, $d = 2$?
+  \label{ex:ch07-ab}
+
+  \item \medium \emph{(UCT by hand.)} A node has $N(s) = 30$ and three
+  children with $(N, W)$ equal to A: $(10, 6)$, B: $(15, 10)$, C: $(5, 2)$.
+  (a) With $c = \sqrt 2$, which child does UCT select? (b) The simulation
+  through that child ends in a win for the player to move at $s$. Update the
+  statistics; which child is selected next? (c) Repeat (b) for a loss
+  instead. (d) If the search stopped right after (a), which move would it
+  play?
+  \label{ex:ch07-uct}
+
+  \item \medium \emph{(Negamax, and opponents you know.)} (a) Prove by
+  induction on the height of the tree that the negamax value
+  \eqref{eq:ch07-negamax}, with terminal values $-1/0/{+1}$ scored for the
+  player to move, equals $V(s)$ of Definition~\ref{def:ch07-minimax} when Max
+  is to move and $-V(s)$ when Min is to move. (b) Suppose Min's policy
+  $\mu(b \given s')$ is known and fixed. Show that Max's best achievable
+  expected score satisfies a Bellman optimality equation of an MDP whose
+  states are the positions with Max to move, and say how it differs from
+  minimax.
+  \label{ex:ch07-negamax}
+
+  \item \medium \emph{(Random playouts by hand.)} In the position below, X is
+  to move, and the empty cells are $1$, $5$ and $8$.
+  \begin{center}
+  \texttt{X . O} \quad \texttt{O O .} \quad \texttt{X X .}
+  \end{center}
+  (rows from top to bottom). (a) Find the minimax result of each of X's three
+  moves. (b) Compute exactly the expected score for X (win $1$, draw
+  $\frac12$, loss $0$) of each move when both sides then play uniformly at
+  random. (c) Does flat Monte Carlo rank the moves correctly here? Why is that
+  not surprising with so few empty cells?
+  \label{ex:ch07-randplay}
+
+  \item \medium \emph{(Temperature and the AlphaZero loss.)} (a) For root
+  visit counts $N = (30, 15, 5)$, compute $\bm{\pi}$ for $\tau = 1$ and
+  $\tau = \frac12$, and find its limits as $\tau \to 0$ and $\tau \to \infty$.
+  (b) With $\bm{\pi}$ from $\tau = 1$, network outputs $\vect{p} = (0.5, 0.3,
+  0.2)$, $v = -0.2$, and outcome $z = -1$, compute both terms of the loss
+  \eqref{eq:ch07-azloss} (ignore weight decay). (c) Show that if
+  $\vect{p} = \softmax(\bm{\ell})$, the gradient of $-\bm{\pi}\T \log \vect{p}$
+  with respect to $\bm{\ell}$ is $\vect{p} - \bm{\pi}$, and evaluate it for (b).
+  \label{ex:ch07-loss}
+
+  \item \hard \emph{(Where PUCT sends its visits.)} Suppose every move at a
+  node has the same value $Q(s,a) = q$ throughout a search, and the priors
+  $P(a) > 0$ sum to $1$. (a) Show that PUCT then selects
+  $\argmax_a P(a)/(1 + N(a))$, whatever $c_{\text{puct}}$ is. (b) Show that,
+  after the search has run long enough for every move to have been selected
+  at least once, every pair of moves satisfies
+  $N(a)/P(a) \le (1 + N(b))/P(b)$. (c) Deduce that $N(a)/n \to P(a)$ as the
+  total number of simulations $n$ grows. What does this say about the role of
+  the prior?
+  \label{ex:ch07-puct}
+
+  \item \hard \emph{(The minimax guarantee.)} In a finite two-player
+  zero-sum game of perfect information, prove that (a) Max has a strategy
+  that guarantees a final score of at least $V(s_0)$ against every strategy
+  of Min, and (b) Min has a strategy that holds Max to at most $V(s_0)$
+  against every strategy of Max. (c) Conclude that tic-tac-toe, whose value
+  is $0$, cannot be won by either player against best defence.
+  \label{ex:ch07-guarantee}
+
+  \item \medium \emph{(Coding: smarter rollouts.)} Replace the uniformly
+  random \texttt{rollout} in the UCT listing by one that, at every move,
+  completes a line if it can, otherwise blocks the opponent's line if it
+  must, and otherwise moves at random. (a) Using the same rule, compute the
+  exact expected rollout score of each of O's moves in the trap position.
+  (b) How does flat Monte Carlo do with these rollouts? (c) What does this
+  suggest about the hand-crafted rollout policies of pre-AlphaGo Go
+  programs, and about AlphaGo's mix of rollouts and a value network?
+  \label{ex:ch07-smart}
+
+  \item \medium \emph{(MuZero's targets.)} In an Atari game with
+  $\gamma = 0.99$, a stored trajectory has rewards $u_{t+1} = 0$,
+  $u_{t+2} = 1$, $u_{t+3} = 0$ after time $t$, and the value estimate at time
+  $t+3$ is $0.5$. (a) Write the $3$-step value target $z_t$ and evaluate it.
+  (b) In a game like Go, with no reward until the very end, what becomes of
+  the value targets and of the reward term in Equation~\eqref{eq:ch07-muloss}?
+  (c) Why must the model be unrolled along the actions that were really taken,
+  rather than along the actions the search would choose now?
+  \label{ex:ch07-mu}
+\end{exlist}

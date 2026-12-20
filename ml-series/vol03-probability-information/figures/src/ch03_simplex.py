@@ -108,7 +108,7 @@ def dirichlet_panel(ax, alpha, title):
                    cmap=cmap, zorder=0, norm=PowerNorm(0.5, vmin=0, vmax=vmax))
     s = rng.dirichlet(alpha, size=90)
     sx = to_xy(s)
-    ax.scatter(sx[:, 0], sx[:, 1], s=1.6, color=lm.CORAL, alpha=0.9, lw=0, zorder=3)
+    ax.scatter(sx[:, 0], sx[:, 1], s=3.2, color=lm.CORAL, alpha=0.9, lw=0, zorder=3)
     draw_triangle(ax, lw=0.7)
     ax.set_title(title, fontsize=8.5, loc="center", pad=2)
     ax.set_xlim(-0.04, 1.04); ax.set_ylim(-0.09, 0.97)

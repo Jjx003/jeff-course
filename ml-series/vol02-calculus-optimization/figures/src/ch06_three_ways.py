@@ -23,10 +23,12 @@ print("reparam final", pa[-1], "dist to x*", np.linalg.norm(pa[-1] - XSTAR), "|x
 
 # (b) projected gradient descent
 proj = lambda x: x / max(1.0, np.linalg.norm(x))
-pb = [x0]; gsteps = []
-x = x0.copy()
+# start on the far side of the circle so the slide along the edge is visible
+x0b = np.array([-0.35, 1.0]); x0b = x0b / np.linalg.norm(x0b)
+pb = [x0b]; gsteps = []
+x = x0b.copy()
 for _ in range(14):
-    y_ = x - 0.09 * grad(x); gsteps.append((x, y_)); x = proj(y_); pb.append(x)
+    y_ = x - 0.1 * grad(x); gsteps.append((x, y_)); x = proj(y_); pb.append(x)
 pb = np.array(pb)
 print("pgd final", pb[-1], "dist", np.linalg.norm(pb[-1] - XSTAR))
 
@@ -47,10 +49,11 @@ ax.plot(pa[:, 0], pa[:, 1], "-o", color=lm.CORAL, ms=2.2, lw=1.0, zorder=5)
 white_halo(label(ax, (0.5, -1.25), r"$\mathbf{x}=\tanh(\|\mathbf{z}\|)\,\mathbf{z}/\|\mathbf{z}\|$", size=7.3))
 ax.set_title("(a) reparameterise", fontsize=8.5, loc="left")
 ax = axes[1]
-for (s, e) in gsteps[:9]:
-    ax.plot(*np.c_[s, e], color=lm.GRAY, lw=0.7, ls="--", zorder=4)
+for (s, e) in gsteps[:6]:
+    ax.plot(*np.c_[s, e], color=lm.GRAY, lw=0.9, ls="--", zorder=4)
+    ax.plot(*e, "o", color=lm.GRAY, ms=2.0, zorder=4)
     if np.linalg.norm(e) > 1:
-        ax.plot(*np.c_[e, proj(e)], color=lm.PURPLE, lw=0.8, ls=":", zorder=4)
+        ax.plot(*np.c_[e, proj(e)], color=lm.PURPLE, lw=1.1, ls=":", zorder=4)
 ax.plot(pb[:, 0], pb[:, 1], "-o", color=lm.CORAL, ms=2.4, lw=1.0, zorder=5)
 white_halo(label(ax, (0.55, -1.25), "step, then snap back", size=7.3))
 ax.set_title("(b) project", fontsize=8.5, loc="left")

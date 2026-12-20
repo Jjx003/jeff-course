@@ -52,14 +52,14 @@ def fig_pinv():
     rs = np.array([1, 2]) / np.sqrt(5)
     ax.plot([-1.0 * rs[0] * 1.2, rs[0] * 4.4], [-1.0 * rs[1] * 1.2, rs[1] * 4.4],
             color=lm.ACCENT, lw=0.9, ls=(0, (4, 2)), zorder=1)
-    ax.text(1.55, 3.55, "row space", color=lm.ACCENT, fontsize=7.5)
+    ax.text(1.95, 3.5, "row space", color=lm.ACCENT, fontsize=7.5)
     for xs in ([-1.0, 3.0], [3.0, 1.0], [4.0, 0.5]):
         ax.plot(*xs, "o", color="#B8BEC6", ms=3.5, zorder=3)
         ax.plot([0, xs[0]], [0, xs[1]], color="#C9CED4", lw=0.8, zorder=1)
     arrow(ax, (0, 0), (1, 2), lm.CORAL, lw=1.8)
     right_angle(ax, np.array([1.0, 2.0]), [-1, -2], [2, -1], 0.28)
     ax.text(1.2, 1.2, r"$\mathbf{A}^{+}\mathbf{b} = (1, 2)$", color=lm.CORAL, fontsize=8, bbox=LBL)
-    ax.text(-2.5, -0.95, "other solutions are longer", color="#8A9099", fontsize=7)
+    ax.text(0.3, -0.95, "other solutions are longer", color="#8A9099", fontsize=7)
     ax.set_title(r"(a) $\mathbf{A} = (1\ \ 2)$: too few equations", fontsize=8, loc="left")
 
     # (b) output side of the singular matrix
@@ -101,7 +101,7 @@ def fig_pinv():
     ax.text(1.5, 2.15, "row space\n" r"$C(\mathbf{A}^{\mathsf{T}})$", color=lm.ACCENT, fontsize=7.5)
     ax.plot([-2.3 * nul[0], 2.6 * nul[0]], [-2.3 * nul[1], 2.6 * nul[1]], color=lm.PURPLE, lw=0.9,
             ls=(0, (1, 1.5)), zorder=1)
-    ax.text(1.75, -1.2, r"null space $N(\mathbf{A})$", color=lm.PURPLE, fontsize=7.5)
+    ax.text(2.0, -0.82, "null space\n" r"$N(\mathbf{A})$", color=lm.PURPLE, fontsize=7.5, va="top")
     arrow(ax, (0, 0), xp, lm.CORAL, lw=1.8, hw=0.15, hl=0.3)
     right_angle(ax, xp, nul, -v1, 0.22)
     ax.text(xp[0] + 0.25, xp[1] - 0.12, r"$\mathbf{x}^{+} = (0.4, 0.8)$", color=lm.CORAL, fontsize=8,

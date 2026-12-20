@@ -1,0 +1,300 @@
+\section*{Chapter 7: Architecture Upgrades of the Modern Era}
+
+\solution{7.1}
+\emph{RoPE scaling} (position interpolation, NTK-aware scaling, YaRN, or a
+larger base). (a) It addresses \emph{reach}: a RoPE model breaks beyond its
+training length because its slow rotation pairs swing into angles never seen
+in training. (b) Plain interpolation blurs short-range resolution and needs
+some fine-tuning; every method needs long-context data to make the model
+actually \emph{use} the extra context, and a model can run at a length
+without using it well (``lost in the middle''). (c) ``Faster'' is wrong: it
+makes nothing faster; it makes longer inputs possible at all.
+
+\emph{GQA}. (a) It addresses the memory and memory traffic of the KV cache,
+which limit batch size, context length and decoding speed. (b) Groups of
+heads must share one set of keys and values, a small loss of flexibility
+(and quality, if $G$ is pushed down to 1). (c) Fair in part: each decoding
+step reads fewer bytes and so is faster, but the main prize is fitting more
+or longer sequences into memory.
+
+\emph{SwiGLU}. (a) It addresses quality per parameter: at the same parameter
+count and compute it gives lower loss. (b) It costs one extra matrix, paid
+for by a narrower hidden layer, and its benefit is empirical rather than
+guaranteed. (c) Unfair: it does not make anything faster; it makes the same
+compute buy a better model.
+
+\emph{Mixture of experts}. (a) It decouples stored parameters from compute
+per token, so a model can hold far more parameters for the same FLOPs.
+(b) It needs memory for all experts, a load-balancing mechanism, and, when
+experts live on different devices, costly all-to-all communication; at large
+batch sizes every expert is read anyway. (c) Partly fair: it is cheaper in
+FLOPs for a given parameter count, but it is better described as ``more
+model for the same compute''.
+
+\emph{State-space models}. (a) They replace the growing KV cache and the
+quadratic cost of attention by a fixed-size state with constant memory and
+constant work per token. (b) A fixed state must compress the past, so exact
+recall of arbitrary earlier tokens suffers, which is why hybrids keep some
+attention layers. (c) Fair for long inputs, where they are much cheaper; but
+the change in what the model can remember is as important as the speed.
+
+\solution{7.2}
+(a) With $d_k = 64$, $\theta_i = 10^{4\cdot(-2i/64)} = 10^{-i/8}$, so
+$\lambda_i = 2\pi\cdot10^{i/8}$. A pair fails to complete a turn within 4,096
+tokens when
+\[
+2\pi\cdot10^{i/8} > 4096 \iff \frac{i}{8} > \log_{10}\frac{4096}{2\pi}
+= \log_{10}651.9 = 2.814 ,
+\]
+that is, when $i > 22.5$.
+So pairs $23$ to $31$, that is $9$ of the $32$ pairs, never close the circle.
+
+(b) The slowest pair is $i = 31$, with
+$\theta_{31} = 10^{-31/8} = 10^{-3.875} = 1.334\times10^{-4}$ radians per
+token. Over 4,096 tokens it turns by $4096\times1.334\times10^{-4} = 0.546$
+radians $= 31.3^\circ$; over 32,768 tokens, eight times as far,
+$250.4^\circ$. So reading 32,768 tokens unchanged would show this pair
+$219^\circ$ of angles it never saw.
+
+(c) With $b = 10^6$, $\theta_{31} = 10^{6\cdot(-62/64)} = 10^{-5.8125} =
+1.540\times10^{-6}$. Over 32,768 tokens it turns by $0.0505$ radians $=
+2.9^\circ$. A larger base slows the slow pairs dramatically, which is why
+models trained with a large base handle long contexts more gracefully.
+
+\solution{7.3}
+(a) The slowest pair has $i = d_k/2 - 1$, so $2i/d_k = (d_k-2)/d_k$ and its
+speed is $\theta = b^{-(d_k-2)/d_k}$. Requiring the new speed to be $s$ times
+smaller,
+\[
+b'^{-(d_k-2)/d_k} = \frac1s\,b^{-(d_k-2)/d_k}.
+\]
+Raising both sides to the power $-d_k/(d_k-2)$ (allowed because both sides
+are positive, and $(x^p)^q = x^{pq}$) gives
+$b' = s^{d_k/(d_k-2)}\,b$. For pair $i$,
+\[
+\frac{\theta_i}{\theta_i'} = \frac{b^{-2i/d_k}}{b'^{-2i/d_k}}
+ = \Big(\frac{b'}{b}\Big)^{2i/d_k}
+ = \big(s^{d_k/(d_k-2)}\big)^{2i/d_k} = s^{2i/(d_k-2)} .
+\]
+
+(b) For $d_k = 64$ and $s = 8$: $b' = 10^4\times8^{64/62} = 10^4\times8.555 =
+85{,}550$. The stretch factors $8^{2i/62}$ are: pair 0, $8^0 = 1$ (unchanged);
+pair 8, $8^{16/62} = 1.71$; pair 16, $8^{32/62} = 2.92$; pair 31,
+$8^{62/62} = 8$.
+
+(c) The wavelength is $2\pi/\theta_i$, so slowing a pair by a factor
+multiplies its wavelength by the same factor: the middle pair's wavelength is
+multiplied by $2.92$. Plain position interpolation multiplies every
+wavelength, the middle one included, by the full $8$. NTK-aware scaling is
+a compromise that leaves fast pairs alone and stretches slow ones fully.
+
+\solution{7.4}
+(a) Per token, the cache holds $2LGd_k$ numbers of 2 bytes each.
+\begin{align*}
+\text{MHA } (G=64)&: 2\times80\times64\times128\times2 = 2{,}621{,}440\ \text{bytes} = 2.5\ \text{MiB},\\
+\text{GQA } (G=8)&: 2\times80\times8\times128\times2 = 327{,}680\ \text{bytes} = 320\ \text{KiB},\\
+\text{MQA } (G=1)&: 2\times80\times1\times128\times2 = 40{,}960\ \text{bytes} = 40\ \text{KiB}.
+\end{align*}
+
+(b) With MHA, $\mat{W}_K$ and $\mat{W}_V$ are each $8192\times8192$; with
+$G = 8$ they are $8192\times(8\times128) = 8192\times1024$. The saving per
+block is $2\times8192\times(8192-1024) = 117{,}440{,}512$ parameters, and over
+80 blocks $9{,}395{,}240{,}960$, about $9.4$ billion. (This is part of the
+model's 70 billion; a model of the same shape with MHA would have about 79
+billion.)
+
+(c) Eight accelerators hold $640$~GB. The weights take
+$70\times10^9\times2 = 140$~GB, leaving $500$~GB. One sequence of 32,768
+tokens needs $327{,}680\times32{,}768 = 1.074\times10^{10}$ bytes, about
+$10.7$~GB. So $500/10.74 = 46.6$: 46 sequences fit. (With MHA each
+sequence would need $85.9$~GB and only 5 would fit.)
+
+\solution{7.5}
+(a) The standard layer has two matrices, $d\times4d$ and $4d\times d$:
+$8d^2$ parameters. SwiGLU has three matrices of $d\times d_{\mathrm{ff}}$
+parameters each: $3d\,d_{\mathrm{ff}} = 3d\cdot\tfrac83d = 8d^2$. Each weight
+costs one multiply and one add per token, so both layers cost $2\times8d^2 =
+16d^2$ FLOPs per token (the SiLU and the elementwise product add only
+$O(d_{\mathrm{ff}})$ operations, negligible next to $16d^2$).
+
+(b) $\tfrac83\times5120 = 13{,}653.3$; dividing by 256 gives $53.33$, so we
+round up to $54\times256 = 13{,}824$. That is indeed LLaMA-13B's
+$d_{\mathrm{ff}}$.
+
+(c) $\partial u/\partial c = \operatorname{SiLU}(a)$, which does not depend on
+$c$ at all: however large the content grows, its gradient never saturates.
+It is small only when the gate is shut ($a$ very negative, where
+$\operatorname{SiLU}(a)\to0$). For the other derivative, use
+$\operatorname{SiLU}(a) = a\sigma(a)$ and $\sigma'(a) = \sigma(a)(1-\sigma(a))$
+(\seevol{5}{Chapter 5}):
+\[
+\frac{\partial u}{\partial a} = c\,\operatorname{SiLU}'(a)
+ = c\,\big(\sigma(a) + a\,\sigma(a)(1-\sigma(a))\big).
+\]
+As $a\to-\infty$, $\operatorname{SiLU}'(a)\to0$, so the gate branch saturates
+when the gate is firmly shut; as $a\to+\infty$, $\operatorname{SiLU}'(a)\to1$.
+So the gate can saturate (on its closed side), the content cannot.
+
+\solution{7.6}
+(a) One expert has $3\times2048\times1024 = 6{,}291{,}456$ parameters, so the
+64 experts of a block have $402{,}653{,}184$. Attention has
+$4\times2048^2 = 16{,}777{,}216$. Per block: $419{,}430{,}400$; over 24
+blocks: $10{,}066{,}329{,}600$. Untied embeddings add
+$2\times50{,}000\times2048 = 204{,}800{,}000$.
+\[
+\text{total} = 10{,}271{,}129{,}600 \approx 10.3\ \text{billion}.
+\]
+Active per block: $4\times6{,}291{,}456 + 16{,}777{,}216 = 41{,}943{,}040$;
+over 24 blocks $1{,}006{,}632{,}960$; with the embeddings,
+\[
+\text{active} = 1{,}211{,}432{,}960 \approx 1.21\ \text{billion}.
+\]
+
+(b) Every weight a token passes through costs 2 FLOPs, except the input
+embedding, which is a table lookup and costs nothing. So the forward pass
+costs about $2\times(1{,}006{,}632{,}960 + 50{,}000\times2048) =
+2\times1{,}109{,}032{,}960 \approx 2.2\times10^9$ FLOPs per token in the
+weight matrices (plus the attention over the context, which depends on its
+length).
+
+(c) The active feed-forward parameters per block are
+$4\times6{,}291{,}456 = 25{,}165{,}824 = 3\times2048\times d_{\mathrm{ff}}$, so
+$d_{\mathrm{ff}} = 4096$. The dense model computes the same per token, but
+stores only about $1.2$ billion parameters instead of $10.3$ billion; by the
+scaling laws of Chapter~\ref{ch:03}, the MoE's extra capacity is expected
+to buy a lower loss for the same compute, at the price of over eight times
+the memory.
+
+\solution{7.7}
+(a) With $f$ held fixed, $\mathcal{L}$ depends on token $n$'s logits only
+through $P_i = \frac1M\sum_{n'}p_{n',i}$, so
+\[
+\frac{\partial\mathcal{L}}{\partial z_{n,j}}
+ = \alpha E\sum_i f_i\,\frac{\partial P_i}{\partial z_{n,j}}
+ = \frac{\alpha E}{M}\sum_i f_i\,\frac{\partial p_{n,i}}{\partial z_{n,j}} .
+\]
+The softmax derivative is $\partial p_{n,i}/\partial z_{n,j} =
+p_{n,i}(\delta_{ij} - p_{n,j})$, where $\delta_{ij}$ is 1 if $i = j$ and 0
+otherwise (\seevol{4}{Chapter 4}). Substituting,
+\[
+\sum_i f_i\,p_{n,i}(\delta_{ij} - p_{n,j}) = f_jp_{n,j} - p_{n,j}\sum_if_ip_{n,i}
+ = p_{n,j}\Big(f_j - \sum_i f_ip_{n,i}\Big),
+\]
+which gives the stated formula. The quantity $\sum_if_ip_{n,i}$ is the
+load of the experts this token favours, averaged with its own probabilities.
+Gradient descent moves $z_{n,j}$ opposite to the gradient, so it lowers the
+logit of every expert whose load $f_j$ is above that average and raises the
+logit of every expert whose load is below it, each in proportion to
+$p_{n,j}$. Tokens are steered away from busy experts towards idle ones.
+
+(b) Take $M$ a multiple of $E$ and suppose exactly $M/E$ tokens are routed,
+with probability 1, to each expert: token $n$'s distribution is one-hot on
+its expert. Then $f_i = 1/E$ for every $i$, and $P_i$, the average of the
+one-hot vectors, is also $1/E$. So
+$\mathcal{L} = \alpha E\sum_{i=1}^E\frac1E\cdot\frac1E = \alpha$, the
+balanced value. Balance is a property of the batch average, not of
+individual tokens: each token may be routed with complete confidence, as
+long as different tokens go to different experts.
+
+(c) $\sum_if_ip_i = 0.5\times0.7 + 0.25\times0.1 + 0.15\times0.1 + 0.1\times0.1
+= 0.35 + 0.025 + 0.015 + 0.01 = 0.40$. The brackets $f_j - 0.40$ are
+$(0.10, -0.15, -0.25, -0.30)$, and multiplying by $p_j$ gives gradients
+proportional to $(0.07, -0.015, -0.025, -0.03)$. Gradient descent therefore
+lowers $z_1$ (the overloaded expert this token prefers) and raises $z_2,
+z_3, z_4$, raising $z_4$ (the least loaded) the most. (A finite-difference
+check of the formula with these numbers agrees to six digits.)
+
+\solution{7.8}
+(a) Compute both groupings of three steps.
+Write $\sigma_t = (a_t, b_t)$ for short. Then
+\begin{align*}
+(\sigma_3\circ\sigma_2)\circ\sigma_1 &= (a_3a_2,\ a_3b_2+b_3)\circ(a_1,b_1)\\
+ &= (a_3a_2a_1,\ a_3a_2b_1 + a_3b_2 + b_3),\\
+\sigma_3\circ(\sigma_2\circ\sigma_1) &= (a_3,b_3)\circ(a_2a_1,\ a_2b_1+b_2)\\
+ &= (a_3a_2a_1,\ a_3(a_2b_1+b_2) + b_3)\\
+ &= (a_3a_2a_1,\ a_3a_2b_1 + a_3b_2 + b_3).
+\end{align*}
+They are equal (using associativity and distributivity of ordinary
+multiplication), so the rule is associative.
+
+(b) Step by step from $h_0 = 0$: $h_1 = 0.5\times0 + 1 = 1$;
+$h_2 = 0.9\times1 - 2 = -1.1$; $h_3 = 0.2\times(-1.1) + 0.5 = 0.28$;
+$h_4 = 1\times0.28 + 3 = 3.28$. By the tree: steps 1--2 combine to
+$(0.9\times0.5,\ 0.9\times1 + (-2)) = (0.45, -1.1)$, and steps 3--4 to
+$(1\times0.2,\ 1\times0.5 + 3) = (0.2, 3.5)$, both computable at the same
+time. Combining these, $(0.2\times0.45,\ 0.2\times(-1.1) + 3.5) = (0.09,
+3.28)$. Applied to $h_0 = 0$ this gives $0.09\times0 + 3.28 = 3.28$, the
+same answer. (The pair also tells us how $h_4$ would depend on any other
+starting value: $h_4 = 0.09h_0 + 3.28$.)
+
+(c) Equation~\eqref{eq:ch07-linattn} is $\mat{S}_t = \mat{I}\,\mat{S}_{t-1} +
+\vect{v}_t\vect{k}_t\T$: an affine step on a matrix-valued state with
+multiplier the identity and added term $\mat{B}_t = \vect{v}_t\vect{k}_t\T$.
+The combination rule $(\mat{A}_2,\mat{B}_2)\circ(\mat{A}_1,\mat{B}_1) =
+(\mat{A}_2\mat{A}_1,\ \mat{A}_2\mat{B}_1 + \mat{B}_2)$ is associative by the
+same algebra as (a) (matrix multiplication is associative and distributes
+over addition), so linear attention can also be computed by a parallel scan;
+here, with identity multipliers, it is simply a running sum. The state
+$\mat{S}_t$ holds $d_v\times d_k = 128\times128 = 16{,}384$ numbers per head.
+A standard cache stores $128 + 128 = 256$ numbers per token per head, so it
+becomes larger than the state once the context exceeds
+$16{,}384/256 = 64$ tokens. Beyond that, the recurrent state is the smaller
+memory, and the gap grows without limit.
+
+\solution{7.9}
+(a) and (c):
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+
+def route(logits, k):
+    """Top-k experts per row and their gates."""
+    idx = np.argsort(-logits, axis=1)[:, :k]
+    top = np.take_along_axis(logits, idx, axis=1)
+    g = np.exp(top - top.max(axis=1, keepdims=True))
+    return idx, g / g.sum(axis=1, keepdims=True)
+
+for E, k in [(8, 2), (64, 4)]:
+    for M in [1, 4, 16, 64]:
+        shares = []
+        for _ in range(5000):
+            idx, _ = route(rng.normal(size=(M, E)), k)
+            shares.append(len(np.unique(idx)) / E)
+        print(f"E={E} k={k} M={M}: "
+              f"sim {np.mean(shares):.3f}  "
+              f"formula {1 - (1 - k / E) ** M:.3f}")
+\end{lstlisting}
+Random Gaussian logits make every set of $k$ experts equally likely to be
+the top $k$, by symmetry, so this simulates uniform random routing. The
+gates are computed with the largest logit subtracted first, which leaves
+the softmax unchanged but prevents overflow.
+
+(b) Under uniform random routing, each token's set of $k$ experts is equally
+likely to be any of the $\binom{E}{k}$ possible sets. The sets that contain a
+given expert $e$ are formed by choosing the other $k-1$ members from the
+remaining $E-1$ experts, so
+\[
+P(e \text{ chosen}) = \frac{\binom{E-1}{k-1}}{\binom{E}{k}}
+ = \frac{(E-1)!}{(k-1)!(E-k)!}\cdot\frac{k!(E-k)!}{E!} = \frac{k}{E},
+\]
+and $e$ is missed with probability $1-k/E$. Tokens are routed independently,
+so all $M$ tokens miss $e$ with probability $(1-k/E)^M$, and $e$ is touched
+with probability $1-(1-k/E)^M$. The share of experts touched is the average
+over experts of the indicator ``$e$ is touched'', so by linearity of
+expectation its expected value is the same, $1-(1-k/E)^M$.
+
+The simulation agrees with the formula to within $0.002$ everywhere; the
+formula's values are:
+\begin{center}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+$M$ & 1 & 4 & 16 & 64\\
+\midrule
+$E=8$, $k=2$ & 0.250 & 0.684 & 0.990 & 1.000\\
+$E=64$, $k=4$ & 0.062 & 0.228 & 0.644 & 0.984\\
+\bottomrule
+\end{tabular}
+\end{center}
+With fine-grained experts the share grows more slowly, but by a batch of 64
+tokens almost every expert is read on every step either way.

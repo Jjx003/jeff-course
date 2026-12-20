@@ -205,26 +205,38 @@ for k, s in samples.items():
 
 # ================================================================ figure: training
 names = {1: "unigram", 2: "bigram", 3: "trigram", 4: "4-gram", 5: "5-gram"}
-fig, ax = lm.figure("text", aspect=0.58)
+fig, ax = lm.figure(4.0, aspect=0.66)          # right-hand labels widen the saved bbox to ~text width
 x = np.array(curve_steps) * chars_per_step / 1e6
+YTOP = 3.45                               # the unigram line (4.07) sits above the frame
 for n, (b, _) in base.items():
-    ax.axhline(b, color=lm.GRAY, lw=0.8, ls=(0, (4, 3)), zorder=1)
-    ax.text(x[-1] * 1.015, b, f"{names[n]}  {b:.2f}", va="center", ha="left",
-            fontsize=7.5, color="#666666")
+    if b < YTOP:
+        ax.axhline(b, color=lm.GRAY, lw=0.8, ls=(0, (4, 3)), zorder=1)
+        ax.text(x[-1] * 1.015, b, f"{names[n]}  {b:.2f}", va="center", ha="left",
+                fontsize=7.5, color="#666666")
+ax.text(x[-1] * 1.015, YTOP, f"unigram  {base[1][0]:.2f} (higher)",
+        va="top", ha="left", fontsize=7.5, color="#666666")
 ax.plot(x, curve_bpc, color=lm.ACCENT, lw=2.0, zorder=3)
 ax.plot(x[-1], curve_bpc[-1], "o", color=lm.ACCENT, ms=4, zorder=4)
-lm.annotate(ax, f"vanilla RNN, 128 hidden units\n{curve_bpc[-1]:.2f} bits/char", xy=(x[-1] * 0.8,
-            curve_bpc[int(0.8 * (len(x) - 1))] + 0.04), xytext=(x[-1] * 0.38, 2.75),
-            color=lm.ACCENT)
+# where the RNN overtakes the trigram and the 4-gram
+for n, dy, lab in ((3, 0.42, "passes the trigram"), (4, 0.19, "passes the 4-gram")):
+    k = int(np.nonzero(np.array(curve_bpc) < base[n][0])[0][0])
+    ax.plot(x[k], curve_bpc[k], "o", ms=3.5, mfc="white", mec=lm.ACCENT, mew=1.1, zorder=5)
+    lm.annotate(ax, f"{lab}\nafter {x[k]:.1f}M characters", xy=(x[k], curve_bpc[k] + 0.02),
+                xytext=(x[k] + 0.4, curve_bpc[k] + dy), color=lm.ACCENT)
+    print(f"RNN passes the {n}-gram at step {curve_steps[k]} ({x[k]:.2f}M chars)")
+ax.text(x[-1] * 1.015, curve_bpc[-1] - 0.03, f"RNN  {curve_bpc[-1]:.2f}", color=lm.ACCENT,
+        fontsize=7.5, ha="left", va="center", fontweight="bold")
+ax.text(0.5, YTOP - 0.04, "(the curve starts at %.2f)" % curve_bpc[0], color=lm.ACCENT,
+        fontsize=7.5, ha="left", va="top")
 ax.set_xlim(0, x[-1])
-ax.set_ylim(1.4, 4.85)
+ax.set_ylim(1.5, YTOP)
 ax.set_xlabel("training characters processed (millions)")
 ax.set_ylabel("validation bits per character")
 lm.save(fig, __file__, "ch03_training")
 
 # ================================================================ figure: samples
-rows = [(0, "before training"), (200, "200 steps"), (1000, "1,000 steps"),
-        (5000, "5,000 steps"), ("cold", "5,000 steps,\ntemperature 0.5")]
+rows = [(0, "before training"), (200, "200 updates"), (1000, "1,000 updates"),
+        (5000, "5,000 updates"), ("cold", "5,000 updates,\ntemperature 0.5")]
 W = 72
 fig = plt.figure(figsize=(lm.WIDTHS["wide"], 3.0))
 y = 0.98

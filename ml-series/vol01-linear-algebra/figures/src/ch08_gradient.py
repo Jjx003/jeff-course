@@ -43,9 +43,9 @@ def main():
                         for e in np.eye(2)])
         assert np.allclose(num, S @ p, atol=1e-6)
 
-    fig, axes = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.45),
+    fig, axes = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.05),
                              gridspec_kw=dict(wspace=0.08))
-    titles = [r"(a) $(\mathbf{A}+\mathbf{A}^{\mathsf{T}})\,\mathbf{x}$: correct",
+    titles = [r"(a) $(\mathbf{A}+\mathbf{A}^{\mathrm{T}})\,\mathbf{x}$: correct",
               r"(b) $2\mathbf{A}\mathbf{x}$: wrong"]
     fields = [S, 2 * A]
     colors = [lm.GREEN, lm.CORAL]

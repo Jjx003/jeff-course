@@ -229,7 +229,7 @@ def draw_grid(ax, values=None, norm=None, cmap=None, fmt="{:.1f}", fs=6.3,
             elif values is not None:
                 val = values[IDX[c]]
                 fc, ec = cmap(norm(val)), "#C9CED4"
-                if abs(norm(val) - 0.5) > 0.36:
+                if abs(norm(val) - 0.5) > 0.30:
                     tc = "white"
             else:
                 fc, ec = "#F4F6F8", "#C9CED4"
@@ -268,7 +268,7 @@ def draw_policy(ax, pi, color, lw=1.0, scale=1.0, offset=0.0, cy=0.5,
             continue
         row = pi[IDX[c]]
         color = base
-        if values is not None and abs(norm(values[IDX[c]]) - 0.5) > 0.36:
+        if values is not None and abs(norm(values[IDX[c]]) - 0.5) > 0.30:
             color = light
         for j, a in enumerate(G_ACTIONS):
             p = row[j]

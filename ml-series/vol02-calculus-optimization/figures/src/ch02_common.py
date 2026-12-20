@@ -33,7 +33,7 @@ def clean3d(ax):
         axis._axinfo["grid"]["color"] = (1, 1, 1, 0)
         axis.line.set_color("#AAAAAA")
         axis.line.set_linewidth(0.6)
-    ax.tick_params(labelsize=6.5, pad=-2, colors="#777777")
+    ax.tick_params(labelsize=7, pad=-2, colors="#777777")
 
 
 def arrow(ax, start, end, color, lw=1.6, alpha=1.0, z=5, hw=0.28, hl=0.55):

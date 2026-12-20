@@ -138,8 +138,8 @@ def fig_outer_product():
         for sp in ax.spines.values():
             sp.set_visible(True); sp.set_color("#999999"); sp.set_linewidth(0.6)
 
-    labels = [r"$\mathbf{a}_1\mathbf{b}_1^{\mathsf{T}}$", r"$\mathbf{a}_2\mathbf{b}_2^{\mathsf{T}}$",
-              r"$\mathbf{a}_3\mathbf{b}_3^{\mathsf{T}}$"]
+    labels = [r"$\mathbf{a}_1\mathbf{r}_1^{\mathsf{T}}$", r"$\mathbf{a}_2\mathbf{r}_2^{\mathsf{T}}$",
+              r"$\mathbf{a}_3\mathbf{r}_3^{\mathsf{T}}$"]
     for k in range(3):
         x = xs[k]
         heat(x, terms[k])
@@ -149,7 +149,7 @@ def fig_outer_product():
                  rf"$\mathbf{{a}}_{k+1}$", ha="right", va="center", fontsize=8,
                  color=lm.INK)
         fig.text(x + size + 0.01, y0 + h + 0.035 + strip * aspect / 2,
-                 rf"$\mathbf{{b}}_{k+1}^{{\mathsf{{T}}}}$", ha="left", va="center",
+                 rf"$\mathbf{{r}}_{k+1}^{{\mathsf{{T}}}}$", ha="left", va="center",
                  fontsize=8, color=lm.INK)
         fig.text(x + size / 2, y0 - 0.045, labels[k], ha="center", va="top", fontsize=8.5)
         fig.text(x + size + 0.058, y0 + h / 2, "+" if k < 2 else "=", ha="center",

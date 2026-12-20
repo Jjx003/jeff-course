@@ -45,12 +45,16 @@ def fig_condition():
     a0.set_title("(a) a small nudge, a big jump", fontsize=8.5, loc="left")
 
     # (b) the set {x : ||A x - b|| <= r}: an ellipse with semi-axes r/sigma_i along v_i
+    #     (zoomed in relative to panel (a); the two lines are redrawn faintly)
+    a1.set_xlim(-0.5, 2.9); a1.set_ylim(-0.4, 2.6)
+    a1.set_xticks([0, 1, 2]); a1.set_yticks([0, 1, 2])
+    a1.plot(xs, 2 - xs, color=lm.ACCENT, lw=0.8, alpha=0.35, zorder=0)
+    a1.plot(xs, (2.2 - xs) / 1.2, color=lm.GOLD, lw=0.8, alpha=0.5, zorder=0)
     b = np.array([2.0, 2.2]); r = 0.1
     t = np.linspace(0, 2 * np.pi, 400)
     disc = b[:, None] + r * np.vstack([np.cos(t), np.sin(t)])
     E = np.linalg.solve(A, disc)
     a1.fill(E[0], E[1], color="#FBEFD5", zorder=1)
-    a1.plot(E[0], E[1], color=lm.GOLD, lw=1.2, zorder=2)
     G = np.array([[1.0, -0.4], [0.4, 1.0]])           # a well-conditioned matrix (kappa = 1)
     bG = G @ np.array([1.0, 1.0])
     EG = np.linalg.solve(G, bG[:, None] + r * np.vstack([np.cos(t), np.sin(t)]))
@@ -58,12 +62,12 @@ def fig_condition():
     v2 = Vt[1] * np.sign(Vt[1, 1])
     tip = 1 + (r / s[1]) * v2
     a1.plot(E[0], E[1], color=lm.WARN, lw=0.9, zorder=2)
-    lm.annotate(a1, "", tip, (-0.6, 2.55), color=lm.CORAL)
-    a1.text(-1.45, 3.3, rf"$\kappa \approx {s[0] / s[1]:.0f}$: stretches" "\n"
+    lm.annotate(a1, "", tip, (0.05, 0.82), color=lm.CORAL)
+    a1.text(-0.42, 0.78, rf"$\kappa \approx {s[0] / s[1]:.0f}$: stretches" "\n"
             rf"$0.1/\sigma_2 \approx {r / s[1]:.1f}$ along $\mathbf{{v}}_2$",
             color=lm.CORAL, fontsize=7.5, va="top")
-    lm.annotate(a1, r"$\kappa = 1$: a disc of" "\n" r"radius $\approx 0.09$", (1.07, 0.95),
-                (1.75, 0.15), color=lm.ACCENT)
+    lm.annotate(a1, r"$\kappa = 1$: a disc of" "\n" r"radius $\approx 0.09$", (1.07, 1.06),
+                (1.45, 1.7), color=lm.ACCENT)
     a1.set_title(r"(b) every $\mathbf{x}$ within $0.1$ of fitting", fontsize=8.5, loc="left")
     lm.save(fig, __file__, "ch06_condition")
     print("kappa A", s[0] / s[1], "sigma", s, "v2", v2, "kappa G", np.linalg.cond(G),

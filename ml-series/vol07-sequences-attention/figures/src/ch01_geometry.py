@@ -145,37 +145,42 @@ JOBS = ["doctor", "nurse", "engineer", "teacher", "chef"]
 
 
 def fig_debias():
-    # second axis: the "occupation" direction, made orthogonal to gender
-    J = E[[idx[w] for w in JOBS]].mean(0) - E[[idx[w] for w in C.PEOPLE]].mean(0)
-    Jd = gram(G, J / np.linalg.norm(J))
-    fig, ax = lm.figure("text", aspect=0.44)
-    ax.axvline(0, color="#DDDDDD", lw=0.8, zorder=0)
-    pts = {}
-    for w in ["man", "woman"] + JOBS:
-        p = np.array([vec(w) @ G, vec(w) @ Jd])
-        pts[w] = p
-        job = w in JOBS
-        ax.plot(*p, "o", ms=4.5, color=lm.PURPLE if job else lm.ACCENT, zorder=5)
-        off = {"doctor": (-4, 7), "nurse": (8, 4), "engineer": (-4, 6), "teacher": (10, -10),
-               "chef": (-10, -11), "man": (8, 4), "woman": (-30, 4)}[w]
-        ax.annotate(w, p, xytext=off, textcoords="offset points", fontsize=7.5,
-                    color=lm.PURPLE if job else lm.ACCENT, ha="center" if job else "left")
-        if job:   # neutralised position: gender coordinate removed
-            q = np.array([0.0, p[1]])
-            ax.plot(*q, "o", ms=4.5, mfc="white", mec=lm.PURPLE, mew=1.0, zorder=5)
-            ax.annotate("", xy=q, xytext=p, arrowprops=dict(
-                arrowstyle="-|>", color=lm.PURPLE, lw=0.7, ls=(0, (2, 1.5)),
-                shrinkA=3, shrinkB=3))
+    # One row per occupation, sorted by the P(he) designed into the corpus.
+    # Filled dot: gender coordinate e.g as learned; hollow dot at 0: after
+    # neutralising (eq. ch01-neutralise). Man/woman shown as reference lines.
+    jobs = sorted(JOBS, key=lambda w: -C.JOBS[w][0])
+    fig, ax = lm.figure("text", aspect=0.46)
+    gm, gw = vec("man") @ G, vec("woman") @ G
+    for xr, nm in [(gm, "man"), (gw, "woman")]:
+        ax.axvline(xr, color=lm.ACCENT, lw=0.8, ls=(0, (3, 2)), zorder=0)
+        ax.text(xr, len(jobs) - 0.2, nm, color=lm.ACCENT, fontsize=7.5,
+                ha="center", va="center",
+                bbox=dict(boxstyle="square,pad=0.15", fc="white", ec="none"))
+    ax.axvline(0, color="#CCCCCC", lw=0.8, zorder=0)
+    pts = {"man": gm, "woman": gw}
+    for r, w in enumerate(jobs):
+        y = len(jobs) - 1 - r
+        x = vec(w) @ G
+        pts[w] = x
+        ax.annotate("", xy=(0, y), xytext=(x, y), arrowprops=dict(
+            arrowstyle="-|>", color=lm.PURPLE, lw=0.8, ls=(0, (2, 1.5)),
+            shrinkA=3.5, shrinkB=3.5))
+        ax.plot(x, y, "o", ms=5, color=lm.PURPLE, zorder=5)
+        ax.plot(0, y, "o", ms=5, mfc="white", mec=lm.PURPLE, mew=1.0, zorder=5)
+    ax.set_yticks(range(len(jobs)))
+    ax.set_yticklabels([f"{w}  (he {100*C.JOBS[w][0]:.0f}%)" for w in reversed(jobs)],
+                       fontsize=7.5)
+    ax.tick_params(axis="y", length=0)
+    ax.set_ylim(-0.6, len(jobs) + 0.15)
+    ax.set_xlim(-0.45, 0.45)
+    ax.set_xticks([-0.4, -0.2, 0, 0.2, 0.4]); ax.tick_params(axis="x", labelsize=7)
     ax.set_xlabel(r"gender coordinate $\mathbf{e}\cdot\mathbf{g}$"
                   "   (negative: like man/boy;  positive: like woman/girl)", fontsize=8)
-    ax.set_ylabel("occupation direction", fontsize=8)
-    ax.tick_params(labelsize=7)
-    ax.margins(0.12)
-    ax.text(0.5, 0.40, "filled: before     hollow: after neutralising", transform=ax.transAxes,
-            fontsize=7.5, va="top", ha="center", color=lm.PURPLE)
-
+    ax.spines["left"].set_visible(False)
+    ax.text(0.04, len(jobs) - 1, "filled: as learned\nhollow: after neutralising",
+            fontsize=7.5, color=lm.PURPLE, ha="left", va="center")
     lm.save(fig, __file__, "ch01_debias")
-    return {w: p.round(3) for w, p in pts.items()}
+    return {w: round(float(v), 3) for w, v in pts.items()}
 
 
 if __name__ == "__main__":

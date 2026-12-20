@@ -133,14 +133,14 @@ def fig_distances():
     ax = axes[0]
     for j in range(3):
         m = lab == j
-        ax.scatter(X[m, 0], X[m, 1], s=11, color=cols[j], edgecolor="white",
+        ax.scatter(X[m, 0], X[m, 1], s=16, color=cols[j], edgecolor="white",
                    lw=0.4, zorder=3)
     i0, i1 = 3, 30
     ax.plot(X[[i0, i1], 0], X[[i0, i1], 1], color=lm.GRAY, lw=0.8, ls="--",
             zorder=2)
-    ax.text(*(X[i0] + X[i1]) / 2 + np.array([0.35, 0.28]),
-            f"$d = {Dm[i0, i1]:.1f}$", fontsize=7.5, color=lm.GRAY,
-            ha="center", va="top")
+    mid = (X[i0] + X[i1]) / 2
+    lm.annotate(ax, f"$\\Delta_{{{i0},{i1}}} = {Dm[i0, i1]:.1f}$", xy=mid,
+                xytext=mid + np.array([0.2, -1.9]), color=lm.GRAY)
     ax.set_aspect("equal")
     ax.set_xticks([]); ax.set_yticks([])
     for sp in ax.spines.values():
@@ -161,7 +161,7 @@ def fig_distances():
     ax.set_xticks([]); ax.set_yticks([])
     for sp in ax.spines.values():
         sp.set_visible(False)
-    ax.set_title("(b) the $60\\times60$ table $D_{ij}$", fontsize=8.5)
+    ax.set_title("(b) the $60\\times60$ table $\\Delta_{ij}$", fontsize=8.5)
     cb = fig.colorbar(imh, ax=ax, fraction=0.045, pad=0.03)
     cb.ax.tick_params(labelsize=7); cb.outline.set_visible(False)
     cb.set_label("distance", fontsize=7.5)

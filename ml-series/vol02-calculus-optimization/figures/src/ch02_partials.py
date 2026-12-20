@@ -32,7 +32,7 @@ ax.scatter([x0], [y0], [z0], s=26, edgecolor="white", linewidth=0.6, color=lm.IN
 ax.text(x0 - 0.75, y0, z0 + 0.15, "$P$", fontsize=10, zorder=12)
 clean3d(ax)
 ax.set_xticks([0, 1, 2, 3]); ax.set_yticks([-2, 0, 2]); ax.set_zticks([0, 1, 2, 3])
-ax.set_xlabel("$x$", fontsize=8, labelpad=-8); ax.set_ylabel("$y$", fontsize=8, labelpad=-8)
+ax.set_xlabel("$x$", fontsize=8.5, labelpad=-8); ax.set_ylabel("$y$", fontsize=8.5, labelpad=-8)
 ax.set_xlim(xs[0], xs[-1]); ax.set_ylim(ys[0], ys[-1]); ax.set_zlim(0, 3.1)
 ax.view_init(elev=24, azim=-62)
 ax.set_box_aspect((xs[-1] - xs[0], ys[-1] - ys[0], 2.6), zoom=1.05)
@@ -53,11 +53,11 @@ def slice_panel(rect, var, s, f, slope, color, label, other):
 
 
 ax = slice_panel([0.53, 0.17, 0.2, 0.68], "x", xs, hill(xs, y0), gx, lm.CORAL,
-                 f"slope $\\partial f/\\partial x\\approx{gx:.2f}$", "y=0")
+                 f"slope $\\partial f/\\partial x\\approx{gx:.2f}$".replace("-", "{-}"), "y=0")
 ax.set_ylabel("$f$", labelpad=1)
 fig.text(0.50, 0.97, "(b) the $x$-slice", fontsize=8.5, va="top")
 ax = slice_panel([0.80, 0.17, 0.2, 0.68], "y", ys, hill(x0, ys), gy, lm.BLUE,
-                 f"slope $\\partial f/\\partial y\\approx{gy:.2f}$", "x=1.6")
+                 f"slope $\\partial f/\\partial y\\approx{gy:.2f}$".replace("-", "{-}"), "x=1.6")
 ax.set_xticks([-2, -1, 0, 1, 2])
 fig.text(0.77, 0.97, "(c) the $y$-slice", fontsize=8.5, va="top")
 lm.save(fig, __file__, "ch02_slices")

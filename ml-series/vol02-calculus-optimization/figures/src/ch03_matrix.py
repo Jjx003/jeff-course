@@ -50,21 +50,22 @@ def fig_pullback():
     axes[0].fill(sq[:, 0] * 0.8 - 1.9, sq[:, 1] * 0.8 - 1.9, color=lm.ACCENT, alpha=0.12, lw=0)
     img = (sq * 0.8) @ J.T
     axes[1].fill(img[:, 0] - 1.9, img[:, 1] - 1.9, color=lm.ACCENT, alpha=0.12, lw=0)
-    axes[0].text(-1.5, -2.2, "a unit square", fontsize=7, ha="center", color=lm.ACCENT)
-    axes[1].text(-1.3, -2.2, "its image under $\\mathbf{J}$", fontsize=7, ha="center", color=lm.ACCENT)
-    axes[0].text(h[0] + 0.08, h[1] - 0.22, r"nudge $\mathbf{h}$", color=lm.BLUE, fontsize=8.5)
+    axes[0].text(-1.5, -2.2, "a unit square", fontsize=7.5, ha="center", color=lm.ACCENT, zorder=5, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.9))
+    axes[1].text(-1.3, -2.2, "its image under $\\mathbf{J}$", fontsize=7.5, ha="center", color=lm.ACCENT, zorder=5, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.9))
+    axes[0].text(h[0] + 0.08, h[1] - 0.22, r"nudge $\mathbf{h}$", color=lm.BLUE, fontsize=8.5, zorder=5, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.9))
     axes[0].text(pg[0] - 0.15, pg[1] + 0.12, r"$\mathbf{J}^{\top}\nabla_{\mathbf{u}}\mathcal{L}$",
-                 color=lm.CORAL, fontsize=8.5, ha="right")
-    axes[1].text(Jh[0] + 0.05, Jh[1] - 0.3, r"$\mathbf{J}\mathbf{h}$", color=lm.BLUE, fontsize=8.5)
+                 color=lm.CORAL, fontsize=8.5, ha="right", zorder=5, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.9))
+    axes[1].text(Jh[0] - 0.05, Jh[1] - 0.33, r"$\mathbf{J}\mathbf{h}$", color=lm.BLUE, fontsize=8.5,
+                 ha="center", zorder=5, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.9))
     axes[1].text(g[0] - 0.1, g[1] + 0.15, r"$\nabla_{\mathbf{u}}\mathcal{L}$", color=lm.CORAL,
-                 fontsize=8.5, ha="right")
+                 fontsize=8.5, ha="right", zorder=5, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.9))
     axes[0].set_title(r"(a) input space: $\mathbf{x}$", fontsize=8.5, loc="left")
     axes[1].set_title(r"(b) output space: $\mathbf{u} = \mathbf{J}\mathbf{x}$", fontsize=8.5, loc="left")
-    axes[1].text(2.25, -1.55, "lines of equal loss", fontsize=7.5, color=lm.CORAL, ha="right")
-    axes[0].text(2.25, -1.55, "the same lines,\npulled back", fontsize=7.5, color=lm.CORAL, ha="right")
+    axes[1].text(2.25, -1.55, "lines of equal loss", fontsize=7.5, color=lm.CORAL, ha="right", zorder=5, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.9))
+    axes[0].text(2.25, -1.55, "the same lines,\npulled back", fontsize=7.5, color=lm.CORAL, ha="right", zorder=5, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.9))
     val = g @ Jh
     for ax in axes:
-        ax.text(-2.25, 2.1, f"loss change $\\approx {val:.2f}$", fontsize=7.5, va="top", color=lm.INK)
+        ax.text(-2.25, 2.1, f"loss change $\\approx {val:.2f}$", fontsize=7.5, va="top", color=lm.INK, zorder=5, bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.9))
     # arrows between panels
     fig.text(0.515, 0.62, r"$\mathbf{J}$ pushes nudges $\rightarrow$", fontsize=8, ha="center", color=lm.BLUE)
     fig.text(0.515, 0.44, r"$\leftarrow$ $\mathbf{J}^{\top}$ pulls gradients", fontsize=8, ha="center", color=lm.CORAL)

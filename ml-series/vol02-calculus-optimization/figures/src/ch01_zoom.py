@@ -50,7 +50,11 @@ def fig_zoom():
                                   coordsB=axes[i + 1].transData,
                                   color=lm.GRAY, lw=0.5, alpha=0.6)
             fig.add_artist(con)
-    axes[0].text(x0 - 2.25, y0 + 1.3, "tangent line", color=lm.CORAL, fontsize=7.8, rotation=-30)
+    axes[0].annotate(
+        "tangent line", xy=(x0 - 1.4, y0 - m * 1.4), xytext=(x0 + 0.1, y0 + 1.4),
+        color=lm.CORAL, fontsize=7.8,
+        arrowprops=dict(arrowstyle="-|>", color=lm.CORAL, lw=0.8, shrinkA=2, shrinkB=3,
+                        connectionstyle="arc3,rad=0.15"))
     axes[3].text(x0 - 0.035, y0 - 0.022, "curve and line\nnow indistinguishable",
                  color=lm.INK, fontsize=7.5, va="top")
     lm.save(fig, __file__, "ch01_zoom")

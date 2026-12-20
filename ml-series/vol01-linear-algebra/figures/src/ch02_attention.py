@@ -54,7 +54,7 @@ def main():
     ax.bar(x - 0.19, a, width=0.36, color=COLS, alpha=0.9, lw=0)
     ax.bar(x + 0.19, a4, width=0.36, color="white", edgecolor=COLS, lw=1.0, hatch="////")
     for xi, ai in zip(x, a):
-        ax.text(xi - 0.19, ai + 0.02, f"{ai:.2f}", ha="center", va="bottom", fontsize=6.5)
+        ax.text(xi - 0.19, ai + 0.02, f"{ai:.2f}", ha="center", va="bottom", fontsize=7)
     ax.set_xticks(x); ax.set_xticklabels([rf"$\mathbf{{k}}_{i}$" for i in range(1, 5)])
     ax.set_ylim(0, 1.12); ax.set_yticks([0, 0.5, 1])
     ax.set_ylabel("weight", labelpad=1)

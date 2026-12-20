@@ -23,7 +23,7 @@ cands = [((0.0, 0.0), "A", lm.CORAL), ((0.5, 2.0), "B", lm.GOLD),
 # (a) data and lines
 ax = fig.add_axes([0.06, 0.15, 0.36, 0.72])
 xx = np.linspace(-0.3, 3.3, 10)
-labs = ["15.5", "2.125", "0.5", "0.05"]
+labs = [f"{loss(np.array(w), np.array(b)):.4g}" for (w, b), _, _ in cands]  # computed, not typed
 for i, ((w, b), name, c) in enumerate(cands):
     ax.plot(xx, w * xx + b, color=c, lw=1.5, zorder=2)
     sign = "+" if b >= 0 else "-"

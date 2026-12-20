@@ -68,8 +68,8 @@ def fig_events():
         ax.set_title(title, fontsize=8.5, loc="left", pad=4)
         n = int(p * 36)
         below(ax, f"{n} of 36 outcomes, so $P = {n}/36$", color=col)
-        ax.set_xlabel("first die", fontsize=7.5, labelpad=1)
-        ax.set_ylabel("second die", fontsize=7.5, labelpad=1)
+        ax.set_xlabel("red die", fontsize=7.5, labelpad=1)
+        ax.set_ylabel("blue die", fontsize=7.5, labelpad=1)
     print("P(A)", prob(A), "P(B)", prob(B), "P(A and B)", prob(lambda o: A(o) and B(o)))
     lm.save(fig, __file__, "ch01_dice_events")
 
@@ -88,11 +88,11 @@ def fig_conditional():
     grid(ax, lambda o: lm.ACCENT if (A(o) and B(o)) else "#D6EADF",
          dim=lambda o: not B(o), frame=(3.5, 0.5, 6.5, 6.5))
     ax.set_title("(b) after learning $B$", fontsize=8.5, loc="left", pad=4)
-    below(ax, r"$B$ (dashed): first die $\geq 4$", 0, lm.INK)
+    below(ax, r"$B$ (dashed): red die $\geq 4$", 0, lm.INK)
     below(ax, r"$P(A \mid B) = 6/18 = 1/3$", 1, lm.ACCENT)
     for a in axs:
-        a.set_xlabel("first die", fontsize=7.5, labelpad=1)
-        a.set_ylabel("second die", fontsize=7.5, labelpad=1)
+        a.set_xlabel("red die", fontsize=7.5, labelpad=1)
+        a.set_ylabel("blue die", fontsize=7.5, labelpad=1)
     print("P(A)", prob(A), "P(A|B)", prob(A, B))
     lm.save(fig, __file__, "ch01_dice_conditional")
 
@@ -124,8 +124,8 @@ def fig_independence():
 
     # (b) and (c) dice
     B = lambda o: o[0] % 2 == 0
-    for ax, target, title in [(axs[1], 7, "(b) $B$ = first even, $A$ = sum 7"),
-                              (axs[2], 8, "(c) $B$ = first even, $A$ = sum 8")]:
+    for ax, target, title in [(axs[1], 7, "(b) $B$ = red even, $A$ = sum 7"),
+                              (axs[2], 8, "(c) $B$ = red even, $A$ = sum 8")]:
         A = lambda o, t=target: o[0] + o[1] == t
         colour = lambda o, A=A: (lm.PURPLE if (A(o) and B(o)) else
                                  lm.ACCENT if A(o) else
@@ -137,8 +137,8 @@ def fig_independence():
         below(ax, f"overall: $P(A)={pA.numerator}/{pA.denominator}$", 0, lm.ACCENT, 7.6)
         below(ax, f"inside $B$: $P(A\\mid B)={pAB.numerator}/{pAB.denominator}$"
               + ("  (same)" if same else "  (different)"), 1, lm.PURPLE, 7.6)
-        ax.set_xlabel("first die", fontsize=7.5, labelpad=1)
-        ax.set_ylabel("second die", fontsize=7.5, labelpad=1)
+        ax.set_xlabel("red die", fontsize=7.5, labelpad=1)
+        ax.set_ylabel("blue die", fontsize=7.5, labelpad=1)
         print(title, "P(A)", pA, "P(A|B)", pAB, "P(A)P(B)", pA * prob(B),
               "P(AB)", prob(lambda o: A(o) and B(o)))
     # give panel (a) the same vertical extent as the square dice panels

@@ -21,7 +21,7 @@ eff = 1 + Rs * (1 - np.exp(-R / Rs))
 fig, (ax, ax2) = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.1),
                               gridspec_kw=dict(wspace=0.4))
 ax.plot(ep, ep, color=lm.GRAY, lw=1.0, ls=(0, (3, 2)))
-ax.text(16, 25, "if repeats were\nas good as new", color=lm.GRAY, fontsize=7, rotation=0)
+ax.text(31, 25.5, "if repeats were\nas good as new", color=lm.GRAY, fontsize=7, rotation=0)
 ax.plot(ep, eff, color=A, lw=1.8)
 ax.axhline(1 + Rs, color=A, lw=0.7, ls=":")
 ax.text(32, 1 + Rs + 1.2, f"ceiling $1+R^*\\approx{1+Rs:.1f}$", color=A, fontsize=7)

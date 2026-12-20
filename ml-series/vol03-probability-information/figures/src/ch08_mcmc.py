@@ -70,14 +70,14 @@ def fig_chain():
     ax2.set_ylabel("fraction of time in state")
     ax2.set_title("(b) one walker's visit fractions", loc="left", fontsize=8.5)
     # strip of the first 40 states
-    ins = ax2.inset_axes([0.33, 0.78, 0.64, 0.13])
+    ins = ax2.inset_axes([0.30, 0.73, 0.56, 0.2])
     ins.scatter(range(40), path[:40], c=[COLS[k] for k in path[:40]], s=6, lw=0)
     ins.plot(range(40), path[:40], color=lm.GRAY, lw=0.5)
-    ins.set_yticks([0, 1, 2]); ins.set_yticklabels(NAMES, fontsize=6)
+    ins.set_yticks([0, 1, 2]); ins.set_yticklabels(NAMES, fontsize=7)
     ins.set_xticks([]); ins.set_ylim(-0.4, 2.4)
     for sp in ins.spines.values():
         sp.set_visible(False)
-    ins.text(40.5, 1, "first 40 steps", fontsize=6.2, va="center", color=lm.INK)
+    ins.text(40.5, 1, "first 40\nsteps", fontsize=7, va="center", color=lm.INK)
     fig.tight_layout(w_pad=2.0)
     lm.save(fig, __file__, "ch08_chain")
 
@@ -202,7 +202,7 @@ def fig_metro2d():
         samples.append(x.copy())
     samples = np.array(samples)
     ax1.plot(2.6, -1.8, "s", color=lm.INK, ms=4)
-    ax1.text(2.8, -2.1, "start", fontsize=7.6)
+    ax1.text(2.72, -1.6, "start", fontsize=7.6, va="center")
     ax1.set_ylabel("$x_2$")
     ax1.set_title("(a) first 80 proposals", loc="left", fontsize=8.5)
     ax1.plot([], [], "o-", color=lm.INK, ms=2.2, lw=0.8, label="accepted")
@@ -216,6 +216,9 @@ def fig_metro2d():
     lm.save(fig, __file__, "ch08_metro2d")
 
 
+X0 = (2.6, 2.6)
+
+
 def fig_gibbs():
     rng = np.random.default_rng(3)
     fig, axes = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.35), sharey=True)
@@ -223,16 +226,17 @@ def fig_gibbs():
         gx, gy = np.meshgrid(np.linspace(-3.2, 3.2, 300), np.linspace(-3.2, 3.2, 300))
         Q = (gx ** 2 - 2 * rho * gx * gy + gy ** 2) / (1 - rho ** 2)
         ax.contour(gx, gy, Q, levels=[1, 4, 9], colors=[A], linewidths=0.7, alpha=0.7)
-        x1, x2 = -2.5, 2.5
+        x1, x2 = X0
         sd = np.sqrt(1 - rho ** 2)
         pts = [(x1, x2)]
         for t in range(25):
             x1 = rho * x2 + sd * rng.standard_normal(); pts.append((x1, x2))
             x2 = rho * x1 + sd * rng.standard_normal(); pts.append((x1, x2))
         pts = np.array(pts)
+        print("gibbs rho", rho, "after 1,2,5,25 sweeps", pts[[2, 4, 10, 50]].round(2).tolist())
         ax.plot(pts[:, 0], pts[:, 1], color=lm.CORAL, lw=0.8)
         ax.plot(pts[::2, 0], pts[::2, 1], "o", color=lm.CORAL, ms=2.2)
-        ax.plot(-2.5, 2.5, "s", color=lm.INK, ms=3.5)
+        ax.plot(*X0, "s", color=lm.INK, ms=3.5)
         ax.set_aspect("equal"); ax.set_xlim(-3.2, 3.2); ax.set_ylim(-3.2, 3.2)
         ax.set_xticks([-2, 0, 2]); ax.set_yticks([-2, 0, 2])
         ax.set_xlabel("$x_1$")

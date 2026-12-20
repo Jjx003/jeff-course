@@ -53,7 +53,7 @@ ax.add_patch(Polygon([[1 - d, e - d * e], [1, e - d * e], [1, e]], closed=True,
 ax.add_patch(Polygon([[e - d * e, 1 - d], [e - d * e, 1], [e, 1]], closed=True,
                      fc=lm.GREEN, alpha=0.15, ec=lm.GREEN, lw=0.8))
 ax.text(1.04, e - d * e / 2, r"rise $0.5e$", fontsize=7.4, color=lm.ACCENT, va="center")
-ax.text(0.6, e - d * e - 0.08, r"run $0.5$", fontsize=7.4, color=lm.ACCENT, ha="left", va="top")
+ax.text(0.75, e - d * e - 0.08, r"run $0.5$", fontsize=7.4, color=lm.ACCENT, ha="center", va="top")
 ax.text(e - d * e / 2, 1.08, r"run $0.5e$", fontsize=7.4, color=lm.GREEN, ha="center", va="bottom")
 ax.text(e - d * e - 0.05, 1 - d / 2, r"rise $0.5$", fontsize=7.4, color=lm.GREEN, ha="right", va="center")
 ax.scatter([1, e], [e, 1], s=20, color=[lm.ACCENT, lm.GREEN], zorder=6)

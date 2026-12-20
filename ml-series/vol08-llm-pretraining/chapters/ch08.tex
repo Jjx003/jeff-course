@@ -1,0 +1,1488 @@
+% ============================================================
+% Volume 8, Chapter 8 — Looking Inside: Mechanistic Interpretability
+% Figures: figures/src/ch08_*.py (matplotlib). Most of them read the same
+% tiny, real model: figures/src/ch08_toylib.py trains a two-layer,
+% attention-only Transformer in NumPy (cached in ch08_model.npz).
+%   ch08_circuits.py      direct path = bigrams; QK and OV of the induction head
+%   ch08_attention.py     attention patterns: previous-token and induction head
+%   ch08_ablation.py      per-position loss with heads removed
+%   ch08_dla.py           direct logit attribution
+%   ch08_phase.py         the induction-head phase change during training
+%   ch08_geometry.py      near-orthogonality in high dimension; margin:
+%                         the two-feature superposition example
+%   ch08_superposition.py toy model of superposition (small multiples)
+%   ch08_sae.py           sparse autoencoder on synthetic superposed features
+%   ch08_probe.py         linear probes on the toy model's residual stream
+% TikZ inline: the stream as a shared bus; the path expansion; the induction
+% circuit; the sparse autoencoder.
+% ============================================================
+\epigraph{What I cannot create, I do not understand.}{Richard Feynman,
+written on his blackboard at the time of his death, 1988}
+\chapter{Looking Inside: Mechanistic Interpretability}\label{ch:08}
+% Start a box on a new page if fewer than 7 lines (or [n]) remain, so that a box
+% title is never stranded at the foot of a page.
+\providecommand{\chviiiboxguard}[1][7]{\par\penalty-100
+  \ifdim\dimexpr\pagegoal-\pagetotal\relax<#1\baselineskip
+    \ifdim\dimexpr\pagegoal-\pagetotal\relax>0pt\vfil\fi\penalty-10000\fi}
+
+\begin{bridge}
+Over seven chapters we have assembled a large language model piece by
+piece: its tokens, its data and training recipe, the scaling laws that size
+it, the craft that keeps its training stable, the in-context learning that
+emerges from it, the decoders that make it speak, and the upgrades that
+make it cheap. We know what every multiplication inside it does. We do not
+yet know what the trained network is \emph{computing}: which of its numbers
+notice a name, copy a phrase or store a fact. This chapter is about the
+young science of finding out.
+\end{bridge}
+
+For a short time in May 2024, anyone could chat with a version of Anthropic's
+Claude that was obsessed with the Golden Gate Bridge. Ask it almost
+anything and the answer found its way to the bridge. Ask it what it was, and
+it might tell you that it \emph{was} the bridge. Nobody had trained it on extra
+bridge facts or slipped a hidden instruction into its prompt. Researchers had
+found, among the model's internal activations, one particular direction that
+lit up whenever the bridge came up, and they had simply clamped that
+direction to a large value while the model ran.
+
+Feynman's blackboard puts the usual order of science as: build it, then you
+understand it. Language models invert that order. We can create them, and
+for a long time we could not say how they worked at all. The bridge
+demonstration was a small piece of evidence that this is changing. It needed
+three things, and they give this chapter its shape. You need to know
+\emph{where} a network writes down what it knows (the residual stream). You
+need to know \emph{how} it writes it, which turns out to be as directions
+rather than as individual neurons, packed more densely than seems possible
+(superposition). And you need a tool for finding those directions without
+being told what to look for (sparse autoencoders). Along the way we will take
+apart, completely, one mechanism that seemingly every Transformer language
+model learns: the \emph{induction head}, the copying circuit that
+Chapters~\ref{ch:05} and~\ref{ch:06} kept pointing to.
+
+The field calls itself \emph{mechanistic interpretability}. Its ambition is
+bigger than the saliency maps of \seevol{6}{Chapter 5}, which tell you which
+input pixels mattered. The goal is to reverse-engineer the algorithm that the
+weights implement, the way a programmer might decompile a binary back into
+readable source code. Nobody has done that for a frontier model, and it is
+not clear that anyone will. But it has been done, convincingly, for small
+pieces of real models, and the methods are worth knowing even when the job
+is unfinished.
+
+Most of our experiments use a model small enough to understand completely,
+which we trained ourselves: a two-layer Transformer with two attention heads
+per layer and no feed-forward layers at all.\sidenote{The toy model: vocabulary
+of 24 tokens (we draw them as the letters A--X), context of 48, stream width
+$d=32$, two layers of two heads each ($d_k=16$), learned positions, no layer
+norm, 11,264 parameters. Trained for 4000 steps of Adam in NumPy, about two
+minutes on a laptop.} Its training text is synthetic and disclosed in full:
+sequences from a random Markov chain over the 24 tokens, into which we paste
+copies of earlier stretches of the same sequence. So two skills pay: learning
+which token tends to follow which, and noticing that the current stretch has
+appeared before and copying what came next. Watching a network acquire the
+second skill will be the high point of the chapter.
+
+% ------------------------------------------------------------
+\section{The residual stream as a communication channel}\label{sec:ch08-stream}
+
+Why care? Before you can read a network, you need to know where the
+messages are written. In a Transformer the answer is unusually clean, and it
+makes every later method in this chapter possible.
+
+\subsection{Reading and writing}
+
+Recall from \seevol{7}{Chapter 7} that a Transformer never overwrites its
+hidden state. Each token's vector flows up through the network, each sublayer
+reads a copy, and each adds its output back. In a model with only attention,
+like our toy, the final vector at position $t$ is therefore a plain sum,
+\begin{equation}\label{eq:ch08-sum}
+  \vect{x}^{(L)}_t = \underbrace{\mat{E}\T\vect{e}_{x_t} + \vect{p}_t}_{\text{embedding}}
+  \;+\; \sum_{\ell=1}^{L}\sum_{h=1}^{H} \vect{o}^{(\ell,h)}_t,
+\end{equation}
+where $\vect{o}^{(\ell,h)}_t\in\R^d$ is what head $h$ of layer $\ell$ wrote
+at position $t$. (A model with feed-forward layers adds their outputs to the
+same sum.) We will name heads ``layer.head'', so head~2.1 is the first head
+of the second layer.
+
+Now look at how a component \emph{reads}. A head's query at position $t$ is
+$\vect{q}_t = (\mat{W}^Q)\T\vect{x}_t$ with $\mat{W}^Q\in\R^{d\times d_k}$.
+Split $\vect{x}_t$ into a part lying in the column space of $\mat{W}^Q$ and a
+part orthogonal to it; the orthogonal part is sent to zero, so the query
+depends only on the first part. Since $d_k$ is much smaller than $d$ ($16$
+against $32$ in our toy, $128$ against $12{,}288$ in GPT-3), every read
+looks at the stream through a narrow window: a projection onto a
+low-dimensional subspace. Writing is the mirror image. A head's output is
+$(\mat{W}^O_h)\T$ applied to a $d_k$-dimensional vector, so whatever it
+writes lies in a subspace of dimension at most $d_k$.
+
+\chviiiboxguard
+\begin{intuition}
+Think of the residual stream as a shared bus, or as a broad river with
+many lanes. Each component reads from a few lanes and writes into a few
+others. If one head writes ``the previous token was \emph{Harry}'' into some
+lane, any later component whose read-window includes that lane can use the
+message, and every component that reads elsewhere is untouched by it.
+Components that never meet directly can still talk, as long as training has
+taught the writer and the reader to agree on a lane.
+\end{intuition}
+
+Figure~\ref{fig:ch08-bus} draws that picture for the circuit we will meet
+in Section~\ref{sec:ch08-induction}. The lanes are an idealisation: in a real
+model the subspaces are not lined up with the coordinate axes, nobody labels
+them, and they can overlap. Finding them is most of the work.
+
+\begin{figure}[!tb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  comp/.style={lmnode, minimum width=18mm, minimum height=7.5mm, font=\scriptsize\sffamily},
+  rd/.style={{Circle[length=1.6mm]}-{Stealth[length=1.6mm]}, thick, lmblue!85!black},
+  wr/.style={-{Stealth[length=1.6mm]}, thick, lmcoral!90!black},
+  tag/.style={font=\tiny\sffamily, inner sep=1pt, fill=white, rounded corners=1pt}]
+  \foreach \y/\c/\lab in {3.0/lmgray/current token, 2.45/lmgold/position,
+      1.9/lmblue/previous token, 1.35/accent/next-token guess}{
+    \fill[\c!16] (0,\y-0.2) rectangle (9.9,\y+0.2);
+    \node[anchor=east, font=\scriptsize, text=black!70] at (-0.08,\y) {\lab};
+  }
+  \draw[-{Stealth[length=2mm]}, accent!55, line width=0.8pt] (0,3.5) -- (9.9,3.5)
+    node[midway, above, font=\scriptsize, text=accent!70!black]
+    {residual stream: written by adding, read by projecting};
+  \node[comp] (emb) at (1.1,0) {embedding};
+  \node[comp] (h11) at (3.9,0) {head 1.1};
+  \node[comp] (h22) at (6.6,0) {head 2.2};
+  \node[comp] (unb) at (9.1,0) {unembedding};
+  % embedding writes token and position
+  \draw[wr] (0.75,0.38) -- (0.75,2.94);
+  \draw[wr] (1.45,0.38) -- (1.45,2.39);
+  % head 1.1 reads position (and token), writes previous token
+  \draw[rd] (3.45,2.45) -- (3.45,0.38);
+  \draw[rd] (3.75,3.0) -- (3.75,0.38);
+  \draw[wr] (4.35,0.38) -- (4.35,1.84);
+  % head 2.2 reads current token (query) and previous token (key), writes guess
+  \draw[rd] (5.95,3.0) -- (5.95,0.38);
+  \draw[rd] (6.45,1.9) -- (6.45,0.38);
+  \node[font=\scriptsize, text=lmblue!85!black, anchor=east] at (5.92,0.72) {query};
+  \node[font=\scriptsize, text=lmblue!85!black, anchor=west] at (6.48,0.72) {key};
+  \draw[wr] (7.25,0.38) -- (7.25,1.29);
+  % unembedding reads the guess
+  \draw[rd] (9.1,1.35) -- (9.1,0.38);
+  \node[font=\scriptsize, text=lmblue!85!black, anchor=west] at (0.0,-0.75) {$\bullet\!\!\rightarrow$ reads (projects)};
+  \node[font=\scriptsize, text=lmcoral!90!black, anchor=west] at (2.9,-0.75) {$\rightarrow$ writes (adds)};
+\end{tikzpicture}
+\caption{The residual stream as a shared bus, idealised as labelled lanes.
+The embedding writes the token's identity and position. Head 1.1 reads
+positions and token identities and writes ``which token came before me''.
+Head 2.2 compares the current token with that message and writes a guess
+for the next token, which the unembedding reads out. Notice that head 1.1
+never talks to the unembedding directly; it only leaves a note for head 2.2.
+In a real network the lanes are unlabelled, tilted and overlapping
+subspaces.}
+\label{fig:ch08-bus}
+\end{figure}
+
+There is one more fact about reading that we will lean on constantly: the
+heads of a layer do not have to be studied together, even though the formula
+of \seevol{7}{Chapter 6} glues them into one big matrix.
+
+\chviiiboxguard
+\begin{whybox}{The formula concatenates the heads. How can we treat each head as a separate piece?}
+Multi-head attention computes $\operatorname{Concat}(\mat{Z}_1,\dots,\mat{Z}_H)\,\mat{W}^O$,
+where $\mat{Z}_h\in\R^{n\times d_k}$ is head $h$'s output for the $n$
+positions and $\mat{W}^O\in\R^{Hd_k\times d}$. Cut $\mat{W}^O$ into $H$
+horizontal slabs of $d_k$ rows each, $\mat{W}^O_1,\dots,\mat{W}^O_H$, so that
+slab $h$ holds the rows that multiply head $h$'s columns. Block matrix
+multiplication (\seevol{1}{Chapter 3}) then says
+\[
+  \big[\,\mat{Z}_1\;\cdots\;\mat{Z}_H\,\big]
+  \begin{bmatrix}\mat{W}^O_1\\ \vdots\\ \mat{W}^O_H\end{bmatrix}
+  = \sum_{h=1}^{H}\mat{Z}_h\mat{W}^O_h .
+\]
+Entry $(t,j)$ of the left side is a dot product of row $t$ of the
+concatenation with column $j$ of $\mat{W}^O$, and that dot product splits
+into one partial sum per head. So the layer's output is a sum of $H$ terms,
+one per head, and each term depends only on that head's own query, key,
+value and output weights. Concatenate-then-project and project-then-add are
+the same computation, written two ways. The second way is the one that lets
+us say ``head~2.2 wrote this''.
+\end{whybox}
+
+\subsection{Reading out the answer: direct logit attribution}
+
+The last reader in the network is the unembedding. Ignoring the final layer
+norm for a moment, the logits are $\vect{z}_t = \mat{W}_U\T\vect{x}^{(L)}_t$,
+which is linear in the stream. Apply it to both sides of
+Equation~\eqref{eq:ch08-sum} and the logits split into one contribution per
+component:
+\begin{equation}\label{eq:ch08-dla}
+  \vect{z}_t = \mat{W}_U\T\big(\mat{E}\T\vect{e}_{x_t} + \vect{p}_t\big)
+  + \sum_{\ell,h}\mat{W}_U\T\vect{o}^{(\ell,h)}_t .
+\end{equation}
+Pick the token you care about, say the correct next token $y$, and read off
+how much each component pushed its logit up or down. This is called
+\emph{direct logit attribution}. Because the softmax only cares about
+differences between logits, it is usual to look at the logit of $y$ minus
+the logit of a rival, or minus the average logit.
+
+\chviiiboxguard
+\begin{example}{Who answered ``Paris''?}{ch08-dla}
+A model with $d=3$ reads ``The capital of France is''. At the last position
+the stream holds three contributions: the embedding
+$\vect{e}=(1,\,0,\,0.5)$, head~A's output $\vect{a}=(0.5,\,2,\,0)$ and
+head~B's output $\vect{b}=(0,\,-0.5,\,1)$, so
+$\vect{x}=\vect{e}+\vect{a}+\vect{b}=(1.5,\,1.5,\,1.5)$. The unembedding
+columns of the two candidates are $\vect{u}_{\text{Paris}}=(0,\,1,\,0.5)$ and
+$\vect{u}_{\text{London}}=(0.5,\,0.5,\,0)$.
+
+The logit difference is $(\vect{u}_{\text{Paris}}-\vect{u}_{\text{London}})\cdot\vect{x}$,
+and the difference vector is $\bm{\Delta}=(-0.5,\,0.5,\,0.5)$. By linearity of
+the dot product it splits three ways:
+\begin{align*}
+  \bm{\Delta}\cdot\vect{e} &= -0.5 + 0 + 0.25 = -0.25, \\
+  \bm{\Delta}\cdot\vect{a} &= -0.25 + 1 + 0 = 0.75, \\
+  \bm{\Delta}\cdot\vect{b} &= 0 - 0.25 + 0.5 = 0.25.
+\end{align*}
+The total, $0.75$, matches $\bm{\Delta}\cdot\vect{x} = -0.75+0.75+0.75$, so
+the model prefers Paris by a factor $e^{0.75}\approx 2.1$. Head~A supplies
+all of that preference and more; the embedding alone would have leaned
+towards London.
+\end{example}
+
+What about the final layer norm that we ignored? It subtracts the mean of
+the vector's coordinates, which is a linear operation and splits across the
+sum like everything else, and then divides by the vector's standard
+deviation. That division is the same for every component at a given
+position, so if we compute it once on the real forward pass and treat it as
+a fixed constant, Equation~\eqref{eq:ch08-dla} holds again with every term
+scaled by the same positive number.\sidenote{Treating the scale as fixed is
+called ``freezing'' the layer norm. It is exact for the forward pass you
+froze it on, and only an approximation if you then change the input.} Our
+toy model has no layer norm, so for it the decomposition is exact.
+
+A close cousin of this idea was popularised in 2020 by a pseudonymous blogger,
+nostalgebraist, as the \emph{logit lens}: apply the unembedding not to the
+final stream but to the stream after layer $\ell$, and read off what the
+model ``would say'' if it stopped there. In GPT-2 the guesses sharpen
+layer by layer towards the final answer, which is just what the
+stream-as-a-sum picture suggests. In other models the raw lens works less
+well, and later work trains a small correction for each layer
+(the ``tuned lens'').
+
+\chviiiboxguard
+\begin{keyidea}
+The residual stream is a sum. Components read it by projecting onto small
+subspaces and write to it by adding vectors. Because the readout is linear,
+the logits split exactly into one contribution per component, and the heads
+of a layer can be studied one at a time.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Circuits: reading the algorithm off the weights}\label{sec:ch08-circuits}
+
+Why care? Direct logit attribution tells you who contributed on \emph{one}
+input. To understand what a component does on \emph{every} input, we would
+like to read it off the weights themselves, without running the model at
+all. For attention-only models this turns out to be possible, and the
+results are startlingly readable.
+
+\subsection{Zero layers: a bigram table}
+
+Start with the most boring Transformer there is: no layers at all. The token
+is embedded and immediately unembedded, so the logits after token $a$ are
+$\mat{W}_U\T\mat{E}\T\vect{e}_a$, which is row $a$ of the
+$\abs{\mathcal{V}}\times\abs{\mathcal{V}}$ matrix $\mat{E}\mat{W}_U$ (ignoring
+positions). A model that sees only the current token can do no better than
+learn how often each token follows each other token, so training will push
+$\mat{E}\mat{W}_U$ towards the table of bigram log-probabilities from
+\seevol{7}{Chapter 2}, compressed to rank at most $d$.
+
+In a deeper model the same product survives as one term of
+Equation~\eqref{eq:ch08-dla}: the \emph{direct path}, from embedding straight
+to unembedding, skipping every layer. Figure~\ref{fig:ch08-circuits}(a) plots
+our toy model's direct path against the true log-probabilities of the
+Markov chain that generated its training text. Nobody told the model about
+the chain. Its direct path rediscovered the chain's transition table anyway,
+with a correlation of $0.96$, and we found that out without feeding it a
+single input.
+
+\begin{widefigure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_circuits.pdf}
+\caption{Reading the toy model's weights, with no data at all. (a) Every
+dot is one pair of tokens $(a,b)$: horizontally, the true log-probability
+that $b$ follows $a$ in the Markov chain used to make the training text;
+vertically, the direct-path logit $(\mathbf{E}\mathbf{W}_U)_{ab}$. The
+direct path has learned the bigram table. (b) The QK circuit of induction
+head 2.2, composed with the previous-token head 1.1: how strongly a query
+token (row) attends to a position whose \emph{previous} token is the column
+token. (c) The OV circuit of the two layer-2 heads: attending to a token
+(row) raises the logit of the column token. Notice the bright diagonals in
+(b) and (c): ``find where my token appeared, and copy what followed''.
+Rows are centred, since the softmax ignores constants added to a row.}
+\label{fig:ch08-circuits}
+\end{widefigure}
+
+\subsection{One layer: where to look and what to write}
+
+Now add one layer of attention heads and expand the computation into
+paths, in the spirit of Figure~\ref{fig:ch08-paths}. Write
+$\vect{x}^{(0)}_s$ for the embedded token at position $s$ and $A^h_{ts}$ for
+head $h$'s attention weight from position $t$ to position $s$. A head first
+forms a value $(\mat{W}^V_h)\T\vect{x}^{(0)}_s\in\R^{d_k}$ at each position,
+averages the values with its attention weights, and then writes the average
+into the stream with $(\mat{W}^O_h)\T$. The two matrix multiplications can be
+merged, because averaging commutes with a linear map:
+\begin{equation}\label{eq:ch08-head}
+  \vect{o}^{h}_t = (\mat{W}^O_h)\T\sum_{s\le t}A^h_{ts}(\mat{W}^V_h)\T\vect{x}^{(0)}_s
+  = \sum_{s\le t}A^h_{ts}\,\big(\mat{W}^V_h\mat{W}^O_h\big)\T\vect{x}^{(0)}_s .
+\end{equation}
+Substituting into Equation~\eqref{eq:ch08-dla} with $L=1$ gives the logits as
+a direct path plus one term per head:
+\begin{equation}\label{eq:ch08-paths}
+  \vect{z}_t = \mat{W}_U\T\vect{x}^{(0)}_t
+  + \sum_{h}\sum_{s\le t}A^h_{ts}\,\mat{W}_U\T\big(\mat{W}^V_h\mat{W}^O_h\big)\T\vect{x}^{(0)}_s .
+\end{equation}
+The attention weights themselves come from scores
+$\vect{q}_t\cdot\vect{k}_s/\sqrt{d_k}$, and with $\vect{q}_t=(\mat{W}^Q_h)\T\vect{x}^{(0)}_t$
+and $\vect{k}_s=(\mat{W}^K_h)\T\vect{x}^{(0)}_s$ the score is
+\begin{equation}\label{eq:ch08-score}
+  \frac{\vect{q}_t\cdot\vect{k}_s}{\sqrt{d_k}}
+  = \frac{1}{\sqrt{d_k}}\,\big(\vect{x}^{(0)}_t\big)\T\,\mat{W}^Q_h(\mat{W}^K_h)\T\,\vect{x}^{(0)}_s .
+\end{equation}
+In Equations~\eqref{eq:ch08-paths} and~\eqref{eq:ch08-score} alike, two of the head's four matrices only ever appear as a
+product. That suggests packaging them.
+
+\chviiiboxguard
+\begin{definition}{QK and OV circuits}{ch08-qkov}
+For an attention head $h$ with $\mat{W}^Q_h,\mat{W}^K_h,\mat{W}^V_h\in\R^{d\times d_k}$
+and output slab $\mat{W}^O_h\in\R^{d_k\times d}$, define the $d\times d$ matrices
+\[
+  \mat{W}^{QK}_h = \mat{W}^Q_h(\mat{W}^K_h)\T, \qquad
+  \mat{W}^{OV}_h = \mat{W}^V_h\mat{W}^O_h .
+\]
+The \emph{QK circuit} decides where the head looks: the score from stream
+vector $\vect{x}_t$ to $\vect{x}_s$ is $\vect{x}_t\T\mat{W}^{QK}_h\vect{x}_s/\sqrt{d_k}$.
+The \emph{OV circuit} decides what the head writes when it looks: attending
+to $\vect{x}_s$ adds $(\mat{W}^{OV}_h)\T\vect{x}_s$, scaled by the attention
+weight. Measured in tokens, through the embedding and unembedding, the two
+circuits become $\abs{\mathcal{V}}\times\abs{\mathcal{V}}$ tables,
+\begin{align*}
+  \mat{E}\,\mat{W}^{QK}_h\,\mat{E}\T &\quad (\text{rows: query token; columns: key token}),\\
+  \mat{E}\,\mat{W}^{OV}_h\,\mat{W}_U &\quad (\text{rows: attended token; columns: output logit}).
+\end{align*}
+Both $d\times d$ matrices have rank at most $d_k$.
+\end{definition}
+
+\begin{figure}[!tb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  box/.style={lmnode, minimum height=7mm},
+  hd/.style={lmnode, draw=lmblue, fill=lmblue!8, minimum height=10mm, minimum width=34mm},
+  lab/.style={font=\scriptsize, align=center, text=black!70}]
+  \node[box] (tok) at (0,0) {token $x_t$};
+  \node[box] (E) at (1.75,0) {$\mathbf{E}$};
+  \node[circle, draw=accent, fill=white, inner sep=1pt, font=\small] (sum) at (8.0,0) {$+$};
+  \node[box] (U) at (9.15,0) {$\mathbf{W}_U$};
+  \node[box] (z) at (10.65,0) {logits};
+  \draw[lmarrow] (tok) -- (E);
+  \draw[lmarrow] (E) -- (sum) node[lab, pos=0.55, above=1pt] {direct path: $\mathbf{E}\mathbf{W}_U$ \;(bigram statistics)};
+  \draw[lmarrow] (sum) -- (U);
+  \draw[lmarrow] (U) -- (z);
+  \foreach \k/\y in {1/-1.5, 2/-3.15} {
+    \node[hd] (h\k) at (5.0,\y) {head \k\\[-1pt]
+      {\scriptsize\color{black!70} QK: which earlier token to read}\\[-2pt]
+      {\scriptsize\color{black!70} OV: what reading it writes}};
+  }
+  \draw[lmarrow] (2.45,0) |- (h1.west);
+  \draw[lmarrow] (2.45,0) |- (h2.west);
+  \draw[lmarrow] (h1.east) -| ([xshift=-2pt]sum.south);
+  \draw[lmarrow] (h2.east) -| ([xshift=2pt]sum.south);
+  \node[lab, anchor=north] at (5.0,-3.85) {each head compares $x_t$ with the earlier tokens $x_s$, $s\le t$};
+\end{tikzpicture}
+\caption{A one-layer, attention-only Transformer unrolled into paths. The
+direct path from embedding to unembedding can only learn which token tends
+to follow which. Each head adds a path that looks back at earlier tokens:
+its QK circuit chooses which earlier token to attend to, and its OV circuit
+chooses how attending to that token changes the logits. The logits are the
+sum of all the paths.}
+\label{fig:ch08-paths}
+\end{figure}
+
+Read Equation~\eqref{eq:ch08-paths} with these names. A one-layer model
+predicts the next token from three ingredients: the current token $a$ (via
+the direct path), an earlier token $b$ chosen by a QK circuit that compares
+$a$ with every earlier token, and an effect of $b$ on the logits given by an
+OV circuit. It can learn rules of the form ``$a$ now, $b$ somewhere earlier,
+so raise $c$'', which Elhage and colleagues called \emph{skip-trigrams}. It
+cannot learn anything that depends on \emph{where} $b$ sat relative to some
+other token, because each head's attention compares the current position
+with one earlier position at a time, and each position's vector knows only
+its own token and its own place in the sequence.
+
+\subsection{Two layers: composition}
+
+In a second layer, a head reads a stream that already contains the
+first layer's outputs. Its query, its key and its value can each pick up
+something a layer-1 head wrote, and Elhage and colleagues named the three
+possibilities \emph{Q-composition}, \emph{K-composition} and
+\emph{V-composition}. Expanding the paths again gives the direct path, one
+path per head, and new paths through \emph{pairs} of heads, one in each
+layer. These pairs are where genuinely new algorithms become possible, and
+the most famous of them uses K-composition.
+
+\chviiiboxguard
+\begin{history}{Chris Olah and the circuits programme (2017--2022)}
+Much of this chapter's vocabulary comes from one research programme. Chris
+Olah had been making the case, in essays on his blog and in the online
+journal \emph{Distill}, that neural networks could be understood the way
+biologists understand an organism: by patient study of their parts. With
+Alexander Mordvintsev and Ludwig Schubert he wrote ``Feature
+Visualization'' (2017), and in ``Zoom In: An Introduction to Circuits''
+(2020) a team led by Olah took apart pieces of the image network
+InceptionV1, finding neurons that detect curves and tracing how they are
+built from simpler line and edge detectors in earlier layers. The essay advanced three
+deliberately speculative claims: that networks are made of meaningful
+\emph{features}, that features are connected by readable \emph{circuits},
+and that the same features and circuits recur across different networks
+(``universality''). When Olah co-founded Anthropic in 2021, the programme
+moved to language models. ``A Mathematical Framework for Transformer
+Circuits'' (Elhage, Nanda, Olsson and many others, 2021) introduced the
+residual stream view, QK and OV circuits and composition, all worked out on
+attention-only toy models like ours.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Induction heads: a circuit taken apart}\label{sec:ch08-induction}
+
+Why care? Text repeats itself. A character's name, a variable in a program,
+a phrase from three paragraphs ago: once you have seen ``Harry Potter'',
+the next ``Harry'' is very likely followed by ``Potter''. Exploiting this is
+worth a lot of loss, and it is the simplest form of in-context learning
+(Chapter~\ref{ch:05}). It is also the copying behaviour that makes greedy
+decoding loop (Chapter~\ref{ch:06}). Here is how a Transformer does it.
+
+\subsection{The algorithm}
+
+We want: \emph{if the current token is $A$, find an earlier place where $A$
+occurred, and predict whatever came right after it.} Written as a pattern,
+$[A][B]\dots[A]\to[B]$. The obvious way to search for ``the token after an
+$A$'' is to attend to positions whose \emph{previous} token was $A$. But a
+position's vector knows only its own token, so first some head must stamp
+every position with the identity of its predecessor. That gives a two-step
+circuit, drawn in Figure~\ref{fig:ch08-induction}:
+\begin{enumerate}
+\item A \emph{previous-token head} in layer 1 attends from each position to
+the position just before it, and its OV circuit copies that token's identity
+into a ``previous token'' subspace of the stream.
+\item An \emph{induction head} in layer 2 uses K-composition: its keys read
+the previous-token subspace, its queries read the current token, and its QK
+circuit rewards a match. So from the current $A$ it attends to every
+position that was preceded by an $A$, which is exactly the $B$. Its OV
+circuit then copies $B$'s identity into the logits.
+\end{enumerate}
+
+\begin{figure}[!tb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  tk/.style={draw=black!30, fill=white, rounded corners=2pt, font=\footnotesize\sffamily,
+    minimum width=13mm, minimum height=6mm},
+  note/.style={font=\scriptsize\sffamily, rounded corners=2pt, inner sep=2.5pt},
+  lab/.style={font=\scriptsize, align=left, text=black!75}]
+  \foreach \w [count=\i] in {Harry,Potter,boarded,the,train,.,Harry} {
+    \node[tk] (t\i) at (1.5*\i-1.5,0) {\w};
+  }
+  \node[font=\scriptsize, text=black!50, anchor=north] at (t1.south) {1};
+  \node[font=\scriptsize, text=black!50, anchor=north] at (t2.south) {2};
+  \node[font=\scriptsize, text=black!50, anchor=north] at (t7.south) {7};
+  % layer 1: previous-token head
+  \draw[-{Stealth[length=1.8mm]}, thick, lmblue!85!black] (t2.north) to[out=110,in=70] (t1.north);
+  \node[note, draw=lmblue, fill=lmblue!10] (prev) at (1.5,1.25) {prev: Harry};
+  \draw[lmblue!70, thick, -{Stealth[length=1.4mm]}] (1.5,0.32) -- (prev.south);
+  \node[lab, text=lmblue!80!black, anchor=west] at (2.4,0.85) {\textbf{layer 1}, head 1.1: look one back,\\ copy that token into my stream};
+  % layer 2: induction head
+  \draw[-{Stealth[length=1.8mm]}, thick, lmcoral!90!black] (t7.north) ++(-0.25,0.0) to[out=115,in=20] (prev.east);
+  \node[lab, text=lmcoral!80!black, anchor=south] at (4.9,2.45) {\textbf{layer 2}, head 2.2: query ``I am Harry''\\ matches key ``my previous token was Harry''};
+  \node[note, draw=accent, fill=accent!10, font=\footnotesize\sffamily] (out) at (9.35,1.5) {predict: Potter};
+  \draw[lmarrow] ([xshift=0.25cm]t7.north) -- ([xshift=0.35cm]out.south);
+  \node[lab, text=accent!80!black, anchor=west] at (9.75,0.72) {OV copies\\ ``Potter''};
+\end{tikzpicture}
+\caption{The induction circuit on a sentence. In layer 1, the
+previous-token head at position 2 attends to position 1 and writes
+``my previous token was \emph{Harry}'' into position 2's stream. In layer 2,
+the induction head at position 7 compares its own token, \emph{Harry}, with
+those notes, finds the match at position 2, attends there, and copies
+\emph{Potter} into the prediction. Neither head knows anything about
+wizards; the circuit works for any tokens, including ones never seen
+together in training.}
+\label{fig:ch08-induction}
+\end{figure}
+
+The last sentence of that caption is the remarkable part. The circuit
+implements a rule, not a memory: it predicts $B$ after $A$ because $A B$
+appeared \emph{in this context}, not because $A B$ was common in training.
+That is why it works on our test sequences of random tokens.
+
+\chviiiboxguard
+\begin{whybox}{Why does an induction head need two layers? Couldn't one clever head do it?}
+In a one-layer model every key is computed from a single embedded position,
+$\vect{k}_s = (\mat{W}^K)\T(\mat{E}\T\vect{e}_{x_s}+\vect{p}_s)$, so the score
+from $t$ to $s$ can depend only on the current token and position and on
+token $x_s$ and position $s$. To find ``the position after an $A$'', the
+score would have to depend on $x_{s-1}$, the token at a \emph{different}
+position, and no single key has that information. One head could attend
+to earlier occurrences of $A$ itself (match query $A$ with key $A$), but
+attending there and copying gives you $A$ again, not $B$. Shifting by one
+position needs someone to move $x_{s-1}$'s identity into position $s$ first,
+and moving information between positions is precisely what an attention
+layer does. Two layers is the minimum: one to move, one to match.
+(Exercise~\ref{ex:ch08-build} has you build the weights by hand.)
+\end{whybox}
+
+\subsection{Finding it in our toy model}
+
+Did our toy model learn this algorithm? We can ask in three independent
+ways: by watching its attention, by reading its weights, and by breaking it.
+
+\emph{Attention.} Figure~\ref{fig:ch08-attention} feeds the model twelve
+random, distinct tokens followed by the same twelve again, and shows two of
+its four heads. Head~1.1 is a textbook previous-token head: nearly every
+position puts most of its weight on the position just before it. Head~2.2
+does nothing interesting in the first copy, where there is nothing to copy.
+In the second copy it lights up a diagonal stripe eleven positions back,
+exactly on the token \emph{after} the previous occurrence of the current
+token.
+
+\begin{widefigure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_attention.pdf}
+\caption{Attention patterns of two heads of the toy model on one sequence:
+twelve distinct random tokens, then the same twelve again. Each row is a
+query position, each column a key position (above the diagonal is masked).
+Outlined cells mark where each mechanism \emph{should} attend. (a)
+Head~1.1 attends to the immediately preceding token. (b) Head~2.2 attends,
+in the second copy, to the token that followed the current token's first
+occurrence: the induction stripe. Notice that in the first copy it has no
+match to find and parks its attention on the current position.}
+\label{fig:ch08-attention}
+\end{widefigure}
+
+\emph{Weights.} Patterns on one input could be a coincidence, but the
+circuits are properties of the weights. Panel (b) of
+Figure~\ref{fig:ch08-circuits} composes the circuits exactly as the algorithm
+says: queries come from the embedding of the current token, keys come
+from what head~1.1 writes when it attends to the previous token. The
+token-level matrix is $\mat{E}\,\mat{W}^{QK}_{2.2}\,\big(\mat{E}\,\mat{W}^{OV}_{1.1}\big)\T$,
+with rows indexed by the query token and columns by the token preceding the
+key. Its diagonal is the largest entry in every one of the 24 rows. Panel (c)
+shows the OV circuit of the two layer-2 heads: attending to token $b$ raises
+the logit of $b$ itself more than any other, again in every row. The model
+has also split the job, with heads~2.1 and~2.2 both acting as induction
+heads.
+
+\emph{Breaking it.} The most convincing test is causal: remove a component
+and see what fails. Figure~\ref{fig:ch08-ablation} shows the model's loss at
+each position of repeated sequences. In the first copy nothing is
+predictable and the loss sits above $\ln 24$ (the model's bigram habits are
+wrong for random tokens). In the second copy the loss collapses. Zero out
+head~1.1's output and the collapse disappears; zero out the two layer-2
+heads and it disappears too.
+
+\begin{figure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_ablation.pdf}
+\caption{Loss at each position of a repeated random sequence (16 distinct
+tokens, then the same 16 again), averaged over 1000 sequences. The trained
+model's loss falls sharply once the sequence starts repeating. Notice that
+removing the previous-token head (blue dashes), or the two layer-2 heads
+(coral dashes), erases the drop almost completely, and that the same model
+checkpointed early in training (grey) never had it.}
+\label{fig:ch08-ablation}
+\end{figure}
+
+\chviiiboxguard[15]% short example: keep it in one piece
+\begin{example}{Tracing one prediction}{ch08-trace}
+Take the sequence of Figure~\ref{fig:ch08-attention},
+\texttt{DGAHOEVNKXBL} repeated, and stop at position 16 (counting from 0),
+where the current token is \texttt{O}. The right answer is \texttt{E}, which
+followed \texttt{O} at positions 4--5.
+\begin{itemize}
+\item At position 5, head~1.1 puts weight $0.89$ on position 4, so it writes
+``previous token \texttt{O}'' into position 5's stream.
+\item At position 16, head~2.2 puts weight $0.81$ on position 5, the
+\texttt{E}, and head~2.1 puts $0.58$ there.
+\item The model gives \texttt{E} probability $0.56$. A uniform guess would
+give $1/24\approx 0.04$. With head~1.1 zeroed, the probability drops to
+$0.04$; the same model at training step 1000, before the circuit formed,
+gave $0.04$ as well.
+\end{itemize}
+\end{example}
+
+The circuit is not flawless. One position earlier, after \texttt{H}, the
+model gives the correct \texttt{O} only $0.05$, because the Markov chain
+it learned from almost never puts \texttt{O} after \texttt{H} and the
+direct path fights the copy.
+
+Figure~\ref{fig:ch08-dla} adds one more view, direct logit attribution,
+and it carries a lesson. On ordinary training-style text the token
+embedding, through the direct path, does most of the work. On the second
+copy of a repeated sequence the two induction heads do nearly all of it.
+And head~1.1, which we just showed is indispensable, contributes almost
+nothing directly. That is no contradiction. Head~1.1 never writes anything
+the unembedding cares about; it writes a note for head~2.2. Direct
+attribution sees only the last link of a chain, so a component can matter
+enormously while showing up as zero.
+
+\begin{figure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_dla.pdf}
+\caption{Direct logit attribution in the toy model: the contribution of
+each component to the logit of the correct next token (centred, so that
+the vocabulary average is zero), averaged over positions. Gold: ordinary
+training-style text, where the direct path through the token embedding
+carries the bigram statistics. Purple: the second copy of repeated random
+sequences, where the induction heads 2.1 and 2.2 supply the answer. Notice
+that the previous-token head 1.1 is invisible here, although
+Figure~\ref{fig:ch08-ablation} shows the circuit fails without it.}
+\label{fig:ch08-dla}
+\end{figure}
+
+\subsection{A phase change}
+
+When does the circuit appear? We logged the model throughout training, and
+Figure~\ref{fig:ch08-phase} shows something you rarely see in a loss curve:
+a sudden change of mind. For the first thousand steps or so the model learns
+bigram statistics, its loss on ordinary text creeps down, and its loss on
+repeated random tokens actually gets \emph{worse}, because its new bigram
+habits are wrong for random tokens. Then, over several hundred steps, the
+previous-token head and the induction heads appear together, and the loss on
+repeated tokens falls by more than two nats.
+
+\begin{figure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_phase.pdf}
+\caption{The induction circuit forms suddenly. Top: the toy model's loss on
+held-out training-style text (grey) and on the second half of repeated
+random sequences (purple), during training. Bottom: the largest previous-token
+score among the layer-1 heads (average attention from each position to the
+one before it) and the largest induction score among the layer-2 heads
+(average attention to the token after the previous occurrence). Notice that
+the two scores rise in the same window (shaded), and that this is exactly
+when the repeated-sequence loss drops; neither head is useful without the
+other.}
+\label{fig:ch08-phase}
+\end{figure}
+
+The two heads rise together because neither is any use alone. A
+previous-token head pays nothing until some later head reads its notes,
+and an induction head has nothing to match until the notes exist. Gradient
+descent has to find a coordinated pair, which is plausibly why the model
+lingers on its plateau and then crosses over quickly once a weak version of
+both is present.
+
+Catherine Olsson and colleagues at Anthropic reported the same story in
+real models in 2022, in ``In-context Learning and Induction Heads''. Across
+small attention-only models and larger full Transformers, induction heads
+formed during a short window early in training, visible as a bump in the training loss. During the same
+window the models' in-context learning improved abruptly: the gap between
+their loss late in a long context and their loss early in it opened up, and
+then stayed roughly constant for the rest of training. When they changed the
+architecture so that a single layer could look one token back (making the
+circuit easier to build), the window moved earlier, and the in-context
+learning moved with it. The authors argued that induction heads may account
+for a large share of in-context learning in large models. That is the
+evidence behind the claims in Chapter~\ref{ch:05}, and it is also why the
+repetition loops of Chapter~\ref{ch:06} are so hard to avoid: the same
+circuit that copies a name copies a whole sentence.
+
+\chviiiboxguard
+\begin{keyidea}
+An induction head is a two-layer circuit: a previous-token head writes each
+token's predecessor into its stream, and an induction head matches the
+current token against those notes (K-composition) and copies what follows.
+In our toy model you can see it in the attention, read it in the weights,
+and break it by ablation, and it forms in a sudden phase change.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Superposition: more features than neurons}\label{sec:ch08-superposition}
+
+Why care? The induction circuit lives in attention heads, which conveniently
+come labelled. Most of a model's parameters, though, sit in feed-forward
+layers with thousands of neurons each, and much of what a model knows
+lives there (\seevol{7}{Chapter 7}). If each neuron stood for one concept,
+reading them would be easy. It doesn't, and this section explains why not.
+
+\subsection{Polysemantic neurons}
+
+The hope was natural. In image networks, researchers did find neurons that
+seemed to mean one thing: curve detectors, detectors of dog heads. But they
+kept finding others that responded to an odd collection of unrelated things.
+The ``Zoom In'' essay describes a neuron in InceptionV1 that responds to cat
+faces, the fronts of cars and cat legs. Neurons in language models are
+similar: Anthropic's researchers describe one, in a small language model,
+that fires on academic citations, English dialogue, web requests and Korean
+text, with no obvious thread connecting them. Such neurons are called
+\emph{polysemantic}. Interpreting them one at a time is like trying to read
+a newspaper in which every letter is printed on top of three others.
+
+A better guess is that a model's real units of meaning, its
+\emph{features}, are \emph{directions} in activation space, not single
+neurons. You have met this idea before: the word vectors of
+\seevol{7}{Chapter 1} encode ``royalty'' and ``gender'' as directions, so
+that \emph{king} $-$ \emph{man} $+$ \emph{woman} lands near \emph{queen}. The
+\emph{linear representation hypothesis} says that this is how networks
+represent concepts in general: a feature is present to the degree that the
+activation vector points along its direction.
+
+\chviiiboxguard
+\begin{whybox}{Why look for features as directions? Isn't each neuron a natural unit?}
+Consider the residual stream first. Take any rotation $\mat{R}\in\R^{d\times d}$,
+so $\mat{R}\mat{R}\T=\mat{I}$, and change the weights of our attention-only
+model as follows: replace $\mat{E}$ by $\mat{E}\mat{R}$ and the positions
+$\vect{p}_t$ by $\mat{R}\T\vect{p}_t$, every reading matrix
+$\mat{W}^Q,\mat{W}^K,\mat{W}^V$ by $\mat{R}\T\mat{W}^Q$ and so on, every
+writing matrix $\mat{W}^O_h$ by $\mat{W}^O_h\mat{R}$, and $\mat{W}_U$ by
+$\mat{R}\T\mat{W}_U$. Then every stream vector becomes $\mat{R}\T\vect{x}$,
+and every read gives the same answer as before: for instance
+$(\mat{R}\T\mat{W}^Q)\T\mat{R}\T\vect{x} = (\mat{W}^Q)\T\mat{R}\mat{R}\T\vect{x}
+= (\mat{W}^Q)\T\vect{x}$. The new network computes exactly the same function,
+but its stream coordinates are scrambled. Training has no reason to prefer
+one of these networks over the other, so the coordinate axes of the stream
+carry no meaning: it has no \emph{privileged basis}
+(Exercise~\ref{ex:ch08-rotate}).
+
+Neurons in a feed-forward layer are different. The nonlinearity acts on
+each coordinate separately, and $\mathrm{ReLU}(\mat{R}\vect{a}) \neq \mat{R}\,\mathrm{ReLU}(\vect{a})$
+for most rotations, so here the basis \emph{is} privileged, and a feature
+aligned with one neuron is cheaper to compute cleanly. That is why some
+neurons are interpretable. But a privileged basis only makes alignment
+possible, not compulsory, and superposition, coming next, gives the network
+a strong reason to break it.
+\end{whybox}
+
+\subsection{How to fit more features than dimensions}
+
+How many features might a model want? Every name, every programming idiom,
+every topic, every grammatical role: easily millions. How many dimensions
+does it have? A few thousand per layer. If features had to be orthogonal,
+a $d$-dimensional space could hold only $d$ of them.
+
+But they need not be exactly orthogonal, only nearly so, and high-dimensional
+space has a surprising amount of room for nearly orthogonal directions.
+Take two random directions in $\R^d$: vectors $\vect{u},\vect{v}$ with
+independent standard normal entries. Their dot product $\sum_i u_iv_i$ is a
+sum of $d$ independent terms, each with mean $0$ and variance
+$\E[u_i^2]\E[v_i^2]=1$, so it has mean $0$ and variance $d$. Each length
+$\norm{\vect{u}}=\sqrt{\sum_i u_i^2}$ is close to $\sqrt{d}$ for large $d$
+(by the law of large numbers, $\frac1d\sum_iu_i^2\to 1$). So the cosine
+\[
+  \cos\theta = \frac{\vect{u}\cdot\vect{v}}{\norm{\vect{u}}\,\norm{\vect{v}}}
+  \approx \frac{\vect{u}\cdot\vect{v}}{d}
+\]
+has mean $0$ and standard deviation about $\sqrt{d}/d = 1/\sqrt{d}$. In
+$3000$ dimensions, two random directions are typically within about one
+degree of perpendicular. Figure~\ref{fig:ch08-geometry} confirms it, and
+panel (b) shows the more important consequence: you can draw thousands of
+random directions and the worst-overlapping pair is still nearly orthogonal.
+The number of directions you can fit with every pairwise cosine below a
+fixed $\epsilon$ grows \emph{exponentially} with $d$.\sidenote{This is the
+geometry behind the Johnson--Lindenstrauss lemma (1984), which says that
+$N$ points can be squeezed into about $\log N/\epsilon^2$ dimensions while
+distorting their distances by at most a factor $1\pm\epsilon$.}
+
+\begin{figure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_geometry.pdf}
+\caption{High-dimensional space has room for many nearly orthogonal
+directions. (a) The cosine between two random directions, for growing
+dimension $d$ (40{,}000 random pairs each). In 3 dimensions every angle is
+possible; in 3000 the cosines pile up near $0$ with spread $1/\sqrt{d}$.
+(b) The largest $\lvert\cos\rvert$ among $N$ random directions. Notice how
+slowly it grows with $N$: in 3000 dimensions, 4000 random directions still
+have no pair closer than about $84^\circ$.}
+\label{fig:ch08-geometry}
+\end{figure}
+
+So a network \emph{could} store many more features than it has dimensions,
+assigning each a direction that nearly but not quite avoids the others.
+The price is \emph{interference}: when feature $i$ is present, reading along
+feature $j$'s direction picks up a little of $i$, about $\cos\theta_{ij}$
+times its strength. When would the price be worth paying? The answer
+depends on one property of real features: they are \emph{sparse}. Any given
+sentence involves a tiny fraction of all the concepts a model knows. A
+feature for ``Golden Gate Bridge'' is zero almost all the time. Interference
+between two features only costs you when both are active at once, which for
+sparse features is rare.
+
+\subsection{A toy model of superposition}
+
+Nelson Elhage and colleagues made this precise in 2022, in ``Toy Models of
+Superposition'', with a model small enough to watch. Take $n$ features
+$\vect{x}\in\R^n$, each of which is $0$ with probability $1-p$ and otherwise
+uniform on $[0,1]$. Squeeze them into $m<n$ dimensions with a matrix
+$\mat{W}\in\R^{m\times n}$, then try to recover them:
+\begin{equation}\label{eq:ch08-tms}
+  \vect{h} = \mat{W}\vect{x}, \qquad
+  \hat{\vect{x}} = \mathrm{ReLU}\big(\mat{W}\T\vect{h} + \vect{b}\big), \qquad
+  \mathcal{L} = \E\Big[\sum_{i=1}^n I_i\,(x_i-\hat{x}_i)^2\Big],
+\end{equation}
+where $I_i>0$ is how much the model cares about feature $i$. Column $i$ of
+$\mat{W}$, call it $\vect{w}_i\in\R^m$, is where feature $i$ is written in
+the hidden space, and the reconstruction of feature $i$ is
+$\mathrm{ReLU}(\vect{w}_i\cdot\vect{h}+b_i)$. Entry $(i,j)$ of $\mat{W}\T\mat{W}$
+is $\vect{w}_i\cdot\vect{w}_j$: how much feature $j$ leaks into the readout
+of feature $i$.
+
+Figure~\ref{fig:ch08-superposition} shows what training finds with $n=5$
+features in $m=2$ dimensions, importances falling as $0.8^{i-1}$, and four
+different feature densities $p$. When every feature is always present, the
+model does what principal component analysis (\seevol{1}{Chapter 7}) would
+do: it stores the two most important features on perpendicular axes and
+drops the rest. As features become sparser it starts packing: at $p=0.3$,
+four features in two antipodal pairs; at $p=0.1$ and below, all five,
+arranged as a pentagon. Nothing about the model changed except how often
+features are active.
+
+\begin{widefigure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_superposition.pdf}
+\caption{A toy model of superposition: five features squeezed into two
+dimensions and recovered with a ReLU, trained at four feature densities $p$
+(best of three seeds each). Top: the columns of $\mathbf{W}$, where each
+feature is written in the 2-D hidden space (darker means more important;
+the overall rotation is arbitrary). Bottom: $\mathbf{W}^{\top}\mathbf{W}$,
+whose off-diagonal entries measure interference (red positive, blue
+negative). Notice the progression as features get sparser: two orthogonal
+features, then two antipodal pairs, then a pentagon holding all five.}
+\label{fig:ch08-superposition}
+\end{widefigure}
+
+Why does sparsity tip the balance? The smallest possible case shows the
+mechanism with nothing hidden.
+
+\marginfig{ch08_twofeat.pdf}{Expected loss of the two strategies in
+Example~\ref{ex:ch08-twofeat} as feature density $p$ varies. Superposing
+wins for $p<4/7$.}
+
+\chviiiboxguard
+\begin{example}{Two features, one dimension}{ch08-twofeat}
+Let $n=2$, $m=1$, $I_1=I_2=1$. Compare two strategies.
+
+\emph{Dedicate}: $\mat{W}=(1,\,0)$, so $h=x_1$. Feature 1 comes back
+perfectly, $\hat x_1=\mathrm{ReLU}(x_1)=x_1$. Feature 2 is dropped:
+$\hat x_2=\mathrm{ReLU}(b_2)$, a constant $c\ge0$. The best constant is the
+mean, $c=\E[x_2]=p\cdot\tfrac12$, and the loss is the variance of $x_2$:
+\[
+  \mathcal{L}_{\text{ded}} = \E[x_2^2]-\E[x_2]^2 = p\cdot\tfrac13 - \big(\tfrac p2\big)^2
+  = \frac p3-\frac{p^2}{4}.
+\]
+\emph{Superpose}: $\mat{W}=(1,\,-1)$, $\vect{b}=\vect{0}$, so $h=x_1-x_2$ and
+$\hat x_1=\mathrm{ReLU}(x_1-x_2)$, $\hat x_2=\mathrm{ReLU}(x_2-x_1)$. Go
+through the cases. If neither feature is on, both outputs are $0$: no loss.
+If only feature 1 is on, $\hat x_1=x_1$ and $\hat x_2=\mathrm{ReLU}(-x_1)=0$:
+perfect. (Same for feature 2.) Only when \emph{both} are on, with
+probability $p^2$, is there interference. With values $u>v$, the outputs
+are $u-v$ and $0$, and the loss is $(u-(u-v))^2+v^2=2v^2$; in general it is
+$2\min(u,v)^2$. For independent uniform $u,v$, $P(\min>s)=(1-s)^2$, so the
+minimum has density $2(1-s)$ and
+$\E[\min^2]=\int_0^1 s^2\cdot2(1-s)\,ds = 2(\tfrac13-\tfrac14)=\tfrac16$. Hence
+\[
+  \mathcal{L}_{\text{sup}} = p^2\cdot 2\cdot\tfrac16 = \frac{p^2}{3}.
+\]
+\emph{Compare}: $\mathcal{L}_{\text{sup}}<\mathcal{L}_{\text{ded}}$ exactly when
+$\frac{p^2}{3}<\frac p3-\frac{p^2}4$. Divide by $p>0$ and collect terms:
+$\frac{7p}{12}<\frac13$, that is, $p<\frac47$. Superposition wins whenever
+each feature is active less than $4/7$ of the time.
+\end{example}
+
+The structure of that answer is the general lesson. The \emph{benefit} of
+storing a second feature shows up whenever that feature is active, so it
+grows like $p$. The \emph{cost} shows up only when two features collide, so
+it grows like $p^2$. For sparse enough features $p^2\ll p$, and packing
+always wins.\sidenote{We fixed the simplest version of each strategy. Letting
+the lengths and biases adapt helps the superposed arrangement further;
+the trained pentagons of Figure~\ref{fig:ch08-superposition} come with
+negative biases (about $-0.2$) that clip away small amounts of
+interference.}
+Real features are extremely sparse, so we should expect real networks to be
+deep in superposition, and polysemantic neurons are the visible symptom:
+when many features share a few dimensions, any one neuron sits at an angle to
+dozens of feature directions and responds a little to each.
+
+\chviiiboxguard
+\begin{keyidea}
+Networks appear to store features as nearly orthogonal directions, many
+more of them than they have dimensions. This superposition is worthwhile
+because features are sparse: the cost of interference grows like the square
+of the feature density, the benefit only linearly. The side effect is that
+individual neurons are polysemantic.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Sparse autoencoders: un-mixing the features}\label{sec:ch08-sae}
+
+Why care? Superposition explains why neurons are hard to read, and suggests
+the cure. If activations are sparse combinations of many feature
+directions, then we should look for a large set of directions such that
+every activation vector is a combination of only a few of them. That
+problem has a name, \emph{dictionary learning}, and a decades-old history.
+
+\subsection{The idea}
+
+Figure~\ref{fig:ch08-sae-arch} shows the architecture. A \emph{sparse
+autoencoder} (SAE) takes an activation vector $\vect{x}\in\R^d$ from some
+layer of the model, encodes it into a much longer vector of latent
+activations $\vect{f}\in\R^m$ with $m\gg d$, and decodes that back into a
+reconstruction $\hat{\vect{x}}$. A penalty forces all but a handful of
+the latents to be exactly zero on each input. Each latent $j$ owns one column
+$\vect{d}_j$ of the decoder, a direction in activation space, and the
+reconstruction is a sum of the few directions that are switched on. The
+hope is that those directions are the model's features.
+
+\begin{figure}[!tb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  cell/.style={draw=black!35, minimum size=3.6mm, inner sep=0pt},
+  lab/.style={font=\scriptsize, align=center, text=black!75}]
+  % input x
+  \foreach \i/\c in {0/40,1/15,2/65,3/25,4/50,5/10} {
+    \node[cell, fill=lmblue!\c] at (0,1.0-0.36*\i) {};
+    \node[cell, fill=lmblue!\c] at (7.2,1.0-0.36*\i) {};
+  }
+  \node[lab] at (0,1.55) {activation\\$\mathbf{x}\in\mathbb{R}^d$};
+  \node[lab] at (7.2,1.55) {reconstruction\\$\hat{\mathbf{x}}$};
+  % latents f
+  \foreach \i in {0,...,15} {
+    \pgfmathsetmacro{\yy}{2.0-0.29*\i}
+    \node[cell, minimum size=2.9mm] (f\i) at (3.6,\yy) {};
+  }
+  \foreach \i/\c in {3/80,9/55,12/35} {
+    \pgfmathsetmacro{\yy}{2.0-0.29*\i}
+    \node[cell, minimum size=2.9mm, fill=accent!\c] at (3.6,\yy) {};
+  }
+  \node[lab] at (3.6,2.55) {sparse code $\mathbf{f}\in\mathbb{R}^m$, $m\gg d$};
+  \node[lab, anchor=north] at (3.6,-2.5) {mostly exactly 0};
+  % trapezoids
+  \draw[accent!70, fill=accent!6] (0.35,1.18) -- (3.25,2.2) -- (3.25,-2.4) -- (0.35,-0.98) -- cycle;
+  \draw[accent!70, fill=accent!6] (3.95,2.2) -- (6.85,1.18) -- (6.85,-0.98) -- (3.95,-2.4) -- cycle;
+  \node[lab] at (1.8,0.1) {encoder\\$\mathrm{ReLU}(\mathbf{W}_e\mathbf{x}+\mathbf{b}_e)$};
+  \node[lab] at (5.4,0.1) {decoder\\$\mathbf{W}_d\mathbf{f}+\mathbf{b}_d$};
+  \node[lab, text=accent!80!black] at (5.55,-1.05) {column $j$ of $\mathbf{W}_d$\\$=$ direction $\mathbf{d}_j$};
+\end{tikzpicture}
+\caption{A sparse autoencoder. An activation vector from the model is
+mapped to many more latents than it has dimensions; a ReLU and a sparsity
+penalty make nearly all of them zero, and the few active latents
+reconstruct the activation as a sum of their decoder directions. Notice
+that the SAE is trained afterwards, on a frozen model: it is a microscope,
+not part of the model.}
+\label{fig:ch08-sae-arch}
+\end{figure}
+
+\chviiiboxguard[14]
+\begin{definition}{Sparse autoencoder}{ch08-sae}
+Take activations collected from one layer of a trained model,
+$\vect{x}_1,\dots,\vect{x}_N\in\R^d$. A sparse autoencoder with $m$ latents has encoder
+$\mat{W}_e\in\R^{m\times d}$, $\vect{b}_e\in\R^m$ and decoder
+$\mat{W}_d\in\R^{d\times m}$, $\vect{b}_d\in\R^d$, with columns $\vect{d}_j$ of
+$\mat{W}_d$ kept at unit length. It computes
+\[
+  \vect{f} = \mathrm{ReLU}\big(\mat{W}_e(\vect{x}-\vect{b}_d)+\vect{b}_e\big), \qquad
+  \hat{\vect{x}} = \mat{W}_d\vect{f}+\vect{b}_d = \vect{b}_d + \sum_{j=1}^m f_j\,\vect{d}_j ,
+\]
+and is trained to minimise
+\[
+  \mathcal{L} = \frac1N\sum_{n=1}^N\Big(\norm{\vect{x}_n-\hat{\vect{x}}_n}^2
+  + \lambda\norm{\vect{f}_n}_1\Big), \qquad \norm{\vect{f}}_1=\sum_j\abs{f_j},
+\]
+where $\lambda>0$ trades reconstruction against sparsity. Latent $j$ is the
+candidate feature; $\vect{d}_j$ is its direction and $f_j$ its activation.
+\end{definition}
+
+The unit-length constraint is not decoration. Without it, the model could
+shrink every $f_j$ by a factor of ten and lengthen every $\vect{d}_j$ by
+ten, reconstructing just as well with a tenth of the penalty, and repeat
+until the penalty meant nothing.
+
+\chviiiboxguard
+\begin{whybox}{Why not just train a wide autoencoder, with no penalty?}
+Because with $m>d$ an autoencoder has far too many perfect solutions, and
+nothing would pick out the interesting one. Already with $m=d$ any
+invertible encoder and its inverse as decoder reconstruct perfectly, giving
+a code that is just the activation in a scrambled basis, no more readable
+than the neurons. With $m>d$ things get worse: the $m$ decoder directions
+are linearly dependent, so every $\vect{x}$ can be written as a combination
+of them in infinitely many ways (any vector in the null space of $\mat{W}_d$
+can be added to $\vect{f}$ without changing $\hat{\vect{x}}$). The penalty
+breaks the tie in favour of codes that use \emph{few} latents. The ReLU
+makes exact zeros possible, and the L1 norm, as with the lasso of
+\seevol{4}{Chapter 3}, is the convex stand-in for counting nonzeros whose
+corners push coefficients to exactly zero. Superposition then says why the
+sparsest code should be the meaningful one: if the activations really were
+built from a few active features at a time, the code that explains each
+activation with the fewest directions should recover those features.
+\end{whybox}
+
+A tiny dictionary shows the tie-break at work, and one side effect.
+
+\chviiiboxguard
+\begin{example}{Why the penalty prefers the aligned latent}{ch08-saeex}
+A dictionary in $d=2$ has three unit directions: $\vect{d}_1=(1,0)$,
+$\vect{d}_2=(0,1)$ and $\vect{d}_3=(0.6,\,0.8)$. Encode $\vect{x}=(0.6,\,0.8)$
+(take $\vect{b}_d=\vect{0}$). Code A uses the axes, $\vect{f}=(0.6,\,0.8,\,0)$: the reconstruction is exact
+and the penalty is $\lambda(0.6+0.8)=1.4\lambda$. Code B,
+$\vect{f}=(0,\,0,\,1)$, is also exact, with penalty $1.0\lambda$, so for any
+$\lambda>0$ the SAE prefers B, which names $\vect{x}$ with one latent.
+
+The side effect: with only latent 3 active at strength
+$c$, the loss is $\norm{\vect{x}-c\,\vect{d}_3}^2+\lambda c = (1-c)^2+\lambda c$.
+Setting the derivative $-2(1-c)+\lambda$ to zero gives $c=1-\lambda/2$, not
+$1$: the L1 penalty \emph{shrinks} activations (with $\lambda=0.4$, to $0.8$
+of the true strength).
+\end{example}
+
+\begin{figure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_sae.pdf}
+\caption{A sparse autoencoder recovers features from superposition (synthetic
+data: 48 known feature directions in 16 dimensions, each active with
+probability $0.04$). (a) The response of one neuron to each feature on its
+own: it responds to many, with both signs. (b) The response of one SAE
+latent: it responds to one feature only, at about $0.6$ of its strength (the
+shrinkage of Example~\ref{ex:ch08-saeex}, $1-\lambda/2$ with $\lambda=0.8$).
+(c) For each true feature, the best cosine achieved by any SAE decoder
+direction, by any PCA direction, and by any neuron axis, sorted. (d) Raising
+$\lambda$ makes codes sparser but reconstructions worse. Notice in (c) that
+the SAE finds 43 of the 48 features almost exactly (cosine above 0.9), while
+neither neurons nor principal components come close.}
+\label{fig:ch08-sae}
+\end{figure}
+
+\subsection{Does it work?}
+
+We can test an SAE where we know the right answer. Figure~\ref{fig:ch08-sae}
+uses synthetic activations: 48 ground-truth feature directions placed at
+random in $d=16$ dimensions, each active independently with probability
+$0.04$, so an average input is the sum of about two features. Every
+coordinate of $\vect{x}$ (every ``neuron'') responds to many features at
+once, as panel (a) shows: the data are in superposition by construction. We
+then trained an SAE with $m=64$ latents and $\lambda=0.8$.
+
+It works remarkably well. Panel (b) shows a typical latent: it fires for
+exactly one ground-truth feature and ignores the other 47. Panel (c)
+compares how well each true feature is matched by the best SAE direction,
+the best principal component and the best neuron: the SAE matches 43 of 48
+with cosine above $0.9$, while the other two bases manage a median of about
+$0.55$. Panel (d) shows the price, set by $\lambda$: a sparser code
+reconstructs worse. At $\lambda=0.8$ the SAE uses about three latents per
+input, a bit more than the true two, and leaves roughly $30\%$ of the
+variance unexplained, much of it the shrinkage we just derived.
+
+The whole training loop fits in a few lines. This version drops the decoder
+bias, since the synthetic data need none, and uses plain gradient descent:
+
+\chviiiboxguard[10]
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+n, d, m, lam, lr = 48, 16, 64, 0.8, 0.05
+norm = lambda A, ax: A / np.linalg.norm(A, axis=ax,
+                                        keepdims=True)
+F = norm(rng.normal(size=(n, d)), 1)  # true features
+Wd = norm(rng.normal(size=(d, m)), 0) # decoder columns
+We, be = Wd.T.copy(), np.zeros(m)     # encoder
+for step in range(20000):
+    a = (rng.random((256, n)) < 0.04) \
+        * rng.uniform(0.5, 1.5, (256, n))
+    x = a @ F                         # activations
+    f = np.maximum(x @ We.T + be, 0)  # sparse codes
+    err = f @ Wd.T - x                # x_hat - x
+    gx = 2 * err / len(x)             # dL/dx_hat
+    gf = (gx @ Wd + lam / len(x)) * (f > 0)
+    Wd -= lr * gx.T @ f
+    We -= lr * gf.T @ x
+    be -= lr * gf.sum(0)
+    Wd = norm(Wd, 0)                  # unit columns
+best = (F @ Wd).max(axis=1)  # best cosine per feature
+print((best > 0.9).sum(), "of", n, "features found")
+\end{lstlisting}
+
+It prints \texttt{44 of 48 features found} (Figure~\ref{fig:ch08-sae} came
+from a separate, Adam-trained run, which found 43). The line computing \texttt{gf}
+is the chain rule through the ReLU: the gradient of the reconstruction term
+plus the L1 term's constant slope $\lambda$, passed back only where the
+latent is active.
+
+\chviiiboxguard
+\begin{history}{Sparse coding, from visual cortex to language models (1996--2024)}
+The idea is older than deep learning. In 1996, Bruno Olshausen and David
+Field published a short paper in \emph{Nature} asking what you get if you
+look for a dictionary of image patches such that every patch of a natural
+image is a combination of only a few dictionary elements. Their algorithm,
+trained on photographs, produced small oriented, localised edge detectors,
+strikingly like the receptive fields of neurons in the primary visual
+cortex. Sparse coding became a staple of signal processing and neuroscience.
+Two decades later, interpretability researchers reached for it to undo
+superposition. In 2023 a team at Anthropic (Trenton Bricken and colleagues,
+``Towards Monosemanticity'') and independently Hoagy Cunningham and
+colleagues trained sparse autoencoders on small language models and found
+latents far more interpretable than the neurons: latents for Arabic script,
+for DNA sequences, for base64-encoded text. In 2024 ``Scaling
+Monosemanticity'' (Adly Templeton and colleagues) scaled the method to
+Claude~3 Sonnet, with millions of latents, among them the Golden Gate
+Bridge feature of this chapter's opening.
+\end{history}
+
+\subsection{What SAEs found in real models}
+
+On real language models, SAEs turn the mess of polysemantic neurons into
+long lists of latents, many of which a person (or another language model)
+can label after reading the texts that activate them most. In Claude~3
+Sonnet, Anthropic's team reported latents for specific people and places,
+for bugs in computer code, and for safety-relevant concepts such as
+deception and sycophantic praise. Many were \emph{multilingual}, responding
+to the same concept in different languages, a hint that the model reuses
+one internal representation rather than keeping a copy per language.
+
+Labels are cheap; the stronger test is causal. Add a multiple of a latent's
+decoder direction to the residual stream while the model runs, and see
+whether its behaviour changes the way the label predicts. This
+\emph{feature steering} is what produced the bridge-obsessed Claude, and
+it works in less frivolous directions too: amplifying or suppressing latents
+changes what a model writes in the predicted way often enough that steering
+has become a research tool in its own right.
+
+\chviiiboxguard
+\begin{inpractice}
+Practical notes on sparse autoencoders, as they are used today:
+\begin{itemize}
+\item \emph{Judge them by the model's loss, not just reconstruction error.}
+Splice the reconstruction $\hat{\vect{x}}$ back into the model in place of
+$\vect{x}$ and measure how much the next-token loss rises. The variance an
+SAE fails to explain (sometimes called its ``dark matter'') can matter.
+\item \emph{Expect dead latents and shrinkage.} Some latents never fire;
+variants of the method resample them during training. To avoid L1
+shrinkage, some SAEs replace the penalty with a TopK rule (keep the $k$
+largest pre-activations, zero the rest), used by OpenAI researchers in 2024,
+or with a learned threshold per latent.
+\item \emph{Features split.} Train a bigger SAE and one latent often divides
+into several finer ones (``bird'' into kinds of birds). There may be no
+single true dictionary, only views at different resolutions.
+\item \emph{Use the open tools.} Libraries such as TransformerLens make
+caching activations, ablating heads and patching easy, and Google DeepMind's
+Gemma Scope (2024) released open SAEs for every layer of its smaller Gemma~2
+models.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Probes, patching and the search for causes}\label{sec:ch08-causal}
+
+Why care? A direction that looks meaningful might be a coincidence, and a
+piece of information that is \emph{present} in the activations might never
+be \emph{used}. The last tools in this chapter separate those cases.
+
+\subsection{Probes}
+
+The simplest way to ask ``does the model know $Y$ at layer $\ell$?'' is to
+train a small classifier to predict $Y$ from the activations there. Such a
+classifier is called a \emph{probe}; Guillaume Alain and Yoshua Bengio
+proposed linear ones in 2016. A linear probe is just the softmax regression
+of \seevol{4}{Chapter 4}, trained on (activation, label) pairs collected from
+a frozen model. If it succeeds on held-out examples, the information is
+present, in linearly readable form.
+
+Figure~\ref{fig:ch08-probe} probes our toy model's residual stream for three
+facts about each position: its own token, the token before it, and, in the
+second copy of a repeated sequence, the token that comes next. The current
+token is readable everywhere, of course. The previous token is unreadable
+straight after the embedding (chance, $1/24$) and almost perfectly readable
+after layer 1, because head 1.1 has written it there. The next token becomes
+readable only after layer 2, once the induction heads have copied it in. The
+probes have recovered the flow of information that the circuit analysis
+predicted, layer by layer.
+
+\begin{figure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_probe.pdf}
+\caption{Linear probes on the toy model's residual stream, at three depths,
+for repeated random sequences. Each probe is a softmax regression trained on
+1200 sequences and tested on 500 others. Notice that each fact becomes
+readable exactly after the layer that writes it: the previous token after
+layer 1 (head 1.1), the upcoming token after layer 2 (the induction heads).}
+\label{fig:ch08-probe}
+\end{figure}
+
+Probes made one of the most vivid findings in the field. Kenneth Li and
+colleagues (2023) trained a GPT-style model only on lists of legal moves in
+the board game Othello, never showing it a board. Could a probe read the
+board state off its activations? Nonlinear probes could. Shortly afterwards,
+Neel Nanda, with Andrew Lee and Martin Wattenberg, found that a linear
+probe works too, once you ask the right question: not ``is this square black
+or white?'' but ``is this square \emph{mine} or \emph{theirs}?'' from the
+point of view of the player about to move. And when the researchers edited
+the activations along the probe directions, flipping a square, the model's
+predicted legal moves changed to match the edited board. A model trained only
+to predict the next move had built an internal picture of the world it was
+predicting.
+
+\chviiiboxguard
+\begin{whybox}{If a probe can read a fact from the activations, doesn't that mean the model uses it?}
+No, for two separate reasons. First, the probe may be doing the work. A
+flexible enough probe can learn a task from almost any rich input. John
+Hewitt and Percy Liang (2019) made this precise with \emph{control tasks}:
+assign each word type a random label, a task that has nothing to do with
+language and can only be solved by memorising word identities, and see how
+well the same probe does. A probe that scores $97\%$ on part-of-speech tags
+but $95\%$ on random labels per word tells you little. The difference
+between the two, which they called \emph{selectivity}, is what reflects the
+representation. Keeping probes linear and small helps, which is one reason
+the Othello result needed the linear follow-up.
+
+Second, even information that is genuinely present may be ignored
+downstream. The stream after layer 2 of our toy model still contains the
+previous token at $89\%$ probe accuracy, but nothing reads it there: no
+later component exists. Presence is correlation. To show that a model
+\emph{uses} a representation you must intervene on it and watch the output
+change, as the Othello researchers did.
+\end{whybox}
+
+\subsection{Interventions: ablation and activation patching}
+
+We have already used the bluntest intervention: \emph{ablation}, setting a
+component's output to zero (Figure~\ref{fig:ch08-ablation}). Zero is a crude
+choice, because it may push the stream somewhere it never goes in normal
+operation; a common refinement replaces the output with its average over a
+reference dataset. A sharper tool compares two inputs that differ in one
+detail.
+
+\chviiiboxguard
+\begin{definition}{Activation patching}{ch08-patch}
+Choose a \emph{clean} input, on which the model behaves in the way you want
+to explain, and a \emph{corrupted} input that differs in one detail and
+changes the behaviour, along with a metric such as the logit difference
+between two answers. Run the model on the corrupted input, but at one chosen
+component and position replace the activation with the value it had on the
+clean run. The fraction of the clean behaviour that this single patch
+restores measures how much that component, at that position, carries the
+information responsible for the difference.
+\end{definition}
+
+Kevin Meng and colleagues (2022) used a version of this, which they called
+\emph{causal tracing}, to locate facts in GPT models. The clean input was a
+prompt like ``The Space Needle is in downtown'', which the model completes
+with ``Seattle''; the corrupted input added noise to the embedding of the
+subject's tokens. Restoring clean activations one site at a time showed that
+the decisive information flowed through feed-forward layers in the middle of
+the network, at the last token of the subject's name. That matches the
+picture of feed-forward layers as key--value memories from
+\seevol{7}{Chapter 7}, and it is how the fact-editing work mentioned there
+knew which layer to edit.
+
+Patching can also uncover whole circuits in real models. Kevin Wang and
+colleagues (2022) studied how GPT-2 small completes sentences like ``When
+Mary and John went to the store, John gave a drink to'', where the answer
+is the name that does \emph{not} repeat. By patching between prompts with
+the names swapped, they traced the behaviour to a circuit of a couple of
+dozen attention heads with distinct jobs: heads that notice the repeated
+name, heads that suppress attention to it, and heads that copy the remaining
+name to the output. The induction heads of this chapter reappear inside it,
+helping to detect the duplicate.
+
+\chviiiboxguard
+\begin{pitfall}
+\emph{Reading attention patterns as explanations.} Attention maps are
+tempting because they are pictures of ``what the model looked at''. But a
+head can attend to a token and write nothing that matters (its OV circuit may
+send it nowhere useful), several heads can redundantly do the same job, and
+the same function can be implemented with quite different patterns. Sarthak
+Jain and Byron Wallace argued in 2019, in a paper titled ``Attention is not
+Explanation'', that attention weights often fail to identify the inputs
+responsible for a prediction; a reply the same year, ``Attention is not not
+Explanation'', showed it depends on what you mean. The fix is the habit of
+this chapter: treat an attention pattern as a hypothesis, then test it with
+the weights (QK and OV circuits) and with interventions (ablation,
+patching).
+\end{pitfall}
+
+\subsection{How far has this got?}
+
+It is worth being honest about the scoreboard. The toy model of this chapter
+is understood almost completely, and so are a handful of circuits in small
+real models. Large models are understood in patches. SAEs find enormous
+numbers of interpretable features, but they also leave behaviour
+unexplained, and nobody yet knows how much of a large model's computation
+can be written down as clean features and circuits at all. More recent work
+replaces the model's feed-forward layers with sparse, interpretable stand-ins
+and traces how features feed into one another on a given prompt. In 2025
+Anthropic researchers used such ``attribution graphs'' to follow, for
+example, a model answering a question about the capital of the state
+containing Dallas by internally passing through a representation of Texas.
+Whether these methods will scale to a full account of a frontier model is
+open.
+
+The stakes are not only scientific. If we could read a model's internal
+features reliably, we could check whether it represents a goal it does not
+state, notice a feature for deception switching on, or confirm that a
+dangerous capability is absent rather than merely unelicited. Those uses,
+and their limits, return in \seevol{11}{Chapter 8}.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch08-summary}
+
+A Transformer writes everything into one shared channel, the residual
+stream, by addition, and every component reads it through a narrow linear
+window. That makes the network decomposable: the logits split into
+contributions, heads can be studied one at a time, and in attention-only
+models each head factors into a QK circuit that chooses where to look and an
+OV circuit that chooses what to write. Reading those circuits off the weights
+of a small model revealed its algorithms: a direct path that is a bigram
+table and a two-head induction circuit that copies from context, built by
+composition and acquired in a sudden phase change. Beyond attention, features
+live in superposition, as nearly orthogonal directions that outnumber the
+dimensions, because sparsity makes interference cheap. Sparse autoencoders
+undo the superposition by finding a large dictionary of directions with
+sparse codes. And because presence is not use, every story must end with an
+intervention: ablation, patching, steering.
+
+\begin{recap}
+\begin{itemize}
+\item You can write the residual stream as a sum of component outputs,
+explain why reading is a projection, and prove that the heads of a layer
+contribute additively.
+\item You can compute a direct logit attribution, explain how to handle the
+final layer norm, and say why direct attribution misses indirect effects.
+\item You can define the QK and OV circuits of a head, write the logits of a
+one-layer attention-only model as a sum of paths, and explain why its direct
+path learns bigram statistics.
+\item You can describe the induction circuit, explain why it needs
+K-composition across two layers, and design experiments (attention, weights,
+ablation) that test for it.
+\item You can explain polysemantic neurons through superposition, show that
+random directions in $\R^d$ have cosines of order $1/\sqrt{d}$, and say why
+the residual stream has no privileged basis.
+\item You can derive when two features should share one dimension in the toy
+model, and explain why sparsity makes superposition pay.
+\item You can define a sparse autoencoder, explain the roles of the ReLU, the
+L1 penalty and the unit-norm decoder, and derive the shrinkage it causes.
+\item You can explain what a probe can and cannot show, use control tasks,
+and describe ablation and activation patching as causal tests.
+\end{itemize}
+\end{recap}
+
+This chapter closes Volume~8. We have followed a language model from raw
+text to tokens, through pretraining at scale, to the text it generates and,
+finally, to the circuits inside it. What we have built, though, is a
+\emph{base model}: a superb predictor of documents, with no particular wish
+to be helpful. Turning it into an assistant takes two more ingredients.
+Volume~9 supplies the first, reinforcement learning, the mathematics of
+learning from rewards rather than from examples. Volume~11 combines it with
+everything in this volume to show how a base model becomes the helpful,
+honest, reasoning assistant you talk to, and returns to interpretability
+as one of the tools for checking that it is what it seems.
+
+\exercisesection
+\begin{exlist}
+\item\label{ex:ch08-words} \easy A friend reads that researchers ``found the
+neuron for the Golden Gate Bridge'' and asks why they don't just do that for
+every concept. In a few paragraphs, explain (a) what a polysemantic neuron
+is, (b) how superposition explains polysemanticity and why sparsity makes
+superposition worthwhile, (c) what a sparse autoencoder does instead of
+looking at neurons, and (d) why the headline's wording is slightly wrong.
+
+\item\label{ex:ch08-dla-ln} \medium A model with $d=3$ has, at the final
+position, three stream contributions: embedding $\vect{e}=(2,\,0,\,1)$, head~A
+$\vect{a}=(0,\,3,\,0)$ and head~B $\vect{b}=(0,\,0,\,-1)$. Its final layer norm
+(no learned scale or shift) maps $\vect{x}$ to $(\vect{x}-\mu\vect{1})/\sigma$,
+where $\mu$ is the mean of $\vect{x}$'s coordinates and $\sigma$ their standard
+deviation (dividing by $3$). The two candidate tokens have unembedding columns
+$\vect{u}_1=(1,\,1,\,0)$ and $\vect{u}_2=(0,\,0,\,1)$. (a) Compute the logit
+difference $z_1-z_2$ for the full model. (b) Freeze $\sigma$ at its value on
+this input and split $z_1-z_2$ into the contributions of $\vect{e}$, $\vect{a}$
+and $\vect{b}$; check that they sum to (a). (c) Suppose head~A's output is
+ablated. Compute the true new logit difference, with $\sigma$ recomputed, and
+compare it with the prediction ``old total minus A's frozen contribution''.
+Why do they differ?
+
+\item\label{ex:ch08-rotate} \medium Consider an attention-only Transformer
+without layer norm. Its parameters are $\mat{E}$, the positions
+$\vect{p}_t$, the unembedding $\mat{W}_U$ and, for every head, the four
+matrices $\mat{W}^Q_h$, $\mat{W}^K_h$, $\mat{W}^V_h$ and $\mat{W}^O_h$. Let $\mat{R}$ be
+any $d\times d$ orthogonal matrix. (a) Define rotated parameters as in the
+whybox of Section~\ref{sec:ch08-superposition} and prove, by induction on the
+layer, that every stream vector of the new network equals $\mat{R}\T$ times
+the corresponding stream vector of the old one, and that the logits are
+unchanged. (b) Show that the QK and OV circuits measured in tokens,
+$\mat{E}\mat{W}^{QK}_h\mat{E}\T$ and $\mat{E}\mat{W}^{OV}_h\mat{W}_U$, are unchanged.
+(c) Explain why (b) makes these circuits better objects of study than the
+individual matrices $\mat{W}^Q_h$ or $\mat{W}^O_h$.
+
+\item\label{ex:ch08-qkov} \easy A one-layer, one-head attention-only model has
+vocabulary $\{\texttt{a},\texttt{b},\texttt{c}\}$, $d=3$, one-hot embeddings
+($\mat{E}=\mat{I}$), no positions, $\mat{W}_U=\mat{I}$, $d_k=1$ for the scaling
+(so scores are not divided by anything), and
+\[
+  \mat{W}^{QK}=\begin{bmatrix}0&2&0\\0&0&0\\0&0&0\end{bmatrix},\qquad
+  \mat{W}^{OV}=\begin{bmatrix}0&0&0\\0&0&3\\0&0&0\end{bmatrix}.
+\]
+(a) In words, what does the QK circuit make the head do, and what does the
+OV circuit make it write? (b) For the input \texttt{b c a}, compute the
+attention weights from the last position (which may attend to all three
+positions, including itself) and the logits at the last position.
+(c) What skip-trigram has the head learned?
+
+\item\label{ex:ch08-build} \hard Build an induction circuit by hand. Use a
+vocabulary of $V$ tokens and contexts of length $T$, and a stream of
+dimension $d=2V+T$ split into three blocks: a token block (coordinates
+$1..V$), a previous-token block ($V+1..2V$) and a position block. Embed
+token $a$ at position $t$ as
+\[
+  \vect{x}^{(0)}_t = (\vect{e}_a;\ \vect{0};\ \vect{e}_t)\in\R^{2V+T},
+\]
+one-hot in the first and third blocks (we write $(\vect{u};\vect{v};\vect{w})$
+for stacking blocks into one column). Absorb the $1/\sqrt{d_k}$ of the
+attention scores into the scale constants below. (a) Give $\mat{W}^{QK}$ and
+$\mat{W}^{OV}$ for a layer-1 head that attends from position $t$ to $t-1$
+with score $\beta$ (and $0$ elsewhere) and copies the token block of the
+attended position into the previous-token block. What does the head do at
+position $1$, which has no predecessor? (b) Assuming the layer-1 attention is
+exactly one-hot on $t-1$, write the stream $\vect{x}^{(1)}_t$. (c) Give
+$\mat{W}^{QK}$ and $\mat{W}^{OV}$ for a layer-2 head whose query reads the token
+block, whose key reads the previous-token block, and which copies the token
+block of the attended position to the logits through
+$\mat{W}_U$ (take $\mat{W}_U$ to read the first block as one-hot logits).
+(d) Models usually begin every sequence with a special
+beginning-of-sequence token, \textsc{bos} (one of the $V$ tokens). For the
+sequence \textsc{bos}$\,A\,B\,C\,A$ with $A,B,C$ distinct, compute the
+layer-2 attention scores from position 5 and the attention weights as
+$\gamma\to\infty$, where $\gamma$ is the layer-2 score scale. Which token is
+predicted, and how large must the OV scale be to beat the direct path?
+(e) What would have gone wrong in (d) without the \textsc{bos} token? And
+what happens if $A$ appeared twice before, followed by different tokens?
+
+\item\label{ex:ch08-importance} \medium Redo
+Example~\ref{ex:ch08-twofeat} when feature 2 matters less: $I_1=1$,
+$I_2=r$ with $0<r\le1$. (a) Explain why the dedicated strategy should keep
+feature 1. (b) Show that superposition beats dedication exactly when
+$p<4r/(2+5r)$. (c) Check $r=1$ and interpret the limit $r\to0$.
+
+\item\label{ex:ch08-shrink} \medium (a) An SAE has one active latent with
+unit decoder direction $\vect{d}$, and the input is $\vect{x}=s\,\vect{d}$ with
+$s>0$. Show that the loss-minimising activation is $f=\max(0,\,s-\lambda/2)$.
+(b) Use (a) to explain the height of the bar in Figure~\ref{fig:ch08-sae}(b).
+(c) Show that inputs with $s<\lambda/2$ are not reported at all. Why does this
+make L1-trained SAEs miss weak features, and how does a TopK SAE avoid the
+problem?
+
+\item\label{ex:ch08-code} \medium Modify the listing of
+Section~\ref{sec:ch08-sae} to train SAEs with $\lambda\in\{0.2,\,0.8,\,3\}$,
+and for each report (i) the average number of active latents per input,
+measured on a fresh batch of 5000 inputs, and (ii) the number of true
+features found with cosine above $0.9$. Explain the pattern you see in terms
+of the trade-off in Figure~\ref{fig:ch08-sae}(d).
+
+\item\label{ex:ch08-probe} \medium A researcher trains a linear probe on
+layer~1 of a language model to predict each word's part of speech and reports
+$96\%$ accuracy, concluding that ``layer 1 computes syntax''. (a) Explain why
+high accuracy at such an early layer might reflect nothing more than word
+identity. (b) Describe a control task that would test this, and what result
+would support the researcher's claim. (c) Describe an intervention that
+could show whether the model \emph{uses} the probe's direction to predict
+the next word.
+\end{exlist}

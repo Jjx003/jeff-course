@@ -67,22 +67,21 @@ ax0.text(1.5, -0.48, "each step: left or right, prob. $\\frac{1}{2}$, reward 0",
 ax = fig.add_axes([0.09, 0.11, 0.88, 0.58])
 x = np.arange(1, N + 1)
 ax.plot(x, TRUE, color=lm.INK, lw=1.2, ls=(0, (4, 2)), zorder=1)
-ax.text(5.08, TRUE[-1] + 0.005, "true $v_\\pi$", fontsize=7.5, color=lm.INK,
-        va="center")
 cols = {0: lm.GRAY, 1: lm.GOLD, 10: lm.CORAL, 100: ACC}
-offs = {0: (0.04, 0.5), 1: (0.0, 0.0), 10: (0.0, 0.0), 100: (0.0, 0.0)}
 for k, v in snaps.items():
     ax.plot(x, v, color=cols[k], lw=1.5, marker="o", ms=3.3, zorder=2)
-ax.text(1.05, 0.535, "0 episodes", fontsize=7.5, color=lm.GRAY)
-ax.text(1.05, snaps[1][0] - 0.07, "after 1", fontsize=7.5, color=lm.GOLD)
-ax.text(3.95, snaps[10][3] - 0.12, "after 10", fontsize=7.5, color=lm.CORAL)
-ax.text(1.35, snaps[100][0] + 0.06, "after 100", fontsize=7.5, color=ACC)
+ends = {0: ("start: all 0.5", -0.035), 1: ("after 1 episode", 0.02),
+        10: ("after 10", 0.0), 100: ("after 100", 0.012)}
+for k, (lab, dy) in ends.items():
+    ax.text(5.1, snaps[k][-1] + dy, lab, fontsize=7.3, color=cols[k], va="center")
+lm.annotate(ax, "true $v_\\pi(s)$\n(dashed)", (1.55, TRUE[0] + 0.55 * (TRUE[1] - TRUE[0])),
+            (1.05, 0.72), color=lm.INK)
 ax.set_xticks(x)
 ax.set_xticklabels(list(LAB))
 ax.set_xlabel("state")
 ax.set_ylabel("estimated value $V(s)$")
 ax.set_ylim(0, 0.95)
-ax.set_xlim(0.8, 5.6)
+ax.set_xlim(0.8, 5.9)
 lm.save(fig, __file__, "ch04_rw_values")
 
 # ------------------------------------------------------------- figure 2
@@ -107,12 +106,18 @@ for s, c in curves.items():
 fig, ax = lm.figure("text", aspect=0.55)
 tdc = [ACC, "#3F9C83", "#8CC7B5"]
 mcc = [lm.CORAL, "#EE8A6C", "#F4B9A6"]
+ends = []
 for i, (m, a) in enumerate(settings):
     col = tdc[i] if m == "TD" else mcc[i - 3]
     ax.plot(np.arange(EPS + 1), curves[(m, a)], color=col, lw=1.5)
     yv = curves[(m, a)][EPS]
-    ax.text(EPS + 1.5, yv, f"{m} $\\alpha={a}$", fontsize=7, color=col,
-            va="center")
+    ends.append([yv, f"{m} $\\alpha={a}$", col])
+ends.sort()
+ys = [e[0] for e in ends]
+for i in range(1, len(ys)):
+    ys[i] = max(ys[i], ys[i - 1] + 0.0125)
+for (yv, lab, col), yl in zip(ends, ys):
+    ax.text(EPS + 1.5, yl, lab, fontsize=7, color=col, va="center")
 # de-collide end labels
 ax.set_xlim(0, 100)
 ax.set_ylim(0, 0.25)

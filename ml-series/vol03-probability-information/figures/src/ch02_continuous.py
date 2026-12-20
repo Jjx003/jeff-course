@@ -105,38 +105,45 @@ def square_panel(ax):
 
 def fig_cov1d():
     """Uniform X on (0,1) pushed through y = x^2."""
-    fig = plt.figure(figsize=(lm.WIDTHS["text"], 3.1))
-    gs = fig.add_gridspec(2, 2, width_ratios=[1.25, 3.2], height_ratios=[3.2, 1],
-                          wspace=0.06, hspace=0.08)
+    fig = plt.figure(figsize=(lm.WIDTHS["text"], 3.2))
+    gs = fig.add_gridspec(2, 2, width_ratios=[1.25, 3.2], height_ratios=[3.2, 0.8],
+                          wspace=0.16, hspace=0.16)
     axm = fig.add_subplot(gs[0, 1])
     axl = fig.add_subplot(gs[0, 0], sharey=axm)
     axb = fig.add_subplot(gs[1, 1], sharex=axm)
     edges = np.linspace(0, 1, 11)
     cols = [A if i % 2 == 0 else lm.GOLD for i in range(10)]
     xs = np.linspace(0, 1, 300)
-    # main: curve and bands
+    # main: the curve, with three strips traced through it
     for i in [0, 4, 8]:
         a, b = edges[i], edges[i + 1]
         poly = np.array([[a, 0], [b, 0], [b, b**2], [0, b**2], [0, a**2], [a, a**2]])
         axm.add_patch(Polygon(poly, closed=True, fc=cols[i], alpha=0.30, lw=0))
     axm.plot(xs, xs**2, color=lm.INK, lw=1.6)
-    axm.text(0.66, 0.30, "$y=x^2$", fontsize=9)
+    axm.text(0.66, 0.30, "$y=x^2$", fontsize=9, ha="left")
     axm.set_xlim(0, 1); axm.set_ylim(0, 1)
-    axm.tick_params(labelbottom=False, labelleft=False)
-    axm.text(0.03, 0.725, r"$x\in[0.8,0.9]\ \to\ y\in[0.64,0.81]$, width 0.17",
+    axm.set_yticks([0, 0.25, 0.5, 0.75, 1])
+    axm.set_yticklabels(["0", "", "0.5", "", "1"])
+    axm.tick_params(labelbottom=False, labelleft=True, labelsize=7.5)
+    axm.text(0.02, 0.86, "$[0.8,0.9]\\to[0.64,0.81]$: width 0.17,\nstretched, so the density is thin",
+             fontsize=7.4, va="bottom", color="#333333")
+    axm.text(0.02, 0.335, "$[0.4,0.5]\\to[0.16,0.25]$:\nwidth 0.09",
              fontsize=7.4, va="center", color="#333333")
-    axm.text(0.03, 0.205, r"$[0.4,0.5]\to[0.16,0.25]$, width 0.09",
-             fontsize=7.4, va="center", color="#333333")
-    lm.annotate(axm, "$[0,0.1]\\to[0,0.01]$, width 0.01:\nsame probability,\nsqueezed thin, so dense",
-                xy=(0.03, 0.008), xytext=(0.08, 0.34), color=lm.CORAL)
-    # bottom: p_X
+    axm.annotate("", xy=(0.26, 0.24), xytext=(0.26, 0.305),
+                 arrowprops=dict(arrowstyle="-|>", color="#555555", lw=0.6))
+    axm.annotate("$[0,0.1]\\to[0,0.01]$: width 0.01,\nsqueezed, so the density is tall",
+                 xy=(0.015, 0.01), xytext=(0.02, 0.47), color=lm.CORAL, fontsize=7.4,
+                 arrowprops=dict(arrowstyle="-|>", color=lm.CORAL, lw=0.8, shrinkA=2, shrinkB=3,
+                                 connectionstyle="arc3,rad=0.15"))
+    # bottom: p_X, ten equal strips
     for i in range(10):
         axb.fill_between([edges[i], edges[i + 1]], 0, 1, color=cols[i], alpha=0.85, lw=0)
-    axb.set_ylim(0, 1.5); axb.set_yticks([1]); axb.set_xticks([0, 0.5, 1])
+    axb.set_ylim(0, 1.3); axb.set_yticks([]); axb.set_xticks([0, 0.5, 1])
+    axb.spines["left"].set_visible(False)
     axb.set_xlabel("$x$", labelpad=1)
     axb.text(1.02, 0.5, "$p_X(x)=1$", fontsize=8.5, ha="left", va="center")
     axb.invert_yaxis()
-    # left: p_Y (rotated)
+    # left: p_Y, drawn sideways, with the same ten strips
     ys = np.linspace(0.0025, 1, 400)
     for i in range(10):
         a, b = edges[i] ** 2, edges[i + 1] ** 2
@@ -144,9 +151,9 @@ def fig_cov1d():
         axl.fill_betweenx(yy, 0, 1 / (2 * np.sqrt(yy)), color=cols[i], alpha=0.85, lw=0)
     axl.plot(1 / (2 * np.sqrt(ys)), ys, color=lm.INK, lw=0.8)
     axl.set_xlim(0, 5); axl.invert_xaxis()
-    axl.set_xticks([2, 4])
+    axl.set_xticks([1, 3, 5])
+    axl.set_xlabel("density of $Y$", labelpad=1, fontsize=8)
     axl.set_ylabel("$y$", labelpad=1)
-    axl.set_yticks([0, 0.5, 1])
     axl.text(4.9, 0.86, r"$p_Y(y)=\dfrac{1}{2\sqrt{y}}$", fontsize=8.5, ha="left", va="center")
     axl.spines["left"].set_visible(False); axl.spines["right"].set_visible(True)
     axl.yaxis.tick_right(); axl.yaxis.set_label_position("left")

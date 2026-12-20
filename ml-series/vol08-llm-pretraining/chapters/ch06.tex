@@ -1,0 +1,1487 @@
+% ============================================================
+% Volume 8, Chapter 6 — Generating Text: Decoding and Inference
+% Figures: figures/src/ch06_*.py (matplotlib); the toy model all of them
+% decode from is figures/src/ch06_toylm.py (Newton's Opticks, KN trigram +
+% copy cache).
+%   ch06_samples.py      one prompt, five decoders (opening figure)
+%   ch06_invcdf.py       margin: sampling by cutting the unit interval
+%   ch06_degeneration.py human vs beam token probabilities; repetition trap
+%   ch06_typical.py      most probable vs typical coin-flip sequences
+%   ch06_temperature.py  temperature on a real next-word distribution
+%   ch06_truncation.py   top-k vs top-p on two real contexts
+%   ch06_kvcost.py       KV cache: FLOPs saved, memory spent
+%   ch06_roofline.py     memory-bound decoding; latency vs throughput
+%   ch06_speculative.py  speculative sampling example; speedup curves
+% TikZ inline: the decoding loop; the KV cache; prefill and decode;
+% speculative decoding timeline.
+% ============================================================
+\chapter{Generating Text: Decoding and Inference}\label{ch:06}
+
+\begin{bridge}
+We now have a model that, handed any run of tokens, returns a probability
+for every possible next token: trained on a filtered internet
+(Chapter~\ref{ch:02}), sized by scaling laws (Chapter~\ref{ch:03}), kept
+stable by the craft of Chapter~\ref{ch:04}, and able to learn from its own
+prompt (Chapter~\ref{ch:05}). But a probability distribution is not a
+sentence. This chapter is about the last step between the two: how a token
+is \emph{chosen}, why the obvious choices produce dreadful text, and how to
+make the choosing fast enough to serve millions of people at once.
+\end{bridge}
+
+Ask a chatbot for a bedtime story, then press ``regenerate''. You get a
+different story. Press it again and you get a third. Nothing about the model
+changed between the three presses: the same weights read the same prompt and
+computed exactly the same probabilities for the first token. What changed is
+a separate, much smaller piece of machinery that sits after the model and
+decides what to do with those probabilities. It is called the
+\emph{decoder}, or the \emph{decoding strategy}, and it matters far more
+than its size suggests.
+
+Figure~\ref{fig:ch06-samples} shows how much. Throughout this chapter we
+will work with a small but real language model: a word-level model trained
+on Isaac Newton's \emph{Opticks}, the same book whose prose the models of
+\seevol{7}{Chapters 2 and 3} learned to imitate. It is a trigram model with
+a simple ability to copy from its own context (the details are in the
+margin). It is nothing like GPT-4, but it is small enough that we can
+compute everything about it exactly, and, usefully, it fails in the same
+ways large models fail, only more vividly. All five rows of the figure come
+from this one model, continuing the same prompt. The only thing that
+differs is the rule for turning probabilities into words.
+\sidenote{The toy model: an interpolated Kneser--Ney trigram
+(\seevol{7}{Chapter 2}) plus a ``copy cache'' that raises the probability of
+words that followed the same two words earlier in the text. Trained on 90\%
+of \emph{Opticks}; the last 10\% is held out.}
+
+\begin{widefigure}[!t]
+\centering
+\includegraphics[width=\linewidth]{ch06_samples.pdf}
+\caption{One model, one prompt, five decoding rules. Each row continues
+\emph{When the light of the sun falls upon the prism} with 40 tokens from the
+Newton toy model (one sample per row, fixed random seed). Each word is
+shaded by its surprisal under the model, $-\log_2$ of the probability the
+model gave it. Notice the two extremes: the rules that always reach for the
+most probable words (top two rows) are fluent but trapped in a loop, while
+sampling from a flattened distribution (fourth row) is all surprise and no
+sense. Somewhere in between lies text that reads like text.}
+\label{fig:ch06-samples}
+\end{widefigure}
+
+Read the rows from top to bottom. The two strategies that try hardest to
+write \emph{probable} text get stuck repeating a phrase forever. Plain
+sampling is varied but wanders. Sampling ``hot'' produces word salad.
+Nucleus sampling, a method we will meet in Section~\ref{sec:ch06-sampling},
+is the most readable of the five. None of these are bugs in the model.
+They are all faithful consequences of the decoding rule, and by the end of
+the first half of the chapter you will be able to predict each one.
+
+The second half of the chapter asks a different question: not \emph{which}
+token, but \emph{how fast}. A large model must run a full forward pass for
+every single token it writes, and done naively the cost of each new token
+grows with the length of the text so far. We will derive the \emph{KV cache}
+that removes that growth, discover that the real bottleneck of generation is
+not arithmetic but memory, and end with a lovely piece of probability,
+\emph{speculative decoding}, that lets a small model write drafts for a big
+one without changing a single output probability.
+
+% ------------------------------------------------------------
+\section{From scores to words}\label{sec:ch06-loop}
+
+\subsection{The decoding loop}
+
+Recall what a language model computes (Chapter~\ref{ch:02}). Given the
+tokens so far, $x_{<t} = (x_1,\dots,x_{t-1})$, the network produces one
+real number per vocabulary entry, the \emph{logits}
+$\vect{z} = (z_1,\dots,z_V) \in \R^V$, where $V$ is the vocabulary size. A
+softmax turns them into the next-token distribution,
+\begin{equation}\label{eq:ch06-softmax}
+p_{\bm\theta}(x_t = i \given x_{<t}) = \frac{e^{z_i}}{\sum_{j=1}^{V} e^{z_j}},
+\qquad i = 1,\dots,V.
+\end{equation}
+Training made these probabilities good. Generation has to \emph{use} them.
+It does so in a loop, drawn in Figure~\ref{fig:ch06-loop}: compute the
+distribution, choose a token, append it to the text, and go round again with
+the longer text as input.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  tok/.style={draw=accent!60, fill=accent!8, rounded corners=2pt, font=\small\ttfamily,
+              minimum height=0.55cm, inner sep=3pt},
+  newtok/.style={tok, draw=lmcoral, fill=lmcoral!15},
+  lab/.style={font=\footnotesize, text=black!70, align=center}]
+  % context strip
+  \node[tok] (t1) at (0,0) {When};
+  \node[tok, right=1pt of t1] (t2) {the};
+  \node[tok, right=1pt of t2] (t3) {light};
+  \node[tok, right=1pt of t3] (t4) {\dots};
+  \node[tok, right=1pt of t4] (t5) {prism};
+  \node[newtok, right=1pt of t5] (t6) {,};
+  \node[lab, above=2pt of t3] {context $x_{<t}$};
+  % model
+  \node[lmnode, minimum width=2.4cm, minimum height=0.9cm] (m) at (2.1,-1.7)
+       {language model\\[-1pt]{\footnotesize $p_{\bm\theta}(\cdot\given x_{<t})$}};
+  % distribution bars
+  \begin{scope}[shift={(4.85,-2.3)}]
+    \foreach \h/\w [count=\i] in {0.95/{,}, 0.55/and, 0.35/the, 0.22/in, 0.12/to} {
+      \fill[accent!70] ({0.5*(\i-1)}, 0) rectangle ++(0.34, \h);
+      \node[font=\scriptsize\ttfamily, anchor=base] at ({0.5*(\i-1)+0.17}, -0.3) {\w};
+    }
+    \node[lab, anchor=west] at (2.45, 0.25) {$\cdots$};
+    \node[lab] at (1.2, 1.35) {next-token\\distribution};
+  \end{scope}
+  % decoder
+  \node[lmnode, draw=lmcoral, fill=lmcoral!10, minimum width=2.2cm, minimum height=0.9cm] (d) at (9.5,-1.7)
+       {decoding rule\\[-1pt]{\footnotesize greedy? sample?}};
+  \draw[lmarrow] (t3.south) ++(0,-0.05) -- ($(m.north)+(-0.3,0)$);
+  \draw[lmarrow] (m.east) -- (4.7,-1.7);
+  \draw[lmarrow] (7.75,-1.7) -- (d.west);
+  \draw[lmarrow, draw=lmcoral!80!black] (d.north) |- node[lab, pos=0.75, above] {append the chosen token} (t6.east);
+  \node[lab, anchor=north] at (9.5,-2.3) {stop at \texttt{<end>}\\or a length limit};
+\end{tikzpicture}
+\caption{The decoding loop. The model turns the context into a probability
+for every token in the vocabulary; a decoding rule picks one; the pick is
+appended and becomes part of the context for the next step. Every strategy
+in this chapter keeps the model box fixed and changes only the coral box.}
+\label{fig:ch06-loop}
+\end{figure}
+
+\begin{definition}{Decoding rule}{ch06-decoding}
+A \emph{decoding rule} maps the model's next-token distribution
+$p_{\bm\theta}(\cdot\given x_{<t})$ (and, if it likes, the text so far) to a
+choice of next token $x_t$. The choice may be deterministic or random.
+\emph{Autoregressive generation} applies the rule repeatedly, appending each
+choice to the context, until it produces a designated end-of-sequence token
+or reaches a length limit.
+\end{definition}
+
+The end-of-sequence token deserves a word. A chatbot does not decide to stop
+by some outside logic; it stops because the end-of-turn token, a member of
+the vocabulary like any other, was chosen. The model learned when documents
+and replies tend to end exactly as it learned everything else, from data.
+Most interfaces add a hard length limit and optional \emph{stop strings} as
+safety nets.
+
+\subsection{Sampling a token}
+
+The simplest random rule is to draw $x_t$ from the model's distribution
+itself, called \emph{pure} or \emph{ancestral} sampling. Drawing from a
+categorical distribution takes one uniform random number, by the
+inverse-CDF method of \seevol{3}{Chapter 8}. Lay the probabilities end to
+end along the interval $[0,1]$, as in the margin figure; draw
+$u \sim \mathrm{Uniform}(0,1)$; output whichever token's segment $u$ lands
+in. Token $i$'s segment has length $p_i$, and a uniform number lands in a
+segment with probability equal to its length, so token $i$ comes out with
+probability exactly $p_i$.
+\marginfig{ch06_invcdf.pdf}{Sampling the word after ``\dots the rays of''
+from the toy model. The probabilities ($0.52$, $0.11$, $0.08$, and $0.28$
+for everything else) tile $[0,1]$; $u=0.62$ falls in the segment of
+\emph{the}.}
+
+Here is a reassuring fact about pure sampling. The probability that the loop
+writes a particular text $x_1,\dots,x_T$ is the product of the probabilities
+of each of its choices, $\prod_{t} p_{\bm\theta}(x_t\given x_{<t})$. By the
+chain rule of probability (Equation~\eqref{eq:ch02-chain}) that product is
+exactly the probability the model assigns to the whole text. So pure
+sampling, one token at a time, draws whole texts from precisely the
+distribution the model learned. Every other rule in this chapter deliberately
+departs from it, and we will want good reasons each time.
+
+Here is the loop's decision step in code, with every option this chapter
+will discuss. Read it now for its shape; each line will be explained in
+Section~\ref{sec:ch06-sampling}.
+\begin{lstlisting}
+import numpy as np
+
+def choose_next(logits, rng, tau=1.0, k=None, p=None):
+    """Choose the next token id from logits."""
+    if tau == 0:                       # greedy
+        return int(np.argmax(logits))
+    z = logits / tau                   # temperature
+    probs = np.exp(z - z.max())
+    probs /= probs.sum()               # softmax
+    order = np.argsort(-probs)         # best first
+    keep = len(probs)
+    if k is not None:                  # top-k
+        keep = min(keep, k)
+    if p is not None:                  # top-p
+        cum = np.cumsum(probs[order])
+        n = int(np.searchsorted(cum, p)) + 1
+        keep = min(keep, n)
+    kept = order[:keep]
+    q = probs[kept] / probs[kept].sum()
+    return int(rng.choice(kept, p=q))
+
+rng = np.random.default_rng(0)
+logits = np.array([2.0, 1.0, 0.0, -1.0])
+draws = [choose_next(logits, rng, p=0.9)
+         for _ in range(100_000)]
+print(np.bincount(draws, minlength=4) / len(draws))
+# about [0.665 0.245 0.09  0.   ]
+\end{lstlisting}
+Subtracting \texttt{z.max()} before exponentiating changes nothing
+mathematically (it multiplies every $e^{z_i}$ by the same constant, which
+the normalisation removes) but stops large logits from overflowing.
+
+\begin{keyidea}
+The model supplies a distribution; the decoding rule turns it into a choice.
+The same model with a different decoding rule writes different text, and
+pure sampling is the only rule that reproduces the model's own distribution
+over texts.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{The most probable text, and why we don't want it}\label{sec:ch06-search}
+
+If the model gives us probabilities, the obvious thing to want is the
+\emph{most probable} continuation:
+\begin{equation}\label{eq:ch06-map}
+\hat{x}_{1:T} = \argmax_{x_{1:T}}\; \prod_{t=1}^{T} p_{\bm\theta}(x_t\given x_{<t}).
+\end{equation}
+Exact search is hopeless: with a vocabulary of $50{,}000$ tokens there are
+$50{,}000^{20} \approx 10^{94}$ continuations of length 20. So we approximate.
+\emph{Greedy decoding} takes the single most probable token at each step.
+\emph{Beam search}, which you met in \seevol{7}{Chapter 5}, keeps the $k$
+most probable partial continuations alive at every step and so finds more
+probable sequences than greedy does. For machine translation, where there is
+essentially one right answer and the model's job is to find it, beam search
+was the standard for years.
+
+For open-ended text it is a disaster. Look back at the top two rows of
+Figure~\ref{fig:ch06-samples}. Greedy decoding produces \emph{and the same
+colour, and the same colour, \dots}; beam search with four beams finds an
+even more probable loop. This is not a quirk of our little model. In 2019,
+Ari Holtzman and colleagues showed that beam search on OpenAI's GPT-2 fell
+into the same kind of repetitive loop,
+and they gave the phenomenon its name: \emph{neural text degeneration}.
+
+Figure~\ref{fig:ch06-degeneration}(a) shows the deeper problem. We took a
+passage of held-out Newton, let the model continue it with beam search, and
+compared the probability of each token the beam chose with the probability
+of each token Newton actually wrote next. The beam's tokens are mostly
+likely ones, averaging $0.58$. Newton's average $0.15$, and they are
+spiky: long runs of improbable words punctuated by the occasional
+near-certainty. \emph{Real text is not the most probable text.} A decoder
+that maximises probability is not aiming at human writing at all.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_degeneration.pdf}
+\caption{Why maximising probability goes wrong, measured on the Newton toy
+model. (a) The probability the model gave each token of a 50-token
+continuation of a held-out passage: the continuation chosen by beam search
+(top) against the one Newton wrote (bottom). Notice that Newton's choices are
+usually improbable and the beam's usually probable: human text is not the
+mode of the distribution. (b) One held-out sentence, \emph{Earth by heat
+becomes fire, and by cold returns into earth}, repeated eight times. Each
+dot is the probability of a token given everything before it. The copy
+cache makes every repetition more probable than the last (coral bars: mean
+per copy, rising from $0.06$ to $0.34$); a trigram alone (dashed) is
+indifferent. Real Transformers show the same self-reinforcement, much more
+strongly.}
+\label{fig:ch06-degeneration}
+\end{widefigure}
+
+\begin{whybox}{The model learned from human text. Why isn't its most probable text human-like?}
+Because ``most probable'' and ``typical'' are different things, and the gap
+between them grows with length. A coin shows it best.
+
+Take a coin that lands heads with probability $0.6$ and flip it 100 times.
+The single most probable sequence is 100 heads: every flip contributes the
+larger factor $0.6$, so its probability is $0.6^{100} \approx 6.5\times
+10^{-23}$. Any one particular sequence with 60 heads and 40 tails has
+probability $0.6^{60}\,0.4^{40} \approx 5.9\times 10^{-30}$, ten million
+times smaller. Yet if you flip the coin you will essentially never see 100
+heads, and you will usually see something near 60. The reason is counting.
+There is exactly one all-heads sequence, but there are
+$\binom{100}{60} \approx 1.4\times 10^{28}$ sequences with 60 heads, and
+their total probability is
+\[
+\binom{100}{60}\,0.6^{60}\,0.4^{40} \approx 0.081 .
+\]
+Figure~\ref{fig:ch06-typical} draws the tug of war: each individual
+sequence gets less likely as tails are added, but the number of sequences
+grows far faster, until about 60 heads. Between 55 and 65 heads lies $74\%$
+of the probability. These are the \emph{typical} sequences, and the most
+probable sequence is not among them.
+
+Language works the same way. A human paragraph is one of an astronomical
+number of plausible paragraphs, each individually improbable; together they
+hold nearly all the probability. The single most probable paragraph is
+special, unrepresentative and, as we saw, dull. There is an
+information-theoretic way to say it too (\seevol{3}{Chapter 7}): a word's
+information content is its surprisal, so a text made only of the words you
+expected tells you almost nothing. People write to say something, and so
+human text keeps up a steady rate of surprise.
+\end{whybox}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_typical.pdf}
+\caption{The most probable outcome is not a typical one. One hundred flips
+of a coin with $P(\text{heads})=0.6$. (a) On a log scale: the probability of
+one particular sequence with a given number of heads (coral) rises steadily,
+peaking at all heads; the number of such sequences (blue) is enormous in the
+middle; their product, the total probability of seeing that many heads
+(purple), peaks near 60. (b) The same total probability on an ordinary
+scale. The single most probable sequence, all heads, sits at the far right
+with probability $6.5\times10^{-23}$: invisible.}
+\label{fig:ch06-typical}
+\end{figure}
+
+\subsection{Loops that feed themselves}
+
+The coin explains why maximising probability gives \emph{bland} text. It
+does not explain the loops. Why would a decoder repeat itself forever,
+rather than writing something merely unadventurous?
+
+In our toy model part of the answer is simple bookkeeping. Its trigram part
+predicts from the last two words only, and greedy decoding is deterministic,
+so the next word is a fixed function of the previous two. There are finitely
+many pairs of words, so sooner or later a pair must recur (the pigeonhole
+principle), and from then on the text repeats exactly, forever.
+Exercise~\ref{ex:ch06-cycle} asks you to make this precise.
+
+Large Transformers can see thousands of tokens back, so that argument does
+not apply to them, and yet they loop too. The mechanism is more interesting,
+and Figure~\ref{fig:ch06-degeneration}(b) shows it in miniature. Real text
+does repeat itself: names, phrases and whole lines recur within a document.
+So a good language model learns to copy, raising the probability of whatever
+followed an earlier occurrence of the current context. (In Transformers this
+is the job of the \emph{induction heads} mentioned in
+Chapter~\ref{ch:05}, which Chapter~\ref{ch:08} takes apart.) Our toy has a
+crude version of the same ability, its copy cache, and the cache genuinely
+helps: it cuts the model's perplexity on held-out Newton from 114 to 93.
+
+But copying turns a single repetition into evidence for more. Each time a
+phrase repeats, the context looks more like a document in which this phrase
+repeats, so the model raises the probability of another repetition; a
+probability-maximising decoder obliges; and the loop tightens. In the figure,
+eight copies of one sentence push the probability of the next copy's words
+from $0.06$ to $0.34$ on average, and they are still climbing. Xu and
+colleagues measured the same self-reinforcement in real Transformers in
+2022, and it is much stronger there: after a handful of repetitions a model
+can become nearly certain that the loop will continue. Add \emph{exposure bias} (\seevol{7}{Chapter 3}): the model was trained
+only on human-written prefixes and has never seen a context full of its own
+degenerate output, so nothing taught it to climb out.
+
+\begin{history}{Neural text degeneration (2018--2019)}
+By 2018 neural language models were good enough that people wanted them to
+write stories, not just translations, and the translation recipe of beam
+search failed badly. Angela Fan, Mike Lewis and Yann Dauphin, training a
+model to write short stories from prompts in their 2018 paper
+\emph{Hierarchical Neural Story Generation}, sampled instead, but only from
+the $k$ most probable words at each step, an influential early use of what
+is now called \emph{top-$k$ sampling}.
+
+A year later Ari Holtzman, Jan Buys, Li Du, Maxwell Forbes and Yejin Choi
+posted \emph{The Curious Case of Neural Text Degeneration}, which became one
+of the most cited papers on generation. They documented the repetition of
+maximisation-based decoding, showed that human text has much lower
+probability under the model than beam-search text, argued that the fixed
+$k$ of top-$k$ was the wrong kind of cut, and proposed the adaptive one we
+will derive below, \emph{nucleus} (top-$p$) sampling. It remains one of the
+standard knobs of text-generation software and APIs.
+\end{history}
+
+So we will sample. But Figure~\ref{fig:ch06-samples} showed that sampling
+has its own failure: the third row wanders and the fourth is nonsense. The
+next section is about steering between the two failures.
+
+% ------------------------------------------------------------
+\section{Sampling with a steering wheel}\label{sec:ch06-sampling}
+
+\subsection{The trouble with the tail}
+
+Why does pure sampling wander? Look at the distribution after
+``\dots the rays of'' in the margin figure of the previous section.
+\emph{Light} has probability $0.52$, and the top three words together
+$0.72$. The remaining $28\%$ is spread over more than two thousand words,
+many of them individually absurd here: \emph{rays of would},
+\emph{rays of shrinking}. Each is unlikely, but together they are likely, and
+over a passage the risk compounds. If every step left even $10\%$ of the
+probability in such a tail, the chance of a 40-word passage avoiding it
+entirely would be $0.9^{40}\approx 0.015$. A single absurd word, once
+written, becomes context, and everything after it must make sense of it.
+
+The tail is also where the model is least trustworthy. Rare events are
+exactly the ones its training data said least about. The smoothing of
+$n$-gram models (\seevol{7}{Chapter 2}) deliberately spreads a little
+probability over every word, and a softmax cannot output an exact zero, so
+neural models do the same. Those small probabilities are mostly estimates of
+``rare, but not impossible'', and summed over thousands of words they add up
+to real mass. Two families of fix follow: reshape the distribution, or cut
+off its tail.
+
+\subsection{Temperature}
+
+The first fix is the one you met for a character-level RNN in
+\seevol{7}{Chapter 3}: divide the logits by a \emph{temperature} $\tau > 0$
+before the softmax.
+
+\begin{definition}{Temperature}{ch06-temperature}
+Given logits $\vect{z}\in\R^V$ and a temperature $\tau>0$, sampling at
+temperature $\tau$ draws the next token from
+\begin{equation}\label{eq:ch06-temp}
+q_\tau(i) = \frac{e^{z_i/\tau}}{\sum_{j=1}^{V} e^{z_j/\tau}},\qquad i=1,\dots,V .
+\end{equation}
+At $\tau=1$ this is the model's own distribution.
+\end{definition}
+
+The two limits tell us what the knob does. For any two tokens, the ratio of
+their probabilities is
+\[
+\frac{q_\tau(i)}{q_\tau(j)} = e^{(z_i - z_j)/\tau},
+\]
+because the denominators cancel. As $\tau \to 0$ the exponent
+$(z_i-z_j)/\tau$ goes to $+\infty$ whenever $z_i > z_j$, so the token with the
+largest logit becomes infinitely more probable than every other: all the
+probability piles onto it, and sampling becomes greedy decoding (assuming a
+unique largest logit). As $\tau\to\infty$ every exponent goes to $0$, every
+ratio goes to $1$, and the distribution becomes uniform over the whole
+vocabulary. Temperature slides between ``always the favourite'' and ``any
+word at all'', passing through the model's honest opinion at $\tau=1$.
+
+\begin{whybox}{Dividing logits is an odd thing to do. What does it mean for the probabilities themselves?}
+It raises them to a power. From Equation~\eqref{eq:ch06-softmax},
+$p_i = e^{z_i}/Z$ with $Z=\sum_j e^{z_j}$, so $z_i = \ln p_i + \ln Z$. Then
+\[
+e^{z_i/\tau} = e^{(\ln p_i + \ln Z)/\tau} = p_i^{1/\tau}\, Z^{1/\tau},
+\]
+and the factor $Z^{1/\tau}$ is the same for every token, so it cancels in
+the normalisation:
+\begin{equation}\label{eq:ch06-power}
+q_\tau(i) = \frac{p_i^{1/\tau}}{\sum_j p_j^{1/\tau}} .
+\end{equation}
+So temperature $\tau = 0.5$ squares every probability and renormalises. Every
+probability \emph{ratio} gets raised to the power $1/\tau$: after
+``\dots the rays of'', \emph{light} is $0.52/0.11 \approx 4.6$ times as
+likely as \emph{the} at $\tau=1$, and $4.6^2\approx 21$ times as likely at
+$\tau=0.5$. Big ratios get bigger, so the favourites gain at the expense of
+the tail.
+
+The name comes from physics. In statistical mechanics a system in contact
+with a heat bath at temperature $T$ occupies a state of energy $E$ with
+probability proportional to $e^{-E/k_BT}$, the Boltzmann distribution.
+Read $-z_i$ as the energy of token $i$ and this is
+Equation~\eqref{eq:ch06-temp}. A cold system settles into its lowest-energy
+state; a hot one visits every state almost equally. Your text does the same.
+\end{whybox}
+
+Let's turn the knob on numbers small enough to check by hand.
+
+\begin{example}{Temperature on four logits}{ch06-temp}
+Suppose the model gives the four candidates \emph{light}, \emph{the},
+\emph{one}, \emph{all} logits $\vect{z} = (2, 1, 0, -1)$ (pretend the rest
+of the vocabulary has negligible probability).
+
+\emph{At $\tau = 1$:} $e^{2}, e^{1}, e^{0}, e^{-1} = 7.389, 2.718, 1, 0.368$,
+summing to $11.475$, so the probabilities are $(0.644, 0.237, 0.087, 0.032)$.
+
+\emph{At $\tau = 0.5$:} the scaled logits are $(4, 2, 0, -2)$, the
+exponentials $54.60, 7.389, 1, 0.135$, summing to $63.12$, so the
+probabilities are $(0.865, 0.117, 0.016, 0.002)$. As a check against
+Equation~\eqref{eq:ch06-power}: the ratio of the first two was
+$0.644/0.237 = e^1 = 2.718$, and is now $e^2 = 7.389 = 2.718^2$.
+
+\emph{At $\tau = 2$:} the scaled logits are $(1, 0.5, 0, -0.5)$, the
+exponentials $2.718, 1.649, 1, 0.607$, summing to $5.974$, so the
+probabilities are $(0.455, 0.276, 0.167, 0.102)$.
+
+The entropies, $H = -\sum_i q_i \log_2 q_i$, are $0.66$, $1.37$ and $1.80$
+bits at $\tau = 0.5, 1, 2$: colder means more certain. The maximum possible,
+for four equally likely words, is $\log_2 4 = 2$ bits.
+\end{example}
+
+Figure~\ref{fig:ch06-temperature} does the same with the toy model's real
+distribution after ``\dots the rays of'', where there are $2{,}477$ words
+rather than four. At $\tau=0.5$, \emph{light} takes $92\%$ of the
+probability. At $\tau=2$, the $2{,}469$ words outside the top eight take
+$80\%$: almost every draw comes from the tail, which is exactly the word
+salad of Figure~\ref{fig:ch06-samples}. Panel (d) suggests that entropy
+rises steadily with temperature, and that is always true.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_temperature.pdf}
+\caption{Temperature reshapes a real distribution: the toy model's next word
+after ``\dots the rays of'' (eight most likely words, plus the total of all
+the others, hatched). (a)--(c) Cooling to $\tau=0.5$ hands nearly everything
+to \emph{light}; heating to $\tau=2$ hands $80\%$ of the probability to the
+tail of $2{,}469$ words. (d) Entropy rises with temperature, from $0$ bits
+(greedy) towards $\log_2 2{,}477 \approx 11.3$ bits (uniform), climbing
+fastest a little above $\tau=1$.}
+\label{fig:ch06-temperature}
+\end{widefigure}
+
+\begin{theorem}{Entropy increases with temperature}{ch06-entropy}
+Let $H(\tau) = -\sum_i q_\tau(i)\ln q_\tau(i)$ be the entropy of the
+distribution~\eqref{eq:ch06-temp}. Then
+\[
+\frac{dH}{d\tau} = \frac{\Var_{q_\tau}[z]}{\tau^3} \;\geq\; 0,
+\]
+where $\Var_{q_\tau}[z] = \sum_i q_\tau(i) z_i^2 - \big(\sum_i q_\tau(i) z_i\big)^2$
+is the variance of the logit of a token drawn from $q_\tau$. The derivative
+is zero only if all logits are equal.
+\end{theorem}
+
+\begin{proof}
+The algebra is cleaner in terms of $\beta = 1/\tau$ (physicists call it the
+inverse temperature), so we will find $dH/d\beta$ first and convert at the
+end. Write $Z(\beta) = \sum_j e^{\beta z_j}$, so $q_i = e^{\beta z_i}/Z$ and
+$\ln q_i = \beta z_i - \ln Z$. Then
+\[
+H = -\sum_i q_i(\beta z_i - \ln Z) = \ln Z - \beta\,\E_q[z],
+\]
+using $\sum_i q_i = 1$. We need two derivatives. First,
+\[
+\frac{d\ln Z}{d\beta} = \frac{1}{Z}\sum_j z_j e^{\beta z_j} = \E_q[z].
+\]
+Second, differentiating $\E_q[z] = \sum_i z_i e^{\beta z_i}/Z$ by the
+quotient rule,
+\[
+\frac{d\,\E_q[z]}{d\beta} = \frac{\sum_i z_i^2 e^{\beta z_i}}{Z}
+- \frac{\big(\sum_i z_i e^{\beta z_i}\big)\,\frac{dZ}{d\beta}}{Z^2}
+= \E_q[z^2] - \E_q[z]^2 = \Var_q[z].
+\]
+Now apply the product rule to $\beta\,\E_q[z]$:
+\[
+\frac{dH}{d\beta} = \E_q[z] - \E_q[z] - \beta\Var_q[z] = -\beta\Var_q[z].
+\]
+Finally, the chain rule with $d\beta/d\tau = -1/\tau^2$ gives
+\[
+\frac{dH}{d\tau} = \frac{dH}{d\beta}\,\frac{d\beta}{d\tau}
+= \big(-\beta\Var_q[z]\big)\Big(-\frac{1}{\tau^2}\Big) = \frac{\Var_q[z]}{\tau^3}.
+\]
+A variance is
+never negative, and it is zero only if every token with positive probability
+has the same logit; since $q_\tau(i)>0$ for every token, that means all
+logits are equal.
+\end{proof}
+
+A quick sanity check: with all logits equal the distribution is uniform at
+every temperature, so of course its entropy cannot change. And the formula
+explains the S-shape of Figure~\ref{fig:ch06-temperature}(d). At very low
+temperature nearly all the probability sits on one token, the variance of
+$z$ under $q_\tau$ is almost zero, and the curve is flat; at very high
+temperature the $1/\tau^3$ kills the slope; in between, the entropy climbs
+fast.
+
+\subsection{Cutting the tail: top-\texorpdfstring{$k$}{k} and top-\texorpdfstring{$p$}{p}}
+
+Temperature has a flaw as a tail-fixer. Cooling enough to suppress the
+tail also squeezes the plausible alternatives near the top, so the text
+grows timid and, at low enough temperature, starts to loop again. It would
+be better to remove the tail outright and leave the head alone. Two rules do
+that.
+
+\begin{definition}{Top-$k$ and top-$p$ (nucleus) sampling}{ch06-truncation}
+Sort the vocabulary so that $p_{(1)} \ge p_{(2)} \ge \dots \ge p_{(V)}$.
+\begin{itemize}
+\item \emph{Top-$k$ sampling} keeps the $k$ most probable tokens,
+$S = \{(1),\dots,(k)\}$.
+\item \emph{Top-$p$} or \emph{nucleus sampling} keeps the smallest set of
+most probable tokens whose total probability reaches $p$:
+$S = \{(1),\dots,(m)\}$ with $m$ the smallest integer such that
+$\sum_{r=1}^{m} p_{(r)} \ge p$.
+\end{itemize}
+In both cases the next token is drawn from the renormalised distribution
+$q(i) = p_i \big/ \sum_{j\in S} p_j$ for $i\in S$, and $q(i)=0$ otherwise.
+\end{definition}
+
+The difference is what stays fixed. Top-$k$ always keeps the same
+\emph{number} of words; top-$p$ always keeps the same \emph{amount of
+probability}. Figure~\ref{fig:ch06-truncation} shows why that matters, on
+two contexts from the toy model. After ``\dots the light of'' the model is
+confident: \emph{the} has $0.68$, and eight words hold $90\%$. After
+``\dots which is the'' it is genuinely unsure, as Newton might continue with
+\emph{reason}, \emph{first}, \emph{thickness}, \emph{same}, \emph{angle} and
+hundreds of other words; the top ten hold only $46\%$. A top-$k$ rule with
+$k=10$ keeps two junk words in the first case and throws away more than half
+the reasonable ones in the second. The nucleus with $p=0.9$ keeps 8 words in
+the first case and 287 in the second: it widens when the model is uncertain
+and narrows when it is sure.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_truncation.pdf}
+\caption{Top-$k$ against top-$p$ on two real contexts from the toy model. In
+(a) and (b) dark bars are inside the $p=0.9$ nucleus and the dashed line is
+the $k=10$ cut. (a) A confident context: the nucleus has 8 words, so $k=10$
+admits extra junk. (b) An uncertain context: the top 10 words hold only
+$46\%$ of the probability, so $k=10$ discards many good continuations,
+while the nucleus keeps 287 words. (c) Cumulative probability against rank.
+Top-$k$ cuts every curve at the same rank (squares); top-$p$ cuts every
+curve at the same height (dots), wherever that falls.}
+\label{fig:ch06-truncation}
+\end{widefigure}
+
+\begin{example}{Top-$k$ and top-$p$ on four words}{ch06-trunc}
+Take the $\tau=1$ probabilities of Example~\ref{ex:ch06-temp},
+$(0.644, 0.237, 0.087, 0.032)$, already sorted.
+
+\emph{Top-$k$ with $k=2$} keeps \emph{light} and \emph{the}, whose total is
+$0.881$, and renormalises: $(0.644, 0.237)/0.881 = (0.731, 0.269)$.
+
+\emph{Top-$p$ with $p = 0.9$} accumulates $0.644$, then $0.881$ (still short
+of $0.9$), then $0.968 \ge 0.9$, so it keeps three words and renormalises:
+$(0.644, 0.237, 0.087)/0.968 = (0.665, 0.245, 0.090)$. These are the
+frequencies printed by the code listing in Section~\ref{sec:ch06-loop}.
+
+Notice that the dropped word's probability, $0.032$, has been shared among
+the survivors in proportion to their sizes: renormalising never changes the
+ratios between the tokens that are kept.
+\end{example}
+
+Real decoders often combine a temperature with a truncation rule, and the
+combination hides a trap.
+
+\begin{pitfall}
+Temperature and truncation do not commute, and the order matters for top-$p$.
+Temperature preserves the \emph{ranking} of tokens, so the top-$k$ set is the
+same before or after it, but it changes their probabilities, so the size of
+the nucleus depends on whether you cool first. With the logits of
+Example~\ref{ex:ch06-temp}, the $p=0.9$ nucleus has three words at $\tau=1$
+but only two at $\tau=0.5$ (where the top two hold $0.982$) and all four at
+$\tau=2$. Libraries apply their knobs in a fixed order, which they document;
+when you combine knobs, read it, rather than assuming the effects simply
+add.
+\end{pitfall}
+
+Several other rules are in common use, each a different answer to ``which
+words count as the tail?''. \emph{Min-$p$} sampling keeps every token whose
+probability is at least a fixed fraction of the top token's, so it too
+adapts to the model's confidence. \emph{Repetition penalties}, introduced
+with the CTRL model of Keskar and colleagues in 2019, push down the logits
+of tokens that have already appeared, attacking the self-reinforcing loops
+of Section~\ref{sec:ch06-search} directly. The \emph{frequency} and
+\emph{presence penalties} offered by many APIs subtract from a token's logit
+an amount proportional to how often it has been used, or a fixed amount if it
+has been used at all. All are heuristics: none follows from the model's
+training objective, and each is a knob tuned by eye and by evaluation.
+
+\begin{inpractice}
+The knobs you see in a chat API map directly onto this section:
+\texttt{temperature} is $\tau$, \texttt{top\_p} is the nucleus threshold,
+some APIs also offer \texttt{top\_k}, and there are a maximum length and
+stop strings. Some rough rules of thumb:
+\begin{itemize}
+\item For code, extraction or short factual answers, where there is one right
+answer, use a low temperature (or greedy decoding).
+\item For brainstorming, fiction and dialogue, use a temperature near $1$ with
+a nucleus around $0.9$--$0.95$, or leave the provider's defaults alone; post-trained chat models
+(\seevol{11}{Chapters 2--4}) are tuned with sampling in mind.
+\item To get several diverse answers to vote over, as in the
+self-consistency method of Chapter~\ref{ch:05}, you \emph{must} sample with
+$\tau>0$: greedy decoding returns the same chain every time.
+\item ``Temperature 0'' is often not perfectly repeatable on GPUs. The sums
+inside a forward pass may be computed in a different order depending on how
+requests are batched together, floating-point addition is not associative,
+and when two tokens are nearly tied the tiny differences can flip the
+argmax.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{The cost of a token: the KV cache}\label{sec:ch06-kvcache}
+
+So much for \emph{which} token. Now for the bill. Chapter~\ref{ch:03}
+counted the cost of a forward pass: about $2N$ floating-point operations
+(FLOPs) per token for a model with $N$ parameters, one multiply and one add
+per weight. Training processes all the tokens of a sequence in parallel,
+because every target token is known in advance. Generation cannot: token
+$t+1$ does not exist until token $t$ has been chosen. So the loop of
+Figure~\ref{fig:ch06-loop} must run the network once per generated token.
+
+Done naively, it is worse than that. At step $t$ the input is the whole
+text $x_1,\dots,x_t$, so a straightforward implementation runs the network
+over all $t$ tokens, costing about $2Nt$ FLOPs, and then throws away every
+output except the last. Over a generation of $T$ tokens that adds up to
+about $\sum_{t=1}^{T}2Nt \approx NT^2$, quadratic in the length. Writing a
+thousand-token essay would cost five hundred times what reading one costs.
+Almost all of that work repeats work already done. To see exactly which
+parts repeat, we need one fact about causal Transformers.
+
+\begin{lemma}{Earlier positions never change}{ch06-prefix}
+In a decoder-only Transformer with a causal attention mask, the hidden state
+$\vect{h}_i^{(\ell)}$ at position $i$ in every layer $\ell$ depends only on
+the tokens $x_1,\dots,x_i$. In particular, appending tokens after position
+$i$ changes none of the keys and values computed at positions $1,\dots,i$.
+\end{lemma}
+
+\begin{proof}
+By induction on the layer. The input $\vect{h}_i^{(0)}$ is the embedding of
+token $x_i$ plus a positional encoding for position $i$
+(\seevol{7}{Chapter 7}), which depends on $x_i$ alone. Now suppose the claim
+holds for layer $\ell-1$. Every operation in layer $\ell$ except attention
+(layer norm, the feed-forward block, the residual additions) acts on each
+position separately, so it can only mix in information from position $i$
+itself. The attention output at position $i$ is a weighted sum of the
+values $\vect{v}_j$ at positions $j\le i$, with weights computed from the
+query $\vect{q}_i$ and the keys $\vect{k}_j$, $j \le i$; the causal mask
+guarantees that no later position takes part. These vectors are linear
+functions of $\vect{h}_j^{(\ell-1)}$ for $j\le i$, which by the induction
+hypothesis depend only on $x_1,\dots,x_j \subseteq x_1,\dots,x_i$. So
+$\vect{h}_i^{(\ell)}$ depends only on $x_1,\dots,x_i$, which completes the
+induction. The keys and values at position $i$ are computed from
+$\vect{h}_i^{(\ell-1)}$, so they inherit the same property.
+\end{proof}
+
+So when token $t$ arrives, the keys and values of tokens $1,\dots,t-1$, in
+every layer, are exactly what they were last step. We can store them and
+never compute them again. This store is the \emph{KV cache}, and
+Figure~\ref{fig:ch06-kvcache} shows what it saves. In each layer, processing
+the new token takes four steps:
+\begin{enumerate}
+\item compute the new token's query, key and value from its hidden state,
+$\vect{q}_t = \mat{W}_Q\vect{h}_t$, $\vect{k}_t = \mat{W}_K\vect{h}_t$,
+$\vect{v}_t = \mat{W}_V\vect{h}_t$;
+\item append $\vect{k}_t$ and $\vect{v}_t$ to that layer's cache;
+\item score $\vect{q}_t$ against all $t$ cached keys and take the
+softmax-weighted average of the $t$ cached values, exactly as in
+\seevol{7}{Chapter 6};
+\item pass the result through the rest of the layer (output projection,
+feed-forward block, residuals) for this one position.
+\end{enumerate}
+Only one position's worth of work is done in each layer, plus the attention
+over the cache.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.44cm, y=0.44cm,
+  lab/.style={font=\footnotesize, text=black!70, align=center}]
+  % --- (a) without a cache
+  \node[font=\small\bfseries, anchor=west] at (-2.2, 8.4) {(a) without a cache};
+  \foreach \i in {1,...,6} {
+    \foreach \j in {1,...,\i} {
+      \ifnum\i=6
+        \fill[lmcoral!60] (\j-1, 6-\i) rectangle ++(0.92,0.92);
+      \else
+        \fill[lmcoral!25] (\j-1, 6-\i) rectangle ++(0.92,0.92);
+      \fi
+    }
+  }
+  \foreach \j in {1,...,6} { \fill[lmcoral!40] (\j-1, 6.35) rectangle ++(0.92,0.5); }
+  \node[lab, anchor=east] at (-0.3, 6.6) {keys, values};
+  \node[lab, anchor=east] at (-0.3, 5.45) {query 1};
+  \node[lab, anchor=east] at (-0.3, 0.45) {query 6};
+  \node[lab, anchor=north] at (2.95, -0.4) {step 6 recomputes every\\key, value and score\\(all shaded)};
+  % --- (b) with a cache
+  \begin{scope}[xshift=5.0cm]
+    \node[font=\small\bfseries, anchor=west] at (-0.9, 8.4) {(b) with a KV cache};
+    \foreach \i in {1,...,6} {
+      \foreach \j in {1,...,\i} {
+        \ifnum\i=6
+          \fill[accent!70] (\j-1, 6-\i) rectangle ++(0.92,0.92);
+        \else
+          \draw[black!25] (\j-1, 6-\i) rectangle ++(0.92,0.92);
+        \fi
+      }
+    }
+    \foreach \j in {1,...,5} { \fill[lmgold!55] (\j-1, 6.35) rectangle ++(0.92,0.5); }
+    \fill[lmgold!95!black] (5, 6.35) rectangle ++(0.92,0.5);
+    \node[lab, anchor=west] at (6.2, 6.6) {cache of\\$\vect{k}_j, \vect{v}_j$};
+    \node[lab, anchor=west] at (6.2, 0.45) {new query\\$\vect{q}_6$ only};
+    \node[lab, anchor=north] at (2.95, -0.4) {step 6 computes one new\\key and value, and one\\row of scores (dark)};
+  \end{scope}
+\end{tikzpicture}
+\caption{What the KV cache saves, for one attention layer at generation step
+6. Each square is one query--key score in the causal attention pattern
+(\seevol{7}{Chapter 7}). (a) Recomputing from scratch redoes all 21 scores
+and all six keys and values, though only the last row is needed for the new
+token. (b) By Lemma~\ref{lem:ch06-prefix} the old keys and values cannot
+have changed, so they are kept in a cache (gold); the step computes one new
+key and value, appends them, and fills in one new row of scores.}
+\label{fig:ch06-kvcache}
+\end{figure}
+
+\begin{whybox}{Why cache keys and values, but not the queries?}
+Because nobody ever asks for an old query again. In attention, position $j$'s
+query is used for exactly one thing: computing position $j$'s own output,
+by scoring it against the keys at positions up to $j$. That happened when
+token $j$ was processed. Later tokens never look at $\vect{q}_j$; they look
+at $\vect{k}_j$ (to decide how much to attend to $j$) and at $\vect{v}_j$
+(to collect what $j$ has to offer). Keys and values are what the past offers
+the future, so they are what we keep. The hidden states and feed-forward
+outputs of old positions are not needed either, once their keys and values
+for the next layer are stored.
+\end{whybox}
+
+The cache is short enough to check in code. Here is one attention head
+processing six tokens both ways. (In NumPy the tokens are rows, so
+\texttt{X[t] @ Wk} is the row-vector form of $\mat{W}_K\vect{x}_t$.)
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+d, T = 8, 6
+Wq, Wk, Wv = rng.normal(size=(3, d, d)) / np.sqrt(d)
+X = rng.normal(size=(T, d))       # a row per token
+
+def attend(q, K, V):              # one query
+    s = K @ q / np.sqrt(d)
+    w = np.exp(s - s.max())
+    return (w / w.sum()) @ V
+
+# No cache: recompute every k and v at each step.
+slow = [attend(X[t] @ Wq, X[:t+1] @ Wk, X[:t+1] @ Wv)
+        for t in range(T)]
+
+# Cache: compute each k and v once, then reuse.
+K, V, fast = np.zeros((0, d)), np.zeros((0, d)), []
+for t in range(T):
+    K = np.vstack([K, X[t] @ Wk])     # one new row
+    V = np.vstack([V, X[t] @ Wv])
+    fast.append(attend(X[t] @ Wq, K, V))
+
+print(np.allclose(slow, fast))    # True
+\end{lstlisting}
+
+\subsection{What it saves, and what it costs}
+
+With the cache, generating token $t$ costs the $2N$ FLOPs of pushing one
+token through the weights, plus the attention over the cache. In each of the
+$L$ layers, scoring the query against $t$ keys of dimension
+$d_{\mathrm{model}}$ takes about $2td_{\mathrm{model}}$ FLOPs, and averaging
+$t$ values takes as many again (the same count as Chapter~\ref{ch:03}), so
+\begin{equation}\label{eq:ch06-cachecost}
+\text{FLOPs for token } t \;\approx\; 2N + 4Ltd_{\mathrm{model}} .
+\end{equation}
+The attention term grows with $t$, but slowly: for a 7-billion-parameter
+model it reaches $8\%$ of $2N$ only at $t = 2{,}048$. Without the cache, step
+$t$ costs about $2Nt$ for the weights plus about $2Lt^2d_{\mathrm{model}}$
+for attention over every position. Figure~\ref{fig:ch06-kvcost}(a) compares
+the two for the published shape of LLaMA-7B: by token $3{,}000$ the cache is
+saving a factor of nearly three thousand, and over a thousand-token
+generation it saves a factor of about $500$, the $T/2$ we expected.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_kvcost.pdf}
+\caption{The KV cache trades memory for compute. Both panels use the
+published shape of LLaMA-7B ($L=32$ layers, $d_{\mathrm{model}}=4096$,
+$6.7$ billion parameters, 16-bit numbers) with standard multi-head
+attention. (a) FLOPs to generate the token at position $t$: re-running the
+prefix grows linearly (and eventually quadratically); with a cache the cost
+barely grows. (b) The price: the cache holds $0.5$ MiB per token per
+sequence. Notice that at batch 32 it passes the size of the weights
+themselves before 1{,}000 tokens, and fills an entire 80 GB accelerator
+before 5{,}000.}
+\label{fig:ch06-kvcost}
+\end{widefigure}
+
+Nothing is free. The cache must hold a key vector and a value vector of
+length $d_{\mathrm{model}}$ for every token, in every layer, for every
+sequence being generated.
+
+\begin{example}{The KV cache of a 7B model}{ch06-kvbytes}
+LLaMA-7B has $L=32$ layers and $d_{\mathrm{model}}=4096$, and suppose each
+number is stored in 16 bits (2 bytes). Per token, the cache holds
+\[
+\underbrace{2}_{\text{key and value}} \times \underbrace{32}_{\text{layers}}
+\times \underbrace{4096}_{d_{\mathrm{model}}} \times \underbrace{2\ \text{bytes}}_{\text{16 bits}}
+= 524{,}288 \text{ bytes} = 0.5 \text{ MiB}.
+\]
+A single sequence at the model's full context of $2{,}048$ tokens therefore
+needs $1$~GiB of cache. A server answering 32 users at once with
+$4{,}096$-token contexts needs $32\times 4{,}096 \times 0.5\ \text{MiB} = 64$
+GiB, about five times the $6.7\times10^9\times 2 = 13.4$ GB of the weights.
+\end{example}
+
+So the KV cache, which made generation affordable, becomes the thing that
+limits it, as Figure~\ref{fig:ch06-kvcost}(b) shows. It is also, as
+Chapter~\ref{ch:05} pointed out, where a model's in-context learning lives:
+everything the model ``knows'' about the current conversation is in these
+vectors. Shrinking the cache without losing that is a major design goal of
+modern architectures. Chapter~\ref{ch:07} shows the most important trick,
+letting several attention heads share one set of keys and values (grouped-
+and multi-query attention); \seevol{12}{Chapters 6 and 7} cover the systems
+side, from storing the cache in pages like an operating system's virtual
+memory to keeping it in fewer bits.
+
+% ------------------------------------------------------------
+\section{Latency, throughput and the memory wall}\label{sec:ch06-memory}
+
+\subsection{Two phases: prefill and decode}
+
+A request to a language model has two phases, drawn in
+Figure~\ref{fig:ch06-phases}. First the prompt is read. All of its tokens
+are known, so, just as in training, the network processes them all in one
+parallel pass, filling the KV cache for every prompt position. This is the
+\emph{prefill}. Then comes \emph{decoding}: one forward pass per generated
+token, each processing a single new position against the cache. Users feel
+the two phases as two different waits: the \emph{time to first token}, set
+mostly by the prefill, and the \emph{time per output token}, the pace at
+which the reply then streams out.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  lab/.style={font=\footnotesize, text=black!70, align=center}]
+  \draw[->, black!50] (0,-0.25) -- (10.3,-0.25) node[right, lab] {time};
+  \fill[accent!65] (0,0) rectangle (3.0,0.7);
+  \node[font=\footnotesize\sffamily, text=white] at (1.5,0.35) {prefill};
+  \foreach \k in {0,...,9} {
+    \fill[lmcoral!70] ({3.15+0.68*\k},0) rectangle ++(0.55,0.7);
+    \node[font=\scriptsize] at ({3.425+0.68*\k},0.95) {$x_{\the\numexpr\k+1}$};
+  }
+  \draw[decorate, decoration={brace, mirror, amplitude=4pt}, black!55] (0,-0.4) -- (3.0,-0.4)
+     node[midway, below=5pt, lab] {time to first token};
+  \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!55] (3.15,-0.4) -- (3.70,-0.4);
+  \node[lab, anchor=north west] at (3.2,-0.62) {time per output token};
+  \node[lab] at (1.5,1.55) {whole prompt in one pass:\\many FLOPs per weight read};
+  \node[lab] at (6.5,1.55) {one new token per pass:\\every weight read again};
+\end{tikzpicture}
+\caption{The two phases of answering a request. The prefill processes the
+whole prompt in one parallel pass and fills the KV cache; then each
+generated token needs a pass of its own. The prefill is one long step, but
+it does useful work on every prompt token at once; a decoding step is short
+but produces just one token, and as we will see, it is short only in
+comparison.}
+\label{fig:ch06-phases}
+\end{figure}
+
+\subsection{Why decoding wastes the hardware}
+
+To see why the phases behave so differently, we need two numbers about the
+chip the model runs on. One is how fast it can do arithmetic. The other is
+how fast it can move numbers from its main memory to the arithmetic units.
+For NVIDIA's A100 (80 GB), a workhorse of the early large-language-model
+era, the published peaks are about $312\times10^{12}$ FLOPs per second for
+16-bit matrix arithmetic and about $2\times10^{12}$ bytes per second of
+memory bandwidth. The ratio is the key number:
+\[
+\frac{312\times10^{12}\ \text{FLOP/s}}{2\times10^{12}\ \text{bytes/s}} = 156\ \text{FLOPs per byte}.
+\]
+A computation keeps the arithmetic units busy only if it does at least about
+156 FLOPs for every byte it brings in from memory. That ratio of work to
+traffic is called the computation's \emph{arithmetic intensity}.
+
+Now look at one decoding step for one sequence. Every weight of the model
+must be read from memory, and each 16-bit weight (2 bytes) is used for one
+multiply and one add (2 FLOPs) before the step is over. The arithmetic
+intensity is about $1$ FLOP per byte, against the $156$ the chip needs.
+For LLaMA-7B the numbers are stark:
+\begin{align*}
+\text{reading } 13.4\ \text{GB at } 2\ \text{TB/s} &= 6.7\ \text{ms},\\
+\text{computing } 1.34\times10^{10}\ \text{FLOPs at } 312\ \text{TFLOP/s} &= 0.043\ \text{ms}.
+\end{align*}
+The arithmetic units are idle more than $99\%$ of the time. Decoding is
+\emph{memory-bound}: its speed is set by bandwidth, not arithmetic, and no
+amount of clever arithmetic can make one sequence go faster than one token
+per weight-read, here about $150$ tokens per second at the very best.
+
+The prefill is the opposite. A prompt of $1{,}000$ tokens reads each weight
+once and uses it for all $1{,}000$ positions, an arithmetic intensity of
+about $1{,}000$, comfortably above $156$. It is \emph{compute-bound}, and
+its $2N\times 1{,}000 \approx 1.3\times10^{13}$ FLOPs take about $43$~ms
+at peak.
+
+\begin{inpractice}
+This asymmetry is why many model APIs price output tokens at several times
+the rate of input tokens: an input token is processed in parallel with
+thousands of others in a compute-bound prefill, while every output token
+costs a memory-bound pass of its own. It is also why serving systems keep
+the weights in as few bits as accuracy allows (fewer bytes to read means
+faster decoding), and why they treat prefill and decode as separate jobs to
+be scheduled, sometimes even on separate machines. \seevol{12}{Chapters 2 and
+7} develop these ideas properly, under the name of the \emph{roofline
+model}.
+\end{inpractice}
+
+\subsection{Batching: sharing the read}
+
+There is an obvious way to use the idle arithmetic: decode many sequences at
+once. A batch of $B$ sequences can share a single read of the weights, using
+each weight for $B$ multiply-adds, so the arithmetic intensity rises to about
+$B$. Figure~\ref{fig:ch06-roofline}(a) plots the resulting time per step in
+an idealised model, the slower of ``read everything'' and ``compute
+everything''. Up to $B \approx 156$ the step time does not change at all;
+every extra sequence is free throughput. Beyond that, compute becomes the
+limit and steps slow down.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_roofline.pdf}
+\caption{An idealised model of decoding speed: LLaMA-7B's shape on an
+accelerator with the A100's published peaks (312 TFLOP/s, 2 TB/s), with
+each step taking the longer of its memory time and its compute time and no
+other overheads (real systems reach only a fraction of both peaks).
+(a) With short contexts, a step costs the same $6.7$~ms for every batch size
+up to $B\approx156$, because reading the weights dominates.
+(b) Throughput of the whole machine against the time each user waits per
+token. With short contexts, batching raises throughput a hundredfold at no
+cost in latency. With 2{,}048-token contexts each sequence also reads its own
+KV cache, which does not batch, so throughput grows more slowly, latency
+suffers sooner, and the caches fill the memory at $B=62$.}
+\label{fig:ch06-roofline}
+\end{widefigure}
+
+The KV cache spoils this happy picture. The weights are shared across the
+batch, but each sequence's cache is its own, and each step must read all of
+it. At a context of $2{,}048$ tokens a LLaMA-7B sequence carries $1$~GiB of
+cache, about $8\%$ of the size of all the weights, so memory traffic now grows with $B$
+and the step time grows with it. Worse, the caches must fit in memory: on an
+80 GB chip, after $13.4$~GB of weights, there is room for only 62 such
+sequences. Panel (b) shows the trade: with long contexts the batch, and so
+the throughput, is capped by memory long before the arithmetic is busy.
+This is the \emph{memory wall} of inference, and it explains both why
+providers care so much about shrinking the KV cache and why long contexts
+cost extra.
+
+\begin{keyidea}
+Decoding is memory-bound: each step reads every weight, and every cached key
+and value, to produce one token per sequence. Batching amortises the weight
+read across sequences; the KV cache removes recomputation but adds traffic
+and memory of its own. Most tricks for fast inference are ways of reading
+fewer bytes per generated token.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Speculative decoding}\label{sec:ch06-speculative}
+
+The memory wall has a curious consequence. A decoding pass that scores
+\emph{one} new position and a pass that scores \emph{five} new positions
+take nearly the same time, because both are dominated by reading the
+weights once. Scoring a short run of positions in parallel is exactly what
+the prefill does. So if somebody handed us a good guess for the next five
+tokens, we could check all five in one pass of the big model, for little
+more than the price of generating one. The trouble is that we have no
+guesses. \emph{Speculative decoding} gets them from a much smaller model.
+
+\begin{intuition}
+Think of a senior editor and a quick junior writer. The editor's time is
+precious, and reading a sentence takes her no longer than reading a word.
+So the junior writes the next few words of a draft, quickly and a bit
+carelessly, and the editor reads the whole draft at once. She keeps it up to
+the first word she would not have written, replaces that word with her own,
+and the junior carries on from there. When the junior is good, every
+glance of the editor's moves the text forward by several words; when he is
+bad, the text still moves forward by one word per glance, which is all the
+editor would have managed alone.
+\end{intuition}
+
+\subsection{The greedy version}
+
+Start with greedy decoding, where the rules are crisp. A small \emph{draft
+model} $q$ and the large \emph{target model} $p$ share a tokenizer. In each
+round:
+\begin{enumerate}
+\item The draft model generates $\gamma$ tokens greedily, one after another:
+$d_1,\dots,d_\gamma$. It is small, so this is cheap.
+\item The target runs \emph{one} forward pass over the $\gamma$ drafted
+positions, computing its greedy choice at each:
+$\argmax p(\cdot\given x_{<t})$,
+$\argmax p(\cdot\given x_{<t}, d_1)$, \dots,
+$\argmax p(\cdot\given x_{<t}, d_1,\dots,d_\gamma)$.
+\item Accept drafted tokens for as long as they match the target's choices.
+At the first mismatch, discard the rest of the draft and append the
+target's own choice instead. If every draft matches, append the target's
+choice for position $\gamma+1$ as a bonus.
+\end{enumerate}
+Every token in the output is one the target would have chosen greedily, so
+the text is \emph{identical} to the target's own greedy output. Each round
+costs one target pass and yields between $1$ and $\gamma+1$ tokens.
+Figure~\ref{fig:ch06-spectime} shows a round in which the first three
+drafted tokens are accepted.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  lab/.style={font=\footnotesize, text=black!70, align=center},
+  tgt/.style={fill=accent!65},
+  drf/.style={fill=lmgold!80}]
+  % plain decoding
+  \node[lab, anchor=east] at (-0.15,1.95) {plain};
+  \foreach \w [count=\k from 0] in {the,rays,which,are,most,refracted} {
+    \fill[tgt] ({1.42*\k},1.65) rectangle ++(1.3,0.6);
+    \node[font=\scriptsize\sffamily, text=white] at ({1.42*\k+0.65},1.95) {target};
+    \node[font=\scriptsize\ttfamily] at ({1.42*\k+0.65},2.47) {\w};
+  }
+  % speculative decoding: two rounds
+  \node[lab, anchor=east] at (-0.15,0.3) {speculative};
+  \foreach \r in {0,1} {
+    \foreach \k in {0,...,3} { \fill[drf] ({2.85*\r+0.3*\k},0) rectangle ++(0.26,0.6); }
+    \fill[tgt] ({2.85*\r+1.25},0) rectangle ++(1.45,0.6);
+    \node[font=\scriptsize\sffamily, text=white] at ({2.85*\r+1.975},0.3) {target};
+  }
+  \node[lab, anchor=west] at (5.85,0.3) {\dots};
+  % round 1 verdicts
+  \foreach \w/\m/\c [count=\k from 0] in {the/\checkmark/lmgreen, rays/\checkmark/lmgreen, which/\checkmark/lmgreen, were/$\times$/lmcoral} {
+    \node[font=\scriptsize\ttfamily, anchor=west] at (0.0, -0.38-0.34*\k) {\w};
+    \node[font=\scriptsize, text=\c!80!black] at (1.0, -0.38-0.34*\k) {\m};
+  }
+  \node[font=\scriptsize\ttfamily, text=accent, anchor=west] at (1.25, -1.4) {$\to$ are};
+  \draw[decorate, decoration={brace, amplitude=3pt}, black!45] (2.75,-0.25) -- (2.75,-1.55);
+  \node[lab, anchor=west] at (2.95,-0.9) {round 1: four tokens\\for one target pass};
+  \draw[->, black!50] (0,-1.95) -- (8.5,-1.95) node[right, lab] {time};
+\end{tikzpicture}
+\caption{Speculative decoding on a timeline. Plain decoding (top) spends one
+target pass on every token. In speculative decoding (bottom) the cheap draft
+model (gold) proposes four tokens, and the target (purple) checks them in a
+single pass that costs barely more than an ordinary one. Here the target
+agrees with the first three drafts and overrules the fourth, so the round
+yields four tokens, three of them drafts and the last the target's
+correction, all for one target pass.}
+\label{fig:ch06-spectime}
+\end{figure}
+
+\begin{whybox}{Each drafted token depends on the one before it. How can the target check them all in one pass?}
+Because the drafts are already written down. The target does not need to
+generate $d_2$ in order to evaluate it; it only needs the probabilities it
+\emph{would} assign at each position given the drafted tokens before it, and
+with the drafts in hand those are the outputs of an ordinary causal forward
+pass over the sequence $x_{<t}, d_1, \dots, d_\gamma$. This is exactly how
+training works (teacher forcing, \seevol{7}{Chapter 3}) and exactly what the
+prefill does: all positions in parallel, the causal mask keeping each
+position from seeing its own future. The only sequential work is the
+draft's, and the draft is cheap.
+
+As for cost: checking $\gamma$ positions reads the weights once, like a
+single decoding step, and adds $\gamma$ positions' worth of arithmetic,
+which a memory-bound pass can absorb for free when $\gamma$ is small next to
+the arithmetic intensity of 156 we computed earlier. The checked positions
+also add their keys and values to the cache; rejected ones are simply
+dropped.
+\end{whybox}
+
+\subsection{Keeping the distribution exact}
+
+Greedy decoding was easy because ``would the target have chosen this
+token?'' has a yes-or-no answer. With sampling, the target would have chosen
+\emph{any} token with some probability, and the draft model's tokens come
+from the wrong distribution, $q$ instead of $p$. Remarkably, one can still
+accept drafts in a way that makes every output token an exact sample from
+$p$. The rule is a variant of rejection sampling (\seevol{3}{Chapter 8}).
+
+\begin{theorem}{Speculative sampling}{ch06-specsample}
+Let $p$ and $q$ be distributions over the vocabulary (target and draft, for
+the same context), with $q(x)>0$ wherever $p(x)>0$. Draw $x\sim q$ and accept
+it with probability $\min\!\big(1, p(x)/q(x)\big)$. If it is rejected, draw
+instead from the \emph{residual distribution}
+\[
+r(x) = \frac{\max\big(0,\,p(x)-q(x)\big)}{\sum_{y}\max\big(0,\,p(y)-q(y)\big)} .
+\]
+Then the token produced is distributed exactly according to $p$. The
+probability of acceptance is $\alpha = \sum_x \min\big(p(x), q(x)\big)$.
+\end{theorem}
+
+\begin{proof}
+The strategy is to add up the two ways token $x$ can come out: drafted and
+accepted, or produced after a rejection.
+
+\emph{Drafted and accepted.} This has probability
+$q(x)\min\!\big(1, p(x)/q(x)\big) = \min\!\big(q(x), p(x)\big)$, multiplying
+$q(x)$ into the minimum.
+
+\emph{Rejected, then drawn from $r$.} The total acceptance probability is
+$\alpha = \sum_x \min(p(x),q(x))$, so a rejection happens with probability
+$1-\alpha$. Now evaluate the normaliser of $r$, using
+$\max(0, a-b) = a - \min(a,b)$:
+\[
+\sum_y \max\big(0,\,p(y)-q(y)\big) = \sum_y p(y) - \sum_y\min\big(p(y),q(y)\big) = 1-\alpha .
+\]
+So the second route has probability
+\[
+  (1-\alpha)\,r(x) = (1-\alpha)\,\frac{\max\big(0,\,p(x)-q(x)\big)}{1-\alpha} = \max\big(0,\,p(x)-q(x)\big).
+\]
+
+\emph{Total.} $P(\text{output}=x) = \min\big(p(x),q(x)\big) + \max\big(0,\,p(x)-q(x)\big) = p(x)$,
+using the same identity once more. (If $\alpha = 1$ then $p = q$, every draft
+is accepted, and $r$ is never needed.)
+\end{proof}
+
+The picture behind the proof is Figure~\ref{fig:ch06-specsample}. Where the
+draft is overconfident ($q > p$) we accept only the fraction $p/q$ of its
+proposals, trimming its excess down to $p$. Where the draft is too timid
+($q<p$) we accept all its proposals, and the shortfall $p - q$ is made up
+exactly by the residual draws. The accepted mass $\min(p,q)$ is the overlap
+of the two distributions, and $\alpha$, its total, measures how often the
+draft and target agree. (Exercise~\ref{ex:ch06-spec} shows that $1-\alpha$
+is the total variation distance between $p$ and $q$, the largest
+difference in probability they can assign to any event.)
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_specsample.pdf}
+\caption{Speculative sampling rebuilds the target distribution exactly
+(Example~\ref{ex:ch06-onestep}). (a) A draft $q$ that over-rates \emph{light}
+and \emph{the} and under-rates \emph{one} and \emph{all}. (b) The accepted
+draft mass $\min(p,q)$ (blue) plus the probability of rejection, $0.2$,
+times the residual distribution (coral) stacks up to exactly $p$ (purple
+lines). Black dots: output frequencies in 200{,}000 simulated rounds.}
+\label{fig:ch06-specsample}
+\end{figure}
+
+\begin{example}{One speculative step by hand}{ch06-onestep}
+Target and draft disagree over four words:
+\begin{center}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+& \emph{light} & \emph{the} & \emph{one} & \emph{all}\\
+\midrule
+target $p$ & $0.5$ & $0.2$ & $0.2$ & $0.1$\\
+draft $q$ & $0.6$ & $0.3$ & $0.05$ & $0.05$\\
+$\min(p,q)$ & $0.5$ & $0.2$ & $0.05$ & $0.05$\\
+\bottomrule
+\end{tabular}
+\end{center}
+The acceptance probability is $\alpha = 0.5+0.2+0.05+0.05 = 0.8$.
+
+If the draft proposes \emph{light}, we accept with probability
+$\min(1, 0.5/0.6) = 5/6$; if \emph{the}, with probability $0.2/0.3 = 2/3$;
+if \emph{one} or \emph{all}, always, since there $p > q$. The overall
+rejection probability is
+$0.6\times\tfrac16 + 0.3\times\tfrac13 = 0.1 + 0.1 = 0.2 = 1-\alpha$, as it
+should be.
+
+After a rejection we draw from the residual: $\max(0, p-q) = (0, 0, 0.15,
+0.05)$, which sums to $0.2$, so $r = (0, 0, 0.75, 0.25)$. Rejected proposals
+always turn into \emph{one} or \emph{all}, the words the draft neglected.
+
+Check \emph{one}: it is drafted and accepted with probability $0.05$, and
+produced after a rejection with probability $0.2\times 0.75 = 0.15$; total
+$0.2 = p(\text{one})$. The other three words check the same way.
+\end{example}
+
+To use the theorem for $\gamma$ drafted tokens, apply it position by
+position. The target's single pass supplies $p$ at every drafted position
+(and one beyond), and the draft model supplied $q$ when it wrote them. Walk
+through the drafts in order, accepting each with probability
+$\min(1, p/q)$. At the first rejection, draw a replacement from that
+position's residual and discard the rest of the draft, since it was written
+on the assumption that the rejected token stood. If all $\gamma$ are
+accepted, draw one bonus token from the target's distribution at position
+$\gamma+1$. Each position's output is then an exact sample from $p$ given
+everything before it, so the whole text is distributed exactly as pure
+sampling from the target. The only thing the draft affects is speed.
+
+\subsection{How much faster?}
+
+Suppose, to get a formula, that each drafted token is accepted independently
+with the same probability $\alpha$. Let $K$ be the number of drafts accepted
+in a round. To accept at least $k$ of them the first $k$ must all be
+accepted, so $P(K\ge k) = \alpha^k$ for $k = 1, \dots, \gamma$. For a count
+like $K$, the expectation is the sum of these tail probabilities,
+$\E[K] = \sum_{k=1}^{\gamma} P(K\ge k)$ (each accepted draft number $k$
+contributes $1$ exactly when $K\ge k$). Every round also produces exactly one
+more token, either a residual draw or the bonus, so the expected number of
+tokens per target pass is
+\begin{equation}\label{eq:ch06-spec-tokens}
+\E[K+1] = 1 + \alpha + \alpha^2 + \dots + \alpha^{\gamma}
+= \frac{1-\alpha^{\gamma+1}}{1-\alpha},
+\end{equation}
+summing the geometric series. As $\gamma\to\infty$ this approaches
+$1/(1-\alpha)$: with $\alpha = 0.8$, at most five tokens per pass however
+long the drafts. Drafting is not free either. If one draft step costs a
+fraction $c$ of a target pass, a round costs $1+\gamma c$ target-pass
+equivalents, and the wall-clock speedup over plain decoding is
+\begin{equation}\label{eq:ch06-speedup}
+\text{speedup} = \frac{1-\alpha^{\gamma+1}}{(1-\alpha)(1+\gamma c)} .
+\end{equation}
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_speedup.pdf}
+\caption{What speculative decoding buys. (a) Expected tokens per target pass,
+Equation~\eqref{eq:ch06-spec-tokens}, against the number of drafted tokens
+$\gamma$. Gains saturate at $1/(1-\alpha)$. Dots: a real speculative-sampling
+run with the toy models (draft: a bigram model; target: the full Newton
+model; temperature 1; 25 prompts, 80 tokens each), whose average acceptance
+rate is $0.65$; they sit close to the formula for that rate. (b) Wall-clock
+speedup, Equation~\eqref{eq:ch06-speedup}, when a draft step costs $5\%$ of a
+target pass. Each curve has a best $\gamma$ (dots): longer drafts waste work
+on tokens that will be rejected.}
+\label{fig:ch06-speedup}
+\end{widefigure}
+
+Figure~\ref{fig:ch06-speedup} plots both. With a draft step costing $5\%$
+of a target pass, an acceptance rate of $0.8$ gives its best speedup,
+$3.1\times$, at $\gamma=8$; an acceptance rate of $0.6$ gives only
+$1.9\times$, at $\gamma = 4$. Everything hinges on $\alpha$, so the draft
+must agree with the target as often as possible while staying cheap. Our
+bigram draft agrees with the Newton model $65\%$ of the time, and the
+measured tokens per pass track the formula closely, even though real
+acceptances are not independent (easy stretches of text bring long runs of
+acceptances, hard ones early rejections). The setting matters too: cooling both of our
+toy models to $\tau = 0.7$ lowers their acceptance rate to about $0.5$,
+because sharpening two distributions that disagree makes them disagree more
+decisively. Acceptance rates, and so speedups, have to be measured for each
+pair of models and each decoding setting.
+
+\begin{history}{Speculative decoding (2018--2023)}
+The idea of guessing ahead and verifying in parallel was in the air for
+years. In 2018, Mitchell Stern, Noam Shazeer and Jakob Uszkoreit's
+\emph{Blockwise Parallel Decoding for Deep Autoregressive Models} had a
+model predict several future tokens at once and kept the longest prefix that
+its ordinary greedy predictions confirmed. The exact sampling rule arrived
+twice, independently. Yaniv Leviathan, Matan Kalman and Yossi Matias at
+Google posted \emph{Fast Inference from Transformers via Speculative
+Decoding} in November 2022, reporting two- to three-fold speedups with
+identical outputs on T5-XXL, an 11-billion-parameter model. Two months later
+a DeepMind team whose first author was Charlie Chen posted \emph{Accelerating Large Language Model
+Decoding with Speculative Sampling}, reporting a two- to two-and-a-half-fold
+speedup for the 70-billion-parameter Chinchilla. The name borrows from
+computer architecture, where processors have long executed instructions
+``speculatively'' before knowing whether they will be needed, discarding the
+work when the guess was wrong.
+\end{history}
+
+The draft need not be a separate model. Some systems add extra output heads
+to the target that predict two, three or four tokens ahead and use those as
+drafts; others draft by looking up the current context in the prompt and
+copying what followed it, which works remarkably well when the output
+repeats the input, as in code editing or summarisation. All share the
+guarantee of the theorem: the drafts change the speed, never the
+distribution.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch06-summary}
+
+A language model ends in a probability distribution; a decoding rule turns
+it into text, one token at a time, and different rules applied to the same
+model produce wildly different writing. Searching for the most probable text
+with greedy decoding or beam search produces bland, repetitive output,
+because human text is typical rather than probable and because copying
+makes every repetition invite the next. Pure sampling reproduces the model
+faithfully but draws too often from its unreliable tail. Temperature
+reshapes the distribution, raising every probability to the power $1/\tau$,
+with entropy rising steadily as $\tau$ grows; top-$k$ and top-$p$ cut the
+tail off, and top-$p$ adapts its cut to the model's confidence.
+
+Speed is a separate battle. Causal attention never revises the past, so the
+keys and values of earlier tokens can be cached, making each new token cost
+about $2N$ FLOPs instead of $2Nt$, at the price of half a mebibyte per token
+for a 7B model. Decoding is memory-bound: every step reads all the weights
+to make one token per sequence, so batching sequences shares the read, until
+the caches fill the memory. Speculative decoding exploits the same fact,
+letting a cheap draft model propose tokens that the target verifies in
+parallel, with an acceptance rule that leaves the output distribution exactly
+unchanged.
+
+\begin{recap}
+\begin{itemize}
+\item You can describe the autoregressive decoding loop, sample a token by
+the inverse-CDF method, and explain why pure sampling draws whole texts from
+the model's own distribution.
+\item You can explain, with the coin-flip example, why the most probable
+sequence is not typical, and why maximisation-based decoding produces
+degenerate, repetitive text.
+\item You can compute temperature-scaled probabilities, show that they equal
+probabilities raised to the power $1/\tau$, and prove that entropy increases
+with temperature.
+\item You can apply top-$k$ and top-$p$ truncation by hand, explain why
+top-$p$ adapts to the model's confidence, and say why the order of knobs
+matters.
+\item You can prove that a causal Transformer never changes the keys and
+values of earlier positions, implement a KV cache, and compute its memory
+footprint for a given model.
+\item You can explain why decoding is memory-bound using arithmetic
+intensity, estimate the best-case speed of decoding from model size and
+memory bandwidth, and explain how batching and long contexts change the
+picture.
+\item You can state and prove the speculative sampling rule, and derive the
+expected number of tokens per target pass and the resulting speedup.
+\end{itemize}
+\end{recap}
+
+Two of this chapter's villains were properties of the architecture itself:
+the KV cache that grows with every token and every attention head, and the
+cost of attending over ever-longer contexts. The models of the last few
+years have been redesigned with exactly these costs in mind. In
+Chapter~\ref{ch:07} we look at the upgrades: rotary position embeddings that
+stretch to long contexts, attention variants that share keys and values
+across heads to shrink the cache, gated feed-forward layers, mixtures of
+experts that use only a fraction of their parameters for each token, and the
+state-space models that try to do without a growing cache at all.
+
+\exercisesection
+\begin{exlist}
+\item\label{ex:ch06-words} \easy A friend who builds translation systems
+says: ``Beam search finds better outputs than sampling, so a chatbot should
+use it too.'' Write a short reply that (a) explains why beam search suits
+translation, (b) explains, using the idea of typical versus most probable
+sequences, why it suits open-ended writing badly, and (c) describes the
+repetition loops it tends to fall into and why they reinforce themselves.
+
+\item\label{ex:ch06-temp-ex} \easy A model gives three tokens the logits
+$(3, 1, 0)$. (a) Compute the probabilities at temperatures $\tau = 1$,
+$0.5$ and $2$. (b) Check that the ratio of the first two probabilities at
+$\tau = 0.5$ is the square of the ratio at $\tau=1$, as
+Equation~\eqref{eq:ch06-power} predicts. (c) How many tokens does the
+$p=0.8$ nucleus contain at each temperature?
+
+\item\label{ex:ch06-gibbs} \hard (a) Show that among all distributions $q$
+over $V$ tokens, the one that maximises
+$F(q) = \sum_i q_i z_i + \tau H(q)$, with $H(q) = -\sum_i q_i\ln q_i$, is the
+temperature-$\tau$ distribution~\eqref{eq:ch06-temp}, and that the maximum
+value is $\tau\ln\sum_j e^{z_j/\tau}$. (Use a Lagrange multiplier for the
+constraint $\sum_i q_i = 1$, and argue that the stationary point is a
+maximum.) (b) Explain in words what this says temperature trades off.
+(c) If exactly $m$ tokens share the largest logit, what does the entropy of
+$q_\tau$ tend to as $\tau\to0$?
+
+\item\label{ex:ch06-typical} \medium Flip the coin of this chapter
+($P(\text{heads}) = 0.6$) 100 times. (a) What is the surprisal per flip, in
+bits, of the all-heads sequence? (b) What is the surprisal per flip of any
+sequence with exactly 60 heads, and how does it compare with the entropy of
+a single flip? (c) Use your answers to explain the gap between the beam-search
+strip and Newton's own text in Figure~\ref{fig:ch06-degeneration}(a).
+
+\item\label{ex:ch06-cycle} \easy (a) A trigram model predicts the next word
+from the previous two only. Show that greedy decoding from it must, after
+at most $V^2$ steps, repeat a block of words forever, and that the repeating
+block is at most $V^2$ words long. (b) Our toy model's copy cache makes its
+prediction depend on the whole history, so the argument of (a) no longer
+applies directly. Explain why, once greedy decoding has started to repeat,
+the cache makes leaving the loop \emph{harder}. (c) Why can pure sampling
+from the trigram model (without the cache) never be trapped in a loop
+forever?
+
+\item\label{ex:ch06-kvmem} \medium A hypothetical model uses standard
+multi-head attention with $L = 80$ layers and $d_{\mathrm{model}} = 8192$,
+has 70 billion parameters, and stores everything in 16 bits. (a) How many
+bytes of KV cache does it need per token? (b) How much for a batch of 16
+sequences of 4{,}096 tokens each, and how does that compare with the
+weights? (c) If groups of 8 attention heads shared one set of keys and
+values (the grouped-query attention of Chapter~\ref{ch:07}), how big would
+the cache of part (b) be?
+
+\item\label{ex:ch06-roofline} \medium A 13-billion-parameter model is
+stored in 16 bits and served on an accelerator with a peak of
+$10^{15}$ FLOP/s and $3\times10^{12}$ bytes/s of memory bandwidth. Use the
+idealised model of Section~\ref{sec:ch06-memory} and ignore the KV cache.
+(a) What is the shortest possible time per output token for a single
+sequence, and the corresponding tokens per second? (b) Up to what batch
+size is batching free? (c) Is the prefill of a 2{,}000-token prompt
+memory-bound or compute-bound, and roughly how long does it take? (d) If the
+weights were stored in 4 bits instead, how would your answers to (a) and (c)
+change?
+
+\item\label{ex:ch06-spec} \hard (a) Show that the rejection probability of
+speculative sampling, $1-\alpha = 1-\sum_x\min(p(x),q(x))$, equals both
+$\tfrac12\sum_x\abs{p(x)-q(x)}$ and $\max_A\big(p(A)-q(A)\big)$, where $A$
+ranges over sets of tokens and $p(A) = \sum_{x\in A}p(x)$. (b) For target
+$p = (0.4, 0.4, 0.2)$ and draft $q = (0.2, 0.5, 0.3)$, compute $\alpha$, the
+acceptance probability of each token, and the residual distribution, and
+verify that the output is distributed as $p$. (c) What happens when $q=p$?
+(d) Show that if $p$ and $q$ are both ``one-hot'' (all probability on the
+target's and the draft's greedy choice respectively), speculative sampling
+reduces to the greedy version of Section~\ref{sec:ch06-speculative}.
+
+\item\label{ex:ch06-tokens} \hard (a) Rederive
+Equation~\eqref{eq:ch06-spec-tokens} a second way: write down $P(K=k)$ for
+$k=0,1,\dots,\gamma$ and compute $\E[K+1]$ directly. (b) What is the most a
+round can ever yield on average, however long the drafts, when $\alpha=0.9$?
+(c) With $\alpha = 0.7$ and draft cost $c=0.1$, find the best $\gamma$ and
+the resulting speedup. (d) Explain in words why drafting more and more tokens
+eventually makes speculative decoding slower.
+
+\item\label{ex:ch06-code} \medium \emph{Coding.} Write a function
+\texttt{speculative\_step(p, q, rng)} that draws one token from the draft
+\texttt{q}, accepts or rejects it by the rule of
+Theorem~\ref{thm:ch06-specsample}, and returns the resulting token together
+with whether the draft was accepted. Call it 200{,}000 times with the $p$
+and $q$ of Exercise~\ref{ex:ch06-spec}(b) and check that (i) the output
+frequencies match $p$ to two decimal places and (ii) the acceptance rate
+matches $\alpha$. Then replace the residual by $p$ itself (a tempting
+``simplification'') and show that the output distribution is now wrong.
+\end{exlist}

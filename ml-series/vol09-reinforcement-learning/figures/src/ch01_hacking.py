@@ -31,8 +31,8 @@ for i in range(6):
     ax.add_patch(FancyBboxPatch((i + 0.06, 0.06), 0.88, 0.88, boxstyle="round,pad=0,rounding_size=0.12",
                                 fc=fc, ec=ec, lw=0.8))
 ax.text(0.5, 0.5, "S", ha="center", va="center", fontsize=9, color=ACC, fontweight="bold")
-ax.add_patch(Circle((1.5, 0.5), 0.2, fc=lm.GOLD, ec="#B98A1C", lw=0.8))
-ax.text(1.5, 0.5, "+1", ha="center", va="center", fontsize=6.5, color="white", fontweight="bold")
+ax.add_patch(Circle((1.5, 0.5), 0.25, fc=lm.GOLD, ec="#B98A1C", lw=0.8))
+ax.text(1.5, 0.5, "+1", ha="center", va="center", fontsize=7, color="white", fontweight="bold")
 ax.text(5.5, 0.5, "G\n$+10$", ha="center", va="center", fontsize=7.5, color="#24713C",
         fontweight="bold", linespacing=0.9)
 ax.add_patch(FancyArrowPatch((0.6, 1.0), (1.4, 1.0), connectionstyle="arc3,rad=-0.6",

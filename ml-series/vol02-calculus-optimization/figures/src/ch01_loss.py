@@ -46,7 +46,7 @@ for dw, c in [(0.3, lm.GREEN), (0.8, lm.BLUE)]:
 ax.text(0.45, -2.2, "turn by 0.3:\npredicted $-3.00$\nactual $-2.58$", color=lm.GREEN, fontsize=7.6, va="center")
 ax.text(2.25, -2.6, "turn by 0.8:\npredicted $-8.00$\nactual $-5.01$", color=lm.BLUE, fontsize=7.6, va="center")
 ax.scatter([wstar], [L(wstar)[0]], s=16, color=lm.ACCENT, zorder=6)
-ax.text(wstar + 0.1, L(wstar)[0] - 0.2, "minimum", color=lm.ACCENT, fontsize=7.8, ha="left")
+ax.text(wstar + 0.05, L(wstar)[0] + 0.55, "minimum", color=lm.ACCENT, fontsize=7.8, ha="center", va="bottom")
 ax.text(w0 + 0.05, L0 + 0.45, r"$L(1)=6$, slope $-10$", color=lm.CORAL, fontsize=7.8)
 ax.text(2.85, 7.2, r"$L(w)$", fontsize=9)
 ax.axhline(0, color="#CCCCCC", lw=0.6, zorder=0)

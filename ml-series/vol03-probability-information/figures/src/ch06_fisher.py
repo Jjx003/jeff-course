@@ -43,7 +43,7 @@ def fig_fisher():
     ax2.set_xlabel(r"$\hat\theta = k/N$ over repeated experiments", labelpad=1)
     ax2.set_yticks([])
     ax2.spines["left"].set_visible(False)
-    ax2.text(0.355, 7.2, r"$\mathcal{N}\!\left(\theta, \frac{1}{N I(\theta)}\right)$", color=lm.CORAL, fontsize=8)
+    ax2.text(0.345, 7.0, "Gaussian with\nvariance $1/(NI)$", color=lm.CORAL, fontsize=7.5, linespacing=1.1)
     ax2.set_title("(b) sampling distribution, $N=100$", fontsize=8.5, loc="left")
     lm.save(fig, __file__, "ch06_fisher")
 

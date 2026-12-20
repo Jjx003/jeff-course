@@ -57,10 +57,10 @@ def fig_ratings():
     cm = lm.cmap()
     a0.imshow(R, cmap=cm, vmin=0.5, vmax=5, aspect="auto", interpolation="nearest")
     a0.set_xticks(range(12))
-    a0.set_xticklabels([str(i + 1) for i in range(12)], fontsize=6)
+    a0.set_xticklabels([str(i + 1) for i in range(12)], fontsize=7)
     for t, f in zip(a0.get_xticklabels(), FILMS):
         t.set_color(GCOL[f[2]])
-    a0.set_yticks([0, 9, 19, 29, 39]); a0.set_yticklabels(["1", "10", "20", "30", "40"], fontsize=6.5)
+    a0.set_yticks([0, 9, 19, 29, 39]); a0.set_yticklabels(["1", "10", "20", "30", "40"], fontsize=7)
     a0.set_xlabel("film", fontsize=8); a0.set_ylabel("user", fontsize=8)
     a0.tick_params(length=0)
     for sp in a0.spines.values():

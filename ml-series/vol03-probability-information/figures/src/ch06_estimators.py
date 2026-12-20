@@ -64,13 +64,14 @@ def fig_var_estimators():
     for off, col in [(-1, A), (0, lm.BLUE), (1, lm.CORAL)]:
         c = 1 / (Ns + off)
         mse = c ** 2 * (2 * (Ns - 1) + (Ns - 1) ** 2) - 2 * c * (Ns - 1) + 1
-        ax2.plot(Ns, mse, color=col, lw=1.4)
-    ax2.set_yscale("log"); ax2.set_xlim(2, 30)
+        ax2.plot(Ns, Ns * mse, color=col, lw=1.4)   # N x MSE: exact values
+    ax2.axhline(2, color="#888888", lw=0.6, ls=(0, (2, 2)))
+    ax2.set_xlim(2, 30); ax2.set_ylim(1.2, 4.1)
     ax2.set_xlabel("sample size $N$", labelpad=1)
-    ax2.set_ylabel(r"MSE $/\sigma^4$", labelpad=1)
-    ax2.text(6, 0.75, "÷ $(N{-}1)$", color=A, fontsize=7.5)
-    ax2.text(9, 0.055, "÷ $N$", color=lm.BLUE, fontsize=7.5)
-    ax2.text(14.5, 0.055, "÷ $(N{+}1)$", color=lm.CORAL, fontsize=7.5)
+    ax2.set_ylabel(r"$N \times$ MSE $/\sigma^4$", labelpad=1)
+    ax2.text(5.5, 2.95, "÷ $(N{-}1)$", color=A, fontsize=7.5)
+    lm.annotate(ax2, "÷ $N$ (MLE)", xy=(14, (2 * 14 - 1) / 14), xytext=(16.5, 1.4), color=lm.BLUE)
+    ax2.text(5.5, 1.3, "÷ $(N{+}1)$", color=lm.CORAL, fontsize=7.5)
     ax2.set_title("(b) mean squared error", fontsize=8.5, loc="left")
     lm.save(fig, __file__, "ch06_var_estimators")
 

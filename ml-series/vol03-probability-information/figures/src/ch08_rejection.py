@@ -60,7 +60,7 @@ def fig_rejection():
     N = 400_000
     xp = rng.normal(0, S, N)
     acc = rng.random(N) * M * q(xp) <= ptilde(xp)
-    ax2.hist(xp[acc], bins=np.linspace(-4, 4, 65), density=True, color=lm.GRAY, alpha=0.45, lw=0)
+    ax2.hist(xp[acc], bins=np.linspace(-4, 4, 41), density=True, color=lm.GRAY, alpha=0.55, ec="white", lw=0.4)
     ax2.plot(x, ptilde(x) / Z, color=A, lw=1.6)
     ax2.set_xlim(-4, 4); ax2.set_yticks([])
     ax2.set_xlabel("$x$")

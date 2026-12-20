@@ -25,7 +25,7 @@ def main():
     X1, X2 = np.meshgrid(g, g)
     S = w[0] * X1 + w[1] * X2
     cm = LinearSegmentedColormap.from_list("ham_spam", [lm.BLUE, "#FFFFFF", lm.CORAL])
-    ax.contourf(X1, X2, S, levels=np.linspace(-6, 6, 25), cmap=cm, alpha=0.32, zorder=0)
+    ax.contourf(X1, X2, S, levels=np.linspace(-6, 6, 25), cmap=cm, alpha=0.32, zorder=0, extend="both")
     cs = ax.contour(X1, X2, S, levels=[-4, -3, -2, -1, 1, 2, 3, 4, 5], colors="#999999",
                     linewidths=0.5, zorder=1)
     ax.clabel(cs, fmt=lambda v: f"{v:+.0f}", fontsize=6.5, inline_spacing=2)

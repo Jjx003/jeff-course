@@ -1,0 +1,1463 @@
+% ============================================================
+% Volume 9, Chapter 8 — Models of the World
+% Figures: figures/src/ch08_*.py (matplotlib). ch08_common.py holds the
+% mazes, tabular Dyna-Q / Dyna-Q+, the pendulum and a small NumPy MLP; every
+% other script imports it (or is self-contained) and prints the numbers
+% quoted in the text. TikZ inline: the learning/planning/acting loop, the
+% world-model diagram, and the three data settings (online, off-policy,
+% offline).
+% Running examples: Sutton & Barto's 6 x 9 maze (Dyna), a damped pendulum
+% (learned models, compounding error, a pixel world model), an 8 x 5 grid
+% (offline RL) and a delayed cart (sim-to-real).
+% Notation: \hat{p}, \hat{r} a learned tabular model; \hat{f} a learned
+% dynamics function for continuous state vectors \vect{s}; \vect{z} a latent
+% state; \pi_\beta the behaviour policy that logged a dataset \mathcal{D};
+% n the number of planning updates per real step.
+% ============================================================
+\epigraph{If the organism carries a ``small-scale model'' of external reality
+and of its own possible actions within its head, it is able to try out
+various alternatives, conclude which is the best of them, react to future
+situations before they arise\ldots}{Kenneth Craik, \emph{The Nature of
+Explanation}, 1943}
+\chapter{Models of the World}\label{ch:08}
+
+\begin{bridge}
+Chapter~\ref{ch:03} planned with a rule book handed to us; Chapters~\ref{ch:04}
+to~\ref{ch:06} learned values and policies with no rule book at all; and
+Chapter~\ref{ch:07} searched with the rules of a game, until MuZero learned
+just enough of them to search in. This last chapter of the volume makes the
+model the main character. Our agents will learn how their world works and
+then use what they learned: to practise in imagination, to plan before every
+move, to dream in pixels, to learn from old logs without acting at all, and
+finally to leave the simulator for the real world.
+\end{bridge}
+
+When DeepMind's DQN learned to play Atari games (Chapter~\ref{ch:05}), each
+game got $50$ million frames of training. The paper did the arithmetic: that
+is about $38$ days of game experience, played around the clock. The human
+players it was compared with, a professional games tester, got around two
+hours of practice per game.
+
+Why the gap? Part of it is that the human arrives knowing a great deal. You
+have never played \emph{Breakout}, say, but you know that balls bounce, that
+a paddle moving left goes left, that things that fall keep falling. You
+carry a model of how the world works, and within a few seconds of watching
+the screen you can predict what the ball will do next. DQN arrives knowing
+nothing, and, more to the point, it never \emph{builds} that kind of
+knowledge. It learns one thing only: how good each action is in each
+situation. Every lesson about bouncing balls has to be relearned, in the
+currency of Q-values, for every place on the screen the ball might be.
+
+In 1943 the Scottish psychologist Kenneth Craik put the alternative into the
+words at the top of this chapter. A creature with a small-scale model of
+reality in its head can try things out \emph{in the model} before risking
+them in the world, as you do when you picture the route home before setting
+off. This chapter asks what happens when the agent has to \emph{learn} that
+model from its own experience, and then plan with a model that is inevitably
+a little wrong. The answers run from a beautifully simple 1990 algorithm
+through robots trained in dreams to some of the hardest open problems in the
+field.
+
+% ------------------------------------------------------------
+\section{Two ways to use experience}\label{sec:ch08-two}
+
+Every agent in this volume so far, apart from the planners, was
+\emph{model-free}: it turned experience directly into a value function or a
+policy. A Q-learner that sees the transition $(s, a, r, s')$ nudges $Q(s,a)$
+towards $r + \gamma \max_{a'} Q(s', a')$ and then, in effect, throws the
+transition away. A \emph{model-based} agent does something else with the
+same transition. It records what it has learned about the world, ``doing $a$
+in $s$ led to $s'$ and paid $r$'', in a \emph{model}, and then uses the model
+to compute values or choose actions by planning.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+  big/.style={lmnode, minimum width=2.6cm, minimum height=0.95cm, font=\sffamily},
+  mf/.style={-{Stealth[length=2.2mm]}, thick, lmcoral},
+  mb/.style={-{Stealth[length=2.2mm]}, thick, accent!80!black},
+  lab/.style={font=\footnotesize\itshape, align=center}]
+  \node[big] (vp) at (0, 2.7) {value function\\or policy};
+  \node[big, draw=black!50, fill=black!5] (ex) at (-3.9, 0) {experience};
+  \node[big] (md) at (3.9, 0) {model};
+  \draw[-{Stealth[length=2.2mm]}, thick, black!60] (vp.west) to[out=180, in=90]
+     node[lab, above left=-1pt, text=black!70] {acting} (ex.north);
+  \draw[mf] (ex.north east) -- node[lab, right=2pt, pos=0.45, text=lmcoral!85!black] {direct RL\\(model-free)} (vp.south west);
+  \draw[mb] (ex.east) -- node[lab, below, text=accent!80!black] {model learning} (md.west);
+  \draw[mb] (md.north) to[out=90, in=0] node[lab, above right=-1pt, text=accent!80!black] {planning} (vp.east);
+\end{tikzpicture}
+\caption{Two routes from experience to good behaviour. Model-free methods
+(Chapters~\ref{ch:04}--\ref{ch:06}) take the short coral route: each
+experience updates the values or policy directly. Model-based methods take
+the long way round: experience trains a model, and planning with the model
+updates the values or policy. Notice that the two routes can run side by
+side, as they do in Dyna (Section~\ref{sec:ch08-dyna}).}
+\label{fig:ch08-loop}
+\end{figure}
+
+Figure~\ref{fig:ch08-loop} draws the two routes. The long way round has a
+cost: we need a second learning problem, and a planner. Why would anyone
+take it? Because of what the model buys. A model, once learned, can be
+queried as often as you like, for free. Every query is an experience the
+agent didn't have to live through.
+
+\subsection{What a model is}
+
+A model is anything the agent can ask ``what would happen if I did $a$ in
+$s$?'' and get an answer from. Two flavours are worth distinguishing.
+\begin{itemize}
+  \item A \emph{distribution model} returns the probabilities of every
+  outcome: an estimate $\hat{p}(s', r \given s, a)$ of the true dynamics
+  $p(s', r \given s, a)$ of Definition~\ref{def:ch01-mdp}. This is what the
+  planners of Chapter~\ref{ch:03} needed to compute expectations exactly.
+  \item A \emph{sample model} returns one possible outcome, drawn with the
+  right probabilities: a simulator. You can't read probabilities off it, but
+  you can average over many of its samples, which is all the learning
+  algorithms of Chapters~\ref{ch:04}--\ref{ch:06} ever needed.
+\end{itemize}
+A physics simulator is a sample model. A distribution model can always be
+turned into a sample model, but not the other way round without a lot of
+sampling.
+
+Learning a model is supervised learning, and that is a large part of its
+appeal. Each transition is a labelled example: the input is $(s, a)$, the
+label is $(s', r)$. There is no bootstrapping and no moving target, just
+prediction, the problem \textsc{Vols.}~4 and~5 taught us to solve.
+
+\subsection{The simplest model: counting}
+
+When states and actions are few enough to tabulate, the natural model is a
+table of frequencies. Let $N(s, a)$ be the number of times the agent has
+taken $a$ in $s$, and $N(s, a, s')$ the number of those times it landed in
+$s'$. Then
+\begin{equation}\label{eq:ch08-count}
+\hat{p}(s' \given s, a) = \frac{N(s, a, s')}{N(s, a)}, \qquad
+\hat{r}(s, a) = \frac{1}{N(s, a)} \sum_{\text{visits}} R ,
+\end{equation}
+where the sum runs over the rewards received on those $N(s,a)$ visits.
+
+This isn't just a sensible guess: it is the maximum-likelihood estimate of
+\seevol{3}{Chapter~6}. Here is the short derivation, since the same argument
+will come up whenever we fit probabilities. Fix $(s, a)$ and write $\theta_k$
+for the unknown probability of landing in state $k$, and $n_k = N(s, a, k)$.
+The visits are independent draws, so the likelihood is $\prod_k
+\theta_k^{n_k}$, and the log-likelihood is $\sum_k n_k \log \theta_k$. We
+maximise it subject to $\sum_k \theta_k = 1$ with a Lagrange multiplier
+(\seevol{2}{Chapter~6}): setting the derivative of $\sum_k n_k \log \theta_k
+- \lambda (\sum_k \theta_k - 1)$ with respect to $\theta_k$ to zero gives
+$n_k / \theta_k = \lambda$, so $\theta_k = n_k / \lambda$. The constraint then
+forces $\lambda = \sum_k n_k = N(s,a)$, and we get~\eqref{eq:ch08-count}.
+
+\begin{example}{Counting a thermostat}{ch08-thermo}
+Recall Chapter~\ref{ch:01}'s thermostat, with states \textsf{cold},
+\textsf{comfy}, \textsf{hot}. Suppose the agent has switched the heating
+\textsf{on} while \textsf{cold} ten times, landing in \textsf{cold} three
+times and in \textsf{comfy} seven times, with reward $-1.5$ each time. Then
+\[
+\hat{p}(\cdot \given \textsf{cold}, \textsf{on}) = (0.3,\ 0.7,\ 0),
+\qquad \hat{r}(\textsf{cold}, \textsf{on}) = -1.5 .
+\]
+The true probabilities are $(0.2, 0.8, 0)$; ten samples got within $0.1$.
+Do the same for every state--action pair, and the agent can run value
+iteration (Chapter~\ref{ch:03}) on $\hat{p}$ and $\hat{r}$ as if they were the
+truth. As data accumulate, the counts converge to the true probabilities.
+\end{example}
+
+Planning with the estimated model as though it were exact has a name,
+\emph{certainty equivalence}, and you have met its values before.
+Chapter~\ref{ch:04}'s batch TD, sweeping repeatedly over a fixed set of
+transitions, converges to exactly the values of the counted model
+(Figure~\ref{fig:ch04-batch}). TD learning was quietly doing model-based
+estimation all along, without ever writing the model down.
+
+\begin{whybox}{The model is learned from the same experience as the values. How can it know anything more?}
+It can't, in the sense of information: a model trained on a set of
+transitions contains nothing that wasn't in them. What changes is how
+thoroughly the information gets \emph{used}.
+
+First, \emph{reuse}. A Q-learner uses each transition once, with a small step
+size. A model lets the agent replay it a hundred times, each time against the
+latest value estimates.
+
+Second, \emph{composition}. Transitions from different episodes chain
+together inside the model. If one episode went $A \to B$ and a different
+episode went $B \to \text{goal}$, the model contains the path $A \to B \to
+\text{goal}$ even though nobody ever walked it. Planning finds such paths;
+a model-free learner can only find them by living them.
+
+Third, \emph{propagation without revisiting}. When the agent finds a reward,
+a model-free learner updates one value and must come back to neighbouring
+states to spread the news. A planner can push the news backwards through the
+whole model without moving a step.
+
+What the model can't do is tell you about states and actions you have never
+tried. Keep that sentence in mind: it is the source of nearly every
+difficulty in this chapter.
+\end{whybox}
+
+So a model converts \emph{computation} into something that, for learning
+purposes, behaves like extra experience. When experience is expensive and
+computation cheap (a robot that wears out, a patient, a slow simulator), that
+is a very good deal. When experience is nearly free (a fast game emulator),
+model-free methods are often simpler and just as good.
+
+\begin{keyidea}
+Model-based reinforcement learning trades computation for experience: a model
+learned by supervised learning can be queried as often as we like, so each
+real transition is squeezed for everything it is worth. The catch is that the
+model is only as good as the data behind it.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Dyna: practising in imagination}\label{sec:ch08-dyna}
+
+Here is the simplest possible way to combine the two routes of
+Figure~\ref{fig:ch08-loop}. Do ordinary Q-learning on every real transition.
+Also store the transition in a model. Then, after each real step, pick a few
+state--action pairs you have seen before, ask the model what happens, and do
+a Q-learning update on the imagined transition as if it were real.
+
+That's all. Planning, in this view, is just learning from experience the
+agent makes up. Richard Sutton called it \emph{Dyna}, and the version built on
+Q-learning \emph{Dyna-Q}.
+
+\begin{definition}{Dyna-Q}{ch08-dynaq}
+Keep a table $Q(s, a)$ and a model $\mathrm{Model}(s, a)$ that stores, for
+each pair tried so far, the reward and next state last seen (in a
+deterministic world that is all there is to know). At each real time step:
+\begin{enumerate}
+  \item \textbf{Act}: in state $S$ choose $A$ $\varepsilon$-greedily from $Q$;
+  observe $R$ and $S'$.
+  \item \textbf{Direct RL}: apply the Q-learning update~\eqref{eq:ch04-qlearning}
+  to $(S, A, R, S')$.
+  \item \textbf{Model learning}: set $\mathrm{Model}(S, A) \leftarrow (R, S')$.
+  \item \textbf{Planning}: repeat $n$ times: pick a previously seen pair
+  $(s, a)$ uniformly at random, look up $(r, s') = \mathrm{Model}(s, a)$, and
+  apply the same Q-learning update to $(s, a, r, s')$.
+\end{enumerate}
+Then set $S \leftarrow S'$. With $n = 0$ this is plain Q-learning.
+\end{definition}
+
+The only new knob is $n$, the number of planning updates per real step. It
+sets the exchange rate between thinking and doing.
+
+\subsection{A maze, with and without imagination}
+
+To see what $n$ does, we'll use the maze from Sutton and Barto's textbook: a
+$6 \times 9$ grid with a few walls, a start S and a goal G. Every move costs
+nothing, reaching G pays $+1$ and ends the episode, and $\gamma = 0.95$, so the
+agent is rewarded for getting there quickly (a reward $k$ steps away is worth
+$0.95^{k}$). The shortest route takes $14$ steps. All agents use $\alpha =
+0.1$ and $\varepsilon = 0.1$, start from $Q = 0$, and break ties at random.
+
+Figure~\ref{fig:ch08-dyna-curves} shows how many steps each episode takes.
+In the first episode all three agents are equally helpless: every Q-value
+is zero, so they wander at random for some $800$ steps until they stumble
+into G. Planning can't help yet, because there is nothing to plan towards.
+After that the curves part company dramatically. Plain Q-learning ($n = 0$)
+needs around $25$ episodes to get close to the shortest route. With $n = 50$
+planning updates per step, the agent is there by the third episode.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_dyna_curves.pdf}
+\caption{Dyna-Q on the maze, for $n = 0$, $5$ and $50$ planning updates per
+real step (average of $30$ runs; note the log scale). Notice that the first
+episode is equally slow for everyone, and that after it the planning agents
+need only a handful of episodes to find a near-shortest route, while
+Q-learning takes about $25$.}
+\label{fig:ch08-dyna-curves}
+\end{figure}
+
+Figure~\ref{fig:ch08-dyna-policies} shows why. It freezes two agents twenty
+steps into their second episode and draws an arrow in every cell where the
+agent has come to prefer one action over the others. The Q-learner has learned
+exactly one thing from its first success: in the cell next to the goal, step
+into the goal. The Dyna agent, after the same experience, has a trail of
+arrows leading back from the goal across the maze: each replay of a
+transition into a cell that already had value pulled that value one step
+further back.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_dyna_policies.pdf}
+\caption{What each agent knows twenty steps into its second episode
+(same random seed; the coral square is the agent's position). Arrows mark
+cells where one action has a higher Q-value than the rest. (a) Without
+planning, the single success of episode~1 has taught only the cell beside the
+goal. (b) With planning, the value of the goal has already been propagated
+back along a path covering much of the maze.}
+\label{fig:ch08-dyna-policies}
+\end{figure}
+
+\begin{example}{How far does good news travel?}{ch08-news}
+Take a corridor of states $1, 2, \dots, L$, then the goal, in a
+deterministic world. Every step right costs nothing; entering the goal pays
+$1$. Use $\gamma = 0.95$ and, to keep the arithmetic clean, $\alpha = 1$ (in
+a deterministic world a step size of $1$ is safe: the target never varies).
+
+\emph{Q-learning.} In episode 1 the agent eventually steps from $L$ into the
+goal and sets $Q(L, \text{right}) = 1$. Nothing else changes, because every
+other transition's target $0 + 0.95 \times 0$ was zero when it happened. In
+episode 2, the step from $L-1$ to $L$ now has target $0.95 \times 1$, so
+$Q(L-1, \text{right}) = 0.95$. Each episode carries the news back by one
+state: it takes $L$ episodes before state $1$ knows the goal exists, when
+$Q(1, \text{right}) = 0.95^{L-1}$.
+
+\emph{Dyna.} After episode 1 the model holds all $L$ transitions. Planning
+updates replayed in the order $L, L-1, \dots, 1$ propagate the value all the
+way back in just $L$ updates, before the agent takes another real step. In
+random order it takes longer: if the model holds $m$ pairs, each needed
+update in the chain is picked with probability $1/m$ per planning step, so we
+wait $m$ steps on average for each of the $L$ links, about $Lm$ updates in all
+(Exercise~\ref{ex:ch08-corridor}). In the maze, the first episode's long
+wander fills the model with most of its $46 \times 4 = 184$ pairs, so a chain
+of $14$ links needs roughly $14 \times 184 \approx 2600$ random planning
+updates, about $50$ real steps at $n = 50$ (more, in fact, since $\alpha =
+0.1$ there). That is the same order as the $38$ steps the second episode
+takes on average in Figure~\ref{fig:ch08-dyna-curves}.
+\end{example}
+
+The example also shows where Dyna wastes effort. Most random planning updates
+replay transitions whose target hasn't changed, and accomplish nothing. A
+smarter planner would work backwards from wherever values just changed.
+\emph{Prioritized sweeping}, introduced by Andrew Moore and Christopher
+Atkeson in 1993 (Jing Peng and Ronald Williams proposed a similar scheme the
+same year), keeps a priority queue of state--action pairs ordered by how much
+their values would change if updated. When a value changes, the pairs that
+lead \emph{into} that state go on the queue. It is the asynchronous dynamic
+programming that Chapter~\ref{ch:03} promised: update the states that matter
+most, in the order that matters.
+
+\subsection{Dyna in code}
+
+Here is all of Dyna-Q, maze included. The model is a dictionary from
+$(s, a)$ to $(s', r)$, and \texttt{learn} does a Q-learning update on a
+remembered transition: once for the real step, $n$ times for imagined ones.
+(Only the goal pays, so $r = 1$ also ends the episode.)
+
+\phantomsection\label{lst:ch08-dyna}%
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+MAZE = ["       #G", "  #    # ", "S #    # ", # #: wall
+        "  #      ", "     #   ", "         "] # G: goal
+def world(s, a):     # one real step: next state, reward
+    r = s[0] + (-1, 1, 0, 0)[a]          # up, down,
+    c = s[1] + (0, 0, -1, 1)[a]          # left, right
+    inside = 0 <= r < 6 and 0 <= c < 9
+    if not inside or MAZE[r][c] == "#": r, c = s
+    return (r, c), float(MAZE[r][c] == "G")
+def dyna_q(n, episodes=20, alpha=.1, gamma=.95, eps=.1):
+    Q, model, steps = {}, {}, []
+    q = lambda s: Q.setdefault(s, np.zeros(4))
+    def learn(s, a):         # Q-learning update on a
+        s2, r = model[(s, a)]  # remembered transition
+        target = r if r else gamma * q(s2).max()
+        q(s)[a] += alpha * (target - q(s)[a])
+    for _ in range(episodes):
+        s, t = (2, 0), 0
+        while MAZE[s[0]][s[1]] != "G":
+            best = np.flatnonzero(q(s) == q(s).max())
+            a = rng.choice(best)   # ties: at random
+            if rng.random() < eps: a = rng.integers(4)
+            model[(s, a)] = world(s, a)  # act; model
+            learn(s, a)                  # direct RL
+            for i in rng.integers(len(model), size=n):
+                learn(*list(model)[i])   # planning
+            s, t = model[(s, a)][0], t + 1
+        steps.append(t)
+    return steps
+
+for n in (0, 50):
+    runs = [dyna_q(n) for _ in range(10)]
+    print(n, np.mean(runs, axis=0).round())
+\end{lstlisting}
+
+Averaged over ten runs, it prints episode lengths starting $1190$, $715$,
+$339$, $390$, \dots\ for $n=0$ (still about $34$ steps by episode $20$) and
+$539$, $41$, $18$, $17$, \dots\ for $n=50$. With $n=50$, though, each real
+step costs $51$ updates instead of one; Exercise~\ref{ex:ch08-code} explores
+that trade-off.
+
+Notice how close this is to DQN's experience replay (Chapter~\ref{ch:05}).
+A replay buffer stores real transitions and samples them for updates; Dyna's
+model stores transitions and samples them for updates. In a small
+deterministic world they are the same thing. The difference appears when the
+model is a learned function that can answer questions about $(s, a)$ pairs
+the buffer never contained, which is exactly where we're heading.
+
+\begin{history}{Richard Sutton's Dyna (1990)}
+Richard Sutton introduced Dyna in a 1990 paper with the mouthful of a title
+\emph{Integrated Architectures for Learning, Planning, and Reacting Based on
+Approximating Dynamic Programming}. The title says what was new. At the time,
+planning (the province of classical AI search and operations research) and
+learning by trial and error (the province of animal-learning theory and
+Sutton's own TD methods) were separate fields. Dyna's claim was that they were
+the same computation, a value update, applied to real or imagined experience.
+The ``imagined rollouts'' of modern agents such as Dreamer are its
+descendants, with learned neural models in place of the lookup table.
+\end{history}
+\sidenote{Animals may do something similar. In rats, hippocampal ``place
+cells'' that fire at particular locations have been recorded replaying
+sequences of places during rest, sometimes in reverse order (Foster and
+Wilson, 2006).}
+
+\subsection{When the world changes}
+
+A model can be wrong in a way more dangerous than being noisy: it can be
+\emph{out of date}. Figure~\ref{fig:ch08-shortcut} shows Sutton and Barto's
+\emph{shortcut maze}. A wall runs across the grid with a gap at its left
+end; the shortest route from S to G takes $16$ steps. After $3000$ time steps
+a second gap opens at the right end, and the shortest route drops to $10$
+steps.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_shortcut.pdf}
+\caption{The shortcut maze: cumulative reward (goals reached) against time
+steps, for Dyna-Q and Dyna-Q+ ($n = 50$, $\kappa = 10^{-3}$, $16$ runs). The
+insets show the maze before and after step $3000$, when a gap opens at the
+right end of the wall. Notice that Dyna-Q+ pays for its curiosity early (its
+curve is lower until about step $5500$), but after the change it finds the
+shortcut in every run and its slope becomes steeper; Dyna-Q never finds it.}
+\label{fig:ch08-shortcut}
+\end{figure}
+
+Dyna-Q keeps using the old route forever: in our $16$ runs it never took the
+shortcut, averaging about $18$ steps per goal at the end. Its model says
+there is a wall on the right, and nothing ever tells it otherwise.
+
+\begin{whybox}{Why does Dyna-Q never find the shortcut, when it explores with $\varepsilon = 0.1$ the whole time?}
+Because $\varepsilon$-greedy exploration is local and short-sighted. The
+agent's greedy route hugs the left side of the maze. To discover the new gap
+it would have to wander, by random moves alone, to the far right end of the
+wall and then step up through the gap. Each random move happens with
+probability $\varepsilon/4 = 0.025$ in a given direction, and the trip takes
+several consecutive moves against its own preferences; the chance of such a
+streak shrinks geometrically with its length, by a factor of about $40$ per
+step. Meanwhile planning makes things worse: every planning update replays
+the remembered wall and reinforces the belief that the right side is a dead
+end.
+
+It's the greedy trap of Chapter~\ref{ch:02} again, now about the model rather
+than an arm's payout: an agent that only acts on what it currently believes
+never collects the evidence that would change its mind.
+\end{whybox}
+
+The cure, \emph{Dyna-Q+}, borrows the bandit idea of optimism. For each pair
+$(s, a)$ keep $\tau(s, a)$, the number of real time steps since it was last
+tried. In planning, pretend the reward was
+\begin{equation}\label{eq:ch08-dynaplus}
+r + \kappa \sqrt{\tau(s, a)} ,
+\end{equation}
+for a small constant $\kappa > 0$. Pairs untried for a long time accumulate a
+bonus, planning spreads that bonus to the states leading to them, and
+eventually the greedy policy goes and checks. (Dyna-Q+ also lets planning
+consider actions never tried from a visited state, modelled as ``stay put,
+no reward'', so they can collect a bonus too.) As with UCB's bonus in
+Chapter~\ref{ch:02}, the longer a possibility goes unchecked, the less sure we
+are what it pays.
+
+With $\kappa = 10^{-3}$, Dyna-Q+ found the shortcut in all $16$ runs and ended
+at about $12.6$ steps per goal, near the best possible with $\varepsilon =
+0.1$. Curiosity has a price, though. Before the change, while Dyna-Q+ kept
+checking the closed right end of the wall, it collected $87$ goals to Dyna-Q's
+$124$. And the dose matters: with $\kappa = 3 \times 10^{-3}$ the bonuses
+swamp the real reward, and the agent tours stale corners of the maze, reaching
+the goal only about $19$ times in $8000$ steps.
+
+% ------------------------------------------------------------
+\section{Learned models, and how they fail}\label{sec:ch08-fail}
+
+Tables only work for small worlds. For a robot arm, a car or a video game the
+model must be a function approximator, just as Chapter~\ref{ch:05} replaced
+the Q-table by a network. With continuous state vectors $\vect{s} \in \R^{D}$
+and actions $\vect{a}$, a typical learned model is a neural network
+$\hat{f}_{\bm{\phi}}$ with parameters $\bm{\phi}$ that predicts the next state,
+trained by least squares on the transitions $\mathcal{D} = \{(\vect{s}_i,
+\vect{a}_i, \vect{s}'_i)\}$:
+\begin{equation}\label{eq:ch08-modelloss}
+\mathcal{L}(\bm{\phi}) = \frac{1}{\abs{\mathcal{D}}} \sum_{i}
+\norm{\vect{s}'_i - \hat{f}_{\bm{\phi}}(\vect{s}_i, \vect{a}_i)}^2 .
+\end{equation}
+(As \seevol{3}{Chapter~6} showed, least squares is maximum likelihood if the
+next state is the prediction plus Gaussian noise.) In practice the network
+usually predicts the \emph{change} $\vect{s}' - \vect{s}$ rather than
+$\vect{s}'$ itself: over one short time step most of the next state is just the
+current state, and predicting only the difference spares the network from
+having to learn to copy its input.
+\sidenote{Bold $\vect{s}$ marks a continuous state vector; plain $s$ stays a
+discrete state, as in earlier chapters.}
+
+\subsection{A pendulum, learned}
+
+Our running example is a pendulum: a rod with a weight on the end, pivoting
+freely, with a little friction and a motor at the pivot. Its state is the
+angle $\theta$ (zero when hanging straight down) and the angular velocity
+$\omega$; the action is a torque $u$ between $-2$ and $2$. The true dynamics
+are
+\begin{equation}\label{eq:ch08-pendulum}
+\dot{\theta} = \omega, \qquad \dot{\omega} = -9.81 \sin\theta - 0.05\,\omega + u ,
+\end{equation}
+(gravity, friction, motor), which we step forward in time increments of
+$0.05$~s.
+
+We let the agent see $1200$ transitions from random torques, and fit five
+small networks (two hidden layers of $64$ units), each on its own bootstrap
+resample of the data, an \emph{ensemble} whose use will become clear shortly.
+The fits are excellent: one step ahead, the predicted angle is off by
+$0.0035$ radians on average, about a fifth of a degree.
+
+Now ask the model something harder. Give the pendulum a firm kick from the
+bottom, $\omega = 6.3$ rad/s, and ask each model what happens over the next
+ten seconds, feeding each prediction back in as the next input. This is
+called an \emph{open-loop rollout}, and it is exactly what a planner does
+when it imagines a sequence of actions. Figure~\ref{fig:ch08-compound}(a)
+shows the answer. The real pendulum swings up almost to the top and falls
+back. Three of the five models say it goes over the top and starts spinning.
+
+\begin{figure}[tb]
+\begin{adjustwidth}{0pt}{-\dimexpr\marginparwidth+\marginparsep\relax}
+\centering
+\includegraphics[width=\linewidth]{ch08_compound.pdf}
+\end{adjustwidth}
+\caption{Compounding error. (a) After a kick of $6.3$ rad/s from the bottom,
+the real pendulum (black) swings up almost to the top ($\theta = \pi$) and
+falls back; three of five learned models (green) carry it over the top. (b)
+Mean angle error over $300$ random starts and random torques, against the
+number of imagined steps $k$ (log--log). Notice that the error starts at the
+one-step error $\varepsilon$ and grows roughly like $k\varepsilon$, and that
+the disagreement between ensemble members (dashed) tracks the true error
+closely, without ever seeing the truth.}
+\label{fig:ch08-compound}
+\end{figure}
+
+Nothing is wrong with any single prediction. The trouble is that a rollout
+feeds the model its own output. A tiny error in step one becomes a slightly
+wrong input for step two, which produces a slightly more wrong output, and
+so on. Near the top of the swing, where a hair's difference in speed decides
+between falling back and going over, the errors decide everything.
+
+How fast do the errors grow? A short argument gives a bound.
+
+\begin{lemma}{Compounding error}{ch08-compound}
+Suppose the true dynamics $\vect{s}_{t+1} = f(\vect{s}_t)$ (with the action
+sequence fixed, so we can leave it out) are Lipschitz with constant $L$:
+$\norm{f(\vect{x}) - f(\vect{y})} \le L \norm{\vect{x} - \vect{y}}$ for all
+$\vect{x}, \vect{y}$. Suppose the model's one-step error is at most
+$\varepsilon$ everywhere: $\norm{\hat{f}(\vect{x}) - f(\vect{x})} \le
+\varepsilon$. Start the model and reality in the same state and let
+$e_k = \norm{\hat{\vect{s}}_k - \vect{s}_k}$ be the gap after $k$ steps. Then
+\begin{equation}\label{eq:ch08-compound}
+e_k \le \varepsilon\,(1 + L + L^2 + \dots + L^{k-1}) =
+\begin{cases} k\,\varepsilon, & L = 1,\\[2pt]
+\varepsilon\,\dfrac{L^k - 1}{L - 1}, & L \ne 1. \end{cases}
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+The trick is to add and subtract $f(\hat{\vect{s}}_k)$, what reality would do
+from the model's (wrong) state, and use the triangle inequality:
+\begin{align*}
+e_{k+1} = \norm{\hat{f}(\hat{\vect{s}}_k) - f(\vect{s}_k)}
+&\le \norm{\hat{f}(\hat{\vect{s}}_k) - f(\hat{\vect{s}}_k)} + \norm{f(\hat{\vect{s}}_k) - f(\vect{s}_k)}\\
+&\le \varepsilon + L\, e_k .
+\end{align*}
+The first term is the model's fresh one-step error; the second is the old
+error, stretched by the dynamics. Starting from $e_0 = 0$, unrolling gives
+$e_1 \le \varepsilon$, $e_2 \le \varepsilon + L\varepsilon$, $e_3 \le
+\varepsilon + L\varepsilon + L^2 \varepsilon$, and so on. The sum of the
+geometric series $1 + L + \dots + L^{k-1}$ is $(L^k - 1)/(L - 1)$ for $L \ne 1$
+(multiply it by $L - 1$ and watch the terms cancel), and $k$ for $L = 1$.
+\end{proof}
+
+Read the two cases as two regimes. If the dynamics don't stretch differences
+($L \approx 1$), errors add up \emph{linearly}: after $k$ steps you have $k$
+one-step errors. With $\varepsilon = 0.0035$ that predicts at most about
+$0.07$ radians after $20$ steps, and Figure~\ref{fig:ch08-compound}(b)
+measures $0.044$. If the dynamics are expanding ($L > 1$), as near the top of
+the pendulum's swing, where nearby trajectories fly apart, the errors grow
+\emph{exponentially}: with $L = 1.1$ the bound after $20$ steps is already
+$57\varepsilon$, and with $L = 1.5$ it is over $6600\varepsilon$. Chaotic
+systems such as the weather are the extreme case.
+
+\begin{whybox}{Why don't the one-step errors average out, the way noise does in stochastic gradient descent?}
+Averaging needs errors that are independent and centred on zero, so that
+positives cancel negatives. Rollout errors are neither. Each step's input is
+the previous step's output, so an error made at step $3$ is still there,
+built into the state, at step $4$ and every step after: errors are inherited,
+not redrawn. And a model's errors are systematic, not random: if it
+underestimates friction at one point of the swing, it underestimates it
+every time the pendulum passes there.
+
+There is a second, sneakier effect. A model is accurate where its training
+data lie. A rollout that has drifted a little off course visits states that
+are a little unlike the training data, where the model is a little worse,
+which pushes the rollout further off course. The model is being asked
+questions from a distribution it was not trained on, and that distribution
+shift feeds on itself: in reality $\varepsilon$ grows as the rollout wanders.
+\end{whybox}
+
+\subsection{The planner as a loophole-hunter}
+
+Compounding error makes a model inaccurate. Planning makes things worse in a
+specific way: a planner is an optimiser, and an optimiser pointed at an
+imperfect model will seek out its flaws.
+
+\begin{intuition}
+Imagine a student who has a copy of last year's marking scheme, with a few
+mistakes in it: one question rewards an answer that is actually wrong. A
+student who studies the subject is barely affected. A student who optimises
+for the marking scheme finds the mistake and writes the wrong answer with
+total confidence. Planners are the second student. Wherever the model is too
+optimistic, the planner's search will find it, because that is where the
+predicted return is highest.
+\end{intuition}
+
+Figure~\ref{fig:ch08-exploit} shows this in the smallest possible setting: a
+single decision, choosing an action $a$ between $-3$ and $3$, with a model of
+the reward learned from $25$ noisy samples that only cover $a \in [-2.2,
+0.3]$. Inside the data, all five networks of the ensemble agree with the
+truth and with each other. Outside, they extrapolate in five different
+directions, because nothing in the data pins them down. Three of the five
+predict that the best action is $a = 3$, at the edge of the range, with
+predicted rewards between $1.0$ and $3.8$. A planner trusting any one of them
+would choose $a = 3$ and receive $-1.35$, the worst reward available. The
+true best action, near $a = -0.6$ inside the data, pays about $0.93$.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_exploit.pdf}
+\caption{A planner exploits its model. Five networks (green lines; the band
+is their mean $\pm$ two standard deviations) are fitted to $25$ noisy samples
+(circles) of the true reward (dashed). Inside the data they agree; outside,
+they diverge. Three of them put their maximum at $a = 3$, where the true
+reward is the worst of all. Notice that the ensemble's disagreement is a
+warning light: maximising ``mean minus two standard deviations'' (triangle)
+picks a near-optimal action.}
+\label{fig:ch08-exploit}
+\end{figure}
+
+This is Chapter~\ref{ch:05}'s maximisation bias, taken to an extreme: the
+estimates outside the data are not just noisy but unconstrained, so the max
+leaps to the most fantastical prediction available.
+The same phenomenon reappears in the training of chatbots, where a policy
+optimised against a learned \emph{reward} model learns to exploit its blind
+spots (\seevol{11}{Chapters~3--4}).
+
+\subsection{Knowing what you don't know}
+
+The way out is for the model to report its own uncertainty, and for the
+planner to take it seriously. The ensemble is the workhorse here. Train $K$
+models on bootstrap resamples of the data (the bagging of \seevol{4}{Chapter~6})
+and from different random initialisations. Where data are plentiful the
+members agree; where data are thin they disagree, and their spread is a usable
+estimate of how wrong any one of them might be.
+Figure~\ref{fig:ch08-compound}(b) shows how well this works on the pendulum:
+the ensemble's spread tracks the true error over the whole rollout, and the
+ensemble never saw the true trajectory.
+
+Then there are two opposite ways to use the uncertainty, and which one is
+right depends on whether the agent can go and check.
+\begin{itemize}
+  \item \textbf{Optimism}, when the agent can still explore: add a bonus for
+  uncertainty, as UCB did in Chapter~\ref{ch:02} and Dyna-Q+ did above.
+  Uncertain actions get tried, and trying them shrinks the uncertainty. In
+  Figure~\ref{fig:ch08-exploit}, an optimist would go and test $a = 3$ once,
+  learn that it is bad, and refit.
+  \item \textbf{Pessimism}, when trying things is expensive, dangerous or
+  impossible: subtract a penalty for uncertainty, and so stay where the model
+  is trustworthy. In Figure~\ref{fig:ch08-exploit}, maximising the mean minus
+  two standard deviations picks $a = -0.57$, within a whisker of the true
+  best. We'll see in Section~\ref{sec:ch08-offline} that this is the central
+  idea of learning from fixed datasets.
+\end{itemize}
+
+\begin{keyidea}
+A planner is an optimiser, and it will find wherever the model is too
+optimistic. Models must therefore come with uncertainty, typically from an
+ensemble, and the planner must either go and check uncertain predictions
+(optimism) or avoid relying on them (pessimism).
+\end{keyidea}
+
+Two further habits keep learned models honest. The first is to imagine only
+a short way ahead. Since error grows with the rollout length $k$, start short
+imagined rollouts from states the agent has really visited, rather than long
+ones from the start. MBPO (Michael Janner and colleagues, 2019) is Dyna built
+this way: an ensemble generates many imagined branches, often only one to a
+few steps long, each starting from a real state, and a model-free
+actor--critic learns from them. The second habit is to \emph{replan
+constantly}, so that reality corrects the plan before the errors have time to
+grow. That is the subject of the next section.
+
+% ------------------------------------------------------------
+\section{Planning by imagination}\label{sec:ch08-plan}
+
+Dyna uses a model to train a value function, which then picks actions
+instantly. The other classic way to use a model is to plan \emph{at decision
+time}: every time the agent must act, it imagines many possible futures and
+picks the action that leads to the best one. AlphaZero's search was
+decision-time planning in a discrete game tree. With continuous actions,
+there is no tree to search, but we can still optimise.
+
+\subsection{Model predictive control}
+
+The idea is called \emph{model predictive control}, MPC for short, and it is
+older than reinforcement learning.
+
+\begin{definition}{Model predictive control}{ch08-mpc}
+At each time step $t$, in the current state $\vect{s}_t$:
+\begin{enumerate}
+  \item \textbf{Plan}: using the model, find a sequence of $H$ actions
+  $\vect{a}_t, \dots, \vect{a}_{t+H-1}$ (the planning \emph{horizon}) that
+  maximises the predicted return
+  \begin{equation}\label{eq:ch08-mpc}
+  \hat{J}(\vect{a}_{t:t+H-1}) = \sum_{k=0}^{H-1} \gamma^{k}\, \hat{r}(\hat{\vect{s}}_{t+k}, \vect{a}_{t+k}),
+  \end{equation}
+  where the imagined states start at the real one, $\hat{\vect{s}}_t =
+  \vect{s}_t$, and follow the model, $\hat{\vect{s}}_{t+k+1} =
+  \hat{f}(\hat{\vect{s}}_{t+k}, \vect{a}_{t+k})$.
+  \item \textbf{Act}: execute only the \emph{first} action $\vect{a}_t$.
+  \item \textbf{Repeat}: observe the real next state and plan again from
+  scratch.
+\end{enumerate}
+\end{definition}
+
+Throwing away all but the first action of a carefully optimised plan looks
+wasteful, but it is the source of MPC's robustness. By the next step the agent
+is back in contact with reality, and any drift of the model has been corrected
+by an actual observation, so compounding errors never compound for long.
+
+How do we solve the optimisation in step 1? If the model and reward are
+differentiable we can use gradient ascent on the action sequence. A simpler
+and surprisingly strong alternative needs no gradients at all.
+\emph{Random shooting} samples many action sequences at random, rolls each
+out in the model, and keeps the best. Its refinement, the
+\emph{cross-entropy method} (CEM), developed by Reuven Rubinstein in the late
+1990s, makes the sampling learn:
+\begin{enumerate}
+  \item Keep an independent Gaussian for each action in the sequence, with
+  means $\bm{\mu}$ and standard deviations $\bm{\sigma}$ (starting, say,
+  from $\bm{\mu} = \vect{0}$).
+  \item Sample $N$ action sequences from these Gaussians and score each by
+  its predicted return~\eqref{eq:ch08-mpc}.
+  \item Keep the best $M$ (the \emph{elites}), and set $\bm{\mu}$ and
+  $\bm{\sigma}$ to the mean and standard deviation of the elites.
+  \item Repeat a few times; then execute the first action of $\bm{\mu}$.
+\end{enumerate}
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=0.84\linewidth]{ch08_cem.pdf}
+\caption{The cross-entropy method planning a route for a point mass from the
+start (dot) to the goal (star) around an obstacle, $30$ steps ahead. In each
+iteration $150$ action sequences are sampled (grey trajectories); the $15$
+best (green) are used to refit the sampling distribution, whose mean plan is
+shown in coral. Notice iteration 1: the elites go round both sides, and their
+average runs straight into the obstacle. By iteration 4 the samples have
+committed to one side, and by iteration 6 the mean plan passes cleanly below
+the obstacle and ends near the goal.}
+\label{fig:ch08-cem}
+\end{figure}
+
+Figure~\ref{fig:ch08-cem} watches CEM plan a route for a point mass that must
+steer around an obstacle. The first round of samples is a random spray. The
+elites include routes passing above and below the obstacle, and their mean,
+the coral line, goes straight through it: averaging two good plans can give a
+bad one, the price of fitting a single Gaussian to options in separate clumps.
+Within a few iterations the elites settle on one side, the spread shrinks, and
+the mean plan threads past the obstacle. The whole thing is a few lines of
+code, and a GPU can roll out thousands of candidate plans in parallel.
+
+\begin{inpractice}
+MPC has been the workhorse of industrial process control since the late
+1970s, when oil refineries and chemical plants began using it to steer
+processes with dozens of interacting variables, and it runs inside many legged
+robots, drones and self-driving cars today, replanning tens or hundreds of
+times a second. With learned models, PETS (Kurtland Chua and colleagues,
+2018) ran CEM through an ensemble of probabilistic networks and needed many
+times fewer samples than the model-free methods of its day on simulated robot
+tasks. Rules of thumb: keep the horizon only as long as the model stays
+accurate, and warm-start each optimisation from the previous step's plan
+shifted by one step.
+\end{inpractice}
+
+\subsection{World models: dreaming in pixels}
+
+So far our models predicted compact states such as an angle and a velocity.
+But many agents see the world through a camera. Could an agent learn a model
+of a video game, or of a street, from raw pixels?
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+  fr/.style={draw=black!45, fill=black!5, minimum width=1.05cm, minimum height=1.05cm, font=\footnotesize},
+  zr/.style={circle, draw=accent, fill=accent!14, thick, minimum size=10mm, inner sep=0pt, font=\small},
+  zi/.style={circle, draw=accent, fill=white, thick, dashed, minimum size=10mm, inner sep=0pt, font=\small},
+  dyn/.style={draw=lmcoral, fill=lmcoral!10, rounded corners=2pt, font=\scriptsize, minimum width=8mm, minimum height=6mm},
+  ar/.style={-{Stealth[length=1.8mm]}, semithick, black!60},
+  outp/.style={font=\scriptsize, text=black!70}]
+  \node[fr] (o1) at (0, 2.5) {$\vect{o}_t$};
+  \node[fr] (o2) at (2.8, 2.5) {$\vect{o}_{t+1}$};
+  \node[zr] (z1) at (0, 0) {$\vect{z}_t$};
+  \node[zr] (z2) at (2.8, 0) {$\vect{z}_{t+1}$};
+  \node[zi] (z3) at (5.6, 0) {$\hat{\vect{z}}_{t+2}$};
+  \node[zi] (z4) at (8.4, 0) {$\hat{\vect{z}}_{t+3}$};
+  \node[font=\large, text=black!45] (dots) at (9.8, 0) {$\cdots$};
+  \draw[ar] (o1) -- node[pos=0.42, left, outp] {encode} (z1);
+  \draw[ar] (o2) -- node[pos=0.42, left, outp] {encode} (z2);
+  \foreach \a/\b/\k/\n in {z1/z2/t/t+1, z2/z3/t+1/t+2, z3/z4/t+2/t+3} {
+    \node[dyn] (d\k) at ($(\a)!0.5!(\b)$) {dyn};
+    \draw[ar] (\a) -- (d\k); \draw[ar] (d\k) -- (\b);
+    \node[outp] (act\k) at ($(d\k)+(0,1.0)$) {$\vect{a}_{\k}$};
+    \draw[ar] (act\k) -- (d\k);
+    \node[outp] (rw\k) at ($(d\k)+(0,-1.0)$) {$\hat{r}_{\n}$};
+    \draw[ar] (d\k) -- (rw\k);
+  }
+  \draw[ar] (z4) -- (dots);
+  \node[fr, draw=accent!60, fill=accent!5, dashed] (o3) at (5.6, 2.5) {$\hat{\vect{o}}_{t+2}$};
+  \draw[ar, densely dashed] (z3) -- node[pos=0.42, right, outp] {decode} (o3);
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, black!50]
+    (-0.6, -1.6) -- node[below=4pt, font=\footnotesize\itshape, text=black!60] {real frames, encoded} (3.4, -1.6);
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, accent!70]
+    (4.9, -1.6) -- node[below=4pt, font=\footnotesize\itshape, text=accent!80!black] {imagined: no frames needed} (10.1, -1.6);
+\end{tikzpicture}
+\caption{A world model. An encoder turns real frames into latent states
+(filled circles); a dynamics model (coral) predicts the next latent and the
+reward from the current latent and an action. Imagined latents (dashed
+circles) can be rolled forward without any frames at all. Notice that the
+decoder is optional at planning time: it is used in training, to force the
+latents to describe the frames, and it lets us look at the dream.}
+\label{fig:ch08-worldmodel}
+\end{figure}
+
+Predicting the next $64 \times 64$ colour image directly, $12{,}288$ numbers,
+and doing so thousands of times inside a planner, would be both expensive and
+fragile. The successful approach splits the job in two:
+\begin{enumerate}
+  \item An \emph{encoder} compresses each observation $\vect{o}_t$ into a short
+  latent vector $\vect{z}_t$, and a \emph{decoder} maps $\vect{z}_t$ back to an
+  approximation of $\vect{o}_t$. Trained together to reconstruct their input,
+  they form an \emph{autoencoder}: a network forced to squeeze an image through
+  a narrow bottleneck must learn a compact description of what matters in it.
+  (The variational autoencoder used by most world models is developed in
+  \seevol{10}{Chapter~2}.)
+  \item A \emph{latent dynamics model} predicts the next latent vector from the
+  current one and the action, along with the reward. Because one frame
+  rarely tells the whole story (a single frame shows where a ball is but not
+  where it's going, as Chapter~\ref{ch:01}'s Pong frames showed), the
+  dynamics model usually carries a memory: either a few past latents, or a
+  recurrent network whose hidden state $\vect{h}_t$ summarises the history
+  (\seevol{7}{Chapter~3}).
+\end{enumerate}
+Once trained, the agent can imagine entirely inside the latent space: start
+from the latent of the current frame, apply the dynamics model again and
+again with chosen actions, and read off predicted rewards, never decoding a
+single image. Figure~\ref{fig:ch08-worldmodel} draws the arrangement.
+
+{\tcbset{bookbox/.append style={unbreakable}}% keep this box on one page
+\begin{whybox}{If a decoder can turn latent states back into frames, why not plan directly in pixel space?}
+Three reasons, roughly in order of importance. Cost: a planner rolls out
+thousands of imagined trajectories per decision, and stepping a $30$-number
+latent is thousands of times cheaper than generating a $12{,}288$-number
+image. Relevance: most pixels don't matter for the task (the clouds in the
+background of a driving game), and a pixel-space model spends its capacity,
+and accumulates its errors, on all of them. Markovness: a good latent state,
+with memory, summarises the history in a form from which the future can be
+predicted, which a single frame does not.
+
+The decoder is kept anyway because reconstruction is a rich training signal:
+every frame provides thousands of numbers to predict, while the reward
+provides one, often zero. MuZero (Chapter~\ref{ch:07}) sits at the other
+extreme, with no decoder at all.
+\end{whybox}}
+
+To see this work, and to see its limits, we built the smallest world model we
+could. The pendulum is rendered as $24 \times 24$ greyscale frames. The
+encoder is principal component analysis (\seevol{1}{Chapter~7}), keeping $12$
+components, which capture $88\%$ of the pixel variance; PCA is a linear
+autoencoder, and its decoder is just the inverse projection. The dynamics model
+is a small network that predicts the next latent from the last two (the
+two-frame trick, to recover velocity) and the torque. Everything is trained on
+$400$ random-torque episodes, $16{,}400$ frames in all.
+
+Figure~\ref{fig:ch08-dream} shows a dream. We encode two real frames, then let
+the model run on its own, feeding it the same torques the real pendulum
+receives, and decode each imagined latent back into an image. For the first
+half second the dream is faithful: the angle read off the dreamed frames is
+within $0.06$ radians of the truth. Then the dream drifts, faster and faster:
+at one second it has the pendulum on the wrong side of vertical, and by $1.2$
+seconds it is more than a radian off. The frames also turn ghostly, because
+the drifting latent wanders to points no real frame encodes to.
+
+\begin{figure}[tb]
+\begin{adjustwidth}{0pt}{-\dimexpr\marginparwidth+\marginparsep\relax}
+\centering
+\includegraphics[width=\linewidth]{ch08_dream.pdf}
+\end{adjustwidth}
+\caption{A tiny world model dreams a pendulum. Top: real frames every
+$0.1$~s. Middle: the model's dream, decoded into images; only the first two
+latents (outlined frame, and the one $0.05$~s later) come from real frames,
+after which the model runs on its own predictions and the torques alone.
+Bottom: the pendulum's real angle and the angle read off each dreamed frame.
+Notice the dream stays accurate for about half a second, then drifts away and
+blurs.}
+\label{fig:ch08-dream}
+\end{figure}
+
+Real world models are far bigger and better, but they fight the same two
+enemies: drift over long horizons, and imagined states unlike anything seen in
+training.
+
+\subsection{Learning inside the dream}
+
+In 2018 David Ha and J\"urgen Schmidhuber made the idea vivid with a paper
+called simply \emph{World Models}. Their agent had three parts: a variational
+autoencoder (V) that compressed each game frame to a small latent; a recurrent
+network (M) that predicted the next latent, outputting a probability
+distribution rather than a single guess; and a tiny controller (C), a single
+linear layer, small enough to train with CMA-ES, a cousin of the
+cross-entropy method, rather than by gradients. On a car-racing task from
+pixels the agent learned to drive well. In a VizDoom game, where the agent dodges
+fireballs, they trained the controller \emph{entirely inside M's dream} and
+transferred it to the real game.
+
+They also ran straight into the loophole-hunting of
+Section~\ref{sec:ch08-fail}: a controller trained in a too-confident dream
+learned to exploit its flaws, for instance finding ways to make the dreamed
+fireballs simply not appear. Their fix was to raise a ``temperature'' that
+made the dream more random, so that the controller could not count on any
+particular glitch: pessimism by another name.
+
+\begin{history}{From Craik's ``small-scale model'' to dreaming agents (1943--2023)}
+Kenneth Craik's 1943 book argued that thinking is the manipulation of an
+internal model of the world; he died two years later, and the idea took
+decades to become machinery. Around 1990 J\"urgen Schmidhuber proposed agents
+that learn a recurrent-network model of their environment and plan with it,
+and soon afterwards agents rewarded for \emph{improving} that model, an early
+formal version of curiosity. Ha and Schmidhuber's \emph{World Models} (2018)
+gave the modern field its name. Danijar Hafner and colleagues then built a
+line of agents around a recurrent latent model: PlaNet (2019) planned with
+the cross-entropy method in latent space, Dreamer (2020) learned behaviour in
+imagination, DreamerV2 (2021) reached human-level scores across the Atari
+benchmark, and DreamerV3 (2023), with one fixed set of hyperparameters across
+very different domains, became the first agent to collect diamonds in
+\emph{Minecraft} from scratch, without human demonstrations.
+\end{history}
+
+Dreamer's way of learning in the dream deserves a sentence more. It trains an
+actor--critic (Chapter~\ref{ch:06}) on imagined trajectories only: from latent
+states of real experience, it imagines $15$ or so steps ahead using the actor
+to choose actions, and the critic learns values from the predicted rewards.
+Real experience is used only to train the world model; behaviour is learned
+entirely in imagination. Dyna, thirty years on.
+
+The frontier is moving towards much larger models trained on video. DeepMind's
+Genie (2024), for example, learned from unlabelled internet videos of
+platform games to turn a single image into a crude playable world, inferring
+for itself what the controls must be. Such models are generative models of
+video, conditioned on actions, the subject of \textsc{Vol.}~10.
+
+% ------------------------------------------------------------
+\section{Offline RL: learning without acting}\label{sec:ch08-offline}
+
+Every agent so far has learned by acting: try something, see what happens,
+adjust. In many of the places we would most like to use reinforcement
+learning, that is exactly what we can't do. A hospital can't let an algorithm
+experiment on patients; a self-driving car can't learn not to run red lights
+by running some. But these settings have \emph{logs}: years of treatment
+records, millions of miles of human driving. Can an agent
+learn a good policy purely from such a fixed dataset, and only then be
+deployed?
+
+That is \emph{offline reinforcement learning} (it used to be called
+\emph{batch} RL). The dataset $\mathcal{D} = \{(s_i, a_i, r_i, s'_i)\}$ was
+collected by some \emph{behaviour policy} $\pi_\beta$, perhaps a mixture of
+doctors, drivers or older algorithms, and we may not even know what
+$\pi_\beta$ was. Figure~\ref{fig:ch08-settings} sets it beside the online
+settings of earlier chapters.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+  pol/.style={lmnode, minimum width=1.2cm, minimum height=0.75cm},
+  env/.style={lmnode, draw=black!50, fill=black!5, minimum width=1.2cm, minimum height=0.75cm},
+  buf/.style={draw=lmgold!80!black, fill=lmgold!12, rounded corners=2pt, minimum width=1.2cm,
+              minimum height=0.75cm, font=\small\sffamily, align=center},
+  ar/.style={-{Stealth[length=1.8mm]}, semithick, black!60},
+  ttl/.style={font=\footnotesize\bfseries, text=black!75, align=center},
+  lab/.style={font=\scriptsize\itshape, text=black!60}]
+  % (a) online on-policy: policy above, world below, loop
+  \node[ttl] at (0.7, 2.35) {(a) online, on-policy\\(Ch.~6)};
+  \node[pol] (p1) at (0.7, 1.2) {$\pi_k$};
+  \node[env] (e1) at (0.7, -0.6) {world};
+  \draw[ar] (p1.east) to[out=-30, in=30] node[lab, right] {act} (e1.east);
+  \draw[ar] (e1.west) to[out=150, in=210] node[lab, left] {learn} (p1.west);
+  % (b) online off-policy: policy, world, buffer triangle
+  \node[ttl] at (4.7, 2.35) {(b) online, off-policy\\(Ch.~5)};
+  \node[pol] (p2) at (3.75, 1.2) {$\pi_k$};
+  \node[env] (e2) at (5.65, 1.2) {world};
+  \node[buf] (b2) at (4.7, -0.6) {buffer $\mathcal{D}$};
+  \draw[ar] (p2) -- node[lab, above] {act} (e2);
+  \draw[ar] (e2) -- node[lab, right, pos=0.4] {store} (b2.north east);
+  \draw[ar] (b2.north west) -- node[lab, left, pos=0.6] {learn} (p2);
+  % (c) offline: pi_beta -> data -> pi -> world (dashed)
+  \node[ttl] at (9.15, 2.35) {(c) offline\\(this section)};
+  \node[env] (beta) at (8.1, 1.2) {$\pi_\beta$};
+  \node[buf] (b3) at (8.1, -0.6) {data $\mathcal{D}$};
+  \node[pol] (p3) at (10.2, -0.6) {$\pi$};
+  \node[env] (e3) at (10.2, 1.2) {world};
+  \draw[ar] (beta) -- node[lab, left] {logged} (b3);
+  \draw[ar] (b3) -- node[lab, above] {learn} (p3);
+  \draw[ar, dashed] (p3) -- node[lab, right] {deploy} (e3);
+  \draw[black!25, dashed] (2.55, -1.2) -- (2.55, 2.7);
+  \draw[black!25, dashed] (7.0, -1.2) -- (7.0, 2.7);
+\end{tikzpicture}
+\caption{Three ways to get data. (a) On-policy methods learn from the current
+policy's fresh experience and then discard it. (b) Off-policy methods such as
+DQN store experience in a replay buffer, but the buffer keeps being refreshed
+by the current policy. (c) Offline RL gets one fixed dataset, logged long ago
+by a behaviour policy $\pi_\beta$, and must learn a policy without ever
+interacting. Notice that in (c) no arrow returns from the world to the data.}
+\label{fig:ch08-settings}
+\end{figure}
+
+\subsection{The obvious approach, and why it fails}
+
+Chapter~\ref{ch:04} made a point of Q-learning being \emph{off-policy}: it
+learns about the greedy policy from data generated by a different one. So why
+not run Q-learning over the logs and be done?
+
+Let's try. Figure~\ref{fig:ch08-offline} uses an $8 \times 5$ grid: start S
+at the bottom left, goal G at the bottom right, $-1$ reward per step, no
+discounting, so the best route, straight along the bottom row, has return
+$-7$. The dataset was logged by two behaviour policies, each of which makes a
+random move $15\%$ of the time. Source~1, a timid policy, runs $100$ episodes
+from S: it goes three cells right, climbs to the top row, crosses it and comes
+down the far side, $15$ steps when nothing slips. Source~2 runs $30$
+episodes that start in the middle of the bottom row and go straight to G.
+Together that is $2003$ transitions, covering $108$ of the $160$ possible
+state--action pairs. From S, the logged behaviour takes $18.4$ steps on
+average.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch08_offline.pdf}
+\caption{Offline RL on a logged dataset. (a) Cell shading shows how often each
+cell appears in the data; the lines sketch the two behaviour policies.
+(b)--(d) Greedy actions of three policies learned from the same data, with
+one real run of each (thick line). Arrows in coral are actions that never
+occur in the data. Notice that naive Q-learning (c) prefers unlogged actions
+almost everywhere and never reaches the goal, while Q-learning restricted to
+logged actions (d) stitches the two sources into the optimal $7$-step route,
+better than any trajectory in the data and better than imitation (b).}
+\label{fig:ch08-offline}
+\end{figure}
+
+We run three learners on the same data. \emph{Behaviour cloning} simply
+imitates: in each cell it takes the action most often logged there.
+\emph{Naive offline Q-learning} sweeps the Q-learning
+update~\eqref{eq:ch04-qlearning} over the logged transitions until it
+converges, starting from $Q = 0$. A third variant comes later. We then run
+each learned policy, for real, from S.
+
+Behaviour cloning reproduces the timid route, $15$ steps: it imitates
+source~1, since in the middle cell of the bottom row source~1's ``up'' was
+logged far more often than source~2's ``right''. Naive Q-learning is a
+disaster. It never reaches the goal at all, wandering until our $50$-step
+limit cuts it off. Yet its value estimates are wildly cheerful:
+$Q(\text{S}, \text{up}) = -1$, a claim that the whole journey from S costs
+one step.
+
+Here is what happened. The update's target is $r + \max_{a'} Q(s', a')$,
+and the max ranges over \emph{all} actions in $s'$, including actions that
+were never taken there. Their values have never been updated, so they still
+hold their initial value, $0$, which, in a world where every step costs $-1$,
+is absurdly optimistic. The max picks them. So every logged transition into a
+cell with an unlogged action gets the target $-1 + 0$, the greedy policy heads
+for unlogged actions, and in the real grid those lead nowhere useful.
+
+With a neural network the value of an untried action is whatever the network
+happens to extrapolate, as in Figure~\ref{fig:ch08-exploit}; some
+extrapolation will be too high, the max will find it, and bootstrapping will
+copy the error into every state that leads there. Scott Fujimoto, David Meger and
+Doina Precup named this \emph{extrapolation error} in 2019, and showed that
+standard deep off-policy algorithms such as DQN could fail completely when
+trained on fixed data, even data logged by an expert.
+
+\begin{whybox}{Chapter 4 said Q-learning can learn from data generated by any policy. Why does it fail on a fixed dataset?}
+Look again at the fine print of Chapter~\ref{ch:04}'s convergence result: the
+behaviour policy must keep trying \emph{every action in every state}, forever.
+That condition is doing real work. A fixed dataset violates it: some actions
+in some states simply never appear, and no amount of sweeping over the data
+will teach the learner what they do.
+
+Online off-policy learning, as in DQN, also starts with poor estimates of
+untried actions, but it has a built-in correction. If the greedy policy
+becomes infatuated with an overestimated action, it \emph{takes} that action,
+sees the disappointing result, and the new transition, landing in the replay
+buffer, corrects the estimate. Overestimation is self-limiting when you can
+act. Offline, the correcting experience never arrives; the error just sits
+there and spreads.
+\end{whybox}
+
+\subsection{Staying close to the data}
+
+Every successful offline method enforces some version of one principle:
+\emph{don't trust values you have no data for}. There are three main ways to
+enforce it.
+
+\textbf{Constrain the policy.} Only allow the learned policy to choose actions
+that the behaviour policy might have chosen. Fujimoto's BCQ (for
+batch-constrained Q-learning) does this by training a generative model of
+$\pi_\beta$ and letting the Q-function choose only among actions sampled from
+it. In a table, the simplest version is to let both the max in the target and
+the final greedy choice range only over actions that appear in the data for
+that state. That is the third learner of Figure~\ref{fig:ch08-offline}(d), and
+it finds the optimal $7$-step route.
+
+Notice how. No single logged episode from S took that route. But source~1
+contains the steps from S to the middle of the bottom row, and source~2
+contains the steps from there to G, and dynamic programming joins them, just
+as the whybox of Section~\ref{sec:ch08-two} promised a model would. This
+\emph{stitching} is why offline RL can beat the behaviour that produced its
+data, and why it can beat imitation, which copies the behaviour and its
+detours along with it. Implicit Q-learning (IQL, Ilya Kostrikov, Ashvin Nair
+and Sergey Levine, 2021) does the same for continuous actions: it never
+evaluates an action outside the dataset at all, and estimates the ``max'' from
+the best of the logged actions instead.
+
+\textbf{Make the values conservative.} Instead of restricting the actions,
+push down the values of actions the data don't support. Conservative
+Q-learning (CQL; Aviral Kumar and colleagues, 2020) adds a penalty to the
+usual squared TD error:
+\begin{equation}\label{eq:ch08-cql}
+\begin{split}
+\mathcal{L}(Q) = {}& \E_{\mathcal{D}}\big[(Q(s, a) - y)^2\big]\\
+&+ \alpha\, \E_{(s,a) \sim \mathcal{D}} \Big[\, \log \sum_{b} e^{Q(s, b)} - Q(s, a) \Big] ,
+\end{split}
+\end{equation}
+where $y = r + \gamma \max_{a'} Q(s', a')$ is the usual TD target.
+The first term inside the penalty, the \emph{log-sum-exp}, is a soft maximum:
+it is always at least $\max_b Q(s,b)$ and close to it when one action
+dominates. So the penalty is roughly ``the best value claimed in $s$, minus
+the value of the action actually logged in $s$''. Minimising it lowers
+whichever actions currently look best and raises the logged one, so an
+action can only keep a high value if the data back it up through the TD term.
+The constant $\alpha > 0$ sets how conservative to be.
+
+\begin{example}{What the CQL penalty does to the values}{ch08-cqlstep}
+In some state $s$ with four actions, suppose $Q(s, \cdot) = (-3, -5, 0, 0)$,
+where actions $3$ and $4$ never appear in the data (their zeros are, as in our
+grid, untouched initial values), and the logged action is action $1$. The
+derivative of $\log \sum_b e^{Q(s,b)}$ with respect to $Q(s, b)$ is
+$e^{Q(s,b)} / \sum_{b'} e^{Q(s,b')}$, the softmax (\seevol{4}{Chapter~4}),
+and the derivative of $-Q(s, a)$ is $-1$ for the logged action only. So
+\begin{align*}
+\frac{\partial\, \text{penalty}}{\partial Q(s, \cdot)}
+&= \softmax\!\big(Q(s,\cdot)\big) - (1, 0, 0, 0)\\
+&= (0.024, 0.003, 0.486, 0.486) - (1, 0, 0, 0)\\
+&= (-0.976,\ 0.003,\ 0.486,\ 0.486).
+\end{align*}
+A gradient-descent step subtracts a multiple of this: the logged action's
+value goes \emph{up} (by $0.976$ per unit step), the two unlogged actions go
+\emph{down} (by $0.486$ each), and action $2$, already low, barely moves. The
+log-sum-exp itself is $\log(e^{-3} + e^{-5} + 1 + 1) = 0.721$, a little above
+the max of $0$.
+\end{example}
+
+\textbf{Be pessimistic about the model.} The third route is model-based.
+Learn a model from the logs, as in Section~\ref{sec:ch08-fail}, and do Dyna-style
+learning in imagination, but subtract an uncertainty penalty from the
+imagined rewards, $\hat{r}(s,a) - \lambda\, u(s,a)$, where $u$ is, for
+example, the disagreement of an ensemble. Imagined trajectories that wander
+away from the data become unrewarding, so the policy learns to stay where the
+model can be trusted. MOPO (Tianhe Yu and colleagues) and MOReL (Rahul
+Kidambi and colleagues), both from 2020, built offline algorithms on this
+idea. It is exactly the ``mean minus two standard deviations'' choice of
+Figure~\ref{fig:ch08-exploit}, applied over whole trajectories.
+
+\begin{keyidea}
+Offline, the agent can never check its guesses, so optimism is fatal and
+pessimism is the cure. Keep the learned policy where the data are, by
+restricting its actions, by penalising the values of unsupported actions, or
+by penalising uncertainty in a learned model, and let dynamic programming
+stitch the logged pieces into something better than the behaviour that
+logged them.
+\end{keyidea}
+
+A quite different line of work treats offline RL as sequence modelling. The
+Decision Transformer (Lili Chen and colleagues, 2021) trains a Transformer
+(\seevol{7}{Chapter~6}) to predict the logged actions, conditioned on the
+states so far and on the return that was eventually achieved. At test time
+you ask it for a high return and it produces actions that, in the data,
+tended to precede high returns. It uses no Bellman equation at all; how well
+it stitches, compared with dynamic programming, is debated.
+
+How do you know whether an offline policy is good before you deploy it? It is
+tempting to evaluate it on the same logs, by reweighting the logged returns
+with importance sampling (\seevol{3}{Chapter~8}): a trajectory gets weight
+$\prod_{t} \pi(a_t \given s_t) / \pi_\beta(a_t \given s_t)$, the ratio of how
+likely it is under the new policy to how likely it was under the old one. The
+estimate is unbiased, but the product of $H$ ratios has a variance that
+typically grows exponentially with the horizon $H$; Exercise~\ref{ex:ch08-ope}
+gives an example where it is $2^H - 1$. Over long episodes a handful of
+trajectories end up with enormous weights and the estimate is noise. The
+fixes (weighting per decision, using a learned model or value function as a
+control variate, or simply a careful, limited real-world trial) all trade
+bias against variance, so treat any single offline evaluation number with
+suspicion.
+
+% ------------------------------------------------------------
+\section{Out of the simulator}\label{sec:ch08-real}
+
+Most of the triumphs in this volume happened inside computers. Simulated
+worlds reset instantly, run faster than real time, can be copied a thousand
+times, and never break. A real robot runs at the speed of physics, wears out,
+and pays for every failure; its sensors are noisy and delayed, and the world
+keeps changing.
+
+Learned models are one answer: they make each real interaction count for
+more. The other answer, and the one behind most real-world successes so far,
+is to do the learning in a \emph{simulator} built by hand from physics, and
+then transfer the result. The difficulty is the \emph{reality gap}. No
+simulator is exact: masses are a little off, friction is modelled crudely,
+motors respond with delays the simulator ignores. A policy optimised in the
+simulator will exploit its every quirk, exactly as a planner exploits a learned
+model, and may fail in the real world.
+
+Figure~\ref{fig:ch08-sim2real} shows the effect on a toy problem small enough
+to see whole. A cart must be brought from position $1$ to rest at $0$ by a
+force chosen by a simple feedback policy, $u = -k_p x - k_d v$, with two gains
+$k_p$ and $k_d$ to tune. Our simulator has a cart of mass $1$ that responds
+instantly. Tuning the gains in it gives an aggressive controller ($k_p \approx
+306$, $k_d \approx 33$) that stops the cart fast. Now suppose the real motor
+responds with a delay. With $100$ milliseconds of delay the aggressive gains
+make the cart overshoot and swing back and forth, with a cost $19$ times
+higher than in the simulator.
+
+\begin{figure}[tb]
+\begin{adjustwidth}{0pt}{-\dimexpr\marginparwidth+\marginparsep\relax}
+\centering
+\includegraphics[width=\linewidth]{ch08_sim2real.pdf}
+\end{adjustwidth}
+\caption{The reality gap, and domain randomisation. Feedback gains for a cart
+are tuned either on one nominal simulator (coral) or on average over
+simulators with randomised mass and actuator delay (green). (a) Cost on a
+real cart (mass $1$) as its actuator delay grows. (b) Position over time on a
+cart that differs from the simulator in both ways (mass $1.3$, delay
+$100$~ms). Notice that the nominal gains are the best in their own simulator
+(dashed) but oscillate on the real cart, while the randomised gains give up a
+little in the simulator and hold up everywhere else.}
+\label{fig:ch08-sim2real}
+\end{figure}
+
+The fix is called \emph{domain randomisation}, and it is almost
+embarrassingly simple. Don't train in one simulator; train in many, each with
+its parameters drawn at random from a range wide enough to contain the real
+world. Here we tuned a second pair of gains to minimise the cost averaged over
+simulated carts with masses between $0.5$ and $2$ and delays from $0$ to $120$
+ms. The result is gentler ($k_p \approx 30$, $k_d \approx 9$). In the nominal
+simulator it is slightly worse than the aggressive gains ($0.064$ against
+$0.050$), but at $100$ ms of delay it is more than ten times better ($0.086$
+against $0.97$), and on the cart of panel~(b), which differs from the
+simulator in both mass and delay, it settles quickly while the aggressive
+gains oscillate.
+
+Why does training on deliberately wrong simulators help? Because if the
+randomisation is wide enough, the real world looks to the policy like one more
+draw from the family it was trained on, and a policy that does well across the
+family can't rely on any one simulator's quirks. A policy with memory can even
+work out, from how the world responds to its first few actions, which member
+of the family it is in, and adapt. The price is some conservatism; the art is
+to randomise what is genuinely uncertain, and no more.
+
+Josh Tobin and colleagues introduced domain randomisation in 2017, training
+an object detector on wildly unrealistic rendered images that then worked on
+real camera images. OpenAI used it at scale to train a robot hand, entirely in
+simulation, to rotate a block (2018) and then to manipulate a Rubik's cube
+(2019). Jemin Hwangbo and colleagues (2019) took a complementary route for the
+ANYmal legged robot: they learned a neural model of the part the simulator got
+most wrong, the motors, from real measurements, and plugged it into the
+simulator, a small learned world model patched into a hand-built one.
+
+\begin{inpractice}
+Some deployments that came out of simulators: in 2020, Marc Bellemare and
+colleagues reported a controller for Loon's stratospheric balloons, trained
+in simulation with historical wind data, that steered real balloons over the
+Pacific by choosing altitudes to ride favourable winds. In 2022, Jonas Degrave
+and colleagues trained a policy in a simulator to control the magnetic coils
+of the TCV tokamak in Lausanne, a fusion research reactor, and it shaped and
+held real plasmas. Common rules of thumb: randomise
+what you are unsure of (masses, friction, delays, sensor noise, lighting);
+model actuators and latency carefully, since they are the usual culprits;
+give policies memory so they can adapt; and plan a period of careful,
+supervised real-world fine-tuning.
+\end{inpractice}
+
+The real world also forces the question of what the reward should be. Every
+algorithm in this volume optimises what it is given, ruthlessly: planners
+exploit flawed models, and simulator-trained policies exploit simulator
+quirks. A misspecified reward is the same problem one level up. When the ``world'' is a conversation
+with a person and the reward comes from a learned model of human preferences,
+this becomes the central problem of making language models helpful and
+honest, which is where \textsc{Vol.}~11 picks up the story.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch08-summary}
+
+A model-based agent turns experience into a model and the model, by planning,
+into behaviour. In small worlds the model can be counted; Dyna showed that
+planning can then be nothing more exotic than Q-learning on imagined
+transitions, and that a few dozen imagined updates per real step can cut the
+experience needed by nearly an order of magnitude. Models go wrong in two ways that model-free agents
+never face: their errors compound over imagined rollouts, roughly linearly or
+exponentially in the horizon, and planners hunt down their optimistic
+mistakes. Ensembles estimate where a model can be trusted; optimism uses that
+estimate to explore, pessimism to stay safe. Model predictive control replans
+at every step so that reality keeps correcting the model, and world models
+compress pixels into latent states in which agents can plan and even learn by
+dreaming. Offline RL learns from fixed logs, where pessimism is essential and
+dynamic programming can stitch logged fragments into better routes. And
+simulators with randomised physics have carried policies onto real robots,
+balloons and fusion reactors.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain the difference between model-free and model-based RL,
+        and between distribution and sample models, and why a model learned
+        from the same data can still make learning more efficient.
+  \item You can estimate a tabular model by counting, derive it as the
+        maximum-likelihood estimate, and plan with it by certainty equivalence.
+  \item You can state the Dyna-Q algorithm, implement it, and explain why
+        planning updates propagate reward information backwards faster than
+        real experience, and what prioritized sweeping improves.
+  \item You can explain why Dyna-Q fails when the world changes and how
+        Dyna-Q+'s bonus $\kappa\sqrt{\tau}$ fixes it, and at what cost.
+  \item You can derive the compounding-error bound of
+        Lemma~\ref{lem:ch08-compound}, linear or exponential in the horizon,
+        and explain why rollout errors don't average out.
+  \item You can explain why planners exploit model errors, how ensembles
+        measure uncertainty, and when to be optimistic or pessimistic about it.
+  \item You can describe model predictive control and the cross-entropy
+        method, and the parts of a latent world model (encoder, latent
+        dynamics, decoder) and why planning happens in the latent space.
+  \item You can explain extrapolation error in offline RL, why it doesn't
+        afflict online off-policy learning, and how policy constraints,
+        conservative values (CQL) and pessimistic models address it.
+  \item You can explain the reality gap and why domain randomisation helps,
+        with its trade-off between robustness and performance.
+\end{itemize}
+\end{recap}
+
+That completes our tour of reinforcement learning, which began with
+Thorndike's cats and ends with agents that dream. Two later volumes carry it forward. \textsc{Vol.}~10 builds
+the generative models (autoencoders, diffusion models and their video
+descendants) that today's world models are made of. And \textsc{Vol.}~11 turns
+the policy gradients of Chapter~\ref{ch:06} and this chapter's lessons about
+exploited models onto language models: a learned model of human preferences
+supplies the reward, and keeping the policy where that reward model can be
+trusted turns out to matter enormously.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(In words.)} (a) In two or three sentences each, describe
+  what a model-free and a model-based agent do with a single transition
+  $(s, a, r, s')$. (b) Give one situation where you would expect model-based
+  RL to win by a wide margin, and one where you would not, and say why.
+  (c) A colleague says ``a model can't contain more information than the data
+  it was trained on, so model-based RL can't be more data-efficient''. What is
+  right and what is wrong about this?
+  \label{ex:ch08-words}
+
+  \item \easy \emph{(Counting a model.)} An agent following a fixed policy in
+  a two-state world logs eight transitions: from A it went to B three times
+  with reward $1$ and stayed in A once with reward $0$; from B it went to A
+  twice with reward $0$ and stayed in B twice with reward $2$. (a) Write down
+  the maximum-likelihood model $\hat{p}(s' \given s)$ and $\hat{r}(s)$, the
+  expected reward on leaving $s$. (b) With $\gamma = 0.9$, solve the Bellman
+  equations of the estimated model for the certainty-equivalence values
+  $v(\text{A})$ and $v(\text{B})$. (c) What would batch TD(0)
+  (Chapter~\ref{ch:04}) converge to on these eight transitions?
+  \label{ex:ch08-count}
+
+  \item \medium \emph{(How fast does planning propagate?)} A deterministic
+  corridor has states $1, \dots, L$ followed by a goal paying $1$; every step
+  right costs nothing; $\gamma < 1$ and $\alpha = 1$. (a) Show that tabular
+  Q-learning, starting from $Q = 0$ and walking straight right in each
+  episode, needs $L$ episodes before $Q(1, \text{right}) > 0$. (b) Dyna-Q
+  holds $m$ state--action pairs in its model, including the $L$ corridor
+  transitions, while all Q-values are still zero, and it picks planning
+  updates uniformly at random. Argue that the
+  expected number of planning updates before $Q(1, \text{right}) > 0$ is $Lm$.
+  Evaluate it for $L = 10$, $m = 40$. (c) In what order would prioritized
+  sweeping perform the updates, and how many would it need?
+  \label{ex:ch08-corridor}
+
+  \item \medium \emph{(Compounding error.)} (a) Redo the proof of
+  Lemma~\ref{lem:ch08-compound} and show that if the dynamics are
+  \emph{contracting}, $L < 1$, the error stays bounded for ever, by
+  $\varepsilon/(1 - L)$. Interpret this for a heavily damped system.
+  (b) A model has one-step error $\varepsilon = 0.01$. Compute the bound after
+  $k = 10$ and $k = 50$ steps for $L = 0.9$, $1$ and $1.2$. (c) A planner
+  needs its imagined states to be accurate to $0.1$. What is the longest safe
+  horizon in each case?
+  \label{ex:ch08-bound}
+
+  \item \medium \emph{(The cross-entropy method by hand.)} A one-dimensional
+  planner wants to minimise the cost $J(a) = (a - 1)^2$. Its current sampling
+  distribution is $\mathcal{N}(0, 1)$, and it draws the six samples $-1.0$,
+  $-0.2$, $0.3$, $0.9$, $1.5$, $2.2$. (a) Compute each sample's cost and the
+  new mean and standard deviation if the $2$ best samples are kept as elites;
+  repeat with $3$ elites. (b) Which choice moves faster, and which is safer
+  against an unlucky draw? (c) Explain, with a sketch, how averaging the
+  elites can produce a bad plan when there are two separate good regions, as
+  in iteration 1 of Figure~\ref{fig:ch08-cem}.
+  \label{ex:ch08-cem}
+
+  \item \medium \emph{(The CQL penalty.)} (a) Show that for any vector
+  $\vect{q} \in \R^K$, $\max_b q_b \le \log \sum_b e^{q_b} \le \max_b q_b + \log
+  K$. (b) Show that $\partial \log \sum_b e^{q_b} / \partial q_c =
+  \softmax(\vect{q})_c$. (c) In a state with $Q(s, \cdot) = (-2, -2, 1)$, where
+  only actions $1$ and $2$ appear in the data and each is logged equally often,
+  compute the gradient of the average penalty $\log \sum_b e^{Q(s,b)} -
+  \frac12[Q(s,1) + Q(s,2)]$ and describe what one gradient step does.
+  \label{ex:ch08-cql}
+
+  \item \hard \emph{(Off-policy evaluation blows up.)} A behaviour policy picks
+  one of two actions uniformly at random at each of $H$ steps; the target
+  policy always picks action $1$. A trajectory's importance weight is $w =
+  \prod_{t=1}^{H} \pi(a_t \given s_t) / \pi_\beta(a_t \given s_t)$. (a) Show
+  that $w = 2^H$ if every logged action was $1$, and $0$ otherwise. (b) Show
+  that $\E_{\pi_\beta}[w] = 1$ and $\Var_{\pi_\beta}[w] = 2^H - 1$. (c) If
+  every trajectory has return $G = 1$, the importance-sampling estimate of the
+  target policy's value from $N$ logged trajectories is $\frac1N \sum_i w_i$.
+  For $H = 20$, roughly how many trajectories are needed before you expect to
+  see even one with nonzero weight? What does this say about evaluating
+  offline policies over long horizons?
+  \label{ex:ch08-ope}
+
+  \item \hard \emph{(Why randomisation makes controllers gentler.)} A scalar
+  system obeys $x_{t+1} = x_t + b\,u_t$ with the policy $u_t = -k x_t$, so
+  $x_{t+1} = (1 - bk)\,x_t$. The simulator says $b = 1$, but the real $b$ is
+  only known to lie uniformly in $[0.5, 1.5]$. (a) Which $k$ is optimal in the
+  simulator (it sends $x$ to zero in one step)? (b) Domain randomisation picks
+  $k$ to minimise $\E_b[(1 - bk)^2]$. Find this $k$ in terms of $\E[b]$ and
+  $\E[b^2]$, and evaluate it. (c) Compare the two gains' expected squared
+  contraction factor over the randomised family, and their factors at $b = 0.5$
+  and $b = 1.5$. Explain in words why the randomised gain is smaller.
+  \label{ex:ch08-dr}
+
+  \item \medium \emph{(Coding: the price of planning.)} Using the Dyna-Q
+  listing of Section~\ref{sec:ch08-dyna}, run $20$ runs of $30$ episodes for
+  each $n \in \{0, 1, 5, 20, 50\}$. For each $n$ report (i) the median, over
+  runs, of the first episode taking at most $20$ steps, (ii) the average total
+  number of real steps in episodes $2$--$30$, and (iii) that number times
+  $n + 1$, the total number of Q-updates. Which $n$ minimises real experience,
+  and which minimises computation? Why do the returns from more planning
+  diminish?
+  \label{ex:ch08-code}
+\end{exlist}

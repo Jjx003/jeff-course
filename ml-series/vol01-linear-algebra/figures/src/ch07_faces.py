@@ -194,8 +194,8 @@ def fig_scree(lam):
         ax.axhline(100 * thr, color=col, lw=0.8, ls=(0, (3, 2)))
         ax.plot([k, k], [0, 100 * cum[k - 1]], color=col, lw=0.8, ls=(0, (3, 2)))
         yl = {0.90: 42, 0.95: 30, 0.99: 18}[thr]
-        ax.text(K + 0.5, yl, f"{int(100*thr)}% of the variance needs $k={k}$", color=col,
-                fontsize=7.5, ha="right", va="center",
+        ax.text(46.3, yl, f"{int(100*thr)}% needs $k={k}$", color=col,
+                fontsize=7.5, ha="right", va="center", zorder=6,
                 bbox=dict(facecolor="white", edgecolor="none", pad=0.8))
     ax.set_xlim(0, K + 0.7)
     ax.set_ylim(0, 102)

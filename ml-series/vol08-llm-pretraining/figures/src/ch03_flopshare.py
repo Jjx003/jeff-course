@@ -13,17 +13,17 @@ import lmstyle as lm
 
 lm.setup(accent="4A235A")
 A = lm.ACCENT
-fig, ax = plt.subplots(figsize=(lm.WIDTHS["margin"], 1.55))
+fig, ax = plt.subplots(figsize=(lm.WIDTHS["margin"], 1.75))
 d = np.logspace(np.log10(600), np.log10(16000), 100)
 for nctx, col, lab, yl in [(2048, A, "context 2k", 0.9), (8192, lm.CORAL, "context 8k", 0.9)]:
     ax.loglog(d, 100 * nctx / (12 * d), color=col, lw=1.3)
 gpt3 = [768, 1024, 1536, 2048, 2560, 4096, 5140, 12288]
 ax.loglog(gpt3, [100 * 2048 / (12 * x) for x in gpt3], "o", ms=2.6, color=A, zorder=4)
-ax.text(700, 3.0, "context 2k", color=A, fontsize=7)
-ax.text(2300, 45, "context 8k", color=lm.CORAL, fontsize=7)
-ax.text(5000, 0.75, "GPT-3\n175B", color=A, fontsize=6.5)
-ax.set_xlabel("width $d_{\\mathrm{model}}$", labelpad=1, fontsize=7.5)
-ax.set_ylabel("extra FLOPs (%)", labelpad=1, fontsize=7.5)
-ax.tick_params(labelsize=6.5)
+ax.text(640, 2.6, "context 2k", color=A, fontsize=7.6)
+ax.text(1900, 48, "context 8k", color=lm.CORAL, fontsize=7.6)
+ax.text(4300, 0.68, "GPT-3\n175B", color=A, fontsize=7.4)
+ax.set_xlabel("width $d_{\\mathrm{model}}$", labelpad=1, fontsize=7.8)
+ax.set_ylabel("extra FLOPs (%)", labelpad=1, fontsize=7.8)
+ax.tick_params(labelsize=7.4)
 ax.set_ylim(0.6, 150)
 lm.save(fig, __file__, "ch03_flopshare")

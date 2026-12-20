@@ -163,7 +163,7 @@ def fig_family():
         m = np.abs(xs) <= k
         ax.fill_between(xs[m], 0, npdf(xs[m]), color=A, alpha=al, lw=0)
     ax.plot(xs, npdf(xs), color=A, lw=1.5)
-    for k, pct, y in [(1, "68.3%", 0.47), (2, "95.4%", 0.53), (3, "99.7%", 0.59)]:
+    for k, pct, y in [(1, "68.3%", 0.465), (2, "95.4%", 0.555), (3, "99.7%", 0.645)]:
         ax.annotate("", xy=(-k, y), xytext=(k, y),
                     arrowprops=dict(arrowstyle="<|-|>", color="#555555", lw=0.7, shrinkA=0, shrinkB=0))
         ax.text(0, y + 0.008, pct, ha="center", va="bottom", fontsize=8, color="#333333",
@@ -171,9 +171,9 @@ def fig_family():
         for sgn in (-1, 1):
             ax.plot([sgn * k, sgn * k], [0, y], color="#AAAAAA", lw=0.5, ls=(0, (2, 2)), zorder=0)
     ax.set_xticks([-3, -2, -1, 0, 1, 2, 3])
-    ax.set_xticklabels([r"$\mu-3\sigma$", r"$-2\sigma$", r"$-\sigma$", r"$\mu$", r"$\sigma$", r"$2\sigma$", r"$\mu+3\sigma$"],
+    ax.set_xticklabels([r"$\mu-3\sigma$", r"$\mu-2\sigma$", r"$\mu-\sigma$", r"$\mu$", r"$\mu+\sigma$", r"$\mu+2\sigma$", r"$\mu+3\sigma$"],
                        fontsize=7.5)
-    ax.set_xlim(-3.8, 3.8); ax.set_ylim(0, 0.66); ax.set_yticks([])
+    ax.set_xlim(-3.8, 3.8); ax.set_ylim(0, 0.72); ax.set_yticks([])
     ax.spines["left"].set_visible(False)
     ax.set_title("(b) the 68\u201395\u201399.7 rule", loc="left", fontsize=8.5)
     fig.tight_layout(w_pad=2.0)

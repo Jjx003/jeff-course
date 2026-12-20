@@ -1,0 +1,268 @@
+\section*{Chapter 4: Training a Giant Without It Falling Over}
+
+\solution{4.1}
+(a) The forward and backward passes are recomputed from scratch at every
+step, so the rounding errors they make are fresh each time, tiny (under
+half a percent per number in bf16), and point in random directions. Their
+net effect is a small random wobble in the gradient, much smaller than the
+wobble that stochastic gradient descent already tolerates from using a
+minibatch instead of the whole dataset. The weights are different: they
+are a running total of every update ever made. If they are stored in bf16,
+any update smaller than half the gap between neighbouring bf16 numbers is
+rounded away completely, and the same thing happens again on the next step
+and the next. That error is not random; it always cancels the update, so it
+accumulates instead of averaging out, and the weight can stop moving
+altogether. Keeping an fp32 master copy, whose gaps are tens of thousands of
+times finer, avoids this.
+
+(b) The two formats spend their bits differently. fp16 has only 5 exponent
+bits, so its range is narrow: numbers below about $6\times10^{-8}$ become
+zero. Many gradient values are smaller than that, and would be lost.
+Multiplying the loss by a large factor multiplies every gradient by the same
+factor (chain rule), lifting them into the representable range; dividing by
+the factor afterwards, in fp32, undoes the change. bf16 keeps fp32's 8
+exponent bits, so it can represent numbers as small as about $10^{-38}$:
+gradients essentially never underflow, and no scaling is needed.
+
+\solution{4.2}
+(a) $0.75 = \tfrac12+\tfrac14 = 0.11_2 = 1.1_2\times2^{-1}$. The sign bit
+is 1 (negative). The exponent field is $-1+127 = 126 = 01111110_2$. The
+mantissa is the digits after the point, $1$, padded to seven bits:
+$1000000$. So the bits are \texttt{1\,01111110\,1000000}. (As a check,
+these are the top 16 bits of the float32 pattern \texttt{0xBF400000}.)
+
+(b) $300$ lies between $2^8=256$ and $2^9=512$, where bf16's 7 mantissa bits
+give a gap of $2^{8-7} = 2$. The representable numbers nearby are $\dots,
+298, 300, 302,\dots$ (indeed $300 = 256\times(1+22/128)$). The exact sum
+$300.6$ is $0.6$ from $300$ and $1.4$ from $302$, so it rounds to $300$: the
+update is lost entirely.
+
+(c) In fp16 the gap in the same interval is $2^{8-10} = 0.25$, so the
+neighbours of $300.6$ are $300.5$ and $300.75$. It is $0.1$ from $300.5$
+and $0.15$ from $300.75$, so the stored value is $300.5$. The update
+survives, with a rounding error of $0.1$ (about 17\% of the update).
+
+\solution{4.3}
+(a) After scaling, the smallest gradient is $S\times10^{-9}$ and the
+largest is $S\times3\times10^{-2}$. To avoid flushing to zero we ask that
+the smallest be at least the smallest fp16 subnormal,
+$2^{-24}\approx5.96\times10^{-8}$:
+$S \ge 5.96\times10^{-8}/10^{-9} = 59.6$, so $S\ge2^6=64$. To avoid
+overflow the largest must not exceed $65{,}504$:
+$S\le 65{,}504/0.03 \approx 2.18\times10^{6}$, so $S\le 2^{21} =
+2{,}097{,}152$ (check: $2^{21}\times0.03\approx62{,}915<65{,}504$, while
+$2^{22}\times0.03\approx125{,}829$ overflows). Any power of two from $2^6$
+to $2^{21}$ works.
+
+(b) Now the smallest must be at least the smallest normal number,
+$2^{-14}\approx6.10\times10^{-5}$: $S\ge6.10\times10^{-5}/10^{-9}\approx
+61{,}035$, so $S\ge2^{16}=65{,}536$. The upper limit is unchanged, so $S$
+can be $2^{16},\dots,2^{21}$: six choices.
+
+(c) The range of gradient magnitudes is not fixed. Gradients shrink as
+training proceeds and the loss falls, they differ between parts of the
+model, and occasional bursts (for instance near a loss spike) can be orders
+of magnitude larger than usual. A fixed $S$ chosen early would eventually
+either overflow during a burst or let small gradients underflow later.
+Dynamic scaling (halve on overflow, double after a long quiet streak) keeps
+$S$ as large as is currently safe.
+
+\solution{4.4}
+(a) Square the update and take expectations:
+$\E[\theta'^2] = (1-\eta h)^2\E[\theta^2] - 2\eta(1-\eta h)\E[\theta\xi] +
+\eta^2\E[\xi^2]$. The noise is independent of $\theta$ with mean zero, so
+$\E[\theta\xi]=\E[\theta]\E[\xi]=0$, and $\E[\xi^2]=\Var[\xi]=c/B$. Hence
+$s' = (1-\eta h)^2 s + \eta^2c/B$. A steady state satisfies
+$s^* = (1-\eta h)^2s^*+\eta^2c/B$, so
+$s^*\,[1-(1-\eta h)^2] = \eta^2c/B$. Since $1-(1-\eta h)^2 = \eta h(2-\eta
+h)$,
+\begin{equation*}
+s^* = \frac{\eta^2 c/B}{\eta h(2-\eta h)} = \frac{\eta c}{Bh(2-\eta h)} .
+\end{equation*}
+
+(b) Replace $\eta\to2\eta$ and $B\to2B$:
+$s^*_{\text{new}} = \dfrac{2\eta c}{2B\,h\,(2-2\eta h)} = \dfrac{\eta
+c}{Bh(2-2\eta h)}$. Dividing by the old floor,
+$s^*_{\text{new}}/s^* = (2-\eta h)/(2-2\eta h)$. The gap $s-s^*$ is
+multiplied by $(1-\eta h)^2$ per step originally and by $(1-2\eta h)^2$ with
+the doubled rate.
+
+When $\eta h\ll1$, the floor ratio is $\approx(2-\eta h)/(2-2\eta h)\approx
+1+\eta h/2\approx1$: the floor is essentially unchanged. And
+$(1-2\eta h)^2\approx1-4\eta h\approx\big((1-\eta h)^2\big)^2$: one step of
+the doubled setting makes about as much progress as two steps of the
+original. So doubling batch and learning rate together reaches the same
+floor in half the steps, using the same number of examples: the linear
+scaling rule.
+
+As $2\eta h\to2$ the picture breaks. The floor ratio's denominator
+$2-2\eta h\to0$, so the floor blows up, and the contraction factor
+$(1-2\eta h)^2\to1$, so progress stalls; beyond $2\eta h=2$ the iteration
+diverges. The doubled learning rate has hit the stability limit
+$\eta<2/h$, and no further batch increase can be matched by a learning-rate
+increase.
+
+\solution{4.5}
+(a) Write $a = \vect G\T\mat H\vect G + \tr(\mat H\mat\Sigma)/B$ for the
+bracket in Equation~\ref{eq:ch04-improve}, so $\Delta\mathcal L(\epsilon) =
+\epsilon\norm{\vect G}^2 - \tfrac12a\epsilon^2$. Its derivative is
+$\norm{\vect G}^2 - a\epsilon$, which vanishes at $\epsilon_{\text{opt}} =
+\norm{\vect G}^2/a$; the second derivative $-a<0$ confirms a maximum.
+Substituting,
+$\Delta\mathcal L_{\text{opt}} = \norm{\vect G}^4/a -
+\tfrac12\norm{\vect G}^4/a = \tfrac12\norm{\vect G}^4/a$. Now divide
+numerator and denominator by $\vect G\T\mat H\vect G$: $a/(\vect G\T\mat
+H\vect G) = 1 + \tr(\mat H\mat\Sigma)/(B\,\vect G\T\mat H\vect G) =
+1+\mathcal B_{\text{noise}}/B$. Hence
+\begin{equation*}
+\epsilon_{\text{opt}} = \frac{\norm{\vect G}^2/(\vect G\T\mat H\vect G)}
+{1+\mathcal B_{\text{noise}}/B} = \frac{\epsilon_{\max}}{1+\mathcal B_{\text{noise}}/B},
+\end{equation*}
+and in the same way $\Delta\mathcal L_{\text{opt}} =
+\Delta\mathcal L_{\max}/(1+\mathcal B_{\text{noise}}/B)$ with
+$\Delta\mathcal L_{\max} = \tfrac12\norm{\vect G}^4/(\vect G\T\mat H\vect
+G)$.
+
+(b) With $\mathcal B_{\text{noise}} = 2$M tokens,
+$S/S_{\min} = 1+\mathcal B_{\text{noise}}/B$ and $E/E_{\min} =
+1+B/\mathcal B_{\text{noise}}$:
+\begin{center}
+\begin{tabular}{@{}rcc@{}}
+\toprule
+$B$ (tokens) & $S/S_{\min}$ & $E/E_{\min}$\\
+\midrule
+0.5M & $1+4=5$ & $1+0.25=1.25$\\
+2M & $2$ & $2$\\
+8M & $1.25$ & $5$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Each row satisfies $(S/S_{\min}-1)(E/E_{\min}-1)=1$. The small batch is
+frugal with tokens but needs five times the minimum number of steps; the
+large batch finishes in few steps but burns five times the minimum tokens.
+
+\solution{4.6}
+(a) Multiply every gradient by $k$. The first moment is a weighted sum of
+gradients, so $m_t\to k\,m_t$; the second is a weighted sum of squared
+gradients, so $v_t\to k^2v_t$ and $\sqrt{v_t}\to k\sqrt{v_t}$ (as $k>0$).
+The bias corrections divide by constants that do not depend on the
+gradients. So $\hat m_t/\sqrt{\hat v_t}\to k\hat m_t/(k\sqrt{\hat v_t}) =
+\hat m_t/\sqrt{\hat v_t}$: unchanged. (With $\epsilon>0$ the invariance holds
+only as long as $\sqrt{\hat v_t}\gg\epsilon$.)
+
+(b) With $m=v=0$ before the step, afterwards $m = (1-\beta_1)g$ and
+$v=(1-\beta_2)g^2$, so the update has size
+$\eta(1-\beta_1)|g|/(\sqrt{1-\beta_2}\,|g|) = \eta(1-\beta_1)/\sqrt{1-\beta_2}$.
+With $\beta_1=0.9$: for $\beta_2=0.9$, $0.1/\sqrt{0.1}\approx0.32\,\eta$;
+for $0.95$, $0.1/\sqrt{0.05}\approx0.45\,\eta$; for $0.99$, $0.1/0.1 =
+1.0\,\eta$; for $0.999$, $0.1/\sqrt{0.001}\approx3.16\,\eta$.
+
+(c) Clipping multiplies the current gradient by one number. By (a), Adam's
+update is insensitive to such overall scalings, and the example in (b)
+makes this vivid: the quiet parameter's step does not depend on $|g|$ at
+all, so clipping $g$ leaves it unchanged. Large Adam steps arise from the
+ratio of a coordinate's current gradient to its own history, which clipping
+does not touch. (Clipping still helps by keeping one huge gradient from
+inflating $v$ and distorting later steps.)
+
+\solution{4.7}
+(a) Equation~\ref{eq:ch04-deltaa} gives $|\Delta a_i| = \eta\norm{\vect
+h}_1$, and $\norm{\vect h}_1$ grows in proportion to $d$ when the typical
+$|h_j|$ is fixed. Going from $1024$ to $8192$ multiplies $d$ by 8, so the
+first-step change is 8 times larger.
+
+(b) The hidden and output matrices get $\eta\, d_0/d = 2^{-8}\times
+1024/8192 = 2^{-8}/2^{3} = 2^{-11}$. (The input layer, biases and gains keep
+$2^{-8}$.)
+
+(c) $\mu$P's output variance is $(1/d)(d_0/d) = d_0/d^2$, so its standard
+deviation is $\sqrt{d_0}/d = 32/8192 = 2^{-8}\approx0.0039$. The standard
+parametrisation would use $1/\sqrt{8192}\approx0.0110$. The ratio is
+$\sqrt{d_0/d} = 1/\sqrt8\approx0.35$: the $\mu$P output layer starts almost
+three times smaller.
+
+\solution{4.8}
+(a) With $z_j\to z_j+a$ for all $j$,
+$p_j \to e^{z_j+a}/\sum_k e^{z_k+a} = e^a e^{z_j}/(e^a Z) = p_j$, so every
+probability, and hence $-\log p_y$, is unchanged. Meanwhile
+$Z\to e^aZ$, so $\log Z\to\log Z + a$.
+
+(b) By the chain rule, $\partial(\log Z)^2/\partial z_j = 2\log Z\cdot
+\partial\log Z/\partial z_j$, and
+$\partial\log Z/\partial z_j = (1/Z)\,\partial Z/\partial z_j = e^{z_j}/Z =
+p_j$. So the derivative is $2\log Z\,p_j$.
+
+(c) Choose $a=-\log Z$. By (a), the new log-normaliser is $\log Z - \log Z
+= 0$ and the probabilities are unchanged. Now let $p^*$ be the predictions
+that minimise the cross-entropy alone. For any logits, cross-entropy plus
+z-loss is at least $\text{CE}(p^*) + 0$, since the cross-entropy is at
+least its minimum and the z-loss is non-negative. But the logits producing
+$p^*$, shifted by $a=-\log Z$, achieve exactly $\text{CE}(p^*)+0$. So the
+combined minimum is attained with the same predictions $p^*$: the z-loss
+does not change what the model predicts, only the overall level of its
+logits.
+
+(d) The z-loss gradient is $\lambda_z\cdot2\log Z\cdot p_j =
+10^{-4}\times2\times20\times p_j = 0.004\,p_j$. The cross-entropy gradient
+is $p_j$ on a non-target logit and $p_y-1$ on the target. So on non-target
+logits the z-loss gradient is $0.4\%$ of the cross-entropy gradient: far too
+small to compete with learning, but it acts persistently in the one
+direction (the overall level) in which the cross-entropy exerts no force at
+all, so over many steps it is enough to pull $\log Z$ back towards zero.
+
+\solution{4.9}
+(a) $w(\tau) = \delta/\tau + \tau/(2M)$, so $w'(\tau) = -\delta/\tau^2 +
+1/(2M)$. Setting it to zero gives $\tau^2 = 2\delta M$, $\tau^* =
+\sqrt{2\delta M}$; $w''(\tau) = 2\delta/\tau^3>0$, so this is a minimum. At
+$\tau^*$ the save cost is $\delta/\sqrt{2\delta M} = \sqrt{\delta/(2M)}$ and
+the lost-work cost is $\sqrt{2\delta M}/(2M) = \sqrt{2\delta M/(4M^2)} =
+\sqrt{\delta/(2M)}$: equal. Their sum is $2\sqrt{\delta/(2M)} =
+\sqrt{2\delta/M}$.
+
+(b) $M = 40{,}000/4096 \approx 9.77$ hours $\approx 586$ minutes (using
+Equation~\ref{eq:ch04-mtbf}). With $\delta = 2$ minutes,
+$\tau^* = \sqrt{2\times2\times586}\approx\sqrt{2344}\approx48$ minutes and
+$w^* = \sqrt{2\times2/586}\approx\sqrt{0.00683}\approx0.083$, about 8.3\% of
+the compute.
+
+(c) Doubling the accelerators halves $M$ to about 293 minutes. Since
+$\tau^*\propto\sqrt M$ and $w^*\propto1/\sqrt M$, the interval shrinks by
+$\sqrt2$ to about 34 minutes and the waste grows by $\sqrt2$ to about
+11.7\%. Bigger clusters must save more often and still waste more, unless
+saves get faster.
+
+\solution{4.10}
+A float32 has 32 bits; bf16 keeps the top 16. To round to nearest, add
+just under half of the dropped part's range ($\texttt{0x7FFF}$) plus the
+lowest kept bit (so that exact ties round to an even result), then clear
+the low 16 bits:
+\begin{lstlisting}
+import numpy as np
+
+def to_bf16(x):
+    """Round float32 to the nearest bf16 (ties to even)."""
+    u = np.asarray(x, dtype=np.float32).view(np.uint32)
+    u = u.astype(np.uint64)
+    lsb = (u >> 16) & 1             # last bit bf16 keeps
+    u = (u + 0x7FFF + lsb) & 0xFFFF0000   # round, drop
+    return u.astype(np.uint32).view(np.float32)
+
+print(to_bf16(np.float32(1 + 2**-9)))      # 1.0
+print(to_bf16(np.float32(1 + 3 * 2**-9)))  # 1.0078125
+
+w32, w16 = np.float32(1.0), np.float32(1.0)
+for step in range(600):
+    w32 = np.float32(w32 - 5e-4)           # fp32 master
+    w16 = to_bf16(np.float32(w16 - 5e-4))  # in bf16
+print(w32, w16)                            # ~0.7 and 1.0
+\end{lstlisting}
+Why the checks come out as they do: near 1 the bf16 numbers above 1 are
+spaced $2^{-7}$ apart, so the midpoint between $1$ and $1+2^{-7}$ is
+$1+2^{-8} = 1+2\cdot2^{-9}$. The value $1+2^{-9}$ is below the midpoint and
+rounds down to $1$; $1+3\cdot2^{-9}$ is above it and rounds up to
+$1+2^{-7}=1.0078125$. In the loop, $1-0.0005 = 0.9995$ lies between the
+bf16 neighbours $1-2^{-8}\approx0.9961$ and $1$, much closer to $1$, so
+every step rounds back to exactly $1.0$, while the fp32 copy decreases to
+about $0.7$, reproducing Figure~\ref{fig:ch04-swamp}(b). (The intermediate
+cast to \texttt{uint64} avoids overflow when adding to values near the top
+of the 32-bit range.)

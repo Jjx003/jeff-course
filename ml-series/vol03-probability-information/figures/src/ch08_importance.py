@@ -53,9 +53,18 @@ def fig_importance():
     ax.set_xlim(-2, 32); ax.set_ylim(0, 1.1)
     ax.set_xlabel(r"estimate of $P(X>4)$, $\times 10^{-5}$")
     ax.set_ylabel("fraction of runs")
-    ax.text(12, 0.5, f"naive: {np.mean(naive == 0):.0%} of runs\nsee no hits at all",
-            fontsize=7.4, color=lm.GRAY)
-    lm.annotate(ax, f"importance sampling:\nall runs in [{lo:.2f}, {hi:.2f}]", xy=(3.8, 0.95), xytext=(8, 0.85), color=A)
+    ax.text(4.9, 0.81, f"naive: {np.mean(naive == 0):.0%} of runs\nsee no hits at all",
+            fontsize=7.2, color=lm.GRAY, va="top")
+    lm.annotate(ax, f"importance sampling:\nall runs in [{lo:.2f}, {hi:.2f}]", xy=(3.8, 0.95), xytext=(8, 0.88), color=A)
+    # zoom: the actual spread of the 2000 importance-sampling estimates
+    ins = ax.inset_axes([0.50, 0.16, 0.47, 0.30])
+    ins.hist(isv * 1e5, bins=np.linspace(2.9, 3.45, 34), color=A, alpha=0.85, lw=0)
+    ins.axvline(P * 1e5, color=lm.INK, lw=0.7, ls=":")
+    ins.set_yticks([]); ins.set_xticks([3.0, 3.2, 3.4])
+    ins.tick_params(labelsize=6.5, pad=1)
+    ins.set_title("zoom on the green bar", fontsize=6.8, pad=2, color=A)
+    for sp in ["left", "top", "right"]:
+        ins.spines[sp].set_visible(False)
     ax.set_title("(b) 2000 runs, $N=10{,}000$", loc="left", fontsize=8.5)
     print("naive frac zero", np.mean(naive == 0), "naive sd", naive.std(), "IS mean sd", isv.mean(), isv.std(), "P", P)
 
@@ -73,8 +82,8 @@ def fig_importance():
     ax.set_xscale("log"); ax.set_xlim(10, Nmax); ax.set_ylim(0, 2.0)
     ax.set_xlabel("number of samples $N$")
     ax.set_ylabel(r"estimate of $\mathbb{E}_p[X^2]$")
-    ax.text(12, 1.75, r"narrow $q=\mathcal{N}(0,0.5^2)$", color=lm.CORAL, fontsize=7.4)
-    ax.text(12, 1.55, r"wide $q=\mathcal{N}(0,2^2)$", color=lm.BLUE, fontsize=7.4)
+    ax.text(12, 1.93, "narrow\n" + r"$q=\mathcal{N}(0,0.5^2)$", color=lm.CORAL, fontsize=7.2, va="top")
+    ax.text(12, 1.45, "wide\n" + r"$q=\mathcal{N}(0,2^2)$", color=lm.BLUE, fontsize=7.2, va="top")
     ax.set_title("(c) a proposal that is too narrow", loc="left", fontsize=8.5)
     fig.tight_layout(w_pad=1.0)
     lm.save(fig, __file__, "ch08_importance")

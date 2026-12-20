@@ -73,7 +73,7 @@ def fig_recipe():
 def fig_gallery():
     cases = [
         (np.eye(2), "(a) spherical", "$\\Sigma_{11}=\\Sigma_{22}=1$\n$\\Sigma_{12}=0$"),
-        (np.diag([3.0, 0.4]), "(b) axis-aligned", "$\\Sigma_{11}=3,\\ \\Sigma_{22}=0.4$\n$\\Sigma_{12}=0$"),
+        (np.diag([2.0, 0.4]), "(b) axis-aligned", "$\\Sigma_{11}=2,\\ \\Sigma_{22}=0.4$\n$\\Sigma_{12}=0$"),
         (np.array([[1.0, 0.8], [0.8, 1.0]]), r"(c) $\rho=0.8$", "$\\Sigma_{11}=\\Sigma_{22}=1$\n$\\Sigma_{12}=0.8$"),
         (np.array([[2.0, -0.9], [-0.9, 0.8]]), r"(d) $\rho\approx-0.71$", "$\\Sigma_{11}=2,\\ \\Sigma_{22}=0.8$\n$\\Sigma_{12}=-0.9$"),
     ]

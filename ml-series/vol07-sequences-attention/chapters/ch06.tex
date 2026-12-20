@@ -1,0 +1,1402 @@
+% ============================================================
+% Volume 7, Chapter 6 — Attention Is All You Need
+% Figures: figures/src/ch06_context.py (toy 2-D embeddings: contextual
+%          "bank"; attention-weight matrices of Examples 6.1 and 6.2),
+%          figures/src/ch06_scale.py (random queries and keys: why sqrt(d_k)),
+%          figures/src/ch06_heads.py (one head vs four heads on a toy
+%          retrieval task, trained in NumPy).
+%          Seven TikZ diagrams inline (hook, cross vs self, soft lookup,
+%          matrix shapes, multi-head, the Transformer, paths).
+% ============================================================
+\epigraph{We propose a new simple network architecture, the Transformer, based solely on attention mechanisms, dispensing with recurrence and convolutions entirely.}{Ashish Vaswani et al., \emph{Attention Is All You Need}, 2017}
+\chapter{Attention Is All You Need}\label{ch:06}
+
+\begin{bridge}
+Chapter~\ref{ch:05} gave a decoder the power to look back at every word of its source
+sentence, through a weighted average whose weights come from a learned score. But each
+sentence was still read by a recurrent network, one word after another. This chapter
+turns attention inward, so that every word of a sentence looks at every other word of the
+same sentence, and builds it from scratch: queries, keys and values, the mysterious
+$\sqrt{d_k}$, and many heads in parallel. Then we stack the pieces into the Transformer
+and see why, in 2017, it left recurrence behind.
+\end{bridge}
+
+Read these two sentences and decide what \emph{it} refers to in each.
+\begin{center}
+\emph{The animal didn't cross the street because it was too tired.}\\
+\emph{The animal didn't cross the street because it was too wide.}
+\end{center}
+In the first, \emph{it} is the animal: streets don't get tired. In the second, \emph{it}
+is the street: animals aren't wide. The two sentences differ in a single word, and that
+word comes \emph{after} the pronoun. To understand \emph{it}, you glanced forward to
+\emph{tired} or \emph{wide}, then back to \emph{animal} or \emph{street}, five words
+earlier (Figure~\ref{fig:ch06-hook}). Your meaning for one word was assembled by
+consulting other words of the same sentence.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  w/.style={font=\small\sffamily, inner sep=1.5pt, anchor=base},
+  hot/.style={-{Stealth[length=2mm]}, very thick},
+  faint/.style={-{Stealth[length=1.4mm]}, thin, black!25}]
+  \foreach \row/\last/\y/\col in {1/tired/0/lmcoral, 2/wide/-2.75/lmblue} {
+    \node[w] (a\row1) at (0,\y) {The};
+    \foreach \word [count=\i from 2, evaluate=\i as \p using int(\i-1)] in
+        {animal,didn't,cross,the,street,because,it,was,too,\last.} {
+      \node[w, right=0.9mm of a\row\p.base east, anchor=base west] (a\row\i) {\word};
+    }
+    \node[w, draw=\col, fill=\col!12, rounded corners=2pt, anchor=center] at (a\row8.center) {it};
+  }
+  % sentence 1: tired -> animal
+  \draw[hot, lmcoral] (a18.north) to[out=115, in=65] (a12.north);
+  \draw[faint] (a18.north) to[out=100, in=80] (a16.north);
+  \draw[-{Stealth[length=1.6mm]}, lmcoral!70, thick, dashed] (a18.south) to[out=-60, in=-120] (a111.south);
+  % sentence 2: wide -> street
+  \draw[faint] (a28.north) to[out=135, in=50] (a22.north);
+  \draw[hot, lmblue] (a28.north) to[out=100, in=80] (a26.north);
+  \draw[-{Stealth[length=1.6mm]}, lmblue!70, thick, dashed] (a28.south) to[out=-60, in=-120] (a211.south);
+  \node[font=\footnotesize\itshape, text=lmcoral!85!black, anchor=south] at ($(a12.north)!0.5!(a18.north)+(0,1.05)$) {\emph{it} = the animal};
+  \node[font=\footnotesize\itshape, text=lmblue!85!black, anchor=south, fill=white, inner sep=1pt] at ($(a26.north)!0.5!(a28.north)+(0,0.62)$) {\emph{it} = the street};
+  \node[font=\footnotesize\itshape, text=black!55, anchor=north] at ($(a18.south)!0.5!(a111.south)+(0,-0.6)$) {the clue comes later};
+  \node[font=\footnotesize\itshape, text=black!55, anchor=north] at ($(a28.south)!0.5!(a211.south)+(0,-0.6)$) {the clue comes later};
+\end{tikzpicture}
+\caption{Understanding a word means consulting other words of the same sentence. To decide
+what \emph{it} refers to, a reader looks ahead to the clue (\emph{tired} or \emph{wide},
+dashed) and back to the candidate nouns (solid; the thick arrow is the right answer).
+Self-attention, the subject of this chapter, lets every word of a sentence do this, all
+at once.}
+\label{fig:ch06-hook}
+\end{figure}
+
+How would the networks we've built so far manage this? A recurrent network reads left to
+right, so when it reaches \emph{it} it hasn't yet seen \emph{tired}. A bidirectional
+network (Chapter~\ref{ch:04}) can see both sides, but only through states that have been
+passed along, word by word, five or six times, with all the forgetting that
+Chapter~\ref{ch:03} warned us about. Chapter~\ref{ch:05}'s attention offered a better
+idea: when one thing needs information from another, let it look directly. There, a
+decoder looked at the words of a \emph{different} sentence. Here, a word needs to look at
+the words of its \emph{own} sentence.
+
+In June 2017 eight researchers, most of them at Google, posted a paper that took this
+idea to its limit. If attention can connect any two words directly, why keep the
+recurrent network at all? Their model, the \emph{Transformer}, reads a sentence with
+nothing but attention and small feed-forward networks, and every word is processed at the
+same time. It translated better than anything before it, trained in a fraction of the
+time, and within five years had become the engine of most of the AI systems you have heard of. It is
+the T in GPT, and when ChatGPT decides which of your words matter for the next word it
+writes, the mechanism it uses is the one we're about to build.
+
+% ------------------------------------------------------------
+\section{Every word looks at every other word}\label{sec:ch06-self}
+
+Recall the attention step of Chapter~\ref{ch:05}. A decoder state asked a question,
+every annotation of the source sentence was scored against it, a softmax turned the
+scores into weights, and the decoder read the weighted average of the annotations. The
+question came from one sequence and the answers from another. \emph{Self-attention}
+keeps the machinery and changes one thing: the questions and the answers come from the
+same sequence. Every word asks ``which words of my own sentence should I listen to?'',
+and replaces its vector by a weighted average of theirs (Figure~\ref{fig:ch06-crossself}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  src/.style={draw=lmblue, fill=lmblue!10, rounded corners=2pt, minimum width=10.5mm,
+    minimum height=5.5mm, font=\footnotesize\sffamily},
+  tgt/.style={draw=accent, fill=accent!8, rounded corners=2pt, minimum width=10.5mm,
+    minimum height=5.5mm, font=\footnotesize\sffamily},
+  slf/.style={draw=lmgold!90!black, fill=lmgold!15, rounded corners=2pt, minimum width=10.5mm,
+    minimum height=5.5mm, font=\footnotesize\sffamily},
+  lab/.style={font=\footnotesize, text=black!60}]
+  % (a) cross-attention
+  \node[font=\small\bfseries, anchor=west] at (-0.6,2.35) {(a) Chapter 5: across};
+  \foreach \w [count=\i] in {the,black,cat} { \node[src] (s\i) at (1.3*\i-1.3,0) {\w}; }
+  \foreach \w [count=\i] in {le,chat,noir} { \node[tgt] (t\i) at (1.3*\i-1.3,1.6) {\w}; }
+  \foreach \j/\a in {1/0.10,2/0.26,3/0.64} {
+    \pgfmathsetmacro{\lw}{0.3+5*\a}
+    \draw[lmgold!80!black, line width=\lw pt] (t2.south) -- (s\j.north);
+  }
+  \node[lab, anchor=north] at (1.3,-0.4) {source words: keys and values};
+    \node[lab, anchor=west, align=left] at (3.2,1.6) {decoder:\\queries};
+  % (b) self-attention
+  \begin{scope}[xshift=6.1cm]
+  \node[font=\small\bfseries, anchor=west] at (-0.6,2.35) {(b) this chapter: around};
+  \foreach \w [count=\i] in {the,river,bank} {
+    \node[slf] (b\i) at (1.3*\i-1.3,0) {\w};
+    \node[slf] (u\i) at (1.3*\i-1.3,1.6) {\w};
+  }
+  \foreach \i in {1,2} { \foreach \j in {1,2,3} { \draw[black!18, thin] (u\i.south) -- (b\j.north); } }
+  \foreach \j/\a in {1/0.06,2/0.47,3/0.47} {
+    \pgfmathsetmacro{\lw}{0.3+5*\a}
+    \draw[lmgold!80!black, line width=\lw pt] (u3.south) -- (b\j.north);
+  }
+  \node[lab, anchor=north] at (1.3,-0.4) {the same words: keys and values};
+  \node[lab, anchor=west, align=left] at (3.2,1.6) {each word:\\a query};
+  \end{scope}
+\end{tikzpicture}
+\caption{From looking across to looking around. (a) In Chapter~\ref{ch:05}, a word being
+written in one sentence attends to the words of another; line widths show the weights
+of Example~\ref{ex:ch05-attn}. (b) In self-attention every word of a sentence attends to
+every word of the same sentence, itself included. Gold lines show the weights for
+\emph{bank} from Example~\ref{ex:ch06-plain}; grey lines show that the other words do
+the same, at the same time.}
+\label{fig:ch06-crossself}
+\end{figure}
+
+Why would a word want to do that? Chapter~\ref{ch:01} ended with a complaint about word
+vectors: \emph{bank} gets one vector whether it sits beside a river or holds your
+savings. What we want is a vector for a word \emph{in its context}, and the most direct
+way to build one is to let the word blend in information from its neighbours. ELMo did
+this with a bidirectional LSTM (Chapter~\ref{ch:04}); self-attention does it in one step.
+
+\subsection{The simplest self-attention}
+
+Let's build the most naive version we can, with no learned parameters at all, and see
+what it gets right and wrong. A sentence of $n$ words arrives as vectors
+$\vect{x}_1,\dots,\vect{x}_n\in\R^d$, say rows of the embedding table. For the score
+between word $i$ and word $j$ we'll use the plainest similarity there is, the dot
+product, which Luong and colleagues used as a scoring function in 2015
+(Section~\ref{sec:ch05-atwork}). Then softmax and average, exactly as in
+Chapter~\ref{ch:05}:
+\begin{equation}\label{eq:ch06-plain}
+  s_{ij} = \vect{x}_i\T\vect{x}_j,\qquad
+  \alpha_{ij} = \frac{\exp(s_{ij})}{\sum_{k=1}^{n}\exp(s_{ik})},\qquad
+  \vect{z}_i = \sum_{j=1}^{n}\alpha_{ij}\,\vect{x}_j .
+\end{equation}
+Here $s_{ij}$ is the score of word $j$ from the point of view of word $i$, the weights
+$\alpha_{i1},\dots,\alpha_{in}$ are positive and sum to one for each $i$, and
+$\vect{z}_i\in\R^d$ is the new vector for word $i$.\sidenote{Chapter~\ref{ch:05} wrote
+scores as $e_{tj}$. In this chapter they are $s_{ij}$, to keep $e$ free for
+$\exp$.} Every word does this, so $n$ words in give $n$ new vectors out.
+
+\begin{example}{Plain self-attention by hand}{ch06-plain}
+Take a toy two-dimensional embedding whose first coordinate means roughly ``finance''
+and whose second means ``nature'': $\vect{x}_{\text{the}} = (0,0)$,
+$\vect{x}_{\text{river}} = (0,2)$, $\vect{x}_{\text{money}} = (2,0)$ and
+$\vect{x}_{\text{bank}} = (1,1)$. The sentence is \emph{the river bank}.
+
+\emph{Scores for bank.} Dot $(1,1)$ with each word: $s = (0,\ 2,\ 2)$ for
+(\emph{the}, \emph{river}, \emph{bank}).
+
+\emph{Weights.} $e^0 = 1$ and $e^2 = 7.389$, with sum $15.778$, so
+$\alpha = (0.063,\ 0.468,\ 0.468)$.
+
+\emph{New vector.}
+$\vect{z}_{\text{bank}} = 0.063\,(0,0) + 0.468\,(0,2) + 0.468\,(1,1) = (0.468,\ 1.405)$.
+
+In \emph{the money bank} the scores are again $(0, 2, 2)$, because
+$(1,1)\cdot(2,0) = 2$ too, and the same weights give
+$\vect{z}_{\text{bank}} = (1.405,\ 0.468)$. The same word, the same embedding, two
+different outputs: \emph{bank} has been pulled towards nature in one sentence and
+towards finance in the other.
+\end{example}
+
+Figure~\ref{fig:ch06-context} draws the example. The output for \emph{bank} is a
+weighted average of the words in its sentence, so it lies inside the triangle they span
+(the convex-hull picture of Figure~\ref{fig:ch05-weighted}), and which triangle depends
+on the company it keeps. That is a contextual word vector, built from nothing but dot
+products and averages.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.86\linewidth]{ch06_context.pdf}
+\caption{Self-attention makes word vectors contextual (toy two-dimensional embeddings).
+The static vector for \emph{bank} (red dot) is the same in both sentences. After one
+step of plain self-attention it moves to the blue diamond in \emph{the river bank} and
+to the gold diamond in \emph{the money bank}. Each output is a weighted average of its
+sentence's words, so it stays inside that sentence's shaded triangle; the faint lines
+from each diamond have widths proportional to the weights.}
+\label{fig:ch06-context}
+\end{figure}
+
+\subsection{Three things wrong with the simple version}
+
+Now look at the other words of \emph{the river bank}. Panel (a) of
+Figure~\ref{fig:ch06-weights}, a little further on, shows all nine weights: \emph{river}
+puts 0.87 of its attention on itself, and \emph{the}, whose vector is zero, attends to
+everything equally. That self-absorption is not an accident of the numbers.
+
+\begin{whybox}{Why does every word end up attending mostly to itself?}
+Because of the Cauchy--Schwarz inequality (\seevol{1}{Chapter 2}):
+$\vect{x}_i\T\vect{x}_j \le \norm{\vect{x}_i}\,\norm{\vect{x}_j}$, with equality only
+when $\vect{x}_j$ is a positive multiple of $\vect{x}_i$. If all word vectors had the
+same length $r$, then every score would satisfy $s_{ij}\le r^2 = s_{ii}$, so each word's
+largest score, and hence its largest weight, would be on itself. Word vectors don't all
+have exactly the same length, but they're usually comparable, and the tendency
+remains.
+
+That is a problem, because a word gains nothing from attending to itself: it already
+has its own vector. The interesting information is in the \emph{other} words, and the
+plain dot product is biased against them.
+\end{whybox}
+
+The second problem is symmetry. Since $\vect{x}_i\T\vect{x}_j = \vect{x}_j\T\vect{x}_i$,
+the score of \emph{animal} from the point of view of \emph{it} equals the score of
+\emph{it} from the point of view of \emph{animal}. But the relationship is one-sided. The
+pronoun badly needs to find its noun; the noun has no particular need to find the
+pronoun. Relevance is directional, and a symmetric score can't express that.
+
+The third problem is that nothing is learned. The dot product of two embeddings measures
+how similar the words are, but ``similar'' is rarely what a word needs. A verb looking
+for its subject wants a noun, not another verb; a pronoun wants an earlier noun that
+agrees with it. Different kinds of relevance call for different, learned notions of
+match. All three problems have a single cure, and it's the idea at the heart of this
+chapter.
+
+% ------------------------------------------------------------
+\section{Queries, keys and values}\label{sec:ch06-qkv}
+
+The cure is to stop asking one vector to play three different parts. In plain
+self-attention, $\vect{x}_j$ appears in three roles at once: as the thing doing the
+asking (when it's word $i$), as the thing being matched against (inside $s_{ij}$), and
+as the thing being handed over (inside $\vect{z}_i$). A familiar data structure keeps
+those roles apart.
+
+\begin{intuition}
+Think of a dictionary, in the programming sense
+(Figure~\ref{fig:ch06-lookup}a). You look something up with a \emph{query}; the
+dictionary compares it with each stored \emph{key}; the key that matches hands back its
+\emph{value}. Keys and values are different things: the key \texttt{"cat"} is how the
+entry is found, and the value \texttt{"meow"} is what you get. A real dictionary is
+all-or-nothing, though. Ask it for \texttt{"kitten"} and you get an error.
+
+Attention is a soft dictionary (Figure~\ref{fig:ch06-lookup}b). The query is compared
+with \emph{every} key by a similarity score, the scores become weights by a softmax, and
+what comes back is a blend of all the values, dominated by those whose keys matched best.
+Ask for ``kitten'' and you get mostly ``meow'', with a little of everything else.
+\end{intuition}
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+  q/.style={draw=lmcoral, fill=lmcoral!10, rounded corners=2pt, minimum width=13mm,
+    minimum height=5.5mm, font=\footnotesize\ttfamily},
+  k/.style={draw=lmblue, fill=lmblue!10, rounded corners=2pt, minimum width=12mm,
+    minimum height=5.5mm, font=\footnotesize\ttfamily},
+  v/.style={draw=lmgreen!80!black, fill=lmgreen!12, rounded corners=2pt, minimum width=12mm,
+    minimum height=5.5mm, font=\footnotesize\ttfamily},
+  hd/.style={font=\footnotesize, text=black!60},
+  wt/.style={font=\scriptsize, text=lmgold!40!black, fill=white, inner sep=1pt}]
+  % (a) hard lookup
+  \node[font=\small\bfseries, anchor=west] at (-0.6,2.25) {(a) an ordinary dictionary};
+  \node[hd] at (2.4,1.75) {keys}; \node[hd] at (3.9,1.75) {values};
+  \node[q] (qa) at (0,0.6) {"cat"};
+  \foreach \kk/\vv/\y in {dog/woof/1.2, cat/meow/0.6, cow/moo/0} {
+    \node[k] (ka\kk) at (2.4,\y) {"\kk"};
+    \node[v] (va\kk) at (3.9,\y) {"\vv"};
+    \draw[black!25] (ka\kk) -- (va\kk);
+  }
+  \draw[black!25, dashed] (qa.east) -- (kadog.west);
+  \draw[black!25, dashed] (qa.east) -- (kacow.west);
+  \draw[lmarrow, lmcoral!80!black] (qa) -- (kacat);
+  \node[v, very thick] (oa) at (5.9,0.6) {"meow"};
+  \draw[lmarrow, lmgreen!50!black] (vacat) -- (oa);
+  \node[font=\footnotesize\itshape, text=black!55, align=center] at (2.4,-0.75)
+    {exact match or nothing:\\ \texttt{d["kitten"]} is an error};
+  % (b) soft lookup
+  \begin{scope}[xshift=8.3cm]
+  \node[font=\small\bfseries, anchor=west] at (-0.6,2.25) {(b) attention: a soft dictionary};
+  \node[hd] at (2.4,1.75) {keys $\mathbf{k}_j$}; \node[hd] at (4.0,1.75) {values $\mathbf{v}_j$};
+  \node[q, font=\footnotesize\sffamily] (qb) at (0,0.6) {$\mathbf{q}$: kitten};
+  \foreach \kk/\vv/\y/\a/\c in {dog/woof/1.2/0.10/kd, cat/meow/0.6/0.80/kc, cow/moo/0/0.10/kw} {
+    \node[k, font=\footnotesize\sffamily] (\c) at (2.4,\y) {\kk};
+    \node[v, font=\footnotesize\sffamily] (v\c) at (4.0,\y) {\vv};
+    \pgfmathsetmacro{\lw}{0.3+4.5*\a}
+    \draw[lmgold!80!black, line width=\lw pt] (qb.east) -- (\c.west);
+    \draw[lmgold!80!black, line width=\lw pt] (v\c.east) -- (5.4,0.6);
+    \node[wt] at ($(qb.east)!0.55!(\c.west)$) {\a};
+  }
+  \node[draw=lmgold!80!black, fill=lmgold!20, circle, inner sep=1pt, font=\small] (sum) at (5.55,0.6) {$\sum$};
+  \node[v, font=\footnotesize\sffamily, align=center, very thick, anchor=west] (ob) at (6.15,0.6)
+    {$0.1\,$woof\\$+\,0.8\,$meow\\$+\,0.1\,$moo};
+  \draw[lmarrow, lmgold!60!black] (sum) -- (ob);
+  \node[font=\footnotesize\itshape, text=black!55, align=center] at (2.4,-0.75)
+    {weights $=$ softmax of the\\ similarities $\mathbf{q}\cdot\mathbf{k}_j$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Attention as a soft dictionary lookup. (a) An ordinary dictionary compares the
+query with each key and returns the value of the one exact match. (b) Attention scores
+the query against every key, turns the scores into weights with a softmax (line widths;
+illustrative numbers), and returns the weighted blend of all the values. A query that
+matches no key exactly still gets a sensible answer, and because every step is smooth,
+gradients can flow back into queries, keys and values alike.}
+\label{fig:ch06-lookup}
+\end{widefigure}
+
+So let's give every word three vectors, one for each role:
+\begin{itemize}
+  \item a \textbf{query} $\vect{q}_i$: what word $i$ is looking for;
+  \item a \textbf{key} $\vect{k}_j$: what word $j$ advertises about itself, so that the
+    right queries can find it;
+  \item a \textbf{value} $\vect{v}_j$: what word $j$ hands over to whoever finds it.
+\end{itemize}
+Where do they come from? Each is computed from the word's own vector by a learned linear
+map, the simplest learnable function there is:
+\begin{equation}\label{eq:ch06-qkv}
+  \vect{q}_i = (\mat{W}^Q)\T\vect{x}_i,\qquad
+  \vect{k}_i = (\mat{W}^K)\T\vect{x}_i,\qquad
+  \vect{v}_i = (\mat{W}^V)\T\vect{x}_i,
+\end{equation}
+with $\mat{W}^Q,\mat{W}^K\in\R^{d\times d_k}$ and $\mat{W}^V\in\R^{d\times d_v}$. So
+queries and keys live in a space of dimension $d_k$ (they must match, to be dotted
+together) and values in a space of dimension $d_v$. The same three matrices serve every
+word of every sentence, just as one set of recurrent weights served every time step in
+Chapter~\ref{ch:03}.\sidenote{The superscripts $Q$, $K$, $V$ are names, not powers or
+layer indices. They follow the notation of the 2017 paper.}
+
+Each role fixes one of our three problems. The score is now
+\begin{equation}\label{eq:ch06-bilinear}
+  s_{ij} = \vect{q}_i\T\vect{k}_j
+  = \vect{x}_i\T\,\mat{W}^Q(\mat{W}^K)\T\,\vect{x}_j
+  = \vect{x}_i\T\mat{M}\,\vect{x}_j,
+  \qquad \mat{M} = \mat{W}^Q(\mat{W}^K)\T\in\R^{d\times d},
+\end{equation}
+a \emph{learned} similarity, which fixes the third problem. Because $\mat{M}$ need not be
+symmetric, $s_{ij}$ need not equal $s_{ji}$: a pronoun can look hard for a noun while the
+noun ignores the pronoun. And because $\vect{x}_i\T\mat{M}\vect{x}_i$ is no longer a
+squared length, nothing forces a word's best match to be itself. Finally, the values
+separate \emph{being found} from \emph{being useful}. A noun might be found because it is
+a noun, but what the pronoun needs from it is something else: whether it is animate, or
+plural, or what it means.
+
+\subsection{Scaled dot-product attention}
+
+Stack the word vectors as the rows of a matrix $\mat{X}\in\R^{n\times d}$, the way a
+design matrix stacks examples (\seevol{4}{Chapter 2}). Then the $n$ queries are the rows
+of $\mat{Q} = \mat{X}\mat{W}^Q$, because row $i$ of $\mat{X}\mat{W}^Q$ is
+$\vect{x}_i\T\mat{W}^Q = \vect{q}_i\T$, and likewise for keys and values. All $n^2$ scores
+at once are the matrix $\mat{Q}\mat{K}\T$, whose $(i,j)$ entry is
+$\vect{q}_i\T\vect{k}_j$. That leads to the formula at the centre of the Transformer.
+
+\begin{definition}{Scaled dot-product attention}{ch06-attention}
+Given queries $\mat{Q}\in\R^{n\times d_k}$, keys $\mat{K}\in\R^{m\times d_k}$ and values
+$\mat{V}\in\R^{m\times d_v}$ (one row per position),
+\begin{equation}\label{eq:ch06-attention}
+  \operatorname{Attention}(\mat{Q},\mat{K},\mat{V})
+  = \softmax\!\Big(\frac{\mat{Q}\mat{K}\T}{\sqrt{d_k}}\Big)\,\mat{V}
+  \;\in\;\R^{n\times d_v},
+\end{equation}
+where the softmax acts on each row separately. Written out for query $i$,
+\begin{equation}\label{eq:ch06-attention-row}
+  \alpha_{ij} = \frac{\exp\!\big(\vect{q}_i\T\vect{k}_j/\sqrt{d_k}\big)}
+                     {\sum_{l=1}^{m}\exp\!\big(\vect{q}_i\T\vect{k}_l/\sqrt{d_k}\big)},
+  \qquad
+  \vect{z}_i = \sum_{j=1}^{m}\alpha_{ij}\,\vect{v}_j .
+\end{equation}
+In \emph{self}-attention all three come from the same sequence $\mat{X}\in\R^{n\times d}$:
+$\mat{Q} = \mat{X}\mat{W}^Q$, $\mat{K} = \mat{X}\mat{W}^K$, $\mat{V} = \mat{X}\mat{W}^V$,
+and $m = n$.
+\end{definition}
+
+The division by $\sqrt{d_k}$ is the ``scaled'' in the name. For now, treat it as a fixed
+constant that turns down the scores; Section~\ref{sec:ch06-scale} is devoted to why it
+is there. Figure~\ref{fig:ch06-matrices} traces the shapes through the formula. Row $i$
+of $\mat{Q}$ meets column $j$ of $\mat{K}\T$ to make score $s_{ij}$; each row of scores
+becomes a row of weights; and row $i$ of the weight matrix, multiplied into $\mat{V}$,
+gives $\vect{z}_i\T = \sum_j\alpha_{ij}\vect{v}_j\T$, a weighted sum of the rows of
+$\mat{V}$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.285cm, y=0.285cm,
+  grid/.style={black!12, very thin},
+  qm/.style={draw=lmcoral, fill=lmcoral!12},
+  km/.style={draw=lmblue, fill=lmblue!12},
+  vm/.style={draw=lmgreen!80!black, fill=lmgreen!12},
+  sm/.style={draw=lmgold!90!black, fill=lmgold!14},
+  zm/.style={draw=accent, fill=accent!10},
+  hl/.style={fill=#1, opacity=0.55},
+  dim/.style={font=\scriptsize, text=black!60},
+  op/.style={font=\small}]
+  % Q: 5x3 at x 0..3, y 0..5
+  \filldraw[qm] (0,0) rectangle (3,5); \draw[grid] (0,0) grid (3,5);
+  \fill[hl=lmcoral] (0,3) rectangle (3,4); \draw[qm, fill=none] (0,0) rectangle (3,5);
+  \node[dim] at (1.5,-1) {$n\times d_k$}; \node[op] at (1.5,6) {$\mathbf{Q}$};
+  \node[font=\scriptsize, text=lmcoral!80!black, anchor=east] at (0,3.5) {$i$};
+  % K^T: 3x5 at x 4..9, y 1..4
+  \filldraw[km] (4,1) rectangle (9,4); \draw[grid] (4,1) grid (9,4);
+  \fill[hl=lmblue] (6,1) rectangle (7,4); \draw[km, fill=none] (4,1) rectangle (9,4);
+  \node[dim] at (6.5,-1) {$d_k\times n$}; \node[op] at (6.5,6) {$\mathbf{K}^{\mathsf{T}}$};
+  \node[font=\scriptsize, text=lmblue!80!black] at (6.5,4.6) {$j$};
+  % = S
+  \node[op] at (10.4,2.5) {$=$};
+  \filldraw[sm] (12,0) rectangle (17,5); \draw[grid] (12,0) grid (17,5);
+  \fill[hl=lmgold] (14,3) rectangle (15,4); \draw[sm, fill=none] (12,0) rectangle (17,5);
+  \node[dim] at (14.5,-1) {$n\times n$};
+  \node[op] at (14.5,6) {$\mathbf{Q}\mathbf{K}^{\mathsf{T}}\!/\!\sqrt{d_k}$};
+  \node[font=\scriptsize, text=lmgold!40!black, anchor=west] at (17.1,3.5) {$s_{ij}$};
+  % softmax arrow
+  \draw[lmarrow] (18.9,2.5) -- (23.1,2.5);
+  \node[font=\scriptsize, align=center, text=black!70, anchor=north] at (21.0,2.2) {softmax\\each row};
+  % A
+  \filldraw[sm, fill=lmgold!30] (24,0) rectangle (29,5); \draw[grid] (24,0) grid (29,5);
+  \fill[hl=lmgold!90!black] (24,3) rectangle (29,4); \draw[sm, fill=none] (24,0) rectangle (29,5);
+  \node[dim] at (26.5,-1) {$n\times n$}; \node[op] at (26.5,6) {$\mathbf{A}$};
+  \node[font=\scriptsize, text=black!60, align=center] at (26.5,-2.6) {rows sum to 1};
+  % V
+  \filldraw[vm] (30,0) rectangle (33,5); \draw[grid] (30,0) grid (33,5);
+  \draw[vm, fill=none] (30,0) rectangle (33,5);
+  \node[dim] at (31.5,-1) {$n\times d_v$}; \node[op] at (31.5,6) {$\mathbf{V}$};
+  % = Z
+  \node[op] at (34.4,2.5) {$=$};
+  \filldraw[zm] (36,0) rectangle (39,5); \draw[grid] (36,0) grid (39,5);
+  \fill[hl=accent!60] (36,3) rectangle (39,4); \draw[zm, fill=none] (36,0) rectangle (39,5);
+  \node[dim] at (37.5,-1) {$n\times d_v$}; \node[op] at (37.5,6) {$\mathbf{Z}$};
+  \node[font=\scriptsize, text=accent!80!black, anchor=west] at (39.2,3.5) {$\mathbf{z}_i^{\mathsf{T}}$};
+\end{tikzpicture}
+\caption{The shapes in scaled dot-product attention, for $n=5$ words and
+$d_k = d_v = 3$. Row $i$ of $\mathbf{Q}$ (coral) and column $j$ of $\mathbf{K}^{\mathsf{T}}$
+(blue) make one score $s_{ij}$ (gold cell). A softmax along each row turns scores into
+weights, so every row of $\mathbf{A}$ sums to one. Row $i$ of $\mathbf{A}$ times
+$\mathbf{V}$ is row $i$ of the output: a weighted average of the value vectors. Two
+matrix multiplications and a softmax compute all $n$ outputs at once.}
+\label{fig:ch06-matrices}
+\end{figure}
+
+\begin{pitfall}
+The softmax runs along each \emph{row}, over the keys, so that each query's weights sum
+to one. Writing \texttt{softmax(S, axis=0)} instead normalises each column, over the
+queries, and the code still runs: the shapes are square and nothing complains. The model
+even trains, badly. A one-line check catches it: \texttt{A.sum(axis=-1)} should be all
+ones.
+\end{pitfall}
+
+Let's run the whole recipe once with numbers small enough to follow, on the sentence
+from the start of the chapter.
+
+\begin{example}{Queries, keys and values by hand}{ch06-qkv}
+Give each word three features, (noun, animate, pronoun), and shorten the sentence to its
+three crucial words: $\vect{x}_{\text{animal}} = (1,1,0)$,
+$\vect{x}_{\text{street}} = (1,0,0)$, $\vect{x}_{\text{it}} = (0,0,1)$. Take
+$d_k = d_v = 2$ and
+\[
+  \mat{W}^Q = \begin{pmatrix}0&0\\0&0\\1&2\end{pmatrix},\quad
+  \mat{W}^K = \begin{pmatrix}1&0\\0&1\\0&0\end{pmatrix},\quad
+  \mat{W}^V = \begin{pmatrix}0&1\\1&0\\0&0\end{pmatrix}.
+\]
+In words: only a pronoun asks a question, and it asks for ``a noun, preferably
+animate''; every word advertises (noun, animate); and every word hands over
+(animate, noun).
+
+\emph{Projections.} Multiplying each $\vect{x}\T$ by the matrices:
+$\vect{q}_{\text{it}} = (1,2)$ and the other two queries are $(0,0)$;
+$\vect{k}_{\text{animal}} = (1,1)$, $\vect{k}_{\text{street}} = (1,0)$,
+$\vect{k}_{\text{it}} = (0,0)$; $\vect{v}_{\text{animal}} = (1,1)$,
+$\vect{v}_{\text{street}} = (0,1)$, $\vect{v}_{\text{it}} = (0,0)$.
+
+\emph{Scores for it.} $\vect{q}_{\text{it}}\cdot\vect{k}_j = (3,\ 1,\ 0)$; dividing by
+$\sqrt{2} = 1.414$ gives $(2.121,\ 0.707,\ 0)$.
+
+\emph{Weights.} $e^{2.121} = 8.342$, $e^{0.707} = 2.028$, $e^{0} = 1$, with sum $11.370$,
+so $\alpha = (0.734,\ 0.178,\ 0.088)$.
+
+\emph{Output.} $\vect{z}_{\text{it}} = 0.734\,(1,1) + 0.178\,(0,1) + 0.088\,(0,0) =
+(0.734,\ 0.912)$.
+
+The pronoun has found the animal and absorbed its animacy: its new vector says
+``animate, with weight 0.73''. Meanwhile \emph{animal}'s query is zero, so all its scores
+are zero and it attends uniformly. The score of \emph{animal} seen from \emph{it} is
+2.12, while the score of \emph{it} seen from \emph{animal} is 0: the asymmetry we wanted.
+\end{example}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{ch06_weights.pdf}
+\caption{Attention weights, one row per query word (rows sum to one). (a) Plain
+self-attention on \emph{the river bank} (Example~\ref{ex:ch06-plain}): the scores are
+symmetric and the diagonal dominates, so \emph{river} attends mostly to itself.
+(b) Learned queries and keys (Example~\ref{ex:ch06-qkv}): only \emph{it} asks a
+question, and it looks mostly at \emph{animal}, while nobody looks back at \emph{it}.}
+\label{fig:ch06-weights}
+\end{figure}
+
+Figure~\ref{fig:ch06-weights} sets the two examples side by side. In a real Transformer
+nobody chooses $\mat{W}^Q$, $\mat{W}^K$ and $\mat{W}^V$ by hand, of course. They start
+random and are learned by backpropagation, through the smooth softmax, from whatever
+task the network is trained on, exactly as Bahdanau's scoring network was learned in
+Chapter~\ref{ch:05}. The hand-built example just shows that these three matrices are
+enough to \emph{express} a directional, learned notion of relevance.
+
+It's worth placing this in the family tree. Bahdanau's attention is the same pattern
+with a different score: the query is the decoder state $\vect{s}_{t-1}$, the keys and
+the values are both the annotations $\vect{h}_j$, and the score is a small neural network.
+Luong's dot-product score dropped the network. Scaled dot-product attention keeps the dot
+product but first projects queries, keys and values separately, and scales the result.
+The dot product won for a practical reason: all $n^2$ scores are one matrix
+multiplication, the operation that graphics processors (GPUs) do faster than any other,
+whereas the additive score of equation~\eqref{eq:ch05-score} needs a $\tanh$ network
+evaluated for every pair.\sidenote{The words \emph{key} and \emph{value} had been used
+this way in 2016 by Alexander Miller and colleagues' ``Key-Value Memory Networks'',
+which read from a memory of (key, value) pairs by soft attention.}
+
+% ------------------------------------------------------------
+\section{Why divide by \texorpdfstring{$\sqrt{d_k}$}{the square root of d\_k}?}\label{sec:ch06-scale}
+
+Of all the details in the Transformer, the $\sqrt{d_k}$ in
+equation~\eqref{eq:ch06-attention} is the one people most often copy without knowing why.
+The original paper explains it in a sentence and a footnote. Its authors noted, citing
+experiments published earlier that year, that for small $d_k$ dot-product and additive
+attention worked about equally well, but for larger $d_k$ unscaled dot products did
+worse, and they suspected the cause: in high
+dimensions the dot products grow large, and large inputs push the softmax into a region
+where its gradients are tiny. Let's check both halves of that suspicion.
+
+\subsection{How big is a dot product?}
+
+Suppose the $d_k$ components of a query $\vect{q}$ and a key $\vect{k}$ are independent
+random numbers with mean $0$ and variance $1$. That is roughly the situation at the start
+of training, when the projection matrices are random and initialised to preserve
+variance (\seevol{5}{Chapter 5}). The score is a sum of $d_k$ products,
+$\vect{q}\T\vect{k} = \sum_{a=1}^{d_k} q_a k_a$. We'll find the mean and variance of one
+product, then add them up.
+
+\emph{One product.} Because $q_a$ and $k_a$ are independent, the mean of their product is
+the product of their means: $\E[q_a k_a] = \E[q_a]\,\E[k_a] = 0\cdot 0 = 0$. For the
+variance, use $\Var(Y) = \E[Y^2] - (\E[Y])^2$ with $Y = q_a k_a$, and independence
+once more (it carries over to $q_a^2$ and $k_a^2$):
+\[
+  \Var(q_a k_a) = \E[q_a^2 k_a^2] - 0^2 = \E[q_a^2]\,\E[k_a^2] = 1\cdot 1 = 1,
+\]
+where $\E[q_a^2] = \Var(q_a) + (\E[q_a])^2 = 1 + 0 = 1$, and the same for $k_a$.
+
+\emph{The sum.} The $d_k$ products are independent of each other (each involves
+different components), so their means add and so do their variances
+(\seevol{3}{Chapter 2}):
+\begin{equation}\label{eq:ch06-var}
+  \E\big[\vect{q}\T\vect{k}\big] = 0,\qquad
+  \Var\big(\vect{q}\T\vect{k}\big) = \sum_{a=1}^{d_k}\Var(q_a k_a) = d_k .
+\end{equation}
+So the typical size of a raw score, its standard deviation, is $\sqrt{d_k}$. With
+$d_k = 4$ scores are typically around $\pm2$; with $d_k = 64$, as in the original
+Transformer, around $\pm8$; with $d_k = 512$, around $\pm23$. Dividing by $\sqrt{d_k}$
+fixes this exactly: since $\Var(cY) = c^2\Var(Y)$,
+\[
+  \Var\!\Big(\frac{\vect{q}\T\vect{k}}{\sqrt{d_k}}\Big) = \frac{d_k}{d_k} = 1,
+\]
+whatever the dimension. Figure~\ref{fig:ch06-scale}(a) shows the raw scores spreading as
+$d_k$ grows, and all three distributions collapsing onto one once scaled.
+
+\subsection{What large scores do to a softmax}
+
+Now the second half. When scores are spread out, the softmax becomes nearly one-hot: an
+input that is ahead of the rest by many units gets nearly all the weight, because
+$e^{x}$ grows so fast. Chapter~\ref{ch:05} computed the derivative of the softmax,
+$\partial\alpha_j/\partial s_k = [j=k]\,\alpha_j - \alpha_j\alpha_k$, which in matrix
+form is the Jacobian $\diag(\bm{\alpha}) - \bm{\alpha}\bm{\alpha}\T$
+(Exercise~5.4). Put a one-hot $\bm{\alpha} = \vect{e}_m$ into it:
+$\diag(\vect{e}_m)$ has a single 1 at position $(m,m)$, and so does
+$\vect{e}_m\vect{e}_m\T$, so their difference is the zero matrix. A saturated softmax
+passes no gradient back to its scores at all.
+
+That matters because the scores are the \emph{only} route by which $\mat{W}^Q$ and
+$\mat{W}^K$ learn. A saturated softmax is the hard $\argmax$ of Chapter~\ref{ch:05}'s
+whybox in disguise: a staircase with flat treads. The network would pick some word for
+each query at random initialisation and then be unable to learn a better choice.
+
+\begin{example}{One standard deviation makes all the difference}{ch06-scale}
+Take $d_k = 64$ and a query whose three raw scores are one standard deviation apart:
+$(8,\ 0,\ -8)$. The weights are $e^{8} = 2981$, $e^{0} = 1$ and $e^{-8} = 0.0003$
+divided by their sum, so $\alpha = (0.99966,\ 0.00034,\ 0.0000001)$. The sensitivity of
+the top weight to its own score is
+$\partial\alpha_1/\partial s_1 = \alpha_1(1-\alpha_1) = 0.00034$.
+
+Scaled by $\sqrt{64} = 8$, the scores become $(1,\ 0,\ -1)$, the weights
+$(0.665,\ 0.245,\ 0.090)$, and $\alpha_1(1-\alpha_1) = 0.223$, about 660 times larger.
+The same query and keys, but now the weights are soft and the gradient is healthy.
+\end{example}
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_scale.pdf}
+\caption{Why the scores are divided by $\sqrt{d_k}$ (random queries and keys with
+independent unit-variance components). (a) Raw scores $\mathbf{q}\cdot\mathbf{k}$ have
+standard deviation $\sqrt{d_k}$, so they spread out as $d_k$ grows; scaled, all three
+become the same unit-variance bell (dashed). (b) The largest of ten softmax weights,
+averaged over 4,000 queries: raw scores drive it towards 1 (a nearly hard choice),
+scaled scores keep it put. (c) The size of the softmax Jacobian, which multiplies every
+gradient on its way to the scores: raw scores starve it, scaled scores don't.}
+\label{fig:ch06-scale}
+\end{widefigure}
+
+Figure~\ref{fig:ch06-scale}(b) and (c) repeat the experiment with ten keys and thousands
+of random queries. With raw scores, the largest weight climbs from about 0.27 at
+$d_k = 1$ to 0.95 at $d_k = 512$, and the Jacobian, which multiplies every gradient
+on its way to the scores, shrinks by a factor of five. With scaled scores both stay where
+they started, whatever $d_k$. That also explains the observation about additive
+attention. Its score $\vect{v}_a\T\tanh(\cdots)$ passes through a $\tanh$, which stays
+between $-1$ and $1$ however large its inputs, so the score can't grow with the
+dimension the way a dot product does.
+
+\begin{keyidea}
+Raw dot products of $d_k$-dimensional vectors have standard deviation $\sqrt{d_k}$.
+Dividing by $\sqrt{d_k}$ keeps the scores at unit scale whatever the width, so the
+softmax starts out soft and gradients reach the queries and keys.
+\end{keyidea}
+
+Two questions usually follow. Why the square root in particular, and couldn't the
+network simply learn the right scale for itself?
+
+\begin{whybox}{Why divide by $\sqrt{d_k}$? Why not by $d_k$, or not at all?}
+Not at all, and the scores' spread grows like $\sqrt{d_k}$: wide models start out with
+saturated, untrainable softmaxes. By $d_k$, and the variance becomes
+$d_k/d_k^2 = 1/d_k$: the scores shrink towards zero as the model gets wider, every
+softmax starts out nearly uniform, and attention begins as plain averaging. That isn't
+fatal, but it moves the starting point with the width. Only $\sqrt{d_k}$ makes the
+variance exactly 1 for every $d_k$, so the softmax starts in the same healthy, soft regime
+however wide the model is.
+
+Could the network learn the right scale itself? It can and does: $\mat{W}^Q$ and
+$\mat{W}^K$ can grow during training, which multiplies every score, and that is how
+attention becomes sharp where sharpness helps. This is the temperature $\beta$ of
+Figure~\ref{fig:ch05-weighted}(b), now under the network's control. The fixed
+$1/\sqrt{d_k}$ costs nothing and simply makes sure training \emph{starts} somewhere
+sensible.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Many heads are better than one}\label{sec:ch06-heads}
+
+One attention operation gives each word one weighted average. Often a word needs more
+than that. A verb wants its subject \emph{and} its object; a pronoun wants its noun and
+perhaps the adjective that decides it, like \emph{tired}. Can't one attention operation
+simply spread its weight over both?
+
+\begin{whybox}{Why can't one head attend to two words at once?}
+It can spread its weight, but then it gets one blend, and a blend forgets who
+contributed what. Take \emph{dog bites man} and look from \emph{bites}, which wants to
+know who did the biting and who was bitten. Suppose one attention operation puts half its
+weight on each noun. Then
+\[
+  \vect{z}_{\text{bites}} = \tfrac12\vect{v}_{\text{dog}} + \tfrac12\vect{v}_{\text{man}},
+\]
+and in \emph{man bites dog} it is
+$\tfrac12\vect{v}_{\text{man}} + \tfrac12\vect{v}_{\text{dog}}$, the very same vector.
+Even if each value also carried its word's position, say as
+$\vect{v} = \vect{u} + \vect{p}$, with $\vect{u}$ coming from the word and $\vect{p}_1$
+or $\vect{p}_3$ from its position (Chapter~\ref{ch:07} shows how), the sums
+$\tfrac12(\vect{u}_{\text{dog}}+\vect{p}_1) + \tfrac12(\vect{u}_{\text{man}}+\vect{p}_3)$
+and $\tfrac12(\vect{u}_{\text{man}}+\vect{p}_1) + \tfrac12(\vect{u}_{\text{dog}}+\vect{p}_3)$
+are equal. The average keeps \emph{which} words were present and \emph{which} positions,
+but not which word was where. Who bit whom is gone.
+
+Two separate attention operations fix this. One looks at the word before the verb, the
+other at the word after, and their outputs are kept in separate slots,
+$[\vect{v}_{\text{dog}};\,\vect{v}_{\text{man}}]$ versus
+$[\vect{v}_{\text{man}};\,\vect{v}_{\text{dog}}]$, which are different vectors. A single
+operation can partly work around the problem by giving the two nouns unequal weights
+that depend on what the words are, but, as we're about to see, that is a contortion,
+and a slow one to learn.
+\end{whybox}
+
+So the Transformer runs several attention operations side by side, each with its own
+queries, keys and values, and calls each one a \emph{head}.
+
+\begin{definition}{Multi-head attention}{ch06-mha}
+Choose a number of heads $h$ that divides $d$, and set $d_k = d_v = d/h$. Head
+$r = 1,\dots,h$ has its own projections
+$\mat{W}^Q_r, \mat{W}^K_r, \mat{W}^V_r\in\R^{d\times d/h}$ and computes
+\begin{equation}\label{eq:ch06-head}
+  \mat{Z}_r = \operatorname{Attention}\big(\mat{X}\mat{W}^Q_r,\ \mat{X}\mat{W}^K_r,\
+  \mat{X}\mat{W}^V_r\big)\in\R^{n\times d/h}.
+\end{equation}
+The heads' outputs are concatenated side by side and mixed by an output projection
+$\mat{W}^O\in\R^{d\times d}$:
+\begin{equation}\label{eq:ch06-mha}
+  \operatorname{MultiHead}(\mat{X}) = \big[\,\mat{Z}_1\ \ \mat{Z}_2\ \cdots\ \mat{Z}_h\,\big]\,
+  \mat{W}^O \in \R^{n\times d}.
+\end{equation}
+\end{definition}
+
+Figure~\ref{fig:ch06-multihead} draws the flow. Each head works in its own
+$d/h$-dimensional subspace, with its own idea of what to look for, and computes its own
+attention pattern. The concatenation puts the $h$ results in separate slots, which is
+exactly what the whybox asked for, and $\mat{W}^O$ mixes them back into one
+$d$-dimensional vector per word.\sidenote{The paper writes $h$ for the number of heads.
+This chapter uses no hidden-state vectors $\vect{h}$, so there's no clash.}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw=#1, fill=#1!10, rounded corners=2pt, font=\footnotesize\sffamily,
+    minimum height=6mm, inner sep=2.5pt, align=center},
+  box/.default=accent,
+  tall/.style={draw=black!40, fill=black!4, rounded corners=2pt, minimum width=7mm,
+    minimum height=26mm, font=\footnotesize, align=center},
+  dim/.style={font=\scriptsize, text=black!55}]
+  \node[tall] (x) at (0,0) {$\mathbf{X}$};
+  \node[dim, below=1pt of x] {$n\times d$};
+  \foreach \r/\y/\c in {1/1.15/lmblue, 2/0/lmgreen, 3/-1.15/lmpurple} {
+    \node[box=\c, minimum width=19mm] (p\r) at (2.45,\y)
+      {$\mathbf{X}\mathbf{W}^Q_{\r},\ \mathbf{X}\mathbf{W}^K_{\r},\ \mathbf{X}\mathbf{W}^V_{\r}$};
+    \node[box=\c, minimum width=17mm] (a\r) at (5.9,\y) {attention\\[-1pt]{\scriptsize scaled dot-product}};
+    \node[draw=\c, fill=\c!25, minimum width=3mm, minimum height=6mm, inner sep=0pt] (z\r) at (7.5,\y) {};
+    \node[dim, anchor=south] at (z\r.north) {$\mathbf{Z}_{\r}$};
+    \draw[lmarrow, \c!80!black] (x.east |- p\r) -- (p\r);
+    \draw[lmarrow, \c!80!black] (p\r) -- (a\r);
+    \draw[lmarrow, \c!80!black] (a\r) -- (z\r);
+  }
+  % concat
+  \node[draw=lmblue, fill=lmblue!25, minimum width=3mm, minimum height=8.6mm, inner sep=0pt] (c1) at (8.7,0.86) {};
+  \node[draw=lmgreen!80!black, fill=lmgreen!25, minimum width=3mm, minimum height=8.6mm, inner sep=0pt] (c2) at (8.7,0) {};
+  \node[draw=lmpurple, fill=lmpurple!25, minimum width=3mm, minimum height=8.6mm, inner sep=0pt] (c3) at (8.7,-0.86) {};
+  \draw[lmarrow, lmblue!80!black] (z1) -- (c1.west);
+  \draw[lmarrow, lmgreen!60!black] (z2) -- (c2.west);
+  \draw[lmarrow, lmpurple!80!black] (z3) -- (c3.west);
+  \node[dim, align=center] at (8.7,-1.75) {concat\\$n\times d$};
+  \node[box, minimum width=10mm] (wo) at (9.95,0) {$\mathbf{W}^O$};
+  \draw[lmarrow] (c2.east) -- (wo);
+  \node[tall, fill=accent!8, draw=accent] (out) at (11.3,0) {out};
+  \draw[lmarrow] (wo) -- (out);
+  \node[dim, below=1pt of out] {$n\times d$};
+  \node[dim, align=center] at (2.45,-1.95) {each head: its own\\projections to $d/h$ dims};
+\end{tikzpicture}
+\caption{Multi-head attention with $h = 3$ heads. Each head projects the input into its
+own small query, key and value spaces of dimension $d/h$ and runs scaled dot-product
+attention there, producing an $n\times d/h$ output. The outputs are concatenated, which
+keeps them in separate slots, and the output projection $\mathbf{W}^O$ mixes them back
+into $d$ dimensions. Every head runs in parallel with every other.}
+\label{fig:ch06-multihead}
+\end{figure}
+
+Multi-head attention costs no more parameters than a single wide head. Each head has
+three $d\times(d/h)$ matrices, so all $h$ heads together hold $3\cdot h\cdot d\cdot(d/h) =
+3d^2$ numbers, exactly what one head with $d_k = d_v = d$ would need, and $\mat{W}^O$ adds
+$d^2$ more: $4d^2$ in all. The arithmetic cost is about the same too. Multi-head
+attention is not a bigger layer; it is the same budget sliced differently: $h$ narrow
+attention patterns instead of one wide one.
+
+\subsection{A small experiment}
+
+Does the slicing matter in practice? Here's a toy task that needs several lookups at
+once. Each input is eight random digits followed by a question mark, and from the
+question mark the network must report the 2nd, 4th, 6th and 8th digits: for
+\texttt{9 6 6 8 5 7 8 2 ?} the answer is \texttt{6 8 7 2}. Each token's vector is a
+one-hot code for its symbol, followed by a one-hot code for its position. The network is
+one attention layer, read out at the question mark by a linear layer and four softmaxes,
+trained by gradient descent.
+
+We train it twice, with the same total width. One version has a single head with
+$d_k = d_v = 16$; the other has four heads with $d_k = d_v = 4$ each, so both have the
+same number of parameters. Figure~\ref{fig:ch06-heads} shows what happens. After 500
+updates the four-head model gets all four digits right on 99.6\% of fresh inputs, with a
+validation loss of 0.09 nats; the one-head model is right on only half of them, with a
+loss of 1.9. After 3,000 updates the one head has crawled to 95\% while the four heads
+are perfect, with a loss of about 0.001.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_heads.pdf}
+\caption{One head or four, on a toy retrieval task (synthetic data): read the 2nd, 4th,
+6th and 8th digits from the final \texttt{?}. Both models have the same width and the
+same number of parameters. (a) Validation loss during training, log scale. (b) The
+single head's weights from \texttt{?} on five test inputs (digits shown in the cells;
+gold frames mark the four target positions): it must blend all four targets into one
+average, with proportions that vary from input to input. (c) The four-head model's
+weights from \texttt{?}, averaged over 2,000 inputs: two heads each lock onto one target,
+and the other two share the remaining pair.}
+\label{fig:ch06-heads}
+\end{widefigure}
+
+Panel (b) shows how the single head copes. It spreads its weight over all four target
+positions, in proportions that change from one input to the next. On the top input,
+\texttt{9 6 6 8 5 7 8 2}, it puts 0.60 on the \texttt{6} in position 2, 0.15 on the
+\texttt{8} in position 4, 0.20 on the \texttt{7} in position 6 and 0.05 on the
+\texttt{2} in position 8. The proportions themselves are now carrying information: a
+blend like that can be decoded only because the weights depend on the digits in a way
+the read-out has learned to undo. That is the workaround
+from the whybox, and it is hard to learn. Panel (c) shows the four heads dividing the
+labour. Head 1 looks at position 2 and head 3 at position 6, each with almost all its
+weight. Heads 2 and 4 share positions 4 and 8 between them, using the same
+blending trick, but with only two digits to juggle instead of four. Nobody told the heads
+how to divide the work; it is simply what lowered the loss.
+
+What do heads do in real, trained Transformers? Researchers who have looked find a
+mixture. In 2019 Elena Voita and colleagues, and separately Kevin Clark and colleagues,
+found heads that attend to the previous or next word, heads that track grammatical
+relations such as a verb's direct object or a noun's determiner, and heads that link a
+pronoun to what it refers to. Voita's group, and separately Paul Michel and colleagues,
+also found that many heads can be removed from a trained model with little loss, so not
+every head earns its keep. The
+search for what individual heads compute grew into the field of mechanistic
+interpretability, which \seevol{8}{Chapter 8} explores.
+
+Here is multi-head self-attention in NumPy, written the way real implementations are:
+one big projection for all heads, then a reshape to split it.
+\begin{lstlisting}
+import numpy as np
+
+def softmax(S):
+    E = np.exp(S - S.max(axis=-1, keepdims=True))
+    return E / E.sum(axis=-1, keepdims=True)
+
+def attention(Q, K, V):
+    S = Q @ K.swapaxes(-1, -2) / np.sqrt(Q.shape[-1])
+    A = softmax(S)
+    return A @ V, A
+
+def multi_head(X, WQ, WK, WV, WO, h):
+    n, d = X.shape
+    def split(M):                 # (n, d) -> (h, n, d/h)
+        return M.reshape(n, h, d//h).transpose(1, 0, 2)
+    Q, K, V = split(X @ WQ), split(X @ WK), split(X @ WV)
+    Z, A = attention(Q, K, V)     # Z: (h, n, d/h)
+    Z = Z.transpose(1, 0, 2).reshape(n, d)   # concat
+    return Z @ WO, A
+
+rng = np.random.default_rng(0)
+n, d, h = 5, 16, 4
+X = rng.normal(size=(n, d))
+WQ, WK, WV, WO = rng.normal(size=(4, d, d)) / np.sqrt(d)
+Y, A = multi_head(X, WQ, WK, WV, WO, h)
+print(Y.shape, A.shape)          # (5, 16) (4, 5, 5)
+perm = [3, 0, 4, 1, 2]
+Y2, _ = multi_head(X[perm], WQ, WK, WV, WO, h)
+print(np.allclose(Y2, Y[perm]))  # True
+\end{lstlisting}
+The trick is in \texttt{split}. Columns $1$ to $d/h$ of $\mat{X}\mat{W}^Q$ are head 1's
+queries, the next $d/h$ are head 2's, and so on, which is the same as giving each head
+its own $d\times d/h$ block of one big $d\times d$ matrix. Reshaping to $(h, n, d/h)$ puts
+the heads first, and \texttt{attention} then treats them as a batch: \texttt{@}
+multiplies the last two axes and loops over the first. Subtracting the row maximum before
+exponentiating guards against overflow and changes nothing mathematically
+(Chapter~\ref{ch:03}).
+
+Look at the last two lines of the listing. We shuffled the order of the five input
+vectors, and the outputs came out as the same five vectors, shuffled in the same way.
+That is not a bug in the code. It is a property of attention, and the Transformer has to
+deal with it.
+
+% ------------------------------------------------------------
+\section{The Transformer}\label{sec:ch06-block}
+
+We now have the central part. To turn it into a network that can read and translate, we
+need to settle three things: how it knows word order, what it does besides averaging,
+and how to stack it deep. Then we'll assemble the whole machine.
+
+\begin{whybox}{Does self-attention really not know the order of the words?}
+It really doesn't. Shuffle the rows of $\mat{X}$ with a permutation matrix $\mat{P}$
+(an identity matrix with its rows reordered, so that $\mat{P}\T\mat{P} = \mat{I}$).
+Then the queries, keys and values are shuffled the same way:
+$\mat{P}\mat{X}\mat{W}^Q = \mat{P}\mat{Q}$, and likewise $\mat{P}\mat{K}$ and
+$\mat{P}\mat{V}$. The scores become
+$(\mat{P}\mat{Q})(\mat{P}\mat{K})\T = \mat{P}\,\mat{Q}\mat{K}\T\mat{P}\T$, the old score
+matrix with its rows and its columns shuffled. A row-wise softmax doesn't care what order
+a row's entries come in, so the weights are shuffled the same way,
+$\mat{A}' = \mat{P}\mat{A}\mat{P}\T$ (Exercise~\ref{exr:ch06-order}(b) checks this
+entry by entry). Finally
+\[
+  \mat{A}'\,(\mat{P}\mat{V}) = \mat{P}\mat{A}\,\mat{P}\T\mat{P}\,\mat{V}
+  = \mat{P}\,(\mat{A}\mat{V}).
+\]
+The outputs are the old outputs, shuffled. To self-attention a sentence is a \emph{set}
+of words: \emph{dog bites man} and \emph{man bites dog} produce the same three output
+vectors, in different rows. (Mathematicians call this \emph{permutation equivariance}.)
+
+The fix is to put the position into the input. Before the first layer, the Transformer
+adds to each word's embedding a vector that depends only on its position, so that
+\emph{dog} in position 1 and \emph{dog} in position 3 are different inputs. The 2017
+paper used fixed patterns of sines and cosines; later models learn the position vectors,
+or rotate the queries and keys by position-dependent angles. Those choices, and why they
+work, open Chapter~\ref{ch:07}.
+\end{whybox}
+
+\subsection{Communication, then computation}
+
+Attention moves information between positions, but it does very little \emph{with} the
+information. Once the weights are fixed, the output is just a weighted average of value
+vectors, which are linear functions of the inputs; the only nonlinearity is the softmax
+that chooses the weights. A network built only of attention would be a poor function
+approximator. So after every attention layer, the Transformer
+gives each position a small neural network of its own, the \emph{position-wise
+feed-forward network}:
+\begin{equation}\label{eq:ch06-ffn}
+  \operatorname{FFN}(\vect{z}) = \mat{W}_2\T\,\operatorname{ReLU}\!\big(\mat{W}_1\T\vect{z}
+  + \vect{b}_1\big) + \vect{b}_2,
+\end{equation}
+with $\mat{W}_1\in\R^{d\times d_{\text{ff}}}$, $\vect{b}_1\in\R^{d_{\text{ff}}}$,
+$\mat{W}_2\in\R^{d_{\text{ff}}\times d}$ and $\vect{b}_2\in\R^{d}$. It is applied to
+every position separately, with the same weights at every position. It is
+the one-hidden-layer network of \seevol{5}{Chapter 2}, with a hidden layer usually four
+times wider than $d$. In the original Transformer $d = 512$ and $d_{\text{ff}} = 2048$.
+
+\begin{intuition}
+Think of each layer as a meeting followed by desk work. In the attention sublayer every
+word speaks and listens: it broadcasts a key and a value, sends out a query, and comes
+away with a blend of what the relevant words said. In the feed-forward sublayer every
+word goes back to its own desk and thinks about what it heard, alone, with the same
+training as every other word. Communication, then computation, repeated layer after
+layer. Neither works without the other: meetings with no thinking just pass the same
+information around, and thinking without meetings never learns what anyone else knows.
+\end{intuition}
+
+\subsection{Residuals and normalisation}
+
+To stack these layers deep, the Transformer uses the two tools that make deep networks
+trainable (\seevol{5}{Chapter 7}). Each sublayer is wrapped in a \emph{residual
+connection}: instead of replacing its input, it adds to it, $\vect{x}\mapsto\vect{x} +
+\operatorname{Sublayer}(\vect{x})$. That is the same additive trick as the LSTM's cell
+state in Chapter~\ref{ch:04}, applied across layers instead of time steps, and it gives
+gradients a clean path through the whole stack. Each sum is then passed through
+\emph{layer normalisation}, which rescales every position's vector to mean 0 and variance
+1 across its $d$ components, then applies a learned scale and shift, keeping the numbers
+in a stable range however deep the stack.
+
+\begin{definition}{The Transformer encoder layer}{ch06-layer}
+Let $\mat{X}\in\R^{n\times d}$ hold one $d$-dimensional vector per position. One encoder
+layer computes
+\begin{align}
+  \mat{Y} &= \operatorname{LayerNorm}\big(\mat{X} + \operatorname{MultiHead}(\mat{X})\big),
+  \label{eq:ch06-layer-attn}\\
+  \mat{X}' &= \operatorname{LayerNorm}\big(\mat{Y} + \operatorname{FFN}(\mat{Y})\big),
+  \label{eq:ch06-layer-ffn}
+\end{align}
+where $\operatorname{MultiHead}$ is self-attention as in
+Definition~\ref{def:ch06-mha}, and $\operatorname{FFN}$ and $\operatorname{LayerNorm}$
+act on each row separately. The output $\mat{X}'\in\R^{n\times d}$ has the same shape as
+the input.
+\end{definition}
+
+Because the output has the same shape as the input, layers stack like bricks: the
+original model used six. Notice where each kind of mixing happens. Information moves
+between positions \emph{only} in $\operatorname{MultiHead}$; everything else acts on
+each position on its own. And notice what is absent: there is no loop over time. All $n$
+positions go through each layer together, in a few matrix multiplications.
+
+The whole layer is only a few more lines on top of the multi-head listing of
+Section~\ref{sec:ch06-heads}, and writing it out is the best way to see that nothing is
+hidden. The layer normalisation here leaves out the learned scale and shift (they start
+at 1 and 0 anyway), and for brevity both layers share one set of weights, where a real
+stack gives every layer its own.
+\begin{lstlisting}
+def layer_norm(X, eps=1e-5):          # each row: mean 0, variance 1
+    mu = X.mean(axis=-1, keepdims=True)
+    var = X.var(axis=-1, keepdims=True)
+    return (X - mu) / np.sqrt(var + eps)
+
+def ffn(Z, W1, b1, W2, b2):           # same small network at every row
+    return np.maximum(0, Z @ W1 + b1) @ W2 + b2
+
+def encoder_layer(X, attn, ff, h):
+    Y = layer_norm(X + multi_head(X, *attn, h)[0])
+    return layer_norm(Y + ffn(Y, *ff))
+
+dff = 4 * d
+ff = (rng.normal(size=(d, dff)) / np.sqrt(d), np.zeros(dff),
+      rng.normal(size=(dff, d)) / np.sqrt(dff), np.zeros(d))
+attn = (WQ, WK, WV, WO)
+X1 = encoder_layer(X, attn, ff, h)
+X2 = encoder_layer(X1, attn, ff, h)     # layers stack: same shape in, out
+print(X2.shape)                          # (5, 16)
+P = encoder_layer(encoder_layer(X[perm], attn, ff, h), attn, ff, h)
+print(np.allclose(P, X2[perm]))          # True: still blind to order
+\end{lstlisting}
+The last line is a sanity check worth pausing on. Residuals, layer normalisation and the
+feed-forward network all act on each row by itself, so they don't care about order
+either: two full layers are still permutation-equivariant, exactly as the whybox at the
+start of this section predicted. Without position vectors, no depth of stacking will
+ever tell \emph{dog bites man} from \emph{man bites dog}.
+
+The original paper placed the normalisation after each residual sum, as in
+equations~\eqref{eq:ch06-layer-attn} and~\eqref{eq:ch06-layer-ffn}. Most models today
+normalise \emph{before} the sublayer instead, which turns out to train more stably;
+Chapter~\ref{ch:07} explains why, along with a powerful way of thinking about the residual
+sums as a shared ``stream'' that every layer reads from and writes to.
+
+\subsection{The whole machine}
+
+The 2017 Transformer was a translator, so it kept the encoder--decoder shape of
+Chapter~\ref{ch:05} and rebuilt both halves from attention
+(Figure~\ref{fig:ch06-transformer}). The \emph{encoder} is a stack of the layers just
+defined. Its input is the source sentence, as embeddings plus position vectors; its
+output is one vector per source word, contextual all the way through, playing the part
+of Chapter~\ref{ch:05}'s annotations.
+
+\begin{widefigure}[p]
+\centering
+\begin{tikzpicture}[
+  sub/.style={draw=#1, fill=#1!10, rounded corners=2pt, font=\small\sffamily,
+    minimum width=46mm, minimum height=7mm, align=center, inner sep=2pt},
+  sub/.default=accent,
+  an/.style={draw=black!35, fill=black!4, rounded corners=2pt, font=\footnotesize\sffamily,
+    minimum width=46mm, minimum height=5mm, inner sep=1pt},
+  io/.style={font=\small\sffamily, align=center},
+  res/.style={-{Stealth[length=1.8mm]}, black!45, thick, rounded corners=3pt},
+  fl/.style={-{Stealth[length=2mm]}, thick, black!70}]
+  % ---------------- encoder ----------------
+  \node[io] (ein) at (0,0) {source words\\[-1pt]\footnotesize\itshape the black cat};
+  \node[sub=lmgray] (eemb) at (0,1.3) {embedding $+$ position};
+  \node[sub=lmblue] (esa) at (0,3.0) {multi-head self-attention};
+  \node[an] (ean1) at (0,3.95) {add \& layer norm};
+  \node[sub=lmgreen] (effn) at (0,5.0) {feed-forward (each position)};
+  \node[an] (ean2) at (0,5.95) {add \& layer norm};
+  \draw[fl] (ein) -- (eemb);
+  \draw[fl] (eemb) -- (esa);
+  \draw[fl] (esa) -- (ean1);
+  \draw[fl] (ean1) -- (effn);
+  \draw[fl] (effn) -- (ean2);
+  \draw[res] (0,2.2) -| (-2.65,3.95) -- (ean1.west);
+  \draw[res] (0,4.3) -| (-2.65,5.95) -- (ean2.west);
+  \node[draw=lmblue!60, thick, rounded corners=4pt, fit=(esa)(ean2), inner xsep=6mm,
+    inner ysep=2.5mm] (ebox) {};
+  \node[font=\bfseries, text=lmblue!80!black, anchor=east] at (ebox.west) {$N\times$};
+  \node[io, text=lmblue!80!black, anchor=south west] at (ebox.north west) {\textbf{encoder}};
+  % ---------------- decoder ----------------
+  \begin{scope}[xshift=8.0cm]
+  \node[io] (din) at (0,0) {output so far, shifted right\\[-1pt]\footnotesize\itshape \texttt{<s>} le chat};
+  \node[sub=lmgray] (demb) at (0,1.3) {embedding $+$ position};
+  \node[sub=lmcoral, minimum height=9mm, font=\footnotesize\sffamily] (dsa) at (0,3.0)
+    {\emph{masked} multi-head self-attention\\[-2pt]{\scriptsize each word sees only earlier words}};
+  \node[an] (dan1) at (0,4.05) {add \& layer norm};
+  \node[sub=lmgold] (dca) at (0,5.25) {multi-head cross-attention};
+  \node[an] (dan2) at (0,6.2) {add \& layer norm};
+  \node[sub=lmgreen] (dffn) at (0,7.25) {feed-forward (each position)};
+  \node[an] (dan3) at (0,8.2) {add \& layer norm};
+  \node[sub=lmgray] (lin) at (0,9.9) {linear, then softmax};
+  \node[io] (dout) at (0,11.2) {next-word probabilities\\[-1pt]\footnotesize\itshape \texttt{<s>} le chat $\to$ \textbf{noir}};
+  \draw[fl] (din) -- (demb);
+  \draw[fl] (demb) -- (dsa);
+  \draw[fl] (dsa) -- (dan1);
+  \draw[fl] (dan1) -- (dca);
+  \draw[fl] (dca) -- (dan2);
+  \draw[fl] (dan2) -- (dffn);
+  \draw[fl] (dffn) -- (dan3);
+  \draw[fl] (dan3) -- (lin);
+  \draw[fl] (lin) -- (dout);
+  \draw[res] (0,2.2) -| (2.65,4.05) -- (dan1.east);
+  \draw[res] (0,4.5) -| (2.65,6.2) -- (dan2.east);
+  \draw[res] (0,6.6) -| (2.65,8.2) -- (dan3.east);
+  \node[draw=accent!60, thick, rounded corners=4pt, fit=(dsa)(dan3), inner xsep=6mm,
+    inner ysep=2.5mm] (dbox) {};
+  \node[font=\bfseries, text=accent!80!black, anchor=west] at (dbox.east) {$\times N$};
+  \node[io, text=accent!80!black, anchor=south east] at (dbox.north east) {\textbf{decoder}};
+  \end{scope}
+  % encoder output to cross-attention (keys and values)
+  \draw[-{Stealth[length=2.2mm]}, very thick, lmgold!80!black, rounded corners=4pt]
+    (ean2.north) -- (0,7.25) -- (4.0,7.25) -- (4.0,5.25) -- (dca.west);
+  \node[font=\footnotesize, text=lmgold!40!black, anchor=south, align=center] at (2.0,7.3)
+    {keys and values\\from the encoder};
+\end{tikzpicture}
+\caption{The Transformer of 2017, an encoder--decoder built from attention. The encoder
+(left) is a stack of $N$ identical layers, each self-attention then a feed-forward
+network, each wrapped in a residual connection (grey bypass arrows) and layer
+normalisation. The decoder (right) adds two twists: its self-attention is masked so
+that each position sees only earlier words, and a cross-attention sublayer lets every
+decoder position query the encoder's output, which is Chapter~\ref{ch:05}'s attention
+with dot-product scores. The final layer turns each decoder vector into a probability
+distribution over the next word. The original model had $N=6$.}
+\label{fig:ch06-transformer}
+\end{widefigure}
+
+The \emph{decoder} is a conditional language model, as in Chapter~\ref{ch:05}: it
+predicts each target word from the words before it and the source. Its input is the
+target sentence ``shifted right'': a start token \texttt{<s>} goes in front, so the
+vector in position $t$ holds word $y_{t-1}$ and the job at that position is to predict
+$y_t$. In the figure, \texttt{<s>}, \emph{le}, \emph{chat} go in, and the last position
+should predict \emph{noir}. This is teacher forcing (Chapter~\ref{ch:03}) laid out
+across positions. Each decoder layer has three sublayers instead of two. First comes self-attention among the target words written
+so far, with one restriction: position $t$ may attend only to positions $1$ to $t$. A
+language model that could look at the word it is about to predict would learn to copy it,
+the trap of Chapter~\ref{ch:04}'s pitfall on bidirectional networks, so the scores for
+later positions are set to $-\infty$ before the softmax, just as padding was masked in
+Chapter~\ref{ch:05}. Chapter~\ref{ch:07} builds this \emph{causal mask} and shows how it
+lets a whole target sentence be trained in parallel. Second comes \emph{cross-attention}:
+the queries come from the decoder, and the keys and values from the encoder's final
+output. That is Bahdanau's attention again, with dot-product scores in place of the small
+network. Third comes the feed-forward network. A final linear layer and softmax turn each
+decoder vector into $p(y_t\given y_{<t}, x)$, exactly the factor of
+equation~\eqref{eq:ch05-cond}.
+
+So all three kinds of attention appear in one model. Encoder self-attention lets each
+source word build its meaning from the source sentence; decoder self-attention does the
+same for the translation written so far; cross-attention connects the two. The base
+model of the paper used $N = 6$ layers on each side, $d = 512$, $h = 8$ heads of
+$d_k = d_v = 64$ dimensions, and $d_{\text{ff}} = 2048$. Every one of those numbers will
+reappear when Chapter~\ref{ch:07} counts the model's parameters.
+
+\begin{history}{Attention Is All You Need (2017)}
+The paper was posted to arXiv in June 2017 and presented that December at NIPS (now
+NeurIPS) in Long Beach, California. Its eight authors were Ashish Vaswani, Noam Shazeer,
+Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan Gomez, Łukasz Kaiser and Illia
+Polosukhin, most of them at Google Brain or Google Research; Gomez was an intern from the
+University of Toronto. A footnote marks all eight as equal contributors, listed in random
+order, and briefly describes what each one did, an unusual and much-admired piece of
+credit-sharing. The title, a play on the Beatles' ``All You Need Is Love'', was a bold
+claim: attention had been used for three years as a helper bolted onto recurrent
+networks, and the paper said the recurrent network could go.
+
+Self-attention itself was not new. In 2016 Jianpeng Cheng, Li Dong and Mirella Lapata
+had added ``intra-attention'' to an LSTM so that each word could look back at earlier
+words, and Ankur Parikh and colleagues had compared two sentences using attention with
+no recurrence at all. What was new was the claim that attention, with feed-forward layers
+and the tricks of this section, was enough by itself, and the evidence that it was
+better. It became one of the most cited scientific papers of the twenty-first century.
+By 2023 all eight authors had left Google, most of them to found companies of their own
+(Gomez co-founded Cohere, Shazeer Character.AI); Shazeer returned to Google in 2024.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Why attention won}\label{sec:ch06-won}
+
+The Transformer translated well, but other models translated well too. What made it
+take over the field was a different kind of advantage, which is easiest to see by
+comparing one recurrent layer with one self-attention layer on three counts: how many
+steps must happen one after another, how many steps separate two distant words, and how
+much arithmetic is needed. Figure~\ref{fig:ch06-paths} and Table~\ref{tab:ch06-costs}
+make the comparison, for a sequence of $n$ positions with vectors of size $d$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.95cm, y=1cm,
+  nd/.style={circle, draw=lmblue, fill=lmblue!10, minimum size=5mm, inner sep=0pt, font=\scriptsize},
+  atn/.style={circle, draw=accent, fill=accent!10, minimum size=5mm, inner sep=0pt, font=\scriptsize},
+  inp/.style={circle, draw=black!35, fill=white, minimum size=5mm, inner sep=0pt, font=\scriptsize},
+  st/.style={font=\scriptsize, text=lmblue!70!black},
+  hot/.style={-{Stealth[length=1.8mm]}, lmcoral!90!black, very thick}]
+  % (a) RNN
+  \node[font=\small\bfseries, anchor=west] at (-0.5,2.15) {(a) recurrent layer};
+  \foreach \i in {1,...,6} {
+    \node[inp] (x\i) at (\i-1,0) {$x_{\i}$};
+    \node[nd] (h\i) at (\i-1,1.2) {};
+    \draw[-{Stealth[length=1.4mm]}, black!35] (x\i) -- (h\i);
+    \node[st, anchor=north] at (\i-1,-0.35) {step \i};
+  }
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,...,5} { \draw[hot] (h\i) -- (h\j); }
+  \node[font=\footnotesize, text=black!70, align=center] at (2.5,-1.25)
+    {6 steps, one after another;\\from $x_1$ to position 6: 5 hops};
+  % (b) self-attention
+  \begin{scope}[xshift=6.4cm]
+  \node[font=\small\bfseries, anchor=west] at (-0.5,2.15) {(b) self-attention layer};
+  \foreach \i in {1,...,6} {
+    \node[inp] (y\i) at (\i-1,0) {$x_{\i}$};
+    \node[atn] (z\i) at (\i-1,1.2) {};
+  }
+  \foreach \i in {1,...,6} { \foreach \j in {1,...,6} { \draw[black!15] (y\j.north) -- (z\i.south); } }
+  \draw[hot] (y1.north) -- (z6.south);
+  \node[st, text=accent!80!black, anchor=north] at (2.5,-0.35) {all positions in one step};
+  \node[font=\footnotesize, text=black!70, align=center] at (2.5,-1.25)
+    {1 step for all positions;\\from $x_1$ to position 6: 1 hop};
+  \end{scope}
+\end{tikzpicture}
+\caption{Why the Transformer trains fast and learns long-range links. (a) A recurrent
+layer must compute its states in order, so a sequence of $n$ words takes $n$ sequential
+steps, and information from $x_1$ reaches position $n$ only after $n-1$ hops (coral).
+(b) A self-attention layer connects every input to every output directly (grey), so all
+positions are computed at once, and any two words are one hop apart.}
+\label{fig:ch06-paths}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & arithmetic per layer & sequential steps & longest path \\
+\midrule
+recurrent layer      & $O(n\,d^2)$ & $O(n)$ & $O(n)$ \\
+self-attention layer & $O(n^2 d)$  & $O(1)$ & $O(1)$ \\
+\bottomrule
+\end{tabular}
+\caption{One layer of each kind, for $n$ positions of dimension $d$, following Table~1 of
+the 2017 paper. $O(\cdot)$ keeps only how a cost grows: $O(n^2 d)$ means
+``proportional to $n^2 d$, up to a constant''.}
+\label{tab:ch06-costs}
+\end{table}
+
+\emph{Sequential steps.} A recurrent network can't compute $\vect{h}_3$ until it has
+$\vect{h}_2$, so processing $n$ words takes $n$ steps, one after another, however many
+processors you own (we noticed this in Chapter~\ref{ch:03}). A self-attention layer
+computes all $n$ outputs at once, with a handful of large matrix multiplications. GPUs
+are built from thousands of small arithmetic units that thrive on exactly that kind of
+work and sit idle during a sequential loop. During training, when the whole target
+sentence is known in advance, even the decoder can process every position in parallel,
+thanks to the mask. This, more than anything, is why the Transformer won: given the same
+hardware and the same week, it could be trained on far more text.
+
+\emph{Path length.} In a recurrent network, information from the first word reaches the
+last only after passing through every state in between, and gradients make the same long
+trip back, fading or exploding as they go (Section~\ref{sec:ch03-vanish}). In
+self-attention, any two words are one hop apart, in every layer. Chapter~\ref{ch:05}'s
+whybox showed attention giving each output word a short road back to every source word;
+the Transformer gives every word a short road to every other word. Long-range
+dependencies, like \emph{it} and \emph{animal}, become easy to learn.
+
+\emph{Arithmetic.} A recurrent layer multiplies a $d$-vector by a $d\times d$ matrix at
+each of $n$ steps, about $n d^2$ operations. Self-attention computes $n^2$ scores, each a
+dot product of length $d$, about $n^2 d$. Self-attention is cheaper when $n < d$, which
+was true of the sentences of 2017: a few dozen words, with $d = 512$. But the $n^2$ is a
+warning. Double the length of the input and attention's cost quadruples, and for long
+documents, books or codebases, that quadratic term comes to dominate everything.
+Chapter~\ref{ch:07} counts the costs exactly, and \seevol{12}{Chapter 6} shows how
+modern systems compute attention without ever storing the full $n\times n$ matrix.
+
+The results bore this out. On the standard English-to-German news benchmark (WMT 2014),
+the large Transformer scored 28.4 BLEU, more than 2 points above the best previously
+published results, including ensembles of several models. Even the smaller base model
+beat every previously published model and ensemble, and it trained in about twelve hours
+on one machine with eight GPUs, a small fraction of the training cost of the systems it
+beat.
+
+\begin{keyidea}
+Recurrence makes a network process words one at a time and pass information between them
+step by step. Self-attention connects every word to every other word directly, so a
+layer processes all words at once, and any two words are one step apart. That trade,
+paid for with $O(n^2)$ scores, is why the Transformer won.
+\end{keyidea}
+
+What followed was fast. In 2018 OpenAI's GPT kept only the Transformer's decoder and
+trained it as a language model on a large collection of books, and Google's BERT kept
+only the encoder and trained it to fill in masked-out words; Chapter~\ref{ch:08} is about
+those two families and the encoder--decoder models that kept both halves. In 2020 the
+Vision Transformer cut images into patches and treated them as words
+(\seevol{6}{Chapter 7}). Attention-based networks went on to transcribe speech and to
+help predict the shapes of proteins, in DeepMind's AlphaFold~2. And in November 2022 a
+decoder-only Transformer, fine-tuned to follow instructions, was released as ChatGPT.
+Five years after the paper, the architecture in this chapter was everywhere.
+
+\begin{inpractice}
+You will rarely write attention from scratch. In PyTorch,
+\texttt{torch.nn.MultiheadAttention} implements Definition~\ref{def:ch06-mha}, and
+\texttt{torch.nn.functional.scaled\_dot\_product\_attention} computes
+equation~\eqref{eq:ch06-attention} with fast, memory-efficient kernels, taking an
+optional mask. A few habits help when you do write it yourself. Compute $\mat{Q}$,
+$\mat{K}$ and $\mat{V}$ with one matrix multiplication by
+$[\mat{W}^Q\ \mat{W}^K\ \mat{W}^V]\in\R^{d\times 3d}$ and split the result, which is
+faster than three separate products. Keep a batch axis and a head axis in front, so
+that shapes are $(B, h, n, d/h)$ and one batched multiplication handles everything.
+Mask by adding $-\infty$ (or a large negative number) to the scores before the softmax,
+never by zeroing weights afterwards, which would leave rows that no longer sum to one.
+And check the shapes and row sums of $\mat{A}$ on a tiny input before training anything
+big.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch06-summary}
+
+We began with a pronoun whose meaning depends on words on both sides of it, and asked
+every word to look directly at every other. The simplest self-attention, dot products
+of embeddings and a softmax-weighted average, already made word vectors contextual, but
+it was symmetric, self-absorbed and unlearnable. Giving each word a query, a key and a
+value, three learned projections of its vector, turned attention into a soft dictionary
+lookup with a learned, directional notion of relevance, and the whole computation became
+$\softmax(\mat{Q}\mat{K}\T/\sqrt{d_k})\mat{V}$. The $\sqrt{d_k}$ came from a variance
+calculation: raw dot products grow with the dimension and saturate the softmax, killing
+its gradients. Several heads in parallel let a word gather several things at once
+without blending them together, at no extra cost. Adding a position-wise feed-forward
+network, residual connections and layer normalisation gave the Transformer layer, and an
+encoder--decoder stack of such layers, with masked self-attention and cross-attention in
+the decoder, gave the Transformer. It won because it processes all positions at once and
+puts every pair of words one step apart, at the price of a cost that grows with the
+square of the length.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain self-attention as cross-attention whose queries, keys and values
+    all come from one sequence, and compute plain self-attention by hand.
+  \item You can explain, using the Cauchy--Schwarz inequality and symmetry, why plain
+    dot-product self-attention is not enough, and how separate queries, keys and values
+    fix it.
+  \item You can state scaled dot-product attention in matrix form with every shape, and
+    compute it by hand for a small example.
+  \item You can derive $\Var(\vect{q}\T\vect{k}) = d_k$ and explain, through the softmax
+    Jacobian, why dividing by $\sqrt{d_k}$ keeps attention trainable.
+  \item You can define multi-head attention, show that it has $4d^2$ parameters whatever
+    the number of heads, and explain why one head's average cannot keep two lookups apart.
+  \item You can prove that self-attention is permutation-equivariant and explain why the
+    Transformer needs position information.
+  \item You can draw the Transformer encoder layer and the full encoder--decoder, and say
+    what each sublayer, residual connection and normalisation is for.
+  \item You can compare recurrent and self-attention layers by sequential steps, path
+    length and arithmetic, and explain why parallelism decided the contest.
+\end{itemize}
+\end{recap}
+
+We've built the Transformer, but we've left some boxes closed. How exactly does a
+position get into a word's vector, and why do sines and cosines work? What does the
+causal mask look like, and how does it let a decoder train on a whole sentence at once?
+Why did everyone move the layer normalisation, and what is the ``residual stream''? What
+is the feed-forward network actually storing? And how many parameters and operations
+does a Transformer really cost, quadratic term and all? Chapter~\ref{ch:07} opens the
+boxes one by one.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+\item \easy \emph{(Explain in words.)}\label{exr:ch06-words} Using the soft-dictionary picture, explain in a
+  short paragraph what queries, keys and values are, and why a word needs a key that is
+  different from its value. Then explain in two or three sentences why the Transformer
+  can process all the words of a sentence at once while a recurrent network cannot.
+
+\item \easy \emph{(Plain self-attention.)}\label{exr:ch06-plain} With the toy embeddings of
+  Example~\ref{ex:ch06-plain}, take the sentence \emph{river money bank}. (a) Compute the
+  full $3\times3$ score matrix and the attention weights for every word. (b) Compute the
+  new vector $\vect{z}_{\text{bank}}$ and describe where it lies relative to the two
+  sentences of Figure~\ref{fig:ch06-context}. (c) Which word puts the most weight on
+  itself, and how does the whybox of Section~\ref{sec:ch06-self} explain it?
+
+\item \easy \emph{(Shapes and parameters.)}\label{exr:ch06-shapes} A multi-head self-attention layer has
+  $d = 512$ and $h = 8$ heads, and reads a sentence of $n = 20$ tokens. (a) Give the
+  shapes of $\mat{X}$, of each head's $\mat{Q}_r$, $\mat{K}_r$, $\mat{V}_r$, of each
+  head's weight matrix $\mat{A}_r$, of each $\mat{Z}_r$, of the concatenation and of the
+  output. (b) How many parameters does the layer have if every projection also has a bias
+  vector? (c) How many attention weights does the layer compute in total, and how does
+  that change if $n$ doubles?
+
+\item \medium \emph{(Scaling, generalised.)}\label{exr:ch06-scaling} Suppose the components of $\vect{q}$ are
+  independent with mean 0 and variance $\sigma_q^2$, those of $\vect{k}$ independent with
+  mean 0 and variance $\sigma_k^2$, and $\vect{q}$ and $\vect{k}$ are independent of each
+  other. (a) Find the mean and variance of $\vect{q}\T\vect{k}$, showing every step.
+  (b) What should the scores be divided by to have unit variance? (c) Now suppose
+  every key's components have mean $\mu\neq0$ (variance still $\sigma_k^2$), so that
+  $\vect{k}_j = \mu\vect{1} + \tilde{\vect{k}}_j$ with $\tilde{\vect{k}}_j$ of mean zero.
+  Show that, for a fixed query, the shift adds the same amount to every score. Does it
+  change the attention weights?
+
+\item \medium \emph{(Order blindness.)}\label{exr:ch06-order} (a) Using the toy embeddings of
+  Example~\ref{ex:ch06-plain}, compute plain self-attention for \emph{bank river the}
+  and compare with the outputs for \emph{the river bank} in
+  Figure~\ref{fig:ch06-weights}(a). (b) Prove in general that if a row-wise softmax is
+  applied to $\mat{P}\mat{S}\mat{P}\T$ for a permutation matrix $\mat{P}$, the result is
+  $\mat{P}\,\softmax(\mat{S})\,\mat{P}\T$. (c) Show that cross-attention is
+  \emph{invariant} (not just equivariant) to permuting the encoder's outputs: shuffling
+  the rows of the keys and values together leaves every decoder output unchanged.
+
+\item \medium \emph{(Blending.)}\label{exr:ch06-blending} Values are two-dimensional:
+  $\vect{v}_{\text{dog}} = (1, 0)$ and $\vect{v}_{\text{man}} = (0, 1)$. (a) One head
+  attends from \emph{bites} with weights $0.5$ and $0.5$ on the two nouns. Compute its
+  output for \emph{dog bites man} and for \emph{man bites dog}. (b) Repeat with two
+  heads, the first putting all its weight on the word before the verb and the second on
+  the word after, and concatenate the outputs. (c) Now a single head uses weights
+  $0.7$ on the noun before the verb and $0.3$ on the noun after. Can its output tell the
+  two sentences apart? Explain why this rescue is fragile.
+
+\item \medium \emph{(Learned similarity.)}\label{exr:ch06-similarity} (a) Show that the score matrix
+  $\mat{M} = \mat{W}^Q(\mat{W}^K)\T$ of equation~\eqref{eq:ch06-bilinear} has rank at
+  most $d_k$. (b) Show that $\mat{M}$ is symmetric if $\mat{W}^Q = \mat{W}^K$, and give a
+  $2\times2$ example with $d_k = 1$ in which $s_{12}\neq s_{21}$. (c) Show that even with
+  $\mat{W}^Q = \mat{W}^K$ and word vectors of equal length, a word can fail to attend
+  most to itself: give two unit vectors $\vect{x}_1,\vect{x}_2\in\R^2$ and a
+  $\mat{W}^Q = \mat{W}^K\in\R^{2\times1}$ for which $s_{12} > s_{11}$. Why doesn't
+  the whybox of Section~\ref{sec:ch06-self} apply?
+
+\item \hard \emph{(How the query learns.)}\label{exr:ch06-query} For one query, let $s_j =
+  \vect{q}\T\vect{k}_j/\sqrt{d_k}$, $\alpha_j = \softmax(\vect{s})_j$ and $\vect{z} =
+  \sum_j\alpha_j\vect{v}_j$. (a) Using Chapter~\ref{ch:05}'s result
+  $\partial\vect{z}/\partial s_j = \alpha_j(\vect{v}_j - \vect{z})$, show that
+  \[
+    \frac{\partial\vect{z}}{\partial\vect{q}}
+    = \frac{1}{\sqrt{d_k}}\sum_j \alpha_j\,(\vect{v}_j - \vect{z})\,\vect{k}_j\T
+    \;\in\;\R^{d_v\times d_k}.
+  \]
+  (b) Show that this Jacobian is zero when $\bm{\alpha}$ is one-hot. (c) Given an
+  upstream gradient $\vect{g} = \partial\mathcal{L}/\partial\vect{z}$, write
+  $\partial\mathcal{L}/\partial\vect{q}$ and interpret it: in which direction does
+  gradient descent move the query?
+
+\item \medium \emph{(Coding: cross-attention.)}\label{exr:ch06-cross} Using the \texttt{attention} function of
+  the listing in Section~\ref{sec:ch06-heads}, write
+  \texttt{cross\_attention(Xdec, Xenc, WQ, WK, WV)} for a single head, with
+  \texttt{Xdec} of shape $(T, d)$ and \texttt{Xenc} of shape $(S, d)$, returning outputs
+  of shape $(T, d_v)$ and weights of shape $(T, S)$. Check numerically that (a) every row
+  of weights sums to one, (b) permuting the rows of \texttt{Xenc} leaves the outputs
+  unchanged, and (c) permuting the rows of \texttt{Xdec} permutes the outputs.
+\end{exlist}

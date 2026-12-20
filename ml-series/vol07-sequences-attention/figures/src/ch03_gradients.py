@@ -209,7 +209,7 @@ az.contour(ZW, ZB, final_state(ZW, ZB), levels=[target], colors=[lm.GOLD], linew
            linestyles="dashed")
 az.annotate("", xy=tuple(np.array(start) + 0.012 * dvec), xytext=start,
             arrowprops=dict(arrowstyle="-|>", color=lm.BLUE, lw=1.6, mutation_scale=10), zorder=5)
-az.text(zw[0] + 0.004, zb[1] - 0.006, "unclipped step:\nlength 6, off\nthe map",
+az.text(zw[0] + 0.002, zb[1] - 0.003, "unclipped:\nlength 6,\noff the map",
         color=lm.BLUE, fontsize=7.5, va="top")
 az.plot(clipd[:4, 0], clipd[:4, 1], "-o", color=lm.INK, ms=3, lw=1.2, zorder=6)
 az.plot(*start, "o", color="white", mec=lm.INK, ms=5.5, zorder=7)

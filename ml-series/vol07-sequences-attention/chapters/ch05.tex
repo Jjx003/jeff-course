@@ -1,0 +1,1375 @@
+% ============================================================
+% Volume 7, Chapter 5 — Sequence to Sequence and the Birth of Attention
+% Figures: figures/src/ch05_toymt.py (toy translation task; trains a
+%          fixed-context and an attention encoder-decoder in NumPy:
+%          bottleneck, compare, alignment, emergence),
+%          figures/src/ch05_weighted.py (geometry of the attention average).
+%          Five TikZ diagrams inline (alignment hook, encoder-decoder,
+%          attention step, gradient paths, beam-search tree).
+% ============================================================
+\epigraph{When I look at an article in Russian, I say: ``This is really written in English, but it has been coded in some strange symbols. I will now proceed to decode.''}{Warren Weaver, \emph{Translation} (memorandum), 1949}
+\chapter{Sequence to Sequence and the Birth of Attention}\label{ch:05}
+
+\begin{bridge}
+Chapters~\ref{ch:03} and~\ref{ch:04} built networks that read a sequence one token at
+a time and predict the next token of the \emph{same} sequence. Many of the tasks we
+care about need a \emph{different} sequence out: a sentence in another language, a
+summary, a transcript, an answer. This chapter joins two recurrent networks into an
+encoder--decoder, discovers why squeezing a whole sentence into one vector is a
+mistake, and repairs it with \emph{attention}, the idea that would grow into the
+Transformer. We end with beam search, the way to pick a good output sentence from a
+model that only ever scores one word at a time.
+\end{bridge}
+
+Here is a sentence and its French translation:
+\begin{center}
+\emph{The agreement on the European Economic Area was signed in August 1992.}\\
+\emph{L'accord sur la zone économique européenne a été signé en août 1992.}
+\end{center}
+Draw a line from each English word to the French word or words it became, and you get
+Figure~\ref{fig:ch05-hook}. Three things jump out. The two sentences have different
+lengths. The lines cross: \emph{European Economic Area} comes out as \emph{zone
+économique européenne}, back to front. And the lines are not one-to-one: \emph{was}
+becomes two words, \emph{a été}. There is a subtler fourth. The French article
+\emph{L'} is chosen because the noun after it, \emph{accord}, begins with a vowel; had
+the noun been \emph{traité} (treaty), the article would have been \emph{Le}. To write
+the first French word correctly, you have to know a word that comes later.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+  en/.style={draw=black!25, fill=white, rounded corners=2pt, font=\footnotesize\sffamily,
+    inner sep=2.6pt, minimum height=5mm},
+  fr/.style={draw=accent!60, fill=accent!7, rounded corners=2pt, font=\footnotesize\sffamily,
+    inner sep=2.6pt, minimum height=5mm},
+  ln/.style={black!35, thick},
+  cross/.style={lmcoral, very thick},
+  two/.style={lmgold!85!black, very thick},
+  note/.style={font=\footnotesize\itshape}]
+  \node[en] (e1) at (0,0) {The};
+  \foreach \w [count=\i from 2, evaluate=\i as \p using int(\i-1)] in
+      {agreement,on,the,European,Economic,Area,was,signed,in,August,1992} {
+    \node[en, right=1.5mm of e\p] (e\i) {\w};
+  }
+  \node[fr] (f1) at (0,-1.6) {L'};
+  \foreach \w [count=\i from 2, evaluate=\i as \p using int(\i-1)] in
+      {accord,sur,la,zone,économique,européenne,a,été,signé,en,août,1992} {
+    \node[fr, right=1.5mm of f\p] (f\i) {\w};
+  }
+  \foreach \a/\b in {1/1,2/2,3/3,4/4,9/10,10/11,11/12,12/13} {
+    \draw[ln] (e\a.south) -- (f\b.north);
+  }
+  \draw[cross] (e5.south) -- (f7.north);
+  \draw[cross] (e6.south) -- (f6.north);
+  \draw[cross] (e7.south) -- (f5.north);
+  \draw[two] (e8.south) -- (f8.north);
+  \draw[two] (e8.south) -- (f9.north);
+  \draw[-{Stealth[length=1.6mm]}, lmpurple, thick, dashed]
+    (f2.south) to[out=-110, in=-70] (f1.south);
+  \node[note, text=lmcoral!90!black, anchor=south] at ($(e5.north)!0.5!(e7.north)$)
+    {order reversed};
+  \node[note, text=lmgold!60!black, anchor=north] at ([yshift=-1mm]$(f8.south)!0.5!(f9.south)$)
+    {one word becomes two};
+  \node[note, text=lmpurple, anchor=north west] at ([yshift=-3.2mm]f1.south west)
+    {\emph{L'} depends on the next word};
+  \node[note, text=black!55, anchor=south west] at (e1.north west) {English: 12 words};
+  \node[note, text=accent!80!black, anchor=north east] at ([yshift=-1mm]f13.south east)
+    {French: 13 words};
+\end{tikzpicture}
+\caption{What a translator has to do. Each English word is linked to the French
+word or words it becomes. The sentences differ in length, the noun phrase \emph{European
+Economic Area} is reversed (coral), one word becomes two (gold), and the choice of
+\emph{L'} depends on the word that follows it (purple, dashed). A network that reads one
+word and emits one word, in lockstep, can do none of these things.}
+\label{fig:ch05-hook}
+\end{widefigure}
+
+None of the models in this volume so far can do this. A recurrent language model
+emits one output per input, in lockstep, and each output may depend only on what has
+been read so far. A translator needs to read, then write, with an output of its own
+length, in its own order, consulting any part of the input at any time.
+
+This chapter tells the story of how neural networks learned to do that, in two
+steps that took place within a few months of each other in 2014. The first step joined
+two recurrent networks, one to read and one to write, and was good enough to rival the
+statistical translation systems that had taken two decades to build. The second step
+fixed that design's one glaring flaw, and in doing so invented \emph{attention}: a
+learned, differentiable way for one part of a network to look things up in another.
+Within three years attention would be the heart of the Transformer (Chapter~\ref{ch:06}),
+and today it is the mechanism by which every large language model, ChatGPT included,
+decides which earlier words matter for the next one.
+
+% ------------------------------------------------------------
+\section{From one sequence to another}\label{sec:ch05-problem}
+
+Translation is the classic case, but once you look for them, \emph{sequence-to-sequence}
+problems are everywhere. Speech recognition turns a sequence of audio frames into a
+sequence of characters. Summarisation turns a long document into a short one. A chatbot
+turns a question into an answer, and a code assistant turns a comment into a function.
+In each case the input $x_1, \dots, x_S$ and the output $y_1, \dots, y_T$ have their own
+lengths, $S$ and $T$, and there is no reason to expect the $t$-th output to correspond
+to the $t$-th input.
+
+\subsection{A language model with something to talk about}
+
+How should a network represent ``a probability distribution over output sentences,
+given an input sentence''? Chapter~\ref{ch:02} already solved the unconditional version.
+The chain rule of probability, equation~\eqref{eq:ch02-chain}, factorises the
+probability of a sentence into next-word predictions. Nothing in that derivation
+cares whether every probability is also conditioned on some extra information $x$, so
+it applies just as well to the conditional distribution:
+\begin{equation}\label{eq:ch05-cond}
+  p(y_1, \dots, y_T \given x_1, \dots, x_S)
+  = \prod_{t=1}^{T} p(y_t \given y_1, \dots, y_{t-1},\; x_1, \dots, x_S).
+\end{equation}
+Read the right-hand side as a recipe for writing a translation: choose the first
+French word in the light of the whole English sentence, then the second in the light
+of the English sentence and the first French word, and so on. Each factor is a
+next-word prediction, exactly like the language models of Chapters~\ref{ch:02}
+and~\ref{ch:03}, except that it also gets to consult the source. A model of this form
+is called a \emph{conditional language model}: a language model with something to talk
+about. We'll abbreviate the source as $x$ and the first $t-1$ output words as $y_{<t}$,
+so the factors are $p(y_t \given y_{<t}, x)$.
+
+Two bookkeeping symbols from Chapter~\ref{ch:02} come back. The output sentence ends
+with the end symbol, $y_T = \texttt{</s>}$, so that the model itself decides when to
+stop, and hence how long the translation is. And the first word is predicted after a
+start symbol, $y_0 = \texttt{<s>}$, so that every output word, the first included, is
+predicted ``after something''.
+
+\begin{whybox}{Why not use one recurrent network that reads an English word and emits a French word at each step?}
+Because that network would emit exactly $S$ outputs for $S$ inputs, and output $t$
+could depend only on inputs $1$ to $t$. Figure~\ref{fig:ch05-hook} breaks both
+assumptions. The output length is not the input length (12 words in, 13 out). And the
+order changes: in the noun phrase, the first French word after the article, \emph{zone},
+translates the \emph{last} English word, \emph{Area}, so a lockstep network would have to produce
+\emph{zone} before it had read \emph{Area}. You could pad the input with blanks, or
+delay the output by a few steps, but how many steps? A German verb can wait at the
+end of a long clause.
+
+The clean way out is to separate reading from writing. First read the entire source;
+only then start writing, with as many words as needed. That is the design of the next
+section.
+\end{whybox}
+
+\subsection{Alignment, the old way}
+
+Before neural networks, the dominant approach to translation was statistical, and it
+put the crossing lines of Figure~\ref{fig:ch05-hook} at its centre. A word
+\emph{alignment} says which source word or words each target word came from. If you
+knew the alignments in a large collection of translated sentences, you could count how
+often \emph{Area} becomes \emph{zone} and how often adjectives jump over nouns, much as
+Chapter~\ref{ch:02} counted $n$-grams. Nobody writes alignments down, so the statistical
+systems treated them as hidden variables and learned them along with the translation
+probabilities.
+
+\begin{history}{The IBM models and the statistical era (1988--2016)}
+In 1949 Warren Weaver, a mathematician who directed natural-science funding at the
+Rockefeller Foundation, circulated a memorandum suggesting that translation might be
+attacked like code-breaking, the source of this chapter's epigraph. Forty years later a
+group at IBM's Thomas J.\ Watson Research Center took the suggestion literally. Peter
+Brown, Stephen and Vincent Della Pietra, Robert Mercer and colleagues trained
+translation models on the proceedings of the Canadian parliament, which are published
+in both English and French, and described them in ``The Mathematics of Statistical
+Machine Translation'' (1993). Their five ``IBM models'' of increasing sophistication
+learned word-to-word translation probabilities and alignments together, using the EM
+algorithm of \seevol{4}{Chapter 7} with the alignment as the latent variable. In the
+2000s, \emph{phrase-based} systems, which translated chunks of several words at a time,
+refined the approach and powered Google Translate from its launch in 2006 until 2016.
+Large teams and decades of careful engineering went into them, and the neural models of
+this chapter overtook them within about three years.
+\end{history}
+
+Keep the idea of alignment in mind. The neural models of the next section throw it
+away entirely, and then, in Section~\ref{sec:ch05-attention}, it comes back in a new
+and much more flexible form.
+
+% ------------------------------------------------------------
+\section{The encoder--decoder}\label{sec:ch05-encdec}
+
+Separate reading from writing, and the architecture almost draws itself
+(Figure~\ref{fig:ch05-encdec}). One recurrent network, the \emph{encoder}, reads the
+source sentence word by word exactly as in Chapter~\ref{ch:03}, and its final state
+becomes a summary of the whole sentence, a vector $\vect{c}$ often called the
+\emph{context vector}. A second recurrent network, the \emph{decoder}, is a conditional
+language model: it starts from $\vect{c}$ and writes the translation one word at a
+time, feeding each word it writes back in as its next input, until it writes
+\texttt{</s>}.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1.35cm, y=1.2cm,
+  enc/.style={draw=lmblue, fill=lmblue!10, rounded corners=3pt, minimum width=9mm,
+    minimum height=7mm, font=\small},
+  dec/.style={draw=accent, fill=accent!10, rounded corners=3pt, minimum width=9mm,
+    minimum height=7mm, font=\small},
+  io/.style={draw=black!25, fill=white, rounded corners=2pt, minimum width=9mm,
+    minimum height=5.5mm, font=\small\sffamily},
+  yout/.style={draw=lmcoral!70, fill=lmcoral!8, rounded corners=2pt, minimum width=9mm,
+    minimum height=5.5mm, font=\small\sffamily},
+  ctx/.style={draw=lmgold!90!black, fill=lmgold!25, very thick, rounded corners=3pt,
+    minimum width=10mm, minimum height=9mm, font=\small},
+  lab/.style={font=\footnotesize, text=black!60}]
+  \foreach \w [count=\i] in {the,black,cat} {
+    \node[io] (x\i) at (\i-1,-1.2) {\w};
+    \node[enc] (h\i) at (\i-1,0) {$\mathbf{h}_{\i}$};
+    \draw[lmarrow, lmblue] (x\i) -- (h\i);
+  }
+  \draw[lmarrow, lmblue] (h1) -- (h2);
+  \draw[lmarrow, lmblue] (h2) -- (h3);
+  \node[ctx] (c) at (3.25,0) {$\mathbf{c}$};
+  \draw[lmarrow, lmgold!70!black] (h3) -- (c);
+  \foreach \w/\o [count=\i] in {\texttt{<s>}/le, le/chat, chat/noir, noir/\texttt{</s>}} {
+    \node[dec] (s\i) at (3.5+1.15*\i,0) {$\mathbf{s}_{\i}$};
+    \node[io] (y\i) at (3.5+1.15*\i,-1.2) {\w};
+    \node[yout] (o\i) at (3.5+1.15*\i,1.2) {\o};
+    \draw[lmarrow] (y\i) -- (s\i);
+    \draw[lmarrow] (s\i) -- (o\i);
+  }
+  \draw[lmarrow] (c) -- (s1);
+  \foreach \a/\b in {1/2,2/3,3/4} { \draw[lmarrow] (s\a) -- (s\b); }
+  \draw[lmgold!80!black, dashed, thin] (c.north) |- (7.75,0.58);
+  \foreach \i in {2,3,4} {
+    \draw[-{Stealth[length=1.5mm]}, lmgold!80!black, dashed, thin]
+      ([xshift=-2.2mm]s\i.north |- 0,0.58) -- ([xshift=-2.2mm]s\i.north);
+  }
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,2,3} {
+    \draw[-{Stealth[length=1.6mm]}, thick, lmcoral!70, rounded corners=3pt]
+      (o\i.east) -- ++(0.12,0) -- ++(0,-0.55) -- ([xshift=-0.1cm, yshift=0.55cm]y\j.north west)
+      -- ([xshift=-0.1cm]y\j.north west);
+  }
+  \node[lab, anchor=north] at (1,-1.65) {\textcolor{lmblue}{encoder}: reads the source};
+  \node[lab, anchor=north] at (6.4,-1.65) {\textcolor{accent}{decoder}: a language model that starts from $\mathbf{c}$};
+  \node[lab, anchor=north, align=center, text=lmgold!50!black] at (3.25,-0.45)
+    {the whole\\ sentence,\\ one vector};
+\end{tikzpicture}
+\caption{The encoder--decoder, translating \emph{the black cat} into \emph{le chat
+noir}. The encoder (blue) reads the source and hands its final state to the decoder as
+the context vector $\mathbf{c}$ (gold). The decoder (red) is a recurrent language model
+whose initial state is set by $\mathbf{c}$; each word it writes (coral) is fed back as
+its next input, until it writes \texttt{</s>}. In some versions $\mathbf{c}$ is also
+fed to every decoder step (dashed). Either way, everything the decoder learns about the
+source must pass through $\mathbf{c}$.}
+\label{fig:ch05-encdec}
+\end{widefigure}
+
+\begin{definition}{The encoder--decoder (sequence-to-sequence) model}{ch05-encdec}
+Let the source sentence be $x_1,\dots,x_S$ with words from a source vocabulary, and the
+target sentence $y_1,\dots,y_T$ with words from a target vocabulary, ending in
+$y_T = \texttt{</s>}$; set $y_0 = \texttt{<s>}$. Let $\mat{E}$ and $\mat{F}$ be the
+source and target embedding tables (rows are word vectors of length $d$), and let
+$f_{\text{enc}}$ and $f_{\text{dec}}$ be recurrent cells with $H$-dimensional states:
+the Elman cell of Chapter~\ref{ch:03}, or the LSTM or GRU of Chapter~\ref{ch:04}.
+\begin{align}
+  \text{encoder:}\quad & \vect{h}_j = f_{\text{enc}}(\vect{h}_{j-1}, \mat{E}_{x_j})
+    \quad (j = 1,\dots,S),\label{eq:ch05-enc}\\
+  \text{context:}\quad & \vect{c} = \vect{h}_S,\notag\\
+  \text{decoder:}\quad & \vect{s}_0 = \tanh(\mat{W}_c\,\vect{c} + \vect{b}_c),\notag\\
+  & \vect{s}_t = f_{\text{dec}}(\vect{s}_{t-1}, \mat{F}_{y_{t-1}})
+    \quad (t = 1,\dots,T),\label{eq:ch05-dec}\\
+  \text{output:}\quad & p(y_t \given y_{<t}, x) = \big[\softmax(\mat{W}_o\vect{s}_t
+    + \vect{b}_o)\big]_{y_t}.\label{eq:ch05-out}
+\end{align}
+starting from $\vect{h}_0 = \vect{0}$. Here $\mat{E}_{x_j}$ is the row of $\mat{E}$ for
+word $x_j$ (as in Chapter~\ref{ch:02}), $\vect{h}_j,\vect{s}_t\in\R^H$, $\mat{W}_c\in\R^{H\times H}$,
+$\mat{W}_o\in\R^{|\mathcal{V}_{\text{tgt}}|\times H}$, and $[\,\cdot\,]_{y}$ picks the
+entry for word $y$. The encoder and decoder have separate parameters.
+\end{definition}
+
+Every piece of this is familiar. The encoder is the recurrent network of
+Chapter~\ref{ch:03} with its output layer removed: we only want its state. The decoder
+is the recurrent language model of Chapter~\ref{ch:03}, equation~\eqref{eq:ch03-output},
+with one change: its initial state is not zero but a function of the source. Since
+$\vect{s}_t$ depends on $\vect{s}_0$, and hence on $\vect{c}$, and on the previous output
+words, equation~\eqref{eq:ch05-out} really is a model of
+$p(y_t \given y_{<t}, x)$, the factor that equation~\eqref{eq:ch05-cond} asks for.
+Multiplying the factors gives a probability for a whole translation.
+
+\begin{example}{Scoring a translation}{ch05-score}
+A trained model reads \emph{the black cat}, and we ask how probable it finds the
+translation \emph{le chat noir}. Feed the decoder \texttt{<s>} and read off
+$p(\text{le}\given\texttt{<s>}, x) = 0.7$; feed it \emph{le} and read off
+$p(\text{chat}\given\texttt{<s>}\,\text{le}, x) = 0.6$; then
+$p(\text{noir}\given\dots) = 0.8$ and $p(\texttt{</s>}\given\dots) = 0.9$. By
+equation~\eqref{eq:ch05-cond},
+\[
+  p(\text{le chat noir \texttt{</s>}} \given x) = 0.7\times0.6\times0.8\times0.9 = 0.3024,
+\]
+and the negative log-likelihood, the training loss for this pair, is
+\begin{align*}
+  -\ln 0.7 - \ln 0.6 - \ln 0.8 - \ln 0.9 &= 0.357 + 0.511 + 0.223 + 0.105\\
+  &= 1.196 \text{ nats}.
+\end{align*}
+Per output token that is $1.196/4 = 0.299$ nats, a perplexity of
+$e^{0.299} = 1.35$ (equation~\eqref{eq:ch02-ppl}): at each step the model is about as
+uncertain as a choice between 1.35 equally likely words.
+\end{example}
+
+\subsection{Training and using it}
+
+Training is maximum likelihood on a corpus of sentence pairs, which here means
+minimising $-\log p(y\given x) = -\sum_t \log p(y_t\given y_{<t}, x)$ summed over pairs,
+exactly the quantity in the example. We use teacher forcing (Section~\ref{sec:ch03-charrnn}):
+the decoder's input at step $t$ is the \emph{true} previous word $y_{t-1}$, not its own
+guess, so in Figure~\ref{fig:ch05-encdec} the coral feedback arrows are replaced by the
+reference translation shifted one place right.
+
+The remarkable thing is that the whole system is trained end to end, by
+backpropagation alone. Unrolled, the encoder--decoder is one long recurrent network of
+$S+T$ steps whose weights change at the boundary. The loss at each decoder step sends
+gradient back along the decoder chain, through $\vect{s}_0$ into $\vect{c}$, and on back
+through the encoder chain to the source embeddings. Nobody tells the encoder what to
+put in $\vect{c}$. It learns to store whatever the decoder turns out to need, because
+that is what reduces the decoder's loss.
+
+To translate a new sentence there is no reference to feed in, so the decoder feeds on
+its own output, as in Figure~\ref{fig:ch05-encdec}: run the encoder, start the decoder
+from \texttt{<s>}, choose a word from $p(y_1\given\texttt{<s>}, x)$, feed it in, and
+repeat until \texttt{</s>}. The simplest choice is the single most probable word at each
+step, called \emph{greedy decoding}. It isn't the best choice, and
+Section~\ref{sec:ch05-beam} explains what to do instead.
+
+\begin{history}{Sequence to sequence learning (2014)}
+In 2013 Nal Kalchbrenner and Phil Blunsom, at Oxford, published ``Recurrent Continuous
+Translation Models'', which encoded a source sentence into a vector and generated the
+translation from it with a recurrent network. In 2014 two papers made the idea work at
+scale. Kyunghyun Cho, Yoshua Bengio and colleagues in Montreal proposed an ``RNN
+Encoder--Decoder'', introducing the GRU of Chapter~\ref{ch:04} along the way, and used
+it to score phrase pairs inside a statistical system. At Google, Ilya Sutskever, Oriol
+Vinyals and Quoc Le trained a pure neural translator, two deep LSTMs with four layers
+of 1,000 cells each, and named the approach in the title of their paper, ``Sequence to
+Sequence Learning with Neural Networks''. On the English-to-French benchmark of WMT'14 (the
+2014 Workshop on Statistical Machine Translation), an ensemble of five such networks
+reached a BLEU score of 34.8, against 33.3 for a strong phrase-based
+system.\sidenote{BLEU (Papineni and colleagues, 2002) scores a translation from 0 to
+100 by how many of its 1- to 4-word sequences also appear in human reference
+translations, with a penalty for being too short.} A network with no built-in knowledge
+of language, trained only on sentence pairs, had matched decades of engineering.
+\end{history}
+
+Sutskever, Vinyals and Le reported one trick that sounds like a joke: they fed the
+source sentence in \emph{backwards}. \emph{The black cat} was read as \emph{cat black
+the}, while the French output kept its normal order. The improvement was large. Why
+would reading the source backwards help?
+
+Unroll the encoder--decoder into one chain of $S+T$ steps: the encoder reads source
+word $j$ at step $j$, and the decoder emits target word $t$ at step $S+t$. Suppose, for
+simplicity, that target word $i$ translates source word $i$, for $i = 1,\dots,S$ (with
+$T=S$). In normal order the two are always $(S+i) - i = S$ steps apart: every word must
+survive the whole length of the sentence (Figure~\ref{fig:ch05-reverse}a). Reverse the
+source and source word $i$ is read at step $S-i+1$, so the gap becomes
+\[
+  (S+i) - (S-i+1) = 2i - 1:
+\]
+1 step for the first word, 3 for the second, and $2S-1$ for the last
+(Figure~\ref{fig:ch05-reverse}b). The average gap is unchanged, because the first $S$ odd
+numbers add up to $S^2$ ($1+3 = 4$, $1+3+5 = 9$, and so on):
+$\frac{1}{S}\sum_{i=1}^{S}(2i-1) = \frac{1}{S}\cdot S^2 = S$. What
+changes is that the first few target words now sit right next to their sources, as
+Sutskever and colleagues observed.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.18cm, y=1cm,
+  src/.style={draw=lmblue, fill=lmblue!10, rounded corners=2pt, minimum width=8mm,
+    minimum height=5.5mm, font=\small},
+  tgt/.style={draw=accent, fill=accent!10, rounded corners=2pt, minimum width=8mm,
+    minimum height=5.5mm, font=\small},
+  bar/.style={lmgold!80!black, thick, {Circle[length=1.3mm]}-{Stealth[length=1.8mm]}},
+  tick/.style={black!20, thin},
+  gap/.style={font=\scriptsize, text=lmgold!40!black, anchor=west, inner sep=1.5pt},
+  lab/.style={font=\small\bfseries, anchor=west}]
+  % (a) normal order
+  \node[lab] at (0.45,0.55) {(a) normal order};
+  \foreach \i in {1,...,4} {
+    \node[src] (a\i) at (\i,0) {$x_{\i}$};
+    \node[tgt] (ay\i) at (\i+4.35,0) {$y_{\i}$};
+  }
+  \foreach \i in {1,...,4} {
+    \pgfmathsetmacro{\yy}{-0.2-0.3*\i}
+    \draw[tick] (a\i.south) -- (\i,\yy);
+    \draw[tick] (ay\i.south) -- (\i+4.35,\yy);
+    \draw[bar] (\i,\yy) -- (\i+4.35,\yy) node[gap] {4};
+  }
+  % (b) reversed: source word w sits at position 5-w
+  \node[lab] at (0.45,-2.1) {(b) source reversed};
+  \foreach \i/\w in {1/4,2/3,3/2,4/1} {
+    \node[src] (b\w) at (\i,-2.65) {$x_{\w}$};
+    \node[tgt] (by\i) at (\i+4.35,-2.65) {$y_{\i}$};
+  }
+  \foreach \w/\g in {1/1,2/3,3/5,4/7} {
+    \pgfmathsetmacro{\yy}{-2.85-0.3*\w}
+    \pgfmathsetmacro{\xs}{5-\w}
+    \draw[tick] (b\w.south) -- (\xs,\yy);
+    \draw[tick] (by\w.south) -- (\w+4.35,\yy);
+    \draw[bar] (\xs,\yy) -- (\w+4.35,\yy) node[gap] {\g};
+  }
+  \draw[black!30, dashed] (4.68,-4.25) -- (4.68,0.5);
+  \node[font=\footnotesize, text=lmblue] at (2.5,-4.4) {encoder reads};
+  \node[font=\footnotesize, text=accent] at (6.85,-4.4) {decoder writes};
+\end{tikzpicture}
+\caption{Why reading the source backwards helps, for a four-word sentence in which
+target word $y_i$ translates source word $x_i$. Each gold bar runs from a source word to
+the target word that needs it and is labelled with the number of steps between them.
+(a) In normal order every gap is 4. (b) Reversed, the gaps are 1, 3, 5 and 7: the same
+average, but the first target word now sits right next to its source.}
+\label{fig:ch05-reverse}
+\end{figure} From Chapter~\ref{ch:03} we know that short paths are
+where gradients are strong, so the network quickly learns to start its translations
+correctly. Once the beginning is right, the decoder's own words are a good guide to the
+rest. In their experiments reversal raised the test BLEU score from 25.9 to 30.6.
+
+The trick is a hint that the distance between a source word and the output word that
+needs it is what really matters. Attention will make that distance short, and the same,
+for \emph{every} word.
+
+% ------------------------------------------------------------
+\section{The bottleneck}\label{sec:ch05-bottleneck}
+
+Look again at the gold box in Figure~\ref{fig:ch05-encdec}. Whether the source is three
+words or fifty, everything the decoder will ever know about it must pass through
+$\vect{c}$, a vector of fixed length. Imagine an interpreter who must listen to an
+entire speech without taking notes, and only then translate it from memory. For a short
+sentence that's easy. For a long, intricate one, something will be dropped, garbled or
+put in the wrong order. A human translator does something very different: she reads the
+whole sentence, then writes, and while writing her eyes keep going back to the part of
+the source she is translating right now.
+
+\subsection{Watching the bottleneck bite}
+
+To see the effect cleanly we need a task where we control everything, so let's invent
+a small language. Each of its English-like sentences is a noun phrase, a verb and another
+noun phrase, followed by zero to four prepositional phrases such as \emph{under the old
+table}; each noun phrase is an article, up to three adjectives and one of eight nouns. Its French-like translations obey four rules that
+real French also follows, more or less: articles and adjectives agree with the noun's
+gender (\emph{the} becomes \emph{le} or \emph{la}); size and age adjectives (\emph{big,
+small, old}) stay in front of the noun; the others (colours, \emph{european},
+\emph{economic}) move behind it in reverse order; and \emph{saw} and \emph{found} become
+two words, \emph{a vu} and \emph{a trouvé}. For example,
+\begin{center}
+\emph{a big green house saw the european economic area}\\
+\emph{une grande maison verte a vu la zone économique européenne.}
+\end{center}
+The sentences are grammatical nonsense, in the spirit of Noam Chomsky's
+\emph{colourless green ideas sleep furiously}, but the translation task has the features
+of Figure~\ref{fig:ch05-hook}: reordering, one-to-many words, and words that depend on
+words further along. Source sentences run from 5 to 35 words.
+
+We trained an encoder--decoder of exactly the form of Definition~\ref{def:ch05-encdec},
+with GRU cells, on randomly generated sentence pairs. To give it a fair chance, we made
+two improvements. The encoder reads in both directions (Chapter~\ref{ch:04}), with
+$\vect{c}$ joining the two final states, a vector of $2\times64 = 128$ numbers. And, as in
+Cho and colleagues' model, $\vect{c}$ is fed to the decoder at every step (the dashed
+arrows in Figure~\ref{fig:ch05-encdec}) and to its output layer, so the decoder never has
+to carry the source in its own state alone. After 1,500 updates on batches of 64 pairs, we
+asked it to translate 3,000 fresh sentences. Figure~\ref{fig:ch05-bottleneck} shows the
+result.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_bottleneck.pdf}
+\caption{The bottleneck, measured on the toy translation task (synthetic data,
+described in the text). (a) The fraction of test sentences that a fixed-context
+encoder--decoder translates perfectly, by source length. Short sentences are almost
+always right; long ones almost never. (b) Where the errors are: the rate at which the
+decoder gets the next French word wrong when it is fed the correct words so far, by
+sentence length (rows) and position in the output (columns). Notice that errors are
+rare everywhere in short sentences, while in long ones they stay rare for the first few
+words and then become common.}
+\label{fig:ch05-bottleneck}
+\end{widefigure}
+
+On short sentences the model is excellent: 95\% of the test sentences with 5 to 9 words
+come out perfectly. Then it falls off a cliff. Of sentences with 10 to 13 words, 67\% are
+perfect; of 14 to 17 words, 20\%; of 18 to 21 words, 2\%; and of the 991 test sentences
+with 22 words or more, not one. Panel (b) shows where the trouble lies. Even when we feed
+the decoder the correct French words so far, so that one mistake can't snowball into the
+next, it gets the first half-dozen words of a long sentence right, and then its error
+rate climbs to between a fifth and two fifths of all words, easing off only in the last
+few. That shape has a simple explanation. The beginning of the translation is the part
+that the encoder's backward pass read last, and the end is the part its forward pass
+read last, so those two ends are freshest in $\vect{c}$. The middle of a long sentence
+was read many steps before either final state, and there the decoder has to guess.
+
+\begin{whybox}{Why not just make the context vector bigger?}
+A bigger $\vect{c}$ does help, up to a point: Sutskever's network, four layers deep,
+coped with long sentences surprisingly well. But it treats the symptom, for three
+reasons.
+
+First, raw capacity is not really the problem. Our 128-number vector, stored as 32-bit
+floats, holds 4,096 bits. A 35-word sentence over our 28-word vocabulary carries at most
+$35\times\log_2 28 \approx 168$ bits, so the information would fit many times over. The
+difficulty is that the encoder must \emph{learn} to pack every word, in order, into a
+form the decoder can unpack, and the decoder must learn to unpack it, all from a
+gradient signal. Second, the encoder must commit to its summary before the decoder has
+asked for anything, so it has to keep everything, just in case. Third, the paths are
+long. The error made at French word $t$ reaches the source word that caused it only
+after travelling back through $\vect{c}$ and along the encoder chain, and
+Chapter~\ref{ch:03} taught us what long chains do to gradients.
+
+And notice what the encoder--decoder throws away. The encoder computes a state
+$\vect{h}_j$ after every source word, each a summary of the sentence around word $j$, and
+then discards all of them except the last. Why not keep them?
+\end{whybox}
+
+The same pattern appeared in real translation. In 2014 Cho, van Merriënboer, Bahdanau and
+Bengio studied encoder--decoders like ours in ``On the Properties of Neural Machine
+Translation'' and found that translation quality fell sharply as sentences grew longer.
+The repair came from the same lab a few months later.
+
+% ------------------------------------------------------------
+\section{Attention: learning where to look}\label{sec:ch05-attention}
+
+Here is the idea in one sentence: instead of one context vector for the whole
+translation, give the decoder a fresh context vector at every step, built from
+\emph{all} the encoder states, weighted by how relevant each one is to the word about to
+be written.
+
+\begin{intuition}
+Picture the human translator again, with a finger on the source page. Before writing
+each French word she slides her finger to the English words that matter for it,
+\emph{Area} when writing \emph{zone}, then \emph{Economic}, then \emph{European}. Her
+finger is a little blurry: it can rest mostly on one word while touching its neighbours.
+Attention is that finger, made differentiable. At every step the decoder spreads one
+unit of ``attention'' over the source words, mostly on a few, and reads a blend of their
+encoder states in those proportions.
+\end{intuition}
+
+Figure~\ref{fig:ch05-attention} shows one step of the process, and we'll now build it
+piece by piece.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  io/.style={draw=black!25, fill=white, rounded corners=2pt, minimum width=15mm,
+    minimum height=5.5mm, font=\footnotesize\sffamily},
+  fw/.style={draw=lmblue, fill=lmblue!12, minimum width=12mm, minimum height=3.6mm,
+    inner sep=0pt},
+  bw/.style={draw=lmgreen!80!black, fill=lmgreen!14, minimum width=12mm,
+    minimum height=3.6mm, inner sep=0pt},
+  dec/.style={draw=accent, fill=accent!10, rounded corners=3pt, minimum width=10mm,
+    minimum height=7mm, font=\small},
+  wt/.style={font=\scriptsize, text=lmgold!45!black, fill=white, inner sep=1pt},
+  lab/.style={font=\footnotesize, text=black!60}]
+  \foreach \w [count=\i] in {the,European,Economic,Area} {
+    \node[io] (x\i) at (2.1*\i,-1.3) {\w};
+    \node[bw] (b\i) at (2.1*\i,0) {};
+    \node[fw] (f\i) at (2.1*\i,0.36) {};
+    \draw[-{Stealth[length=1.4mm]}, black!40] (x\i) -- (b\i);
+    \node[font=\footnotesize, anchor=north east, inner sep=1pt] at (b\i.south west) {$\mathbf{h}_{\i}$};
+  }
+  \foreach \a/\b in {1/2,2/3,3/4} {
+    \draw[-{Stealth[length=1.4mm]}, lmblue, thick] (f\a.east) -- (f\b.west);
+    \draw[-{Stealth[length=1.4mm]}, lmgreen!80!black, thick] (b\b.west) -- (b\a.east);
+  }
+  \node[lab, anchor=east, text=lmblue] at ([xshift=-1mm]f1.west) {forward};
+  \node[lab, anchor=east, text=lmgreen!60!black] at ([xshift=-1mm]b1.west) {backward};
+  % weighted sum: line width shows the weight
+  \node[draw=lmgold!80!black, fill=lmgold!20, circle, inner sep=1pt, font=\small]
+    (sum) at (7.4,2.55) {$\sum$};
+  \foreach \i/\a in {1/0.03,2/0.06,3/0.13,4/0.78} {
+    \pgfmathsetmacro{\lw}{0.4+7*\a}
+    \draw[lmgold!75!black, line width=\lw pt] (f\i.north) to[out=90, in=200] (sum);
+  }
+  \node[wt, anchor=west] at (2.25,0.85) {$\alpha_{t1}=0.03$};
+  \node[wt, anchor=west] at (4.35,0.85) {$0.06$};
+  \node[wt, anchor=west] at (6.45,0.85) {$0.13$};
+  \node[wt, anchor=west] at (8.62,0.85) {$0.78$};
+  \node[dec, draw=lmgold!90!black, fill=lmgold!25] (c) at (9.4,2.55) {$\mathbf{c}_t$};
+  \draw[lmarrow, lmgold!70!black] (sum) -- (c);
+  % decoder
+  \node[dec] (sp) at (7.4,4.0) {$\mathbf{s}_{t-1}$};
+  \node[dec] (st) at (9.4,4.0) {$\mathbf{s}_{t}$};
+  \node[draw=lmcoral!70, fill=lmcoral!8, rounded corners=2pt, minimum width=10mm,
+    minimum height=5.5mm, font=\small\sffamily] (yt) at (9.4,5.15) {zone};
+  \draw[lmarrow] (sp) -- (st);
+  \draw[lmarrow] (c) -- (st);
+  \draw[lmarrow] (st) -- (yt);
+  % scoring
+  \draw[-{Stealth[length=1.6mm]}, accent!60, dashed, thick] (sp.south west) to[out=225, in=60] (4.6,1.55);
+  \node[font=\footnotesize, text=accent!80!black, align=right, anchor=east] at (6.75,4.0)
+    {score every $\mathbf{h}_j$ against $\mathbf{s}_{t-1}$:\\
+     $e_{tj} = a(\mathbf{s}_{t-1},\mathbf{h}_j)$; a softmax\\ turns the scores into weights $\alpha_{tj}$};
+\end{tikzpicture}
+\caption{One step of attention, as the decoder is about to write \emph{zone}. A
+bidirectional encoder gives every source word an annotation $\mathbf{h}_j$ (blue half:
+read left to right; green half: right to left). The previous decoder state
+$\mathbf{s}_{t-1}$ scores every annotation, a softmax turns the scores into weights
+(the thickness of each gold line; they sum to 1), and the context $\mathbf{c}_t$ is the
+weighted sum of the annotations. Here most of the weight is on \emph{Area}. At the next step the scores are
+recomputed from $\mathbf{s}_t$, and the weight moves on. (Illustrative weights.)}
+\label{fig:ch05-attention}
+\end{widefigure}
+
+\subsection{Annotations: one vector per source word}
+
+Keep every encoder state. With a bidirectional encoder (Chapter~\ref{ch:04}), the state
+for word $j$ is the forward state, which has read $x_1,\dots,x_j$, stacked on the
+backward state, which has read $x_S,\dots,x_j$:
+\begin{equation}\label{eq:ch05-annot}
+  \vect{h}_j = \begin{bmatrix}\overrightarrow{\vect{h}}_j\\[2pt] \overleftarrow{\vect{h}}_j\end{bmatrix}
+  \in \R^{2H}, \qquad j = 1,\dots,S.
+\end{equation}
+Bahdanau and colleagues called these vectors \emph{annotations}. Each is a summary of
+the whole sentence with the emphasis on word $j$ and its neighbours on both sides: the
+annotation of \emph{Area} knows that it follows \emph{European Economic}. That is why
+the encoder is bidirectional. A forward-only state at \emph{the} would know nothing about
+the noun that decides between \emph{le} and \emph{la}.
+
+\subsection{Scores, weights and context}
+
+At decoder step $t$ we need to decide how relevant each annotation is to the word about
+to be written. The decoder's knowledge of ``where it is'' in the translation lives in its
+previous state $\vect{s}_{t-1}$, so relevance should be some learned function of the pair
+$(\vect{s}_{t-1}, \vect{h}_j)$ that outputs a number. The simplest learnable function
+from two vectors to a number is a neural network with one hidden layer, and that's what
+Bahdanau and colleagues used. They called it the \emph{alignment model} and wrote it
+$a(\vect{s}_{t-1},\vect{h}_j)$, the notation in Figure~\ref{fig:ch05-attention}.
+
+\begin{definition}{Additive attention (Bahdanau, Cho and Bengio, 2014)}{ch05-attention}
+Let $\vect{h}_1,\dots,\vect{h}_S\in\R^{2H}$ be the annotations and
+$\vect{s}_{t-1}\in\R^{H}$ the previous decoder state. The \emph{score} of annotation $j$
+at step $t$, the \emph{attention weights}, and the \emph{context vector} are
+\begin{align}
+  e_{tj} &= \vect{v}_a\T \tanh\!\big(\mat{W}_a\vect{s}_{t-1} + \mat{U}_a\vect{h}_j\big),
+  \label{eq:ch05-score}\\
+  \alpha_{tj} &= \frac{\exp(e_{tj})}{\sum_{k=1}^{S}\exp(e_{tk})},\label{eq:ch05-alpha}\\
+  \vect{c}_t &= \sum_{j=1}^{S}\alpha_{tj}\,\vect{h}_j,\label{eq:ch05-context}
+\end{align}
+with learned $\mat{W}_a\in\R^{A\times H}$, $\mat{U}_a\in\R^{A\times 2H}$ and
+$\vect{v}_a\in\R^{A}$, where $A$ is the size of the scoring network's hidden layer. The
+decoder then uses $\vect{c}_t$ in place of the single $\vect{c}$:
+\begin{align}
+  \vect{s}_t &= f_{\text{dec}}\big(\vect{s}_{t-1},\,[\mat{F}_{y_{t-1}};\,\vect{c}_t]\big),
+  \label{eq:ch05-attdec}\\
+  p(y_t\given y_{<t}, x) &= \big[\softmax\big(\mat{W}_o[\vect{s}_t;\,\vect{c}_t]
+    + \vect{b}_o\big)\big]_{y_t},\label{eq:ch05-attout}
+\end{align}
+where $[\vect{a};\vect{b}]$ stacks two vectors into one. The initial state $\vect{s}_0$ is
+computed from the encoder's final states, as in Definition~\ref{def:ch05-encdec}.
+\end{definition}
+
+Read equation~\eqref{eq:ch05-score} as a tiny network. Its input is the pair
+$(\vect{s}_{t-1},\vect{h}_j)$; the hidden layer, of $A$ units, adds a projection of the
+decoder state to a projection of the annotation and squashes the sum with $\tanh$; and
+$\vect{v}_a$ reads out one number. The name \emph{additive} comes from that sum. The same
+little network, with the same weights, scores every annotation, so a sentence of any
+length can be handled. Equation~\eqref{eq:ch05-alpha} is an ordinary softmax over the $S$
+source positions, so the weights are positive and sum to one: one unit of attention,
+shared out. Equation~\eqref{eq:ch05-context} uses the weights to average the
+annotations.\sidenote{Bahdanau and colleagues' output layer also took $y_{t-1}$ as input
+and used a ``maxout'' hidden layer. We keep only the essential ingredients; the toy
+model in this chapter uses exactly equations~\eqref{eq:ch05-score}--\eqref{eq:ch05-attout}.}
+
+\begin{keyidea}
+Attention in three moves: \emph{score} every annotation against the decoder's state,
+turn the scores into weights with a \emph{softmax}, and read the weighted
+\emph{average} of the annotations.
+\end{keyidea}
+
+Nothing in this definition says which source word should get the weight. There is no
+alignment in the training data, only sentence pairs. The scoring network's parameters
+are trained by backpropagation along with everything else, and they end up computing
+alignments because that is what reduces the translation loss. That's the meaning of the
+title of Bahdanau's paper: \emph{jointly learning to align and translate}.
+
+\begin{example}{Attention by hand}{ch05-attn}
+Let's run one step with tiny numbers. The source is \emph{the black cat} and the decoder
+has just written \emph{le}. Pretend the annotations are two-dimensional,
+\[
+  \vect{h}_1 = \begin{pmatrix}1\\0\end{pmatrix}\ (\text{the}),\quad
+  \vect{h}_2 = \begin{pmatrix}0\\1\end{pmatrix}\ (\text{black}),\quad
+  \vect{h}_3 = \begin{pmatrix}1\\1\end{pmatrix}\ (\text{cat}),
+\]
+take $A = 2$, $\mat{U}_a = \mat{I}$, $\vect{v}_a = (1, 2)\T$, and suppose the decoder
+state contributes $\mat{W}_a\vect{s}_{t-1} = (-0.5, -0.5)\T$.
+
+\emph{Scores.} For \emph{the}, $\tanh\big((-0.5,-0.5) + (1,0)\big) = \tanh(0.5, -0.5) =
+(0.462, -0.462)$, so $e_{t1} = 1\times0.462 + 2\times(-0.462) = -0.462$. In the same way
+\emph{black} gives $\tanh(-0.5, 0.5) = (-0.462, 0.462)$ and $e_{t2} = 0.462$, and
+\emph{cat} gives $\tanh(0.5, 0.5) = (0.462, 0.462)$ and $e_{t3} = 1.386$.
+
+\emph{Weights.} Exponentiate: $e^{-0.462} = 0.630$, $e^{0.462} = 1.587$,
+$e^{1.386} = 4.000$, with sum $6.217$. Dividing,
+\[
+  \alpha_{t1} = 0.101,\qquad \alpha_{t2} = 0.255,\qquad \alpha_{t3} = 0.643.
+\]
+\emph{Context.}
+$\vect{c}_t = 0.101\,(1,0)\T + 0.255\,(0,1)\T + 0.643\,(1,1)\T = (0.745,\ 0.899)\T$.
+
+The decoder, about to write the noun, puts almost two thirds of its attention on
+\emph{cat}, and the context it reads is pulled most of the way towards $\vect{h}_3$.
+Check: the weights sum to $0.101+0.255+0.643 = 0.999$, which is 1 up to rounding.
+\end{example}
+
+\subsection{The geometry of a weighted average}
+
+Because the weights are positive and sum to one, the context vector is a weighted
+average of the annotations, and that has a clean geometric meaning, drawn in
+Figure~\ref{fig:ch05-weighted}(a). A weighted average of points, with positive weights
+summing to one, always lies inside the smallest convex region containing them, their
+\emph{convex hull}: here the triangle with corners $\vect{h}_1$, $\vect{h}_2$,
+$\vect{h}_3$. (For two points it is the segment between them: $\alpha\vect{h}_1 +
+(1-\alpha)\vect{h}_2$ starts at $\vect{h}_2$ and slides to $\vect{h}_1$ as $\alpha$ goes
+from 0 to 1.) Attention can only \emph{blend} what the encoder offers. It
+can't invent a vector outside that region.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_weighted.pdf}
+\caption{Attention reads a weighted average. (a) The three annotations of
+Example~\ref{ex:ch05-attn}, drawn with area proportional to their weights, and the
+context $\mathbf{c}$ (black diamond), which must lie in the shaded triangle. The arrows
+from $\mathbf{c}$ show $\partial\mathbf{c}/\partial e_k = \alpha_k(\mathbf{h}_k-\mathbf{c})$,
+drawn twice as long for visibility: raising the score of a word pulls the context
+straight towards it, in proportion to the weight it already has. (b) Multiplying every
+score by $\beta$ slides the context along the curve: $\beta=0$ gives the plain average,
+large positive $\beta$ a hard choice of the top-scoring word, large negative $\beta$
+of the lowest-scoring one.}
+\label{fig:ch05-weighted}
+\end{widefigure}
+
+Panel (b) shows what the scale of the scores means. If we multiply all three scores by
+a factor $\beta$, then at $\beta = 0$ every weight is $1/3$ and the context is the plain
+average of the annotations; at $\beta = 1$ it is our $\vect{c}_t$; and as $\beta$ grows
+the weight piles onto the top-scoring word until, in the limit, the context \emph{is}
+$\vect{h}_3$. So soft attention contains hard selection as a limiting case. A network
+that wants to look at exactly one word can learn large scores and get arbitrarily close.
+A network that wants to blend several words, say \emph{the} and \emph{cat} when choosing
+between \emph{le} and \emph{la}, can do that too. The far end of the curve, large negative $\beta$, would pick
+the word with the \emph{lowest} score; nothing forbids it, but a network rewarded for
+finding the relevant words has no reason to go there. Which leaves a fair question:
+if hard selection is the limit anyway, why not build it in from the start?
+
+\begin{whybox}{Why a softmax? Why not simply pick the best-matching source word?}
+Picking the best word means $\vect{c}_t = \vect{h}_{j^*}$ with
+$j^* = \argmax_j e_{tj}$. As a function of the scores this is a staircase: nudge the
+scores slightly and $j^*$ usually doesn't change, so the output doesn't change, so the
+derivative with respect to every score is zero. When $j^*$ does change, the output jumps.
+Backpropagation gets no signal telling the scoring network how to improve, which is
+fatal, because the scoring network learns \emph{only} from that signal.
+
+The softmax replaces the staircase with a smooth slope. Every score now has a nonzero
+effect on $\vect{c}_t$, so every score gets a gradient, and as panel (b) of
+Figure~\ref{fig:ch05-weighted} shows, nothing is lost: large scores recover the hard
+choice anyway. Hard attention is possible, but training it needs the
+reinforcement-learning estimators of Volume~9; Kelvin Xu and colleagues compared both
+for image captioning in 2015, and the soft version, which trains with plain backprop,
+is the one that took over.
+\end{whybox}
+
+\subsection{How the scores learn}
+
+It's worth seeing exactly what gradient the scoring network receives, because the answer
+is both simple and pretty. Suppose backpropagation has delivered
+$\vect{g} = \partial\mathcal{L}/\partial\vect{c}_t$, the gradient of the loss with respect
+to the context. How does the loss change with score $e_{tk}$? Drop the subscript $t$
+for readability. The context depends on the scores only through the weights, so we
+need the derivative of the softmax.
+
+\emph{Softmax derivative.} Write $\alpha_j = \exp(e_j)/Z$ with
+$Z = \sum_i\exp(e_i)$. By the quotient rule, using $\partial Z/\partial e_k = \exp(e_k)$
+and $\partial\exp(e_j)/\partial e_k = \exp(e_j)$ if $j = k$ and $0$ otherwise,
+\[
+  \frac{\partial\alpha_j}{\partial e_k}
+  = \frac{[j=k]\exp(e_j)\,Z - \exp(e_j)\exp(e_k)}{Z^2}
+  = [j=k]\,\alpha_j - \alpha_j\alpha_k,
+\]
+where $[j=k]$ is 1 if $j=k$ and 0 otherwise. Raising one score raises its own weight
+and lowers all the others, in proportion to their size.
+
+\emph{Context derivative.} Differentiate~\eqref{eq:ch05-context} term by term (the
+annotations don't depend on the scores):
+\begin{equation}\label{eq:ch05-dcde}
+  \frac{\partial\vect{c}}{\partial e_k}
+  = \sum_j\frac{\partial\alpha_j}{\partial e_k}\vect{h}_j
+  = \alpha_k\vect{h}_k - \alpha_k\sum_j\alpha_j\vect{h}_j
+  = \alpha_k\,(\vect{h}_k - \vect{c}).
+\end{equation}
+\emph{Loss derivative.} By the chain rule,
+$\partial\mathcal{L}/\partial e_k = \vect{g}\T\,\partial\vect{c}/\partial e_k
+= \alpha_k\,\vect{g}\T(\vect{h}_k - \vect{c})$.
+
+Equation~\eqref{eq:ch05-dcde} is the arrows of Figure~\ref{fig:ch05-weighted}(a).
+Raising score $k$ moves the context straight towards annotation $k$, at a speed equal to
+that word's current weight. In the example,
+\begin{align*}
+  \frac{\partial\vect{c}}{\partial e_3} &= 0.643\,\big((1,1)-(0.745,\,0.899)\big) = (0.164,\ 0.065),\\
+  \frac{\partial\vect{c}}{\partial e_1} &= 0.101\,\big((1,0)-(0.745,\,0.899)\big) = (0.026,\ {-0.091}),
+\end{align*}
+so the arrow towards \emph{cat} is long and the one towards \emph{the} is short. If we
+could adjust the scores directly, a gradient-descent step would change $e_k$ by
+$-\eta\,\alpha_k\vect{g}\T(\vect{h}_k-\vect{c})$. That is positive exactly when the step
+from $\vect{c}$ towards $\vect{h}_k$ points into the direction $-\vect{g}$ in which the
+loss wants the context to move (their dot product is positive). In reality the signal
+flows on, by the chain rule, into the scoring network's weights.
+So the scoring network learns a beautifully simple rule: \emph{give more weight to the
+source words whose annotations would move the context in a helpful direction.}
+
+Two sanity checks. Summing~\eqref{eq:ch05-dcde} over $k$ gives
+$\sum_k\alpha_k\vect{h}_k - \vect{c}\sum_k\alpha_k = \vect{c} - \vect{c} = \vect{0}$: raising
+every score by the same amount changes nothing, as it shouldn't, because the softmax
+ignores a constant added to all its inputs. And a word with weight near zero gets a
+gradient near zero. Attention, once it has decided a word is irrelevant, is slow to
+change its mind, which is one reason why the alignments in Section~\ref{sec:ch05-atwork},
+once formed, sharpen rather than wander.
+
+\begin{whybox}{Attention was invented to fix the bottleneck. Why does it also help with vanishing gradients?}
+Count the steps a gradient must take from the loss at output word $t$ back to source word
+$j$ (Figure~\ref{fig:ch05-paths}). Without attention, every path passes through the
+single vector $\vect{c}$ and then runs along the encoder chain, from the end of the
+sentence back to position $j$: up to $S$ recurrent steps, each multiplying the gradient
+by a Jacobian, with the consequences of Section~\ref{sec:ch03-vanish}. With attention
+there is also a direct route: $\mathcal{L}_t \to \vect{c}_t \to \vect{h}_j$, two steps,
+whatever the distance between $j$ and $t$. This is the same principle as the residual connections of
+\seevol{6}{Chapter 4}: give the gradient a short road, and long-range learning becomes
+easy.
+\end{whybox}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.92cm, y=1cm,
+  st/.style={circle, draw=lmblue, fill=lmblue!10, minimum size=4.6mm, inner sep=0pt},
+  ds/.style={circle, draw=accent, fill=accent!10, minimum size=4.6mm, inner sep=0pt},
+  cx/.style={draw=lmgold!90!black, fill=lmgold!25, rounded corners=2pt, minimum size=5mm,
+    font=\scriptsize},
+  hot/.style={-{Stealth[length=1.8mm]}, lmcoral!90!black, very thick},
+  cold/.style={-{Stealth[length=1.3mm]}, black!25},
+  note/.style={font=\footnotesize, text=lmcoral!85!black, anchor=north west}]
+  % (a) fixed context
+  \node[font=\small\bfseries, anchor=west] at (-0.4,0.8) {(a) fixed context};
+  \foreach \i in {1,...,6} { \node[st] (a\i) at (\i-1,0) {}; }
+  \node[cx] (ac) at (6.2,0) {$\mathbf{c}$};
+  \foreach \i in {1,...,4} { \node[ds] (ad\i) at (6.4+\i,0) {}; }
+  \node[font=\scriptsize, text=lmcoral!90!black] (aL) at (10.4,0.85) {$\mathcal{L}_t$};
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,...,5} { \draw[hot] (a\j) -- (a\i); }
+  \draw[hot] (ac) -- (a6);
+  \draw[hot] (ad1) -- (ac);
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,2,3} { \draw[hot] (ad\j) -- (ad\i); }
+  \draw[hot] (aL) -- (ad4);
+  \node[font=\scriptsize, anchor=east] at (a1.west) {$x_1$};
+  \node[note] at (-0.3,-0.35)
+    {from $\mathcal{L}_t$ back to $x_1$: through $\mathbf{c}$ and the whole encoder chain};
+  % (b) attention
+  \node[font=\small\bfseries, anchor=west] at (-0.4,-1.12) {(b) attention};
+  \foreach \i in {1,...,6} { \node[st] (b\i) at (\i-1,-2.9) {}; }
+  \foreach \i in {1,...,4} { \node[ds] (bd\i) at (6.4+\i,-2.9) {}; }
+  \node[cx] (bc) at (9.4,-1.95) {$\mathbf{c}_t$};
+  \node[font=\scriptsize, text=lmcoral!90!black] (bL) at (10.6,-1.95) {$\mathcal{L}_t$};
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,...,5} { \draw[cold] (b\j) -- (b\i); }
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,2,3} { \draw[cold] (bd\j) -- (bd\i); }
+  \foreach \i in {2,...,6} { \draw[cold] (bc.west) to[out=190, in=75] (b\i.north); }
+  \draw[hot] (bL) -- (bc);
+  \draw[hot] (bc.west) to[out=183, in=40] (b1.north east);
+  \node[font=\scriptsize, anchor=east] at (b1.west) {$x_1$};
+  \node[note] at (-0.3,-3.25)
+    {from $\mathcal{L}_t$ back to $x_1$: two steps, however long the sentence};
+\end{tikzpicture}
+\caption{How far a gradient travels from the loss at an output word to the first
+source word. (a) Without attention the only route runs through the context vector and
+back along the entire encoder (blue circles; the decoder is in red). (b) With
+attention, $\mathbf{c}_t$ connects directly to every annotation, so a two-step route
+exists to every source word; the recurrent chains (grey) are still there, but are no
+longer the only way back.}
+\label{fig:ch05-paths}
+\end{figure}
+
+So attention does double duty. It gives the decoder a view of the whole source at every
+step, which removes the bottleneck, and it gives every source word a short gradient path
+to every output word, which removes most of the encoder's long-range learning problem.
+Both benefits come from the same small change: keep the annotations, and read a weighted
+average of them.
+
+\begin{history}{Bahdanau, Cho and Bengio (2014)}
+Dzmitry Bahdanau was a young researcher visiting Yoshua Bengio's lab at the Université
+de Montréal in 2014 when, with Kyunghyun Cho and Bengio, he wrote ``Neural Machine
+Translation by Jointly Learning to Align and Translate''. It appeared on arXiv in
+September 2014, within days of Sutskever, Vinyals and Le's paper, and was published at
+ICLR in 2015. The paper's own vocabulary was \emph{alignment} and \emph{soft search}: its
+model, called RNNsearch, ``searches'' the source for the parts relevant to each target
+word. The word \emph{attention}, which the paper also used, is the one that stuck. Its
+most famous figure plotted the learned weights for the very sentence that opens this
+chapter, and the reversed block for \emph{European Economic Area} is plainly visible. Related ideas were in the air: Alex Graves's 2013 handwriting generator moved a
+soft window along the text it was writing, and the Neural Turing Machine of Graves, Greg
+Wayne and Ivo Danihelka (2014) read from a memory by soft, content-based addressing. But
+it was Bahdanau's formulation, a learned score, a softmax and a weighted average, that
+spread to every corner of the field.
+\end{history}
+
+Before we watch attention at work, a word on what it costs. Every decoder step scores
+every source word, so translating $S$ words into $T$ takes $S\times T$ scores, each a
+pass through the little scoring network. For a 30-word sentence that is about a
+thousand scores, affordable next to the rest of the model. For documents of many
+thousands of tokens it becomes the dominant cost, a problem we'll meet head-on in
+Chapter~\ref{ch:07}; Exercise~5.8 puts numbers on it.
+
+\begin{inpractice}
+Two implementation details matter. First, the term $\mat{U}_a\vect{h}_j$ in the score
+does not depend on the decoder step, so compute it once per sentence for all $j$ and
+reuse it at every step; only $\mat{W}_a\vect{s}_{t-1}$ changes. Second, sentences in a
+minibatch have different lengths and are padded to a common length. Padding positions
+must receive zero weight, so their scores are set to $-\infty$ (in practice, a large
+negative number) before the softmax. Forgetting this mask is a classic bug: the model
+trains, but it quietly attends to padding, and its outputs depend on how long the
+\emph{other} sentences in the batch were.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Attention at work}\label{sec:ch05-atwork}
+
+Let's go back to the toy language and train the attention model of
+Definition~\ref{def:ch05-attention}: the same bidirectional GRU encoder, the same
+decoder size, the same 1,500 updates, with annotations of $2\times64$ numbers and a
+scoring network of $A = 48$ hidden units. The only difference from the model of
+Figure~\ref{fig:ch05-bottleneck} is that the decoder reads $\vect{c}_t$ instead of the
+fixed $\vect{c}$.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_compare.pdf}
+\caption{Attention removes the bottleneck (toy task, synthetic data). Both models have
+the same encoder and decoder and the same training budget; they differ only in whether
+the decoder reads a fixed $\mathbf{c}$ or an attention context $\mathbf{c}_t$. (a)
+Validation loss per French word during training, on a log scale. (b) The fraction of
+3,000 test sentences translated perfectly, by length.}
+\label{fig:ch05-compare}
+\end{widefigure}
+
+The difference, in Figure~\ref{fig:ch05-compare}, is not subtle. The attention model's
+validation loss ends a thousand times lower than the fixed-context model's (0.0004 nats
+per word against 0.41), and it translates every one of the 3,000 test sentences
+perfectly, the longest (32 words) included. It also learns far faster: after 250 updates
+its training loss was already nearly ten times lower than the other model's. Remember
+that the fixed-context model computed the very same annotations; it just wasn't allowed
+to look at them.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_alignment.pdf}
+\caption{What the attention model looks at (toy task). Each row is one French word
+being written; each column is an English word; dark cells are large attention weights
+$\alpha_{tj}$. Gold squares mark the true alignment, which the model was never shown.
+Notice the reversed blocks where adjectives jump behind the noun (\emph{european
+economic area} becoming \emph{zone économique européenne}), and the two rows for
+\emph{a vu} and \emph{a trouvé} that both look at the one English verb.}
+\label{fig:ch05-alignment}
+\end{widefigure}
+
+Now the payoff. Figure~\ref{fig:ch05-alignment} paints the attention weights
+$\alpha_{tj}$ for two test sentences, one row per French word, and marks in gold the true
+alignment that our sentence generator knows and the model was never told. The weights
+land on the gold squares almost everywhere. Most of the map is a diagonal, because most
+words translate in order. Where the French puts adjectives behind the noun, the diagonal
+breaks into a reversed block: writing \emph{zone économique européenne}, the decoder looks
+at \emph{area}, then \emph{economic}, then \emph{european}, exactly the back-to-front
+reading of Figure~\ref{fig:ch05-hook}. Where one English word becomes two, two rows
+share a column: both \emph{a} and \emph{vu} look at \emph{saw}. And when the decoder has
+finished, the \texttt{</s>} row spreads its weight thinly, since no single source word
+says ``stop''.
+
+What the map does \emph{not} show is just as instructive. To write \emph{la} rather than
+\emph{le}, the decoder needs the gender of a noun several words ahead, yet the
+\emph{la} rows look almost entirely at \emph{the}. They don't need to look further,
+because the annotation of \emph{the} comes from a bidirectional encoder, and its backward
+half has already read the noun. The model put that information where it would be
+found. Bahdanau and colleagues saw the same thing in real translations, including the
+reversed block for \emph{European Economic Area} and soft, many-to-one weights where
+French and English words don't correspond one to one: the alignments of the IBM era,
+recovered as a by-product of learning to translate.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_emergence.pdf}
+\caption{An alignment being learned. The attention weights for sentence (a) of
+Figure~\ref{fig:ch05-alignment} (rows: French words, columns: English words) at six
+moments in training, each computed with the true French prefix fed to the decoder.}
+\label{fig:ch05-emergence}
+\end{widefigure}
+
+How does this structure appear, when nothing in the data mentions alignment?
+Figure~\ref{fig:ch05-emergence} replays training. At first the scoring network outputs
+nearly equal scores, so every row is a uniform smear: attention starts as plain
+averaging, the $\beta = 0$ end of Figure~\ref{fig:ch05-weighted}(b). After 50 updates a
+blurry diagonal band has formed, because looking roughly at the right part of the
+sentence already lowers the loss. By 100 updates the band has narrowed and the reversals
+are visible, and by 200 the map is almost as crisp as it will ever be. The gradient of
+equation~\eqref{eq:ch05-dcde} did this, nudging each score towards the annotations
+that move the context in a helpful direction, and the softmax let the winners take
+nearly everything.
+
+\begin{pitfall}
+It's tempting to read an attention map as the model's \emph{explanation}: ``it
+translated \emph{la} that way because it looked at \emph{area}''. Be careful. The weights
+say which annotations were blended, but each annotation, coming from a bidirectional
+encoder, already carries information about the whole sentence, so a large weight on
+word $j$ does not mean only word $j$'s information was used. In 2019 Sarthak Jain and
+Byron Wallace argued in ``Attention is not Explanation'' that quite different attention
+maps can yield the same predictions, and Sarah Wiegreffe and Yuval Pinter replied in
+``Attention is not not Explanation'' that the question depends on what you mean by an
+explanation. Treat attention maps as a useful window, not a proof.
+\end{pitfall}
+
+Attention spread quickly. In 2015 Minh-Thang Luong, Hieu Pham and Christopher Manning
+compared several scoring functions, among them the simple dot product
+$e_{tj} = \vect{s}_t\T\vect{h}_j$, which needs no hidden layer at all and is the seed of
+the attention in Chapter~\ref{ch:06}. The same year, Kelvin Xu and colleagues' ``Show,
+Attend and Tell'' attended over regions of an image to write captions, and William Chan
+and colleagues' ``Listen, Attend and Spell'' attended over audio frames to transcribe
+speech. In 2016 Google replaced its phrase-based translation system with a neural one,
+deep stacks of LSTMs joined by attention, and attention-based encoder--decoders became
+the standard way to map one sequence to another.
+
+% ------------------------------------------------------------
+\section{Choosing the output: beam search}\label{sec:ch05-beam}
+
+Our model now gives an excellent next-word distribution $p(y_t\given y_{<t}, x)$ at
+every step. But a translator must output a whole sentence, and the sentence we really
+want is the most probable one,
+\begin{equation}\label{eq:ch05-map}
+  \hat{y} = \argmax_{y}\; p(y\given x) = \argmax_{y}\;\sum_{t=1}^{T}\log p(y_t\given y_{<t}, x).
+\end{equation}
+Finding it exactly is hopeless: with a vocabulary of 30,000 words there are
+$30{,}000^{20}\approx 3.5\times10^{89}$ sentences of 20 words, far more than there are
+atoms in the observable universe. We need a search strategy that looks at a tiny fraction
+of them and still usually finds a good one.
+
+\subsection{Greedy decoding is short-sighted}
+
+Greedy decoding takes the single most probable word at each step. It is fast, and for
+our toy translator, which is nearly certain of every word, it is all you need. But it
+can be fooled by a word that looks best now and leads nowhere good.
+Figure~\ref{fig:ch05-beam} shows a tiny example with a two-word vocabulary,
+$\{\text{a}, \text{b}\}$, plus \texttt{</s>}. At the first step \emph{a} is more
+probable than \emph{b} ($0.5$ against $0.4$), so greedy decoding commits to it. But after
+\emph{a} the model is unsure, while after \emph{b} it is confident. Greedy decoding ends
+with \emph{a a}, probability $0.5\times0.45\times0.5 = 0.1125$, and never discovers that
+\emph{b b} has probability $0.4\times0.8\times0.9 = 0.288$, more than twice as large.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=3.3cm, y=0.62cm,
+  kept/.style={draw=accent, fill=accent!12, rounded corners=2pt, font=\small,
+    minimum width=1.55cm, minimum height=5.6mm, inner sep=2pt},
+  pruned/.style={draw=black!20, fill=black!3, text=black!45, rounded corners=2pt,
+    font=\small, minimum width=1.55cm, minimum height=5.6mm, inner sep=2pt},
+  fin/.style={draw=lmgreen!80!black, fill=lmgreen!14, rounded corners=2pt, font=\small,
+    minimum width=1.55cm, minimum height=5.6mm, inner sep=2pt, very thick},
+  e/.style={black!35},
+  ek/.style={accent!70, thick},
+  pl/.style={font=\scriptsize, text=black!65, fill=white, inner sep=0.8pt},
+  greedy/.style={lmcoral, very thick, dashed}]
+  \node[kept] (r) at (0,0) {\texttt{<s>}};
+  % level 1
+  \node[kept] (a) at (1,3.0) {a \;\; .50};
+  \node[kept] (b) at (1,-2.6) {b \;\; .40};
+  \node[pruned] (E) at (1,-5.6) {\texttt{</s>} \;\; .10};
+  % level 2
+  \node[kept] (aa) at (2,5.0) {a a \;\; .225};
+  \node[pruned] (ab) at (2,3.2) {a b \;\; .175};
+  \node[pruned] (aE) at (2,1.4) {a \texttt{</s>} \;\; .100};
+  \node[pruned] (ba) at (2,-0.8) {b a \;\; .040};
+  \node[kept] (bb) at (2,-2.6) {b b \;\; .320};
+  \node[pruned] (bE) at (2,-4.4) {b \texttt{</s>} \;\; .040};
+  % level 3
+  \node[fin] (aaE) at (3,6.2) {a a \texttt{</s>} \;\; .1125};
+  \node[pruned] (aaa) at (3,4.8) {a a a \;\; .0675};
+  \node[pruned] (aab) at (3,3.4) {a a b \;\; .045};
+  \node[pruned] (bba) at (3,-1.2) {b b a \;\; .016};
+  \node[pruned] (bbb) at (3,-2.6) {b b b \;\; .016};
+  \node[fin] (bbE) at (3,-4.0) {b b \texttt{</s>} \;\; .288};
+  % greedy path, drawn just above the edges it follows (labels go on top)
+  \draw[greedy] ([yshift=1.9mm]r.east) -- ([yshift=1.9mm]a.west);
+  \draw[greedy] ([yshift=1.9mm]a.east) -- ([yshift=1.9mm]aa.west);
+  \draw[greedy] ([yshift=1.9mm]aa.east) -- ([yshift=1.9mm]aaE.west);
+  % edges with conditional probabilities
+  \draw[ek] (r.east) -- node[pl, pos=0.62] {.5} (a.west);
+  \draw[ek] (r.east) -- node[pl, pos=0.62] {.4} (b.west);
+  \draw[e] (r.east) -- node[pl, pos=0.62] {.1} (E.west);
+  \draw[ek] (a.east) -- node[pl, pos=0.7] {.45} (aa.west);
+  \draw[e] (a.east) -- node[pl, pos=0.7] {.35} (ab.west);
+  \draw[e] (a.east) -- node[pl, pos=0.7] {.2} (aE.west);
+  \draw[e] (b.east) -- node[pl, pos=0.7] {.1} (ba.west);
+  \draw[ek] (b.east) -- node[pl, pos=0.7] {.8} (bb.west);
+  \draw[e] (b.east) -- node[pl, pos=0.7] {.1} (bE.west);
+  \draw[ek] (aa.east) -- node[pl, pos=0.7] {.5} (aaE.west);
+  \draw[e] (aa.east) -- node[pl, pos=0.7] {.3} (aaa.west);
+  \draw[e] (aa.east) -- node[pl, pos=0.7] {.2} (aab.west);
+  \draw[e] (bb.east) -- node[pl, pos=0.7] {.05} (bba.west);
+  \draw[e] (bb.east) -- node[pl, pos=0.7] {.05} (bbb.west);
+  \draw[ek] (bb.east) -- node[pl, pos=0.7] {.9} (bbE.west);
+  \node[font=\footnotesize, text=lmcoral!90!black, anchor=south east] at ([yshift=1mm]a.north east)
+    {greedy ($k=1$)};
+  % step labels
+  \foreach \x/\t in {1/step 1, 2/step 2, 3/step 3} {
+    \node[font=\footnotesize, text=black!55] at (\x,-6.9) {\t};
+  }
+\end{tikzpicture}
+\caption{Beam search with beam width $k=2$ on a toy decoder whose vocabulary is
+\{a, b, \texttt{</s>}\}. Edges carry the model's next-word probabilities; each box shows
+a partial output and its total probability, the product along its path. At every step
+all continuations of the surviving hypotheses are scored, and only the $k$ best survive
+(red boxes); the rest are pruned (grey). Finished hypotheses (green) end in
+\texttt{</s>}. Greedy decoding (coral, dashed) commits to \emph{a} at step 1 and ends
+with probability $0.1125$; the beam keeps \emph{b} alive and finds \emph{b b} with
+$0.288$.}
+\label{fig:ch05-beam}
+\end{widefigure}
+
+\subsection{Keeping several hypotheses alive}
+
+The fix is to hedge. \emph{Beam search} keeps the $k$ most probable partial outputs, the
+\emph{beam}, at every step, rather than just one. The number $k$ is the \emph{beam width}.
+
+\begin{definition}{Beam search}{ch05-beam}
+Start with one hypothesis, \texttt{<s>}, with score $0$. Then repeat:
+\begin{enumerate}
+  \item \emph{Expand.} For every hypothesis $y_{1:t-1}$ in the beam and every word $w$,
+    form the candidate $y_{1:t-1}w$ with score
+    $\text{score}(y_{1:t-1}) + \log p(w\given y_{1:t-1}, x)$.
+  \item \emph{Prune.} Keep the $k$ highest-scoring candidates. Any that end in
+    \texttt{</s>} are finished: set them aside. The rest form the new beam.
+\end{enumerate}
+Stop when the beam is empty or a maximum length is reached, and return the
+highest-scoring finished hypothesis (or, if none has finished, the best one left).
+\end{definition}
+
+Scores are sums of log-probabilities rather than products of probabilities. A product
+of a hundred word probabilities of about $10^{-4}$ each is $10^{-400}$, far below the
+smallest positive number a 64-bit float can hold (about $10^{-308}$), so it would be
+rounded to zero. The sum of their logs, about $-921$, is perfectly safe, and because
+$\log$ is increasing it ranks hypotheses in the same order.
+
+Run it on Figure~\ref{fig:ch05-beam} with $k = 2$. Step 1 keeps \emph{a} ($0.5$) and
+\emph{b} ($0.4$). Step 2 scores all six continuations,
+\begin{gather*}
+  \text{a a: } 0.225,\qquad \text{a b: } 0.175,\qquad \text{a \texttt{</s>}: } 0.100,\\
+  \text{b a: } 0.040,\qquad \text{b b: } 0.320,\qquad \text{b \texttt{</s>}: } 0.040,
+\end{gather*}
+and keeps \emph{b b} and \emph{a a}. Notice that \emph{b}, the runner-up at step 1, now
+leads. Step 3 scores six more; the best two are \emph{b b \texttt{</s>}} ($0.288$) and
+\emph{a a \texttt{</s>}} ($0.1125$), both finished, so the beam is empty and we return
+\emph{b b}. Greedy decoding is beam search with $k=1$; it would have kept only \emph{a}
+at step 1 and could never recover.
+
+Here is the whole algorithm in NumPy. The function \texttt{log\_probs} stands for one
+step of the decoder: given a prefix, it returns the log-probability of every next word.
+\begin{lstlisting}
+import numpy as np
+
+def beam_search(log_probs, k, max_len, bos=0, eos=1):
+    """log_probs(prefix): log p(next word | prefix, x)"""
+    beams, done = [(0.0, [bos])], []
+    for _ in range(max_len):
+        cands = []
+        for score, seq in beams:         # expand each
+            lp = log_probs(seq)
+            for w in np.argsort(lp)[-k:]:  # top k words
+                cands += [(score + lp[w], seq + [int(w)])]
+        cands.sort(key=lambda c: c[0], reverse=True)
+        beams = []
+        for score, seq in cands[:k]:     # k best overall
+            target = done if seq[-1] == eos else beams
+            target.append((score, seq))
+        if not beams:                    # all finished
+            break
+    return max(done + beams, key=lambda c: c[0])
+\end{lstlisting}
+One shortcut deserves a comment. Each hypothesis contributes at most its own $k$ best
+continuations, not all $|\mathcal{V}|$ of them, because a word outside a hypothesis's top
+$k$ can't make the overall top $k$: those $k$ better continuations of the same
+hypothesis would all outrank it. Fed the probabilities of Figure~\ref{fig:ch05-beam},
+with words numbered \texttt{<s>}~$=0$, \texttt{</s>}~$=1$, a~$=2$, b~$=3$, the function
+returns \texttt{[0, 2, 2, 1]} with probability $0.1125$ for $k=1$ and \texttt{[0, 3, 3, 1]}
+with $0.288$ for $k=2$.
+
+Beam search is cheap. Each step scores $k$ hypotheses, so it costs about $k$ times as
+much as greedy decoding, and in practice the batch of $k$ decoder steps runs in parallel.
+It is also approximate: nothing guarantees that the true $\hat{y}$ of
+equation~\eqref{eq:ch05-map} survives the pruning. In practice beams of a few
+hypotheses already capture most of the benefit.
+
+How much does it help? That depends on the model. Our attention model leaves beam search
+nothing to improve, since greedy decoding already translates every test sentence
+perfectly. So we tried the fixed-context model of Figure~\ref{fig:ch05-bottleneck} on 300
+test sentences of 10 to 17 words. Greedy decoding translated 132 of them perfectly; beam
+search with $k = 2$, 4 or 8 translated 133. One sentence! That model's mistakes are not
+\emph{search errors}, where a better translation was available and the search missed
+it. They are \emph{model errors}: the model genuinely prefers the wrong translation, and
+no search can fix that. Beam search can only find what the model believes. On real
+translation tasks, where a good model hesitates between several plausible phrasings,
+beams do help, usually by a modest margin.
+
+\begin{whybox}{Why does beam search prefer short translations, and what is done about it?}
+Every word multiplies the probability of a hypothesis by a number below one, so every
+word makes its score worse, and a hypothesis that stops early has paid for fewer words.
+Suppose a correct 20-word translation has every word, and its \texttt{</s>}, predicted
+with probability $0.9$: its probability is $0.9^{21} = 0.109$. A truncated hypothesis
+that writes two words with probability $0.9$ each and then stops, with the improbable
+\texttt{</s>} costing $0.15$, has probability $0.9\times0.9\times0.15 = 0.122$, and wins.
+The model wasn't fooled, since it put only $0.15$ on stopping there; the search
+criterion was.
+
+The standard fix is to compare hypotheses by their score \emph{per word}. Dividing the
+log-probability by the length gives $\ln 0.9 = -0.105$ per word for the full
+translation and $(2\ln 0.9 + \ln 0.15)/3 = -0.703$ for the truncated one, and the right
+answer wins comfortably. A common compromise divides by $|y|^{\gamma}$ with a tuned
+$0 < \gamma \le 1$, between no normalisation ($\gamma = 0$) and full averaging
+($\gamma = 1$); Google's 2016 translation system used a smoothed variant of this
+penalty.
+\end{whybox}
+
+Beam search with length normalisation remained the standard decoder for translation and
+speech recognition, and the idea itself is older than neural networks: it goes back to
+speech recognition systems of the 1970s. It is not always the right tool, though. When
+the goal is open-ended text, a story or a chatbot's reply, the most probable output tends
+to be bland and repetitive, and systems instead \emph{sample} from the model, with
+temperature and other controls you'll meet in \seevol{8}{Chapter 6}.
+
+\begin{inpractice}
+Translation systems typically use beam widths in the single digits to low tens, and
+speech recognisers such as OpenAI's Whisper still decode with a small beam. Wider
+beams cost more and, perhaps surprisingly, often make translations \emph{worse}: Philipp
+Koehn and Rebecca Knowles, among others, observed in 2017 that quality can drop as the
+beam grows, because a very wide search finds outputs, often too short, that the model
+rates highly but people don't. When a search gets better at maximising the model's
+probability and the results get worse, the model's probabilities are what's wrong. A
+second practical detail: implementations run the $k$ hypotheses through the decoder as
+one batch, and keep the encoder's annotations (and the precomputed $\mat{U}_a\vect{h}_j$)
+shared among them.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch05-summary}
+
+We started with a translation whose lines cross, multiply and point forwards. A
+conditional language model, equation~\eqref{eq:ch05-cond}, turned the problem into
+next-word prediction with a source to consult, and the encoder--decoder implemented it
+with two recurrent networks: one to read the source into a vector, one to write the
+target from it, trained end to end. That design rivalled decades of statistical
+translation, but it forced every sentence through a single fixed-size vector, and on
+long sentences it broke down. Attention removed the bottleneck by keeping one annotation
+per source word and letting the decoder compute, at every step, a softmax-weighted
+average of them, with the weights produced by a small learned scoring network. The
+weights turned out to be alignments, learned without supervision; the direct path from
+every output to every input also cured the encoder's long-range gradient problem. Finally,
+beam search turned the model's word-by-word probabilities into whole sentences, with a
+length correction to stop it from preferring translations that end too soon.
+
+\begin{recap}
+\begin{itemize}
+  \item You can write the conditional chain rule~\eqref{eq:ch05-cond} and explain why a
+    sequence-to-sequence model needs \texttt{<s>} and \texttt{</s>}.
+  \item You can define the encoder--decoder with every shape, score a translation with
+    it, and explain how teacher forcing and end-to-end training work.
+  \item You can explain why reversing the source helped early encoder--decoders, using
+    the distances between corresponding words.
+  \item You can explain the bottleneck, and why it is about learnability and path length
+    rather than raw capacity.
+  \item You can define additive attention, compute scores, weights and a context vector
+    by hand, and describe the context as a point inside the convex hull of the
+    annotations.
+  \item You can derive $\partial\vect{c}/\partial e_k = \alpha_k(\vect{h}_k-\vect{c})$ and
+    use it to explain how the scoring network learns, and why soft attention is
+    trainable where hard selection is not.
+  \item You can read an attention heatmap as a soft alignment, and say why it is not
+    necessarily an explanation.
+  \item You can run greedy decoding and beam search by hand and in code, and explain
+    why beam search needs length normalisation.
+\end{itemize}
+\end{recap}
+
+Look once more at the attention step. A \emph{query}, the decoder's state, is compared
+with a set of \emph{keys}, the annotations, to produce weights, which are then used to
+average a set of \emph{values}, the annotations again. In this chapter the queries come
+from one recurrent network and the keys and values from another, and the recurrent
+networks still do the heavy lifting of reading and remembering. Chapter~\ref{ch:06} asks
+two daring questions. What if every word in a sentence attended to every other word in
+the \emph{same} sentence? And with attention providing a direct path between any two
+positions, do we need the recurrence at all? The answer, in 2017, was a paper titled
+\emph{Attention Is All You Need}.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+\item \easy \emph{(Explain in words.)} Using the interpreter-without-notes analogy,
+  explain in a short paragraph why a fixed-context encoder--decoder translates long
+  sentences worse than short ones, and what attention changes. Then explain why a
+  bidirectional encoder matters for translating \emph{the} into \emph{le} or \emph{la}.
+
+\item \easy \emph{(Attention weights.)} Four annotations are
+  $\vect{h}_1 = (1, 0)\T$, $\vect{h}_2 = (0, 1)\T$, $\vect{h}_3 = (-1, 0)\T$ and
+  $\vect{h}_4 = (0, -1)\T$, and their scores at some decoder step are
+  $e = (2, 1, 0, -1)$. (a) Compute the attention weights and the context vector to three
+  decimal places. (b) Recompute them after adding 5 to every score, and explain the
+  result. (c) Recompute them after doubling every score. Which word gains weight?
+
+\item \easy \emph{(Scoring and stopping.)} A model translating \emph{the dog} into
+  \emph{le chien} assigns probability $0.8$ to \emph{le} as the first word, $0.5$ to
+  \emph{chien} after \emph{le}, and $0.95$ to \texttt{</s>} after \emph{le chien}. (a) Compute
+  $\log p(y\given x)$ in nats and the per-token perplexity. (b) Suppose the model had no
+  \texttt{</s>} symbol and generated exactly as many words as the source. What could it
+  then not do? Name a pair of sentences from this chapter that it could not translate.
+
+\item \medium \emph{(The softmax Jacobian.)} Let $\bm{\alpha} = \softmax(\vect{e})$ for
+  $\vect{e}\in\R^S$. (a) Show that the Jacobian $\partial\bm{\alpha}/\partial\vect{e}$ is
+  $\diag(\bm{\alpha}) - \bm{\alpha}\bm{\alpha}\T$. (b) Show that it is symmetric and that
+  each of its rows sums to zero, and explain the second fact in terms of adding a constant
+  to every score. (c) Using (a), rederive
+  $\partial\vect{c}/\partial\vect{e} = \mat{H}\big(\diag(\bm{\alpha}) - \bm{\alpha}\bm{\alpha}\T\big)$,
+  where $\mat{H} = [\vect{h}_1\ \cdots\ \vect{h}_S]$, and check that its $k$-th column is
+  $\alpha_k(\vect{h}_k - \vect{c})$.
+
+\item \medium \emph{(Reversal, generalised.)} In the reversal argument of
+  Section~\ref{sec:ch05-encdec}, target word $i$ translates source word $i$ and $T = S$.
+  (a) Suppose instead that the target is the source in \emph{reverse} order (target word
+  $i$ translates source word $S+1-i$). Compute the gap for every pair with and without
+  reversing the source. Which ordering is better now? (b) For the original setting,
+  compute the median gap with and without reversal for $S = 9$. (c) In a sentence, why
+  does it help so much that the \emph{first} target words have short gaps?
+
+\item \medium \emph{(Beam search by hand.)} A decoder over \{x, y, \texttt{</s>}\} has
+  $p(\cdot\given\texttt{<s>}) = (0.6, 0.4, 0)$ for (x, y, \texttt{</s>}). After x:
+  $(0.3, 0.3, 0.4)$. After y: $(0.05, 0.05, 0.9)$. After x x and after x y:
+  $(0.1, 0.1, 0.8)$. (a) What does greedy decoding output, with what probability?
+  (b) Run beam search with $k=2$, listing the candidates and survivors at every step.
+  (c) Which output is the most probable overall? Does $k=2$ find it?
+
+\item \medium \emph{(Length normalisation.)} Hypothesis A has 4 tokens (including
+  \texttt{</s>}) and total log-probability $-2.0$; hypothesis B has 10 tokens and total
+  log-probability $-3.5$. (a) Which does unnormalised beam search prefer? Which does
+  per-token averaging prefer? (b) With the score $\log p(y\given x)/|y|^{\gamma}$, find the
+  value of $\gamma$ at which the two are tied. (c) Explain in words why a $\gamma$
+  between 0 and 1 might be a sensible compromise.
+
+\item \medium \emph{(Counting the cost.)} An attention model has $H = 512$ (so
+  annotations have $2H = 1024$ entries), a scoring layer of $A = 512$ units, and
+  translates a source of $S = 40$ words into $T = 45$ words. (a) How many multiply--adds
+  does computing all the scores $e_{tj}$ cost if $\mat{U}_a\vect{h}_j$ is recomputed for
+  every $(t, j)$ pair? (b) How many if it is precomputed once per sentence? (Count only
+  the matrix--vector products and the final dot product with $\vect{v}_a$, ignore the
+  additions and $\tanh$, and in both cases compute $\mat{W}_a\vect{s}_{t-1}$ once per
+  decoder step.) (c) How does each count grow if $S$ and $T$ both double?
+
+\item \hard \emph{(From average to choice.)} Let the scores be $\beta e_j$, where the
+  fixed numbers $e_1,\dots,e_S$ have a unique largest entry $e_{m}$, and let
+  $\vect{c}(\beta) = \sum_j\alpha_j(\beta)\vect{h}_j$. (a) Prove that
+  $\vect{c}(0)$ is the mean of the annotations and that
+  $\vect{c}(\beta)\to\vect{h}_m$ as $\beta\to\infty$. (b) For $S=2$, show that
+  $\alpha_1(\beta) = \sigma\big(\beta(e_1 - e_2)\big)$, where $\sigma$ is the logistic
+  sigmoid, so that $\vect{c}(\beta)$ moves monotonically along the segment from
+  $\vect{h}_2$ to $\vect{h}_1$. (c) Show that
+  $\frac{d}{d\beta}\vect{c}(\beta) = \sum_j\alpha_j(e_j - \bar{e})\vect{h}_j$, where
+  $\bar{e} = \sum_j\alpha_j e_j$, and use it to explain why, at $\beta = 0$, the context
+  starts moving towards the annotations whose scores are above average.
+
+\item \medium \emph{(Coding: masked attention.)} Write a NumPy function
+  \texttt{additive\_attention(s, Hs, mask, Wa, Ua, va)} that takes a batch of decoder
+  states \texttt{s} of shape $(B, H)$, annotations \texttt{Hs} of shape $(B, S, 2H)$, and
+  a 0/1 \texttt{mask} of shape $(B, S)$ marking real (not padding) positions, and
+  returns the weights $(B, S)$ and contexts $(B, 2H)$ of
+  equations~\eqref{eq:ch05-score}--\eqref{eq:ch05-context}, using row vectors
+  (\mbox{\texttt{s @ Wa}} and so on). Check on random inputs that every row of weights sums to
+  one, that padded positions get weight exactly zero, and that changing the annotations
+  at padded positions leaves the contexts unchanged.
+\end{exlist}

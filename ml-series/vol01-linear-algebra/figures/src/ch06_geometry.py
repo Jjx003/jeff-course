@@ -25,6 +25,7 @@ ELL_EDGE = lm.GOLD
 C1, C2 = lm.CORAL, lm.GREEN          # first / second singular direction
 EIG = lm.PURPLE
 LBL = dict(facecolor="white", alpha=0.85, edgecolor="none", pad=0.5)
+GREY_PAIRS = [75, -30]   # two perpendicular pairs (theta, theta + 90 deg) that do NOT stay perpendicular
 F_SHAPE = 0.42 * np.array([[0.25, 0.2], [0.55, 0.2], [0.55, 0.8], [1.05, 0.8],
                            [1.05, 1.08], [0.55, 1.08], [0.55, 1.42], [1.2, 1.42],
                            [1.2, 1.7], [0.25, 1.7]])
@@ -88,7 +89,7 @@ def fig_circle_ellipse():
     ax0.plot(c[0], c[1], color=lm.GRAY, lw=0.9)
     faint_axes(ax0, 1.45)
     # a few faint perpendicular pairs
-    for ang in [75, 165]:
+    for ang in GREY_PAIRS:
         a = np.radians(ang)
         for d in (a, a + np.pi / 2):
             arrow(ax0, (0, 0), (np.cos(d), np.sin(d)), "#B8BEC6", lw=1.0, hw=0.13, hl=0.28)
@@ -112,7 +113,7 @@ def fig_circle_ellipse():
         vec = vec / np.linalg.norm(vec)
         ax1.plot([-2.4 * vec[0], 2.4 * vec[0]], [-2.4 * vec[1], 2.4 * vec[1]],
                  color=EIG, lw=0.9, ls=(0, (4, 2)), zorder=1, alpha=0.8)
-    for ang in [75, 165]:
+    for ang in GREY_PAIRS:
         a = np.radians(ang)
         for d in (a, a + np.pi / 2):
             arrow(ax1, (0, 0), A @ [np.cos(d), np.sin(d)], "#B8BEC6", lw=1.0, hw=0.13, hl=0.28)
@@ -122,7 +123,7 @@ def fig_circle_ellipse():
     ax1.text(*(s[1] * U[:, 1] + [-0.85, 0.05]), r"$\sigma_2\mathbf{u}_2$", color=C2, fontsize=10)
     sq = 0.15 * np.array([U[:, 0], U[:, 0] + U[:, 1], U[:, 1]])
     ax1.plot(sq[:, 0], sq[:, 1], color=lm.INK, lw=0.6)
-    ax1.text(0.35, -1.25, "grey: other pairs\ncome out skewed", color="#8A9099",
+    ax1.text(0.97, -1.2, "grey pairs:\nno longer\nperpendicular", color="#8A9099",
              fontsize=7, va="top")
     frame(ax1, 2.3)
     ax1.set_title(r"(b) outputs: $\mathbf{A}$ applied", fontsize=8.5, loc="left")

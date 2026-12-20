@@ -28,16 +28,15 @@ ax.set_xlabel(r"$z$", labelpad=1)
 fig.text(0.05, 0.97, "(a) sigmoid and its derivative", fontsize=8.5, va="top")
 
 ax = fig.add_axes([0.56, 0.14, 0.43, 0.72])
-z = np.linspace(-2, 2, 5)
 ax.plot([-2, 0, 2], [0, 0, 2], color=lm.ACCENT, lw=1.8)
-ax.plot([-2, 0], [0.0, 0.0], color=lm.CORAL, lw=1.6, ls=(0, (1, 0)), alpha=0)
 ax.plot([-2, -0.03], [-0.02, -0.02], color=lm.CORAL, lw=1.6)
 ax.plot([0.03, 2], [1, 1], color=lm.CORAL, lw=1.6)
-ax.scatter([0, 0], [-0.02, 1], s=20, facecolor="white", edgecolor=lm.CORAL, lw=1.2, zorder=5)
+ax.scatter([0], [1], s=20, facecolor="white", edgecolor=lm.CORAL, lw=1.2, zorder=5)
+ax.scatter([0], [-0.02], s=20, color=lm.CORAL, zorder=5)   # the value software uses at 0
 ax.text(1.05, 1.55, r"$\mathrm{ReLU}(z)=\max(0,z)$", color=lm.ACCENT, fontsize=8, ha="right")
 ax.text(1.3, 1.07, r"derivative $=1$", color=lm.CORAL, fontsize=8, va="bottom")
 ax.text(-1.95, 0.1, r"derivative $=0$", color=lm.CORAL, fontsize=8)
-lm.annotate(ax, "undefined at 0\n(software picks 0)", xy=(0.0, 0.5), xytext=(-1.85, 0.62),
+lm.annotate(ax, "undefined at 0;\nsoftware uses 0", xy=(-0.04, 0.03), xytext=(-1.85, 0.55),
             color=lm.GRAY)
 ax.plot([0, 0], [0.06, 0.94], color=lm.GRAY, lw=0.6, ls=(0, (1.5, 1.5)))
 ax.set_xlim(-2, 2); ax.set_ylim(-0.12, 2.05)

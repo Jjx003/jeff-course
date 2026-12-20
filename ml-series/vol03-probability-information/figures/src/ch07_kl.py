@@ -56,7 +56,7 @@ def fig_kl_asym():
         ax.set_xlim(-5.5, 5.5); ax.set_ylim(0, 0.62)
         ax.set_yticks([]); ax.set_xticks([-4, -2, 0, 2, 4])
         ax.spines["left"].set_visible(False)
-        ax.text(-5.3, 0.45, "$p$", color=A, fontsize=9)
+        ax.text(-4.3, 0.17, "$p$", color=A, fontsize=9)
     axs[1].plot(X, qr2, color=lm.BLUE, lw=1.0, ls=(0, (3, 2)), alpha=0.8)
     axs[0].text(2.3, 0.33, "$q$ spreads to\ncover both humps", color=lm.CORAL, fontsize=7.6, ha="left")
     axs[0].annotate("", xy=(0.0, 0.09), xytext=(0.0, 0.29),

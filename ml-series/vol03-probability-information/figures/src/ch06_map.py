@@ -29,7 +29,7 @@ def fig_estimates_vs_n():
     map10 = (k + 9) / (n + 18)
     fig, ax = lm.figure("text", aspect=0.5)
     ax.axhline(theta, color="#444444", lw=0.8, ls=(0, (4, 2)))
-    ax.text(185, theta + 0.025, r"true $\theta=0.3$", fontsize=7.5, ha="right", color="#444444")
+    ax.text(1.12, theta - 0.035, r"true $\theta=0.3$", fontsize=7.5, ha="left", va="top", color="#444444")
     ax.plot(n, mle, color=lm.BLUE, lw=1.3, drawstyle="steps-post")
     ax.plot(n, map2, color=A, lw=1.4, drawstyle="steps-post")
     ax.plot(n, map10, color=lm.CORAL, lw=1.4, drawstyle="steps-post")
@@ -38,8 +38,8 @@ def fig_estimates_vs_n():
     ax.set_xticks([1, 2, 5, 10, 20, 50, 100, 200]); ax.set_xticklabels(["1", "2", "5", "10", "20", "50", "100", "200"])
     ax.set_xlabel("number of flips seen, $N$"); ax.set_ylabel(r"estimate of $\theta$")
     ax.text(1.12, 0.93, "MLE $k/N$", color=lm.BLUE, fontsize=7.5, va="top")
-    lm.annotate(ax, r"MAP, Beta$(2,2)$ prior: $\frac{k+1}{N+2}$", xy=(1.5, 0.667), xytext=(9, 0.86), color=A)
-    lm.annotate(ax, r"MAP, Beta$(10,10)$ prior: $\frac{k+9}{N+18}$", xy=(25, 0.36), xytext=(30, 0.62), color=lm.CORAL)
+    lm.annotate(ax, r"MAP, Beta$(2,2)$ prior: $(k+1)/(N+2)$", xy=(1.5, 0.667), xytext=(7, 0.88), color=A)
+    lm.annotate(ax, r"MAP, Beta$(10,10)$ prior: $(k+9)/(N+18)$", xy=(25, 0.36), xytext=(17, 0.66), color=lm.CORAL)
     lm.annotate(ax, "all three agree once\nthe data dominate", xy=(150, 0.31), xytext=(60, 0.08), color="#444444")
     # flips as a strip
     hx = n[flips == 1]

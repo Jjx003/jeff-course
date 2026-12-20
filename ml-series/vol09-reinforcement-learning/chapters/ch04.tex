@@ -1,0 +1,1484 @@
+% ============================================================
+% Volume 9, Chapter 4 — Learning from Experience: TD and Q-Learning
+% Figures: figures/src/ch04_*.py (matplotlib). ch04_common.py holds the
+% environments (random walk, bridge gridworld, cliff walk) and the tabular
+% algorithms; every other script imports it. TikZ inline: backup diagrams
+% (DP/MC/TD and SARSA/Expected SARSA/Q-learning) and the batch-TD model.
+% Running examples: the five-state random walk (prediction), Chapter 1's
+% thermostat (hand calculations and the code listing), the slippery bridge
+% gridworld (control), and the cliff walk (on- vs off-policy).
+% Verification scripts for the numbers quoted in the text live in the
+% author's scratch directory; every figure script prints its numbers.
+% ============================================================
+\chapter{Learning from Experience: TD and Q-Learning}\label{ch:04}
+
+\begin{bridge}
+Chapter~\ref{ch:03} showed how to compute values and optimal policies when the
+agent holds the rule book $p(s', r \given s, a)$. Real agents almost never do.
+This chapter keeps the Bellman equations but feeds them with experience
+instead of a model: one sampled transition at a time. The result is
+temporal-difference learning for predicting values, and SARSA and Q-learning
+for finding good behaviour, the methods behind the first self-taught
+backgammon champion and, after Chapter~\ref{ch:05} adds neural networks,
+behind DeepMind's Atari player.
+\end{bridge}
+
+Open a sports app during a football match and next to the score you'll often
+see a little number: the home side's chance of winning, updated as the game
+unfolds. Suppose it's your job to produce that number, and you want your
+forecasts to get better from match to match. Figure~\ref{fig:ch04-match}
+shows one match. At kick-off you said $37\%$. The home side scored after 23
+minutes and your forecast jumped to about $66\%$, then crept up to $75\%$ as
+the clock ran down. Then the away side equalised just after the hour, and
+scored again two minutes from time. The home side lost.
+
+Now, how should you adjust your forecasts in the light of this match? One
+answer is to wait for the final whistle and nudge \emph{every} forecast you
+made towards what actually happened: a loss, so towards $0$
+(Figure~\ref{fig:ch04-match}a). That's honest, but look at what it does to
+the forecast at 30 minutes. The home side was a goal up with an hour to play.
+A $66\%$ chance of winning was a perfectly sensible thing to say, and the
+match was lost because of two goals that came much later. Nudging the
+30-minute forecast towards zero blames it for bad luck it couldn't have seen.
+
+Here's a second answer. Nudge each forecast towards the \emph{next} forecast
+you made (Figure~\ref{fig:ch04-match}b). The 30-minute forecast ($66\%$) is
+compared with the 45-minute one ($70\%$): they nearly agree, so it barely
+changes. The forecast that gets the big correction is the one at 60 minutes,
+which said $75\%$ just before the equaliser turned it into $17\%$. Each
+forecast is held responsible only for the surprise that arrived on its
+watch. And notice something practical: you could make the 15-minute
+correction at the 30-minute mark. You don't have to wait for the end of the
+match at all.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch04_match.pdf}
+\caption{Two ways to learn from one match. The grey curve is the home side's
+live chance of winning, the dots are forecasts made every 15 minutes, and the
+square is the result, a 1--2 loss. Notice that Monte Carlo (a) drags every
+forecast towards the result, while TD (b) leaves the 30-minute forecast almost
+untouched and blames the one just before the equaliser. (The goal times are
+invented; the probabilities are exact for a model in which each team scores
+at random times, $1.35$ goals per match on average.)}
+\label{fig:ch04-match}
+\end{figure}
+
+The second answer sounds like cheating. You're learning a guess from another
+guess, and the later guess might be just as wrong as the earlier one. Yet
+this idea, called \emph{temporal-difference learning}, is arguably the
+central idea of reinforcement learning. It is the sample-based version of the
+Bellman equation from Chapter~\ref{ch:03}, and it lets an agent learn values
+with no model, while the episode is still running, and from tasks that never
+end at all. In this chapter we'll build it from the ground up, compare it
+with the ``wait and see'' approach (called \emph{Monte Carlo}), and then turn
+it into two algorithms that learn to \emph{act}: SARSA and Q-learning. We'll
+watch them discover the optimal policy of the slippery gridworld without ever
+being told the slip probabilities, and see them disagree, instructively,
+about how close to walk to the edge of a cliff.
+
+\sidenote{Notation: lower-case $v_\pi$, $q_\pi$, $v_*$, $q_*$ are the true
+values of Chapter~\ref{ch:03}; upper-case $V$ and $Q$ are the agent's
+\emph{estimates} of them, tables it updates as it learns.}%
+Throughout, the agent no longer knows $p(s', r \given s, a)$. All it gets is
+experience: it sees a state, picks an action, and the world hands back a
+reward and a next state. That's the setting of real reinforcement learning,
+the one Chapter~\ref{ch:01} promised.
+
+% ------------------------------------------------------------
+\section{Learning from whole episodes: Monte Carlo}\label{sec:ch04-mc}
+
+Let's start with the simpler problem of \emph{prediction}: the agent follows
+a fixed policy $\pi$ and wants to learn its value function $v_\pi$. (Getting
+better behaviour, \emph{control}, comes in Section~\ref{sec:ch04-sarsa}.)
+Recall the definition from Chapter~\ref{ch:03}:
+\begin{equation}\label{eq:ch04-v}
+v_\pi(s) = \E_\pi\big[\,G_t \given S_t = s\,\big],
+\qquad G_t = R_{t+1} + \gamma R_{t+2} + \gamma^2 R_{t+3} + \cdots .
+\end{equation}
+A value is an expected return. And the standard way to estimate an
+expectation you can't compute is to sample it and average
+(\seevol{3}{Chapter~8}). That's exactly what Chapter~\ref{ch:01} did to
+estimate $J(\pi)$ for the thermostat: run the policy many times, record the
+returns, take the mean. The same trick works for every state at once. Each
+time an episode passes through state $s$, the return that followed is one
+sample of $G_t$ given $S_t = s$. Average those samples and you have an
+estimate of $v_\pi(s)$ that needs no model, only the ability to play.
+
+\subsection{The update rule}
+
+We could store every return and average at the end, but it's more useful to
+update as we go. Chapter~\ref{ch:02} showed how: a running average can be
+written as
+\begin{equation*}
+\text{new estimate} = \text{old estimate} + \text{step size}\times
+(\text{target} - \text{old estimate}).
+\end{equation*}
+With step size $1/n$ after the $n$-th sample, this reproduces the exact
+sample mean; with a constant step size $\alpha \in (0, 1]$, it gives an
+exponentially weighted average that favours recent samples, which is what we
+want when the thing being estimated drifts. Here the target is the return.
+
+\begin{definition}{Constant-$\alpha$ Monte Carlo prediction}{ch04-mc}
+After an episode $S_0, A_0, R_1, S_1, A_1, R_2, \dots, S_T$ generated by
+following $\pi$ has finished, compute the return $G_t$ for each time
+$t < T$, and for each $t$ update the estimate of the state visited then:
+\begin{equation}\label{eq:ch04-mc}
+V(S_t) \leftarrow V(S_t) + \alpha\,\big[\,G_t - V(S_t)\,\big].
+\end{equation}
+Here $V$ is a table with one number per state, $\alpha \in (0, 1]$ is the
+step size, and the bracket is the gap between the observed return and the
+current estimate. Using every time $t$ is \emph{every-visit} Monte Carlo;
+using only the first time each state appears in the episode is
+\emph{first-visit} Monte Carlo.
+\end{definition}
+
+The returns are easiest to compute backwards from the end, using the
+recursion $G_t = R_{t+1} + \gamma G_{t+1}$ from Chapter~\ref{ch:01} with
+$G_T = 0$: one pass from $t = T-1$ down to $t = 0$ produces them all. The
+first-visit version with step size $1/N(s)$, where $N(s)$ counts the
+episodes that have visited $s$, is the plain sample average of independent
+returns, so by the law of large numbers it converges to $v_\pi(s)$ for every
+state that keeps being visited. The every-visit version converges too,
+though its samples within one episode are correlated; in practice the two
+behave very similarly.
+
+\subsection{What's wrong with waiting?}
+
+Monte Carlo is simple and honest: its targets are real returns, unbiased
+samples of exactly the quantity we want. But it has three drawbacks, and
+the football match already showed two of them.
+
+First, \emph{it has to wait}. No update can happen until the episode ends,
+because $G_t$ isn't known until then. For a match that's ninety minutes; for
+a robot learning to walk it might be thousands of steps, during which
+nothing is learned from the mistakes being made.
+
+Second, \emph{some tasks never end}. The thermostat of Chapter~\ref{ch:01}
+runs forever. Its returns are infinite sums that we can only approximate by
+cutting the stream off, as Chapter~\ref{ch:01}'s code did after 100 steps.
+
+Third, and most important, \emph{returns are noisy}. A return adds up every
+reward from now to the end of the episode, and every one of those rewards,
+and every random transition and random action along the way, contributes its
+own randomness. The 30-minute forecast in Figure~\ref{fig:ch04-match} was
+pushed towards zero by goals scored long after it was made. Over many
+matches such flukes average out, but the more randomness a target carries,
+the more samples it takes to average it away. We'll measure this in
+Section~\ref{sec:ch04-compare}.
+
+All three drawbacks come from the same place: the target $G_t$ looks all the
+way to the end of the episode. The Bellman equation suggests a target that
+looks only one step ahead.
+
+% ------------------------------------------------------------
+\section{Temporal-difference learning}\label{sec:ch04-td}
+
+Chapter~\ref{ch:03} derived the Bellman expectation equation by taking
+expectations of the return's recursion $G_t = R_{t+1} + \gamma G_{t+1}$. In
+expectation form it reads
+\begin{equation}\label{eq:ch04-bellman-exp}
+v_\pi(s) = \E_\pi\big[\,R_{t+1} + \gamma\, v_\pi(S_{t+1}) \given S_t = s\,\big].
+\end{equation}
+\sidenote{Write out this expectation by averaging over the action (with
+$\pi(a\given s)$), then over the next state and reward (with $p(s', r\given
+s, a)$), and you get back exactly the sums of Chapter~\ref{ch:03}'s Bellman
+equation.}%
+So the value of a state is the expected value of ``one reward, plus the
+discounted value of wherever you land''. Put this next to the definition
+$v_\pi(s) = \E_\pi[G_t \given S_t = s]$ and we have two different
+expressions for the same number, which suggests three different ways to
+estimate it.
+
+\begin{itemize}
+  \item \textbf{Dynamic programming} computes the expectation in
+  Equation~\eqref{eq:ch04-bellman-exp} exactly, using the model, and plugs
+  in the current estimate $V(s')$ for the unknown $v_\pi(s')$. It needs $p$.
+  \item \textbf{Monte Carlo} samples the expectation in the definition: one
+  episode gives one return $G_t$. It needs to wait.
+  \item \textbf{Temporal-difference learning} samples the expectation in
+  Equation~\eqref{eq:ch04-bellman-exp}: one real step gives one reward
+  $R_{t+1}$ and one next state $S_{t+1}$, and like dynamic programming it
+  plugs in the current estimate $V(S_{t+1})$ for the unknown value there.
+\end{itemize}
+
+TD combines the sampling of Monte Carlo with the \emph{bootstrapping} of
+dynamic programming: updating an estimate from other estimates. (The word is
+from the old phrase ``to pull yourself up by your own bootstraps'', and the
+slight absurdity is intended.) Figure~\ref{fig:ch04-backups} draws the three
+as backup diagrams, in the style of Chapter~\ref{ch:03}.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+    st/.style={circle, draw=accent!80!black, fill=white, thick, minimum size=4.2mm, inner sep=0pt},
+    stv/.style={st, fill=lmgold!45},
+    ac/.style={circle, fill=accent!80!black, minimum size=2.3mm, inner sep=0pt},
+    fst/.style={circle, draw=black!22, fill=white, thick, minimum size=4.2mm, inner sep=0pt},
+    fac/.style={circle, fill=black!18, minimum size=2.3mm, inner sep=0pt},
+    tm/.style={rectangle, draw=black!55, fill=black!12, minimum size=3.6mm, inner sep=0pt},
+    ed/.style={black!60, thick},
+    fed/.style={black!18, thick},
+    lb/.style={font=\scriptsize, text=black!70},
+    ttl/.style={font=\footnotesize, text=accent!60!black, align=center}]
+  % (a) DP
+  \begin{scope}[xshift=0cm]
+    \node[st] (r) at (0,0) {};
+    \node[ac] (a1) at (-0.55,-0.85) {}; \node[ac] (a2) at (0.55,-0.85) {};
+    \foreach \i/\x in {1/-0.85,2/-0.25,3/0.25,4/0.85} \node[stv] (s\i) at (\x,-1.75) {};
+    \draw[ed] (r) -- (a1); \draw[ed] (r) -- (a2);
+    \draw[ed] (a1) -- (s1); \draw[ed] (a1) -- (s2); \draw[ed] (a2) -- (s3); \draw[ed] (a2) -- (s4);
+    \node[lb, right=1pt of r] {$s$};
+    \node[lb] at (0,-2.25) {every branch, weighted by $p$};
+    \node[ttl] at (0,-4.55) {(a) dynamic\\programming};
+  \end{scope}
+  % (b) MC
+  \begin{scope}[xshift=3.6cm]
+    \node[st] (r) at (0,0) {};
+    \node[fac] (b1) at (-0.55,-0.85) {}; \node[ac] (a1) at (0.55,-0.85) {};
+    \draw[fed] (r) -- (b1); \draw[ed] (r) -- (a1);
+    \node[fst] (f1) at (0.0,-1.55) {}; \node[st] (s1) at (0.85,-1.55) {};
+    \draw[fed] (a1) -- (f1); \draw[ed] (a1) -- (s1);
+    \node[ac] (a2) at (0.85,-2.25) {}; \draw[ed] (s1) -- (a2);
+    \node[st] (s2) at (0.85,-2.95) {}; \draw[ed] (a2) -- (s2);
+    \draw[ed, dotted] (s2) -- (0.85,-3.55);
+    \node[tm] (T) at (0.85,-3.85) {};
+    \node[lb, right=1pt of r] {$s$};
+    \node[lb, right=2pt of T, align=left] {end of\\episode};
+    \node[lb, left=4pt of s2, align=right] {one sampled\\episode, $G_t$};
+    \node[ttl] at (0.3,-4.55) {(b) Monte Carlo};
+  \end{scope}
+  % (c) TD
+  \begin{scope}[xshift=7.6cm]
+    \node[st] (r) at (0,0) {};
+    \node[fac] (b1) at (-0.55,-0.85) {}; \node[ac] (a1) at (0.55,-0.85) {};
+    \draw[fed] (r) -- (b1); \draw[ed] (r) -- (a1);
+    \node[fst] (f1) at (0.25,-1.75) {}; \node[stv] (s1) at (0.85,-1.75) {};
+    \draw[fed] (a1) -- (f1); \draw[ed] (a1) -- node[lb, right, pos=0.35] {$R_{t+1}$} (s1);
+    \node[lb, right=1pt of r] {$s$};
+    \node[lb, right=1pt of s1] {$S_{t+1}$};
+    \node[lb] at (0.3,-2.25) {one step, then $V(S_{t+1})$};
+    \node[ttl] at (0.3,-4.55) {(c) temporal\\difference};
+  \end{scope}
+\end{tikzpicture}
+\caption{Three ways to back up a value. Open circles are states, dots are
+actions; gold states are ones whose \emph{estimated} value is used in the
+target. (a) Dynamic programming looks one step ahead along every branch and
+needs the model to weight them. (b) Monte Carlo follows one sampled path all
+the way to the end and uses the actual return. (c) TD follows one sampled
+step and then trusts the current estimate. Notice that TD is shallow like
+DP and narrow like Monte Carlo: it has the cheapness of both.}
+\label{fig:ch04-backups}
+\end{figure}
+
+\begin{definition}{TD(0) prediction}{ch04-td0}
+While following $\pi$, after each transition from $S_t$ (taking $A_t$) to
+$S_{t+1}$ with reward $R_{t+1}$, update
+\begin{equation}\label{eq:ch04-td0}
+V(S_t) \leftarrow V(S_t) + \alpha\,\big[\,R_{t+1} + \gamma\, V(S_{t+1}) - V(S_t)\,\big].
+\end{equation}
+The quantity in brackets,
+\begin{equation}\label{eq:ch04-delta}
+\delta_t = R_{t+1} + \gamma\, V(S_{t+1}) - V(S_t),
+\end{equation}
+is the \emph{TD error}: the difference between the \emph{TD target}
+$R_{t+1} + \gamma V(S_{t+1})$ and the current estimate. If $S_{t+1}$ is a
+terminal state, its value is $0$ by definition, so the target is just
+$R_{t+1}$.
+\end{definition}
+
+The name says what it measures: a \emph{difference} between predictions at
+two successive \emph{times}. Before the step, the agent's prediction of the
+return was $V(S_t)$. After the step, it has a better-informed prediction:
+one reward it now knows for certain, plus its prediction from the new state.
+The TD error is how much the agent's opinion changed in one tick, and the
+update moves the old prediction a fraction $\alpha$ of the way towards the
+new one. That is precisely the second answer to the football puzzle. (The
+``0'' in TD(0) distinguishes it from a family of variants we'll meet briefly
+in Section~\ref{sec:ch04-compare}.)
+
+Two quick sanity checks. With $\alpha = 1$ the update simply overwrites
+$V(S_t)$ with the target, forgetting all previous experience, which is why
+in practice $\alpha$ is small. With $\gamma = 0$ the target is just the
+immediate reward, and Equation~\eqref{eq:ch04-td0} becomes the
+constant-step-size estimate $Q \leftarrow Q + \alpha(R - Q)$ of a bandit arm
+from Chapter~\ref{ch:02}: a bandit is the one-step special case of all this.
+
+\subsection{A random walk by hand}
+
+To see TD at work we need a problem small enough to follow every number.
+Figure~\ref{fig:ch04-rw} shows the classic one (it's Sutton and Barto's
+favourite test bed): five states A to E in a row, with an end on each side.
+Every episode starts in the middle, at C, and each step moves left or right
+with probability $\tfrac12$ each. All rewards are $0$ except that reaching
+the right-hand end pays $+1$. There are no actions to choose, so this is pure
+prediction, and we use $\gamma = 1$.
+
+What are the true values? With $\gamma = 1$ and a single reward of $+1$ on
+the right, the return of an episode is $1$ if it ends on the right and $0$ if
+it ends on the left, so $v(s)$ is the probability of finishing on the right
+from $s$. By symmetry $v(\mathrm{C}) = \tfrac12$. More generally, the Bellman
+equation says each state's value is the average of its two neighbours'
+(half a chance of each, and no reward on the way), with the ends fixed at
+$0$ on the left and $1$ on the right. Values that are always the average of
+their neighbours must lie on a straight line, so
+\begin{equation*}
+v(\mathrm{A}), \dots, v(\mathrm{E}) = \tfrac16, \tfrac26, \tfrac36, \tfrac46, \tfrac56 .
+\end{equation*}
+The agent doesn't know any of this. It starts with the guess $V = 0.5$
+everywhere and learns with $\alpha = 0.1$.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch04_rw_values.pdf}
+\caption{The five-state random walk (top) and TD(0) estimates of its values
+after $0$, $1$, $10$ and $100$ episodes of one run ($\alpha = 0.1$, initial
+guess $0.5$). The dashed line is the true value $v(s)$, the probability of
+finishing on the right. Notice that after the first episode only E has
+moved (in this run the first episode went C, D, E, D, C, D, E, right), and
+that by 100 episodes the estimates have found the straight line, give or
+take the noise of the last few episodes.}
+\label{fig:ch04-rw}
+\end{figure}
+
+\begin{example}{Three episodes of TD(0)}{ch04-rw}
+\textbf{Episode 1:} C, D, E, then off the right end ($+1$). The first step,
+C to D, has reward $0$, so $\delta_0 = 0 + V(\mathrm{D}) - V(\mathrm{C}) = 0.5
+- 0.5 = 0$: nothing changes. The same happens for D to E. The last step,
+from E into the terminal state, gives $\delta_2 = 1 + 0 - 0.5 = 0.5$, so
+$V(\mathrm{E}) \leftarrow 0.5 + 0.1 \times 0.5 = 0.55$. After a whole
+episode, only one state has learned anything.
+
+\textbf{Episode 2:} C, B, A, then off the left end ($0$). Again the first two
+TD errors are zero. The last is $\delta = 0 + 0 - 0.5 = -0.5$, so
+$V(\mathrm{A}) \leftarrow 0.45$.
+
+\textbf{Episode 3:} C, D, E, off the right end, the same path as episode 1.
+C to D: $\delta = 0 + 0.5 - 0.5 = 0$. D to E: now $V(\mathrm{E}) = 0.55$, so
+$\delta = 0 + 0.55 - 0.5 = 0.05$, and $V(\mathrm{D}) \leftarrow 0.505$. E to
+the end: $\delta = 1 - 0.55 = 0.45$, and $V(\mathrm{E}) \leftarrow 0.595$.
+
+After three episodes, $V = (0.45,\ 0.5,\ 0.5,\ 0.505,\ 0.595)$. For
+comparison, every-visit Monte Carlo with the same $\alpha$ would already have
+moved C, D and E after episode 1 (each towards the return $1$), because the
+whole episode's outcome is credited to every state on the path.
+\end{example}
+
+Episode 3 is the one to dwell on. Information about the $+1$ entered at E in
+episode 1 and has now leaked one step further back, to D, because D's target
+uses E's estimate. Each time the agent passes through, the news travels one
+more step upstream, like a ripple spreading back from the goal. Monte Carlo
+moves news faster (all the way back in a single episode) but, as we'll see,
+much more noisily.
+
+Figure~\ref{fig:ch04-rw} shows where the ripples lead. After 10 episodes the
+estimates have tilted in the right direction; after 100 they hug the true
+straight line, with some leftover wobble, because a constant step size never
+stops reacting to the latest episode.
+
+
+\begin{whybox}{Isn't learning a guess from a guess circular? What stops the errors feeding on themselves?}
+It would be circular if the target were \emph{only} a guess. But every TD
+target contains one piece of solid ground: a real reward from a real
+transition, drawn from the world's true dynamics. And at the end of every
+episode, the guess disappears entirely: the value of a terminal state is
+exactly $0$, so the last target of each episode is pure fact. Truth enters
+at the edges and spreads inwards, as in the example.
+
+The other worry is that a wrong estimate of $V(S_{t+1})$ could drag
+$V(S_t)$ the wrong way, which could then drag its own predecessors, and so
+on. It does, temporarily. But the next subsection shows that, averaged over
+the randomness of a step, each TD update shrinks the largest error in the
+table rather than spreading it, for the same reason that policy evaluation
+converged in Chapter~\ref{ch:03}.
+\end{whybox}
+
+\subsection{Why the guesses get better}
+
+Let's ask what a TD update does \emph{on average}.
+Fix the table $V$ and a state $s$. Averaging the update over the action, the
+reward and the next state,
+\begin{align*}
+&\E\big[\,V(s) + \alpha\,\delta_t \given S_t = s\,\big]\\
+ &\quad= (1-\alpha)\,V(s) + \alpha\,\E_\pi\big[\,R_{t+1} + \gamma V(S_{t+1}) \given S_t = s\,\big]\\
+ &\quad= (1-\alpha)\,V(s) + \alpha\,\Big[\, r_\pi(s) + \gamma \sum_{s'} p_\pi(s' \given s)\, V(s')\,\Big],
+\end{align*}
+where $r_\pi(s)$ and $p_\pi(s'\given s)$ are the policy's expected reward and
+transition probabilities from Chapter~\ref{ch:03}. The bracket is exactly
+one sweep of iterative policy evaluation applied to state $s$. So on average,
+a TD update is a dynamic programming update, only damped: it moves a fraction
+$\alpha$ of the way there. Now subtract the Bellman equation $v_\pi(s) =
+r_\pi(s) + \gamma\sum_{s'} p_\pi(s'\given s)\, v_\pi(s')$ and write $e = V -
+v_\pi$ for the error table. The expected new error in state $s$ is
+\begin{equation*}
+(1-\alpha)\, e(s) + \alpha\gamma \sum_{s'} p_\pi(s' \given s)\, e(s').
+\end{equation*}
+That's a weighted average of errors, with weights $1-\alpha$ and
+$\alpha\gamma$ summing to at most $1$. When $\gamma < 1$ it can't exceed
+$(1-\alpha+\alpha\gamma)$ times the largest error anywhere, a factor below
+$1$: the same contraction that made policy evaluation converge in
+Chapter~\ref{ch:03}. (With $\gamma = 1$, the zero-error terminal states play
+that role.) The errors don't feed on themselves; on average they shrink.
+
+What's left is the noise around this average, from sampling one transition
+instead of computing the expectation. A small step size averages it out, and
+if the step sizes shrink in the way Robbins and Monro prescribed
+(\seevol{2}{Chapter~7}), it averages out completely. Tabular TD(0) then
+converges to $v_\pi$ with probability 1, provided every state keeps being
+visited; proofs of increasing generality came from Sutton (1988), Dayan
+(1992), and Jaakkola, Jordan and Singh, and Tsitsiklis (both 1994).
+Constant step sizes don't satisfy the Robbins--Monro conditions; with them,
+the estimates converge in the sense that their \emph{average} approaches
+$v_\pi$ while they keep jittering around it, which is what we saw in
+Figure~\ref{fig:ch04-rw}.
+
+\subsection{How TD errors add up}
+
+There's a neat identity that connects the two kinds of error, and it's worth
+having in your pocket. Suppose the table $V$ is held fixed during an episode.
+Start from the Monte Carlo error at time $t$, and use $G_t = R_{t+1} + \gamma
+G_{t+1}$, adding and subtracting $\gamma V(S_{t+1})$:
+\begin{align*}
+G_t - V(S_t) &= R_{t+1} + \gamma G_{t+1} - V(S_t)\\
+             &= \underbrace{R_{t+1} + \gamma V(S_{t+1}) - V(S_t)}_{\delta_t}
+                \;+\; \gamma\,\big[\,G_{t+1} - V(S_{t+1})\,\big].
+\end{align*}
+The last bracket is the Monte Carlo error at time $t+1$, so the same step
+applies to it, and so on until the episode ends at time $T$, where $G_T = 0$
+and $V(S_T) = 0$:
+\begin{equation}\label{eq:ch04-sum-delta}
+G_t - V(S_t) = \delta_t + \gamma\,\delta_{t+1} + \gamma^2\,\delta_{t+2} + \cdots
+             + \gamma^{T-t-1}\,\delta_{T-1} = \sum_{k=t}^{T-1} \gamma^{k-t}\,\delta_k .
+\end{equation}
+\sidenote{If $V$ changes during the episode, as it does in TD(0), the
+identity holds only approximately; for small $\alpha$ the difference is
+small.}%
+The Monte Carlo error is the discounted sum of the TD errors along the way.
+A Monte Carlo update takes the whole sum in one gulp at the end of the
+episode; TD takes it one term at a time, as each term arrives, and charges
+each term only to the state that was current when it arose. In the football
+match, the 30-minute forecast's Monte Carlo error ($0 - 0.66$) is the sum of
+the TD errors of all the forecasts after it, and TD's insight is that most of
+that sum belongs to the forecast at 60 minutes.
+
+\begin{pitfall}
+\textbf{Bootstrapping from a state that has no future, or forgetting one that
+does.} At a true terminal state the target must be $R_{t+1}$ alone. Code
+that writes $R_{t+1} + \gamma V(S_{t+1})$ unconditionally will bootstrap
+from whatever happens to be stored for the terminal state; if that entry
+ever gets updated (by a bug, or because terminal states share a table row
+with live ones), values leak out of nowhere. The opposite mistake is just as
+common: when an episode is cut off by a time limit, the final state is
+\emph{not} terminal, and the target should still be $R_{t+1} + \gamma
+V(S_{t+1})$. This is the \texttt{terminated} versus \texttt{truncated}
+distinction from Chapter~\ref{ch:01}'s pitfall, and TD is where it bites:
+only the \texttt{terminated} flag should switch off the bootstrap.
+\end{pitfall}
+
+The idea of learning a prediction from a later prediction is older than its
+name. Arthur Samuel's checkers program, described in 1959
+(\seevol{4}{Chapter~1}), improved its evaluation of board positions by
+nudging the score of a position towards the score of positions reached a few
+moves later, and the trial-and-error learning models of Sutton and Barto in
+the early 1980s used the same kind of signal. Richard Sutton's 1988 paper,
+``Learning to Predict by the Methods of Temporal Differences'', gave the idea
+its name, its general form, and its first convergence results, and argued
+that it was a better way to learn predictions than waiting for the outcome.
+
+\begin{keyidea}
+TD learning replaces the expected next-step quantity in the Bellman equation
+with one sampled step: $V(S_t) \leftarrow V(S_t) + \alpha[R_{t+1} + \gamma
+V(S_{t+1}) - V(S_t)]$. It learns after every step, needs no model and no end
+of episode, and on average behaves like a damped dynamic programming update.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{TD or Monte Carlo?}\label{sec:ch04-compare}
+
+Both methods learn $v_\pi$ from experience. Which learns it faster? Let's run
+the race on the random walk. Figure~\ref{fig:ch04-rms} tracks the error of
+each method's estimates, averaged over 300 independent runs, as episodes
+accumulate, for three step sizes each. The pattern is typical: TD drops
+quickly and settles low; Monte Carlo descends more slowly and its error
+floor is higher. Shrinking Monte Carlo's step size lowers its floor, but
+makes the descent even slower. At every step size tried, TD is ahead by 100
+episodes.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch04_rw_rms.pdf}
+\caption{Learning curves on the random walk: root-mean-square error of $V$
+across the five states, averaged over 300 runs, for TD(0) (green) and
+constant-$\alpha$ every-visit Monte Carlo (coral) at three step sizes each.
+Both start from $V = 0.5$. Notice the trade-off within each family (a larger
+$\alpha$ learns faster but settles higher), and that every TD curve ends
+below every Monte Carlo curve.}
+\label{fig:ch04-rms}
+\end{figure}
+
+\subsection{Bias and variance of the two targets}
+
+Why does TD win here? Look at what each method is aiming at. The Monte Carlo
+target $G_t$ is \emph{unbiased}: its expectation is exactly $v_\pi(S_t)$.
+The TD target $R_{t+1} + \gamma V(S_{t+1})$ is \emph{biased} while $V$ is
+wrong: its expectation is $v_\pi(S_t)$ plus $\gamma$ times the average error
+of the states it leads to, as the whybox above showed. On bias alone,
+Monte Carlo wins.
+
+But a target's other property, its \emph{variance}, matters at least as much.
+An incremental estimate is a weighted average of the targets it has seen
+(Chapter~\ref{ch:02}), so it inherits their noise: a noisy target needs a
+small step size and many samples. And here the two targets are wildly
+different. Figure~\ref{fig:ch04-targets} shows both for the start state of
+the slippery gridworld, under the optimal policy of Chapter~\ref{ch:03}.
+The Monte Carlo target is spread over a range of 25 reward points:
+depending on how many slips happen, the agent reaches the goal in anything
+from 6 to 20-odd steps, and in about $4\%$ of episodes it slips into a pit.
+The TD target takes only three values, one for each place the first step
+can land, because everything after that first step has been replaced by a
+single number, the estimated value of where it landed. Both targets average
+to the same value, $v_\pi(\mathrm{S}) = -1.65$. But the standard deviation of
+the TD target is ten times smaller, so its variance is a hundred times
+smaller.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch04_targets.pdf}
+\caption{The two targets for $V(\mathrm{S})$ in the slippery bridge
+gridworld, under the optimal policy. (a) Monte Carlo returns from 20{,}000
+simulated episodes: a broad spread from the goal (right) and a thin tail
+from the pits (left). (b) The TD target $R_{t+1} + V(S_{t+1})$, computed
+exactly with the true values $v_\pi$: three possible landing cells after one
+step. Notice that both have the same mean (dashed), but the TD target's
+spread is a hundred times smaller in variance, because all the randomness
+after the first step has been summarised by one number.}
+\label{fig:ch04-targets}
+\end{figure}
+
+So there is a trade-off. Monte Carlo has no bias and high variance; TD has a
+bias that fades as the estimates improve, and much lower variance. When
+episodes are long and noisy, TD's low variance usually wins. When the
+estimates of neighbouring states are badly wrong for a long time (for
+example, early in learning on a very long chain), the bias costs TD
+something. There is no theorem that says TD is always faster, but on most
+problems people have tried, it is.
+
+\subsection{What each method converges to}
+
+There's a second, deeper difference, which shows up when data is limited.
+Suppose you have just a few episodes and you're allowed to go over them
+again and again until the estimates stop changing. (This is called
+\emph{batch} updating: sweep repeatedly through a fixed set of experience
+with a small step size.) Both methods converge, but to different answers.
+Here's an example, adapted from Sutton and Barto's textbook.
+
+\begin{example}{You are the predictor}{ch04-batch}
+An unknown Markov process with $\gamma = 1$ produced these eight episodes
+(each lists the states and the rewards received after leaving them):
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+episode & what happened \\
+\midrule
+1 & A, reward $0$, then B, reward $0$, end \\
+2--7 (six episodes) & B, reward $1$, end \\
+8 & B, reward $0$, end \\
+\bottomrule
+\end{tabular}
+\end{center}
+What are the best estimates of $V(\mathrm{A})$ and $V(\mathrm{B})$?
+
+$V(\mathrm{B})$ is uncontroversial: B was visited eight times, and six of
+them were followed by a total reward of $1$. Both methods say $V(\mathrm{B})
+= 6/8 = 0.75$.
+
+$V(\mathrm{A})$ is where they part ways. \textbf{Batch Monte Carlo} averages
+the returns that followed visits to A. There was one visit, in episode 1,
+and the return was $0 + 0 = 0$. So $V(\mathrm{A}) = 0$.
+
+\textbf{Batch TD} looks at the one transition out of A: reward $0$, then B.
+Its updates stop changing only when the average TD error from A is zero,
+that is, when $V(\mathrm{A}) = 0 + V(\mathrm{B}) = 0.75$.
+(Exercise~\ref{ex:ch04-batchproof} shows in general what batch TD converges
+to.)
+\end{example}
+
+Which answer is better? Monte Carlo's $0$ is the right answer \emph{for the
+data}: it has the smallest squared error on the returns actually observed.
+But think about what the data suggests about the process. Every time we've
+been in A, we went straight to B with no reward. And from B, we've seen what
+happens eight times. If the process is Markov, what happens after B doesn't
+depend on whether we came from A, so A is worth whatever B is worth: $0.75$.
+Monte Carlo's answer rests on a single episode in which B happened to pay
+$0$; TD's answer uses all eight observations of B to value A.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+    st/.style={circle, draw=accent!80!black, fill=accent!8, thick, minimum size=9mm,
+               inner sep=0pt, font=\sffamily},
+    tm/.style={rectangle, rounded corners=2pt, draw=black!50, fill=black!8,
+               minimum width=11mm, minimum height=6mm, font=\footnotesize\sffamily},
+    ar/.style={-{Stealth[length=2mm]}, thick, black!60},
+    pl/.style={font=\scriptsize, fill=white, inner sep=1.5pt, align=center}]
+  \node[st] (A) at (0,0) {A};
+  \node[st] (B) at (3.2,0) {B};
+  \node[tm] (T1) at (6.8,1.0) {end};
+  \node[tm] (T0) at (6.8,-1.0) {end};
+  \draw[ar] (A) -- node[pl, above=2pt] {1 of 1 times\\reward $0$} (B);
+  \draw[ar] (B) -- (T1);
+  \draw[ar] (B) -- (T0);
+  \node[pl, anchor=south east] at (5.6,0.72) {6 of 8 times\\reward $1$};
+  \node[pl, anchor=north east] at (5.6,-0.72) {2 of 8 times\\reward $0$};
+  \node[font=\footnotesize, text=lmcoral!85!black, align=center] at (0,-1.25)
+       {MC: $V(\mathrm{A}) = 0$\\[-1pt]{\scriptsize (its one return)}};
+  \node[font=\footnotesize, text=accent!80!black, align=center] at (0,1.3)
+       {TD: $V(\mathrm{A}) = 0.75$\\[-1pt]{\scriptsize (via this model)}};
+  \node[font=\footnotesize, text=black!70] at (3.2,-1.25) {$V(\mathrm{B}) = 0.75$};
+\end{tikzpicture}
+\caption{The Markov process that best explains the eight episodes of
+Example~\ref{ex:ch04-batch}, with transition frequencies estimated by
+counting. Batch TD gives exactly the values of this estimated process;
+batch Monte Carlo ignores it and averages the returns that followed each
+state. Notice that only TD lets the seven episodes that start in B inform the
+value of A.}
+\label{fig:ch04-batch}
+\end{figure}
+
+In ordinary online learning neither method reaches its batch answer exactly,
+but each drifts in the same direction, and that is a good part of why TD
+tends to learn faster on Markov problems: it squeezes more out of every
+transition by sharing information between states.
+
+\begin{intuition}
+Batch TD behaves as if it had quietly built a model. Count the transitions in
+the data to estimate $\hat p(s' \given s)$ and the average reward $\hat r(s)$
+out of each state (Figure~\ref{fig:ch04-batch}); solve the Bellman equations
+of that estimated process exactly. The answer is the batch TD answer. This
+is called the \emph{certainty-equivalence} estimate: plan as if the
+maximum-likelihood model were certainly correct. TD gets there without ever
+storing the model, just by insisting that each state's value agree with its
+successors'. Monte Carlo, by contrast, never uses the Markov structure at
+all, which makes it more robust when the state isn't really Markov, and
+slower when it is.
+\end{intuition}
+
+\subsection{The space in between}
+
+Between one step and the whole episode lies a family of targets. The
+\emph{$n$-step return} uses $n$ real rewards and then bootstraps:
+\begin{equation}\label{eq:ch04-nstep}
+G_{t:t+n} = R_{t+1} + \gamma R_{t+2} + \cdots + \gamma^{n-1} R_{t+n}
+            + \gamma^n\, V(S_{t+n}),
+\end{equation}
+truncated at the end of the episode if that comes first. With $n = 1$ this
+is the TD target; with $n$ at least the remaining length of the episode it
+is the Monte Carlo return. Intermediate $n$ trade a little more variance for a
+little less bias, and on many problems some $n$ between the extremes beats
+both. A further refinement, TD($\lambda$), averages all the $n$-step returns
+with geometrically decaying weights $(1-\lambda)\lambda^{n-1}$, and can be
+implemented efficiently with a per-state memory called an \emph{eligibility
+trace}. We won't develop these here, but you'll meet multi-step returns
+again: they're one of the ingredients of Rainbow in Chapter~\ref{ch:05}, and
+the actor--critic methods of Chapter~\ref{ch:06} commonly use them to judge
+how good an action was.
+
+\begin{keyidea}
+Monte Carlo targets are unbiased but noisy; TD targets are biased (until the
+estimates are right) but have far lower variance, and they exploit the
+Markov property to share information between states. On most problems this
+makes TD the faster learner.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{From prediction to control: SARSA}\label{sec:ch04-sarsa}
+
+So far the agent has only watched a fixed policy and learned to predict.
+Now we want it to improve. Chapter~\ref{ch:03}'s recipe for that was
+generalised policy iteration: alternate between evaluating the current policy
+and making it greedy with respect to the evaluation. We now have a
+model-free way to evaluate. Can we just plug it in?
+
+Not quite, and the reason is a point Chapter~\ref{ch:03} made about $v$
+versus $q$. To act greedily with respect to state values, the agent must
+look one step ahead, $\argmax_a [\,r(s,a) + \gamma\sum_{s'} p(s'\given s,a)\,
+V(s')\,]$, and that look-ahead needs the model we no longer have. Action
+values remove the problem: the greedy action is simply $\argmax_a Q(s,a)$,
+with no model in sight. So for control, we learn $Q$, a table with one entry
+per state--action pair.
+
+There's a second snag: a purely greedy agent never tries the actions it
+currently thinks are worse, so it never finds out if it's wrong. That's
+exactly the exploration problem of Chapter~\ref{ch:02}, and we'll use the
+simplest fix from there, $\varepsilon$-greedy: with probability $1 -
+\varepsilon$ take the action with the highest $Q(s, a)$ (breaking ties at
+random), and with probability $\varepsilon$ take an action chosen uniformly
+at random.
+
+Learning $Q$ by TD works exactly like learning $V$, with state--action pairs
+in place of states. The Bellman expectation equation for action values from
+Chapter~\ref{ch:03}, in expectation form, is
+\begin{equation}\label{eq:ch04-bellman-q}
+q_\pi(s, a) = \E_\pi\big[\,R_{t+1} + \gamma\, q_\pi(S_{t+1}, A_{t+1})
+              \given S_t = s,\, A_t = a\,\big].
+\end{equation}
+Sample it with one real step, \emph{including the next action the agent
+actually takes}, and bootstrap from the current table.
+
+\begin{definition}{SARSA}{ch04-sarsa}
+Choose actions with a policy derived from $Q$ (for example $\varepsilon$-greedy).
+After each step from $(S_t, A_t)$, having observed $R_{t+1}$ and
+$S_{t+1}$ and chosen the next action $A_{t+1}$, update
+\begin{equation}\label{eq:ch04-sarsa}
+\begin{split}
+Q(S_t, A_t) \leftarrow{}& Q(S_t, A_t)\\
+&+ \alpha\,\big[\,R_{t+1} + \gamma\, Q(S_{t+1}, A_{t+1}) - Q(S_t, A_t)\,\big].
+\end{split}
+\end{equation}
+\end{definition}
+
+The update uses the quintuple $(S_t, A_t, R_{t+1}, S_{t+1}, A_{t+1})$, which
+gives the algorithm its name. (As always, if $S_{t+1}$ is terminal its action
+values count as $0$.) As a complete procedure for an episodic task:
+\begin{enumerate}
+  \item Initialise $Q(s, a)$ arbitrarily (zeros are common), with $Q = 0$
+  for terminal states.
+  \item At the start of each episode, observe $S$ and choose $A$
+  $\varepsilon$-greedily from $Q(S, \cdot)$.
+  \item Repeat until $S$ is terminal: take action $A$, observe $R$ and $S'$;
+  choose $A'$ $\varepsilon$-greedily from $Q(S', \cdot)$; update $Q(S, A)$
+  towards $R + \gamma Q(S', A')$; set $S \leftarrow S'$, $A \leftarrow A'$.
+\end{enumerate}
+Notice the order in step 3: the next action is chosen \emph{before} the
+update, because the update needs it, and then it's the action actually
+taken on the next step.
+
+Where's the policy improvement? It's hidden in step 3. Every update changes
+$Q$, and the $\varepsilon$-greedy policy is defined by $Q$, so every update
+can change the policy immediately. This is generalised policy iteration
+taken to its extreme: each evaluation step is a single sampled transition,
+and the improvement step happens implicitly at every decision. The
+evaluation--improvement zig-zag of Chapter~\ref{ch:03} is still there, just
+with very small zigs.
+
+What does SARSA converge to? Its updates evaluate the policy that generated
+the data, $\varepsilon$-greedy and all. If $\varepsilon$ stays fixed, SARSA
+learns the action values of the best \emph{$\varepsilon$-greedy} policy,
+whose values include the cost of the random actions it will keep taking. If
+exploration is decayed slowly towards zero (while still trying every action
+in every state infinitely often), SARSA converges to $q_*$ and an optimal
+policy; this was proved by Singh, Jaakkola, Littman and Szepesv\'ari in 2000.
+Because it learns about the policy it's actually following, SARSA is called
+an \emph{on-policy} method. The algorithm was introduced by Gavin Rummery and
+Mahesan Niranjan in 1994 under the name ``modified connectionist
+Q-learning''; the snappier name came later, from Sutton.
+
+
+% ------------------------------------------------------------
+\section{Q-learning: aiming straight for the optimum}\label{sec:ch04-q}
+
+SARSA samples the Bellman \emph{expectation} equation, so it evaluates
+whatever policy it's following, and gets to the optimum only by gradually
+improving that policy. Chapter~\ref{ch:03} had a more direct route: value
+iteration, which iterates the Bellman \emph{optimality} equation and never
+mentions a policy at all. Its action-value form is
+\begin{equation}\label{eq:ch04-boe-q}
+q_*(s, a) = \E\big[\,R_{t+1} + \gamma \max_{a'} q_*(S_{t+1}, a')
+            \given S_t = s,\, A_t = a\,\big].
+\end{equation}
+Look at what the expectation is over: only the world's response, the reward
+and next state that follow taking $a$ in $s$. Nothing in it depends on how
+the agent will actually behave afterwards; the $\max$ stands in for ``and
+then act optimally''. Sample that expectation with one real step and
+bootstrap from the current table, and you get the most famous algorithm in
+reinforcement learning.
+
+\begin{definition}{Q-learning}{ch04-qlearning}
+Choose actions with any policy that keeps trying every action in every state
+(for example $\varepsilon$-greedy with respect to $Q$). After each step from
+$(S_t, A_t)$ with reward $R_{t+1}$ and next state $S_{t+1}$, update
+\begin{equation}\label{eq:ch04-qlearning}
+\begin{split}
+Q(S_t, A_t) \leftarrow{}& Q(S_t, A_t)\\
+&+ \alpha\,\big[\,R_{t+1} + \gamma \max_{a'} Q(S_{t+1}, a') - Q(S_t, A_t)\,\big].
+\end{split}
+\end{equation}
+If $S_{t+1}$ is terminal, $\max_{a'} Q(S_{t+1}, a') = 0$.
+\end{definition}
+
+The only difference from SARSA is one term in the target: SARSA uses the
+value of the next action the agent \emph{will} take, $Q(S_{t+1},
+A_{t+1})$; Q-learning uses the value of the \emph{best} next action,
+$\max_{a'} Q(S_{t+1}, a')$, whether or not the agent takes it. A third option
+sits between them: \emph{Expected SARSA} uses the average over the policy's
+next action, $\sum_{a'} \pi(a' \given S_{t+1})\, Q(S_{t+1}, a')$, which
+removes the randomness of sampling $A_{t+1}$. Figure~\ref{fig:ch04-qbackups}
+puts the three side by side.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+    st/.style={circle, draw=accent!80!black, fill=white, thick, minimum size=4.2mm, inner sep=0pt},
+    ac/.style={circle, fill=accent!80!black, minimum size=2.3mm, inner sep=0pt},
+    acv/.style={circle, fill=lmgold!90!black, minimum size=2.6mm, inner sep=0pt},
+    fac/.style={circle, fill=black!18, minimum size=2.3mm, inner sep=0pt},
+    fst/.style={circle, draw=black!22, fill=white, thick, minimum size=4.2mm, inner sep=0pt},
+    ed/.style={black!60, thick},
+    fed/.style={black!18, thick},
+    lb/.style={font=\scriptsize, text=black!70},
+    mx/.style={lmcoral, thick},
+    ttl/.style={font=\footnotesize, text=accent!60!black, align=center}]
+  \foreach \k/\name/\xs in {0/sarsa/0, 1/esarsa/3.9, 2/ql/7.8} {
+    \begin{scope}[xshift=\xs cm]
+      \node[ac] (r\k) at (0,0) {};
+      \node[fst] (f\k) at (-0.5,-0.9) {}; \node[st] (s\k) at (0.5,-0.9) {};
+      \draw[fed] (r\k) -- (f\k); \draw[ed] (r\k) -- node[lb, right, pos=0.62] {$R$} (s\k);
+      \node[lb, right=2pt of r\k] {$S, A$};
+      \node[lb, right=1pt of s\k] {$S'$};
+    \end{scope}
+  }
+  % SARSA: one sampled next action
+  \node[fac] (x1) at (0.05,-1.8) {}; \node[acv] (x2) at (0.95,-1.8) {};
+  \draw[fed] (s0) -- (x1); \draw[ed] (s0) -- (x2);
+  \node[lb, right=1pt of x2] {$A'$ (sampled)};
+  \node[ttl] at (0.3,-2.55) {(a) SARSA\\[-1pt]{\scriptsize $Q(S', A')$}};
+  % Expected SARSA: all next actions, weighted
+  \node[acv] (y1) at (3.9+0.05,-1.8) {}; \node[acv] (y2) at (3.9+0.95,-1.8) {};
+  \draw[ed] (s1) -- (y1); \draw[ed] (s1) -- (y2);
+  \node[lb] at (3.9+1.25,-1.38) {$\pi$};
+  \node[ttl] at (3.9+0.3,-2.55) {(b) Expected SARSA\\[-1pt]{\scriptsize $\sum_{a'}\pi(a'\given S')\,Q(S', a')$}};
+  % Q-learning: max over next actions
+  \node[acv] (z1) at (7.8+0.05,-1.8) {}; \node[acv] (z2) at (7.8+0.95,-1.8) {};
+  \draw[ed] (s2) -- (z1); \draw[ed] (s2) -- (z2);
+  \draw[mx] ($(s2)!0.55!(z1)$) arc[start angle=236, end angle=304, radius=0.5];
+  \node[lb, text=lmcoral!90!black] at (7.8+0.5,-1.95) {max};
+  \node[ttl] at (7.8+0.3,-2.55) {(c) Q-learning\\[-1pt]{\scriptsize $\max_{a'} Q(S', a')$}};
+\end{tikzpicture}
+\caption{Backup diagrams for the three TD control methods. All three sample
+one real step from $(S, A)$ to $S'$ (the faint branch is a next state the
+world could have produced but didn't); they differ only in how they value
+$S'$, using the gold action values. Notice that SARSA's target depends on the
+agent's next random choice, Expected SARSA averages it away, and Q-learning
+ignores the agent's behaviour altogether and assumes the best.}
+\label{fig:ch04-qbackups}
+\end{figure}
+
+\begin{whybox}{Q-learning learns about the greedy policy while behaving $\varepsilon$-greedily. How can it learn about a policy it isn't following?}
+Because its target doesn't depend on the policy it's following. Go back to
+Equation~\eqref{eq:ch04-boe-q}. Given that we took action $a$ in state $s$,
+the expectation is over $R_{t+1}$ and $S_{t+1}$ only, and those come from the
+environment, with distribution $p(s', r \given s, a)$, no matter why the agent
+chose $a$. A transition $(s, a, r, s')$ is a fair sample of what the world
+does after $a$ in $s$ whether $a$ was chosen greedily, at random, or by a
+human operator. And the rest of the target, $\max_{a'} Q(s', a')$, is
+computed from the table, not sampled from behaviour.
+
+So the behaviour policy affects only \emph{which} state--action pairs get
+updated, and how often. It doesn't bias the updates themselves. Compare
+SARSA: its target uses $A_{t+1}$, which \emph{is} drawn from the behaviour
+policy, so what SARSA learns depends on how the agent behaves. Learning about
+one policy (the \emph{target policy}, here greedy) from data generated by
+another (the \emph{behaviour policy}, here $\varepsilon$-greedy) is called
+\emph{off-policy} learning, and Q-learning is the classic example. Monte
+Carlo methods, whose targets are whole returns produced by the behaviour
+policy, can only learn off-policy by reweighting returns with importance
+sampling (\seevol{3}{Chapter~8}); one-step Q-learning needs no correction at
+all. This freedom is what lets DQN (Chapter~\ref{ch:05}) learn from a
+replay buffer full of transitions generated by its own past, worse,
+policies.
+\end{whybox}
+
+Let's watch the difference on real numbers.
+
+\begin{example}{SARSA and Q-learning by hand on the thermostat}{ch04-thermo}
+Recall the thermostat of Chapter~\ref{ch:01}: states \textsf{cold},
+\textsf{comfy}, \textsf{hot}; actions \textsf{on}, \textsf{off}; rewards
+$-1.5$/$-1$ (cold, on/off), $0.5$/$1$ (comfy), $-1.5$/$-1$ (hot); $\gamma =
+0.9$. The agent doesn't know the transition probabilities. Start with $Q =
+0$ everywhere and use $\alpha = 0.5$. Suppose the agent experiences this
+stretch, where the last column is the action it chose next:
+\begin{center}
+\small
+\begin{tabular}{@{}lllll@{}}
+\toprule
+step & $(S, A)$ & $R$ & $S'$ & next action $A'$\\
+\midrule
+1 & (\textsf{cold}, \textsf{on})   & $-1.5$ & \textsf{comfy} & \textsf{off} \\
+2 & (\textsf{comfy}, \textsf{off}) & $1$    & \textsf{comfy} & \textsf{on} (a random, exploratory choice) \\
+3 & (\textsf{comfy}, \textsf{on})  & $0.5$  & \textsf{hot}   & \textsf{off} \\
+4 & (\textsf{hot}, \textsf{off})   & $-1$   & \textsf{comfy} & \textsf{on} (exploratory again) \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Step 1.} Every entry of $Q(\textsf{comfy}, \cdot)$ is $0$, so both
+methods have target $-1.5 + 0.9 \times 0 = -1.5$, and $Q(\textsf{cold},
+\textsf{on}) \leftarrow 0 + 0.5(-1.5 - 0) = -0.75$.
+
+\textbf{Step 2.} Again all next values are $0$: target $1$, so
+$Q(\textsf{comfy}, \textsf{off}) \leftarrow 0.5$ for both.
+
+\textbf{Step 3.} $Q(\textsf{hot}, \cdot) = 0$: target $0.5$, so
+$Q(\textsf{comfy}, \textsf{on}) \leftarrow 0.25$ for both.
+
+\textbf{Step 4.} Now they differ. The next state is \textsf{comfy}, where
+$Q(\textsf{comfy}, \textsf{on}) = 0.25$ and $Q(\textsf{comfy},
+\textsf{off}) = 0.5$. Q-learning uses the best: target $-1 + 0.9 \times 0.5 =
+-0.55$, so $Q(\textsf{hot}, \textsf{off}) \leftarrow 0.5 \times (-0.55) =
+-0.275$. SARSA uses the action actually chosen next, the exploratory
+\textsf{on}: target $-1 + 0.9 \times 0.25 = -0.775$, so $Q(\textsf{hot},
+\textsf{off}) \leftarrow -0.3875$.
+
+SARSA's value for switching off a hot room is lower because it accounts for
+the possibility that, once comfy, the agent will do something silly; it is
+valuing the policy it really follows. Q-learning values the same move as if
+the agent will behave perfectly from then on.
+\end{example}
+
+Does Q-learning really get to $q_*$? Yes, under conditions that are
+remarkably mild.
+
+\begin{theorem}{Convergence of Q-learning (Watkins and Dayan, 1992)}{ch04-qconv}
+In a finite MDP with bounded rewards and $\gamma < 1$, suppose every
+state--action pair is updated infinitely often, and the step sizes
+$\alpha_n(s,a)$ used for the $n$-th update of $(s,a)$ satisfy the
+Robbins--Monro conditions
+\begin{equation*}
+\sum_{n=1}^\infty \alpha_n(s,a) = \infty,
+\qquad
+\sum_{n=1}^\infty \alpha_n(s,a)^2 < \infty .
+\end{equation*}
+Then the table $Q$ converges to $q_*$ with probability 1.
+\end{theorem}
+
+The proof uses the theory of stochastic approximation and goes beyond this
+book (Jaakkola, Jordan and Singh, and independently Tsitsiklis, gave
+streamlined versions in 1994), but its shape is the one in the whybox of
+Section~\ref{sec:ch04-td}: on average each update is a damped step of value
+iteration, which is a contraction; the Robbins--Monro conditions are exactly
+what's needed for the sampling noise to average away while the steps remain
+long enough to get anywhere. Notice what the theorem does \emph{not} require:
+anything about the behaviour policy beyond trying everything. That's the
+off-policy property again, in theorem form.
+
+Here is Q-learning on the thermostat, in full. The world is hidden inside
+the function \texttt{world}; the agent sees only the states and rewards it
+returns. The step size $\alpha = 1/N(s,a)^{0.7}$, where $N(s,a)$ counts
+updates of that pair, satisfies the Robbins--Monro conditions:
+$\sum_n n^{-0.7}$ diverges and $\sum_n n^{-1.4}$ converges (the $p$-series
+test).
+\sidenote{Plain $1/N$ also satisfies the conditions, but with bootstrapping
+it learns very slowly: early targets built from wrong estimates are never
+fully forgotten. A constant $\alpha$ never stops jittering.}%
+
+\noindent\begin{minipage}{\linewidth}
+\phantomsection\label{lst:ch04-q}%
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+
+# The world: Chapter 1's thermostat. The agent never
+# looks inside; it only calls world(s, a).
+# States 0 cold, 1 comfy, 2 hot; actions 0 on, 1 off.
+P = np.array([[[.2, .8, 0], [1, 0, 0]],   # P[s, a, s']
+              [[0, .4, .6], [.5, .5, 0]],
+              [[0, 0, 1],   [0, .7, .3]]])
+r = np.array([[-1.5, -1], [.5, 1], [-1.5, -1]])
+def world(s, a):                  # one step of experience
+    return rng.choice(3, p=P[s, a]), r[s, a]
+
+# The agent: Q-learning on one long stream of experience.
+gamma, eps = 0.9, 0.1
+Q = np.zeros((3, 2))              # Q[s, a]
+N = np.zeros((3, 2))              # update counts
+s = 0                             # start cold
+for t in range(200_000):
+    if rng.random() < eps: a = rng.integers(2)
+    else:                  a = Q[s].argmax()
+    s2, R = world(s, a)
+    N[s, a] += 1
+    alpha = 1 / N[s, a] ** 0.7    # decays, not too fast
+    Q[s, a] += alpha * (R + gamma * Q[s2].max() - Q[s, a])
+    s = s2
+print(Q.round(2), Q.argmax(axis=1))
+\end{lstlisting}
+\end{minipage}
+
+It prints
+\begin{equation*}
+Q \approx \begin{pmatrix} -0.83 & -1.76\\ \phantom{-}0.72 & \phantom{-}1.16\\ -1.85 & -0.37 \end{pmatrix},
+\qquad
+q_* = \begin{pmatrix} -0.83 & -1.74\\ \phantom{-}0.70 & \phantom{-}1.14\\ -1.85 & -0.38 \end{pmatrix},
+\end{equation*}
+(rows \textsf{cold}, \textsf{comfy}, \textsf{hot}; columns \textsf{on},
+\textsf{off}), where $q_*$ on the right is computed from the model by value
+iteration as in Chapter~\ref{ch:03}. The greedy policy is \texttt{[0 1 1]}:
+heat only when cold, the optimal policy Chapter~\ref{ch:03} found by
+planning. The agent got there from 200{,}000 ten-minute steps of experience
+(about four years of thermostat time, or two seconds of laptop time) without
+ever being told a single transition probability. Notice also that this task
+never ends: there are no episodes here at all, which Monte Carlo couldn't
+have handled without cutting the stream into pieces.
+
+\begin{history}{Chris Watkins and Q-learning (1989)}
+Q-learning was introduced by Christopher Watkins in his 1989 Cambridge PhD
+thesis, \emph{Learning from Delayed Rewards}. Watkins came to the problem
+from animal learning: how could a creature learn to act well when the
+consequences of its actions arrive late? His thesis framed that question in
+the language of Markov decision processes and dynamic programming, and did
+much to show that the trial-and-error learning studied by psychologists and
+the optimal control of the operations researchers were two views of one
+problem, an idea that runs through this whole volume.
+
+The algorithm itself was strikingly simple, and the thesis sketched why it
+should work. A full proof of convergence followed in a short 1992 paper by
+Watkins and Peter Dayan, titled simply ``Q-learning''. Simplicity and
+off-policy freedom made Q-learning the default control algorithm for two
+decades, and when DeepMind combined it with a deep neural network to play
+Atari games in 2013 (Chapter~\ref{ch:05}), they called the result a Deep
+Q-Network.
+\end{history}
+
+\subsection{Q-learning in the slippery gridworld}
+
+Now for a harder test: the slippery bridge gridworld of
+Chapters~\ref{ch:01} and~\ref{ch:03}, with its $32$ cells, four actions and
+$20\%$ chance of slipping sideways. Chapter~\ref{ch:03} solved it by value
+iteration, using the slip probabilities. Can Q-learning find the same answer
+without them? We run it with $\alpha = 0.1$, $\varepsilon = 0.1$, $\gamma = 1$
+and a table of zeros. Figure~\ref{fig:ch04-qgrid} shows the greedy policy and
+the values $\max_a Q(s,a)$ at four moments of one run.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch04_qgrid.pdf}
+\caption{Q-learning in the slippery bridge gridworld (one run; $\alpha =
+0.1$, $\varepsilon = 0.1$). Arrows show the greedy action $\argmax_a Q(s,a)$
+and shading shows $\max_a Q(s,a)$ (green high, coral low); panel (d) is the
+optimal policy and values computed with the model in Chapter~\ref{ch:03}.
+Notice that the cells along the routes the agent actually uses are right
+first, while the rarely visited top-left corner is still muddled after
+10{,}000 episodes, and that at S the agent prefers the bridge, which is one
+side of Chapter~\ref{ch:03}'s near tie.}
+\label{fig:ch04-qgrid}
+\end{figure}
+
+After 100 episodes, the values near the goal have taken shape but the policy
+elsewhere is a mess. By 1{,}000 episodes the main routes are in place. By
+10{,}000 the policy agrees with the optimal one in most cells, and the
+disagreements are instructive. Some are in cells the agent rarely visits,
+like the top-left corner: Q-learning can only learn where it goes, and the
+estimates there are still built from a handful of updates. The most
+interesting one is at S itself. Chapter~\ref{ch:03} found that the two
+first moves are separated by a hundredth of a point, $q_*(\mathrm{S},
+\text{up}) = -1.650$ versus $q_*(\mathrm{S}, \text{right}) = -1.660$. Sampled
+experience, with a constant step size, can't resolve a difference that small,
+and in this run the agent prefers the bridge. It loses almost nothing by it:
+the exact value of its greedy policy after 10{,}000 episodes is $-1.667$,
+against the optimum of $-1.650$.
+
+Figure~\ref{fig:ch04-qcurve} tracks that across 20 runs. The green curve is
+the value of the greedy policy at each checkpoint, computed exactly from the
+model (which the agent never sees; we use it only to grade the agent). The
+coral curve is the return the agent actually earned while learning. Two things
+stand out. The first is a long flat start followed by a sudden climb. Until
+news of the $+10$ has rippled back from the goal, every action the agent has
+tried has only ever cost $-1$ a step, so it looks worse than the untried
+actions still sitting at $0$. The agent therefore wanders, sweeping through
+untried actions (a version of the optimistic-initial-values effect of
+Chapter~\ref{ch:02}), and the climb comes when the goal's value finally
+reaches the start. The second is the persistent gap
+between the curves: the agent \emph{knows} a near-optimal policy long before
+it \emph{behaves} optimally, because $10\%$ of its actions are still random.
+That gap will be the whole story of the next section.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch04_qcurve.pdf}
+\caption{How fast Q-learning learns the gridworld (20 runs; $\alpha = 0.1$,
+$\varepsilon = 0.1$). Green: the exact expected return from S of the greedy
+policy $\argmax_a Q$, with episodes cut off at 100 steps so that early
+policies that wander in circles get a finite (very bad) score; the band is
+the middle half of the runs. Coral: the return actually earned per episode,
+which includes the cost of exploring. Notice the log scale: most of the
+progress happens between 100 and 300 episodes, and the greedy policy is
+within a few hundredths of optimal by 10{,}000.}
+\label{fig:ch04-qcurve}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{Walking the cliff: on-policy versus off-policy}\label{sec:ch04-cliff}
+
+SARSA and Q-learning differ by one term. Does it matter? Here's the problem
+that made the difference famous, from Sutton and Barto's textbook: a
+$4 \times 12$ grid with the start S in the bottom-left corner and the goal G
+in the bottom-right (Figure~\ref{fig:ch04-cliff}). Every step costs $-1$.
+The cells between S and G along the bottom row are a cliff: stepping into
+one costs $-100$ and sends the agent back to S. Moves are deterministic, no
+slipping. The shortest route runs along the edge of the cliff, 13 steps, for
+a return of $-13$.
+
+We let both algorithms learn with the same settings: $\varepsilon = 0.1$,
+$\alpha = 0.5$, $\gamma = 1$, 500 episodes, 50 runs. Figure~\ref{fig:ch04-cliff}
+shows the greedy route each one ends up with, and
+Figure~\ref{fig:ch04-cliffcurves} the reward per episode during learning.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch04_cliff_paths.pdf}
+\caption{Cliff walking. Each step costs $-1$; stepping into the cliff costs
+$-100$ and returns the agent to S. Lines show the greedy route learned after
+500 episodes with $\varepsilon = 0.1$ (the most common route over 50 runs;
+Q-learning and Expected SARSA found theirs in every run, SARSA in most).
+Notice that Q-learning hugs the edge, the optimal route, while SARSA keeps
+two rows of safety margin and Expected SARSA one.}
+\label{fig:ch04-cliff}
+\end{figure}
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch04_cliff_curves.pdf}
+\caption{Reward per episode while learning on the cliff, averaged over 50
+runs and smoothed over 10 episodes ($\varepsilon = 0.1$, $\alpha = 0.5$).
+Notice the paradox: Q-learning, which has learned the best route, earns the
+least, about $-50$ per episode, while SARSA earns about $-27$ and Expected
+SARSA about $-20$.}
+\label{fig:ch04-cliffcurves}
+\end{figure}
+
+Q-learning learns the optimal route, right along the edge. SARSA learns a
+detour through the top row, 17 steps. Yet while learning, SARSA earns far
+more per episode than Q-learning: about $-27$ against about $-50$, averaged
+over the last 100 episodes. Which algorithm is right?
+
+Both, about different questions. Q-learning learns $q_*$, the values of the
+greedy policy, and the greedy policy walks the edge. But Q-learning doesn't
+\emph{behave} greedily; it behaves $\varepsilon$-greedily, and an
+$\varepsilon$-greedy walk along the edge is a disaster waiting to happen. On
+each of the 11 steps where a random move could go off the cliff (the start,
+and the ten edge cells above the cliff), there's a $\varepsilon/4 = 2.5\%$
+chance of picking the fatal direction, so roughly one crossing in four ends
+with a $-100$ and a return to the start. SARSA learns the values of the
+policy it actually runs, $\varepsilon$-greedy, and in \emph{those} values the
+cells next to the cliff are bad places to be, because the agent knows it
+sometimes stumbles. So it learns to keep its distance, and its detour is the
+best route \emph{for an agent that stumbles $10\%$ of the time}. Expected
+SARSA does even better on this measure: its target averages over the
+stumbles instead of sampling them, so its estimates are less noisy, and it
+settles one row from the edge.
+
+\begin{whybox}{If $\varepsilon$ were decreased towards zero, which algorithm would win?}
+Neither, eventually: they would agree. As $\varepsilon \to 0$ the
+$\varepsilon$-greedy policy becomes the greedy policy, so the policy SARSA
+evaluates becomes the policy Q-learning evaluates. The danger of the edge
+fades with the stumbles, SARSA's values near the cliff rise towards $q_*$,
+and its route moves down to the edge. That's the convergence result for
+SARSA we quoted in Section~\ref{sec:ch04-sarsa}: with exploration decayed
+slowly enough (but every action still tried infinitely often), it finds the
+optimal policy too.
+
+The real difference is in what each algorithm assumes about the future while
+it's learning. Q-learning assumes the agent will act optimally from the next
+step on; SARSA assumes it will keep acting as it does now. If the exploration
+is a temporary training device, and the agent will be deployed greedily
+later, Q-learning's assumption is the right one. If the agent has to live
+with its own behaviour, mistakes included, while it learns (a robot that can
+damage itself, a trading system running on real money), SARSA's caution is
+worth having.
+\end{whybox}
+
+This distinction, between learning about the policy you follow and learning
+about another, runs through the rest of the volume and beyond. Off-policy
+learning is what makes experience reusable: DQN (Chapter~\ref{ch:05}) learns
+from old transitions stored in a replay buffer, generated by policies it has
+long since abandoned, and offline RL (Chapter~\ref{ch:08}) learns from logs
+collected by someone else entirely. On-policy learning is simpler and often
+more stable: the policy-gradient methods of Chapter~\ref{ch:06}, including
+the PPO algorithm used to fine-tune language models in Volume~11, are
+on-policy at heart.
+
+One more thing to notice before we leave the cliff. Q-learning's target takes
+a $\max$ over estimates that are themselves noisy, and the maximum of noisy
+numbers tends to be larger than the maximum of their averages. So Q-learning
+systematically overestimates, especially early in learning and in states with
+many similar actions. In a table, with enough data, the bias washes out. With
+neural networks it can do real damage, and fixing it with two sets of
+estimates, \emph{double Q-learning}, is one of the improvements of
+Chapter~\ref{ch:05} (Exercise~\ref{ex:ch04-maxbias} works out how big the
+bias is).
+
+\begin{keyidea}
+SARSA (on-policy) learns the values of the policy it follows, exploration
+included; Q-learning (off-policy) learns the values of the greedy policy,
+whatever it does. On the cliff, Q-learning learns the better route and earns
+less while learning; SARSA learns a safer route that is optimal for an agent
+that keeps exploring.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{TD in the wild}\label{sec:ch04-wild}
+
+Tables of numbers on gridworlds may feel a long way from real achievements,
+so let's end with two places where temporal-difference learning made history:
+one in a game, and one inside the brain.
+
+\begin{history}{Gerald Tesauro and TD-Gammon (1992)}
+At IBM's Thomas J.~Watson Research Center, Gerald Tesauro had already built a
+strong backgammon program, Neurogammon, by training a neural network to
+imitate moves chosen by human experts; it won the backgammon event at the
+1989 Computer Olympiad. Then he tried something bolder. TD-Gammon's network
+took the board position as input and output an estimate of the probability
+of winning, a value function. It started from random weights, played games
+against itself, and after every move nudged its evaluation of the previous
+position towards its evaluation of the new one, using TD($\lambda$), the
+multi-step relative of TD(0) from Section~\ref{sec:ch04-compare}. No expert
+games, no human labels: just self-play and temporal differences.
+
+The results, published from 1992 onwards, astonished the field. Even with a
+raw description of the board, the self-taught network reached a strong
+level of play; later versions, with some hand-designed input features and a
+shallow look-ahead search, played at or near the level of the world's best
+human players. Its judgement even changed human play: for some opening rolls
+it preferred moves that experts had considered inferior, and after analysing
+them, top players adopted them.
+
+Why did it work so well, when similar attempts in other games mostly failed?
+Tesauro and others pointed to the dice: random rolls force a self-playing
+agent to see a wide variety of positions (free exploration), and they make
+the value of a position a smooth function of the board, which suits a neural
+network. It would be two decades before value learning with neural
+networks conquered Atari (Chapter~\ref{ch:05}), and longer still before
+self-play conquered Go (Chapter~\ref{ch:07}).
+\end{history}
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch04_dopamine.pdf}
+\caption{A simulated conditioning experiment: the TD error $\delta_t$ over
+one trial, in which a cue is followed 10 steps later by a reward of $1$
+(TD(0), $\gamma = 1$, $\alpha = 0.2$; the state is the time since the cue).
+Notice that (a), (c) and (d), surprise at the reward, then at the cue, then
+a dip when the reward is withheld, match the three signature patterns of
+dopamine neurons recorded by Schultz and colleagues.}
+\label{fig:ch04-dopamine}
+\end{figure}
+
+TD-Gammon is the template for much of what follows in this volume: a value
+function, represented by a neural network instead of a table, trained on
+the agent's own experience with a TD target. The jump from tables to networks
+turns out to be much more treacherous than it sounds, and that is the story
+of Chapter~\ref{ch:05}.
+
+\subsection{The TD error in the brain}
+
+The second story is stranger. In the early 1990s, the neuroscientist Wolfram
+Schultz and his colleagues recorded from dopamine-releasing neurons in the
+brains of monkeys while the animals learned that a cue, such as a light,
+predicted a reward, such as a drop of juice. Dopamine had long been thought
+of as a ``pleasure signal''. But the recordings didn't look like pleasure.
+Before learning, the neurons fired a burst when the juice arrived. After
+learning, they fired a burst at the \emph{cue}, and did nothing special when
+the juice arrived. And if the expected juice was withheld, their firing
+\emph{dipped} below its background rate at the moment the juice should have
+come.
+
+In 1997 Schultz, Peter Dayan and Read Montague pointed out, in a paper in
+\emph{Science} titled ``A Neural Substrate of Prediction and Reward'', that
+this is exactly the behaviour of a TD error. Figure~\ref{fig:ch04-dopamine}
+reproduces it with nothing but TD(0). The agent's state is ``how many time
+steps since the cue''; the moment before the cue is valued at $0$, because
+cues arrive at unpredictable times. On the first trial the reward is a
+complete surprise, so $\delta_t = 1$ at the reward. Over many trials the
+value of the post-cue states rises to $1$, the reward becomes predicted
+($\delta = 1 + 0 - 1 = 0$ on the step into it), and the surprise moves to
+the cue, the earliest moment at which the reward can be predicted ($\delta =
+0 + 1 - 0 = 1$). Withhold the reward, and the step where it should have come
+gives $\delta = 0 + 0 - 1 = -1$: a dip.
+
+Panel (b) is the model's own prediction of how the error moves from reward
+to cue during learning, one step further back per few trials, like the
+ripples of the random walk. Whether real neurons show this gradual creep has
+been debated, and three decades of work have refined the picture in many
+ways. But the core idea, that the brain broadcasts a reward-prediction
+error that looks remarkably like $\delta_t$, has become one of the most
+influential meeting points of machine learning and neuroscience. An idea
+invented to make machines learn predictions turned out to describe how
+animals do it too.
+
+\begin{inpractice}
+A few rules of thumb for tabular TD control. \emph{Step size:} constant
+values between $0.05$ and $0.5$ are typical; larger is fine for
+deterministic worlds (the cliff used $0.5$), smaller for noisy ones.
+\emph{Exploration:} $\varepsilon$-greedy with $\varepsilon$ around $0.1$,
+often decayed over training; break ties between equal $Q$ values at random,
+or a table of zeros will always pick the first action. \emph{Initial
+values:} zeros are standard; optimistic values encourage early exploration.
+\emph{Evaluation:} judge the learned policy by running it greedily, separately
+from the exploring behaviour, as in Figure~\ref{fig:ch04-qcurve}; the
+online return mixes learning with exploring. \emph{Terminal states:} never
+bootstrap from them, always bootstrap through time limits.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch04-summary}
+
+Without a model, an agent has to learn values from its own experience.
+Monte Carlo does it the honest way, averaging the returns that actually
+followed each state, but it must wait for episodes to end and its targets
+are noisy. Temporal-difference learning samples the Bellman equation instead:
+one real reward plus the estimated value of the next state, $R_{t+1} +
+\gamma V(S_{t+1})$. It learns after every step, works in tasks that never
+end, and on average behaves like a damped dynamic programming update, which
+is why learning a guess from a guess converges. Its targets are biased while
+the estimates are wrong but far less noisy, and in batch it recovers the
+values of the maximum-likelihood model; on most problems it learns faster.
+For control we learn action values, so that acting greedily needs no model,
+and explore with $\varepsilon$-greedy. SARSA samples the expectation
+equation with the next action actually taken, and so learns the value of
+its own exploring policy; Q-learning samples the optimality equation with a
+$\max$, and so learns $q_*$ whatever the behaviour, the off-policy freedom
+that makes experience reusable. On the cliff this makes Q-learning bolder and
+SARSA safer. And the TD error itself, a signal of surprise, turned out to
+train a world-class backgammon player and to describe the firing of dopamine
+neurons.
+
+\begin{recap}
+\begin{itemize}
+  \item You can estimate $v_\pi$ from episodes by constant-$\alpha$ Monte
+        Carlo, and explain its three weaknesses: waiting, continuing tasks,
+        and noisy targets.
+  \item You can derive the TD(0) update from the Bellman expectation
+        equation, compute TD errors and updates by hand, and handle terminal
+        and truncated episodes correctly.
+  \item You can explain why bootstrapping is not circular: on average a TD
+        update is a damped policy-evaluation step, a contraction.
+  \item You can prove that the Monte Carlo error is the discounted sum of
+        TD errors along an episode.
+  \item You can compare the bias and variance of Monte Carlo and TD targets,
+        and say what each converges to under batch updating
+        (certainty equivalence for TD).
+  \item You can state and run SARSA and Q-learning, and explain why learning
+        action values removes the need for a model when acting.
+  \item You can explain the difference between on-policy and off-policy
+        learning, why Q-learning needs no correction to learn off-policy, and
+        why SARSA and Q-learning choose different routes on the cliff.
+  \item You can state the conditions under which Q-learning converges to
+        $q_*$, and choose step sizes that satisfy them.
+\end{itemize}
+\end{recap}
+
+Everything in this chapter kept a table with one entry per state, or per
+state--action pair. That was fine for 32 cells and four actions. It is
+hopeless for a game seen as raw pixels, where almost every screen is one the
+agent has never seen before. In Chapter~\ref{ch:05} we replace the table
+with a neural network that generalises from the states it has visited to
+the ones it hasn't, and discover that bootstrapping, off-policy learning and
+function approximation, each harmless on its own, can combine into a
+``deadly triad''. Taming it, with replay buffers and target networks, gave
+us DQN, the first agent to learn dozens of Atari games from the screen
+alone.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(In words.)} (a) What does it mean for a method to
+  \emph{bootstrap}, and what does it mean for it to \emph{sample}? Classify
+  dynamic programming, Monte Carlo and TD(0) on both counts. (b) Why can TD
+  learn in a task that never ends, like the thermostat, when Monte Carlo
+  can't without modification? (c) Both SARSA and Q-learning follow an
+  $\varepsilon$-greedy policy. In one sentence each, say what policy's
+  values each of them is learning.
+  \label{ex:ch04-words}
+
+  \item \easy \emph{(TD by hand.)} Continue the random walk from the end of
+  Example~\ref{ex:ch04-rw}, with $V = (0.45,\ 0.5,\ 0.5,\ 0.505,\ 0.595)$ and
+  $\alpha = 0.1$. The next episode is C, B, C, D, E, then off the right end.
+  (a) Compute every TD error and TD(0) update, in order. (b) Compute the
+  first-visit Monte Carlo updates for the same episode, starting from the
+  same $V$. Which states does each method change, and by how much?
+  (c) Using the $V$ from before the episode, check
+  Equation~\eqref{eq:ch04-sum-delta} for $t = 0$.
+  \label{ex:ch04-byhand}
+
+  \item \medium \emph{(Batch predictions.)} A Markov process with $\gamma = 1$
+  and two non-terminal states X and Y produced five episodes: (1) X, reward
+  $0$, Y, reward $0$, end; (2) Y, reward $1$, end; (3) Y, reward $1$, end;
+  (4) X, reward $1$, end; (5) Y, reward $0$, end. (a) Find the batch Monte
+  Carlo estimates of $V(\mathrm{X})$ and $V(\mathrm{Y})$. (b) Draw the
+  maximum-likelihood Markov process and find the batch TD estimates.
+  (c) Which estimate of $V(\mathrm{X})$ would you trust more, and why? Under
+  what kind of failure of the Markov assumption would the other one be
+  better?
+  \label{ex:ch04-batch2}
+
+  \item \medium \emph{(The noise floor of a constant step size.)} Suppose the
+  targets $G_1, G_2, \dots$ for some state are independent, with mean $v$ and
+  variance $\sigma^2$, and $V_{n+1} = V_n + \alpha(G_n - V_n)$ with constant
+  $\alpha \in (0,1)$. (a) Show that $V_{n+1} = (1-\alpha)^n V_1 +
+  \sum_{i=1}^{n} \alpha(1-\alpha)^{n-i} G_i$. (b) Show that $\E[V_{n+1}] \to
+  v$ and $\Var[V_{n+1}] \to \alpha\sigma^2/(2-\alpha)$ as $n \to \infty$.
+  (c) Use the spreads in Figure~\ref{fig:ch04-targets} to compare the
+  long-run standard deviation of $V(\mathrm{S})$ under Monte Carlo and under
+  TD with $\alpha = 0.1$, pretending that the TD targets are independent and
+  that the values of the neighbouring states are exact. What does this
+  suggest about the step size each method can afford?
+  \label{ex:ch04-noise}
+
+  \item \medium \emph{(Expected SARSA.)} (a) For an $\varepsilon$-greedy
+  policy over $k$ actions whose greedy action in $S'$ is $a^\star$ (unique),
+  write the Expected SARSA target explicitly in terms of $Q(S', \cdot)$.
+  (b) Show that with $\varepsilon = 0$ it is exactly Q-learning's target.
+  (c) Redo step 4 of Example~\ref{ex:ch04-thermo} with Expected SARSA and
+  $\varepsilon = 0.2$, and compare the result with SARSA's and Q-learning's.
+  \label{ex:ch04-esarsa}
+
+  \item \medium \emph{(Living dangerously.)} On the cliff, Q-learning's
+  greedy route walks the edge, but the agent acts $\varepsilon$-greedily with
+  $\varepsilon = 0.1$ over four actions. (a) On how many of the route's
+  states can a single random action send the agent off the cliff, and what
+  is the probability that one pass along the route ends in the cliff?
+  (b) Each fall sends the agent back to S to try again. Estimate the expected
+  number of falls per episode and, roughly, the expected return, and compare
+  with Figure~\ref{fig:ch04-cliffcurves}. (c) Explain in a few sentences why
+  SARSA's values for the edge cells are lower than Q-learning's.
+  \label{ex:ch04-cliff}
+
+  \item \hard \emph{(Maximisation bias.)} Two actions both have true value
+  $0$, and we hold noisy estimates $Q(1)$, $Q(2)$, independent and each
+  distributed as $\mathcal{N}(0, \sigma^2)$. (a) Show that $\E[\max(Q(1),
+  Q(2))] = \sigma/\sqrt{\pi}$. (Hint: $\max(x, y) = \tfrac12(x + y) +
+  \tfrac12\abs{x - y}$, and if $D \sim \mathcal{N}(0, s^2)$ then $\E\abs{D} =
+  s\sqrt{2/\pi}$.) (b) Explain, using Jensen's inequality
+  (\seevol{2}{Chapter~4}), why $\E[\max_a Q(a)] \ge \max_a \E[Q(a)]$ holds for
+  any number of actions and any noise, and why this biases Q-learning's
+  target upwards. (c) Now suppose we keep two \emph{independent} sets of
+  estimates, $Q_1$ and $Q_2$, choose $a^\star = \argmax_a Q_1(a)$ and use
+  $Q_2(a^\star)$ as the value. Show that this estimate is unbiased in the
+  setting of part (a).
+  \label{ex:ch04-maxbias}
+
+  \item \hard \emph{(What batch TD converges to.)} A batch of episodes
+  contains $n(s)$ transitions out of each non-terminal state $s$, of which
+  $n(s, s')$ go to $s'$ (terminal or not), and the rewards on the transitions
+  out of $s$ sum to $\rho(s)$. Batch TD(0) repeatedly applies, with a small
+  step size, the \emph{sum} of the TD updates over the whole batch. (a) Show
+  that if the estimates stop changing, they satisfy
+  \begin{equation*}
+  V(s) = \hat r(s) + \gamma \sum_{s'} \hat p(s' \given s)\, V(s'),
+  \end{equation*}
+  where $\hat r(s) = \rho(s)/n(s)$, $\hat p(s' \given s) = n(s, s')/n(s)$,
+  and $V = 0$ at terminal states: the Bellman equation of the
+  maximum-likelihood model. (b) Check this against
+  Example~\ref{ex:ch04-batch}. (c) What does batch Monte Carlo converge to,
+  in the same notation?
+  \label{ex:ch04-batchproof}
+
+  \item \medium \emph{(Code: SARSA on the thermostat.)} Modify the listing
+  on page~\pageref{lst:ch04-q} to run SARSA instead of Q-learning, keeping
+  $\varepsilon = 0.1$ and the same step sizes. (Careful: the next action must
+  be chosen before the update and then actually taken.) Compare the learned
+  table with Q-learning's. Is the greedy policy the same? Why are SARSA's
+  values lower, and what exactly are they the values of?
+  \label{ex:ch04-code}
+\end{exlist}

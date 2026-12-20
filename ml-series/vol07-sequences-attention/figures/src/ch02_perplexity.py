@@ -77,18 +77,17 @@ ax.bar(x - 0.19, bu, width=0.36, color=lm.GRAY, alpha=0.75, label="unigram")
 ax.bar(x + 0.19, bt, width=0.36, color=lm.ACCENT, label="trigram (Kneser–Ney)")
 ax.axhline(bu.mean(), color=lm.GRAY, lw=1, ls="--")
 ax.axhline(bt.mean(), color=lm.ACCENT, lw=1, ls="--")
-ax.text(len(toks) - 0.45, 18.4,
-        f"unigram: average {bu.mean():.1f} bits (dashed line), perplexity $2^{{{bu.mean():.1f}}}\\approx{2**bu.mean():.0f}$",
-        ha="right", fontsize=7.8, color=lm.GRAY)
-ax.text(len(toks) - 0.45, 16.9,
-        f"trigram: average {bt.mean():.1f} bits, perplexity $2^{{{bt.mean():.1f}}}\\approx{2**bt.mean():.0f}$",
-        ha="right", fontsize=7.8, color=lm.ACCENT)
+ax.text(-0.45, 18.6,
+        f"unigram (grey bars): average {bu.mean():.1f} bits per token, perplexity $2^{{{bu.mean():.1f}}}\\approx{2**bu.mean():.0f}$",
+        ha="left", fontsize=8, color="#6B7078")
+ax.text(-0.45, 16.9,
+        f"Kneser–Ney trigram (red bars): average {bt.mean():.1f} bits per token, perplexity $2^{{{bt.mean():.1f}}}\\approx{2**bt.mean():.0f}$",
+        ha="left", fontsize=8, color=lm.ACCENT)
 ax.set_xticks(x)
 ax.set_xticklabels([w.replace("</s>", "(end)") for w in toks], fontsize=8.5, style="italic")
 ax.tick_params(axis="x", length=0)
 ax.set_ylabel("surprisal  $-\\log_2 p$  (bits)")
 ax.set_xlim(-0.6, len(toks) - 0.4)
-ax.legend(loc="upper left", fontsize=7.8, ncol=2)
 ax.set_ylim(0, 19.5)
 ax.set_yticks([0, 5, 10, 15])
 lm.save(fig, __file__, "ch02_surprisal")

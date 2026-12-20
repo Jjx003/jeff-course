@@ -6,6 +6,8 @@ Figures:
                 means and 95% credible bands converge
   ch05_gauss    sequential Gaussian updating of a car's position from three
                 noisy GPS readings (prior N(100, 20^2), noise sd 10)
+  ch05_cromwell (margin) zero vs small prior mass above 0.5, after 70 heads
+                in 100 flips (Cromwell's rule)
 """
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "shared"))
@@ -34,7 +36,7 @@ def fig_strips():
         ax.fill_between(th, y, color=A, alpha=0.2, lw=0)
         ax.plot(th, y, color=A, lw=1.6)
         ax.axvline(TRUE, color=lm.CORAL, lw=1.0, ls=(0, (1.5, 1.5)))
-        top = max(y.max(), 1.0) * 1.18
+        top = max(y.max(), 1.0 if prev is None else prev.max(), 1.0) * 1.18
         ax.set_ylim(0, top)
         ax.set_xlim(0, 1)
         ax.set_yticks([])
@@ -49,7 +51,7 @@ def fig_strips():
         ax.set_title(lab, loc="left", fontsize=7.6)
         prev = y
     axes[0, 0].text(TRUE + 0.03, 0.15, "true\n$\\theta$", color=lm.CORAL, fontsize=7)
-    axes[0, 1].text(0.02, 1.42, "previous", color=lm.GRAY, fontsize=6.8)
+    axes[0, 1].text(0.73, 1.1, "previous", color=lm.GRAY, fontsize=7)
     for ax in axes[1]:
         ax.set_xlabel(r"$\theta$", labelpad=1)
     fig.tight_layout(h_pad=0.9, w_pad=0.6)
@@ -82,7 +84,7 @@ def fig_priors():
     ax.set_xlabel("number of flips seen, $n$ (log scale)")
     ax.set_ylabel("posterior mean of $\\theta$\n(band: 95% credible interval)")
     ax.text(1.15, 0.53, "Beta(50, 50)", color=lm.BLUE, fontsize=7.8)
-    ax.text(1.15, 0.27, "Beta(1, 1)", color=lm.GRAY, fontsize=7.8, va="center")
+    ax.text(1.15, 0.66, "Beta(1, 1)", color=lm.GRAY, fontsize=7.8, va="center")
     ax.text(1.15, 0.12, "Beta(2, 8)", color=lm.CORAL, fontsize=7.8)
     ax.text(330, 0.74, "true $\\theta = 0.7$", fontsize=7.8, ha="center")
     fig.tight_layout()
@@ -125,7 +127,37 @@ def fig_gauss():
     lm.save(fig, __file__, "ch05_gauss")
 
 
+def fig_cromwell():
+    """Margin figure: a prior that is zero above 0.5 versus one that is merely
+    small there (2% of its mass), both updated on 70 heads in 100 flips."""
+    t = np.linspace(0, 1, 2001); d = t[1] - t[0]
+    lik = t ** 70 * (1 - t) ** 30
+    lik = lik / lik.max()
+    zero = np.where(t <= 0.5, 2.0, 0.0)
+    small = np.where(t <= 0.5, 1.96, 0.04)
+    fig, ax = lm.figure("margin", aspect=0.95)
+    out = []
+    for p, c, ls in [(zero, lm.CORAL, "-"), (small, A, "-")]:
+        q = p * lik; q = q / (q.sum() * d)
+        out.append((q[t > 0.5].sum() * d, (t * q).sum() * d))
+        q = q / q.max()          # same height, for shape comparison
+        ax.fill_between(t, q, color=c, alpha=0.15, lw=0)
+        ax.plot(t, q, color=c, lw=1.3, ls=ls)
+    ax.axvline(0.5, color=lm.GRAY, lw=0.7, ls=":")
+    ax.text(0.03, 0.88, "prior zero\nabove 0.5", color=lm.CORAL, fontsize=7)
+    ax.text(0.03, 0.50, "prior 2%\nabove 0.5", color=A, fontsize=7)
+    ax.set_xlim(0, 1); ax.set_ylim(0, 1.3)
+    ax.set_yticks([])
+    ax.set_xticks([0, 0.5, 1]); ax.set_xticklabels(["0", ".5", "1"])
+    ax.tick_params(labelsize=7)
+    ax.set_xlabel(r"$\theta$", fontsize=7, labelpad=1)
+    fig.tight_layout(pad=0.2)
+    lm.save(fig, __file__, "ch05_cromwell")
+    print("cromwell (mass above .5, mean):", out)
+
+
 if __name__ == "__main__":
     fig_strips()
     fig_priors()
     fig_gauss()
+    fig_cromwell()

@@ -2,7 +2,7 @@
 
 Produces
   ch05_symmetric.pdf   circle -> ellipse under a non-symmetric A and a symmetric
-                       S with the same eigenvalues (2 and 0.5)
+                       B with the same eigenvalues (2 and 0.5)
   ch05_quadratic.pdf   surfaces z = x^T M x: bowl (positive definite), saddle
                        (indefinite), trough (positive semidefinite)
   ch05_ellipse.pdf     level sets of x^T S x for S = [[5, 2], [2, 2]] with the
@@ -42,15 +42,15 @@ def line(ax, v, r, **kw):
 # ---------------------------------------------------------------------------
 def fig_symmetric():
     A = np.array([[1.5, 0.5], [1.0, 1.0]])
-    S = np.array([[1.25, 0.75], [0.75, 1.25]])
+    B = np.array([[1.25, 0.75], [0.75, 1.25]])
     fig, axes = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.9))
     plt.subplots_adjust(left=0.0, right=1.0, bottom=0.0, top=0.9, wspace=0.05)
     t = np.linspace(0, 2 * np.pi, 300)
     C = np.column_stack([np.cos(t), np.sin(t)])
     lim = (-2.0, 2.0, -1.75, 1.75)
     titles = ["(a) non-symmetric $\\mathbf{A}$: eigenvalues 2 and 0.5",
-              "(b) symmetric $\\mathbf{S}$: eigenvalues 2 and 0.5"]
-    for ax, M, title in zip(axes, (A, S), titles):
+              "(b) symmetric $\\mathbf{B}$: eigenvalues 2 and 0.5"]
+    for ax, M, title in zip(axes, (A, B), titles):
         ax.plot([-1.9, 1.9], [0, 0], color=FAINT, lw=0.8, zorder=0)
         ax.plot([0, 0], [-1.7, 1.7], color=FAINT, lw=0.8, zorder=0)
         ax.plot(C[:, 0], C[:, 1], color="#C9CDD3", lw=0.9, zorder=1)
@@ -81,9 +81,9 @@ def fig_symmetric():
                                         shrinkB=2))
         frame(ax, lim)
         ax.set_title(title, fontsize=8.5, loc="left", pad=2)
-    axes[0].text(1.45, 1.05, "$\\mathbf{v}_1$", color=EIG, fontsize=9, ha="left")
+    axes[0].text(1.62, 1.3, "$\\mathbf{v}_1$", color=EIG, fontsize=9, ha="left")
     axes[0].text(-0.28, 1.0, "$\\mathbf{v}_2$", color=EIG, fontsize=9, ha="left")
-    axes[1].text(1.45, 1.05, "$\\mathbf{q}_1$", color=EIG, fontsize=9, ha="left")
+    axes[1].text(1.5, 1.3, "$\\mathbf{q}_1$", color=EIG, fontsize=9, ha="left")
     axes[1].text(-0.5, 0.88, "$\\mathbf{q}_2$", color=EIG, fontsize=9, ha="left")
     lm.save(fig, __file__, "ch05_symmetric")
 

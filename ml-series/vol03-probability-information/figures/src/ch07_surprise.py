@@ -29,11 +29,14 @@ def fig_surprise():
     p = np.logspace(-6.3, 0, 600)
     ax.plot(p, -np.log2(p), color=A, lw=2)
     ax.set_xscale("log")
-    ax.set_xlim(10**-6.4, 3.0)
+    ax.set_xlim(10**-6.4, 40.0)
+    ax.spines["bottom"].set_bounds(10**-6.4, 1.0)
+    from matplotlib.ticker import FixedLocator
+    ax.xaxis.set_minor_locator(FixedLocator([m * 10.0**e for e in range(-7, 0) for m in range(2, 10) if m * 10.0**e > 10**-6.4]))
     ax.set_ylim(0, 22)
-    events = [(1 / 2, "a fair coin lands heads", 1.0, (0.07, 4.3)),
-              (1 / 6, "a die shows six", math.log2(6), (0.02, 8.0)),
-              (1 / 52, "a card is the ace of spades", math.log2(52), (1.2e-3, 12.2)),
+    events = [(1 / 2, "a fair coin lands heads", 1.0, (0.75, 3.6)),
+              (1 / 6, "a die shows six", math.log2(6), (0.2, 7.0)),
+              (1 / 52, "a card is the ace of spades", math.log2(52), (2.5e-3, 11.2)),
               (1e-6, "a one-in-a-million event", math.log2(1e6), (1.2e-5, 19.2))]
     for pp, lab, s, (tx, ty) in events:
         ax.plot([pp, pp], [0, s], color="#999999", lw=0.6, ls=(0, (2, 2)))
@@ -63,8 +66,8 @@ def fig_entropy_gallery():
         h = H([t, 1 - t])
         ax.scatter([t], [h], color=lm.CORAL, s=18, zorder=5, edgecolor="white", lw=0.5)
     ax.text(0.5, 1.06, "fair coin: 1 bit", ha="center", fontsize=7.6, color="#333333")
-    lm.annotate(ax, f"90/10 coin:\n{H([.9,.1]):.2f} bits", xy=(0.9, H([.9, .1])), xytext=(0.38, 0.52))
-    lm.annotate(ax, f"99/1 coin:\n{H([.99,.01]):.2f} bits", xy=(0.99, H([.99, .01])), xytext=(0.45, 0.13))
+    lm.annotate(ax, f"90/10 coin:\n{H([.9,.1]):.2f} bits", xy=(0.9, H([.9, .1])), xytext=(0.27, 0.42))
+    lm.annotate(ax, f"99/1 coin:\n{H([.99,.01]):.2f} bits", xy=(0.99, H([.99, .01])), xytext=(0.36, 0.08))
     ax.set_xlim(0, 1); ax.set_ylim(0, 1.2)
     ax.set_xlabel(r"$\theta = P(\mathrm{heads})$")
     ax.set_ylabel(r"$H$ (bits)")

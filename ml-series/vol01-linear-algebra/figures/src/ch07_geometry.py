@@ -121,9 +121,9 @@ def fig_shadows():
     X = exact_cloud(40, C0, seed=21)
     angles = [0.0, np.degrees(np.arctan2(1, 2)), 65.0, np.degrees(np.arctan2(1, 2)) + 90]
     names = ["(a)", "(b)", "(c)", "(d)"]
-    fig, axes = plt.subplots(1, 4, figsize=(lm.WIDTHS["wide"], 2.0))
-    plt.subplots_adjust(left=0.005, right=0.995, bottom=0.16, top=0.9, wspace=0.05)
-    lim = 5.2
+    fig, axes = plt.subplots(1, 4, figsize=(lm.WIDTHS["wide"], 1.95))
+    plt.subplots_adjust(left=0.005, right=0.995, bottom=0.14, top=0.9, wspace=0.05)
+    lim = 6.6                       # every point and every shadow stays inside the panel
     for ax, th, nm in zip(axes, angles, names):
         t = np.radians(th)
         u = np.array([np.cos(t), np.sin(t)])
@@ -137,7 +137,8 @@ def fig_shadows():
         ax.scatter(proj[:, 0], proj[:, 1], s=9, color=lm.ACCENT, lw=0, zorder=4)
         var = np.mean(z ** 2)
         res = np.mean(np.sum((X - proj) ** 2, axis=1))
-        ax.set_xlim(-lim, lim); ax.set_ylim(-lim * 0.9, lim * 0.9); ax.set_aspect("equal")
+        ax.set_xlim(-lim, lim); ax.set_ylim(-lim * 0.8, lim * 0.8); ax.set_aspect("equal")
+        assert np.abs(X).max(0)[0] < lim and np.abs(np.r_[X, proj]).max(0)[1] < lim * 0.8
         clean(ax)
         ax.set_title(f"{nm} $\\theta = {th:.1f}^\\circ$", fontsize=8.5, loc="left", pad=2)
         ax.text(0.5, -0.02, f"spread {var:.2f}  +  leftover {res:.2f}", transform=ax.transAxes,
@@ -165,8 +166,8 @@ def fig_tradeoff():
     ax.text(178, 7.12, "total variance $= 5 + 2 = 7$", color=lm.GRAY, fontsize=8, ha="right",
             va="bottom")
     lm.annotate(ax, "best: $\\lambda_1 = 6$ at $26.6^\\circ$", (best, 6), (44, 6.35), color=lm.ACCENT)
-    lm.annotate(ax, "worst: $\\lambda_2 = 1$ at $116.6^\\circ$", (best + 90, 1), (128, 1.55),
-                color=lm.CORAL)
+    lm.annotate(ax, "worst: $\\lambda_2 = 1$ at $116.6^\\circ$", (best + 90, 1), (102, 0.32),
+                color=lm.CORAL, ha="right")
     for a in (0, 65):
         v = np.interp(a, th, cap)
         ax.plot([a], [v], "o", color=lm.INK, ms=2.8, zorder=5)
@@ -216,7 +217,8 @@ def fig_plane():
                        (2, lm.PURPLE, "$\\mathbf{q}_3$")):
         v = Q[:, j] * (2 * np.sqrt(lam[j]) if j < 2 else 2.2)
         ax.quiver(0, 0, 0, *v, color=col, lw=1.6, arrow_length_ratio=0.12)
-        ax.text(*(v * 1.18), nm, color=col, fontsize=10.5, ha="center", va="center",
+        ax.text(*(v * (1.32 if j < 2 else 1.22)), nm, color=col, fontsize=10.5, ha="center",
+                va="center",
                 bbox=dict(facecolor="white", alpha=0.85, edgecolor="none", pad=0.5))
     ax.view_init(elev=14, azim=-72)
     ax.set_box_aspect((1, 1, 0.75))

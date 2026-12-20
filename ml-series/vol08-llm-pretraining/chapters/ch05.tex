@@ -1,0 +1,1444 @@
+% ============================================================
+% Volume 8, Chapter 5 — In-Context Learning and Emergence
+% Figures: figures/src/ch05_*.py (matplotlib).
+%   ch05_position.py   loss vs. position for a mixture-of-concepts corpus
+%   ch05_posterior.py  Bayesian posterior over tasks for a country prompt
+%   ch05_flip.py       flipped labels: evidence in log-odds
+%   ch05_lsa.py        linear attention learns gradient descent; error vs k
+%   ch05_vote.py       self-consistency (majority vote)
+%   ch05_mirage.py     emergence and the choice of metric
+% TikZ inline: anatomy of a few-shot prompt; fine-tuning vs in-context;
+% concepts behind documents; linear attention as a gradient step;
+% chain-of-thought prompts; serial depth with and without a chain of thought.
+% ============================================================
+\epigraph{The ability to reduce everything to simple fundamental laws does
+not imply the ability to start from those laws and reconstruct the
+universe.}{P. W. Anderson, \emph{More Is Different}, 1972}
+\chapter{In-Context Learning and Emergence}\label{ch:05}
+
+\begin{bridge}
+We know how a large language model is made: tokens (Chapter~\ref{ch:01}),
+next-token prediction on a vast filtered corpus (Chapter~\ref{ch:02}), at a
+scale chosen by power laws (Chapter~\ref{ch:03}) and kept stable by the craft
+of Chapter~\ref{ch:04}. This chapter is about what comes out the other end
+that nobody explicitly put in: the ability to pick up a new task from a few
+examples in the prompt, to reason better when asked to show its work, and
+abilities that seem to switch on suddenly as models grow. We will ask what
+each of these is, why next-token training produces it, and how much of the
+``suddenly'' is real.
+\end{bridge}
+
+In May 2020 a team at OpenAI posted a paper about a model called GPT-3. One of
+its first figures shows a prompt that looks almost too simple to be
+interesting:
+\begin{center}\small
+\begin{tabular}{@{}l@{}}
+\texttt{Translate English to French:}\\
+\texttt{sea otter => loutre de mer}\\
+\texttt{peppermint => menthe poivrée}\\
+\texttt{plush girafe => girafe peluche}\\
+\texttt{cheese =>}
+\end{tabular}
+\end{center}
+A large enough model continues with \texttt{fromage}. That by itself is
+unremarkable; a dictionary could do it. What is remarkable is \emph{how} the
+model came to do it. Nobody fine-tuned it on English--French pairs. No
+gradient was computed and not a single weight changed between reading the
+first line and writing the answer. The three examples arrived as ordinary
+text, and somewhere inside one forward pass the model worked out what game
+was being played and played it.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  line/.style={font=\small\ttfamily, anchor=west, inner sep=1pt},
+  brace/.style={decorate, decoration={brace, amplitude=4pt}, black!55},
+  blab/.style={font=\footnotesize, anchor=west, align=left, text=black!75}]
+  \node[draw=accent!50, fill=accent!4, rounded corners=4pt,
+        minimum width=7.1cm, minimum height=3.45cm, anchor=north west] (card) at (0,0.3) {};
+  \node[line] at (0.25,0)     {Translate English to French:};
+  \node[line] at (0.25,-0.55) {sea otter => loutre de mer};
+  \node[line] at (0.25,-1.0)  {peppermint => menthe poivrée};
+  \node[line] at (0.25,-1.45) {plush girafe => girafe peluche};
+  \node[line] at (0.25,-2.0)  {cheese =>};
+  \node[line, text=accent, font=\small\ttfamily\bfseries] at (2.15,-2.0) {fromage};
+  \draw[accent, thick, -{Stealth[length=1.8mm]}] (3.6,-2.45) node[right, font=\footnotesize\itshape, text=accent] {written by the model} -- (3.15,-2.15);
+  \draw[brace] (7.25,0.18) -- (7.25,-0.18) node[midway, right=5pt, blab] {task description};
+  \draw[brace] (7.25,-0.35) -- (7.25,-1.65) node[midway, right=5pt, blab] {$k=3$ demonstrations\\$(x_1,y_1),(x_2,y_2),(x_3,y_3)$};
+  \draw[brace] (7.25,-1.82) -- (7.25,-2.18) node[midway, right=5pt, blab] {query $x$};
+\end{tikzpicture}
+\caption{Anatomy of a few-shot prompt, after the example in the GPT-3 paper.
+The demonstrations are ordinary text in a consistent format; the model's
+weights never change. Notice that the format (\texttt{input => output}, one
+per line) carries information too: it tells the model where the answer goes
+and roughly what shape it should have. Dropping the demonstrations gives a
+zero-shot prompt; keeping one gives a one-shot prompt.}
+\label{fig:ch05-shots}
+\end{figure}
+
+The paper's title named the phenomenon: \emph{Language Models are Few-Shot
+Learners}. The same frozen network could be turned into a translator, a
+grammar corrector, an arithmetic drill partner or a sentiment classifier
+just by changing the text in front of it. For machine learning, whose whole
+history had been ``collect a labelled dataset, then train a model on it'',
+this was a strange inversion: the training had happened once, in advance,
+and the \emph{learning} now happened at the moment of use.
+
+That raises a cluster of questions this chapter takes in turn. What exactly
+is this ``in-context learning''? Why would a network trained only to predict
+the next token learn to do it? What computation inside a Transformer could
+possibly implement it? Why does asking a model to write out its reasoning
+make it reason better? And why do some of these abilities appear, on a plot
+against model size, as if a switch had been flipped?
+
+% ------------------------------------------------------------
+\section{Learning from the prompt}\label{sec:ch05-fewshot}
+
+Why care? Because this is how most people use language models. Every time
+you paste a couple of examples into a chatbot and say ``now do this one'',
+you are relying on in-context learning. Understanding it tells you when it
+will work, when it will fail, and why the order of your examples can matter
+more than it should.
+
+\subsection{Zero, one and few shots}
+
+Figure~\ref{fig:ch05-shots} takes the GPT-3 prompt apart. It has three
+pieces. An optional \emph{task description} in plain language; a handful of
+\emph{demonstrations}, input--output pairs written in a consistent format;
+and a \emph{query}, an input whose output is left blank for the model to
+fill. GPT-3's authors named the settings by the number of demonstrations:
+\emph{zero-shot} (description and query only), \emph{one-shot} (a single
+demonstration) and \emph{few-shot} (as many as fit in the context window,
+which for GPT-3 was 2{,}048 tokens; the paper typically used between 10 and
+100).
+
+
+
+Let's pin this down in symbols, so that later sections can reason about it.
+
+\begin{definition}{In-context learning}{ch05-icl}
+Let $p_{\bm\theta}$ be a pretrained language model with fixed parameters
+$\bm\theta$. Given $k$ demonstrations $(x_1,y_1),\dots,(x_k,y_k)$ and a
+query $x$, each a string of tokens, form the prompt
+$S_k = (x_1, y_1, \dots, x_k, y_k)$ by writing them one after another in some
+format. The model's answer is its continuation of the prompt,
+\begin{equation}\label{eq:ch05-icl}
+\hat{y} \sim p_{\bm\theta}(y \given S_k, x),
+\end{equation}
+either sampled or chosen as the most probable continuation. We say the model
+\emph{learns in context} if the quality of $\hat{y}$ improves as $k$ grows,
+with $\bm\theta$ unchanged. The cases $k=0$, $k=1$ and $k>1$ are called
+zero-shot, one-shot and few-shot.
+\end{definition}
+
+\sidenote{We write $k$ for the number of demonstrations, as the GPT-3 paper
+did, to keep it apart from the $N$ (parameters) and $D$ (training tokens) of
+Chapter~\ref{ch:03}.}%
+Nothing in Equation~\eqref{eq:ch05-icl} is new machinery. It is the same
+conditional distribution $p_{\bm\theta}(\text{next tokens}\given\text{previous
+tokens})$ that pretraining fitted in Chapter~\ref{ch:02}. All the
+``learning'' is in how that one distribution responds to what sits in its
+context.
+
+\subsection{Two ways to teach a model a task}
+
+Figure~\ref{fig:ch05-two-ways} sets in-context learning beside the older way
+of teaching a pretrained model a task, \emph{fine-tuning}, which you met with
+BERT and GPT-1 (\seevol{7}{Chapter 8}; Chapter~\ref{ch:02}). Fine-tuning runs
+gradient descent on the task's labelled examples, producing new weights
+$\bm\theta'$, and the examples are then thrown away: their influence lives on
+in the weights, permanently. In-context learning leaves $\bm\theta$ alone. The
+examples are fed in as input, their influence lives in the network's
+activations, and it lasts exactly as long as they stay in the context window.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  box/.style={lmnode, minimum height=0.85cm},
+  data/.style={draw=black!35, fill=black!4, rounded corners=3pt, font=\small\sffamily,
+    inner sep=5pt, align=center, minimum height=0.85cm},
+  hot/.style={draw=lmcoral, fill=lmcoral!10, rounded corners=3pt, font=\small\sffamily,
+    inner sep=5pt, align=center, minimum height=0.85cm},
+  lab/.style={font=\footnotesize\itshape, text=black!65, align=center}]
+  % fine-tuning lane
+  \node[font=\small\bfseries, anchor=west] at (-0.2,1.15) {(a) fine-tuning};
+  \node[data] (ex1) at (0.9,0) {labelled\\examples};
+  \node[hot] (gd) at (3.4,0) {gradient descent\\$\bm\theta \to \bm\theta'$};
+  \node[box] (m1) at (6.15,0) {model\\$\bm\theta'$};
+  \node[data] (q1) at (6.15,-1.35) {query $x$};
+  \node[data] (y1) at (8.6,0) {answer};
+  \draw[lmarrow] (ex1) -- (gd);
+  \draw[lmarrow] (gd) -- (m1);
+  \draw[lmarrow] (q1) -- (m1);
+  \draw[lmarrow] (m1) -- (y1);
+  \node[lab] at (2.6,-0.95) {weights change for good};
+  % in-context lane
+  \begin{scope}[yshift=-3.6cm]
+  \node[font=\small\bfseries, anchor=west] at (-0.2,1.15) {(b) in-context learning};
+  \node[data, minimum width=4.2cm] (pr) at (2.15,0) {prompt: examples $+$ query $x$};
+  \node[box] (m2) at (6.15,0) {model\\$\bm\theta$ (frozen)};
+  \node[data] (y2) at (8.6,0) {answer};
+  \draw[lmarrow] (pr) -- (m2);
+  \draw[lmarrow] (m2) -- (y2);
+  \node[lab] at (4.9,-1.0) {examples live in the activations, for one forward pass};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two ways to adapt a pretrained model to a task. (a) Fine-tuning
+spends gradient steps on the examples and keeps the resulting weights.
+(b) In-context learning puts the examples in the prompt and runs the frozen
+model once. Notice what is absent from (b): no optimiser, no backward pass,
+no new weights. Whatever adaptation happens must be carried out by the
+forward pass itself.}
+\label{fig:ch05-two-ways}
+\end{figure}
+
+The GPT-3 paper framed this with a neat two-loop picture. Pretraining is an
+\emph{outer loop}: gradient descent over billions of documents, slowly
+shaping $\bm\theta$. Inside each document, the model must quickly adapt to
+whatever that document is doing, and that rapid adaptation, carried out by
+the forward pass, is an \emph{inner loop}. Training the outer loop well
+turns out to produce a good inner loop. Learning to learn of this kind is
+called \emph{meta-learning}, and the punchline of the paper was that a big
+enough language model does it without anyone asking.
+
+\begin{whybox}{If the weights never change, in what sense is the model ``learning''?}
+It is a fair objection. The answer depends on what we mean by learning.
+Recall Mitchell's definition from \seevol{4}{Chapter 1}: a program learns if
+its performance on a task improves with experience. Nothing in it mentions
+weights. So let's be precise about what any learning algorithm is.
+
+Think of ordinary training followed by prediction as one big function. It
+takes a dataset $\mathcal{D}$ and a new input $x$, and returns a prediction:
+$\mathcal{D}, x \mapsto \hat{y}$. Inside, it happens to fit weights and then
+apply them, but from the outside it is just a fixed procedure that maps
+(examples, query) to an answer, and we call it ``learning'' because its
+answers get better as $\mathcal{D}$ grows.
+
+A language model given a prompt is \emph{also} a fixed function from
+(examples, query) to an answer: $S_k, x \mapsto p_{\bm\theta}(y\given S_k,x)$.
+If its answers improve with $k$, it satisfies the same outside definition.
+The difference is where the intermediate state is kept. A training
+algorithm stores what it learned in weights, which persist. The Transformer
+stores it in activations (the keys and values of earlier tokens, which
+Chapter~\ref{ch:06} will call the KV cache), which vanish when the prompt
+does. So in-context learning is genuine learning with a very short memory.
+Ask the same model tomorrow, without the examples, and it will have
+forgotten everything.
+\end{whybox}
+
+\subsection{What GPT-3 found}
+
+GPT-3's authors trained eight models, from 125 million to 175 billion
+parameters, and measured each in the zero-, one- and few-shot settings on
+more than two dozen benchmarks. Three findings stood out. First, more
+demonstrations helped, usually with diminishing returns. Second, the
+benefit of demonstrations grew with model size: the gap between zero-shot
+and few-shot accuracy was small for the smallest models and large for the
+largest, so bigger models were not just better, they were better
+\emph{learners from context}. Third, few-shot GPT-3 was competitive with
+fine-tuned systems on some tasks, such as answering trivia questions from
+memory, while falling well short on others, such as some
+reading-comprehension and sentence-comparison tasks. In-context learning was
+not a replacement for fine-tuning, but it was a startling new way to get a
+working system for free.
+
+\begin{history}{GPT-3 and the arrival of prompting (2020)}
+\emph{Language Models are Few-Shot Learners} (Brown and colleagues, 2020)
+used the recipe of Chapter~\ref{ch:02}, scaled to 175 billion parameters.
+Its lasting contribution was a change of perspective: instead of raw
+material to be fine-tuned, a pretrained model became a general-purpose
+system that could be \emph{told} what to do in plain text. The paper
+received a best-paper award at the NeurIPS conference that year.
+
+OpenAI did not release GPT-3's weights. Instead, from mid-2020, it offered
+access through a programming interface (an API), and developers outside the
+lab began to discover what a well-written prompt could do. ``Prompt
+engineering'', the craft of wording inputs to get good outputs, became a
+phrase and then a job title. The
+chat assistants that arrived two years later are, underneath, models of this
+kind further trained to follow instructions (\textsc{Volume~11}).
+\end{history}
+
+In-context learning is powerful, but it is also oddly fragile. GPT-3's
+accuracy on a classification task could swing widely depending on which
+demonstrations were chosen and in what order, as Zhao and colleagues showed
+in 2021 in a paper with the memorable title \emph{Calibrate Before Use}.
+They traced much of the variance to a few biases: towards whichever label
+appears most often among the demonstrations, towards the label of the
+\emph{last} demonstration, and towards answers that are common in
+pretraining text. The next section will give us a way to see where such
+biases come from.
+
+The practical rules of thumb follow directly. Use exactly the same format
+for every demonstration and for the query, since the format is itself a
+strong signal. Include each label about equally often, and shuffle so that
+one label does not crowd the end. Prefer demonstrations similar to the
+query. And if accuracy matters, try several selections and orderings; a
+large spread is a warning sign. Zhao and colleagues' own fix,
+\emph{contextual calibration}, feeds the model a content-free query such as
+``N/A'' to measure its built-in preference among the labels, then divides
+that preference out. Modern instruction-tuned assistants are far less
+sensitive to all this than base models, but the mechanism underneath is the
+same.
+
+% ------------------------------------------------------------
+\section{Where it comes from: implicit Bayesian inference}\label{sec:ch05-bayes}
+
+Here is the puzzle in its sharpest form. Pretraining data does not contain
+labelled datasets with instructions saying ``learn this task''. It contains
+web pages, books, code and forum posts. The loss rewards one thing only:
+guessing the next token. So why would the trained model end up able to learn
+tasks from demonstrations?
+
+The most illuminating answer, developed by Xie, Raghunathan, Liang and Ma in
+a 2021 paper titled \emph{An Explanation of In-context Learning as Implicit
+Bayesian Inference}, is that next-token prediction on real text secretly
+\emph{requires} a kind of learning, and a few-shot prompt is just a document
+on which that learning happens to be useful to us.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  con/.style={circle, draw=#1, fill=#1!15, minimum size=0.95cm, font=\small, inner sep=0pt},
+  tok/.style={draw=#1!70, fill=#1!22, minimum width=0.36cm, minimum height=0.36cm, inner sep=0pt},
+  lab/.style={font=\footnotesize, text=black!70, align=center}]
+  \foreach \i/\c/\name/\desc in {0/accent/{\tau_1}/{country facts}, 1/lmcoral/{\tau_2}/{recipe}, 2/lmgreen/{\tau_3}/{Python code}} {
+    \node[con=\c] (c\i) at (0, -1.25*\i) {$\name$};
+    \node[lab, anchor=east] at (-0.6, -1.25*\i) {\desc};
+    \foreach \j in {0,...,6} { \node[tok=\c] at (1.25+0.42*\j, -1.25*\i) {}; }
+    \draw[lmarrow, draw=\c!80!black] (c\i.east) -- (1.0, -1.25*\i);
+  }
+  \node[lab] at (2.55, 0.95) {pretraining\\documents};
+  \node[lab] at (0, 0.95) {hidden\\concept};
+  % prompt
+  \begin{scope}[xshift=5.3cm]
+    \node[lab] at (1.6, 0.95) {a prompt};
+    \node[con=lmgray] (cq) at (-0.35,-1.25) {?};
+    \foreach \j/\t in {0/x,1/y,3/x,4/y,6/x,7/y} { \node[tok=accent] at (0.55+0.42*\j, -1.25) {}; }
+    \node[draw=black!50, densely dashed, minimum width=0.36cm, minimum height=0.36cm, inner sep=0pt] at (0.55+0.42*9, -1.25) {};
+    \node[font=\scriptsize] at (0.55+0.42*9, -1.25) {?};
+    \foreach \j in {2,5,8} { \node[font=\scriptsize, text=black!45] at (0.55+0.42*\j, -1.25) {$\cdot$}; }
+    \draw[lmarrow, draw=black!50] (cq.east) -- (0.32,-1.25);
+    \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!50]
+      (0.37,-1.55) -- (1.15,-1.55) node[midway, below=3pt, lab] {$x_1\,y_1$};
+    \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!50]
+      (1.63,-1.55) -- (2.41,-1.55) node[midway, below=3pt, lab] {$x_2\,y_2$};
+    \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!50]
+      (2.89,-1.55) -- (4.15,-1.55) node[midway, below=3pt, lab] {$x_3$ \quad\ $y$?};
+    \node[lab, text width=4.2cm] at (1.85,-2.75) {which concept wrote this?\\(all examples share one)};
+  \end{scope}
+\end{tikzpicture}
+\caption{The hidden-concept story behind in-context learning. Each
+pretraining document is written under some concept (a topic, a format, a
+style) that the model never observes directly. To predict the next token
+well it must infer the concept from the tokens so far. A few-shot prompt is
+a short document whose demonstrations all share one concept, so the same
+inference identifies the task. Notice that nothing about the prompt is
+special from the model's point of view; it is just another document.}
+\label{fig:ch05-concepts}
+\end{figure}
+
+\subsection{Every document has a hidden author}
+
+\begin{intuition}
+Imagine reading a document that begins mid-sentence. Within a line or two you
+have guessed a great deal that is never stated: the language, the topic,
+whether it is a recipe, a legal contract, a Python script or a list of
+capital cities; how formal it is; whether the author tends towards long
+sentences. None of these is a token, yet every one of them changes what the
+next token is likely to be. Call the whole bundle of such facts the
+document's \emph{concept}. A reader who infers the concept quickly predicts
+the rest of the document well. A few-shot prompt is a very short document
+with a very clear concept: ``a list of English words with their French
+translations''.
+\end{intuition}
+
+Figure~\ref{fig:ch05-concepts} draws this as a generative story, the way
+\seevol{3}{Chapter 5} drew models with hidden causes. To write a document,
+first choose a concept $\tau$ from some distribution $p(\tau)$; then write
+tokens one by one, each depending on the concept and on what has been
+written so far. The model never sees $\tau$. It sees only the tokens.
+
+
+
+\subsection{The ideal next-token predictor does Bayesian inference}
+
+Now suppose the corpus really is generated this way, and ask: what is the
+best possible next-token predictor? Write $t_{<i}$ for the tokens so far and
+$t_i$ for the next one. The ideal predictor outputs the true conditional
+probability $p(t_i\given t_{<i})$; we will check in a moment that this is
+indeed what minimises the training loss. To compute it, it has to account
+for the unseen concept. Two rules from \seevol{3}{Chapters 1 and 5} do all
+the work.
+
+First, the law of total probability, splitting on the unknown concept and
+then applying the product rule inside the sum:
+\begin{equation}\label{eq:ch05-mixture}
+p(t_i \given t_{<i}) = \sum_{\tau} p(t_i, \tau \given t_{<i})
+= \sum_{\tau} p(t_i \given t_{<i}, \tau)\; p(\tau \given t_{<i}).
+\end{equation}
+This says: predict the next token under each possible concept, and average
+those predictions, weighting each concept by how plausible it is given the
+text so far. It is exactly the posterior predictive distribution of
+\seevol{3}{Chapter 5}, with $\tau$ in the role of the unknown parameter.
+
+Second, Bayes' theorem for the weights:
+\begin{equation}\label{eq:ch05-posterior}
+p(\tau \given t_{<i}) = \frac{p(t_{<i}\given\tau)\,p(\tau)}{\sum_{\tau'} p(t_{<i}\given\tau')\,p(\tau')},
+\qquad
+p(t_{<i}\given\tau) = \prod_{j<i} p(t_j\given t_{<j},\tau).
+\end{equation}
+The second formula is the chain rule of probability: the likelihood of the
+whole prefix under a concept is the product of the probabilities of its
+tokens, each given the ones before. Every token that fits concept $\tau$
+well multiplies that concept's weight up relative to its rivals.
+
+Put these together and the conclusion is striking. A model that predicts
+the next token as well as possible must, in effect, maintain a posterior over
+the hidden concept and update it with every token it reads. Nobody built in
+a Bayesian inference engine; the objective demanded one. And when we hand
+the model a prompt of demonstrations that all share a concept, the posterior
+concentrates on that concept, and the prediction for the query becomes the
+concept's answer.
+
+\begin{whybox}{Why would minimising cross-entropy produce \emph{this} predictor?}
+We claimed the training loss is minimised by the true conditional
+distribution. Here is the argument. Fix a context $t_{<i}$ and let
+$p^\star(\cdot) = p(\cdot\given t_{<i})$ be the true next-token distribution
+and $q(\cdot)$ the model's. The expected loss at this context is the
+cross-entropy (\seevol{3}{Chapter 7}),
+\begin{align*}
+\E_{t_i\sim p^\star}\!\big[-\log q(t_i)\big]
+&= -\sum_{t} p^\star(t)\log q(t)\\
+&= \underbrace{-\sum_t p^\star(t)\log p^\star(t)}_{H(p^\star)}
++ \underbrace{\sum_t p^\star(t)\log\frac{p^\star(t)}{q(t)}}_{\KL(p^\star\,\|\,q)} ,
+\end{align*}
+where we added and subtracted $\sum_t p^\star(t)\log p^\star(t)$. The first
+term does not depend on the model at all. The second is a KL divergence,
+which is never negative and is zero only when $q = p^\star$ (Gibbs'
+inequality). So, context by context, the best the model can do is
+$q = p^\star$, and the training loss, an average of these terms over
+contexts, is minimised by matching $p^\star$ at every context.
+
+That $p^\star$ is Equation~\eqref{eq:ch05-mixture}: the true next-token
+distribution of a corpus with hidden concepts \emph{is} a posterior-weighted
+mixture. So the better a model gets at the training objective, the closer
+its predictions come to Bayesian inference over concepts, whether or not it
+computes them that way internally. (A finite model only approximates
+$p^\star$, which is why in-context learning is imperfect and improves with
+scale.)
+\end{whybox}
+
+Figure~\ref{fig:ch05-position} shows the reward for this inference in a
+small synthetic world where everything can be computed exactly. Each
+``document'' is generated by one of 200 hidden concepts, each a different
+random rule for which symbol tends to follow which. The ideal predictor
+starts out no better than a model that ignores the context (it cannot yet
+tell the concepts apart), then improves rapidly as evidence accumulates,
+until after a few dozen tokens it is as good as a predictor that was told
+the concept outright. Real language models show the same signature: their
+loss on a token falls steadily the further into a document that token sits,
+because there is more context to infer from.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_position.pdf}
+\caption{Why next-token prediction rewards in-context learning, in a
+synthetic corpus (each document written by one of 200 hidden random Markov
+chains over 30 symbols; losses computed exactly and averaged over 8{,}000
+sampled documents). The ideal predictor (purple) must infer the hidden
+concept from the context: early on it is no better than ignoring the
+context (gray), but within a few dozen tokens it matches the predictor that
+knows the concept (coral, dashed). Notice the shaded gap: that is the loss a
+model can shave off by learning in context, and the training objective
+pays for every bit of it.}
+\label{fig:ch05-position}
+\end{figure}
+
+\subsection{A prompt as evidence}
+
+Let's make the inference concrete with a prompt small enough to work by
+hand.
+
+\begin{example}{Which task is this?}{ch05-country}
+Suppose that in pretraining text, lines of the form
+\texttt{\textit{country} -> \textit{something}} come from three concepts:
+the language spoken there (prior probability $0.2$), its nationality
+adjective ($0.5$) and its capital city ($0.3$). Under each concept, the
+model writes the concept's correct answer with probability $0.9$ and any
+particular other answer with probability $0.001$.
+
+\emph{No examples.} Given just \texttt{Mexico ->}, the predictive probability
+of each answer is Equation~\eqref{eq:ch05-mixture} with the prior as weights.
+For \texttt{Mexican}: $0.5\times0.9 + 0.2\times0.001 + 0.3\times0.001 =
+0.4505$. Similarly \texttt{Mexico City} gets $0.2707$ and \texttt{Spanish}
+gets $0.1808$. The model's favourite is \texttt{Mexican}.
+
+\emph{One example.} Add \texttt{France -> French}. Under ``language'' and
+``nationality'' this line has likelihood $0.9$ (French is both); under
+``capital'' it has $0.001$ (the capital is Paris). Multiply prior by
+likelihood: $0.2\times0.9 = 0.18$, $0.5\times0.9=0.45$,
+$0.3\times0.001=0.0003$. They sum to $0.6303$, so the posterior is
+$(0.286,\ 0.714,\ 0.0005)$. Capital is all but ruled out, but the example
+cannot separate the other two. The prediction for Mexico is now
+\texttt{Mexican} with $0.643$ and \texttt{Spanish} with $0.258$.
+
+\emph{Two examples.} Add \texttt{Brazil -> Portuguese}. This fits
+``language'' ($0.9$) but not ``nationality'' (that would be Brazilian:
+$0.001$). New unnormalised weights: $0.286\times0.9=0.257$,
+$0.714\times0.001=0.000714$, and a negligible amount for capital. The
+posterior on ``language'' is $0.257/(0.257+0.000714)=0.997$, and the
+prediction flips: \texttt{Spanish} with probability $0.898$.
+\end{example}
+
+Figure~\ref{fig:ch05-posterior} shows the three stages. Notice how the
+first example did something useful even though it did not determine the
+answer: it eliminated a whole hypothesis. And notice that the second
+example, which a human reader would describe as ``clarifying what we
+meant'', is in Bayesian terms simply a likelihood that is large under one
+concept and tiny under its rival.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_posterior.pdf}
+\caption{In-context learning as belief updating, for the prompt of
+Example~\ref{ex:ch05-country}. Top: the posterior over three possible tasks.
+Bottom: the resulting prediction for \texttt{Mexico ->}. (a) With no
+examples the model follows its prior and favours the nationality reading.
+(b) \texttt{France -> French} rules out capitals but is ambiguous between
+language and nationality. (c) \texttt{Brazil -> Portuguese} settles it, and
+the answer flips to \texttt{Spanish}. Notice that the ``other'' bar never
+changes: it is the $10\%$ of probability that each concept spreads over
+everything else.}
+\label{fig:ch05-posterior}
+\end{widefigure}
+
+The update has an especially clean form in \emph{log-odds}. For two
+concepts $\tau_a$ and $\tau_b$, divide Bayes' theorem for one by Bayes'
+theorem for the other; the normalising sums cancel, and taking logarithms
+turns the product of likelihoods into a sum:
+\begin{equation}\label{eq:ch05-logodds}
+\log\frac{p(\tau_a\given S_k)}{p(\tau_b\given S_k)}
+= \log\frac{p(\tau_a)}{p(\tau_b)}
++ \sum_{i=1}^{k}\log\frac{p(y_i\given x_i,\tau_a)}{p(y_i\given x_i,\tau_b)} .
+\end{equation}
+(We have assumed, as in the example, that the inputs $x_i$ are equally
+likely under both concepts, so only the outputs carry evidence.) Belief
+starts at the prior log-odds, and each demonstration adds its own
+log-likelihood ratio. Evidence piles up like weights on a balance.
+
+\subsection{Flipped labels and the strength of the prior}
+
+Equation~\eqref{eq:ch05-logodds} predicts something testable. Take a
+sentiment task and \emph{flip} every label in the demonstrations, so that
+glowing reviews are labelled \texttt{negative} and scathing ones
+\texttt{positive}. Will the model follow the semantic meaning of the words,
+or the flipped mapping shown in the prompt? In the Bayesian picture there
+are two concepts: ordinary sentiment, with a large prior, and ``flipped
+sentiment'', which is rare in natural text and so has a tiny prior, say
+$10^{-4}$. Suppose the model reads the sentiment of a review correctly with
+probability $1-\varepsilon$. Then a flipped label has probability
+$\varepsilon$ under the ordinary concept and $1-\varepsilon$ under the
+flipped one, so each flipped demonstration adds $\log\frac{1-\varepsilon}
+{\varepsilon}$ to the log-odds of ``flipped''.
+
+Figure~\ref{fig:ch05-flip} plots the consequences. A model that reads
+sentiment sharply ($\varepsilon=0.05$) gains almost 3 nats per example and
+is convinced after four demonstrations. A model that reads it blurrily
+($\varepsilon=0.35$) gains only $0.6$ nats per example: to it, a flipped
+label looks much like an ordinary mistake, and it needs fifteen examples to
+abandon its prior. This matches a striking empirical finding of Wei and
+colleagues in 2023: large models given flipped labels in context follow
+them, overriding what they know about the words, while small models keep
+predicting the original labels. The toy offers one way to read that
+result: the better a model understands its inputs, the more each
+demonstration tells it.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_flip.pdf}
+\caption{Overriding a prior with flipped labels, computed from
+Equation~\eqref{eq:ch05-logodds} (a toy model, not measurements of real
+LLMs). (a) The log-odds of the flipped concept start at the prior,
+$\ln 10^{-4}\approx-9.2$, and climb by $\ln\frac{1-\varepsilon}{\varepsilon}$
+per demonstration: straight lines whose slope is the strength of the
+evidence. (b) The same beliefs as probabilities; circles mark the first $k$
+at which the flipped task becomes more likely than not: $k=4$, $7$ and
+$15$. Notice that the
+sharp reader's sigmoid is both earlier and steeper.}
+\label{fig:ch05-flip}
+\end{figure}
+
+The same picture also explains a finding that seems at first to contradict
+this one. Min and colleagues reported in 2022 that, for many classification
+tasks, replacing the demonstrations' labels with \emph{random} labels hurt
+accuracy surprisingly little, whereas removing the demonstrations
+altogether, or changing their format, hurt a lot. Demonstrations do two
+jobs. They \emph{locate the task}: they reveal the input distribution, the
+set of possible labels and the format, which together single out ``some
+sentiment-labelling document'' from all the other kinds of text. And they
+supply \emph{input--label evidence}. Random labels destroy only the second
+job, and when the prior already favours the natural task strongly, a handful
+of noisy labels is not enough evidence to move it far. Consistently flipped
+labels, by contrast, push in the same direction every time, and enough of
+them win.
+
+\begin{keyidea}
+A prompt is evidence. In-context learning is the model updating its belief
+about what kind of document it is reading, and every demonstration adds a
+log-likelihood ratio to that belief. Strong priors need strong or plentiful
+evidence to overturn.
+\end{keyidea}
+
+Two cautions keep this picture honest. First, a few-shot prompt is not quite
+a natural document: the jumps between unrelated examples are ``seams'' that
+real text rarely contains. Xie and colleagues analysed this mismatch in a
+simplified setting, with documents generated by hidden Markov models, and
+showed that in-context learning still succeeds when the concepts are
+distinguishable enough; they also trained small Transformers on such
+synthetic data and watched in-context learning appear. Second, the Bayesian
+account tells us \emph{what} a good predictor must compute, not \emph{how}
+a Transformer computes it. For that, we have to open the box.
+
+% ------------------------------------------------------------
+\section{A learning algorithm inside the forward pass}\label{sec:ch05-gd}
+
+Why care? If in-context learning is learning, some algorithm must be running
+inside the network's forward pass. Finding it would turn a mystery into a
+mechanism. In a simplified setting, we can find it exactly, and it turns out
+to be an old friend: gradient descent.
+
+\subsection{A controlled experiment: regression in context}
+
+Natural language is too messy to dissect, so in 2022 Garg, Tsipras, Liang
+and Valiant proposed a cleaner test bed. Each ``document'' is a regression
+problem. Draw a hidden weight vector $\vect{w}\in\R^{D}$, draw inputs
+$\vect{x}_1,\dots,\vect{x}_k\in\R^{D}$, and set $y_i=\vect{w}\T\vect{x}_i$
+plus a little noise. Feed the pairs to a Transformer as a sequence, followed
+by a query input $\vect{x}_q$, and train it to predict $y_q$. Every sequence
+has a fresh $\vect{w}$, so memorising is useless; the only way to do well is
+to work out $\vect{w}$ from the examples in context, that is, to run a
+regression algorithm in the forward pass. Garg and colleagues found that
+trained Transformers did this about as well as the optimal least-squares
+estimator. The question is how.
+
+\subsection{One attention layer is one gradient step}
+
+We'll take the simplest possible model: a single attention layer without
+the softmax, called \emph{linear attention}: it uses raw dot products
+where the attention of \seevol{7}{Chapter 6} uses softmax weights. Each example becomes a
+token $\vect{z}_i = (\vect{x}_i, y_i)\in\R^{D+1}$, and the query becomes
+$\vect{z}_q = (\vect{x}_q, 0)$, with a zero in the slot where the answer
+should go. With key, query and value matrices
+$\mat{W}_K, \mat{W}_Q\in\R^{D\times(D+1)}$ and
+$\mat{W}_V\in\R^{(D+1)\times(D+1)}$, linear attention at the query position
+computes
+\begin{equation}\label{eq:ch05-linattn}
+\vect{u}_q = \frac{1}{k}\sum_{i=1}^{k}\big(\mat{W}_V\vect{z}_i\big)\,
+\big(\mat{W}_K\vect{z}_i\big)\T\big(\mat{W}_Q\vect{z}_q\big) \in \R^{D+1},
+\end{equation}
+a sum of value vectors, each weighted by a key--query dot product (a
+scalar). As in every Transformer, the result is added to the query's own
+vector through the residual connection (\seevol{7}{Chapter 7}), and we read
+the prediction $\hat{y}_q$ from the last slot of $\vect{z}_q+\vect{u}_q$.
+
+Figure~\ref{fig:ch05-lsa} shows one particular choice of the three
+matrices. The keys read off $\vect{x}_i$. The query reads off $\vect{x}_q$,
+transformed by a matrix $\mat{\Gamma}\in\R^{D\times D}$. The values carry
+$y_i$ into the empty answer slot.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  cx/.style={draw=accent!70, fill=accent!12, minimum width=0.85cm, minimum height=0.75cm, font=\small},
+  cy/.style={draw=lmcoral!80, fill=lmcoral!14, minimum width=0.85cm, minimum height=0.42cm, font=\small},
+  lab/.style={font=\footnotesize, text=black!70, align=center}]
+  \foreach \i/\n in {0/1, 1/2, 3/k} {
+    \node[cx] (x\i) at (1.2*\i, 0) {$\vect{x}_{\n}$};
+    \node[cy, anchor=north] (y\i) at (x\i.south) {$y_{\n}$};
+  }
+  \node at (1.2*2, -0.2) {$\cdots$};
+  \node[cx, fill=lmgreen!12, draw=lmgreen!80] (xq) at (6.0, 0) {$\vect{x}_q$};
+  \node[cy, anchor=north, fill=white, draw=lmgreen!80, densely dashed] (yq) at (xq.south) {$0$};
+  \node[lab, below=0.15cm of y1, xshift=0.6cm] {demonstration tokens $\vect{z}_i=(\vect{x}_i,y_i)$};
+  \node[lab, below=0.15cm of yq] {query token};
+  % sum node
+  \node[lmnode, minimum width=4.6cm] (sum) at (3.0, 2.15)
+    {$\displaystyle \hat{y}_q=\frac{1}{k}\sum_i \underbrace{y_i}_{\text{value}}\;
+     \underbrace{\vect{x}_i\T}_{\text{key}}\underbrace{\mat{\Gamma}\T\vect{x}_q}_{\text{query}}$};
+  \foreach \i in {0,1,3} { \draw[lmfaint, -{Stealth[length=1.6mm]}, thick] (x\i.north) -- (sum.south -| x\i.north); }
+  \draw[lmfaint, -{Stealth[length=1.6mm]}, thick] (xq.north) -- ++(0,0.58);
+  \draw[lmarrow, lmgreen!70!black] (sum.east) -- ++(1.9,0) |- (yq.east);
+  \node[lab, anchor=west] at (8.05, 0.9) {written into\\the empty slot};
+\end{tikzpicture}
+\caption{A linear attention layer that performs one step of gradient descent.
+Keys read the inputs $\vect{x}_i$, the query reads $\mat{\Gamma}\T\vect{x}_q$,
+and the values carry the labels $y_i$. The output, added into the query
+token's empty answer slot, is a label-weighted sum of similarities between
+the query and each example. Notice that with $\mat{\Gamma}=\eta\mat{I}$ this
+is exactly the prediction after one gradient step on the in-context
+examples (Theorem~\ref{thm:ch05-gd}).}
+\label{fig:ch05-lsa}
+\end{figure}
+
+Concretely, write $\mat{I}_D$ for the $D\times D$ identity, $\vect{0}$ for a
+column of zeros and $\vect{e}$ for the last standard basis vector of
+$\R^{D+1}$, and set
+\begin{equation}\label{eq:ch05-weights}
+\mat{W}_K = \big[\,\mat{I}_D \;\; \vect{0}\,\big],\qquad
+\mat{W}_Q = \big[\,\mat{\Gamma}\T \;\; \vect{0}\,\big],\qquad
+\mat{W}_V = \vect{e}\,\vect{e}\T .
+\end{equation}
+Then $\mat{W}_K\vect{z}_i=\vect{x}_i$, $\mat{W}_Q\vect{z}_q =
+\mat{\Gamma}\T\vect{x}_q$, and $\mat{W}_V\vect{z}_i = y_i\vect{e}$ (the
+matrix $\vect{e}\vect{e}\T$ zeroes every coordinate except the last). So
+each term of Equation~\eqref{eq:ch05-linattn} is
+$y_i\vect{e}\,\big(\vect{x}_i\T\mat{\Gamma}\T\vect{x}_q\big)$: a vector that
+is zero except in the answer slot. The scalar $\vect{x}_i\T\mat{\Gamma}\T
+\vect{x}_q$ is a number, so it equals its own transpose,
+$\vect{x}_q\T\mat{\Gamma}\vect{x}_i$. Adding up, the answer slot receives
+\begin{equation}\label{eq:ch05-lsa-pred}
+\hat{y}_q = 0 + \frac{1}{k}\sum_{i=1}^{k} y_i\,\vect{x}_q\T\mat{\Gamma}\vect{x}_i
+= \vect{x}_q\T\mat{\Gamma}\,\vect{h},
+\qquad \vect{h} = \frac{1}{k}\sum_{i=1}^{k} y_i\vect{x}_i ,
+\end{equation}
+where the $0$ is the query's own empty slot, passed through the residual
+connection.
+
+Now forget attention and run plain gradient descent (\seevol{2}{Chapter 5})
+on the in-context examples. The least-squares loss and its gradient are
+\begin{equation*}
+\mathcal{L}(\vect{w}) = \frac{1}{2k}\sum_{i=1}^{k}\big(\vect{w}\T\vect{x}_i - y_i\big)^2,
+\qquad
+\nabla\mathcal{L}(\vect{w}) = \frac{1}{k}\sum_{i=1}^{k}\big(\vect{w}\T\vect{x}_i - y_i\big)\vect{x}_i ,
+\end{equation*}
+the gradient following from the chain rule (the $2$ from the square cancels
+the $\tfrac12$). Start from $\vect{w}_0=\vect{0}$. The gradient there is
+$\nabla\mathcal{L}(\vect{0}) = -\frac1k\sum_i y_i\vect{x}_i = -\vect{h}$, so
+one step with learning rate $\eta$ gives $\vect{w}_1 = \vect{0} -
+\eta\,(-\vect{h}) = \eta\,\vect{h}$, and the prediction at the query is
+$\vect{w}_1\T\vect{x}_q = \eta\,\vect{x}_q\T\vect{h}$. Compare with
+Equation~\eqref{eq:ch05-lsa-pred}.
+
+\begin{theorem}{One linear attention layer is one gradient step}{ch05-gd}
+With the weights of Equation~\eqref{eq:ch05-weights} and
+$\mat{\Gamma}=\eta\mat{I}_D$, the linear attention layer's prediction
+equals the prediction of the linear model obtained by one step of gradient
+descent, with learning rate $\eta$ and starting point $\vect{w}_0=\vect{0}$,
+on the least-squares loss of the $k$ in-context examples. For general
+$\mat{\Gamma}$ it equals one step of \emph{preconditioned} gradient descent,
+$\vect{w}_1 = \mat{\Gamma}\T\vect{h}$.
+\end{theorem}
+
+\begin{proof}
+For $\mat{\Gamma}=\eta\mat{I}_D$, Equation~\eqref{eq:ch05-lsa-pred} gives
+$\hat{y}_q = \eta\,\vect{x}_q\T\vect{h}$, which is the gradient-step
+prediction derived above. For general $\mat{\Gamma}$,
+$\vect{x}_q\T\mat{\Gamma}\vect{h} = (\mat{\Gamma}\T\vect{h})\T\vect{x}_q$,
+the prediction of $\vect{w}_1 = \mat{\Gamma}\T\vect{h} =
+\vect{0} - \mat{\Gamma}\T\nabla\mathcal{L}(\vect{0})$.
+\end{proof}
+
+This observation was made in 2022 and 2023 by several groups, notably von
+Oswald and colleagues in a paper titled \emph{Transformers Learn In-Context
+by Gradient Descent}, and, with a broader view of which algorithms could be
+implemented, by Aky\"urek and colleagues. The listing checks it numerically.
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+D, k, eta = 4, 10, 0.5
+w = rng.standard_normal(D)          # the hidden task
+X = rng.standard_normal((k, D))     # k in-context inputs
+y = X @ w                           # ... and their labels
+xq = rng.standard_normal(D)         # the query input
+
+# (1) One gradient step on ||Xw - y||^2/(2k), from w = 0
+grad = X.T @ (X @ np.zeros(D) - y) / k
+w1 = np.zeros(D) - eta * grad
+print("gradient step:", xq @ w1)
+
+# (2) Linear attention: tokens (x_i, y_i), query (x_q, 0)
+Z = np.hstack([X, y[:, None]])      # k x (D+1)
+zq = np.append(xq, 0.0)
+P = np.hstack([np.eye(D), np.zeros((D, 1))])  # picks out x
+WK, WQ = P, eta * P                 # keys, query
+WV = np.zeros((D + 1, D + 1)); WV[D, D] = 1.0  # values y_i
+u = sum((WV @ z) * ((WK @ z) @ (WQ @ zq)) for z in Z) / k
+print("attention:    ", (zq + u)[D])  # last slot, residual
+\end{lstlisting}
+Both lines print $0.7765\ldots$, agreeing to every digit.
+
+\subsection{Training finds it on its own}
+
+A construction shows that attention \emph{can} implement gradient descent.
+Does training actually find it? Let's run the experiment. We fix the keys
+and values to the pattern above but let $\mat{\Gamma}$ be any $D\times D$
+matrix, initialise it at random, and train it by stochastic gradient
+descent on a stream of fresh regression tasks ($D=8$, $k=16$, inputs and
+weights drawn from standard Gaussians, label noise of variance
+$\sigma^2=0.25$). This is pretraining in miniature: an outer loop of
+gradient descent shaping the weights of an inner learner.
+
+Figure~\ref{fig:ch05-gamma} shows what happens. The random matrix fades,
+the off-diagonal entries shrink towards zero, and a clean diagonal appears:
+$\mat{\Gamma}$ becomes a multiple of the identity, which by
+Theorem~\ref{thm:ch05-gd} means the layer has learned to take one plain
+gradient step. Von Oswald and colleagues report that layers trained with all
+three matrices free end up computing the same prediction. The only thing training had to
+choose was the step size, and it chose about $0.63$. Why that number?
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_gamma.pdf}
+\caption{A linear attention layer trained on in-context regression
+($D=8$, $k=16$; synthetic tasks; $\mat{\Gamma}$ trained by SGD from a random
+start). Top: the learned matrix $\mat{\Gamma}$ at four moments. Bottom: the
+squared error on the query. The random start is worse than always guessing
+$0$; training drives the error down to the best value any single gradient
+step can reach. Notice that the diagonal emerges while the off-diagonal
+entries die away: the layer discovers gradient descent with a step size of
+about $0.63$, the value derived in this section's whybox.}
+\label{fig:ch05-gamma}
+\end{figure}
+
+\begin{whybox}{Why does training choose a step size of 0.63, and not 1?}
+Since $\E[\vect{x}\vect{x}\T]=\mat{I}$, the vector $\vect{h}=\frac1k\sum_i
+y_i\vect{x}_i$ is an unbiased estimate of the hidden $\vect{w}$ (in
+expectation, $\frac1k\sum_i\vect{x}_i\vect{x}_i\T\vect{w}=\vect{w}$). So
+why not use it as is, with $\mat{\Gamma}=\mat{I}$? Because with only 16
+examples in 8 dimensions it is a \emph{noisy} estimate, and when an estimate
+is noisy and the truth is known to be centred on zero, shrinking the estimate
+towards zero trades a little bias for a big cut in variance. That is the
+same logic as ridge regression and MAP estimation (\seevol{3}{Chapter 6}).
+Let's compute the best shrinkage exactly.
+
+Because $\vect{x}_q$ is a standard Gaussian independent of everything
+else, the expected squared error of $\hat{y}_q=\vect{x}_q\T\mat{\Gamma}
+\vect{h}$ (ignoring the label noise on $y_q$, which no predictor can remove)
+is $\E\big[(\vect{x}_q\T(\vect{w}-\mat{\Gamma}\vect{h}))^2\big] =
+\E\norm{\vect{w}-\mat{\Gamma}\vect{h}}^2$. This is a least-squares problem
+for $\mat{\Gamma}$; setting its derivative $-2\,\E\big[(\vect{w}-\mat{\Gamma}
+\vect{h})\vect{h}\T\big]$ to zero gives
+$\mat{\Gamma}^\star = \E[\vect{w}\vect{h}\T]\,\big(\E[\vect{h}\vect{h}\T]\big)^{-1}$.
+
+Write $\vect{h}=\hat{\mat{\Sigma}}\vect{w}+\vect{n}$, where
+$\hat{\mat{\Sigma}}=\frac1k\sum_i\vect{x}_i\vect{x}_i\T$ and
+$\vect{n}=\frac1k\sum_i\epsilon_i\vect{x}_i$ collects the label noise. Then
+$\E[\vect{w}\vect{h}\T]=\E[\vect{w}\vect{w}\T]\,\E[\hat{\mat{\Sigma}}]=
+\mat{I}$. For the other factor, $\E[\vect{h}\vect{h}\T] =
+\E[\hat{\mat{\Sigma}}^2] + \E[\vect{n}\vect{n}\T]$, using
+$\E[\vect{w}\vect{w}\T]=\mat{I}$ and the independence of the noise. Now
+$\E[\hat{\mat{\Sigma}}^2]=\frac1{k^2}\sum_{i,j}\E[\vect{x}_i\vect{x}_i\T
+\vect{x}_j\vect{x}_j\T]$. The $k(k-1)$ terms with $i\neq j$ each give
+$\mat{I}\cdot\mat{I}=\mat{I}$. The $k$ terms with $i=j$ each give
+$\E[\norm{\vect{x}}^2\vect{x}\vect{x}\T]=(D+2)\mat{I}$, because for a
+standard Gaussian $\E[x_a^2x_b^2]$ is $1$ when $a\neq b$ and $3$ when
+$a=b$, so each diagonal entry is $(D-1)+3$. Finally
+$\E[\vect{n}\vect{n}\T]=\frac{\sigma^2}{k}\mat{I}$. Altogether
+\begin{align*}
+\E[\vect{h}\vect{h}\T] &= \frac{k(k-1)+k(D+2)}{k^2}\mat{I}+\frac{\sigma^2}{k}\mat{I}
+= \Big(1+\frac{D+1+\sigma^2}{k}\Big)\mat{I},\\
+\mat{\Gamma}^\star &= \frac{1}{1+(D+1+\sigma^2)/k}\,\mat{I} .
+\end{align*}
+With $D=8$, $k=16$ and $\sigma^2=0.25$ this is $1/(1+9.25/16)=0.634$:
+the value training found. As $k\to\infty$ the estimate becomes reliable and
+$\mat{\Gamma}^\star\to\mat{I}$; with few examples the step shrinks.
+\end{whybox}
+
+\subsection{More steps, more layers}
+
+One gradient step is a weak learner. Figure~\ref{fig:ch05-icl-error}
+compares its error with the best possible prediction, the Bayesian
+posterior mean, which for Gaussian weights and noise is ridge regression
+(\seevol{4}{Chapters 2 and 3}). With 16 examples the one-step layer still has
+$37\%$ of the error of guessing zero, while the Bayes-optimal predictor is
+down to $3\%$. Taking more gradient steps closes most of the gap, and
+stacking attention layers is a natural way to take more steps: von Oswald
+and colleagues constructed multi-layer linear Transformers that do exactly
+this. Real Transformers trained on in-context regression, with softmax
+attention and many layers, land close to the optimal curve, as Garg and
+colleagues found; Aky\"urek and colleagues reported that, depending on
+depth and noise, trained models behave like gradient descent, ridge
+regression or exact least squares.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_icl_error.pdf}
+\caption{How well different in-context learners do on regression ($D=8$,
+label noise $\sigma^2=0.25$; synthetic tasks). Error on the query, relative
+to always guessing $0$, against the number of examples in context. The
+trained one-step attention layer (dots: simulation; line: the formula of
+the whybox) improves only slowly. Gradient descent with 3 or 10 steps (step
+size tuned for each $k$) does much better, and the Bayes-optimal posterior
+mean does best. Notice that all the learners agree at $k=1$, when there is
+too little evidence for any algorithm to matter, and spread apart as
+examples accumulate.}
+\label{fig:ch05-icl-error}
+\end{figure}
+
+How far does this carry over to a 100-billion-parameter model reading
+English? Only partly. Real language models use softmax attention, nonlinear
+feed-forward blocks and dozens of layers, and their in-context learning
+draws on many mechanisms at once. One of the best understood is the
+\emph{induction head}, a pair of attention heads that finds an earlier
+occurrence of the current token and copies whatever came after it: the
+pattern ``\dots A B \dots A $\to$ B''. Induction heads are a centrepiece of
+Chapter~\ref{ch:08}. What the regression experiments establish is a proof of
+principle: a forward pass can contain a learning algorithm, training will
+find one when the data rewards it, and the algorithm it finds can be read off
+the weights.
+
+% ------------------------------------------------------------
+\section{Chain of thought}\label{sec:ch05-cot}
+
+Why care? In-context learning lets a model pick up the \emph{format} of a
+task from examples. In 2022, researchers discovered that the same trick
+could change \emph{how well the model thinks}: show it examples that
+include worked reasoning, and it reasons. The idea grew into the
+``reasoning models'' of today.
+
+\subsection{Showing your work}
+
+Figure~\ref{fig:ch05-cot} reproduces the example that opens \emph{Chain of
+Thought Prompting Elicits Reasoning in Large Language Models} by Wei and
+colleagues (2022). On the left is an ordinary few-shot prompt: a word
+problem, its answer, then a new problem. The model answers $27$, which is
+wrong. On the right, the demonstration's answer is replaced by a short
+worked solution, a \emph{chain of thought}, ending in the answer. Given that
+prompt, the model writes its own chain of thought for the new problem and
+gets $9$, which is right.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+  card/.style={draw=#1, fill=#1!5, rounded corners=4pt, text width=7.0cm,
+    inner sep=6pt, font=\footnotesize, align=left},
+  head/.style={font=\small\bfseries, anchor=south west}]
+  \node[card=lmgray, anchor=north west] (L) at (0,0) {%
+    \textbf{Q:} Roger has 5 tennis balls. He buys 2 more cans of tennis balls.
+    Each can has 3 tennis balls. How many tennis balls does he have now?\\[2pt]
+    \textbf{A:} The answer is 11.\\[5pt]
+    \textbf{Q:} The cafeteria had 23 apples. If they used 20 to make lunch and
+    bought 6 more, how many apples do they have?\\[2pt]
+    \textbf{A:}\\[5pt]
+    {\color{lmcoral!85!black}\itshape model:} {\color{lmcoral!85!black}The answer is 27.}\ \textcolor{lmcoral}{\faTimes}};
+  \node[head] at (L.north west) {(a) standard few-shot prompt};
+  \node[card=accent, anchor=north west] (R) at (7.95,0) {%
+    \textbf{Q:} Roger has 5 tennis balls. He buys 2 more cans of tennis balls.
+    Each can has 3 tennis balls. How many tennis balls does he have now?\\[2pt]
+    \textbf{A:} {\color{accent}\itshape Roger started with 5 balls. 2 cans of 3 tennis balls
+    each is 6 tennis balls. 5 + 6 = 11.} The answer is 11.\\[5pt]
+    \textbf{Q:} The cafeteria had 23 apples. If they used 20 to make lunch and
+    bought 6 more, how many apples do they have?\\[2pt]
+    \textbf{A:}\\[5pt]
+    {\color{lmgreen!60!black}\itshape model:} {\color{lmgreen!50!black}The cafeteria had 23 apples
+    originally. They used 20 to make lunch. So they had 23 $-$ 20 = 3. They bought 6
+    more apples, so they have 3 + 6 = 9. The answer is 9.}\ \textcolor{lmgreen!80!black}{\faCheck}};
+  \node[head] at (R.north west) {(b) chain-of-thought prompt};
+\end{tikzpicture}
+\caption{Standard versus chain-of-thought prompting, after Figure~1 of Wei
+and colleagues (2022). The only change is in the demonstration's answer
+(purple italics): it now shows the intermediate steps. Notice that the model
+was never told to reason step by step; it imitated the format of the
+demonstration, and the format made room for the computation.}
+\label{fig:ch05-cot}
+\end{widefigure}
+
+The effect on arithmetic and commonsense word problems was large, but only
+for large models. In Wei and colleagues' experiments the benefit appeared
+for the biggest models they tested, on the order of a hundred billion
+parameters; smaller models wrote fluent chains of thought that did not hold
+together, and sometimes did worse than with ordinary prompts. A few months
+later, Kojima and colleagues found that the demonstrations were not even
+necessary. Appending the single sentence \emph{``Let's think step by step.''}
+after the question was enough to make a large model write out its reasoning
+first. On one benchmark of arithmetic word problems (MultiArith), this
+raised the zero-shot accuracy of one of OpenAI's instruction-following
+GPT-3 models from $17.7\%$ to $78.7\%$. Their paper's title was a riposte to
+GPT-3's: \emph{Large Language Models are Zero-Shot Reasoners}.
+
+\subsection{Why it works: room to compute}
+
+A Transformer does a fixed amount of computation per token. To produce the
+first token of its answer, the information flows up through the layers, and
+at each layer every position can look only at the layer below (at its own
+and earlier positions, thanks to the causal mask). So the longest chain of
+dependent steps that can lead to a single output token is bounded by the
+number of layers $L$. GPT-3, for instance, has 96 layers: whatever it
+works out before emitting a token is at most 96 sequential stages deep, no
+matter how hard the question.
+
+Figure~\ref{fig:ch05-depth} shows how a chain of thought escapes this limit.
+Each token the model writes is fed back in as input at the next position.
+So a result computed at the top of the network at step $t$ is available at
+the \emph{bottom} of the network at step $t+1$, where all $L$ layers can
+build on it. Writing $T$ intermediate tokens turns a computation of depth at
+most $L$ into one of depth up to about $L\times T$. The chain of thought is
+a scratchpad, a term used for this idea by Nye and colleagues in 2021,
+whose paper \emph{Show Your Work} trained models to write intermediate
+steps for tasks such as long addition and executing programs.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.74cm, y=0.66cm,
+  cell/.style={draw=black!25, fill=white, minimum width=0.46cm, minimum height=0.42cm, inner sep=0pt},
+  hot/.style={draw=accent, fill=accent!30, minimum width=0.46cm, minimum height=0.42cm, inner sep=0pt},
+  up/.style={accent!85!black, thick, -{Stealth[length=1.3mm]}},
+  back/.style={lmcoral, thick, -{Stealth[length=1.5mm]}},
+  lab/.style={font=\footnotesize, text=black!70, align=center}]
+  % (a) direct answer
+  \node[font=\small\bfseries, anchor=west] at (-0.4,4.5) {(a) answer at once};
+  \foreach \t in {0,...,4} { \foreach \l in {0,...,3} { \node[cell] at (\t,\l) {}; } }
+  \foreach \l in {0,...,3} { \node[hot] at (4,\l) {}; }
+  \foreach \l in {0,1,2} { \draw[up] (4,\l+0.2) -- (4,\l+0.8); }
+  \draw[decorate, decoration={brace, amplitude=3pt}, black!50] (-0.45,-0.3) -- (-0.45,3.3)
+    node[midway, left=4pt, lab] {$L$\\layers};
+  \node[lab] at (1.5,-0.85) {question};
+  \node[lab] at (4,-0.85) {answer};
+  \node[lab, text=accent!80!black] at (2,3.85) {serial depth $\le L$};
+  % (b) chain of thought
+  \begin{scope}[xshift=4.2cm]
+  \node[font=\small\bfseries, anchor=west] at (-0.4,4.5) {(b) chain of thought};
+  \foreach \t in {0,...,8} { \foreach \l in {0,...,3} { \node[cell] at (\t,\l) {}; } }
+  \foreach \t in {4,...,8} { \foreach \l in {0,...,3} { \node[hot] at (\t,\l) {}; } }
+  \foreach \t in {4,...,8} { \foreach \l in {0,1,2} { \draw[up] (\t,\l+0.2) -- (\t,\l+0.8); } }
+  \foreach \t in {4,...,7} { \draw[back] (\t+0.3,3.15) -- (\t+0.7,-0.15); }
+  \node[lab] at (1.5,-0.85) {question};
+  \node[lab] at (5.5,-0.85) {written steps};
+  \node[lab] at (8.1,-0.85) {answer};
+  \node[lab, text=accent!80!black] at (6,3.85) {serial depth up to $L\times T$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Why writing intermediate steps adds computation. Columns are token
+positions, rows are layers. (a) To answer immediately, all the work that
+leads to the answer token must fit within one pass up the $L$ layers.
+(b) With a chain of thought, each generated token (top of a column) is fed
+back in as the next input (coral arrows, from the top of one column to
+the bottom of the next), so later tokens can build on
+earlier results with a fresh stack of $L$ layers each. Notice that the model
+and its weights are identical in both panels; only the number of tokens it
+is allowed to write has changed.}
+\label{fig:ch05-depth}
+\end{figure}
+
+\begin{whybox}{If the model can do each step, why can't it just do them all silently?}
+Because ``can do each step'' and ``can do all the steps in one forward pass''
+are different claims. Take the cafeteria problem: subtract, then add. The
+second operation needs the first one's result. Inside one forward pass, the
+model would have to compute $23-20$ somewhere in its lower layers, route the
+result upwards, and add $6$ in higher layers, all before writing a single
+token. For two steps that is easy. For a problem needing twenty dependent
+steps, it may need more sequential stages than the network has, and even
+when the depth suffices, every intermediate result must be held in the
+model's internal activations, never checked.
+
+Writing the steps changes both things. Each intermediate result becomes a
+token, so it is computed by a full forward pass and then sits in the
+context where every later step can attend to it. And each step looks like
+something the model has seen countless times in pretraining text (``$23-20
+=3$''), so each prediction is a familiar, high-probability one, rather than
+a single leap from question to answer that may never have appeared in
+training. There is a probabilistic way to say this too. If $\vect{r}$ is a
+reasoning chain and $a$ the answer, then by the law of total probability
+$p(a\given q)=\sum_{\vect{r}}p(a\given\vect{r},q)\,p(\vect{r}\given q)$.
+Answering at once forces the model to estimate the left side in one step;
+reasoning lets it sample a likely $\vect{r}$ and then read off an answer that
+is nearly determined by it.
+\end{whybox}
+
+\subsection{Asking several times: self-consistency}
+
+That last formula suggests an improvement. A single sampled chain of thought
+might go astray. But if we sample several chains independently (generating
+with some randomness, as Chapter~\ref{ch:06} will explain) and take a
+\emph{majority vote} over their final answers, the errors, which tend to
+scatter over many different wrong answers, are outvoted by the right answer,
+which keeps recurring. Wang and colleagues introduced this
+\emph{self-consistency} method in 2022, and it gave sizeable gains on
+arithmetic and commonsense benchmarks on top of chain-of-thought prompting.
+
+\begin{example}{Three votes}{ch05-vote}
+Each sampled chain reaches the right answer with probability $0.6$ and
+otherwise one of four wrong answers, each with probability $0.1$. We sample
+three chains and take the majority, breaking a three-way tie at random. The
+majority is right if at least two chains are right:
+$0.6^3 + 3\times0.6^2\times0.4 = 0.216+0.432=0.648$. It can also be right
+by luck: one chain is right and the other two hit \emph{different} wrong
+answers, a three-way tie won with probability $\tfrac13$. Two wrong chains
+disagree with probability $0.4^2 - 4\times0.1^2 = 0.12$ (all wrong pairs
+minus the four matching ones), so this case contributes
+$3\times0.6\times0.12\times\tfrac13=0.072$. Total: $0.720$, up from $0.6$
+with a single chain.
+\end{example}
+
+Figure~\ref{fig:ch05-vote} extends the calculation to more samples. The
+pattern to notice is the condition for success: voting helps whenever the
+right answer is the single \emph{most likely} answer, even if it is right
+less than half the time, because the vote converges to the most likely
+answer. When some wrong answer is more popular than the right one, the
+same vote converges confidently on the wrong answer.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_vote.pdf}
+\caption{Self-consistency: accuracy of the majority answer over $n$
+independently sampled reasoning chains (Monte Carlo, 200{,}000 trials per
+point). If errors scatter over many wrong answers, voting drives accuracy
+towards $100\%$, even when each chain is right only $35\%$ of the time. If
+one wrong answer is more likely than the right one, voting makes things
+worse. Notice that $n=2$ never helps: two chains either agree, or tie and
+are broken at random.}
+\label{fig:ch05-vote}
+\end{figure}
+
+Two notes of caution. First, a chain of thought is not guaranteed to be a
+faithful account of how the model reached its answer. Studies have found
+cases where a model's answer was swayed by a feature of the prompt (for
+instance, demonstrations whose correct answer was always option (A)) while
+its written reasoning never mentioned that feature. Second, prompting is
+only the beginning. Since 2024, models have been \emph{trained} with
+reinforcement learning to produce long chains of thought that end in
+verifiably correct answers, and spending more tokens on reasoning at test
+time has become a scaling axis of its own. That story belongs to
+\seevol{11}{Chapter 7}.
+
+% ------------------------------------------------------------
+\section{Emergence: sudden abilities, or a trick of the ruler?}\label{sec:ch05-emergence}
+
+Chain-of-thought prompting helped only the largest models. GPT-3's few-shot
+learning was much stronger in the largest model. On plots of accuracy
+against model size, many tasks show the same shape: accuracy hugs zero (or
+chance) for model after model, then shoots up. This pattern raises one of
+the most consequential questions about large models: can we predict what
+the next, bigger model will be able to do?
+
+\subsection{The emergence claim}
+
+In 2022, Wei and colleagues gathered dozens of such curves in a paper titled
+\emph{Emergent Abilities of Large Language Models}. They drew on few-shot
+tasks from the BIG-Bench collection and elsewhere, among them multi-digit
+arithmetic, unscrambling words and transliterating words into the
+International Phonetic Alphabet, and on prompting techniques such as chain
+of thought, and gave a definition.
+
+\begin{definition}{Emergent ability (Wei and colleagues, 2022)}{ch05-emergent}
+An ability is \emph{emergent} if it is not present in smaller models but is
+present in larger models. On a plot of task performance against scale
+(training compute or parameter count, on a logarithmic axis), performance
+stays near random until some scale and then rises well above it, in a way
+that could not be predicted by extrapolating the smaller models.
+\end{definition}
+
+Notice what the definition does not say. It does not claim that the
+ability arrives from nowhere, only that the smaller models gave no warning
+of it: their scores sat at the floor, so there was no trend to extend. The
+word itself, and the idea that a change in quantity can become a change in
+quality, were borrowed from physics.
+
+\begin{history}{``More is different'' (1972) and emergence in AI (2022)}
+In 1972 the physicist Philip W. Anderson, who would share the Nobel Prize
+in Physics five years later, published a short essay in \emph{Science}
+titled \emph{More Is Different}. Its target was a common belief among
+scientists that, once you know the fundamental laws governing the parts,
+everything about the whole follows. Anderson agreed that the laws apply but
+argued that, at each new level of size and complexity, genuinely new
+properties appear that are best understood on their own terms:
+superconductivity is not usefully described as ``just'' electrons, nor
+biology as ``just'' chemistry. Wei and colleagues took up the essay's
+phrase and its spirit fifty years later. The parts of a language model are
+simple and fully known (matrix multiplications trained on next-token
+prediction), yet new competences seemed to appear at scale that no one had
+designed, and the paper argued that further scaling might unlock more.
+\end{history}
+
+If emergence is real and unpredictable, it matters for planning and for
+safety: a lab could train a model and discover only afterwards that it can
+do something important, beneficial or dangerous, that its predecessors could
+not. Chapter~\ref{ch:03} gave us a reason for suspicion, though. Loss falls
+smoothly and predictably. How can the abilities built on it jump?
+
+\subsection{The mirage argument}
+
+In 2023 Schaeffer, Miranda and Koyejo gave a pointed answer in a paper
+titled \emph{Are Emergent Abilities of Large Language Models a Mirage?} Their
+claim: much of the apparent suddenness comes not from the models but from
+the \emph{metrics} used to score them.
+
+Here is the core of the argument, which Chapter~\ref{ch:03} previewed. Take
+a task whose answer is $L$ tokens long, such as the digits of a product,
+scored by \emph{exact match}: right only if every token is right. Suppose,
+as a simplification, that the model gets each answer token right
+independently with probability $p$. Then
+\begin{equation}\label{eq:ch05-exact}
+\text{exact-match accuracy} = p^{L} = e^{-L\,\ell},
+\qquad \ell = -\ln p ,
+\end{equation}
+where $\ell$ is the per-token loss on the answer tokens (when the model's
+probability for the right token is $p$, its loss on that token is
+$-\ln p$). Scaling laws say $\ell$ falls smoothly, as a power law in compute.
+But Equation~\eqref{eq:ch05-exact} passes $\ell$ through an exponential with
+a large multiplier $L$, and that turns a gentle slope into a cliff.
+
+Figure~\ref{fig:ch05-mirage} shows one synthetic model family through four
+lenses. The per-token loss in panel (a) is a perfect straight line on
+log--log axes. Panel (b) shows exact match on a ten-token answer: flat at
+zero across two orders of magnitude of compute, then a steep climb, the
+classic emergence curve. Panel (c) scores the same models with partial
+credit, the expected number of wrong tokens, and the cliff is gone; on
+log axes it is nearly a straight line, as predictable as the loss. Nothing
+changed but the ruler.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\linewidth]{ch05_mirage.pdf}
+\caption{One family of synthetic models seen through four metrics. Per-token
+loss on the answer falls as a pure power law in compute (a). (b) Exact match
+on a 10-token answer, $p^{10}$, stays near zero for two decades of compute
+and then rises steeply, looking ``emergent''; a single token (gray) improves
+far more gradually. (c) Partial credit (expected wrong tokens) improves
+smoothly and predictably. (d) Exact match measured on 100 test questions
+(open squares) reads as exactly zero for the smaller models, while 100{,}000
+questions (dots) reveal small but steadily growing accuracy. Notice that the
+models are identical in all four panels.}
+\label{fig:ch05-mirage}
+\end{figure}
+
+\begin{whybox}{If the loss falls smoothly, how can any ability appear suddenly?}
+Let's follow numbers through Equation~\eqref{eq:ch05-exact}, using the
+models of Figure~\ref{fig:ch05-mirage} with $L=10$.
+
+At $10^{20}$ FLOPs the per-token loss is $\ell=0.95$ nats, so $p=e^{-0.95}
+=0.39$ and exact match is $0.39^{10}\approx 0.0001$. Ten times the compute
+lowers the loss by a factor of $10^{0.5}\approx3.2$, to $\ell=0.30$: now
+$p=0.74$ and exact match is $0.74^{10}=0.05$. Another factor of ten gives
+$\ell=0.095$, $p=0.91$ and exact match $0.39$.
+
+Read across those three models. The per-token loss fell by the same factor,
+$3.2$, at each step: perfectly smooth. Per-token accuracy rose from $39\%$
+to $74\%$ to $91\%$: steady. But exact match went from one in ten thousand
+to $5\%$ to $39\%$, which on a plot looks like nothing, nothing, then
+something. The reason is that $p^{10}$ is tiny until $p$ is close to 1:
+being right on each token $74\%$ of the time almost never gets all ten
+right. The ``sudden'' ability is the moment the per-token accuracy gets
+close enough to 1 for the tenth power to notice. Longer answers make the
+cliff later and the preceding flat stretch longer. (The independence
+assumption is a simplification, but the moral survives: any metric that
+demands many things to go right at once amplifies smooth progress into an
+apparent jump.)
+\end{whybox}
+
+There is a second, humbler source of apparent suddenness: \emph{resolution}.
+Panel (d) of Figure~\ref{fig:ch05-mirage} simulates measuring exact match
+on finite test sets. With 100 questions, a model whose true accuracy is
+$0.5\%$ gets all of them wrong with probability $0.995^{100}\approx0.61$, so
+more often than not it scores exactly zero. A test set of 100 questions
+simply cannot tell $0.5\%$ from $0\%$. Many benchmark tasks have a few
+hundred questions or fewer, so a run of zeros followed by a jump is what
+smooth improvement looks like through a coarse instrument. With 100{,}000
+questions, the same models show accuracy creeping up from one in ten
+thousand.
+
+\begin{pitfall}
+\emph{The tempting conclusion:} ``Models below size $X$ score zero on this
+task, so they lack the ability, and it will appear only above $X$.''
+\emph{Why it's tempting:} zero looks like absence, and the curve really is
+flat. \emph{The trouble:} a zero exact-match score is compatible with steady
+progress on every component of the task, and with a true accuracy just
+below the test set's resolution of one question in $n$. \emph{The fix:}
+before calling an ability absent, look at a continuous measure (the
+probability the model assigns to the correct answer, or partial credit), and
+use enough test questions to resolve small accuracies.
+\end{pitfall}
+
+\subsection{So is emergence real?}
+
+The mirage argument does not settle everything, and it is worth being
+precise about what it shows. It shows that a sharp curve \emph{can} arise
+from smooth underlying progress, and that for many reported emergent
+abilities, switching to a continuous metric makes the curve smooth. It does
+not show that every jump dissolves, and three points keep the debate alive.
+
+First, for a user, exact match is often the metric that matters. A
+calculator that gets each digit right $91\%$ of the time is useless; the
+capability ``reliably multiplies'' really does arrive late, even if it was
+predictable in principle. Emergence in that sense is real; the open
+question is only whether it can be forecast. Second, some tasks resist
+smooth proxies: for multiple-choice questions, accuracy sits at chance until
+the probability of the right option overtakes the others, and choosing a
+continuous proxy that predicts this in advance is not always
+straightforward. Third, genuinely abrupt changes do happen \emph{inside}
+models. Olsson and colleagues found in 2022 that induction heads form in a
+sudden phase change early in training, visible as a bump in the loss curve
+and coinciding with a jump in in-context learning ability; Chapter~\ref{ch:08}
+returns to that story.
+
+\begin{inpractice}
+How the field has adapted, in practice, to the emergence debate:
+\begin{itemize}
+\item \emph{Forecast with smooth quantities.} Track the log-probability of
+the correct answer, or a pass rate averaged in log space, across a ladder of
+smaller models, and extrapolate that rather than raw accuracy. The GPT-4
+technical report describes predicting performance on a set of coding
+problems this way, from models trained with far less compute.
+\item \emph{Use big, clean evaluation sets} so that small accuracies are
+resolvable and contamination (Chapter~\ref{ch:02}) does not fake a jump.
+\item \emph{Expect surprises anyway.} Smooth proxies narrow the uncertainty
+but do not remove it, so labs also evaluate new models directly for
+important or dangerous capabilities before release (\seevol{11}{Chapter 8}).
+\end{itemize}
+\end{inpractice}
+
+The emerging consensus, at the time of writing, is a middle position.
+Underlying competence mostly improves smoothly with scale, much as loss does.
+What users experience as abilities are thresholds on that competence, and
+thresholds can be crossed abruptly. The work of prediction is to find the
+smooth quantity underneath each threshold.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch05-summary}
+
+A pretrained language model can learn a task from demonstrations in its
+prompt with its weights frozen: it is a fixed function from (examples,
+query) to answer whose answers improve with more examples, and its memory is
+its activations. Next-token training produces this ability because every
+document is written under a hidden concept, and the ideal predictor must
+infer that concept as Bayes' theorem prescribes; a few-shot prompt is a
+document whose concept is the task. Evidence adds up in log-odds, so strong
+priors resist a few contrary examples, and sharp readers can follow flipped
+labels that blurry readers ignore.
+
+In a toy we could see the mechanism: one linear attention layer computes a
+gradient step on its context, and training discovers it, step size and all.
+Chain-of-thought prompting gives a model room to compute, since each written
+token buys another full pass through the network, and majority voting over
+sampled chains adds more. Finally, abilities that seem to switch on with
+scale are often smooth progress seen through all-or-nothing metrics and
+small test sets, though thresholds that matter to users, and some abrupt
+changes inside models, are real.
+
+\begin{recap}
+\begin{itemize}
+\item You can define in-context learning, distinguish zero-, one- and
+few-shot prompts, and contrast in-context learning with fine-tuning.
+\item You can explain in what sense a frozen model ``learns'', and where its
+short-term memory lives.
+\item You can derive why the ideal next-token predictor for a corpus with
+hidden concepts performs Bayesian inference over those concepts, and why
+minimising cross-entropy drives a model towards it.
+\item You can compute posterior beliefs and predictions for a small few-shot
+prompt, and use log-odds to predict how many demonstrations it takes to
+overturn a prior.
+\item You can prove that a linear attention layer can implement one step of
+gradient descent on in-context examples, and derive the step size that
+training selects.
+\item You can explain why chain-of-thought prompting helps, in terms of
+serial computation per token, and compute the accuracy of majority voting
+over sampled chains.
+\item You can explain how all-or-nothing metrics and small test sets can make
+smooth improvement look emergent, and state what the mirage argument does
+and does not establish.
+\end{itemize}
+\end{recap}
+
+Throughout this chapter we have said that the model ``writes'' a
+continuation, ``samples'' a chain of thought, or answers with ``some
+randomness''. We have never said how. A language model outputs a
+probability distribution over the next token; turning that into text is a
+choice, and the choice matters: greedy decoding, beam search, temperature
+and nucleus sampling produce strikingly different text from the same model,
+and doing any of them fast enough to serve millions of users requires some
+clever engineering. That is the subject of Chapter~\ref{ch:06}.
+
+\exercisesection
+\begin{exlist}
+\item\label{ex:ch05-words} \easy A colleague says: ``In-context learning
+isn't learning at all, because nothing is stored. It's just pattern
+matching.'' Write a short reply that (a) states a definition of learning
+under which in-context learning counts, (b) explains where the information
+from the demonstrations is kept and for how long, and (c) concedes one
+genuine difference between in-context learning and fine-tuning.
+
+\item\label{ex:ch05-country-prior} \easy Redo Example~\ref{ex:ch05-country} with
+the prior changed to $0.6$ for language, $0.3$ for nationality and $0.1$ for
+capital, keeping the likelihoods $0.9$ and $0.001$. (a) What does the model
+predict for \texttt{Mexico ->} with no examples? (b) After \texttt{France
+-> French}? (c) Which single demonstration, among \texttt{Brazil ->
+Brazilian}, \texttt{Japan -> Tokyo} and \texttt{Peru -> Spanish}, would
+best convince the model that the task is ``nationality''? Compute the
+posterior after it.
+
+\item\label{ex:ch05-flip} \medium Using Equation~\eqref{eq:ch05-logodds},
+(a) show that the number of flipped demonstrations needed before the
+flipped concept is more likely than not is the smallest integer $k$ with
+$k > \ln\frac{1-\pi}{\pi}\big/\ln\frac{1-\varepsilon}{\varepsilon}$, where
+$\pi$ is the prior probability of the flipped concept. (b) Evaluate it for
+$\pi=10^{-4}$ and $\varepsilon\in\{0.05, 0.2, 0.35, 0.45\}$. (c) What
+happens as $\varepsilon\to\tfrac12$, and why does that make sense?
+
+\item\label{ex:ch05-random} \medium A model reads sentiment with error rate
+$\varepsilon$. Its demonstrations have \emph{random} labels, each label
+correct with probability $\tfrac12$ independently. Compare two concepts:
+ordinary sentiment, and ``labels are random coin flips''. (a) Show that the
+expected log-likelihood ratio per demonstration, in favour of the random
+concept, is $\tfrac12\ln\frac{1/2}{1-\varepsilon}+
+\tfrac12\ln\frac{1/2}{\varepsilon}$. (b) Evaluate it for $\varepsilon=0.3$
+and $\varepsilon=0.05$. (c) With a prior of $10^{-3}$ on the random concept,
+roughly how many demonstrations does each model need before it expects to
+favour the random concept? Relate your answer to the finding of Min and
+colleagues.
+
+\item\label{ex:ch05-gd2} \medium (a) Show that one gradient step with
+learning rate $\eta$ on the least-squares loss of Section~\ref{sec:ch05-gd},
+starting from an arbitrary $\vect{w}_0$ instead of $\vect{0}$, gives the
+prediction $\vect{w}_0\T\vect{x}_q + \frac{\eta}{k}\sum_i r_i\,
+\vect{x}_i\T\vect{x}_q$, where $r_i = y_i - \vect{w}_0\T\vect{x}_i$ is the
+residual of example $i$. (b) Suppose the demonstration tokens hold
+$(\vect{x}_i, r_i)$ instead of $(\vect{x}_i, y_i)$, and the query token holds
+$(\vect{x}_q, \vect{w}_0\T\vect{x}_q)$ instead of $(\vect{x}_q, 0)$. Show
+that the layer of Theorem~\ref{thm:ch05-gd} with $\mat{\Gamma}=\eta\mat{I}$
+outputs exactly the prediction of part (a). (c) Explain in words why the
+formula means ``nudge the current prediction towards the residuals of the
+examples most similar to the query''.
+
+\item\label{ex:ch05-gamma} \hard For the in-context regression setup of
+Section~\ref{sec:ch05-gd}, (a) show that the expected error of the optimal
+one-step layer is $\E\norm{\vect{w}-\mat{\Gamma}^\star\vect{h}}^2 =
+D\big(1-c\big)$ with $c = 1/\big(1+(D+1+\sigma^2)/k\big)$. (Hint: expand
+the square and use $\E[\vect{w}\vect{h}\T]=\mat{I}$ and
+$\E[\vect{h}\vect{h}\T]=c^{-1}\mat{I}$.) (b) Evaluate the relative error
+$1-c$ for $D=8$, $\sigma^2=0.25$ and $k=16$, and compare with
+Figure~\ref{fig:ch05-icl-error}. (c) How does the error behave for large
+$k$? Why is this much slower than the Bayes-optimal predictor once
+$k>D$?
+
+\item\label{ex:ch05-depth} \easy A model has $L=32$ layers. A task requires
+a chain of 100 dependent elementary operations, and suppose each layer can
+perform at most one of them. (a) Can the model answer reliably in a single
+token? (b) What is the minimum number of tokens of chain of thought it would
+need, under this crude model? (c) Give one reason the crude model is too
+pessimistic and one reason it is too optimistic.
+
+\item\label{ex:ch05-vote-math} \medium Each sampled chain of thought is correct
+with probability $p$. (a) With exactly one possible wrong answer, compute
+the accuracy of majority voting over $n=3$ chains as a function of $p$,
+and show it exceeds $p$ exactly when $p>\tfrac12$. (b) Now let the wrong
+answers be spread over so many possibilities that two wrong chains never
+agree. Compute the majority-vote accuracy for $n=3$ (ties broken at
+random) and show that it exceeds $p$ for every $0<p<1$. (c) Explain in
+words why the two answers differ.
+
+\item\label{ex:ch05-resolution} \medium A benchmark has $n$ questions and is
+scored by exact match on a 5-token answer. (a) What per-token accuracy $p$
+gives an exact-match accuracy of $1\%$? (b) For $n=100$, what is the
+probability that a model with true accuracy $1\%$ scores exactly zero?
+(c) How large must $n$ be for that probability to fall below $5\%$?
+(d) Explain how your answers bear on claims of emergence.
+
+\item\label{ex:ch05-code} \medium \emph{Coding.} Write a short NumPy script
+that reproduces the idea of Figure~\ref{fig:ch05-mirage}(b, c): for a range
+of compute values $C$ from $10^{19}$ to $10^{24}$, set the per-token loss to
+$\ell = 3\,(C/10^{19})^{-1/2}$, and plot exact-match accuracy $p^L$ for
+$L=1, 5, 20$ and the expected number of wrong tokens $L(1-p)$, against $C$
+on a log axis. At what compute does exact match reach $50\%$ for each $L$?
+Derive the answer in closed form and check it against your plot.
+\end{exlist}

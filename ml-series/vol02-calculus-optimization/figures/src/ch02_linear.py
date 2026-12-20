@@ -31,8 +31,9 @@ def fig_zoom():
             ax.add_patch(Rectangle(Q - nw, 2 * nw, 2 * nw, fill=False, ec=lm.CORAL, lw=1.0, zorder=6))
         if i == 3:
             arrow(ax, Q, Q + 0.55 * hw * g / gn, lm.CORAL, lw=1.6, z=7)
-            ax.text(Q[0] + 0.5 * hw * g[0] / gn + 0.008, Q[1] + 0.5 * hw * g[1] / gn - 0.03,
-                    r"$\nabla f$", color=lm.CORAL, fontsize=8.5)
+            ax.text(Q[0] + 0.62 * hw * g[0] / gn, Q[1] + 0.55 * hw * g[1] / gn - 0.30 * hw,
+                    r"$\nabla f$", color=lm.CORAL, fontsize=9, ha="center", va="center",
+                    bbox=dict(fc="white", ec="none", alpha=0.85, pad=0.8), zorder=8)
         ax.set_xlim(xs[0], xs[-1]); ax.set_ylim(ys[0], ys[-1]); ax.set_aspect("equal")
         ax.set_xticks([]); ax.set_yticks([])
         for s in ax.spines.values():

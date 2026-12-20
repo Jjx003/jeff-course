@@ -99,10 +99,10 @@ def fig_dial():
             continue
         arrow(ax, (0, 0), (np.cos(th), np.sin(th)), col, lw=1.1, head=0.35, z=2)
         ax.text(1.2 * np.cos(th), 1.18 * np.sin(th), f"{c:+.2f}".replace("+0.00", "0").replace("-0.00", "0"),
-                fontsize=6.5, ha="center", va="center", color=col)
+                fontsize=7, ha="center", va="center", color=col)
     arrow(ax, (0, 0), (1, 0), lm.INK, lw=2.2, head=0.4, z=5)
     ax.text(0.62, -0.16, r"$\mathbf{u}$", fontsize=9.5, ha="center", va="center", color=lm.INK)
-    ax.text(1.2, 0.0, "+1", fontsize=6.5, ha="center", va="center", color=cm(0.0))
+    ax.text(1.2, 0.0, "+1", fontsize=7, ha="center", va="center", color=cm(0.0))
     fig.text(0.01, 0.98, r"(a) $\mathbf{u}\cdot\mathbf{v}$ for unit arrows", fontsize=8.5, va="top")
     # (b) the curve
     ax = fig.add_axes([0.53, 0.2, 0.45, 0.62])

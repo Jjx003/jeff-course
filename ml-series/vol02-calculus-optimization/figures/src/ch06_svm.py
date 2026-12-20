@@ -40,7 +40,7 @@ for n in np.nonzero(mu)[0]:
     ax.scatter(*X[n], s=95, facecolor="none", edgecolor=lm.GOLD, linewidth=1.6, zorder=6)
     t = ax.text(X[n, 0] + 0.17, X[n, 1] - 0.05, f"$\\mu={mu[n]:.2f}$", fontsize=7.5, va="center", zorder=7)
     white_halo(t)
-white_halo(ax.text(2.0, -2.45, r"every other point: $\mu_n=0$", fontsize=7.5))
+white_halo(ax.text(-2.65, -2.45, r"every other point: $\mu_n=0$", fontsize=7.5, ha="left"))
 ax.set_xlim(-2.8, 3.3); ax.set_ylim(-2.7, 3.0)
 ax.set_aspect("equal")
 ax.set_xlabel("$x_1$"); ax.set_ylabel("$x_2$")

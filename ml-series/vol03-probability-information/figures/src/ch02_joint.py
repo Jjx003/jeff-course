@@ -54,11 +54,20 @@ def fig_table():
     # conditional slice: p(y | x = 3)
     ax2 = fig.add_axes([0.72, 0.2, 0.26, 0.6])
     cond = J[:, 3] / px[3]
-    ax2.bar([0, 1], J[:, 3], width=0.55, color=lm.GRAY, alpha=0.5, label="slice", zorder=2)
-    ax2.bar([0, 1], cond, width=0.32, color=lm.CORAL, zorder=3)
+    off, w = 0.19, 0.34
+    ax2.bar(np.arange(2) - off, J[:, 3], width=w, color=lm.GRAY, alpha=0.55, zorder=2)
+    ax2.bar(np.arange(2) + off, cond, width=w, color=lm.CORAL, zorder=3)
     for k in range(2):
-        ax2.text(k + 0.2, cond[k] + 0.02, f"{cond[k]:.2f}", fontsize=8.5, color=lm.CORAL, va="bottom")
-        ax2.text(k - 0.2, J[k, 3] + 0.02, f"{J[k, 3]:.2f}", fontsize=7.5, color="#666666", va="bottom", ha="right")
+        ax2.text(k + off, cond[k] + 0.02, f"{cond[k]:.2f}", fontsize=8.5, color=lm.CORAL,
+                 va="bottom", ha="center")
+        ax2.text(k - off, J[k, 3] + 0.02, f"{J[k, 3]:.2f}", fontsize=7.5, color="#666666",
+                 va="bottom", ha="center")
+    ax2.text(-0.55, 0.66, "grey: the column\nas it sits in the\ntable (total 0.08)", fontsize=7,
+             color="#666666", va="center", ha="left")
+    ax2.annotate("", xy=(1 + off - 0.12, 0.62), xytext=(1 - off, 0.12),
+                 arrowprops=dict(arrowstyle="-|>", color=lm.CORAL, lw=0.8,
+                                 connectionstyle="arc3,rad=-0.3"))
+    ax2.text(0.74, 0.44, r"$\div\,0.08$", fontsize=8, color=lm.CORAL, ha="right")
     ax2.set_xticks([0, 1]); ax2.set_xticklabels(["ham", "spam"])
     ax2.set_ylim(0, 0.95); ax2.set_yticks([0, 0.5])
     ax2.set_xlim(-0.6, 1.6)
@@ -146,9 +155,9 @@ def fig_quadrants():
     ax.text(xl[1] - 0.1, yl[0] + 1, "$-$", color=lm.CORAL, fontsize=14, ha="right", va="bottom")
     ax.set_xlim(xl); ax.set_ylim(yl)
     lm.annotate(ax, "signed area\n$(x-\\bar x)(y-\\bar y)>0$", xy=(mx + 0.6 * (x[ip] - mx), my + 0.6 * (y[ip] - my)),
-                xytext=(mx + 1.6, my - 22), color=A)
+                xytext=(mx + 1.25, my - 15), color=A)
     lm.annotate(ax, "signed area $<0$", xy=(mx + 0.5 * (x[ineg] - mx), my + 0.5 * (y[ineg] - my)),
-                xytext=(xl[0] + 0.4, my + 21), color=lm.CORAL)
+                xytext=(xl[0] + 0.4, my + 12), color=lm.CORAL)
     ax.text(mx + 0.05, yl[0] + 0.5, r"$\bar x$", fontsize=8.5, color="#555555", va="bottom")
     ax.text(xl[1], my + 0.5, r"$\bar y$", fontsize=8.5, color="#555555", ha="right", va="bottom")
     ax.set_xlabel("hours of practice per week (synthetic)")

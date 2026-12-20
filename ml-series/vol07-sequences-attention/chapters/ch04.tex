@@ -1,0 +1,1405 @@
+% ============================================================
+% Volume 7, Chapter 4 — Gated Memory: LSTMs and GRUs
+% Figures: figures/src/ch04_gating.py (gating, halflife),
+%          figures/src/ch04_handwired.py (hand-wired LSTM traces),
+%          figures/src/ch04_delay.py (delayed recall: RNN vs LSTM vs GRU),
+%          figures/src/ch04_forgetbias.py (forget-gate bias at initialisation),
+%          figures/src/ch04_gru_geometry.py (GRU update as interpolation);
+%          figures/src/ch04_cells.py is the shared NumPy library (gradient-checked).
+%          Five TikZ diagrams inline (rewrite vs. add, LSTM cell, GRU cell,
+%          stacked RNN, bidirectional RNN).
+% ============================================================
+\chapter{Gated Memory: LSTMs and GRUs}\label{ch:04}
+
+\begin{bridge}
+Chapter~\ref{ch:03} built a network that reads with a running summary, and then
+found its flaw: every step back in time multiplies the gradient by another
+Jacobian, so the lessons that span many steps fade before they arrive. The
+vanilla RNN can \emph{hold} a memory; gradients just can't teach it to. This
+chapter changes the cell itself. We'll give the network a second state that is
+updated by \emph{adding}, guard it with learned gates, derive exactly why
+gradients survive the trip, meet the leaner GRU, and finally stack recurrent
+layers and run them in both directions.
+\end{bridge}
+
+At the end of Chapter~\ref{ch:03} we left a small recurrent network staring at a
+coin flip. Its job was almost insultingly simple: see one bit, ignore a stream of
+random distractors for $L$ steps, then report the bit. With 32 hidden units, Adam
+and gradient clipping, it learned the task perfectly up to $L = 20$ and failed every
+time from $L = 40$ on. Nothing was wrong with its capacity. The gradient that
+would have taught it to store the bit simply arrived too faint to hear.
+
+Now change one thing. Keep the 32 units, the optimiser, the 1{,}200 updates, the
+clipping and the data, and replace only the formula that updates the state.
+Figure~\ref{fig:ch04-delay} shows what happens. The new networks learn the task at
+$L = 100$ as reliably as at $L = 10$. Same data, same budget, same training
+algorithm; a different cell.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_delay.pdf}
+\caption{Chapter~\ref{ch:03}'s delayed-recall task (report a bit seen $L$ steps
+ago, ignoring random distractors), for three 32-unit cells trained with the same
+recipe: 1{,}200 Adam updates, clipping at 1 (dots: three seeds; lines: their mean).
+The vanilla RNN is reliable only up to $L = 20$, and most of its runs fail beyond
+that. The LSTM and the GRU (Section~\ref{sec:ch04-gru}), whose ``keep'' gates start
+at $\sigma(2) = 0.88$, learn delays up to 100 in every run. At $L = 150$ the budget
+starts to run out: two of three LSTM runs and one of three GRU runs succeed.}
+\label{fig:ch04-delay}
+\end{figure}
+
+The replacement is the \emph{long short-term memory} network, or LSTM, proposed
+by Sepp Hochreiter and Jürgen Schmidhuber in 1997, and its younger, leaner
+relative the \emph{gated recurrent unit}, or GRU. For years the LSTM was a
+specialist's tool. Then, in the early-to-mid 2010s, it went everywhere: Google moved its voice search to LSTM
+acoustic models in 2015, Google Translate's 2016 neural system was a deep
+stack of LSTMs, and handwriting recognisers, music generators and
+the first convincing neural chatbots were built on them. If you used a
+phone keyboard's next-word suggestions or spoke to a voice assistant in that
+era, there was very likely an LSTM listening. The Transformer has since
+taken over most of these jobs (Chapter~\ref{ch:06}), but the LSTM's central
+trick, carrying information along a path that is updated by addition and
+guarded by learned switches, is one of the most important ideas in deep
+learning. You'll see it again in residual connections, in the Transformer's
+``residual stream'' (Chapter~\ref{ch:07}), and in the newest recurrent
+architectures of \seevol{8}{Chapter 7}.
+
+% ------------------------------------------------------------
+\section{Adding instead of rewriting}\label{sec:ch04-additive}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.22cm, y=1cm,
+  sq/.style={draw=accent, fill=accent!10, rounded corners=2pt, minimum width=15mm,
+    minimum height=8mm, font=\footnotesize, align=center, inner sep=1pt},
+  st/.style={circle, draw=black!40, fill=white, minimum size=7.5mm, inner sep=0pt,
+    font=\footnotesize},
+  op/.style={circle, draw=accent, fill=white, minimum size=5.5mm, inner sep=0pt,
+    font=\small},
+  inp/.style={font=\footnotesize, text=black!60},
+  bwd/.style={-{Stealth[length=2mm]}, thick, lmcoral!90!black},
+  bl/.style={font=\footnotesize, text=lmcoral!85!black}]
+  % (a) rewrite
+  \node[font=\small\bfseries, anchor=west] at (-0.45,2.55) {(a) rewrite: the vanilla RNN};
+  \node[st] (h0) at (0,0.7) {$\mathbf{h}_{0}$};
+  \foreach \t/\x in {1/2.8, 2/5.6, 3/8.4} {
+    \node[sq] (f\t) at (\x-1.4,0.7) {$\times\mathbf{W}_{hh}$,\\ squash};
+    \node[st] (h\t) at (\x,0.7) {$\mathbf{h}_{\t}$};
+    \node[inp] (x\t) at (\x-1.4,-0.45) {$\mathbf{x}_{\t}$};
+    \draw[lmarrow] (x\t) -- (f\t);
+  }
+  \draw[lmarrow] (h0) -- (f1); \draw[lmarrow] (f1) -- (h1);
+  \draw[lmarrow] (h1) -- (f2); \draw[lmarrow] (f2) -- (h2);
+  \draw[lmarrow] (h2) -- (f3); \draw[lmarrow] (f3) -- (h3);
+  \draw[bwd] (8.4,1.5) -- (0,1.5);
+  \node[bl, anchor=south] at (4.2,1.55)
+    {gradient: $\times\,\mathrm{diag}(1-\mathbf{h}_t\odot\mathbf{h}_t)\,\mathbf{W}_{hh}$ at every step};
+  % (b) add
+  \node[font=\small\bfseries, anchor=west] at (-0.45,-1.15) {(b) add: a memory lane};
+  \draw[line width=2.4pt, accent!70] (0,-3.0) -- (8.4,-3.0);
+  \node[st] (c0) at (0,-3.0) {$\mathbf{c}_{0}$};
+  \foreach \t/\x in {1/2.8, 2/5.6, 3/8.4} {
+    \node[op] (p\t) at (\x-1.4,-3.0) {$+$};
+    \node[st] (c\t) at (\x,-3.0) {$\mathbf{c}_{\t}$};
+    \node[inp] (d\t) at (\x-1.4,-4.1) {$\boldsymbol{\Delta}_{\t}$};
+    \draw[lmarrow] (d\t) -- (p\t);
+  }
+  \draw[bwd] (8.4,-2.2) -- (0,-2.2);
+  \node[bl, anchor=south] at (4.2,-2.15) {gradient: $\times\,\mathbf{I}$ at every step};
+\end{tikzpicture}
+\caption{Two ways to carry a memory forward. (a) The vanilla RNN rewrites its
+state at every step, so a gradient flowing back (coral) is multiplied by a new
+matrix each time and shrinks or grows exponentially. (b) An additive memory keeps
+its state on a ``lane'' and only adds a change $\boldsymbol{\Delta}_t$ at each step.
+The Jacobian from one step to the next is the identity, so the gradient arrives
+at $\mathbf{c}_0$ exactly as it left $\mathbf{c}_3$.}
+\label{fig:ch04-rewrite}
+\end{figure}
+
+Let's start from the diagnosis. In a vanilla RNN the state is \emph{rewritten}
+at every step: the old state is multiplied by $\mat{W}_{hh}$, mixed with the
+input, and pushed through $\tanh$. Backpropagation then has to undo that
+rewriting one step at a time, and equation~\eqref{eq:ch03-jacstep} told us what
+each undoing costs:
+\begin{equation}\label{eq:ch04-rnnjac}
+  \frac{\partial\vect{h}_t}{\partial\vect{h}_{t-1}}
+  = \diag(1 - \vect{h}_t\odot\vect{h}_t)\,\mat{W}_{hh}.
+\end{equation}
+A gradient travelling $n$ steps back gets multiplied by $n$ of these matrices.
+Unless every one of them is almost exactly a rotation, the product shrinks or
+grows exponentially, and we saw in Section~\ref{sec:ch03-vanish} that the
+$\tanh$ slopes make ``almost exactly a rotation'' impossible to maintain while
+the network is also doing something useful.
+
+So here is a thought experiment. What if the state were not rewritten, but
+\emph{added to}? Suppose a memory $\vect{c}_t \in \R^H$ evolves by
+\begin{equation}\label{eq:ch04-accumulator}
+  \vect{c}_t = \vect{c}_{t-1} + \bm{\Delta}_t,
+\end{equation}
+where the update $\bm{\Delta}_t$ is computed from the current input (and, say,
+from the previous output of the network, but not from $\vect{c}_{t-1}$
+directly). Then the Jacobian from one step to the next is
+\[
+  \frac{\partial\vect{c}_t}{\partial\vect{c}_{t-1}} = \mat{I},
+\]
+the identity matrix, and the product of $n$ of them is still $\mat{I}$. Whatever
+gradient arrives at $\vect{c}_T$ is delivered to $\vect{c}_{T-n}$ \emph{unchanged},
+however large $n$ is. In one dimension the contrast is stark. A vanilla unit with
+$h_t = \tanh(w h_{t-1} + u x_t)$ passes back the factor $w(1-h_t^2)$ per step; we
+measured a typical value of $0.72$ in Chapter~\ref{ch:03}, which after 100 steps
+leaves $0.72^{100}\approx 5\times10^{-15}$ of the gradient. The accumulator passes back the
+factor $1$ per step, and $1^{100} = 1$.
+
+Figure~\ref{fig:ch04-rewrite} draws the two designs side by side. Hochreiter and
+Schmidhuber called the additive path the \emph{constant error carousel}: error
+signals ride around it, step after step, without growing or shrinking.
+
+
+\begin{intuition}
+Think of the vanilla RNN as a game of telephone, in which each person hears a
+message, rephrases it in their own words and passes it on. After twenty
+rephrasings little of the original survives. The additive memory is a
+conveyor belt running past a row of workers. Each worker may place something on
+the belt or leave it alone, but nobody re-packs what is already there. A parcel
+put on at the start arrives at the end untouched, and a complaint sent back up
+the belt (the gradient) reaches the worker who placed it just as strongly.
+\end{intuition}
+
+You may have met this shape before. A residual connection in a deep feedforward
+network, $\vect{h}^{(\ell+1)} = \vect{h}^{(\ell)} + F(\vect{h}^{(\ell)})$, is the same
+trick applied across \emph{layers} instead of across time steps, and it works for
+the same reason: the identity path gives gradients a clean route through a deep
+stack (\seevol{5}{Chapter 7}, \seevol{6}{Chapter 4}). An unrolled RNN \emph{is} a
+deep network, so it's no surprise that the cure looks the same. In fact the
+LSTM's additive memory came first, by almost two decades.
+
+\begin{whybox}{If adding is so good, why not make the whole state additive, $\vect{h}_t = \vect{h}_{t-1} + \tanh(\mat{W}_{xh}\vect{x}_t + \mat{W}_{hh}\vect{h}_{t-1})$?}
+Because a pure accumulator has three problems, and each one tells us something
+the final design must include.
+\begin{itemize}
+  \item \emph{It can never forget.} Everything ever added stays in the sum. To
+    count the open brackets in a program, or track the subject of the current
+    sentence, the network must be able to clear the memory when the bracket closes
+    or the sentence ends. An accumulator can only add a correction, and it has to
+    know exactly how much to subtract.
+  \item \emph{It writes everything.} Every input adds its $\bm{\Delta}_t$, relevant
+    or not. Over a 1{,}000-step text, a thousand small contributions of noise pile up
+    on top of the one fact worth keeping.
+  \item \emph{It grows without bound.} A sum of $T$ terms, each up to 1 in size, can
+    reach $T$. Feeding such a state back into the network (through
+    $\mat{W}_{hh}\vect{h}_{t-1}$) saturates every unit it touches, and saturated units
+    have zero slope.
+\end{itemize}
+The cure for all three is to put \emph{valves} on the lane: one that decides how
+much of the old memory to keep (fixing problem 1), one that decides how much of
+the new input to write (fixing problem 2), and one that decides how much of the
+memory to show to the rest of the network (taming problem 3). Those valves are the
+LSTM's gates.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Gates: valves the network learns to turn}\label{sec:ch04-gates}
+
+A valve, for us, is a number between 0 and 1 that multiplies a signal: 0 blocks
+it, 1 lets it through, and values in between let a fraction through. We want the
+network to \emph{learn} when to open and close its valves, so the valve setting
+must be computed from the data by a differentiable function. The logistic sigmoid
+$\sigma(a) = 1/(1+e^{-a})$ from \seevol{4}{Chapter 4} is made for the job: it maps any
+real pre-activation $a$ into $(0,1)$, and it is smooth, so gradients can tell
+the valve how to turn.
+
+\begin{definition}[unbreakable]{Gate}{ch04-gate}
+A \emph{gate} is a vector of valve settings computed from the current input and
+the previous hidden state,
+\begin{equation}\label{eq:ch04-gate}
+  \bm{\gamma}_t = \sigma\!\left(\mat{W}_{x\gamma}\,\vect{x}_t
+     + \mat{W}_{h\gamma}\,\vect{h}_{t-1} + \vect{b}_\gamma\right) \in (0,1)^H,
+\end{equation}
+with weights $\mat{W}_{x\gamma}\in\R^{H\times D}$, $\mat{W}_{h\gamma}\in\R^{H\times H}$
+and bias $\vect{b}_\gamma\in\R^H$, and $\sigma$ applied to each component. A gate
+acts on a signal $\vect{s}\in\R^H$ by the elementwise product
+$\bm{\gamma}_t\odot\vect{s}$: component $j$ of the signal is scaled by its own valve
+$\gamma_{t,j}$.
+\end{definition}
+
+Two features of this definition matter a great deal. First, a gate is
+\emph{data-dependent}: the valves are recomputed at every step from what the
+network is reading, so the same unit can be wide open after one word and shut
+after the next. Second, the product is \emph{elementwise}: each of the $H$
+components has its own valve, so one part of the memory can be kept while another
+is overwritten. Figure~\ref{fig:ch04-gating} shows both ideas.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_gating.pdf}
+\caption{Gates are soft valves. (a) A sigmoid turns any pre-activation into a
+valve setting between 0 and 1. Large positive pre-activations open the valve,
+large negative ones shut it, and in between the valve is partly open, which is
+what makes it trainable. (b) A gate acts componentwise. Here three valves set to
+$\sigma(3)$, $\sigma(0)$ and $\sigma(-3)$ pass most of the first component, half of the
+second and almost none of the third.}
+\label{fig:ch04-gating}
+\end{figure}
+
+\begin{example}{Gating a vector}{ch04-gate}
+Let the signal be $\vect{s} = (2, -1, 4)\T$ and the gate pre-activations
+$\vect{a} = (3, 0, -3)\T$. The valve settings are
+\[
+  \sigma(\vect{a}) = \bigl(\sigma(3),\ \sigma(0),\ \sigma(-3)\bigr)\T
+  = (0.953,\ 0.500,\ 0.047)\T,
+\]
+and the gated signal is
+\begin{align*}
+  \sigma(\vect{a})\odot\vect{s} &= (0.953\times2,\ 0.5\times(-1),\ 0.047\times4)\T\\
+  &= (1.905,\ -0.500,\ 0.190)\T.
+\end{align*}
+The largest component of the signal, the $4$, came out the smallest, because its
+valve was nearly shut. A gate doesn't care how big a signal is; it decides how
+much of it to let through.
+\end{example}
+
+Why the range $(0,1)$ and not $(-1,1)$? Because a valve should \emph{scale} a
+signal, never flip its sign: ``keep 30\% of the memory'' makes sense; ``keep
+$-30\%$'' does not. That's the job Chapter~\ref{ch:03} promised the sigmoid would
+be good at. And why a smooth curve at all, when what we have in mind is a switch?
+
+\begin{whybox}{Why a soft valve? Wouldn't a hard on/off switch be cleaner?}
+A hard switch, $\gamma = 1$ if $a > 0$ and $0$ otherwise, would indeed be cleaner to
+read, but its derivative is zero everywhere except at $a = 0$, where it doesn't
+exist. Backpropagation would receive no signal about whether the switch should
+have been flipped, so it could never learn when to open it. The sigmoid is a
+switch with the corner sanded off: its slope
+$\sigma'(a) = \sigma(a)\,(1-\sigma(a))$ is positive everywhere (largest, $1/4$, at
+$a=0$), so a gradient can always say ``a little more open, please''. And nothing
+stops training from pushing the pre-activation to $\pm8$ or so, where the
+sigmoid is within $0.0004$ of a hard switch, if a crisp decision is what the task
+needs. We'll see exactly that in Example~\ref{ex:ch04-handwired}.
+\end{whybox}
+
+So a gate is nothing more exotic than a sigmoid layer whose output multiplies a
+signal elementwise. It lets the network decide, separately for every component
+and at every step, how much of a signal passes, and because it is smooth,
+gradient descent can learn those decisions.
+
+% ------------------------------------------------------------
+\section{The LSTM cell, gate by gate}\label{sec:ch04-lstm}
+
+We now have the parts: an additive memory lane and valves. The LSTM puts three
+valves on the lane. Let's build the cell one piece at a time, then put it
+together in Figure~\ref{fig:ch04-lstm}. Throughout, the cell carries two vectors
+from step to step: the \emph{cell state} $\vect{c}_t\in\R^H$, which is the memory
+lane, and the \emph{hidden state} $\vect{h}_t\in\R^H$, which is what the rest of
+the network sees. Every gate reads the same two things, the current input
+$\vect{x}_t$ and the previous hidden state $\vect{h}_{t-1}$.
+
+\emph{Step 1: decide what to forget.} The \emph{forget gate}
+\[
+  \vect{f}_t = \sigma(\mat{W}_{xf}\vect{x}_t + \mat{W}_{hf}\vect{h}_{t-1} + \vect{b}_f)
+\]
+looks at the input and the context and decides, for each component of the memory,
+what fraction of it survives into the next step. A value near 1 means ``keep
+this''; near 0 means ``this is done with, erase it''. When a language model reads a
+full stop, a unit that was tracking the subject's number may be told to let go.
+
+\emph{Step 2: decide what to write.} Writing has two parts. A \emph{candidate}
+\[
+  \tilde{\vect{c}}_t = \tanh(\mat{W}_{xc}\vect{x}_t + \mat{W}_{hc}\vect{h}_{t-1} + \vect{b}_c)
+\]
+proposes new content, each component in $(-1,1)$; this is exactly a vanilla RNN
+layer. Separately, an \emph{input gate}
+\[
+  \vect{i}_t = \sigma(\mat{W}_{xi}\vect{x}_t + \mat{W}_{hi}\vect{h}_{t-1} + \vect{b}_i)
+\]
+decides how much of each proposed component actually gets written. Splitting
+``what would I write?'' from ``should I write it?'' lets the cell compute a
+candidate at every step but commit it only when the input deserves it.
+
+\emph{Step 3: update the memory.} Keep the fraction $\vect{f}_t$ of the old memory
+and add the gated candidate:
+\[
+  \vect{c}_t = \vect{f}_t\odot\vect{c}_{t-1} + \vect{i}_t\odot\tilde{\vect{c}}_t .
+\]
+This is the line the whole design is built around. It is the accumulator of
+equation~\eqref{eq:ch04-accumulator} with a valve on the old memory and a valve on
+the new input. No weight matrix touches $\vect{c}_{t-1}$, and no squashing function
+either.
+
+\emph{Step 4: decide what to show.} The memory itself is not the output. An
+\emph{output gate}
+\[
+  \vect{o}_t = \sigma(\mat{W}_{xo}\vect{x}_t + \mat{W}_{ho}\vect{h}_{t-1} + \vect{b}_o)
+\]
+chooses which parts of the memory are relevant \emph{right now}, and the hidden
+state is a squashed, gated read-out of the cell:
+\[
+  \vect{h}_t = \vect{o}_t\odot\tanh(\vect{c}_t).
+\]
+A cell can hold a fact for a hundred steps with its output gate shut, so that the
+fact doesn't distract the rest of the network, and open the gate at the moment
+the fact is needed.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  gate/.style={draw, rounded corners=2pt, minimum width=9mm, minimum height=6.5mm,
+    font=\small, inner sep=1pt, fill=white, thick},
+  op/.style={circle, draw=black!60, fill=white, minimum size=5.2mm, inner sep=0pt,
+    font=\small},
+  sq/.style={draw=black!50, rounded corners=5pt, fill=white, minimum width=10mm,
+    minimum height=5mm, font=\scriptsize, inner sep=1pt},
+  wire/.style={black!55, thick},
+  arr/.style={-{Stealth[length=1.6mm]}, black!60, thick},
+  lane/.style={line width=2.4pt, accent!75},
+  lbl/.style={font=\footnotesize, inner sep=1.5pt}]
+  % cell body
+  \begin{scope}[on background layer]
+    \fill[accent!4, rounded corners=8pt] (0.2,0) rectangle (10.4,5.2);
+    \draw[accent!35, rounded corners=8pt] (0.2,0) rectangle (10.4,5.2);
+  \end{scope}
+  % memory lane
+  \node[op] (mul) at (2.4,4.3) {$\times$};
+  \node[op] (add) at (5.6,4.3) {$+$};
+  \draw[lane] (-1.0,4.3) -- (mul.west);
+  \draw[lane] (mul.east) -- (add.west);
+  \draw[lane, -{Stealth[length=3mm]}] (add.east) -- (11.6,4.3);
+  \node[lbl, anchor=south] at (-0.55,4.38) {$\mathbf{c}_{t-1}$};
+  \node[lbl, anchor=south] at (11.15,4.38) {$\mathbf{c}_{t}$};
+  % input bus
+  \draw[wire] (-1.0,0.7) -- (7.4,0.7);
+  \node[lbl, anchor=south] at (-0.55,0.75) {$\mathbf{h}_{t-1}$};
+  \draw[wire] (1.1,-0.75) -- (1.1,0.7);
+  \fill[black!55] (1.1,0.7) circle (1.4pt);
+  \node[lbl, anchor=north] at (1.1,-0.75) {$\mathbf{x}_{t}$};
+  % gates
+  \node[gate, draw=lmblue, text=lmblue!70!black] (gf) at (2.4,2.0) {$\sigma$};
+  \node[gate, draw=accent, text=accent] (gi) at (4.0,2.0) {$\sigma$};
+  \node[gate, draw=lmpurple, text=lmpurple!80!black] (gc) at (5.6,2.0) {$\tanh$};
+  \node[gate, draw=lmgreen!80!black, text=lmgreen!50!black] (go) at (7.4,2.0) {$\sigma$};
+  \foreach \g in {gf,gi,gc,go} { \draw[arr] (\g |- 0,0.7) -- (\g.south); }
+  \foreach \x in {2.4,4.0,5.6} { \fill[black!55] (\x,0.7) circle (1.4pt); }
+  % forget
+  \draw[arr, lmblue] (gf.north) -- node[lbl, left, text=lmblue!70!black] {$\mathbf{f}_t$} (mul.south);
+  % input x candidate
+  \node[op] (mi) at (5.6,3.25) {$\times$};
+  \draw[arr, accent] (gi.north) |- node[lbl, pos=0.25, left, text=accent] {$\mathbf{i}_t$} (mi.west);
+  \draw[arr, lmpurple] (gc.north) -- node[lbl, right, text=lmpurple!80!black] {$\tilde{\mathbf{c}}_t$} (mi.south);
+  \draw[arr] (mi.north) -- (add.south);
+  % output path
+  \fill[accent!75] (8.9,4.3) circle (2pt);
+  \node[sq] (tc) at (8.9,3.3) {$\tanh$};
+  \node[op] (mo) at (8.9,2.0) {$\times$};
+  \draw[arr] (8.9,4.3) -- (tc.north);
+  \draw[arr] (tc.south) -- (mo.north);
+  \draw[arr, lmgreen!80!black] (go.east) -- node[lbl, above, text=lmgreen!50!black] {$\mathbf{o}_t$} (mo.west);
+  \draw[arr] (mo.south) |- (11.6,0.7);
+  \fill[black!55] (8.9,0.7) circle (1.4pt);
+  \draw[arr] (9.6,0.7) -- (9.6,6.0);
+  \fill[black!55] (9.6,0.7) circle (1.4pt);
+  \node[lbl, anchor=south] at (11.15,0.75) {$\mathbf{h}_{t}$};
+  \node[lbl, anchor=south] at (9.6,6.0) {$\mathbf{h}_{t}$ (to the output or the next layer)};
+  % gate names
+  \node[font=\scriptsize, text=lmblue!70!black] at (2.4,0.3) {forget};
+  \node[font=\scriptsize, text=accent] at (4.0,0.3) {input};
+  \node[font=\scriptsize, text=lmpurple!80!black] at (5.6,0.3) {candidate};
+  \node[font=\scriptsize, text=lmgreen!50!black] at (7.4,0.3) {output};
+  \node[font=\scriptsize, text=accent!80!black, anchor=north west] at (0.35,5.1) {memory lane};
+\end{tikzpicture}
+\caption{The LSTM cell. The thick line across the top is the memory lane: the
+cell state $\mathbf{c}_{t-1}$ enters on the left, is scaled by the forget gate
+$\mathbf{f}_t$ ($\times$), receives the gated candidate
+$\mathbf{i}_t\odot\tilde{\mathbf{c}}_t$ ($+$), and leaves as $\mathbf{c}_t$. Nothing
+else touches it. Along the bottom, the previous hidden state and the current input
+feed all four gate layers (each a full layer with its own weights). On the right,
+the output gate $\mathbf{o}_t$ chooses how much of $\tanh(\mathbf{c}_t)$ to expose as
+the new hidden state $\mathbf{h}_t$, which goes both to the next time step and up to
+the output layer.}
+\label{fig:ch04-lstm}
+\end{widefigure}
+
+Collecting the four steps gives the full cell.
+
+\begin{definition}{Long short-term memory (LSTM) cell}{ch04-lstm}
+Let $\vect{x}_t\in\R^D$ be the input at step $t$, and let the cell have $H$ units.
+Starting from $\vect{h}_0 = \vect{c}_0 = \vect{0}$, for $t = 1, 2, \dots, T$ compute
+\begin{align}
+  \vect{f}_t &= \sigma(\mat{W}_{xf}\vect{x}_t + \mat{W}_{hf}\vect{h}_{t-1} + \vect{b}_f)
+    &&\text{forget gate}\label{eq:ch04-f}\\
+  \vect{i}_t &= \sigma(\mat{W}_{xi}\vect{x}_t + \mat{W}_{hi}\vect{h}_{t-1} + \vect{b}_i)
+    &&\text{input gate}\label{eq:ch04-i}\\
+  \tilde{\vect{c}}_t &= \tanh(\mat{W}_{xc}\vect{x}_t + \mat{W}_{hc}\vect{h}_{t-1} + \vect{b}_c)
+    &&\text{candidate}\label{eq:ch04-ctilde}\\
+  \vect{o}_t &= \sigma(\mat{W}_{xo}\vect{x}_t + \mat{W}_{ho}\vect{h}_{t-1} + \vect{b}_o)
+    &&\text{output gate}\label{eq:ch04-o}\\
+  \vect{c}_t &= \vect{f}_t\odot\vect{c}_{t-1} + \vect{i}_t\odot\tilde{\vect{c}}_t
+    &&\text{cell update}\label{eq:ch04-c}\\
+  \vect{h}_t &= \vect{o}_t\odot\tanh(\vect{c}_t)
+    &&\text{hidden state}\label{eq:ch04-h}
+\end{align}
+Each of the four layers has its own input weights in $\R^{H\times D}$, recurrent
+weights in $\R^{H\times H}$ and bias in $\R^H$. The gates
+$\vect{f}_t,\vect{i}_t,\vect{o}_t$ lie in $(0,1)^H$, the candidate in $(-1,1)^H$ and the
+hidden state in $(-1,1)^H$; the cell state $\vect{c}_t$ is unbounded in principle.
+As in Chapter~\ref{ch:03}, the same parameters are used at every step.
+\end{definition}
+
+That's six lines, but only one of them is new in spirit. Equations
+\eqref{eq:ch04-f}--\eqref{eq:ch04-o} are four copies of the vanilla RNN layer
+of Chapter~\ref{ch:03}, three with a sigmoid and one with a $\tanh$. All the
+cleverness is in how their outputs are combined in~\eqref{eq:ch04-c}
+and~\eqref{eq:ch04-h}.\sidenote{Notation: we write the candidate as
+$\tilde{\vect{c}}_t$ to avoid a clash with Chapter~\ref{ch:03}'s
+$\vect{g}_t = \partial\mathcal{L}/\partial\vect{h}_t$. PyTorch's documentation
+calls the candidate $g_t$.}
+
+\begin{example}{One LSTM step by hand}{ch04-step}
+Take a one-unit LSTM ($H = D = 1$) whose previous state is $h_{t-1} = 0.5$,
+$c_{t-1} = 2.0$, and which now reads $x_t = 1$. Suppose its weights produce the
+pre-activations
+\[
+  a_f = 2.5,\qquad a_i = 0,\qquad a_c = -1,\qquad a_o = 1
+\]
+(for instance, $a_f = 1\cdot x_t + 1\cdot h_{t-1} + 1$). Then
+\begin{align*}
+  f_t &= \sigma(2.5) = 0.924, & i_t &= \sigma(0) = 0.500,\\
+  \tilde{c}_t &= \tanh(-1) = -0.762, & o_t &= \sigma(1) = 0.731.
+\end{align*}
+The memory update keeps most of the old memory and writes half of a negative
+candidate:
+\[
+  c_t = 0.924\times2.0 + 0.500\times(-0.762) = 1.848 - 0.381 = 1.467.
+\]
+The output exposes about three quarters of the squashed memory:
+\[
+  h_t = 0.731\times\tanh(1.467) = 0.731\times0.899 = 0.657.
+\]
+Notice that $c_t = 1.467$ lies outside $(-1,1)$. The cell state is free to grow
+beyond the range of the hidden state; the $\tanh$ in~\eqref{eq:ch04-h} squashes it
+only on the way out.
+\end{example}
+
+In code the four layers are almost always computed together, by stacking their
+weights into one matrix with $4H$ rows and slicing the result. Here is one step in
+NumPy, checked against the example:
+\begin{lstlisting}
+import numpy as np
+sig = lambda a: 1 / (1 + np.exp(-a))
+
+def lstm_step(x, h, c, Wx, Wh, b):
+    """Wx (4H,D), Wh (4H,H), b (4H,); order f,i,c~,o"""
+    H = len(h)
+    a = Wx @ x + Wh @ h + b       # 4 pre-activations
+    f, i = sig(a[:H]), sig(a[H:2*H])
+    c_tilde, o = np.tanh(a[2*H:3*H]), sig(a[3*H:])
+    c_new = f * c + i * c_tilde   # the lane: keep + write
+    h_new = o * np.tanh(c_new)    # gated read-out
+    return h_new, c_new
+
+# Example 4.2. Rows give a_f, a_i, a_c, a_o.
+Wx = np.array([[1.0], [1.0], [-1.0], [0.5]])
+Wh = np.array([[1.0], [-2.0], [0.0], [1.0]])
+b = np.array([1.0, 0.0, 0.0, 0.0])
+x, h0 = np.array([1.0]), np.array([0.5])
+h, c = lstm_step(x, h0, np.array([2.0]), Wx, Wh, b)
+print(round(c[0], 3), round(h[0], 3))  # 1.467 0.657
+\end{lstlisting}
+The deep-learning libraries do the same slicing, only on batches and on a GPU.
+What the code makes plain is that the cell juggles two vectors, which is worth a
+moment's thought.
+
+\begin{whybox}{Why does the LSTM need two states? Couldn't $\vect{h}_t$ be the memory?}
+The two states do different jobs, and they have different needs. The cell state
+$\vect{c}_t$ is the long-term store: it must be able to hold a value unchanged for
+hundreds of steps, which is why it is updated only by gated addition and never
+squashed. The hidden state $\vect{h}_t$ is the working output: it feeds every gate
+at the next step and the layer above, so it should be bounded (it is, by the
+$\tanh$ and the output gate) and it should contain only what is useful \emph{now}.
+
+If we merged them, we would have to choose. Squash the memory, and we're back to a
+state that is rewritten through a nonlinearity at every step. Don't squash it, and
+an unbounded memory flows into every gate's pre-activation and saturates them. The
+output gate also lets the cell keep a secret: a fact can sit in $\vect{c}_t$, out of
+sight, until the moment it matters. (The GRU of Section~\ref{sec:ch04-gru} shows
+that you \emph{can} get away with one state if you design the update carefully; it
+pays for that by losing the output gate.)
+\end{whybox}
+
+\subsection{How many parameters?}
+
+Each of the four layers is a vanilla RNN layer, so an LSTM layer has four times
+the parameters of an Elman layer of the same width:
+\begin{equation}\label{eq:ch04-params}
+  \#\text{params}_{\text{LSTM}} = 4\,\bigl(HD + H^2 + H\bigr).
+\end{equation}
+For the character model of Example~\ref{ex:ch03-params}, with $D = 27$ and
+$H = 128$, that is $4\times(3{,}456 + 16{,}384 + 128) = 79{,}872$ parameters in the
+recurrent layer, plus the same 3{,}483 in the softmax output layer: 83{,}355 in
+all, against the vanilla model's 23{,}451. An LSTM with only $H = 61$ units would
+have about the same number of parameters (23{,}390, output layer included) as the 128-unit Elman network, which is
+worth remembering whenever you read a comparison: ``same width'' and ``same
+size'' are different things. The cost per step grows by the same factor of four,
+and almost all of it is matrix--vector products that a GPU does well.
+
+\begin{history}{Hochreiter, Schmidhuber, and a long road to fame (1991--2015)}
+The LSTM grew directly out of the vanishing-gradient analysis in Sepp Hochreiter's
+1991 diploma thesis (Section~\ref{sec:ch03-vanish}). With his supervisor Jürgen
+Schmidhuber he spent the following years designing a unit whose error signal
+could neither vanish nor explode, and in 1997 they published ``Long Short-Term
+Memory'' in the journal \emph{Neural Computation}. The original cell had the
+constant error carousel, an input gate and an output gate, but \emph{no forget
+gate}: its memory could only accumulate. The forget gate was added by Felix Gers,
+Schmidhuber and Fred Cummins in ``Learning to Forget'' (published in 2000), after
+they found that the original cell's state could grow without bound on long,
+continuous input streams. The modern LSTM is really the 2000 version.
+
+For a decade the LSTM was respected but rarely used outside Schmidhuber's group
+in Switzerland. Alex Graves, who did his PhD in that group, showed what it could do:
+bidirectional LSTMs for speech (2005), a way to train them on unsegmented
+sequences called connectionist temporal classification (CTC, 2006), LSTM-based
+handwriting recognisers that won international competitions around 2009, and a
+2013 network that generated strikingly realistic cursive handwriting. Between
+2014 and 2016 the LSTM became the default sequence model in industry, and
+``Long Short-Term Memory'' went on to become one of the most cited neural-network
+papers ever written.
+\end{history}
+
+\subsection{Programming an LSTM by hand}
+
+The best way to believe that the gates do what their names say is to set the
+weights ourselves and watch.
+
+\begin{example}{An LSTM that remembers the last marked value}{ch04-handwired}
+At each step a one-unit LSTM receives a two-component input
+$\vect{x}_t = (v_t, m_t)$: a random value $v_t = \pm1$, and a marker $m_t$ that is
+1 on a few ``marked'' steps and 0 otherwise. Its job: at every moment, hold the
+value $v$ that arrived at the most recent marked step. Choose
+\begin{align*}
+  i_t &= \sigma(16\,m_t - 8), & f_t &= \sigma(8 - 16\,m_t),\\
+  \tilde{c}_t &= \tanh(2\,v_t), & o_t &= \sigma(4) = 0.982.
+\end{align*}
+On an ordinary step ($m_t = 0$) the input gate is $\sigma(-8) = 0.0003$ (shut) and
+the forget gate is $\sigma(8) = 0.9997$ (open): the memory is kept and nothing is
+written. On a marked step ($m_t = 1$) the two swap: $f_t = 0.0003$ erases the old
+memory and $i_t = 0.9997$ writes the candidate $\tanh(\pm2) = \pm0.964$. So right
+after a marked step carrying $v = +1$,
+\[
+  c_t = 0.0003\,c_{t-1} + 0.9997\times0.964 \approx 0.964,
+\]
+give or take $0.0003$ depending on the old value $c_{t-1}$ (which here never
+exceeds 1 in size), and the hidden state is $h_t = 0.982\times\tanh(0.964) = 0.733$.
+\end{example}
+
+Figure~\ref{fig:ch04-handwired} runs this cell for 40 steps with marks at steps 7
+and 25. Every piece of the story is visible: the input gate opens for exactly one
+step at each mark, the forget gate dips at the same moments to clear the slot, and
+in between the cell holds its value through seventeen steps of distracting input.
+The memory does sag a little, since each step keeps a fraction $0.9997$ and leaks in
+$0.0003\times(\pm0.964)$ of noise, but over those 17 steps it loses only 0.006. Push the gate
+pre-activations from $\pm8$ to $\pm12$ and the leak falls by a factor of about 50.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_handwired.pdf}
+\caption{A one-unit LSTM with hand-set weights (Example~\ref{ex:ch04-handwired}),
+run for 40 steps. Nothing here is trained; it shows what the equations do.
+(a) Random input values; the two marked steps are shaded. (b) The input gate opens
+and the forget gate closes only on marked steps. (c) The cell state jumps to
+$+0.964$ at the first mark and holds it, then is erased and rewritten with $-0.964$
+at the second. (d) The hidden state is the gated, squashed read-out
+$0.982\tanh(c_t)$.}
+\label{fig:ch04-handwired}
+\end{widefigure}
+
+A vanilla RNN would find this job hard in two ways. It has no way to
+\emph{ignore} the unmarked inputs except to learn tiny input weights, which would
+also make it ignore the marked ones; and it has no clean way to hold a value
+except the latch of Figure~\ref{fig:ch03-memory}, which can store a sign but not
+gracefully overwrite it. The gates turn ``when'' (the marker) and ``what'' (the
+value) into separate signals, and the multiplicative interaction between them is
+exactly what the task needs. Of course, nobody sets LSTM weights by hand in
+practice. The point is that a network \emph{trained} by gradient descent has
+these behaviours within easy reach, and, as we'll see next, gradient descent
+can actually find them.
+
+
+% ------------------------------------------------------------
+\section{Why the gradient survives}\label{sec:ch04-gradient}
+
+Now for the payoff of all this machinery: a precise statement of why the LSTM
+escapes the product of Jacobians that doomed the vanilla RNN. The strategy is to
+compute $\partial\vect{c}_t/\partial\vect{c}_{t-1}$, the one-step Jacobian along the
+memory lane, and find that it contains one term with a remarkably simple form.
+
+\subsection{The one-step Jacobian of the memory lane}
+
+The cell update~\eqref{eq:ch04-c} is
+$\vect{c}_t = \vect{f}_t\odot\vect{c}_{t-1} + \vect{i}_t\odot\tilde{\vect{c}}_t$.
+The old memory $\vect{c}_{t-1}$ appears in it in two ways. It appears
+\emph{explicitly}, multiplied by $\vect{f}_t$. And it appears \emph{implicitly},
+because $\vect{f}_t$, $\vect{i}_t$ and $\tilde{\vect{c}}_t$ are all computed from
+$\vect{h}_{t-1} = \vect{o}_{t-1}\odot\tanh(\vect{c}_{t-1})$, which depends on
+$\vect{c}_{t-1}$. By the multivariable chain rule (\seevol{2}{Chapter 3}) the
+Jacobian is the sum of the two routes:
+\begin{equation}\label{eq:ch04-jac}
+  \frac{\partial\vect{c}_t}{\partial\vect{c}_{t-1}}
+  = \underbrace{\diag(\vect{f}_t)}_{\text{direct: the lane}}
+  \;+\; \underbrace{\mat{R}_t\,\diag\!\bigl(\vect{o}_{t-1}\odot(1-\tanh^2\vect{c}_{t-1})\bigr)}_{\text{indirect: through }\vect{h}_{t-1}\text{ and the gates}} .
+\end{equation}
+
+The direct term comes from differentiating $\vect{f}_t\odot\vect{c}_{t-1}$ while
+holding $\vect{f}_t$ fixed. Component $j$ of $\vect{c}_t$ contains $f_{t,j}\,c_{t-1,j}$,
+whose derivative with respect to $c_{t-1,j}$ is $f_{t,j}$ and whose derivative with
+respect to every other component of $\vect{c}_{t-1}$ is zero. A matrix with
+$f_{t,j}$ on the diagonal and zeros elsewhere is $\diag(\vect{f}_t)$.
+
+The indirect term is the price of the gates looking at $\vect{h}_{t-1}$. Its right
+factor, $\partial\vect{h}_{t-1}/\partial\vect{c}_{t-1}$, is diagonal because
+$\vect{h}_{t-1}$ is an elementwise function of $\vect{c}_{t-1}$ (the output gate
+$\vect{o}_{t-1}$ was computed from $\vect{h}_{t-2}$, so it is a constant here).
+Its left factor $\mat{R}_t = \partial\vect{c}_t/\partial\vect{h}_{t-1}$ collects the
+three gate layers that read $\vect{h}_{t-1}$:
+\begin{equation}\label{eq:ch04-R}
+\begin{split}
+  \mat{R}_t ={}&
+  \diag\!\bigl(\vect{c}_{t-1}\odot\vect{f}_t\odot(1-\vect{f}_t)\bigr)\mat{W}_{hf}\\
+  &+ \diag\!\bigl(\tilde{\vect{c}}_t\odot\vect{i}_t\odot(1-\vect{i}_t)\bigr)\mat{W}_{hi}\\
+  &+ \diag\!\bigl(\vect{i}_t\odot(1-\tilde{\vect{c}}_t\odot\tilde{\vect{c}}_t)\bigr)\mat{W}_{hc}.
+\end{split}
+\end{equation}
+To see where the first line comes from, hold $\vect{c}_{t-1}$ fixed in
+$\vect{f}_t\odot\vect{c}_{t-1}$ and differentiate with respect to $\vect{h}_{t-1}$ by the
+chain rule: the pre-activation $\vect{a}_f$ responds to $\vect{h}_{t-1}$ through
+$\mat{W}_{hf}$, the sigmoid scales each component by its slope
+$\sigma'(a_{f,j}) = f_{t,j}(1-f_{t,j})$, and the product with $\vect{c}_{t-1}$ scales
+it again by $c_{t-1,j}$. The other two lines follow the same recipe for
+$\vect{i}_t\odot\tilde{\vect{c}}_t$, once with $\tilde{\vect{c}}_t$ held fixed and once
+with $\vect{i}_t$ held fixed, using $\tanh'(a) = 1-\tanh^2 a$. So each piece has
+the shape ``slope of an activation, times what that activation multiplies, times
+a recurrent weight matrix'', exactly like the vanilla RNN's
+Jacobian~\eqref{eq:ch04-rnnjac}. (You can check the formula numerically, as we
+did while writing this chapter, by perturbing $\vect{c}_{t-1}$ and watching
+$\vect{c}_t$: the two agree to ten decimal places.)
+
+So the indirect route behaves like a vanilla RNN: it passes through weight
+matrices and activation slopes, and over many steps it can vanish or explode
+just as Chapter~\ref{ch:03} described. The direct route is different in kind.
+
+\subsection{Products along the lane}
+
+Follow the direct route for $n$ steps, from $\vect{c}_{T-n}$ to $\vect{c}_T$. Multiplying
+the diagonal Jacobians gives
+\begin{equation}\label{eq:ch04-lane}
+  \diag(\vect{f}_T)\cdots\diag(\vect{f}_{T-n+1})
+  = \diag\!\bigl(\vect{f}_T\odot\cdots\odot\vect{f}_{T-n+1}\bigr),
+\end{equation}
+because a product of diagonal matrices is the diagonal matrix of the products of
+their entries. Read it unit by unit: the gradient reaching unit $j$ of the memory
+$n$ steps back, along the lane, is scaled by
+\[
+  f_{T,j}\,f_{T-1,j}\cdots f_{T-n+1,j},
+\]
+the product of that unit's own forget-gate values over the interval. There is no
+weight matrix in this product, so no eigenvalues to sit above or below one, and no
+$\tanh$ slope either. If unit $j$ keeps its forget gate at 1 for the whole
+interval, its gradient arrives undiminished, however long the interval.
+
+You may object that we have quietly dropped the indirect term. Here is why that
+is allowed. The true $n$-step Jacobian is a product of $n$ one-step Jacobians, each
+a sum ``direct $+$ indirect''. Multiply out the brackets and you get a sum of
+$2^n$ products, one for every way of choosing direct or indirect at each step,
+just as $(a+b)(a+b) = aa + ab + ba + bb$. Each product is the gradient carried by
+one route through the unrolled network, and the routes' contributions \emph{add}.
+The all-direct route is one of the terms. The others may vanish without dragging
+it down with them; the only way to lose it would be for them to cancel it
+exactly, which nothing pushes them to do. (The indirect routes can still
+\emph{explode}, which is why LSTMs are usually trained with gradient clipping
+too.)
+
+Compare the vanilla RNN: there, the factor per step was
+$\diag(1-\vect{h}_t\odot\vect{h}_t)\,\mat{W}_{hh}$, a matrix fixed by the weights and
+squeezed by slopes that the network can't push to one without saturating
+something else. Here, the factor per step is a vector of valves, recomputed from
+the data at every step, that the network can hold open when it needs to remember.\marginfig{ch04_halflife.pdf}{A memory scaled by the forget
+gate $f$ at every step keeps $f^{\,n}$ after $n$ steps. Dots mark the half-lives:
+1, 6.6 and 69 steps. Small changes in $f$ near 1 make enormous changes in how long
+the memory lasts.}
+
+\begin{whybox}{But if $f_t$ is a little below 1, doesn't the gradient still vanish?}
+Yes, and it should. A unit whose forget gate sits at a constant $f$ keeps a fraction
+$f^n$ of its memory after $n$ steps, and the lane passes back the same fraction of
+gradient. Its \emph{half-life}, the number of steps after which half is left, solves
+$f^n = \tfrac12$:
+\[
+  n_{1/2} = \frac{\ln 2}{-\ln f}\approx\frac{0.693}{1-f}\quad\text{for $f$ near 1,}
+\]
+using $\ln f\approx f-1$ for $f$ close to 1. So $f = 0.9$
+gives a half-life of about 7 steps, $f = 0.99$ about 69, and $f = 0.999$ about 690
+(the margin figure beside this box).
+The gradient fading with the memory is not a bug: if a unit has decided that the
+information it held 100 steps ago no longer matters, gradients asking it to
+change what it stored back then \emph{should} be weak.
+
+What the LSTM fixes is that the forgetting rate is \emph{chosen}, per unit and per
+step, by a learned function of the input, instead of being an accident of the
+weight matrix. A unit that needs a long memory can learn a forget-gate bias
+that pins $f$ near 1; another unit can forget every few steps; a third can hold
+its memory until a full stop and then drop it. In the vanilla RNN, as we saw in
+Chapter~\ref{ch:03}'s latch, the very dynamics that store a memory robustly also
+kill its gradient. In the LSTM, storing a memory and passing back its gradient
+are the \emph{same} setting of the same valve: $f\approx1$.
+\end{whybox}
+
+That last sentence is the heart of the chapter, so let's say it once more in the
+language of Chapter~\ref{ch:03}. There, Bengio, Simard and Frasconi's dilemma was
+that a robust memory requires contracting dynamics, and contraction kills
+gradients. The LSTM sidesteps the dilemma by giving the memory a path whose
+dynamics are not contracting at all when $f = 1$: the cell value neither decays
+nor drifts on its own. It is protected from disturbance not by contraction but by
+the input gate refusing to write. Robustness comes from the gates, and the lane
+stays a clean channel for gradients.
+
+\begin{keyidea}
+Along the LSTM's memory lane the one-step Jacobian is $\diag(\vect{f}_t)$, so the
+gradient reaching unit $j$ from $n$ steps ahead is scaled by the product of its own
+forget-gate values. No weight matrix, no $\tanh$ slope: if the network keeps a
+memory, the gradient survives along with it.
+\end{keyidea}
+
+\subsection{The experiment, revisited}
+
+Let's return to the delayed-recall task from the opening and read
+Figure~\ref{fig:ch04-delay} in full. It trained three kinds of 32-unit network, a
+vanilla RNN, an LSTM and a GRU (which we meet in Section~\ref{sec:ch04-gru}), on
+delays from 10 to 150 steps, with three random seeds each and exactly the recipe
+of Chapter~\ref{ch:03}: Adam, 1{,}200 updates of 64 sequences, gradient-norm
+clipping at 1.
+
+Up to $L = 20$ every run of every cell is perfect. Then the vanilla RNN becomes a
+lottery, much as in Chapter~\ref{ch:03}: two of its three runs solve $L = 30$, none
+solves $L = 40$, one lucky run solves $L = 60$, and none gets anywhere at 100 or
+150. The gated cells solve every delay up to 100 in every run. At $L = 150$ they
+too begin to fail within the 1{,}200-update budget: two LSTM runs out of three
+succeed, and one GRU run. (With three seeds per point, that difference between
+LSTM and GRU is a single run, so don't read much into it.) Gates make long
+memories \emph{learnable}, not free. The longer the gap, the fainter the signal
+that training starts from, and the more luck or patience it takes to find it.
+
+One detail in the figure's caption deserves attention: the gated cells' ``keep'' gates
+\emph{start} at $\sigma(2) = 0.88$, which is what you get by initialising the LSTM's
+forget-gate bias $\vect{b}_f$ to 2 instead of 0. That choice matters a great deal, and
+Figure~\ref{fig:ch04-forgetbias} shows why.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_forgetbias.pdf}
+\caption{The forget-gate bias decides how far back an untrained LSTM can hear.
+Delayed recall with $L = 100$, 32 units. (a) Before any training: how strongly the
+output responds to the input bit at step $k$ (geometric mean over three networks
+and 256 sequences). The vanilla RNN (dashed) and the LSTM with $b_f = 0$ hear the
+first step $10^{15}$ to $10^{18}$ times more faintly than the last. Each unit added to
+$b_f$ opens the lane by orders of magnitude, and at $b_f = 3$ the first step is heard
+about as strongly as the last. (b) Training those LSTMs (mean of three seeds; note the
+log scale). With $b_f = 0$ or 1 the loss never leaves chance; with $b_f = 2$ or 3 the
+task is learned within about 20 to 40 updates.}
+\label{fig:ch04-forgetbias}
+\end{widefigure}
+
+At initialisation the gates haven't learned anything, so each forget gate sits
+near $\sigma(b_f)$ plus noise from the random weights. With a bias of zero (what you get
+if you simply initialise every bias to zero), $f\approx0.5$: every unit forgets half its memory per step, the lane is
+nearly as leaky as a vanilla RNN, and panel (a) shows the output hearing the first
+step about $10^{18}$ times more faintly than the last. Training then has nothing
+to grab onto, and panel (b) shows the loss sitting at chance for all 1{,}200
+updates. (Notice that the $b_f = 0$ LSTM is even deafer than the vanilla RNN.
+Along the lane alone the signal would be halved at every step; the indirect route
+through the gates lets a little more through, but the measured net factor, about
+$0.65$ per step, is still below the vanilla RNN's $0.70$, and a hundred steps
+compound the difference.) A bias of 1, the most common recommendation,
+raises the first step's sensitivity by eleven orders of magnitude, to about
+$3\times10^{-8}$ (the last step's is about $0.1$), but on a 100-step task that is
+still not enough. At $b_f = 2$ the first step registers at $5\times10^{-3}$, and
+the network learns the task within about 40 updates; at $b_f = 3$ it is heard
+almost as loudly as the last step. Once
+training has a signal to follow, the rest is quick: the gradient tells the forget
+gates of the units carrying the bit to open further, which makes the signal
+stronger, which makes the gradient stronger.
+
+This is a recurring pattern in deep learning: an architecture makes a solution
+\emph{reachable}, but the initialisation decides whether gradient descent starts
+close enough to reach it. The LSTM's gates can learn to hold $f$ near 1, but only
+if the first faint gradient makes it through to tell them so.
+
+\begin{inpractice}
+\emph{Initialise the forget-gate bias to a positive value.} Gers, Schmidhuber and
+Cummins already recommended a positive initial forget bias in 2000, and in 2015 Rafal
+Jozefowicz, Wojciech Zaremba and Ilya Sutskever found, in a large architecture search, that setting
+$\vect{b}_f = 1$ closed the gap between the LSTM and the GRU. Keras does this by default (\texttt{unit\_forget\_bias=True});
+PyTorch's \texttt{nn.LSTM} does \emph{not}: its biases start as small random
+numbers, so you set them yourself. Be careful with the layout: PyTorch stacks the
+gates in the order input, forget, candidate, output, so the forget-gate rows are
+the second quarter, and it keeps two bias vectors (\texttt{bias\_ih} and
+\texttt{bias\_hh}) whose \emph{sum} is the bias. For tasks with known long
+dependencies a larger bias helps, as Figure~\ref{fig:ch04-forgetbias} shows;
+one principled recipe (``chrono initialisation'', Tallec and Ollivier, 2018) draws
+each unit's forget bias so that the initial half-lives are spread over the range
+of dependency lengths you expect.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{The GRU: a streamlined cousin}\label{sec:ch04-gru}
+
+The LSTM has four gate layers and two states. Is all of that necessary? In 2014,
+while building an encoder--decoder translation system (the subject of
+Chapter~\ref{ch:05}), Kyunghyun Cho and colleagues in Yoshua Bengio's group in
+Montréal proposed a simpler gated unit that later became known as the
+\emph{gated recurrent unit}, or GRU. It makes two simplifications.
+
+First, it couples the forget and input gates. In the LSTM, the forget gate decides
+how much old memory to keep and the input gate, separately, how much new content
+to add. The GRU uses a single \emph{update gate} $\vect{z}_t$ and insists that the
+two fractions add up to one: keep $1-\vect{z}_t$ of the old state and take $\vect{z}_t$
+of the new candidate. Every bit of room made by forgetting is filled by writing,
+and nothing is written without making room.
+
+Second, it merges the cell and hidden states into one vector $\vect{h}_t$ and drops
+the output gate. To keep some of the output gate's flexibility, it adds a
+\emph{reset gate} $\vect{r}_t$ that controls how much of the old state is used when
+computing the candidate.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  gate/.style={draw, rounded corners=2pt, minimum width=9mm, minimum height=6.5mm,
+    font=\small, inner sep=1pt, fill=white, thick},
+  op/.style={circle, draw=black!60, fill=white, minimum size=5.2mm, inner sep=0pt,
+    font=\small},
+  one/.style={draw=black!50, rounded corners=2pt, fill=white, font=\scriptsize,
+    inner sep=1.5pt, minimum height=4.5mm},
+  wire/.style={black!55, thick},
+  arr/.style={-{Stealth[length=1.6mm]}, black!60, thick},
+  lane/.style={line width=2.4pt, accent!75},
+  lbl/.style={font=\footnotesize, inner sep=1.5pt}]
+  \begin{scope}[on background layer]
+    \fill[accent!4, rounded corners=8pt] (0.2,0) rectangle (9.0,5.2);
+    \draw[accent!35, rounded corners=8pt] (0.2,0) rectangle (9.0,5.2);
+  \end{scope}
+  % state lane
+  \node[op] (mk) at (2.4,4.4) {$\times$};
+  \node[op] (ad) at (8.0,4.4) {$+$};
+  \draw[lane] (-0.9,4.4) -- (mk.west);
+  \draw[lane] (mk.east) -- (ad.west);
+  \draw[lane, -{Stealth[length=3mm]}] (ad.east) -- (10.4,4.4);
+  \node[lbl, anchor=south] at (-0.45,4.48) {$\mathbf{h}_{t-1}$};
+  \node[lbl, anchor=south] at (9.95,4.48) {$\mathbf{h}_{t}$};
+  % bus: h_{t-1} drops down on the left, x_t comes up from below
+  \fill[accent!75] (0.7,4.4) circle (2pt);
+  \draw[wire] (0.7,4.4) -- (0.7,0.7) -- (8.0,0.7);
+  \draw[wire] (1.4,-0.7) -- (1.4,0.7);
+  \fill[black!55] (1.4,0.7) circle (1.4pt);
+  \node[lbl, anchor=north] at (1.4,-0.7) {$\mathbf{x}_{t}$};
+  % gates
+  \node[gate, draw=accent, text=accent] (gz) at (2.4,1.9) {$\sigma$};
+  \node[gate, draw=lmblue, text=lmblue!70!black] (gr) at (4.4,1.9) {$\sigma$};
+  \node[gate, draw=lmpurple, text=lmpurple!80!black] (gc) at (8.0,1.9) {$\tanh$};
+  \foreach \g in {gz,gr,gc} { \draw[arr] (\g |- 0,0.7) -- (\g.south); }
+  \foreach \x in {2.4,4.4} { \fill[black!55] (\x,0.7) circle (1.4pt); }
+  % reset: r_t (.) h_{t-1}
+  \node[op] (mr) at (6.0,1.9) {$\times$};
+  \fill[accent!75] (6.0,4.4) circle (2pt);
+  \draw[arr] (6.0,4.4) -- (mr.north);
+  \draw[arr, lmblue] (gr.east) -- node[lbl, above, text=lmblue!70!black] {$\mathbf{r}_t$} (mr.west);
+  \draw[arr] (mr.east) -- (gc.west);
+  % update: 1 - z on the old state, z on the candidate
+  \node[one] (om) at (2.4,3.35) {$1-$};
+  \draw[arr, accent] (gz.north) -- (om.south);
+  \draw[arr] (om.north) -- (mk.south);
+  \node[op] (mz) at (8.0,3.35) {$\times$};
+  \fill[accent] (2.4,2.75) circle (1.4pt);
+  \draw[arr, accent, preaction={draw=accent!4, line width=4pt}]
+    (2.4,2.75) -- (7.2,2.75) -- (7.2,3.35) -- (mz.west);
+  \node[lbl, text=accent, anchor=south] at (4.4,2.78) {$\mathbf{z}_t$};
+  % candidate
+  \draw[arr, lmpurple] (gc.north) -- node[lbl, right, text=lmpurple!80!black] {$\tilde{\mathbf{h}}_t$} (mz.south);
+  \draw[arr] (mz.north) -- (ad.south);
+  % names
+  \node[font=\scriptsize, text=accent] at (2.4,0.3) {update};
+  \node[font=\scriptsize, text=lmblue!70!black] at (4.4,0.3) {reset};
+  \node[font=\scriptsize, text=lmpurple!80!black] at (8.0,0.3) {candidate};
+\end{tikzpicture}
+\caption{The GRU cell. A single state $\mathbf{h}$ runs along the top. The update
+gate $\mathbf{z}_t$ (red) does two jobs: $1-\mathbf{z}_t$ scales the old state and
+$\mathbf{z}_t$ scales the candidate, so the new state is a blend of the two. The
+reset gate $\mathbf{r}_t$ (blue) decides how much of the old state the candidate
+layer gets to see. Compared with Figure~\ref{fig:ch04-lstm}, there is no separate
+cell state and no output gate.}
+\label{fig:ch04-gru}
+\end{figure}
+
+\begin{definition}{Gated recurrent unit (GRU)}{ch04-gru}
+With input $\vect{x}_t\in\R^D$, $H$ units, and $\vect{h}_0 = \vect{0}$, for
+$t = 1, \dots, T$ compute
+\begin{align}
+  \vect{z}_t &= \sigma(\mat{W}_{xz}\vect{x}_t + \mat{W}_{hz}\vect{h}_{t-1} + \vect{b}_z)
+    &&\text{update gate}\label{eq:ch04-z}\\
+  \vect{r}_t &= \sigma(\mat{W}_{xr}\vect{x}_t + \mat{W}_{hr}\vect{h}_{t-1} + \vect{b}_r)
+    &&\text{reset gate}\label{eq:ch04-r}\\
+  \tilde{\vect{h}}_t &= \tanh\bigl(\mat{W}_{xh}\vect{x}_t + \mat{W}_{hh}(\vect{r}_t\odot\vect{h}_{t-1}) + \vect{b}_h\bigr)
+    &&\text{candidate}\label{eq:ch04-htilde}\\
+  \vect{h}_t &= (1-\vect{z}_t)\odot\vect{h}_{t-1} + \vect{z}_t\odot\tilde{\vect{h}}_t
+    &&\text{update}\label{eq:ch04-gruh}
+\end{align}
+with input weights in $\R^{H\times D}$, recurrent weights in $\R^{H\times H}$ and biases
+in $\R^H$ for each of the three layers. Here $1-\vect{z}_t$ means the vector with
+components $1 - z_{t,j}$.
+\end{definition}
+
+Look at the special case $\vect{r}_t = \vect{1}$, $\vect{z}_t = \vect{1}$: the candidate
+becomes $\tanh(\mat{W}_{xh}\vect{x}_t + \mat{W}_{hh}\vect{h}_{t-1} + \vect{b}_h)$ and the
+update takes all of it. That is exactly Chapter~\ref{ch:03}'s Elman network
+(which is why we reused the names $\mat{W}_{xh}$ and $\mat{W}_{hh}$). A GRU is a vanilla
+RNN that can decide, unit by unit and step by step, to keep its old value instead
+of being rewritten, and to ignore its own past when proposing something new.
+Figure~\ref{fig:ch04-gru} draws the cell.
+
+
+The update~\eqref{eq:ch04-gruh} has a lovely geometric reading. For each unit $j$,
+$h_{t,j} = (1-z_{t,j})\,h_{t-1,j} + z_{t,j}\,\tilde{h}_{t,j}$ is a weighted average of
+the old value and the candidate, with weights that add to one: a point on the
+segment between them, $z_{t,j}$ of the way from old to new. Because each unit has
+its own $z$, the new state as a whole can land anywhere in the box whose opposite
+corners are $\vect{h}_{t-1}$ and $\tilde{\vect{h}}_t$ (Figure~\ref{fig:ch04-grugeo}).
+Since both corners lie in $(-1,1)^H$, so does every point of the box: the GRU's
+state stays bounded without needing a squashing function on the way out.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_gru_geometry.pdf}
+\caption{The GRU update as interpolation, drawn for a two-unit state. (a) If both
+units shared one update value $z$, the new state would slide along the segment
+from $\mathbf{h}_{t-1}$ to the candidate $\tilde{\mathbf{h}}_t$. (b) With one $z$ per
+unit, the new state can be anywhere in the shaded box. With
+$\mathbf{z} = (0.9, 0.1)$, unit 1 is almost fully rewritten while unit 2 keeps
+nearly all of its old value.}
+\label{fig:ch04-grugeo}
+\end{figure}
+
+The gradient story carries over too. Differentiating~\eqref{eq:ch04-gruh} with the
+gates and the candidate held fixed gives the direct term
+$\partial\vect{h}_t/\partial\vect{h}_{t-1} = \diag(1-\vect{z}_t)$, the GRU's version of
+the LSTM's $\diag(\vect{f}_t)$. (The full Jacobian adds indirect terms through
+$\vect{z}_t$, $\vect{r}_t$ and $\tilde{\vect{h}}_t$, all of which depend on $\vect{h}_{t-1}$;
+Exercise~\ref{ex:ch04-grujac} derives them.) When a unit's update gate is near 0 it
+keeps its value and passes its gradient straight back. In
+Figure~\ref{fig:ch04-delay} we initialised the update-gate bias to $-2$, so that
+$1 - z\approx 0.88$ at the start, the same keep fraction as the LSTM's.
+
+\begin{example}{A GRU step, with and without reset}{ch04-gru}
+A one-unit GRU has $h_{t-1} = 0.8$ and reads $x_t = 1$. Suppose the gate
+pre-activations are $a_z = -1$ and $a_r = 2$, and the candidate layer has weights
+$w_{xh} = -1$, $w_{hh} = 1.5$ and no bias. Then $z_t = \sigma(-1) = 0.269$ and
+$r_t = \sigma(2) = 0.881$, and
+\begin{align*}
+  \tilde{h}_t &= \tanh\bigl(-1\times1 + 1.5\times(0.881\times0.8)\bigr)
+               = \tanh(0.057) = 0.057,\\
+  h_t &= (1-0.269)\times0.8 + 0.269\times0.057 = 0.585 + 0.015 = 0.600.
+\end{align*}
+Now suppose instead that the reset gate had been shut, $r_t = 0$. The candidate
+no longer sees the past at all, $\tilde{h}_t = \tanh(-1) = -0.762$, and
+\[
+  h_t = 0.585 + 0.269\times(-0.762) = 0.585 - 0.205 = 0.380.
+\]
+In both cases 73\% of the old value is kept; the reset gate changed only what the
+other 27\% was replaced \emph{with}.
+\end{example}
+
+The example shows the two gates doing separate jobs, and it is fair to wonder
+whether the second job needs a gate of its own.
+
+\begin{whybox}{The update gate already decides how much to keep. What is the reset gate for?}
+The two gates answer different questions. The update gate decides \emph{how much}
+of the state to replace. The reset gate decides \emph{what the replacement is
+computed from}. With $\vect{r}_t = \vect{1}$ the candidate is built from the input
+and the full old state, like a vanilla RNN; with $\vect{r}_t = \vect{0}$ it is built
+from the input alone, as if the unit were starting fresh.
+
+That second option is useful whenever a new piece of the sequence should be read
+without the baggage of the old one: the first word after a full stop, the first
+note of a new musical phrase, the first frame after a cut in a video. Cho and
+colleagues described it as letting a unit ``drop'' information that is irrelevant
+to what comes next. Without a reset gate, the candidate would always be
+contaminated by the old state, and the only way to forget it would be to overwrite
+it with a candidate that itself depends on it.
+\end{whybox}
+
+Before you use a GRU from a library, one warning about notation. The equations
+above are not the only way the cell is written, and the differences are easy
+to miss.
+
+\begin{pitfall}
+Papers and libraries disagree on which side of the update gets $\vect{z}_t$. Cho and
+colleagues' original paper, and PyTorch, write
+$\vect{h}_t = \vect{z}_t\odot\vect{h}_{t-1} + (1-\vect{z}_t)\odot\tilde{\vect{h}}_t$, so that
+\emph{their} $\vect{z}_t$ is the fraction \emph{kept}; we, like Chung and colleagues
+(2014) and many textbooks, let $\vect{z}_t$ be the fraction \emph{updated}. The two
+are the same model with $\vect{z}_t$ replaced by $1 - \vect{z}_t$ (equivalently, with the
+signs of the update gate's weights and bias flipped), but mixing conventions
+silently inverts your initialisation advice. PyTorch also applies the reset gate
+\emph{after} the recurrent matrix, computing $\vect{r}_t\odot(\mat{W}_{hh}\vect{h}_{t-1} + \vect{b})$
+rather than $\mat{W}_{hh}(\vect{r}_t\odot\vect{h}_{t-1})$, a small variant that runs
+faster on GPUs. Always check the documentation before copying weights or
+initialisation recipes between frameworks.
+\end{pitfall}
+
+\subsection{LSTM or GRU?}
+
+A GRU layer has three gate layers instead of four, so it has three quarters of the
+parameters of an LSTM of the same width, $3(HD + H^2 + H)$, and is a little
+faster. Does it give up anything? The honest answer from the literature is: not
+much, and it depends on the task. Junyoung Chung and colleagues compared the two
+on music and speech modelling in 2014 and found both markedly better than a vanilla
+RNN, with no consistent winner between them. Jozefowicz, Zaremba and Sutskever's
+2015 search over ten thousand recurrent architectures found none that beat both
+LSTM and GRU across all their tasks, and found that the forget-gate bias trick
+closed the gap between the LSTM and the GRU. Klaus Greff and
+colleagues' ``LSTM: A Search Space Odyssey'' (2017) knocked out the LSTM's parts
+one at a time and found the forget gate and the output activation the most
+important, and none of eight variants reliably better than the standard cell.
+
+The practical rule that emerged: try an LSTM first, try a GRU if you want
+something smaller or faster, and spend your remaining effort on the things that
+matter more, such as the learning rate, the amount of data and, as the next
+section shows, the shape of the network.
+
+% ------------------------------------------------------------
+\section{Deeper and in both directions}\label{sec:ch04-deep}
+
+A single recurrent layer reads a sequence once, left to right, and summarises it
+in one state vector per step. Two natural upgrades change the \emph{arrangement} of
+cells rather than the cell itself, and they work with any of the three cells we
+now know. The first adds depth; the second adds hindsight.
+
+\subsection{Stacking layers}
+
+Deep feedforward networks learn features in layers, edges before shapes before
+objects. Recurrent networks can do the same: feed the sequence of hidden states
+produced by one recurrent layer into a second recurrent layer as \emph{its} input
+sequence, and so on (Figure~\ref{fig:ch04-stacked}). With $L$ layers (in this
+subsection $L$ counts layers, not steps of delay), and writing the layer in the
+superscript as Chapter~\ref{ch:03} promised,
+\begin{equation}\label{eq:ch04-stack}
+\begin{aligned}
+  \vect{h}^{(1)}_t &= \mathrm{Cell}^{(1)}\bigl(\vect{h}^{(1)}_{t-1},\ \vect{x}_t\bigr),\\
+  \vect{h}^{(\ell)}_t &= \mathrm{Cell}^{(\ell)}\bigl(\vect{h}^{(\ell)}_{t-1},\ \vect{h}^{(\ell-1)}_t\bigr)
+  \qquad (\ell = 2,\dots,L),
+\end{aligned}
+\end{equation}
+where each $\mathrm{Cell}^{(\ell)}$ is an LSTM, GRU or Elman cell with its own
+parameters (and, for an LSTM, its own cell state $\vect{c}^{(\ell)}_t$). The output
+layer reads the top state $\vect{h}^{(L)}_t$. A two-layer network is therefore a
+grid: information moves right through time within each layer and up through the
+layers at each time step.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.75cm, y=1.25cm,
+  cell/.style={draw=accent, fill=accent!10, rounded corners=3pt, minimum width=12mm,
+    minimum height=7mm, font=\footnotesize, inner sep=1pt},
+  io/.style={draw=black!25, fill=white, rounded corners=2pt, minimum width=8mm,
+    minimum height=5.5mm, font=\small},
+  yout/.style={draw=lmcoral!70, fill=lmcoral!8, rounded corners=2pt, minimum width=8mm,
+    minimum height=5.5mm, font=\small}]
+  \foreach \t in {1,2,3,4} {
+    \node[io] (x\t) at (\t,0) {$\mathbf{x}_{\t}$};
+    \foreach \l in {1,2,3} {
+      \node[cell, fill=accent!\the\numexpr 6+6*\l\relax] (h\l\t) at (\t,\l) {$\mathbf{h}^{(\l)}_{\t}$};
+    }
+    \node[yout] (y\t) at (\t,4) {$\hat{\mathbf{y}}_{\t}$};
+    \draw[lmarrow] (x\t) -- (h1\t);
+    \draw[lmarrow] (h1\t) -- (h2\t);
+    \draw[lmarrow] (h2\t) -- (h3\t);
+    \draw[lmarrow] (h3\t) -- (y\t);
+  }
+  \foreach \l in {1,2,3} {
+    \draw[lmarrow] (0.3,\l) -- (h\l1);
+    \foreach \a/\b in {1/2,2/3,3/4} { \draw[lmarrow] (h\l\a) -- (h\l\b); }
+    \draw[lmarrow, dashed] (h\l4) -- (4.7,\l);
+  }
+  \node[font=\footnotesize, text=black!55, anchor=west] at (4.75,1) {layer 1: letters};
+  \node[font=\footnotesize, text=black!55, anchor=west] at (4.75,2) {layer 2};
+  \node[font=\footnotesize, text=black!55, anchor=west] at (4.75,3) {layer 3: abstract};
+  \draw[-{Stealth[length=2mm]}, black!40] (0.05,0.35) -- (0.05,3.3) node[midway, left, font=\footnotesize, text=black!55, align=center] {depth};
+  \draw[-{Stealth[length=2mm]}, black!40] (1,-0.6) -- (4,-0.6) node[midway, below, font=\footnotesize, text=black!55] {time};
+\end{tikzpicture}
+\caption{A stacked (deep) recurrent network with three layers, unrolled for four
+steps. Each layer is a recurrent network whose input sequence is the hidden-state
+sequence of the layer below. Every layer has its own weights, shared across time
+within that layer.}
+\label{fig:ch04-stacked}
+\end{figure}
+
+What does depth buy? The same thing it buys in a feedforward network: each layer
+can build on the features computed by the one below, and the path from input to
+output gains nonlinear processing at every time step, not only across time. In a
+single-layer character model, one matrix multiplication and one cell update are
+all that stand between reading a letter and predicting the next. With three
+layers, the lower one can specialise in spelling and the upper ones in words and
+phrases. When Andrej Karpathy, Justin Johnson and Fei-Fei Li looked inside deep
+character-level LSTMs in 2015, they did find the layers' gates behaving
+differently, and a few units whose forget gates were almost always open, acting
+as long-term integrators.
+
+Depth also costs something. A stacked network is deep in two directions, and
+gradients now have to travel down through the layers as well as back through
+time. Two habits from the feedforward world carry over. Large systems add
+\emph{residual connections} between layers, feeding
+$\vect{h}^{(\ell-1)}_t + \vect{h}^{(\ell)}_t$ upward; Google's 2016 translation system
+used them to train eight-layer LSTM stacks that, without them, were hard to
+train. And they apply \emph{dropout} (\seevol{5}{Chapter 7}) on the vertical
+connections between layers but not on the horizontal, recurrent ones, a recipe
+popularised by Zaremba, Sutskever and Vinyals in 2014: dropping recurrent
+connections afresh at every step would punch holes in the very memory we worked
+so hard to protect. In practice two to four layers are common; beyond that the
+returns usually shrink.
+
+\subsection{Reading in both directions}
+
+Consider tagging each word of a sentence with its role, say, marking which words
+are names of people. Read \emph{Teddy bears are on sale} left to right and stop
+at \emph{Teddy}: is it a person? You can't tell yet. In \emph{Teddy Roosevelt was
+president} it is; here it isn't. The deciding evidence comes \emph{after} the word.
+A left-to-right RNN's state at \emph{Teddy} has only seen the past, so it has to
+commit before the evidence arrives.
+
+For many tasks the whole input is available before we need any output: tagging,
+classifying a review, transcribing a recorded utterance, or encoding a source
+sentence before translating it. Then there is no reason to read only forwards.
+A \emph{bidirectional} RNN runs two independent recurrent layers over the
+sequence, one left to right and one right to left, and describes each position by
+concatenating their states (Figure~\ref{fig:ch04-birnn}). In symbols, compute
+\begin{equation}\label{eq:ch04-birnn}
+  \overrightarrow{\vect{h}}_t = \overrightarrow{\mathrm{Cell}}\bigl(\overrightarrow{\vect{h}}_{t-1},\ \vect{x}_t\bigr),
+  \qquad
+  \overleftarrow{\vect{h}}_t = \overleftarrow{\mathrm{Cell}}\bigl(\overleftarrow{\vect{h}}_{t+1},\ \vect{x}_t\bigr),
+\end{equation}
+and describe position $t$ by the stacked vector
+$\vect{h}_t = \bigl[\overrightarrow{\vect{h}}_t;\ \overleftarrow{\vect{h}}_t\bigr]\in\R^{2H}$
+(the semicolon means ``stack one on top of the other'').
+The forward state $\overrightarrow{\vect{h}}_t$ summarises $x_1,\dots,x_t$; the
+backward state $\overleftarrow{\vect{h}}_t$, computed by a separate cell with its own
+weights, starting from $\overleftarrow{\vect{h}}_{T+1} = \vect{0}$ and running from
+$t = T$ down to 1, summarises $x_t,\dots,x_T$. Together they see the whole
+sentence, centred on position $t$. The idea goes back to Mike Schuster and Kuldip
+Paliwal in 1997, the same year as the LSTM; Graves's bidirectional LSTMs for speech
+in 2005 combined the two.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=2.0cm, y=1.2cm,
+  fw/.style={draw=accent, fill=accent!12, rounded corners=3pt, minimum width=10mm,
+    minimum height=7mm, font=\footnotesize, inner sep=1pt},
+  bw/.style={draw=lmblue, fill=lmblue!12, rounded corners=3pt, minimum width=10mm,
+    minimum height=7mm, font=\footnotesize, inner sep=1pt},
+  io/.style={draw=black!25, fill=white, rounded corners=2pt, minimum width=12mm,
+    minimum height=6mm, font=\small\sffamily, inner sep=1pt},
+  cat/.style={draw=black!40, fill=white, rounded corners=2pt, minimum width=14mm,
+    minimum height=6.5mm, font=\footnotesize, inner sep=1.5pt},
+  barr/.style={-{Stealth[length=2.2mm]}, thick, lmblue!80!black}]
+  \foreach \w [count=\t] in {Teddy,bears,are,on,sale} {
+    \node[io] (x\t) at (\t,0) {\w};
+    \node[fw] (f\t) at (\t,1.05) {$\overrightarrow{\mathbf{h}}_{\t}$};
+    \node[bw] (b\t) at (\t,2.1) {$\overleftarrow{\mathbf{h}}_{\t}$};
+    \node[cat] (o\t) at (\t,3.25) {$[\overrightarrow{\mathbf{h}}_{\t};\overleftarrow{\mathbf{h}}_{\t}]$};
+    \draw[lmarrow] (x\t) -- (f\t);
+    \draw[-{Stealth[length=2.2mm]}, black!35, thick] (x\t.north east) to[out=60, in=-60] (b\t.south east);
+    \draw[lmarrow] (f\t.north west) to[out=120, in=-120] (o\t.south west);
+    \draw[barr] (b\t) -- (o\t);
+  }
+  \foreach \a/\b in {1/2,2/3,3/4,4/5} {
+    \draw[lmarrow] (f\a) -- (f\b);
+    \draw[barr] (b\b) -- (b\a);
+  }
+  \node[font=\footnotesize, text=accent!80!black, anchor=west, align=left] at (5.45,1.05) {forward:\\reads left to right};
+  \node[font=\footnotesize, text=lmblue!80!black, anchor=west, align=left] at (5.45,2.1) {backward:\\reads right to left};
+  \node[font=\footnotesize, text=black!60, anchor=west, align=left] at (5.45,3.25) {each position sees\\the whole sentence};
+\end{tikzpicture}
+\caption{A bidirectional recurrent network. The forward layer (red) reads the
+sentence left to right, the backward layer (blue) right to left, each with its own
+weights. The representation of each word is the concatenation of the two states,
+so the vector for \emph{Teddy} already knows that \emph{bears} follows it.}
+\label{fig:ch04-birnn}
+\end{widefigure}
+
+\begin{pitfall}
+A bidirectional RNN cannot be a language model. A language model must predict
+$x_{t+1}$ from $x_1,\dots,x_t$, but the backward state at position $t$ has
+already read $x_{t+1}$, so a ``prediction'' of the next token from $\vect{h}_t$ is
+just copying. Trained that way, the network reaches a near-zero loss by peeking,
+and generates garbage when there is no future to peek at. The same trap appears
+whenever a model is used to generate one token at a time: any component that can
+see the future must be blocked from doing so. Transformers solve the same problem
+with a \emph{causal mask} (Chapter~\ref{ch:07}), and the split between models that
+see both directions and models that see only the past runs right through
+Chapter~\ref{ch:08}'s families.
+\end{pitfall}
+
+Stacking and bidirectionality combine naturally: a deep bidirectional LSTM feeds
+the concatenated states of one bidirectional layer into the next. This was the
+workhorse encoder of the late 2010s. Google's 2016 translation system used a
+bidirectional LSTM as the bottom layer of its eight-layer encoder. And in 2018
+Matthew Peters and colleagues' ELMo (``Embeddings from Language Models'') trained
+a two-layer bidirectional LSTM language model, sidestepping the pitfall above by
+training the forward and backward directions as two separate language models,
+one predicting each next word and one predicting each previous word. They then
+used a learned mixture of its layers' states as \emph{contextual} word vectors:
+the vector for ``bank'' now depends on whether the sentence is about rivers or
+money, the very limitation of Chapter~\ref{ch:01}'s static embeddings. ELMo was
+the immediate predecessor of BERT, which does the same job with a Transformer
+(Chapter~\ref{ch:08}).
+
+\begin{inpractice}
+In PyTorch, a single call builds a three-layer bidirectional LSTM with dropout
+between the layers:
+\begin{lstlisting}
+import torch.nn as nn
+D, H = 300, 256
+rnn = nn.LSTM(input_size=D, hidden_size=H,
+              num_layers=3, bidirectional=True,
+              dropout=0.3, batch_first=True)
+\end{lstlisting}
+Its output at each position has
+$2H$ components, and it also returns the final $(\vect{h}, \vect{c})$ of every layer
+and direction. Real batches hold sequences of different lengths, padded to the
+longest. A forward RNN's outputs at the real positions are untouched by padding
+at the end (though its final state has read the padding), and the backward
+direction would start its reading in the padding; wrap the batch with
+\texttt{pack\_padded\_sequence} so that each sequence is read only over its true
+length. And remember that the recurrence is still sequential: even a GPU must
+compute $\vect{h}_2$ before $\vect{h}_3$, which is the bottleneck the Transformer
+eventually removed.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch04-summary}
+
+The vanilla RNN's memory faded because its state was rewritten at every step, so
+backpropagation had to pass through one weight matrix and one set of $\tanh$ slopes
+per step. The LSTM adds a second state, the cell, that is updated by addition:
+$\vect{c}_t = \vect{f}_t\odot\vect{c}_{t-1} + \vect{i}_t\odot\tilde{\vect{c}}_t$. Learned
+sigmoid gates decide what to forget, what to write and what to show, separately
+for every unit and at every step. Along the cell, the one-step Jacobian is just
+$\diag(\vect{f}_t)$, so a unit that keeps its memory also keeps its gradient, and
+the dilemma between stable memory and learnable memory disappears. Initialising
+the forget gate to keep (a positive bias) gives gradient descent a lane to start
+from, and the result solved a delayed-recall task with gaps five times longer than the
+vanilla RNN could manage. The GRU reaches much the same place with one state,
+an update gate that blends old and new, and a reset gate; in practice the two are
+roughly equal. Finally, any of these cells can be stacked into deep networks and
+run in both directions when the whole input is known in advance.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain why rewriting a state through a matrix and a $\tanh$ makes
+    gradients vanish, and why an additive update gives an identity Jacobian.
+  \item You can explain what a gate is (a sigmoid layer applied elementwise as a
+    valve), and why gates use a soft sigmoid in $(0,1)$ rather than a hard switch.
+  \item You can write down the LSTM's six equations with every shape, describe the
+    role of each gate, run a step by hand, and count its parameters.
+  \item You can derive the one-step Jacobian $\partial\vect{c}_t/\partial\vect{c}_{t-1}$,
+    separate its direct term $\diag(\vect{f}_t)$ from the indirect terms, and explain
+    why the direct term lets gradients survive.
+  \item You can compute a memory's half-life from its forget-gate value and explain
+    why the forget-gate bias should be initialised to a positive value.
+  \item You can write down the GRU, interpret its update as interpolation, explain
+    what the reset gate adds, and translate between the two $\vect{z}_t$ conventions.
+  \item You can build stacked and bidirectional recurrent networks, say when a
+    bidirectional network may be used, and explain why it can't be a language model.
+\end{itemize}
+\end{recap}
+
+Gated recurrent networks can carry information across a hundred steps, but they
+still have to squeeze everything they have read into one fixed-size state
+vector. For a language model that's tolerable; for translating a 40-word sentence
+it is a serious bottleneck, because the decoder that writes the translation sees
+the source only through that one vector. Chapter~\ref{ch:05} builds the
+encoder--decoder networks that first made neural machine translation work, out of
+exactly the stacked LSTMs of this chapter, meets that bottleneck head on, and
+removes it with an idea that will take over the rest of this volume: instead of
+remembering everything, let the decoder \emph{look back} at the input and pay
+attention to the words it needs.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+\item \easy \emph{(Explain in words.)} A friend who has read Chapter~\ref{ch:03}
+  asks: ``If the LSTM's memory lane has no weight matrix on it, how does the network
+  learn anything about what to remember?'' In a short paragraph, explain where the
+  learning happens, using the words \emph{forget gate}, \emph{input gate} and
+  \emph{gradient}.
+
+\item \easy \emph{(One step by hand.)} A one-unit LSTM has $h_{t-1} = -0.4$ and
+  $c_{t-1} = 0.6$, and its gate pre-activations at step $t$ are $a_f = 0$, $a_i = 2$,
+  $a_c = 1.5$ and $a_o = -1$. Compute $f_t$, $i_t$, $\tilde{c}_t$, $o_t$, $c_t$ and
+  $h_t$ to three decimal places. Which gate most limits how much of the new memory
+  the rest of the network can see?
+
+\item \easy \emph{(Counting.)} A two-layer LSTM language model reads word embeddings
+  of size $D = 300$, has $H = 512$ units in each layer, and a softmax over
+  $|\mathcal{V}| = 10{,}000$ words on top of the second layer. (a) How many parameters
+  are in each recurrent layer? (Careful: the second layer's input is the first
+  layer's hidden state.) (b) How many in the output layer? (c) PyTorch keeps two
+  bias vectors per layer. How many extra parameters does that add, and why don't they
+  increase what the model can represent? (d) How many parameters would the two
+  recurrent layers have if they were GRUs?
+
+\item \medium \emph{(Half-lives and biases.)} A unit's forget gate is constant,
+  $f = \sigma(b)$. (a) Show that its exact half-life is
+  $n_{1/2} = \ln 2/\ln(1+e^{-b})$. (b) Compute it for $b = 0, 1, 2, 3, 5$. (c) What
+  bias gives a half-life of 100 steps? (d) Show that for large $b$,
+  $n_{1/2}\approx e^{b}\ln 2$, so that each extra unit of bias multiplies the memory's
+  lifetime by about $e\approx2.7$.
+
+\item \medium \emph{(The full Jacobian, in one dimension.)} For a one-unit LSTM, write
+  the gate pre-activations as $a_f = u_f x_t + w_f h_{t-1} + b_f$ and similarly for
+  $a_i$, $a_c$. (a) Derive $\partial c_t/\partial c_{t-1}$, showing that it equals
+  \begin{multline*}
+    f_t + \bigl[c_{t-1}f_t(1-f_t)\,w_f + \tilde{c}_t\,i_t(1-i_t)\,w_i
+      + i_t(1-\tilde{c}_t^{\,2})\,w_c\bigr]\\
+      \times o_{t-1}\bigl(1-\tanh^2 c_{t-1}\bigr),
+  \end{multline*}
+  and match each term to equation~\eqref{eq:ch04-jac}. (b) Evaluate it for
+  $f_t = 0.95$, $i_t = 0.1$, $\tilde{c}_t = 0.5$, $c_{t-1} = 1$, $o_{t-1} = 0.5$ and
+  $w_f = w_i = w_c = 1$. How much of the answer comes from the direct term?
+
+\item \medium \emph{(The GRU's Jacobian.)} For a one-unit GRU, with
+  $a_z = u_z x_t + w_z h_{t-1} + b_z$, $a_r = u_r x_t + w_r h_{t-1} + b_r$ and
+  $\tilde{h}_t = \tanh(u_h x_t + w_h r_t h_{t-1} + b_h)$, derive
+  $\partial h_t/\partial h_{t-1}$. Identify the direct term $1 - z_t$ and explain
+  under what conditions the derivative is close to 1.\label{ex:ch04-grujac}
+
+\item \medium \emph{(Bidirectional leak.)} Someone trains a bidirectional LSTM as a
+  character-level language model on English text, predicting $x_{t+1}$ from
+  $\vect{h}_t = [\overrightarrow{\vect{h}}_t;\overleftarrow{\vect{h}}_t]$, and reports a
+  training loss of $0.02$ bits per character. (a) Explain what has happened. (b)
+  Describe what happens when they try to generate text with it. (c) Describe a
+  legitimate way to use both directions for language modelling, as ELMo did.
+
+\item \hard \emph{(Wire it yourself.)} Design, by choosing weights, a one-unit LSTM
+  that solves Chapter~\ref{ch:03}'s delayed-recall task for any delay: the input is
+  $\vect{x}_t = (x_{t,1}, x_{t,2})$, with the bit $b = \pm1$ in $x_{1,1}$ at $t = 1$
+  and $x_{t,1} = 0$ afterwards, and random $\pm1$ distractors in $x_{t,2}$ for
+  $t \ge 2$. After $L$ steps, $\operatorname{sign}(h_L)$ must equal $b$. (a) Give
+  weights that work, and explain why the distractors can't disturb the memory.
+  (b) With your weights, how large can $L$ be before $|h_L|$ falls below half of its
+  value at $t = 1$? (c) Explain why a vanilla RNN, which can \emph{represent} a
+  solution (the latch of Figure~\ref{fig:ch03-memory}), nevertheless usually failed to
+  \emph{learn} one for $L\ge40$, while the LSTM learned one.
+
+\item \medium \emph{(Coding: a GRU step.)} Write a NumPy function
+  \texttt{gru\_step(x, h, Wx, Wh, b)} for the GRU of
+  Definition~\ref{def:ch04-gru}, with \texttt{Wx} of shape $(3H, D)$, \texttt{Wh} of
+  shape $(3H, H)$ and \texttt{b} of shape $(3H,)$, stacked in the order $z, r,
+  \tilde{h}$. Be careful: the reset gate must act on $\vect{h}_{t-1}$
+  \emph{before} the candidate's recurrent matrix, so you can't compute all three
+  pre-activations with a single product \texttt{Wh @ h}. Check your function against
+  Example~\ref{ex:ch04-gru}.
+\end{exlist}

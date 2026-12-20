@@ -211,11 +211,11 @@ def fig_det_area():
         ax.annotate("", xy=end, xytext=start, arrowprops=dict(
             arrowstyle="-|>,head_length=0.35,head_width=0.16", color=col, lw=0.9, ls=ls,
             connectionstyle=f"arc3,rad={rad}", shrinkA=0, shrinkB=0), zorder=7)
-    ax.text(0.05, -0.2, "dashed: before\n(turn $\\mathbf{e}_1\\to\\mathbf{e}_2$\nis anticlockwise)",
+    ax.text(0.2, -0.22, "dashed: before,\n$\\mathbf{e}_1\\to\\mathbf{e}_2$ turns\nanticlockwise",
             fontsize=7.6, color=lm.GRAY, va="top", ha="left", bbox=LB, zorder=9)
-    ax.text(-0.05, -0.2, "solid: after\n(the turn is\nnow clockwise)",
+    ax.text(-0.2, -0.22, "solid: after,\nthe turn is now\nclockwise",
             fontsize=7.6, color=lm.INK, va="top", ha="right", bbox=LB, zorder=9)
-    ax.set_xlim(-1.55, 1.55); ax.set_ylim(-1.0, 1.85); ax.set_aspect("equal")
+    ax.set_xlim(-1.7, 1.7); ax.set_ylim(-1.05, 1.85); ax.set_aspect("equal")
     ax.set_xticks([]); ax.set_yticks([])
     for s in ax.spines.values():
         s.set_visible(False)
@@ -224,14 +224,14 @@ def fig_det_area():
 
 
 # ------------------------------------------------------------------
-def box3d(ax, M, color, alpha=0.22):
+def box3d(ax, M, color, alpha=0.30):
     V = np.array([[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], float) @ M.T
     faces = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4],
              [1, 3, 7, 5]]
     ax.add_collection3d(Poly3DCollection([V[f] for f in faces], facecolor=color, alpha=alpha,
-                                         edgecolor=color, linewidths=0.6))
+                                         edgecolor=lm.INK, linewidths=0.5))
     for col, c in zip(M.T, [lm.CORAL, lm.GREEN, lm.PURPLE]):
-        ax.quiver(0, 0, 0, *col, color=c, lw=1.8, arrow_length_ratio=0.12)
+        ax.quiver(0, 0, 0, *col, color=c, lw=2.0, arrow_length_ratio=0.15)
 
 
 def fig_parallelepiped():
@@ -240,24 +240,31 @@ def fig_parallelepiped():
     D = np.diag([1.0, 1, 2])
     for M in (A, U, D):
         assert np.isclose(np.linalg.det(M), 2.0)
-    fig = plt.figure(figsize=(lm.WIDTHS["wide"], 2.35))
-    titles = [r"(a) columns of $\mathbf{A}$", r"(b) after elimination: $\mathbf{U}$",
+    fig = plt.figure(figsize=(lm.WIDTHS["wide"], 2.55))
+    titles = [r"(a) columns of $\mathbf{A}$", r"(b) after the forward sweep: $\mathbf{U}$",
               r"(c) after clearing upwards: $\mathbf{D}$"]
+    steps = ["", r"$R_2-2R_1,\ R_3-R_1,\ R_3-R_2$", r"$R_2-\frac{1}{2}R_3,\ R_1-R_2$"]
     for i, (M, t) in enumerate(zip([A, U, D], titles)):
-        ax = fig.add_axes([i / 3, 0.0, 1 / 3, 0.88], projection="3d")
+        ax = fig.add_axes([i / 3 - 0.01, -0.04, 1 / 3 + 0.02, 0.92], projection="3d")
         box3d(ax, M, lm.ACCENT)
         ax.set_xlim(0, 3); ax.set_ylim(0, 6); ax.set_zlim(0, 6)
-        ax.set_box_aspect((3, 6, 6), zoom=1.2)
-        ax.view_init(elev=18, azim=-58)
+        ax.set_box_aspect((3, 6, 6), zoom=1.15)
+        ax.view_init(elev=24, azim=-40)
         ax.set_xticks([0, 1, 2, 3]); ax.set_yticks([0, 2, 4, 6]); ax.set_zticks([0, 2, 4, 6])
         ax.tick_params(labelsize=7, pad=-2)
+        ax.set_xlabel("$x_1$", fontsize=8, labelpad=-9)
+        ax.set_ylabel("$x_2$", fontsize=8, labelpad=-8)
+        ax.set_zlabel("$x_3$", fontsize=8, labelpad=-9)
         for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
             axis.pane.set_facecolor((0.97, 0.975, 0.98, 1.0))
             axis.pane.set_edgecolor("#DDDDDD")
             axis._axinfo["grid"]["color"] = "#E6E6E6"
             axis._axinfo["grid"]["linewidth"] = 0.4
-        fig.text(i / 3 + 0.01, 0.97, t, fontsize=8.5, va="top")
-        fig.text(i / 3 + 0.17, 0.83, "volume $=2$", fontsize=8, color=lm.ACCENT, ha="center")
+        fig.text(i / 3 + 0.01, 0.985, t, fontsize=8.5, va="top")
+        fig.text(i / 3 + 0.01, 0.9, "volume $= %.0f$" % abs(np.linalg.det(M)), fontsize=8,
+                 color=lm.ACCENT, va="top")
+        if steps[i]:
+            fig.text(i / 3 + 0.01, 0.83, steps[i], fontsize=7.2, color=lm.GRAY, va="top")
     lm.save(fig, __file__, "ch04_parallelepiped")
 
 

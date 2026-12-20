@@ -1,0 +1,1417 @@
+% ============================================================
+% Volume 8, Chapter 4 — Training a Giant Without It Falling Over
+% Figures: figures/src/ch04_*.py (matplotlib).
+%   ch04_precision.py  bf16 emulation: number grids, a gain that never moves
+%   ch04_toylib.py     tiny character-level MLP language model in NumPy (library)
+%   ch04_mixed.py      gradient magnitudes vs the fp16 range (loss scaling)
+%   ch04_nqm.py        noisy quadratic model: LR floors, cosine vs WSD; batch size
+%   ch04_schedules.py  the schedule zoo; Adam's first step and warmup
+%   ch04_spikes.py     softmax entropy collapse (margin); staged incident dashboard
+%   ch04_mup.py        coordinate check and LR sweeps, SP vs muP
+%   ch04_young.py      checkpoint-interval trade-off
+% TikZ inline: float bit layouts; the mixed-precision loop; restart timeline.
+% ============================================================
+\epigraph{A distributed system is one in which the failure of a computer you
+didn't even know existed can render your own computer unusable.}{Leslie
+Lamport, email message, 1987}
+\chapter{Training a Giant Without It Falling Over}\label{ch:04}
+
+\begin{bridge}
+Chapter~\ref{ch:03} told us how big a model to build and how many tokens to
+feed it, and promised that the loss would follow a smooth, predictable
+curve. That promise has fine print: it holds only if the run is executed
+well. This chapter is about the craft of execution: storing numbers in fewer
+bits without losing the plot, choosing the learning rate's shape over time
+and the batch size, surviving loss spikes, setting hyperparameters for a
+model too big to tune, and keeping a months-long job alive on hardware that
+fails every few hours.
+\end{bridge}
+
+In 2022 a team at Meta did something unusual: along with the weights of
+OPT-175B, a model the size of GPT-3, they published their \emph{logbook}.
+It reads less like a research paper and more like the diary of a ship's
+crew in bad weather. Nodes drop out and have to be swapped. The loss
+suddenly shoots up and the team rewinds to an earlier save and lowers the
+learning rate. Settings are changed in the middle of the night, then changed
+back. The accompanying paper sums up the hardware side in one dry sentence:
+hardware failures caused at least 35 manual restarts and the cycling of over
+100 machines over about two months.
+
+None of this is a sign of an incompetent team. It is what training at this
+scale is like. A large run occupies thousands of accelerators for months; it
+performs something like $10^{23}$ or more floating-point operations, each one
+rounded to a handful of significant digits; and its optimiser takes hundreds
+of thousands of steps with hyperparameters that nobody could afford to tune
+at full size. Each of those facts is a way for things to go wrong.
+
+The good news is that each also has a well-understood fix with a
+satisfying logic once you see the mechanism. We will meet them in the order
+you would when setting up a run: the numbers themselves, the learning rate
+and batch size, the spikes, the hyperparameters, and finally the machines.
+
+% ------------------------------------------------------------
+\section{Numbers in fewer bits: mixed precision}\label{sec:ch04-precision}
+
+Why care? Every parameter, activation and gradient of a model is a number
+stored in some fixed number of bits. Use 32 bits per number and a
+70-billion-parameter model needs $70\times10^{9}\times 4 = 280$ gigabytes
+just for its weights, before a single gradient or optimiser state. Halve the
+bits and you halve the memory, halve the traffic between memory and the
+arithmetic units, and, on modern accelerators, unlock dedicated
+matrix-multiply hardware that is far faster at 16 bits.\sidenote{On an
+NVIDIA A100, for instance, the 16-bit matrix units are rated at 312
+teraFLOP/s, against 19.5 for ordinary 32-bit arithmetic.} No large language
+model is trained in pure 32-bit arithmetic today.
+
+The catch is that 16 bits is not much. To see what we give up, we need to
+look inside a floating-point number.
+
+\subsection{What a floating-point number is}
+
+A floating-point number is scientific notation in base 2. Just as we write
+$6.5 = 6.5\times10^{0}$ or $0.00042 = 4.2\times10^{-4}$, a computer writes
+every nonzero number as
+\begin{equation}\label{eq:ch04-float}
+x = (-1)^{s}\times(1.f)_2\times 2^{\,e-\text{bias}},
+\end{equation}
+with three fields packed into the bits: a \emph{sign bit} $s$; an
+\emph{exponent} field $e$, an unsigned integer stored in $E$ bits, from
+which a fixed \emph{bias} is subtracted so that negative powers of two are
+possible; and a \emph{mantissa} (or fraction) $f$ of $M$ bits, the binary
+digits after the point in a number between 1 and 2. The leading ``1.'' is
+not stored, since it is always there.\sidenote{Exponent fields of all
+zeros and all ones are reserved: for zero, for tiny ``subnormal'' numbers
+that trade precision for range, and for infinity and NaN (``not a
+number'').}
+
+\begin{example}{Writing 6.5 in sixteen bits}{ch04-encode}
+First write $6.5$ as (number between 1 and 2) $\times$ (power of two):
+$6.5 = 1.625\times2^{2}$. In binary, $0.625 = \tfrac12+\tfrac18 =
+0.101_2$, so $6.5 = 1.101_2\times2^2$.
+
+\emph{In bf16} ($E=8$, $M=7$, bias $127$): sign $0$; exponent field
+$2+127 = 129 = 10000001_2$; mantissa $1010000$ (the digits after the point,
+padded with zeros). The sixteen bits are \texttt{0\,10000001\,1010000}.
+
+\emph{In fp16} ($E=5$, $M=10$, bias $15$) the same recipe gives exponent
+field $17=10001_2$ and mantissa $1010000000$.
+
+Both are exact, because $6.5$ needs only three mantissa bits. A number like
+$0.1$, whose binary expansion never ends, must be rounded: fp16 stores
+$0.0999755859375$ and bf16 stores $0.10009765625$.
+\end{example}
+
+The two fields do two different jobs. The exponent sets the \emph{range}:
+how large and how small a number can be. The mantissa sets the
+\emph{precision}: how finely numbers are spaced. With $M$ mantissa bits,
+there are $2^{M}$ representable numbers between any power of two and the
+next, evenly spaced, so the gap just above 1 is $2^{-M}$, and the gap just
+above $2^{k}$ is $2^{k-M}$. Spacing is \emph{relative}: big numbers have big
+gaps.
+
+Figure~\ref{fig:ch04-bits} shows the three formats that matter for
+training. The two 16-bit formats split their bits in opposite ways. fp16
+(IEEE half precision) keeps 10 mantissa bits but only 5 exponent bits, so it
+is fairly precise but its range stops at $65{,}504$ and its smallest normal
+number is $2^{-14}\approx6.1\times10^{-5}$ (subnormals stretch this, with
+lost precision, down to $2^{-24}\approx6.0\times10^{-8}$). bf16 keeps all 8
+exponent bits of fp32, and so all of fp32's enormous range, but only 7
+mantissa bits: roughly two to three significant decimal digits.
+
+\begin{widefigure}[!tb]
+\centering
+\begin{tikzpicture}[x=0.29cm, y=1cm,
+  sgn/.style={draw=white, fill=lmcoral!75, minimum width=0.29cm, minimum height=0.5cm, inner sep=0pt},
+  ex/.style={draw=white, fill=accent!55, minimum width=0.29cm, minimum height=0.5cm, inner sep=0pt},
+  man/.style={draw=white, fill=lmblue!35, minimum width=0.29cm, minimum height=0.5cm, inner sep=0pt},
+  nm/.style={font=\small\sffamily\bfseries, anchor=east},
+  info/.style={font=\scriptsize, anchor=west, align=left, text=black!75}]
+  % fp32
+  \node[nm] at (-0.6,0) {fp32};
+  \node[sgn] at (0,0) {};
+  \foreach \i in {1,...,8} \node[ex] at (\i,0) {};
+  \foreach \i in {9,...,31} \node[man] at (\i,0) {};
+  \node[info] at (32.0,0) {range $10^{-38}$ to $3.4\times10^{38}$\\gap after 1: $2^{-23}\approx1.2\times10^{-7}$};
+  % fp16
+  \node[nm] at (-0.6,-1.05) {fp16};
+  \node[sgn] at (0,-1.05) {};
+  \foreach \i in {1,...,5} \node[ex] at (\i,-1.05) {};
+  \foreach \i in {6,...,15} \node[man] at (\i,-1.05) {};
+  \node[info] at (16.0,-1.05) {range $6\times10^{-8}$ to $65{,}504$\\gap after 1: $2^{-10}\approx9.8\times10^{-4}$};
+  % bf16
+  \node[nm] at (-0.6,-2.1) {bf16};
+  \node[sgn] at (0,-2.1) {};
+  \foreach \i in {1,...,8} \node[ex] at (\i,-2.1) {};
+  \foreach \i in {9,...,15} \node[man] at (\i,-2.1) {};
+  \node[info] at (16.0,-2.1) {range $10^{-38}$ to $3.4\times10^{38}$\\gap after 1: $2^{-7}\approx7.8\times10^{-3}$};
+  % legend
+  \node[sgn, label={[font=\scriptsize]right:sign}] at (0,-3.0) {};
+  \node[ex, label={[font=\scriptsize]right:exponent (range)}] at (6,-3.0) {};
+  \node[man, label={[font=\scriptsize]right:mantissa (precision)}] at (17,-3.0) {};
+  \draw[lmfaint, dashed] (8.5,0.35) -- (8.5,-2.4);
+\end{tikzpicture}
+\caption{Three ways to spend bits. Each box is one bit. bf16 is literally
+the top half of fp32: same sign, same 8-bit exponent (dashed line), with the
+mantissa chopped from 23 bits to 7. fp16 instead keeps more mantissa and
+gives up exponent. Notice the trade: fp16 is eight times more precise than
+bf16 near 1, but bf16 covers the same colossal range as fp32. The ranges
+quoted for fp16 include its subnormal numbers.}
+\label{fig:ch04-bits}
+\end{widefigure}
+
+\subsection{Two ways to lose a number}
+
+Low precision bites in two distinct ways, and the fixes are different, so it
+pays to keep them apart.
+
+\emph{Falling off the edge of the range.} During backpropagation, many
+gradient values are tiny. The loss is an average over millions of tokens, so
+each token's contribution carries a factor like $1/(\text{batch size})$,
+and gradients shrink further as they pass back through layers and as the
+model improves. In fp16, anything below about $6\times10^{-8}$ rounds to
+exactly zero (it \emph{underflows}), and anything above $65{,}504$ becomes
+infinity (it \emph{overflows}). A gradient that has underflowed carries no
+information at all. Figure~\ref{fig:ch04-gradhist} shows this on a real
+gradient from a small model: a visible slice of the distribution falls
+below the fp16 floor.
+
+\begin{figure}[!tb]
+\includegraphics[width=\linewidth]{ch04_gradhist.pdf}
+\caption{Where gradients live, and why fp16 needs loss scaling. Magnitudes
+of every entry of the gradients (with respect to weights and to hidden
+activations) of the small character-level model used throughout this
+chapter, after 600 training steps, on a log axis in powers of two. Shaded:
+what fp16 cannot hold exactly. (a) Unscaled, 7.7\% of entries fall below
+$2^{-24}$ and would be flushed to zero, and many more land among the
+imprecise subnormals. (b) Multiplying the loss by $S=2^{16}$ slides the
+whole distribution sixteen powers of two to the right, into the normal
+range, while the largest values stay far from overflow. The few entries
+still lost are ones that happened to be extremely close to zero, which
+matters little.}
+\label{fig:ch04-gradhist}
+\end{figure}
+
+\emph{Falling between the cracks.} The second failure is subtler. Suppose a
+weight is stored in bf16 and has the value $1.0$ (normalisation gains are
+initialised to exactly this). The neighbouring bf16 numbers are $1 - 2^{-8}
+\approx 0.9961$ below and $1+2^{-7}\approx1.0078$ above. Now the optimiser
+asks for an update of $-0.0005$, a perfectly ordinary size for an Adam step.
+The exact result, $0.9995$, is not representable, so it is rounded to the
+nearest bf16 number, which is $1.0$. The update vanishes. Next step, the
+same thing happens again. The weight is frozen forever, even though every
+single step asked it to move. This is called \emph{swamping}: a small number
+added to a large one is swallowed by rounding.
+Figure~\ref{fig:ch04-swamp} shows it, along with the two cures.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch04_swamp.pdf}
+\caption{Swamping: small updates to a number stored in bf16 can vanish.
+(a) The representable numbers near 1.0. bf16 has only 128 values between 1
+and 2 (fp16 has 1024), so $0.999$ rounds back to $1.0$. (b) A gain starting
+at $1.0$ receives the update $-0.0005$ on each of 600 steps. Stored in
+bf16 with ordinary rounding (coral), it never moves. An fp32 master copy
+(blue) follows the requested path exactly. Stochastic rounding (green), which
+rounds down with probability proportional to closeness, is right on average
+but noisy. Computed with an exact bit-level emulation of bf16.}
+\label{fig:ch04-swamp}
+\end{widefigure}
+
+The danger grows towards the end of training. As the learning rate decays,
+updates shrink, and more and more of them fall below half the local gap.
+Ironically, the very phase that is supposed to polish the model is the one
+that low-precision weights would silently cancel.
+
+\subsection{The recipe}
+
+Both problems are solved by a recipe introduced in 2018 and used, in some
+form, by essentially every large training run since. The idea is to use low
+precision where it is safe and cheap, and high precision where it matters.
+Figure~\ref{fig:ch04-mixed} shows one training step.
+
+\begin{figure}[!tb]
+\centering
+\begin{tikzpicture}[node distance=0.55cm and 0.6cm,
+  box/.style={lmnode, minimum height=1.0cm, text width=2.6cm},
+  hi/.style={box, draw=lmblue, fill=lmblue!10},
+  lo/.style={box, draw=accent, fill=accent!8},
+  lab/.style={font=\scriptsize\sffamily, text=black!65, align=center}]
+  \node[hi] (master) {fp32 master\\weights $\bm{\theta}$};
+  \node[lo, right=1.1cm of master] (w16) {16-bit copy\\of weights};
+  \node[lo, right=1.1cm of w16] (fwd) {forward pass\\$\to$ loss $\mathcal{L}$};
+  \node[lo, below=0.9cm of fwd] (bwd) {backward pass\\on $S\cdot\mathcal{L}$};
+  \node[lo, left=1.1cm of bwd] (g16) {16-bit\\gradients};
+  \node[hi, left=1.1cm of g16] (upd) {unscale ($\div S$),\\clip, Adam step};
+  \draw[lmarrow] (master) -- node[lab, above] {round} (w16);
+  \draw[lmarrow] (w16) -- (fwd);
+  \draw[lmarrow] (fwd) -- node[lab, right] {$\times S$} (bwd);
+  \draw[lmarrow] (bwd) -- (g16);
+  \draw[lmarrow] (g16) -- node[lab, above] {to fp32} (upd);
+  \draw[lmarrow] (upd) -- node[lab, left, align=right] {update\\in fp32} (master);
+  \node[lab, below=0.15cm of g16, text width=4.4cm] {fp16 only: if any gradient is
+    \texttt{inf}/\texttt{NaN}, skip the step and halve $S$};
+  \begin{scope}[on background layer]
+    \node[fit=(w16)(fwd)(bwd)(g16), fill=accent!4, rounded corners=6pt, inner sep=7pt] {};
+  \end{scope}
+  \node[lab, above=0.12cm of fwd, xshift=-1.0cm] {\textcolor{accent}{16-bit world: fast, compact}};
+\end{tikzpicture}
+\caption{One step of mixed-precision training. The weights live in fp32
+(blue); a 16-bit copy is made for the heavy lifting of the forward and
+backward passes (shaded), where matrix-multiply units still accumulate their
+sums in fp32 internally. Gradients come back to fp32 before they touch the
+optimiser, so small updates are never swamped. The loss scale $S$ is needed
+only with fp16; with bf16, $S=1$ and the overflow check rarely fires.}
+\label{fig:ch04-mixed}
+\end{figure}
+
+\begin{enumerate}
+\item \emph{Keep an fp32 master copy of the weights}, and do the optimiser
+update in fp32. This cures swamping: the update $-0.0005$ is added to an
+fp32 number, whose gap near 1 is about $10^{-7}$.
+\item \emph{Make a 16-bit copy for the forward and backward passes.} These
+are dominated by matrix multiplies, which run on the fast 16-bit units.
+Internally those units accumulate each long sum of products in fp32 and
+round only the final result, so a 4096-term dot product does not accumulate
+4096 rounding errors.
+\item \emph{Keep a few fragile operations in fp32}: the softmax, the loss,
+and the sums inside normalisation layers, where exponentials and long
+reductions can magnify small relative errors.
+\item \emph{With fp16, scale the loss.} Multiply the loss by a large
+constant $S$ before backpropagation. By the chain rule every gradient is
+multiplied by $S$ too, which slides the whole histogram to the right, out of
+the underflow zone (Figure~\ref{fig:ch04-gradhist}b). Convert the gradients
+to fp32 and divide by $S$ before the update, so the step is unchanged.
+\end{enumerate}
+
+\begin{example}{Rescuing a gradient with loss scaling}{ch04-lossscale}
+A gradient entry has true value $g = 2\times10^{-8}$. In fp16 it rounds to
+$0$, because it is less than half of the smallest subnormal number,
+$2^{-24}\approx5.96\times10^{-8}$. With $S = 2^{16} = 65{,}536$, backprop
+produces $Sg = 1.31\times10^{-3}$ instead, a comfortable normal fp16 number
+stored with a relative error below $2^{-11}\approx0.05\%$. After converting
+to fp32 and dividing by $S$ we recover $g$ to that accuracy. The price:
+any gradient larger than $65{,}504/65{,}536\approx1.0$ before scaling would
+now overflow to infinity.
+\end{example}
+
+The last sentence explains why $S$ is usually chosen \emph{dynamically}.
+Start with a large $S$, such as $2^{16}$. After each backward pass, check
+whether any gradient is infinite or NaN. If so, throw the step away (do not
+update the weights) and halve $S$. If a long streak of steps (say 2000) goes
+by without trouble, double $S$ to reclaim range at the bottom. The scale
+hovers just below the overflow limit, as high as it can safely be.
+
+\begin{whybox}{Why is it fine to compute in bf16, with barely three
+significant digits, but not to store the weights in it?}
+Because the two kinds of rounding error behave completely differently.
+
+In the forward and backward passes, rounding errors are a little extra
+noise: each is tiny (a relative error of at most $2^{-8}\approx0.4\%$),
+they point in random directions, and fresh ones are drawn every step.
+Stochastic gradient descent already copes with a far larger random
+perturbation, the minibatch noise of \seevol{2}{Chapter 7}; one more small,
+zero-mean wobble changes little.
+
+Swamping is not noise; it is \emph{bias}. When an update is smaller than
+half the local gap, the error is not random: it is exactly minus the
+update, every single step, in the same direction. Errors that are
+consistent add up linearly over thousands of steps, whereas random ones
+partly cancel. That is why the weights, which accumulate the sum of every
+update ever made, must be stored precisely, while the quantities computed
+afresh each step need not be.
+\end{whybox}
+
+So why not use bf16 in the 16-bit world and skip loss scaling?
+Increasingly, that is exactly what people do: bf16 shares fp32's exponent,
+so underflow and overflow are essentially never a problem and $S$ can stay
+at 1, and its lower precision is acceptable for the reason in the box. fp16
+with loss scaling was the standard on older GPUs that lacked bf16. Most
+large language models of recent years have been trained in bf16, and the
+newest runs push some matrix multiplies down to 8-bit floating point. The
+formats and the hardware behind them are the subject of
+\seevol{12}{Chapter 3}.
+
+\begin{history}{Mixed precision becomes the default (2017--2018)}
+The recipe above comes from a 2018 paper, \emph{Mixed Precision Training},
+by Paulius Micikevicius and colleagues at NVIDIA and Baidu. It showed that
+fp16 arithmetic with an fp32 master copy and loss scaling could match fp32
+accuracy across image classifiers, detectors, speech recognisers and
+language models, at the moment NVIDIA's Volta GPUs had introduced
+``tensor cores'' that made 16-bit matrix maths dramatically faster.
+Meanwhile Google Brain had taken the other path: the bfloat16 format (the
+``b'' is for \emph{brain}) keeps fp32's exponent, so that converting is as
+easy as dropping the low 16 bits, and was built into Google's TPU chips.
+Later NVIDIA GPUs, starting with the A100 in 2020, supported bf16 as well,
+and it gradually became the default for language models.
+\end{history}
+
+A last bit of bookkeeping that matters for the rest of the chapter: in this
+recipe each parameter costs 2 bytes (16-bit weight) $+$ 2 (16-bit gradient)
+$+$ 4 (fp32 master) $+$ 4 $+$ 4 (Adam's two moment estimates in fp32) $=16$
+bytes. A 70-billion-parameter model therefore carries about
+$1.1\times10^{12}$ bytes, over a terabyte, of training state, which is why
+it must be spread over many accelerators (\seevol{12}{Chapters 4 and 5}),
+and why saving it to disk is not a trivial operation
+(Section~\ref{sec:ch04-failures}).
+
+% ------------------------------------------------------------
+\section{The shape of the learning rate}\label{sec:ch04-schedules}
+
+Why care? The learning rate $\eta$ is the knob that matters most, and for
+a giant run we choose not one value but a \emph{schedule}: a function of
+time laid out over hundreds of thousands of steps. Get it wrong and the run
+crawls or blows up; get the end wrong and you leave a surprising amount of
+loss on the table.
+
+You met the basic shapes in \seevol{5}{Chapter 6}: start with a short
+\emph{warmup}, in which $\eta$ climbs linearly from nearly zero to its peak,
+then \emph{decay} it over the rest of training.
+Figure~\ref{fig:ch04-schedules} shows the four shapes you are most likely to
+meet. The original Transformer used (a). GPT-3 and the LLaMA models used
+(b); linear decay to zero (c) and warmup-stable-decay (d) have become
+popular more recently. Here we ask what \textsc{Volume~5} left open:
+\emph{why} decay at all, \emph{why} the end matters so much, and
+\emph{why} warm up.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch04_schedules.pdf}
+\caption{A zoo of learning-rate schedules, drawn as a fraction of the peak
+rate over one training run. (a) The original Transformer's warmup followed
+by decay as $1/\sqrt{\text{step}}$. (b) Cosine decay to 10\% of the peak
+(GPT-3, LLaMA). (c) A straight line to zero. (d) Warmup-stable-decay: hold
+the peak, then cool down quickly at the end. All four begin with a short ramp.}
+\label{fig:ch04-schedules}
+\end{widefigure}
+
+\subsection{Why decay? The noise floor}
+
+Here is the puzzle. Gradient descent on a smooth bowl with a small enough
+step converges to the bottom (\seevol{2}{Chapter 5}). So why can't we pick
+a good learning rate and leave it alone?
+
+\begin{intuition}
+Picture a marble rolling down a long, gently sloping valley with steep
+side walls, while someone keeps shaking the table. The shaking is the
+minibatch noise: each step's gradient is computed from a random sample of
+the data, so it points roughly, not exactly, downhill. With big steps the
+marble makes fast progress along the valley floor, but every shake also
+throws it up the walls, and it spends its time rattling at some height
+above the bottom. Shrink the steps and the rattling dies down, so the marble
+settles lower, but now it creeps along the valley. A schedule that starts
+large and ends small gets both: fast travel early, a quiet landing late.
+\end{intuition}
+
+To make the picture precise we use the simplest model with both
+ingredients, curvature and noise: the \emph{noisy quadratic model}, which
+despite its simplicity reproduces many real training phenomena.
+
+Near a minimum, any smooth loss looks like a quadratic bowl, and if we
+rotate our axes to line up with the eigenvectors of the Hessian, the bowl
+separates into independent one-dimensional parabolas
+(\seevol{2}{Chapter 4}). So take
+\begin{equation}\label{eq:ch04-nqm}
+\mathcal{L}(\bm{\theta}) = \frac12\sum_{i=1}^{n} h_i\,\theta_i^2 ,
+\end{equation}
+where $\bm{\theta}\in\R^{n}$ are the parameters in those rotated
+coordinates, measured from the minimum, and $h_i>0$ is the curvature along
+direction $i$ (a Hessian eigenvalue). The true gradient in direction $i$ is
+$h_i\theta_i$. A minibatch of $B$ examples gives instead
+\begin{equation*}
+\hat g_i = h_i\theta_i + \xi_i,\qquad \E[\xi_i]=0,\qquad
+\Var[\xi_i] = \frac{c_i}{B},
+\end{equation*}
+where $c_i$ is the variance of a \emph{single} example's gradient in that
+direction; averaging $B$ independent examples divides the variance by $B$
+(\seevol{3}{Chapter 2}). The noise is drawn fresh at every step,
+independently of where we are.
+
+One step of SGD with learning rate $\eta$ moves each coordinate to
+\begin{equation*}
+\theta_i' = \theta_i - \eta\hat g_i = (1-\eta h_i)\,\theta_i - \eta\,\xi_i .
+\end{equation*}
+We want to know how far from the minimum we typically are, so we track the
+expected square $s_i = \E[\theta_i^2]$. Squaring and taking expectations,
+\begin{align*}
+\E[\theta_i'^2] &= (1-\eta h_i)^2\,\E[\theta_i^2]
+ - 2\eta(1-\eta h_i)\,\E[\theta_i\,\xi_i] + \eta^2\,\E[\xi_i^2] \\
+&= (1-\eta h_i)^2\, s_i + \eta^2\,\frac{c_i}{B}.
+\end{align*}
+The middle term vanished because $\xi_i$ is independent of $\theta_i$ and
+has mean zero, so $\E[\theta_i\xi_i] = \E[\theta_i]\,\E[\xi_i] = 0$; and
+$\E[\xi_i^2] = \Var[\xi_i]$ because the mean is zero. Read the result as a
+tug of war. The first term \emph{shrinks} $s_i$ by the factor
+$(1-\eta h_i)^2$ each step: that is the pull of the gradient towards the
+minimum. The second term \emph{adds} a fixed amount $\eta^2 c_i/B$: that is
+the kick from the noise.
+
+The tug of war ends in a draw. If $s_i$ settles at a steady value $s_i^*$,
+it must satisfy $s_i^* = (1-\eta h_i)^2 s_i^* + \eta^2 c_i/B$. Collect the
+$s_i^*$ terms and use $1-(1-\eta h_i)^2 = 2\eta h_i - \eta^2h_i^2 =
+\eta h_i(2-\eta h_i)$:
+\begin{equation}\label{eq:ch04-floor}
+s_i^* = \frac{\eta^2 c_i/B}{\eta h_i\,(2-\eta h_i)}
+ = \frac{\eta\, c_i}{B\,h_i\,(2-\eta h_i)} .
+\end{equation}
+The approach is geometric: the gap $s_i - s_i^*$ is multiplied by
+$(1-\eta h_i)^2$ every step, so it shrinks whenever
+$|1-\eta h_i|<1$, that is, whenever $0<\eta<2/h_i$, the same stability
+condition you derived for noiseless gradient descent in \textsc{Volume~2}.
+Plugging the floor into the loss gives the expected loss we end up
+rattling around at:
+\begin{equation}\label{eq:ch04-lossfloor}
+\E[\mathcal{L}]_{\text{floor}} = \frac12\sum_i h_i\,s_i^*
+= \sum_i \frac{\eta\,c_i}{2B\,(2-\eta h_i)}
+\;\approx\; \frac{\eta}{4B}\sum_i c_i ,
+\end{equation}
+where the approximation holds when every $\eta h_i \ll 1$.
+
+\begin{example}{One noisy direction}{ch04-nqm-example}
+Take a single direction with curvature $h=2$, per-example gradient variance
+$c=4$, batch size $B=1$ and $\eta=0.01$. The floor is
+$s^* = (0.01\times4)/(1\times2\times(2-0.02)) = 0.04/3.96 = 0.0101$, so
+the expected loss settles at $\tfrac12\times2\times0.0101=0.0101$ instead
+of $0$. Halve the learning rate to $0.005$ and the floor halves, to
+$0.0050$. But the gap to the floor now shrinks by $(1-0.01)^2 = 0.9801$ per
+step instead of $(1-0.02)^2=0.9604$, so it takes about 34 steps instead of
+17 to halve. (Check: $\ln 0.5/\ln 0.9604\approx17.2$.) Lower floor, slower
+approach: the whole trade-off in one line. Doubling $B$ to $2$ at
+$\eta=0.01$ would also halve the floor, without slowing the approach;
+we return to that in Section~\ref{sec:ch04-batch}.
+\end{example}
+
+Figure~\ref{fig:ch04-nqm}(a) runs this on a model with a thousand
+directions whose curvatures fall off as a power law, a crude stand-in for
+the long tail of things a language model learns
+(Chapter~\ref{ch:03}). Because the recursion for $s_i$ is exact, the curves
+are the exact expected loss, not one noisy run. Each constant rate stalls
+on its own floor, and a cosine decay from the largest rate to zero ends
+below all of them.
+
+\begin{keyidea}
+With a constant learning rate, noise holds the loss above the minimum at a
+floor proportional to $\eta/B$. Large $\eta$ approaches its floor quickly
+but the floor is high; small $\eta$ has a low floor but takes long to get
+there. Decaying $\eta$ over training lowers the floor once the fast
+progress has been made.
+\end{keyidea}
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch04_nqm.pdf}
+\caption{Schedules on the noisy quadratic model ($n=1000$ directions,
+$h_i=i^{-1.5}$, $c_i=h_i$, plain SGD, no warmup); every curve is the exact
+expected loss. (a) Constant rates approach their noise floors (dashed,
+Equation~\ref{eq:ch04-lossfloor}); a cosine decay ends far below all of
+them. (b) At step 1000, the 3000-step cosine run is well above a run whose
+own 1000-step cosine has finished. WSD (blue) sits high, then drops in its
+cooldown; a cooldown branched off at step 2000 gives a finished model for
+that budget almost for free.}
+\label{fig:ch04-nqm}
+\end{widefigure}
+
+\subsection{Endings matter: cosine, linear, and warmup-stable-decay}
+
+Panel (b) of Figure~\ref{fig:ch04-nqm} explains two things you met in
+Chapter~\ref{ch:03}. First, the loss part-way through a decaying schedule is
+not the loss you would get by training for that long. Half-way through a
+cosine, $\eta$ is still at half its peak, so the run is still rattling well
+above its floor. A run planned to stop at that point would have cooled
+down already and sit lower. This is exactly the bias that inflated Kaplan's
+estimate of how quickly loss falls with model size: shorter runs had been
+read off the middle of longer schedules. Second, the steep drop at the end
+of any schedule is not the model suddenly learning something new, as the
+box below explains.
+
+The marble picture suggests an alternative to cosine: hold the learning rate at
+its peak for most of the run, then decay it quickly over the last 10--20\%
+of steps (the \emph{cooldown}). This is \emph{warmup-stable-decay}, or
+WSD. You need not fix the run's length in advance: whenever you want a
+finished model, branch a short cooldown off the latest checkpoint. One long
+run then yields a family of properly finished models at different token
+counts, exactly what a scaling-law fit needs.
+Experiments published in 2024 found that a cooldown of around 20\% of the
+run matches a full cosine schedule, and on the noisy quadratic model of
+Figure~\ref{fig:ch04-nqm}(b) WSD ends slightly below cosine. How far to
+decay is a related choice. Some recent studies have found that decaying
+all the way to zero (or very close to it) works at least as well as
+stopping at 10\% of the peak, which is what the noise-floor argument would
+lead you to expect.
+
+\begin{whybox}{Why does the loss fall so sharply at the very end of a run,
+when the model is seeing the same kind of data as before?}
+Because most of the final drop is noise being removed, not knowledge being
+added. Go back to the marble. During the long high-rate phase it has been
+making real progress \emph{along} the valley (the low-curvature directions,
+which need many steps), while rattling \emph{across} it (the high-curvature
+directions, which equilibrate in a few steps at a height proportional to
+$\eta$). When $\eta$ falls, the high-curvature directions re-equilibrate
+almost immediately at their new, lower floors, and the rattling
+contribution to the loss disappears. In the noisy quadratic model you can
+watch this happen coordinate by coordinate: directions with $\eta h_i$ near
+1 settle in a handful of steps, while those with tiny $h_i$ barely notice
+the change. The progress made along the valley was there all along, hidden
+under the noise.
+\end{whybox}
+
+\subsection{Why warm up?}
+
+Decay is about the end of training. Warmup is about the very beginning,
+and it guards against a different danger. The first reason is a property of
+Adam that is easy to state and a little shocking once you notice it.
+
+Recall Adam from \seevol{5}{Chapter 6}: it keeps exponential moving averages
+of the gradient, $\vect{m}$, and of its elementwise square, $\vect{v}$, both
+starting at zero, with bias corrections
+$\hat{\vect{m}}_t = \vect{m}_t/(1-\beta_1^t)$ and
+$\hat{\vect{v}}_t = \vect{v}_t/(1-\beta_2^t)$, and updates each parameter by
+$-\eta\,\hat m_t/(\sqrt{\hat v_t}+\epsilon)$. Look at step $t=1$ for a
+single parameter with gradient $g$:
+\begin{equation*}
+m_1 = (1-\beta_1)\,g,\quad v_1 = (1-\beta_2)\,g^2
+\;\;\Longrightarrow\;\;
+\hat m_1 = g,\quad \hat v_1 = g^2,
+\end{equation*}
+so the first update is
+\begin{equation}\label{eq:ch04-adam-first}
+\Delta\theta = -\eta\,\frac{g}{\sqrt{g^2}+\epsilon} = -\eta\,\frac{g}{|g|+\epsilon}
+\;\approx\; -\eta\,\operatorname{sign}(g).
+\end{equation}
+\emph{Every} parameter with a nonzero gradient moves by almost exactly
+$\eta$, whether its gradient was large or tiny, informative or pure noise,
+whereas SGD's steps would spread over many orders of magnitude
+(Figure~\ref{fig:ch04-warmup}a). For the next few steps Adam's $\vect{v}$
+averages only a handful of squared gradients, so steps stay large and
+erratic.
+
+Why is that dangerous? When every entry of a $d\times d$ weight matrix
+moves by $\pm\eta$ in a coordinated way, each output of the layer moves by
+roughly $\eta d$, as we will show in Section~\ref{sec:ch04-mup}. For a
+width of a few thousand, one step can move every pre-activation by as much
+as its own size, wrecking the carefully scaled initialisation of
+\seevol{5}{Chapter 5} before anything has been learned.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch04_warmup.pdf}
+\caption{Why Adam needs a warmup, on the small character-level model. (a)
+On step 1, Adam moves every parameter with a nonzero gradient (99\% here)
+by almost exactly $\eta$; SGD's steps spread over many decades. (b) The
+first 300 steps at a high rate (thin lines: three seeds; thick: their
+mean). Without warmup the loss leaps from $4.6$ to over $8$; with a
+100-step warmup it falls smoothly. This small model recovers; a deep
+Transformer may not.}
+\label{fig:ch04-warmup}
+\end{widefigure}
+
+A warmup of $W$ steps fixes this in the bluntest possible way: step 1 moves
+each parameter by $\eta/W$ instead of $\eta$, and by the time the rate has
+reached its peak, Adam's moment estimates are averages over hundreds of
+gradients and the network has organised itself. A second, complementary
+explanation comes from studies of curvature. A step is only stable when
+$\eta < 2/\lambda_{\max}$, where $\lambda_{\max}$, the \emph{sharpness},
+is the Hessian's largest eigenvalue. Freshly initialised networks can sit in
+sharp regions, and training at a small rate tends to carry them to flatter
+ones where a larger rate is safe; warmup lets $\eta$ rise to meet the
+flattening landscape. Transformers with the original Post-LN layout
+(\seevol{7}{Chapter 7}) depend on warmup heavily; Pre-LN models are more
+forgiving, but every large-model recipe still warms up.
+
+\begin{inpractice}
+A representative recipe, from the LLaMA paper (2023): AdamW with
+$\beta_1=0.9$, $\beta_2=0.95$, weight decay $0.1$, gradient clipping at
+norm $1.0$, 2000 warmup steps, and cosine decay to 10\% of the peak. GPT-3
+(2020) warmed up over its first 375 million tokens and decayed with a cosine
+to 10\% over 260 billion tokens. Peak learning rates get \emph{smaller} as
+models get bigger: GPT-3's smallest model used $6\times10^{-4}$, its
+largest $0.6\times10^{-4}$. Section~\ref{sec:ch04-mup} explains why, and
+how to predict the right value instead of guessing.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{How big a batch?}\label{sec:ch04-batch}
+
+Why care? The simplest way to keep thousands of accelerators busy is
+\emph{data parallelism}: each processes its own slice of the batch and the
+gradients are averaged (\seevol{12}{Chapter 5}), so more accelerators
+means a bigger batch. LLM batches are counted in millions of tokens: about
+3.2 million for GPT-3's largest model, 4 million for LLaMA. Is there a
+limit to how large a batch is useful?
+
+Our noise floor already contains a clue. Equation~\ref{eq:ch04-lossfloor}
+depends on $\eta$ and $B$ only through $\eta/B$: doubling the batch and
+doubling the learning rate leaves the floor where it was, and takes one
+step for every two that the small batch took. That is the \emph{linear
+scaling rule} made famous by a 2017 paper that trained an ImageNet
+classifier in one hour on 256 GPUs. But the rule cannot hold for ever:
+$\eta$ must stay below $2/h_{\max}$, so at some point we can no longer raise
+the rate, and extra batch only reduces noise that was no longer the
+problem. Where is that point?
+
+\subsection{The gradient noise scale}
+
+Let's do the calculation that answers this, following an analysis published
+by OpenAI in 2018. Take one step from parameters $\bm\theta$ along a
+minibatch gradient $\hat{\vect{g}}$ with step size $\epsilon$. Let
+$\vect{G}$ be the true gradient (the average over all data), $\mat{H}$ the
+Hessian, and $\mat{\Sigma}$ the covariance of a single example's gradient,
+so that $\E[\hat{\vect g}] = \vect G$ and $\Cov[\hat{\vect g}] =
+\mat\Sigma/B$. A second-order Taylor expansion (\seevol{2}{Chapter 4})
+gives the loss after the step:
+\begin{equation*}
+\mathcal{L}(\bm\theta - \epsilon\hat{\vect g}) \approx
+\mathcal{L}(\bm\theta) - \epsilon\,\vect G\T\hat{\vect g}
++ \frac{\epsilon^2}{2}\,\hat{\vect g}\T\mat H\,\hat{\vect g}.
+\end{equation*}
+Take the expectation over the minibatch. The middle term becomes
+$\epsilon\,\vect G\T\vect G = \epsilon\norm{\vect G}^2$. For the last, we
+need the expectation of a quadratic form of a random vector, which is
+``mean part plus noise part'':
+$\E[\hat{\vect g}\T\mat H\hat{\vect g}] = \vect G\T\mat H\vect G +
+\tr(\mat H\,\mat\Sigma)/B$.\sidenote{To see this, write
+$\hat{\vect g} = \vect G + \bm\xi$ with $\E[\bm\xi]=\vect 0$ and expand:
+the cross terms average to zero, and
+$\E[\bm\xi\T\mat H\bm\xi] = \tr(\mat H\,\E[\bm\xi\bm\xi\T])$ by the cyclic
+property of the trace (\seevol{1}{Chapter 8}).} So the expected
+improvement is
+\begin{equation}\label{eq:ch04-improve}
+\Delta\mathcal{L}(\epsilon) = \epsilon\norm{\vect G}^2 -
+\frac{\epsilon^2}{2}\Big(\vect G\T\mat H\vect G + \frac{\tr(\mat H\mat\Sigma)}{B}\Big).
+\end{equation}
+This is a downward parabola in $\epsilon$. Setting its derivative to zero,
+$\norm{\vect G}^2 - \epsilon(\vect G\T\mat H\vect G + \tr(\mat H\mat\Sigma)/B)
+= 0$, gives the best step size, and substituting back gives the best
+improvement:
+\begin{equation}\label{eq:ch04-bnoise}
+\begin{gathered}
+\epsilon_{\text{opt}} = \frac{\epsilon_{\max}}{1+\mathcal{B}_{\text{noise}}/B},\qquad
+\Delta\mathcal{L}_{\text{opt}} = \frac{\Delta\mathcal{L}_{\max}}{1+\mathcal{B}_{\text{noise}}/B},\\[2pt]
+\text{with}\quad
+\mathcal{B}_{\text{noise}} = \frac{\tr(\mat H\mat\Sigma)}{\vect G\T\mat H\vect G},
+\end{gathered}
+\end{equation}
+where $\epsilon_{\max} = \norm{\vect G}^2/(\vect G\T\mat H\vect G)$ and
+$\Delta\mathcal L_{\max} = \tfrac12\norm{\vect G}^4/(\vect G\T\mat H\vect G)$
+are the step size and improvement you would get with the exact gradient
+($B\to\infty$). (To get the forms in \eqref{eq:ch04-bnoise}, divide the
+numerator and denominator by $\vect G\T\mat H\vect G$.)
+
+The single number $\mathcal{B}_{\text{noise}}$, the \emph{gradient noise
+scale}, tells the whole story. When $B\ll\mathcal{B}_{\text{noise}}$, the
+denominator is dominated by $\mathcal B_{\text{noise}}/B$, so the
+improvement per step is roughly proportional to $B$: double the batch,
+double the progress per step, and the optimal step size doubles too (the
+linear scaling rule again). When $B\gg\mathcal{B}_{\text{noise}}$, the
+improvement saturates at $\Delta\mathcal L_{\max}$: the gradient is already
+accurate, and a bigger batch only wastes compute. A useful simplification:
+if the Hessian is roughly a multiple of the identity, $\mathcal
+B_{\text{noise}}$ reduces to $\tr(\mat\Sigma)/\norm{\vect G}^2$, the total
+gradient variance divided by the squared gradient, which can be estimated
+during training.
+
+\subsection{Steps versus examples}
+
+Now suppose that, over a whole run, the steps needed to reach a target loss
+behave like the single step above: with batch $B$ we need
+$S = S_{\min}(1+\mathcal B_{\text{noise}}/B)$ steps, where $S_{\min}$ is the
+number needed with exact gradients. The number of examples processed is
+$E = SB = S_{\min}(B + \mathcal B_{\text{noise}})$, which is smallest,
+$E_{\min} = S_{\min}\mathcal B_{\text{noise}}$, for tiny batches. Then
+\begin{equation}\label{eq:ch04-tradeoff}
+\Big(\frac{S}{S_{\min}}-1\Big)\Big(\frac{E}{E_{\min}}-1\Big)
+= \frac{\mathcal B_{\text{noise}}}{B}\cdot\frac{B}{\mathcal B_{\text{noise}}} = 1 .
+\end{equation}
+This hyperbola is the fundamental trade-off of batch size
+(Figure~\ref{fig:ch04-batch}). Small batches are frugal with data and
+compute but need many sequential steps, which means a long wall-clock time.
+Large batches finish in few steps but burn extra examples. At the
+\emph{critical batch size} $B = \mathcal B_{\text{noise}}$ we pay exactly
+twice the minimum of each, a sensible compromise.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch04_batch.pdf}
+\caption{The batch-size trade-off, measured on the noisy quadratic model of
+Figure~\ref{fig:ch04-nqm}. For each batch size the learning rate was tuned
+to reach a target loss in the fewest steps. (a) Below the noise scale,
+doubling the batch halves the steps (slope $-1$); above it, extra batch
+buys almost nothing. (b) The same runs as steps versus examples processed
+lie on the hyperbola of Equation~\ref{eq:ch04-tradeoff} (dashed, with $S_{\min}$
+and $\mathcal{B}_{\text{noise}}$ fitted). The star marks the critical
+batch size, where both steps and examples are twice their minimum.}
+\label{fig:ch04-batch}
+\end{widefigure}
+
+One more consequence matters for language models: the noise scale is
+not constant. As training proceeds, the true gradient $\vect G$ shrinks
+while the per-example variance does not, so $\mathcal B_{\text{noise}}$
+\emph{grows} as the loss falls, as Kaplan et al.\ (2020) measured for
+language models. Early on a small batch is nearly as good as a large one;
+later, large batches become worthwhile. That is the logic behind \emph{batch-size warmup}: GPT-3, for
+example, started with batches of about 32 thousand tokens and ramped up
+linearly to its full 3.2 million over the first few billion tokens.
+
+% ------------------------------------------------------------
+\section{Loss spikes}\label{sec:ch04-spikes}
+
+Why care? Every so often the loss of a large run leaps upwards: not the
+usual jitter, but a jump of a large fraction of a nat within a few steps.
+Sometimes it comes back down; sometimes it settles onto a worse curve; and
+sometimes it climbs until the numbers overflow and the run is dead. These
+\emph{loss spikes} are the most dramatic way a run can fall over, and they
+become more common as models grow.
+
+The PaLM report (2022) describes the loss spiking roughly 20 times
+while training its largest model, even with gradient clipping on. The
+remedy was blunt but effective: restart from a checkpoint about 100 steps before the spike began,
+and skip the next 200 to 500 batches of data. Intriguingly, when they
+replayed the same batches from a different point in training, the spikes
+did not recur. So a spike was not simply ``bad data''; it was bad data
+meeting a vulnerable model state. The OPT logbook tells a similar story,
+with the team repeatedly rewinding and lowering the learning rate when the
+loss diverged.
+
+\subsection{The first line of defence: clipping}
+
+The simplest guard is \emph{gradient clipping by global norm}, which you
+met for recurrent networks in \seevol{7}{Chapter 3}. After the
+backward pass, compute the norm of the entire gradient, all parameters
+stacked into one long vector $\vect g$, and if it exceeds a threshold $c$,
+shrink the whole vector to length $c$:
+\begin{equation}\label{eq:ch04-clip}
+\vect g \;\leftarrow\; \vect g\cdot\min\!\Big(1,\;\frac{c}{\norm{\vect g}}\Big).
+\end{equation}
+The direction is unchanged; only an unusually long gradient is shortened.
+Almost every large run clips, usually with $c=1.0$. And yet PaLM spiked
+with clipping on.
+
+\begin{whybox}{If the gradient is clipped, how can one step still do so
+much damage?}
+Because Adam barely cares how long the gradient is. Its update for each
+coordinate is $\hat m/\sqrt{\hat v}$: a ratio of the gradient's running
+average to its running root-mean-square. Multiply every gradient by the same
+factor and both the numerator and the denominator scale by that factor, so
+the update does not change. Clipping, which multiplies the whole gradient by
+one number, therefore has much less effect on Adam's step than you might
+expect.
+
+Here is a concrete case. A parameter has seen almost no gradient for a
+long time (say, the embedding of a rare token), so its $m$ and $v$ have
+decayed to nearly zero. Suddenly it receives a gradient $g$. Then
+$m\approx(1-\beta_1)g$ and $v\approx(1-\beta_2)g^2$, and the update is
+about $\eta(1-\beta_1)/\sqrt{1-\beta_2}$ in size, \emph{whatever the size
+of $g$, clipped or not}. With the textbook $\beta_2=0.999$ that is
+$\eta\times0.1/0.0316\approx3.2\,\eta$, a much bigger kick than a typical
+step; with $\beta_2=0.95$ it is $0.45\,\eta$. This is one reason large
+language models use $\beta_2=0.95$ rather than the default $0.999$: a
+shorter memory for $v$ means it can never fall so far behind the gradients
+it is supposed to normalise.
+
+What makes a step dangerous is not its length but its coherence: many
+coordinates moving together in a direction that amplifies some internal
+quantity. Clipping protects Adam's statistics from being polluted by one
+enormous gradient, which is valuable, but it does not stop coherent moves.
+\end{whybox}
+
+\subsection{What actually blows up}
+
+If spikes come from coherent moves amplifying something, what gets
+amplified? Careful studies, including one in 2023 that managed to reproduce
+large-model instabilities in small models by turning up the learning rate,
+point to two culprits, each with a targeted fix.
+
+\emph{Attention logits that grow too large.} An attention head scores each
+key with a logit $\vect q\T\vect k/\sqrt{d_k}$ (\seevol{7}{Chapter 6}). If
+the query and key vectors grow in length, all the logits grow
+proportionally. The margin figure shows what that does to the
+softmax:\marginfig{ch04_entropy.pdf}{Attention over 16 keys for one random set of
+logits, scaled by 1, 4 and 16. As the logits grow, attention collapses
+onto a single key and its entropy (in nats) falls to zero.}
+ scale the logits up by 4 and the weights pile onto a couple of
+keys; by 16 and the head attends to one key and nothing else. The attention
+distribution's entropy collapses towards zero, the softmax saturates, and
+its gradients, which are proportional to $p(1-p)$ for each weight, become
+tiny for every key but one. The head is locked in place, and the rest of
+the network has to work around it. The fix, used for instance in Google's
+22-billion-parameter vision Transformer (2023) after its training diverged
+for exactly this reason, is \emph{QK-norm}: apply a normalisation layer to
+the queries and to the keys before the dot product, so their lengths cannot
+drift.
+
+\emph{Output logits that drift.} The cross-entropy loss depends on the
+output logits $z_1,\dots,z_V$ only through the softmax, and the softmax does
+not change if you add the same constant to every logit. Nothing in the loss,
+therefore, pins down the overall level of the logits, measured by the
+log-normaliser $\log Z = \log\sum_j e^{z_j}$. It can wander far from zero
+during training. That is harmful in low precision: a logit near 100, held
+in bf16, has neighbours $0.5$ apart (the gap above $2^6$ is
+$2^{6-7}$), so rounding alone can shift it by $0.25$ and change its
+probability by a factor of $e^{0.25}\approx1.28$. PaLM's fix was an
+auxiliary \emph{z-loss}:
+\begin{equation}\label{eq:ch04-zloss}
+\mathcal{L}_{z} = \lambda_z\,(\log Z)^2,\qquad \lambda_z = 10^{-4}.
+\end{equation}
+Its gradient with respect to logit $z_j$ follows from the chain rule and
+$\partial\log Z/\partial z_j = e^{z_j}/Z = p_j$ (the softmax probability):
+\begin{equation*}
+\frac{\partial\mathcal{L}_z}{\partial z_j} = 2\lambda_z\,\log Z\cdot p_j .
+\end{equation*}
+This pushes the logits down when $\log Z>0$ and up when $\log Z<0$,
+pulling the overall level back towards $\log Z=0$. Satisfying it costs the
+model essentially nothing: adding the constant $-\log Z$ to every logit
+(for instance through the output layer's bias) makes $\log Z=0$ exactly
+while leaving every softmax probability, and hence the cross-entropy,
+unchanged. So the z-loss removes the drift without competing with the real
+objective.
+
+\begin{pitfall}
+\textbf{Not every bump is a spike.} The training loss is measured on a
+new minibatch every step, and some batches are just harder (a page of code
+in a sea of prose). A one-step jump that vanishes on the next step is
+usually a hard batch, and rewinding for it wastes hours. Judge spikes on a
+fixed held-out batch, and on whether the elevated loss persists.
+\end{pitfall}
+
+\subsection{When a spike happens anyway}
+
+Even with clipping, $\beta_2=0.95$, QK-norm and z-loss, spikes can still
+happen, so every large run has an emergency procedure: PaLM's.
+Figure~\ref{fig:ch04-incident} stages it on our small model, where we cause
+a spike on purpose by feeding a corrupted shard for 50 steps. The loss
+comes back down quickly, but never quite rejoins its old curve: 350 steps
+later it is still about $0.05$ nats worse.
+
+\begin{figure}[!tb]
+\includegraphics[width=\linewidth]{ch04_incident.pdf}
+\caption{A staged incident on the small character-level model, with
+clipping on. For steps 700--749 (shaded) we deliberately feed a corrupted
+shard of data. (a) The validation loss (coral) spikes from $1.95$ to $4.1$,
+recovers quickly, but stays above where it would have been. Rewinding to the
+checkpoint at step 700 (grey ticks mark checkpoints every 100 steps) and
+skipping the bad batches gives the clean purple curve. (b) The gradient
+norm before clipping: it drops while the model memorises the repeated
+passage, then leaps when ordinary data returns. Notice that clipping does
+not prevent the spike.}
+\label{fig:ch04-incident}
+\end{figure}
+
+The fix is to restore the latest checkpoint from before the trouble
+(weights, Adam's $\vect m$ and $\vect v$, the step counter and the
+position in the data stream), skip past the batches that were in flight
+when the spike began, and resume: the purple curve. In a real run you
+rarely know which batches were to blame, and as PaLM's replay showed, the
+data may have been fine; skipping simply moves the model past the dangerous
+combination. If spikes keep recurring, the next lever is a lower learning
+rate, as the OPT team found. All of this presumes a recent checkpoint, which
+brings us to the machines; but first, a question we have dodged: how did
+anyone choose the peak learning rate of a model too expensive to train
+twice?
+
+% ------------------------------------------------------------
+\section{Hyperparameters that survive scaling up}\label{sec:ch04-mup}
+
+Why care? A frontier run can be trained exactly once, so its learning
+rate has to be right first time. The obvious plan is to tune a small
+\emph{proxy} model, cheap enough to train dozens of times, and copy its
+best settings to the big one. With the standard way of initialising and
+training networks that plan fails, and the reason is worth understanding
+because the fix is so clean.
+
+Figure~\ref{fig:ch04-mup}(a) shows the failure on our small model. For five
+widths, from 64 to 1024 hidden units, we sweep the learning rate and record
+the validation loss after a short run. The best learning rate drifts lower
+as the network widens, and at high learning rates the curves cross:
+there, wider networks are \emph{worse}, which should never happen if width
+only adds capacity. Tune at width 64 and copy the winner to width 1024 and
+you will be off by a factor of two here; at the scale of a real model the
+drift compounds over many more doublings of width. This is why GPT-3's
+peak learning rate was ten times smaller for its largest model than for its
+smallest: each had to be found separately.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch04_mup.pdf}
+\caption{Learning-rate sweeps on the small character-level model for
+widths 64 to 1024 (darker is wider); validation loss after 300 Adam steps,
+dots mark each width's best rate. (a) Standard parametrisation: the best
+rate drifts lower with width, and at high rates wider networks do worse. (b)
+$\mu$P, identical to (a) at width 64: the best rate stays at the same value
+from width 128 on, and the curves nest, wider being better at every rate.
+The widest $\mu$P model also beats the best standard one.}
+\label{fig:ch04-mup}
+\end{widefigure}
+
+\subsection{Counting how much an update moves things}
+
+The cure starts with the calculation we did for warmup, now done
+carefully. Take a hidden layer of width $d$ that computes pre-activations
+$\vect a = \mat W\vect h$ from activations $\vect h\in\R^{d}$, with
+$\mat W\in\R^{d\times d}$. Backpropagation (\seevol{5}{Chapter 3}) gives
+the gradient of the loss with respect to the weights, for one example, as an
+outer product:
+\begin{equation*}
+\nabla_{\mat W}\mathcal{L} = \bm\delta\,\vect h\T,
+\qquad \bm\delta = \frac{\partial\mathcal L}{\partial\vect a}\in\R^{d}.
+\end{equation*}
+On Adam's first step each entry moves by $-\eta$ times the sign of its
+gradient (Equation~\ref{eq:ch04-adam-first}). The sign of a product is the
+product of the signs, so
+\begin{equation*}
+\Delta\mat W = -\eta\,\operatorname{sign}(\bm\delta\,\vect h\T)
+= -\eta\,\operatorname{sign}(\bm\delta)\,\operatorname{sign}(\vect h)\T .
+\end{equation*}
+Now feed the same input through the updated layer. The pre-activations
+change by
+\begin{equation}\label{eq:ch04-deltaa}
+\Delta\vect a = \Delta\mat W\,\vect h
+= -\eta\,\operatorname{sign}(\bm\delta)\,\big(\operatorname{sign}(\vect h)\T\vect h\big)
+= -\eta\,\norm{\vect h}_1\,\operatorname{sign}(\bm\delta),
+\end{equation}
+because $\operatorname{sign}(h_j)\,h_j = |h_j|$, and summing over $j$ gives
+the L1 norm (\seevol{1}{Chapter 2}). Every coordinate of $\vect a$ moves by
+$\eta\norm{\vect h}_1$. A good initialisation keeps the typical entry of
+$\vect h$ at a fixed size as width grows (\seevol{5}{Chapter 5}), so
+$\norm{\vect h}_1 = \sum_j|h_j|$ grows in proportion to $d$, and so does
+the change:
+\begin{equation*}
+|\Delta a_i| \;\propto\; \eta\, d .
+\end{equation*}
+Double the width and the same learning rate moves every pre-activation
+twice as far. To keep the change the same at every width, the learning
+rate of this layer must shrink like $1/d$. That is the whole trick.
+
+\begin{whybox}{Why does the update add up like $d$, when the random
+initial weights only add up like $\sqrt d$?}
+At initialisation, $a_i = \sum_{j=1}^{d} W_{ij}h_j$ with independent random
+weights of variance $1/d$. The $d$ terms have random signs, so they
+partly cancel: the variance of the sum is $d\times(1/d)\times\E[h_j^2]$,
+which stays fixed, and the typical size of $a_i$ does not grow with $d$.
+That cancellation is exactly what the $1/d$ variance of He and Glorot
+initialisation is designed around.
+
+The update is different. Its entries are not independent of $\vect h$: the
+gradient $\bm\delta\vect h\T$ was \emph{built} from $\vect h$, so each term
+$\Delta W_{ij}h_j = -\eta\operatorname{sign}(\delta_i)|h_j|$ has the same
+sign as every other term in the sum. Nothing cancels, and $d$ terms of size
+$\eta|h_j|$ add up to something of size $\eta d$. It is the difference
+between a random walk, which drifts like $\sqrt{\text{steps}}$, and a
+march, which covers ground like $\text{steps}$. Training is a march.
+\end{whybox}
+
+The same counting settles the other layers. The \emph{input} layer (the
+token embedding) has a fan-in that does not grow with width, so its
+learning rate can stay constant. The \emph{output} layer, mapping a
+width-$d$ vector to logits, behaves like a hidden layer, so its rate also
+scales as $1/d$; $\mu$P also starts it smaller, with variance proportional
+to $1/d^2$, so that the random logits it begins with do not linger beside
+what the network learns. (For a similar reason, $\mu$P scales attention
+logits by $1/d_k$ rather than $1/\sqrt{d_k}$: once trained, queries and keys
+are correlated, so their dot product grows like $d_k$.)
+
+\begin{definition}{Maximal update parametrisation ($\mu$P) for Adam}{ch04-mup}
+Choose a \emph{base width} $d_0$ at which the model is tuned, and let $d$ be
+the width of the model being trained. Relative to the standard
+parametrisation at width $d_0$:
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+weight matrix & initial variance & Adam learning rate\\
+\midrule
+input (fan-in fixed) & $1/\text{fan-in}$ (unchanged) & $\eta$\\
+hidden ($d\times d$) & $1/d$ (unchanged) & $\eta\cdot d_0/d$\\
+output ($V\times d$) & $(1/d)\cdot d_0/d$ & $\eta\cdot d_0/d$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Here $\eta$ is a single \emph{base} learning rate. Biases and normalisation
+gains behave like the input layer. At $d=d_0$ the table reduces to the
+standard parametrisation.
+\end{definition}
+
+Does the theory hold up? The test practitioners use is called a
+\emph{coordinate check}: train every width for a few steps with the same
+base learning rate and measure how much the activations moved.
+Figure~\ref{fig:ch04-coordcheck} shows it for our model. Under the standard
+parametrisation the change in the hidden pre-activations grows steadily
+with width, and the change in the logits grows even faster (both effects
+compound there). Under $\mu$P both lines are flat across a 64-fold range of
+widths. If you ever implement $\mu$P yourself, this plot is how you find
+out whether you got it right.
+
+\begin{history}{Greg Yang and the Tensor Programs (2019--2022)}
+$\mu$P came out of an unusually mathematical research programme. Greg Yang,
+then at Microsoft Research, wrote a series of papers called \emph{Tensor
+Programs} about neural networks whose width goes to infinity. Earlier
+theories had found that standard networks in that limit stop learning
+features and behave like kernel machines (\seevol{4}{Chapter 5}). In 2021,
+with Edward Hu, Yang showed that this was an artefact of the
+parametrisation, and derived the scaling of initialisations and learning
+rates under which every layer keeps learning as width grows. The practical sequel in 2022, written with colleagues at
+Microsoft and OpenAI, called the recipe \emph{$\mu$Transfer}: they tuned a
+proxy of about 40 million parameters and transferred its hyperparameters
+to a 6.7-billion-parameter GPT-3 architecture, which then outperformed the
+published GPT-3 model of the same size, for a tuning cost of a few percent
+of one training run.
+\end{history}
+
+\begin{figure}[!tb]
+\includegraphics[width=\linewidth]{ch04_coordcheck.pdf}
+\caption{A coordinate check: the root-mean-square change in (a) the second
+hidden layer's pre-activations and (b) the output logits after three Adam
+steps at the same base learning rate, for widths 64 to 4096 (both axes
+logarithmic, average of two seeds). Under the standard parametrisation
+(coral) the changes grow roughly in proportion to width, as
+Equation~\ref{eq:ch04-deltaa} predicts. Under $\mu$P (purple) they stay
+flat.}
+\label{fig:ch04-coordcheck}
+\end{figure}
+
+And the payoff is in Figure~\ref{fig:ch04-mup}(b). With $\mu$P, the best
+base learning rate is the same, $2^{-6}$, for every width from 128 to 1024
+(at the base width 64 the two parametrisations coincide). The curves no
+longer cross: at every learning rate, wider is better. And the widest
+$\mu$P model, at its best rate, reaches a validation loss of $1.97$ nats
+per character against $2.02$ for the best standard model of the same size.
+In this toy, $\mu$P not only made tuning transferable; the transferred
+setting was better than anything the standard parametrisation found.
+
+\begin{inpractice}
+$\mu$P transfers hyperparameters across \emph{width}. Things that should
+carry over include the base learning rate, initialisation multipliers and
+Adam's $\beta$s. Things that do not transfer automatically include the batch
+size and the number of training tokens, which change the noise and the
+schedule (Sections~\ref{sec:ch04-schedules} and~\ref{sec:ch04-batch}).
+Transfer across \emph{depth} needs extra rules, such as scaling each
+residual branch down with the number of layers, which were worked out in
+later papers. Not every lab uses $\mu$P: an alternative is to fit
+\emph{hyperparameter scaling laws}, measuring the best learning rate and
+batch size for a ladder of small models and extrapolating them as power
+laws in compute, in the spirit of Chapter~\ref{ch:03}. Either way, nobody
+guesses the learning rate of a giant model any more.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{When the machines fail: checkpoints and the life of a run}\label{sec:ch04-failures}
+
+Why care? Everything so far assumed that the computer does what it is told.
+At the scale of a frontier run it does not, not for long. A single
+accelerator is very reliable, but a run uses tens of thousands of them,
+along with their memory, power supplies, network cables and switches, and
+if \emph{any} one fails, the synchronous training job (which needs every
+participant at every step) stops.
+
+\subsection{Why big clusters fail often}
+
+Let's quantify that with a simple model. Suppose each of $n$ machines fails
+independently, at random times, with the memoryless \emph{exponential}
+lifetime of \seevol{3}{Chapter 3}: the chance that machine $k$ survives past
+time $t$ is $P(T_k>t) = e^{-t/m}$, where $m$ is its mean time between
+failures (MTBF). The job survives past $t$ only if \emph{all} machines do,
+so by independence
+\begin{equation}\label{eq:ch04-mtbf}
+P(T_{\text{job}}>t) = \prod_{k=1}^{n} e^{-t/m} = e^{-nt/m}.
+\end{equation}
+That is again an exponential distribution, now with mean $M = m/n$. The
+cluster's mean time between failures is the single machine's MTBF divided by
+the number of machines. A part that fails once in six years is
+impressively reliable; sixteen thousand of them fail, on average, every few
+hours (Figure~\ref{fig:ch04-young}b).
+
+That is not a hypothetical number. The Llama~3 report (2024) describes a
+54-day stretch of pretraining on 16,384 GPUs during which the job was
+interrupted 466 times, 419 of them unexpectedly; faulty GPUs and their memory
+were the largest single cause. That is one unexpected interruption every
+$54\times24/419\approx3.1$ hours, and, through
+Equation~\ref{eq:ch04-mtbf}, a per-GPU MTBF of about $3.1\times16{,}384
+\approx 51{,}000$ hours, close to six years. Despite this, the team reported
+keeping more than 90\% of the time doing useful training, thanks largely to
+automation. The way you survive constant failure is by saving your work
+often, and restarting fast.
+
+\subsection{What goes in a checkpoint}
+
+A \emph{checkpoint} is everything needed to resume training exactly as if
+nothing had happened: the fp32 master weights, Adam's $\vect m$ and $\vect
+v$ for every parameter, the step counter (which fixes the learning rate and
+Adam's bias corrections), the loss scale if using fp16, the position in the
+data stream, and the random-number generator states. Leave any of these out
+and the resumed run is subtly different; leave out the data position and it
+will re-read data it has already seen.
+
+\begin{example}{How big is a checkpoint?}{ch04-ckpt-size}
+For a model with $N=70\times10^{9}$ parameters, the master weights, $\vect
+m$ and $\vect v$ take $4+4+4=12$ bytes per parameter (the 16-bit weight copy
+can be recreated from the master weights, and gradients are not needed
+between steps). That is $12\times70\times10^{9} = 8.4\times10^{11}$ bytes,
+or 840 gigabytes, every time. At an aggregate write speed of, say, 10
+gigabytes per second to shared storage, one checkpoint takes
+$840/10=84$ seconds, during which, if we wait for it, thousands of
+accelerators sit idle.
+\end{example}
+
+\subsection{How often to save}
+
+Saving more often loses less work when a failure strikes, but each save
+costs time. Figure~\ref{fig:ch04-timeline} shows the bookkeeping. Suppose we
+save every $\tau$ minutes of training, each save costs $\delta$ minutes, and
+failures arrive at random with mean time between them $M$.
+
+\begin{widefigure}[!tb]
+\begin{tikzpicture}[x=0.62cm, y=1cm,
+  work/.style={fill=accent!25, draw=none},
+  save/.style={fill=lmblue!70, draw=none},
+  lost/.style={pattern=north east lines, pattern color=lmcoral},
+  lab/.style={font=\footnotesize\sffamily, text=black!70, align=center}]
+  % training with periodic saves
+  \foreach \s in {0,4.6,9.2} {
+    \fill[work] (\s,0) rectangle ++(4,0.5);
+    \fill[save] (\s+4,0) rectangle ++(0.6,0.5);
+  }
+  \fill[work] (13.8,0) rectangle ++(2.4,0.5);
+  \fill[lost] (13.8,0) rectangle ++(2.4,0.5);
+  \draw[lmcoral, very thick] (16.2,-0.2) -- (16.2,0.8);
+  \node[lab, text=lmcoral!90!black, above] at (16.2,0.8) {failure};
+  \draw[decorate, decoration={brace, amplitude=4pt}, black!55] (0,0.6) -- (4,0.6)
+     node[midway, above=4pt, lab, xshift=-6pt] {work for $\tau$};
+  \draw[decorate, decoration={brace, amplitude=3pt}, black!55] (4,0.6) -- (4.6,0.6)
+     node[midway, above=4pt, lab, xshift=10pt] {save, $\delta$};
+  \draw[decorate, decoration={brace, mirror, amplitude=4pt}, lmcoral] (13.8,-0.08) -- (16.2,-0.08)
+     node[midway, below=5pt, lab, text=lmcoral!90!black] {lost: $\tau/2$ on average};
+  % restart and resume
+  \fill[black!15] (16.2,0) rectangle ++(1.4,0.5);
+  \node[lab] at (16.9,0.25) {\scriptsize restart};
+  \fill[work] (17.6,0) rectangle ++(2.4,0.5);
+  \node[lab, anchor=west] at (20.1,0.25) {resume from\\the last save};
+  % legend
+  \fill[work] (0,-1.25) rectangle ++(0.5,0.3); \node[lab, anchor=west] at (0.6,-1.1) {training};
+  \fill[save] (3.6,-1.25) rectangle ++(0.5,0.3); \node[lab, anchor=west] at (4.2,-1.1) {writing a checkpoint};
+  \fill[lost] (10.2,-1.25) rectangle ++(0.5,0.3); \node[lab, anchor=west] at (10.8,-1.1) {work that must be redone};
+\end{tikzpicture}
+\caption{The economics of checkpointing. Training alternates $\tau$ minutes
+of work with a save that costs $\delta$. When a failure strikes, everything
+since the last save is lost, which on average is half an interval, and the
+job resumes from the last save after a restart. Saving more often shrinks
+the hatched loss but multiplies the blue cost.}
+\label{fig:ch04-timeline}
+\end{widefigure}
+
+Two kinds of time are wasted. Saving costs a fraction $\delta/\tau$ of all
+time (one save per interval). Failures arrive on average once every $M$
+minutes, and each one destroys the work done since the last save. A failure
+is equally likely to strike anywhere within an interval, so on average it
+destroys half an interval, $\tau/2$; as a fraction of time, that is
+$(\tau/2)/M$. The total waste fraction is
+\begin{equation}\label{eq:ch04-waste}
+w(\tau) = \frac{\delta}{\tau} + \frac{\tau}{2M}.
+\end{equation}
+The first term falls with $\tau$, the second rises; the best interval
+balances them. Setting $w'(\tau) = -\delta/\tau^2 + 1/(2M) = 0$ gives
+\begin{equation}\label{eq:ch04-young}
+\tau^* = \sqrt{2\,\delta\,M},\qquad
+w(\tau^*) = \frac{\delta}{\sqrt{2\delta M}} + \frac{\sqrt{2\delta M}}{2M}
+= \sqrt{\frac{2\delta}{M}} .
+\end{equation}
+(For the last step, note that each term equals $\sqrt{\delta/(2M)}$: at the
+optimum the two costs are exactly equal.) This is \emph{Young's formula},
+published by John Young in 1974 for the mainframes of his day; the model is
+an approximation that assumes $\tau$ is much shorter than $M$, and later
+work refined it, but its square-root shape is the lasting lesson.
+
+\begin{example}{Checkpointing a 16,000-GPU run}{ch04-young-run}
+Take $M=3.1$ hours $=186$ minutes, as in the Llama~3 snapshot. If a save
+blocks training for $\delta=1$ minute, the best interval is
+$\tau^*=\sqrt{2\times1\times186}\approx19$ minutes and the waste is
+$\sqrt{2/186}\approx10.4\%$: half spent writing, half redoing lost work.
+Cut the blocking time to $\delta=10$ seconds and $\tau^*=\sqrt{2\times
+(1/6)\times186}\approx7.9$ minutes with waste $\sqrt{(1/3)/186}\approx4.2\%$.
+Because of the square root, making saves six times faster cuts the waste
+only by a factor of $\sqrt6\approx2.4$, but on a run costing tens of
+millions of dollars that is still a fortune. On top of this, each failure
+costs a fixed restart time $R$ (detecting the failure, replacing the
+machine, reloading the checkpoint), adding $R/M$ to the waste:
+with $R=10$ minutes, another $5\%$.
+\end{example}
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch04_young.pdf}
+\caption{How often to save. (a) The wasted fraction of compute,
+Equation~\ref{eq:ch04-waste}, against the checkpoint interval for a
+cluster that fails every 3.1 hours, for three blocking save times. Each
+curve has a sweet spot at $\tau^*=\sqrt{2\delta M}$ (dots); to its right
+the waste is dominated by lost work (dashed). Notice how much a faster save
+lowers the whole curve. (b) Cluster MTBF $M=m/n$ for a per-accelerator MTBF
+of $m\approx51{,}000$ hours, the value implied by the Llama~3 report.}
+\label{fig:ch04-young}
+\end{widefigure}
+
+This is why so much engineering goes into cheap saves. The usual trick is
+\emph{asynchronous checkpointing}: copy the training state into the host
+computer's ordinary memory, which takes seconds, let training continue,
+and write the copy to durable storage in the background. Only the copy
+blocks training, so $\delta$ shrinks. The other half of the battle is the
+restart time $R$: spare machines kept warm, failures detected
+automatically, and relaunching without waiting for a human.
+
+\begin{pitfall}
+\textbf{Two different ``checkpointings''.} \emph{Activation} (or
+gradient) checkpointing is a memory-saving trick: during the forward pass,
+discard some intermediate activations and recompute them during the backward
+pass (\seevol{12}{Chapter 4}). It has nothing to do with saving training
+state to disk for recovery. Papers and code use the same word for both,
+so check which one is meant before assuming.
+\end{pitfall}
+
+\subsection{A day in the life of a run}
+
+Put all this together and a large pretraining run looks less like
+launching a program and more like operating a power plant. A small team
+takes turns on call, around the clock, for months, watching a dashboard like
+Figure~\ref{fig:ch04-incident} with more panels:
+
+\begin{itemize}
+\item \emph{Loss against forecast.} The scaling-law fit made before the run
+(Chapter~\ref{ch:03}) says where the loss should be at every token count;
+drifting above it is the earliest sign that something is wrong.
+\item \emph{Gradient norm.} Spikes in it often precede loss spikes; a slow
+upward creep can signal growing logits.
+\item \emph{Throughput.} A sudden drop in tokens per second often means one
+slow machine, a ``straggler'', is holding up thousands of others, since
+every step waits for the slowest participant.
+\item \emph{Downstream evaluations.} Checkpoints are regularly scored on
+benchmark tasks, because the loss does not tell you everything about
+abilities (Chapter~\ref{ch:05}).
+\end{itemize}
+
+\begin{inpractice}
+The checklist, in one place: bf16 with fp32 master weights; warmup, then a
+schedule that decays (nearly) to zero; a batch near the critical size; clip
+at norm 1.0 with $\beta_2=0.95$; QK-norm and a small z-loss for the largest
+models; the learning rate from $\mu$P or a hyperparameter scaling law;
+asynchronous checkpoints as often as Young's formula suggests; and enough
+logging (per-layer gradient norms, loss per data source, per-machine
+throughput) to tell what went wrong when something does. None of it is
+exotic; the power is in doing all of it, every time.
+\end{inpractice}
+
+Most incidents are handled by automation: a failed node is detected,
+removed and replaced, and the job restarts from the latest checkpoint
+without anyone waking up. The humans handle the rest: deciding whether a
+bump is a spike, choosing which checkpoint to rewind to, and, rarely but
+memorably, chasing \emph{silent} failures, where a faulty chip keeps running
+but computes wrong numbers, which no crash detector will catch. Near the
+end comes the cooldown, the learning-rate decay of
+Section~\ref{sec:ch04-schedules}, and several recent reports describe
+mixing in a larger share of the highest-quality data during this final
+phase. Then the last checkpoint is saved, and the base model is done.
+
+\begin{recap}
+\begin{itemize}
+\item You can read a floating-point format's range and precision off its
+exponent and mantissa bits, and explain the difference between fp32, fp16
+and bf16.
+\item You can explain the two ways low precision loses information,
+underflow and swamping, and how fp32 master weights and loss scaling fix
+them.
+\item You can derive the noise floor of SGD on a noisy quadratic, show that
+it is proportional to $\eta/B$, and use it to explain learning-rate decay,
+the cooldown drop and the bias of reading a long schedule part-way.
+\item You can show that Adam's first step moves every parameter by about
+$\eta$, and explain why that makes warmup necessary.
+\item You can derive the gradient noise scale and the steps--examples
+trade-off, and explain why the critical batch size grows during training.
+\item You can explain why gradient clipping does not prevent loss spikes
+under Adam, and describe QK-norm, z-loss and rewind-and-skip.
+\item You can show why an Adam update to a width-$d$ layer moves its outputs
+by an amount proportional to $\eta d$, and turn that into the $\mu$P
+learning-rate rules.
+\item You can derive a cluster's failure rate from its parts', and Young's
+optimal checkpoint interval $\tau^*=\sqrt{2\delta M}$.
+\end{itemize}
+\end{recap}
+
+We now have a trained base model: a network that has read a large slice of
+the internet and can predict the next token remarkably well. What can it
+actually \emph{do}? In 2020, the GPT-3 paper made a startling claim: show a
+large enough model a few examples of a task in its prompt, and it performs
+the task, without any change to its weights. Chapter~\ref{ch:05} examines
+this \emph{in-context learning}, the reasoning tricks it enables, and the
+lively debate over whether new abilities really ``emerge'' suddenly with
+scale.
+
+\exercisesection
+\begin{exlist}
+\item\label{ex:ch04-words} \easy Explain in words, without equations, (a)
+why it is safe to run the forward and backward passes in bf16 but not to
+store the weights in it, and (b) why fp16 training needs loss scaling while
+bf16 training does not.
+
+\item\label{ex:ch04-bits} \easy (a) Write the sixteen bits of $-0.75$ in
+bf16. (b) What is the gap between neighbouring bf16 numbers near $300$? A
+weight equal to $300$ (which bf16 represents exactly) receives the update
+$+0.6$: what value is stored afterwards? (c) Repeat (b) in fp16.
+
+\item\label{ex:ch04-scale} \medium The nonzero gradient entries of a model
+range in magnitude from $10^{-9}$ to $3\times10^{-2}$. (a) Which powers of two
+$S$ can be used as an fp16 loss scale so that no entry underflows to zero
+and none overflows? (b) Which powers of two keep every entry in the
+\emph{normal} range (at least $2^{-14}$), so none loses precision as a
+subnormal? (c) Why do practical systems adjust $S$ during training rather
+than fixing it?
+
+\item\label{ex:ch04-nqm} \medium In the noisy quadratic model, consider one
+direction with curvature $h$ and per-example gradient variance $c$, trained
+by SGD with learning rate $\eta$ and batch size $B$. (a) Starting from
+$\theta' = (1-\eta h)\theta - \eta\xi$, derive the steady-state value of
+$\E[\theta^2]$. (b) Double both $\eta$ and $B$. Show that the floor changes
+by the factor $(2-\eta h)/(2-2\eta h)$ and that the per-step contraction
+factor of the gap changes from $(1-\eta h)^2$ to $(1-2\eta h)^2$. Interpret
+both results when $\eta h\ll1$, and explain what goes wrong as $2\eta h$
+approaches 2.
+
+\item\label{ex:ch04-noise} \medium (a) Starting from
+Equation~\ref{eq:ch04-improve}, derive $\epsilon_{\text{opt}}$ and
+$\Delta\mathcal L_{\text{opt}}$ in Equation~\ref{eq:ch04-bnoise}, showing
+every step. (b) A run has a critical batch size of $2$ million tokens. For
+batches of $0.5$, $2$ and $8$ million tokens, how many steps and how many
+tokens does it need, as multiples of $S_{\min}$ and $E_{\min}$?
+
+\item\label{ex:ch04-adam} \medium (a) Show that, ignoring $\epsilon$,
+Adam's update is unchanged if every gradient in the whole history is
+multiplied by the same constant $k>0$. (b) A parameter whose $m$ and $v$
+have decayed to zero receives a single gradient $g$ late in training (so
+the bias corrections are negligible). Compute the size of its update, as a
+multiple of $\eta$, for $\beta_1=0.9$ and $\beta_2\in\{0.9, 0.95, 0.99,
+0.999\}$. (c) Use (a) and (b) to explain why gradient clipping cannot, by
+itself, prevent large Adam steps.
+
+\item\label{ex:ch04-mup} \medium A model with hidden width $d_0=1024$ is
+well tuned with Adam at base learning rate $\eta = 2^{-8}$ under the
+standard parametrisation. You build a version with $d=8192$. (a) By what
+factor does Equation~\ref{eq:ch04-deltaa} say a hidden layer's first-step
+change grows if you keep $\eta=2^{-8}$ for every layer? (b) Under $\mu$P,
+what learning rate do the hidden and output matrices of the wide model get?
+(c) What standard deviation does $\mu$P give the wide model's output
+matrix, compared with the standard parametrisation's $1/\sqrt d$?
+
+\item\label{ex:ch04-zloss} \hard Let $z_1,\dots,z_V$ be logits,
+$Z=\sum_j e^{z_j}$ and $p_j = e^{z_j}/Z$. (a) Show that the cross-entropy
+$-\log p_y$ is unchanged when the same constant $a$ is added to every logit,
+and find how $\log Z$ changes. (b) Derive
+$\partial(\log Z)^2/\partial z_j = 2\log Z\, p_j$. (c) Show that for any
+logits there is a shift $a$ that makes $\log Z=0$ without changing any
+$p_j$, and conclude that the minimum of cross-entropy plus z-loss has the
+same predictions as the minimum of cross-entropy alone (assuming the model
+can shift its logits freely, for example through an output bias). (d) With
+$\lambda_z=10^{-4}$ and $\log Z=20$, compare the size of the z-loss
+gradient on a logit with the cross-entropy gradient $p_j - [j=y]$.
+
+\item\label{ex:ch04-young} \medium (a) Derive Young's formula
+\eqref{eq:ch04-young} from \eqref{eq:ch04-waste}, and show that at the
+optimum the two kinds of waste are equal. (b) A run uses 4096 accelerators,
+each with an MTBF of $40{,}000$ hours, and a save blocks training for 2
+minutes. Find the cluster MTBF, the optimal checkpoint interval and the
+wasted fraction. (c) The run is moved to twice as many accelerators. How do
+the optimal interval and the waste change?
+
+\item\label{ex:ch04-code} \medium (Coding.) Write a NumPy function
+\texttt{to\_bf16(x)} that rounds a float32 array to the nearest bf16 value
+(ties to even), returning float32, using integer operations on the bits.
+Check that $1+2^{-9}$ rounds to $1$, that $1+3\cdot2^{-9}$ rounds to
+$1+2^{-7}$, and use it to reproduce the frozen gain of
+Figure~\ref{fig:ch04-swamp}(b).
+\end{exlist}

@@ -1,0 +1,1515 @@
+% ============================================================
+% Volume 9, Chapter 5 — Deep Q-Networks
+% Figures: figures/src/ch05_*.py (matplotlib). ch05_common.py holds the
+% CartPole environment, a NumPy MLP with Adam and the DQN trainer used by
+% ch05_target.py and ch05_generalise.py. TikZ diagrams inline: the w-2w
+% chain, the deadly-triad Venn diagram, the DQN architecture, the DQN
+% training loop, the dueling head, and the DQN-family timeline.
+% Notation: Q(s,a;theta) is the network's estimate, q_* the true optimal
+% action values (Chapter 3), theta^- the target-network parameters, D the
+% replay memory, alpha the step size (Chapter 4's alpha; the learning rate
+% eta of Volume 5).
+% ============================================================
+\chapter{Deep Q-Networks}\label{ch:05}
+
+\begin{bridge}
+Chapter~\ref{ch:04} taught an agent to learn $q_*$ from its own experience,
+one transition at a time, with Q-learning. But it kept one number per
+state--action pair in a table, and Chapter~\ref{ch:03} showed how quickly
+tables become impossible. This chapter replaces the table with a neural
+network, discovers why that combination likes to blow up, and builds the
+stabilising tricks, experience replay and target networks, that let DeepMind's
+DQN learn dozens of Atari games from raw pixels.
+\end{bridge}
+
+In 2013 a small London company called DeepMind posted a nine-page paper with
+an unassuming title, \emph{Playing Atari with Deep Reinforcement Learning}.
+Its agent was given what you would get if someone sat you in front of an old
+games console with no instructions: the picture on the screen, the score,
+and a joystick. Nobody told it what a paddle was, or a ball, or an alien. The
+same program, with the same settings, was set loose on seven different games,
+and on several of them it learned to play better than any previous program,
+and on some better than a human expert.
+
+The most famous moment came from \emph{Breakout}, the game where you bounce a
+ball off a paddle to chip away at a wall of bricks. In a video DeepMind showed
+widely afterwards, the trained agent had found a trick that good human
+players know: dig a tunnel through one side of the wall, send the ball through
+it, and let it bounce around behind the bricks, clearing them for you. Nobody
+programmed that strategy. It fell out of a single goal, \emph{make the score
+go up}, and a learning rule you already know.
+
+Because underneath the pixels, the agent was doing Q-learning. The only
+difference was the table. An Atari 2600 has $128$ bytes of memory, so the
+number of distinct internal states of a game is at most $256^{128} \approx
+10^{308}$. A table with one entry per state would need more entries than
+there are atoms in the observable universe, many times over, and the agent
+would visit almost none of them even once. So DQN (for \emph{Deep Q-Network})
+replaced the table by a convolutional neural network that reads the screen
+and outputs one Q-value per joystick action.
+
+That sounds like a small swap. It isn't. For two decades before DQN,
+researchers had known that combining Q-learning with function approximators
+like neural networks could make the estimates spiral off to infinity. The
+story of this chapter is why that happens, and the handful of engineering
+ideas that tamed it well enough to change the field.
+
+% ------------------------------------------------------------
+\section{From tables to functions}\label{sec:ch05-fa}
+
+A table treats every state as a stranger. Learn that one Breakout screen is
+worth a lot, and the table knows nothing about the screen one pixel to the
+left, though any human can see the two are the same situation. What we want
+is \emph{generalisation}: experience in one state should inform our estimates
+in similar states. That is exactly what supervised learning gave us in
+Volumes~4 and~5, where a model fitted to a few thousand examples could predict
+on inputs it had never seen.
+
+So let's represent the action values by a function with parameters. Instead of
+a table entry $Q(s,a)$ we write $Q(s, a; \bm{\theta})$, where
+$\bm{\theta} \in \R^P$ is a vector of $P$ numbers, the weights of a linear
+model or a neural network, and $P$ is far smaller than the number of states.
+Learning means adjusting $\bm{\theta}$, and changing even one weight changes
+the estimates in many states at once.
+
+Figure~\ref{fig:ch05-generalise} shows what that means for a single update.
+The state is one number, $s \in [0,1]$ (think of a cart's position on a
+track), and we have just observed a transition from $s^*$ whose target says
+the estimate there should be higher. A table nudges exactly one cell. A linear
+model built on overlapping bumps nudges a neighbourhood. A neural network
+nudges the whole function, with the biggest change at $s^*$ but noticeable
+changes far away. That reach is the entire point: it is how a network can
+learn from a few tens of millions of frames to play well across $10^{308}$
+possible states.
+Keep the far-away changes in mind, though. They are also where the trouble
+starts.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_generalise.pdf}
+\caption{One update, three representations. Each panel starts from the same
+value estimate (grey) and applies one update at $s^*$ towards a target above
+it (coral), with the step size chosen so the estimate at $s^*$ moves halfway.
+Notice what else moves: (a) in a table, nothing; (b) in a linear model on
+local bump features, the neighbours of $s^*$; (c) in a small neural network
+($1$--$32$--$32$--$1$, ReLU), almost everything, including states at the far
+end that have nothing to do with this transition.}
+\label{fig:ch05-generalise}
+\end{figure}
+
+\subsection{Two ways to build a Q-function}
+
+There are two natural shapes for $Q(s, a; \bm{\theta})$.
+
+The first is \emph{linear}. Pick a feature vector $\vect{x}(s, a) \in \R^P$
+that describes the state--action pair: positions and speeds, whether the
+ball is above the paddle, or overlapping bumps as in
+Figure~\ref{fig:ch05-generalise}(b). Then
+\begin{equation}\label{eq:ch05-linear}
+Q(s, a; \bm{\theta}) = \bm{\theta}\T \vect{x}(s, a).
+\end{equation}
+Everything about the world that matters has to be in the features, which a
+human designs. Before 2013, the strongest Atari agents were linear learners on
+hand-designed features of the screen.
+
+The second is a \emph{neural network} that takes the state as input and has
+one output per action, so a single forward pass produces the whole row
+$\big(Q(s, a_1; \bm{\theta}), \dots, Q(s, a_{\abs{\mathcal{A}}};
+\bm{\theta})\big)$. The network learns its own features in its hidden layers,
+which is what lets it start from raw pixels.
+\sidenote{Why not feed the action in as an input and get one number out? You
+could, but then choosing $\argmax_a Q(s, a)$ would need one forward pass per
+action. With one output per action, it needs one pass in total.}%
+For a finite action set this is the shape DQN used, and it's the one we will
+assume from now on.
+
+\subsection{Q-learning as (almost) regression}
+
+How should the weights learn? Start with a fantasy. Suppose an oracle told us
+the true value $q_*(s, a)$ of every state--action pair we visit. Then learning
+would be ordinary regression: choose $\bm{\theta}$ to minimise the squared
+error, averaged over the pairs we see,
+\begin{equation*}
+\mathcal{L}(\bm{\theta}) = \E\Big[\tfrac{1}{2}\big(q_*(S, A) - Q(S, A; \bm{\theta})\big)^2\Big],
+\end{equation*}
+and stochastic gradient descent (\seevol{2}{Chapter~7}) would take one sampled
+pair $(s, a)$ at a time and step against the gradient of its term. By the
+chain rule, the gradient of $\frac12(q_* - Q)^2$ with respect to $\bm{\theta}$
+is $-(q_* - Q)\,\nabla_{\bm{\theta}} Q$, so the step is
+\begin{equation}\label{eq:ch05-oracle}
+\bm{\theta} \leftarrow \bm{\theta} + \alpha\,\big(q_*(s, a) - Q(s, a; \bm{\theta})\big)\,
+\nabla_{\bm{\theta}} Q(s, a; \bm{\theta}),
+\end{equation}
+\sidenote{We keep Chapter~\ref{ch:04}'s symbol $\alpha$ for the step size. It
+is the learning rate that Volume~5 called $\eta$.}%
+where $\alpha > 0$ is the step size. In words: measure the error at this one
+pair, and move the weights in the direction that most increases $Q(s, a)$,
+by an amount proportional to the error.
+
+There is no oracle, of course. But Chapter~\ref{ch:04} already found a
+stand-in. After taking action $a$ in state $s$ and observing reward $r$ and
+next state $s'$, Q-learning's target is
+\begin{equation}\label{eq:ch05-target}
+y = r + \gamma \max_{a'} Q(s', a'; \bm{\theta}),
+\end{equation}
+the Bellman optimality equation~(\ref{eq:ch03-boe-q}) of Chapter~\ref{ch:03}
+with the expectation over next states replaced by the one next state the world
+actually produced. (If $s'$ is terminal, there is no future and $y = r$.)
+Plug $y$ in where $q_*$ was, and you get the update at the heart of this
+chapter.
+
+\begin{definition}{Semi-gradient Q-learning}{ch05-semigrad}
+Given a transition $(s, a, r, s')$, compute the target $y$ of
+Equation~\eqref{eq:ch05-target} and the \emph{TD error}
+$\delta = y - Q(s, a; \bm{\theta})$, and update
+\begin{equation}\label{eq:ch05-semigrad}
+\bm{\theta} \leftarrow \bm{\theta} + \alpha\, \delta\, \nabla_{\bm{\theta}} Q(s, a; \bm{\theta}).
+\end{equation}
+Here $\bm{\theta} \in \R^P$, $\nabla_{\bm{\theta}} Q(s,a;\bm{\theta}) \in \R^P$ is
+the gradient of the estimate for the action actually taken, and $\delta$ and
+$\alpha$ are scalars. The target $y$ is treated as a constant: no gradient
+flows through it.
+\end{definition}
+
+For a linear model the gradient is just the feature vector, so the update is
+\begin{equation*}
+\nabla_{\bm{\theta}}\, \bm{\theta}\T \vect{x}(s,a) = \vect{x}(s,a)
+\qquad\Longrightarrow\qquad
+\bm{\theta} \leftarrow \bm{\theta} + \alpha\,\delta\,\vect{x}(s,a).
+\end{equation*}
+For a network, $\nabla_{\bm{\theta}} Q$ is what backpropagation
+(\seevol{5}{Chapter~3}) computes. Either way, here is a reassuring sanity check.
+Make the features \emph{one-hot}: one feature per state--action pair, equal to
+$1$ for that pair and $0$ for all others. Then $\theta_{(s,a)}$ is the only
+weight that affects $Q(s,a)$, the gradient is the one-hot vector, and the
+update changes only the entry $\theta_{(s,a)} \leftarrow \theta_{(s,a)} +
+\alpha\,\delta$. That is tabular Q-learning, exactly. Tables are the special
+case of function approximation that generalises not at all.
+
+\begin{whybox}{Why ``semi''? Why not differentiate through the target as well?}
+The target $y = r + \gamma \max_{a'} Q(s', a'; \bm{\theta})$ depends on
+$\bm{\theta}$ too, so Equation~\eqref{eq:ch05-semigrad} is \emph{not} the
+gradient of $\frac12 (y - Q(s,a;\bm{\theta}))^2$. The true gradient has a second
+term, $\gamma\, \nabla_{\bm{\theta}} \max_{a'} Q(s', a'; \bm{\theta})$, and we
+deliberately throw it away. That is why it's called a \emph{semi}-gradient.
+
+Throwing away part of a gradient sounds like sloppiness, so here are the two
+reasons it's done. First, direction of information. The target is our best
+guess about $s'$, which is one step closer to the real rewards. We want the
+estimate at $s$ to move towards it, not the estimate at $s'$ to move towards
+the estimate at $s$. The full gradient does both: it would happily lower the
+value of a good next state to make the TD error smaller, letting the past
+rewrite the future.
+
+Second, it gives the wrong answer when the world is random. If the same $(s,
+a)$ can lead to different $s'$, minimising the expected squared TD error with
+the full gradient converges to a solution that also tries to shrink the
+\emph{variance} of $\max_{a'} Q(s', a')$ across next states, which is not
+$q_*$. Algorithms that follow the full gradient exist (Leemon Baird called
+them \emph{residual-gradient} methods in 1995); they are stable, but slow, and
+biased in stochastic environments. Semi-gradient methods are what everybody
+uses, and what we'll use. The price is that they are not gradient descent on
+any fixed loss, so none of the comfortable guarantees of Volume~2 apply. The
+next section shows what that can cost.
+\end{whybox}
+
+Let's run one update with real numbers, and watch something odd happen.
+
+\begin{example}{One semi-gradient step, and a target that runs away}{ch05-linear}
+A linear Q-function uses two state features $\vect{x}(s) = (1,\ \text{pos})$
+and one weight vector per action: $Q(s, a; \bm{\theta}) = \bm{\theta}_a\T
+\vect{x}(s)$. Currently $\bm{\theta}_{\text{right}} = (0.2,\ 0.4)$ and
+$\bm{\theta}_{\text{left}} = (0.5,\ -0.5)$. The agent is at pos $= 0.5$, so
+$\vect{x}(s) = (1, 0.5)$, moves right, receives $r = 1$ and lands at pos
+$= 0.8$, $\vect{x}(s') = (1, 0.8)$. Take $\gamma = 0.9$ and $\alpha = 0.1$.
+
+\emph{Current estimate:} $Q(s, \text{right}) = 0.2 + 0.4 \times 0.5 = 0.4$.
+
+\emph{Target:} $Q(s', \text{right}) = 0.2 + 0.4 \times 0.8 = 0.52$ and
+$Q(s', \text{left}) = 0.5 - 0.5\times 0.8 = 0.1$, so the max is $0.52$ and
+$y = 1 + 0.9 \times 0.52 = 1.468$. The TD error is $\delta = 1.468 - 0.4 = 1.068$.
+
+\emph{Update:} only the weights of the action taken move:
+$\bm{\theta}_{\text{right}} \leftarrow (0.2, 0.4) + 0.1 \times 1.068 \times
+(1, 0.5) = (0.3068,\ 0.4534)$.
+
+\emph{Check:} the new estimate is $Q(s, \text{right}) = 0.3068 + 0.4534
+\times 0.5 = 0.5335$, up by $0.1335 = \alpha\,\delta\,\norm{\vect{x}(s)}^2$.
+Good, it moved towards the target.
+
+\emph{But look at the target.} The same weights also define
+$Q(s', \text{right})$, which is now $0.3068 + 0.4534 \times 0.8 = 0.6695$, so
+the target has become $1 + 0.9 \times 0.6695 = 1.6026$. The new TD error is
+$1.6026 - 0.5335 = 1.069$: \emph{slightly larger} than before the update. We
+chased the target, and it ran away from us faster than we ran after it.
+\end{example}
+
+The culprit is the shared weight. Raising $\bm{\theta}_{\text{right}}$ to
+lift the estimate at pos $= 0.5$ lifted it even more at pos $= 0.8$, the very
+state the target is built from. In a table this cannot happen, because the two
+states would have separate entries. Hold on to this picture; it is the seed of
+everything that goes wrong in the next section.
+
+\begin{keyidea}
+Function approximation turns Q-learning into something that looks like
+regression, $\bm{\theta} \leftarrow \bm{\theta} + \alpha\,\delta\,\nabla_{\bm{\theta}}
+Q$, except that the regression target is built from the model itself, so every
+update also moves the targets.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{The deadly triad}\label{sec:ch05-triad}
+
+In the example, one update didn't reduce the error. Is that a fluke of the
+numbers, or can it keep happening until the estimates explode? Let's build
+the smallest possible world in which it explodes, so we can see every moving
+part.
+
+\subsection{Two states, one weight}
+
+The world has two states, A and B (Figure~\ref{fig:ch05-w2w}, left). From A the
+agent always moves to B, with reward $0$. From B the episode ends, also with
+reward $0$. Every reward is zero, so the true value of both states is zero:
+any sensible learner should end up estimating $0$ everywhere.
+
+Our approximator has a single weight $w$ and one feature per state: $x(\mathrm{A})
+= 1$ and $x(\mathrm{B}) = 2$. So the estimates are $V(\mathrm{A}) = w$ and
+$V(\mathrm{B}) = 2w$. (There's only one action, so we write $V$ for the
+value; nothing changes for Q.) This representation \emph{can} express the
+truth: $w = 0$ gets both states exactly right. The question is whether
+semi-gradient TD learning finds it.
+
+Suppose the data we train on only contains the transition out of A. That is
+less strange than it sounds. In \emph{off-policy} learning
+(Chapter~\ref{ch:04}), the transitions come from a behaviour policy that
+differs from the target policy whose values we want, so some states can
+appear in the data far more or less often than the target policy would visit
+them. Chapter~\ref{ch:04} noted that, in a table, the behaviour policy affects
+only \emph{which} pairs get updated and how often, which is harmless. We're
+about to see that with shared weights, ``how often'' is everything. Here, take
+the extreme: A's transition is in the data and B's is not. The semi-gradient update from A, with target $0 + \gamma V(\mathrm{B})
+= 2\gamma w$ and gradient $x(\mathrm{A}) = 1$, is
+\begin{equation}\label{eq:ch05-w2w}
+w \leftarrow w + \alpha\,(2\gamma w - w)\cdot 1 = \big(1 + \alpha(2\gamma - 1)\big)\, w.
+\end{equation}
+Each update multiplies $w$ by the same factor $1 + \alpha(2\gamma - 1)$. If
+$\gamma > \frac12$ that factor is bigger than $1$, and $w$ grows geometrically,
+whatever the step size, unless it started exactly at zero.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[c]{0.36\linewidth}
+\centering
+\begin{tikzpicture}[
+    st/.style={circle, draw=accent, fill=accent!8, minimum size=11mm,
+               inner sep=0pt, font=\small\sffamily, align=center},
+    lab/.style={font=\scriptsize, text=black!65}]
+  \node[st] (A) at (0,2.4) {A\\[-1pt]{\scriptsize $w$}};
+  \node[st] (B) at (0,0.6) {B\\[-1pt]{\scriptsize $2w$}};
+  \node[draw=black!40, fill=black!5, minimum size=6mm, font=\scriptsize\sffamily] (T) at (0,-0.9) {end};
+  \draw[lmarrow] (A) -- node[right, lab] {$r=0$} (B);
+  \draw[lmarrow] (B) -- node[right, lab] {$r=0$} (T);
+  \node[lab, left=2mm of A, align=right] {$x = 1$};
+  \node[lab, left=2mm of B, align=right] {$x = 2$};
+\end{tikzpicture}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.62\linewidth}
+\centering
+\includegraphics[width=\linewidth]{ch05_w2w.pdf}
+\end{minipage}
+\caption{The smallest divergence. Left: two states share one weight $w$;
+the estimates are $w$ and $2w$ and the truth is $0$ for both. Right: the
+weight under semi-gradient TD updates ($\alpha = 0.1$, $w_0 = 1$, log scale).
+When only A's transition is used (off-policy), $w$ grows by a factor $1.08$
+per update for $\gamma = 0.9$, stays put for $\gamma = 0.5$ and shrinks for
+$\gamma = 0.4$. Notice that the same learner, fed both transitions in the
+order an agent would experience them (on-policy), heads straight to the right
+answer.}
+\label{fig:ch05-w2w}
+\end{figure}
+
+\begin{example}{Watching $w$ explode}{ch05-w2w}
+Take $\gamma = 0.9$, $\alpha = 0.1$, $w_0 = 1$. The factor is $1 + 0.1 \times
+(1.8 - 1) = 1.08$. After $10$ updates $w = 1.08^{10} \approx 2.16$, after $50$
+updates $w \approx 46.9$, after $100$ updates $w \approx 2{,}200$. The estimate
+of A, which should be $0$, is now $2{,}200$, and B's is $4{,}400$.
+
+Now let the agent also learn from B's transition, which is what would happen
+if we trained on the experience of the policy itself (on-policy). B's target
+is $0$ (the episode ends) and its gradient is $x(\mathrm{B}) = 2$, so its
+update is $w \leftarrow w + 0.1\times(0 - 2w)\times 2 = 0.6\,w$. One A-update
+and one B-update together multiply $w$ by $1.08 \times 0.6 = 0.648$, and $w$
+shrinks to zero (Figure~\ref{fig:ch05-w2w}, the green staircase).
+\end{example}
+
+Let's say in words what went wrong, because the same story plays out inside
+real agents. Raising $w$ to push $V(\mathrm{A})$ towards its target also
+raises $V(\mathrm{B})$, and by \emph{twice} as much, because the two states
+share a weight and B's feature is larger. Since A's target is built from
+$V(\mathrm{B})$, the target rises faster than the estimate. Every step makes
+the gap bigger. On-policy, B's own transition comes along regularly to
+correct $V(\mathrm{B})$ back towards $0$, and the correction wins. Off-policy,
+nothing ever checks B, and its inflated value keeps feeding A's target.
+
+Three ingredients had to be present for this to happen:
+\begin{enumerate}
+  \item \textbf{Function approximation}: one weight is shared between states,
+        so fixing one estimate moves another.
+  \item \textbf{Bootstrapping}: the target is built from the current estimates
+        (here $V(\mathrm{B})$), instead of from real, complete returns.
+  \item \textbf{Off-policy training}: the data comes from a different
+        distribution than the policy whose values we are learning, so some
+        estimates are used in targets but rarely corrected.
+\end{enumerate}
+Richard Sutton named this combination the \emph{deadly triad}. Any two of the
+three are generally safe; all three together can diverge
+(Figure~\ref{fig:ch05-triad}). Remove function approximation and you have
+tabular Q-learning, which converges. Remove bootstrapping, by regressing on
+complete Monte Carlo returns, and you have ordinary supervised regression with
+fixed labels, which can't run away. Remove off-policy sampling, and the
+learner is in the setting where Tsitsiklis and Van Roy proved in 1997 that
+linear TD learning converges.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily,
+    reg/.style={align=center, font=\scriptsize\sffamily, text=black!80}]
+  \def\r{2.3}\def\d{1.25}
+  \begin{scope}[blend group=multiply]
+    \fill[lmblue!22] (90:\d) circle (\r);
+    \fill[lmgold!30] (210:\d) circle (\r);
+    \fill[lmpurple!22] (330:\d) circle (\r);
+  \end{scope}
+  \draw[lmblue!70!black, thick] (90:\d) circle (\r);
+  \draw[lmgold!70!black, thick] (210:\d) circle (\r);
+  \draw[lmpurple!70!black, thick] (330:\d) circle (\r);
+  \node[font=\small\sffamily\bfseries, text=lmblue!70!black] at (90:3.95) {function approximation};
+  \node[font=\small\sffamily\bfseries, text=lmgold!60!black, anchor=north east] at (210:3.6) {bootstrapping};
+  \node[font=\small\sffamily\bfseries, text=lmpurple!70!black, anchor=north west] at (330:3.6) {off-policy};
+  \node[reg] at (90:2.5) {supervised\\regression};
+  \node[reg] at (210:2.5) {dynamic\\programming};
+  \node[reg] at (330:2.5) {Monte Carlo\\on old data};
+  \node[reg] at (150:1.75) {on-policy\\linear TD};
+  \node[reg] at (30:1.75) {regressing\\old returns};
+  \node[reg] at (270:1.62) {tabular\\Q-learning};
+  \node[font=\small\sffamily\bfseries, text=lmcoral!85!black] at (0,0) {DQN};
+\end{tikzpicture}
+\caption{The deadly triad. Each region names a method that has the
+ingredients of the circles it sits in. Any two ingredients are generally
+safe: every method on a pairwise overlap comes with convergence guarantees
+or behaves like ordinary regression. All three together, in the centre, can
+diverge, and that is exactly where deep Q-learning lives.}
+\label{fig:ch05-triad}
+\end{figure}
+
+\begin{whybox}{Tabular Q-learning also bootstraps and is off-policy. Why doesn't \emph{it} blow up?}
+Because in a table, an update to $Q(s, a)$ changes $Q(s, a)$ and nothing else.
+The divergence above needed an update at A to move the estimate at B, and a
+table can't do that.
+
+Here's the deeper reason, from Chapter~\ref{ch:03}. The Bellman optimality
+update is a \emph{contraction} in the max-norm: applied to two value tables,
+it shrinks the largest difference between them by a factor $\gamma$. A
+tabular Q-learning step replaces one entry by a weighted average of its old
+value and a sampled version of that update, so it can never push an entry
+further from $q_*$ than the worst entry already is, in expectation. Errors
+shrink, entry by entry.
+
+With function approximation, the step is ``apply the update, then squeeze
+the result back into what the model can represent'' (the squeezing is a
+projection onto the set of functions the model can express). Each part is
+harmless on its own, but the combination need not be a contraction in any
+norm. When the data is on-policy, the projection is done in a norm weighted
+by how often the policy visits each state, and Tsitsiklis and Van Roy showed
+that for linear models the combination is then a contraction again. With
+off-policy data, the weighting is wrong, and the guarantee is gone.
+\end{whybox}
+
+Here is the uncomfortable truth to carry into the next section. A deep
+Q-network has all three ingredients of the triad, in their strongest forms:
+a big nonlinear function approximator, one-step bootstrapped targets, and
+training on old experience gathered by older, more random policies. No
+theorem guarantees that it converges. What DQN found is a set of engineering
+choices that make divergence rare in practice. They tame the triad; they don't
+slay it.
+
+\begin{history}{Two decades of counterexamples (1992--2005)}
+TD learning with function approximation had a famous early success: Gerald
+Tesauro's TD-Gammon (1992) learned backgammon at master level with a neural
+network, as Chapter~\ref{ch:04} told. Attempts to repeat that success
+elsewhere were mostly disappointing, and the 1990s produced a string of
+papers explaining why. Sebastian Thrun and Anton Schwartz (1993) showed that
+the max in Q-learning turns random approximation errors into systematic
+overestimates (Section~\ref{sec:ch05-double}). Justin Boyan and Andrew Moore
+(1995) showed value-function approximation failing on simple control problems.
+Leemon Baird (1995) constructed a now-classic star-shaped MDP on which
+off-policy linear TD diverges for any positive step size. John Tsitsiklis and
+Benjamin Van Roy (1997) proved that on-policy linear TD converges, and gave
+examples like the one above showing that the off-policy case can diverge.
+
+The lesson most people took was ``don't combine Q-learning with neural
+networks''. A few kept trying. Long-Ji Lin (1992) already had agents store
+and replay past experiences to train neural networks, and
+Martin Riedmiller's \emph{neural fitted Q iteration} (2005) refitted a network
+to Q-learning targets computed over a whole stored dataset at once. Both ideas
+reappear, scaled up, in DQN, and Riedmiller was one of the authors of the DQN
+papers.
+\end{history}
+
+% ------------------------------------------------------------
+\section{DQN: the recipe}\label{sec:ch05-dqn}
+
+DQN is Q-learning with a convolutional network, plus three stabilisers:
+experience replay, a target network, and clipping. We'll take the network
+first, then each stabiliser in turn, each time asking which part of the
+triad it is fighting.
+
+\subsection{The network}
+
+An Atari screen is $210 \times 160$ pixels in a palette of $128$ colours. DQN
+shrank each frame to an $84 \times 84$ grey-scale image, which keeps the
+shapes of paddles, balls and aliens while cutting the input by a factor of
+about twelve. A single frame is not a Markov state, though: you can't tell
+from one still image which way the ball is moving. As Chapter~\ref{ch:01}
+mentioned, DQN stacked the \emph{four most recent} frames into one input of
+shape $4 \times 84 \times 84$, enough to read off velocities.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize\sffamily, x=1cm, y=1cm]
+  % \slab{x}{y-centre}{width}{height}{depth}{fill}
+  \newcommand{\slab}[6]{%
+    \fill[#6!14] (#1,#2-#4/2) rectangle ++(#3,#4);
+    \fill[#6!28] (#1,#2+#4/2) -- ++(#5,#5*0.6) -- ++(#3,0) -- ++(-#5,-#5*0.6) -- cycle;
+    \fill[#6!40] (#1+#3,#2-#4/2) -- ++(#5,#5*0.6) -- ++(0,#4) -- ++(-#5,-#5*0.6) -- cycle;
+    \draw[#6!70!black, line width=0.5pt] (#1,#2-#4/2) rectangle ++(#3,#4)
+      (#1,#2+#4/2) -- ++(#5,#5*0.6) -- ++(#3,0) -- ++(0,-#4) -- ++(-#5,-#5*0.6)
+      (#1+#3,#2+#4/2) -- ++(#5,#5*0.6);}
+  % input frames
+  \foreach \i in {0,1,2,3} {
+    \fill[black!8] (0.18*\i,0.18*\i-1.05) rectangle ++(2.1,2.1);
+    \draw[black!50, line width=0.4pt] (0.18*\i,0.18*\i-1.05) rectangle ++(2.1,2.1);}
+  \begin{scope}[shift={(0.54,0.54)}]
+    \fill[lmcoral] (0.95,-0.62) rectangle ++(0.45,0.07);
+    \fill[lmcoral] (1.15,0.1) circle (0.05);
+    \foreach \c in {0,...,6} {\fill[lmblue!70] (0.12+0.27*\c,0.75) rectangle ++(0.24,0.12);
+                              \fill[lmgold!80] (0.12+0.27*\c,0.6) rectangle ++(0.24,0.12);}
+  \end{scope}
+  \node[align=center] at (1.3,-1.55) {4 stacked frames\\$4\times 84\times 84$};
+  % conv layers
+  \slab{3.35}{0.2}{0.35}{1.6}{0.55}{accent}
+  \node[align=center] at (3.75,-1.7) {conv 1\\{\tiny $8{\times}8$, stride 4}\\$32\times 20\times 20$};
+  \slab{4.95}{0.2}{0.55}{0.95}{0.35}{accent}
+  \node[align=center] at (5.35,-1.7) {conv 2\\{\tiny $4{\times}4$, stride 2}\\$64\times 9\times 9$};
+  \slab{6.5}{0.2}{0.55}{0.75}{0.28}{accent}
+  \node[align=center] at (6.85,-1.7) {conv 3\\{\tiny $3{\times}3$, stride 1}\\$64\times 7\times 7$};
+  % fc
+  \fill[lmpurple!20] (8.05,-0.95) rectangle ++(0.22,2.3);
+  \draw[lmpurple!70!black, line width=0.5pt] (8.05,-0.95) rectangle ++(0.22,2.3);
+  \node[align=center] at (8.16,-1.55) {dense\\512};
+  % outputs
+  \foreach \j/\lab in {0/{$Q(s,\text{left})$},1/{$Q(s,\text{fire})$},2/{$Q(s,\text{right})$}} {
+    \node[circle, draw=lmcoral!80!black, fill=lmcoral!15, minimum size=3.4mm, inner sep=0pt] (o\j) at (9.25,0.8-0.6*\j) {};
+    \node[anchor=west] at (9.45,0.8-0.6*\j) {\lab};}
+  \node at (9.25,-1.05) {$\vdots$};
+  \node[align=center] at (9.6,-1.55) {one output\\per action};
+  % arrows
+  \draw[lmarrow] (2.85,0.2) -- (3.3,0.2);
+  \draw[lmarrow] (4.25,0.2) -- (4.9,0.2);
+  \draw[lmarrow] (5.85,0.2) -- (6.45,0.2);
+  \draw[lmarrow] (7.35,0.2) -- (8.0,0.2);
+  \foreach \j in {0,1,2} \draw[lmfaint] (8.27,0.2) -- (o\j.west);
+\end{tikzpicture}
+\caption{The DQN network of the 2015 \emph{Nature} paper. Four grey-scale
+frames go in; three convolutional layers (each followed by a ReLU) turn them
+into $64$ feature maps of size $7 \times 7$; a dense layer of $512$ ReLU units
+follows; the output layer has one linear unit per joystick action (up to
+$18$, depending on the game). Notice that the network never sees the action
+as an input: one forward pass scores every action at once.}
+\label{fig:ch05-arch}
+\end{figure}
+
+The network (Figure~\ref{fig:ch05-arch}) is a small convolutional network
+\sidenote{Convolutional networks get their own volume (\seevol{6}{Chapters~1--2}).
+Here you only need the idea: a layer of small filters slid across the image,
+sharing their weights at every position.}%
+of the kind Volume~6 develops. Its first layers apply small learned filters
+across the whole image, reusing the same weights at every position, so a
+filter that detects ``ball'' works wherever the ball is. The stride (how far
+each filter jumps between positions) shrinks the image as it goes:
+$84 \to 20 \to 9 \to 7$. Then a dense layer of $512$ units mixes everything,
+and the output layer gives one Q-value per action. The same architecture, with
+the same hyperparameters, was used for every game; only the number of outputs
+changed with the number of legal joystick actions.
+
+\subsection{Ingredient 1: experience replay}
+
+The naive way to train this network is to take each transition as it happens,
+compute its target, and make one gradient step. That fails, and
+Figure~\ref{fig:ch05-replay} shows the first reason. Consecutive transitions
+are nearly identical. In the Mountain Car task pictured there (an underpowered
+car rocking back and forth in a valley to build momentum), the $32$ most recent
+states all lie on one short arc of the trajectory: the car moving right, fast.
+A minibatch of them is effectively one example repeated $32$ times, and the
+gradient step from it drags the network towards whatever is true \emph{on
+that arc}, at the expense of everything else it knew. Then the next arc drags
+it somewhere else. Stochastic gradient descent assumes its examples are
+independent draws from a fixed distribution (\seevol{2}{Chapter~7}); a stream
+of experience is about as far from that as data can get.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_replay.pdf}
+\caption{Why replay. (a) Six episodes of a car rocking its way out of a valley
+(Mountain Car, a classic control task; behaviour: push in the direction of
+motion, random $20\%$ of the time), drawn in the position--velocity plane.
+The $32$ most recent transitions (coral) all sit on one arc: the same
+situation, $32$ times. Thirty-two transitions drawn uniformly from all of the
+stored experience (green diamonds) cover the whole spiral. (b) Correlation
+between positions $k$ steps apart along the stream of experience. Notice that
+states within a few steps of each other are almost perfectly correlated, so a
+minibatch of consecutive transitions contains much less information than its
+size suggests.}
+\label{fig:ch05-replay}
+\end{figure}
+
+\emph{Experience replay} fixes this. Every transition $(s, a, r, s',
+\text{done})$, where done records whether $s'$ ended the episode, goes into a
+large \emph{replay memory} $\mathcal{D}$: the Atari DQN kept the most recent
+one million. Each training step samples a minibatch uniformly at random from
+$\mathcal{D}$ and does a gradient step on that. Replay helps in three ways.
+\begin{itemize}
+  \item \textbf{It decorrelates.} A random minibatch mixes moments from
+        different episodes and different stages of play, so it looks much more
+        like the independent samples SGD expects.
+  \item \textbf{It reuses data.} Each transition is learned from many times
+        instead of once. Experience is expensive (an Atari frame costs an
+        emulator step; a robot's experience costs wear and time), and gradient
+        steps are cheap.
+  \item \textbf{It smooths the data distribution.} The data is an average over
+        many past policies rather than a snapshot of the current one, so one
+        change in the policy can't abruptly change what the network trains on.
+        This dampens a feedback loop where the current Q-function picks actions
+        that produce data that reinforce the current Q-function.
+\end{itemize}
+
+Notice what replay does to the triad, though. Old transitions were generated by
+old policies, so training on them is off-policy by construction. Replay makes
+one leg of the triad \emph{stronger} in exchange for better-behaved gradients.
+It also explains why DQN is built on Q-learning and not SARSA. SARSA's target
+$r + \gamma Q(s', a')$ uses the next action $a'$ that the behaving policy took,
+so it learns the value of whatever policy generated the data, which for
+replayed data is a mixture of stale policies. Q-learning's target $r + \gamma
+\max_{a'} Q(s', a')$ doesn't care which policy produced the transition: one
+step of real dynamics, then the greedy policy from there on. That makes it
+valid for any stored transition, however old.
+
+\subsection{Ingredient 2: the target network}
+
+Example~\ref{ex:ch05-linear} showed the second problem: each update moves the
+targets. In a network, where one gradient step nudges every output
+(Figure~\ref{fig:ch05-generalise}c), and where neighbouring states like
+consecutive frames look almost the same, the effect is strong. Raising
+$Q(s, a)$ raises $Q(s', \cdot)$, which raises the target for $Q(s, a)$,
+which\ldots\ The network is chasing its own tail.
+
+\begin{intuition}
+Picture walking towards your own shadow on a sunny afternoon. Every step you
+take moves the shadow by the same step, so you never arrive. Now suppose a
+friend takes a photograph, chalks the shadow's outline on the pavement, and
+you walk to the chalk outline instead. You get there. Then the friend takes a
+new photograph and chalks a new outline, and you walk to that. Each walk is
+easy because its destination holds still. A target network is the
+chalk outline: a snapshot of the network, used to make targets that stay put
+while the online network walks towards them.
+\end{intuition}
+
+DQN's fix is to keep two copies of the network. The \emph{online network},
+with parameters $\bm{\theta}$, is the one being trained and the one that picks
+actions. The \emph{target network}, with parameters $\bm{\theta}^-$, is a frozen
+copy used only to compute targets:
+\begin{equation}\label{eq:ch05-dqn-target}
+y = r + \gamma\,(1 - \text{done})\,\max_{a'} Q(s', a'; \bm{\theta}^-).
+\end{equation}
+The factor $(1 - \text{done})$ is just the terminal rule written as
+arithmetic: it removes the future term when $s'$ ended the episode.
+\gotchanote{Only a true ending sets done $= 1$. An episode cut off by a time
+limit still bootstraps (Chapter~\ref{ch:04}'s \texttt{terminated} vs.\
+\texttt{truncated}).} Every $C$
+steps (DQN used $C = 10{,}000$), the target network is overwritten with a copy
+of the online one: $\bm{\theta}^- \leftarrow \bm{\theta}$.
+
+Between copies, the targets don't move. For those $C$ steps the online network
+is solving an ordinary regression problem with fixed labels, exactly the
+setting where gradient descent behaves. Then the labels are refreshed, and a
+new regression begins. Seen from far away, this is value iteration
+(Chapter~\ref{ch:03}) done approximately: each round fits $Q(\cdot\,;
+\bm{\theta})$ to one application of the Bellman optimality update to the
+previous round's $Q(\cdot\,;\bm{\theta}^-)$.
+
+How much does it matter? Figure~\ref{fig:ch05-target} is a small experiment
+you can rerun from the script: the same NumPy DQN agent learning CartPole (keep
+a pole balanced on a moving cart; $+1$ reward per step, up to $500$ steps),
+identical in every respect, except that one version has a target network
+and the other computes targets with the online network itself. (Both treat
+the $500$-step cut-off as truncation, not termination.) Rewards are at
+most $1$ per step and $\gamma = 0.99$, so no return can exceed
+$\sum_k 0.99^k = 1/(1 - 0.99) = 100$. Without a target network, the predicted
+values sail past that ceiling within a couple of thousand steps and keep
+climbing to around $10^{8}$, and the agent never learns to balance. With
+one, the predictions stay sensible and the agent learns.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_target.pdf}
+\caption{A target network in action (synthetic experiment: CartPole, NumPy
+DQN with a $64$--$64$ ReLU network, Huber loss, Adam, replay memory of
+$20{,}000$, $\gamma = 0.99$; four seeds per variant, thin lines are seeds).
+(a) The network's average predicted value on its training minibatches.
+Without a target network the predictions run away, passing the largest
+return any policy could earn after about $2{,}000$ steps. (b) What the agents
+actually achieve. Notice that the runaway agent's performance never leaves
+the floor, while the agent with a target network learns to balance for
+hundreds of steps. Notice also that even the good agent's curve wobbles and
+sags: DQN is stabler, not stable.}
+\label{fig:ch05-target}
+\end{figure}
+
+Be honest about what the experiment shows, though. Panel~(a) is not a proof;
+in the two-state example, a target network that is refreshed after each
+regression has been solved still diverges (Exercise~\ref{ex:ch05-w2w-target}
+works it out). And panel~(b) shows the other face of DQN: even with both
+stabilisers, performance climbs, wobbles and sometimes sags as the network
+forgets. Every DQN practitioner knows these curves.
+
+\subsection{Ingredient 3: clipping}
+
+Two more choices kept the gradients well-behaved. First, \emph{reward
+clipping}: every positive reward was set to $+1$ and every negative reward to
+$-1$. Scores in different Atari games differ by orders of magnitude (\emph{Pong}
+is scored one point at a time, while other games hand out tens or hundreds of
+points for a single event), and clipping let one
+learning rate work for all of them. The cost is that the agent can no longer
+tell a small reward from a large one, which can change what is optimal
+(Exercise~\ref{ex:ch05-huber} asks you to construct an example).
+
+\marginfig{ch05_huber.pdf}{Squared vs.\ Huber loss of the TD error, and their
+slopes. Inside $[-1, 1]$ (shaded) they agree; outside, the Huber slope is
+capped.}%
+Second, \emph{error clipping}. The squared loss $\frac12\delta^2$ has slope
+$\delta$, so one transition with a huge TD error (say, after the network has
+just been surprised) produces a huge gradient step. DQN used the \emph{Huber
+loss} instead:
+\begin{equation}\label{eq:ch05-huber}
+\ell(\delta) =
+\begin{cases}
+\frac12 \delta^2 & \text{if } \abs{\delta} \le 1,\\[2pt]
+\abs{\delta} - \frac12 & \text{otherwise,}
+\end{cases}
+\qquad\qquad
+\ell'(\delta) = \text{clip}(\delta,\, -1,\, 1).
+\end{equation}
+It is the squared loss near zero and the absolute loss far away, joined so
+that both the value and the slope match at $\abs{\delta} = 1$ (the $-\frac12$
+is what makes the values meet: $\frac12 \cdot 1^2 = 1 - \frac12$). Its slope is
+the TD error clipped to $[-1, 1]$, so no single transition can kick the
+weights too hard. The margin figure shows both.
+
+\subsection{The whole algorithm}
+
+Putting the pieces together gives the loop in
+Figure~\ref{fig:ch05-loop}. Each step of interaction:
+\begin{enumerate}
+  \item In state $s$, pick an action $\varepsilon$-greedily from the online
+        network: a random action with probability $\varepsilon$, otherwise
+        $\argmax_a Q(s, a; \bm{\theta})$. (DQN decayed $\varepsilon$ from $1$ to
+        $0.1$ over the first million frames, as Chapter~\ref{ch:02} described.)
+  \item Act, observe $r$ and $s'$, and store $(s, a, r, s', \text{done})$ in
+        $\mathcal{D}$, discarding the oldest transition if it is full.
+  \item Sample a minibatch $\{(s_j, a_j, r_j, s'_j, \text{done}_j)\}_{j=1}^{B}$
+        uniformly from $\mathcal{D}$ and compute each target $y_j$ with the
+        target network, Equation~\eqref{eq:ch05-dqn-target}.
+  \item Take one gradient step on the minibatch loss
+        \begin{equation}\label{eq:ch05-dqn-loss}
+        \mathcal{L}(\bm{\theta}) = \frac{1}{B} \sum_{j=1}^{B}
+        \ell\big(y_j - Q(s_j, a_j; \bm{\theta})\big),
+        \end{equation}
+        treating the $y_j$ as constants.
+  \item Every $C$ steps, copy $\bm{\theta}^- \leftarrow \bm{\theta}$.
+\end{enumerate}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily, node distance=6mm,
+    box/.style={lmnode, minimum height=9mm, minimum width=24mm},
+    lab/.style={font=\scriptsize\sffamily, text=black!65, align=center}]
+  \node[box, fill=black!5, draw=black!45] (env) {environment};
+  \node[box, right=34mm of env] (mem) {replay memory $\mathcal{D}$\\[-1pt]{\scriptsize last $10^6$ transitions}};
+  \node[box, below=19mm of env] (on) {online network\\$Q(s,a;\bm{\theta})$};
+  \node[box, below=19mm of mem, draw=lmpurple!70!black, fill=lmpurple!8] (tg) {target network\\$Q(s,a;\bm{\theta}^-)$};
+  \node[lmnode, draw=lmcoral!80!black, fill=lmcoral!8, below=10mm of $(on)!0.5!(tg)$] (loss)
+       {loss $\frac1B\sum_j \ell\big(y_j - Q(s_j,a_j;\bm{\theta})\big)$};
+  \draw[lmarrow] (env) -- node[above, lab] {store $(s,a,r,s',\text{done})$} (mem);
+  \draw[lmarrow] (on.north) -- node[left, lab] {$\varepsilon$-greedy\\action $a$} (env.south);
+  \draw[lmarrow] (mem.south) -- node[right, lab] {random\\minibatch} (tg.north);
+  \draw[lmarrow] (tg.south) |- node[pos=0.25, right, lab] {targets $y_j$} (loss.east);
+  \draw[lmarrow] (loss.west) -| node[pos=0.75, left, lab] {gradient\\step} (on.south);
+  \draw[lmarrow, dashed, lmpurple!80!black] (on.east) -- node[above, lab] {copy every $C$ steps} (tg.west);
+  \draw[lmarrow, black!45] (mem.south west) to[bend right=12] node[pos=0.5, above left, lab] {$(s_j,a_j)$} (on.north east);
+\end{tikzpicture}
+\caption{The DQN training loop. The online network acts in the world;
+transitions pile up in the replay memory; random minibatches from it are
+scored by the frozen target network to make regression targets for the online
+network. Notice the two separate clocks: the online network changes every
+step, the target network only every $C$ steps.}
+\label{fig:ch05-loop}
+\end{figure}
+
+\begin{inpractice}
+The \emph{Nature} DQN's settings are still the usual starting point: replay
+memory of $10^6$ transitions, minibatches of $32$, $\gamma = 0.99$, target
+network copied every $10{,}000$ updates, $\varepsilon$ decayed from $1$ to $0.1$
+over the first million frames, each chosen action repeated for $4$ frames
+(``frame skip''), one gradient step per $4$ actions, and $50{,}000$ random
+steps to fill the memory before learning starts. The optimiser was RMSProp
+(\seevol{5}{Chapter~6}); modern reimplementations mostly use Adam. Rules of
+thumb: if Q-values grow far beyond what returns could be, suspect the target
+network or the done-mask first; make the replay memory large compared with
+the length of an episode; and judge an agent by the returns of its greedy
+policy over many episodes, not by one training curve.
+\end{inpractice}
+
+Those are the settings; now let's compute one minibatch by hand.
+
+\begin{example}{Targets and loss for one minibatch}{ch05-batch}
+A game has three actions, $\gamma = 0.9$, and a minibatch of $B = 3$
+transitions. The target network's outputs at the next states, and the online
+network's estimates $Q(s_j, a_j; \bm{\theta})$ for the actions taken, are:
+\begin{center}
+\small
+\begin{tabular}{@{}cccccc@{}}
+\toprule
+$j$ & $r_j$ & done$_j$ & $Q(s'_j, \cdot\,; \bm{\theta}^-)$ & $Q(s_j, a_j; \bm{\theta})$ \\
+\midrule
+1 & $\phantom{-}1$ & 0 & $(2.0,\ 3.0,\ 1.0)$ & $3.0$ \\
+2 & $\phantom{-}0$ & 1 & (not needed) & $0.5$ \\
+3 & $-1$ & 0 & $(0.5,\ 0.4,\ 0.8)$ & $0.0$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\emph{Targets.} $y_1 = 1 + 0.9 \times 3.0 = 3.7$. Transition 2 ended the
+episode, so $y_2 = 0$. And $y_3 = -1 + 0.9 \times 0.8 = -0.28$.
+
+\emph{TD errors.} $\delta_j = y_j - Q(s_j, a_j;\bm{\theta})$: $\delta_1 = 0.7$,
+$\delta_2 = -0.5$, $\delta_3 = -0.28$.
+
+\emph{Loss.} All three errors are inside $[-1, 1]$, so the Huber loss is
+$\frac12\delta^2$ for each: $0.245$, $0.125$ and $0.0392$, with mean
+$\mathcal{L} = 0.1364$. The gradient step will push $Q(s_1, a_1)$ up and the
+other two down, each in proportion to its (clipped) error. Only the outputs
+for the actions actually taken get an error signal; the other outputs change
+only through shared weights.
+\end{example}
+
+The targets in that computation are where the two most common DQN bugs
+hide, and neither of them produces an error message.
+
+\begin{pitfall}
+\emph{Two networks that are secretly one, and a gradient that leaks into the
+target.} In Python, \texttt{target\_net = online\_net} does not copy anything:
+it gives the same network a second name, so every ``frozen'' target moves with
+every step, and you are running the runaway agent of
+Figure~\ref{fig:ch05-target}(a). Copy the parameters (\texttt{copy.deepcopy},
+or your framework's load-weights call). The second bug is subtler. Automatic
+differentiation (\seevol{5}{Chapter~4}) differentiates everything it can
+reach, so if the target is computed from parameters that are being trained,
+the backward pass flows through $y$ as well and silently turns DQN into the
+residual-gradient method of the whybox in Section~\ref{sec:ch05-fa}. Compute
+targets inside the framework's no-gradient context, or detach them. A quick
+test catches both bugs: after one optimiser step, the target network's
+parameters should not have changed at all.
+\end{pitfall}
+
+The listing below is the core of a DQN implementation in NumPy: a replay
+memory and the target computation. (A \texttt{deque} keeps it short; real
+implementations preallocate arrays, as the chapter's figure scripts do.) (It also includes the Double DQN target of
+Section~\ref{sec:ch05-double}, one line away.) The network itself can be any
+function that maps a batch of states to a $B \times \abs{\mathcal{A}}$ array of
+Q-values.
+
+\begin{lstlisting}
+import numpy as np
+from collections import deque
+
+memory = deque(maxlen=100_000)   # drops the oldest when full
+
+def remember(s, a, r, s2, done):
+    memory.append((s, a, r, s2, float(done)))
+
+def sample(B, rng):              # uniform, with replacement
+    idx = rng.integers(len(memory), size=B)
+    s, a, r, s2, d = zip(*(memory[i] for i in idx))
+    return tuple(np.array(x) for x in (s, a, r, s2, d))
+
+def td_targets(q_online, q_target, r, s2, done,
+               gamma=0.99, double=False):
+    """q_online, q_target: (B, sdim) -> (B, |A|) arrays."""
+    qt = q_target(s2)
+    if double:      # online net chooses, target net scores
+        a_star = q_online(s2).argmax(axis=1)
+    else:           # plain DQN: target net does both
+        a_star = qt.argmax(axis=1)
+    boot = qt[np.arange(len(r)), a_star]
+    return r + gamma * (1 - done) * boot
+\end{lstlisting}
+
+That is the whole of DQN: an old learning rule, a convolutional network, and
+three stabilisers that each address one way the combination goes wrong. It is
+worth pausing on how it was received, because it changed what people thought
+reinforcement learning could do.
+
+\begin{history}{From pixels to points: DQN (2013--2015)}
+Volodymyr Mnih and colleagues at DeepMind, a London start-up that Google
+bought in 2014, first described DQN in a 2013 workshop paper, \emph{Playing
+Atari with Deep Reinforcement Learning}. It used the Arcade Learning
+Environment, a platform released by Marc Bellemare and colleagues the same
+year that let programs play Atari 2600 games, and it had experience replay
+but no target network. On seven games it beat all previous approaches on six
+and a human expert on three.
+
+The 2015 \emph{Nature} paper, \emph{Human-level control through deep
+reinforcement learning}, added the target network and a bigger network, and
+tested one agent, with one set of hyperparameters, on $49$ games. It beat the
+best earlier methods on $43$ and reached more than three-quarters of a
+professional human tester's score on $29$. The paper was just as clear about
+the failures. On games that need long-range planning or exploration, such as
+\emph{Montezuma's Revenge}, where the first reward is several rooms and many
+precise jumps away, DQN scored essentially nothing. The paper also tried
+removing replay and the target network, and found that the agent got much
+worse without either, worst of all without both.
+
+The impact went far beyond Atari. DQN was the first clear demonstration that
+one deep network could learn control directly from raw sensory input across
+many tasks, and it launched the field now called deep reinforcement learning.
+The same team's next famous result, AlphaGo, is the subject of
+Chapter~\ref{ch:07}.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Overestimation and Double DQN}\label{sec:ch05-double}
+
+DQN worked, but its values were often wrong in a systematic way: too high.
+The culprit is the innocent-looking $\max$ in the target.
+
+\subsection{The max of noisy estimates}
+
+Imagine ten actions that are all, truly, worth exactly $0$. Our estimates are
+noisy (they come from a network trained on a finite, random sample of
+experience), so each estimate is $0$ plus some error. Suppose each error is an
+independent draw from $\mathcal{N}(0, 1)$. Any single estimate is unbiased: on
+average it's $0$. But the target uses the \emph{largest} of the ten, and the
+largest of ten noisy numbers is almost always positive.
+Figure~\ref{fig:ch05-maxbias}(a) shows how much: on average, the max is
+$1.54$, a full standard deviation and a half above the truth. Panel~(b) shows
+the bias growing with the number of actions.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_maxbias.pdf}
+\caption{The maximum of noisy estimates is biased upwards (each estimate is
+its true value plus independent $\mathcal{N}(0,1)$ noise; Monte Carlo
+simulation). (a) Ten actions all truly worth $0$: one estimate is centred on
+the truth (grey), but the largest of the ten is centred near $1.54$ (coral).
+(b) The bias of taking the max grows with the number of actions. The double
+estimator of Section~\ref{sec:ch05-ddqn} is unbiased when all actions are
+equal (solid green) and slightly pessimistic when they differ (dashed).}
+\label{fig:ch05-maxbias}
+\end{figure}
+
+This is not a quirk of the normal distribution. It holds for any estimates,
+and the proof is two lines. Let $Q_1, \dots, Q_M$ be random estimates with
+means $q_1, \dots, q_M$. For every action $a$, the maximum is at least as big
+as $Q_a$: $\max_b Q_b \ge Q_a$. Expectations preserve inequalities, so
+$\E[\max_b Q_b] \ge \E[Q_a] = q_a$. That holds for every $a$, so in particular
+for the best one:
+\begin{equation}\label{eq:ch05-maxbias}
+\E\Big[\max_b Q_b\Big] \;\ge\; \max_a q_a .
+\end{equation}
+The inequality is strict whenever there's a real chance that a non-best
+action's estimate comes out on top, which is essentially always when
+estimates are noisy and values are close.
+
+\begin{example}{The max of two noisy estimates}{ch05-two}
+(If you did Exercise~\ref{ex:ch04-maxbias}, this will be familiar.)
+Two actions are both worth $0$; their estimates $X$ and $Y$ are independent
+$\mathcal{N}(0, \sigma^2)$. How much does the max overestimate?
+
+\emph{Strategy:} rewrite the max with an absolute value. For any two numbers,
+$\max(X, Y) = \frac{X + Y}{2} + \frac{\abs{X - Y}}{2}$ (the midpoint plus half
+the gap). So, by linearity of expectation,
+\begin{equation*}
+\E[\max(X, Y)] = \tfrac12\E[X] + \tfrac12\E[Y] + \tfrac12\E\abs{X - Y}
+= \tfrac12\E\abs{X - Y}.
+\end{equation*}
+The difference $Z = X - Y$ of independent Gaussians is Gaussian with mean $0$
+and variance $\sigma^2 + \sigma^2 = 2\sigma^2$ (\seevol{3}{Chapter~4}). For
+$Z \sim \mathcal{N}(0, \tau^2)$,
+\begin{align*}
+\E\abs{Z} &= 2\int_0^\infty z\, \frac{1}{\tau\sqrt{2\pi}}\, e^{-z^2/2\tau^2}\, dz
+= \frac{2}{\tau\sqrt{2\pi}} \Big[-\tau^2 e^{-z^2/2\tau^2}\Big]_0^\infty \\
+&= \frac{2\tau^2}{\tau\sqrt{2\pi}} = \tau\sqrt{\frac{2}{\pi}},
+\end{align*}
+using symmetry for the factor $2$ and the antiderivative of $z\,e^{-z^2/2\tau^2}$.
+With $\tau = \sqrt{2}\,\sigma$:
+\begin{equation*}
+\E[\max(X, Y)] = \tfrac12 \cdot \sqrt2\,\sigma \cdot \sqrt{2/\pi} = \frac{\sigma}{\sqrt{\pi}} \approx 0.564\,\sigma.
+\end{equation*}
+With $\sigma = 1$, that's $0.564$, matching the simulation in
+Figure~\ref{fig:ch05-maxbias}(b) at $M = 2$. Two actions are enough to
+overestimate by more than half a standard deviation.
+\end{example}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_maxchain.pdf}
+\caption{Overestimation travels backwards (tabular; $10$ actions in B with
+rewards $\sim\mathcal{N}(-0.1, 1)$; $\alpha = 0.1$, $\varepsilon = 0.1$;
+average of $10{,}000$ simulated runs). (a) How often the agent chooses the worse
+action, \emph{left}, in A. (b) The estimate of $Q(\mathrm{A}, \text{left})$,
+whose true value is $-0.1$. Notice how Q-learning's estimate turns positive,
+pulled up by the max over B's noisy estimates, and drags the policy with it;
+double Q-learning is barely fooled.}
+\label{fig:ch05-maxchain}
+\end{figure}
+
+\subsection{How the bias spreads}
+
+One overestimate would be a nuisance. The real trouble is that Q-learning
+\emph{bootstraps}: the inflated $\max_{a'} Q(s', a')$ becomes part of the
+target for the state before $s'$, which is then over-valued itself and
+passes its optimism further back. Errors don't average out along the chain;
+the max keeps selecting the lucky ones.
+
+Figure~\ref{fig:ch05-maxchain} shows this in a tiny tabular world, a version
+of an example from Sutton and Barto's textbook. From state A the agent can go
+\emph{right}, ending the episode with reward $0$, or \emph{left}, to state B,
+also with reward $0$. In B there are ten actions, each ending the episode with
+a random reward drawn from $\mathcal{N}(-0.1, 1)$. So going left is worth
+$-0.1$ and right is worth $0$: right is better. But early on, among B's ten
+noisy estimates, some lucky action always looks positive, the max is positive,
+and Q-learning concludes that left is worth more than right. In our
+simulation, after $20$ episodes over $90\%$ of runs were going left. It takes
+hundreds of episodes for the noise to average away.
+Panel~(b) shows why: the estimate of $Q(\mathrm{A}, \text{left})$, built from
+B's inflated max, climbs above zero, the value of going right, even though
+every individual reward behind it has mean $-0.1$. (The green curves come from
+the fix of Section~\ref{sec:ch05-ddqn}; notice that they head the right way
+from the start.)
+
+\begin{whybox}{If every Q-value were overestimated by the same amount, who would care?}
+Nobody: adding a constant to every $Q(s, a)$ leaves every $\argmax$, and
+hence the greedy policy, unchanged. The problem is that the bias is not
+uniform. It is larger where estimates are noisier (rarely visited states,
+states whose returns are very random), and larger where there are more
+actions to take a max over, as Figure~\ref{fig:ch05-maxbias}(b) shows. Those
+differences \emph{do} change argmaxes: the agent is drawn towards whatever
+it understands least, because that's where the lucky overestimates live.
+Figure~\ref{fig:ch05-maxchain} is exactly this: B has ten noisy actions and
+A's right action has none, so left wins on noise alone.
+
+And bootstrapping compounds it, as we saw. With a function approximator,
+inflated values at one state also leak into similar states through shared
+weights, and in the worst case overestimation can feed the runaway growth of
+Section~\ref{sec:ch05-triad}.
+\end{whybox}
+
+\subsection{Double Q-learning and Double DQN}\label{sec:ch05-ddqn}
+
+Look again at what the max does. It uses the same noisy estimates for two
+jobs: \emph{selecting} the best-looking action, and \emph{evaluating} how
+good it is. An action is selected precisely because its noise happened to be
+positive, and then that same positive noise is reported as its value. That's
+like picking the stock that rose most last year and quoting last year's rise
+as your forecast.
+
+The cure, proposed by Hado van Hasselt in 2010 as \emph{double Q-learning},
+is to use two independent sets of estimates, $Q^A$ and $Q^B$: one to select,
+the other to evaluate,
+\begin{equation}\label{eq:ch05-double}
+y = r + \gamma\, Q^B\Big(s',\ \argmax_{a'} Q^A(s', a')\Big).
+\end{equation}
+Why does that help? Fix the selected action $a^* = \argmax_{a'} Q^A(s', a')$.
+It was chosen using $Q^A$'s noise, but $Q^B$'s noise is independent of
+$Q^A$'s, so knowing that $a^*$ was chosen tells us nothing about whether
+$Q^B(s', a^*)$ came out high or low. Its expected value, given $a^*$, is just
+the true value $q(a^*)$, which is at most $\max_a q(a)$. The upward bias is
+gone. (If anything, the estimate is now slightly pessimistic, because $a^*$ is
+sometimes not the best action; that is the dashed green curve in
+Figure~\ref{fig:ch05-maxbias}(b).) In tabular double Q-learning, as in
+Figure~\ref{fig:ch05-maxchain}, the agent keeps two tables, updates one of them
+at random on each step using the other for evaluation, and acts on their sum.
+
+DQN already has two networks lying around. In 2015, van Hasselt, Arthur Guez
+and David Silver proposed \emph{Double DQN}: let the online network select
+and the target network evaluate,
+\begin{equation}\label{eq:ch05-ddqn}
+y = r + \gamma\,(1 - \text{done})\,
+Q\Big(s',\ \argmax_{a'} Q(s', a'; \bm{\theta});\ \bm{\theta}^-\Big).
+\end{equation}
+The two networks aren't fully independent (one is an old copy of the other),
+but they are different enough to remove most of the bias, and the change costs
+one extra forward pass. They found that DQN's value estimates on Atari were
+often far above the returns its policies actually achieved, that Double DQN's
+estimates were much closer, and that its scores were better on most games.
+It became the default.
+
+\begin{example}{Double DQN on the same minibatch}{ch05-ddqn}
+Return to Example~\ref{ex:ch05-batch} and suppose the online network's
+outputs at the next states are $Q(s'_1, \cdot\,; \bm{\theta}) = (2.5,\ 2.0,\
+1.5)$ and $Q(s'_3, \cdot\,; \bm{\theta}) = (0.2,\ 0.3,\ 0.9)$.
+
+For transition 1, the online network prefers action 1 (value $2.5$), but the
+target network scores that action at only $2.0$. So $y_1 = 1 + 0.9 \times
+2.0 = 2.8$, instead of DQN's $3.7$: DQN's target took the target network's
+favourite (action 2, $3.0$), which the online network doesn't rate. For
+transition 3 both networks favour action 3, so $y_3 = -1 + 0.9 \times 0.8 =
+-0.28$ as before, and $y_2 = 0$ is unchanged. The TD errors become $-0.2$,
+$-0.5$, $-0.28$ and the mean Huber loss drops to $0.0614$. The two networks
+disagree about transition 1, and Double DQN takes the more cautious reading.
+\end{example}
+
+Notice that Double DQN didn't need to know which network was right about
+transition 1. It only needed the selection and the evaluation to come from
+different estimates, so that an action can't win the argmax and get its value
+reported on the strength of the same lucky noise.
+
+\begin{keyidea}
+Taking a max over noisy estimates overestimates. Double DQN splits the max
+into two jobs, selecting with the online network and evaluating with the
+target network, so that one network's lucky noise isn't counted as value.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Dueling networks: value and advantage}\label{sec:ch05-dueling}
+
+Here is a different kind of improvement: not to the target, but to the shape
+of the network. Picture a driving game on an empty stretch of road. Whether
+you steer slightly left or slightly right hardly matters; what matters is
+that the road is clear. In many states of many tasks, the \emph{situation}
+is what determines the return, and the choice of action only fine-tunes it.
+
+A plain DQN has to learn this the slow way. Each transition trains only the
+output for the action taken, so learning that ``empty road is good'' has to
+happen separately for every action's output. It would be more efficient to
+learn the value of the situation once, and the effect of each action on top.
+
+Chapter~\ref{ch:03} gave us the pieces. The state value $v_\pi(s)$ is the
+expected return from $s$, and $q_\pi(s, a)$ is the return from taking $a$
+first. Their difference has a name we'll lean on heavily in
+Chapter~\ref{ch:06}.
+
+\begin{definition}{Advantage}{ch05-advantage}
+The \emph{advantage} of action $a$ in state $s$ under policy $\pi$ is
+\begin{equation*}
+A_\pi(s, a) = q_\pi(s, a) - v_\pi(s),
+\end{equation*}
+how much better (or worse) taking $a$ first is than following $\pi$ from
+$s$. For the optimal policy, $v_*(s) = \max_a q_*(s, a)$, so the best action
+has advantage $0$ and every other action has a negative advantage.
+\end{definition}
+
+\sidenote{True values get lowercase letters in this volume ($v_\pi$,
+$q_\pi$), but $a_\pi(s, a)$ would clash with the action $a$, so the advantage
+gets a capital $A_\pi$.}%
+The \emph{dueling network} of Ziyu Wang and colleagues (2016) builds this
+split into the architecture (Figure~\ref{fig:ch05-dueling}). The convolutional
+layers are shared, then the network forks into two streams: one outputs a
+single number $V(s; \bm{\theta})$, the other a vector of advantages
+$A(s, a; \bm{\theta})$, one per action. A final, parameter-free layer combines
+them into Q-values:
+\begin{equation}\label{eq:ch05-dueling}
+Q(s, a; \bm{\theta}) = V(s; \bm{\theta})
++ \Big( A(s, a; \bm{\theta}) - \frac{1}{\abs{\mathcal{A}}} \sum_{a'} A(s, a'; \bm{\theta}) \Big).
+\end{equation}
+Everything else about DQN, including the loss and the targets, is unchanged:
+the network still outputs Q-values, it just computes them in two parts.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize\sffamily,
+    blk/.style={draw=accent, fill=accent!10, rounded corners=2pt, minimum width=9mm, minimum height=17mm, align=center},
+    vs/.style={draw=lmblue!70!black, fill=lmblue!12, rounded corners=2pt, minimum width=6mm, minimum height=5mm},
+    as/.style={draw=lmgold!70!black, fill=lmgold!20, rounded corners=2pt, minimum width=6mm, minimum height=13mm},
+    qs/.style={draw=lmcoral!80!black, fill=lmcoral!12, rounded corners=2pt, minimum width=6mm, minimum height=13mm},
+    tag/.style={font=\scriptsize\sffamily, text=black!65, align=center}]
+  % (a) standard
+  \node[tag, font=\small\sffamily] at (-0.3,1.55) {(a) DQN};
+  \node[blk] (c1) at (0,0) {conv\\layers};
+  \node[draw=lmpurple!70!black, fill=lmpurple!15, minimum width=4mm, minimum height=17mm, rounded corners=2pt] (f1) at (1.3,0) {};
+  \node[qs] (q1) at (2.5,0) {};
+  \node[tag, right=1mm of q1] {$Q(s,\cdot)$};
+  \draw[lmarrow] (c1) -- (f1); \draw[lmarrow] (f1) -- (q1);
+  % (b) dueling
+  \begin{scope}[xshift=5.2cm]
+  \node[tag, font=\small\sffamily] at (0.3,1.55) {(b) dueling DQN};
+  \node[blk] (c2) at (0,0) {conv\\layers};
+  \node[draw=lmpurple!70!black, fill=lmpurple!15, minimum width=4mm, minimum height=9mm, rounded corners=2pt] (fv) at (1.4,0.75) {};
+  \node[draw=lmpurple!70!black, fill=lmpurple!15, minimum width=4mm, minimum height=9mm, rounded corners=2pt] (fa) at (1.4,-0.75) {};
+  \node[vs] (v) at (2.5,0.75) {};
+  \node[as] (a) at (2.5,-0.75) {};
+  \node[tag, above=0.5mm of v] {$V(s)$};
+  \node[tag, below=0.5mm of a] {$A(s,\cdot)$};
+  \node[circle, draw=black!60, fill=white, inner sep=1pt, font=\small] (plus) at (3.65,0) {$+$};
+  \node[qs] (q2) at (4.75,0) {};
+  \node[tag, right=1mm of q2] {$Q(s,\cdot)$};
+  \draw[lmarrow] (c2.east) -- (fv.west); \draw[lmarrow] (c2.east) -- (fa.west);
+  \draw[lmarrow] (fv) -- (v); \draw[lmarrow] (fa) -- (a);
+  \draw[lmarrow] (v.east) -- (plus); \draw[lmarrow] (a.east) -- (plus);
+  \draw[lmarrow] (plus) -- (q2);
+  \node[tag, below=2mm of plus] {$V + A - \overline{A}$};
+  \end{scope}
+\end{tikzpicture}
+\caption{A standard DQN head (a) and a dueling head (b). The dueling network
+splits after the shared convolutional layers into a stream that estimates
+how good the state is, $V(s)$, a single number, and a stream that estimates
+how much better each action is than average, $A(s, \cdot)$. Notice that the
+output is still one Q-value per action, so the rest of DQN is untouched.}
+\label{fig:ch05-dueling}
+\end{figure}
+
+Now every transition sends a gradient through $V$, whichever action was taken,
+so the value of the situation is learned from all the agent's experience, and
+the advantage stream only has to learn the (often small) differences between
+actions. Wang and colleagues found the gains were largest in games with many
+actions that have similar effects.
+
+\begin{whybox}{Why subtract the mean advantage? Why not just output $V + A$?}
+Because $V + A$ alone is \emph{unidentifiable}: many different pairs give the
+same Q-values. Add $10$ to $V$ and subtract $10$ from every $A$, and
+$V + A$ hasn't changed. The loss only sees $Q$, so it can't tell these pairs
+apart, and nothing stops $V$ drifting to $+1000$ while $A$ drifts to $-1000$.
+The streams would then not mean ``value'' and ``advantage'' at all, and a
+small error in either would be a large error in meaning.
+
+Subtracting the mean pins the split down. In
+Equation~\eqref{eq:ch05-dueling}, average the right-hand side over actions:
+the bracket averages to exactly zero, so $V(s) = \frac{1}{\abs{\mathcal{A}}}
+\sum_a Q(s, a)$. Whatever $V$ and $A$ the network learns, $V$ is forced to be
+the average Q-value, and the advantages are forced to average to zero. Now a
+shift of $V$ by $10$ \emph{does} change every Q-value, so the loss can see it.
+
+Why the mean and not the max, which would match the definition (for $q_*$, the
+best action has advantage $0$)? Subtracting $\max_{a'} A(s, a')$ also pins the
+split, with $V(s)$ then equal to $\max_a Q(s, a)$
+(Exercise~\ref{ex:ch05-dueling}). Wang and colleagues tried both and found the
+mean trained more stably: when the best action changes, the max version's
+offset jumps, while the mean moves smoothly.
+\end{whybox}
+
+A quick computation makes the bookkeeping concrete.
+
+\begin{example}{Assembling Q-values from a dueling head}{ch05-duel}
+A dueling network outputs $V(s) = 5$ and advantages $A(s, \cdot) = (1,\
+-0.5,\ 2.5)$ for three actions. The mean advantage is $(1 - 0.5 + 2.5)/3 =
+1$, so
+\begin{equation*}
+Q(s, \cdot) = 5 + \big((1, -0.5, 2.5) - 1\big) = (5,\ 3.5,\ 6.5).
+\end{equation*}
+Check: the average of the Q-values is $(5 + 3.5 + 6.5)/3 = 5 = V(s)$. The
+greedy action is the third.
+
+Now compare a second split, $V = 6$ and $A = (0, -1.5, 1.5)$: $V$ up by $1$,
+every advantage down by $1$. Plain $V + A$ can't tell the two splits apart:
+both give $(6,\ 4.5,\ 7.5)$. With the mean subtracted, the first split gives
+$(5,\ 3.5,\ 6.5)$ and the second gives $(6,\ 4.5,\ 7.5)$ (its mean advantage is
+$0$), so the loss can tell them apart.
+\end{example}
+
+% ------------------------------------------------------------
+\section{Rainbow and beyond}\label{sec:ch05-rainbow}
+
+The years after DQN brought a stream of improvements, each fixing one
+weakness. In 2017 Matteo Hessel and colleagues at DeepMind asked the obvious
+question: what happens if you combine them? Their agent, \emph{Rainbow}, put
+six extensions into one DQN. We have met two, Double DQN and dueling. Here are
+the other four, each in a paragraph; Figure~\ref{fig:ch05-timeline} places
+them in time.
+
+\textbf{Prioritised replay} (Tom Schaul and colleagues, 2016). Uniform
+sampling treats every stored transition as equally useful, but a transition the
+network already predicts perfectly has nothing left to teach. Prioritised
+replay samples transition $i$ with probability
+\begin{equation*}
+P(i) = \frac{p_i^{\,\alpha_{\mathrm{p}}}}{\sum_k p_k^{\,\alpha_{\mathrm{p}}}},
+\qquad p_i = \abs{\delta_i} + \epsilon,
+\end{equation*}
+where $\delta_i$ is the transition's most recent TD error, the small
+$\epsilon > 0$ keeps every transition possible, and the exponent
+$\alpha_{\mathrm{p}} \in [0, 1]$ interpolates between uniform sampling ($0$) and
+fully greedy prioritisation ($1$). Surprising transitions get replayed more.
+But the loss~\eqref{eq:ch05-dqn-loss} is an average over the memory, and
+sampling non-uniformly biases that average. The fix is the importance
+sampling of \seevol{3}{Chapter~8}: weight each sampled transition's loss by
+$w_i = (N \cdot P(i))^{-\beta}$, where $N$ is the memory size; with
+$\beta = 1$ this exactly undoes the bias (Exercise~\ref{ex:ch05-per}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize\sffamily, x=1.45cm]
+  \draw[black!45, line width=0.6pt] (-0.2,0) -- (7.4,0);
+  \foreach \y in {2013,...,2020} {
+    \draw[black!45] (\y-2013,-0.08) -- (\y-2013,0.08);
+    \node[below, text=black!55] at (\y-2013,-0.1) {\y};}
+  % \ev{x}{height}{text}
+  \newcommand{\ev}[3]{%
+    \draw[black!35] (#1,0) -- (#1,#2);
+    \fill[accent] (#1,0) circle (1.6pt);
+    \node[anchor=south, inner sep=1.5pt, align=center] at (#1,#2) {#3};}
+  \ev{0}{0.3}{\textcolor{accent!85!black}{DQN workshop}\\\textcolor{accent!85!black}{paper (7 games)}}
+  \ev{2}{0.3}{\textcolor{accent!85!black}{\emph{Nature} DQN}\\\textcolor{accent!85!black}{(49 games)}}
+  \ev{3}{1.05}{\textcolor{lmcoral!85!black}{Double DQN}\\\textcolor{lmcoral!85!black}{prioritised replay}\\\textcolor{lmcoral!85!black}{dueling networks}}
+  \ev{4}{0.3}{\textcolor{lmcoral!85!black}{distributional}\\\textcolor{lmcoral!85!black}{RL (C51)}}
+  \ev{5}{1.05}{\textcolor{lmcoral!85!black}{noisy nets}\\\textcolor{lmpurple!85!black}{\textbf{Rainbow}}\\\textcolor{lmpurple!85!black}{Ape-X}}
+  \ev{6}{0.3}{\textcolor{lmpurple!85!black}{R2D2}\\\textcolor{lmpurple!85!black}{(recurrent)}}
+  \ev{7}{1.05}{\textcolor{lmpurple!85!black}{Agent57:}\\\textcolor{lmpurple!85!black}{above human}\\\textcolor{lmpurple!85!black}{on all 57 games}}
+\end{tikzpicture}
+\caption{A timeline of the DQN family, by year of publication at a
+conference or journal (several papers appeared as preprints a year or so
+earlier). Green: DQN itself; coral: extensions that Rainbow combined (the
+sixth, multi-step returns, is a much older idea); purple: combinations and
+scaled-up successors. Notice how quickly the improvements came once DQN showed the
+approach could work.}
+\label{fig:ch05-timeline}
+\end{figure}
+
+\textbf{Multi-step returns.} The one-step target uses one real reward and then
+trusts the network. The $n$-step target of Chapter~\ref{ch:04},
+Equation~(\ref{eq:ch04-nstep}), uses $n$ real rewards before bootstrapping:
+\begin{equation*}
+y = r_{t+1} + \gamma r_{t+2} + \dots + \gamma^{n-1} r_{t+n} + \gamma^n \max_{a'}
+Q(s_{t+n}, a'; \bm{\theta}^-).
+\end{equation*}
+More real reward means less reliance on (possibly
+wrong) estimates and faster propagation of reward backwards, at the cost of
+more variance and of a small off-policy error, since the intermediate actions
+came from the behaviour policy. Rainbow used $n = 3$.
+
+\textbf{Distributional RL} (Marc Bellemare, Will Dabney and R\'emi Munos,
+2017). The return from $(s, a)$ is random, and a Q-value keeps only its mean.
+Distributional DQN instead predicts the whole distribution of the return,
+represented as probabilities on a fixed grid of $51$ possible values (hence
+the nickname C51), and trains it with a distributional version of the Bellman
+equation: the distribution at $(s, a)$ should match the distribution of $r$
+plus $\gamma$ times the return distribution at $s'$. Acting still uses the
+mean, so why bother? Empirically, learning the full distribution gives the
+network a richer training signal and better features, and it improved scores
+substantially.
+
+\textbf{Noisy nets} (Meire Fortunato and colleagues, 2018). Instead of
+$\varepsilon$-greedy's blind coin flips, some weights of the network are
+perturbed by random noise whose scale is itself a learned parameter. The agent
+explores by acting greedily on a randomly perturbed Q-function, and can learn
+to reduce the noise in states where it's confident: exploration that adapts
+to what the agent knows, in the spirit of Thompson sampling from
+Chapter~\ref{ch:02}.
+
+Combined, these six beat every individual extension by a wide margin on the
+$57$-game Atari benchmark, and reached DQN's final performance using a small
+fraction of the experience. The paper also removed one ingredient at a time:
+prioritised replay and multi-step returns were the two whose removal hurt
+most, with distributional learning next.
+
+After Rainbow, the frontier moved to scale and memory. Ape-X (2018) ran
+hundreds of actors in parallel feeding one prioritised replay memory. R2D2
+(2019) gave the network a recurrent memory, so it no longer had to fit
+everything relevant into four frames. And in 2020 DeepMind's Agent57 became the
+first agent to beat the human benchmark on all $57$ Atari games, including
+\emph{Montezuma's Revenge}, by adding sophisticated exploration bonuses and
+learning to choose among several exploration strategies.
+
+\begin{inpractice}
+Q-learning with networks is now a standard tool. Open-source libraries ship
+DQN and its extensions, usually with Double DQN on by default; Google's
+Dopamine framework was built to make Rainbow-style agents easy to reproduce.
+Outside games, the same recipe of replay, target networks and clipped
+double estimates powers off-policy agents for continuous control, and QT-Opt
+(2018) trained robot arms to grasp unfamiliar objects with a Q-function learned
+from hundreds of thousands of real grasp attempts, choosing continuous actions
+by searching over the network's input. Value-based methods also appear in
+recommendation and advertising systems, where a ``state'' is what is known
+about a user, an ``action'' is what to show, and the long-run return matters
+more than the next click. Rule of thumb: when actions are discrete, the reward
+is reasonably dense and you can afford a simulator, a DQN with Double, dueling
+and prioritised replay is a strong first baseline.
+\end{inpractice}
+
+DQN has limits that no extension removes. It needs a \emph{finite} set of
+actions, because every target and every decision takes a max over them; a robot
+arm with seven continuous joint torques has no list to take a max over.
+It is hungry for experience: tens of millions of frames for one game.
+And its exploration is still mostly random dithering, which is hopeless when
+the first reward is a thousand precise steps away. The next three chapters
+take these on: Chapter~\ref{ch:06} learns a policy directly, which handles
+continuous actions naturally; Chapter~\ref{ch:07} adds search; and
+Chapter~\ref{ch:08} learns a model of the world to squeeze more out of each
+experience.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch05-summary}
+
+We replaced Q-learning's table with a function $Q(s, a; \bm{\theta})$, which
+turned the update into a semi-gradient step that looks like regression except
+that its targets move with the model. In a two-state world we watched that
+combination diverge, and identified the three culprits, function
+approximation, bootstrapping and off-policy data: the deadly triad, which deep
+Q-learning has in full. DQN tamed it with experience replay (decorrelated,
+reusable data), a target network (targets frozen for thousands of steps) and
+clipping (bounded rewards and gradients), and learned dozens of Atari games
+from pixels. Then we fixed its systematic optimism, which comes from taking a
+max over noisy estimates, by letting the online network select and the
+target network evaluate (Double DQN); reshaped its head into value and
+advantage streams (dueling); and saw how Rainbow combined these with
+prioritised replay, multi-step returns, distributional learning and noisy
+exploration.
+
+\begin{recap}
+\begin{itemize}
+  \item You can write the semi-gradient Q-learning update
+        $\bm{\theta} \leftarrow \bm{\theta} + \alpha\,\delta\,\nabla_{\bm{\theta}} Q(s, a;
+        \bm{\theta})$, derive it from regression on a stand-in target, and show
+        that one-hot features recover tabular Q-learning.
+  \item You can explain why the target is not differentiated, and what
+        ``semi-gradient'' gives up.
+  \item You can name the three elements of the deadly triad, show divergence
+        in the two-state ``$w$, $2w$'' example, and explain why any two of the
+        elements are generally safe.
+  \item You can describe DQN's network, explain what experience replay and the
+        target network each fix, and say which part of the triad each one
+        helps or worsens.
+  \item You can compute DQN targets and the Huber loss for a minibatch,
+        handling terminal and truncated transitions correctly.
+  \item You can prove that $\E[\max_a Q_a] \ge \max_a \E[Q_a]$, compute the
+        bias for two Gaussian estimates, and explain how bootstrapping spreads
+        it.
+  \item You can explain how Double DQN decouples selection from evaluation and
+        why that removes the upward bias.
+  \item You can build Q-values from a dueling head and explain why the mean
+        advantage is subtracted.
+  \item You can describe the ingredients of Rainbow and the limits that DQN-style
+        methods still have.
+\end{itemize}
+\end{recap}
+
+Every method so far has learned values and derived a policy from them by
+taking a max. That max is the source of much of this chapter's trouble, and it
+is impossible when actions are continuous. Chapter~\ref{ch:06} takes the
+other road: parametrise the policy itself, $\pi(a \given s; \bm{\theta})$, and
+climb the gradient of expected return directly. Values will return there in a
+supporting role, as the critic that tells the policy how it's doing, and the
+advantage of Section~\ref{sec:ch05-dueling} will be at the centre of it.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(In words.)} (a) Name the three elements of the deadly
+  triad and, for each, give one reason we put up with it in deep RL instead of
+  removing it. (b) For each of experience replay and the target network, say
+  which problem it addresses and whether it makes the off-policy element of
+  the triad weaker or stronger.
+  \label{ex:ch05-words}
+
+  \item \easy \emph{(Counting weights.)} For the network of
+  Figure~\ref{fig:ch05-arch} with $18$ actions, (a) verify the feature-map
+  sizes $84 \to 20 \to 9 \to 7$, using the fact that a $k \times k$ filter
+  with stride $m$ and no padding turns a width $n$ into $\lfloor (n - k)/m
+  \rfloor + 1$; (b) count the parameters (weights and biases) in each layer
+  and in total; (c) which layer holds most of them?
+  \label{ex:ch05-params}
+
+  \item \medium \emph{(Linear semi-gradient Q-learning.)} Use the setup of
+  Example~\ref{ex:ch05-linear}, after its update. The agent is now at pos
+  $= 0.8$, moves \emph{left}, receives $r = 0$ and lands at pos $= 0.6$.
+  (a) Compute the target, the TD error and the updated
+  $\bm{\theta}_{\text{left}}$. (b) Show that with one-hot features
+  $\vect{x}(s, a) = \vect{e}_{(s,a)}$, the update~\eqref{eq:ch05-semigrad}
+  reduces to tabular Q-learning, and that the TD error after the update is
+  $(1 - \alpha)$ times the TD error before it, as long as $s' \neq s$.
+  \label{ex:ch05-linear-ex}
+
+  \item \medium \emph{(The two-state example, generalised.)} In the example of
+  Section~\ref{sec:ch05-triad}, (a) show that the off-policy updates diverge
+  for every step size $\alpha > 0$ if $\gamma > \frac12$, and converge for
+  small enough $\alpha$ if $\gamma < \frac12$. (b) Suppose instead that A's and
+  B's transitions are used equally often, and consider the \emph{expected}
+  update $w \leftarrow w + \alpha \cdot \frac12\big[(2\gamma w - w)\cdot 1 + (0
+  - 2w)\cdot 2\big]$. For which $\gamma \in [0, 1]$ and $\alpha$ does it
+  converge?
+  \label{ex:ch05-w2w-ex}
+
+  \item \hard \emph{(A target network doesn't rescue it.)} Repeat the
+  off-policy two-state example with a target network: hold $w^-$ fixed, run
+  semi-gradient updates on A's transition (target $2\gamma w^-$) until $w$
+  converges, then set $w^- \leftarrow w$ and repeat. (a) Show that each round
+  maps $w^-$ to $2\gamma w^-$. (b) What happens for $\gamma = 0.9$?
+  (c) Now let each round's regression fit \emph{both} transitions with equal
+  weight, choosing $w$ to minimise $\frac12(2\gamma w^- - w)^2 + \frac12(0 -
+  2w)^2$. Find the factor by which each round multiplies $w^-$, and the values of
+  $\gamma \in [0, 1]$ for which the rounds converge. (d) What does this suggest
+  about what the target network does and doesn't fix?
+  \label{ex:ch05-w2w-target}
+
+  \item \medium \emph{(Overestimation.)} (a) Let $X_1, X_2$ be independent with
+  $X_1 \sim \mathcal{N}(1, 1)$ and $X_2 \sim \mathcal{N}(0, 1)$. Show that
+  $\E[\max(X_1, X_2)] = \frac12 + \E\abs{X_1 - X_2}/2$ and evaluate it, using
+  the fact that for $Z \sim \mathcal{N}(\mu, \tau^2)$,
+  \begin{equation*}
+  \E\abs{Z} = \tau\sqrt{2/\pi}\;e^{-\mu^2/2\tau^2} + \mu\,\big(1 - 2\Phi(-\mu/\tau)\big),
+  \end{equation*}
+  where $\Phi$ is the standard normal CDF and $\Phi(-1/\sqrt{2}) \approx 0.2398$. Compare with $\max(1, 0) = 1$.
+  (b) Prove that the double estimator $Q^B(\argmax_a Q^A(a))$, with $Q^A$ and
+  $Q^B$ independent and $\E[Q^B(a)] = q(a)$, satisfies
+  $\E[Q^B(\argmax_a Q^A(a))] \le \max_a q(a)$.
+  \label{ex:ch05-maxbias-ex}
+
+  \item \medium \emph{(Dueling with a max.)} Suppose the dueling head instead
+  computes $Q(s, a) = V(s) + A(s, a) - \max_{a'} A(s, a')$. (a) Show that
+  $\max_a Q(s, a) = V(s)$ and that the greedy action has $Q - V = 0$. (b) With
+  $V = 5$ and $A = (1, -0.5, 2.5)$, compute the Q-values under this rule and
+  under the mean rule of Example~\ref{ex:ch05-duel}. (c) Do the two rules
+  agree on the greedy action? Must they always?
+  \label{ex:ch05-dueling}
+
+  \item \medium \emph{(Prioritised replay.)} A replay memory holds $N = 4$
+  transitions with TD errors $\abs{\delta} = (2.0,\ 0.5,\ 0.1,\ 1.0)$. Take
+  $\epsilon = 0$ and $\alpha_{\mathrm{p}} = 0.6$. (a) Compute the sampling
+  probabilities $P(i)$. (b) Compute the importance weights $w_i = (N
+  P(i))^{-\beta}$ for $\beta = 1$, and normalise them by their maximum, as is
+  done in practice. (c) Show that with $\beta = 1$, $\E_{i \sim P}[w_i\,
+  \ell_i] = \frac1N\sum_i \ell_i$ for any per-transition losses $\ell_i$: the
+  weighting exactly removes the bias of non-uniform sampling.
+  \label{ex:ch05-per}
+
+  \item \medium \emph{(Huber and reward clipping.)} (a) Show that the Huber loss
+  $\ell$ of Equation~\eqref{eq:ch05-huber} is differentiable everywhere,
+  including at $\abs{\delta} = 1$, and that
+  \begin{equation*}
+  \nabla_{\bm{\theta}}\, \ell\big(y - Q(s, a;\bm{\theta})\big) = -\text{clip}(\delta, -1,
+  1)\,\nabla_{\bm{\theta}} Q(s, a; \bm{\theta}).
+  \end{equation*}
+  So the Huber step is the
+  semi-gradient step with a clipped TD error. (b) Construct a simple
+  deterministic decision, with rewards that are not all in $[-1, 1]$, in
+  which clipping rewards to $[-1, 1]$ changes the optimal action.
+  \label{ex:ch05-huber}
+
+  \item \medium \emph{(Code: see the bias.)} Using NumPy, estimate by
+  simulation (a) $\E[\max_a Q(a)]$ for $M = 10$ actions with true values $0$
+  and estimates $Q(a) \sim \mathcal{N}(0, 1)$, and (b) the double estimator
+  $\E[Q^B(\argmax_a Q^A(a))]$ with two independent sets of such estimates.
+  Check (a) against Figure~\ref{fig:ch05-maxbias}. Then (c) use the
+  \texttt{td\_targets} function of the listing, with \texttt{q\_online} and
+  \texttt{q\_target} returning the arrays of Examples~\ref{ex:ch05-batch}
+  and~\ref{ex:ch05-ddqn}, to reproduce both sets of targets.
+  \label{ex:ch05-code}
+\end{exlist}

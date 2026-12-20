@@ -89,6 +89,8 @@ def fig_opening():
     for ax, k in zip(axes, ks):
         Mk = np.linalg.matrix_power(A, k) / LAM[0] ** k
         eig_line(ax, V[:, 0], r=lim * 1.1, lw=0.9)
+        if k == 0:   # the v2-line splits the arrows into those ending blue / orange
+            eig_line(ax, V[:, 1], r=lim * 1.1, lw=0.9, color=lm.GRAY, ls=(0, (1.2, 1.2)))
         E = C @ Mk.T
         ax.fill(E[:, 0], E[:, 1], color=lm.GOLD, alpha=0.16, lw=0, zorder=1)
         ax.plot(E[:, 0], E[:, 1], color=lm.GOLD, lw=0.8, alpha=0.8, zorder=1)
@@ -99,6 +101,8 @@ def fig_opening():
         title = "start" if k == 0 else (f"after {k} round" + ("s" if k > 1 else ""))
         ax.set_title(title, fontsize=8.5, pad=2)
     axes[0].text(1.05, 1.27, r"line of $\mathbf{v}_1$", color=EIG, fontsize=7.5, ha="center")
+    axes[0].text(0.62, -1.5, r"line of $\mathbf{v}_2$", color=lm.GRAY, fontsize=7.5, ha="right",
+                 va="center")
     lm.save(fig, __file__, "ch05_opening")
 
 
@@ -188,7 +192,7 @@ def fig_gallery_eigen():
          [((1, 0), "1.5"), ((0, 1), "0.6")]),
         ("(b) rotate by 30°", R, []),
         ("(c) shear", np.array([[1, 0.8], [0, 1]]), [((1, 0), "1")]),
-        ("(d) reflect in the line y = x", np.array([[0, 1], [1, 0]]),
+        ("(d) reflect in the line $x_2 = x_1$", np.array([[0, 1], [1, 0]]),
          [((s2, s2), "1"), ((s2, -s2), "−1")]),
         ("(e) project onto a line", np.outer(u, u), [(tuple(u), "1"), (tuple(up), "0")]),
         ("(f) stretch one diagonal, squash the other", np.array([[1.25, 0.75], [0.75, 1.25]]),
@@ -277,7 +281,7 @@ def eigen_grid(ax, P, n=4, color=GRIDC, lw=0.55, z=1):
 
 
 def fig_diagonalise():
-    Vn = V.copy()                       # use v1=(1,1), v2=(1,-2) as drawn
+    Vn = V.copy()                       # columns v1 = (1, 1), v2 = (-1, 2)
     Vinv = np.linalg.inv(Vn)
     L = np.diag(LAM)
     shape = Vn @ (0.75 * F_SHAPE + np.array([0.3, -0.25])).T   # an F drawn in eigen-coordinates

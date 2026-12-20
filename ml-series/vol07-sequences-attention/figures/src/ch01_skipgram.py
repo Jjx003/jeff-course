@@ -57,7 +57,7 @@ def fig_pullpush():
     # centre vector and update
     ax.annotate("", xy=v, xytext=(0, 0),
                 arrowprops=dict(arrowstyle="-|>", color=lm.BLUE, lw=1.6, shrinkA=0, shrinkB=0))
-    ax.annotate(r"$\mathbf{v}_w$", v, xytext=(3, -13), textcoords="offset points",
+    ax.annotate(r"$\mathbf{v}_w$", 0.5 * v, xytext=(-2, -12), textcoords="offset points",
                 fontsize=8.5, color=lm.BLUE)
     ax.annotate("", xy=v2, xytext=v,
                 arrowprops=dict(arrowstyle="-|>", color=lm.CORAL, lw=1.6, shrinkA=0, shrinkB=0))
@@ -82,9 +82,9 @@ def fig_pullpush():
     for j in x:
         if max(p[j], p2[j]) < 0.06:
             continue
-        ax.text(j + 0.19, p2[j] + 0.01, f"{p2[j]:.2f}", ha="center", fontsize=6.3,
+        ax.text(j + 0.19, p2[j] + 0.01, f"{p2[j]:.2f}", ha="center", fontsize=7,
                 color=lm.ACCENT if j == obs else lm.GRAY)
-        ax.text(j - 0.19, p[j] + 0.01, f"{p[j]:.2f}", ha="center", fontsize=6.3, color="#9C8F8E")
+        ax.text(j - 0.19, p[j] + 0.01, f"{p[j]:.2f}", ha="center", fontsize=7, color="#9C8F8E")
     ax.set_xticks(x)
     ax.set_xticklabels(names, rotation=35, ha="right", fontsize=7.5)
     ax.set_ylabel(r"$p(c'\,|\,w)$")
@@ -102,7 +102,7 @@ def fig_noise():
     uni = counts / counts.sum()
     sm = counts ** 0.75
     sm /= sm.sum()
-    show = ["the", "he", "market", "crown", "doctor", "purrs"]
+    show = ["the", "he", "market", "crown", "doctor", "pupils"]
     fig, ax = lm.figure("text", aspect=0.42)
     x = np.arange(len(show))
     a = np.array([uni[idx[w]] for w in show])

@@ -38,7 +38,7 @@ def fig_cooc():
                 v = M[i, j]
                 if v >= 0.05:
                     ax.text(j, i, fmt.format(v), ha="center", va="center",
-                            fontsize=6.6,
+                            fontsize=7,
                             color="white" if v > 0.55 * M.max() else lm.INK)
         ax.set_xticks(range(len(cols)))
         ax.set_xticklabels(cols, rotation=55, ha="right", fontsize=7.5)
@@ -69,7 +69,7 @@ def fig_svd():
     E = W[ids] / np.linalg.norm(W[ids], axis=1, keepdims=True)
     Sim = E @ E.T
 
-    fig = plt.figure(figsize=(lm.WIDTHS["wide"], 3.1))
+    fig = plt.figure(figsize=(lm.WIDTHS["wide"], 3.45))
     gs = fig.add_gridspec(1, 2, width_ratios=[1, 1.45], wspace=0.32)
     ax = fig.add_subplot(gs[0])
     n = 40
@@ -86,9 +86,9 @@ def fig_svd():
     ax = fig.add_subplot(gs[1])
     im = ax.imshow(Sim, cmap=lm.cmap("diverging"), vmin=-1, vmax=1)
     ax.set_xticks(range(len(SIMWORDS)))
-    ax.set_xticklabels(SIMWORDS, rotation=90, fontsize=6.3)
+    ax.set_xticklabels(SIMWORDS, rotation=90, fontsize=7)
     ax.set_yticks(range(len(SIMWORDS)))
-    ax.set_yticklabels(SIMWORDS, fontsize=6.3)
+    ax.set_yticklabels(SIMWORDS, fontsize=7)
     for lab in ax.get_xticklabels() + ax.get_yticklabels():
         lab.set_color(FAMCOL.get(C.FAMILY.get(lab.get_text()), lm.CORAL))
     ax.tick_params(length=0)

@@ -38,17 +38,17 @@ def tables():
 
 def fig_mi_tables():
     T = tables()
-    fig, axs = plt.subplots(1, 3, figsize=(lm.WIDTHS["text"], 1.95), gridspec_kw=dict(wspace=0.15))
+    fig, axs = plt.subplots(1, 3, figsize=(lm.WIDTHS["text"], 2.15), gridspec_kw=dict(wspace=0.12))
     for ax, (name, J) in zip(axs, T):
         ax.imshow(J, cmap=lm.cmap(), vmin=0, vmax=0.25, origin="upper")
         for i in range(4):
             for j in range(4):
                 v = J[i, j]
                 txt = "0" if v == 0 else ("1/16" if abs(v - 1 / 16) < 1e-12 else f"{v:.3f}".lstrip("0"))
-                ax.text(j, i, txt, ha="center", va="center", fontsize=6.6 if v > 0 else 7,
+                ax.text(j, i, txt, ha="center", va="center", fontsize=7.2 if v > 0 else 7.5,
                         color="white" if v > 0.12 else "#555555")
         ax.set_xticks(range(4)); ax.set_yticks(range(4))
-        ax.set_xticklabels([1, 2, 3, 4], fontsize=7); ax.set_yticklabels([1, 2, 3, 4], fontsize=7)
+        ax.set_xticklabels([1, 2, 3, 4], fontsize=7.5); ax.set_yticklabels([1, 2, 3, 4], fontsize=7.5)
         ax.tick_params(length=0, pad=1.5)
         for sp in ax.spines.values():
             sp.set_visible(False)

@@ -46,11 +46,13 @@ def fig_path():
     arrow(ax, P, P + 0.75 * V, lm.BLUE, lw=1.8)
     arrow(ax, P, P + 0.25 * G, lm.CORAL, lw=1.8)
     ax.plot(*P, "o", ms=5, mfc="white", mec=lm.INK, mew=1.1, zorder=7)
-    ax.text(P[0] + 0.75 * V[0] - 0.05, P[1] + 0.75 * V[1] + 0.07,
-            r"$\mathbf{x}^{\prime}(t)$", color=lm.BLUE, fontsize=9, ha="center")
+    ax.text(P[0] + 0.75 * V[0] - 0.17, P[1] + 0.75 * V[1] - 0.04,
+            r"$\mathbf{x}'(t)$", color=lm.BLUE, fontsize=9, ha="right", va="center",
+            bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.8))
     ax.text(P[0] + 0.25 * G[0] - 0.12, P[1] + 0.25 * G[1] - 0.02,
             r"$\nabla h$", color=lm.CORAL, fontsize=9, ha="right", va="center")
-    ax.text(P[0] + 0.08, P[1] + 0.02, r"$t=\pi/4$", fontsize=7.5, ha="left", va="bottom")
+    ax.text(P[0] + 0.12, P[1] - 0.02, r"$t=\pi/4$", fontsize=7.5, ha="left", va="center",
+            bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.85), zorder=8)
     ax.text(-0.72, -0.86, "path", fontsize=7.5, color=lm.INK, rotation=45, ha="center")
     ax.set_aspect("equal"); ax.set_xlim(-1.75, 1.75); ax.set_ylim(-1.4, 1.4)
     ax.set_xticks([-1, 0, 1]); ax.set_yticks([-1, 0, 1])
@@ -64,7 +66,7 @@ def fig_path():
     s = np.linspace(t - 0.33, t + 0.55, 2)
     ax.plot(s, h0 - (s - t), color=lm.CORAL, lw=1.2, ls="--")
     ax.plot(t, h0, "o", ms=5, mfc="white", mec=lm.INK, mew=1.1, zorder=5)
-    lm.annotate(ax, "slope $= \\nabla h\\cdot\\mathbf{x}^{\\prime}(t) = -1$", xy=(t - 0.25, h0 + 0.25),
+    lm.annotate(ax, "slope $= \\nabla h\\cdot\\mathbf{x}'(t) = -1$", xy=(t - 0.25, h0 + 0.25),
                 xytext=(0.12, 9.13), color=lm.CORAL)
     ax.text(2 * np.pi - 0.05, 9.04, r"$h(t) = 10 - \cos^2 t - 2\sin^2 t$", fontsize=8,
             ha="right", va="bottom", color=lm.ACCENT)
@@ -98,7 +100,7 @@ def fig_composition():
     maps = [lambda a, b: (a, b), f, lambda a, b: g(*f(a, b))]
     titles = [r"(a) input $\mathbf{x}$ near $(1,2)$", r"(b) after $\mathbf{f}$: $\mathbf{u}$ near $(-1,2)$",
               r"(c) after $\mathbf{g}$: $\mathbf{z}$ near $(-2,3)$"]
-    spans = [0.2, 0.55, 1.45]
+    spans = [0.2, 0.55, 1.8]
     for ax, c, M, mp, ttl, sp in zip(axes, centers, mats, maps, titles, spans):
         for (a, b) in lines_v + lines_h:
             ua, ub = mp(a, b)

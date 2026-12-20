@@ -123,11 +123,11 @@ def fig_zoo():
         ax2.contour(X, Y, Z, levels=levels, colors=lm.ACCENT, linewidths=0.45, negative_linestyles='solid')
         for k, l in enumerate(lams):
             v = Q[:, k]
-            ln = 1.25
+            ln = 1.0
             col = lm.CORAL if l > 0 else (lm.BLUE if l < 0 else lm.GRAY)
             arrow(ax2, (0, 0), tuple(ln*v), col, lw=1.3, z=8, hw=0.22, hl=0.4)
             off = np.array([0.0, 0.0])
-            ax2.text(*(ln*v*1.3 + off), f"{l:g}", color=col, fontsize=8, ha="center", va="center",
+            ax2.text(*(ln*v*1.32 + off), f"{l:g}", color=col, fontsize=8, ha="center", va="center",
                      zorder=9, bbox=dict(fc="white", ec="none", alpha=0.8, pad=0.4))
         ax2.set_aspect("equal"); ax2.set_xticks([]); ax2.set_yticks([]); frame(ax2)
         ax2.set_xlim(-1.6, 1.6); ax2.set_ylim(-1.6, 1.6)
@@ -237,7 +237,7 @@ def fig_degenerate():
     x = np.linspace(-1.15, 1.15, 200)
     ax.axhline(0, color="#BBBBBB", lw=0.5); ax.axvline(0, color="#BBBBBB", lw=0.5)
     ax.plot(x, x**4, color=lm.GREEN, lw=1.5)
-    ax.plot(x, x**3, color=lm.GOLD, lw=1.5)
+    ax.plot(x, x**3, color=lm.GOLD, lw=1.5, ls=(0, (3, 1.5)))
     ax.plot(x, -x**4, color=lm.BLUE, lw=1.5)
     ax.text(-0.72, 1.1, "$x^4$: min", color=lm.GREEN, fontsize=7.5)
     ax.text(0.2, -0.75, "$x^3$:\nneither", color=lm.GOLD, fontsize=7.5)

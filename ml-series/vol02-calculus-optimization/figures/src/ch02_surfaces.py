@@ -53,6 +53,10 @@ def fig_gallery():
         ("(c) long valley", lambda x, y: 0.15 * x ** 2 + 2 * y ** 2, r"$0.15x^2+2y^2$"),
         ("(d) tilted plane", lambda x, y: 0.8 * x + 0.4 * y, r"$0.8x+0.4y$"),
     ]
+    LEVELS = [np.linspace(0.3, 7.5, 11),
+              np.linspace(-3.6, 3.6, 13),
+              np.array([0.04, 0.12, 0.25, 0.42, 0.62, 0.9, 1.3, 1.9, 2.7, 3.8, 5.2, 7.0]),
+              None]
     fig = plt.figure(figsize=(lm.WIDTHS["wide"], 3.35))
     xs = np.linspace(-2, 2, 81)
     X, Y = np.meshgrid(xs, xs)
@@ -68,7 +72,10 @@ def fig_gallery():
         ax.set_box_aspect((1, 1, 0.75), zoom=1.0)
         fig.text(i * w + 0.02, 0.99, title, fontsize=8.5, va="top")
         ax2 = fig.add_axes([i * w + 0.035, 0.08, w - 0.06, 0.36])
-        ax2.contour(X, Y, Z, levels=11, cmap=TERRAIN, linewidths=0.8,
+        # explicit levels so that each shape's contours show clearly (closed
+        # ellipses for the valley, an X through the saddle point)
+        lv = LEVELS[i] if LEVELS[i] is not None else 11
+        ax2.contour(X, Y, Z, levels=lv, cmap=TERRAIN, linewidths=0.8,
                     vmin=Z.min() - 0.4 * np.ptp(Z), vmax=Z.max())
         ax2.set_aspect("equal")
         ax2.set_xticks([]); ax2.set_yticks([])

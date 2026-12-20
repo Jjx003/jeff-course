@@ -41,8 +41,8 @@ def main():
     xbar, fbar = panel(ax, np.log, xs, w, (0.3, 18), (-1.3, 3.3), False)
     lm.annotate(ax, "$\\ln 7=1.95$", xy=(xbar, np.log(xbar)), xytext=(3.0, 2.85), color=lm.ACCENT)
     lm.annotate(ax, "average of the logs\n$\\ln 4=1.39$", xy=(xbar, fbar), xytext=(9.0, 0.05), color=lm.CORAL)
-    ax.text(9.2, -0.95, "so $\\frac{1+4+16}{3}=7 \\;\\geq\\; \\sqrt[3]{1\\cdot4\\cdot16}=4$",
-            fontsize=7.5, color=lm.INK)
+    ax.text(17.6, -1.05, "so arithmetic mean $7$\n$\\geq$ geometric mean $4$",
+            fontsize=7.5, color=lm.INK, ha="right", va="bottom")
     ax.set_xlim(0, 18); ax.set_ylim(-1.3, 3.3)
     ax.set_xlabel("$x$", labelpad=1)
     ax.set_title(r"(b) concave $\ln x$: the inequality flips", loc="left", fontsize=8.5)

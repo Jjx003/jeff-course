@@ -52,11 +52,11 @@ def main():
         ax.plot(ks[:show + 1], P[:show + 1, j], "o-", color=COLORS[name], ms=2.6, lw=1.3)
         ax.axhline(pi[j], color=COLORS[name], lw=0.5, ls=":", alpha=0.8)
     # direct labels at the right edge, nudged apart where curves are close
-    offs = {"A": -0.012, "C": 0.012, "B": 0.0, "D": -0.012, "E": 0.012}
+    offs = {"A": -0.016, "C": 0.016, "B": 0.0, "D": -0.014, "E": 0.014}
     for j, name in enumerate(NAMES):
         ax.text(show + 0.4, pi[j] + offs[name], f"{name}  {pi[j]:.3f}", color=COLORS[name],
                 fontsize=8, va="center")
-    ax.set_xlim(0, show + 3.6); ax.set_ylim(0, 0.42)
+    ax.set_xlim(0, show + 4.2); ax.set_ylim(0, 0.42)
     ax.set_xticks([0, 5, 10, 15])
     ax.set_xlabel("round $k$")
     ax.set_ylabel("probability of being on the page")
@@ -66,8 +66,8 @@ def main():
     ok = err > 1e-15
     ax2.semilogy(ks[ok], err[ok], "o-", color=lm.ACCENT, ms=2.6, lw=1.3)
     ax2.semilogy(ks, err[0] * lam2 ** ks, color=lm.GRAY, lw=1.0, ls=(0, (4, 2)))
-    ax2.text(17, err[0] * lam2 ** 17 * 14, rf"$|\lambda_2|^k = {lam2:.2f}^k$", color=lm.GRAY,
-             fontsize=8, rotation=-31, ha="center")
+    lm.annotate(ax2, rf"dashed: $|\lambda_2|^k = {lam2:.2f}^k$", xy=(12, err[0] * lam2 ** 12),
+                xytext=(14, 0.08), color=lm.GRAY)
     ax2.set_xlim(0, K); ax2.set_ylim(1e-8, 1)
     ax2.set_xlabel("round $k$")
     ax2.set_ylabel(r"distance to steady state")

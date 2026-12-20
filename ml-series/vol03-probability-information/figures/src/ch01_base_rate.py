@@ -1,5 +1,5 @@
 """Chapter 1: the base-rate trap.
- - ch01_base_rate_dots: 2,000 people, prevalence 1%, sensitivity 95%, false-positive
+ - ch01_base_rate_dots: 2,000 people (one dot each, 80 x 25 grid), prevalence 1%, sensitivity 95%, false-positive
    rate 5%  ->  20 ill (19 test positive), 1,980 well (99 test positive).
    Panel (b) keeps only the 118 positives: 19/118 = 16% are ill.
  - ch01_base_rate_curve: P(ill | positive) as a function of prevalence for tests
@@ -28,27 +28,29 @@ def fig_dots():
     tn = well - fp                            # 1881
     print(f"ill {ill} (TP {tp}, FN {fn}); well {well} (FP {fp}, TN {tn}); "
           f"P(ill|+) = {tp}/{tp+fp} = {tp/(tp+fp):.4f}; exact {posterior(PREV,SENS,FPR):.4f}")
-    C_TP, C_FN, C_FP, C_TN = lm.ACCENT, "#A9D3B8", lm.CORAL, "#DADDE2"
-    # order people so that the groups form tidy blocks, column-major in a 50x40 grid
-    cols, rows = 50, 40
+    C_TP, C_FN, C_FP, C_TN = lm.ACCENT, "#A9D3B8", lm.CORAL, "#D3D7DD"
+    # one dot per person, column-major in an 80 x 25 grid so the groups form tidy blocks
+    cols, rows = 80, 25
     kinds = [C_TP] * tp + [C_FN] * fn + [C_FP] * fp + [C_TN] * tn
+    assert len(kinds) == cols * rows
     xs, ys, cs = [], [], []
     for k, c in enumerate(kinds):
         col, row = divmod(k, rows)
         xs.append(col); ys.append(rows - 1 - row); cs.append(c)
-    fig, axs = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.5),
-                            gridspec_kw=dict(width_ratios=[80, 22], wspace=0.04))
+    fig, axs = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.45),
+                            gridspec_kw=dict(width_ratios=[80, 21], wspace=0.06))
     ax = axs[0]
-    ax.scatter(xs, ys, s=3.3, c=cs, lw=0)
-    ax.set_xlim(-1, 80); ax.set_ylim(-0.5, rows + 0.5); ax.set_aspect("equal"); ax.axis("off")
+    ax.scatter(xs, ys, s=6.5, c=cs, lw=0)
+    ax.set_xlim(-0.8, cols - 0.2); ax.set_ylim(-12.5, rows - 0.3); ax.set_aspect("equal")
+    ax.axis("off")
     ax.set_title("(a) 2,000 people, 1% of them ill", fontsize=8.5, loc="left", pad=3)
-    # legend-like direct labels under the grid
-    items = [(C_TP, f"ill, test positive ({tp})"), (C_FN, f"ill, test negative ({fn})"),
-             (C_FP, f"well, test positive ({fp})"), (C_TN, f"well, test negative ({tn:,})")]
+    # direct labels in two rows under the grid
+    items = [(C_TP, f"ill, test positive ({tp})"), (C_FP, f"well, test positive ({fp})"),
+             (C_FN, f"ill, test negative ({fn})"), (C_TN, f"well, test negative ({tn:,})")]
     for i, (c, lab) in enumerate(items):
-        x = 53; y = 30 - 5 * i
-        ax.scatter([x], [y], s=14, color=c, lw=0)
-        ax.text(x + 1.0, y, lab, va="center", fontsize=7.4, color=lm.INK)
+        x = 1 + 40 * (i % 2); y = -4.0 - 5.0 * (i // 2)
+        ax.scatter([x], [y], s=22, color=c, lw=0)
+        ax.text(x + 1.6, y, lab, va="center", fontsize=7.6, color=lm.INK)
     # (b) only the positives
     ax = axs[1]
     pos = [C_TP] * tp + [C_FP] * fp
@@ -57,7 +59,7 @@ def fig_dots():
     for k in range(len(pos)):
         row, col = divmod(k, pc)
         px.append(col); py.append(pr - 1 - row)
-    ax.scatter(px, py, s=16, c=pos, lw=0)
+    ax.scatter(px, py, s=17, c=pos, lw=0)
     ax.set_xlim(-0.8, pc - 0.2); ax.set_ylim(-5.0, pr + 0.2); ax.set_aspect("equal"); ax.axis("off")
     ax.set_title(f"(b) the {tp + fp} who test positive", fontsize=8.5, loc="left", pad=3)
     ax.text((pc - 1) / 2, -2.0, rf"ill: ${tp}/{tp + fp} \approx {100*tp/(tp+fp):.0f}\%$",

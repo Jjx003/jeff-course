@@ -1,0 +1,1471 @@
+% ============================================================
+% Volume 7, Chapter 7 — Inside the Transformer
+% Figures: figures/src/ch07_permute.py (the word-order hook),
+%          figures/src/ch07_sinusoid.py (sinusoidal encodings: matrix,
+%          clock hands, offset similarity),
+%          figures/src/ch07_rope.py (RoPE in one 2-D pair),
+%          figures/src/ch07_mask.py (causal mask step by step),
+%          figures/src/ch07_layernorm.py (pre-LN vs post-LN, measured on a
+%          NumPy Transformer at initialisation),
+%          figures/src/ch07_cost.py (GPT-2 parameter split; FLOPs and
+%          attention memory against context length).
+%          Five TikZ diagrams inline (anatomy, parallel training, residual
+%          stream, LN placement, FFN as key-value memory).
+% ============================================================
+\epigraph{What I cannot create, I do not understand.}{Richard Feynman, written on his blackboard at Caltech, 1988}
+\chapter{Inside the Transformer}\label{ch:07}
+
+\begin{bridge}
+Chapter~\ref{ch:06} built self-attention from first principles and stacked it,
+with a feed-forward network, residual connections and layer normalisation, into
+the Transformer block. This chapter takes the block apart and asks of every piece
+\emph{why is it there, and why is it shaped like that?} We'll give attention a
+sense of word order, stop it from reading the future, follow the residual stream
+that carries everything from bottom to top, see why the position of one
+normalisation layer decides whether a deep model trains, read the feed-forward
+layer as a memory, and finish by counting what the whole machine costs.
+\end{bridge}
+
+Here is a strange fact about self-attention. Take the sentence \emph{dog bites
+man}, feed it through an attention layer, and look at the vector that comes out
+for \emph{dog}. Now feed in \emph{man bites dog}. The vector for \emph{dog} is
+\emph{exactly} the same, to the last decimal place. So are the vectors for
+\emph{bites} and \emph{man}; they've just swapped rows
+(Figure~\ref{fig:ch07-permute}a). As far as attention is concerned, the two
+sentences are the same bag of three words. Who bit whom is invisible.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_permute.pdf}
+\caption{Self-attention cannot see word order. One attention head with random
+weights reads two sentences; each output vector is drawn as a strip of eight
+coloured cells. (a) The output for each word is identical in both sentences; only
+its row has moved. (b) After adding a position vector to each input (Section~\ref{sec:ch07-position}),
+the two \emph{dog}s, biter and bitten, finally come out different. (Random
+weights and embeddings; the effect does not depend on them.)}
+\label{fig:ch07-permute}
+\end{widefigure}
+
+That sounds like a fatal flaw in the architecture behind ChatGPT, and it would be
+if nobody had noticed. The fix (panel b) is a small piece of machinery that adds a
+``you are here'' signal to every token. It is one of half a dozen such pieces that
+the diagram of a Transformer block tends to hide: small, easy to skip, and each
+one essential. Figure~\ref{fig:ch07-anatomy} lays them all out for the kind of
+model this chapter uses as its running example, a \emph{decoder-only} language
+model like GPT, which reads a sequence of tokens and predicts the next one. The
+encoder--decoder of Chapter~\ref{ch:06} is built from exactly the same parts, and
+Chapter~\ref{ch:08} compares the families.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=0.97cm, y=1cm,
+  blk/.style={draw=accent, fill=accent!8, rounded corners=2.5pt, font=\footnotesize\sffamily,
+    minimum height=8mm, inner sep=3pt, align=center},
+  ln/.style={draw=lmgreen!80!black, fill=lmgreen!12, rounded corners=2pt,
+    font=\scriptsize\sffamily, minimum height=5.5mm, minimum width=6.5mm, inner sep=1.5pt},
+  io/.style={draw=black!25, fill=white, rounded corners=2pt, font=\footnotesize\sffamily,
+    minimum height=8mm, inner sep=3pt, align=center},
+  plus/.style={circle, draw=accent!80!black, fill=white, inner sep=0pt, minimum size=4mm,
+    font=\scriptsize},
+  tag/.style={font=\scriptsize\sffamily\bfseries, text=lmcoral!85!black},
+  road/.style={line width=3pt, accent!30}]
+  \node[io] (tok) at (0,0) {tokens\\$x_1,\dots,x_n$};
+  \node[blk, fill=lmgold!18, draw=lmgold!80!black] (emb) at (2.05,0) {embed\\$+$ position};
+  \draw[lmarrow, black!50] (tok) -- (emb);
+  \draw[road] (emb.east) -- (11.0,0) -- (11.0,0.3);
+  % block
+  \node[ln] (ln1) at (4.0,1.35) {LN};
+  \node[blk] (att) at (5.45,1.35) {masked\\multi-head\\attention};
+  \node[plus] (p1) at (6.75,0) {$+$};
+  \node[ln] (ln2) at (7.7,1.35) {LN};
+  \node[blk] (ffn) at (8.95,1.35) {feed-\\forward};
+  \node[plus] (p2) at (10.05,0) {$+$};
+  \draw[lmarrow] (3.45,0) |- (ln1.west);
+  \draw[lmarrow] (ln1) -- (att);
+  \draw[lmarrow] (att.east) -| (p1.north);
+  \draw[lmarrow] (7.15,0) |- (ln2.west);
+  \draw[lmarrow] (ln2) -- (ffn);
+  \draw[lmarrow] (ffn.east) -| (p2.north);
+  \node[draw=accent!50, dashed, rounded corners=4pt, fit=(ln1)(att)(ffn)(p1)(p2)(ln2),
+    inner xsep=6pt, inner ysep=4pt] (box) {};
+  \node[font=\footnotesize\bfseries, text=accent, anchor=north east, inner sep=2pt]
+    at (box.south east) {$\times L$ blocks};
+  % top
+  \node[ln] (lnf) at (11.0,1.35) {LN};
+  \draw[lmarrow] (11.0,0.25) -- (lnf.south);
+  \node[blk, fill=lmblue!10, draw=lmblue] (une) at (12.45,1.35) {unembed\\$+$ softmax};
+  \draw[lmarrow] (lnf) -- (une);
+  \node[io] (out) at (14.85,1.35) {$p(x_{t+1}\given x_{\le t})$\\for every $t$};
+  \draw[lmarrow] (une) -- (out);
+  % section tags
+  \node[tag] at (2.05,-0.75) {\S\ref{sec:ch07-position}};
+  \node[tag] at (5.45,2.5) {\S\ref{sec:ch07-mask}};
+  \node[tag] at (4.0,2.5) {\S\ref{sec:ch07-layernorm}};
+  \node[tag] at (7.7,2.5) {\S\ref{sec:ch07-layernorm}};
+  \node[tag] at (11.0,2.5) {\S\ref{sec:ch07-layernorm}};
+  \node[tag] at (8.95,2.5) {\S\ref{sec:ch07-ffn}};
+  \node[tag, anchor=north] at (5.6,-0.35) {\S\ref{sec:ch07-stream}\ the residual stream};
+  \node[tag, anchor=north] at (13.6,-0.35) {\S\ref{sec:ch07-cost}\ what it all costs};
+\end{tikzpicture}
+\caption{The anatomy of a decoder-only Transformer. The red tags give the section
+of this chapter that opens each part. Each token's vector travels left to right
+along the thick road, the \emph{residual stream}. Every sublayer reads a normalised copy of
+the stream and adds its result back in. Only the attention sublayer lets
+positions exchange information. This is the \emph{pre-LN} arrangement used by
+most modern models; Section~\ref{sec:ch07-layernorm} explains why it replaced the
+original.}
+\label{fig:ch07-anatomy}
+\end{widefigure}
+
+Before we start, let's fix the notation, which is Chapter~\ref{ch:06}'s, since
+everything that follows is built on it. A sequence of $n$ tokens enters as an $n\times d$ matrix $\mat{X}$ whose
+row $t$ is $\vect{x}_t\T$, the $d$-dimensional vector of token $t$. One
+attention head forms queries, keys and values,
+\begin{equation}\label{eq:ch07-qkv}
+  \mat{Q} = \mat{X}\mat{W}^Q,\qquad \mat{K} = \mat{X}\mat{W}^K,\qquad
+  \mat{V} = \mat{X}\mat{W}^V,
+\end{equation}
+with learned $\mat{W}^Q,\mat{W}^K,\mat{W}^V\in\R^{d\times d_k}$ (we take
+$d_v = d_k$ throughout), so that row $t$ of $\mat{Q}$ is $\vect{q}_t\T$ with $\vect{q}_t = (\mat{W}^Q)\T\vect{x}_t$,
+and likewise for $\vect{k}_t$ and $\vect{v}_t$. The head's output is
+\begin{equation}\label{eq:ch07-attn}
+  \operatorname{Attn}(\mat{X}) = \softmax\!\Big(\frac{\mat{Q}\mat{K}\T}{\sqrt{d_k}}\Big)\mat{V}
+  \in\R^{n\times d_k},
+\end{equation}
+where the softmax acts on each row separately: row $t$ holds the weights that
+query $t$ gives to every key $s$. Multi-head attention runs $h$ heads with
+$d_k = d/h$, concatenates their outputs into an $n\times d$ matrix and multiplies
+by $\mat{W}^O\in\R^{d\times d}$. The feed-forward network (FFN) acts on each row
+separately, $\mathrm{FFN}(\vect{x}) = \mat{W}_2\T\,\sigma(\mat{W}_1\T\vect{x} + \vect{b}_1)
++ \vect{b}_2$ with $\mat{W}_1\in\R^{d\times d_{\text{ff}}}$ and
+$\mat{W}_2\in\R^{d_{\text{ff}}\times d}$.\sidenote{Here $n$ is the sequence
+length, $d$ the model width, $h$ the number of heads and $L$ the number of blocks.
+The superscript $(\ell)$ means block $\ell$, as in Chapter~\ref{ch:03}.} The
+vocabulary $\mathcal{V}$ and the embedding table
+$\mat{E}\in\R^{\abs{\mathcal{V}}\times d}$ are as in Chapter~\ref{ch:01}.
+
+% ------------------------------------------------------------
+\section{Where am I? Giving attention a sense of order}\label{sec:ch07-position}
+
+Word order carries meaning. \emph{Dog bites man} is not news; \emph{man bites
+dog} is. A recurrent network gets order for free, because it reads one token
+after another and its state at step $t$ has literally been built in that order.
+Self-attention reads all the tokens at once, and Chapter~\ref{ch:06} showed
+that one head cannot tell one order from another. Since everything in this
+section rests on that fact, let's redo the argument in a form that covers the
+whole stack of blocks.
+
+\subsection{Attention is blind to order}
+
+Shuffling the tokens means multiplying $\mat{X}$ on the left by a
+\emph{permutation matrix} $\mat{P}$, an $n\times n$ matrix with a single $1$ in
+each row and each column and zeros elsewhere. Row $t$ of $\mat{P}\mat{X}$ is some
+other row of $\mat{X}$. Two facts about $\mat{P}$ do all the work: undoing a
+shuffle is the reverse shuffle, so $\mat{P}\T\mat{P} = \mat{I}$; and a
+row-wise softmax doesn't care if we shuffle the rows and columns of its input
+before or after, so $\softmax(\mat{P}\mat{S}\mat{P}\T) = \mat{P}\softmax(\mat{S})\mat{P}\T$.
+(Shuffling the rows just reorders which row is which; shuffling the columns
+reorders the entries inside each row, and the softmax of a row doesn't depend on
+the order of its entries.)
+
+Now feed the shuffled sequence into a head. The queries, keys and values become
+$\mat{P}\mat{Q}$, $\mat{P}\mat{K}$, $\mat{P}\mat{V}$, because
+$(\mat{P}\mat{X})\mat{W}^Q = \mat{P}(\mat{X}\mat{W}^Q)$. So
+\begin{align}
+  \operatorname{Attn}(\mat{P}\mat{X})
+  &= \softmax\!\Big(\frac{\mat{P}\mat{Q}\mat{K}\T\mat{P}\T}{\sqrt{d_k}}\Big)\mat{P}\mat{V}
+   && \text{as } (\mat{P}\mat{K})\T = \mat{K}\T\mat{P}\T\notag\\
+  &= \mat{P}\,\softmax\!\Big(\frac{\mat{Q}\mat{K}\T}{\sqrt{d_k}}\Big)\mat{P}\T\mat{P}\mat{V}
+   && \text{shuffle commutes}\notag\\
+  &= \mat{P}\,\operatorname{Attn}(\mat{X}) && \text{as } \mat{P}\T\mat{P}=\mat{I}.
+  \label{eq:ch07-equivariant}
+\end{align}
+Shuffle the input and you get the same outputs, shuffled the same way. A function
+with this property is called \emph{permutation equivariant}. Every other part of
+the block, the FFN, layer normalisation and the residual additions, acts on each
+row on its own, so it is permutation equivariant too, and so is a whole stack of
+blocks. That is the proof behind Figure~\ref{fig:ch07-permute}(a).
+
+\begin{keyidea}
+Without extra help, a Transformer treats its input as a \emph{set}: shuffling the
+tokens shuffles the outputs and changes nothing else. Any sense of order must be
+injected, and the standard way is to give each position its own vector.
+\end{keyidea}
+
+\subsection{Learned position vectors}
+
+The most direct fix is to give every position $t$ its own vector
+$\vect{p}_t\in\R^d$ and add it to the token's embedding before the first block:
+\begin{equation}\label{eq:ch07-addpos}
+  \vect{x}^{(0)}_t = \mat{E}\T\vect{e}_{x_t} + \vect{p}_t,
+\end{equation}
+where $\vect{e}_{x_t}$ is the one-hot vector of token $x_t$, so that
+$\mat{E}\T\vect{e}_{x_t}$ is simply row $x_t$ of the embedding table. Now
+\emph{dog} at position 1 and \emph{dog} at position 3 enter the network as
+different vectors, and the symmetry is broken (Figure~\ref{fig:ch07-permute}b).
+
+The simplest choice of $\vect{p}_t$ is to learn it: keep a table
+$\mat{P}_{\mathrm{pos}}\in\R^{n_{\max}\times d}$, one row per position, and train
+it by backpropagation along with everything else. BERT and GPT-2 did exactly this,
+with $n_{\max}=512$ and $1024$ respectively. It works well, and it has one obvious
+limitation: position $n_{\max}+1$ has no row. The model simply cannot read a
+sequence longer than the table.
+
+\begin{whybox}{Why not just feed in the position number $t$ itself, as one extra input?}
+It's the first thing everyone thinks of, and it fails in three ways. First,
+\emph{scale}: embedding entries are numbers of order 1, while $t$ runs into the
+thousands, so an extra input equal to $t$ would swamp everything else, and its
+effect on the first layer would grow without bound along the sequence. Second,
+\emph{novelty}: a network trained on sequences of length 500 has never seen the
+input $t = 700$, and networks behave unpredictably on inputs far outside their
+training range. Third, normalising doesn't rescue it: if we feed $t/n$ instead,
+the values stay in $[0,1]$, but the same gap between two words (say, adjacent
+words) now means $0.1$ in a sentence of 10 and $0.001$ in a document of 1000.
+What we want is a code that is bounded, defined for every $t$, and in which the
+relationship between positions $t$ and $t+k$ looks the same wherever $t$ is.
+That wish list leads straight to sines and cosines.
+\end{whybox}
+
+\subsection{Sinusoidal positions: a clock with many hands}
+
+The original Transformer paper used a fixed, hand-designed code. Split the $d$
+coordinates of $\vect{p}_t$ into $d/2$ pairs. Pair $i$ (for $i = 0,1,\dots,d/2-1$)
+holds a sine and a cosine of the same angle, which turns at its own speed
+$\omega_i$:
+\begin{equation}\label{eq:ch07-sinusoid}
+  p_{t,2i} = \sin(\omega_i t),\qquad p_{t,2i+1} = \cos(\omega_i t),\qquad
+  \omega_i = 10000^{-2i/d}.
+\end{equation}
+Pair $0$ turns at one radian per position; each later pair is slower by a constant
+factor, and the last pair is slower than the first by a factor of nearly $10000$.
+The wavelengths $2\pi/\omega_i$ therefore run in a geometric progression from
+$2\pi\approx 6.3$ positions up to almost $2\pi\times10000\approx 63{,}000$ positions.
+
+\begin{example}{A sinusoidal position by hand}{ch07-sinusoid}
+Take a tiny model with $d=4$, so two pairs with speeds $\omega_0 = 10000^{0} = 1$
+and $\omega_1 = 10000^{-2/4} = 1/100$. For position $t=1$,
+\begin{align*}
+  \vect{p}_1 &= \big(\sin 1,\ \cos 1,\ \sin 0.01,\ \cos 0.01\big)\\
+  &= (0.841,\ 0.540,\ 0.010,\ 1.000).
+\end{align*}
+For $t=3$ the angles are $3$ and $0.03$:
+\begin{align*}
+  \vect{p}_3 &= \big(\sin 3,\ \cos 3,\ \sin 0.03,\ \cos 0.03\big)\\
+  &= (0.141,\ -0.990,\ 0.030,\ 1.000).
+\end{align*}
+The fast pair has swung most of the way round its circle; the slow pair has
+hardly moved. Every coordinate lies in $[-1,1]$ however large $t$ gets, which
+deals with the first objection in the box above.
+\end{example}
+
+In two positions the fast pair moved by two radians and the slow pair by two
+hundredths of a radian. That contrast, repeated across all $d/2$ pairs, is the
+whole design, and a picture makes it memorable.
+
+\begin{intuition}
+Think of each pair $(\sin\omega_i t, \cos\omega_i t)$ as the tip of a clock hand
+of length 1. Pair 0 is a frantic second hand that goes once round every six or so
+positions. Higher pairs are minute hands and hour hands, creeping round ever more
+slowly. Reading all the hands at once tells you the time exactly: the fast hands
+give fine detail (``three positions past something''), the slow hands give the
+coarse picture (``early in a long document''). A binary counter works the same
+way, with its fast-flipping low bits and slow-flipping high bits, but the clock
+hands move smoothly, which suits a network that works with continuous numbers.
+\end{intuition}
+
+Figure~\ref{fig:ch07-sinusoid} shows the code for $d=128$. In panel (a), each row
+is one position's vector; the fast pairs on the left of each half make fine
+stripes, while the slow pairs on the right barely change over a hundred positions.
+Panel (b) shows three of the hands ticking through the first ten positions.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_sinusoid.pdf}
+\caption{Sinusoidal position vectors, equation~\eqref{eq:ch07-sinusoid}, for
+$d=128$. (a) Each row is one $\mathbf{p}_t$, with its 64 sines drawn on the left and
+its 64 cosines on the right. Notice that the fast pairs (small $i$) change
+from row to row while the slow pairs hardly move: every row is different, but
+nearby rows are similar. (b) Three pairs drawn as clock hands, $(\sin\omega_i t,
+\cos\omega_i t)$, for $t = 0,\dots,9$ (fainter means earlier). Each hand turns by
+the same angle $\omega_i$ at every step.}
+\label{fig:ch07-sinusoid}
+\end{widefigure}
+
+\subsection{Why sines? Shifting is rotating}
+
+The real reason for this design is a property of sines and cosines you have met
+before: the angle-addition formulas. Let's see what moving $k$ positions further
+along does to pair $i$. Writing $a = \omega_i t$ and $b = \omega_i k$,
+\begin{align*}
+  \sin(a + b) &= \sin a\cos b + \cos a \sin b,\\
+  \cos(a + b) &= \cos a\cos b - \sin a \sin b.
+\end{align*}
+In matrix form this says
+\begin{equation}\label{eq:ch07-shift}
+  \begin{pmatrix} \sin\omega_i(t+k)\\ \cos\omega_i(t+k)\end{pmatrix}
+  = \underbrace{\begin{pmatrix} \cos\omega_i k & \sin\omega_i k\\
+     -\sin\omega_i k & \cos\omega_i k\end{pmatrix}}_{\text{depends only on } k}
+  \begin{pmatrix} \sin\omega_i t\\ \cos\omega_i t\end{pmatrix}.
+\end{equation}
+The matrix is a rotation by the angle $\omega_i k$. (Check its columns: each has
+length $\cos^2 + \sin^2 = 1$ and they are perpendicular.) So moving $k$ positions
+along turns every clock hand by its own fixed angle, and that angle doesn't depend
+on where you started. Stacking the $d/2$ rotations into a block-diagonal matrix
+$\mat{M}_k$ gives $\vect{p}_{t+k} = \mat{M}_k\vect{p}_t$ for every $t$. This is what
+Vaswani and colleagues had in mind when they wrote that they ``hypothesized it
+would allow the model to easily learn to attend by relative positions, since for
+any fixed offset $k$, $PE_{pos+k}$ can be represented as a linear function of
+$PE_{pos}$.'' A fixed linear map is exactly what a weight matrix can learn.
+
+\begin{history}{Choosing a clock (2017)}
+Ashish Vaswani and his seven co-authors at Google, in \emph{Attention Is All You
+Need} (2017), tried both options. ``We also experimented with using learned
+positional embeddings instead,'' they wrote, ``and found that the two versions
+produced nearly identical results.'' They kept the sinusoids for a reason that
+looked ahead: ``it may allow the model to extrapolate to sequence lengths longer
+than the ones encountered during training.'' The constant $10000$ has no deep
+meaning; it just makes the slowest wavelength far longer than any sequence they
+expected to see. Within two years, BERT and GPT-2 had both gone back to learned
+tables, and the hope of extrapolation turned out to be only partly fulfilled:
+models still tend to degrade on sequences much longer than those they were
+trained on. That problem drove much of the later work on positions.
+\end{history}
+
+A second consequence is even more useful. The dot product of two position vectors
+measures how similar they look, and
+\begin{align}
+  \vect{p}_t\cdot\vect{p}_{t+k}
+  &= \sum_{i=0}^{d/2-1}\big[\sin(\omega_i t)\sin(\omega_i (t+k))
+     + \cos(\omega_i t)\cos(\omega_i (t+k))\big]\notag\\
+  &= \sum_{i=0}^{d/2-1}\cos\big(\omega_i (t+k) - \omega_i t\big)
+   = \sum_{i=0}^{d/2-1}\cos(\omega_i k),\label{eq:ch07-pedot}
+\end{align}
+using $\cos(A - B) = \cos A\cos B + \sin A\sin B$ with $A = \omega_i(t+k)$ and
+$B = \omega_i t$. The answer depends only on the offset $k$, not on $t$. It equals
+$d/2$ at $k=0$ (every cosine is 1), it is the same for $k$ and $-k$ (cosine is
+even), and it tends to fall as $\abs{k}$ grows, because the fast hands soon point
+in unrelated directions. Figure~\ref{fig:ch07-offset} shows both facts: the matrix
+of all dot products is constant along every diagonal, and the curves for three
+different starting points lie exactly on top of one another.
+
+\subsection{Rotary position embeddings}
+
+There is a catch in the argument above. Equation~\eqref{eq:ch07-pedot} is about
+position vectors on their own, but attention never sees them on their own. It sees
+the score $\vect{q}_t\cdot\vect{k}_s$, computed from $\vect{x}_t = \vect{w}_t +
+\vect{p}_t$, where $\vect{w}_t$ is the word part. Expanding,
+\begin{equation}\label{eq:ch07-fourterms}
+  \vect{q}_t\cdot\vect{k}_s
+  = (\vect{w}_t + \vect{p}_t)\T\mat{W}^Q(\mat{W}^K)\T(\vect{w}_s + \vect{p}_s),
+\end{equation}
+which is four terms: word with word, word with position, position with word, and
+position with position. Only the first is free of absolute positions. The
+last, $\vect{p}_t\T\mat{W}^Q(\mat{W}^K)\T\vect{p}_s$, would depend on the offset
+$s-t$ alone if the learned matrix $\mat{W}^Q(\mat{W}^K)\T$ commuted with the
+rotations $\mat{M}_k$, but nothing forces it to. The relative structure we admired is there to be
+learned, but it is tangled up with everything else.
+
+\begin{whybox}{Why add the position vector to the word vector? Wouldn't concatenating them keep the two kinds of information cleanly apart?}
+Concatenation is cleaner on paper but costs width: a $d$-dimensional word vector
+and a $d_p$-dimensional position vector make a $(d+d_p)$-dimensional input, and
+every weight matrix that reads it gets bigger. More to the point, concatenation is
+less different from addition than it looks. The first thing that happens to
+$\vect{x}^{(0)}_t$ is a linear map, say $\mat{W}$. Applied to a concatenation it
+splits into two pieces,
+\[
+  \mat{W}\begin{pmatrix}\vect{e}\\ \vect{p}\end{pmatrix}
+  = \mat{W}_{\mathrm{word}}\,\vect{e} + \mat{W}_{\mathrm{pos}}\,\vect{p},
+\]
+where $\mat{W}_{\mathrm{word}}$ and $\mat{W}_{\mathrm{pos}}$ are the left and right
+blocks of columns of $\mat{W}$. So ``concatenate, then project'' is ``project each,
+then add''. Adding first is the special case where both get the same projection.
+And in high dimensions little is lost: the cosine of the angle between two random
+directions in $\R^{d}$ has a spread of only about $1/\sqrt{d}$, roughly $0.04$
+for $d=512$, so random directions are nearly perpendicular, and the network can learn to keep word information and position information in
+largely separate directions of the same vector, and to read each out with a
+suitable projection.
+\end{whybox}
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_offset.pdf}
+\caption{How similar are two sinusoidal positions? (a) The dot product
+$\mathbf{p}_t\cdot\mathbf{p}_s$ for all pairs of the first 64 positions ($d=64$).
+Every diagonal is constant: the similarity depends only on $s-t$. (b) The same
+quantity as a function of the offset $k$, starting from three very different
+positions. The curves coincide, as equation~\eqref{eq:ch07-pedot} predicts, and
+they peak at $k=0$ and fall away, with ripples, on both sides.}
+\label{fig:ch07-offset}
+\end{widefigure}
+
+Rotary position embedding, or RoPE (Su and colleagues, 2021), builds the relative
+structure directly into the score. Instead of \emph{adding} a position vector to
+the input, it \emph{rotates} the query and key vectors themselves, by an angle
+proportional to their position. Write $\mat{R}(\phi)$ for the $2\times2$ rotation
+by angle $\phi$ (counter-clockwise),
+\[
+  \mat{R}(\phi) = \begin{pmatrix}\cos\phi & -\sin\phi\\ \sin\phi & \cos\phi\end{pmatrix}.
+\]
+
+\begin{definition}{Rotary position embedding (RoPE)}{ch07-rope}
+Split a query or key vector in $\R^{d_k}$ into $d_k/2$ consecutive pairs and give
+pair $i$ the speed $\theta_i = 10000^{-2i/d_k}$. For a token at position $m$, let
+$\mat{R}_m\in\R^{d_k\times d_k}$ be the block-diagonal matrix whose $i$-th
+$2\times2$ block is $\mat{R}(m\theta_i)$. RoPE replaces the query $\vect{q}_m$ and
+key $\vect{k}_m$ of that token by
+\begin{equation}\label{eq:ch07-rope}
+  \tilde{\vect{q}}_m = \mat{R}_m\vect{q}_m,\qquad \tilde{\vect{k}}_m = \mat{R}_m\vect{k}_m,
+\end{equation}
+in every attention layer, before the scores are computed. Values are not
+rotated, and nothing is added to the token embeddings.
+\end{definition}
+
+Here is why this works. Rotations have two simple properties: undoing a rotation
+by $\phi$ is rotating by $-\phi$, so $\mat{R}(\phi)\T = \mat{R}(-\phi)$; and two
+rotations in a row add their angles, $\mat{R}(\alpha)\mat{R}(\beta) =
+\mat{R}(\alpha+\beta)$. Both carry over block by block to $\mat{R}_m$. The score
+between a query at position $m$ and a key at position $n$ is then
+\begin{equation}\label{eq:ch07-roperel}
+  \tilde{\vect{q}}_m\cdot\tilde{\vect{k}}_n
+  = (\mat{R}_m\vect{q}_m)\T(\mat{R}_n\vect{k}_n)
+  = \vect{q}_m\T\mat{R}_m\T\mat{R}_n\,\vect{k}_n
+  = \vect{q}_m\T\mat{R}_{n-m}\,\vect{k}_n .
+\end{equation}
+The absolute positions $m$ and $n$ have vanished; only the offset $n-m$ is left,
+sandwiched between the two content vectors. Shift the whole sentence ten places to
+the right and every score stays exactly the same. Rotations also preserve length,
+so RoPE never changes the size of a query or key, only its direction.
+
+\begin{example}{RoPE by hand}{ch07-rope}
+Use a single pair ($d_k=2$) with $\theta = \pi/6$, that is $30^\circ$ per position,
+and take $\vect{q} = (1,1)\T$ and $\vect{k} = (1,0)\T$. Put the query at $m=1$ and the key
+at $n=2$. The query turns by $30^\circ$ and the key by $60^\circ$:
+\begin{align*}
+  \tilde{\vect{q}} &= \mat{R}(30^\circ)\vect{q}
+   = (0.866 - 0.5,\ 0.5 + 0.866)\T = (0.366,\ 1.366)\T,\\
+  \tilde{\vect{k}} &= \mat{R}(60^\circ)\vect{k} = (0.5,\ 0.866)\T,
+\end{align*}
+so the score is $0.366\times0.5 + 1.366\times0.866 = 0.183 + 1.183 = 1.366$.
+Now move both three places on, to $m=4$ and $n=5$. The rotations are now
+$120^\circ$ and $150^\circ$: $\tilde{\vect{q}} = (-1.366,\ 0.366)\T$ and
+$\tilde{\vect{k}} = (-0.866,\ 0.5)\T$, and the score is
+$1.183 + 0.183 = 1.366$ again. Equation~\eqref{eq:ch07-roperel} predicts it
+directly: $\vect{q}\T\mat{R}(30^\circ)\vect{k} = (1,1)\cdot(0.866, 0.5) = 1.366$.
+Figure~\ref{fig:ch07-rope} draws both cases.
+\end{example}
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_rope.pdf}
+\caption{RoPE in one pair of coordinates, with the numbers of
+Example~\ref{ex:ch07-rope}. Dashed arrows are the original $\mathbf{q}$ and
+$\mathbf{k}$; solid arrows are the rotated versions, and the thin arcs show how far
+each was turned. (a) Query at position 1, key at position 2. (b) The same two
+vectors three positions later. Both have swung a long way round, but the angle
+between them is still $15^\circ$, so their dot product, the attention score, is
+unchanged.}
+\label{fig:ch07-rope}
+\end{widefigure}
+
+Notice the family resemblance with the sinusoids. The speeds $\theta_i$ are the
+same geometric progression, and if you set every pair of $\vect{q}$ and $\vect{k}$
+to $(1,1)$, the score becomes $\sum_i 2\cos\big((n-m)\theta_i\big)$, twice the curve
+in Figure~\ref{fig:ch07-offset}(b). Su and colleagues pointed to this gentle
+decay with distance as a useful default: other things being equal, nearby tokens
+score a little higher. RoPE is now the most common choice in open language
+models, LLaMA among them.\sidenote{A simpler relative scheme, ALiBi (Press,
+Smith and Lewis, 2021), adds to each score a penalty proportional to the distance
+$\abs{n-m}$, with a different slope for each head.} How far RoPE can be
+stretched beyond its training length, and the tricks for stretching it, belong to
+\seevol{8}{Chapter 7}.
+
+% ------------------------------------------------------------
+\section{No peeking: the causal mask}\label{sec:ch07-mask}
+
+A language model's job is to estimate $p(x_{t+1}\given x_1,\dots,x_t)$, the
+probability of the next token given the ones so far (the chain rule of
+equation~\eqref{eq:ch02-chain}). Self-attention, as defined in
+equation~\eqref{eq:ch07-attn}, lets every position look at every other position,
+including the later ones. Train it to predict the next token and it will find the
+easiest possible solution: look one position ahead and copy. The training loss
+falls to nearly zero, and the model learns nothing it can use when it has to
+generate text and there is no future to copy from. Chapter~\ref{ch:04} met the
+same trap with bidirectional RNNs.
+
+The fix is to block every query from seeing keys to its right. We can't just
+delete those entries from the score matrix, because the softmax needs a full row.
+Instead we add a \emph{mask} before the softmax.
+
+\begin{definition}{Causal self-attention}{ch07-causal}
+Let $\mat{M}\in\R^{n\times n}$ be the \emph{causal mask}
+\begin{equation}\label{eq:ch07-mask}
+  M_{ts} = \begin{cases} 0 & \text{if } s \le t,\\ -\infty & \text{if } s > t.\end{cases}
+\end{equation}
+Causal self-attention computes
+\begin{equation}\label{eq:ch07-causal}
+  \operatorname{CausalAttn}(\mat{X}) =
+  \softmax\!\Big(\frac{\mat{Q}\mat{K}\T}{\sqrt{d_k}} + \mat{M}\Big)\mat{V},
+\end{equation}
+with the softmax taken along each row and $e^{-\infty}$ read as $0$.
+\end{definition}
+
+Adding $-\infty$ to a score sends its exponential to zero, so query $t$ gives
+exactly zero weight to every later key and shares all of its weight among keys
+$1,\dots,t$. Figure~\ref{fig:ch07-mask} shows the three steps on a real sentence:
+the raw scores fill the whole square, the mask blanks out the triangle above the
+diagonal, and after the softmax each row is a probability distribution over the
+present and the past. The first token can only attend to itself, so its row is a
+single $1$.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_mask.pdf}
+\caption{The causal mask in three steps, for one head reading \emph{the cat sat
+on the mat} (random weights). (a) Raw scores: every query (row) has a score for
+every key (column), including later ones. (b) Adding $\mathbf{M}$ sets everything
+above the diagonal to $-\infty$. (c) The row-wise softmax turns each row into
+weights on the current and earlier tokens only; blank cells are exact zeros.
+Notice that the scores below the diagonal in (a) and (b) are identical: the mask
+changes nothing that a query is allowed to see.}
+\label{fig:ch07-mask}
+\end{widefigure}
+
+\begin{example}{A masked softmax by hand}{ch07-mask}
+Three tokens, with scaled scores
+\[
+  \frac{\mat{Q}\mat{K}\T}{\sqrt{d_k}} = \begin{pmatrix} 1 & 2 & 0\\ 0.5 & 1.5 & 3\\ 2 & 0 & 1\end{pmatrix}.
+\]
+\emph{Row 1} keeps only its first entry, so its weights are $(1, 0, 0)$; the score
+of $2$ that query 1 gave to key 2 is thrown away. \emph{Row 2} keeps $(0.5, 1.5)$.
+Exponentiating gives $e^{0.5} = 1.649$ and $e^{1.5} = 4.482$, with sum $6.130$, so
+its weights are $(0.269, 0.731, 0)$. The large score of 3 for the future key
+played no part. \emph{Row 3} keeps everything: $e^2 = 7.389$, $e^0 = 1$,
+$e^1 = 2.718$, sum $11.107$, weights $(0.665, 0.090, 0.245)$. Check: every row
+sums to 1, and the weight matrix is lower triangular.
+\end{example}
+
+Look at what happened to row 2's largest score, the 3 it gave to the future key:
+it had no effect at all, as if it had never been computed. That is exactly the
+behaviour we want, and it is worth seeing why the mask has to be applied
+\emph{before} the softmax to get it.
+
+\begin{whybox}{Why add $-\infty$ before the softmax? Why not compute the ordinary softmax and then set the future weights to zero?}
+Because the survivors would no longer sum to 1. In row 2 of the example the
+unmasked softmax of $(0.5, 1.5, 3)$ is $(0.063, 0.171, 0.766)$; zeroing the last
+entry leaves $(0.063, 0.171)$, which sums to $0.234$. The output would be a
+shrunken average of the allowed values, shrunk by an amount that depends on how
+much the query \emph{would} have liked the future, which is exactly the
+information we were trying to hide. You could repair this by dividing by the
+survivors' sum, and you'd get $(0.269, 0.731)$, the same as the example. In fact
+the two recipes always agree:
+\[
+  \frac{e^{a_s}}{\sum_{s'\le t} e^{a_{s'}}}
+  = \frac{e^{a_s}\big/\sum_{s'} e^{a_{s'}}}{\sum_{s'\le t} e^{a_{s'}}\big/\sum_{s'} e^{a_{s'}}}.
+\]
+Adding $-\infty$ is simply the cheapest way to get this answer: one addition, one
+standard softmax, no special cases.
+\end{whybox}
+
+In code, the mask is a couple of lines. The listing below builds it with
+\texttt{np.triu}, runs causal attention, and then checks the property we care
+about: changing the last two tokens leaves the outputs at the first four positions
+untouched.
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+n, d = 6, 8
+X = rng.normal(size=(n, d))          # row t = token t
+Wq, Wk, Wv = (rng.normal(size=(d, d)) / np.sqrt(d)
+              for _ in range(3))
+
+def causal_attention(X):
+    Q, K, V = X @ Wq, X @ Wk, X @ Wv
+    S = Q @ K.T / np.sqrt(d)         # (n, n) scores
+    M = np.triu(np.full((n, n), -np.inf), k=1)
+    S = S + M                        # -inf above diagonal
+    A = np.exp(S - S.max(axis=1, keepdims=True))
+    A /= A.sum(axis=1, keepdims=True)  # rows sum to 1
+    return A @ V, A
+
+Y, A = causal_attention(X)
+print(np.round(A, 2))                # lower triangular
+X2 = X.copy()
+X2[4:] = rng.normal(size=(2, d))     # new last 2 tokens
+Y2, _ = causal_attention(X2)
+print(np.abs(Y2 - Y)[:4].max())      # rows 0-3: same
+print(np.abs(Y2 - Y)[4:].max())      # rows 4-5: differ
+\end{lstlisting}
+The first maximum prints as exactly \texttt{0.0}; the second is about $1.15$.
+
+\begin{pitfall}
+A row in which \emph{every} score is $-\infty$ has no allowed key, and its softmax
+is $0/0$, which is \texttt{NaN}. One \texttt{NaN} spreads through every later
+layer and the whole loss becomes \texttt{NaN}. It's tempting to think this can't
+happen, but two common mistakes cause it. One is an off-by-one in the mask,
+\texttt{k=0} instead of \texttt{k=1} in \texttt{np.triu}, which also hides the
+diagonal and leaves row 1 empty. The other is combining the causal mask with a
+\emph{padding} mask (Chapter~\ref{ch:05}) so that a padding position's query has
+nothing left to see. The fixes: mask strictly above the diagonal and never let a
+query mask out itself. As a safety net, many libraries \emph{replace} masked scores
+with a large finite negative number such as $-10^9$ instead of $-\infty$, so that an
+empty row gets harmless uniform weights instead of \texttt{NaN}.
+\end{pitfall}
+
+\subsection{The mask is what makes training fast}
+
+Chapter~\ref{ch:03} promised that teacher forcing would let a Transformer process
+every position simultaneously. Here is how. During training we feed in the true
+sequence $x_1,\dots,x_n$, and at every position $t$ the model's output is a
+distribution over the next token, scored against the true $x_{t+1}$. The causal
+mask guarantees that the output at position $t$ depends only on $x_1,\dots,x_t$,
+exactly as if the model had been run on that prefix alone. So \emph{one} forward
+pass over the full sequence produces $n$ honest next-token predictions, one per
+position, and the loss is their sum.
+
+An RNN trained with teacher forcing gets the same $n$ predictions but must compute
+them in order, because $\vect{h}_t$ needs $\vect{h}_{t-1}$. A Transformer computes
+them as a handful of big matrix multiplications, with no step waiting for the step
+before; the only sequential chain is the stack of $L$ blocks, and $L$ doesn't grow
+with $n$. Figure~\ref{fig:ch07-parallel} draws the contrast. Graphics processors
+are built to do enormous numbers of independent multiplications at once, so this
+difference, more than any gain in accuracy, is why Transformers could be trained
+on far more text than RNNs.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  tok/.style={draw=black!25, fill=white, rounded corners=2pt, font=\scriptsize\sffamily,
+    minimum width=8mm, minimum height=4.5mm, inner sep=1pt},
+  st/.style={draw=accent, fill=accent!10, rounded corners=2pt, minimum width=8mm,
+    minimum height=5mm, font=\scriptsize},
+  pr/.style={draw=lmcoral!70, fill=lmcoral!8, rounded corners=2pt, font=\scriptsize\sffamily,
+    minimum width=8mm, minimum height=4.5mm, inner sep=1pt},
+  stp/.style={font=\scriptsize\itshape, text=lmgold!50!black}]
+  \node[font=\small\bfseries, anchor=west] at (-0.6,3.2) {(a) RNN};
+  \foreach \w/\p [count=\i] in {the/cat,cat/sat,sat/on,on/the} {
+    \node[tok] (a\i) at (1.25*\i-0.6,0) {\w};
+    \node[st] (h\i) at (1.25*\i-0.6,1.1) {$\mathbf{h}_{\i}$};
+    \node[pr] (y\i) at (1.25*\i-0.6,2.2) {\p};
+    \draw[lmarrow] (a\i) -- (h\i);
+    \draw[lmarrow] (h\i) -- (y\i);
+    \node[stp] at (1.25*\i-0.6,2.8) {step \i};
+  }
+  \foreach \a/\b in {1/2,2/3,3/4} \draw[lmarrow, very thick] (h\a) -- (h\b);
+  \node[font=\scriptsize, text=black!60, align=center] at (2.5,-0.75)
+    {each state waits for the one before};
+  \begin{scope}[xshift=6.3cm]
+  \node[font=\small\bfseries, anchor=west] at (-0.6,3.2) {(b) masked self-attention};
+  \foreach \w/\p [count=\i] in {the/cat,cat/sat,sat/on,on/the} {
+    \node[tok] (b\i) at (1.25*\i-0.6,0) {\w};
+    \node[st] (z\i) at (1.25*\i-0.6,1.1) {$\mathbf{z}_{\i}$};
+    \node[pr] (u\i) at (1.25*\i-0.6,2.2) {\p};
+    \draw[lmarrow] (z\i) -- (u\i);
+  }
+  \foreach \t in {1,...,4} {
+    \foreach \s in {1,...,\t} {
+      \draw[-{Stealth[length=1.3mm]}, lmblue!70, thin] (b\s.north) -- (z\t.south);
+    }
+  }
+  \node[stp] at (2.5,2.8) {all four in one pass};
+  \node[font=\scriptsize, text=black!60, align=center] at (2.5,-0.75)
+    {position $t$ reads tokens $1,\dots,t$ only};
+  \end{scope}
+\end{tikzpicture}
+\caption{Training with teacher forcing. (a) An RNN produces its four predictions
+in four sequential steps. (b) With a causal mask, every position reads the true
+tokens up to and including itself (blue lines, one per allowed attention weight)
+and all four predictions come out of a single pass. The triangle of lines is the
+lower-triangular weight matrix of Figure~\ref{fig:ch07-mask}(c).}
+\label{fig:ch07-parallel}
+\end{figure}
+
+\begin{inpractice}
+Generation is a different story. When a trained model writes text it still
+produces one token at a time, because token $t+1$ can't be chosen until token $t$
+exists. But the mask brings a gift here too: since earlier positions never look at
+later ones, their keys and values don't change when a new token is appended, so
+they can be stored and reused instead of recomputed. That store is the
+\emph{KV cache}, derived in \seevol{8}{Chapter 6}. In a training batch,
+sequences of different lengths are padded to a common length, and the causal mask
+is combined with a padding mask by adding the two.
+\end{inpractice}
+
+Not every Transformer is masked. An encoder that reads a whole sentence to
+classify it, or to be translated, wants every word to see every other word, so it
+leaves the mask out; Chapter~\ref{ch:06}'s encoder--decoder used an unmasked
+encoder, a masked decoder, and cross-attention from the decoder's queries to the
+encoder's keys and values. Which choice suits which job is the story of
+Chapter~\ref{ch:08}.
+
+% ------------------------------------------------------------
+\section{The residual stream}\label{sec:ch07-stream}
+
+Look again at the thick road in Figure~\ref{fig:ch07-anatomy}. Each token's
+vector enters on the left and leaves on the right, and nothing along the way ever
+replaces it. Each sublayer reads a copy, computes something, and \emph{adds} its
+result back. That road is called the \emph{residual stream}, and seeing the
+Transformer as a stream with readers and writers, rather than as a tower of
+layers, makes several otherwise mysterious facts obvious.
+
+\begin{definition}{A pre-LN Transformer block and the residual stream}{ch07-block}
+Let $\mat{X}^{(\ell-1)}\in\R^{n\times d}$ hold the stream entering block $\ell$,
+with row $t$ equal to $\vect{x}^{(\ell-1)}_t$, and let $\mathrm{LN}$ act on each
+row separately. Block $\ell$ computes
+\begin{align}
+  \vect{u}^{(\ell)}_t &= \vect{x}^{(\ell-1)}_t + \vect{a}^{(\ell)}_t,
+   &&\vect{a}^{(\ell)}_t = \text{row } t \text{ of }
+     \operatorname{MHA}^{(\ell)}\big(\mathrm{LN}(\mat{X}^{(\ell-1)})\big),
+     \label{eq:ch07-block-a}\\
+  \vect{x}^{(\ell)}_t &= \vect{u}^{(\ell)}_t + \vect{f}^{(\ell)}_t,
+   &&\vect{f}^{(\ell)}_t = \mathrm{FFN}^{(\ell)}\big(\mathrm{LN}(\vect{u}^{(\ell)}_t)\big),
+     \label{eq:ch07-block-f}
+\end{align}
+where $\operatorname{MHA}^{(\ell)}$ is masked multi-head attention. After the last
+block, the logits for the token following position $t$ are
+\begin{equation}\label{eq:ch07-unembed}
+  \vect{z}_t = \mat{W}_U\T\,\mathrm{LN}\big(\vect{x}^{(L)}_t\big)\in\R^{\abs{\mathcal{V}}},
+  \qquad \mat{W}_U\in\R^{d\times\abs{\mathcal{V}}},
+\end{equation}
+and $p(x_{t+1}\given x_{\le t}) = \softmax(\vect{z}_t)$.
+\end{definition}
+
+Substitute~\eqref{eq:ch07-block-a} into~\eqref{eq:ch07-block-f}, and then do the
+same for every block, starting from $\vect{x}^{(0)}_t$ of
+equation~\eqref{eq:ch07-addpos}. Each block only ever adds, so the final stream is
+a plain sum:
+\begin{equation}\label{eq:ch07-unrolled}
+  \vect{x}^{(L)}_t = \vect{x}^{(0)}_t + \sum_{\ell=1}^{L}\big(\vect{a}^{(\ell)}_t
+  + \vect{f}^{(\ell)}_t\big).
+\end{equation}
+The vector that gets unembedded is the original token-plus-position vector plus
+the contribution of every sublayer, each written into the same $d$-dimensional
+space.\sidenote{Many models \emph{tie} the unembedding to the embedding,
+$\mat{W}_U = \mat{E}\T$, saving $\abs{\mathcal{V}}d$ parameters (Press and Wolf,
+2017). The original Transformer and GPT-2 both did.}
+
+\begin{intuition}
+Picture each token as owning a notebook of $d$ lines, passed up through the
+network. Every sublayer reads the whole notebook, after a quick tidy-up
+(the layer norm), and then writes a few notes \emph{in pencil on top of} what is
+already there; nobody ever erases. Attention sublayers are the only ones allowed
+to peek at other tokens' notebooks, so they are how information moves between
+positions: ``the subject of this verb is three words back''. FFN sublayers look
+only at their own token's notebook and do private processing: ``a token that
+looks like this should probably be followed by that''. At the end, the last page
+is read out as a prediction.
+\end{intuition}
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  stream/.style={line width=3.2pt, accent!30},
+  band/.style={fill=lmblue!9, draw=lmblue!60, rounded corners=3pt},
+  ffn/.style={draw=accent, fill=accent!8, rounded corners=2.5pt, font=\scriptsize\sffamily,
+    minimum width=9mm, minimum height=5.5mm},
+  plus/.style={circle, draw=accent!80!black, fill=white, inner sep=0pt, minimum size=3.6mm,
+    font=\scriptsize},
+  rd/.style={-{Stealth[length=1.3mm]}, black!50},
+  wr/.style={-{Stealth[length=1.5mm]}, accent!80!black, thick},
+  mv/.style={-{Stealth[length=1.6mm]}, lmblue!85!black, thick},
+  tok/.style={draw=black!25, fill=white, rounded corners=2pt, font=\footnotesize\sffamily,
+    minimum width=11mm, minimum height=5mm},
+  lab/.style={font=\scriptsize, align=left, anchor=west}]
+  \begin{scope}[on background layer]
+    \draw[band] (-0.55,1.15) rectangle (7.45,2.05);
+  \end{scope}
+  \foreach \w [count=\i] in {the,cat,sat,on} {
+    \pgfmathsetmacro{\x}{2.3*(\i-1)}
+    \node[tok] (t\i) at (\x,-0.05) {\w};
+    \draw[stream] (\x,0.25) -- (\x,5.6);
+    \node[plus] (pa\i) at (\x,2.4) {$+$};
+    \node[ffn] (f\i) at (\x+0.95,3.45) {FFN};
+    \node[plus] (pf\i) at (\x,4.3) {$+$};
+    \draw[rd] (\x,2.85) -| (f\i.south);
+    \draw[wr] (f\i.north) |- (pf\i.east);
+    \node[font=\scriptsize, text=accent!70!black, anchor=south] at (\x,5.6) {$\mathbf{x}^{(\ell)}_{\i}$};
+  }
+  % information moving between positions inside the attention band
+  \draw[mv] (0,1.45) to[out=10, in=200] (pa3.south west);
+  \draw[mv] (2.3,1.35) to[out=20, in=250] (pa3.south);
+  \draw[wr] (4.6,1.5) -- (pa3.south);
+  \draw[mv] (0,1.75) to[out=5, in=225] (pa2.south west);
+  \draw[wr] (2.3,1.8) -- (pa2.south);
+  \draw[wr] (0,1.9) -- (pa1.south);
+  \draw[mv] (4.6,1.3) to[out=15, in=230] (pa4.south west);
+  \draw[wr] (6.9,1.5) -- (pa4.south);
+  % labels on the right
+  \node[lab, text=lmblue!80!black] at (7.7,1.6) {attention: moves information\\between positions (only leftward\\to rightward, under the mask)};
+  \node[lab, text=accent!80!black] at (8.55,3.45) {FFN: works on one\\position at a time};
+  \node[lab, text=black!55] at (7.7,4.95) {$\vdots$ the next block reads\\the updated stream};
+  \node[lab, text=accent!70!black] at (7.7,-0.05) {the stream: only ever added to};
+\end{tikzpicture}
+\caption{The residual stream, drawn for one block and four tokens. Each token has
+its own stream (thick vertical line) of width $d$, flowing upwards. Sublayers read
+from the stream and add their outputs back in at the $\oplus$ nodes (layer norms
+omitted to keep the picture clean). In the attention band, the blue arrows show
+information from earlier positions being added into later ones, such as
+\emph{the} and \emph{cat} into \emph{sat}; never the reverse. The FFN reads and
+writes one stream at a time.}
+\label{fig:ch07-stream}
+\end{widefigure}
+
+Figure~\ref{fig:ch07-stream} draws the same idea with several tokens at once. Two
+consequences are worth spelling out.
+
+\paragraph{Gradients have a highway.} Write one block as
+$\vect{x}^{(\ell)} = \vect{x}^{(\ell-1)} + G_\ell(\vect{x}^{(\ell-1)})$, where
+$G_\ell$ is everything the block adds and the vectors now stand for the whole
+stream of all $n$ positions, stacked. By the chain rule the Jacobian of one block
+is $\mat{I} + \mat{J}_\ell$, with $\mat{J}_\ell = \partial G_\ell/\partial\vect{x}^{(\ell-1)}$,
+and across many blocks the Jacobians multiply:
+\begin{align}
+  \frac{\partial\vect{x}^{(L)}}{\partial\vect{x}^{(\ell)}}
+  &= (\mat{I} + \mat{J}_L)(\mat{I} + \mat{J}_{L-1})\cdots(\mat{I} + \mat{J}_{\ell+1})
+  \notag\\
+  &= \mat{I} + \sum_{k=\ell+1}^{L}\mat{J}_k + \sum_{L\ge j>k>\ell}\mat{J}_j\mat{J}_k + \cdots.
+  \label{eq:ch07-highway}
+\end{align}
+The leading $\mat{I}$ says that whatever gradient arrives at the top of the stream
+reaches block $\ell$ unchanged, however deep the network, before any of the
+correction terms are added. Contrast a plain stack without the additions, whose
+Jacobian would be the bare product $\mat{J}_L\cdots\mat{J}_{\ell+1}$; Chapter~\ref{ch:03}
+showed how such products shrink or blow up geometrically. This is the same
+remedy as the LSTM's additive cell state in Chapter~\ref{ch:04}, now running
+through depth instead of time, and the same as the residual networks of
+\seevol{6}{Chapter 4}.
+
+\paragraph{Everything shares one bus.} Equation~\eqref{eq:ch07-unrolled} also
+says that every sublayer communicates with every later one through the same $d$
+numbers per token. A head in block 3 can write a note that a head in block 17
+reads, provided they agree, through training, on which directions of the stream
+carry it. The stream is a shared, fixed-width bus, and $d$ is its bandwidth.
+Anthropic's interpretability researchers popularised the name ``residual stream''
+in 2021 for exactly this reason; reading what is written on it is the subject of
+\seevol{8}{Chapter 8}.
+
+\begin{keyidea}
+In a Transformer nothing overwrites the stream: each sublayer reads a normalised
+copy and adds its output. The final vector is the sum of every sublayer's
+contribution, which gives gradients an identity path to every block and gives
+the sublayers a shared channel to talk through.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Where the layer norm goes}\label{sec:ch07-layernorm}
+
+Definition~\ref{def:ch07-block} put a layer norm in front of each sublayer. That
+was not where the original Transformer had it, and the move, from after the
+residual addition to before the sublayer, is one of the quiet changes that made
+very deep Transformers trainable. To see why, recall what layer normalisation does
+(\seevol{5}{Chapter 7}). For one token's vector $\vect{x}\in\R^d$,
+\begin{equation}\label{eq:ch07-ln}
+  \mathrm{LN}(\vect{x}) = \bm{\gamma}\odot\frac{\vect{x} - \mu\vect{1}}{\sqrt{\sigma^2 + \epsilon}}
+  + \bm{\beta},
+\end{equation}
+where $\mu = \frac1d\sum_{j=1}^d x_j$ and $\sigma^2 = \frac1d\sum_{j=1}^d (x_j - \mu)^2$
+are the mean and variance of the token's $d$ entries,
+with learned $\bm{\gamma},\bm{\beta}\in\R^d$ (initialised to $\vect{1}$ and
+$\vect{0}$), elementwise product $\odot$, and a small $\epsilon$ for safety. Unlike
+batch normalisation, the statistics are taken across the $d$ features of a single
+token, so each token is normalised on its own, whatever else is in the batch.
+
+At initialisation, with $\bm{\gamma}=\vect{1}$ and $\bm{\beta}=\vect{0}$, the
+output $\vect{y} = \mathrm{LN}(\vect{x})$ has a definite size. Its squared length is
+\[
+  \norm{\vect{y}}^2 = \sum_{j=1}^d\frac{(x_j-\mu)^2}{\sigma^2+\epsilon}
+  = \frac{d\,\sigma^2}{\sigma^2+\epsilon}\approx d,
+\]
+using the definition of $\sigma^2$ for the sum in the numerator. So a layer norm
+always hands back a vector of length about $\sqrt{d}$, whatever the size of its
+input. Keep that number in mind.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  sub/.style={draw=accent, fill=accent!8, rounded corners=2.5pt, font=\footnotesize\sffamily,
+    minimum width=18mm, minimum height=6.5mm},
+  ln/.style={draw=lmgreen!80!black, fill=lmgreen!12, rounded corners=2pt,
+    font=\footnotesize\sffamily, minimum width=10mm, minimum height=5.5mm},
+  plus/.style={circle, draw=accent!80!black, fill=white, inner sep=0pt, minimum size=4mm,
+    font=\scriptsize},
+  road/.style={line width=2.6pt, accent!30},
+  ar/.style={-{Stealth[length=1.6mm]}, thick, black!55}]
+  % post-LN
+  \node[font=\small\bfseries, anchor=west] at (-1.4,5.0) {(a) post-LN (2017)};
+  \draw[road] (0,-0.3) -- (0,2.5);
+  \node[plus] (p) at (0,2.5) {$+$};
+  \node[ln, draw=lmcoral, fill=lmcoral!15] (l) at (0,3.45) {LN};
+  \draw[road] (l.north) -- (0,4.5);
+  \draw[road] (p.north) -- (l.south);
+  \node[sub] (s) at (1.6,1.35) {sublayer};
+  \draw[ar] (0,0.35) -| (s.south);
+  \draw[ar] (s.north) |- (p.east);
+  \draw[ar] (0,4.3) -- (0,4.65);
+  \node[font=\scriptsize, text=black!60] at (0,-0.55) {$\mathbf{x}$};
+  \node[font=\scriptsize, text=lmcoral!80!black, align=left, anchor=west] at (0.55,3.45)
+    {on the road: every signal and\\every gradient passes through it};
+  % pre-LN
+  \begin{scope}[xshift=6.4cm]
+  \node[font=\small\bfseries, anchor=west] at (-1.4,5.0) {(b) pre-LN};
+  \draw[road] (0,-0.3) -- (0,4.5);
+  \node[plus] (p2) at (0,3.0) {$+$};
+  \node[ln] (l2) at (1.6,0.95) {LN};
+  \node[sub] (s2) at (1.6,1.95) {sublayer};
+  \draw[ar] (0,0.35) -| (l2.south);
+  \draw[ar] (l2) -- (s2);
+  \draw[ar] (s2.north) |- (p2.east);
+  \draw[ar] (0,4.3) -- (0,4.65);
+  \node[font=\scriptsize, text=black!60] at (0,-0.55) {$\mathbf{x}$};
+  \node[font=\scriptsize, text=accent!80!black, align=left, anchor=west] at (0.3,3.75)
+    {the road is clear: identity\\from bottom to top};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two places for the layer norm. (a) The original Transformer normalised
+\emph{after} adding the sublayer's output, so the main road (thick) passes through
+a layer norm after every sublayer. (b) Pre-LN normalises only the copy that the
+sublayer reads; the road itself is never touched, and a single final layer norm
+is applied before the unembedding.}
+\label{fig:ch07-lnplace}
+\end{figure}
+
+The two arrangements are drawn in Figure~\ref{fig:ch07-lnplace}. The original
+\emph{post-LN} block, the one Chapter~\ref{ch:06} assembled in
+Definition~\ref{def:ch06-layer}, normalises after each addition,
+\begin{equation}\label{eq:ch07-postln}
+  \vect{x} \leftarrow \mathrm{LN}\big(\vect{x} + \mathrm{Sublayer}(\vect{x})\big),
+\end{equation}
+while the \emph{pre-LN} block of Definition~\ref{def:ch07-block} normalises only
+what the sublayer reads,
+\begin{equation}\label{eq:ch07-preln}
+  \vect{x} \leftarrow \vect{x} + \mathrm{Sublayer}\big(\mathrm{LN}(\vect{x})\big),
+\end{equation}
+and adds one final layer norm before the unembedding. The difference looks
+cosmetic. It isn't: in post-LN the highway of equation~\eqref{eq:ch07-highway} is
+gone, because every block ends with a layer norm sitting on the road itself, and
+the identity term $\mat{I}$ in each factor is replaced by the layer norm's
+Jacobian.
+
+To see what this does, we built a small causal Transformer in NumPy, 64 wide with
+four heads, wrote out its backward pass by hand (checked against finite
+differences), and measured it at initialisation, before any training, in both
+arrangements. Figure~\ref{fig:ch07-layernorm} shows two measurements.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_layernorm.pdf}
+\caption{Post-LN and pre-LN measured on a small Transformer at initialisation
+($d=64$, four heads, random weights and random tokens, averaged over several
+seeds; synthetic, nothing is trained). (a) In post-LN the stream is renormalised
+to length $\sqrt{d}=8$ after every block; in pre-LN each block adds to it and it
+keeps growing. (b) The gradient reaching the last block's FFN weights as the
+network gets deeper. In post-LN it does not shrink with depth; in pre-LN it falls
+off like $1/\sqrt{L}$ (dashed guide), because the final layer norm divides by an
+ever larger stream.}
+\label{fig:ch07-layernorm}
+\end{widefigure}
+
+Panel (a) is the stream's size. In post-LN it is pinned at $\sqrt{d}=8$, exactly
+as our little calculation predicted. In pre-LN it grows block by block, because
+equation~\eqref{eq:ch07-unrolled} keeps adding. Panel (b) is the consequence that
+matters. In a pre-LN model, the last block's contribution reaches the output only
+through the final layer norm, which divides by the size of the whole stream. The
+deeper the model, the bigger the stream, the smaller any one block's share of it,
+and the smaller that block's gradient: in our measurement it falls like
+$1/\sqrt{L}$. In post-LN there is no such dilution, and the gradients at the top
+stay large however many blocks lie underneath.
+
+Large gradients at the top are dangerous at the start of training, when the
+weights are random and the gradients point in rough directions. Take a full-sized
+step with them and the top blocks lurch; their lurch changes what everything below
+them receives; and the run can diverge. The original Transformer avoided this with
+a \emph{learning-rate warmup}: the rate starts near zero and climbs linearly over
+the first few thousand steps (4000 in the paper) before decaying (\seevol{5}{Chapter 6}).
+
+\begin{whybox}{If the gradients at the top are too large, why not simply use a smaller learning rate?}
+Because the danger is temporary and the cost would be permanent. The gradients are
+risky only while the weights are random and the gradient directions are poor; a
+few thousand steps later the network is in a calmer region where a large rate is
+both safe and much faster. A rate small enough for step one would make all the
+remaining steps, often hundreds of thousands of them, crawl. Warmup is exactly
+``use a smaller learning rate'', applied only when it's needed. Pre-LN gets a
+similar effect without a schedule: its final layer norm automatically shrinks each
+block's gradient in proportion to the size of the stream, as panel (b) shows.
+\end{whybox}
+
+In 2020 Ruibin Xiong and colleagues showed, both by analysis and by experiment,
+that this is the mechanism: post-LN's gradients near the output are large at
+initialisation and don't shrink with depth, while pre-LN's scale down as
+$1/\sqrt{L}$, so a pre-LN Transformer can be trained with less or even no warmup.
+Our panel (b) reproduces their scaling on a toy model.
+
+\begin{history}{Moving the layer norm (2017--2020)}
+The 2017 Transformer was post-LN, trained with warmup, and was only six blocks
+deep. As models got deeper, practitioners found post-LN fragile. OpenAI's GPT-2
+paper (Radford and colleagues, 2019) described the fix in one sentence: layer
+normalisation ``was moved to the input of each sub-block'', with ``an additional
+layer normalization was added after the final self-attention block''. GPT-2
+also scaled down the initial weights of the layers that write into the stream by
+$1/\sqrt{N}$, where $N$ is the number of such layers, to slow the growth you can
+see in Figure~\ref{fig:ch07-layernorm}(a). Xiong and colleagues' 2020 paper,
+\emph{On Layer Normalization in the Transformer Architecture}, supplied the
+explanation. Post-LN has not vanished: when it can be trained it sometimes ends a
+little better, and later work found ways to train very deep post-LN models by
+rescaling the residual branch. But pre-LN became the default for large language
+models.
+\end{history}
+
+Pre-LN is not free of problems. Because the stream keeps growing, the blocks near
+the top each change it by a smaller fraction, and some studies suggest that the
+deepest blocks of large pre-LN models contribute less than their share. Many
+modern models also swap layer norm for the cheaper RMSNorm, which skips the mean
+subtraction and the $\bm{\beta}$ (\seevol{5}{Chapter 7}).\sidenote{RMSNorm
+divides $\vect{x}$ by $\sqrt{\frac1d\sum_j x_j^2 + \epsilon}$ and multiplies by
+$\bm{\gamma}$. LLaMA uses it in the pre-LN position.} The placement, though, is
+what this section was about, and the lesson is general: \emph{keep the main road
+clear}.
+
+% ------------------------------------------------------------
+\section{The feed-forward layer as a memory}\label{sec:ch07-ffn}
+
+The feed-forward sublayer gets the least attention in most explanations, which is
+odd, because it holds most of the parameters. With the usual width
+$d_{\text{ff}} = 4d$, its two matrices have $2\times d\times 4d = 8d^2$ weights,
+against $4d^2$ for the four attention matrices $\mat{W}^Q,\mat{W}^K,\mat{W}^V,\mat{W}^O$:
+two thirds of every block. What is all that capacity for? Attention moves
+information between tokens; the FFN, applied to each token separately, decides
+what to do with it. And there's a reading of its formula that makes it look
+remarkably like attention itself.
+
+Write $\vect{k}_j\in\R^d$ for column $j$ of $\mat{W}_1$ and $\vect{v}_j\in\R^d$ for
+row $j$ of $\mat{W}_2$ (as a column vector). Then $\mat{W}_1\T\vect{x}$ is the
+vector of dot products $\vect{k}_j\cdot\vect{x}$, and multiplying a vector
+$\vect{m}$ by $\mat{W}_2\T$ forms $\sum_j m_j\vect{v}_j$. So the FFN is
+\begin{equation}\label{eq:ch07-ffn-kv}
+  \mathrm{FFN}(\vect{x}) = \sum_{j=1}^{d_{\text{ff}}}
+  \underbrace{\sigma\big(\vect{k}_j\cdot\vect{x} + b_{1,j}\big)}_{\text{how well }\vect{x}\text{ matches key } j}
+  \,\vect{v}_j \;+\; \vect{b}_2 .
+\end{equation}
+Compare the output of one attention head for query $\vect{q}_t$:
+\begin{equation}\label{eq:ch07-attn-kv}
+  \sum_{s\le t}\softmax_s\Big(\frac{\vect{q}_t\cdot\vect{k}_s}{\sqrt{d_k}}\Big)\,\vect{v}_s .
+\end{equation}
+Both compare the input with a set of keys, turn the match scores into
+coefficients, and return a weighted sum of values. Mor Geva and colleagues made
+this observation the title of a 2021 paper: \emph{Transformer Feed-Forward Layers
+Are Key-Value Memories}.
+
+The differences are just as instructive as the resemblance, and
+Figure~\ref{fig:ch07-ffnmem} sets them side by side. In attention the keys and
+values are computed from the \emph{other tokens in the context}, so they change
+with every input; it is a lookup into what you are reading right now. In the FFN
+the keys and values are \emph{parameters}, fixed once training ends; it is a
+lookup into what the model absorbed during training. And attention normalises its
+coefficients with a softmax, so they compete for one unit of weight, while the
+FFN uses an elementwise nonlinearity, so any number of memories can fire at once,
+and, with ReLU, most of them contribute exactly nothing.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  key/.style={draw=lmblue, fill=lmblue!10, rounded corners=1.5pt, minimum width=7mm,
+    minimum height=4.5mm, font=\scriptsize},
+  val/.style={draw=lmgreen!80!black, fill=lmgreen!12, rounded corners=1.5pt,
+    minimum width=7mm, minimum height=4.5mm, font=\scriptsize},
+  inp/.style={draw=accent, fill=accent!10, rounded corners=2pt, minimum width=9mm,
+    minimum height=5.5mm, font=\small},
+  op/.style={font=\scriptsize\sffamily, text=black!65},
+  note/.style={font=\scriptsize\itshape, text=black!60, align=center}]
+  % attention
+  \node[font=\small\bfseries, anchor=west] at (-0.4,3.55) {(a) attention: a lookup into the context};
+  \node[inp] (q) at (0.2,1.25) {$\mathbf{q}_t$};
+  \foreach \i/\w in {1/0.10,2/0.62,3/0.08,4/0.20} {
+    \node[key] (k\i) at (1.9+1.05*\i,2.05) {$\mathbf{k}_{\i}$};
+    \node[val] (v\i) at (1.9+1.05*\i,0.45) {$\mathbf{v}_{\i}$};
+    \pgfmathsetmacro{\lw}{0.3+5*\w}
+    \draw[lmgold!80!black, line width=\lw pt] (k\i.south) -- (v\i.north);
+    \node[font=\scriptsize, text=lmgold!40!black, fill=white, inner sep=0.8pt] at (1.9+1.05*\i,1.25) {\w};
+  }
+  \draw[-{Stealth[length=1.5mm]}, black!50] (q.east) -- (2.45,1.25);
+  \node[op, anchor=south] at (1.62,1.3) {dot};
+  \node[note] at (4.5,2.75) {keys and values come from the tokens $s\le t$};
+  \node[note] at (4.5,-0.25) {softmax weights: positive, sum to 1};
+  % ffn
+  \begin{scope}[xshift=8.0cm]
+  \node[font=\small\bfseries, anchor=west] at (-0.4,3.55) {(b) FFN: a lookup into learned memory};
+  \node[inp] (x) at (0.2,1.25) {$\mathbf{x}_t$};
+  \foreach \i/\w in {1/2.1,2/0,3/0,4/0.7,5/0} {
+    \node[key, draw=lmpurple, fill=lmpurple!10] (K\i) at (1.6+1.0*\i,2.05) {$\mathbf{k}_{\i}$};
+    \node[val, draw=lmcoral, fill=lmcoral!10] (V\i) at (1.6+1.0*\i,0.45) {$\mathbf{v}_{\i}$};
+    \pgfmathsetmacro{\lw}{0.3+1.6*\w}
+    \draw[lmgold!80!black, line width=\lw pt] (K\i.south) -- (V\i.north);
+    \node[font=\scriptsize, text=lmgold!40!black, fill=white, inner sep=0.8pt] at (1.6+1.0*\i,1.25) {\w};
+  }
+  \node[font=\scriptsize, text=black!50] at (7.05,1.25) {$\cdots$};
+  \draw[-{Stealth[length=1.5mm]}, black!50] (x.east) -- (2.15,1.25);
+  \node[op, anchor=south] at (1.4,1.3) {dot};
+  \node[note] at (4.35,2.75) {keys and values are parameters ($d_{\text{ff}}$ of them)};
+  \node[note] at (4.35,-0.25) {ReLU/GELU coefficients: many exactly 0};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two kinds of lookup. Each compares an input with a set of keys (top
+row), turns the matches into coefficients (gold lines; thicker means larger), and
+returns the weighted sum of the values (bottom row). (a) Attention's keys and
+values belong to the tokens in the context. (b) The FFN's keys are the columns of
+$\mathbf{W}_1$ and its values the rows of $\mathbf{W}_2$: a fixed memory of
+$d_{\text{ff}}$ entries written during training. (Illustrative coefficients.)}
+\label{fig:ch07-ffnmem}
+\end{widefigure}
+
+\begin{example}{Reading a tiny memory}{ch07-ffn}
+Take $d = d_{\text{ff}} = 3$, ReLU, no biases, and three memories:
+\begin{align*}
+  \vect{k}_1 &= (1,1,0), & \vect{k}_2 &= (0,-1,1), & \vect{k}_3 &= (1,0,-1),\\
+  \vect{v}_1 &= (2,0,0), & \vect{v}_2 &= (0,1,0), & \vect{v}_3 &= (0,0,-1).
+\end{align*}
+For the input $\vect{x} = (1,2,0)$ the matches are $\vect{k}_1\cdot\vect{x} = 3$,
+$\vect{k}_2\cdot\vect{x} = -2$ and $\vect{k}_3\cdot\vect{x} = 1$. ReLU keeps the
+positive ones, giving coefficients $(3, 0, 1)$, so
+\[
+  \mathrm{FFN}(\vect{x}) = 3\vect{v}_1 + 0\,\vect{v}_2 + 1\,\vect{v}_3 = (6, 0, -1).
+\]
+A different input, $\vect{x}' = (0,-1,2)$, matches with $(-1, 3, -2)$, so only
+memory 2 fires and the output is $3\vect{v}_2 = (0,3,0)$. Each input retrieves the
+memories whose keys it resembles, in proportion to the resemblance, and the
+result is added to the stream.
+\end{example}
+
+What do the memories of a trained model contain? Geva and colleagues examined the
+keys of trained language models by finding the training sentences that excited
+each one most. Many keys responded to recognisable patterns: in the lower layers,
+mostly surface patterns such as a particular word or phrase; in the upper layers,
+more abstract ones, such as a topic. And the values of the upper layers, pushed
+through the unembedding, tended to raise the probability of the words that
+typically come next after the key's pattern. A key that recognises ``a sentence
+that has just mentioned a capital city'' paired with a value that promotes the
+names of countries is the flavour of what was found, though real memories are
+seldom that tidy.\sidenote{Kevin Meng and colleagues (2022) went further, locating
+specific facts such as ``the Space Needle is in Seattle'' in the FFNs of middle
+layers of a GPT model and editing them with a small change to one $\mat{W}_2$.}
+So the attention layers gather the context, and the FFN layers look the gathered
+context up in a learned store of associations.
+
+The FFN's nonlinearity matters too. Attention's output is, row by row, a weighted
+average of value vectors, which are themselves linear in the input. Without the
+FFNs, nearly all of the network's per-token nonlinear processing would be the
+softmax weights alone.\sidenote{Yihe Dong and colleagues (2021) showed that a
+stack of attention layers with no FFNs and no residual connections loses rank
+quickly with depth: the token vectors collapse towards one another.} The
+original Transformer used ReLU; GPT and BERT switched to the smoother GELU, and
+recent models use gated variants such as SwiGLU, which are described in
+\seevol{8}{Chapter 7}. The width $d_{\text{ff}} = 4d$ is a convention inherited
+from the 2017 paper ($d = 512$, $d_{\text{ff}} = 2048$), not a law.
+
+% ------------------------------------------------------------
+\section{Counting the cost}\label{sec:ch07-cost}
+
+We now know every part, so we can count. How many parameters does a Transformer
+have, how much arithmetic does it do per token, and what happens to both as the
+text gets longer? The answers explain why the models you hear about have the
+sizes they do, and why ``context length'' is the number every new model
+announcement brags about.
+
+\subsection{Parameters}
+
+Go through one block with $d_{\text{ff}} = 4d$. Attention has $\mat{W}^Q$,
+$\mat{W}^K$, $\mat{W}^V$ (each $d\times d$ once the $h$ heads of width $d/h$ are
+placed side by side) and $\mat{W}^O$, so $4d^2$ weights and, if used, $4d$ biases.
+The FFN has $d\times4d + 4d\times d = 8d^2$ weights and $4d + d = 5d$ biases. The two
+layer norms have a $\bm{\gamma}$ and a $\bm{\beta}$ each, $4d$ in all. So
+\begin{equation}\label{eq:ch07-params}
+  \text{parameters per block} = 12d^2 + 13d \approx 12d^2 .
+\end{equation}
+Notice that the number of heads doesn't appear: splitting $d$ into more, narrower
+heads leaves the count unchanged. Neither does the context length $n$: the same
+weights are applied at every position. Outside the blocks there is the embedding
+table, $\abs{\mathcal{V}}\,d$; learned positions, if used, $n_{\max}d$; and a final
+layer norm, $2d$. With tied embeddings the unembedding is free.
+
+\begin{example}{Counting GPT-2 small}{ch07-gpt2}
+GPT-2 small has $d = 768$, $L = 12$, $\abs{\mathcal{V}} = 50{,}257$ and learned
+positions for $n_{\max} = 1024$, with biases everywhere and tied embeddings. Per
+block, equation~\eqref{eq:ch07-params} gives
+$12\times768^2 + 13\times768 = 7{,}077{,}888 + 9{,}984 = 7{,}087{,}872$. Then
+\begin{align*}
+  \text{12 blocks} &: 12\times7{,}087{,}872 = 85{,}054{,}464\\
+  \text{token embeddings} &: 50{,}257\times768 = 38{,}597{,}376\\
+  \text{position embeddings} &: 1024\times768 = 786{,}432\\
+  \text{final layer norm} &: 2\times768 = 1{,}536
+\end{align*}
+for a total of $124{,}439{,}808$, the ``124M'' by which this model is usually
+known. Nearly a third of it is the embedding table. The approximation $12Ld^2$
+gives $84.9$ million for the blocks, within $0.2\%$ of the exact block count.
+\end{example}
+
+Figure~\ref{fig:ch07-params} repeats the count for all four GPT-2 sizes. As the
+models grow, $12Ld^2$ grows much faster than $\abs{\mathcal{V}}d$, so the embedding
+table's share shrinks from 31\% to 5\%, and the blocks' two-to-one split between
+FFN and attention takes over. For the largest models, ``parameters'' and
+``$12Ld^2$'' are nearly the same thing.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_params.pdf}
+\caption{Where the parameters live in the four published GPT-2 sizes, counted
+from their configurations. The embedding table dominates the smallest model, but
+its share falls quickly as $d$ and $L$ grow; in every block the FFN holds twice
+as many parameters as attention. Layer norms and biases are too small to see.}
+\label{fig:ch07-params}
+\end{widefigure}
+
+\subsection{Arithmetic per token}
+
+Multiplying a vector of length $a$ by an $a\times b$ matrix takes $ab$
+multiplications and about $ab$ additions, so about $2ab$ floating-point operations
+(FLOPs; \seevol{1}{Chapter 8}). In words: \emph{every weight in a matrix costs two
+FLOPs per token}, one multiply and one add. The weight matrices of a block
+therefore cost $2\times12d^2 = 24d^2$ FLOPs per token.
+
+Attention has a second cost that no parameter count reveals. For query $t$, the
+scores $\vect{q}_t\cdot\vect{k}_s$ need one length-$d_k$ dot product per key, and
+across all $h$ heads that's $n$ dot products of total length $d$: about $2nd$
+FLOPs. The weighted sum of $n$ value vectors costs another $2nd$. So the forward pass of one block costs, per token,
+\begin{equation}\label{eq:ch07-flops}
+  F_{\text{block}} \approx
+  \underbrace{24d^2}_{\text{weight matrices}} + \underbrace{4nd}_{\text{attention}}
+  \quad\text{FLOPs}.
+\end{equation}
+(Masking halves the useful attention work on average, since query $t$ has only
+$t$ keys, but many implementations compute the full square anyway.) The first term
+is fixed; the second grows with the length of the context. They are equal when
+$4nd = 24d^2$, that is, at
+\begin{equation}\label{eq:ch07-crossover}
+  n = 6d .
+\end{equation}
+For GPT-2 small that is $n = 4608$ tokens, beyond its context of 1024, so in
+GPT-2 the weight matrices dominate. For GPT-3, with $d = 12{,}288$, the crossover is
+past $73{,}000$ tokens. Figure~\ref{fig:ch07-flops}(a) draws
+equation~\eqref{eq:ch07-flops} for $d=768$.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_flops.pdf}
+\caption{What longer contexts cost. (a) Forward FLOPs per token in one block of
+width $d=768$, from equation~\eqref{eq:ch07-flops}. The weight matrices cost the
+same however long the context; the attention cost grows in proportion to $n$ and
+overtakes them at $n = 6d$. (b) The memory needed to store one block's attention
+weights ($12$ heads, $n\times n$ each, two bytes per number). On log--log axes
+the slope is 2: double the context and the memory quadruples.}
+\label{fig:ch07-flops}
+\end{widefigure}
+
+Add up equation~\eqref{eq:ch07-flops} over all $n$ positions of a sequence and
+the attention term becomes $4n^2d$ per block: \emph{quadratic} in the context
+length. That is the famous $O(n^2)$ of attention, and Figure~\ref{fig:ch07-flops}(b)
+shows its other face, memory. The weight matrix $\mat{A}$ of one head is
+$n\times n$, and training must keep it for the backward pass. For one block of
+GPT-2 small at $n=1024$ that's $25$\,MB; at $n = 65{,}536$ it's about $100$\,GB, per
+block.
+
+The trade against recurrence, which the original paper laid out in a table, is
+worth seeing whole. Table~\ref{tab:ch07-tradeoff} compares one self-attention
+layer with one recurrent layer of the same width. An RNN does $O(d^2)$ work per
+token, $O(nd^2)$ in all, which is cheaper than attention's $O(n^2d)$ when
+$n > d$. But it needs $n$ steps one after the other, and information from token 1
+must pass through $n$ state updates to reach token $n$, the long path that
+Chapters~\ref{ch:03} and~\ref{ch:04} fought with. Attention needs one step and has
+a path of length one between any two tokens.
+
+\begin{whybox}{Both the FFN and attention are matrix multiplications. Why is one linear in the length of the text and the other quadratic?}
+Because of what each token is multiplied \emph{by}. In the FFN, each token is
+multiplied by the weight matrices, which are the same size however long the text
+is: $n$ tokens, a fixed amount of work each, total proportional to $n$. In
+attention, each token's query is compared with \emph{every other token's} key, and
+the number of other tokens grows with the text: $n$ tokens, each doing work
+proportional to $n$, total proportional to $n^2$. The matrix $\mat{Q}\mat{K}\T$ is
+not a parameter; it's built from the data, one entry per pair of tokens, and the
+number of pairs is what grows quadratically. The quadratic cost is the price of
+the very thing that makes attention useful: every token can consult every other
+token directly.
+\end{whybox}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lccc}
+\toprule
+layer type & work per layer & sequential steps & longest path\\
+\midrule
+self-attention & $O(n^2 d)$ & $O(1)$ & $O(1)$\\
+recurrent & $O(n d^2)$ & $O(n)$ & $O(n)$\\
+\bottomrule
+\end{tabular}
+\caption{One self-attention layer against one recurrent layer, for a sequence of
+length $n$ and width $d$ (after Table 1 of Vaswani and colleagues, 2017).
+Attention trades more total work, for long sequences, for perfect
+parallelism and a direct path between every pair of tokens.}
+\label{tab:ch07-tradeoff}
+\end{table}
+
+For training, the forward pass of a whole model costs about $2N$ FLOPs per token
+for the $N$ parameters in its weight matrices, plus the attention term, and the
+backward pass costs about twice the forward (\seevol{5}{Chapter 3}). That gives
+roughly $6N$ FLOPs per training token, the seed of the rule $C\approx 6ND$ for a
+model trained on $D$ tokens, which \seevol{8}{Chapter 3} derives and puts to work.
+
+\begin{inpractice}
+Quadratic memory was, for a few years, the wall that kept contexts at a few
+thousand tokens. Much of the wall turned out to be about memory traffic rather than
+arithmetic. FlashAttention (Tri Dao and colleagues, 2022) computes exactly the same
+attention, but in tiles small enough to stay in the GPU's fast on-chip memory,
+using a running version of the softmax so that the full $n\times n$ matrix is never
+written out. Memory becomes linear in $n$ and the computation runs faster, though
+the FLOPs are still quadratic. Other approaches change the
+computation itself: attending only within a sliding window, or only to a few
+chosen positions, or replacing the softmax with something that can be computed in
+linear time. These approximations, and the recurrent-style alternatives they
+inspired, are part of \seevol{8}{Chapter 7}; the hardware side is \seevol{12}{the
+systems volume}.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+Follow one token through the whole machine. It enters as a row of the embedding
+table, and, unless the model uses RoPE, a position vector is added so that the
+network can tell \emph{dog bites man} from \emph{man bites dog}. Its vector then
+travels up the residual stream through $L$ blocks. In each block a layer norm
+tidies a copy of the stream; masked multi-head attention lets the token gather
+information from itself and the tokens before it, never after; the result is
+added to the stream; another layer norm, and the FFN looks the gathered context
+up in its learned memory and adds what it finds. At the top a final layer norm
+and the unembedding turn the stream into a probability for every possible next
+token. During training all $n$ positions do this at once, thanks to the mask, and
+the cost is $24d^2$ FLOPs per token per block for the weights plus $4nd$ for
+attention, the second term making the whole sequence quadratic in its length.
+
+\begin{recap}
+\begin{itemize}
+  \item You can prove that self-attention is permutation equivariant,
+    equation~\eqref{eq:ch07-equivariant}, and explain why a Transformer needs
+    position information.
+  \item You can compute sinusoidal position vectors, show with the
+    angle-addition formulas that a shift by $k$ is a rotation, and derive that
+    $\mathbf{p}_t\cdot\mathbf{p}_{t+k}$ depends only on $k$.
+  \item You can define RoPE, prove that it makes attention scores depend only on
+    the offset $n-m$, and compute a rotated score by hand.
+  \item You can build a causal mask, compute a masked softmax, and explain how the
+    mask plus teacher forcing gives $n$ training predictions in one parallel pass.
+  \item You can write the residual stream as a sum of sublayer outputs and use the
+    Jacobian product~\eqref{eq:ch07-highway} to explain its gradient highway.
+  \item You can explain the difference between post-LN and pre-LN, why a layer
+    norm outputs vectors of length about $\sqrt{d}$, and why post-LN needs warmup.
+  \item You can read the FFN as a key--value memory and say how it differs from
+    attention.
+  \item You can count a Transformer's parameters ($\approx 12Ld^2$ plus
+    embeddings) and FLOPs per token ($24d^2 + 4nd$ per block), find the crossover
+    $n = 6d$, and explain where attention's $O(n^2)$ comes from.
+\end{itemize}
+\end{recap}
+
+We have now opened up the Transformer completely. The same parts, assembled with
+small differences, produced three great families of models. Leave out the mask
+and train the model to fill in hidden words, and you get BERT, an encoder that
+reads in both directions. Keep the mask and train it to predict the next token, and
+you get GPT. Keep both halves, an unmasked encoder and a masked decoder joined by
+cross-attention, and you get T5. Chapter~\ref{ch:08} meets all three, along with
+the recipe of pretraining on raw text and fine-tuning for a task, and asks why the
+simplest of them, the decoder alone, came to dominate.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+\item \easy \emph{(Explain in words.)} A friend says: ``Attention compares every
+  word with every other word, so of course it knows the order.'' Explain in a short
+  paragraph why this is wrong, using Figure~\ref{fig:ch07-permute}. Then explain
+  why adding position vectors fixes it, and why a model with \emph{learned}
+  position vectors for 1024 positions cannot read a 2000-token document.
+  \label{exr:ch07-words}
+
+\item \easy \emph{(Computation.)} For $d = 4$, compute the sinusoidal position
+  vector $\vect{p}_2$ to three decimal places. Then compute $\vect{p}_3$ in two ways:
+  directly from equation~\eqref{eq:ch07-sinusoid}, and by applying the rotation of
+  equation~\eqref{eq:ch07-shift} with $k=1$ to each pair of $\vect{p}_2$. Check
+  that they agree.
+  \label{exr:ch07-sin}
+
+\item \medium \emph{(Derivation.)} (a) Show that the matrix in
+  equation~\eqref{eq:ch07-shift} is the rotation $\mat{R}(-\omega_i k)$ in the
+  notation of Section~\ref{sec:ch07-position}. (b) Prove that
+  $\norm{\vect{p}_t}^2 = d/2$ for every $t$. (c) Using
+  equation~\eqref{eq:ch07-pedot}, show that
+  $\norm{\vect{p}_t - \vect{p}_{t+k}}^2 = d - 2\sum_i\cos(\omega_i k)$, so the
+  distance between two positions also depends only on their offset.
+  \label{exr:ch07-sinderiv}
+
+\item \medium \emph{(Derivation.)} (a) Prove the two rotation facts used for RoPE:
+  $\mat{R}(\phi)\T = \mat{R}(-\phi)$ and $\mat{R}(\alpha)\mat{R}(\beta) =
+  \mat{R}(\alpha+\beta)$. (b) Suppose someone applied RoPE to the \emph{values} as
+  well, using $\tilde{\vect{v}}_s = \mat{R}_s\vect{v}_s$. Would the output of
+  attention at position $t$ still be unchanged when the whole sequence is shifted
+  along by a constant? Explain.
+  \label{exr:ch07-ropederiv}
+
+\item \medium \emph{(Computation.)} The scaled scores of a three-token head are
+  \[
+    \begin{pmatrix} 2 & 1 & 1\\ 0 & 0 & 4\\ 1 & -1 & 0\end{pmatrix}.
+  \]
+  (a) Compute the causal attention weights. (b) If the value vectors are
+  $\vect{v}_1 = (1,0)$, $\vect{v}_2 = (0,1)$, $\vect{v}_3 = (1,1)$, compute the three
+  outputs. (c) What would row 1 of the weights be if the mask were built with
+  \texttt{np.triu(..., k=0)} by mistake?
+  \label{exr:ch07-mask}
+
+\item \medium \emph{(Derivation.)} Consider a ``network'' of two linear residual
+  blocks, $\vect{x}^{(1)} = \vect{x}^{(0)} + \mat{A}\vect{x}^{(0)}$ and
+  $\vect{x}^{(2)} = \vect{x}^{(1)} + \mat{B}\vect{x}^{(1)}$. (a) Write
+  $\partial\vect{x}^{(2)}/\partial\vect{x}^{(0)}$ and expand it into four terms.
+  Interpret each term as a path through the network. (b) How many paths does a
+  network of $L$ residual sublayers have? (c) Blocks start out
+  small, so take $\mat{A} = \mat{B} = \varepsilon\mat{I}$ with $\varepsilon = 0.1$.
+  Compare the Jacobian with that of the plain network
+  $\vect{x}^{(2)} = \mat{B}\mat{A}\vect{x}^{(0)}$, and then do the same for $L = 10$
+  such blocks.
+  \label{exr:ch07-paths}
+
+\item \medium \emph{(Computation.)} GPT-2 medium has $d = 1024$, $L = 24$,
+  $\abs{\mathcal{V}} = 50{,}257$ and $n_{\max} = 1024$, with biases, two layer
+  norms per block, a final layer norm and tied embeddings. (a) Count its
+  parameters exactly. (b) What fraction is in the token embedding table? (c) How
+  many forward FLOPs per token does it need at a context of 1024, counting
+  the unembedding?
+  \label{exr:ch07-gpt2m}
+
+\item \medium \emph{(Computation.)} A model has $d = 4096$, $32$ heads and $L = 32$
+  blocks. (a) At what context length does the attention term in
+  equation~\eqref{eq:ch07-flops} equal the weight-matrix term? (b) At a context of
+  $32{,}768$ tokens, what fraction of the per-token forward FLOPs (blocks only) is
+  attention? (c) How much memory would storing every block's attention weights
+  take at that length, at two bytes per number?
+  \label{exr:ch07-crossover}
+
+\item \hard \emph{(Explain and derive.)} The proof of permutation equivariance
+  assumed no mask. (a) Show that with a causal mask and no position vectors, the
+  output vector for \emph{dog} differs between \emph{dog bites man} and \emph{man
+  bites dog}. (b) Suppose the first token of every sequence is a special token
+  \texttt{<s>} whose value vector is $\vect{u}$, all other tokens have value vectors
+  orthogonal to $\vect{u}$, and a head gives every allowed key the same score.
+  Show that the component of the output at position $t$ along $\vect{u}$ is
+  $\vect{u}/t$. What does this suggest about whether causal Transformers need
+  position vectors at all?
+  \label{exr:ch07-nopos}
+
+\item \hard \emph{(Coding.)} Write a NumPy function \texttt{rope(X)} that applies RoPE to an $n\times d_k$ matrix of queries or keys (row $m$ is
+  position $m$). Use it to build causal attention scores for random $\mat{Q}$ and
+  $\mat{K}$, and verify numerically that (a) the norms of the rows are unchanged
+  and (b) if you compute RoPE with all positions shifted by $5$, the score matrix
+  is unchanged.
+  Use speeds $\theta_i = 10000^{-2i/d_k}$ as in Definition~\ref{def:ch07-rope}.
+  \label{exr:ch07-ropecode}
+\end{exlist}

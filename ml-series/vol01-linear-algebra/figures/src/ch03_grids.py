@@ -191,7 +191,7 @@ def fig_gallery():
         ("(b) rotate by 30°", np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]]),
          [["cos 30°", "−sin 30°"], ["sin 30°", "cos 30°"]]),
         ("(c) shear", np.array([[1, 0.8], [0, 1]]), None),
-        ("(d) reflect in the line y = x", np.array([[0, 1], [1, 0]]), None),
+        ("(d) reflect in the line $x_2 = x_1$", np.array([[0, 1], [1, 0]]), None),
         ("(e) project onto a line", np.outer(u, u), [["0.75", "0.43"], ["0.43", "0.25"]]),
         ("(f) stretch one diagonal, squash the other", np.array([[1.25, 0.75], [0.75, 1.25]]), None),
     ]
@@ -268,7 +268,7 @@ def fig_projection():
         axR.plot([p[0], q[0]], [p[1], q[1]], color=lm.GRAY, lw=0.45, alpha=0.7, zorder=3)
     axR.scatter(pts[:, 0], pts[:, 1], s=11, color=lm.ACCENT, zorder=5, edgecolor="white", lw=0.3)
     axR.scatter(proj[:, 0], proj[:, 1], s=11, color=lm.CORAL, zorder=6, edgecolor="white", lw=0.3)
-    axR.text(2.75, 2.25, "every point drops\nstraight onto the line", fontsize=8, color=lm.INK,
+    axR.text(2.9, 0.15, "every point drops\nstraight onto the line", fontsize=8, color=lm.INK,
              ha="center")
     axR.set_xlim(-0.8, 3.6); axR.set_ylim(-0.6, 2.6)
     axR.set_aspect("equal"); axR.set_axis_off()

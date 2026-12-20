@@ -25,14 +25,16 @@ def fig_field():
     # (a) gradient arrows
     ax = fig.add_axes([0.04, 0.12, 0.42, 0.78])
     base(ax); ax.set_ylabel("$y$", labelpad=0)
-    g = np.linspace(-2.6, 2.6, 13)
+    g = np.linspace(-2.5, 2.5, 11)
     GX, GY = np.meshgrid(g, g)
     U, V = hill_grad(GX, GY)
     mag = np.hypot(U, V)
-    keep = mag > 0.3
+    keep = mag > 0.4           # arrows shorter than this would be mere specks
     ax.quiver(GX[keep], GY[keep], U[keep], V[keep], color=lm.INK, angles="xy",
-              scale_units="xy", scale=5.5, width=0.006, headwidth=3.6, headlength=4.2,
-              headaxislength=3.8, zorder=4)
+              scale_units="xy", scale=5.0, width=0.0065, headwidth=3.4, headlength=3.8,
+              headaxislength=3.4, minlength=0, zorder=4)
+    for pk in [(1.0, 0.6), (-1.3, -0.7)]:
+        ax.plot(*pk, marker="^", ms=4.5, color=lm.CORAL, zorder=5)
     fig.text(0.02, 0.98, r"(a) the gradient field $\nabla f$", fontsize=8.5, va="top")
     # (b) rain on a two-basin landscape: steepest-descent paths
     ax = fig.add_axes([0.55, 0.12, 0.42, 0.78])

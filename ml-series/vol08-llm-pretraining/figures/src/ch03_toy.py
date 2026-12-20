@@ -111,7 +111,7 @@ ax.text(1.15e4, 0.03, "fitted on\nthese runs only", color=A, fontsize=7.5)
 ax.axhline(toy.SIG2, color=lm.GRAY, lw=0.7, ls=":")
 ax.text(2e7, toy.SIG2 * 1.08, "irreducible loss $E$", color=lm.GRAY, fontsize=7.5)
 i = np.searchsorted(xs, 1e11)
-ax.text(6e8, 0.034, "pure power law\n(too optimistic)",
+ax.text(1.5e9, 0.0285, "pure power law (too optimistic)",
         color=lm.WARN, fontsize=7.5, ha="center")
 ax.text(1e8, 0.36, "power law + constant", color=lm.GREEN, fontsize=7.5)
 lm.annotate(ax, "", xy=(3e9, model(3e9, *popt) * 1.05), xytext=(1.0e9, 0.33), color=lm.GREEN)

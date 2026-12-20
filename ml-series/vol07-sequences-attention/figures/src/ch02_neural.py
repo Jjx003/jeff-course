@@ -139,16 +139,18 @@ ax.plot(hx[:, 0], hx[:, 1], color=lm.GRAY, lw=1.6)
 ax.plot(hx[:, 0], hx[:, 2], color=lm.ACCENT, lw=2)
 ax.axhline(res["kn_val"], color=lm.BLUE, ls="--", lw=1.1)
 ax.axhline(res["mix_val"], color=lm.PURPLE, ls=":", lw=1.4)
-ax.text(3.25, 53, "neural, training text", color=lm.GRAY, ha="left", va="top", fontsize=8)
+ax.text(hx[-1, 0] + 0.12, hx[-1, 1], "neural,\ntraining text", color="#6B7078", ha="left", va="center", fontsize=8)
 ax.text(3.1, 93, "neural, validation text", color=lm.ACCENT, ha="left", va="bottom", fontsize=8)
-ax.text(0.35, res["kn_val"] + 2, f"Kneser–Ney 4-gram ({res['kn_val']:.0f})", color=lm.BLUE, fontsize=8, va="bottom")
-ax.text(0.35, res["mix_val"] - 2, f"mixture of the two ({res['mix_val']:.0f})", color=lm.PURPLE, fontsize=8, va="top")
+ax.text(0.08, res["kn_val"] + 1.5, f"Kneser–Ney 4-gram ({res['kn_val']:.0f})", color=lm.BLUE, fontsize=8, va="bottom")
+ax.text(0.08, res["mix_val"] - 2, f"mixture of the two ({res['mix_val']:.0f})", color=lm.PURPLE, fontsize=8, va="top")
 ax.plot(best[2], best[0], "o", color=lm.ACCENT, ms=5)
 lm.annotate(ax, f"best: {best[0]:.0f}", (best[2], best[0]), (best[2] - 1.0, best[0] + 32), color=lm.ACCENT)
 ax.set_xlabel("epochs (passes through the training text)")
 ax.set_ylabel("perplexity")
 ax.set_ylim(30, 200)
-ax.set_xlim(0, EPOCHS + 0.1)
+ax.set_xlim(0, EPOCHS + 1.25)
+ax.set_xticks(range(EPOCHS + 1))
+ax.spines["bottom"].set_bounds(0, EPOCHS)
 lm.save(fig, __file__, "ch02_nplm_train")
 
 # ---------------- embeddings ----------------
@@ -168,7 +170,7 @@ for w in probe:
     nbrs[w] = [words[i] for i in np.argsort(-s)[:5]]
     print(w, nbrs[w])
 
-fig, (a1, a2) = lm.figure("wide", aspect=0.5, ncols=2, gridspec_kw={"width_ratios": [1.15, 1]})
+fig, (a1, a2) = lm.figure("wide", aspect=0.56, ncols=2, gridspec_kw={"width_ratios": [1.35, 1]})
 fig.subplots_adjust(wspace=0.12)
 names = [w for w, _, _ in sel]
 En = np.array([Cn[idx[w]] for w in names])
@@ -176,8 +178,8 @@ Sim = En @ En.T
 im = a1.imshow(Sim, cmap=lm.cmap("diverging"), vmin=-1, vmax=1)
 a1.set_xticks(range(len(names)))
 a1.set_yticks(range(len(names)))
-a1.set_xticklabels(names, rotation=90, fontsize=7)
-a1.set_yticklabels(names, fontsize=7)
+a1.set_xticklabels(names, rotation=90, fontsize=7.5)
+a1.set_yticklabels(names, fontsize=7.5)
 for t, (_, _, col) in zip(a1.get_xticklabels(), sel):
     t.set_color(col)
 for t, (_, _, col) in zip(a1.get_yticklabels(), sel):
@@ -204,10 +206,10 @@ for g, (ws, col) in groups.items():
 print("mean between", Sim[off].mean())
 a2.axis("off")
 a2.set_title("(b) nearest neighbours (cosine similarity)", loc="left")
-yy = 0.9
+yy = 0.93
 for w in show:
-    a2.text(0.02, yy, w, fontsize=8.6, color=lm.ACCENT, fontweight="bold", transform=a2.transAxes)
-    a2.text(0.30, yy, ", ".join(nbrs[w]), fontsize=8.2, style="italic", color=lm.INK, transform=a2.transAxes)
-    yy -= 0.14
+    a2.text(0.04, yy, w, fontsize=8.6, color=lm.ACCENT, fontweight="bold", transform=a2.transAxes)
+    a2.text(0.10, yy - 0.065, ", ".join(nbrs[w]), fontsize=8.2, style="italic", color=lm.INK, transform=a2.transAxes)
+    yy -= 0.158
 lm.save(fig, __file__, "ch02_embed")
 print(f"total {time.time()-T0:.0f}s")

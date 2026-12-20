@@ -5,6 +5,8 @@ Produces
                        (3,4)+(4,), (3,1)+(1,4), and the failing (3,4)+(3,)
   ch08_silent_bug.pdf  the classic (N,1) - (N,) bug: a 5x5 table of
                        differences where five numbers were expected
+  ch08_heads.pdf       splitting 2 tokens x 6 numbers into 3 heads: the wrong
+                       X.reshape(3,2,2) vs the right reshape-then-transpose
 Every number shown is computed with NumPy in this script.
 """
 import sys, pathlib
@@ -166,6 +168,56 @@ def fig_silent_bug():
     print("good mse", np.mean(good ** 2), "bad mse", np.mean(D ** 2))
 
 
+# ---------------------------------------------------------------------------
+def fig_heads():
+    X = np.arange(12).reshape(2, 6)                 # (token, number)
+    wrong = X.reshape(3, 2, 2)                      # (?, ?, number)
+    right = X.reshape(2, 3, 2).transpose(1, 0, 2)   # (head, token, number)
+    assert (right[0] == [[0, 1], [6, 7]]).all()
+    assert (wrong[0] == [[0, 1], [2, 3]]).all()
+    tok_col = [lm.ACCENT, lm.CORAL]
+
+    def cells(ax, x0, y0, M, title=None):
+        r, c = M.shape
+        for i in range(r):
+            for j in range(c):
+                v = int(M[i, j]); col = tok_col[v // 6]
+                x, y = x0 + j, y0 - (i + 1)
+                ax.add_patch(Rectangle((x, y), 1, 1, facecolor=col, alpha=0.18,
+                                       edgecolor="none"))
+                ax.add_patch(Rectangle((x, y), 1, 1, facecolor="none",
+                                       edgecolor=col, lw=0.9))
+                ax.text(x + 0.5, y + 0.5, str(v), ha="center", va="center",
+                        fontsize=8.5, color=lm.INK)
+        if title:
+            ax.text(x0 + c / 2, y0 + 0.2, title, ha="center", va="bottom",
+                    fontsize=7.5, color=lm.INK)
+
+    fig, ax = plt.subplots(figsize=(lm.WIDTHS["text"], 2.15))
+    clean(ax)
+    # (a) the two tokens, centred on top
+    cells(ax, 5.0, 7.6, X)
+    for t in range(2):
+        ax.text(4.75, 7.1 - t, f"token {t}", ha="right", va="center",
+                fontsize=8, color=tok_col[t])
+    ax.text(8.0, 7.95, "(a) X, shape (2, 6)", ha="center", va="bottom",
+            fontsize=8.5)
+    # (b) wrong and (c) right, side by side below
+    for x0, M, lab, note, ncol in [
+            (0.0, wrong, "(b) X.reshape(3, 2, 2)", "head 0 never sees token 1",
+             lm.CORAL),
+            (9.4, right, "(c) X.reshape(2, 3, 2).transpose(1, 0, 2)",
+             "every head: one piece of each token", "#2c7a43")]:
+        for hd in range(3):
+            cells(ax, x0 + hd * 2.35, 3.2, M[hd], title=f"head {hd}")
+        ax.text(x0 + 3.35, 4.25, lab, ha="center", va="bottom", fontsize=8.5)
+        ax.text(x0 + 3.35, 0.85, note, ha="center", va="top", fontsize=8,
+                color=ncol)
+    ax.set_xlim(-0.3, 16.5); ax.set_ylim(-0.1, 9.0)
+    lm.save(fig, __file__, "ch08_heads")
+
+
 if __name__ == "__main__":
     fig_broadcast()
     fig_silent_bug()
+    fig_heads()

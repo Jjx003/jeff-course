@@ -112,19 +112,19 @@ for C in [1e20, 1e22, 1e24, 1e26]:
     y = C / (6 * x)
     p1 = ax.transData.transform((x, y)); p2 = ax.transData.transform((x * 10, y / 10))
     ang = np.degrees(np.arctan2(p2[1] - p1[1], p2[0] - p1[0]))
-    if 1.2e9 < y < 6e13 and C < 1e25:
+    if 5e9 < y < 6e13 and C < 1e25:
         ax.text(x, y * 1.12, f"$C=${sci(C)} FLOPs", fontsize=6.4, color=lm.INK, rotation=ang,
                 rotation_mode="anchor", va="bottom")
 Cg = np.logspace(19, 27, 50)
 No, Do = opt(Cg)
 ax.plot(No, Do, color=lm.CORAL, lw=2.0)
-ax.text(2.5e11, 1.3e13, "compute-optimal\npath", color=lm.CORAL, fontsize=7.5, ha="right")
+ax.text(1.5e11, 1.3e13, "compute-optimal\npath", color=lm.CORAL, fontsize=7.5, ha="right")
 for name, Np, Dt in MODELS:
     ax.plot([Np], [Dt], "o", ms=4, mfc="white", mec=lm.INK, mew=0.9, zorder=6)
-    off = {"GPT-3": (0.8, 0.62), "Gopher": (1.25, 1.0), "Chinchilla": (1.3, 1.25),
-           "LLaMA-65B": (1.3, 0.75), "LLaMA-7B": (0.78, 1.0), "Llama 2 7B": (0.78, 1.0),
+    off = {"GPT-3": (0.8, 0.62), "Gopher": (1.25, 1.0), "Chinchilla": (0.8, 1.55),
+           "LLaMA-65B": (1.3, 0.72), "LLaMA-7B": (0.78, 1.0), "Llama 2 7B": (0.78, 1.0),
            "Llama 3 8B": (0.78, 1.0)}[name]
-    ha = "right" if name in ("GPT-3", "LLaMA-7B", "Llama 2 7B", "Llama 3 8B") else "left"
+    ha = "right" if name in ("GPT-3", "Chinchilla", "LLaMA-7B", "Llama 2 7B", "Llama 3 8B") else "left"
     ax.text(Np * off[0], Dt * off[1], name, fontsize=6.8, color=lm.INK, ha=ha, va="center")
 ax.set_xlim(1e8, 5e12); ax.set_ylim(1e9, 1e14)
 ax.set_xlabel("parameters $N$", labelpad=1)
@@ -193,12 +193,16 @@ ax.text(7e9, 1.5e25, "dots: cheapest\nsize", color=lm.CORAL, fontsize=7)
 
 Tg = np.logspace(10, 15, 80)
 ratio = []
-for T in Tg:
-    tot = np.where(ok, train + 2 * Nr * T, np.inf)
-    j = np.argmin(tot); ratio.append(Dn[j] / Nr[j])
+from scipy.optimize import minimize_scalar
+N_min = (A / (target - E)) ** (1 / al)        # smallest model that can reach the target
+for T in Tg:                                  # exact 1-D minimisation over log N
+    f = lambda u: np.log(6 * np.exp(u) * D_needed(np.exp(u)) + 2 * np.exp(u) * T)
+    r = minimize_scalar(f, bounds=(np.log(N_min) + 1e-6, np.log(N_ref) + 1.0),
+                        method="bounded", options=dict(xatol=1e-9))
+    Nb = np.exp(r.x); ratio.append(D_needed(Nb) / Nb)
 ax2.loglog(Tg, ratio, color=A_, lw=1.7)
 ax2.axhline(D_ref / N_ref, color=lm.GRAY, lw=0.8, ls=(0, (3, 2)))
-ax2.text(1.3e10, D_ref / N_ref * 1.25, "compute-optimal", color=lm.GRAY, fontsize=7)
+ax2.text(1.5e12, D_ref / N_ref * 1.18, "compute-optimal", color=lm.GRAY, fontsize=7)
 ax2.set_xlabel("tokens served over lifetime", labelpad=1)
 ax2.set_ylabel("best $D/N$", labelpad=1)
 ax2.set_title("(b) serve more, train longer", fontsize=8.5, loc="left")

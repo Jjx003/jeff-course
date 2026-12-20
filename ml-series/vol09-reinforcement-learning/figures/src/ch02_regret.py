@@ -71,7 +71,7 @@ ax1.set_ylabel(r"expected reward  $\mathbb{E}[\mu_{A_t}]$")
 ax1.text(T1, 0.452, "random", color=lm.GRAY, ha="right", va="top", fontsize=8)
 ax1.text(T1, 0.526, "greedy", color=lm.CORAL, ha="right", va="top", fontsize=8)
 ax1.text(570, 0.565, r"$\varepsilon$-greedy, $\varepsilon = 0.1$", color=lm.WARN, ha="center", va="top", fontsize=8)
-lm.annotate(ax1, "Thompson sampling (Sec. 6)", xy=(420, curves["ts"][419]), xytext=(330, 0.497), color=A)
+lm.annotate(ax1, "Thompson sampling (Sec. 2.6)", xy=(420, curves["ts"][419]), xytext=(330, 0.497), color=A)
 lm.annotate(ax1, "shaded gap = regret of $\\varepsilon$-greedy", xy=(45, 0.588), xytext=(170, 0.628),
             color=lm.WARN)
 ax1.text(-0.14, 1.02, "(a)", transform=ax1.transAxes, fontsize=9, va="bottom")

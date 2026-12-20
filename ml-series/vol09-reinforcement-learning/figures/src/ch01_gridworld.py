@@ -197,14 +197,14 @@ if __name__ == "__main__":
                                                ("safe", safe, lm.PURPLE, "(b) policy: the long way round")]):
         counts = stats[name][0]
         frac = {c: counts[c] / n_ep for c in CELLS}
-        draw_grid(ax, shade=frac, cmap=lm.cmap(), vmax=2.4, labels=False)
-        ax.text(START[0] + 0.2, START[1] + 0.78, "S", fontsize=6.5, color=lm.INK, ha="center", va="center")
+        draw_grid(ax, shade=frac, cmap=lm.cmap(), vmax=1.5, labels=False)
+        ax.text(START[0] + 0.2, START[1] + 0.76, "S", fontsize=7, color=lm.INK, ha="center", va="center")
         draw_arrows(ax, pi, col)
         for p in PITS:
             ax.text(p[0] + 0.5, p[1] + 0.27, f"{frac[p]:.0%}", ha="center", va="center",
-                    fontsize=6.5, color=lm.CORAL)
+                    fontsize=7, color=lm.CORAL)
         ax.text(GOAL[0] + 0.5, GOAL[1] + 0.27, f"{frac[GOAL]:.0%}", ha="center", va="center",
-                fontsize=6.5, color="#24713C")
+                fontsize=7, color="#24713C")
         ax.set_title(lab, fontsize=8.5, color=col, pad=3)
     lm.save(fig, __file__, "ch01_policies")
     for name in stats:
@@ -223,7 +223,7 @@ if __name__ == "__main__":
     ctr = bins[:-1] + 0.5
     a1.bar(ctr - 0.2, hb / n_ep, width=0.4, color=ACC, alpha=0.9, lw=0)
     a1.bar(ctr + 0.2, hs / n_ep, width=0.4, color=lm.PURPLE, alpha=0.85, lw=0)
-    for v, col, ha, dx, txt in [(Gb.mean(), ACC, "right", -0.4, "bridge\nmean $%.2f$"), (Gsf.mean(), lm.PURPLE, "left", 0.4, "long way\nmean $%.2f$")]:
+    for v, col, ha, dx, txt in [(Gb.mean(), ACC, "right", -0.7, "bridge\nmean $%.2f$"), (Gsf.mean(), lm.PURPLE, "left", 0.7, "long way\nmean $%.2f$")]:
         a1.axvline(v, color=col, lw=1.0, ls="--", ymax=0.88)
         a1.text(v + dx, 0.43, txt % v, color=col, fontsize=7.5, ha=ha, va="center")
     lm.annotate(a1, "fell in a pit", xy=(-13, 0.05), xytext=(-21.5, 0.22), color=lm.CORAL)

@@ -22,7 +22,7 @@ def fig_convex_function():
     ax.text(a, f(a) + 0.25, r"$\mathbf{x}$", ha="center", fontsize=8.5)
     ax.text(b, f(b) + 0.25, r"$\mathbf{y}$", ha="center", fontsize=8.5)
     lm.annotate(ax, "chord value\n$\\theta f(\\mathbf{x})+(1-\\theta)f(\\mathbf{y})$", xy=(z, ch),
-                xytext=(-2.9, 4.3), color=lm.CORAL)
+                xytext=(-2.75, 4.3), color=lm.CORAL)
     lm.annotate(ax, "$f(\\theta\\mathbf{x}+(1-\\theta)\\mathbf{y})$", xy=(z, f(z)),
                 xytext=(0.0, -0.75), color=lm.ACCENT)
     ax.set_title("(a) every chord lies above", loc="left", fontsize=8.5)

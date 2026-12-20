@@ -22,13 +22,16 @@ for k, tt in enumerate(trials):
     ok = v <= 15.5 - c*gg*tt
     ax.plot([tt], [v], "o" if ok else "X", ms=5 if ok else 6, color=lm.GREEN if ok else C_GD,
             mec="white", mew=0.6, zorder=6)
-    ax.text(tt - 0.012 if not ok else tt, v + (1.0 if not ok else -5.5), f"try $t={tt:g}$" + (": accept" if ok else ": reject"),
-            fontsize=7.2, color=lm.INK, ha="right" if not ok else "center")
-ax.set_xlim(0, 0.32); ax.set_ylim(-8, 42)
+    if ok:
+        ax.text(tt + 0.002, -4.0, f"try $t={tt:g}$:\naccept", fontsize=7.2, color=lm.INK,
+                ha="left", va="top")
+    else:
+        ax.text(tt - 0.012, v + 1.0, f"try $t={tt:g}$: reject", fontsize=7.2, color=lm.INK, ha="right")
+ax.set_xlim(0, 0.32); ax.set_ylim(-12, 42)
 ax.set_xlabel(r"step length $t$", labelpad=1)
 ax.set_ylabel("loss after the step", labelpad=1)
 ax.text(0.31, 6.0, "sufficient-\ndecrease line", color=lm.GREEN, fontsize=7.2, ha="right")
-lm.annotate(ax, "tangent", xy=(0.045, 15.5 - gg*0.045), xytext=(0.004, -6.8), color=lm.GRAY)
+lm.annotate(ax, "tangent", xy=(0.025, 15.5 - gg*0.025), xytext=(0.05, 25), color=lm.GRAY)
 print("t accept limit", tacc, "loss at 0.15", loss_lf(-0.15*g[0], -0.15*g[1]), "armijo rhs", 15.5 - c*gg*0.15)
 fig.text(0.0, 0.99, "(a) backtracking: halve until it's good enough", fontsize=8.5, va="top")
 

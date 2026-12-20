@@ -1,0 +1,1367 @@
+% ============================================================
+% Volume 8, Chapter 7 — Architecture Upgrades of the Modern Era
+% Figures: figures/src/ch07_*.py (matplotlib).
+%   ch07_rope.py      RoPE wavelengths; angles visited (train / extrapolate /
+%                     interpolate); PI vs NTK-aware vs YaRN stretch factors
+%   ch07_kvbudget.py  KV cache per sequence and sequences per accelerator
+%                     for MHA / GQA / MQA variants of LLaMA-3-8B's shape
+%   ch07_glu.py       ReLU, GELU, SiLU; response of one ReLU vs one SwiGLU unit
+%   ch07_moe.py       a tiny MoE trained with and without the balancing loss;
+%                     margin: share of experts read per batch
+%   ch07_ssm.py       time-invariant vs selective recurrence on a memory task
+% TikZ inline: old vs new block; MHA/GQA/MQA; SwiGLU data flow; the MoE
+% layer; attention vs recurrence memory.
+% ============================================================
+\epigraph{We offer no explanation as to why these architectures seem to
+work; we attribute their success, as all else, to divine
+benevolence.}{Noam Shazeer, \emph{GLU Variants Improve Transformer}, 2020}
+\chapter{Architecture Upgrades of the Modern Era}\label{ch:07}
+
+\begin{bridge}
+You know the Transformer block of \seevol{7}{Chapter 7} inside out, and the
+previous chapter showed what it costs to run: a key and a value for every
+token, every layer and every head, read again for every token generated.
+This chapter is about the handful of changes that turned the 2017 block
+into the one inside today's open models. Each change targets one specific
+cost: how far the model can read, how much memory each token occupies, how
+much quality each parameter buys, how many parameters each token must touch,
+and whether a growing memory is needed at all.
+\end{bridge}
+
+Put the block diagram of GPT-2, from 2019, next to that of LLaMA~3, from
+2024, and squint. They are the same picture. A stream of token vectors
+flows upward; each block reads a normalised copy of the stream, lets the
+tokens exchange information through attention, processes each token through
+a feed-forward network, and adds the results back in. The residual stream,
+the causal mask, the alternation of attention and feed-forward layers: all of
+it survived five years of furious research untouched.
+
+Now stop squinting. Almost every box has been swapped for a better one.
+Figure~\ref{fig:ch07-anatomy} lists the replacements. The learned position
+vectors at the bottom are gone, replaced by rotations applied inside
+attention. Layer norm has become the simpler RMSNorm. The attention layer
+keeps all its query heads but has fewer key and value heads. The
+feed-forward network multiplies two branches together instead of applying a
+single nonlinearity, and in some models it has become a whole committee of
+feed-forward networks, of which each token consults only two. Biases have
+quietly disappeared from almost every matrix.
+
+\begin{widefigure}
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  blk/.style={draw=black!35, fill=black!4, rounded corners=3pt, minimum width=4.6cm,
+    minimum height=0.62cm, font=\small\sffamily, align=center, inner sep=2pt},
+  new/.style={draw=accent, fill=accent!10, rounded corners=3pt, minimum width=4.6cm,
+    minimum height=0.62cm, font=\small\sffamily, align=center, inner sep=2pt},
+  plus/.style={circle, draw=black!45, fill=white, inner sep=0pt, minimum size=3.6mm,
+    font=\scriptsize},
+  tag/.style={font=\scriptsize\sffamily\bfseries, text=lmcoral},
+  ttl/.style={font=\small\bfseries, align=center}]
+  % ---------------- left: GPT-2
+  \node[ttl] at (0,6.55) {GPT-2 (2019)};
+  \node[blk] (e1) at (0,0) {token embedding $+$ learned position vector};
+  \node[blk] (n1) at (0,1.15) {LayerNorm};
+  \node[blk] (a1) at (0,2.05) {multi-head attention\\[-1pt]\scriptsize every head has its own keys and values};
+  \node[plus] (p1) at (0,3.0) {$+$};
+  \node[blk] (n2) at (0,3.75) {LayerNorm};
+  \node[blk] (f1) at (0,4.75) {feed-forward: GELU, width $4d$\\[-1pt]\scriptsize with biases};
+  \node[plus] (p2) at (0,5.7) {$+$};
+  % ---------------- right: modern
+  \node[ttl] at (6.6,6.55) {LLaMA-style (2023--2024)};
+  \node[new] (e2) at (6.6,0) {token embedding only};
+  \node[new] (m1) at (6.6,1.15) {RMSNorm};
+  \node[new] (a2) at (6.6,2.05) {attention with RoPE on $\mathbf{q},\mathbf{k}$\\[-1pt]\scriptsize groups of heads share keys and values};
+  \node[plus] (p3) at (6.6,3.0) {$+$};
+  \node[new] (m2) at (6.6,3.75) {RMSNorm};
+  \node[new] (f2) at (6.6,4.75) {SwiGLU feed-forward,\\[-1pt]\scriptsize or a mixture of experts; no biases};
+  \node[plus] (p4) at (6.6,5.7) {$+$};
+  % residual streams and sublayer paths
+  \foreach \x/\e/\n/\a/\p/\m/\f/\q in {0/e1/n1/a1/p1/n2/f1/p2, 6.6/e2/m1/a2/p3/m2/f2/p4} {
+    \draw[line width=2.2pt, accent!25] (\x-2.65,0.4) -- (\x-2.65,6.1);
+    \draw[-{Stealth[length=1.8mm]}, black!50] (\e.north) -- (\n.south);
+    \draw[-{Stealth[length=1.8mm]}, black!50] (\n.north) -- (\a.south);
+    \draw[-{Stealth[length=1.8mm]}, black!50] (\a.north) -- (\p.south);
+    \draw[-{Stealth[length=1.8mm]}, black!50] (\p.north) -- (\m.south);
+    \draw[-{Stealth[length=1.8mm]}, black!50] (\m.north) -- (\f.south);
+    \draw[-{Stealth[length=1.8mm]}, black!50] (\f.north) -- (\q.south);
+    \draw[-{Stealth[length=1.8mm]}, black!50] (\q.north) -- ++(0,0.35);
+    \draw[black!40, rounded corners=3pt] (\x,0.72) -| (\x-2.65,0.72);
+    \draw[-{Stealth[length=1.6mm]}, black!40, rounded corners=3pt] (\x-2.65,0.72) |- (\p.west);
+    \draw[-{Stealth[length=1.6mm]}, black!40, rounded corners=3pt] (\x-2.65,3.38) |- (\q.west);
+    \draw[black!40] (\x,3.38) -- (\x-2.65,3.38);
+  }
+  \node[font=\scriptsize\itshape, text=black!55, rotate=90] at (-2.9,3.2) {residual stream};
+  % tags
+  \node[tag, anchor=west] at (9.0,0) {\S\ref{sec:ch07-rope}};
+  \node[tag, anchor=west] at (9.0,1.15) {chapter opening};
+  \node[tag, anchor=west] at (9.0,2.05) {\S\ref{sec:ch07-rope}, \S\ref{sec:ch07-gqa}};
+  \node[tag, anchor=west] at (9.0,4.75) {\S\ref{sec:ch07-swiglu}, \S\ref{sec:ch07-moe}};
+  \node[tag, anchor=west, align=left] at (9.0,3.38) {\S\ref{sec:ch07-ssm}: or replace\\attention altogether};
+  \node[font=\scriptsize, text=black!55] at (0,-0.55) {the block above the embedding repeats $L$ times};
+  \node[font=\scriptsize, text=black!55] at (6.6,-0.55) {the block above the embedding repeats $L$ times};
+\end{tikzpicture}
+\caption{Same skeleton, new organs. One block of GPT-2 (left) and of a
+LLaMA-style model (right), with the embedding at the bottom. The residual
+stream (thick pale line) and the order of the sublayers are unchanged; every
+shaded box on the right differs from its counterpart on the left. The red
+tags give the section of this chapter that explains each change.}
+\label{fig:ch07-anatomy}
+\end{widefigure}
+
+None of these changes was fashion. Each was made because it bought
+something measurable: longer contexts, smaller memory, lower loss for the
+same compute, more parameters for the same compute. That is the thread of
+this chapter. For each upgrade we will ask what cost it attacks, build the
+idea from a picture, derive it, and then check the numbers on a real
+published model. At the end we will look over the fence at a different
+family of architectures, the state-space models, which ask whether a
+language model needs attention's ever-growing memory at all.
+
+Two of the changes are small enough to dispatch right now.
+\emph{RMSNorm} (Zhang and Sennrich, 2019; \seevol{5}{Chapter 7}) is layer
+norm without the mean subtraction and without the bias $\bm{\beta}$: it
+divides each token's vector by its root-mean-square size,
+$\vect{x}/\sqrt{\tfrac1d\sum_j x_j^2 + \epsilon}$, and multiplies by a learned
+gain $\bm{\gamma}$. It does the main job of layer norm, keeping the scale
+of the activations in check, with a little less arithmetic, and models
+trained with it are no worse. Dropping the biases from the linear layers
+saves a negligible number of parameters but was reported to make training
+of very large models a little more stable (the PaLM team cited this, in
+2022). Neither change alters what the network can compute in any important
+way, so we leave them there and turn to the four upgrades that do.
+
+% ------------------------------------------------------------
+\section{Positions that stretch: RoPE and long context}\label{sec:ch07-rope}
+
+Why care? A model trained on documents of 2,048 tokens is like a reader who
+has never seen a page numbered beyond 2,048. Feed it a long legal contract
+or a whole codebase and it doesn't merely forget the beginning; it can fall
+apart completely, producing garbage as soon as positions pass the training
+length. Yet training on long sequences from the start is expensive, since
+attention's cost grows with the square of the length (\seevol{7}{Chapter 7}),
+and long documents are a small minority of any web corpus anyway. So
+practitioners train mostly on short sequences and then \emph{extend} the
+model's context at the end. How to extend it depends on how the model
+encodes position, and today that almost always means rotary position
+embeddings.
+
+\subsection{RoPE in one paragraph}
+
+Recall the definition from \seevol{7}{Chapter 7}. A query or key vector in
+$\R^{d_k}$ is cut into $d_k/2$ pairs of coordinates. Pair $i$ is treated as a
+little arrow in the plane, and a token at position $m$ has that arrow rotated
+by the angle $m\theta_i$, where
+\begin{equation}\label{eq:ch07-theta}
+\theta_i = b^{-2i/d_k}, \qquad i = 0, 1, \dots, d_k/2 - 1,
+\end{equation}
+and the \emph{base} $b$ was $10{,}000$ in the original paper. Writing
+$\mat{R}_m$ for the block-diagonal matrix of all these rotations, the score
+between a query at position $m$ and a key at position $m'$ is
+\begin{equation}\label{eq:ch07-roperel}
+(\mat{R}_m\vect{q})\T(\mat{R}_{m'}\vect{k}) = \vect{q}\T\mat{R}_{m'-m}\,\vect{k},
+\end{equation}
+which depends on the positions only through the offset $m'-m$. Pair $0$ turns
+by $\theta_0 = 1$ radian (about $57^\circ$) per token, a fast hand on a clock;
+each later pair turns a little more slowly, down to the last, which barely
+moves.
+
+\subsection{Why extrapolation fails}
+
+Here is the key quantity. Pair $i$ completes a full turn every
+\[
+\lambda_i = \frac{2\pi}{\theta_i} = 2\pi\, b^{2i/d_k}\ \text{tokens},
+\]
+its \emph{wavelength}. Figure~\ref{fig:ch07-wavelengths} plots the
+wavelengths of all 64 pairs of a LLaMA attention head ($d_k=128$,
+$b=10^4$). They grow geometrically, from $6.3$ tokens to over $54{,}000$.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\linewidth]{ch07_wavelengths.pdf}
+\caption{The wavelengths of RoPE's 64 rotation pairs for a head of size
+$d_k=128$, computed from equation~\eqref{eq:ch07-theta}. With base $10^4$
+(dots), the first pairs spin many times within a 2,048-token training
+context, but the 23 slowest (red) never complete even one turn. The dashed
+line shows the larger base used by LLaMA~3, which slows every pair except
+the first.}
+\label{fig:ch07-wavelengths}
+\end{figure}
+
+Now think about what the model sees during training on sequences of length
+$n_{\text{train}} = 2{,}048$. For a fast pair, the offset between any two
+tokens produces an angle somewhere on a circle that it has already gone
+round hundreds of times. Every angle has been seen, at every combination of
+positions. For a slow pair, the story is different. The slowest pair turns
+by only $2{,}048\,\theta_{63}$ radians across the whole context, a sliver of
+the circle. The model has learned what attention scores look like for
+angles in that sliver, and nothing else.
+
+Read a longer sequence and the slow pairs swing into angles the model has
+literally never encountered. Figure~\ref{fig:ch07-arcs}(b) shows it: the fast
+pair is unbothered, but pair 45 sweeps a half-circle it has never visited
+and the slowest pair goes four times further than in training. The queries
+and keys in those coordinates now produce scores of a kind no training
+example ever produced, and since every layer feeds the next, the error
+compounds. In practice the perplexity of a RoPE model shoots up within a
+short distance of its training length.
+
+\begin{widefigure}
+\centering
+\includegraphics[width=\linewidth]{ch07_arcs.pdf}
+\caption{The angles visited by three rotation pairs of a LLaMA head (columns),
+one dot per position. (a) In training on 2,048 positions, the fast pair has
+gone round the circle hundreds of times but the slow pairs have covered only
+part of it. (b) Reading four times as many positions unchanged sends the
+slow pairs into angles never seen in training (red). (c) Position
+interpolation divides every angle by 4, so every pair stays inside its
+training range; the price is visible in the gold spokes of the first column,
+where positions 0, 1, 2, 3 are now crowded together.}
+\label{fig:ch07-arcs}
+\end{widefigure}
+
+\begin{example}{Counting the slow pairs}{ch07-slow}
+For a LLaMA head, $d_k = 128$ and $b = 10^4$. Pair $i$ fails to complete
+a turn within $n_{\text{train}}=2{,}048$ tokens when $\lambda_i > 2{,}048$:
+\[
+2\pi\cdot 10^{4\cdot 2i/128} > 2048
+\iff \frac{i}{16} > \log_{10}\frac{2048}{2\pi} = 2.513 ,
+\]
+that is, when $i > 40.2$.
+So pairs $41$ to $63$, 23 of the 64, never close the circle. The slowest
+turns by $\theta_{63} = 10^{-4\cdot 126/128} = 1.155\times10^{-4}$ radians per
+token, so over the whole training context it sweeps
+$2048\times1.155\times10^{-4} = 0.2365$ radians, or $13.6^\circ$. Read 8,192
+tokens and it sweeps $54.2^\circ$: three quarters of those angles are new.
+\end{example}
+
+\subsection{Position interpolation}
+
+In June 2023 a team at Meta (Shouyuan Chen and colleagues) published a
+strikingly simple fix, which an independent developer had found at almost the
+same time. If the model must read $n_{\text{target}} = s\,n_{\text{train}}$
+tokens, divide every position by $s$ before rotating:
+\begin{equation}\label{eq:ch07-pi}
+\mat{R}_m \;\longrightarrow\; \mat{R}_{m/s},
+\quad\text{equivalently}\quad \theta_i \;\longrightarrow\; \theta_i/s \ \text{for every } i .
+\end{equation}
+Position $8{,}191$ is rotated as if it were position $2{,}047.75$, and every
+angle lands inside the range seen in training
+(Figure~\ref{fig:ch07-arcs}(c)). They called this \emph{position
+interpolation}: instead of extrapolating to unseen positions, we
+interpolate between seen ones. With about a thousand steps of fine-tuning at
+the new length, it extended LLaMA models from 2,048 to as many as 32,768
+tokens.\sidenote{Fractional positions are no problem for RoPE: $\mat{R}_{m/s}$
+is just a rotation by a non-integer multiple of $\theta_i$.}
+
+\begin{whybox}{If interpolation keeps every angle inside the range seen in training, why does the model need any fine-tuning at all?}
+Because ``every angle has been seen'' is true pair by pair, but the model
+reads the pairs \emph{together}, and the way the angles change with offset
+is new. Look at the gold spokes in Figure~\ref{fig:ch07-arcs}. In training,
+neighbouring tokens differed by $57^\circ$ on pair 0; now they differ by
+$14^\circ$, the difference that used to mean ``a quarter of a token apart'',
+an offset that never occurs in real text. A head that learned to find the
+previous token by looking for a $57^\circ$ offset on the fast pairs now
+finds it four tokens back instead. The fine-tuning teaches the model to read
+its fast pairs at the new, finer resolution. Figure~\ref{fig:ch07-ropescale}(b)
+shows the same effect from another angle: near the query, interpolation makes
+the score change four times more slowly with distance, so nearby tokens look
+more alike.
+\end{whybox}
+
+\subsection{Interpolate only what needs it: NTK-aware scaling and YaRN}
+
+The whybox points to a better plan. The fast pairs were never the problem:
+they had already seen every angle, so letting them run beyond the training
+length is perfectly safe, and squashing them only blurs the model's sense of
+which token is next to which. Only the slow pairs need interpolating. Can we
+slow the slow pairs by the full factor $s$ while leaving the fast ones alone?
+
+There is a neat way to do it with one number. Change the base. Replacing $b$
+by a larger $b'$ leaves pair 0 untouched, since $\theta_0 = b^0 = 1$ for any
+base, and slows every other pair, the slowest most. Let's choose $b'$ so that
+the slowest pair, $i = d_k/2 - 1$, is slowed by exactly $s$. Its speed is
+$\theta = b^{-(d_k-2)/d_k}$, so we need
+\[
+b'^{-(d_k-2)/d_k} = \frac{1}{s}\,b^{-(d_k-2)/d_k} .
+\]
+Raise both sides to the power $-d_k/(d_k-2)$, which undoes the exponent on
+the left (using $(x^p)^q = x^{pq}$):
+\begin{equation}\label{eq:ch07-ntk}
+b' = b\, s^{d_k/(d_k-2)} .
+\end{equation}
+How much is each pair slowed in between? The stretch factor of pair $i$ is
+\[
+\frac{\theta_i}{\theta_i'} = \Big(\frac{b'}{b}\Big)^{2i/d_k}
+ = s^{\frac{d_k}{d_k-2}\cdot\frac{2i}{d_k}} = s^{2i/(d_k-2)},
+\]
+which climbs smoothly from $1$ at $i=0$ to $s$ at $i = d_k/2-1$. This trick
+appeared on an online forum in mid-2023 under the name \emph{NTK-aware
+scaling} (the name comes from an argument based on the neural tangent kernel
+theory of network training, which we won't need). For a LLaMA head with
+$s = 4$, equation~\eqref{eq:ch07-ntk} gives
+$b' = 10^4\times 4^{128/126} \approx 40{,}900$; the middle pair, $i=32$, is
+slowed by a factor of about $2$.
+
+\emph{YaRN} (Bowen Peng and colleagues, 2023) refines the idea by deciding
+pair by pair from the quantity that really matters: how many full turns pair
+$i$ makes within the training context, $r_i = n_{\text{train}}/\lambda_i$.
+Pairs with $r_i$ below about one, which never closed the circle, are
+interpolated by the full factor $s$. Pairs with $r_i$ above a threshold (the
+paper suggests about 32 for the LLaMA family), which have seen every angle
+many times, are left alone. In between, the stretch is blended linearly in
+$r_i$. YaRN also sharpens the attention softmax slightly, multiplying the
+logits by $(0.1\ln s + 1)^2$, to compensate for scores that become a little
+flatter over longer contexts. Figure~\ref{fig:ch07-ropescale}(a) compares
+the three schemes' stretch factors, and panel (b) shows why the selective
+ones are better: at short range, where the fast pairs dominate, NTK-aware
+scaling and YaRN leave the score profile almost exactly as it was in
+training, while plain interpolation stretches it fourfold.
+
+\begin{widefigure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch07_ropescale.pdf}
+\caption{Three ways to stretch RoPE by $s=4$ for a LLaMA head trained on
+2,048 tokens. (a) How much each rotation pair is slowed: position
+interpolation slows all pairs equally; NTK-aware scaling (changing the
+base) slows them progressively; YaRN leaves fast pairs alone, fully
+interpolates the slow ones, and ramps in between. (b) The ``score profile''
+$\frac{1}{64}\sum_i\cos\big((m'-m)\,\theta_i'\big)$, which is the RoPE score
+of a query and key whose pairs are all equal and point the same way, at
+offsets up to 40 tokens. Notice that only plain interpolation changes the
+view close to the query.}
+\label{fig:ch07-ropescale}
+\end{widefigure}
+
+\subsection{Building long context in from the start}
+
+The cleanest fix of all is to stop needing a fix. If the base is enlarged
+\emph{before} the long-context phase of training, the model simply learns
+the slower rotations from long data. Code Llama (2023) raised the base from
+$10^4$ to $10^6$ and trained on 16,384-token sequences; LLaMA~3 uses
+$b = 5\times10^5$ throughout. The dashed line in
+Figure~\ref{fig:ch07-wavelengths} shows what that buys. With base
+$5\times10^5$ the slowest pair has a wavelength of about 2.6 million tokens,
+so even a 128,000-token context sweeps only about $18^\circ$ of it, much like
+the $13.6^\circ$ that base $10^4$ swept over 2,048 tokens. To the slowest
+pairs, the far end of a long document still looks like the neighbourhood
+they know.
+
+\begin{inpractice}
+A model that runs on 128,000 tokens without producing garbage has not
+necessarily learned to \emph{use} 128,000 tokens. The standard smoke test,
+called ``needle in a haystack'', hides one odd sentence at a random depth in
+a long document and asks for it back; most modern long-context models pass
+it easily. Harder tests show the gaps. Nelson Liu and colleagues (2023) found
+that models answered questions best when the relevant passage was at the
+very beginning or very end of a long context, and noticeably worse when it
+sat in the middle (``lost in the middle''). A model's \emph{advertised}
+context length is the length at which it was tested to run; its
+\emph{effective} context length, for any task you care about, is something
+to measure yourself.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Sharing keys and values: MQA and GQA}\label{sec:ch07-gqa}
+
+Why care? Chapter~\ref{ch:06} ended with a villain: the KV cache. A standard
+Transformer stores a key and a value vector of length $d_k$ for every
+token, in every one of its $H$ heads and $L$ layers. That is
+$2LHd_k = 2Ld$ numbers per token, half a mebibyte per token for LLaMA-7B in
+16 bits, and because decoding is memory-bound, every one of those bytes must
+be read again for every token generated. The cache caps the batch size, so
+it caps throughput; it caps the context length; and it slows each step.
+Long contexts, the triumph of the last section, make it worse.
+
+So here is a blunt question: do the heads really need separate keys and
+values?
+
+\subsection{The idea}
+
+In multi-head attention (MHA), head $h$ has its own query, key and value
+projections. Noam Shazeer asked, in a 2019 paper, what happens if all the
+heads keep their own queries but share a \emph{single} key head and a single
+value head. He called it \emph{multi-query attention} (MQA). The cache
+shrinks by a factor of $H$, often 32 or more. The catch is quality: models
+with MQA were a little worse, and sometimes less stable to train. In 2023
+Joshua Ainslie and colleagues at Google proposed the obvious middle ground,
+\emph{grouped-query attention} (GQA): split the $H$ query heads into $G$
+groups, and give each group one shared key head and one shared value head.
+Figure~\ref{fig:ch07-gqa} shows the family.
+
+\begin{widefigure}
+\centering
+\begin{tikzpicture}[x=0.57cm, y=1cm,
+  q/.style={draw=accent, fill=accent!12, minimum width=0.46cm, minimum height=0.46cm,
+    inner sep=0pt, font=\tiny\sffamily},
+  kv/.style={draw=lmgold!80!black, fill=lmgold!30, minimum width=0.46cm, minimum height=0.46cm,
+    inner sep=0pt, font=\tiny\sffamily},
+  lab/.style={font=\footnotesize, text=black!70, align=center}]
+  \foreach \panel/\G/\title/\cx in {0/8/{(a) multi-head (MHA)}/0, 1/2/{(b) grouped-query (GQA)}/9.2, 2/1/{(c) multi-query (MQA)}/18.4} {
+    \begin{scope}[xshift=\cx*0.57cm]
+      \node[font=\small\bfseries] at (3.5,2.25) {\title};
+      \foreach \h in {0,...,7} { \node[q] (q\panel\h) at (\h,1.35) {}; }
+      \pgfmathtruncatemacro{\gs}{8/\G}
+      \pgfmathtruncatemacro{\last}{\G-1}
+      \foreach \g in {0,...,\last} {
+        \pgfmathsetmacro{\xg}{\g*\gs + (\gs-1)/2}
+        \node[kv] (k\panel\g) at (\xg,0) {};
+        \pgfmathtruncatemacro{\hfirst}{\g*\gs}
+        \pgfmathtruncatemacro{\hlast}{\g*\gs+\gs-1}
+        \foreach \h in {\hfirst,...,\hlast} { \draw[black!45] (q\panel\h.south) -- (k\panel\g.north); }
+      }
+    \end{scope}
+  }
+  \node[lab, anchor=east] at (-0.6,1.35) {queries};
+  \node[lab, anchor=east] at (-0.6,0) {keys \&\\values};
+  \node[lab] at (3.5,-0.65) {8 key/value heads};
+  \node[lab] at (12.7,-0.65) {2 key/value heads};
+  \node[lab] at (21.9,-0.65) {1 key/value head};
+\end{tikzpicture}
+\caption{Three ways to pair query heads (top, purple) with key and value heads
+(bottom, gold), drawn for $H=8$ query heads. Each line says which keys and
+values a query head attends with. Only the gold boxes go into the KV cache,
+so the cache shrinks from 8 units per token per layer (MHA) to 2 (GQA with
+$G=2$) to 1 (MQA). MHA and MQA are the two extremes of GQA, with $G=H$ and
+$G=1$.}
+\label{fig:ch07-gqa}
+\end{widefigure}
+
+\begin{definition}{Grouped-query attention}{ch07-gqa}
+Let $H$ be the number of query heads, each of size $d_k$, and let $G$ divide
+$H$. Grouped-query attention has projections
+$\mat{W}_Q \in \R^{d\times Hd_k}$ and $\mat{W}_K, \mat{W}_V \in \R^{d\times Gd_k}$.
+For a sequence $\mat{X}\in\R^{n\times d}$, split $\mat{Q} = \mat{X}\mat{W}_Q$
+into $H$ blocks of $d_k$ columns, $\mat{Q}_1,\dots,\mat{Q}_H$, and
+$\mat{K} = \mat{X}\mat{W}_K$, $\mat{V} = \mat{X}\mat{W}_V$ into $G$ blocks
+each. Query head $h$ belongs to group $g(h) = \lceil hG/H\rceil$ and computes
+\begin{equation}\label{eq:ch07-gqa}
+\operatorname{head}_h = \softmax\!\Big(\frac{\mat{Q}_h\mat{K}_{g(h)}\T}{\sqrt{d_k}} + \mat{M}\Big)\mat{V}_{g(h)} \in \R^{n\times d_k},
+\end{equation}
+with $\mat{M}$ the causal mask. The heads are concatenated and multiplied by
+$\mat{W}_O\in\R^{Hd_k\times d}$ as usual. $G=H$ is ordinary multi-head
+attention; $G=1$ is multi-query attention.
+\end{definition}
+
+The KV cache now holds $2LGd_k$ numbers per token instead of $2LHd_k$: a
+saving of exactly $H/G$, the number of query heads per group. The number of
+query heads, and so the number of distinct attention patterns, is unchanged.
+
+\begin{whybox}{If several heads share the same keys and values, aren't they just copies of one head?}
+No, because each head still has its own queries, and the queries decide
+where a head looks. Two heads in the same group score the same keys against
+different query vectors, so they produce different attention patterns: one
+might attend to the previous word while its neighbour attends to the subject
+of the sentence. What they share is the \emph{menu}: the same keys (what
+each past token advertises) and the same values (what each past token
+offers). Each head then returns a different weighted average of the same
+value vectors, and $\mat{W}_O$ mixes those averages differently. Sharing
+does cost something: in MHA each head could tailor its keys and values to
+its own job, and in GQA a group must agree on one compromise. Experiments
+suggest that with eight or so key/value heads the compromise is almost free.
+\end{whybox}
+
+How much does sharing buy? Let's put numbers on a model that uses it.
+
+\begin{example}{The cache of LLaMA~3 8B}{ch07-gqa}
+LLaMA~3 8B has $L = 32$ layers, $H = 32$ query heads of size $d_k = 128$
+(so $d = 4096$) and $G = 8$ key/value heads. In 16 bits, each token's cache
+holds
+\[
+\underbrace{2}_{\text{K, V}}\times\underbrace{32}_{L}\times\underbrace{8}_{G}\times\underbrace{128}_{d_k}\times\underbrace{2}_{\text{bytes}} = 131{,}072\ \text{bytes} = 128\ \text{KiB},
+\]
+a quarter of the $512$ KiB that multi-head attention of the same shape
+would need. At the model's 8,192-token context a single sequence's cache is
+$1$~GiB rather than $4$~GiB. On an 80 GB accelerator, after
+$8.03\times10^9\times2 = 16.1$~GB of weights, there is room for $59$ such
+sequences rather than $14$. The projections shrink too: $\mat{W}_K$ and
+$\mat{W}_V$ are $4096\times1024$ instead of $4096\times4096$, saving
+$2\times4096\times3072 \approx 25.2$ million parameters per layer, about
+$0.8$ billion in all.
+\end{example}
+
+Figure~\ref{fig:ch07-kvbudget} draws the same comparison across context
+lengths. Panel (b) is the one serving engineers care about: at every
+context length, GQA serves four times as many simultaneous conversations as
+MHA would, and since each decoding step's memory traffic is dominated by the
+cache once contexts are long, each step is also faster.
+
+\begin{widefigure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch07_kvbudget.pdf}
+\caption{What sharing keys and values buys, for the published shape of
+LLaMA~3 8B in 16-bit numbers. The real model uses GQA with $G = 8$; the MHA
+and MQA curves are hypothetical variants of the same shape. (a) The cache of
+one sequence grows linearly with the context; with MHA it would outgrow the
+weights at about 30,000 tokens. (b) How many sequences fit in the memory
+left on an 80 GB accelerator after the weights (log scale). Each halving of
+$G$ doubles the number.}
+\label{fig:ch07-kvbudget}
+\end{widefigure}
+
+Here is the whole mechanism in code. The only change from ordinary
+attention is the line that sends query head \texttt{h} to its group's keys
+and values.
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+n, d, H, dh = 5, 16, 4, 4   # tokens, width, heads, size
+
+def gqa(X, Wq, Wk, Wv, G):
+    """Causal attention, H query heads, G K/V heads."""
+    Q = (X @ Wq).reshape(n, H, dh)   # H query heads,
+    K = (X @ Wk).reshape(n, G, dh)   # but G key heads
+    V = (X @ Wv).reshape(n, G, dh)   # and G value heads
+    mask = np.triu(np.full((n, n), -np.inf), k=1)
+    out = np.zeros((n, H, dh))
+    for h in range(H):
+        g = h // (H // G)            # group of head h
+        S = Q[:, h] @ K[:, g].T / np.sqrt(dh) + mask
+        A = np.exp(S - S.max(1, keepdims=True))
+        out[:, h] = (A / A.sum(1, keepdims=True)) @ V[:, g]
+    return out.reshape(n, H * dh), 2 * G * dh
+
+X = rng.normal(size=(n, d))
+Wq = rng.normal(size=(d, H * dh))
+for G in [4, 2, 1]:                  # MHA, GQA, MQA
+    Wk, Wv = rng.normal(size=(2, d, G * dh))
+    out, cache = gqa(X, Wq, Wk, Wv, G)
+    print(f"G={G}: output {out.shape}, cache {cache}")
+\end{lstlisting}
+The output has the same shape in all three cases; only the cache shrinks
+(32, 16 and 8 numbers per token per layer). Real implementations avoid the
+loop by repeating each key and value head $H/G$ times in memory just before
+the matrix multiply, which costs nothing in the cache.
+
+Ainslie and colleagues also showed how to convert an existing multi-head
+model instead of training from scratch: average the key projections of the
+heads in each group into one (and the same for values), then continue
+training briefly to let the model adjust. They called this
+\emph{uptraining}, and found that about $5\%$ of the original pretraining
+compute was enough to recover most of the quality. GQA spread quickly:
+LLaMA~2 used it in its two largest models, LLaMA~3 at every size, and
+Mistral~7B as well.\sidenote{DeepSeek-V2 (2024) went further with \emph{multi-head
+latent attention}, caching one small learned vector per token from which
+every head's keys and values are reconstructed: a low-rank compression of
+the cache (\seevol{1}{Chapter 7}).}
+
+\begin{keyidea}
+The KV cache stores what past tokens offer, not how each head looks at them.
+Letting groups of query heads share keys and values divides the cache by the
+group size while keeping every head's own attention pattern.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Gated feed-forward layers: SwiGLU}\label{sec:ch07-swiglu}
+
+Why care? The feed-forward network holds two thirds of the parameters of
+every block (\seevol{7}{Chapter 7}). If a different design for it gives
+lower loss for the same parameter count and compute, that improvement is
+free, and it compounds across every layer of every model. That is the whole
+story of SwiGLU: a small, cheap change that reliably lowers the loss.
+
+\subsection{A valve on every unit}
+
+A standard feed-forward hidden unit computes $\sigma(\vect{w}\cdot\vect{x})$:
+one direction in the input, one nonlinearity. A \emph{gated} unit computes
+two linear functions of the input and multiplies them,
+\[
+\underbrace{\sigma(\vect{w}\cdot\vect{x})}_{\text{gate}} \times \underbrace{(\vect{v}\cdot\vect{x})}_{\text{content}} .
+\]
+Think of a pipe with a valve. The content $\vect{v}\cdot\vect{x}$ is what
+flows; the gate decides how far the valve is open, and the gate looks at a
+\emph{different} direction of the input. So the unit can say ``pass along
+feature $\vect{v}$, but only in contexts where feature $\vect{w}$ is
+present'', a conditional that an ordinary unit cannot express on its own.
+The idea comes from the gated linear unit (GLU) of Yann Dauphin and
+colleagues (2016), who used a sigmoid gate in convolutional language models.
+It is a cousin of the gates of the LSTM (\seevol{7}{Chapter 4}), which also
+multiply a signal by a learned, input-dependent opening between 0 and 1.
+
+Figure~\ref{fig:ch07-swiglu} shows the layer built from such units. In 2020
+Noam Shazeer tried replacing the sigmoid gate with several other functions;
+the version with the \emph{Swish} or \emph{SiLU} activation,
+$\operatorname{SiLU}(a) = a\,\sigma(a)$ (\seevol{5}{Chapter 5}), is the one
+that took over.
+
+\begin{widefigure}
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  box/.style={lmnode, minimum height=0.62cm},
+  op/.style={circle, draw=accent, fill=white, inner sep=0pt, minimum size=5mm, font=\small},
+  lab/.style={font=\scriptsize, text=black!65, align=center}]
+  \node[box] (x) at (0,0) {$\mathbf{x}\in\mathbb{R}^{d}$};
+  \node[box] (w1) at (3.0,0.8) {$\mathbf{W}_1\T\mathbf{x}$};
+  \node[box] (w3) at (3.0,-0.8) {$\mathbf{W}_3\T\mathbf{x}$};
+  \node[box, fill=lmgold!20, draw=lmgold!80!black] (act) at (5.6,0.8) {SiLU};
+  \node[op] (mul) at (7.6,0) {$\odot$};
+  \node[box] (w2) at (9.6,0) {$\mathbf{W}_2\T(\cdot)$};
+  \node[box] (y) at (11.9,0) {output $\in\mathbb{R}^{d}$};
+  \draw[lmarrow] (x.east) -- ++(0.5,0) |- (w1.west);
+  \draw[lmarrow] (x.east) -- ++(0.5,0) |- (w3.west);
+  \draw[lmarrow] (w1) -- (act);
+  \draw[lmarrow] (act.east) -| (mul.north);
+  \draw[lmarrow] (w3.east) -| (mul.south);
+  \draw[lmarrow] (mul) -- (w2);
+  \draw[lmarrow] (w2) -- (y);
+  \node[lab] at (5.6,1.5) {gate branch: how far each valve opens};
+  \node[lab] at (5.6,-1.45) {content branch: what flows};
+  \node[lab, anchor=north west] at (7.72,-0.6) {elementwise product};
+\end{tikzpicture}
+\caption{The SwiGLU feed-forward layer. The input is projected twice to width
+$d_{\mathrm{ff}}$. One copy goes through SiLU and acts as a gate on the
+other, element by element, and the gated vector is projected back to width
+$d$. Compared with the standard layer there is one extra matrix,
+$\mathbf{W}_3$.}
+\label{fig:ch07-swiglu}
+\end{widefigure}
+
+\begin{definition}{The SwiGLU feed-forward layer}{ch07-swiglu}
+With $\mat{W}_1, \mat{W}_3\in\R^{d\times d_{\mathrm{ff}}}$ and
+$\mat{W}_2\in\R^{d_{\mathrm{ff}}\times d}$, and no biases,
+\begin{equation}\label{eq:ch07-swiglu}
+\operatorname{FFN}_{\mathrm{SwiGLU}}(\vect{x}) = \mat{W}_2\T\Big(\operatorname{SiLU}\big(\mat{W}_1\T\vect{x}\big)\odot\big(\mat{W}_3\T\vect{x}\big)\Big),
+\end{equation}
+where $\operatorname{SiLU}(a) = a/(1+e^{-a})$ acts elementwise and $\odot$ is the elementwise product. Hidden
+unit $j$ outputs $\operatorname{SiLU}(\vect{w}_{1,j}\cdot\vect{x})\,(\vect{w}_{3,j}\cdot\vect{x})$,
+where $\vect{w}_{1,j}$ and $\vect{w}_{3,j}$ are the $j$-th columns of
+$\mat{W}_1$ and $\mat{W}_3$.
+\end{definition}
+
+Figure~\ref{fig:ch07-glu} puts one such unit next to an ordinary one. Panel
+(a) compares the activations: SiLU looks like a smoothed ReLU with a small
+negative dip (its minimum is about $-0.28$, at $a\approx-1.28$). Panels (b)
+and (c) show the response of a single hidden unit over a two-dimensional
+input. The ReLU unit is a single fold: flat on one side of a line, a ramp
+on the other, varying only along $\vect{w}$. The SwiGLU unit's response
+bends: it is positive in one region, negative in another, and its sign flips
+across the line $\vect{v}\cdot\vect{x}=0$, wherever the gate is open.
+
+\begin{widefigure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch07_glu.pdf}
+\caption{Ordinary and gated hidden units. (a) ReLU, GELU and SiLU; SiLU is
+$a\,\sigma(a)$, smooth with a shallow dip below zero. (b) One ReLU unit,
+$\mathrm{ReLU}(\mathbf{w}\cdot\mathbf{x})$, over a 2-D input, for
+$\mathbf{w}=(1,0.5)$: a single fold, constant along lines perpendicular to
+$\mathbf{w}$. (c) One SwiGLU unit,
+$\mathrm{SiLU}(\mathbf{w}\cdot\mathbf{x})\,(\mathbf{v}\cdot\mathbf{x})$ with
+$\mathbf{v}=(-0.6,1)$: where the gate along $\mathbf{w}$ is shut (lower
+left) the unit is nearly silent; where it is open, the output follows
+$\mathbf{v}\cdot\mathbf{x}$ and changes sign. Colours run from blue
+(negative) to red (positive).}
+\label{fig:ch07-glu}
+\end{widefigure}
+
+\begin{whybox}{Why should multiplying two linear functions help? Isn't the product just a quadratic?}
+Roughly, yes, and that is the point. A layer of ReLU units is a sum of
+folds, piecewise linear in its input. To compute something like ``feature
+$A$ \emph{and} feature $B$'' or ``the size of $B$, but only when $A$ is
+present'', which are products, it must approximate the curved surface of a
+product with many folds. A gated unit computes such a product directly, in
+one unit. Language is full of interactions of this kind: the right
+continuation of ``bank'' depends on whether ``river'' or ``loan'' is in the
+context, and a gate can let one feature switch another on. There is also a
+benefit for learning. The derivative of the unit with respect to the content
+$c = \vect{v}\cdot\vect{x}$ is $\operatorname{SiLU}(\vect{w}\cdot\vect{x})$,
+which does not saturate as $c$ grows, so the content branch passes gradient
+along like a linear layer whenever the gate is open. None of this amounts to
+a proof that SwiGLU must win; it is a reason to expect that it might, and
+experiments confirm that it does.
+\end{whybox}
+
+\subsection{Keeping the parameter count fair}
+
+There is one piece of bookkeeping. SwiGLU has three matrices where the
+standard layer had two, so with the usual width $d_{\mathrm{ff}} = 4d$ it
+would have $3\times4d^2 = 12d^2$ parameters instead of $8d^2$, and any
+improvement might just be the extra capacity. To compare fairly, Shazeer
+shrank the hidden width to match:
+\[
+3\,d\,d_{\mathrm{ff}} = 2\,d\,(4d) \quad\Longrightarrow\quad d_{\mathrm{ff}} = \tfrac{8}{3}d \approx 2.67\,d .
+\]
+At equal parameters and equal compute, the gated variants still gave lower
+loss in his experiments, and SwiGLU was among the best. Later models
+treat $d_{\mathrm{ff}}$ as a free choice again; LLaMA~3 8B uses
+$d_{\mathrm{ff}} = 14{,}336 = 3.5d$.
+
+\begin{example}{LLaMA's odd-looking width}{ch07-ffwidth}
+LLaMA-7B has $d = 4096$. The parameter-matched width is
+$\tfrac83\times4096 = 10{,}922.7$. Hardware runs fastest on matrix sizes that
+are multiples of a power of two, so the LLaMA code rounds up to the next
+multiple of 256: $10{,}922.7/256 = 42.67$, so the width becomes
+$43\times256 = 11{,}008$. The layer has
+$3\times4096\times11{,}008 = 135{,}266{,}304$ parameters, against
+$8\times4096^2 = 134{,}217{,}728$ for a standard $4d$ layer: within
+$0.8\%$. Per token it costs about twice its parameter count in FLOPs, as
+any matrix layer does, so the compute is matched too.
+\end{example}
+
+PaLM (2022) and LLaMA (2023) adopted SwiGLU, and from there it spread to
+nearly every open model. The person behind it deserves a box of his own.
+
+\begin{history}{Noam Shazeer's efficiency streak (2017--2021)}
+It is unusual for one researcher to be behind most of a chapter, but this
+one comes close. Noam Shazeer, who joined Google in its early years and worked on
+its search systems before turning to neural networks, was one of
+the eight authors of \emph{Attention Is All You Need} (2017). The same year
+he was first author of the paper that revived mixtures of experts at scale,
+with the memorable title \emph{Outrageously Large Neural Networks}
+(Section~\ref{sec:ch07-moe}). In 2019, as sole author, he proposed
+multi-query attention, the ancestor of GQA. In 2020, again alone, he
+published the GLU-variants paper behind SwiGLU, four pages of careful
+experiments that end with the sentence quoted at the head of this chapter.
+In 2021 he was a co-author, with William Fedus and Barret Zoph, of the
+Switch Transformer. He later left Google to co-found the chatbot company
+Character.AI. The ideas share a temperament: each asks how to get more
+model out of the same hardware, and each was justified by measurements
+rather than theory, which the famous joke about divine benevolence admits
+with disarming honesty.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Mixture of experts: more parameters, same compute}\label{sec:ch07-moe}
+
+Why care? Chapter~\ref{ch:03} gave us the scaling laws: more parameters,
+trained on more data, mean lower loss. But in a dense Transformer every
+parameter is used for every token, so a model with $N$ parameters costs about
+$2N$ FLOPs per token to run and $6N$ to train. Parameters and compute are
+welded together. What if they could be separated, so that a model could
+\emph{store} the knowledge of a huge network while \emph{spending} the
+compute of a small one on each token?
+
+That is the promise of a mixture of experts (MoE). Replace the single
+feed-forward network in a block by $E$ of them, the \emph{experts}, and add a
+small \emph{router} that looks at each token and sends it to just $k$ of
+them, typically one or two. The token pays for $k$ experts, but the model
+owns $E$. Figure~\ref{fig:ch07-moe} shows the layer.
+
+\begin{widefigure}
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  ex/.style={draw=black!35, fill=black!4, rounded corners=2pt, minimum width=1.05cm,
+    minimum height=0.75cm, font=\scriptsize\sffamily, align=center},
+  exon/.style={draw=accent, fill=accent!14, rounded corners=2pt, minimum width=1.05cm,
+    minimum height=0.75cm, font=\scriptsize\sffamily, align=center},
+  lab/.style={font=\scriptsize, text=black!65, align=center}]
+  \node[lmnode] (x) at (-0.4,-0.6) {token\\$\mathbf{x}$};
+  \node[lmnode, fill=lmgold!20, draw=lmgold!80!black] (r) at (2.1,-0.6) {router\\$\mathrm{softmax}(\mathbf{W}_r\T\mathbf{x})$};
+  \draw[lmarrow] (x) -- (r);
+  % router probabilities as bars
+  \foreach \e/\p in {1/0.10,2/0.05,3/0.46,4/0.04,5/0.08,6/0.21,7/0.03,8/0.03} {
+    \pgfmathsetmacro{\yy}{2.1-0.6*\e}
+    \ifnum\e=3 \def\bc{accent!70}\else\ifnum\e=6 \def\bc{accent!70}\else\def\bc{black!25}\fi\fi
+    \fill[\bc] (4.35,\yy-0.1) rectangle ++(\p*2.4,0.2);
+    \node[font=\tiny, anchor=east, text=black!60] at (4.28,\yy) {$p_{\e}$};
+  }
+  \node[lab, anchor=south] at (4.95,1.7) {router probabilities};
+  % experts
+  \foreach \e in {1,...,8} {
+    \pgfmathsetmacro{\yy}{2.1-0.6*\e}
+    \ifnum\e=3 \node[exon, minimum height=0.46cm] (E\e) at (7.9,\yy) {FFN$_{\e}$};
+    \else\ifnum\e=6 \node[exon, minimum height=0.46cm] (E\e) at (7.9,\yy) {FFN$_{\e}$};
+    \else \node[ex, minimum height=0.46cm] (E\e) at (7.9,\yy) {FFN$_{\e}$}; \fi\fi
+  }
+  \draw[lmarrow] (5.55,0.3) -- (E3.west);
+  \draw[lmarrow] (4.95,-1.5) -- (E6.west);
+  \node[lab, anchor=north] at (7.9,-3.0) {top-2: only these two run};
+  \node[circle, draw=accent, fill=white, inner sep=0pt, minimum size=5mm, font=\small] (sum) at (9.9,-0.6) {$\Sigma$};
+  \draw[lmarrow] (E3.east) -- node[lab, above, sloped] {$\times g_3$} (sum);
+  \draw[lmarrow] (E6.east) -- node[lab, below, sloped] {$\times g_6$} (sum);
+  \node[lmnode] (y) at (11.5,-0.6) {output\\$\mathbf{y}$};
+  \draw[lmarrow] (sum) -- (y);
+\end{tikzpicture}
+\caption{A mixture-of-experts layer with $E=8$ experts and top-2 routing,
+replacing the feed-forward sublayer of a block. The router scores every
+expert for this token; the two highest-scoring experts (here 3 and 6) process
+the token, and their outputs are mixed with weights $g_3$ and $g_6$. The
+other six experts do no work for this token, but a different token may pick
+a different pair.}
+\label{fig:ch07-moe}
+\end{widefigure}
+
+\subsection{The layer}
+
+\begin{definition}{A mixture-of-experts layer with top-$k$ routing}{ch07-moe}
+Let $\operatorname{FFN}_1,\dots,\operatorname{FFN}_E$ be feed-forward
+networks mapping $\R^d$ to $\R^d$ (the experts), and let
+$\mat{W}_r\in\R^{d\times E}$ be the router's weights. For a token vector
+$\vect{x}\in\R^d$, compute router probabilities
+$\vect{p}(\vect{x}) = \softmax(\mat{W}_r\T\vect{x})\in\R^E$, let
+$\mathcal{T}(\vect{x})$ be the set of the $k$ experts with the largest
+$p_e(\vect{x})$, and output
+\begin{equation}\label{eq:ch07-moe}
+\vect{y} = \sum_{e\in\mathcal{T}(\vect{x})} g_e(\vect{x})\,\operatorname{FFN}_e(\vect{x}),
+\qquad g_e(\vect{x}) = \frac{p_e(\vect{x})}{\sum_{e'\in\mathcal{T}(\vect{x})}p_{e'}(\vect{x})} .
+\end{equation}
+For $k=1$ the Switch Transformer uses $g_e = p_e$ itself, without
+renormalising, so that the router still receives a gradient.
+\end{definition}
+
+Each part of the definition does a job. The softmax makes the router's
+scores comparable. The top-$k$ selection is what saves compute: experts
+outside $\mathcal{T}(\vect{x})$ are never run for this token. And the gates
+$g_e$ let the router \emph{learn}. The selection itself is a hard, discrete
+choice with no useful gradient, but the output depends smoothly on the gate
+values, so backpropagation tells the router whether giving more weight to
+expert 3 or to expert 6 would have lowered the loss. Over many tokens, that
+nudges the router towards sending tokens to the experts that handle them
+best. (The renormalisation in equation~\eqref{eq:ch07-moe} is why top-1
+needs the special case: with one expert selected, the renormalised gate is
+always exactly 1 and carries no information.)
+
+\begin{example}{Counting Mixtral 8$\times$7B}{ch07-mixtral}
+Mixtral 8$\times$7B (Mistral AI, 2023) has $L = 32$ blocks of width
+$d = 4096$, GQA attention with 32 query heads and 8 key/value heads of size
+128, and in every block $E = 8$ SwiGLU experts of width
+$d_{\mathrm{ff}} = 14{,}336$ with top-2 routing. Its vocabulary has 32,000
+tokens, with separate input and output embeddings. Per block:
+\begin{align*}
+\text{one expert:}\quad & 3\times4096\times14{,}336 = 176{,}160{,}768\\
+\text{attention:}\quad & 2\times4096^2 + 2\times4096\times1024 = 41{,}943{,}040\\
+\text{router, two norms:}\quad & 4096\times8 + 2\times4096 = 40{,}960 .
+\end{align*}
+(In the attention line, $\mat{W}_Q$ and $\mat{W}_O$ are $4096\times4096$;
+$\mat{W}_K$ and $\mat{W}_V$ are $4096\times1024$.)
+The total counts all eight experts; the \emph{active} count, what a single
+token actually passes through, counts two. With the embeddings
+($2\times32{,}000\times4096 = 262{,}144{,}000$) and a final norm:
+\begin{align*}
+\text{total} &= 32\times(8\times176.2 + 41.9 + 0.04)\text{M} + 262\text{M} \approx 46.7\text{B},\\
+\text{active} &= 32\times(2\times176.2 + 41.9 + 0.04)\text{M} + 262\text{M} \approx 12.9\text{B}.
+\end{align*}
+These match the published figures: Mixtral holds 47 billion parameters but
+spends the compute of a 13-billion-parameter dense model on each token,
+about $2\times12.9\times10^9 \approx 2.6\times10^{10}$ FLOPs in the weight
+matrices.
+\end{example}
+
+Those two numbers are easy to confuse, and the model's name makes it
+worse.
+
+\begin{pitfall}
+The name ``8$\times$7B'' invites you to multiply: eight experts of a 7B model,
+so 56 billion parameters, and two of them active, so 14 billion. Both
+numbers are wrong. Only the feed-forward layers are replicated; attention,
+norms and embeddings are shared by all experts, so the total is 46.7
+billion, and the active count is 12.9 billion. When you read about an MoE
+model, always ask for both numbers: \emph{total} parameters set the memory
+needed to hold it, \emph{active} parameters set the compute per token.
+\end{pitfall}
+
+\subsection{The rich get richer: load balancing}
+
+Train the layer of Definition~\ref{def:ch07-moe} as it stands and something
+goes wrong. To see it truthfully, we can train a very small MoE ourselves.
+Figure~\ref{fig:ch07-balance} uses a synthetic task: each ``token'' is a point
+in the plane drawn from one of eight well-separated clusters, and each
+cluster has its own linear rule for the target. One linear expert cannot
+fit all eight rules, but eight experts could, one per cluster, if only the
+router would deal the clusters out evenly.
+
+It doesn't. Panel (a) shows the share of tokens each expert receives as
+training proceeds. The freshly initialised router happens to favour some
+experts over others, and from the first steps four of the eight receive no
+tokens at all. They never recover. The other four split the eight clusters
+between them, and panel (c) shows the resulting map, with whole groups of
+clusters lumped into one expert's territory. The mechanism is a feedback
+loop. The experts that receive tokens get gradient updates and improve on
+those tokens, so the router learns to keep sending them there. An expert
+that receives no tokens receives no gradient for its own weights, so it
+stays as useless as it was at initialisation and never becomes the best
+choice for anything. The same loop operates, less dramatically, among the
+survivors: an expert that wins a few extra tokens trains on them, gets
+better at them, and wins more. The rich get richer, the poor starve, and
+the model ends up using half the parameters it paid for.
+
+\begin{widefigure}
+\centering
+\includegraphics[width=\linewidth]{ch07_balance.pdf}
+\caption{A real (tiny) mixture of experts trained in NumPy on a synthetic
+task: 2-D inputs from eight clusters, a different linear target in each,
+eight linear experts and top-1 routing. (a, b) The share of held-out tokens
+sent to each expert (colours) during training. Without help, four experts
+get no tokens from the start and never recover; with the balancing loss of
+equation~\eqref{eq:ch07-aux} (coefficient $\alpha=1$, tuned for this toy)
+all eight stay in use. (c, d) The router's final map of the input plane: who
+owns which inputs. Notice in (c) how the starved experts force whole groups of
+clusters to share one expert, multiplying the test error by ten.}
+\label{fig:ch07-balance}
+\end{widefigure}
+
+The standard cure adds an auxiliary term to the loss that rewards balanced
+routing. Here is the version from the Switch Transformer. For a batch of
+$M$ tokens, define two numbers for each expert $i$: the fraction of tokens
+it receives, and the average router probability it is given,
+\begin{equation*}
+f_i = \frac{\text{tokens whose top choice is } i}{M},
+\qquad
+P_i = \frac{1}{M}\sum_{\text{tokens } \vect{x}} p_i(\vect{x}) .
+\end{equation*}
+Both sum to 1 over the experts. (With top-$k$ routing, $f_i$ counts every
+token that selects expert $i$ and divides by $kM$.) The balancing loss is
+\begin{equation}\label{eq:ch07-aux}
+\mathcal{L}_{\text{balance}} = \alpha\, E \sum_{i=1}^{E} f_i\,P_i ,
+\end{equation}
+added to the language-modelling loss with a small coefficient ($\alpha = 0.01$
+in the Switch paper). Figure~\ref{fig:ch07-balance}(b) and (d) show its
+effect on our toy: all eight experts stay in use, each cluster gets an
+expert of its own, and the test error falls from $0.19$ to $0.02$.
+
+Why this particular formula? Two questions need answering: where is it
+smallest, and how does it push? For the first, suppose the router's
+probabilities agree with its choices, $f_i \approx P_i$. Then
+$\sum_i f_iP_i \approx \sum_i P_i^2$, and by the Cauchy--Schwarz inequality
+(\seevol{1}{Chapter 2}) applied to the vectors $(P_1,\dots,P_E)$ and
+$(1,\dots,1)$,
+\[
+1 = \Big(\sum_{i=1}^E P_i\cdot 1\Big)^2 \le \Big(\sum_i P_i^2\Big)\Big(\sum_i 1^2\Big) = E\sum_i P_i^2,
+\]
+with equality exactly when all the $P_i$ are equal. So
+$E\sum_i P_i^2 \ge 1$, with the minimum value 1 reached by the uniform split
+$P_i = 1/E$. The factor $E$ in equation~\eqref{eq:ch07-aux} is there to
+make that minimum 1 whatever the number of experts.
+
+\begin{whybox}{Why does the balancing loss multiply $f_i$ by $P_i$? Why not just penalise the token counts directly?}
+Because the token counts have no gradient. The fraction $f_i$ counts
+discrete top-$k$ decisions; nudging a router weight slightly changes no
+decision at all (until a choice flips, all at once), so the derivative of
+$f_i$ with respect to every parameter is zero almost everywhere. A loss built
+from $f_i$ alone, like $\sum_i f_i^2$, would be invisible to gradient
+descent. The probabilities $P_i$ are smooth functions of the router weights.
+In the product, $f_i$ acts as a \emph{constant weight} telling the gradient
+where to push: the derivative of $\alpha E\sum_i f_iP_i$ with respect to
+$P_i$ is $\alpha E f_i$, largest for the most overloaded expert. Lowering
+an overloaded expert's average probability lowers the loss most, and as its
+probability falls, some of its tokens flip to other experts. The counts are
+the measurement; the probabilities are the handle.
+\end{whybox}
+
+A small example shows the numbers. With $E=4$ experts, suppose a batch gives
+$\vect{f} = (0.50, 0.25, 0.15, 0.10)$ and $\vect{P} = (0.40, 0.30, 0.20, 0.10)$.
+Then $E\sum_i f_iP_i = 4\times(0.200 + 0.075 + 0.030 + 0.010) = 1.26$, above
+the balanced value of 1. The gradient with respect to $\vect{P}$ is
+proportional to $\vect{f}$, so expert 1's probability is pushed down twice
+as hard as expert 2's and five times as hard as expert 4's.
+
+\subsection{Capacity and what MoE costs}
+
+Balancing on average is not quite enough, because hardware wants fixed
+sizes. When experts live on different accelerators, each one is allotted a
+fixed \emph{capacity}, a maximum number of tokens per batch, set to
+$(\text{tokens}/E)$ times a \emph{capacity factor} a little above 1 (values
+like 1.25 are common). Tokens routed to an expert that is already full are
+\emph{dropped} by that expert: they skip the layer and continue along the
+residual stream unchanged, which the model can tolerate if it happens
+rarely. Better balance means fewer drops, which is another reason the
+balancing loss matters.
+\marginfig{ch07_touch.pdf}{Share of experts read by one decoding step,
+$1-(1-k/E)^M$, for uniform random routing; dots are simulations. With 8
+experts and top-2, sixteen tokens already touch 99\% of them.}
+
+Modern MoE models have pushed the design in two directions. One is
+\emph{fine-grained} experts: many small experts with several active, so
+that each token's computation is assembled from a richer menu of
+combinations. DeepSeek-V3 (2024) has 256 routed experts per layer, of which 8
+are active for each token, plus one \emph{shared} expert that every token
+uses, for 671 billion parameters in total and 37 billion active. The other
+is balancing without the auxiliary loss, which slightly distorts the
+training objective: DeepSeek-V3 instead adds a per-expert bias to the router
+scores, used only for choosing experts, and nudges each bias up or down
+after each step according to whether its expert was under- or overloaded.
+
+\begin{inpractice}
+MoE saves FLOPs, not memory. All $E$ experts must sit in accelerator
+memory, so Mixtral needs the memory of a 47B model while computing like a
+13B one. At small batch sizes, as in Chapter~\ref{ch:06}, decoding is
+memory-bound, and a step reads only the experts its tokens chose, a real
+saving. But as the batch grows, the tokens choose different experts, and
+soon every expert is read on every step. If routing were uniformly random,
+an expert would escape all $M$ tokens with probability $(1-k/E)^M$, so the
+expected share of experts read is $1-(1-k/E)^M$, plotted in the margin.
+In training, experts are spread across accelerators (\emph{expert
+parallelism}), and each MoE layer must ship every token to its experts'
+devices and back, an all-to-all exchange whose cost is a major engineering
+concern; \seevol{12}{Chapter 5} treats it properly.
+\end{inpractice}
+
+What do the experts actually learn? Less than the name suggests. Analyses of Mixtral
+found no clear division by topic (no ``biology expert'') but did find
+routing patterns tied to syntax and token types, with consecutive tokens
+often sent to the same expert.
+
+\begin{keyidea}
+A mixture of experts decouples parameters from compute: total parameters
+set what the model can store and the memory it needs, active parameters set
+the FLOPs per token. Routing is learned through the gates, and an auxiliary
+loss on $f_i P_i$ keeps the rich-get-richer dynamics from starving experts.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Beyond attention: the return of recurrence}\label{sec:ch07-ssm}
+
+Everything so far has made attention cheaper without changing what it is.
+Every token still keeps its keys and values forever, so the memory of a
+sequence grows linearly with its length and the total work of reading it
+grows quadratically. Even the more aggressive variants keep this shape.
+\emph{Sliding-window attention}, used for example in Mistral~7B with a
+window of 4,096 tokens, lets each layer attend only to the most recent $W$
+positions, which caps the cache at $W$ tokens per layer; information from
+further back can still arrive, but only by being relayed from layer to
+layer, much as a convolutional network's receptive field grows with depth
+(\seevol{6}{Chapter 2}).
+
+The recurrent networks of \seevol{7}{Chapter 3} had the opposite shape.
+They carried a fixed-size state from token to token: constant memory, linear
+total work, no cache at all. They lost to the Transformer because they were
+slow to train (one step after another) and forgetful. A line of research
+starting around 2020 asked whether both weaknesses could be fixed, and
+Figure~\ref{fig:ch07-recurrence} pictures the trade it is after.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=0.75cm, y=0.75cm,
+  tok/.style={draw=black!35, fill=black!4, minimum size=0.48cm, inner sep=0pt, font=\tiny\sffamily},
+  kv/.style={draw=lmgold!80!black, fill=lmgold!30, minimum width=0.48cm, minimum height=0.3cm, inner sep=0pt},
+  st/.style={draw=accent, fill=accent!14, minimum width=0.9cm, minimum height=0.9cm, inner sep=0pt,
+    font=\scriptsize\sffamily, rounded corners=2pt},
+  lab/.style={font=\scriptsize, text=black!65, align=center}]
+  % (a) attention
+  \node[font=\small\bfseries, anchor=west] at (-0.5,3.4) {(a) attention: the memory grows};
+  \foreach \t in {1,...,8} {
+    \node[tok] (a\t) at (\t-1,0) {$x_{\t}$};
+    \node[kv] at (\t-1,0.75) {};
+  }
+  \foreach \t in {1,...,7} { \draw[black!30, -{Stealth[length=1.2mm]}] (\t-1,1.0) to[bend left=25] (7,1.85); }
+  \node[tok, draw=accent, fill=accent!20] (q) at (7,2.35) {$q_8$};
+  \node[lab, anchor=west] at (8.0,0.75) {cache: one key and value\\per token, per layer};
+  \node[lab, anchor=west] at (8.0,2.35) {token 8 reads all of it};
+  % (b) recurrence
+  \begin{scope}[yshift=-4.2cm]
+    \node[font=\small\bfseries, anchor=west] at (-0.5,3.4) {(b) recurrence: the memory is fixed};
+    \foreach \t in {1,...,8} { \node[tok] (b\t) at (\t-1,0) {$x_{\t}$}; }
+    \foreach \t in {1,...,7} {
+      \node[st, minimum width=0.42cm, minimum height=0.42cm] (h\t) at (\t-1,1.5) {};
+      \draw[black!40, -{Stealth[length=1.2mm]}] (b\t.north) -- (h\t.south);
+    }
+    \foreach \t [evaluate=\t as \n using int(\t+1)] in {1,...,6} { \draw[accent!70, -{Stealth[length=1.4mm]}] (h\t.east) -- (h\n.west); }
+    \node[st, minimum width=0.42cm, minimum height=0.42cm] (h8) at (7,1.5) {};
+    \draw[black!40, -{Stealth[length=1.2mm]}] (b8.north) -- (h8.south);
+    \draw[accent!70, -{Stealth[length=1.4mm]}] (h7.east) -- (h8.west);
+    \node[lab, anchor=west] at (8.0,1.5) {state $\mathbf{h}_t$: the same size\\after 8 tokens or 8 million};
+    \node[lab, anchor=west] at (8.0,0.0) {each token updates the state,\\then is forgotten};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two ways to remember the past. (a) Attention keeps every token's
+key and value, so the newest token can look anything up exactly, but memory
+and per-token work grow with the length. (b) A recurrence folds each token
+into a fixed-size state: constant memory and constant work per token, but
+whatever the state did not keep is gone.}
+\label{fig:ch07-recurrence}
+\end{figure}
+
+\subsection{Attention without the softmax is a recurrence}
+
+Here is a first surprise, due to Angelos Katharopoulos and colleagues (2020).
+Take causal attention for one query and remove the softmax, replacing it by
+plain dot products. The output at position $t$ is
+\[
+\vect{y}_t = \sum_{s\le t} (\vect{q}_t\cdot\vect{k}_s)\,\vect{v}_s
+ = \sum_{s\le t}\vect{v}_s\,(\vect{k}_s\T\vect{q}_t)
+ = \Big(\sum_{s\le t}\vect{v}_s\vect{k}_s\T\Big)\vect{q}_t
+\]
+(a number times a vector is the vector times the number, and then the sum
+of matrix--vector products is the summed matrix times the vector). The
+matrix in brackets, call it $\mat{S}_t\in\R^{d_v\times d_k}$, satisfies
+\begin{equation}\label{eq:ch07-linattn}
+\mat{S}_t = \mat{S}_{t-1} + \vect{v}_t\vect{k}_t\T, \qquad \vect{y}_t = \mat{S}_t\,\vect{q}_t .
+\end{equation}
+That is a recurrent network: a fixed-size state $\mat{S}_t$, updated by each
+token and read out by each query. Its memory is $d_vd_k$ numbers per head
+however long the sequence, instead of a cache that grows by $d_k+d_v$ per
+token. Such \emph{linear attention} is cheaper but, in this plain form,
+noticeably worse at language modelling: the state only ever adds, it never
+forgets, and it cannot sharpen its lookups the way a softmax can.
+
+\subsection{State-space models}
+
+The other route came from control theory and signal processing. A linear
+state-space model maps an input sequence $x_t$ (one channel, a number per
+token) to an output $y_t$ through a hidden state $\vect{h}_t\in\R^{N}$:
+\begin{equation}\label{eq:ch07-ssm}
+\vect{h}_t = \bar{\mat{A}}\,\vect{h}_{t-1} + \bar{\vect{b}}\,x_t, \qquad
+y_t = \vect{c}\T\vect{h}_t ,
+\end{equation}
+with $\bar{\mat{A}}\in\R^{N\times N}$ and $\bar{\vect{b}},\vect{c}\in\R^N$.
+(The bars are because these are usually derived from a continuous-time
+system $\vect{h}'(\tau) = \mat{A}\vect{h}(\tau) + \vect{b}\,x(\tau)$ by
+choosing a step size $\Delta$. For example, for a single decaying state with
+$\mat{A} = -1$, holding the input constant over each step gives
+$\bar{a} = e^{-\Delta}$ and $\bar{b} = 1-e^{-\Delta}$.) A model applies one such
+system to each of its $d$ channels and mixes channels with ordinary
+linear layers and gates between them. Albert Gu, Karan Goel and Christopher
+Ré's S4 (2021) showed that with a carefully structured $\bar{\mat{A}}$ these
+models could track dependencies over thousands of steps, far beyond what
+LSTMs managed.
+
+\begin{whybox}{A recurrence must be computed one step after another. How can it train in parallel like a Transformer?}
+Because the recurrence is \emph{linear} in the state, and linear steps can be
+combined before they are applied. Take a single channel with a scalar state,
+$h_t = a_th_{t-1} + b_t$ (here $b_t$ stands for the input term
+$\bar{b}\,x_t$). Each step is an affine map $h\mapsto a h + b$, which we can
+record as the pair $(a, b)$. Applying $(a_1, b_1)$ and then $(a_2, b_2)$
+gives $a_2(a_1h + b_1) + b_2 = (a_2a_1)h + (a_2b_1 + b_2)$, so two steps
+combine into one pair:
+\[
+(a_2, b_2)\circ(a_1, b_1) = (a_2a_1,\ a_2b_1 + b_2).
+\]
+This combination is \emph{associative}: grouping three steps as
+$(3\circ2)\circ1$ or $3\circ(2\circ1)$ gives the same pair (both equal
+$h\mapsto a_3a_2a_1h + a_3a_2b_1 + a_3b_2 + b_3$). Associativity is exactly
+what lets us combine in a tree instead of a chain: in the first round,
+combine steps 1 and 2, steps 3 and 4, and so on, all at once; in the next
+round combine the pairs of pairs; after $\log_2 n$ rounds every prefix is
+known. This \emph{parallel scan} computes all $n$ states in $O(\log n)$
+sequential rounds on parallel hardware, against $n$ rounds for the naive
+loop. When the coefficients do not depend on $t$, there is an even simpler
+route: unrolling gives $h_t = \sum_{s\le t} a^{t-s}b_s$, a convolution, which
+can be computed for all $t$ at once.
+\end{whybox}
+
+\subsection{Selectivity: Mamba}
+
+S4-style models were fast and good at long, smooth signals like audio, but
+lagged behind Transformers on language. Gu and Tri Dao (2023) pinned down
+why. In equation~\eqref{eq:ch07-ssm} the same $\bar{\mat{A}}$ and $\bar{\vect{b}}$
+are applied to every token, whatever it says. Such a system cannot decide
+that \emph{this} token matters and should be remembered while \emph{that}
+one is filler and should be ignored; everything decays at the same fixed
+rate. Their model, \emph{Mamba}, makes the step size $\Delta_t$, and with it
+$\bar{\mat{A}}_t$ and $\bar{\vect{b}}_t$, as well as $\vect{c}_t$, functions
+of the current token. A large $\Delta_t$ means ``overwrite the state with
+this token''; a small one means ``keep the state, ignore this token''. It is
+the gate of the LSTM again, arrived at from a different direction.
+
+Figure~\ref{fig:ch07-selective} shows why this matters on a tiny memory
+task. A one-number state reads a stream of random distractor values in
+which two tokens are marked as important, and its job is to report the
+value of the most recent marked token. A time-invariant recurrence must pick
+one decay rate for everything: a fast decay is swamped by distractors and
+forgets the marked value in a few steps, while a slow decay barely registers
+the marked value in the first place. A selective recurrence, whose step size
+is computed from the token's ``important'' flag, simply latches each marked
+value and holds it.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\linewidth]{ch07_selective.pdf}
+\caption{Why selectivity matters, on a synthetic memory task. (a) A stream
+of random distractor values (grey) with two marked tokens (gold). The goal
+is to report the most recent marked value (grey band in (b)).
+(b) Time-invariant recurrences $h_t = a\,h_{t-1} + (1-a)\,v_t$ must use one
+decay for every token: $a=0.9$ is buffeted by distractors, $a=0.99$ barely
+moves. The selective recurrence sets
+$\Delta_t = \operatorname{softplus}(12u_t - 7)$ from the token's flag $u_t$
+and uses $\bar a_t = e^{-\Delta_t}$, $\bar b_t = 1-\bar a_t$ (the Mamba
+discretisation with $A=-1$); it holds each marked value almost exactly.}
+\label{fig:ch07-selective}
+\end{figure}
+
+Selectivity has a price: once $\bar{\mat{A}}_t$ depends on the token, the
+convolution trick is gone. Mamba recovers speed with the parallel scan of
+the whybox, implemented so that the expanded state (16 numbers per channel
+in the original model) lives in the accelerator's fast on-chip memory and
+never travels to main memory, the same hardware-aware thinking as
+FlashAttention (\seevol{12}{Chapter 6}). At inference time it is a true
+recurrence: constant memory and constant work per generated token, however
+long the conversation. In its paper Mamba matched or beat Transformers of
+similar size on language modelling at the scales tested.
+
+\begin{history}{State spaces, from Kalman to Mamba (1960--2023)}
+The phrase ``state space'' comes from control engineering. In 1960 Rudolf
+K\'alm\'an published \emph{A New Approach to Linear Filtering and Prediction
+Problems}, describing a system by a hidden state that evolves linearly and
+is observed through noisy measurements, and giving the optimal way to track
+it: the Kalman filter, soon used to navigate spacecraft in the Apollo
+programme. Sixty years later Albert Gu, working with Christopher R\'e at
+Stanford, asked how a fixed-size state could remember a long history as
+faithfully as possible. That line of work led to S4 (2021) and then, with
+Tri Dao (who had also written FlashAttention), to Mamba (2023). A year
+later Dao and Gu's \emph{Transformers are SSMs} (2024) showed that selective
+state-space models and a form of linear attention are two views of one
+family of computations, closing the circle with
+equation~\eqref{eq:ch07-linattn}.
+\end{history}
+
+\subsection{What a fixed state cannot do}
+
+There is no free lunch here either. A fixed-size state must
+\emph{compress} the past, and compression loses information. Attention can
+retrieve any earlier token exactly, because it kept them all; a recurrence
+can retrieve only what it chose to store when the token went by. Tasks that
+need arbitrary exact recall, such as copying a long passage or looking up
+one of thousands of key--value facts given earlier in the prompt, are where
+pure recurrent models fall measurably behind Transformers of the same size,
+and it is no coincidence that these are the abilities Chapter~\ref{ch:05}
+linked to in-context learning. The pragmatic answer has been the
+\emph{hybrid}: mostly recurrent layers, for cheap long-range processing,
+with a few attention layers mixed in, for exact lookup. AI21's Jamba (2024)
+was an early large example. As of this writing, the frontier models are
+still mostly Transformers, but the recurrent revival has made the question
+``do we really need attention everywhere?'' a live one.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+The modern Transformer is the 2017 Transformer with its expensive parts
+re-engineered. Table~\ref{tab:ch07-recipe} collects the results for three
+published models. Rotary position embeddings put relative position into
+every attention score; their slow rotation pairs see only part of the circle
+during training, which is why naive extrapolation fails, and interpolating
+those pairs (position interpolation, NTK-aware scaling, YaRN) or enlarging
+the base before long-context training extends the context. Grouped-query
+attention lets groups of query heads share keys and values, cutting the KV
+cache by the group size. SwiGLU gates each feed-forward unit with a second
+projection of the input and gives lower loss at the same parameter count.
+Mixtures of experts route each token to a few of many feed-forward experts,
+decoupling stored parameters from per-token compute, with an auxiliary loss
+to keep the router from starving experts. And state-space models such as
+Mamba replace the growing cache with a fixed, selectively updated state,
+trading exact recall for constant memory.
+
+\begin{table}[tbp]
+\begin{adjustwidth}{0pt}{-\dimexpr\marginparwidth+\marginparsep\relax}
+\centering
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & GPT-2 XL (2019) & LLaMA~3 8B (2024) & Mixtral 8$\times$7B (2023) \\
+\midrule
+width $d$ / blocks $L$ & 1600 / 48 & 4096 / 32 & 4096 / 32\\
+query / key-value heads & 25 / 25 & 32 / 8 & 32 / 8\\
+positions & learned, 1,024 & RoPE, $b=5\times10^5$ & RoPE, $b=10^6$\\
+normalisation & LayerNorm & RMSNorm & RMSNorm\\
+feed-forward & GELU, $4d$ & SwiGLU, $3.5d$ & 8 SwiGLU experts, top-2\\
+parameters (total / active) & 1.5B / 1.5B & 8.0B / 8.0B & 46.7B / 12.9B\\
+\bottomrule
+\end{tabular}
+\caption{The upgrades in three published configurations. Every architectural
+choice in the table changed between GPT-2 and its successors; the skeleton
+of Figure~\ref{fig:ch07-anatomy} did not.}
+\label{tab:ch07-recipe}
+\end{adjustwidth}
+\end{table}
+
+\begin{recap}
+\begin{itemize}
+\item You can explain, with wavelengths, why RoPE models fail beyond their
+training length, and count the rotation pairs that never complete a turn.
+\item You can describe position interpolation, derive the NTK-aware base
+$b' = b\,s^{d_k/(d_k-2)}$, and explain why stretching only the slow pairs
+preserves short-range resolution.
+\item You can define grouped-query attention, explain why heads that share
+keys and values still attend differently, and compute the KV cache of a GQA
+model.
+\item You can write down the SwiGLU layer, explain what a gate adds to a
+hidden unit, and derive the $\tfrac83d$ width that keeps parameters fixed.
+\item You can define a top-$k$ mixture-of-experts layer, count its total and
+active parameters, and explain why MoE saves compute but not memory.
+\item You can explain the rich-get-richer collapse of routing and show why
+the balancing loss $\alpha E\sum_i f_iP_i$ is minimised by a uniform split
+and still has a gradient.
+\item You can show that linear attention is a recurrence, explain how a
+linear recurrence is computed by a parallel scan, and say what selectivity
+adds and what a fixed-size state gives up.
+\end{itemize}
+\end{recap}
+
+We have now opened up every part of a modern language model and seen why
+each is shaped the way it is. What we have not done is ask what these parts
+actually \emph{do} once trained: which heads copy, which store facts, how a
+model represents more concepts than it has neurons. That is the subject of
+Chapter~\ref{ch:08}, where we treat the residual stream as a communication
+channel and go looking for the circuits inside.
+
+\exercisesection
+\begin{exlist}
+\item\label{ex:ch07-words} \easy A colleague says: ``All these
+upgrades are just tricks to make models faster.'' For each of RoPE scaling,
+GQA, SwiGLU, mixture of experts and state-space models, write two or three
+sentences saying (a) which cost or limitation it addresses, (b) what it
+gives up or risks in exchange, and (c) whether ``just faster'' is a fair
+description.
+
+\item\label{ex:ch07-wave} \easy A model uses RoPE with head size $d_k = 64$
+and base $b = 10^4$, and is trained on sequences of 4,096 tokens.
+(a) How many of its 32 rotation pairs never complete a full turn within the
+training length? (b) How many degrees does its slowest pair sweep over the
+training context, and over 32,768 tokens? (c) If the base is raised to
+$10^6$, how many degrees does the slowest pair sweep over 32,768 tokens?
+
+\item\label{ex:ch07-ntk} \medium (a) Derive the NTK-aware base
+$b' = b\,s^{d_k/(d_k-2)}$ from the requirement that the slowest pair be slowed
+by exactly $s$, and show that pair $i$ is then slowed by $s^{2i/(d_k-2)}$.
+(b) For $d_k = 64$, $b = 10^4$ and $s = 8$, compute $b'$ and the stretch of
+pairs $0$, $8$, $16$ and $31$. (c) By what factor is the wavelength of the
+middle pair ($i = 16$) multiplied? Compare with plain position interpolation.
+
+\item\label{ex:ch07-gqacount} \medium A model has $L = 80$ blocks, width
+$d = 8192$, $H = 64$ query heads of size $d_k = 128$, and stores everything
+in 16 bits. (a) Compute its KV cache per token with MHA, with GQA using
+$G = 8$, and with MQA. (b) How many parameters does GQA with $G=8$ save in
+$\mat{W}_K$ and $\mat{W}_V$, in total over all blocks? (c) The model has 70
+billion parameters and is served on eight 80 GB accelerators. With GQA,
+how many sequences of 32,768 tokens fit in the memory left after the
+weights?
+
+\item\label{ex:ch07-swiglu} \medium (a) Show that a SwiGLU layer with
+$d_{\mathrm{ff}} = \frac83d$ has the same number of parameters as a standard
+two-matrix layer with $d_{\mathrm{ff}} = 4d$ (no biases), and the same FLOPs
+per token. (b) LLaMA-13B has $d = 5120$. Using the rounding rule of
+Example~\ref{ex:ch07-ffwidth}, what is its $d_{\mathrm{ff}}$? (c) For the
+unit $u = \operatorname{SiLU}(a)\,c$, compute $\partial u/\partial c$ and
+$\partial u/\partial a$, and explain which of the two can saturate.
+
+\item\label{ex:ch07-moecount} \medium A hypothetical MoE model has
+$L = 24$ blocks of width $d = 2048$, ordinary multi-head attention
+($4d^2$ parameters per block), and in each block $E = 64$ SwiGLU experts of
+width $d_{\mathrm{ff}} = 1024$ with top-$4$ routing; ignore norms and
+routers, and give it untied embeddings for a vocabulary of 50,000 tokens.
+(a) Compute the total and active parameter counts. (b) Estimate the forward
+FLOPs per token in the weight matrices. (c) What width $d_{\mathrm{ff}}$
+would a single dense SwiGLU feed-forward layer need to match the active
+count, and what does the dense model give up compared with the MoE?
+
+\item\label{ex:ch07-aux} \hard Consider the balancing loss
+$\mathcal{L} = \alpha E\sum_i f_iP_i$ for a batch of $M$ tokens, with router
+probabilities $\vect{p}(\vect{x}_n) = \softmax(\vect{z}_n)$ for token $n$.
+(a) Treating $f$ as a constant, show that
+\[
+\frac{\partial\mathcal{L}}{\partial z_{n,j}} = \frac{\alpha E}{M}\,p_{n,j}\Big(f_j - \sum_i f_i\,p_{n,i}\Big),
+\]
+and explain in words which logits gradient descent pushes down. (b) Show
+that $\mathcal{L}$ can reach its balanced value of $\alpha$ even when every
+token's router distribution is one-hot (completely confident), so balance
+does not require indecisive routing. (c) With $E = 4$,
+$\vect{f} = (0.5, 0.25, 0.15, 0.10)$ and a token with
+$\vect{p} = (0.7, 0.1, 0.1, 0.1)$, compute the bracket in (a) for each $j$
+and say which logits rise and which fall.
+
+\item\label{ex:ch07-scan} \hard (a) Prove that the combination rule
+$(a_2,b_2)\circ(a_1,b_1) = (a_2a_1,\ a_2b_1+b_2)$ is associative.
+(b) For $h_0 = 0$ and the steps $(a_t, b_t) = (0.5, 1)$, $(0.9, -2)$,
+$(0.2, 0.5)$, $(1, 3)$, compute $h_4$ step by step, then again by combining
+steps 1--2 and 3--4 first and combining the results. (c) Show that linear
+attention~\eqref{eq:ch07-linattn} fits the same pattern with matrix-valued
+states. With $d_k = d_v = 128$, how many numbers does its state hold per
+head, and at what context length does a standard KV cache for one head
+(keys and values of size 128 per token) become larger?
+
+\item\label{ex:ch07-code} \medium \emph{Coding.} (a) Write a NumPy function
+\texttt{route(logits, k)} that returns, for each row of a matrix of router
+logits, the indices of the top-$k$ experts and their renormalised gates
+(equation~\eqref{eq:ch07-moe}). (b) Show that if routing is uniformly random,
+a given expert is missed by one token with probability $1-k/E$, and derive
+the expected share of experts touched by a batch of $M$ tokens,
+$1-(1-k/E)^M$. (c) Check (b) by simulation for $E=8$, $k=2$ and for $E=64$,
+$k=4$, at $M = 1, 4, 16, 64$.
+\end{exlist}
