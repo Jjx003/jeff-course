@@ -8,7 +8,7 @@
     trained on a dataset in which y_1 beat y_2 every single time
     (deterministic preference). beta = tau = 0.1. Plain gradient descent on
     the logits, same step size for both losses. (b) the margin h;
-    (c) KL(pi_theta || pi_ref). All numbers synthetic.
+    (c) log pi_theta(y_2), the loser's log-probability. All numbers synthetic.
 """
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "shared"))

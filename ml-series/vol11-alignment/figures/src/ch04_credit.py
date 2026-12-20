@@ -45,9 +45,9 @@ a1.text(4.5, -0.62, "reward on\nlast token:\n" + r"$-1.005$", fontsize=7,
 a1.text(1.0, -0.28, "per-token KL rewards: tiny", fontsize=7,
         color="#666666", ha="center")
 a1.axhline(0, color="#BBBBBB", lw=0.6, zorder=0)
-a1.text(-0.5, 0.75, r"critic $V(s_t)$", color=lm.ACCENT, fontsize=7.5, ha="left")
+a1.text(-0.5, 0.86, r"critic $V(s_t)$", color=lm.ACCENT, fontsize=7.5, ha="left")
 a1.set_xticks(x); a1.set_xticklabels(toks); a1.tick_params(axis="x", length=0)
-a1.set_xlim(-0.8, 5.6); a1.set_ylim(-1.25, 0.95)
+a1.set_xlim(-0.8, 5.6); a1.set_ylim(-1.25, 1.05)
 a1.set_yticks([-1, 0, 0.5])
 a1.spines["bottom"].set_visible(False)
 a1.set_title("(a) the critic's verdict drops at the culprit token", loc="left", fontsize=8.5)

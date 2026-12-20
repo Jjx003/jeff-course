@@ -91,7 +91,7 @@ a1.plot(zz, np.interp(0, mid, mg) + slope * zz, color=lm.PURPLE, lw=1.6)
 a1.plot(mid, mg, color=lm.GREEN, lw=1.9)
 zz2 = np.linspace(3.1, 3.7, 50)
 a1.plot(zz2, RHO * zz2 - C * zz2 ** 2 + np.interp(0, mid, mg), color=lm.GREEN, lw=1.4, ls=(0, (3, 2)))
-a1.text(3.95, np.interp(0, mid, mg) + slope * 3.7 - 0.45, "reward model:\n\u201clonger is better\u201d",
+a1.text(3.85, np.interp(0, mid, mg) + slope * 3.7 - 0.45, "reward model:\n\u201clonger is\nbetter\u201d",
         color=lm.PURPLE, fontsize=7.5, va="center")
 a1.text(3.95, RHO * 3.7 - C * 3.7 ** 2 + np.interp(0, mid, mg), "truth:\ngood length\nthen padding",
         color=lm.GREEN, fontsize=7.5, va="center")

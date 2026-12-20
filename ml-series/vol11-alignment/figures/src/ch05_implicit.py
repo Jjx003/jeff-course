@@ -65,6 +65,8 @@ for ref, rstar, rhat, c, nm in res:
     axes[0].plot(xx, xx + b0, color=c, lw=0.9, alpha=0.7)
     if nm == "prompt 2":
         axes[0].text(xx[1] + 0.12, xx[1] + b0, nm, color=c, fontsize=7.5, va="center", ha="left")
+    elif nm == "prompt 1":
+        axes[0].text(xx[0] + 0.2, xx[0] + b0 - 0.12, nm, color=c, fontsize=7.5, va="top", ha="left")
     else:
         axes[0].text(xx[0] - 0.1, xx[0] + b0, nm, color=c, fontsize=7.5, va="center", ha="right")
     axes[1].scatter(rstar - rstar.mean(), rhat - rhat.mean(), s=s, color=c, alpha=0.75, lw=0)
@@ -73,7 +75,7 @@ axes[0].set_ylabel(r"implicit reward $\hat r_\theta(x, y)$")
 axes[0].set_title("(a) one line per prompt", loc="left", fontsize=8.5)
 xx = np.array([-2.4, 2.4])
 axes[1].plot(xx, xx, color="#777777", lw=0.8, ls="--", zorder=0)
-axes[1].text(1.55, 2.05, "slope 1", fontsize=7.5, color="#555555", rotation=0)
+axes[1].text(1.5, 0.85, "slope 1", fontsize=7.5, color="#555555", rotation=0)
 axes[1].set_xlabel("true reward, minus its prompt mean")
 axes[1].set_ylabel("implicit reward, minus its prompt mean")
 axes[1].set_title("(b) the same, centred per prompt", loc="left", fontsize=8.5)

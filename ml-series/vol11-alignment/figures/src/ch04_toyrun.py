@@ -12,7 +12,7 @@ Reward model (the proxy):  +1 if the reply opens with "thanks", +0.5 if it
   the reference grammar never produces.
 Gold reward (what we really want): the same, except that "great" and "!"
   only count once; each extra "great" costs 0.4, each extra "!" 0.3, each
-  immediate repetition 0.4, and each ungrammatical pair 1.0.
+  immediate repetition 0.4, and each ungrammatical pair 1.0 (not 0.8).
 
 PPO exactly as in Section 4.4: per-token reward -beta*log(pi_old/pi_ref)
 plus the reward-model score on the last token; a tabular critic V(position,
@@ -214,7 +214,7 @@ a2.plot(x, smooth(ha["kl"]), color=lm.PURPLE)
 a2.plot(x, runs[0.05]["kl"], color=lm.GOLD, lw=0.5, alpha=0.4)
 a2.plot(x, smooth(runs[0.05]["kl"]), color=lm.GOLD)
 a2.axhline(1.0, color=lm.INK, lw=0.7, ls=(0, (3, 2)))
-a2.text(300, 1.0, " target", fontsize=7, va="bottom", ha="right")
+a2.text(298, 0.75, "target", fontsize=7, va="top", ha="right")
 a2.text(190, 9.5, "fixed\n" + r"$\beta=0.05$", color=lm.GOLD, fontsize=7.3,
         ha="left", va="top")
 a2.text(120, 3.2, "adaptive", color=lm.PURPLE, fontsize=7.3, ha="left")
