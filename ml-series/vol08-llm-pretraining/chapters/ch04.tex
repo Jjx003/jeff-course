@@ -168,7 +168,8 @@ pays to keep them apart.
 gradient values are tiny. The loss is an average over millions of tokens, so
 each token's contribution carries a factor like $1/(\text{batch size})$,
 and gradients shrink further as they pass back through layers and as the
-model improves. In fp16, anything below about $6\times10^{-8}$ rounds to
+model improves. In fp16, anything below about $3\times10^{-8}$ (half the
+smallest positive fp16 number, $2^{-24}\approx6\times10^{-8}$) rounds to
 exactly zero (it \emph{underflows}), and anything above $65{,}504$ becomes
 infinity (it \emph{overflows}). A gradient that has underflowed carries no
 information at all. Figure~\ref{fig:ch04-gradhist} shows this on a real
@@ -181,9 +182,9 @@ below the fp16 floor.
 of every entry of the gradients (with respect to weights and to hidden
 activations) of the small character-level model used throughout this
 chapter, after 600 training steps, on a log axis in powers of two. Shaded:
-what fp16 cannot hold exactly. (a) Unscaled, 7.7\% of entries fall below
-$2^{-24}$ and would be flushed to zero, and many more land among the
-imprecise subnormals. (b) Multiplying the loss by $S=2^{16}$ slides the
+what fp16 cannot hold exactly. (a) Unscaled, FLUSHPCT of entries fall below
+$2^{-25}$, half the smallest subnormal, and would be flushed to zero; many
+more land among the imprecise subnormals. (b) Multiplying the loss by $S=2^{16}$ slides the
 whole distribution sixteen powers of two to the right, into the normal
 range, while the largest values stay far from overflow. The few entries
 still lost are ones that happened to be extremely close to zero, which
@@ -451,7 +452,9 @@ $s_i^*$ terms and use $1-(1-\eta h_i)^2 = 2\eta h_i - \eta^2h_i^2 =
 s_i^* = \frac{\eta^2 c_i/B}{\eta h_i\,(2-\eta h_i)}
  = \frac{\eta\, c_i}{B\,h_i\,(2-\eta h_i)} .
 \end{equation}
-The approach is geometric: the gap $s_i - s_i^*$ is multiplied by
+The approach is geometric. Subtract the steady-state equation from the
+recursion and the constant kick cancels, leaving
+$s_i' - s_i^* = (1-\eta h_i)^2\,(s_i - s_i^*)$: the gap is multiplied by
 $(1-\eta h_i)^2$ every step, so it shrinks whenever
 $|1-\eta h_i|<1$, that is, whenever $0<\eta<2/h_i$, the same stability
 condition you derived for noiseless gradient descent in \textsc{Volume~2}.
@@ -514,21 +517,24 @@ Chapter~\ref{ch:03}. First, the loss part-way through a decaying schedule is
 not the loss you would get by training for that long. Half-way through a
 cosine, $\eta$ is still at half its peak, so the run is still rattling well
 above its floor. A run planned to stop at that point would have cooled
-down already and sit lower. This is exactly the bias that inflated Kaplan's
-estimate of how quickly loss falls with model size: shorter runs had been
-read off the middle of longer schedules. Second, the steep drop at the end
+down already and sit lower. This is exactly the bias that Chapter~\ref{ch:03}
+found in Kaplan's analysis: losses for short training had been read off the
+middle of longer schedules, so short training looked worse than it is, and
+the fitted compute-optimal model size grew too steeply with budget. Second, the steep drop at the end
 of any schedule is not the model suddenly learning something new, as the
 box below explains.
 
 The marble picture suggests an alternative to cosine: hold the learning rate at
 its peak for most of the run, then decay it quickly over the last 10--20\%
 of steps (the \emph{cooldown}). This is \emph{warmup-stable-decay}, or
-WSD. You need not fix the run's length in advance: whenever you want a
+WSD, a name popularised by the MiniCPM models of 2024, although similar
+``trapezoidal'' schedules had been used before. You need not fix the run's
+length in advance: whenever you want a
 finished model, branch a short cooldown off the latest checkpoint. One long
 run then yields a family of properly finished models at different token
 counts, exactly what a scaling-law fit needs.
 Experiments published in 2024 found that a cooldown of around 20\% of the
-run matches a full cosine schedule, and on the noisy quadratic model of
+run roughly matches a full cosine schedule, and on the noisy quadratic model of
 Figure~\ref{fig:ch04-nqm}(b) WSD ends slightly below cosine. How far to
 decay is a related choice. Some recent studies have found that decaying
 all the way to zero (or very close to it) works at least as well as
@@ -562,7 +568,8 @@ of the gradient, $\vect{m}$, and of its elementwise square, $\vect{v}$, both
 starting at zero, with bias corrections
 $\hat{\vect{m}}_t = \vect{m}_t/(1-\beta_1^t)$ and
 $\hat{\vect{v}}_t = \vect{v}_t/(1-\beta_2^t)$, and updates each parameter by
-$-\eta\,\hat m_t/(\sqrt{\hat v_t}+\epsilon)$. Look at step $t=1$ for a
+$-\eta\,\hat m_t/(\sqrt{\hat v_t}+\epsilon)$, where $\epsilon$ is a tiny
+constant, such as $10^{-8}$, that prevents division by zero. Look at step $t=1$ for a
 single parameter with gradient $g$:
 \begin{equation*}
 m_1 = (1-\beta_1)\,g,\quad v_1 = (1-\beta_2)\,g^2
@@ -583,9 +590,12 @@ erratic.
 
 Why is that dangerous? When every entry of a $d\times d$ weight matrix
 moves by $\pm\eta$ in a coordinated way, each output of the layer moves by
-roughly $\eta d$, as we will show in Section~\ref{sec:ch04-mup}. For a
-width of a few thousand, one step can move every pre-activation by as much
-as its own size, wrecking the carefully scaled initialisation of
+roughly $\eta d$ times the typical size of its inputs, as we will show in
+Section~\ref{sec:ch04-mup}. Put in numbers: at width $d=4096$, with inputs of
+typical size $0.5$ and $\eta = 6\times10^{-4}$, that is
+$6\times10^{-4}\times4096\times0.5\approx1.2$. One step moves every
+pre-activation by about as much as its own size (around 1 after a good
+initialisation), wrecking the carefully scaled initialisation of
 \seevol{5}{Chapter 5} before anything has been learned.
 
 \begin{widefigure}[!tb]
@@ -604,8 +614,8 @@ A warmup of $W$ steps fixes this in the bluntest possible way: step 1 moves
 each parameter by $\eta/W$ instead of $\eta$, and by the time the rate has
 reached its peak, Adam's moment estimates are averages over hundreds of
 gradients and the network has organised itself. A second, complementary
-explanation comes from studies of curvature. A step is only stable when
-$\eta < 2/\lambda_{\max}$, where $\lambda_{\max}$, the \emph{sharpness},
+explanation comes from studies of curvature. For plain gradient descent a step is only stable when
+$\eta < 2/\lambda_{\max}$ (\seevol{2}{Chapter 5}), where $\lambda_{\max}$, the \emph{sharpness},
 is the Hessian's largest eigenvalue. Freshly initialised networks can sit in
 sharp regions, and training at a small rate tends to carry them to flatter
 ones where a larger rate is safe; warmup lets $\eta$ rise to meet the
@@ -634,8 +644,9 @@ means a bigger batch. LLM batches are counted in millions of tokens: about
 3.2 million for GPT-3's largest model, 4 million for LLaMA. Is there a
 limit to how large a batch is useful?
 
-Our noise floor already contains a clue. Equation~\ref{eq:ch04-lossfloor}
-depends on $\eta$ and $B$ only through $\eta/B$: doubling the batch and
+Our noise floor already contains a clue. In its small-step form, the right
+end of Equation~\ref{eq:ch04-lossfloor}, the floor depends on $\eta$ and $B$
+only through $\eta/B$: doubling the batch and
 doubling the learning rate leaves the floor where it was, and takes one
 step for every two that the small batch took. That is the \emph{linear
 scaling rule} made famous by a 2017 paper that trained an ImageNet
@@ -646,47 +657,59 @@ problem. Where is that point?
 
 \subsection{The gradient noise scale}
 
-Let's do the calculation that answers this, following an analysis published
-by OpenAI in 2018. Take one step from parameters $\bm\theta$ along a
-minibatch gradient $\hat{\vect{g}}$ with step size $\epsilon$. Let
+Here is the picture to hold on to. Each per-example gradient is an arrow,
+and the arrows scatter in a cloud around the true gradient, their average.
+A minibatch gradient is the average of $B$ arrows from the cloud, and
+averaging shrinks the cloud's spread by a factor of $\sqrt B$. If the cloud
+is much wider than the true gradient is long, a small batch points almost
+anywhere, and every extra example helps a lot. Once the averaged cloud is
+smaller than the arrow itself, the direction is already right and more
+examples buy almost nothing. So the useful batch size should be set by the
+ratio of the noise to the signal. Let's make that precise, following
+\emph{An Empirical Model of Large-Batch Training}, published by Sam
+McCandlish, Jared Kaplan, Dario Amodei and colleagues at OpenAI in 2018.
+
+Take one step from parameters $\bm\theta$ along a minibatch gradient
+$\hat{\vect{g}}$ with step size (learning rate) $\eta$. Let
 $\vect{G}$ be the true gradient (the average over all data), $\mat{H}$ the
 Hessian, and $\mat{\Sigma}$ the covariance of a single example's gradient,
 so that $\E[\hat{\vect g}] = \vect G$ and $\Cov[\hat{\vect g}] =
 \mat\Sigma/B$. A second-order Taylor expansion (\seevol{2}{Chapter 4})
 gives the loss after the step:
 \begin{equation*}
-\mathcal{L}(\bm\theta - \epsilon\hat{\vect g}) \approx
-\mathcal{L}(\bm\theta) - \epsilon\,\vect G\T\hat{\vect g}
-+ \frac{\epsilon^2}{2}\,\hat{\vect g}\T\mat H\,\hat{\vect g}.
+\mathcal{L}(\bm\theta - \eta\hat{\vect g}) \approx
+\mathcal{L}(\bm\theta) - \eta\,\vect G\T\hat{\vect g}
++ \frac{\eta^2}{2}\,\hat{\vect g}\T\mat H\,\hat{\vect g}.
 \end{equation*}
 Take the expectation over the minibatch. The middle term becomes
-$\epsilon\,\vect G\T\vect G = \epsilon\norm{\vect G}^2$. For the last, we
+$\eta\,\vect G\T\vect G = \eta\norm{\vect G}^2$. For the last, we
 need the expectation of a quadratic form of a random vector, which is
 ``mean part plus noise part'':
 $\E[\hat{\vect g}\T\mat H\hat{\vect g}] = \vect G\T\mat H\vect G +
-\tr(\mat H\,\mat\Sigma)/B$.\sidenote{To see this, write
-$\hat{\vect g} = \vect G + \bm\xi$ with $\E[\bm\xi]=\vect 0$ and expand:
-the cross terms average to zero, and
-$\E[\bm\xi\T\mat H\bm\xi] = \tr(\mat H\,\E[\bm\xi\bm\xi\T])$ by the cyclic
-property of the trace (\seevol{1}{Chapter 8}).} So the expected
-improvement is
+\tr(\mat H\,\mat\Sigma)/B$.\sidenote{Write $\hat{\vect g} = \vect G + \bm\xi$, $\E[\bm\xi]=\vect 0$,
+and expand; cross terms average to zero. The number $\bm\xi\T\mat H\bm\xi$
+is its own trace, and $\tr(\mat A\mat B)=\tr(\mat B\mat A)$
+(\seevol{1}{Chapter 5}) makes it $\tr(\mat H\bm\xi\bm\xi\T)$, whose mean
+is $\tr(\mat H\mat\Sigma)/B$.} So the expected
+improvement, $\Delta\mathcal{L}(\eta) = \mathcal{L}(\bm\theta) -
+\E[\mathcal{L}(\bm\theta - \eta\hat{\vect g})]$, is
 \begin{equation}\label{eq:ch04-improve}
-\Delta\mathcal{L}(\epsilon) = \epsilon\norm{\vect G}^2 -
-\frac{\epsilon^2}{2}\Big(\vect G\T\mat H\vect G + \frac{\tr(\mat H\mat\Sigma)}{B}\Big).
+\Delta\mathcal{L}(\eta) = \eta\norm{\vect G}^2 -
+\frac{\eta^2}{2}\Big(\vect G\T\mat H\vect G + \frac{\tr(\mat H\mat\Sigma)}{B}\Big).
 \end{equation}
-This is a downward parabola in $\epsilon$. Setting its derivative to zero,
-$\norm{\vect G}^2 - \epsilon(\vect G\T\mat H\vect G + \tr(\mat H\mat\Sigma)/B)
+This is a downward parabola in $\eta$. Setting its derivative to zero,
+$\norm{\vect G}^2 - \eta(\vect G\T\mat H\vect G + \tr(\mat H\mat\Sigma)/B)
 = 0$, gives the best step size, and substituting back gives the best
 improvement:
 \begin{equation}\label{eq:ch04-bnoise}
 \begin{gathered}
-\epsilon_{\text{opt}} = \frac{\epsilon_{\max}}{1+\mathcal{B}_{\text{noise}}/B},\qquad
+\eta_{\text{opt}} = \frac{\eta_{\max}}{1+\mathcal{B}_{\text{noise}}/B},\qquad
 \Delta\mathcal{L}_{\text{opt}} = \frac{\Delta\mathcal{L}_{\max}}{1+\mathcal{B}_{\text{noise}}/B},\\[2pt]
 \text{with}\quad
 \mathcal{B}_{\text{noise}} = \frac{\tr(\mat H\mat\Sigma)}{\vect G\T\mat H\vect G},
 \end{gathered}
 \end{equation}
-where $\epsilon_{\max} = \norm{\vect G}^2/(\vect G\T\mat H\vect G)$ and
+where $\eta_{\max} = \norm{\vect G}^2/(\vect G\T\mat H\vect G)$ and
 $\Delta\mathcal L_{\max} = \tfrac12\norm{\vect G}^4/(\vect G\T\mat H\vect G)$
 are the step size and improvement you would get with the exact gradient
 ($B\to\infty$). (To get the forms in \eqref{eq:ch04-bnoise}, divide the
@@ -708,9 +731,12 @@ during training.
 \subsection{Steps versus examples}
 
 Now suppose that, over a whole run, the steps needed to reach a target loss
-behave like the single step above: with batch $B$ we need
-$S = S_{\min}(1+\mathcal B_{\text{noise}}/B)$ steps, where $S_{\min}$ is the
-number needed with exact gradients. The number of examples processed is
+behave like the single step above: each step achieves a fraction
+$1/(1+\mathcal B_{\text{noise}}/B)$ of the best possible progress, so with
+batch $B$ we need $S = S_{\min}(1+\mathcal B_{\text{noise}}/B)$ steps, where
+$S_{\min}$ is the number needed with exact gradients.\sidenote{In this
+section $S$ counts optimisation steps; it has nothing to do with the loss
+scale $S$ of Section~\ref{sec:ch04-precision}.} The number of examples processed is
 $E = SB = S_{\min}(B + \mathcal B_{\text{noise}})$, which is smallest,
 $E_{\min} = S_{\min}\mathcal B_{\text{noise}}$, for tiny batches. Then
 \begin{equation}\label{eq:ch04-tradeoff}
@@ -744,7 +770,8 @@ while the per-example variance does not, so $\mathcal B_{\text{noise}}$
 language models. Early on a small batch is nearly as good as a large one;
 later, large batches become worthwhile. That is the logic behind \emph{batch-size warmup}: GPT-3, for
 example, started with batches of about 32 thousand tokens and ramped up
-linearly to its full 3.2 million over the first few billion tokens.
+linearly to its full 3.2 million over the first 4 to 12 billion tokens,
+depending on the model's size.
 
 % ------------------------------------------------------------
 \section{Loss spikes}\label{sec:ch04-spikes}
@@ -838,10 +865,10 @@ output logits $z_1,\dots,z_V$ only through the softmax, and the softmax does
 not change if you add the same constant to every logit. Nothing in the loss,
 therefore, pins down the overall level of the logits, measured by the
 log-normaliser $\log Z = \log\sum_j e^{z_j}$. It can wander far from zero
-during training. That is harmful in low precision: a logit near 100, held
+during training. One reason that is harmful is low precision: a logit near 100, held
 in bf16, has neighbours $0.5$ apart (the gap above $2^6$ is
 $2^{6-7}$), so rounding alone can shift it by $0.25$ and change its
-probability by a factor of $e^{0.25}\approx1.28$. PaLM's fix was an
+probability by a factor of $e^{0.25}\approx1.28$. PaLM's remedy was an
 auxiliary \emph{z-loss}:
 \begin{equation}\label{eq:ch04-zloss}
 \mathcal{L}_{z} = \lambda_z\,(\log Z)^2,\qquad \lambda_z = 10^{-4}.
@@ -872,7 +899,9 @@ fixed held-out batch, and on whether the elevated loss persists.
 Even with clipping, $\beta_2=0.95$, QK-norm and z-loss, spikes can still
 happen, so every large run has an emergency procedure: PaLM's.
 Figure~\ref{fig:ch04-incident} stages it on our small model, where we cause
-a spike on purpose by feeding a corrupted shard for 50 steps. The loss
+a spike on purpose by feeding a corrupted shard for 50 steps: instead of
+varied text, every batch is drawn from the same 200-character passage, the
+kind of thing a broken deduplication step might let through. The loss
 comes back down quickly, but never quite rejoins its old curve: 350 steps
 later it is still about $0.05$ nats worse.
 
@@ -916,12 +945,13 @@ Figure~\ref{fig:ch04-mup}(a) shows the failure on our small model. For five
 widths, from 64 to 1024 hidden units, we sweep the learning rate and record
 the validation loss after a short run. The best learning rate drifts lower
 as the network widens, and at high learning rates the curves cross:
-there, wider networks are \emph{worse}, which should never happen if width
-only adds capacity. Tune at width 64 and copy the winner to width 1024 and
+there, wider networks are \emph{worse}, a sign that something other than
+capacity is at work, since extra width only adds capacity. Tune at width 64 and copy the winner to width 1024 and
 you will be off by a factor of two here; at the scale of a real model the
-drift compounds over many more doublings of width. This is why GPT-3's
-peak learning rate was ten times smaller for its largest model than for its
-smallest: each had to be found separately.
+drift compounds over many more doublings of width. It is the same drift
+you saw in GPT-3's peak learning rates, ten times smaller for its largest
+model than for its smallest, and without a theory each size's rate has to
+be found by trial and error.
 
 \begin{widefigure}[!tb]
 \includegraphics[width=\linewidth]{ch04_mup.pdf}
@@ -963,7 +993,12 @@ change by
 \end{equation}
 because $\operatorname{sign}(h_j)\,h_j = |h_j|$, and summing over $j$ gives
 the L1 norm (\seevol{1}{Chapter 2}). Every coordinate of $\vect a$ moves by
-$\eta\norm{\vect h}_1$. A good initialisation keeps the typical entry of
+$\eta\norm{\vect h}_1$. (With a batch of several examples the gradient is a
+sum of such outer products and the signs no longer factor exactly, but the
+inputs in a batch are far from independent of one another; after a ReLU,
+for a start, every entry of $\vect h$ is non-negative. The update stays
+largely aligned with each input, and most of the growth with width
+survives, as the coordinate check below will show.) A good initialisation keeps the typical entry of
 $\vect h$ at a fixed size as width grows (\seevol{5}{Chapter 5}), so
 $\norm{\vect h}_1 = \sum_j|h_j|$ grows in proportion to $d$, and so does
 the change:
@@ -1028,8 +1063,10 @@ Does the theory hold up? The test practitioners use is called a
 base learning rate and measure how much the activations moved.
 Figure~\ref{fig:ch04-coordcheck} shows it for our model. Under the standard
 parametrisation the change in the hidden pre-activations grows steadily
-with width, and the change in the logits grows even faster (both effects
-compound there). Under $\mu$P both lines are flat across a 64-fold range of
+with width, about 24-fold over a 64-fold range: a little slower than the
+single-example prediction, for the batch reason above, but unmistakable.
+The change in the logits grows even faster, because there the larger
+hidden activations meet the larger update of the output layer itself. Under $\mu$P both lines are flat across a 64-fold range of
 widths. If you ever implement $\mu$P yourself, this plot is how you find
 out whether you got it right.
 
@@ -1045,8 +1082,8 @@ rates under which every layer keeps learning as width grows. The practical seque
 Microsoft and OpenAI, called the recipe \emph{$\mu$Transfer}: they tuned a
 proxy of about 40 million parameters and transferred its hyperparameters
 to a 6.7-billion-parameter GPT-3 architecture, which then outperformed the
-published GPT-3 model of the same size, for a tuning cost of a few percent
-of one training run.
+published GPT-3 model of the same size, for a tuning cost of about 7\% of
+what it cost to pretrain the big model once.
 \end{history}
 
 \begin{figure}[!tb]
@@ -1054,10 +1091,10 @@ of one training run.
 \caption{A coordinate check: the root-mean-square change in (a) the second
 hidden layer's pre-activations and (b) the output logits after three Adam
 steps at the same base learning rate, for widths 64 to 4096 (both axes
-logarithmic, average of two seeds). Under the standard parametrisation
-(coral) the changes grow roughly in proportion to width, as
-Equation~\ref{eq:ch04-deltaa} predicts. Under $\mu$P (purple) they stay
-flat.}
+logarithmic, average of two seeds, batches of 64). Under the standard
+parametrisation (coral) the changes grow steadily with width, as
+Equation~\ref{eq:ch04-deltaa} predicts: the hidden change about 24-fold and
+the logits' far more. Under $\mu$P (purple) both stay flat.}
 \label{fig:ch04-coordcheck}
 \end{figure}
 
@@ -1116,9 +1153,10 @@ That is not a hypothetical number. The Llama~3 report (2024) describes a
 54-day stretch of pretraining on 16,384 GPUs during which the job was
 interrupted 466 times, 419 of them unexpectedly; faulty GPUs and their memory
 were the largest single cause. That is one unexpected interruption every
-$54\times24/419\approx3.1$ hours, and, through
-Equation~\ref{eq:ch04-mtbf}, a per-GPU MTBF of about $3.1\times16{,}384
-\approx 51{,}000$ hours, close to six years. Despite this, the team reported
+$54\times24/419\approx3.1$ hours. Charge every interruption to one of the
+16,384 GPU ``slots'', each slot being a GPU plus its share of hosts, cables
+and switches, and Equation~\ref{eq:ch04-mtbf} gives a per-slot MTBF of
+about $3.1\times16{,}384 \approx 51{,}000$ hours, close to six years. Despite this, the team reported
 keeping more than 90\% of the time doing useful training, thanks largely to
 automation. The way you survive constant failure is by saving your work
 often, and restarting fast.
@@ -1235,7 +1273,8 @@ cluster that fails every 3.1 hours, for three blocking save times. Each
 curve has a sweet spot at $\tau^*=\sqrt{2\delta M}$ (dots); to its right
 the waste is dominated by lost work (dashed). Notice how much a faster save
 lowers the whole curve. (b) Cluster MTBF $M=m/n$ for a per-accelerator MTBF
-of $m\approx51{,}000$ hours, the value implied by the Llama~3 report.}
+of $m\approx51{,}000$ hours, the per-slot value implied by the Llama~3
+report.}
 \label{fig:ch04-young}
 \end{widefigure}
 
@@ -1347,8 +1386,8 @@ $+0.6$: what value is stored afterwards? (c) Repeat (b) in fp16.
 
 \item\label{ex:ch04-scale} \medium The nonzero gradient entries of a model
 range in magnitude from $10^{-9}$ to $3\times10^{-2}$. (a) Which powers of two
-$S$ can be used as an fp16 loss scale so that no entry underflows to zero
-and none overflows? (b) Which powers of two keep every entry in the
+$S$ can be used as an fp16 loss scale so that every scaled entry is at
+least the smallest positive fp16 number, $2^{-24}$, and none overflows? (b) Which powers of two keep every entry in the
 \emph{normal} range (at least $2^{-14}$), so none loses precision as a
 subnormal? (c) Why do practical systems adjust $S$ during training rather
 than fixing it?
@@ -1364,7 +1403,7 @@ both results when $\eta h\ll1$, and explain what goes wrong as $2\eta h$
 approaches 2.
 
 \item\label{ex:ch04-noise} \medium (a) Starting from
-Equation~\ref{eq:ch04-improve}, derive $\epsilon_{\text{opt}}$ and
+Equation~\ref{eq:ch04-improve}, derive $\eta_{\text{opt}}$ and
 $\Delta\mathcal L_{\text{opt}}$ in Equation~\ref{eq:ch04-bnoise}, showing
 every step. (b) A run has a critical batch size of $2$ million tokens. For
 batches of $0.5$, $2$ and $8$ million tokens, how many steps and how many

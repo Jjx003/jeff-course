@@ -21,8 +21,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 ENC, DEC, ED = lm.BLUE, lm.ACCENT, lm.PURPLE
 # name, year, month, parameters, family colour, label offset (points), ha
 models = [
-    ("Transformer", 2017, 6, 213e6, ED, (5, -3), "left"),
-    ("GPT", 2018, 6, 117e6, DEC, (0, -12), "center"),
+    ("Transformer", 2017, 6, 213e6, ED, (0, -11), "center"),
+    ("GPT", 2018, 6, 117e6, DEC, (6, -3), "left"),
     ("BERT", 2018, 10, 340e6, ENC, (0, 7), "center"),
     ("GPT-2", 2019, 2, 1.5e9, DEC, (0, 7), "center"),
     ("RoBERTa", 2019, 7, 355e6, ENC, (0, -12), "center"),
@@ -50,7 +50,7 @@ for name, y, mo, p, col, off, ha in models:
                 fontsize=7.5, color=col)
 ax.set_yscale("log")
 ax.set_ylim(3e7, 3e12)
-ax.set_xlim(2017.2, 2023.6)
+ax.set_xlim(2017.05, 2023.6)
 ax.set_yticks([1e8, 1e9, 1e10, 1e11, 1e12])
 ax.set_yticklabels(["100M", "1B", "10B", "100B", "1T"])
 ax.set_ylabel("parameters (largest version)")
@@ -65,6 +65,6 @@ ax.text(yr(2018, 1.5) - 0.1, 6.5e7, "ULMFiT, ELMo", rotation=90, fontsize=7, col
 # family key
 for k, (lab, col) in enumerate([("encoder", ENC), ("decoder", DEC),
                                 ("encoder\u2013decoder", ED), ("recurrent", lm.GRAY)]):
-    ax.scatter(2017.35, 1.2e12 / 3.2 ** k, s=22, color=col, edgecolor="white", lw=0.6)
-    ax.text(2017.47, 1.2e12 / 3.2 ** k, lab, fontsize=7.5, color=col, va="center")
+    ax.scatter(2017.2, 1.2e12 / 3.2 ** k, s=22, color=col, edgecolor="white", lw=0.6)
+    ax.text(2017.32, 1.2e12 / 3.2 ** k, lab, fontsize=7.5, color=col, va="center")
 lm.save(fig, __file__, "ch08_timeline")

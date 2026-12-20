@@ -582,7 +582,7 @@ input that is ahead of the rest by many units gets nearly all the weight, becaus
 $e^{x}$ grows so fast. Chapter~\ref{ch:05} computed the derivative of the softmax,
 $\partial\alpha_j/\partial s_k = [j=k]\,\alpha_j - \alpha_j\alpha_k$, which in matrix
 form is the Jacobian $\diag(\bm{\alpha}) - \bm{\alpha}\bm{\alpha}\T$
-(Exercise~5.4). Put a one-hot $\bm{\alpha} = \vect{e}_m$ into it:
+(Exercise~\ref{exr:ch05-softjac}). Put a one-hot $\bm{\alpha} = \vect{e}_m$ into it:
 $\diag(\vect{e}_m)$ has a single 1 at position $(m,m)$, and so does
 $\vect{e}_m\vect{e}_m\T$, so their difference is the zero matrix. A saturated softmax
 passes no gradient back to its scores at all.
@@ -590,7 +590,7 @@ passes no gradient back to its scores at all.
 That matters because the scores are the \emph{only} route by which $\mat{W}^Q$ and
 $\mat{W}^K$ learn. A saturated softmax is the hard $\argmax$ of Chapter~\ref{ch:05}'s
 whybox in disguise: a staircase with flat treads. The network would pick some word for
-each query at random initialisation and then be unable to learn a better choice.
+each query at random initialisation and then be all but unable to learn a better choice.
 
 \begin{example}{One standard deviation makes all the difference}{ch06-scale}
 Take $d_k = 64$ and a query whose three raw scores are one standard deviation apart:
@@ -762,7 +762,8 @@ three $d\times(d/h)$ matrices, so all $h$ heads together hold $3\cdot h\cdot d\c
 3d^2$ numbers, exactly what one head with $d_k = d_v = d$ would need, and $\mat{W}^O$ adds
 $d^2$ more: $4d^2$ in all. The arithmetic cost is about the same too. Multi-head
 attention is not a bigger layer; it is the same budget sliced differently: $h$ narrow
-attention patterns instead of one wide one.
+attention patterns instead of one wide one. (Sanity check: with $h = 1$ the definition
+collapses to a single head of width $d$ followed by $\mat{W}^O$, as it should.)
 
 \subsection{A small experiment}
 
@@ -821,6 +822,7 @@ interpretability, which \seevol{8}{Chapter 8} explores.
 
 Here is multi-head self-attention in NumPy, written the way real implementations are:
 one big projection for all heads, then a reshape to split it.
+\par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}
 import numpy as np
 
@@ -852,6 +854,7 @@ perm = [3, 0, 4, 1, 2]
 Y2, _ = multi_head(X[perm], WQ, WK, WV, WO, h)
 print(np.allclose(Y2, Y[perm]))  # True
 \end{lstlisting}
+\end{minipage}
 The trick is in \texttt{split}. Columns $1$ to $d/h$ of $\mat{X}\mat{W}^Q$ are head 1's
 queries, the next $d/h$ are head 2's, and so on, which is the same as giving each head
 its own $d\times d/h$ block of one big $d\times d$ matrix. Reshaping to $(h, n, d/h)$ puts
@@ -966,29 +969,40 @@ Section~\ref{sec:ch06-heads}, and writing it out is the best way to see that not
 hidden. The layer normalisation here leaves out the learned scale and shift (they start
 at 1 and 0 anyway), and for brevity both layers share one set of weights, where a real
 stack gives every layer its own.
+\par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}
-def layer_norm(X, eps=1e-5):          # each row: mean 0, variance 1
+def layer_norm(X, eps=1e-5):
+    # each row of X -> mean 0, variance 1
     mu = X.mean(axis=-1, keepdims=True)
     var = X.var(axis=-1, keepdims=True)
     return (X - mu) / np.sqrt(var + eps)
 
-def ffn(Z, W1, b1, W2, b2):           # same small network at every row
+def ffn(Z, W1, b1, W2, b2):
+    # the same small network, applied to every row
     return np.maximum(0, Z @ W1 + b1) @ W2 + b2
 
 def encoder_layer(X, attn, ff, h):
     Y = layer_norm(X + multi_head(X, *attn, h)[0])
     return layer_norm(Y + ffn(Y, *ff))
-
+\end{lstlisting}
+\end{minipage}
+To try it, give the feed-forward network weights of its own, with a hidden layer four
+times wider than $d$ as in the paper, and run two layers on the $\mat{X}$ of the earlier
+listing.
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
 dff = 4 * d
 ff = (rng.normal(size=(d, dff)) / np.sqrt(d), np.zeros(dff),
       rng.normal(size=(dff, d)) / np.sqrt(dff), np.zeros(d))
 attn = (WQ, WK, WV, WO)
 X1 = encoder_layer(X, attn, ff, h)
-X2 = encoder_layer(X1, attn, ff, h)     # layers stack: same shape in, out
-print(X2.shape)                          # (5, 16)
-P = encoder_layer(encoder_layer(X[perm], attn, ff, h), attn, ff, h)
-print(np.allclose(P, X2[perm]))          # True: still blind to order
+X2 = encoder_layer(X1, attn, ff, h)   # stacks: same shape
+print(X2.shape)                        # (5, 16)
+P = encoder_layer(X[perm], attn, ff, h)
+P = encoder_layer(P, attn, ff, h)
+print(np.allclose(P, X2[perm]))        # True
 \end{lstlisting}
+\end{minipage}
 The last line is a sanity check worth pausing on. Residuals, layer normalisation and the
 feed-forward network all act on each row by itself, so they don't care about order
 either: two full layers are still permutation-equivariant, exactly as the whybox at the
@@ -1263,7 +1277,8 @@ $[\mat{W}^Q\ \mat{W}^K\ \mat{W}^V]\in\R^{d\times 3d}$ and split the result, whic
 faster than three separate products. Keep a batch axis and a head axis in front, so
 that shapes are $(B, h, n, d/h)$ and one batched multiplication handles everything.
 Mask by adding $-\infty$ (or a large negative number) to the scores before the softmax,
-never by zeroing weights afterwards, which would leave rows that no longer sum to one.
+never by zeroing weights afterwards, which would leave rows that no longer sum to one
+(Section~\ref{sec:ch07-mask} looks at this choice closely).
 And check the shapes and row sums of $\mat{A}$ on a tiny input before training anything
 big.
 \end{inpractice}
@@ -1274,12 +1289,14 @@ big.
 We began with a pronoun whose meaning depends on words on both sides of it, and asked
 every word to look directly at every other. The simplest self-attention, dot products
 of embeddings and a softmax-weighted average, already made word vectors contextual, but
-it was symmetric, self-absorbed and unlearnable. Giving each word a query, a key and a
+it was symmetric, self-absorbed and had nothing to learn. Giving each word a query, a key and a
 value, three learned projections of its vector, turned attention into a soft dictionary
 lookup with a learned, directional notion of relevance, and the whole computation became
 $\softmax(\mat{Q}\mat{K}\T/\sqrt{d_k})\mat{V}$. The $\sqrt{d_k}$ came from a variance
 calculation: raw dot products grow with the dimension and saturate the softmax, killing
-its gradients. Several heads in parallel let a word gather several things at once
+its gradients.
+
+Several heads in parallel let a word gather several things at once
 without blending them together, at no extra cost. Adding a position-wise feed-forward
 network, residual connections and layer normalisation gave the Transformer layer, and an
 encoder--decoder stack of such layers, with masked self-attention and cross-attention in

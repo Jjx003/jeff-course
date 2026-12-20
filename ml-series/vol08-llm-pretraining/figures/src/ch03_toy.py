@@ -2,7 +2,7 @@
 Figures:
   ch03_spectrum  -- where power laws come from: a power-law spectrum of
                     things to learn; an N-parameter model learns the first N.
-  ch03_toy_frontier -- learning curves of 12 model sizes against compute
+  ch03_toy_frontier -- learning curves of 14 model sizes against compute
                     C = 6ND; their lower envelope is the compute frontier.
   ch03_toy_extrap -- fit the frontier on cheap runs, extrapolate 10,000x.
 """

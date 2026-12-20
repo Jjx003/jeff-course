@@ -74,7 +74,7 @@ cols = [lm.CORAL, lm.GOLD, lm.ACCENT, lm.PURPLE]
 for lam, c in zip((0.0, 0.5, 0.9, 1.0), cols):
     w = lam ** ls_ if lam > 0 else (ls_ == 0).astype(float)
     a1.plot(ls_, w, "-o", color=c, ms=3.2, lw=1.3)
-a1.text(0.35, 0.08, "$\\lambda=0$: only $\\delta_t$", color=lm.CORAL, fontsize=7.5)
+lm.annotate(a1, "$\\lambda=0$: only $\\delta_t$", xy=(0.5, 0.5), xytext=(5.0, 0.17), color=lm.CORAL)
 a1.text(11, 1.05, "$\\lambda = 1$: all equally (Monte Carlo)", color=lm.PURPLE, fontsize=7.5, ha="right")
 a1.text(9.2, 0.47, "$\\lambda=0.9$", color=lm.ACCENT, fontsize=7.5)
 a1.text(2.1, 0.3, "$\\lambda=0.5$", color=lm.GOLD, fontsize=7.5)
@@ -88,7 +88,7 @@ a2.plot(lams, var, color=lm.BLUE, lw=1.6)
 a2.plot(lams, mse, color=lm.INK, lw=1.9)
 k = mse.argmin()
 a2.plot([lams[k]], [mse[k]], "o", color=lm.INK, ms=4.5)
-a2.text(0.03, bias2[0] + 0.6, "bias$^2$", color=lm.CORAL, fontsize=8)
+a2.text(0.02, 5.6, "bias$^2$", color=lm.CORAL, fontsize=8)
 a2.text(0.03, var[0] - 2.4, "variance", color=lm.BLUE, fontsize=8)
 a2.text(0.5, mse[10] + 1.0, "total error", color=lm.INK, fontsize=8)
 lm.annotate(a2, f"best $\\lambda \\approx {lams[k]:.2f}$", xy=(lams[k], mse[k]),

@@ -36,7 +36,7 @@ def fig_strips():
         ax.text(0.02, ytxt, f"{k:,} merges (vocabulary {256 + k:,})", fontsize=7.6, color=A, va="top")
         ax.text(W - 0.02, ytxt, f"{len(labs)} tokens", fontsize=7.6, color=lm.INK, va="top", ha="right")
         draw_chips(ax, 0.02, ytxt - 0.33, labs, h=0.2, charw=0.057 if k else 0.052, pad=0.014 if k else 0.011, gap=0.014 if k else 0.011,
-                   fontsize=6.9, colors=["#EEEAF2", "#F8F0DC"], edges=[A, lm.GOLD])
+                   fontsize=7.0, colors=["#EEEAF2", "#F8F0DC"], edges=[A, lm.GOLD])
         print(k, len(labs), labs)
     lm.save(fig, __file__, "ch01_merge_strips")
 

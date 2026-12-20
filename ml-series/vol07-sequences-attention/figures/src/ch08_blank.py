@@ -88,8 +88,8 @@ for name, two in [("left", False), ("two", True)]:
     print(name, np.round(res[name], 3))
 
 # ---------------------------------------------------------------- figure
-fig, (ax, bx) = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.45),
-                             gridspec_kw=dict(width_ratios=[1, 1.55], wspace=0.28))
+fig, (ax, bx) = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.55),
+                             gridspec_kw=dict(width_ratios=[1, 2.1], wspace=0.22))
 ks = np.arange(KMAX + 1)
 ax.plot(ks, res["left"], "-o", color=lm.CORAL, ms=3.2, label="left only")
 ax.plot(ks, res["two"], "-o", color=lm.ACCENT, ms=3.2)
@@ -113,14 +113,15 @@ x = np.arange(len(idx))
 bx.bar(x - 0.2, surp["left"][idx], width=0.4, color=lm.CORAL, alpha=0.85)
 bx.bar(x + 0.2, surp["two"][idx], width=0.4, color=lm.ACCENT)
 for j, ch in enumerate(chars):
-    bx.text(j, -0.35, "\u2423" if ch == " " else ch, ha="center", va="top", fontsize=7.5,
-            color=lm.INK if ch != " " else lm.GRAY)
-bx.set_xlim(-0.7, len(idx) + 5.2)
+    bx.text(j, -0.35, "\u2423" if ch == " " else ch, ha="center", va="top", fontsize=8,
+            family="monospace", color=lm.INK if ch != " " else lm.GRAY)
+bx.set_xlim(-0.7, len(idx) + 4.2)
 bx.set_ylim(-1.3, max(surp["left"][idx].max(), surp["two"][idx].max()) + 0.6)
 bx.set_xticks([])
 bx.spines["bottom"].set_visible(False)
 bx.axhline(0, color="#777777", lw=0.6)
 bx.set_yticks([0, 2, 4, 6])
+bx.spines["left"].set_bounds(0, 8)
 for nm, col, dx in [("left", lm.CORAL, 0), ("two", lm.ACCENT, 0)]:
     m = surp[nm][idx].mean()
     bx.plot([-0.6, len(idx) - 0.3], [m, m], color=col, lw=0.8, ls=(0, (3, 2)))

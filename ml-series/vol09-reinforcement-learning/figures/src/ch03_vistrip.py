@@ -24,7 +24,7 @@ fig.subplots_adjust(wspace=0.06, hspace=0.32, left=0, right=1, top=0.93, bottom=
 for ax, k in zip(axes.flat, ks):
     v = vstar if k is None else hist[k]
     pi = M.greedy(M.q_from_v(P, R, v, 1.0))
-    M.draw_grid(ax, v, norm, cm, term_labels=False, text=False, show_start=False)
+    M.draw_grid(ax, v, norm, cm, term_labels=False, text=False)
     M.draw_policy(ax, M.greedy_ties(M.q_from_v(P, R, v, 1.0)), lm.INK, lw=0.7, scale=0.85,
                   values=v, norm=norm)
     vpi = M.evaluate_exact(P, R, pi, 1.0, M.TERM) if k is not None else vstar

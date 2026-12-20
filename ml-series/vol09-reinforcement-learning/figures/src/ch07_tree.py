@@ -71,7 +71,7 @@ for ax, (t, r) in zip(axes, snaps.items()):
 cax = fig.add_axes([0.70, 0.955, 0.25, 0.018])
 import matplotlib.colorbar as mcb
 cb = mcb.ColorbarBase(cax, cmap=cm, norm=norm, orientation="horizontal")
-cb.set_ticks([0, 0.5, 1]); cb.ax.tick_params(labelsize=6.8, length=2)
+cb.set_ticks([0, 0.5, 1]); cb.ax.tick_params(labelsize=7.0, length=2)
 cb.outline.set_visible(False)
 cax.set_title("average score for O", fontsize=7.2, pad=2)
 lm.save(fig, __file__, "ch07_tree")

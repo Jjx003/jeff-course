@@ -53,7 +53,7 @@ def wsd(T, peak, frac=0.2):
 T = 3000
 t = np.arange(1, T + 1)
 fig, (ax, ax2) = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.5),
-                              gridspec_kw=dict(wspace=0.28))
+                              gridspec_kw=dict(wspace=0.42))
 # ---- (a) constant learning rates and floors (long run, log axis)
 Ta = 30000
 ta = np.arange(1, Ta + 1)
@@ -62,7 +62,7 @@ for eta, col in cols.items():
     L = run(np.full(Ta, eta))
     ax.plot(ta, L, color=col, lw=1.4)
     ax.axhline(floor(eta), color=col, lw=0.7, ls=(0, (2, 2)))
-    ax.text(Ta * 1.15, floor(eta), rf"$\eta={eta:g}$", color=col, fontsize=7.5, va="center")
+    ax.text(Ta * 1.45, floor(eta), rf"$\eta={eta:g}$", color=col, fontsize=7.5, va="center")
 Lc = run(cosine(Ta, 1.0))
 ax.plot(ta, Lc, color=A, lw=1.8)
 lm.annotate(ax, "cosine decay\nfrom 1 to 0", xy=(Ta * 0.97, Lc[int(Ta * 0.97)]), xytext=(150, 0.06),
@@ -86,15 +86,17 @@ for b in [2000]:
     ax2.plot(np.arange(b - int(0.2 * b) + 1, b + 1), Lb[b - int(0.2 * b):], color=lm.BLUE, lw=1.0,
              ls=(0, (3, 1.5)))
     ax2.plot([b], [Lb[-1]], "o", color=lm.BLUE, ms=3)
-ax2.annotate("", xy=(1000, Lshort[-1] * 0.97), xytext=(1000, Lcos[999]),
+ax2.annotate("", xy=(1000, Lshort[-1]), xytext=(1000, Lcos[999]),
              arrowprops=dict(arrowstyle="<->", color=lm.CORAL, lw=0.9, shrinkA=0, shrinkB=0))
-ax2.text(1060, 0.5, "same step,\ndifferent loss", color=lm.CORAL, fontsize=7.5, va="center")
-ax2.text(2050, 2.2, "cosine over 3000 steps", color=A, fontsize=7.5)
-ax2.text(150, 0.3, "cosine over\n1000 steps", color=A, fontsize=7.5)
-ax2.text(1900, 1.32, "WSD", color=lm.BLUE, fontsize=7.5)
-lm.annotate(ax2, "a WSD cooldown\nbranched off at 2000", xy=(1985, 0.45), xytext=(1150, 0.27),
-            color=lm.BLUE)
-ax2.set_yscale("log"); ax2.set_xlim(0, T); ax2.set_ylim(0.2, 12)
+lm.annotate(ax2, "same step,\ndifferent loss", xy=(1000, 0.5 * (Lshort[-1] + Lcos[999])),
+            xytext=(1080, 0.16), color=lm.CORAL)
+lm.annotate(ax2, "3000-step cosine", xy=(2300, Lcos[2299]), xytext=(1900, 0.07), color=A)
+lm.annotate(ax2, "1000-step\ncosine", xy=(850, Lshort[849]), xytext=(80, 0.3), color=A)
+ax2.text(1250, Lw[1249] + 0.09, "WSD", color=lm.BLUE, fontsize=7.5)
+lm.annotate(ax2, "WSD cooldown branched\noff at step 2000", xy=(1760, 0.5 * (1.2 + 0.39) + 0.12),
+            xytext=(1350, 1.85), color=lm.BLUE)
+ax2.set_xlim(0, T); ax2.set_ylim(0, 2.4)
+ax2.set_ylabel("expected loss (linear axis)", labelpad=1)
 ax2.set_xlabel("step", labelpad=1)
 ax2.set_title("(b) schedules that end, and when", fontsize=8.5, loc="left")
 lm.save(fig, __file__, "ch04_nqm")

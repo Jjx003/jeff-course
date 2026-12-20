@@ -45,7 +45,7 @@ ax.annotate("each doubling of $x$:\n$y$ shrinks by\n$2^{-1/2}\\approx 0.71$",
 ax.set_ylim(5e-3, 1.6)
 ax.set_xlabel("$x$ (log scale)", labelpad=1); ax.set_ylabel("$y$ (log scale)", labelpad=1)
 ax.text(1.1, 0.0068, "exponential\nplunges", color=lm.WARN, fontsize=7.5)
-ax.set_title("(b) log--log axes", fontsize=8.5, loc="left")
+ax.set_title("(b) log–log axes", fontsize=8.5, loc="left")
 
 ax = axs[2]
 E = 0.2
@@ -53,9 +53,9 @@ xl = np.logspace(0, 4, 300)
 ax.loglog(xl, E + xl ** -al, color=A, lw=1.8)
 ax.loglog(xl, xl ** -al, color=A, lw=1.2, ls=(0, (3, 2)))
 ax.axhline(E, color=lm.GRAY, lw=0.8, ls=":")
-ax.text(300, E * 0.85, "floor $E=0.2$", color=lm.GRAY, fontsize=7.5, va="top")
+ax.text(1e4, E * 0.85, "floor $E=0.2$", color=lm.GRAY, fontsize=7.5, va="top", ha="right")
 ax.text(40, 0.5, "$E + x^{-1/2}$", color=A, fontsize=8)
-ax.text(1.4, 0.022, "$y - E$: straight again", color=A, fontsize=7.5)
+ax.text(1.2, 0.0125, "$y - E$: straight again", color=A, fontsize=7.5)
 ax.set_ylim(8e-3, 1.6)
 ax.set_xlabel("$x$ (log scale)", labelpad=1)
 ax.set_title("(c) with a floor", fontsize=8.5, loc="left")

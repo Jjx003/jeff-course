@@ -23,10 +23,10 @@ fig, axes = plt.subplots(2, 4, figsize=(lm.WIDTHS["wide"], 2.75))
 fig.subplots_adjust(wspace=0.06, hspace=0.32, left=0, right=1, top=0.93, bottom=0.0)
 for ax, k in zip(axes.flat, ks):
     v = vinf if k is None else hist[k]
-    M.draw_grid(ax, v, norm, cm, fmt="{:.0f}", fs=5.6, term_labels=False)
+    M.draw_grid(ax, v, norm, cm, fmt="{:.0f}", fs=7, term_labels=False)
     err = np.abs(v - vinf).max()
     lab = r"$k\to\infty$: $v_\pi$" if k is None else f"$k = {k}$"
-    extra = "" if k is None else r"   max error $%.2f$" % err
+    extra = "" if k is None else r"   max error $%s$" % (f"{err:.1f}" if err >= 0.1 else f"{err:.3f}")
     ax.set_title(lab + extra, fontsize=7.8, pad=2.5,
                  color=lm.ACCENT if k is None else lm.INK)
     print(k, "v(S)=%.3f" % v[M.IDX[M.START]], "err %.3f" % err)

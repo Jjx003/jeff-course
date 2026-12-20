@@ -6,11 +6,12 @@ Prerequisites: high-school algebra. Accent `1A5276`.
 **Status:** complete. All chapters written, edited by chapter editors, then
 edited as a volume. Builds cleanly with `bash ../shared/build.sh`: no errors,
 no undefined or duplicate references, no duplicate PDF anchors, no overfull
-box above 10pt (largest is about 9pt).
+box above 10pt (largest is about 9pt). Last full rebuild and volume pass:
+2026-12-20, after the second round of chapter edits (Chs 2–8).
 
-**Size:** 355 PDF pages (10 front matter, 297 main text, 58 solutions).
+**Size:** 359 PDF pages (10 front matter, 301 main text, 48 solutions).
 100 figures (99 in chapters, 11 to 14 per chapter, plus the preface roadmap),
-mixing matplotlib (79 generated PDFs from `figures/src/`) and inline TikZ.
+mixing matplotlib (80 generated PDFs from `figures/src/`) and inline TikZ.
 80 exercises (10 per chapter), all with fully worked solutions.
 
 ## Front matter
@@ -26,14 +27,14 @@ mixing matplotlib (79 generated PDFs from `figures/src/`) and inline TikZ.
 | # | Title | Pages | Arc (one line) |
 |---|-------|-------|----------------|
 | 1 | Data Is Geometry | 1–36 | Photos, sentences and shoppers become lists of numbers, lists become points and arrows, closeness becomes similarity; embeddings (king − man + woman) and the strange geometry of high dimensions. |
-| 2 | The Dot Product and Its Friends | 37–73 | One operation, multiply-and-add, measures alignment: angles, projection, cosine similarity, Cauchy–Schwarz, L1/L2/L∞ norms, and the two jobs it does in AI, nearest-neighbour search and attention. |
-| 3 | Matrices Are Machines | 74–108 | A matrix is a linear map read off from where the basis vectors land; a gallery of machines (rotation, shear, projection), composition, four ways to multiply, and a neural-network layer as a matrix with a bend. |
-| 4 | Solving, Inverting, and Least Squares | 109–146 | Running the machine backwards: elimination, rank and the four subspaces, inverses, the determinant as volume scaling, and least squares as projection onto the column space (Gauss and Ceres). |
-| 5 | Eigenvectors: The Directions That Survive | 147–187 | Directions a machine doesn't turn: characteristic equation, diagonalisation, power iteration, Markov chains and PageRank, the spectral theorem, quadratic forms, and covariance matrices as the shape of a cloud. |
-| 6 | The Singular Value Decomposition | 188–224 | Every matrix is rotate–stretch–rotate: SVD from AᵀA, low-rank layers and Eckart–Young (image compression), the Netflix Prize, the pseudoinverse, and the condition number. |
-| 7 | Finding Structure: PCA and Low-Rank Thinking | 225–257 | PCA derived twice (max variance, min reconstruction error), computed with the SVD, eigenfaces, choosing k, whitening, where linear methods stop, and low rank in modern ML (LSA, word2vec, LoRA). |
-| 8 | Tensors, Shapes, and Computing in Bulk | 258–297 | The shapes real code manipulates: tensors, broadcasting (and its silent bug), strides and views, einsum (multi-head attention scores), FLOP counting and memory traffic, and a first taste of matrix calculus (least squares from the bottom of the bowl). |
-| — | Solutions to the Exercises | 298–345 | One TOC-listed section per chapter, every exercise fully worked. |
+| 2 | The Dot Product and Its Friends | 37–74 | One operation, multiply-and-add, measures alignment: angles, projection, cosine similarity, Cauchy–Schwarz, L1/L2/L∞ norms, and the two jobs it does in AI, nearest-neighbour search and attention. |
+| 3 | Matrices Are Machines | 75–110 | A matrix is a linear map read off from where the basis vectors land; a gallery of machines (rotation, shear, projection), composition, four ways to multiply, and a neural-network layer as a matrix with a bend. |
+| 4 | Solving, Inverting, and Least Squares | 111–148 | Running the machine backwards: elimination, rank and the four subspaces, inverses, the determinant as volume scaling, and least squares as projection onto the column space (Gauss and Ceres). |
+| 5 | Eigenvectors: The Directions That Survive | 149–190 | Directions a machine doesn't turn: characteristic equation, diagonalisation, power iteration, Markov chains and PageRank, the spectral theorem, quadratic forms, and covariance matrices as the shape of a cloud. |
+| 6 | The Singular Value Decomposition | 191–227 | Every matrix is rotate–stretch–rotate: SVD from AᵀA, low-rank layers and Eckart–Young (image compression), the Netflix Prize, the pseudoinverse, and the condition number. |
+| 7 | Finding Structure: PCA and Low-Rank Thinking | 228–261 | PCA derived twice (max variance, min reconstruction error), computed with the SVD, eigenfaces, choosing k, whitening, where linear methods stop, and low rank in modern ML (LSA, word2vec, LoRA). |
+| 8 | Tensors, Shapes, and Computing in Bulk | 262–301 | The shapes real code manipulates: tensors, broadcasting (and its silent bug), strides and views, einsum (multi-head attention scores), FLOP counting and memory traffic, splitting attention heads with reshape, and a first taste of matrix calculus (least squares from the bottom of the bowl). |
+| — | Solutions to the Exercises | 302–349 | One TOC-listed section per chapter, every exercise fully worked. |
 
 ## Hand-offs (end of chapter → next bridge)
 
@@ -75,16 +76,37 @@ batching, broadcasting and einsum, plus the gradients Volume 2 will use.
 - Fixed a 16pt overfull line in solution 3.2; tightened exercise 7.10 so Ch 7
   no longer ends with a two-line orphan page.
 
+### Second volume pass (after chapter re-edits)
+
+- Full rebuild: no errors, no undefined/duplicate references, 9 overfull
+  boxes, all under 10pt.
+- All earlier consistency fixes were checked and survive the re-edits
+  (`\ref{ch:NN}` links, the Ch 6 LoRA pointer, x̄ in Ch 8, Ch 4 → Ch 8 pointer).
+- Ch 5 bridge now picks up Ch 4's hand-off (it says outright that null spaces
+  and det(A − λI) are how the eigenvectors are found).
+- Ch 5: hard-coded "Exercise 3.4" is now `Exercise~\ref{exr:ch03-rotations}`.
+- Norm notation unified: Ch 2 captions (`\|v\|`) and Ch 8 (`\lVert…\rVert`)
+  now use `\norm{}`, as the other chapters do.
+- Checked again: bridges and hand-offs match in every chapter pair (1→2 …
+  7→8, 8→Vol 2); covariance (1/N, x̃, C, def:ch05-cov) is the same in Chs 5, 7 and 8;
+  every `\seevol` target matches the SERIES_PLAN.md chapter titles; the overlaps
+  between Ch 2/8 (attention), Ch 3/8 (FLOPs), Ch 5/7 (variance along a direction)
+  and Ch 6/7 (Eckart–Young, LSA/Netflix) are written as explicit
+  back-references, not repeats.
+
 ## Known limitations
 
 - **Length:** chapters run about 9.5–11.5k words of source text (detex count,
-  including math and captions), so the volume is about 355 pages against the
+  including math and captions), so the volume is about 359 pages against the
   series plan's 120–170. The chapters are dense, not padded, but a future pass
   could move some whybox and inpractice material into exercises.
 - Several figures sit alone on float pages, centred with white space above and
   below (e.g. Figs 8.6 and 8.11). They're acceptable, but placement could be
   tuned by hand.
-- Remaining overfull boxes are all under 10pt (twelve, largest about 9pt).
+- Remaining overfull boxes are all under 10pt (nine, largest about 9pt).
+- Ch 8's timing figure is re-measured on every rebuild, so its numbers vary
+  slightly. The Ch 7 Novembre counts and the Belhumeur et al. result were
+  written from memory and not checked against the sources (no internet).
 - Cross-volume pointers (`\seevol{N}{Chapter M}`) follow SERIES_PLAN.md chapter
   numbering and must be re-checked once later volumes are written.
 - Fig 6.1 uses the official U.S. Navy portrait of Grace Hopper (public

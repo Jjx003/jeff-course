@@ -53,7 +53,7 @@ for t, c in zip(ts, shades):
     mu, s = H[t]
     d = np.exp(-(x - mu) ** 2 / (2 * s ** 2)) / np.sqrt(2 * np.pi * s ** 2)
     a1.plot(x, d, color=c, lw=1.4)
-for t, xy, xyt in ((0, (-1, 0.40), (-4.3, 0.75)), (120, (0.5, 0.22), (-3.2, 0.42)),
+for t, xy, xyt in ((0, (-1.2, 0.40), (-4.3, 1.1)), (120, (0.7, 0.215), (-2.45, 0.6)),
                    (450, (H[450, 0] + 0.12, 2.0), (3.0, 2.3))):
     lm.annotate(a1, f"iteration {t}", xy=xy, xytext=xyt, color=lm.ACCENT)
 a1.set_xlim(-4.5, 5); a1.set_ylim(0, 2.75)

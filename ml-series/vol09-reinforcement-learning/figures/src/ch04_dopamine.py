@@ -48,7 +48,7 @@ for n, d in rows:
 print("omitted:", omit.round(2))
 
 labels = ["(a) trial 1: a surprise at the reward",
-          "(b) trial 15: the error creeps back in time",
+          "(b) trial 15: the error creeps back in time (note the zoomed scale)",
           "(c) trial 500: the cue is the surprise; the reward is expected",
           "(d) trained, but the reward is withheld: a dip"]
 data = [d for _, d in rows] + [omit]
@@ -61,13 +61,18 @@ for ax, d, lab in zip(axes, data, labels):
     ax.axhline(0, color="#9AA0A6", lw=0.6)
     ax.axvline(CUE, color=lm.GOLD, lw=0.9, ls=(0, (3, 2)), zorder=0)
     ax.axvline(REW, color=lm.GREEN, lw=0.9, ls=(0, (3, 2)), zorder=0)
-    ax.set_ylim(-1.15, 1.15)
-    ax.set_yticks([-1, 0, 1])
+    if "15" in lab:                 # small, spread-out errors: zoom in
+        ax.set_ylim(-0.33, 0.33)
+        ax.set_yticks([-0.3, 0, 0.3])
+        ax.set_yticklabels(["\u22120.3", "0", "0.3"])
+    else:
+        ax.set_ylim(-1.15, 1.15)
+        ax.set_yticks([-1, 0, 1])
     ax.set_title(lab, loc="left", fontsize=7.8, pad=2)
     ax.spines["bottom"].set_visible(False)
     ax.tick_params(axis="x", length=0)
-axes[3].text(REW + 0.4, -0.95, "expected reward\ndid not come", fontsize=7,
-             color=lm.CORAL, va="bottom")
+axes[3].text(REW + 0.6, -0.2, "the expected reward did not come", fontsize=7,
+             color=lm.CORAL, va="top")
 axes[3].set_xticks([CUE, REW])
 axes[3].set_xticklabels(["cue\nappears", "reward\ntime"])
 axes[3].get_xticklabels()[0].set_color("#9C7012")

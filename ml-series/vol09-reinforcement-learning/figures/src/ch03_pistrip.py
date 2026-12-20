@@ -23,7 +23,7 @@ fig, axs = plt.subplots(2, 3, figsize=(lm.WIDTHS["wide"], 3.25))
 fig.subplots_adjust(wspace=0.07, hspace=0.3, left=0, right=0.99, top=0.91, bottom=0.03)
 axes = axs.flat
 for k, (ax, (pi, v)) in enumerate(zip(axes, hist)):
-    M.draw_grid(ax, v, norm, cm, term_labels=False, text=False, show_start=False)
+    M.draw_grid(ax, v, norm, cm, term_labels=False, text=False)
     M.draw_policy(ax, pi, lm.INK, lw=0.7, scale=0.85, values=v, norm=norm)
     ax.text(M.START[0] + 0.5, M.START[1] + 0.5, "", fontsize=5)
     name = r"$\pi_0$ (random)" if k == 0 else rf"$\pi_{k}$"
@@ -38,12 +38,14 @@ ax = fig.add_axes([0.745, 0.11, 0.235, 0.22])
 vs = [v[M.IDX[M.START]] for _, v in hist]
 ax.plot(range(n), vs, "-o", color=lm.ACCENT, ms=3.5, lw=1.3)
 ax.axhline(vstar[M.IDX[M.START]], color=lm.GRAY, lw=0.8, ls=":")
+offs = {0: (0.18, 0, "left", "center"), 1: (0.15, -2.5, "left", "top"),
+        2: (0.1, -2.5, "left", "top"), n - 1: (0, -3, "center", "top")}
 for k, y in enumerate(vs):
-    if k in (0, 1, 2, n - 1):
+    if k in offs:
+        dx, dy, ha, va = offs[k]
         lab = f"{y:.2f}" if k == n - 1 else f"{y:.1f}"
-        ax.text(k + 0.1 if k < n - 1 else k, y - 2.5 if k < n - 1 else y - 3,
-                lab.replace("-", "\u2212"), fontsize=7, color=lm.INK, va="top",
-                ha="left" if k < n - 1 else "center")
+        ax.text(k + dx, y + dy, lab.replace("-", "\u2212"), fontsize=7,
+                color=lm.INK, va=va, ha=ha)
 ax.set_xticks(range(n))
 ax.set_xlabel("iteration $k$", fontsize=8, labelpad=1)
 ax.set_ylabel(r"$v_{\pi_k}(\mathrm{S})$", fontsize=8, labelpad=1)

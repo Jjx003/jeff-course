@@ -178,8 +178,8 @@ ref = gl[True][3] * np.sqrt(Ls[3] / Ls)
 a2.loglog(Ls, ref, color=lm.GRAY, ls=(0, (3, 2)), lw=1)
 a2.text(80, gl[True][-1], "pre-LN", color=lm.ACCENT, va="center", fontsize=8.5)
 a2.text(80, gl[False][-1], "post-LN", color=lm.BLUE, va="center", fontsize=8.5)
-a2.text(Ls[5] * 0.9, ref[5] * 0.62, "guide: $\\propto 1/\\sqrt{L}$", color=lm.GRAY, fontsize=8, va="top",
-        ha="right")
+a2.text(0.95, 0.06, "dashed guide: $\\propto 1/\\sqrt{L}$", color=lm.GRAY, fontsize=8,
+        va="center", ha="left")
 a2.set_xlabel("depth $L$ (number of blocks)")
 a2.set_ylabel("gradient norm, last block's $\\mathbf{W}_2$")
 a2.set_xlim(0.8, 200)

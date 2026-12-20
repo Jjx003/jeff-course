@@ -121,6 +121,11 @@ ax.set_xlabel("episodes of experience")
 ax.set_ylabel("return from S")
 lm.annotate(ax, "value of the greedy policy\n(median and middle\nhalf of 20 runs)",
             (330, med[np.searchsorted(ck, 330)]), (1.3, -8.0), color=ACC)
+ax.annotate("", xy=(1.25, -19.7), xytext=(1.25, -12.6),
+            arrowprops=dict(arrowstyle="-|>", color=lm.GRAY, lw=0.8))
+ax.text(1.45, -16.2, "before ~100 episodes, both\ncurves are far below the chart\n"
+        "(median greedy value at\n10 episodes: $%.0f$)" % med[cks.index(10)],
+        fontsize=7.2, color=lm.GRAY, va="center")
 lm.annotate(ax, "return actually earned while\nexploring ($\\varepsilon = 0.1$)",
             (oc[-4], om[-4]), (330, -9.5), color=lm.CORAL)
 lm.save(fig, __file__, "ch04_qcurve")

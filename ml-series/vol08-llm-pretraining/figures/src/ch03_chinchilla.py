@@ -62,16 +62,16 @@ for i, C in enumerate(Cs):
     Nr_ = N[m][N[m] > No]; Lr_ = L(Nr_, C / (6 * Nr_))
     if i < 3:
         xr = Nr_[np.argmin(np.abs(Lr_ - 3.45))]
-        ax.text(xr * 1.25, 3.45, sci(C), ha="left", va="center", fontsize=6.8, color=col)
+        ax.text(xr * 1.25, 3.45, sci(C), ha="left", va="center", fontsize=7.2, color=col)
     else:
         xr = 2.2e12
         ax.text(xr, L(xr, C / (6 * xr)) + 0.06, sci(C), ha="right", va="bottom",
-                fontsize=6.8, color=col)
+                fontsize=7.2, color=col)
 Cl = np.logspace(19, 23, 30)
 ax.semilogx([opt(C)[0] for C in Cl], [L(*opt(C)) for C in Cl], color=lm.CORAL,
             lw=0.8, ls=(0, (2, 2)), zorder=4)
 ax.text(1.2e7, 3.72, "$\\leftarrow$ too small", fontsize=7, color=lm.GRAY)
-ax.text(1.2e7, 2.0, "labels:\ncompute $C$\nin FLOPs", fontsize=6.8, color=lm.GRAY, va="bottom")
+ax.text(1.2e7, 2.0, "labels:\ncompute $C$\nin FLOPs", fontsize=7, color=lm.GRAY, va="bottom")
 ax.text(4.5e11, 1.99, "too big $\\rightarrow$", fontsize=7, color=lm.GRAY)
 ax.set_xlim(1e7, 4e12); ax.set_ylim(1.95, 3.85)
 ax.set_xlabel("parameters $N$", labelpad=1)
@@ -102,7 +102,15 @@ levels = np.round(np.arange(1.9, 3.31, 0.1), 2)
 cmap = LinearSegmentedColormap.from_list("l", ["#B7A4C6", "#E4DAEC", "#FCFBFD"])
 cf = ax.contourf(NN, DD, LL, levels=np.concatenate([[1.8], levels, [6]]), cmap=cmap)
 cs = ax.contour(NN, DD, LL, levels=levels, colors="white", linewidths=0.5)
-ax.clabel(cs, levels=[l for l in levels if l in (2.0, 2.2, 2.5, 3.0)], fmt="%.1f", fontsize=6.5, inline_spacing=2)
+lab_lv = [l for l in levels if l in (2.0, 2.2, 2.5, 3.0)]
+# place each label near the right edge (or bottom, for 3.0), where the lines are far apart
+lab_pos = []
+for lv in lab_lv:
+    if lv < 2.9:
+        Nl = 2.2e12; lab_pos.append((Nl, (B / (lv - E - A * Nl ** -al)) ** (1 / be)))
+    else:
+        Dl = 1.4e9; lab_pos.append(((A / (lv - E - B * Dl ** -be)) ** (1 / al), Dl))
+ax.clabel(cs, levels=lab_lv, fmt="%.1f", fontsize=7, inline_spacing=2, manual=lab_pos)
 ax.set_xscale("log"); ax.set_yscale("log")
 fig.canvas.draw()
 for C in [1e20, 1e22, 1e24, 1e26]:
@@ -113,7 +121,7 @@ for C in [1e20, 1e22, 1e24, 1e26]:
     p1 = ax.transData.transform((x, y)); p2 = ax.transData.transform((x * 10, y / 10))
     ang = np.degrees(np.arctan2(p2[1] - p1[1], p2[0] - p1[0]))
     if 5e9 < y < 6e13 and C < 1e25:
-        ax.text(x, y * 1.12, f"$C=${sci(C)} FLOPs", fontsize=6.4, color=lm.INK, rotation=ang,
+        ax.text(x, y * 1.12, f"$C=${sci(C)} FLOPs", fontsize=7, color=lm.INK, rotation=ang,
                 rotation_mode="anchor", va="bottom")
 Cg = np.logspace(19, 27, 50)
 No, Do = opt(Cg)
@@ -125,7 +133,7 @@ for name, Np, Dt in MODELS:
            "LLaMA-65B": (1.3, 0.72), "LLaMA-7B": (0.78, 1.0), "Llama 2 7B": (0.78, 1.0),
            "Llama 3 8B": (0.78, 1.0)}[name]
     ha = "right" if name in ("GPT-3", "Chinchilla", "LLaMA-7B", "Llama 2 7B", "Llama 3 8B") else "left"
-    ax.text(Np * off[0], Dt * off[1], name, fontsize=6.8, color=lm.INK, ha=ha, va="center")
+    ax.text(Np * off[0], Dt * off[1], name, fontsize=7, color=lm.INK, ha=ha, va="center")
 ax.set_xlim(1e8, 5e12); ax.set_ylim(1e9, 1e14)
 ax.set_xlabel("parameters $N$", labelpad=1)
 ax.set_ylabel("training tokens $D$", labelpad=1)
@@ -183,7 +191,7 @@ for i, T in enumerate(Ts):
     j = np.nanargmin(np.where(ok, tot, np.inf))
     ax.plot([Nr[j]], [tot[j]], "o", ms=3.6, color=lm.CORAL, zorder=5)
     lab = "train only" if T == 0 else f"+{T/1e12:.0f}T served"
-    ax.text(Nr[ok][-1] * 1.1, tot[ok][-1], lab, fontsize=6.8, color=col, va="center")
+    ax.text(Nr[ok][-1] * 1.1, tot[ok][-1], lab, fontsize=7.2, color=col, va="center")
 ax.set_xlim(Nr[ok][0] * 0.8, Nr[-1] * 8)
 ax.set_ylim(6e22, 6e25)
 ax.set_xlabel("parameters $N$", labelpad=1)

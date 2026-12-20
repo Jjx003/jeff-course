@@ -35,7 +35,7 @@ cm = lm.cmap("diverging")
 
 # ---------------------------------------------------------------- sinusoid
 fig = plt.figure(figsize=(lm.WIDTHS["wide"], 2.7))
-gs = fig.add_gridspec(1, 2, width_ratios=[1.15, 1], wspace=0.12)
+gs = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.1], wspace=0.10)
 a1 = fig.add_subplot(gs[0])
 # show the sines (even j) as the left half and the cosines (odd j) as the right half
 Pshow = np.hstack([P[:, 0::2], P[:, 1::2]])
@@ -57,7 +57,7 @@ a2 = fig.add_subplot(gs[1])
 pairs = [(0, lm.CORAL), (12, lm.PURPLE), (28, lm.BLUE)]
 ts = np.arange(10)
 for k, (i, col) in enumerate(pairs):
-    cx = k * 2.6
+    cx = k * 2.42
     w = 10000.0 ** (-2 * i / d)
     th = np.linspace(0, 2 * np.pi, 200)
     a2.plot(cx + np.cos(th), np.sin(th), color="#DDDDDD", lw=0.8)
@@ -71,9 +71,9 @@ for k, (i, col) in enumerate(pairs):
     a2.text(cx, -1.45, f"pair {i}", ha="center", fontsize=8, color=col)
     a2.text(cx, -1.85, f"$\\omega_{{{i}}}={w:.3g}$", ha="center", fontsize=7.5, color=col)
 a2.text(0.12, 1.1, "$t=0$", fontsize=7, color=lm.GRAY, ha="left")
-a2.text(2.6 + 0.62, 0.95, "$t=9$", fontsize=7, color=lm.PURPLE, ha="left")
-a2.set_xlim(-1.2, 6.45)
-a2.set_ylim(-2.1, 1.35)
+a2.text(2.42 + 0.62, 0.95, "$t=9$", fontsize=7, color=lm.PURPLE, ha="left")
+a2.set_xlim(-1.12, 5.98)
+a2.set_ylim(-2.05, 1.3)
 a2.set_aspect("equal")
 a2.axis("off")
 a2.set_title("(b) each pair is a clock hand, $t=0,\\dots,9$", loc="left")

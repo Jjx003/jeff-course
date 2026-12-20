@@ -35,9 +35,11 @@ terrain(ax, W, B, Z, levels, fill_levels=np.linspace(0, 16, 50), alpha=0.55)
 ww = np.linspace(*wl, 10)
 for n in range(4):
     ax.plot(ww, YS[n] - XS[n]*ww, color=PT_COLORS[n], lw=1.2, alpha=0.95, zorder=2)
-labels = [(2.95, 1.08, "right"), (-0.35, 2.5, "left"), (0.85, 2.5, "left"), (2.4, -0.82, "left")]
+# line labels, each placed where its line has room (white backing keeps them legible)
+labels = [(2.95, 1.08, "right"), (0.22, 2.55, "right"), (2.38, -0.62, "left"), (1.22, 2.55, "left")]
 for n, (lx, ly, ha) in enumerate(labels):
-    ax.text(lx, ly, f"$\\ell_{n+1}=0$", color=PT_COLORS[n], fontsize=7.5, ha=ha)
+    ax.text(lx, ly, f"$\\ell_{n+1}=0$", color=PT_COLORS[n], fontsize=7.5, ha=ha, va="center", zorder=4,
+            bbox=dict(fc="white", ec="none", alpha=0.8, pad=0.5))
 for n in range(4):
     arrow(ax, TH, TH - ETA*grad_n(TH, n), PT_COLORS[n], lw=1.6, hw=0.22, hl=0.4, z=6)
 arrow(ax, TH, TH - ETA*grad_lf(TH), C_GD, lw=2.0, hw=0.28, hl=0.45, z=7)

@@ -93,7 +93,7 @@ for wu, col, lab in [(0, lm.CORAL, "no warmup"), (100, A, "100-step warmup")]:
     m = runs[wu].mean(0)
     ax2.plot(steps, np.concatenate([m[:10], smooth(m)[10:]]), color=col, lw=1.7)
 lm.annotate(ax2, "no warmup: the first\nsteps wreck the random\ninitialisation", xy=(2.1, 8.0),
-            xytext=(6, 6.6), color=lm.CORAL)
+            xytext=(4.2, 6.6), color=lm.CORAL)
 ax2.text(1.15, 3.4, "with warmup", color=A, fontsize=7.5)
 ax2.text(110, 6.0, "warmup\nends", color=A, fontsize=7, ha="left")
 ax2.axvline(100, color=A, lw=0.6, ls=":")

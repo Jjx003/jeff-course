@@ -68,7 +68,7 @@ for idx, k in enumerate(show):
         cols = ["#F8E7B8" if t == newtok else "#EEEAF2" for t in s]
         eds = [lm.GOLD if t == newtok else "#9A88A8" for t in s]
         draw_chips(ax, x0 + 0.24, y, s, h=0.14, charw=0.061, pad=0.025, gap=0.022,
-                   fontsize=6.9, colors=cols, edges=eds)
+                   fontsize=7.0, colors=cols, edges=eds)
     total = sum(len(s) * n for s, n in zip(segs, counts))
     vocab = 12 + k
     ax.text(x0, ytop - 0.48 - 7 * 0.172 + 0.01, f"{total} tokens  \u00b7  vocabulary {vocab}",

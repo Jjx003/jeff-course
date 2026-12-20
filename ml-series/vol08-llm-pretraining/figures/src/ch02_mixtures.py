@@ -38,20 +38,20 @@ for yrow, (name, mix) in zip([1, 0], [("GPT-3 (2020)", gpt3), ("LLaMA (2023)", l
             ax.text(x + w / 2, yrow, f"{short}  {w:g}%", ha="center", va="center", fontsize=7,
                     color="white" if dark else lm.INK)
         elif w >= 3 and name.startswith("GPT"):
-            ax.text(x + w / 2, yrow, f"{w:g}", ha="center", va="center", fontsize=6.5,
+            ax.text(x + w / 2, yrow, f"{w:g}", ha="center", va="center", fontsize=7,
                     color="white" if dark else lm.INK)
         x += w
     ax.text(-1.5, yrow, name, ha="right", va="center", fontsize=8)
 ax.text(101, -0.42, "small LLaMA slices: GitHub, Wikipedia, Books 4.5% each; ArXiv 2.5%; StackExchange 2%",
-        fontsize=6.6, color="#555555", ha="right", va="top")
+        fontsize=7, color="#555555", ha="right", va="top")
 # colour key
 key = [("web", "filtered web"), ("web+", "curated web"), ("books", "books"), ("wiki", "Wikipedia"),
        ("code", "code"), ("sci", "papers"), ("qa", "Q&A")]
 kx = -24
 for kind, lab in key:
     ax.add_patch(plt.Rectangle((kx, -1.12), 2.6, 0.26, color=col[kind], clip_on=False))
-    ax.text(kx + 3.4, -0.99, lab, fontsize=6.8, va="center")
-    kx += 3.4 + 1.3 * len(lab) + 4.0
+    ax.text(kx + 3.4, -0.99, lab, fontsize=7, va="center")
+    kx += 3.4 + 1.38 * len(lab) + 3.6
 ax.set_xlim(-24, 101.5)
 ax.set_ylim(-1.2, 1.75)
 ax.axis("off")

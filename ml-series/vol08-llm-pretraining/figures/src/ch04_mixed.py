@@ -6,7 +6,9 @@ collects the magnitude of every entry of the gradient: with respect to all
 weights, and with respect to the hidden pre-activations and logits (the
 "activation gradients" that backprop passes between layers).
   ch04_gradhist  (a) histogram on a log2 axis with fp16's limits;
-                 (b) the same after loss scaling by S = 2^12.
+                 (b) the same after loss scaling by S = 2^16.
+Entries below 2^-25 (half the smallest fp16 subnormal) round to zero;
+entries between 2^-25 and 2^-14 survive only as imprecise subnormals.
 """
 import os
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -29,11 +31,11 @@ vals = np.concatenate([np.abs(g).ravel() for g in G.values()] +
                       [np.abs(aux[k]).ravel() for k in ("da1", "da2", "dz")])
 vals = vals[vals > 0]                      # exact zeros (dead ReLUs) are not rounding
 lg = np.log2(vals)
-SUB, NORM, MAX = -24, -14, np.log2(65504)
+SUB, NORM, MAX = -25, -14, np.log2(65504)   # SUB: flush-to-zero threshold
 S = 16
 for SS in (8, 12, 16, 18):
     print("S=2^%d" % SS, np.mean(lg + SS < SUB), lg.max() + SS)
-print("n", len(vals), "frac below 2^-24", np.mean(lg < SUB), "below 2^-14", np.mean(lg < NORM),
+print("n", len(vals), "frac below 2^-25", np.mean(lg < SUB), "below 2^-14", np.mean(lg < NORM),
       "max log2", lg.max(), "after scaling below", np.mean(lg + S < SUB), "max", lg.max() + S)
 
 bins = np.arange(-44, 20, 0.5)

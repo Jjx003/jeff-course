@@ -56,8 +56,8 @@ print("final diag", np.diag(G).mean(), "offdiag sd", (G - np.diag(np.diag(G))).s
 best = D * (1 - c_opt(K)) + S2
 print("theory best loss", best, "final smoothed", loss_hist[-200:].mean())
 
-fig = plt.figure(figsize=(lm.WIDTHS["text"], 3.15))
-gs = GridSpec(2, 4, height_ratios=[1, 1.05], hspace=0.62, wspace=0.12, figure=fig)
+fig = plt.figure(figsize=(lm.WIDTHS["text"], 3.55))
+gs = GridSpec(2, 4, height_ratios=[1, 1.35], hspace=0.55, wspace=0.12, figure=fig)
 vmax = 1.0
 for j, t in enumerate(sorted(snaps)):
     ax = fig.add_subplot(gs[0, j])
@@ -69,7 +69,7 @@ for j, t in enumerate(sorted(snaps)):
     if t == steps:
         ax.text(D / 2 - 0.5, D + 1.0, f"diagonal $\\approx{np.diag(snaps[t]).mean():.2f}$",
                 ha="center", va="top", fontsize=7, color=lm.INK)
-cax = fig.add_axes([0.92, 0.585, 0.012, 0.25])
+cax = fig.add_axes([0.92, 0.64, 0.012, 0.22])
 cb = fig.colorbar(im, cax=cax, ticks=[-1, 0, 1])
 cb.ax.tick_params(labelsize=7, length=2); cb.outline.set_linewidth(0.4)
 

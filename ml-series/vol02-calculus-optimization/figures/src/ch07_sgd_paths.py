@@ -51,23 +51,26 @@ ptitle(fig, 0.0, 0.99, "(a) the first 60 steps")
 
 # (b) zoom: steps 500-2000, constant vs decaying
 z = 0.35
-ax = fig.add_axes([0.335, 0.15, 0.3, 0.74])
+ax = fig.add_axes([0.37, 0.15, 0.285, 0.74])
 W2, B2, Z2 = lf_grid((THETA_STAR[0]-z, THETA_STAR[0]+z), (THETA_STAR[1]-z, THETA_STAR[1]+z), n=200)
 terrain(ax, W2, B2, Z2, L_STAR + np.array([0.005, 0.02, 0.05, 0.1, 0.16]),
         fill_levels=np.linspace(0.04, 0.4, 40), alpha=0.75)
 ax.plot(P_sgd[200:, 0], P_sgd[200:, 1], "-", color=C_SGD, lw=0.35, alpha=0.55, zorder=5)
 ax.plot(P_dec[200:, 0], P_dec[200:, 1], "-", color=C_MB, lw=1.0, zorder=10)
-ax.plot(P_dec[-1:, 0], P_dec[-1:, 1], "o", color=C_MB, ms=2.5, zorder=11)
+ax.plot(P_dec[200, 0], P_dec[200, 1], "o", ms=3.2, mfc="white", mec=C_MB, mew=0.9, zorder=11)
+ax.text(P_dec[200, 0] + 0.025, P_dec[200, 1] - 0.01, "step 200", color=C_MB, fontsize=7, va="center")
+ax.text(P_dec[-1, 0] + 0.03, P_dec[-1, 1] + 0.035, "step 2000", color=C_MB, fontsize=7, va="center",
+        bbox=dict(fc="white", ec="none", alpha=0.7, pad=0.4), zorder=12)
 star(ax, THETA_STAR, s=55, z=9)
 ax.set_xlim(THETA_STAR[0]-z, THETA_STAR[0]+z); ax.set_ylim(THETA_STAR[1]-z, THETA_STAR[1]+z)
 ax.set_aspect("equal"); ax.set_xticks([1.4, 1.6, 1.8]); ax.set_yticks([0.9, 1.1, 1.3])
-ax.set_yticklabels([]); ax.set_xlabel("slope $w$", labelpad=1); frame(ax)
+ax.tick_params(axis="y", pad=1.5); ax.set_xlabel("slope $w$", labelpad=1); frame(ax)
 ax.text(THETA_STAR[0]-z+0.02, THETA_STAR[1]+z-0.03, "constant $\\eta$", color=C_SGD, fontsize=7.5, va="top")
 ax.text(THETA_STAR[0]+z-0.02, THETA_STAR[1]-z+0.03, "shrinking $\\eta_k$", color=C_MB, fontsize=7.5, ha="right")
-ptitle(fig, 0.335, 0.99, "(b) zoom: steps 200 to 2000")
+ptitle(fig, 0.37, 0.99, "(b) zoom: steps 200 to 2000")
 
 # (c) loss against step
-ax = fig.add_axes([0.72, 0.15, 0.27, 0.74])
+ax = fig.add_axes([0.745, 0.15, 0.245, 0.74])
 ks = np.arange(K + 1)
 runs_c = np.array([loss_lf(*run_sgd(K, const, np.random.default_rng(s)).T) for s in range(100)]) - L_STAR
 runs_d = np.array([loss_lf(*run_sgd(K, decay, np.random.default_rng(s)).T) for s in range(100)]) - L_STAR
@@ -81,9 +84,9 @@ ax.set_xlim(1, K); ax.set_ylim(1e-6, 30)
 ax.set_yticks([1e-6, 1e-4, 1e-2, 1])
 ax.set_xlabel("step $k$", labelpad=1)
 ax.set_ylabel(r"$\mathcal{L}(\theta_k)-\mathcal{L}^\star$", labelpad=1)
-ax.text(30, 0.12, "constant $\\eta$ (one run,\nand average of 100)", color=C_SGD, fontsize=7)
+ax.text(25, 0.12, "constant $\\eta$ (one run,\nand average of 100)", color=C_SGD, fontsize=7)
 ax.text(2000, 3e-6, "shrinking $\\eta_k$\n(average of 100)", color=C_MB, fontsize=7, ha="right")
 ax.text(12, 2e-6, "GD", color=C_GD, fontsize=7.5)
-ptitle(fig, 0.665, 0.99, "(c) distance from the best loss")
+ptitle(fig, 0.685, 0.99, "(c) distance from the best loss")
 lm.save(fig, __file__, "ch07_sgd_paths")
 print("const floor", runs_c.mean(0)[-500:].mean(), "decay end", runs_d.mean(0)[-1], "gd at 200", gdl[200])

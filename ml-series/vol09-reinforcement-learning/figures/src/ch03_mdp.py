@@ -248,20 +248,24 @@ def draw_grid(ax, values=None, norm=None, cmap=None, fmt="{:.1f}", fs=6.3,
                     fontsize=fs, color=lm.CORAL)
         ax.text(GOAL[0] + 0.5, GOAL[1] + 0.5, "$+10$", ha="center", va="center",
                 fontsize=fs, color="#24713C")
-    if show_start:
-        ax.text(START[0] + 0.13, START[1] + 0.84, "S", fontsize=5.5, ha="left",
+    if show_start:  # label the start cell from outside the board, at 7pt
+        ax.text(START[0] - 0.04, START[1] + 0.5, "S", fontsize=7, ha="right",
                 va="center", color=lm.INK, fontweight="bold")
-    ax.set_xlim(-0.03, W + 0.03)
+    ax.set_xlim(-0.36 if show_start else -0.03, W + 0.03)
     ax.set_ylim(-0.03, H + 0.03)
     ax.set_aspect("equal")
     ax.axis("off")
 
 
 def draw_policy(ax, pi, color, lw=1.0, scale=1.0, offset=0.0, cy=0.5,
-                values=None, norm=None, light="white"):
+                values=None, norm=None, light="white", halo=False):
     """Arrows for a (possibly stochastic) policy matrix pi[s, a]. If values
-    and norm are given, arrows on strongly shaded cells are drawn in `light`."""
+    and norm are given, arrows on strongly shaded cells are drawn in `light`.
+    halo=True draws a thin white outline round each arrow (for busy
+    backgrounds such as the q-value triangles)."""
     from matplotlib.patches import FancyArrowPatch
+    import matplotlib.patheffects as pe
+    fx = [pe.withStroke(linewidth=2.2, foreground="white")] if halo else None
     base = color
     for c in CELLS:
         if terminal(c):
@@ -282,14 +286,16 @@ def draw_policy(ax, pi, color, lw=1.0, scale=1.0, offset=0.0, cy=0.5,
                 ax.add_patch(FancyArrowPatch((x0 - 0.5 * L * dx, y0 - 0.5 * L * dy),
                                              (x0 + 0.5 * L * dx, y0 + 0.5 * L * dy),
                                              arrowstyle="-|>", mutation_scale=6.5 * scale,
-                                             color=color, lw=lw, shrinkA=0, shrinkB=0))
+                                             color=color, lw=lw, shrinkA=0, shrinkB=0,
+                                             path_effects=fx))
             else:
                 L = 0.30 * p * 4 * 0.5
                 x0, y0 = c[0] + 0.5, c[1] + cy
                 ax.add_patch(FancyArrowPatch((x0 + 0.06 * dx, y0 + 0.06 * dy),
                                              (x0 + (0.06 + L) * dx, y0 + (0.06 + L) * dy),
                                              arrowstyle="-|>", mutation_scale=4,
-                                             color=color, lw=0.6, shrinkA=0, shrinkB=0))
+                                             color=color, lw=0.6, shrinkA=0, shrinkB=0,
+                                             path_effects=fx))
 
 
 def value_cmap():

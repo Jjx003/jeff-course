@@ -10,8 +10,8 @@ first 3 moves and greedy afterwards. Training: 200 Adam steps (batch 64, lr
 
 ch07_selfplay : (a) share of decisive positions (where some legal move is a
                 mistake) on which the raw network's top move / a 16-simulation
-                search's top move is minimax-optimal; (b) fraction of 60 games
-                lost (of 80) against a perfect player (random among optimal moves).
+                search's top move is minimax-optimal; (b) fraction of games
+                lost (out of 80) against a perfect player (random among optimal moves).
 ch07_improve  : on the trap position, the final network's prior p and the
                 visit distribution of a 50-simulation search.
 """
@@ -147,7 +147,7 @@ lm.save(fig, __file__, "ch07_selfplay")
 # ---------------------------------------------------------------- improve figure
 ms = C.moves(C.TRAP)
 fig, axs = lm.figure("wide", aspect=0.27, ncols=4,
-                     gridspec_kw=dict(width_ratios=[0.55, 1, 1, 1], wspace=0.16))
+                     gridspec_kw=dict(width_ratios=[0.62, 1, 1, 1], wspace=0.16))
 ax = axs[0]
 C.draw_board(ax, C.TRAP, lw=1.0)
 for m in ms:
@@ -155,8 +155,8 @@ for m in ms:
     win = -C.negamax(C.play(C.TRAP, m)) == 1
     ax.text(cx, cy, str(m), ha="center", va="center", fontsize=8.2,
             color="#24713C" if win else "#A63A1C", fontweight="bold")
-ax.set_xlim(-0.02, 1.02); ax.set_ylim(-0.02, 1.02); ax.set_aspect("equal"); ax.axis("off")
-ax.set_title("O to move", fontsize=8.4, color=lm.CORAL)
+ax.set_xlim(-0.02, 1.40); ax.set_ylim(-0.02, 1.02); ax.set_aspect("equal"); ax.axis("off")
+ax.text(0.5, 1.10, "O to move", fontsize=8.4, color=lm.CORAL, ha="center", va="bottom")
 x = np.arange(len(ms))
 for k, (bx, itn) in enumerate(zip(axs[1:], (0, 2, ITERS))):
     p, v, n = trap_log[itn]

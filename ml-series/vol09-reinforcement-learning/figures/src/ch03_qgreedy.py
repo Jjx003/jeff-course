@@ -39,7 +39,7 @@ for c in M.CELLS:
     for j, a in enumerate(M.G_ACTIONS):
         pts = [(cx + 0.43 * u, cy + 0.43 * w) for u, w in TRI[a]]
         a1.add_patch(Polygon(pts, closed=True, fc=cm(norm(q[i, j])), ec="white", lw=0.5))
-M.draw_policy(a1, pi, lm.INK, lw=0.8, scale=0.6, offset=0.0)
+M.draw_policy(a1, pi, lm.INK, lw=0.8, scale=0.6, offset=0.0, halo=True)
 for ax in (a1, a2):
     for c in changed:
         ax.add_patch(FancyBboxPatch((c[0] + 0.03, c[1] + 0.03), 0.94, 0.94,

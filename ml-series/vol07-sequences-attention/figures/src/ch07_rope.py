@@ -1,8 +1,8 @@
 """Chapter 7: rotary position embedding (RoPE) in one 2-D pair.
 
 Uses the worked example of Section 7.1: theta = pi/6 per position,
-q = (1, 1), k = (1, 0).  The query sits at position m, the key at n.
-  ch07_rope.pdf  (a) m=1, n=2;  (b) m=4, n=5.  Both pairs are rotated by
+q = (1, 1), k = (1, 0).  The query sits at position t, the key at s.
+  ch07_rope.pdf  (a) t=1, s=2;  (b) t=4, s=5.  Both pairs are rotated by
                  different absolute amounts, but the angle between them, and
                  so their dot product, is the same (1.366).
 """
@@ -27,13 +27,13 @@ def R(a):
     return np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
 
 
-fig, axes = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.9),
+fig, axes = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.25),
                          gridspec_kw=dict(wspace=0.05))
 for ax, (m, n), tag in zip(axes, [(1, 2), (4, 5)], "ab"):
     qr, kr = R(m * theta) @ q, R(n * theta) @ k
     score = qr @ kr
-    print(f"m={m} n={n} q'={qr.round(3)} k'={kr.round(3)} score={score:.4f}")
-    th = np.linspace(0, 2 * np.pi, 300)
+    print(f"t={m} s={n} q'={qr.round(3)} k'={kr.round(3)} score={score:.4f}")
+    th = np.linspace(-0.2, np.pi + 0.2, 300)   # upper half: all vectors live there
     ax.plot(np.sqrt(2) * np.cos(th), np.sqrt(2) * np.sin(th), color="#EEEEEE", lw=0.8)
     ax.plot(np.cos(th), np.sin(th), color="#EEEEEE", lw=0.8)
     for v, col in [(q, lm.ACCENT), (k, lm.BLUE)]:
@@ -59,19 +59,19 @@ for ax, (m, n), tag in zip(axes, [(1, 2), (4, 5)], "ab"):
                 color=lm.WARN, ha="center", va="center",
                 arrowprops=dict(arrowstyle="-", color=lm.WARN, lw=0.7, shrinkA=1, shrinkB=1))
     off = 0.24
-    ax.text(*(qr * (1 + off / np.linalg.norm(qr))), f"$R_{{{m}\\theta}}\\mathbf{{q}}$",
+    ax.text(*(qr * (1 + off / np.linalg.norm(qr))), f"$\\mathbf{{R}}_{{{m}}}\\mathbf{{q}}$",
             color=lm.ACCENT, fontsize=8.5, ha="center", va="center")
-    ax.text(*(kr * (1 + 0.22 / np.linalg.norm(kr))), f"$R_{{{n}\\theta}}\\mathbf{{k}}$",
+    ax.text(*(kr * (1 + 0.22 / np.linalg.norm(kr))), f"$\\mathbf{{R}}_{{{n}}}\\mathbf{{k}}$",
             color=lm.BLUE, fontsize=8.5, ha="center", va="center")
     ax.text(q[0] + 0.1, q[1] + 0.02, "$\\mathbf{q}$", color=lm.ACCENT, alpha=0.6, fontsize=8)
     ax.text(k[0] + 0.05, k[1] - 0.17, "$\\mathbf{k}$", color=lm.BLUE, alpha=0.6, fontsize=8)
-    ax.text(0, -1.78, f"score $=({qr[0]:.3f})({kr[0]:.3f})+({qr[1]:.3f})({kr[1]:.3f})"
+    ax.text(0, -0.62, f"score $=({qr[0]:.3f})({kr[0]:.3f})+({qr[1]:.3f})({kr[1]:.3f})"
             f"={score:.3f}$", ha="center", fontsize=8)
-    ax.set_title(f"({tag}) query at $m={m}$, key at $n={n}$", loc="left")
+    ax.set_title(f"({tag}) query at $t={m}$, key at $s={n}$", loc="left")
     ax.set_xlim(-1.85, 1.85)
-    ax.set_ylim(-1.95, 1.75)
+    ax.set_ylim(-0.78, 1.75)
     ax.set_aspect("equal")
     ax.axis("off")
     ax.plot([-1.7, 1.7], [0, 0], color="#CCCCCC", lw=0.6, zorder=0)
-    ax.plot([0, 0], [-1.55, 1.65], color="#CCCCCC", lw=0.6, zorder=0)
+    ax.plot([0, 0], [-0.4, 1.65], color="#CCCCCC", lw=0.6, zorder=0)
 lm.save(fig, __file__, "ch07_rope")

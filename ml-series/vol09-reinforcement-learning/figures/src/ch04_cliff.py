@@ -36,6 +36,50 @@ for m, _, _ in methods:
     print("%-7s online mean (last 100 eps) %.1f; greedy route lengths %s"
           % (m, curves[m][-100:].mean(), dict(rets)))
 
+
+# ----------------------------------------- exact check: the best route for an
+# agent that keeps exploring. Evaluate eps-greedy policies with the model and
+# improve them until they stop changing (policy iteration over eps-greedy
+# policies); also evaluate "go up k rows, across, down" for k = 1, 2, 3.
+def eps_policy_eval(greedy, eps=0.1):
+    nS = C.CW * C.CH
+    P, R = np.zeros((nS, 4, nS)), np.zeros((nS, 4))
+    for x in range(C.CW):
+        for y in range(C.CH):
+            c = (x, y)
+            if (y == 0 and 1 <= x <= 10) or c == C.C_GOAL:
+                continue                       # cliff cells / goal: absorbing, 0
+            for a in range(4):
+                c2, r, _ = C.cliff_step(c, a)
+                P[C.cliff_s(c), a, C.cliff_s(c2)] = 1.0
+                R[C.cliff_s(c), a] = r
+    pi = np.full((nS, 4), eps / 4)
+    pi[np.arange(nS), greedy] += 1 - eps
+    Pp, rp = np.einsum("sa,sat->st", pi, P), (pi * R).sum(1)
+    v = np.linalg.solve(np.eye(nS) - Pp, rp)
+    return v, R + P @ v
+
+
+greedy = np.zeros(C.CW * C.CH, int)
+for _ in range(50):
+    v, q = eps_policy_eval(greedy)
+    if (q.argmax(1) == greedy).all():
+        break
+    greedy = q.argmax(1)
+print("best eps-greedy route: %d steps, value %.2f"
+      % (len(C.cliff_greedy_path(np.eye(4)[greedy])[0]) - 1, v[0]))
+for k in (1, 2, 3):
+    g = np.zeros(C.CW * C.CH, int)             # 0 U, 1 D, 3 R
+    for x in range(C.CW):
+        for y in range(C.CH):
+            g[C.cliff_s((x, y))] = (0 if y < k and x < 11 else
+                                    1 if x == 11 or y > k else 3)
+    print("route %d row(s) up: eps-greedy value %.2f" % (k, eps_policy_eval(g)[0][0]))
+# SARSA with a gentler step size settles on that route too
+lens = Counter(len(C.cliff_greedy_path(C.cliff_run("sarsa", 3000, rng, alpha=0.05)[0])[0]) - 1
+               for _ in range(20))
+print("SARSA, alpha = 0.05, 3000 episodes, 20 runs: greedy route lengths", dict(lens))
+
 # ------------------------------------------------------------------ paths
 fig, ax = lm.figure("text", aspect=0.42)
 for x in range(C.CW):

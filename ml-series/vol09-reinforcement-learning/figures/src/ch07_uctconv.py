@@ -74,10 +74,22 @@ stack = np.vstack([share[:, ms.index(m)] for m in order])
 ax.stackplot(x, stack, colors=[cols[m] for m in order], lw=0)
 ax.set_xscale("log"); ax.set_xlim(6, T); ax.set_ylim(0, 1)
 ax.set_xlabel("simulations"); ax.set_ylabel("share of root visits")
-ax.text(1100, 0.22, "corner 0 (wins)", fontsize=7.6, ha="center", color="white")
-ax.text(8, 0.30, "corner 8 (wins)", fontsize=7.6, color="#1D5E30")
-ax.text(8, 0.475, "centre (loses)", fontsize=7.6, color="white")
-ax.text(8, 0.86, "other moves (all lose)", fontsize=7.6, color="#4D535B")
+cum = np.vstack([np.zeros(T), np.cumsum(stack, 0)])
+
+
+def band_label(m, xpos, text, color, win=40):
+    """Put a label at the middle of move m's band, averaged around xpos."""
+    j = order.index(m); i = int(xpos) - 1
+    lo, hi = max(i - win, 0), min(i + win, T - 1)
+    y = 0.5 * (cum[j, lo:hi].mean() + cum[j + 1, lo:hi].mean())
+    ax.text(xpos, y, text, fontsize=7.6, ha="center", va="center", color=color)
+
+
+band_label(0, 1100, "corner 0 (wins)", "white")
+band_label(8, 60, "corner 8 (wins)", "#1D5E30")
+band_label(4, 60, "centre (loses)", "white")
+ax.text(60, 0.88, "other moves (all lose)", fontsize=7.6, ha="center", va="center",
+        color="#4D535B")
 ax.set_title("(a) one UCT run: where the simulations go", fontsize=8.8, loc="left")
 
 bx.plot(checks, hit["uct"], color=ACC, marker="o", ms=3.2, lw=1.6)

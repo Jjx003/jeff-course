@@ -34,7 +34,7 @@ def fig_granularity():
     for w in re.findall(r"[A-Za-z]+|[^\sA-Za-z]", S):
         words.append(w if wordcount[w] >= 2 else "[UNK]")
     sub = [show(b) for b in bpe.pieces(S)]
-    rows = [("(a) characters", chars, dict(charw=0.06, pad=0.02, gap=0.017, fontsize=6.6, minw=0.10)),
+    rows = [("(a) characters", chars, dict(charw=0.06, pad=0.02, gap=0.017, fontsize=7.0, minw=0.10)),
             ("(b) words", words, dict(charw=0.075, pad=0.06, gap=0.05, fontsize=7.0)),
             ("(c) subwords (BPE)", sub, dict(charw=0.068, pad=0.04, gap=0.035, fontsize=7.0))]
     ys = [1.22, 0.74, 0.26]
@@ -74,7 +74,7 @@ def fig_strawberry():
                 color=A, family="DejaVu Sans Mono")
         ax.annotate("", xy=(xx + off + w / 2, 0.34), xytext=(xx + off + w / 2, 0.49),
                     arrowprops=dict(arrowstyle="-|>", color=lm.GRAY, lw=0.6))
-    ax.text(W / 2, 0.07, "what the model receives", ha="center", fontsize=6.8, color=lm.GRAY,
+    ax.text(W / 2, 0.07, "what the model receives", ha="center", fontsize=7.0, color=lm.GRAY,
             style="italic")
     print("strawberry", labs, ids)
     lm.save(fig, __file__, "ch01_strawberry")

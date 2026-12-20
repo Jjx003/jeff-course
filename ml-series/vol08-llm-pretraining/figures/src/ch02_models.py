@@ -16,7 +16,7 @@ import lmstyle as lm
 lm.setup(accent="4A235A")
 A = lm.ACCENT
 closed = [("GPT-3", 175e9, 300e9, (1.25, 0.72)), ("Gopher", 280e9, 300e9, (1.25, 1.18)),
-          ("PaLM", 540e9, 780e9, (0.78, 1.45)), ("Chinchilla", 70e9, 1.4e12, (2.3, 1.0))]
+          ("PaLM", 540e9, 780e9, (0.78, 1.45)), ("Chinchilla", 70e9, 1.4e12, (1.0, 0.72))]
 llama = [("LLaMA", [(7e9, 1e12), (13e9, 1e12), (33e9, 1.4e12), (65e9, 1.4e12)], A),
          ("Llama 2", [(7e9, 2e12), (13e9, 2e12), (70e9, 2e12)], lm.CORAL),
          ("Llama 3", [(8e9, 15e12), (70e9, 15e12), (405e9, 15.6e12)], lm.BLUE)]

@@ -34,7 +34,7 @@ ax.axhline(0, color="#BBBBBB", lw=0.6, zorder=0)
 vinf = eta*sig**2/(lam*(2 - eta*lam))
 ax.annotate("", xy=(K+1.5, 2*np.sqrt(vinf)), xytext=(K+1.5, -2*np.sqrt(vinf)),
             arrowprops=dict(arrowstyle="<->", color=lm.INK, lw=0.7), annotation_clip=False)
-ax.text(K+3, 0, "noise\nfloor", fontsize=7.5, va="center")
+ax.text(K+4.5, 0, "spread\nlevels\noff", fontsize=7.5, va="center")
 lm.annotate(ax, "average over runs:\nexactly gradient descent", (14, m[14]), (24, 3.2), color=C_GD)
 ax.text(46, -1.45, "12 noisy runs", color=C_SGD, fontsize=7.5)
 ax.set_xlim(0, K); ax.set_ylim(-1.8, 4.3)

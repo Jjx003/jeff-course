@@ -38,7 +38,8 @@ print("N", N, "pairs", len(P), "q,u counts", uni["q"], uni["u"], pair[("q", "u")
 fig, ax = lm.figure("text", aspect=0.56)
 ax.scatter(cnt, ratio, s=5, color="#C9BED3", lw=0, zorder=2)
 ax.axhline(1, color=lm.GRAY, lw=0.7, ls=(0, (3, 2)))
-ax.text(1.1, 1.25, "as often as chance predicts", fontsize=7, color=lm.GRAY)
+ax.text(1.1, 1.25, "as often as chance predicts", fontsize=7, color=lm.GRAY,
+        bbox=dict(fc="white", ec="none", pad=0.6, alpha=0.85), zorder=4)
 ax.scatter(cnt[top_bpe], ratio[top_bpe], s=16, color=lm.BLUE, zorder=3)
 ax.scatter(cnt[top_wp], ratio[top_wp], s=16, color=lm.CORAL, zorder=3)
 offs_b = {"th": (-14, 6), "he": (4, 4), "in": (4, -9), "an": (-14, -10), "er": (4, -8)}

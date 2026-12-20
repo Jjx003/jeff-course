@@ -161,6 +161,6 @@ n_pre, n_bow = reach(mp), reach(mb)
 print("90%% reached at N = %.1f (pretrained), %.1f (scratch)" % (n_pre, n_bow))
 ax.annotate("", xy=(n_bow, 0.9), xytext=(n_pre, 0.9),
             arrowprops=dict(arrowstyle="-|>", color=lm.INK, lw=0.8, shrinkA=1, shrinkB=1))
-ax.text(np.sqrt(n_pre * n_bow) * 1.1, 0.893, "%.0f$\\times$ the labels" % (n_bow / n_pre),
-        fontsize=7.5, ha="center", va="top", color=lm.INK)
+ax.text(n_pre * 1.04, 0.894, "%.0f$\\times$ the\nlabels" % (n_bow / n_pre),
+        fontsize=7.5, ha="left", va="top", color=lm.INK, linespacing=1.0)
 lm.save(fig, __file__, "ch08_pretrain")
