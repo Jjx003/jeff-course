@@ -37,17 +37,19 @@ With Docker (any OS), from a volume directory:
 
 ## Status
 
-| Vol | Title | Status |
-|---|---|---|
-| 1 | Vectors, Matrices, and the Shape of Data | in progress |
-| 2 | Change and Descent | planned |
-| 3 | Uncertainty | planned |
-| 4 | Learning from Data | planned |
-| 5 | Neural Networks | planned |
-| 6 | Seeing | planned |
-| 7 | Sequences and Attention | planned |
-| 8 | Large Language Models | planned |
-| 9 | Reinforcement Learning | planned |
-| 10 | Making Things | planned |
-| 11 | From Predictor to Assistant | planned |
-| 12 | Machines That Learn at Scale | planned |
+| Vol | Title | Chapters | Pages | PDF |
+|---|---|---|---|---|
+| 1 | Vectors, Matrices, and the Shape of Data | 8 | 359 | `vol01-linear-algebra/main.pdf` |
+| 2 | Change and Descent | 7 | 310 | `vol02-calculus-optimization/main.pdf` |
+| 3 | Uncertainty | 8 | 358 | `vol03-probability-information/main.pdf` |
+| 4 | Learning from Data | 8 | 374 | `vol04-classical-ml/main.pdf` |
+| 5 | Neural Networks | 8 | 347 | `vol05-neural-networks/main.pdf` |
+| 6 | Seeing | 7 | 301 | `vol06-vision/main.pdf` |
+| 7 | Sequences and Attention | 8 | 327 | `vol07-sequences-attention/main.pdf` |
+| 8 | Large Language Models | 8 | 349 | `vol08-llm-pretraining/main.pdf` |
+| 9 | Reinforcement Learning | 8 | 358 | `vol09-reinforcement-learning/main.pdf` |
+| 10 | Making Things | 8 | 349 | `vol10-generative-models/main.pdf` |
+| 11 | From Predictor to Assistant | 8 | 343 | `vol11-alignment/main.pdf` |
+| 12 | Machines That Learn at Scale | 8 | 341 | `vol12-systems-scale/main.pdf` |
+
+All 94 chapters are written, independently edited and built. The built PDFs are committed alongside the sources; rerun the build after any edit.
