@@ -1,0 +1,1657 @@
+% ============================================================
+% Volume 10, Chapter 6 — Scores, SDEs, and Flow Matching
+% Figures: figures/src/ch06_*.py (matplotlib).  ch06_common.py holds a
+% Gaussian-mixture class with EXACT scores, denoisers and path velocities of
+% every noised version (used for all fields and trajectories), the VP-SDE
+% schedule, and a tiny NumPy MLP trained for flow matching (ch06_reflow.py).
+% One TikZ diagram inline (the map of the chapter, in the Summary).
+% Notation: data x_0 ~ p_data in R^D; Gaussian noise eps ~ N(0, I).
+% Score s(x) = grad_x log p(x); learned s_theta.  Section 3 uses the
+% "add noise of size sigma" corruption x~ = x + sigma eps with density p_sigma.
+% From Section 4 on, continuous time t in [0, 1], t = 0 data, t = 1 noise
+% (same direction as Chapter 5); marginal densities p_t; drift f, diffusion
+% coefficient g(t), Brownian motion w_t; general Gaussian path
+% x_t = alpha_t x_0 + sigma_t eps.  Flow-matching velocity v_theta(x, t).
+% \log is natural.
+% ============================================================
+\chapter{Scores, SDEs, and Flow Matching}\label{ch:06}
+
+\begin{bridge}
+Chapter~\ref{ch:05} built a diffusion model from a thousand small Gaussian
+steps and trained it by asking a network to guess the noise in a noisy
+image. A sidenote there let slip that the noise guess is secretly the
+gradient of a log-density. This chapter follows that thread. It shows
+that diffusion can be derived from a second starting point, the
+\emph{score}, lets the number of steps go to infinity so that the chain
+becomes a differential equation, finds a noise-free twin of that equation
+that samples in a few dozen steps and computes exact likelihoods, and
+ends with flow matching, the simplest member of the whole family.
+\end{bridge}
+
+Imagine being dropped, blindfolded, somewhere on a hilly island, and asked
+to spend the day wandering so that the time you spend in each place is
+proportional to its height above sea level. You have no map. All you can
+feel is the slope of the ground under your feet. If you always step
+uphill, you'll end the day stuck on the nearest summit, which is not what
+was asked. If you wander completely at random, you'll ignore the
+terrain altogether. But mix the two in exactly the right proportion,
+a nudge uphill plus a random stumble, and something remarkable happens:
+in the long run, you spend your time in each place in precise proportion
+to its height. A local sense of slope is enough to explore the whole
+island correctly.
+
+For a generative model the island is the space of images, the height is
+the probability density, and the slope underfoot is a vector called the
+\emph{score}. In 2019 Yang Song and Stefano Ermon showed that a network
+trained to estimate scores, combined with the nudge-and-stumble walk
+above, could generate realistic images. A year later Ho and colleagues
+published DDPM, with its noise-predicting network, apparently a different
+idea. Within months it became clear that the two were the same model seen
+from two sides, and the unified picture that emerged (stochastic
+differential equations, an equivalent ordinary differential equation,
+and finally flow matching) is the language in which modern image, video
+and audio generators are described. We'll build it one step at a time,
+starting with the slope underfoot.
+
+% ------------------------------------------------------------
+\section{The score: a compass that points towards data}\label{sec:ch06-score}
+
+Recall the trouble with densities from Chapter~\ref{ch:01}. A flexible
+model of the form $p(\vect{x}) = e^{-E(\vect{x})}/Z$ is easy to write
+down, but the normalising constant $Z$ is an integral over all of
+$\R^D$ that nobody can compute, and that made both training and sampling
+awkward. The score sidesteps $Z$ entirely, and it carries exactly the
+information we need to move towards data.
+
+\begin{definition}{Score function}{ch06-score}
+The \emph{score} of a differentiable density $p$ on $\R^D$ is the
+gradient of its logarithm,
+\begin{equation}\label{eq:ch06-score}
+  \vect{s}(\vect{x}) = \nabla_{\vect{x}} \log p(\vect{x}) \in \R^D ,
+\end{equation}
+a vector field: at every point $\vect{x}$ it gives a vector with the same
+shape as $\vect{x}$ itself.
+\end{definition}
+
+\sidenote{Statisticians use ``score'' for the gradient with respect to the
+\emph{parameters}, $\nabla_{\bm\theta}\log p_{\bm\theta}(\vect{x})$.
+Here, as in all of the diffusion literature, the gradient is with
+respect to the \emph{data}.}%
+By the gradient's defining property (\seevol{2}{Chapter 2}), the score
+points in the direction in which $\log p$, and hence $p$, increases
+fastest, and its length says how fast. Figure~\ref{fig:ch06-score} shows
+what that looks like. In one dimension the score is positive to the left
+of each peak (``go right to find more probability'') and negative to the
+right; it is zero exactly at the peaks and at the valley between them.
+In two dimensions it is a field of arrows that all point, roughly,
+towards the nearest concentration of probability, like iron filings
+around a set of magnets.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_score.pdf}
+\caption{What a score looks like. (a) A density with two bumps; the small
+arrows show which way the score points. (b) Its score $\frac{d}{dx}\log
+p(x)$. (c) A density in the plane (shading) and its score field (arrows,
+lengths capped for legibility). Notice that the score is zero at the
+peaks and at the valley, that it is largest where the density rises
+steeply from almost nothing, and that the arrows in (c) converge on
+the peaks wherever you start.}
+\label{fig:ch06-score}
+\end{widefigure}
+
+Notice the steep slopes at the far edges of panel (b). Far from the data,
+$p$ is tiny but $\log p$ keeps falling, like a parabola, so the score
+grows without bound. The compass shouts loudest exactly where the density
+is too small to see, which is what makes it a good guide back from
+anywhere.
+
+The magic of the score is what happens to $Z$. Taking logs turns the
+division into a subtraction, $\log p(\vect{x}) = -E(\vect{x}) - \log Z$,
+and since $Z$ is a constant (it doesn't depend on $\vect{x}$) its
+gradient is zero:
+\begin{equation}\label{eq:ch06-noZ}
+  \nabla_{\vect{x}}\log p(\vect{x}) = -\nabla_{\vect{x}} E(\vect{x}) .
+\end{equation}
+The score of an energy-based model is just minus the gradient of its
+energy, computable with one backward pass. Multiply a density by any
+constant and its score doesn't change. So a model that represents the
+score directly never has to worry about normalisation at all.
+
+\begin{example}{Scores you can compute by hand}{ch06-score}
+\emph{A Gaussian.} For $p(x) = \mathcal{N}(x \given \mu, s^2)$ we have
+$\log p(x) = -(x - \mu)^2/(2s^2) + \text{const}$, so the score is
+\begin{equation*}
+  \frac{d}{dx}\log p(x) = -\frac{x - \mu}{s^2} .
+\end{equation*}
+The score points back to the mean, with strength proportional to the
+distance and inversely proportional to the variance: a narrow Gaussian
+pulls hard. In $D$ dimensions, $\mathcal{N}(\bm\mu, s^2\mat{I})$ has score
+$-(\vect{x} - \bm\mu)/s^2$, an arrow straight at the centre.
+
+\emph{A mixture.} Take $p(x) = \tfrac12\mathcal{N}(x \given -2, 1) +
+\tfrac12\mathcal{N}(x \given 2, 1)$. Differentiating $\log p = \log(p_1 +
+p_2)$ gives $p'/p = (p_1' + p_2')/p$, and since each $p_k' = p_k \cdot
+(\text{its own score})$,
+\begin{equation*}
+  s(x) = r_1(x)\,(-2 - x) + r_2(x)\,(2 - x),
+  \qquad r_k(x) = \frac{p_k(x)}{p_1(x) + p_2(x)} .
+\end{equation*}
+The mixture's score is a weighted average of the component scores, each
+weighted by how responsible its component is for the point $x$ (the
+responsibilities of \seevol{4}{Chapter 7}). The constant
+factors in the two Gaussians cancel in the ratio, leaving $r_2(x) =
+1/(1 + e^{-4x})$. At $x = 1$: $r_2 = 1/(1 + e^{-4}) = 0.982$, $r_1 =
+0.018$, and $s(1) = 0.018 \times (-3) + 0.982 \times 1 = 0.928$, very
+nearly the score $1$ of the right-hand bump alone. At $x = 0$ the
+responsibilities are equal and $s(0) = \tfrac12(-2) + \tfrac12(2) = 0$:
+the valley.
+\end{example}
+
+\sidenote{A notation warning. A plain $s$, as in $\mathcal{N}(\mu, s^2)$, is
+a standard deviation; $s(x)$ or $\vect{s}(\vect{x})$, with an argument, is
+a score. In Section~\ref{sec:ch06-pfode} a plain $s$ is also a time
+step.}%
+There is a second reason to care about scores, and you have already met
+it. The noise-predicting network of Chapter~\ref{ch:05}, at its best,
+computes $\E[\bm\epsilon \given \vect{x}_t]$, and Chapter~\ref{ch:05}'s
+sidenote claimed this equals $-\sqrt{1 - \bar\alpha_t}\,\nabla\log
+q(\vect{x}_t)$. Every diffusion model you have used is a score model in
+disguise. We'll prove the claim in Section~\ref{sec:ch06-dsm}; first,
+let's see why a score is all you need to generate samples.
+
+\begin{keyidea}
+The score $\nabla_{\vect{x}}\log p(\vect{x})$ is a vector field pointing
+towards higher probability. It ignores the normalising constant, and a
+diffusion model's noise predictor is a scaled version of it.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Langevin dynamics: sampling with only a compass}\label{sec:ch06-langevin}
+
+Suppose someone hands us the score of a distribution and nothing else. How
+do we draw samples? The first idea, gradient ascent on $\log p$, fails
+instructively: every starting point climbs to the nearest peak and stops
+there (Figure~\ref{fig:ch06-langevin}a). We'd get the modes, the
+``most typical'' points, which Chapter~\ref{ch:01} warned are not typical
+samples at all. A sampler must sometimes go downhill.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_langevin.pdf}
+\caption{Sampling with only the score, on the density of
+Figure~\ref{fig:ch06-score}c (contours), with $\eta = 0.005$. (a) Gradient
+ascent without noise: every path ends on a peak (dots). (b) One Langevin
+chain, 600 steps. (c)--(e) 3,000 independent chains started uniformly;
+the numbers give the fraction of chains in each bump, whose true weights
+are 0.5, 0.3 and 0.2. Notice that after 600 steps the shapes look right
+but the proportions are wrong; it takes about 10,000 steps for chains to
+hop between bumps often enough to fix them.}
+\label{fig:ch06-langevin}
+\end{widefigure}
+
+The fix is the island walk from the start of the chapter: take a gradient
+step, then add a random kick.
+
+\begin{definition}{Langevin dynamics}{ch06-langevin}
+Given the score $\vect{s}(\vect{x}) = \nabla_{\vect{x}}\log p(\vect{x})$
+of a target density $p$ on $\R^D$ and a step size $\eta > 0$,
+\emph{(unadjusted) Langevin dynamics} starts from any $\vect{x}_0$ and
+repeats
+\begin{equation}\label{eq:ch06-langevin}
+  \vect{x}_{k+1} = \vect{x}_k + \eta\,\vect{s}(\vect{x}_k) + \sqrt{2\eta}\;\vect{z}_k,
+  \qquad \vect{z}_k \sim \mathcal{N}(\vect{0}, \mat{I}) ,
+\end{equation}
+with a fresh $\vect{z}_k$ at every step. As $\eta \to 0$ and the number of
+steps grows, the distribution of $\vect{x}_k$ approaches $p$.
+\end{definition}
+
+The name comes from physics. In 1908 Paul Langevin wrote down an equation
+for a particle being buffeted by molecules, a deterministic force plus
+random kicks, as a new way to describe the Brownian motion that Einstein
+had explained in 1905. The update~\eqref{eq:ch06-langevin} is the same
+kind of equation, with ``force'' replaced by ``score''.
+
+Figure~\ref{fig:ch06-langevin} shows it at work. A single chain (panel b)
+no longer stops at a peak; it jitters around inside a bump, sometimes
+straying far downhill and being pulled back. Run thousands of
+independent chains from a uniform start (panels c--e) and the cloud
+condenses onto the three bumps. The kicks keep the chains spread out; the
+score keeps them from spreading too far. Nobody ever evaluated $p$ itself.
+The same update is at work outside image generation, too: Max Welling
+and Yee Whye Teh's \emph{stochastic gradient Langevin dynamics} (2011)
+adds exactly this noise to minibatch gradient steps on a network's
+log-posterior, turning ordinary training into approximate Bayesian
+sampling of the weights.
+
+\begin{whybox}{Why is the noise $\sqrt{2\eta}$? Where does the 2 come from?}
+The balance between the pull and the kicks has to be exactly right, and we
+can find it by checking the simplest target. Let $p = \mathcal{N}(0, s^2)$
+in one dimension, whose score is $-x/s^2$, and use a noise scale $c$ to be
+determined:
+\begin{equation*}
+  x_{k+1} = x_k - \frac{\eta}{s^2} x_k + c\,z_k = \Big(1 - \frac{\eta}{s^2}\Big) x_k + c\,z_k .
+\end{equation*}
+If $x_k$ has variance $V$ and $z_k$ is independent of it, the variance of a
+sum of independent terms adds and constants come out squared
+(\seevol{3}{Chapter 2}), so
+\begin{equation*}
+  \Var(x_{k+1}) = \Big(1 - \frac{\eta}{s^2}\Big)^{2} V + c^2 .
+\end{equation*}
+We want the target to be a fixed point: if $V = s^2$, the next variance
+should be $s^2$ too. Expanding $(1 - \eta/s^2)^2 = 1 - 2\eta/s^2 +
+\eta^2/s^4$,
+\begin{equation*}
+  s^2 = s^2 - 2\eta + \frac{\eta^2}{s^2} + c^2
+  \quad\Longrightarrow\quad c^2 = 2\eta - \frac{\eta^2}{s^2} .
+\end{equation*}
+For small steps the second term is negligible, leaving $c^2 = 2\eta$.
+The 2 is there because the pull shrinks the \emph{standard deviation} by
+a fraction $\eta/s^2$ per step, and so the \emph{variance} by twice that
+fraction, $2\eta/s^2$ (the factor $1 - \eta/s^2$ gets squared). From a
+variance of $s^2$ that removes $2\eta$, and the kicks must put exactly
+that much back. And notice that $c$ doesn't depend on
+$s^2$: the same recipe works for every Gaussian, wide or narrow, which is
+a first hint that it works for every density. Section~\ref{sec:ch06-pfode}
+proves that it does.
+\end{whybox}
+
+The leftover $\eta^2/s^2$ term is a real, if small, error. With the
+standard choice $c^2 = 2\eta$, the fixed point is
+$V = 2\eta/\big(1 - (1 - \eta/s^2)^2\big) = s^2/(1 - \eta/(2s^2))$, slightly
+too wide. Small steps make the bias small; the price is slowness.
+
+\begin{example}{Langevin on a Gaussian, by the numbers}{ch06-langevin}
+Target $\mathcal{N}(0, 1)$, step $\eta = 0.1$. The update is $x_{k+1} =
+0.9\,x_k + \sqrt{0.2}\,z_k$. From $x_0 = 2$ with a draw $z_0 = -0.5$:
+$x_1 = 1.8 - 0.447 \times 0.5 = 1.576$.
+
+\emph{Where does it settle?} The stationary variance is $0.2/(1 - 0.81) =
+1.053$, a standard deviation $2.6\%$ too large; with $\eta = 0.01$ the
+error falls to $0.25\%$.
+
+\emph{How fast?} The mean shrinks by a factor $0.9$ per step, so the
+memory of the starting point decays like $0.9^k$; it falls below
+$10\%$ after $k = \ln 0.1/\ln 0.9 \approx 22$ steps. With $\eta = 0.01$
+it would take about $230$. Accuracy and speed pull in opposite directions.
+\end{example}
+
+The speed problem has a nastier cousin, visible in
+Figure~\ref{fig:ch06-langevin}d. The score inside a bump says ``towards
+this bump's centre''. It says nothing about how heavy the bump is
+compared with others far away, because the mixture's score near one bump
+is essentially that bump's own score (Example~\ref{ex:ch06-score}: at
+$x = 1$ the mixture's score was within $8\%$ of the right bump's alone).
+A chain learns the relative weights only by actually crossing from
+bump to bump, which, as Chapter~\ref{ch:01}'s Metropolis chain showed,
+can take forever when the bumps are well separated.
+
+\begin{pitfall}
+\emph{Expecting Langevin dynamics to fix proportions quickly.} If you
+start many chains spread out and run them for a modest number of steps,
+each bump ends up with roughly the share of chains that happened to start
+in its basin of attraction, not its true probability.
+Figure~\ref{fig:ch06-modes}b shows a stark case: two bumps with weights
+$0.8$ and $0.2$ each collect half the chains, and running longer barely
+helps, because crossing the gap between them is so unlikely. A learned
+score adds a second problem: it is accurate only where there was training
+data, so in the empty regions between bumps, exactly where chains must
+travel to rebalance, the compass is least reliable.
+\end{pitfall}
+
+Both problems, as we'll see next, have the same cure: blur the data with
+noise.
+
+% ------------------------------------------------------------
+\section{Learning the score from noisy data}\label{sec:ch06-dsm}
+
+Langevin dynamics needs the score of the data distribution, which nobody
+gives us. We have samples $\vect{x}^{(1)}, \ldots, \vect{x}^{(N)}$ from
+$p_{\text{data}}$ and want a network $\vect{s}_{\bm\theta}(\vect{x})$ with
+$\vect{s}_{\bm\theta} \approx \nabla\log p_{\text{data}}$. The natural loss,
+\begin{equation*}
+  \E_{\vect{x}\sim p_{\text{data}}} \norm{\vect{s}_{\bm\theta}(\vect{x}) - \nabla_{\vect{x}}\log p_{\text{data}}(\vect{x})}^2 ,
+\end{equation*}
+is useless as it stands: it is a regression problem whose targets we don't
+know.
+
+In 2005 Aapo Hyv\"arinen showed that, after an integration by parts, this
+loss can be rewritten without the unknown score, at the price of
+involving derivatives of the network's output with respect to its input
+(the trace of its Jacobian), which are expensive in high dimensions. The
+version that took over is cheaper and more illuminating. Instead of
+learning the score of the data, learn the score of the data \emph{plus
+noise}. That sounds like a compromise, but noisy data has a score we can
+regress on directly.
+
+Fix a noise level $\sigma > 0$ and corrupt each data point,
+\begin{equation}\label{eq:ch06-ve-noise}
+  \tilde{\vect{x}} = \vect{x} + \sigma\bm\epsilon, \qquad \vect{x} \sim p_{\text{data}},\;\; \bm\epsilon \sim \mathcal{N}(\vect{0}, \mat{I}) .
+\end{equation}
+The noisy points have a density $p_\sigma(\tilde{\vect{x}}) = \int
+p_{\text{data}}(\vect{x})\,\mathcal{N}(\tilde{\vect{x}} \given \vect{x},
+\sigma^2\mat{I})\,d\vect{x}$, the data density blurred by a Gaussian of
+width $\sigma$, and for a single known clean point the noisy point's
+density is just that Gaussian, whose score we computed in
+Example~\ref{ex:ch06-score}:
+\begin{equation}\label{eq:ch06-cond-score}
+  \nabla_{\tilde{\vect{x}}}\log\mathcal{N}(\tilde{\vect{x}} \given \vect{x}, \sigma^2\mat{I})
+  = -\frac{\tilde{\vect{x}} - \vect{x}}{\sigma^2} = -\frac{\bm\epsilon}{\sigma} .
+\end{equation}
+For each training pair we know $\bm\epsilon$, because we drew it. So here
+is a loss we \emph{can} compute.
+
+\begin{theorem}{Denoising score matching (Vincent, 2011)}{ch06-dsm}
+For any function $\vect{s}: \R^D \to \R^D$ (with finite expected squares),
+\begin{equation}\label{eq:ch06-dsm}
+  \underbrace{\E_{\vect{x}, \bm\epsilon}\norm{\vect{s}(\tilde{\vect{x}}) + \frac{\bm\epsilon}{\sigma}}^2}_{\text{computable}}
+  \;=\; \underbrace{\E_{\tilde{\vect{x}}}\norm{\vect{s}(\tilde{\vect{x}}) - \nabla\log p_\sigma(\tilde{\vect{x}})}^2}_{\text{what we want}} \;+\; C ,
+\end{equation}
+where $\tilde{\vect{x}} = \vect{x} + \sigma\bm\epsilon$ and $C$ does not
+depend on $\vect{s}$. Hence both sides have the same minimiser,
+$\vect{s}^\star = \nabla\log p_\sigma$.
+\end{theorem}
+
+The proof has two ingredients, and the strategy is to show that the
+regression target $-\bm\epsilon/\sigma$ is right \emph{on average}.
+
+\begin{proof}
+\emph{Step 1: regressing on a noisy target is regressing on its
+conditional mean.} Write $\vect{y} = -\bm\epsilon/\sigma$ and $\vect{m}(\tilde{\vect{x}})
+= \E[\vect{y} \given \tilde{\vect{x}}]$. Add and subtract $\vect{m}$:
+\begin{equation*}
+  \E\norm{\vect{s} - \vect{y}}^2 = \E\norm{\vect{s} - \vect{m}}^2
+  + 2\,\E\big[(\vect{s} - \vect{m})\T(\vect{m} - \vect{y})\big] + \E\norm{\vect{m} - \vect{y}}^2 .
+\end{equation*}
+The middle term is zero: conditioning on $\tilde{\vect{x}}$ first (the law of total
+expectation), $\vect{s} - \vect{m}$ is fixed and $\E[\vect{m} - \vect{y}
+\given \tilde{\vect{x}}] = \vect{m} - \vect{m} = \vect{0}$. The last term
+doesn't involve $\vect{s}$; call it $C$. This is the same decomposition
+that made $\E[\bm\epsilon \given \vect{x}_t]$ the ideal noise predictor in
+Chapter~\ref{ch:05}.
+
+\emph{Step 2: the conditional mean of the target is the score of
+$p_\sigma$.} Differentiate $p_\sigma$ under the integral sign, using the
+Gaussian's gradient $\nabla_{\tilde{\vect{x}}}\mathcal{N}(\tilde{\vect{x}}
+\given \vect{x}, \sigma^2\mat{I}) = -\frac{\tilde{\vect{x}} -
+\vect{x}}{\sigma^2}\,\mathcal{N}(\tilde{\vect{x}} \given \vect{x},
+\sigma^2\mat{I})$:
+\begin{align*}
+  \nabla p_\sigma(\tilde{\vect{x}})
+  &= \int p_{\text{data}}(\vect{x})\,\nabla_{\tilde{\vect{x}}}\mathcal{N}(\tilde{\vect{x}} \given \vect{x}, \sigma^2\mat{I})\,d\vect{x} \\
+  &= \int p_{\text{data}}(\vect{x})\,\mathcal{N}(\tilde{\vect{x}} \given \vect{x}, \sigma^2\mat{I})\,\Big(-\frac{\tilde{\vect{x}} - \vect{x}}{\sigma^2}\Big)\,d\vect{x} .
+\end{align*}
+Divide both sides by $p_\sigma(\tilde{\vect{x}})$. By Bayes' theorem,
+the ratio
+\begin{equation*}
+  \frac{p_{\text{data}}(\vect{x})\,\mathcal{N}(\tilde{\vect{x}} \given \vect{x}, \sigma^2\mat{I})}{p_\sigma(\tilde{\vect{x}})} = p(\vect{x} \given \tilde{\vect{x}})
+\end{equation*}
+is the posterior over clean points, so the right-hand side becomes a
+posterior average:
+\begin{equation*}
+  \nabla\log p_\sigma(\tilde{\vect{x}}) = \frac{\nabla p_\sigma(\tilde{\vect{x}})}{p_\sigma(\tilde{\vect{x}})}
+  = \E\Big[-\frac{\tilde{\vect{x}} - \vect{x}}{\sigma^2} \,\Big|\, \tilde{\vect{x}}\Big]
+  = \E\Big[-\frac{\bm\epsilon}{\sigma} \,\Big|\, \tilde{\vect{x}}\Big] = \vect{m}(\tilde{\vect{x}}) .
+\end{equation*}
+Substituting into Step 1 gives~\eqref{eq:ch06-dsm}.
+\end{proof}
+
+\begin{whybox}{Each target $-\bm\epsilon/\sigma$ points at one particular clean point, not along the score. Why does regressing on it give the score?}
+Because a noisy point $\tilde{\vect{x}}$ could have come from many clean
+points, and the network sees only $\tilde{\vect{x}}$. Each training pair
+says ``from here, the clean point was \emph{that} way''; different pairs
+landing at the same $\tilde{\vect{x}}$ point in different directions,
+towards different clean points. A squared-error regression cannot fit
+them all, so it fits their average, and Step 2 shows that the average of
+``directions back to the clean point'', weighted by how plausible each
+clean point is, is exactly the score of the blurred density. The
+individual targets are wildly noisy (each has standard deviation
+$1/\sigma$ per coordinate, whatever the data), but noise in the
+\emph{targets} of a squared-error regression only slows learning down:
+with enough data it averages out, and it never shifts the answer.
+\end{whybox}
+
+Figure~\ref{fig:ch06-dsm}b shows this happening in one dimension. The
+grey cloud of targets is so noisy that, by eye, you can barely see any
+pattern. Yet a least-squares fit through it lands on the exact score of
+$p_\sigma$, to within $0.11$ everywhere in the plotted range.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_dsm.pdf}
+\caption{Denoising score matching in one dimension. (a) The data
+density of Figure~\ref{fig:ch06-score}a (dashed) and its blurred version
+$p_\sigma$ for $\sigma = 0.5$, with a histogram of noisy samples. (b)
+1,500 of the 200,000 training pairs $(\tilde x, -\epsilon/\sigma)$, and a
+least-squares fit through all of them using 40 Gaussian-bump features
+(coral), on top of the exact score of $p_\sigma$ (thick blue). (c) The
+denoiser built from the fitted score by Tweedie's formula, $\tilde x +
+\sigma^2 s(\tilde x)$, against the exact posterior mean (thick blue).
+Notice how each noisy point is pulled part of the way towards the bump
+it most likely came from.}
+\label{fig:ch06-dsm}
+\end{widefigure}
+
+\subsection{The score is a denoiser}
+
+Rearrange Step 2 of the proof. Since $\tilde{\vect{x}}$ is fixed when we
+condition on it, $\E[-(\tilde{\vect{x}} - \vect{x})/\sigma^2 \given
+\tilde{\vect{x}}] = (\E[\vect{x} \given \tilde{\vect{x}}] -
+\tilde{\vect{x}})/\sigma^2$, so
+\begin{equation}\label{eq:ch06-tweedie}
+  \E[\vect{x} \given \tilde{\vect{x}}] = \tilde{\vect{x}} + \sigma^2\,\nabla\log p_\sigma(\tilde{\vect{x}}) .
+\end{equation}
+This is \emph{Tweedie's formula}: the best guess of the clean point is
+the noisy point plus a step of size $\sigma^2$ along the score.
+Panel (c) of Figure~\ref{fig:ch06-dsm} plots it. A score model and a
+denoiser are the same object written two ways.
+
+\begin{example}{Tweedie for Gaussian data}{ch06-tweedie}
+Let $p_{\text{data}} = \mathcal{N}(0, 1)$ and $\sigma = 0.5$. Adding
+independent Gaussian noise adds variances, so $p_\sigma = \mathcal{N}(0,
+1.25)$ and its score is $-\tilde x/1.25$. Tweedie gives
+\begin{equation*}
+  \E[x \given \tilde x] = \tilde x - 0.25\,\frac{\tilde x}{1.25} = 0.8\,\tilde x ,
+\end{equation*}
+the familiar ``shrink towards the prior mean'' of Bayesian estimation
+(\seevol{3}{Chapter 5}). Now take one training pair: clean $x = 1$, noise
+$\epsilon = 1$, so $\tilde x = 1.5$ and the regression target is
+$-\epsilon/\sigma = -2$. The best the network can do at $\tilde x = 1.5$
+is $s(1.5) = -1.5/1.25 = -1.2$, not $-2$, because a noisy $1.5$ might
+also have come from a clean $1.4$ with a little noise, or a clean $1.8$
+with negative noise. The posterior over the clean point is centred at
+$\E[x \given \tilde x = 1.5] = 1.2$, so averaged over every pair that
+lands at $1.5$, the targets come to $-(1.5 - 1.2)/\sigma^2 = -1.2$.
+\end{example}
+
+Now we can settle Chapter~\ref{ch:05}'s sidenote. The forward process
+there produced $\vect{x}_t = \sqrt{\bar\alpha_t}\,\vect{x}_0 + \sqrt{1 -
+\bar\alpha_t}\,\bm\epsilon$, which shrinks the signal as well as adding
+noise. Repeating Step 2 with the Gaussian $\mathcal{N}(\vect{x}_t
+\given \sqrt{\bar\alpha_t}\,\vect{x}_0, (1 - \bar\alpha_t)\mat{I})$,
+whose score is $-\bm\epsilon/\sqrt{1 - \bar\alpha_t}$, gives
+(Exercise~\ref{exr:ch06-tweedie})
+\begin{equation}\label{eq:ch06-eps-score}
+  \nabla\log q(\vect{x}_t) = -\frac{\E[\bm\epsilon \given \vect{x}_t]}{\sqrt{1 - \bar\alpha_t}} ,
+  \qquad\text{so}\qquad
+  \vect{s}_{\bm\theta}(\vect{x}_t, t) = -\frac{\bm\epsilon_{\bm\theta}(\vect{x}_t, t)}{\sqrt{1 - \bar\alpha_t}} .
+\end{equation}
+Chapter~\ref{ch:05}'s loss $L_{\text{simple}}$ \emph{is} denoising score
+matching, one noise level per step $t$, with the network's output scaled
+by $-\sqrt{1 - \bar\alpha_t}$. DDPM had been learning scores all along.
+
+\begin{keyidea}
+Denoising is score estimation. Regressing $-\bm\epsilon/\sigma$ on the
+noisy input learns $\nabla\log p_\sigma$, Tweedie's formula turns the
+score into a denoiser and back, and a diffusion model's noise predictor
+is the score scaled by $-\sqrt{1 - \bar\alpha_t}$.
+\end{keyidea}
+
+
+\subsection{Why one noise level is not enough}
+
+Learning the score of $p_\sigma$ instead of $p_{\text{data}}$ is not just a
+technicality we tolerate; it actively helps. The blur fills in the empty
+space between bumps, so training pairs land there and the learned score
+is accurate there. It also merges nearby bumps, and in the merged
+landscape, Langevin chains move freely between regions that were
+separate. Figure~\ref{fig:ch06-modes}a shows a two-bump density blurred
+at three levels: at $\sigma = 3$ the bumps have become a single broad
+hill, lopsided towards the heavier side.
+
+But samples from $p_\sigma$ are blurry versions of data. The way out,
+proposed by Song and Ermon in 2019, is to use many noise levels
+$\sigma_1 > \sigma_2 > \cdots > \sigma_L$, from large enough that the
+blurred distribution is one simple hill to small enough that it is
+indistinguishable from the data, and to train a single network
+$\vect{s}_{\bm\theta}(\vect{x}, \sigma)$ that takes the noise level as an
+extra input, with the sum of the denoising losses~\eqref{eq:ch06-dsm}
+over levels (each weighted by $\sigma^2$, which puts all levels on an
+equal footing, since the targets have size $1/\sigma$). They called it a
+\emph{noise conditional score network}.
+
+To sample, run \emph{annealed Langevin dynamics}: some Langevin steps
+using $\vect{s}_{\bm\theta}(\cdot, \sigma_1)$, which settle the chains into
+the coarse shape and, crucially, the right proportions; then some steps
+at $\sigma_2$, starting where the last level left off; and so on down to
+$\sigma_L$. At each level the chains begin close to that level's
+distribution, so only a little local adjustment is needed. The step size
+shrinks with the noise, $\eta_i \propto \sigma_i^2$, since narrower
+distributions need smaller steps (Example~\ref{ex:ch06-langevin}).
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_modes.pdf}
+\caption{Why noise levels help. (a) The density $0.8\,\mathcal{N}(-2,
+0.35^2) + 0.2\,\mathcal{N}(2, 0.35^2)$ blurred by noise of three sizes.
+(b) 20,000 Langevin chains on the clean density, started uniformly on
+$[-6, 6]$, after 3,000 steps (histogram), against the true density
+(curve). (c) Annealed Langevin through 12 noise levels from $\sigma = 4$
+to $0.05$ (100 steps each), then 200 plain steps. Notice that in (b) each bump gets half the chains, because a
+chain's fate is decided by which basin it starts in, while in (c) the
+proportions are set at the blurry levels, where the bumps are joined, and
+come out close to the true $0.8$ and $0.2$.}
+\label{fig:ch06-modes}
+\end{widefigure}
+
+Figure~\ref{fig:ch06-modes} runs both samplers with the exact scores.
+Plain Langevin splits the chains $50{:}50$; annealed Langevin gets $78{:}22$,
+close to the true $80{:}20$ (the small shortfall shrinks with more levels
+or more steps per level). The whole recipe fits in a few lines. The
+listing tests it on Gaussian data, $\mathcal{N}(2, 0.5^2)$, whose blurred
+versions $\mathcal{N}(2, 0.5^2 + \sigma^2)$ have a closed-form score:
+
+\begin{lstlisting}
+import numpy as np
+
+def annealed_langevin(score, sigmas, n, d, rng, c=0.2):
+    """Sample using a noise-conditional score."""
+    x = sigmas[0] * rng.standard_normal((n, d))
+    for sig in sigmas:           # largest noise first
+        eta = c * sig**2         # step size ~ variance
+        for _ in range(100):     # Langevin steps
+            z = rng.standard_normal(x.shape)
+            x += eta * score(x, sig) + np.sqrt(2*eta) * z
+    return x
+
+m, s = 2.0, 0.5                  # data: N(m, s^2)
+score = lambda x, sig: -(x - m) / (s**2 + sig**2)
+sigmas = np.geomspace(5.0, 0.01, 20)
+rng = np.random.default_rng(0)
+x = annealed_langevin(score, sigmas, 50_000, 1, rng)
+print(x.mean().round(3), x.std().round(3))  # 2.001 0.506
+\end{lstlisting}
+
+The samples have mean $2.001$ and standard deviation $0.506$, against
+targets of $2$ and $0.5$. With a trained network in place of the
+closed-form score, this is essentially the method of Song and Ermon's
+paper, which used ten noise levels and a hundred Langevin steps at each:
+a thousand network evaluations per sample, the same order as DDPM.
+
+The road to this point was long, and most of it was travelled by people
+who were not trying to generate images at all.
+
+\begin{history}{Score matching's slow fuse: Hyv\"arinen, Vincent, Song and Ermon}
+Score matching began as a statistician's trick for energy-based models.
+Aapo Hyv\"arinen, a Finnish researcher best known for independent
+component analysis, published ``Estimation of non-normalized statistical
+models by score matching'' in 2005: fit the model's score instead of its
+density, and the normalising constant never appears. Six years later,
+Pascal Vincent, one of the inventors of denoising autoencoders, showed in
+``A connection between score matching and denoising autoencoders'' (2011)
+that training a denoiser is score matching on noise-blurred data,
+essentially Theorem~\ref{thm:ch06-dsm}. For years this was a
+theoretical curiosity. Then in 2019 Yang Song, a PhD student working
+with Stefano Ermon at Stanford, combined it with many noise levels and
+annealed Langevin dynamics in ``Generative modeling by estimating
+gradients of the data distribution''. The samples were competitive with
+GANs of the time, from a model trained by plain regression, with no
+adversary in sight.
+\end{history}
+
+
+% ------------------------------------------------------------
+\section{Continuous time: diffusion as a stochastic differential equation}\label{sec:ch06-sde}
+
+We now have two recipes that look suspiciously alike. DDPM corrupts data
+through a thousand small Gaussian steps and learns to reverse each one.
+Song and Ermon corrupt data at a ladder of noise levels and walk down the
+ladder with Langevin dynamics. Both use a network that is, in effect, a
+score at each noise level. In 2021 Song, together with Jascha
+Sohl-Dickstein, Diederik Kingma, Abhishek Kumar, Stefano Ermon and Ben
+Poole, showed they are two discretisations of one continuous-time
+process, and that seeing it in continuous time opens doors that neither
+discrete version suggested. To get there we need two pieces of
+mathematics that earlier volumes didn't cover: differential equations,
+and their random cousins.
+
+\subsection{Ordinary differential equations, in one paragraph}
+
+An \emph{ordinary differential equation} (ODE) $d\vect{x}/dt =
+\vect{v}(\vect{x}, t)$ says: at time $t$, a point at position $\vect{x}$
+moves with velocity $\vect{v}(\vect{x}, t)$. Picture a field of arrows (a
+velocity field) and a cork floating along them. Starting from a given
+$\vect{x}$ at one time, the cork's path is determined for all other times,
+forwards or backwards. The simplest way to compute it is \emph{Euler's
+method}: chop time into steps of length $\Delta t$ and repeat
+\begin{equation}\label{eq:ch06-euler}
+  \vect{x}_{t + \Delta t} = \vect{x}_t + \vect{v}(\vect{x}_t, t)\,\Delta t ,
+\end{equation}
+which is just ``position changes by velocity times time'', pretending
+the velocity stays constant during each step. The error per step is
+proportional to $\Delta t^2$, so over the $1/\Delta t$ steps needed to
+cover a unit of time the total error is proportional to $\Delta t$:
+halve the step, halve the error. Gradient descent (\seevol{2}{Chapter 5})
+is Euler's method applied to the ODE $d\vect{x}/dt = -\nabla
+\mathcal{L}(\vect{x})$.
+
+\subsection{Stochastic differential equations}
+
+Now let the cork be jostled as well. A \emph{stochastic differential
+equation} (SDE) is written
+\begin{equation}\label{eq:ch06-sde}
+  d\vect{x} = \vect{f}(\vect{x}, t)\,dt + g(t)\,d\vect{w} ,
+\end{equation}
+and the most useful way to read it is as the limit of its simplest
+simulation scheme, the \emph{Euler--Maruyama} method:
+\begin{equation}\label{eq:ch06-em}
+  \vect{x}_{t + \Delta t} = \vect{x}_t + \vect{f}(\vect{x}_t, t)\,\Delta t + g(t)\,\sqrt{\Delta t}\;\vect{z},
+  \qquad \vect{z} \sim \mathcal{N}(\vect{0}, \mat{I}) ,
+\end{equation}
+with fresh $\vect{z}$ at each step. The vector field $\vect{f}$ is the
+\emph{drift}, the deterministic part; the scalar $g(t)$ is the
+\emph{diffusion coefficient}, setting the size of the random kicks;
+and $\vect{w}$ stands for \emph{Brownian motion}, the continuous-time limit of
+adding up independent Gaussian increments, $d\vect{w} \approx
+\sqrt{\Delta t}\,\vect{z}$. Langevin dynamics~\eqref{eq:ch06-langevin} is
+exactly Euler--Maruyama with $\vect{f} = \nabla\log p$, $g = \sqrt{2}$
+and $\Delta t = \eta$.
+
+\begin{whybox}{Why does the noise scale like $\sqrt{\Delta t}$ when the drift scales like $\Delta t$?}
+Because independent random kicks add up differently from steady pushes.
+Cover one unit of time in $n = 1/\Delta t$ steps. A steady push adds
+$\vect{f}\,\Delta t$ each step, $\vect{f}$ in total, whatever $n$ is.
+Kicks of standard deviation $c$ per step are independent, so their
+\emph{variances} add: after $n$ steps the total kick has variance $n c^2 =
+c^2/\Delta t$. For the total to stay finite and non-zero as $\Delta t \to
+0$, we need $c^2 \propto \Delta t$, that is, $c \propto \sqrt{\Delta t}$.
+
+Figure~\ref{fig:ch06-brownian} shows the alternatives. With kicks of size
+$\sqrt{\Delta t}$, refining time from $10$ steps to $10{,}000$ changes the
+fine texture of the path but not its overall size. With kicks of size
+$\Delta t$, the randomness averages away to nothing as the steps get
+smaller: you'd have an ODE in disguise. (With kicks larger than
+$\sqrt{\Delta t}$, the path would blow up.) The $\sqrt{\Delta t}$ also
+explains why Brownian paths are so jagged: over a short time $\Delta t$
+the displacement is of order $\sqrt{\Delta t}$, far larger than $\Delta
+t$, so the path has no well-defined velocity anywhere.
+\end{whybox}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_brownian.pdf}
+\caption{Random walks on $[0, 1]$ built from $1/dt$ independent Gaussian
+steps, for three step counts. (a) Step standard deviation $\sqrt{dt}$:
+the walks have the same overall size however finely time is chopped,
+staying mostly inside $\pm 2\sqrt{t}$ (shaded). (b) Step standard
+deviation $dt$: as $dt$ shrinks the randomness disappears. Notice that
+the $\sqrt{dt}$ walks get rougher, not smaller, as $dt$ shrinks; that
+roughness is Brownian motion.}
+\label{fig:ch06-brownian}
+\end{figure}
+
+\subsection{DDPM as an SDE}
+
+Here is the DDPM forward step from Chapter~\ref{ch:05}:
+$\vect{x}_i = \sqrt{1 - \beta_i}\,\vect{x}_{i-1} + \sqrt{\beta_i}\,\vect{z}$.
+Put the $T$ steps on the time interval $[0, 1]$, so step $i$ sits at time
+$t = i/T$ and $\Delta t = 1/T$, and write the small $\beta_i$ as a rate
+times the time step, $\beta_i = \beta(t)\,\Delta t$. For small $\Delta t$,
+the first-order Taylor approximation $\sqrt{1 - u} \approx 1 - u/2$ gives
+\begin{equation*}
+  \vect{x}_{t + \Delta t} \approx \vect{x}_t - \tfrac12\beta(t)\,\vect{x}_t\,\Delta t + \sqrt{\beta(t)}\,\sqrt{\Delta t}\;\vect{z} ,
+\end{equation*}
+which is Euler--Maruyama for the \emph{variance-preserving (VP) SDE}
+\begin{equation}\label{eq:ch06-vp}
+  d\vect{x} = -\tfrac12\beta(t)\,\vect{x}\,dt + \sqrt{\beta(t)}\;d\vect{w} .
+\end{equation}
+The drift pulls everything gently towards the origin while the noise
+spreads it out, the continuous version of ``shrink, then add noise''. DDPM's
+linear schedule from $\beta_1 = 10^{-4}$ to $\beta_T = 0.02$ with $T =
+1000$ corresponds to the rate $\beta(t) = 0.1 + 19.9\,t$. The closed form
+carries over too: solving~\eqref{eq:ch06-vp} for the mean and variance
+(Exercise~\ref{exr:ch06-vp}) gives $\vect{x}_t = \alpha_t\,\vect{x}_0 +
+\sigma_t\,\bm\epsilon$ with
+\begin{equation}\label{eq:ch06-vp-marginal}
+  \alpha_t = \exp\Big(-\tfrac12\int_0^t \beta(u)\,du\Big), \qquad \sigma_t = \sqrt{1 - \alpha_t^2} ,
+\end{equation}
+the continuous twin of $\sqrt{\bar\alpha_t}$ and $\sqrt{1 - \bar\alpha_t}$.\gotchanote{Notation change: Chapter~\ref{ch:05}'s $\alpha_t$ was the one-step factor $1-\beta_t$; from here on $\alpha_t$ is the total surviving signal, Chapter~\ref{ch:05}'s $\sqrt{\bar\alpha_t}$.}
+
+\begin{example}{The continuous schedule matches the discrete one}{ch06-vp}
+At $t = 0.25$ (DDPM's step $250$), $\int_0^{0.25}(0.1 + 19.9u)\,du = 0.1
+\times 0.25 + 19.9 \times 0.25^2/2 = 0.025 + 0.6219 = 0.6469$, so
+$\alpha_{0.25} = e^{-0.3234} = 0.7237$ and $\sigma_{0.25} = 0.6902$.
+The discrete schedule of Chapter~\ref{ch:05} gives $\sqrt{\bar\alpha_{250}} =
+0.7239$ and $\sqrt{1 - \bar\alpha_{250}} = 0.6899$. They agree to three
+decimal places, which is what $\Delta t = 0.001$ should buy.
+\end{example}
+
+Song and Ermon's ladder of noise levels is the discretisation of a second
+SDE with no drift at all, $d\vect{x} = \sqrt{d[\sigma^2(t)]/dt}\;d\vect{w}$,
+under which $\vect{x}_t = \vect{x}_0 + \sigma(t)\,\bm\epsilon$ (the kick
+variances $g^2\,dt = d[\sigma^2]$ simply add up to $\sigma^2(t)$, taking
+$\sigma(0) = 0$): noise is
+piled on without the signal being shrunk, and the variance grows without
+limit. It's called the \emph{variance-exploding (VE) SDE}. From here on we
+use the VP SDE for concreteness, but nothing depends on the choice. Every
+forward process in this chapter has the form $\vect{x}_t =
+\alpha_t\vect{x}_0 + \sigma_t\bm\epsilon$ for some schedule, and we write
+$p_t$ for the density of $\vect{x}_t$, so that $p_0 = p_{\text{data}}$ and
+$p_1$ is (very nearly) $\mathcal{N}(\vect{0}, \mat{I})$.
+\sidenote{Chapter~\ref{ch:05} wrote this marginal $q(\vect{x}_t)$, with
+$q$ reserved for the forward process. In continuous time the standard
+notation is $p_t$.}
+
+\subsection{Running the SDE backwards}
+
+To generate, we need to run the process from $t = 1$ back to $t = 0$. A
+remarkable fact, published by Brian Anderson in 1982 long before anyone
+thought of generating images, is that the reverse of a diffusion SDE is
+another diffusion SDE, and the only thing it needs to know about the
+data is the score.
+
+\begin{theorem}{Reverse-time SDE (Anderson, 1982)}{ch06-reverse}
+If $\vect{x}_t$ follows the forward SDE~\eqref{eq:ch06-sde} with marginal
+densities $p_t$, then the process run backwards in time follows
+\begin{equation}\label{eq:ch06-reverse}
+  d\vect{x} = \big[\vect{f}(\vect{x}, t) - g(t)^2\,\nabla_{\vect{x}}\log p_t(\vect{x})\big]\,dt + g(t)\,d\bar{\vect{w}} ,
+\end{equation}
+where time runs from $1$ down to $0$ (so $dt$ is negative) and
+$\bar{\vect{w}}$ is a Brownian motion running backwards. Its Euler--Maruyama
+step from $t$ to $t - \Delta t$ is
+\begin{equation}\label{eq:ch06-reverse-step}
+  \vect{x}_{t - \Delta t} = \vect{x}_t - \big[\vect{f}(\vect{x}_t, t) - g(t)^2\,\vect{s}(\vect{x}_t, t)\big]\Delta t + g(t)\sqrt{\Delta t}\;\vect{z} ,
+\end{equation}
+with $\vect{s} = \nabla\log p_t$.
+\end{theorem}
+
+A rigorous proof needs stochastic calculus, but the heart of it is the
+same Bayes'-theorem argument as Chapter~\ref{ch:05}'s ``multiply two
+Gaussian opinions'', and with one Taylor expansion we can do it in full
+for a single small step.
+
+\begin{proof}[Derivation for one small step]
+Let $\vect{x}$ be the state at time $t$ and $\vect{x}'$ the state at
+$t + \Delta t$, related by one forward step~\eqref{eq:ch06-em}. To reverse
+the step we want $p(\vect{x} \given \vect{x}')$, which by Bayes' theorem is
+proportional to $p(\vect{x}' \given \vect{x})\,p_t(\vect{x})$.
+
+\emph{The forward opinion.} The step is Gaussian:
+$p(\vect{x}' \given \vect{x}) \propto \exp\!\big(-\norm{\vect{x}' -
+\vect{x} - \vect{f}\Delta t}^2/(2g^2\Delta t)\big)$. Over a step the
+point moves only by a distance of order $\sqrt{\Delta t}$, and $\vect{f}$
+changes little over such distances, so we may evaluate it at
+$\vect{x}'$; the error this causes is of higher order than the terms we
+keep.
+
+\emph{The prior opinion.} Expand $\log p_t$ around $\vect{x}'$ to first
+order: $\log p_t(\vect{x}) \approx \log p_t(\vect{x}') +
+\vect{s}\T(\vect{x} - \vect{x}')$, with $\vect{s} = \nabla\log
+p_t(\vect{x}')$. (The sampler will use the score of $p_{t + \Delta t}$
+instead, the density at the time it is actually at; the two differ by an
+amount of order $\Delta t$, which only affects terms we are dropping.)
+
+\emph{Combine.} Write $\vect{u} = \vect{x} - \vect{x}'$ for the reverse
+displacement. Adding the two log-opinions and keeping only terms that
+depend on $\vect{u}$,
+\begin{align*}
+  -\frac{\norm{\vect{u} + \vect{f}\Delta t}^2}{2g^2\Delta t} + \vect{s}\T\vect{u}
+  &= -\frac{\norm{\vect{u}}^2}{2g^2\Delta t} - \frac{\vect{f}\T\vect{u}}{g^2} + \vect{s}\T\vect{u} + \text{const} \\
+  &= -\frac{\norm{\vect{u} - (-\vect{f} + g^2\vect{s})\Delta t}^2}{2g^2\Delta t} + \text{const} ,
+\end{align*}
+where the last step completes the square (expand it to check: the cross
+term is $\vect{u}\T(-\vect{f} + g^2\vect{s})/g^2$, matching the middle
+expression). So $\vect{u}$ is Gaussian with mean $(-\vect{f} +
+g^2\vect{s})\Delta t$ and covariance $g^2\Delta t\,\mat{I}$, which is
+exactly the step~\eqref{eq:ch06-reverse-step}.
+\end{proof}
+
+Why may we drop the second-order term of the Taylor expansion? It would
+be $\tfrac12\vect{u}\T\mat{H}\vect{u}$, with $\mat{H}$ the
+Hessian of $\log p_t$ (\seevol{2}{Chapter 4}). Since $\vect{u}$ is of
+size $\sqrt{\Delta t}$, this term is of size $\Delta t$, while the
+quadratic term already present, $\norm{\vect{u}}^2/(2g^2\Delta t)$, is
+of size $1$. Including it would change the precision of the Gaussian
+from $1/(g^2\Delta t)$ to $1/(g^2\Delta t) - \lambda$ for curvatures
+$\lambda$ of $\log p_t$, a relative change of order $g^2\Delta t$, which
+vanishes as the steps shrink. This is Chapter~\ref{ch:05}'s ``small steps
+make the reverse nearly Gaussian'', made precise: the prior is nearly
+\emph{linear} on the scale of one step, so it tilts the Gaussian without
+reshaping it.
+
+Read the reverse drift $\vect{f} - g^2\vect{s}$ term by term. Going
+backwards, $-\vect{f}\Delta t$ undoes the forward drift, as you'd
+expect. The new term $+g^2\vect{s}\,\Delta t$ pushes \emph{up} the score,
+towards higher density, and it is exactly what's needed to undo the
+spreading caused by the noise. Fresh noise is still added, of the same
+size as in the forward direction. For the VP SDE, with $\vect{f} =
+-\tfrac12\beta\vect{x}$, $g^2 = \beta$ and the score from~\eqref{eq:ch06-eps-score},
+one step of~\eqref{eq:ch06-reverse-step} agrees to first order in
+$\beta_i$ with DDPM's sampling step from Chapter~\ref{ch:05}
+(Exercise~\ref{exr:ch06-vp}). DDPM's sampler is a discretisation
+of the reverse SDE.
+
+Figure~\ref{fig:ch06-sde} shows the whole thing on one-dimensional data,
+using the exact score of every $p_t$. Panel (a) runs the forward SDE: data
+points wander off and dissolve into the Gaussian. Panel (b) runs the
+reverse SDE from Gaussian noise: equally jagged paths that nevertheless
+end up distributed exactly like the data, as the histogram on its right
+confirms. Ignore panel (c) for now; it is the subject of the next section.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_sde.pdf}
+\caption{Three processes with the same marginals, for data $p_0$ with
+three bumps and the VP SDE ($\beta(t) = 0.1 + 19.9t$). The shading is the
+exact density $p_t(x)$ at each time. (a) Forward SDE paths from data. (b)
+Reverse SDE paths from noise, using the exact score; the histogram shows
+20,000 final samples against $p_0$. (c) Probability-flow ODE paths from
+noise; same check. Notice that the ODE paths are smooth and never cross,
+that they barely move while $t$ is above about $0.5$ (by then this
+schedule has shrunk the signal to under $30\%$ of its size, $\alpha_{0.5}
+= 0.28$, and buried it in noise), and that both samplers reproduce the
+three bumps with the right weights.}
+\label{fig:ch06-sde}
+\end{widefigure}
+
+% ------------------------------------------------------------
+\section{The probability-flow ODE}\label{sec:ch06-pfode}
+
+The reverse SDE samples correctly, but each path is a random walk, and
+random walks need many small steps (the noise of size $\sqrt{\Delta t}$
+must average out). Here is a tantalising question. We only ever cared
+about the \emph{distributions} $p_t$, not about individual paths. Is there
+a deterministic flow, a plain ODE with no noise at all, that moves the
+whole cloud of probability through exactly the same sequence of
+distributions? If so, we could sample by solving an ODE, which can
+take big, smooth steps. The answer is yes, and to find it we need to
+think of probability as a fluid.
+
+\subsection{Probability is a fluid}
+
+Imagine the density $p_t(\vect{x})$ as the concentration of a dye in
+water. Two things can change the concentration at a fixed spot: the water
+can flow, carrying dye in or out, and the dye can diffuse, spreading from
+concentrated regions to dilute ones. A stochastic process does both, the
+drift is the flow and the noise is the diffusion, and
+Figure~\ref{fig:ch06-fluid} shows each effect separately. We'll work in
+one dimension, where every step is a line of calculus, and quote the
+$D$-dimensional result at the end.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_fluid.pdf}
+\caption{The two ways a density can change, computed exactly for a
+two-bump density. (a) Drift: every point moves with velocity $v(x) =
+-0.6x$ for a short time. Mass piles up where the flow converges (green:
+density rises) and drains where it is carried away (coral: density falls).
+(b) Diffusion: a little Gaussian noise is added. Notice that the density
+falls wherever the curve bends downwards (the peaks) and rises wherever
+it bends upwards (the valley and the tails), so its rate of change
+follows the second derivative.}
+\label{fig:ch06-fluid}
+\end{figure}
+
+\emph{Drift alone.} Move every point by $x \mapsto y = x + v(x)\Delta t$.
+This map is invertible for small $\Delta t$, so the change-of-variables
+formula of Chapter~\ref{ch:04} gives the new density:
+$p_{\text{new}}(y) = p(x)/\abs{1 + v'(x)\Delta t}$. Write $x = y -
+v\Delta t$ and expand everything to first order in $\Delta t$, using
+$p(y - v\Delta t) \approx p(y) - v\,p'(y)\,\Delta t$ and $1/(1 + a) \approx
+1 - a$:
+\begin{equation*}
+  p_{\text{new}}(y) \approx \big(p - v\,p'\,\Delta t\big)\big(1 - v'\Delta t\big)
+  \approx p - (v\,p' + v'\,p)\,\Delta t = p - \frac{\partial (v\,p)}{\partial y}\,\Delta t ,
+\end{equation*}
+by the product rule. Dividing by $\Delta t$ and letting it shrink gives
+the \emph{continuity equation}, $\partial p/\partial t = -\partial(v\,p)/\partial x$:
+the density at a point changes by the net flow of mass $v\,p$ into it.
+
+\emph{Noise alone.} Add $g\sqrt{\Delta t}\,z$ to every point. The new
+density at $x$ averages the old density over where points could have
+come from, $p_{\text{new}}(x) = \E_z\big[p(x - g\sqrt{\Delta t}\,z)\big]$.
+Expand to second order (the first order alone would miss everything):
+\begin{equation*}
+  \E_z\Big[p - g\sqrt{\Delta t}\,z\,p' + \tfrac12 g^2\Delta t\, z^2 p'' + \cdots\Big]
+  = p + \tfrac12 g^2\,\Delta t\; p'' ,
+\end{equation*}
+because $\E[z] = 0$ and $\E[z^2] = 1$; the next terms have $\E[z^3] = 0$
+or are of order $\Delta t^2$. So $\partial p/\partial t = \tfrac12 g^2\,
+\partial^2 p/\partial x^2$, the \emph{heat equation}: noise lowers the
+density where it curves down and raises it where it curves up, just as in
+Figure~\ref{fig:ch06-fluid}b. (Notice that the $\sqrt{\Delta t}$ scaling
+of the noise is exactly what makes this term proportional to $\Delta t$,
+the same as the drift's.)
+
+\emph{Both.} An Euler--Maruyama step does one then the other, and to first
+order in $\Delta t$ the effects add:
+\begin{equation}\label{eq:ch06-fp}
+  \frac{\partial p_t}{\partial t} = -\frac{\partial}{\partial x}\big(f\,p_t\big) + \frac12 g^2\,\frac{\partial^2 p_t}{\partial x^2} .
+\end{equation}
+This is the \emph{Fokker--Planck equation}, and it describes how the
+density of any SDE evolves.
+
+\begin{intuition}
+Here is the trick that makes the noise disappear. Any diffusion can be
+rewritten as a flow. Since $\partial\log p/\partial x = p'/p$, we have
+$p' = p\,\partial\log p/\partial x$, and so
+\begin{equation*}
+  \frac12 g^2\,\frac{\partial^2 p}{\partial x^2} = \frac{\partial}{\partial x}\Big(\frac12 g^2\, p\,\frac{\partial \log p}{\partial x}\Big) .
+\end{equation*}
+Spreading by noise has exactly the same effect on the density as a flow
+with velocity $-\tfrac12 g^2\,\partial\log p/\partial x$: everything
+streams \emph{down} the score, away from the peaks and into the valleys,
+at a speed proportional to how steep the log-density is. The individual
+particles behave completely differently (jittering versus gliding), but
+the dye concentration can't tell the difference.
+\end{intuition}
+
+Substituting this into~\eqref{eq:ch06-fp} turns Fokker--Planck into a
+pure continuity equation, $\partial p_t/\partial t = -\partial(v\,p_t)/\partial x$,
+with velocity $v = f - \tfrac12 g^2\,\partial\log p_t/\partial x$. The same
+algebra works in $D$ dimensions, with derivatives replaced by the
+\emph{divergence} $\nabla\cdot\vect{v} = \sum_i \partial v_i/\partial x_i$
+(the trace of the Jacobian of $\vect{v}$) and the \emph{Laplacian}
+$\sum_i \partial^2 p/\partial x_i^2$ (the trace of the Hessian of $p$).
+
+\begin{theorem}{Probability-flow ODE (Song et al., 2021)}{ch06-pfode}
+Let $p_t$ be the marginal densities of the SDE~\eqref{eq:ch06-sde}. Then
+the ODE
+\begin{equation}\label{eq:ch06-pfode}
+  \frac{d\vect{x}}{dt} = \vect{f}(\vect{x}, t) - \frac12 g(t)^2\,\nabla_{\vect{x}}\log p_t(\vect{x})
+\end{equation}
+has the same marginals: if $\vect{x}_0 \sim p_0$ and $\vect{x}_t$ solves
+the ODE, then $\vect{x}_t \sim p_t$ for every $t$. Equally, starting from
+$\vect{x}_1 \sim p_1$ and solving backwards gives $\vect{x}_0 \sim p_0$.
+\end{theorem}
+
+The proof is the argument we just made: both processes make the density
+obey the same continuity equation, and from the same starting density
+that equation produces the same $p_t$ at every later time.
+
+\begin{whybox}{How can a deterministic map turn noise into samples with all the variety of the data?}
+Because the randomness is all at the start. The ODE is a fixed,
+invertible map $\Phi$ from $\vect{x}_1$ to $\vect{x}_0$, so it is exactly
+a normalising flow in the sense of Chapter~\ref{ch:04}, just one defined
+by an ODE rather than by a stack of layers. Different starting noise
+gives different samples; the same starting noise always gives the same
+sample. The SDE, in contrast, injects fresh randomness all the way down,
+so the same starting point can end up anywhere. Both produce samples
+from $p_0$. Figure~\ref{fig:ch06-sde}c shows the ODE's paths: smooth,
+nested, never crossing (two solutions of an ODE that meet would have to
+coincide forever after), fanning out from the Gaussian to the three bumps
+in exactly the right proportions.
+\end{whybox}
+
+The probability-flow ODE also pays off a promise from
+Section~\ref{sec:ch06-langevin}. Langevin dynamics is the SDE with
+$\vect{f} = \nabla\log\pi$ for a target $\pi$ and $g = \sqrt 2$, so its
+equivalent velocity is $\nabla\log\pi - \nabla\log p_t$. That is zero
+exactly when $p_t = \pi$: once the chains are distributed like the
+target, the probability stops flowing. The target is a stationary
+distribution, for every $\pi$, which is the general proof that the
+noise $\sqrt{2\eta}$ is right. And it shows that with any other noise
+scale the stationary density would be a different one (a power of
+$\pi$; Exercise~\ref{exr:ch06-langevin}).
+
+One more rearrangement is illuminating. Split the reverse SDE's drift
+as $\vect{f} - g^2\vect{s} = (\vect{f} - \tfrac12 g^2\vect{s}) -
+\tfrac12 g^2\vect{s}$. Its step~\eqref{eq:ch06-reverse-step} then reads
+\begin{equation*}
+  \vect{x}_{t - \Delta t} = \underbrace{\vect{x}_t - (\vect{f} - \tfrac12 g^2\vect{s})\Delta t}_{\text{probability-flow ODE step}}
+  \; + \underbrace{\tfrac12 g^2\Delta t\;\vect{s} + \sqrt{2 \cdot \tfrac12 g^2\Delta t}\;\vect{z}}_{\text{a Langevin step with } \eta = \frac12 g^2\Delta t} .
+\end{equation*}
+The reverse SDE is the probability-flow ODE plus a Langevin step at the
+current noise level. The Langevin part leaves $p_t$ unchanged when all is
+well, but it actively pulls stray samples back towards $p_t$ when
+earlier steps (or an imperfect network) have pushed them off course.
+That is why stochastic samplers forgive errors that deterministic ones
+accumulate, and it suggests mixing and matching: Song and colleagues
+proposed \emph{predictor--corrector} samplers that alternate ODE or SDE
+steps with extra Langevin steps.
+
+\subsection{DDIM: the ODE in disguise}
+
+The probability-flow ODE was not the first deterministic diffusion
+sampler. Shortly before, Jiaming Song, Chenlin Meng and Stefano
+Ermon had proposed \emph{denoising diffusion implicit models} (DDIM).
+\sidenote{Jiaming Song and Yang Song are different people, both students
+of Stefano Ermon at the time. Ermon's Stanford group was at the centre
+of both lines of work.}
+Their update, for jumping from step $t$ to any earlier step $s$, is
+\begin{equation}\label{eq:ch06-ddim}
+  \vect{x}_s = \sqrt{\bar\alpha_s}\;\hat{\vect{x}}_0 + \sqrt{1 - \bar\alpha_s}\;\hat{\bm\epsilon},
+  \qquad
+  \hat{\vect{x}}_0 = \frac{\vect{x}_t - \sqrt{1 - \bar\alpha_t}\;\hat{\bm\epsilon}}{\sqrt{\bar\alpha_t}} ,
+\end{equation}
+where $\hat{\bm\epsilon} = \bm\epsilon_{\bm\theta}(\vect{x}_t, t)$. In words: guess the clean image from the current one, then re-noise the
+guess to the target noise level, using not fresh noise but \emph{the same
+noise the network believes is already there}. It uses the same trained
+network as DDPM; only the sampler changes. DDIM was derived by a
+different route, but it is a discretisation of the probability-flow ODE,
+and seeing why explains why it works so well with few steps.
+
+Write the forward process as $\vect{x}_t = \alpha_t\vect{x}_0 +
+\sigma_t\bm\epsilon$ with $\alpha_t = \sqrt{\bar\alpha_t}$ and $\sigma_t =
+\sqrt{1 - \bar\alpha_t}$, and change variables to
+\begin{equation*}
+  \vect{y} = \frac{\vect{x}}{\alpha_t}, \qquad \lambda_t = \frac{\sigma_t}{\alpha_t} ,
+\end{equation*}
+so that $\vect{y}_t = \vect{x}_0 + \lambda_t\bm\epsilon$: in $\vect{y}$
+coordinates the signal is never shrunk and the noise level is
+$\lambda$, rising from $0$ to very large. The probability-flow ODE in
+these coordinates turns out to be beautifully simple
+(Exercise~\ref{exr:ch06-unify} derives it):
+\begin{equation}\label{eq:ch06-ddim-ode}
+  \frac{d\vect{y}}{d\lambda} = \E[\bm\epsilon \given \vect{x}_t] \approx \hat{\bm\epsilon} .
+\end{equation}
+Now take one Euler step in $\lambda$, from $\lambda_t$ to $\lambda_s$:
+$\vect{y}_s = \vect{y}_t + (\lambda_s - \lambda_t)\hat{\bm\epsilon}$.
+Multiply by $\alpha_s$ and substitute $\vect{y}_t = \vect{x}_t/\alpha_t$:
+\begin{equation*}
+  \vect{x}_s = \alpha_s\,\frac{\vect{x}_t - \sigma_t\hat{\bm\epsilon}}{\alpha_t} + \sigma_s\,\hat{\bm\epsilon}
+  = \alpha_s\,\hat{\vect{x}}_0 + \sigma_s\,\hat{\bm\epsilon} ,
+\end{equation*}
+which is exactly~\eqref{eq:ch06-ddim}. DDIM is Euler's method on the
+probability-flow ODE, in the coordinates where the ODE is simplest. And
+Euler's method is \emph{exact} when the velocity is constant along the
+path, here when the network's noise guess doesn't change as the sample
+moves. That happens exactly when the clean-image guess doesn't change, so
+once the sampler has committed to an image (Chapter~\ref{ch:05} watched it
+commit early), big DDIM steps lose very little.
+
+\begin{example}{One DDIM step by hand}{ch06-ddim}
+Return to Chapter~\ref{ch:05}'s example: at $t = 250$, $\vect{x}_{250} =
+(1.1242, -0.4897)$, and the network says $\hat{\bm\epsilon} = (0.8,
+-0.1)$. The linear schedule gives $\sqrt{\bar\alpha_{250}} = 0.7239$ and
+$\sqrt{1 - \bar\alpha_{250}} = 0.6899$, so
+\begin{equation*}
+  \hat{\vect{x}}_0 = \frac{(1.1242, -0.4897) - 0.6899\,(0.8, -0.1)}{0.7239}
+  = (0.7905, -0.5811) .
+\end{equation*}
+Jump straight to $t = 100$, where $\sqrt{\bar\alpha_{100}} = 0.9471$ and
+$\sqrt{1 - \bar\alpha_{100}} = 0.3209$:
+\begin{align*}
+  \vect{x}_{100} &= 0.9471\,(0.7905, -0.5811) + 0.3209\,(0.8, -0.1) \\
+  &= (1.0055, -0.5825) .
+\end{align*}
+One network evaluation has covered $150$ steps. DDPM's step in
+Chapter~\ref{ch:05} moved the deterministic part by about $0.003$ per
+coordinate, and needed fresh noise to go anywhere; DDIM moves by about
+$0.1$ per coordinate ($-0.119$ and $-0.093$) in a single deterministic
+leap, heading for its guess $\hat{\vect{x}}_0$.
+\end{example}
+
+Figure~\ref{fig:ch06-fewsteps} compares the two samplers with the same
+(ideal) noise predictor and the same starting noise. With all $1{,}000$
+steps they are indistinguishable. With $25$ steps both still look fine,
+but at $10$ steps DDPM's samples are visibly noisy, because each big
+stochastic step adds a big chunk of fresh noise that the remaining few
+steps can't remove, while DDIM's are still crisp. At $5$ steps both
+suffer, DDIM by smearing some points between the moons: with only five
+guesses, an early blurry $\hat{\vect{x}}_0$ gets locked in.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_fewsteps.pdf}
+\caption{Few-step sampling with the exact noise predictor for a two-moons
+dataset (grey: the data), starting from the same $2{,}000$ noise points.
+Top: DDPM ancestral steps. Bottom: DDIM steps. With fewer than $1{,}000$
+steps the visited steps are spaced more closely near the clean end.
+Notice that at $10$ steps DDPM leaves visible noise while DDIM is already
+sharp; at $5$ steps both degrade, in different ways.}
+\label{fig:ch06-fewsteps}
+\end{figure}
+
+\subsection{Exact likelihoods, at last}
+
+Because the probability-flow ODE is a flow, it inherits the flow's
+superpower: exact log-likelihoods. Follow one trajectory $\vect{x}(t)$ and
+ask how the density at the moving point changes. By the chain rule
+(\seevol{2}{Chapter 3}), $\frac{d}{dt}\log p_t(\vect{x}(t)) = \partial_t\log
+p_t + \vect{v}\T\nabla\log p_t$, and the continuity equation in $D$
+dimensions, $\partial_t p_t = -\nabla\cdot(\vect{v}\,p_t) = -p_t\,\nabla\cdot\vect{v}
+- \vect{v}\T\nabla p_t$, gives $\partial_t \log p_t = -\nabla\cdot\vect{v} -
+\vect{v}\T\nabla\log p_t$. The second terms cancel:
+\begin{equation*}
+  \frac{d}{dt}\log p_t\big(\vect{x}(t)\big) = -\nabla\cdot\vect{v}\big(\vect{x}(t), t\big) ,
+\end{equation*}
+and integrating from $t = 0$ to $t = 1$ along the trajectory,
+\begin{equation}\label{eq:ch06-loglik}
+  \log p_0(\vect{x}_0) = \log p_1(\vect{x}_1) + \int_0^1 \nabla\cdot\vect{v}\big(\vect{x}(t), t\big)\,dt .
+\end{equation}
+This is the change-of-variables formula~\eqref{eq:ch04-flow} of
+Chapter~\ref{ch:04} for an infinitely deep flow: the log-determinant of
+the Jacobian becomes the integral of the divergence, its infinitesimal
+version (the determinant of $\mat{I} + \mat{A}\,dt$ is $1 + \tr(\mat{A})\,dt$ to
+first order). To score a data point, solve the ODE forwards from
+$\vect{x}_0$ to $\vect{x}_1$, accumulating the divergence on the way, and
+evaluate the Gaussian density at the end. The divergence needs the
+trace of a $D\times D$ Jacobian $\mat{J}$, too expensive to compute
+exactly for images, but it can be estimated without bias
+(``Hutchinson's trick'', used by the FFJORD continuous flows of 2018):
+for a random vector $\vect{z}$ with $\E[\vect{z}\vect{z}\T] = \mat{I}$,
+$\E[\vect{z}\T\mat{J}\vect{z}] = \tr(\mat{J}\,\E[\vect{z}\vect{z}\T]) =
+\tr\mat{J}$, and $\vect{z}\T\mat{J}$ costs one backward pass. With it,
+score-based diffusion models report bits-per-dimension like any other
+likelihood model; this is the route to likelihoods that
+Chapter~\ref{ch:05} promised.
+
+\begin{inpractice}
+\textbf{How diffusion models are sampled today.} Almost nobody runs
+$1{,}000$ ancestral steps any more. The probability-flow ODE turned
+sampling into a numerical-analysis problem, and numerical analysis had
+centuries of tools ready.
+\begin{itemize}
+  \item \emph{Better ODE solvers.} Higher-order methods take a trial
+        Euler step, evaluate the network again there, and average the
+        two slopes. Karras and colleagues' 2022 study of the design space
+        of diffusion models used such a second-order (Heun) solver;
+        solvers built specially for the structure of the diffusion ODE,
+        such as DPM-Solver (2022), reach good quality in roughly ten to
+        twenty network evaluations.
+  \item \emph{Spend steps where they matter.} Space the steps more finely
+        near $t = 0$, where fine detail is decided, as in
+        Figure~\ref{fig:ch06-fewsteps}.
+  \item \emph{Stochastic or deterministic?} Deterministic samplers are
+        best with very few steps; adding some Langevin-style noise back
+        tends to help when a few hundred steps are affordable, because it
+        corrects accumulated errors. Many libraries expose a knob
+        (DDIM's ``$\eta$'') that interpolates between the two.
+  \item \emph{Distillation.} A second network can be trained to imitate
+        many ODE steps in one or a few (``consistency models'', 2023, are
+        one such method).
+\end{itemize}
+Because the ODE is deterministic, it also lets you edit: run a real image
+forwards to its noise $\vect{x}_1$, modify something, and run back. That
+trick underlies many image-editing tools built on diffusion.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Flow matching: choose the path, learn the velocity}\label{sec:ch06-fm}
+
+Step back and look at the route we took: data, then a noising SDE, then
+its score, then an ODE built from the score, then a solver for the ODE.
+At the end of all that, sampling uses only one object, a velocity field
+that carries noise to data. Could we skip the detour and learn a velocity
+field directly?
+
+Chapter~\ref{ch:04} ended with exactly this wish. A continuous normalising
+flow defines its sampler as an ODE $d\vect{x}/dt =
+\vect{v}_{\bm\theta}(\vect{x}, t)$, but training one by maximum likelihood
+means solving the ODE, and integrating its divergence, at every
+training step: slow and fiddly. In 2022 three groups independently found
+a way to train the velocity field by plain regression, with no ODE solving
+during training at all. The idea is to choose the paths first.
+
+
+\subsection{Straight lines between noise and data}
+
+Take a data point $\vect{x}_0 \sim p_{\text{data}}$ and an independent
+noise vector $\bm\epsilon \sim \mathcal{N}(\vect{0}, \mat{I})$, and join
+them by a straight line traversed at constant speed:
+\begin{equation}\label{eq:ch06-fm-path}
+  \vect{x}_t = (1 - t)\,\vect{x}_0 + t\,\bm\epsilon, \qquad t \in [0, 1] .
+\end{equation}
+This is a noising process like any other in this chapter, of the form
+$\alpha_t\vect{x}_0 + \sigma_t\bm\epsilon$ with $\alpha_t = 1 - t$ and
+$\sigma_t = t$; at $t = 1$ it is pure noise, with no leftover signal.
+Each individual path has the simplest possible velocity, the same at
+every moment:
+\begin{equation*}
+  \frac{d\vect{x}_t}{dt} = \bm\epsilon - \vect{x}_0 .
+\end{equation*}
+
+\begin{example}{One flow-matching training pair}{ch06-fm}
+Draw $\vect{x}_0 = (1.0, 0.5)$, $\bm\epsilon = (-0.6, 1.2)$ and $t = 0.3$.
+The training input is $\vect{x}_{0.3} = 0.7\,(1.0, 0.5) + 0.3\,(-0.6, 1.2)
+= (0.52, 0.71)$ and the target is $\bm\epsilon - \vect{x}_0 = (-1.6,
+0.7)$. If the network output this exact target, one Euler step from
+$t = 0.3$ straight to $t = 0$ would give $(0.52, 0.71) - 0.3\,(-1.6, 0.7) =
+(1.0, 0.5)$, the data point itself.
+\end{example}
+
+So why not generate with these velocities? Because each one depends on
+the very $\vect{x}_0$ we want to produce. The network sees only
+$(0.52, 0.71)$ and $t$, and many other pairs pass through that same point
+at that same time with different targets. But we can do what we did for
+scores: regress on the targets, and let the regression average.
+
+\begin{theorem}{Flow matching}{ch06-fm}
+Let $p_t$ be the density of $\vect{x}_t$ in~\eqref{eq:ch06-fm-path} and
+define the \emph{marginal velocity}
+\begin{equation}\label{eq:ch06-fm-v}
+  \vect{v}(\vect{x}, t) = \E\big[\bm\epsilon - \vect{x}_0 \given \vect{x}_t = \vect{x}\big] .
+\end{equation}
+(i) The ODE $d\vect{x}/dt = \vect{v}(\vect{x}, t)$ has marginals $p_t$:
+solved backwards from $\vect{x}_1 \sim \mathcal{N}(\vect{0}, \mat{I})$,
+it ends at $\vect{x}_0 \sim p_{\text{data}}$.
+(ii) The \emph{conditional flow-matching loss}
+\begin{equation}\label{eq:ch06-fm-loss}
+  \mathcal{L}_{\text{FM}}(\bm\theta) = \E_{t, \vect{x}_0, \bm\epsilon}\norm{\vect{v}_{\bm\theta}(\vect{x}_t, t) - (\bm\epsilon - \vect{x}_0)}^2 ,
+\end{equation}
+with $t$ uniform on $[0, 1]$, differs from $\E\norm{\vect{v}_{\bm\theta}(\vect{x}_t, t) - \vect{v}(\vect{x}_t, t)}^2$
+by a constant, so its minimiser is $\vect{v}_{\bm\theta} = \vect{v}$.
+\end{theorem}
+
+\begin{proof}
+(ii) is Step 1 of the proof of Theorem~\ref{thm:ch06-dsm} again: regressing
+on a noisy target learns its conditional mean, which here is the
+marginal velocity by definition.
+
+(i) Picture the paths~\eqref{eq:ch06-fm-path} as a fluid made of
+countless particles, each gliding along its own straight line. The
+continuity equation (Section~\ref{sec:ch06-pfode}) says the density
+changes according to the net \emph{flux} of mass, $p_t \times
+\text{velocity}$. Where particles with different velocities pass through
+the same point, the flux there is the density times their
+\emph{average} velocity. In symbols: the pairs $(\vect{x}_0,
+\bm\epsilon)$ passing through $\vect{x}$ at time $t$ carry density
+$p(\vect{x}_t = \vect{x}, \vect{x}_0, \bm\epsilon)$ at velocity $\bm\epsilon
+- \vect{x}_0$, and adding up their fluxes gives $\int p(\vect{x}_t =
+\vect{x}, \vect{x}_0, \bm\epsilon)\,(\bm\epsilon - \vect{x}_0)\,d\vect{x}_0\,
+d\bm\epsilon = p_t(\vect{x})\,\vect{v}(\vect{x}, t)$, by the definition of
+a conditional expectation. So $p_t$
+obeys $\partial_t p_t = -\nabla\cdot(p_t\,\vect{v})$, the continuity
+equation of the ODE with velocity $\vect{v}$. Both start from the same
+density, so they agree for all $t$, exactly as in the proof of
+Theorem~\ref{thm:ch06-pfode}.
+\end{proof}
+
+\begin{whybox}{If every training path is a straight line, why are the generated paths curved?}
+Because straight lines cross, and ODE paths can't. Two training pairs can
+pass through the same point $\vect{x}$ at the same time heading in
+different directions, as in Figure~\ref{fig:ch06-fmpaths}a. A velocity
+field can only point one way at each point, so it points in the
+average direction. Following the average, a particle starting at noise
+initially heads towards the middle of the data (at $t = 1$, $\vect{x}_t$
+says nothing about $\vect{x}_0$, so the average target is just the data
+mean), then bends towards one bump or the other as the paths separate
+(panel b). The marginal paths are the \emph{non-crossing rearrangement}
+of the straight ones: they carry the same distribution at every time,
+but each one is curved. This has a practical sting. Euler's method is
+exact only for straight paths, so curvature is exactly what forces us to
+take many steps.
+\end{whybox}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_fmpaths.pdf}
+\caption{Flow matching in one dimension. The data (two equal bumps at
+$\pm 1.5$, standard deviation $0.2$) sit at $t = 0$, the noise
+$\mathcal{N}(0, 1)$ at $t = 1$, and the shading is the exact $p_t$.
+(a) Straight training paths between random pairs $(\vect{x}_0,
+\bm\epsilon)$. (b) Paths of the exact marginal velocity~\eqref{eq:ch06-fm-v}.
+Notice that the straight paths cross freely while the marginal paths fan
+out without ever crossing, carrying the same density at every time.}
+\label{fig:ch06-fmpaths}
+\end{figure}
+
+The training loop and sampler are, if anything, simpler than DDPM's. As
+before, we can test them with Gaussian data $\mathcal{N}(m, s^2)$, whose
+marginal velocity has a closed form (Exercise~\ref{exr:ch06-fmcode}):
+
+\begin{lstlisting}
+import numpy as np
+
+def fm_loss(v_model, x0, rng):
+    t = rng.random((len(x0), 1))     # a time per example
+    eps = rng.standard_normal(x0.shape)
+    xt = (1 - t) * x0 + t * eps      # straight path
+    err = v_model(xt, t) - (eps - x0)
+    return np.mean(np.sum(err**2, axis=1))
+
+def fm_sample(v_model, n, d, rng, steps=10):
+    x = rng.standard_normal((n, d))  # t = 1: pure noise
+    for i in range(steps, 0, -1):
+        t = np.full((n, 1), i / steps)
+        x = x - v_model(x, t) / steps  # Euler step
+    return x
+
+m, s = 2.0, 0.5                      # data: N(m, s^2)
+def v_star(x, t):                    # exact velocity
+    var = (1 - t)**2 * s**2 + t**2
+    k = (t - (1 - t) * s**2) / var
+    return -m + k * (x - (1 - t) * m)
+
+rng = np.random.default_rng(0)
+x = fm_sample(v_star, 50_000, 1, rng)
+print(x.mean().round(3), x.std().round(3))  # 2.0 0.431
+\end{lstlisting}
+
+The mean is right, but the standard deviation is $0.431$ instead of
+$0.5$. With the exact velocity, the only error left is Euler's: with
+$100$ steps the standard deviation is $0.493$, and with a single step it
+is exactly $0$. That last number is worth understanding. At $t = 1$ the
+input is pure noise, independent of the data, so the marginal velocity
+there is $\vect{x} - \E[\vect{x}_0]$, and one Euler step of size $1$ sends
+every point to $\vect{x} - (\vect{x} - \E[\vect{x}_0]) = \E[\vect{x}_0]$,
+the data mean. Even for Gaussian data the marginal paths curve (among
+Gaussians only the degenerate $s = 0$, a single data point, gives
+straight ones; Exercise~\ref{exr:ch06-fmcode}), and one step can't follow
+a curve.
+
+\begin{pitfall}
+\emph{Time running the other way.} This chapter, like
+Chapter~\ref{ch:05}, puts data at $t = 0$ and noise at $t = 1$. Most
+flow-matching papers and code do the opposite, writing $\vect{x}_t = t\,\vect{x}_1
++ (1 - t)\,\vect{x}_0$ with $\vect{x}_0$ the \emph{noise} and $\vect{x}_1$ the data,
+so their target is data minus noise and they integrate from $0$ up to $1$.
+Both are correct, but mixing the conventions flips the sign of the
+velocity and sends samples away from the data. Before reusing a
+checkpoint or a code snippet, check which end is which.
+\end{pitfall}
+
+\subsection{Flow matching is diffusion, rearranged}
+
+How does this relate to the score? Condition the identity $\vect{x}_t =
+(1 - t)\vect{x}_0 + t\bm\epsilon$ on $\vect{x}_t$ to get $\vect{x}_t = (1 -
+t)\,\E[\vect{x}_0 \given \vect{x}_t] + t\,\E[\bm\epsilon \given
+\vect{x}_t]$, and recall from~\eqref{eq:ch06-eps-score} (with
+$\sigma_t = t$) that $\E[\bm\epsilon \given \vect{x}_t] = -t\,\nabla\log
+p_t(\vect{x}_t)$. Eliminating $\E[\vect{x}_0 \given \vect{x}_t]$ from
+$\vect{v} = \E[\bm\epsilon \given \vect{x}_t] - \E[\vect{x}_0 \given
+\vect{x}_t]$ gives
+\begin{equation}\label{eq:ch06-v-score}
+  \vect{v}(\vect{x}, t) = \frac{\E[\bm\epsilon \given \vect{x}_t = \vect{x}] - \vect{x}}{1 - t}
+  = -\,\frac{\vect{x} + t\,\nabla\log p_t(\vect{x})}{1 - t} .
+\end{equation}
+A velocity model, a noise predictor, a denoiser and a score model are
+four ways of writing the same information, and any one can be converted
+into the others. In fact, for any Gaussian path $\vect{x}_t =
+\alpha_t\vect{x}_0 + \sigma_t\bm\epsilon$, the probability-flow ODE of
+Section~\ref{sec:ch06-pfode} is exactly the flow-matching ODE with
+velocity $\E[\dot\alpha_t\vect{x}_0 + \dot\sigma_t\bm\epsilon \given
+\vect{x}_t]$, where dots denote time derivatives
+(Exercise~\ref{exr:ch06-unify}). Flow matching with straight paths is a
+diffusion model with a particular noise schedule ($\alpha_t = 1 - t$,
+$\sigma_t = t$), a particular network target (the velocity), and a
+particular weighting of noise levels in the loss. Even DDIM reappears:
+for straight paths, a DDIM step is exactly an Euler step of the
+flow-matching ODE (Exercise~\ref{exr:ch06-ddim}).
+
+So what is new? First, simplicity: no SDE, no schedule of $\beta$s,
+no score, and no leftover signal at $t = 1$, just ``interpolate and
+regress''. Second, generality. Nothing in Theorem~\ref{thm:ch06-fm}
+needed $\bm\epsilon$ to be Gaussian, or independent of $\vect{x}_0$. The
+source could be another dataset (sketches to photographs, say), and the
+pairs could be chosen cleverly rather than at random. That freedom is
+what the next idea exploits.
+
+\subsection{Rectified flow: straightening the paths}
+
+If curved paths are what make sampling expensive, can we make the paths
+straight? Liu, Gong and Liu's \emph{rectified flow} (2022) does it with a
+simple trick called \emph{reflow}. Train a flow-matching model as above.
+Then draw many noise vectors $\bm\epsilon$, run the trained ODE to get the
+sample $\hat{\vect{x}}_0 = \Phi(\bm\epsilon)$ each one maps to, and train a
+second flow-matching model on straight lines between these \emph{coupled}
+pairs $(\hat{\vect{x}}_0, \bm\epsilon)$ instead of random ones. The
+coupled pairs come from a non-crossing flow, so their straight lines
+cross far less, the averaging that bends the paths has little to do, and
+the new model's paths come out nearly straight.
+
+Figure~\ref{fig:ch06-reflow} shows a real run. We trained a small network
+by flow matching on the two-moons data of Figure~\ref{fig:ch06-fewsteps},
+then applied one round of reflow. The first model's paths are visibly
+curved: the typical (median) path is about twice as long as the straight
+line between its ends, which is also what the exact marginal velocity
+gives for this data, and one Euler step dumps every sample near the data
+mean, just as the Gaussian calculation predicted. After reflow, the
+typical path is only $0.04\%$ longer than a straight line, and a single
+Euler step produces recognisable moons.
+
+\begin{history}{Three papers, one idea (2022)}
+In the autumn of 2022, three groups posted papers that arrived at the
+same place from different directions. Yaron Lipman and colleagues at Meta
+and the Weizmann Institute wrote ``Flow matching for generative
+modeling'', framed as a scalable way to train continuous normalising
+flows. Xingchao Liu, Chengyue Gong and Qiang Liu, at the University of
+Texas at Austin, wrote ``Flow straight and fast'', introducing rectified
+flow and reflow. Michael Albergo and Eric Vanden-Eijnden, at New York
+University, wrote ``Building normalizing flows with stochastic
+interpolants''. All three regress a velocity field on interpolations
+between noise and data, and all three were published at the same
+conference, ICLR 2023. The idea spread quickly: Stability AI's Stable
+Diffusion 3 (2024) is a ``rectified flow'' model, and flow matching has
+since been used to train many image, video and audio generators.
+\end{history}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_reflow.pdf}
+\caption{A small flow-matching model trained in NumPy on the two-moons
+data (grey), before (top) and after (bottom) one round of reflow. Left:
+ODE trajectories from noise (black dots) to samples. Middle and right:
+samples from the same $2{,}000$ noise points with $1$ and $100$ Euler
+steps. Notice that the original paths swerve towards the centre before
+heading out, so one step collapses everything onto the middle, while
+after reflow the paths are almost straight and one step nearly suffices.
+(Network: three hidden layers of $128$ units; $5{,}000$ Adam steps for
+the first model and $3{,}000$ for the second.)}
+\label{fig:ch06-reflow}
+\end{figure}
+
+There is no free lunch. Reflow costs a full round of sample generation
+and a second training run, and the second model inherits the first
+model's errors, which is why the one-step samples in
+Figure~\ref{fig:ch06-reflow} are slightly fuzzier than the hundred-step
+ones. In practice, reflow and distillation are used to make fast
+samplers, while the base model is trained with ordinary flow matching
+and sampled with a modest number of steps.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+    box/.style={lmnode, text width=3.3cm, minimum height=1.3cm, font=\footnotesize\sffamily},
+    hub/.style={lmnode, fill=accent!16, text width=3.3cm, minimum height=1.3cm, font=\footnotesize\sffamily},
+    lab/.style={font=\scriptsize\sffamily, text=black!65, align=center, fill=white, inner sep=1.5pt}]
+  \node[box] (ddpm) at (0, 1.3) {\textbf{DDPM} (Ch.~\ref{ch:05})\\discrete chain;\\predict $\bm\epsilon$};
+  \node[box] (ncsn) at (0, -1.3) {\textbf{score networks}\\noise levels $\sigma_i$;\\annealed Langevin};
+  \node[hub] (sde) at (5.3, 0) {\textbf{forward SDE}\\$d\vect{x} = \vect{f}\,dt + g\,d\vect{w}$\\marginals $p_t$};
+  \node[box] (rev) at (11.2, 2.0) {\textbf{reverse SDE}\\drift $\vect{f} - g^2\vect{s}$\\ancestral sampling};
+  \node[box] (ode) at (11.2, -0.3) {\textbf{probability-flow ODE}\\velocity $\vect{f} - \tfrac12 g^2\vect{s}$\\DDIM, solvers, $\log p$};
+  \node[box] (fm) at (11.2, -2.9) {\textbf{flow matching}\\straight paths;\\regress $\bm\epsilon - \vect{x}_0$};
+  \node[lmnode, fill=white, text width=4.3cm, font=\footnotesize\sffamily] (net) at (4.6, -2.9)
+       {\textbf{one network, four readings}\\[1pt]$\hat{\bm\epsilon} \;\Leftrightarrow\; \hat{\vect{s}} \;\Leftrightarrow\; \hat{\vect{x}}_0 \;\Leftrightarrow\; \hat{\vect{v}}$};
+  \draw[lmarrow] (ddpm.east) -- node[lab, pos=0.45] {$T \to \infty$} (sde.170);
+  \draw[lmarrow] (ncsn.east) -- node[lab, pos=0.45] {levels $\to$ continuum} (sde.190);
+  \draw[lmarrow] (sde.10) -- node[lab, above, sloped, fill=none, pos=0.45] {Anderson} (rev.west);
+  \draw[lmarrow] (sde.350) -- node[lab, below, sloped, fill=none, pos=0.5] {Fokker--Planck} (ode.west);
+  \draw[{Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}, thick, accent!80!black] (ode.south) -- node[lab, right=2pt, fill=none] {same ODEs for\\Gaussian paths} (fm.north);
+  \draw[lmfaint, thick, dashed] (net.east) -- (fm.west);
+  \draw[lmfaint, thick, dashed] (net.north) -- (net.north |- sde.south);
+\end{tikzpicture}
+\caption{The chapter on one page. DDPM and score networks are two
+discretisations of a forward SDE. Its reversal can be simulated as a
+reverse SDE or, with the same marginals, as the probability-flow ODE, of
+which DDIM is one discretisation. Flow matching learns the same kind of
+ODE directly. Underneath, a single trained network can be read as a noise
+predictor, a score, a denoiser or a velocity.}
+\label{fig:ch06-map}
+\end{widefigure}
+
+
+\begin{inpractice}
+\textbf{A flow-matching recipe.} Pick the straight path~\eqref{eq:ch06-fm-path};
+use the loss~\eqref{eq:ch06-fm-loss} with the network predicting the
+velocity; feed $t$ in through a sinusoidal embedding, as in
+Chapter~\ref{ch:05}; sample with Euler or a second-order solver from $t = 1$
+to $t = 0$. Two refinements matter at scale. Times near $0$ and $1$ are
+easy (the velocity there is nearly determined by the input), so sampling
+$t$ more often from the middle of the interval, as the Stable Diffusion 3
+authors did, spends training where it helps. And everything in
+Chapter~\ref{ch:05}'s practice section still applies: a U-Net or
+Transformer backbone, an exponential moving average of the weights, and,
+for large images, working in an autoencoder's latent space
+(Chapter~\ref{ch:07}).
+\end{inpractice}
+
+
+% ------------------------------------------------------------
+\section{Summary}
+
+We started from the score, the gradient of the log-density, which points
+towards data and ignores the normalising constant. Langevin dynamics
+turns a score into samples by mixing uphill steps with random kicks of
+exactly the right size, though it balances well-separated modes slowly.
+Denoising score matching learns the score of noise-blurred data by plain
+regression, and Tweedie's formula shows that this score is a denoiser,
+so Chapter~\ref{ch:05}'s noise predictor was a score model all along.
+Using many noise levels fixes Langevin's blind spots. Letting the noise
+levels become a continuum turns the diffusion chain into an SDE, whose
+time reversal needs only the score. The Fokker--Planck equation shows
+that noise moves probability just like a flow down the score, which
+yields a deterministic probability-flow ODE with the same marginals:
+DDIM is Euler's method on it, better solvers sample in a few dozen
+steps, and integrating its divergence gives exact likelihoods. Finally,
+flow matching skips the detour, regressing a velocity field on straight
+paths between noise and data; it is diffusion with a different schedule
+and target, and reflow straightens its paths for fast sampling.
+Figure~\ref{fig:ch06-map} draws the whole family.
+
+
+\begin{recap}
+\begin{itemize}
+  \item You can define the score of a density, compute it for Gaussians
+        and mixtures, and explain why it doesn't involve the normalising
+        constant.
+  \item You can run Langevin dynamics, justify its noise scale
+        $\sqrt{2\eta}$, and explain why it is slow to balance
+        well-separated modes.
+  \item You can prove the denoising score matching identity, derive
+        Tweedie's formula, and convert a noise predictor into a score.
+  \item You can explain why training at many noise levels helps, and
+        describe annealed Langevin sampling.
+  \item You can read an SDE through its Euler--Maruyama scheme, explain
+        the $\sqrt{\Delta t}$ scaling, derive the VP SDE from DDPM, and
+        derive one step of the reverse-time SDE by Bayes' theorem.
+  \item You can derive the Fokker--Planck equation in one dimension and
+        use it to obtain the probability-flow ODE, and you can explain
+        the reverse SDE as that ODE plus a Langevin correction.
+  \item You can show that DDIM is Euler's method on the probability-flow
+        ODE, and compute exact log-likelihoods by integrating the
+        divergence.
+  \item You can state and prove the flow-matching theorem, convert a
+        velocity into a score, and explain why marginal paths curve and
+        how reflow straightens them.
+\end{itemize}
+\end{recap}
+
+Every model in this chapter generates \emph{something} from the data
+distribution, but you have no say in what. Chapter~\ref{ch:07} hands you
+the steering wheel. Its starting point is a one-line consequence of
+working with scores: by Bayes' theorem, $\nabla\log p(\vect{x} \given y) =
+\nabla\log p(\vect{x}) + \nabla\log p(y \given \vect{x})$, since the
+normalising constant $p(y)$ has no gradient. Scores of conditional
+distributions are sums, and turning up one term of the sum is how a text
+prompt becomes a picture.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} (a) A colleague says a score
+  model ``isn't really a probability model, because it never outputs a
+  probability.'' What does knowing the score everywhere tell you about
+  $p$, and what does it not tell you directly? Is there any way to get
+  likelihoods out of a score model? (b) What goes wrong with Langevin
+  dynamics if you leave out the noise term? If you double its standard
+  deviation? (c) Explain, without equations, why regressing a network on
+  the hopelessly noisy targets $-\bm\epsilon/\sigma$ produces something
+  useful. (d) The reverse SDE and the probability-flow ODE send the same
+  noise sample to different outputs. Why is it nevertheless correct to
+  say they ``generate the same distribution''?
+  \label{exr:ch06-words}
+
+  \item \easy \emph{(Computation: a lopsided mixture.)} Let $p(x) =
+  0.25\,\mathcal{N}(x \given -1, 0.5^2) + 0.75\,\mathcal{N}(x \given 1,
+  0.5^2)$. (a) Compute the score at $x = 0$ and $x = 1$. (b) Take one
+  Langevin step from $x = 0$ with $\eta = 0.05$ and the draw $z = 0.4$.
+  (c) Is the valley between the bumps at $x = 0$? If not, which way is
+  it shifted, and why? (d) Blur the data with noise $\sigma = 0.5$ and
+  use Tweedie's formula to compute $\E[x \given \tilde x = 0]$.
+  \label{exr:ch06-mixture}
+
+  \item \medium \emph{(Derivation: Tweedie's formula for diffusion.)}
+  Let $\vect{x}_t = \alpha\,\vect{x}_0 + \sigma\bm\epsilon$ with
+  constants $\alpha, \sigma > 0$, $\vect{x}_0 \sim p_{\text{data}}$ and
+  $\bm\epsilon \sim \mathcal{N}(\vect{0}, \mat{I})$ independent. (a) By
+  differentiating $p_t(\vect{x}) = \int p_{\text{data}}(\vect{x}_0)\,
+  \mathcal{N}(\vect{x} \given \alpha\vect{x}_0, \sigma^2\mat{I})\,d\vect{x}_0$,
+  show that $\nabla\log p_t(\vect{x}) = -\E[\bm\epsilon \given \vect{x}_t =
+  \vect{x}]/\sigma$. (b) Deduce~\eqref{eq:ch06-eps-score} and Tweedie's
+  formula in the form $\E[\vect{x}_0 \given \vect{x}_t] = (\vect{x}_t +
+  \sigma^2\nabla\log p_t(\vect{x}_t))/\alpha$. (c) Check (b) for
+  $p_{\text{data}} = \mathcal{N}(\vect{0}, \mat{I})$ and $\alpha^2 +
+  \sigma^2 = 1$, by computing both sides directly.
+  \label{exr:ch06-tweedie}
+
+  \item \medium \emph{(Analysis: Langevin on a Gaussian.)} Run Langevin
+  dynamics~\eqref{eq:ch06-langevin} on $p = \mathcal{N}(m, s^2)$ in one
+  dimension. (a) Show that the mean of $x_k$ converges to $m$ for $0 <
+  \eta < 2s^2$, and find the stationary variance. (b) Replace the noise
+  $\sqrt{2\eta}\,z_k$ by $c\sqrt{\eta}\,z_k$. Show that as $\eta \to 0$ the
+  stationary variance tends to $c^2 s^2/2$, so the chain samples
+  $\mathcal{N}(m, c^2s^2/2)$, which is proportional to $p^{2/c^2}$.
+  (c) Confirm (b) for a general density using the probability-flow
+  velocity of Section~\ref{sec:ch06-pfode}. (d) In two dimensions take
+  $p = \mathcal{N}(\vect{0}, \diag(1, 0.01))$. What is the largest step
+  size for which the chain is stable? Using half of it, roughly how many
+  steps does the chain need to forget $99\%$ of its starting offset in
+  the wide direction? Relate this to the condition number of
+  \seevol{2}{Chapter 5}.
+  \label{exr:ch06-langevin}
+
+  \item \medium \emph{(Derivation: the VP SDE.)} (a) Apply one
+  Euler--Maruyama step of~\eqref{eq:ch06-vp} in one dimension and take
+  the mean and variance, dropping terms of order $\Delta t^2$, to show
+  that the mean $m(t)$ and variance $v(t)$ of $x_t$ satisfy $\dot m =
+  -\tfrac12\beta m$ and $\dot v = \beta(1 - v)$. Solve them, and
+  deduce~\eqref{eq:ch06-vp-marginal}. (b) Show that, to first order in
+  $\beta_i = \beta(t)\Delta t$, the reverse-SDE step~\eqref{eq:ch06-reverse-step}
+  for the VP SDE, with the score from~\eqref{eq:ch06-eps-score}, agrees
+  with Chapter~\ref{ch:05}'s sampling step $\vect{x}_{t-1} =
+  \big(\vect{x}_t - \beta_t\hat{\bm\epsilon}/\sqrt{1 - \bar\alpha_t}\big)/\sqrt{\alpha_t}
+  + \sqrt{\beta_t}\,\vect{z}$.
+  \label{exr:ch06-vp}
+
+  \item \medium \emph{(Derivation: DDIM, two ways.)} (a) Suppose the data
+  is a single point $\vect{x}^\star$. Find $\E[\bm\epsilon \given
+  \vect{x}_t]$ and $\E[\vect{x}_0 \given \vect{x}_t]$ exactly, and show
+  that one DDIM step~\eqref{eq:ch06-ddim} from any $t$ straight to $s = 0$
+  lands exactly on $\vect{x}^\star$. (b) For the straight path
+  $\alpha_t = 1 - t$, $\sigma_t = t$, show that the DDIM update
+  $\vect{x}_s = \alpha_s\hat{\vect{x}}_0 + \sigma_s\hat{\bm\epsilon}$ is
+  identical to the Euler step $\vect{x}_s = \vect{x}_t - (t -
+  s)\,\hat{\vect{v}}$ with $\hat{\vect{v}} = \hat{\bm\epsilon} -
+  \hat{\vect{x}}_0$. (c) Use (b) to explain, in one sentence, why one
+  Euler step from $t = 1$ to $t = 0$ returns the data mean.
+  \label{exr:ch06-ddim}
+
+  \item \hard \emph{(Derivation: one ODE family.)} Let $\vect{x}_t =
+  \alpha_t\vect{x}_0 + \sigma_t\bm\epsilon$ be the VP process,
+  with $\alpha_t$ from~\eqref{eq:ch06-vp-marginal} and $\sigma_t =
+  \sqrt{1 - \alpha_t^2}$. (a) Show that $\dot\alpha_t = -\tfrac12\beta\alpha_t$
+  and $\dot\sigma_t = \tfrac12\beta\alpha_t^2/\sigma_t$. (b) Show that the
+  probability-flow velocity $-\tfrac12\beta\vect{x} -
+  \tfrac12\beta\nabla\log p_t(\vect{x})$ equals $\E[\dot\alpha_t\vect{x}_0 +
+  \dot\sigma_t\bm\epsilon \given \vect{x}_t = \vect{x}]$, the velocity
+  that flow matching would learn for this path. (Use
+  Exercise~\ref{exr:ch06-tweedie} and $\vect{x} = \alpha_t\E[\vect{x}_0
+  \given \vect{x}_t] + \sigma_t\E[\bm\epsilon \given \vect{x}_t]$.)
+  (c) For any Gaussian path whose ODE has velocity $\E[\dot\alpha_t\vect{x}_0 +
+  \dot\sigma_t\bm\epsilon \given \vect{x}_t]$, let $\vect{y} = \vect{x}/\alpha_t$
+  and $\lambda_t = \sigma_t/\alpha_t$. Show that $d\vect{y}/d\lambda =
+  \E[\bm\epsilon \given \vect{x}_t]$, which is~\eqref{eq:ch06-ddim-ode}.
+  \label{exr:ch06-unify}
+
+  \item \hard \emph{(Derivation: an exact likelihood through the ODE.)}
+  Let the data be $\mathcal{N}(0, s^2)$ in one dimension, with the
+  straight path~\eqref{eq:ch06-fm-path}. (a) Find $p_t$ and show that the
+  marginal velocity is $v(x, t) = \frac{\dot V_t}{2V_t}\,x$, where $V_t = (1
+  - t)^2s^2 + t^2$. (b) Solve the ODE and show that the trajectory through
+  $x_0$ reaches $x_1 = x_0/s$. (c) Evaluate $\int_0^1 \partial v/\partial x\,
+  dt$, and use~\eqref{eq:ch06-loglik} to compute $\log p_0(x_0)$. Check
+  that it equals $\log\mathcal{N}(x_0 \given 0, s^2)$. (d) Evaluate both sides
+  numerically for $s = 0.5$, $x_0 = 0.3$.
+  \label{exr:ch06-loglik}
+
+  \item \medium \emph{(Coding: Euler steps and curved paths.)} (a) For data
+  $\mathcal{N}(m, s^2)$ and the straight path, derive the marginal velocity
+  \lstinline{v_star} used in Section~\ref{sec:ch06-fm}, using the formula
+  for conditioning jointly Gaussian variables (\seevol{3}{Chapter 4}).
+  (b) Show that $v^\star(x, 1) = x - m$. (c) Run \lstinline{fm_sample}
+  with $m = 2$ and $s = 0.5$ for $1, 2, 5, 10$ and $100$ steps and tabulate
+  the sample standard deviation. Repeat with $s = 1$, and explain why the
+marginal paths are curved even then. (d) Because
+  $v^\star$ is linear in $x$, the standard deviation after Euler sampling
+  can be computed exactly as a product of factors, one per step. Derive
+  this product and check it against your table for $2$ steps.
+  \label{exr:ch06-fmcode}
+\end{exlist}

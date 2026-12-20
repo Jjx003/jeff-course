@@ -129,7 +129,7 @@ PAL = ["#E4572E", "#2E86AB", "#3BA55C", "#7768AE", "#E1A729", "#AF601A",
        "#17A2B8", "#C2185B", "#6D7B8D"]
 
 
-def draw_matrix(ax, M, title, colors=None, labels=None, fs=6.5):
+def draw_matrix(ax, M, title, colors=None, labels=None, fs=7):
     """M holds integer codes: -1 = zero (blank); k >= 0 = colour/label k."""
     R, C = M.shape
     for i in range(R):
@@ -179,13 +179,13 @@ def fig_toeplitz():
     for j in range(4):
         axC.plot([4 * j + 0.05, 4 * j + 3.95], [0.35, 0.35], color=lm.GRAY, lw=1.0,
                  solid_capstyle="butt")
-        axC.text(4 * j + 2, 0.5, f"image row {j}", ha="center", va="bottom", fontsize=6.5,
+        axC.text(4 * j + 2, 0.5, f"image row {j}", ha="center", va="bottom", fontsize=7,
                  color=lm.GRAY)
     fig.text(0.40, 0.445, "(c) 2D convolution, $4\\times4$ image $\\to$ $2\\times2$ output: 9 weights",
              ha="center", va="center", fontsize=8)
     axK = fig.add_axes([0.84, 0.06, 0.15, 0.24])
     draw_matrix(axK, np.arange(9).reshape(3, 3), "", colors=PAL,
-                labels=[f"$k_{{{a}{b}}}$" for a in range(3) for b in range(3)], fs=6)
+                labels=[f"$k_{{{a}{b}}}$" for a in range(3) for b in range(3)], fs=7)
     axK.text(1.5, 0.25, "kernel", ha="center", va="bottom", fontsize=7, color=lm.GRAY)
     lm.save(fig, __file__, "ch01_toeplitz")
 

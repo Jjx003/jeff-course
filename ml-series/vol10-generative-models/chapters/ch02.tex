@@ -1,0 +1,1475 @@
+% ============================================================
+% Volume 10, Chapter 2 — Autoencoders and Variational Autoencoders
+% Figures: figures/src/ch02_*.py (matplotlib; ch02_common.py holds the
+% synthetic digit renderer and a tiny NumPy VAE); two TikZ diagrams inline
+% (the autoencoder and the VAE computation graph).
+% Notation: data x in R^D, code/latent z in R^d; encoder parameters phi,
+% decoder parameters theta; decoder network g_theta; encoder outputs
+% mu_phi(x), sigma_phi(x) in R^d; noise eps; elementwise product \odot.
+% \log is the natural log (nats).  ELBO is spelled out, as in Vol. 4.
+% ============================================================
+\chapter{Autoencoders and Variational Autoencoders}\label{ch:02}
+
+\begin{bridge}
+Chapter~\ref{ch:01} left us with a beautiful model and an ugly integral: a
+latent variable model draws a short code $\vect{z}$ from a simple prior and
+decodes it into data, but its likelihood $p_{\bm\theta}(\vect{x})$ is an
+integral over every code that nobody can compute. You also know the
+evidence lower bound from EM (\seevol{4}{Chapter 7}) and the
+reparameterisation trick from \seevol{3}{Chapter 8}. This chapter puts
+those pieces together. We start from the plain autoencoder, a network that
+compresses data and rebuilds it, see exactly why it can't generate, and
+then derive the variational autoencoder, which can.
+\end{bridge}
+
+Here is a game. I show you a handwritten digit, and you may phone a friend
+and read out two numbers. Nothing else: no words, no pictures. From those
+two numbers your friend has to redraw the digit. You would have to agree on
+a code in advance. Perhaps the first number says roughly which digit it is
+and the second says how slanted it is, and you'd both practise until the
+redrawings came out right.
+
+Now flip the game around. Instead of reading out numbers that describe a
+real digit, you make two numbers up. If your code is a good one, whatever
+your friend draws should \emph{still} look like a digit: a new one, which
+nobody ever wrote. The first game is compression. The second is
+generation.
+
+An \emph{autoencoder} is a neural network that plays the first game with
+itself. One half, the encoder, writes the code; the other half, the
+decoder, redraws; and both learn together by comparing the drawing with the
+original. It turns out to be a superb compressor and a disappointing
+player of the second game. Working out exactly why leads to one of the most
+influential ideas in generative modelling, the \emph{variational
+autoencoder} of 2013, which takes the latent variable model of
+Chapter~\ref{ch:01} and trains it anyway, integral and all. If you have used an image
+generator, you have probably used a VAE without knowing it: many diffusion
+models (Chapter~\ref{ch:07}) do their work inside the compact code space of
+a VAE-style autoencoder and only decode to pixels at the very end.
+
+% ------------------------------------------------------------
+\section{Autoencoders: learning to compress}\label{sec:ch02-ae}
+
+Start with what autoencoders are for. Real data are wasteful. A $20\times 20$
+image of a digit is $400$ numbers, but, as the manifold hypothesis of
+Chapter~\ref{ch:01} says, the images that actually occur occupy a thin
+sliver of $\R^{400}$, and a handful of numbers (which digit, how thick, how
+slanted, how large) would pin most of them down. We'd like a machine that
+discovers such a short description by itself, from examples, with no labels.
+
+Figure~\ref{fig:ch02-ae} shows the design. An \emph{encoder} network
+squeezes the input through a narrow layer, the \emph{code} or \emph{latent
+vector}, and a \emph{decoder} network expands the code back to full size.
+The whole thing is trained to output its own input.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small]
+  \node (xin) at (0, 0) {\includegraphics[width=1.45cm]{ch02_thumb_in.pdf}};
+  \node[below=0pt of xin, font=\footnotesize, text=black!70] {$\vect{x} \in \R^{D}$};
+  \filldraw[fill=accent!10, draw=accent, thick, rounded corners=2pt]
+     (1.05, 1.0) -- (3.1, 0.32) -- (3.1, -0.32) -- (1.05, -1.0) -- cycle;
+  \node[text=accent!60!black, align=center] at (1.95, 0) {encoder\\$\vect{f}_{\bm\phi}$};
+  \node[draw=accent, thick, fill=white, minimum width=6mm, minimum height=7mm, inner sep=1pt] (z) at (3.55, 0) {$\vect{z}$};
+  \node[below=1.2mm of z, font=\footnotesize, text=black!70, align=center] {code $\vect{z} \in \R^{d}$\\bottleneck: $d \ll D$};
+  \filldraw[fill=accent!10, draw=accent, thick, rounded corners=2pt]
+     (4.0, 0.32) -- (6.05, 1.0) -- (6.05, -1.0) -- (4.0, -0.32) -- cycle;
+  \node[text=accent!60!black, align=center] at (5.15, 0) {decoder\\$\vect{g}_{\bm\theta}$};
+  \node (xout) at (7.1, 0) {\includegraphics[width=1.45cm]{ch02_thumb_ae.pdf}};
+  \node[below=0pt of xout, font=\footnotesize, text=black!70] {$\hat{\vect{x}} \in \R^{D}$};
+  \draw[lmarrow] (xin.east) -- (1.05, 0);
+  \draw[lmarrow] (6.05, 0) -- (xout.west);
+  \draw[{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick, black!50, dashed]
+     (xin.north) to[bend left=22] node[above, font=\footnotesize, text=black!75]
+     {reconstruction loss: how different are $\vect{x}$ and $\hat{\vect{x}}$?} (xout.north);
+\end{tikzpicture}
+\caption{An autoencoder. The encoder maps an image $\vect{x}$ with $D$
+pixels to a code $\vect{z}$ of only $d$ numbers; the decoder maps the code
+back to an image $\hat{\vect{x}}$. Training makes $\hat{\vect{x}}$ as close
+to $\vect{x}$ as possible. The thumbnails are a real input and its
+reconstruction by the 16-number autoencoder used later in the chapter
+(synthetic digits, $D = 400$). Notice that the narrow middle is the whole
+point: the network must decide what is worth keeping.}
+\label{fig:ch02-ae}
+\end{figure}
+
+\begin{definition}{Autoencoder}{ch02-ae}
+An \emph{autoencoder} consists of an \emph{encoder}
+$\vect{f}_{\bm\phi}: \R^D \to \R^d$ and a \emph{decoder}
+$\vect{g}_{\bm\theta}: \R^d \to \R^D$, both neural networks, with
+parameters $\bm\phi$ and $\bm\theta$. The \emph{code} of an input
+$\vect{x}$ is $\vect{z} = \vect{f}_{\bm\phi}(\vect{x})$ and its
+\emph{reconstruction} is $\hat{\vect{x}} =
+\vect{g}_{\bm\theta}(\vect{f}_{\bm\phi}(\vect{x}))$. Given data
+$\vect{x}_1, \dots, \vect{x}_N$, both networks are trained together to
+minimise the average reconstruction error
+\begin{equation}\label{eq:ch02-ae-loss}
+  \mathcal{L}(\bm\phi, \bm\theta) = \frac{1}{N}\sum_{n=1}^{N}
+  \norm{\vect{x}_n - \vect{g}_{\bm\theta}\big(\vect{f}_{\bm\phi}(\vect{x}_n)\big)}^2 ,
+\end{equation}
+or another measure of mismatch, such as the per-pixel cross-entropy when
+pixel values lie in $[0, 1]$. When $d < D$ the autoencoder is called
+\emph{undercomplete} and the code layer is a \emph{bottleneck}.
+\end{definition}
+
+No labels appear anywhere: the data supervise themselves. Training is
+ordinary minibatch gradient descent, backpropagating through both networks
+(\seevol{5}{Chapter 3}).
+
+\begin{whybox}{Why doesn't the network just learn to copy its input?}
+It would if it could. With $d \ge D$, take $\vect{f}$ and $\vect{g}$ to be
+the identity: the loss is zero and nothing has been learned. The bottleneck
+forbids that solution. With fewer code numbers than pixels, the network has
+to throw information away, and the loss rewards throwing away what matters
+least for rebuilding the image: the pixel-level noise, rather than which
+digit it is.
+
+There is a subtlety worth knowing. In exact arithmetic a \emph{single} real
+number can store anything, by interleaving the digits of all the pixels
+into its decimal expansion. Smooth networks trained by gradient descent in
+finite-precision arithmetic don't find such absurd codes, so in practice
+the bottleneck works. When people do want a wide code ($d \ge D$), they
+block the copying solution another way: a \emph{denoising} autoencoder
+corrupts the input with noise and asks for the clean original, which the
+identity map cannot produce, and a \emph{sparse} autoencoder penalises
+codes with many non-zero entries.
+\end{whybox}
+
+\subsection{A linear autoencoder rediscovers PCA}
+
+What does the network keep? The cleanest answer comes from the simplest
+case, where both networks are linear. Assume the data are centred (mean
+zero). Take a matrix $\mat{U} \in \R^{D\times d}$ whose columns are
+orthonormal ($\mat{U}\T\mat{U} = \mat{I}_d$), encode with $\vect{z} =
+\mat{U}\T\vect{x}$ and decode with $\hat{\vect{x}} = \mat{U}\vect{z} =
+\mat{U}\mat{U}\T\vect{x}$. That is an orthogonal projection onto the
+$d$-dimensional subspace spanned by the columns of $\mat{U}$
+(\seevol{1}{Chapter 2}).
+
+The strategy is to split each point into the part we keep and the part we
+lose, and use Pythagoras. Write $\vect{x} = \mat{U}\mat{U}\T\vect{x} +
+(\vect{x} - \mat{U}\mat{U}\T\vect{x})$. The two pieces are orthogonal (the
+second is the projection residual), so
+\begin{gather*}
+  \norm{\vect{x}}^2 = \norm{\mat{U}\mat{U}\T\vect{x}}^2 + \norm{\vect{x} - \hat{\vect{x}}}^2,
+  \quad\text{where}\\
+  \norm{\mat{U}\mat{U}\T\vect{x}}^2 = \vect{x}\T\mat{U}\underbrace{\mat{U}\T\mat{U}}_{\mat{I}}\mat{U}\T\vect{x}
+  = \norm{\mat{U}\T\vect{x}}^2 .
+\end{gather*}
+Rearranging and averaging over the data, with $\mat{S} = \frac1N\sum_n
+\vect{x}_n\vect{x}_n\T$ the covariance matrix,
+\begin{align}
+  \frac1N\sum_{n}\norm{\vect{x}_n - \hat{\vect{x}}_n}^2
+  &= \frac1N\sum_n \norm{\vect{x}_n}^2 - \frac1N\sum_n \vect{x}_n\T\mat{U}\mat{U}\T\vect{x}_n \notag\\
+  &= \tr\mat{S} - \tr\big(\mat{U}\T\mat{S}\mat{U}\big), \label{eq:ch02-pca}
+\end{align}
+using $\vect{x}\T\vect{x} = \tr(\vect{x}\vect{x}\T)$ and the cyclic property
+of the trace. The first term doesn't depend on $\mat{U}$, so minimising
+reconstruction error is the same as maximising $\tr(\mat{U}\T\mat{S}\mat{U})$,
+the variance captured by the subspace. That is exactly the problem PCA
+solves (\seevol{1}{Chapter 7}): the best $\mat{U}$ holds the top $d$
+eigenvectors of $\mat{S}$, and the leftover error is the sum of the
+discarded eigenvalues.\sidenote{Without tied, orthonormal weights the
+best linear encoder and decoder still span the principal subspace, though
+the code may be the PCA coordinates mixed by any invertible linear map
+(Baldi and Hornik, 1989).}
+
+\begin{example}{A linear autoencoder on four points}{ch02-pca}
+Take the centred points $(3, 1)$, $(1, 3)$, $(-3, -1)$, $(-1, -3)$ and a
+one-number code ($d = 1$). Summing $\vect{x}\vect{x}\T$ over the points and
+dividing by $4$ gives
+\[
+  \mat{S} = \tfrac14\left[\begin{pmatrix} 9 & 3\\ 3 & 1\end{pmatrix}
+  + \begin{pmatrix} 1 & 3\\ 3 & 9\end{pmatrix}
+  + \begin{pmatrix} 9 & 3\\ 3 & 1\end{pmatrix}
+  + \begin{pmatrix} 1 & 3\\ 3 & 9\end{pmatrix}\right]
+  = \begin{pmatrix} 5 & 3 \\ 3 & 5 \end{pmatrix},
+\]
+with eigenvalues $8$ (eigenvector $\vect{u} = (1, 1)\T/\sqrt2$) and $2$
+(eigenvector $(1, -1)\T/\sqrt2$). So $\tr\mat{S} = 10$, and
+\eqref{eq:ch02-pca} predicts a best error of $10 - 8 = 2$ per point.
+
+Check it directly. The code of $(3, 1)$ is $z = \vect{u}\T\vect{x} =
+4/\sqrt2 = 2\sqrt2$, and its reconstruction is $\vect{u}z = (2, 2)$, at
+squared distance $1^2 + 1^2 = 2$ from the original. The point $(1, 3)$ gets
+the \emph{same} code and the same reconstruction, also at squared distance
+$2$; by symmetry so do the other two. Average error: $2$.
+
+A worse code direction, $\vect{u} = (1, 0)\T$, just keeps the first
+coordinate: the reconstructions are $(3, 0)$, $(1, 0)$, $(-3, 0)$, $(-1,
+0)$, with squared errors $1, 9, 1, 9$ and average $5 = 10 - \vect{u}\T\mat{S}\vect{u}$,
+again as~\eqref{eq:ch02-pca} predicts. Notice what the best code
+sacrificed: $(3, 1)$ and $(1, 3)$ became indistinguishable, because the
+direction in which they differ was the low-variance one.
+\end{example}
+
+Replace the linear maps by networks with nonlinear activations and the
+reconstructions are no longer confined to a flat subspace. They lie on
+whatever curved surface the decoder traces out as its input $\vect{z}$
+ranges over $\R^d$: a learned version of the data manifold of
+Chapter~\ref{ch:01}. Figure~\ref{fig:ch02-pca} shows both cases in the
+plane. A linear autoencoder with a one-number code finds the PCA line; a
+small nonlinear one, trained on points scattered around an arc, bends its
+one-dimensional curve of reconstructions along the arc and cuts the mean
+squared error from $0.46$ (the best any line can do) to $0.007$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_pca.pdf}
+\caption{Linear versus nonlinear autoencoders with a one-number code, in
+the plane. Grey segments join each point (blue) to its reconstruction.
+(a) A linear autoencoder trained by gradient descent ends up projecting
+onto the first principal direction, the PCA line. (b) A nonlinear
+autoencoder (two tanh layers of 32 units) trained on points around an arc
+reconstructs onto a learned curve. Notice that the dashed PCA line would
+have to cut straight across the arc, leaving long error segments.}
+\label{fig:ch02-pca}
+\end{figure}
+
+Autoencoders earn their keep in many places. An autoencoder trained on
+normal heartbeats, transactions or machine vibrations reconstructs them
+well and reconstructs anything unusual badly, so large reconstruction
+error is a practical \emph{anomaly detector}. Denoising autoencoders clean
+up images and audio. And a good encoder is a compressor: its codes are
+compact features for other models to use. None of this needs sampling.
+The trouble starts when we ask for something new.
+
+\begin{history}{Squeezing through a bottleneck (1980s--2008)}
+Autoencoders are almost as old as backpropagation. In the 1980s, a
+standard demonstration of the new learning rules was the ``encoder
+problem'': pass a handful of one-hot patterns through a hidden layer with
+fewer units and reconstruct them, forcing the network to invent a compact
+binary-like code. In 1989 Pierre Baldi and Kurt Hornik analysed the linear
+case and showed that its optimum spans the principal subspace, so a linear
+autoencoder is a roundabout way of doing PCA.
+
+Deep autoencoders were hard to train with the tools of the time. The
+breakthrough came in a 2006 \emph{Science} paper by Geoffrey Hinton and
+Ruslan Salakhutdinov, ``Reducing the dimensionality of data with neural
+networks'': they initialised a deep autoencoder layer by layer with
+restricted Boltzmann machines, fine-tuned it with backpropagation, and got
+short codes that preserved far more structure than PCA's. In 2008 Pascal
+Vincent and colleagues introduced the denoising autoencoder, which learns
+robust features by cleaning up corrupted inputs. Both lines of work were
+about \emph{representations}. Turning the autoencoder into a generator
+needed a probabilistic idea, which arrived in 2013 (Section~\ref{sec:ch02-vae}).
+\end{history}
+
+
+
+% ------------------------------------------------------------
+\section{Latent spaces, and why an autoencoder can't imagine}\label{sec:ch02-latent}
+
+To see the problem we need a real (if small) experiment. Throughout this
+chapter we use a synthetic stand-in for a handwritten-digit dataset:
+$4{,}000$ images of size $20\times 20$ ($D = 400$) of the digits $0$, $1$,
+$2$, $3$, $4$ and $7$, rendered from a dozen fonts and then randomly rotated,
+sheared, scaled, shifted and thickened. We hold out $500$ images and train
+on the rest. All the networks have one hidden layer of $200$ tanh units in
+the encoder and another in the decoder, and the pixel outputs pass through
+a sigmoid so that they lie in $[0, 1]$.\sidenote{Everything in this
+chapter's figures is trained from scratch in NumPy, in seconds, by the
+scripts in \texttt{figures/src/}. Real handwriting is messier, but the
+phenomena are the same.}
+
+Start with a code of just $d = 2$ numbers, so we can look at it.
+Figure~\ref{fig:ch02-ae-latent}(a) plots the codes of the $500$ held-out
+images, coloured by which digit each image shows (the network never saw the
+labels). The autoencoder has organised the digits sensibly: each digit
+gets its own region, and similar-looking digits such as $2$, $3$ and $7$
+are neighbours. That is the good news. Now look at the shape of the cloud.
+The codes sprawl over a region tens of units across, with no particular
+centre and no particular scale. Some digits are crammed into a corner while
+others are spread thinly over a large area, and big stretches of the plane
+hold no codes at all.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_ae_latent.pdf}
+\caption{The latent space of an autoencoder with a two-number code,
+trained on synthetic digits. (a) Codes of 500 held-out images, coloured by
+digit (labels used only for colouring). (b) The decoder's output at each
+$+$ of the regular grid in (a). Notice the empty top-left corner of (a): its
+codes decode to smudges that are no digit at all, and nothing about the
+training loss told the decoder what to put there.}
+\label{fig:ch02-ae-latent}
+\end{widefigure}
+
+Panel (b) asks the generative question. Lay a regular grid of codes over
+the cloud, the grey $+$ marks in (a), and decode each one. Where the grid
+point sits among training codes, out comes a reasonable digit. Where it
+falls in an empty region, as in the top-left corner, the decoder produces
+smudges. It has never been asked what those codes should mean, so it says
+whatever its weights happen to imply.
+
+With two code numbers we can at least see the holes and avoid them. Real
+autoencoders use more, and then we can't. Figure~\ref{fig:ch02-ae-samples}
+uses the same architecture with a $16$-number code. Its reconstructions are
+excellent (an average cross-entropy of about $33$ nats per image on the
+training set, as we'll compare later), but generating is hopeless. Feeding
+the decoder random codes from $\mathcal{N}(\vect{0}, \mat{I})$ produces
+noise, for the simple reason that the training codes don't live there: in
+every coordinate they are offset by up to six units and spread with
+standard deviations around $3$. Drawing codes from a Gaussian fitted to the
+training codes does better, but many of the results are broken strokes and
+digit-like shapes that are not quite any digit.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_ae_samples.pdf}
+\caption{Trying to generate with a plain autoencoder (16-number code,
+synthetic digits). Top: training images. Middle: the decoder applied to
+codes drawn from a standard Gaussian, a region the training codes never
+visited. Bottom: codes drawn from a Gaussian with the mean and covariance
+of the training codes. Notice that even the better bottom row is full of
+broken strokes and shapes that are nearly, but not quite, digits.}
+\label{fig:ch02-ae-samples}
+\end{figure}
+
+\begin{whybox}{Why not just fit a Gaussian to the codes and sample from that?}
+It's a reasonable first idea, and the bottom row of
+Figure~\ref{fig:ch02-ae-samples} shows how far it gets. Two things go
+wrong. First, the codes don't form a Gaussian cloud. Panel (a) of
+Figure~\ref{fig:ch02-ae-latent} is lumpy, with dense clumps and empty
+gulfs, and a Gaussian fitted to it puts plenty of probability in the gulfs.
+In $16$ dimensions there is far more room for gulfs, and we can't see them.
+
+Second, and more fundamentally, nothing in the
+loss~\eqref{eq:ch02-ae-loss} constrains the decoder \emph{between}
+training codes. The loss looks only at the $N$ codes the encoder actually
+produces. The decoder could map every other point of $\R^d$ to garbage and
+the loss would not change by a single nat. Fitting a distribution to the
+codes after training can't repair a decoder that was never trained on the
+codes we now feed it.
+\end{whybox}
+
+So the diagnosis has two parts, and each suggests a cure. The codes should
+fill a known, simple region, so that we know where to sample: say, the
+standard Gaussian $\mathcal{N}(\vect{0}, \mat{I})$. And every point of that
+region should decode to something plausible, which means the decoder must
+be trained on the whole region, not just on $N$ isolated points.
+
+\begin{intuition}
+Replace each training code, a single point, by a small fuzzy cloud. During
+training, encode an image to its cloud, pick a random code \emph{somewhere
+in the cloud}, and ask the decoder to rebuild the image from that. The
+decoder now has to handle whole neighbourhoods, not points, so nearby codes
+must decode to similar images. Next, penalise clouds that wander far from
+the origin or shrink to points, so that the clouds of all the training
+images jostle together and tile the region around the origin. If the
+clouds cover that region with no gaps, then a random code from
+$\mathcal{N}(\vect{0}, \mat{I})$ lands inside somebody's cloud, and decodes
+to something like a real image.
+\end{intuition}
+
+That picture is, almost word for word, the variational autoencoder. What's
+remarkable is that we don't have to invent it as a heuristic. It falls out
+of doing maximum likelihood, approximately, for the latent variable model
+of Chapter~\ref{ch:01}.
+
+% ------------------------------------------------------------
+\section{The variational autoencoder}\label{sec:ch02-vae}
+
+Recall the model. A latent vector is drawn from the prior $p(\vect{z}) =
+\mathcal{N}(\vect{0}, \mat{I}_d)$, and the data point from a decoder
+distribution $p_{\bm\theta}(\vect{x} \given \vect{z})$ whose parameters are
+computed by a network $\vect{g}_{\bm\theta}(\vect{z})$. For images with
+pixel values in $[0, 1]$ we'll use either a Gaussian centred on the network
+output, $p_{\bm\theta}(\vect{x} \given \vect{z}) = \mathcal{N}(\vect{x}
+\given \vect{g}_{\bm\theta}(\vect{z}), \sigma^2\mat{I})$, or independent
+Bernoulli pixels whose probabilities are the entries of
+$\vect{g}_{\bm\theta}(\vect{z})$. We would like to maximise the
+log-likelihood $\sum_n \log p_{\bm\theta}(\vect{x}_n)$, but each term is
+the intractable integral $\log\int p_{\bm\theta}(\vect{x} \given
+\vect{z})\,p(\vect{z})\,d\vect{z}$.
+
+The whybox at the end of Chapter~\ref{ch:01}'s latent-variable section
+named the culprit: drawing $\vect{z}$ blindly from the prior almost never
+hits the tiny region of codes that could have produced a given
+$\vect{x}$. Only the posterior $p_{\bm\theta}(\vect{z} \given \vect{x})$
+knows where that region is, and the posterior is just as intractable. The
+VAE's move is to \emph{learn a guess} at the posterior, with a second
+network.
+
+\begin{definition}{Variational autoencoder}{ch02-vae}
+A \emph{variational autoencoder} (VAE) has three ingredients:
+\begin{enumerate}[label=\arabic*.]
+  \item a \emph{prior} $p(\vect{z}) = \mathcal{N}(\vect{0}, \mat{I}_d)$ over
+        codes $\vect{z} \in \R^d$;
+  \item a \emph{decoder} (or generative model) $p_{\bm\theta}(\vect{x}
+        \given \vect{z})$, computed by a network
+        $\vect{g}_{\bm\theta}: \R^d \to \R^D$;
+  \item an \emph{encoder} (or inference model, or approximate posterior)
+        \begin{equation}\label{eq:ch02-encoder}
+          q_{\bm\phi}(\vect{z} \given \vect{x}) =
+          \mathcal{N}\big(\vect{z} \given \bm\mu_{\bm\phi}(\vect{x}),\,
+          \diag(\bm\sigma^2_{\bm\phi}(\vect{x}))\big),
+        \end{equation}
+        a Gaussian with independent coordinates whose mean
+        $\bm\mu_{\bm\phi}(\vect{x}) \in \R^d$ and standard deviations
+        $\bm\sigma_{\bm\phi}(\vect{x}) \in \R^d$ (all positive) are the
+        outputs of a network with parameters $\bm\phi$.
+\end{enumerate}
+Both networks are trained together to maximise the evidence lower bound of
+Theorem~\ref{thm:ch02-elbo}, averaged over the training data.
+\end{definition}
+
+Compared with the autoencoder, the encoder no longer outputs one code. It
+outputs a \emph{distribution} over codes, the fuzzy cloud of the intuition
+box, with centre $\bm\mu_{\bm\phi}(\vect{x})$ and widths
+$\bm\sigma_{\bm\phi}(\vect{x})$. One network serves every data point: rather
+than solving a separate inference problem for each $\vect{x}$, as the
+E-step of EM did, we pay once, during training, for a network that answers
+any $\vect{x}$ in a single forward pass. This is called \emph{amortised}
+inference.\sidenote{Amortising a cost means spreading it out, like paying
+off a loan. Here the cost of inference is paid up front, in training.}
+
+Two choices in the definition may look arbitrary. Why fix the prior at
+$\mathcal{N}(\vect{0}, \mat{I})$ instead of learning its mean and
+covariance? Because nothing would be gained. Suppose the codes would be
+happier under a Gaussian prior with mean $\vect{b}$ and covariance
+$\mat{A}\mat{A}\T$, which is the distribution of $\mat{A}\vect{z} + \vect{b}$
+for a standard $\vect{z}$. The decoder's first layer computes
+$\mat{W}\vect{z} + \vect{c}$, and replacing $\vect{z}$ by
+$\mat{A}\vect{z} + \vect{b}$ gives $(\mat{W}\mat{A})\vect{z} +
+(\mat{W}\vect{b} + \vect{c})$, which is just a first layer with different
+weights. So a standard prior loses nothing. And why a Gaussian with
+\emph{independent} coordinates for the encoder? Because it can be sampled
+in one line (Section~\ref{sec:ch02-reparam}) and its KL to the prior has a
+closed form (Section~\ref{sec:ch02-klform}). The price is flexibility: a
+true posterior that is curved or has correlated coordinates can only be
+approximated, a cost we will meet again at the end of this section.
+
+\subsection{Deriving the evidence lower bound}
+
+We want a quantity that we \emph{can} compute and that tells us about
+$\log p_{\bm\theta}(\vect{x})$. The strategy: slip $q_{\bm\phi}$ into the
+integral by multiplying and dividing by it, recognise an expectation, and
+use the fact that the logarithm is concave. For a single data point
+$\vect{x}$, and writing $\E_q$ for an expectation over $\vect{z} \sim
+q_{\bm\phi}(\vect{z} \given \vect{x})$,
+\begin{align}
+  \log p_{\bm\theta}(\vect{x})
+  &= \log \int p_{\bm\theta}(\vect{x}, \vect{z})\, d\vect{z}
+  \label{eq:ch02-e1}\\
+  &= \log \int q_{\bm\phi}(\vect{z} \given \vect{x})\,
+     \frac{p_{\bm\theta}(\vect{x}, \vect{z})}{q_{\bm\phi}(\vect{z} \given \vect{x})}\, d\vect{z}
+  \notag\\
+  &= \log \E_{q}\!
+     \left[\frac{p_{\bm\theta}(\vect{x}, \vect{z})}{q_{\bm\phi}(\vect{z} \given \vect{x})}\right]
+  \label{eq:ch02-e2}\\
+  &\ge \E_{q}\!
+     \left[\log\frac{p_{\bm\theta}(\vect{x}, \vect{z})}{q_{\bm\phi}(\vect{z} \given \vect{x})}\right]
+  \;=:\; \mathrm{ELBO}(\bm\theta, \bm\phi; \vect{x}) .
+  \label{eq:ch02-e3}
+\end{align}
+Line~\eqref{eq:ch02-e1} is the sum rule, with $p_{\bm\theta}(\vect{x},
+\vect{z}) = p_{\bm\theta}(\vect{x} \given \vect{z})\,p(\vect{z})$.
+The next two lines multiply and divide by $q_{\bm\phi}$, which is
+allowed because a Gaussian is positive everywhere, and then read ``integral
+of $q$ times something'' as ``expectation under $q$ of that something''.
+Line~\eqref{eq:ch02-e3} is \emph{Jensen's inequality} for the concave
+function $\log$: for any positive random variable $Y$, $\log\E[Y] \ge
+\E[\log Y]$, because a concave curve lies above its chords
+(\seevol{4}{Chapter 7} used the same step for EM).
+
+Line~\eqref{eq:ch02-e2} deserves a second look. The expectation inside the
+log is an importance-sampling estimate of $p_{\bm\theta}(\vect{x})$ with
+proposal $q_{\bm\phi}$ (\seevol{3}{Chapter 8}): sample codes from the
+encoder's guess instead of the prior, and reweight. If the guess
+concentrates on the right codes, a handful of samples estimate the integral
+well, which is exactly the cure Chapter~\ref{ch:01} asked for.
+
+How loose is the bound? Use the product rule the other way round,
+$p_{\bm\theta}(\vect{x}, \vect{z}) = p_{\bm\theta}(\vect{z} \given
+\vect{x})\,p_{\bm\theta}(\vect{x})$, inside the ELBO:
+\begin{align*}
+  \mathrm{ELBO}
+  &= \E_{q}\!\left[\log p_{\bm\theta}(\vect{x})
+     + \log\frac{p_{\bm\theta}(\vect{z} \given \vect{x})}{q_{\bm\phi}(\vect{z} \given \vect{x})}\right]\\
+  &= \log p_{\bm\theta}(\vect{x})
+     - \KL\big(q_{\bm\phi}(\vect{z} \given \vect{x}) \,\Vert\, p_{\bm\theta}(\vect{z} \given \vect{x})\big),
+\end{align*}
+since $\log p_{\bm\theta}(\vect{x})$ doesn't depend on $\vect{z}$ and comes
+out of the expectation, and the remaining term is minus a KL divergence by
+definition (\seevol{3}{Chapter 7}). This is the continuous twin of the
+decomposition in \seevol{4}{Chapter 7}, with an integral where EM had a
+sum. One more rearrangement, splitting the joint as
+$p_{\bm\theta}(\vect{x} \given \vect{z})\,p(\vect{z})$ instead, gives the
+form we will actually train:
+\begin{align*}
+  \mathrm{ELBO}
+  &= \E_{q}\big[\log p_{\bm\theta}(\vect{x} \given \vect{z})\big]
+  + \E_{q}\!\left[\log\frac{p(\vect{z})}{q_{\bm\phi}(\vect{z} \given \vect{x})}\right]\\
+  &= \E_{q}\big[\log p_{\bm\theta}(\vect{x} \given \vect{z})\big]
+  - \KL\big(q_{\bm\phi}(\vect{z} \given \vect{x}) \,\Vert\, p(\vect{z})\big).
+\end{align*}
+
+\begin{theorem}{The evidence lower bound}{ch02-elbo}
+For any data point $\vect{x}$, any decoder $p_{\bm\theta}(\vect{x} \given
+\vect{z})$ with prior $p(\vect{z})$, and any encoder distribution
+$q_{\bm\phi}(\vect{z} \given \vect{x})$ that is positive wherever the
+posterior is,
+\begin{equation}\label{eq:ch02-elbo}
+\begin{aligned}
+  \log p_{\bm\theta}(\vect{x})
+  &= \mathrm{ELBO}(\bm\theta, \bm\phi; \vect{x})
+  + \KL\big(q_{\bm\phi}(\vect{z} \given \vect{x}) \,\Vert\, p_{\bm\theta}(\vect{z} \given \vect{x})\big)\\
+  &\ge \mathrm{ELBO}(\bm\theta, \bm\phi; \vect{x}),
+\end{aligned}
+\end{equation}
+where
+\begin{equation}\label{eq:ch02-elbo-terms}
+  \mathrm{ELBO}
+  = \underbrace{\E_{q_{\bm\phi}(\vect{z} \given \vect{x})}\big[\log p_{\bm\theta}(\vect{x} \given \vect{z})\big]}_{\text{reconstruction}}
+  - \underbrace{\KL\big(q_{\bm\phi}(\vect{z} \given \vect{x}) \,\Vert\, p(\vect{z})\big)}_{\text{regulariser}} .
+\end{equation}
+Equality holds exactly when $q_{\bm\phi}(\vect{z} \given \vect{x})$ is the
+true posterior $p_{\bm\theta}(\vect{z} \given \vect{x})$.
+\end{theorem}
+
+The VAE is trained by maximising $\frac1N\sum_n \mathrm{ELBO}(\bm\theta,
+\bm\phi; \vect{x}_n)$ over both $\bm\theta$ and $\bm\phi$; equivalently, by
+minimising the loss $-\frac1N\sum_n\mathrm{ELBO}$. Read the two terms of
+\eqref{eq:ch02-elbo-terms} with the intuition box in mind. The
+\emph{reconstruction} term samples a code from the image's cloud, decodes it
+and scores how well the decoder explains the original image: it is the
+autoencoder's loss, made noisy. The \emph{regulariser} measures how far
+each cloud is from the prior. It pulls every centre $\bm\mu$ towards the
+origin and every width $\bm\sigma$ towards $1$, which is exactly the
+``jostle together and cover the region'' force we wanted. The two terms
+fight. Reconstruction wants small, well-separated clouds that pin down each
+image precisely; the regulariser wants every cloud to look like the prior,
+which would make all images indistinguishable. Training finds a compromise.
+
+\subsection{The regulariser in closed form}\label{sec:ch02-klform}
+
+Because both the encoder and the prior are Gaussian, the KL term needs no
+sampling. Take one coordinate first: $q = \mathcal{N}(\mu, \sigma^2)$ and
+$p = \mathcal{N}(0, 1)$. The log-densities are $\log q(z) = -\tfrac12\log(2\pi\sigma^2) -
+(z - \mu)^2/(2\sigma^2)$ and $\log p(z) = -\tfrac12\log 2\pi - z^2/2$, so
+\begin{align*}
+  \KL(q \,\Vert\, p) &= \E_q\big[\log q(z) - \log p(z)\big]\\
+  &= -\tfrac12\log\sigma^2 - \frac{\E_q[(z - \mu)^2]}{2\sigma^2} + \frac{\E_q[z^2]}{2} .
+\end{align*}
+The $\log 2\pi$ terms cancelled. Under $q$, $\E[(z - \mu)^2] = \sigma^2$
+(the variance) and $\E[z^2] = \mu^2 + \sigma^2$ (variance plus squared
+mean). Substituting, $\KL = -\tfrac12\log\sigma^2 - \tfrac12 +
+\tfrac12(\mu^2 + \sigma^2)$. With $d$ independent coordinates, the log of
+each density is a sum over coordinates, so the KL is too:
+\begin{equation}\label{eq:ch02-kl}
+  \KL\big(\mathcal{N}(\bm\mu, \diag\bm\sigma^2) \,\Vert\, \mathcal{N}(\vect{0}, \mat{I})\big)
+  = \frac12\sum_{j=1}^{d}\Big(\mu_j^2 + \sigma_j^2 - 1 - \log\sigma_j^2\Big) .
+\end{equation}
+\marginfig{ch02_klcurve.pdf}{The KL penalty of one code coordinate,
+$\tfrac12(\mu^2 + \sigma^2 - 1 - \log\sigma^2)$, against $\sigma$, for
+centres $\mu = 0, 1, 2$. It is zero only at $\mu = 0$, $\sigma = 1$, and
+blows up as $\sigma \to 0$.}%
+Each coordinate's penalty is a sum of two separate costs, plotted in the
+margin: $\tfrac12\mu_j^2$ for a centre away from the origin, and
+$\tfrac12(\sigma_j^2 - 1 - \log\sigma_j^2)$, which is zero at $\sigma_j =
+1$, positive otherwise, and grows without bound as $\sigma_j \to 0$. A
+cloud that collapses to a point, the plain autoencoder's choice, costs
+infinitely much. That single fact is what stops a VAE from degenerating
+into an autoencoder.
+
+\begin{example}{Pricing a code}{ch02-kl}
+An encoder maps an image to $\bm\mu = (0.5, -1)$ and $\bm\sigma = (0.8,
+0.3)$. By~\eqref{eq:ch02-kl}, the first coordinate costs
+$\tfrac12(0.25 + 0.64 - 1 - \log 0.64) = \tfrac12(-0.11 + 0.446) = 0.168$
+nats, and the second $\tfrac12(1 + 0.09 - 1 - \log 0.09) = \tfrac12(0.09 +
+2.408) = 1.249$ nats, for a total of $1.417$ nats. Most of the price comes
+from the narrow width $0.3$ in the second coordinate: being precise about a
+code is expensive. Roughly, the KL counts how many nats of information the
+code carries about this particular image, and Section~\ref{sec:ch02-variants}
+makes that reading precise.
+\end{example}
+
+The KL term is now fully explicit. The reconstruction term still depends
+on a choice we haven't pinned down: what distribution the decoder puts
+around its output.
+
+\begin{whybox}{Where does the squared error come from, and what happened to $\sigma$?}
+With a Gaussian decoder, $p_{\bm\theta}(\vect{x} \given \vect{z}) =
+\mathcal{N}(\vect{x} \given \vect{g}_{\bm\theta}(\vect{z}), \sigma^2
+\mat{I}_D)$, the log-density of an isotropic Gaussian in $D$ dimensions is
+\[
+  \log p_{\bm\theta}(\vect{x} \given \vect{z})
+  = -\frac{1}{2\sigma^2}\norm{\vect{x} - \vect{g}_{\bm\theta}(\vect{z})}^2
+    - \frac{D}{2}\log(2\pi\sigma^2) .
+\]
+If $\sigma$ is a fixed number, the second term is a constant and drops out
+of the gradients, and the reconstruction term is the autoencoder's squared
+error, divided by $2\sigma^2$. So $\sigma$ has not disappeared; it has
+become an exchange rate. Multiply $-\mathrm{ELBO}$ by the positive constant
+$2\sigma^2$ and drop the constant term: minimising $-\mathrm{ELBO}$ is the
+same as minimising $\E_q\norm{\vect{x} - \vect{g}_{\bm\theta}(\vect{z})}^2 +
+2\sigma^2\KL$, so a large
+$\sigma$ tells the model that reconstruction errors are cheap and buys a
+simpler code, while a small $\sigma$ demands accurate reconstructions at a
+higher KL price. Section~\ref{sec:ch02-variants} turns this exchange rate
+into an explicit dial. For pixel values in $[0, 1]$ a common alternative is
+a Bernoulli decoder, whose log-likelihood is minus the per-pixel binary
+cross-entropy of \seevol{4}{Chapter 4}; that is what this chapter's
+experiments use.\sidenote{Strictly, a Bernoulli likelihood is for binary
+pixels; for grey values in $[0, 1]$ the cross-entropy is still a sensible
+loss, minimised at $\hat{x} = x$, but it is no longer a normalised
+likelihood, so its value isn't an honest log-probability.}
+\end{whybox}
+
+\subsection{The bound with real numbers}
+
+The ELBO can feel abstract, so let's compute one exactly, for the
+linear-Gaussian model of Example~\ref{ex:ch01-ppca}, where we know the
+right answers already.
+
+\begin{example}{The ELBO of a one-dimensional latent}{ch02-elbo}
+The model is $z \sim \mathcal{N}(0, 1)$ and $\vect{x} \given z \sim
+\mathcal{N}(\vect{w}z, \sigma^2\mat{I}_2)$ with $\vect{w} = (2, 1)\T$ and
+$\sigma^2 = 0.25$, and we observe $\vect{a} = (2, 1)\T$. From
+Example~\ref{ex:ch01-ppca}, $\log p(\vect{a}) = -2.450$ and the exact
+posterior is $p(z \given \vect{a}) = \mathcal{N}(z \given 20/21,\, 1/21)$,
+mean $0.952$ and standard deviation $0.218$.
+
+Try a Gaussian guess $q(z) = \mathcal{N}(m, s^2)$. For the reconstruction
+term, write $z = m + s\varepsilon$ with $\varepsilon \sim \mathcal{N}(0, 1)$,
+so $\vect{a} - \vect{w}z = (\vect{a} - \vect{w}m) - \vect{w}s\varepsilon$,
+and expand the squared norm:
+\begin{align*}
+  \E_q\norm{\vect{a} - \vect{w}z}^2
+  &= \norm{\vect{a} - \vect{w}m}^2 - 2s\,\E[\varepsilon]\,\vect{w}\T(\vect{a} - \vect{w}m)\\
+  &\qquad + s^2\norm{\vect{w}}^2\E[\varepsilon^2]\\
+  &= \norm{\vect{a} - \vect{w}m}^2 + s^2\norm{\vect{w}}^2 ,
+\end{align*}
+because $\E[\varepsilon] = 0$ and $\E[\varepsilon^2] = 1$. Using the
+whybox's Gaussian log-density with $D = 2$, and~\eqref{eq:ch02-kl} with
+$d = 1$,
+\begin{align*}
+  \mathrm{ELBO}(m, s) = &-\frac{\norm{\vect{a} - \vect{w}m}^2 + 5s^2}{2 \times 0.25}
+  - \log(2\pi \times 0.25)\\
+  &- \tfrac12\big(m^2 + s^2 - 1 - \log s^2\big).
+\end{align*}
+\emph{A guess.} With $m = 1$, $s = 0.5$: $\vect{a} - \vect{w}m = \vect{0}$,
+so the reconstruction term is $-1.25/0.5 - 0.452 = -2.952$; the KL is
+$\tfrac12(1 + 0.25 - 1 - \log 0.25) = 0.818$; so $\mathrm{ELBO} = -3.770$.
+That is below $\log p(\vect{a}) = -2.450$, as the theorem promised, and
+the gap of $1.320$ nats is $\KL(q \,\Vert\, p(z \given \vect{a}))$, which
+you can confirm with the one-dimensional Gaussian KL formula
+(Exercise~\ref{exr:ch02-elbo-calc}).
+
+\emph{The prior as a guess.} With $m = 0$, $s = 1$ the KL term vanishes,
+but the reconstruction term is $-(5 + 5)/0.5 - 0.452 = -20.45$: codes from
+the prior mostly decode far from $\vect{a}$. The gap is $18.0$ nats.
+
+\emph{The posterior as a guess.} With $m = 20/21$, $s^2 = 1/21$, the
+reconstruction term is $-0.950$, the KL is $1.500$, and $\mathrm{ELBO} =
+-2.450$ exactly: the bound is tight.
+\end{example}
+
+Figure~\ref{fig:ch02-elbo} draws the whole landscape. Panel (a) shows the
+ELBO as a function of the guess's mean and width, a single smooth hill
+whose summit sits exactly at the true posterior. Panel (c) is the ledger
+of Theorem~\ref{thm:ch02-elbo}: for every guess, ELBO plus gap adds up to
+the same $\log p(\vect{a})$. Climbing the hill in $(m, s)$ can't change the
+total; it can only move nats from the gap into the bound.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_elbo.pdf}
+\caption{The ELBO for the linear-Gaussian model of
+Example~\ref{ex:ch02-elbo}, observation $\vect{a} = (2, 1)\T$. (a) ELBO
+contours over the mean $m$ and standard deviation $s$ of the guess $q$
+(darker is higher). The star is the exact posterior, the square the guess
+$\mathcal{N}(1, 0.5^2)$, and the blue path is the stochastic gradient
+ascent of the code listing in Section~\ref{sec:ch02-reparam}, starting from
+the prior. (b) The three candidate distributions over $z$. (c) For each,
+the ELBO (solid bar, rising from the bottom) plus the gap
+$\KL(q \,\Vert\, \text{posterior})$ (hatched) reaches the same dashed line,
+$\log p(\vect{a})$. Notice that only the posterior closes the gap.}
+\label{fig:ch02-elbo}
+\end{widefigure}
+
+\begin{whybox}{Why is maximising a lower bound good enough? We wanted the likelihood.}
+Look at the ledger~\eqref{eq:ch02-elbo}: $\log p_{\bm\theta} = \mathrm{ELBO}
++ \text{gap}$, with the gap never negative. Changing the encoder
+parameters $\bm\phi$ doesn't touch $\log p_{\bm\theta}(\vect{x})$ at all, so
+every bit of ELBO the encoder gains is a bit removed from the gap: training
+$\bm\phi$ makes $q_{\bm\phi}$ a better approximation of the true posterior,
+in the sense of $\KL(q \,\Vert\, \text{posterior})$. Changing the decoder
+parameters $\bm\theta$ raises the ELBO by raising the likelihood, by
+shrinking the gap, or both. Either way, a higher ELBO never comes with a
+lower floor under the likelihood.
+
+The honest caveat is the ``or both''. Because the decoder is trained on
+the bound and not on the likelihood, it is rewarded for being the kind of
+model whose posteriors look like the encoder's Gaussians, even at some
+cost in likelihood. A VAE is therefore not quite the maximum-likelihood
+model; it is the best model \emph{among those our encoder can describe
+well}. Richer encoders shrink this effect, and the bound is exact when the
+encoder family contains the true posterior, as in
+Example~\ref{ex:ch02-elbo}.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{The reparameterisation trick}\label{sec:ch02-reparam}
+
+We have an objective. To maximise it with gradient methods we need its
+gradient with respect to both parameter sets, and the two behave very
+differently.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+    box/.style={draw=accent, thick, fill=white, rounded corners=2pt, inner sep=3pt, minimum height=6mm},
+    rnd/.style={circle, draw=lmcoral, fill=lmcoral!12, line width=0.8pt, inner sep=1pt, minimum size=7mm},
+    loss/.style={font=\footnotesize, text=black!80, align=center}]
+  \node (xin) at (0, 0) {\includegraphics[width=1.2cm]{ch02_thumb_in.pdf}};
+  \node[below=0pt of xin, font=\footnotesize, text=black!70] {$\vect{x}$};
+  \filldraw[fill=accent!10, draw=accent, thick, rounded corners=2pt]
+     (0.85, 0.8) -- (2.35, 0.5) -- (2.35, -0.5) -- (0.85, -0.8) -- cycle;
+  \node[text=accent!60!black, align=center, font=\footnotesize] at (1.6, 0) {encoder\\$\bm\phi$};
+  \node[box] (mu) at (3.0, 0.42) {$\bm\mu$};
+  \node[box] (sg) at (3.0, -0.42) {$\bm\sigma$};
+  \node[box] (z) at (4.75, 0) {$\bm\mu + \bm\sigma \odot \bm\varepsilon$};
+  \node[above=0pt of z, font=\footnotesize, text=black!70] {code $\vect{z}$};
+  \node[rnd] (eps) at (4.75, -1.25) {$\bm\varepsilon$};
+  \node[right=1pt of eps, font=\footnotesize, text=lmcoral!80!black] {$\sim \mathcal{N}(\vect{0}, \mat{I})$};
+  \filldraw[fill=accent!10, draw=accent, thick, rounded corners=2pt]
+     (6.05, 0.5) -- (7.55, 0.8) -- (7.55, -0.8) -- (6.05, -0.5) -- cycle;
+  \node[text=accent!60!black, align=center, font=\footnotesize] at (6.8, 0) {decoder\\$\bm\theta$};
+  \node (xout) at (8.4, 0) {\includegraphics[width=1.2cm]{ch02_thumb_vae.pdf}};
+  \node[below=0pt of xout, font=\footnotesize, text=black!70] {$\vect{g}_{\bm\theta}(\vect{z})$};
+  \draw[lmarrow] (xin.east) -- (0.85, 0);
+  \draw[lmarrow] (2.35, 0.42) -- (mu.west);
+  \draw[lmarrow] (2.35, -0.42) -- (sg.west);
+  \draw[lmarrow] (mu.east) -- ($(z.west)+(0, 0.12)$);
+  \draw[lmarrow] (sg.east) -- ($(z.west)+(0, -0.12)$);
+  \draw[-{Stealth[length=2mm]}, thick, lmcoral] (eps) -- (z);
+  \draw[lmarrow] (z.east) -- (6.05, 0);
+  \draw[lmarrow] (7.55, 0) -- (xout.west);
+  \draw[black!40, thick, dashed] (xin.north) -- ++(0, 0.55) -| node[pos=0.25, above, loss]
+     {reconstruction term: $-\log p_{\bm\theta}(\vect{x} \given \vect{z})$} (xout.north);
+  \draw[black!40, thick, dashed] (sg.south) -- ++(0, -0.95) node[below, loss]
+     {KL term: $\KL\big(q_{\bm\phi}(\vect{z} \given \vect{x}) \,\Vert\, \mathcal{N}(\vect{0}, \mat{I})\big)$};
+\end{tikzpicture}
+\caption{One training step of a VAE. The encoder outputs the centre
+$\bm\mu$ and widths $\bm\sigma$ of the image's cloud; a code is sampled by
+the reparameterisation $\vect{z} = \bm\mu + \bm\sigma \odot \bm\varepsilon$,
+with the noise $\bm\varepsilon$ (coral) entering from the side; the decoder
+turns the code into an image. The loss is the reconstruction term (comparing
+$\vect{x}$ with the decoder's output) plus the KL regulariser (computed in
+closed form from $\bm\mu$ and $\bm\sigma$). Notice that no gradient ever has
+to pass through the random draw itself.}
+\label{fig:ch02-vae}
+\end{figure}
+
+The decoder is the easy one. The parameters $\bm\theta$ appear only inside
+$\log p_{\bm\theta}(\vect{x} \given \vect{z})$, not in the distribution we
+average over, so the gradient moves inside the expectation:
+$\nabla_{\bm\theta}\E_{q_{\bm\phi}}[\log p_{\bm\theta}(\vect{x} \given
+\vect{z})] = \E_{q_{\bm\phi}}[\nabla_{\bm\theta}\log p_{\bm\theta}(\vect{x}
+\given \vect{z})]$. Sample a code, backpropagate through the decoder, done.
+
+The encoder is the hard one. The parameters $\bm\phi$ decide \emph{which}
+codes get sampled. Once a code has been drawn it is just a number, and the
+act of drawing has no derivative to backpropagate through. This is exactly
+the problem of \seevol{3}{Chapter 8}, and so is the cure: move the
+randomness to a side input that needs no gradient. Draw noise
+$\bm\varepsilon \sim \mathcal{N}(\vect{0}, \mat{I}_d)$ and set
+\begin{equation}\label{eq:ch02-reparam}
+  \vect{z} = \bm\mu_{\bm\phi}(\vect{x}) + \bm\sigma_{\bm\phi}(\vect{x}) \odot \bm\varepsilon ,
+\end{equation}
+where $\odot$ multiplies elementwise. Coordinate $j$ is $\mu_j +
+\sigma_j\varepsilon_j$, a Gaussian with mean $\mu_j$ and standard deviation
+$\sigma_j$, so $\vect{z}$ has exactly the distribution
+$q_{\bm\phi}(\vect{z} \given \vect{x})$. But now $\vect{z}$ is an ordinary
+differentiable function of $\bm\phi$, and an expectation over $\vect{z}$ is
+an expectation over $\bm\varepsilon$, whose distribution doesn't depend on
+$\bm\phi$. The gradient slides inside:
+\[
+  \nabla_{\bm\phi}\,\E_{q_{\bm\phi}}\big[\log p_{\bm\theta}(\vect{x} \given \vect{z})\big]
+  = \E_{\bm\varepsilon}\Big[\nabla_{\bm\phi}\log p_{\bm\theta}\big(\vect{x} \given
+    \bm\mu_{\bm\phi}(\vect{x}) + \bm\sigma_{\bm\phi}(\vect{x}) \odot \bm\varepsilon\big)\Big] .
+\]
+The KL term needs no trick at all: by~\eqref{eq:ch02-kl} it is an
+explicit formula in $\bm\mu_{\bm\phi}(\vect{x})$ and
+$\bm\sigma_{\bm\phi}(\vect{x})$, so we differentiate it directly. In
+practice we replace the expectation over $\bm\varepsilon$ by a single
+draw. That gives a noisy gradient, but an \emph{unbiased} one: averaged
+over many draws it equals the exact gradient, which is all that stochastic
+gradient descent needs (\seevol{2}{Chapter 7}).
+
+Figure~\ref{fig:ch02-vae} shows the resulting computation. Everything from
+$\vect{x}$ to the loss is a chain of differentiable operations, with
+$\bm\varepsilon$ entering from the side, so one backward pass delivers
+gradients for both networks.
+
+Here is the whole idea in under twenty lines of code, for the model of
+Example~\ref{ex:ch02-elbo}. The ``encoder'' is just the two numbers $m$ and
+$\rho = \log s$ (working with $\log s$ keeps $s$ positive whatever the
+update does). Each step draws one $\varepsilon$, forms the reparameterised
+sample, and climbs the one-sample estimate of the ELBO. The derivatives are
+written out by hand: the slope of $\log p(\vect{a} \given z) =
+-\norm{\vect{a} - \vect{w}z}^2/(2\sigma^2) + \text{const}$ is
+$\vect{w}\T(\vect{a} - \vect{w}z)/\sigma^2$; by the chain rule $z = m +
+e^{\rho}\varepsilon$ passes it to $m$ with factor $1$ and to $\rho$ with
+factor $s\varepsilon$; and by~\eqref{eq:ch02-kl} the KL contributes $-m$ and
+$-(s^2 - 1)$.
+\begin{lstlisting}
+import numpy as np
+
+w = np.array([2.0, 1.0])       # decoder direction
+a = np.array([2.0, 1.0])       # the observation
+s2 = 0.25                      # decoder noise variance
+m, rho = 0.0, 0.0              # q = N(m, s^2); s = e^rho
+rng = np.random.default_rng(0)
+\end{lstlisting}
+Each pass through the loop is one step of stochastic gradient ascent:\par\noindent
+\begin{minipage}{\linewidth}
+\begin{lstlisting}
+for step in range(1, 4001):
+    lr = 0.02 / np.sqrt(step)  # slowly shrinking step
+    s = np.exp(rho)
+    eps = rng.standard_normal()
+    z = m + s * eps            # reparameterised sample
+    g = w @ (a - w * z) / s2   # slope of log p(a|z) at z
+    grad_m = g - m             # the KL contributes -m
+    grad_rho = g * s * eps - (s**2 - 1)
+    m += lr * grad_m           # gradient ASCENT
+    rho += lr * grad_rho
+    if step in (1, 10, 100, 1000, 4000):
+        print(step, f"m = {m:.3f}, s = {np.exp(rho):.3f}")
+\end{lstlisting}
+\end{minipage}
+It prints
+\begin{lstlisting}[language={}]
+1 m = 0.350, s = 1.045
+10 m = 0.816, s = 0.612
+100 m = 0.936, s = 0.313
+1000 m = 1.001, s = 0.233
+4000 m = 0.944, s = 0.219
+\end{lstlisting}
+and the blue path in Figure~\ref{fig:ch02-elbo}(a) is this run. Starting
+from the prior, the guess slides up the ELBO hill and settles, jittering
+because every step uses a single random sample, within a few hundredths of
+the exact posterior $\mathcal{N}(0.952, 0.218^2)$. Nothing in the code knew
+the posterior; it found it by gradient ascent on a bound.
+
+This combination, a neural decoder, a neural encoder and a sampling step
+that gradients can pass through, is the VAE as it was published, and it
+arrived almost fully formed, twice.
+
+\begin{history}{Two papers, one idea (2013--2014)}
+In December 2013 Diederik Kingma, a PhD student of Max Welling's at the
+University of Amsterdam, posted ``Auto-Encoding Variational Bayes'' to
+arXiv; it was published at ICLR in 2014. A few weeks
+later, Danilo Rezende, Shakir Mohamed and Daan Wierstra at DeepMind posted
+``Stochastic Backpropagation and Approximate Inference in Deep Generative
+Models'', published at ICML 2014. Working independently, both groups
+combined the same three ingredients: a neural decoder, an amortised neural
+encoder, and the reparameterisation trick for a low-variance gradient of
+the ELBO.
+
+Variational inference itself was decades old, and so was the idea of
+pairing a generative network with a recognition network, as the Helmholtz
+machine of the 1990s did (Chapter~\ref{ch:01}). What was new was that the
+whole thing became one differentiable computation, trainable on large
+datasets with the same tools as any other deep network. The VAE gave deep
+learning a principled latent variable model at exactly the moment GANs
+(Chapter~\ref{ch:03}) were about to arrive, and the two families defined
+generative modelling for the next several years. In 2024 Kingma and
+Welling's paper received ICLR's Test of Time award.
+\end{history}
+
+\subsection{The full training loop}
+
+A real VAE does the same thing with networks in place of $m$ and $\rho$,
+and lets automatic differentiation (\seevol{5}{Chapter 4}) work out the
+gradients. One training step on a minibatch is:
+\begin{enumerate}[label=\arabic*.]
+  \item the encoder maps each image to $\bm\mu$ and $\log\bm\sigma^2$ (a
+        log-variance can be any real number, so no constraint is needed);
+  \item draw $\bm\varepsilon$ and set $\vect{z} = \bm\mu + \bm\sigma \odot
+        \bm\varepsilon$; one sample per image is enough, since averaging
+        over the minibatch already smooths the noise;
+  \item decode, compute $-\log p_{\bm\theta}(\vect{x} \given \vect{z})$, add
+        the KL term~\eqref{eq:ch02-kl}, and average over the minibatch;
+  \item backpropagate and update $\bm\theta$ and $\bm\phi$ with an
+        optimiser such as Adam (\seevol{5}{Chapter 6}).
+\end{enumerate}
+In code, the loss is a handful of lines. This NumPy version, for a
+Bernoulli decoder that outputs pre-sigmoid \emph{logits} \texttt{a}, is exactly
+the loss used to train this chapter's figures:\sidenote{The cross-entropy
+$-x\log\sigma(a) - (1-x)\log(1 - \sigma(a))$ simplifies to $\log(1 + e^a) -
+xa$, using $\log\sigma(a) = -\log(1 + e^{-a})$ and $\log(1 + e^{-a}) =
+\log(1 + e^{a}) - a$. \texttt{np.logaddexp(0, a)} computes $\log(1 +
+e^a)$ without overflow.}
+\begin{lstlisting}
+def vae_loss(x, encoder, decoder, rng, beta=1.0):
+    """Negative ELBO (KL weighted by beta), batch mean."""
+    mu, logvar = encoder(x)          # each (B, d)
+    eps = rng.standard_normal(mu.shape)
+    z = mu + np.exp(0.5 * logvar) * eps    # reparam.
+    a = decoder(z)                   # logits, (B, D)
+    # cross-entropy, summed over pixels
+    rec = (np.logaddexp(0, a) - x * a).sum(axis=1)
+    # closed-form KL, summed over code coordinates
+    kl = 0.5 * (mu**2 + np.exp(logvar) - 1 - logvar)
+    return (rec + beta * kl.sum(axis=1)).mean()
+\end{lstlisting}
+(Ignore \texttt{beta} for now; with \texttt{beta=1.0} this is exactly
+$-\mathrm{ELBO}$, and Section~\ref{sec:ch02-variants} explains the dial.)
+
+\begin{pitfall}
+Notice the \texttt{sum(axis=1)} on both terms: the reconstruction loss is
+summed over all $D$ pixels and the KL over all $d$ code coordinates, and
+only then averaged over the batch. A very common bug is to use a library's
+default ``mean'' reduction for the reconstruction, which averages over
+pixels as well and silently divides that term by $D$ ($400$ here, often
+thousands). The KL term then weighs hundreds of times more than it should,
+the encoder finds it cheapest to make every cloud equal to the prior, and
+the decoder learns to output one blurry average image whatever the input.
+It is tempting because the mean is the default and the code runs without
+complaint. The fix is to sum over the dimensions of each example, as the
+ELBO says.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{What a trained VAE has learned}\label{sec:ch02-trained}
+
+Let's train one. We use the same synthetic digits and the same network
+sizes as the autoencoder of Section~\ref{sec:ch02-latent}, with the
+Bernoulli decoder and the loss above, for 80 passes over the training set
+with a two-number code. Figure~\ref{fig:ch02-vae-latent}(a) shows where the
+encoder places the centres $\bm\mu_{\bm\phi}(\vect{x})$ of the held-out
+images. Compare it with Figure~\ref{fig:ch02-ae-latent}(a). The digits are
+still sorted into neighbourhoods, but the cloud is now centred on the
+origin and almost entirely inside the prior's three-standard-deviation
+circle, and the regions of different digits press up against one another
+instead of leaving gulfs between them.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_vae_latent.pdf}
+\caption{A trained VAE (synthetic digits). (a) Encoder means of 500
+held-out images with a two-number code, coloured by digit; dashed circles
+mark one, two and three standard deviations of the prior. (b) The decoder's
+output on a grid of codes placed at the 5\%, 13\%, \dots, 95\% quantiles of
+the prior in each coordinate. (c) Decoded draws from the prior for a VAE
+with a 16-number code. Notice that every grid cell in (b) is a digit, and
+that the digits morph smoothly into one another along rows and columns.}
+\label{fig:ch02-vae-latent}
+\end{widefigure}
+
+Panel (b) is the generative test that the autoencoder failed. We decode a
+grid of codes, spaced so that each cell covers an equal share of the
+prior's probability,\sidenote{Placing the grid at quantiles of
+$\mathcal{N}(0, 1)$ rather than evenly spaced points means each row and
+column carries equal prior probability, a display trick from the original
+VAE paper.} and every cell is a recognisable digit. Moving along a row, a
+$2$ turns into a $3$ and then a $0$; moving down a column, a $3$ thins into
+a $1$. Panel (c) does what we wanted all along with the $16$-number model:
+draw $\vect{z} \sim \mathcal{N}(\vect{0}, \mat{I})$, decode, and get new
+digits. Compare it with the middle row of Figure~\ref{fig:ch02-ae-samples},
+which used the same kind of random codes on the plain autoencoder.
+
+The samples are also noticeably soft at the edges, and some are
+ambiguous blends. That comes with a price tag we can read off the training
+numbers. On the training set the $16$-number VAE ends with a reconstruction
+term of about $43$ nats per image and a KL term of about $13$ nats, whereas
+the plain autoencoder of the same size reached $33$ nats of reconstruction
+error with no KL at all. The VAE pays roughly ten nats of reconstruction
+quality per image for a latent space it can sample from.
+
+Figure~\ref{fig:ch02-blobs} shows the clouds themselves, which an
+autoencoder doesn't have. In panel (a), each ellipse is one standard
+deviation of $q_{\bm\phi}(\vect{z} \given \vect{x})$ for one image. The
+clouds are small (typical widths around $0.15$ to $0.2$), but they are not
+points, and they are spread over the whole region around the origin; with
+all $3{,}500$ training images instead of $60$, they overlap and fill it. Panel (b) averages all
+the training images' clouds into one density,
+\[
+  q_{\bm\phi}(\vect{z}) = \frac1N\sum_{n=1}^{N} q_{\bm\phi}(\vect{z} \given \vect{x}_n),
+\]
+which is called the \emph{aggregate posterior}: it is the
+distribution of codes the decoder actually sees during training. The
+dashed circles are the prior. The match is rough (the aggregate is lumpy,
+with dense ridges and fainter patches) but it covers the same region, and
+that coverage is what makes prior samples decode to digits.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_blobs.pdf}
+\caption{The encoder's clouds for a VAE with a two-number code. (a) One
+standard deviation of $q_{\bm\phi}(\vect{z} \given \vect{x})$ for 60
+held-out images, coloured by digit; dashed circles are the prior at one
+and two standard deviations. (b) The aggregate posterior, the average of
+all training images' clouds, against the prior (dashed). Notice that the
+codes the decoder is trained on fill roughly the region the prior will
+later sample from, though not perfectly evenly.}
+\label{fig:ch02-blobs}
+\end{figure}
+
+\begin{inpractice}
+The mismatch in Figure~\ref{fig:ch02-blobs}(b) between the aggregate
+posterior and the prior is the source of many weak VAE samples: prior
+draws that land in a faint patch decode to blends that no training image
+resembles. Practitioners attack it from both sides. Some make the
+\emph{prior} more flexible, for instance a mixture or a second small
+generative model fitted to the codes after training (VQ-VAE, below, takes
+this route). Others make the encoder and decoder hierarchical, with many
+layers of latents, and the deep hierarchical VAEs of around 2020 (such as
+NVAE and the ``very deep'' VAE) produce far sharper images than the
+single-layer model here.
+\end{inpractice}
+
+
+
+% ------------------------------------------------------------
+\section{Why VAE samples are blurry}\label{sec:ch02-blurry}
+
+Everyone who trains a VAE on images notices the softness of
+Figure~\ref{fig:ch02-vae-latent}(c). It's not a bug in any particular
+implementation; it follows from what the decoder is asked to do. Let's
+derive it.
+
+Fix the encoder and ask: what is the best possible decoder output for a
+code $\vect{z}$? With a Gaussian decoder of fixed $\sigma$, the
+reconstruction term of the loss is, up to a positive factor and an
+additive constant (the whybox in Section~\ref{sec:ch02-vae}), the expected
+squared error over images and their sampled codes,
+\[
+  \E_{\vect{x} \sim p_{\text{data}}}\,\E_{\vect{z} \sim q_{\bm\phi}(\cdot \given \vect{x})}
+  \norm{\vect{x} - \vect{g}(\vect{z})}^2 .
+\]
+This averages over pairs $(\vect{x}, \vect{z})$ drawn by first picking an
+image, then a code from its cloud. Swap the order in which we think about
+the pairs: first pick a code from the aggregate posterior $q_{\bm\phi}(\vect{z})$,
+then ask which images could have produced it, with probabilities
+$q_{\bm\phi}(\vect{x} \given \vect{z}) \propto p_{\text{data}}(\vect{x})\,
+q_{\bm\phi}(\vect{z} \given \vect{x})$ (Bayes' theorem). Then the loss is
+$\E_{\vect{z}}\big[\E_{\vect{x} \given \vect{z}}\norm{\vect{x} -
+\vect{g}(\vect{z})}^2\big]$. A flexible enough decoder can choose
+$\vect{g}(\vect{z})$ separately for each $\vect{z}$, so the best it can
+do is minimise the inner expectation for each code. Write $\bar{\vect{x}}(\vect{z}) =
+\E[\vect{x} \given \vect{z}]$ and add and subtract it:
+\begin{align*}
+  \E_{\vect{x} \given \vect{z}}\norm{\vect{x} - \vect{g}}^2
+  &= \E\norm{(\vect{x} - \bar{\vect{x}}) + (\bar{\vect{x}} - \vect{g})}^2\\
+  &= \E\norm{\vect{x} - \bar{\vect{x}}}^2
+   + 2(\bar{\vect{x}} - \vect{g})\T\underbrace{\E[\vect{x} - \bar{\vect{x}}]}_{=\,\vect{0}}
+   + \norm{\bar{\vect{x}} - \vect{g}}^2 .
+\end{align*}
+The first term doesn't involve $\vect{g}$, the middle term vanishes
+because $\bar{\vect{x}}$ is the mean, and the last is smallest, zero, when
+$\vect{g} = \bar{\vect{x}}$. So the best decoder outputs
+\begin{equation}\label{eq:ch02-mean}
+  \vect{g}^\star(\vect{z}) = \E\big[\vect{x} \given \vect{z}\big],
+\end{equation}
+the \emph{average of all the images that might have produced this code}.
+(A Bernoulli decoder trained with cross-entropy has the same optimum,
+Exercise~\ref{exr:ch02-mean}.)
+
+\begin{keyidea}
+A VAE's decoder outputs the average of every image consistent with the
+code. When the code can't tell several images apart, the output is their
+blend, and blends of sharp images are blurry.
+\end{keyidea}
+
+A single row of pixels makes it concrete. Suppose two training images differ
+only in where an edge falls: one row reads $(1, 1, 1, 0, 0)$ and the other
+$(1, 1, 1, 1, 0)$. If their clouds overlap so much that a code is equally
+likely to have come from either, the best output for that code is the
+average, $(1, 1, 1, 0.5, 0)$: a grey pixel where each real image had a
+crisp edge. Figure~\ref{fig:ch02-blur} runs the same calculation on whole
+images. Nine copies of a ``7'' differ only by a horizontal shift $u$, and
+the code records the shift with noise of standard deviation $s$ pixels.
+When the code is precise ($s = 0.1$) the best output is a sharp $7$; as the
+code gets vaguer, the output smears into a ghostly average.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_blur.pdf}
+\caption{Blur as averaging, computed exactly. A toy dataset of nine
+equally likely images (one synthetic glyph, shifted by $u = -4, \dots, 4$
+pixels) is encoded with codes $z \sim \mathcal{N}(u, s^2)$. For the code
+$z = 0$, the best decoder output~\eqref{eq:ch02-mean} is the average of the
+nine images, weighted by how likely each was to produce that code. Right:
+the ink along the dashed row. Notice how a vaguer code (larger $s$) turns a
+crisp stroke into a wide, faint ramp.}
+\label{fig:ch02-blur}
+\end{figure}
+
+Why would the code be vague? Because the KL term charges for precision.
+Example~\ref{ex:ch02-kl} showed that narrow clouds cost nats, so the
+encoder records only as much detail as pays for itself in reconstruction.
+Coarse facts that change many pixels, such as which digit and roughly how
+slanted, are worth encoding precisely. Fine facts that change a few pixels,
+such as the exact position of a stroke's edge, are not, so they stay
+uncertain, and the decoder averages over them. That is precisely where
+the blur appears: at edges and in fine texture.
+
+Two more facts complete the picture. First, the pictures we look at are
+not true samples: a true sample adds independent noise to every pixel,
+like static, so everyone (this chapter included) shows the mean
+$\vect{g}(\vect{z})$ instead, and the mean is exactly the blend. Second, maximum likelihood
+minimises $\KL(p_{\text{data}} \,\Vert\,
+p_{\bm\theta})$ (Chapter~\ref{ch:01}), the mass-covering direction of
+\seevol{3}{Chapter 7}: missing any real image is punished severely, while
+spreading some probability onto blurry in-between images is punished
+mildly. A model that must hedge, hedges towards blur.
+
+The cures follow from the diagnosis. Give the decoder a likelihood that
+can say ``this edge is \emph{either} here \emph{or} there'' instead of
+averaging, as autoregressive decoders can (Chapter~\ref{ch:04}). Replace
+the per-pixel loss with a learned critic that punishes blur, as GANs do
+(Chapter~\ref{ch:03}). Or spend more nats on the code to keep
+reconstructions sharp, and let a more powerful model generate the codes:
+the recipe of latent diffusion (Chapter~\ref{ch:07}).
+
+% ------------------------------------------------------------
+\section{Turning the dials: \texorpdfstring{$\beta$}{beta}-VAE and VQ-VAE}\label{sec:ch02-variants}
+
+The ELBO fixes a particular exchange rate between reconstruction and KL.
+Two influential variants change the deal: one by moving the exchange
+rate, the other by replacing the Gaussian clouds with a finite dictionary
+of codes.
+
+\subsection{\texorpdfstring{$\beta$}{beta}-VAE: an explicit trade-off}
+
+The $\beta$-VAE (Higgins and colleagues, 2017) simply puts a weight
+$\beta > 0$ on the regulariser and minimises
+\begin{equation}\label{eq:ch02-beta}
+\begin{aligned}
+  \mathcal{L}_\beta(\bm\theta, \bm\phi) = \frac1N\sum_{n=1}^{N}\Big(
+  &-\E_{q_{\bm\phi}(\vect{z} \given \vect{x}_n)}\big[\log p_{\bm\theta}(\vect{x}_n \given \vect{z})\big]\\
+  &+ \beta\,\KL\big(q_{\bm\phi}(\vect{z} \given \vect{x}_n) \,\Vert\, p(\vect{z})\big)\Big).
+\end{aligned}
+\end{equation}
+At $\beta = 1$ this is the negative ELBO. Larger $\beta$ makes code
+information more expensive; smaller $\beta$ makes it cheaper. A useful
+language for the trade-off comes from information theory
+(\seevol{3}{Chapter 7}): call the average KL the \emph{rate}, since it
+bounds how many nats of information the codes carry about the images
+(Exercise~\ref{exr:ch02-rate} proves this), and the reconstruction term
+the \emph{distortion}. Every $\beta$ picks a point on a rate--distortion
+curve, a framing made popular by Alemi and colleagues in 2018.
+
+Figure~\ref{fig:ch02-beta} shows five VAEs with $16$-number codes, trained
+identically except for $\beta$. Panel (a) traces the curve on held-out
+data: as $\beta$ grows from $0.1$ to $10$, the rate falls from $38$ nats to
+half a nat and the distortion rises from $36$ to $82$ nats. Panel (b)
+shows what the numbers mean. At $\beta = 0.1$ the reconstructions are
+nearly perfect, but codes are cheap, the clouds are tiny, and prior
+samples decode to the same kind of garbage as the plain autoencoder's. At
+$\beta = 10$ the codes carry almost no information (half a nat): every
+reconstruction and every sample is nearly the same blurry average digit. The ELBO's own choice,
+$\beta = 1$, sits in between, and it is also the one with the best held-out
+ELBO, $-58.7$ nats per image against $-64.5$ and $-64.8$ for its
+neighbours at $\beta = 0.3$ and $\beta = 3$. That is what we'd expect,
+since $\beta = 1$ is the only setting whose training objective \emph{is}
+the ELBO.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_beta.pdf}
+\caption{The $\beta$ dial (synthetic digits, 16-number codes, five models
+identical except for $\beta$). (a) Held-out rate (average KL) against
+distortion (average reconstruction cross-entropy), in nats per image.
+(b) For three values of $\beta$: reconstructions of six held-out images
+(from their encoder means), and the decoder's output for the same six
+random codes from the prior. Notice the two failure modes at the ends:
+sharp reconstructions with junk samples at $\beta = 0.1$, and nearly one
+blurry average for everything at $\beta = 10$.}
+\label{fig:ch02-beta}
+\end{widefigure}
+
+Higgins and colleagues were after something subtler than sample quality:
+with $\beta > 1$ on images of simple scenes, single code coordinates often
+lined up with single interpretable factors such as an object's position,
+scale or rotation, a \emph{disentangled} representation. A careful 2019
+study by Locatello and colleagues added a sobering correction: without some
+inductive bias or supervision, no method is guaranteed to find the
+``true'' factors, and results depended heavily on random seeds and
+hyperparameters.
+
+The other end of the dial has a name too. When the decoder is powerful
+enough to model the data without help from the code (a strong
+autoregressive text decoder, for example), the cheapest way to lower the
+loss is to set every cloud equal to the prior, making the KL zero and the
+code useless. This is \emph{posterior collapse}, brought to wide attention by Bowman and
+colleagues' 2016 VAE for sentences. Their remedy, still standard, is
+\emph{KL annealing}: start training with $\beta$ near $0$ so the decoder
+learns to use the code, then raise $\beta$ gradually to $1$.
+
+\subsection{VQ-VAE: a dictionary of codes}
+
+The second variant throws away the Gaussian clouds altogether. The
+\emph{vector-quantised} VAE (VQ-VAE) of van den Oord, Vinyals and
+Kavukcuoglu (2017) keeps a learned \emph{codebook} of $K$ vectors
+$\vect{e}_1, \dots, \vect{e}_K \in \R^{d}$ and forces every code to be one
+of them. The encoder produces an ordinary vector
+$\vect{z}_e = \vect{f}_{\bm\phi}(\vect{x})$, which is then snapped to its
+nearest codebook entry,
+\begin{equation}\label{eq:ch02-vq}
+  k^\star = \argmin_{k} \norm{\vect{z}_e - \vect{e}_k}^2, \qquad
+  \vect{z}_q = \vect{e}_{k^\star},
+\end{equation}
+and the decoder rebuilds the image from $\vect{z}_q$. So each image is
+summarised by a single integer $k^\star$, or, in the image version, by a
+small grid of integers, one per patch, each chosen from the same codebook.
+Figure~\ref{fig:ch02-vq}(a) shows the geometry: the codebook vectors carve
+code space into cells, one per entry, and every encoder output in a cell
+snaps to that cell's vector. If that picture looks familiar, it should: it
+is the assignment step of $k$-means (\seevol{4}{Chapter 7}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_vq.pdf}
+\caption{Vector quantisation. (a) Eight codebook vectors (diamonds)
+divide a two-dimensional code space into cells; each encoder output (grey
+dot) is replaced by the vector of its cell. The grey dots are synthetic
+stand-ins for encoder outputs (drawn from six Gaussian blobs), and the
+codebook was placed by running $k$-means on them. (b) The numbers of
+Example~\ref{ex:ch02-vq}: $\vect{z}_e$ snaps to its nearest entry
+$\vect{e}_2$, and the straight-through estimator copies the decoder's
+gradient at $\vect{z}_q = \vect{e}_2$ back to $\vect{z}_e$ unchanged (the
+gradient's direction is illustrative). Notice that the snap itself is never
+differentiated.}
+\label{fig:ch02-vq}
+\end{figure}
+
+The VQ-VAE loss has three terms, each with a job:
+\begin{equation}\label{eq:ch02-vq-loss}
+  \mathcal{L}_{\text{VQ}} = \underbrace{-\log p_{\bm\theta}(\vect{x} \given \vect{z}_q)}_{\text{reconstruction}}
+  + \underbrace{\norm{\operatorname{sg}[\vect{z}_e] - \vect{e}_{k^\star}}^2}_{\text{codebook}}
+  + \underbrace{\beta\,\norm{\vect{z}_e - \operatorname{sg}[\vect{e}_{k^\star}]}^2}_{\text{commitment}} ,
+\end{equation}
+where $\operatorname{sg}[\cdot]$, ``stop-gradient'', means ``treat this as a
+constant when differentiating'' (it is the identity in the forward pass).
+The \emph{codebook} term moves the chosen entry towards the encoder outputs
+that picked it, like a $k$-means centre moving to the mean of its points.
+The \emph{commitment} term, with a weight $\beta$ that the authors set to
+$0.25$, keeps the encoder's outputs close to the entries they snap to, so
+they don't drift away from the codebook. (This $\beta$ has nothing to do
+with the $\beta$-VAE's.) There is no KL term: if the prior over the $K$
+entries is uniform, the KL of a one-hot choice is the constant $\log K$,
+which has no gradient.
+
+\begin{example}{One quantisation step}{ch02-vq}
+Let the codebook be $\vect{e}_1 = (0, 0)$, $\vect{e}_2 = (2, 0)$,
+$\vect{e}_3 = (0, 2)$, $\vect{e}_4 = (2, 2)$, and suppose the encoder outputs
+$\vect{z}_e = (1.4, 0.3)$. The squared distances are $1.4^2 + 0.3^2 = 2.05$,
+$0.6^2 + 0.3^2 = 0.45$, $1.4^2 + 1.7^2 = 4.85$ and $0.6^2 + 1.7^2 = 3.25$,
+so $k^\star = 2$ and $\vect{z}_q = (2, 0)$. Both auxiliary terms involve the
+same squared distance, $0.45$: the codebook loss is $0.45$, and the
+commitment loss is $0.25 \times 0.45 = 0.1125$. Their gradients point in
+opposite directions. The codebook term's gradient with respect to
+$\vect{e}_2$ is $2(\vect{e}_2 - \vect{z}_e) = (1.2, -0.6)$, so a descent
+step moves $\vect{e}_2$ towards $\vect{z}_e$; the commitment term's
+gradient with respect to $\vect{z}_e$ is $2 \times 0.25 (\vect{z}_e -
+\vect{e}_2) = (-0.3, 0.15)$, so a descent step moves $\vect{z}_e$ towards
+$\vect{e}_2$.
+\end{example}
+
+Those two terms train the codebook and keep the encoder near it. The
+reconstruction term should train the encoder too, and there we hit a wall.
+
+\begin{whybox}{The snap is an argmin. How can a gradient pass through it?}
+It can't, honestly. The map $\vect{z}_e \mapsto \vect{z}_q$ is piecewise
+constant: nudging $\vect{z}_e$ slightly leaves it in the same cell and
+$\vect{z}_q$ doesn't move at all, so its derivative is zero almost
+everywhere (and undefined on the cell borders). Backpropagating through it
+would tell the encoder nothing.
+
+VQ-VAE cheats in a principled way, with the \emph{straight-through
+estimator}: in the backward pass, pretend the snap was the identity.
+Whatever gradient the decoder sends back to $\vect{z}_q$ is handed to
+$\vect{z}_e$ unchanged, as drawn in Figure~\ref{fig:ch02-vq}(b). In code
+this is one line, \texttt{z\_q = z\_e + sg(z\_q - z\_e)}, which equals
+$\vect{z}_q$ in the forward pass but has the derivative of $\vect{z}_e$ in
+the backward pass. The justification is geometric: the commitment loss keeps
+$\vect{z}_e$ close to $\vect{z}_q$, and if they are close, the decoder's
+gradient at $\vect{z}_q$ is a good guess for its gradient at $\vect{z}_e$.
+Moving $\vect{z}_e$ in that direction eventually carries it into a better
+cell. It is an approximation, not a derivative, and it works well in
+practice.
+\end{whybox}
+
+Notice what VQ-VAE has \emph{not} given us: a way to generate. Training
+produces a codebook and a decoder, but nothing yet says which grids of
+code indices are plausible. The second stage fits a separate generative
+model to the grids of integers that the trained encoder produces for the
+training images, and samples from it. Since a grid of integers is just a
+sequence of tokens, the natural choice is an autoregressive model, a
+PixelCNN in the original paper (Chapter~\ref{ch:04}) or a Transformer
+(\seevol{7}{Chapter 6}). This two-stage design turned out to be enormously
+useful, because it turns images and sounds into the same kind of thing as
+text: sequences of discrete tokens.
+
+\begin{inpractice}
+Learned discrete codes are everywhere in modern generative systems.
+OpenAI's original DALL$\cdot$E (2021) turned each image into a grid of
+tokens with a discrete VAE and generated those tokens, after the text, with
+a Transformer. Neural audio codecs such as SoundStream and EnCodec compress
+sound with quantised autoencoders, and many speech and music generators
+produce their tokens with language-model machinery. And the autoencoder
+inside latent diffusion (Stable Diffusion, Chapter~\ref{ch:07}) is trained
+with a light KL penalty or a VQ layer, then frozen: generation happens in
+its small latent space, and its decoder paints the pixels.
+\end{inpractice}
+
+\section{Summary}\label{sec:ch02-summary}
+
+An autoencoder compresses data through a bottleneck; linear, it is PCA,
+and nonlinear, it learns a curved surface through the data. Its codes are
+good descriptions but a poor place to sample from. The VAE turns the codes
+into Gaussian clouds, trains with the ELBO (reconstruction minus a KL pull
+towards the prior) and backpropagates through the sampling step by
+reparameterisation. Its price is blur, because the best decoder averages
+whatever the code leaves uncertain. The $\beta$-VAE makes the trade-off a
+dial; the VQ-VAE swaps clouds for a learned dictionary of tokens.
+
+\begin{recap}
+\begin{itemize}
+  \item You can define an autoencoder, explain the role of the bottleneck,
+        and say why a wide autoencoder needs denoising or sparsity to avoid
+        learning the identity.
+  \item You can show that a linear autoencoder with tied orthonormal
+        weights minimises reconstruction error exactly when it spans the
+        top principal subspace, and compute its error from the eigenvalues.
+  \item You can explain why a plain autoencoder's latent space is a poor
+        place to sample from, and why fitting a Gaussian to its codes
+        doesn't fix it.
+  \item You can derive the ELBO by Jensen's inequality, show that its gap
+        is $\KL(q \,\Vert\, \text{posterior})$, and rewrite it as
+        reconstruction minus $\KL(q \,\Vert\, \text{prior})$.
+  \item You can compute the KL between a diagonal Gaussian and
+        $\mathcal{N}(\vect{0}, \mat{I})$ in closed form, and explain why it
+        stops the clouds from collapsing to points.
+  \item You can explain the reparameterisation trick, write a VAE loss in a
+        few lines of code, and avoid the mean-versus-sum reduction bug.
+  \item You can derive that the optimal decoder outputs the conditional
+        mean $\E[\vect{x} \given \vect{z}]$, and use it to explain why VAE
+        samples are blurry.
+  \item You can describe the $\beta$-VAE trade-off between rate and
+        distortion, posterior collapse and KL annealing, and the
+        disentanglement claim with its caveats.
+  \item You can quantise a vector against a codebook, compute the VQ-VAE
+        codebook and commitment losses, and explain the straight-through
+        estimator.
+\end{itemize}
+\end{recap}
+
+The VAE's blur comes from a per-pixel likelihood that rewards hedging.
+Chapter~\ref{ch:03} takes the opposite approach to the generative problem:
+forget the likelihood entirely, and train the generator against a second
+network whose only job is to tell its samples from real data. The results
+are startlingly sharp, the training is famously temperamental, and the
+mathematics, a two-player game whose equilibrium minimises a different
+divergence, is a lovely contrast to the bound we have just built.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} A colleague trains an autoencoder
+  with a 32-number code on face photos, gets excellent reconstructions,
+  then decodes random vectors from $\mathcal{N}(\vect{0}, \mat{I})$ and
+  gets noise. (a) Give two separate reasons why. (b) Describe in plain
+  words the two changes the VAE makes, and which reason each addresses.
+  (c) Why does a VAE's KL term become infinite if an encoder outputs
+  $\sigma_j = 0$ for some coordinate, and why is that desirable?
+  \label{exr:ch02-words}
+
+  \item \easy \emph{(Computation: pricing codes.)} An encoder with $d = 3$
+  outputs $\bm\mu = (0, 1, -2)$ and $\bm\sigma = (1, 0.5, 0.1)$. (a)
+  Compute the KL term~\eqref{eq:ch02-kl} coordinate by coordinate. (b)
+  Which coordinate is most expensive, and why? (c) Keeping $\mu_3 = -2$,
+  what value of $\sigma_3$ would minimise that coordinate's cost, and what
+  would the cost be?
+  \label{exr:ch02-kl}
+
+  \item \medium \emph{(Computation: a linear autoencoder.)} Take the six
+  centred points $(2, 0)$, $(-2, 0)$, $(0, 1)$, $(0, -1)$, $(1, 1)$,
+  $(-1, -1)$ and a one-number code. (a) Compute the covariance matrix
+  $\mat{S}$ and its eigenvalues and eigenvectors. (b) Using
+  \eqref{eq:ch02-pca}, give the smallest achievable average reconstruction
+  error and the code direction that achieves it. (c) Compute the average
+  error for the code direction $(1, 0)\T$ directly and check it against
+  \eqref{eq:ch02-pca}.
+  \label{exr:ch02-pca}
+
+  \item \medium \emph{(Derivation: the optimal decoder.)} (a) For a single
+  pixel with value $x \in [0, 1]$, random given the code, show that the
+  prediction $\hat{x} \in (0, 1)$ that minimises the expected
+  cross-entropy $\E[-x\log\hat{x} - (1 - x)\log(1 - \hat{x})]$ is
+  $\hat{x} = \E[x]$. (b) Conclude that a Bernoulli decoder has the same
+  optimum~\eqref{eq:ch02-mean} as a Gaussian one. (c) Two training images
+  with rows $(0, 1, 1, 0, 0)$ and $(0, 0, 1, 1, 0)$ share a code with
+  probabilities $0.7$ and $0.3$. What is the optimal decoder output for
+  that code?
+  \label{exr:ch02-mean}
+
+  \item \medium \emph{(Computation: an ELBO by hand.)} In the model of
+  Example~\ref{ex:ch02-elbo}, take the guess $q = \mathcal{N}(1, 0.5^2)$.
+  (a) Using the formula for the KL divergence between two one-dimensional
+  Gaussians,
+  \[
+    \KL\big(\mathcal{N}(m_1, s_1^2) \,\Vert\, \mathcal{N}(m_2, s_2^2)\big)
+    = \log\frac{s_2}{s_1} + \frac{s_1^2 + (m_1 - m_2)^2}{2s_2^2} - \frac12 ,
+  \]
+  compute $\KL(q \,\Vert\, p(z \given \vect{a}))$ and confirm that ELBO plus
+  this gap equals $\log p(\vect{a}) = -2.450$. (b) Repeat for $q =
+  \mathcal{N}(0.5, 0.3^2)$: compute the ELBO and the gap.
+  \label{exr:ch02-elbo-calc}
+
+  \item \medium \emph{(Derivation: the best Gaussian guess.)} For the same
+  model, set the partial derivatives of $\mathrm{ELBO}(m, s)$ in
+  Example~\ref{ex:ch02-elbo} to zero, and show that the maximiser is $m =
+  20/21$, $s^2 = 1/21$, the exact posterior. Then do it for general
+  $\vect{w}$, $\sigma^2$ and observation $\vect{a}$, and compare with the
+  posterior computed in Example~\ref{ex:ch01-ppca}.
+  \label{exr:ch02-optq}
+
+  \item \hard \emph{(Derivation: the rate bounds the information.)} Let
+  $p_{\text{data}}$ be the data distribution, $q_{\bm\phi}(\vect{z} \given
+  \vect{x})$ the encoder, and $q_{\bm\phi}(\vect{z}) = \E_{\vect{x} \sim
+  p_{\text{data}}}[q_{\bm\phi}(\vect{z} \given \vect{x})]$ the aggregate
+  posterior. Define the mutual information between $\vect{x}$ and
+  $\vect{z}$ under the encoder (\seevol{3}{Chapter 7}) as
+  \[
+    I = \E_{\vect{x} \sim p_{\text{data}}}\,\E_{\vect{z} \sim q_{\bm\phi}(\cdot \given \vect{x})}
+    \left[\log\frac{q_{\bm\phi}(\vect{z} \given \vect{x})}{q_{\bm\phi}(\vect{z})}\right] .
+  \]
+  (a) Show that
+  \[
+    \E_{\vect{x}}\Big[\KL\big(q_{\bm\phi}(\vect{z} \given \vect{x}) \,\Vert\, p(\vect{z})\big)\Big]
+    = I + \KL\big(q_{\bm\phi}(\vect{z}) \,\Vert\, p(\vect{z})\big) .
+  \]
+  (b) Conclude that the average KL term (the rate) is an upper bound on the
+  information the code carries about the data. (c) What does the second
+  term say about the aggregate posterior picture of
+  Figure~\ref{fig:ch02-blobs}(b)?
+  \label{exr:ch02-rate}
+
+  \item \medium \emph{(Computation and words: VQ.)} With the codebook of
+  Example~\ref{ex:ch02-vq}, (a) quantise the encoder outputs $(0.9,
+  1.2)$, $(1.1, 0.95)$ and $(1.8, 1.6)$ and give the codebook and
+  commitment losses for each. (b) If, over a batch, the only outputs that
+  chose $\vect{e}_4$ were $(1.8, 1.6)$ and $(2.4, 1.8)$, where would
+  repeated gradient steps on the codebook loss alone move $\vect{e}_4$? (c)
+  An image tokeniser represents each image as a $32\times 32$ grid of
+  indices into a codebook of $8192$ entries. How many bits does one image's
+  code contain, and how does that compare with a $256\times 256$ colour
+  image stored with 8 bits per value?
+  \label{exr:ch02-vq}
+
+  \item \medium \emph{(Coding: two gradient estimators.)} For the model of
+  Example~\ref{ex:ch02-elbo} and the fixed guess $q = \mathcal{N}(0.5,
+  0.5^2)$, the exact derivative of $\E_q[\log p(\vect{a} \given z)]$ with
+  respect to $m$ is $\vect{w}\T(\vect{a} - \vect{w}m)/\sigma^2$. In at most
+  20 lines of NumPy, estimate it from $100{,}000$ samples with (a) the
+  reparameterisation estimator and (b) the score-function estimator of
+  \seevol{3}{Chapter 8}, $\log p(\vect{a} \given z)\,(z - m)/s^2$. Report
+  the mean and standard deviation of the single-sample estimates. Which
+  would you rather train with, and by roughly what factor in number of
+  samples?
+  \label{exr:ch02-code}
+\end{exlist}

@@ -95,16 +95,16 @@ def fig_boundaries(Xtr, ytr, Xte, yte):
 
 def fig_error(Xtr, ytr, Xte, yte):
     ks = np.unique(np.r_[np.arange(1, 30, 2), np.round(np.geomspace(31, 299, 30) / 2) * 2 + 1]).astype(int)
-    ks = np.unique(np.r_[ks[ks <= 299], 151])
+    ks = np.unique(np.r_[ks[ks <= 201], 151])
     tr = np.array([(knn_predict(Xtr, ytr, Xtr, k) != ytr).mean() for k in ks])
     te = np.array([(knn_predict(Xtr, ytr, Xte, k) != yte).mean() for k in ks])
     p = post1(Xte); bayes = np.minimum(p, 1 - p).mean()
     print("Bayes error", round(bayes, 4), "best k", ks[te.argmin()], round(te.min(), 4))
     fig, ax = lm.figure("text", aspect=0.52)
     ax.axhline(bayes, color=lm.GRAY, lw=0.9, ls=(0, (3, 2)))
-    ax.text(300, bayes - 0.012, f"best possible ({100*bayes:.0f}%)", color="#666666", fontsize=7.5, va="top", ha="right")
+    ax.text(205, bayes - 0.012, f"best possible\n({100*bayes:.1f}%)", color="#666666", fontsize=7.5, va="top", ha="right")
     ax.axhline(0.5, color=lm.GRAY, lw=0.6, ls=":")
-    ax.text(1.05, 0.505, "coin flip", color="#666666", fontsize=7.5, va="bottom")
+    ax.text(1.06, 0.505, "coin flip", color="#666666", fontsize=7.5, va="bottom")
     ax.plot(ks, te, color=lm.ACCENT, lw=1.8, marker="o", ms=2.3)
     ax.plot(ks, tr, color=lm.BLUE, lw=1.4, marker="o", ms=2.0)
     ax.text(6.5, 0.088, "training error", color=lm.BLUE, fontsize=8.5)
@@ -114,10 +114,10 @@ def fig_error(Xtr, ytr, Xte, yte):
     lm.annotate(ax, "flexible:\nfits every wiggle", (1, te[0]), (1.25, 0.33), color=lm.INK)
     lm.annotate(ax, "rigid: averages over\nhalf the dataset", (151, te[ks == 151][0]), (12, 0.40), color=lm.INK)
     ax.set_xscale("log")
-    ax.set_xticks([1, 3, 10, 30, 100, 300]); ax.set_xticklabels(["1", "3", "10", "30", "100", "300"])
+    ax.set_xticks([1, 3, 10, 30, 100, 200]); ax.set_xticklabels(["1", "3", "10", "30", "100", "200"])
     ax.set_xlabel("number of neighbours $k$ (log scale)")
     ax.set_ylabel("error rate")
-    ax.set_ylim(0, 0.6); ax.set_xlim(0.9, 320)
+    ax.set_ylim(0, 0.6); ax.set_xlim(0.9, 230)
     ax.set_yticks([0, 0.1, 0.2, 0.3, 0.4, 0.5]); ax.set_yticklabels(["0%", "10%", "20%", "30%", "40%", "50%"])
     lm.save(fig, __file__, "ch01_knn_error")
 
@@ -130,7 +130,7 @@ def fig_toy():
     d = np.linalg.norm(pts - q, axis=1); order = np.argsort(d)
     print("toy distances", dict(zip(names, d.round(3))))
     fig, ax = plt.subplots(figsize=(lm.WIDTHS["margin"], 1.95))
-    for k, ls, a in zip([1, 3, 5], ["-", "--", ":"], [-58, -12, -78]):
+    for k, ls, a in zip([1, 3, 5], ["-", "--", ":"], [-58, -12, -42]):
         r = d[order[k - 1]] + 0.06
         ax.add_patch(Circle(q, r, fill=False, ec=lm.GRAY, lw=0.8, ls=ls))
         ang = np.deg2rad(a)

@@ -1,9 +1,9 @@
 """Chapter 5: a 10-layer sigmoid network at initialisation.
 Width 100, inputs x ~ N(0, I), random labels, logistic loss, batch 500.
-(a) distribution of each layer's activations with the classic init
-    W ~ U(-1/sqrt(n), 1/sqrt(n)): everything piles up near 0.5;
-(b) RMS weight gradient per layer, for the classic init and for weights
-    four times... larger (std 4/sqrt(n)), on a log scale."""
+(a) histogram of the local slopes sigma'(a) over all hidden units and inputs,
+    for the classic init W ~ U(-1/sqrt(n), 1/sqrt(n)) and for much larger
+    weights, std 4/sqrt(n);
+(b) RMS weight gradient per layer for the same two inits, on a log scale."""
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "shared"))
 import numpy as np

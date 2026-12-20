@@ -109,17 +109,18 @@ s2 = [("conv", 3, 2)] + [("conv", 3, 1)] * 15
 
 fig, ax = lm.figure(3.9, aspect=0.64)
 x16 = np.arange(1, 17)
+YMAX = 305
 ax.axhline(224, color=lm.GRAY, lw=0.8, ls=(0, (4, 3)))
-ax.text(9.0, 230, "width of a $224\\times224$ image", fontsize=7.5, color=lm.GRAY, va="bottom")
+ax.text(19.6, 219, "width of a $224\\times224$ image", fontsize=7.5, color=lm.GRAY, va="top", ha="right")
 ax.plot(x16, rf_curve(plain), "-o", ms=2.8, color=lm.BLUE)
 ax.plot(np.arange(1, 14), vgg_r, "-o", ms=2.8, color=lm.ACCENT)
-ax.plot(np.arange(1, 9), dil, "-o", ms=2.8, color=lm.PURPLE)
+ax.plot(np.arange(1, 9), dil, "-o", ms=2.8, color=lm.PURPLE, clip_on=True)
 ax.text(16.3, rf_curve(plain)[-1], "$3\\times3$, stride 1", color=lm.BLUE, fontsize=7.5, va="center")
-ax.text(13.3, vgg_r[-1] - 6, "$3\\times3$ with a $2\\times2$\npool after each block", color=lm.ACCENT,
+ax.text(13.4, vgg_r[-1] - 18, "$3\\times3$ with a $2\\times2$\npool after each block", color=lm.ACCENT,
         fontsize=7.5, va="center")
-ax.text(8.35, dil[-1] + 6, "$3\\times3$, dilation\ndoubling each layer", color=lm.PURPLE, fontsize=7.5,
-        va="center")
-ax.set_xlim(0.5, 19.8); ax.set_ylim(0, 540)
+ax.text(7.6, 300, "$3\\times3$, dilation\ndoubling each layer\n(511 by layer 8)", color=lm.PURPLE,
+        fontsize=7.5, va="top", ha="left")
+ax.set_xlim(0.5, 19.8); ax.set_ylim(0, YMAX)
 ax.set_xticks([1, 4, 8, 12, 16])
 ax.set_xlabel("number of convolutional layers")
 ax.set_ylabel("receptive field (pixels)")
@@ -175,7 +176,7 @@ ax.plot(xx, np.exp(-xx ** 2 / (2 * sig ** 2)), color=lm.INK, lw=0.9, ls="--")
 ax.axvspan(-16.5, 16.5, color=lm.BLUE, alpha=0.08, lw=0)
 ax.set_xlim(-20, 20); ax.set_yticks([0, 1]); ax.set_xticks([-16, 0, 16])
 ax.set_title("centre row, $L=16$", fontsize=7.5)
-ax.text(-19, 0.93, "Gaussian,\n$\\sigma=\\sqrt{2L/3}$", fontsize=6.8, ha="left", va="top")
+ax.text(-19, 0.93, "Gaussian,\n$\\sigma=\\sqrt{2L/3}$", fontsize=7, ha="left", va="top")
 ax.set_xlabel("offset (pixels)", fontsize=7.5)
 
 
@@ -194,8 +195,7 @@ ax2 = fig.add_axes([0.835, 0.2, 0.16, 0.66])
 LL = np.arange(1, 33)
 ax2.plot(LL, 2 * LL + 1, color=lm.BLUE, lw=1.4)
 ax2.plot(LL, [w95(L) for L in LL], color=lm.ACCENT, lw=1.4)
-ax2.text(31, 2 * 31 + 1 - 4, "theoretical", color=lm.BLUE, fontsize=7, ha="right", va="top",
-         rotation=0)
+ax2.text(2, 62, "theoretical", color=lm.BLUE, fontsize=7, ha="left", va="top")
 ax2.text(31, w95(31) + 3, "95% of\ninfluence", color=lm.ACCENT, fontsize=7, ha="right", va="bottom")
 ax2.set_xlabel("depth $L$", fontsize=7.5)
 ax2.set_title("width (pixels)", fontsize=7.5)

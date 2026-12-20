@@ -1,0 +1,1511 @@
+% ============================================================
+% Volume 10, Chapter 4 — Exact Likelihoods: Autoregressive Models and Flows
+% Figures: figures/src/ch04_*.py (matplotlib; ch04_common.py holds the
+% synthetic binary-digit renderer, a NumPy MADE and a NumPy 2-D RealNVP);
+% three TikZ diagrams inline (MADE masks, WaveNet's dilated convolutions,
+% the affine coupling layer).
+% Notation: data x in R^D with coordinates x_1..x_D; x_{<d} = (x_1..x_{d-1})
+% (the x_{1:d-1} of Chapter 1); latent z in R^D (same size as x for flows);
+% f: x -> z is the normalising direction, g = f^{-1}: z -> x the generative
+% direction; J_f(x) = df/dx in R^{DxD}; coupling split x = (x_a, x_b) with
+% scale s and shift t.  \log is the natural log (nats).
+% ============================================================
+\chapter{Exact Likelihoods: Autoregressive Models and Flows}\label{ch:04}
+
+\begin{bridge}
+You know from Chapter~\ref{ch:01} that the chain rule of probability can
+rewrite any distribution exactly as a product of one-dimensional
+conditionals, and that the change-of-variables formula of
+\seevol{3}{Chapter 2} gives the density of a push-forward when the map is
+invertible. You have watched VAEs settle for a bound on the likelihood
+(Chapter~\ref{ch:02}) and GANs give it up altogether
+(Chapter~\ref{ch:03}). This chapter builds the two families that refuse to
+compromise: autoregressive models, which turn the chain rule into a neural
+network, and normalising flows, which turn the change-of-variables formula
+into one. Both compute $\log p_{\bm\theta}(\vect{x})$ exactly, and at the
+end we'll see that they are two faces of the same idea.
+\end{bridge}
+
+In September 2016, DeepMind published a model called WaveNet that could
+speak. Not by stitching together snippets of recorded speech, as the
+best text-to-speech systems of the day did, but by generating the raw sound
+wave itself, one number at a time: sixteen thousand numbers for every
+second of audio, each drawn from a probability distribution that depended
+on all the numbers before it. Listeners rated its voices as more natural
+than those of the best existing systems, and it could also babble
+plausible piano music when trained on piano recordings instead of speech.
+
+There was a catch. Generating one number at a time means sixteen thousand
+passes through a deep network for every second of sound, each waiting for
+the one before. The original WaveNet was far too slow to answer a question
+on your phone. A year later the same team published \emph{Parallel
+WaveNet}, which made all the numbers of a clip at once instead of one by
+one and was fast enough to run in real time; it went on to produce voices for Google
+Assistant. The trick was to train a second network of a different kind, a
+\emph{normalising flow}, to imitate the first.
+
+Those two networks are the two halves of this chapter. Both compute the
+exact probability of any data point, something neither the VAE nor the GAN
+could do, and they get there by opposite routes. The first takes one small,
+careful step at a time. The second takes one big, reversible leap. By the
+end you'll see why the flow could learn from the autoregressive model so
+easily: underneath, they are built from the same piece.
+
+% ------------------------------------------------------------
+\section{One pixel at a time}\label{sec:ch04-ar}
+
+Let's start from the identity of Chapter~\ref{ch:01}. For any distribution
+over $D$ numbers $\vect{x} = (x_1, \dots, x_D)$ and any fixed order of
+those numbers, the chain rule of probability says
+\begin{equation}\label{eq:ch04-chain}
+  p(\vect{x}) = \prod_{d=1}^{D} p(x_d \given \vect{x}_{<d}),
+  \qquad \vect{x}_{<d} = (x_1, \dots, x_{d-1}) ,
+\end{equation}
+with $\vect{x}_{<1}$ empty, so the first factor is just $p(x_1)$. This is
+equation~\eqref{eq:ch01-chain} again with shorter notation. Nothing has been
+assumed. Every distribution can be written this way, and the factorisation
+holds for every choice of order.
+
+What~\eqref{eq:ch04-chain} buys us is a change of question. Instead of
+asking ``how probable is this whole image?'', which no network can answer
+directly, we ask $D$ small questions: ``given the pixels so far, what is the
+next one?'' Each of those is a prediction problem of exactly the kind
+Volume~5 taught networks to solve. For a black-and-white pixel the
+answer is a probability of ink, a logistic regression; for an 8-bit grey
+level it is a softmax over 256 values, a 256-way classifier. An
+\emph{autoregressive model} is a neural network that answers all $D$
+questions, so that $p_{\bm\theta}(x_d \given \vect{x}_{<d})$ is whatever the
+network says.\sidenote{``Autoregressive'' comes from time-series
+statistics, where a value is regressed on its own past values. Here the
+``past'' is simply ``earlier in the chosen order''.}
+
+\begin{example}{The chain rule on the index card}{ch04-stripes}
+Recall the $2\times 2$ black-and-white images of
+Example~\ref{ex:ch01-tiny}: each of the four stripe images has probability
+$0.2$ and the other 12 images share the remaining $0.2$, so each has
+$1/60$. Number the pixels in reading order, top row $(x_1, x_2)$, bottom row
+$(x_3, x_4)$, with $1$ for black. The top stripe is $\vect{x} = (1,1,0,0)$.
+Let's compute its four conditionals from the table, each as a ratio of sums
+of table entries.
+\begin{itemize}
+  \item $p(x_1 = 1)$: eight images have $x_1 = 1$, two of them stripes. So
+  $p(x_1 = 1) = 2(0.2) + 6/60 = 0.5$.
+  \item $p(x_2 = 1 \given x_1 = 1)$: the images starting $1,1$ are the top
+  stripe and three others, with total $0.2 + 3/60 = 0.25$. Divide by
+  $p(x_1 = 1)$: $0.25/0.5 = 0.5$.
+  \item $p(x_3 = 0 \given 1, 1)$: of the images starting $1,1$, those with
+  $x_3 = 0$ are $1100$ and $1101$, total $0.2 + 1/60 = 0.2167$. Divide by
+  $0.25$: $0.867$.
+  \item $p(x_4 = 0 \given 1, 1, 0)$: $1100$ against $1101$, so
+  $0.2/0.2167 = 0.923$.
+\end{itemize}
+The product is $0.5 \times 0.5 \times 0.867 \times 0.923 = 0.200$, the
+table entry, as it must be. Notice how the conditionals carry the
+structure: once the model has seen a black top row, it is $87\%$ sure the
+bottom-left pixel is white. That is ``knowing one pixel tells you about its
+neighbours'', the dependency that the independent-pixel model of
+Chapter~\ref{ch:01} threw away.
+\end{example}
+
+\subsection{Training is just classification}
+
+Taking the logarithm of~\eqref{eq:ch04-chain} turns the product into a sum
+(using $\log ab = \log a + \log b$):
+\begin{equation}\label{eq:ch04-ar-loglik}
+  \log p_{\bm\theta}(\vect{x}) = \sum_{d=1}^{D} \log p_{\bm\theta}(x_d \given \vect{x}_{<d}) .
+\end{equation}
+Maximum likelihood, equation~\eqref{eq:ch01-mle}, asks us to maximise the
+average of this over the training set. Each term is the log-probability that
+a classifier assigns to the correct answer, so $-\log p_{\bm\theta}(\vect{x})$
+is a sum of $D$ cross-entropy losses, one per pixel. Training an
+autoregressive model is training $D$ classifiers at once, with the
+standard loss of \seevol{3}{Chapter 7}. There is no bound, no game and no
+sampling inside the loss: just the exact log-likelihood, computed and
+differentiated like any other classification loss.
+
+\begin{whybox}{During training the model is handed the true earlier pixels. Isn't that cheating?}
+It feels like cheating, because at generation time nobody will hand the
+model the true pixels: it will have to condition on its own earlier
+guesses. But look at what~\eqref{eq:ch04-ar-loglik} asks for. The term
+$\log p_{\bm\theta}(x_d \given \vect{x}_{<d})$ is a statement about the
+conditional distribution \emph{given} the real $\vect{x}_{<d}$, and the
+real $\vect{x}_{<d}$ is exactly what a training image provides. Feeding in
+the true prefix is not a shortcut; it is the definition of the quantity we
+are maximising. And sampling $x_1$, then $x_2$ given that, and so on
+produces exact samples from $p_{\bm\theta}$ by the chain rule, so if every
+learned conditional matched the data's, the samples would come from
+$p_{\text{data}}$ itself. In sequence models this practice is called \emph{teacher forcing}
+(\seevol{7}{Chapter 3}). The honest caveat is that real conditionals are
+imperfect, and during generation small errors can push the prefix into
+territory that never appeared in training, where the model's predictions
+are worse. Language models live with the same mismatch, as Volume~8
+discusses.
+\end{whybox}
+
+\subsection{The simplest autoregressive network}
+
+The most direct way to build the $D$ conditionals is to give each pixel its
+own logistic regression on all the earlier pixels:
+\begin{equation}\label{eq:ch04-fvsbn}
+  p_{\bm\theta}(x_d = 1 \given \vect{x}_{<d}) = \sigma\Big(b_d + \sum_{j<d} W_{dj}\, x_j\Big) ,
+\end{equation}
+where $\sigma$ is the logistic sigmoid, $b_d$ is a bias and only the
+entries of $\mat{W} \in \R^{D\times D}$ below the diagonal are used.
+This model is sometimes called a \emph{fully visible sigmoid belief
+network}. For $28\times 28$ images it has $783 \cdot 784/2 = 306{,}936$
+weights plus $784$ biases, about $3\times 10^5$ numbers in place of the
+$10^{236}$ of the full table. Each conditional is linear in the earlier
+pixels, though, which is a strong restriction. The natural upgrade is a
+small neural network per pixel, but $D$ separate networks would be
+wasteful; much of what predicts pixel $200$ (``is there a stroke passing
+nearby?'') also predicts pixel $201$. The 2011 \emph{NADE} model of Hugo
+Larochelle and Iain Murray shared one hidden layer across all the
+conditionals, and the next section shows the cleanest way to share a whole
+network.
+
+Figure~\ref{fig:ch04-ar-samples} shows what the extra structure buys. Panel
+(b) samples each pixel independently with the right marginal probability
+of ink; panel (c) samples from an autoregressive network trained on the same
+data. On held-out images the independent model needs $55.5$ nats per image
+and the autoregressive model $27.3$, about $0.41$ against $0.20$ bits per
+pixel (equation~\eqref{eq:ch01-bpd}). The likelihood and the eye agree:
+modelling the dependencies halves the code length and turns speckle into
+strokes.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch04_ar_samples.pdf}
+\caption{What dependencies are worth. (a) Held-out images from a synthetic
+stand-in for handwritten digits ($14\times 14$ binary glyphs rendered from
+fonts with random distortions; no real dataset). (b) Samples from the
+independent-pixel model: each pixel drawn with its own probability of ink.
+(c) The first 24 samples from an autoregressive network (a MADE,
+Section~\ref{sec:ch04-masks}) trained on 12,000 such images in NumPy.
+Notice that (b) gets the average ink right and nothing else, while (c)
+draws connected strokes and loops, often recognisable digits, because each
+pixel was chosen knowing the pixels above it.}
+\label{fig:ch04-ar-samples}
+\end{widefigure}
+
+\subsection{Generating: one step at a time}
+
+Sampling runs the chain rule forwards. Draw $x_1$ from $p_{\bm\theta}(x_1)$;
+feed it in and draw $x_2$ from $p_{\bm\theta}(x_2 \given x_1)$; feed both in
+and draw $x_3$; and so on to $x_D$. Each draw is from a one-dimensional
+distribution, a biased coin or a 256-sided die, which the inverse-CDF method
+of \seevol{3}{Chapter 8} handles in one line. Figure~\ref{fig:ch04-ar-steps}
+shows three images being drawn this way.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.86\linewidth]{ch04_ar_steps.pdf}
+\caption{Drawing three samples pixel by pixel, in reading order. Pale grey
+pixels have not been generated yet; the outlined pixel is the next one to be
+drawn. Notice that the model commits early: by about two-thirds of the way
+through, the digit's identity is settled, and every later pixel is chosen
+to be consistent with what came before.}
+\label{fig:ch04-ar-steps}
+\end{figure}
+
+There is an asymmetry here that will shape everything that follows. During
+\emph{training}, all the true pixels are available at once, so all $D$
+conditionals can in principle be computed in parallel. During
+\emph{sampling}, the $d$th conditional cannot be evaluated until $x_{d-1}$
+has been drawn, so the $D$ steps are inescapably sequential. Evaluating
+likelihoods is fast; generating is slow. Hold on to that sentence.
+
+\begin{whybox}{Does the order of the pixels matter?}
+Mathematically, no: equation~\eqref{eq:ch04-chain} is exact for every one
+of the $D!$ orders, so a model with unlimited capacity could use any of
+them. Practically, yes, because real networks have limited capacity and
+some conditionals are easier to learn than others. Reading order is the
+usual choice for images because the pixels just above and to the left are
+good predictors of the next one; for audio and text, time order is natural.
+Some models train with many orders at once (the MADE of the next section
+can, by reshuffling its masks), which can act as a regulariser. What you
+cannot do is change the order of a trained model for free: its conditionals were learned for one order, and the
+$p(x_d \given \vect{x}_{<d})$ of a different order are different functions.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Masks: every conditional in one pass}\label{sec:ch04-masks}
+
+We want one network, with shared weights, that takes the whole image
+$\vect{x}$ and returns all $D$ conditionals at once, so that training costs
+a single forward pass. The danger is plain: a network that sees all of
+$\vect{x}$ can look at $x_d$ while predicting $x_d$. The fix is to cut
+exactly the connections that would let information flow from $x_j$ to the
+output for $x_d$ whenever $j \geq d$. All the architectures in this section
+are ways of doing that cutting efficiently.
+
+\subsection{MADE: an autoencoder with holes}
+
+The \emph{masked autoencoder for distribution estimation}, or MADE
+(Germain, Gregor, Murray and Larochelle, 2015), starts from an ordinary
+fully connected network with $D$ inputs and $D$ outputs and multiplies each
+weight matrix, element by element, by a fixed binary mask. The masks come
+from a simple bookkeeping rule. Give input $d$ the label $d$. Give every
+hidden unit $k$ a label $m_k \in \{1, \dots, D-1\}$, meaning ``this unit
+may know about inputs $1$ to $m_k$''. Then allow a connection
+\begin{itemize}
+  \item from input $d$ into hidden unit $k$ only if $d \leq m_k$;
+  \item from hidden unit $k$ into the output for $x_d$ only if $m_k < d$.
+\end{itemize}
+Figure~\ref{fig:ch04-made} draws the result for $D = 3$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,
+  unit/.style={circle, draw=accent, fill=accent!8, minimum size=7.5mm, inner sep=0pt},
+  io/.style={rounded corners=2pt, draw=black!50, fill=black!4, minimum height=6.5mm,
+             inner sep=3pt},
+  edge/.style={-{Stealth[length=1.6mm]}, accent!70!black, thick}]
+  % inputs
+  \node[io] (x1) at (0,0) {$x_1$};
+  \node[io] (x2) at (2.2,0) {$x_2$};
+  \node[io, draw=black!25, text=black!45] (x3) at (4.4,0) {$x_3$};
+  % hidden, with degree labels
+  \node[unit] (h1) at (-0.5,1.8) {$1$};
+  \node[unit] (h2) at (1.4,1.8) {$2$};
+  \node[unit] (h3) at (3.0,1.8) {$1$};
+  \node[unit] (h4) at (4.9,1.8) {$2$};
+  % outputs
+  \node[io, draw=black!25, text=black!45] (o1) at (0,3.6) {$p(x_1)$};
+  \node[io] (o2) at (2.2,3.6) {$p(x_2 \given x_1)$};
+  \node[io] (o3) at (4.6,3.6) {$p(x_3 \given x_1, x_2)$};
+  % input -> hidden: d <= m_k
+  \foreach \h in {h1,h2,h3,h4} \draw[edge] (x1) -- (\h);
+  \foreach \h in {h2,h4} \draw[edge] (x2) -- (\h);
+  % hidden -> output: m_k < d
+  \foreach \h in {h1,h3} \draw[edge] (\h) -- (o2);
+  \foreach \h in {h1,h2,h3,h4} \draw[edge] (\h) -- (o3);
+  % notes
+  \node[font=\footnotesize, text=black!60, align=left, anchor=west] at (6.0,0)
+     {$x_3$ feeds nothing:\\no output may use it};
+  \node[font=\footnotesize, text=black!60, align=left, anchor=west] at (6.0,1.8)
+     {hidden labels $m_k$:\\``knows $x_1..x_{m_k}$''};
+  \node[font=\footnotesize, text=black!60, align=left, anchor=east] at (-0.9,3.6)
+     {bias only};
+\end{tikzpicture}
+\caption{A MADE with three inputs and four hidden units, showing only the
+connections the masks allow. Each hidden unit carries its label $m_k$.
+Follow any path from an input to an output: input $d$ reaches the output
+for $x_{d'}$ only if $d \leq m_k < d'$ for some hidden unit, so only if
+$d < d'$. Notice that $p(x_1)$ receives nothing (it is a learned constant)
+and $x_3$ sends nothing, exactly as the chain rule demands.}
+\label{fig:ch04-made}
+\end{figure}
+
+Why does this work? A path from input $j$ through hidden unit $k$ to output
+$d$ needs both connections, so $j \leq m_k$ and $m_k < d$, which together
+force $j < d$. With more hidden layers the rule is the same at each layer
+(a unit may connect to a unit with an equal or larger label), and the chain
+of inequalities still ends with $j < d$. So output $d$ is a function of
+$\vect{x}_{<d}$ only, however deep the network. One forward pass computes
+all $D$ conditionals; one backward pass trains them all. The listing below
+builds the masks and checks the claim.
+
+\begin{lstlisting}
+import numpy as np
+def made_masks(D, H, rng):
+    m_in = np.arange(1, D + 1)          # input labels 1..D
+    m_hid = rng.integers(1, D, size=H)  # labels 1..D-1
+    M1 = m_hid[None, :] >= m_in[:, None]   # in d -> hid k
+    M2 = m_in[None, :] > m_hid[:, None]    # hid k -> out d
+    return M1.astype(float), M2.astype(float)
+
+D, H = 5, 16
+rng = np.random.default_rng(0)
+M1, M2 = made_masks(D, H, rng)
+W1 = rng.normal(size=(D, H)) * M1       # masked weights
+W2 = rng.normal(size=(H, D)) * M2
+
+def logits(x):                          # all D conditionals
+    return np.maximum(x @ W1, 0) @ W2   # in one pass
+
+# Can input j reach output d? Rows: inputs; cols: outputs.
+print(((M1 @ M2) > 0).astype(int))      # upper triangular
+x = rng.integers(0, 2, D).astype(float)
+x2 = x.copy(); x2[2] = 1 - x2[2]        # flip x_3 ...
+moved = np.nonzero(logits(x2) != logits(x))[0] + 1
+print(moved)                            # ... 4 and 5 move
+\end{lstlisting}
+
+The first print shows ones only above the diagonal: input $j$ can influence
+output $d$ only when $j < d$. The second confirms it on actual numbers:
+flipping $x_3$ changes the predictions for $x_4$ and $x_5$ and nothing
+else. The model behind Figure~\ref{fig:ch04-ar-samples} is built the same way,
+with 600 hidden units and a masked direct connection from inputs to
+outputs.
+
+\begin{pitfall}
+\textbf{The off-by-one leak.} Use $\leq$ where the rule says $<$ in the
+output mask, and output $d$ can see $x_d$. Training then goes beautifully:
+the network learns to copy its input, the loss plunges towards zero, and
+you feel like a genius. The samples are garbage, because at generation time
+the pixel being predicted has not been drawn yet, so there is nothing to
+copy. A training loss that looks too good to be true is the classic
+symptom. The fix is the check in the listing: perturb one input and confirm
+that no output at or before it changes. Run it whenever you touch a mask.
+\end{pitfall}
+
+\subsection{PixelCNN: masks for convolutions}
+
+Images have more structure than a generic vector: the best predictors of a
+pixel are its neighbours, and the same local patterns recur everywhere.
+That is the case for convolutions (\seevol{6}{Chapter 1}), and in 2016
+A\"aron van den Oord, Nal Kalchbrenner and Koray Kavukcuoglu applied the
+masking idea to them. A convolution computes each output pixel from a small
+window of input pixels centred on it. In \emph{PixelCNN}, each filter is
+multiplied by a mask that zeroes the window positions at or after the centre
+in reading order, so the output at a pixel can only depend on pixels above
+it and to its left (Figure~\ref{fig:ch04-pixelcnn}a). Stack such layers and
+the network is still autoregressive.
+
+There is one subtlety. The first layer must not see the centre pixel, since
+that is the one being predicted; this is \emph{mask A}. But in later layers
+the value at the centre position is no longer the raw pixel: it is a feature
+computed, by the layers below, from earlier pixels only. Later layers may
+therefore use the centre position, and they use \emph{mask B}, which keeps
+it (Figure~\ref{fig:ch04-pixelcnn}b). For colour images the same trick runs
+across channels too: red is predicted from earlier pixels, green from those
+plus this pixel's red, blue from both, and each value comes out of a softmax
+over 256 intensity levels.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_pixelcnn.pdf}
+\caption{Masked convolutions in PixelCNN. (a) Mask A, for the first layer,
+excludes the centre pixel (outlined). (b) Mask B, for later layers, keeps
+it. (c) The input pixels that can influence the prediction for the marked
+pixel after one mask-A layer and four mask-B layers, computed by composing
+the masks. Notice the gold triangle: pixels that come earlier in reading
+order and are just as close, but that no stack of these masks ever
+reaches. That is PixelCNN's blind spot.}
+\label{fig:ch04-pixelcnn}
+\end{figure}
+
+Masked convolutions have a curious flaw, visible in
+Figure~\ref{fig:ch04-pixelcnn}c: information from the upper right never
+propagates far, so a triangular \emph{blind spot} opens up, made of pixels
+the model is allowed to use but can't reach. The reason is geometric. The
+only window positions to the right of the centre lie in the row above, so
+every step to the right costs a step upwards. A pixel three columns to the
+right but only one row up can never be reached, however many layers you
+stack. The \emph{Gated PixelCNN},
+later the same year, fixed this with two stacks of layers, one seeing
+everything above the current row and one seeing the current row to the
+left. PixelCNN++ (2017) replaced the 256-way softmax with a smooth
+distribution over grey levels, so that the model knows $127$ and $128$ are
+neighbours.
+
+\subsection{WaveNet: reaching far back in time}
+
+Audio poses the same problem in one dimension with a nasty twist: scale. At
+16{,}000 samples per second, one cycle of a speaking voice's pitch spans a hundred
+or more samples, and a syllable spans thousands. An ordinary causal
+convolution, one that looks only at the present and past, with a window of
+two samples needs a layer per sample of history: a thousand layers to look
+back a thousand samples.
+
+WaveNet's answer was the \emph{dilated} causal convolution: a convolution
+whose two taps are $\delta$ samples apart instead of adjacent, where
+$\delta$ is the dilation. Stack layers with dilations $1, 2, 4, 8, \dots$ and
+each layer doubles how far back the top can see, as in
+Figure~\ref{fig:ch04-wavenet}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.5cm, y=0.95cm]
+  \def\dils{{0,1,2,4,8}}
+  % faint edges for every node
+  \foreach \L in {1,...,4}{
+    \pgfmathtruncatemacro{\d}{\dils[\L]}
+    \pgfmathtruncatemacro{\Lm}{\L-1}
+    \foreach \j in {0,...,15}{
+      \draw[black!14] (\j,\Lm) -- (\j,\L);
+      \pgfmathtruncatemacro{\k}{\j-\d}
+      \ifnum\k>-1 \draw[black!14] (\k,\Lm) -- (\j,\L); \fi
+    }}
+  % highlighted dependency tree of the last output
+  \foreach \a/\b/\L in {15/15/4, 7/15/4,
+     15/15/3, 11/15/3, 7/7/3, 3/7/3,
+     15/15/2, 13/15/2, 11/11/2, 9/11/2, 7/7/2, 5/7/2, 3/3/2, 1/3/2,
+     15/15/1, 14/15/1, 13/13/1, 12/13/1, 11/11/1, 10/11/1, 9/9/1, 8/9/1,
+     7/7/1, 6/7/1, 5/5/1, 4/5/1, 3/3/1, 2/3/1, 1/1/1, 0/1/1}{
+    \pgfmathtruncatemacro{\Lm}{\L-1}
+    \draw[accent, thick] (\a,\Lm) -- (\b,\L);}
+  % nodes
+  \foreach \L in {0,...,4}{
+    \foreach \j in {0,...,15}{
+      \fill[black!25] (\j,\L) circle (2.4pt);}}
+  \foreach \j/\L in {15/4, 15/3, 7/3, 15/2, 11/2, 7/2, 3/2}
+    \fill[accent] (\j,\L) circle (2.6pt);
+  \foreach \j in {1,3,5,7,9,11,13,15} \fill[accent] (\j,1) circle (2.6pt);
+  \foreach \j in {0,...,15} \fill[accent] (\j,0) circle (2.6pt);
+  % labels
+  \foreach \L/\t in {0/input, 1/{dilation 1}, 2/{dilation 2}, 3/{dilation 4}, 4/{dilation 8}}
+    \node[anchor=west, font=\footnotesize, text=black!65] at (16.0,\L) {\t};
+  \node[anchor=south, font=\footnotesize, text=accent!80!black] at (15,4.1) {output};
+  \draw[-{Stealth[length=2mm]}, black!45] (0,-0.45) -- node[below, font=\footnotesize, text=black!60] {time} (15,-0.45);
+\end{tikzpicture}
+\caption{A stack of dilated causal convolutions, each combining two inputs
+$\delta$ steps apart. The highlighted tree shows everything the top-right
+output depends on. Notice that four layers reach back over all 16 inputs,
+and that nothing to the right of a node ever feeds into it: the model
+predicts the next sample from the past alone.}
+\label{fig:ch04-wavenet}
+\end{figure}
+
+\begin{example}{How far back can WaveNet hear?}{ch04-receptive}
+A causal convolution with kernel size $k$ and dilation $\delta$ lets an
+output see $(k-1)\delta$ samples further back than its input could. Starting
+from the one sample at the bottom, a stack of layers sees
+\[
+  1 + \sum_{\ell} (k-1)\,\delta_\ell
+\]
+samples in total. For the four layers of Figure~\ref{fig:ch04-wavenet}
+($k = 2$, $\delta = 1, 2, 4, 8$) that is $1 + 15 = 16$. The WaveNet paper
+used blocks of ten layers with dilations $1, 2, 4, \dots, 512$, giving
+$1 + (1 + 2 + \cdots + 512) = 1 + 1023 = 1024$ samples per block, or
+$1024/16{,}000 = 64$ milliseconds of audio. Stacking three such blocks gives
+$1 + 3 \times 1023 = 3070$ samples, about $0.19$ seconds, using only 30
+layers. Without dilation, the same reach would take 3069 layers.
+\end{example}
+
+WaveNet's other choices are echoes of PixelCNN's. Each audio sample was
+squashed to one of 256 levels by a logarithmic companding curve, called
+$\mu$-law, that spends more levels on quiet sounds, where the ear is most
+sensitive, and the network predicted a 256-way softmax. To make speech,
+the network was also given the text to be spoken, in the form of linguistic
+features, as extra inputs to every layer: a \emph{conditional}
+autoregressive model, $p(\vect{x} \given \text{text})$.
+
+\begin{history}{A\"aron van den Oord's remarkable run (2016--2017)}
+In under two years, one researcher at DeepMind was first author on a
+run of papers that shaped this whole volume. \emph{Pixel Recurrent Neural
+Networks} (with Kalchbrenner and Kavukcuoglu) introduced PixelRNN and
+PixelCNN and won a best paper award at ICML 2016. \emph{Conditional Image
+Generation with PixelCNN Decoders} gave the gated, blind-spot-free version
+and showed it could draw images of a requested class. \emph{WaveNet} carried
+the idea to raw audio that autumn. Then came VQ-VAE in 2017
+(Chapter~\ref{ch:02}), whose discrete codes were modelled by a PixelCNN,
+and Parallel WaveNet, which closes this chapter's story. The thread through
+all of them: exact likelihoods plus careful architecture can compete on
+sample quality, which, for audio especially, they did.
+\end{history}
+
+The same masking idea runs the most famous autoregressive models of all.
+The causal attention mask of a Transformer language model
+(\seevol{7}{Chapter 7}) zeroes the attention from each token to every later
+token, which is MADE's trick applied to attention instead of to weight
+matrices. Volume~8 is, in this sense, a book about one very large
+autoregressive model. And images can be turned into tokens and modelled the
+same way, as the VQ-VAE of Chapter~\ref{ch:02} did with a PixelCNN.
+
+\begin{inpractice}
+\textbf{Autoregressive models in real systems.} \emph{Discrete outputs are
+the norm:} pixels, audio samples and text are all predicted with a softmax
+over a finite vocabulary (256 levels, $\mu$-law codes or subword tokens),
+which sidesteps continuous densities entirely. \emph{Sampling is the
+bottleneck:} a model generating $D$ values calls its network $D$ times in
+sequence, so practical systems cache the work done for earlier positions
+instead of recomputing it; for Transformers this is the KV cache of
+Volume~8. \emph{Temperature and truncation:} because each step is an
+explicit distribution, you can sharpen it (divide the logits by a
+temperature below 1) or cut its tail before sampling, trading diversity for
+quality, the same knobs a chatbot uses.
+\end{inpractice}
+
+\subsection{What the step-by-step approach is good and bad at}
+
+For years autoregressive models held the record for likelihood on natural
+images. Table~\ref{tab:ch04-bpd} collects some well-known published scores
+on CIFAR-10, a dataset of $32\times 32$ colour photographs; lower is better,
+and recall from Example~\ref{ex:ch01-bpd} that a model that knew nothing
+would score 8 bits per dimension. The flows in the bottom rows are the
+subject of the rest of the chapter.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Test-set bits per dimension on CIFAR-10 reported in the original
+papers (lower is better). Autoregressive models led this scoreboard; flows
+trailed them, trading likelihood for one-pass sampling.}
+\label{tab:ch04-bpd}
+\begin{tabular}{@{}l l c@{}}
+\toprule
+Model & Family & bits/dim \\
+\midrule
+PixelCNN (2016) & autoregressive & 3.14 \\
+PixelRNN (2016) & autoregressive & 3.00 \\
+PixelCNN++ (2017) & autoregressive & 2.92 \\
+Sparse Transformer (2019) & autoregressive & 2.80 \\
+\midrule
+RealNVP (2016) & flow & 3.49 \\
+Glow (2018) & flow & 3.35 \\
+Flow++ (2019) & flow & 3.08 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The strengths are an exact likelihood, a stable loss that is plain
+classification, and conditionals as expressive as you like, including
+multimodal ones, which is exactly what the VAE's blurry Gaussian decoder
+lacked (Chapter~\ref{ch:02}). The weaknesses: sampling takes $D$
+sequential network calls (3{,}072 for a tiny CIFAR image, 16{,}000 per
+second of audio); there is no latent code to interpolate or edit; and the
+order is an arbitrary choice imposed on data that, for images, has none.
+
+\begin{keyidea}
+An autoregressive model turns density estimation into $D$ classification
+problems, one per coordinate, using the chain rule. Masks let one network
+compute all the conditionals in a single pass, so training and likelihood
+evaluation are fast; sampling still takes $D$ sequential steps.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Flows: densities that survive a change of variables}\label{sec:ch04-cov}
+
+The second family keeps the GAN's dream of one-pass sampling and asks what
+it would take to have an exact likelihood as well. Recall the push-forward
+model of Chapter~\ref{ch:01}: draw $\vect{z}$ from a simple base
+distribution, usually $\mathcal{N}(\vect{0}, \mat{I})$, and set
+$\vect{x} = \vect{g}(\vect{z})$. Example~\ref{ex:ch01-lognormal} found the
+density of $x = e^z$ with the change-of-variables formula, and noted that
+the trick needed $g$ to be invertible. A \emph{normalising flow} makes that
+requirement into a design principle: build $\vect{g}$ from pieces that are
+invertible and whose change-of-variables factor is cheap to compute.
+
+Flows are usually described in the direction from data to noise. We write
+\[
+  \vect{f}: \R^D \to \R^D \quad (\vect{x} \mapsto \vect{z}), \qquad
+  \vect{g} = \vect{f}^{-1}: \R^D \to \R^D \quad (\vect{z} \mapsto \vect{x}) .
+\]
+The map $\vect{f}$ takes a data point and ``normalises'' it, turning the
+data distribution into a standard normal; that is where the name comes from.
+The map $\vect{g}$ runs the other way and generates. Training will use
+$\vect{f}$; sampling will use $\vect{g}$.
+
+\subsection{One dimension: conservation of probability}
+
+Start with $D = 1$ and an increasing map $x = g(z)$, so $z = f(x)$ with
+$f = g^{-1}$. Probability is conserved: the event ``$x \leq x_0$'' is the
+same event as ``$z \leq f(x_0)$'', so the CDFs agree,
+$F_x(x_0) = F_z\big(f(x_0)\big)$. Differentiate both sides with respect
+to $x_0$, using the chain rule of calculus on the right:
+\begin{equation}\label{eq:ch04-cov1d}
+  p_x(x) = p_z\big(f(x)\big)\, \frac{df}{dx}(x) .
+\end{equation}
+For a decreasing map the same steps give a minus sign, which cancels the
+negative derivative, so in general the factor is $\abs{df/dx}$. This is
+the theorem of \seevol{3}{Chapter 2}.
+
+\begin{intuition}
+Think of probability as a fixed amount of paint spread on a rubber band.
+The map $g$ stretches the band, more in some places than others. Paint is
+neither created nor destroyed, so wherever the band is stretched by a
+factor of three, the paint gets three times thinner. The factor
+$\abs{df/dx} = 1/\abs{dg/dz}$ in~\eqref{eq:ch04-cov1d} is exactly that
+thinning. A flow learns how to stretch and squeeze a band of Gaussian paint
+until its thickness matches the data.
+\end{intuition}
+
+Figure~\ref{fig:ch04-cov1d} shows this for the map
+$g(z) = z + 1.2\tanh(2z)$, which is increasing because its slope
+$1 + 2.4/\cosh^2(2z)$ is always positive. Near $z = 0$ the slope is $3.4$,
+so a narrow strip of Gaussian probability there gets spread over more than
+three times the width; far out, the slope is close to $1$ and density
+passes through almost unchanged. A single-humped Gaussian becomes a
+two-humped density, with no hump put in by hand: the dip is simply where the
+band was stretched.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\linewidth]{ch04_cov1d.pdf}
+\caption{The change of variables in one dimension. Gaussian noise $z$
+(bottom) is pushed through the increasing map $x = g(z)$ (centre), giving
+the density $p_x$ on the left, computed from~\eqref{eq:ch04-cov1d}; the
+faint grey histogram of 200,000 pushed samples confirms it. Each coloured
+strip carries the same probability before and after. Notice that the
+magenta strip, where the curve is steep, is smeared thin, while the blue
+strip keeps its thickness: stretching is what carves the dip in $p_x$.}
+\label{fig:ch04-cov1d}
+\end{figure}
+
+\begin{example}{Reading a density off a flow}{ch04-flow1d}
+For the map of Figure~\ref{fig:ch04-cov1d}, what is $p_x$ at $x = 0$ and at
+$x = g(1.1)$? Formula~\eqref{eq:ch04-cov1d} needs $f(x)$ and
+$df/dx = 1/(dg/dz)$, the reciprocal of the slope of $g$ at the matching
+$z$ (the derivative of an inverse function).
+\begin{itemize}
+  \item $x = 0$ comes from $z = 0$. There $p_z(0) = 1/\sqrt{2\pi} = 0.399$
+  and $dg/dz = 1 + 2.4 = 3.4$, so $p_x(0) = 0.399/3.4 = 0.117$.
+  \item $z = 1.1$ gives $x = 1.1 + 1.2\tanh(2.2) = 1.1 + 1.2(0.976) =
+  2.271$. There $p_z(1.1) = 0.218$ and $dg/dz = 1 + 2.4/\cosh^2(2.2) =
+  1 + 2.4(0.0479) = 1.115$, so $p_x(2.271) = 0.218/1.115 = 0.195$.
+\end{itemize}
+In log form, $\log p_x(x) = \log p_z(z) - \log\abs{dg/dz}$: the
+log-density of the noise, minus a correction for stretching. That form is
+the one every flow uses.
+\end{example}
+
+\subsection{Many dimensions: the Jacobian determinant}
+
+In $D$ dimensions, a smooth map looks linear when you zoom in close enough
+(\seevol{2}{Chapter 1}): near a point it acts like its Jacobian matrix
+$\mat{J}_{\vect{f}}(\vect{x}) = \partial \vect{f}/\partial \vect{x}
+\in \R^{D\times D}$, whose entry $(i, j)$ is $\partial f_i/\partial x_j$.
+A linear map multiplies every volume by the absolute value of its
+determinant (\seevol{1}{Chapter 4}). So a tiny cube around $\vect{x}$ of
+volume $V$ lands on a tiny parallelepiped around $\vect{z}$ of volume
+$\abs{\det \mat{J}_{\vect{f}}(\vect{x})}\, V$, and the probability inside is
+the same. Matching probability, $p_x(\vect{x}) V = p_z(\vect{z})
+\abs{\det\mat{J}_{\vect{f}}}V$, gives the formula that defines every flow.
+
+\begin{definition}{Normalising flow}{ch04-flow}
+A \emph{normalising flow} is an invertible, differentiable map
+$\vect{f}_{\bm\theta}: \R^D \to \R^D$ with differentiable inverse
+$\vect{g}_{\bm\theta} = \vect{f}_{\bm\theta}^{-1}$, together with a base
+density $p_z$ on $\R^D$ (usually $\mathcal{N}(\vect{0}, \mat{I}_D)$). It
+defines the model
+\begin{equation}\label{eq:ch04-flow}
+  \log p_{\bm\theta}(\vect{x}) = \log p_z\big(\vect{f}_{\bm\theta}(\vect{x})\big)
+  + \log \abs{\det \mat{J}_{\vect{f}_{\bm\theta}}(\vect{x})} ,
+\end{equation}
+where $\mat{J}_{\vect{f}_{\bm\theta}}(\vect{x}) \in \R^{D\times D}$ is the
+Jacobian of $\vect{f}_{\bm\theta}$ at $\vect{x}$. Samples are drawn by
+$\vect{z} \sim p_z$, $\vect{x} = \vect{g}_{\bm\theta}(\vect{z})$.
+\end{definition}
+
+Figure~\ref{fig:ch04-jacobian} shows the geometry for a nonlinear map in
+the plane. A small square maps to a curved patch, but the smaller the
+square, the more nearly that patch is the parallelogram spanned by the
+Jacobian's columns, and the closer its area ratio gets to
+$\abs{\det\mat{J}}$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{ch04_jacobian.pdf}
+\caption{The Jacobian determinant as local area scaling, for the map
+$\vect{g}(\vect{z}) = (z_1 + 0.5\sin 1.5z_2,\; z_2 + 0.25z_1^2 - 0.2)$. (a) A
+square of side $h = 0.45$ with its edge vectors. (b) Its image (shaded) and
+the parallelogram spanned by $h$ times the Jacobian's columns
+$\mathbf{j}_1, \mathbf{j}_2$ (dashed). Here $\det\mat{J} = 1.42$, and the
+exact shaded area is $1.38\,h^2$. Notice that the grid is bent everywhere,
+yet locally every cell is close to a parallelogram; shrink $h$ and the
+two areas agree.}
+\label{fig:ch04-jacobian}
+\end{figure}
+
+Two consequences follow straight from~\eqref{eq:ch04-flow}. First, flows
+\emph{compose}. If $\vect{f} = \vect{f}_K \circ \cdots \circ \vect{f}_1$, the
+chain rule of calculus makes the Jacobian a product,
+$\mat{J}_{\vect{f}} = \mat{J}_{\vect{f}_K} \cdots \mat{J}_{\vect{f}_1}$, each
+evaluated at the right intermediate point. Write $\vect{h}_0 = \vect{x}$
+and $\vect{h}_k = \vect{f}_k(\vect{h}_{k-1})$ for those points. Since the
+determinant of a product is the product of determinants,
+\begin{equation}\label{eq:ch04-compose}
+  \log\abs{\det\mat{J}_{\vect{f}}(\vect{x})} = \sum_{k=1}^{K}
+  \log\abs{\det\mat{J}_{\vect{f}_k}(\vect{h}_{k-1})} .
+\end{equation}
+A deep flow is a stack of simple invertible layers, and its log-determinant
+is a running sum, one term per layer. Second, the generative direction
+carries the reciprocal factor. Differentiating $\vect{g}(\vect{f}(\vect{x}))
+= \vect{x}$ with the chain rule gives $\mat{J}_{\vect{g}}(\vect{z})\,
+\mat{J}_{\vect{f}}(\vect{x}) = \mat{I}$, so the two Jacobians are inverse
+matrices, their determinants are reciprocals, and
+$\log\abs{\det\mat{J}_{\vect{g}}(\vect{z})} =
+-\log\abs{\det\mat{J}_{\vect{f}}(\vect{x})}$. That is why the
+one-dimensional example above could subtract $\log\abs{dg/dz}$ while the
+definition adds $\log\abs{\det\mat{J}_{\vect{f}}}$: they are the same
+number.
+
+\begin{whybox}{Why must $\vect{z}$ have exactly as many numbers as $\vect{x}$? VAEs use far fewer.}
+Because the map has to be invertible, and an invertible smooth map can't
+change dimension. If $\vect{z}$ had $d < D$ numbers, then
+$\vect{g}(\vect{z})$ would trace out at most a $d$-dimensional surface in
+$\R^D$, and, as Chapter~\ref{ch:01} showed, a distribution living on such a
+thin surface has no density in $\R^D$ at all: there is no
+$p_{\bm\theta}(\vect{x})$ to compute, and the Jacobian is not even square,
+so it has no determinant. The VAE avoids the problem by adding noise in the
+decoder, which smears the surface into a full-dimensional cloud; the price
+is that its likelihood becomes an intractable integral. A flow pays the
+opposite price: its latent space is as big as its data, so it is not a
+compressor, and every layer must be a bijection.
+\end{whybox}
+
+\subsection{The determinant problem}
+
+Equation~\eqref{eq:ch04-flow} looks innocent until you count the cost. For
+a general $D\times D$ matrix, computing a determinant takes about
+$\tfrac{2}{3}D^3$ arithmetic operations (by the LU factorisation of
+\seevol{1}{Chapter 4}). For a $32\times 32$ colour image, $D = 3072$, which
+is about $1.9\times 10^{10}$ operations per image, per layer, per training
+step, before we've even computed the Jacobian itself, which would take $D$
+backward passes. That is hopeless. So the whole art of flow design is to
+find layers that are (i) invertible, (ii) expressive, and (iii) have a
+Jacobian whose determinant is cheap. The key structural fact is this.
+
+\begin{whybox}{Why is the determinant of a triangular matrix just the product of its diagonal?}
+Take a lower-triangular $\mat{L}$, with zeros above the diagonal. Expand
+the determinant along the first row (cofactor expansion,
+\seevol{1}{Chapter 4}). The first row is $(L_{11}, 0, \dots, 0)$, so only
+one term survives: $\det\mat{L} = L_{11}\det\mat{L}'$, where $\mat{L}'$ is
+$\mat{L}$ with its first row and column removed. But $\mat{L}'$ is again
+lower triangular, so repeat: $\det\mat{L} = L_{11}L_{22}\cdots L_{DD}$.
+Geometrically: the off-diagonal entries are shears, which slide slices of
+space parallel to each other without changing volume (a deck of cards
+pushed sideways keeps its volume), while the diagonal entries stretch each
+axis. Only the stretches change volume. The cost drops from about $D^3$
+operations to $D$, and its logarithm is a sum,
+$\log\abs{\det\mat{L}} = \sum_d \log\abs{L_{dd}}$.
+\end{whybox}
+
+So we want layers whose Jacobian is triangular, or block-triangular, by
+construction. Where have we seen a function whose $d$th output depends only
+on inputs $1$ to $d$? We'll come back to that question in
+Section~\ref{sec:ch04-arflow}. First, the simplest and most widely used
+answer.
+
+% ------------------------------------------------------------
+\section{Coupling layers: invertible by design}\label{sec:ch04-coupling}
+
+In 2014 Laurent Dinh, David Krueger and Yoshua Bengio proposed a layer of
+almost comic simplicity, refined two years later by Dinh, Jascha
+Sohl-Dickstein and Bengio into the form used today. Split the input into two
+parts, $\vect{x} = (\vect{x}_a, \vect{x}_b)$, for example the first and
+second halves of its coordinates. Leave the first part alone. Change the
+second part by an elementwise scale and shift that depend on the first part:
+\begin{equation}\label{eq:ch04-coupling}
+  \vect{z}_a = \vect{x}_a, \qquad
+  \vect{z}_b = \vect{x}_b \odot \exp\!\big(\vect{s}(\vect{x}_a)\big) + \vect{t}(\vect{x}_a) .
+\end{equation}
+Here $\odot$ is elementwise multiplication, $\exp$ acts elementwise, and
+$\vect{s}$ and $\vect{t}$ are neural networks that take $\vect{x}_a$ and
+output one scale and one shift for each coordinate of $\vect{x}_b$. This is
+an \emph{affine coupling layer}, the core of the RealNVP model
+(``real-valued non-volume preserving''). Figure~\ref{fig:ch04-coupling}
+draws it in both directions.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small, >={Stealth[length=2mm]},
+  v/.style={rounded corners=2pt, draw=black!50, fill=black!4, minimum width=9mm,
+            minimum height=6.5mm, inner sep=2pt},
+  op/.style={circle, draw=accent, fill=white, inner sep=0.5pt, minimum size=6.5mm},
+  nn/.style={lmnode, minimum width=13mm, minimum height=8mm}]
+  \begin{scope}
+    \node[v] (xa) at (0,1.6) {$\vect{x}_a$};
+    \node[v] (xb) at (0,0) {$\vect{x}_b$};
+    \node[nn] (st) at (2.0,0.85) {$\vect{s}, \vect{t}$};
+    \node[op] (m) at (2.0,-0.55) {$\odot$};
+    \node[op] (p) at (3.3,-0.55) {$+$};
+    \node[v] (za) at (4.6,1.6) {$\vect{z}_a$};
+    \node[v] (zb) at (4.6,-0.55) {$\vect{z}_b$};
+    \draw[->, thick] (xa) -- (za);
+    \draw[->, accent!80!black, thick] (xa.east) -| (st.north);
+    \draw[->, thick] (xb.south) |- (m.west);
+    \draw[->, accent!80!black, thick] (st.south) -- node[right, font=\footnotesize] {$e^{\vect{s}}$} (m.north);
+    \draw[->, accent!80!black, thick] (st.east) -| node[above right, font=\footnotesize, pos=0.3] {$\vect{t}$} (p.north);
+    \draw[->, thick] (m) -- (p);
+    \draw[->, thick] (p) -- (zb);
+    \node[font=\footnotesize, text=black!60] at (2.3,2.3) {forward $\vect{f}$: data $\to$ noise};
+  \end{scope}
+  \begin{scope}[xshift=6.6cm]
+    \node[v] (za2) at (0,1.6) {$\vect{z}_a$};
+    \node[v] (zb2) at (0,-0.55) {$\vect{z}_b$};
+    \node[nn] (st2) at (2.0,0.85) {$\vect{s}, \vect{t}$};
+    \node[op] (p2) at (1.3,-0.55) {$-$};
+    \node[op] (m2) at (2.7,-0.55) {$\odot$};
+    \node[v] (xa2) at (4.6,1.6) {$\vect{x}_a$};
+    \node[v] (xb2) at (4.6,-0.55) {$\vect{x}_b$};
+    \draw[->, thick] (za2) -- (xa2);
+    \draw[->, accent!80!black, thick] (za2.east) -| (st2.north);
+    \draw[->, thick] (zb2) -- (p2);
+    \draw[->, accent!80!black, thick] (st2.west) -| node[above left, font=\footnotesize, pos=0.3] {$\vect{t}$} (p2.north);
+    \draw[->, accent!80!black, thick] (st2.east) -| node[right, font=\footnotesize, pos=0.7] {$e^{-\vect{s}}$} (m2.north);
+    \draw[->, thick] (p2) -- (m2);
+    \draw[->, thick] (m2) -- (xb2);
+    \node[font=\footnotesize, text=black!60] at (2.3,2.3) {inverse $\vect{g}$: noise $\to$ data};
+  \end{scope}
+\end{tikzpicture}
+\caption{An affine coupling layer. Forward (left): $\vect{x}_a$ passes
+through unchanged and feeds a network that outputs a scale $\vect{s}$ and
+shift $\vect{t}$ for $\vect{x}_b$. Inverse (right): since
+$\vect{z}_a = \vect{x}_a$, the same network can be run on $\vect{z}_a$ to
+recover the same $\vect{s}$ and $\vect{t}$, which are then undone. Notice
+that the network box is only ever run forwards, in both directions.}
+\label{fig:ch04-coupling}
+\end{figure}
+
+Check the three requirements one at a time.
+
+\emph{Invertible.} Given $\vect{z}$, we know $\vect{x}_a = \vect{z}_a$
+immediately. That means we can compute $\vect{s}(\vect{x}_a)$ and
+$\vect{t}(\vect{x}_a)$ exactly as the forward pass did, and then solve the
+second equation of~\eqref{eq:ch04-coupling} for $\vect{x}_b$:
+\begin{equation}\label{eq:ch04-coupling-inv}
+  \vect{x}_a = \vect{z}_a, \qquad
+  \vect{x}_b = \big(\vect{z}_b - \vect{t}(\vect{z}_a)\big) \odot \exp\!\big(-\vect{s}(\vect{z}_a)\big) .
+\end{equation}
+
+\emph{Cheap determinant.} Order the coordinates as $(\vect{x}_a,
+\vect{x}_b)$ and write the Jacobian in blocks. (Reordering coordinates can
+only flip the sign of a determinant, which the absolute value ignores.) The output $\vect{z}_a$
+depends only on $\vect{x}_a$, and as the identity, so its block row is
+$(\mat{I}, \mat{0})$. The output $\vect{z}_b$ depends on $\vect{x}_a$ in
+some complicated way through the networks, but on $\vect{x}_b$ only
+elementwise: $\partial z_{b,i}/\partial x_{b,j}$ is $e^{s_i}$ if $i = j$ and
+$0$ otherwise. So
+\begin{equation}\label{eq:ch04-coupling-jac}
+  \mat{J}_{\vect{f}} = \begin{pmatrix} \mat{I} & \mat{0} \\[2pt]
+  \dfrac{\partial \vect{z}_b}{\partial \vect{x}_a} & \diag\!\big(e^{\vect{s}(\vect{x}_a)}\big)
+  \end{pmatrix},
+  \qquad
+  \log\abs{\det\mat{J}_{\vect{f}}} = \sum_i s_i(\vect{x}_a) .
+\end{equation}
+The matrix is lower triangular, so by the whybox above the determinant is
+the product of the diagonal: ones from the identity block and $e^{s_i}$ from
+the other. The messy lower-left block, which holds all the networks'
+complexity, never enters. The log-determinant is the sum of the scales the
+network already computed, essentially free.
+
+\emph{Expressive.} The networks $\vect{s}$ and $\vect{t}$ can be anything:
+deep, convolutional, with attention. That freedom is the point, and it is
+also the part that puzzles everyone the first time.
+
+\begin{whybox}{The networks $\vect{s}$ and $\vect{t}$ aren't invertible. How can the layer be?}
+Because nobody ever needs to invert them. Look at~\eqref{eq:ch04-coupling-inv}
+again: to undo the layer we run $\vect{s}$ and $\vect{t}$
+\emph{forwards}, on $\vect{z}_a$, which equals the $\vect{x}_a$ they were
+originally given. The trick is that the part of the input the networks read
+is passed through untouched, so it is still available on the way back. The
+networks decide \emph{how much} to stretch and shift $\vect{x}_b$; the
+operation itself, multiplying by a positive number and adding a number, is
+always reversible, however strange the networks' choices.
+\end{whybox}
+
+All of this is easier to believe once you have pushed numbers through it, so
+here is a single layer small enough to check with a calculator.
+
+\begin{example}{One coupling layer, by hand}{ch04-coupling}
+Take $D = 2$, $\vect{x}_a = x_1$, $\vect{x}_b = x_2$, and suppose the
+networks happen to compute $s(x_1) = 0.5\,x_1$ and $t(x_1) = 2x_1 - 3$.
+Evaluate the model at $\vect{x} = (1, 2)$.
+\begin{itemize}
+  \item Forward: $s = 0.5$, $t = -1$. So $z_1 = 1$ and
+  $z_2 = 2e^{0.5} - 1 = 2(1.6487) - 1 = 2.2974$.
+  \item Log-determinant: $s = 0.5$, by~\eqref{eq:ch04-coupling-jac}.
+  \item Base log-density, for $\mathcal{N}(\vect{0}, \mat{I}_2)$:
+  $\log p_z(\vect{z}) = -\log 2\pi - \tfrac12(z_1^2 + z_2^2) =
+  -1.8379 - \tfrac12(1 + 5.2782) = -4.9770$.
+  \item Model log-density, by~\eqref{eq:ch04-flow}:
+  $\log p(\vect{x}) = -4.9770 + 0.5 = -4.4770$, so
+  $p(\vect{x}) = 0.0114$.
+  \item Inverse check: from $\vect{z} = (1, 2.2974)$, recompute $s = 0.5$,
+  $t = -1$ from $z_1$, and $x_2 = (2.2974 + 1)e^{-0.5} = 3.2974 \times 0.6065
+  = 2.000$. \checkmark
+\end{itemize}
+The layer stretched $x_2$ by $e^{0.5} = 1.65$, so the density at $\vect{x}$
+is $1.65$ times the base density at $\vect{z}$: points get \emph{more}
+probable when $\vect{f}$ stretches the neighbourhood of $\vect{x}$, because
+a small region of data space is being given a larger share of the Gaussian.
+\end{example}
+
+The whole layer fits in a few lines of NumPy. This listing builds one with
+a random little network for $\vect{s}$ and $\vect{t}$, inverts it, and
+checks the log-determinant against a brute-force Jacobian.
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+D, d, H = 4, 2, 32              # x_a: the first d entries
+W1 = rng.normal(size=(d, H))
+W2 = rng.normal(size=(H, 2 * (D - d))) * 0.3
+def s_and_t(xa):                # any net: never inverted
+    out = np.tanh(xa @ W1) @ W2
+    return np.tanh(out[:, :D-d]), out[:, D-d:]  # s, t
+def forward(x):             # x -> z, log|det J| per row
+    xa, xb = x[:, :d], x[:, d:]
+    s, t = s_and_t(xa)
+    return np.hstack([xa, xb * np.exp(s) + t]), s.sum(1)
+def inverse(z):             # z -> x exactly: z_a = x_a,
+    za, zb = z[:, :d], z[:, d:]  # so s, t are recomputable
+    s, t = s_and_t(za)
+    return np.hstack([za, (zb - t) * np.exp(-s)])
+x = rng.normal(size=(3, D))
+z, logdet = forward(x)
+print(np.abs(inverse(z) - x).max())   # round trip: ~2e-16
+f0 = lambda v: forward(v)[0][0]       # z for one point
+J, e = np.zeros((D, D)), 1e-6         # brute-force Jacobian
+for j in range(D):                    # at row 0 of x
+    dx = np.zeros((1, D)); dx[0, j] = e
+    J[:, j] = (f0(x[:1] + dx) - f0(x[:1] - dx)) / (2 * e)
+print(np.log(abs(np.linalg.det(J))), logdet[0])  # agree
+\end{lstlisting}
+
+\subsection{Stacking couplings into a flow}
+
+A single coupling layer leaves $\vect{x}_a$ untouched, so on its own it is a
+weak model. The remedy is to stack many of them and alternate the roles, so
+that the part left alone by one layer is transformed by the next. Each layer
+is invertible with a triangular Jacobian, and by~\eqref{eq:ch04-compose} the
+log-determinant of the stack is the sum of the layers' $\sum_i s_i$. Training
+maximises the exact log-likelihood~\eqref{eq:ch04-flow} by gradient ascent,
+with the gradients flowing through every layer by ordinary backpropagation.
+
+Figure~\ref{fig:ch04-flow2d} watches a trained eight-layer flow at work on
+a two-dimensional dataset of two interlocking crescents. Each layer updates
+one coordinate given the other, alternating, with two small networks per
+layer. Read it left to right as the generative direction: Gaussian noise is
+bent, a coordinate at a time, until it lies on the data.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch04_flow2d.pdf}
+\caption{A trained flow turning noise into data, one pair of coupling layers
+at a time. (a) Samples from $\mathcal{N}(\vect{0}, \mat{I})$, coloured by
+angle and radius, with grey grid lines. (b)--(e) The same points and grid
+lines after undoing 2, 4, 6 and all 8 coupling layers. The flow was trained
+by exact maximum likelihood in NumPy on synthetic two-moons data. Notice
+that each layer moves points only vertically or only horizontally (one
+coordinate is copied), yet the stack bends the Gaussian into two crescents;
+neighbouring colours stay neighbours throughout, because every layer is a
+smooth bijection.}
+\label{fig:ch04-flow2d}
+\end{widefigure}
+
+Because the model is a density, we can also look at it as one.
+Figure~\ref{fig:ch04-flow-density} shows the data, the learned density
+$p_{\bm\theta}(\vect{x})$ evaluated on a grid with~\eqref{eq:ch04-flow}, and
+fresh samples. Over training, the held-out negative log-likelihood fell from
+$3.52$ to $1.78$ nats per point.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_flow_density.pdf}
+\caption{The same flow as a density model. (a) Training data (synthetic
+two moons). (b) The exact learned density, darker for higher.
+(c) 1,500 samples from $\vect{g}(\vect{z})$. Notice the faint bridge joining
+the two crescents in (b): a flow is a continuous, invertible deformation of
+a single Gaussian blob, so it cannot cut the blob into two separate pieces,
+and some probability is left stretched thin across the gap.}
+\label{fig:ch04-flow-density}
+\end{figure}
+
+The faint bridge in Figure~\ref{fig:ch04-flow-density}b is worth a moment.
+A flow can stretch and squeeze but never tear, so it can make the density
+in a gap small but not zero, and clean separation demands extreme
+stretching, which is hard to learn. This is one reason flows need many
+layers for data with well-separated modes.
+
+\begin{pitfall}
+\textbf{Forgetting the log-determinant.} Drop the
+$\log\abs{\det\mat{J}_{\vect{f}}}$ term from~\eqref{eq:ch04-flow} and the
+loss becomes ``make $\vect{f}(\vect{x})$ as probable as possible under the
+Gaussian''. The easiest way to do that is to map every data point to the
+origin, where the Gaussian peaks, by shrinking everything. The log-det term
+is what forbids this: shrinking makes $\log\abs{\det\mat{J}_{\vect{f}}}$
+very negative, which is exactly the penalty for cramming probability into
+a tiny region. Figure~\ref{fig:ch04-logdet} shows the bug in action.
+\end{pitfall}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_logdet.pdf}
+\caption{What the log-determinant is for. (a) Held-out negative
+log-likelihood during training of the flow of
+Figure~\ref{fig:ch04-flow2d} with the correct loss (magenta) and of an
+identical flow trained without the log-determinant term (coral); both curves
+measure the true log-likelihood. (b) Where the correct flow sends held-out
+data: a cloud matching $\mathcal{N}(\vect{0}, \mat{I})$ (dotted circles at
+radius 1 and 2). (c) Where the broken flow sends it: a dot whose spread
+(standard deviation) is about $0.004$. Notice that the broken flow's own
+training loss falls the whole time, from $3.53$ to $1.84$ nats, the lowest
+it can go ($\log 2\pi$), while its actual held-out likelihood gets steadily
+worse, ending at $13.0$ nats.}
+\label{fig:ch04-logdet}
+\end{figure}
+
+\subsection{Flows for images: RealNVP and Glow}
+
+For images, the split $(\vect{x}_a, \vect{x}_b)$ is made with a
+checkerboard pattern of pixels or by halving the channels, and $\vect{s}$
+and $\vect{t}$ are convolutional networks. RealNVP (2016) also used a
+multi-scale design, sending half the dimensions straight to the output
+every few layers and processing the rest at coarser resolution.
+
+Glow (Diederik Kingma and Prafulla Dhariwal, 2018) added two layers that
+became standard. \emph{Actnorm} is a per-channel scale and shift, with
+log-determinant $H W \sum_c \log\abs{\text{scale}_c}$ for an
+$H \times W$ image. The \emph{invertible $1\times 1$ convolution}
+replaces RealNVP's fixed reshuffling of channels between couplings with a
+learned one: it multiplies
+the $C$ channel values of every pixel by the same matrix
+$\mat{W} \in \R^{C\times C}$, so its Jacobian is block diagonal with $HW$
+copies of $\mat{W}$ and its log-determinant is $HW\log\abs{\det\mat{W}}$,
+cheap because $C$ is small. Affine couplings still do the heavy lifting.
+Glow could
+generate $256\times 256$ celebrity faces and, because $\vect{f}$ gives every
+image an exact latent code, interpolate smoothly between two real faces or
+add a smile by moving along a direction in $\vect{z}$-space. That trick
+needs an encoder, which GANs lacked and VAEs only approximate; a flow has an
+exact one.
+
+\begin{history}{From applied mathematics to Glow (2010--2018)}
+The idea of learning a density by composing simple invertible maps that
+push data towards a Gaussian has roots in applied mathematics: Esteban Tabak
+and Eric Vanden-Eijnden described it in 2010, and Tabak and Cristina Turner
+developed it in 2013, describing flows that gradually ``normalise'' the
+data. Deep learning found it independently. Laurent Dinh, a PhD student in
+Yoshua Bengio's group in Montreal, posted NICE (\emph{non-linear
+independent components estimation}) in 2014, with additive coupling layers
+whose determinant is exactly 1. In 2015 Danilo Rezende and Shakir Mohamed
+at DeepMind used flows to make the approximate posteriors of VAEs more
+flexible, and their paper popularised the name in machine learning. Dinh
+returned in 2016 with RealNVP, coauthored with Jascha Sohl-Dickstein, who
+had just introduced diffusion models (Chapter~\ref{ch:05}), and Glow
+followed in 2018. For a few years flows were the only family that offered
+exact likelihoods, one-pass sampling \emph{and} an exact encoder.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Autoregressive flows: where the two ideas meet}\label{sec:ch04-arflow}
+
+We left a question hanging: where have we seen a function whose $d$th output
+depends only on inputs $1$ to $d$? In Section~\ref{sec:ch04-masks}, of
+course. Every autoregressive network has exactly that shape. Let's see what
+happens when an autoregressive model has continuous outputs.
+
+Suppose each conditional is Gaussian, with a mean and standard deviation
+computed by a masked network from the earlier coordinates:
+\[
+  p(x_d \given \vect{x}_{<d}) = \mathcal{N}\big(x_d \given \mu_d(\vect{x}_{<d}),\, \sigma_d(\vect{x}_{<d})^2\big) .
+\]
+Sampling $x_d$ from this Gaussian is the same as drawing $z_d \sim
+\mathcal{N}(0, 1)$ and setting
+\begin{equation}\label{eq:ch04-arflow}
+  x_d = \mu_d(\vect{x}_{<d}) + \sigma_d(\vect{x}_{<d})\, z_d ,
+  \qquad\text{so}\qquad
+  z_d = \frac{x_d - \mu_d(\vect{x}_{<d})}{\sigma_d(\vect{x}_{<d})} .
+\end{equation}
+Read that as a map from $\vect{z}$ to $\vect{x}$ and it is a flow. It is
+invertible: given $\vect{x}$, the right-hand formula recovers every
+$z_d$. And its Jacobian is triangular, because $z_d$ depends only on
+$x_1, \dots, x_d$: the entries $\partial z_d / \partial x_j$ vanish for
+$j > d$, and the diagonal entries are $\partial z_d/\partial x_d =
+1/\sigma_d$. So
+\begin{equation}\label{eq:ch04-arflow-logdet}
+  \log\abs{\det\mat{J}_{\vect{f}}(\vect{x})} = -\sum_{d=1}^{D} \log\sigma_d(\vect{x}_{<d}) .
+\end{equation}
+Plug this into the flow formula~\eqref{eq:ch04-flow} and you get
+$\sum_d \big[\log\mathcal{N}(z_d \given 0, 1) - \log\sigma_d\big]$, which
+is term by term the Gaussian autoregressive log-likelihood
+$\sum_d \log\mathcal{N}(x_d \given \mu_d, \sigma_d^2)$, since a Gaussian
+density with standard deviation $\sigma$ is the standard one at
+$(x - \mu)/\sigma$, divided by $\sigma$. The two calculations are the same
+calculation.
+
+\begin{keyidea}
+An autoregressive model with location-scale conditionals \emph{is} a
+normalising flow, with a triangular Jacobian whose diagonal is
+$1/\sigma_d$. The triangular structure that makes flows tractable and the
+chain rule that makes autoregressive models exact are the same structure.
+\end{keyidea}
+
+A two-dimensional example makes the equivalence concrete, and shows how
+little of the Jacobian the determinant actually needs.
+
+\begin{example}{A banana-shaped flow}{ch04-banana}
+Let $x_1 = z_1$ and $x_2 = x_1^2 + 0.5\,z_2$: an autoregressive model with
+$\mu_1 = 0$, $\sigma_1 = 1$, $\mu_2(x_1) = x_1^2$, $\sigma_2 = 0.5$.
+Samples lie along the parabola $x_2 = x_1^2$, a banana. Evaluate the density
+at $\vect{x} = (1, 1.5)$.
+\begin{itemize}
+  \item Invert: $z_1 = 1$, $z_2 = (1.5 - 1^2)/0.5 = 1$.
+  \item Log-determinant of $\vect{f}$: $-\log\sigma_1 - \log\sigma_2 =
+  -0 - \log 0.5 = 0.6931$. Check directly. Since $z_1 = x_1$ and $z_2 = (x_2 - x_1^2)/0.5$,
+  \[
+    \mat{J}_{\vect{f}} = \begin{pmatrix} 1 & 0 \\ -2x_1/0.5 & 1/0.5 \end{pmatrix}
+    = \begin{pmatrix} 1 & 0 \\ -4 & 2 \end{pmatrix} \quad\text{at } x_1 = 1,
+  \]
+  lower triangular with determinant $1 \times 2 = 2$, and $\log 2 = 0.6931$.
+  \checkmark
+  \item $\log p(\vect{x}) = 2\big(-\tfrac12\log 2\pi - \tfrac12\big) + 0.6931
+  = -2.8379 + 0.6931 = -2.1447$, so $p(\vect{x}) = 0.117$.
+\end{itemize}
+Notice that the $-4$ in the corner, which encodes the whole banana, plays no
+part in the determinant. The hand-built map in panel (b) of
+Figure~\ref{fig:ch01-three-ways} has the same triangular shape, though with
+inverse CDFs in place of a mean and a scale: $x_1$ depends on $z_1$ alone,
+which is why its vertical grid lines stay vertical, and $x_2$ depends on
+$z_2$ and $x_1$. So the crescent there, too, is an autoregressive model and
+a flow at the same time.
+\end{example}
+
+\subsection{Two directions, two speeds}
+
+The equivalence comes with a twist that matters enormously in practice.
+Equation~\eqref{eq:ch04-arflow} can be computed fast in one direction and
+only slowly in the other, and which is which depends on what the masked
+network reads.
+
+In a \emph{masked autoregressive flow}, or MAF (George Papamakarios, Theo
+Pavlakou and Iain Murray, 2017), $\mu_d$ and $\sigma_d$ are computed from
+$\vect{x}_{<d}$, exactly as above. Given a data point, one pass of a MADE
+produces all the $\mu_d$ and $\sigma_d$ at once, and all the $z_d$ follow in
+parallel: \emph{density evaluation is fast}. But to sample, we need
+$\vect{x}_{<d}$ before we can compute $x_d$, so we're back to $D$
+sequential passes: \emph{sampling is slow}. That is just the
+autoregressive asymmetry of Section~\ref{sec:ch04-ar} again.
+
+An \emph{inverse autoregressive flow}, or IAF (Diederik Kingma and
+colleagues, 2016), flips which side the network reads:
+\begin{equation}\label{eq:ch04-iaf}
+  x_d = \mu_d(\vect{z}_{<d}) + \sigma_d(\vect{z}_{<d})\, z_d .
+\end{equation}
+Now, given all of $\vect{z}$, one MADE pass yields every $\mu_d$ and
+$\sigma_d$ and hence every $x_d$: \emph{sampling is fast}. But given a data
+point $\vect{x}$, recovering $z_d$ needs $\vect{z}_{<d}$ first, so
+\emph{evaluating the density of an arbitrary $\vect{x}$ is slow}. There is
+one important exception: for a sample the IAF has just generated itself, it
+already knows $\vect{z}$ and all the $\sigma_d$, so it gets that sample's
+log-density for free, by the same bookkeeping as~\eqref{eq:ch04-arflow-logdet}:
+\[
+  \log p(\vect{x}) = \sum_{d=1}^{D} \Big[\log\mathcal{N}(z_d \given 0, 1)
+  - \log\sigma_d(\vect{z}_{<d})\Big] .
+\] Table~\ref{tab:ch04-mafiaf} summarises the
+trade-offs, with coupling layers alongside.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Cost of the two basic operations, in sequential network passes, for
+three kinds of flow on $D$ dimensions. ``Coupling'' covers RealNVP and Glow.}
+\label{tab:ch04-mafiaf}
+\begin{tabular}{@{}l c c l@{}}
+\toprule
+Flow & density of any $\vect{x}$ & sampling & best at \\
+\midrule
+MAF & 1 & $D$ & density estimation \\
+IAF & $D$ & 1 & fast sampling \\
+coupling & 1 & 1 & both, with weaker layers \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Where do coupling layers fit? A coupling layer is an autoregressive flow with
+only two ``coordinates'': the block $\vect{x}_a$ comes first and is
+transformed by the identity, and the block $\vect{x}_b$ comes second and
+depends on $\vect{x}_a$. With only two steps in the chain, both directions
+take one pass. The price is that within a single layer, half of the
+dimensions don't get transformed at all and the other half can't influence
+each other; you pay with depth instead.
+
+\subsection{Parallel WaveNet: a flow taught by an autoregressive model}
+
+Now the story of the opening can be told properly. The original WaveNet is
+an autoregressive model: given an audio clip, one parallel pass of its
+dilated convolutions gives the exact log-likelihood of every sample, but
+generating takes 16{,}000 sequential passes per second of sound. The goal
+was a model that generates in one pass, which means an IAF. But training an
+IAF by maximum likelihood on real audio needs the density of real clips,
+which is the IAF's slow direction.
+
+The solution, called \emph{probability density distillation}, plays to
+both models' strengths. Train the IAF student $p_S$ to minimise the KL
+divergence from itself to the already trained WaveNet teacher $p_T$:
+\begin{equation}\label{eq:ch04-distill}
+  \KL(p_S \,\Vert\, p_T) =
+  \E_{\vect{x}\sim p_S}\big[\log p_S(\vect{x}) - \log p_T(\vect{x})\big] .
+\end{equation}
+Every ingredient is fast. Samples $\vect{x} \sim p_S$ come from the IAF in
+one pass; $\log p_S(\vect{x})$ of its own samples is free, as we just saw;
+and $\log p_T(\vect{x})$ is one parallel pass of the teacher, which is an
+autoregressive model evaluating a given clip. The gradient flows back through
+the samples into the student's weights by the reparameterisation trick of
+Chapter~\ref{ch:02}.
+
+Why this direction of KL, and not the $\KL(p_T \,\Vert\, p_S)$ that
+maximum likelihood would minimise? Because the other direction needs
+samples from the teacher, which take 16{,}000 sequential passes per second,
+and the student's density of those samples, which is the IAF's slow
+direction. Every ingredient would be slow. The direction in
+\eqref{eq:ch04-distill} is also the mode-seeking one of
+\seevol{3}{Chapter 7}: it punishes the student for making sounds the
+teacher finds improbable, and that is the right fear for a speech system.
+With a few extra loss terms to keep the voice natural, the student matched the teacher's quality while generating in
+parallel. It is a lovely example of the chapter's theme: the two families
+are so closely related that one can be poured into the other.
+
+% ------------------------------------------------------------
+\section{Living with exact likelihoods}\label{sec:ch04-living}
+
+Exact likelihoods come with fine print. This section covers the one piece
+of it that every reader of a results table needs, then steps back to ask
+where these families stand today.
+
+\subsection{Dequantisation: continuous models on integer data}
+
+Images are stored as integers: each value is one of $0, 1, \dots, 255$.
+An autoregressive model with a 256-way softmax handles this directly; its
+probabilities are honest probabilities of integers. A flow, though, is a
+continuous density on $\R^D$, and fitting a continuous density to points
+that sit exactly on a grid is a trap. Figure~\ref{fig:ch04-dequant}b shows
+why. Put a narrow Gaussian spike on each integer, carrying that integer's
+probability $P$, with a tiny standard deviation $w$. At the data point the
+spike's height is $P/(w\sqrt{2\pi})$, which grows without bound as
+$w \to 0$. Maximum likelihood will happily
+chase that infinity and learn nothing useful about images.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_dequant.pdf}
+\caption{Dequantisation, for a toy pixel with eight levels. (a) The true
+probabilities of the integer values. (b) A continuous density that cheats:
+narrow bumps on the integers reach a height of 2.5 here, and grow without
+limit as they narrow, so the log-likelihood of the integer data can be made
+as large as you like. (c) After adding uniform noise $u \in [0, 1)$, the
+data's density is the grey step function; a smooth model density (magenta)
+now has a finite best fit, and the shaded area over $[3, 4)$ is the
+probability it gives to the integer 3. Notice that (c)'s areas, unlike (b)'s
+heights, are bounded by 1.}
+\label{fig:ch04-dequant}
+\end{figure}
+
+The fix is to add noise. Replace each integer vector $\vect{x}$ by
+$\vect{y} = \vect{x} + \vect{u}$, with $\vect{u}$ uniform on the unit cube
+$[0, 1)^D$, and fit the continuous density $p_{\bm\theta}$ to $\vect{y}$.
+The noise smears each integer over a unit-width cell, so the data no longer
+sit on a grid of measure zero. Better still, the continuous model now
+defines an honest discrete one, by integrating over cells:
+\begin{equation}\label{eq:ch04-deq-model}
+  P_{\bm\theta}(\vect{x}) = \int_{[0,1)^D} p_{\bm\theta}(\vect{x} + \vect{u})\, d\vect{u} .
+\end{equation}
+These cell probabilities add up to at most 1 over all integer vectors,
+because the cells don't overlap. And the quantity we can actually train is
+a lower bound on $\log P_{\bm\theta}(\vect{x})$. The integral
+in~\eqref{eq:ch04-deq-model} is an expectation over $\vect{u}$ uniform on the
+cube, whose volume is 1, so by Jensen's inequality for the concave logarithm
+(the same step that gave us the ELBO in Chapter~\ref{ch:02}),
+\begin{equation}\label{eq:ch04-deq-bound}
+  \log P_{\bm\theta}(\vect{x})
+  = \log \E_{\vect{u}}\big[p_{\bm\theta}(\vect{x} + \vect{u})\big]
+  \;\geq\; \E_{\vect{u}}\big[\log p_{\bm\theta}(\vect{x} + \vect{u})\big] .
+\end{equation}
+Maximising the average log-density of dequantised data therefore pushes up
+a lower bound on the discrete log-likelihood, and the bits per dimension
+reported for flows are upper bounds on the true discrete code length. The
+2016 paper of Theis, van den Oord and Bethge that we met in
+Chapter~\ref{ch:01} made this argument; Flow++ (2019) later tightened the
+bound by learning the noise distribution instead of fixing it to uniform,
+which accounts for part of its improvement in Table~\ref{tab:ch04-bpd}.
+
+\begin{example}{From a flow's output to bits per dimension}{ch04-bpd}
+Flows are usually trained on $\vect{y}/256$, so that values lie in
+$[0, 1)$. Suppose a flow reports an average log-density of $+9{,}600$
+nats on dequantised, rescaled $32\times 32$ colour images ($D = 3072$).
+Positive log-densities are fine for continuous models; densities can exceed
+1. To convert:
+\begin{itemize}
+  \item Undo the rescaling. If $\vect{v} = \vect{y}/256$, the change of
+  variables gives $p(\vect{y}) = p(\vect{v})/256^D$, so
+  $\log p(\vect{y}) = 9{,}600 - 3072\ln 256 = 9{,}600 - 17{,}035 =
+  -7{,}435$ nats.
+  \item By~\eqref{eq:ch04-deq-bound} this lower-bounds
+  $\log P(\vect{x})$, so the code length is at most $7{,}435$ nats.
+  \item Bits per dimension, by~\eqref{eq:ch01-bpd}: $7{,}435/(3072 \times
+  0.6931) = 3.49$.
+\end{itemize}
+Forgetting the first step is a common error, and it produces nonsense: a
+negative number of bits.
+\end{example}
+
+\subsection{Where these families stand today}
+
+Autoregressive models won, though not pixel by pixel: sampling millions
+of values one at a time is too slow for photographs. But modelling a
+sequence of discrete tokens with a masked network, trained by plain
+cross-entropy, scaled better than anything else ever tried, and it is the
+engine of every large language model (Volume~8). Images and audio rejoined
+the story by being turned into tokens: a VQ-VAE or similar compressor
+(Chapter~\ref{ch:02}) turns an image into a short grid of integers, and a
+Transformer generates those autoregressively. A number of recent speech
+generators work this way too: WaveNet's great-grandchildren.
+
+Flows had a harder fate. They trailed autoregressive models in likelihood
+(Table~\ref{tab:ch04-bpd}), and their samples never matched GANs and then
+diffusion models. The constraints are the reason: every layer invertible
+with a cheap determinant, a latent space as large as the data, and
+difficulty separating modes (Figure~\ref{fig:ch04-flow-density}).
+
+Yet the flow idea is alive and central, in a transformed shape. If many
+small invertible steps are good, why not infinitely many infinitesimal
+ones? A \emph{continuous normalising flow} (Chen and colleagues' neural
+ODEs, 2018) defines $\vect{g}$ as the solution of a differential equation
+$d\vect{x}/dt = \vect{v}_{\bm\theta}(\vect{x}, t)$, a velocity field
+pushing noise to data. Such a map is automatically invertible (run time
+backwards), and its log-determinant becomes an integral of a much cheaper
+quantity. Training these was slow at first. Then, around 2022, several
+groups found ways to learn the velocity field by simple regression, with no
+determinants and no simulation during training: \emph{flow matching}, which
+is how several of today's leading image generators are trained. That is the
+subject of Chapter~\ref{ch:06}, and it will feel like coming home: noise,
+an invertible path to data, and the change of variables keeping score.
+
+\begin{inpractice}
+\textbf{Where discrete-layer flows are still used.} \emph{Science:}
+``Boltzmann generators'' (Noé and colleagues, 2019) train flows to sample
+molecular configurations with exactly known probabilities, which lets
+physicists correct the samples' remaining errors by importance weighting
+(\seevol{3}{Chapter 8}); similar flows sample lattice field configurations
+in particle physics. \emph{Variational inference:} flows make flexible
+approximate posteriors for VAEs and Bayesian models, the use Rezende and
+Mohamed proposed. \emph{Anywhere you need both directions:} an exact
+encoder and decoder, or an exact density of your own samples, as in Parallel
+WaveNet. Rules of thumb if you build one: clamp the scales (for example
+$s = c\tanh(\tilde{s}/c)$) so $e^{s}$ cannot explode, initialise each
+coupling near the identity, and always check invertibility and the
+log-determinant numerically, as in the listing above.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch04-summary}
+
+Both families compute $\log p_{\bm\theta}(\vect{x})$ exactly and train
+by plain maximum likelihood. Autoregressive models split the density into
+one-dimensional conditionals with the chain rule; masks let one network
+compute them all in a single pass, but sampling takes one step per
+dimension. Flows push data through an invertible map to Gaussian noise,
+built from layers with triangular Jacobians so that log-determinants are
+sums; coupling layers do this with arbitrary networks inside. A Gaussian
+autoregressive model is itself a flow, fast in one direction and slow in
+the other, which is how Parallel WaveNet distilled a slow teacher into a
+fast student.
+
+\begin{recap}
+\begin{itemize}
+  \item You can write any density as a product of conditionals, compute the
+        conditionals of a small distribution from its table, and explain
+        why training an autoregressive model is $D$ simultaneous
+        classification problems.
+  \item You can explain why feeding the true earlier values during
+        training is correct, and why sampling must be sequential while
+        likelihood evaluation can be parallel.
+  \item You can construct MADE masks, prove that they make output $d$
+        depend only on $\vect{x}_{<d}$, and test a network for leaks.
+  \item You can explain PixelCNN's mask A and mask B, the blind spot, and
+        compute the receptive field of a stack of dilated causal
+        convolutions.
+  \item You can derive the change-of-variables formula for a flow, explain
+        the Jacobian determinant as local volume scaling, and compose the
+        log-determinants of a stack of layers.
+  \item You can define an affine coupling layer, invert it, derive its
+        log-determinant from its triangular Jacobian, and explain why its
+        inner networks need not be invertible.
+  \item You can show that a Gaussian autoregressive model is a flow,
+        compare MAF, IAF and coupling flows by cost, and explain
+        probability density distillation.
+  \item You can explain why continuous models need dequantised data,
+        derive the Jensen lower bound, and convert a flow's reported
+        log-density into bits per dimension.
+\end{itemize}
+\end{recap}
+
+Both families here buy exactness with structure: an order for
+autoregressive models, invertibility for flows. Chapter~\ref{ch:05}
+introduces the family that now dominates image, video and audio generation,
+and it takes a third route. Instead of one leap or one coordinate at a time,
+a diffusion model destroys data gradually with noise and learns to undo the
+damage in many small steps, each a simple denoising problem, trained, like
+everything in this chapter, with a stable loss and no adversary.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} (a) A colleague's autoregressive
+  image model reaches a training loss near zero after a few minutes, but its
+  samples are noise. What is the most likely bug, and how would you test for
+  it? (b) Why can't a normalising flow map 784-dimensional images to a
+  20-dimensional latent space, as a VAE does? (c) A flow and a PixelCNN
+  report the same bits per dimension on a test set. Name one task for which
+  you would prefer each.
+  \label{exr:ch04-words}
+
+  \item \easy Using the $2\times 2$ stripe distribution of
+  Example~\ref{ex:ch04-stripes}, compute the probability of the checkerboard
+  $\vect{x} = (1, 0, 0, 1)$ as a product of four conditionals in reading
+  order, and check it against the table. Then compute
+  $p(x_2 = 1 \given x_1 = 0)$ and explain in one sentence why it is the
+  same as $p(x_2 = 1 \given x_1 = 1)$.
+  \label{exr:ch04-checker}
+
+  \item \medium (a) A causal convolution stack has kernel size $k = 3$ and
+  dilations $1, 2, 4, \dots, 512$ (ten layers). How many samples does its
+top layer see?
+  (b) How many such blocks would you need to cover half a second of audio at
+  24{,}000 samples per second? (c) An undilated stack with $k = 3$ needs how
+  many layers for the same reach?
+  \label{exr:ch04-receptive}
+
+  \item \medium \emph{(Derivation.)} Let $\vect{x} = \bm\mu + \mat{L}\vect{z}$
+  with $\vect{z} \sim \mathcal{N}(\vect{0}, \mat{I}_D)$, $\bm\mu \in \R^D$
+  and $\mat{L} \in \R^{D\times D}$ invertible. (a) Use the flow
+  formula~\eqref{eq:ch04-flow} to show that $\vect{x}$ has the density
+  $\mathcal{N}(\vect{x} \given \bm\mu, \mat{L}\mat{L}\T)$. (b) If
+  $\mat{L}$ is lower triangular with positive diagonal, show that this
+  linear flow is a Gaussian autoregressive model of the
+  form~\eqref{eq:ch04-arflow} and identify $\mu_d$ and $\sigma_d$.
+  \label{exr:ch04-linear}
+
+  \item \medium A Glow layer acts on a $16\times 16$ image with $C = 3$
+  channels. (a) Its invertible $1\times 1$ convolution uses
+  \[
+    \mat{W} = \begin{pmatrix} 2 & 1 & 0 \\ 0 & 1 & 0 \\ 1 & 0 & 1 \end{pmatrix} .
+  \]
+  Compute its log-determinant over the whole image.
+  (b) How many arithmetic operations, roughly, would the determinant of the
+  full $768\times 768$ Jacobian cost by LU factorisation, and how many does
+  your answer to (a) need? (c) Why might Glow parameterise $\mat{W} =
+  \mat{P}\mat{L}\mat{U}$ with $\mat{L}$, $\mat{U}$ triangular?
+  \label{exr:ch04-glow}
+
+  \item \medium \emph{(Short coding task.)} Implement in NumPy the
+  banana flow of Example~\ref{ex:ch04-banana}: a function that draws
+  samples, and a function that evaluates $\log p(\vect{x})$. Check your
+  density by (a) comparing it with the value $-2.1447$ at $(1, 1.5)$ and
+  (b) integrating $p$ numerically over a grid and confirming the total is
+  close to 1.
+  \label{exr:ch04-code}
+
+  \item \hard \emph{(Volume-preserving flows.)} NICE uses \emph{additive}
+  coupling, $\vect{z}_b = \vect{x}_b + \vect{t}(\vect{x}_a)$. (a) Show that
+  its Jacobian determinant is exactly one. (b) Show that for any flow with
+  $\abs{\det\mat{J}_{\vect{f}}} = 1$ everywhere, the largest value of
+  $p_{\bm\theta}(\vect{x})$ equals the largest value of $p_z$. (c) Conclude
+  that no stack of additive coupling layers can turn
+  $\mathcal{N}(\vect{0}, \mat{I}_2)$ into $\mathcal{N}(\vect{0}, 4\mat{I}_2)$,
+  and explain why NICE added a final diagonal scaling layer.
+  \label{exr:ch04-nice}
+
+  \item \hard \emph{(Dequantisation.)} (a) Prove that the cell probabilities
+  $P_{\bm\theta}(\vect{x})$ of~\eqref{eq:ch04-deq-model} sum to at most 1 over
+  all integer vectors $\vect{x} \in \{0, \dots, 255\}^D$. (b) Show that the
+  bound~\eqref{eq:ch04-deq-bound} is an equality when $p_{\bm\theta}$ is
+  constant on each cell. (c) For the eight-level pixel of
+  Figure~\ref{fig:ch04-dequant}, whose probabilities are
+  \[
+    (P_0, \dots, P_7) = (0.04,\, 0.10,\, 0.20,\, 0.25,\, 0.18,\, 0.12,\, 0.07,\, 0.04),
+  \]
+  what is the largest possible value of
+  $\E[\log p_{\bm\theta}(x + u)]$ over all densities $p_{\bm\theta}$ on
+  $\R$? Compare it with the cheating density's unbounded value.
+  \label{exr:ch04-dequant}
+
+  \item \easy A flow trained on rescaled, dequantised $64\times 64$ colour
+  images ($D = 12{,}288$) reports an average log-density of $+40{,}000$ nats
+  per image on the test set. Convert this to an upper bound in bits per
+  dimension. What would you have reported if you had forgotten to undo the
+  rescaling?
+  \label{exr:ch04-bpd}
+\end{exlist}

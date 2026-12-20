@@ -87,7 +87,7 @@ def fig_resp():
     p = comp.sum(1)
     R = comp / p[:, None]
     cols = [lm.BLUE, lm.CORAL]
-    fig, axs = plt.subplots(1, 3, figsize=(lm.WIDTHS["wide"], 2.05), gridspec_kw=dict(wspace=0.32))
+    fig, axs = plt.subplots(1, 3, figsize=(lm.WIDTHS["wide"], 2.05), gridspec_kw=dict(wspace=0.42))
     ax = axs[0]
     for k in range(2):
         ax.fill_between(g, comp[:, k], color=cols[k], alpha=0.18, lw=0)
@@ -125,7 +125,7 @@ def fig_resp():
     ax.text(m.mean() + 0.15, 0.55, "midpoint\nof the\nmeans", fontsize=7.3, color="#555555")
     ax.set_ylim(0, 1.02); ax.set_xlabel("$x$", labelpad=1)
     ax.set_ylabel("$r_1(x)$", labelpad=1)
-    ax.set_title("(c) shrink $\\sigma$: soft becomes hard", fontsize=8.5, loc="left", pad=3)
+    ax.set_title("(c) shrink $\\sigma$: soft turns hard", fontsize=8.5, loc="left", pad=3)
     lm.save(fig, __file__, "ch07_resp")
 
 

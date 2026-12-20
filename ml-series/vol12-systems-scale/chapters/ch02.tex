@@ -1,0 +1,1219 @@
+% ============================================================
+% Volume 12, Chapter 2 — The Roofline: Compute vs. Memory
+% Figures: figures/src/ch02_*.py (matplotlib); TikZ diagrams inline.
+%   ch02_twotimes.py  opening: arithmetic vs memory time, matmul vs GELU
+%   ch02_roofline.py  roofline on linear vs log axes; operations on the
+%                     A100/H100 rooflines; multiple ceilings
+%   ch02_matmul.py    matmul intensity map; the batching knee
+%   ch02_tiling.py    traffic vs tile size; tiles sliding up the roof
+%   ch02_layer.py     time breakdown of a Transformer layer, eager vs fused
+%   ch02_overhead.py  margin: small kernels and fixed overhead
+% TikZ inline: two speeds (HBM -> chip); tiling; fusion round trips.
+% Hardware numbers: published dense peaks, A100 80GB SXM (312 TFLOP/s bf16,
+% 19.5 TFLOP/s FP32, ~2 TB/s) and H100 SXM (989 TFLOP/s bf16, 3.35 TB/s).
+% ============================================================
+\chapter{The Roofline: Compute vs.\ Memory}\label{ch:02}
+
+\begin{bridge}
+Chapter~\ref{ch:01} opened up a GPU: thousands of arithmetic units grouped
+into streaming multiprocessors, tensor cores that multiply small matrices in
+one step, and a memory hierarchy running from a few registers to many
+gigabytes of HBM. You know the headline numbers. What you can't yet do is
+predict how fast a particular operation will actually run. This chapter
+gives you one picture, the \emph{roofline}, that does exactly that, and uses
+it to explain why matrix multiplications fly, why element-wise operations
+crawl, and why fusing kernels together is one of the most effective tricks
+in the systems toolbox.
+\end{bridge}
+
+Here is a puzzle to start. Take an NVIDIA A100, the workhorse GPU of the
+early large-language-model era, and ask it to do two things. First,
+multiply two $4096\times4096$ matrices. That is $2\times4096^3 \approx
+137$~billion floating-point operations (FLOPs). Second, apply the GELU
+activation (\seevol{5}{Chapter 5}) to every entry of one $4096\times4096$
+matrix. At roughly ten FLOPs per entry, that is about $168$~million FLOPs,
+over eight hundred times less arithmetic.
+
+You might guess the GELU takes about one eight-hundredth as long. It
+doesn't. Even in an idealised estimate that lets both operations run as fast
+as the hardware's published peaks allow, the matrix multiplication takes
+about $440$ microseconds and the GELU about $34$. Eight hundred times the
+arithmetic, thirteen times the time. Figure~\ref{fig:ch02-twotimes} shows
+where the discrepancy comes from: the two operations are limited by
+completely different things.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_twotimes.pdf}
+\caption{Two operations, two different bottlenecks. Each bar shows how long
+the work would take on an accelerator with the A100's published peaks (312
+trillion 16-bit FLOPs per second, about 2 trillion bytes per second from
+memory) if that were the \emph{only} thing to do: blue for the arithmetic,
+coral for moving the data in and out of memory. The longer bar sets the
+time. (a) The matrix multiplication is limited by arithmetic. (b) The GELU
+does almost no arithmetic, so its time is set entirely by memory traffic.
+These are idealised estimates, not measurements.}
+\label{fig:ch02-twotimes}
+\end{figure}
+
+For the matrix multiplication, the arithmetic is the long pole: the data it
+needs takes only a fraction of the time to fetch. For the GELU, the
+arithmetic is a sliver; nearly all the time goes to reading $34$~million
+bytes out of memory and writing another $34$~million back. The GPU's arithmetic units sit
+idle more than $98\%$ of the time, waiting for numbers to arrive.
+
+This is not an exotic corner case. Every LayerNorm, softmax, residual add
+and activation in every Transformer behaves like the GELU, and together they
+can eat a startling fraction of a training run. By the end of this chapter
+you'll be able to look at any operation, count two numbers on the back of an
+envelope, and say which bottleneck it will hit and roughly how long it will
+take. You'll also know the three main ways to make a slow operation fast,
+and why two of them have nothing to do with arithmetic.
+
+% ------------------------------------------------------------
+\section{Two speeds}\label{sec:ch02-twospeeds}
+
+Every computation on a GPU involves two separate activities. Numbers must be
+\emph{moved}, from the large off-chip memory (HBM, from
+Chapter~\ref{ch:01}) to the chip where the arithmetic units live, and
+results moved back. And numbers must be \emph{combined}, by the arithmetic
+units. Each activity has a top speed, and Figure~\ref{fig:ch02-twospeeds}
+puts them side by side.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small\sffamily,
+  sm/.style={draw=lmblue!70, fill=lmblue!12, rounded corners=1.5pt,
+             minimum width=6.5mm, minimum height=5.2mm, inner sep=0pt},
+  hbm/.style={draw=lmcoral!80, fill=lmcoral!10, rounded corners=3pt,
+              minimum width=2.6cm, minimum height=3.4cm, align=center}]
+  \node[hbm, minimum height=3.6cm] (mem) at (0,0) {\textbf{HBM}\\[2pt]off-chip\\memory\\[2pt]
+     {\footnotesize tens of GB}};
+  % the chip
+  \node[draw=black!50, fill=black!3, rounded corners=4pt,
+        minimum width=6.0cm, minimum height=3.6cm] (chip) at (6.9,0) {};
+  \node[anchor=north west, font=\footnotesize\sffamily, text=black!60]
+        at (chip.north west) {GPU chip};
+  \foreach \r in {0,1,2} \foreach \c in {0,...,6}
+     \node[sm] at ({4.56+0.78*\c},{0.95-0.66*\r}) {};
+  \node[font=\footnotesize\sffamily, text=lmblue!70!black, align=center]
+        at (6.9,-1.25) {streaming multiprocessors:\\arithmetic units + a little fast SRAM};
+  % pipe
+  \draw[line width=6pt, lmcoral!35] (mem.east) -- (chip.west);
+  \draw[-{Stealth[length=2.6mm]}, thick, lmcoral!85!black]
+        ($(mem.east)+(0.1,0.12)$) -- ($(chip.west)+(-0.1,0.12)$);
+  \draw[-{Stealth[length=2.6mm]}, thick, lmcoral!85!black]
+        ($(chip.west)+(-0.1,-0.12)$) -- ($(mem.east)+(0.1,-0.12)$);
+  \node[text=lmcoral!85!black, align=center, above] at ($(mem.east)!0.5!(chip.west)+(0,0.25)$)
+        {bandwidth $\beta$\\[-1pt]{\footnotesize $\approx 2$ TB/s}};
+  \node[text=lmcoral!85!black, align=center, below] at ($(mem.east)!0.5!(chip.west)+(0,-0.25)$)
+        {moves\\[-1pt]$Q$ bytes};
+  \node[text=lmblue!70!black, align=center, above=2pt] at (chip.north)
+        {peak arithmetic $P \approx 312$ TFLOP/s; does $W$ FLOPs};
+  \node[align=center] at (3.45,-2.55)
+        {time $\;\geq\; \max\!\Big(\dfrac{W}{P},\ \dfrac{Q}{\beta}\Big)$};
+\end{tikzpicture}
+\caption{The two speeds that limit every GPU computation. Data crosses from
+HBM to the chip at bandwidth $\beta$ bytes per second; the chip combines it
+at up to $P$ FLOPs per second. A computation that does $W$ FLOPs and moves
+$Q$ bytes can finish no sooner than the slower of the two jobs. Numbers are
+the A100's published peaks.}
+\label{fig:ch02-twospeeds}
+\end{figure}
+
+Let's give the pieces names. Recall from Chapter~\ref{ch:01} that a
+\emph{kernel} is one program launched on the GPU, such as ``multiply these
+two matrices'' or ``apply GELU to this tensor''. For a given kernel:
+\begin{itemize}
+  \item $W$ is the \emph{work}: the number of floating-point operations it
+        performs (one multiplication or one addition counts as one FLOP);
+  \item $Q$ is the \emph{traffic}: the number of bytes it moves between HBM
+        and the chip, reads plus writes;
+  \item $P$ is the chip's peak arithmetic rate, in FLOPs per second
+        (FLOP/s);\sidenote{We write $\beta$ for bandwidth, not $B$, because
+        $B$ will mean a batch size in later chapters. Some books use $\pi$
+        for the peak; we keep $\pi$ for $3.14159\ldots$}
+  \item $\beta$ is the peak memory bandwidth, in bytes per second.
+\end{itemize}
+
+If the chip did nothing but arithmetic, the kernel would need at least
+$W/P$ seconds. If the memory system did nothing but move this kernel's
+data, it would need at least $Q/\beta$ seconds. The kernel needs both jobs
+done, so it can't finish before either one is complete.
+
+\begin{intuition}
+Picture a restaurant kitchen with a superb chef and a single narrow
+service lift from the storeroom. The chef can chop five hundred onions a
+minute; the lift can bring up only fifty a minute. For onion soup, the chef
+spends most of the evening with folded arms, waiting at the lift. For a
+dish that needs a long, elaborate preparation from each delivered onion,
+the lift is idle and the chef is the bottleneck. Hiring a faster chef helps
+the second dish and does nothing for the soup. The kitchen's speed on any
+recipe depends on \emph{how much chopping that recipe does per onion
+delivered}.
+\end{intuition}
+
+That last phrase is the whole chapter in miniature. Let's make the timing
+precise first.
+
+\begin{whybox}{Why is the time the \emph{maximum} of the two, and not their sum?}
+If the kernel first fetched all its data, then did all its arithmetic, then
+wrote all its results, the times would add: $t = W/P + Q/\beta$. But a GPU
+doesn't work that way. The memory system and the arithmetic units are
+separate pieces of hardware, and they work at the same time. While one
+group of threads waits for its data to arrive from HBM, another group whose
+data has already arrived does arithmetic. This is the latency hiding of
+Chapter~\ref{ch:01}: the scheduler keeps switching to warps that are ready,
+so the memory pipe and the arithmetic units are busy simultaneously.
+
+With perfect overlap, whichever job takes longer determines the finishing
+time, and the shorter job hides completely underneath it:
+$t = \max(W/P,\,Q/\beta)$. With no overlap at all we are back to the sum.
+A kernel that overlaps imperfectly, but wastes no time in other ways, lands
+in between:
+\[
+  \max\!\Big(\frac{W}{P}, \frac{Q}{\beta}\Big)
+  \;\le\; t \;\le\;
+  \frac{W}{P} + \frac{Q}{\beta}
+  \;\le\; 2\max\!\Big(\frac{W}{P}, \frac{Q}{\beta}\Big).
+\]
+The last inequality holds because a sum of two non-negative numbers is at
+most twice the larger. So the left end is a genuine lower bound (neither
+job can beat its peak), and for such a kernel it is optimistic by at most a
+factor of two: just what we want from a quick estimate. Kernels can also
+lose time in ways unrelated to overlap (Section~\ref{sec:ch02-wild}), but
+the lower bound survives all of them.
+\end{whybox}
+
+With the max model in hand, we can finally settle the puzzle from the start
+of the chapter. All it takes is counting FLOPs and bytes, and two divisions.
+
+\begin{example}{The puzzle, worked out}{ch02-puzzle}
+Use the A100's peaks, $P = 312\times10^{12}$ FLOP/s for 16-bit
+matrix arithmetic on the tensor cores and
+$\beta \approx 2.0\times10^{12}$ bytes/s,\sidenote{Chapter~\ref{ch:01}
+used the original 40\,GB A100 (1{,}555\,GB/s). From here on we use the
+80\,GB model's 2{,}039\,GB/s, rounded to 2\,TB/s as in
+\seevol{8}{Chapter 6}.} and store every number in the 16-bit bfloat16
+format: 2 bytes each (Chapter~\ref{ch:03} explains the formats).
+
+\emph{Matrix multiplication}, $\mat{C} = \mat{A}\mat{B}$ with $n = 4096$.
+Each of the $n^2$ entries of $\mat{C}$ is a dot product of length $n$:
+$n$ multiplications and $n$ additions (strictly $n-1$, but we round), so
+$W = 2n^3 = 1.374\times10^{11}$ FLOPs. At best the kernel reads $\mat{A}$
+and $\mat{B}$ once and writes $\mat{C}$ once: $Q = 3n^2 \times 2 =
+1.007\times10^8$ bytes. Then
+\[
+  \frac{W}{P} = \frac{1.374\times10^{11}}{3.12\times10^{14}} = 440\ \mu\text{s},
+  \qquad
+  \frac{Q}{\beta} = \frac{1.007\times10^{8}}{2.0\times10^{12}} = 50\ \mu\text{s}.
+\]
+The time is about $440\ \mu$s, set by arithmetic (the same $0.44$~ms
+Chapter~\ref{ch:01} found from the peak alone).
+
+\emph{GELU} on one $4096\times4096$ tensor, at about 10 FLOPs per entry:
+$W = 10n^2 = 1.68\times10^8$ FLOPs. Each entry is read once and written
+once, 4 bytes in all: $Q = 4n^2 = 6.71\times10^7$ bytes. Then
+$W/P = 0.54\ \mu$s and $Q/\beta = 34\ \mu$s. The time is about
+$34\ \mu$s, set by memory, and the arithmetic units are busy for
+$0.54/34 \approx 1.6\%$ of it.
+
+The ratio of times is $440/34 \approx 13$, while the ratio of work is
+$1.374\times10^{11}/1.68\times10^{8} \approx 819$.
+\end{example}
+
+Notice what decided each case: not $W$ alone, and not $Q$ alone, but how
+they compare. That comparison deserves a name and a picture.
+
+% ------------------------------------------------------------
+\section{The roofline}\label{sec:ch02-roofline}
+
+Instead of asking how long a kernel takes, ask how fast it does useful work.
+The \emph{performance} of a kernel is the FLOPs it performs per second,
+$W/t$. Using the max model for $t$, we can turn the two speed limits into a
+single formula. The strategy is to divide everything by $W$, so that only
+the ratio $Q/W$ survives.
+
+Start from $t = \max(W/P,\, Q/\beta)$ and take the reciprocal of both
+sides. The reciprocal of a maximum of positive numbers is the minimum of
+their reciprocals (the bigger the denominator, the smaller the fraction):
+\[
+  \frac{1}{t} = \min\!\Big(\frac{P}{W},\ \frac{\beta}{Q}\Big).
+\]
+Now multiply both sides by $W$. Multiplying by a positive number doesn't
+change which term is smaller, so it passes inside the minimum:
+\begin{equation}\label{eq:ch02-roofline}
+  \frac{W}{t} = \min\!\Big(P,\ \frac{W}{Q}\,\beta\Big)
+              = \min\!\big(P,\ I\beta\big),
+  \qquad\text{where } I = \frac{W}{Q}.
+\end{equation}
+Everything about the kernel has collapsed into the single number $I$.
+
+\begin{definition}{Arithmetic intensity and the roofline}{ch02-roofline}
+The \emph{arithmetic intensity} of a kernel that performs $W$ FLOPs while
+moving $Q$ bytes between off-chip memory and the chip is
+\[
+  I = \frac{W}{Q} \quad\text{(FLOP/byte)}.
+\]
+On a machine with peak arithmetic rate $P$ (FLOP/s) and peak memory
+bandwidth $\beta$ (bytes/s), the \emph{roofline model} says the kernel's
+performance can be at most
+\[
+  \text{attainable FLOP/s} = \min(P,\ I\beta).
+\]
+The intensity at which the two terms are equal,
+$I^\star = P/\beta$, is the machine's \emph{ridge point}. Kernels with
+$I < I^\star$ are \emph{memory-bound}; kernels with $I > I^\star$ are
+\emph{compute-bound}.
+\end{definition}
+
+A quick units check: $I\beta$ has units of (FLOP/byte)\,$\times$\,(byte/s)
+$=$ FLOP/s, the same as $P$, so the minimum compares like with like. You
+met arithmetic intensity informally in \seevol{1}{Chapter 8}, measured
+there in FLOPs per \emph{number}. We now count bytes, because bytes are
+what the memory system actually moves. The difference matters: the same
+operation in 32-bit floats has half the intensity it has in 16-bit floats,
+since every number costs twice as many bytes.
+
+For the A100, $I^\star = 312\times10^{12} / 2.0\times10^{12} = 156$
+FLOP/byte. A kernel must do at least 156 FLOPs for every byte it brings
+from HBM to keep the tensor cores busy. For the newer H100, with published
+peaks of $989$ TFLOP/s and $3.35$ TB/s, the ridge sits at $295$. As
+Chapter~\ref{ch:01} showed (its Figure~\ref{fig:ch01-peaks}), this ratio
+has climbed with every GPU generation: arithmetic has grown faster than bandwidth, so ever more
+operations fall on the memory-bound side.
+
+Why ``roofline''? Plot equation~\eqref{eq:ch02-roofline} against $I$ and you
+get Figure~\ref{fig:ch02-roofline}: a sloping line that rises until it hits
+a flat ceiling, like the profile of a roof. Every kernel lives somewhere
+under that roof. Its intensity fixes where it sits left to right; the roof
+above it is the best it can possibly do.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_roofline.pdf}
+\caption{The roofline of an A100, drawn two ways. (a) On linear axes the
+memory-bound region is a thin wedge near the origin, and every
+element-wise operation is crushed into the corner. (b) On log--log axes the
+sloping part becomes a straight line of slope 1 and kernels whose
+intensities differ by a factor of ten thousand can share one picture. The
+shaded region is everything a kernel can achieve; the roof is the limit.}
+\label{fig:ch02-roofline}
+\end{figure}
+
+\begin{whybox}{Why draw the roofline on log--log axes?}
+Two reasons, one practical and one geometric.
+
+The practical one: real kernels span an enormous range of intensities, from
+about $0.2$ FLOP/byte for adding two tensors to well over $1{,}000$ for a big
+matrix multiplication. On linear axes (panel~a) everything interesting below
+$I = 10$ is squashed into a few pixels. Logarithmic axes give every factor
+of ten the same width.
+
+The geometric one: on the sloping part, performance is $I\beta$. Taking
+logarithms, using $\log(ab) = \log a + \log b$,
+\[
+  \log(\text{FLOP/s}) = \log I + \log \beta .
+\]
+In the coordinates $(\log I,\ \log \text{FLOP/s})$ this is a straight line
+with slope exactly 1, shifted up by $\log\beta$. A machine with twice the
+bandwidth has the same slanted line shifted up by $\log 2$; a machine with
+twice the peak has its flat roof raised by $\log 2$. And ``this kernel runs
+at a tenth of its roof'' is the same vertical distance wherever the kernel
+sits, which makes it easy to compare kernels by eye.
+\end{whybox}
+
+The roofline turns a vague question (``is my kernel fast?'') into a
+precise one with two possible answers. If a kernel is memory-bound, buying
+more arithmetic won't help it at all: only more bandwidth, or fewer bytes,
+will. If it is compute-bound, only more arithmetic, or fewer FLOPs, will.
+
+\begin{example}{A kernel on the slope}{ch02-slope}
+A kernel has intensity $I = 10$ FLOP/byte. On the A100,
+$I\beta = 10 \times 2.0\times10^{12} = 2.0\times10^{13}$ FLOP/s, much less
+than $P = 3.12\times10^{14}$, so the attainable performance is $20$
+TFLOP/s: $20/312 = 6.4\%$ of the advertised peak, \emph{at best}.
+
+Now move the kernel to the H100. The peak arithmetic triples, but that is
+irrelevant: the kernel is on the slope, where performance is $I\beta = 10
+\times 3.35\times10^{12} = 33.5$ TFLOP/s. The speed-up is $3.35/2.0 =
+1.7\times$, the ratio of the bandwidths, not the $989/312 = 3.2\times$ ratio
+of the peaks. A compute-bound kernel, by contrast, would enjoy the full
+$3.2\times$ (if it stays compute-bound: its intensity must also clear the
+H100's higher ridge of 295).
+\end{example}
+
+That asymmetry is worth remembering whenever a new chip is announced. The
+headline FLOP/s figure only helps kernels that were already compute-bound;
+for everything on the slope, the number to look at is the bandwidth. The
+habit of summarising a machine by just these two numbers, and drawing the
+picture, is younger than you might expect.
+
+\begin{history}{Samuel Williams, Andrew Waterman, David Patterson, and the roofline (2009)}
+The roofline was introduced by Samuel Williams, Andrew Waterman and David
+Patterson of the University of California, Berkeley, in a 2009
+\emph{Communications of the ACM} article called ``Roofline: An Insightful
+Visual Performance Model for Multicore Architectures''. Their aim was
+modest and practical: give programmers of the new multicore processors a
+picture simple enough to sketch on a napkin, yet good enough to say which
+optimisations were worth trying. Patterson was already famous as a pioneer
+of RISC processors and RAID disk arrays; he shared the 2017 Turing Award
+with John Hennessy for their work on computer architecture.
+
+The problem the roofline addresses had been named years earlier. In 1995,
+William Wulf and Sally McKee published a short note, ``Hitting the Memory
+Wall: Implications of the Obvious'', pointing out that processor speeds were
+improving much faster than memory speeds, and that if the trend continued,
+memory would eventually dominate the running time of most programs. The
+trend did continue, and it is even sharper on GPUs. The roofline is, in a
+sense, a map of where the memory wall stands for any given machine.
+\end{history}
+
+
+% ------------------------------------------------------------
+\section{Counting intensity}\label{sec:ch02-counting}
+
+To use the roofline you need a kernel's intensity, and the good news is that
+you can usually get it by counting, without running anything. Let's count
+the operations that make up a neural network, from the humblest upward. We
+assume bfloat16 throughout (2 bytes per number) and count the ideal traffic:
+each input read once, each output written once.
+
+\subsection{Element-wise operations}
+
+An element-wise operation applies the same small function to every entry of
+a tensor: adding a bias, ReLU, GELU, multiplying by a dropout mask, adding a
+residual. Suppose the tensor has $S$ entries.
+\begin{itemize}
+  \item \emph{ReLU}, $y = \max(0, x)$: one comparison per entry, which we
+        count as 1 FLOP. Traffic: read $x$ (2 bytes) and write $y$ (2
+        bytes) per entry. So $I = S/(4S) = 0.25$ FLOP/byte.
+  \item \emph{Residual add}, $z = x + y$: 1 FLOP per entry; read two
+        tensors and write one, 6 bytes per entry. $I = 1/6 \approx 0.17$.
+  \item \emph{GELU}: its usual approximation involves a cube, a few
+        multiplications and additions and a $\tanh$,\sidenote{It is
+        $\tfrac12 x\big(1+\tanh\big(\sqrt{2/\pi}\,(x+0.044715\,x^3)\big)\big)$.
+        \seevol{5}{Chapter 5}'s sigmoid form, $x\,\sigma(1.702\,x)$, is
+        cheaper still; as we're about to see, that makes no difference.}
+        about 10 FLOPs per entry depending on how you count the $\tanh$.
+        Still 4 bytes per entry, so $I \approx 2.5$.
+\end{itemize}
+Every one of these is far to the left of the ridge at 156. And here is the
+striking thing: \emph{it barely matters how much arithmetic the function
+does}. Even an outlandish activation costing 100 FLOPs per entry would have
+$I = 25$, still memory-bound, still running in exactly the time it takes to
+read and write the tensor. For element-wise operations, arithmetic is free;
+bytes are everything.
+
+\subsection{Normalisations and reductions}
+
+Softmax and LayerNorm (\seevol{5}{Chapter 7}) also touch every entry, but
+they compute a summary over a row (a maximum, a sum, a mean, a variance)
+and use it to rescale the row. For LayerNorm on a row
+$\vect{x}\in\R^{d}$: computing the mean costs about one addition per entry;
+the variance needs a subtraction, a square and an addition per entry; the
+normalisation $(x_i - \mu)/\sigma$ needs a subtraction and a
+multiplication by $1/\sigma$; the learned scale and shift need one more
+multiplication and addition. That is about 8 FLOPs per entry. A good kernel
+reads the row once into fast on-chip memory (a row of 4{,}096 bf16 numbers
+is only 8~KB), does all of this there, and writes the result once: 4 bytes per entry, so $I \approx 2$. Softmax
+(subtract the row maximum, exponentiate, sum, divide) comes out at roughly
+5 FLOPs per entry and $I \approx 1.25$. Memory-bound again, by two orders of
+magnitude.
+
+\subsection{Matrix--vector products}
+
+Multiplying an $m\times n$ matrix by a vector does $2mn$ FLOPs and must read
+all $mn$ matrix entries, $2mn$ bytes (the vectors are tiny by comparison).
+So $I \approx 1$. This is the operation that dominates generating text one
+token at a time, which is why \seevol{8}{Chapter 6} found decoding to be
+memory-bound: every weight is fetched to do a single multiply-add.
+
+\subsection{Matrix multiplications}
+
+At last, the operation GPUs were built for. Multiply an $M\times K$ matrix
+$\mat{A}$ by a $K\times N$ matrix $\mat{B}$ to get the $M\times N$ matrix
+$\mat{C}$. Each entry of $\mat{C}$ is a dot product of length $K$, costing
+$2K$ FLOPs, so $W = 2MKN$. Ideally each matrix crosses the memory bus once,
+so $Q = 2(MK + KN + MN)$ bytes. Hence
+\begin{equation}\label{eq:ch02-mm}
+  I_{\text{mm}} = \frac{2MKN}{2(MK + KN + MN)} = \frac{MKN}{MK + KN + MN},
+\end{equation}
+in FLOP/byte, for bf16 numbers.
+
+For square matrices, $M = K = N = n$, this gives
+$I = n^3/(3n^2) = n/3$. Unlike every operation above, the intensity
+\emph{grows with size}. A $4096\times4096$ product has $I = 1365$, far past
+the ridge. The square matmul crosses the A100's ridge when $n/3 = 156$,
+that is, at $n = 468$; below that, even a matrix multiplication is
+memory-bound.
+
+Figure~\ref{fig:ch02-ops} places all of these operations on the A100 and
+H100 rooflines. Spend a moment with it, because it is the picture to carry
+around in your head. The left half of the plot is the land of the
+element-wise and normalisation operations, crawling along the slope at a
+few TFLOP/s. The right half belongs to large matrix multiplications, pinned
+against the flat roof. A modern neural network is a mixture of both.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_ops.pdf}
+\caption{The operations of a neural network, placed on the roofline. Each
+dot sits at its arithmetic intensity (bf16, ideal traffic) and at the
+performance the A100 roof allows there (solid); the H100's roof is dashed.
+Element-wise and normalisation operations run at a few TFLOP/s, around 1\%
+of peak, however cleverly they are written. Only matrix products with all
+three dimensions large reach the flat roof. Notice the per-head attention
+product: its inner dimension is only 128, which keeps it just short of the
+A100 ridge however long the sequence.}
+\label{fig:ch02-ops}
+\end{widefigure}
+
+\subsection{Thin matrix products: the tokens are the intensity}
+
+Real layers are rarely square. In a Transformer, a linear layer multiplies
+an activation matrix of shape $M\times K$ (one row per token, $M$ tokens in
+the batch) by a weight matrix of shape $K\times N$. The layer's width sets
+$K$ and $N$, typically several thousand, but $M$ can be anything from $1$
+(one user, generating one token) to many thousands (a training batch).
+
+When $M$ is much smaller than $K$ and $N$, equation~\eqref{eq:ch02-mm}
+simplifies. Divide the numerator and the denominator by $KN$:
+\[
+  I_{\text{mm}} = \frac{M}{\dfrac{M}{N} + 1 + \dfrac{M}{K}}
+  \;\approx\; M \qquad\text{when } M \ll K \text{ and } M \ll N,
+\]
+because then both $M/N$ and $M/K$ are small next to 1.
+
+\begin{whybox}{Why does a linear layer's intensity equal the number of tokens?}
+Look at where the bytes and the FLOPs come from when $M$ is small. The
+weight matrix has $KN$ entries, vastly more than the $MK$ inputs or the $MN$
+outputs, so nearly all the traffic is the weights: $2KN$ bytes. Each weight
+$w_{kj}$ is used once for every token, in the product $a_{ik}w_{kj}$ and
+the addition that accumulates it: 2 FLOPs per token, so $2M$ FLOPs per
+weight. The intensity is therefore
+\[
+  \frac{2M \text{ FLOPs per weight}}{2 \text{ bytes per weight}} = M.
+\]
+In words: \emph{the intensity is the number of times each weight is reused
+after it is fetched}. One token means one use per fetch; a thousand tokens
+means a thousand. This is the argument \seevol{1}{Chapter 8} gave for why
+networks are trained on batches. There the intensity came out as about $2B$
+FLOPs per \emph{number} for a batch of $B$; at two bytes per number, that
+is $B$ per byte, the same answer.
+\end{whybox}
+
+So for an A100 to run a linear layer at full speed, the batch must hold
+enough tokens to push the intensity past 156. Figure~\ref{fig:ch02-matmul}
+maps the intensity of equation~\eqref{eq:ch02-mm} over all shapes and
+traces the resulting fraction of peak as the token count grows.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_matmul.pdf}
+\caption{When does a matrix multiplication become compute-bound? (a) The
+intensity $MKN/(MK+KN+MN)$ for an $M\times K$ by $K\times N$ product with
+$K=N$, on log axes. Above and to the right of a ridge contour, the product
+is compute-bound on that machine. Notice that the contours turn vertical:
+once the layer is wide, only the number of tokens $M$ matters.
+(b) The attainable fraction of peak for a $4096\times4096$ weight matrix.
+One token reaches under 1\%; the A100 needs about 169 tokens to hit the
+roof, the H100 about 345.}
+\label{fig:ch02-matmul}
+\end{widefigure}
+
+\begin{example}{How many tokens does a linear layer need?}{ch02-knee}
+Take $K = N = 4096$ and find the token count $M$ at which the intensity
+reaches the A100's ridge, $I^\star = 156$. With $K = N$, equation
+\eqref{eq:ch02-mm} becomes
+\[
+  I = \frac{M\cdot 4096^2}{2\cdot 4096\,M + 4096^2}
+    = \frac{4096\,M}{2M + 4096}.
+\]
+Set it equal to $156$ and solve: $4096M = 156(2M + 4096)$, so
+$M(4096 - 312) = 156\times4096$, giving
+\[
+  M = \frac{638{,}976}{3{,}784} \approx 169 \text{ tokens}.
+\]
+The approximation $I \approx M$ would have said 156; the exact answer is a
+little higher because the activations' traffic is not quite negligible. For
+the H100 the same calculation with $I^\star = 295$ gives $M \approx 345$.
+With a single token, $I \approx 1$ and the layer runs at
+$1/156 \approx 0.6\%$ of the A100's peak.
+\end{example}
+
+The knee is sharp. Below it, adding tokens is free: the weights must be
+read anyway, and each extra token rides along on the same read. Above it,
+every extra token costs its full share of arithmetic.
+
+\begin{inpractice}
+This one calculation explains a surprising amount of how models are run.
+Training uses batches of many thousands of tokens, so its big matrix
+multiplications sit comfortably on the flat roof. A chatbot generating text
+for one user has $M = 1$ and wastes over 99\% of the arithmetic, which is
+why serving systems pack many users' requests into each step: the weights
+are read once and reused for everyone (Chapter~\ref{ch:07} builds a whole
+serving system around this idea). And because the H100's ridge is higher,
+it needs \emph{bigger} batches than the A100 to stay busy. Faster chips are
+harder to feed.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Where the reuse comes from: tiling}\label{sec:ch02-tiling}
+
+We have been a little too generous to the matrix multiplication. The
+formula $Q = 2(MK + KN + MN)$ assumes each matrix crosses the memory bus
+exactly once. But a $4096\times4096$ bfloat16 matrix occupies 32~MB, and the
+fast memory next to each streaming multiprocessor holds only a few hundred
+kilobytes (Chapter~\ref{ch:01}). The matrices can't simply be loaded onto
+the chip and kept there. So how does the reuse actually happen?
+
+You have met the answer already: it is the \emph{tiling} of
+Section~\ref{sec:ch01-memory}. This section revisits it with the roofline
+in hand, so that we can see exactly how much intensity it buys and what
+stops it from buying more.\sidenote{Chapter~\ref{ch:01} called the tile
+side $T$ and the matrix side $N$. Here they are $b$ and $n$, because
+this chapter uses $N$ for a matrix dimension and, in its exercises, $T$ for tokens.}
+
+Recall the naive kernel first. To compute one entry $c_{ij} = \sum_k a_{ik}
+b_{kj}$, it fetches row $i$ of $\mat{A}$ and column $j$ of $\mat{B}$: $2n$
+numbers for $2n$ FLOPs. Over all $n^2$ entries that is $2n^3$ numbers, a
+full $n$ times more than the ideal $3n^2$, because each entry of $\mat{A}$
+is fetched $n$ separate times, once for every column of $\mat{B}$ it meets.
+In roofline terms the intensity is 1 FLOP per number, or $0.5$ FLOP/byte in
+bfloat16: the operation GPUs were built for has been reduced to the speed of
+a GELU. For $n = 4096$ that is 275~GB of traffic for one product.
+
+The fix is to compute $\mat{C}$ one square \emph{tile} at a time,
+Figure~\ref{fig:ch02-tiling} (a redrawing of Chapter~\ref{ch:01}'s
+Figure~\ref{fig:ch01-tiling}). Chop all three matrices into $b\times b$
+blocks. The $(i,j)$ block of $\mat{C}$ is a sum of block products:
+\[
+  \mat{C}_{ij} = \sum_{k=1}^{n/b} \mat{A}_{ik}\,\mat{B}_{kj},
+\]
+which is ordinary matrix multiplication with blocks in place of numbers.
+The kernel keeps the running sum $\mat{C}_{ij}$ in fast memory, and at each
+step fetches one tile of $\mat{A}$ and one of $\mat{B}$, $2b^2$ numbers,
+then does the full $b\times b$ by $b\times b$ product on them, $2b^3$
+FLOPs. Each fetched number now takes part in $b$ multiply-adds before it is
+thrown away.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.34cm, y=0.34cm, font=\small]
+  \def\n{8}
+  % ---- A ----
+  \begin{scope}[shift={(0,0)}]
+    \fill[lmblue!12] (0,4) rectangle (8,6);
+    \fill[lmblue!55] (4,4) rectangle (6,6);
+    \draw[black!20] (0,0) grid[step=2] (8,8);
+    \draw[black!55, thick] (0,0) rectangle (8,8);
+    \node at (4,-1) {$\mat{A}$};
+    \draw[decorate, decoration={brace, amplitude=3pt}, black!60]
+      (-0.3,4) -- (-0.3,6) node[midway, left=3pt, font=\footnotesize] {$b$};
+    \node[font=\footnotesize, text=lmblue!80!black, align=center] at (4,9.4)
+      {row panel $i$};
+  \end{scope}
+  \node at (10,4) {$\times$};
+  % ---- B ----
+  \begin{scope}[shift={(12,0)}]
+    \fill[lmcoral!12] (2,0) rectangle (4,8);
+    \fill[lmcoral!60] (2,2) rectangle (4,4);
+    \draw[black!20] (0,0) grid[step=2] (8,8);
+    \draw[black!55, thick] (0,0) rectangle (8,8);
+    \node at (4,-1) {$\mat{B}$};
+    \node[font=\footnotesize, text=lmcoral!80!black, align=center] at (4,9.4)
+      {column panel $j$};
+  \end{scope}
+  \node at (22,4) {$=$};
+  % ---- C ----
+  \begin{scope}[shift={(24,0)}]
+    \fill[lmgold!70] (2,4) rectangle (4,6);
+    \draw[black!20] (0,0) grid[step=2] (8,8);
+    \draw[black!55, thick] (0,0) rectangle (8,8);
+    \node at (4,-1) {$\mat{C}$};
+    \node[font=\footnotesize, text=lmgold!50!black, align=center] at (4,9.4)
+      {output tile $(i,j)$};
+    \draw[decorate, decoration={brace, amplitude=3pt}, black!60]
+      (8.3,6) -- (8.3,4) node[midway, right=3pt, font=\footnotesize] {$b$};
+  \end{scope}
+  % annotations
+  \node[font=\footnotesize, align=left, anchor=north west, text width=11.2cm] at (0,-2.4)
+    {Step $k$: fetch the dark tile of $\mat{A}$ and the dark tile of $\mat{B}$
+     ($2b^2$ numbers), multiply them on chip ($2b^3$ FLOPs) and add the result
+     into the gold tile, which never leaves the chip. After $n/b$ steps along
+     the panels, write the gold tile to memory once.};
+\end{tikzpicture}
+\caption{Tiling a matrix multiplication. The output tile of $\mat{C}$
+(gold) depends only on a row panel of $\mat{A}$ and a column panel of
+$\mat{B}$. Walking along the panels one pair of $b\times b$ tiles at a time
+(dark), the kernel accumulates the gold tile in fast on-chip memory. Each
+fetched number is used $b$ times before it is discarded, instead of once.}
+\label{fig:ch02-tiling}
+\end{figure}
+
+The traffic count is the one from Chapter~\ref{ch:01}. There are
+$(n/b)^2$ output tiles, each needing $n/b$ steps, each step reading $2b^2$
+numbers:
+\[
+  \text{reads} = \Big(\frac{n}{b}\Big)^2 \cdot \frac{n}{b} \cdot 2b^2
+  = \frac{2n^3}{b} .
+\]
+Add the $n^2$ numbers written for $\mat{C}$, and divide into the $2n^3$
+FLOPs. For $b$ much smaller than $n$ the writes are negligible, and the
+intensity is about $b$ FLOPs per number, or $b/2$ FLOP/byte in bfloat16.
+Two sanity checks: $b = 1$ recovers the naive method's 1 FLOP per number,
+and $b = n$ (the whole matrix is one tile) recovers the ideal $2n^3/(2n^2)
+= n$ per number read. Tiling interpolates smoothly between the two.
+
+You can watch this happen. The listing below computes a matrix product in
+tiles, counts every number it fetches, and checks the answer against
+NumPy's.
+
+\begin{lstlisting}
+import numpy as np
+
+def tiled_matmul(A, B, b):
+    """C = A @ B in b-by-b tiles; counts numbers read."""
+    n = A.shape[0]
+    C = np.zeros((n, n))
+    reads = 0
+    for i in range(0, n, b):
+        for j in range(0, n, b):
+            acc = np.zeros((b, b))   # output tile, on chip
+            for k in range(0, n, b):
+                a = A[i:i+b, k:k+b]  # fetch a tile of A
+                t = B[k:k+b, j:j+b]  # and a tile of B
+                reads += a.size + t.size
+                acc += a @ t         # 2*b**3 FLOPs
+            C[i:i+b, j:j+b] = acc    # write the tile once
+    return C, reads
+
+n = 128
+rng = np.random.default_rng(0)
+A = rng.standard_normal((n, n))
+B = rng.standard_normal((n, n))
+for b in [2, 8, 32, 128]:
+    C, reads = tiled_matmul(A, B, b)
+    assert np.allclose(C, A @ B)
+    print(b, reads, 2 * n**3 / reads)
+\end{lstlisting}
+
+Running it prints reads of $2{,}097{,}152$, $524{,}288$, $131{,}072$ and
+$32{,}768$, and FLOPs per number read of exactly $2$, $8$, $32$ and $128$:
+the count $2n^3/b$, to the last digit. Figure~\ref{fig:ch02-tilingplot}
+shows the same law at full scale, for a $4096\times4096$ product, together
+with what it does to the kernel's position on the roofline.
+
+
+
+\begin{whybox}{If bigger tiles are better, why not make one tile the whole matrix?}
+Because the tile has to fit in fast memory, and fast memory is small. The
+running sum for a $b\times b$ output tile is usually kept in 32-bit floats
+for accuracy, so it alone takes $4b^2$ bytes: 64~KB for $b = 128$, 256~KB
+for $b = 256$, and 1~MB for $b = 512$, plus room for the incoming tiles of
+$\mat{A}$ and $\mat{B}$. Each streaming multiprocessor has only a few
+hundred kilobytes of registers and shared memory, so tiles of around a
+hundred or two on a side are typical.
+
+There is a second limit, too. A GPU has many streaming multiprocessors (108
+on the A100, 132 on the H100) and each output tile is natural work for one
+of them. Fewer, larger tiles mean fewer independent pieces of work; with
+too few, some multiprocessors sit idle. A $4096\times4096$ output cut into
+tiles of $b = 128$ gives $1{,}024$ tiles, plenty to share among 108
+multiprocessors; tiles of $b = 1024$ would give just 16, leaving 92 of them
+with nothing to do.
+\end{whybox}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_tiling.pdf}
+\caption{Tiling at work on a $4096\times4096$ bf16 product. (a) Bytes
+moved, which fall as $1/b$, from 275~GB with no reuse to the ideal 0.1~GB
+when one tile is the whole matrix. (b) The same product placed on the A100
+roofline for each tile size: the arithmetic never changes, but every
+doubling of $b$ doubles the intensity, sliding the kernel up the slope.
+Traffic here is counted against whatever memory feeds the tiles.}
+\label{fig:ch02-tilingplot}
+\end{widefigure}
+
+Notice what the numbers imply. A tile of $b = 128$ gives about 64 FLOP/byte
+relative to the memory feeding it, which is below the A100's ridge of 156.
+Matrix libraries close the gap with tiling at \emph{several levels} of the
+memory hierarchy at once. Inside a streaming multiprocessor, small
+sub-tiles are held in registers and reused out of shared memory; across
+the chip, a large cache (40~MB of L2 on the A100) catches the panels that
+neighbouring tiles share, so many of the ``reads'' in our count never reach
+HBM at all. Each level has its own bandwidth and its own roofline, and the
+art of a fast matrix multiplication (cuBLAS, CUTLASS, the code inside
+PyTorch's \texttt{@}) is arranging reuse at every level so that HBM sees
+close to the ideal traffic. The idea returns in force in
+Chapter~\ref{ch:06}, where tiling attention this way becomes
+FlashAttention.
+
+\begin{keyidea}
+A matrix multiplication's intensity isn't a property of the matrices alone;
+it is earned by reuse. Tiling uses every fetched number $b$ times, and the
+size of fast memory caps $b$.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Kernel fusion}\label{sec:ch02-fusion}
+
+We now know why the element-wise and normalisation operations are slow:
+their intensity is set by the function they compute and no amount of
+tiling can raise it, because each entry is used only once. A ReLU has
+nothing to reuse. So what can we do about them?
+
+The answer is hiding in the definition of $Q$: it counts traffic to and
+from HBM. When a framework like PyTorch runs a model in its default
+\emph{eager} mode, each operation in your Python code becomes its own
+kernel. Each kernel starts by reading its inputs from HBM and ends by
+writing its outputs back to HBM, because that is the only place the next
+kernel can find them: registers and shared memory belong to a kernel's
+threads, and their contents vanish when the kernel ends. A chain of operations thus becomes a chain of round
+trips, Figure~\ref{fig:ch02-fusion}(a).
+
+\emph{Kernel fusion} merges a chain of operations into a single kernel
+that reads the inputs once, does all the steps while the data sits in
+registers or on-chip memory, and writes only the final result. The FLOPs
+don't change at all. The traffic falls, and since these operations are
+memory-bound, the time falls in proportion.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily,
+  op/.style={lmnode, minimum width=1.7cm, minimum height=0.7cm},
+  mem/.style={draw=lmcoral!80, fill=lmcoral!10, rounded corners=2pt,
+              minimum height=0.55cm, font=\footnotesize\sffamily},
+  rd/.style={-{Stealth[length=1.8mm]}, thick, lmcoral!85!black},
+  wr/.style={-{Stealth[length=1.8mm]}, thick, lmblue!80!black}]
+  % (a) unfused
+  \node[font=\small\bfseries\sffamily, anchor=west] at (-0.4,2.35) {(a) three kernels};
+  \node[mem, minimum width=8.6cm, anchor=west] (m1) at (-0.4,0) {HBM};
+  \foreach \i/\t in {0/scale, 1/mask, 2/softmax} {
+    \node[op] (o\i) at ({1.2+2.9*\i},1.45) {\t};
+    \draw[rd] ($(o\i.south)+(-0.35,-0.75)$) -- ($(o\i.south)+(-0.35,0)$);
+    \draw[wr] ($(o\i.south)+(0.35,0)$) -- ($(o\i.south)+(0.35,-0.75)$);
+  }
+  \node[font=\footnotesize, align=left, anchor=west] at (8.4,1.0)
+     {3 reads + 3 writes\\$=12$ bytes per entry};
+  % (b) fused
+  \begin{scope}[yshift=-3.3cm]
+  \node[font=\small\bfseries\sffamily, anchor=west] at (-0.4,2.35) {(b) one fused kernel};
+  \node[mem, minimum width=8.6cm, anchor=west] (m2) at (-0.4,0) {HBM};
+  \node[op, minimum width=7.4cm] (f) at (4.1,1.45) {scale $\rightarrow$ mask
+     $\rightarrow$ softmax, all on chip};
+  \draw[rd] ($(f.south)+(-3.4,-0.75)$) -- ($(f.south)+(-3.4,0)$);
+  \draw[wr] ($(f.south)+(3.4,0)$) -- ($(f.south)+(3.4,-0.75)$);
+  \node[font=\footnotesize, align=left, anchor=west] at (8.4,1.0)
+     {1 read + 1 write\\$=4$ bytes per entry};
+  \end{scope}
+  \node[font=\footnotesize, text=lmcoral!85!black, anchor=east] at (0.8,0.65) {read};
+  \node[font=\footnotesize, text=lmblue!80!black, anchor=west] at (1.6,0.65) {write};
+\end{tikzpicture}
+\caption{Kernel fusion. (a) Run as three separate kernels, a chain of three
+element-wise steps on the attention scores reads and writes the whole
+tensor three times. (b) Fused into one kernel, each entry is read once,
+transformed three times while it sits in registers, and written once. The
+arithmetic is identical; the traffic, and so the time of these
+memory-bound steps, falls by a factor of three.}
+\label{fig:ch02-fusion}
+\end{figure}
+
+The general rule is simple. A chain of $k$ element-wise operations, each
+reading and writing a tensor of $S$ entries in bfloat16, moves $4kS$ bytes
+unfused and $4S$ bytes fused: a speed-up of $k$. In roofline terms, fusion
+keeps the FLOPs and divides the bytes, so it moves the kernel \emph{right}
+along the slope by a factor of $k$, and up by the same factor.
+
+\begin{example}{Fusing the attention softmax}{ch02-fuse}
+In the attention layer of \seevol{7}{Chapter 6}, the score matrix
+$\mat{Q}\mat{K}\T$\sidenote{Bold $\mat{Q}$ is the matrix of queries;
+italic $Q$ is still the traffic in bytes.} is scaled by $1/\sqrt{d_k}$, masked so that tokens
+cannot see the future, and passed through a softmax. Take 4 sequences of
+2{,}048 tokens and 32 heads. The scores form 128 matrices of size
+$2048\times2048$:
+\[
+  S = 4 \times 32 \times 2048^2 = 536{,}870{,}912 \text{ entries},
+\]
+which is about 1.07~GB in bfloat16.
+
+\emph{Unfused}, three kernels each read and write the whole tensor: $3
+\times 4S$ bytes $= 6.44$~GB, taking $6.44\times10^9 / 2.0\times10^{12} =
+3.2$~ms on the A100. \emph{Fused}, one kernel reads and writes it once:
+$4S$ bytes $= 2.15$~GB, taking $1.07$~ms. The arithmetic, about 7 FLOPs per
+entry in all, would take $7S/P = 0.012$~ms either way. Fusion saves
+$2.1$~ms per layer, per forward pass, without changing a single FLOP.
+\end{example}
+
+The most valuable fusions attach element-wise work to a matrix
+multiplication. When the matmul kernel finishes an output tile, the tile is
+sitting in registers; applying a bias, a GELU or a residual add right there,
+in what is called the kernel's \emph{epilogue}, costs almost nothing. In
+the multilayer perceptron of a Transformer block, fusing the GELU into the
+first matmul means its $M\times 4d$ pre-activations never have to be written
+out and read back by a separate GELU kernel. For $M = 8192$ tokens and $d = 4096$ that tensor is 268~MB, so
+the saving is 537~MB of traffic, about $0.27$~ms per layer on the A100.
+
+Fusion sounds like free speed, which raises an obvious question.
+
+\begin{whybox}{If fusion is free speed, why doesn't the framework always do it?}
+Because in eager mode, the framework can't see the future. PyTorch runs
+your Python one line at a time: when it reaches \texttt{x = x * scale} it
+launches a kernel immediately, without knowing that the next line will mask
+\texttt{x} and the one after will take its softmax. To fuse, a system has
+to see a whole chain of operations before running any of them.
+
+That is what \emph{compilers} for deep learning do. XLA (used by JAX and
+TensorFlow) and \texttt{torch.compile} (introduced with PyTorch 2.0 in 2023)
+trace your program into a graph of operations, find chains that can be
+merged, and generate fused kernels for them, often written in Triton, a
+language for GPU kernels introduced by Philippe Tillet and colleagues in
+2019. The price is a compilation step and some restrictions on the Python
+you can write.
+
+Even a compiler can't fuse everything. Element-wise chains are easy.
+Reductions are harder, because an output depends on a whole row. Fusing
+\emph{through} a matrix multiplication, so that its output is consumed
+before it is ever written, generally needs a hand-designed kernel, which is
+why FlashAttention was a research paper and not a compiler pass.
+\end{whybox}
+
+How much does all this matter for a whole layer?
+Figure~\ref{fig:ch02-layer} applies the roofline, kernel by kernel, to one
+Transformer layer of a mid-sized language model. Panel (a) is the eager
+version. The large projections are compute-bound and take most of the time,
+as they should. But look at the coral and gold bars: the scale, mask and
+softmax over the attention scores, the LayerNorms, the GELU and the residual
+adds. In this estimate they account for $0.16\%$ of the layer's FLOPs and
+about a quarter of its time. (The two hatched blue bars are a quieter surprise:
+the per-head attention products, matmuls though they are, sit just below the
+ridge, for the reason Exercise~\ref{exr:ch02-attention} explores.)
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_layer.pdf}
+\caption{Where the time goes in one Transformer layer: an idealised
+roofline estimate, not a measurement. The shape is $d = 4096$ with 32 heads,
+4 sequences of 2{,}048 tokens, bf16, on the A100's peaks; every kernel is
+assumed to reach its roof. (a) Run eagerly, operation by operation, the
+element-wise (gold) and normalisation (coral) kernels do $0.16\%$ of the
+arithmetic but take about $25\%$ of the time. Hatched bars are
+memory-bound; notice that even the two per-head attention matmuls are.
+(b) Fusing the element-wise work into
+its neighbours removes most of that overhead; fusing the entire attention
+computation into one kernel, the subject of Chapter~\ref{ch:06}, removes
+the rest.}
+\label{fig:ch02-layer}
+\end{widefigure}
+
+Panel (b) shows the effect of fusion. Merging scale, mask and softmax into
+one kernel and folding the GELU and residual adds into the neighbouring
+matmuls brings the layer from about $15.6$~ms to $13.0$~ms. Fusing the
+whole attention computation, so that the $1$~GB score matrix is never
+written to HBM at all, brings it to $11.6$~ms, within a few percent of the
+time the arithmetic alone requires. That last step needs a genuinely new
+idea, because a softmax needs the maximum and the sum of an entire row
+before it can produce any output; Chapter~\ref{ch:06} shows how an
+``online'' softmax gets around this.
+
+Real measurements tell the same story, only more so, since real matmuls
+don't quite reach their roof and real small kernels pay overheads our model
+ignores. A 2021 study of training the BERT language model, by Andrei Ivanov
+and colleagues under the title ``Data Movement Is All You Need'', found
+that matrix multiplications accounted for more than 99\% of the FLOPs but
+only around 60\% of the running time; the normalisation and element-wise
+operations, a fraction of a percent of the arithmetic, took most of the
+rest. Fusing and restructuring those operations gave substantial
+speed-ups. Nor is our scale--mask--softmax example a toy: NVIDIA's
+Megatron-LM, the code behind many large training runs, ships a hand-written
+kernel that fuses exactly those three steps.
+
+Day to day, all of this boils down to a few habits worth building.
+
+\begin{inpractice}
+Rules of thumb for memory-bound code:
+\begin{itemize}
+  \item Estimate the time of an element-wise or normalisation kernel as
+        (bytes read $+$ bytes written)$\,/\,\beta$. Its FLOPs don't matter.
+  \item In PyTorch, wrapping a model with \texttt{torch.compile} is
+        usually the cheapest way to get the easy fusions. Hand-written
+        fused kernels (for LayerNorm, softmax, attention, optimiser
+        updates) cover the important hard cases.
+  \item Fusion sometimes means \emph{recomputing} a cheap value instead of
+        storing it and reading it back. When arithmetic is nearly free and
+        bytes are expensive, recomputation is a bargain. The same logic
+        returns in Chapter~\ref{ch:04} as gradient checkpointing.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Reading the roofline in the wild}\label{sec:ch02-wild}
+
+The roofline we have drawn so far has one slope and one roof. Real chips
+have several of each, and real kernels fall short of them for reasons the
+simple model leaves out. This section is about using the picture honestly.
+
+\subsection{More than one roof}
+
+The 312~TFLOP/s of the A100 is available only to 16-bit matrix arithmetic on
+the tensor cores. Ordinary 32-bit arithmetic on the regular cores peaks at
+19.5~TFLOP/s, sixteen times lower. A kernel that can't use the tensor cores
+lives under a much lower ceiling, with a ridge point of only
+$19.5/2.0 \approx 9.75$ FLOP/byte. Figure~\ref{fig:ch02-ceilings} draws
+both roofs. Each is a ceiling a kernel can run into, and which ceiling
+applies depends on the instructions the kernel uses. Choosing the right
+number format is therefore a way of choosing your roof, which is much of
+the story of Chapter~\ref{ch:03}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_ceilings.pdf}
+\caption{A roofline with two ceilings, and the two ways to speed up a
+kernel. The solid roof is the A100's bf16 tensor-core peak; the dashed one
+is its ordinary 32-bit peak. A kernel below the roofs can move up, by
+wasting less of what the hardware offers, or right, by needing fewer bytes
+per FLOP. Moving right also raises the roof above it, until it reaches the
+ridge.}
+\label{fig:ch02-ceilings}
+\end{figure}
+
+The same goes for memory. Our slope uses HBM bandwidth, but the L2 cache
+and each multiprocessor's shared memory have their own, much higher,
+bandwidths, and each gives a slope of its own. A kernel can be compute-bound
+with respect to HBM yet limited by how fast it can stream data out of
+shared memory. These \emph{hierarchical rooflines} are how performance
+engineers diagnose a kernel in detail; for our purposes, the HBM roofline is
+the one that matters most, because HBM is the narrowest pipe.
+
+\subsection{Up or right}
+
+The figure also shows the only two ways to make a kernel faster.
+\begin{itemize}
+  \item \emph{Move up}: get closer to the roof you're under, by wasting
+        less. Reasons for falling short include poor memory access patterns
+        that waste bandwidth (the coalescing of Chapter~\ref{ch:01}), too
+        little parallel work to keep every multiprocessor busy, and the
+        fixed overheads described below.
+  \item \emph{Move right}: raise the intensity, by moving fewer bytes per
+        FLOP. This chapter has shown three ways: reuse each byte more
+        (tiling, bigger batches), avoid round trips to HBM (fusion), and,
+        coming next chapter, use fewer bytes per number (16-bit, 8-bit or
+        4-bit formats).
+\end{itemize}
+For a memory-bound kernel, moving right raises the roof above you, so it
+is usually the more powerful lever. Once you're past the ridge, moving
+further right buys nothing; only moving up, or doing fewer FLOPs, helps.
+
+\begin{pitfall}
+\emph{Judging speed by counting FLOPs.} It is tempting to compare models or
+layers by their FLOP counts alone, because FLOPs are easy to count and feel
+like ``the work''. But a layer that halves the FLOPs while doubling the
+memory traffic is likely to be \emph{slower} on a GPU. Depthwise
+convolutions in efficient vision networks are the classic case
+(\seevol{6}{Chapter 4}): very few FLOPs, very little reuse, often
+disappointing speed. The fix is to count bytes as well as FLOPs and place
+the operation on the roofline before believing a FLOP-based estimate.
+\end{pitfall}
+
+\subsection{What the roofline leaves out}
+
+The model is an upper bound, and several things keep real kernels below
+it.
+
+\emph{Peaks are not reachable.} Published peaks assume every unit busy on
+every cycle. Large, well-tuned matrix multiplications get within sight of
+the arithmetic peak; memory-bound kernels typically achieve a good fraction
+of the bandwidth peak, but not all of it.
+
+\emph{Small kernels pay fixed costs.}
+\marginfig{ch02_overhead.pdf}{Achieved bandwidth of an element-wise kernel,
+assuming an illustrative 5\,$\mu$s fixed cost per kernel and a 2\,TB/s roof.
+Below about 10\,MB, the fixed cost dominates.}
+Launching a kernel, and the framework's bookkeeping around it, costs a few
+microseconds regardless of how much data it touches. For a big tensor that
+is noise; for a small one it is everything. The margin figure models this
+with a fixed cost of 5~$\mu$s: a kernel must move about 10~MB before it
+reaches even half the bandwidth roof. This is another reason fusion helps,
+since one kernel pays the fixed cost once instead of $k$ times, and it is
+why models with many tiny operations can run far below anything the
+roofline predicts.
+
+\emph{One GPU is not the whole machine.} When a model is spread across many
+GPUs, data must also cross the links between them, which are slower again
+than HBM. Communication then becomes a third resource, with a
+roofline-style analysis of its own in Chapter~\ref{ch:05}.
+
+\subsection{The whole run: model FLOPs utilisation}
+
+For an entire training run, there is a single number that sums up how
+close you are to the roof: the \emph{model FLOPs utilisation} (MFU),
+introduced by Google's PaLM paper in 2022. It divides the FLOPs the model
+mathematically requires by the time actually taken, and compares the result
+with the hardware's peak:
+\[
+  \text{MFU} = \frac{\text{model FLOPs per second achieved}}{P}.
+\]
+For a Transformer with $N$ parameters, training costs about $6N$ FLOPs per
+token (\seevol{8}{Chapter 3}), so the achieved rate is $6N$ times the
+tokens processed per second.
+
+\begin{example}{Computing MFU}{ch02-mfu}
+Suppose a 7-billion-parameter model trains on A100s and each GPU processes
+$3{,}000$ tokens per second. The model FLOPs per second per GPU are
+\[
+  6N \times \text{tokens/s} = 6 \times 7\times10^{9} \times 3{,}000
+  = 1.26\times10^{14} \text{ FLOP/s},
+\]
+so $\text{MFU} = 1.26\times10^{14} / 3.12\times10^{14} \approx 40\%$.
+The other 60\% is lost to everything in this chapter and later ones:
+memory-bound kernels, overheads, communication between GPUs, and any work
+done twice (recomputed activations count as time spent, but not as model
+FLOPs).
+\end{example}
+
+MFU is deliberately strict: it credits only the FLOPs the model needs, so
+extra work can't inflate it, and it measures them against the very top of
+the roof. That makes it a fair yardstick across hardware and software, and
+much of the rest of this volume is about pushing it up.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch02-summary}
+
+Every GPU kernel needs two things done: arithmetic, at up to $P$ FLOPs per
+second, and traffic to and from HBM, at up to $\beta$ bytes per second.
+Because the two overlap, the slower one sets the time, and dividing through
+by the work leaves one number per kernel, its arithmetic intensity $I$. The
+roofline $\min(P, I\beta)$ is the best the kernel can do: below the ridge
+point $P/\beta$ (156 FLOP/byte on an A100, 295 on an H100) it is
+memory-bound and its FLOPs are irrelevant; above it, compute-bound.
+
+Element-wise operations and normalisations live far to the left, at around
+1 FLOP/byte, whatever function they compute. A matrix multiplication's
+intensity grows with size (for a linear layer it is roughly the number of
+tokens sharing each weight), and it is earned by tiling. The memory-bound
+operations can't be tiled into speed, but they can be fused. Together these
+ideas explain why GPUs love big batches and big matrices, why decoding a
+single sequence is so wasteful, and why so much engineering effort goes
+into reading fewer bytes.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain why a kernel's time is at least
+        $\max(W/P,\,Q/\beta)$, and why this is within a factor of two of
+        the no-overlap estimate.
+  \item You can derive the roofline $\min(P, I\beta)$ from that bound,
+        compute a machine's ridge point, and classify a kernel as
+        memory-bound or compute-bound.
+  \item You can count FLOPs and bytes for element-wise operations,
+        normalisations, matrix--vector products and matrix products, and
+        explain why element-wise intensity doesn't depend on how much
+        arithmetic the function does.
+  \item You can derive $I = MKN/(MK+KN+MN)$ for a bf16 matrix product,
+        show it is about $M$ for thin products, and find how many tokens
+        a layer needs to become compute-bound.
+  \item You can explain how tiling cuts a matrix multiplication's traffic
+        to $2n^3/b$ numbers, and what limits the tile size.
+  \item You can explain kernel fusion, estimate its savings, and say why
+        eager frameworks need a compiler to do it.
+  \item You can name the two ways to speed up a kernel (up and right) and
+        the main things the roofline leaves out.
+  \item You can compute a training run's model FLOPs utilisation.
+\end{itemize}
+\end{recap}
+
+Again and again in this chapter, the cure for a slow kernel was to move
+fewer bytes. The most direct way to do that is to make every number
+smaller. A 16-bit number costs half the traffic of a 32-bit one, and an
+8-bit number half again, which doubles the intensity of every memory-bound
+kernel at a stroke and unlocks the tensor cores' highest roofs. But fewer
+bits means coarser numbers, and coarse numbers can quietly wreck a training
+run. Chapter~\ref{ch:03} looks at how floating-point formats work, what
+goes wrong when bits run short, and the tricks (loss scaling and mixed
+precision) that make low-precision training safe.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy A colleague proposes replacing GELU with a cheaper
+  approximation that uses half as many FLOPs, expecting the activation to
+  run twice as fast on a GPU. Explain in words, using the roofline, why the
+  activation will run at essentially the same speed. Then suggest a change
+  that \emph{would} make it faster.
+  \label{exr:ch02-gelu}
+
+  \item \easy (a) An H100 has peaks of $989$ TFLOP/s (bf16 tensor cores) and
+  $3.35$ TB/s. Compute its ridge point, and the smallest square bf16 matrix
+  product $n$ that is compute-bound on it. (b) On the A100, a square
+  product done in 32-bit floats on the ordinary cores (peak 19.5 TFLOP/s,
+  4 bytes per number) has what intensity, as a function of $n$, and at what
+  $n$ does it become compute-bound?
+  \label{exr:ch02-ridge}
+
+  \item \medium Starting from $W = 2MKN$ and $Q = 2(MK+KN+MN)$, show that
+  the intensity of a bf16 matrix product satisfies
+  \[
+    \tfrac{1}{3}\min(M,K,N) \;\le\; I \;<\; \min(M,K,N).
+  \]
+  Interpret both bounds: what do they say about which dimension of a
+  matrix product controls its intensity?
+  \label{exr:ch02-bounds}
+
+  \item \medium Written naively in PyTorch, LayerNorm over a tensor
+  \texttt{x} with $S$ entries runs as seven kernels, one per line:
+\begin{lstlisting}
+mu  = x.mean(-1, keepdim=True)
+xc  = x - mu
+sq  = xc ** 2
+var = sq.mean(-1, keepdim=True)
+y   = xc / torch.sqrt(var + eps)
+y   = y * gamma
+y   = y + beta
+\end{lstlisting}
+  Treat per-row statistics and the parameters \texttt{gamma},
+  \texttt{beta} as negligible traffic. (a) Count the bytes moved by each
+  kernel in bf16, and the total. (b) Compare with a single fused kernel, for
+  a tensor of shape $8192\times4096$ on the A100. What is the speed-up?
+  \label{exr:ch02-layernorm}
+
+  \item \medium A $4096\times4096$ bf16 linear layer is applied to $B$
+  tokens at once on an H100 (no other work). (a) For $B = 1$, $32$ and
+  $1024$, compute the intensity, the roofline time, and the time per token.
+  (b) Explain why the time per token falls by a factor of about 32 between
+  $B=1$ and $B=32$ but by much less than 32 between $B=32$ and $B=1024$.
+  \label{exr:ch02-batch}
+
+  \item \medium Generalise tiling to rectangular output tiles of size
+  $b_m\times b_n$, with each step fetching a $b_m\times b_k$ tile of
+  $\mat{A}$ and a $b_k\times b_n$ tile of $\mat{B}$, for an $n\times n$ by
+  $n\times n$ product. (a) Show that the total number of reads is
+  $n^3\,(1/b_m + 1/b_n)$, independent of $b_k$. (b) If the output tile must
+  hold a fixed number $a = b_m b_n$ of accumulators, which shape minimises
+  the traffic?
+  \label{exr:ch02-rect}
+
+  \item \hard Let $t_{\max} = \max(W/P, Q/\beta)$ and
+  $t_{\text{sum}} = W/P + Q/\beta$. (a) Express the ratio
+  $t_{\text{sum}}/t_{\max}$ as a function of $I/I^\star$ only. (b) Show that it
+  is largest, equal to 2, exactly at the ridge point, and sketch it. (c) For a
+  kernel at $I = I^\star/10$, how much does the choice between the two
+  models matter? What does this suggest about where overlapping compute
+  with memory traffic matters most?
+  \label{exr:ch02-maxsum}
+
+  \item \hard Consider the attention score product $\mat{Q}\mat{K}\T$ for
+  one head, with $T$ tokens and head dimension $d_k$, in bf16. (a) Show that
+  its intensity is $T d_k/(2d_k + T)$, and evaluate it for $d_k = 128$,
+  $T = 2048$. (b) Show that as $T\to\infty$ the intensity approaches $d_k$,
+  so on an A100 this product is memory-bound for every sequence length.
+  (c) The score matrix is then written to HBM, read by a softmax, written
+  again, and read by the product with $\mat{V}$. Count this traffic per
+  head and compare it with the traffic of reading $\mat{Q}$, $\mat{K}$,
+  $\mat{V}$ and writing the output once. What does this suggest a better
+  attention kernel should do?
+  \label{exr:ch02-attention}
+
+  \item \medium (Coding.) Modify the \texttt{tiled\_matmul} listing to use
+  rectangular tiles $b_m\times b_n$ with inner step $b_k$, and verify the
+  count of Exercise~\ref{exr:ch02-rect} numerically for $n = 96$ and a few
+  shapes, including $(b_m, b_n, b_k) = (8, 32, 4)$ and $(16, 16, 24)$.
+  \label{exr:ch02-code}
+\end{exlist}

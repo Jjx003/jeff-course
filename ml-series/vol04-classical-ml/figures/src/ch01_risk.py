@@ -76,13 +76,14 @@ def fig_landscape():
             idx = np.flatnonzero(r == r.min()); tm = t[idx[len(idx) // 2]]
             ax.scatter([tm], [r.min()], s=12, color=c, zorder=5, edgecolor="white", lw=0.4)
         ax.set_title(f"$N = {N}$", fontsize=8.5, loc="left")
-        ax.set_xlim(-3, 3); ax.set_ylim(0, 0.62)
+        ax.set_xlim(-3, 3); ax.set_ylim(0, 0.75)
         ax.set_xlabel("threshold $t$")
         ax.axvline(0, color=lm.GRAY, lw=0.6, ls=":")
     axs[0].set_ylabel("error rate")
     axs[0].set_yticks([0, 0.2, 0.4, 0.6]); axs[0].set_yticklabels(["0%", "20%", "40%", "60%"])
-    axs[0].text(-2.9, 0.54, "true risk $R(t)$", color=lm.ACCENT, fontsize=8)
-    lm.annotate(axs[2], "thin lines: empirical\nrisk of one sample", (-1.75, 0.39), (-2.85, 0.03), color="#555555")
+    axs[0].text(-2.9, 0.66, "true risk $R(t)$", color=lm.ACCENT, fontsize=8)
+    axs[2].text(0, 0.60, "thin lines: empirical risk\nof one training set each", fontsize=7,
+                ha="center", va="bottom", color="#555555")
     lm.save(fig, __file__, "ch01_risk_landscape")
 
 

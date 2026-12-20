@@ -72,7 +72,7 @@ def fig_lift():
         ax.plot(r * np.cos(th), r * np.sin(th), r * r + 0 * th, color="#BBBBBB", lw=0.5)
     ax.set_xlim(-1.8, 1.8); ax.set_ylim(-1.8, 1.8); ax.set_zlim(0, 3.0)
     ax.set_xticks([]); ax.set_yticks([]); ax.set_zticks([0, 1, 2, 3])
-    ax.tick_params(axis="z", labelsize=6.5, pad=0)
+    ax.tick_params(axis="z", labelsize=7, pad=0)
     ax.set_xlabel("$x_1$", labelpad=-12); ax.set_ylabel("$x_2$", labelpad=-12)
     for a in (ax.xaxis, ax.yaxis, ax.zaxis):
         a.pane.set_facecolor((1, 1, 1, 0)); a.pane.set_edgecolor("#DDDDDD")
@@ -88,16 +88,15 @@ def fig_rbf_features():
     x = np.linspace(-3.2, 3.2, 400)
     fig, ax = lm.figure("margin", aspect=1.0)
     cols = [lm.ACCENT, lm.CORAL, lm.GOLD, lm.GREEN, lm.BLUE, lm.PURPLE]
-    for k, c in enumerate(cols):
-        ax.plot(x, np.exp(-x ** 2 / 2) * x ** k / math.sqrt(math.factorial(k)), color=c, lw=1.1)
-        print(k)
-    ax.text(0.0, 1.06, "$k{=}0$", color=cols[0], fontsize=7, ha="center")
+    for j, c in enumerate(cols):
+        ax.plot(x, np.exp(-x ** 2 / 2) * x ** j / math.sqrt(math.factorial(j)), color=c, lw=1.1)
+    ax.text(0.0, 1.06, "$j{=}0$", color=cols[0], fontsize=7, ha="center")
     ax.text(1.05, 0.70, "$1$", color=cols[1], fontsize=7)
     ax.text(1.75, 0.55, "$2$", color=cols[2], fontsize=7)
     ax.text(2.45, 0.53, "$5$", color=cols[5], fontsize=7)
     ax.set_xlim(-3.2, 3.2); ax.set_ylim(-0.75, 1.18)
     ax.set_xticks([-3, 0, 3]); ax.set_yticks([0, 1])
-    ax.tick_params(labelsize=6.5)
+    ax.tick_params(labelsize=7)
     ax.set_xlabel("$x$", fontsize=8, labelpad=1)
     # numerical check of the series
     xa, za = 0.7, -1.1

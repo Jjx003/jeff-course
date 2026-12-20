@@ -78,7 +78,7 @@ def fig_calibration():
         print(f"{name:9s} acc {acc:.3f}  test CE {ll:.3f}  ECE {reliability(p, yte)[2]:.3f}")
 
     fig, axs = plt.subplots(2, 3, figsize=(lm.WIDTHS["wide"], 3.0), sharex=True,
-                            gridspec_kw=dict(height_ratios=[3, 1], hspace=0.12, wspace=0.12))
+                            gridspec_kw=dict(height_ratios=[3, 1], hspace=0.12, wspace=0.2))
     panels = (("(a) naive Bayes", p_nb, lm.BLUE), ("(b) logistic regression", p_lr, lm.ACCENT),
               ("(c) naive Bayes + Platt scaling", p_pl, lm.GREEN))
     for j, (title, p, col) in enumerate(panels):
@@ -98,9 +98,12 @@ def fig_calibration():
         hx.set_yticks([])
         hx.spines["left"].set_visible(False)
         hx.set_xlabel("predicted $p(y{=}1 \\mid \\mathbf{x})$")
-        hx.set_xticks([0, 0.5, 1])
-    lm.annotate(axs[0, 0], "says ${>}90\\%$;\nonly 75% are", (0.95, 0.745), (0.42, 0.84), color="#555555")
-    lm.annotate(axs[0, 0], "says ${<}10\\%$;\nyet 25% are", (0.05, 0.25), (0.3, 0.06), color="#555555")
+        hx.set_xticks([0, 0.5, 1]); hx.set_xticklabels(["0", "0.5", "1"])
+    mp, fy, _ = reliability(p_nb, yte)       # annotate the end bins with their computed values
+    lm.annotate(axs[0, 0], f"says ${{>}}90\\%$;\nonly {100 * fy[-1]:.0f}% are", (mp[-1], fy[-1]), (0.3, 0.84),
+                color="#555555")
+    lm.annotate(axs[0, 0], f"says ${{<}}10\\%$;\nyet {100 * fy[0]:.0f}% are", (mp[0], fy[0]), (0.3, 0.06),
+                color="#555555")
     axs[0, 1].text(0.97, 0.05, "on the diagonal:\n70% means 70%", fontsize=7.5, ha="right", color="#555555")
     axs[1, 0].text(0.5, 0.75, "piles up at 0 and 1", transform=axs[1, 0].transAxes, ha="center",
                    fontsize=7, color="#555555")

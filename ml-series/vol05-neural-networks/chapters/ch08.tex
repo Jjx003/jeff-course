@@ -1,0 +1,1338 @@
+% ============================================================
+% Volume 5, Chapter 8 — The Craft of Training
+% Figures: figures/src/ch08_*.py (matplotlib; shared code and the synthetic
+% digit data in ch08_common.py); two TikZ diagrams inline.
+% ============================================================
+\chapter{The Craft of Training}\label{ch:08}
+
+\begin{bridge}
+You have every ingredient of a modern network: layers and activations,
+backpropagation and autodiff, a good initialisation, AdamW with a schedule,
+normalisation and regularisers. This chapter is about using them. It
+gives a step-by-step recipe for taking a model from an empty file to a
+trustworthy result: the checks to run before the real training starts,
+how to read a loss curve, how to find a learning rate, what to do when the
+loss turns into \texttt{NaN}, how to tell a real improvement from luck, and
+a complete training run, narrated from the first line to the final test.
+\end{bridge}
+
+Here is a bug report you might one day write. ``My digit classifier trains
+fine. Validation accuracy climbs to 94\%, which seems reasonable. But the
+loss refuses to go below about 1.5. I've tried a smaller learning rate, a
+bigger network and a longer run. The loss sits at 1.5 every time. Is this
+just how hard the problem is?''
+
+It isn't. The network in this report is the one we'll train at the end of
+the chapter, with one line changed: the code applies the softmax to the
+network's outputs, and then hands those probabilities to a loss function
+that applies the softmax \emph{again}. Nothing crashes. Accuracy barely
+suffers, because the largest probability is still the largest after the
+second softmax. Fixed, the same network reaches a validation loss of
+$0.20$ and an accuracy of 95\%. And the number $1.5$ is not a coincidence. A
+doubled softmax over ten classes can never produce a loss below
+$\ln(1 + 9/e) \approx 1.46$, as we'll prove in
+Section~\ref{sec:ch08-checks}. Anyone who knew that number would have
+recognised this bug from the loss alone, like a doctor recognising a
+disease from one symptom.
+
+That is what this chapter is about. Training a network is less like
+running an algorithm and more like a craft. The ingredients of the last
+seven chapters can be combined in a thousand ways, most of which run
+without errors, and a good fraction of which are quietly wrong. The craft
+is a set of habits for catching mistakes early, and a knowledge of what the
+numbers \emph{should} look like, so that you notice when they don't.
+
+% ------------------------------------------------------------
+\section{Training fails silently}\label{sec:ch08-silent}
+
+Ordinary software tends to fail loudly. Call a function with the wrong
+type and you get an error message and a line number. Neural-network code
+fails loudly only for the shallowest mistakes: a matrix with the wrong
+shape, a missing file. Almost everything else, from a label that is off by
+one to an augmentation that flips a 6 into a 9, a learning rate ten times too large or a
+validation set that overlaps the training set, produces a program that
+runs to completion, prints a decreasing loss, and gives you a model that is
+worse than it should be. Sometimes slightly worse, sometimes useless, and
+there is no error message either way.
+
+Why is training so forgiving of bugs? Because a network is an adaptable
+thing being pushed by gradient descent towards whatever lowers the loss.
+If part of the pipeline is broken, the optimiser works around it as best it
+can. Feed it labels that are half wrong and it learns the half that's
+right. Feed it a doubled softmax and it finds the best model the broken
+loss allows. Its very flexibility, the property that makes it powerful,
+hides your mistakes.
+
+The defence is a process: build up slowly, check each stage against a
+prediction before moving on, and never add two unverified things at once.
+Figure~\ref{fig:ch08-recipe} lays out the version we'll follow. Each step
+has a check, and the check is a number or a picture you can predict
+\emph{before} you see it. When a check fails, you stop and fix it before
+going on, because every later step builds on it.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  rstep/.style={lmnode, minimum width=4.0cm, minimum height=6.5mm, font=\small\sffamily},
+  chk/.style={font=\footnotesize, text width=6.9cm, align=left, anchor=west},
+  num/.style={circle, fill=accent, text=white, font=\scriptsize\bfseries\sffamily,
+    inner sep=1.2pt, minimum size=4.2mm}]
+  \foreach \i/\s/\c in {
+    1/Look at the data/{examples, label counts, value ranges},
+    2/Build the pipeline/{beats baselines; loss at step zero $\approx \ln K$},
+    3/Overfit one batch/{training loss falls to (almost) zero},
+    4/Find the learning rate/{range test, then a few short runs},
+    5/Train and watch/{loss curves, gradient norms, updates},
+    6/Regularise and tune/{gains larger than the seed-to-seed noise},
+    7/{Test, once}/{report the number; study the mistakes}} {
+    \node[rstep] (s\i) at (0, -0.85*\i) {\textcolor{accent}{\bfseries\i}\enspace\s};
+    \node[chk] (c\i) at (2.35, -0.85*\i) {\textcolor{why!80!black}{\faCheck}\enspace \c};
+    \draw[lmfaint] (s\i.east) -- (c\i.west);
+  }
+  \foreach \i [evaluate=\i as \j using int(\i+1)] in {1,...,6} {
+    \draw[lmarrow] (s\i.south) -- (s\j.north);
+  }
+  \draw[-{Stealth[length=2mm]}, warn, thick, dashed, rounded corners=4pt]
+    (s6.west) -- ++(-0.4,0) |- (s2.west);
+  \node[font=\scriptsize\sffamily, text=warn!80!black, rotate=90, anchor=south]
+    at (-2.45, -3.4) {a check fails: stop, fix, redo};
+\end{tikzpicture}
+\caption{A recipe for training a network. Each step (left) comes with a
+check (right) whose outcome you can predict before you run it. Notice that
+the expensive step, a full training run, comes fifth, after four cheap
+steps that each take minutes. When a check fails (dashed arrow), you return
+to the step that produced the problem rather than pressing on.}
+\label{fig:ch08-recipe}
+\end{figure}
+
+The order is chosen so that each step tests one new thing: step~3 the
+model and loss, on a problem small enough that it must succeed; step~4 the
+optimiser's settings; step~5 the whole system on the whole dataset, after
+which only generalisation remains (steps~6 and~7). Skip ahead, and when the
+full run fails you have a dozen suspects at once.
+
+The rest of the chapter walks through the steps. We'll use a single running
+example: a multilayer perceptron for $28\times28$ images of handwritten
+digits, the classic first problem of deep learning. Since this book is
+built to work offline, we can't download the real MNIST collection, the
+70,000 handwritten digits whose origin Chapter~\ref{ch:01} described. Instead every experiment uses a synthetic stand-in:
+digits rendered in nine different typefaces, then randomly rotated,
+scaled, sheared, shifted, warped, thickened or thinned, and sprinkled with
+noise, 14,000 images in all. The numbers in this chapter are for that data,
+not for MNIST, but every one of them comes from actually training the
+network. (Real handwriting is messier in some ways and tidier in others,
+so don't expect the same accuracies.)
+
+\begin{history}{Andrej Karpathy's recipe (2019)}
+The recipe in Figure~\ref{fig:ch08-recipe} is adapted from a blog post
+that has become required reading in the field: Andrej Karpathy's ``A
+Recipe for Training Neural Networks'', published in April 2019. Karpathy
+had done his PhD at Stanford with Fei-Fei Li, helped create and taught
+Stanford's deep-learning course CS231n, and was then director of AI at
+Tesla (you met his teaching library micrograd in Chapter~\ref{ch:04}). The post opens with two observations that
+are its section titles: neural-network training is a ``leaky
+abstraction'', because you cannot treat the libraries as black boxes and
+expect them to work, and it ``fails silently''. His recipe proceeds in
+stages: become one with the data; set up the end-to-end training and
+evaluation skeleton and get dumb baselines; overfit; regularise; tune;
+and finally squeeze out the last gains. Our version follows the same
+spine, with the learning-rate search and the monitoring made explicit.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Three cheap checks before the real run}\label{sec:ch08-checks}
+
+\subsection{Become one with the data}
+
+The first step involves no network at all. Before writing a model, look at
+the data, for longer than feels necessary. Figure~\ref{fig:ch08-data}
+shows the kind of look we mean.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_data.pdf}
+\caption{Meeting the data. Synthetic stand-ins for handwritten digits
+(font-rendered and randomly distorted; not MNIST). (a) Four random
+training images of each class. (b) A histogram of all $8{,}000\times784$
+training pixel values, on a logarithmic count axis. (c) The average
+training image. Notice the variety in (a), including a few digits that are
+hard even for a person; that most pixels are blank background in (b); and
+that the average image in (c) is centred, so the digits were centred too.}
+\label{fig:ch08-data}
+\end{widefigure}
+
+Each panel answers a question that would otherwise come back to bite you.
+Do the labels match the pictures? (Panel~(a); in real datasets a few
+percent of labels are often wrong.) What range do the inputs take, and how
+are they distributed? (Panel~(b): values in $[0, 1]$, with 63\% of pixels
+essentially blank, so we'll standardise them as in Chapter~\ref{ch:07},
+subtracting the training mean $0.136$ and dividing by the training
+standard deviation $0.234$.) Are the classes balanced? (Here, yes: the
+training set has between 773 and 840 examples of each digit.) Is there
+structure the model could exploit or be fooled by? (Panel~(c): the digits are
+centred.) For your own problem, also look at the hardest examples, the
+duplicates, and the examples on which a simple model is most confidently
+wrong. The time this takes is the best investment in the whole recipe.
+
+\subsection{Dumb baselines}
+
+Next, build the whole pipeline end to end, from data loading to
+evaluation, around the simplest models that could possibly work. Two
+baselines are almost always worth having.
+
+The first is a model that ignores the input entirely and always predicts
+the most common class. On our validation set it scores 10.2\%. Any model
+that doesn't beat this has learned nothing about the inputs. The second is
+the simplest model that does use the input: here, softmax regression
+(\seevol{4}{Chapter 4}), a network with no hidden layer. It reaches
+71.0\%. These two numbers frame everything that follows. They test the
+pipeline (if softmax regression scored 10\%, the bug would be in the
+data or the evaluation, not the network), and they tell you how much the
+hidden layers are buying.
+
+\subsection{The loss at step zero}
+
+Now build the real model, an MLP with layers of 784, 256, 128 and 10 units,
+ReLU activations and He initialisation (Chapter~\ref{ch:05}), and, before
+training it at all, compute its loss on the training set. This is one of
+the few numbers in deep learning you can predict in advance.
+
+An untrained network knows nothing, so it ought to be maximally unsure:
+it should give each of the $K$ classes probability about $1/K$. The
+cross-entropy loss of an example is $-\ln \hat{p}_y$, where $\hat{p}_y$ is
+the probability assigned to the correct class $y$ (\seevol{3}{Chapter 7}).
+So the loss at step zero should be
+\begin{equation}\label{eq:ch08-lnK}
+  \mathcal{L}_0 \approx -\ln\frac{1}{K} = \ln K ,
+\end{equation}
+which for ten classes is $\ln 10 \approx 2.303$.
+
+\begin{whybox}{Why should an untrained network give every class probability $1/K$?}
+The network outputs logits $z_1, \dots, z_K$, and the softmax turns them
+into probabilities $\hat{p}_k = e^{z_k}/\sum_j e^{z_j}$. If every logit
+were the same number $c$, every probability would be $e^c/(Ke^c) = 1/K$,
+whatever $c$ is. An untrained network's logits are not exactly equal, but
+if the weights are small they are all close to zero, hence close to each
+other, and the probabilities are close to $1/K$.
+
+How close? Suppose the logits of an example behave like independent
+draws with mean $0$ and a small standard deviation $\sigma$. Expand
+the loss $-z_y + \ln\sum_j e^{z_j}$ to second order in the logits, using
+$e^{z}\approx 1 + z + z^2/2$ and $\ln(K + u) \approx \ln K + u/K - u^2/(2K^2)$
+for small $u$. Taking expectations (Exercise~\ref{exr:ch08-lnK} works
+through the details) gives
+\begin{equation*}
+  \E[\mathcal{L}_0] \approx \ln K + \frac{K-1}{2K}\,\sigma^2 .
+\end{equation*}
+The loss at initialisation is always a little \emph{above} $\ln K$, by an
+amount that grows with the size of the logits. (The direction holds
+exactly, not just to second order: log-sum-exp is a convex function, so by
+Jensen's inequality, \seevol{2}{Chapter 4}, its average over random
+zero-mean logits is at least its value at the average logits, which is
+$\ln K$.) A starting loss far above
+$\ln K$ means the logits are large: the network is confidently guessing,
+and it will spend its first steps unlearning that confidence.
+\end{whybox}
+
+Our MLP's actual starting loss is $3.88$. That is far above $2.30$, so
+the check has caught something. Figure~\ref{fig:ch08-initloss}(a)
+shows what: with the output layer at the He scale, the logits have a
+standard deviation of about $1.8$, and many examples start out
+confidently wrong, with losses of 6 or more. He initialisation is designed
+to keep the signal's size constant from layer to layer (Chapter~\ref{ch:05}),
+which is just what we want for hidden layers, but the output layer feeds
+a softmax, where size means confidence. The fix, already suggested in
+Example~\ref{ex:ch05-mnist}, is to initialise the output layer smaller.
+Shrinking its weights by a factor of ten brings the logits' standard
+deviation to $0.18$ and the starting loss to $2.320$. The formula in the
+whybox predicts $2.303 + 0.45 \times 0.18^2 = 2.317$. Theory and
+measurement agree to within $0.003$.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_initloss.pdf}
+\caption{Checking the loss before the first step. (a) Losses of the 8,000
+training examples under the untrained MLP. With the output layer at the
+He scale (coral), the predictions are confident and often wrong; scaled
+down by ten (blue), every example sits near $\ln 10$. (b) The first 300
+steps of training with each initialisation (AdamW, learning rate
+$3\times10^{-3}$ after a 50-step warmup; raw minibatch losses faint,
+moving averages solid). Notice the coral curve's ``hockey stick'': its
+first few dozen steps are spent shrinking the logits.}
+\label{fig:ch08-initloss}
+\end{widefigure}
+
+Panel~(b) shows what the bad start costs: the coral curve begins with a
+steep drop, the ``hockey stick'', which is the optimiser deflating the
+logits rather than learning about digits. For this small network and
+Adam the two curves meet within about 40 steps. So why fuss? Because the
+check is about diagnosis more than saving steps. A starting loss of $3.88$ is a fact you can explain. A starting
+loss of $5.2$ when you expected $\ln 10$, or of $2.30$ when you have
+1,000 classes and expected $6.91$, means you don't understand your own
+pipeline yet, and that's worth knowing before you spend a day of compute.
+
+\subsection{Overfit one batch}
+
+The last cheap check is the most powerful. Take a single small batch, say
+32 examples, and train on it alone, over and over, with no regularisation.
+A network with a quarter of a million parameters can memorise 32 examples
+perfectly, so the training loss should fall towards zero. If it doesn't,
+something between the data and the parameter update is broken, and you
+have found that out in seconds, on a problem small enough to debug by
+hand.
+
+Figure~\ref{fig:ch08-overfit}(a) runs this check on the correct program
+and on three deliberately broken ones.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_overfit.pdf}
+\caption{Overfitting a single batch, and its limits. (a) Training loss
+over 400 steps on the same 32 examples (AdamW, learning rate $10^{-3}$),
+for the correct program and three buggy versions. The dashed coral line
+is the double softmax's theoretical floor. (b) The same four programs
+trained normally on 8,000 examples for four epochs. Notice that the
+double softmax fails check (a) but trains almost normally in (b), while
+scrambled labels pass check (a) and are useless in (b).}
+\label{fig:ch08-overfit}
+\end{widefigure}
+
+The correct program drives the loss below $10^{-4}$ within 300 steps. The
+\emph{blank-inputs} bug, in which every image reaching the network is
+empty (the kind of thing that happens when a data loader returns its
+pre-allocated buffer before filling it), gets stuck at $2.18$. The
+\emph{double softmax} of the opening gets stuck at $1.58$. Both plateaus
+are predictable, and predicting them is good practice in thinking like a
+debugger.
+
+\begin{example}{Two loss floors}{ch08-floors}
+\emph{Blank inputs.} If every input is identical, the network computes
+the same logits, and so the same probability vector $\vect{q}$, for every
+example. The best it can do is match $\vect{q}$ to the label frequencies
+in the batch. Our batch of 32 has label counts $(3, 5, 3, 1, 4, 6, 3, 4, 1, 2)$
+for the digits $0$ to $9$. With $q_k = n_k/32$, the average loss is
+\begin{equation*}
+  -\frac{1}{32}\sum_{k} n_k \ln\frac{n_k}{32}
+  = -\sum_k q_k \ln q_k = H(\vect{q}) = 2.179 ,
+\end{equation*}
+the entropy of the batch's label distribution, exactly the plateau in
+the figure. Why can't some other $\vect{q}$ do better? Write $\vect{f}$
+for the label frequencies $n_k/32$. For any $\vect{q}$, the average loss
+$-\sum_k f_k\ln q_k$ splits as $H(\vect{f}) + \KL(\vect{f}\,\Vert\,\vect{q})$,
+and the second term is never negative by Gibbs' inequality
+(\seevol{3}{Chapter 7}), so the best choice is $\vect{q} = \vect{f}$.
+Exercise~\ref{exr:ch08-entropy} fills in the two lines of algebra.
+
+\emph{Double softmax.} The buggy code computes probabilities
+$\vect{p} = \softmax(\vect{z})$ and then the loss
+$-\ln\softmax(\vect{p})_y$. Each $p_k$ lies between 0 and 1, so the
+second softmax sees inputs that differ by at most 1. Its output for the
+correct class is largest when $p_y = 1$ and every other $p_k = 0$:
+\begin{align*}
+  \softmax(\vect{p})_y &= \frac{e^{1}}{e^{1} + 9e^{0}} = \frac{e}{e+9} = 0.232 ,\\
+  -\ln 0.232 &= \ln\Bigl(1 + \frac{9}{e}\Bigr) = 1.461 .
+\end{align*}
+No network, however good, can push this loss below $1.461$. In
+Figure~\ref{fig:ch08-overfit}(a) the run stalls even higher, at $1.58$,
+because four of the 32 examples ended up confidently wrong: their first
+softmax saturated, and a saturated softmax, like the saturated sigmoid of
+Chapter~\ref{ch:05}, passes back almost no gradient to correct them.
+\end{example}
+
+The fourth program, with \emph{scrambled labels}, carries a warning. Its
+labels have been shuffled out of step with the images, so they are pure
+noise, yet it passes the check: its loss falls to almost zero, just like
+the correct program's. Of course it does. Chapter~\ref{ch:07} showed that
+networks can memorise random labels, and 32 random labels are easy.
+Panel~(b) shows the other side: trained for real, the scrambled program
+stays at chance, and so does the blank-inputs one, while the double
+softmax trains almost normally (a moment's thought about Adam explains
+why: its steps are normalised by the gradient's size, so a weakened
+gradient does much less harm than it would under plain SGD).
+
+So each check catches some bugs and misses others. Overfitting one batch
+tests that the model, the loss and the optimiser can fit \emph{something};
+it cannot test whether the labels mean anything. That's why the recipe
+has several checks rather than one, and why it began by looking at the
+data.
+
+\begin{keyidea}
+Before a full training run, run three cheap checks whose outcomes you can
+predict: dumb baselines (the run must beat them), the loss at step zero
+(about $\ln K$), and overfitting one batch (the loss must fall to almost
+zero). Each takes minutes, and each catches bugs that a full run would
+hide.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Reading loss curves}\label{sec:ch08-curves}
+
+Once the cheap checks pass, the real run begins, and from then on your
+main window into the network is its loss curve. Learning to read loss
+curves is like learning to read an electrocardiogram: a handful of shapes
+recur, and each one points to a cause. (The teams that train the large
+language models behind today's chatbots watch exactly these curves, for
+weeks at a time.) Figure~\ref{fig:ch08-gallery} is a
+gallery of the common ones. Every panel is a real training run of our
+digit classifier (or a variant of it), with one thing changed.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_gallery.pdf}
+\caption{A gallery of loss curves, every one from a real run on the
+synthetic digits. Blue: training loss (faint, each minibatch; solid, a
+moving average); coral dots: validation loss; dotted: $\ln 10$. Unless
+stated, the model is the MLP with AdamW. (a) A good run (learning rate
+$3\times10^{-3}$, dropout, weight decay). (b) Learning rate $10^{-5}$.
+(c) Learning rate $4\times10^{-2}$. (d) Plain SGD with learning rate
+$1.0$; note the logarithmic axis. (e) A deep, narrow ReLU network
+initialised too small, trained with SGD. (f) Only 1,000 training examples.
+(g) A linear model. (h) Labels shuffled out of step with the images.}
+\label{fig:ch08-gallery}
+\end{widefigure}
+
+Table~\ref{tab:ch08-gallery} summarises how to read each shape. A few of
+them deserve a closer look.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Reading the gallery of Figure~\ref{fig:ch08-gallery}: symptoms,
+likely causes, and what to try first.}
+\label{tab:ch08-gallery}
+\begin{tabularx}{\linewidth}{@{}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+Panel & Symptom & First things to try \\
+\midrule
+(b) & slow, almost straight descent & raise $\eta$ by factors of 3 \\
+(c) & fast start, then a noisy plateau well above (a) & lower $\eta$; add warmup or decay \\
+(d) & loss climbs, then \texttt{NaN} within steps & lower $\eta$ a lot; clip; see Section~\ref{sec:ch08-nan} \\
+(e) & flat at $\ln K$ for a long time, then a drop & check initialisation and normalisation (Chapters~\ref{ch:05},~\ref{ch:07}) \\
+(f) & training loss $\to 0$, validation loss turns upward & more data, augmentation, regularisation, early stopping \\
+(g) & training and validation both high, close together & bigger model, longer training, higher $\eta$ \\
+(h) & validation stuck at $\ln K$ from the start & a bug: check labels, data pairing, evaluation code \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\emph{The learning rate, panels (b)--(d).} These three runs differ only in
+the learning rate, and they show its three regimes. Too small, and the
+loss falls in a slow, almost straight line: each step makes a tiny,
+reliable improvement, and after 620 steps the loss has only reached
+about $1.9$. Too large for Adam, and the loss drops fast and then stalls at a
+noisy plateau around $1.1$, as the iterates bounce around the valley
+floor (\seevol{2}{Chapter 7} called this the noise floor; its height
+grows with $\eta$). Far too large for plain SGD, and the loss explodes:
+by step 19 it has passed $10^{30}$, and at step 20 it becomes \texttt{NaN}.
+A healthy run, panel (a), falls quickly and then keeps improving ever
+more slowly, with the validation loss tracking the training loss.
+
+\emph{The plateau, panel (e).} A loss that sits exactly at $\ln K$ is the
+loss of a network predicting the uniform distribution: it is outputting
+almost the same thing for every input. Here the culprit is a deep stack
+of narrow layers initialised too small, so the signal fades on its way up
+and the gradient fades on its way down (Chapter~\ref{ch:05}). After about
+200 steps, the weights grow enough for the signal to get through, and the
+loss drops suddenly. Plateaus like this are a sign that the network is
+badly conditioned; a run can sit on one for so long that you give up
+before the drop.
+
+\emph{Overfitting and underfitting, panels (f) and (g).} These are the two
+failures of generalisation from \seevol{4}{Chapter 3}, and the loss curves
+tell them apart at a glance. With only 1,000 training examples, the
+training loss heads to zero while the validation loss bottoms out
+within the first hundred steps and then climbs: the network is memorising. The linear model
+has the opposite problem: training and validation losses level off
+together, both high, because the model can't represent the function at
+all. Overfitting calls for more data or more regularisation; underfitting
+calls for more capacity, and confusing the two wastes a lot of time.
+
+\emph{The bug, panel (h).} When the validation loss doesn't move from
+$\ln K$, the network is learning nothing that carries over to the
+validation data. With labels scrambled, all it can learn is to memorise
+noise, which with 8,000 images is slow: after 620 steps the training loss
+has crept only from $2.30$ to $2.29$. Given enough epochs it would fall
+towards zero while the validation loss stayed put.
+
+Two habits make curves easier to read. First, smooth the training loss.
+Each minibatch loss is a noisy estimate (the faint lines in the gallery),
+and an exponential moving average, the same filter as momentum's in
+Chapter~\ref{ch:06}, reveals the trend. Plot on a logarithmic loss axis
+when the interesting changes happen at small values, as in
+Figure~\ref{fig:ch08-overfit}(a).
+Second, always plot training and validation losses together, on the
+same axes. Most diagnoses depend on how the two relate.
+
+\begin{whybox}{Why is my validation loss lower than my training loss? Isn't that impossible?}
+It looks impossible: the network was fitted to the training data and has
+never seen the validation data. But there are three innocent
+explanations, and you can see the first two in
+Figure~\ref{fig:ch08-gallery}(a), where the validation dots sit below the
+blue curve early on.
+
+First, \emph{regularisers that only act during training}. Dropout
+switches off random units when computing the training loss, and
+augmentation makes training images harder, but both are off at
+validation time (Chapter~\ref{ch:07}). The training loss is measured on a
+handicapped network and harder data. Second, \emph{timing}. The training
+loss we plot is usually an average over the minibatches of the last stretch of
+training, computed while the weights were changing, whereas the
+validation loss is computed with the weights at the end of that stretch.
+Early in training, when the network improves quickly, the latest weights
+are better than the average weights. Third, \emph{chance}. A validation
+set may simply contain easier examples, especially if it is small.
+
+What would be alarming is a validation loss that is \emph{far} lower
+than the training loss with no regularisation in play. That points to
+leakage between the sets or a bug in the evaluation code
+(\seevol{4}{Chapter 8}).
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Finding a learning rate}\label{sec:ch08-lr}
+
+Chapter~\ref{ch:06} ended with advice: tune the learning rate before
+anything else. It is the hyperparameter that matters most, and the gallery
+shows why: panels (a) to (d) of Figure~\ref{fig:ch08-gallery} span the
+range from useless through good to catastrophic. But a grid search, one
+full training run per candidate, is expensive. Is there a way to scan
+many learning rates in a single short run?
+
+There is, and it is almost too simple. Start training with a tiny learning
+rate, and after every step multiply it by a constant factor slightly
+bigger than one, so that over a few hundred steps it sweeps from far too
+small to far too large. Record the loss as you go. At first the steps are
+too small to change anything, and the loss sits still. Then, as the
+learning rate enters the useful range, the loss starts to fall, faster
+and faster. Finally the steps become too big, and the loss shoots up.
+The useful learning rates are the ones where the loss was falling. This is
+the \emph{learning-rate range test}.
+
+\begin{definition}{Learning-rate range test}{ch08-rangetest}
+Choose a smallest and a largest learning rate, $\eta_{\min}$ and
+$\eta_{\max}$, and a number of steps $T$. Starting from the initial
+parameters, take $T$ optimiser steps $k = 0, 1, \dots, T-1$ on fresh
+minibatches, using at step $k$ the learning rate
+\begin{equation}\label{eq:ch08-geom}
+  \eta_k = \eta_{\min}\left(\frac{\eta_{\max}}{\eta_{\min}}\right)^{k/(T-1)} ,
+\end{equation}
+and record each minibatch loss $\ell_k$. Plot a smoothed version of
+$\ell_k$ against $\eta_k$ on a logarithmic axis. Stop early if the
+smoothed loss exceeds a few times its smallest value so far.
+\end{definition}
+
+At $k = 0$ the formula gives $\eta_{\min}$, and at $k = T-1$ it gives
+$\eta_{\max}$. In between, each step multiplies the learning rate by the
+same factor $r = (\eta_{\max}/\eta_{\min})^{1/(T-1)}$, so that $\ln\eta_k$
+grows in equal steps: the sweep is a straight line on a log axis. For a
+sweep from $10^{-6}$ to $1$ in $T = 300$ steps,
+$r = 10^{6/299} = 1.047$. The learning rate grows by about 4.7\% per step,
+and by a factor of ten every 50 steps.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_lrtest.pdf}
+\caption{The learning-rate range test and a check of its advice.
+(a) One range test on the digit MLP with AdamW: the learning rate rises
+by 4.7\% per step from $10^{-6}$ to $1$ over 300 steps (gray: minibatch
+losses; blue: their moving average). The green band runs from the
+steepest descent to the lowest point. (b) Validation loss after short real
+runs (6 epochs, warmup and cosine decay) at 13 peak learning rates, mean of
+two seeds. The dashed line is the rule-of-thumb pick from (a). Notice that
+the valley in (b) overlaps the upper end of the green band in (a): one
+cheap run located what took 26 runs to map.}
+\label{fig:ch08-lrtest}
+\end{widefigure}
+
+\begin{whybox}{Why multiply the learning rate each step? Why not add a constant?}
+Because the candidates span many orders of magnitude, and what matters about
+a learning rate is its order of magnitude. Going from $10^{-5}$ to
+$2\times10^{-5}$ changes training roughly as much as going from $10^{-2}$ to
+$2\times10^{-2}$. With geometric spacing, each factor of ten gets the same
+number of steps (here 50).
+
+With equal additive steps from $10^{-6}$ to $1$ in 300 steps, each step
+would add $1/299 \approx 0.0033$. The very first increase would take the
+learning rate from $10^{-6}$ straight to $0.0033$, so the whole range from
+$10^{-6}$ to $3\times10^{-3}$, which holds most of the useful part of
+Figure~\ref{fig:ch08-lrtest}(a), would get a single step, and about 250 of
+the 300 steps would be spent above $0.17$, where everything has already
+blown up.
+\end{whybox}
+
+
+The raw minibatch losses are noisy, so we smooth them with a bias-corrected
+exponential moving average, exactly Adam's first moment from
+Chapter~\ref{ch:06} applied to the loss: $m_k = \beta m_{k-1} + (1-\beta)\ell_k$,
+reported as $m_k/(1-\beta^{k+1})$. With $\beta = 0.9$, the average spans
+about ten steps. The listing implements the whole test with plain SGD in
+the update line; for Adam, swap in an Adam step.
+
+\begin{lstlisting}
+def lr_range_test(loss_and_grads, params, batches,
+                  lo=1e-6, hi=1.0, steps=300, beta=0.9):
+    """Sweep lr geometrically from lo to hi."""
+    lrs, smooth, avg = [], [], 0.0
+    for k in range(steps):
+        lr = lo * (hi / lo) ** (k / (steps - 1))  # (8.2)
+        loss, grads = loss_and_grads(params, next(batches))
+        avg = beta * avg + (1 - beta) * loss
+        s = avg / (1 - beta ** (k + 1))  # bias-corrected
+        if not np.isfinite(s) or (smooth and
+                                  s > 4 * min(smooth)):
+            break                        # it has blown up
+        for p, g in zip(params, grads):
+            p -= lr * g                  # one SGD step
+        lrs.append(lr)
+        smooth.append(s)
+    return np.array(lrs), np.array(smooth)
+\end{lstlisting}
+
+Figure~\ref{fig:ch08-lrtest}(a) shows the test on our digit network, with
+AdamW, run to the end without stopping early so that you can see the
+whole story.
+
+The three regimes are clear. Below about $3\times10^{-5}$ nothing
+happens. From there the loss falls, fastest around $5\times10^{-4}$, and
+reaches its lowest point at $\eta \approx 1.1\times10^{-2}$. Above that it
+rises, spikes to above 4 near $\eta = 0.1$, and then settles at
+$\ln 10$. That last flat stretch is a dead network: the huge steps have
+pushed most ReLU units into their flat region for every input, and the
+network now outputs the same thing for every image (Chapter~\ref{ch:05}).
+
+Which learning rate should you pick? Not the lowest point itself. At the
+lowest point the learning rate is already big enough to start doing
+damage, and the loss would rise if we stayed there. A common rule of
+thumb, popularised by the fastai library, is to take a value about ten
+times smaller than the lowest point, here $1.1\times10^{-3}$, which sits
+safely in the steep part of the curve.
+
+Rules of thumb deserve checking, and panel~(b) checks this one with 26 short
+training runs at 13 learning rates. Two things stand out. First, the
+range test found the right window: the valley of good learning rates in
+(b) overlaps the upper end of the green band in (a), and the
+learning rates where the range test blew up give dead networks in (b) too.
+Second, the rule-of-thumb pick is safe but conservative here: its validation
+loss of about $0.35$ is well behind the best value, $0.19$ at
+$6.3\times10^{-3}$, and everything from $2.5\times10^{-3}$ to
+$1.6\times10^{-2}$ comes within 20\% of that best. Real runs, with a warmup and a
+decaying schedule (Chapter~\ref{ch:06}), tolerate a peak learning rate
+close to where the range test bottomed out.
+
+So the honest way to use the range test is as a cheap scout: one run of a
+few hundred steps narrows the search from six orders of magnitude to one,
+and a handful of short runs inside that window then pins the value down.
+For our network we'll use a peak learning rate of $3\times10^{-3}$, near the
+low end of the valley in (b). The final runs will be longer than the
+6-epoch probes, and when in doubt it is better to err on the low side
+of a flat valley than to sit near the cliff.
+
+\begin{history}{Leslie Smith and the range test (2015--2018)}
+The range test comes from Leslie N.~Smith, a researcher at the US Naval
+Research Laboratory, in his paper ``Cyclical Learning Rates for Training
+Neural Networks'' (first posted in 2015, published in 2017). Smith's main
+proposal was to let the learning rate cycle up and down between two bounds
+instead of only decaying, and he needed a quick way to choose the bounds;
+the range test was that tool. He went on to describe ``super-convergence'',
+very fast training with a single large cycle of the learning rate, and the
+``one-cycle'' schedule that came out of it. The range test reached a wide
+audience through Jeremy Howard's fast.ai courses and library, whose
+\texttt{lr\_find} function made it a single line of code.
+\end{history}
+
+% ------------------------------------------------------------
+\section{When training blows up}\label{sec:ch08-nan}
+
+Sooner or later, one of your runs will print a loss of \texttt{nan}, and
+keep printing \texttt{nan} until you stop it. Where do \texttt{NaN}s come
+from, and why is one enough to ruin a network?
+
+\subsection{Infinity and not-a-number}
+
+Networks compute in floating point (\seevol{12}{Chapter 3} covers the
+formats in detail). The standard 32-bit format, \emph{float32}, can
+represent numbers up to about $3.4\times10^{38}$. A result too large to
+represent becomes $+\infty$ (``overflow''), and a few operations have no
+sensible answer at all and produce \texttt{NaN}, ``not a number''. The
+rules, fixed by the IEEE 754 standard that nearly every processor follows,
+include:
+\begin{equation*}
+  \infty - \infty = \texttt{NaN}, \qquad 0\times\infty = \texttt{NaN}, \qquad
+  0/0 = \texttt{NaN}, \qquad \sqrt{-1} = \texttt{NaN},
+\end{equation*}
+and, crucially, \emph{any} arithmetic operation with a \texttt{NaN} input
+gives \texttt{NaN}. Even $0\times\texttt{NaN} = \texttt{NaN}$. A \texttt{NaN}
+is contagious.
+
+\begin{whybox}{Why does a single \texttt{NaN} ruin the whole network in one step?}
+Follow the contagion through one training step,
+Figure~\ref{fig:ch08-nan}. Suppose a single weight in the first layer has
+become \texttt{NaN}. In the forward pass, the hidden unit it feeds
+computes a weighted sum that includes $\texttt{NaN}\times x$, so that unit is
+\texttt{NaN}. Every output unit sums over all hidden units, so every
+output is \texttt{NaN}, and so is the loss.
+
+In the backward pass, the error signal at the outputs is \texttt{NaN}.
+The gradient of each second-layer weight is that error times a hidden
+activation (Chapter~\ref{ch:03}), so all of them are \texttt{NaN}. Each
+hidden unit's error is a weighted sum of the output errors, so all of them
+are \texttt{NaN} too, even for a ReLU unit that is switched off, if the
+code multiplies by its zero slope, because $0\times\texttt{NaN} =
+\texttt{NaN}$. Then every first-layer gradient is \texttt{NaN}. (Code that
+\emph{selects} zero for off units spares a few first-layer weights, but it
+makes no difference: every second-layer weight is already \texttt{NaN}.) The update $\bm{\theta} \gets \bm{\theta} - \eta\,\vect{g}$
+writes \texttt{NaN} into every parameter. One bad number, one step, and
+nothing is left.
+\end{whybox}
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  nd/.style={circle, draw=black!45, fill=white, minimum size=5mm, inner sep=0pt, font=\scriptsize},
+  nn/.style={nd, draw=lmcoral, fill=lmcoral!30},
+  ed/.style={black!22, line width=0.5pt},
+  en/.style={lmcoral, line width=1.1pt},
+  pcap/.style={font=\footnotesize, text width=4.1cm, align=center}]
+  \foreach \p/\dx in {a/0, b/4.6, c/9.2} {
+    \begin{scope}[xshift=\dx cm]
+      \foreach \i in {1,2,3} { \coordinate (\p x\i) at (0, 2-\i); \coordinate (\p h\i) at (1.35, 2-\i); }
+      \foreach \k in {1,2} { \coordinate (\p o\k) at (2.7, 1.5-\k); }
+      \coordinate (\p L) at (3.75, 0);
+    \end{scope}
+  }
+  % ---- (a) forward
+  \foreach \i in {1,2,3} \foreach \j in {1,2,3} \draw[ed] (ax\i) -- (ah\j);
+  \foreach \j in {1,3} \foreach \k in {1,2} \draw[ed] (ah\j) -- (ao\k);
+  \draw[en] (ax1) -- (ah2);
+  \foreach \k in {1,2} { \draw[en] (ah2) -- (ao\k); \draw[en] (ao\k) -- (aL); }
+  \foreach \i in {1,2,3} \node[nd] at (ax\i) {$x_\i$};
+  \foreach \j in {1,3} \node[nd] at (ah\j) {};
+  \node[nn] at (ah2) {}; \node[nn] at (ao1) {}; \node[nn] at (ao2) {};
+  \node[nn, rectangle, rounded corners=2pt, minimum size=5mm] at (aL) {$\mathcal{L}$};
+  \node[font=\scriptsize\ttfamily, text=lmcoral!80!black, fill=white, inner sep=0.6pt] at (0.62, 0.56) {NaN};
+  % ---- (b) backward
+  \foreach \i in {1,2,3} \foreach \j in {1,2,3} \draw[en] (bx\i) -- (bh\j);
+  \foreach \j in {1,2,3} \foreach \k in {1,2} \draw[en] (bh\j) -- (bo\k);
+  \foreach \k in {1,2} \draw[en] (bo\k) -- (bL);
+  \foreach \i in {1,2,3} \node[nd] at (bx\i) {$x_\i$};
+  \foreach \j in {1,2,3} \node[nn] at (bh\j) {$\delta$};
+  \foreach \k in {1,2} \node[nn] at (bo\k) {$\delta$};
+  \node[nn, rectangle, rounded corners=2pt, minimum size=5mm] at (bL) {$\mathcal{L}$};
+  \draw[-{Stealth[length=1.8mm]}, lmcoral!80!black, thick] (8.2,1.45) -- (4.8,1.45);
+  \node[font=\scriptsize, text=lmcoral!80!black, fill=white, inner sep=1pt] at (6.5,1.45) {gradients flow back};
+  % ---- (c) after the update
+  \foreach \i in {1,2,3} \foreach \j in {1,2,3} \draw[en] (cx\i) -- (ch\j);
+  \foreach \j in {1,2,3} \foreach \k in {1,2} \draw[en] (ch\j) -- (co\k);
+  \foreach \k in {1,2} \draw[en] (co\k) -- (cL);
+  \foreach \i in {1,2,3} \node[nd] at (cx\i) {$x_\i$};
+  \foreach \j in {1,2,3} \node[nn] at (ch\j) {};
+  \foreach \k in {1,2} \node[nn] at (co\k) {};
+  \node[nn, rectangle, rounded corners=2pt, minimum size=5mm] at (cL) {$\mathcal{L}$};
+  % captions
+  \node[pcap, anchor=north] at (1.85, -1.4) {(a) forward: one \texttt{NaN} weight infects a hidden unit, then every output and the loss};
+  \node[pcap, anchor=north] at (6.45, -1.4) {(b) backward: every error signal and every gradient is \texttt{NaN}};
+  \node[pcap, anchor=north] at (11.05, -1.4) {(c) after the update: every weight is \texttt{NaN}, for every input from now on};
+\end{tikzpicture}
+\caption{How one \texttt{NaN} spreads through a tiny network in a single
+training step. Coral marks \texttt{NaN}: on an edge, a weight (in a, c)
+or a weight's gradient (in b); on a node, an activation (a, c) or an
+error signal $\delta$ (b). Notice that in (b) even gradients that
+multiply perfectly ordinary activations become \texttt{NaN}, because
+$x\times\texttt{NaN} = \texttt{NaN}$ for every $x$, zero included.}
+\label{fig:ch08-nan}
+\end{widefigure}
+
+So a \texttt{NaN} that appears anywhere, in any step, is fatal, and the
+only cure is to restart from a checkpoint saved before it appeared. This
+is not just a beginner's problem. When Meta trained its 175-billion-parameter
+OPT language model in 2021--22, the team published its logbook, which
+records many restarts from earlier checkpoints, some after hardware
+failures and some after the loss spiked or diverged, often with a lowered
+learning rate.
+Prevention is a matter of knowing where \texttt{NaN}s are born.
+Table~\ref{tab:ch08-nan} lists the usual birthplaces.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Where \texttt{NaN}s and infinities come from in network training,
+and the standard fixes.}
+\label{tab:ch08-nan}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{2.9cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+Operation & When it fails & Fix \\
+\midrule
+$e^{z}$ & $z > 88.7$ in float32 gives $\infty$; then $\infty/\infty = \texttt{NaN}$ & log-sum-exp; pass logits, not probabilities, to the loss \\
+$\ln p$ & $p = 0$ gives $-\infty$; then $0\times(-\infty) = \texttt{NaN}$ & work with log-probabilities throughout \\
+$x/\sigma$ & $\sigma = 0$, e.g.\ a constant feature or a batch of one & add $\epsilon$ inside the square root (as batch norm does) \\
+$\sqrt{v}$ & rounding makes a variance slightly negative & compute $v$ as a mean of squared deviations; clamp at 0 \\
+the update & learning rate too high; weights grow until something overflows & lower $\eta$; warmup; clip gradients \\
+the data & a \texttt{NaN} or absurd value in an input; a label out of range & validate the data once, up front \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{The log-sum-exp trick}
+
+The first row of the table is the most common of all, and its fix is a
+small piece of algebra that every practitioner should know.
+\marginfig{ch08_overflow.pdf}{Cross-entropy for logits $(s, 0)$ with the
+second class correct, computed in float32. The naive formula overflows at
+$s \approx 88.7$; the shifted one is exact for every $s$.}%
+The cross-entropy of an example with logits $\vect{z}\in\R^K$ and label
+$y$ is
+\begin{equation*}
+  \mathcal{L} = -\ln\frac{e^{z_y}}{\sum_j e^{z_j}}
+             = \ln\sum_{j=1}^K e^{z_j} \;-\; z_y ,
+\end{equation*}
+using $\ln(a/b) = \ln a - \ln b$ and $\ln e^{z_y} = z_y$. The danger is in
+the sum: if any logit exceeds about $88.7$, its exponential overflows
+float32. The fix is to factor out the largest exponential. Let
+$m = \max_j z_j$. Then, since $e^{z_j} = e^{m}e^{z_j - m}$,
+\begin{equation}\label{eq:ch08-lse}
+  \ln\sum_j e^{z_j} = \ln\Bigl(e^{m}\sum_j e^{z_j - m}\Bigr)
+                    = m + \ln\sum_j e^{z_j - m} .
+\end{equation}
+The two sides are equal in exact arithmetic, but the right side is safe:
+every shifted logit $z_j - m$ is at most zero, so every exponential is at
+most 1 and nothing overflows. And the largest term is exactly $e^0 = 1$,
+so the sum lies between 1 and $K$ and its logarithm never sees zero.
+Exponentials of very negative shifted logits may underflow to zero, but
+that is harmless: they were negligible next to the 1.
+
+\begin{example}{Cross-entropy with large logits}{ch08-lse}
+Take $\vect{z} = (100, 98, 90)$ with correct class $y = 2$. Computed
+naively in float32, $e^{100}\approx 2.7\times10^{43}$ overflows to
+$\infty$, the probability becomes $e^{98}/\infty = 0$, and the loss is
+$-\ln 0 = \infty$. With the shift, $m = 100$ and
+\begin{align*}
+  \ln\sum_j e^{z_j} &= 100 + \ln\bigl(e^{0} + e^{-2} + e^{-10}\bigr)\\
+  &= 100 + \ln(1 + 0.13534 + 0.00005) = 100 + 0.12697 ,
+\end{align*}
+so $\mathcal{L} = 100.12697 - 98 = 2.127$. Sanity check: the correct class
+trails the leader by 2, so its probability should be a bit less than
+$e^{-2}/(1+e^{-2}) = 0.119$, and indeed $e^{-2.127} = 0.119$ to three
+decimal places (the third logit takes only $0.00005$ of the mass).
+\end{example}
+
+In code it is three lines. Note that the function takes \emph{logits}:
+the opening bug of this chapter was a softmax applied before a loss like
+this one, which applies its own.
+
+\begin{lstlisting}
+def cross_entropy(Z, y):
+    """Mean loss; logits Z (N, K), labels y (N,)."""
+    m = Z.max(axis=1, keepdims=True)  # shift: max -> 0
+    s = np.exp(Z - m).sum(axis=1)     # between 1 and K
+    lse = m[:, 0] + np.log(s)         # (8.3)
+    return np.mean(lse - Z[np.arange(len(y)), y])
+\end{lstlisting}
+
+When a run does produce a \texttt{NaN}, hunt it down methodically. Check
+that the loss is finite at every step, and the moment it isn't, stop and
+save the offending batch and the parameters from \emph{before} the step.
+Then replay that one step, checking each intermediate result, to find the
+first operation that produced a non-finite value; frameworks can automate
+this. Finally, ask why: look at the batch's inputs and labels, the
+learning rate at that moment, and the gradient norms in the steps
+leading up to it.
+
+\subsection{Gradient norms and clipping}
+
+The last row but one of Table~\ref{tab:ch08-nan}, ``learning rate too high'',
+usually announces itself in advance, in the size of the gradient. The
+single most useful number to log, after the loss, is the \emph{global
+gradient norm},
+\begin{equation}\label{eq:ch08-gnorm}
+  \norm{\vect{g}} = \Bigl(\sum_{i=1}^P g_i^2\Bigr)^{1/2},
+\end{equation}
+the length of the whole gradient vector $\vect{g}\in\R^P$ over all $P$
+parameters. In a healthy run it is fairly steady, typically rising
+during the first steps and then drifting down slowly (you'll see this
+in Figure~\ref{fig:ch08-dashboard}(c)). A sudden spike, ten or a hundred
+times the typical value, is a warning: one step is about to move the
+parameters much further than usual.
+
+The standard seatbelt against such spikes is \emph{gradient clipping}.
+
+\begin{definition}{Gradient clipping by global norm}{ch08-clip}
+Choose a threshold $c > 0$. After computing the gradient $\vect{g}$ and
+before the optimiser uses it, replace it by
+\begin{equation}\label{eq:ch08-clip}
+  \vect{g} \gets \begin{cases}
+    \vect{g}, & \norm{\vect{g}} \le c,\\[2pt]
+    \dfrac{c}{\norm{\vect{g}}}\,\vect{g}, & \norm{\vect{g}} > c .
+  \end{cases}
+\end{equation}
+\end{definition}
+
+Clipping never changes the gradient's direction, only its length, and
+it leaves all ordinary steps alone. For plain SGD it caps every step at
+length $\eta c$. It was popularised for recurrent networks, whose
+gradients are prone to exploding (\seevol{7}{Chapter 3}), by Razvan Pascanu,
+Tomas Mikolov and Yoshua Bengio in 2013, and today it is on by default in
+most large training runs, typically with $c = 1$ (Chapter~\ref{ch:06}).
+
+\begin{intuition}
+Picture the loss surface as a gentle valley with, here and there, a sheer
+cliff: a narrow region where the loss changes enormously over a tiny
+distance. Pascanu, Mikolov and Bengio drew exactly this picture to explain
+exploding gradients. A gradient is a \emph{local} slope; it describes the
+surface only near the current point. On a cliff face that slope is huge,
+and a plain gradient step trusts it all the way, launching the parameters
+far across the landscape, usually somewhere worse. Clipping keeps the
+compass bearing the gradient gives but caps the stride. A step taken on a
+cliff then moves only an ordinary distance, and the next gradient,
+computed from wherever it lands, gets its say.
+\end{intuition}
+
+To see it work, we planted a realistic data bug. Of the 8,000 training
+images, 8 skipped the step that divides pixel values by 255, so their
+standardised pixels are about 255 times too large. They make up 0.1\% of
+the data. Figure~\ref{fig:ch08-clip} trains the network on this corrupted
+set with plain SGD, with and without clipping.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_clip.pdf}
+\caption{Gradient clipping as a seatbelt. The digit MLP trained with
+plain SGD (learning rate $0.1$) on data in which 8 of the 8,000 training
+images were not divided by 255. (a) Training loss: clean data (gray),
+corrupted data without clipping (coral), corrupted data with the global
+gradient norm clipped at 5 (blue). (b) The gradient norm before clipping.
+Notice that clipping does not stop the spikes in (b), which are the bad
+images arriving; it stops them from doing damage.}
+\label{fig:ch08-clip}
+\end{widefigure}
+
+Whenever a batch contains one of the bad images, the gradient norm jumps
+from its typical value of about 1.6 to tens, hundreds, or once more than
+a thousand. Without clipping, each spike throws the network far off
+course, and it never recovers: after 8 epochs it has 23\% validation accuracy.
+With clipping at $c = 5$, about three times the typical norm, the same
+spikes are cut down to size. The run is barely distinguishable from
+training on clean data (91.0\% against 91.3\%). Notice what clipping did
+\emph{not} do: the spikes are still there in panel (b), because the bad
+images are still in the data. Clipping limits the damage; the logged
+gradient norms are how you find the cause.
+
+One more quantity is worth watching, layer by layer: the size of each
+update relative to the size of the weights it changes,
+\begin{equation*}
+  \rho^{(\ell)} = \frac{\norm{\Delta\mat{W}^{(\ell)}}}{\norm{\mat{W}^{(\ell)}}} ,
+\end{equation*}
+where $\Delta\mat{W}^{(\ell)}$ is the change one step makes to layer
+$\ell$'s weight matrix and both norms are Frobenius norms (the square root
+of the sum of the squared entries, \seevol{1}{Chapter 6}). It answers the
+question ``how fast is this layer changing?''. A ratio of $10^{-1}$ per
+step means the layer is being rewritten every few steps, which is far too
+fast; $10^{-6}$ means it is effectively frozen. A frequently quoted rule
+of thumb, from Stanford's CS231n course notes, is that the ratio should be
+somewhere around $10^{-3}$. Treat that as an order of magnitude, not a
+target: in our good run it sits between about $4\times10^{-3}$ and
+$2\times10^{-2}$ while the learning rate is high, and falls as the
+schedule decays (Figure~\ref{fig:ch08-dashboard}(d)).
+The ratio is most useful for comparing layers: one layer whose ratio sits a hundred times
+below the others is a layer that isn't learning.
+
+\begin{inpractice}
+The frameworks have these tools built in. In PyTorch, the function
+\texttt{clip\_grad\_norm\_} in \texttt{torch.nn.utils} clips by global
+norm and returns the norm before clipping, so logging it costs nothing.
+Calling \texttt{set\_detect\_anomaly(True)} from \texttt{torch.autograd}
+makes the backward pass raise an error as soon as one of its operations
+produces a \texttt{NaN}, and report which forward operation it belongs
+to; it is slow but invaluable when hunting one.
+And the loss functions apply log-sum-exp internally: \texttt{cross\_entropy}
+in \texttt{torch.nn.functional} expects raw logits, so applying a softmax
+first reproduces this chapter's opening bug exactly.
+In 16-bit floating point, whose largest number is 65,504, overflow is far
+easier to hit, which is why mixed-precision training adds a technique
+called loss scaling (\seevol{12}{Chapter 3}). Finally, log
+everything, every few steps: loss, validation metrics, learning rate,
+gradient norm, and per-layer update ratios. Dashboards such as TensorBoard
+turn those logs into the plots of this chapter.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Reproducibility and honest comparisons}\label{sec:ch08-repro}
+
+Suppose you try an idea, say adding a little dropout, and validation
+accuracy rises from 93.45\% to 94.00\%. Is the idea good? Before you can
+answer, you need to know how much the result would have moved anyway,
+with no change at all. Training is full of randomness: the initial
+weights, the order of the minibatches, the dropout masks, the
+augmentations. Change any of it and the final number changes too.
+
+\subsection{Seeds, and why they are not enough}
+
+All of that randomness comes from a pseudo-random number generator, and a
+generator started from the same \emph{seed} produces the same sequence of
+numbers. Fix every seed, and in principle the run is repeatable. For the
+NumPy code behind this chapter's figures that holds exactly: run a script
+twice and every number matches to the last bit.
+
+But only on the same machine, with the same software, doing its
+arithmetic in the same order. Floating-point addition is not associative,
+because every addition rounds its result. In ordinary 64-bit Python,
+\begin{equation*}
+  (0.1 + 0.2) + 0.3 = 0.6000000000000001 , \qquad 0.1 + (0.2 + 0.3) = 0.6 .
+\end{equation*}
+A matrix product sums thousands of terms, and a fast library splits the
+sum across processor cores, adding the partial sums in an order that
+depends on how many cores it uses. When we ran the same training script
+with the linear-algebra library using four threads instead of one, the
+training loss after three epochs changed from $0.97111756$ to
+$0.97111762$. On GPUs some operations add their partial results in
+whatever order the parallel threads happen to finish, which can differ
+from run to run, so even two runs on the same machine with the same seed
+can differ. Frameworks offer deterministic modes that avoid this, at some
+cost in speed.
+
+Differences in the seventh decimal place sound harmless, and on their own
+they are. But training is a long chain of steps, and small differences can
+grow: a slightly different weight changes which ReLUs are active for some
+example, which changes a gradient, and so on. The lesson that matters is
+general: a single training run is one sample from a distribution of
+possible outcomes.
+
+\subsection{How big is the noise?}
+
+Figure~\ref{fig:ch08-seeds} measures that distribution for our digit
+classifier. It trains two configurations twelve times each, with seeds 0
+to 11. Configuration A is the network with no dropout; B adds dropout
+with a drop probability of 0.1. The seed controls the initial weights, the
+minibatch order and the dropout masks, and nothing else changes.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_seeds.pdf}
+\caption{How much results move with the random seed alone. (a) Validation
+accuracy during training for twelve runs of configuration A (the digit
+MLP, AdamW, 8 epochs), differing only in the seed; the inset zooms into
+the last quarter. (b) Final validation accuracy of all 24 runs; gray lines
+join runs with the same seed, and the squares show each configuration's
+mean with a bar of two standard errors either way. Notice that A's runs alone
+span almost a percentage point and a half, and that B beats A for exactly six
+of the twelve seeds.}
+\label{fig:ch08-seeds}
+\end{widefigure}
+
+The twelve runs of A end anywhere between 93.00\% and 94.45\%, a spread of
+nearly one and a half percentage points from the seed alone. Pick one
+seed, and you might see B ahead by $0.55$ points (seed 0) or behind by
+$0.55$ (seed 5). Averaged over all twelve, A scores 93.76\% and B 93.71\%,
+and B wins for six seeds out of twelve. The honest conclusion is that this
+experiment detects no effect of this much dropout. The ``improvement from
+93.45\% to 94.00\%'' at the start of this section is real data: it is
+seed 0 of this very experiment.
+
+To make that judgement without a figure, use the standard error from
+\seevol{3}{Chapter 6}. If $n$ runs give results with sample standard
+deviation $s$, their mean has standard error $s/\sqrt{n}$. For A,
+$s = 0.42$ and the standard error is $0.42/\sqrt{12} = 0.12$ points. Since
+both configurations used the same seeds, the cleanest comparison looks at
+the twelve paired differences $B - A$: their mean is $-0.05$ and their
+standard error $0.10$. A difference smaller than about two standard
+errors is well within what chance produces, and $-0.05$ is far smaller
+than $0.2$.
+
+\begin{keyidea}
+A single training run is a sample from a distribution. Before believing
+that a change helps, compare it against the run-to-run spread from seeds
+alone: run several seeds of each configuration and check that the
+difference in means is larger than about two standard errors.
+\end{keyidea}
+
+This costs compute, and large models are often trained only once.
+Then the discipline shifts: changes are tested on small versions of the
+model, where seeds are cheap, and only changes with large, consistent
+effects are carried up to the big run.
+
+\begin{inpractice}
+A reproducibility checklist for every run worth keeping. (1) Set the seed
+of every random number generator in play: Python's \texttt{random},
+NumPy, and the framework (in PyTorch, \texttt{torch.manual\_seed}). For
+bit-identical GPU runs, also ask the framework for deterministic
+algorithms (in PyTorch, \texttt{use\_deterministic\_algorithms}) and
+accept the slowdown. (2) Record the full configuration, the version of the code (a
+version-control commit), the version of the data, and the library
+versions. (3) Save checkpoints regularly, both to resume after a crash and
+to restart from just before a \texttt{NaN}. (4) When comparing ideas,
+report the mean and spread over seeds, and change one thing at a time.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{A training run, narrated}\label{sec:ch08-run}
+
+Let's put the whole recipe together and train our digit classifier from
+start to finish, one step of Figure~\ref{fig:ch08-recipe} at a time. All
+numbers are from one script, run once.
+
+\emph{Step 1: the data.} We split the 14,000 synthetic images into 8,000
+for training, 2,000 for validation and 4,000 for testing, and lock the test
+set away. We look at the training images (Figure~\ref{fig:ch08-data}),
+find balanced classes and pixel values in $[0, 1]$, and standardise every
+pixel with the training set's mean and standard deviation.
+
+\emph{Step 2: the pipeline.} The baseline that always predicts 0, the commonest training label, scores
+10.2\% on validation and softmax regression 71.0\%. The MLP
+(784--256--128--10, ReLU, He initialisation, output layer scaled down by
+ten) starts at a loss of $2.320$, against $\ln 10 = 2.303$.
+
+\emph{Step 3: one batch.} Three hundred AdamW steps on the first 32
+training images take the loss to $6\times10^{-5}$. The model, the loss and
+the optimiser can fit.
+
+\emph{Step 4: the learning rate.} The range test and the short runs of
+Figure~\ref{fig:ch08-lrtest} point to a peak learning rate of
+$3\times10^{-3}$. We use AdamW ($\beta_1 = 0.9$, $\beta_2 = 0.999$),
+minibatches of 128, a 100-step linear warmup and a cosine decay to zero,
+the default recipe of Chapter~\ref{ch:06}.
+
+\emph{Step 5: train and watch.} Run~1 trains for 20 epochs (1,240 steps)
+with no regularisation at all. The dashboard of
+Figure~\ref{fig:ch08-dashboard} tells its story in coral.
+
+\begin{widefigure}[!t]
+\includegraphics[width=\linewidth]{ch08_dashboard.pdf}
+\caption{The training dashboard for the narrated run. Run~1 (coral): no
+regularisation, 20 epochs. Run~2 (blue): rotation and shift augmentation,
+dropout (drop probability 0.1) and weight decay ($\lambda = 0.05$),
+40 epochs. (a) Training loss (dashed, on 4,000 training images in
+evaluation mode) and validation loss (solid). (b) Validation accuracy.
+(c) Run~2's global gradient norm (faint: every step; solid: moving
+average) and its learning-rate schedule. (d) Run~2's update-to-weight
+ratio for each layer, with the rule-of-thumb band. Notice in (a) how run~1's training loss
+dives towards zero while its validation loss stalls; that gap is
+memorisation.}
+\label{fig:ch08-dashboard}
+\end{widefigure}
+
+The training loss of run~1 falls to $0.0017$, and training accuracy reaches 100\%: it
+has memorised all 8,000 images. The validation loss reaches its best,
+$0.191$, at step 713, and then stops improving while the training loss
+keeps falling; validation accuracy levels off at about 95\%. This is the
+overfitting shape of the gallery (Figure~\ref{fig:ch08-gallery}(f)), in a
+milder form. Run~1's optimisation itself is healthy: its gradient norm
+(not shown) has no spikes, and its early update ratios match run~2's in
+panel~(d). One difference is telling: run~1's gradient norm shrinks to
+about $0.04$ by the end, because once every training image is classified
+with near certainty there is almost nothing left to correct. That is
+memorisation seen from the optimiser's side. The problem is generalisation, and step~6 is for that.
+
+\emph{Step 6: regularise.} Run~2 adds the three regularisers of
+Chapter~\ref{ch:07}: each training image is rotated by up to $10^\circ$
+and shifted by up to two pixels, a fresh random transformation every
+time it is used; dropout with drop probability $0.1$ on the hidden layers; and
+AdamW weight decay $\lambda = 0.05$. Because the augmented data is new on
+every pass, the network can no longer memorise it, so we let run~2 train
+twice as long, 40 epochs (run~1 would not have gained from more epochs: its
+validation loss had stopped improving at step 713). In a real project you
+would add the three regularisers one at a time, comparing seeds as in
+Section~\ref{sec:ch08-repro}, but the effect here is far larger than seed
+noise. Run~2's validation loss falls to $0.074$, and its validation accuracy
+reaches 97.9\%, while its training accuracy, on unaugmented images, is
+99.6\%. The gap has nearly closed.
+
+Panels (c) and (d) show what healthy optimisation looks like. The
+gradient norm rises during the warmup, its moving average peaking a little
+below 4, then drifts down to about 0.8 as the network improves, with no
+large spikes. The update ratios of the three layers move in step, between
+about $4\times10^{-3}$ and $2\times10^{-2}$ while the learning rate is
+high, and fall smoothly as the cosine schedule brings the learning rate to
+zero. No layer lags behind the others.
+
+\emph{Step 7: the test, once.} Only now do we unlock the test set and
+evaluate run~2, once: test accuracy 97.5\%, test loss $0.072$. The test
+accuracy is a little below the validation accuracy of 97.9\%. That is the
+direction you'd expect: we chose run~2's settings by looking at validation
+results, so validation accuracy is slightly optimistic, and the untouched
+test set is not. But don't read much into a gap of $0.4$ points: with
+2,000 validation images, an accuracy near 98\% has a standard error of
+$\sqrt{0.98\times0.02/2000}\approx 0.3$ points.
+
+\begin{pitfall}
+Don't evaluate on the test set until the very end, and then do it once.
+It is tempting to peek ``just to see how we're doing'', and then to
+adjust something, and peek again. Every peek that influences a decision
+leaks information about the test set into the model, and after enough
+peeks the test accuracy is as optimistic as the validation accuracy, with
+nothing left to check it against (\seevol{4}{Chapter 8}). If you need
+more rounds of checking, carve out more validation data.
+\end{pitfall}
+
+Then look at the mistakes. Figure~\ref{fig:ch08-mistakes} shows where the
+100 test errors fall and which ones the network got most confidently wrong.
+
+\begin{widefigure}[!t]
+\includegraphics[width=\linewidth]{ch08_mistakes.pdf}
+\caption{Studying the mistakes of the final model on the 4,000 test images.
+(a) Confusion matrix: diagonal entries are each digit's accuracy in percent
+(blue); off-diagonal entries count errors (shown when at least 3),
+shaded by rate. (b) The fifteen test images the model misclassified with
+the highest confidence, with true and predicted labels and the
+probability given to the prediction. Notice that the errors cluster in a
+few pairs of similar shapes, and that some of the confident errors would
+fool a person while others would not.}
+\label{fig:ch08-mistakes}
+\end{widefigure}
+
+The errors are not spread evenly. The most common confusions are 5
+mistaken for 6 and 8 mistaken for 6 (ten each), 9 for 0 (nine), and 6 for 0
+(seven): pairs of digits that differ by whether a loop is closed or a
+stroke is curled, which the random warps in our data sometimes change. Some
+of the confident mistakes in panel~(b) are understandable: a 9 whose tail
+has shrunk until it is nearly a 0, or a 5 whose lower stroke has curled
+shut like a 6's. Others are not: a perfectly readable 2 called a 1, and a
+3 called a 5, both with near-certainty. On its errors the
+network's median confidence is still 71\%. This kind of error analysis is
+where the next round of work begins: it suggests which augmentations
+might help, whether some labels are wrong, and whether the model's
+confidence can be trusted (calibration, \seevol{4}{Chapter 4}).
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch08-summary}
+
+Neural-network training fails silently: nearly every bug produces a
+program that runs, prints a falling loss, and returns a worse model than
+it should. The defence is a recipe in which every step comes with a check
+you can predict, from the loss at step zero to the overfit batch, the
+range test and the shapes in the gallery. Guard against explosions with
+log-sum-exp and clipping, and treat any \texttt{NaN} as fatal, because it
+is. Judge every improvement against the spread from seeds alone. And touch
+the test set once, at the end, then learn from the mistakes.
+
+% ------------------------------------------------------------
+% keep the recap header with its first bullets
+\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<12\baselineskip\newpage\fi
+\begin{recap}
+\begin{itemize}
+  \item You can explain why neural-network training fails silently, and
+        lay out a step-by-step recipe in which every step has a checkable
+        prediction.
+  \item You can predict the loss of an untrained classifier ($\approx\ln K$),
+        derive the small correction $\tfrac{K-1}{2K}\sigma^2$, and diagnose
+        a starting loss that is too high.
+  \item You can use the overfit-one-batch check, compute the loss floors
+        of common bugs (a doubled softmax, constant inputs), and say which
+        bugs the check cannot catch.
+  \item You can read a training curve: tell a too-small from a too-large
+        learning rate, a plateau from underfitting, and overfitting from
+        a data bug, and explain why validation loss can sit below
+        training loss.
+  \item You can run and interpret a learning-rate range test, and explain
+        why it sweeps the learning rate geometrically.
+  \item You can explain how one \texttt{NaN} destroys a network in one step,
+        derive the log-sum-exp trick, and list where \texttt{NaN}s come from.
+  \item You can monitor gradient norms and update ratios, and apply
+        gradient clipping by global norm.
+  \item You can explain why seeded runs still differ, and decide whether an
+        improvement is real using standard errors over seeds.
+\end{itemize}
+\end{recap}
+
+Our digit classifier reached 97.5\% on its test set, and it got there
+without knowing that its input is a picture. To a multilayer perceptron,
+the 784 pixels are just 784 numbers in a fixed order. Shuffle the pixels of every
+image by the same fixed permutation, and the network's task is exactly as
+easy as before: permuting the inputs merely permutes the columns of the
+first weight matrix, so the set of functions the network can represent is
+unchanged. A model for images ought to know that neighbouring pixels belong
+together, and that a 7 in the corner is still a 7. Building that knowledge
+into the architecture gives the convolutional network, and with it the
+story of how machines learned to see: Volume~6.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy\label{exr:ch08-words} Answer in words. A colleague shows you
+  four training runs and asks what to do next. For each, give the most
+  likely diagnosis and the first thing to try. (a) The training loss
+  falls in a nearly straight line and has barely moved after 10,000 steps.
+  (b) The training loss reaches almost zero, while the validation loss fell
+  for a while and is now rising. (c) Both losses dropped quickly to about
+  $0.9$ and have stayed there, close together, for a long time. (d) The
+  training loss falls steadily, but the validation loss has stayed at
+  $\ln K$ from the very first evaluation.
+
+  \item \easy\label{exr:ch08-init} (a) What loss do you expect at step zero
+  for a well-initialised classifier with 2, 10 and 1,000 classes?
+  (b) A 1,000-class model's untrained loss is $6.95$. Is that consistent
+  with your expectation, and roughly how large are its logits?
+  (c) A 10-class model starts at $0.02$. Name two bugs that could cause
+  this.
+
+  \item \medium\label{exr:ch08-lnK} \emph{The loss at step zero, carefully.}
+  Let the logits $z_1, \dots, z_K$ of an example be independent, with mean
+  $0$ and variance $\sigma^2$, and let $y$ be the correct class.
+  (a) Using $e^{z}\approx 1 + z + \tfrac12 z^2$, show that
+  $\sum_j e^{z_j} \approx K + S_1 + \tfrac12 S_2$, where
+  $S_1 = \sum_j z_j$ and $S_2 = \sum_j z_j^2$.
+  (b) Using $\ln(K + u)\approx\ln K + u/K - u^2/(2K^2)$, expand
+  $\ln\sum_j e^{z_j}$ to second order in the logits.
+  (c) Take expectations of $\mathcal{L}_0 = -z_y + \ln\sum_j e^{z_j}$ and
+  show that $\E[\mathcal{L}_0]\approx\ln K + \frac{K-1}{2K}\sigma^2$.
+  (d) Evaluate for $K = 10$, $\sigma = 0.18$ and compare with the measured
+  $2.320$ of Section~\ref{sec:ch08-checks}.
+
+  \item \medium\label{exr:ch08-floor} \emph{The double softmax.} (a) For $K$
+  classes, show that the doubled-softmax loss $-\ln\softmax(\vect{p})_y$,
+  with $\vect{p}$ a probability vector, is never below
+  $\ln\bigl(1 + (K-1)/e\bigr)$. (Hint: show that the loss equals
+  $\ln\sum_j e^{p_j - p_y}$, and use $0 \le p_j$ and $p_y \le 1$.) (b) Evaluate the floor for $K = 2$, $10$
+  and $1{,}000$. (c) Explain why, as $K$ grows, the floor approaches
+  $\ln K - 1$, and why this makes the bug harder to spot for large $K$.
+
+  \item \hard\label{exr:ch08-entropy} \emph{The blank-input floor.} A network
+  whose inputs are all identical outputs the same probability vector
+  $\vect{q}$ for every example. A batch has label frequencies
+  $\vect{f} = (f_1,\dots,f_K)$. (a) Show that the average cross-entropy is
+  $-\sum_k f_k\ln q_k$. (b) Show that this equals
+  $H(\vect{f}) + \KL(\vect{f}\,\Vert\,\vect{q})$, and conclude that its
+  minimum over $\vect{q}$ is the entropy $H(\vect{f})$, attained at
+  $\vect{q} = \vect{f}$. (c) Check the value $2.179$ for the label
+  counts of Example~\ref{ex:ch08-floors}. (d) What would the floor be for a
+  perfectly balanced batch of 10 classes?
+
+  \item \medium\label{exr:ch08-lse} \emph{Log-sum-exp.} (a) Compute the
+  cross-entropy for logits $\vect{z} = (1000, 1001, 995)$ and correct class
+  $y = 1$ (the logit 1000), by hand, to four decimal places. (b) Explain
+  exactly what a naive float32 implementation would return, and why.
+  (c) Show that the softmax itself is unchanged when the same constant is
+  subtracted from every logit, and use this to write a stable softmax.
+  (d) Is $\ln\sum_j e^{z_j}$ always between $\max_j z_j$ and
+  $\max_j z_j + \ln K$? Prove it.
+
+  \item \medium\label{exr:ch08-range} \emph{The range test's numbers.}
+  A range test sweeps from $\eta_{\min} = 10^{-7}$ to $\eta_{\max} = 10$ in
+  $T = 400$ steps. (a) Find the factor $r$ by which the learning rate grows
+  per step, and the step at which $\eta_k = 10^{-3}$. (b) The loss is
+  smoothed with a bias-corrected moving average with $\beta = 0.98$, whose
+  weights have mean age $\beta/(1-\beta)$ steps. By what factor has the
+  learning rate grown over that many steps? (c) Explain why heavy smoothing
+  makes the smoothed curve's lowest point appear at a larger learning rate
+  than the true one, and estimate the size of the shift for (b).
+
+  \item \medium\label{exr:ch08-clip} \emph{Clipping.} A gradient is
+  $\vect{g} = (3, 4, 12)$. (a) Clip it by global norm with $c = 1$.
+  (b) Clip it element by element to the interval $[-1, 1]$ instead (``clipping
+  by value''). (c) Find the angle between each result and the original
+  $\vect{g}$, and explain why clipping by norm is usually preferred.
+  (d) Show that for plain SGD with clipping by norm, no step is longer
+  than $\eta c$. (e) Why does clipping matter much less for Adam? (Hint:
+  what happens to Adam's update if every gradient is multiplied by the
+  same constant?)
+
+  \item \medium\label{exr:ch08-seeds} \emph{Is it real?} Five seeds of a
+  baseline give validation accuracies $91.2, 91.9, 91.5, 90.8, 91.6$, and
+  the same five seeds with a new idea give $91.7, 92.1, 91.6, 91.5, 92.0$.
+  (a) Compute each configuration's mean, sample standard deviation and
+  standard error. (b) Compute the five paired differences, their mean and
+  standard error. (c) Is the improvement more than two standard errors?
+  (d) Why does pairing by seed give a smaller standard error here than
+  comparing the two means as if they were independent?
+
+  \item \medium\label{exr:ch08-code} \emph{Coding.} (a) Implement softmax
+  regression on synthetic data: $N = 1{,}000$ points in $\R^{20}$, three
+  classes, labels from a random linear model. Verify that its loss at
+  step zero, with zero weights, is exactly $\ln 3$. (b) Overfit a batch of
+  16 points and confirm the loss heads to zero (softmax regression can
+  fit 16 points in 20 dimensions exactly; why?). (c) Run
+  \texttt{lr\_range\_test} from Section~\ref{sec:ch08-lr} with plain SGD
+  and plot the result. (d) Introduce a doubled softmax and confirm that the
+  overfit-one-batch loss can no longer go below $\ln(1 + 2/e)$.
+\end{exlist}

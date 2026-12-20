@@ -1,12 +1,13 @@
 """Chapter 2: networks as learned feature extractors.
- - ch02_folding: a deliberately narrow tanh network (2-2-2-2-1) trained on a
-   two-moons dataset (synthetic). We push the data AND a grid through each
-   layer: the space is bent until a straight line separates the classes.
+ - ch02_folding: a 2-24-24-2-3 network (tanh hidden layers, then a linear
+   2-unit bottleneck, softmax output) trained with Adam on three interleaved
+   spirals (synthetic). The data AND a grid are pushed through to the 2-D
+   bottleneck, where straight cuts separate the classes.
  - ch02_lift: disk-inside-a-ring (synthetic). (a) the best of ten width-2
    deep networks still misclassifies points; (b) three tanh hidden units lift
    the data into 3-D, where a plane separates it; (c) that plane pulled back
    to input space is a closed curve.
-Training: full-batch gradient descent with momentum on cross-entropy, with
+Training (lift): full-batch gradient descent with momentum on cross-entropy, with
 hand-written gradients (backpropagation is Chapter 3). Seeded."""
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "shared"))

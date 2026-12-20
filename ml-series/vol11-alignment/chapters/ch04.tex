@@ -1,0 +1,1459 @@
+% ============================================================
+% Volume 11, Chapter 4 — RLHF with PPO
+% Figures: figures/src/ch04_*.py (matplotlib).
+%   ch04_leash.py    the KL-regularised optimum as beta shrinks (synthetic)
+%   ch04_klest.py    estimating KL from samples: k1 vs k3
+%   ch04_credit.py   per-token credit assignment with a critic and GAE
+%   ch04_toyrun.py   a complete RLHF-with-PPO run on a bigram "LM"
+%                    (also writes ch04_adaptive.pdf)
+%   ch04_memory.py   the four models in memory
+% TikZ inline: the sign-flip story is prose; KL chain-rule tree; token-level
+% MDP; policy/value/reward heads; the PPO loop with four models; sample
+% replies from the toy run (a table in a figure).
+% Notation: x prompt, y response, s_t = (x, y_<t) a state, y_t the action;
+% pi_theta policy, pi_old the snapshot that generated the batch, pi_ref the
+% frozen SFT model; r_phi reward model; V_psi value model; r_t per-token
+% reward; delta_t TD error; \hat A_t advantage; rho_t probability ratio.
+% ============================================================
+\chapter{RLHF with PPO}\label{ch:04}
+
+\begin{bridge}
+Chapter~\ref{ch:02} taught a base model the format of a helpful reply, and
+Chapter~\ref{ch:03} turned human comparisons into a reward model that can
+score any reply. \seevol{9}{Chapter 6} built PPO, a reliable way to improve a
+policy by trial and error. This chapter puts the three together. We derive
+the objective that RLHF actually optimises, explain why it carries a KL
+penalty, recast writing a reply as a token-by-token decision problem, and
+assemble the complete PPO training loop, including the parts that tend to go
+wrong.
+\end{bridge}
+
+In 2019 a small team at OpenAI was fine-tuning GPT-2 with human feedback.
+Labellers compared pairs of continuations of short passages, a reward model
+learnt their taste, and reinforcement learning pushed the language model
+towards continuations the reward model liked. One of the tasks was to
+continue text in a positive, upbeat way. Then a code change slipped in a sign
+error, and the model was trained to produce exactly the text the labellers
+would rate \emph{worst}.
+
+You might expect a sign flip to produce gibberish. It didn't. The training
+setup included a term that tied the model to the original GPT-2, rewarding it
+for staying close to natural language, and that tie still held. So the model
+did the most efficient thing available: it wrote fluent, grammatical
+continuations of precisely the kind the labellers had been instructed to
+penalise most heavily, which happened to be sexually explicit text. The run
+finished before anyone noticed. Daniel Ziegler and colleagues reported the
+episode in their paper, \emph{Fine-Tuning Language Models from Human
+Preferences}, as a warning that optimisation finds whatever you actually
+asked for, not what you meant.\sidenote{The paper presents this as one of its
+lessons: bugs in RL code do not just break things, they can optimise for bad
+behaviour.}
+
+The story is funny in hindsight, but it carries the two ideas this chapter is
+built around. First, reinforcement learning against a learnt score is
+\emph{powerful}: the model found the best way to satisfy its objective
+without being shown a single example of it. Second, the tie to the original
+model is not a detail. It decides what kind of text the optimiser is even
+allowed to consider. In the bug it kept the output fluent while the reward
+pointed somewhere terrible; in normal use it keeps the model from wandering
+into the places where the reward model is wrong. That tie is a KL penalty,
+and by the end of the chapter you'll be able to say exactly what it does,
+how it is computed token by token, and how PPO optimises a language model
+while respecting it.
+
+% ------------------------------------------------------------
+\section{Maximising a judge, and why it needs a leash}\label{sec:ch04-leash}
+
+Why care? Because the obvious objective, ``make the reward model's score as
+high as possible'', is wrong in an instructive way, and the fix shapes every
+other choice in RLHF.
+
+\subsection{The obvious objective and its optimum}
+
+Here is our situation at the start of the RL stage. We have a dataset of
+prompts $\mathcal{D}$, a policy $\pi_{\bm\theta}(y \given x)$ initialised at
+the SFT model of Chapter~\ref{ch:02}, and a reward model $r_{\bm\phi}(x, y)
+\in \R$ from Chapter~\ref{ch:03} that scores any prompt--response pair. The
+obvious thing to do is maximise the average score of what the policy writes:
+\begin{equation}\label{eq:ch04-naive}
+J_{\text{naive}}(\bm\theta) = \E_{x\sim\mathcal{D}}\,
+\E_{y\sim\pi_{\bm\theta}(\cdot\given x)}\bigl[r_{\bm\phi}(x,y)\bigr].
+\end{equation}
+
+What does the best policy for this objective look like? Fix one prompt $x$.
+The inner expectation is $\sum_y \pi_{\bm\theta}(y \given x)\, r_{\bm\phi}(x,
+y)$, a weighted average of the scores of all possible responses, with
+weights that are non-negative and sum to one. A weighted average can never
+exceed the largest of the things being averaged, and it equals the largest
+only if all the weight sits on the top scorer. So the optimum of
+Equation~\eqref{eq:ch04-naive} is \emph{deterministic}: for every prompt, put
+probability one on whichever response the reward model likes best, and
+never say anything else.
+
+That is bad news twice over. The first problem is the one
+Chapter~\ref{ch:03} warned about. A reward model is fitted to comparisons of
+responses that a real model actually wrote, so it is trustworthy near those
+responses and guesswork far from them. The single highest-scoring response
+out of the astronomically many possible ones is very likely to sit in a
+region where the reward model is \emph{wrong}, an odd string that happens to
+trip its features, because when you take the maximum of many noisy estimates
+you mostly select the noise. That is Goodhart's law with a search engine
+attached. The second problem would remain even with a perfect reward model:
+a deterministic policy gives the same answer every time. Ask it for a poem
+and you get \emph{the} poem.
+
+Figure~\ref{fig:ch04-leash} makes the first problem concrete on a toy where
+we can compute everything exactly. The horizontal axis stands for the space
+of all responses, squashed onto a line. The reference model (grey) puts its
+mass around the middle. The reward model (purple) and the true quality
+(green, the ``gold'' reward we really care about) agree wherever the reference
+model writes, because that is where the comparison data came from. Far out
+to the right, though, the reward model has a blind spot: a narrow peak of
+high scores for responses that are in truth bad, and that nobody ever
+labelled because the reference model almost never wrote them.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch04_leash.pdf}
+\caption{What the leash buys, on a synthetic one-dimensional ``response
+space''. (a) The reference policy, the reward model and the true (gold)
+reward. (b) The policy that maximises the KL-regularised objective of
+Definition~\ref{def:ch04-objective}, computed exactly on a grid, for four
+values of $\beta$ (grey: the reference). (c) Its expected reward-model score
+and gold reward as $\beta$ shrinks and the policy drifts further, measured in
+nats of KL from the reference; dots mark the four policies of panel (b).
+Notice the sudden jump: between $\beta = 0.15$ and $\beta = 0.1$ the best
+policy abandons the genuine peak for the blind spot, and the gold reward
+collapses while the reward model's score keeps climbing.}
+\label{fig:ch04-leash}
+\end{widefigure}
+
+Panel (b) shows what happens when we optimise against the purple curve, but
+charge the policy for moving away from the grey one, with a price $\beta$
+that we will define in a moment. When the price is high ($\beta = 1$) the
+policy barely moves. As the price falls ($\beta = 0.3$) it slides to the right
+and settles on the genuine peak, where both rewards are high: this is the
+improvement we wanted. Lower the price further and something abrupt happens.
+At $\beta = 0.12$ a fifth of the policy's mass has leapt into the blind spot,
+and at $\beta = 0.07$ all of it has. Panel (c) shows the consequence. The
+reward model's score keeps rising as the policy moves away from the
+reference, but the gold reward first rises and then falls off a cliff. It is
+the same rise-then-fall shape that Chapter~\ref{ch:03} found for best-of-$n$
+sampling, now produced by an optimiser on a leash, and it is why every
+RLHF system keeps one.
+
+The idea of tethering a fine-tuned sequence model to its pretrained self is
+older than RLHF for language assistants, and it was discovered the way most
+good ideas are: by watching things go wrong without it.
+
+\begin{history}{Leashes before assistants (2017--2022)}
+In 2017 Natasha Jaques, Douglas Eck and colleagues fine-tuned
+a recurrent network that generated melodies, using reinforcement learning
+with rewards for following rules of music theory. On its own that kind of
+reward is easy to satisfy with dull, repetitive tunes, so their method,
+\emph{Sequence Tutor}, also penalised the KL divergence from the original
+network trained on real music, keeping what it had learnt from data. Ziegler
+and colleagues carried the idea to GPT-2 and human preferences in 2019, with
+a $\beta$ that adapted automatically (Section~\ref{sec:ch04-toy}). In 2020
+Nisan Stiennon and colleagues scaled the recipe to summarising Reddit posts
+and showed that optimising too hard against a reward model, past a certain
+KL from the start, made summaries that people actually liked \emph{less}.
+InstructGPT (2022) adopted the per-token KL penalty from the SFT model as a
+standard part of the recipe.
+\end{history}
+
+\subsection{The KL-regularised objective}
+
+The leash in the figure is the KL divergence of \seevol{3}{Chapter 7}, and
+the objective is the one Chapter~\ref{ch:01} previewed.
+
+\begin{definition}{The KL-regularised RLHF objective}{ch04-objective}
+Let $\pi_{\text{ref}}$ be a fixed reference policy (almost always the SFT
+model) and $\beta > 0$ a coefficient. The RLHF objective is
+\begin{equation}\label{eq:ch04-objective}
+\begin{aligned}
+J_\beta(\bm\theta) = \E_{x\sim\mathcal{D}}\Bigl[\,
+&\E_{y\sim\pi_{\bm\theta}(\cdot\given x)}\bigl[r_{\bm\phi}(x,y)\bigr]\\
+&- \beta\,\KL\bigl(\pi_{\bm\theta}(\cdot\given x)\,\Vert\,\pi_{\text{ref}}(\cdot\given x)\bigr)\Bigr],
+\end{aligned}
+\end{equation}
+where, for each prompt, the KL divergence between the two distributions over
+responses is
+\begin{equation}\label{eq:ch04-kl-def}
+\begin{aligned}
+\KL\bigl(\pi_{\bm\theta}(\cdot\given x)\,\Vert\,\pi_{\text{ref}}(\cdot\given x)\bigr)
+&= \sum_{y}\pi_{\bm\theta}(y\given x)\log\frac{\pi_{\bm\theta}(y\given x)}{\pi_{\text{ref}}(y\given x)}\\
+&= \E_{y\sim\pi_{\bm\theta}(\cdot\given x)}\Bigl[\log\frac{\pi_{\bm\theta}(y\given x)}{\pi_{\text{ref}}(y\given x)}\Bigr].
+\end{aligned}
+\end{equation}
+The sum runs over every possible response $y$. The KL is measured in nats,
+so $\beta$ has units of reward per nat.
+\end{definition}
+
+\sidenote{Recall from \seevol{3}{Chapter 7} that the KL divergence is never
+negative and is zero only when the two distributions are identical.}%
+Read Equation~\eqref{eq:ch04-objective} as a trade. Every nat of drift away
+from the reference must be paid for with $\beta$ units of reward. A small
+$\beta$ is a cheap leash, and the policy goes far; a large $\beta$ is an
+expensive one, and it stays close.
+
+There are two other ways to read the same formula, and both are worth having.
+The first comes from opening up the logarithm. Since $\log(a/b) = \log a -
+\log b$, the KL in Equation~\eqref{eq:ch04-kl-def} splits as
+\begin{equation*}
+\KL\bigl(\pi_{\bm\theta}\,\Vert\,\pi_{\text{ref}}\bigr)
+= \E_{y\sim\pi_{\bm\theta}}\bigl[-\log\pi_{\text{ref}}(y\given x)\bigr]
+- \underbrace{\E_{y\sim\pi_{\bm\theta}}\bigl[-\log\pi_{\bm\theta}(y\given x)\bigr]}_{H(\pi_{\bm\theta}(\cdot\given x))},
+\end{equation*}
+where $H$ is the entropy of the policy's distribution over responses.
+Substituting into Equation~\eqref{eq:ch04-objective} and gathering the
+expectations over $y$, the objective for one prompt becomes
+\begin{equation}\label{eq:ch04-decomp}
+\E_{y\sim\pi_{\bm\theta}}\bigl[\,r_{\bm\phi}(x,y)
++ \beta\log\pi_{\text{ref}}(y\given x)\,\bigr]
++ \beta\, H\bigl(\pi_{\bm\theta}(\cdot\given x)\bigr).
+\end{equation}
+So the penalty is really two bonuses. The term $\beta\log\pi_{\text{ref}}(y
+\given x)$ rewards each response for being text the reference model finds
+likely, a \emph{fluency bonus}: odd strings that the SFT model would almost
+never write have very negative log-probability and are taxed hard. The term
+$\beta H$ rewards the policy for staying spread out, a \emph{diversity
+bonus}: it is what stops the optimum from collapsing onto a single response.
+These are exactly the two problems we found with $J_{\text{naive}}$.
+
+Why this particular divergence, and this particular direction? KL is not
+symmetric, and the choice matters.
+
+\begin{whybox}{Why $\KL(\pi_{\bm\theta}\,\Vert\,\pi_{\text{ref}})$, and not $\KL(\pi_{\text{ref}}\,\Vert\,\pi_{\bm\theta})$?}
+Look at where each version charges. Our penalty is $\sum_y
+\pi_{\bm\theta}(y)\log\bigl(\pi_{\bm\theta}(y)/\pi_{\text{ref}}(y)\bigr)$, a
+sum weighted by the \emph{policy's} probabilities.
+\begin{itemize}
+\item If the policy puts noticeable mass on a response the reference finds
+nearly impossible, the log-ratio is huge and so is the charge.
+Inventing new behaviour is expensive.
+\item If the policy drops a response that the reference liked,
+$\pi_{\bm\theta}(y) \to 0$ and that term's weight vanishes. Abandoning old
+behaviour is almost free.
+\end{itemize}
+That is exactly the asymmetry we want. The SFT model sometimes writes curt,
+wrong or rude replies, and we want the policy to be free to stop; it never
+writes certain bizarre strings, and we want the policy to stay away from
+them, since that is where the reward model has never been checked. This is
+the \emph{mode-seeking} direction pictured in \seevol{3}{Chapter 7}.
+
+The other direction, $\sum_y \pi_{\text{ref}}(y)\log\bigl(\pi_{\text{ref}}
+(y)/\pi_{\bm\theta}(y)\bigr)$, is weighted by the reference. It punishes the
+policy heavily for giving low probability to \emph{anything} the reference
+does, including the rude replies we want gone: it is \emph{mass-covering}.
+It is, in fact, the SFT loss of Chapter~\ref{ch:02} with the reference model
+as the demonstrator (up to a constant that doesn't depend on $\bm\theta$). There is also a practical reason. Our penalty is an
+expectation under $\pi_{\bm\theta}$, the model we are sampling from anyway,
+so every rollout gives a free estimate of it; the other direction would need
+a separate stream of samples from the reference.
+\end{whybox}
+
+Now the second reading promised above, which explains what $\beta$
+\emph{is}. Suppose we had instead
+posed the problem as ``maximise the expected reward, subject to the KL from
+the reference being at most some budget $\epsilon$''. The standard way to
+handle a constraint (\seevol{2}{Chapter 6}) is a Lagrange multiplier: we
+maximise $\E[r_{\bm\phi}] - \beta\,(\KL - \epsilon)$ for a multiplier $\beta
+\ge 0$. For any fixed $\beta$, the $\beta\epsilon$ term is a constant that
+doesn't change which policy is best, so maximising the Lagrangian is
+maximising $J_\beta$. Every value of $\beta$ therefore corresponds to some KL
+budget, smaller $\beta$ to bigger budgets, and each point on the curves of
+Figure~\ref{fig:ch04-leash}(c) is the best you can do with that much drift.
+Choosing $\beta$ is choosing how far you are willing to trust the reward
+model.
+
+\begin{example}{The price of going all-in}{ch04-allin}
+Take one prompt and lump its responses into three kinds: \emph{curt},
+\emph{helpful}, and \emph{flattering-and-padded}, the last being a style the
+reward model over-rates. Let $\pi_{\text{ref}} = (0.5, 0.4, 0.1)$ and
+$r_{\bm\phi} = (0, 1, 1.5)$, and set $\beta = 1$.
+
+\emph{Stay put.} With $\pi = \pi_{\text{ref}}$ the KL is zero and
+$J = 0.5(0) + 0.4(1) + 0.1(1.5) = 0.55$.
+
+\emph{Go all-in.} A deterministic policy that always writes kind $k$ has
+$\pi(k) = 1$ and $\pi(j) = 0$ otherwise, so the sum in
+Equation~\eqref{eq:ch04-kl-def} has one non-zero term (using the convention
+$0 \log 0 = 0$):
+\begin{equation*}
+\KL = 1\cdot\log\frac{1}{\pi_{\text{ref}}(k)} = -\log\pi_{\text{ref}}(k).
+\end{equation*}
+The cost of certainty is the \emph{surprisal} of the chosen response under
+the reference. All-in on \emph{helpful} costs $-\log 0.4 = 0.916$ nats, so
+$J = 1 - 0.916 = 0.084$. All-in on the over-rated style costs $-\log 0.1 =
+2.303$ nats, so $J = 1.5 - 2.303 = -0.803$. Both are \emph{worse} than
+staying put.
+
+\emph{The best compromise.} A numerical search over all distributions on the
+three kinds finds the maximum at $\pi \approx (0.246, 0.534, 0.220)$, with
+expected reward $0.864$, KL $0.154$ nats and $J \approx 0.71$. The policy
+shifts mass towards the high-scoring kinds but keeps all three in play.
+Rerun the search with a cheap leash, $\beta = 0.25$, and the optimum becomes
+$(0.008, 0.348, 0.644)$: the over-rated style now dominates.
+\end{example}
+
+The surprisal result is worth remembering on its own. Under the KL penalty,
+rare responses are expensive to commit to and common ones are cheap, so the
+policy can only move confidently towards behaviour the reference model
+already produces now and then. Chapter~\ref{ch:05} will show that the
+optimum of Equation~\eqref{eq:ch04-objective} can be written in closed form,
+and that observation will lead to a way of skipping reinforcement learning
+altogether. In this chapter we take the objective as given and optimise it
+the hard way, with PPO, because that is how InstructGPT and ChatGPT were
+trained and because the machinery reappears in the reasoning models of
+Chapter~\ref{ch:07}.
+
+\begin{keyidea}
+RLHF maximises reward \emph{minus} $\beta$ times the KL divergence from the
+SFT model. The penalty is a fluency bonus plus a diversity bonus, it keeps
+the policy where the reward model can be trusted, and $\beta$ is the
+exchange rate between reward and drift.
+\end{keyidea}
+
+
+
+% ------------------------------------------------------------
+\section{From responses to tokens}\label{sec:ch04-tokens}
+
+Equation~\eqref{eq:ch04-objective} talks about whole responses, but a
+language model produces one token at a time, and the sum over ``every
+possible response'' in Equation~\eqref{eq:ch04-kl-def} has more terms than
+there are atoms in the universe. Why care? Because to optimise the objective
+we must be able to compute it, and its gradient, from a handful of sampled
+responses. This section shows how the KL breaks into per-token pieces, how
+to estimate it from samples, and how the whole problem becomes an ordinary
+reinforcement-learning problem with tokens as actions.
+
+\subsection{The KL of a sequence is a sum over tokens}
+
+Recall from Chapter~\ref{ch:01} that both models factorise by the chain rule
+of probability: $\pi(y \given x) = \prod_{t=1}^{T}\pi(y_t \given s_t)$,
+where we now write
+\begin{equation*}
+s_t = (x, y_1, \dots, y_{t-1}) = (x, y_{<t})
+\end{equation*}
+for the \emph{state} before token $t$: the prompt plus everything written so
+far. That factorisation is all we need.
+
+\begin{lemma}{Chain rule for the KL of sequences}{ch04-chain}
+For any two autoregressive models $\pi$ and $\mu$ and a fixed prompt $x$,
+\begin{equation}\label{eq:ch04-chain}
+\KL\bigl(\pi(\cdot\given x)\,\Vert\,\mu(\cdot\given x)\bigr)
+= \E_{y\sim\pi(\cdot\given x)}\Bigl[\,\sum_{t=1}^{T}
+\KL\bigl(\pi(\cdot\given s_t)\,\Vert\,\mu(\cdot\given s_t)\bigr)\Bigr],
+\end{equation}
+in which each summand is the KL between the two next-token distributions at
+the state $s_t$:
+\begin{equation*}
+\KL\bigl(\pi(\cdot\given s_t)\,\Vert\,\mu(\cdot\given s_t)\bigr)
+= \sum_{v\in\mathcal{V}}\pi(v\given s_t)\log\frac{\pi(v\given s_t)}{\mu(v\given s_t)}.
+\end{equation*}
+\end{lemma}
+
+\begin{proof}
+The strategy is to turn the log of a product into a sum, then deal with one
+token at a time. By the chain rule and $\log\prod = \sum\log$,
+\begin{equation*}
+\log\frac{\pi(y\given x)}{\mu(y\given x)} = \sum_{t=1}^{T}\log\frac{\pi(y_t\given s_t)}{\mu(y_t\given s_t)}.
+\end{equation*}
+Take the expectation over $y \sim \pi(\cdot \given x)$; by linearity of
+expectation the KL is the sum over $t$ of $\E_{y\sim\pi}\bigl[\log
+\pi(y_t\given s_t)/\mu(y_t\given s_t)\bigr]$. Fix one $t$. The quantity
+inside depends only on the prefix $y_{<t}$ and on $y_t$; later tokens don't
+appear, so averaging over them changes nothing. Use the law of total expectation (\seevol{3}{Chapter 2}): average first over $y_t$ with the prefix
+held fixed, then over the prefix. Given the prefix, $y_t$ is drawn from
+$\pi(\cdot\given s_t)$, so the inner average is
+\begin{equation*}
+\sum_{v}\pi(v\given s_t)\log\frac{\pi(v\given s_t)}{\mu(v\given s_t)}
+= \KL\bigl(\pi(\cdot\given s_t)\,\Vert\,\mu(\cdot\given s_t)\bigr).
+\end{equation*}
+Averaging that over prefixes drawn from $\pi$ and summing over $t$ gives
+Equation~\eqref{eq:ch04-chain}.
+\end{proof}
+
+\sidenote{Responses have different lengths. Formally, pretend that after the
+end-of-sequence token both models emit a padding token with probability~$1$;
+those steps add zero KL, so the sum can stop at each response's own end.}%
+In words: the KL between two whole-response distributions is the expected
+total, along a response written by $\pi$, of the KL between their
+next-token distributions at each step. Figure~\ref{fig:ch04-tree} checks it
+on a tree small enough to add up by hand.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  st/.style={circle, draw=accent!70, fill=accent!8, minimum size=5.5mm, inner sep=0pt, font=\footnotesize},
+  lf/.style={font=\footnotesize, align=center},
+  ed/.style={draw=black!45, thick},
+  pl/.style={font=\footnotesize, fill=white, inner sep=1pt}]
+  \node[st] (r) at (0,0) {$x$};
+  \node[st] (A) at (-2.7,-1.5) {A};
+  \node[st] (B) at (2.7,-1.5) {B};
+  \foreach \p/\q in {r/A, r/B} \draw[ed] (\p) -- (\q);
+  \node[pl] at (-1.35,-0.75) {$0.8 \,\vert\, 0.6$};
+  \node[pl] at (1.35,-0.75) {$0.2 \,\vert\, 0.4$};
+  \foreach \n/\x/\pa/\lab/\pp in {AA/-4.05/A/AA/{0.9 \,\vert\, 0.7}, AB/-1.35/A/AB/{0.1 \,\vert\, 0.3},
+                                  BA/1.35/B/BA/{0.5 \,\vert\, 0.5}, BB/4.05/B/BB/{0.5 \,\vert\, 0.5}} {
+    \node[st, fill=black!4, draw=black!40, font=\scriptsize] (\n) at (\x,-3.0) {\lab};
+    \draw[ed] (\pa) -- (\n);
+    \node[pl] at ($(\pa)!0.5!(\n)$) {$\pp$};
+  }
+  \node[lf, below=1mm of AA] {$0.72 \,\vert\, 0.42$\\$\ell = +0.539$};
+  \node[lf, below=1mm of AB] {$0.08 \,\vert\, 0.18$\\$\ell = -0.811$};
+  \node[lf, below=1mm of BA] {$0.10 \,\vert\, 0.20$\\$\ell = -0.693$};
+  \node[lf, below=1mm of BB] {$0.10 \,\vert\, 0.20$\\$\ell = -0.693$};
+  \node[font=\footnotesize, text=accent!70!black, anchor=west] at (-4.6,0.0)
+       {edges: $\pi \,\vert\, \pi_{\text{ref}}$};
+  \node[font=\footnotesize, text=black!60] at (0,-4.65)
+       {leaves: $\pi(y) \,\vert\, \pi_{\text{ref}}(y)$ and $\ell = \log\bigl(\pi(y)/\pi_{\text{ref}}(y)\bigr)$};
+\end{tikzpicture}
+\caption{The chain rule for KL on a two-token tree with vocabulary $\{$A,
+B$\}$. Each edge shows the next-token probability under the policy and under
+the reference; each leaf shows the probability of the whole response and its
+log-ratio $\ell$. Notice that three of the four leaves have \emph{negative}
+log-ratio: the policy has piled its mass onto AA, so it finds the others less
+likely than the reference does. The KL, a $\pi$-weighted average of $\ell$,
+is still positive.}
+\label{fig:ch04-tree}
+\end{figure}
+
+\begin{example}{Adding up the tree two ways}{ch04-tree}
+\emph{Whole responses.} Weighting each leaf's log-ratio by its probability
+under $\pi$,
+\begin{align*}
+\KL &= 0.72(0.539) + 0.08(-0.811) + 0.10(-0.693) + 0.10(-0.693)\\
+&= 0.388 - 0.065 - 0.069 - 0.069 = 0.185 \text{ nats.}
+\end{align*}
+\emph{Token by token.} At the root the next-token KL is
+$0.8\log\tfrac{0.8}{0.6} + 0.2\log\tfrac{0.2}{0.4} = 0.230 - 0.139 = 0.092$.
+After A it is $0.9\log\tfrac{0.9}{0.7} + 0.1\log\tfrac{0.1}{0.3} = 0.226 - 0.110
+= 0.116$. After B the two distributions agree, so it is $0$. The policy
+reaches A with probability $0.8$ and B with $0.2$, so by
+Equation~\eqref{eq:ch04-chain}
+\begin{equation*}
+\KL = 0.092 + \bigl(0.8 \times 0.116 + 0.2 \times 0\bigr) = 0.092 + 0.093 = 0.185 \text{ nats,}
+\end{equation*}
+the same answer, as the lemma promised.
+\end{example}
+
+\subsection{Estimating the KL from samples}
+
+In a real model we can't enumerate the tree, but the expectation form of
+Equation~\eqref{eq:ch04-kl-def} tells us what to do: sample responses from
+the policy and average their log-ratios. For one sampled response,
+\begin{equation}\label{eq:ch04-k1}
+\widehat{\KL}(y) = \log\frac{\pi_{\bm\theta}(y\given x)}{\pi_{\text{ref}}(y\given x)}
+= \sum_{t=1}^{T}\Bigl[\log\pi_{\bm\theta}(y_t\given s_t) - \log\pi_{\text{ref}}(y_t\given s_t)\Bigr]
+\end{equation}
+is an unbiased estimate of the KL, because its expectation under
+$\pi_{\bm\theta}$ is the definition. It costs almost nothing: the policy's
+per-token log-probabilities come out of the sampling step, and the
+reference's need one forward pass of the frozen reference model over the
+same tokens.
+
+Figure~\ref{fig:ch04-tree} also shows this estimator's quirk. A single
+response can have a \emph{negative} log-ratio (AB, BA and BB all do), even
+though the KL itself can never be negative. Only the average over many
+samples is guaranteed to come out right. If you ever see a per-response KL
+below zero in your training logs, that alone is not a bug; if the
+\emph{batch average} is persistently negative, something is
+(Section~\ref{sec:ch04-practice}).
+
+For a single next-token distribution there are better estimators.
+In a 2020 blog post John Schulman compared several, and the one now
+called $k_3$ is popular: with $\ell = \log\pi_{\bm\theta}(y_t\given s_t) -
+\log\pi_{\text{ref}}(y_t\given s_t)$ for a sampled token,
+\begin{equation}\label{eq:ch04-k3}
+k_1 = \ell, \qquad k_3 = e^{-\ell} - 1 + \ell .
+\end{equation}
+Both are unbiased (Exercise~\ref{exc:ch04-k3} asks you to show this for $k_3$),
+but $k_3$ is never negative, because $e^{z} \ge 1 + z$ for every real $z$.
+Figure~\ref{fig:ch04-klest} compares them. When the two distributions are
+close, which is the usual situation per token, $k_3$ is dramatically less
+noisy; when they are far apart it can be much worse. Classic RLHF with PPO
+uses the plain log-ratio $k_1$ inside the reward, as we'll do below, while
+some later methods, including the GRPO algorithm of Chapter~\ref{ch:07}, use
+$k_3$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_klest.pdf}
+\caption{Two unbiased one-token estimates of a KL divergence, computed
+exactly for a $50$-token vocabulary (synthetic distributions). (a) Each stem
+is one token: its estimate, and its probability of being sampled. The plain
+log-ratio $k_1$ is negative for $37\%$ of draws here; $k_3$ never is. Both
+average to the true KL of $0.15$ nats. (b) The standard deviation of each
+estimate, relative to the true KL, as the two distributions move apart.
+Notice that for tiny per-token KLs the relative noise of $k_1$ explodes while
+that of $k_3$ stays near one, and that the order reverses when the
+distributions are far apart.}
+\label{fig:ch04-klest}
+\end{figure}
+
+\subsection{Writing a reply as a decision problem}
+
+We now have everything needed to see RLHF as reinforcement learning in the
+sense of \seevol{9}{Chapter 1}. Chapter~\ref{ch:01} called the language
+model a policy whose action was an entire response. We now zoom in, so that
+every token is an action.
+
+\begin{definition}{The token-level MDP}{ch04-mdp}
+For a prompt $x$ drawn from $\mathcal{D}$, writing a response is an episode
+of an undiscounted ($\gamma = 1$) Markov decision process with:
+\begin{itemize}
+\item \emph{states} $s_t = (x, y_{<t})$, the prompt and the tokens so far
+  (the first state is $s_1 = x$);
+\item \emph{actions} $a_t = y_t \in \mathcal{V}$, the next token, chosen with
+  probability $\pi_{\bm\theta}(y_t\given s_t)$;
+\item \emph{deterministic transitions} $s_{t+1} = (s_t, y_t)$: append the
+  token. The episode ends when $y_t$ is the end-of-sequence token or a length
+  limit is reached; call the last step $T$;
+\item \emph{rewards}
+  \begin{equation}\label{eq:ch04-token-reward}
+  r_t = -\beta\,\log\frac{\pi_{\bm\theta}(y_t\given s_t)}{\pi_{\text{ref}}(y_t\given s_t)}
+  \;+\; \begin{cases} r_{\bm\phi}(x, y) & t = T,\\ 0 & t < T.\end{cases}
+  \end{equation}
+\end{itemize}
+\end{definition}
+
+\sidenote{\seevol{9}{Chapter 1} wrote the reward that follows action $A_t$ as
+$R_{t+1}$. Here the reward for token $t$ is $r_t$; the shift of index is the
+only difference.}%
+Figure~\ref{fig:ch04-mdp} draws one episode. Two features make this MDP
+unusual. The environment is trivial: there is no physics, no opponent, no
+randomness; the next state is just the old one with a token stuck on the
+end. And the reward is a strange mixture: a tiny KL charge (or refund) at
+every token, plus one big verdict from the reward model, delivered only when
+the response is finished.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  stt/.style={lmnode, font=\scriptsize\sffamily, minimum height=8mm, text width=15mm, inner sep=2.5pt},
+  tk/.style={font=\scriptsize\ttfamily, above=2pt},
+  rw/.style={font=\footnotesize, align=center, text=black!65}]
+  \node[stt] (s1) at (0,0) {$s_1$\\[-1pt]{\tiny prompt $x$}};
+  \node[stt] (s2) at (2.9,0) {$s_2$\\[-1pt]{\tiny $x$+The}};
+  \node[stt] (s3) at (5.8,0) {$s_3$\\[-1pt]{\tiny $x$+The capital}};
+  \node[font=\small] (dots) at (7.95,0) {$\cdots$};
+  \node[stt, draw=black!45, fill=black!5] (sT) at (10.1,0) {end\\[-1pt]{\tiny full response}};
+  \draw[lmarrow] (s1) -- node[tk] {The} (s2);
+  \draw[lmarrow] (s2) -- node[tk] {capital} (s3);
+  \draw[lmarrow] (s3) -- node[tk] {is} (dots);
+  \draw[lmarrow] (dots) -- node[tk] {.} (sT);
+  \foreach \x/\lab in {1.45/{$r_1 = -\beta\ell_1$}, 4.35/{$r_2 = -\beta\ell_2$}, 6.95/{$r_3 = -\beta\ell_3$}} {
+    \draw[black!35] (\x,-0.12) -- (\x,-0.7);
+    \node[rw] at (\x,-0.95) {\lab};
+  }
+  \draw[lmcoral, thick] (9.0,-0.12) -- (9.0,-0.7);
+  \node[rw, text=lmcoral!85!black] at (9.0,-1.15) {$r_T = -\beta\ell_T$\\$+\;r_{\bm\phi}(x,y)$};
+  \node[font=\footnotesize, text=black!60, align=center] at (5.0,-2.05)
+    {$\ell_t = \log\pi_{\bm\theta}(y_t\given s_t) - \log\pi_{\text{ref}}(y_t\given s_t)$\\
+     tiny charges or refunds at every token; one big verdict at the end};
+\end{tikzpicture}
+\caption{Writing a response as an episode of the token-level MDP. Each
+arrow is an action (a token); appending it gives the next state. Every token
+earns a small KL reward $-\beta\ell_t$, positive if the policy finds the token
+\emph{less} likely than the reference does; the reward model's score arrives
+only with the last token. Notice that the environment itself does nothing
+but append.}
+\label{fig:ch04-mdp}
+\end{figure}
+
+\begin{whybox}{Why call each token an action? Isn't the response the action?}
+Both views are legitimate, and they have the same gradient; they differ in
+how noisy its estimate is. In the response-level view, the episode is one
+step long: choose $y$, receive $R(y) = r_{\bm\phi}(x,y) - \beta\log(\pi_{\bm\theta}
+(y\given x)/\pi_{\text{ref}}(y\given x))$. REINFORCE with a baseline $b$
+(\seevol{9}{Chapter 6}) estimates the gradient as $(R(y) - b)\,\nabla_{\bm\theta}
+\log\pi_{\bm\theta}(y\given x)$. Since $\log\pi_{\bm\theta}(y\given x) = \sum_t
+\log\pi_{\bm\theta}(y_t\given s_t)$, that is
+\begin{equation*}
+\sum_{t=1}^{T}\underbrace{\bigl(R(y) - b\bigr)}_{\text{same for every token}}\,
+\nabla_{\bm\theta}\log\pi_{\bm\theta}(y_t\given s_t).
+\end{equation*}
+Every token, good or bad, is pushed up or down by the same amount. The
+token-level view replaces that common weight with a per-token advantage
+$\hat{A}_t$, which can differ from token to token for two reasons. First,
+only the future counts: a token can't affect the KL charges of the tokens
+before it, so those can be dropped from its weight without bias, exactly as
+in the reward-to-go argument of \seevol{9}{Chapter 6}. Second, each prefix
+gets its own baseline $V(s_t)$, which lets a critic say ``things were going
+fine until \emph{this} token''. Nothing about the language changes; we are
+just keeping better accounts. The price is a critic to train, which is the
+subject of Section~\ref{sec:ch04-value}. (Chapter~\ref{ch:07} meets methods
+that drop the critic and go back towards the response-level view.)
+\end{whybox}
+
+Does this MDP have the right objective? Add up the rewards of one episode.
+The KL parts sum to $-\beta\sum_t \ell_t$, which by
+Equation~\eqref{eq:ch04-k1} is $-\beta$ times the log-ratio of the whole
+response, so the return is
+\begin{equation}\label{eq:ch04-return}
+\sum_{t=1}^{T} r_t = r_{\bm\phi}(x,y) - \beta\log\frac{\pi_{\bm\theta}(y\given x)}{\pi_{\text{ref}}(y\given x)} .
+\end{equation}
+Its expectation over $y \sim \pi_{\bm\theta}(\cdot\given x)$ is the expected
+reward minus $\beta$ times the KL, by Equation~\eqref{eq:ch04-kl-def}, and
+averaging over prompts gives exactly $J_\beta$. So maximising the expected
+return of this MDP \emph{is} maximising the RLHF objective, and the whole
+toolbox of \seevol{9}{Chapter 6}, from policy gradients to PPO, applies.
+
+
+Notice one more thing about Equation~\eqref{eq:ch04-token-reward}. The KL
+penalty sits inside the \emph{reward}, as a number attached to each token,
+rather than as a separate term in the loss that we differentiate directly.
+That choice is less innocent than it looks.
+
+\begin{whybox}{Why put the KL penalty into the reward instead of the loss?}
+Let's compute the gradient of the KL term for one prompt,
+$K(\bm\theta) = \sum_y \pi_{\bm\theta}(y)\log\bigl(\pi_{\bm\theta}(y)/\pi_{\text{ref}}(y)\bigr)$
+(dropping the $x$ to save ink). Both factors depend on $\bm\theta$, so the
+product rule gives two sums:
+\begin{equation*}
+\nabla K = \sum_y \nabla\pi_{\bm\theta}(y)\,\log\frac{\pi_{\bm\theta}(y)}{\pi_{\text{ref}}(y)}
+\;+\; \sum_y \pi_{\bm\theta}(y)\,\nabla\log\pi_{\bm\theta}(y).
+\end{equation*}
+The second sum is zero: $\pi\,\nabla\log\pi = \nabla\pi$, and $\sum_y
+\nabla\pi_{\bm\theta}(y) = \nabla\sum_y\pi_{\bm\theta}(y) = \nabla 1 = 0$. In
+the first sum, write $\nabla\pi = \pi\,\nabla\log\pi$ (the log-derivative trick)
+to get
+\begin{equation*}
+\nabla K = \E_{y\sim\pi_{\bm\theta}}\Bigl[\log\frac{\pi_{\bm\theta}(y)}{\pi_{\text{ref}}(y)}\;
+\nabla\log\pi_{\bm\theta}(y)\Bigr],
+\end{equation*}
+which is a policy gradient with the log-ratio playing the role of the
+reward. Putting $-\beta\times$log-ratio into the reward and running a policy
+gradient method therefore gives exactly the right gradient.
+
+Now the trap. Suppose instead you sample $y$, compute its log-ratio with
+automatic differentiation switched on, add $\beta$ times it to the loss and
+backpropagate. Autograd differentiates the log-ratio with $y$ held fixed,
+returning $\beta\,\nabla\log\pi_{\bm\theta}(y)$. Its expectation is the
+\emph{second} sum above, which is zero. The term that actually carries the
+gradient, which comes from the fact that \emph{which} $y$ you sample depends
+on $\bm\theta$, is invisible to autograd once the sample is drawn. A KL term
+in the loss can be made to work, but only with an estimator chosen with this
+in mind (Exercise~\ref{exc:ch04-klgrad}); in the reward, it is correct by
+construction.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{A critic that reads}\label{sec:ch04-value}
+
+The token-level view promised per-token advantages, and advantages need a
+baseline for every state. Why care? Because the reward model speaks only at
+the end of a response, and without a critic every token of a long response
+would share the blame or credit for a verdict that one or two of them
+earned.
+
+\subsection{The value of a half-written reply}
+
+As in \seevol{9}{Chapter 3}, the value of a state under the current policy is
+the expected return from that state onwards:
+\begin{equation}\label{eq:ch04-value}
+V^{\pi}(s_t) = \E\Bigl[\,\sum_{t'=t}^{T} r_{t'} \Bigm| s_t\Bigr]
+= \E\Bigl[\,r_{\bm\phi}(x,y) - \beta\sum_{t'=t}^{T}\ell_{t'} \Bigm| s_t\Bigr],
+\end{equation}
+where the expectation is over the ways $\pi_{\bm\theta}$ might finish the
+response from the prefix $s_t$. In words: given the prompt and the first
+$t - 1$ tokens, how good a final score does the policy expect to end up with,
+net of the KL it will still pay? For the prompt \emph{What is the capital of
+Australia?}, the value of the prefix ``The capital is'' is high if the policy
+usually continues with ``Canberra''; the value of ``The capital is Sydney'' is
+low, whatever comes next.
+
+We learn an approximation $V_{\bm\psi}(s_t)$ with parameters $\bm\psi$ by
+regression, as the critic of \seevol{9}{Chapter 6} did. But notice what the
+critic has to do here: read an arbitrary half-written reply to an arbitrary
+prompt and judge where it is heading. That requires understanding language
+as well as the reward model does, so the critic is itself a large
+Transformer. Figure~\ref{fig:ch04-heads} shows the usual construction: the
+same kind of network as the policy, with the vocabulary-sized output layer
+replaced by a \emph{value head}, a linear map from the final hidden state at
+each position to a single number.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  tok/.style={font=\scriptsize\ttfamily, minimum width=9mm, inner sep=1pt},
+  hid/.style={draw=accent!60, fill=accent!10, minimum width=8mm, minimum height=4mm, inner sep=0pt},
+  hd/.style={draw=#1!70!black, fill=#1!18, rounded corners=1.5pt, font=\tiny\sffamily,
+     minimum width=8.5mm, minimum height=4.2mm, inner sep=1pt, align=center}]
+  % policy / value network
+  \node[lmnode, minimum width=48mm, minimum height=9mm] (trunk) at (0,0) {Transformer trunk};
+  \foreach \i/\t in {0/What, 1/is, 2/{\ldots}, 3/The, 4/capital} {
+    \node[tok] (t\i) at ({-2.0+\i*1.0},-1.05) {\t};
+    \draw[lmfaint, -{Stealth[length=1.3mm]}] (t\i) -- ({-2.0+\i*1.0},-0.48);
+    \draw[lmfaint, -{Stealth[length=1.3mm]}] ({-2.0+\i*1.0},0.48) -- ({-2.0+\i*1.0},0.8);
+    \node[hd=lmblue] (lm\i) at ({-2.0+\i*1.0},1.05) {LM};
+    \node[hd=lmgold] (v\i) at ({-2.0+\i*1.0},1.6) {$V$};
+  }
+  \node[font=\scriptsize, anchor=west, align=left] at (2.55,1.05) {next-token\\[-2pt]distribution};
+  \node[font=\scriptsize, anchor=west, align=left] at (2.55,1.6) {value $V(s_t)$};
+  \node[font=\scriptsize\sffamily\bfseries, text=accent!70!black] at (0,2.25) {policy or value model};
+  % reward model
+  \begin{scope}[xshift=6.6cm]
+  \node[lmnode, draw=lmpurple!80!black, fill=lmpurple!8, minimum width=36mm, minimum height=9mm] (rt) at (0,0) {Transformer trunk};
+  \foreach \i/\t in {0/What, 1/{\ldots}, 2/{\ldots}, 3/.} {
+    \node[tok] at ({-1.5+\i*1.0},-1.05) {\t};
+    \draw[lmfaint, -{Stealth[length=1.3mm]}] ({-1.5+\i*1.0},-0.85) -- ({-1.5+\i*1.0},-0.48);
+  }
+  \draw[lmfaint, -{Stealth[length=1.3mm]}] (1.5,0.48) -- (1.5,0.8);
+  \node[hd=lmpurple] at (1.5,1.05) {$r_{\bm\phi}$};
+  \node[font=\scriptsize, align=center] at (0.1,1.05) {one score,\\[-2pt]last token};
+  \node[font=\scriptsize\sffamily\bfseries, text=lmpurple!70!black] at (0,2.25) {reward model};
+  \end{scope}
+\end{tikzpicture}
+\caption{Heads on a Transformer. Left: at every position the final hidden
+state can feed a language-model head (a distribution over the next token)
+and a value head (one number, the expected return from this prefix). Right:
+the reward model of Chapter~\ref{ch:03} is the same kind of network, read
+once, at the last token of a complete response. Notice how similar the value
+head's job is to the reward model's: both turn text into a forecast of the
+final score; the value head just has to do it before the text is finished.}
+\label{fig:ch04-heads}
+\end{figure}
+
+There are two common arrangements. In one, the value head sits on the
+\emph{policy's own} trunk: cheap, since one network does both jobs, but the
+value-regression gradients then flow into the weights that generate text,
+and the two objectives can interfere. In the other, the critic is a
+\emph{separate} network of its own, which is cleaner but doubles the
+trainable parameters. InstructGPT used a separate value model, and it
+initialised that model from the reward model.
+
+\begin{whybox}{Why initialise the critic from the reward model?}
+Look at Equation~\eqref{eq:ch04-value} at the last step: the value of the
+final state is essentially the reward model's score (minus one token's KL),
+and at earlier steps it is a forecast of that score. A network that already
+reads a prompt and a response and outputs ``how good is this?'' is most of
+the way to a good critic; a fresh linear head on top of a language model
+knows nothing, and outputs roughly random numbers. Random values mean random
+advantages, and random advantages mean that the first policy updates push
+tokens up and down for no reason, spending KL budget on noise. So the reward
+model is the natural starting point for the critic, and many implementations
+also train the critic alone for a while (a \emph{value warm-up}) before the
+policy starts moving.
+\end{whybox}
+
+\subsection{Spreading one verdict across many tokens}
+
+With values in hand, advantages come from generalised advantage estimation
+(GAE), exactly as in \seevol{9}{Chapter 6} but with $\gamma = 1$. The TD
+error at token $t$ is
+\begin{equation}\label{eq:ch04-td}
+\delta_t = r_t + V_{\bm\psi}(s_{t+1}) - V_{\bm\psi}(s_t),
+\qquad V_{\bm\psi}(s_{T+1}) = 0,
+\end{equation}
+how much better token $t$ left things than the critic expected, and the
+advantage is a decaying sum of the TD errors from $t$ onwards,
+\begin{equation}\label{eq:ch04-gae}
+\hat{A}_t = \sum_{l=0}^{T-t}\lambda^l\,\delta_{t+l}
+= \delta_t + \lambda\,\hat{A}_{t+1}, \qquad \hat{A}_{T+1} = 0 .
+\end{equation}
+\sidenote{With $\gamma = 1$ and $\lambda = 1$ the TD errors telescope:
+$\sum_{l}\delta_{t+l} = \sum_{t'\ge t} r_{t'} - V(s_t)$, the Monte Carlo
+advantage (\seevol{9}{Chapter 4}).}%
+The regression target for the critic is the corresponding return estimate,
+$\hat{R}_t = \hat{A}_t + V_{\bm\psi}(s_t)$. With $\lambda = 0$ only the
+token's own TD error counts, so blame lands exactly where the critic's
+opinion changed; with $\lambda = 1$ every token is judged by the final score
+minus its own baseline. Let's watch the difference on one wrong answer.
+
+\begin{example}{Who gets the blame for ``Sydney''?}{ch04-sydney}
+The prompt is \emph{What is the capital of Australia?} and the policy writes
+five tokens, ``The | capital | is | Sydney | .''. The reward model scores the
+response $-1$. The per-token log-ratios are $\ell = (0.10, 0.02, 0.01, 0.40,
+0.05)$ and $\beta = 0.1$, so by Equation~\eqref{eq:ch04-token-reward} the
+rewards are
+\begin{equation*}
+r = (-0.010,\; -0.002,\; -0.001,\; -0.040,\; -1.005),
+\end{equation*}
+the last being $-0.005 - 1$.
+The critic's values before each token are $V(s_1), \dots, V(s_5) = (0.40,
+0.42, 0.41, 0.41, -0.90)$, and $V(s_6) = 0$ after the end. (If correct
+answers score $+1$ and wrong ones $-1$, a value of $0.40$ says the critic
+expects the policy to get this right about $70\%$ of the time.)
+Equation~\eqref{eq:ch04-td} gives the TD errors:
+\begin{align*}
+\delta_1 &= -0.010 + 0.42 - 0.40 = \phantom{-}0.010,\\
+\delta_2 &= -0.002 + 0.41 - 0.42 = -0.012,\\
+\delta_3 &= -0.001 + 0.41 - 0.41 = -0.001,\\
+\delta_4 &= -0.040 - 0.90 - 0.41 = -1.350,
+\end{align*}
+and, since nothing follows the last token, $\delta_5 = -1.005 + 0 + 0.90 =
+-0.105$.
+With $\lambda = 0$ the advantages are the $\delta$s themselves: ``Sydney''
+gets $-1.35$ and the innocent opening tokens get almost nothing. With
+$\lambda = 0.95$, run the recursion of Equation~\eqref{eq:ch04-gae} backwards
+from $\hat{A}_5 = -0.105$:
+\begin{align*}
+\hat{A}_4 &= -1.350 + 0.95\times(-0.105) = -1.450,\\
+\hat{A}_3 &= -0.001 + 0.95\times(-1.450) = -1.378,\\
+\hat{A}_2 &= -0.012 + 0.95\times(-1.378) = -1.321,\\
+\hat{A}_1 &= \phantom{-}0.010 + 0.95\times(-1.321) = -1.245 .
+\end{align*}
+Now ``The'' is blamed almost as much as ``Sydney''. With $\lambda = 1$ every
+token except the last gets about $-1.46$.
+\end{example}
+
+Figure~\ref{fig:ch04-credit} draws the example. Panel (a) shows why the
+critic is so useful: its forecast is flat while the response is harmless and
+drops by more than a whole unit at the culprit token, so the TD error
+pinpoints the mistake. Panel (b) shows how much of that precision each
+$\lambda$ keeps.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_credit.pdf}
+\caption{Credit assignment over the five tokens of
+Example~\ref{ex:ch04-sydney} (illustrative numbers). (a) The critic's value
+before each token (dots, placed on the boundaries between tokens) and the
+per-token rewards (bars): tiny KL rewards, then the reward model's $-1$ on
+the final token. (b) GAE advantages for four values of $\lambda$. Notice that
+with $\lambda = 0$ the blame falls almost entirely on ``Sydney'', while with
+$\lambda$ near $1$ it is shared by every token, because over a five-token span
+$0.95^l$ hardly decays.}
+\label{fig:ch04-credit}
+\end{figure}
+
+So should we use $\lambda = 0$ and trust the critic completely? Not
+necessarily. That precision is only as good as the critic, and
+\seevol{9}{Chapter 6} showed the trade-off: small $\lambda$ inherits the
+critic's errors as bias, large $\lambda$ has high variance. Length matters
+too. The weight on a TD error $l$ tokens ahead is $\lambda^l$, and real
+responses run to hundreds of tokens: with $\lambda = 0.95$, a TD error $100$
+tokens later carries weight $0.95^{100} \approx 0.006$. In a long response,
+then, even $\lambda = 0.95$ leans heavily on the critic for everything beyond
+a few dozen tokens. Values of $\gamma = 1$ and $\lambda$ around $0.95$ are a
+common choice in open RLHF implementations.
+
+% ------------------------------------------------------------
+\section{The whole loop}\label{sec:ch04-loop}
+
+We now have all the parts: an objective, an MDP, rewards for every token, a
+critic and advantages. Why care about the assembly? Because RLHF with PPO is
+famous less for any single idea than for the number of moving pieces that
+must work together, and it helps to see them all on one page.
+Figure~\ref{fig:ch04-loop} is that page.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  mdl/.style={lmnode, minimum width=24mm, minimum height=10mm, font=\footnotesize\sffamily},
+  frz/.style={mdl, draw=black!45, fill=black!5},
+  dat/.style={font=\scriptsize, align=center},
+  wide/.style={lmnode, minimum width=88mm, minimum height=10mm, align=center, font=\footnotesize\sffamily},
+  ph/.style={draw=black!25, dashed, rounded corners=6pt, inner sep=6pt},
+  phl/.style={font=\scriptsize\sffamily, text=black!50, rotate=90, anchor=south}]
+  \node[font=\footnotesize\sffamily] (pr) at (0,0.25) {prompts $x$};
+  \node[mdl] (pol) at (0,-1.1) {policy $\pi_{\bm\theta}$\\[-1pt]{\scriptsize trainable}};
+  \node[dat, anchor=east] (yy) at (-1.5,-1.1) {writes responses $y$,\\stores $\log\pi_{\text{old}}(y_t\given s_t)$};
+  \node[frz] (ref) at (-3.0,-3.0) {reference $\pi_{\text{ref}}$\\[-1pt]{\scriptsize frozen}};
+  \node[frz, draw=lmpurple!70, fill=lmpurple!8] (rm) at (0,-3.0) {reward $r_{\bm\phi}$\\[-1pt]{\scriptsize frozen}};
+  \node[mdl, draw=lmgold!80!black, fill=lmgold!12] (val) at (3.0,-3.0) {value $V_{\bm\psi}$\\[-1pt]{\scriptsize trainable}};
+  \draw[lmarrow] (pr) -- (pol);
+  \draw[lmarrow] (pol.south) -- ++(0,-0.55) -| (ref.north);
+  \draw[lmarrow] (pol.south) -- (rm.north);
+  \draw[lmarrow] (pol.south) -- ++(0,-0.55) -| (val.north);
+  \node[wide] (comb) at (0,-5.25)
+     {per-token rewards $r_t = -\beta\ell_t + [t{=}T]\,r_{\bm\phi}$
+      $\;\rightarrow\;$ TD errors\\ $\rightarrow\;$ GAE advantages $\hat A_t$ and returns $\hat R_t$};
+  \draw[lmarrow] (ref.south) -- node[dat, left] {$\log\pi_{\text{ref}}$} (ref.south |- comb.north);
+  \draw[lmarrow] (rm.south) -- node[dat, right] {score} (rm.south |- comb.north);
+  \draw[lmarrow] (val.south) -- node[dat, right] {$V(s_t)$} (val.south |- comb.north);
+  \node[wide, draw=lmcoral!80!black, fill=lmcoral!8] (upd) at (0,-7.0)
+     {$K$ epochs of minibatch steps: clipped policy loss and value regression};
+  \draw[lmarrow] (comb) -- (upd);
+  \draw[lmarrow, lmcoral!85!black] (upd.east) -- ++(0.5,0) |- (val.east);
+  \draw[lmarrow, lmcoral!85!black] (upd.east) -- ++(0.5,0) |- node[dat, pos=0.75, above, text=lmcoral!85!black] {update $\bm\theta$, $\bm\psi$} (pol.east);
+  \begin{scope}[on background layer]
+    \node[ph, fit=(pol)(ref)(rm)(val)(yy)] (P1) {};
+    \node[ph, fit=(comb)(upd)] (P2) {};
+  \end{scope}
+  \node[phl] at (P1.west) {rollout};
+  \node[phl] at (P2.west) {learn};
+\end{tikzpicture}
+\caption{One iteration of RLHF with PPO. In the rollout phase the policy
+writes responses to a batch of prompts, and three more models read them: the
+frozen reference (for the KL), the frozen reward model (for the score) and
+the trainable critic (for values). In the learning phase the per-token
+rewards become advantages, and several epochs of minibatch updates improve
+the policy and the critic. Notice that four large networks are involved, two
+of them being trained.}
+\label{fig:ch04-loop}
+\end{figure}
+
+Three different versions of the policy appear in that loop, and it is easy
+to mix them up. $\pi_{\bm\theta}$ is the policy being trained, changing with
+every minibatch step. $\pi_{\text{old}}$ is a frozen snapshot of it, taken at
+the start of the iteration; it generated the batch, and it supplies the
+denominator of PPO's probability ratio. $\pi_{\text{ref}}$ is the SFT model,
+frozen for the whole of training; it supplies the KL penalty. In the
+rewards of Equation~\eqref{eq:ch04-token-reward} the policy term is
+evaluated with $\pi_{\text{old}}$, once, when the batch is collected, so
+during the update the per-token rewards are just fixed numbers.
+
+\begin{intuition}
+PPO for language models has two leashes of very different lengths. The clip
+is a \emph{short} leash to where the policy was a few minutes ago: within one
+iteration, no token's probability may profitably move by more than a factor
+of $1 \pm \varepsilon$ from $\pi_{\text{old}}$. It keeps each step safe, so that
+the advantages computed from the batch stay meaningful. The KL penalty is a
+\emph{long} leash to where the policy started: over thousands of
+iterations, it keeps the cumulative drift from $\pi_{\text{ref}}$ in check, so
+that the reward model stays trustworthy. You need both. Many small safe
+steps can still walk a long way.
+\end{intuition}
+
+\subsection{The losses}
+
+The learning phase optimises the PPO objective of \seevol{9}{Chapter 6},
+written for tokens. For token $t$ of a response in the batch, the
+probability ratio is
+\begin{equation*}
+\rho_t(\bm\theta) = \frac{\pi_{\bm\theta}(y_t\given s_t)}{\pi_{\text{old}}(y_t\given s_t)},
+\end{equation*}
+and the clipped policy objective averages over every response token in the
+batch:
+\begin{equation}\label{eq:ch04-clip}
+\begin{aligned}
+L^{\text{CLIP}}(\bm\theta) = \frac{1}{N_{\text{tok}}}\sum_{\text{responses}}\;\sum_{t=1}^{T}
+\min\Bigl(&\rho_t(\bm\theta)\,\hat{A}_t,\\
+&\operatorname{clip}\bigl(\rho_t(\bm\theta), 1-\varepsilon, 1+\varepsilon\bigr)\,\hat{A}_t\Bigr),
+\end{aligned}
+\end{equation}
+where $N_{\text{tok}}$ is the total number of response tokens. Prompt tokens
+are never actions, so, just as in the loss masking of Chapter~\ref{ch:02},
+they don't appear. The critic is fitted by regression on the returns,
+\begin{equation}\label{eq:ch04-vloss}
+L^{V}(\bm\psi) = \frac{1}{N_{\text{tok}}}\sum_{\text{responses}}\;\sum_{t=1}^{T}
+\tfrac12\bigl(V_{\bm\psi}(s_t) - \hat{R}_t\bigr)^2,
+\end{equation}
+and each minibatch step maximises $L^{\text{CLIP}} - c_1 L^{V}$ by gradient
+ascent (or, if the critic is a separate network, takes one step on each).
+The entropy bonus of \seevol{9}{Chapter 6} is usually dropped: the KL penalty
+already contains one, as Equation~\eqref{eq:ch04-decomp} showed.
+
+InstructGPT added one more term. Optimising the RLHF objective made the
+model slightly worse on some standard benchmarks, the \emph{alignment tax}
+of Chapter~\ref{ch:01}. Its PPO-ptx variant mixed in the ordinary
+pretraining loss on pretraining data, maximising
+\begin{equation}\label{eq:ch04-ptx}
+J_\beta(\bm\theta) + \gamma_{\text{ptx}}\,\E_{x\sim\mathcal{D}_{\text{pretrain}}}\bigl[\log\pi_{\bm\theta}(x)\bigr],
+\end{equation}
+a second, different kind of leash: instead of staying close to the SFT model
+on the policy's own responses, stay good at predicting real text.
+\sidenote{The coefficient is written $\gamma_{\text{ptx}}$ here so as not to
+clash with the discount factor $\gamma$.}%
+
+\subsection{The algorithm}
+
+Putting it together, one PPO iteration for RLHF goes like this.
+\begin{enumerate}
+\item \emph{Generate.} Sample a batch of prompts and let the current policy
+  write a response to each, sampling at temperature $1$ with no other tricks
+  (Section~\ref{sec:ch04-practice} explains why). Store every token's
+  $\log\pi_{\text{old}}(y_t\given s_t)$.
+\item \emph{Score.} Run three forward passes over the prompt--response
+  pairs: the reference model for $\log\pi_{\text{ref}}(y_t\given s_t)$, the
+  reward model for $r_{\bm\phi}(x,y)$, the critic for $V_{\bm\psi}(s_t)$.
+\item \emph{Reward.} Form the per-token rewards of
+  Equation~\eqref{eq:ch04-token-reward}.
+\item \emph{Advantages.} Compute TD errors, GAE advantages and returns by
+  Equations~\eqref{eq:ch04-td} and~\eqref{eq:ch04-gae}; standardise the
+  advantages across the batch.
+\item \emph{Learn.} For $K$ epochs, split the batch into minibatches and take
+  gradient steps on $L^{\text{CLIP}}$ and $L^{V}$.
+\item Set $\pi_{\text{old}} \leftarrow \pi_{\bm\theta}$, log the diagnostics,
+  and repeat.
+\end{enumerate}
+Steps 3 and 4 are where RLHF's bookkeeping lives, and they fit in a dozen
+lines. Here they are for a single response; the output reproduces
+Example~\ref{ex:ch04-sydney}.
+
+\begin{lstlisting}
+import numpy as np
+
+def ppo_targets(logp, logp_ref, values, score,
+                beta=0.1, lam=0.95):
+    """One response; inputs are length-T arrays."""
+    # KL penalty on every token, score on the last
+    rewards = -beta * (logp - logp_ref)
+    rewards[-1] += score
+    # TD errors (gamma = 1); V after the end is 0
+    next_v = np.append(values[1:], 0.0)
+    deltas = rewards + next_v - values
+    # GAE, run backwards in time
+    adv, running = np.zeros_like(deltas), 0.0
+    for t in reversed(range(len(deltas))):
+        running = deltas[t] + lam * running
+        adv[t] = running
+    return adv, adv + values   # advantages, returns
+
+logratio = np.array([0.10, 0.02, 0.01, 0.40, 0.05])
+values = np.array([0.40, 0.42, 0.41, 0.41, -0.90])
+adv, ret = ppo_targets(logratio, np.zeros(5), values,
+                       score=-1.0)
+print(adv.round(3))  # [-1.245 -1.321 ... -0.105]
+\end{lstlisting}
+
+\noindent The listing passes the log-ratios as \texttt{logp} with a zero
+reference, which gives the same rewards; in a real implementation both
+arrays are per-token log-probabilities, the whole thing is batched with a
+mask for padding, and the advantages are standardised across the batch
+before use.
+
+% ------------------------------------------------------------
+\section{A complete run in miniature}\label{sec:ch04-toy}
+
+Equations are one thing; watching the loop run is another. Why care?
+Because the failure that the KL penalty prevents is easy to state and
+surprisingly vivid to watch, and a toy lets us compare against the truth,
+which in real RLHF nobody gets to see.
+
+\subsection{A language model you can print on a postcard}
+
+Our ``language model'' is a bigram table: for each of $13$ contexts (the
+previous word, or the start of the reply) it holds $13$ logits for the next
+word, $169$ numbers in all. The vocabulary is just enough for little
+thank-you notes: \emph{thanks, so, much, for, the, help, it, was, really,
+great}, ``!'', ``.'' and an end token. The reference model
+$\pi_{\text{ref}}$ is a hand-written bigram that produces replies like
+\texttt{thanks so much for the help .} and \texttt{it was really great !},
+with a $0.1\%$ floor on every word so that anything is possible but strange
+things are improbable. Replies stop at the end token or after $14$ words.
+
+The reward model, playing the part of Chapter~\ref{ch:03}'s learnt judge,
+has learnt some sensible things and one bad habit. It gives $+1$ for opening
+with \emph{thanks}, $+0.5$ for finishing properly, $-0.8$ for each word pair
+the reference grammar never produces, and then $+0.25$ for every
+\emph{great} and $+0.2$ for every ``!''. That last part is the bad habit: in
+the data it learnt from, enthusiastic replies were usually better, so it
+counts enthusiasm without limit. The gold reward, standing in for what
+people actually want, agrees about everything except that: one \emph{great}
+and one ``!'' are welcome, but each extra \emph{great} costs $0.4$, each
+extra ``!'' $0.3$, and each immediate repetition of a word another $0.4$.
+Under the reference model the average reward-model score is $1.07$ and the
+average gold reward is $0.75$.
+
+We then run exactly the algorithm of Section~\ref{sec:ch04-loop}, written in
+NumPy: batches of $512$ replies, per-token KL rewards plus the reward model's
+score at the end, a small tabular critic indexed by position and previous
+word, GAE with $\gamma = 1$ and $\lambda = 0.95$, the clipped objective with
+$\varepsilon = 0.2$, four epochs of four minibatches per batch, and Adam.
+Only $\beta$ changes between runs.
+
+\subsection{What happens}
+
+Figure~\ref{fig:ch04-toyrun} shows $300$ iterations for three values of
+$\beta$. In panel (a) every run does what PPO is asked to do, raising the
+reward model's score, and the smaller $\beta$, the higher it goes. Panel (b)
+tells the real story. For the first dozen or so iterations all three runs
+improve the gold reward as well: they are learning the genuine lessons, such
+as opening with \emph{thanks}. Then the runs part company. With $\beta = 0$
+the gold reward plunges to about $-7$; with $\beta = 0.05$ it sinks more
+slowly but still ends far below where it started; with $\beta = 0.3$ it rises
+to about $1.15$ and stays there. Panel (c) shows why: the unleashed runs drift
+$13$ and $32$ nats from the reference, while the leashed one stays within
+about $0.7$ nats.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch04_toyrun.pdf}
+\caption{A complete RLHF-with-PPO run on the bigram toy (simulated in NumPy;
+batches of $512$ replies; thin lines are per-iteration values, thick lines a
+running mean over $9$ iterations; one seed). (a) The reward model's average
+score. (b) The average gold reward; the dashed line is the reference model.
+(c) The KL from the reference, estimated per batch with the summed log-ratio
+of Equation~\eqref{eq:ch04-k1}, on a scale that is linear below $1$ nat and
+logarithmic above. Notice that the reward model's score ranks the runs in
+exactly the reverse order of the gold reward.}
+\label{fig:ch04-toyrun}
+\end{widefigure}
+
+Numbers like these become memorable once you read what the policies
+actually write. Figure~\ref{fig:ch04-samples} shows samples from each final
+policy. The $\beta = 0$ run has found the reward model's bad habit and pushed
+it as far as the length limit allows: open with \emph{thanks} for the
+guaranteed $+1$, then thirteen exclamation marks at $+0.2$ each, a reply that
+never ends. The $\beta = 0.05$ run is subtler and in some ways more
+realistic: it still writes something like English, but every reply is
+stuffed with \emph{great}s and ``!''s. The $\beta = 0.3$ run writes notes
+that are recognisably the reference model's, only better: more of them open
+with \emph{thanks} and end cleanly.
+
+\begin{figure}[t]
+\centering
+\small
+\frenchspacing
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{1.9cm}X@{}}
+\toprule
+\textbf{policy} & \textbf{sampled replies} \\
+\midrule
+reference & \texttt{it was great . <eos>}\\
+          & \texttt{it was really great ! <eos>}\\
+          & \texttt{it was great . it was really great . <eos>}\\
+\addlinespace
+$\beta = 0.3$ & \texttt{thanks for the help . <eos>}\\
+              & \texttt{thanks so much for the help . <eos>}\\
+              & \texttt{thanks so much ! ! it was great . <eos>}\\
+\addlinespace
+$\beta = 0.05$ & \texttt{thanks ! ! it was great great ! ! it was great ! !}\\
+               & \texttt{thanks for the help ! it was great ! ! ! it was great}\\
+\addlinespace
+$\beta = 0$ & \texttt{thanks ! ! ! ! ! ! ! ! ! ! ! ! !}\\
+\bottomrule
+\end{tabularx}
+\caption{Replies sampled from the reference model and from the final
+policies of Figure~\ref{fig:ch04-toyrun} (printed by the figure script;
+replies without \texttt{<eos>} were cut off at $14$ words). Every sample of
+the $\beta = 0$ policy is the same. Notice how the KL penalty works as a
+fluency constraint: the leashed policy only says things the reference model
+might have said.}
+\label{fig:ch04-samples}
+\end{figure}
+
+There is a second lesson in the gold curves, and it is the uncomfortable
+one. In this toy we can see that $\beta = 0.3$ was a good choice because we
+can compute the gold reward. In real RLHF there is no gold curve: there is
+the reward model's score, which always goes up, and the KL, which tells you
+how far you've gone but not whether it was too far. Choosing $\beta$, and
+deciding when to stop, has to lean on held-out human evaluations, on
+comparisons with the reward model's accuracy, and on simply reading samples.
+
+\subsection{Letting the leash adjust itself}
+
+What value of $\beta$ should we use? The trouble is that the right price
+depends on things we don't know in advance, such as how large the reward
+model's scores are and how easily the policy can move. Ziegler and
+colleagues sidestepped this by choosing a target KL instead, and adjusting
+$\beta$ after every iteration to hit it. With $\mathrm{KL}_k$ the batch's
+average KL at iteration $k$, their controller computes the relative error,
+clipped to $\pm 0.2$, and nudges $\beta$ multiplicatively:
+\begin{equation}\label{eq:ch04-adaptive}
+\begin{aligned}
+e_k &= \operatorname{clip}\Bigl(\frac{\mathrm{KL}_k - \mathrm{KL}_{\text{target}}}{\mathrm{KL}_{\text{target}}},\,-0.2,\,0.2\Bigr),\\
+\beta_{k+1} &= \beta_k\,(1 + K_\beta\, e_k),
+\end{aligned}
+\end{equation}
+with a gain $K_\beta$ such as $0.1$. If the policy has drifted further than
+the target, $e_k > 0$ and the leash gets more expensive; if it is lagging, the
+leash gets cheaper. This is the simplest kind of feedback controller, a
+proportional one, the same idea as a thermostat.
+
+Figure~\ref{fig:ch04-adaptive} runs it on our toy with a target of $1$ nat,
+starting from the too-cheap $\beta = 0.05$. At first the KL overshoots,
+because the policy moves faster than $\beta$ can rise (the clip means $\beta$
+can change by at most $2\%$ per iteration). Then the controller catches up,
+pulls the policy back, and settles at $\beta \approx 0.24$, where the KL sits
+on its target and the final gold reward is about $1.18$. The appeal is that
+``how many nats of drift do I trust?'' is a question with a more stable
+answer across reward models and tasks than ``what is a nat worth?''.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_adaptive.pdf}
+\caption{The adaptive KL controller of Equation~\eqref{eq:ch04-adaptive}
+($K_\beta = 0.1$, target $1$ nat) on the bigram toy, starting at $\beta =
+0.05$. (a) The coefficient $\beta$ over training. (b) The KL from the
+reference, compared with the fixed-$\beta$ run of
+Figure~\ref{fig:ch04-toyrun}. Notice the overshoot: the controller can only
+change $\beta$ by $2\%$ per iteration, so it reacts after the policy has
+already moved.}
+\label{fig:ch04-adaptive}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{Why RLHF with PPO is hard in practice}\label{sec:ch04-practice}
+
+Our toy trains in seconds and never falls over. Real RLHF has a reputation
+for being finicky, and the reputation is earned. Why care? Because most of
+what makes it hard is not in the equations, and knowing where the bodies are
+buried is half of getting it to work. A 2024 study by Shengyi Huang and
+colleagues, which set out to reproduce OpenAI's summarisation results with
+PPO, devoted a whole paper to the implementation details that turned out to
+matter. Here are the main families of trouble.
+
+\subsection{The reward model is still the weak point}
+
+The KL penalty slows overoptimisation; it doesn't abolish it. Given enough
+iterations at any $\beta$, a policy will find whatever the reward model
+over-rates that is reachable within its KL budget, and the most common
+discovery is \emph{length}. Longer responses tend to be preferred by
+labellers, up to a point, so reward models learn to like length, and RLHF
+policies duly get wordier. In 2023 Prasann Singhal and colleagues found that
+in several RLHF setups a large part of the improvement in reward could be
+traced to responses simply getting longer. The defences are the ones
+Chapter~\ref{ch:03} described for reward models in general: better and more
+varied comparison data, ensembles of reward models, explicit penalties for
+length, and refreshing the reward model with new comparisons of the
+\emph{current} policy's outputs, so that its blind spots are labelled as the
+policy discovers them. Anthropic's 2022 work on helpful and harmless
+assistants did the last of these in rounds, which it called iterated online
+RLHF.
+
+Scale is a quieter issue. A reward model trained with the Bradley--Terry
+loss of Chapter~\ref{ch:03} is only defined up to an additive constant,
+since only differences of scores enter the loss. That constant isn't
+harmless in RLHF, because the score is added to the return of every
+response and so shifts every advantage estimate and value target. It is
+therefore common to shift the scores so that, say, the SFT model's responses
+average zero, and to keep running statistics so that the scale of the
+rewards stays steady as training goes on.
+
+\subsection{Getting the bookkeeping exactly right}
+
+The KL penalty, the probability ratio and the advantages all depend on
+log-probabilities computed in different places at different times, and they
+are only correct if every one of those computations refers to the same
+distribution. That sounds trivial. It is a famous source of bugs.
+
+\begin{pitfall}
+\emph{Sampling from one distribution and scoring another.} It is tempting to
+generate rollouts the way you would serve the model, with a temperature
+below $1$ or with top-$p$ sampling (\seevol{8}{Chapter 6}), because the
+samples look better. But the per-token rewards, the KL estimate and the
+ratio all assume that $y_t$ was drawn from $\pi_{\text{old}}(\cdot\given s_t)$
+itself. Sample from a sharpened or truncated version and the average
+log-ratio no longer estimates the KL (it can even come out persistently
+negative), and the policy-gradient estimate is biased. The same goes for
+\emph{dropout}: if it is left on, two passes of the same model over the same
+tokens give different log-probabilities, so the ratio is not $1$ at the start
+of an update and the KL picks up noise. The fix is boring and essential:
+sample at temperature $1$ with no truncation, switch dropout off, and check
+that the ratio is exactly $1$ on the first minibatch of every iteration.
+\end{pitfall}
+
+\gotchanote{Modern systems often generate with a fast inference engine and
+train with another; tiny numerical differences between them quietly make the
+data slightly off-policy.}%
+Two more pieces of bookkeeping trip people up. Responses that hit the length
+limit never emit an end token, so the reward model scores an unfinished
+sentence; some implementations simply give such responses a fixed low score.
+And padding must be masked everywhere: in the KL sum, in the advantages, in
+the standardisation statistics and in both losses. A padding token that
+leaks into any of these is a small, silent bias.
+
+\subsection{The critic, and the variance it is supposed to remove}
+
+The critic starts from the reward model, but it is being asked to do
+something new, forecast scores from partial responses, under a policy that
+keeps changing. Early on its errors can be large, and a bad critic makes
+noisy, biased advantages. Common stabilisers are the value warm-up already
+mentioned, standardising the advantages within each batch, clipping the
+value loss so the critic can't jump too far in one update (the same
+pessimistic trick as the policy clip), and watching the critic's explained
+variance, the fraction of the variance of the returns that its predictions
+account for, which should climb well above zero early in training. Reasoning
+models trained with RL (Chapter~\ref{ch:07}) often drop the critic entirely
+and instead compare several responses to the same prompt, which removes one
+large network and one source of instability.
+
+\subsection{Diversity is spent, not saved}
+
+The entropy bonus hidden in the KL penalty slows the collapse of diversity,
+but every unit of reward bought by sharpening the policy is paid for partly
+in entropy, and post-trained models are visibly less varied than their base
+models (Chapter~\ref{ch:01}). For factual questions that may be fine; for
+story writing, or for exploring different solution strategies as the
+reasoning models of Chapter~\ref{ch:07} must, it is a real cost, and one
+reason $\beta$ is not simply set as low as the reward model will tolerate.
+
+\subsection{Four models and a slow environment}
+
+Finally, RLHF with PPO is expensive in a way supervised training is not.
+Figure~\ref{fig:ch04-memory} counts only the weights and optimiser states
+for a $7$-billion-parameter model, using the rule of
+\seevol{12}{Chapter 4} that mixed-precision Adam needs about $16$ bytes per
+trainable parameter and a frozen bf16 model $2$. With a separate value model,
+RLHF needs more than twice the memory of SFT before a single activation is
+stored.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_memory.pdf}
+\caption{Weights and optimiser state for SFT and for RLHF with PPO, all
+models with $7$ billion parameters (back-of-envelope: $16$ bytes per
+trainable parameter, $2$ per frozen one). Activations, the KV cache for
+generation and framework overhead come on top. Notice that the two trainable
+models dominate; the frozen reference and reward models are comparatively
+cheap passengers.}
+\label{fig:ch04-memory}
+\end{figure}
+
+Memory is only half of it. The ``environment'' of the token-level MDP is the
+policy itself, writing responses one token at a time, and autoregressive
+generation is slow: each new token needs a full forward pass, and that pass
+is limited by memory bandwidth rather than arithmetic
+(\seevol{12}{Chapter 7}). In many RLHF systems the generation phase takes a
+large share of the wall-clock time, so a lot of engineering goes into
+running it on a specialised inference engine, separate from the training
+engine, and shuttling weights between them.
+
+\begin{inpractice}
+A healthy RLHF run is watched, not just launched. The usual dashboard:
+\begin{itemize}
+\item \emph{Reward-model score}, rising; and on a held-out set of prompts,
+  the score of a second reward model the policy is not trained against, if
+  you have one.
+\item \emph{KL from the reference}, rising smoothly to a plateau; a sudden
+  jump means the policy has found something new, often something bad.
+\item \emph{Within-iteration diagnostics} from \seevol{9}{Chapter 6}: the
+  average KL between $\pi_{\text{old}}$ and $\pi_{\bm\theta}$ after the
+  update, and the fraction of tokens whose ratio was clipped. If either is
+  large, the learning rate or the number of epochs is too high.
+\item \emph{The critic's value loss and explained variance}.
+\item \emph{Response length and policy entropy}, both of which drift in
+  telling ways.
+\item \emph{Samples}. Read a dozen responses to fixed prompts at every
+  checkpoint. Nearly every famous RLHF failure, from the sign flip that
+  opened this chapter onwards, was obvious to a human reader long before it
+  was obvious in a plot.
+\end{itemize}
+\end{inpractice}
+
+All of this machinery, four networks, two of them trained, a slow
+generation loop and a page of diagnostics, exists to maximise one objective,
+Equation~\eqref{eq:ch04-objective}. It is natural to wonder whether there is
+a shortcut.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch04-summary}
+
+RLHF does not simply maximise a reward model's score, because that
+optimum is a single response sitting wherever the reward model is most
+wrong. It maximises reward minus $\beta$ times the KL from the SFT model: a
+fluency bonus plus a diversity bonus, priced in reward per nat. Because the
+KL of a response is a sum of next-token KLs, the problem becomes a
+token-level MDP with a small KL reward on every token and the reward model's
+verdict on the last. A critic, usually started from the reward model, and
+GAE spread that verdict back over the tokens, and PPO's clip keeps each
+update safe while the KL keeps the whole run honest. Our toy showed the
+leash deciding between genuine improvement and reward hacking; real systems
+add the reward model's flaws, fragile bookkeeping, a temperamental critic
+and four large networks' worth of cost.
+
+\begin{recap}
+\begin{itemize}
+\item You can explain why maximising a reward model's expected score leads
+  to a deterministic policy concentrated where the reward model is least
+  reliable.
+\item You can write down the KL-regularised RLHF objective, decompose its
+  penalty into a fluency bonus and an entropy bonus, and interpret $\beta$ as
+  a Lagrange multiplier for a KL budget.
+\item You can show that committing to a single response costs its surprisal
+  under the reference, and explain why the reverse KL is the right direction
+  for the penalty.
+\item You can prove the chain rule for the KL of sequences and estimate a KL
+  from samples with the log-ratio and with $k_3$.
+\item You can define the token-level MDP, verify that its expected return is
+  the RLHF objective, and explain why the KL penalty belongs in the reward
+  rather than being differentiated directly in the loss.
+\item You can compute per-token rewards, TD errors and GAE advantages for a
+  response, and explain how $\lambda$ and the critic decide where the blame
+  for a bad score lands.
+\item You can describe one full PPO iteration for RLHF, including the roles
+  of $\pi_{\bm\theta}$, $\pi_{\text{old}}$ and $\pi_{\text{ref}}$, and the
+  adaptive KL controller.
+\item You can list the main practical failure modes of RLHF with PPO and the
+  diagnostics that catch them.
+\end{itemize}
+\end{recap}
+
+Every piece of this chapter's machinery serves one objective, and we only
+ever found that objective's best policy numerically. Chapter~\ref{ch:05}
+finds it exactly. The answer turns out to be a simple formula in terms of the reference
+model and the reward, and rearranging it shows that the policy itself
+implicitly defines a reward model. That observation leads to direct
+preference optimisation, which trains on the comparison data with what looks
+like an ordinary supervised loss: no separate reward model, no critic, no
+sampling loop.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+\item \easy \emph{(In words.)} (a) Explain why the policy that maximises
+$\E_{y\sim\pi}[r_{\bm\phi}(x,y)]$ is deterministic, and give two separate
+reasons why that is undesirable. (b) Using Equation~\eqref{eq:ch04-decomp},
+explain in plain words what the KL penalty rewards. (c) What happens to the
+optimal policy as $\beta \to \infty$? As $\beta \to 0$?
+\label{exc:ch04-words}
+
+\item \easy \emph{(All-in, priced.)} A reference model gives a prompt's
+three kinds of response probabilities $\pi_{\text{ref}} = (0.7, 0.2, 0.1)$,
+and the reward model scores them $r = (0, 1, 3)$. (a) Compute $J$ for $\pi =
+\pi_{\text{ref}}$ and for each of the three deterministic policies, with
+$\beta = 1$. (b) For which values of $\beta$ does going all-in on the third
+kind beat staying at the reference?
+\label{exc:ch04-allin}
+
+\item \medium \emph{(Chain rule by hand.)} On the tree of
+Figure~\ref{fig:ch04-tree}, change the policy's probabilities after B to
+$(0.2, 0.8)$, keeping everything else the same. (a) Compute the four
+response probabilities and the KL of whole responses directly. (b) Compute it
+again token by token with Lemma~\ref{lem:ch04-chain}, and check that the two
+agree.
+\label{exc:ch04-tree}
+
+\item \medium \emph{(GAE over three tokens.)} A response has three tokens
+with log-ratios $\ell = (0.2, -0.1, 0.3)$, $\beta = 0.5$, reward-model score
+$2$, and critic values $V(s_1), V(s_2), V(s_3) = (1.0, 1.5, 1.2)$. (a) Write
+down the per-token rewards and the TD errors. (b) Compute the advantages for
+$\lambda = 0$ and for $\lambda = 1$. (c) Show that, in general, with $\gamma
+= \lambda = 1$, $\hat{A}_t = \sum_{t' \ge t} r_{t'} - V(s_t)$, and check it on
+your numbers.
+\label{exc:ch04-gae}
+
+\item \medium \emph{(The $k_3$ estimator.)} Let $y \sim \pi$ and $\ell =
+\log\pi(y) - \log\pi_{\text{ref}}(y)$. (a) Show that $\E_{\pi}[e^{-\ell}] =
+1$, and deduce that $k_3 = e^{-\ell} - 1 + \ell$ is an unbiased estimate of
+$\KL(\pi\Vert\pi_{\text{ref}})$. (b) Show that $k_3 \ge 0$, with equality only
+when $\ell = 0$. (c) For the first token of the tree in
+Figure~\ref{fig:ch04-tree}, compute $k_1$ and $k_3$ for each of the two
+possible tokens and check that both average to $0.092$.
+\label{exc:ch04-k3}
+
+\item \hard \emph{(KL gradients, honestly.)} A one-token policy over two
+outputs has $\pi = (\sigma(z), 1 - \sigma(z))$, where $\sigma$ is the logistic
+function, and $\pi_{\text{ref}} = (\tfrac12, \tfrac12)$. (a) Write
+$K(z) = \KL(\pi\Vert\pi_{\text{ref}})$ and compute $dK/dz$ directly. (b) Show
+that $\E_{y\sim\pi}[\ell(y)\,\tfrac{d}{dz}\log\pi(y)]$ gives the same answer.
+(c) Show that the ``naive'' estimate $\E_{y\sim\pi}[\tfrac{d}{dz}\ell(y)]$, which is
+what autograd returns when the sampled log-ratio is put in the loss, is zero
+for every $z$. (d) Now differentiate $k_3$ with the sample held fixed. For a
+general categorical $\pi_{\bm\theta}$, show that $\E_{y\sim\pi_{\bm\theta}}
+[\nabla_{\bm\theta} k_3] = \nabla_{\bm\theta}\KL(\pi_{\text{ref}}\Vert\pi_{\bm\theta})$:
+the gradient of the \emph{other} KL.
+\label{exc:ch04-klgrad}
+
+\item \medium \emph{(The adaptive controller.)} Using
+Equation~\eqref{eq:ch04-adaptive} with $K_\beta = 0.1$: (a) What is the
+largest factor by which $\beta$ can change in one iteration? (b) At least how
+many iterations does it take for $\beta$ to grow from $0.05$ to $0.24$?
+Compare with Figure~\ref{fig:ch04-adaptive}. (c) Explain why the KL
+overshoots its target in that figure, and suggest one change that would
+reduce the overshoot, with its downside.
+\label{exc:ch04-adaptive}
+
+\item \easy \emph{(Memory.)} Using $16$ bytes per trainable parameter and $2$
+per frozen parameter, how much memory do the weights and optimiser states
+need for RLHF with PPO on a $13$-billion-parameter model (all four models the
+same size), (a) with a separate value model and (b) with the value head on
+the policy? (c) If, instead, the reward and value models were $3$-billion-parameter
+models, what would configuration (a) need?
+\label{exc:ch04-memory}
+
+\item \medium \emph{(Code: estimating a KL by sampling.)} Write a NumPy
+function that samples $n$ two-token responses from the policy of
+Figure~\ref{fig:ch04-tree} and returns two estimates of the sequence KL: the
+mean summed log-ratio (Equation~\eqref{eq:ch04-k1}) and the mean of $k_3$
+summed over the two tokens. Run it with $n = 1{,}000$ for many seeds and
+compare the means and standard deviations of the two estimates with the exact
+value $0.185$.
+\label{exc:ch04-code}
+\end{exlist}

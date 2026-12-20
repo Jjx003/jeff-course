@@ -1,0 +1,272 @@
+% Solutions to the exercises of Volume 12, Chapter 1 (Why GPUs?).
+% All numbers checked in Python; the simulator in 1.10 was run as printed.
+\section*{Chapter 1: Why GPUs?}
+\addcontentsline{toc}{section}{Chapter 1: Why GPUs?}\markright{Solutions: Chapter 1}
+
+\solution{1.1}
+(a) \emph{GPU.} Each output pixel of a blur is a weighted sum of nearby input
+pixels, computed by the same short program, independently of every other
+output pixel. A 4K image has about $8.3$ million pixels ($3840\times2160$), so
+there is a vast amount of identical, independent work, with no branches for
+the lanes of a warp to disagree about: a throughput job.
+
+(b) \emph{CPU.} If each output byte depends on the bytes decoded before it,
+the work is one long chain of dependent steps. Only one step can proceed at a
+time, so the GPU's thousands of lanes have nothing to do and its slow,
+simple lanes lose to a CPU core built to minimise the latency of exactly
+this kind of chain. (In Amdahl's terms, $p \approx 0$.)
+
+(c) \emph{GPU.} A training step of a large MLP is dominated by matrix
+products such as a $512\times D$ batch times a $D\times D'$ weight matrix,
+forward and backward. These have enormous numbers of independent
+multiply--adds, no data-dependent branches, and high reuse of each weight
+across the batch, so they can even use the tensor cores.
+
+(d) \emph{Awkward for both; a poor fit for a GPU as it stands.} There is
+plenty of parallelism (a million independent inputs), which favours the GPU.
+But each input follows its own path down the tree, so at every level the 32
+lanes of a warp may want different branches: heavy divergence, and in the
+worst case a warp walks the union of up to 32 different paths. The lanes also
+read tree nodes at scattered addresses, so loads don't coalesce. A GPU may
+still beat a CPU through sheer parallelism, but it will run far below its
+peak; practical GPU implementations restructure the computation (for
+example, evaluating the tree level by level, or turning it into dense
+comparisons and matrix operations) to make it uniform.
+
+\solution{1.2}
+(a) With $p = 0.98$ and $s = 50$, Amdahl's law \eqref{eq:ch01-amdahl} gives
+\[
+  \frac{1}{(1-p) + p/s} = \frac{1}{0.02 + 0.98/50} = \frac{1}{0.02 + 0.0196}
+  = \frac{1}{0.0396} \approx 25.3 .
+\]
+A GPU fifty times faster gives only about half that speedup overall.
+
+(b) As $s \to \infty$ the second term vanishes: the speedup approaches
+$1/(1-p) = 1/0.02 = 50$.
+
+(c) Write $f = 1-p$ for the sequential fraction. We need
+$1/(f + (1-f)/50) \ge 40$, that is $f + (1-f)/50 \le 1/40 = 0.025$.
+Multiply by $50$: $50f + 1 - f \le 1.25$, so $49f \le 0.25$ and
+$f \le 0.25/49 \approx 0.0051$. The sequential part must be at most about
+$0.5\%$ of the original running time. This is why serious training pipelines
+load and preprocess data in parallel with the GPU's work rather than in
+series with it.
+
+\solution{1.3}
+Using $\text{throughput} = n_{\text{units}} \times r \times f$:
+\begin{align*}
+  \text{FP32:}\quad & 80 \times 64 \times 2 \times 1.53\times10^{9}
+     = 1.567\times10^{13}\ \text{FLOP/s},\\
+  \text{tensor:}\quad & 80 \times 8 \times 64 \times 2 \times 1.53\times10^{9}
+     = 1.253\times10^{14}\ \text{FLOP/s},
+\end{align*}
+that is, $15.7$ and $125$~TFLOP/s.
+Both match the published figures. (The factor $2$ is two FLOPs per
+multiply--add.) Their ratio is
+\[
+  \frac{8 \times 64}{64} = 8 :
+\]
+the $8$ tensor cores of an SM together do $512$ multiply--adds per cycle
+against the $64$ of its FP32 lanes.
+
+\solution{1.4}
+(a) We need $\lceil 10{,}000{,}000/512 \rceil = \lceil 19{,}531.25\rceil =
+19{,}532$ blocks. They contain $19{,}532\times512 = 10{,}000{,}384$ threads,
+so $384$ threads find $i \ge n$ and do nothing.
+
+(b) Divide by the block size: $7{,}654{,}321 = 14{,}949\times512 + 433$,
+because $14{,}949\times512 = 7{,}653{,}888$ and $7{,}654{,}321 - 7{,}653{,}888
+= 433$. So it is thread $433$ of block $14{,}949$. Check:
+$14{,}949\times512 + 433 = 7{,}654{,}321$.
+
+(c) Warps are consecutive groups of $32$ threads within the block, so thread
+$433$ is in warp $\lfloor 433/32\rfloor = 13$ (which holds threads
+$416$--$447$), in lane $433 - 416 = 17$.
+
+\solution{1.5}
+(a) The warp executes both branches unless all lanes take the same one. All
+$W$ lanes take the slow branch with probability $p^W$ (independence lets us
+multiply), and all take the fast branch with probability $(1-p)^W$. These two
+events are disjoint (for $W \ge 1$), so
+\[
+  P(\text{both branches}) = 1 - p^W - (1-p)^W .
+\]
+
+(b) Let $g(p) = 1 - p^{32} - (1-p)^{32}$. Its derivative is
+$g'(p) = -32p^{31} + 32(1-p)^{31}$, which is zero when $p^{31} = (1-p)^{31}$,
+that is when $p = 1-p$, so $p = 1/2$. For $p < 1/2$ we have $1-p > p$, so
+$g'(p) > 0$, and for $p > 1/2$, $g'(p) < 0$: $g$ rises to $p = 1/2$ and falls
+after it, so $p = 1/2$ is the maximum. There,
+\[
+  g(1/2) = 1 - 2\cdot 2^{-32} = 1 - 2^{-31} \approx 1 - 4.7\times10^{-10}.
+\]
+At $p = 1/2$, essentially every warp diverges.
+
+(c) The slow branch runs unless all lanes skip it: $P = 1 - (1-p)^W$. By the
+binomial theorem, $(1-p)^W = 1 - Wp + \binom{W}{2}p^2 - \cdots$, and when $Wp
+\ll 1$ the terms after the second are negligible, so $P \approx Wp$. For
+$W = 32$:
+\begin{itemize}
+  \item $p = 0.001$: exact $1 - 0.999^{32} = 0.0315$; approximation $0.032$.
+        Close.
+  \item $p = 0.01$: exact $1 - 0.99^{32} = 0.275$; approximation $0.32$.
+        Already $16\%$ too high.
+\end{itemize}
+The approximation breaks down once $Wp$ is no longer small (roughly
+$Wp \gtrsim 0.1$), because the neglected $\binom{W}{2}p^2$ term becomes
+comparable to $Wp$; it always overestimates, and for $Wp > 1$ it even exceeds
+$1$. The practical reading: a branch that each lane takes with probability
+$p$ is taken by a fraction of about $32p$ of warps, $32$ times more often,
+as long as that number is small.
+
+(d) If the slow elements form one contiguous run, every warp lying entirely
+inside the run takes only the slow branch and every warp entirely outside it
+only the fast branch. Only warps that contain an end of the run can hold
+both kinds of element, and a run has two ends, so at most $2$ warps diverge,
+however large $n$ is.
+
+\solution{1.6}
+(a) From \eqref{eq:ch01-wstar}, $w^\ast = 1 + m/c = 1 + 300/10 = 31$ warps,
+more than the $16$ a scheduler can hold.
+
+(b) $u(16) = \min(1, 16\times10/(10 + 300)) = 160/310 \approx 0.516$: the
+scheduler issues in only about $52\%$ of cycles.
+
+(c) Now each warp does $c' = 20$ cycles of work per wait of $m = 300$, so
+$u(16) = \min(1, 16\times20/(20+300)) = \min(1, 320/320) = 1$: full
+utilisation, with $w^\ast = 1 + 300/20 = 16$. Issuing two independent loads
+before waiting means the two waits overlap instead of happening one after the
+other. Each warp then hides as much latency as two warps did before: more
+work per wait is equivalent to more warps.
+
+\solution{1.7}
+By Little's law, the bytes in flight must be
+$3.35\times10^{12}\ \text{B/s} \times 400\times10^{-9}\ \text{s} =
+1.34\times10^{6}$ bytes, and per SM
+\[
+  \frac{1.34\times10^{6}}{132} \approx 10{,}150\ \text{bytes}.
+\]
+In 4-byte loads that is $10{,}150/4 \approx 2540$ outstanding loads per SM,
+\emph{more} than the $2048$ threads an SM can hold. So one 4-byte load per
+thread can't saturate the H100's memory even at full occupancy. With 16-byte
+loads it is $10{,}150/16 \approx 634$ loads per SM, which needs only about
+$634$ threads, under a third of the maximum.
+
+The lesson: as bandwidth grows faster than the number of threads, memory-bound
+kernels must keep more bytes in flight per thread, by using wide (vector)
+loads such as \texttt{float4} and by issuing several independent loads before
+using any of them.
+
+\solution{1.8}
+(a) $\mat{D} = \mat{A}\mat{B} + \mat{C}$ has $mn$ entries, each needing $k$
+multiply--adds, so $mnk$ in total. The inputs are $\mat{A}$ ($mk$ numbers),
+$\mat{B}$ ($kn$) and $\mat{C}$ ($mn$). Multiply--adds per input number:
+$mnk/(mk + kn + mn)$.
+
+(b)
+\begin{itemize}
+  \item Scalar FMA, $m = n = k = 1$: $1/(1+1+1) = 1/3$.
+  \item $4\times4\times4$: $64/(16+16+16) = 64/48 = 4/3$.
+  \item $16\times8\times16$ ($m = 16$, $n = 8$, $k = 16$):
+        $mnk = 2048$ and $mk + kn + mn = 256 + 128 + 128 = 512$, giving
+        $2048/512 = 4$.
+\end{itemize}
+Twelve times the reuse of a scalar FMA: each number brought to the unit does
+twelve times as much work.
+
+(c) Fix $V = mnk$ and minimise the number of inputs $S = mk + kn + mn$. By the
+inequality of arithmetic and geometric means for the three positive numbers
+$mk$, $kn$, $mn$,
+\[
+  \frac{mk + kn + mn}{3} \ge \bigl((mk)(kn)(mn)\bigr)^{1/3}
+  = \bigl(m^2n^2k^2\bigr)^{1/3} = V^{2/3},
+\]
+so $S \ge 3V^{2/3}$, with equality exactly when the three numbers are equal:
+$mk = kn = mn$. From $mk = kn$ we get $m = n$, and from $kn = mn$ we get
+$k = m$. So the cube $m = n = k = V^{1/3}$ reads the fewest inputs,
+$3V^{2/3}$, and does the most work per input, $V^{1/3}/3$: the $s/3$ of the
+chapter. This is why matrix units, like the tiles of blocked matrix
+multiplication, are as close to square as practical.
+
+\solution{1.9}
+(a) A block owns one $T\times T$ tile of $\mat{C}$. To compute it, it walks
+along $N/T$ pairs of tiles, and for each pair loads $T^2$ numbers of
+$\mat{A}$ and $T^2$ of $\mat{B}$: $2T^2 \times N/T = 2NT$ numbers per block.
+There are $(N/T)^2$ blocks, so the total is $(N/T)^2 \times 2NT = 2N^3/T$.
+
+(b) $2N^3 = 2\times8192^3 = 1.10\times10^{12}$. The traffic is
+$2N^3/T = 1.10\times10^{12}/64 = 1.72\times10^{10}$ numbers, or
+$6.87\times10^{10}$ bytes ($68.7$~GB) at $4$ bytes each, which takes
+$68.7\times10^{9}/1555\times10^{9} = 44$~ms. The arithmetic,
+$1.10\times10^{12}$ FLOPs at $19.5\times10^{12}$ FLOP/s, takes $56$~ms. Memory
+time is now below arithmetic time, so if the two overlap (other warps compute
+while some wait, as in Section~\ref{sec:ch01-latency}) the kernel is limited
+by arithmetic, not memory.
+
+(c) Two $64\times64$ tiles of 4-byte floats: $2\times64\times64\times4 =
+32{,}768$ bytes, $32$~KB, which fits comfortably in an SM's shared memory.
+
+(d) One thread per output entry would need $T^2 = 4096$ threads per block,
+four times the limit of $1024$. Instead, each thread computes several entries
+of the tile, for example a $2\times2$ patch (giving $1024$ threads) or a
+$4\times4$ patch (giving $256$). This is not just a workaround: a thread
+computing a $2\times2$ patch loads two numbers of $\mat{A}$ and two of
+$\mat{B}$ from shared memory into registers at each step and does four
+multiply--adds with them, so it reuses data at the register level too. Real
+matrix-multiply kernels use exactly this \emph{register tiling}, and it is
+one reason they need many registers per thread
+(Section~\ref{sec:ch01-latency}).
+
+\solution{1.10}
+Here is one simulator. Each warp has a cycle at which it is next ready and a
+count of instructions left before its load; each cycle the scheduler issues
+from one ready warp, if there is one.
+\begin{lstlisting}
+import numpy as np
+
+def utilisation(w, c, m, T=20000, pick="oldest", seed=0):
+    rng = np.random.default_rng(seed)
+    ready_at = np.zeros(w, int)   # when each is ready
+    left = np.full(w, c)          # work before its load
+    busy = 0
+    for t in range(T):
+        ready = np.flatnonzero(ready_at <= t)
+        if len(ready) == 0:
+            continue              # nobody ready: idle
+        if pick == "random":
+            i = rng.choice(ready)
+        else:                     # ready the longest
+            i = ready[np.argmin(ready_at[ready])]
+        busy += t >= T // 10      # count after a warm-up
+        left[i] -= 1
+        if left[i] == 0:          # that was the load
+            left[i] = c
+            ready_at[i] = t + 1 + m
+    return busy / (T - T // 10)
+
+for w in range(1, 7):
+    print(w, utilisation(w, 4, 12),
+          utilisation(w, 4, 12, pick="random"))
+\end{lstlisting}
+With the ``oldest ready'' policy it prints utilisations of exactly $0.25$,
+$0.5$, $0.75$, $1$, $1$, $1$ for $w = 1, \ldots, 6$, matching
+$\min(1, 4w/16)$.
+
+With random choice, the results for $w \le 4$ are the same, but for $w = 5$
+the utilisation is about $0.97$ and for $w = 6$ about $0.99$ (these
+values are steady across seeds and longer runs), before reaching $1$ again
+with more warps. The formula is an \emph{upper bound}: with $w$ warps there
+are at most $wc$ instructions available per period of $c + m$ cycles, however
+cleverly they are scheduled. Reaching the bound requires the warps' waits to
+be staggered so that some warp is always ready. The oldest-first policy
+naturally keeps them evenly spaced. Random choice interleaves several ready
+warps, so they tend to finish their bursts of work at about the same time and
+then wait at the same time, leaving occasional cycles where no warp is
+ready. (With exactly $w = 4 = w^\ast$, the random scheduler, in our runs, settles
+during the warm-up into a perfect rotation in which only one warp is ready at
+a time; it then has no choice to make, so the rotation persists.) A little slack, a few more warps
+than $w^\ast$, makes any reasonable scheduler reach full utilisation. The
+chapter's figures simulate a ``greedy then oldest'' policy (keep issuing from
+the same warp until it stalls, then switch to the warp that has been ready
+longest), a policy that has been studied for GPUs precisely because it keeps
+warps staggered.

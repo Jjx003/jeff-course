@@ -54,7 +54,7 @@ def fig_compare(X):
     h = L.em_history(X, C, np.array([np.eye(2)] * 3), np.ones(3) / 3, 300)
     H = h[-1]
     print(f"k-means J = {J:.1f};  GMM log-lik = {H['ll']:.1f}, pi = {H['pi'].round(3)}")
-    fig, axs = plt.subplots(1, 2, figsize=(5.0, 2.35), gridspec_kw=dict(wspace=0.06))
+    fig, axs = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.2), gridspec_kw=dict(wspace=0.06))
     oc = np.argsort(C[:, 1]); rc = np.empty(3, int); rc[oc] = np.arange(3)
     from ch07_kmeans import voronoi
     voronoi(axs[0], C[oc], LIM, [COLS[0], COLS[1], COLS[2]])

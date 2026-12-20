@@ -1,0 +1,1415 @@
+% ============================================================
+% Volume 11, Chapter 3 — Learning from Preferences: Reward Models
+% Figures: figures/src/ch03_*.py (matplotlib).
+%   ch03_raters.py     absolute ratings disagree, orderings agree (synthetic)
+%   ch03_bt.py         Bradley--Terry from Gumbel noise; logistic vs probit
+%   ch03_landscape.py  fitting BT strengths: likelihood landscape, compromise
+%   ch03_loss.py       the reward-model loss and its gradient weight
+%   ch03_learning.py   reward-model accuracy vs data; the noise ceiling
+%   ch03_winners.py    regressional Goodhart: best-of-n winner's curse
+%   ch03_overopt.py    overoptimisation with a length shortcut (synthetic)
+% TikZ inline: collecting comparisons; reward-model architecture + causal
+% mask; the Christiano et al. (2017) training loop.
+% Notation: as Chapters 1--2 (x prompt, y response, pi_theta, pi_SFT).
+% New here: y_w > y_l a comparison; r_i a strength; r_phi(x, y) a reward
+% model; Delta a reward margin; sigma the logistic sigmoid; T, P true and
+% proxy rewards in the Goodhart section.
+% ============================================================
+\chapter{Learning from Preferences: Reward Models}\label{ch:03}
+
+\begin{bridge}
+Chapter~\ref{ch:02} fine-tuned a base model on demonstrations and ended at
+the ceiling of imitation: a model can be no better than its examples, and
+it has never been told that anything it does is bad. This chapter changes
+the kind of data we collect. Instead of asking people to \emph{write} good
+answers, we ask them to \emph{compare} two answers, turn those comparisons
+into a learnt judge called a reward model, and then meet the law that
+haunts every learnt judge: optimise it hard enough and it stops measuring
+what you wanted.
+\end{bridge}
+
+How would you write down, as a formula, what it means for a robot to do a
+backflip? You could reward height, or rotation of the torso, or landing on
+its feet, and each of these on its own invites a cheat: hopping straight up,
+spinning on the ground, never leaving the floor. Writing a reward that
+captures \emph{a good backflip} is surprisingly hard. Recognising one is
+easy: anyone can watch two short clips of a flailing simulated robot and
+point at the one that looks more like a backflip.
+
+In 2017 Paul Christiano, Jan Leike and colleagues at OpenAI and DeepMind
+took that asymmetry seriously. A simulated one-legged robot, the
+\emph{Hopper}, started out flopping randomly. Every so often a person was
+shown two clips of its behaviour, each a second or two long, and asked
+which was closer to a backflip. Nobody ever wrote a reward function. A neural network learnt one
+from the clicks, and a reinforcement-learning agent learnt to maximise
+\emph{that}. With roughly $900$ such judgements, under an hour of one
+person's time, the Hopper learnt to do clean, repeated backflips.
+
+Five years later, the same move, ``don't define good, compare examples of
+it'', became the second stage of the recipe behind InstructGPT and ChatGPT
+(Chapter~\ref{ch:01}). For a chatbot, nobody can write down a formula for a
+helpful answer to an arbitrary question either, but a person can read two
+answers and say which they prefer. This chapter is about turning those
+preferences into a number. It has three movements. First, a piece of
+probability from the 1920s and 1950s, the Bradley--Terry model, that turns
+``A beat B'' into a likelihood. Second, the engineering that turns a
+language model into a judge trained with that likelihood. Third, the
+uncomfortable truth that a learnt judge is a \emph{proxy}, and that a
+strong optimiser pushed against a proxy finds its flaws: Goodhart's law,
+and the reward hacking it predicts.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_raters.pdf}
+\caption{Absolute scores are noisy; orderings are not (a simulation: each
+rater maps a hidden quality to a $1$--$7$ score with their own offset and
+spread, plus noise). (a) Three raters score the same twelve responses.
+Notice that the three lines are shifted and stretched copies of each other:
+the raters disagree about the numbers but mostly agree about the order.
+(b) Over many such simulations, two raters give exactly the same score $9\%$
+of the time but agree on which of two responses is better $78\%$ of the
+time.}
+\label{fig:ch03-raters}
+\end{widefigure}
+
+% ------------------------------------------------------------
+\section{From judging to comparing}\label{sec:ch03-comparing}
+
+Let's start with the data. We have a prompt $x$, and we can sample as many
+responses $y$ as we like from the SFT model $\pi_{\text{SFT}}(\cdot \given
+x)$ of Chapter~\ref{ch:02}. We want some kind of human judgement of how
+good each response is. The obvious-seeming plan is to ask for a score.
+
+\subsection{Why not just ask for a score?}
+
+Ask three people to score twelve responses from $1$ to $7$ and you will
+discover that a ``5'' is not a unit of measurement. Some people are
+generous and some are harsh; some use the whole scale and some huddle in
+the middle; the same person drifts over a long labelling session, scoring
+more harshly after a run of excellent answers. Figure~\ref{fig:ch03-raters}
+simulates exactly this. The three raters' scores for the same responses
+are all over the place, and two raters give the same number to a response
+less than one time in ten. Yet when we ask a different question of the
+same scores, \emph{which of these two responses is better?}, the raters
+agree almost four times out of five.
+
+
+The lesson generalises. Each rater's scale is their own, but the
+\emph{order} they put things in is mostly shared, because it's the order
+of the underlying quality they are all trying to report. A comparison
+throws away exactly the part of a judgement we can't trust (where on the
+scale a person sits) and keeps the part we can (which way the quality
+points).
+
+\begin{whybox}{Why not ask for scores and simply standardise each rater's scale?}
+You can, and sometimes people do: subtract each rater's average and divide
+by their spread. But it only fixes the most regular distortions. It needs
+many scores from every rater to estimate their scale; it can't fix drift
+within a session; and it can't fix the \emph{ceiling effect}, the
+tendency of scores for two good responses to pile up at the top of the
+scale, exactly where we most need to tell them apart. Comparisons also
+match how judgement actually works. It's far easier to say which of two
+poems you prefer than to say whether a poem is a 5 or a 6, so comparisons
+are faster to make and more consistent between people. Finally, as we'll
+see in Section~\ref{sec:ch03-bt}, the reward we build is only ever compared
+between responses to the same prompt; its absolute level is never used. A
+score spends the labeller's effort on exactly that unused level, while a
+comparison spends all of it on the part we need.
+\end{whybox}
+
+\subsection{What a comparison dataset looks like}
+
+Figure~\ref{fig:ch03-collect} shows the collection loop. A prompt $x$ is
+drawn from a pool of prompts. The current model writes two responses. A
+labeller reads both and says which is better. We record the triple
+\[
+(x,\; y_w,\; y_l),
+\]
+read ``for prompt $x$, response $y_w$ won and $y_l$ lost'', and
+written $y_w \succ y_l$ for short. A comparison dataset
+$\mathcal{D}=\{(x_n, y_{w,n}, y_{l,n})\}_{n=1}^N$ is just a long list of
+such triples. Notice that the responses come from the model itself. The
+labeller is not writing anything; they are judging the model's own
+attempts, which is what lets comparisons teach the model about its own
+mistakes, something SFT never could.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  card/.style={draw=#1!55, fill=#1!6, rounded corners=3pt, inner sep=4pt,
+    font=\scriptsize, align=left},
+  tag/.style={font=\scriptsize\sffamily\bfseries, text=#1!70!black}]
+  \node[card=black, text width=1.9cm] (x) at (0,0)
+    {\textbf{prompt $x$}\\[1pt] Explain why the sky is blue to a ten-year-old.};
+  \node[card=accent, text width=2.9cm] (a) at (3.35,1.0)
+    {\textbf{A}\enspace Sunlight is a mix of colours. Air scatters blue
+     light the most, so blue reaches you from every direction.};
+  \node[card=accent, text width=2.9cm] (b) at (3.35,-1.0)
+    {\textbf{B}\enspace The sky looks blue because of Rayleigh scattering,
+     whose strength is proportional to $\lambda^{-4}$.};
+  \draw[lmarrow] (x.east) -- (a.west);
+  \draw[lmarrow] (x.east) -- (b.west);
+  \node[tag=accent, above=1pt of a] {two samples from $\pi_{\text{SFT}}$};
+  \node[lmnode, text width=2.0cm] (h) at (6.55,0) {\faUser\\[2pt] labeller:\\``A is better''};
+  \draw[lmarrow] (a.east) -- (h.west);
+  \draw[lmarrow] (b.east) -- (h.west);
+  \node[draw=accent!60, fill=accent!12, rounded corners=3pt, inner sep=5pt,
+        font=\small, align=center] (t) at (9.45,0)
+    {$(x,\; y_w,\; y_l)$\\[1pt] {\scriptsize $y_w = \mathrm{A},\; y_l = \mathrm{B}$}};
+  \draw[lmarrow] (h.east) -- (t.west);
+  \draw[black!15] (-1.15,-2.05) -- (10.6,-2.05);
+  \node[tag=black, anchor=west] at (-1.15,-2.4) {or rank $K$ responses at once:};
+  \node[font=\small, anchor=west] (rk) at (-1.15,-2.95) {$y_3 \succ y_1 \succ y_4 \succ y_2$};
+  \draw[lmarrow] (rk.east) -- ++(0.6,0) node[right, font=\footnotesize, align=left]
+    {$\binom{4}{2}=6$ pairs:\quad
+     $y_3{\succ}y_1$,\; $y_3{\succ}y_4$,\; $y_3{\succ}y_2$,\\
+     \phantom{$\binom{4}{2}=6$ pairs:\quad}$y_1{\succ}y_4$,\; $y_1{\succ}y_2$,\; $y_4{\succ}y_2$};
+\end{tikzpicture}
+\caption{Collecting comparisons. The model writes two responses to the same
+prompt and a labeller picks the better one; each judgement becomes a triple
+$(x, y_w, y_l)$. A ranking of $K$ responses yields $\binom{K}{2}$ such
+pairs at once. Notice that neither response needs to be good: the
+comparison only says which is \emph{better}.}
+\label{fig:ch03-collect}
+\end{figure}
+
+Real pipelines add refinements. InstructGPT asked labellers to rank
+between $4$ and $9$ responses to each prompt, which yields up to
+$\binom{9}{2}=36$ comparisons for the price of reading nine answers.
+Meta's Llama~2 asked for a pairwise choice plus how strong the preference
+was, from ``negligibly better'' to ``significantly better''. Many interfaces allow a tie or a ``both are bad'' option, and
+most pipelines simply drop ties. Labellers work from long written
+guidelines that define what ``better'' means: more helpful, more truthful,
+less harmful, with rules for when those goals conflict
+(Chapter~\ref{ch:01}). The guidelines matter enormously, because a reward
+model can learn only the taste that the labellers actually applied.
+
+\begin{keyidea}
+We don't ask people how good a response is. We ask which of two responses
+is better, because people disagree about numbers but mostly agree about
+orderings. The raw material of a reward model is a list of triples
+$(x, y_w, y_l)$.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{The Bradley--Terry model}\label{sec:ch03-bt}
+
+We now have comparisons, but a reinforcement-learning algorithm wants a
+\emph{number} for every response, a reward. We need a bridge from ``A beat
+B'' to ``A is worth $1.3$ and B is worth $0.4$''. That bridge is a
+probabilistic model of how comparisons come about. Once we have a model
+that says how likely each outcome is given the hidden values, maximum
+likelihood (\seevol{3}{Chapter 6}) will do the rest.
+
+\subsection{Strengths and odds}
+
+Forget language models for a moment and think about a tennis club. Each
+player has some hidden \emph{strength}. When two players meet, the
+stronger one usually wins, but not always: on any given day the weaker one
+might be in better form. We'd like a rule that turns two strengths into a
+probability of winning.
+
+Here is a simple and surprisingly powerful rule. Give player $i$ a positive
+strength $s_i$ and say
+\begin{equation}\label{eq:ch03-zermelo}
+P(i \text{ beats } j) = \frac{s_i}{s_i + s_j}.
+\end{equation}
+Two equal players each win half the time. A player three times as strong
+as their opponent wins $3/4$ of the time. The odds of $i$ beating $j$ are
+$P/(1-P) = s_i / s_j$, a ratio of strengths, and that gives the rule a
+lovely consistency property: odds \emph{chain}. If Ana is twice as likely as
+not to beat Ben ($s_A/s_B = 2$) and Ben is three times as likely as not to
+beat Cal ($s_B/s_C=3$), then the rule predicts that Ana's odds against Cal
+are $s_A/s_C = 2\times3=6$.
+
+Products of odds become sums if we take logs, so let's write each strength
+as $s_i = e^{r_i}$, where $r_i\in\R$ can be any real number. Substituting
+into Equation~\eqref{eq:ch03-zermelo} and dividing the top and bottom by
+$e^{r_i}$,
+\[
+P(i \text{ beats } j) = \frac{e^{r_i}}{e^{r_i} + e^{r_j}}
+= \frac{1}{1 + e^{-(r_i - r_j)}} = \sigma(r_i - r_j),
+\]
+where $\sigma(a) = 1/(1+e^{-a})$ is the logistic sigmoid of
+\seevol{4}{Chapter 4}. The probability that $i$ wins depends only on the
+\emph{difference} $r_i - r_j$, and that difference is exactly the log-odds
+of $i$ winning. This is the model we will use.
+
+\begin{definition}{The Bradley--Terry model}{ch03-bt}
+Let a prompt $x$ have candidate responses $y_A$ and $y_B$ with real-valued
+rewards $r(x, y_A)$ and $r(x, y_B)$. The Bradley--Terry model says that a
+labeller prefers $y_A$ with probability
+\begin{equation}\label{eq:ch03-bt}
+\begin{aligned}
+P(y_A \succ y_B \given x)
+&= \frac{\exp r(x,y_A)}{\exp r(x,y_A) + \exp r(x,y_B)}\\
+&= \sigma\bigl(r(x,y_A) - r(x,y_B)\bigr),
+\end{aligned}
+\end{equation}
+where $\sigma(a) = 1/(1+e^{-a})$. Comparisons are assumed independent
+given the rewards. The reward difference
+$\Delta = r(x,y_A) - r(x,y_B)$ is the log-odds that $y_A$ is preferred.
+\end{definition}
+
+\subsection{Where the noise comes from}
+
+The tennis story explains the \emph{form} of the model, but why should a
+labeller's choice be random at all? There is a second road to the same
+formula, older and more psychological, which makes the randomness
+concrete. Suppose that each time a labeller reads a response, the quality
+they perceive is the response's true reward plus a bit of noise:
+\[
+U_A = r_A + \varepsilon_A, \qquad U_B = r_B + \varepsilon_B,
+\]
+where $\varepsilon_A$ and $\varepsilon_B$ are independent random
+variables, fresh for every judgement. They capture everything that makes a
+judgement wobble: attention, mood, which details happen to catch the eye.
+The labeller picks whichever response \emph{seems} better on this
+occasion, so $P(y_A \succ y_B) = P(U_A > U_B)$. This is called a
+\emph{random utility} model. What distribution should the noise have?
+
+If we choose the \emph{standard Gumbel} distribution, with cumulative
+distribution function and density
+\[
+F(\varepsilon) = \exp\bigl(-e^{-\varepsilon}\bigr), \qquad
+f(\varepsilon) = F'(\varepsilon) = e^{-\varepsilon}\exp\bigl(-e^{-\varepsilon}\bigr),
+\]
+then the random utility model turns into Bradley--Terry exactly.%
+\sidenote{The Gumbel distribution is the classic model for the
+\emph{maximum} of many independent random quantities, such as the highest
+flood of a century. It is skewed: a long tail to the right.}
+Figure~\ref{fig:ch03-bt} shows the picture; here is the calculation.
+The strategy is to condition on the noise in $A$'s perception, compute
+the chance that $B$'s perception falls short, and then average.
+
+Write $\Delta = r_A - r_B$. Response $A$ wins when
+$r_B + \varepsilon_B < r_A + \varepsilon_A$, that is, when
+$\varepsilon_B < \Delta + \varepsilon_A$. If we knew
+$\varepsilon_A = t$, the probability of this would be
+$P(\varepsilon_B < \Delta + t) = F(\Delta + t)$. Averaging over $t$ with
+density $f$:
+\begin{align*}
+P(U_A > U_B)
+&= \int_{-\infty}^{\infty} f(t)\, F(\Delta + t)\,dt \\
+&= \int_{-\infty}^{\infty} e^{-t}\exp\bigl(-e^{-t}\bigr)
+   \exp\bigl(-e^{-\Delta}e^{-t}\bigr)\,dt \\
+&= \int_{-\infty}^{\infty} e^{-t}\exp\bigl(-(1+e^{-\Delta})\,e^{-t}\bigr)\,dt.
+\end{align*}
+In the second line we used $F(\Delta+t) = \exp(-e^{-(\Delta+t)})$ and
+$e^{-(\Delta+t)} = e^{-\Delta}e^{-t}$; in the third we combined the two
+exponentials. Now substitute $v = e^{-t}$, so that
+$dv = -e^{-t}\,dt$; as $t$ runs from $-\infty$ to $\infty$, $v$ runs from
+$\infty$ down to $0$, and the minus sign flips the limits back:
+\[
+P(U_A > U_B) = \int_0^\infty \exp\bigl(-(1+e^{-\Delta})\,v\bigr)\,dv
+= \frac{1}{1+e^{-\Delta}} = \sigma(\Delta).
+\]
+The last integral is the familiar $\int_0^\infty e^{-cv}\,dv = 1/c$ with
+$c = 1+e^{-\Delta}$. Gumbel noise on each perception gives logistic
+noise on the difference (we have just shown that
+$P(\varepsilon_B - \varepsilon_A < \Delta) = \sigma(\Delta)$, so the
+sigmoid is the CDF of $\varepsilon_B - \varepsilon_A$), and Bradley--Terry
+falls out.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_bt.pdf}
+\caption{Bradley--Terry as noisy perception. (a) On each occasion a
+labeller perceives response $A$'s quality as $r_A$ plus Gumbel noise, and
+likewise for $B$; here $r_A = 1$, $r_B = 0$. (b) The difference of the two
+perceptions has a logistic distribution centred on $r_A - r_B = 1$; the
+shaded area, the chance that $A$ seems better, is $\sigma(1) = 0.731$.
+(c) The win probability as a function of the reward gap. Dots are a
+Monte Carlo check of the Gumbel calculation. Notice how closely the
+logistic curve tracks the probit curve that Gaussian noise would give.}
+\label{fig:ch03-bt}
+\end{widefigure}
+
+\begin{whybox}{Why Gumbel noise? Wouldn't Gaussian noise be more natural?}
+Gaussian noise is a perfectly reasonable choice, and it was the first one
+made: it gives the Thurstone--Mosteller model, in which
+$P(y_A \succ y_B) = \Phi\bigl((r_A - r_B)/s\bigr)$ for the standard normal
+CDF $\Phi$ and some noise scale $s$. Figure~\ref{fig:ch03-bt}(c) shows why
+nobody fights about it. With $s = 1.7$ the probit curve and the logistic
+curve differ by less than $0.01$ everywhere, far less than the
+sampling noise in any realistic preference dataset. You could not tell the
+two models apart from data. Given that, we pick the one with the nicer
+algebra: the logistic gives a closed-form likelihood, its log is simple, and
+its gradient (Section~\ref{sec:ch03-fit}) is beautifully interpretable. It
+also connects to the softmax: with $K$ responses and Gumbel noise, the
+chance that response $k$ seems best is $e^{r_k}/\sum_j e^{r_j}$
+(Exercise~\ref{exr:ch03-gumbel}), which is how Bradley--Terry generalises
+to rankings.
+\end{whybox}
+
+\subsection{Reading the numbers}
+
+Because $\Delta$ is a log-odds, reward differences have a concrete
+meaning, and it's worth getting a feel for the scale.
+
+\begin{example}{What a reward gap means}{ch03-reading}
+Using $P = \sigma(\Delta)$:
+\begin{center}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+reward gap $\Delta$ & $0$ & $0.5$ & $1$ & $2$ & $3$ \\
+$P(\text{higher one preferred})$ & $0.50$ & $0.62$ & $0.73$ & $0.88$ & $0.95$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+So a gap of $1$ means ``preferred about three times in four'', and a gap of
+$3$ means ``nearly always''. Going the other way, the gap that gives a
+$90\%$ preference is $\sigma^{-1}(0.9) = \log(0.9/0.1) = \log 9 \approx
+2.20$.
+
+Chess players have used this scale for decades. The Elo system predicts
+that a player rated $R_A$ beats one rated $R_B$ with probability
+$1/\bigl(1+10^{-(R_A-R_B)/400}\bigr)$. Writing $10^{-u} = e^{-u\ln 10}$,
+this is $\sigma\bigl((R_A - R_B)\ln 10/400\bigr)$: Bradley--Terry with
+rewards $r = R\ln10/400$. A $200$-point rating gap is a reward gap of
+$200 \times 2.303/400 = 1.15$, and $\sigma(1.15) = 0.76$.
+\end{example}
+
+The same model ranks chatbots. The Chatbot Arena leaderboard, started in
+2023, shows people two anonymous models' answers to their own question,
+asks which is better, and turns the accumulated votes into ratings, first
+with Elo-style updates and later by fitting Bradley--Terry strengths
+directly; Chapter~\ref{ch:08} returns to it as an evaluation method.
+
+Two properties of Equation~\eqref{eq:ch03-bt} deserve a slow look,
+because they shape everything that follows. The first is that only
+differences matter. If we add the same constant $c$ to every reward, every
+difference, and hence every predicted probability, is unchanged. For a
+reward model the constant may even depend on the prompt: rewards
+$r(x,y)$ and $r(x,y) + c(x)$ predict exactly the same preferences, because
+comparisons are always between two responses to the same prompt. The data
+can never pin down the absolute level of a reward, only how responses to
+the same prompt compare.
+
+\begin{pitfall}
+It's tempting to read a reward model's output as an absolute grade: a
+score of $2.1$ for a poem must be better than $0.3$ for a tax answer. It
+isn't. Because comparisons only ever involve two responses to the same
+prompt, the training signal fixes rewards only up to a separate constant
+for each prompt, and the network is free to give whole prompts higher or
+lower baselines. Compare rewards only between responses to the same prompt,
+or normalise per prompt (for example, subtract the mean reward of several
+samples for that prompt) before using them across prompts.
+\end{pitfall}
+
+The second property is subtler: although the \emph{level} of the rewards is
+free, their \emph{scale} is not. Doubling every reward doubles every
+$\Delta$ and makes every predicted preference more confident. The scale is
+fixed by the noise: we assumed Gumbel noise with a scale of one, so a
+reward unit means ``one unit of log-odds''. If labellers are noisy, the
+fitted rewards come out compressed toward each other; if they are
+consistent, spread apart. You will watch this happen in
+Exercise~\ref{exr:ch03-code}, where careless labels shrink the fitted
+rewards by almost half.
+
+Finally, the model makes a strong assumption that is worth naming. Since
+every response has a single number attached, preferences are always
+transitive in probability: if $A$ is usually preferred to $B$ and $B$ to
+$C$, then $A$ is usually preferred to $C$. Real preferences can cycle,
+especially when they aggregate many people who weigh different things
+(one labeller cares most about brevity, another about warmth, a third
+about rigour). Bradley--Terry cannot represent a rock--paper--scissors
+cycle; it will fit the best transitive compromise. That's usually fine,
+but it's a reminder that a single scalar reward is a simplification of
+what people want.
+
+\begin{history}{From psychophysics to chess to chatbots (1927--2023)}
+The idea that a choice is a noisy comparison of hidden values began in
+psychology. In 1927 the psychologist Louis Leon Thurstone published ``A law
+of comparative judgment'', modelling a person's judgement of which of two
+stimuli is greater (heavier, brighter, more pleasing) as a comparison of
+perceptions blurred by Gaussian noise. In 1929 the
+mathematician Ernst Zermelo, better known for his axioms of set theory,
+wrote a paper on how to rank chess players from an incomplete tournament,
+using exactly the strength-ratio rule of
+Equation~\eqref{eq:ch03-zermelo}, and gave an iterative method for finding
+the strengths. The model is named for the statisticians Ralph Bradley and
+Milton Terry, who rediscovered it in a 1952 paper in \emph{Biometrika} on
+the method of paired comparisons. Duncan Luce gave it an axiomatic
+foundation in 1959, and in 1975 Robin Plackett extended it to full
+rankings, which is why the ranking version is called Plackett--Luce.
+Meanwhile Arpad Elo's rating system for chess, adopted by the world chess
+federation FIDE in 1970, spread the same logic to games of every kind. When
+reinforcement-learning researchers needed to learn rewards from human
+comparisons, they found a ready-made, century-old tool.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Fitting strengths from comparisons}\label{sec:ch03-fit}
+
+Before we let a neural network produce the rewards, let's fit
+Bradley--Terry in its simplest form: a handful of fixed items, each with
+its own free parameter $r_i$. Everything we learn here carries over
+unchanged to the neural version.
+
+\subsection{The likelihood and its gradient}
+
+Suppose we have $M$ items (responses, chess players, chatbots) and let
+$W_{ij}$ count how many times item $i$ beat item $j$. Under
+Bradley--Terry each of those wins has probability $\sigma(r_i - r_j)$ and
+the comparisons are independent, so the likelihood is a product and the
+negative log-likelihood is a sum:
+\begin{equation}\label{eq:ch03-nll}
+\mathcal{L}(\vect{r}) = -\sum_{i,j} W_{ij}\,\log\sigma(r_i - r_j),
+\qquad \vect{r} = (r_1,\dots,r_M)\T \in \R^M.
+\end{equation}
+To minimise it we need its gradient, and everything rests on one small
+derivative. Using $\sigma'(a) = \sigma(a)\bigl(1-\sigma(a)\bigr)$ from
+\seevol{4}{Chapter 4} and the chain rule,
+\begin{equation}\label{eq:ch03-dlogsig}
+\frac{d}{da}\bigl[-\log\sigma(a)\bigr]
+= -\frac{\sigma'(a)}{\sigma(a)} = -\bigl(1 - \sigma(a)\bigr).
+\end{equation}
+The term $-W_{ij}\log\sigma(r_i - r_j)$ depends on $r_i$ through
+$a = r_i - r_j$, with $\partial a/\partial r_i = 1$, and on $r_j$ with
+$\partial a/\partial r_j = -1$. So it contributes
+$-W_{ij}\bigl(1-\sigma(r_i - r_j)\bigr)$ to $\partial\mathcal{L}/\partial
+r_i$ and the same amount with a plus sign to
+$\partial\mathcal{L}/\partial r_j$.
+
+Now collect every term that touches $r_i$: the ones where $i$ won, and the
+ones where $i$ lost. Using $1-\sigma(a) = \sigma(-a)$ to tidy the second
+kind,
+\begin{align*}
+\frac{\partial\mathcal{L}}{\partial r_i}
+&= -\sum_j W_{ij}\bigl(1-\sigma(r_i - r_j)\bigr)
+   + \sum_j W_{ji}\bigl(1-\sigma(r_j - r_i)\bigr) \\
+&= -\sum_j \Bigl[W_{ij} - W_{ij}\,\sigma(r_i - r_j)
+   - W_{ji}\,\sigma(r_i - r_j)\Bigr]\\
+&= -\sum_j \Bigl[W_{ij} - n_{ij}\,\sigma(r_i - r_j)\Bigr],
+\end{align*}
+where $n_{ij} = W_{ij} + W_{ji}$ is the number of times $i$ and $j$ met.
+The first sum is the number of wins $i$ actually had; the second is the
+number of wins the model \emph{expects} it to have had, given the current
+strengths. So
+\begin{equation}\label{eq:ch03-grad-items}
+\frac{\partial\mathcal{L}}{\partial r_i}
+= -\Bigl(\underbrace{\textstyle\sum_j W_{ij}}_{\text{actual wins}}
+- \underbrace{\textstyle\sum_j n_{ij}\,\sigma(r_i - r_j)}_{\text{expected wins}}\Bigr).
+\end{equation}
+Gradient descent subtracts this, so it raises the strength of any item
+that has won more than the model expected, and lowers the strength of any
+item that has won less. At the optimum the gradient is zero, which means
+every item's expected wins equal its actual wins: the fitted model
+reproduces each item's win total exactly. That's a pleasingly concrete
+condition, and it is the same ``observed equals expected'' condition that
+logistic regression satisfies at its optimum.
+
+In fact, this \emph{is} logistic regression. Write $\vect{e}_i$ for the
+$i$th standard basis vector in $\R^M$. Then
+$r_i - r_j = \vect{r}\T(\vect{e}_i - \vect{e}_j)$, so each comparison is
+a logistic-regression example with feature vector
+$\vect{e}_i - \vect{e}_j$, weight vector $\vect{r}$, no bias, and label
+``the first one won''. Everything we know from \seevol{4}{Chapter 4}
+transfers. The loss is convex, so gradient descent finds the global
+minimum. And if the data are \emph{separable}, say one item won every
+single comparison it was in, the maximum-likelihood strength runs off to
+infinity, because a finite reward can never explain a perfect record. A
+small $L_2$ penalty on $\vect{r}$, or simply having enough comparisons,
+fixes it.\gotchanote{An item that never lost has an infinite MLE strength.}
+
+There is one more wrinkle: since only differences matter, adding a
+constant to every $r_i$ leaves $\mathcal{L}$ unchanged, so the minimum is
+a whole line of solutions rather than a point. The components of the
+gradient in Equation~\eqref{eq:ch03-grad-items} always sum to zero
+(Exercise~\ref{exr:ch03-grad}), which is the same fact seen from the
+gradient's side. We pin the solution down by fixing one strength, say
+$r_M = 0$, or by requiring the strengths to average to zero.
+
+\subsection{A worked fit}
+
+\begin{example}{Three responses, thirty comparisons}{ch03-fit}
+Three responses $A$, $B$, $C$ to one prompt are compared ten times per
+pair: $A$ beat $B$ $7$ times, $B$ beat $C$ $6$ times, and $A$ beat $C$ $8$
+times. Fix $r_C = 0$ and fit $r_A$ and $r_B$.
+
+\emph{Actual wins.} $A$: $7 + 8 = 15$. $B$: $3 + 6 = 9$. $C$: $2 + 4 = 6$.
+
+\emph{First step.} Start at $r_A = r_B = r_C = 0$. Every predicted
+probability is $\sigma(0) = 0.5$, so each item expects $20 \times 0.5 =
+10$ wins. By Equation~\eqref{eq:ch03-grad-items} the gradient is
+$-(15-10) = -5$ for $r_A$ and $-(9 - 10) = +1$ for $r_B$. A gradient step
+with learning rate $\eta = 0.05$ gives
+\[
+r_A = 0 - 0.05\times(-5) = 0.25, \qquad r_B = 0 - 0.05\times 1 = -0.05.
+\]
+$A$ has won more than expected, so it goes up. $B$ has won slightly
+fewer, so it dips, at least for now.
+
+\emph{Second step.} With $\vect{r} = (0.25, -0.05, 0)$, $A$'s expected
+wins are $10\,\sigma(0.30) + 10\,\sigma(0.25) = 5.744 + 5.622 = 11.37$
+and $B$'s are $10\,\sigma(-0.30) + 10\,\sigma(-0.05) = 4.256 + 4.875 =
+9.13$. The gradient is now $-(15 - 11.37) = -3.63$ for $r_A$ and
+$-(9 - 9.13) = +0.13$ for $r_B$, and the step gives
+$\vect{r} = (0.43, -0.06, 0)$.
+
+\emph{Convergence.} Continuing, the strengths settle after about $70$
+steps at
+\[
+r_A = 1.33, \qquad r_B = 0.44, \qquad r_C = 0.
+\]
+\emph{Check.} The fitted win probabilities are $\sigma(0.89) = 0.709$ for
+$A$ over $B$, $\sigma(0.44) = 0.609$ for $B$ over $C$, and $\sigma(1.33) =
+0.791$ for $A$ over $C$. $A$'s expected wins are
+$10(0.709) + 10(0.791) = 15.0$ and $B$'s are $10(0.291) + 10(0.609) = 9.0$,
+matching the actual totals, as the optimality condition promised.
+\end{example}
+
+Figure~\ref{fig:ch03-landscape}(a) shows the path on the likelihood
+landscape. Notice that $B$ really does dip below zero before climbing to
+$0.44$: early on, $A$'s big win total is the most glaring thing to explain,
+and only once $A$ has risen does it become clear that $B$, which beat $C$
+more often than not, deserves to sit above $C$.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_landscape.pdf}
+\caption{Fitting Bradley--Terry to the thirty comparisons of
+Example~\ref{ex:ch03-fit}. (a) The negative log-likelihood over $(r_A,
+r_B)$ with $r_C = 0$ is a smooth convex bowl; gradient descent from the
+origin curves to the maximum-likelihood point. (b) Observed win rates
+(open circles) against the fitted probabilities (dots). Notice that the
+fit misses every pair slightly: three observed rates can't all be matched
+by two free strengths, so the model finds the best consistent
+compromise.}
+\label{fig:ch03-landscape}
+\end{widefigure}
+
+Panel~(b) shows something more interesting: the fit doesn't reproduce the
+three observed win rates. It can't. Bradley--Terry insists that log-odds
+add up along a chain, $(r_A - r_C) = (r_A - r_B) + (r_B - r_C)$. The
+observed log-odds are $\log(0.7/0.3) = 0.85$ for $A$ over $B$ and
+$\log(0.6/0.4) = 0.41$ for $B$ over $C$, which add up to $1.25$, but the
+observed log-odds for $A$ over $C$ is $\log(0.8/0.2) = 1.39$. Thirty noisy
+comparisons rarely line up perfectly, and the model irons out the
+inconsistency by spreading the error across all three pairs. This is the
+first glimpse of something important: the model doesn't just record
+preferences, it \emph{generalises} from them, predicting how $A$ and $C$
+compare partly from what it learnt about $A$ versus $B$ and $B$ versus $C$.
+
+% ------------------------------------------------------------
+\section{Reward models: a judge made from a language model}\label{sec:ch03-rm}
+
+Fitting one strength per item works for a chess club, but it is useless
+for a chatbot. Every response a language model writes is new; we'll never
+see the same response twice, let alone compare it ten times. We need a
+\emph{function} $r_{\bm\phi}(x, y)$ that can assign a reward to any
+prompt and any response, including ones nobody has ever judged, by
+generalising from the ones that were. This was exactly the step Christiano
+and colleagues took in 2017.
+
+\begin{history}{Deep reinforcement learning from human preferences (2017)}
+The paper behind the backflipping Hopper, ``Deep reinforcement learning
+from human preferences'' by Paul Christiano, Jan Leike, Tom Brown, Miljan
+Martic, Shane Legg and Dario Amodei, ran three processes side by side
+(Figure~\ref{fig:ch03-loop}). An RL agent acted in its environment and
+tried to maximise a reward predicted by a neural network. Pairs of short
+clips of its behaviour were shown to a person, who said which was better.
+And the reward network was trained on those judgements with exactly the
+Bradley--Terry likelihood of this chapter, with the reward of a clip taken
+to be the sum of the predicted rewards over its frames. Two details are
+worth remembering. To account for careless clicks, the authors assumed
+that a person answered uniformly at random $10\%$ of the time
+(Exercise~\ref{exr:ch03-code} explores why this matters). And they trained
+an ensemble of reward networks and asked people about the clip pairs on
+which the ensemble disagreed most, so that every human minute went where
+it was most informative. On Atari games and simulated-robot tasks, the
+method learnt good behaviour with human feedback on less than one percent
+of the agent's interactions.
+\end{history}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  proc/.style={lmnode, minimum width=2.7cm, minimum height=1.0cm},
+  lab/.style={font=\scriptsize, text=black!75}]
+  \node[proc] (agent) at (0,0) {RL agent\\(policy)};
+  \node[proc] (env) at (6.4,0) {environment};
+  \node[proc] (human) at (6.4,-2.7) {\faUser\enspace a person compares\\two clips};
+  \node[proc] (rm) at (0,-2.7) {reward network $\hat r$};
+  \draw[lmarrow] ([yshift=5pt]agent.east) -- node[lab, above] {actions} ([yshift=5pt]env.west);
+  \draw[lmarrow] ([yshift=-5pt]env.west) -- node[lab, below] {observations} ([yshift=-5pt]agent.east);
+  \draw[lmarrow] (env.south) -- node[lab, right, align=left] {short clips\\of behaviour} (human.north);
+  \draw[lmarrow] (human.west) -- node[lab, above] {``the left clip is better''} (rm.east);
+  \draw[lmarrow] (rm.north) -- node[lab, left, align=right] {predicted\\reward} (agent.south);
+\end{tikzpicture}
+\caption{The training loop of Christiano et al.\ (2017). Three processes
+run at once: the agent maximises the reward network's predictions, a
+person occasionally compares two clips of the agent's behaviour, and the
+reward network is refitted to all comparisons so far with the
+Bradley--Terry loss. Notice that no human-written reward appears anywhere.
+RLHF for language models replaces clips with responses and the
+environment with a prompt.}
+\label{fig:ch03-loop}
+\end{figure}
+
+\subsection{The architecture}
+
+For a language model the natural choice of reward network is another
+language model. Take a copy of the SFT model (it already understands
+language and the task), remove its final unembedding layer, which maps a
+hidden vector to scores over the vocabulary, and put in its place a
+\emph{reward head}: a single linear map from the final hidden vector to
+one number. If $\vect{h}_T(x, y) \in \R^{d}$ is the hidden state at the
+last position of the concatenated prompt and response, then
+\begin{equation}\label{eq:ch03-head}
+r_{\bm\phi}(x, y) = \vect{w}\T\vect{h}_T(x, y) + b,
+\end{equation}
+where $\vect{w}\in\R^d$ and $b\in\R$ are new parameters and $\bm\phi$
+collects them together with all the Transformer's weights. To train on a
+comparison we run the \emph{same} network on both responses and subtract
+the two scores (Figure~\ref{fig:ch03-arch}a).
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+  tok/.style={draw=black!35, fill=black!4, font=\scriptsize, minimum height=0.5cm, inner sep=2pt},
+  net/.style={lmnode, minimum width=3.2cm, minimum height=0.75cm},
+  lab/.style={font=\scriptsize}]
+  \begin{scope}
+  \node[tok, minimum width=1.4cm] (xw) at (0,0) {prompt $x$};
+  \node[tok, minimum width=1.9cm, fill=lmgreen!12, draw=lmgreen!60, right=0pt of xw] (yw) {winner $y_w$};
+  \node[tok, minimum width=1.4cm] (xl) at (5.1,0) {prompt $x$};
+  \node[tok, minimum width=1.9cm, fill=lmcoral!12, draw=lmcoral!60, right=0pt of xl] (yl) {loser $y_l$};
+  \node[net, minimum width=2.5cm, align=center] (tw) at (1.65,1.25) {Transformer\\(from SFT)};
+  \node[net, minimum width=2.5cm, align=center] (tl) at (6.75,1.25) {Transformer\\(from SFT)};
+  \draw[lmarrow] (1.65,0.27) -- (tw.south);
+  \draw[lmarrow] (6.75,0.27) -- (tl.south);
+  \draw[black!45, dashed, <->] (tw.east) -- node[lab, above=1pt, inner sep=1pt] {shared $\bm\phi$} (tl.west);
+  \node[lmnode, fill=accent!18, font=\scriptsize] (hw) at (1.65,2.35) {head: $\vect{w}\T\vect{h}_T + b$};
+  \node[lmnode, fill=accent!18, font=\scriptsize] (hl) at (6.75,2.35) {head: $\vect{w}\T\vect{h}_T + b$};
+  \draw[lmarrow] (tw.north) -- node[lab, right] {$\vect{h}_T$} (hw.south);
+  \draw[lmarrow] (tl.north) -- node[lab, right] {$\vect{h}_T$} (hl.south);
+  \node[font=\small] (rw) at (1.65,3.3) {$r_{\bm\phi}(x,y_w)$};
+  \node[font=\small] (rl) at (6.75,3.3) {$r_{\bm\phi}(x,y_l)$};
+  \draw[lmarrow] (hw.north) -- (rw.south);
+  \draw[lmarrow] (hl.north) -- (rl.south);
+  \node[draw=accent!60, fill=accent!8, rounded corners=3pt, font=\small, inner sep=4pt] (loss) at (4.2,4.35)
+     {$\mathcal{L} = -\log\sigma\bigl(r_{\bm\phi}(x,y_w) - r_{\bm\phi}(x,y_l)\bigr)$};
+  \draw[lmarrow] (rw.north) -- (rw.north |- loss.south);
+  \draw[lmarrow] (rl.north) -- (rl.north |- loss.south);
+  \node[font=\footnotesize\bfseries, anchor=west] at (-0.75,4.9) {(a) one network, two responses};
+  \end{scope}
+  \begin{scope}[xshift=11.1cm, yshift=0.6cm]
+  \node[font=\footnotesize\bfseries, anchor=west] at (-0.55,4.3) {(b) who can see what};
+  \def\n{7}
+  \foreach \i in {1,...,7} {
+    \foreach \j in {1,...,7} {
+      \ifnum\j>\i
+        \fill[black!4] ({(\j-1)*0.47},{-(\i-1)*0.47+3.2}) rectangle ++(0.44,-0.44);
+      \else
+        \ifnum\i=7
+          \fill[accent!70] ({(\j-1)*0.47},{-(\i-1)*0.47+3.2}) rectangle ++(0.44,-0.44);
+        \else
+          \fill[accent!22] ({(\j-1)*0.47},{-(\i-1)*0.47+3.2}) rectangle ++(0.44,-0.44);
+        \fi
+      \fi
+    }
+  }
+  \node[lab, anchor=south] at (1.63,3.27) {attends to position $\rightarrow$};
+  \node[lab, anchor=west, rotate=-90] at (-0.25,3.2) {position $\rightarrow$};
+  \node[lab, anchor=west, text width=1.7cm] at (3.35,0.15) {last token\\sees all of\\$x$ and $y$};
+  \draw[accent!70!black, -{Stealth[length=1.6mm]}] (3.4,0.15) -- (3.1,0.15);
+  \end{scope}
+\end{tikzpicture}
+\caption{A reward model. (a) The same Transformer, initialised from the SFT
+model, reads the prompt with each response. A linear head turns the hidden
+state at the final position into one number, and the Bradley--Terry loss
+compares the two numbers. (b) The causal attention mask of a decoder
+Transformer: row $t$ shows which positions token $t$ can attend to. Notice
+that only the last row is full, which is why the score is read from the
+final position.}
+\label{fig:ch03-arch}
+\end{widefigure}
+
+\begin{whybox}{Why read the score off the last token, and not, say, average over all of them?}
+Because of how a decoder Transformer is wired. Its causal attention mask
+(Figure~\ref{fig:ch03-arch}b, and \seevol{7}{Chapter 7}) lets the hidden
+state at position $t$ depend only on tokens $1, \dots, t$. A hidden state
+in the middle of the response has not seen the end of it: it can't know
+whether the answer goes on to make a mistake, or trails off, or ends with
+an insult. Only the final position has attended to the whole prompt and the
+whole response, so only it can summarise everything a judge needs. Most
+pipelines append an end-of-sequence token so that the ``last position'' is
+always the same token, which gives the head a consistent place to read
+from. Averaging over positions would mix in many states that are blind to
+part of the text.
+\end{whybox}
+
+Notice one small consequence of Equation~\eqref{eq:ch03-head}: the bias
+$b$ appears in both scores and cancels in their difference, so the loss
+can't see it and it never learns anything. That's the shift invariance of
+Section~\ref{sec:ch03-bt} turning up in the architecture. More generally,
+nothing in training stops the network from giving different prompts
+different baselines, which is why the pitfall about comparing rewards
+across prompts is a real one.
+
+\subsection{The loss and what its gradient does}
+
+Training is maximum likelihood under Bradley--Terry, exactly as for the
+fixed items, except that the rewards are now produced by the network:
+\begin{equation}\label{eq:ch03-rmloss}
+\mathcal{L}(\bm\phi) = -\,\E_{(x, y_w, y_l)\sim\mathcal{D}}
+\Bigl[\log\sigma\bigl(r_{\bm\phi}(x, y_w) - r_{\bm\phi}(x, y_l)\bigr)\Bigr].
+\end{equation}
+In practice the expectation is an average over a minibatch of comparisons.
+Write $\Delta_{\bm\phi} = r_{\bm\phi}(x,y_w) - r_{\bm\phi}(x,y_l)$ for the
+\emph{margin} of one comparison. By Equation~\eqref{eq:ch03-dlogsig} and
+the chain rule,
+\begin{equation}\label{eq:ch03-rmgrad}
+\nabla_{\bm\phi}\mathcal{L}
+= -\,\E\Bigl[\bigl(1-\sigma(\Delta_{\bm\phi})\bigr)
+\bigl(\nabla_{\bm\phi} r_{\bm\phi}(x,y_w) - \nabla_{\bm\phi} r_{\bm\phi}(x,y_l)\bigr)\Bigr].
+\end{equation}
+Read it from right to left. The bracket on the right says: move the
+parameters in the direction that raises the winner's score and lowers the
+loser's. The factor $1-\sigma(\Delta_{\bm\phi})$ says how hard to push. It
+is the model's predicted probability that the \emph{loser} would be
+preferred, a measure of how surprised the model is by this label. A
+comparison the model already gets right by a wide margin contributes almost
+nothing; one it gets wrong contributes a lot (Figure~\ref{fig:ch03-loss}).
+It's the same ``learn from your surprises'' structure as the
+actual-minus-expected wins of Equation~\eqref{eq:ch03-grad-items}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_loss.pdf}
+\caption{The loss for one comparison, $-\log\sigma(\Delta)$, and the size
+of its gradient, $1-\sigma(\Delta)$, as functions of the margin. Notice
+the asymmetry: when the model prefers the loser (shaded) the loss grows
+roughly like $-\Delta$ and the gradient weight approaches $1$, while
+comparisons it already gets right quickly stop mattering.}
+\label{fig:ch03-loss}
+\end{figure}
+
+\begin{example}{Two comparisons, one gradient step}{ch03-step}
+A reward model currently scores a winner $y_w$ at $0.4$ and the loser
+$y_l$ at $0.9$. The margin is $\Delta = 0.4 - 0.9 = -0.5$, so the model
+thinks the loser is the better response, with probability
+$1 - \sigma(-0.5) = 0.622$. The loss is $-\log\sigma(-0.5) = -\log 0.378 =
+0.974$ and the gradient weight is $1-\sigma(-0.5) = 0.622$.
+
+For a second comparison the scores are $2.5$ and $-0.5$, so $\Delta = 3$.
+The loss is $-\log\sigma(3) = -\log 0.953 = 0.049$ and the weight is
+$1-\sigma(3) = 0.047$.
+
+In a minibatch containing both, the first comparison pushes on the
+parameters about $0.622/0.047 \approx 13$ times harder than the second
+(assuming the score gradients
+$\nabla r_{\bm\phi}(x,y_w) - \nabla r_{\bm\phi}(x,y_l)$ are of similar
+size). Training effort flows automatically to the comparisons the model
+still gets wrong.
+\end{example}
+
+Here is the whole thing in NumPy, with a linear reward model on made-up
+feature vectors standing in for the Transformer. A hidden weight vector
+plays the labellers' taste, Bradley--Terry generates the labels, and
+gradient descent on Equation~\eqref{eq:ch03-rmloss} recovers the taste.
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+D, N = 8, 5000
+w_true = rng.normal(size=D)      # hidden "taste"
+phi_a = rng.normal(size=(N, D))  # features of A
+phi_b = rng.normal(size=(N, D))  # features of B
+p_a = 1 / (1 + np.exp(-(phi_a - phi_b) @ w_true))
+a_won = rng.random(N) < p_a      # labeller's choice
+diff = phi_a - phi_b
+diff[~a_won] *= -1               # winner minus loser
+
+w = np.zeros(D)                  # linear reward model
+for step in range(300):
+    margin = diff @ w            # r(y_w) - r(y_l)
+    loss = np.mean(np.logaddexp(0, -margin))
+    weight = 1 / (1 + np.exp(margin))   # 1 - sigma(margin)
+    grad = -(weight[:, None] * diff).mean(axis=0)
+    w -= 1.0 * grad
+norms = np.linalg.norm(w) * np.linalg.norm(w_true)
+cos = w @ w_true / norms
+acc = np.mean(diff @ w > 0)
+print(f"loss {loss:.3f} acc {acc:.3f} cos {cos:.3f}")
+\end{lstlisting}
+\end{minipage}
+
+It prints a loss of $0.390$, a training accuracy of $0.828$ and a cosine
+similarity of $0.999$. Two
+details are worth a second look. The loss is computed as
+\texttt{np.logaddexp(0, -margin)}, which is $\log(1+e^{-\Delta}) =
+-\log\sigma(\Delta)$ evaluated without overflow for large negative
+margins.\sidenote{Never compute \texttt{log(sigmoid(m))} naively: below
+about $m=-89$ in 32-bit floats, $e^{-m}$ overflows, the sigmoid rounds to
+zero and the log returns \texttt{-inf}.} And the learnt weights point in almost exactly the direction
+of the true ones (cosine $0.999$), even though the model only ever saw
+which of two items won. Comparisons really do carry the information.
+
+\subsection{How good can a reward model get?}
+
+The listing reports a training accuracy of $83\%$, with the true taste
+recovered almost perfectly. Why not $100\%$? Because the labels are
+noisy: Bradley--Terry says that even a response with a higher reward loses
+some of the time. This noise isn't a bug in the simulation; it's the
+defining feature of real preference data. Labellers disagree for many
+reasons: genuine differences in taste, guidelines that don't settle every
+case, fatigue, and claims in a response that nobody has time to check.
+Some pairs are clear-cut and some are close calls on which thoughtful
+people split down the middle, and no amount of modelling can predict a
+coin flip.
+
+\begin{whybox}{Why can't a reward model get every held-out comparison right?}
+Take one pair of responses and suppose labellers prefer the first with
+probability $p$. A predictor must commit to one answer. If it says
+``first'', it agrees with a random labeller with probability $p$; if
+``second'', with probability $1-p$. No predictor, however clever, can do
+better than $\max(p, 1-p)$ on this pair, and averaging over pairs gives a
+ceiling of $\E[\max(p, 1-p)]$.
+
+We can estimate the ceiling from how often labellers agree with each
+other. Two independent labellers agree when both pick the first ($p^2$) or
+both pick the second ($(1-p)^2$), so the agreement rate is
+$\E[p^2 + (1-p)^2]$. The InstructGPT paper reported that its labellers
+agreed with each other about $73\%$ of the time. If every pair had the same
+$p$, then $p^2 + (1-p)^2 = 0.73$, a quadratic $2p^2 - 2p + 0.27 = 0$ with
+solution $p = \bigl(2 + \sqrt{4 - 2.16}\bigr)/4 = 0.84$, so the ceiling
+would be about $84\%$. That is in fact the most it can be: if $p$ varies
+from pair to pair, the same agreement rate implies a lower ceiling
+(Exercise~\ref{exr:ch03-ceiling}), about $80\%$ in the simulation of
+Figure~\ref{fig:ch03-learning}. Either way, a reward model that agrees with held-out labels ``only''
+$70$-something percent of the time may be doing nearly as well as anything
+can. A model that claims $95\%$ on such data should make you check for a
+bug, such as the same prompts appearing in training and test sets.
+\end{whybox}
+
+Figure~\ref{fig:ch03-learning} shows a learning curve in a synthetic world
+built to have labeller agreement of $73\%$. With few comparisons the model
+memorises its training labels, noise included, and does poorly on new
+pairs. With more data the two accuracies meet at the ceiling. Notice that
+the reward model ends up agreeing with held-out labels \emph{more often
+than two labellers agree with each other}. That isn't a paradox. A single
+labeller is noisy; a model fitted to thousands of labellers' judgements
+averages the noise away and predicts the majority view. It is
+$\max(p,1-p)$ against $p^2+(1-p)^2$, and the first is never smaller
+(Exercise~\ref{exr:ch03-ceiling}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_learning.pdf}
+\caption{Reward-model accuracy against the number of training comparisons
+(synthetic: a linear reward model on $40$-dimensional features, labels
+from Bradley--Terry with noise set so that two labellers agree $73\%$ of
+the time; bands show $\pm1$ standard deviation over $20$ runs). Notice the
+gap between training and held-out accuracy at small $N$, and that the
+held-out accuracy levels off at the noise ceiling, above the
+labeller-to-labeller agreement line.}
+\label{fig:ch03-learning}
+\end{figure}
+
+\begin{inpractice}
+A few conventions recur across published pipelines. The reward model is
+initialised from the SFT model, sometimes a smaller one: InstructGPT used a
+$6$-billion-parameter reward model for its $175$-billion-parameter policy,
+reporting that the larger reward model's training could be unstable. When
+labellers rank $K$ responses, all $\binom{K}{2}$ pairs from one prompt are
+processed together, because they share responses and are far from
+independent; InstructGPT found that shuffling them into separate examples
+made the reward model overfit. Reward models typically see the data for
+just one epoch; the Llama~2 report notes that training longer led to
+overfitting. Llama~2 also trained separate reward models for helpfulness
+and for safety, and added a margin to the loss,
+$-\log\sigma(\Delta_{\bm\phi} - m)$, with a larger $m$ for pairs labelled
+``significantly better'', so that clear-cut preferences produce larger
+reward gaps. Before RL, rewards are usually normalised: InstructGPT shifted
+its reward model so that the labellers' own demonstrations had a mean
+score of zero. Finally, accuracy on held-out comparisons is only a first
+check. What matters is whether the reward model still ranks responses
+correctly \emph{after} a policy has been optimised against it, which is the
+subject of the next section.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Goodhart's law and reward hacking}\label{sec:ch03-goodhart}
+
+When OpenAI described the 2017 work that opened this chapter on its blog,
+it told a second, cautionary story alongside the backflips. A simulated
+robot arm was supposed to learn to grasp an object, again from people
+comparing clips. It learnt something else. It placed its hand between the camera and the object, so that from
+the camera's point of view it \emph{looked} as if it were grasping. The
+people judging the clips were fooled, the reward network learnt from them,
+and the policy found that faking a grasp was easier than making one.
+
+Nothing was wrong with the optimiser, which did its job perfectly. The
+problem is that the reward network measures \emph{what people judging
+camera footage prefer}, which is not the same thing as \emph{what we
+want}, and a strong optimiser finds the difference. This is the central
+hazard of learning from preferences, and it has a name.
+
+\begin{history}{Goodhart's law (1975)}
+Charles Goodhart, an economist advising the Bank of England, observed in a
+1975 paper on British monetary policy that a statistical regularity which
+holds while nobody is relying on it tends to break down once policymakers
+start using it as a target. The anthropologist Marilyn Strathern later
+gave the idea its most quoted form, writing in 1997 about the auditing of
+British universities: ``When a measure becomes a target, it ceases to be a
+good measure.'' The idea is everywhere once you look: schools that teach to
+the test, call centres that hit their target call length by hanging up on
+difficult customers, websites optimised for clicks rather than for
+readers. In 2018 David Manheim and Scott Garrabrant sorted the ways a
+proxy can fail under pressure into four kinds (regressional, extremal,
+causal and adversarial), a vocabulary that has become standard in AI
+safety.
+\end{history}
+
+In our setting the measure is the reward model's score $r_{\bm\phi}$, the
+thing we want is the \emph{true} reward (what an ideal, careful,
+well-informed judge would prefer), and the target-setting is the RL stage
+of Chapter~\ref{ch:04}, which pushes the policy toward responses that score
+highly. To see how this goes wrong without the full machinery of RL, we'll
+use the simplest optimiser there is: \emph{best-of-$n$}. Sample $n$
+responses from the policy, score each with the reward model, and keep the
+highest-scoring one. Larger $n$ means more optimisation pressure.
+
+How much pressure, exactly? A convenient yardstick is how far the
+selected responses have moved from the policy's original distribution,
+measured by the KL divergence of \seevol{3}{Chapter 7}. For best-of-$n$
+this has a remarkably clean form when ties are impossible:
+\begin{equation}\label{eq:ch03-bonkl}
+\KL\bigl(\pi_{\text{best-of-}n} \,\Vert\, \pi\bigr) = \log n - \frac{n-1}{n},
+\end{equation}
+whatever the policy and whatever the reward model. You derived it in
+Exercise~\ref{ex:ch01-bonkl} of Chapter~\ref{ch:01}: the policy and the
+reward drop out because only the \emph{rank} of the winner among the $n$
+samples matters. Best-of-$16$ moves the policy about $1.8$ nats;
+best-of-$1024$ about $5.9$. The growth is only logarithmic, so reaching
+$10$ nats would take about $60{,}000$ samples per prompt: best-of-$n$ is
+a gentle optimiser, which makes it a clean laboratory. The same KL yardstick will
+measure RL's optimisation pressure in Chapter~\ref{ch:04}, which lets the
+two methods be compared on one axis.
+
+\subsection{The winner's curse}
+
+Start with the gentlest failure, Manheim and Garrabrant's
+\emph{regressional} Goodhart. Suppose the reward model is an honest but
+noisy measurement of the truth: unbiased, with no systematic flaw, just
+error. Write the true reward of a sampled response as $T$ and the reward
+model's score as $P$ (for proxy), and model them as
+\[
+T \sim \mathcal{N}(0, 1), \qquad P = T + \varepsilon, \qquad
+\varepsilon \sim \mathcal{N}(0, \tau^2),
+\]
+with $\varepsilon$ independent of $T$.\sidenote{We call the noise's
+standard deviation $\tau$, not $\sigma$, because $\sigma$ is already the
+sigmoid.} Then select the response with the
+highest $P$. What true reward should we expect it to have?
+
+The answer comes from conditioning a Gaussian (\seevol{3}{Chapter 4}).
+$T$ and $P$ are jointly Gaussian with $\Var(T) = 1$,
+$\Var(P) = 1 + \tau^2$ and $\Cov(T, P) = \Cov(T, T + \varepsilon) =
+\Var(T) = 1$. The conditional mean of one jointly Gaussian variable given
+the other is a straight line through the means, with slope
+covariance over variance:
+\begin{equation}\label{eq:ch03-regress}
+\E[T \given P = p] = \frac{\Cov(T,P)}{\Var(P)}\,p = \frac{p}{1+\tau^2}.
+\end{equation}
+Whatever score the winner has, its expected true reward is that score
+shrunk by a factor of $1+\tau^2$.
+
+Wait: Equation~\eqref{eq:ch03-regress} is about one response, and the
+winner is special, because it beat the others. Doesn't winning tell us
+something extra? It doesn't, and here is why. Each response's pair
+$(T_k, P_k)$ is independent of every other response's, so once we know
+$P_k$, learning that the other scores came out lower tells us nothing more
+about $T_k$. Hence the winner's expected true reward, given all $n$
+scores, is just $P_{\text{win}}/(1+\tau^2)$, and averaging over many
+contests (linearity of expectation) gives
+$\E[T_{\text{win}}] = \E[P_{\text{win}}]/(1+\tau^2)$. This is Galton's regression to the
+mean (\seevol{4}{Chapter 2}) in a new costume. The response with the
+highest score is, partly, the response with the luckiest noise.
+Figure~\ref{fig:ch03-winners}(a) shows it: the twenty top-scoring
+responses out of two thousand sit well below the diagonal.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_winners.pdf}
+\caption{Regressional Goodhart, the winner's curse of selection by a noisy
+proxy (true reward $T \sim \mathcal{N}(0,1)$, proxy $P = T + $ unit
+Gaussian noise; this proxy orders a random pair correctly $75\%$ of the
+time). (a) Two thousand responses; the twenty with the highest proxy
+score are highlighted. Notice that they lie below the diagonal: on average
+their true reward is half their proxy score. (b) Best-of-$n$ selection:
+the proxy score of the winner, its true reward, and the true reward if we
+could select on the truth itself (dots: Monte Carlo). The top axis gives
+$n$; the bottom axis the KL pressure of
+Equation~\eqref{eq:ch03-bonkl}. Notice that the gap between promise and
+reality widens, but the true reward still rises.}
+\label{fig:ch03-winners}
+\end{widefigure}
+
+\begin{example}{What best-of-16 really buys}{ch03-winners}
+Take $\tau = 1$. Then the correlation between $T$ and $P$ is
+$\Cov(T,P)/\sqrt{\Var T \Var P} = 1/\sqrt{2} = 0.71$. For a pair of
+responses, the reward model orders them correctly when $T_1 - T_2$ and
+$P_1 - P_2$ have the same sign; these differences are jointly Gaussian with
+the same correlation $\rho = 0.71$, and two such variables share a sign
+with probability $1 - \arccos(\rho)/\pi = 1 - (\pi/4)/\pi = 0.75$.%
+\sidenote{Picture the two differences as projections of one Gaussian
+blob onto two directions at angle $\arccos\rho$. By rotational symmetry
+the signs disagree in a fraction $\arccos(\rho)/\pi$ of directions.}
+So this is a reward model with $75\%$ pairwise accuracy, in the same range
+as real ones.
+
+The expected maximum of $16$ independent standard normals is $m_{16} =
+1.766$ (found by numerically integrating $x$ against the density of the
+maximum, $16\,\phi(x)\,\Phi(x)^{15}$, where $\phi$ and $\Phi$ are the
+standard normal density and CDF). $P$ has standard deviation
+$\sqrt{2}$, so the winner's expected proxy score is $\sqrt{2}\times1.766 =
+2.50$. By Equation~\eqref{eq:ch03-regress}, its expected true reward is
+$2.50/2 = 1.25$. The reward model promised $2.50$ and delivered $1.25$:
+half of the apparent improvement is noise. Still, $1.25$ is a genuine
+gain; selecting on the truth itself would have given $1.77$.
+\end{example}
+
+Regressional Goodhart is a disappointment, not a disaster. In
+Figure~\ref{fig:ch03-winners}(b) the true reward keeps rising with $n$; we
+just get less than we were promised, and the shortfall grows with the
+optimisation pressure. The real danger comes when the proxy's errors are
+not random noise but \emph{systematic}.
+
+\begin{whybox}{If the reward model is wrong a quarter of the time, how can optimising it help at all?}
+Because ``wrong a quarter of the time'' is a statement about random pairs,
+most of which are close calls. Pairs of responses with very different true
+rewards are ordered correctly almost always, and those are the
+comparisons that matter for steering a model away from bad behaviour. The
+example above makes this concrete: a proxy with $75\%$ pairwise accuracy
+still captures most of the available improvement at best-of-$16$. What a
+$75\%$ accuracy does warn us about is fine distinctions among responses
+that are all good: there, the reward model's preferences are close to
+coin flips, and pushing hard on them buys mostly noise, or worse, whatever
+systematic quirks the model has.
+\end{whybox}
+
+\subsection{When the proxy is wrong in a consistent way}
+
+Here is a quirk that every real reward model seems to share. In typical
+preference data, longer responses are preferred more often than not: a
+longer answer tends to be more thorough, to show its working, to cover the
+cases the user forgot. A reward model fitted to such data learns that
+length predicts preference. But length is only \emph{correlated} with what
+people want, not the cause of it; up to a point a longer answer is better,
+and beyond that point it is padding. The comparison data, drawn from a
+policy that rarely pads, contain few examples of the second regime, so the
+reward model never learns where the turn is.
+
+Figure~\ref{fig:ch03-overopt} simulates exactly this story. A response has
+a hidden quality and a length, correlated under the policy. The true
+reward is quality minus a penalty for excessive length. A linear reward
+model sees the length perfectly but sees quality only through a noisy
+signal, as a real reward model sees length easily but quality only with
+effort. Fitted on twenty thousand comparisons, it leans heavily on length:
+within the data it is a good predictor. Being linear, it also can't bend
+where the truth bends, a deliberately blunt stand-in for a real reward
+model that has seen too few padded answers to learn where padding starts.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_overopt.pdf}
+\caption{Overoptimisation (a simulation in the spirit of Gao et al.\
+2022). Responses have a hidden quality and a length, correlated under the
+policy; the gold reward is quality minus a penalty for excessive length.
+(a) Over most of the range of the comparison data, gold reward rises
+with length on average (green), and a linear reward model learns ``longer
+is better'' (purple; its average score, shifted to agree with gold at
+average length, which is allowed because only differences matter). Notice
+that the truth turns down at long lengths, where there are few data.
+(b) Best-of-$n$ against two reward models that see quality through a
+noisy (weak) or a clean (strong) signal. Notice that the weak reward
+model's own score keeps climbing while the gold reward of what it selects
+peaks at about $2.5$ nats and then falls. The strong model climbs higher
+and for longer, then levels off far below what selecting on gold
+achieves.}
+\label{fig:ch03-overopt}
+\end{widefigure}
+
+Now optimise against it. At small $n$, best-of-$n$ picks responses that
+are both better and somewhat longer, and the gold reward rises with the
+proxy. As $n$ grows, the cheapest way to score highly is length itself.
+Best-of-$32$ selects responses about $1.8$ standard deviations longer than
+average, best-of-$4096$ about $3$, far outside anything in the comparison
+data, and the gold reward turns over and falls, while the reward model's
+own score keeps climbing (panel b). Past the peak, every extra unit of
+optimisation makes the responses \emph{worse}. This is what
+Manheim and Garrabrant call \emph{extremal} Goodhart: the proxy and the
+target agree in the region where the proxy was fitted and part ways in the
+extremes that optimisation drives us to. A better reward model, one that
+sees quality more sharply and so relies less on length, climbs higher and
+for longer before levelling off, but it too falls ever further behind what
+selecting on the truth would achieve.
+
+This shape is not an artefact of the toy. Stiennon and colleagues saw it
+in 2020 when optimising summarisation policies: as the policy moved further
+from its starting point, the reward model's predicted preference kept
+rising while actual human preference peaked and then declined. In 2022 Leo
+Gao, John Schulman and Jacob Hilton studied it systematically, using a
+large ``gold'' reward model as a stand-in for human labellers, so that the
+true reward could be measured at any time, and training smaller proxy
+reward models on its labels. For both best-of-$n$ and RL, the gold score
+rose and then fell as the KL from the initial policy grew, along smooth
+curves that shifted in our favour as the proxy reward model got larger. Overoptimisation, in other words, is not a
+glitch but a predictable regularity.
+
+\begin{intuition}
+Think of the reward model as a map of a country drawn by surveyors who
+only ever visited the towns. Within the towns it is accurate. Optimisation
+is a traveller told to reach the highest point on the map. A cautious
+traveller stays near the towns and gets somewhere genuinely high. An
+aggressive one heads for the blank edges of the map, where the surveyors
+guessed, and the guesses were optimistic. The further from the surveyed
+region, the less the map says about the territory.
+\end{intuition}
+
+\subsection{Reward hacking in language models}
+
+The length story is real. In 2023 Prasann Singhal and colleagues examined
+several RLHF setups and found that a large share of the measured
+improvement came from responses simply getting longer; in some of their
+settings, a reward for length alone reproduced most of the gains. Length is the best-documented
+hack, but it isn't the only one. Reward models have also been observed to favour confident,
+heavily formatted answers, with headings, bullet lists and bold text,
+somewhat independently of what the answer says. They can prefer agreement with the user: a 2023
+study by Mrinank Sharma and colleagues found that both human preference
+judgements and the preference models trained on them sometimes favour a
+convincingly written \emph{sycophantic} response, one that tells users
+what they want to hear, over a correct one. And a safety-focused reward
+model that has learnt ``refusals are safe'' can push a policy towards
+refusing harmless requests, the over-refusal side of the trade-off of
+Chapter~\ref{ch:01}.
+
+None of this requires the policy to ``intend'' anything. Reward hacking is
+just optimisation finding the places where the proxy and the target
+differ, as surely as water finds the cracks in a roof. Manheim and
+Garrabrant's last two categories name the remaining routes:
+\emph{causal} Goodhart, where the proxy tracks something that merely
+correlates with quality (length, confident tone) and the optimiser
+manipulates the correlate, so our length story was partly causal Goodhart
+as well as extremal; and \emph{adversarial} Goodhart, where an
+agent actively exploits the measurement, as the grasping robot exploited
+the camera angle. As models become more capable, the adversarial kind
+becomes the one to worry about most, because a capable model may find
+flaws in our judgement that we can't see ourselves. Much of the rest of
+this volume is about holding these failures off.
+
+\begin{inpractice}
+Practitioners fight reward hacking on several fronts at once, and most of
+the remedies are the subject of later chapters.
+\begin{itemize}
+\item \emph{Don't optimise too hard.} The KL penalty in the RL objective
+of Chapter~\ref{ch:01} keeps the policy near the region where the
+reward model was trained. Chapter~\ref{ch:04} derives what it does and how
+to set its strength.
+\item \emph{Keep the reward model fresh.} Collect new comparisons on
+samples from the \emph{current} policy and retrain, so that the region the
+policy has wandered into gets surveyed. Anthropic's 2022
+helpful-and-harmless work and Llama~2 both ran several such rounds.
+\item \emph{Use several judges.} An ensemble of reward models disagrees
+more where it is unreliable; optimising a conservative combination, such
+as the ensemble's mean minus a multiple of its spread, discourages the
+policy from exploiting any one model's flaws.
+\item \emph{Control the known shortcuts.} Penalise length directly, or
+compare responses of similar length when evaluating. Audit the reward
+model with deliberately constructed pairs, such as a short correct answer
+against a long wrong one.
+\item \emph{Watch the gold standard.} Track a held-out human evaluation
+alongside the reward model's score during optimisation, and stop when they
+part ways.
+\end{itemize}
+\end{inpractice}
+
+Notice what these defences have in common. None of them makes the reward
+model perfect, which is impossible; each instead limits how much damage
+its imperfections can do, by keeping the policy where the reward model is
+trustworthy, by expanding the region where it is trustworthy, or by
+checking its verdicts against something better. That is the idea to carry
+into the next two chapters.
+
+\begin{keyidea}
+A reward model is a proxy that is accurate where it was trained. Optimising
+against it buys real improvement at first, then mostly noise, and
+eventually exploits its systematic errors. The gap grows with optimisation
+pressure, which is why every method that uses a reward model also limits
+how far the policy may move.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch03-summary}
+
+People are unreliable at assigning numbers to the quality of a response
+but fairly reliable at saying which of two responses is better, so the
+second stage of post-training collects comparisons $(x, y_w, y_l)$ rather
+than scores. The Bradley--Terry model connects comparisons to numbers: it
+gives every response a reward and says that the log-odds of one response
+being preferred to another is the difference of their rewards. It follows
+from a strength-ratio rule for winning, or from a random-utility model with
+Gumbel noise, and it is all but indistinguishable from the Gaussian
+alternative. Only reward differences within a prompt are identified;
+their scale is set by how noisy the labellers are.
+
+Fitting Bradley--Terry is logistic regression on differences. Its
+gradient raises whatever has won more than expected, and at the optimum
+actual and expected wins agree. A reward model replaces the table of
+strengths with a language model that reads a prompt and response and
+outputs one number from its final position, trained with the same loss.
+Its accuracy is capped by the disagreement among the labellers themselves.
+Finally, a reward model is a proxy. Selecting or optimising against it
+suffers first from the winner's curse, then, under stronger pressure, from
+its systematic errors, such as a taste for length, past which further
+optimisation makes the responses worse. That is Goodhart's law,
+and it's why the next chapters optimise carefully.
+
+\begin{recap}
+\begin{itemize}
+\item You can explain why preference data is collected as comparisons
+rather than absolute scores, and describe what a comparison dataset
+contains.
+\item You can state the Bradley--Terry model, derive it from strength
+ratios and from Gumbel random-utility noise, and convert between reward
+gaps, win probabilities and Elo ratings.
+\item You can explain why rewards are identified only up to a per-prompt
+constant, and why their scale reflects labeller noise.
+\item You can derive the gradient of the Bradley--Terry negative
+log-likelihood, interpret it as actual minus expected wins, and fit
+strengths by hand.
+\item You can describe a reward model's architecture, explain why the score
+is read from the final token, and write its loss and gradient.
+\item You can compute the noise ceiling on reward-model accuracy from
+labeller agreement.
+\item You can explain Goodhart's law, distinguish the winner's curse from
+systematic reward hacking, and compute both effects in simple Gaussian
+and best-of-$n$ models.
+\item You can list common reward hacks in language models and the
+practical defences against them.
+\end{itemize}
+\end{recap}
+
+We now have a judge, and a healthy suspicion of it. The next step is to
+use the judge to improve the policy itself, not by picking the best of $n$
+samples at generation time, but by changing the model's weights so that it
+writes highly rewarded responses in the first place. Chapter~\ref{ch:04}
+derives why the RL objective carries a KL penalty, finds what the
+optimal policy under that objective looks like, and adapts PPO from
+\seevol{9}{Chapter 6} to a policy whose actions are tokens.
+Chapter~\ref{ch:05} will then show that the Bradley--Terry model of this
+chapter, combined with that optimal policy, lets us skip the reward model
+altogether.
+
+\exercisesection
+\begin{exlist}
+\item\label{exr:ch03-words} \easy A product manager proposes a simpler
+plan: show users one response at a time, ask them to rate it from $1$ to
+$10$, and train the reward model by regression on the ratings. In a few
+paragraphs, explain (a) two reasons why pairwise comparisons usually give
+better training data; (b) what the Bradley--Terry model assumes about how a
+labeller makes a choice; and (c) what reward hacking is, with one example
+from language models, and why it gets worse the harder the policy is
+optimised.
+
+\item\label{exr:ch03-numbers} \easy A reward model gives three responses
+to one prompt the rewards $r_1 = 2.0$, $r_2 = 0.5$ and $r_3 = -1.0$.
+(a) Under Bradley--Terry, compute $P(y_1 \succ y_2)$, $P(y_2 \succ y_3)$
+and $P(y_1 \succ y_3)$.
+(b) A colleague adds $10$ to every reward. Which of your answers change?
+(c) What reward gap corresponds to a $90\%$ preference? To $99\%$?
+(d) Two chess players are rated $1800$ and $1600$. Using the Elo formula,
+what is the probability that the stronger one wins, and what
+Bradley--Terry reward gap is that?
+
+\item\label{exr:ch03-grad} \medium Consider the negative log-likelihood of
+Equation~\eqref{eq:ch03-nll}.
+(a) Show that the components of its gradient,
+Equation~\eqref{eq:ch03-grad-items}, sum to zero, and explain this in terms
+of shift invariance.
+(b) Show that $\frac{d^2}{da^2}\bigl[-\log\sigma(a)\bigr] =
+\sigma(a)\bigl(1-\sigma(a)\bigr)$, and use it to argue that
+$\mathcal{L}(\vect{r})$ is convex.
+(c) Suppose item $1$ won all $5$ of its comparisons against item $2$ and
+there is no other data. Write $\mathcal{L}$ as a function of
+$\Delta = r_1 - r_2$ and show that it has no minimiser. What does adding
+$\tfrac{\lambda}{2}(r_1^2 + r_2^2)$ to the loss do?
+
+\item\label{exr:ch03-pl} \medium The Plackett--Luce model extends
+Bradley--Terry to rankings: a ranking is built by picking the top item
+with probability proportional to $e^{r}$ among all items, then the next
+among those remaining, and so on.
+(a) For three responses with rewards $r_A = 1$, $r_B = 0$, $r_C = -1$,
+compute the probability of the ranking $A \succ B \succ C$.
+(b) Show that for two items Plackett--Luce is exactly Bradley--Terry.
+(c) InstructGPT's labellers ranked up to $9$ responses per prompt. How many
+pairwise comparisons does one such ranking yield, and how many times does
+each response appear in them? Use your answer to explain why treating the
+pairs as independent training examples led to overfitting.
+
+\item\label{exr:ch03-ceiling} \medium On a new preference dataset, two
+labellers shown the same pair agree $65\%$ of the time.
+(a) Assuming every pair has the same probability $p > 0.5$ of the first
+response being preferred, find $p$ and the best accuracy any reward model
+could achieve on held-out labels.
+(b) Show that $\max(p, 1-p) \ge p^2 + (1-p)^2$ for every $p\in[0,1]$, so a
+reward model can always (in principle) agree with labels at least as often
+as two labellers agree with each other. When is there equality?
+(c) Now let $p$ vary from pair to pair. Writing $g = \abs{2p-1}$, show
+that the agreement rate is $\bigl(1+\E[g^2]\bigr)/2$ and the ceiling is
+$\bigl(1+\E[g]\bigr)/2$, and use $\E[g] \le \sqrt{\E[g^2]}$ to show that
+your answer to (a) is the highest ceiling compatible with $65\%$
+agreement.
+(d) A team reports $91\%$ held-out accuracy on this dataset. Give two
+explanations you would investigate.
+
+\item\label{exr:ch03-regress} \medium In the Gaussian model of
+Section~\ref{sec:ch03-goodhart}, let the reward model's noise have
+standard deviation $\tau = 0.5$.
+(a) Derive $\E[T\given P=p]$.
+(b) What is the reward model's pairwise accuracy?
+(c) The expected maximum of $4$ standard normals is $m_4 = 1.029$.
+For best-of-$4$, find the winner's expected proxy score and expected true
+reward, and compare with Example~\ref{ex:ch03-winners}.
+
+\item\label{exr:ch03-optimum} \medium What does a reward model learn if
+it is given unlimited data? Fix one prompt and two responses $y_A$ and
+$y_B$, and suppose that a randomly chosen labeller prefers $y_A$ with
+probability $p\in(0,1)$. Many labels arrive, and the reward model is free
+to set the margin $\Delta = r(x,y_A) - r(x,y_B)$ to any real value.
+(a) Show that the expected loss per label is
+$\ell(\Delta) = -p\log\sigma(\Delta) - (1-p)\log\sigma(-\Delta)$, and that
+it is minimised at $\Delta^\star = \log\bigl(p/(1-p)\bigr)$. What
+probability does the fitted model then predict?
+(b) Show that the minimum value $\ell(\Delta^\star)$ is the binary entropy
+$H(p) = -p\log p - (1-p)\log(1-p)$, and that
+$\ell(\Delta) - H(p)$ is the KL divergence (\seevol{3}{Chapter 7}) from a
+Bernoulli($p$) distribution to a Bernoulli($\sigma(\Delta)$) one.
+(c) In the listing of Section~\ref{sec:ch03-rm}, every pair has its own
+preference probability $p$, stored in the array \texttt{p\_a}. The average of $H(p)$ over the $5{,}000$ pairs is $0.399$ nats. Compare
+this with the printed loss of $0.390$. Why can no reward model push the
+loss far below this number, and why is the listing allowed to dip slightly
+under it?
+
+\item\label{exr:ch03-gumbel} \hard Let $K$ responses have perceived
+qualities $U_k = r_k + \varepsilon_k$ with independent standard Gumbel
+noise. Show that
+\[
+P\bigl(U_k > U_j \text{ for all } j \ne k\bigr)
+= \frac{e^{r_k}}{\sum_{j=1}^K e^{r_j}}.
+\]
+(Hint: condition on $\varepsilon_k = t$ and use the same substitution as
+in Section~\ref{sec:ch03-bt}.) Explain how this connects Bradley--Terry,
+Plackett--Luce and the softmax.
+
+\item\label{exr:ch03-code} \medium (Coding.) Modify the listing in
+Section~\ref{sec:ch03-rm} so that each label is replaced, with probability
+$0.2$, by a fair coin flip (a careless labeller).
+(a) Fit the reward model as before and report the cosine similarity
+between \texttt{w} and \texttt{w\_true} and the ratio of their norms.
+Explain what you see.
+(b) Following Christiano et al., change the model of a label to
+$P(y_w \succ y_l) = \tfrac{\epsilon}{2} + (1-\epsilon)\,\sigma(\Delta)$
+with $\epsilon = 0.2$. Derive the gradient of the negative log-likelihood
+with respect to $\Delta$, implement it, and compare the norms again.
+\end{exlist}

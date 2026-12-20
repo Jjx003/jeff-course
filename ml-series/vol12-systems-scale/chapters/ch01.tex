@@ -1,0 +1,1588 @@
+% ============================================================
+% Volume 12, Chapter 1 — Why GPUs?
+% Figures: figures/src/ch01_latency.py (latency, occupancy; a simulation),
+% ch01_divergence.py (divergence), ch01_cpulatency.py (cpulatency; real
+% measurements on the build machine), ch01_coalesce.py (coalesce),
+% ch01_peaks.py (peaks; published specifications), ch01_timeline.py
+% (timeline); TikZ inline (die, threads, sm, pyramid, tiling, mma).
+% Running example GPU: NVIDIA A100 (40 GB, SXM): 108 SMs, 64 FP32 lanes and
+% 4 tensor cores per SM, 1.41 GHz boost, 19.5 TFLOP/s FP32, 312 TFLOP/s
+% FP16/BF16 tensor, 1555 GB/s HBM2, 40 MB L2, 192 KB L1/shared per SM,
+% 256 KB registers per SM, at most 64 warps (2048 threads) per SM.
+% ============================================================
+\chapter{Why GPUs?}\label{ch:01}
+
+\begin{bridge}
+You can build and train a deep network (Volume~5), you know the Transformer
+inside out (Volume~7), and you've seen that training a large language model
+costs about $6ND$ floating-point operations (Volume~8). You've even counted
+FLOPs and met \emph{arithmetic intensity} in \seevol{1}{Chapter 8}. What
+you haven't yet seen is the machine that does all that arithmetic. This
+chapter opens it up: why a chip designed for video games became the engine of
+modern AI, how it keeps tens of thousands of threads busy at once, where its
+memory lives, and what the ``tensor cores'' on every spec sheet actually do.
+\end{bridge}
+
+Picture a video game running on a screen of $1920\times1080$ pixels, sixty
+frames a second. Every frame, every one of the $2{,}073{,}600$ pixels needs a
+colour, and that colour comes from a small program that looks up a texture,
+works out how much light falls on that spot, and blends in some fog. That's
+about $124$ million little programs per second. They're all \emph{the same
+program}, just applied to different pixels, and no pixel needs to wait for
+any other.
+
+Now look at one layer of a neural network processing a batch: $\mat{Y} =
+\mat{X}\mat{W}$, with $64$ token vectors in and $4096$ numbers out per token.
+That's $262{,}144$ dot products, all the same computation on different
+data, none depending on any other. The \emph{shape} of the work is the same
+as shading pixels. That coincidence is the reason the most sought-after
+computing hardware of the 2020s descends from graphics cards sold to people
+who wanted smoother first-person shooters.
+
+But ``lots of parallel work'' is only half the story. A graphics processor,
+or \emph{GPU}, is organised around a handful of ideas that look strange if
+you've only ever thought about ordinary processors: thousands of threads that
+march in lockstep in groups of 32, a processor that deals with slow memory by
+simply switching to other work, a memory system arranged like a pyramid, and
+special units that multiply whole blocks of matrices in one go. By the end of
+this chapter you'll be able to estimate a GPU's peak speed from its parts
+list, explain why an innocent \texttt{if} statement can halve a program's
+speed, and say why most programs get nowhere near that peak, which is the
+cliffhanger Chapter~\ref{ch:02} resolves.
+
+% ------------------------------------------------------------
+\section{Two ways to be fast}\label{sec:ch01-two-ways}
+
+Suppose you need to move people $100$~km. A sports car takes two passengers
+and does the trip in $30$ minutes. A bus takes fifty and needs an hour. Which
+is faster? It depends what you mean. For one passenger, the car wins: $30$
+minutes against $60$. For moving a crowd, the bus wins easily: fifty people an
+hour against the car's two people every half hour, four an hour.
+
+These are two different measures of speed, and every discussion of computer
+hardware turns on the difference between them.
+
+\begin{definition}{Latency and throughput}{ch01-latency}
+The \emph{latency} of a task is the time from its start to its finish. The
+\emph{throughput} of a system is the number of tasks (or operations, or
+bytes) it completes per unit time. Latency is measured in seconds (or clock
+cycles); throughput in tasks per second, FLOP/s, or bytes per second.
+\end{definition}
+
+The car has low latency; the bus has high throughput. A processor can be
+designed to be good at one or the other, and the two goals pull the design in
+opposite directions. (One more unit before we go on: a processor's work is
+paced by a clock that ticks billions of times a second, and one tick is a
+\emph{clock cycle}. A ``4~GHz'' chip gets four billion cycles a second.)
+
+\subsection{The CPU: a latency machine}
+
+The processor at the heart of your laptop, the \emph{central processing unit}
+or CPU, is built to run one stream of instructions (a \emph{thread}) as fast
+as possible. Your web browser, your operating system and most of the programs
+you've ever written are long chains of decisions: if the user clicked here,
+load that; if this number is negative, do something else. Each step depends on
+the one before, so the only way to finish sooner is to make each step quicker.
+
+CPU designers have spent fifty years inventing tricks for exactly this. A
+modern CPU core predicts which way each branch will go before it knows,
+starts executing instructions from the predicted path speculatively, reorders
+independent instructions so that a slow one doesn't hold up the rest (called
+\emph{out-of-order execution}), and keeps copies of recently used data in
+large, fast \emph{caches} so that most memory reads never have to travel to
+main memory. Most of the area of a CPU core goes on this machinery, not on
+the units that do arithmetic (Figure~\ref{fig:ch01-die}, left).\sidenote{A CPU core does have some parallel
+arithmetic: \emph{SIMD} instructions such as Intel's AVX-512 add or multiply
+16 single-precision numbers at once. We'll meet them again in
+Example~\ref{ex:ch01-peak}.}
+
+For decades this worked beautifully, helped along by ever-faster clocks. Then,
+in the mid-2000s, clock speeds stopped rising. A chip's power use grows with
+its clock frequency times the square of its supply voltage, and for years
+shrinking transistors had allowed the voltage to fall as the frequency rose,
+keeping power in check. When voltages could fall no further, faster clocks
+simply meant more heat than a chip could shed, and desktop clock speeds
+plateaued at a few gigahertz, where they remain. Herb Sutter's 2005 essay
+\emph{The Free Lunch Is Over} told programmers what that meant: from now on,
+more speed would come from doing more things at once, not from doing one
+thing faster.
+
+\begin{figure}[!htb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\footnotesize\sffamily]
+  \tikzset{ctl/.style={fill=lmgold!45, draw=lmgold!70!black, line width=0.3pt},
+           alu/.style={fill=lmcoral!55, draw=lmcoral!70!black, line width=0.3pt},
+           cch/.style={fill=lmblue!30, draw=lmblue!70!black, line width=0.3pt},
+           dram/.style={fill=lmgray!30, draw=lmgray!80!black, line width=0.3pt}}
+  % ---------------- CPU ----------------
+  \draw[accent, line width=0.8pt, rounded corners=2pt] (0,0) rectangle (4.9,4.2);
+  \node[anchor=south] at (2.45,4.25) {\small\bfseries CPU: a few big cores};
+  \foreach \cx/\cy in {0.15/2.2, 2.5/2.2, 0.15/0.95, 2.5/0.95} {
+    \draw[ctl] (\cx,\cy) rectangle ++(1.3,0.9);
+    \node at (\cx+0.65,\cy+0.45) {\scriptsize control};
+    \foreach \k in {0,1} { \foreach \j in {0,1} {
+      \draw[alu] (\cx+1.38+0.48*\k,\cy+0.47*\j+0.02) rectangle ++(0.4,0.4); } }
+  }
+  \draw[cch] (0.15,0.12) rectangle (4.75,0.78);
+  \node at (2.45,0.45) {\scriptsize large shared cache};
+  \foreach \cx/\cy in {0.15/3.15, 2.5/3.15} {
+    \draw[cch] (\cx,\cy) rectangle ++(2.25,0.3);
+    \node[inner sep=0pt, font=\fontsize{7}{8}\selectfont\sffamily] at (\cx+1.125,\cy+0.15) {private caches}; }
+  \foreach \cx/\cy in {0.15/1.87, 2.5/1.87} {
+    \draw[cch] (\cx,\cy) rectangle ++(2.25,0.3);
+    \node[inner sep=0pt, font=\fontsize{7}{8}\selectfont\sffamily] at (\cx+1.125,\cy+0.15) {private caches}; }
+  \draw[dram] (0.4,-0.75) rectangle (4.5,-0.35);
+  \node at (2.45,-0.55) {\scriptsize main memory (DRAM)};
+  \draw[lmgray!80!black, line width=1.4pt] (2.45,-0.35) -- (2.45,0);
+  % ---------------- GPU ----------------
+  \begin{scope}[xshift=5.6cm]
+  \draw[accent, line width=0.8pt, rounded corners=2pt] (0,0) rectangle (6.0,4.2);
+  \node[anchor=south] at (3.0,4.25) {\small\bfseries GPU: many small cores};
+  \foreach \sx in {0,1,2} { \foreach \sy in {0,1,2} {
+    \pgfmathsetmacro{\ox}{0.12+1.96*\sx}
+    \pgfmathsetmacro{\oy}{0.82+1.1*\sy}
+    \draw[ctl] (\ox,\oy) rectangle ++(0.18,0.98);
+    \draw[cch] (\ox+0.2,\oy) rectangle ++(0.14,0.98);
+    \foreach \k in {0,...,7} { \foreach \j in {0,...,4} {
+      \draw[alu] (\ox+0.38+0.183*\k,\oy+0.01+0.195*\j) rectangle ++(0.155,0.165); } }
+  } }
+  \draw[cch] (0.12,0.12) rectangle (5.88,0.72);
+  \node at (3.0,0.42) {\scriptsize shared L2 cache};
+  \draw[dram] (0.3,-0.75) rectangle (5.7,-0.35);
+  \node at (3.0,-0.55) {\scriptsize high-bandwidth memory (HBM)};
+  \foreach \x in {1.2,2.4,3.6,4.8} \draw[lmgray!80!black, line width=1.4pt] (\x,-0.35) -- (\x,0);
+  \end{scope}
+  % ---------------- legend ----------------
+  \begin{scope}[yshift=-1.25cm]
+    \draw[ctl] (0.9,0) rectangle ++(0.3,0.22); \node[anchor=west] at (1.25,0.11) {control (scheduling, prediction)};
+    \draw[alu] (6.3,0) rectangle ++(0.3,0.22); \node[anchor=west] at (6.65,0.11) {arithmetic};
+    \draw[cch] (8.6,0) rectangle ++(0.3,0.22); \node[anchor=west] at (8.95,0.11) {cache};
+  \end{scope}
+\end{tikzpicture}
+\caption{Where the transistors go (a schematic, not to scale). A CPU spends
+most of each core's area on control logic and caches that make a single
+thread run fast; a GPU tiles the chip with simple arithmetic units, grouped
+into blocks that share a little control logic and cache. Notice also the
+memory: the GPU talks to its memory through many more wires at once (the
+thick links), which is where its far higher memory bandwidth comes from.}
+\label{fig:ch01-die}
+\end{figure}
+
+\subsection{The GPU: a throughput machine}
+
+A GPU makes the opposite bet. It assumes there are thousands or millions of
+independent pieces of work, so it doesn't care how long any \emph{one} of them
+takes. It strips out most of the latency-reducing machinery, keeps each
+arithmetic unit simple, and spends the transistors it saves on more
+arithmetic units. The right half of Figure~\ref{fig:ch01-die} shows where
+that leaves the silicon.
+
+\begin{whybox}{If each GPU core is slower and simpler than a CPU core, how can the GPU be faster?}
+Because ``faster'' here means throughput, and throughput is a product:
+\begin{equation}\label{eq:ch01-throughput}
+  \text{throughput} \;=\; n_{\text{units}} \times r \times f,
+\end{equation}
+where $n_{\text{units}}$ is the number of arithmetic units (GPU designers
+call each one a \emph{lane}, a name that will make sense in
+Section~\ref{sec:ch01-simt}), $r$ the number of
+operations each completes per clock cycle, and $f$ the clock frequency in
+cycles per second. A GPU loses a little on the last factor (its clock is typically somewhat
+slower than a CPU's) and loses badly on the time any \emph{single} operation
+takes from start to finish. But it wins the first factor by a huge margin:
+thousands of arithmetic lanes against a desktop CPU's hundred or so. As long as there
+are enough independent operations to keep all those lanes fed, the product is
+what matters, and the latency of each individual operation is hidden in the
+crowd, exactly like the bus.
+
+If there \emph{isn't} enough independent work, the bet fails. A long chain of
+dependent steps (each needing the previous result) runs on one lane at a
+time, and the GPU's slow, simple lanes lose to a CPU core. That's why your
+operating system and web browser will never run on a GPU, and why a GPU is
+always paired with a CPU that handles the sequential parts.
+\end{whybox}
+
+How much parallel work is ``enough''? A neat formula, known as
+\emph{Amdahl's law} after the computer architect Gene Amdahl, who made the
+argument in 1967, answers a related question: how much can speeding up the
+parallel part help at all? Say a fraction $p$ of a program's running time is
+perfectly parallel work and the remaining $1-p$ is sequential. Run the
+parallel part on hardware that does it $s$ times faster and leave the
+sequential part alone. If the old running time was $1$, the new one is
+$(1-p) + p/s$, so the overall speedup is
+\begin{equation}\label{eq:ch01-amdahl}
+  \text{speedup} = \frac{1}{(1-p) + p/s}
+  \;\xrightarrow{\;s\to\infty\;}\; \frac{1}{1-p}.
+\end{equation}
+Even with infinitely fast parallel hardware, a program that is $95\%$
+parallel can speed up by at most $1/0.05 = 20$ times. Training a neural
+network is one of the rare workloads where $p$ is extremely close to $1$:
+nearly all the time goes on large matrix products whose millions of output
+entries can all be computed at once. That is the first reason GPUs and deep
+learning fit so well.
+
+To compare the two kinds of processor with real numbers we need one more
+piece of vocabulary. Almost all arithmetic in machine learning is
+multiply-then-add, $d \leftarrow a\times b + c$: it's the inner step of
+every dot product. Modern hardware does it as a single instruction, the
+\emph{fused multiply--add} (FMA), and by convention an FMA counts as
+\emph{two} FLOPs, one multiply and one add, matching the FLOP counts of
+\seevol{1}{Chapter 8}.
+
+\begin{example}{Peak arithmetic from a parts list}{ch01-peak}
+\textbf{A desktop CPU.} Take a representative desktop processor: $8$ cores
+at $4.0$~GHz, each core with two SIMD units that can each do an FMA on $8$
+single-precision (32-bit) numbers per cycle. Using
+\eqref{eq:ch01-throughput}, its peak is
+\[
+  \underbrace{8}_{\text{cores}} \times \underbrace{2}_{\text{FMA units}}
+  \times \underbrace{8}_{\text{lanes}} \times
+  \underbrace{2}_{\text{FLOPs/FMA}} \times
+  \underbrace{4.0\times10^{9}}_{\text{cycles/s}},
+\]
+which is $1.02\times10^{12}$~FLOP/s, about $1.0$~TFLOP/s ($n_{\text{units}} = 8\times2\times8 = 128$ lanes,
+$r = 2$ FLOPs per cycle, $f = 4.0\times10^9$).
+
+\textbf{A datacentre GPU.} NVIDIA's A100 (2020), which we'll use as our
+running example, has $108$ \emph{streaming multiprocessors} (we'll meet
+them properly in Section~\ref{sec:ch01-simt}), each with $64$ lanes that
+can do a 32-bit FMA every cycle, at a peak clock of $1.41$~GHz:
+\[
+  108 \times 64 \times 2 \times 1.41\times10^{9}
+  = 1.95\times10^{13}\ \text{FLOP/s} = 19.5\ \text{TFLOP/s},
+\]
+which is exactly the figure on NVIDIA's specification sheet. That's about
+$19$ times the desktop CPU, from $6{,}912$ lanes running slower than the
+CPU's $128$.
+
+\textbf{Memory.} The same contrast holds for feeding the lanes. Two
+channels of DDR5-5600 memory, a typical desktop set-up, move $2 \times 8$
+bytes $\times\, 5.6\times10^{9}$ transfers per second $= 89.6$~GB/s. The
+A100's memory delivers $1555$~GB/s, about $17$ times more.\sidenote{That
+is the original 40\,GB A100, our running example. The 80\,GB version that
+followed has faster memory, 2{,}039\,GB/s, which Chapter~\ref{ch:02}
+rounds to 2\,TB/s.}
+
+\textbf{Sanity check.} These are \emph{peaks}: upper bounds no real program
+exceeds. As a reality check on the CPU side, a large single-precision matrix
+product in NumPy ran at about $600$~GFLOP/s on the four (server-class) cores
+of the machine that built this book (the figure wobbles by a few tens of
+percent with whatever else the machine is doing). Peak numbers are the right starting
+point; Chapter~\ref{ch:02} is about how far below them real programs land.
+\end{example}
+
+Hold on to that factor of $19$, because it isn't the end of the story. In
+Section~\ref{sec:ch01-tensor-cores} we'll see that the A100 has a second kind
+of arithmetic unit that does matrix products another $16$ times faster
+still.
+
+\begin{keyidea}
+A CPU minimises the latency of one thread; a GPU maximises the throughput of
+many. Training and running neural networks is almost pure throughput work:
+enormous numbers of identical, independent multiply--adds.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Thousands of threads, marching in step}\label{sec:ch01-simt}
+
+How do you program a machine with seven thousand arithmetic lanes? You
+certainly don't write seven thousand programs. The answer NVIDIA settled on
+in 2006 with \emph{CUDA}, still the dominant way to program GPUs, is
+beautifully simple: you write the program for \emph{one} thread, and then ask
+for a million copies.
+
+\subsection{Kernels, threads and blocks}
+
+A function that runs on the GPU is called a \emph{kernel}. Here is the
+classic first kernel, SAXPY (``single-precision $a$ times $x$ plus $y$''),
+which computes $\vect{y} \leftarrow a\vect{x} + \vect{y}$ for vectors of
+length $n$:
+
+\begin{lstlisting}[language=C++, morekeywords={__global__}]
+__global__ void saxpy(int n, float a,
+                      const float* x, float* y) {
+    // which element am I?
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n)               // last block may overhang
+        y[i] = a * x[i] + y[i];
+}
+// on the CPU: launch enough 256-thread blocks
+saxpy<<<(n + 255) / 256, 256>>>(n, 2.0f, x, y);
+\end{lstlisting}
+
+There's no loop over $i$. Each thread computes \emph{one} element, and the
+only thing that distinguishes one thread from another is its identity. CUDA
+organises threads in two levels. Threads come in \emph{blocks} of up to
+$1024$ (here, $256$), and the blocks together form a \emph{grid}. Inside the
+kernel, \texttt{threadIdx.x} is the thread's number within its block,
+\texttt{blockIdx.x} is the block's number within the grid, and
+\texttt{blockDim.x} is the block size. So thread $t$ of block $b$ handles
+element
+\begin{equation}\label{eq:ch01-index}
+  i = b \times (\text{block size}) + t .
+\end{equation}
+The strange \texttt{<<<\ldots>>>} syntax on the last line launches the
+kernel: \texttt{(n + 255) / 256} blocks (integer division rounds down, so
+adding $255$ first rounds \emph{up}), each of $256$ threads.
+
+\begin{example}{Who handles what}{ch01-index}
+Take $n = 1{,}000{,}000$ and blocks of $256$ threads. We need
+$\lceil 1{,}000{,}000/256 \rceil = \lceil 3906.25\rceil = 3907$ blocks, so the
+launch creates $3907\times256 = 1{,}000{,}192$ threads. The last $192$ have
+$i \ge n$, and the \texttt{if (i < n)} test stops them writing past the end
+of the arrays.
+
+Which thread handles element $300{,}000$? Divide by the block size:
+$300{,}000 = 1171\times256 + 224$, since $1171 \times 256 = 299{,}776$. So it's
+thread $t = 224$ of block $b = 1171$. Check with \eqref{eq:ch01-index}:
+$1171\times256 + 224 = 300{,}000$.
+\end{example}
+
+You can run this book's code without a GPU, so here is the same idea
+emulated in NumPy. The \texttt{launch} function plays the role of the
+hardware, calling the kernel once for every (block, thread) pair. It
+deliberately visits them in a scrambled order, because a GPU guarantees
+\emph{no} order at all: the kernel must give the right answer however the
+threads happen to be scheduled.
+
+\begin{lstlisting}
+import numpy as np
+
+def saxpy_kernel(bIdx, bDim, tIdx, n, a, x, y):
+    i = bIdx * bDim + tIdx      # which element am I?
+    if i < n:                   # last block may overhang
+        y[i] = a * x[i] + y[i]
+
+def launch(kernel, grid, block, *args):
+    """Run every (block, thread) pair. A GPU runs them
+    at once; we go one by one, in a scrambled order."""
+    rng = np.random.default_rng(0)
+    for b in rng.permutation(grid):
+        for t in rng.permutation(block):
+            kernel(b, block, t, *args)
+
+n = 1000
+x = np.arange(n, dtype=np.float32)
+y = np.ones(n, dtype=np.float32)
+expected = 2.0 * x + y
+grid = (n + 255) // 256         # 4 blocks
+launch(saxpy_kernel, grid, 256, n, 2.0, x, y)
+print(np.array_equal(y, expected),
+      grid * 256 - n, "idle threads")
+\end{lstlisting}
+It prints \texttt{True 24 idle threads}: four blocks make $1024$ threads,
+$24$ more than the $1000$ elements.
+
+Why two levels, blocks \emph{and} threads, rather than one long list of
+threads? Because they promise different things. Threads in the same block are
+guaranteed to run on the same piece of hardware at the same time, so they can
+cooperate: they share a small, very fast scratch memory and can wait for each
+other at a barrier (we'll use both in Section~\ref{sec:ch01-memory}).
+Different blocks promise nothing about each other: they may run at the same
+time or one after another, in any order, on any part of the chip. That lack
+of promises is a feature. It lets the same program run unchanged on a small
+GPU, which works through the blocks a few at a time, or on a huge one, which
+runs many at once (Figure~\ref{fig:ch01-threads}).
+
+\begin{figure}[!htb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\footnotesize\sffamily]
+  \tikzset{blk/.style={draw=accent, fill=accent!8, rounded corners=2pt,
+             minimum width=0.62cm, minimum height=0.5cm, inner sep=0pt, font=\scriptsize\sffamily},
+           hot/.style={blk, fill=lmcoral!25, draw=lmcoral!80!black},
+           sm/.style={draw=accent!70, rounded corners=3pt, line width=0.6pt},
+           ttl/.style={anchor=west, font=\footnotesize\bfseries\sffamily}}
+  % ---------- (a) grid ----------
+  \node[ttl] at (-0.1,2.75) {(a) the grid you launch};
+  \foreach \b in {0,...,7} {
+    \pgfmathtruncatemacro{\r}{\b/4}
+    \pgfmathtruncatemacro{\c}{mod(\b,4)}
+    \ifnum\b=5
+      \node[hot] (b\b) at (0.35+0.78*\c, 1.95-0.7*\r) {B\b};
+    \else
+      \node[blk] (b\b) at (0.35+0.78*\c, 1.95-0.7*\r) {B\b};
+    \fi }
+  \node[anchor=north, font=\scriptsize\sffamily, text=black!60] at (1.52,0.85)
+      {8 blocks of 256 threads};
+  % ---------- (b) block = 8 warps ----------
+  \node[ttl] at (4.6,2.75) {(b) block B5 = 8 warps of 32 threads};
+  \foreach \w in {0,...,7} {
+    \pgfmathsetmacro{\yy}{2.18-0.27*\w}
+    \foreach \t in {0,...,31} {
+      \fill[lmcoral!40] (5.75+0.135*\t, \yy) rectangle ++(0.112,0.2); }
+    \node[anchor=east, inner sep=1pt, font=\fontsize{7}{8}\selectfont\sffamily, text=black!70] at (5.7,\yy+0.1) {warp \w};
+  }
+  \node[anchor=north, font=\scriptsize\sffamily, text=black!60] at (7.9,0.25) {one square = one thread};
+  \draw[lmfaint, dashed] (b5.north east) -- (4.75,2.42);
+  \draw[lmfaint, dashed] (b5.south east) -- (4.75,0.25);
+  % ---------- (c) the same grid on two GPUs ----------
+  \node[ttl] at (-0.1,-0.45) {(c) the same grid on a small GPU and on a big one};
+  \node[anchor=west, font=\scriptsize\sffamily, text=black!65] at (-0.1,-0.95) {2 SMs: four waves};
+  \foreach \s in {0,1} {
+    \draw[sm] (0.0, -1.35-0.72*\s) rectangle ++(2.6,-0.58);
+    \node[font=\scriptsize\sffamily, text=black!60, anchor=east] at (-0.05,-1.64-0.72*\s) {SM \s};
+    \foreach \k in {0,...,3} {
+      \pgfmathtruncatemacro{\bb}{2*\k+\s}
+      \ifnum\bb=5 \node[hot, minimum width=0.5cm, minimum height=0.4cm] at (0.36+0.63*\k,-1.64-0.72*\s) {B\bb};
+      \else \node[blk, minimum width=0.5cm, minimum height=0.4cm] at (0.36+0.63*\k,-1.64-0.72*\s) {B\bb}; \fi } }
+  \draw[-{Stealth[length=1.6mm]}, black!50] (0.05,-2.85) -- node[below, font=\scriptsize\sffamily] {time} (2.55,-2.85);
+  \node[anchor=west, font=\scriptsize\sffamily, text=black!65] at (4.1,-0.95) {8 SMs: one wave};
+  \foreach \s in {0,...,7} {
+    \draw[sm] (4.15+0.82*\s, -1.35) rectangle ++(0.7,-1.3);
+    \node[font=\fontsize{7}{8}\selectfont\sffamily, text=black!60, anchor=north] at (4.5+0.82*\s,-2.68) {SM \s};
+    \ifnum\s=5 \node[hot, minimum width=0.5cm, minimum height=0.4cm] at (4.5+0.82*\s,-1.64) {B\s};
+    \else \node[blk, minimum width=0.5cm, minimum height=0.4cm] at (4.5+0.82*\s,-1.64) {B\s}; \fi }
+\end{tikzpicture}
+\caption{How CUDA organises threads. (a) A kernel launch creates a grid of
+blocks. (b) Inside each block, the hardware groups consecutive threads into
+\emph{warps} of 32: threads 0--31 form warp 0, threads 32--63 warp 1, and so
+on. (c) Blocks are handed out to the GPU's streaming multiprocessors (SMs)
+as they become free. Notice that the same grid runs on a small GPU in four
+waves and on a big one in a single wave, with no change to the program:
+that's why blocks must not depend on each other.}
+\label{fig:ch01-threads}
+\end{figure}
+
+\subsection{Warps: the hidden unit of execution}
+
+The programming model says ``one thread per element''. The hardware quietly
+does something different. It takes each block's threads in consecutive
+groups of $32$, called \emph{warps},\sidenote{The name comes from weaving: the
+warp is the set of parallel threads held lengthwise on a loom. AMD's GPUs
+use the same idea under the name \emph{wavefront}.} and executes each warp as a unit: one instruction is
+fetched, decoded and issued, and all $32$ threads carry it out at the same
+moment, each on its own data. NVIDIA calls this \emph{single instruction,
+multiple threads}, or SIMT.
+
+\begin{definition}{Warp and SIMT execution}{ch01-simt}
+A \emph{warp} is a group of $32$ threads of the same block (consecutive
+thread numbers) that the hardware schedules together. Under \emph{SIMT}
+execution, each instruction the warp issues is performed by all of its
+threads at once, each thread using its own \emph{registers} (the handful of
+tiny storage slots beside the arithmetic units where a thread keeps the values
+it is working on) and therefore its own data. Each thread occupies one \emph{lane} of the warp.
+\end{definition}
+
+So the single thread you write in a kernel is a convenient fiction: the
+hardware never runs one thread on its own, only whole warps, with each thread
+riding in its own lane. If you have used NumPy, a warp instruction is a bit
+like one vectorised operation on an array of 32 numbers, except that nobody
+ever writes the vector: the hardware assembles it from 32 copies of your
+one-thread program. A picture helps keep the two views straight.
+
+\begin{intuition}
+Imagine a huge kitchen with a thousand line cooks standing in rows of 32. Each
+row has one supervisor with a megaphone. The supervisor shouts one
+instruction, ``dice the onion in front of you'', and all 32 cooks in the row
+do it at once, each to their own onion. The kitchen is enormously productive
+because one shout drives 32 pairs of hands.
+
+Hold on to this kitchen; it explains the rest of the chapter. What happens if
+the instruction is ``if your onion is red, slice it; otherwise peel it''?
+(The supervisor has to shout both instructions, one after the other, while
+half the row stands idle each time.) What happens when a row has to wait for a
+delivery from the storeroom? (The supervisor turns to another row.)
+\end{intuition}
+
+One shout driving thirty-two pairs of hands is the heart of the GPU's design.
+It is also a real restriction, so it's fair to ask why designers accept it.
+
+\begin{whybox}{Why make 32 threads march in lockstep? Wouldn't fully independent threads be more flexible?}
+They would, and that flexibility is exactly what a CPU core pays for. Before
+any arithmetic happens, an instruction must be fetched from memory, decoded,
+checked for dependencies on earlier instructions, and scheduled. On a CPU
+this bookkeeping costs far more energy and chip area than the arithmetic
+itself.
+
+Lockstep execution pays the bookkeeping once and gets $32$ operations for it.
+The control logic of Figure~\ref{fig:ch01-die} is shared by $32$ lanes, so
+each lane can be little more than an arithmetic unit plus some registers.
+That's how a GPU fits thousands of lanes on a chip.
+
+CPUs use the same trick in a different form: a SIMD instruction such as an
+AVX-512 add works on $16$ numbers at once. The difference is who does the
+grouping. With SIMD, the programmer (or compiler) must explicitly pack data
+into vectors and write vector instructions. With SIMT, you write ordinary
+one-thread code like the SAXPY kernel, and the hardware forms the vectors for
+you, coping automatically (if not always efficiently, as we'll see next)
+when threads disagree.
+\end{whybox}
+
+\subsection{Inside a streaming multiprocessor}
+
+Warps run on the GPU's building block, the \emph{streaming multiprocessor}
+(SM). Figure~\ref{fig:ch01-sm} shows one SM of an A100, which has $108$ of
+them. Each SM is split into four \emph{processing blocks}, and each
+processing block has its own warp scheduler, which picks a warp that is ready
+to go and issues its next instruction; a register file holding the private
+variables of every thread resident there; sixteen 32-bit floating-point
+lanes (the units marketing material calls ``CUDA cores''); integer and
+64-bit units; units for loading and storing memory; and one \emph{tensor
+core}, the matrix unit of Section~\ref{sec:ch01-tensor-cores}. The four
+processing blocks share a $192$~KB on-chip memory that serves both as a cache
+and as the programmer-controlled scratchpad called \emph{shared memory}.
+
+\begin{figure}[!htb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\scriptsize\sffamily]
+  \tikzset{u/.style={draw=#1!75!black, fill=#1!22, rounded corners=1pt, inner sep=0.8pt,
+                     minimum height=0.42cm, align=center, font=\fontsize{7}{8}\selectfont\sffamily},
+           u/.default=lmcoral}
+  \draw[accent, line width=0.9pt, rounded corners=4pt] (0,-0.2) rectangle (11.0,6.2);
+  \node[anchor=north west, font=\small\bfseries\sffamily] at (0.1,6.15) {one streaming multiprocessor (A100: 108 of these)};
+  \node[u=lmgray, minimum width=10.6cm] at (5.5,5.45) {instruction cache};
+  \foreach \q in {0,1,2,3} {
+    \pgfmathsetmacro{\ox}{0.2+2.67*\q}
+    \draw[black!35, rounded corners=2pt, fill=black!2] (\ox,1.3) rectangle ++(2.53,3.82);
+    \node[anchor=north, font=\fontsize{7}{8}\selectfont\bfseries\sffamily, text=black!70] at (\ox+1.265,5.08) {processing block \q};
+    \node[u=lmgold, minimum width=2.33cm] at (\ox+1.265,4.4) {warp scheduler};
+    \node[u=lmpurple, minimum width=2.33cm] at (\ox+1.265,3.75) {registers, 64 KB};
+    % FP32 lanes 2 x 8
+    \foreach \k in {0,...,7} { \foreach \j in {0,1} {
+      \fill[lmcoral!45] (\ox+0.1+0.155*\k, 2.95+0.22*\j) rectangle ++(0.13,0.19); } }
+    \node[anchor=west, inner sep=1pt, font=\fontsize{7}{8}\selectfont\sffamily, align=left] at (\ox+1.33,3.14) {16 FP32\\lanes};
+    \node[u=lmgray, minimum width=1.08cm] at (\ox+0.64,2.55) {16 INT32};
+    \node[u=lmgray, minimum width=1.08cm] at (\ox+1.89,2.55) {8 FP64};
+    \node[u=lmgreen, minimum width=2.33cm] at (\ox+1.265,2.03) {tensor core};
+    \node[u=lmblue, minimum width=1.08cm] at (\ox+0.64,1.55) {load/store};
+    \node[u=lmgray, minimum width=1.08cm] at (\ox+1.89,1.55) {special fn.};
+  }
+  \node[u=lmblue, minimum width=10.6cm, minimum height=0.55cm, font=\scriptsize\sffamily] at (5.5,0.75)
+     {192 KB on-chip memory: L1 data cache and shared memory (split is configurable)};
+  \node[anchor=south, font=\fontsize{7}{8}\selectfont\sffamily, text=black!60] at (5.5,-0.12) {up to 64 resident warps (2048 threads) and 32 blocks per SM};
+\end{tikzpicture}
+\caption{One streaming multiprocessor of an NVIDIA A100, simplified from
+NVIDIA's published architecture diagram. Four processing blocks, each with
+its own warp scheduler, register file, arithmetic lanes and tensor core,
+share a pool of fast on-chip memory. Notice how little of the picture is
+control (gold) compared with arithmetic and storage, and notice the size of
+the register file: $4 \times 64 = 256$~KB per SM, more than the on-chip
+cache.}
+\label{fig:ch01-sm}
+\end{figure}
+
+When you launch a kernel, the GPU assigns each block to an SM with room for
+it, and the block stays there until all its threads finish. An A100 SM can
+hold up to $64$ warps ($2048$ threads) at once, so the whole chip can have
+$108\times2048 = 221{,}184$ threads \emph{resident}, that is, loaded and
+ready, at any moment.\sidenote{Sixteen FP32 lanes and 32 threads per warp:
+a warp's 32-bit arithmetic instruction is carried out over two cycles,
+sixteen threads at a time. You can ignore this detail; the throughput
+arithmetic of Example~\ref{ex:ch01-peak} already accounts for it.} Each
+cycle, each of the four schedulers chooses one of its ready warps and issues
+an instruction. Why keep so many warps around when only four can issue per
+cycle? That's the subject of Section~\ref{sec:ch01-latency}. First, though, the
+lockstep has a price.
+
+\subsection{When threads disagree: divergence}
+
+Every thread runs the same code, but nothing stops that code from containing
+an \texttt{if}. Suppose a kernel does this:
+\begin{lstlisting}[language=C++]
+if (x[i] > 0)  y[i] = slow_path(x[i]);   // six instructions
+else           y[i] = fast_path(x[i]);   // two instructions
+\end{lstlisting}
+In a warp where some lanes have positive $x$ and some don't, the warp can't
+execute both paths at once: it has only one instruction stream. So the
+hardware runs the slow path with the ``else'' lanes switched off (\emph{masked}),
+then the fast path with the ``if'' lanes masked, then reunites them. This is
+\emph{warp divergence}. Figure~\ref{fig:ch01-divergence}(a) shows the lane
+activity: the warp takes $1 + 6 + 2 + 1 = 10$ steps (counting the compare at
+the start and the store at the end), and during the eight branch steps a large
+fraction of its lanes are idle. A warp whose lanes all agree,
+panel~(b), takes only the path it needs.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{ch01_divergence.pdf}
+\caption{Warp divergence. (a) A warp whose lanes disagree about
+\texttt{x > 0} must step through both paths; light cells are lanes masked
+off, doing nothing. (b) A warp whose lanes agree runs one path and finishes
+in 4 steps. (c) If each lane independently takes the slow path with
+probability $p$, the chance that a 32-lane warp contains both kinds of lane,
+$1 - p^{32} - (1-p)^{32}$. Notice how wide the plateau is: unless $p$ is
+very close to $0$ or $1$, nearly every warp diverges. (Lane data in (a) are
+random, from a seeded generator.)}
+\label{fig:ch01-divergence}
+\end{figure}
+
+\begin{whybox}{If only 10\% of my elements take the slow branch, why does my kernel run as if all of them did?}
+Because the cost is paid per \emph{warp}, not per thread. A warp skips the
+slow path only if \emph{none} of its $32$ lanes needs it. If each lane
+independently needs it with probability $p$, the chance that none does is
+$(1-p)^{32}$, so
+\[
+  P(\text{warp runs the slow path}) = 1 - (1-p)^{32}.
+\]
+For $p = 0.1$ that's $1 - 0.9^{32} = 1 - 0.034 = 0.966$. Ninety-seven warps in
+a hundred run the slow path, though only one thread in ten needs it.
+Figure~\ref{fig:ch01-divergence}(c) plots the related probability that a warp
+needs \emph{both} paths, $1 - p^{32} - (1-p)^{32}$ (subtracting also the
+chance that every lane takes the slow path); it is above $96\%$ for every
+$p$ between $0.1$ and $0.9$.
+
+The cure is to make lanes in the same warp agree. If the elements that need
+the slow path are grouped together, say by sorting or bucketing the data
+first, then only the one or two warps that straddle a boundary diverge.
+\end{whybox}
+
+Let's put a number on what divergence costs a kernel.
+
+\begin{example}{The price of divergence}{ch01-divergence}
+Use the kernel above: one compare, a slow path of $6$ instructions, a fast
+path of $2$, one store; and let each lane take the slow path with probability
+$p = 0.1$, independently.
+
+\emph{Per-thread average (what a CPU would pay).} A thread that runs on its
+own executes $1 + 6 + 1 = 8$ instructions with probability $0.1$ and $1 + 2 +
+1 = 4$ with probability $0.9$, an average of $0.1\times8 + 0.9\times4 = 4.4$.
+
+\emph{Per-warp expectation (what the GPU pays).} The compare and store always
+happen: $2$ steps. The slow path runs whenever any lane needs it, probability
+$1 - 0.9^{32} = 0.966$, and the fast path whenever any lane needs it,
+probability $1 - 0.1^{32}$, which is $1$ to thirty decimal places. By
+linearity of expectation the expected number of steps is
+\[
+  2 + 6\times0.966 + 2\times1 = 9.79 .
+\]
+The warp spends $9.79$ steps where an independent thread would average
+$4.4$: divergence makes this kernel $9.79/4.4 \approx 2.2$ times slower.
+\end{example}
+
+Happily, most of the work in a neural network has no data-dependent branches
+at all. A matrix product does the same multiply--adds whatever the numbers
+are. Even ReLU, which looks like an \texttt{if}, compiles to a single
+``maximum'' instruction that every lane executes, $\max(0, a)$, with no
+branching. That's the second reason deep learning and GPUs fit so well: the
+workload is not just parallel but \emph{uniform}.\sidenote{Since NVIDIA's
+Volta generation (2017), each thread has its own program counter, so the two
+sides of a divergent branch can be interleaved more flexibly. Lanes on
+different paths still don't execute in the same cycle, so the cost in
+Example~\ref{ex:ch01-divergence} remains.}
+
+% ------------------------------------------------------------
+\section{Hiding the wait}\label{sec:ch01-latency}
+
+Arithmetic is fast. Fetching the numbers to do arithmetic on is not. When a
+thread asks for a value that lives in the GPU's main memory, the answer takes
+hundreds of clock cycles to arrive, and during those cycles that thread can do
+nothing that depends on the value. If the SM just waited, its lanes would
+sit idle almost all the time.
+
+A CPU attacks this problem with big caches (so that most data is already
+close by), prediction (fetching data before it's asked for) and out-of-order
+execution (finding other instructions in the same thread to do meanwhile). A
+GPU uses a blunter instrument, and it's the reason it keeps dozens of warps
+resident on every SM: \emph{when a warp has to wait, run a different warp}.
+
+This switch costs nothing. On a CPU, switching from one thread to another
+means saving one thread's registers to memory and loading the other's, which
+takes a long time. On a GPU, every resident thread's registers \emph{stay}
+in the SM's enormous register file all the time (that's why the register file
+in Figure~\ref{fig:ch01-sm} is so big), so the scheduler can issue from warp
+$3$ on one cycle and warp $17$ on the next with no overhead at all.
+
+\subsection{A model of latency hiding}
+
+Let's make this precise with a deliberately simple model of one warp
+scheduler. Each warp repeats the same pattern forever: it issues $c$
+instructions of arithmetic, one per cycle, the last of which asks for a value
+from memory; then it waits $m$ cycles for the value to arrive before it can
+continue. Each cycle, the scheduler issues one instruction from any warp
+that's ready. With $w$ warps resident, what fraction of cycles does the
+scheduler manage to issue something?
+
+Figure~\ref{fig:ch01-latency} runs this model cycle by cycle for $c = 4$ and
+$m = 12$. With one warp (a), the scheduler issues for $4$ cycles and then
+idles for $12$: busy a quarter of the time. With two warps (b), the second
+warp's arithmetic fills part of the first warp's wait: busy half the time.
+With four warps (c), every gap is filled, and the scheduler issues every
+single cycle even though each warp, individually, spends three quarters of its
+life waiting.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{ch01_latency.pdf}
+\caption{Latency hiding on one warp scheduler, simulated cycle by cycle (a
+model, not a measurement). Each warp computes for $c=4$ cycles (coloured
+blocks), then waits $m=12$ cycles for memory (grey bar). The bottom row of
+each panel shows which warp issued in each cycle; hatched cells are cycles
+where no warp was ready. Notice that no individual warp gets any faster from
+(a) to (c): the scheduler is never left with nothing to do.}
+\label{fig:ch01-latency}
+\end{figure}
+
+We can find the general answer without simulating. Look at one \emph{period}
+of $c + m$ cycles. In each period, a single warp has $c$ instructions to
+issue and then nothing, so it can keep the scheduler busy for at most $c$
+of those $c + m$ cycles. With $w$ warps, together they have at most $wc$
+instructions to issue per period. The scheduler can issue at most one per
+cycle, so it can't issue more than $c + m$ per period either. Taking the
+smaller of the two limits, the fraction of cycles in which the scheduler
+issues, its \emph{utilisation}, is
+\begin{equation}\label{eq:ch01-util}
+  u(w) = \min\!\left(1,\ \frac{w\,c}{c + m}\right).
+\end{equation}
+(The formula is an upper bound. That a sensible scheduler actually reaches
+it is what the simulation confirms: by sticking with one warp until it stalls
+and then turning to the warp that has been ready longest, it staggers the
+warps so that their waits overlap as little as possible.
+Exercise~\ref{exr:ch01-sim} asks what a less careful scheduler achieves.) Check it against the figure: $u(1) = 4/16 = 25\%$,
+$u(2) = 8/16 = 50\%$, $u(4) = \min(1, 16/16) = 100\%$. Setting $wc/(c+m) = 1$,
+the number of warps needed to keep the scheduler fully busy is
+\begin{equation}\label{eq:ch01-wstar}
+  w^\ast = \frac{c + m}{c} = 1 + \frac{m}{c}.
+\end{equation}
+The longer the wait relative to the work, the more warps you need to hide it.
+
+Now put in realistic numbers. A wait for main memory is a few hundred cycles;
+take $m = 400$. Figure~\ref{fig:ch01-occupancy} plots \eqref{eq:ch01-util}
+for several amounts of arithmetic per memory access, up to the $16$ warps
+each A100 scheduler can hold ($64$ per SM, divided among four schedulers). A
+kernel that does $c = 32$ instructions of work per load needs $w^\ast = 13.5$
+warps and gets there. A kernel that does only $c = 4$ needs $w^\ast = 101$
+warps, far more than exist, and stalls on memory $84\%$ of the time even with
+every slot filled. No amount of clever scheduling rescues a program that
+simply doesn't do enough arithmetic per byte it reads. Making that statement
+quantitative, with the \emph{roofline model}, is the whole of
+Chapter~\ref{ch:02}.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{ch01_occupancy.pdf}
+\caption{The model's utilisation $u(w) = \min(1, wc/(c+m))$ for a memory
+wait of $m=400$ cycles. Lines are the formula; dots are the cycle-by-cycle
+simulation. Notice that a kernel doing little arithmetic per memory access
+($c=4$) can't get anywhere near full utilisation, even with all 16 warps a
+scheduler can hold.}
+\label{fig:ch01-occupancy}
+\end{figure}
+
+Our model is pessimistic in one way: it lets each warp have only one memory
+request outstanding. Real code often issues several independent loads before
+it needs any of the results, and a warp with four loads in flight hides
+latency about as well as four warps with one each. Compilers work hard to
+arrange exactly that.
+
+\subsection{How much must be in flight?}
+
+There's a wonderfully general way to see how much parallelism a memory
+system demands, which works for GPUs, CPUs, and plumbing alike. Think of
+memory as a pipe. Requests go in at one end and data comes out of the other
+after a delay (the latency). If you want data to come out at a steady rate
+(the bandwidth), how much must be inside the pipe at any moment?
+
+Exactly the rate times the delay. If water flows at $2$ litres per second and
+each drop takes $5$ seconds to get through, there are $10$ litres in the pipe.
+This is \emph{Little's law}, after the operations researcher John Little,
+who proved it in 1961 for any system in a steady state:
+\begin{equation}\label{eq:ch01-little}
+  \text{amount in flight} \;=\; \text{throughput} \times \text{latency}.
+\end{equation}
+For memory, ``amount in flight'' means bytes that have been requested but
+haven't yet arrived.
+
+\begin{example}{Feeding an A100's memory}{ch01-little}
+The A100's memory can deliver $1555$~GB/s. Suppose a request takes about
+$400$~ns from issue to arrival. (Measured latencies depend on the chip and
+the access pattern; a few hundred nanoseconds is the right ballpark, and
+$400$ is a round number for illustration. At $1.41$~GHz it is about $560$
+clock cycles, the same ballpark as the $m = 400$ cycles we just used.) By Little's law, to run memory
+at full speed the chip must have
+\[
+  1555\times10^{9}\ \tfrac{\text{bytes}}{\text{s}} \times 400\times10^{-9}\
+  \text{s} = 622{,}000\ \text{bytes}
+\]
+in flight at every moment, about $622$~KB. Spread over $108$ SMs, that's
+$622{,}000/108 \approx 5760$ bytes per SM, or $5760/4 = 1440$ four-byte floats.
+
+So each SM needs around $1440$ outstanding loads of one float at all times.
+An SM can hold at most $2048$ threads. If each thread has one load in
+flight, we need about $70\%$ of the maximum number of threads just to keep
+memory busy. That is why GPUs are built to hold tens of thousands of threads,
+and why a kernel that launches only a few thousand can't come close to the
+memory's advertised speed.
+\end{example}
+
+\subsection{Occupancy, and what limits it}
+
+The fraction of an SM's warp slots that are filled is called its
+\emph{occupancy}: $64$ resident warps on an A100 SM is $100\%$, $32$ is
+$50\%$. Occupancy is limited by whichever resource runs out first, and the
+usual culprit is registers. An A100 SM has $65{,}536$ 32-bit registers
+($256$~KB). Shared among the maximum $2048$ threads, that's
+$65{,}536/2048 = 32$ registers per thread. A kernel whose threads each need
+$64$ registers (say, because each thread keeps a small tile of a matrix in
+registers) can fit only $65{,}536/64 = 1024$ threads, $32$ warps: $50\%$
+occupancy, half as many warps to hide latency with. Shared memory per block
+and the limit of $32$ blocks per SM can bind in the same way.
+
+Kernel designers therefore face a constant trade-off: more registers per
+thread allows more work per thread (and more reuse of data, as we'll see in
+Section~\ref{sec:ch01-memory}) but fewer threads to hide latency. High
+occupancy isn't a goal in itself; enough warps to cover the latency, given
+how much independent work each warp has, is the goal.
+
+\begin{whybox}{Why doesn't a GPU just use big caches to hide memory latency, like a CPU does?}
+Caches only help when the data you need next is data you used recently, and
+when each thread's working data fits in its share of the cache. Neither holds
+for a GPU's typical workload.
+
+First, the share is tiny. An A100 SM's $192$~KB of on-chip memory divided
+among $2048$ threads is $192\times1024/2048 = 96$ bytes per thread: two
+dozen floats. A CPU core gives a single thread megabytes.
+
+Second, much of the work streams through data once. Adding two large
+arrays, applying an activation function, or reading a model's weights to
+generate one token touches each number once and never again. No cache, of
+any size, helps with data that is never reused.
+
+Latency hiding by parallelism, on the other hand, works whether or not data
+is reused, and it is cheap: the price is a big register file, and registers
+are the simplest, densest kind of fast memory. GPUs do have caches, and
+Section~\ref{sec:ch01-memory} shows how programs exploit them when there
+\emph{is} reuse. But the first line of defence is having something else to
+do.
+\end{whybox}
+
+All of this happens below the level at which most machine-learning code is
+written; you can use GPUs productively for years without ever thinking about
+warp schedulers or register files. Even so, the execution model leaks through
+in a couple of everyday ways.
+
+\begin{inpractice}
+You will rarely write a CUDA kernel yourself. When PyTorch computes
+\texttt{x @ W} on a GPU tensor, it calls a pre-written, heavily tuned kernel
+from NVIDIA's cuBLAS library (cuDNN plays the same role for convolutions),
+choosing grid and block sizes for you. Two consequences of the execution
+model still matter every day:
+\begin{itemize}
+  \item \textbf{Launches are asynchronous.} The CPU queues each kernel and
+        moves on immediately. A timer read straight after \texttt{y = x @ W}
+        measures only how long it took to \emph{queue} the work. To time GPU
+        code, call \texttt{torch.cuda.synchronize()} (which waits until all
+        queued work is done) before reading the clock, or use CUDA events.
+  \item \textbf{``GPU utilisation'' isn't what it sounds like.} The
+        utilisation figure reported by \texttt{nvidia-smi} is the fraction of
+        time during which \emph{at least one} kernel was running, not the
+        fraction of lanes doing useful work. A GPU can show $100\%$ while one
+        tiny kernel occupies a single SM. The useful measures, achieved FLOP/s
+        and bytes per second compared with the peaks, come from profilers such
+        as NVIDIA's Nsight tools.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Where the data lives: the memory hierarchy}\label{sec:ch01-memory}
+
+You can't build memory that is simultaneously huge, fast and cheap. Fast
+memory (the kind built from the same transistors as the logic, called
+\emph{SRAM}) takes a lot of chip area per bit, so there can't be much of it,
+and it has to sit right next to the arithmetic. Dense memory (\emph{DRAM},
+which stores each bit as charge on a tiny capacitor) packs far more bits into
+a given area but must live on separate chips, further away and slower to
+reach. Every computer therefore stacks several kinds of memory into a
+hierarchy: a little very fast memory near the arithmetic, more slower memory
+further out, and so on.
+
+Think of it as working at a desk. What you're writing with is in your hand
+(registers). The books open on the desk (on-chip SRAM) are within reach in a
+second. The shelves across the room (the L2 cache) take a few seconds.
+The library downstairs (main memory) takes minutes, and the warehouse across
+town (the CPU's memory, reached over the PCIe bus that links the graphics
+card to the rest of the computer) takes an afternoon.
+Figure~\ref{fig:ch01-pyramid} shows the GPU's version, with the A100's
+numbers.
+
+\begin{figure}[!htb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\footnotesize\sffamily]
+  \def\lvl#1#2#3#4#5{%
+    \fill[#5!#4] ({-#2/2},#1) -- ({#2/2},#1) -- ({#3/2},#1-0.82) -- ({-#3/2},#1-0.82) -- cycle;
+    \draw[white, line width=1.2pt] ({-#2/2},#1) -- ({#2/2},#1) -- ({#3/2},#1-0.82) -- ({-#3/2},#1-0.82) -- cycle;}
+  \lvl{4.1}{0.6}{1.7}{55}{lmpurple}
+  \lvl{3.28}{1.7}{2.8}{40}{lmblue}
+  \lvl{2.46}{2.8}{3.9}{28}{lmblue}
+  \lvl{1.64}{3.9}{5.0}{40}{lmgreen}
+  \lvl{0.82}{5.0}{6.1}{25}{lmgray}
+  \node[font=\scriptsize\bfseries\sffamily] at (0,3.62) {registers};
+  \node[font=\scriptsize\bfseries\sffamily] at (0,2.87) {shared memory / L1};
+  \node[font=\scriptsize\bfseries\sffamily] at (0,2.05) {L2 cache};
+  \node[font=\scriptsize\bfseries\sffamily] at (0,1.23) {HBM (GPU main memory)};
+  \node[font=\scriptsize\bfseries\sffamily] at (0,0.41) {CPU memory, over PCIe};
+  \tikzset{info/.style={anchor=west, font=\scriptsize\sffamily, align=left}}
+  \node[info] at (3.25,3.62) {256 KB per SM (27 MB total)};
+  \node[info] at (3.25,2.87) {192 KB per SM (20 MB total); $\approx$19 TB/s};
+  \node[info] at (3.25,2.05) {40 MB, shared by all SMs};
+  \node[info] at (3.25,1.23) {40 GB; 1.6 TB/s};
+  \node[info] at (3.25,0.41) {large; $\approx$32 GB/s each way};
+  \draw[{Stealth[length=2mm]}-{Stealth[length=2mm]}, black!55, thick] (-3.55,4.0) -- (-3.55,0.05);
+  \node[rotate=90, font=\scriptsize\sffamily, text=black!65, anchor=east] at (-3.85,4.0) {faster, smaller};
+  \node[rotate=90, font=\scriptsize\sffamily, text=black!65, anchor=west] at (-3.85,0.05) {bigger, slower};
+  \draw[black!30, densely dashed] (-3.2,2.46) -- (3.2,2.46);
+  \node[anchor=south east, font=\fontsize{7}{8}\selectfont\sffamily, text=black!55] at (-1.6,2.47) {on each SM};
+  \node[anchor=north east, font=\fontsize{7}{8}\selectfont\sffamily, text=black!55] at (-1.7,2.44) {shared by all SMs};
+\end{tikzpicture}
+\caption{The memory hierarchy of an NVIDIA A100 (40~GB). Capacities are from
+NVIDIA's specifications; the on-chip bandwidth is the estimate quoted in the
+FlashAttention paper (Dao et al., 2022); PCIe 4.0 with 16 lanes moves about
+32~GB/s each way. Notice the drop of more than ten times in bandwidth from
+on-chip memory to HBM, and of about fifty times again from HBM to the CPU's
+memory.}
+\label{fig:ch01-pyramid}
+\end{figure}
+
+From the top:
+\begin{itemize}
+  \item \textbf{Registers} hold each thread's private variables. They are the
+        only memory the arithmetic units read directly, and each thread can
+        see only its own.
+  \item \textbf{Shared memory and L1.} Each SM has $192$~KB of SRAM that can
+        be split between an automatic cache (L1) and \emph{shared memory}, a
+        scratchpad the programmer fills and reads explicitly. Every thread of
+        a block can read what any other thread of that block wrote there;
+        this is how the threads of a block cooperate.
+  \item \textbf{L2 cache.} $40$~MB of SRAM shared by all $108$ SMs, caching
+        recent traffic to main memory.
+  \item \textbf{HBM}, \emph{high-bandwidth memory}: $40$~GB of DRAM in
+        stacks of chips mounted right beside the GPU, connected to it by
+        thousands of wires ($5120$ data lines on the A100, against $64$ per
+        channel of ordinary desktop memory). Everything a model needs,
+        weights, activations, optimiser state, lives here, and its
+        $1.6$~TB/s is the speed limit for anything that must read it.
+  \item \textbf{CPU memory}, reached across the PCIe bus. Big, but dozens of
+        times slower to reach than HBM; data should cross this bridge as
+        rarely as possible.
+\end{itemize}
+
+The same pyramid exists in every computer, including the one you're reading
+this on. Figure~\ref{fig:ch01-cpulatency} shows it from the inside, measured
+on the CPU that built this book. The program follows a chain of pointers
+scattered at random through a block of memory, so that each load must wait
+for the previous one to finish. While the block fits in the $48$~KiB
+first-level cache, each step takes about $1.3$~ns. Once it outgrows each
+level, the time per step jumps, to about $150$~ns once the data lives only in
+main memory: more than a hundred times slower, for the same instruction.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{ch01_cpulatency.pdf}
+\caption{The memory hierarchy of an ordinary CPU, measured: the average time
+per load when each load depends on the previous one, as the amount of data
+grows (both axes logarithmic). Real measurements on one core of the
+machine that built this book; the script includes the C benchmark. Notice the
+plateaus, one per level of the hierarchy, and that the steps line up with the
+cache sizes the processor reports (48~KiB of L1 and 2~MiB of L2 per core).
+Your machine's numbers will differ; the staircase won't.}
+\label{fig:ch01-cpulatency}
+\end{figure}
+
+A GPU's staircase is similar in shape (its individual latencies are, if
+anything, longer). What differs is how it copes: with the warp-switching of
+Section~\ref{sec:ch01-latency} instead of deep caches, and with two
+techniques for using each trip to memory well. Those two techniques are
+coalescing and tiling.
+
+\subsection{Coalescing: one trip for the whole warp}
+
+The memory system doesn't deliver single numbers. It moves data in aligned
+chunks of $32$ bytes, called \emph{sectors}, and when a warp executes a load instruction,
+the hardware collects the $32$ addresses its lanes asked for and fetches
+every sector that contains at least one of them. If the $32$ lanes ask for
+$32$ consecutive floats, those $128$ bytes fill exactly $4$ sectors: one
+efficient trip, a \emph{coalesced} access. If the lanes ask for floats spread
+far apart, each lane's $4$ bytes cost a whole $32$-byte sector, and $7/8$ of
+everything fetched is thrown away (Figure~\ref{fig:ch01-coalesce}).
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{ch01_coalesce.pdf}
+\caption{Coalescing. (a) A warp's 32 lanes each load one 4-byte float; the
+memory system delivers whole 32-byte sectors. With consecutive addresses
+(stride 1) four sectors carry exactly what was asked for; with stride 8 every
+lane needs its own sector. (b) The fraction of fetched bytes that are useful,
+computed from this model for each stride. Notice that even a small stride
+halves the efficiency, and that a misaligned start costs an extra sector.}
+\label{fig:ch01-coalesce}
+\end{figure}
+
+\begin{example}{Rows versus columns}{ch01-coalesce}
+A matrix $\mat{A} \in \R^{4096\times4096}$ of 32-bit floats is stored in
+row-major order (\seevol{1}{Chapter 8}): entry $(r, c)$ is at position
+$4096r + c$. A kernel assigns one thread per column, and in a loop each
+thread adds up its column.
+
+At each step of the loop, the $32$ threads of a warp hold consecutive
+column numbers $c, c+1, \ldots, c+31$ and the same row $r$, so they read
+positions $4096r + c, \ldots, 4096r + c + 31$: consecutive. The access
+coalesces perfectly, $100\%$ efficiency.
+
+Now assign one thread per \emph{row} instead, each adding up its row. At
+each step the warp's threads read the same column of $32$ consecutive rows:
+positions $4096r + c$, $4096(r+1) + c$, \ldots, a stride of $4096$ floats.
+Each lane's $4$ bytes come from a different sector, so the warp fetches
+$32\times32 = 1024$ bytes to use $128$: $12.5\%$ efficiency. Same
+arithmetic, same answer, and up to eight times the memory traffic. (Caches
+may rescue some of the waste, since the next loop step wants the
+neighbouring floats from the same sectors, but only if those sectors survive
+in the cache until then.)
+\end{example}
+
+The rule of thumb: \emph{neighbouring threads should touch neighbouring
+addresses}. When an algorithm naturally wants the other pattern, the
+standard fix is to read a tile in the coalesced direction into shared memory
+and then let threads read it from there in whatever order they like, which
+brings us to the most important trick in GPU programming.
+
+\subsection{Tiling: reuse what you've fetched}
+
+Consider multiplying two $N\times N$ matrices, $\mat{C} = \mat{A}\mat{B}$, with
+one thread per output entry. The most direct kernel has thread $(i, j)$ walk
+along row $i$ of $\mat{A}$ and column $j$ of $\mat{B}$, reading $2N$ numbers
+from HBM to compute $c_{ij} = \sum_k a_{ik} b_{kj}$. Over all $N^2$ threads
+that's $2N^3$ reads, though $\mat{A}$ and $\mat{B}$ contain only $2N^2$
+numbers between them: every number is fetched $N$ times, once for each thread
+that needs it.
+
+The fix is to let a block of threads share the fetching. Split $\mat{C}$
+into $T\times T$ tiles and give each tile to one block of $T^2$ threads. To
+compute its tile, the block needs a strip of $T$ rows of $\mat{A}$ and a strip
+of $T$ columns of $\mat{B}$. It walks along both strips one $T\times T$ tile
+at a time (Figure~\ref{fig:ch01-tiling}): all $T^2$ threads cooperatively
+copy one tile of $\mat{A}$ and one of $\mat{B}$ from HBM into shared memory,
+one number each (coalesced, of course); they wait at a barrier until the
+copying is done; then each thread does $T$ multiply--adds for its own entry
+using numbers from shared memory; they wait again, and move on to the next
+pair of tiles.
+
+\begin{figure}[!htb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\footnotesize\sffamily]
+  \def\S{2.4}  % matrix side
+  \def\t{0.6}  % tile side
+  % A
+  \draw[black!50] (0,0) rectangle (\S,\S);
+  \fill[lmblue!12] (0,{\S-2*\t}) rectangle (\S,{\S-\t});
+  \foreach \k in {0,...,3} \draw[lmblue!60] ({\k*\t},{\S-2*\t}) rectangle ++(\t,\t);
+  \fill[lmblue!55] ({1*\t},{\S-2*\t}) rectangle ++(\t,\t);
+  \node at (\S/2,-0.3) {$\mat{A}$\,{\scriptsize\sffamily\color{lmblue!80!black}: row strip}};
+  % B
+  \begin{scope}[xshift=3.3cm]
+  \draw[black!50] (0,0) rectangle (\S,\S);
+  \fill[lmcoral!12] ({2*\t},0) rectangle ({3*\t},\S);
+  \foreach \k in {0,...,3} \draw[lmcoral!60] ({2*\t},{\k*\t}) rectangle ++(\t,\t);
+  \fill[lmcoral!55] ({2*\t},{\S-2*\t}) rectangle ++(\t,\t);
+  \node at (\S/2,-0.3) {$\mat{B}$\,{\scriptsize\sffamily\color{lmcoral!80!black}: column strip}};
+  \end{scope}
+  % C
+  \begin{scope}[xshift=6.6cm]
+  \draw[black!50] (0,0) rectangle (\S,\S);
+  \foreach \k in {0,...,3} \foreach \j in {0,...,3} \draw[black!15] ({\k*\t},{\j*\t}) rectangle ++(\t,\t);
+  \fill[lmgreen!55] ({2*\t},{\S-2*\t}) rectangle ++(\t,\t);
+  \node at (\S/2,-0.3) {$\mat{C}$\,{\scriptsize\sffamily\color{lmgreen!50!black}: one block's tile}};
+  \end{scope}
+  \node at (2.85,\S/2) {$\times$};
+  \node at (6.15,\S/2) {$=$};
+  % shared memory box, above the matrices
+  \node[lmnode, draw=lmblue!70!black, fill=lmblue!6, align=center, font=\scriptsize\sffamily,
+        minimum width=6.4cm] (smem) at (5.0,3.45)
+     {shared memory: the current tile of $\mat{A}$ and tile of $\mat{B}$\\[1pt]
+      {\color{black!65}each number loaded once from HBM, then read by $T$ threads}};
+  \draw[lmarrow, lmblue!70!black] ({1.5*\t},{\S-\t}) to[out=90, in=180] (smem.west);
+  \draw[lmarrow, lmcoral!70!black] ({3.3+2.5*\t},{\S-\t}) -- ({3.3+2.5*\t},{3.45-0.42});
+  \draw[lmarrow, lmgreen!50!black] ({6.6+2.5*\t},{3.45-0.42}) --
+     node[right, font=\scriptsize\sffamily, text=lmgreen!40!black, align=left] {$T$ multiply--adds\\per thread}
+     ({6.6+2.5*\t},{\S-\t});
+\end{tikzpicture}
+\caption{Tiled matrix multiplication. The block that owns the green tile of
+$\mat{C}$ walks along a row strip of $\mat{A}$ and a column strip of
+$\mat{B}$, one pair of $T\times T$ tiles at a time (the darker pair is the
+current step), staging each pair in shared memory. Notice that every number
+copied into shared memory is then read $T$ times, once by each thread in its
+row or column of the tile, instead of being fetched from HBM $T$ separate
+times.}
+\label{fig:ch01-tiling}
+\end{figure}
+
+Count the HBM traffic. Each element of $\mat{A}$ that's loaded into shared
+memory is used by the $T$ threads in its tile row, and each element of
+$\mat{B}$ by the $T$ threads in its tile column, so the total traffic drops
+from $2N^3$ numbers to
+\begin{equation}\label{eq:ch01-tiled}
+  \frac{2N^3}{T}.
+\end{equation}
+(Another way to see it: there are $(N/T)^2$ blocks, each walking $N/T$ pairs
+of tiles of $T^2$ numbers each, so $(N/T)^2 \times (N/T) \times 2T^2 =
+2N^3/T$.)
+
+\begin{example}{What tiling buys}{ch01-tiling}
+Take $N = 4096$ in 32-bit floats on an A100. The arithmetic is $2N^3 =
+1.37\times10^{11}$ FLOPs, which at the $19.5$~TFLOP/s peak of the ordinary
+FP32 lanes takes $1.37\times10^{11}/1.95\times10^{13} = 7.0$~ms.
+
+\emph{Untiled}, ignoring caches: $2N^3$ reads of $4$ bytes is $550$~GB of
+traffic, taking $550\times10^{9}/1555\times10^{9} = 0.35$~s at full memory
+bandwidth. The lanes would be idle $98\%$ of the time.
+
+\emph{Tiled} with $T = 32$: the traffic falls by a factor of $32$ to
+$17.2$~GB, taking $11$~ms. Now memory time and arithmetic time are of the
+same order. The two tiles in shared memory occupy just $2\times32\times32
+\times4 = 8$~KB, a small fraction of an SM's $192$~KB, so the larger tiles
+real libraries use (and the extra reuse they get by keeping partial results
+in registers) fit comfortably.
+\end{example}
+
+Production libraries go much further, with bigger tiles, register-level
+tiling and, as Section~\ref{sec:ch01-tensor-cores} will show, hardware built
+for exactly this access pattern. But the principle is the one we just
+counted.
+
+\begin{keyidea}
+On a GPU, arithmetic is cheap and moving data is expensive. Fast GPU code
+keeps data as close to the arithmetic as possible: it fetches in coalesced
+chunks, stages reusable data in shared memory and registers, and uses each
+number many times per trip.
+\end{keyidea}
+
+Tiling isn't just for matrix products. The same idea, applied to
+attention with a clever twist to the softmax, is FlashAttention, the subject
+of Chapter~\ref{ch:06}.
+
+% ------------------------------------------------------------
+\section{Tensor cores: hardware that multiplies matrices}\label{sec:ch01-tensor-cores}
+
+In \seevol{7}{Chapter 7} and \seevol{8}{Chapter 3} we counted where a
+Transformer's FLOPs go, and the answer was: almost entirely into matrix products, the projections that make
+queries, keys and values, and the two big layers of each feed-forward block.
+When one operation dominates a workload that completely, it pays to build
+hardware for that operation alone. In 2017, NVIDIA's Volta generation (the
+V100) added such hardware to every SM and called it the \emph{tensor core}.
+
+An ordinary FP32 lane does one multiply--add per instruction: three numbers
+in, one out. A tensor core does a small \emph{matrix} multiply--add as a
+single operation (Figure~\ref{fig:ch01-mma}).
+
+\begin{figure}[!htb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\footnotesize\sffamily]
+  \def\cs{0.36}
+  \newcommand{\mtx}[4]{% x, y, colour, label
+    \foreach \i in {0,...,3} \foreach \j in {0,...,3}
+      \draw[#3!75!black, fill=#3!30, line width=0.4pt] (#1+\j*\cs,#2-\i*\cs) rectangle ++(\cs,-\cs);
+    \node[anchor=north] at (#1+2*\cs,#2-4*\cs-0.05) {#4};}
+  \mtx{0}{1.5}{lmgreen}{$\mat{D}$}
+  \node at (1.75,0.78) {$=$};
+  \mtx{2.1}{1.5}{lmcoral}{$\mat{A}$}
+  \node at (3.85,0.78) {$\times$};
+  \mtx{4.2}{1.5}{lmblue}{$\mat{B}$}
+  \node at (5.95,0.78) {$+$};
+  \mtx{6.3}{1.5}{lmgray}{$\mat{C}$}
+  % highlight one output entry and the row/column it uses
+  \draw[lmgreen!50!black, line width=1.2pt] (1*\cs,1.5-2*\cs) rectangle ++(\cs,-\cs);
+  \draw[lmcoral!60!black, line width=1.2pt] (2.1,1.5-2*\cs) rectangle ++(4*\cs,-\cs);
+  \draw[lmblue!60!black, line width=1.2pt] (4.2+1*\cs,1.5) rectangle ++(\cs,-4*\cs);
+  \draw[black!70, line width=1.2pt] (6.3+1*\cs,1.5-2*\cs) rectangle ++(\cs,-\cs);
+  \node[anchor=north, font=\scriptsize\sffamily, text=black!60] at (2.82,-0.38) {16-bit inputs};
+  \node[anchor=north, font=\scriptsize\sffamily, text=black!60] at (4.92,-0.38) {16-bit inputs};
+  \node[anchor=north, font=\scriptsize\sffamily, text=black!60] at (7.02,-0.38) {32-bit accumulator};
+  % right-hand annotation
+  \node[anchor=west, align=left, font=\scriptsize\sffamily] at (8.25,1.2)
+    {one operation:\\[1pt]$4\times4\times4 = 64$ multiply--adds\\[1pt]$= 128$ FLOPs};
+  \node[anchor=west, align=left, font=\scriptsize\sffamily, text=black!60] at (8.25,-0.25)
+    {an FP32 lane:\\[1pt]$d = a\times b + c$,\\one multiply--add};
+\end{tikzpicture}
+\caption{The operation a Volta-generation tensor core performs:
+$\mat{D} = \mat{A}\mat{B} + \mat{C}$ on $4\times4$ matrices, with 16-bit
+inputs and the products summed into 32-bit accumulators. The outlined output
+entry is the dot product of the outlined row of $\mat{A}$ and column of
+$\mat{B}$, plus the matching entry of $\mat{C}$. Notice that every input
+number is used four times within this single operation; later generations
+work on larger blocks per cycle, with even more reuse.}
+\label{fig:ch01-mma}
+\end{figure}
+
+\begin{definition}{Matrix multiply--accumulate}{ch01-mma}
+A \emph{matrix multiply--accumulate} (MMA) of shape $m\times n\times k$ takes
+$\mat{A}\in\R^{m\times k}$, $\mat{B}\in\R^{k\times n}$ and
+$\mat{C}\in\R^{m\times n}$ and computes
+\[
+  \mat{D} = \mat{A}\mat{B} + \mat{C}, \qquad
+  d_{ij} = c_{ij} + \sum_{l=1}^{k} a_{il}\, b_{lj},
+\]
+which takes $mnk$ multiply--adds ($2mnk$ FLOPs). A \emph{tensor core} is a
+unit that performs an MMA of a small fixed shape as one hardware operation,
+typically with low-precision inputs ($\mat{A}$, $\mat{B}$) and
+higher-precision accumulation ($\mat{C}$, $\mat{D}$).
+\end{definition}
+
+A big matrix product uses tensor cores through tiling, exactly as in
+Section~\ref{sec:ch01-memory}: the libraries break the product into tiles,
+stage tiles in shared memory and registers, and feed them to the tensor
+cores a small block at a time, with the running sums of each output tile held
+in the accumulators $\mat{C}$. How does a one-thread-at-a-time program
+drive a matrix unit? Through the warp: the $32$ threads of a warp each hold a
+few entries of the small $\mat{A}$, $\mat{B}$ and $\mat{C}$ blocks in their
+registers, and together they issue a single collective MMA instruction,
+which the tensor core of their processing block carries out. Each Volta tensor core does $64$
+multiply--adds per cycle. The A100's tensor cores do $256$ each per cycle on
+16-bit inputs, and with $4$ per SM that gives
+\[
+  108\ \text{SMs} \times 4 \times 256\ \tfrac{\text{FMAs}}{\text{cycle}}
+  \times 2\ \tfrac{\text{FLOPs}}{\text{FMA}} \times 1.41\times10^{9}\
+  \tfrac{\text{cycles}}{\text{s}} = 3.12\times10^{14}\ \text{FLOP/s},
+\]
+the $312$~TFLOP/s on the specification sheet: sixteen times the
+$19.5$~TFLOP/s of the ordinary lanes.
+
+\begin{whybox}{Tensor cores do the same multiplications as ordinary lanes. Where does the factor of 16 come from?}
+Three savings stack up, and none of them is ``the multipliers are faster''.
+
+\emph{Fewer instructions.} One tensor-core operation replaces dozens of
+separate FMA instructions, so the fetch--decode--schedule overhead of the
+whybox in Section~\ref{sec:ch01-simt} is paid once per block of work rather
+than once per multiply--add.
+
+\emph{Far less operand traffic.} This is the big one. Every operand of an
+arithmetic instruction has to be read from the register file, and register
+files can only supply so many numbers per cycle. A scalar FMA reads $3$
+numbers to do $1$ multiply--add. An $m\times n\times k$ MMA reads the $mk$
+entries of $\mat{A}$, the $kn$ of $\mat{B}$ and the $mn$ of $\mat{C}$, and
+does $mnk$ multiply--adds, so the work per number read is
+\[
+  \frac{mnk}{mk + kn + mn}
+  \;\overset{m=n=k=s}{=}\; \frac{s^3}{3s^2} = \frac{s}{3}.
+\]
+For the scalar FMA ($s=1$) that's $1/3$; for a $4\times4\times4$ MMA it's
+$64/48 = 4/3$, four times better; and it keeps growing with the block size.
+It's the same arithmetic-intensity argument that made big matrix products
+efficient in \seevol{1}{Chapter 8}, applied inside the chip: inside the
+tensor core, each number fetched is passed along to several multipliers by
+fixed wiring instead of being fetched again.
+
+\emph{Smaller multipliers.} The multiplier circuit's size grows roughly with
+the square of the number of significand bits it handles. An FP16 number has
+an $11$-bit significand against $24$ for a 32-bit float (BF16 has only $8$),
+so each FP16 multiplier needs roughly $(24/11)^2 \approx 5$ times less area, and the same
+silicon holds several times as many.
+\end{whybox}
+
+Figure~\ref{fig:ch01-peaks}(a) shows what this did to the peak throughput of
+NVIDIA's datacentre GPUs. Since tensor cores arrived, the 16-bit tensor-core
+peak has been eight to sixteen times the FP32 peak of the same chip, and
+from the GTX~580s that trained AlexNet in 2012 to the H100 of 2022 the
+headline number grew more than six hundredfold.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{ch01_peaks.pdf}
+\caption{Published peak throughput of four NVIDIA GPUs (dense, without the
+sparsity bonus some spec sheets add). (a) Ordinary 32-bit lanes against
+16-bit tensor cores, on a log scale. (b) The best arithmetic peak divided by
+memory bandwidth: how many FLOPs the chip can do in the time it takes to
+fetch one byte from its main memory. Notice that arithmetic has grown far
+faster than bandwidth: a modern GPU must do hundreds of operations with every
+byte it reads, or the arithmetic units starve.}
+\label{fig:ch01-peaks}
+\end{figure}
+
+Panel (b) is the one to stare at. Memory bandwidth grew too, but much more
+slowly than arithmetic. On the GTX~580, about $8$ FLOPs per byte fetched was
+enough to keep the arithmetic busy; on the H100 it takes nearly $300$. Only
+operations that reuse each byte hundreds of times, essentially large matrix
+products, can use the tensor cores' speed. Everything else is limited by
+memory. Chapter~\ref{ch:02} turns that observation into a precise tool.
+
+\begin{example}{One big matrix product, five ways}{ch01-matmul-times}
+Multiply two $4096\times4096$ matrices: $2\times4096^3 = 1.37\times10^{11}$
+FLOPs. The minimum time at each peak is FLOPs divided by FLOP/s:
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+hardware & TFLOP/s & time \\
+\midrule
+4 CPU cores (measured) & $\approx 0.6$ & $\approx 230$~ms \\
+A100, FP32 lanes & $19.5$ & $7.0$~ms \\
+A100, tensor, TF32 & $156$ & $0.88$~ms \\
+A100, tensor, BF16 & $312$ & $0.44$~ms \\
+H100, tensor, BF16 & $989$ & $0.14$~ms \\
+\bottomrule
+\end{tabular}
+\end{center}
+(The CPU row is a measured speed, not a peak.) Is the A100 at $0.44$~ms
+limited by memory instead? The two input matrices in 16-bit precision
+occupy $2\times4096^2\times2 = 67$~MB, which takes $43~\mu$s to read once at
+$1555$~GB/s. With good tiling the traffic is a small multiple of that, still
+well under $0.44$~ms, so this product can run close to the arithmetic peak.
+Smaller or skinnier products often can't, as Chapter~\ref{ch:02} will show.
+\end{example}
+
+The precisions in that table deserve a word. Tensor cores multiply in
+reduced precision and add up the results in 32-bit precision. \emph{FP16}
+and \emph{BF16} are two different 16-bit formats; \emph{TF32}, introduced
+with the A100, is a 19-bit format that keeps FP32's range with FP16's
+precision, so that code written for 32-bit numbers can use the tensor cores
+without change; and the H100 added 8-bit floating-point formats. What these
+formats are, why BF16 has displaced FP16 for training, and how to train
+without losing accuracy are the subject of Chapter~\ref{ch:03}.
+
+NVIDIA is not alone in this. Google's \emph{Tensor Processing Unit}, revealed
+in 2016 and described in a 2017 paper by Norman Jouppi and colleagues, was
+built around a $256\times256$ grid of 8-bit multiply--accumulate units
+through which numbers flow from neighbour to neighbour in lockstep (a
+\emph{systolic array}, named for the rhythmic pumping of the heart), so that
+each number fetched from memory is reused $256$ times. Other accelerators
+make the same bet in their own way: dedicate most of the chip to dense matrix
+arithmetic, and arrange the data flow so each operand is reused as many times
+as possible.
+
+\begin{inpractice}
+Getting the tensor cores to do your work is mostly a matter of not standing
+in their way.
+\begin{itemize}
+  \item \textbf{Use 16-bit inputs.} In PyTorch, run the forward and backward
+        passes under \texttt{torch.autocast} with the BF16 data type (details
+        in Chapter~\ref{ch:03}). For code that stays in 32-bit floats, the
+        one-line setting
+        \par{\centering\texttt{torch.set\_float32\_matmul\_precision("high")}\par}
+        lets matrix products use TF32 tensor cores.
+  \item \textbf{Mind the shapes.} Tensor cores work on fixed-size blocks, and
+        libraries tile matrices in multiples of those blocks. Dimensions that
+        are multiples of $8$ (for 16-bit types) let older GPUs use tensor
+        cores at all, and multiples of larger powers of two, such as $64$,
+        usually run faster still, since the tiles then divide the matrices
+        evenly. Andrej Karpathy reported a noticeable speed-up in his nanoGPT
+        code from simply padding GPT-2's vocabulary of $50{,}257$ tokens to
+        $50{,}304$, a multiple of $64$.
+  \item \textbf{Batch.} A matrix--vector product (one token, one user) has
+        no reuse to exploit, and runs at memory speed whatever the tensor
+        cores could do. Serving many requests together, so that the vectors
+        stack into a matrix, is how inference gets cheap (Chapter~\ref{ch:07}).
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{From pixels to perceptrons: how GPUs met deep learning}\label{sec:ch01-history}
+
+None of this was designed for machine learning. Figure~\ref{fig:ch01-timeline}
+traces how a chip for drawing triangles became the workhorse of AI.
+
+Graphics cards of the 1990s were \emph{fixed-function}: the steps of drawing
+a 3D scene (transforming the corners of triangles, filling in their pixels,
+applying textures) were wired into the silicon, and programmers could only
+choose among the options provided. In 1999 NVIDIA marketed its GeForce 256
+as ``the world's first GPU'', a graphics \emph{processor} that took over the
+geometry calculations from the CPU. Around 2001 came the decisive step:
+\emph{programmable shaders}, small programs, written by game developers, that
+the card ran once for every vertex or every pixel. To make a game look
+different, you wrote different shaders, and to run them for millions of
+pixels per frame, the cards grew more and more parallel shader processors.
+
+Researchers noticed that a pixel shader is a program that runs in parallel on
+every element of a two-dimensional array, which is a description of a great
+deal of scientific computing. So began a few years of glorious hacking known
+as GPGPU, ``general-purpose computing on GPUs''. To multiply matrices, you
+stored them as textures (images), wrote a shader that computed one entry of
+the product per ``pixel'', drew a rectangle covering the screen to make the
+shader run, and read the answer back as the colours of the resulting image.
+It worked, and it was often much faster than a CPU, but you had to disguise
+every computation as a drawing.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch01_timeline.pdf}
+\caption{From graphics cards to deep learning. Graphics hardware and GPU
+software above the line; machine learning on GPUs below. Notice the lag:
+general-purpose GPU programming arrived in 2006--2007, and it took deep
+learning about five years to show what it could do with it.}
+\label{fig:ch01-timeline}
+\end{widefigure}
+
+\begin{history}{Ian Buck and the road to CUDA (2004--2007)}
+Ian Buck, then a graduate student working in Pat Hanrahan's graphics group at
+Stanford, led the development of \emph{Brook}, a programming language that
+let people write programs for GPUs as computations on streams of data, with
+no triangles or textures in sight; the paper ``Brook for GPUs'' appeared at
+the SIGGRAPH conference in 2004. Buck then joined NVIDIA, where he and a team
+that included the GPU architect John Nickolls set out to make a GPU
+programmable in a lightly extended version of the C language.
+
+The result launched in November 2006 alongside the GeForce 8800 GTX. Its G80
+chip replaced separate vertex and pixel processors with a single array of
+identical processors, organised into streaming multiprocessors with shared
+memory, that could run graphics or anything else. The programming system,
+CUDA, let a programmer write a kernel in C, launch a grid of blocks of
+threads, and let the hardware handle the rest, the model of
+Section~\ref{sec:ch01-simt}. The first public release followed in 2007.
+Nickolls, Buck and two coauthors described the design in a 2008 article,
+``Scalable Parallel Programming with CUDA'', whose title states its central
+promise: the same program would run, and speed up, on GPUs with more and more
+cores.
+\end{history}
+
+Machine learning researchers were among the early adopters. In 2009, Rajat
+Raina, Anand Madhavan and Andrew Ng showed that GPUs could train large
+unsupervised models such as deep belief networks many times faster than
+CPUs. In 2010, Dan Cire\c{s}an and colleagues in J\"urgen Schmidhuber's lab
+in Switzerland trained large, plain multilayer perceptrons on GPUs and set a
+record on the MNIST digits, and over the next two years their GPU-trained
+convolutional networks won several image-recognition competitions.
+
+Then, in 2012, came AlexNet (\seevol{5}{Chapter 1}). Alex Krizhevsky wrote his
+own CUDA code for convolutional networks and trained the model on two NVIDIA
+GTX~580 gaming cards for five to six days. Two cards, not one, for a reason
+that will echo through this volume: the network was too big for the $3$~GB
+of memory on a single card. So Krizhevsky split it, putting half of each
+layer's units on each GPU and letting the two halves exchange activations
+only at certain layers. Running out of memory, working out exactly how much
+a model needs (Chapter~\ref{ch:04}), and splitting a model across several
+devices (Chapter~\ref{ch:05}) are problems that have only grown since.
+
+AlexNet's victory turned a niche into a stampede. NVIDIA released cuDNN, a
+library of tuned deep-learning kernels, in 2014; frameworks made GPU training
+a one-line change; and from 2017, with tensor cores, the hardware began to be
+shaped around neural networks rather than the other way round. Sara Hooker's 2020 essay \emph{The Hardware
+Lottery} makes the sobering point that research ideas often win partly
+because they happen to suit the hardware of their day. Neural networks, all
+dense matrix arithmetic and uniform parallel work, held a winning ticket
+they had bought decades before the draw.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch01-summary}
+
+A GPU is a throughput machine: it trades the CPU's machinery for running one
+thread fast for thousands of simple lanes. You program it one thread at a
+time; it runs threads in warps of 32, cheaply when they agree and wastefully
+when they diverge. It hides slow memory by switching among many resident
+warps, which works only if enough is in flight. Its memory is a pyramid, so
+fast code coalesces and tiles to reuse every number fetched. And tensor
+cores multiply small matrices in one step, making the balance between
+arithmetic and memory the central question of performance.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain the difference between latency and throughput, why
+        CPUs optimise one and GPUs the other, and why neural-network training
+        suits a throughput machine; and you can apply Amdahl's law.
+  \item You can compute a processor's peak FLOP/s from its number of units,
+        FMAs per cycle and clock rate, and reproduce the A100's $19.5$ and
+        $312$~TFLOP/s.
+  \item You can write and explain a simple CUDA-style kernel, compute which
+        thread handles which element, and say why blocks must be independent.
+  \item You can explain what a warp is, why SIMT execution saves chip area,
+        and calculate the cost of warp divergence, including why a rare
+        branch still slows almost every warp.
+  \item You can derive the latency-hiding formula $u = \min(1, wc/(c+m))$,
+        apply Little's law to find how much data must be in flight, and
+        explain how register use limits occupancy.
+  \item You can describe the GPU memory hierarchy with its rough sizes and
+        speeds, and explain coalescing and why tiling cuts memory traffic by
+        the tile size.
+  \item You can explain what a tensor core computes and where its speed-up
+        comes from, and estimate the minimum time of a matrix product on
+        different hardware.
+  \item You can tell the story from programmable shaders through CUDA to
+        AlexNet and tensor cores.
+\end{itemize}
+\end{recap}
+
+We've seen, again and again, the same tension: the arithmetic units can work
+far faster than memory can feed them, and whether a program is fast depends on
+how many operations it does per byte it moves. Chapter~\ref{ch:02} turns that
+tension into a single picture, the \emph{roofline}, which tells you from two
+numbers whether an operation will be limited by compute or by memory, why a
+matrix product can approach the peak while a simple element-wise operation
+can't get within sight of it, and how fusing operations together recovers
+some of the difference.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} For each job below, say whether it
+  suits a GPU or a CPU better, and why, using the ideas of latency,
+  throughput and divergence: (a) applying a blur filter to a 4K photograph;
+  (b) decompressing a file whose format makes each output byte depend on the
+  bytes decoded before it; (c) one training step of a large multilayer
+  perceptron on a batch of $512$ examples; (d) evaluating a deep decision
+  tree separately for each of a million inputs.
+  \label{exr:ch01-words}
+
+  \item \easy \emph{(Amdahl's law.)} In a training loop, $2\%$ of the time
+  goes on a sequential data-loading step that stays on the CPU, and the rest
+  is moved to a GPU that does it $50$ times faster. (a) What is the overall
+  speedup? (b) What is the largest possible speedup, however fast the GPU?
+  (c) What must the sequential fraction be for a $50\times$-faster GPU to give
+  an overall speedup of at least $40$?
+  \label{exr:ch01-amdahl}
+
+  \item \easy \emph{(Peaks from parts.)} An NVIDIA V100 has $80$ SMs, each
+  with $64$ FP32 lanes and $8$ tensor cores, and each tensor core does $64$
+  FP16 multiply--adds per cycle. Its peak clock is $1.53$~GHz. Compute its
+  peak FP32 and tensor-core throughputs, compare them with the published
+  $15.7$ and $125$~TFLOP/s, and find their ratio.
+  \label{exr:ch01-v100}
+
+  \item \medium \emph{(Thread indexing.)} A kernel processes $n =
+  10{,}000{,}000$ elements with one thread per element and blocks of $512$
+  threads. (a) How many blocks must be launched, and how many threads do no
+  useful work? (b) Which block and which thread within it handle element
+  $7{,}654{,}321$? (c) Which warp of its block is that thread in, and which
+  lane of the warp?
+  \label{exr:ch01-index}
+
+  \item \medium \emph{(Divergence, derived.)} Each of the $W$ lanes of a warp
+  independently takes the slow branch of an \texttt{if} with probability $p$.
+  (a) Derive the probability that the warp must execute both branches. (b)
+  For $W = 32$, show that this probability is largest at $p = 1/2$ and find
+  its value there. (c) Show that for small $p$ the probability that the slow
+  branch runs is approximately $Wp$, and check the approximation for $p =
+  0.001$ and $p = 0.01$ with $W=32$. When does it break down? (d) If instead
+  the $pn$ slow elements of an array of $n$ are stored contiguously, how many
+  warps can diverge at most?
+  \label{exr:ch01-divergence}
+
+  \item \medium \emph{(Latency hiding.)} In the model of
+  Section~\ref{sec:ch01-latency}, a kernel does $c = 10$ cycles of arithmetic
+  per memory access, and memory takes $m = 300$ cycles. (a) How many warps
+  per scheduler are needed for full utilisation? (b) What utilisation does it
+  achieve with the $16$ warps an A100 scheduler can hold? (c) The programmer
+  unrolls the loop so that each warp issues two independent loads together
+  and then does $2c = 20$ cycles of arithmetic per wait. What is the
+  utilisation now, and why does this help?
+  \label{exr:ch01-latency}
+
+  \item \medium \emph{(Little's law on an H100.)} An H100 has $132$ SMs and
+  $3.35$~TB/s of memory bandwidth, and can hold $2048$ threads per SM.
+  Assuming a memory latency of $400$~ns, how many bytes must be in flight per
+  SM to use the full bandwidth? Can this be achieved with one outstanding
+  4-byte load per thread? With one 16-byte load per thread (a
+  \texttt{float4})? What does this suggest about how memory-bound kernels are
+  written?
+  \label{exr:ch01-little}
+
+  \item \hard \emph{(Operand reuse in an MMA.)} (a) Show that an $m\times
+  n\times k$ matrix multiply--accumulate does $mnk/(mk + kn + mn)$
+  multiply--adds per input number. (b) Evaluate this for a scalar FMA, a
+  $4\times4\times4$ MMA, and the $16\times8\times16$ shape used by
+  warp-level tensor-core instructions on the A100. (c) Show that, among all
+  shapes with the same number of multiply--adds $V = mnk$, the cube $m = n =
+  k$ reads the fewest inputs. (\emph{Hint:} the arithmetic mean of three
+  positive numbers is at least their geometric mean.)
+  \label{exr:ch01-mma}
+
+  \item \hard \emph{(Tiling.)} (a) Re-derive the tiled traffic
+  \eqref{eq:ch01-tiled} by counting, for one block, how many numbers it loads
+  over its whole walk. (b) For $N = 8192$ in FP32 with $T = 64$, compute the
+  HBM traffic and the time to move it at $1555$~GB/s, and compare with the
+  time for the arithmetic at $19.5$~TFLOP/s. (c) How much shared memory do
+  the two tiles need? (d) A CUDA block can have at most $1024$ threads. Why
+  does that make ``one thread per output entry'' impossible for $T = 64$,
+  and how could the kernel be reorganised?
+  \label{exr:ch01-tiling}
+
+  \item \medium \emph{(Coding.)} Write a short Python function that
+  simulates the warp scheduler of Section~\ref{sec:ch01-latency} cycle by
+  cycle and returns the fraction of cycles in which it issues. Check that it
+  reproduces $u(w) = \min(1, wc/(c+m))$ for $c = 4$, $m = 12$ and $w = 1,
+  \ldots, 6$. Then change the scheduler to pick a \emph{random} ready warp
+  each cycle. Does the steady-state utilisation change? Explain.
+  \label{exr:ch01-sim}
+\end{exlist}

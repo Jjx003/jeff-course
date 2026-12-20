@@ -69,6 +69,6 @@ for ax, k, col in zip(axs[1:], ["drop", "blur", "true"], [lm.ACCENT, lm.ACCENT, 
     ax.scatter(X[:, 0], X[:, 1], s=2.5, color=col, lw=0)
     on, cov, ll = stats[k]
     ll_txt = f"{ll:.1f}" if ll > -1000 else f"{ll:.0f}"
-    ax.set_xlabel(f"samples on the data: {100*on:.0f}%\nbumps hit: {cov} of 8\nheld-out $\\log p$: ${ll_txt}$",
+    ax.set_xlabel(f"samples on the data: {100*on:.1f}%\nbumps hit: {cov} of 8\nheld-out $\\log p$: ${ll_txt}$",
                   fontsize=7.5, linespacing=1.25, labelpad=3)
 lm.save(fig, __file__, "ch01_judging")

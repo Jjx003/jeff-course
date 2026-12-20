@@ -1,5 +1,5 @@
 """Chapter 3, Sections 5-6: choosing the penalty honestly.
-(1) ch03_cv: 5-fold cross-validation for a ridge-regularised degree-9
+(1) ch03_cv: 5-fold cross-validation for a ridge-regularised degree-12
     polynomial on 30 synthetic points; per-fold curves, their mean with a
     +-1 standard-error band, the training error, and the true expected test
     error (known here only because the data are synthetic).
@@ -7,7 +7,7 @@
     error of a degree-9 polynomial fitted to Chapter 2's ten points.
     (a) training / validation / true test error versus step t; (b) the
     'filter factors' of gradient descent after t steps versus those of ridge
-    with lambda = 1/(2 eta t), as functions of the eigenvalue s of Phi^T Phi.
+    with lambda = 1/(2 eta t), as functions of the eigenvalue kappa of Phi^T Phi.
 Iterates are computed with the exact closed form (checked against a direct
 loop of 3000 steps) because the slowest directions need ~1e9 steps.
 Synthetic data: y = sin(2 pi x) + N(0, 0.2^2), seeded RNGs."""
@@ -143,7 +143,7 @@ def fig_early(M=9):
     ax.set_xscale("log"); ax.set_xlim(sg[0], sg[-1]); ax.set_ylim(-0.1, 1.15)
     ax.set_yticks([0, 0.5, 1])
     ax.set_xlabel(r"eigenvalue $\kappa_i$ of $\mathbf{\Phi}^{\mathsf{T}}\mathbf{\Phi}$ (curvature)")
-    ax.set_ylabel("fraction of $\\hat w_i$ learned")
+    ax.set_ylabel("fraction of $\\hat c_i$ learned")
     ax.text(1.2e-8, 0.92, "solid: gradient descent\nafter $t$ steps\ndashed: ridge with\n$\\lambda = 1/(2\\eta t)$", fontsize=7.5, color="#444", va="top")
     ax.set_title("(b) early stopping $\\approx$ ridge", loc="left", fontsize=9)
     fig.tight_layout(w_pad=1.2)

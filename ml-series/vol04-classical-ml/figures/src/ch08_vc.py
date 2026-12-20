@@ -126,9 +126,12 @@ def fig_growth():
     print("q95 gap", dict(zip(Ngrid, np.round(q95, 4))))
     print("VC bound at N=1000", np.sqrt((np.log(2000) + 1 + np.log(80)) / 1000))
     ax.plot(Nf, vc, color=lm.GREEN, lw=1.8)
+    ax.plot(Nf, one, color=lm.GRAY, lw=1.2, ls=(0, (1, 1.5)))
     ax.plot(Ngrid, q95, "o-", color=lm.ACCENT, ms=3.2, lw=1.3)
     ax.set_xscale("log"); ax.set_yscale("log")
-    ax.text(16000, 0.068, "VC bound ($d_{\\mathrm{VC}}=1$)", color=lm.GREEN, fontsize=7.8, ha="right")
+    ax.text(60, 0.6, "VC bound ($d_{\\mathrm{VC}}=1$)", color=lm.GREEN, fontsize=7.8, ha="left")
+    lm.annotate(ax, "Hoeffding for one\nfixed threshold (dotted)", (4000, np.sqrt(np.log(40) / 8000)),
+                (1500, 0.16), color="#666666")
     lm.annotate(ax, "actual worst gap over\nall thresholds (95% of\nsimulated training sets)",
                 (Ngrid[4], q95[4]), (24, 0.0065), color=lm.ACCENT)
     ax.set_xlabel("number of examples $N$")

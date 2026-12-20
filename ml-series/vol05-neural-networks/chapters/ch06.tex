@@ -1,0 +1,1455 @@
+% ============================================================
+% Volume 5, Chapter 6 — Optimisers That Actually Train Networks
+% Figures: figures/src/ch06_*.py (matplotlib; shared code in ch06_common.py);
+% two TikZ diagrams inline.
+% ============================================================
+\chapter{Optimisers That Actually Train Networks}\label{ch:06}
+
+\begin{bridge}
+You can build a deep network, initialise it so that signals survive the trip
+through its layers, and get every gradient from backpropagation. Volume~2
+introduced momentum, RMSProp and Adam on small, clean problems. This chapter
+takes them into real networks: why deep networks need a separate step size
+for every parameter, what Adam's update is really measuring, why its weight
+decay had to be fixed (AdamW), and how the learning rate should change over
+the course of training and with the batch size.
+\end{bridge}
+
+Here is a contest you can run in a lunch break. Take a ReLU network with six
+hidden layers of 64 units, initialised with He's rule from
+Chapter~\ref{ch:05}, and train it to sort the points of three interleaved
+spiral arms into their arms. Every contestant sees exactly the same
+minibatches of 64 points. The only thing that differs is the rule that turns
+gradients into weight updates. Plain stochastic gradient descent (SGD),
+SGD with momentum, and Adam each get to choose their best learning rate from
+a grid, and we count the steps each needs to push the training loss below
+$0.1$.
+
+Figure~\ref{fig:ch06-race}(a) shows the result. Plain SGD, at its best
+learning rate of about $0.3$, needs about 330 steps. Momentum needs about
+220. Adam needs about 140, well under half of SGD's count, on the same
+gradients. Panel (b) shows something more important than the winning
+times: how each method fares across the whole grid of learning rates. SGD
+reaches the target only for learning rates between about $0.03$ and $0.3$, a
+range of ten. Adam gets there for every rate from $3\times10^{-4}$ to
+$3\times10^{-2}$, a range of a hundred.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_race.pdf}
+  \caption{One network, three optimisers. A ReLU network with six hidden
+  layers of width 64 learns the synthetic three-arm spirals (1,500 points,
+  minibatches of 64). (a) Full-batch training loss for each method at its
+  best learning rate from the grid in (b), median of three seeds. (b) Steps
+  needed to bring the loss below $0.1$, against the learning rate (median of
+  three seeds; a cross at the top means the run diverged or never got there
+  within 1,500 steps). Notice that momentum's curve is SGD's slid ten times
+  to the left, and that Adam's valley is both lower and wider.}
+  \label{fig:ch06-race}
+\end{widefigure}
+
+Two features of Figure~\ref{fig:ch06-race}(b) are puzzles worth holding on
+to. First, momentum's best learning rate is about ten times \emph{smaller}
+than SGD's, as if momentum secretly multiplied the learning rate by ten.
+(It does, and we'll see exactly why.) Second, Adam doesn't just win at its
+best setting; it is forgiving, working well over a much wider range of
+learning rates. Since nobody knows the best learning rate for a new
+problem in advance, that forgiveness is worth at least as much as the speed.
+By the end of the chapter you'll be able to explain both, and you'll know
+the full recipe that trains most large networks today, from image
+classifiers to the language models behind chatbots: AdamW with a warmup and
+a decaying schedule, tuned with the batch size in mind.
+
+% ------------------------------------------------------------
+\section{Why deep networks are awkward to optimise}\label{sec:ch06-awkward}
+
+Volume~2 gave us the theory of gradient descent on a quadratic bowl
+(\seevol{2}{Chapter 5}): with one learning rate $\eta$ for every direction,
+the step must be small enough for the most sharply curved direction, so
+progress along the gentlest one is slow, and the condition number sets the
+pace. It also told us that minibatch gradients are noisy, and that the noise
+keeps SGD jittering above the minimum at a ``noise floor'' proportional to
+$\eta$ (\seevol{2}{Chapter 7}). A deep network has both problems at once,
+and in an extreme form.
+
+\sidenote{Notation: $\vect{g}_k \in \R^P$ is the minibatch gradient used at
+step $k$, for a network with $P$ parameters. \seevol{2}{Chapter 7} wrote
+$\hat{\vect{g}}_k$; we drop the hat so that hats can mean Adam's corrected
+averages.}%
+To see how extreme, let's look inside the race. Train the spiral network for
+three hundred steps, then, over the next hundred, record the typical size of
+every parameter's gradient. If plain SGD with $\eta = 0.1$ were fed those
+gradients, each parameter would move by $0.1$ times its gradient. Figure~\ref{fig:ch06-steps}
+shows how different those moves would be. The middle 98\% of the
+parameters' step sizes span more than five orders of magnitude: some
+parameters would move a few thousandths per step, others a hundred-millionth.
+A parameter on the slow end would need tens of millions of steps to travel
+as far as a fast one does in a hundred.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_steps.pdf}
+  \caption{Same gradients, two update rules. During steps 301--400 of
+  training the race's network with Adam, we record for each of its
+  parameters the root-mean-square size of its minibatch gradient and of
+  Adam's actual update. Gray: the steps plain SGD with $\eta = 0.1$ would
+  take with those gradients. Blue: the steps Adam ($\eta = 10^{-3}$) took.
+  Parameters whose gradient was exactly zero throughout (inputs to dead ReLU
+  units, Chapter~\ref{ch:05}) are left out. Notice how Adam squeezes more than five
+  decades of spread into about two, centred just below its learning rate.}
+  \label{fig:ch06-steps}
+\end{figure}
+
+Where does such a spread come from? Several places, all of which we've met.
+Chapter~\ref{ch:05} showed that the size of the backpropagated error drifts
+from layer to layer, so whole layers can sit at different gradient scales.
+A unit that's active for only a few inputs passes gradient to its incoming
+weights only when one of those inputs shows up in the minibatch, just like
+the weight for the word ``serendipity'' in \seevol{2}{Chapter 7}. Biases see
+the error directly, while a weight's gradient is the error multiplied by an
+activation, which may be large or tiny. And none of this stays put: as
+training proceeds, units switch on and off and the scales shift.
+
+On top of the spread sits the noise. A minibatch of 64 examples gives an
+estimate of the gradient, and for many parameters, especially late in
+training, the estimate is mostly noise: its sign flips from one minibatch to
+the next. A good optimiser should take confident steps where the gradient
+is consistent and timid ones where it isn't. Plain SGD does neither; it
+moves every parameter in proportion to whatever number came out of this
+particular minibatch.
+
+So we have a wish list, and the rest of the chapter grants it one wish at a
+time. We want \emph{memory}, to average out noise and build up speed along
+consistent directions (momentum, Section~\ref{sec:ch06-momentum}). We want a
+\emph{step size for each parameter}, matched to its own gradient scale
+(Adam, Section~\ref{sec:ch06-adam}). We want regularisation that keeps
+behaving like regularisation once the step sizes are adaptive (AdamW,
+Section~\ref{sec:ch06-adamw}). We want a learning rate that \emph{changes
+over time} (schedules, Section~\ref{sec:ch06-schedules}). And we want to
+know how all of it should change when we change the batch size
+(Section~\ref{sec:ch06-batch}).
+
+\begin{keyidea}
+In a deep network, different parameters' gradients differ by many orders of
+magnitude and are often dominated by minibatch noise. No single learning
+rate suits them all, which is why the optimisers that work keep a memory of
+past gradients and set a separate step size for every parameter.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Momentum, seen as a noise filter}\label{sec:ch06-momentum}
+
+Volume~2 met momentum as a heavy ball rolling through a narrow valley: its
+inertia damps the zig-zag across the valley and builds up speed along it,
+replacing the condition number $\kappa$ by $\sqrt\kappa$ in the convergence
+rate (\seevol{2}{Chapter 5}). Polyak's heavy-ball update, with velocity
+$\vect{v}$ and momentum coefficient $\beta \in [0, 1)$, was
+\begin{equation}\label{eq:ch06-heavy-ball}
+  \vect{v}_k = \beta\,\vect{v}_{k-1} - \eta\,\vect{g}_k, \qquad
+  \bm{\theta}_k = \bm{\theta}_{k-1} + \vect{v}_k .
+\end{equation}
+Open the source code of a deep-learning library, though, and you'll find
+something that looks different. PyTorch's SGD with momentum keeps a
+``buffer'' $\vect{b}$ and does
+\begin{equation}\label{eq:ch06-torch-momentum}
+  \vect{b}_k = \beta\,\vect{b}_{k-1} + \vect{g}_k, \qquad
+  \bm{\theta}_k = \bm{\theta}_{k-1} - \eta\,\vect{b}_k ,
+\end{equation}
+while Adam, as we'll see, keeps an \emph{exponential moving average} (EMA)
+\begin{equation}\label{eq:ch06-ema-momentum}
+  \vect{m}_k = \beta\,\vect{m}_{k-1} + (1 - \beta)\,\vect{g}_k, \qquad
+  \bm{\theta}_k = \bm{\theta}_{k-1} - \alpha\,\vect{m}_k ,
+\end{equation}
+all starting from zero. Three formulas, and every textbook and library seems
+to pick a different one.
+
+\begin{whybox}{Three momentum formulas in three places. Are they the same algorithm?}
+Yes: they produce exactly the same sequence of parameters, provided the
+learning rates are matched. Let's check, starting from the buffer form
+\eqref{eq:ch06-torch-momentum}.
+
+\emph{Buffer versus heavy ball.} Define $\vect{v}_k = -\eta\,\vect{b}_k$.
+Multiplying the buffer recursion by $-\eta$ gives $\vect{v}_k =
+\beta\vect{v}_{k-1} - \eta\vect{g}_k$, and the parameter update becomes
+$\bm{\theta}_k = \bm{\theta}_{k-1} + \vect{v}_k$. That is
+\eqref{eq:ch06-heavy-ball}, symbol for symbol. The buffer is just the
+velocity measured in units of $-\eta$.
+
+\emph{Buffer versus EMA.} Multiply the buffer recursion by $(1 - \beta)$:
+$(1-\beta)\vect{b}_k = \beta\,(1-\beta)\vect{b}_{k-1} + (1-\beta)\vect{g}_k$.
+This is the EMA recursion, so (both starting at zero) $\vect{m}_k =
+(1-\beta)\vect{b}_k$ at every step. The EMA form's update is then $\alpha\vect{m}_k =
+\alpha(1-\beta)\vect{b}_k$, which equals the buffer form's $\eta\vect{b}_k$
+exactly when
+\[
+  \alpha = \frac{\eta}{1 - \beta} .
+\]
+So the three are one algorithm in three costumes. The catch is the
+learning rate: an EMA-style $\alpha$ and a buffer-style $\eta$ differ by a
+factor of $1/(1 - \beta)$, which is $10$ for the usual $\beta = 0.9$.
+Copying a learning rate from a paper that uses one convention into code that
+uses the other is a classic way to be off by a factor of ten.
+\end{whybox}
+
+\subsection{Momentum multiplies the learning rate}
+
+That factor of $1/(1 - \beta)$ also solves the first puzzle of the race.
+Suppose the gradient changes slowly compared with the time momentum takes to
+build up, so that over the last few dozen steps it's roughly a constant
+$\vect{g}$. Unrolling the buffer,
+\[
+  \vect{b}_k = \vect{g}_k + \beta\vect{g}_{k-1} + \beta^2\vect{g}_{k-2} +
+  \cdots \approx \vect{g}\,(1 + \beta + \beta^2 + \cdots) = \frac{\vect{g}}{1 - \beta},
+\]
+by the geometric series $\sum_{j\ge0}\beta^j = 1/(1 - \beta)$. The step is then
+$\eta\vect{b}_k \approx \eta\vect{g}/(1 - \beta)$: plain SGD's step,
+multiplied by ten. In this regime, momentum with learning rate $\eta$ behaves
+like SGD with the \emph{effective learning rate}
+\begin{equation}\label{eq:ch06-eff-lr}
+  \eta_{\mathrm{eff}} = \frac{\eta}{1 - \beta} .
+\end{equation}
+In Figure~\ref{fig:ch06-race}(b), momentum's curve is SGD's curve slid to
+the left by a factor of ten: momentum at $\eta$ is roughly SGD at $10\eta$.
+For our spiral network the slide accounts for most of the difference
+between the two curves, though momentum's best run is also somewhat faster
+(220 steps against 330). In long, narrow valleys, the curvature-taming of
+\seevol{2}{Chapter 5} adds a bigger speed-up on top.
+
+\begin{pitfall}
+Tuning $\beta$ and $\eta$ as if they were independent knobs. Raising $\beta$
+from $0.9$ to $0.99$ raises the effective learning rate from $10\eta$ to
+$100\eta$, and a run that was stable will often diverge. If you change
+$\beta$, change $\eta$ with it to keep $\eta/(1 - \beta)$ roughly fixed,
+then fine-tune.
+\end{pitfall}
+
+\subsection{An average with a fading memory}
+
+The EMA form \eqref{eq:ch06-ema-momentum} shows momentum's other job
+best. Unrolled, with $\vect{m}_0 = \vect{0}$,
+\begin{equation}\label{eq:ch06-ema-unrolled}
+  \vect{m}_k = (1 - \beta)\sum_{j=0}^{k-1} \beta^{j}\,\vect{g}_{k-j} ,
+\end{equation}
+a weighted average of all the gradients so far, in which the gradient from
+$j$ steps ago gets weight $(1 - \beta)\beta^j$. Figure~\ref{fig:ch06-ema}
+shows both what this does to a noisy stream and the weights themselves.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_ema.pdf}
+  \caption{Momentum as a noise filter. (a) A stream of noisy ``gradients''
+  (gray dots) for one parameter: a true value (dashed) of $1$ that jumps to
+  $-0.5$ at step $200$, plus Gaussian noise of standard deviation $1$. The
+  exponential moving averages with $\beta = 0.9$ (coral) and $\beta = 0.99$
+  (blue) are bias-corrected as in Adam, Section~\ref{sec:ch06-adam}. (b) The weight $(1-\beta)\beta^j$
+  each average gives to the gradient from $j$ steps ago; the dotted line at
+  $j = 1/(1-\beta) = 10$ marks the rough length of the $\beta = 0.9$
+  memory. Notice the
+  trade-off: the longer memory is smoother but takes about a hundred steps
+  to notice that the true gradient has changed.}
+  \label{fig:ch06-ema}
+\end{widefigure}
+
+How much noise does the averaging remove? Model the gradient stream as a
+constant true value $\mu$ plus independent noise of variance $\sigma^2$ at
+each step, and look at a single coordinate after many steps, when the
+weights have settled at $(1-\beta)\beta^j$ for $j = 0, 1, 2, \dots$ The
+weights add up to $(1 - \beta)\cdot\frac{1}{1 - \beta} = 1$, so the average of
+the means is just $\mu$. For the variance, the variance of a sum of
+independent terms is the sum of their variances, and a constant factor $c$
+multiplies a variance by $c^2$ (\seevol{3}{Chapter 2}):
+\begin{equation}\label{eq:ch06-ema-var}
+  \Var(m) = \sum_{j \ge 0} (1-\beta)^2\beta^{2j}\sigma^2
+          = \frac{(1 - \beta)^2}{1 - \beta^2}\,\sigma^2
+          = \frac{1 - \beta}{1 + \beta}\,\sigma^2 ,
+\end{equation}
+using the geometric series again (now with ratio $\beta^2$) and then $1 -
+\beta^2 = (1 - \beta)(1 + \beta)$. An ordinary average of $n$ independent
+samples has variance $\sigma^2/n$, so the EMA is worth an average of $n =
+(1 + \beta)/(1 - \beta)$ gradients: $19$ for $\beta = 0.9$, $199$ for $\beta =
+0.99$. Its standard deviation is $\sqrt{0.1/1.9} \approx 0.23$ times the raw
+noise for $\beta = 0.9$, which you can see in the coral curve of
+Figure~\ref{fig:ch06-ema}(a).
+
+The price is lag. The average age of the gradients in the mix is
+\[
+  \sum_{j \ge 0} j\,(1 - \beta)\beta^j = \frac{\beta}{1 - \beta}
+\]
+steps (Exercise~\ref{exr:ch06-ema} walks through the sum): $9$ steps for
+$\beta = 0.9$, $99$ for $\beta = 0.99$. When the true gradient changes, as at
+step $200$ in Figure~\ref{fig:ch06-ema}, the average needs about that long to
+catch up. A long memory gives a smooth estimate of a gradient that is
+already out of date. The everyday default $\beta = 0.9$ is a compromise: a
+tenfold reduction in noise variance, at the cost of looking about nine steps
+into the past.
+
+An honest footnote before we move on. If the learning rate is small, so that
+the parameters barely move over $1/(1-\beta)$ steps, averaging ten gradients
+and then stepping ten times as far is almost the same as taking ten small
+steps with the raw gradients, which is exactly what plain SGD at $\eta/(1 -
+\beta)$ would do. In that regime momentum's noise filtering buys little that
+a larger learning rate wouldn't. Its real advantages appear at larger
+learning rates, where the parameters move appreciably within the averaging
+window, and in ill-conditioned valleys. And, as we'll see next, the averaged
+gradient is the essential first half of Adam.
+
+Libraries also offer \emph{Nesterov momentum}, the look-ahead variant of
+\seevol{2}{Chapter 5}. In buffer form it changes only the step, which uses
+$\vect{g}_k + \beta\vect{b}_k$ instead of $\vect{b}_k$: a step that leans
+further in the direction momentum is about to carry us anyway. It is a
+small, often helpful change, and it is a single flag in most libraries.
+
+% ------------------------------------------------------------
+\section{Adam, from the inside}\label{sec:ch06-adam}
+
+Momentum grants our first wish. For the second, a separate step size for
+every parameter, let's try the most radical idea first and then repair it.
+
+Suppose we threw away the size of each gradient component and kept only its
+sign:
+\[
+  \theta_{k,i} = \theta_{k-1,i} - \eta\,\operatorname{sign}(g_{k,i}) .
+\]
+Every parameter moves by exactly $\eta$ per step, whether its gradient is
+$10^{-8}$ or $10^{3}$. The five-decade spread of Figure~\ref{fig:ch06-steps}
+vanishes at a stroke, and $\eta$ acquires a plain meaning: how far a
+parameter moves per step. This \emph{sign descent} is not a crazy idea; with
+full-batch gradients it works rather well, and it is the core of Rprop, a
+full-batch method that Martin Riedmiller and Heinrich Braun published in
+1993. With minibatches it has a serious flaw. For a parameter whose gradient is mostly noise, the sign is a
+coin toss, yet sign descent moves it by the full $\eta$ every step, in a
+random direction. We'd like the step to be large when the sign is reliable
+and small when it isn't.
+
+Adam is the repair, and it can be read as a \emph{smoothed} sign. Replace
+the gradient in the numerator by its running average $\hat{m}_i$, which
+cancels noise, and replace the absolute value that turns $g$ into
+$\operatorname{sign}(g) = g/\abs{g}$ by a running root-mean-square
+$\sqrt{\hat{v}_i}$. The step for parameter $i$ is $\eta\,\hat m_i/\sqrt{\hat v_i}$.
+In fact, set both averaging coefficients to zero (no memory at all) and
+Adam's step becomes $\eta\,g_i/\sqrt{g_i^2} = \eta\operatorname{sign}(g_i)$:
+sign descent exactly. Adam is sign descent with memory.
+
+\begin{definition}{Adam}{ch06-adam}
+Let $\bm{\theta}\in\R^P$ be the parameters and $\vect{g}_k\in\R^P$ the
+minibatch gradient at step $k = 1, 2, \dots$, evaluated at
+$\bm{\theta}_{k-1}$. Choose a learning rate $\eta_k > 0$ (possibly from a
+schedule), decay rates $\beta_1, \beta_2 \in [0, 1)$ and a small $\epsilon >
+0$. Starting from $\vect{m}_0 = \vect{v}_0 = \vect{0} \in \R^P$, Adam
+computes, with every operation acting element by element,
+\begin{align}
+  \vect{m}_k &= \beta_1\vect{m}_{k-1} + (1 - \beta_1)\,\vect{g}_k ,
+  & \vect{v}_k &= \beta_2\vect{v}_{k-1} + (1 - \beta_2)\,\vect{g}_k^2 ,
+  \label{eq:ch06-adam-avg}\\
+  \hat{\vect{m}}_k &= \frac{\vect{m}_k}{1 - \beta_1^k} ,
+  & \hat{\vect{v}}_k &= \frac{\vect{v}_k}{1 - \beta_2^k} ,
+  \label{eq:ch06-adam-bias}\\
+  \bm{\theta}_k &= \bm{\theta}_{k-1} - \eta_k\,\frac{\hat{\vect{m}}_k}{\sqrt{\hat{\vect{v}}_k} + \epsilon} .
+  \label{eq:ch06-adam-step}
+\end{align}
+Here $\vect{g}_k^2$ is the vector of squared components. The usual defaults
+are $\beta_1 = 0.9$, $\beta_2 = 0.999$, $\epsilon = 10^{-8}$, with $\eta$
+around $10^{-3}$ for small networks and smaller for large ones.
+\end{definition}
+
+Diederik Kingma and Jimmy Ba, who introduced the method in 2014
+(\seevol{2}{Chapter 7} told the story), named it for \emph{adaptive moment
+estimation}, and the two averages are the ``moments'' in the name. The
+first moment $\vect{m}_k$ is the EMA momentum of
+\eqref{eq:ch06-ema-momentum}. The second moment $\vect{v}_k$ is an EMA of
+squared gradients, RMSProp's denominator from \seevol{2}{Chapter 7}. The hats
+are bias corrections, which we'll justify in a moment.
+Figure~\ref{fig:ch06-adamflow} draws the data flow for one parameter. Notice
+what Adam must store: two extra numbers per parameter, so its memory for
+optimiser state is twice the size of the model itself (an accounting
+\seevol{12}{Chapter 4} takes seriously for models with billions of
+parameters).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  op/.style={draw=accent, fill=accent!8, rounded corners=3pt, font=\footnotesize,
+             inner sep=3pt, minimum height=6.5mm, align=center},
+  val/.style={font=\small, inner sep=1pt},
+  lb/.style={font=\footnotesize, inner sep=1.5pt},
+  fl/.style={-{Stealth[length=1.8mm]}, thick, accent!80!black},
+  dk/.style={-{Stealth[length=1.8mm]}, thick, lmcoral!90!black}]
+  \node[val] (g) at (0,0) {$g_k$};
+  \node[op] (e1) at (1.9,1.0) {EMA, $\beta_1$};
+  \node[op] (sq) at (1.05,-1.0) {square};
+  \node[op] (e2) at (2.75,-1.0) {EMA, $\beta_2$};
+  \node[op] (c1) at (4.55,1.0) {$\div\,(1-\beta_1^k)$};
+  \node[op] (c2) at (4.95,-1.0) {$\div\,(1-\beta_2^k)$};
+  \node[op] (rt) at (7.15,-1.0) {$\sqrt{\,\cdot\,}+\epsilon$};
+  \node[op, circle, inner sep=1.5pt] (dv) at (8.35,0) {$\div$};
+  \node[op] (lr) at (9.55,0) {$\times\,\eta_k$};
+  \node[val, anchor=west] (th) at (10.45,0) {$-\Delta\theta_k$};
+  \draw[fl] (g) |- (e1);
+  \draw[fl] (g) |- (sq);
+  \draw[fl] (sq) -- (e2);
+  \draw[fl] (e1) -- node[lb, above]{$m_k$} (c1);
+  \draw[fl] (e2) -- node[lb, above]{$v_k$} (c2);
+  \draw[fl] (c2) -- node[lb, above]{$\hat v_k$} (rt);
+  \draw[fl] (c1) -| node[lb, above, pos=0.35]{$\hat m_k$} (dv);
+  \draw[fl] (rt) -| (dv);
+  \draw[fl] (dv) -- (lr);
+  \draw[fl] (lr) -- (th);
+  \node[lb, text=black!60] at (3.2,1.6) {smoothed gradient (momentum)};
+  \node[lb, text=black!60] at (4.1,-1.6) {typical size of the gradient (RMS)};
+  \node[lb, text=accent!80!black, anchor=west] at (8.65,0.5) {a number of order $\pm1$};
+  \node[op, draw=lmcoral, fill=lmcoral!10] (wd) at (9.35,-1.15) {$-\eta_k\lambda\,\theta_{k-1}$};
+  \draw[dk] (wd.east) -| (10.33,-0.06);
+  \node[lb, text=lmcoral!85!black, anchor=north] at (9.35,-1.5) {AdamW only};
+\end{tikzpicture}
+\caption{Adam's update for one parameter. The gradient feeds two running
+averages: of itself (top), which smooths out noise, and of its square
+(bottom), which tracks its typical size. Each is corrected for having
+started at zero, and their ratio is a number of order $\pm1$ whatever the
+gradient's scale; the learning rate turns it into a step. AdamW
+(Section~\ref{sec:ch06-adamw}) adds a decay term that bypasses the
+normalisation.}
+\label{fig:ch06-adamflow}
+\end{figure}
+
+Let's run it by hand on numbers chosen to show off its main trick.
+
+\begin{example}{Three steps of Adam by hand}{ch06-three-steps}
+A network has two parameters whose gradients live on very different scales:
+parameter A's are in the single digits, parameter B's in the hundredths.
+Over three steps the minibatch gradients are
+\[
+  \vect{g}_1 = (4,\ 0.010), \quad \vect{g}_2 = (6,\ 0.012), \quad
+  \vect{g}_3 = (5,\ -0.004).
+\]
+Use $\eta = 10^{-3}$, $\beta_1 = 0.9$, $\beta_2 = 0.999$, and ignore
+$\epsilon$ (it is far smaller than any $\sqrt{\hat v}$ here).
+
+\emph{Step 1.} $\vect{m}_1 = 0.1\,\vect{g}_1 = (0.4,\ 0.001)$ and $\vect{v}_1
+= 0.001\,\vect{g}_1^2 = (0.016,\ 10^{-7})$. The corrections divide by $1 -
+0.9 = 0.1$ and $1 - 0.999 = 0.001$, giving $\hat{\vect m}_1 = (4,\ 0.010) =
+\vect{g}_1$ and $\hat{\vect v}_1 = (16,\ 10^{-4}) = \vect{g}_1^2$. The ratio
+is $\hat m/\sqrt{\hat v} = (4/4,\ 0.01/0.01) = (1,\ 1)$. Both parameters
+step by exactly $\eta = 0.001$, although their gradients differ by a factor
+of $400$.
+
+\emph{Step 2.} $\vect{m}_2 = 0.9(0.4,\ 0.001) + 0.1(6,\ 0.012) = (0.96,\
+0.0021)$, and $\vect{v}_2 = 0.999(0.016,\ 10^{-7}) + 0.001(36,\ 1.44\times10^{-4})
+= (0.051984,\ 2.439\times10^{-7})$. Dividing by $1 - 0.9^2 = 0.19$ and $1 -
+0.999^2 = 0.001999$: $\hat{\vect m}_2 = (5.0526,\ 0.011053)$, $\hat{\vect
+v}_2 = (26.005,\ 1.2201\times10^{-4})$, so $\sqrt{\hat{\vect v}_2} =
+(5.0995,\ 0.011046)$ and the ratio is $(0.9908,\ 1.0006)$. Both
+gradients agreed in sign with step 1, and both parameters again move by
+almost exactly $\eta$.
+
+\emph{Step 3.} Parameter B's gradient has flipped sign. Now $\vect{m}_3 =
+0.9(0.96,\ 0.0021) + 0.1(5,\ -0.004) = (1.364,\ 0.00149)$ and $\vect{v}_3 =
+(0.076932,\ 2.5966\times10^{-7})$. Dividing by $1 - 0.9^3 = 0.271$ and $1 -
+0.999^3 \approx 0.002997$: $\hat{\vect m}_3 = (5.0332,\ 0.0054982)$ and
+$\sqrt{\hat{\vect v}_3} = (5.0665,\ 0.0093080)$, so the ratio is $(0.9934,\
+0.5907)$. Parameter A, whose gradient is consistent, keeps moving at full
+speed; parameter B, whose evidence has become mixed, slows to $59\%$.
+
+After three steps, both parameters have moved by about $0.003$ and $0.0026$.
+Plain SGD would have needed a learning rate around $0.0002$ to move A that
+far, and at that rate B would have moved by about $4\times10^{-6}$: more than
+seven hundred times less.
+\end{example}
+
+\subsection{Why the hats?}
+
+Both averages start at zero, and an EMA that starts at zero is too small at
+first: after one step, $\vect{m}_1$ is only a tenth of $\vect{g}_1$.
+\seevol{2}{Chapter 7} computed that for a \emph{constant} gradient $g$ the
+first average is $m_k = (1 - \beta_1^k)\,g$, and the hats divide this
+shortfall out. The same holds on average for noisy gradients. Suppose the
+$\vect{g}_k$ are random with the same mean $\E[\vect{g}_k] = \bm{\mu}$ at every
+step. Taking expectations of \eqref{eq:ch06-ema-unrolled} (linearity of
+expectation), then summing the finite geometric series $\sum_{j=0}^{k-1}\beta^j
+= (1 - \beta^k)/(1 - \beta)$:
+\[
+  \E[\vect{m}_k] = (1 - \beta_1)\sum_{j=0}^{k-1}\beta_1^{j}\,\bm{\mu}
+  = (1 - \beta_1^k)\,\bm{\mu}
+  \quad\Longrightarrow\quad \E[\hat{\vect m}_k] = \bm{\mu} .
+\]
+Exactly the same argument with $\vect{g}_k^2$ in place of $\vect{g}_k$ shows
+that $\hat{\vect v}_k$ is an unbiased estimate of $\E[\vect{g}_k^2]$, the
+mean squared gradient. The corrections are what made step~1 of the example
+come out at exactly $\eta$.\marginfig{ch06_bias.pdf}{Adam's step, in units of $\eta$, for a steady
+gradient. Without corrections the early steps are several times too big;
+correcting only $m$ makes the first step $32$ times too big.}
+
+\begin{whybox}{Why bother correcting for the zero start, if the effect has gone after a few thousand steps?}
+Because a few thousand steps is a long time to take wrongly sized steps, and
+the error is not small. Take a steady gradient $g$ and see what step Adam
+would take without the hats. At step 1, $m_1/\sqrt{v_1} = 0.1g/\sqrt{0.001g^2}
+= 0.1/0.0316 \approx 3.2$: a step of $3.2\eta$, and over the next few
+steps the numerator catches up faster than the denominator, so the step
+keeps growing, peaking at about $6.6\eta$ around step 12. Worse, suppose we corrected
+the numerator but forgot the denominator: then the step is
+$1/\sqrt{1 - \beta_2^k}$ times $\eta$, which is $1/\sqrt{0.001} \approx 32$ at
+step 1 and still about $1.3$ after a thousand steps. The margin figure plots both.
+
+The two averages warm up at different speeds, because $\beta_2 = 0.999$
+remembers a hundred times longer than $\beta_1 = 0.9$. Uncorrected, the
+denominator stays far too small for hundreds of steps while the numerator
+has already caught up, so the ratio overshoots. The overshoot is worst
+exactly when the network is fresh, its weights random and its gradients
+large, which is the worst possible time for steps several times bigger than
+intended. The correction costs two scalar divisions per step and removes
+the problem entirely.
+\end{whybox}
+
+\subsection{What Adam's step measures}
+
+The example suggests a reading of the ratio $\hat m/\sqrt{\hat v}$: close to
+$\pm1$ when the gradient is consistent, smaller when it isn't. Let's make
+that precise. Fix one parameter and model its minibatch gradients as
+independent draws with mean $\mu$ and standard deviation $\sigma$. After
+many steps, $\hat m$ is an average of many recent gradients, so it is close
+to their mean $\mu$; $\hat v$ averages their squares, so it is close to
+\[
+  \E[g^2] = \Var(g) + (\E[g])^2 = \sigma^2 + \mu^2 ,
+\]
+using the identity $\Var(g) = \E[g^2] - (\E[g])^2$ (\seevol{3}{Chapter 2}).
+Therefore
+\begin{equation}\label{eq:ch06-snr}
+  \frac{\hat m}{\sqrt{\hat v}} \approx \frac{\mu}{\sqrt{\mu^2 + \sigma^2}}
+  = \frac{r}{\sqrt{1 + r^2}}, \qquad r = \frac{\mu}{\sigma},
+\end{equation}
+where the last step divides top and bottom by $\sigma$. The quantity $r$ is
+the gradient's \emph{signal-to-noise ratio}: how big its consistent part is
+compared with its random part.
+
+Equation \eqref{eq:ch06-snr} is the heart of Adam, so look at its limits.
+When the signal dominates ($r \gg 1$), the ratio tends to $\pm1$: the
+parameter moves by $\eta$ per step, like sign descent. When noise
+dominates ($r \ll 1$), $\sqrt{1 + r^2} \approx 1$ and the ratio is about $r$:
+the step is $\eta\mu/\sigma$, small in proportion to how unreliable the
+direction is. Either way, the \emph{scale} of the gradient has dropped out.
+Multiply every gradient of a parameter by a thousand and both $\mu$ and
+$\sigma$ grow a thousandfold, leaving $r$, and the step, unchanged. That
+is why Adam's histogram in Figure~\ref{fig:ch06-steps} is so much narrower
+than SGD's: Adam's step depends on a parameter's signal-to-noise ratio, not
+on the size of its gradient.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_snr.pdf}
+  \caption{Adam's step is set by the signal-to-noise ratio, not the size,
+  of the gradient. Each dot: Adam with default $\beta$s fed $6{,}000$
+  independent gradients with mean $\mu$ and standard deviation $\sigma$;
+  shown is the mean step over the last $3{,}000$, in units of $\eta$, and
+  the band holds the middle 80\% of the individual steps. The curve is the
+  prediction \eqref{eq:ch06-snr}. Running the experiment with $\sigma =
+  10^{-3}$ and with $\sigma = 10^{3}$ gives the same dots.}
+  \label{fig:ch06-snr}
+\end{figure}
+
+Figure~\ref{fig:ch06-snr} checks the prediction against simulation. The
+dots follow the curve closely, though not perfectly: $\hat m$ averages only
+about nineteen gradients' worth of noise (equation~\eqref{eq:ch06-ema-var}), so it
+fluctuates around $\mu$, and the band shows that individual steps scatter
+widely even when their average is right. The approximation $\hat m \approx
+\mu$ is a statement about the typical step, not every step.
+
+\begin{intuition}
+Think of Adam as giving each parameter its own volume knob, set
+automatically by how much the minibatches agree about it. A parameter whose
+gradient points the same way batch after batch is turned up to full volume,
+$\eta$ per step. A parameter whose gradient is a cacophony of disagreeing
+minibatches is turned down, almost to silence. What the knob never
+responds to is how loud the gradient is in absolute terms; a parameter
+shouting $10^{3}$ and one whispering $10^{-3}$ get the same treatment if their
+minibatches agree equally well.
+\end{intuition}
+
+The constant $\epsilon$ in \eqref{eq:ch06-adam-step} exists to stop division
+by zero, and usually it is invisible. But it sets a floor on the
+denominator: for a parameter whose RMS gradient $\sqrt{\hat v}$ falls below
+$\epsilon$, Adam stops normalising and the step becomes about $\eta\hat
+m/\epsilon$, which is momentum SGD with the enormous learning rate
+$\eta/\epsilon$.\gotchanote{When training in 16-bit arithmetic, $10^{-8}$
+can round to zero; values like $10^{-6}$ are then common.}
+In practice $\epsilon$ is occasionally raised (to $10^{-6}$ or even larger)
+precisely to make Adam behave a little more like SGD for tiny gradients.
+
+\subsection{What Adam cannot see}
+
+Volume~2 warned that dividing by the RMS gradient is not the same as
+dividing by the curvature, which is what an ideal per-direction step would
+do. There is a second, more geometric limitation: Adam's knobs are attached
+to the \emph{coordinate axes}, one per parameter. It can stretch or shrink
+the step along each axis, but it cannot rotate it.
+
+Figure~\ref{fig:ch06-rotate} shows what that means. In panel (a) a narrow
+valley runs along the $\theta_1$ axis. The steep direction is $\theta_2$, so
+$\theta_2$'s gradients are large and $\theta_1$'s small, and Adam's
+per-coordinate scaling evens them out; it strides down the valley while
+gradient descent, held to a learning rate the steep walls can tolerate,
+lags behind. In panel (b) the identical valley is
+rotated by $45^\circ$. Now every gradient has large components along
+\emph{both} axes, so both coordinates get the same scaling and Adam has
+nothing to exploit. It ends up no better than plain gradient descent, and
+in this run noticeably worse.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_rotate.pdf}
+  \caption{Adam's per-parameter scaling only sees the axes. A quadratic
+  valley with curvatures $1$ and $100$, exact gradients, $50$ steps from the
+  same distance to the minimum (star). Blue: Adam ($\eta = 0.05$); gray:
+  gradient descent ($\eta = 0.019$, just under its limit $2/100$); the
+  diamond and the square mark where each has got to after the last step.
+  (a) The valley lies along the axes, and Adam walks down it. (b) The same
+  valley rotated by $45^\circ$: Adam's advantage is gone. (c) The loss for
+  both cases; gradient descent's curve is the same in both, because
+  rotating the bowl does not change what it does.}
+  \label{fig:ch06-rotate}
+\end{widefigure}
+
+Real networks sit somewhere between the two panels. Many of the scale
+differences really are per-parameter (per layer, per unit, per input
+feature) and Adam captures them, which is why it works so well. The
+interactions between parameters, the rotated part of the curvature, it
+cannot see. Capturing them means treating each weight matrix as a matrix
+rather than as a bag of independent numbers, and a line of research builds
+optimisers that do exactly that, with Shampoo (2018) and Muon (2024) as
+examples. Adam, cheap and robust, remains the default.
+
+\begin{inpractice}
+For transformers and most large models, the standard is AdamW (next
+section) with $\beta_1 = 0.9$ and a somewhat shorter memory for the second
+moment than the paper's default: GPT-3 and the LLaMA models, for example,
+used $\beta_2 = 0.95$. A shorter memory lets $\hat v$ react faster when a
+parameter's gradient suddenly grows, which protects against the occasional
+wildly large step. Peak learning rates for large models are typically a few
+times $10^{-4}$ or less, and smaller the bigger the model. Runs usually also \emph{clip}
+gradients, rescaling the whole gradient vector whenever its norm exceeds a
+threshold such as $1$, as a seatbelt against rare spikes;
+\seevol{8}{Chapter 4} has the full recipe for very large runs.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Weight decay, done right: AdamW}\label{sec:ch06-adamw}
+
+Big networks need regularising. The simplest regulariser in the book is the
+$L_2$ penalty of ridge regression (\seevol{4}{Chapter 3}): add
+$\tfrac{\lambda}{2}\norm{\bm{\theta}}^2$ to the loss, so that the optimiser
+prefers small weights. Its gradient is $\lambda\bm{\theta}$, so with plain SGD
+the update becomes
+\begin{equation}\label{eq:ch06-sgd-l2}
+  \bm{\theta}_k = \bm{\theta}_{k-1} - \eta\bigl(\vect{g}_k + \lambda\bm{\theta}_{k-1}\bigr)
+  = (1 - \eta\lambda)\,\bm{\theta}_{k-1} - \eta\,\vect{g}_k .
+\end{equation}
+Read the right-hand side as two separate actions: first shrink every weight
+by the factor $1 - \eta\lambda$, then take an ordinary gradient step. The
+shrinking is called \emph{weight decay}: left alone, a weight would decay
+geometrically towards zero, like a radioactive sample. For SGD, ``add an
+$L_2$ penalty'' and ``decay the weights'' are one and the same thing, and the
+two names were used interchangeably for years.
+
+For Adam they are not the same. If we add $\lambda\bm{\theta}$ to the
+gradient, as for SGD, the penalty's gradient passes through the whole
+Adam machine of Figure~\ref{fig:ch06-adamflow}: it is averaged into
+$\vect{m}$, squared into $\vect{v}$, and, crucially, divided by $\sqrt{\hat
+v}$. The shrinkage a weight feels is no longer $\eta\lambda\theta$ but
+roughly
+\begin{equation}\label{eq:ch06-l2-adam}
+  \frac{\eta\,\lambda\,\theta}{\sqrt{\hat v}} ,
+\end{equation}
+so it depends on the size of that weight's gradient. A weight with large,
+noisy gradients has a large $\sqrt{\hat v}$ and is barely regularised. A
+weight with tiny gradients has its penalty magnified. The penalty
+$\tfrac{\lambda}{2}\norm{\bm{\theta}}^2$ was supposed to express the same
+preference for smallness for every weight; under Adam, how hard a weight is
+pulled towards zero depends instead on an accident of its gradient
+statistics.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_decay.pdf}
+  \caption{An $L_2$ term inside Adam is not weight decay. Three weights start
+  at $1$. The loss does not depend on them at all; their minibatch gradients
+  are pure noise of standard deviation $\sigma = 0.01$ (gold), $1$ (coral)
+  and $10$ (blue), three runs each. A regulariser with $\lambda = 0.1$
+  should pull all three to zero at the same rate, $e^{-\eta\lambda k}$
+  (dashed), with $\eta = 10^{-3}$. (a) Adam with $\lambda\theta$ added to the
+  gradient: the regularisation strength depends on the noise. (b) AdamW:
+  every weight decays alike.}
+  \label{fig:ch06-decay}
+\end{widefigure}
+
+Figure~\ref{fig:ch06-decay} isolates the effect with three weights that
+the loss doesn't care about at all, so that only the regulariser should
+move them. Their gradient noise differs, $\sigma = 0.01$, $1$ and $10$, and
+equation \eqref{eq:ch06-l2-adam} predicts all three behaviours in panel
+(a). For $\sigma = 1$, $\sqrt{\hat v} \approx 1$ and the decay rate is the
+intended $\eta\lambda$: the coral curves follow the dashed line. For $\sigma =
+10$, the rate is ten times too slow, $\eta\lambda/10 = 10^{-5}$ per step;
+after $40{,}000$ steps the weights have lost only about a quarter of their
+size. For $\sigma = 0.01$ the penalty's gradient $\lambda\theta = 0.1$ is ten
+times bigger than the noise, so it dominates both $\hat m$ and
+$\sqrt{\hat v}$, the ratio is close to $1$, and the weight marches towards
+zero at $\eta$ per step, reaching it after about $1/\eta = 1{,}000$ steps,
+long before the intended time scale of $1/(\eta\lambda) = 10{,}000$ steps.
+
+The fix, proposed by Ilya Loshchilov and Frank Hutter, is to take the decay
+out of the gradient and apply it directly, as the first reading of
+\eqref{eq:ch06-sgd-l2} suggests.
+
+\begin{definition}{AdamW (decoupled weight decay)}{ch06-adamw}
+AdamW computes $\vect{m}_k$, $\vect{v}_k$, $\hat{\vect m}_k$ and $\hat{\vect
+v}_k$ exactly as Adam (Definition~\ref{def:ch06-adam}) from the gradient
+$\vect{g}_k$ of the loss \emph{without} any penalty term, and then updates
+\begin{equation}\label{eq:ch06-adamw}
+  \bm{\theta}_k = \bm{\theta}_{k-1}
+  - \eta_k\left(\frac{\hat{\vect m}_k}{\sqrt{\hat{\vect v}_k} + \epsilon}
+  + \lambda\,\bm{\theta}_{k-1}\right),
+\end{equation}
+where $\lambda \ge 0$ is the weight-decay coefficient. Every weight is
+shrunk by the same factor $1 - \eta_k\lambda$ per step, whatever its
+gradient.
+\end{definition}
+
+Panel (b) of Figure~\ref{fig:ch06-decay} shows the result: all three weights
+decay along the dashed curve. Since each step multiplies a weight the loss
+ignores by $1 - \eta\lambda \approx e^{-\eta\lambda}$, after $k$ steps it has
+shrunk by $e^{-\eta\lambda k}$, so weight decay has a natural time scale of
+$1/(\eta\lambda)$ steps. With the common $\lambda = 0.1$ and $\eta = 10^{-3}$
+that is $10{,}000$ steps: roughly, the network ``forgets'' a weight that the
+data stops supporting within ten thousand steps.
+
+\begin{whybox}{If $L_2$ and weight decay are the same for SGD, why did it take until 2017 to notice they differ for Adam?}
+Because for the algorithm everybody had used for decades, plain or
+momentum SGD, there was nothing to notice. The two are identical for SGD
+\eqref{eq:ch06-sgd-l2}, and with momentum they differ only slightly (the
+penalty's gradient passes through the momentum average, which for a slowly
+changing weight just multiplies it by $1/(1 - \beta)$, like everything else).
+So when adaptive methods arrived, implementing ``weight decay'' by adding
+$\lambda\bm{\theta}$ to the gradient was the natural thing to do, and most
+libraries did exactly that.
+
+The difference shows up only once the gradient is divided by something that
+varies from parameter to parameter, and even then it doesn't crash anything.
+It quietly changes which weights are regularised, and the visible symptom
+is merely that Adam's models generalised a little worse than well-tuned SGD's on
+some benchmarks, which people had put down to Adam itself. Loshchilov and
+Hutter's contribution was to identify the cause, separate the two ideas, and
+show that the decoupled version closed much of the gap.
+\end{whybox}
+
+A small calculation shows how large the distortion can be for two quite
+ordinary weights.
+
+\begin{example}{Two weights, one regulariser}{ch06-two-weights}
+Two weights both have value $1$; take $\eta = 10^{-3}$ and $\lambda = 0.1$.
+Weight A's gradient has RMS $\sqrt{\hat v_A} = 10$; weight B's has
+$\sqrt{\hat v_B} = 0.5$ (in both cases larger than the penalty's gradient
+$\lambda\theta = 0.1$, so the penalty does not dominate $\hat v$).
+
+\emph{Adam with an $L_2$ term.} The penalty contributes roughly
+$\eta\lambda\theta/\sqrt{\hat v}$ to each step: $10^{-3}\times0.1/10 =
+10^{-5}$ for A, and $10^{-3}\times0.1/0.5 = 2\times10^{-4}$ for B. Weight B is
+regularised twenty times as strongly as A, for no reason other than that
+its gradients are smaller.
+
+\emph{AdamW.} Both weights shrink by $\eta\lambda\theta = 10^{-4}$ per step,
+the same factor $0.9999$ for each, so both would halve in about
+$\ln 2/10^{-4} \approx 6{,}900$ steps if nothing else acted on them.
+\end{example}
+
+AdamW is short enough to write out in full. The listing below is a complete
+NumPy implementation for a list of parameter arrays, with an optional
+multiplier for a learning-rate schedule. The test at the end runs it on a
+bowl whose curvatures span eight orders of magnitude, from $10^{-4}$ to
+$10^{4}$; plain gradient descent would need $\eta < 2\times10^{-4}$ there and
+would leave the flattest coordinate essentially untouched.
+
+\begin{lstlisting}
+import numpy as np
+
+class AdamW:
+    def __init__(self, params, lr=1e-3, betas=(0.9, 0.999),
+                 eps=1e-8, weight_decay=0.01):
+        self.params, self.lr, self.eps = params, lr, eps
+        self.b1, self.b2 = betas
+        self.wd, self.k = weight_decay, 0
+        self.m = [np.zeros_like(p) for p in params]
+        self.v = [np.zeros_like(p) for p in params]
+
+    def step(self, grads, lr_scale=1.0):
+        self.k += 1
+        lr, b1, b2 = self.lr * lr_scale, self.b1, self.b2
+        for p, g, m, v in zip(self.params, grads,
+                              self.m, self.v):
+            m[:] = b1 * m + (1 - b1) * g      # 1st moment
+            v[:] = b2 * v + (1 - b2) * g * g  # 2nd moment
+            m_hat = m / (1 - b1 ** self.k)
+            v_hat = v / (1 - b2 ** self.k)
+            p *= 1 - lr * self.wd      # decoupled decay
+            p -= lr * m_hat / (np.sqrt(v_hat) + self.eps)
+
+c = np.logspace(-4, 4, 5)    # curvatures 1e-4 ... 1e4
+w = np.ones(5)               # f = 0.5 * sum(c * w**2)
+opt = AdamW([w], lr=0.01, weight_decay=0.0)
+for k in range(50):
+    opt.step([c * w])        # gradient of f
+print(np.round(w, 4))
+\end{lstlisting}
+It prints \texttt{[0.5369 0.5368 0.5368 0.5368 0.5368]}: after fifty steps
+all five coordinates have travelled the same distance, as if the eight
+decades of curvature weren't there. (Updating \texttt{m} and \texttt{v} with
+\texttt{[:]} writes into the stored arrays rather than creating new ones;
+\texttt{p *=} and \texttt{p -=} likewise modify the parameters in place, so
+the caller's arrays are updated.)
+
+\begin{pitfall}
+In PyTorch, \texttt{torch.optim.Adam(..., weight\_decay=0.1)} implements the
+$L_2$ version: it adds $\lambda\bm{\theta}$ to the gradient. Decoupled decay
+is \texttt{torch.optim.AdamW}. Also, the decay is usually \emph{not} applied
+to biases and to the gain parameters of normalisation layers
+(Chapter~\ref{ch:07}): shrinking a bias towards zero is not a sensible
+prior, and those parameters are few enough not to overfit. Implementations
+put them in a separate parameter group with $\lambda = 0$.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Schedules: warmup and decay}\label{sec:ch06-schedules}
+
+The third wish is a learning rate that changes over time. \seevol{2}{Chapter 7}
+explained the second half of the story: SGD with a constant learning rate
+settles into a noise floor whose height is proportional to $\eta$, so to
+finish low we must eventually lower $\eta$. Adam does not repeal this. Its
+steps are normalised, but they are still noisy, and a noisy step of size
+about $\eta$ keeps the parameters jittering in a cloud whose size shrinks
+only when $\eta$ does.
+
+Figure~\ref{fig:ch06-schedules}(a) shows four schedules in common use, each
+written as a multiplier $\eta_k/\eta_{\mathrm{peak}}$ applied to a peak learning
+rate over a run of $K$ steps.
+\begin{itemize}
+  \item \emph{Constant.} No schedule at all.
+  \item \emph{Step decay.} Divide $\eta$ by $10$ at fixed points, here at
+  50\% and 75\% of training. The classic image-classifier recipe.
+  \item \emph{Warmup then cosine.} Increase $\eta$ linearly from near zero
+  over the first $W$ steps, then follow half a cosine wave down to zero:
+  \begin{equation}\label{eq:ch06-cosine}
+    \eta_k = \begin{cases}
+      \eta_{\mathrm{peak}}\,k/W, & k \le W,\\[2pt]
+      \tfrac12\eta_{\mathrm{peak}}\bigl(1 + \cos(\pi\,\tfrac{k - W}{K - W})\bigr), & W < k \le K.
+    \end{cases}
+  \end{equation}
+  At $k = W$ the cosine's argument is $0$ and $\eta_k = \eta_{\mathrm{peak}}$;
+  at $k = K$ it is $\pi$ and $\eta_k = 0$. The most common schedule for
+  large models.
+  \item \emph{Warmup--stable--decay (WSD).} Warm up, hold $\eta_{\mathrm{peak}}$
+  for most of the run, then decay linearly to zero over the last stretch
+  (here the final 20\%).
+\end{itemize}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_schedules.pdf}
+  \caption{Learning-rate schedules and what they do to a network. (a) Four
+  schedules over $3{,}000$ steps, as multiples of the peak rate. (b) Adam
+  (peak $\eta = 10^{-2}$, minibatches of 64) training a two-hidden-layer
+  ReLU network on the synthetic spirals with 20\% of the labels replaced by
+  random ones, so the loss cannot reach zero; full-batch training loss,
+  median of three seeds. Notice that the constant schedule jitters at a
+  floor, step decay drops abruptly at step $1{,}500$ and then stalls, and the
+  two schedules that end by gliding to zero finish lowest; WSD makes nearly
+  all its final progress during its last 600 steps.}
+  \label{fig:ch06-schedules}
+\end{widefigure}
+
+Panel (b) runs all four on a problem with a genuine floor. Everything in it
+follows from \seevol{2}{Chapter 7}'s picture. The constant schedule makes
+fast early progress and then rattles around at a level set by its
+learning rate. Step decay drops by a notch as soon as $\eta$ falls tenfold,
+then stalls: the new, smaller rate is too timid to make further progress in
+the remaining steps. Cosine lowers the floor smoothly throughout the second
+half. WSD tracks the constant schedule for $80\%$ of the run, jitter and all,
+and then, as its learning rate glides to zero, sheds the jitter and drops
+to the lowest loss of the four. Because a WSD run's long middle stretch
+doesn't depend on when training will end, you can branch off a decay phase
+from any point of it, which makes it popular for experiments where the
+final length of training isn't known in advance.
+
+Is there anything special about the cosine? Not really. It is smooth, it
+spends a long time near the peak (where progress is fast) and a long time
+near zero (where the floor is low), and it has no knobs beyond $W$ and $K$.
+A straight-line decay to zero has the same virtues and in many comparisons
+does about as well. What matters most is the broad shape: high for most of
+the run, ending low.
+
+\begin{example}{Reading a schedule}{ch06-schedule-numbers}
+A run of $K = 10{,}000$ steps uses warmup-then-cosine with $W = 500$ and
+$\eta_{\mathrm{peak}} = 3\times10^{-4}$. What learning rate is used at steps
+$250$, $5{,}250$ and $9{,}000$?
+
+At $k = 250$ we are in the warmup: $\eta = 3\times10^{-4}\times250/500 =
+1.5\times10^{-4}$. At $k = 5{,}250$, the fraction of the decay phase
+completed is $(5{,}250 - 500)/9{,}500 = 0.5$, so $\eta =
+\tfrac12\cdot3\times10^{-4}(1 + \cos(\pi/2)) = 1.5\times10^{-4}$: halfway
+through the decay, the cosine is at half height. At $k = 9{,}000$ the
+fraction is $8{,}500/9{,}500 \approx 0.895$, $\cos(0.895\pi) \approx -0.946$, and
+$\eta \approx \tfrac12\cdot3\times10^{-4}\times0.054 \approx 8.1\times10^{-6}$,
+less than 3\% of the peak.
+\end{example}
+
+\subsection{Why warm up?}
+
+The decay at the end is for the noise floor. The warmup at the start needs a
+different explanation, and for Adam it is a surprising one. Look back at
+step~1 of Example~\ref{ex:ch06-three-steps}: with the bias corrections,
+$\hat m_1 = g_1$ and $\hat v_1 = g_1^2$, so the very first step is
+$\eta\operatorname{sign}(g_1)$ for \emph{every} parameter. Adam's first move
+is pure sign descent at full speed, based on a single minibatch.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_warmup.pdf}
+  \caption{Why Adam wants a warmup. A three-hidden-layer spiral network (width
+  64) trained with Adam, $\eta = 10^{-3}$. (a) The size of the step Adam
+  asks for, $\abs{\hat m/\sqrt{\hat v}}$, in units of $\eta$: median and
+  middle 80\% over all parameters (excluding those whose gradient has
+  always been exactly zero). At step $1$ it is exactly $1$ for every
+  parameter; only as evidence accumulates does Adam learn which directions
+  are noise. (b) The median step actually taken, with a constant learning
+  rate and with a 200-step linear warmup. Notice where the warmup puts its
+  caution: exactly on the steps where Adam is most over-confident.}
+  \label{fig:ch06-warmup}
+\end{widefigure}
+
+Figure~\ref{fig:ch06-warmup}(a) follows this through the first thousand
+steps of a real network. At step 1 every parameter asks for a full-sized
+step. Over the next handful of steps the ratio sinks only gradually (the
+median is still about $0.7$ at step 5), because consecutive gradients
+largely agree while the weights have barely moved. Only after a few tens of
+steps has $\hat v$ seen enough minibatches to know which parameters'
+gradients are mostly noise, and the median ratio settles at around a tenth
+to a fifth. In other words, Adam's steps are largest and least informed at the
+very start of training, when it has the least evidence about what is
+signal. A warmup cancels this (panel (b)): by starting $\eta$ near zero and
+ramping it up over the first few hundred steps, it puts the caution exactly
+where Adam's self-confidence is least justified.
+
+Honesty compels a remark about the evidence. On the small networks of this
+chapter, warmup makes little measurable difference to the final loss: they
+are shallow and forgiving enough to absorb a few over-large steps. Its
+benefits show up in large models, especially transformers, where training
+runs without a warmup are well documented to diverge or settle badly.
+Volume~7 explains the architectural reason, which has to do with where
+the transformer's normalisation layers sit (\seevol{7}{Chapter 7}), and
+\seevol{8}{Chapter 4} the practice at scale. A typical warmup is a few
+hundred to a few thousand steps, a small fraction of a long run.
+
+\begin{whybox}{Adam already limits every step to about $\eta$. Why should it need a warmup on top?}
+Because ``about $\eta$ for every parameter at once'' is precisely the danger
+at the start. A step of $\pm\eta$ in each of $P$ coordinates has length
+$\sqrt{\eta^2 + \cdots + \eta^2} = \eta\sqrt{P}$, by Pythagoras. For a model with $P = 10^{8}$ parameters and $\eta = 3\times
+10^{-4}$, that is $3\times10^{-4}\times10^{4} = 3$: a jump of length $3$ through
+parameter space, in a direction chosen by the signs of one minibatch's
+gradient. Later in training most parameters' steps are scaled down by their
+low signal-to-noise ratio, and such a jump never happens; at the start
+there is no such protection.
+
+Two further reasons pile on. First, $\hat v$ is an average of very few
+squared gradients early on, so it is a noisy estimate; if a parameter's
+first few gradients happen to be unusually small, $\sqrt{\hat v}$ is too
+small and its steps too large. Second, \seevol{2}{Chapter 7} noted that a
+freshly initialised network can sit in a sharply curved region, where a
+full-size step can overshoot the stability limit before the network has
+settled somewhere calmer. A warmup addresses all three at once.
+\end{whybox}
+
+Warmup and cosine decay entered the standard recipe at about the same time,
+and the cosine came from the same two researchers who had spotted the
+problem with Adam's weight decay.
+
+\begin{history}{Ilya Loshchilov and Frank Hutter (2016--2019)}
+Two pieces of today's standard recipe come from the same pair of
+researchers at the University of Freiburg. In ``SGDR: Stochastic Gradient
+Descent with Warm Restarts'' (posted in 2016, published at ICLR 2017),
+Loshchilov and Hutter proposed decaying the learning rate along a cosine
+curve, optionally jumping back up to the peak (a ``restart'') and decaying
+again. The restarts are seldom used today, but the single cosine decay
+became the default schedule of the deep-learning era.
+
+A year later, in ``Decoupled Weight Decay Regularization'' (posted in 2017
+under the title ``Fixing Weight Decay Regularization in Adam'', published at
+ICLR 2019), they pointed out that $L_2$ regularisation and weight decay,
+long treated as synonyms, come apart for adaptive methods, and introduced
+AdamW. It is a two-line change to the algorithm, and within a few years it
+had become the default optimiser for training transformers, including the
+large language models of \seevol{8}{Chapter 2}.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Batch size and the learning rate}\label{sec:ch06-batch}
+
+The last wish is practical. You have trained a model with batch size $B$ and
+learning rate $\eta$, and now you have eight times as many GPUs. The
+natural way to use them is data parallelism (\seevol{12}{Chapter 5}): each
+GPU computes the gradient on its own share of a larger minibatch, so the
+batch grows to $8B$ while each step takes about as long as before. If
+training then needed eight times fewer steps, you'd finish eight times
+sooner. Does it, and what should happen to $\eta$?
+
+\subsection{The linear scaling rule}
+
+Compare two ways of spending $KB$ examples starting from the same
+parameters $\bm{\theta}$: $K$ small steps with batch size $B$ and rate $\eta$,
+or one big step with batch size $KB$ and some rate $\eta'$. The $K$ small
+steps use $K$ independent minibatch gradients, each evaluated at a slightly
+different point:
+\[
+  \bm{\theta}_{K} = \bm{\theta} - \eta\sum_{j=1}^{K}\vect{g}^{(B)}_j(\bm{\theta}_{j-1}).
+\]
+Now make the one assumption that matters: the parameters move so little
+over these $K$ steps that the gradient barely changes, so we can evaluate
+every term at the starting point $\bm{\theta}$. Each minibatch gradient is the
+average over its $B$ examples, so the sum of $K$ of them is $K$ times the
+average over all $KB$ examples, which is exactly the minibatch gradient
+$\vect{g}^{(KB)}$ of one batch of size $KB$:
+\begin{equation}\label{eq:ch06-linear-scaling}
+  \bm{\theta}_{K} \approx \bm{\theta} - \eta\,K\,\vect{g}^{(KB)}(\bm{\theta}) .
+\end{equation}
+That is one step with batch size $KB$ and learning rate $\eta' = K\eta$.
+This is the \emph{linear scaling rule}: multiply the batch size by $K$,
+multiply the learning rate by $K$, and each big step does the work of $K$
+small ones.
+
+The rule also gets the noise right, which is a pleasant surprise.
+\seevol{2}{Chapter 7} showed that averaging $B$ independent example
+gradients divides their variance by $B$; the same argument, applied to every
+pair of coordinates, divides the whole covariance matrix by $B$. So a
+minibatch gradient of size $B$ has covariance $\mat{\Sigma}/B$, where
+$\mat{\Sigma}$ is the covariance matrix (\seevol{3}{Chapter 2}) of a single
+example's gradient. The $K$
+small steps add $K$ independent noise terms, each of covariance
+$\eta^2\mat{\Sigma}/B$, for a total of $K\eta^2\mat{\Sigma}/B$. The big step has
+noise covariance $(K\eta)^2\,\mat{\Sigma}/(KB) = K\eta^2\mat{\Sigma}/B$. The
+same. To first order, the two procedures are statistically
+indistinguishable. Figure~\ref{fig:ch06-scaling} draws the argument, and its
+failure.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.05cm, y=1.05cm,
+  sm/.style={-{Stealth[length=1.7mm]}, thick, lmcoral!90!black},
+  bg/.style={-{Stealth[length=2.4mm]}, very thick, accent},
+  lab/.style={font=\footnotesize, align=center}]
+  % ---- (a) a gentle, nearly planar slope: the rule holds
+  \begin{scope}
+    \foreach \x in {0.55,1.35,2.15,2.95,3.75} \draw[lmfaint] (\x,-0.28) -- (\x,0.32);
+    \draw[bg] (0,0) -- (3.25,0);
+    \draw[sm] (0,0) -- (0.8,0.21);
+    \draw[sm] (0.8,0.21) -- (1.62,-0.13);
+    \draw[sm] (1.62,-0.13) -- (2.44,0.17);
+    \draw[sm] (2.44,0.17) -- (3.25,0);
+    \fill[black] (0,0) circle (1.6pt) node[left, font=\footnotesize] {$\bm{\theta}$};
+    \node[lab, text=lmcoral!85!black] at (1.65,0.62) {4 steps: batch $B$, rate $\eta$};
+    \node[lab, text=accent] at (1.65,-0.6) {1 step: batch $4B$, rate $4\eta$};
+    \node[lab] at (1.9,-1.55) {(a) small $4\eta$: the gradient\\barely changes; the rule holds};
+  \end{scope}
+  % ---- (b) a curved bowl: the rule breaks
+  \begin{scope}[xshift=6.3cm]
+    \begin{scope}
+      \clip (-0.3,-2.35) rectangle (5.4,1.0);
+      \foreach \r in {0.6,1.2,1.8,2.4,3.0}
+        \draw[lmfaint] (2.6,-0.7) ellipse ({\r} and {0.674*\r});
+    \end{scope}
+    \fill[lmcoral!80!black] (2.6,-0.7) circle (1.2pt);
+    \draw[bg] (0.4,0.55) -- (2.42,-1.98);
+    \draw[sm] (0.4,0.55) -- (0.91,-0.08);
+    \draw[sm] (0.91,-0.08) -- (1.30,-0.39);
+    \draw[sm] (1.30,-0.39) -- (1.60,-0.55);
+    \draw[sm] (1.60,-0.55) -- (1.83,-0.63);
+    \fill[black] (0.4,0.55) circle (1.6pt) node[left, font=\footnotesize] {$\bm{\theta}$};
+    \node[lab, text=lmcoral!85!black, anchor=west, fill=white, inner sep=1pt] at (2.0,0.45) {small steps turn\\with the gradient};
+    \node[lab, text=accent, anchor=west, fill=white, inner sep=1pt] at (2.6,-1.85) {big step\\overshoots};
+    \node[lab] at (2.3,-2.75) {(b) large $4\eta$: the path bends;\\the rule breaks};
+  \end{scope}
+\end{tikzpicture}
+\caption{The linear scaling rule. (a) Four small steps (coral), each using
+a fresh minibatch, add up to roughly the same displacement as one step of
+four times the rate using all four minibatches at once (blue), as long as
+the gradient barely changes along the way. (b) When the combined step is
+large, the small steps would have turned to follow the changing gradient,
+while the single big step, which only sees the gradient at its starting
+point, flies past. Faint ellipses: contours of the loss.}
+\label{fig:ch06-scaling}
+\end{figure}
+
+\begin{history}{ImageNet in an hour (2017)}
+In 2017 Priya Goyal and colleagues at Facebook AI Research published
+``Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour''. The
+standard recipe for training the ResNet-50 image classifier
+(\seevol{6}{Chapter 4}) used minibatches of 256 images with learning rate
+$0.1$, and took many hours even on a server full of GPUs. Spreading minibatches of 8,192 images over 256 GPUs,
+and scaling the learning rate linearly to $0.1\times8192/256 = 3.2$, they
+trained the same network in about an hour to essentially the same
+accuracy. Two ingredients were essential: the linear scaling rule, and a
+\emph{gradual warmup} over the first five epochs, because the scaled-up
+learning rate was too aggressive for the freshly initialised network. The
+paper made large-batch training respectable, and its warmup trick spread
+far beyond image classification.
+\end{history}
+
+\subsection{When bigger batches stop helping}
+
+The derivation of \eqref{eq:ch06-linear-scaling} assumed that the gradient
+doesn't change over the combined step. As $K\eta$ grows that assumption
+fails, as in panel (b) of Figure~\ref{fig:ch06-scaling}, and in any case
+\seevol{2}{Chapter 5} tells us the learning rate cannot exceed the stability
+limit $2/\lambda_{\max}$, however big the batch. So the rule must break
+down somewhere. Where?
+
+A second-order Taylor expansion (\seevol{2}{Chapter 4}) answers that.
+Let $\vect{G} = \nabla\mathcal{L}(\bm{\theta})$ be the true gradient and $\mat{H}$
+the Hessian at the current point, and take one SGD step of size $\epsilon$
+along a minibatch gradient $\vect{g}$ of batch size $B$:
+\[
+  \mathcal{L}(\bm{\theta} - \epsilon\vect{g}) \approx \mathcal{L}(\bm{\theta})
+  - \epsilon\,\vect{G}\T\vect{g} + \tfrac12\epsilon^2\,\vect{g}\T\mat{H}\vect{g} .
+\]
+To average over the minibatch we need $\E[\vect{g}] = \vect{G}$ and $\E[\vect{g}\T\mat{H}\vect{g}]$.
+Write $\vect{g} = \vect{G} + \bm{\xi}$, where the noise $\bm{\xi}$ has mean zero and
+covariance $\mat{\Sigma}/B$. Expanding the quadratic term (using $\mat{H}\T =
+\mat{H}$),
+\[
+  \vect{g}\T\mat{H}\vect{g} = \vect{G}\T\mat{H}\vect{G} + 2\,\vect{G}\T\mat{H}\bm{\xi}
+  + \bm{\xi}\T\mat{H}\bm{\xi} .
+\]
+The middle term is linear in $\bm{\xi}$, so it averages to zero. For the last,
+write the quadratic form as a double sum and take expectations term by term:
+\[
+  \E[\bm{\xi}\T\mat{H}\bm{\xi}] = \sum_{i,j} H_{ij}\,\E[\xi_i\xi_j]
+  = \sum_{i,j} H_{ij}\,\frac{\Sigma_{ji}}{B} = \frac{\tr(\mat{H}\mat{\Sigma})}{B} ,
+\]
+because $\E[\xi_i\xi_j]$ is the $(i,j)$ covariance entry of a zero-mean vector
+(and $\mat\Sigma$ is symmetric), and $\sum_{i,j}H_{ij}A_{ji}$ is the sum of the
+diagonal entries of $\mat{H}\mat{A}$. So the expected change in loss is
+\begin{equation}\label{eq:ch06-expected-drop}
+  \E[\Delta\mathcal{L}] \approx -\epsilon\,\norm{\vect{G}}^2
+  + \tfrac12\epsilon^2\Bigl(\vect{G}\T\mat{H}\vect{G} + \frac{\tr(\mat{H}\mat{\Sigma})}{B}\Bigr).
+\end{equation}
+This is a parabola in $\epsilon$. Setting its derivative to zero gives the
+best step size and, substituting back, the best expected drop:
+\begin{equation}\label{eq:ch06-bcrit}
+\begin{gathered}
+  \epsilon_{\mathrm{best}}(B) = \frac{\epsilon_{\max}}{1 + B_{\mathrm{noise}}/B},
+  \qquad
+  \Delta\mathcal{L}_{\mathrm{best}}(B) = \frac{\Delta\mathcal{L}_{\max}}{1 + B_{\mathrm{noise}}/B},
+  \\[4pt]
+  \text{with}\quad B_{\mathrm{noise}} = \frac{\tr(\mat{H}\mat{\Sigma})}{\vect{G}\T\mat{H}\vect{G}} ,
+\end{gathered}
+\end{equation}
+where $\epsilon_{\max} = \norm{\vect{G}}^2/\vect{G}\T\mat{H}\vect{G}$ and
+$\Delta\mathcal{L}_{\max} = \norm{\vect{G}}^4/(2\,\vect{G}\T\mat{H}\vect{G})$ are
+the values for a noise-free gradient ($B \to \infty$). Exercise~\ref{exr:ch06-bcrit}
+fills in the algebra.
+
+Equation \eqref{eq:ch06-bcrit} is worth reading slowly, because it contains
+the whole story. The \emph{gradient noise scale} $B_{\mathrm{noise}}$ compares
+the noise in a single example's gradient with the size of the signal. For
+batches much smaller than it, $B \ll B_{\mathrm{noise}}$, the denominator is
+about $B_{\mathrm{noise}}/B$, so $\epsilon_{\mathrm{best}} \approx
+\epsilon_{\max}B/B_{\mathrm{noise}}$: the best learning rate grows in proportion
+to $B$, which is the linear scaling rule again, and so does the progress per
+step, so doubling the batch halves the number of steps. For batches much
+larger than $B_{\mathrm{noise}}$, the denominator is about $1$: the
+learning rate saturates at $\epsilon_{\max}$, progress per step stops
+improving, and extra examples in the batch are wasted. If $\mat{H}$ were a
+multiple of the identity, $B_{\mathrm{noise}}$ would simplify to
+$\tr(\mat{\Sigma})/\norm{\vect{G}}^2$, the total gradient variance of one
+example divided by the squared size of the true gradient: a quantity you can
+estimate during training.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch06_batch.pdf}
+  \caption{Batch size, learning rate and the critical batch size, measured
+  on a synthetic noisy linear regression (20 weights, curvatures from $0.01$
+  to $1$; a stand-in for a network near a minimum). For each batch size, SGD
+  was run with 40 learning rates and 8 seeds; shown is the best learning
+  rate and the median number of steps it needs to bring the excess loss
+  from $1$ to $0.02$. (a) The best learning rate grows in proportion to $B$
+  (coral) until it hits the stability limit. (b) Steps fall like $1/B$
+  (coral) for small batches, then level off at $S_{\min}$. (c) The examples
+  processed, $B$ times the steps, are constant for small batches and grow
+  for large ones. Dashed: the fit \eqref{eq:ch06-tradeoff}. The gold line
+  marks the fitted critical batch size.}
+  \label{fig:ch06-batch}
+\end{widefigure}
+
+Integrated over a whole training run, the same trade-off becomes a simple
+law, proposed by Sam McCandlish and colleagues at OpenAI in ``An Empirical
+Model of Large-Batch Training'' (2018). If the number of steps needed is
+inversely proportional to the progress per step, then by
+\eqref{eq:ch06-bcrit} the step count is proportional to $1 +
+B_{\mathrm{noise}}/B$, and training with batch size $B$ takes $S$ steps and
+$E = BS$ examples, where
+\begin{equation}\label{eq:ch06-tradeoff}
+  S = S_{\min}\Bigl(1 + \frac{B_{\mathrm{crit}}}{B}\Bigr),
+  \qquad
+  E = S_{\min}\,(B + B_{\mathrm{crit}}) = E_{\min}\Bigl(1 + \frac{B}{B_{\mathrm{crit}}}\Bigr),
+\end{equation}
+in which $S_{\min}$ is the number of steps with an infinite batch,
+$E_{\min} = S_{\min}B_{\mathrm{crit}}$ the number of examples with a tiny one,
+and the \emph{critical batch size} $B_{\mathrm{crit}}$ plays the role of
+$B_{\mathrm{noise}}$ averaged over training. Small batches are economical
+with data but take many steps; large batches take few steps but waste
+data. At $B = B_{\mathrm{crit}}$ you pay twice the minimum in each, which
+is often a good compromise.
+
+Figure~\ref{fig:ch06-batch} tests all of this on a problem small enough to
+search exhaustively. Panel (a) shows the best learning rate climbing in
+proportion to $B$ and then flattening at the stability limit, just as
+$\epsilon_{\mathrm{best}}(B)$ predicts. Panel (b) shows the number of steps
+falling like $1/B$ for small batches, then levelling off at about fifty
+steps, and panel (c) shows the other side of the coin: up to a batch of a
+few tens, the examples needed grow only slowly (from about $2{,}900$ at $B = 1$
+to about $4{,}300$ at $B = 32$), and beyond that they climb almost in
+proportion to $B$. The fitted critical batch size is about 60. Real networks behave the same
+way. McCandlish and colleagues measured critical batch sizes spanning several orders of magnitude, from
+modest batches on simple image-classification tasks to enormous ones on
+their hardest tasks, such as a reinforcement-learning agent for the video
+game Dota~2, and observed that the critical
+batch size grows as training progresses and the loss falls,
+which is one reason large runs often increase the batch size along the way.
+
+\begin{whybox}{If a big step can replace many small ones, why not use one enormous batch and train in a handful of steps?}
+Because the replacement is only valid while the gradient stays roughly
+constant over the combined step. A batch of a million examples gives an
+almost noise-free gradient, but a noise-free gradient at the current point
+still only tells you about the landscape near the current point. Going
+downhill in a curved landscape requires turning, and turning requires
+re-measuring the gradient after each move. That is the meaning of
+$S_{\min}$: even with perfect gradients, gradient descent needs a certain
+number of steps, set by the curvature and the stability limit
+$2/\lambda_{\max}$ (\seevol{2}{Chapter 5}). Beyond the critical batch size,
+extra examples buy a slightly more accurate measurement of a gradient that
+you are about to leave behind anyway.
+\end{whybox}
+
+What about Adam? Its normalisation changes the arithmetic. In the
+noise-dominated regime of \eqref{eq:ch06-snr}, a parameter's step is about
+$\eta\mu/\sigma_B$, where $\sigma_B = \sigma/\sqrt{B}$ is the standard deviation of a
+minibatch gradient of size $B$. So each step moves a parameter by about
+$\eta\mu\sqrt{B}/\sigma$. To make one step with batch $KB$ match $K$ steps
+with batch $B$ we need $\eta'\mu\sqrt{KB}/\sigma = K\eta\mu\sqrt{B}/\sigma$,
+that is, $\eta' = \sqrt{K}\,\eta$. This is the \emph{square-root scaling
+rule} often suggested for Adam-type optimisers. It is a heuristic for the
+noise-dominated regime; in the signal-dominated regime, where every step is
+already about $\eta$, there is little to gain from a bigger batch at all.
+
+\begin{inpractice}
+When you change the batch size, treat the learning rate as something to
+re-tune, using the scaling rules for a first guess: linear for SGD, roughly
+square-root for Adam, and in both cases expect the gains to fade past the
+critical batch size. Lengthen the warmup when you raise the learning rate.
+Large language-model runs exploit the growth of the critical batch size by
+\emph{ramping} the batch size up early in training; GPT-3's training, for
+example, increased its batch size gradually over the first several billion
+tokens. \seevol{8}{Chapter 3} connects batch size to compute budgets, and
+\seevol{12}{Chapter 5} shows how the batch is split across machines.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Putting it together: a default recipe}\label{sec:ch06-recipe}
+
+Each section granted one wish; together they make the recipe that trains
+most networks today. Table~\ref{tab:ch06-recipe} collects typical starting
+values. They are starting points, not laws: every number in it is routinely
+tuned, and Chapter~\ref{ch:08} shows how to find a good learning rate
+quickly for a new problem.
+
+\begin{table}[t]
+\centering
+\small
+\caption{A typical starting configuration for training a network with
+AdamW. Ranges reflect common practice rather than hard rules.}
+\label{tab:ch06-recipe}
+\begin{tabularx}{\linewidth}{@{}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+Setting & Typical value & Why \\
+\midrule
+Optimiser & AdamW & per-parameter steps; decay that stays decay \\
+Peak $\eta$ & $10^{-3}$ (small nets) down to $10^{-4}$ (large) & step size in parameter units \\
+$\beta_1$ & $0.9$ & about 10 steps of momentum \\
+$\beta_2$ & $0.999$; $0.95$ for large models & shorter memory reacts to spikes \\
+$\epsilon$ & $10^{-8}$ ($10^{-6}$ in 16-bit) & only guards against division by zero \\
+$\lambda$ & $0.01$ to $0.1$ & decay time scale $1/(\eta\lambda)$ steps \\
+Warmup & a few hundred to a few thousand steps & tames Adam's over-confident start \\
+Decay & cosine or linear to (near) zero & lowers the noise floor at the end \\
+Clipping & gradient norm $1.0$ & seatbelt against rare spikes \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Two habits make the recipe work in practice. First, tune the learning rate
+before anything else, on a logarithmic grid (factors of about three), and
+re-tune it whenever you change the batch size, the model size or the
+schedule's length; Figure~\ref{fig:ch06-race}(b) showed how sharply results
+can depend on it, even for Adam. Second, change one thing at a time, and
+read the coupling rules of this chapter as guides to what moves together:
+$\eta$ and $\beta$ for momentum through $\eta/(1 - \beta)$, $\eta$ and
+$\lambda$ for AdamW through $1/(\eta\lambda)$, and $\eta$ and $B$ through the
+scaling rules. When a run misbehaves anyway, with a loss that spikes,
+plateaus or turns into \texttt{NaN}, the diagnosis is the subject of
+Chapter~\ref{ch:08}.
+
+It's worth pausing on how much of this recipe is empirical. Adam's
+convergence theory is famously incomplete (\seevol{2}{Chapter 7} told the
+story of its flawed proof), nobody can derive the best warmup length from
+first principles, and the defaults in Table~\ref{tab:ch06-recipe} are the
+distilled experience of thousands of training runs rather than theorems.
+What this chapter has given you is the next best thing: for each ingredient,
+a clear mechanism, so that when a default fails you know which knob is
+responsible and which way to turn it.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch06-summary}
+
+We started with a race and two puzzles. Momentum's best learning rate was
+ten times smaller than SGD's because momentum multiplies the effective
+learning rate by $1/(1 - \beta)$; beyond that, it is a filter that trades
+noise for lag. Adam won, and won forgivingly, because it divides a smoothed
+gradient by its own RMS. The result is a step that depends on each
+parameter's signal-to-noise ratio rather than on the size of its gradient,
+so that one learning rate can serve parameters whose gradients differ by
+many orders of magnitude. We saw the limits of that trick too: it only acts
+along the coordinate axes.
+
+Adding an $L_2$ penalty to Adam's gradient quietly distorts it, because the
+penalty gets normalised along with everything else; AdamW applies the decay
+directly, so every weight decays alike, with a time scale of $1/(\eta\lambda)$
+steps. The learning rate should rise briefly at the start, because Adam's
+first steps are its largest and least informed, and fall at the end, to
+lower the noise floor. And the batch size and the learning rate are
+coupled: scaling both together works up to the critical batch size, beyond
+which bigger batches mostly waste examples.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain why deep networks need per-parameter step sizes,
+        pointing to the spread and the noisiness of their gradients.
+  \item You can show that the heavy-ball, buffer and EMA forms of momentum
+        are the same algorithm, convert learning rates between them, and
+        explain why momentum's effective learning rate is $\eta/(1 - \beta)$.
+  \item You can derive the variance reduction $(1 - \beta)/(1 + \beta)$ and
+        the lag $\beta/(1 - \beta)$ of an exponential moving average.
+  \item You can state Adam, run it by hand, and show that its first step
+        is exactly $\eta\operatorname{sign}(g_1)$ for every parameter.
+  \item You can justify Adam's bias corrections and explain what goes wrong
+        without them.
+  \item You can derive that Adam's step is roughly $\eta\,r/\sqrt{1 + r^2}$
+        for a gradient with signal-to-noise ratio $r$, and explain why it
+        is insensitive to gradient scale but not to rotations.
+  \item You can explain why an $L_2$ penalty inside Adam is not weight
+        decay, and implement AdamW.
+  \item You can write down warmup, cosine and warmup--stable--decay
+        schedules and explain the purpose of each phase.
+  \item You can derive the linear scaling rule, and from a second-order
+        Taylor expansion the critical batch size beyond which it fails.
+\end{itemize}
+\end{recap}
+
+An optimiser can only follow the landscape it is given. The next chapter
+changes the landscape itself. Normalisation layers rescale the signals
+inside the network so that gradients stay well behaved and higher learning
+rates become safe, and regularisers such as dropout and data augmentation,
+together with the weight decay we just met, steer training towards
+solutions that generalise. Chapter~\ref{ch:07} takes them in turn.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy\label{exr:ch06-words} Explain in plain words, without
+  equations: (a) why Adam's very first update moves every parameter by the
+  same amount, however different their gradients; (b) why that makes a
+  learning-rate warmup sensible; (c) why the warmup is less important
+  after a few hundred steps.
+
+  \item \easy\label{exr:ch06-ema} An exponential moving average uses
+  $\beta = 0.95$. (a) By what factor does it reduce the variance of
+  independent noise, and how many independent samples is it worth? (b)
+  Show that $\sum_{j\ge0} j\,x^j = x/(1 - x)^2$ for $\abs{x} < 1$ (hint:
+  differentiate the geometric series), and use it to prove that the mean
+  age of the gradients in the average is $\beta/(1 - \beta)$. Evaluate it
+  for $\beta = 0.95$.
+
+  \item \medium\label{exr:ch06-momentum} A colleague's code uses PyTorch's
+  momentum \eqref{eq:ch06-torch-momentum} with $\eta = 0.01$, $\beta = 0.9$.
+  (a) What learning rate $\alpha$ makes the EMA form
+  \eqref{eq:ch06-ema-momentum} produce identical parameters? (b) For a
+  constant gradient $g$, compute the buffer $b_k$ for general $k$ (not just
+  the limit), and find after how many steps the step size reaches 90\% of
+  its limiting value $\eta g/(1 - \beta)$. (c) Your colleague switches to
+  $\beta = 0.99$ and the run diverges. Explain why, and suggest a new $\eta$.
+
+  \item \medium\label{exr:ch06-adam-hand} One parameter receives the
+  gradients $g_1 = 2$, $g_2 = -2$, $g_3 = 2$. Run Adam by hand with $\eta =
+  0.01$, $\beta_1 = 0.9$, $\beta_2 = 0.999$, ignoring $\epsilon$: give
+  $\hat m_k$, $\hat v_k$ and the step at $k = 1, 2, 3$. Compare with
+  \eqref{eq:ch06-snr}: what are $\mu$, $\sigma$ and $r$ for a gradient that
+  alternates $\pm2$ forever, and what does Adam's step tend to?
+
+  \item \medium\label{exr:ch06-bias} (a) Show that if all gradients have
+  the same mean square $\E[g_k^2] = s$, then $\E[v_k] = (1 - \beta_2^k)s$.
+  (b) Without any bias correction, what is Adam's first step for a gradient
+  $g_1 \ne 0$, with the default $\beta$s? (c) With only the numerator
+  corrected, what is the step at $k = 1$ and at $k = 100$ for a constant
+  gradient? Compare with the margin figure in Section~\ref{sec:ch06-adam}.
+
+  \item \medium\label{exr:ch06-decay} A model is trained with AdamW at a
+  constant $\eta = 3\times10^{-4}$ and $\lambda = 0.1$. (a) A weight stops
+  receiving any gradient from the data. After how many steps has it halved?
+  (b) Had the model been trained with Adam plus an $L_2$ term of the same
+  $\lambda$, and the weight's gradient were pure noise with standard
+  deviation $\sigma = 0.5$ (still larger than $\lambda\theta$), estimate
+  the halving time. (c) In a hyperparameter sweep you double $\eta$ in
+  AdamW, which doubles the decay per step, $\eta\lambda$. What should
+  you do to $\lambda$ to keep the decay time scale unchanged?
+
+  \item \hard\label{exr:ch06-bound} How large can Adam's step get? Ignore
+  bias corrections and $\epsilon$, and write $m_k = \sum_{j=1}^k a_j g_j$ and
+  $v_k = \sum_{j=1}^k b_j g_j^2$, with $a_j = (1-\beta_1)\beta_1^{k-j}$ and
+  $b_j = (1-\beta_2)\beta_2^{k-j}$. (a) Use the Cauchy--Schwarz inequality
+  on $\sum_j (a_j/\sqrt{b_j})(\sqrt{b_j}\,g_j)$ to show that
+  \[
+    \frac{\abs{m_k}}{\sqrt{v_k}} \le \Bigl(\sum_{j=1}^k \frac{a_j^2}{b_j}\Bigr)^{1/2} .
+  \]
+  (b) Assuming $\beta_1^2 < \beta_2$, show that for large $k$ the bound is
+  $(1-\beta_1)/\sqrt{(1-\beta_2)(1 - \beta_1^2/\beta_2)}$, and evaluate it
+  for the default $\beta$s. (c) Which gradient sequence attains the bound,
+  and what does it look like? Why is it rare in practice?
+
+  \item \hard\label{exr:ch06-bcrit} (a) Starting from
+  \eqref{eq:ch06-expected-drop}, derive the formulas for
+  $\epsilon_{\mathrm{best}}(B)$ and $\Delta\mathcal{L}_{\mathrm{best}}(B)$ in
+  \eqref{eq:ch06-bcrit}. (b) Show that when $\mat{H} = h\mat{I}$ for a
+  constant $h > 0$, $B_{\mathrm{noise}} = \tr(\mat{\Sigma})/\norm{\vect{G}}^2$.
+  (c) Midway through training, you estimate $\norm{\vect{G}}^2 = 0.04$ and
+  that individual examples' gradients have total variance $\tr(\mat{\Sigma})
+  = 20$. Estimate $B_{\mathrm{noise}}$. If you currently use $B = 64$, roughly
+  how much faster per step (in loss reduction) would $B = 512$ be, and how
+  much more data would each step consume?
+
+  \item \medium\label{exr:ch06-code} (Coding.) (a) Write a function
+  \texttt{lr\_multiplier(k, K, W)} returning the warmup-then-cosine
+  multiplier of \eqref{eq:ch06-cosine}, and check it on the numbers of
+  Example~\ref{ex:ch06-schedule-numbers}. (b) Using the \texttt{AdamW} class
+  from Section~\ref{sec:ch06-adamw} with \texttt{weight\_decay=0}, minimise
+  $f(\vect{w}) = \tfrac12\sum_i c_i w_i^2$ for 50 steps from $\vect{w} =
+  (1, \dots, 1)$ with $\eta = 0.01$, once as given and once with $f$ multiplied
+  by $1000$. Verify that the results agree to about four decimal places,
+  and explain why they agree. Which coordinate is responsible for the small
+  difference, and which term of the update causes it? (c) Repeat with $f$
+  multiplied by $10^{-6}$ instead, and explain the very different result.
+
+  \item \medium\label{exr:ch06-scaling} A published recipe trains an image
+  classifier with SGD, batch size 256, peak learning rate $0.1$ and 90
+  epochs. (a) You have hardware for batch size 4,096. Using the linear
+  scaling rule, what peak learning rate do you try, and how many steps per
+  epoch do you save, relative to the original, on a dataset of 1.28 million
+  images? (b) Give two reasons why the scaled run might still do worse than
+  the original, and one standard remedy. (c) If the recipe had used Adam
+  with $\eta = 10^{-3}$ at batch size 256, what learning rate would the
+  square-root rule suggest at 4,096?
+\end{exlist}

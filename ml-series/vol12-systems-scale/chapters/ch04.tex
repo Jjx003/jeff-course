@@ -1,0 +1,1355 @@
+% ============================================================
+% Volume 12, Chapter 4 — Fitting the Model: Memory Arithmetic
+% Figures: figures/src/ch04_*.py (matplotlib); TikZ diagrams inline.
+%   ch04_fit.py        opening: memory to run vs. train, against N
+%   ch04_timeline.py   memory over one training step (bookkeeping model)
+%   ch04_bytes.py      bytes per parameter under different recipes
+%   ch04_actmem.py     activation memory vs. sequence length and batch
+%   ch04_ckpt.py       checkpointing simulation: traces + sqrt(L) trade-off
+%   ch04_hierarchy.py  capacity vs. bandwidth beyond the GPU
+%   ch04_offload.py    when optimizer offloading pays
+%   ch04_diet.py       putting a 7B fine-tune on one 80 GB GPU
+% TikZ inline: the activation "receipt" of a Transformer layer;
+%   checkpointing schematic; ZeRO-Offload data flow.
+% Conventions: GB = 1e9 bytes; N = number of parameters (as in Vol. 8);
+%   s = sequence length, b = micro-batch size, d = width, h = heads,
+%   L = layers. Activation accounting follows Korthikanti et al. (2022).
+% ============================================================
+\chapter{Fitting the Model: Memory Arithmetic}\label{ch:04}
+
+\begin{bridge}
+You can now predict how fast an operation runs (Chapter~\ref{ch:02}) and
+you know what each bit of a 16-bit number buys you (Chapter~\ref{ch:03}).
+But before speed comes a blunter question: does the job fit on the GPU at
+all? This chapter is an accountant's tour of GPU memory during training.
+We'll count every byte that the weights, gradients, optimizer and
+activations need, then look at the two classic ways of making a too-big job
+fit on a single GPU: recomputing instead of remembering, and borrowing the
+CPU's memory.
+\end{bridge}
+
+Suppose you download one of the many open language models with seven
+billion parameters. In 16-bit precision its weights take
+$7\times10^9\times2 = 14$ billion bytes, 14~GB, and it runs happily on a
+24~GB gaming GPU, chatting away with memory to spare. Encouraged, you
+decide to fine-tune it on your own documents. You write the training loop,
+press run, and before the first step finishes you get the most familiar
+error message in deep learning: \texttt{CUDA out of memory}.
+
+So you rent a data-centre GPU with 80~GB, more than five times the size of
+the model. Same error. In fact, if you train in the standard way, with the
+Adam optimizer and mixed precision, the model's training state alone comes
+to about $112$~GB before a single activation has been stored.
+Figure~\ref{fig:ch04-fit} shows that this is no accident of one model:
+training costs eight times as much memory as running, at every size.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_fit.pdf}
+\caption{Memory needed just to hold a model, against its number of
+parameters $N$ (both axes logarithmic). Running a model in 16-bit precision
+takes 2 bytes per parameter; training it with Adam in mixed precision takes
+16. For a 7-billion-parameter model that is the difference between 14~GB,
+which fits on a gaming card, and 112~GB, which overflows even an 80~GB
+data-centre GPU. Notice that the gap is the same factor of eight at every
+size: on log axes the two lines are parallel. Activations, which come on
+top, are not included.}
+\label{fig:ch04-fit}
+\end{figure}
+
+Where do the other 98 gigabytes come from? And once we know, what can we do
+about it? Both questions have satisfying answers, and they are mostly
+arithmetic. By the end of this chapter you'll be able to take any model
+and any batch size and write down, on the back of an envelope, how much
+memory a training step needs, then pick the cheapest tricks that make it
+fit.
+
+% ------------------------------------------------------------
+\section{Where the bytes go}\label{sec:ch04-inventory}
+
+Start with what you already know from \seevol{5}{Chapter 3}. A training
+step runs the network forward, computes a loss, runs backpropagation to get
+a gradient for every parameter, and hands the gradients to an optimizer
+that updates the parameters. Every one of those stages needs memory, and it
+helps to sort the bytes into four piles.\sidenote{Throughout this chapter
+$N$ is the number of parameters, as in \seevol{8}{Chapter 3}, and
+$1~\text{GB} = 10^9$ bytes. A GPU sold as ``80~GB'' typically holds about 80~GiB,
+$80\times2^{30}\approx 85.9\times10^9$ bytes; we ignore the bonus.}
+
+\begin{enumerate}
+\item \textbf{Weights.} The parameters themselves, $N$ numbers, needed in
+      every stage.
+\item \textbf{Gradients.} One number per parameter, $\partial\mathcal{L}/\partial\theta_i$,
+      produced by the backward pass and consumed by the optimizer.
+\item \textbf{Optimizer states.} Whatever the optimizer remembers between
+      steps. Plain SGD remembers nothing; momentum remembers a running average
+      of gradients; Adam remembers two running averages (\seevol{5}{Chapter 6}).
+\item \textbf{Activations.} The intermediate results of the forward pass
+      that the backward pass will need. Their size depends not on the model
+      alone but on how much data is flowing through it.
+\end{enumerate}
+
+The first three are called the \emph{model states}: their size is fixed by
+the number of parameters and the training recipe, and they sit in memory
+for the whole of training. (Strictly, the gradients are created afresh by
+each backward pass and can be freed after each optimizer step, but their
+size never changes, so we count them with the fixed costs.) Activations are different. They are created
+during the forward pass, consumed during the backward pass, and their size
+scales with the number of tokens in the batch.
+
+Figure~\ref{fig:ch04-timeline} shows what this looks like over one training
+step of a model the size of GPT-2 XL (1.56 billion parameters), training on
+four sequences of 1024 tokens. It comes from a simple bookkeeping model, not
+a measurement, but real memory profiles look much the same. The model
+states form a thick floor that never moves. On top of it, the forward pass
+builds a mountain of activations layer by layer. The backward pass walks
+back down the mountain, freeing each layer's activations as soon as it has
+used them, while the gradients grow. The highest point, at the turn from
+forward to backward, is the number that has to fit on the GPU.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_timeline.pdf}
+\caption{GPU memory through one training step of a GPT-2-XL-shaped model
+(48 layers, width 1600, 1.56 billion parameters) trained with mixed-precision
+Adam on four sequences of 1024 tokens. A bookkeeping model, not a
+measurement; small temporary buffers are ignored. Notice the two
+personalities: the model states (grey and purple) are a fixed floor, while
+the activations (blue) rise during the forward pass and drain away during
+the backward pass as the gradients (gold) fill in. The peak is set at the
+turn.}
+\label{fig:ch04-timeline}
+\end{widefigure}
+
+Running a trained model, which is called \emph{inference}, is much
+lighter. There are no gradients and no optimizer states, and the forward
+pass can throw each layer's activations away as soon as the next layer has
+consumed them, because no backward pass is coming. What's left is the
+weights plus a modest working space.\sidenote{Language models that generate
+text also keep a \emph{KV cache} of past keys and values
+(\seevol{8}{Chapter 6}). It can grow large, and it is the main memory
+problem of serving, which is the subject of Chapter~\ref{ch:07}.} That's
+the whole of the gap in Figure~\ref{fig:ch04-fit}: training must carry
+three extra piles that inference doesn't.
+
+\begin{keyidea}
+Training memory has two personalities. The \emph{model states} (weights,
+gradients, optimizer states) are a fixed cost per parameter; the
+\emph{activations} are a cost per token in flight. To make training fit,
+you attack each with different tools.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Sixteen bytes per parameter}\label{sec:ch04-states}
+
+Let's count the model states for the recipe nearly everyone uses to train
+large networks today: the Adam optimizer, with mixed-precision training in
+bf16 as Chapter~\ref{ch:03} described. The recipe keeps five numbers for
+every parameter $\theta_i$:
+
+\begin{itemize}
+\item a \textbf{bf16 copy of the weight}, used in the forward and backward
+      passes, where the tensor cores want 16-bit inputs: 2 bytes;
+\item a \textbf{bf16 gradient}, produced by the backward pass: 2 bytes;
+\item an \textbf{fp32 master copy of the weight}, which is the copy the
+      optimizer actually updates, so that small updates aren't rounded away
+      (Chapter~\ref{ch:03}): 4 bytes;
+\item Adam's \textbf{first moment} $m_i$, the running average of the
+      gradient, in fp32: 4 bytes;
+\item Adam's \textbf{second moment} $v_i$, the running average of the
+      squared gradient, in fp32: 4 bytes.
+\end{itemize}
+
+Add them up:
+\begin{equation}\label{eq:ch04-sixteen}
+  \underbrace{2}_{\text{weight}} + \underbrace{2}_{\text{gradient}}
+  + \underbrace{4}_{\text{master}} + \underbrace{4}_{m}
+  + \underbrace{4}_{v} \;=\; 16 \text{ bytes}.
+\end{equation}
+This is the \emph{sixteen-bytes-per-parameter rule}, and it's worth
+memorising. A model with $N$ parameters needs $16N$ bytes of model states.
+Notice who the big spender is: the optimizer and its master copy take 12 of
+the 16 bytes, three times as much as the weights and gradients that the
+forward and backward passes actually use.
+
+\begin{example}{The model states of some familiar sizes}{ch04-states}
+\textbf{A 7B model.} $16\times7\times10^9 = 1.12\times10^{11}$ bytes, or
+$112$~GB. That already exceeds an 80~GB GPU, which is the out-of-memory
+error from the opening. The largest model whose model states fit in 80~GB
+has $80\times10^9/16 = 5\times10^9$ parameters, and that leaves no room at
+all for activations.
+
+\textbf{A 70B model.} $16\times70\times10^9 = 1.12\times10^{12}$ bytes, over
+a terabyte. Even if we could split it perfectly, holding it would take
+$1120/80 = 14$ GPUs before any activation is stored.
+
+\textbf{GPT-3 (175B).} $16\times175\times10^9 = 2.8\times10^{12}$ bytes,
+$2.8$~TB, the memory of at least $35$ GPUs of 80~GB. No single accelerator
+comes close to holding this; the model states \emph{must} be spread across many
+devices, which is what Chapter~\ref{ch:05} is about.
+\end{example}
+
+You might expect mixed precision, which halves the size of every number in
+the forward and backward passes, to have saved a lot here. It saved
+nothing, and the reason is worth a box.
+
+\begin{whybox}{Mixed precision halves the numbers, so why doesn't it shrink the model states?}
+Count the old-fashioned recipe, Adam entirely in fp32: weight 4, gradient
+4, $m$ 4, $v$ 4. That's also $16$ bytes per parameter. Moving to mixed
+precision shrinks the weight and gradient from 4 bytes to 2 each, saving 4
+bytes, but adds a 4-byte fp32 master copy, so the total is unchanged.
+
+In the standard recipe the master copy is not optional. An Adam update is
+often hundreds or thousands of times smaller than the weight it changes, and bf16 has only 8 significant bits,
+so adding such an update to a bf16 weight rounds it away entirely: the
+weight never moves (Chapter~\ref{ch:03}). The fp32 copy is where the small
+updates accumulate. (Chapter~\ref{ch:03} also met the one well-known
+escape, stochastic rounding, which some accelerators use to drop the
+master copy; mainstream GPU training keeps it.)
+
+So what \emph{does} mixed precision buy? Two things, both important, just
+not model-state memory. It halves the size of every stored activation
+(which, as we'll see in Section~\ref{sec:ch04-activations}, is often the
+larger pile), and it lets the matrix multiplications run on the tensor
+cores at their much higher 16-bit peak (Chapter~\ref{ch:01}).
+\end{whybox}
+
+Figure~\ref{fig:ch04-bytes} lays the common recipes side by side. Plain SGD
+in fp32 needs only the weight and its gradient: 8 bytes. Momentum adds one
+more fp32 number: 12 bytes. Adam adds a second: 16 bytes, in either fp32 or
+mixed precision. At the other end, a model that is only being run needs
+just its weights, and if those weights are stored in 8 or 4 bits, as many
+deployed models are (Chapter~\ref{ch:07}), the cost falls to a byte or half
+a byte per parameter.\sidenote{Some implementations keep the gradients, or
+a gradient-accumulation buffer, in fp32 as well, which makes 18 bytes. When
+you read ``16 bytes'' in a paper, it means the recipe of
+equation~\eqref{eq:ch04-sixteen}.}
+
+
+The bottom bar of Figure~\ref{fig:ch04-bytes} points at the natural target.
+If the optimizer is the big spender, put the optimizer on a diet. Adam's
+moments don't need to be precise; they are noisy running averages used to
+scale a step size. Storing each of them in 8 bits instead of 32 saves 6 of
+the 16 bytes.
+
+
+The two best-known diets, Adafactor and 8-bit Adam, are the subject of the
+box below. Both shave the 12 optimizer bytes; neither can remove them. To
+get below 4 bytes per parameter on the GPU we need different ideas:
+moving those bytes somewhere else (Section~\ref{sec:ch04-offload}), splitting
+them across many GPUs (Chapter~\ref{ch:05}), or training only a small
+fraction of the parameters (Chapter~\ref{ch:08}). Before any of that, though,
+we must count the other pile.
+
+\begin{history}{Putting Adam on a diet: Adafactor (2018) and 8-bit optimizers (2021)}
+Adam's appetite for memory was noticed early by people training very large
+models. In 2018 Noam Shazeer and Mitchell Stern, working on large
+Transformer translation models at Google, published \emph{Adafactor:
+Adaptive Learning Rates with Sublinear Memory Cost}. Their observation:
+for a weight matrix of shape $m\times n$, Adam stores an $m\times n$ matrix
+of second moments $v$, but a low-rank summary does almost as well. Adafactor
+keeps only the $m$ row sums and $n$ column sums of $v$ and rebuilds an
+estimate of each entry from them, so the second moment costs $m+n$ numbers
+instead of $mn$. Adafactor was used to train Google's T5 models.
+
+In 2021 Tim Dettmers and colleagues took the other road in \emph{8-bit Optimizers via Block-wise Quantization}: keep both of
+Adam's moments, but store them in 8 bits. The trick that makes this work is
+to quantise in small blocks of a couple of thousand numbers, each block
+with its own scale factor, so that one huge value can't wreck the precision
+of all the others. The 8-bit optimizers matched 32-bit Adam on the tasks the
+paper tested, and their \texttt{bitsandbytes} library made them a one-line
+change for anyone fine-tuning on a single GPU.
+\end{history}
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=\linewidth]{ch04_bytes.pdf}
+\caption{Bytes of model state per parameter under different recipes
+(activations excluded). Notice that mixed-precision Adam costs exactly as
+much as fp32 Adam: the bytes saved on weights and gradients are spent on the
+fp32 master copy. Shrinking the optimizer's moments to 8 bits is what
+brings the training cost down, to 10 bytes.}
+\label{fig:ch04-bytes}
+\end{figure}
+
+
+% ------------------------------------------------------------
+\section{Activations: the memory that grows with the batch}\label{sec:ch04-activations}
+
+The model states depend only on $N$. Activations depend on everything else:
+how many sequences are in the batch, how long they are, how wide the model
+is. For large-batch, long-sequence training they are usually the larger of
+the two piles. To count them we need one principle and then some patient
+bookkeeping.
+
+\subsection{What the backward pass needs}
+
+The principle: \emph{an operation must store whatever its backward rule
+needs and can't cheaply recompute}. Here are the rules for the operations in
+a Transformer, each of which you've met in \seevol{5}{Chapter 3} and
+\seevol{7}{Chapter 7}.
+
+\begin{itemize}
+\item \textbf{A linear layer} $\mat{Y} = \mat{X}\mat{W}$ needs its input
+      $\mat{X}$, because the weight gradient is
+      $\partial\mathcal{L}/\partial\mat{W} = \mat{X}\T\,\partial\mathcal{L}/\partial\mat{Y}$.
+      (It also needs $\mat{W}$, but the weights are stored anyway.)
+\item \textbf{A product of two activations}, such as the attention scores
+      $\mat{Q}\mat{K}\T$, needs both operands, because the gradient with
+      respect to each involves the other.
+\item \textbf{An element-wise nonlinearity} $\vect{h} = \sigma(\vect{a})$
+      needs its input $\vect{a}$, to evaluate $\sigma'(\vect{a})$.
+\item \textbf{A softmax} $\vect{p} = \softmax(\vect{z})$ needs its
+      \emph{output}, because its Jacobian is
+      $\diag(\vect{p}) - \vect{p}\vect{p}\T$, written entirely in terms of
+      $\vect{p}$.
+\item \textbf{Dropout} needs to remember which entries it zeroed: a mask,
+      one byte per entry.
+\item \textbf{Layer normalisation} needs its input (from which it recomputes
+      the mean and variance).
+\item \textbf{A residual addition} $\vect{y} = \vect{x} + f(\vect{x})$ needs
+      nothing: its derivative passes the incoming gradient through unchanged.
+\end{itemize}
+
+With these rules in hand, walk through one Transformer layer and write down
+the receipt.
+
+\subsection{The receipt for one layer}
+
+We'll count a GPT-style layer of width $d$ with $h$ heads, a feed-forward
+network of width $4d$, GELU, dropout, and pre-layer-normalisation, as in
+\seevol{7}{Chapter 7}. The layer processes a \emph{micro-batch} of $b$
+sequences of $s$ tokens each (the ``micro'' will earn its keep in
+Section~\ref{sec:ch04-accum}),\sidenote{Volume 7 wrote $n$ for the sequence
+length. Here we follow the systems literature and write $s$, freeing $n$ for
+other uses.} so every activation tensor of width $d$ holds $sbd$ numbers.
+Activations are stored in bf16 (2 bytes each) and dropout masks in 1 byte.
+
+Follow Figure~\ref{fig:ch04-receipt} from left to right along the attention
+half.
+
+\begin{itemize}
+\item The first layer norm stores its input: $2sbd$ bytes.
+\item The $\mat{Q}$, $\mat{K}$, $\mat{V}$ projections are linear layers that
+      share one input, the layer norm's output: $2sbd$.
+\item The scores $\mat{Q}\mat{K}\T$ multiply two activations, so both are
+      kept: $\mat{Q}$ and $\mat{K}$, $2sbd$ each, $4sbd$ in all.
+\item The scores themselves are an $s\times s$ matrix per head per
+      sequence, $hs^2b$ numbers. The softmax keeps its output: $2hs^2b$
+      bytes.
+\item Dropout on the attention weights keeps its mask: $hs^2b$ bytes.
+\item The product with $\mat{V}$ multiplies two activations, so it keeps the
+      dropped-out attention weights, $2hs^2b$, and $\mat{V}$, $2sbd$.
+\item The output projection keeps its input: $2sbd$.
+\item The dropout after it keeps a mask: $sbd$.
+\end{itemize}
+The attention half therefore stores $(2+2+4+2+2+1)\,sbd = 13\,sbd$ bytes
+that grow with the number of tokens, plus $(2+1+2)\,hs^2b = 5\,hs^2b$ bytes
+that grow with the \emph{square} of the sequence length.
+
+Now the feed-forward half. The second layer norm keeps its input ($2sbd$);
+the first linear layer keeps its input ($2sbd$); the GELU keeps its input,
+which is four times wider ($2\times4sbd = 8sbd$); the second linear layer
+keeps \emph{its} input, the GELU's output, also four times wider ($8sbd$);
+and the final dropout keeps a mask ($sbd$). That's
+$(2+2+8+8+1)\,sbd = 21\,sbd$.
+
+If you're frowning at the GELU, you're right to. Its output could be
+recomputed from its stored input almost for free, so keeping both looks
+wasteful; the same goes for the softmax output and its dropped-out copy.
+The reason is mundane: a framework like PyTorch saves tensors one operation
+at a time, and each operation keeps what \emph{its} backward rule needs
+without knowing what its neighbours kept. The formula counts what really
+happens by default, duplicates and all. Spotting such duplicates is exactly
+the game that fused kernels and the recomputation tricks of
+Section~\ref{sec:ch04-checkpointing} play.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily,
+  op/.style={lmnode, minimum width=1.25cm, minimum height=0.62cm, inner sep=2pt},
+  add/.style={circle, draw=accent, fill=accent!8, inner sep=1pt, font=\small},
+  lin/.style={draw=lmblue!80, fill=lmblue!12, rounded corners=2pt, inner sep=2pt,
+              font=\scriptsize\sffamily, align=center, text=lmblue!60!black},
+  sq/.style={draw=lmcoral!85, fill=lmcoral!12, rounded corners=2pt, inner sep=2pt,
+             font=\scriptsize\sffamily, align=center, text=lmcoral!70!black},
+  st/.style={black!35, densely dotted, thick},
+  fl/.style={-{Stealth[length=1.6mm]}, accent!80!black}]
+  % ---- attention row
+  \node[font=\small\bfseries\sffamily, anchor=west, text=accent!80!black] at (-1.25,1.0) {attention half};
+  \foreach \name/\lab/\i in {ln1/{Layer\\Norm}/0, qkv/{$Q,K,V$\\proj.}/1, qk/{$QK^{\mathsf{T}}$}/2,
+      sm/softmax/3, dp1/dropout/4, av/{$\times V$}/5, out/{output\\proj.}/6, dp2/dropout/7}
+    \node[op, align=center] (\name) at ({1.7*\i},0) {\lab};
+  \node[add] (r1) at (13.3,0) {$+$};
+  \foreach \a/\b in {ln1/qkv, qkv/qk, qk/sm, sm/dp1, dp1/av, av/out, out/dp2, dp2/r1}
+    \draw[fl] (\a) -- (\b);
+  \draw[fl] (-1.25,0) -- (ln1);
+  \draw[fl, rounded corners=4pt] (-0.95,0) -- (-0.95,0.62) -- (13.3,0.62) -- (r1);
+  % receipts
+  \foreach \t/\i/\sty/\txt in {t1/0/lin/{input\\$2\,sbd$}, t2/1/lin/{input\\$2\,sbd$},
+      t3/2/lin/{$Q$ and $K$\\$4\,sbd$}, t4/3/sq/{output\\$2\,hs^2b$}, t5/4/sq/{mask\\$hs^2b$},
+      t6/5/sq/{weights\\$2\,hs^2b$}, t7/6/lin/{input\\$2\,sbd$}, t8/7/lin/{mask\\$sbd$}}
+    \node[\sty] (\t) at ({1.7*\i},-1.05) {\txt};
+  \node[lin] (t6b) at (8.5,-1.95) {$V$\\$2\,sbd$};
+  \foreach \o/\t in {ln1/t1, qkv/t2, qk/t3, sm/t4, dp1/t5, av/t6, out/t7, dp2/t8}
+    \draw[st] (\o) -- (\t);
+  \draw[st] (t6) -- (t6b);
+  \node[anchor=west, align=left, font=\footnotesize\sffamily] at (13.0,-1.05)
+    {\textcolor{lmblue!60!black}{$13\,sbd$}\\\textcolor{lmcoral!70!black}{$+\,5\,hs^2b$}};
+  % ---- MLP row
+  \begin{scope}[yshift=-3.6cm]
+  \node[font=\small\bfseries\sffamily, anchor=west, text=accent!80!black] at (-1.25,1.0) {feed-forward half};
+  \foreach \name/\lab/\i in {ln2/{Layer\\Norm}/0, w1/{linear\\$d\to4d$}/1, ge/GELU/2,
+      w2/{linear\\$4d\to d$}/3, dp3/dropout/4}
+    \node[op, align=center] (\name) at ({1.7*\i},0) {\lab};
+  \node[add] (r2) at (8.2,0) {$+$};
+  \foreach \a/\b in {ln2/w1, w1/ge, ge/w2, w2/dp3, dp3/r2}
+    \draw[fl] (\a) -- (\b);
+  \draw[fl] (-1.25,0) -- (ln2);
+  \draw[fl, rounded corners=4pt] (-0.95,0) -- (-0.95,0.62) -- (8.2,0.62) -- (r2);
+  \draw[fl] (r2) -- (9.0,0);
+  \foreach \t/\i/\txt in {u1/0/{input\\$2\,sbd$}, u2/1/{input\\$2\,sbd$}, u3/2/{input\\$8\,sbd$},
+      u4/3/{input\\$8\,sbd$}, u5/4/{mask\\$sbd$}}
+    \node[lin] (\t) at ({1.7*\i},-1.05) {\txt};
+  \foreach \o/\t in {ln2/u1, w1/u2, ge/u3, w2/u4, dp3/u5}
+    \draw[st] (\o) -- (\t);
+  \node[anchor=west, font=\footnotesize\sffamily] at (7.7,-1.05)
+    {\textcolor{lmblue!60!black}{$21\,sbd$}};
+  \node[anchor=west, align=left, draw=black!25, rounded corners=3pt, inner sep=5pt,
+        font=\small\sffamily] at (10.3,-0.4)
+    {whole layer:\\[2pt]\textcolor{lmblue!60!black}{$34\,sbd$}
+     \textcolor{lmcoral!70!black}{$+\;5\,hs^2b$} bytes};
+  \end{scope}
+\end{tikzpicture}
+\caption{The activation receipt of one GPT-style Transformer layer. Each
+operation (top of each row) stores what its backward rule needs (tags below,
+in bytes, for bf16 activations and 1-byte dropout masks). Blue tags grow in
+proportion to the number of tokens, $sb$; coral tags, all in the attention
+core, hold one number per \emph{pair} of tokens per head and grow with
+$s^2$. The residual additions ($+$) store nothing.}
+\label{fig:ch04-receipt}
+\end{widefigure}
+
+Add the two halves, $13 + 21 = 34$, and we have the activation memory of
+one layer:
+\begin{equation}\label{eq:ch04-act}
+  M_{\text{act}}^{\text{layer}} \;=\; 34\,sbd \;+\; 5\,hs^2b
+  \;=\; sbd\left(34 + \frac{5hs}{d}\right) \text{ bytes}.
+\end{equation}
+This is the accounting of Vijay Korthikanti and colleagues at NVIDIA, from
+their 2022 paper \emph{Reducing Activation Recomputation in Large
+Transformer Models}, and it has become the standard back-of-envelope
+formula. For a model of $L$ layers, multiply by $L$. Treat it as a good
+estimate rather than gospel: layers without dropout, with a gated
+feed-forward network, or with a fused attention kernel store somewhat
+different things (Exercise~\ref{ex:ch04-nodrop} counts one variant), and
+the embedding and output layers add a little on top.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_actmem.pdf}
+\caption{Activation memory for a 7B-shaped model ($d=4096$, $L=32$, $h=32$),
+from equation~\eqref{eq:ch04-act}. (a) One layer, one sequence, as the
+sequence length grows: the attention-score term (coral) overtakes the
+per-token term (blue) at $s\approx870$ and keeps accelerating. (b) The
+whole model at $s=2048$, against micro-batch size. Activations grow in
+proportion to the batch, and with every activation stored they pass the
+112~GB of model states at $b=4$.}
+\label{fig:ch04-actmem}
+\end{widefigure}
+
+The fraction $5hs/d$ deserves a second look. Since $d/h$ is the width of
+one head, $d_k$, it equals $5s/d_k$: the ratio of sequence length to head
+width decides which term wins. The two terms are equal when
+$5s/d_k = 34$, that is, at $s = 6.8\,d_k$. With the common head width
+$d_k = 128$ that's $s \approx 870$ tokens; for any longer sequence, the
+attention scores are the bigger memory hog.
+
+\begin{whybox}{The parameter count doesn't depend on $s$ at all. Why does the activation memory grow like $s^2$?}
+Parameters describe the \emph{model}; activations describe the model
+\emph{processing a particular input}. Almost everything a Transformer
+computes is a feature vector per token, so most activations are
+``tokens $\times$ features'', $sbd$ numbers, which grows like $s$.
+
+Attention is the exception. Its scores and weights hold one number for
+every \emph{pair} of tokens: how much token $t$ attends to token $t'$. A
+sequence of $s$ tokens has $s^2$ ordered pairs, and each of the $h$ heads
+has its own opinion about each pair, so the attention weights are $hs^2$
+numbers per sequence. This is the same $O(s^2)$ you met as a FLOP count in
+\seevol{7}{Chapter 7}, showing its other face. It is also why
+Chapter~\ref{ch:06}'s FlashAttention, which never stores this matrix at all,
+was such a big deal.
+\end{whybox}
+
+
+Before trusting a formula, check it against something. Figure~\ref{fig:ch04-timeline}
+was drawn for a GPT-2-XL-shaped model with $d = 1600$, $h = 25$ and $L = 48$,
+training on $b = 4$ sequences of $s = 1024$ tokens. There
+$5hs/d = 5\times25\times1024/1600 = 80$, so each layer stores
+$1024\times4\times1600\times(34 + 80) = 747$~MB and the 48 layers store
+$35.9$~GB. Under them sits the model-state floor, which before the gradients
+appear is $2 + 12 = 14$ bytes per parameter: $14\times1.558\times10^9 =
+21.8$~GB. The sum, $57.7$~GB, is the peak of 58~GB in the figure.
+
+Now the model from the opening, the 7B fine-tune that wouldn't fit.
+Figure~\ref{fig:ch04-actmem} plots its activations, and the example puts
+numbers on them.
+
+
+\begin{example}{Activations of a 7B model}{ch04-act7b}
+Take the shape shared by many 7B models: $d=4096$, $L=32$ layers, $h=32$
+heads (so $d_k = 128$), with sequences of $s=2048$ tokens. For a single
+sequence ($b=1$), equation~\eqref{eq:ch04-act} gives, per layer,
+\begin{align*}
+  34\,sbd &= 34\times2048\times1\times4096 = 285.2\times10^6 \text{ bytes},\\
+  5\,hs^2b &= 5\times32\times2048^2\times1 = 671.1\times10^6 \text{ bytes},
+\end{align*}
+so $956$~MB per layer, and $32\times0.956 = 30.6$~GB for the whole model.
+\emph{One} sequence of 2048 tokens needs 30~GB of stored activations, of
+which 70\% are the $s^2$-sized attention tensors. With a micro-batch of $b=4$ sequences the
+activations reach $122$~GB, more than the $112$~GB of model states.
+\end{example}
+
+Look at the two panels of Figure~\ref{fig:ch04-actmem} with these numbers in
+mind. Panel~(a) shows a layer's activations growing with sequence length,
+the thin blue wedge of the linear part buried under the coral quadratic
+part; panel~(b) shows the whole model's activations growing in proportion
+to the micro-batch size, overtaking the model states at a handful of
+sequences. So our 7B fine-tune has not one problem but two: model states
+that overflow the GPU on their own, and activations that can be even
+larger.
+
+
+\subsection{Micro-batches and gradient accumulation}\label{sec:ch04-accum}
+
+Panel~(b) suggests an immediate remedy: use a smaller batch. That's right,
+with an important refinement. The batch size that matters for
+\emph{optimisation}, the number of examples whose gradient is averaged
+before each update, is often hundreds or thousands of sequences for a large
+model. The batch size that matters for \emph{memory} is only the number of
+sequences in flight at once. Nothing forces the two to be equal.
+
+\emph{Gradient accumulation} decouples them. Split the batch of $B$
+sequences into $K$ micro-batches of $b = B/K$. Run forward and backward on
+the first micro-batch, but instead of updating the weights, add its
+gradient into the gradient buffer. Repeat for the other $K-1$ micro-batches,
+then take one optimizer step with the accumulated gradient (divided by $K$
+to make it an average).\sidenote{One trap: if the loss averages over
+\emph{tokens} and micro-batches hold different numbers of real tokens
+(padding, variable lengths), weight each micro-batch by its token count,
+not by $1/K$, or the result won't match the full batch.} Activation memory
+is set by $b$; the optimisation sees batch $B$.
+
+\begin{whybox}{Doesn't splitting the batch into micro-batches change what the model learns?}
+No, apart from floating-point rounding. The loss of a batch is the average
+of the per-example losses, and differentiation is linear, so
+\[
+  \nabla_{\bm\theta}\,\frac{1}{B}\sum_{n=1}^{B}\ell_n
+  \;=\; \frac{1}{K}\sum_{k=1}^{K}\;
+  \underbrace{\nabla_{\bm\theta}\,\frac{1}{b}\sum_{n\in\text{micro-batch }k}\ell_n}_{\text{micro-batch gradient}},
+  \qquad B = Kb .
+\]
+The left side is the gradient of the full batch; the right side is the
+average of the $K$ micro-batch gradients, which is exactly what
+accumulation computes. Same gradient, same update.
+
+The exception is any operation that mixes examples within a batch. Batch
+normalisation (\seevol{5}{Chapter 7}) computes statistics over the batch,
+so with micro-batches it sees smaller batches and behaves differently.
+Transformers use layer normalisation, which works on each token separately,
+so they are unaffected. The price of accumulation is speed, not
+correctness: smaller micro-batches mean thinner matrix products, and
+Chapter~\ref{ch:02} showed that thin products can fall off the compute
+roof.
+\end{whybox}
+
+Accumulation lets us shrink the micro-batch all the way to $b=1$. But for
+the 7B model even one sequence costs 30~GB of activations, and with longer
+sequences the quadratic term grows without mercy. To go further we need to
+stop storing the activations at all.
+
+% ------------------------------------------------------------
+\section{Gradient checkpointing: remembering less, computing more}\label{sec:ch04-checkpointing}
+
+Here's the key observation. The activations are the outputs of the forward
+pass, and the forward pass is a deterministic function of the layer
+inputs.\sidenote{Dropout is random, but its random-number generator state
+can be saved and replayed, so a recomputed dropout mask matches the
+original exactly.} Anything we throw away we can, in principle, compute
+again. Storing activations is a choice, a trade of memory for compute, and
+we can choose differently.
+
+\begin{intuition}
+Picture a long walk through a forest that you must later retrace exactly,
+backwards, step by step. You could drop a breadcrumb at every step: the
+return trip is easy, but you need a mountain of breadcrumbs. Or you could
+drop one only every few hundred metres. On the way back, when you reach a
+breadcrumb, you walk forward again from the previous one to rediscover the
+path in between, then retrace that short stretch backwards. You walk
+further, but you carry far fewer breadcrumbs. The backward pass is the
+return trip; the stored activations are the breadcrumbs.
+\end{intuition}
+
+\subsection{Segments and checkpoints}
+
+Make the picture precise with a chain of $L$ layers. To keep the
+arithmetic clean, assume for now that every layer's stored activations cost
+the same, one ``unit'', and that what a layer needs is essentially its
+input. (We'll drop this assumption for Transformers shortly.)
+
+Cut the chain into segments of $k$ consecutive layers, so there are $L/k$
+segments. During the forward pass, keep only the input to each segment, its
+\emph{checkpoint}, and discard everything else as soon as the next layer
+has used it. During the backward pass, handle one segment at a time, from
+the last to the first. For each, re-run the forward pass from its
+checkpoint, this time storing every activation inside the segment; then
+backpropagate through the segment and free them all. The last segment needs
+no rerun: the forward pass just finished it, so we may as well keep its
+activations. Figure~\ref{fig:ch04-ckpt-schematic} shows the scheme.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily,
+  lay/.style={draw=black!45, fill=black!4, rounded corners=1.5pt,
+              minimum width=0.62cm, minimum height=0.55cm, inner sep=0pt},
+  ck/.style={circle, fill=accent, inner sep=0pt, minimum size=2.4mm},
+  kp/.style={circle, fill=lmblue, inner sep=0pt, minimum size=2.0mm},
+  gn/.style={circle, draw=black!40, fill=white, inner sep=0pt, minimum size=2.0mm}]
+  \foreach \i in {1,...,12} \node[lay] (L\i) at ({0.85*\i},0) {\i};
+  % inputs: checkpoint at segment starts (x_0, x_4), last segment kept
+  \foreach \i in {1,...,12} {
+    \pgfmathtruncatemacro{\j}{\i-1}
+    \coordinate (x\j) at ({0.85*\i-0.425},0.62);
+  }
+  \foreach \j in {1,2,3,5,6,7} \node[gn] at (x\j) {};
+  \foreach \j in {0,4} \node[ck] at (x\j) {};
+  \foreach \j in {8,9,10,11} \node[kp] at (x\j) {};
+  \foreach \a/\b/\lab in {0.43/3.4/segment 1, 3.83/6.8/segment 2, 7.23/10.2/segment 3 (last)}
+    \draw[decorate, decoration={brace, amplitude=4pt}, black!55]
+      (\a,0.95) -- (\b,0.95) node[midway, above=4pt] {\lab};
+  % forward arrow
+  \draw[lmarrow] (0.4,-0.6) -- (10.6,-0.6) node[midway, below, text=accent!80!black] {forward pass: keep only $\bullet$ and the last segment};
+  % backward for segment 2: recompute then backprop
+  \draw[-{Stealth[length=2mm]}, very thick, lmgold!90!black] (3.83,-1.55) -- (6.2,-1.55);
+  \node[text=lmgold!60!black, anchor=north] at (5.0,-1.65) {re-run 5--7};
+  \draw[-{Stealth[length=2mm]}, very thick, lmcoral] (7.1,-2.45) -- (3.9,-2.45);
+  \node[text=lmcoral!80!black, anchor=north] at (5.5,-2.55) {backprop 8$\to$5};
+  \node[anchor=west, align=left, text=black!70] at (7.6,-2.0)
+    {backward pass, segment 2:\\first re-run it from its\\checkpoint, then backprop};
+  % legend
+  \node[ck, label={[font=\scriptsize\sffamily]right:checkpoint}] at (0.6,-3.55) {};
+  \node[kp, label={[font=\scriptsize\sffamily]right:kept (last segment)}] at (2.6,-3.55) {};
+  \node[gn, label={[font=\scriptsize\sffamily]right:discarded, recomputed later}] at (5.6,-3.55) {};
+\end{tikzpicture}
+\caption{Gradient checkpointing on a chain of $L=12$ layers with segments
+of $k=4$. Each dot is a layer's input. The forward pass keeps only the
+inputs to segments 1 and 2 (the checkpoints) and everything in the last
+segment. In the backward pass, each earlier segment is first re-run from its
+checkpoint (gold), restoring its inputs, and then backpropagated (coral).}
+\label{fig:ch04-ckpt-schematic}
+\end{figure}
+
+How much memory does this need at its peak? At the end of the forward pass
+we hold $L/k - 1$ checkpoints (one per segment except the last) plus the
+last segment's $k$ inputs. Later, while handling an earlier segment, we hold
+fewer checkpoints (the later ones have been used and freed) plus, again, at
+most $k$ inputs for the segment in hand. So the peak is
+\begin{equation}\label{eq:ch04-peak}
+  M(k) \;=\; \frac{L}{k} + k - 1 \quad\text{units}.
+\end{equation}
+Two terms pull in opposite directions. Long segments (large $k$) mean few
+checkpoints but many activations to restore at once; short segments mean
+many checkpoints. The limits are telling: $k=1$ makes every input a
+checkpoint, which is just storing everything, $M = L$; $k = L$ keeps the
+whole chain as one last segment, also $M = L$. The sweet spot is in
+between. Treat $k$ as continuous and set the derivative to zero:
+\begin{equation}\label{eq:ch04-sqrt}
+  \frac{dM}{dk} = -\frac{L}{k^2} + 1 = 0
+  \quad\Longrightarrow\quad k^\star = \sqrt{L},
+  \qquad M(k^\star) = 2\sqrt{L} - 1 .
+\end{equation}
+Memory that grew like $L$ now grows like $\sqrt{L}$. For a 100-layer
+network that's 19 units instead of 100; for a thousand layers, 63 instead
+of 1000. The deeper the network, the better the deal.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_traces.pdf}
+\caption{A simulation of checkpointing on a chain of 16 layers: stored
+layer inputs over one training step (a forward layer takes one time unit,
+a backward layer two). (a) Storing everything: peak 16. (b)--(d) Segments
+of $k = 2, 4, 8$: the forward pass leaves a staircase of checkpoints
+(dark), and the backward pass rebuilds one segment at a time (blue) after a
+burst of recomputation (gold). The peaks match $L/k + k - 1$. Notice that
+$k=2$ and $k=8$ tie, and that the step gets longer, but never by more than a
+third.}
+\label{fig:ch04-traces}
+\end{widefigure}
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_sqrt.pdf}
+\caption{The checkpointing trade-off for a 64-layer chain, from the same
+simulation. (a) Peak memory is the sum of $L/k$ checkpoints (grey, falling)
+and $k$ restored inputs (blue, rising), minimised at $k=\sqrt{L}=8$ with
+$2\sqrt{L}-1 = 15$ units instead of 64. (b) Each segment length as a point:
+memory needed against extra compute. Segment lengths $k$ and $L/k$ give the
+same peak and the same extra compute.}
+\label{fig:ch04-sqrt}
+\end{widefigure}
+
+\begin{whybox}{Where does the square root come from?}
+From balancing two costs whose \emph{product} is fixed. The number of
+checkpoints is $L/k$ and the size of a segment is $k$; however you choose
+$k$, their product is $L$. Now, for two positive numbers $x$ and $y$ with a
+fixed product $xy = L$, the sum $x + y$ is smallest when $x = y$. One way to
+see it is the inequality between the arithmetic and geometric means,
+$(x+y)/2 \ge \sqrt{xy}$, which is just $(\sqrt{x}-\sqrt{y})^2 \ge 0$
+multiplied out; equality holds only when $x = y$. So the best you can do is
+$x = y = \sqrt{L}$, a sum of $2\sqrt{L}$. Any time a cost is ``(something)
+plus ($L$ divided by that something)'', expect a square root.
+\end{whybox}
+
+What does it cost in time? Each segment except the last is re-run once,
+minus its final layer (whose output the next segment's checkpoint already
+holds). That's $(L/k - 1)(k-1)$ extra layer-forwards, fewer than $L$. Since
+a backward pass costs about twice a forward pass (\seevol{8}{Chapter 3}), a
+normal step costs about $3L$ layer-forwards, so checkpointing adds at most
+about a third. That bound doesn't depend on $k$: \emph{no layer is ever
+recomputed more than once}, however the segments are drawn.
+
+\begin{history}{Andreas Griewank and the art of forgetting (1992)}
+Checkpointing is older than deep learning. In the automatic-differentiation
+community, reverse mode (which is what backpropagation is,
+\seevol{5}{Chapter 4}) had always come with a memory problem: to run a
+long computation backwards you need its intermediate states. In 1992 the
+mathematician Andreas Griewank published \emph{Achieving logarithmic growth
+of temporal and spatial complexity in reverse automatic differentiation},
+showing that by placing checkpoints recursively, a computation of $L$ steps
+could be reversed with memory growing only like $\log L$, at the price of
+recomputation also growing like $\log L$ per step. With Andrea Walther he
+later published the algorithm \emph{revolve} (2000), which places a fixed
+number of checkpoints optimally. Scientists computing gradients of large
+simulations, in fields such as oceanography and weather forecasting, used
+these ideas long before neural networks needed them.
+
+Deep learning rediscovered the idea when networks got deep. In 2016 Tianqi
+Chen, Bing Xu, Chiyuan Zhang and Carlos Guestrin's \emph{Training Deep Nets
+with Sublinear Memory Cost} popularised the simple $\sqrt{L}$ scheme of this
+section, and the same year Audr\={u}nas Gruslys and colleagues at DeepMind
+applied checkpointing to backpropagation through time in recurrent
+networks. Today the idea is one line in every deep-learning framework.
+\end{history}
+
+
+
+And what does it cost in accuracy? Nothing. Checkpointing changes
+\emph{when} the activations are computed, not \emph{what} they are: the
+re-run applies the same weights to the same checkpointed input, so it
+reproduces the same numbers, and the gradients come out the same as without
+checkpointing. (The one caveat is that some GPU kernels add numbers in a
+non-deterministic order, so two runs of anything can differ in the last
+bits; checkpointing doesn't make this worse in any way that matters.)
+
+
+Rather than trust the algebra, Figure~\ref{fig:ch04-traces} runs the scheme.
+It simulates a 16-layer chain step by step, tracking every stored input, for
+four segment lengths. Notice the staircase of checkpoints during the
+forward pass, the little mountains of recomputation during the backward
+pass, and how the peak drops from 16 units to 7 at $k = \sqrt{16} = 4$,
+for 19\% more time.
+
+
+Figure~\ref{fig:ch04-sqrt} repeats the simulation for 64 layers and every
+segment length that divides 64. Panel~(a) is
+equation~\eqref{eq:ch04-peak}: a U-shaped curve, the sum of the falling
+checkpoint count and the rising segment size, bottoming out at $k=8$.
+Panel~(b) shows the same runs as a trade: each point is a strategy, with the
+memory it needs and the compute it costs. Moving left buys memory with
+compute, up to about one extra forward pass.
+
+
+
+
+
+\subsection{Checkpointing a Transformer}
+
+The uniform-chain model assumed that a checkpoint costs as much as a layer's
+full set of activations. A Transformer is far from uniform in this sense,
+and that turns out to be very good news. The input to a Transformer layer is
+the residual stream: one vector of width $d$ per token, $2sbd$ bytes. The
+activations stored \emph{inside} the layer are, from
+equation~\eqref{eq:ch04-act}, $sbd(34 + 5hs/d)$ bytes: at least 17 times
+more. Each layer boundary is a narrow waist.
+
+Redo the optimisation with a checkpoint costing $c$ and a layer's internal
+activations costing $A$. Checkpointing every $k$ layers stores $L/k$
+checkpoints and then restores $k$ layers' worth of activations, so the
+peak is about $(L/k)\,c + kA$, minimised at $k^\star = \sqrt{Lc/A}$
+(Exercise~\ref{ex:ch04-general}). For the 7B model with $s=2048$,
+$c/A = 2/(34+80) \approx 0.018$, so $k^\star = \sqrt{32\times0.018}\approx
+0.75$. Since a segment can't be shorter than one layer, the answer is: put a
+checkpoint at \emph{every} layer boundary, and recompute each layer, one at a
+time, during the backward pass. Peak activation memory becomes
+\begin{equation}\label{eq:ch04-full}
+  M_{\text{act}}^{\text{full}} \;\approx\; L\cdot 2sbd \;+\; sbd\left(34 + \frac{5hs}{d}\right),
+\end{equation}
+all the layer inputs plus one layer's full activations while it is being
+rebuilt. This is called \emph{full recomputation}, and its cost is the one
+extra forward pass, about 33\% more compute.
+
+\begin{example}{Checkpointing the 7B model}{ch04-ckpt7b}
+With $d=4096$, $L=32$, $h=32$, $s=2048$ and a micro-batch of $b=4$:
+the stored layer inputs take $32\times2\times2048\times4\times4096 = 2.15$~GB,
+and one layer's full activations take $4\times0.956 = 3.83$~GB. So
+\[
+  M_{\text{act}}^{\text{full}} \approx 2.15 + 3.83 \approx 6.0 \text{ GB},
+\]
+down from $122$~GB without checkpointing: a twenty-fold reduction, for a
+third more compute.
+\end{example}
+
+\subsection{Selective recomputation}
+
+A third more compute is a steep price on a run that costs millions of
+dollars. Korthikanti and colleagues noticed that not all activations are
+equal. Look back at Figure~\ref{fig:ch04-receipt}. The coral tensors, the
+attention scores, softmax output and dropout mask, take most of the memory
+(70\% in Example~\ref{ex:ch04-act7b}), yet they are cheap to recompute. In \seevol{7}{Chapter 7} we counted the
+forward cost of a layer as $24d^2 + 4sd$ FLOPs per token. The $24d^2$ is the
+weight matrices: $\mat{Q},\mat{K},\mat{V}$ and the output projection
+($4\times 2d^2$) plus the two feed-forward matrices ($2\times2\times4d^2$).
+The $4sd$ is the attention core: each token's query meets $s$ keys across
+the full width $d$ ($2sd$ FLOPs, counting a multiply and an add), and its
+weights then mix $s$ values of width $d$ (another $2sd$). Multiplying by
+the $sb$ tokens of a micro-batch, the attention core costs $4bs^2d$ FLOPs
+per layer and the weight matrices $24bsd^2$. So the coral tensors are huge
+but cheap; the blue tensors are the reverse, smaller but produced by the
+expensive weight matrices.
+
+So recompute \emph{only} the attention core. That keeps $34\,sbd$ per layer
+and drops the whole $5hs^2b$ term. Recomputing $4bs^2d$ FLOPs in a step
+that costs $3\,(24bsd^2 + 4bs^2d)$ adds a fraction
+\[
+  \frac{4bs^2d}{3\,(24bsd^2 + 4bs^2d)} \;=\; \frac{s}{18d + 3s}
+\]
+of extra compute. For the 7B model at $s=2048$ that's
+$2048/(73{,}728 + 6{,}144) \approx 2.6\%$. In exchange, the activations at
+$b=4$ fall from $122$~GB to $36.5$~GB.
+
+\begin{keyidea}
+Recompute what is cheap to compute and expensive to store. For a
+Transformer that means, first, the $s^2$-sized attention tensors (for a few
+percent more compute), and second, if memory is still short, everything
+inside each layer, keeping only the residual stream at layer boundaries (for
+a third more).
+\end{keyidea}
+
+In modern practice the first step is usually taken for you. FlashAttention
+(Chapter~\ref{ch:06}) never writes the attention matrix to memory in the
+first place, recomputing it in tiles during the backward pass, so the $s^2$
+term simply vanishes from equation~\eqref{eq:ch04-act}.
+
+\begin{inpractice}
+In PyTorch, checkpointing a block is one call:
+\begin{lstlisting}
+y = torch.utils.checkpoint.checkpoint(block, x, use_reentrant=False)
+\end{lstlisting}
+runs \texttt{block} without saving its internal activations and re-runs it
+during the backward pass. Wrapping each Transformer layer this way gives
+full recomputation. Hugging Face models expose the same thing as
+\texttt{model.gradient\_checkpointing\_enable()}, and large-scale training
+frameworks such as Megatron-LM offer selective recomputation as a setting.
+To see the effect, compare \texttt{torch.cuda.max\_memory\_allocated()}
+after a step with and without it. Section~\ref{sec:ch04-budget} puts all
+these switches in a sensible order.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Offloading: borrowing the CPU's memory}\label{sec:ch04-offload}
+
+Checkpointing tamed the activations. For the 7B model the remaining problem
+is the $112$~GB of model states, and no amount of recomputation helps with
+those: you can't recompute Adam's moments, they are the optimizer's memory
+of the past.
+
+But a GPU is not alone in its server. It sits next to a CPU with its own
+memory, typically hundreds of gigabytes to a couple of terabytes, connected
+to the GPU through a PCIe link. Further out there are fast solid-state
+drives, NVMe drives that plug straight into PCIe, holding terabytes more. Figure~\ref{fig:ch04-hierarchy} places these
+tiers on one map. As in the memory hierarchy inside the chip
+(Chapter~\ref{ch:01}), the pattern is relentless: every step outwards
+multiplies the capacity, roughly tenfold, and divides the bandwidth, by
+anything from a few times to a hundred.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_hierarchy.pdf}
+\caption{Memory beyond the GPU, as seen from one GPU in a typical training
+server of 2022--2024: rough ranges of capacity and of bandwidth to the GPU
+(both axes logarithmic, rounded published figures). Diagonal lines mark the
+time needed to read a whole tier once. The GPU's own HBM can be swept in
+tens of milliseconds; CPU memory over PCIe takes seconds to a minute; a
+server's SSDs take hours. Offloading only works for data that is touched
+rarely.}
+\label{fig:ch04-hierarchy}
+\end{figure}
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily,
+  dev/.style={draw=#1!80!black, fill=#1!7, rounded corners=4pt, minimum width=4.9cm,
+              minimum height=3.4cm, align=center},
+  item/.style={draw=#1!70, fill=#1!18, rounded corners=2pt, text width=3.9cm,
+               minimum height=0.5cm, font=\footnotesize\sffamily, align=left}]
+  \node[dev=lmcoral] (gpu) at (0,0) {};
+  \node[anchor=north, font=\small\bfseries\sffamily, text=lmcoral!80!black] at (gpu.north) {GPU\enspace(HBM)};
+  \node[item=lmgray] at (0,0.62) {bf16 weights \hfill $2N$};
+  \node[item=lmgold] at (0,0.0) {bf16 gradients \hfill $2N$};
+  \node[item=lmblue] at (0,-0.62) {activations (checkpointed)};
+  \node[font=\footnotesize\sffamily, text=black!60] at (0,-1.32) {forward + backward};
+  \node[dev=lmblue] (cpu) at (9.4,0) {};
+  \node[anchor=north, font=\small\bfseries\sffamily, text=lmblue!80!black] at (cpu.north) {CPU memory};
+  \node[item=lmpurple] at (9.4,0.62) {fp32 master weights \hfill $4N$};
+  \node[item=lmpurple] at (9.4,0.0) {Adam $m$ \hfill $4N$};
+  \node[item=lmpurple] at (9.4,-0.62) {Adam $v$ \hfill $4N$};
+  \node[font=\footnotesize\sffamily, text=black!60] at (9.4,-1.32) {Adam step on the CPU};
+  \draw[line width=7pt, black!10] (gpu.east) -- (cpu.west);
+  \draw[-{Stealth[length=2.4mm]}, thick, lmgold!80!black] ($(gpu.east)+(0.1,0.35)$) --
+     node[above, font=\footnotesize\sffamily, align=center] {bf16 gradients\\$2N$ bytes} ($(cpu.west)+(-0.1,0.35)$);
+  \draw[-{Stealth[length=2.4mm]}, thick, lmgray!80!black] ($(cpu.west)+(-0.1,-0.35)$) --
+     node[below, font=\footnotesize\sffamily, align=center] {updated bf16 weights\\$2N$ bytes} ($(gpu.east)+(0.1,-0.35)$);
+  \node[font=\scriptsize\sffamily, text=black!55] at (4.7,0) {PCIe};
+\end{tikzpicture}
+\caption{ZeRO-Offload. The GPU keeps only what the forward and backward
+passes touch (4 bytes per parameter plus activations); the 12 bytes per
+parameter that only the optimizer touches move to CPU memory, where the CPU
+also runs the Adam update. Each optimizer step, $4N$ bytes cross the PCIe
+link.}
+\label{fig:ch04-zero-offload}
+\end{widefigure}
+
+The diagonal lines tell us what can live where. Data the GPU needs many
+times per step, such as weights during the forward and backward passes,
+must stay in HBM. But some data is touched only \emph{once} per step. Look
+again at equation~\eqref{eq:ch04-sixteen}: the fp32 master weights and
+Adam's $m$ and $v$, 12 of the 16 bytes, are used by the optimizer step and
+by nothing else. They are perfect candidates for eviction.
+
+\subsection{ZeRO-Offload}
+
+This is the idea behind \emph{ZeRO-Offload}, published in 2021 by Jie Ren
+and colleagues with Microsoft's DeepSpeed team. In its simplest form: keep the
+bf16 weights and gradients on the GPU, where the forward and backward passes
+need them. Move the master weights and both Adam moments to CPU memory, and
+run the optimizer step on the CPU too. Each step, the bf16 gradients travel
+down to the CPU, the CPU runs Adam, and the updated weights, rounded to
+bf16, travel back up. Figure~\ref{fig:ch04-zero-offload} shows the flow.
+
+
+For the 7B model, GPU memory for model states falls from $16N = 112$~GB to
+$4N = 28$~GB, comfortably inside 80~GB even with activations. The CPU now
+holds $12N = 84$~GB, a small fraction of a typical server's memory.
+ZeRO-Offload itself goes further, streaming each gradient to the CPU as
+soon as the backward pass produces it, so only the bf16 weights ($2N$) need
+live on the GPU. The authors reported training
+models of over ten billion parameters on a single GPU this way.
+
+\subsection{When does offloading pay?}
+
+Nothing is free. Each optimizer step now has two new costs. First, the
+PCIe traffic: $2N$ bytes of gradients down and $2N$ bytes of weights up.
+Second, the optimizer step itself, now on a CPU. Adam does only about ten
+arithmetic operations per parameter but touches a lot of bytes: it reads the
+fp32 weight, $m$ and $v$ (12 bytes) and the bf16 gradient (2), and writes the
+three fp32 numbers back (12) plus a bf16 copy of the weight (2), 28 bytes in
+all. At around ten FLOPs per 28 bytes, its arithmetic intensity is far below
+1~FLOP/byte, so by the roofline argument of Chapter~\ref{ch:02} its speed is
+set by the CPU's memory bandwidth, not its arithmetic.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_offload.pdf}
+\caption{When optimizer offloading pays, for the numbers of
+Example~\ref{ex:ch04-offload7b} (pessimistically assuming no overlap).
+(a) GPU compute per optimizer step grows with the number of tokens $T$;
+the offload overhead (PCIe transfers plus the CPU's Adam step) is fixed. They
+cross at $T^\star\approx7500$ tokens. (b) The share of time lost to
+offloading, equation~\eqref{eq:ch04-share}: ruinous for one sequence per step,
+negligible for hundreds.}
+\label{fig:ch04-offload}
+\end{widefigure}
+
+Write $\beta_{\text{PCIe}}$ for the PCIe bandwidth and $\beta_{\text{CPU}}$
+for the CPU's memory bandwidth. Assuming, pessimistically, that none of this
+overlaps with the GPU's work, offloading adds
+\begin{equation}\label{eq:ch04-toff}
+  t_{\text{off}} \;=\; N\left(\frac{4}{\beta_{\text{PCIe}}} + \frac{28}{\beta_{\text{CPU}}}\right)
+\end{equation}
+seconds per optimizer step. Meanwhile, if the step processes $T$ tokens, the
+GPU does about $6NT$ FLOPs of useful work (the $C\approx6ND$ rule of
+\seevol{8}{Chapter 3}), taking $t_{\text{GPU}} = 6NT/F$ seconds at an
+achieved rate of $F$ FLOP/s. Offloading is a small tax when
+$t_{\text{off}} \ll t_{\text{GPU}}$. The two are equal at
+\begin{equation}\label{eq:ch04-tstar}
+  T^\star \;=\; \frac{F}{6}\left(\frac{4}{\beta_{\text{PCIe}}} + \frac{28}{\beta_{\text{CPU}}}\right).
+\end{equation}
+(Set $6NT/F = t_{\text{off}}$ and solve for $T$; the $N$ on both sides
+cancels.) $T^\star$ is a handy yardstick, because $t_{\text{GPU}}/t_{\text{off}}
+= T/T^\star$. The share of each step lost to offloading is therefore
+\begin{equation}\label{eq:ch04-share}
+  \frac{t_{\text{off}}}{t_{\text{GPU}} + t_{\text{off}}}
+  \;=\; \frac{1}{1 + T/T^\star},
+\end{equation}
+which is a half at $T = T^\star$, about a tenth at $T = 9T^\star$, and
+fades like $T^\star/T$ beyond.
+
+\begin{example}{Offloading a 7B model}{ch04-offload7b}
+Take an A100 sustaining $F = 150\times10^{12}$~FLOP/s (about half its bf16
+peak), an effective PCIe bandwidth of $\beta_{\text{PCIe}} = 25$~GB/s, and a
+CPU memory bandwidth of $\beta_{\text{CPU}} = 200$~GB/s. For $N = 7\times10^9$,
+equation~\eqref{eq:ch04-toff} gives
+\[
+  t_{\text{off}} = 7\times10^9\left(\frac{4}{25\times10^9} + \frac{28}{200\times10^9}\right)
+  = 1.12 + 0.98 = 2.1 \text{ s},
+\]
+and equation~\eqref{eq:ch04-tstar} gives
+$T^\star = (150\times10^{12}/6)\times(1.6+1.4)\times10^{-10} = 7500$ tokens.
+With one sequence of 2048 tokens per step, the GPU computes for
+$6\times7\times10^9\times2048/(150\times10^{12}) = 0.57$~s and then waits
+$2.1$~s: offloading eats 79\% of the time. With gradient accumulation over
+32 sequences (65,536 tokens) the GPU computes for $18.4$~s and the
+overhead drops to 10\%; over 512 sequences, to under 1\%.
+\end{example}
+
+Figure~\ref{fig:ch04-offload} plots both clocks. The compute clock grows
+with the tokens per step; the offload clock doesn't, because the optimizer
+runs once per step however many micro-batches were accumulated. Gradient
+accumulation, which we met as a way to save activation memory, turns out to
+be exactly what makes offloading cheap.
+
+
+\begin{whybox}{Why doesn't the size of the model appear in $T^\star$?}
+Because both clocks are proportional to $N$, and $N$ cancels. Every
+parameter costs a fixed number of bytes on the slow path (4 over PCIe, 28
+through the CPU's memory) and earns $6T$ FLOPs of useful work on the GPU.
+So the ratio of the two times is the same for a 1B model as for a 70B
+model; only $T$, the hardware speeds, and the recipe matter.
+
+This is the roofline of Chapter~\ref{ch:02} wearing a disguise. The
+``arithmetic intensity'' here is GPU FLOPs per byte that crosses the slow
+link, $6T/4 = 1.5\,T$ FLOP/byte if we count PCIe alone, and the ``ridge
+point'' is $F/\beta_{\text{PCIe}}$. Raising the intensity means doing more
+work per optimizer step, which is what large token batches do. Notice also
+the uncomfortable corollary: the faster the GPU (larger $F$), the larger
+$T^\star$, so offloading gets relatively \emph{more} expensive as GPUs
+improve unless the links improve with them (Exercise~\ref{ex:ch04-h100}).
+\end{whybox}
+
+Real systems do better than this pessimistic sum by overlapping. Gradients
+of the last layers are ready early in the backward pass and can start their
+trip down while earlier layers are still being differentiated; ZeRO-Offload
+can even overlap the CPU's optimizer step with the GPU's next forward and
+backward pass, at the cost of applying each update one step late.
+
+The same move works for other data. Activations can be offloaded too:
+copied to CPU memory as the forward pass produces them and fetched back
+just before the backward pass needs them, which pays when each layer's
+compute takes longer than moving its activations. Parameters can be
+offloaded for inference, streaming each layer's weights to the GPU just in
+time, which lets a small GPU run a large model, slowly. And with
+ZeRO-Infinity (2021), the same team pushed offloading one tier further, to
+NVMe drives, for models whose states don't fit even in CPU memory. Each
+step outwards in Figure~\ref{fig:ch04-hierarchy} multiplies the capacity
+and divides the bandwidth, so each demands even more work per byte to hide
+the transfers.
+
+\begin{keyidea}
+Offloading turns a capacity problem into a bandwidth problem. It works for
+data touched rarely, like optimizer states, and the cost per step is
+amortised by processing many tokens between optimizer steps.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Putting it together: a memory budget}\label{sec:ch04-budget}
+
+We now have every piece, and Figure~\ref{fig:ch04-diet} will use them all
+on our 7B fine-tune. Training memory is
+\begin{equation}\label{eq:ch04-total}
+  M \;\approx\; \underbrace{(2 + 2 + K_{\text{opt}})\,N}_{\text{model states}}
+  \;+\; \underbrace{M_{\text{act}}(L, d, h, s, b)}_{\text{activations}}
+  \;+\; \text{working space},
+\end{equation}
+where $K_{\text{opt}}$ is the optimizer's bytes per parameter (12 for
+mixed-precision Adam with its master copy), $M_{\text{act}}$ is
+$L$ times equation~\eqref{eq:ch04-act} or, with checkpointing,
+equation~\eqref{eq:ch04-full}, and the working space covers temporary
+buffers.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch04_diet.pdf}
+\caption{A memory budget for fine-tuning a 7B model ($d=4096$, $L=32$,
+$h=32$) on micro-batches of four 2048-token sequences, from
+equation~\eqref{eq:ch04-total} (bookkeeping estimates; leave a few GB of
+headroom in practice). Each row applies one more of this chapter's tools.
+Notice that recomputation alone can't make the job fit, because the model
+states are the larger pile; it takes a smaller optimizer, offloading, or
+training fewer parameters to cross the 80~GB line. The last row even slips
+under the 24~GB of a gaming card.}
+\label{fig:ch04-diet}
+\end{widefigure}
+
+The whole estimate fits in a few lines of Python.
+
+\begin{lstlisting}
+def training_memory(N, L, d, h, s, b, opt_bytes=12,
+                    recompute="none"):
+    """Estimated (model states, activations) in GB."""
+    # bf16 weights + bf16 grads + optimizer (+ master)
+    states = (2 + 2 + opt_bytes) * N
+    sbd = s * b * d
+    layer = 34 * sbd + 5 * h * s * s * b   # one layer
+    if recompute == "none":
+        acts = L * layer
+    elif recompute == "selective":   # drop s^2 terms
+        acts = L * 34 * sbd
+    elif recompute == "full":        # inputs + 1 layer
+        acts = L * 2 * sbd + layer
+    return states / 1e9, acts / 1e9
+
+for mode in ["none", "selective", "full"]:
+    st, ac = training_memory(7e9, L=32, d=4096, h=32,
+                             s=2048, b=4, recompute=mode)
+    print(f"{mode}: {st:.1f} + {ac:.1f} = {st+ac:.1f} GB")
+\end{lstlisting}
+
+One difference from the peak we read off Figure~\ref{fig:ch04-timeline}:
+there, the gradients didn't exist yet at the turn from forward to backward,
+so the peak held only 14 of the 16 bytes. Equation~\eqref{eq:ch04-total}
+and the code count all 16, and for a fine-tune with gradient accumulation that is the
+honest number. The accumulation buffer has to survive from one micro-batch
+to the next, so from the second micro-batch on, the full set of gradients
+sits in memory while the forward pass piles up its activations.
+
+Running the listing prints totals of $234.4$, $148.5$ and $118.0$~GB for the three modes.
+Figure~\ref{fig:ch04-diet} takes this as the starting point for our 7B
+fine-tune on one 80~GB GPU and applies the chapter's tools one by one.
+Selective recomputation removes the attention-score mountain. Full
+checkpointing squeezes the activations to 6~GB, but the 112~GB of model
+states still don't fit. Then there are three ways out. 8-bit Adam states
+bring the total to 76~GB, just inside the line. Offloading the optimizer
+leaves 34~GB on the GPU, with 84~GB parked in CPU memory. And if we are
+willing to change \emph{what} we train, freezing the original weights and
+training only small added matrices, the gradients and optimizer states
+almost vanish; that is the idea of low-rank adapters, which
+Chapter~\ref{ch:08} and \seevol{11}{Chapter 2} develop.
+
+
+
+The figure suggests an order of moves that works for most jobs.
+\begin{enumerate}
+\item \textbf{Count the model states}, $(2 + 2 + K_{\text{opt}})N$. If they
+      alone don't fit, no activation trick can help: shrink the optimizer,
+      offload it, train fewer parameters, or spread the states over several
+      GPUs (Chapter~\ref{ch:05}).
+\item \textbf{Count the activations} at the micro-batch you'd like. Use a
+      fused attention kernel, or selective recomputation, to remove the
+      $s^2$ term; it costs almost nothing.
+\item \textbf{Shrink the micro-batch} and recover the optimisation batch by
+      gradient accumulation, stopping before the matrix products get so thin
+      that they fall off the compute roof (Chapter~\ref{ch:02}).
+\item \textbf{Turn on full checkpointing} if memory is still short, and
+      accept about a third more compute.
+\item \textbf{Measure}, and leave headroom.
+\end{enumerate}
+The last step deserves its own warning.
+
+
+\begin{pitfall}
+\textbf{Expecting \texttt{nvidia-smi} to agree with your arithmetic.} The
+bookkeeping above counts the tensors you asked for. The GPU also holds the
+CUDA context (typically several hundred megabytes), temporary buffers
+created inside the backward pass, and workspace for the matrix-multiply
+libraries. On top of that, PyTorch's caching allocator keeps freed blocks
+reserved for reuse rather than returning them, and a mix of tensor sizes
+can leave gaps that no new tensor fits into (\emph{fragmentation}). So a
+job estimated at 76~GB may well fail on an 80~GB card. The fix: estimate,
+then measure. \texttt{torch.cuda.max\_memory\_allocated()} reports the peak
+memory occupied by tensors, \texttt{torch.cuda.memory\_reserved()} what the
+allocator is holding. Comparing the two tells you whether fragmentation
+is the problem, and leaving a few gigabytes of headroom is a sensible
+habit.
+\end{pitfall}
+
+Two last items for the budget. First, the output layer: a language model
+produces a logit for every vocabulary entry at every position, $s\times b
+\times|\mathcal{V}|$ numbers, which for today's vocabularies of over a
+hundred thousand tokens can rival a whole Transformer layer's activations,
+especially if the logits are computed in fp32 for a stable softmax
+(Exercise~\ref{ex:ch04-logits}). Second, memory is not the only
+constraint. The fits in Figure~\ref{fig:ch04-diet} all run at the speed of
+one GPU, and a 7B model fine-tuned on a billion tokens costs about
+$6\times7\times10^9\times10^9 = 4.2\times10^{19}$ FLOPs, around three
+days at $150$ trillion FLOP/s (four, with full checkpointing). For pretraining, which uses trillions of
+tokens, one GPU is hopeless anyway. The next chapter's tools address both
+problems at once.
+
+\begin{inpractice}
+For finding where memory goes in a real run, PyTorch can record every
+allocation:
+\begin{lstlisting}
+torch.cuda.memory._record_memory_history()
+# ... run one training step ...
+torch.cuda.memory._dump_snapshot("snap.pickle")
+\end{lstlisting}
+produces a file that PyTorch's memory visualiser draws as a
+timeline much like Figure~\ref{fig:ch04-timeline}, with each block
+labelled by the line of code that allocated it. If fragmentation is the
+problem, setting the environment variable
+\texttt{PYTORCH\_CUDA\_ALLOC\_CONF} to \texttt{expandable\_segments:True}
+often helps.
+And the oldest trick still works: if a step fits at micro-batch $b$ but not
+$2b$, keep $b$ and accumulate.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch04-summary}
+
+GPU memory during training divides into two piles with different
+personalities. The model states (weights, gradients and optimizer states)
+cost a fixed number of bytes per parameter: 16 for mixed-precision Adam,
+because the 4 bytes saved by 16-bit weights and gradients are spent on an
+fp32 master copy. The activations cost bytes per token in flight, $34\,sbd
++ 5\,hs^2b$ per Transformer layer, and for long sequences the
+attention-score term dominates.
+
+Each pile has its tools. Activations shrink with smaller micro-batches
+(recovering the batch size by gradient accumulation, which leaves the
+gradient unchanged) and with recomputation: the $\sqrt{L}$ checkpointing
+scheme in general, full per-layer recomputation for Transformers, whose
+layer boundaries are narrow waists, and selective recomputation of the
+cheap-but-huge attention tensors. Model states shrink with leaner
+optimizers and by offloading the rarely-touched optimizer states to CPU
+memory, which pays when enough tokens are processed per optimizer step.
+
+\begin{recap}
+\begin{itemize}
+  \item You can sort training memory into weights, gradients, optimizer
+        states and activations, and explain why the first three are fixed
+        per parameter while activations scale with tokens.
+  \item You can derive the sixteen-bytes-per-parameter rule for
+        mixed-precision Adam, and explain why mixed precision doesn't reduce
+        it.
+  \item You can list what each Transformer operation stores for the backward
+        pass, and derive the per-layer activation memory
+        $sbd\,(34 + 5hs/d)$.
+  \item You can explain why gradient accumulation decouples the memory batch
+        from the optimisation batch without changing the gradient.
+  \item You can derive the $\sqrt{L}$ checkpointing scheme, its peak memory
+        $2\sqrt{L}-1$, and why it costs at most one extra forward pass.
+  \item You can explain why Transformers checkpoint at every layer, and why
+        selective recomputation of attention is nearly free.
+  \item You can decide what to offload to CPU memory, and compute the
+        tokens per step $T^\star$ above which offloading is cheap.
+  \item You can build a memory budget for a training job and choose the
+        cheapest tools that make it fit.
+\end{itemize}
+\end{recap}
+
+Everything in this chapter squeezes a training job onto \emph{one} GPU, and
+we saw where that road ends: a 7B model barely fits, a 70B model's states
+alone need fourteen GPUs' worth of memory, and even a job that fits runs at
+one GPU's speed. The way forward is to use many GPUs at once, and to split
+the work so that each holds only part of the memory. Chapter~\ref{ch:05}
+starts with the simplest split, giving each GPU different data, and then
+shows how ZeRO and FSDP carve up exactly the sixteen bytes we counted here,
+before splitting the model itself across GPUs layer by layer and matrix by
+matrix.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy A friend chats with a 13-billion-parameter model in bf16 on a
+  40~GB GPU without trouble, and concludes that fine-tuning it with Adam on
+  the same GPU should also work. Explain in words what training needs that
+  chatting doesn't, and estimate the model states in GB. Is there any
+  micro-batch size for which the job fits?
+  \label{ex:ch04-friend}
+
+  \item \easy For a 70-billion-parameter model, compute the memory for the
+  model states under each recipe of Figure~\ref{fig:ch04-bytes}: running it
+  in bf16, int8 and int4; training with fp32 SGD with momentum; fp32 Adam;
+  mixed-precision Adam; and mixed-precision 8-bit Adam. For each training
+  recipe, what is the smallest number of 80~GB GPUs that could hold the
+  model states, if they could be split perfectly?
+  \label{ex:ch04-70b}
+
+  \item \medium Modern language models are usually pretrained without
+  dropout. (a) Redo the receipt of Figure~\ref{fig:ch04-receipt} for a layer
+  with no dropout anywhere, and show that it stores $32\,sbd + 2\,hs^2b$
+  bytes. (Hint: without attention dropout, the product with $\mat{V}$ can
+  use the softmax output that is already stored.) (b) At what sequence
+  length are the two terms equal, for head width $d_k = 128$? (c) For the 7B
+  shape at $s=2048$, $b=1$, by what percentage does dropping dropout reduce
+  the activation memory?
+  \label{ex:ch04-nodrop}
+
+  \item \medium Suppose checkpoints cost $c$ units each and restoring one
+  layer's internal activations costs $A$ units, so checkpointing every $k$
+  layers of an $L$-layer network needs a peak of about
+  $M(k) = (L/k)\,c + kA$. (a) Show that the optimum is
+  $k^\star = \sqrt{Lc/A}$ with $M(k^\star) = 2\sqrt{LcA}$. (b) Check that
+  $c = A$ recovers equation~\eqref{eq:ch04-sqrt} (up to the $-1$). (c) For a
+  Transformer with $d = 8192$, $h = 64$, $L = 80$ and $s = 4096$, compute
+  $c/A$ and $k^\star$. What should you do?
+  \label{ex:ch04-general}
+
+  \item \medium You fine-tune the 7B model ($d=4096$, $L=32$, $h=32$,
+  $s=2048$) on one 80~GB GPU, with mixed-precision 8-bit Adam (10 bytes per
+  parameter) and full recomputation, keeping 4~GB of headroom. (a) What is
+  the largest micro-batch $b$ that fits? (b) You want an optimisation batch
+  of 256 sequences. Choosing $b$ as a power of two, how many accumulation
+  steps do you need? (c) Would selective recomputation instead of full
+  recomputation fit at $b=1$?
+  \label{ex:ch04-accum}
+
+  \item \medium (a) Repeat Example~\ref{ex:ch04-offload7b} for an H100
+  sustaining $F = 400\times10^{12}$~FLOP/s, with PCIe~5.0 at an effective
+  $50$~GB/s and $\beta_{\text{CPU}} = 300$~GB/s: find $T^\star$. (b) What
+  fraction of time does offloading cost with 128 sequences of 2048 tokens
+  per optimizer step? (c) The H100's link and CPU are faster than in the
+  A100 example, yet $T^\star$ went up. Explain why.
+  \label{ex:ch04-h100}
+
+  \item \hard \emph{Two-level checkpointing.} Instead of re-running a
+  segment of $k_1$ layers storing everything, re-run it storing only every
+  $k_2$-th input, and then re-run each of those sub-segments of $k_2$
+  layers storing everything. (a) Argue that the peak memory is about
+  $L/k_1 + k_1/k_2 + k_2$ units, and show that the best choice gives about
+  $3L^{1/3}$. (b) What is the most extra compute this can cost, in forward
+  passes? (c) Generalise to $r$ levels, and find the number of levels that
+  minimises the memory for large $L$. Compare with Griewank's logarithmic
+  result in the history box.
+  \label{ex:ch04-twolevel}
+
+  \item \hard \emph{The logits.} A model with $d = 4096$, $L = 32$ and a
+  vocabulary of $|\mathcal{V}| = 128{,}256$ tokens is trained on sequences of
+  $s = 8192$ tokens, $b = 1$. (a) How many bytes do the logits take in
+  fp32? Their gradient has the same size. (b) Compare with the
+  $34\,sbd$ part of one layer's activations. (c) Explain how computing the
+  loss in chunks of, say, 1024 positions at a time, and recomputing each
+  chunk's logits in the backward pass, reduces this memory, and estimate
+  the extra compute as a fraction of a forward pass, using the fact that the
+  output layer costs $2d|\mathcal{V}|$ FLOPs per token and each Transformer
+  layer about $24d^2$.
+  \label{ex:ch04-logits}
+
+  \item \medium (Coding.) Write a simulator like the one behind
+  Figure~\ref{fig:ch04-traces} that handles any segment length $k$,
+  including ones that don't divide $L$ (the last segment is then shorter).
+  It should return the peak number of stored inputs and the total time
+  (forward layer = 1, backward layer = 2). Use it to find the best $k$ for
+  $L = 50$, and compare with $\sqrt{50}$.
+  \label{ex:ch04-code}
+\end{exlist}

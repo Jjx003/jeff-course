@@ -1,0 +1,1605 @@
+% ============================================================
+% Volume 6, Chapter 7 — Vision Meets Transformers and Language
+% Figures: figures/src/ch07_*.py (matplotlib: ch07_transfer, ch07_images,
+% ch07_contrastive, ch07_bias, ch07_clip); TikZ inline (reuse recipes,
+% SimCLR pipeline, Vision Transformer, CLIP).
+% ============================================================
+\epigraph{State-of-the-art computer vision systems are trained to predict a
+fixed set of predetermined object categories.}{Alec Radford, Jong Wook Kim
+and colleagues, \emph{Learning Transferable Visual Models From Natural
+Language Supervision}, 2021}
+\chapter{Vision Meets Transformers and Language}\label{ch:07}
+
+\begin{bridge}
+You can build, train and probe the convolutional networks that took
+computer vision from naming objects to outlining every pixel. All of them
+learned from images that people had labelled by hand, one class name at a
+time. This last chapter of the volume is about escaping that bottleneck:
+reusing what one network learned for a new task, learning from images with
+no labels at all, cutting images into ``words'' for the Transformer
+architecture from language, and finally learning from the captions that
+already sit next to pictures on the web, so that images and sentences end
+up in one shared space.
+\end{bridge}
+
+Suppose you look after a few dozen camera traps in a forest. Over a year
+they have taken forty thousand photos, and you want to know which ones show
+a pine marten. You have patiently labelled two hundred of them by hand. The
+AlexNet of Chapter~\ref{ch:03} learned from 1.28 million labelled photos;
+you have two hundred. In 2012 you would have been stuck.
+
+Today you have at least three ways out, and this chapter is about all of
+them. You could borrow a network that someone else trained on ImageNet,
+keep everything it learned, and retrain only its last layer on your two
+hundred photos: an afternoon's work on a laptop. You could first let your
+own network learn from all forty thousand photos \emph{without} labels,
+using the images to supervise themselves, and only then show it your two
+hundred labels. Or you could skip training altogether: type the phrase
+``a photo of a pine marten'' and ask a model that has read hundreds of
+millions of captioned images which of your photos match it. That last
+option would have sounded like science fiction in 2015.
+
+Along the way, the architecture changes too. Every chapter of this volume
+has been built on the convolution. In 2020 it met a serious rival from
+language processing, the Transformer, which looks at an image as a
+sentence of small square patches. By the end of the chapter you'll see why
+that works, what it costs, and how these threads (reuse, self-supervision,
+Transformers and language) came together in the systems behind image
+search, open-vocabulary detectors and text-to-image generators.
+
+% ------------------------------------------------------------
+\section{Standing on ImageNet's shoulders}\label{sec:ch07-transfer}
+
+Every detector and segmenter of Chapter~\ref{ch:06} started from a
+network trained on ImageNet classification, then kept training on boxes or
+masks. We used that habit without asking why it works. Why should weights
+learned for telling 1000 kinds of objects apart be any use for finding
+pedestrians, outlining tumours or spotting pine martens?
+
+\subsection{Why features transfer}
+
+Recall what Chapter~\ref{ch:05} found when we looked inside trained
+networks, and what Matthew Zeiler and Rob Fergus saw when they did the same
+to AlexNet. The first layer's filters are edge and colour detectors, much
+like the hand-designed filters of Chapter~\ref{ch:01}. A few layers up,
+units respond to textures and repeated patterns; higher still, to parts
+such as eyes, wheels and petals; and only near the top to whole objects of
+particular classes. A deep network is a stack of feature extractors
+running from \emph{general} to \emph{specific}.
+
+The general end of that stack is useful almost everywhere. Edges, corners,
+textures and simple shapes are the raw material of any natural image,
+whether it shows a dog, a chest X-ray or a field of wheat seen from orbit.
+A network that has learned good detectors for them from a million photos
+has done a large part of the work your new task needs. Only the top of
+the stack, the part that turns parts into ImageNet's particular classes,
+is specific to the old task, and that part is cheap to replace.
+
+This suggests a recipe, which Figure~\ref{fig:ch07-reuse} draws. Take a
+network pretrained on a large \emph{source} task, cut off its final
+classification layer, put a fresh layer sized for your \emph{target} task
+in its place, and train. How much of the old network you let change is a
+dial.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily,
+    lay/.style={draw=accent!80!black, fill=accent!#1, rounded corners=1.5pt,
+      minimum width=10mm, minimum height=9mm, inner sep=1pt, align=center,
+      font=\scriptsize\sffamily},
+    lay/.default=12,
+    head/.style={draw=lmblue!80!black, fill=lmblue!20, rounded corners=1.5pt,
+      minimum width=17mm, minimum height=9mm, align=center, inner sep=1pt,
+      font=\scriptsize\sffamily},
+    oldhead/.style={head, draw=black!45, fill=black!6},
+    ar/.style={-{Stealth[length=1.4mm]}, black!55, line width=0.5pt},
+    ttl/.style={anchor=west, font=\small\rmfamily}]
+  \newcommand{\frz}{\\[-1pt]\textcolor{lmblue!80!black}{\faSnowflake}}
+  \newcommand{\hot}{\\[-1pt]\textcolor{lmcoral}{\faFire}}
+  \foreach \row/\y/\ttext/\ic in {0/0/{(a) pretrained on ImageNet}/{},
+                              1/-1.75/{(b) linear probe: freeze the network, replace the head}/\frz,
+                              2/-3.5/{(c) fine-tune: everything keeps learning, gently}/\hot} {
+    \node[ttl] at (-0.75,\y+0.78) {\ttext};
+    \node[font=\scriptsize\rmfamily, text=black!70] (in\row) at (-0.3,\y) {image};
+    \foreach \k/\sh in {1/14,2/20,3/27,4/34,5/42} {
+      \node[lay=\sh] (L\row\k) at (0.2+\k*1.25,\y) {conv\,\k\ic};
+    }
+    \draw[ar] (in\row) -- (L\row1);
+    \foreach \k [evaluate=\k as \kk using int(\k+1)] in {1,2,3,4} {
+      \draw[ar] (L\row\k) -- (L\row\kk);
+    }
+  }
+  \node[oldhead, right=5mm of L05] (H0) {1000 ImageNet\\classes};
+  \node[head, right=5mm of L15] (H1) {new head:\\your classes\hot};
+  \node[head, right=5mm of L25] (H2) {new head:\\your classes\hot};
+  \foreach \r in {0,1,2} { \draw[ar] (L\r5) -- (H\r); }
+  % general -> specific bar
+  \shade[left color=accent!10, right color=accent!45] (0.95,-4.35) rectangle (6.95,-4.47);
+  \node[anchor=north west, font=\scriptsize\rmfamily, text=black!70, align=left] at (0.9,-4.5) {general:\\edges, colours};
+  \node[anchor=north east, font=\scriptsize\rmfamily, text=black!70, align=right] at (7.0,-4.5) {specific:\\parts, objects};
+  % legend
+  \node[anchor=west, font=\scriptsize\rmfamily] at (7.6,-4.45) {\textcolor{lmblue!80!black}{\faSnowflake}\ frozen};
+  \node[anchor=west, font=\scriptsize\rmfamily] at (7.6,-4.85) {\textcolor{lmcoral}{\faFire}\ trained};
+\end{tikzpicture}
+\caption{Three ways to use a pretrained network. (a) Trained on ImageNet,
+the network ends in a 1000-way classifier. (b) A \emph{linear probe}
+freezes every pretrained layer and trains only a new final layer for the
+new classes. (c) \emph{Fine-tuning} also starts from the pretrained
+weights but lets every layer keep learning, usually with a small learning
+rate. Notice the shading: early layers compute general features that
+almost any image task needs, later layers increasingly specific ones,
+which is why the top is the part we replace.}
+\label{fig:ch07-reuse}
+\end{figure}
+
+\begin{whybox}{Why should features learned from dogs and cars help with X-rays or satellite images?}
+Because most of what a vision network learns is not about dogs and cars.
+To tell 1000 classes apart from raw pixels, a network must first learn to
+find edges at every orientation, then to group them into textures,
+contours and blobs, then into parts. Those intermediate features describe
+the \emph{statistics of natural images}, and different kinds of image
+share much of those statistics: an X-ray has edges and textures too, even
+if it has no fur.
+
+The transfer is not perfect, and it gets worse the further the target
+moves from the source and the higher the layer you reuse. In 2014 Jason
+Yosinski and colleagues measured this directly. They split ImageNet's
+classes into two halves, trained a network on one half, copied its first
+$n$ layers into a fresh network, froze them, and trained the remaining
+layers on the \emph{other} half. Copying the first one or two layers cost
+almost nothing; copying more and more of the network cost more and more
+accuracy, because the upper layers had specialised to the first half's
+classes. The drop was larger still when the two halves were very
+different (man-made objects versus natural ones). So for a target very
+unlike photographs, you keep the early layers and retrain more of the
+rest.
+\end{whybox}
+
+\subsection{Two recipes: probe or fine-tune}
+
+Let's make the recipe precise. Write the pretrained network as a feature
+extractor followed by a head. The extractor
+$\vect{f}_{\bm{\theta}}: \R^{H\times W\times 3} \to \R^{m}$ maps an image
+to a feature vector of length $m$ (for a ResNet-50, the $m = 2048$ numbers
+after global average pooling, Chapter~\ref{ch:04}), and its parameters
+$\bm{\theta}$ start at the pretrained values $\bm{\theta}_0$. The new head
+is a linear layer with weights $\mat{W}\in\R^{C\times m}$ and bias
+$\vect{b}\in\R^{C}$ for the $C$ target classes, initialised at random. On
+a target dataset $\mathcal{D} = \{(\vect{x}_n, y_n)\}_{n=1}^{N}$ we
+minimise the familiar cross-entropy of softmax regression
+(\seevol{4}{Chapter 4}),
+\begin{equation}\label{eq:ch07-transfer-loss}
+  \mathcal{L}(\bm{\theta}, \mat{W}, \vect{b}) = -\frac{1}{N}\sum_{n=1}^{N}
+  \log \softmax\!\big(\mat{W}\vect{f}_{\bm{\theta}}(\vect{x}_n) + \vect{b}\big)_{y_n}.
+\end{equation}
+
+\begin{definition}{Linear probe and fine-tuning}{ch07-probe}
+A \emph{linear probe} minimises \eqref{eq:ch07-transfer-loss} over the
+head $(\mat{W}, \vect{b})$ only, with the features frozen at
+$\bm{\theta} = \bm{\theta}_0$. \emph{Fine-tuning} minimises it over all
+of $(\bm{\theta}, \mat{W}, \vect{b})$, starting from
+$\bm{\theta} = \bm{\theta}_0$.
+\end{definition}
+
+With the features frozen, the probe is exactly logistic (softmax)
+regression on the fixed vectors $\vect{f}_{\bm{\theta}_0}(\vect{x}_n)$.
+That is a convex problem (\seevol{4}{Chapter 4}), so gradient descent
+cannot get stuck in a bad local minimum, and you can compute the features
+once and store them. It is also a standard yardstick: ``linear probe
+accuracy'' measures how much useful information a representation exposes
+in linearly readable form, and we'll use it to grade self-supervised
+features in Section~\ref{sec:ch07-ssl}.
+
+\begin{example}{How small is a linear probe?}{ch07-probe-size}
+Take a ResNet-50 pretrained on ImageNet, about 25.6 million parameters,
+and a target task with $C = 10$ classes. The probe's head has
+$\mat{W}\in\R^{10\times 2048}$ and $\vect{b}\in\R^{10}$, so
+\[
+  2048 \times 10 + 10 = 20{,}490
+\]
+trainable parameters, about $20{,}490 / 25.6\times10^{6} \approx 0.08\%$
+of the network. With two hundred labelled photos, fitting twenty thousand
+parameters with weight decay is a perfectly reasonable problem; fitting
+25.6 million from scratch is hopeless. Even a 102-class flower dataset
+needs only $2048 \times 102 + 102 = 208{,}998$.
+\end{example}
+
+Which recipe should you use? Figure~\ref{fig:ch07-transfer} answers with a
+small experiment you can rerun. The inputs live in a toy world built from
+``parts'' (each input holds three of twelve part patterns in random places,
+buried in noise), and a network is first trained on a source task with 20
+classes, each a different combination of parts. The target task has five
+new classes, two of which involve parts the source task never used. We then
+give each method $N$ labelled target examples.
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_transfer.pdf}
+  \caption{Transfer in a toy world. A small network pretrained on a
+  20-class source task is reused for a new 5-class task, given $N$
+  labelled examples (mean of four runs; bands show $\pm1$ standard
+  error). With ten examples the linear probe is far ahead of training
+  from scratch, because it only has to learn a linear read-out of
+  features that already exist. Fine-tuning everything overfits when $N$ is
+  tiny, but with a thousand examples or more it overtakes the probe by
+  adapting features to the parts the source task never needed. Training
+  from scratch closes most of the gap only when data is plentiful.
+  (Synthetic data; the setup is described in the script
+  \texttt{ch07\_transfer.py}.)}
+  \label{fig:ch07-transfer}
+\end{figure}
+
+Three regimes appear. With ten labelled examples the probe scores 57\%
+against 32\% from scratch (chance is 20\%): its features already separate
+the classes, so it only has to learn where to draw lines. Fine-tuning
+everything with so little data does worse than the probe, because a
+network with thousands of free weights and ten examples can fit noise.
+From about a thousand examples on, fine-tuning wins, because now there is
+enough data to reshape the features for the two parts the source task
+never cared about, which a frozen network cannot do. And training from
+scratch keeps climbing as data grows and closes most of the gap by five
+thousand examples: transfer is a head start, and its advantage shrinks
+as labels become plentiful.
+
+Real systems follow the same pattern. A probe is the right tool when
+labels are scarce or features must be shared by many tasks; fine-tuning
+wins with a few thousand examples or more, or when the target images look
+unlike the source. The R-CNN detector of Chapter~\ref{ch:06} was one of the
+first big public wins of fine-tuning, and ever since, ``start from
+ImageNet weights'' has been the default first line of a vision project.
+
+\begin{inpractice}
+A fine-tuning recipe that works more often than not:
+\begin{itemize}
+  \item Use a learning rate 10 to 100 times smaller than for training from
+  scratch, so the pretrained features are adjusted, not wiped out.
+  \gotchanote{A large rate in the first steps can destroy pretrained features before the new head has learned anything.}
+  \item Train the new head first (a few epochs of linear probing), then
+  unfreeze everything; or give early layers smaller rates than later ones.
+  \item Feed images the way the source network saw them: the same input
+  resolution if possible, and the same pixel normalisation (subtracting
+  ImageNet's mean colour and dividing by its standard deviation).
+  \item With small batches, keep batch-norm statistics frozen at their
+  pretrained values: means and variances estimated from 8 images are too
+  noisy to replace ones estimated from a million.
+\end{itemize}
+\end{inpractice}
+
+The first point deserves a reason. At the start of fine-tuning the new head
+is random, so its errors are large and so are the gradients it sends down
+into the pretrained layers. Large steps driven by a random head can push
+the features far from the good region they started in, and once
+destroyed they must be relearned from your small dataset. A small
+learning rate, or a head that has been trained first, keeps the early
+updates gentle.
+
+\begin{keyidea}
+Lower layers of a vision network learn general features of natural images,
+higher layers task-specific ones. Transfer learning keeps the general part:
+a linear probe freezes it and learns only a new head, fine-tuning lets it
+adapt gently. Both turn hundreds of labels into what used to need millions.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Learning from images alone}\label{sec:ch07-ssl}
+
+Transfer learning moves the label bottleneck rather than removing it:
+someone still had to label ImageNet. Meanwhile the world produces vast
+numbers of \emph{unlabelled} images every day. Can a network learn good
+features from images alone?
+
+The trick is to invent a task whose answers come free with the data. This
+is called \emph{self-supervised learning}: the supervision is real
+(there is a right answer and a loss), but it is manufactured from the input
+itself, so no person has to label anything. The most famous example
+comes from language: the model inside ChatGPT first learned by predicting
+the next word of a sentence, a task that needs nothing but text
+(\seevol{8}{Chapter 2} builds a whole field on it).
+
+For images, researchers spent several years inventing such
+\emph{pretext tasks}. Cut out a patch and predict where its neighbour sat
+(Carl Doersch, Abhinav Gupta and Alexei Efros, 2015). Turn a photo grey
+and predict its colours (Richard Zhang and colleagues, 2016). Shuffle the
+tiles of an image like a jigsaw and predict the shuffle (Mehdi Noroozi and
+Paolo Favaro, 2016). Rotate the image by 0, 90, 180 or 270 degrees and
+predict which (Spyros Gidaris and colleagues, 2018). Each forces the
+network to understand something about what objects look like: you can't
+tell which way up a photo is without knowing that skies go at the top and
+feet at the bottom. Each worked to a degree, but features learned this way
+stayed well behind those learned from ImageNet labels.
+
+\subsection{Same image or different image?}
+
+The approach that closed the gap is almost embarrassingly simple to state.
+Take an image and make two randomly distorted copies of it: crop a random
+part, flip it, shift its colours, blur it. Figure~\ref{fig:ch07-augment}
+shows what such \emph{views} look like. Then ask the network to map the two
+views of the same image to nearby points in an embedding space, and views
+of \emph{different} images to points far apart.
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_augment.pdf}
+  \caption{Views made by random augmentation, in the style of SimCLR:
+  random crops (rescaled to a fixed size), flips, colour jitter,
+  occasional greyscale and blur. Two views of the same original (same
+  border colour) form a \emph{positive pair}; views of different
+  originals are \emph{negatives}. Notice how different two positives can
+  look: to call them ``the same'', a network must ignore colour casts,
+  framing and blur and attend to what is actually in the picture. (Both
+  originals are synthetic drawings.)}
+  \label{fig:ch07-augment}
+\end{figure}
+
+Why would this teach anything useful? Look again at the balloon views. One
+is a grey close-up, another a dim wide shot with a colour cast. To map
+them to the same point, the network must become \emph{invariant} to
+crop, colour, brightness and blur, while staying sensitive to whatever
+distinguishes this image from the boat and from every other image in the
+collection. The cheapest way to do that is to recognise the content:
+stripes, a basket, a round envelope. The augmentations decide what the
+network learns to ignore, and the contrast with other images decides what
+it must keep.
+
+\begin{intuition}
+Imagine a party game. You are handed two torn-off, discoloured scraps of
+photographs and must say whether they come from the same picture, with a
+hundred other scraps on the table as distractors. To win, you can't rely
+on colour or framing, since those were scrambled on purpose. You have to
+notice \emph{what} is in each scrap. Contrastive learning plays this game
+millions of times, and the features a network develops to win it turn out
+to be good features for almost everything else.
+\end{intuition}
+
+The most influential version is \emph{SimCLR} (``a simple framework for
+contrastive learning of visual representations''), drawn in
+Figure~\ref{fig:ch07-simclr}. Each image $\vect{x}$ in a batch is
+augmented twice, giving views $\tilde{\vect{x}}_i$ and
+$\tilde{\vect{x}}_j$. An encoder $\vect{f}$, such as a ResNet-50 without
+its classification layer, turns each view into a representation
+$\vect{h} = \vect{f}(\tilde{\vect{x}})$. A small \emph{projection head}
+$\vect{g}$, a two-layer MLP, maps $\vect{h}$ to a lower-dimensional
+vector, which is then scaled to unit length:
+$\vect{z} = \vect{g}(\vect{h}) / \norm{\vect{g}(\vect{h})}$. The loss is
+computed on the $\vect{z}$'s.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+    box/.style={lmnode, font=\footnotesize\sffamily, minimum height=7mm, inner sep=3pt},
+    vec/.style={font=\small},
+    note/.style={font=\scriptsize\rmfamily, text=black!60, align=center},
+    ar/.style={-{Stealth[length=1.6mm]}, black!55, line width=0.5pt}]
+  \node[box, fill=black!4, draw=black!40] (x) at (0,0) {image $\vect{x}$};
+  \node[vec] (xi) at (2.1, 1.1) {$\tilde{\vect{x}}_i$};
+  \node[vec] (xj) at (2.1,-1.1) {$\tilde{\vect{x}}_j$};
+  \draw[ar] (x.east) -- node[above, sloped, note] {augment} (xi.west);
+  \draw[ar] (x.east) -- node[below, sloped, note] {augment} (xj.west);
+  \node[box] (fi) at (3.75, 1.1) {encoder $\vect{f}$};
+  \node[box] (fj) at (3.75,-1.1) {encoder $\vect{f}$};
+  \node[vec] (hi) at (5.45, 1.1) {$\vect{h}_i$};
+  \node[vec] (hj) at (5.45,-1.1) {$\vect{h}_j$};
+  \node[box, fill=lmblue!15, draw=lmblue!80!black] (gi) at (7.05, 1.1) {head $\vect{g}$};
+  \node[box, fill=lmblue!15, draw=lmblue!80!black] (gj) at (7.05,-1.1) {head $\vect{g}$};
+  \node[vec] (zi) at (8.6, 1.1) {$\vect{z}_i$};
+  \node[vec] (zj) at (8.6,-1.1) {$\vect{z}_j$};
+  \foreach \a/\b in {xi/fi, fi/hi, hi/gi, gi/zi, xj/fj, fj/hj, hj/gj, gj/zj} {\draw[ar] (\a) -- (\b);}
+  \draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, lmgreen!80!black, thick]
+    (zi.south) -- node[right, font=\scriptsize\rmfamily, align=left, text=lmgreen!60!black] {pull\\together} (zj.north);
+  \draw[densely dashed, black!35] (fi.south) -- node[midway, fill=white, note, inner sep=1pt] {shared\\weights} (fj.north);
+  \draw[densely dashed, black!35] (gi.south) -- node[midway, fill=white, note, inner sep=1pt] {shared\\weights} (gj.north);
+  \node[note, above=0.5mm of hi] {kept};
+  \node[note, anchor=south west] at ($(gi.north west)+(0,0.05)$) {discarded after training};
+  \node[note, below=1mm of zj, text=lmcoral!90!black] {and push each away from\\the other $2B-2$ views};
+\end{tikzpicture}
+\caption{SimCLR. Two random views of one image go through the same
+encoder $\vect{f}$ and projection head $\vect{g}$, giving unit vectors
+$\vect{z}_i$ and $\vect{z}_j$. The loss pulls these two together and
+pushes each away from the views of every other image in the batch. After
+training the head is discarded, and the representation $\vect{h}$ is
+what gets reused, for instance by a linear probe.}
+\label{fig:ch07-simclr}
+\end{figure}
+
+\subsection{The contrastive loss}
+
+Now the loss itself. A batch of $B$ images gives $2B$ views.\sidenote{We
+write $B$ for the batch size, since $N$ already counts a dataset's
+examples.} Fix one view, the \emph{anchor} $i$. Exactly one other view in
+the batch, its twin $j$, is a positive; the remaining $2B-2$ views are
+negatives. Measure agreement by the cosine similarity, which for unit
+vectors is just the dot product:
+\begin{equation}\label{eq:ch07-cos}
+  s_{ik} = \vect{z}_i\T\vect{z}_k = \cos(\text{angle between } \vect{z}_i \text{ and } \vect{z}_k)
+  \;\in\; [-1, 1].
+\end{equation}
+We want $s_{ij}$ to be large \emph{relative to} all the $s_{ik}$ with
+negatives. A familiar way to say ``this one, out of a list'' is a softmax
+followed by cross-entropy: treat the anchor's similarities to the other
+$2B-1$ views as the scores of a $(2B-1)$-way classifier whose correct
+answer is $j$.
+
+\begin{definition}{Contrastive (InfoNCE / NT-Xent) loss}{ch07-ntxent}
+For an anchor view $i$ with positive $j$, unit-length embeddings
+$\vect{z}_1, \dots, \vect{z}_{2B}\in\R^{d}$, similarities
+$s_{ik} = \vect{z}_i\T\vect{z}_k$ and a \emph{temperature} $\tau > 0$,
+\begin{equation}\label{eq:ch07-ntxent}
+  \ell_{i} = -\log \frac{\exp(s_{ij}/\tau)}{\sum_{k \ne i}\exp(s_{ik}/\tau)},
+\end{equation}
+where the sum runs over all $2B - 1$ views other than the anchor (the
+positive included). The batch loss averages $\ell_i$ over all $2B$
+anchors, so each positive pair is used twice, once from each side.
+\end{definition}
+
+The name InfoNCE comes from a 2018 paper by A\"aron van den Oord and
+colleagues, which connected this loss to the mutual information between
+the two views (\seevol{3}{Chapter 7} defines mutual information); SimCLR
+calls it NT-Xent, ``normalised temperature-scaled cross-entropy''. Both
+names describe \eqref{eq:ch07-ntxent}.
+
+The best way to see what the loss does is to take its gradient. Write
+$p_{ik}$ for the softmax weights inside $\ell_i$,
+\begin{equation}\label{eq:ch07-pik}
+  p_{ik} = \frac{\exp(s_{ik}/\tau)}{\sum_{l\ne i}\exp(s_{il}/\tau)},
+  \qquad k \ne i,
+\end{equation}
+so that $p_{ij}$ is the probability the ``classifier'' gives to the right
+answer. Splitting the log of the fraction,
+$\ell_i = -s_{ij}/\tau + \log\sum_{k\ne i}\exp(s_{ik}/\tau)$. Now
+differentiate with respect to the anchor's embedding $\vect{z}_i$,
+holding the other embeddings fixed. Since $s_{ik} = \vect{z}_i\T\vect{z}_k$,
+the gradient of $s_{ik}$ with respect to $\vect{z}_i$ is $\vect{z}_k$
+(\seevol{2}{Chapter 3}). The first term gives $-\vect{z}_j/\tau$. For the
+log-sum-exp, the chain rule gives
+$\frac{1}{\sum_l \exp(s_{il}/\tau)}\sum_k \exp(s_{ik}/\tau)\,\vect{z}_k/\tau
+= \sum_k p_{ik}\vect{z}_k/\tau$. Together,
+\begin{equation}\label{eq:ch07-grad}
+  \frac{\partial \ell_i}{\partial \vect{z}_i}
+  = \frac{1}{\tau}\Big(\sum_{k\ne i} p_{ik}\,\vect{z}_k - \vect{z}_j\Big)
+  = -\frac{1}{\tau}\Big((1 - p_{ij})\,\vect{z}_j
+     - \sum_{k\ne i,\,j} p_{ik}\,\vect{z}_k\Big),
+\end{equation}
+where for the second form we pulled the $k = j$ term out of the sum.
+
+The embedding $\vect{z}_i$ is not itself a parameter, but this gradient
+is the signal that backpropagation sends into the encoder: the weights
+change so as to move $\vect{z}_i$ \emph{against} it. So read the second
+form with its minus sign removed: a step moves the anchor
+\emph{toward} its positive with strength $(1-p_{ij})/\tau$ and
+\emph{away from} each negative $k$ with strength $p_{ik}/\tau$. (A
+gradient step leaves the unit sphere slightly; the normalisation in
+$\vect{z} = \vect{g}/\norm{\vect{g}}$ keeps only the part of the step
+that slides along it.) Two consequences are worth saying out loud. The
+pull fades as the anchor gets it right ($p_{ij}\to1$), so easy pairs stop
+contributing. And the push is shared out by the softmax, so negatives that
+are already far away get almost none of it, while the \emph{hard
+negatives}, the ones most similar to the anchor, get most of it.
+
+Figure~\ref{fig:ch07-forces} draws these forces for one anchor, and shows
+what the temperature does. Dividing by a small $\tau$ magnifies
+differences in similarity before the softmax, so at $\tau = 0.1$ nearly
+all of the push comes from the single hardest negative; at $\tau = 0.5$ it
+is spread across several. In general a negative with similarity $s$ is
+pushed $\exp((s - s')/\tau)$ times as hard as one with similarity $s'$,
+which is panel (c). SimCLR's best settings used temperatures around
+$0.1$ to $0.5$.
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_forces.pdf}
+  \caption{Where the contrastive loss pushes. The anchor (top) has one
+  positive and five negatives on the unit circle; numbers are the softmax
+  weights $p_{ik}$. Green: the pull toward the positive, of length
+  proportional to $1 - p_{ij}$. Coral: the push away from each negative,
+  proportional to $p_{ik}$ (pushes too small to see are omitted).
+  (a) At $\tau = 0.5$ the push is shared by several negatives. (b) At
+  $\tau = 0.1$ almost all of it comes from the one negative that is more
+  similar to the anchor than the positive is. (c) The push on a negative
+  of similarity $s$, relative to one at $s = 1$, is $\exp((s-1)/\tau)$:
+  small temperatures focus on hard negatives.}
+  \label{fig:ch07-forces}
+\end{figure}
+
+\begin{example}{The contrastive loss by hand}{ch07-ntxent-example}
+Take a batch of $B = 2$ images with 2-dimensional embeddings. Image 1's
+views sit on the unit circle at angles $0^\circ$ and $60^\circ$ (views 1
+and 2), image 2's at $100^\circ$ and $170^\circ$ (views 3 and 4). The
+similarities are cosines of the angle differences:
+\[
+\begin{aligned}
+  s_{12} &= \cos 60^\circ = 0.500, & s_{23} &= \cos 40^\circ = 0.766,\\
+  s_{13} &= \cos 100^\circ = -0.174, & s_{24} &= \cos 110^\circ = -0.342,\\
+  s_{14} &= \cos 170^\circ = -0.985, & s_{34} &= \cos 70^\circ = 0.342.
+\end{aligned}
+\]
+With $\tau = 0.5$, anchor 2 has positive 1 and negatives 3 and 4. Its
+scores $s/\tau$ are $1.000$, $1.532$ and $-0.684$, whose exponentials
+are $2.718$, $4.628$ and $0.505$, summing to $7.851$. So
+$p_{21} = 2.718/7.851 = 0.346$ and
+\[
+  \ell_2 = -\log 0.346 = 1.061.
+\]
+View 2 is closer to view 3 (a different image) than to its own twin, and
+the loss says so. The same arithmetic gives $\ell_1 = 0.271$,
+$\ell_3 = 1.306$ and $\ell_4 = 0.281$, for a batch loss of
+$(0.271 + 1.061 + 1.306 + 0.281)/4 = 0.730$. For comparison, random
+guessing among the three candidates would give $\log 3 = 1.099$. Notice
+where the loss lives: almost entirely in the two confused anchors. At
+$\tau = 0.1$ the contrast sharpens further: $\ell_1$ and $\ell_4$ drop to
+$0.001$ while $\ell_2$ and $\ell_3$ grow to $2.73$ and $4.26$.
+\end{example}
+
+Does any of this work? Figure~\ref{fig:ch07-simclr-toy} trains a tiny
+SimCLR from scratch on synthetic one-dimensional signals of four kinds,
+each appearing at random positions. The augmentations shift, rescale and
+add noise to a signal; no labels are ever used. Before training, the 2-D
+embeddings of all four kinds sit jumbled together in one small arc. After
+training they form four tight clusters, one per kind, spread a quarter
+turn apart: the network has discovered the four categories on its own,
+because ``the same signal, shifted and noisier'' is exactly what the
+augmentations taught it to ignore. With a single labelled example per
+class, a nearest-neighbour classifier on these embeddings is right 100\%
+of the time; on the raw signals it barely beats chance.
+
+\begin{widefigure}[tb]
+  \includegraphics[width=\linewidth]{ch07_simclr_toy.pdf}
+  \caption{A tiny SimCLR learns categories without labels. (a) Four kinds
+  of signal, each appearing at a random shift. (b) Before training, a
+  randomly initialised encoder maps all signals into one jumbled arc of
+  the unit circle (colour shows the kind, which training never sees;
+  points are nudged outward slightly so they don't overlap). (c) After
+  6000 steps of contrastive training, each kind forms its own cluster.
+  (d) Accuracy of a nearest-neighbour classifier given \emph{one} labelled
+  signal per class. Notice the plateau at 77\%: for a while two kinds
+  shared a cluster, until training split them. (Synthetic data; MLP
+  encoder and projection head trained in NumPy.)}
+  \label{fig:ch07-simclr-toy}
+\end{widefigure}
+
+\begin{whybox}{Why doesn't the network just map every image to the same point?}
+If all you asked for was ``two views of an image should have the same
+embedding'', the network would have a perfect, useless answer: output the
+same vector for every input. Every positive pair would then agree
+exactly. This failure is called \emph{collapse}.
+
+The negatives are what forbid it. In \eqref{eq:ch07-ntxent}, if every
+$\vect{z}$ were equal, all similarities would be 1, every $p_{ik}$ would
+be $1/(2B-1)$, and the loss would be stuck at $\log(2B-1)$, the value of
+random guessing. To do better, the embedding must make the positive
+\emph{stand out}, which means spreading different images apart. One way to
+say this: the loss wants alignment (positives close) and uniformity
+(embeddings spread evenly over the sphere) at the same time. This is also
+why SimCLR liked big batches of several thousand images: more negatives per anchor
+make a harder, more informative game.
+
+Later methods found other ways to prevent collapse without explicit
+negatives. BYOL (2020) trains one network to predict the output of a
+slowly-updated copy of itself, and DINO (2021) does something similar with
+a ``teacher'' whose outputs are centred and sharpened. Why these avoid
+collapse is subtler, and is still discussed.
+\end{whybox}
+
+The results were striking. A linear probe on SimCLR features from a
+ResNet-50 four times wider than usual reached 76.5\% top-1 accuracy on
+ImageNet, matching a standard ResNet-50 trained with all the labels, and
+fine-tuned with only 1\% of the labels it beat the top-5 accuracy of
+AlexNet trained on all of them. The paper also found what mattered: the \emph{composition} of
+augmentations (random cropping together with colour distortion was crucial;
+either alone was much weaker), the projection head, large batches, and
+long training.
+
+Why throw the projection head away after training? Because the loss
+rewards $\vect{z}$ for being invariant to everything the augmentations
+change, and some of that information is useful later. With colour jitter
+among the augmentations, $\vect{z}$ is rewarded for forgetting colour
+altogether, yet a downstream task may need colour to tell a robin from a
+sparrow. The head can discard such information on its way to $\vect{z}$
+while $\vect{h}$, one nonlinear layer earlier, keeps it, and linear probes
+on $\vect{h}$ were markedly better than on $\vect{z}$. (In our toy the four
+kinds of signal differ only in things the augmentations leave alone, so
+even the 2-D output $\vect{z}$ works; real images are less obliging.)
+
+\begin{history}{From Siamese networks to SimCLR (2006--2020)}
+The idea of learning an embedding by pulling similar pairs together and
+pushing dissimilar ones apart goes back at least to Raia Hadsell, Sumit
+Chopra and Yann LeCun's 2006 paper on learning invariant mappings, which
+used twin (``Siamese'') networks with shared weights. In 2018 Zhirong Wu
+and colleagues treated every single image as its own class
+(``instance discrimination''), the softmax-over-instances view used here,
+with a temperature of 0.07. The same year van den Oord, Li and Vinyals
+introduced InfoNCE. In late 2019 Kaiming He's team at Facebook AI
+Research published MoCo (momentum contrast), which kept a long queue of
+negatives from past batches so that the batch itself could stay small.
+Then in early 2020 Ting Chen, Simon Kornblith, Mohammad Norouzi and Geoffrey
+Hinton at Google showed with SimCLR that a plain recipe, strong
+augmentation, a projection head and very large batches, closed most of the
+gap to supervised pretraining. None of the ingredients was new; the
+contribution was finding the combination that works and measuring what
+each piece adds. Within a year self-supervised features
+rivalled supervised ones on many transfer tasks.
+\end{history}
+
+Contrastive learning is one family of self-supervised methods. The other
+big one, \emph{masked image modelling}, hides parts of an image and asks
+the network to fill them in, like a cloze test. It works best with the
+architecture of the next section, so we'll return to it there.
+
+\begin{keyidea}
+Self-supervised learning manufactures labels from the data itself.
+Contrastive methods such as SimCLR pull together two augmented views of
+the same image and push apart views of different images, with a softmax
+over similarities and a temperature that sets how strongly hard negatives
+count. The augmentations decide what the features ignore; the negatives
+prevent collapse.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{An image is worth 16\texorpdfstring{$\times$}{x}16 words}\label{sec:ch07-vit}
+
+In 2017 a team at Google introduced the \emph{Transformer}, an
+architecture for translating sentences that threw away recurrence and
+convolution and relied on one operation, \emph{attention}
+(\seevol{7}{Chapter 6} derives it from scratch). Within three years it
+had taken over language processing; it is the ``T'' in ChatGPT. Its
+appeal is that every word can look directly at every other word, however
+far apart, and that the whole computation is a few large matrix
+multiplications, which GPUs love.
+
+Could the same architecture see? The first obstacle is that a
+Transformer eats a \emph{sequence of tokens}, and an image is a grid of
+pixels. The answer that stuck, published in 2020 by Alexey Dosovitskiy
+and colleagues under the title ``An Image is Worth 16x16 Words'', is
+disarmingly direct: cut the image into squares and treat each square as a
+word.
+
+\subsection{Patches as tokens}
+
+Take an image of $H\times W$ pixels with $C$ colour channels and cut it
+into non-overlapping $P\times P$ patches, as in
+Figure~\ref{fig:ch07-patches}. There are
+\begin{equation}\label{eq:ch07-ntokens}
+  n = \frac{H}{P}\cdot\frac{W}{P} = \frac{HW}{P^2}
+\end{equation}
+of them (assume $P$ divides $H$ and $W$). Flatten each patch into a vector
+$\vect{x}_p^{(t)}\in\R^{P^2 C}$, $t = 1,\dots,n$, by reading its pixels
+row by row. For the standard $224\times224$ RGB input and $P = 16$, that is
+$n = 14\times14 = 196$ tokens, each of length $16\cdot16\cdot3 = 768$.
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_patches.pdf}
+  \caption{An image as a sentence. (a) A $96\times96$ image is cut into a
+  $6\times6$ grid of $16\times16$ patches. (b) The patches are numbered in
+  reading order. (c) Each patch is flattened into a vector of
+  $16\cdot16\cdot3 = 768$ numbers (drawn as a coloured strip), and the
+  patches become a sequence of tokens, with a learned [CLS] token in front.
+  Notice that the order is just a convention: nothing in the vectors
+  themselves says where a patch came from, which is why position
+  information must be added. (Synthetic image.)}
+  \label{fig:ch07-patches}
+\end{figure}
+
+Each flattened patch is then mapped to the model's working width
+$D$\sidenote{Here $D$ is the Transformer's width, as in the ViT paper and
+Volume~7, not the input dimension of the series notation, and $C$ counts
+colour channels, not classes.} by one shared linear map $\mat{E}\in\R^{(P^2C)\times D}$, the \emph{patch
+embedding}. If that sounds familiar, it should: multiplying every
+$P\times P\times C$ patch by the same weights, with patches that don't
+overlap, is exactly a convolution with $D$ filters of size $P\times P$
+and stride $P$ (Chapter~\ref{ch:02}). It is the same ``patchify'' stem
+that ConvNeXt borrowed back from the Transformers in
+Chapter~\ref{ch:04}. So the very first layer of a Vision Transformer is a
+convolution after all. Everything after it is not.
+
+\subsection{Attention in one page}
+
+The rest of the network is a standard Transformer encoder, and its key
+ingredient is self-attention. Volume~7 builds it carefully; here is
+enough to follow the vision story.
+
+\begin{intuition}
+Think of each token as a person at a meeting holding a card that
+describes their patch. Each person writes a \emph{question} (``I'm part of
+a red stripe; is there anything balloon-shaped nearby?''), shows a
+\emph{label} saying what they can offer (``I'm a curved edge''), and holds
+a \emph{message} to pass on. Every question is compared with every label;
+the better the match, the more of that person's message the asker
+receives. Each person leaves with a weighted blend of everyone's messages,
+weighted by how relevant they were. That blend is the token's new
+representation.
+\end{intuition}
+
+In symbols: stack the $n$ token vectors as the rows of
+$\mat{X}\in\R^{n\times D}$. Three learned matrices
+$\mat{W}^Q, \mat{W}^K\in\R^{D\times d_k}$ and
+$\mat{W}^V\in\R^{D\times d_v}$ turn each row into a \emph{query}, a
+\emph{key} and a \emph{value} (the question, label and message above):
+$\mat{Q} = \mat{X}\mat{W}^Q$, $\mat{K} = \mat{X}\mat{W}^K$ and
+$\mat{V} = \mat{X}\mat{W}^V$, whose rows are $\vect{q}_t\T$,
+$\vect{k}_t\T$ and $\vect{v}_t\T$.
+
+\begin{definition}{Self-attention}{ch07-attention}
+For $\mat{Q}, \mat{K}\in\R^{n\times d_k}$ and $\mat{V}\in\R^{n\times d_v}$
+as above,
+\begin{equation}\label{eq:ch07-attention}
+  \operatorname{Attention}(\mat{Q},\mat{K},\mat{V})
+  = \softmax\!\Big(\frac{\mat{Q}\mat{K}\T}{\sqrt{d_k}}\Big)\mat{V}
+  \;\in\;\R^{n\times d_v},
+\end{equation}
+with the softmax applied to each row separately. Row $t$ of the result is
+$\sum_{u=1}^{n}\alpha_{tu}\vect{v}_u\T$, with weights
+\begin{equation}\label{eq:ch07-alpha}
+  \alpha_{tu} = \frac{\exp\big(\vect{q}_t\T\vect{k}_u/\sqrt{d_k}\big)}
+  {\sum_{u'=1}^{n}\exp\big(\vect{q}_t\T\vect{k}_{u'}/\sqrt{d_k}\big)}.
+\end{equation}
+\end{definition}
+
+The $(t,u)$ entry of $\mat{Q}\mat{K}\T$ is the dot product
+$\vect{q}_t\T\vect{k}_u$: how well token $t$'s question matches token
+$u$'s label. The softmax turns each row of scores into weights that are
+positive and sum to 1, and multiplying by $\mat{V}$ forms the weighted
+blend of messages. The division by $\sqrt{d_k}$ keeps the scores in a
+sensible range: if the entries of $\vect{q}$ and $\vect{k}$ are roughly
+independent with mean 0 and variance 1, their dot product is a sum of
+$d_k$ such products and has variance $d_k$, so dividing by $\sqrt{d_k}$
+brings it back to variance 1 and stops the softmax from saturating into a
+hard one-hot choice with vanishing gradients (\seevol{7}{Chapter 6}).
+
+\begin{example}{One token attends}{ch07-attention-example}
+Take $n = 3$ tokens with $d_k = d_v = 2$. Token 1's query is
+$\vect{q}_1 = (2, 0)$, and the keys are $\vect{k}_1 = (1, 0)$,
+$\vect{k}_2 = (1, 1)$ and $\vect{k}_3 = (-1, 0)$. The dot products are
+$2$, $2$ and $-2$; dividing by $\sqrt{2}$ gives $1.414$, $1.414$ and
+$-1.414$, with exponentials $4.113$, $4.113$ and $0.243$ (sum $8.470$).
+So $\alpha_{11} = \alpha_{12} = 0.486$ and $\alpha_{13} = 0.029$. With
+values $\vect{v}_1 = (1, 0)$, $\vect{v}_2 = (0, 2)$ and
+$\vect{v}_3 = (4, 4)$, token 1's output is
+\[
+  0.486\,(1, 0) + 0.486\,(0, 2) + 0.029\,(4, 4) = (0.600,\ 1.086).
+\]
+Token 1 listens to itself and to token 2, whose keys point roughly where
+its query points, and almost ignores token 3, whose key points the
+opposite way; even token 3's large value barely registers.
+\end{example}
+
+Notice the scaled dot product inside a softmax. It is the same machinery
+as the contrastive loss of Section~\ref{sec:ch07-ssl}, with
+$\sqrt{d_k}$ playing the role of the temperature. There, the softmax
+picked out one positive among negatives; here, it decides how much each
+token listens to each other token.
+
+A Transformer runs several attentions side by side, $h$ \emph{heads} each
+with its own $\mat{W}^Q, \mat{W}^K, \mat{W}^V$ and with
+$d_k = d_v = D/h$, so that different heads can ask different questions.
+Their outputs are concatenated back to width $D$ and mixed by one more
+matrix $\mat{W}^O\in\R^{D\times D}$. This is \emph{multi-head
+self-attention}, $\operatorname{MSA}(\mat{X})\in\R^{n\times D}$. One
+encoder block then wraps it, and a two-layer MLP, in the residual pattern
+of Chapter~\ref{ch:04}, with layer normalisation (\seevol{5}{Chapter 7})
+applied first in each branch:
+\begin{align}
+  \mat{X}' &= \mat{X} + \operatorname{MSA}\big(\operatorname{LN}(\mat{X})\big),
+  \label{eq:ch07-block-attn}\\
+  \mat{X}'' &= \mat{X}' + \operatorname{MLP}\big(\operatorname{LN}(\mat{X}')\big).
+  \label{eq:ch07-block-mlp}
+\end{align}
+The MLP acts on each token separately, $D \to 4D \to D$ with a GELU
+(\seevol{5}{Chapter 5}) in between. This is the block we sketched next to ConvNeXt in
+Chapter~\ref{ch:04}: attention mixes information \emph{across tokens},
+the MLP mixes it \emph{across channels} within each token.
+
+\subsection{Where is everything? Position embeddings}
+
+Self-attention has a striking property: it doesn't know where anything
+is. Shuffle the rows of $\mat{X}$ and the rows of the output shuffle in
+exactly the same way, and nothing else changes. To see why, write the
+shuffle as a permutation matrix $\mat{\Pi}$ (an identity matrix with its
+rows reordered), so the shuffled input is $\mat{\Pi}\mat{X}$. Then the
+queries, keys and values become $\mat{\Pi}\mat{Q}$, $\mat{\Pi}\mat{K}$
+and $\mat{\Pi}\mat{V}$, and the score matrix becomes
+$\mat{\Pi}\mat{Q}\mat{K}\T\mat{\Pi}\T$: the same scores with rows and
+columns reordered the same way. A row-wise softmax doesn't care about the
+order of entries within a row, so the weight matrix is also just
+reordered, $\mat{\Pi}\mat{A}\mat{\Pi}\T$ where
+$\mat{A} = \softmax(\mat{Q}\mat{K}\T/\sqrt{d_k})$. Finally, since a
+permutation matrix satisfies $\mat{\Pi}\T\mat{\Pi} = \mat{I}$,
+\begin{equation}\label{eq:ch07-perm}
+  \mat{\Pi}\mat{A}\mat{\Pi}\T\,\mat{\Pi}\mat{V} = \mat{\Pi}\,(\mat{A}\mat{V}).
+\end{equation}
+Attention is \emph{permutation equivariant}. The MLP and layer norm act
+on each token alone, so they are too, and so is the whole encoder.
+
+Chapter~\ref{ch:01} praised convolution for being \emph{translation}
+equivariant: shift the input and the output shifts. Attention is
+equivariant to a far larger group of changes, every possible shuffle. That
+is too much symmetry for images: a ViT fed the patches of
+Figure~\ref{fig:ch07-patches} in scrambled order would compute the same
+scrambled features, so it could not tell the balloon from a jigsaw of the
+balloon. The fix is to give each token its address. ViT adds a learned
+vector $\vect{e}^{\text{pos}}_t\in\R^{D}$ to token $t$, a different one for
+each position, which breaks the symmetry. These \emph{position
+embeddings} start random and are learned like any other weights. The ViT
+authors found that the learned embeddings of nearby patches end up
+similar, rediscovering the 2-D grid from data. Because the embeddings
+belong to a fixed grid, fine-tuning at a higher resolution than
+pretraining (common, since it helps accuracy) produces more patches than
+there are embeddings; the standard fix treats the $14\times14$ grid of
+position embeddings as a small image and resizes it by 2-D interpolation.
+
+\subsection{The Vision Transformer}
+
+We can now assemble the whole model, drawn in Figure~\ref{fig:ch07-vit}.
+Following BERT in language (\seevol{7}{Chapter 8}), ViT prepends one extra
+learned token, $\vect{x}_{\text{cls}}\in\R^{D}$, whose job is to gather a
+summary of the image. The input to the encoder is
+\begin{equation}\label{eq:ch07-vit-input}
+  \mat{Z}_0 = \big[\,\vect{x}_{\text{cls}};\;
+  \vect{x}_p^{(1)}\mat{E};\; \dots;\; \vect{x}_p^{(n)}\mat{E}\,\big]
+  + \mat{E}_{\text{pos}}
+  \;\in\;\R^{(n+1)\times D},
+\end{equation}
+where the semicolons stack rows (each $\vect{x}_p^{(t)}$ is written as a
+row vector here) and $\mat{E}_{\text{pos}}\in\R^{(n+1)\times D}$ holds the
+position embeddings. Then $L$ encoder blocks
+\eqref{eq:ch07-block-attn}--\eqref{eq:ch07-block-mlp} produce
+$\mat{Z}_L$, a final layer norm is applied, and the first row (the class
+token's output) goes through a linear head and a softmax to give class
+probabilities.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily,
+    tok/.style={draw=accent!80!black, fill=accent!14, rounded corners=1pt,
+      minimum width=4.4mm, minimum height=8mm, inner sep=0pt},
+    cls/.style={tok, fill=lmblue!22, draw=lmblue!80!black},
+    posn/.style={circle, draw=black!45, fill=white, inner sep=0pt, minimum size=3.4mm, font=\scriptsize},
+    ar/.style={-{Stealth[length=1.4mm]}, black!55, line width=0.5pt},
+    lab/.style={font=\scriptsize\rmfamily, text=black!65, align=center},
+    blk/.style={lmnode, font=\scriptsize\sffamily, minimum width=13mm, minimum height=5.5mm, inner sep=1pt}]
+  % ---- image and patch embedding (left)
+  \foreach \i in {0,1,2} { \foreach \j in {0,1,2} {
+    \pgfmathsetmacro{\shade}{12+9*\i+6*\j}
+    \draw[accent!80!black, fill=accent!\shade] (0.18+\j*0.38,-0.65-\i*0.38) rectangle ++(0.38,-0.38);
+  } }
+  \node[lab] at (0.75,-2.3) {image, cut\\into patches};
+  \node[lmnode, font=\scriptsize\sffamily, align=center] (pe) at (0.75,0) {patch\\embedding $\mat{E}$};
+  \draw[ar] (0.75,-0.65) -- (pe.south);
+  % ---- tokens
+  \node[cls] (t0) at (2.45,0) {};
+  \foreach \k in {1,...,6} { \node[tok] (t\k) at (2.45+\k*0.6,0) {}; }
+  \node at (2.45+7*0.6,0) {$\cdots$};
+  \node[tok] (t9) at (2.45+8*0.6,0) {};
+  \draw[ar] (pe.east) -- ($(t0.west)+(-0.12,0)$);
+  \node[font=\scriptsize\sffamily, text=lmblue!80!black] at (2.45,-0.62) {[CLS]};
+  \foreach \k/\l in {1/1,2/2,3/3,4/4,5/5,6/6,9/n} { \node[font=\scriptsize] at ($(t\k)+(0,-0.62)$) {$\l$}; }
+  % ---- position embeddings
+  \foreach \k in {0,1,2,3,4,5,6,9} {
+    \node[posn] (p\k) at ($(t\k)+(0,0.95)$) {$+$};
+    \draw[black!45, line width=0.4pt] (t\k.north) -- (p\k);
+  }
+  \node[lab, anchor=east] at (2.05,0.95) {position\\embeddings};
+  % ---- encoder
+  \node[lmnode, minimum width=55mm, minimum height=8mm, font=\small\sffamily] (enc)
+    at ($(t0)!0.5!(t9)+(0,2.15)$) {Transformer encoder block $\times L$};
+  \foreach \k in {0,1,2,3,4,5,6,9} { \draw[ar] (p\k) -- (p\k|-enc.south); }
+  % ---- outputs
+  \node[cls] (o0) at ($(t0)+(0,3.45)$) {};
+  \draw[ar] (o0|-enc.north) -- (o0);
+  \foreach \k in {1,2,3,4,5,6,9} {
+    \node[tok, fill=accent!5, draw=accent!35] (o\k) at ($(t\k)+(0,3.45)$) {};
+    \draw[ar, black!25] (o\k|-enc.north) -- (o\k);
+  }
+  \node[lab] at ($(o3)!0.5!(o9)+(0,0.7)$) {other outputs: not used for classification};
+  \node[lmnode, fill=lmblue!15, draw=lmblue!80!black, font=\scriptsize\sffamily, align=center]
+    (head) at (0.75,3.45) {LN, linear\\head, softmax};
+  \draw[ar] (o0.west) -- (head.east);
+  \node[lab, text=black!80] at (0.75,4.35) {``hot-air balloon''};
+  \draw[ar] (head.north) -- (0.75,4.17);
+  % ---- one block (right)
+  \begin{scope}[shift={(9.55,-0.55)}]
+    \node[lab, text=black!80] at (0,5.05) {one block};
+    \node[blk] (ln1) at (0,0.55) {LN};
+    \node[blk, fill=accent!22] (msa) at (0,1.3) {MSA};
+    \node[circle, draw=accent!80!black, inner sep=0pt, minimum size=3.6mm, font=\small] (s1) at (0,2.05) {$+$};
+    \node[blk] (ln2) at (0,2.8) {LN};
+    \node[blk, fill=lmblue!18, draw=lmblue!80!black] (mlp) at (0,3.55) {MLP};
+    \node[circle, draw=accent!80!black, inner sep=0pt, minimum size=3.6mm, font=\small] (s2) at (0,4.3) {$+$};
+    \draw[ar] (0,-0.05) -- (ln1); \draw[ar] (ln1) -- (msa); \draw[ar] (msa) -- (s1);
+    \draw[ar] (s1) -- (ln2); \draw[ar] (ln2) -- (mlp); \draw[ar] (mlp) -- (s2);
+    \draw[ar] (0,0.12) -- (-0.95,0.12) -- (-0.95,2.05) -- (s1.west);
+    \draw[ar] (0,2.35) -- (-0.95,2.35) -- (-0.95,4.3) -- (s2.west);
+    \node[lab, anchor=west, align=left] at (0.75,1.3) {mixes\\tokens};
+    \node[lab, anchor=west, align=left] at (0.75,3.55) {mixes\\channels};
+  \end{scope}
+\end{tikzpicture}
+\caption{The Vision Transformer (ViT). Patches are flattened and
+linearly embedded, a learned [CLS] token is put in front, and a learned
+position embedding is added to every token. A stack of $L$ identical
+encoder blocks (right: pre-norm, with two residual shortcuts) lets every
+token attend to every other. The [CLS] token's final state is classified
+by a linear head; the other outputs are ignored for classification but
+used by detectors and segmenters.}
+\label{fig:ch07-vit}
+\end{figure}
+
+\begin{example}{Shapes and parameters of ViT-Base/16}{ch07-vit-count}
+ViT-Base uses $D = 768$, $L = 12$ blocks, $h = 12$ heads ($d_k = 64$) and
+an MLP of width $4D = 3072$, on $224\times224\times3$ images with
+$P = 16$. Count the parameters, layer by layer.
+\begin{itemize}
+  \item Patch embedding: $\mat{E}$ is $768\times768$ (since $P^2C = 768$
+  too), plus a bias: $768^2 + 768 = 590{,}592$.
+  \item Class token and position embeddings: $768 + 197\times768 =
+  152{,}064$ (197 positions: 196 patches plus [CLS]).
+  \item One block. Attention: $\mat{W}^Q, \mat{W}^K, \mat{W}^V$ for all
+  heads together are three $768\times768$ matrices, plus $\mat{W}^O$, each
+  with a bias: $4(768^2 + 768) = 2{,}362{,}368$. MLP: $768\times3072$ and
+  $3072\times768$ with biases: $2\cdot768\cdot3072 + 3072 + 768 =
+  4{,}722{,}432$. Two layer norms with a scale and shift each:
+  $4\times768 = 3{,}072$. Total per block: $7{,}087{,}872$.
+  \item Twelve blocks: $85{,}054{,}464$. Final layer norm: $1{,}536$.
+  Head for 1000 classes: $768\times1000 + 1000 = 769{,}000$.
+\end{itemize}
+The total is $86{,}567{,}656$, the ``86 million'' usually quoted for
+ViT-Base. Almost all of it sits in the blocks, about $12D^2$ each ($4D^2$
+for attention, $8D^2$ for the MLP). The activations flowing between blocks
+are always $197\times768$; the attention weight matrix of each head is
+$197\times197$.
+\end{example}
+
+Notice what is \emph{not} in that count: nothing depends on the number of
+tokens except the 197 position embeddings. The same weights would process
+49 tokens or 4000. What does grow with the number of tokens is those
+$197\times197$ attention matrices, and that raises a natural question.
+
+\begin{whybox}{Why cut the image into patches at all? Why not make every pixel a token?}
+Because attention compares every token with every other, its cost grows
+with the \emph{square} of the number of tokens. A $224\times224$ image has
+$50{,}176$ pixels, so pixel tokens would need
+$50{,}176^2 \approx 2.5\times10^{9}$ scores per head per layer, and as
+many numbers to store for the backward pass. With $16\times16$ patches,
+$n = 196$ and there are only $196^2 = 38{,}416$ scores, $65{,}536$ times
+fewer.
+
+Patch size is a trade-off between detail and cost. Halving $P$
+quadruples $n$ \eqref{eq:ch07-ntokens} and multiplies the attention cost by
+16: ViT-B/32 sees 49 tokens, ViT-B/16 sees 196, and ViT-B/8 sees 784. Raising
+the resolution has the same effect, which is why high-resolution vision
+Transformers either use large patches or restrict attention to local
+windows, as the Swin Transformer does.
+\end{whybox}
+
+\subsection{The price of fewer assumptions}
+
+A convolutional network arrives with strong built-in beliefs about images:
+that nearby pixels matter more than distant ones (\emph{locality}), and
+that a pattern means the same thing wherever it appears (\emph{translation
+equivariance}). These beliefs are an \emph{inductive bias}
+(\seevol{4}{Chapter 1}). A ViT has almost none: apart from the patch
+grid, every token can attend to every other from the very first layer,
+and even the 2-D layout must be learned through the position embeddings.
+
+When the beliefs are true, they are worth a great deal of data. When they
+are not quite true, they get in the way. Figure~\ref{fig:ch07-bias} shows
+both sides with a toy that you can run in under a minute. The task is to
+decide whether the left-most of two motifs in a noisy signal is a bump. A
+small model built from local filters and global pooling is translation
+invariant by construction: it can tell \emph{which} motifs are present
+but not their order. That settles the half of the cases with two motifs
+of the same kind and leaves a coin flip for the rest, so its best possible
+accuracy is $\frac12 + \frac12\cdot\frac12 = 75\%$. A plain MLP has no
+built-in beliefs at all.
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_bias.pdf}
+  \caption{Built-in assumptions help with little data and limit you with a
+  lot. (a) Each signal holds two motifs, bumps (orange) or zig-zags
+  (blue), at random positions; the label is 1 if the left-most is a bump.
+  (b) A model of local filters with global max-pooling learns quickly from
+  very few examples but can only see which motifs occur, not their order,
+  so it is stuck below 75\%. An MLP with no built-in prior starts worse but
+  keeps improving and passes 95\% with enough data. (Toy stand-ins for a
+  CNN and a Transformer, trained in NumPy; mean of three runs.)}
+  \label{fig:ch07-bias}
+\end{figure}
+
+With ten training examples the local model scores 72\% and the MLP 55\%.
+By a hundred examples the MLP has caught up, by three hundred it is well
+ahead, and with thirty thousand it reaches 98\% while the local model is stuck near 74\%. The
+assumption that ``position doesn't matter'' was a huge help early and a
+ceiling later.
+
+The ViT paper found the same shape at full scale. Trained on ImageNet's
+1.3 million images alone, ViTs did worse than comparable ResNets. Trained
+first on ImageNet-21k (about 14 million images) they caught up, and
+pretrained on JFT-300M, an internal Google dataset of some 300 million
+images, the largest ViTs beat the best convolutional networks of the day
+while costing less compute to pretrain. With enough data, the network can
+learn locality where it helps, and also learn to look far away where that
+helps. The authors measured how far each head looks: some heads attend to
+nearly the whole image even in the lowest layers, which no small
+convolution can do, while others stay local, like a convolution.
+
+\begin{history}{Transformers learn to see (2020--2021)}
+Attention had been tried in vision before: in non-local blocks added to
+convolutional networks, in models that replaced convolutions with local
+self-attention, and in OpenAI's Image GPT (2020), which treated tiny
+low-resolution images as sequences of pixels. Jean-Baptiste Cordonnier
+and colleagues had already shown in 2020 that attention over $2\times2$
+patches could learn convolution-like behaviour. The ViT paper, by Alexey
+Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn and
+colleagues at Google Brain, posted in October 2020 and published at ICLR
+2021, made the case at scale with an architecture changed as little as
+possible from the language Transformer. That minimalism was the point: the
+recipe, the code and the hardware tricks of language models could now be
+used for images. Within months Hugo Touvron and colleagues at Facebook
+showed with DeiT that careful augmentation, regularisation and
+distillation let a ViT trained on ImageNet-1k alone compete with ResNets,
+and the Swin Transformer brought back a hierarchy of stages and local
+windows, which made Transformers practical for detection and segmentation.
+\end{history}
+
+Plain ViTs also gave masked image modelling its moment. In the
+\emph{masked autoencoder} (MAE) of Kaiming He and colleagues (2021), a
+random 75\% of the patches are hidden, the encoder sees only the visible
+quarter, and a small decoder must reconstruct the missing pixels. It is
+BERT's fill-in-the-blank game played with patches. Because the encoder
+processes only a quarter of the tokens, pretraining is several times
+cheaper, and MAE-pretrained ViTs fine-tune extremely well. The image
+encoder of Segment Anything (Chapter~\ref{ch:06}) is exactly such a
+model.
+
+\begin{keyidea}
+A Vision Transformer cuts the image into $P\times P$ patches, embeds each
+linearly, adds learned position embeddings and processes the sequence with
+a standard Transformer encoder. Self-attention lets every patch look at
+every other from the first layer, at a cost that grows as $n^2$. Having
+fewer built-in assumptions than a CNN, it needs more data, and with enough
+it does better.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Images and words in one space}\label{sec:ch07-clip}
+
+Every classifier in this volume, and every detector, ends in a fixed list
+of classes: 1000 for ImageNet, 80 for COCO. To add a class you must
+collect and label new examples and retrain at least the head. Yet the web
+is full of images that come with free descriptions: captions, alt-text,
+the sentence next to a photo in a news story. They are noisy and
+unstructured, but they say far more than a class index ever could: not
+just ``dog'' but ``a sleepy corgi on a red sofa''.
+
+In January 2021 a team at OpenAI led by Alec Radford and Jong Wook Kim
+published \emph{CLIP} (Contrastive Language--Image Pre-training), which
+learns from 400 million image--text pairs collected from the internet. The
+idea is SimCLR's game with a twist: the ``other view'' of an image is no
+longer a distorted copy of it, but its caption.
+
+\subsection{Learning by matching}
+
+CLIP has two encoders, drawn in Figure~\ref{fig:ch07-clip}(a). An image
+encoder (a ResNet or a ViT) maps an image to a vector, and a text encoder
+(a 12-layer Transformer reading the caption as a sequence of sub-word
+tokens, \seevol{8}{Chapter 1})
+maps a caption to a vector. A linear projection on each side brings both
+to the same dimension $d$, and each vector is scaled to unit length. Take
+a batch of $B$ image--caption pairs and compare \emph{every} image with
+\emph{every} caption. That gives a $B\times B$ table of cosine similarities
+in which the $B$ true pairs lie on the diagonal and the $B^2 - B$ wrong
+pairings fill the rest. Training pushes the diagonal up and everything
+else down.
+
+\begin{widefigure}[tb]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily,
+    enc/.style={lmnode, minimum width=19mm, minimum height=7mm, font=\scriptsize\sffamily, align=center},
+    cell/.style={draw=black!25, minimum width=6.8mm, minimum height=6.8mm, inner sep=0pt, font=\scriptsize},
+    ar/.style={-{Stealth[length=1.4mm]}, black!55, line width=0.5pt},
+    lab/.style={font=\scriptsize\rmfamily, text=black!70, align=center},
+    ttl/.style={anchor=west, font=\small\rmfamily}]
+  % ---------------- (a) training
+  \node[ttl] at (-0.1,3.85) {(a) contrastive pretraining};
+  \node[enc, fill=lmblue!15, draw=lmblue!80!black] (te) at (5.0,3.05) {text encoder};
+  \node[lab] (cap) at (1.6,3.05) {$B$ captions, e.g.\\``a corgi on a red sofa''};
+  \draw[ar] (cap) -- (te);
+  \foreach \j in {1,...,5} { \node[cell, fill=lmblue!18] (T\j) at (2.75+\j*0.75,2.1) {$\vect{v}_{\j}$}; }
+  \draw[ar] (te.south) -- (te.south|-T3.north);
+  \node[enc] (ie) at (0.95,1.35) {image encoder};
+  \node[lab] (img) at (0.95,0.45) {$B$ images};
+  \draw[ar] (img) -- (ie);
+  \foreach \i in {1,...,5} { \node[cell, fill=accent!18] (I\i) at (2.75,1.35-\i*0.75+0.75) {$\vect{u}_{\i}$}; }
+  \draw[ar] (ie.east) -- (I1.west);
+  \foreach \i in {1,...,5} { \foreach \j in {1,...,5} {
+    \ifnum\i=\j
+      \node[cell, fill=accent!60] at (2.75+\j*0.75,1.35-\i*0.75+0.75) {};
+    \else
+      \node[cell, fill=black!4] at (2.75+\j*0.75,1.35-\i*0.75+0.75) {};
+    \fi
+  } }
+  \node[lab, anchor=west] (tp) at (6.85,0.6) {true pairs\\$\vect{u}_a\T\vect{v}_a$};
+  \draw[ar, black!45] (tp.west) -- (5.45,-0.15);
+  \node[lab] at (4.6,-2.35) {each row: an image picks its caption;\enspace each column: a caption picks its image};
+  % ---------------- (b) zero-shot
+  \begin{scope}[shift={(8.6,0)}]
+  \node[ttl] at (-0.1,3.85) {(b) zero-shot classification};
+  \node[lab] (pr) at (1.35,3.05) {one prompt per class:\\``a photo of a \{\emph{label}\}''};
+  \node[enc, fill=lmblue!15, draw=lmblue!80!black] (te2) at (5.6,3.05) {text encoder};
+  \draw[ar] (pr) -- (te2);
+  \foreach \j in {1,...,4} { \node[cell, fill=lmblue!18] (S\j) at (2.9+\j*1.08,2.1) {$\vect{v}_{\j}$}; }
+  \draw[ar] (te2.south) -- (te2.south|-S2.north);
+  \node[enc] (ie2) at (0.95,0.95) {image encoder};
+  \node[lab] (img2) at (0.95,0.05) {camera-trap photo};
+  \draw[ar] (img2) -- (ie2);
+  \node[cell, fill=accent!18] (U) at (2.9,0.95) {$\vect{u}$};
+  \draw[ar] (ie2.east) -- (U.west);
+  \foreach \j/\v/\c/\l in {1/.30/60/marten,2/.27/32/squirrel,3/.24/18/deer,4/.22/10/empty} {
+    \node[cell, fill=accent!\c] at (2.9+\j*1.08,0.95) {\v};
+    \node[lab] at (2.9+\j*1.08,0.4) {\l};
+  }
+  \node[lab, text=black!85] at (5.6,-0.45) {largest similarity wins: ``pine marten''};
+  \end{scope}
+\end{tikzpicture}
+\caption{CLIP. (a) Training: a batch of $B$ image--caption pairs is
+encoded, and every image embedding $\vect{u}_a$ is compared with every
+text embedding $\vect{v}_b$. A softmax along each row asks each image to
+pick out its own caption, and a softmax along each column asks each
+caption to pick out its own image; the true pairs are the diagonal.
+(b) Zero-shot use: write each class name into a sentence, encode the
+sentences once, and label an image with the class whose sentence is most
+similar. No training examples of the classes are needed. (Similarity
+values in (b) are illustrative.)}
+\label{fig:ch07-clip}
+\end{widefigure}
+
+Write $\vect{u}_a\in\R^{d}$ for the unit image embedding of pair $a$
+and $\vect{v}_b\in\R^{d}$ for the unit text embedding of pair $b$, and
+collect the scaled similarities in a matrix $\mat{S}\in\R^{B\times B}$ with
+$S_{ab} = \vect{u}_a\T\vect{v}_b/\tau$.
+
+\begin{definition}{The CLIP objective}{ch07-clip}
+For a batch of $B$ pairs with similarity matrix $\mat{S}$ as above,
+\begin{equation}\label{eq:ch07-clip}
+  \mathcal{L} = \frac{1}{2B}\sum_{a=1}^{B}\Big[
+   -\log\frac{\exp S_{aa}}{\sum_{b=1}^{B}\exp S_{ab}}
+   \;-\log\frac{\exp S_{aa}}{\sum_{b=1}^{B}\exp S_{ba}}\Big].
+\end{equation}
+The first term is a cross-entropy over each row (image $a$ chooses among
+all captions), the second over each column (caption $a$ chooses among all
+images). The temperature $\tau$ is learned along with the encoders.
+\end{definition}
+
+Compare this with the SimCLR loss \eqref{eq:ch07-ntxent}. Each row of
+$\mat{S}$ is one image playing ``which of these $B$ captions is mine?'',
+with the other $B - 1$ captions as negatives; each column is the same game
+played from the text side.
+
+Why match rather than generate? A natural alternative is to train an
+image-to-text model that writes the caption word by word. The CLIP authors
+tried that first and found it learned slowly: predicting the exact words
+of a caption is very hard, because the same picture could be described in
+countless ways. Asking only ``which of these captions goes with this
+image?'' throws away that impossible detail. In their comparison,
+predicting merely \emph{which} words occur in the caption (ignoring their
+order) reached a given zero-shot ImageNet accuracy about three times
+faster than writing the caption, and the contrastive game was about four
+times faster again: roughly a twelfth of the compute.
+
+The whole objective fits in a few lines, and writing it out is the best
+way to check that nothing is hidden:
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}
+import numpy as np
+
+def normalise(A):
+    return A / np.linalg.norm(A, axis=1, keepdims=True)
+
+def log_softmax(S):                    # row-wise, stable
+    S = S - S.max(axis=1, keepdims=True)
+    return S - np.log(np.exp(S).sum(axis=1, keepdims=True))
+
+def clip_loss(img_feats, txt_feats, W_img, W_txt, tau):
+    U = normalise(img_feats @ W_img)   # B x d, images
+    V = normalise(txt_feats @ W_txt)   # B x d, captions
+    S = U @ V.T / tau                  # B x B scores
+    idx = np.arange(len(S))            # row b's answer: b
+    i2t = -log_softmax(S)[idx, idx].mean()    # rows
+    t2i = -log_softmax(S.T)[idx, idx].mean()  # columns
+    return (i2t + t2i) / 2
+
+rng = np.random.default_rng(0)
+B, m_img, m_txt, d = 8, 512, 256, 64
+X_img = rng.normal(size=(B, m_img))
+X_txt = rng.normal(size=(B, m_txt))
+W_img = rng.normal(size=(m_img, d))
+W_txt = rng.normal(size=(m_txt, d))
+print(clip_loss(X_img, X_txt, W_img, W_txt, 1.0))  # ~ log 8
+\end{lstlisting}
+\end{minipage}
+Here \texttt{img\_feats} and \texttt{txt\_feats} stand for the outputs of
+the two encoders, and the untrained random projections give a loss of
+2.10, close to $\log 8 = 2.08$, the value for guessing uniformly among 8
+partners. In the real system the batch held 32,768 pairs, so each image
+had 32,767 wrong captions to rule out at every step.
+
+
+\subsection{Classifying with sentences}
+
+Once trained, CLIP can classify images into classes it was never
+explicitly trained on, a trick called \emph{zero-shot classification},
+shown in Figure~\ref{fig:ch07-clip}(b). Write each class name into a
+sentence such as ``a photo of a \{label\}'', encode the sentences with the
+text encoder, and for a new image pick the class whose sentence embedding
+is most similar to the image's. The class list is just a list of strings,
+so you can change it whenever you like. Back in the forest, ``pine
+marten'', ``squirrel'', ``deer'' and ``empty forest floor'' make a
+four-way classifier without a single training example.
+
+Turning similarities into probabilities uses the same softmax as training,
+\begin{equation}\label{eq:ch07-zeroshot}
+  p(\text{class } c \given \text{image}) =
+  \frac{\exp(\vect{u}\T\vect{v}_c/\tau)}{\sum_{c'}\exp(\vect{u}\T\vect{v}_{c'}/\tau)},
+\end{equation}
+where $\vect{u}$ is the image embedding and $\vect{v}_c$ the embedding of
+class $c$'s prompt. The prediction itself is just the largest cosine,
+whatever the temperature.
+
+\begin{example}{Zero-shot by hand}{ch07-zeroshot-hand}
+A camera-trap photo's embedding has cosine similarity $0.30$ with ``a photo
+of a pine marten'', $0.27$ with ``a photo of a squirrel'' and $0.22$ with
+``a photo of an empty forest floor''. CLIP's learned temperature ends up at
+$\tau = 0.01$, so the scores $\vect{u}\T\vect{v}_c/\tau$ are $30$, $27$ and
+$22$. Subtracting the largest (which doesn't change a softmax) leaves $0$,
+$-3$ and $-8$, with exponentials $1$, $0.0498$ and $0.00034$. Dividing by
+their sum $1.0501$,
+\[
+  p(\text{marten}) = 0.952,\quad p(\text{squirrel}) = 0.047,\quad
+  p(\text{empty}) = 0.0003.
+\]
+With the initial temperature $\tau = 0.07$ the same cosines would give
+$0.51$, $0.33$ and $0.16$: the same ranking, much less confidence.
+\end{example}
+
+Look at those numbers again. No cosine is anywhere near 1, the three
+differ by at most $0.08$, and yet the model declares itself 95\% sure.
+That looks suspicious, and it deserves an explanation.
+
+\begin{whybox}{Why are CLIP's similarity scores so small, yet its predictions so confident?}
+Two separate things are going on. First, the scores are small because
+image and text embeddings, though trained to match, end up in different
+regions of the unit sphere: even an image and its own perfect caption
+often have a cosine of only about 0.3. What matters for classification is
+not the size of a similarity but how it compares with the alternatives.
+
+Second, the temperature turns small differences into large odds. The
+ratio of two probabilities in \eqref{eq:ch07-zeroshot} is
+$\exp\big((\vect{u}\T\vect{v}_c - \vect{u}\T\vect{v}_{c'})/\tau\big)$; at
+$\tau = 0.01$ a gap of $0.03$ in cosine is a factor of
+$e^{3}\approx 20$ in probability. During training the model kept lowering
+$\tau$, from its starting value of 0.07 (borrowed from the instance
+discrimination work of 2018) until it hit the limit of 0.01 that the
+authors had imposed to keep training stable. Treat CLIP's probabilities as
+rankings rather than as calibrated confidences (\seevol{4}{Chapter 4}).
+\end{whybox}
+
+Can a model really recognise a combination it has never seen? Our toy in
+Figure~\ref{fig:ch07-clip-toy} tests exactly that. The ``images'' are tiny
+pictures of coloured shapes, and the captions are phrases like ``a photo
+of a red circle''. Four combinations (a red triangle, a green cross, a blue
+circle and a gold square) never appear in training. After training, the
+model labels pictures of those never-seen pairs correctly about 80\% of
+the time from the 16 prompts, against 6\% by chance, because it has
+learned ``red'' from red squares and red circles and ``triangle'' from
+triangles of other colours, and the text encoder composes the words.
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_clip_toy.pdf}
+  \caption{A tiny CLIP trained on coloured shapes. (a) After training,
+  cosine similarities between six pictures (top) and six captions (left):
+  each picture is most similar to its own caption (outlined diagonal), and
+  a picture sharing a colour or a shape with a caption often gets partial
+  credit (the red circle and ``a red square'', 0.53).
+  (b) Zero-shot accuracy, choosing among the 16 prompts ``a photo of a
+  \{colour\} \{shape\}'', for combinations seen in training (blue) and for
+  four combinations never shown in training (orange, examples on top).
+  (Synthetic $12\times12$ pictures and bag-of-words captions; small
+  encoders trained in NumPy.)}
+  \label{fig:ch07-clip-toy}
+\end{figure}
+
+The real model did the same at a scale that surprised everyone. The best
+CLIP, a ViT-L/14, classified ImageNet zero-shot with about 76\% top-1
+accuracy, roughly matching the original ResNet-50 of Chapter~\ref{ch:04}
+without using any of the 1.28 million labelled training images. More
+remarkably, it lost far less accuracy than ImageNet-trained networks on
+shifted versions of ImageNet: sketches, cartoons, renditions and
+deliberately hard photos. Chapter~\ref{ch:05} showed how networks trained
+on one dataset latch onto shortcuts and textures; a model that learned
+from the whole visual variety of the web, described in words, was
+noticeably harder to fool that way.
+
+\begin{history}{CLIP and the web as a teacher (2021)}
+Learning visual concepts from text was not new. Researchers had trained
+networks to predict words from Flickr captions years earlier, and in 2020
+Yuhao Zhang and colleagues at Stanford proposed ConVIRT, which paired
+chest X-rays with their radiology reports using a contrastive loss; the
+CLIP paper describes its method as a simplified ConVIRT. What changed in
+2021 was scale and ambition. OpenAI's team (Alec Radford, Jong Wook Kim,
+Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal and others,
+with Ilya Sutskever) built a dataset of 400 million pairs and evaluated
+zero-shot transfer on more than 30 datasets. CLIP was announced together
+with the image generator DALL$\cdot$E, and it was used to rank DALL$\cdot$E's
+samples. Google's ALIGN, trained on more than a billion noisy alt-text
+pairs, appeared the same year with the same idea, and open
+reproductions soon followed, trained on public datasets that had
+themselves been filtered using CLIP similarity scores.
+\end{history}
+
+CLIP's weaknesses are as instructive as its strengths. It is poor at
+counting objects and at fine distinctions that captions rarely make (car
+models, aircraft variants, species of flower), and it inherits the biases
+of web text about people. On specialised images unlike typical web photos,
+such as medical scans, its zero-shot accuracy falls far below that of a
+model trained for the job, although a linear probe on its features
+(Section~\ref{sec:ch07-transfer}) often recovers much of the gap. And
+because it reads text in images, it can be fooled by text.
+
+\begin{pitfall}
+In 2021 Gabriel Goh and colleagues showed that CLIP can be misled by a
+handwritten label: an apple with a slip of paper reading ``iPod'' stuck to
+it was classified as an iPod. Such \emph{typographic attacks} work because
+the model learned, correctly, that words in an image are strong evidence
+about its caption. The lesson is general: a zero-shot classifier answers
+``which of these sentences best fits the image?'', not ``what is this
+object?'', and anything that makes a sentence fit, including writing it on
+the object, will move the answer. Always test a zero-shot classifier on
+images from your own setting before trusting it.
+\end{pitfall}
+
+Two practical habits fill the gap between theory and use. The wording of
+the prompt matters: ``a photo of a \{label\}'' beats the bare label,
+because captions on the web are sentences, and the CLIP authors gained a
+few more points on ImageNet by averaging the text embeddings of 80
+templates such as ``a sketch of a \{label\}'' and ``a close-up photo of a
+\{label\}''. And the embeddings are useful far beyond classification,
+which has made CLIP-style encoders some of the most reused models in
+machine learning. Embed a photo library once, embed a text query such as
+``dog on a beach'', and return the nearest images: that is text-to-image
+search. Replace a detector's fixed classifier with text embeddings and it
+can look for ``the red umbrella'', the open-vocabulary detection of
+Chapter~\ref{ch:06}. Score scraped image--caption pairs by their CLIP
+similarity and discard the mismatches, and you have a filter for building
+cleaner training sets. And, as the next section describes, text-to-image
+generators and chatbots that read images are built around such encoders.
+
+\begin{keyidea}
+CLIP trains an image encoder and a text encoder so that matching
+image--caption pairs have high cosine similarity and mismatched pairs low,
+with a symmetric contrastive loss over a $B\times B$ similarity table. The
+result is one shared space for pictures and sentences, in which any list
+of class names becomes a classifier.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{From seeing to imagining}\label{sec:ch07-imagine}
+
+Everything in this volume has gone one way: from pixels to meaning, an
+image in and a label, a box, a mask or a vector out. The image generators
+that made headlines from 2022 onwards go the other way, from a sentence to
+pixels. They are the subject of Volume~10, but almost every part of them
+is something you now know.
+
+Most of them are \emph{diffusion models}. Their training starts from a
+simple, fixed process that destroys images: add a little Gaussian noise,
+then a little more, for many steps, until nothing but noise is left
+(Figure~\ref{fig:ch07-noising}). After $t$ steps of a standard schedule, a
+noisy image $\vect{x}_t$ can be written directly in terms of the clean
+image $\vect{x}_0$ and one draw of noise
+$\bm{\epsilon}\sim\mathcal{N}(\vect{0}, \mat{I})$,
+\begin{equation}\label{eq:ch07-noising}
+  \vect{x}_t = \sqrt{\bar\alpha_t}\,\vect{x}_0 + \sqrt{1 - \bar\alpha_t}\,\bm{\epsilon},
+\end{equation}
+where the number $\bar\alpha_t$ falls from 1 towards 0 as $t$ grows.
+The square roots are there to keep the total variance fixed: if the
+pixels of $\vect{x}_0$ have variance 1, then $\vect{x}_t$ has variance
+$\bar\alpha_t + (1 - \bar\alpha_t) = 1$ at every step (scaling by a
+constant $c$ multiplies a variance by $c^2$, and variances of independent
+terms add, \seevol{3}{Chapter 2}), so the signal fades out
+while the noise fades in, and nothing blows up. A network is trained to look at $\vect{x}_t$ and estimate the noise
+$\bm{\epsilon}$ that was added; generating an image means starting from
+pure noise and removing the estimated noise step by step. Volume~10
+derives why this works (\seevol{10}{Chapter 5}).
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_noising.pdf}
+  \caption{The forward process of a diffusion model, computed with
+  \eqref{eq:ch07-noising} for the linear noise schedule of the 2020 DDPM
+  paper (1000 steps). The signal's weight $\sqrt{\bar\alpha_t}$ is shown
+  above each frame. Notice that the coarse shapes survive much longer than
+  the fine detail: by step 300 the stripes are hard to make out but the
+  balloon's outline is still visible, and by step 500 only a faint blob
+  remains. A generator learns to run this film backwards. (Synthetic
+  image; pixel values scaled to $[-1,1]$ before adding noise.)}
+  \label{fig:ch07-noising}
+\end{figure}
+
+Now look at what that denoising network needs. Its input and output are
+whole images, so for years the standard choice was the U-Net of
+Chapter~\ref{ch:06}; more recent systems instead cut the noisy image into
+patches and use a Vision Transformer, exactly as in
+Section~\ref{sec:ch07-vit}. To follow a prompt, the denoiser must be told
+what the sentence means, and that comes from a text encoder; the first
+widely used openly released text-to-image model, Stable Diffusion (2022),
+used the text encoder
+of a CLIP model, and OpenAI's DALL$\cdot$E~2 generated CLIP image
+embeddings from the text before turning them into pixels. The image
+tokens attend to the text tokens through \emph{cross-attention}, the
+variant of attention in which the queries come from one sequence and the
+keys and values from another (\seevol{10}{Chapter 7}).
+
+The same patch tokens also let language models see. Chat assistants
+that answer questions about photos typically run a CLIP-style ViT over
+the image, project its patch outputs into the language model's token
+space, and feed them in alongside the words of the prompt. To the
+language model, a picture becomes a few hundred extra tokens. Once images
+are sequences of tokens and share a space with words, the boundary between
+``vision models'' and ``language models'' starts to dissolve.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+We began with a forest, two hundred labelled photos and a problem that
+classic supervised learning couldn't solve. Transfer learning solved it by
+reuse: the lower layers of an ImageNet network compute general features
+of natural images, so a new head (a linear probe) or a gentle round of
+fine-tuning adapts them to a new task with a tiny fraction of the labels.
+Self-supervised learning went further and removed the labels from
+pretraining: SimCLR's contrastive loss, a softmax over similarities with a
+temperature, pulls together two augmented views of one image and pushes
+apart views of others, and the features it learns rival supervised ones.
+
+The Vision Transformer changed the architecture. Cutting an image into
+patches turns it into a sequence; self-attention lets every patch look at
+every other; position embeddings restore the geometry that attention
+ignores. With fewer built-in assumptions than a convolutional network it
+needs more data, and given it, it does better. CLIP then joined vision to
+language with the same contrastive loss, using captions as the second
+view, and produced a shared space in which sentences become classifiers.
+These pieces, patch tokens, contrastive embeddings and text encoders,
+reappear inside the image generators and multimodal assistants of today.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain why features learned on ImageNet transfer to other
+  visual tasks, and why lower layers transfer better than higher ones.
+  \item You can set up a linear probe and fine-tuning, count a probe's
+  parameters, and choose between them given the amount of labelled data.
+  \item You can explain how contrastive self-supervised learning creates a
+  training signal from unlabelled images, and what augmentations and
+  negatives each contribute.
+  \item You can compute the InfoNCE loss by hand, derive its gradient as a
+  pull toward the positive and softmax-weighted pushes from negatives, and
+  explain the role of the temperature.
+  \item You can turn an image into patch tokens, write down self-attention,
+  show that it is permutation equivariant, and explain why position
+  embeddings are needed.
+  \item You can count the parameters and tokens of a Vision Transformer and
+  explain how patch size and resolution set its cost.
+  \item You can explain the trade-off between built-in inductive bias and
+  data that separates CNNs from ViTs.
+  \item You can write CLIP's symmetric contrastive loss, use a trained
+  CLIP for zero-shot classification, and name its main failure modes.
+\end{itemize}
+\end{recap}
+
+This chapter closes Volume~6, and it has leaned twice on a machine it
+only sketched: the Transformer. We used attention as a black box with a
+one-page explanation, and we borrowed BERT's class token and the language
+model's appetite for data without asking where they came from. Volume~7
+opens that box. It starts where language started, with words as vectors,
+follows the road through recurrent networks to the moment attention was
+invented, and derives the Transformer piece by piece, every one of whose
+parts you have now seen at work on images. And when you reach Volume~10,
+the denoisers, text encoders and patch tokens of the last section will
+be waiting for you.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} For each situation, say whether
+  you would use a linear probe, fine-tune a pretrained network, or train
+  from scratch, and give a reason in one or two sentences. (a) You have
+  300 labelled photos of five kinds of garden bird. (b) You have 200,000
+  labelled satellite images with 12 spectral bands instead of three
+  colours. (c) A company serves 50 different image-classification tasks
+  and wants every task to share one network's features, computed once per
+  image.
+  \label{ex:ch07-words}
+
+  \item \easy \emph{(Counting tokens.)} A ViT with $D = 768$ takes RGB
+  images. For each setting, compute the number of patch tokens $n$, the
+  number of entries in one head's attention matrix (include the [CLS]
+  token), and the number of parameters in the patch embedding (weights and
+  bias): (a) $224\times224$ with $P = 14$; (b) $224\times224$ with
+  $P = 16$; (c) $224\times224$ with $P = 32$; (d) $384\times384$ with
+  $P = 16$. (e) By what factor does the attention matrix grow from (b) to
+  (d)?
+  \label{ex:ch07-tokens}
+
+  \item \medium \emph{(The contrastive loss.)} An anchor has similarity
+  $0.8$ with its positive and similarities $0.6$, $0.0$ and $-0.5$ with
+  three negatives. (a) Compute the softmax weights $p_{ik}$ and the loss
+  $\ell_i$ at $\tau = 1$, $\tau = 0.5$ and $\tau = 0.1$. (b) Which negative
+  receives the most push at each temperature, and what fraction of the
+  total push does it get? (c) The loss \emph{falls} as $\tau$ falls here.
+  Does that mean a smaller temperature is always better? Explain.
+  \label{ex:ch07-loss}
+
+  \item \hard \emph{(Two limits of the temperature.)} Let $\ell_i$ be the
+  loss \eqref{eq:ch07-ntxent} with $M = 2B - 1$ candidates. (a) Show that
+  as $\tau\to\infty$, $\ell_i\to\log M$ whatever the embeddings, and that
+  the gradient \eqref{eq:ch07-grad} becomes
+  $\frac{1}{\tau}\big(\bar{\vect{z}} - \vect{z}_j\big)$, where
+  $\bar{\vect{z}}$ is the plain average of the $M$ candidates. What is lost
+  in this limit? (b) Show that as $\tau\to0$,
+  \[
+    \tau\,\ell_i \;\to\; \max\Big(0,\; \max_{k\ne i,j} s_{ik} - s_{ij}\Big).
+  \]
+  Interpret this as a loss that only cares about the hardest negative.
+  \label{ex:ch07-limits}
+
+  \item \medium \emph{(Shuffled patches.)} (a) Show that applying the same
+  function to every row of a matrix (as the MLP and layer norm do in a
+  Transformer block) commutes with permuting the rows. (b) Combine this
+  with \eqref{eq:ch07-perm} to show that a ViT \emph{without} position
+  embeddings gives exactly the same [CLS] output for an image and for any
+  shuffle of its patches. (c) Explain why adding position embeddings
+  removes this property. (d) Does a convolutional network with global
+  average pooling at the end have the same blind spot? Answer in words.
+  \label{ex:ch07-perm}
+
+  \item \medium \emph{(Zero-shot probabilities.)} An image embedding has
+  cosine similarities $0.30$, $0.27$ and $0.22$ with the prompts for
+  classes A, B and C. (a) Compute the zero-shot probabilities at
+  $\tau = 0.07$. (b) The example in the text did this at $\tau = 0.01$.
+  Which of the two sets of probabilities would you report to a user, and
+  why might neither be trustworthy as a confidence? (c) A colleague adds a
+  fourth class D whose prompt has cosine $0.10$. How much do the
+  probabilities of A, B and C change at $\tau = 0.07$?
+  \label{ex:ch07-zeroshot}
+
+  \item \hard \emph{(How low can the CLIP loss go?)} Consider one row of
+  \eqref{eq:ch07-clip}, $\ell = -\log\big(e^{S_{aa}}/\sum_b e^{S_{ab}}\big)$,
+  with $S_{ab} = \vect{u}_a\T\vect{v}_b/\tau$ for unit vectors. (a) Show
+  that if all entries of the row are equal, $\ell = \log B$, and evaluate
+  this for $B = 32{,}768$. (b) Using $-1\le\vect{u}\T\vect{v}\le1$, show
+  that $\ell \ge \log\big(1 + (B-1)e^{-2/\tau}\big)$. Evaluate the bound for
+  $B = 32{,}768$ at $\tau = 1$ and at $\tau = 0.07$, and explain why CLIP
+  must learn a small temperature. (c) Suppose two pairs in a batch have
+  identical captions, ``a photo of a dog''. Show that the rows of those
+  two images can never have a loss below $\log 2$.
+  \label{ex:ch07-bounds}
+
+  \item \medium \emph{(Coding: patchify.)} Write a NumPy function
+  \texttt{patchify(x, P)} that turns an image array of shape $(H, W, C)$
+  into a matrix of shape $(HW/P^2,\, P^2C)$ whose rows are the flattened
+  patches in reading order, using only \texttt{reshape} and
+  \texttt{transpose}. Then check numerically, on a random $32\times32\times3$
+  image with $P = 8$ and a random $\mat{E}\in\R^{192\times 5}$, that
+  \texttt{patchify(x, P) @ E} equals a convolution with five
+  $8\times8\times3$ filters and stride 8, computed with explicit loops.
+  \label{ex:ch07-patchify}
+
+  \item \hard \emph{(The cost of a ViT.)} (a) Show that one ViT block with
+  width $D$ and MLP width $4D$ has $12D^2 + 13D$ parameters, and use this to
+  count the parameters of ViT-Large/16 ($D = 1024$, $L = 24$, $224\times224$
+  input, 1000 classes). The ViT paper lists 307 million; how close are you?
+  (b) Counting multiplications, show that in one block the attention
+  matrix products ($\mat{Q}\mat{K}\T$ and the product with $\mat{V}$) cost
+  about $2n^2D$, while the linear layers cost about $12nD^2$, so their
+  ratio is $n/(6D)$. Evaluate the ratio for ViT-B/16 at $224\times224$ and
+  at $1024\times1024$, and say what this means for high-resolution images.
+  \label{ex:ch07-cost}
+\end{exlist}

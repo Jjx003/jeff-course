@@ -83,7 +83,7 @@ def fig_steps():
         style(ax, lim, nm)
     for ax in axs[1:5]:
         ax.text(0.98, 0.03, "hollow: old centre   filled: new", transform=ax.transAxes, ha="right",
-                fontsize=6.8, color="#555555",
+                fontsize=7.0, color="#555555",
                 bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="none", alpha=0.8), zorder=8)
     # (f) the objective
     ax = axs[5]
@@ -128,7 +128,7 @@ def fig_init():
     frac_r = np.mean(res_rand < Jbest * 1.001); frac_p = np.mean(res_pp < Jbest * 1.001)
     print(f"best J={Jbest:.1f}, typical bad J={Jbad:.1f}; P(best) random={frac_r:.2f}, ++={frac_p:.2f}")
     fig = plt.figure(figsize=(lm.WIDTHS["wide"], 2.25))
-    gs = fig.add_gridspec(1, 3, width_ratios=[1, 1, 1.15], wspace=0.3)
+    gs = fig.add_gridspec(1, 3, width_ratios=[1, 1, 1.15], wspace=0.42)
     lim = ((-1.8, 7.6), (-2.1, 4.4))
     for i, (s, nm) in enumerate([(best, f"(a) best found: $J = {Jbest:.0f}$"),
                                  (badsol, f"(b) a local minimum: $J = {badsol[0]:.0f}$")]):

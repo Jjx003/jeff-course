@@ -12,6 +12,7 @@ then applies the chapter's tools to it.  Outputs:
   ch05_cam.pdf        class activation maps
   ch05_featviz.pdf    feature visualisation by gradient ascent, without and with
                       regularisation
+  ch05_dream.pdf      "deep dream" on layer 3: amplify whatever the layer sees
   ch05_fgsm.pdf       an adversarial example and accuracy-vs-epsilon curves
 """
 import os, sys, pathlib
@@ -51,6 +52,12 @@ def gimg(ax, img, title=None, **kw):
         ax.set_title(title, fontsize=7.5, pad=2.5, **kw)
 
 
+def frame(ax):
+    ax.set_xticks([]); ax.set_yticks([])
+    for sp in ax.spines.values():
+        sp.set_visible(True); sp.set_color("#BBBBBB"); sp.set_linewidth(0.5)
+
+
 def heatmap(ax, img, heat, vmax=None, title=None, interp="nearest"):
     """A non-negative map on the HEAT scale, with the object's outline drawn over it."""
     h = np.clip(heat / (vmax if vmax else np.nanmax(heat) + 1e-12), 0, 1)
@@ -58,7 +65,7 @@ def heatmap(ax, img, heat, vmax=None, title=None, interp="nearest"):
     ax.contour(img, levels=[0.6], colors=["#555555"], linewidths=0.4, alpha=0.7)
     ax.set_xticks([]); ax.set_yticks([])
     for sp in ax.spines.values():
-        sp.set_color("#BBBBBB"); sp.set_linewidth(0.5)
+        sp.set_visible(True); sp.set_color("#BBBBBB"); sp.set_linewidth(0.5)
     if title:
         ax.set_title(title, fontsize=7.5, pad=2.5)
     return im
@@ -141,7 +148,7 @@ for f in range(8):
     a.imshow(W1[f], cmap=DIV, vmin=-v, vmax=v, interpolation="nearest")
     a.set_xticks([]); a.set_yticks([])
     for s in a.spines.values():
-        s.set_color("#BBBBBB"); s.set_linewidth(0.5)
+        s.set_visible(True); s.set_color("#BBBBBB"); s.set_linewidth(0.5)
     if f == 0:
         a.set_title("(a) layer 1", fontsize=7.5, loc="left", pad=3)
 for r, u in enumerate(u2):
@@ -225,7 +232,7 @@ a = fig.add_subplot(gs[0, 0]); gimg(a, x[0, 0], "(a) image")
 a = fig.add_subplot(gs[0, 1])
 v = np.abs(c8).max()
 a.imshow(c8, cmap=DIV, vmin=-v, vmax=v, interpolation="nearest")
-a.set_xticks([]); a.set_yticks([]); a.set_title("(b) CAM, $8\\times8$", fontsize=7.5, pad=2.5)
+frame(a); a.set_title("(b) CAM, $8\\times8$", fontsize=7.5, pad=2.5)
 a = fig.add_subplot(gs[0, 2]); heatmap(a, x[0, 0], np.maximum(up, 0), title="(c) upsampled", interp="bilinear")
 for k, (cl, kk) in enumerate([(0, 4), (3, 3)]):
     m = pick(cl, kk)
@@ -249,12 +256,12 @@ for c in range(4):
     v = np.abs(cams[c]).max()
     a.imshow(cams[c], cmap=DIV, vmin=-v, vmax=v, interpolation="nearest")
     a.contour(img, levels=[0.6], colors=["#444444"], linewidths=0.4, alpha=0.7)
-    a.set_xticks([]); a.set_yticks([])
+    frame(a)
     a.set_title(f"CAM: {NAMES[c]}", fontsize=7.5, pad=2.5)
 lm.save(fig, __file__, "ch05_cam")
 
 # ===================================================================== feature visualisation
-def featviz(cls, reg, steps=500, step=0.02, seed=0, sig=0.5, every=2, jit=2, base=0.2):
+def featviz(cls, reg, steps=500, step=0.02, seed=0, sig=0.5, every=2, jit=2, base=0.2, decay=0.02):
     rng = np.random.default_rng(seed)
     x = base + 0.05 * rng.normal(size=(1, 1, 32, 32))
     for t in range(steps):
@@ -266,6 +273,7 @@ def featviz(cls, reg, steps=500, step=0.02, seed=0, sig=0.5, every=2, jit=2, bas
             x = np.roll(x, (-dx, -dy), (2, 3))
             if t % every == 0:
                 x[0, 0] = gaussian_filter(x[0, 0], sig, mode="wrap")
+            x = x - decay * (x - base)          # gentle pull back towards plain grey
         x = np.clip(x, 0, 1)
     z = net.forward(x)[0]
     return x[0, 0], z
@@ -284,6 +292,53 @@ for r, t in enumerate(["real image", "plain ascent", "regularised"]):
     axs[r, 0].set_ylabel(t, fontsize=7.5)
 fig.subplots_adjust(wspace=0.06, hspace=0.3)
 lm.save(fig, __file__, "ch05_featviz")
+
+# ===================================================================== deep dream
+def dream_grad(x):
+    """Gradient of (1/2)*||h3||^2 (the squared activations of layer 3, summed) w.r.t. x."""
+    net.forward(x)
+    _, a1, c1, h1, q1, i1, a2, c2, h2, q2, i2, a3, c3, h3, g = net.cache
+    p = net.p
+    # d(h^2/2)/dh3 = h3, and h3 * relu'(a3) = h3
+    dq2, _, _ = T.conv_back(h3, c3, p["W3"], 1, True)
+    da2 = T.pool_back(dq2, i2, h2.shape) * (a2 > 0)
+    dq1, _, _ = T.conv_back(da2, c2, p["W2"], 1, True)
+    da1 = T.pool_back(dq1, i1, h1.shape) * (a1 > 0)
+    dx, _, _ = T.conv_back(da1, c1, p["W1"], 2, True)
+    return dx.transpose(1, 0, 2, 3).astype(np.float64)
+
+
+def dream(x0, steps, show, step=0.005, seed=0, jit=2, sig=0.4):
+    rng = np.random.default_rng(seed)
+    x, out = x0.copy(), {0: x0[0, 0].copy()}
+    for t in range(1, steps + 1):
+        dx, dy = rng.integers(-jit, jit + 1, 2); x = np.roll(x, (dx, dy), (2, 3))
+        g = dream_grad(x)
+        x = x + step * g / (np.abs(g).mean() + 1e-12)
+        x = np.roll(x, (-dx, -dy), (2, 3))
+        x[0, 0] = gaussian_filter(x[0, 0], sig)
+        x = np.clip(x, 0, 1)
+        if t in show:
+            out[t] = x[0, 0].copy()
+    return out
+
+
+show = [10, 20, 40, 80, 160]
+n = np.where(yte == 1)[0][0]
+rng = np.random.default_rng(5)
+starts = [("from a photo", Xte[n:n + 1]),
+          ("from noise", np.clip(0.2 + 0.08 * rng.normal(size=(1, 1, 32, 32)), 0, 1))]
+fig, axs = plt.subplots(2, 6, figsize=(lm.WIDTHS["text"], 1.72))
+for r, (lab, x0) in enumerate(starts):
+    o = dream(x0, max(show), show)
+    net.forward(x0); e0 = 0.5 * (net.acts(3).astype(float) ** 2).sum()
+    for k, t in enumerate([0] + show):
+        gimg(axs[r, k], o[t], ("start" if t == 0 else f"step {t}") if r == 0 else None)
+    axs[r, 0].set_ylabel(lab, fontsize=7.5)
+    net.forward(o[max(show)][None, None]); e1 = 0.5 * (net.acts(3).astype(float) ** 2).sum()
+    print(f"dream {lab}: (1/2)||h3||^2 from {e0:.0f} to {e1:.0f}")
+fig.subplots_adjust(wspace=0.06, hspace=0.1)
+lm.save(fig, __file__, "ch05_dream")
 
 # ===================================================================== FGSM
 N = 300
@@ -323,7 +378,7 @@ y0 = 0.5
 a = axin(0.0, y0, sz, sz); gimg(a, x[0, 0], "clean image $\\mathbf{x}$")
 a = axin(1.42, y0, sz, sz)
 a.imshow(np.sign(gx[0, 0]), cmap=DIV, vmin=-1.6, vmax=1.6, interpolation="nearest")
-a.set_xticks([]); a.set_yticks([])
+frame(a)
 a.set_title("sign$(\\nabla_{\\mathbf{x}}\\mathcal{L})$", fontsize=7.5, pad=2.5)
 a = axin(2.66, y0, sz, sz); gimg(a, xa[0, 0], "adversarial image")
 fig.text((sz + 1.42) / 2 / W, (y0 + sz / 2) / H, "$+\\;0.03\\,\\times$", ha="center", va="center", fontsize=9)
@@ -344,7 +399,7 @@ a.set_xlabel("perturbation size $\\epsilon$", fontsize=7.5)
 a.set_ylabel("test accuracy", fontsize=7.5)
 a.set_ylim(-0.03, 1.05); a.set_xlim(0, 0.12)
 a.axvline(8 / 255, color="#BBBBBB", lw=0.7, ls=":")
-a.text(8 / 255 + 0.002, 0.52, "8/255", fontsize=6.5, color="#888888")
+a.text(8 / 255 + 0.002, 0.52, "8/255", fontsize=7.5, color="#888888")
 i = 5
 a.text(0.028, 0.70, "random $\\pm\\epsilon$ noise", color=lm.GRAY, fontsize=7.5)
 a.text(0.06, 0.17, "FGSM (one step)", color=lm.CORAL, fontsize=7.5)

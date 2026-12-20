@@ -1,0 +1,1356 @@
+% ============================================================
+% Volume 12, Chapter 5 — Parallelism
+% Figures: figures/src/ch05_*.py (matplotlib); TikZ diagrams inline.
+%   ch05_walls.py        opening: days to train a GPT-3-sized model vs #GPUs
+%   ch05_alphabeta.py    latency-bandwidth model for NVLink and InfiniBand
+%   ch05_collectives.py  the six collectives on four GPUs
+%   ch05_ring.py         ring all-reduce, step by step (simulated)
+%   ch05_dp.py           overlap timelines; the data-parallel "roofline"
+%   ch05_zero.py         ZeRO stages: who holds what; memory per GPU vs p
+%   ch05_tp.py           tensor parallelism: communication / compute
+%   ch05_pipeline.py     pipeline schedules (simulated); bubble and memory
+% TikZ inline: a GPU cluster; Megatron's split MLP; a 3D-parallel layout.
+% Notation: N parameters; p = GPUs in a communication group; t = tensor-
+%   parallel degree; K = pipeline stages; m = micro-batches; r = data-
+%   parallel replicas; n = message size in bytes; B = link bandwidth per GPU
+%   per direction (bytes/s); alpha = per-message latency; P = peak FLOP/s
+%   (as in Ch. 2); T = tokens per GPU (or per replica) per step;
+%   b, s, d, h, L as in Ch. 4. GB = 1e9 bytes.
+% Hardware: A100 SXM: 312 TFLOP/s bf16, NVLink 600 GB/s total = 300 GB/s
+%   each way; one 200 Gb/s HDR InfiniBand NIC per GPU = 25 GB/s each way.
+%   H100 SXM: 989 TFLOP/s, NVLink 450 GB/s each way, 400 Gb/s NDR = 50 GB/s.
+% ============================================================
+\chapter{Parallelism}\label{ch:05}
+
+\begin{bridge}
+Chapter~\ref{ch:04} counted every byte a training step needs and squeezed
+the job onto one GPU with recomputation and offloading. That road ends at
+models of a few billion parameters, and even when a job fits, it runs at one
+GPU's speed. This chapter spreads training across many GPUs: first by giving
+each GPU different data, then by sharding the sixteen bytes per parameter,
+and finally by cutting the model itself into pieces, matrix by matrix and
+layer by layer. The new ingredient is communication, and we'll learn to
+price it as carefully as we priced arithmetic and memory.
+\end{bridge}
+
+When OpenAI described GPT-3 in 2020, the paper reported a model of
+175~billion parameters trained on about 300~billion tokens. With the
+$6ND$ rule from \seevol{8}{Chapter 3}, that is
+\[
+  6 \times (175\times10^{9}) \times (300\times10^{9})
+  \approx 3.15\times10^{23}\ \text{FLOPs}.
+\]
+An NVIDIA A100 peaks at $312$~TFLOP/s in bf16, and a well-tuned training
+job reaches perhaps $40\%$ of that (the model FLOPs utilisation of
+Chapter~\ref{ch:02}). Divide, and a single A100 would need about
+$2.5\times10^{9}$ seconds. That is eighty years. You would finish training
+your language model at roughly the same time as your retirement.
+
+And that's the optimistic version, because the job doesn't fit on one GPU
+in the first place. By the sixteen-bytes rule of Chapter~\ref{ch:04}, the
+model states alone come to $16\times175\times10^9 = 2.8$~TB, the memory of
+at least thirty-five 80~GB GPUs. Figure~\ref{fig:ch05-walls} puts the two
+walls on one picture. Below thirty-five GPUs the job can't even start;
+above it, every doubling of the number of GPUs halves the time, if we can
+keep them all busy. With about a thousand GPUs, eighty years becomes a
+month.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_walls.pdf}
+\caption{The two walls of large-scale training, for a GPT-3-sized run
+($3.15\times10^{23}$ FLOPs, 2.8~TB of model states). Days of training
+against the number of A100 GPUs, assuming 40\% of peak throughput and
+perfect scaling (both axes logarithmic). Notice the shaded region: with
+fewer than 35 GPUs of 80~GB, the model states don't fit at all. Everything
+to the right of it is a promise that this chapter has to keep.}
+\label{fig:ch05-walls}
+\end{figure}
+
+That ``if'' is the whole chapter. A thousand GPUs are not one big GPU. Each
+has its own memory, and they can talk to each other only through wires that
+are far slower than the HBM inside each chip. Every way of splitting the
+work forces the GPUs to exchange something: gradients, weights, or
+activations. The art of parallel training is choosing a split whose
+conversation is small enough, or cleverly enough timed, that the GPUs spend
+their lives computing rather than waiting for the network.
+
+We'll meet four splits, each answering a weakness of the one before.
+\emph{Data parallelism} copies the model and splits the batch. \emph{ZeRO}
+stops each copy from storing everything. \emph{Tensor parallelism} splits
+each matrix multiplication. \emph{Pipeline parallelism} splits the stack of
+layers. Real systems combine all of them, and by the end you'll be able to
+lay out a 175-billion-parameter training run on a thousand GPUs and check,
+with arithmetic, that it works.
+
+% ------------------------------------------------------------
+\section{The machine and its wires}\label{sec:ch05-machine}
+
+Before splitting anything, let's look at what we're splitting it across.
+Figure~\ref{fig:ch05-cluster} shows the building block of nearly every
+large training cluster of the 2020s: a \emph{server} (also called a
+\emph{node}) holding eight GPUs. Inside the server, the GPUs are wired
+together by NVIDIA's NVLink through a switch chip called NVSwitch, so that
+any GPU can talk to any other at full speed. Between servers, each GPU has
+its own network card (a NIC) connected to a separate network, usually
+InfiniBand, through layers of switches.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily,
+  gpu/.style={draw=accent, fill=accent!14, minimum size=0.6cm, inner sep=0pt,
+              font=\scriptsize\sffamily, rounded corners=1.5pt},
+  nic/.style={draw=lmcoral!80!black, fill=lmcoral!25, minimum width=0.36cm,
+              minimum height=0.2cm, inner sep=0pt}]
+  \foreach \s/\x in {A/0, B/6.9} {
+    \node[draw=black!30, fill=black!2, rounded corners=4pt, minimum width=6.35cm,
+          minimum height=3.05cm] at (\x+2.8, -0.12) {};
+    \foreach \i in {0,...,7} {
+      \pgfmathsetmacro{\gx}{\x+\i*0.8}
+      \node[gpu] (g\s\i) at (\gx, 0) {G\i};
+      \node[nic] (n\s\i) at (\gx, 0.8) {};
+      \draw[lmcoral!80!black, thick] (g\s\i.north) -- (n\s\i.south);
+      \draw[accent!80!black, very thick] (g\s\i.south) -- (\gx, -0.82);
+      \draw[lmcoral!70!black] (n\s\i.north) -- (\gx, 2.0);
+    }
+    \fill[accent!75] (\x-0.3, -0.82) rectangle (\x+5.9, -1.12);
+    \node[font=\scriptsize\sffamily, text=white] at (\x+2.8, -0.97) {NVSwitch};
+    \node[font=\footnotesize\bfseries\sffamily, text=black!60] at (\x+2.8, -1.42) {one server, 8 GPUs};
+  }
+  \fill[lmcoral!90!black] (-0.3, 2.0) rectangle (12.8, 2.3);
+  \node[font=\scriptsize\sffamily, text=white] at (6.25, 2.15) {InfiniBand switches (to many more servers)};
+  \node[anchor=north west, text width=3.2cm, font=\footnotesize\sffamily, text=lmcoral!80!black]
+     at (13.05, 2.4) {\textbf{InfiniBand:} 25~GB/s per GPU each way (A100), 50~GB/s (H100)};
+  \node[anchor=south west, text width=3.2cm, font=\footnotesize\sffamily, text=accent!90!black]
+     at (13.05, -1.6) {\textbf{NVLink:} 300~GB/s per GPU each way (A100), 450~GB/s (H100)};
+\end{tikzpicture}
+\caption{A slice of a GPU training cluster. Eight GPUs share a server and talk
+through NVLink; every GPU also has its own network card into the
+InfiniBand fabric that joins thousands of servers. Bandwidths are published
+per-GPU, per-direction peaks for NVIDIA's DGX A100 and DGX H100 designs.
+Notice the cliff: leaving the server costs roughly a factor of ten in
+bandwidth.}
+\label{fig:ch05-cluster}
+\end{widefigure}
+
+The numbers on the figure are the ones to remember. On an A100 server, each
+GPU can push $300$~GB/s into NVLink while receiving $300$~GB/s at the same
+time.\sidenote{Spec sheets often quote the sum of both directions:
+``600~GB/s'' for A100 NVLink, ``900~GB/s'' for H100. We always use one
+direction, because that's what limits how fast one GPU's data can leave
+it.} Its network card manages $200$~gigabits per second, which is $25$
+gigabytes per second, in each direction. So the bandwidth between GPUs
+falls by a factor of twelve the moment data leaves the server. Compare both
+with the $1.5$--$2$~TB/s of HBM inside each GPU (Chapter~\ref{ch:01}), and
+you can see why communication is the thing to economise on.
+
+\subsection{Pricing a message}
+
+How long does it take to send $n$ bytes from one GPU to another? The
+standard model has two parts. There is a fixed start-up cost $\alpha$, the
+\emph{latency}, paid by every message however small: software has to set
+up the transfer, and the first bit has to cross the wires and switches.
+Then the bytes stream at the link's \emph{bandwidth} $B$.
+
+\begin{definition}{The latency--bandwidth model}{ch05-alphabeta}
+Sending a message of $n$ bytes over a link with latency $\alpha$ (seconds)
+and bandwidth $B$ (bytes per second) takes
+\begin{equation}\label{eq:ch05-alphabeta}
+  t(n) = \alpha + \frac{n}{B}.
+\end{equation}
+\end{definition}
+
+This should look familiar.\sidenote{Papers on collective communication usually write this as
+$\alpha + n\beta$, with $\beta$ the time per byte. We've reserved $\beta$
+for HBM bandwidth since Chapter~\ref{ch:02}, so here bandwidth is $B$ and
+time per byte is $1/B$.} It is the same shape as the fixed kernel-launch
+overhead plus streaming time that we met at the end of Chapter~\ref{ch:02},
+and it has the same consequence, which Figure~\ref{fig:ch05-alphabeta}
+shows. Small messages are all latency: sending 1~KB takes about as long as
+sending nothing. Large messages are all bandwidth. The crossover is at
+$n = \alpha B$, where the two terms in~\eqref{eq:ch05-alphabeta} are equal
+and the link achieves exactly half its peak bandwidth.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_alphabeta.pdf}
+\caption{The latency--bandwidth model for a GPU's two kinds of link
+(peak bandwidths from Figure~\ref{fig:ch05-cluster}; the latencies of
+5 and 10~$\mu$s are illustrative round numbers, since real values depend on
+the software and the cluster). (a) Below about a hundred kilobytes, the time to send
+a message barely depends on its size. (b) The achieved bandwidth $n/t$
+reaches half of peak at $n = \alpha B$ and only approaches the peak for
+messages of many megabytes. Notice that the faster link needs
+\emph{bigger} messages to be used well.}
+\label{fig:ch05-alphabeta}
+\end{widefigure}
+
+\begin{example}{Shipping a model's gradients}{ch05-ship}
+A 7-billion-parameter model has $7\times10^9$ gradients, $14$~GB in bf16.
+Sending them from one GPU to another takes, with $\alpha = 10~\mu$s,
+\begin{align*}
+  \text{over NVLink:}\quad & 10^{-5} + \frac{14\times10^{9}}{300\times10^{9}}
+  \approx 0.047~\text{s},\\
+  \text{over InfiniBand:}\quad & 10^{-5} + \frac{14\times10^{9}}{25\times10^{9}}
+  \approx 0.56~\text{s}.
+\end{align*}
+The latency is invisible; the bandwidth is everything. Now compare with
+the arithmetic. One training step on a micro-batch of 8{,}192 tokens costs
+$6NT = 6\times7\times10^9\times8192 \approx 3.4\times10^{14}$ FLOPs, about
+$1.1$~s at the A100's peak. Shipping the gradients across servers once
+takes half as long as computing them. That ratio will haunt the next
+section.
+\end{example}
+
+So the picture to carry forward is a machine with two very different kinds
+of wire, and a price list that rewards big messages sent over short
+distances.
+
+\begin{keyidea}
+A training cluster is a two-level machine: a fast island of eight GPUs per
+server, and a network between servers roughly ten times slower. Every
+message costs $\alpha + n/B$, so we want few messages, each large, and the
+heavy traffic kept inside the server.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Data parallelism: same model, different data}\label{sec:ch05-dp}
+
+The simplest way to use $p$ GPUs is to give each one a complete copy of the
+model and a different slice of the batch. Each GPU runs the forward and
+backward pass on its own examples, exactly as if it were training alone,
+and produces gradients. Then the GPUs average their gradients, and every
+GPU applies the same averaged update to its own copy. This is \emph{data
+parallelism}, and it is how the great majority of multi-GPU training jobs
+run.
+
+\begin{whybox}{If every GPU sees different data, how do the copies stay identical? And is this really the same as training on one big batch?}
+Both answers come from one fact: the gradient of an average is the average
+of the gradients.
+
+Say GPU $g$ processes $b$ examples and computes the mean loss over them,
+$\mathcal{L}_g = \frac{1}{b}\sum_{n\in\text{batch } g}\ell_n$. The loss over
+the whole batch of $pb$ examples is
+\[
+  \mathcal{L}
+  = \frac{1}{pb}\sum_{g=1}^{p}\ \sum_{n\in\text{batch } g}\ell_n
+  = \frac{1}{p}\sum_{g=1}^{p}\mathcal{L}_g .
+\]
+Differentiation is linear, so
+$\nabla_{\bm\theta}\mathcal{L} = \frac{1}{p}\sum_g \nabla_{\bm\theta}\mathcal{L}_g$.
+The average of the $p$ per-GPU gradients \emph{is} the gradient of the big
+batch, exactly, not approximately. (This is the same argument as gradient
+accumulation in Chapter~\ref{ch:04}; data parallelism does the accumulation
+across GPUs instead of across time.)
+
+As for staying identical: all copies start from the same weights (one GPU
+broadcasts its initial weights to the rest). Each step, every copy receives
+the same averaged gradient and runs the same deterministic optimizer
+update, so if the copies are identical before the step, they are identical
+after it. By induction, they never drift apart.\sidenote{The collective
+algorithms below deliver bit-for-bit the same result to every GPU, which is
+what makes the induction hold even in floating point.}
+\end{whybox}
+
+All the work is now perfectly parallel except one operation: summing
+$p$ vectors of gradients that live on $p$ different GPUs, and giving the
+sum back to all of them. This operation is called an \emph{all-reduce}, and
+it belongs to a small family of \emph{collective operations} that do all
+the talking in parallel training. Figure~\ref{fig:ch05-collectives} shows
+the whole family; we'll need every member before the chapter is out.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_collectives.pdf}
+\caption{The collective operations on four GPUs. Each GPU holds a vector
+cut into four chunks; colour shows which GPU the data came from, and a
+striped chunk holds the \emph{sum} of the four GPUs' chunks. A
+\emph{broadcast} copies one GPU's data to all the others; a
+\emph{reduce} sums onto one GPU; an \emph{all-reduce} gives the sum to
+everyone; a \emph{reduce-scatter} gives each GPU the sum of just one chunk;
+an \emph{all-gather} collects every GPU's piece onto every GPU; an
+\emph{all-to-all} sends chunk $j$ of every GPU to GPU $j$, transposing the
+grid. Notice that (d) followed by (e) turns ``before (c)'' into
+``after (c)''.}
+\label{fig:ch05-collectives}
+\end{widefigure}
+
+\subsection{All-reduce, the naive way}
+
+Each GPU holds a gradient vector of $n$ bytes. The naive all-reduce sends
+everything to one GPU, which adds the vectors up and sends the sum back to
+everyone. It works, but look at that one GPU. It must receive $(p-1)n$
+bytes and then send $(p-1)n$ bytes, all through its single link, while the
+other GPUs' links sit idle most of the time. Its time is about
+$2(p-1)n/B$, which grows in proportion to the number of GPUs. With
+$p = 64$ and the 14~GB of gradients from Example~\ref{ex:ch05-ship}, that's
+$2\times63\times0.56 \approx 71$ seconds per step. Adding GPUs would make
+training \emph{slower}.
+
+The flaw is that one link carries everything while the others idle. A good
+algorithm should keep every link busy all the time, sending and receiving
+at once.
+
+\subsection{The ring}
+
+Arrange the $p$ GPUs in a ring, so that GPU $i$ sends only to GPU $i+1$
+(and GPU $p-1$ sends to GPU $0$). Cut each GPU's gradient vector into $p$
+equal chunks of $n/p$ bytes. The \emph{ring all-reduce} runs in two
+phases, shown step by step in Figure~\ref{fig:ch05-ring}.
+
+\begin{intuition}
+Think of a bucket brigade where every person is passing a bucket to the
+left at the same moment. Each bucket is one chunk of the gradient. As a
+bucket travels round the ring, every person it passes pours in their own
+contribution; after $p-1$ hops it has visited everyone and holds the full
+sum. Since all $p$ buckets travel at once, each starting at a different
+person, every pair of hands is busy at every step. Then a second lap
+carries the full buckets round so that everyone gets a copy of each.
+\end{intuition}
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_ring.pdf}
+\caption{Ring all-reduce on four GPUs, simulated step by step. In the
+reduce-scatter phase, each GPU sends one chunk to its neighbour, which adds
+it to its own copy; after three steps, each GPU holds one chunk that
+contains all four contributions (four stripes). In the all-gather phase,
+those finished chunks travel round the ring, overwriting the partial ones.
+Notice that at every step all four links are busy, each carrying just a
+quarter of the vector.}
+\label{fig:ch05-ring}
+\end{widefigure}
+
+\textbf{Phase 1: reduce-scatter.} In step $s$ (for $s = 0, 1, \dots, p-2$),
+GPU $i$ sends chunk number $(i-s) \bmod p$ to GPU $i+1$, which adds it into
+its own copy of that chunk. Let's follow one chunk, say chunk~$c$, to see
+why this works. At step $0$ GPU $c$ sends its chunk~$c$ to GPU $c+1$, which
+now holds the sum of two contributions. At step $1$ it is GPU $c+1$'s turn
+to send chunk $c$, so the two-contribution sum moves to GPU $c+2$ and picks
+up a third. After $p-1$ steps, chunk $c$ has passed through all $p$ GPUs,
+collecting one contribution from each, and the full sum sits on GPU
+$c-1$. Every chunk does this simultaneously, each starting from a different
+GPU, so at the end each GPU holds exactly one fully summed chunk. That's a
+reduce-scatter (Figure~\ref{fig:ch05-collectives}d).
+
+\textbf{Phase 2: all-gather.} Now each finished chunk takes another lap,
+this time replacing instead of adding: in $p-1$ more steps every GPU
+receives a copy of every finished chunk.
+
+Now count. In each of the $2(p-1)$ steps, every GPU sends one chunk of
+$n/p$ bytes and receives one at the same time. So each GPU sends $2(p-1)\cdot n/p$ bytes in total, and by the latency--bandwidth
+model each step costs $\alpha + (n/p)/B$, so
+\begin{equation}\label{eq:ch05-ring}
+  t_{\text{ring}} = 2(p-1)\,\alpha + \frac{2(p-1)}{p}\cdot\frac{n}{B}.
+\end{equation}
+
+\begin{whybox}{Why doesn't the ring get slower as we add GPUs?}
+Look at the bandwidth term of~\eqref{eq:ch05-ring}. The factor
+$2(p-1)/p$ equals $1$ for $p=2$, $1.75$ for $p=8$, and creeps towards $2$
+as $p$ grows, but never reaches it. Each GPU sends a little less than
+twice its own gradient no matter how many GPUs there are.
+
+The reason is that every new GPU brings its own link. With $p$ GPUs the
+work of moving data is shared by $p$ links running in parallel; chunks get
+smaller ($n/p$) as the number of steps grows ($2(p-1)$), and the two
+effects cancel. Compare the naive algorithm, where all the traffic
+squeezes through one GPU's link.
+
+Two honest caveats. The latency term $2(p-1)\alpha$ \emph{does} grow with
+$p$; for a 14~GB gradient on 1{,}024 GPUs it is about $20$~ms against a
+second of bandwidth time, but for small messages on huge clusters it
+dominates, and libraries switch to tree-shaped algorithms with
+$\log p$ steps. And a ring is only as fast as its slowest link: a ring
+that spans several servers runs at InfiniBand speed, not NVLink speed.
+\end{whybox}
+
+You can check every claim above in a couple of dozen lines of NumPy. The
+function below simulates $p$ GPUs as a list of arrays, runs both phases,
+and counts the elements each GPU sends.
+
+\begin{lstlisting}
+import numpy as np
+def ring_allreduce(grads):           # one array per "GPU"
+    p = len(grads)
+    ch = [np.array_split(1.0 * g, p) for g in grads]
+    sent = 0
+    for step in range(2 * (p - 1)):
+        rs = step < p - 1            # reduce-scatter phase?
+        s = step if rs else step - (p - 1)
+        cs = [(i - s) % p if rs else (i + 1 - s) % p
+              for i in range(p)]     # chunk GPU i sends
+        msgs = [ch[i][cs[i]].copy() for i in range(p)]
+        for i in range(p):           # deliver all at once
+            j = (i + 1) % p
+            if rs:
+                ch[j][cs[i]] += msgs[i]
+            else:
+                ch[j][cs[i]] = msgs[i]
+            sent += msgs[i].size
+    return [np.concatenate(c) for c in ch], sent / p
+
+rng = np.random.default_rng(0)
+grads = [rng.standard_normal(1000) for _ in range(4)]
+out, per_gpu = ring_allreduce(grads)
+print(all(np.allclose(o, sum(grads)) for o in out))  # True
+print(per_gpu)  # 1500.0 = 2(p-1)n/p
+\end{lstlisting}
+
+\noindent The list \texttt{cs} holds the chunk number each GPU sends,
+$(i-s) \bmod p$ in the first phase and $(i+1-s)\bmod p$ in the second. The
+messages are all copied before any is delivered, which mimics every GPU
+sending at the same instant; delivering them one by one would let a chunk
+race round the ring in a single step and give the wrong sum.
+
+\begin{example}{All-reducing a 7B model's gradients}{ch05-ar7b}
+Take the 14~GB of bf16 gradients again. On the eight GPUs of one server,
+over NVLink:
+\[
+  \frac{2\times7}{8}\cdot\frac{14\times10^{9}}{300\times10^{9}}
+  = 1.75 \times 0.047 \approx 0.082~\text{s}.
+\]
+On 64 GPUs across eight servers, the ring crosses InfiniBand, so
+$B = 25$~GB/s:
+\[
+  \frac{2\times63}{64}\cdot\frac{14\times10^{9}}{25\times10^{9}}
+  = 1.97 \times 0.56 \approx 1.10~\text{s}.
+\]
+And on 1{,}024 GPUs? The factor becomes $2\times1023/1024 = 1.998$, so
+still about $1.1$~s (plus $20$~ms of latency). Sixteen times more GPUs, the
+same communication time.
+\end{example}
+
+Constant communication time, however many GPUs: that is the property that
+made data parallelism scale, and it took a while for deep learning to
+discover it.
+
+\begin{history}{From supercomputers to ImageNet in an hour (2009--2018)}
+The ring all-reduce wasn't invented for deep learning. High-performance
+computing had used it for years, and in 2009 Pitch Patarasuk and Xin Yuan
+showed that it is \emph{bandwidth-optimal}: in their model of a cluster, no
+all-reduce algorithm can do with less than the $2(p-1)n/p$ bytes per node
+that the ring sends. Early deep-learning
+systems mostly used a \emph{parameter server} instead, a set of machines
+that collected gradients and sent back weights, which suffers from exactly
+the bottleneck we saw in the naive algorithm.
+
+In 2017 Andrew Gibiansky and colleagues at Baidu's Silicon Valley AI Lab
+wrote up the ring all-reduce for a deep-learning audience and released code
+for it. Uber's Alex Sergeev and Mike Del Balso built it into
+\emph{Horovod}, described in a 2018 paper, which made data-parallel training a few-line change
+for TensorFlow users, and NVIDIA's NCCL library now provides tuned rings and
+trees on every GPU cluster. The same year as Baidu's write-up, Priya Goyal
+and colleagues at Facebook trained a ResNet-50 on ImageNet in one hour on
+256 GPUs, with a batch of 8{,}192 images, by scaling the learning rate in
+proportion to the batch and warming it up gradually
+(\seevol{5}{Chapter 6}). Data parallelism had come of age.
+\end{history}
+
+\subsection{Hiding the conversation}
+
+Example~\ref{ex:ch05-ar7b} looks grim. A step on 8{,}192 tokens per GPU
+needs about $1.1$~s of arithmetic at peak, and on 64 GPUs another $1.1$~s
+of all-reduce. If the GPUs computed, then talked, then computed again, half
+of every step would be spent waiting.
+
+But they don't have to wait for the whole backward pass. Backpropagation
+produces gradients layer by layer, from the last layer to the first, and
+the gradient of the last layer is finished long before the backward pass
+reaches the first. So the gradients are grouped into \emph{buckets} of a
+few layers each, and as soon as a bucket is complete its all-reduce starts
+on the network, while the GPU carries on computing the gradients of earlier
+layers. Figure~\ref{fig:ch05-overlap} shows the effect on our 7B model.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_overlap.pdf}
+\caption{One data-parallel training step of a 7B model on 64 A100s
+(compute at peak; gradients all-reduced in 8 buckets over 25~GB/s links).
+(a) Computing first and talking afterwards leaves the GPUs idle for half
+the step. (b) Starting each bucket's all-reduce as soon as its gradients
+are ready hides most of the communication behind the backward pass, but
+with 8{,}192 tokens per GPU the network is still the bottleneck: the last
+buckets stick out. (c) With four times as many tokens per GPU, the backward
+pass is long enough to hide almost all of the network time: only the
+last bucket, which can't start until the backward pass ends, sticks out.}
+\label{fig:ch05-overlap}
+\end{widefigure}
+
+When is the communication hidden completely? Only the backward pass is
+available to overlap with, since the next forward pass needs the updated
+weights. Recall from \seevol{8}{Chapter 3} that a Transformer's forward pass
+costs about $2N$ FLOPs per token and the backward pass $4N$. So with $T$
+tokens per GPU per step, at peak rate $P$:
+\[
+  \text{backward time} = \frac{4NT}{P},
+  \qquad
+  \text{all-reduce time} \approx \frac{2\times 2N}{B} = \frac{4N}{B},
+\]
+where the all-reduce sends about twice the $2N$ bytes of bf16 gradients,
+by~\eqref{eq:ch05-ring}. The communication hides if
+\begin{equation}\label{eq:ch05-dp-ridge}
+  \frac{4NT}{P} \ \ge\ \frac{4N}{B}
+  \quad\Longleftrightarrow\quad
+  T \ \ge\ T^\star = \frac{P}{B}.
+\end{equation}
+
+Look at what has happened. The model size $N$ has cancelled, and the
+condition has the shape of Chapter~\ref{ch:02}'s roofline. In a step, data
+parallelism does $4NT$ backward FLOPs while sending $4N$ bytes, an
+arithmetic intensity of $T$~FLOP per byte. That is, \emph{the intensity of
+data parallelism is the number of tokens per GPU}, just as the intensity of
+a linear layer was its number of tokens. The machine's ``ridge point'' is
+$P/B$: for an A100 talking over InfiniBand,
+$312\times10^{12}/25\times10^{9} = 12{,}480$ tokens per GPU per
+step.\sidenote{If gradients are all-reduced in fp32, which some recipes do
+for accuracy, the bytes double and so does $T^\star$. And a GPU that
+computes at a fraction $u$ of peak has more time to hide behind:
+$T^\star = uP/B$.}
+
+Figure~\ref{fig:ch05-dproof} draws this communication roofline for three
+machines. Below the ridge point, the network sets the pace and the GPUs
+idle; above it, communication is (almost) free. Notice that the H100, with three
+times the compute but only twice the network bandwidth of the A100, needs
+\emph{more} tokens per GPU to stay busy. Faster chips make communication
+relatively more expensive, a theme that will return.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_dproof.pdf}
+\caption{The data-parallel roofline: fraction of a step spent computing
+against tokens per GPU per step, with the gradient all-reduce overlapped
+with the backward pass (model of the text, compute at peak, model-size
+independent, ignoring the short tail of the last bucket). Each curve reaches 100\% at its ridge point $T^\star = P/B$.
+The dashed curve shows the same A100 cluster without overlap. Notice that
+inside one server (NVLink) about a thousand tokens per GPU suffice, while
+across servers it takes over ten thousand.}
+\label{fig:ch05-dproof}
+\end{figure}
+
+\begin{inpractice}
+PyTorch's \texttt{DistributedDataParallel} (DDP) does exactly this. It
+registers hooks that fire as each parameter's gradient is produced, packs
+gradients into buckets (25~MB by default, big enough to escape the latency
+regime of Figure~\ref{fig:ch05-alphabeta}), and launches an NCCL all-reduce
+on a separate CUDA stream as each bucket fills. Two consequences worth
+knowing: with gradient accumulation you should skip the all-reduce on all
+but the last micro-batch (DDP's \texttt{no\_sync} context does this), and
+because each GPU averages over its own micro-batch, the \emph{global} batch
+is $p$ times the per-GPU batch, which is the batch your learning rate must
+be tuned for.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{ZeRO: stop storing everything everywhere}\label{sec:ch05-zero}
+
+Data parallelism solves the time wall but ignores the memory wall: every
+GPU holds a complete copy of the model states. With $p = 64$ GPUs training
+a 7.5B model, the cluster stores sixty-four identical copies of $16N = 120$~GB,
+nearly 8~TB, to do work that needs one copy. And a model whose states
+don't fit on one GPU can't be trained this way at all.
+
+The fix, published by Samyam Rajbhandari and colleagues at Microsoft under
+the name \emph{ZeRO} (the Zero Redundancy Optimizer), is to keep data
+parallelism's computation exactly as it is, but \emph{shard} the model
+states: cut each of the piles from Chapter~\ref{ch:04} into $p$ pieces and
+let each GPU own one piece. It comes in three stages, each sharding one
+more pile, and Figure~\ref{fig:ch05-zero} shows who holds what.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_zero.pdf}
+\caption{ZeRO's three stages. (a) Each row is one GPU's share of the model
+states for mixed-precision Adam (2 + 2 + 12 bytes per parameter), each pile
+cut into four shards; filled blocks are held. Plain data parallelism stores
+everything on every GPU; each ZeRO stage shards one more pile. (b) Model
+states per GPU for a 70B-parameter model. Notice that ZeRO-1 and ZeRO-2
+flatten out at the unsharded piles ($4N$ and $2N$), while ZeRO-3 keeps
+falling as $16N/p$ and fits on 80~GB GPUs from $p=14$.}
+\label{fig:ch05-zero}
+\end{widefigure}
+
+\textbf{ZeRO-1: shard the optimizer states.} The $12$ bytes per parameter
+of fp32 master weights and Adam moments are used only in the optimizer
+step, and the optimizer step is element-wise: updating parameter $i$ needs
+only $\theta_i$, its gradient, $m_i$ and $v_i$.\sidenote{Global
+gradient-norm clipping (\seevol{5}{Chapter 8}) is the one exception: it
+needs the norm of the whole gradient. Each GPU sums the squares over its
+slice, and an all-reduce of that single number completes the norm.} So GPU $g$ can own the
+optimizer states for one $1/p$ slice of the parameters and update only that
+slice. Per GPU, the model states fall from $16N$ to $4N + 12N/p$.
+
+But now each GPU needs only the summed gradient \emph{of its own slice},
+not the whole summed gradient. That's precisely a reduce-scatter
+(Figure~\ref{fig:ch05-collectives}d). After updating its slice, the GPU
+must share the new bf16 weights so that everyone has the full model for the
+next forward pass: an all-gather. A reduce-scatter followed by an
+all-gather is exactly the two phases of the ring all-reduce. So ZeRO-1
+moves \emph{the same number of bytes} as plain data parallelism. The memory
+saving is free.
+
+\textbf{ZeRO-2: shard the gradients too.} Since each GPU only ever uses the
+summed gradient of its own slice, it needn't keep the rest. As the backward
+pass produces each bucket of gradients, a reduce-scatter delivers each
+slice to its owner and the other GPUs drop their copies. Per GPU:
+$2N + 14N/p$. Still the same communication.
+
+\textbf{ZeRO-3: shard the weights too.} Now each GPU stores only its $1/p$
+slice of everything: $16N/p$. Just before a layer's forward pass, the GPUs
+all-gather that layer's weights, compute, and throw the gathered copy away;
+the same happens again in the backward pass; then the layer's gradients are
+reduce-scattered. That's three collectives of $2N$ bytes per step instead
+of two, $1.5$ times the communication of plain data parallelism, in
+exchange for memory that falls without limit as $p$ grows.
+
+\begin{example}{The ZeRO paper's own example}{ch05-zero}
+The ZeRO paper illustrates the stages with a 7.5-billion-parameter model on
+$p = 64$ GPUs. Per GPU:
+\begin{align*}
+  \text{data parallel:}\quad & 16N = 16\times7.5\times10^9 = 120~\text{GB},\\
+  \text{ZeRO-1:}\quad & 4N + 12N/64 = 30 + 1.41 = 31.4~\text{GB},\\
+  \text{ZeRO-2:}\quad & 2N + 14N/64 = 15 + 1.64 = 16.6~\text{GB},\\
+  \text{ZeRO-3:}\quad & 16N/64 = 1.9~\text{GB}.
+\end{align*}
+For a 70B model, Figure~\ref{fig:ch05-zero}(b) shows that ZeRO-1 and ZeRO-2
+never fit on an 80~GB GPU, however many GPUs you add: their unsharded piles
+alone come to $4N = 280$~GB and $2N = 140$~GB. ZeRO-3 fits once $16N/p \le 80$~GB, that is
+$p \ge 14$; with $p = 64$ it needs $17.5$~GB per GPU, leaving most of the
+memory for activations.
+\end{example}
+
+ZeRO-3's claim can sound like a magic trick, so let's make sure it isn't
+one.
+
+\begin{whybox}{Every GPU still has to multiply by every weight. How can it save memory by not storing them?}
+Because it never needs all of them \emph{at the same time}. The forward
+pass uses one layer's weights, then the next, then the next. ZeRO-3
+materialises the full weights of only the layer currently being computed
+(in practice the next one too, so that its all-gather can run while the
+current layer computes) and frees them straight after.
+
+So the memory per GPU is the $16N/p$ of sharded states plus a temporary
+buffer the size of one or two layers. For a 70B model with 80 layers, one
+layer's bf16 weights are about $2\times70\times10^9/80 = 1.75$~GB: a
+small price next to the $140$~GB of weights that never need to sit on one
+GPU at once.
+\end{whybox}
+
+How bad is the extra communication? Less than the $1.5\times$ suggests,
+because the forward all-gathers can hide behind forward computation just
+as the gradient traffic hides behind backward computation. Exercise~\ref{ex:ch05-zero3}
+shows that with perfect overlap, ZeRO-3's ridge point is the same
+$T^\star = P/B$ as plain data parallelism. PyTorch's \emph{Fully Sharded
+Data Parallel} (FSDP), which grew out of Meta's FairScale library, is the
+same idea as ZeRO-3, and it and DeepSpeed's ZeRO are how most large models
+that are not trained by a handful of frontier labs get trained.
+
+\begin{history}{ZeRO and the trillion-parameter ambition (2019--2020)}
+In October 2019, Samyam Rajbhandari, Jeff Rasley, Olatunji Ruwase and
+Yuxiong He of Microsoft posted ``ZeRO: Memory Optimizations Toward Training
+Trillion Parameter Models''. Its starting observation is the one this
+section began with: data parallelism wastes memory on redundant copies,
+while the model-parallel methods of the time (which we meet next) waste
+efficiency once they leave a single server. ZeRO kept data parallelism's
+simplicity and removed its redundancy. The team released it in their
+DeepSpeed library and used it to train Microsoft's 17-billion-parameter
+Turing-NLG, announced in early 2020, among the largest language models of
+the moment. Its descendants ZeRO-Offload and ZeRO-Infinity, which we met in
+Chapter~\ref{ch:04}, push the same states out to CPU memory and disk.
+\end{history}
+
+\subsection{Where sharding runs out}
+
+ZeRO-3 seems to solve everything: memory falls as $1/p$ and communication
+stays hidden. Why would anyone do anything else? Two reasons, both visible
+in what ZeRO does \emph{not} split.
+
+First, activations. Every GPU still runs whole examples through the whole
+model, so its activation memory is unchanged. Chapter~\ref{ch:04}'s
+checkpointing helps, but one layer's working memory for one long sequence
+still has to fit.
+
+Second, and more fundamental, ZeRO is still data parallelism, so every GPU
+needs its own $T \ge T^\star$ tokens per step to hide the network. The
+global batch is then at least $p\,T^\star$ tokens. With 4{,}096 A100s that
+is $4096\times12{,}480 \approx 51$~million tokens per step. But batches
+can't grow without limit: past a model's \emph{critical batch size}
+(McCandlish and colleagues, 2018), doubling the batch no longer halves the
+number of steps needed, so the extra tokens are wasted
+(\seevol{5}{Chapter 6}). GPT-3 was trained with batches of about 3.2~million
+tokens. To use thousands of GPUs without inflating the batch, several GPUs
+must share the work of a \emph{single} example. That means splitting the
+model itself.
+
+% ------------------------------------------------------------
+\section{Tensor parallelism: splitting the matrices}\label{sec:ch05-tp}
+
+Most of a Transformer's work is matrix multiplication, and a matrix
+multiplication can be split across GPUs in more than one way. The trick is
+to split so that the GPUs can work as long as possible without talking.
+
+Take the feed-forward block of a Transformer layer (\seevol{7}{Chapter 7}).
+Write the $T = bs$ tokens of a micro-batch as the rows of
+$\mat{X}\in\R^{T\times d}$. The block computes\sidenote{Bold
+$\mat{B}$ is a weight matrix, following the Megatron-LM paper's names;
+italic $B$ is still the link bandwidth.}
+\begin{equation}\label{eq:ch05-mlp}
+  \mat{Y} = \mathrm{GELU}(\mat{X}\mat{A}),
+  \qquad
+  \mat{Z} = \mat{Y}\mat{B},
+  \qquad
+  \mat{A}\in\R^{d\times 4d},\ \mat{B}\in\R^{4d\times d}.
+\end{equation}
+Now split $\mat{A}$ by \emph{columns} into $t$ blocks and $\mat{B}$ by
+\emph{rows} into $t$ matching blocks:
+\[
+  \mat{A} = \begin{bmatrix}\mat{A}_1 & \mat{A}_2 & \cdots & \mat{A}_t\end{bmatrix},
+  \qquad
+  \mat{B} = \begin{bmatrix}\mat{B}_1\\ \mat{B}_2\\ \vdots\\ \mat{B}_t\end{bmatrix},
+\]
+with $\mat{A}_i\in\R^{d\times 4d/t}$ and $\mat{B}_i\in\R^{4d/t\times d}$
+(assume $t$ divides $4d$). GPU $i$ stores only $\mat{A}_i$ and $\mat{B}_i$. Let's see what each GPU
+can compute alone, one step at a time.
+
+\emph{First product.} Multiplying $\mat{X}$ by a matrix that has been cut
+into column blocks gives the column blocks of the product:
+$\mat{X}\mat{A} = [\mat{X}\mat{A}_1\ \cdots\ \mat{X}\mat{A}_t]$, because
+each column of the product depends only on the matching column of
+$\mat{A}$. So GPU $i$, given the full $\mat{X}$, computes
+$\mat{X}\mat{A}_i\in\R^{T\times 4d/t}$ with no communication.
+
+\emph{The nonlinearity.} GELU acts on each entry separately, so applying it
+to the whole matrix is the same as applying it to each column block:
+$\mat{Y}_i = \mathrm{GELU}(\mat{X}\mat{A}_i)$ is exactly the $i$-th column
+block of $\mat{Y}$. Still no communication.
+
+\emph{Second product.} A row vector times a column vector splits into a sum
+over its pieces. In block form, multiplying column blocks of $\mat{Y}$ by
+the matching row blocks of $\mat{B}$ gives
+\begin{equation}\label{eq:ch05-rowsplit}
+  \mat{Z} = \mat{Y}\mat{B} = \sum_{i=1}^{t}\mat{Y}_i\mat{B}_i .
+\end{equation}
+Each GPU computes its own term $\mat{Z}_i = \mat{Y}_i\mat{B}_i\in\R^{T\times d}$,
+a \emph{partial sum} of the output. Only now do the GPUs talk: one
+all-reduce adds the $t$ partial sums and gives every GPU the full
+$\mat{Z}$, ready for the next layer. Figure~\ref{fig:ch05-megatron} shows
+the whole flow.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily, >=Stealth,
+  op/.style={lmnode, minimum height=0.85cm, minimum width=1.15cm},
+  lane/.style={draw=black!18, fill=black!3, rounded corners=4pt}]
+  \foreach \y/\i in {1/1, -1/2} {
+    \draw[lane] (1.45, \y-0.98) rectangle (8.25, \y+0.72);
+    \node[font=\scriptsize\sffamily, text=black!50, anchor=south west] at (1.5, \y-0.97) {GPU \i};
+    \node[op] (a\i) at (2.6, \y) {$\times\mat{A}_\i$\\[-1pt]{\scriptsize $d\times\frac{4d}{t}$}};
+    \node[op, draw=lmgold!80!black, fill=lmgold!12] (g\i) at (4.55, \y) {GELU};
+    \node[op] (b\i) at (6.5, \y) {$\times\mat{B}_\i$\\[-1pt]{\scriptsize $\frac{4d}{t}\times d$}};
+    \draw[lmarrow] (a\i) -- node[above, font=\scriptsize] {} (g\i);
+    \draw[lmarrow] (g\i) -- node[above, font=\scriptsize] {$\mat{Y}_\i$} (b\i);
+    \draw[lmarrow] (b\i.east) -- node[above, font=\scriptsize, pos=0.45] {$\mat{Z}_\i$} (9.0, \y) -- (9.0, 0.42*\y);
+  }
+  \node[lmnode] (x) at (0, 0) {$\mat{X}$\\[-1pt]{\scriptsize $T\times d$}};
+  \draw[lmarrow] (x.east) -- (1.0, 0) |- (a1.west);
+  \draw[lmarrow] (1.0, 0) |- (a2.west);
+  \node[lmnode, draw=lmcoral!80!black, fill=lmcoral!12] (ar) at (9.0, 0) {all-reduce\\[-1pt]$\sum_i \mat{Z}_i$};
+  \node[lmnode] (z) at (10.75, 0) {$\mat{Z}$\\[-1pt]{\scriptsize $T\times d$}};
+  \draw[lmarrow] (ar) -- (z);
+  \node[font=\scriptsize\sffamily, text=black!55, align=center] at (0.15, -1.15) {same $\mat{X}$\\on both GPUs};
+\end{tikzpicture}
+\caption{Tensor parallelism for the feed-forward block, after Megatron-LM,
+with $t = 2$. The first weight matrix is split by columns and the second by
+rows, so each GPU runs its half of the block from start to finish without
+talking. Notice that the only communication is one all-reduce at the end,
+which adds the partial outputs $\mat{Z}_i$; each GPU stores half of both
+weight matrices and half of the wide hidden activation $\mat{Y}$.}
+\label{fig:ch05-megatron}
+\end{figure}
+
+\begin{whybox}{Why split the first matrix by columns and the second by rows? Wouldn't the other way round work just as well?}
+Try it. Splitting $\mat{A}$ by \emph{rows} means splitting the inner
+dimension of $\mat{X}\mat{A}$, so each GPU computes a partial sum:
+$\mat{X}\mat{A} = \sum_i \mat{X}_{:,i}\mat{A}_{i,:}$, where
+$\mat{A}_{i,:}$ is the $i$-th block of rows of $\mat{A}$ and
+$\mat{X}_{:,i}$ is the matching block of columns of $\mat{X}$. To apply
+GELU we need the \emph{complete} sum, because GELU is nonlinear:
+$\mathrm{GELU}(u + v) \ne \mathrm{GELU}(u) + \mathrm{GELU}(v)$. (Try $u = v = 1$:
+$\mathrm{GELU}(2)\approx1.95$ but $2\,\mathrm{GELU}(1)\approx1.68$.) So we would need an
+all-reduce \emph{before} the nonlinearity, and then another after the
+second matrix: twice the communication.
+
+Splitting by columns first makes each GPU's slice of the hidden layer
+\emph{complete} rather than partial, so the element-wise GELU can act on it
+locally. And a column-split output is exactly the input layout that a
+row-split second matrix wants. That is why the pairing ``column, then row'' gets
+away with a single all-reduce per block, and why every Megatron-style
+implementation uses it.
+\end{whybox}
+
+Attention splits the same way, and even more naturally, because its heads
+are already independent (\seevol{7}{Chapter 6}). The query, key and value
+projections are split by columns so that GPU $i$ gets $h/t$ complete heads;
+each GPU runs attention for its own heads with no communication; and the
+output projection is split by rows, producing partial sums that one
+all-reduce combines. So a Transformer layer needs two all-reduces in the
+forward pass, one after attention and one after the feed-forward block.
+
+The backward pass mirrors this. Where the forward pass handed the same
+$\mat{X}$ to every GPU, the backward pass must \emph{add} the GPUs'
+contributions to $\partial\mathcal{L}/\partial\mat{X}$: since $\mat{X}$ was
+used by all $t$ branches, its gradient is the sum of the gradients flowing
+back through each branch (\seevol{5}{Chapter 3}: gradients of a variable
+used in several places add up). That's one all-reduce per block in the
+backward pass, and none at the place where the forward pass had one, since
+copying a gradient to all GPUs needs no talk. Four all-reduces per layer
+per step, in total.
+
+\subsection{What tensor parallelism costs}
+
+Each of those all-reduces moves the activations of the micro-batch,
+$T\times d$ numbers, or $n = 2Td$ bytes in bf16. Let's compute the
+arithmetic intensity of tensor parallelism, as we did for data parallelism.
+
+In the forward pass, a layer's matrix multiplications involve $12d^2$
+weights (\seevol{7}{Chapter 7}), and each weight costs $2$ FLOPs per token,
+so the layer does $24Td^2$ FLOPs, split evenly over $t$ GPUs. Each GPU
+sends, by~\eqref{eq:ch05-ring}, $2(t-1)/t\times 2Td$ bytes per all-reduce,
+twice. The intensity is
+\begin{equation}\label{eq:ch05-tp-intensity}
+  I_{\text{TP}}
+  = \frac{24Td^2/t}{2\times\frac{2(t-1)}{t}\times2Td}
+  = \frac{24Td^2}{8Td\,(t-1)}
+  = \frac{3d}{t-1}\ \ \text{FLOP/byte}.
+\end{equation}
+Two things stand out. The number of tokens $T$ has cancelled: unlike data
+parallelism, tensor parallelism can't buy intensity with a bigger batch;
+it's set by the model's width $d$. And it \emph{falls} as $t$ grows: the
+more ways we split, the less work each GPU does per byte it sends.
+(We counted the forward pass. The backward pass does twice the arithmetic
+for the same two all-reduces, so its intensity is $6d/(t-1)$, as
+Exercise~\ref{ex:ch05-tpcareful} shows; the forward pass is the harder
+case, so it's the one we'll budget for.)
+
+There's a further catch. Data parallelism's all-reduce could hide behind
+the backward pass, but tensor parallelism's sits on the critical path: the
+next operation needs the summed $\mat{Z}$ before it can start. So the
+communication time adds to the compute time rather than overlapping it,
+and the useful number is their ratio. Writing $W$ for the FLOPs each GPU
+performs and $Q$ for the bytes it sends, as in Chapter~\ref{ch:02}'s
+roofline (with the network's $B$ now playing the part of the memory's
+$\beta$),
+\[
+  \frac{\text{communication time}}{\text{compute time}}
+  = \frac{Q/B}{W/P} = \frac{P/B}{I_{\text{TP}}}
+  = \frac{P}{B}\cdot\frac{t-1}{3d}.
+\]
+
+\begin{example}{Tensor parallelism inside and outside a server}{ch05-tp}
+Take a layer of width $d = 8192$ on A100s with $t = 8$. The intensity is
+$I_{\text{TP}} = 3\times8192/7 \approx 3{,}511$~FLOP/byte.
+
+\emph{Inside one server} ($B = 300$~GB/s), $P/B = 1{,}040$, so
+communication adds $1040/3511 \approx 30\%$ to the compute time. Real
+implementations claw some of this back by overlapping pieces of the
+communication with neighbouring computation, but it's a real cost.
+
+\emph{Across servers} ($B = 25$~GB/s), $P/B = 12{,}480$, and the ratio is
+$12480/3511 \approx 3.6$. The GPUs would spend more than three times as
+long talking as computing. Tensor parallelism across InfiniBand is a
+non-starter for this model.
+\end{example}
+
+Figure~\ref{fig:ch05-tp} maps the ratio for several widths. The rule it
+teaches has become one of the fixed points of large-scale training:
+\emph{tensor parallelism stays inside the server}, with $t$ at most $8$.
+
+\begin{widefigure}[!t]
+\centering
+\includegraphics[width=\linewidth]{ch05_tp.pdf}
+\caption{The cost of tensor parallelism on A100s: communication time
+divided by compute time per layer, $(P/B)(t-1)/(3d)$, for three model
+widths (forward pass, compute and links both at their peak rates). (a) Over NVLink, splitting eight ways adds
+15--60\%. (b) Over InfiniBand, the communication already takes longer than the
+computation at $t = 8$ for every width, and even at $t = 2$ for
+$d = 4{,}096$. Notice that wider
+models tolerate more splitting: intensity grows with $d$.}
+\label{fig:ch05-tp}
+\end{widefigure}
+
+In return, tensor parallelism splits almost everything by $t$: the weights,
+gradients and optimizer states of every layer, and the big activations
+inside each block (the $4d$-wide hidden layer and each head's attention
+scores). What it does \emph{not} split are the $T\times d$ activations
+between blocks, which every GPU holds in full; Chapter~\ref{ch:06} shows
+how \emph{sequence parallelism} shards those too.
+
+The scheme in Figure~\ref{fig:ch05-megatron} is due to Mohammad Shoeybi and
+colleagues at NVIDIA, whose 2019 paper \emph{Megatron-LM} used it to train
+an 8.3-billion-parameter GPT-2-style model on 512 GPUs, at the time the
+largest Transformer language model reported. (Splitting a network across GPUs is as old as
+AlexNet, which put half of each layer on each of two GPUs, as
+Chapter~\ref{ch:01} recounted; Megatron's contribution was a split of the
+Transformer so clean that it needs only a few lines of change to the model
+code.)
+
+% ------------------------------------------------------------
+\section{Pipeline parallelism: an assembly line of layers}\label{sec:ch05-pp}
+
+Tensor parallelism splits each layer across GPUs; it is too chatty to leave
+the server. The other way to cut the model is between layers: put layers
+$1$ to $L/K$ on GPU $1$, the next $L/K$ on GPU $2$, and so on, so the model
+becomes a chain of $K$ \emph{stages}. Each stage hands its output
+activations to the next. Now the only communication is a point-to-point
+message at each stage boundary: the $T\times d$ activations going forward,
+and their gradient coming back.
+
+The trouble shows up at once in Figure~\ref{fig:ch05-pipeline}(a). Stage 2
+can't start until stage 1 has finished, stage 3 waits for stage 2, and the
+backward pass must wait for the forward pass to reach the end. With $K$
+stages, each GPU works for only $1/K$ of the time. We have used $K$ GPUs'
+worth of memory but gained no speed at all.
+
+\begin{widefigure}[!t]
+\centering
+\includegraphics[width=\linewidth]{ch05_pipeline.pdf}
+\caption{Pipeline schedules on four stages, simulated with a backward pass
+twice as long as the forward; numbers are micro-batches. (a) Without
+pipelining, one batch passes through the stages in turn and each GPU idles
+75\% of the time (drawn at a smaller scale: this step takes 96 time units).
+(b) GPipe splits the same batch into 8 micro-batches, so the stages work on
+different micro-batches at once. (c) 1F1B runs the same work in a
+different order, starting each micro-batch's backward pass as early as
+possible. Notice that (b) and (c) take the same 33 units, with the same
+idle triangles (the ``bubble'') at the start and end.}
+\label{fig:ch05-pipeline}
+\end{widefigure}
+
+\subsection{Micro-batches and the bubble}
+
+The cure is the one every factory uses: an assembly line. In \emph{GPipe},
+published by Yanping Huang and colleagues at Google in 2019, the batch is
+split into $m$ \emph{micro-batches}. As soon as stage 1 finishes the
+forward pass of micro-batch 1, it hands it on and starts micro-batch 2,
+while stage 2 works on micro-batch 1. After all the forward passes, the
+backward passes flow back through the line in the same way, and the
+gradients of all micro-batches are accumulated before a single optimizer
+step, exactly as in Chapter~\ref{ch:04}'s gradient accumulation.
+
+How much idle time is left? Say each stage takes $t_f$ for one
+micro-batch's forward pass and $t_b$ for its backward pass, and every stage
+takes the same time. Follow the last stage. It can't start until
+micro-batch 1 has passed through the $K-1$ stages before it, which takes
+$(K-1)t_f$. From then on, micro-batches arrive one every $t_f$, so the
+last stage finishes the forward pass of micro-batch $m$ at
+$(K-1)t_f + m\,t_f = (m+K-1)\,t_f$. By the same argument run in reverse,
+the backward pass takes $(m+K-1)\,t_b$ to drain back to stage 1. The whole
+step therefore takes
+\[
+  t_{\text{step}} = (m + K - 1)(t_f + t_b),
+\]
+while each stage is busy for only $m(t_f + t_b)$ of it. The idle fraction,
+called the \emph{pipeline bubble}, is
+\begin{equation}\label{eq:ch05-bubble}
+  \text{bubble} = 1 - \frac{m(t_f+t_b)}{(m+K-1)(t_f+t_b)}
+  = \frac{K-1}{m+K-1}.
+\end{equation}
+Check it against Figure~\ref{fig:ch05-pipeline}(b): with $K = 4$ and
+$m = 8$, the step takes $(8+3)\times3 = 33$ units and the bubble is
+$3/11 \approx 27\%$, just as the simulation found. And the sanity checks
+work: with $m = 1$ the bubble is $(K-1)/K$, the unpipelined case; as
+$m\to\infty$ it vanishes.\sidenote{Papers often quote the bubble as idle
+time divided by \emph{useful} time, $(K-1)/m$, which is the same idea
+measured against a different denominator.}
+
+Figure~\ref{fig:ch05-bubble}(a) plots~\eqref{eq:ch05-bubble}. The message
+is that $m$ must be several times larger than $K$: with $K = 8$ stages, 32
+micro-batches still leave $7/39 \approx 18\%$ of the time idle.
+
+\begin{widefigure}[!t]
+\centering
+\includegraphics[width=\linewidth]{ch05_bubble.pdf}
+\caption{(a) The pipeline bubble against the number of micro-batches for
+$K = 4$, $8$ and $16$ stages: lines are~\eqref{eq:ch05-bubble}, circles are
+simulated 1F1B schedules. (b) How many micro-batches' activations the first
+stage must hold at once, from the simulator. Notice that the two schedules
+have identical bubbles, but GPipe's memory grows with $m$ while 1F1B's
+stops at $K$.}
+\label{fig:ch05-bubble}
+\end{widefigure}
+
+\begin{whybox}{Then why not cut the batch into hundreds of tiny micro-batches and make the bubble vanish?}
+Three things push back.
+
+\emph{Small matrix products are slow.} Chapter~\ref{ch:02} showed that a
+linear layer's arithmetic intensity equals the number of tokens it
+processes, and that an A100 needs about 170 tokens to reach its ridge
+point. Shrink the micro-batch far enough and the compute-bound layers turn
+memory-bound; well before that, small kernels already lose efficiency.
+
+\emph{Fixed costs multiply.} Every micro-batch on every stage pays kernel
+launch overheads and a point-to-point message with latency $\alpha$.
+Hundreds of micro-batches pay them hundreds of times.
+
+\emph{The batch is a budget.} The global batch is the micro-batch size
+times $m$ times the number of data-parallel replicas, and it must stay
+below the critical batch size. Every micro-batch spent filling the pipeline
+is one that can't be spent on data parallelism. So $m$ is chosen as large
+as the batch budget allows, and no larger.
+\end{whybox}
+
+\subsection{One forward, one backward}
+
+GPipe has a memory problem visible in Figure~\ref{fig:ch05-pipeline}(b):
+stage 1 runs all $m$ forward passes before any backward pass, so it must
+store the activations of all $m$ micro-batches at once. That undoes much
+of the point of using small micro-batches.
+
+The \emph{1F1B} schedule, introduced with Deepak Narayanan and colleagues'
+PipeDream system (2019) and refined into a synchronous form in later work,
+reorders the same work. Each stage does just enough forward passes to fill
+the pipeline, $K - k$ of them for stage $k$, and then alternates: one
+forward, one backward. A micro-batch's activations are freed as soon as its
+backward pass is done, so stage 1 never holds more than $K$ micro-batches
+in flight, however large $m$ is. Figure~\ref{fig:ch05-bubble}(b) shows the
+difference: same bubble, bounded memory.
+
+The bubble can be shrunk further with an \emph{interleaved} schedule
+(Narayanan and colleagues, 2021). Instead of one contiguous block of
+layers, each GPU holds $v$ smaller blocks spread through the model (GPU 1
+might hold layers 1--2 and 9--10 of a 16-layer model on four GPUs). Each
+micro-batch then visits every GPU $v$ times, the pipeline fills $v$ times
+faster, and the bubble's share of the useful time falls from $(K-1)/m$ to
+$(K-1)/(vm)$, at the price of $v$ times as many point-to-point messages.
+
+\subsection{What pipelining costs}
+
+The communication of pipeline parallelism is tiny. Per micro-batch, a stage
+boundary carries $2Td$ bytes of bf16 activations forward (and the same back
+as gradients), while each stage does $24Td^2$ FLOPs per layer for its $L/K$
+layers. The intensity is
+\[
+  I_{\text{PP}} = \frac{24Td^2\,(L/K)}{2Td} = 12\,d\,\frac{L}{K}.
+\]
+For $d = 12{,}288$ and $12$ layers per stage, that's about $1.8$~million
+FLOP per byte, more than a hundred times the InfiniBand ridge point. And
+the messages go only to a neighbour, not to everyone; a stage can even
+send one micro-batch's activations while it computes the next, so what
+little traffic there is mostly hides. So pipeline
+parallelism is the natural way to span servers, with the bubble, not the
+network, as its price.
+
+\begin{keyidea}
+Pipeline parallelism trades communication for idle time: it talks very
+little, only between neighbouring stages, but leaves a bubble of
+$(K-1)/(m+K-1)$ that only many micro-batches can shrink. 1F1B keeps the
+memory of those micro-batches bounded.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Putting it together: 3D parallelism and beyond}\label{sec:ch05-3d}
+
+We now have three ways to split, each with a distinctive cost:
+\begin{itemize}
+\item \textbf{data parallelism} (with ZeRO) talks a lot but can hide it
+      behind the backward pass, if each replica has enough tokens;
+\item \textbf{tensor parallelism} talks a lot on the critical path, so it
+      needs NVLink;
+\item \textbf{pipeline parallelism} talks very little, but leaves a bubble.
+\end{itemize}
+Large training runs use all three at once, in what is called \emph{3D
+parallelism}. Arrange the GPUs in a grid of shape $t\times K\times r$:
+groups of $t$ GPUs share each layer by tensor parallelism; $K$ such groups
+form a pipeline that holds one complete copy of the model; and $r$ copies
+of the pipeline run as data-parallel replicas. Figure~\ref{fig:ch05-3d}
+shows how the grid lands on real servers.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily,
+  srv/.style={draw=black!35, fill=black!3, rounded corners=3pt, minimum width=2.2cm, minimum height=1.15cm},
+  g/.style={draw=accent, fill=accent!20, minimum size=0.36cm, inner sep=0pt}]
+  \foreach \c in {0,1,2,3} {
+    \node[font=\footnotesize\bfseries\sffamily, text=black!60] at (\c*2.8, 1.0) {stage \the\numexpr\c+1\relax};
+    \foreach \r in {0,1,2} {
+      \node[srv] (s\c\r) at (\c*2.8, -\r*1.75) {};
+      \foreach \i in {0,...,3} { \foreach \j in {0,1} {
+        \node[g] at (\c*2.8-0.72+\i*0.48, -\r*1.75+0.22-\j*0.44) {};
+      }}
+    }
+  }
+  \foreach \r in {0,1,2} {
+    \node[font=\footnotesize\sffamily, text=black!60, anchor=east] at (-1.25, -\r*1.75) {replica \the\numexpr\r+1\relax};
+    \foreach \c/\d in {0/1,1/2,2/3} {
+      \draw[-{Stealth[length=2mm]}, thick, lmgreen!80!black] (s\c\r.east) -- (s\d\r.west);
+    }
+  }
+  \foreach \c in {0,1,2,3} {
+    \draw[{Stealth[length=1.8mm]}-{Stealth[length=1.8mm]}, thick, lmcoral, dashed] (s\c0.south) -- (s\c1.north);
+    \draw[{Stealth[length=1.8mm]}-{Stealth[length=1.8mm]}, thick, lmcoral, dashed] (s\c1.south) -- (s\c2.north);
+  }
+  \node[font=\scriptsize\sffamily, text=lmgreen!70!black, align=center] at (1.4, -4.35) {pipeline: activations, point-to-point};
+  \node[font=\scriptsize\sffamily, text=lmcoral!90!black, align=center] at (7.0, -4.35) {data parallel: gradients (ZeRO)};
+  \node[font=\scriptsize\sffamily, text=accent!90!black, align=center] at (4.2, -4.8) {inside each server: 8-way tensor parallelism over NVLink};
+\end{tikzpicture}
+\caption{3D parallelism on 12 servers of 8 GPUs ($t = 8$, $K = 4$, $r = 3$).
+Each server is one tensor-parallel group sharing every layer of its stage;
+each row of servers is a pipeline holding one full copy of the model; the
+rows are data-parallel replicas. Notice where each kind of traffic flows:
+the heaviest (tensor parallel) stays on NVLink, and the inter-server links
+carry only the light pipeline messages and the hideable gradient traffic,
+each GPU exchanging gradients only with the GPUs that hold the same slice
+of the model.}
+\label{fig:ch05-3d}
+\end{figure}
+
+The layout follows from the costs. Tensor parallelism takes the innermost
+dimension, so that its all-reduces stay inside the server on NVLink.
+Pipeline and data parallelism span servers, since their traffic is light or
+hideable. And the data-parallel groups connect GPUs that hold the same
+slice of the model (GPU 3 of stage 2 in every replica, say), which is why
+each GPU's gradient all-reduce involves only $1/(tK)$ of the parameters.
+
+\subsection{The batch budget}
+
+There's a beautiful reason 3D parallelism beats pure data parallelism even
+when memory isn't the problem. Recall the data-parallel ridge point:
+communication hides if each GPU processes $T \ge T^\star = P/B$ tokens per
+step. In a 3D layout, each GPU holds $N/(tK)$ parameters and does
+$6NT_{\text{rep}}/(tK)$ FLOPs per step, where $T_{\text{rep}}$ is the
+number of tokens per \emph{replica}; it all-reduces $2N/(tK)$ bytes of
+gradients. The factor $tK$ cancels in the ratio, exactly as $N$ cancelled
+in~\eqref{eq:ch05-dp-ridge}, so the condition becomes
+$T_{\text{rep}} \ge P/B$.
+
+Now fix the global batch at $T_{\text{glob}}$ tokens, which training
+dynamics, not hardware, decide. With $G$ GPUs, pure data parallelism gives
+each GPU $T_{\text{glob}}/G$ tokens. A 3D layout has only $r = G/(tK)$
+replicas, so each gets $T_{\text{glob}}\,tK/G$ tokens: $tK$ times more.
+\emph{Model parallelism lets a fixed batch keep more GPUs busy.}
+
+\begin{example}{Laying out a GPT-3-sized run on 1{,}024 GPUs}{ch05-3d}
+Take a GPT-3-shaped model ($L = 96$ layers, width $d = 12{,}288$, $h = 96$
+heads, $N\approx175\times10^9$), 1{,}024 A100s of 80~GB in 128 servers,
+and a global batch of 1{,}536 sequences of $s = 2048$ tokens (about
+$3.1$ million tokens). This is a plausible design, not the configuration
+any particular lab used.
+
+\emph{Pure data parallelism} would give each GPU $3.1\times10^6/1024
+\approx 3{,}072$ tokens, a quarter of the $12{,}480$ needed to hide the
+network, and ZeRO-3 would still leave each GPU running a whole $d = 12{,}288$
+model on its sequences. Not a good start.
+
+\emph{Try $t = 8$, $K = 8$, $r = 16$.} Check $8\times8\times16 = 1024$.
+\begin{itemize}
+\item \emph{Tensor parallelism} inside each server: by
+      \eqref{eq:ch05-tp-intensity}, $I_{\text{TP}} = 3\times12288/7 \approx 5{,}266$,
+      so communication adds about $1040/5266\approx20\%$ to each layer's
+      compute.
+\item \emph{Pipeline}: $96/8 = 12$ layers per stage. Each replica gets
+      $1536/16 = 96$ sequences; with micro-batches of one sequence,
+      $m = 96$ and the bubble is $7/103 \approx 6.8\%$.
+\item \emph{Data parallelism}: each replica processes $96\times2048
+      \approx 197{,}000$ tokens per step, sixteen times the ridge point, so
+      the gradient traffic hides easily.
+\item \emph{Memory}: each GPU holds $175\times10^9/64 \approx 2.73\times10^9$
+      parameters. With ZeRO-1 across the 16 replicas, model states take
+      $(4 + 12/16)\times2.73\times10^9 \approx 13$~GB. With checkpointing
+      at every layer (Chapter~\ref{ch:04}), each layer keeps its bf16 input,
+      $2sd = 2\times2048\times12288 \approx 50$~MB per micro-batch; under
+      1F1B stage 1 holds at most 8 micro-batches of 12 layers, about
+      $4.8$~GB, plus about $0.6$~GB of working memory for recomputing one
+      layer (Exercise~\ref{ex:ch05-layout} gives the formula). About
+      $18$~GB in all: that fits comfortably in 80~GB.
+\end{itemize}
+Every constraint is satisfied with room to spare, and we never had to
+guess: each choice came from one of the chapter's formulas.
+\end{example}
+
+\subsection{Experts, sequences and wires}
+
+Two more dimensions complete the picture, and one fact about the wires.
+
+\emph{Expert parallelism.} A mixture-of-experts model (\seevol{8}{Chapter 7})
+replaces each feed-forward block with many expert networks, of which a
+router picks a few for each token. The natural split puts different experts
+on different GPUs. Each MoE layer then needs two all-to-alls
+(Figure~\ref{fig:ch05-collectives}f): one to send every token to the GPUs
+holding its chosen experts, and one to bring the results back. All-to-all
+traffic goes from everyone to everyone, so it leans on the network's total
+capacity rather than on neighbour links, and expert groups are usually kept
+within a server or a small set of well-connected ones. Google's GShard
+(2020) used this to train a 600-billion-parameter translation model, and
+expert parallelism is now part of the standard toolkit for training large
+mixture-of-experts language models.
+
+\emph{Sequence and context parallelism.} For very long sequences, even one
+sequence's activations overwhelm a GPU, and the sequence itself must be
+split across GPUs. Because attention connects every token to every other,
+this is inseparable from how attention is computed, so it waits for
+Chapter~\ref{ch:06}.
+
+\emph{The wires.} The links between servers are themselves organised with
+care. Large clusters use \emph{fat-tree} networks of switches, which give
+any server a path to any other at close to full bandwidth, and many are
+\emph{rail-optimised}: GPU $i$ of every server connects to the same leaf
+switch. Since data-parallel and pipeline traffic mostly travels between
+GPUs in the same position of different servers (look again at
+Figure~\ref{fig:ch05-3d}), it crosses a single switch.
+
+\begin{inpractice}
+A rough recipe for choosing a layout, in the order practitioners usually
+try things:
+\begin{enumerate}
+\item If the model and its activations fit on one GPU, use plain data
+      parallelism (PyTorch DDP). It's the simplest and the fastest.
+\item If they don't fit, shard the states with ZeRO-3 or FSDP. This often
+      carries models of tens of billions of parameters across hundreds of
+      GPUs, as long as each GPU still gets enough tokens.
+\item If the batch is too small for the number of GPUs, or one layer's
+      activations are too big, add tensor parallelism inside each server,
+      usually $t = 2$, $4$ or $8$.
+\item If the model still doesn't fit, add pipeline stages across servers,
+      with $m$ several times $K$.
+\item For mixture-of-experts models, add expert parallelism.
+\end{enumerate}
+Megatron-LM, DeepSpeed and PyTorch's own distributed libraries implement
+all of these; the hard part is not the code but the arithmetic of this
+chapter.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch05-summary}
+
+A single GPU can neither hold a large model nor train it in a human
+lifetime, so we spread the work across many GPUs and pay in communication.
+The cluster is a two-level machine, fast inside each eight-GPU server and
+about ten times slower between servers, and each message costs
+$\alpha + n/B$.
+
+Data parallelism copies the model, splits the batch and averages gradients
+with an all-reduce; the ring algorithm makes each GPU send about $2n$
+bytes however many GPUs there are, and overlapping it with the backward
+pass hides it whenever each GPU has more than $T^\star = P/B$ tokens.
+ZeRO shards the sixteen bytes per parameter across the data-parallel group,
+for free in its first two stages and for $1.5\times$ the traffic in the
+third. Tensor parallelism splits each matrix product with one all-reduce
+per block, but its intensity $3d/(t-1)$ is low enough that it must stay on
+NVLink. Pipeline parallelism splits the layers, talks very little, and pays
+with a bubble of $(K-1)/(m+K-1)$. Combined in a 3D layout, with each kind
+of traffic on the wires that suit it, they let a fixed batch keep thousands
+of GPUs busy.
+
+\begin{recap}
+\begin{itemize}
+  \item You can describe a GPU cluster's two-level network and price any
+        message with the latency--bandwidth model $\alpha + n/B$.
+  \item You can explain why averaging gradients across data-parallel GPUs
+        reproduces large-batch training exactly and keeps the replicas
+        identical.
+  \item You can define the collective operations and derive the ring
+        all-reduce's cost, $2(p-1)\alpha + 2(p-1)n/(pB)$, including why it
+        barely grows with $p$.
+  \item You can derive the data-parallel ridge point $T^\star = P/B$ and
+        use it to decide whether gradient communication will hide behind
+        the backward pass.
+  \item You can compute per-GPU memory under ZeRO-1, -2 and -3 and explain
+        why the first two cost no extra communication.
+  \item You can derive Megatron's column-then-row split of the feed-forward
+        block, and its intensity $3d/(t-1)$, and explain why tensor
+        parallelism stays inside a server.
+  \item You can derive the pipeline bubble $(K-1)/(m+K-1)$ and explain how
+        1F1B bounds activation memory.
+  \item You can lay out a 3D-parallel training run and check its memory,
+        bubble and communication with arithmetic.
+\end{itemize}
+\end{recap}
+
+Throughout this chapter one operation kept getting special treatment.
+Attention's scores grow with the square of the sequence length, they are
+what checkpointing most wanted to forget in Chapter~\ref{ch:04}, and they
+are what forces sequences to be split across GPUs. Chapter~\ref{ch:06}
+goes back inside a single GPU to look at attention through the roofline,
+and derives FlashAttention, which never writes those scores to HBM at all.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy A colleague proposes putting tensor parallelism across
+  servers and pipeline parallelism inside them, ``since the pipeline is the
+  part with the bubble, it should get the fast links.'' Explain in words
+  why this is backwards, referring to how much each kind of parallelism
+  communicates and whether its communication can overlap with computation.
+
+  \item \easy A 1.3-billion-parameter model is trained with plain data
+  parallelism and bf16 gradients. (a) How long does a ring all-reduce of
+  its gradients take on the 8 GPUs of one A100 server ($B = 300$~GB/s)?
+  (b) On 128 GPUs across 16 servers ($B = 25$~GB/s)? Ignore latency.
+  (c) For case (b), how many tokens per GPU per step are needed for the
+  all-reduce to hide behind the backward pass, assuming compute at the
+  312~TFLOP/s peak?
+
+  \item \medium \emph{(Latency in the ring.)} Using
+  equation~\eqref{eq:ch05-ring}, (a) find the number of GPUs $p$ at which
+  the latency term equals the bandwidth term. (b) Evaluate it for a 25~MB
+  bucket over InfiniBand with $\alpha = 10~\mu$s and $B = 25$~GB/s, and for
+  a whole 14~GB gradient. (c) What does this suggest about all-reducing
+  25~MB buckets with a single ring on a cluster of several thousand GPUs?
+
+  \item \medium A model with 30 billion parameters is trained with Adam in
+  mixed precision on $p = 32$ GPUs of 40~GB. (a) Compute the model-state memory per GPU
+  under plain data parallelism, ZeRO-1, ZeRO-2 and ZeRO-3. (b) Which stages
+  fit, if 15~GB per GPU must be left for activations and buffers? (c) With
+  ZeRO-3, what is the smallest $p$ that leaves 15~GB free?
+
+  \item \medium \emph{(Sizing a pipeline.)} (a) Starting from the
+  timeline argument in Section~\ref{sec:ch05-pp}, show that a bubble of at
+  most a fraction $\varepsilon$ requires $m \ge (K-1)(1-\varepsilon)/\varepsilon$.
+  (b) How many micro-batches does $K = 16$, $\varepsilon = 5\%$ require?
+  (c) With micro-batches of one 4{,}096-token sequence, how many tokens is
+  that per pipeline replica? What does that imply for the number of
+  data-parallel replicas if the global batch must stay below 4 million
+  tokens?
+
+  \item \label{ex:ch05-tpcareful}\medium \emph{(Tensor parallelism, carefully.)} (a) Verify the
+  identity~\eqref{eq:ch05-rowsplit} for $t = 2$ by writing out the
+  $(j,k)$ entry of $\mat{Y}\mat{B}$ as a sum over the inner index.
+  (b) Show that the backward pass's intensity is $6d/(t-1)$, twice the
+  forward pass's, and explain why. (c) For $d = 4096$ on A100s with
+  NVLink, find the largest $t$ for which forward communication adds at most
+  $25\%$ to compute time.
+
+  \item \medium \emph{(Coding: ZeRO-1 in miniature.)} Adapt the
+  \texttt{ring\_allreduce} listing into two functions,
+  \texttt{reduce\_scatter} and \texttt{all\_gather}. Use them to implement
+  one ZeRO-1 step of plain SGD: each of $p$ simulated GPUs holds a full
+  weight vector and a gradient; reduce-scatter the gradients, let each GPU
+  update only its own chunk with the averaged gradient, then all-gather the
+  weights. Check that the result equals a plain data-parallel SGD step, and
+  that the elements sent per GPU equal those of the all-reduce.
+
+  \item \label{ex:ch05-zero3}\hard \emph{(ZeRO-3 and gradient accumulation.)}
+  (a) In ZeRO-3, the weights are all-gathered once during the forward pass
+  and once during the backward pass, and the gradients are
+  reduce-scattered during the backward pass. Assuming perfect overlap,
+  show that all of this communication hides behind the computation if and
+  only if $T \ge P/B$, the same ridge point as plain data parallelism.
+  (b) Now suppose each optimizer step accumulates gradients over $k$
+  micro-batches of $T$ tokens. Show that for plain data parallelism, which
+  all-reduces once per step, the ratio of communication time to compute
+  time is $\tfrac{2}{3}(P/B)/(kT)$, so accumulation makes communication $k$
+  times cheaper. (c) Explain why ZeRO-3's weight all-gathers get no such
+  discount, and what this means in practice.
+
+  \item \label{ex:ch05-layout}\hard \emph{(Design a layout.)} You must train a model of about
+  70~billion parameters with $L = 80$ layers, width $d = 8192$ and $h = 64$
+  heads, on 256 A100s of 80~GB (32 servers of 8), with a global batch of
+  1{,}024 sequences of 4{,}096 tokens. Choose $t$, $K$ and $r$, and check:
+  (a) tensor-parallel communication overhead; (b) the bubble, with
+  micro-batches of one sequence and 1F1B; (c) tokens per replica against
+  the ridge point; (d) memory per GPU, using ZeRO-1 across replicas and
+  checkpointing at every layer. For the layer being recomputed, use
+  $sbd\,(10 + 24/t + 5hs/(dt))$ bytes: Chapter~\ref{ch:04}'s
+  $sbd(34 + 5hs/d)$, split by $t$ except for $10\,sbd$ at the block
+  boundaries that every GPU holds in full. Compare at least two candidate
+  layouts.
+\end{exlist}

@@ -84,7 +84,7 @@ for k, s in enumerate(snaps):
 ax = fig.add_subplot(gs[0, 4])
 pos = ax.get_position(); ax.set_position([pos.x0 + 0.095, pos.y0 + 0.02, pos.width - 0.095, pos.height - 0.02])
 ax.semilogy(np.arange(T + 1), hist_L, color=lm.ACCENT, lw=1.5)
-for s in snaps[1:]:
+for s in snaps:
     ax.scatter([s], [hist_L[s]], s=14, color=lm.CORAL, zorder=4, edgecolor="white", lw=0.6)
 ax.set_xlabel("gradient-descent step", fontsize=8)
 ax.set_ylabel("cross-entropy loss", fontsize=8)

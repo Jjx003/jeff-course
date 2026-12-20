@@ -74,7 +74,7 @@ def fig_learn():
         ax.imshow(K, cmap=DIV, vmin=-2.6, vmax=2.6, interpolation="nearest")
         for (a, b), v in np.ndenumerate(K):
             ax.text(b, a, (f"{v:.1f}" if t != "target" else f"{v:g}").replace("-0.0", "0.0"), ha="center",
-                    va="center", fontsize=6.8, color=lm.INK)
+                    va="center", fontsize=7.2, color=lm.INK)
         ax.set_xticks([]); ax.set_yticks([])
         for sp in ax.spines.values():
             sp.set_visible(True)
@@ -84,12 +84,13 @@ def fig_learn():
                      fontsize=7.5, pad=3, color=lm.ACCENT if t == "target" else lm.INK)
     axL = fig.add_axes([0.725, 0.2, 0.275, 0.68])
     steps = np.arange(len(losses))
-    axL.loglog(steps + 1, losses, color=lm.ACCENT)
+    axL.semilogy(steps, losses, color=lm.ACCENT)
     for t in kept:
-        axL.plot(t + 1, losses[t], "o", ms=3.5, color=lm.CORAL, zorder=3)
-    axL.set_xlabel("gradient-descent step + 1", fontsize=7.5)
+        axL.plot(t, losses[t], "o", ms=3.5, color=lm.CORAL, zorder=3)
+    axL.set_xlabel("gradient-descent step", fontsize=7.5)
+    axL.set_xticks([0, 1000, 2000, 3000])
     axL.set_ylabel("loss $\\mathcal{L}$", fontsize=7.5)
-    axL.set_title("training loss (log–log)", fontsize=7.5, pad=3)
+    axL.set_title("training loss (log scale)", fontsize=7.5, pad=3)
     lm.save(fig, __file__, "ch01_learn")
 
 

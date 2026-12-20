@@ -1,0 +1,1387 @@
+% ============================================================
+% Volume 11, Chapter 5 — Direct Preference Optimisation and Friends
+% Figures: figures/src/ch05_*.py (matplotlib).
+%   ch05_tilt.py       the optimum as pi_ref tilted by exp(r/beta) (Ch. 1 toy)
+%   ch05_simplex.py    the KL-regularised objective on a 3-response simplex
+%   ch05_toydpo.py     DPO on a tabular toy converges to pi*
+%   ch05_implicit.py   implicit rewards vs true rewards, per prompt
+%   ch05_displace.py   likelihood displacement in a log-linear toy
+%   ch05_ipo.py        DPO vs IPO on a deterministic preference
+%   ch05_prospect.py   Kahneman--Tversky value function; the KTO loss
+%   ch05_online.py     offline vs online DPO under distribution shift
+% TikZ inline: RLHF vs DPO pipelines; rewards <-> policies map;
+% the offline-to-online spectrum.
+% Notation: as Chapters 1--4 (x prompt, y response, pi_theta, pi_ref, r,
+% r_phi, beta, sigma). New here: pi^* the optimal policy, Z(x) its
+% normaliser; hat r_theta = beta log(pi_theta/pi_ref) the implicit reward;
+% h the log-ratio margin; g(y) a win-rate (IPO); z_0 KTO's reference point.
+% ============================================================
+\chapter{Direct Preference Optimisation and Friends}\label{ch:05}
+
+\begin{bridge}
+Chapters~\ref{ch:03} and~\ref{ch:04} built the classic RLHF machine: fit a
+reward model to human comparisons, then run PPO against it while a KL
+penalty keeps the policy near its starting point. This chapter shows that,
+for that very objective, the best policy can be written down in closed
+form, and that turning the formula inside out lets us train on the
+comparisons directly, with no reward model and no reinforcement learning.
+Then we meet the method's relatives, and its blind spots.
+\end{bridge}
+
+Picture the RLHF setup of Chapter~\ref{ch:04} running on a cluster. Four
+copies of a large network sit in memory: the policy being trained, a frozen
+reference copy, a reward model, and a value network. Every step the policy
+writes a batch of fresh responses, token by token, which is slow; the
+reward model scores them; the value network guesses how good each partial
+response is; advantages are estimated; PPO's clipped update runs for a few
+epochs; and a dozen hyperparameters, from the KL coefficient to the
+clipping range, decide whether the run improves steadily or quietly falls
+apart. It works. It is also the kind of system that makes engineers
+nervous.
+
+In May 2023 a group at Stanford posted a paper whose subtitle was a
+provocation: \emph{Your Language Model is Secretly a Reward Model}. Its
+claim was that the whole second half of that machine could be replaced by
+a loss function you could write on an index card. No sampling during
+training, no reward model, no value network, no PPO: just the preference
+pairs, the model being trained, and a frozen copy of where it started.
+Figure~\ref{fig:ch05-pipelines} shows the difference. The method, called
+\emph{direct preference optimisation} (DPO), spread through the open-model
+community within months.
+
+The remarkable thing is that DPO isn't an approximation of RLHF or a
+heuristic replacement for it. It optimises \emph{the same objective}, and
+for a perfectly flexible model trained on enough data it reaches the same
+answer. The trick is three lines of algebra that we'll take slowly, because
+everything else in this chapter, including the ways DPO goes wrong and the
+methods invented to fix them, follows from understanding those three lines.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  st/.style={lmnode, minimum height=1.05cm, text width=2.35cm},
+  dat/.style={draw=black!35, fill=black!4, rounded corners=3pt, font=\small\sffamily,
+    inner sep=5pt, align=center, minimum height=1.05cm, text width=2.0cm},
+  res/.style={draw=lmgreen!70!black, fill=lmgreen!10, rounded corners=3pt,
+    font=\small\sffamily, inner sep=5pt, align=center, minimum height=1.05cm, text width=1.6cm},
+  lab/.style={font=\footnotesize\bfseries, anchor=west}]
+  \node[lab] at (-1.15,1.2) {RLHF (Chapters 3--4)};
+  \node[dat] (d1) at (0,0) {comparisons\\$(x, y_w, y_l)$};
+  \node[st] (rm) at (3.05,0) {fit a reward\\model $r_{\bm\phi}$};
+  \node[st, text width=3.0cm] (ppo) at (6.55,0) {PPO loop: sample,\\score, value head,\\KL to $\pi_{\text{ref}}$};
+  \node[res] (o1) at (9.75,0) {aligned\\policy};
+  \draw[lmarrow] (d1) -- (rm);
+  \draw[lmarrow] (rm) -- (ppo);
+  \draw[lmarrow] (ppo) -- (o1);
+  \draw[lmarrow, densely dashed] ([xshift=-5pt]ppo.north) to[out=110, in=70, looseness=4] node[font=\scriptsize, above] {thousands of rounds} ([xshift=5pt]ppo.north);
+  \node[font=\scriptsize, text=black!60, align=center] at (6.55,-1.3) {four networks in memory};
+  \node[lab] at (-1.15,-2.0) {DPO (this chapter)};
+  \node[dat] (d2) at (0,-3.2) {comparisons\\$(x, y_w, y_l)$};
+  \node[st, text width=6.15cm, fill=accent!16] (dpo) at (4.8,-3.2) {one classification-style loss on\\$\pi_{\bm\theta}$ and a frozen $\pi_{\text{ref}}$};
+  \node[res] (o2) at (9.75,-3.2) {aligned\\policy};
+  \draw[lmarrow] (d2) -- (dpo);
+  \draw[lmarrow] (dpo) -- (o2);
+  \node[font=\scriptsize, text=black!60, align=center] at (4.8,-4.2) {no sampling, no reward model, no value network};
+\end{tikzpicture}
+\caption{Two routes from the same preference data to an aligned policy.
+RLHF fits a separate judge and then optimises against it in a long
+reinforcement-learning loop. DPO trains the policy directly on the
+comparisons with a single supervised-style loss. Notice that both routes
+start from the same data and, as this chapter shows, aim at the same
+optimum.}
+\label{fig:ch05-pipelines}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{The best policy has a formula}\label{sec:ch05-optimum}
+
+Here is the objective that RLHF maximises, the one from
+Equation~\eqref{eq:ch01-rl} that Chapter~\ref{ch:04} attacked with PPO,
+written with a general reward $r$ and a general reference policy
+$\pi_{\text{ref}}$ (in practice the SFT model):
+\begin{equation}\label{eq:ch05-objective}
+J(\pi) = \E_{x\sim\mathcal{D}}\Bigl[\,\E_{y\sim\pi(\cdot\given x)}\bigl[r(x,y)\bigr]
+- \beta\,\KL\bigl(\pi(\cdot\given x)\,\Vert\,\pi_{\text{ref}}(\cdot\given x)\bigr)\Bigr].
+\end{equation}
+PPO searches for the maximiser step by step, the way you'd search for the
+lowest point of a valley in fog. But some valleys can be solved exactly,
+and this is one of them. If we can write down the best policy, maybe we
+won't need to search at all.
+
+\subsection{One prompt at a time}
+
+Two simplifications make the problem small. First, the objective is an
+average over prompts, and a policy is free to choose its distribution over
+responses separately for each prompt: what it does for ``how do I get gum
+out of hair?'' places no constraint on what it does for ``write a
+limerick''. So we can maximise the bracket one prompt at a time. (This
+treats the policy as perfectly flexible, which is the idealisation we'll
+lean on until Section~\ref{sec:ch05-online}.) Second, once $x$ is fixed we
+can drop it from the notation. For a single prompt, with responses $y$
+ranging over the set $\mathcal{Y}$ of all possible token sequences, we
+want to maximise
+\begin{equation}\label{eq:ch05-oneprompt}
+J_x(\pi) = \sum_{y\in\mathcal{Y}} \pi(y)\,r(y)
+- \beta\sum_{y\in\mathcal{Y}} \pi(y)\log\frac{\pi(y)}{\pi_{\text{ref}}(y)}
+\end{equation}
+over all probability distributions $\pi$ on $\mathcal{Y}$. The first sum
+rewards putting mass on high-reward responses; the second charges for
+moving mass away from where $\pi_{\text{ref}}$ had it.
+
+What should the answer look like? Think about what each term wants. The
+reward term alone would put all the mass on the single best response. The
+KL term alone would leave $\pi = \pi_{\text{ref}}$. A compromise should
+start from $\pi_{\text{ref}}$ and then \emph{boost} each response by an
+amount that grows with its reward, and since the KL term is measured in
+log-probabilities, a natural guess is that the reward adds to the
+log-probability. Adding to a log is multiplying by an exponential.
+
+\begin{intuition}
+Take the reference policy's probabilities. Multiply each one by
+$e^{r(y)/\beta}$, a factor larger than $1$ for positive rewards and
+smaller than $1$ for negative ones. The products no longer sum to one, so
+divide by their total. That's the whole recipe, and
+Figure~\ref{fig:ch05-tilt} runs it on the six-outcome toy of
+Example~\ref{ex:ch01-miniature}. Responses the reference already liked and
+the reward also likes get the biggest share; responses the reference
+thought were nearly impossible stay nearly impossible however much the
+reward likes them, because a big multiplier times nearly zero is still
+nearly zero. And $\beta$ sets the exchange rate: a small $\beta$ makes the
+multipliers enormous, a large $\beta$ flattens them all towards $1$.
+\end{intuition}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_tilt.pdf}
+\caption{The optimal policy is the reference, tilted. The six-outcome toy
+of Example~\ref{ex:ch01-miniature}, with the after-SFT distribution as
+$\pi_{\text{ref}}$ and $\beta = 1$. (a) The reference. (b) The weights
+$e^{r(y)/\beta}$; the dotted line marks $1$, the weight of a response with
+zero reward. (c) Their product, which sums to $Z = 3.29$. (d) Dividing by
+$Z$ gives the optimum $\pi^\star$. Notice that ``correct and helpful'' goes
+from $0.59$ to $0.89$, the same answer that Chapter~\ref{ch:01} found by
+running gradient ascent until it converged.}
+\label{fig:ch05-tilt}
+\end{widefigure}
+
+\subsection{The derivation}
+
+Let's turn the guess into a theorem. The strategy is a trick worth
+remembering: we'll rewrite the whole objective as \emph{minus a KL
+divergence plus a constant}. Since a KL divergence is never negative and
+is zero only when its two arguments match (Gibbs' inequality,
+\seevol{3}{Chapter 7}), the maximiser can then be read off with no
+calculus at all.
+
+Start from Equation~\eqref{eq:ch05-oneprompt} and pull out the factor
+$-\beta$ from both sums:
+\[
+J_x(\pi) = -\beta\sum_{y} \pi(y)\Bigl[\log\frac{\pi(y)}{\pi_{\text{ref}}(y)} - \frac{r(y)}{\beta}\Bigr].
+\]
+Now write the reward as a logarithm, $r(y)/\beta = \log e^{r(y)/\beta}$,
+and combine the two logs inside the bracket using
+$\log a - \log b = \log(a/b)$:
+\[
+J_x(\pi) = -\beta\sum_{y} \pi(y)\log\frac{\pi(y)}{\pi_{\text{ref}}(y)\,e^{r(y)/\beta}}.
+\]
+The denominator looks almost like a probability distribution, but it
+doesn't sum to one. So give its total a name,
+\begin{equation}\label{eq:ch05-Z}
+Z = \sum_{y\in\mathcal{Y}} \pi_{\text{ref}}(y)\,e^{r(y)/\beta},
+\end{equation}
+and define the normalised version
+\begin{equation}\label{eq:ch05-optimum}
+\pi^\star(y) = \frac{1}{Z}\,\pi_{\text{ref}}(y)\,e^{r(y)/\beta}.
+\end{equation}
+This $\pi^\star$ is a genuine distribution: it's non-negative and sums to
+$Z/Z = 1$. Substituting $\pi_{\text{ref}}(y)e^{r(y)/\beta} = Z\,\pi^\star(y)$
+and splitting the log of a product into a sum of logs,
+\begin{align*}
+J_x(\pi) &= -\beta\sum_{y} \pi(y)\log\frac{\pi(y)}{Z\,\pi^\star(y)}
+= -\beta\sum_{y} \pi(y)\Bigl[\log\frac{\pi(y)}{\pi^\star(y)} - \log Z\Bigr]\\
+&= -\beta\,\KL(\pi\,\Vert\,\pi^\star) + \beta\log Z\sum_y \pi(y)\\
+&= -\beta\,\KL(\pi\,\Vert\,\pi^\star) + \beta\log Z.
+\end{align*}
+In the last step we used $\sum_y \pi(y) = 1$. That's the rewrite we were
+after.
+
+\begin{theorem}{The optimum of the KL-regularised objective}{ch05-optimum}
+Let $\beta > 0$, and for each prompt $x$ let $\pi_{\text{ref}}(\cdot\given x)$
+be a distribution over responses and $r(x, y)$ a bounded reward. Then the
+objective of Equation~\eqref{eq:ch05-objective} is maximised by
+\begin{equation}\label{eq:ch05-optimum-x}
+\begin{gathered}
+\pi^\star(y\given x) = \frac{1}{Z(x)}\,\pi_{\text{ref}}(y\given x)\,
+\exp\!\Bigl(\frac{r(x,y)}{\beta}\Bigr),\\
+Z(x) = \sum_{y} \pi_{\text{ref}}(y\given x)\exp\!\Bigl(\frac{r(x,y)}{\beta}\Bigr),
+\end{gathered}
+\end{equation}
+and by no other policy (up to prompts of probability zero). For each
+prompt the maximum value of the bracket is $\beta\log Z(x)$.
+\end{theorem}
+
+\begin{proof}
+For a fixed prompt we showed $J_x(\pi) = \beta\log Z(x) - \beta\,\KL(\pi\,\Vert\,\pi^\star)$.
+The first term doesn't depend on $\pi$. The second is at most zero, with
+equality exactly when $\pi = \pi^\star$, by Gibbs' inequality. So
+$\pi^\star$ is the unique maximiser for each prompt, and maximising every
+prompt's bracket maximises their average.
+\end{proof}
+
+The rewrite tells us more than where the peak is. It says that the
+objective, seen from any policy $\pi$, is just ``how far is $\pi$ from
+$\pi^\star$, in KL''. Every policy that is equally far from $\pi^\star$
+scores equally well. Exercise~\ref{exr:ch05-lagrange} reaches the same
+formula by Lagrange multipliers (\seevol{2}{Chapter 6}), the route you'd
+take if you didn't spot the trick.
+
+\begin{example}{Tilting three responses}{ch05-tilt}
+A prompt has three possible responses A, B and C, with
+$\pi_{\text{ref}} = (0.5, 0.3, 0.2)$ and rewards $r = (0, 1, 2)$. Take
+$\beta = 1$. The weights are $e^{0} = 1$, $e^{1} = 2.718$ and
+$e^{2} = 7.389$, so the products are
+\[
+0.5\times 1 = 0.500,\qquad 0.3\times 2.718 = 0.815,\qquad 0.2\times 7.389 = 1.478,
+\]
+which sum to $Z = 2.793$. Dividing,
+$\pi^\star = (0.179,\ 0.292,\ 0.529)$. Response C, the reference's least
+favourite, is now the most likely, but A keeps almost a fifth of the mass.
+
+Check the bookkeeping. The expected reward is
+$0.292\times 1 + 0.529\times 2 = 1.350$. The KL divergence is
+\begin{align*}
+&0.179\log\tfrac{0.179}{0.5} + 0.292\log\tfrac{0.292}{0.3} + 0.529\log\tfrac{0.529}{0.2}\\
+&\quad= -0.184 - 0.008 + 0.515 = 0.323,
+\end{align*}
+so the objective is $1.350 - 0.323 = 1.027$, which matches
+$\beta\log Z = \log 2.793 = 1.027$, as the theorem promises.
+\end{example}
+
+Figure~\ref{fig:ch05-simplex} shows the same example geometrically. Any
+policy over three responses is a point in a triangle, and the colour shows
+the objective. The contours are closed curves around $\pi^\star$: they are
+the level sets of $\KL(\pi\,\Vert\,\pi^\star)$. As $\beta$ shrinks, the
+optimum slides along the gold curve from $\pi_{\text{ref}}$ towards the
+corner of the highest-reward response.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_simplex.pdf}
+\caption{The KL-regularised objective for three responses
+(Example~\ref{ex:ch05-tilt}), shown on the triangle of all policies; darker
+is better. The white dot is $\pi_{\text{ref}}$ and the star is the
+closed-form $\pi^\star$. (a) With $\beta = 1$ the optimum sits in the
+middle of the triangle. (b) With $\beta = 0.3$ it is pressed into the
+corner of response C, and the hill around it is steeper. Notice that the
+gold path, traced by $\pi^\star_\beta$ as $\beta$ falls from $100$ to
+$0.05$, starts at $\pi_{\text{ref}}$ and ends at the best response.}
+\label{fig:ch05-simplex}
+\end{widefigure}
+
+\subsection{Sanity checks}
+
+A formula this compact should survive the limiting cases, and it does.
+\begin{itemize}
+\item \emph{A very long leash, $\beta\to\infty$.} Every exponent
+$r/\beta$ goes to $0$, every weight goes to $1$, $Z\to 1$, and
+$\pi^\star\to\pi_{\text{ref}}$. If drift is infinitely expensive, don't
+drift.
+\item \emph{No leash, $\beta\to 0$.} The weight of the best response grows
+exponentially faster than every other weight, so after normalising, all
+the mass piles onto the highest-reward response that $\pi_{\text{ref}}$
+gives non-zero probability. That's the pure reward-maximiser, the one
+Goodhart's law warned us about in Chapter~\ref{ch:03}.
+\item \emph{Shifting the reward.} Replace $r(x,y)$ by $r(x,y) + c(x)$ for
+any function $c$ of the prompt alone. Every weight for that prompt is
+multiplied by $e^{c(x)/\beta}$, and so is $Z(x)$, so $\pi^\star$ doesn't
+change. This is reassuring: Chapter~\ref{ch:03} showed that a reward model
+trained on comparisons is only defined up to exactly such a per-prompt
+constant, so it had better not matter.
+\item \emph{Support.} If $\pi_{\text{ref}}(y\given x) = 0$ then
+$\pi^\star(y\given x) = 0$, whatever the reward. The KL leash can stretch
+but never reach a response the reference considers impossible.
+\end{itemize}
+
+You may also have noticed that Equation~\eqref{eq:ch05-optimum-x} has the
+shape of Bayes' rule: a prior $\pi_{\text{ref}}$ times a likelihood-like
+factor $e^{r/\beta}$, divided by a normaliser. Physicists know the same
+shape as the Boltzmann distribution, with reward playing negative energy
+and $\beta$ playing temperature.\sidenote{Tomasz Korbak, Ethan Perez and
+Christopher Buckley made the Bayesian reading explicit for language models
+in a 2022 paper, \emph{RL with KL penalties is better viewed as Bayesian
+inference}.} RLHF with a KL penalty is, in this precise sense, updating a
+prior belief about good responses with evidence from the reward.
+
+\begin{whybox}{If the optimum has a formula, why not just compute it and skip training altogether?}
+Because of $Z(x)$. To normalise, Equation~\eqref{eq:ch05-optimum-x} sums
+$\pi_{\text{ref}}(y\given x)\,e^{r(x,y)/\beta}$ over \emph{every possible
+response}. For a vocabulary of $50{,}000$ tokens and responses up to $500$
+tokens long, that is more than $50{,}000^{500}$ sequences, a number with
+over two thousand digits. We can't enumerate them, so we can't compute
+$Z(x)$, so we can't evaluate $\pi^\star(y\given x)$ for even one response.
+Worse, even if we could evaluate it, we would still need a network that
+\emph{generates} from $\pi^\star$ token by token, and the formula only
+scores whole sequences.
+
+What we \emph{can} compute cheaply is a ratio: for two responses to the
+same prompt,
+\[
+\frac{\pi^\star(y_1\given x)}{\pi^\star(y_2\given x)}
+= \frac{\pi_{\text{ref}}(y_1\given x)}{\pi_{\text{ref}}(y_2\given x)}\,
+e^{(r(x,y_1)-r(x,y_2))/\beta},
+\]
+because $Z(x)$ cancels. Hold on to that observation. In the next section,
+the fact that comparisons make $Z$ cancel is the key that unlocks DPO.
+\end{whybox}
+
+So Theorem~\ref{thm:ch05-optimum} describes the destination without
+giving us a way to get there. That is exactly the situation RLHF is in:
+PPO is an elaborate procedure for approximating $\pi^\star$ by sampling,
+without ever computing $Z(x)$. The question for the rest of the chapter is
+whether a cleverer route exists.
+
+\begin{keyidea}
+For the KL-regularised RLHF objective, the best policy is the reference
+policy reweighted by $e^{r/\beta}$ and renormalised. The only obstacle to
+using it directly is the normaliser $Z(x)$, a sum over all possible
+responses, and that obstacle disappears whenever we compare two responses
+to the same prompt.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Your language model is secretly a reward model}\label{sec:ch05-secret}
+
+Theorem~\ref{thm:ch05-optimum} goes from a reward to a policy. Now we run
+it backwards. Take the log of Equation~\eqref{eq:ch05-optimum-x}:
+\[
+\log\pi^\star(y\given x) = \log\pi_{\text{ref}}(y\given x) + \frac{r(x,y)}{\beta} - \log Z(x),
+\]
+and solve for the reward by moving terms across and multiplying by $\beta$:
+\begin{equation}\label{eq:ch05-inverse}
+r(x, y) = \beta\log\frac{\pi^\star(y\given x)}{\pi_{\text{ref}}(y\given x)} + \beta\log Z(x).
+\end{equation}
+Read it in words: \emph{the reward of a response is $\beta$ times how much
+more likely the optimal policy makes it than the reference did, measured in
+nats, plus a constant that depends only on the prompt.} A policy and a
+reference together encode a reward.
+
+\subsection{Substituting into Bradley--Terry}
+
+Now recall where the reward came from in the first place. In
+Chapter~\ref{ch:03} we modelled a person's choice between two responses
+with the Bradley--Terry model,
+\[
+p(y_w\succ y_l\given x) = \sigma\bigl(r(x, y_w) - r(x, y_l)\bigr),
+\]
+where $\sigma$ is the logistic sigmoid. Substitute
+Equation~\eqref{eq:ch05-inverse} for both rewards:
+\begin{align*}
+r(x,y_w) - r(x,y_l)
+&= \beta\log\frac{\pi^\star(y_w\given x)}{\pi_{\text{ref}}(y_w\given x)} + \beta\log Z(x)\\
+&\quad- \beta\log\frac{\pi^\star(y_l\given x)}{\pi_{\text{ref}}(y_l\given x)} - \beta\log Z(x).
+\end{align*}
+The two $\beta\log Z(x)$ terms are identical, because both responses
+answer the same prompt, and they cancel. What's left contains nothing we
+can't compute:
+\begin{equation}\label{eq:ch05-bt-policy}
+p(y_w\succ y_l\given x) = \sigma\Bigl(\beta\log\frac{\pi^\star(y_w\given x)}{\pi_{\text{ref}}(y_w\given x)}
+- \beta\log\frac{\pi^\star(y_l\given x)}{\pi_{\text{ref}}(y_l\given x)}\Bigr).
+\end{equation}
+The probability that a person prefers one response to another has been
+written entirely in terms of the optimal policy and the reference. The
+reward has vanished, and so has the impossible normaliser.
+
+\begin{whybox}{Isn't dropping $Z(x)$ cheating? It was the hardest part of the formula.}
+It isn't dropped; it cancels exactly, and it cancels for a reason we've
+already met. Bradley--Terry only ever looks at \emph{differences} of
+rewards between two responses to the same prompt.
+Chapter~\ref{ch:03} turned this into a warning: comparisons can't tell
+$r(x,y)$ apart from $r(x,y) + c(x)$, so a reward model's absolute level for
+each prompt is meaningless. And $\beta\log Z(x)$ is precisely a
+function of the prompt alone, one particular $c(x)$. The part of the
+reward that comparisons can't see is the part we couldn't compute. That is
+not a coincidence we got lucky with; it's the same symmetry seen from two
+sides.
+
+There's one caveat. The cancellation needs the two responses to share a
+prompt. A comparison between a response to one prompt and a response to
+another would leave $\beta\log Z(x_1) - \beta\log Z(x_2)$ behind, and DPO
+couldn't use it. Preference data are always collected per prompt, so in
+practice this never bites.
+\end{whybox}
+
+Figure~\ref{fig:ch05-reparam} draws the two directions of travel. From
+any reward we can go to its optimal policy by tilting. From any policy we
+can come back to a reward by reading off log-ratios. The round trip
+doesn't return the reward we started with, but one that differs from it by
+a per-prompt constant, which is all the difference Bradley--Terry ever
+cared about.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  blob/.style={draw=accent!60, fill=accent!6, ellipse, minimum width=4.3cm, minimum height=3.0cm},
+  pt/.style={circle, fill=#1, inner sep=1.8pt},
+  lab/.style={font=\small}]
+  \node[blob] (R) at (0,0) {};
+  \node[blob, minimum width=3.0cm] (P) at (7.0,0) {};
+  \node[font=\small\bfseries, text=accent!70!black] at (0,1.85) {reward functions};
+  \node[font=\small\bfseries, text=accent!70!black] at (7.0,1.85) {policies};
+  \draw[densely dashed, black!45, rounded corners=6pt] (-1.55,-0.45) rectangle (1.55,0.75);
+  \node[pt=lmcoral] at (-1.0,0.35) {};
+  \node[pt=lmcoral] at (0.0,0.35) {};
+  \node[pt=lmcoral] at (1.0,0.35) {};
+  \node[font=\footnotesize] at (-1.0,0.0) {$r$};
+  \node[font=\footnotesize] at (0.0,0.0) {$r + c(x)$};
+  \node[font=\footnotesize] at (1.0,0.0) {$\hat r$};
+  \node[font=\scriptsize, text=black!60, align=center] at (0,-0.9) {same comparisons,\\same optimal policy};
+  \node[pt=accent] at (7.0,0.2) {};
+  \node[font=\footnotesize] at (7.0,-0.15) {$\pi^\star$};
+  \draw[lmarrow] (1.4,0.95) to[bend left=16] node[above, lab] {tilt: $\pi^\star \propto \pi_{\text{ref}}\,e^{r/\beta}$} (6.1,0.95);
+  \draw[lmarrow] (6.1,-0.95) to[bend left=16] node[below, lab] {read off: $\hat r = \beta\log(\pi^\star/\pi_{\text{ref}})$} (1.4,-0.95);
+\end{tikzpicture}
+\caption{Rewards and policies, two descriptions of the same thing. Tilting
+the reference by $e^{r/\beta}$ maps a reward to its optimal policy
+(Theorem~\ref{thm:ch05-optimum}); reading off $\beta$ times the log-ratio
+maps a policy back to a reward. Every reward in a dashed group, which
+differ only by functions of the prompt, maps to the same policy and
+predicts the same comparisons. Notice that the return trip lands on
+$\hat r = r - \beta\log Z(x)$, a member of the same group.}
+\label{fig:ch05-reparam}
+\end{figure}
+
+\subsection{The implicit reward}
+
+Here is the leap. Equation~\eqref{eq:ch05-inverse} was derived for the
+optimal policy $\pi^\star$, but its right-hand side makes sense for
+\emph{any} policy. So define, for a policy $\pi_{\bm\theta}$ with
+parameters $\bm\theta$,
+\begin{equation}\label{eq:ch05-implicit}
+\hat r_{\bm\theta}(x, y) = \beta\log\frac{\pi_{\bm\theta}(y\given x)}{\pi_{\text{ref}}(y\given x)}.
+\end{equation}
+This is the \emph{implicit reward} of $\pi_{\bm\theta}$. Something lovely
+is true of it: $\pi_{\bm\theta}$ is exactly the optimal policy for its own
+implicit reward. Check it with Theorem~\ref{thm:ch05-optimum}. Tilting the
+reference by $e^{\hat r_{\bm\theta}/\beta}$ gives
+\[
+\pi_{\text{ref}}(y\given x)\,e^{\hat r_{\bm\theta}(x,y)/\beta}
+= \pi_{\text{ref}}(y\given x)\,\frac{\pi_{\bm\theta}(y\given x)}{\pi_{\text{ref}}(y\given x)}
+= \pi_{\bm\theta}(y\given x),
+\]
+which already sums to one, so $Z(x) = 1$ and the optimum is
+$\pi_{\bm\theta}$ itself.
+
+\begin{intuition}
+Think of every possible set of weights $\bm\theta$ as carrying two
+interpretations at once: a policy, and the reward for which that policy is
+the RLHF optimum. Ordinarily we would search over rewards (train a reward
+model) and then solve for the matching optimal policy (run RL). DPO
+searches over $\bm\theta$ instead, and wherever it is in the search, the
+policy and its reward are already matched. Fitting the reward to the
+comparisons and finding its optimal policy become a single act.
+\end{intuition}
+
+Two worries deserve an answer before we build a loss on this. First,
+haven't we restricted ourselves? Rewards of the form
+$\beta\log(\pi/\pi_{\text{ref}})$ look like a special family. They are
+special only in their per-prompt level. Given any reward $r$, the implicit
+reward of its optimal policy is $r - \beta\log Z(x)$, by
+Equation~\eqref{eq:ch05-inverse}: the same reward up to a function of
+the prompt. So every reward has a representative in the family that makes
+identical predictions about every comparison, and nothing a comparison
+could teach us is lost. Rafailov and colleagues stated this as the central
+theorem of their paper, under the mild condition that
+$\pi_{\text{ref}}$ gives every response some probability. Second, the
+implicit reward has a fixed level of its own: by the calculation above,
+$\sum_y\pi_{\text{ref}}(y\given x)\,e^{\hat r_{\bm\theta}(x,y)/\beta} = 1$
+for every prompt (Exercise~\ref{exr:ch05-shift}). It is a reward whose
+per-prompt constant has been chosen for us.
+
+\begin{history}{Direct preference optimisation (2023)}
+The paper ``Direct Preference Optimization: Your Language Model is
+Secretly a Reward Model'' was posted in May 2023 by Rafael Rafailov, Archit
+Sharma and Eric Mitchell, with Stefano Ermon, Christopher Manning and
+Chelsea Finn, all at Stanford, and appeared at NeurIPS that December. Its
+ingredients were old. The closed-form optimum of a KL-regularised
+objective had long been used in reinforcement learning, in methods that
+reweight an agent's past actions by exponentiated rewards or advantages,
+and Bradley--Terry dates back to the 1950s. The new step was to put the
+two together so that the reward model disappears. The experiments were
+modest by later standards (steering the sentiment of movie reviews,
+summarising Reddit posts, single-turn dialogue) and showed DPO matching or
+beating PPO-based RLHF while being far simpler to run. Because it needed
+no sampling loop and only a single training stage, academic groups and
+open-model developers with limited compute could suddenly do preference
+tuning, and within a year DPO and its variants were a standard part of
+open post-training recipes.
+\end{history}
+
+% ------------------------------------------------------------
+\section{The DPO loss}\label{sec:ch05-dpo}
+
+We now have everything. Chapter~\ref{ch:03} trained a reward model by
+maximising the Bradley--Terry likelihood of the comparisons. We'll do
+exactly the same thing, but with the implicit reward
+$\hat r_{\bm\theta}$ in place of a separate network $r_{\bm\phi}$. Since the
+policy \emph{is} its implicit reward's optimal policy, fitting the reward
+fits the policy.
+
+\begin{definition}{The DPO loss}{ch05-dpo}
+Given a dataset $\mathcal{D}$ of comparisons $(x, y_w, y_l)$, in which
+response $y_w$ was preferred to $y_l$ for prompt $x$, a frozen reference
+policy $\pi_{\text{ref}}$ and a coefficient $\beta > 0$, the DPO loss of a
+policy $\pi_{\bm\theta}$ is
+\begin{equation}\label{eq:ch05-dpo}
+\begin{aligned}
+\mathcal{L}_{\text{DPO}}(\bm\theta) = -\,\E_{(x, y_w, y_l)\sim\mathcal{D}}
+\Bigl[\log\sigma\Bigl(&\beta\log\frac{\pi_{\bm\theta}(y_w\given x)}{\pi_{\text{ref}}(y_w\given x)}\\
+&- \beta\log\frac{\pi_{\bm\theta}(y_l\given x)}{\pi_{\text{ref}}(y_l\given x)}\Bigr)\Bigr].
+\end{aligned}
+\end{equation}
+It is the reward-model loss of Equation~\eqref{eq:ch03-rmloss} with
+$r_{\bm\phi}$ replaced by the implicit reward $\hat r_{\bm\theta}$.
+\end{definition}
+
+It helps to give the quantity inside the sigmoid a name. Write
+\begin{equation}\label{eq:ch05-h}
+h_{\bm\theta}(x, y_w, y_l) = \log\frac{\pi_{\bm\theta}(y_w\given x)}{\pi_{\text{ref}}(y_w\given x)}
+- \log\frac{\pi_{\bm\theta}(y_l\given x)}{\pi_{\text{ref}}(y_l\given x)}
+\end{equation}
+for the \emph{log-ratio margin}: how much more the policy has raised the
+winner, relative to the reference, than it has raised the loser. Then
+$\beta h_{\bm\theta} = \hat r_{\bm\theta}(x,y_w) - \hat r_{\bm\theta}(x,y_l)$
+is the implicit-reward margin, the analogue of Chapter~\ref{ch:03}'s
+$\Delta$, and the loss for one comparison is simply
+$-\log\sigma(\beta h_{\bm\theta})$.
+
+\subsection{Computing it}
+
+Every term in Equation~\eqref{eq:ch05-dpo} is a log-probability of a whole
+response, and a language model provides those by the chain rule of
+probability (\seevol{8}{Chapter 2}):
+\[
+\log\pi_{\bm\theta}(y\given x) = \sum_{t=1}^{\abs{y}}\log\pi_{\bm\theta}(y_t\given x, y_{<t}),
+\]
+one forward pass over the prompt and response, summing the log-probabilities
+of the response tokens only. That's the loss mask $m_t$ of
+Chapter~\ref{ch:02} again: prompt positions get $m_t = 0$, response
+positions $m_t = 1$. Each comparison needs four such numbers: the policy and
+the reference, each on the winner and the loser. The reference never
+changes, so its two numbers can be computed once, before training starts,
+and stored with the data. Here is the whole loss in NumPy, given per-token
+log-probabilities and masks (in the test at the bottom, every sequence has
+two prompt tokens and four response tokens).
+
+\begin{lstlisting}
+import numpy as np
+
+def seq_logp(tok_logps, mask):
+    # sum of log-probs over response tokens only
+    return (tok_logps * mask).sum(axis=-1)
+
+def dpo_loss(pw, pl, rw, rl, mw, ml, beta=0.1):
+    # pw, pl: policy per-token log-probs (batch, length)
+    # rw, rl: reference ones; mw, ml: loss masks
+    h = (seq_logp(pw, mw) - seq_logp(rw, mw)) \
+        - (seq_logp(pl, ml) - seq_logp(rl, ml))
+    loss = np.logaddexp(0.0, -beta * h)  # -log sig(bh)
+    weight = 1 / (1 + np.exp(beta * h))  # sig(-bh)
+    return loss.mean(), weight
+
+rng = np.random.default_rng(0)
+B, T = 4, 6
+rw, rl = rng.uniform(-3, -0.1, (2, B, T))
+m = np.r_[[0, 0], [1] * 4] * np.ones((B, 1))
+print(dpo_loss(rw, rl, rw, rl, m, m))  # log 2
+pw = rw + 0.2 * m                      # raise winners
+print(dpo_loss(pw, rl, rw, rl, m, m))
+\end{lstlisting}
+
+The first call, with the policy equal to the reference, prints a loss of
+$0.6931 = \log 2$ and weights of $0.5$. Every DPO run starts there, because
+at initialisation $h = 0$ for every pair and $-\log\sigma(0) = \log 2$: the
+implicit reward model is a coin flip. In the second call each winning
+response's four tokens have been made $0.2$ nats more likely, so $h = 0.8$,
+and the loss falls to $-\log\sigma(0.08) = 0.6539$. In a real
+implementation the per-token log-probabilities come from a forward pass of
+the model (log-softmax of the logits, picked out at the actual next
+tokens), and an automatic-differentiation library takes the gradient.
+The listing uses \texttt{np.logaddexp(0, -t)}, which computes
+$\log(1 + e^{-t}) = -\log\sigma(t)$ without overflow for large $\abs{t}$.
+
+\begin{example}{One comparison, by hand}{ch05-dpo}
+For a prompt $x$, the policy and the reference give these response
+log-probabilities (each a sum over tokens): for the winner,
+$\log\pi_{\bm\theta}(y_w\given x) = -14.2$ and
+$\log\pi_{\text{ref}}(y_w\given x) = -15.0$; for the loser,
+$\log\pi_{\bm\theta}(y_l\given x) = -12.9$ and
+$\log\pi_{\text{ref}}(y_l\given x) = -12.5$. Take $\beta = 0.1$.
+
+The log-ratios are $-14.2 - (-15.0) = +0.8$ for the winner and
+$-12.9 - (-12.5) = -0.4$ for the loser, so the implicit rewards are
+$0.08$ and $-0.04$, and the margin is $h = 0.8 - (-0.4) = 1.2$. The loss
+is $-\log\sigma(0.12) = -\log 0.530 = 0.635$, just below the starting
+value of $0.693$.
+
+Notice what did \emph{not} matter: that the loser is more probable than
+the winner under both models ($-12.9 > -14.2$). DPO never compares the
+two responses' raw probabilities, which depend heavily on length and
+phrasing. It compares how much each has \emph{moved} since the reference.
+\end{example}
+
+\subsection{What the gradient does}
+
+To see what training actually does to the model, differentiate the loss
+for one comparison. Two facts do all the work. From Chapter~\ref{ch:03},
+$\frac{d}{dt}\log\sigma(t) = 1 - \sigma(t) = \sigma(-t)$. And the
+reference terms in $h_{\bm\theta}$ don't depend on $\bm\theta$, so
+$\nabla_{\bm\theta}h_{\bm\theta} = \nabla_{\bm\theta}\log\pi_{\bm\theta}(y_w\given x)
+- \nabla_{\bm\theta}\log\pi_{\bm\theta}(y_l\given x)$. Write
+$\ell_{\bm\theta} = -\log\sigma(\beta h_{\bm\theta})$ for the loss of one
+comparison. By the chain rule,
+$\nabla_{\bm\theta}\ell_{\bm\theta} = -\sigma(-\beta h_{\bm\theta})\,\beta\,\nabla_{\bm\theta}h_{\bm\theta}$,
+that is,
+\begin{equation}\label{eq:ch05-grad}
+\nabla_{\bm\theta}\ell_{\bm\theta}
+= -\beta\,w_{\bm\theta}\bigl[\nabla\log\pi_{\bm\theta}(y_w\given x) - \nabla\log\pi_{\bm\theta}(y_l\given x)\bigr],
+\end{equation}
+where the weight
+\[
+w_{\bm\theta} = \sigma(-\beta h_{\bm\theta})
+= \sigma\bigl(\hat r_{\bm\theta}(x,y_l) - \hat r_{\bm\theta}(x,y_w)\bigr)
+\]
+is the probability the implicit reward model gives to the loser winning
+(we've written $\nabla$ for $\nabla_{\bm\theta}$ to save space).
+Gradient \emph{descent} moves against this, so each step raises the
+log-probability of the winner and lowers that of the loser, scaled by
+$w_{\bm\theta}$. The weight measures how wrong the implicit reward model
+currently is about this comparison: near $1$ for a comparison it gets badly
+wrong, near $0$ for one it already gets right by a wide margin. It's the
+``learn from your surprises'' structure of the reward-model gradient in
+Equation~\eqref{eq:ch03-rmgrad}, now acting on the policy's own
+log-probabilities. And since $\log\pi_{\bm\theta}(y\given x)$ is a sum over
+tokens, so is its gradient: every token of the winner gets pushed up, and
+every token of the loser pushed down, by the same weight.
+
+\begin{whybox}{Why the weight? Why not simply push winners up and losers down?}
+Because that version has no brakes. Suppose we dropped the factor
+$\sigma(-\beta h)$ and descended on
+$-\bigl[\log\pi_{\bm\theta}(y_w\given x) - \log\pi_{\bm\theta}(y_l\given x)\bigr]$.
+Its gradient is the same on every step, however well a comparison is
+already handled, so the model keeps driving the loser's probability
+towards zero long after the point has been made. Pushing probability down
+is much easier than pushing it up in a useful way (there are a million
+ways to make a response unlikely), and the model degenerates: the DPO
+paper reports that such an unweighted version made the model produce
+degenerate text. The weight is what turns ``more is better'' into
+``enough is enough'': once the implicit reward ranks a pair correctly by
+a comfortable margin, that pair falls silent and stops pulling the model
+away from the reference. The reference model, through $h$, is what
+defines ``comfortable''.
+\end{whybox}
+
+That last sentence also answers a natural question: does DPO need the
+reference model at all? It does. Without $\pi_{\text{ref}}$ inside $h$, the
+loss would reward the raw gap
+$\log\pi_{\bm\theta}(y_w\given x) - \log\pi_{\bm\theta}(y_l\given x)$, and
+nothing would tie the policy to where it started. The reference is how the
+KL leash of Equation~\eqref{eq:ch05-objective} survives inside DPO,
+invisible but present: it entered through Theorem~\ref{thm:ch05-optimum}
+and never left. The size of $\beta$ sets the leash's length here too. With
+a large $\beta$, a small log-ratio margin already makes $\beta h$ large
+and the pair goes quiet, so the policy stays close to $\pi_{\text{ref}}$;
+with a small $\beta$, $h$ has to grow large before the loss is satisfied,
+so the policy moves further. That's the behaviour of the KL coefficient in
+RLHF, as it should be.
+
+\subsection{Does it really land on the RLHF optimum?}
+
+The derivation promises that, for a perfectly flexible policy and enough
+comparisons, minimising $\mathcal{L}_{\text{DPO}}$ yields the same policy
+as maximising the RLHF objective with the true reward. That's worth
+checking with our own eyes. Figure~\ref{fig:ch05-toydpo} sets up a toy we
+can solve exactly: one prompt, ten possible responses, a policy with one
+free logit per response, and hidden ``true'' rewards that generate
+preferences through Bradley--Terry. We run DPO and compare the result with
+$\pi^\star = \pi_{\text{ref}}e^{r^\star/\beta}/Z$ from the true reward.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_toydpo.pdf}
+\caption{DPO on a toy lands on the RLHF optimum (synthetic: ten responses,
+one logit each, $\beta = 0.5$, preference pairs drawn from
+$\pi_{\text{ref}}$ and labelled by Bradley--Terry with hidden rewards).
+(a)--(d) The policy during training on the exact expected loss, as if
+comparisons were unlimited; the red outline is
+$\pi^\star\propto\pi_{\text{ref}}e^{r^\star/\beta}$, the optimum of the
+RLHF objective with the true reward. (e) The KL divergence from the
+policy to $\pi^\star$. Notice that with unlimited data DPO converges to
+$\pi^\star$ exactly, never having seen a reward, while with $400$
+comparisons it gets close but stops at a statistical error.}
+\label{fig:ch05-toydpo}
+\end{widefigure}
+
+With unlimited comparisons, the policy converges to $\pi^\star$ to within
+rounding error: Exercise~\ref{exr:ch05-consistency} proves that it must.
+With a finite sample it gets close and stops, because now it is fitting the
+particular $400$ comparisons it was given, noise included, exactly as a
+reward model would. And we can now make good on the chapter's subtitle.
+After training, read off the implicit reward
+$\beta\log(\pi_{\bm\theta}/\pi_{\text{ref}})$ of every response and plot it
+against the true reward (Figure~\ref{fig:ch05-implicit}). The points fall on
+lines of slope $1$, one per prompt, offset by $-\beta\log Z(x)$: the policy
+has learnt the reward, up to the per-prompt constant that comparisons can't
+see.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_implicit.pdf}
+\caption{The policy is secretly a reward model (synthetic: three prompts,
+twelve responses each, $1{,}500$ comparisons per prompt, $\beta = 0.5$).
+(a) The implicit reward
+$\hat r_{\bm\theta} = \beta\log(\pi_{\bm\theta}/\pi_{\text{ref}})$ of each
+response after DPO, against its true reward; the lines are the theory,
+$\hat r = r^\star - \beta\log Z(x)$. (b) After removing each prompt's mean,
+all three collapse onto one line. Marker area is proportional to
+$\pi_{\text{ref}}$. Notice that the responses the reference rarely
+produces, and that therefore appear in few comparisons, are the noisiest.}
+\label{fig:ch05-implicit}
+\end{widefigure}
+
+\begin{inpractice}
+A typical DPO run looks like a short supervised fine-tuning run.
+\begin{itemize}
+\item \emph{Start from SFT, and use it as the reference.} The policy is
+initialised from the SFT model and $\pi_{\text{ref}}$ is a frozen copy of
+it. The reference log-probabilities can be precomputed in one pass, so
+training needs one trainable model in memory, against four for PPO
+(Chapter~\ref{ch:04}).
+\item \emph{Choose $\beta$.} Values around $0.1$ are a common default;
+smaller values let the policy move further. It is worth sweeping, since the
+best value depends on the data.
+\item \emph{Go gently.} Learning rates are usually much smaller than for
+SFT, and one to three passes over the data are typical; more epochs tend
+to overfit the comparisons (Section~\ref{sec:ch05-pitfalls} shows why).
+\item \emph{Watch the implicit reward.} Libraries log the mean implicit
+rewards of chosen and rejected responses, their margin, and the
+``reward accuracy'': the fraction of pairs with $h > 0$. Accuracy on
+held-out pairs is a useful check, but like any reward-model accuracy it is
+capped by labeller agreement (Chapter~\ref{ch:03}), and a high value does
+not by itself mean the model got better.
+\end{itemize}
+Open recipes that adopted DPO include HuggingFace's Zephyr (2023) and the
+Allen Institute's T\"ulu~2, which ran it on a $70$-billion-parameter
+model. Meta's Llama~3
+report (2024) describes several rounds of rejection sampling, SFT and DPO,
+and explains that DPO was preferred to PPO partly because it needed less
+compute at that scale.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{What DPO actually does to probabilities}\label{sec:ch05-pitfalls}
+
+The derivation is exact, but it rests on two idealisations that real
+training never meets: a perfectly flexible policy, and enough comparisons
+to pin down every preference probability. Relax either one and DPO behaves
+in ways that surprise people the first time they look closely at a run.
+
+\subsection{The chosen response can lose probability}
+
+Here is the surprise. Plot $\log\pi_{\bm\theta}(y_w\given x)$ for the
+chosen responses during a DPO run and you will often see it \emph{fall}.
+The rejected responses fall faster, so the margin $h$ grows and the loss
+goes down, but the responses that people actually preferred are becoming
+less likely, not more. Where is the probability going?
+
+The loss can't tell us, because it only looks at differences.
+Equation~\eqref{eq:ch05-grad} pushes along
+$\nabla\log\pi_{\bm\theta}(y_w) - \nabla\log\pi_{\bm\theta}(y_l)$, the
+direction that separates the winner from the loser. Chosen and rejected
+responses to the same prompt usually share most of their content (often
+they differ in a sentence, or in tone), so that difference picks out the
+few features that distinguish them. Increasing those features raises the
+winner relative to the loser, but it raises even more any \emph{other}
+response that has more of those features than the winner does.
+
+Figure~\ref{fig:ch05-displace} makes this concrete with a toy small
+enough to read. Six responses to one prompt are described by two features,
+``answers the question'' and ``politeness'', and the policy's log-probabilities
+are the reference's plus a linear function of the features. The training
+pair is a polite answer (chosen) versus the same answer said curtly
+(rejected). Their difference is pure politeness, so DPO turns up
+politeness and only politeness. The chosen response's probability rises
+at first, but the response with the \emph{most} politeness, an effusive
+reply that never answers the question, rises faster and eventually takes
+most of the mass. Through all of it the margin climbs steadily and the
+loss keeps falling.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_displace.pdf}
+\caption{Likelihood displacement in a toy (synthetic: a log-linear policy
+over six responses, one DPO training pair, $\beta = 0.1$). (a) Each
+response's two features; marker area is $\pi_{\text{ref}}$. The chosen and
+rejected responses differ only in politeness. (b) Probabilities during
+training. The chosen response peaks and then declines, while an effusive
+non-answer, never seen in training, takes over. (c) Meanwhile the margin
+$h$ rises steadily. Notice that the loss is perfectly happy throughout:
+it never looked at the effusive response at all.}
+\label{fig:ch05-displace}
+\end{widefigure}
+
+Real models have billions of parameters rather than two, but the
+mechanism is the same: the loss constrains the probabilities of the
+responses in the dataset only through their differences, and whatever
+probability leaves them goes wherever the network's generalisation sends
+it. Usually that's somewhere sensible, often to responses similar to the
+winners. Sometimes it isn't.
+
+\begin{pitfall}
+\emph{Reading the loss curve as a quality curve.} A falling DPO loss and a
+rising reward accuracy say only that the implicit reward separates chosen
+from rejected responses. They are consistent with the chosen responses
+becoming less likely and with probability flowing to responses nobody has
+evaluated. It's tempting to trust them because, in SFT, a falling loss
+does mean the training responses are becoming more likely. The fix is to
+evaluate what the model \emph{generates}: sample from it and judge the
+samples (Chapter~\ref{ch:08}), and record
+$\log\pi_{\bm\theta}(y_w\given x)$ alongside the margin. A common remedy
+when the chosen responses' likelihood collapses is to add a small SFT
+term, the ordinary negative log-likelihood of $y_w$, to the DPO loss, so
+that the winners are pulled up in absolute terms and not just relative to
+the losers.
+\end{pitfall}
+
+\subsection{When the data are too sure of themselves}
+
+The second idealisation is subtler. Bradley--Terry says that a person
+prefers $y_w$ to $y_l$ with some probability strictly between $0$ and
+$1$, and the derivation of DPO quietly assumed that the data would reveal
+that probability. But a preference dataset usually contains each pair
+\emph{once}. As far as the data are concerned, $y_w$ beat $y_l$ every time
+they met: the empirical preference is exactly $1$.
+
+Look at what the DPO loss wants for such a pair. The loss
+$-\log\sigma(\beta h)$ decreases for every increase in $h$; it has no
+minimum at any finite value. Gradient descent will keep raising $h$
+for as long as it runs, mostly by pushing $\pi_{\bm\theta}(y_l\given x)$
+towards zero, and $\beta$ can slow this down but never stop it. In
+reward-model language, the maximum-likelihood reward gap for a pair that
+always goes one way is infinite, and the optimal policy for an infinite
+reward gap gives the loser zero probability, whatever $\beta$ is. The KL
+leash is still in the formula, but the data have handed it an infinite
+reward to pull against.
+
+RLHF with a reward model is less exposed to this than the algebra
+suggests, because the reward model is a single network fitted to all the
+comparisons at once: it can't give every pair an infinite gap, its
+training is usually stopped early, and its finite rewards are what PPO
+then optimises with the KL penalty intact. DPO, especially with a flexible
+model and several epochs, can fit each pair's gap separately and keep
+widening it. This is one reason why DPO runs tend to overfit as the
+epochs pile up. It also motivated the first of DPO's friends.
+
+\begin{keyidea}
+DPO's loss sees only differences of log-ratios on the comparisons in its
+dataset. Probability that leaves those responses can go anywhere, and a
+pair that the data say is always won keeps being widened without limit.
+Both effects grow with training time.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Friends: IPO and KTO}\label{sec:ch05-friends}
+
+Once people saw that a preference objective could be turned into a simple
+loss, they started asking which objective, and which data, they really
+wanted. Dozens of variants followed. Two of them are worth knowing in
+detail, because each fixes a specific weakness and each teaches something
+about what DPO is doing.
+
+\subsection{IPO: optimise win-rates, not log-odds}
+
+In late 2023 Mohammad Gheshlaghi Azar and colleagues at Google DeepMind
+traced the overfitting problem of the last section to a single ingredient.
+Write the preference probability as $p^\star(y\succ y'\given x)$. Under
+Bradley--Terry, the reward gap is its log-odds:
+\[
+r(x,y) - r(x,y') = \log\frac{p^\star(y\succ y'\given x)}{1 - p^\star(y\succ y'\given x)}.
+\]
+The log-odds function maps probabilities near $1$ to enormous numbers and a
+probability of exactly $1$ to infinity. RLHF and DPO both, in effect,
+maximise expected log-odds of winning, and that is where the infinite
+targets come from. Azar and colleagues proposed a family of objectives
+with the log-odds replaced by some other function $\Psi$ of the preference
+probability, which they called $\Psi$PO, and singled out the simplest
+choice, the identity: maximise the plain probability of winning.
+
+Concretely, pick a fixed comparison policy $\mu$ (in practice, whatever
+generated the responses in the dataset) and define the \emph{win-rate} of
+a response,
+\[
+g(x, y) = \E_{y'\sim\mu(\cdot\given x)}\bigl[p^\star(y\succ y'\given x)\bigr],
+\]
+the probability that $y$ beats a response drawn from $\mu$. IPO, for
+\emph{identity preference optimisation}, maximises
+\[
+\E_{x}\Bigl[\E_{y\sim\pi}\bigl[g(x,y)\bigr]
+- \beta\,\KL\bigl(\pi(\cdot\given x)\,\Vert\,\pi_{\text{ref}}(\cdot\given x)\bigr)\Bigr].
+\]
+\sidenote{Azar and colleagues write $\tau$ for the coefficient we call
+$\beta$; the two play the same role.}This is Equation~\eqref{eq:ch05-objective}
+with the reward $r$ replaced by the win-rate $g$, so
+Theorem~\ref{thm:ch05-optimum} applies without change:
+$\pi^\star(y\given x)\propto\pi_{\text{ref}}(y\given x)\,e^{g(x,y)/\beta}$. And
+inverting it exactly as in Section~\ref{sec:ch05-secret}, the optimal
+log-ratio margin between two responses is
+\begin{equation}\label{eq:ch05-ipo-target}
+h^\star(x, y, y') = \frac{g(x,y) - g(x,y')}{\beta}.
+\end{equation}
+Here is the point. A win-rate lies between $0$ and $1$, so
+$\abs{h^\star}\le 1/\beta$. However lopsided the preferences, the optimal
+policy never pushes a log-ratio margin beyond $1/\beta$. The leash holds.
+
+To learn this from data, IPO treats it as a regression: make the
+policy's margin $h_{\bm\theta}$ match a noisy estimate of the target. For
+a comparison in which $y_w$ won, the label ``$y_w$ won'' is a sample whose
+average is the preference probability, so regress $h_{\bm\theta}(y_w, y_l)$
+onto $1/\beta$ (``won'') and, reading the same comparison the other way
+round, $h_{\bm\theta}(y_l, y_w)$ onto $0$ (``lost''). Since swapping the
+two responses flips the sign of the margin,
+$h_{\bm\theta}(y_l,y_w) = -h_{\bm\theta}(y_w,y_l)$, the two squared errors
+for one comparison add up to
+\[
+\Bigl(h - \frac{1}{\beta}\Bigr)^2 + h^2 = 2h^2 - \frac{2h}{\beta} + \frac{1}{\beta^2}
+= 2\Bigl(h - \frac{1}{2\beta}\Bigr)^2 + \frac{1}{2\beta^2},
+\]
+where $h = h_{\bm\theta}(y_w, y_l)$ and the last step completes the square.
+Dropping the constant and the factor $2$ gives the IPO loss:
+\begin{equation}\label{eq:ch05-ipo}
+\mathcal{L}_{\text{IPO}}(\bm\theta) = \E_{(x,y_w,y_l)\sim\mathcal{D}}
+\Bigl[\Bigl(h_{\bm\theta}(x, y_w, y_l) - \frac{1}{2\beta}\Bigr)^2\Bigr].
+\end{equation}
+That regressing onto these noisy labels really recovers the target of
+Equation~\eqref{eq:ch05-ipo-target} is a short calculation with conditional
+means, which Exercise~\ref{exr:ch05-ipo} walks through.
+
+Figure~\ref{fig:ch05-ipo} puts the two losses side by side. DPO's
+logistic loss keeps rewarding a wider margin forever; IPO's squared loss
+has a floor at $h = 1/(2\beta)$ and pushes \emph{back} if the margin
+overshoots. On a pair that is always won, DPO drives the loser's
+log-probability down without limit, while IPO stops at a finite margin and
+leaves the loser with a small but non-zero probability.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_ipo.pdf}
+\caption{DPO versus IPO when the data are certain (synthetic: four
+responses, one logit each, $\beta = 0.1$, a dataset in which $y_1$ beat
+$y_2$ every time; IPO's loss is scaled by $\beta^2$ so that both runs use
+the same step size). (a) Both losses against the implicit-reward margin
+$\beta h$: DPO's has no minimum, IPO's has one at $\beta h = \frac12$.
+(b) The log-ratio margin during training. (c) The loser's log-probability.
+Notice the logarithmic step axis: DPO's margin grows roughly like the
+logarithm of training time and never stops, while IPO's settles at
+$h = 1/(2\beta) = 5$.}
+\label{fig:ch05-ipo}
+\end{widefigure}
+
+\begin{example}{What IPO's target means}{ch05-ipo}
+With $\beta = 0.1$, IPO aims for a log-ratio margin of
+$h = 1/(2\times 0.1) = 5$ nats on every comparison in the data. That means
+the policy should raise the winner's probability, relative to the
+reference, by a factor $e^5\approx 148$ more than it raises the loser's.
+If, as in Figure~\ref{fig:ch05-ipo}, the winner was already likely, most
+of that factor comes from lowering the loser. With $\beta = 0.5$ the
+target is $h = 1$, a factor of only $e\approx 2.7$: a larger $\beta$ means
+a shorter leash. For DPO, the same pair would have a loss of
+$-\log\sigma(0.1\times 5) = 0.474$ at $h = 5$, still well above zero, so
+DPO would keep pushing.
+\end{example}
+
+\subsection{KTO: learning from thumbs up and thumbs down}
+
+Every method so far needs \emph{pairs}: two responses to the same prompt
+and a judgement between them. That's expensive data. What products
+collect in abundance is something simpler: a single response and a thumbs
+up or thumbs down. Can we learn from that?
+
+In 2024 Kawin Ethayarajh, Winnie Xu, Niklas Muennighoff, Dan Jurafsky and
+Douwe Kiela proposed a loss for exactly this setting, and they built it
+from an unexpected source: the psychology of how people value gains and
+losses.
+
+\begin{history}{Kahneman, Tversky and prospect theory (1979)}
+In 1979 the psychologists Daniel Kahneman and Amos Tversky published
+``Prospect Theory: An Analysis of Decision under Risk'' in the economics
+journal \emph{Econometrica}. Through simple questionnaires about gambles,
+they showed that people systematically violate the standard economic model
+of a rational decision-maker. People judge outcomes as gains or losses
+relative to a \emph{reference point}, usually the status quo, not as final
+states of wealth. Their sensitivity diminishes as gains or losses grow,
+so the difference between winning \$10 and \$20 feels bigger than that
+between \$1{,}010 and \$1{,}020. And losses loom larger than gains: losing
+\$100 hurts more than winning \$100 pleases. In a 1992 refinement,
+Tversky and Kahneman estimated the value function as roughly
+$v(z) = z^{0.88}$ for gains and $v(z) = -2.25\,(-z)^{0.88}$ for losses
+(Figure~\ref{fig:ch05-prospect}a). Tversky died in 1996; Kahneman received
+the Nobel Memorial Prize in Economic Sciences in 2002, largely for this
+work.
+\end{history}
+
+Ethayarajh and colleagues noticed that the losses we've been using can be
+read as \emph{value functions} in this sense: each scores a response by a
+function of its implicit reward relative to some reference. Their
+\emph{Kahneman--Tversky optimisation} (KTO) chooses one with the
+prospect-theory shape on purpose. Write
+$r_{\bm\theta}(x,y) = \log\bigl(\pi_{\bm\theta}(y\given x)/\pi_{\text{ref}}(y\given x)\bigr)$
+for the log-ratio (the implicit reward without its factor $\beta$), and
+let $z_0$ be a \emph{reference point}: an estimate of the KL divergence of
+the current policy from the reference, which is the average of
+$r_{\bm\theta}$ over the policy's own outputs. The KTO loss for one
+example is
+\begin{equation}\label{eq:ch05-kto}
+\ell_{\text{KTO}}(x,y) =
+\begin{cases}
+\lambda_D\Bigl(1 - \sigma\bigl(\beta\,(r_{\bm\theta}(x,y) - z_0)\bigr)\Bigr) & \text{$y$ desirable},\\[4pt]
+\lambda_U\Bigl(1 - \sigma\bigl(\beta\,(z_0 - r_{\bm\theta}(x,y))\bigr)\Bigr) & \text{$y$ undesirable},
+\end{cases}
+\end{equation}
+averaged over the dataset, where ``desirable'' means a thumbs up and
+``undesirable'' a thumbs down. The weights $\lambda_D,\lambda_U>0$ let us
+balance the two kinds of example, for instance when thumbs-down are rarer.
+
+Read it with Figure~\ref{fig:ch05-prospect}b. A desirable response is a
+``gain'' if the policy has raised it more than it raises its typical
+output ($r_{\bm\theta} > z_0$), and its loss falls as it does. An
+undesirable response should sit below the reference point, and its loss
+falls as it sinks. Both curves are sigmoids, so both saturate: an
+example that is already far on the right side of $z_0$ contributes
+almost no gradient, just as in DPO, and the S-shape mirrors Kahneman and
+Tversky's concave gains and convex losses. Setting $\lambda_U > \lambda_D$
+would make the model, like the people in their questionnaires, care more
+about avoiding bad outputs than about producing good ones.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_prospect.pdf}
+\caption{From human decisions to a loss. (a) The value function of
+prospect theory, with Tversky and Kahneman's 1992 estimates: concave for
+gains, convex and about $2.25$ times steeper for losses. (b) The KTO loss
+for one example against $z = \beta(r_{\bm\theta} - z_0)$, with
+$\lambda_D = \lambda_U = 1$. Notice that each kind of example is judged
+against the same reference point $z_0$, and that the gradient (dashed)
+vanishes far from it in both directions.}
+\label{fig:ch05-prospect}
+\end{widefigure}
+
+\begin{whybox}{Why does KTO need the reference point $z_0$? Couldn't each example just raise or lower its own log-ratio?}
+Without $z_0$, a thumbs-up example would ask for
+$r_{\bm\theta}(x,y) > 0$ and a thumbs-down for $r_{\bm\theta}(x,y) < 0$.
+But log-ratios are not independent: probabilities must sum to one, so
+raising some responses' log-ratios lowers others'. In fact, averaged over
+the policy's own outputs the log-ratio is
+$\E_{y\sim\pi_{\bm\theta}}[r_{\bm\theta}(x,y)] = \KL(\pi_{\bm\theta}\,\Vert\,\pi_{\text{ref}})\ge 0$,
+so as soon as the policy moves at all, its typical output has a positive
+log-ratio. Zero is the wrong yardstick; ``more than typical'' is the right
+one. That's what $z_0$ supplies. In pair-based DPO the loser plays the
+role of the yardstick for the winner. KTO has no partner, so it compares
+each response with the policy's average behaviour instead. In practice
+$z_0$ is estimated from the current batch (by scoring responses against
+prompts they weren't written for) and treated as a constant, so no
+gradient flows through it.
+\end{whybox}
+
+KTO's authors reported results comparable to DPO's at the model sizes
+they tested, which made it attractive wherever thumbs-up and thumbs-down
+data are plentiful and careful pairwise comparisons are not. Many other
+variants exist. Two popular 2024 ones drop the reference model entirely:
+SimPO scores each response by its average log-probability per token and
+asks the winner to beat the loser by a fixed margin, and ORPO folds a
+preference term into the SFT loss so that a single stage does both jobs.
+The trade-off is the one this chapter keeps returning to: without
+$\pi_{\text{ref}}$ there is no explicit leash, and something else
+(length normalisation, a margin, an SFT term, early stopping) has to keep
+the policy sensible.
+
+% ------------------------------------------------------------
+\section{Online versus offline}\label{sec:ch05-online}
+
+There is one more difference between DPO and RLHF, and in practice it may
+be the most important one. RLHF with PPO is \emph{on-policy}, in the sense
+of \seevol{9}{Chapter 6}: every update uses responses the current policy
+just wrote, scored by the reward model on the spot. DPO as we've described
+it is \emph{offline}: the comparisons were collected once, before
+training, on responses written by some other policy, often the SFT model
+and sometimes entirely different models. As DPO trains, the policy moves
+away from the policy that wrote the data, and the data never follow.
+
+\begin{whybox}{If DPO and RLHF have the same optimum, how can it matter where the data came from?}
+Because ``the same optimum'' was proved for a perfectly flexible policy and
+unlimited, noise-free preference information about every response. Real
+policies are networks with limited capacity, and real data cover a
+vanishing fraction of all possible responses. Then what you learn depends
+on \emph{which} responses you have information about. The DPO loss only
+involves the log-probabilities of responses in the dataset, and
+Equation~\eqref{eq:ch05-grad} only ever moves the model along directions
+that distinguish them. What the policy does on responses far from the data
+is decided by how the network generalises, and nothing in the loss checks
+it. An on-policy method has a built-in check: if the policy starts putting
+mass on some new kind of response, it samples those responses, they get
+scored, and a bad score pushes back. The scores are only as good as the
+judge, which is the reward-hacking story of Chapter~\ref{ch:03}, but at
+least the judge is \emph{asked}.
+\end{whybox}
+
+Figure~\ref{fig:ch05-online} shows this happening in a small but complete
+simulation. The response space is a line; quality rises along it up to a
+point and then falls steeply (think of adding detail to an answer, which
+helps until it turns into padding). The reference policy rarely ventures
+into the region where quality falls, so comparisons drawn from it say
+almost nothing about that region. The policy family is deliberately
+simple, a reference tilted by a quadratic, so it must generalise from what
+it sees. Offline DPO fits the comparisons it has, where ``more is better''
+holds almost everywhere, extrapolates that trend, and with a small $\beta$
+carries the policy deep into the region where quality collapses.
+\emph{Online} DPO runs the identical loss but draws fresh pairs from the
+current policy at every step and has them labelled by the same
+preferences. As soon as the policy wanders past the peak, its own samples
+reveal the drop, and it settles almost exactly on the ideal policy.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_online.pdf}
+\caption{Offline versus online DPO (synthetic: a one-dimensional response
+space, $\pi_{\text{ref}} = \mathcal{N}(0,1)$, a policy family
+$\log\pi_{\bm\theta} = \log\pi_{\text{ref}} + \theta_1 y + \theta_2 y^2/4 +
+\text{const}$, Bradley--Terry preferences from the true reward, and exact
+expected gradients as if comparisons were unlimited). (a) The true reward,
+and the converged policies at $\beta = 0.2$; the dashed curve is the ideal
+$\pi^\star\propto\pi_{\text{ref}}e^{r^\star/\beta}$. (b) Each method's true
+reward against its KL from the reference, one dot per value of $\beta$
+from $2$ down to $0.08$. Notice that the two agree for large $\beta$, but
+as the leash lengthens offline DPO overshoots into the region its data
+barely covered, while online DPO tracks the ideal curve.}
+\label{fig:ch05-online}
+\end{widefigure}
+
+The toy is rigged to make the point vividly, but the effect it shows is a
+real one. In 2024 several groups compared the two families head to head.
+Shusheng Xu and colleagues' study, pointedly titled ``Is DPO superior to
+PPO for LLM alignment?'', found that carefully tuned PPO beat DPO on a
+range of tasks, and argued that DPO can settle on policies that exploit
+responses far from its training data; a Google DeepMind team led by Yunhao
+Tang reported a consistent advantage for online methods over offline ones
+in their experiments. The practical response has been to make DPO less offline.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  bx/.style={lmnode, text width=2.3cm, minimum height=2.45cm, font=\scriptsize\sffamily,
+    anchor=north},
+  lab/.style={font=\scriptsize, text=black!65, align=center}]
+  \node[bx, fill=accent!5] (a) at (0,0) {\textbf{Offline DPO}\\[3pt]one fixed dataset,\\often written by\\other models,\\labelled once};
+  \node[bx, fill=accent!11] (b) at (2.95,0) {\textbf{Iterative DPO}\\[3pt]rounds: sample\\from the latest\\model, label it,\\train, repeat};
+  \node[bx, fill=accent!18] (c) at (5.9,0) {\textbf{Online DPO}\\[3pt]fresh pairs from\\the current policy,\\judged for\\every batch};
+  \node[bx, fill=accent!26] (d) at (8.85,0) {\textbf{RLHF (PPO)}\\[3pt]fresh samples\\every step, scored\\by a reward model;\\value head, KL};
+  \draw[lmarrow] (-1.25,-2.75) -- (10.1,-2.75);
+  \node[lab, anchor=north] at (4.42,-2.85) {data match the current policy more closely;\\more sampling and judging during training};
+\end{tikzpicture}
+\caption{From offline to online. Moving right, the training data are
+generated closer to the policy being trained, at the cost of generating
+and judging responses during training. Notice that the loss can stay the
+same (the middle two use the DPO loss unchanged); what changes is where
+the comparisons come from.}
+\label{fig:ch05-spectrum}
+\end{figure}
+
+Figure~\ref{fig:ch05-spectrum} lays out the options. \emph{Iterative DPO}
+works in rounds: train on a batch of comparisons, sample new responses
+from the improved model, have them judged, and train again; some recipes
+also reset $\pi_{\text{ref}}$ to the previous round's model. This is what
+the Llama~3 report describes, and in spirit what Anthropic's 2022
+assistant and Llama~2 did when they refreshed their reward models in
+rounds (Chapter~\ref{ch:03}). \emph{Online DPO} goes all the way: for every
+batch, sample two responses per prompt from the current policy, ask a
+judge which is better, and take one DPO step. The judge can be a reward
+model, but increasingly it is another language model prompted to compare
+the two responses, which is the subject of Chapter~\ref{ch:06}. At that
+point the line between ``RL'' and ``preference optimisation'' has become
+blurry: an online DPO loop samples from its policy, collects feedback and
+updates, which is reinforcement learning in everything but name, minus the
+value network and with a loss whose optimum we can write down.
+
+\begin{inpractice}
+Choosing among the methods of this volume is mostly a question of what
+data and compute you have.
+\begin{itemize}
+\item \emph{A fixed set of good comparisons and a modest budget:} offline
+DPO (or IPO, if you train for many epochs) from the SFT model is a strong,
+simple baseline.
+\item \emph{Thumbs-up and thumbs-down logs, no pairs:} KTO.
+\item \emph{A judge you trust and budget to sample during training:} make
+the data on-policy, with iterative or online DPO, or with RLHF if you can
+afford its machinery.
+\item \emph{Rewards that can be checked automatically}, such as whether a
+maths answer is correct or a program passes its tests: on-policy RL comes
+into its own, because the judge is cheap and can't be flattered.
+Chapter~\ref{ch:07} follows that road to today's reasoning models.
+\end{itemize}
+Whatever the method, keep a held-out evaluation of generated samples, and
+watch response length, which preference-tuned models of every kind are
+prone to inflate.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch05-summary}
+
+The KL-regularised objective that RLHF maximises has an exact solution:
+the reference policy, reweighted by $e^{r/\beta}$ and renormalised. The
+normaliser $Z(x)$ is a sum over all possible responses and can't be
+computed, which is why RLHF needs PPO to approximate the optimum. But
+inverting the solution expresses the reward as $\beta$ times a log-ratio
+of the optimal policy to the reference plus $\beta\log Z(x)$, and when
+that expression is substituted into the Bradley--Terry model the
+normaliser cancels, because comparisons only ever see reward differences
+within a prompt. Every policy is the optimal policy for its own implicit
+reward $\beta\log(\pi_{\bm\theta}/\pi_{\text{ref}})$, so maximising the
+Bradley--Terry likelihood of that implicit reward trains the policy and
+its reward model in one step. That is DPO: a logistic loss on log-ratio
+margins, whose gradient pushes winners up and losers down in proportion to
+how wrong the implicit reward currently is.
+
+DPO's loss constrains only differences of log-probabilities on the
+comparisons it has. Probability that leaves those responses can go
+anywhere, including to responses nobody evaluated, and a pair that the data
+say is always won is widened without limit. IPO replaces log-odds with
+win-rates, giving a bounded target and a squared loss; KTO learns from
+unpaired thumbs-up and thumbs-down by judging each response against a
+reference point, borrowing the shape of prospect theory. Finally, all of
+these methods work best when the data come from the policy being trained,
+which pushes practice from offline DPO towards iterative and online
+variants that sit very close to reinforcement learning.
+
+\begin{recap}
+\begin{itemize}
+\item You can derive the optimal policy of the KL-regularised objective by
+rewriting the objective as $\beta\log Z - \beta\,\KL(\pi\,\Vert\,\pi^\star)$,
+and check it in the limits $\beta\to 0$ and $\beta\to\infty$.
+\item You can explain why the optimum can't be computed directly, and why
+the normaliser $Z(x)$ cancels in comparisons between responses to the same
+prompt.
+\item You can invert the optimum to express a reward through a policy,
+define the implicit reward, and explain the sense in which a language
+model is ``secretly a reward model''.
+\item You can write down the DPO loss, compute it from per-token
+log-probabilities with a loss mask, and evaluate it by hand.
+\item You can derive the DPO gradient and interpret its weight, and
+explain the role of $\pi_{\text{ref}}$ and $\beta$.
+\item You can explain likelihood displacement and why DPO overfits
+deterministic preferences, and describe the remedies.
+\item You can derive the IPO loss from a bounded win-rate objective, and
+state and interpret the KTO loss and its reference point.
+\item You can explain the difference between offline, iterative and online
+preference optimisation, and why on-policy data matter for a policy with
+limited capacity.
+\end{itemize}
+\end{recap}
+
+Every method in this chapter, and in the two before it, runs on human
+judgements: someone has to read two responses and say which is better.
+That is slow, expensive and, for hard questions, beyond what a busy
+labeller can check. Chapter~\ref{ch:06} asks what happens when we hand the
+judging to a model, guided by a short list of written principles, and
+whether models can help us supervise models that may one day be better at
+the task than we are.
+
+\exercisesection
+\begin{exlist}
+\item\label{exr:ch05-words} \easy A colleague says: ``DPO is RLHF without
+the reward model.'' In a few paragraphs, explain (a) in what sense this is
+right, (b) in what sense a reward model is still present, and where it
+lives, and (c) two things DPO needs that ordinary SFT on the chosen
+responses does not, and why each is needed.
+
+\item\label{exr:ch05-numbers} \easy For one comparison and $\beta = 0.2$,
+the response log-probabilities are
+\begin{align*}
+\log\pi_{\bm\theta}(y_w\given x) &= -20.0, & \log\pi_{\text{ref}}(y_w\given x) &= -21.5,\\
+\log\pi_{\bm\theta}(y_l\given x) &= -18.0, & \log\pi_{\text{ref}}(y_l\given x) &= -18.5.
+\end{align*}
+(a) Compute the two implicit rewards, the margin $h$, the DPO loss and the
+gradient weight $\sigma(-\beta h)$. (b) After further training, both policy
+log-probabilities have fallen by $2$ nats. What are the new loss and weight?
+What does this tell you about what the DPO loss can and cannot see?
+
+\item\label{exr:ch05-lagrange} \medium Rederive
+Theorem~\ref{thm:ch05-optimum} for a finite set of $K$ responses with
+Lagrange multipliers (\seevol{2}{Chapter 6}). Maximise
+$\sum_k \pi_k r_k - \beta\sum_k\pi_k\log(\pi_k/\pi_{\text{ref},k})$
+subject to $\sum_k\pi_k = 1$, assuming every $\pi_{\text{ref},k} > 0$.
+Show that the stationary point is $\pi_k\propto\pi_{\text{ref},k}e^{r_k/\beta}$,
+and explain why it is a maximum. (You may ignore the constraints
+$\pi_k\ge 0$; explain why they turn out not to bind.)
+
+\item\label{exr:ch05-shift} \medium (a) Show directly from
+Equation~\eqref{eq:ch05-optimum-x} that replacing $r(x,y)$ by
+$r(x,y) + c(x)$ leaves $\pi^\star$ unchanged, and find how $Z(x)$ changes.
+(b) Show that the implicit reward of any policy satisfies
+$\sum_y\pi_{\text{ref}}(y\given x)\exp\bigl(\hat r_{\bm\theta}(x,y)/\beta\bigr) = 1$.
+(c) For Example~\ref{ex:ch05-tilt}, compute the implicit rewards of
+$\pi^\star$ and verify that they equal $r - \log Z$.
+
+\item\label{exr:ch05-tabular} \medium A policy over $K$ responses to one
+prompt has one logit per response, $\pi_{\bm\theta} = \softmax(\vect{z})$
+with $\vect{z}\in\R^K$. (a) Show that
+$\nabla_{\vect{z}}\bigl[\log\pi_{\bm\theta}(y_w) - \log\pi_{\bm\theta}(y_l)\bigr] = \vect{e}_w - \vect{e}_l$,
+where $\vect{e}_k$ is the $k$-th standard basis vector. (b) Deduce that DPO
+gradient steps never change the logits of responses that appear in no
+comparison, and never change the sum of all logits. (c) Take $K = 3$, logits
+starting at $\vect{z} = (0, 0, 0)$, and one DPO step that adds $+1$ to $z_1$
+and $-1$ to $z_2$. Compute the probability of the unseen response 3 before
+and after. Did it change? Why?
+
+\item\label{exr:ch05-certain} \medium A dataset contains a single
+comparison, $y_1\succ y_2$, repeated many times. (a) Show that the DPO
+loss has no minimiser at any finite margin, whatever $\beta > 0$. (b) Find
+the minimiser of the IPO loss. (c) For the tabular policy of
+Figure~\ref{fig:ch05-ipo}, with $\pi_{\text{ref}} = (0.4, 0.3, 0.2, 0.1)$,
+$\beta = 0.1$, and IPO training that only moves $z_1$ up and $z_2$ down by
+equal amounts $a$, find $a$ at the IPO optimum and the resulting
+$\pi_{\bm\theta}(y_2)$.
+
+\item\label{exr:ch05-ipo} \hard (Why IPO's regression works.) Fix a prompt,
+a finite set of responses, a sampling distribution $\mu$ and preference
+probabilities $p_{ij} = p^\star(i\succ j)$ with $p_{ij} + p_{ji} = 1$.
+Consider margins of the form $h(i,j) = f_i - f_j$ for a vector $\vect{f}$,
+and the regression loss
+\[
+\mathcal{R}(\vect{f}) = \sum_{i,j}\mu_i\mu_j\Bigl[p_{ij}\bigl(f_i - f_j - \tfrac{1}{\beta}\bigr)^2
++ (1 - p_{ij})\bigl(f_i - f_j\bigr)^2\Bigr],
+\]
+the expected squared error when the label ``$i$ won'' is regressed onto
+$1/\beta$ and ``$i$ lost'' onto $0$. Show that every minimiser satisfies
+$f_i - f_j = (g_i - g_j)/\beta$, where $g_i = \sum_j\mu_j p_{ij}$ is the
+win-rate of Equation~\eqref{eq:ch05-ipo-target}.
+
+\item\label{exr:ch05-kto} \medium With $\beta = 0.1$, $\lambda_D =
+\lambda_U = 1$ and reference point $z_0 = 0.5$, compute the KTO loss and
+the derivative of the loss with respect to $r_{\bm\theta}$ for (a) a
+desirable response with $r_{\bm\theta} = 3.0$ and (b) an undesirable
+response with $r_{\bm\theta} = 2.0$. (c) Explain why the undesirable
+response is penalised even though its log-ratio is positive, and what
+would happen to both losses if the policy drifted so that $z_0$ rose to
+$2.5$.
+
+\item\label{exr:ch05-code} \medium (Coding.) Extend the listing of
+Section~\ref{sec:ch05-dpo} with a function \texttt{ipo\_loss} implementing
+Equation~\eqref{eq:ch05-ipo} on the same inputs. Check that at
+initialisation (policy equal to reference) it equals $1/(4\beta^2)$, and
+that in the listing's second call it is smaller. Then find, by trial, the
+shift of the winners' token log-probabilities (applied as in the listing)
+that minimises the IPO loss when $\beta = 0.1$, and explain the answer.
+
+\item\label{exr:ch05-consistency} \hard (DPO recovers the RLHF optimum.)
+Fix one prompt, a finite set of $K$ responses, a reference with every
+$\pi_{\text{ref},k} > 0$, and true rewards $r_k$. Comparisons $(i, j)$ are
+drawn with $i$ and $j$ independently from $\pi_{\text{ref}}$, and $i$ is
+labelled the winner with probability $\sigma(r_i - r_j)$. (a) Write the
+expected DPO loss for a tabular policy, grouping the two possible labels of
+each pair. (b) Using the fact that $-p\log\sigma(t) - (1-p)\log\sigma(-t)$
+is minimised over $t$ exactly at $t = \log\frac{p}{1-p}$, show that the
+expected loss is minimised exactly when $\beta(h_i - h_j) = r_i - r_j$ for
+all $i, j$, where $h_k = \log(\pi_{\bm\theta,k}/\pi_{\text{ref},k})$.
+(c) Conclude that the minimiser is $\pi^\star\propto\pi_{\text{ref}}e^{r/\beta}$.
+Which assumption fails if some response is never sampled?
+\end{exlist}

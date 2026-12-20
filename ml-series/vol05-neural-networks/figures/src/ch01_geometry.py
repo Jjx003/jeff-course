@@ -59,8 +59,11 @@ a1.text(x[0] + 0.14, x[1] + 0.06, r"$\mathbf{x}$", fontsize=9.5, va="bottom")
 dist = (w @ x + b) / nw
 proj = x - dist * w / nw
 a1.plot([x[0], proj[0]], [x[1], proj[1]], color=lm.GOLD, lw=1.4, ls=(0, (3, 1.5)), zorder=6)
-lm.annotate(a1, "signed distance\n" r"$(\mathbf{w}\cdot\mathbf{x}+b)/\|\mathbf{w}\|$",
-            xy=(x + proj) / 2, xytext=(-2.85, 1.9), color=lm.WARN, ha="left", va="center")
+a1.annotate("signed distance\n" r"$(\mathbf{w}\cdot\mathbf{x}+b)/\|\mathbf{w}\|$",
+            xy=(x + proj) / 2, xytext=(-2.9, 0.35), color=lm.WARN, ha="left", va="center",
+            fontsize=7.5,
+            arrowprops=dict(arrowstyle="-|>", color=lm.WARN, lw=0.8, shrinkA=2, shrinkB=3,
+                            connectionstyle="arc3,rad=-0.2"))
 a1.text(2.85, -0.9, r"$\hat y=+1$", color=lm.ACCENT, fontsize=8.5, ha="right")
 a1.text(-2.85, -1.7, r"$\hat y=-1$", color=lm.CORAL, fontsize=8.5, ha="left")
 a1.text(2.45, -2.6, r"$\mathbf{w}\cdot\mathbf{x}+b=0$", fontsize=8, color=lm.INK,

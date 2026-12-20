@@ -1,6 +1,6 @@
 """Chapter 5: saturation of sigmoid and tanh.
 (a) sigmoid and its derivative (max 1/4); (b) tanh and its derivative (max 1);
-(c) the average slope E[f'(a)] when the pre-activation a ~ N(0, s^2),
+(c) the average slope E[phi'(a)] when the pre-activation a ~ N(0, s^2),
 computed by numerical integration, as the spread s grows."""
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "shared"))
@@ -59,5 +59,5 @@ ax.set_xlim(0, 8); ax.set_ylim(0, 1.05)
 ax.set_xlabel(r"spread $\tau$ of $a\sim\mathcal{N}(0,\tau^2)$", labelpad=1)
 ax.set_yticks([0, 0.25, 0.5, 0.75, 1])
 lm.annotate(ax, "most units\nsaturated", xy=(6.5, Et[np.searchsorted(s, 6.5)]), xytext=(4.6, 0.55), color=lm.GRAY)
-fig.text(0.725, 0.98, r"(c) average slope $\mathbb{E}[f'(a)]$", fontsize=8.5, va="top")
+fig.text(0.725, 0.98, r"(c) average slope $\mathbb{E}[\phi'(a)]$", fontsize=8.5, va="top")
 lm.save(fig, __file__, "ch05_saturation")

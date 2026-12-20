@@ -1,0 +1,329 @@
+\section*{Chapter 2: Supervised Fine-Tuning}
+
+\solution{2.1}
+(a) The Superficial Alignment Hypothesis says that almost all of a model's
+knowledge and capabilities are acquired in pretraining, and that alignment
+(here, SFT) mostly teaches the model which format and style to use when it
+is talking to a user. The mixture-of-authors picture of Chapter~1 makes this
+plausible. A base model has absorbed many ``authors'': textbook writers,
+patient forum experts, support agents. When it sees a request, it guesses
+which kind of document it is in and continues in that voice. SFT does not
+have to build a helpful author from nothing; it only has to teach the model
+that, whenever text looks like a chat with a user, the helpful author is
+the one speaking. Selecting among existing behaviours is a small change, and
+small changes need little data. The size of the pretraining corpus is not
+the right comparison, because SFT is not trying to add to what pretraining
+learnt; it is steering it.
+
+(b) Any of: the token-level comparison of Lin and colleagues (2023), which
+found that base and fine-tuned models agree on the top token at most
+positions and differ mainly on stylistic tokens; LIMA's ablation in which a
+sixteen-fold increase in examples from one source left quality roughly flat
+while quality filtering and diversity helped; the finding of Gudibande and
+colleagues that imitation models copy a teacher's style far more readily
+than its knowledge; QLoRA's observation that 9,000 high-quality examples
+beat 450,000 Flan examples for chat quality.
+
+(c) Any goal that needs the model to acquire substantial \emph{new}
+knowledge or skill rather than a new manner: teaching it a new programming
+language, the contents of a large internal document collection, a new
+natural language it saw little of in pretraining, or a demanding new
+reasoning skill. Such goals require changing what the model knows, which is
+a much larger change (and, in LoRA terms, a higher-rank one); worse, as the
+chapter explains, training it to state facts it does not know can teach it
+to bluff.
+
+\solution{2.2}
+(a) The rendered sequence (special tokens in angle brackets) is
+\begin{center}
+\small\ttfamily
+\begin{tabular}{l}
+<|system|> You are a concise assistant. <|end|>\\
+<|user|> Name a prime number. <|end|>\\
+<|assistant|> \underline{7} \underline{<|end|>}\\
+<|user|> Another? <|end|>\\
+<|assistant|> \underline{11} \underline{<|end|>}
+\end{tabular}
+\end{center}
+The underlined tokens are the scored targets: the two assistant replies and
+the end-of-turn token after each. (If ``11'' is split into two tokens, both
+are scored. If the template puts a newline after each role header, that
+newline belongs to the prompt side and is not scored.) Note that the first
+reply is scored even though the conversation continues afterwards: every
+assistant turn is a training target, each conditioned on all the turns
+before it.
+
+(b) The model never sees \texttt{<|end|>} as a target after an assistant
+message, so it never learns to produce it. At inference the decoding loop
+stops only when the model emits \texttt{<|end|>} (or hits a length limit), so
+the model finishes its answer and carries on writing: more text, repetitions,
+or something resembling the next turn of a conversation. Since the user
+turns and role headers were masked, it was never trained to write those
+either, so what follows the answer is essentially unconstrained base-model
+continuation. In practice runs end at the maximum length.
+
+(c) The same failure. A token labelled $-100$ is in the model's input, so the
+model learns what tends to \emph{follow} \texttt{<|end|>}, but its own
+probability of \emph{producing} \texttt{<|end|>} is never rewarded. Worse,
+every scored prediction pushes \emph{down} the probability of all the
+tokens that were not the target (the softmax gradient of
+\seevol{4}{Chapter 4}, $\partial\mathcal{L}/\partial z_v = p_v -
+[v = \text{target}]$, is positive for every non-target token $v$), and
+\texttt{<|end|>} is never the target. So its probability, small to begin
+with because the token is new, is actively driven towards zero, and the
+model essentially never stops.
+
+\solution{2.3}
+(a) The losses of the five scored tokens are
+$-\log 0.8 = 0.2231$, $-\log 0.5 = 0.6931$, $-\log 0.9 = 0.1054$,
+$-\log 0.4 = 0.9163$ and $-\log 0.7 = 0.3567$, which sum to $2.2946$. The
+masked loss is their mean, $2.2946/5 = 0.459$ nats per token.
+
+(b) Unmasked, the 11 prompt-side predictions add $11\times2.0 = 22$ to the
+sum, and the count rises to $16$:
+$(2.2946 + 22)/16 = 24.2946/16 = 1.518$. The prompt tokens supply
+$22/24.29 \approx 91\%$ of the total loss, so they would dominate the
+gradient: most of the learning would go into predicting the user's words and
+the template, not the assistant's replies.
+
+(c) Turn 1: $(0.2231+0.6931+0.1054)/3 = 1.0217/3 = 0.341$. Turn 2:
+$(0.9163+0.3567)/2 = 1.2730/2 = 0.637$. Stored as two examples (each with all
+earlier turns as its prompt) and combined by a sequence mean:
+$(0.341 + 0.637)/2 = 0.489$. This differs from (a) because the short second
+turn now counts as much as the longer first one: each of its tokens has
+weight $1/4$ instead of $1/5$, and each token of turn 1 has weight $1/6$.
+
+\solution{2.4}
+(a) Token mean over the batch: total loss $8 + 15 + 192 = 215$ over
+$10 + 30 + 160 = 200$ tokens, so $215/200 = 1.075$. Every token has weight
+$1/200 = 0.005$.
+
+(b) Micro-batch token means: $(8+15)/(10+30) = 23/40 = 0.575$ and
+$192/160 = 1.200$. Their average is $(0.575 + 1.200)/2 = 0.8875$. In this
+scheme a token in micro-batch 1 has weight $\tfrac12\cdot\tfrac1{40} =
+\tfrac1{80} = 0.0125$, two and a half times its correct weight, and a token
+in micro-batch 2 has weight $\tfrac12\cdot\tfrac1{160} = \tfrac1{320}
+\approx 0.0031$, under two-thirds of its correct weight.
+
+(c) Sequence mean: $\tfrac13(8/10 + 15/30 + 192/160) = \tfrac13(0.8 + 0.5 +
+1.2) = 0.833$. The buggy value $0.8875$ is much closer to the sequence mean
+than to the token mean, because it too averages over groups rather than
+tokens, but it equals neither: its weights depend on how conversations
+happened to be grouped into micro-batches, which is an accident of the data
+loader. The fix is to sum the token losses of all micro-batches and divide
+once by $200$.
+
+\solution{2.5}
+(a) Write $\E$ for $\E_{x\sim p}\E_{y\sim p_{\mathcal{D}}(\cdot\given x)}$.
+Adding and subtracting $\log p_{\mathcal{D}}(y\given x)$ inside the
+expectation changes nothing:
+\begin{align*}
+\mathcal{L}(\bm\theta)
+&= \E\bigl[-\log\pi_{\bm\theta}(y\given x)\bigr]
+ = \E\bigl[\log p_{\mathcal{D}}(y\given x) - \log\pi_{\bm\theta}(y\given x)
+   - \log p_{\mathcal{D}}(y\given x)\bigr]\\
+&= \E\Bigl[\log\frac{p_{\mathcal{D}}(y\given x)}{\pi_{\bm\theta}(y\given x)}\Bigr]
+  + \E\bigl[-\log p_{\mathcal{D}}(y\given x)\bigr]
+  \qquad\text{(linearity of expectation, } \log a - \log b = \log\tfrac ab)\\
+&= \E_{x}\bigl[\KL(p_{\mathcal{D}}(\cdot\given x)\,\Vert\,\pi_{\bm\theta}(\cdot\given x))\bigr]
+  + \E_{x}\bigl[H(p_{\mathcal{D}}(\cdot\given x))\bigr],
+\end{align*}
+where the last line applies, for each fixed $x$, the definitions
+$\KL(p\,\Vert\,q) = \E_{y\sim p}[\log(p(y)/q(y))]$ and $H(p) =
+\E_{y\sim p}[-\log p(y)]$. Since the entropy term does not depend on
+$\bm\theta$ and KL is non-negative with equality only when the two
+distributions agree (Gibbs' inequality), the minimum is at $\pi_{\bm\theta} =
+p_{\mathcal{D}}$.
+
+(b) The demonstration distribution is the mixture
+$0.8\,(0.9, 0.1, 0) + 0.2\,(0.2, 0.5, 0.3) = (0.72 + 0.04,\ 0.08 + 0.10,\
+0 + 0.06) = (0.76,\ 0.18,\ 0.06)$. By part (a) the optimal SFT policy is
+exactly this: it answers wrongly $6\%$ of the time. The minimum loss is the
+entropy of the mixture,
+\begin{equation*}
+H = -(0.76\log0.76 + 0.18\log0.18 + 0.06\log0.06)
+  = 0.2086 + 0.3087 + 0.1688 = 0.686 \text{ nats}.
+\end{equation*}
+
+(c) A model copying the careful labeller, $q = (0.9, 0.1, 0)$, has loss
+$-(0.76\log0.9 + 0.18\log0.1 + 0.06\log0) = +\infty$, because $6\%$ of the
+data consists of wrong responses to which it gives probability zero. Even a
+lightly smoothed version, giving \emph{wrong} probability $0.001$, pays
+$0.06\times\log(1000) \approx 0.41$ nats on those examples alone. This is
+mass-covering in action: the forward KL punishes a model severely wherever
+the data has mass and the model does not, so the loss-minimising model must
+reproduce the sloppy labeller's mistakes. The cure is in the data
+(filtering out the sloppy examples), not in the loss.
+
+\solution{2.6}
+Each adapted matrix costs $r(d+k)$ parameters.
+
+(a) Query and value only, $r = 8$: per block $2\times8\times(4096+4096) =
+131{,}072$; over 32 blocks, $4{,}194{,}304$, which is
+$4.19\times10^6/6.74\times10^9 = 0.062\%$ of the model.
+
+(b) All seven maps, $r = 8$: attention $4\times8\times8192 = 262{,}144$;
+feed-forward $3\times8\times(4096+11008) = 362{,}496$; per block $624{,}640$;
+over 32 blocks, $19{,}988{,}480$, or $0.30\%$ (exactly half of the rank-16
+count of Example~\ref{ex:ch02-count}, as it must be, since the count is
+linear in $r$).
+
+(c) At 16 bytes per trainable parameter: $4{,}194{,}304\times16 = 67$\,MB for
+(a) and $19{,}988{,}480\times16 = 320$\,MB for (b). Either way this is tiny
+next to the $13.5$\,GB of frozen bfloat16 weights.
+
+(d) After training, each adapter is merged, $\mat{W} = \mat{W}_0 +
+\tfrac{\alpha}{r}\mat{B}\mat{A}$, which is a matrix of exactly the original
+shape. The merged model has the same architecture, the same number of
+parameters and the same cost per token as the base model, whatever rank or
+set of layers was adapted.
+
+\solution{2.7}
+(a) By Equation~\eqref{eq:ch02-gradB},
+$\partial\mathcal{L}/\partial\mat{B} = s\,\vect{g}(\mat{A}\vect{x})\T$,
+which is zero when $\mat{A} = \mat{0}$; by Equation~\eqref{eq:ch02-gradA},
+$\partial\mathcal{L}/\partial\mat{A} = s\,\mat{B}\T\vect{g}\vect{x}\T$, which
+is zero when $\mat{B} = \mat{0}$. Both updates are therefore zero, the
+parameters stay at zero, and the same is true at the next step, and so on
+forever. (The same holds for any optimiser whose step is zero when the
+gradient is zero, including Adam.)
+
+(b) At the start, $\mat{B} = \mat{0}$, so $\partial\mathcal{L}/\partial\mat{A}
+= \mat{0}$ and $\mat{A}$ does not change. $\mat{B}$ moves to
+$\mat{B}_1 = \mat{0} - \eta\,s\,\vect{g}(\mat{A}\vect{x})\T$. The new update
+is
+\begin{equation*}
+\Delta\mat{W} = s\,\mat{B}_1\mat{A}
+= -\eta s^2\,\vect{g}\,(\mat{A}\vect{x})\T\mat{A}
+= -\eta s^2\,\vect{g}\,\vect{x}\T\mat{A}\T\mat{A},
+\end{equation*}
+using $(\mat{A}\vect{x})\T = \vect{x}\T\mat{A}\T$. Shapes:
+$(d\times1)(1\times k)(k\times r)(r\times k) = d\times k$.
+
+(c) Entry $(j,l)$ of $\mat{A}\T\mat{A}$ is $\sum_{i=1}^{r}A_{ij}A_{il}$.
+For $j\ne l$ the two factors are independent with mean zero, so the
+expectation is $0$; for $j = l$ it is $\sum_i\E[A_{ij}^2] = r\sigma^2$. Hence
+$\E[\mat{A}\T\mat{A}] = r\sigma^2\mat{I}_k$, and by linearity of expectation
+($\vect{g}$ and $\vect{x}$ are fixed),
+$\E[\Delta\mat{W}] = -\eta s^2\,\vect{g}\,\vect{x}\T\,(r\sigma^2\mat{I}_k) =
+-\eta s^2 r\sigma^2\,\vect{g}\,\vect{x}\T$.
+
+(d) With $s = \alpha/r$: $s^2 r = \alpha^2/r$, so the expected first update
+\emph{shrinks} like $1/r$; doubling the rank halves the effective learning
+rate. With $s = \alpha/\sqrt{r}$: $s^2r = \alpha^2$, independent of $r$. The
+chapter's Adam argument gave the opposite conclusion, that $\alpha/r$ is the
+rank-independent choice. The difference is that Adam normalises each
+parameter's step to size about $\eta$ whatever the gradient's magnitude, so
+the $r$ coherent contributions add up linearly, whereas plain gradient
+descent steps in proportion to the gradient, bringing in an extra factor of
+$s$. Which scaling is ``right'' depends on the optimiser, which is part of
+why rank-stabilised variants exist.
+
+\solution{2.8}
+(a) The total is $\norm{\Delta\mat{W}^\star}_F^2 = \sum_i\sigma_i^2 = 9 +
+2.25 + 0.25 + 0.04 + 0.01 = 11.55$. By Eckart--Young the best rank-$r$
+error is the sum of the squares of the singular values left out:
+\begin{center}
+\begin{tabular}{ccc}
+\toprule
+$r$ & $\sum_{i>r}\sigma_i^2$ & fraction of total\\
+\midrule
+1 & $2.25+0.25+0.04+0.01 = 2.55$ & $22.1\%$\\
+2 & $0.30$ & $2.6\%$\\
+3 & $0.05$ & $0.43\%$\\
+4 & $0.01$ & $0.09\%$\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+(b) Rank 1 captures $77.9\%$ and rank 2 captures $97.4\%$, so $r = 2$ is the
+smallest rank reaching $95\%$. It needs $r(d+k) = 2\times2000 = 4{,}000$
+trainable parameters, against $10^6$ for the full layer: $0.4\%$.
+
+(c) Both can represent $\Delta\mat{W}^\star$, so the difference is in
+estimation, not representation. With noisy data, every free parameter
+absorbs some noise. Full fine-tuning has $10^6$ free numbers and fits noise
+in all directions of the $1000\times1000$ space; the rank-5 adapter has
+$5\times2000 = 10{,}000$ and can only fit noise lying in a 5-dimensional
+input and output subspace, which is mostly the subspace of the signal
+anyway. Fewer parameters fitted from the same data means less variance, the
+bias--variance trade-off of Volume~4, which is what panel (a) of
+Figure~\ref{fig:ch02-lowrank} shows for rank 8.
+
+\solution{2.9}
+(a) The scale is $c = 0.40$, and $\vect{w}/c = (0.125,\ -1,\ 0.55,\ -0.25)$.
+Nearest levels: $0.125$ lies above the midpoint $0.120$ of $0.080$ and
+$0.161$, so it maps to $0.161$; $-1$ maps to $-1$; $0.55$ lies above the
+midpoint $0.502$ of $0.441$ and $0.563$, so it maps to $0.563$; $-0.25$ lies
+below the midpoint $-0.235$ of $-0.284$ and $-0.185$, so it maps to
+$-0.284$. Dequantised: $c\times(0.161, -1, 0.563, -0.284) = (0.0644,\
+-0.400,\ 0.2250,\ -0.1138)$. Errors $w - \hat w$: $(-0.0144,\ 0,\ -0.0050,\
+0.0138)$. Mean squared error: $(0.0144^2 + 0 + 0.0050^2 + 0.0138^2)/4 =
+1.06\times10^{-4}$.
+
+(b) Int4: $7\times(0.125, -1, 0.55, -0.25) = (0.875, -7, 3.85, -1.75)$,
+which rounds to $(1, -7, 4, -2)$, i.e.\ levels $(0.1429, -1, 0.5714,
+-0.2857)$. Dequantised: $(0.0571,\ -0.400,\ 0.2286,\ -0.1143)$; errors
+$(-0.0071,\ 0,\ -0.0086,\ 0.0143)$; mean squared error $8.2\times10^{-5}$.
+Int4 wins on this block. That does not contradict the chapter: NF4's
+advantage is an \emph{average} over many blocks of normally distributed
+weights (Figure~\ref{fig:ch02-nf4} measured it on 20,000 blocks of 64).
+Four hand-picked numbers are not a sample from a normal distribution, and on
+any particular block either format can win.
+
+(c) Without double quantisation: $4 + 32/32 = 5$ bits per weight. With it:
+$4 + 8/32 + 32/(32\times256) = 4 + 0.25 + 0.0039 = 4.254$ bits per weight.
+Smaller blocks track outliers better but cost more scales; double
+quantisation makes that cost much smaller.
+
+\solution{2.10}
+One solution (it runs in about a second):
+\begin{lstlisting}
+import numpy as np
+from scipy.stats import norm
+
+off = 1 - 0.5 * (1 / 32 + 1 / 30)
+pos = norm.ppf(np.linspace(off, 0.5, 9)[:-1])
+neg = -norm.ppf(np.linspace(off, 0.5, 8)[:-1])
+NF4 = np.sort(np.concatenate([pos, [0.0], neg]))
+NF4 /= NF4.max()
+
+def quantise(w, block):
+    wb = w.reshape(-1, block)
+    c = np.abs(wb).max(axis=1, keepdims=True)  # absmax
+    u = wb / c  # in [-1, 1]
+    idx = np.abs(u[..., None] - NF4).argmin(-1)
+    return (NF4[idx] * c).ravel()  # dequantise
+
+rng = np.random.default_rng(0)
+w = 0.02 * rng.standard_normal(2**20)
+out = rng.choice(w.size, w.size // 1000, replace=False)
+w[out] *= 10  # outliers
+for block in [16, 64, 256, 1024, 4096]:
+    mse = np.mean((w - quantise(w, block)) ** 2)
+    bits = 4 + 32 / block
+    print(f"{block:5d}: mse {mse:.2e}, {bits:.3f} bits")
+\end{lstlisting}
+Output:
+\begin{center}
+\begin{tabular}{rcc}
+\toprule
+block size & mean squared error & bits per weight\\
+\midrule
+16 & $2.94\times10^{-6}$ & 6.000\\
+64 & $4.70\times10^{-6}$ & 4.500\\
+256 & $8.92\times10^{-6}$ & 4.125\\
+1024 & $2.22\times10^{-5}$ & 4.031\\
+4096 & $5.50\times10^{-5}$ & 4.008\\
+\bottomrule
+\end{tabular}
+\end{center}
+The error grows with block size, because a larger block is more likely to
+contain an outlier that inflates its scale; the storage cost falls. Going
+from 64 to 16 cuts the error by only about $40\%$ but makes the model a
+third larger ($6$ bits instead of $4.5$); going from 64 to 256 saves just
+$0.375$ bits but nearly doubles the error, and larger blocks are worse
+still. Block size 64 sits near the knee of this trade-off, and double
+quantisation then shrinks its overhead from $0.5$ to $0.127$ bits, which is
+a sensible account of QLoRA's choice. (Your exact numbers will depend on the
+random seed and the outlier model, but the shape of the trade-off will not.)

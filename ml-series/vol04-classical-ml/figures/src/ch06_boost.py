@@ -6,7 +6,7 @@
   ch06_functional_gd log-loss boosting on 1D two-class data: (a) the negative
                      gradient y_n - p_n at each training point; (b) a depth-2
                      tree fit to those numbers is a function defined
-                     everywhere; (c) the probability after 1, 5 and 50 rounds.
+                     everywhere; (c) the probability after 1, 10 and 40 rounds.
   ch06_shrinkage     test and training error against rounds for four learning
                      rates (depth-2 trees, averaged over 3 training sets of 300) on Friedman's (1991) synthetic
                      regression benchmark #1 with D = 10 inputs.
@@ -114,23 +114,23 @@ a.scatter(x, y, s=8, c=[lm.CORAL if v else lm.BLUE for v in y], zorder=5, lw=0)
 a.set_ylim(-0.08, 1.08)
 a.set_yticks([0, 0.5, 1])
 a.set_ylabel("label / probability")
-a.set_title("(a) the gradient: $y_n - p_n$", fontsize=8.5)
+a.set_title("(a) the arrows $y_n - p_n$", fontsize=8.5)
 b = axes[1]
 r1, h1 = first_tree
 b.axhline(0, color="#BBBBBB", lw=0.6)
 b.scatter(x, r1, s=8, c=[lm.CORAL if v else lm.BLUE for v in y], lw=0, zorder=5)
 b.plot(grid, h1, color=lm.ACCENT, lw=1.6)
-b.text(0.98, -0.6, "tree fit to the arrows", color=lm.ACCENT, fontsize=7.5, ha="right")
+b.text(0.98, -0.6, "defined for every $x$", color=lm.ACCENT, fontsize=7.5, ha="right")
 b.set_ylim(-0.75, 0.75)
 b.set_ylabel("$y_n - p_n$")
-b.set_title("(b) a tree turns arrows into a function", fontsize=8.5)
+b.set_title("(b) a tree fit to the arrows", fontsize=8.5)
 c = axes[2]
 c.plot(grid, p_true(grid), color=lm.GRAY, lw=0.9, ls=(0, (3, 2)))
 for m, col in [(1, lm.GOLD), (10, lm.PURPLE), (40, lm.ACCENT)]:
     c.plot(grid, hist[m], color=col, lw=1.4)
     print("round", m, "train log loss", -np.mean(y * np.log(np.interp(x, grid, hist[m])) + (1 - y) * np.log(1 - np.interp(x, grid, hist[m]))))
-c.text(0.02, 0.43, "1 round", color=lm.GOLD, fontsize=7.5)
-c.text(0.72, 0.52, "10", color=lm.PURPLE, fontsize=7.5)
+c.text(0.98, 0.425, "$m = 1$", color=lm.GOLD, fontsize=7.5, ha="right")
+c.text(0.98, 0.225, "10", color=lm.PURPLE, fontsize=7.5, ha="right")
 c.text(0.6, 0.86, "40", color=lm.ACCENT, fontsize=7.5, ha="left")
 lm.annotate(c, "truth", (0.415, 0.53), (0.08, 0.68), color=lm.GRAY)
 c.scatter(x, y, s=8, c=[lm.CORAL if v else lm.BLUE for v in y], lw=0, zorder=5)

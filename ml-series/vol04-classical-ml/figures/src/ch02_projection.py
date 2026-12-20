@@ -16,7 +16,7 @@ lm.setup(accent="A93226")
 xs = np.array([0., 1., 2.])
 y = np.array([1., 0., 3.])
 X = np.c_[np.ones(3), xs]
-w = np.linalg.solve(X.T @ X, X.T @ y)       # (2/3, 1)
+w = np.linalg.solve(X.T @ X, X.T @ y)       # (1/3, 1)
 yhat = X @ w
 r = y - yhat
 print("w", w, "yhat", yhat, "r", r, "X^T r", X.T @ r)
@@ -84,11 +84,11 @@ v = r / np.linalg.norm(r) * 0.22
 sq = np.array([yhat + u, yhat + u + v, yhat + v])
 ax3.plot(*sq.T, color=lm.INK, lw=0.8)
 ax3.text(*(c1 + np.array([0.08, -0.05, -0.32])), r"$\mathbf{1}$", fontsize=9, color="#555")
-ax3.text(*(c2 + np.array([0.0, -0.12, -0.05])), r"$\mathbf{x}=(0,1,2)$", fontsize=8, color="#555", ha="right")
+ax3.text(*(c2 + np.array([0.0, -0.10, 0.02])), r"$\mathbf{x}$", fontsize=9.5, color="#555", ha="right")
 ax3.text(*(y + np.array([0.0, 0.0, 0.12])), r"$\mathbf{y}=(1,0,3)$", fontsize=9, color=lm.BLUE, ha="center")
 ax3.text(*(yhat + np.array([0.15, 0.25, -0.55])), r"$\hat{\mathbf{y}}=\mathbf{X}\mathbf{w}$", fontsize=9, color=lm.ACCENT)
 mid = (y + yhat) / 2
-ax3.text(*(mid + np.array([0.1, 0.0, 0.0])), r"$\mathbf{r}$", fontsize=9.5, color="#9A6E0E")
+ax3.text(*(mid + np.array([0.1, 0.0, 0.12])), r"$\mathbf{r}$", fontsize=9.5, color="#9A6E0E")
 ax3.text(*(P[1] + np.array([0.0, -0.15, -0.65])), "column space of $\\mathbf{X}$", fontsize=8,
          color=lm.ACCENT)
 ax3.set_xlim(0, 2.2); ax3.set_ylim(-0.4, 2.6); ax3.set_zlim(0, 3.2)
@@ -101,5 +101,7 @@ for a in (ax3.xaxis, ax3.yaxis, ax3.zaxis):
     a._axinfo["grid"]["color"] = (0.9, 0.9, 0.9, 1)
     a._axinfo["grid"]["linewidth"] = 0.4
 ax3.view_init(elev=26, azim=-12)
+for a in (ax3.xaxis, ax3.yaxis, ax3.zaxis):
+    a.set_rotate_label(False)
 fig.text(0.43, 0.93, "(b) observation space $\\mathbb{R}^3$: 1 point, 1 plane", fontsize=9)
 lm.save(fig, __file__, "ch02_projection")

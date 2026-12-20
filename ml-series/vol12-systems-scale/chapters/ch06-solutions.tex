@@ -1,0 +1,344 @@
+\section*{Chapter 6: Fast Attention}
+
+\solution{6.1}
+The reasoning assumes that time is set by FLOPs. The roofline says time is
+set by whichever is slower, arithmetic or memory traffic. Standard attention
+sits far below the ridge point: its intensity is about $d_k/2$ (about 64
+FLOP/byte for $d_k = 128$, against 156 on an A100), so it is paid by the
+byte and its FLOPs are nearly free. FlashAttention adds about 17\% more
+FLOPs (it recomputes the scores in the backward pass, $14n^2d_k$ against
+$12n^2d_k$ in total) but removes almost all of the $n\times n$ traffic:
+$\mat{S}$, $\mat{P}$, $\mathrm{d}\mat{P}$ and $\mathrm{d}\mat{S}$ never touch
+HBM. Trading cheap FLOPs for expensive bytes makes a memory-bound kernel
+faster. A ``fast enough GPU'' (more FLOP/s) only strengthens the argument:
+raising $P$ raises the ridge $P/\beta$ and pushes standard attention further
+into memory-bound territory.
+
+The conclusion would become true on a machine whose bandwidth $\beta$ is so
+large that the ridge $P/\beta$ falls below standard attention's intensity of
+about $d_k/2$. Then both implementations would be compute-bound, time would
+be proportional to FLOPs, and FlashAttention's extra 17\% would show.
+(It would still save the $n^2$ memory, which matters regardless of speed.)
+Real GPUs have moved in the opposite direction: the ridge has risen with
+every generation.
+
+\solution{6.2}
+(a) The scores hold one number per (sequence, head, query, key):
+\[
+  b\,h\,n^2 = 8\times32\times8192^2 = 1.718\times10^{10} \text{ numbers},
+\]
+which at 2 bytes each is $3.44\times10^{10}$ bytes, about $34.4$~GB, for a
+single layer. (The softmax output $\mat{P}$ is the same size again.)
+
+(b) FlashAttention keeps one fp32 log-sum-exp $L_i$ per row of each head of
+each sequence: $b\,h\,n\times4 = 8\times32\times8192\times4 = 8.39\times10^6$
+bytes, about $8.4$~MB.
+
+(c) The ratio is $2bhn^2/(4bhn) = n/2 = 4096$. The saving grows linearly
+with the sequence length.
+
+\solution{6.3}
+\emph{Block 1}, scores $(1, 3)$, values $(4, 0)$. The maximum is $m = 3$, and
+\[
+  \ell = e^{1-3} + e^{3-3} = e^{-2} + 1 = 1.135335,\qquad
+  \tilde{o} = 4e^{-2} + 0\cdot e^{0} = 0.541341 .
+\]
+\emph{Block 2}, scores $(2, 5)$, values $(8, 2)$. The new maximum is
+$m' = \max(3, 5) = 5$, so the rescaling factor is $e^{3-5} = e^{-2} =
+0.135335$:
+\begin{align*}
+  \ell &= 0.135335\times1.135335 + e^{2-5} + e^{5-5}\\
+       &= 0.153651 + 0.049787 + 1 = 1.203438,\\
+  \tilde{o} &= 0.135335\times0.541341 + 8e^{-3} + 2e^{0}\\
+       &= 0.073263 + 0.398297 + 2 = 2.471559 .
+\end{align*}
+The output is $\tilde{o}/\ell = 2.471559/1.203438 = 2.05375$.
+
+\emph{Check.} The ordinary softmax with the maximum 5 subtracted has
+numerators
+\[
+  (e^{-4}, e^{-2}, e^{-3}, e^{0}) = (0.018316,\ 0.135335,\ 0.049787,\ 1),
+\]
+summing to $1.203438$ (the same $\ell$). Dividing by that sum gives the
+weights $0.01522$, $0.11246$, $0.04137$ and $0.83095$, so the output is
+\[
+  0.01522\times4 + 0.11246\times0 + 0.04137\times8 + 0.83095\times2 = 2.05375 .
+\]
+
+\emph{Merging.} Block 2 on its own has state $m_2 = 5$, $\ell_2 = e^{-3} + 1
+= 1.049787$, $\tilde{o}_2 = 8e^{-3} + 2 = 2.398297$. Merging with block 1's
+state $(3, 1.135335, 0.541341)$: $m = 5$, and
+\begin{align*}
+  \ell &= e^{3-5}(1.135335) + e^{0}(1.049787) = 1.203438,\\
+  \tilde{o} &= e^{3-5}(0.541341) + e^{0}(2.398297) = 2.471559,
+\end{align*}
+identical to the streaming result.
+
+\solution{6.4}
+Write $A = (m_A, \ell_A, \tilde{\vect{o}}_A)$ and so on.
+
+(a) \emph{Commutativity.} $A\oplus B$ has maximum $m = \max(m_A, m_B)$,
+sum $e^{m_A - m}\ell_A + e^{m_B - m}\ell_B$, and output
+$e^{m_A - m}\tilde{\vect{o}}_A + e^{m_B - m}\tilde{\vect{o}}_B$. The maximum is
+symmetric in its arguments, and swapping the two terms of a sum doesn't
+change it, so $B\oplus A = A\oplus B$.
+
+(b) \emph{Associativity.} Let $m_{AB} = \max(m_A, m_B)$ be the maximum of
+$A\oplus B$, and let $M$ be the largest of all three maxima, so that
+$M = \max(m_{AB}, m_C)$. The sum of $(A\oplus B)\oplus C$ is
+\begin{align*}
+  &e^{m_{AB} - M}\big(e^{m_A - m_{AB}}\ell_A + e^{m_B - m_{AB}}\ell_B\big)
+  + e^{m_C - M}\ell_C\\
+  &\qquad= e^{m_A - M}\ell_A + e^{m_B - M}\ell_B + e^{m_C - M}\ell_C,
+\end{align*}
+using $e^{x}e^{y} = e^{x+y}$ to combine $e^{m_{AB}-M}e^{m_A - m_{AB}} =
+e^{m_A - M}$. By the same steps, $A\oplus(B\oplus C)$ has maximum
+$\max(m_A, \max(m_B, m_C)) = M$ and sum $e^{m_A - M}\ell_A + e^{m_B - M}\ell_B
++ e^{m_C - M}\ell_C$: the same symmetric expression. The outputs follow
+identically with $\tilde{\vect{o}}$ in place of $\ell$. So both groupings
+give the same state.
+
+(c) \emph{Identity.} The empty state $E = (-\infty, 0, \vect{0})$. Then
+$A\oplus E$ has maximum $\max(m_A, -\infty) = m_A$, sum $e^{0}\ell_A +
+e^{-\infty}\cdot0 = \ell_A$, and output $\tilde{\vect{o}}_A$. (This is the
+initial state of the online softmax.)
+
+(d) Associativity says the result doesn't depend on how the merges are
+bracketed, so any tree of merges (sequential, balanced, or anything in
+between) gives the same final state; commutativity says the order of the
+leaves doesn't matter either. Together they mean we can hand any subsets of
+the keys to any workers, let each fold its keys in whatever order it likes,
+and combine the partial states in whatever order they finish. This is
+exactly the structure of a parallel reduction, like a sum, and it is why
+Flash-Decoding and ring attention are exact. (In floating point the order
+changes rounding slightly, as with any parallel sum.)
+
+\solution{6.5}
+(a) Write $Z = \sum_l e^{s_l}$, so $p_k = e^{s_k}/Z$, and note $\partial
+Z/\partial s_j = e^{s_j}$. By the quotient rule,
+\[
+  \frac{\partial p_k}{\partial s_j}
+  = \frac{\delta_{kj}e^{s_k}Z - e^{s_k}e^{s_j}}{Z^2}
+  = \frac{e^{s_k}}{Z}\Big(\delta_{kj} - \frac{e^{s_j}}{Z}\Big)
+  = p_k(\delta_{kj} - p_j),
+\]
+where $\partial e^{s_k}/\partial s_j = \delta_{kj}e^{s_k}$ because $e^{s_k}$
+depends on $s_j$ only when $k = j$.
+
+(b) The loss depends on $s_j$ through every $p_k$, so by the multivariable
+chain rule
+\begin{align*}
+  \frac{\partial\mathcal{L}}{\partial s_j}
+  &= \sum_k\frac{\partial\mathcal{L}}{\partial p_k}\frac{\partial p_k}{\partial s_j}
+  = \sum_k\frac{\partial\mathcal{L}}{\partial p_k}p_k\delta_{kj}
+    - \sum_k\frac{\partial\mathcal{L}}{\partial p_k}p_kp_j\\
+  &= p_j\frac{\partial\mathcal{L}}{\partial p_j}
+    - p_j\sum_k p_k\frac{\partial\mathcal{L}}{\partial p_k},
+\end{align*}
+where the Kronecker delta kills every term of the first sum except $k = j$,
+and $p_j$ factors out of the second. Factoring out $p_j$ gives
+equation~\eqref{eq:ch06-softmax-bwd}.
+
+(c) Summing over $j$ and writing $g_j = \partial\mathcal{L}/\partial p_j$,
+\[
+  \sum_j\frac{\partial\mathcal{L}}{\partial s_j}
+  = \sum_j p_jg_j - \Big(\sum_j p_j\Big)\Big(\sum_k p_kg_k\Big)
+  = \sum_j p_jg_j - 1\cdot\sum_k p_kg_k = 0,
+\]
+because the probabilities sum to 1. It must be so because the softmax is
+unchanged when the same constant $c$ is added to every score
+($e^{s_j + c}/\sum_l e^{s_l + c} = e^{s_j}/\sum_l e^{s_l}$). Moving all
+scores together by $\epsilon$ therefore changes nothing, so the directional
+derivative of $\mathcal{L}$ along $(1, 1, \dots, 1)$, which is exactly
+$\sum_j\partial\mathcal{L}/\partial s_j$, must be zero. In the chapter's
+notation this is the statement that each row of $\mathrm{d}\mat{S} =
+\mat{P}\circ(\mathrm{d}\mat{P} - D)$ sums to zero.
+
+\solution{6.6}
+(a) $\mat{Q}_i$ takes $B_rd_k\times2 = 128\times128\times2 = 32{,}768$
+bytes. $\mat{K}_j$ and $\mat{V}_j$ take $2\times B_c\times128\times2 =
+512B_c$ bytes. We need $32{,}768 + 512B_c \le 102{,}400$, that is,
+$B_c \le 69{,}632/512 = 136$. The largest power of two is $B_c = 128$,
+using $32{,}768 + 65{,}536 = 98{,}304$ bytes.
+
+(b) By equation~\eqref{eq:ch06-flash-intensity}, the intensity approaches $B_r = 128$ FLOP/byte for
+long sequences. It does not depend on $B_c$. The reason is visible in the
+derivation: each query block does $4B_rnd_k$ FLOPs and reads all of
+$\mat{K}$ and $\mat{V}$, $4nd_k$ bytes, however finely they are chopped.
+The key block size changes only how many times the running state is
+rescaled and how much work each loop iteration does, not how many bytes
+cross from HBM.
+
+(c) With $d_k = 256$ and $B_c = 64$, $\mat{K}_j$ and $\mat{V}_j$ take
+$2\times64\times256\times2 = 65{,}536$ bytes, leaving $36{,}864$ bytes for
+$\mathbf{Q}_i$, which needs $B_r\times256\times2 = 512B_r$ bytes. So
+$B_r \le 72$, and the largest power of two is $B_r = 64$. The intensity
+halves, to about 64 FLOP/byte, well below the A100's ridge. With $B_r$
+kept at 128, $\mat{Q}_i$ alone would take $65{,}536$ bytes, leaving room only
+for $B_c \le 36$, so $B_c = 32$ (allowed by our model, but small blocks mean
+more loop overhead and less efficient tensor-core tiles). In general, for a
+fixed amount of on-chip memory $M$, the block height scales like $M/d_k$,
+so the intensity of FlashAttention falls as heads get wider: very wide
+heads are harder to make fast. (This is the $O(n^2d_k^2/M)$ traffic of the
+chapter's lower-bound discussion.)
+
+\solution{6.7}
+(a) A query block $i$ (0-indexed, rows $iB$ to $iB + B - 1$) needs keys
+from $iB - w + 1$ (the window of its first row) to $iB + B - 1$ (its last
+row's own position). With $w = kB$, the first needed key is $(i - k)B + 1$,
+which lies in key block $i - k$; the last is in key block $i$. So it
+touches blocks $i - k, \dots, i$: $k + 1 = w/B + 1$ blocks (when $i \ge k$,
+that is, away from the start of the sequence). The two end blocks are
+partly masked; the $k - 1$ in between are fully visible.
+
+(b) Here $T = n/B = 256$ and $k = w/B = 32$. Query blocks $i = 0, \dots, 31$
+touch blocks $0, \dots, i$: $i + 1$ tiles, $\sum_{i=0}^{31}(i+1) = 528$ in
+all. Blocks $i = 32,\dots,255$ touch $33$ tiles each: $224\times33 =
+7{,}392$. The total is $7{,}920$ tiles out of $T^2 = 65{,}536$, a fraction of
+$0.121$, about one eighth.
+
+(c) For fixed $w$ each query block touches at most $w/B + 1$ tiles, so the
+work is at most $(n/B)(w/B + 1)B^2 = n(w + B)$ score entries: linear in $n$
+rather than quadratic. Doubling the sequence length doubles the work.
+
+\solution{6.8}
+(a) If the remainder $r = L \bmod B$ is $0$, the last block is full and
+nothing is wasted; if $r > 0$, the last block holds $r$ tokens and wastes
+$B - r$ slots. With $r$ uniform on $\{0, 1, \dots, B-1\}$, the expected waste
+is
+\[
+  \frac{1}{B}\Big(0 + \sum_{r=1}^{B-1}(B - r)\Big)
+  = \frac{1}{B}\sum_{u=1}^{B-1}u = \frac{1}{B}\cdot\frac{(B-1)B}{2}
+  = \frac{B-1}{2},
+\]
+substituting $u = B - r$ and using $1 + 2 + \dots + (B-1) = (B-1)B/2$.
+
+(b) For $B = 16$, the expected waste is $7.5$ slots, $7.5\times0.5 =
+3.75$~MiB per request.
+
+(c) The request needs $32{,}768/16 = 2{,}048$ blocks, so the table has
+$2{,}048$ entries of 4 bytes: $8{,}192$ bytes, 8~KiB, against $16$~GiB of
+cache ($32{,}768\times0.5$~MiB). The table is negligible.
+
+(d) With $B = 1$ the kernel would look up a separate address for every
+token and fetch each token's keys and values as an isolated small read.
+GPUs move memory efficiently in large contiguous chunks (Chapter~\ref{ch:01}
+on coalescing), and a key tile assembled from scattered single tokens
+wastes bandwidth. Tiny blocks also make the block tables, and the
+bookkeeping of allocation and freeing, proportionally larger. A block of a
+few dozen tokens keeps the waste small (part (a)) while keeping each read
+large.
+
+\solution{6.9}
+(a) Per step, the arithmetic is unchanged: $c$ queries in all $h = 32$
+query heads meet $c$ keys, $4c^2d$ FLOPs. But with only 8 key-value heads,
+each token's keys and values have width $d/4$, so the transfer is $2\times
+c\times(d/4)$ numbers, $cd$ bytes in bf16. Communication hides when
+\[
+  \frac{4c^2d}{P} \ge \frac{cd}{B}
+  \quad\Longleftrightarrow\quad
+  c \ge \frac{P}{4B} = \frac{312\times10^{12}}{4\times25\times10^{9}} = 3120
+  \text{ tokens}.
+\]
+Grouped-query attention cuts the threshold by its sharing factor, here 4.
+
+(b) In the ring schedule GPU $g$ holds chunk $(g - s) \bmod G$ at step $s$.
+GPU 0's queries are the first $c$ tokens, which may only attend to chunk
+0. It holds chunk 0 at step 0 (a diagonal block: about half the work of a
+full block) and later chunks at every other step, all of them masked out.
+So GPU 0 computes in only one of the $G$ steps. GPU $G-1$ holds the last
+queries, which may attend to everything: it computes in all $G$ steps,
+$G - 1$ full blocks and one diagonal block. Since every step waits for the
+slowest GPU, the whole ring runs at the pace of GPU $G-1$ while the others
+idle for part of the time: roughly half the machine's capacity is wasted.
+
+(c) Now each piece has $c/2$ tokens and GPU $g$ holds query pieces $g$ and
+$2G - 1 - g$. Measure work in units of one full $(c/2)\times(c/2)$ block of
+query-key pairs. Query piece $p$ attends key pieces $0, \dots, p$: $p$ full
+blocks and one half (diagonal). GPU $g$'s total is therefore
+\[
+  \big(g + \tfrac12\big) + \big(2G - 1 - g + \tfrac12\big) = 2G \text{ units},
+\]
+independent of $g$: every GPU does the same work. In fact it is even per
+step. At a step where GPU $g$ holds chunk $k$ (pieces $k$ and $2G-1-k$),
+checking the four piece pairs shows that exactly two units are allowed: if
+$k < g$, query pieces $g$ and $2G-1-g$ both see key piece $k$ in full and
+neither sees $2G-1-k$; if $k > g$, query piece $2G-1-g$ sees both $k$ and
+$2G-1-k$ in full and query piece $g$ sees neither; if $k = g$, there are two
+diagonal halves and one full block.
+
+So each step does $2$ units, $2(c/2)^2 = c^2/2$ query-key pairs, half the
+unmasked $c^2$. The arithmetic per step is $4(c^2/2)d = 2c^2d$ FLOPs while
+the transfer is still $cd$ bytes, and hiding needs
+\[
+  \frac{2c^2d}{P} \ge \frac{cd}{B}
+  \quad\Longleftrightarrow\quad
+  c \ge \frac{P}{2B} = \frac{312\times10^{12}}{2\times25\times10^{9}} = 6240
+  \text{ tokens}.
+\]
+The causal mask halves the arithmetic, doubling the threshold from part (a).
+(In practice kernels run below peak, which stretches the compute time and
+lowers the threshold again.)
+
+\solution{6.10}
+The changes to the listing are three: the inner loop stops at the diagonal,
+the diagonal tile gets an entry-wise mask, and a counter records the tiles.
+\begin{lstlisting}
+import numpy as np
+
+def flash_attention_causal(Q, K, V, B=64):
+    n, d = Q.shape
+    O = np.empty_like(Q)
+    tiles = 0
+    for i in range(0, n, B):
+        q = Q[i:i+B] / np.sqrt(d)
+        m = np.full(len(q), -np.inf)
+        l = np.zeros(len(q))
+        o = np.zeros((len(q), d))
+        for j in range(0, i + 1, B):   # no tiles above
+            S = q @ K[j:j+B].T
+            if j == i:                 # diagonal tile
+                rows = np.arange(i, i + len(q))[:, None]
+                cols = np.arange(j, j + S.shape[1])[None, :]
+                S = np.where(cols <= rows, S, -np.inf)
+            tiles += 1
+            m_new = np.maximum(m, S.max(axis=1))
+            a = np.exp(m - m_new)
+            P = np.exp(S - m_new[:, None])
+            l = a * l + P.sum(axis=1)
+            o = a[:, None] * o + P @ V[j:j+B]
+            m = m_new
+        O[i:i+B] = o / l[:, None]
+    return O, tiles
+\end{lstlisting}
+To test it, build the reference with a full masked softmax:
+\begin{lstlisting}
+rng = np.random.default_rng(1)
+n, B = 1000, 64
+Q, K, V = (rng.normal(size=(n, 32)) for _ in range(3))
+S = Q @ K.T / np.sqrt(32)
+S = np.where(np.tril(np.ones((n, n))) > 0, S, -np.inf)
+P = np.exp(S - S.max(axis=1, keepdims=True))
+ref = (P / P.sum(axis=1, keepdims=True)) @ V
+O, tiles = flash_attention_causal(Q, K, V, B)
+print(np.abs(O - ref).max(), tiles)   # about 1e-15, 136
+\end{lstlisting}
+The error is about $10^{-15}$. With $n = 1000$ and $B = 64$ there are
+$T = \lceil1000/64\rceil = 16$ query blocks (the last one has only 40 rows)
+and the kernel computes $1 + 2 + \dots + 16 = 136$ tiles; with $n = 1024$,
+$T = 16$ exactly and the count is again $T(T+1)/2 = 136$, against
+$T^2 = 256$ for an unmasked head.
+
+\emph{The careful point.} If some row of a tile is entirely masked and that
+tile is the first one the row sees, then $m$ and $m_{\text{new}}$ are both
+$-\infty$, and $e^{m - m_{\text{new}}} = e^{-\infty + \infty}$ is
+\texttt{NaN}, which then poisons the row. With square tiles and the loop
+order above this can't happen: the first tile every row sees is key block
+0, which always contains key 0, and every row of a diagonal tile contains
+its own position. But it does happen in variants: a split-KV decoder or a
+ring-attention GPU whose slice of keys lies entirely in a row's future, a
+loop that visits key blocks in a different order, or padding masks that
+hide the first keys of a sequence. The standard fix is to treat a row whose
+running maximum is still $-\infty$ specially, for instance by replacing
+$m_{\text{new}}$ by 0 in the exponents for such rows, so that the rescaling
+factor and the weights come out as $0$ instead of \texttt{NaN}.

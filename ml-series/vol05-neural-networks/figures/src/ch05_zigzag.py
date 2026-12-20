@@ -40,7 +40,8 @@ for ax, X, lab in zip(axes, [Xpos, Xcen], ["(a) all inputs positive", "(b) input
     ax.set_xticks([0, 1]); ax.set_yticks([-1, 0])
     ax.set_xlabel(r"$w_1$", labelpad=1)
     ax.set_title(lab, fontsize=8.5, loc="left")
-    ax.text(wstar[0] + 0.08, wstar[1] - 0.05, r"$\mathbf{w}^\star$", color=lm.ACCENT, fontsize=8.5)
+    ax.text(wstar[0] + 0.12, wstar[1] - 0.22, r"$\mathbf{w}^\star$", color=lm.ACCENT, fontsize=8.5,
+            bbox=dict(boxstyle="round,pad=0.1", fc="white", ec="none", alpha=0.85), zorder=5)
     ax.text(-0.05, 0.08, "start", fontsize=7.5, ha="right", color=lm.INK)
 axes[0].set_ylabel(r"$w_2$", labelpad=1)
 # quadrant hint in (a): allowed update directions
@@ -48,5 +49,6 @@ ax = axes[0]
 for sgn in (1, -1):
     ax.annotate("", xy=(1.35 + sgn * 0.13, 0.4 + sgn * 0.13), xytext=(1.35, 0.4),
                 arrowprops=dict(arrowstyle="-|>", color=lm.GRAY, lw=0.8))
-ax.text(1.58, 0.1, "every update\nis along $\\pm(+,+)$", fontsize=7, color=lm.GRAY, va="center", ha="right")
+ax.text(1.58, 0.1, "every update\nis along $\\pm(+,+)$", fontsize=7, color=lm.GRAY, va="center", ha="right",
+        bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.9), zorder=5)
 lm.save(fig, __file__, "ch05_zigzag")

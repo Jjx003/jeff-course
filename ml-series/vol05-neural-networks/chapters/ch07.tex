@@ -1,0 +1,1484 @@
+% ============================================================
+% Volume 5, Chapter 7 — Normalisation and Regularisation
+% Figures: figures/src/ch07_*.py (matplotlib; shared code in ch07_common.py);
+% three TikZ diagrams inline.
+% ============================================================
+\chapter{Normalisation and Regularisation}\label{ch:07}
+
+\begin{bridge}
+You can initialise a deep network so that signals survive the trip through
+it, and you can train it with momentum and Adam. Two problems remain. The
+careful scales set at initialisation drift as training changes the weights,
+so deep networks stay fragile; and a network with enough parameters can
+memorise its training set, noise and all. This chapter collects the tools
+that fix each problem, normalisation and residual connections for the
+first, weight decay, dropout and data augmentation for the second, and then
+looks at all of them through one lens: the shape of the loss landscape.
+\end{bridge}
+
+Here are two facts about deep networks that sit uneasily together.
+
+The first is a success story. In early 2015, Sergey Ioffe and Christian
+Szegedy, two researchers at Google, inserted a few lines of arithmetic
+between the layers of an image classifier: for every unit, subtract the
+average of its values over the current minibatch, and divide by their
+spread. They reported that the modified network reached the accuracy of
+the original in 14 times fewer training steps. Within a couple of years the
+trick, \emph{batch normalisation}, was in nearly every vision network. The
+explanation its inventors offered for why it works has since been
+seriously challenged, and the field still argues about the right one.
+
+The second is a puzzle. In 2016, Chiyuan Zhang and colleagues took
+standard image classifiers and trained them on the CIFAR-10 photographs with
+the labels scrambled at random: a frog labelled ``truck'', a ship labelled
+``cat''. The networks reached perfect training accuracy anyway. They had
+memorised fifty thousand meaningless labels.
+Figure~\ref{fig:ch07-randomlabels}, in Section~\ref{sec:ch07-regularise},
+repeats the experiment at toy scale.
+
+So the networks of the last few chapters have two opposite problems. They
+can be hard to \emph{train}: signals drift, learning rates must be tiny,
+and beyond a certain depth nothing works at all. And once they do train,
+they can fit \emph{too} well, noise included. The first half of this
+chapter builds the tools that make training stable: batch normalisation,
+its batch-free cousins layer norm and RMSNorm, and residual connections.
+The second half builds the tools that make fits generalise: weight decay,
+dropout and data augmentation. The two halves turn out to be tangled
+together (batch norm also regularises, and weight decay's main job in a
+normalised network is, surprisingly, to set the learning rate), and the
+last section untangles them by looking at the loss landscape.
+
+% ------------------------------------------------------------
+\section{Standardise everything}\label{sec:ch07-standardise}
+
+You already know one normalisation trick, from long before neural
+networks: standardise your inputs. Subtract each feature's mean and divide
+by its standard deviation, so that every feature has mean 0 and variance 1
+(\seevol{3}{Chapter 2}). Why does that help a learning algorithm?
+
+Figure~\ref{fig:ch07-standardise} gives the answer for the simplest
+possible model, least-squares regression with two features. One feature
+has standard deviation 1, the other 4. The loss surface over the two weights
+is a long, thin valley, because a small change in the weight of the big
+feature moves the predictions four times as much as the same change in the
+weight of the small one. As \seevol{2}{Chapter 5} showed, the speed of
+gradient descent on such a valley is governed by its condition number, the
+ratio of the steepest curvature to the gentlest. Here it is about 17. The
+learning rate must be small enough for the steep direction, so progress
+along the gentle direction is slow, and after 25 steps gradient descent is
+still zig-zagging, at 5\% of its starting distance from the answer. Standardise
+the two features and the condition number falls to 1.9; the same algorithm,
+now free to use a much larger step, lands on the answer in a handful of
+steps.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_standardise.pdf}
+\caption{Standardising the inputs rounds the loss surface. Contours of the
+least-squares loss over the two weights of a linear regression on 400
+synthetic points, with 25 steps of gradient descent (coral) at the best
+fixed learning rate for each surface. (a) Raw features, with standard
+deviations 1 and 4. (b) The same features standardised; the weight axes are
+rescaled accordingly. Notice that standardising fixes the scales but not the
+tilt: the features are correlated (correlation 0.3), so the contours in (b)
+are still slightly elliptical.}
+\label{fig:ch07-standardise}
+\end{figure}
+
+The tilt that remains in panel (b) is worth a sentence. Standardisation
+fixes each feature's scale separately; it does nothing about correlations
+between features. Removing those too is \emph{whitening}
+(\seevol{1}{Chapter 7}), which rotates the data so its covariance becomes
+the identity. Whitening is expensive, and in practice standardising
+each feature gets most of the benefit.
+
+Now look at a deep network through the same eyes. Layer $\ell$ is a small
+model of its own, taking as input the activations $\vect{h}^{(\ell-1)}$ of
+the layer below. Those inputs are not standardised: their means and
+variances depend on all the weights beneath, and Chapter~\ref{ch:05} only
+arranged for them to be sensible \emph{at initialisation}. Worse, they keep
+changing. Every gradient step updates the lower layers, so the distribution
+of inputs that layer $\ell$ sees keeps shifting under its feet, like a
+student whose textbook is rewritten every night. Ioffe and Szegedy called this
+drift \emph{internal covariate shift} (``covariate shift'' being the
+statistician's term for a change in the input distribution, as in
+\seevol{4}{Chapter 8}).
+
+Their remedy follows directly. If standardising the inputs helps the first
+layer, standardise the inputs of \emph{every} layer, continually, as
+training goes on.
+
+% ------------------------------------------------------------
+\section{Batch normalisation}\label{sec:ch07-bn}
+
+Standardising a layer's inputs exactly would mean computing each unit's
+mean and variance over the entire training set, after every gradient step.
+That's far too expensive. Ioffe and Szegedy's practical compromise was to
+estimate the statistics from the minibatch being processed anyway.
+Figure~\ref{fig:ch07-bnpipe} shows the computation for one layer.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  cell/.style={draw=black!25, minimum width=6mm, minimum height=5mm, inner sep=0pt},
+  hot/.style={cell, fill=accent!22, draw=accent!70},
+  stp/.style={lmnode, minimum height=12mm, font=\footnotesize\sffamily},
+  lab/.style={font=\footnotesize\sffamily, text=black!60}]
+  % the batch matrix
+  \foreach \r in {0,...,4} {
+    \foreach \c in {0,...,4} {
+      \ifnum\c=2 \node[hot] at (0.6*\c, -0.5*\r) {}; \else \node[cell] at (0.6*\c, -0.5*\r) {}; \fi
+    }
+  }
+  \node[font=\footnotesize] at (1.2, 0) {$a_{1j}$};
+  \node[font=\footnotesize] at (1.2, -2) {$a_{Bj}$};
+  \node[font=\footnotesize, accent!70!black] at (1.2, -1) {$\vdots$};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, black!50]
+    (-0.4, 0.25) -- (-0.4, -2.25) node[midway, left=4pt, lab, rotate=90, anchor=south] {$B$ examples};
+  \draw[decorate, decoration={brace, amplitude=4pt}, black!50]
+    (-0.3, 0.4) -- (2.7, 0.4) node[midway, above=5pt, lab] {$n_\ell$ units};
+  \node[lab, below=1mm] at (1.2, -2.3) {pre-activations $\mat{A}$};
+  % steps
+  \node[stp] (s1) at (4.75, -1) {column\\statistics\\[2pt] $\mu_j,\ \sigma_j^2$};
+  \node[stp] (s2) at (7.85, -1) {standardise\\[2pt] $\hat{x}_{nj}=\dfrac{a_{nj}-\mu_j}{\sqrt{\sigma_j^2+\epsilon}}$};
+  \node[stp] (s3) at (11.1, -1) {scale, shift\\[2pt] $\tilde{a}_{nj}=\gamma_j\hat{x}_{nj}+\beta_j$};
+  \node[stp, draw=black!40, fill=black!4] (s4) at (13.75, -1) {ReLU};
+  \draw[lmarrow] (2.95, -1) -- (s1);
+  \draw[lmarrow] (s1) -- (s2);
+  \draw[lmarrow] (s2) -- (s3);
+  \draw[lmarrow] (s3) -- (s4);
+  \node[lab, align=center] at (7.85, -2.4) {mean 0, variance 1\\in every column};
+  \node[lab, align=center] at (11.1, -2.4) {learned $\bm{\gamma},\bm{\beta}\in\R^{n_\ell}$};
+\end{tikzpicture}
+\caption{Batch normalisation for one layer. The pre-activations of a
+minibatch form a $B\times n_\ell$ matrix, one row per example and one column per
+unit. Each column (one is highlighted) is standardised using its own mean
+and variance over the batch, then rescaled and shifted by two learned
+numbers for that unit, and only then passed to the nonlinearity.}
+\label{fig:ch07-bnpipe}
+\end{widefigure}
+
+\begin{definition}{Batch normalisation}{ch07-bn}
+Let $\mat{A}\in\R^{B\times n_\ell}$ hold the pre-activations of a layer
+with $n_\ell$ units for a minibatch of $B$ examples, with entry $a_{nj}$ for
+example $n$ and unit $j$.
+For each unit $j$, compute the batch mean and variance of its column,
+\begin{equation}\label{eq:ch07-bnstats}
+  \mu_j = \frac1B\sum_{n=1}^B a_{nj},
+  \qquad
+  \sigma_j^2 = \frac1B\sum_{n=1}^B (a_{nj}-\mu_j)^2,
+\end{equation}
+standardise, and then apply a learned scale $\gamma_j$ and shift $\beta_j$:
+\begin{equation}\label{eq:ch07-bn}
+  \hat{x}_{nj} = \frac{a_{nj}-\mu_j}{\sqrt{\sigma_j^2+\epsilon}},
+  \qquad
+  \tilde{a}_{nj} = \gamma_j\,\hat{x}_{nj} + \beta_j .
+\end{equation}
+The output $\tilde{a}_{nj}$ replaces $a_{nj}$ as the input to the
+nonlinearity. The parameters $\bm{\gamma},\bm{\beta}\in\R^{n_\ell}$ are trained by
+gradient descent along with the weights, starting from $\bm{\gamma}=\vect{1}$
+and $\bm{\beta}=\vect{0}$; $\epsilon$ is a small constant such as $10^{-5}$
+that prevents division by zero.
+\end{definition}
+
+We write $B$ for the batch size, to keep $N$ for the size of the whole
+training set, and in this chapter the letters $n$ and $m$ index examples
+within a batch; the layer's width is $n_\ell$, as in Chapter~\ref{ch:02}.\sidenote{The variance divides by $B$, not $B-1$: it is the
+spread of these particular $B$ numbers, not an estimate of a population
+variance, and dividing by $B$ is what makes each column have variance
+exactly 1 (up to $\epsilon$).} Let's run the definition on real numbers
+before asking why it has the parts it has.
+
+\begin{example}{Batch norm on four numbers}{ch07-bn4}
+One unit sees the pre-activations $(7,\,9,\,9,\,15)$ on a batch of four
+examples, and its learned parameters are $\gamma=2$, $\beta=1$. Ignore
+$\epsilon$.
+
+\emph{Statistics.} $\mu = (7+9+9+15)/4 = 10$. The deviations are
+$(-3,-1,-1,5)$, so $\sigma^2 = (9+1+1+25)/4 = 9$ and $\sigma = 3$.
+
+\emph{Standardise.} $\hat{x} = (-3,-1,-1,5)/3 = (-1,\,-\tfrac13,\,-\tfrac13,\,\tfrac53)$.
+Check: the mean is $(-1-\tfrac13-\tfrac13+\tfrac53)/4 = 0$, and the mean
+square is $(1+\tfrac19+\tfrac19+\tfrac{25}9)/4 = \tfrac{36}{36} = 1$.
+
+\emph{Scale and shift.} $\tilde{a} = 2\hat{x}+1 = (-1,\,\tfrac13,\,\tfrac13,\,\tfrac{13}3)$,
+which has mean $\beta = 1$ and standard deviation $\gamma = 2$.
+
+Now multiply every input by 100 and add 50, giving
+$(750,\,950,\,950,\,1550)$. The mean becomes $1050$, the standard deviation $300$, and $\hat{x}$, hence
+$\tilde{a}$, is exactly the same as before. Whatever the layers below do to
+this unit's scale and offset, the layer above never sees it.
+\end{example}
+
+That observation is the whole point, and the source of an objection.
+
+\begin{whybox}{If we standardise and then multiply by $\gamma$ and add $\beta$, haven't we just undone the normalisation?}
+We could, in principle: setting $\gamma_j=\sigma_j$ and $\beta_j=\mu_j$
+recovers the original $a_{nj}$ (exactly, if we ignore $\epsilon$). That is deliberate. Forcing every
+unit to have mean 0 and variance 1 forever would \emph{restrict} what the
+network can represent: a sigmoid unit pinned to inputs of variance 1 lives
+mostly in its nearly linear middle, and a ReLU unit pinned to mean 0, with roughly symmetric inputs, is active
+on about half the examples and cannot become a detector that fires
+only rarely. With $\gamma$ and $\beta$ the
+network can still choose any mean and spread it likes.
+
+What changes is \emph{who controls} them. Without batch norm, a unit's
+mean and spread are tangled up with every weight below it, so changing
+them means coordinating many weights, and any update to the lower layers
+changes them as a side effect. With batch norm, they are set by two
+dedicated parameters, $\beta_j$ and $\gamma_j$, which gradient descent can
+adjust directly and which nothing else disturbs. The family of functions
+the network can compute is the same; the parametrisation, and hence the
+landscape gradient descent walks on, is much better behaved.
+\end{whybox}
+
+One more consequence falls out of the definition. If the layer computes
+$\vect{a} = \mat{W}\vect{h}+\vect{b}$ and feeds it to batch norm, then the
+bias $b_j$ adds the same constant to every entry of column $j$, raising the
+mean $\mu_j$ by exactly $b_j$, and the subtraction in~\eqref{eq:ch07-bn}
+removes it again. The bias has no effect at all: its gradient is exactly
+zero.\sidenote{The gradient check of this chapter's figure code flagged
+exactly this: a ``failing'' check that turned out to be a gradient that is
+truly zero.} The shift $\beta_j$ takes over its job, so layers followed by
+batch norm are built without a bias (in PyTorch,
+\texttt{nn.Linear(n\_in, n\_out, bias=False)}). You may wonder whether batch norm should go before the
+nonlinearity, as here, or after it. Ioffe and Szegedy put it before;
+people have tried both, the differences are usually small, and no rule has
+won, so we follow the original.
+
+\subsection{Training mode and inference mode}
+
+There is a catch hiding in~\eqref{eq:ch07-bnstats}: the output for one
+example depends on the other examples in its batch. During training that's
+acceptable, even, as we'll see, useful. At prediction time it is not: the
+probability a spam filter assigns to your email should not depend on which
+other emails happened to arrive in the same second, and often there is
+only one example to predict.
+
+So batch norm behaves differently in the two phases. During training, it
+uses the batch statistics~\eqref{eq:ch07-bnstats} and also maintains
+running averages of them, updated after every batch,
+\begin{equation}\label{eq:ch07-running}
+  \mu_j^{\text{run}} \leftarrow (1-m)\,\mu_j^{\text{run}} + m\,\mu_j,
+  \qquad
+  \sigma_j^{2,\text{run}} \leftarrow (1-m)\,\sigma_j^{2,\text{run}} + m\,\sigma_j^2,
+\end{equation}
+the exponential moving averages of Chapter~\ref{ch:06}, with a small
+weight $m$ on each new batch. At inference time, it uses the running
+averages in place of the batch statistics.\gotchanote{PyTorch calls $m$ the
+``momentum'' (default $0.1$): the weight on the \emph{new} value, the
+opposite of Chapter~\ref{ch:06}'s $\beta$.} (One small wrinkle: PyTorch
+feeds the running variance the $B-1$ version of $\sigma_j^2$, the unbiased
+estimate of \seevol{3}{Chapter 6}, because it is now estimating a property
+of the whole dataset; for batches of 32 or more the difference hardly
+matters.) The layer then computes a fixed
+affine function, $\tilde{a}_j = \gamma_j(a_j-\mu_j^{\text{run}})/
+\sqrt{\sigma_j^{2,\text{run}}+\epsilon} + \beta_j$, the same for every
+example; Exercise~\ref{exr:ch07-fold} shows that it can then be folded into
+the weights of the preceding layer at no cost.
+
+\begin{pitfall}
+\emph{Forgetting to switch modes.} In PyTorch, \texttt{model.train()} and
+\texttt{model.eval()} flip every batch-norm (and dropout) layer between the
+two behaviours. Evaluate in training mode and your test accuracy depends on
+the batch size and the batch's composition, and the running averages are
+quietly updated with test data. Train in evaluation mode and batch norm
+uses stale running statistics, so the normalisation that makes it work is
+gone. The symptom of either mistake is a model whose test performance is
+strangely worse than its training performance, or changes when you change
+the evaluation batch size. Check the mode first.
+\end{pitfall}
+
+\subsection{The backward pass}
+
+To train a network with batch norm, we need to backpropagate through it.
+The gradients for $\gamma_j$ and $\beta_j$ are the easy part, so we start there. Write
+$g_n = \partial\mathcal{L}/\partial\tilde{a}_{n}$ for the sensitivity
+arriving from above, for one unit, and drop the index $j$ (every unit is
+handled separately). Since $\tilde{a}_n = \gamma\hat{x}_n+\beta$ and both
+parameters touch every example,
+\begin{equation}\label{eq:ch07-bngb}
+  \frac{\partial\mathcal{L}}{\partial\gamma} = \sum_{n=1}^B g_n\,\hat{x}_n,
+  \qquad
+  \frac{\partial\mathcal{L}}{\partial\beta} = \sum_{n=1}^B g_n,
+\end{equation}
+the same ``sum over the batch'' that gave the bias gradient in
+Chapter~\ref{ch:03}. Going one step further down,
+$\hat{g}_n = \partial\mathcal{L}/\partial\hat{x}_n = \gamma\,g_n$.
+
+The interesting part is the gradient with respect to the inputs $a_m$.
+Every $\hat{x}_n$ depends on every $a_m$, through the mean and the variance.
+It is tempting to skip that dependence and say ``the mean and variance are
+just numbers; treat them as constants''. Don't.
+
+\begin{whybox}{Why can't the backward pass just treat the batch mean and variance as constants?}
+Because then the gradient describes a different function from the one the
+network computes, and gradient descent can chase it forever. Ioffe and
+Szegedy gave a clean example. Suppose a layer computes $a = u + b$ and
+normalises only by subtracting the mean: $\hat{x} = a - \mu$. If the
+backward pass ignores the fact that $\mu$ depends on $b$, it reports
+$\partial\mathcal{L}/\partial b = \sum_n \partial\mathcal{L}/\partial\hat{x}_n$,
+which is generally not zero, so every step changes $b$. But raising $b$
+raises every $a_n$ and $\mu$ by the same amount, so $\hat{x}$, the output
+and the loss are all unchanged. The step achieves nothing, the reported
+gradient stays the same, and $b$ drifts without bound. They reported that
+models trained this way did blow up. The true gradient, as we saw above, is exactly zero.
+\end{whybox}
+
+So we do it properly, with the multivariable chain rule
+(\seevol{2}{Chapter 3}). The strategy: work out how one standardised value
+$\hat{x}_n$ responds to one input $a_m$, then sum over $n$. Write
+$s = (\sigma^2+\epsilon)^{-1/2}$, so $\hat{x}_n = (a_n-\mu)\,s$. Three
+small derivatives come first. The mean is an average, so
+$\partial\mu/\partial a_m = 1/B$. For the variance,
+\begin{align*}
+  \frac{\partial\sigma^2}{\partial a_m}
+  &= \frac1B\sum_{n=1}^B 2(a_n-\mu)\Bigl(\delta_{nm}-\frac1B\Bigr)\\
+  &= \frac2B(a_m-\mu) - \frac{2}{B^2}\sum_{n=1}^B(a_n-\mu)
+   = \frac2B(a_m-\mu).
+\end{align*}
+The first line is the chain rule: $a_n-\mu$ depends on $a_m$ directly (if
+$n=m$) and through $\mu$ (always), so
+$\partial(a_n-\mu)/\partial a_m = \delta_{nm}-\frac1B$.
+Here $\delta_{nm}$ is 1 if $n=m$ and 0 otherwise, and the last sum vanishes
+because deviations from the mean add to zero. Then, by the power rule,
+\[
+  \frac{\partial s}{\partial a_m} = -\tfrac12(\sigma^2+\epsilon)^{-3/2}\cdot\frac2B(a_m-\mu)
+  = -\frac{s^3(a_m-\mu)}{B} = -\frac{s^2\,\hat{x}_m}{B}.
+\]
+Now the product rule on $\hat{x}_n = (a_n-\mu)\,s$:
+\[
+  \frac{\partial\hat{x}_n}{\partial a_m}
+  = \Bigl(\delta_{nm}-\frac1B\Bigr)s + (a_n-\mu)\Bigl(-\frac{s^2\hat{x}_m}{B}\Bigr)
+  = s\Bigl(\delta_{nm} - \frac1B - \frac{\hat{x}_n\hat{x}_m}{B}\Bigr),
+\]
+using $(a_n-\mu)s = \hat{x}_n$ in the last term. Finally, sum over all the
+routes from $a_m$ to the loss:
+\begin{equation}\label{eq:ch07-bnback}
+  \frac{\partial\mathcal{L}}{\partial a_m}
+  = \sum_{n=1}^B \hat{g}_n\,\frac{\partial\hat{x}_n}{\partial a_m}
+  = s\,\Bigl(\hat{g}_m \;-\; \frac1B\sum_{n=1}^B\hat{g}_n
+  \;-\; \hat{x}_m\,\frac1B\sum_{n=1}^B\hat{g}_n\hat{x}_n\Bigr).
+\end{equation}
+In words: take the incoming sensitivity $\hat{g}_m$, subtract its average
+over the batch, subtract $\hat{x}_m$ times the average of $\hat{g}_n\hat{x}_n$,
+and multiply by $s = 1/\sqrt{\sigma^2+\epsilon}$.
+
+Equation~\eqref{eq:ch07-bnback} has a lovely geometric reading. Think of
+$\hat{\vect{g}} = (\hat{g}_1,\dots,\hat{g}_B)$ and
+$\hat{\vect{x}} = (\hat{x}_1,\dots,\hat{x}_B)$ as vectors in $\R^B$, one entry
+per example. The second term subtracts the component of $\hat{\vect{g}}$
+along the all-ones vector $\vect{1}$. Since $\hat{\vect{x}}$ has mean 0 and
+mean square 1 (ignoring $\epsilon$), it is orthogonal to $\vect{1}$ and has
+squared length $B$, so the third term,
+$(\hat{\vect{g}}\cdot\hat{\vect{x}}/B)\,\hat{\vect{x}}$, is exactly the
+projection of $\hat{\vect{g}}$ onto $\hat{\vect{x}}$ (\seevol{1}{Chapter 2}).
+So: \emph{the gradient is $1/\sigma$ times the part of $\hat{\vect{g}}$
+perpendicular to both $\vect{1}$ and $\hat{\vect{x}}$.} That had to be so.
+Shifting all of a unit's inputs by the same amount (the direction $\vect{1}$)
+or stretching them about their mean (the direction $\hat{\vect{x}}$) leaves
+$\hat{x}$ unchanged, so the loss cannot depend on those two directions, and
+the gradient must have no component along them.
+
+\begin{example}{One upset example}{ch07-bnback}
+Continue Example~\ref{ex:ch07-bn4} with $\gamma=1$, and suppose the loss
+only cares about the first example: $\hat{\vect{g}} = (1,0,0,0)$. With
+$\sigma = 3$ and $\hat{\vect{x}} = (-1,-\tfrac13,-\tfrac13,\tfrac53)$, the two
+averages in~\eqref{eq:ch07-bnback} are $\tfrac14$ and $\tfrac14(1)(-1)=-\tfrac14$, so
+\[
+  \frac{\partial\mathcal{L}}{\partial a_m} = \tfrac13\bigl(\hat{g}_m - \tfrac14 + \tfrac14\hat{x}_m\bigr)
+  = \bigl(\tfrac16,\ -\tfrac19,\ -\tfrac19,\ \tfrac1{18}\bigr).
+\]
+Check: the entries sum to $\tfrac{3-2-2+1}{18}=0$, and their dot product with
+$\hat{\vect{x}}$ is $-\tfrac16+\tfrac2{27}+\tfrac5{54} = 0$. Treating $\mu$ and
+$\sigma$ as constants would have given $(\tfrac13,0,0,0)$: a gradient twice
+too large on the first example and missing the others entirely. The true
+gradient spreads the request ``lower example 1's output'' across the whole
+batch, because example 1's output can also be lowered by raising the
+others.
+\end{example}
+
+In code, the forward and backward passes for a whole layer are a dozen
+lines. Here they are in NumPy, for a batch matrix \texttt{A} of shape
+$B\times n_\ell$; every reduction is over axis 0, the examples.
+\begin{lstlisting}
+import numpy as np
+
+def bn_forward(A, gamma, beta, eps=1e-5):
+    mu = A.mean(axis=0)              # per-column mean
+    var = A.var(axis=0)              # per-column variance
+    inv = 1.0 / np.sqrt(var + eps)
+    Xhat = (A - mu) * inv            # standardise
+    return gamma * Xhat + beta, (Xhat, inv, gamma)
+
+def bn_backward(dY, cache):          # dY: dL/d(output)
+    Xhat, inv, gamma = cache
+    dgamma = (dY * Xhat).sum(axis=0)
+    dbeta = dY.sum(axis=0)
+    G = dY * gamma                   # dL/dXhat
+    dA = inv * (G - G.mean(axis=0)
+                  - Xhat * (G * Xhat).mean(axis=0))
+    return dA, dgamma, dbeta
+\end{lstlisting}
+A finite-difference gradient check (Chapter~\ref{ch:03}) of
+\texttt{bn\_backward} on a random batch agrees to about $10^{-9}$;
+Exercise~\ref{exr:ch07-code} asks you to run it, and to watch the
+``constants'' shortcut fail the same check.
+
+\subsection{Does it help?}
+
+Figure~\ref{fig:ch07-bnlr} puts batch norm to work on a network that is
+deep enough to be fussy: 20 hidden ReLU layers of 48 units, initialised
+with He's rule from Chapter~\ref{ch:05}, classifying the points of a
+synthetic three-armed spiral with plain minibatch SGD. Panel (a) sweeps the
+learning rate over three orders of magnitude. Without batch norm, only a
+narrow window works: $\eta = 0.01$ and $0.03$ train well, $0.1$ is erratic,
+at $0.3$ the network gets stuck predicting ``one third each'', and above
+that it blows up. With batch norm, every learning rate from $0.01$ to $1$
+trains, a window a hundred times wide. Panel (b) shows the contrast at
+$\eta = 0.3$.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_bnlr.pdf}
+\caption{Batch norm widens the range of learning rates that work. A ReLU
+network with 20 hidden layers of width 48, trained for 800 steps of
+minibatch SGD (batch 64) on a synthetic three-arm spiral problem (600
+points), with and without batch norm after every hidden linear layer.
+(a) Loss on the whole training set at the end (batch norm in inference
+mode), against the learning rate (both axes logarithmic); crosses mark runs that blew up. (b) The two networks at
+$\eta = 0.3$. Notice that at its best learning rate the plain network ends
+lower than any batch-norm run: on this small problem, batch norm buys
+robustness, not a better optimum.}
+\label{fig:ch07-bnlr}
+\end{widefigure}
+
+Notice, though, that at its best learning rate the plain network fits the
+training set better than any batch-norm run: batch norm didn't find a
+better solution here, it made a good one far easier to find. In large networks, where tuning the
+learning rate for every configuration is expensive, that robustness is
+worth a great deal, and the larger learning rates it allows were a large
+part of Ioffe and Szegedy's speed-up.
+
+\begin{keyidea}
+Batch normalisation standardises each unit's pre-activations over the
+minibatch and then applies a learned scale $\gamma$ and shift $\beta$. It
+leaves the set of functions the network can represent unchanged, but it
+hands control of every unit's mean and spread to two dedicated parameters,
+and makes training tolerant of much larger learning rates.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Why does batch normalisation work?}\label{sec:ch07-why}
+
+``It reduces internal covariate shift'' was the original answer, and you
+will still read it in tutorials. The evidence has not been kind to it.
+
+\begin{history}{Batch norm and its explanations (2015--2018)}
+Sergey Ioffe and Christian Szegedy's 2015 paper was titled \emph{Batch
+Normalization: Accelerating Deep Network Training by Reducing Internal
+Covariate Shift}, and the title states the theory: the drifting input
+distributions of hidden layers slow training down, and batch norm stops
+the drift. The results were striking, and adoption was almost immediate.
+In 2018, Shibani Santurkar, Dimitris Tsipras, Andrew Ilyas and Aleksander
+M\k{a}dry published \emph{How Does Batch Normalization Help Optimization?}
+They trained image classifiers in which random noise, with a non-zero mean
+and non-unit variance that changed at every step, was added just
+\emph{after} each batch-norm layer, deliberately creating a large covariate
+shift. These networks trained about as well as ordinary batch-norm
+networks, and better than networks without it. Whatever batch norm does,
+removing distribution drift seemed not to be the main thing. They
+proposed instead that batch norm makes the loss surface smoother: its
+gradients change less abruptly from point to point, so the gradient at the
+current point stays a good guide over a longer step. The debate has not
+closed. Several mechanisms are now thought to contribute, and the two that
+we can derive ourselves come next.
+\end{history}
+
+\subsection{Blind to scale}
+
+The first mechanism is something you can prove in three lines, and it has
+consequences everywhere. Look again at the last paragraph of
+Example~\ref{ex:ch07-bn4}: multiplying a unit's pre-activations by any
+positive constant leaves its output unchanged. The pre-activations of unit
+$j$ are $a_{nj} = \vect{w}_j\T\vect{h}_n$, where $\vect{w}_j$ is the $j$th
+row of $\mat{W}$ (a bias, if the layer had one, would cancel in the
+subtraction of the mean, as we saw), so scaling the row $\vect{w}_j$ by
+$c>0$ scales the whole column by $c$ and changes nothing downstream
+(ignoring $\epsilon$). The loss
+is \emph{scale invariant} in each row:
+\begin{equation}\label{eq:ch07-scaleinv}
+  \mathcal{L}(c\,\vect{w}) = \mathcal{L}(\vect{w}) \qquad\text{for every } c>0,
+\end{equation}
+where $\vect{w}$ is one row, and the other parameters are held fixed.
+Figure~\ref{fig:ch07-scaleinv}(a) draws this for a single batch-normalised
+unit with two weights. The loss contours are rays from the origin: along
+each ray the loss is constant, and only the \emph{direction} of $\vect{w}$
+matters.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_scaleinv.pdf}
+\caption{Batch norm makes the loss blind to the length of the weights. One
+unit, $\mathrm{BN}(\vect{w}\T\vect{x})$, feeds a logistic output on a
+synthetic two-class problem. (a) Loss contours over the weight plane are
+rays; the arrows (negative gradients) are tangent to circles around the
+origin. Two runs of gradient descent with the same learning rate, starting
+in the same direction: the one that starts with a short weight vector
+turns much faster. (b) Minibatch SGD for 3000 steps. Without weight decay
+the length of $\vect{w}$ creeps upwards; with weight decay
+$\lambda = 0.01$ it settles near $0.71$, where the inward pull of the decay
+balances the outward push of the steps.}
+\label{fig:ch07-scaleinv}
+\end{widefigure}
+
+Two facts follow by differentiating~\eqref{eq:ch07-scaleinv}. First,
+differentiate both sides with respect to $c$. The right side doesn't depend
+on $c$, so its derivative is 0; on the left, $c\vect{w}$ moves in the
+direction $\vect{w}$ as $c$ changes, so the chain rule gives
+$\frac{d}{dc}\mathcal{L}(c\vect{w}) = \vect{w}\T\nabla\mathcal{L}(c\vect{w})$.
+Setting $c=1$,
+\begin{equation}\label{eq:ch07-orth}
+  \vect{w}\T\nabla\mathcal{L}(\vect{w}) = 0 .
+\end{equation}
+The gradient is always perpendicular to the weight vector, which is why
+the arrows in Figure~\ref{fig:ch07-scaleinv}(a) are tangent to circles.
+Second, differentiate both sides with respect to $\vect{w}$: the left side
+gives $c\,\nabla\mathcal{L}(c\vect{w})$ by the chain rule, so
+\begin{equation}\label{eq:ch07-gradscale}
+  \nabla\mathcal{L}(c\,\vect{w}) = \frac1c\,\nabla\mathcal{L}(\vect{w}).
+\end{equation}
+Twice as long a weight vector gets half as large a gradient.
+
+Now take a gradient step, $\vect{w}' = \vect{w}-\eta\,\nabla\mathcal{L}(\vect{w})$.
+By~\eqref{eq:ch07-orth} the step is at right angles to $\vect{w}$, so by
+Pythagoras
+\begin{equation}\label{eq:ch07-normgrow}
+  \norm{\vect{w}'}^2 = \norm{\vect{w}}^2 + \eta^2\norm{\nabla\mathcal{L}(\vect{w})}^2 .
+\end{equation}
+Gradient descent can only make a batch-normalised weight vector
+\emph{longer}. And the thing that matters, the direction, turns through an
+angle of about $\eta\norm{\nabla\mathcal{L}(\vect{w})}/\norm{\vect{w}}$ (a
+small step of length $d$ perpendicular to a radius $r$ turns it by about
+$d/r$ radians). By~\eqref{eq:ch07-gradscale},
+$\norm{\nabla\mathcal{L}(\vect{w})} = \norm{\nabla\mathcal{L}(\hat{\vect{w}})}/
+\norm{\vect{w}}$, where $\hat{\vect{w}} = \vect{w}/\norm{\vect{w}}$ is the
+unit vector in the same direction, so the angle turned is
+\begin{equation}\label{eq:ch07-efflr}
+  \Delta\theta \approx \frac{\eta}{\norm{\vect{w}}^2}\,\norm{\nabla\mathcal{L}(\hat{\vect{w}})} .
+\end{equation}
+The quantity $\eta/\norm{\vect{w}}^2$ acts as an \emph{effective learning
+rate} for the direction. This is what you see in
+Figure~\ref{fig:ch07-scaleinv}(a): the run that starts with a short weight
+vector swings round in big steps, the long one creeps.
+
+This explains part of batch norm's tolerance of large learning rates. If
+$\eta$ is too large, the first few steps make $\norm{\vect{w}}$ grow
+by~\eqref{eq:ch07-normgrow}, which shrinks the effective learning rate
+$\eta/\norm{\vect{w}}^2$ until it is reasonable. The network tunes its own
+step size. The flip side is that the effective learning rate keeps
+falling for as long as training runs (the grey curve in panel (b)), which
+will matter when we meet weight decay.
+
+\subsection{A little noise}
+
+The second mechanism is the one we noted and set aside: in training mode,
+an example's output depends on its batch-mates. Figure~\ref{fig:ch07-bnnoise}
+measures how much. A single fixed example, exactly one standard deviation
+above the mean of the whole dataset, is normalised together with random
+batch-mates, thousands of times over. With batches of 256 its normalised
+value $\hat{x}$ wobbles by about $\pm0.1$ around the value of 1.0 it would
+have in inference mode. With batches of 4 it is all over the place.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_bnnoise.pdf}
+\caption{Batch norm's output for an example depends on its batch-mates. One
+example of a synthetic, skewed feature, one population standard deviation
+above the mean, normalised within 4000 random batches for each batch size
+$B$. Standard deviations of $\hat{x}$: $0.59$, $0.45$, $0.22$ and $0.10$ for
+$B = 4, 16, 64, 256$. Notice the hard wall at $\sqrt3\approx1.73$ for
+$B=4$: with $B$ numbers, no standardised value can exceed $\sqrt{B-1}$
+(Exercise~\ref{exr:ch07-tiny}).}
+\label{fig:ch07-bnnoise}
+\end{figure}
+
+This noise is a mild regulariser, of the same family as dropout
+(Section~\ref{sec:ch07-regularise}): the network cannot rely on any
+example's exact activations, because they jitter from batch to batch.
+Ioffe and Szegedy observed that with batch norm they could reduce or drop
+dropout. The same noise becomes a liability when batches are small, which
+is the main practical complaint about batch norm, and one reason for the
+alternatives of the next section.
+
+% ------------------------------------------------------------
+\section{Layer norm, RMSNorm, and residual connections}\label{sec:ch07-ln}
+
+Batch norm ties examples together, which causes three kinds of trouble.
+Small batches make its statistics noisy (Figure~\ref{fig:ch07-bnnoise}),
+and large models often train with small per-device batches. Training and
+inference compute different functions, and bugs live in the gap. And for
+sequences, such as the sentences a language model processes, ``the batch''
+mixes words from different positions of different-length texts, so it is
+unclear what one unit's statistics even ought to mean.
+
+The fix, proposed by Jimmy Ba, Jamie Ryan Kiros and Geoffrey Hinton in
+2016, is to turn the normalisation sideways.
+Figure~\ref{fig:ch07-axes} shows the idea. Batch norm computes statistics
+down each \emph{column} of the batch matrix: one unit, across examples.
+\emph{Layer normalisation} computes them along each \emph{row}: one
+example, across units. Each example is normalised on its own, so the
+result never depends on the rest of the batch, and training and inference
+do exactly the same thing.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  cell/.style={draw=black!25, minimum width=5.5mm, minimum height=4.6mm, inner sep=0pt},
+  bnc/.style={cell, fill=accent!22, draw=accent!70},
+  lnc/.style={cell, fill=lmcoral!25, draw=lmcoral!80},
+  lab/.style={font=\footnotesize\sffamily, text=black!60}]
+  \begin{scope}
+    \foreach \r in {0,...,4} \foreach \c in {0,...,5} {
+      \ifnum\c=1 \node[bnc] at (0.55*\c, -0.46*\r) {}; \else \node[cell] at (0.55*\c, -0.46*\r) {}; \fi }
+    \node[font=\small\bfseries, anchor=west] at (-0.3, 0.7) {(a) batch norm};
+    \node[lab, rotate=90] at (-0.65, -0.92) {examples};
+    \node[lab] at (1.37, -2.35) {units (features)};
+    \node[lab, align=center, text=accent!80!black] at (1.37, -2.95) {statistics per unit, over the batch};
+  \end{scope}
+  \begin{scope}[xshift=6.2cm]
+    \foreach \r in {0,...,4} \foreach \c in {0,...,5} {
+      \ifnum\r=2 \node[lnc] at (0.55*\c, -0.46*\r) {}; \else \node[cell] at (0.55*\c, -0.46*\r) {}; \fi }
+    \node[font=\small\bfseries, anchor=west] at (-0.3, 0.7) {(b) layer norm, RMSNorm};
+    \node[lab, rotate=90] at (-0.65, -0.92) {examples};
+    \node[lab] at (1.37, -2.35) {units (features)};
+    \node[lab, align=center, text=lmcoral!80!black] at (1.37, -2.95) {statistics per example, over its units};
+  \end{scope}
+\end{tikzpicture}
+\caption{Which numbers share statistics. Each grid is a batch of
+pre-activations, one row per example and one column per unit. (a) Batch
+norm standardises each column, so a unit's statistics come from the whole
+batch. (b) Layer norm and RMSNorm standardise each row, so every example is
+normalised by itself, whatever else is in the batch.}
+\label{fig:ch07-axes}
+\end{figure}
+
+\begin{definition}{Layer normalisation and RMSNorm}{ch07-ln}
+For one example's vector of pre-activations $\vect{x}\in\R^d$, let
+$\mu = \frac1d\sum_{j=1}^d x_j$ and
+$\sigma^2 = \frac1d\sum_{j=1}^d (x_j-\mu)^2$ be the mean and variance of its
+$d$ entries. \emph{Layer normalisation} computes
+\begin{equation}\label{eq:ch07-ln}
+  \mathrm{LN}(\vect{x}) = \bm{\gamma}\odot\frac{\vect{x}-\mu\vect{1}}{\sqrt{\sigma^2+\epsilon}} + \bm{\beta},
+\end{equation}
+with learned $\bm{\gamma},\bm{\beta}\in\R^d$ (initialised to $\vect{1}$ and
+$\vect{0}$) and element-wise product $\odot$. \emph{RMSNorm} skips the
+centring and the shift, dividing by the root mean square instead:
+\begin{equation}\label{eq:ch07-rms}
+  \mathrm{RMSNorm}(\vect{x}) = \bm{\gamma}\odot\frac{\vect{x}}{\sqrt{\frac1d\sum_{j=1}^d x_j^2+\epsilon}} .
+\end{equation}
+\end{definition}
+
+Layer norm is batch norm's formula applied to a row instead of a column,
+so its backward pass is~\eqref{eq:ch07-bnback} with averages taken over
+the $d$ units rather than the $B$ examples. RMSNorm, introduced by Biao
+Zhang and Rico Sennrich in 2019, is cheaper (no mean to compute or
+subtract), and its authors reported that it works about as well; it
+keeps the most useful property, invariance to rescaling the whole input
+vector, and gives up only invariance to shifting it.
+
+\begin{example}{Layer norm and RMSNorm on one vector}{ch07-ln}
+Take one example whose four units read $\vect{x} = (7, 9, 9, 15)$, the
+numbers of Example~\ref{ex:ch07-bn4} but now laid along a row, with
+$\bm{\gamma}=\vect{1}$, $\bm{\beta}=\vect{0}$ and $\epsilon$ ignored.
+Layer norm finds $\mu = 10$, $\sigma = 3$, and returns
+$(-1,-\tfrac13,-\tfrac13,\tfrac53)$, the same arithmetic as before. RMSNorm
+finds the root mean square $\sqrt{(49+81+81+225)/4} = \sqrt{109}\approx
+10.44$ and returns $\vect{x}/10.44\approx(0.67,\,0.86,\,0.86,\,1.44)$. Its
+output has root mean square exactly 1 but mean $10/10.44\approx0.96$, far
+from 0: RMSNorm controls the size of the vector, not its centre.
+\end{example}
+
+You might find layer norm a little odd. Batch norm averages one unit
+over many examples, so it compares like with like. Layer norm averages
+\emph{different} units of one example, which may measure entirely
+different things. Why should their mean and spread mean anything? The
+answer is that layer norm is not trying to describe any single unit. It
+removes the overall offset and the overall size of the whole activation
+vector, which are exactly what drift when the weights below grow or
+shrink, and it keeps the pattern across units, the part that carries the
+information. The per-unit $\gamma_j$ and $\beta_j$ then give each unit back
+its own scale and offset. The scale invariance of
+Section~\ref{sec:ch07-why} survives in a coarser form: scaling the
+\emph{whole} weight matrix by $c>0$ scales every entry of $\vect{x}$ by $c$
+and leaves the output unchanged, but scaling a single row no longer
+does, because it changes the row's mean and spread unevenly.
+
+Which one should you reach for? In practice the choice is made mostly by
+the architecture, and the conventions have settled down.
+
+\begin{inpractice}
+\emph{Which normaliser where.} Convolutional networks for images mostly
+use batch norm, applied per channel (\seevol{6}{Chapter 4}), with batches
+large enough for stable statistics; when batches must be small, \emph{group
+norm} (Yuxin Wu and Kaiming He, 2018), which normalises groups of channels
+within each example, is a common substitute. Transformers use layer norm:
+BERT and the GPT models do, and many recent language models, LLaMA among
+them, use RMSNorm (\seevol{7}{Chapter 7}). Recurrent networks, where batch
+norm fits awkwardly, also use layer norm. In PyTorch these are
+\texttt{nn.BatchNorm1d}/\texttt{nn.BatchNorm2d}, \texttt{nn.LayerNorm},
+\texttt{nn.GroupNorm} and, in recent versions, \texttt{nn.RMSNorm}.
+\end{inpractice}
+
+\subsection{Residual connections: a preview}
+
+Normalisation keeps each layer's signal at a sensible scale. It does not,
+on its own, make very deep networks trainable. Figure~\ref{fig:ch07-residual}(a)
+stacks blocks of the form layer norm, linear, ReLU, linear, each block
+properly initialised, and trains stacks of increasing depth on the spiral
+problem, at the best of three learning rates. With 2, 4 or 8 blocks the
+grey curve is fine. With 16 blocks it barely trains, and with 32 or 48
+it ends where it started: guessing.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_residual.pdf}
+\caption{Skip connections make depth trainable. Blocks of layer norm,
+linear, ReLU, linear (width 32, He initialisation), stacked with or without
+a skip connection around each block, on the synthetic spiral problem.
+(a) Training loss after 600 steps of minibatch SGD at the best of three
+learning rates (0.01, 0.03, 0.1), against the number of blocks. (b) At
+initialisation, the size of the gradient for the first weight matrix of
+each block, in a stack of 48 blocks. Notice that, with skips, the gradient
+changes smoothly from block to block and stays within a factor of four of
+its value at the top; without them it wanders erratically over a factor of
+almost twenty.}
+\label{fig:ch07-residual}
+\end{widefigure}
+
+The blue curve changes one thing. Each block's output is \emph{added to
+its input}:
+\begin{equation}\label{eq:ch07-res}
+  \vect{h}^{(\ell+1)} = \vect{h}^{(\ell)} + F\bigl(\vect{h}^{(\ell)}\bigr),
+\end{equation}
+where $F$ is the block (here layer norm, linear, ReLU, linear). This is a
+\emph{residual connection}, or \emph{skip connection}, and with it every
+depth trains, down to a loss below $0.002$ with 48 blocks: 96 weight layers.
+
+\begin{intuition}
+A plain layer must \emph{rebuild} its input from scratch at every step: to
+pass information through unchanged it would have to learn the identity
+function, which a stack of random matrices and ReLUs is very far from. A
+residual block starts from the identity and learns only a correction $F$:
+``keep what you were given, and add this''. If a block has nothing useful
+to add, $F\approx\vect{0}$ is easy to reach. The skip connections form an
+express lane that runs the length of the network, and each block is a
+side road that can merge in a little extra traffic.
+\end{intuition}
+
+The express lane shows up in the backward pass. Differentiating
+\eqref{eq:ch07-res}, the Jacobian of one block is $\mat{I}+\mat{J}_\ell$,
+where $\mat{J}_\ell$ is the Jacobian of $F$. By the chain rule, the
+Jacobian of $\vect{h}^{(L)}$ with respect to $\vect{h}^{(\ell)}$, whose
+transpose the backward pass multiplies the gradient by
+(Chapter~\ref{ch:03}), is the product
+\begin{equation}\label{eq:ch07-resprod}
+  (\mat{I}+\mat{J}_{L-1})\cdots(\mat{I}+\mat{J}_{\ell})
+  = \mat{I} + \sum_k \mat{J}_k + \sum_{k>k'}\mat{J}_k\mat{J}_{k'} + \cdots,
+\end{equation}
+where the sums run over the blocks between $\ell$ and $L$. Compare
+Chapter~\ref{ch:05}, where a plain network's gradient was a pure product
+$\mat{J}_{L-1}\cdots\mat{J}_\ell$ that vanished or exploded with depth.
+Here the first term, $\mat{I}$, carries the gradient from the top to layer
+$\ell$ untouched, however the blocks are behaving; this is the formal
+version of Exercise~\ref{exr:ch03-residual}. Expanding the product, each term
+corresponds to one route through the network that passes through some
+blocks and skips the others, $2^{L-\ell}$ routes in all
+(Exercise~\ref{exr:ch07-paths}). However badly the long routes behave,
+the shortest one, straight down the skips, is always there. Panel (b) of the figure shows the result at initialisation: with
+skips, the gradient size varies smoothly and modestly from block to block.
+
+Residual connections and normalisation work as a team. Without
+normalisation, each block in~\eqref{eq:ch07-res} adds its own contribution
+to $\vect{h}$, and those contributions pile up: in our 48-block stack
+with the layer norms removed, each block adds a branch output about as
+large as its input and roughly uncorrelated with it, so the variance
+doubles and the signal grows by a factor of about $\sqrt2$ per block at
+initialisation, $2^{24}\approx2\times10^7$ in all. (Three random
+stacks we built grew by factors between about $2\times10^6$ and
+$4\times10^7$.)
+Putting a normaliser \emph{inside} the branch, as here, so that each block
+sees a standardised input, is the arrangement modern Transformers use (the
+``pre-norm'' block of \seevol{7}{Chapter 7}). The story of residual
+networks, which won the ImageNet competition in 2015 with 152 layers, is
+told properly in \seevol{6}{Chapter 4}.
+
+% ------------------------------------------------------------
+\section{Regularising networks: weight decay and dropout}\label{sec:ch07-regularise}
+
+Now the other problem. Figure~\ref{fig:ch07-randomlabels} repeats Zhang and
+colleagues' experiment at toy scale. A network with two hidden layers of 512
+units learns a four-class problem from 500 synthetic training points. With
+the true labels, it reaches 100\% training accuracy within 16 passes over
+the data and 85\% accuracy on fresh test points. With the labels shuffled,
+so that they mean nothing, training accuracy \emph{still} reaches 100\%,
+just more slowly, after 34 passes, while test accuracy stays near chance.
+The network has more than enough capacity to memorise 500 arbitrary
+answers.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_randomlabels.pdf}
+\caption{A network will memorise labels that mean nothing. A 20--512--512--4
+ReLU network trained by minibatch SGD on 500 synthetic points whose label
+is set by two hidden linear rules (blue), or on the same points with the
+labels shuffled (coral). Solid: training accuracy; dashed: accuracy on 2000
+fresh test points against the true labels. Both reach 100\% training
+accuracy. (Test accuracy for the shuffled run sits a few points above
+the 25\% chance level because a random shuffle leaves about 29\% of the
+labels correct by luck.)}
+\label{fig:ch07-randomlabels}
+\end{figure}
+
+The puzzle is that the same network, trained on the true labels, does
+\emph{not} merely memorise: it generalises. Part of the answer is implicit,
+in which solutions gradient descent tends to find (\seevol{2}{Chapter 7},
+\seevol{4}{Chapter 3}); Zhang and colleagues found that their networks
+generalised reasonably even with every explicit regulariser switched off.
+But explicit regularisers reliably help, and every serious training recipe
+uses some. \seevol{4}{Chapter 3} introduced the classical ideas: penalise
+large weights, stop early, prefer simpler fits. Here we look at what
+those ideas become in a neural network.
+
+\subsection{Weight decay}
+
+The oldest regulariser for networks is the ridge penalty of
+\seevol{4}{Chapter 3}: add $\frac{\lambda}{2}\norm{\vect{w}}^2$ to the loss,
+where $\vect{w}$ collects the weights, so the objective is
+$\mathcal{L}(\vect{w}) + \frac{\lambda}{2}\norm{\vect{w}}^2$. (The
+$\frac12$ is there to cancel the 2 from differentiating the square.)
+Its gradient is $\nabla\mathcal{L}+\lambda\vect{w}$, so a gradient-descent
+step becomes
+\begin{equation}\label{eq:ch07-wd}
+  \vect{w} \leftarrow \vect{w} - \eta\bigl(\nabla\mathcal{L}(\vect{w}) + \lambda\vect{w}\bigr)
+  = (1-\eta\lambda)\,\vect{w} - \eta\,\nabla\mathcal{L}(\vect{w}).
+\end{equation}
+Before each ordinary step, every weight is shrunk by the factor
+$1-\eta\lambda$. With $\eta = 0.1$ and $\lambda = 0.01$ that is $0.999$ per
+step, so a weight that receives no gradient decays to
+$0.999^{1000}\approx e^{-1}$ of its size in a thousand steps: hence the
+name \emph{weight decay}. As in \seevol{4}{Chapter 3}, the penalty is a
+Gaussian prior on the weights in disguise, and it pulls the network
+towards smaller weights and hence smoother functions.
+Figure~\ref{fig:ch07-regularisers}(b) shows the effect on a small,
+noisy classification problem: the decision boundary of the unregularised
+network contorts itself around individual training points, while
+weight decay irons it out, trading about 7 points of training accuracy
+for 6 points of test accuracy.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_regularisers.pdf}
+\caption{One network, three ways of training it. A 2--128--128--2 ReLU
+network trained on 80 jittered two-moons points (synthetic) with
+full-batch gradient descent and momentum for 4000 steps. Shading: the
+predicted probability of the coral class; black line: the decision
+boundary. Accuracy is measured on 2000 fresh test points. (a) Without
+regularisation the boundary threads between individual points, including
+noisy ones. (b) Weight decay keeps the weights small (total length 4.4,
+against 28 in (a)) and the boundary simple. (c) Dropout, keeping each
+hidden unit with probability $0.5$, gives a smoother boundary than (a)
+without shrinking the weights. Over four random initialisations the mean
+test accuracies were 83\%, 89\% and 85\%.}
+\label{fig:ch07-regularisers}
+\end{widefigure}
+
+Two practical details. First, weight decay is applied to the weight
+matrices, but usually not to biases or to the $\bm{\gamma}$ and $\bm{\beta}$
+of normalisation layers: those parameters don't make the function more
+wiggly by growing, and shrinking $\gamma$ towards zero would switch units
+off. Second, for adaptive optimisers the two expressions
+in~\eqref{eq:ch07-wd} are no longer the same algorithm: adding $\lambda\vect{w}$
+to the gradient lets Adam rescale the decay along with everything else,
+while shrinking the weights directly does not. Chapter~\ref{ch:06} showed
+why the second, \emph{decoupled} form (AdamW) is the one to use.
+
+There is a deeper surprise when weight decay meets normalisation.
+
+\begin{whybox}{If batch norm makes the loss ignore the length of the weights, what is weight decay even doing?}
+In a batch-normalised layer, shrinking a weight row changes nothing the
+network computes, by~\eqref{eq:ch07-scaleinv}. So weight decay cannot be
+limiting the network's capacity there. What it does change is the
+effective learning rate $\eta/\norm{\vect{w}}^2$
+of~\eqref{eq:ch07-efflr}. Without decay, $\norm{\vect{w}}$ only grows,
+by~\eqref{eq:ch07-normgrow}, and the direction learns ever more slowly.
+With decay, the two forces balance. Use the decayed step~\eqref{eq:ch07-wd};
+the gradient part is still perpendicular to $\vect{w}$, so Pythagoras gives
+$\norm{\vect{w}'}^2 = (1-\eta\lambda)^2\norm{\vect{w}}^2 + \eta^2\norm{\nabla\mathcal{L}}^2$.
+Write $G = \norm{\nabla\mathcal{L}(\hat{\vect{w}})}$ for the gradient size
+at unit length, so that $\norm{\nabla\mathcal{L}(\vect{w})} = G/\norm{\vect{w}}$
+by~\eqref{eq:ch07-gradscale}. At equilibrium the length stops changing,
+$\norm{\vect{w}'} = \norm{\vect{w}}$:
+\[
+  \norm{\vect{w}}^2\bigl(1-(1-\eta\lambda)^2\bigr) = \frac{\eta^2G^2}{\norm{\vect{w}}^2}
+  \quad\Longrightarrow\quad
+  \norm{\vect{w}}^4 = \frac{\eta^2G^2}{2\eta\lambda-\eta^2\lambda^2}\approx\frac{\eta\,G^2}{2\lambda},
+\]
+dropping $\eta^2\lambda^2$, which is tiny next to $2\eta\lambda$. Put this into~\eqref{eq:ch07-efflr}:
+the angle turned per step settles at
+$\Delta\theta \approx \eta G/\norm{\vect{w}}^2 = \eta G\big/\sqrt{\eta G^2/2\lambda}
+= \sqrt{2\eta\lambda}$. In a normalised layer, the product $\eta\lambda$
+sets how fast the weights keep turning, and weight decay acts as a
+learning-rate controller rather than a penalty. In the run of
+Figure~\ref{fig:ch07-scaleinv}(b), with $\eta = 0.5$ and $\lambda = 0.01$,
+the formula predicts $0.1$ radians per step; over steps 1000 to 3000 the
+measured root-mean-square angle is $0.0999$, and the equilibrium length
+predicted from the measured gradient sizes, $0.705$, matches the measured
+average length, $0.706$. (With minibatches, $G^2$ is the average
+squared gradient size; the noise is what keeps the gradient from vanishing
+at equilibrium.)
+\end{whybox}
+
+Twan van Laarhoven pointed out this interplay in 2017, and it explains
+why weight decay still matters in networks full of normalisation layers.
+In such a network the decay on the normalised layers works mainly through
+the learning rate, and its regularising effect comes from the layers that
+are not scale invariant, such as the final classifier.
+
+\subsection{Dropout}
+
+Weight decay changes the objective. \emph{Dropout} changes the network,
+randomly, at every step.
+
+\begin{definition}{Dropout}{ch07-dropout}
+During training, each unit's activation $h_j$ in a dropout layer is
+replaced by
+\begin{equation}\label{eq:ch07-dropout}
+  \tilde{h}_j = \frac{m_j}{p}\,h_j,
+  \qquad m_j\sim\text{Bernoulli}(p)\ \text{independently},
+\end{equation}
+so the unit is kept, with probability $p$, or silenced. A fresh mask
+$\vect{m}$ is drawn for every example at every step. At inference time,
+dropout does nothing: $\tilde{h}_j = h_j$.
+\end{definition}
+
+The division by $p$ in~\eqref{eq:ch07-dropout} keeps each unit's expected
+output unchanged: $\E[\tilde{h}_j] = \frac{\E[m_j]}{p}h_j = \frac{p}{p}h_j = h_j$,
+by linearity of expectation (\seevol{3}{Chapter 2}). So the next layer
+receives, on average, the same input during training as it will at test
+time, when every unit is present. (The original papers multiplied the
+weights by $p$ at test time instead; the ``inverted'' form above, which does
+the rescaling during training, is what libraries implement, because it
+leaves inference untouched.)\gotchanote{In PyTorch,
+\texttt{nn.Dropout(p)} takes the probability of \emph{dropping}. Our $p=0.8$
+is \texttt{nn.Dropout(0.2)}.}
+
+Figure~\ref{fig:ch07-dropout} draws what this means. Every training step
+uses a different \emph{thinned} network, with a random subset of units
+deleted. A layer of $n_\ell$ units can be thinned in $2^{n_\ell}$ ways, so even a small
+network trains an astronomical number of sub-networks, all sharing one set
+of weights.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[x=1.2cm, y=1.1cm,
+  u/.style={circle, draw=accent, fill=accent!12, minimum size=4mm, inner sep=0pt},
+  off/.style={circle, draw=black!25, fill=white, minimum size=4mm, inner sep=0pt},
+  io/.style={circle, draw=black!45, fill=black!6, minimum size=4mm, inner sep=0pt},
+  e/.style={accent!55, line width=0.45pt},
+  lab/.style={font=\footnotesize\sffamily, text=black!65}]
+  \newcommand{\chsevennet}[4]{% #1 xshift, #2/#3 masks of the two hidden layers (digit 1 = kept, 2 = dropped), #4 label
+    \begin{scope}[xshift=#1 cm]
+      \foreach \i in {1,2,3} \node[io] (x\i) at (0, -0.55*\i+0.3) {};
+      \node[io] (o) at (2.4, -0.8) {};
+      \foreach \i [count=\k] in {1,2,3,4} {
+        \pgfmathsetmacro{\on}{int(mod(floor(#2/10^(4-\k)),10))}
+        \ifnum\on=1 \node[u] (a\k) at (0.8, -0.5*\k+0.45) {}; \else \node[off] (a\k) at (0.8, -0.5*\k+0.45) {}; \fi
+        \pgfmathsetmacro{\onb}{int(mod(floor(#3/10^(4-\k)),10))}
+        \ifnum\onb=1 \node[u] (b\k) at (1.6, -0.5*\k+0.45) {}; \else \node[off] (b\k) at (1.6, -0.5*\k+0.45) {}; \fi
+      }
+      \foreach \k in {1,2,3,4} {
+        \pgfmathsetmacro{\on}{int(mod(floor(#2/10^(4-\k)),10))}
+        \ifnum\on=1 \foreach \i in {1,2,3} \draw[e] (x\i) -- (a\k); \fi
+        \pgfmathsetmacro{\onb}{int(mod(floor(#3/10^(4-\k)),10))}
+        \ifnum\onb=1 \draw[e] (b\k) -- (o);
+          \foreach \kk in {1,2,3,4} {
+            \pgfmathsetmacro{\onk}{int(mod(floor(#2/10^(4-\kk)),10))}
+            \ifnum\onk=1 \draw[e] (a\kk) -- (b\k); \fi }
+        \fi
+      }
+      \node[lab] at (1.2, -2.05) {#4};
+    \end{scope}}
+  \chsevennet{0}{1111}{1111}{full network}
+  \chsevennet{3.3}{1211}{2112}{step 1}
+  \chsevennet{6.6}{2111}{1121}{step 2}
+  \chsevennet{9.9}{1122}{1211}{step 3}
+  \draw[black!30, dashed] (2.85, 0.5) -- (2.85, -2.2);
+\end{tikzpicture}
+\caption{Dropout trains a different thinned network at every step. Left: a
+network with two hidden layers of four units. Right: three training steps,
+each with a fresh random mask; hollow units are silenced, and their
+connections carry nothing. The thinned networks share their weights, and
+at test time all units are used at once.}
+\label{fig:ch07-dropout}
+\end{widefigure}
+
+\begin{history}{Geoffrey Hinton's bank, and dropout (2012--2014)}
+Dropout was introduced by Geoffrey Hinton, Nitish Srivastava, Alex
+Krizhevsky, Ilya Sutskever and Ruslan Salakhutdinov in a 2012 report,
+\emph{Improving neural networks by preventing co-adaptation of feature
+detectors}, and developed at length in Srivastava and colleagues' 2014
+paper \emph{Dropout: A Simple Way to Prevent Neural Networks from
+Overfitting}. Krizhevsky, Sutskever and Hinton used it in AlexNet, the
+2012 ImageNet winner (Chapter~\ref{ch:01}). The 2014 paper motivated the
+idea with sexual reproduction: a gene that must work well alongside a
+random selection of other genes cannot rely on any particular partner, so
+evolution favours genes that are useful on their own. Hinton has also
+recalled a more everyday inspiration: noticing that the tellers at his bank
+were moved around often, he guessed this was to make collusion between
+employees harder, and wondered whether removing random units would
+likewise stop neurons from conspiring to fit the training data.
+\end{history}
+
+That ``conspiracy'' is what the dropout papers called
+\emph{co-adaptation}: units that are individually useless but cancel each
+other's errors on the training set, in ways that do not carry over to new
+data. Under dropout, any unit's partners might vanish at the next step, so
+each unit is pushed to be useful in many contexts. Two more precise views
+explain why that helps.
+
+\emph{Dropout as an ensemble.} Averaging the predictions of many
+independently trained models is one of the most reliable ways to improve
+accuracy, because their individual mistakes partly cancel. Dropout trains
+an exponentially large ensemble of thinned networks, cheaply, because they
+share weights. Using the full network with every unit present at test time
+is then an approximation to averaging the ensemble's predictions. For a
+single linear layer the approximation is exact, by the expectation we just
+computed; through nonlinearities it is only approximate, but it works well
+in practice.
+
+\emph{Dropout as an adaptive penalty.} For the simplest model the noise can be averaged
+out exactly, and what is left is a penalty. Take linear regression,
+$\hat{y} = \sum_j w_j x_j$, and apply dropout to its inputs:
+$\hat{y} = \sum_j w_j x_j m_j/p$. The prediction is now random, with mean
+$\E[\hat{y}] = \sum_j w_j x_j = \vect{w}\T\vect{x}$ and, since the masks are
+independent,
+\[
+  \Var(\hat{y}) = \sum_j \frac{w_j^2x_j^2}{p^2}\Var(m_j)
+  = \sum_j \frac{w_j^2x_j^2}{p^2}\,p(1-p)
+  = \frac{1-p}{p}\sum_j w_j^2x_j^2,
+\]
+using $\Var(cX) = c^2\Var(X)$ and the Bernoulli variance $p(1-p)$
+(\seevol{3}{Chapter 3}). For any random variable $Z$,
+$\E[Z^2] = (\E Z)^2 + \Var(Z)$ (\seevol{3}{Chapter 2}); with $Z = y-\hat{y}$,
+whose variance is that of $\hat{y}$, this gives
+\begin{equation}\label{eq:ch07-dropridge}
+  \E_{\vect{m}}\bigl[(y-\hat{y})^2\bigr]
+  = \bigl(y-\vect{w}\T\vect{x}\bigr)^2 + \frac{1-p}{p}\sum_j w_j^2x_j^2 .
+\end{equation}
+Summed over the dataset, the second term is a ridge penalty
+$\frac{1-p}{p}\sum_j w_j^2\bigl(\sum_n x_{nj}^2\bigr)$ in which each weight's penalty is
+scaled by how much energy its feature carries (the sum of
+its squared values over the dataset). Dropout on a linear model
+\emph{is} weight decay, with a different strength for each weight.
+
+\begin{example}{Dropout, averaged by hand}{ch07-dropridge}
+One example with $\vect{x} = (1, 2)$, target $y = 3$, weights
+$\vect{w} = (0.5, 1)$, and dropout on both inputs with $p = 0.5$. The four
+masks are equally likely. Mask $(1,1)$ gives $\hat{y} = (0.5+2)/0.5 = 5$
+and squared error 4; mask $(1,0)$ gives $\hat{y} = 1$, error 4; mask $(0,1)$
+gives $\hat{y} = 4$, error 1; mask $(0,0)$ gives $\hat{y} = 0$, error 9. The
+average is $18/4 = 4.5$. Formula~\eqref{eq:ch07-dropridge}: the
+deterministic error is $(3-2.5)^2 = 0.25$ and the penalty is
+$\frac{0.5}{0.5}\bigl(0.25\cdot1 + 1\cdot4\bigr) = 4.25$, total $4.5$.
+\checkmark
+\end{example}
+
+For deep networks there is no such tidy formula, but the flavour carries
+over. Figure~\ref{fig:ch07-regularisers}(c) shows dropout at work on the
+moons problem: the boundary is smoother than without regularisation, and
+test accuracy improves, though here by less than weight decay managed.
+Notice that dropout did not make the weights smaller; it made the network
+robust to losing any of them.
+
+\begin{inpractice}
+\emph{Regularisation recipes.} Dropout rates of $0.1$ to $0.5$ (keep
+probabilities $0.9$ to $0.5$) are typical, applied after fully connected
+hidden layers; the original Transformer used $0.1$. In convolutional
+networks with batch norm, dropout is often reduced or dropped, partly
+because batch norm's own noise does a similar job. Many recent large
+language models are pretrained with little or no dropout: they see each
+document only about once, so there is little to overfit, and weight decay
+does the remaining work (with AdamW, values around $0.1$ are common). When
+you fine-tune a large model on a small dataset, overfitting returns and so
+does dropout. In every case, exclude biases and normalisation parameters
+from weight decay.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Data augmentation}\label{sec:ch07-augment}
+
+The best regulariser of all is more data, and sometimes you can make more
+data for free. A photograph of a cat shifted three pixels to the left is
+still a photograph of a cat; so is the same photograph slightly rotated,
+darker, or cropped. \emph{Data augmentation} applies random
+transformations of this kind to every training example, every time it is
+used, so the network never sees exactly the same input twice.
+Figure~\ref{fig:ch07-augment} shows a gallery for a handwritten digit.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_augment.pdf}
+\caption{Data augmentation, one training image at a time. A synthetic
+stand-in for a handwritten digit (a font-rendered ``7'' on a $28\times28$
+grid, not real MNIST data) and seven random transformations of it. The
+first six preserve the label, so each is a new, free training example. The
+last does not: a mirrored 7 is not a 7, so this augmentation would teach
+the network something false.}
+\label{fig:ch07-augment}
+\end{widefigure}
+
+How much can that buy? Figure~\ref{fig:ch07-augtrain} runs a small test.
+A network with one hidden layer of 256 units learns to read digits from
+120 training images: the ten digits in twelve fonts, each neatly centred.
+It is then tested on twelve \emph{other} fonts, with every digit nudged by
+up to two and a half pixels and turned by up to ten degrees, the kind of
+wobble that real handwriting and scanning produce. Trained on the
+originals alone, the network scores 100\% on its training images, and
+also 100\% on the new fonts when they are centred: it has learned the
+shapes of the digits perfectly well. On the shifted test images it scores
+43\%. Trained on the same 120 images, but with each one freshly shifted
+and rotated at random in every epoch, it scores 97\%.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_augtrain.pdf}
+\caption{Augmentation supplies a fact the network cannot work out alone.
+Synthetic stand-ins for handwritten digits (the digits 0--9 rendered in 24
+fonts, not real MNIST data). A 784--256--10 ReLU network is trained on 120
+centred images from 12 fonts, either as they are (grey) or with a fresh
+random shift and rotation of every image in every epoch (blue), and tested
+on the other 12 fonts, shifted by up to 2.5 pixels and rotated by up to
+$10^\circ$. Notice the dotted line: the unaugmented network reads the new
+fonts perfectly when they are centred. Its 43\% is a failure to
+understand position, not shape.}
+\label{fig:ch07-augtrain}
+\end{figure}
+
+The plain network failed not for lack of capacity but for lack of a fact:
+a 3 moved two pixels to the right is still a 3. To a fully connected
+network the shifted image is simply a different list of 784 numbers, with
+much of its ink on pixels that were never lit for a 3 during training.
+Nothing in its architecture says that neighbouring pixels are related, or
+that position doesn't matter. (Convolutional networks build much of that
+fact into the architecture itself; see \seevol{6}{Chapter 1}.)
+Augmentation teaches it through the data instead.
+
+In symbols, augmentation replaces the loss on each training example by its
+average over a random transformation $T$ drawn from a chosen family (shifts,
+rotations, and so on):
+\begin{equation}\label{eq:ch07-aug}
+  \mathcal{L}_{\text{aug}}(\bm{\theta}) = \frac1N\sum_{n=1}^N
+  \E_T\Bigl[\ell\bigl(f(T(\vect{x}_n);\bm{\theta}),\,y_n\bigr)\Bigr],
+\end{equation}
+where $\ell$ is the loss on one example and $f(\cdot\,;\bm{\theta})$ the
+network. Each SGD step estimates the expectation with one fresh $T$ per
+example, which is why every epoch sees new images. If $T$ is always the
+identity, \eqref{eq:ch07-aug} is ordinary training. Dropout fits the same
+mould, with the random transformation applied to hidden units instead of
+pixels.
+
+Each augmentation encodes a piece of prior knowledge: \emph{the right answer
+does not change under this transformation}. Shifts say that position
+doesn't matter, small rotations that orientation doesn't matter much,
+pixel noise that fine texture isn't the point. The network could in
+principle learn these invariances from enough data; augmentation hands
+them over directly. And unlike weight decay or dropout, which are generic,
+augmentation lets you build in what you know about the specific problem.
+That is also its danger.
+
+\begin{pitfall}
+\emph{Augmentations that change the label.} Horizontal flips are standard
+for photographs of everyday objects, and harmful for digits and letters
+(Figure~\ref{fig:ch07-augment}), for text in street signs, and for medical
+images in which left and right differ, such as a chest X-ray, where the heart sits
+on the patient's left. Large rotations turn a 6 into a 9. Colour changes
+are harmless for recognising cars and fatal for grading ripe fruit. Before
+adding an augmentation, ask: would a human expert give the transformed
+example the same label? If not, leave it out.
+\end{pitfall}
+
+Augmentation was part of the deep-learning breakthrough from the start:
+AlexNet trained on random crops and mirror images of the ImageNet photos
+(Chapter~\ref{ch:01}). Modern recipes go further. \emph{Cutout} blanks a
+random square of each image, as in the ``cutout'' panel of Figure~\ref{fig:ch07-augment}.
+\emph{Mixup} (Hongyi Zhang and colleagues, 2018) trains on blends of two
+examples, $0.7$ of one image plus $0.3$ of another, with the labels
+blended in the same proportions. \emph{Label smoothing} perturbs the
+targets instead of the inputs: the correct class gets probability $0.9$, say,
+instead of 1, with the rest spread over the other classes, which stops
+the network from driving its logits to extremes. For audio, augmentations
+shift pitch and speed or add background noise; for text, they are harder
+to design, because changing a word can change the meaning. Finally, the
+gentlest regulariser of all, \emph{early stopping} (\seevol{4}{Chapter 3}),
+remains standard: keep the parameters from the epoch with the best
+validation loss.
+
+% ------------------------------------------------------------
+\section{The loss landscape view}\label{sec:ch07-landscape}
+
+We have collected six tools: batch norm, layer norm, residual connections,
+weight decay, dropout and augmentation. They came from different places
+for different reasons, but they all act on the same object: the loss
+landscape that gradient descent walks on. Looking at them that way ties
+the chapter together.
+
+How can we see a landscape with thousands of dimensions? \seevol{2}{Chapter 7}
+introduced the standard trick: slice it. Pick two random directions in
+parameter space and draw the loss on the plane through the current
+parameters that they span. Hao Li and colleagues (2018) refined the
+trick for neural networks with \emph{filter normalisation}: scale each
+random direction, row by row, to the size of the corresponding weights, so
+that the slice is not fooled by the scale invariance of
+Section~\ref{sec:ch07-why}. Using such slices they reported a striking
+contrast: deep networks without skip connections had chaotic, rugged
+landscapes, and the same networks with skip connections had smooth,
+nearly convex-looking ones.
+
+Figure~\ref{fig:ch07-landscape} makes this kind of slice for the two
+32-block networks of Figure~\ref{fig:ch07-residual}, at their random
+starting points. Without skips, the plane is an almost flat plateau at the
+guessing level of $\ln 3\approx1.10$, dotted with small bumps: the gradient
+is tiny and points in directions that change over short distances, so
+gradient descent has nothing to follow. With skips, the landscape has
+broad, smooth slopes, and the gradient at the starting point is a reliable
+guide to where the loss goes over a sizeable step. That is what made one
+trainable and the other not.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_landscape.pdf}
+\caption{Skip connections smooth the loss landscape. Training loss on a
+plane through the initial weights of the two 32-block networks of
+Figure~\ref{fig:ch07-residual}, spanned by two random filter-normalised
+directions (log-loss shading on a shared scale; the cross marks the
+starting point). (a) Without skips: a nearly flat plateau near
+$\ln 3$ with small, irregular bumps. (b) With skips: broad, smooth slopes.
+(c) The loss along the dashed line through each plane, sampled at 401
+points. These are two slices out of tens of thousands of dimensions, so
+read them as suggestive rather than conclusive.}
+\label{fig:ch07-landscape}
+\end{widefigure}
+
+Now run through the toolbox with this picture in mind.
+
+\emph{Normalisation reshapes the landscape.} Standardising inputs rounds the
+valleys (Figure~\ref{fig:ch07-standardise}); batch norm does something
+similar for every layer, and Santurkar and colleagues' measurements
+suggest that it makes the loss and its gradient change more gently from
+point to point. Scale invariance does something stranger: it makes
+the loss constant along rays, so for each normalised layer only the
+direction of the weights matters, and training effectively happens on a
+sphere whose radius sets the learning rate
+(Figure~\ref{fig:ch07-scaleinv}).
+
+\emph{Residual connections smooth it}, as Figure~\ref{fig:ch07-landscape}
+shows, by giving every layer a direct route to the output.
+
+\emph{Weight decay adds a bowl.} The penalty $\frac{\lambda}{2}\norm{\vect{w}}^2$
+is a perfectly round paraboloid centred at the origin; adding it to the
+loss adds $\lambda$ to every eigenvalue of the Hessian
+(\seevol{2}{Chapter 4}), which lifts the flat directions of the landscape
+and pulls the minimum towards small weights. In normalised layers, as we
+saw, the bowl acts instead on the radius of the sphere, and so on the
+learning rate.
+
+\emph{Noise prefers wide basins.} Dropout and batch norm's batch-to-batch
+jitter both make the loss the network actually experiences noisy. By the
+argument of \seevol{2}{Chapter 7}, a noisy optimiser cannot settle into a
+minimum narrower than its own jitter, so it is biased towards wide, flat
+basins, which are widely believed, though not proven, to generalise
+better. Augmentation pushes the same way from the data side: a solution
+must work for every shifted and rotated copy of each example, not just the
+one in the training set.
+
+\begin{keyidea}
+Every tool in this chapter changes the landscape gradient descent walks
+on. Normalisation and residual connections make it smoother and better
+conditioned, so that training is fast and tolerant of large steps; weight
+decay, dropout and augmentation change which of its many low points
+training ends in, favouring simple, robust solutions that generalise.
+\end{keyidea}
+
+As \seevol{2}{Chapter 7} warned, slices show very little of a
+high-dimensional space; they are best used as we used them here, alongside
+experiments like Figures~\ref{fig:ch07-bnlr} and~\ref{fig:ch07-residual}
+that test what the pictures suggest.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+Deep networks have two opposite problems, and this chapter has a set of
+tools for each. To make training stable, we standardise inside the
+network: batch norm over the minibatch, layer norm and RMSNorm over each
+example's units. Normalisation hands each unit's scale to dedicated
+parameters, makes the loss blind to the length of the weights (so the
+effective learning rate is $\eta/\norm{\vect{w}}^2$), and, for batch norm,
+adds a little noise. Residual connections give the gradient an identity
+path through every block and, together with normalisation, make networks
+of hundreds of layers trainable. To make fits generalise, we regularise:
+weight decay shrinks the weights (and in normalised layers holds the
+effective learning rate steady), dropout trains a vast ensemble of
+thinned networks and acts on a linear model as an adaptive ridge penalty,
+and data augmentation builds in invariances the task is known to have.
+All of them can be read as changes to the loss landscape.
+
+% ------------------------------------------------------------
+\begin{recap}
+\begin{itemize}
+  \item You can explain why standardising a layer's inputs speeds up
+        gradient descent, using the condition number of the loss surface.
+  \item You can compute batch norm's forward pass by hand, explain the
+        role of $\gamma$ and $\beta$, and say why a bias before batch norm
+        is useless.
+  \item You can derive batch norm's backward pass and interpret it as a
+        projection that removes the directions $\vect{1}$ and
+        $\hat{\vect{x}}$.
+  \item You can explain the difference between training and inference mode,
+        and diagnose the bugs that come from confusing them.
+  \item You can prove that batch norm makes the loss scale invariant,
+        derive the effective learning rate $\eta/\norm{\vect{w}}^2$, and
+        derive the equilibrium angle $\sqrt{2\eta\lambda}$ under weight
+        decay.
+  \item You can define layer norm and RMSNorm, say how they differ from
+        batch norm, and say where each is used.
+  \item You can write the Jacobian of a residual block and explain, from
+        the expansion of a product of $(\mat{I}+\mat{J})$ terms, why skip
+        connections keep gradients alive.
+  \item You can explain dropout's inverted scaling, its ensemble
+        interpretation, and derive its equivalence to an adaptive ridge
+        penalty for linear regression.
+  \item You can choose label-preserving augmentations for a task and
+        explain the regularising effect of each tool as a change to the
+        loss landscape.
+\end{itemize}
+\end{recap}
+
+You now have every ingredient of a modern training setup: an architecture
+with normalisation and skip connections, sensible initialisation, an
+optimiser with a schedule, and a set of regularisers. Knowing the
+ingredients is not the same as cooking. Real training runs fail in
+mundane ways: a loss that won't go down, a loss that goes to NaN at step
+40,000, a validation curve that turns upward, a bug that silently halves
+your accuracy. Chapter~\ref{ch:08} is about the craft of putting it all
+together: a step-by-step recipe, a gallery of loss curves and what they
+mean, and a full training run narrated from first line to final model.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy\label{exr:ch07-words} Answer in words, without equations.
+  (a) A colleague trains a network with batch norm and dropout, gets 92\%
+  validation accuracy, and then deploys it to classify images one at a time.
+  The deployed accuracy is terrible. What is the most likely mistake, and
+  why does it matter more for one-at-a-time prediction?
+  (b) Why does layer norm not suffer from the same problem?
+  (c) For each task, name one augmentation that preserves the label and
+  one that might not: recognising handwritten letters; classifying
+  satellite photographs as forest, farmland or city; detecting pneumonia in
+  chest X-rays; recognising spoken commands such as ``stop'' and ``go''.
+
+  \item \easy\label{exr:ch07-compute} A unit sees the pre-activations
+  $(3,\,3,\,5,\,9)$ on a batch of four examples. (a) Compute $\mu$,
+  $\sigma^2$ and $\hat{\vect{x}}$ (ignore $\epsilon$), and check that
+  $\hat{\vect{x}}$ has mean 0 and mean square 1. (b) Compute the batch-norm
+  output with $\gamma = 0.5$, $\beta = -1$. (c) Now treat $(3,3,5,9)$ as the
+  four units of a single example, and compute its layer norm and its
+  RMSNorm (with $\bm{\gamma} = \vect{1}$, $\bm{\beta}=\vect{0}$). Which of the
+  three outputs has non-zero mean, and why?
+
+  \item \medium\label{exr:ch07-tiny} \emph{Batch norm with tiny batches.}
+  Ignore $\epsilon$ throughout. (a) Show that with $B = 2$, the standardised
+  values are always $\pm1$, whatever the inputs (as long as they differ).
+  What information about the two inputs survives? (b) For general $B$,
+  show that $\sum_n\hat{x}_n = 0$ and $\sum_n\hat{x}_n^2 = B$. (c) Use the
+  Cauchy--Schwarz inequality (\seevol{1}{Chapter 2}) on the vectors
+  $(\hat{x}_2,\dots,\hat{x}_B)$ and $(1,\dots,1)$, together with part (b), to
+  show that $\hat{x}_1^2\le (B-1)\bigl(B-\hat{x}_1^2\bigr)$, and hence that
+  $\abs{\hat{x}_1}\le\sqrt{B-1}$. When is the bound attained?
+  Relate this to the wall in Figure~\ref{fig:ch07-bnnoise}.
+
+  \item \medium\label{exr:ch07-back} \emph{The batch-norm gradient.}
+  (a) Starting from~\eqref{eq:ch07-bnback}, show directly that
+  $\sum_m\partial\mathcal{L}/\partial a_m = 0$ and
+  $\sum_m\hat{x}_m\,\partial\mathcal{L}/\partial a_m = 0$ (ignore $\epsilon$).
+  (b) Explain why these two facts had to be true, by considering what
+  happens to $\hat{\vect{x}}$ when every $a_n$ is increased by the same
+  small amount $t$, or when every $a_n$ is replaced by
+  $\mu + (1+t)(a_n-\mu)$. (c) Compute $\partial\mathcal{L}/\partial\vect{a}$
+  for the batch $(7,9,9,15)$ with $\gamma=1$ and
+  $\hat{\vect{g}} = (0, 0, 0, 1)$.
+
+  \item \medium\label{exr:ch07-scale} \emph{Scale invariance.} Let
+  $\mathcal{L}(c\vect{w}) = \mathcal{L}(\vect{w})$ for all $c>0$.
+  (a) Derive~\eqref{eq:ch07-orth} and~\eqref{eq:ch07-gradscale} carefully,
+  stating which version of the chain rule you use at each step.
+  (b) A batch-normalised weight row has $\norm{\vect{w}} = 2$ and gradient
+  $\norm{\nabla\mathcal{L}(\vect{w})} = 0.5$; the learning rate is
+  $\eta = 0.4$. Find $\norm{\vect{w}}$ after one step, and the angle turned
+  in degrees. (c) If, instead, $\norm{\vect{w}} = 4$ at the same direction,
+  what are the gradient size and the angle turned? (d) Explain in a
+  sentence why a scale-invariant weight vector's norm can never shrink under
+  plain gradient descent, but can under SGD with weight decay.
+
+  \item \medium\label{exr:ch07-fold} \emph{Folding batch norm away.} At
+  inference, a linear layer $\vect{a} = \mat{W}\vect{h}+\vect{b}$ is
+  followed by batch norm with running statistics
+  $\bm{\mu}^{\text{run}}$, $\bm{\sigma}^{2,\text{run}}$ and parameters
+  $\bm{\gamma},\bm{\beta}$. (a) Show that the combination equals a single
+  linear layer $\mat{W}'\vect{h}+\vect{b}'$, and give $\mat{W}'$ and
+  $\vect{b}'$. (b) Evaluate them for one unit with weight row $(1, -2)$,
+  bias $0.5$, $\mu^{\text{run}} = 1.5$, $\sigma^{2,\text{run}} = 4$,
+  $\gamma = 3$, $\beta = 0.2$ (ignore $\epsilon$). (c) Why is this folding
+  possible at inference but not during training?
+
+  \item \medium\label{exr:ch07-dropridge} \emph{Dropout as ridge.}
+  (a) Derive~\eqref{eq:ch07-dropridge}, showing every step, and in
+  particular why the mask variables' independence matters. (b) For
+  the dataset $\vect{x}_1 = (1, 0)$, $\vect{x}_2 = (2, 1)$, $\vect{x}_3 = (1, 3)$,
+  write the dropout-averaged sum of squared errors as an ordinary sum of
+  squared errors plus a penalty $\sum_j c_j w_j^2$, and give $c_1$, $c_2$ for
+  $p = 0.8$. (c) Which weight is penalised more, and why does that make
+  sense? (d) What happens to the penalty as $p\to1$ and as $p\to0$?
+
+  \item \hard\label{exr:ch07-equil} \emph{Weight decay as a
+  learning-rate controller.} Consider a scale-invariant weight row trained
+  with the decayed update~\eqref{eq:ch07-wd}, and suppose the gradient at
+  unit length has constant size $G$. (a) Show that
+  $r_t = \norm{\vect{w}_t}^2$ obeys $r_{t+1} = (1-\eta\lambda)^2r_t +
+  \eta^2G^2/r_t$. (b) Find the fixed point $r^\star$, and show it is
+  stable by computing the derivative of the right-hand side at $r^\star$.
+  (c) Show that the angle turned per step at equilibrium is
+  $\sqrt{2\eta\lambda}$ to first order. (d) A practitioner doubles the
+  learning rate and halves the weight decay. What happens to the
+  equilibrium angle per step, and to the equilibrium weight length? (e) For
+  $\eta = 0.5$, $\lambda = 0.01$, convert the equilibrium angle to degrees
+  and compare with the whybox in Section~\ref{sec:ch07-regularise}.
+
+  \item \hard\label{exr:ch07-paths} \emph{Paths through a residual
+  network.} (a) Expand $(1+a_3)(1+a_2)(1+a_1)$ and match each of the eight
+  terms to a route through a three-block scalar residual network
+  $h_{\ell+1} = h_\ell + F_\ell(h_\ell)$ with $F_\ell'(h) = a_\ell$.
+  (b) In a scalar network of $L$ identical blocks with $F' = a$, compare the
+  end-to-end derivative of the plain network, $a^L$, with that of the
+  residual network, $(1+a)^L$, for $a = 0.1$ and $L = 50$. (c) Part (b)
+  shows that residual networks can also blow up. Show that scaling each
+  branch by $1/L$, so that $F' = a/L$, keeps the derivative bounded by
+  $e^{a}$ for every $L$. (Hint: $1+x\le e^x$.) (d) Explain how this
+  connects to GPT-2's $1/\sqrt{N}$ scaling of residual-branch weights,
+  mentioned in Chapter~\ref{ch:05}.
+
+  \item \medium\label{exr:ch07-code} \emph{Coding.} (a) Gradient-check the
+  \texttt{bn\_backward} function of Section~\ref{sec:ch07-bn}: for a random
+  $8\times3$ batch \texttt{A}, random $\bm{\gamma}$, $\bm{\beta}$ and a random
+  matrix \texttt{R}, take the loss $\sum (\text{output}\odot\texttt{R})$, so
+  that \texttt{dY = R}, and compare \texttt{dA} with central differences.
+  (b) Write \texttt{bn\_backward\_naive}, which treats $\bm{\mu}$ and
+  $\bm{\sigma}$ as constants (\texttt{dA = inv * G}), and report its maximum
+  error. (c) Verify numerically that the columns of the correct \texttt{dA}
+  sum to zero and are orthogonal to the columns of \texttt{Xhat}.
+\end{exlist}

@@ -1,0 +1,321 @@
+\section*{Chapter 5: Parallelism}
+
+\solution{5.1}
+It is backwards because the two kinds of parallelism make very different
+demands on the network.
+
+Tensor parallelism communicates a lot: four all-reduces of a micro-batch's
+full activations ($2Td$ bytes each) per layer per step, and its intensity
+$3d/(t-1)$ is only a few thousand FLOP per byte. Worse, its communication
+sits on the critical path: the next operation needs the summed output, so
+the GPUs simply wait. It therefore needs the fastest links available,
+NVLink inside a server. Across InfiniBand, which is about twelve times
+slower, the all-reduces would take longer than the matrix products
+(Example~\ref{ex:ch05-tp}).
+
+Pipeline parallelism communicates very little: one point-to-point message
+of $2Td$ bytes per stage boundary per micro-batch, against $24Td^2$ FLOPs
+for each of the $L/K$ layers in a stage, an intensity of $12dL/K$, in the
+millions. Those messages go only to a neighbour, and they can be sent while
+the stage starts on the next micro-batch. The bubble is pipeline
+parallelism's real cost, and the bubble depends on $m$ and $K$, not on link
+speed: faster links would not shrink it. So the light, latency-tolerant
+pipeline traffic belongs on the slow inter-server links, and the heavy,
+blocking tensor-parallel traffic on NVLink.
+
+\solution{5.2}
+The bf16 gradients take $n = 2N = 2.6\times10^9$ bytes.
+
+(a) With $p = 8$ and $B = 300$~GB/s, by~\eqref{eq:ch05-ring},
+\[
+  t = \frac{2(p-1)}{p}\cdot\frac{n}{B}
+    = \frac{14}{8}\cdot\frac{2.6\times10^{9}}{3\times10^{11}}
+    = 1.75\times 8.67~\text{ms} \approx 15~\text{ms}.
+\]
+
+(b) With $p = 128$ and $B = 25$~GB/s,
+\[
+  t = \frac{254}{128}\cdot\frac{2.6\times10^{9}}{2.5\times10^{10}}
+    = 1.984\times0.104~\text{s} \approx 0.21~\text{s}.
+\]
+
+(c) By~\eqref{eq:ch05-dp-ridge}, the all-reduce hides behind the backward
+pass when $T \ge P/B = 312\times10^{12}/25\times10^{9} = 12{,}480$ tokens
+per GPU per step, whatever the model size. Check: at $T = 12{,}480$ the
+backward pass takes $4NT/P = 4\times1.3\times10^9\times12480/3.12\times10^{14}
+\approx 0.208$~s, matching the all-reduce time of (b). (Using the exact
+factor $1.984$ instead of $2$ gives $T^\star \approx 12{,}380$; the
+difference is immaterial.)
+
+\solution{5.3}
+(a) The latency term is $2(p-1)\alpha$ and the bandwidth term is
+$\frac{2(p-1)}{p}\cdot\frac{n}{B}$. Setting them equal and dividing both
+sides by $2(p-1)$:
+\[
+  \alpha = \frac{n}{pB}
+  \quad\Longleftrightarrow\quad
+  p = \frac{n}{\alpha B}.
+\]
+Below this $p$, bandwidth dominates; above it, latency does. Notice the
+crossover message size $\alpha B$ from Figure~\ref{fig:ch05-alphabeta}
+reappears: the ring is latency-bound once each chunk, $n/p$, is smaller
+than $\alpha B$.
+
+(b) Here $\alpha B = 10^{-5}\times2.5\times10^{10} = 2.5\times10^{5}$ bytes.
+For a 25~MB bucket, $p = 2.5\times10^7/2.5\times10^5 = 100$ GPUs. For a
+14~GB gradient sent as one message, $p = 1.4\times10^{10}/2.5\times10^5 =
+56{,}000$ GPUs.
+
+(c) On a cluster of several thousand GPUs, a flat ring all-reducing 25~MB
+buckets would be dominated by latency: with $p = 4096$, the latency term is
+$2\times4095\times10^{-5}\approx 82$~ms per bucket against about $2$~ms of
+bandwidth time. The remedies are bigger buckets (so each chunk stays above
+$\alpha B$), algorithms with fewer sequential steps (trees, with about
+$\log_2 p$ steps), and hierarchical schemes that first reduce inside each
+server over NVLink and then run a much smaller ring across servers. This is
+also another argument for 3D parallelism: data-parallel groups are only
+$r = G/(tK)$ GPUs wide.
+
+\solution{5.4}
+With $N = 3\times10^{10}$ and $p = 32$:
+
+(a)
+\begin{align*}
+  \text{data parallel:}\quad & 16N = 480~\text{GB},\\
+  \text{ZeRO-1:}\quad & 4N + 12N/32 = 120 + 11.25 = 131.25~\text{GB},\\
+  \text{ZeRO-2:}\quad & 2N + 14N/32 = 60 + 13.125 \approx 73.1~\text{GB},\\
+  \text{ZeRO-3:}\quad & 16N/32 = 15~\text{GB}.
+\end{align*}
+
+(b) Each GPU has $40 - 15 = 25$~GB for model states. Only ZeRO-3 fits.
+Note that ZeRO-1 and ZeRO-2 could never fit, whatever $p$: their unsharded
+parts alone, $4N = 120$~GB and $2N = 60$~GB, exceed 25~GB.
+
+(c) We need $16N/p \le 25$~GB, so $p \ge 16\times3\times10^{10}/2.5\times10^{10}
+= 19.2$. The smallest number of GPUs is $p = 20$ (in practice one would
+round to a convenient size such as 24 or 32).
+
+\solution{5.5}
+(a) The bubble is $(K-1)/(m+K-1)$. Require it to be at most $\varepsilon$
+and multiply both sides by the positive number $m + K - 1$:
+\begin{align*}
+  K - 1 &\le \varepsilon(m + K - 1)\\
+  \Longleftrightarrow\quad (K-1) - \varepsilon(K-1) &\le \varepsilon m\\
+  \Longleftrightarrow\quad m &\ge \frac{(K-1)(1-\varepsilon)}{\varepsilon}.
+\end{align*}
+Sanity check: as $\varepsilon\to0$ the required $m$ grows without bound,
+and with $K = 1$ (no pipeline) any $m$ works.
+
+(b) $m \ge 15\times0.95/0.05 = 285$ micro-batches.
+
+(c) $285\times4096 = 1{,}167{,}360$ tokens, about $1.17$ million tokens per
+pipeline replica per step. If the global batch must stay below 4 million
+tokens, there can be at most $4\times10^6/1.17\times10^6 \approx 3.4$, so
+at most 3 data-parallel replicas. A deep pipeline with a small bubble eats
+almost the whole batch budget, which is why practitioners use fewer
+stages, accept a larger bubble, or use the interleaved schedule to shrink
+the bubble without needing so many micro-batches.
+
+\solution{5.6}
+(a) With $t = 2$, $\mat{Y} = [\mat{Y}_1\ \mat{Y}_2]$ where $\mat{Y}_1$ holds
+columns $1,\dots,2d$ of $\mat{Y}$ and $\mat{Y}_2$ columns $2d+1,\dots,4d$;
+$\mat{B}_1$ holds rows $1,\dots,2d$ of $\mat{B}$ and $\mat{B}_2$ the rest.
+By the definition of the matrix product, splitting the sum over the inner
+index $l$ at $2d$,
+\[
+  (\mat{Y}\mat{B})_{jk} = \sum_{l=1}^{4d} Y_{jl}B_{lk}
+  = \sum_{l=1}^{2d} Y_{jl}B_{lk} + \sum_{l=2d+1}^{4d} Y_{jl}B_{lk}
+  = (\mat{Y}_1\mat{B}_1)_{jk} + (\mat{Y}_2\mat{B}_2)_{jk}.
+\]
+This holds for every entry, so $\mat{Y}\mat{B} = \mat{Y}_1\mat{B}_1 + \mat{Y}_2\mat{B}_2$.
+
+(b) For each matrix product $\mat{O} = \mat{I}\mat{W}$ in the forward pass,
+the backward pass computes two products of the same size: the gradient for
+the input, $(\partial\mathcal{L}/\partial\mat{O})\mat{W}\T$, and the gradient
+for the weights, $\mat{I}\T(\partial\mathcal{L}/\partial\mat{O})$
+(\seevol{5}{Chapter 3}). So the backward FLOPs per GPU are twice the
+forward: $48Td^2/t$ per layer. The communication is still two all-reduces
+of $2Td$ bytes per layer (one per block, at the input of each block, as the
+text explains), so the bytes per GPU are unchanged at $8Td(t-1)/t$. Hence
+\[
+  I_{\text{TP, backward}} = \frac{48Td^2/t}{8Td(t-1)/t} = \frac{6d}{t-1},
+\]
+twice the forward intensity: the backward pass does twice the work for the
+same communication.
+
+(c) We need $(P/B)(t-1)/(3d) \le 0.25$ with $P/B = 1040$ and $d = 4096$:
+\[
+  t - 1 \le \frac{0.25\times3\times4096}{1040} \approx 2.95,
+  \qquad t \le 3.95.
+\]
+So $t = 3$ is the largest integer. In practice $t$ must divide the number
+of heads and the hidden width, and is almost always a power of two, so
+$t = 2$ (overhead $8.5\%$); $t = 4$ just misses, at $1040\times3/12288
+\approx 25.4\%$.
+
+\solution{5.7}
+The listing below splits the ring into its two phases and uses them for a
+ZeRO-1 step of SGD. GPU $i$ ends the reduce-scatter owning the summed
+chunk $(i+1)\bmod p$, so that is the chunk of the weights it updates.
+
+\begin{lstlisting}
+import numpy as np
+
+def reduce_scatter(xs):  # GPU i ends owning chunk (i+1)%p
+    p = len(xs)
+    ch = [np.array_split(1.0 * x, p) for x in xs]
+    sent = 0
+    for s in range(p - 1):
+        cs = [(i - s) % p for i in range(p)]
+        msgs = [ch[i][cs[i]].copy() for i in range(p)]
+        for i in range(p):
+            ch[(i + 1) % p][cs[i]] += msgs[i]
+            sent += msgs[i].size
+    return ch, sent / p
+
+def all_gather(ch):      # GPU i starts owning chunk (i+1)%p
+    p = len(ch)
+    ch = [[c.copy() for c in row] for row in ch]
+    sent = 0
+    for s in range(p - 1):
+        cs = [(i + 1 - s) % p for i in range(p)]
+        msgs = [ch[i][cs[i]].copy() for i in range(p)]
+        for i in range(p):
+            ch[(i + 1) % p][cs[i]] = msgs[i]
+            sent += msgs[i].size
+    return [np.concatenate(row) for row in ch], sent / p
+
+rng = np.random.default_rng(0)
+p, n, lr = 4, 1001, 0.1
+w = rng.standard_normal(n)        # same weights on all GPUs
+grads = [rng.standard_normal(n) for _ in range(p)]
+w_dp = w - lr * sum(grads) / p    # plain data-parallel step
+
+gsum, sent1 = reduce_scatter(grads)  # ZeRO-1 step
+wch = [np.array_split(w.copy(), p) for _ in range(p)]
+for i in range(p):
+    c = (i + 1) % p               # the chunk GPU i owns
+    wch[i][c] = wch[i][c] - lr * gsum[i][c] / p
+w_zero, sent2 = all_gather(wch)
+print(all(np.allclose(v, w_dp) for v in w_zero))  # True
+print(sent1 + sent2)  # 1501.5 = 2(p-1)n/p
+\end{lstlisting}
+
+\noindent Both checks pass: every GPU ends with exactly the weights of the
+plain data-parallel step, and each GPU sends the same number of elements,
+$2(p-1)n/p$, as the ring all-reduce (with $n = 1001$, not divisible by 4,
+the chunks have unequal sizes, so the count is an average over GPUs). In a
+real ZeRO-1 implementation each GPU would also keep only its own chunk of
+the optimizer state; with plain SGD there is no state to shard, but the
+communication pattern is identical.
+
+\solution{5.8}
+Throughout, both all-gather and reduce-scatter make each GPU send
+$(p-1)/p$ times the message size, about the whole message for large $p$,
+and the bf16 weights and gradients are each $2N$ bytes.
+
+(a) \emph{Forward pass.} The weight all-gather sends about $2N$ bytes per
+GPU, taking $2N/B$; it overlaps the forward computation, $2NT/P$. It hides
+if $2NT/P \ge 2N/B$, that is $T \ge P/B$.
+
+\emph{Backward pass.} The weights are all-gathered again ($2N/B$) and the
+gradients reduce-scattered ($2N/B$), a total of $4N/B$, overlapping the
+backward computation, $4NT/P$. It hides if $4NT/P \ge 4N/B$, again
+$T \ge P/B$.
+
+Both conditions are the same, so with perfect overlap ZeRO-3's
+communication hides exactly when $T \ge P/B$, the ridge point of plain
+data parallelism. The extra $50\%$ of traffic lands in the forward pass,
+which in plain data parallelism had no communication to hide at all. (In
+practice the overlap is imperfect: the first layer's weights must arrive
+before any compute can start, and prefetching costs memory.)
+
+(b) Plain data parallelism with accumulation computes $k$ micro-batches,
+$6NkT$ FLOPs taking $6NkT/P$, and all-reduces the accumulated gradients
+once, sending about $2\times2N = 4N$ bytes, taking $4N/B$. The ratio is
+\[
+  \frac{4N/B}{6NkT/P} = \frac{2}{3}\cdot\frac{P/B}{kT}.
+\]
+It falls as $1/k$: accumulating over $k$ micro-batches makes the
+communication $k$ times cheaper relative to compute, as if each GPU had
+$kT$ tokens.
+
+(c) ZeRO-3 discards each layer's gathered weights as soon as it has used
+them, since keeping them would defeat its purpose. So every micro-batch's
+forward pass and backward pass must all-gather the weights again: $4N$
+bytes of weight traffic per micro-batch, whatever $k$ is. For the weight
+gathers the ratio stays at $(4N/B)/(6NT/P)$ per micro-batch, with no
+$1/k$ discount. (The gradients are also sharded, so unless an unsharded
+gradient buffer is kept, which costs the memory ZeRO-2 saved, they too
+must be reduce-scattered every micro-batch.)
+
+In practice: with ZeRO-3 or FSDP, prefer larger micro-batches over many
+accumulation steps, because each micro-batch must clear $T \ge P/B$ on its
+own. When memory forces tiny micro-batches, ZeRO-1 or ZeRO-2 combined with
+tensor or pipeline parallelism (which reduce the weights each GPU must
+gather) usually communicate less.
+
+\solution{5.9}
+Useful numbers: $L = 80$, $d = 8192$, $h = 64$, $s = 4096$, micro-batch
+$b = 1$ sequence, $N\approx7\times10^{10}$, $G = 256$, global batch $1024$
+sequences. For A100s, $P/B = 1040$ on NVLink and $12{,}480$ on InfiniBand.
+Two quantities are the same for every layout:
+\begin{itemize}
+\item one layer's checkpointed input per micro-batch,
+      $2sbd = 2\times4096\times8192 \approx 67$~MB;
+\item one layer's working memory during recomputation,
+      $sbd\,(10 + 24/t + 5hs/(dt))$. (The $10\,sbd$ that tensor
+      parallelism does not split are the two layer norms' inputs, the
+      inputs to the first matrix of each block, and the two dropout masks
+      after the blocks: all live where every GPU holds the full $T\times d$
+      activations.) Here $sbd = 4096\times8192 \approx
+      3.36\times10^7$ and $5hs/d = 160$. For $t = 8$ this is
+      $sbd\,(10 + 3 + 20) = 33\,sbd \approx 1.1$~GB; for $t = 4$ it is
+      $sbd\,(10 + 6 + 40) = 56\,sbd \approx 1.9$~GB. (Without tensor
+      parallelism it would be $194\,sbd \approx 6.5$~GB.)
+\end{itemize}
+
+\emph{Layout A: $t = 8$, $K = 4$, $r = 8$} ($8\times4\times8 = 256$).
+\begin{enumerate}
+\item[(a)] Tensor parallelism inside each server: $I = 3d/(t-1) = 3511$,
+      overhead $1040/3511 \approx 30\%$ at peak.
+\item[(b)] Each replica gets $1024/8 = 128$ sequences, so $m = 128$; the
+      bubble is $3/131 \approx 2.3\%$.
+\item[(c)] Tokens per replica: $128\times4096 = 524{,}288$, about 42 times
+      the ridge point of $12{,}480$: gradient traffic hides easily.
+\item[(d)] Parameters per GPU: $7\times10^{10}/32 \approx 2.19\times10^9$.
+      ZeRO-1 over $r = 8$: $(4 + 12/8)\times2.19\times10^9 \approx 12.0$~GB.
+      Activations: stage 1 holds at most $K = 4$ micro-batches (1F1B) of
+      $80/4 = 20$ layers, $4\times20\times67~\text{MB}\approx5.4$~GB, plus
+      $1.1$~GB of working memory. Total about $18.5$~GB, well
+      inside 80~GB.
+\end{enumerate}
+
+\emph{Layout B: $t = 8$, $K = 2$, $r = 16$.}
+(a) Same $30\%$ tensor-parallel overhead. (b) $m = 1024/16 = 64$, bubble
+$1/65\approx1.5\%$. (c) $64\times4096 = 262{,}144$ tokens per replica, still
+21 times the ridge point. (d) Parameters per GPU $7\times10^{10}/16 \approx
+4.38\times10^9$; ZeRO-1 over 16: $(4 + 12/16)\times4.38\times10^9\approx
+20.8$~GB; activations $2\times40\times67~\text{MB}\approx5.4$~GB plus
+$1.1$~GB; total about $27$~GB. Fits.
+
+\emph{Layout C: $t = 4$, $K = 8$, $r = 8$.}
+(a) $I = 3\times8192/3 = 8192$, overhead $1040/8192\approx13\%$: much less
+tensor-parallel communication. (b) $m = 128$, bubble $7/135\approx5.2\%$.
+(c) $524{,}288$ tokens per replica. (d) Parameters per GPU
+$\approx2.19\times10^9$, states $12.0$~GB; activations
+$8\times10\times67~\text{MB}\approx5.4$~GB plus $1.9$~GB; total
+about $19.3$~GB. Each server now holds two tensor-parallel groups of four,
+which is fine: both stay on NVLink.
+
+\emph{Comparison.} All three fit and all three hide the gradient traffic.
+They trade tensor-parallel overhead against the bubble: A ($30\%$ and
+$2.3\%$) and B ($30\%$ and $1.5\%$) spend more on communication inside the
+server; C ($13\%$ and $5.2\%$) spends less there and more on idle pipeline
+time. C looks best on these estimates, since its savings in tensor-parallel
+communication outweigh its larger bubble, though real implementations
+overlap part of the tensor-parallel traffic, which narrows the gap. Notice
+also a neat invariant: stage 1's stored activations are
+$K\times(L/K)\times2sbd = L\times2sbd\approx5.4$~GB in every layout,
+because 1F1B's $K$ micro-batches in flight exactly cancel the $L/K$ layers
+per stage.

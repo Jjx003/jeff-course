@@ -49,13 +49,13 @@ def fig_bootstrap():
     ax.axvspan(ia[0], ib[1], color=lm.GOLD, alpha=0.12, lw=0)
     ax.text((ia[0] + ib[1]) / 2, 0.95 * ymax, "intervals\noverlap", ha="center", va="top", fontsize=7.5,
             color=lm.WARN)
-    ax.set_ylim(-0.2 * ymax, ymax)
+    ax.set_ylim(-0.2 * ymax, ymax); ax.set_xlim(0.73, 0.94)
     ax.set_yticks([]); ax.spines["left"].set_visible(False)
     ax.set_xlabel("AUC on a resampled test set")
     ax.set_title("(a) each model on its own", fontsize=8.5, loc="left")
 
     ax = axs[1]
-    bins = np.linspace(-0.02, 0.11, 50)
+    bins = np.linspace(-0.065, 0.145, 50)   # same width as panel (a)
     ax.hist(Dd, bins=bins, color=lm.PURPLE, alpha=0.55, lw=0)
     ymax = ax.get_ylim()[1]
     ax.axvline(0, color=lm.INK, lw=0.9, ls=":")
@@ -63,8 +63,8 @@ def fig_bootstrap():
     ax.scatter([auc(sA, y) - auc(sB, y)], [-0.08 * ymax], color=lm.PURPLE, s=14, zorder=5, clip_on=False)
     ax.text(idd.mean(), -0.17 * ymax, "95%% interval [%.3f, %.3f]" % tuple(idd), ha="center", fontsize=7.5,
             color=lm.PURPLE, va="center")
-    ax.text(0.002, 0.9 * ymax, "no\ndifference", fontsize=7.5, color=lm.INK, va="top")
-    ax.set_ylim(-0.22 * ymax, ymax)
+    ax.text(-0.004, 0.9 * ymax, "no\ndifference", fontsize=7.5, color=lm.INK, va="top", ha="right")
+    ax.set_ylim(-0.22 * ymax, ymax); ax.set_xlim(-0.065, 0.145)
     ax.set_yticks([]); ax.spines["left"].set_visible(False)
     ax.set_xlabel("AUC of A minus AUC of B, same resampled examples")
     ax.set_title("(b) the paired difference", fontsize=8.5, loc="left")

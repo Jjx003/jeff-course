@@ -35,7 +35,7 @@ for D, c in zip([1, 10, 100, 1000], cols):
     sim = np.linalg.norm(rng.standard_normal((2000, D)), axis=1)
     ax.hist(sim, bins=40, density=True, histtype="step", color=c, lw=0.5, alpha=0.8)
     pk = np.sqrt(D - 1) if D > 1 else 0.0
-    ax.text(pk if D > 1 else 2.6, f.max() + 0.03 if D > 1 else 0.82, f"$D={D}$", ha="center", fontsize=7.5, color=c)
+    ax.text(pk if D > 1 else 2.9, f.max() + 0.075 if D > 1 else 0.86, f"$D={D}$", ha="center", fontsize=7.5, color=c)
     ax.axvline(np.sqrt(D), color=c, lw=0.6, ls=":", ymax=0.12)
 ax.set_xlim(0, 36); ax.set_ylim(0, 0.98)
 ax.set_xticks([0, np.sqrt(10), 10, 20, np.sqrt(1000)])

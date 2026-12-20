@@ -43,7 +43,7 @@ def build():
     out = []
     for X in (X_std, X_rnd):
         net = T.TinyCNN(seed=4)
-        T.train(net, X, s, steps=800, seed=4)
+        T.train(net, X, s, steps=1500, seed=4)
         out.append(net.p)
     return out
 
@@ -60,13 +60,13 @@ for name, p in zip(["standard", "texture-randomised"], params):
     print(f"{name}: accuracy on normal images {acc:.3f}; cue conflict: shape {sh:.3f}, texture {tx:.3f}, "
           f"other {1 - sh - tx:.3f}; shape bias {sh / (sh + tx):.2f}")
 
-W, H = lm.WIDTHS["wide"], 1.95
+W, H = lm.WIDTHS["wide"], 2.4
 fig = plt.figure(figsize=(W, H))
 def axin(x0, y0, w, h):
     return fig.add_axes([x0 / W, y0 / H, w / W, h / H])
 
 
-def gimg(ax, img, title=None, col=None, fs=7):
+def gimg(ax, img, title=None, col=None, fs=7.5):
     ax.imshow(img, cmap="gray", vmin=0, vmax=1, interpolation="nearest")
     ax.set_xticks([]); ax.set_yticks([])
     for sp in ax.spines.values():
@@ -75,34 +75,46 @@ def gimg(ax, img, title=None, col=None, fs=7):
         ax.set_title(title, fontsize=fs, pad=2.0, color=col or lm.INK, linespacing=0.95)
 
 
-sz = 0.58
+sz, gap = 0.52, 0.06
 # (a) the four training classes (standard) and texture-randomised examples
 for c in range(4):
     k = np.where(s == c)[0][0]
-    gimg(axin(c * (sz + 0.05), 0.95, sz, sz), X_std[k, 0], f"{SHP[c]}\n+ {TX[c]}")
-    gimg(axin(c * (sz + 0.05), 0.12, sz, sz), X_rnd[k, 0], f"{SHP[c]}\n+ random")
-fig.text(0, 1.82 / H, "(a) standard training set", fontsize=7.5, va="bottom")
-fig.text(0, 0.99 / H - 0.29, "", fontsize=7.5)
-fig.text(0, 0.72 / H + 0.005, "texture-randomised training set", fontsize=7.5, va="bottom")
-# (b) cue-conflict examples with the standard network's answer
-x0 = 2.62
+    gimg(axin(c * (sz + gap), 1.3, sz, sz), X_std[k, 0], f"{SHP[c]}\n+ {TX[c]}")
+    k2 = np.where(s == c)[0][1]
+    gimg(axin(c * (sz + gap), 0.1, sz, sz), X_rnd[k2, 0], f"{SHP[c]}")
+fig.text(0, 2.25 / H, "(a) standard training set", fontsize=7.5, va="bottom")
+fig.text(0, 0.93 / H, "texture-randomised training set", fontsize=7.5, va="bottom")
+# (b) cue-conflict examples with both networks' answers
+x0, sb = 2.3, 0.46
 probe = []
 for c in range(4):
     k = np.where((si == c) & (ti == (c + 1) % 4))[0][0]
     probe.append(k)
+
+
+def verdict(p, k):
+    if p == si[k]:
+        return ACC
+    if p == ti[k]:
+        return lm.CORAL
+    return lm.GRAY
+
+
 for j, k in enumerate(probe):
-    ax = axin(x0 + (j % 2) * (sz + 0.06), 0.95 - (j // 2) * (sz + 0.25), sz, sz)
-    p0 = nets[0].predict(X_conf[k:k + 1]).argmax(1)[0]
-    p1 = nets[1].predict(X_conf[k:k + 1]).argmax(1)[0]
-    gimg(ax, X_conf[k, 0], f"{SHP[si[k]]} + {TX[ti[k]]}")
-    def tag(p):
-        return ("shape", ACC) if p == si[k] else (("texture", lm.CORAL) if p == ti[k] else ("other", lm.GRAY))
-    t0, c0 = tag(p0); t1, c1 = tag(p1)
-    ax.text(0.5, -0.06, f"std: {t0}", transform=ax.transAxes, ha="center", va="top", fontsize=6.5, color=c0)
-    ax.text(0.5, -0.24, f"rand: {t1}", transform=ax.transAxes, ha="center", va="top", fontsize=6.5, color=c1)
-fig.text(x0 / W, 1.82 / H, "(b) cue-conflict tests", fontsize=7.5, va="bottom")
+    ax = axin(x0 + (j % 2) * (sb + 0.68), 1.3 - (j // 2) * 0.95, sb, sb)
+    gimg(ax, X_conf[k, 0], f"{SHP[si[k]]} + {TX[ti[k]]}", fs=7.5)
+    ax.title.set_position((0.95, 1.0))
+    for r, net in enumerate(nets):
+        pr = net.predict(X_conf[k:k + 1]).argmax(1)[0]
+        col = verdict(pr, k)
+        yy = 0.80 - 0.47 * r
+        ax.text(1.07, yy, ["standard:", "randomised:"][r], transform=ax.transAxes, ha="left",
+                va="center", fontsize=7.5, color="#666666")
+        ax.text(1.07, yy - 0.21, SHP[pr], transform=ax.transAxes, ha="left", va="center",
+                fontsize=7.5, color=col, weight="bold")
+fig.text(x0 / W, 2.25 / H, "(b) cue-conflict tests", fontsize=7.5, va="bottom")
 # (c) decisions
-ax = axin(4.75, 0.42, 1.55, 1.1)
+ax = axin(5.2, 0.5, 1.2, 1.4)
 names = ["standard", "texture-\nrandomised"]
 for r, (sh, tx, ot) in enumerate(stats):
     ax.barh(r, sh, color=ACC, height=0.55)
@@ -112,11 +124,14 @@ for r, (sh, tx, ot) in enumerate(stats):
         ax.text(sh / 2, r, f"{sh:.0%}", ha="center", va="center", fontsize=7, color="white")
     if tx > 0.12:
         ax.text(sh + tx / 2, r, f"{tx:.0%}", ha="center", va="center", fontsize=7, color="white")
-ax.set_yticks([0, 1]); ax.set_yticklabels(names, fontsize=7)
-ax.set_ylim(1.5, -0.75); ax.set_xlim(0, 1)
-ax.set_xticks([0, 0.5, 1]); ax.set_xticklabels(["0", "50%", "100%"], fontsize=7)
+ax.set_yticks([0, 1]); ax.set_yticklabels(names, fontsize=7.5)
+ax.set_ylim(1.45, -1.3); ax.set_xlim(0, 1)
+ax.set_xticks([0, 0.5, 1]); ax.set_xticklabels(["0", "50%", "100%"], fontsize=7.5)
 ax.tick_params(axis="y", length=0)
-ax.text(0.0, -0.5, "follows shape", color=ACC, fontsize=7, va="center")
-ax.text(0.62, -0.5, "texture", color=lm.CORAL, fontsize=7, va="center")
-fig.text(4.0 / W, 1.82 / H, "(c) answers on cue-conflict images", fontsize=7.5, va="bottom")
+ax.spines["left"].set_bounds(-0.4, 1.45)
+ax.text(0.0, -1.0, "answer follows the", color="#666666", fontsize=7.5, va="center")
+ax.text(0.03, -0.55, "shape", color=ACC, fontsize=7.5, va="center", weight="bold")
+ax.text(0.33, -0.55, "texture", color=lm.CORAL, fontsize=7.5, va="center", weight="bold")
+ax.text(0.68, -0.55, "neither", color="#999999", fontsize=7.5, va="center", weight="bold")
+fig.text(4.62 / W, 2.25 / H, "(c) answers on cue-conflict images", fontsize=7.5, va="bottom")
 lm.save(fig, __file__, "ch05_texture")

@@ -51,15 +51,15 @@ def slice_panel(ax, vals, Ls, w0, slope, name, title, xl):
 
 
 # (a) W1_12 (row 1, column 2) -- python index [0,1]
-vals = np.linspace(-1.05, 0.2, 500); Ls = []
+vals = np.linspace(-1.35, 0.2, 500); Ls = []
 for v in vals:
     W = W1.copy(); W[0, 1] = v; Ls.append(loss(W, b1, W2, b2))
 slice_panel(axs[0], vals, Ls, W1[0, 1], gW1[0, 1], "W", "(a) vary $W^{(1)}_{12}$",
             r"$W^{(1)}_{12}$")
 axs[0].set_ylabel(r"loss $\mathcal{L}$")
-lm.annotate(axs[0], "slope $-4$", xy=(-0.56, L0 + 0.25), xytext=(-0.3, 1.35), color=lm.CORAL)
+lm.annotate(axs[0], "slope $-4$", xy=(-0.6, L0 + 0.4), xytext=(-1.3, 0.55), color=lm.CORAL)
 axs[0].axvline(-0.75, color=lm.GRAY, lw=0.6, ls=":", zorder=1)
-axs[0].text(-0.77, 1.9, "unit 1\nswitches\noff", fontsize=7.5, color=lm.GRAY, ha="right", va="top")
+axs[0].text(-0.79, 1.82, "unit 1\nswitches\noff", fontsize=7.5, color=lm.GRAY, ha="right", va="top")
 
 # (b) W2_1
 vals = np.linspace(0.6, 4.2, 400); Ls = []
@@ -82,7 +82,7 @@ for et, lab, off in [(0.02, r"$\eta=0.02$", (0.07, 0.2)), (0.1, r"$\eta=0.1$", (
     ax.scatter([et], [Le], s=24, color=lm.ACCENT, zorder=5, edgecolor="white", lw=0.8)
     ax.annotate(lab + f"\n$\\mathcal{{L}}={Le:.3f}$", xy=(et, Le), xytext=off, fontsize=7.5,
                 arrowprops=dict(arrowstyle="-|>", color=lm.INK, lw=0.7, shrinkB=3))
-lm.annotate(ax, "first-order\nprediction", xy=(0.006, 0.31), xytext=(0.03, 1.05), color=lm.CORAL)
+lm.annotate(ax, "first-order\nprediction", xy=(0.008, 0.25), xytext=(0.004, 1.35), color=lm.CORAL)
 ax.set_ylim(-0.08, 2.7)
 ax.set_xlabel(r"step size $\eta$")
 ax.set_title("(c) step downhill", loc="left", fontsize=9)

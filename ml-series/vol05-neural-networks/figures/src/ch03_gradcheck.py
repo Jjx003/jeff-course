@@ -59,10 +59,10 @@ ax.set_xlabel(r"step $h$")
 ax.set_ylabel("relative error (median)")
 ax.set_ylim(1e-12, 1)
 ax.set_xlim(2e-13, 0.5)
-ax.text(2e-4, 1.2e-5, "one-sided", color=lm.CORAL, fontsize=8.5, ha="right")
-ax.text(2.5e-3, 1.5e-7, "centred", color=lm.ACCENT, fontsize=8.5, ha="left")
+ax.text(1e-9, 3e-4, "one-sided", color=lm.CORAL, fontsize=8.5, ha="center")
+ax.text(1e-9, 2.5e-8, "centred", color=lm.ACCENT, fontsize=8.5, ha="center")
 ax.text(4e-13, 1.5e-1, "solid: float64 (double precision)", fontsize=7.5, color=lm.INK, ha="left")
-ax.text(3e-6, 1.0e-0, "dashed:\nfloat32", fontsize=7.5, color=lm.INK, ha="right", va="top")
+ax.text(1.2e-6, 1.0e-0, "dashed:\nfloat32", fontsize=7.5, color=lm.INK, ha="right", va="top")
 i = np.argmin(c64); j = np.argmin(f64)
 lm.annotate(ax, f"best centred:\n$h\\approx 10^{{{int(np.round(np.log10(h64[i])))}}}$",
             xy=(h64[i], c64[i]), xytext=(3e-9, 2e-12), color=lm.ACCENT)
@@ -70,13 +70,11 @@ lm.annotate(ax, f"best one-sided:\n$h\\approx 10^{{{int(np.round(np.log10(h64[j]
             xy=(h64[j], f64[j]), xytext=(4e-12, 1e-10), color=lm.CORAL)
 ax.text(1.5e-11, 2e-7, "rounding\nerror wins", fontsize=7.5, color=lm.GRAY, ha="center")
 ax.text(2e-2, 1e-11, "truncation\nerror wins", fontsize=7.5, color=lm.GRAY, ha="center")
-# slope guides (offset below the curves)
-k1 = f64[np.argmin(abs(h64 - 1e-4))] / 12
-xs = np.array([1e-4, 1e-2]); ax.loglog(xs, k1 * (xs / 1e-4), color=lm.GRAY, lw=0.6)
-ax.text(1.3e-3, k1 * 3, "slope 1", fontsize=7, color=lm.GRAY, ha="left", va="top")
-k2 = c64[np.argmin(abs(h64 - 1e-4))] / 12
-xs = np.array([1e-4, 1e-2]); ax.loglog(xs, k2 * (xs / 1e-4) ** 2, color=lm.GRAY, lw=0.6)
-ax.text(1.3e-3, k2 * 30, "slope 2", fontsize=7, color=lm.GRAY, ha="left", va="top")
+# slope guides, drawn parallel to (and well below) the truncation-dominated parts
+xs = np.array([1e-4, 3e-3]); ax.loglog(xs, 0.011 * xs, color=lm.GRAY, lw=0.7)
+ax.text(8e-5, 1.1e-6, "slope 1", fontsize=7, color=lm.GRAY, ha="right", va="center")
+xs = np.array([1e-3, 3e-2]); ax.loglog(xs, 0.01 * xs ** 2, color=lm.GRAY, lw=0.7)
+ax.text(3.2e-2, 4e-6, "slope 2", fontsize=7, color=lm.GRAY, ha="center", va="top")
 print("best cen h", h64[i], c64[i], "best fwd h", h64[j], f64[j], "f32 best cen", h32[np.argmin(c32)], c32.min(),
       "f32 best fwd", h32[np.argmin(f32)], f32.min())
 lm.save(fig, __file__, "ch03_gradcheck")

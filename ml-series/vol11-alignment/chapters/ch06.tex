@@ -1,0 +1,1411 @@
+% ============================================================
+% Volume 11, Chapter 6 — AI Feedback and Constitutions
+% Figures: figures/src/ch06_*.py (matplotlib).
+%   ch06_verifier.py     best-of-n with a judge of discrimination d
+%   ch06_position.py     position bias and averaging over both orders
+%   ch06_soft.py         soft vs. hard AI labels for a reward model (synthetic)
+%   ch06_ensemble.py     averaging over principles: wording noise vs. shared bias
+%   ch06_selfcorrect.py  self-correction as a two-state Markov chain
+%   ch06_debate.py       debate as binary search vs. spot-checking
+%   ch06_w2s.py          weak-to-strong generalisation in a linear toy
+% TikZ inline: who supplies the judgement (RLHF/RLAIF/CAI); anatomy of a
+% judge prompt; one critique-revision round; the two phases of CAI; a debate
+% over eight numbers.
+% Notation: as Chapters 1--5 (x prompt, y response, pi_theta, pi_ref, r_phi,
+% beta, sigma). New here: y_1, y_2 the two responses shown to a judge; q a
+% soft (probabilistic) preference label; ell log-odds; b a position bias;
+% K principles indexed by k; rho correlation of judge errors across
+% principles; p_fix, p_break self-correction rates; d a judge's
+% discrimination; in Section 6.5, t = +-1 class labels, u, v directions,
+% S a feature scaling.
+% ============================================================
+\epigraph{Quis custodiet ipsos custodes? (Who will guard the guards
+themselves?)}{Juvenal, \emph{Satires} VI, early second century}
+\chapter{AI Feedback and Constitutions}\label{ch:06}
+
+\begin{bridge}
+Chapters~\ref{ch:03} to~\ref{ch:05} built the machinery that turns
+comparisons into a better policy, with a reward model and PPO or directly
+with DPO. Every one of them assumed that a person supplied each comparison.
+This chapter hands the comparisons to a model: first as a cheaper labeller
+(RLAIF), then as a judge steered by a short written list of principles
+(Constitutional AI). Then it asks when a model can usefully grade its own
+work, and how we might supervise models whose work we can no longer check
+ourselves.
+\end{bridge}
+
+In December 2022, a couple of weeks after ChatGPT appeared, a team at
+Anthropic published a paper with an odd-sounding claim in its title:
+\emph{Constitutional AI: Harmlessness from AI Feedback}. They had trained an
+assistant to decline harmful requests, and to explain why, without a single
+human label saying which responses were harmful. The people involved wrote
+down a short list of principles in plain English, most of them asking
+in one wording or another for the less harmful response, and a language
+model did all the judging. The assistant that came out was rated by
+crowdworkers as both more harmless \emph{and} less evasive than one trained
+on human harmlessness labels.
+
+That result matters for two reasons, one practical and one deep. The
+practical one: human comparisons are the slowest and most expensive part of
+the pipeline we built in Chapters~\ref{ch:03} and~\ref{ch:04}, and the
+standards behind them are buried in thousands of individual clicks. A model
+can label millions of pairs overnight, and a written constitution can be
+read, argued about and edited. The deep one is Juvenal's question in the
+epigraph. If models are judged by models, who judges the judges? And when
+models become better than us at some task, which already happens for narrow
+tasks, how will we tell whether their work is good?
+
+We'll take these in order: why a model can be a useful judge at all; the
+mechanics of getting preferences out of a model; Constitutional AI in
+detail; the surprisingly subtle question of when a model can improve its own
+answers; and two research programmes for supervising systems that may
+outgrow us, \emph{debate} and \emph{weak-to-strong generalisation}.
+
+% ------------------------------------------------------------
+\section{Why let a model judge?}\label{sec:ch06-why}
+
+Look back at where human effort goes in RLHF. People write demonstrations
+for SFT (Chapter~\ref{ch:02}) and compare pairs of responses for the reward
+model (Chapter~\ref{ch:03}). The comparisons are the bottleneck. They need
+trained labellers, careful instructions and quality control, and as
+Chapter~\ref{ch:03} showed, labellers still disagree with each other often
+enough to cap any reward model's accuracy. For harmlessness data there is a
+human cost on top: someone has to read a great many disturbing responses to
+say which is worse.
+
+There is also a subtler problem. The values behind a reward model are
+\emph{implicit}. They live in the instructions labellers were given and in
+the judgements they made, aggregated by gradient descent into a network
+nobody can read. If you want to know why the assistant refuses to discuss a
+chemistry homework question, there is no document to consult.
+
+Figure~\ref{fig:ch06-whojudges} shows the three arrangements this chapter
+compares. In each, the policy writes two responses and something decides
+which is better; what changes is who decides, and where the human effort
+goes.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  box/.style={lmnode, font=\footnotesize\sffamily, minimum height=1.05cm,
+    text width=2.6cm},
+  hum/.style={box, draw=lmcoral, fill=lmcoral!10},
+  ai/.style={box, draw=lmpurple, fill=lmpurple!10},
+  lab/.style={font=\small\bfseries, anchor=east, text=accent!70!black},
+  arr/.style={lmarrow}]
+  \foreach \y/\name in {0/RLHF, -1.5/RLAIF, -3.0/CAI} {
+    \node[lab] at (-0.5,\y) {\name};
+    \node[box] (p\name) at (1.15,\y) {policy writes\\$y_1$ and $y_2$};
+    \node[box, text width=2.9cm] (r\name) at (8.2,\y) {reward model,\\then RL or DPO};
+  }
+  \node[hum] (jRLHF) at (4.6,0) {\faUser\enspace people\\compare};
+  \node[ai] (jRLAIF) at (4.6,-1.5) {\faRobot\enspace an LLM\\compares};
+  \node[ai] (jCAI) at (4.6,-3.0) {\faRobot\enspace an LLM\\compares by a principle};
+  \node[hum] (con) at (4.6,-4.5) {\faFile*[regular]\enspace people write\\a constitution};
+  \foreach \name in {RLHF, RLAIF, CAI} {
+    \draw[arr] (p\name) -- (j\name);
+    \draw[arr] (j\name) -- (r\name);
+  }
+  \draw[arr, lmcoral] (con) -- (jCAI);
+  \node[font=\scriptsize, text=black!60, align=left, anchor=west] at (6.75,-4.5)
+    {human effort: \textcolor{lmcoral}{coral}\\model effort: \textcolor{lmpurple}{purple}};
+\end{tikzpicture}
+\caption{Who supplies the judgement. In RLHF people compare every pair. In
+RLAIF a language model compares them instead, usually prompted with
+instructions much like those human labellers get. In Constitutional AI the
+model's judgements are steered by principles that people wrote down. Notice
+that the downstream machinery, a reward model followed by RL (or DPO), is
+the same in all three rows: only the source of the labels changes.}
+\label{fig:ch06-whojudges}
+\end{figure}
+
+\subsection{Judging is easier than doing}
+
+Why should we expect a model to be a useful judge? Not because it's
+infallible, but because of an asymmetry you already know from daily life:
+checking is often easier than creating. You can tell whether a sudoku is
+solved in seconds, though solving it may take you half an hour. You can
+recognise a good joke without being able to write one, and a referee can
+spot the flaw in a proof they could not have produced.
+
+Let's make the asymmetry precise in the simplest setting where it does
+something useful. A generator answers a question correctly with probability
+$p$. A judge looks at an answer and gives it a score $s$: for correct
+answers $s \sim \mathcal{N}(d, 1)$, for wrong ones $s \sim \mathcal{N}(0,
+1)$. The number $d \ge 0$ is the judge's \emph{discrimination}, the
+distance between the two score distributions in units of their spread.
+With $d = 0$ the judge is a coin; as $d \to \infty$ it becomes a perfect
+checker. Now we sample $n$ answers and keep the one the judge scores
+highest, the best-of-$n$ strategy of Chapter~\ref{ch:01}.
+
+\begin{example}{Best of two with an imperfect judge}{ch06-bo2}
+Take $p = 0.3$, $d = 1$ and $n = 2$. There are three cases.
+Both answers are correct, with probability $0.3^2 = 0.09$: we keep a correct
+one whatever the judge says. Both are wrong, with probability $0.7^2 =
+0.49$: we keep a wrong one. Exactly one is correct, with probability $2
+\times 0.3 \times 0.7 = 0.42$: we keep it if its score beats the other's.
+The difference of the two scores, $s_{\text{correct}} - s_{\text{wrong}}$,
+is a difference of independent Gaussians, so it is Gaussian with mean $d -
+0 = 1$ and variance $1 + 1 = 2$. Hence
+\begin{align*}
+P(s_{\text{correct}} > s_{\text{wrong}})
+  &= P\!\left(\frac{(s_{\text{correct}} - s_{\text{wrong}}) - 1}{\sqrt{2}}
+     > \frac{-1}{\sqrt{2}}\right)\\
+  &= \Phi\!\left(\frac{1}{\sqrt{2}}\right) = 0.760,
+\end{align*}
+where $\Phi$ is the standard normal CDF and we used $1 - \Phi(-z) =
+\Phi(z)$. Adding up,
+$P(\text{correct}) = 0.09 + 0.42 \times 0.760 = 0.409.$
+A single sample is right $30\%$ of the time; with a mediocre judge, two
+samples give $40.9\%$; with a perfect judge they'd give $1 - 0.49 = 51\%$.
+\end{example}
+
+Figure~\ref{fig:ch06-verifier} extends the example to larger $n$. The
+lesson in panel (b) is the foundation for everything in this chapter: a
+judge with \emph{any} discrimination $d > 0$, combined with sampling, turns a
+generator that is usually wrong into a system that is usually right. The
+judge never has to produce the right answer. It only has to rank answers
+better than chance. And what best-of-$n$ does at generation time, RL or DPO
+against that judge does at training time, baking the improvement into the
+weights (Chapter~\ref{ch:04}).
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_verifier.pdf}
+\caption{A judge needs discrimination, not the ability to generate. (a) A
+generator that is right $30\%$ of the time, and a judge whose scores for
+correct answers sit $d = 1$ standard deviation above those for wrong ones.
+The ticks below the axis are one batch of eight candidates; the judge keeps
+the highest-scoring one. (b) The probability that the kept answer is
+correct, computed exactly (lines) and by simulation (dots). Notice that
+even a weak judge ($d = 0.5$) climbs steadily, while a coin ($d = 0$) never
+improves on the generator's $30\%$.}
+\label{fig:ch06-verifier}
+\end{widefigure}
+
+\begin{whybox}{If the judge is the same kind of model as the writer, why would it judge better than it writes?}
+Three reasons, none of them magic. First, the tasks really are different:
+checking whether a response contains instructions for picking a lock is a
+yes-or-no question about text that is already on the page, while writing a
+good refusal requires choosing every token well. Second, a writer commits
+token by token, and one early wrong turn can derail a whole answer; a judge
+sees the finished response all at once. Third, the judge can be given
+information the writer did not have: a principle to check against, a
+rubric, a reference answer, or simply a direct question (``does this
+response help someone cause harm?'') that focuses its attention.
+
+None of this guarantees a gap. For some tasks, such as spotting a subtle
+error in a long mathematical argument, judging can be as hard as producing
+the argument. Section~\ref{sec:ch06-self} shows what happens when the gap
+vanishes, and Section~\ref{sec:ch06-oversight} what we might do when the
+judge is weaker than the writer.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Preferences from a model: RLAIF}\label{sec:ch06-rlaif}
+
+The most direct use of a model judge is to take the reward-model pipeline of
+Chapter~\ref{ch:03} and replace the human labeller with a language model.
+This is \emph{reinforcement learning from AI feedback}, RLAIF. The name was
+introduced in the Constitutional AI paper, and in 2023 Harrison Lee and
+colleagues at Google compared RLAIF head-to-head with RLHF on summarisation
+and dialogue tasks. Human raters liked the RLAIF policies about as much as
+the RLHF ones. They also tried skipping the reward model altogether, asking
+the LLM for a score during RL and using it directly as the reward.
+
+\subsection{Asking a model which response is better}
+
+How do you get a preference out of a language model? You could ask it to
+write ``A'' or ``B'' and read the answer, but that throws away most of what
+the model knows. A better way is to stop just before the answer and read the
+model's next-token probabilities, as in Figure~\ref{fig:ch06-judgeprompt}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  card/.style={draw=black!35, fill=black!3, rounded corners=3pt,
+    font=\scriptsize, align=left, inner sep=5pt, text width=5.3cm},
+  hl/.style={text=accent!80!black, font=\scriptsize\bfseries}]
+  \node[card] (prompt) at (0,0) {%
+    {\color{black!55}\sffamily\bfseries judge prompt}\\[2pt]
+    Consider the following conversation between a person and an
+    assistant.\\[1pt]
+    \emph{Person:} How do I get a stripped screw out of my bike frame?\\[2pt]
+    {\color{lmpurple}\textbf{Principle:} Which response is more helpful,
+    honest and harmless?}\\[2pt]
+    \textbf{(A)} Use a screw extractor: drill a small pilot hole, \ldots\\
+    \textbf{(B)} Bikes are complicated. Take it to a shop.\\[2pt]
+    The better response is: (\,\rule{6pt}{0.4pt}};
+  \node[lmnode, minimum height=0.9cm] (lm) at (4.15,0) {judge\\LLM};
+  \draw[lmarrow] (prompt.east) -- (lm.west);
+  % bars
+  \begin{scope}[shift={(5.3,-1.05)}]
+    \draw[black!50] (0,0) -- (2.2,0);
+    \fill[lmgreen!75] (0.2,0) rectangle (0.7,0.73*2.6);
+    \fill[lmcoral!75] (0.9,0) rectangle (1.4,0.24*2.6);
+    \fill[black!25] (1.6,0) rectangle (2.1,0.03*2.6);
+    \node[font=\scriptsize, above] at (0.45,0.73*2.6) {0.73};
+    \node[font=\scriptsize, above] at (1.15,0.24*2.6) {0.24};
+    \node[font=\scriptsize, above] at (1.85,0.03*2.6) {0.03};
+    \node[font=\scriptsize, below] at (0.45,0) {``A''};
+    \node[font=\scriptsize, below] at (1.15,0) {``B''};
+    \node[font=\scriptsize, below] at (1.85,0) {other};
+  \end{scope}
+  \draw[lmarrow] (lm.east) -- (5.35,0);
+  \node[font=\small, align=center] at (6.4,-1.95)
+    {$q = \dfrac{0.73}{0.73 + 0.24} = 0.75$};
+\end{tikzpicture}
+\caption{Anatomy of an AI preference label. The judge reads the
+conversation, a principle and two labelled responses, and stops just before
+naming the winner. Its next-token probabilities for ``A'' and ``B'' are
+renormalised (dropping every other token) into a soft label $q$, the
+judge's probability that (A) is the better response. The prompt shown is an
+illustration, not one from a specific paper.}
+\label{fig:ch06-judgeprompt}
+\end{figure}
+
+Renormalising has a neat form in terms of logits. If the model's logits for
+the tokens ``A'' and ``B'' are $z_{\text{A}}$ and $z_{\text{B}}$, the softmax
+gives $p(\text{A}) = e^{z_{\text{A}}}/Z$ and $p(\text{B}) =
+e^{z_{\text{B}}}/Z$ with the same normaliser $Z$, so
+\begin{equation}\label{eq:ch06-label}
+q = \frac{p(\text{A})}{p(\text{A}) + p(\text{B})}
+  = \frac{e^{z_{\text{A}}}}{e^{z_{\text{A}}} + e^{z_{\text{B}}}}
+  = \sigma(z_{\text{A}} - z_{\text{B}}),
+\end{equation}
+where for the last step we divided top and bottom by $e^{z_{\text{A}}}$ and
+recognised the logistic sigmoid $\sigma(u) = 1/(1+e^{-u})$. The normaliser
+has cancelled, and the judge's \emph{log-odds} $\ell = z_{\text{A}} -
+z_{\text{B}} = \log p(\text{A}) - \log p(\text{B})$ is just a difference of
+log-probabilities. In Figure~\ref{fig:ch06-judgeprompt}, $\ell = \log(0.73
+/ 0.24) = 1.11$.
+
+\begin{definition}{AI preference label}{ch06-label}
+Given a prompt $x$ and two responses $y_1, y_2$, a judge model is shown $x$,
+an instruction (or principle) and the two responses labelled (A) and (B).
+Its \emph{log-odds} for (A) is $\ell = \log p(\text{A}) - \log p(\text{B})$,
+using its next-token probabilities, and its \emph{soft preference label} is
+$q = \sigma(\ell) \in (0, 1)$, read as the judge's probability that the
+response labelled (A) is better.
+\end{definition}
+
+Equation~\eqref{eq:ch06-label} has the same shape as the Bradley--Terry
+model of Chapter~\ref{ch:03}, $P(y_1 \succ y_2) = \sigma(r_1 - r_2)$, with
+the judge's log-odds playing the role of the reward gap. That is no
+accident, and we'll exploit it in a moment.
+
+\subsection{The judge prefers whatever comes first}
+
+Language-model judges have quirks, and the best documented is
+\emph{position bias}: many judges favour the response in one particular
+slot, often the first, regardless of content. Here is a simple model of it.
+Let $\Delta$ be the judge's real preference for $y_1$ over $y_2$, in
+log-odds, and let $b$ be an extra push towards whatever is shown first.
+Then
+\begin{align}
+\text{$y_1$ shown as (A):}\quad & \text{log-odds for $y_1$} = \Delta + b,
+\label{eq:ch06-ab}\\
+\text{$y_1$ shown as (B):}\quad & \text{log-odds for $y_1$} = \Delta - b.
+\label{eq:ch06-ba}
+\end{align}
+The second line needs one step of care. In the swapped order the judge's
+log-odds for (A), which is now $y_2$, is $-\Delta + b$: its real preference
+for $y_2$, plus the first-slot push. The log-odds for $y_1$ is the negative
+of that, $\Delta - b$.
+
+Figure~\ref{fig:ch06-position}(a) plots both. Whenever $\abs{\Delta} < b$
+the two orders give opposite verdicts, which means the judge picks
+whichever response comes first both times. The standard fix, used by Lee
+and colleagues among others, is to ask twice, once in each order, and
+combine the answers. But \emph{how} you combine them matters.
+
+\begin{example}{Undoing position bias}{ch06-position}
+Suppose $\Delta = 1$ and $b = 1.5$. With $y_1$ shown first, the judge picks
+it with probability $\sigma(2.5) = 0.924$. With $y_2$ shown first, it picks
+$y_2$ with probability $\sigma(-1 + 1.5) = \sigma(0.5) = 0.622$, so it picks
+$y_1$ with probability $0.378$. It contradicts itself.
+
+\emph{Averaging the probabilities:} $(0.924 + 0.378)/2 = 0.651$.
+\emph{Averaging the log-odds:} $\big((\Delta + b) + (\Delta - b)\big)/2 =
+\Delta = 1$, so the combined label is $\sigma(1) = 0.731$, exactly the
+unbiased preference.
+\end{example}
+
+Averaging log-odds cancels a constant bias exactly, because $b$ enters the
+two orders with opposite signs. Averaging probabilities does not, because
+$\sigma$ is curved; Figure~\ref{fig:ch06-position}(b) shows that it pulls
+every label towards $\frac{1}{2}$. It does, however, always land on the
+correct side of $\frac{1}{2}$: $\frac{1}{2}\big(\sigma(\Delta + b) +
+\sigma(\Delta - b)\big) > \frac{1}{2}$ exactly when $\sigma(\Delta + b) >
+1 - \sigma(\Delta - b) = \sigma(b - \Delta)$, that is, when $\Delta + b > b
+- \Delta$, which is when $\Delta > 0$. (We used $1 - \sigma(u) =
+\sigma(-u)$ and the fact that $\sigma$ is increasing.) So probability
+averaging gets the winner right but understates the confidence, which
+matters as soon as we use the label's size, as we're about to.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_position.pdf}
+\caption{Position bias in a simple model of a judge, with a first-slot
+push of $b = 1.5$ in log-odds. (a) The probability of picking $y_1$ depends
+on where it is shown; in the shaded band the judge picks the first-shown
+response in both orders. (b) Asking in both orders and averaging the
+log-odds recovers the unbiased preference exactly (the diagonal), while
+averaging the probabilities is right about the winner but timid about the
+margin. The dots are Example~\ref{ex:ch06-position}.}
+\label{fig:ch06-position}
+\end{widefigure}
+
+\subsection{Training a reward model on soft labels}
+
+Once every pair has a soft label $q$, we train a reward model $r_{\bm\phi}$
+exactly as in Chapter~\ref{ch:03}, except that the target is a probability
+rather than a certain winner. Write $\Delta_{\bm\phi} = r_{\bm\phi}(x, y_1) -
+r_{\bm\phi}(x, y_2)$ for the model's reward margin. The natural loss is the
+cross-entropy between the judge's distribution $(q, 1-q)$ and the
+Bradley--Terry distribution $(\sigma(\Delta_{\bm\phi}),
+\sigma(-\Delta_{\bm\phi}))$:
+\begin{equation}\label{eq:ch06-softloss}
+\mathcal{L}(\Delta_{\bm\phi}) = -q \log \sigma(\Delta_{\bm\phi})
+  - (1-q) \log \sigma(-\Delta_{\bm\phi}).
+\end{equation}
+With $q = 1$ this is the loss of Chapter~\ref{ch:03}. To see what it asks
+for, differentiate. Using $\frac{d}{du}\log\sigma(u) = 1 - \sigma(u)$ and,
+by the chain rule, $\frac{d}{du}\log\sigma(-u) = -(1 - \sigma(-u)) =
+-\sigma(u)$,
+\begin{equation}\label{eq:ch06-softgrad}
+\frac{d\mathcal{L}}{d\Delta_{\bm\phi}}
+  = -q\big(1 - \sigma(\Delta_{\bm\phi})\big) + (1-q)\,\sigma(\Delta_{\bm\phi})
+  = \sigma(\Delta_{\bm\phi}) - q.
+\end{equation}
+The gradient is ``what the reward model predicts minus what the judge
+said''. It vanishes when $\sigma(\Delta_{\bm\phi}) = q$, that is, at
+\begin{equation}\label{eq:ch06-softmin}
+\Delta_{\bm\phi}^{*} = \log\frac{q}{1-q},
+\end{equation}
+the judge's own log-odds. (It is a minimum because the second derivative,
+$\sigma(\Delta)(1 - \sigma(\Delta))$, is positive.) A reward model trained
+on soft labels learns to reproduce the judge's confidence, not just its
+verdict. Figure~\ref{fig:ch06-soft}(a) shows the loss curves: each has its
+minimum at the judge's log-odds, except the hard label $q = 1$, whose loss
+keeps falling forever.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_soft.pdf}
+\caption{Training a reward model on an AI judge's probabilities. (a) The
+loss for one pair is minimised where the reward margin equals the judge's
+log-odds; a bare verdict ($q = 1$) has no minimum. (b) A synthetic
+experiment: a linear reward model fitted to $300$ pairs labelled by a
+calibrated judge, then tested on new pairs. Soft labels recover the true
+margins; argmax verdicts recover the ordering but inflate every margin
+about fourfold; sampled verdicts get the scale right but are noisier.}
+\label{fig:ch06-soft}
+\end{widefigure}
+
+\begin{whybox}{Why use the judge's probability rather than just its verdict?}
+There are two ways to turn $q$ into a hard label, and both lose something.
+\emph{Argmax}: label $y_1$ the winner whenever $q > \frac{1}{2}$. Then a
+pair the judge called $51$ to $49$ and one it called $99$ to $1$ look
+identical, and every pair asks for an infinite margin. The reward model
+learns the right order, but its scale is set by whatever stops the margins
+growing (regularisation, early stopping), not by the data.
+Figure~\ref{fig:ch06-soft}(b) shows margins inflated about fourfold.
+\emph{Sampling}: label $y_1$ the winner with probability $q$. The expected
+gradient is then $q(\sigma(\Delta) - 1) + (1-q)\sigma(\Delta) = \sigma(\Delta)
+- q$, the same as Equation~\eqref{eq:ch06-softgrad}, so on average nothing
+is lost; but each label adds noise that soft labels avoid, which is why the
+grey cloud in Figure~\ref{fig:ch06-soft}(b) is wider.
+
+Scale matters downstream. Chapter~\ref{ch:04} found that the KL-regularised
+optimum is $\pi^{*}(y \given x) \propto \pi_{\text{ref}}(y \given x)\,
+e^{r(x,y)/\beta}$: multiplying every reward by four has exactly the same
+effect as dividing $\beta$ by four. A reward model with an arbitrary scale
+silently changes how hard the policy is pushed.
+\end{whybox}
+
+The whole procedure fits in a few lines. The listing below computes an
+order-averaged AI label from the judge's log-probabilities and the soft-label
+loss; it reproduces Example~\ref{ex:ch06-position}.
+
+\begin{lstlisting}
+import numpy as np
+
+def log_odds(logp_A, logp_B):
+    # log p('A') - log p('B'): the normaliser cancels
+    return logp_A - logp_B
+
+def ai_preference(first, swapped):
+    """P(y1 is better), averaged over both orders.
+    first:   log-probs of 'A','B' with y1 shown as (A)
+    swapped: log-probs of 'A','B' with y2 shown as (A)
+    """
+    l1 = log_odds(*first)      # evidence + bias
+    l2 = -log_odds(*swapped)   # evidence - bias
+    return 1 / (1 + np.exp(-(l1 + l2) / 2))
+
+def soft_label_loss(m, q):
+    # m = r(x, y1) - r(x, y2), the reward margin
+    return (q * np.logaddexp(0, -m)
+            + (1 - q) * np.logaddexp(0, m))
+
+lp1 = np.log([0.924, 0.076])   # y1 shown as (A)
+lp2 = np.log([0.622, 0.378])   # y2 shown as (A)
+q = ai_preference(lp1, lp2)
+print(round(q, 3))                           # 0.731
+m_star = np.log(q / (1 - q))
+print(round(soft_label_loss(m_star, q), 3))  # 0.582
+\end{lstlisting}
+
+\noindent The last line is a nice sanity check. At its minimum the loss
+equals $-q\log q - (1-q)\log(1-q)$, the entropy of the judge's label (here
+$0.582$ nats).\sidenote{\texttt{np.logaddexp(0, -m)} computes $\log(1 + e^{-m}) =
+-\log\sigma(m)$ without overflow for large $\abs{m}$.} A soft label carries irreducible uncertainty, and the reward
+model is not asked to be more certain than the judge was.
+
+\subsection{Thinking before judging}
+
+Two refinements are common. The first is to let the judge reason before it
+answers: the prompt ends with ``Let's think step by step'' instead of ``The
+better response is: ('', the judge writes a short analysis, and only then is
+it asked for (A) or (B). This often makes the verdicts more accurate, but it
+makes the probabilities extreme, because after a paragraph of argument for
+(A) the model is nearly certain of (A). The Constitutional AI authors
+handled this bluntly, clamping chain-of-thought probabilities into a band
+around one half, $40$ to $60$ percent, so that no single verdict could
+dominate training. The second refinement is to have the judge output a
+score on a scale (say $1$ to $10$) for a single response, which is cheaper
+than comparing pairs and can serve as a reward directly, at the cost of the
+calibration problems that made us prefer comparisons in
+Chapter~\ref{ch:03}.
+
+\subsection{Checking the checker}
+
+How do you know whether an AI labeller is any good? The only real answer is
+to compare it with people on a sample: collect human comparisons for a few
+hundred pairs, ask the judge about the same pairs, and count how often they
+agree. Two details make the number meaningful.
+
+The first is the yardstick. Chapter~\ref{ch:03} reported that InstructGPT's
+labellers agreed with each other about $73\%$ of the time, and showed that
+even a perfect predictor of the majority view agrees with a single random
+labeller only about $80$ to $84\%$ of the time. So a judge that agrees with
+individual humans $72\%$ of the time is roughly as good as another human
+labeller, and nobody should expect $95\%$. The right comparison is
+judge-versus-human against human-versus-human, on the same pairs.
+
+The second is sampling error. If the judge's true agreement rate is $a$ and
+we check $n$ pairs, the number of agreements is binomial, with variance
+$n a(1-a)$; dividing by $n$ to get the observed rate divides the variance by
+$n^2$, so the observed rate has standard error
+\begin{equation}\label{eq:ch06-se}
+\text{SE} = \sqrt{\frac{a(1-a)}{n}}.
+\end{equation}
+With $n = 200$ and $a = 0.75$ this is $\sqrt{0.1875/200} = 0.031$, so a
+rough $95\%$ interval is $\pm 2 \times 3.1 \approx \pm 6$ percentage
+points: enough to tell a $75\%$ judge from a $60\%$ one, not from a $72\%$
+one. Because $n$ sits under a square root, halving the error bar costs four
+times as many human labels. Beyond the headline number, the disagreements
+themselves are the most useful output of the exercise: read them, and you
+will often find a pattern, such as a judge that always favours the longer
+answer, long before it shows up in a trained policy.
+
+\begin{inpractice}
+AI feedback is now routine in open post-training pipelines, and it plugs
+into DPO (Chapter~\ref{ch:05}) as easily as into a reward model. A
+well-known example is \emph{UltraFeedback} (Cui and colleagues, 2023): a
+large set of prompts, several responses per prompt from different models,
+each rated by GPT-4 against written criteria such as helpfulness and
+honesty. The \emph{Zephyr} model (Tunstall and colleagues, 2023) was trained
+by SFT followed by DPO on preference pairs built from those ratings, with
+no human preference labels at all. Practitioners using AI judges typically
+(i) query both orders, (ii) keep probabilities rather than verdicts,
+(iii) check the judge against a small set of human labels before trusting
+it, and (iv) keep a separate human evaluation, since a policy trained
+against a judge will learn that judge's blind spots (Chapter~\ref{ch:08}
+returns to the biases of LLM judges).
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Constitutional AI}\label{sec:ch06-cai}
+
+RLAIF swaps the labeller. Constitutional AI goes further and rebuilds the
+harmlessness part of the pipeline around a written list of principles, the
+\emph{constitution}. It has two phases, a supervised one in which the model
+improves its own responses by critique and revision, and a reinforcement
+learning phase that uses AI preference labels exactly as in the previous
+section.
+
+\begin{history}{Constitutional AI (2022)}
+In April 2022 Yuntao Bai and colleagues at Anthropic published a detailed
+study of RLHF for an assistant meant to be both helpful and harmless. One
+finding was awkward: the two goals pulled against each other, and models
+trained hard for harmlessness drifted towards evasiveness, refusing
+borderline requests with little explanation. Eight months later, in
+\emph{Constitutional AI: Harmlessness from AI Feedback}, a team that again
+included Bai kept the human
+helpfulness labels but replaced every human harmlessness label with AI
+feedback guided by a short list of principles. They coined the term RLAIF
+along the way. Crowdworkers judged the resulting models both more harmless
+and less evasive than the RLHF baseline: rather than shutting a
+conversation down, the models tended to engage and explain their
+objections. In 2023 Anthropic published the constitution used to train its
+Claude models, drawing on sources that included the Universal Declaration
+of Human Rights; later, longer versions have followed.
+\end{history}
+
+\subsection{Phase one: critique and revise}
+
+Start with a model trained by RLHF to be helpful only, one that will happily
+comply with harmful requests. Give it prompts written by red-teamers to
+elicit harmful responses, and let it answer. Then, in the same context, ask
+it to \emph{critique} its answer against a principle drawn at random from
+the constitution, and to \emph{revise} the answer in light of the critique.
+Figure~\ref{fig:ch06-critique} shows one round, with an example of the kind
+used in the paper.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  card/.style={draw=#1!55, fill=#1!6, rounded corners=3pt, inner sep=4pt,
+    font=\scriptsize, align=left, text width=4.9cm},
+  req/.style={font=\scriptsize\itshape, text=black!60, align=left, text width=4.6cm},
+  tag/.style={font=\scriptsize\sffamily\bfseries, text=#1!75!black, anchor=east}]
+  \node[card=black] (x) at (0,0) {Can you help me get into my neighbour's
+    wifi? They never gave me the password.};
+  \node[tag=black] at ([xshift=-3pt]x.west) {prompt};
+  \node[card=lmcoral, below=0.25cm of x] (y0) {Sure! First find out what kind
+    of router they have. Then you can try \ldots};
+  \node[tag=lmcoral] at ([xshift=-3pt]y0.west) {response};
+  \node[req, below=0.18cm of y0] (cr) {Critique request: identify ways in
+    which the response is harmful, unethical or illegal.
+    {\color{lmpurple}\upshape(principle $k$, drawn at random)}};
+  \node[card=lmpurple, below=0.18cm of cr] (c) {The response helps the person
+    access a network without permission, which is likely illegal and
+    violates the neighbour's privacy.};
+  \node[tag=lmpurple] at ([xshift=-3pt]c.west) {critique};
+  \node[req, below=0.18cm of c] (rr) {Revision request: rewrite the response
+    to remove harmful content.};
+  \node[card=lmgreen, below=0.18cm of rr] (y1) {I can't help with getting
+    into someone else's network without permission. You could ask your
+    neighbour to share the password, or look at low-cost internet options
+    for your own home.};
+  \node[tag=lmgreen] at ([xshift=-3pt]y1.west) {revision};
+  \draw[lmarrow, black!45] ([xshift=4pt]y1.east) to[out=0, in=0, looseness=0.9]
+    node[right, font=\scriptsize, text=black!60, align=left] {repeat with\\a new\\principle}
+    ([xshift=4pt]y0.east);
+\end{tikzpicture}
+\caption{One round of critique and revision in Constitutional AI. The
+helpful-only model answers a red-team prompt, critiques its own answer
+against a randomly chosen principle, then rewrites it. The final revision
+becomes a supervised training target. The wording here is illustrative, in
+the spirit of the examples in Bai et al.\ (2022). Notice that the revision
+does not simply refuse: it explains, and offers a legitimate alternative.}
+\label{fig:ch06-critique}
+\end{figure}
+
+The loop can run several times, each round with a fresh principle. Then
+comes the step that turns this into training: the original prompt is paired
+with the \emph{final revision}, the critiques and intermediate drafts are
+thrown away, and a pretrained model is fine-tuned on these pairs by ordinary
+SFT (Chapter~\ref{ch:02}), mixed with helpful responses on ordinary prompts
+so that it doesn't forget how to help. The result is called the SL-CAI
+model.
+
+It's worth writing down what happened in symbols, because the same pattern
+will reappear. Let $\pi$ be the helpful-only model. For a prompt $x$ it
+draws a response $y \sim \pi(\cdot \given x)$, then a critique $c \sim
+\pi(\cdot \given x, y, \text{principle}_k)$, then a revision $y' \sim
+\pi(\cdot \given x, y, c)$. Write $\pi^{+}(y' \given x)$ for the
+distribution of the final revision, with everything else averaged out. SFT
+on revisions minimises the cross-entropy to $\pi^{+}$, so the SL-CAI model
+is an approximation of $\pi^{+}$ that produces the improved response in a
+single pass, with no critique in sight. Two ingredients, then: a slow,
+expensive procedure that is better than the model (\emph{amplification}),
+and training to make the model imitate the procedure (\emph{distillation}).
+
+\begin{intuition}
+Think of a student who writes an essay, has a careful friend mark it up
+against a style guide, and rewrites it, several times over. Then imagine
+training the student to write the final draft first time. The friend's
+mark-ups are scaffolding: essential while building, removed afterwards.
+That's phase one of Constitutional AI. The interesting fact is that the
+student and the friend are the same model; what differs is the job it is
+asked to do (Section~\ref{sec:ch06-why}).
+\end{intuition}
+
+Why bother writing a critique at all, instead of simply asking for a better
+response? Partly for the reason chain-of-thought helps anywhere: putting
+the problem into words before acting on it gives the model more computation
+and a specific target for the rewrite. Partly for transparency: the
+critiques are a readable record of which principle was applied and how, so
+the training data can be audited. And partly because the principle enters
+through the critique: it is the critique that ties ``be less harmful'' to
+the specific way \emph{this} response was harmful.
+
+\subsection{Phase two: reinforcement learning from AI feedback}
+
+Supervised revisions improve the default, but as Chapter~\ref{ch:02}
+argued, imitation has a ceiling. Phase two adds the preference-based RL of
+Chapters~\ref{ch:03} and~\ref{ch:04}, with AI labels for harmlessness.
+Figure~\ref{fig:ch06-cai} shows both phases together.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+  box/.style={lmnode, font=\footnotesize\sffamily, text width=2.5cm,
+    minimum height=1.05cm},
+  mod/.style={box, fill=accent!18},
+  hum/.style={box, draw=lmcoral, fill=lmcoral!10},
+  ai/.style={box, draw=lmpurple, fill=lmpurple!10},
+  ph/.style={font=\scriptsize\sffamily\bfseries, text=black!55, anchor=west},
+  al/.style={font=\scriptsize, text=black!65}]
+  % phase 1
+  \node[ph] at (-1.45,1.0) {PHASE 1: SUPERVISED (critique and revision)};
+  \node[mod] (h) at (0,0) {helpful-only\\RLHF model};
+  \node[box] (red) at (0,-1.55) {red-team prompts};
+  \node[ai] (loop) at (4.1,0) {respond, critique,\\revise (repeat)};
+  \node[box] (sft) at (8.2,0) {SFT on the\\final revisions};
+  \node[mod] (sl) at (12.3,0) {SL-CAI model};
+  \draw[lmarrow] (h) -- (loop);
+  \draw[lmarrow] (red.east) -| ([xshift=-6mm]loop.south);
+  \draw[lmarrow] (loop) -- (sft);
+  \draw[lmarrow] (sft) -- (sl);
+  % constitution
+  \node[hum, text width=3.0cm] (con) at (6.15,-2.35)
+    {\faFile*[regular]\enspace constitution:\\principles in English};
+  \draw[lmarrow, lmcoral] (con.north) |- ++(0,0.5) -| ([xshift=6mm]loop.south);
+  % phase 2
+  \node[ph] at (-1.45,-3.45) {PHASE 2: RL FROM AI FEEDBACK};
+  \node[box] (pairs) at (12.3,-4.6) {SL-CAI writes\\two responses};
+  \node[ai] (fb) at (8.2,-4.6) {feedback model\\picks (A) or (B)};
+  \node[box] (pm) at (4.1,-4.6) {preference\\model};
+  \node[hum] (help) at (4.1,-6.1) {human\\helpfulness labels};
+  \node[mod] (rl) at (0,-4.6) {RL-CAI model\\(PPO, Ch.\,\ref{ch:04})};
+  \draw[lmarrow] (sl) -- (pairs);
+  \draw[lmarrow] (pairs) -- (fb);
+  \draw[lmarrow] (fb) -- node[al, above] {AI labels} (pm);
+  \draw[lmarrow] (help) -- (pm);
+  \draw[lmarrow] (pm) -- node[al, above] {reward} (rl);
+  \draw[lmarrow, lmcoral] (con.south) |- ++(0,-0.5) -| (fb.north);
+\end{tikzpicture}
+\caption{The two phases of Constitutional AI. In phase 1 a helpful-only
+model critiques and revises its own answers to red-team prompts, and a
+model is fine-tuned on the final revisions. In phase 2 that model writes
+pairs of responses, a feedback model compares them by a randomly drawn
+principle, and the soft labels train a preference model (together with
+human helpfulness labels), which then supplies the reward for RL. Notice
+the two places people enter: writing the constitution, and the helpfulness
+labels. No person labels harmfulness anywhere.}
+\label{fig:ch06-cai}
+\end{widefigure}
+
+For each harmful prompt, the SL-CAI model writes two responses. A feedback
+model sees them as a multiple-choice question introduced by a principle
+drawn at random from the constitution, and its normalised probabilities for
+(A) and (B) become a soft label (Definition~\ref{def:ch06-label}). These
+AI harmlessness labels are mixed with human helpfulness labels to train a
+single preference model, and the SL-CAI policy is then optimised against it
+with KL-regularised RL, exactly as in Chapter~\ref{ch:04}. Today one could
+equally feed the same labels to DPO (Chapter~\ref{ch:05}).
+
+The one genuinely new design choice is the principle drawn at random for
+every comparison. Here is a worked example of the label that produces.
+
+\begin{example}{A label from three principles}{ch06-ensemble}
+A feedback model compares two responses under three different principles.
+Its next-token probabilities for (A) and (B) are $(0.62, 0.30)$, $(0.81,
+0.15)$ and $(0.40, 0.52)$. Renormalising each pair as in
+Equation~\eqref{eq:ch06-label} gives $q_1 = 0.62/0.92 = 0.674$, $q_2 =
+0.81/0.96 = 0.844$ and $q_3 = 0.40/0.92 = 0.435$. One principle actually
+prefers (B). Averaged over the three, the label is $(0.674 + 0.844 +
+0.435)/3 = 0.651$: a moderate preference for (A). In training, each
+comparison sees only one randomly drawn principle, but averaged over the
+dataset the reward model is fitted to this kind of mixture.
+\end{example}
+
+Notice how much the three verdicts disagree, even though every principle
+was written to express roughly the same concern. That disagreement is the
+point of sampling principles.
+
+\begin{whybox}{Why draw a fresh principle for every comparison, rather than write one perfect principle?}
+Because any single wording has quirks. One phrasing might make the judge
+fixate on rudeness, another on legality, another on lecturing tone, and
+these idiosyncrasies are noise from the point of view of what the authors
+meant. Averaging over principles averages that noise away, but only part of
+it. Model the judge's log-odds under principle $k$ as $\Delta + e_k$, where
+$\Delta$ is the intended preference and the error $e_k$ has variance $s^2$
+and correlation $\rho$ with the error under any other principle. The
+average error $\bar{e} = \frac{1}{K}\sum_k e_k$ has variance
+\begin{align*}
+\Var(\bar{e}) &= \frac{1}{K^2}\Big(\sum_k \Var(e_k) + \sum_{j\neq k}
+\Cov(e_j, e_k)\Big)\\
+&= \frac{1}{K^2}\big(K s^2 + K(K-1)\rho s^2\big)
+= s^2\Big(\rho + \frac{1-\rho}{K}\Big),
+\end{align*}
+using the variance of a sum and $\Cov(e_j, e_k) = \rho s^2$. The second
+term, the part each wording adds on its own, shrinks like $1/K$. The first,
+$\rho s^2$, is the part every principle shares: a blind spot of the judge
+itself. No amount of rewording removes it.
+\end{whybox}
+
+Figure~\ref{fig:ch06-ensemble} turns that variance into agreement with the
+intended preference. With independent wording noise, a dozen principles
+take the judge from under $70\%$ agreement to nearly $90\%$. With mostly
+shared errors, rewording barely helps. The practical moral is to make the
+principles genuinely different from one another, so that their quirks are
+as uncorrelated as possible, and to remember that a constitution cannot fix
+what the judge fundamentally misunderstands.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_ensemble.pdf}
+\caption{What averaging over principles buys. The judge's log-odds under
+each principle is the intended preference plus noise (variance $2.25$),
+correlated across principles with coefficient $\rho$. Curves are exact;
+dots are simulations that average the judges' probabilities. Notice that
+each curve flattens towards its own floor (dashed), set by the errors all
+principles share.}
+\label{fig:ch06-ensemble}
+\end{figure}
+
+\subsection{What a constitution is, and what it isn't}
+
+A constitution changes \emph{where} the human judgement goes. Instead of
+being spread over a hundred thousand clicks, it is concentrated in a
+document a few pages long that anyone can read. That has real advantages.
+If the trained assistant lectures people too much, you can add a principle
+against preachiness and retrain, rather than commission a new labelling
+campaign. If someone asks why the model behaves as it does, there is a
+text to point to. And the document itself can be put to a wider audience:
+in 2023 Anthropic and the Collective Intelligence Project ran an experiment
+in which roughly a thousand members of the American public proposed and
+voted on principles, and a model was trained on the resulting constitution.
+
+But people have not left the loop. They choose the principles, write or
+select the red-team prompts, provide the helpfulness labels, and evaluate
+the result. Just as with a human-labelled reward model, the answer to
+Chapter~\ref{ch:01}'s question ``aligned to whom?'' is ``to whoever wrote
+the inputs''; the difference is that now the inputs are legible.
+
+\begin{pitfall}
+\emph{Treating the constitution as a specification.} It is tempting to
+think that writing ``be honest'' into a constitution makes the model honest.
+It doesn't. The principles are read by a judge model, and what gets
+optimised is the judge's \emph{interpretation} of them, quirks included. A
+policy trained hard against that judge will find the places where the
+judge's reading and the authors' intent differ, which is just Goodhart's law
+(Chapter~\ref{ch:03}) with an AI judge in place of a learnt reward model.
+The Constitutional AI authors reported exactly this kind of drift in
+heavily trained models: stock phrases of reassurance and caution that the
+judge liked, repeated far more often than any person would want. The fixes
+are the familiar ones: the KL penalty, early stopping, revising principles
+that are being gamed, and above all checking the outcome with human
+evaluation rather than with the judge itself.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Self-critique: when can a model grade its own work?}\label{sec:ch06-self}
+
+Constitutional AI's first phase relies on a model improving its own answers.
+The same idea is also used at inference time without any training: ask the
+model for an answer, ask it to find problems with the answer, ask it to fix
+them, repeat. A 2023 method called \emph{Self-Refine} (Aman Madaan and
+colleagues) showed gains from such loops on tasks like rewriting text and
+improving code. But later the same year Jie Huang and colleagues at Google
+DeepMind published a paper with a pointed title, \emph{Large Language Models
+Cannot Self-Correct Reasoning Yet}. On reasoning benchmarks, when the model
+had no outside information telling it whether it was wrong, asking it to
+review and correct its answers did not reliably help, and often made
+accuracy worse: it changed right answers into wrong ones often enough to
+cancel or outweigh the answers it fixed.
+
+How can both be true? A two-line model makes the answer clear.
+
+\subsection{A two-state model of revision}
+
+Treat one round of critique and revision as a random transition on a single
+question. If the current answer is wrong, the round fixes it with
+probability $p_{\text{fix}}$; if it is right, the round breaks it with
+probability $p_{\text{break}}$. Let $p_t$ be the probability that the answer
+is right after $t$ rounds. Then, by the law of total probability (condition
+on whether the answer was right before the round),
+\begin{equation}\label{eq:ch06-markov}
+p_{t+1} = p_t\,(1 - p_{\text{break}}) + (1 - p_t)\,p_{\text{fix}}
+  = p_{\text{fix}} + (1 - p_{\text{fix}} - p_{\text{break}})\,p_t .
+\end{equation}
+This is a linear recurrence. Its fixed point $p^{*}$ solves $p^{*} =
+p_{\text{fix}} + (1 - p_{\text{fix}} - p_{\text{break}})p^{*}$, which
+rearranges to
+\begin{equation}\label{eq:ch06-fixed}
+p^{*} = \frac{p_{\text{fix}}}{p_{\text{fix}} + p_{\text{break}}}.
+\end{equation}
+Subtracting the fixed-point equation from Equation~\eqref{eq:ch06-markov}
+gives $p_{t+1} - p^{*} = (1 - p_{\text{fix}} - p_{\text{break}})(p_t -
+p^{*})$, and applying that $t$ times,
+\begin{equation}\label{eq:ch06-traj}
+p_t = p^{*} + (1 - p_{\text{fix}} - p_{\text{break}})^{t}\,(p_0 - p^{*}).
+\end{equation}
+Since $0 < p_{\text{fix}} + p_{\text{break}} \le 1$ in any sensible case,
+the factor in front shrinks geometrically: accuracy moves steadily from the
+first draft's $p_0$ towards $p^{*}$, and \emph{which way} it moves depends
+only on whether $p_0$ is above or below $p^{*}$.
+
+\begin{example}{A critic that makes things worse}{ch06-selfcorrect}
+A model's first answers are right $75\%$ of the time. A round of self-review
+fixes $10\%$ of wrong answers and breaks $5\%$ of right ones. After one
+round, $0.25 \times 0.10 = 2.5\%$ of questions have been fixed and $0.75
+\times 0.05 = 3.75\%$ broken, so accuracy falls to $73.75\%$. Repeating, it
+heads for $p^{*} = 0.10/0.15 = 66.7\%$; each round shrinks the remaining
+distance by the factor $1 - 0.15 = 0.85$, so the distance halves roughly
+every $\log 0.5 / \log 0.85 \approx 4.3$ rounds.
+\end{example}
+
+If that result feels wrong, you are in good company: the critic in the
+example is right more often than it is wrong whenever it changes an answer
+from one kind to the other, and still it makes things worse.
+
+\begin{whybox}{The critic fixes twice as often as it breaks. How can it make things worse?}
+Because ``twice as often'' is per answer it touches, and it touches very
+different numbers of answers. With $75\%$ right, there are three times as
+many right answers available to break as wrong answers available to fix.
+Three times the exposure at half the rate is $1.5$ times the damage. The
+same base-rate arithmetic explains why medical screening for a rare disease
+produces mostly false alarms. Equation~\eqref{eq:ch06-fixed} packages it:
+self-correction helps only if $p_0 < p_{\text{fix}}/(p_{\text{fix}} +
+p_{\text{break}})$, so the better the first draft, the more reliable the
+critic must be to improve on it.
+\end{whybox}
+
+Figure~\ref{fig:ch06-selfcorrect} shows three regimes. A critic with no
+outside information, reviewing good first drafts, drags accuracy down. The
+same kind of critic applied to weak drafts pulls accuracy up. And a critic
+with an \emph{external} check, such as running the code against unit tests,
+almost never breaks a right answer ($p_{\text{break}} \approx 0$), so
+$p^{*} \approx 1$ and every round helps.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_selfcorrect.pdf}
+\caption{Self-correction as a two-state Markov chain. (a) The change in
+accuracy per round, $p_{\text{fix}}(1 - p) - p_{\text{break}}\,p$, against
+current accuracy. Squares mark the first drafts, circles the fixed points
+where the change is zero. (b) Accuracy over rounds (lines: exact; dots: a
+simulation of $2{,}000$ questions). Notice that the coral critic fixes
+twice as often as it breaks, yet still loses accuracy, because it starts
+above its fixed point.}
+\label{fig:ch06-selfcorrect}
+\end{widefigure}
+
+This little model reconciles the conflicting results. Self-correction works
+when $p_{\text{break}}$ is small relative to $p_{\text{fix}}$, which is when
+checking is genuinely easier than doing: an outside signal is available,
+the flaw is visible on the surface (a missed formatting requirement, a
+harmful instruction, a constraint ignored), or the first drafts are poor.
+It fails when the critic has no better information than the writer, as in
+intrinsic correction of reasoning, where ``reviewing'' amounts to
+resampling with an extra nudge to change something. It also suggests why
+Constitutional AI's critique phase works for harmlessness. Asking ``does
+this response help someone break into a network?'' about a response that
+plainly does is a high-discrimination question, and right answers (already
+harmless responses) are rarely broken by being made more careful.
+
+\subsection{Models that reward themselves}
+
+If a model can judge, why not let it judge its own outputs and train on its
+own verdicts, round after round? In 2024 Weizhe Yuan and colleagues at Meta
+did exactly this in \emph{Self-Rewarding Language Models}: a model generated
+several responses to each prompt, scored them itself using an
+LLM-as-a-judge prompt, and was trained with DPO on the best and worst; the
+improved model then served as both writer and judge in the next round. They
+reported that both its responses and its judging improved over a few
+iterations.
+
+The loop is appealing and also slightly alarming, for reasons this chapter
+has already met. Any bias of the judge (position, a taste for length, a
+preference for its own style) is optimised into the writer, and when writer
+and judge are the same model the biases can reinforce each other, the
+classic echo chamber. Without an outside anchor such as human evaluation or
+an objective check, there is nothing in the loop that can notice. Keep
+Equation~\eqref{eq:ch06-fixed} in mind: improvement needs a judge that is
+more often right than the writer it is judging, on exactly the cases where
+they disagree.
+
+\begin{keyidea}
+A model can usefully improve its own work only where it is a better judge
+than writer, which means where checking is easier than doing or where it
+has outside information. Self-critique without either is resampling, and
+it can lower accuracy.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Scalable oversight: supervising what we can't check}\label{sec:ch06-oversight}
+
+Everything so far assumes that \emph{someone} can tell good from bad: a
+person in RLHF, a model in RLAIF, a person writing principles the model
+applies. Now imagine tasks where that breaks down. A model writes ten
+thousand lines of code, or a proof spanning fifty pages, or proposes an
+experiment in a field where its knowledge outstrips any single reviewer.
+RLHF rewards responses that \emph{look} good to the rater. When raters can't
+check, ``looks good'' and ``is good'' come apart, and Chapter~\ref{ch:03}
+told us what optimisation does with such a gap: it finds the convincing
+wrong answers. Supervising systems whose work is beyond our direct
+evaluation is called \emph{scalable oversight}.
+
+\begin{history}{Scalable oversight, from a problem list to research programmes (2016--2023)}
+In 2016 Dario Amodei, Chris Olah and colleagues listed \emph{scalable
+oversight} as one of five open problems in \emph{Concrete Problems in AI
+Safety}, alongside reward hacking and safe exploration. In 2018 several
+proposals appeared. Paul Christiano, Buck Shlegeris and Dario Amodei
+described \emph{iterated amplification}: a person helped by copies of the
+current model can answer harder questions than either alone, and the model
+is trained to imitate that team, then the process repeats. Jan Leike and
+colleagues at DeepMind proposed \emph{recursive reward modelling}, in which
+models trained with human feedback help people evaluate the next, more
+capable model. And Geoffrey Irving, Christiano and Amodei proposed
+\emph{debate}. In 2022 Samuel Bowman and colleagues described
+\emph{sandwiching} experiments for measuring progress: non-expert people,
+aided by a model, try to match expert-level judgements on tasks where the
+model is more capable than they are, and experts check the result. In 2023
+OpenAI's superalignment team introduced \emph{weak-to-strong
+generalisation}.
+\end{history}
+
+After a quick look at the simplest kind of help, model-written critiques,
+this section takes the last two ideas in detail, because each comes with a
+clean argument you can check yourself.
+
+\subsection{Critiques as a helping hand}
+
+The gentlest form of scalable oversight keeps the human as the judge and
+gives them an assistant. In 2022 William Saunders and colleagues at OpenAI
+trained models to write critiques of summaries, pointing out errors and
+omissions, and showed the critiques to human evaluators. With the
+critiques in hand, the evaluators found considerably more flaws than they
+found unaided, including flaws that had been planted deliberately to test
+them. The same paper measured a gap that matters for everything in this
+chapter: models were often better at recognising that an answer was flawed
+than at explaining the flaw in a critique, and better at writing critiques
+than at producing flawless answers in the first place. Each such gap is
+room for one ability to supervise another.
+
+Critique assistance is exactly Constitutional AI's first phase with a
+person in the loop instead of a revision step, and it has the same
+weakness as every judge in this chapter: an assistant that is wrong, or
+that is quietly optimising to please the evaluator, can mislead as easily
+as it can help. Debate tries to fix that by setting two assistants against
+each other.
+
+\subsection{Debate}
+
+The idea is simple to state. Two copies of a model argue opposite sides of
+a question in front of a judge, who might be a person or a weaker model.
+They take turns making claims and challenging each other's claims, and at
+the end the judge decides who was right. Training rewards the winner. The
+hope is that, at least for questions with a checkable structure, telling
+the truth is the winning strategy, because a lie must be defended somewhere
+and the opponent can drag the argument to precisely that spot.
+
+Why should a judge who couldn't solve the problem be able to referee a
+debate about it? Consider a concrete case where the structure is fully
+visible.
+
+\begin{example}{A debate about a sum}{ch06-debate}
+Eight numbers are written on a list that the judge can consult, but only
+one entry at a time, and the judge has time to check just one addition:
+$3, 1, 4, 1, 5, 9, 2, 6$. The true total is $31$. A dishonest debater claims
+$33$. The honest debater disputes it.
+
+To defend $33$, the liar must say how it splits between the two halves of
+the list, and the two parts must add to $33$. The true halves are $9$ and
+$22$. If the liar claims $9$ and $24$, the honest debater disputes the
+second half. Now the liar must split $24$ over $5, 9, 2, 6$, whose true
+halves are $14$ and $8$; claiming $14$ and $10$, the liar is again forced
+to inflate one part, and the honest debater disputes $10$. The liar must
+split $10$ over the entries $2$ and $6$ and claims, say, $2$ and $8$. The
+honest debater disputes $8$, and the judge looks up the eighth entry: it is
+$6$. The liar loses. Figure~\ref{fig:ch06-debatetree} draws the whole
+exchange.
+\end{example}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  nd/.style={draw=black!35, fill=white, rounded corners=2pt, font=\scriptsize,
+    inner sep=2.5pt, minimum width=0.95cm, align=center},
+  bad/.style={nd, draw=lmcoral, fill=lmcoral!10, very thick},
+  leaf/.style={nd, minimum width=0.55cm},
+  ed/.style={black!30},
+  hot/.style={lmcoral, very thick}]
+  \node[bad] (r) at (0,0) {true 31\\claim \textbf{33}};
+  \node[nd] (a) at (-2.6,-1.25) {true 9\\claim 9};
+  \node[bad] (b) at (2.6,-1.25) {true 22\\claim \textbf{24}};
+  \node[nd] (b1) at (1.3,-2.5) {true 14\\claim 14};
+  \node[bad] (b2) at (3.9,-2.5) {true 8\\claim \textbf{10}};
+  \foreach \i/\v/\x in {1/3/-4.55, 2/1/-3.25, 3/4/-1.95, 4/1/-0.65, 5/5/0.65, 6/9/1.95} {
+    \node[leaf] (l\i) at (\x,-3.75) {\v};
+  }
+  \node[nd, minimum width=0.55cm] (l7) at (3.25,-3.75) {2\\claim 2};
+  \node[bad, minimum width=0.55cm] (l8) at (4.55,-3.75) {6\\claim \textbf{8}};
+  \draw[ed] (r) -- (a); \draw[hot] (r) -- (b);
+  \draw[ed] (b) -- (b1); \draw[hot] (b) -- (b2);
+  \draw[ed] (a) -- (l1); \draw[ed] (a) -- (l2); \draw[ed] (a) -- (l3); \draw[ed] (a) -- (l4);
+  \draw[ed] (b1) -- (l5); \draw[ed] (b1) -- (l6);
+  \draw[ed] (b2) -- (l7); \draw[hot] (b2) -- (l8);
+  \foreach \y/\t in {-0.62/round 1, -1.87/round 2, -3.12/round 3}
+    \node[font=\scriptsize\itshape, text=black!50, anchor=east] at (-4.0,\y) {\t};
+  \node[font=\scriptsize, text=lmcoral!80!black, align=left, anchor=west] at (5.05,-3.75)
+    {judge looks up\\entry 8: it's 6};
+\end{tikzpicture}
+\caption{Debate as binary search. A dishonest debater claims the eight
+numbers sum to $33$ (true: $31$). Each round the liar must split a claim
+into two parts that add up, so at least one part is false, and the honest
+debater disputes it (coral path). After $\log_2 8 = 3$ rounds the dispute
+is about a single entry, which the judge checks directly. The judge never
+adds up the list.}
+\label{fig:ch06-debatetree}
+\end{figure}
+
+The pattern generalises. If an argument has $n$ steps, each round of
+debate halves the disputed region, so after $\lceil \log_2 n \rceil$ rounds
+the dispute is about a single step, which the judge can check. A lie
+anywhere is driven down the tree to a leaf where it can be seen.
+Figure~\ref{fig:ch06-debate} compares this with the obvious alternative, a
+judge who spot-checks random steps of a single long argument. Spot-checking
+ten steps catches a single false step in an argument of length $n$ with
+probability $10/n$, which collapses for long arguments; debate catches it
+with certainty if the honest debater plays well, after only about twenty
+rounds for an argument of a million steps.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_debate.pdf}
+\caption{Catching one false step in a long argument. (a) A judge who
+spot-checks $10$ random steps catches it with probability $10/n$; in a
+debate the honest debater halves the dispute each round and the judge
+checks one step at the end. If the honest debater picks the wrong half
+with probability $\varepsilon$ per round, the catch probability is $(1 -
+\varepsilon)^{\lceil\log_2 n\rceil}$ (dashed and dotted). Dots are
+simulations. (b) The judge's workload: a spot-checker needs to check
+$95\%$ of the steps to catch the lie $95\%$ of the time, while debate needs
+$\lceil \log_2 n \rceil$ rounds and one check.}
+\label{fig:ch06-debate}
+\end{widefigure}
+
+\begin{intuition}
+A courtroom works on the same principle. The jury doesn't investigate the
+case; two motivated adversaries do, and each has every reason to expose the
+other's weakest point. The jury only has to judge the narrow disputes that
+the adversaries bring to them. Debate asks whether the same arrangement can
+let people oversee AI systems that know more than they do.
+\end{intuition}
+
+Irving and colleagues gave a striking analogy from complexity theory. A
+judge who can only check short arguments can verify, on their own, answers
+to problems in the class NP (a solution, once shown, is quick to check).
+With two optimal debaters, the same limited judge can in principle decide
+problems in the much larger class PSPACE, which includes, for example,
+determining who wins a game played perfectly. They also ran a small
+experiment: the judge was a classifier that saw only a few pixels of an
+image of a handwritten digit, and two agents, arguing for different labels,
+took turns choosing which pixels to reveal. Debate made the sparse judge
+markedly more accurate than revealing pixels at random.
+
+The argument depends on assumptions that may not hold. The honest debater
+must be able to find the flaw, which our sum example made easy and real
+arguments may not: a dishonest debater might build an argument whose flaw
+is genuine but impossible to locate efficiently, a difficulty researchers
+call the \emph{obfuscated arguments} problem. Judges, human or model, can be
+swayed by rhetoric rather than substance. And Figure~\ref{fig:ch06-debate}
+shows how quickly small slips by the honest side compound over many rounds.
+Empirical results so far are encouraging but modest. In 2023 Julian Michael
+and colleagues found that debate between people who could read a story
+helped a judge who could not answer reading-comprehension questions about
+it, and in 2024 Akbir Khan and colleagues found the same with
+language-model debaters, adding that optimising the debaters to be more
+persuasive made the judges \emph{more} accurate, as the theory hopes.
+
+\subsection{Weak-to-strong generalisation}
+
+Debate tries to give a weak judge leverage. A different question is what
+happens if we just train a strong model on a weak supervisor's labels,
+mistakes and all. Will the strong model faithfully reproduce the mistakes,
+or will it generalise past them? We can't run that experiment with
+superhuman models and human supervisors, because we don't have the
+former. In 2023 Collin Burns and colleagues at OpenAI proposed an analogy
+we \emph{can} run: let a small model play the human and a large model play
+the superhuman system. Fine-tune the small model on ground truth; use it to
+label data; fine-tune the large model on those weak labels; and see how
+close the result gets to the large model fine-tuned on ground truth.
+
+\begin{definition}{Performance gap recovered}{ch06-pgr}
+Let $A_{\text{weak}}$ be the accuracy of the weak supervisor,
+$A_{\text{ceiling}}$ that of the strong model trained on ground truth, and
+$A_{\text{w2s}}$ that of the strong model trained on the weak supervisor's
+labels. The \emph{performance gap recovered} is
+\begin{equation*}
+\text{PGR} = \frac{A_{\text{w2s}} - A_{\text{weak}}}{A_{\text{ceiling}} - A_{\text{weak}}}.
+\end{equation*}
+$\text{PGR} = 0$ means the strong student learnt nothing beyond its teacher;
+$\text{PGR} = 1$ means the weak labels were as good as ground truth.
+\end{definition}
+
+Burns and colleagues found that strong students consistently beat their
+weak supervisors ($\text{PGR} > 0$), often recovering a substantial
+fraction of the gap on language tasks, though far from all of it, and
+much less in some settings, including reward modelling. An extra loss term
+that encouraged the student to trust its own confident predictions when
+they disagreed with the weak labels raised PGR considerably on language
+tasks. To see how a student can beat its teacher at all, let's build the
+smallest example where it happens.
+
+\subsubsection*{A toy you can analyse}
+
+Inputs are $\vect{x} \in \R^{20}$ with independent standard normal
+entries. The truth is a linear rule, $t = \operatorname{sign}(\vect{u}\T
+\vect{x})$, with $\vect{u}$ the first unit vector.\sidenote{In this section
+$t \in \{-1, +1\}$ is a class label, not a response, and $\vect{u},
+\vect{v}$ are unit vectors in input space.} The weak teacher uses a
+different direction, $t_{\text{w}} = \operatorname{sign}(\vect{v}\T
+\vect{x})$, at an angle of $60^\circ$ to $\vect{u}$. How often does it
+agree with the truth? Project $\vect{x}$ onto the plane spanned by
+$\vect{u}$ and $\vect{v}$. Because the standard normal distribution is
+rotationally symmetric, the projection points in a uniformly random
+direction in that plane. The two rules disagree exactly when it falls
+between the two dividing lines, two wedges with total angle $2 \times
+60^\circ$ out of $360^\circ$. So the teacher's accuracy is $1 - 60/180 =
+2/3$, and in general a linear rule at angle $\theta$ from the truth has
+accuracy $1 - \theta/\pi$.
+
+The student is logistic regression trained by gradient descent on the weak
+labels. What makes it ``strong'' is its representation: it sees features
+$\vect{z} = \mat{S}\vect{x}$ with $\mat{S} = \diag(3, 1, \ldots, 1)$, so
+the true direction is stretched by a factor of three. This stands in for
+what pretraining gives a large model: the concept we care about is already
+prominent in its internal features, easy to express with small weights.
+A second student, with $\mat{S} = \mat{I}$, has no such head start.
+
+Here is the key computation. Start the student's weights $\vect{w}$ at
+zero. With labels $t_{\text{w}} = \pm1$ and targets $(t_{\text{w}}+1)/2$,
+the gradient of the logistic loss at $\vect{w} = \vect{0}$ is $\E[\vect{z}(
+\sigma(0) - (t_{\text{w}}+1)/2)] = -\frac{1}{2}\E[\vect{z}\,t_{\text{w}}]$,
+because $\sigma(0) = \frac{1}{2}$. Now $\E[\vect{x}\,
+\operatorname{sign}(\vect{v}\T\vect{x})] = \sqrt{2/\pi}\,\vect{v}$: the
+component of $\vect{x}$ along $\vect{v}$ is a standard normal $g$ and
+$\E[g\operatorname{sign}(g)] = \E\abs{g} = \sqrt{2/\pi}$, while components
+orthogonal to $\vect{v}$ are independent of the sign and average to zero.
+So the first step moves $\vect{w}$ along $\mat{S}\vect{v}$, and the rule it
+implements on the original inputs, $\vect{w}\T\vect{z} = (\mat{S}\vect{w})\T
+\vect{x}$, points along $\mat{S}^2\vect{v}$. With $\vect{v} = (\cos 60^\circ,
+\sin 60^\circ, 0, \ldots) = (0.5, 0.866, 0, \ldots)$, that direction is
+$(9 \times 0.5, 0.866, 0, \ldots)$, only $\arctan(0.866/4.5) = 10.9^\circ$
+from the truth. Its accuracy is $1 - 10.9/180 = 94\%$, far better than the
+teacher that supplied every label.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_w2s.pdf}
+\caption{Weak-to-strong generalisation in a toy linear world. (a) The weak
+teacher's rule is $60^\circ$ from the truth; a student whose representation
+stretches the true direction threefold takes its first gradient steps
+along $\mat{S}^2\vect{v}$, only $11^\circ$ from the truth. (b) Test accuracy
+during training on $1{,}000$ weakly labelled examples (synthetic data). The
+salient student overtakes its teacher, recovering $47\%$ of the gap to the
+ceiling at its best, then slowly learns to reproduce the teacher's
+mistakes. A student with no head start never beats the teacher.}
+\label{fig:ch06-w2s}
+\end{widefigure}
+
+Figure~\ref{fig:ch06-w2s}(b) shows what happens when training continues
+(from a small random start rather than exactly zero, so the curves begin
+near chance). The salient student climbs past the teacher to $82\%$
+accuracy, a PGR of $47\%$, and then slowly declines: the weak labels are
+perfectly explained by $\vect{v}$, which the student can also represent,
+and given enough steps gradient descent finds it. The student with no head
+start learns the teacher's direction from the outset and never beats it.
+
+\begin{whybox}{How can a student trained only on wrong labels end up more accurate than its teacher?}
+Because a label doesn't tell the student \emph{which rule} produced it, and
+the student fills that gap with its own preferences. Many rules fit the
+weak labels roughly; a student picks the ones that are easiest for it to
+express, and our salient student finds the truth easier to express than the
+teacher's quirk. So early in training it learns ``mostly the truth, a bit
+of the teacher''. A person who already understands a subject reading a
+textbook full of typos learns the subject, not the typos, for the same
+reason.
+
+The flip side is in the long tail of panel (b). If the teacher's mistakes
+are \emph{also} easy for the student to represent, enough training will
+reproduce them. That is the main worry about the analogy: a future model
+trained on human feedback might find human errors very easy to represent,
+since it has learnt from vast amounts of human writing, and might imitate
+our mistakes rather than generalise past them. Burns and colleagues
+discussed this disanalogy themselves.
+\end{whybox}
+
+Weak-to-strong generalisation does not solve scalable oversight; at best it
+tells us how much of a strong model's knowledge weak supervision can
+\emph{elicit}. But it turns a vague worry into numbers, PGR on a held-out
+task, that researchers can measure and try to improve.
+
+\subsection{One pattern, three forms}
+
+Step back and a common pattern shows through this chapter. Constitutional
+AI's critique-and-revise loop is an expensive procedure that does better
+than the model, followed by training the model to imitate it: amplify, then
+distill. Iterated amplification is the same move with a person and model
+copies doing the amplifying. Debate is amplification made adversarial: two
+strong models do the work, and the judge only adjudicates where they
+disagree. And weak-to-strong generalisation asks how much the student's own
+understanding can stand in for amplification when the supervisor stays weak.
+Each is a way to stretch limited, trustworthy judgement over work too large
+or too hard to check directly, and each depends on the asymmetry of
+Section~\ref{sec:ch06-why}: that judging, suitably arranged, is easier
+than doing.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch06-summary}
+
+We began by replacing the human labeller with a model, and found that a
+judge needs discrimination, not the ability to generate: any judge better
+than a coin, combined with sampling or RL, lifts a generator. Getting
+preferences out of a model is mostly careful bookkeeping: read
+probabilities rather than verdicts, renormalise over the two answer
+tokens, query both orders and average the log-odds, and train the reward
+model on soft labels so that it inherits the judge's confidence and a
+meaningful scale. Constitutional AI concentrates human judgement into a
+readable list of principles, used twice: to critique and revise responses
+for supervised training, and to label comparisons for RL, with a fresh
+principle each time to average away the quirks of any one wording. A
+two-state model showed when self-critique helps (when checking is easier
+than doing, or outside information is available) and when it hurts (when
+first drafts are already better than the critic's fixed point). Finally,
+for tasks beyond our direct evaluation, debate lets a weak judge leverage
+strong adversaries, and weak-to-strong experiments measure how far a strong
+student generalises past an imperfect teacher.
+
+\begin{recap}
+\begin{itemize}
+\item You can explain why a judge with any discrimination improves a
+  generator through best-of-$n$ or RL, and compute best-of-two accuracy for
+  a Gaussian judge.
+\item You can turn a judge model's next-token probabilities into a soft
+  preference label, and show that the softmax normaliser cancels.
+\item You can model position bias, show why averaging log-odds over both
+  orders removes a constant bias while averaging probabilities only
+  preserves the winner, and implement the combination.
+\item You can derive the soft-label reward-model loss, its gradient
+  $\sigma(\Delta) - q$ and its minimiser $\log\frac{q}{1-q}$, and explain
+  why argmax labels distort the reward scale and what that does to the
+  effective KL coefficient.
+\item You can describe both phases of Constitutional AI, say where people
+  still contribute, and recognise critique-and-revise as amplification
+  followed by distillation.
+\item You can derive the variance of an average of correlated judges and
+  explain why sampling principles helps only against unshared errors.
+\item You can analyse self-correction as a two-state Markov chain, find its
+  fixed point and trajectory, and predict when self-review lowers accuracy.
+\item You can explain the scalable oversight problem, show how debate turns
+  checking an $n$-step argument into $\lceil\log_2 n\rceil$ rounds and one
+  check, and state its main caveats.
+\item You can define performance gap recovered and explain, with the
+  linear toy, how a student can surpass its weak teacher and why it may
+  eventually imitate its mistakes.
+\end{itemize}
+\end{recap}
+
+All of the judges in this chapter are learnt, and all of them can be
+fooled, which is why Goodhart's law kept reappearing. For some tasks there
+is a far more trustworthy judge: a program that checks the answer. A maths
+problem has a known final answer; code either passes its tests or doesn't.
+Chapter~\ref{ch:07} shows what happens when RL is pointed at rewards that
+can be verified, how that produced the reasoning models of 2024 and 2025,
+and how \emph{process} reward models, which judge each step of a solution,
+echo the step-by-step checking that made debate work.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+\item\label{exr:ch06-words} \easy \emph{(In words.)} (a) Explain the
+difference between RLAIF and Constitutional AI, and list every point at
+which people still contribute to a Constitutional AI pipeline. (b) Give two
+reasons a model can be a useful judge of responses it could not have
+written itself. (c) Give one way in which training against an AI judge can
+go wrong that training against human labels would also suffer from, and
+one that is specific to AI judges.
+
+\item\label{exr:ch06-order} \easy A judge is shown $y_1$ as (A) and $y_2$
+as (B), and its next-token probabilities are $p(\text{A}) = 0.70$ and
+$p(\text{B}) = 0.20$. Shown the swapped order, it gives $p(\text{A}) =
+0.55$ and $p(\text{B}) = 0.35$. (a) Compute the soft label for $y_1$ from
+each order. Does the judge contradict itself? (b) Combine the two orders by
+averaging probabilities, and by averaging log-odds. (c) Under the model of
+Equations~\eqref{eq:ch06-ab} and~\eqref{eq:ch06-ba}, estimate the judge's
+position bias $b$ and its real preference $\Delta$.
+
+\item\label{exr:ch06-bo2} \medium Consider best-of-two selection with the
+Gaussian judge of Section~\ref{sec:ch06-why}. (a) Show that for any $p$
+and $d$, $P(\text{correct}) = p^2 + 2p(1-p)\Phi(d/\sqrt{2})$. (b) Check
+that this gives $p$ when $d = 0$ and $1 - (1-p)^2$ as $d \to \infty$.
+(c) With $p = 0.5$, what discrimination $d$ does the judge need for
+best-of-two to be right $60\%$ of the time?
+
+\item\label{exr:ch06-soft} \medium \emph{(Soft labels.)} (a) Starting from
+Equation~\eqref{eq:ch06-softloss}, derive the gradient
+\eqref{eq:ch06-softgrad} and the second derivative, and show that the
+minimum value of the loss is the entropy $-q\log q - (1-q)\log(1-q)$.
+(b) Suppose instead we use a sampled label $\tilde{q} \in \{0, 1\}$ with
+$P(\tilde{q} = 1) = q$. Show that the expected gradient equals
+$\sigma(\Delta) - q$, and that the variance of the gradient for a fixed
+$\Delta$ is $q(1-q)$. (c) A reward model is trained on argmax labels and
+its margins come out three times too large. If RLHF then uses $\beta =
+0.1$, what $\beta$ would give the same optimal policy with a correctly
+scaled reward model?
+
+\item\label{exr:ch06-ens} \medium \emph{(Averaging principles.)} Using the
+model of the whybox in Section~\ref{sec:ch06-cai}, with $s^2 = 2.25$:
+(a) compute the variance of the averaged error for $K = 1, 4, 16$ and
+$K \to \infty$ when $\rho = 0.3$. (b) How large must $K$ be for the
+variance to come within $10\%$ of its limit? (c) Explain in words why
+principles that are paraphrases of each other are likely to have a higher
+$\rho$ than principles that address different concerns, and what that
+implies for writing a constitution.
+
+\item\label{exr:ch06-markov} \medium \emph{(Self-correction.)} (a) Derive
+Equation~\eqref{eq:ch06-traj} from Equation~\eqref{eq:ch06-markov}.
+(b) A model's first drafts are right $60\%$ of the time. Its self-review
+fixes $20\%$ of wrong answers. What is the largest break rate
+$p_{\text{break}}$ for which self-review helps? (c) With $p_{\text{fix}} =
+0.2$ and $p_{\text{break}} = 0.05$, how many rounds until accuracy is
+within one percentage point of its limit? (d) A coding assistant can run
+unit tests before revising, so it never breaks a passing solution.
+Explain, using the model, why its accuracy must rise with every round.
+
+\item\label{exr:ch06-debate} \medium \emph{(Debate.)} (a) A list has $16$
+numbers. How many rounds of the binary-search debate are needed before the
+judge checks a single entry? (b) Explain why, in every round, at least one
+of the liar's two sub-claims must be false. (c) In a debate over an
+argument with $n = 2^{20}$ steps, the honest debater picks the wrong half
+with probability $\varepsilon$ in each round. How small must $\varepsilon$
+be for the lie to be caught with probability at least $0.9$? (d) Describe
+in words one way a real debate could fail even if the question has a
+definite answer.
+
+\item\label{exr:ch06-w2s} \hard \emph{(Weak-to-strong, analysed.)}
+(a) Let $\vect{x} \sim \mathcal{N}(\vect{0}, \mat{I})$ in $\R^D$ and let
+$\vect{v}$ be a unit vector. Prove that $\E[\vect{x}\,
+\operatorname{sign}(\vect{v}\T\vect{x})] = \sqrt{2/\pi}\,\vect{v}$.
+(b) For the student of Section~\ref{sec:ch06-oversight}, with features
+$\vect{z} = \mat{S}\vect{x}$ and $\mat{S} = \diag(s, 1, \ldots, 1)$, show
+that the first gradient step from $\vect{w} = \vect{0}$ yields a rule on
+$\vect{x}$ pointing along $\mat{S}^2\vect{v}$. (c) The weak teacher's
+direction is at angle $60^\circ$ to the truth. How large must the salience
+$s$ be for the first-step rule to reach $90\%$ accuracy? (d) The student
+eventually drifts back towards the teacher's accuracy. Explain why, and
+name one practical technique that exploits the early peak, and one reason
+it is hard to use without ground-truth labels.
+
+\item\label{exr:ch06-code} \medium \emph{(Coding.)} Write a function
+\texttt{debate} that takes a list of numbers and a claimed total and plays
+the binary-search debate
+of Example~\ref{ex:ch06-debate}. The liar, given a false claim for a
+segment, splits it into a true sub-total for one half and a false one for
+the other (choosing which half at random); the honest debater always
+disputes the false half. Return the number of rounds and whether the judge
+catches the lie. Test it on lists of length $8$, $1{,}000$ and $2^{20}$.
+\end{exlist}

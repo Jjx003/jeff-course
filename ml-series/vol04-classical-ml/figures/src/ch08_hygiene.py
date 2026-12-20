@@ -95,17 +95,18 @@ def fig_covshift():
     print("target MSE unweighted %.3f weighted %.3f; source MSE %.3f %.3f; ESS %.1f of %d"
           % (mse(b_u), mse(b_w), mse_s(b_u), mse_s(b_w), ess, n))
 
-    fig, axs = plt.subplots(2, 1, figsize=(lm.WIDTHS["text"], 3.6), sharex=True,
-                            gridspec_kw=dict(height_ratios=[0.8, 1.6], hspace=0.28))
+    fig, axs = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.5),
+                            gridspec_kw=dict(width_ratios=[0.85, 1.25], wspace=0.22))
     g = np.linspace(-1.0, 2.6, 500)
     ax = axs[0]
     ax.fill_between(g, norm.pdf(g, ms, ss), color=lm.BLUE, alpha=0.2, lw=0)
     ax.plot(g, norm.pdf(g, ms, ss), color=lm.BLUE, lw=1.3)
     ax.fill_between(g, norm.pdf(g, mt, st), color=lm.CORAL, alpha=0.2, lw=0)
     ax.plot(g, norm.pdf(g, mt, st), color=lm.CORAL, lw=1.3)
-    ax.text(-0.35, 0.62, "training inputs\n$p_{\\mathrm{train}}(x)$", color=lm.BLUE, fontsize=7.8, ha="center")
-    ax.text(2.25, 1.05, "deployment inputs\n$p_{\\mathrm{deploy}}(x)$", color=lm.CORAL, fontsize=7.8, ha="center")
-    ax.set_yticks([]); ax.set_ylim(0, 1.45)
+    ax.text(-0.4, 0.92, "training inputs\n$p_{\\mathrm{train}}(x)$", color=lm.BLUE, fontsize=7.8, ha="center")
+    ax.text(1.8, 1.4, "deployment inputs\n$p_{\\mathrm{deploy}}(x)$", color=lm.CORAL, fontsize=7.8, ha="center")
+    ax.set_yticks([]); ax.set_ylim(0, 1.6); ax.set_xlim(-1.0, 2.6)
+    ax.set_xlabel("$x$"); ax.set_ylabel("density")
     ax.set_title("(a) where the inputs come from", fontsize=8.5, loc="left")
     ax = axs[1]
     ax.plot(g, f(g), color=lm.GRAY, lw=1.1, ls=(0, (4, 2)))

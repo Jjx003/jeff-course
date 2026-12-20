@@ -58,8 +58,10 @@ for j in range(3):
     E = mu[:, None] + V @ (2.3 * np.sqrt(w)[:, None] * np.vstack([np.cos(t), np.sin(t)]))
     ax.fill(E[0], E[1], color=ucol[j], alpha=0.12, lw=0)
     ax.plot(E[0], E[1], color=ucol[j], lw=1.0, ls=(0, (3, 2)))
-    ax.text(mu[0] + 0.9, E[1].min() - 0.05, f"group {j+1}?", color=ucol[j], fontsize=7.5,
-            ha="center", va="top")
+    if mu[1] > 0:     # upper groups: label just below the outline
+        ax.text(mu[0], E[1].min() - 0.08, f"group {j+1}?", color=ucol[j], fontsize=7.5, ha="center", va="top")
+    else:             # lower group: label to its right
+        ax.text(E[0].max() + 0.1, mu[1], f"group {j+1}?", color=ucol[j], fontsize=7.5, ha="left", va="center")
 ax.set_title("(b) unsupervised", fontsize=8.5, loc="left")
 ax.set_xlabel("no answers: find the structure", fontsize=7.5, color="#555555")
 
@@ -85,14 +87,18 @@ ax.text(goal[0] + 0.5, goal[1] + 0.5, "+1", ha="center", va="center", fontsize=1
 ax.text(pit[0] + 0.5, pit[1] + 0.5, "$-1$", ha="center", va="center", fontsize=10, color=lm.CORAL, fontweight="bold")
 path = [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (3, 2), (3, 3), (3, 4), (4, 4)]
 P = np.array(path) + 0.5
-for (x0, y0), (x1, y1) in zip(P[:-1], P[1:]):
-    ax.add_patch(FancyArrowPatch((x0, y0), (x1, y1), arrowstyle="-|>", mutation_scale=7,
-                                 color=lm.ACCENT, lw=1.1, shrinkA=4, shrinkB=4))
-ax.scatter(*P[0], s=55, color=lm.ACCENT, zorder=5)
-ax.text(P[0][0], P[0][1] - 0.32, "agent", fontsize=7, ha="center", va="top", color=lm.ACCENT)
-for (i, j) in [(1, 0), (2, 0), (2, 1), (2, 2), (3, 2), (3, 3), (3, 4)]:
-    ax.text(i + 0.82, j + 0.8, "0", fontsize=6, ha="center", va="center", color="#999999")
-ax.set_xlim(-0.3, 5.35); ax.set_ylim(-0.6, 5.05); ax.set_aspect("equal"); ax.axis("off")
+PL = P.copy(); PL[-1, 0] -= 0.3      # stop short of the "+1" label
+ax.plot(PL[:, 0], PL[:, 1], color=lm.ACCENT, lw=1.3, solid_capstyle="round", zorder=3)
+for (x0, y0), (x1, y1) in zip(P[:-1], P[1:]):        # one arrowhead per step, mid-cell edge
+    xm, ym = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+    ax.annotate("", xy=(xm + 0.12 * (x1 - x0), ym + 0.12 * (y1 - y0)),
+                xytext=(xm - 0.12 * (x1 - x0), ym - 0.12 * (y1 - y0)),
+                arrowprops=dict(arrowstyle="-|>", color=lm.ACCENT, lw=1.0, mutation_scale=8), zorder=4)
+ax.scatter(*P[0], s=45, color=lm.ACCENT, zorder=5)
+ax.text(P[0][0] + 0.0, P[0][1] - 0.32, "start", fontsize=7, ha="center", va="top", color=lm.ACCENT)
+for (i, j) in [(1, 0), (2, 0), (2, 1), (2, 2), (3, 2), (3, 3), (3, 4)]:   # reward received on entering
+    ax.text(i + 0.8, j + 0.8, "0", fontsize=7, ha="center", va="center", color="#888888")
+ax.set_xlim(-0.3, 5.35); ax.set_ylim(-0.75, 5.05); ax.set_aspect("equal"); ax.axis("off")
 ax.set_title("(c) reinforcement", fontsize=8.5, loc="left")
-ax.text(2.5, -0.25, "act, and learn from rewards", fontsize=7.5, color="#555555", ha="center", va="top")
+ax.text(2.5, -0.33, "act, and learn from rewards", fontsize=7.5, color="#555555", ha="center", va="top")
 lm.save(fig, __file__, "ch01_kinds")

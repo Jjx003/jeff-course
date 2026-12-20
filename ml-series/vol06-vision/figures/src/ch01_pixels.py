@@ -112,7 +112,7 @@ def fig_tensor():
     for i in range(n):
         for j in range(n):
             v = patch[i, j]
-            axB.text(j, i, str(v), ha="center", va="center", fontsize=6.3,
+            axB.text(j, i, str(v), ha="center", va="center", fontsize=7,
                      color="white" if v < 120 else "#222222")
     axB.set_xticks([]); axB.set_yticks([])
     for s in axB.spines.values():

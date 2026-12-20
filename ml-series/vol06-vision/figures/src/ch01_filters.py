@@ -113,17 +113,17 @@ def fig_signal1d():
 # --------------------------------------------------------------- gallery
 def draw_kernel(ax, K, text=None):
     """Tiny inset showing kernel values."""
-    ins = ax.inset_axes([0.02, 0.66, 0.32, 0.32])
+    ins = ax.inset_axes([0.02, 0.62, 0.36, 0.36])
     m = np.abs(K).max()
     if text is None:
         ins.imshow(K, cmap=DIV, vmin=-1.6 * m, vmax=1.6 * m, interpolation="nearest")
         for (a, b), v in np.ndenumerate(K):
             s = f"{v:g}"
-            ins.text(b, a, s, ha="center", va="center", fontsize=6.0, color=lm.INK)
+            ins.text(b, a, s, ha="center", va="center", fontsize=7.0, color=lm.INK)
     else:
         ins.imshow(np.ones((1, 1)), cmap=DIV, vmin=-1, vmax=4)
         ins.text(0.5, 0.5, text, transform=ins.transAxes, ha="center",
-                 va="center", fontsize=6.0, color=lm.INK)
+                 va="center", fontsize=7.0, color=lm.INK)
     ins.set_xticks([]); ins.set_yticks([])
     for sp in ins.spines.values():
         sp.set_visible(True); sp.set_color("#666666"); sp.set_linewidth(0.5)
@@ -140,7 +140,7 @@ def fig_gallery():
     R = 6  # common crop so all panels have the same size
     panels = [
         ("(a) original", crop(X, R), "gray", (0, 1), None, None),
-        ("(b) box blur, $5\\times5$", crop(xcorr2d(X, box), R - 2), "gray", (0, 1), box * 25, "all $\\frac{1}{25}$"),
+        ("(b) box blur, $5\\times5$", crop(xcorr2d(X, box), R - 2), "gray", (0, 1), box * 25, "all\n1/25"),
         ("(c) Gaussian blur, $\\sigma=2$", xcorr2d(X, G), "gray", (0, 1), G, "$13\\times13$\nbell"),
         ("(d) sharpen", crop(xcorr2d(X, sharpen), R - 1), "gray", (0, 1), sharpen, None),
         ("(e) Sobel $x$ ($G_x$)", crop(gx, R - 1), DIV, (-0.9, 0.9), SOBEL_X, None),
@@ -152,7 +152,7 @@ def fig_gallery():
     ]
     lap = crop(xcorr2d(X, panels[7][4]), R - 1)
     panels[7] = panels[7][:1] + (lap,) + panels[7][2:]
-    fig, axs = plt.subplots(2, 4, figsize=(lm.WIDTHS["wide"], 4.25),
+    fig, axs = plt.subplots(2, 4, figsize=(lm.WIDTHS["wide"], 4.45),
                             gridspec_kw=dict(wspace=0.04, hspace=0.16))
     for ax, (title, Y, cm, (lo, hi), K, ktext) in zip(axs.ravel(), panels):
         assert Y.shape == crop(X, R).shape, (title, Y.shape)
@@ -160,7 +160,7 @@ def fig_gallery():
         ax.set_xticks([]); ax.set_yticks([])
         for sp in ax.spines.values():
             sp.set_visible(False)
-        ax.set_title(title, fontsize=7.5, pad=2.5)
+        ax.set_title(title, fontsize=8, pad=2.5)
         if K is not None:
             draw_kernel(ax, K, ktext)
     lm.save(fig, __file__, "ch01_gallery")
@@ -234,15 +234,15 @@ def fig_flip():
     V = conv2d_true(Xp, K)
     assert np.allclose(C[2:5, 2:5], K[::-1, ::-1]) and np.allclose(V[2:5, 2:5], K)
     seq = LinearSegmentedColormap.from_list("s", ["#FFFFFF", lm.ACCENT])
-    fig, axs = plt.subplots(1, 4, figsize=(lm.WIDTHS["text"], 1.6),
-                            gridspec_kw=dict(width_ratios=[4, 7, 7, 7], wspace=0.25))
-    data = [(K, "kernel $\\mathbf{K}$"), (X, "input: one bright pixel"),
+    fig, axs = plt.subplots(1, 4, figsize=(lm.WIDTHS["text"], 1.75),
+                            gridspec_kw=dict(width_ratios=[3.6, 7, 7, 7], wspace=0.12))
+    data = [(K, "kernel $\\mathbf{K}$"), (X, "input: an impulse"),
             (C, "cross-correlation"), (V, "true convolution")]
     for ax, (M, t) in zip(axs, data):
         ax.imshow(M, cmap=seq, vmin=0, vmax=12, interpolation="nearest")
         for (a, b), v in np.ndenumerate(M):
             if v:
-                ax.text(b, a, f"{v:g}", ha="center", va="center", fontsize=6.5,
+                ax.text(b, a, f"{v:g}", ha="center", va="center", fontsize=7.5,
                         color="white" if v > 6 else lm.INK)
         ax.set_xticks(np.arange(-0.5, M.shape[1], 1), minor=True)
         ax.set_yticks(np.arange(-0.5, M.shape[0], 1), minor=True)
@@ -251,7 +251,7 @@ def fig_flip():
         ax.set_xticks([]); ax.set_yticks([])
         for sp in ax.spines.values():
             sp.set_visible(True); sp.set_color("#AAAAAA"); sp.set_linewidth(0.5)
-        ax.set_title(t, fontsize=7.5, pad=3)
+        ax.set_title(t, fontsize=8, pad=3)
     lm.save(fig, __file__, "ch01_flip")
 
 
@@ -280,7 +280,7 @@ def fig_dice():
             t_ = np.linspace(3.5, 24.5, 300)
             ax.plot(t_, np.exp(-(t_ - mu) ** 2 / (2 * var)) / np.sqrt(2 * np.pi * var),
                     color=lm.CORAL, lw=1.2)
-            ax.text(3.6, 0.135, "Gaussian with\nsame mean\nand variance", fontsize=6.5,
+            ax.text(3.6, 0.135, "Gaussian with\nsame mean\nand variance", fontsize=7,
                     color=lm.CORAL, va="center", ha="left")
             ax.set_xticks([4, 9, 14, 19, 24])
         elif k == 2:

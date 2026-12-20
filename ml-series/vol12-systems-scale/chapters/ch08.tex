@@ -1,0 +1,1519 @@
+% ============================================================
+% Volume 12, Chapter 8 — Smaller, Cheaper, Faster
+% Figures (matplotlib, figures/src/):
+%   ch08_common.py      helpers: synthetic digits (14x14) + NumPy MLP
+%   ch08_energy.py      energy per operation (Horowitz 2014, via Han et al. 2016)
+%   ch08_distill.py     ch08_temperature (teacher softmax at T = 1, 4, 10),
+%                       ch08_darkknowledge (omitted-class experiment)
+%   ch08_prune.py       weight histogram + accuracy vs fraction kept
+%   ch08_sparsity.py    ch08_patterns (four sparsity patterns),
+%                       ch08_storage (bytes per weight vs density)
+%   ch08_lottery.py     winning tickets vs random re-init; surviving inputs
+%   ch08_lowrank.py     spectrum of W vs fine-tuning update; LoRA rank sweep
+%   ch08_moe.py         weight bytes read per decode step, MoE vs dense
+%   ch08_tokenenergy.py idealised joules per generated token vs batch
+%   ch08_tscale.py      soft-loss gradient size vs T, with and without T^2
+%   ch08_separable.py   depthwise separable conv: FLOPs vs roofline time
+% TikZ inline: the distillation set-up; low-rank factorisation and LoRA.
+% Conventions: N = number of parameters (as in Chapter 4 and Vol. 8);
+%   K = number of classes; teacher logits v, student logits z,
+%   temperature T. Running GPU: A100 (312 TFLOP/s bf16, 2.0 TB/s HBM,
+%   80 GB, 400 W board power), as in Chapters 6 and 7.
+% ============================================================
+\chapter{Smaller, Cheaper, Faster}\label{ch:08}
+
+\begin{bridge}
+For seven chapters we have held the model fixed and made the machine work
+harder for it: kernels that respect the roofline, numbers in fewer bits,
+memory budgets, parallelism across thousands of GPUs, attention that never
+touches HBM twice, and serving systems that keep the hardware busy. This
+last chapter turns the question around. Instead of running a given model
+faster, can we get a model that needs less in the first place: fewer
+parameters, fewer bytes moved, fewer joules per answer? We'll meet four
+answers (distillation, pruning, low-rank structure and efficient
+architectures) and then add up what all of this costs in energy and money.
+\end{bridge}
+
+In 2015, Song Han, Huizi Mao and Bill Dally took AlexNet, the network that
+had launched the deep learning boom three years earlier, and asked how much
+of it was really needed. Its weights filled 240~megabytes. They removed
+most of the connections, retrained the survivors, stored the remaining
+weights with only a few bits each, and compressed the result with a
+Huffman code. What was left took 6.9~megabytes, about 35 times smaller,
+and it classified ImageNet just as accurately as the original. The same
+recipe shrank the larger VGG-16 network by a factor of 49. Their paper,
+\emph{Deep Compression}, won a best paper award at ICLR 2016.
+
+The number that should make a systems person sit up is not the 35. It is
+where the compressed model can live. Seven megabytes fits in a processor's
+on-chip SRAM; 240 megabytes has to sit in off-chip DRAM, the slow trip of
+Chapter~\ref{ch:01} and, as we'll see, by far the most expensive one in
+energy. Shrinking a model changes how many bytes each prediction drags
+across the chip, and so how much electricity each answer costs.
+
+The same instinct now runs through the whole field. Small language models
+are often trained to imitate bigger ones; GPUs since 2020 have had hardware
+for matrices in which half the entries are zero; and fine-tuning a
+seven-billion-parameter model on a gaming GPU became routine once people
+noticed that the change fine-tuning makes is nearly low-rank. This chapter
+is about those ideas: why they work, and what they actually buy on real
+hardware.
+
+% ------------------------------------------------------------
+\section{What ``smaller'' buys you}\label{sec:ch08-buys}
+
+Before we shrink anything, let's be precise about what we're trying to
+save. A model in service costs us in three currencies, and every technique
+in this chapter trades among them.
+
+\begin{enumerate}
+\item \textbf{Bytes stored.} The parameters (and, for a language model,
+      the KV cache) must fit in GPU memory. This decides how many GPUs you
+      need at all (Chapter~\ref{ch:04}).
+\item \textbf{Bytes moved per token.} Every prediction reads the weights
+      it uses from HBM. When decoding one token at a time, this read is the
+      bottleneck: the step is memory-bound (Chapter~\ref{ch:07}).
+\item \textbf{FLOPs per token.} About $2N$ for a dense model with $N$
+      parameters, one multiply and one add per weight
+      (\seevol{8}{Chapter 3}). This sets the cost of compute-bound work such
+      as prefill and training.\sidenote{As in Chapter~\ref{ch:04} and
+      Volume~8, $N$ in this chapter counts parameters, not training
+      examples.}
+\end{enumerate}
+
+The three don't always move together. A pruned model can store fewer
+numbers but run no faster; a mixture-of-experts model can do fewer FLOPs per
+token but store \emph{more} bytes. So when someone tells you a technique
+makes a model ``smaller'', the right reply is: smaller in which currency?
+
+There is a fourth currency hiding behind the other three: energy. Here's a
+fact that explains a lot about this chapter. Figure~\ref{fig:ch08-energy}
+shows the energy of some basic operations on a chip, estimated by the
+computer architect Mark Horowitz for a 45-nanometre manufacturing process.
+Adding two 32-bit floating-point numbers costs about a picojoule. Reading a
+32-bit number from a small on-chip SRAM costs about five. Reading it from
+off-chip DRAM costs 640: about 170 times as much as multiplying two numbers
+together.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_energy.pdf}
+\caption{Energy per operation on a 45-nanometre chip, on a logarithmic
+scale: arithmetic (dark), on-chip storage (grey) and an off-chip DRAM read
+(coral). Estimates by Mark Horowitz (2014), as tabulated by Han, Mao and
+Dally (2016). Modern processes are more efficient across the board, so read
+the ratios, not the absolute values. Notice that one trip to DRAM costs as
+much energy as well over a hundred multiplications.}
+\label{fig:ch08-energy}
+\end{figure}
+
+On modern chips every number has shrunk, but the ordering hasn't: moving
+data off-chip is still far more expensive than computing with it. This is
+the energy version of the roofline of Chapter~\ref{ch:02}. There, bytes
+cost time; here they cost joules.
+
+\begin{keyidea}
+Judge every efficiency technique by three numbers: the bytes it must
+store, the bytes it must move per token, and the FLOPs it must do per
+token. Moving bytes is usually what costs the most, in time and in energy.
+\end{keyidea}
+
+With that scorecard in hand, let's start with the technique that changes
+the model the most: throwing the big one away and training a small one to
+take its place.
+
+% ------------------------------------------------------------
+\section{Distillation: a small model learns from a big one}\label{sec:ch08-distill}
+
+Big models, and ensembles of big models, are easier to train well, but
+expensive to serve. The idea of \emph{knowledge distillation} is to use
+the big model, the \emph{teacher}, only during training, to produce
+something better than the original labels for a small model, the
+\emph{student}, to learn from. Then we serve the student.
+
+What could be better than the true labels? To see it, look at what a
+trained classifier actually outputs.
+
+\subsection{What the teacher knows that the labels don't}
+
+We trained a fairly large network (two hidden layers of 600 and 300 units)
+to recognise synthetic handwritten digits, $14\times14$-pixel images that
+we render from fonts and randomly distort; it gets about 97\% of them right
+on held-out test images.\sidenote{No real dataset is used in this chapter.
+Our ``digits'' are glyphs from a dozen fonts, randomly rotated, sheared,
+thickened and noised, so that every experiment runs in seconds on a laptop
+CPU.} Figure~\ref{fig:ch08-temperature} shows one test image, a slightly
+odd-looking 7, and the teacher's output probabilities for it in the left
+bar chart.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_temperature.pdf}
+\caption{The teacher's softmax for one test image of a 7, from the same
+ten logits at three temperatures. At $T=1$ it is nearly one-hot. Raising
+the temperature reveals what the teacher thinks the 7 looks \emph{like}: a
+1 most of all, then a 2 and a 3, hardly at all a 6. Notice that the
+ordering of the bars never changes, only their contrast.}
+\label{fig:ch08-temperature}
+\end{widefigure}
+
+At first glance the output is boring: 98\% on ``7''. But the rest isn't
+zero, and it isn't random. The teacher gives this image a 2.3\% chance of being a 1, 0.07\% of being a 2, 0.02\% of
+being a 3, and much less than that to everything else. That ranking says
+something true about this particular 7: its stroke is nearly vertical, so
+it resembles a 1. A label only says ``7''. The teacher says ``7, and if
+you squint, a bit like a 1, and nothing like a 6''. Across thousands of
+images, these small probabilities encode a rich picture of which digits
+resemble which, image by image.
+
+\begin{intuition}
+Think of the classes as cities and each image as a traveller. A hard label
+tells the student which city the traveller is in. The teacher's
+probabilities also tell it how far the traveller is from every other city.
+A student that learns the distances learns a map, not just a list of
+addresses, and a map generalises to places it has never visited.
+\end{intuition}
+
+The trouble is that at $T=1$ the useful information lives in probabilities
+like $10^{-4}$, which barely move a cross-entropy loss. We need a way to
+turn up the contrast.
+
+\subsection{Turning up the temperature}
+
+You met the fix in \seevol{8}{Chapter 6}, where it was used to make
+sampling more adventurous: divide the logits by a \emph{temperature}
+$T>0$ before the softmax.
+
+\begin{definition}{Softmax with temperature}{ch08-temp}
+For a vector of logits $\vect{z}\in\R^K$ over $K$ classes and a
+temperature $T>0$,
+\begin{equation}\label{eq:ch08-temp}
+  p_i(T) = \frac{e^{z_i/T}}{\sum_{j=1}^{K} e^{z_j/T}}, \qquad i=1,\dots,K.
+\end{equation}
+$T=1$ is the ordinary softmax. As $T\to0$ the output approaches a one-hot
+vector on the largest logit; as $T\to\infty$ it approaches the uniform
+distribution $1/K$.
+\end{definition}
+
+Dividing by $T$ shrinks the \emph{differences} between logits, and the
+softmax only cares about differences: the ratio of two probabilities is
+$p_i/p_j = e^{(z_i - z_j)/T}$. A gap of 5 between two logits means a
+probability ratio of $e^5\approx148$ at $T=1$ but only $e^{5/4}\approx3.5$
+at $T=4$. The ordering is untouched but the contrast drops, so the small
+probabilities grow large enough to matter, as the middle and right panels
+of Figure~\ref{fig:ch08-temperature} show.
+
+\subsection{The distillation loss}
+
+Now we can write down the recipe, which Geoffrey Hinton, Oriol Vinyals and
+Jeff Dean set out in 2015. Run the teacher on a training input and call its
+logits $\vect{v}\in\R^K$; run the student and call its logits
+$\vect{z}\in\R^K$. Soften both at the same temperature:
+\begin{equation}
+  q_i = \frac{e^{v_i/T}}{\sum_j e^{v_j/T}}, \qquad
+  p_i = \frac{e^{z_i/T}}{\sum_j e^{z_j/T}} .
+\end{equation}
+The vector $\vect{q}$ is the \emph{soft target}. Train the student to match
+it with cross-entropy, usually mixed with the ordinary loss on the true
+label $y$:
+
+\begin{definition}{Distillation loss}{ch08-kd}
+For one example with true class $y$, teacher logits $\vect{v}$ and
+student logits $\vect{z}$,
+\begin{equation}\label{eq:ch08-kd}
+  \mathcal{L} \;=\; \alpha\, T^2 \underbrace{\Big(-\sum_{i=1}^{K} q_i \log p_i\Big)}_{\mathcal{L}_{\text{soft}}}
+  \;+\; (1-\alpha)\underbrace{\big(-\log \softmax(\vect{z})_y\big)}_{\mathcal{L}_{\text{hard}}},
+\end{equation}
+where $\vect{q}$ and $\vect{p}$ are the teacher's and student's softmaxes at
+temperature $T$, the hard term uses the student's ordinary ($T=1$)
+softmax, and $\alpha\in[0,1]$ weights the two. At test time the student
+is used at $T=1$.
+\end{definition}
+
+Figure~\ref{fig:ch08-kdsetup} draws the arrangement; the teacher is only
+ever run forward. The soft term is the
+cross-entropy of \seevol{3}{Chapter 7}, which equals
+$\KL(\vect{q}\,\Vert\,\vect{p})$ plus the teacher's entropy, a constant
+the student can't change. So minimising it is the same as pulling the
+student's softened distribution towards the teacher's in KL divergence.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily, >=Stealth,
+  net/.style={lmnode, minimum height=0.9cm},
+  op/.style={draw=black!35, fill=black!3, rounded corners=2pt, inner sep=3pt,
+             font=\footnotesize\sffamily, align=center},
+  loss/.style={draw=lmcoral!80!black, fill=lmcoral!10, rounded corners=3pt,
+               inner sep=4pt, font=\footnotesize\sffamily, align=center},
+  arr/.style={-{Stealth[length=1.8mm]}, thick, black!55},
+  lab/.style={font=\footnotesize, text=black!70}]
+  \node[draw=black!30, fill=black!2, rounded corners=2pt, minimum width=0.8cm,
+        minimum height=0.8cm] (x) at (0,0) {$\vect{x}$};
+  \node[net, minimum width=2.9cm, fill=accent!15] (T) at (2.6,1.2)
+        {teacher (big, frozen)};
+  \node[net, minimum width=1.6cm] (S) at (2.0,-1.2) {student};
+  \node[op] (st) at (6.2,1.2) {$\softmax(\vect{v}/T)$};
+  \node[op] (ss) at (6.2,-0.5) {$\softmax(\vect{z}/T)$};
+  \node[op] (s1) at (6.2,-1.9) {$\softmax(\vect{z})$};
+  \node[loss] (Ls) at (9.4,0.35) {soft loss\\$T^2\,\mathrm{CE}(\vect{q},\vect{p})$};
+  \node[loss] (Lh) at (9.4,-1.9) {hard loss\\$\mathrm{CE}(y,\cdot)$};
+  \node[lab] (y) at (9.4,-3.0) {true label $y$};
+  \draw[arr] (x.east) -- ++(0.35,0) |- (T.west);
+  \draw[arr] (x.east) -- ++(0.35,0) |- (S.west);
+  \draw[arr] (T.east) -- node[lab, above] {$\vect{v}$} (st.west);
+  \draw[thick, black!55] (S.east) -- node[lab, above] {$\vect{z}$} (4.2,-1.2);
+  \draw[arr] (4.2,-1.2) |- (ss.west);
+  \draw[arr] (4.2,-1.2) |- (s1.west);
+  \draw[arr] (st.east) -- node[lab, above] {$\vect{q}$} (8.0,1.2) |- ([yshift=2mm]Ls.west);
+  \draw[arr] (ss.east) -- node[lab, below] {$\vect{p}$} (8.0,-0.5) |- ([yshift=-2mm]Ls.west);
+  \draw[arr] (s1.east) -- (Lh.west);
+  \draw[arr] (y.north) -- (Lh.south);
+  \node[lab, text=accent!80!black] at (2.6,2.0) {run forward only};
+  \node[lab] at (2.0,-2.0) {trained by both losses};
+\end{tikzpicture}
+\caption{The distillation set-up. The same input goes through a frozen
+teacher and a trainable student. Both sets of logits are softened at
+temperature $T$ and compared with a cross-entropy (the soft loss); the
+student's ordinary softmax is also compared with the true label (the hard
+loss). Only the student's weights receive gradients.}
+\label{fig:ch08-kdsetup}
+\end{figure}
+
+\subsection{What the gradient says}
+
+To understand what the soft loss teaches, differentiate it. This is the
+step that explains both why distillation works and where the strange $T^2$
+in equation~\eqref{eq:ch08-kd} comes from, so let's go slowly.
+
+\textbf{Step 1: the softmax derivative.} With $p_i$ from
+equation~\eqref{eq:ch08-temp}, write $u_j = z_j/T$. The softmax derivative
+you derived in \seevol{4}{Chapter 4} is
+$\partial p_i/\partial u_j = p_i(\delta_{ij} - p_j)$, where $\delta_{ij}$
+is 1 if $i=j$ and 0 otherwise. By the chain rule, since
+$\partial u_j/\partial z_j = 1/T$,
+\begin{equation}
+  \frac{\partial p_i}{\partial z_j} = \frac{1}{T}\,p_i(\delta_{ij} - p_j).
+\end{equation}
+
+\textbf{Step 2: the cross-entropy.} Since
+$\partial \log p_i / \partial z_j = (1/p_i)\,\partial p_i/\partial z_j
+= (\delta_{ij} - p_j)/T$,
+\begin{equation}
+  \frac{\partial \mathcal{L}_{\text{soft}}}{\partial z_j}
+  = -\sum_i q_i\,\frac{\delta_{ij} - p_j}{T}
+  = -\frac{1}{T}\Big(q_j - p_j \sum_i q_i\Big)
+  = \frac{p_j - q_j}{T},
+\end{equation}
+using $\sum_i q_i = 1$. This is the familiar ``prediction minus target''
+of softmax regression, divided by $T$:
+\begin{equation}\label{eq:ch08-kdgrad}
+  \boxed{\;\frac{\partial \mathcal{L}_{\text{soft}}}{\partial z_j} = \frac{p_j - q_j}{T}\;}
+\end{equation}
+
+Every logit is pushed until the student's softened probability for that
+class matches the teacher's. That includes the wrong classes. With a hard
+label, the target for every wrong class is zero, so the gradient pushes all
+of them down. With a soft target, a wrong class the teacher finds plausible
+gets pushed \emph{up} if the student underrates it.
+
+\begin{example}{One step of distillation, by hand}{ch08-kdstep}
+Take $K=4$ classes (dog, wolf, cat, car) and an image of a dog. The teacher
+says $\vect{v} = (8, 5, 3, -2)$ and the student says
+$\vect{z} = (6, 2, 3, 0)$.
+
+At $T=1$ the teacher's softmax is $(0.946, 0.047, 0.006, 0.000)$. At $T=3$
+it is $\vect{q} = (0.628, 0.231, 0.119, 0.022)$: a dog, quite like a wolf,
+a little like a cat, not a car. The student at $T=3$ gives
+$\vect{p} = (0.566, 0.149, 0.208, 0.077)$. By
+equation~\eqref{eq:ch08-kdgrad}, the gradient of
+$T^2\mathcal{L}_{\text{soft}}$ is $T(\vect{p}-\vect{q})$:
+\begin{align*}
+  T(\vect{p}-\vect{q}) &= 3\times(-0.062,\; -0.082,\; +0.090,\; +0.054)\\
+  &= (-0.19,\; -0.25,\; +0.27,\; +0.16).
+\end{align*}
+Gradient descent moves $\vect{z}$ against the gradient: the dog logit goes
+up a little, the \emph{wolf} logit goes up the most, and cat and car go
+down. Compare the hard-label gradient $\softmax(\vect{z}) - \vect{e}_{\text{dog}}$,
+where $\vect{e}_{\text{dog}}$ is the one-hot label and the student's $T=1$
+softmax is $(0.934, 0.017, 0.047, 0.002)$:
+\begin{equation*}
+  \softmax(\vect{z}) - \vect{e}_{\text{dog}} = (-0.066,\; +0.017,\; +0.047,\; +0.002).
+\end{equation*}
+The hard label pushes the wolf logit \emph{down}, treating ``wolf'' as
+exactly as wrong as ``car''. The teacher's lesson is the opposite.
+\end{example}
+
+Notice the factor $T$ in front of $\vect{p}-\vect{q}$ in that example. It
+is what is left of the $T^2$ we multiplied the soft loss by, after the
+$1/T$ of equation~\eqref{eq:ch08-kdgrad}. Why put a $T^2$ there at all?
+
+\begin{whybox}{Why multiply the soft loss by $T^2$?}
+Equation~\eqref{eq:ch08-kdgrad} has a $1/T$ in front, but the gradient is
+smaller than that suggests, because $p_j - q_j$ also shrinks as $T$ grows:
+hot distributions are all close to uniform, so their differences are
+small. To see how small, expand for large $T$, where $z_j/T$ is small and
+$e^{z_j/T}\approx 1 + z_j/T$:
+\begin{equation*}
+  p_j \approx \frac{1 + z_j/T}{K + \sum_k z_k/T}.
+\end{equation*}
+Logits can be shifted by a constant without changing any softmax, so
+assume both $\vect{z}$ and $\vect{v}$ have mean zero, $\sum_k z_k = 0$.
+Then $p_j\approx(1+z_j/T)/K$, likewise $q_j\approx(1+v_j/T)/K$, and
+\begin{equation*}
+  \frac{\partial \mathcal{L}_{\text{soft}}}{\partial z_j}
+  = \frac{p_j - q_j}{T} \approx \frac{z_j - v_j}{K\,T^2}.
+\end{equation*}
+The soft gradient falls like $1/T^2$. Without a correction, raising an already
+high temperature tenfold, say from 10 to 100, would quietly cut the soft
+term's influence nearly a hundredfold relative to the hard term, and $\alpha$ would mean something
+different at every temperature. Multiplying by $T^2$ cancels the decay, so
+that the balance set by $\alpha$ stays roughly fixed as you tune $T$.
+\end{whybox}
+
+Figure~\ref{fig:ch08-tscale} checks the argument with exact softmaxes on
+the logits of Example~\ref{ex:ch08-kdstep}. Without the factor, the
+gradient falls by a factor of about 500 between $T=3$ and $T=100$; with
+it, the gradient changes by only about a factor of two over the same range
+and settles onto a fixed value.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_tscale.pdf}
+\caption{The size of the soft-loss gradient on the student's logits,
+$\norm{(\vect{p}-\vect{q})/T}$, against temperature, for the teacher and
+student logits of Example~\ref{ex:ch08-kdstep}, computed exactly. Grey:
+the bare soft loss, whose gradient falls like $1/T^2$ once $T$ is a few
+times larger than the gaps between logits. Dark: the same loss multiplied
+by $T^2$, which levels off at the logit-matching value derived below
+(dashed). At small $T$ both are small because teacher and student already
+agree on ``dog''.}
+\label{fig:ch08-tscale}
+\end{figure}
+
+The same expansion reveals something else. With the $T^2$, the gradient
+in the high-temperature limit is $(z_j - v_j)/K$, which is exactly the
+gradient of $\frac{1}{2K}\sum_j (z_j - v_j)^2$. At high temperature,
+distillation becomes \emph{logit matching}: a plain squared-error
+regression of the student's logits onto the teacher's. That is the method
+Jimmy Ba and Rich Caruana had used in 2014; a moderate temperature differs
+from it mainly by paying less attention to very negative logits.
+
+\subsection{Dark knowledge in action}
+
+Here is the experiment that convinced many people that soft targets carry
+real information. Hinton and his colleagues trained a student on MNIST
+with every example of the digit 3 removed from its training set. A student
+trained on hard labels has never been told that a class called ``3''
+exists, so it can never predict one. A student trained on soft targets has
+never \emph{seen} a 3 either. But it has seen thousands of 5s and 8s and 2s
+whose soft targets said ``a bit like a 3'', and from those hints alone it
+learned to recognise most 3s.
+
+We repeated the experiment on our synthetic digits. A small student (one
+hidden layer of 64 units, with about a twentieth of the teacher's
+parameters) is trained
+on the training set with all 3s removed, either on hard labels or on the
+teacher's soft targets; the teacher itself was trained on everything. Figure~\ref{fig:ch08-darkknowledge} shows the
+result.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_darkknowledge.pdf}
+\caption{Hinton et al.'s omitted-class experiment, redone on synthetic
+digits. Students with one hidden layer of 64 units are trained on 7{,}219
+images containing no 3s at all. (a) Per-class test accuracy. Trained on
+hard labels, the student can never output ``3''. Trained on the teacher's
+soft targets at $T=8$ (and $\alpha=1$, no hard loss), it recognises 74\%
+of the test 3s it has never seen an example of. (b) Accuracy on test 3s
+against temperature: hotter targets carry more. The coral curve adds a
+constant to the class-3 logit, chosen without labels so that 10\% of a
+batch of unlabelled images are called ``3''.}
+\label{fig:ch08-darkknowledge}
+\end{widefigure}
+
+\begin{whybox}{How can a student learn to recognise 3s without ever seeing one?}
+Every training image comes with ten soft probabilities, including one for
+``3''. For a 5 with a flat top the teacher might say $q_3 = 0.08$; for a
+round 8, much less. Each such number is a small target for the student's
+class-3 logit: be this high on \emph{this} image. Over 7{,}219 images,
+those targets trace out which strokes make the teacher think of a 3, the
+way you could learn to recognise a wolf from a thousand descriptions of
+dogs that said how wolf-like each one was.
+
+The detector comes out too timid, because every target for class 3 was
+small. That's why a single bias shift helps so much in
+Figure~\ref{fig:ch08-darkknowledge}(b) (Hinton's team made the same
+correction). With it, the student gets 95\% of test 3s right at $T=8$. A
+hard-label student gets only 14\% even with its class-3 bias raised by
+twelve: its labels never told it anything about what a 3 looks like.
+\end{whybox}
+
+The whole loss fits in a few lines. The listing computes
+equation~\eqref{eq:ch08-kd} and its gradient for a batch, and checks the
+gradient against finite differences:
+
+\begin{lstlisting}
+import numpy as np
+
+def softmax(z, T=1.0):
+    e = np.exp((z - z.max(axis=-1, keepdims=True)) / T)
+    return e / e.sum(axis=-1, keepdims=True)
+
+def distill_loss(z, v, y, T=4.0, alpha=0.5):
+    """Student logits z, teacher logits v: (n, K)."""
+    n, rows = len(y), np.arange(len(y))
+    q, p = softmax(v, T), softmax(z, T)  # soft targets
+    soft = -T**2 * np.sum(q * np.log(p)) / n
+    p1 = softmax(z)                      # T = 1
+    hard = -np.sum(np.log(p1[rows, y])) / n
+    p1[rows, y] -= 1                     # p1 - onehot
+    grad = alpha * T * (p - q) + (1 - alpha) * p1
+    return alpha * soft + (1 - alpha) * hard, grad / n
+
+rng = np.random.default_rng(0)
+z, v = rng.normal(size=(5, 4)), rng.normal(size=(5, 4))
+v, y = 3 * v, rng.integers(0, 4, 5)
+f = lambda z: distill_loss(z, v, y)[0]
+num, eps = np.zeros_like(z), 1e-6
+for i in np.ndindex(z.shape):  # central differences
+    d = np.zeros_like(z); d[i] = eps
+    num[i] = (f(z + d) - f(z - d)) / (2 * eps)
+print(np.abs(num - distill_loss(z, v, y)[1]).max())
+\end{lstlisting}
+It prints a gradient error of about $2\times10^{-9}$: the analytic
+gradient is right.
+
+\begin{history}{From model compression to dark knowledge (2006--2015)}
+The idea that a small model can learn from a big one's outputs is older
+than deep learning's comeback. In 2006, Cristian Bucilu\u{a}, Rich Caruana
+and Alexandru Niculescu-Mizil showed in a paper titled \emph{Model
+Compression} that a large ensemble of classifiers could be squeezed into a
+single small neural network, by using the ensemble to label a large pool
+of synthetic inputs and training the network on those labels. In 2014,
+Jimmy Ba and Caruana asked \emph{Do Deep Nets Really Need to be Deep?} and
+showed that shallow networks trained to regress onto a deep network's
+logits could approach its accuracy, even though the same shallow networks
+trained on the original labels could not.
+
+Geoffrey Hinton, Oriol Vinyals and Jeff Dean's 2015 paper,
+\emph{Distilling the Knowledge in a Neural Network}, gave the idea its
+modern form and its name: the temperature, the $T^2$ factor, and logit
+matching as the high-temperature limit. In talks around the same time,
+Hinton called the information hidden in the small probabilities ``dark
+knowledge''. The paper also
+distilled an ensemble of speech recognisers into a single model that kept
+most of the ensemble's improvement.
+\end{history}
+
+\subsection{Distilling language models}
+
+For a language model, every next-token prediction is a classification over
+the vocabulary, so equation~\eqref{eq:ch08-kd} applies token by token: run
+the teacher over a training text, and train the student to match the
+teacher's next-token distribution at every position. This
+\emph{token-level} distillation was the main ingredient of DistilBERT in
+2019 (combined with the ordinary masked-word loss): Victor
+Sanh and colleagues at Hugging Face reported a model 40\% smaller than BERT
+and 60\% faster that kept 97\% of its language-understanding performance.
+
+The snag is that each soft target is a distribution over the whole
+vocabulary, tens of thousands of numbers per token, far too many to store
+for billions of tokens. So you either run the teacher alongside the student
+or keep only each position's few largest probabilities.
+
+The cheapest variant gives up the probabilities altogether. In
+\emph{sequence-level} distillation, introduced by Yoon Kim and Alexander
+Rush in 2016 for translation, the teacher \emph{generates} outputs and the
+student is trained on them as if they were ordinary labelled data. You lose
+the dark knowledge within each token, but you keep the teacher's choices
+about whole sequences, which are often cleaner and more consistent than
+human-written data. Fine-tuning a small model on text written by a big one,
+the recipe behind many small assistant models (\seevol{11}{Chapter 2}), is
+sequence-level distillation.
+
+\begin{inpractice}
+\begin{itemize}
+\item \emph{Distillation composes with serving tricks.} A distilled student
+can be quantised (Chapter~\ref{ch:07}) and pruned. The draft model of
+speculative decoding is ideally a distilled copy of the target: the better
+it matches the target's distribution, the more of its guesses are accepted.
+\item \emph{The soft loss is a forward KL}, which is mass-covering
+(\seevol{3}{Chapter 7}): a student too small to match the teacher spreads
+its probability over everything the teacher finds plausible. Some newer
+methods let the student generate and minimise a reverse (mode-seeking)
+divergence on its own samples instead.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Pruning: most weights can go}\label{sec:ch08-prune}
+
+Pruning is more direct than distillation: take the trained model and
+delete parts of it. The surprise, rediscovered every few years since the
+late 1980s, is how much you can delete. A digit network like the last
+section's, retrained after pruning, keeps nearly all of its
+accuracy with five out of six of its weights set to zero.
+
+The questions are which weights to remove, how to recover from the damage,
+and whether the result is any faster. The first has a pleasing derivation.
+
+\subsection{Which weights can go?}
+
+Suppose training has brought the weights $\vect{w}\in\R^N$ to a minimum of
+the loss $\mathcal{L}$. Deleting weight $q$ means changing the weights by
+$\bm{\delta}$ with $\delta_q = -w_q$ and every other entry zero. How much
+does the loss go up? Expand it to second order
+(\seevol{2}{Chapter 4}):
+\begin{equation}\label{eq:ch08-taylor}
+  \mathcal{L}(\vect{w}+\bm{\delta}) - \mathcal{L}(\vect{w})
+  \approx \nabla\mathcal{L}\T\bm{\delta} + \tfrac12\,\bm{\delta}\T\mat{H}\bm{\delta},
+\end{equation}
+where $\mat{H}\in\R^{N\times N}$ is the Hessian, with entries
+$h_{ij} = \partial^2\mathcal{L}/\partial w_i\partial w_j$. At a minimum the
+gradient is zero, so the first term vanishes. Since $\bm{\delta}$ has only
+one non-zero entry, the quadratic form keeps only the diagonal term
+$h_{qq}\delta_q^2$:
+\begin{equation}\label{eq:ch08-obd}
+  s_q \;=\; \tfrac12\, h_{qq}\, w_q^2 .
+\end{equation}
+This number, the \emph{saliency} of weight $q$, estimates how much the
+loss rises if we delete it alone. To prune, delete the weights with the
+smallest saliency. This is \emph{Optimal Brain Damage}, from Yann LeCun,
+John Denker and Sara Solla in 1989.
+
+A weight matters if it is large \emph{and} the loss is sharply curved
+along it. If we have no curvature information at all, and treat every $h_{qq}$ as the same constant, the
+saliency ranks weights by $w_q^2$, that is, by $\abs{w_q}$. That's
+\emph{magnitude pruning}, the crudest possible rule, and also the one used
+most often in practice, because it costs nothing to compute.
+
+Deleting many weights at once isn't the same as deleting each alone,
+because the off-diagonal terms of $\mat{H}$ couple them. Hassibi and
+Stork's \emph{Optimal Brain Surgeon} (1992) keeps the whole Hessian and,
+after each deletion, nudges the surviving weights to compensate: exactly
+the update that Chapter~\ref{ch:07} derived for GPTQ, which rounds a weight
+instead of deleting it. (Exercise~\ref{ex:ch08-obd} works through both on
+a two-weight example.)
+
+\subsection{Pruning in practice: cut, then heal}
+
+Figure~\ref{fig:ch08-prune} shows magnitude pruning on a network with the
+shape of the classic LeNet-300-100 (196 inputs, hidden layers of 300 and
+100 units, 10 outputs; about 90{,}000 weights), trained on our synthetic
+digits to 96.9\% test accuracy. Panel~(a) shows the trained weights of the
+first layer: a bell-shaped pile around zero. Keeping the largest 10\% means
+cutting at $\abs{w} = 0.20$ and zeroing the whole grey middle.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_prune.pdf}
+\caption{Magnitude pruning of a $196$--$300$--$100$--$10$ network trained
+on synthetic digits (dense test accuracy 96.9\%, dotted line). (a) The
+first layer's trained weights, with the cut that keeps the largest 10\%
+(dark). (b) Test accuracy against the fraction of weights kept, layer by
+layer (the small output layer is pruned at half the rate). Pruning without
+retraining (grey) is harmless down to about half the weights, then
+collapses. Five epochs of fine-tuning after a single cut (coral) heal the
+damage down to about 15\%. Pruning in rounds, removing 30\% of what is
+left and fine-tuning between rounds (dark), degrades most gracefully at
+extreme sparsity.}
+\label{fig:ch08-prune}
+\end{widefigure}
+
+Panel~(b) shows three ways of doing it. Simply deleting weights (grey)
+costs almost nothing until about half are gone. Then accuracy collapses, to 44\% at 11\% of the weights. But the damage
+is repairable. If we fine-tune the survivors for a few epochs after the cut
+(coral), the network recovers to 95.8\% with only 16\% of its weights, and
+to 93\% with 11\%. Pruning in rounds, cutting 30\% of the remaining weights
+and fine-tuning briefly each time (dark), does about as well in the middle
+of the range and noticeably better at the extremes: with 3\% of the weights
+it still gets 74\% right, against 59\% for a single cut.
+
+This ``cut, then heal'' rhythm is the core of nearly every practical
+pruning method, from Song Han and colleagues' 2015 paper \emph{Learning
+both Weights and Connections}, which pruned AlexNet's weights ninefold with
+no loss of accuracy, to today's. Each deleted weight contributed a little,
+and fine-tuning lets the survivors absorb its work.
+
+\subsection{Zeros that the hardware can use}
+
+Here's the catch, and it's the reason this chapter sits in a systems
+volume. A matrix with 90\% zeros is not, by itself, ten times cheaper. It
+depends entirely on \emph{where} the zeros are.
+Figure~\ref{fig:ch08-patterns} shows four ways of zeroing half of a small
+weight matrix.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_patterns.pdf}
+\caption{Four sparsity patterns, each zeroing half of the same
+$8\times16$ weight matrix (white = zero, darker = larger $\abs{w}$).
+(a) Unstructured: the smallest weights anywhere. (b) 2:4: the two smallest
+of every four consecutive weights in a row. (c) Whole $4\times4$ blocks.
+(d) Whole rows, i.e.\ whole neurons. From left to right the pattern gets
+more regular and easier for hardware to exploit, and the pruning choice gets
+more constrained, so it costs more accuracy.}
+\label{fig:ch08-patterns}
+\end{widefigure}
+
+The most regular pattern, panel~(d), removes whole neurons (or channels,
+or attention heads). This \emph{structured} pruning leaves an ordinary,
+smaller dense matrix that speeds up on any hardware, but it costs more
+accuracy, because a row must go even if a few of its weights matter.
+Panel~(a), unstructured pruning, is the opposite: the least accuracy lost,
+and the least useful to a GPU. To skip the zeros, a kernel has to know
+where the non-zeros are, and that information costs bytes. The standard \emph{compressed sparse row} (CSR) format stores, for
+each non-zero, its value and its column index, plus one pointer per row
+marking where that row's entries begin.
+
+\begin{example}{When does sparse storage start to pay?}{ch08-csr}
+Store a weight matrix with 16-bit values. Dense storage costs 2 bytes per
+weight. In CSR with 32-bit column indices, each \emph{kept} weight costs
+$2 + 4 = 6$ bytes (the row pointers add a negligible amount for wide
+matrices). If a fraction $\rho$ of the weights is kept (the \emph{density}),
+the cost per original weight is $6\rho$, which beats dense only when
+\begin{equation*}
+  6\rho < 2 \quad\Longleftrightarrow\quad \rho < \tfrac13 .
+\end{equation*}
+At 50\% sparsity, CSR is 50\% \emph{bigger} than the dense matrix. With
+16-bit indices (enough for rows up to $65{,}536$ wide) the cost is $4\rho$
+and the break-even point is $\rho = \frac12$. A \emph{bitmap}, one bit per
+position saying zero or not, costs $2\rho + \frac18$ bytes per weight and
+breaks even at $\rho = \frac{15}{16}$. Figure~\ref{fig:ch08-storage} plots
+all of these.
+\end{example}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_storage.pdf}
+\caption{Bytes needed per original weight for 16-bit values, against the
+fraction of weights kept. Sparse formats pay for the positions of the
+non-zeros: CSR with 32-bit indices beats dense storage only below a third,
+with 16-bit indices only below a half. The 2:4 format (dot) costs exactly
+what a bitmap costs at half density; its advantage is not size but
+regularity.}
+\label{fig:ch08-storage}
+\end{figure}
+
+Storage is only half the problem. Even when the bytes shrink, the
+computation doesn't speed up in proportion, as the next question explains.
+
+\begin{whybox}{If 90\% of the weights are zero, why doesn't the layer run ten times faster?}
+Three reasons, each from an earlier chapter.
+
+\emph{The indices cost traffic.} At 10\% density in CSR with 16-bit
+indices, each original weight costs $4\times0.1 = 0.4$ bytes against 2:
+five times fewer bytes, not ten.
+
+\emph{The accesses are irregular.} A sparse row needs the entries of
+$\vect{x}$ at its scattered column indices, which breaks the coalesced
+access of Chapter~\ref{ch:01}, and rows with different numbers of
+non-zeros leave lanes of a warp idle.
+
+\emph{Tensor cores want dense tiles.} A kernel that skips arbitrary
+individual zeros can't feed the tensor cores (Chapter~\ref{ch:01}), and
+falls back to ordinary lanes that are up to sixteen times slower on an
+A100 (19.5~TFLOP/s in fp32 against 312 for 16-bit tensor-core math).
+Doing a tenth of the work on hardware sixteen times slower is a net loss.
+
+So unstructured sparsity pays on GPUs only at very high sparsity, or for
+saving memory rather than time.
+\end{whybox}
+
+Panels~(b) and (c) of Figure~\ref{fig:ch08-patterns} are compromises built
+for hardware. Block sparsity zeros whole tiles, so a kernel can skip a tile
+at a time and run the surviving tiles on tensor cores, much as the causal
+FlashAttention kernel of Chapter~\ref{ch:06} skipped masked tiles. The
+\emph{2:4} pattern is the one NVIDIA built into its tensor cores starting
+with the A100 in 2020: in every group of four consecutive weights in a row,
+exactly two are zero. The hardware stores the two survivors plus a 2-bit
+position for each, and the tensor core uses the positions to pick the
+matching two entries of the input. That halves the multiplications, and
+NVIDIA's specifications double the peak rate (624 instead of 312 TFLOP/s
+for 16-bit inputs on an A100). Every group has the same shape, so there is
+no load imbalance and no scattered access. The price: within each group of
+four you must drop two, even if all four matter.
+
+\begin{example}{The bytes of a 2:4 matrix}{ch08-24}
+A group of four 16-bit weights takes 8 bytes dense. In 2:4 form it holds
+two 16-bit values (4 bytes) and two 2-bit indices (4 bits, half a byte):
+4.5 bytes, or $4.5/8 = 56\%$ of dense, 1.125 bytes per original weight.
+A $4096\times4096$ layer shrinks from 33.6~MB to 18.9~MB. In a
+memory-bound decode step, that's a $1.78\times$ speedup at best; in a
+compute-bound step, at most $2\times$ from the halved multiplications.
+\end{example}
+
+\subsection{Pruning a large language model}
+
+At the scale of a language model, healing by retraining is precisely the
+cost we wanted to avoid. Modern methods prune \emph{one-shot}, layer by
+layer, from a few hundred samples of text and with no retraining. They borrow the layer-wise view of
+Chapter~\ref{ch:07}: instead of the network's loss, minimise each linear
+layer's output error on calibration inputs.
+
+For one row $\vect{w}$ of a layer, with the calibration inputs stacked as
+the columns of $\mat{X}$ (one column per token), Chapter~\ref{ch:07}
+showed that changing the row by $\bm{\delta}$ changes its outputs by an
+error $E = \bm{\delta}\mat{H}\bm{\delta}\T$ with $\mat{H} = \mat{X}\mat{X}\T$.
+Now apply the Optimal Brain Damage reasoning to this error. Deleting weight
+$j$ alone means $\bm{\delta} = -w_j\vect{e}_j\T$, so
+\begin{equation}\label{eq:ch08-wanda}
+  E_j = w_j^2\, H_{jj} = w_j^2 \sum_t x_{jt}^2 = \big(\abs{w_j}\,\norm{\vect{x}_j}\big)^2,
+\end{equation}
+where $\vect{x}_j$ is row $j$ of $\mat{X}$: input feature $j$'s values on all
+the calibration tokens. The square root, $\abs{w_j}\,\norm{\vect{x}_j}$, is
+the pruning score of \emph{Wanda} (``pruning by weights and activations'',
+Mingjie Sun and colleagues, 2023): delete the weights with the smallest
+product of magnitude and input norm, comparing weights within each row.
+It's magnitude pruning corrected by how big the input each weight
+multiplies tends to be, and it costs one pass over the calibration data.
+
+\begin{example}{Magnitude versus Wanda}{ch08-wanda}
+A row has weights $\vect{w} = (0.5, -0.2, 0.1)$, and the three inputs have
+calibration norms $\norm{\vect{x}_j} = (0.1, 2, 5)$. We must delete one
+weight. Magnitude pruning deletes the third, $\abs{0.1}$ being smallest.
+Wanda's scores are $0.5\times0.1 = 0.05$, $0.2\times2 = 0.4$ and
+$0.1\times5 = 0.5$, so it deletes the \emph{first}, the largest weight.
+By equation~\eqref{eq:ch08-wanda} the output errors are $0.05^2 = 0.0025$
+for deleting the first and $0.5^2 = 0.25$ for deleting the third:
+magnitude pruning's choice does a hundred times more damage. Language
+models have a few input features with very large values (the outliers of
+Chapter~\ref{ch:07}), so this situation is common.
+\end{example}
+
+Wanda only chooses which weights to delete. Its more careful cousin also
+repairs the damage, and you have already met the repair step.
+
+\begin{inpractice}
+\begin{itemize}
+\item \emph{SparseGPT} (Elias Frantar and Dan Alistarh, 2023) is to pruning
+what GPTQ is to quantisation: it deletes weights layer by layer and
+updates the survivors with the Optimal Brain Surgeon correction. It and
+Wanda can remove about half the weights of large open models in one shot
+with modest loss, and both can target the 2:4 pattern.
+\item \emph{Structured beats unstructured for speed.} To make a model
+faster on ordinary hardware, practitioners usually remove whole heads, FFN
+neurons or layers, then recover with some training or distillation from the
+original model.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Lottery tickets}\label{sec:ch08-lottery}
+
+Pruning leaves a puzzle. If a network with 15\% of its weights can match
+the full one, why not train the small network from the start? People
+tried, and it didn't work: a sparse network trained from a random
+initialisation usually ends up worse than one obtained by pruning a
+trained dense network.
+
+In 2018, Jonathan Frankle and Michael Carbin asked a sharper question. Take
+the pruned network's \emph{mask}, the pattern of which weights survive. Now
+train a network with that mask from scratch twice: once from a fresh random
+initialisation, and once from the \emph{very same initial values} those
+surviving weights had before the dense network was ever trained. Does the
+starting point matter?
+
+\subsection{The experiment}
+
+Their procedure, \emph{iterative magnitude pruning with rewinding}, goes
+like this:
+
+\begin{enumerate}
+\item Initialise a dense network with random weights $\vect{w}_0$, and
+      save a copy.
+\item Train it.
+\item Prune a fraction (say 20\%) of the surviving weights with the
+      smallest magnitude, giving a mask $\vect{m}$ of zeros and ones.
+\item \emph{Rewind}: reset every surviving weight to its value in
+      $\vect{w}_0$, giving the starting point $\vect{m}\odot\vect{w}_0$
+      ($\odot$ is elementwise multiplication).
+\item Go back to step 2 with this sparse network, and repeat until the
+      desired sparsity is reached.
+\end{enumerate}
+
+Figure~\ref{fig:ch08-lottery}(a) shows what happens when we run it on our
+digit network, removing 30\% of the surviving hidden-layer weights per
+round. The dark curve trains each pruned network from its rewound initial
+values; the coral curve trains the \emph{same mask} from freshly drawn
+random values. Architecture, weight count and training are identical; only
+the starting values differ. Yet at 12\% of the weights the rewound
+networks score 95\%, within half a point of the dense network, while the
+re-initialised ones score 86\%. With 2\% left, the gap is still ten
+points.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_lottery.pdf}
+\caption{Lottery tickets in our digit network. (a) Test accuracy after
+training, against the fraction of weights kept. Dark: each pruned network
+starts from the \emph{original} initial values of its surviving weights
+(two runs; band = range). Coral: the same masks, but freshly drawn random
+initial values, as in Frankle and Carbin's control. (b) Where the surviving first-layer weights of a ticket with 4\%
+of the weights come from: each pixel shows how many of its 300 outgoing
+connections survived. Through weight magnitudes alone, pruning has found
+that the centre of the image matters and the noisy border mostly doesn't.}
+\label{fig:ch08-lottery}
+\end{widefigure}
+
+Frankle and Carbin found the same thing on MNIST and CIFAR-10 with fully
+connected and convolutional networks, consistently finding subnetworks
+under 10--20\% of the original size that trained to the full network's
+accuracy, often faster. They summarised it as the \emph{lottery ticket
+hypothesis}: a randomly initialised dense network contains a subnetwork
+(a ``winning ticket'') that, trained in isolation from its original
+initialisation, can match the accuracy of the full network in a similar
+number of steps. Training a big network is like buying many lottery
+tickets at once; the initialisation happens to make a few of the
+subnetworks easy to train, and training finds them.
+
+\begin{intuition}
+Imagine the dense network at initialisation as millions of overlapping
+subnetworks, each with its own random starting weights. A few of them, by
+luck, start out roughly pointing in useful directions: a weight that is
+already the right sign and size for a feature the task needs. Training the
+dense network amplifies those lucky weights more than the others, which is
+why they end up largest, why magnitude pruning keeps them, and why
+re-drawing their starting values throws the luck away.
+\end{intuition}
+
+The idea caught on quickly, because it was easy to state and to test, and
+because it turned a vague belief about overparameterisation into an
+experiment anyone could run.
+
+\begin{history}{Jonathan Frankle, Michael Carbin and the lottery ticket (2018--2019)}
+Frankle was a PhD student at MIT, working with Carbin, when they posted
+\emph{The Lottery Ticket Hypothesis: Finding Sparse, Trainable Neural
+Networks} in March 2018. It won a best paper award at ICLR 2019 and became
+one of the most discussed papers of the period, partly because it
+challenged a common story: that big networks are needed because they can represent more. The
+lottery ticket suggested instead that big networks are needed because they
+are easier to \emph{train}.
+
+On deeper networks, such as ResNets on ImageNet, rewinding all the way to
+initialisation failed; follow-up work by Frankle and colleagues found that
+rewinding to weights from early in training worked instead.
+\end{history}
+
+It is tempting to read all this as a recipe for cheap training: find the
+ticket, then train only the ticket. Unfortunately, the order of events
+gets in the way.
+
+\begin{whybox}{If a winning ticket trains just as well, why do we need the big network at all?}
+Because we can only find the ticket \emph{after} training the big network,
+usually several times over: iterative pruning with rewinding trains the
+full network once and every pruned network once more. The lottery ticket
+makes training more expensive, not less. Its value is scientific: it tells
+us that the capacity of a big network isn't all needed in the final
+solution, and that a good part of what overparameterisation buys is an easy
+optimisation problem.
+
+The practical prize, recognising winning tickets before or very early in
+training, has been chased by a whole line of research, so far with partial
+success. And even a perfect early ticket would face the hardware problem of
+the last section: unstructured sparse training runs no faster on a GPU.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Low rank: big matrices, few directions}\label{sec:ch08-lowrank}
+
+Pruning removes individual numbers. A different kind of simplicity is
+\emph{low rank}: a matrix with millions of entries that is really
+described by a handful of directions. You met the tool for finding them in
+\seevol{1}{Chapter 6}: the singular value decomposition and the
+Eckart--Young theorem, which says that keeping the $r$ largest singular
+values gives the best rank-$r$ approximation of a matrix.
+
+\subsection{Factorising a weight matrix}
+
+A linear layer with weight matrix $\mat{W}\in\R^{m\times n}$ stores $mn$
+numbers and spends $2mn$ FLOPs per input vector. If we replace it by a
+product $\mat{W}\approx\mat{U}\mat{V}$ with $\mat{U}\in\R^{m\times r}$ and
+$\mat{V}\in\R^{r\times n}$, then computing $\mat{U}(\mat{V}\vect{x})$ costs
+$r(m+n)$ numbers and $2r(m+n)$ FLOPs (Figure~\ref{fig:ch08-lora}, left).
+That is a saving whenever
+\begin{equation}\label{eq:ch08-breakeven}
+  r(m+n) < mn \quad\Longleftrightarrow\quad r < \frac{mn}{m+n},
+\end{equation}
+which for a square $d\times d$ matrix means $r < d/2$. A $4096\times4096$
+layer factorised at rank 512 keeps a quarter of its parameters and FLOPs.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily,
+  mat/.style={draw=accent, fill=accent!14, inner sep=0pt},
+  low/.style={draw=lmcoral!80!black, fill=lmcoral!14, inner sep=0pt},
+  arr/.style={-{Stealth[length=1.8mm]}, thick, black!55}]
+  % (a) factorisation
+  \node[mat, minimum width=1.9cm, minimum height=1.9cm] (W) at (0,0) {$\mat{W}$};
+  \node[font=\scriptsize, text=black!60, left=1pt of W] {$m$};
+  \node[font=\scriptsize, text=black!60, above=1pt of W] {$n$};
+  \node[font=\footnotesize, text=black!60] at (0,-1.3) {$mn$ numbers};
+  \node at (1.3,0) {$\approx$};
+  \node[low, minimum width=0.35cm, minimum height=1.9cm] (U) at (1.9,0) {};
+  \node[font=\footnotesize] at (1.9,0) {$\mat{U}$};
+  \node[low, minimum width=1.9cm, minimum height=0.35cm] (V) at (3.3,0.775) {};
+  \node[font=\footnotesize] at (3.3,0.775) {$\mat{V}$};
+  \node[font=\scriptsize, text=black!60, above=1pt of U] {$r$};
+  \node[font=\scriptsize, text=black!60, right=1pt of V] {$r$};
+  \node[font=\footnotesize, text=black!60] at (2.9,-1.3) {$r(m+n)$ numbers};
+  \node[font=\footnotesize, text=accent!80!black] at (1.6,1.75) {(a) factorise};
+  % (b) LoRA
+  \begin{scope}[xshift=5.6cm]
+    \node[font=\footnotesize, text=accent!80!black] at (1.7,1.75) {(b) LoRA};
+    \node[draw=black!30, fill=black!2, rounded corners=2pt, minimum width=0.7cm,
+          minimum height=0.7cm] (x) at (0,0) {$\vect{x}$};
+    \node[mat, rounded corners=2pt, minimum width=1.5cm, minimum height=0.9cm,
+          align=center, font=\footnotesize\sffamily] (W0) at (1.9,0.65)
+          {$\mat{W}_0$\\frozen};
+    \node[low, rounded corners=2pt, minimum width=0.9cm, minimum height=0.55cm,
+          font=\footnotesize] (A) at (1.35,-0.75) {$\mat{A}$};
+    \node[low, rounded corners=2pt, minimum width=0.9cm, minimum height=0.55cm,
+          font=\footnotesize] (B) at (2.55,-0.75) {$\mat{B}$};
+    \node[draw=black!45, circle, inner sep=1pt, font=\footnotesize] (plus) at (3.75,0) {$+$};
+    \node[draw=black!30, fill=black!2, rounded corners=2pt, minimum width=0.7cm,
+          minimum height=0.7cm] (y) at (4.75,0) {$\vect{y}$};
+    \draw[arr] (x.east) -- ++(0.25,0) |- (W0.west);
+    \draw[arr] (x.east) -- ++(0.25,0) |- (A.west);
+    \draw[arr] (A.east) -- node[below, font=\scriptsize] {$r$} (B.west);
+    \draw[arr] (W0.east) -| (plus.north);
+    \draw[arr] (B.east) -| (plus.south);
+    \draw[arr] (plus.east) -- (y.west);
+    \node[font=\scriptsize, text=lmcoral!80!black, align=center] at (1.95,-1.5)
+         {trained; $\mat{B}$ starts at zero};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two uses of low rank. (a) A weight matrix replaced by a thin
+product: $r(m+n)$ numbers instead of $mn$. (b) LoRA keeps the pretrained
+matrix $\mat{W}_0$ frozen and learns only a low-rank correction
+$\mat{B}\mat{A}$ beside it, so $\vect{y} = \mat{W}_0\vect{x} + \mat{B}\mat{A}\vect{x}$.}
+\label{fig:ch08-lora}
+\end{figure}
+
+The catch is that trained weight matrices usually aren't close to low
+rank. The dark curves in Figure~\ref{fig:ch08-lowrank}(a) show the
+singular values of our digit network's two hidden-layer weight matrices,
+summarised as the share of the matrix's squared size (its squared
+Frobenius norm, the sum of its squared singular values) captured by the
+top $r$ directions. The first layer's top 16 directions out of 196 hold
+only a quarter of it. Truncating such a matrix throws away a lot, so
+compressing a pretrained model this way needs fine-tuning to recover.
+
+\subsection{The update is low rank}
+
+The miracle is somewhere else. Suppose we take a pretrained network and
+fine-tune it on a new task. The weights move from $\mat{W}_0$ to
+$\mat{W}_0 + \Delta\mat{W}$. The pretrained weights are not low rank, but
+the \emph{change} might be: a new task may need only a few new directions
+in each layer's input and output spaces.
+
+We tested this on our digits. A network pretrained to classify the digits
+0--4 was fine-tuned, every weight free, to classify 5--9 from only 500
+examples, with a fresh output layer. The coral curves in
+Figure~\ref{fig:ch08-lowrank}(a) show the singular values of the updates
+$\Delta\mat{W}$: the top four directions hold 60\% and 85\% of the updates
+to the two layers, against 8\% and 28\% for the weights themselves.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_lowrank.pdf}
+\caption{Fine-tuning a digit network pretrained on 0--4 to classify 5--9
+from 500 examples. (a) Share of each matrix's squared norm captured by its
+top $r$ singular directions, for the pretrained weights $\mat{W}$ (dark)
+and for the update $\Delta\mat{W}$ made by full fine-tuning (coral), in
+both hidden layers. The updates are far more concentrated. (b) Accuracy on
+the new task against the number of parameters trained: the output layer
+alone (grey), LoRA adapters of rank 1 to 32 on both hidden layers plus the
+output layer, and full fine-tuning (coral). Means of three runs, bars show
+the range. Rank 4 trains 4.6\% as many parameters as full fine-tuning and
+recovers three-quarters of the gap between the two extremes.}
+\label{fig:ch08-lowrank}
+\end{widefigure}
+
+That observation, made for real language models, is the basis of
+\emph{LoRA} (low-rank adaptation; Edward Hu and colleagues, 2021). Freeze
+$\mat{W}_0$, and learn the update directly in factored form:
+\begin{equation}\label{eq:ch08-lora}
+  \vect{y} = \mat{W}_0\vect{x} + \mat{B}\mat{A}\vect{x},
+  \qquad \mat{A}\in\R^{r\times n},\quad \mat{B}\in\R^{m\times r},
+\end{equation}
+with $\mat{A}$ initialised randomly and $\mat{B}$ initialised to zero, so
+that training starts exactly at the pretrained model
+(Figure~\ref{fig:ch08-lora}, right). Why not start both at zero? The
+gradient with respect to $\mat{B}$ is proportional to $\mat{A}\vect{x}$, and
+the gradient with respect to $\mat{A}$ to $\mat{B}\T$ times the output's
+gradient, so if both started at zero neither would ever move. One random
+factor is enough to break the deadlock. Panel~(b) of
+Figure~\ref{fig:ch08-lowrank} shows the payoff in our small experiment:
+training only the output layer reaches 77\%, full fine-tuning 88\%, and
+rank-4 adapters reach 85.5\% while training 4{,}089 parameters instead of
+89{,}705. Higher ranks don't help much here, because what's left of the
+gap lies in the long tail of small directions.\sidenote{The derivation of
+LoRA, its scaling factor, how it compares with full fine-tuning on
+language models, and the 4-bit QLoRA variant are in
+\seevol{11}{Chapter 2}. Here we care about what it does to the systems
+bill.}
+
+\begin{keyidea}
+Fine-tuning changes a model by a matrix that is nearly low rank. Learning
+that change in factored form turns the 16 bytes per parameter of training
+into 2 bytes per frozen parameter, plus a sliver for the adapters.
+\end{keyidea}
+
+\subsection{What LoRA does to the bill}
+
+Recall Chapter~\ref{ch:04}'s 16 bytes per parameter for mixed-precision
+training with Adam: 2 for the weights, 2 for the gradients, and 12 for the
+fp32 master copy and two moments. LoRA pays the full 16 only for the
+adapters. The frozen weights need just their 2 bytes and no gradients or
+optimiser state.
+
+\begin{example}{LoRA on a 7B model}{ch08-loramem}
+Take a model with the LLaMA-7B shape ($N = 6.7\times10^9$, 32 layers,
+width 4096, FFN width 11{,}008) and attach rank-16 adapters to all seven
+linear layers of every block: four $4096\times4096$ attention matrices and
+three FFN matrices of size $4096\times11{,}008$. Per block that is
+\begin{align*}
+  &4\times16\times(4096+4096) + 3\times16\times(4096+11{,}008)\\
+  &\qquad= 524{,}288 + 724{,}992 = 1{,}249{,}280
+\end{align*}
+adapter parameters, so $32\times1{,}249{,}280 \approx 40.0$~million in
+all, 0.6\% of the model. The model states then need
+\begin{equation*}
+  \underbrace{6.7\times10^9\times2}_{\text{frozen weights}}
+  + \underbrace{4.0\times10^7\times16}_{\text{adapters}}
+  \approx 13.4 + 0.64 = 14.0~\text{GB},
+\end{equation*}
+against $6.7\times10^9\times16\approx107$~GB for full fine-tuning.
+Activations come on top in both cases, because the backward pass must
+still flow through the frozen layers to reach the adapters below them.
+\end{example}
+
+After training you can \emph{merge} the adapter, replacing $\mat{W}_0$
+by $\mat{W}_0 + \mat{B}\mat{A}$, and serve an ordinary model at no extra
+cost. Or keep it separate: each adapter above is 80~MB in 16 bits, against
+13.4~GB for the base, so one server can hold one base and hundreds of
+customers' adapters.
+
+\begin{inpractice}
+Multi-adapter serving systems (S-LoRA and Punica, both 2023, are early
+examples) batch requests for \emph{different} adapters together. The big
+product $\mat{W}_0\vect{x}$ is shared by every request in the batch, so it
+keeps the high arithmetic intensity of a large batch (Chapter~\ref{ch:07});
+the small products $\mat{B}(\mat{A}\vect{x})$ are gathered per request by a
+custom kernel. The adapter adds $2r(m+n)$ FLOPs per token to a layer's
+$2mn$: for a $4096\times4096$ layer at $r=16$, that's
+$2\times16\times8192/(2\times4096^2)\approx0.8\%$. Popular adapters stay on the GPU; others are paged in
+from CPU memory on demand.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Efficient by design}\label{sec:ch08-arch}
+
+The other route is to design architectures that are cheap from the start.
+Volumes 6 and 8 met several; here we look at them through the scorecard of
+Section~\ref{sec:ch08-buys}, which is where the surprises hide.
+
+\subsection{Separating space from channels}
+
+A convolutional layer with a $k\times k$ filter, $C_{\text{in}}$ input
+channels and $C_{\text{out}}$ output channels does
+$k^2C_{\text{in}}C_{\text{out}}$ multiply--adds at every output pixel: each
+output channel looks at a $k\times k$ patch of every input channel
+(\seevol{6}{Chapter 2}). The \emph{depthwise separable} convolution of
+MobileNets (Andrew Howard and colleagues, 2017) splits this into two
+cheaper steps. First a \emph{depthwise} convolution filters each input
+channel separately with its own $k\times k$ filter: $k^2C_{\text{in}}$
+multiply--adds per pixel. Then a \emph{pointwise} ($1\times1$) convolution
+mixes channels at each pixel: $C_{\text{in}}C_{\text{out}}$. The ratio of
+the costs is
+\begin{equation}\label{eq:ch08-separable}
+  \frac{k^2C_{\text{in}} + C_{\text{in}}C_{\text{out}}}{k^2C_{\text{in}}C_{\text{out}}}
+  = \frac{1}{C_{\text{out}}} + \frac{1}{k^2}.
+\end{equation}
+For $3\times3$ filters and 256 output channels that's
+$1/256 + 1/9\approx0.115$, about $8.7$ times fewer FLOPs, and the same
+factor fewer weights.
+
+On a phone's processor that's a big win. On a GPU it is less than it
+seems, and the roofline of Chapter~\ref{ch:02} says why. A depthwise
+$3\times3$ convolution in 16-bit precision does $2\times9 = 18$ FLOPs per
+output value, and it must read about one input value and write one output
+value per output value (each channel's filter has only nine weights to
+reuse): about 4 bytes. Its intensity is about $18/4\approx4.5$ FLOPs per
+byte, deep in the memory-bound region, far below an A100's ridge point of
+about 156. Removing 89\% of the FLOPs doesn't remove 89\% of the time when
+the FLOPs weren't the bottleneck.
+
+Figure~\ref{fig:ch08-separable} puts numbers on it for one layer with
+256 channels on a $56\times56$ feature map. The standard convolution is
+compute-bound and takes about 12~$\mu$s at the A100's peak. The
+separable version does 12\% of the FLOPs but runs as two memory-bound
+kernels: the depthwise step does 0.4\% of the original FLOPs yet takes
+almost half of the remaining time, because it must still read and write a
+whole feature map. The idealised speedup is $3.6\times$, not $8.7\times$.
+Fusing the two steps into one kernel, so that the intermediate feature map
+never leaves the chip (the kernel fusion of Chapter~\ref{ch:02}), wins
+back most of the difference.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_separable.pdf}
+\caption{A $3\times3$ convolution with 256 input and output channels on a
+$56\times56$ feature map in 16-bit numbers, replaced by its depthwise
+separable version. (a) FLOPs. (b) Idealised time on an A100 from the
+roofline, each kernel taking the longer of its compute time and its memory
+time. Notice the coral slice: a step with almost no arithmetic costs as
+much time as the pointwise step, because it is memory-bound. Fusing both
+steps into one kernel (purple) removes one round trip of the feature map
+through HBM.}
+\label{fig:ch08-separable}
+\end{figure}
+
+\subsection{Sharing and skipping}
+
+The efficient designs of modern language models (\seevol{8}{Chapter 7})
+each target one currency. Grouped-query attention shares key and value
+heads, cutting the KV bytes per token that dominate decoding at large batch
+(Chapter~\ref{ch:07}). Sliding-window attention and state-space models
+bound the memory a sequence carries. And a \emph{mixture of experts} sends
+each token to a few of many feed-forward experts, so it pays only their
+FLOPs. That last one is the clearest case of a model that is ``smaller'' in
+one currency and bigger in another. Mixtral 8x7B, released by Mistral AI in 2023, has 8 experts per layer and
+sends each token to 2, so a token's forward pass touches about 12.9 billion
+of its 46.7 billion parameters. Its FLOPs per token are those of a
+13B dense model. Its bytes stored are those of a 47B model.
+
+\begin{whybox}{A mixture of experts does the FLOPs of a 13B model. Why doesn't it serve like one?}
+Because decoding is memory-bound, so the question is not how many weights
+each token \emph{uses} but how many weight bytes each decode step must
+\emph{read}. With a batch of one token, only the two chosen experts per
+layer are read: 25.8~GB in bf16, the same as a 12.9B dense model. But a
+batch of $B$ tokens is routed independently, and different tokens pick
+different experts. If each token picks $k$ of $E$ experts uniformly at
+random, a given expert is skipped by one token with probability $1-k/E$,
+and by all $B$ tokens with probability $(1-k/E)^B$, so a layer reads on
+average
+\begin{equation*}
+  E\times\big[1 - (1-k/E)^B\big]
+\end{equation*}
+distinct experts. (Here $E$ is the number of experts, not an
+expectation.) With $E=8$ and $k=2$, a batch of 8 tokens touches 7.2
+experts per layer and a batch of 16 touches 7.9: essentially all of them.
+Figure~\ref{fig:ch08-moe} shows the consequence. Beyond a dozen or so
+tokens per batch, every decode step reads nearly all 93~GB of weights,
+like a 47B dense model, while doing the arithmetic of a 13B one.
+\end{whybox}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_moe.pdf}
+\caption{Weight bytes read per decode step (bf16) for a model with
+Mixtral 8x7B's shape, against the number of tokens in the batch, assuming
+each token picks its 2 experts of 8 uniformly and independently (real
+routers are less uniform). With one token, the MoE reads what a 12.9B
+dense model reads; by sixteen tokens it reads almost everything, like a
+46.7B dense model.}
+\label{fig:ch08-moe}
+\end{figure}
+
+So a mixture of experts is a clear bargain when you are compute-bound, as
+in training and prefill. For decoding at realistic batch sizes it costs a
+47B model's memory and bandwidth for a 13B model's arithmetic. And when the
+experts are spread over several GPUs (the expert parallelism of
+Chapter~\ref{ch:05}), routing adds all-to-all communication to every
+layer.
+
+\begin{pitfall}
+Parameter counts are not costs. ``Sparse'' models with many parameters can
+be cheap per token (mixture of experts), small models can be slow
+(memory-bound depthwise convolutions), and a model with 90\% of its weights
+zero can be no faster at all (unstructured pruning). Always ask which of the
+three currencies a number refers to, and which one your workload is bound
+by.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{The bill: energy and cost}\label{sec:ch08-energy}
+
+Every systems decision eventually lands on an electricity bill. How much
+energy does it take to train and serve a model? We can estimate it with the
+arithmetic we already have.
+
+\subsection{Training}
+
+A training run of $C$ FLOPs on GPUs with peak rate $P$ that run at a
+fraction $u$ of peak (the model FLOPs utilisation of Chapter~\ref{ch:02})
+takes $C/(Pu)$ GPU-seconds. Multiply by the power each GPU draws, $W$, and
+by the data centre's \emph{power usage effectiveness} (PUE), the ratio of
+the whole facility's energy, including cooling and power conversion, to the
+energy delivered to its computers:
+\begin{equation}\label{eq:ch08-energy}
+  \text{energy} \approx \frac{C}{P\,u}\times W\times\text{PUE},
+  \qquad C\approx 6ND
+\end{equation}
+for a model with $N$ parameters trained on $D$ tokens
+(\seevol{8}{Chapter 3}).
+
+\begin{example}{The energy of training a 7B model}{ch08-train-energy}
+A 6.7-billion-parameter model trained on a trillion tokens needs
+$C = 6\times6.7\times10^9\times10^{12} = 4.0\times10^{22}$ FLOPs. On A100s
+($P = 312$~TFLOP/s) at $u = 40\%$ that is
+\begin{equation*}
+  \frac{4.0\times10^{22}}{0.4\times3.12\times10^{14}} = 3.2\times10^{8}~\text{GPU-seconds}
+  \approx 89{,}000~\text{GPU-hours}.
+\end{equation*}
+As a check, the LLaMA paper (2023) reported a little over 82{,}000 A100
+GPU-hours for its 7B model, which had this size and token count; that
+corresponds to $u\approx43\%$. At 400~W per GPU, 82{,}000 GPU-hours is
+33~MWh, and with a PUE of 1.1 about 36~MWh (the paper's own estimate,
+made with these same assumptions): roughly what three or four
+American homes use in a year. The CO$_2$ emitted depends on the grid: at
+0.4~kg of CO$_2$ per kWh, an assumption typical of a fossil-heavy mix, it
+is about 14 tonnes; on a grid dominated by hydro or nuclear power it can be
+ten times less.
+\end{example}
+
+GPT-3, with 175 billion parameters and 300 billion training tokens,
+needed about $3.1\times10^{23}$ FLOPs, eight times as many. David Patterson and colleagues estimated in
+2021 that its training used about 1{,}300~MWh on the older V100 GPUs it was
+trained on. Equation~\eqref{eq:ch08-energy} with A100 numbers gives about a
+quarter of that, a reminder that each hardware generation buys more FLOPs
+per joule, and that such estimates are good to a factor of a few rather
+than a few per cent.
+
+\begin{pitfall}
+Energy figures for AI are often compared across different boundaries: the
+GPUs alone, whole servers (with CPUs, memory and network), or the whole
+facility including cooling; one training run, or all the experiments that
+led up to it. Before comparing two numbers, check that they count the same
+things. A factor of two or three can hide in the boundary alone.
+\end{pitfall}
+
+\subsection{Serving}
+
+Training happens once; serving happens every time anyone uses the model.
+Figure~\ref{fig:ch08-tokenenergy} applies the step-time model of
+Chapter~\ref{ch:07} to the energy per generated token, assuming the GPU
+draws its full 400~W: an idealised bound that ignores everything outside
+the GPU.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_tokenenergy.pdf}
+\caption{Idealised GPU energy per generated token on an A100 (400~W,
+312~TFLOP/s, 2~TB/s) for models with 2{,}048 tokens of context each,
+using the step-time model of Chapter~\ref{ch:07}; curves end where the
+80~GB are full. The 7B model has 8 KV heads (131~kB of cache per
+token); the 1.3B student, 4 (49~kB). Batching divides the cost of reading the weights among
+the batch, so the energy per token falls by a factor of 30 or more.
+Shrinking the weights (4-bit quantisation, or a smaller distilled model)
+helps most at small batch; at large batch every token still pays to read
+its own KV cache.}
+\label{fig:ch08-tokenenergy}
+\end{figure}
+
+Take the 7B model with the eight KV heads of Chapter~\ref{ch:07}'s
+grouped-query variant, so that each cached token holds 131~kB. For a
+single user, its 13.4~GB of weights (plus 0.27~GB of cache) are read for
+every token: 6.8~ms at 2~TB/s, or 2.7~J per token. Batch 64 users and that read
+is shared: about 0.1~J per token. Beyond that, the curve flattens at about
+0.05~J, the cost of each token reading its own 268~MB KV cache (2{,}048
+tokens at 131~kB each). The student and the 4-bit model start much lower,
+with fewer weight bytes to read; at large batch the student keeps its lead
+because its KV cache is smaller too.
+
+Put the two halves side by side, counting the same thing on both sides:
+the GPUs alone. Training our 7B model drew about 33~MWh at the GPUs, or
+$1.2\times10^{11}$~J. At about 0.1~J per generated token, serving uses
+as much energy as training after roughly a trillion tokens, about the size
+of the training set itself. A popular model serves that many tokens
+quickly, and for its whole life after that, inference dominates the energy
+bill. That's the economic case for every technique in this chapter, and
+for training small models on far more data than is compute-optimal
+(\seevol{8}{Chapter 3}): money spent once to make a model cheaper is repaid
+every time it answers.
+
+One caution belongs at the end of any discussion of efficiency. In 1865
+the economist William Stanley Jevons observed, in \emph{The Coal Question},
+that more efficient steam engines had not reduced Britain's consumption of
+coal; by making coal's work cheaper they had increased it. Making each AI
+answer cheaper also makes it worthwhile to ask for many more answers. The
+techniques of this volume lower the cost of a token; what happens to the
+total depends on what we do with the savings.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch08-summary}
+
+Every technique in this chapter shrinks a model in some currency, and most
+of the interesting engineering is in noticing which. Table~\ref{tab:ch08-ledger}
+collects them.
+
+\begin{table}[t]
+\centering
+\caption{What each technique changes, compared with the original dense
+16-bit model. ``Fewer'' assumes the hardware and kernels can exploit the
+structure; ``same'' means unchanged to first order. $^{*}$Compared with a
+dense model that does the same FLOPs per token, which a mixture of experts
+typically beats in quality.}
+\label{tab:ch08-ledger}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X
+  >{\raggedright\arraybackslash}p{2.0cm}>{\raggedright\arraybackslash}p{2.2cm}
+  >{\raggedright\arraybackslash}p{1.9cm}@{}}
+\toprule
+Technique & Bytes stored & Bytes read per token & FLOPs per token \\
+\midrule
+Distillation (smaller student) & fewer & fewer & fewer \\
+Unstructured pruning & fewer if very sparse & fewer if very sparse & same in practice \\
+2:4 sparsity & 56\% & 56\% & half \\
+Structured pruning & fewer & fewer & fewer \\
+LoRA adapter, merged & same & same & same \\
+Quantisation (Chapter~\ref{ch:07}) & fewer & fewer & same \\
+Mixture of experts$^{*}$ & more & more at large batch & same \\
+Grouped-query attention & fewer (KV) & fewer (KV) & same \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A teacher's soft probabilities carry information that labels don't, and
+a student can learn from them. Most weights of a trained network can be
+pruned, but the savings reach the hardware only when the zeros have
+structure. Big networks contain small, trainable lottery tickets, which
+suggests they are big mainly to be easy to train. Fine-tuning's update is
+nearly low rank, so adapters can learn it for a sliver of the memory. And
+for a widely used model, serving, not training, dominates the energy bill,
+which is why all of this is worth doing.
+
+% keep the recap's title with its first items
+\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<6\baselineskip\newpage\fi
+\begin{recap}
+\begin{itemize}
+  \item You can explain what a model costs in bytes stored, bytes moved and
+        FLOPs per token, and why data movement dominates energy.
+  \item You can write down the distillation loss, derive its gradient
+        $(p_j - q_j)/T$, and explain the $T^2$ factor and the
+        logit-matching limit.
+  \item You can explain how a student learns about a class it never sees,
+        and distinguish token-level from sequence-level distillation.
+  \item You can derive the Optimal Brain Damage saliency from a Taylor
+        expansion, recover magnitude pruning and the Wanda score from it,
+        and explain why pruned networks need healing.
+  \item You can compute the storage of sparse formats, explain why
+        unstructured sparsity rarely speeds up a GPU, and work out what the
+        2:4 pattern saves.
+  \item You can state the lottery ticket hypothesis, describe iterative
+        pruning with rewinding, and explain why it doesn't make training
+        cheaper.
+  \item You can compute the parameters and memory of LoRA adapters and
+        explain how one base model serves many of them.
+  \item You can analyse an architecture (depthwise separable convolution,
+        grouped-query attention, mixture of experts) by FLOPs, bytes and
+        arithmetic intensity, and derive how many experts a batch touches.
+  \item You can estimate the energy and emissions of a training run and the
+        energy per generated token, and compare the two.
+\end{itemize}
+\end{recap}
+
+This is the last chapter of the volume, and of the series. We began,
+twelve volumes ago, with a single vector: an arrow, a list of numbers, a
+point in a space where similar things sit close together. From there we
+built the calculus of rolling downhill, the probability of not knowing,
+networks that see and read and act and imagine, and the language models
+behind today's assistants. This volume showed the machinery underneath and
+the arithmetic that decides what any of it costs. You can read a new paper and ask the questions that matter:
+what is it computing, why should it work, and what will it cost? The field will keep moving faster than any book. But the
+ideas underneath it, the ones you have now worked through step by step,
+change much more slowly, and they are yours.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy\label{ex:ch08-words} A colleague argues: ``Distillation can't
+  help. The student is trained to copy a teacher that makes mistakes, so it
+  can only be worse than a student trained on the true labels.'' Explain in
+  words what soft targets give a student that hard labels don't, using the
+  omitted-class experiment as evidence. When might the colleague have a
+  point, and how does the mixing weight $\alpha$ in
+  equation~\eqref{eq:ch08-kd} hedge against it?
+
+  \item \easy\label{ex:ch08-temp} A teacher's logits for (cat, dog, car)
+  are $\vect{v} = (4, 2, 0)$. (a) Compute its softmax at $T=1$ and $T=2$.
+  (b) Compute the entropy of each, in bits, and say what the change means
+  for a student. (c) What do the soft targets approach as $T\to\infty$,
+  and why is that useless? (d) Show that the ratio $q_{\text{cat}}/q_{\text{dog}}$
+  equals $e^{2/T}$, and use it to explain why temperature never changes
+  the teacher's ranking.
+
+  \item \medium\label{ex:ch08-grad} (a) Starting from
+  equation~\eqref{eq:ch08-temp}, derive the gradient
+  $\partial\mathcal{L}_{\text{soft}}/\partial z_j = (p_j - q_j)/T$ without
+  looking at Section~\ref{sec:ch08-distill}. (b) Show that the gradient
+  sums to zero over $j$, and explain why it must. (c) For large $T$ and
+  zero-mean logits, show that $T^2\mathcal{L}_{\text{soft}}$ has the same
+  gradient as $\frac{1}{2K}\norm{\vect{z}-\vect{v}}^2$. (d) Why does the
+  zero-mean assumption lose no generality?
+
+  \item \medium\label{ex:ch08-obd} A trained model's loss near its minimum
+  $\vect{w}^\star$ is exactly quadratic,
+  $\mathcal{L}(\vect{w}) = \mathcal{L}^\star + \frac12(\vect{w}-\vect{w}^\star)\T\mat{H}(\vect{w}-\vect{w}^\star)$.
+  (a) With $\vect{w}^\star = (1.0, 0.3, -0.5)$ and
+  $\mat{H} = \diag(0.1, 4.0, 1.0)$, which weight does magnitude pruning
+  delete, and which does Optimal Brain Damage delete? How much does each
+  choice increase the loss? (b) Now take two weights,
+  $\vect{w}^\star = (1, 1)$ and
+  $\mat{H} = \begin{pmatrix}2&1\\1&2\end{pmatrix}$. Delete $w_1$. What is
+  the loss increase if $w_2$ is left alone? If $w_2$ is re-optimised?
+  (c) Optimal Brain Surgeon predicts the increase after re-optimising as
+  $w_q^2/(2[\mat{H}^{-1}]_{qq})$. Check it against (b).
+
+  \item \medium\label{ex:ch08-storage} A $4096\times4096$ layer has 16-bit
+  weights. (a) How many megabytes does it take dense? (b) After pruning to
+  10\% density, how many in CSR with 32-bit column indices, in CSR with
+  16-bit indices, and as a bitmap plus values? (Include the row pointers,
+  4 bytes each, in CSR.) (c) Why are 16-bit column indices enough here?
+  (d) In a memory-bound decode step, what is the best speedup each format
+  could give over dense? Why would a real kernel fall short?
+
+  \item \medium\label{ex:ch08-lottery} Explain in words why the lottery
+  ticket experiment needs \emph{both} arms of
+  Figure~\ref{fig:ch08-lottery}(a). What would you conclude if only the
+  rewound networks had been trained? Then explain why finding a winning
+  ticket costs more training than simply training the dense network, and
+  what kind of discovery would change that.
+
+  \item \medium\label{ex:ch08-lora} A model has 40 blocks of width
+  $d = 5120$. LoRA adapters of rank $r = 8$ are added to the query and
+  value matrices ($d\times d$ each) of every block. (a) How many adapter
+  parameters are there? (b) How much memory do their training states
+  need at 16 bytes per parameter? (c) Up to what rank does factorising a
+  $5120\times5120$ matrix save parameters at all? (d) A server keeps 100
+  adapters in bf16 alongside one 13-billion-parameter base model. How much
+  memory do the adapters need, compared with 100 separate fine-tuned copies?
+  (e) What fraction of extra FLOPs does an unmerged adapter add to one
+  query projection?
+
+  \item \medium\label{ex:ch08-moe} (a) A token picks $k$ distinct experts
+  out of $E$ uniformly at random. Show that the probability that a given
+  expert is \emph{not} picked is $1-k/E$. (b) Assuming tokens choose
+  independently, derive the expected number of distinct experts touched by
+  a batch of $B$ tokens. (c) A ``fine-grained'' MoE layer has $E = 64$
+  experts and $k = 8$. How many experts does a batch of 8 tokens touch? Of
+  32? (d) For both $(E,k) = (8,2)$ and $(64,8)$, find the batch size at
+  which 90\% of the experts are touched on average. What does this mean for
+  decoding at realistic batch sizes?
+
+  \item \hard\label{ex:ch08-energy} A lab trains a $3\times10^{9}$-parameter
+  model on $2\times10^{12}$ tokens using A100s (312~TFLOP/s, 400~W) at
+  40\% utilisation, in a facility with PUE 1.2, on a grid emitting 0.4~kg
+  of CO$_2$ per kWh. (a) How many GPU-hours, MWh and tonnes of CO$_2$ does
+  training take? (b) How many days on 512 GPUs? (c) Serving the model costs
+  0.05~J per generated token at the GPU. How many tokens must be generated
+  before serving has used as much energy as training? (d) The lab could
+  instead have trained a compute-optimal model of the same quality, which
+  would be larger and cheaper to train. Explain qualitatively how the
+  answer to (c) bears on that choice.
+
+  \item \hard\label{ex:ch08-code} Write two NumPy functions.
+  \texttt{to\_2of4(W)} takes a matrix whose number of columns is a multiple
+  of 4, keeps the two largest-magnitude weights in every group of four
+  consecutive weights in each row, and returns the kept values (shape
+  $m\times n/2$) and their positions within each group as small integers
+  (shape $m\times n/2$). \texttt{matvec\_2of4(vals, idx, x)} computes
+  $\mat{W}_{\text{pruned}}\vect{x}$ using only the stored values. Verify
+  on a random matrix that every group keeps exactly two weights and that
+  your product matches the dense product of the pruned matrix.
+\end{exlist}

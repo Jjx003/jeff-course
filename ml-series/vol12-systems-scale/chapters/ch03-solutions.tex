@@ -1,0 +1,336 @@
+\section*{Chapter 3: Numbers in Few Bits}
+
+\solution{3.1}
+(a) Split the sixteen bits into fields: sign \texttt{0}, exponent
+\texttt{10000010}, fraction \texttt{0110000}. The sign is $+$. The exponent
+field is $10000010_2 = 128 + 2 = 130$; subtracting the bias $127$ gives a
+true exponent of $3$. The exponent field is neither all zeros nor all ones,
+so the number is normal and the significand is
+$(1.0110000)_2 = 1 + \tfrac14 + \tfrac18 = 1.375$. The value is
+$1.375\times2^3 = 11$.
+
+(b) First the magnitude: $0.15625 = \tfrac18 + \tfrac1{32} = 0.00101_2$.
+Move the binary point three places to put a single $1$ in front of it:
+$0.00101_2 = 1.01_2\times2^{-3}$. For fp16 ($E=5$, $M=10$, bias $15$):
+\begin{itemize}
+  \item sign bit $1$ (negative);
+  \item exponent field $-3 + 15 = 12 = 01100_2$;
+  \item fraction: the bits after the point, $01$, padded to ten bits:
+        $0100000000$.
+\end{itemize}
+The pattern is
+\par{\centering\texttt{1\,01100\,0100000000} $=$ \texttt{1011\,0001\,0000\,0000} $=$ \texttt{0xB100}\par}
+\noindent (regrouping into nibbles of four bits for the hexadecimal). No rounding was
+needed, because the significand has only two bits after the point.
+
+\solution{3.2}
+(a) The two formats have the same number of bits but spend them
+differently. fp16 has only five exponent bits, so its normal numbers stop at
+about $6\times10^{-5}$; many gradients are far smaller than that, because
+the loss is an average over a batch and gradients shrink as the model
+improves. In fp16 those gradients become imprecise subnormals or exactly
+zero, and the information they carried is lost. Loss scaling multiplies
+everything in the backward pass by a large power of two, lifting the small
+gradients into fp16's normal range, and divides it out again before the
+update. bf16 keeps fp32's eight exponent bits, so its range reaches down to
+about $10^{-38}$: the small gradients are already representable, and there
+is nothing to rescue.
+
+(b) bf16 pays for its range with precision: only seven fraction bits, so
+neighbouring numbers near a weight of size $w$ are about $w/128$ to $w/256$
+apart. An optimiser update is typically far smaller than that. When an
+update is less than half the gap, adding it and rounding returns the old
+weight unchanged, and this happens every step, always in the same direction
+(it is a bias, not random noise). The weight stops learning even though
+every step asks it to move. This is swamping, and it is why the weights
+are kept in fp32 (or updated with stochastic rounding) even when all the
+arithmetic is done in bf16.
+
+\solution{3.3}
+(a) Let $N = 2^{M+1}$. First we show the counter reaches $N$ exactly. Any
+integer $s$ with $2^k \le s < 2^{k+1}$ and $k \le M$ is representable,
+because the gap there is $2^{k-M} \le 1$, so the representable numbers in
+that range include every integer. Hence for every integer $s$ from $0$ to
+$N-1$, the exact sum $s+1$ (an integer at most $N$, and $N$ itself is a
+power of two) is representable, and the addition is exact. The counter
+therefore climbs through $1, 2, \ldots, N$ with no rounding at all.
+
+At $s = N = 2^{M+1}$ we have $k = M+1$, so the gap is $2^{M+1-M} = 2$. The
+exact result $N+1$ lies exactly halfway between the neighbours $N$ and
+$N+2$. Round-half-to-even picks the neighbour whose last fraction bit is
+$0$. $N = (1.00\ldots0)_2\times2^{M+1}$ has an all-zero fraction, while
+$N+2$ has fraction $00\ldots01$. So $N+1$ rounds to $N$, and the counter is
+stuck for good. The values:
+\begin{center}
+\begin{tabular}{lccccc}
+\toprule
+format & fp16 & bf16 & tf32 & E4M3 & E5M2 \\
+$M$ & 10 & 7 & 10 & 3 & 2 \\
+counter stops at $2^{M+1}$ & 2048 & 256 & 2048 & 16 & 8 \\
+\bottomrule
+\end{tabular}
+\end{center}
+(All of these are inside the formats' ranges, so overflow plays no part.)
+
+(b) $w = 2.5$ lies in $[2, 4) = [2^1, 2^2)$, so $\operatorname{ulp}(w) =
+2^{1-7} = 2^{-6} = 0.015625$, and $2.5$ is not at a power of two, so the
+gap is the same on both sides. By the stagnation
+condition~\eqref{eq:ch03-stagnation}, an update smaller in size than half
+the gap, $2^{-7} = 0.0078125$, is rounded away. An update of exactly
+$2^{-7}$ is a tie, and $2.5 = (1.0100000)_2\times2$ has an even last bit,
+so the tie also returns $2.5$. An update must therefore exceed $0.0078125$
+in size to change the weight at all (and then it moves by a full
+$0.015625$). With Adam's steps of roughly $\eta$, the weight is frozen for
+every $\eta$ below about $0.0078$, which includes essentially every
+learning rate used in practice.
+
+\solution{3.4}
+(a) $e^{12} \approx 162{,}755$, larger than fp16's maximum of $65{,}504$, so
+it overflows to $\infty$. The other exponentials are fine: $e^{10}\approx
+22{,}026$ and $e^{3}\approx 20.1$. The denominator is $\infty + 22{,}026 +
+20.1 = \infty$. The first output is $\infty/\infty = \text{NaN}$; the
+others are finite$/\infty = 0$. The result, $(\text{NaN}, 0, 0)$, is
+garbage, and the NaN will spread into everything computed from it.
+
+(b) Subtract the maximum, $12$: the shifted logits are $(0, -2, -9)$, and
+$e^0 = 1$, $e^{-2} = 0.13534$, $e^{-9} = 0.00012341$. Their sum is
+$1.13546$. Dividing,
+\[
+  \softmax(\vect z) \approx (0.8807,\; 0.1192,\; 0.0001087).
+\]
+All three shifted exponentials are comfortably inside fp16's range ($e^{-9}
+\approx 1.2\times10^{-4}$ is even above the smallest normal number
+$6.1\times10^{-5}$), and the probabilities sum to $1$.
+
+(c) A shifted exponential $e^{-x}$ (with $x = \max_j z_j - z_i \ge 0$)
+rounds to zero when it is below half the smallest positive fp16 number,
+$\tfrac12\cdot2^{-24} = 2^{-25}$. Taking logarithms, $e^{-x} < 2^{-25}$
+exactly when $x > 25\ln 2 \approx 17.33$. So a logit more than about $17.3$
+below the maximum gets probability exactly $0$. (Between $x\approx9.7$,
+where $e^{-x}$ drops below $2^{-14}$, and $17.3$ the value is subnormal and
+stored with reduced precision.) In practice frameworks run the softmax in
+fp32, where these thresholds are far away.
+
+\solution{3.5}
+(a) $\operatorname{SR}(x)$ takes the value $b$ with probability $p$ and $a$
+with probability $1-p$, so
+\[
+  \E[\operatorname{SR}(x)] = a(1-p) + bp = a + p(b-a)
+  = a + \frac{x-a}{b-a}(b-a) = x .
+\]
+
+(b) Write $h = b - a$, so $x = a + ph$. Then
+\[
+  \E[\operatorname{SR}(x)^2] = a^2(1-p) + b^2 p = a^2 + p(b^2 - a^2)
+  = a^2 + ph(a+b),
+\]
+and $x^2 = a^2 + 2aph + p^2h^2$. The variance is
+\begin{align*}
+  \Var[\operatorname{SR}(x)] &= \E[\operatorname{SR}(x)^2] - x^2
+  = ph(a+b) - 2aph - p^2h^2 \\
+  &= ph(b-a) - p^2h^2 = h^2\,p(1-p).
+\end{align*}
+Since $ph = x-a$ and $(1-p)h = b-x$, this is $(x-a)(b-x)$: zero when $x$ is
+representable, largest in the middle. The function $p(1-p)$ has its maximum
+$\tfrac14$ at $p = \tfrac12$, so the variance is at most $h^2/4 =
+(b-a)^2/4$.
+
+(c) \emph{Round to nearest.} From $b$, the exact result $b-\Delta$ is less
+than half a gap below $b$, so it rounds back to $b$. Nothing has changed,
+so the same thing happens at the next step and every step after: the total
+movement after $T$ steps is $0$, although $T\Delta$ was requested.
+
+\emph{Stochastic rounding.} Let $w_t$ be the stored weight after $t$
+steps. Whatever value $w_{t-1}$ has, part (a) gives $\E[w_t \given w_{t-1}]
+= w_{t-1} - \Delta$, because $\operatorname{SR}$ is unbiased on every
+interval between neighbours. Taking expectations of both sides (the tower
+property of expectation),
+\[
+  \E[w_t] = \E[w_{t-1}] - \Delta, \qquad\text{so}\qquad \E[w_T] = b - T\Delta .
+\]
+The expected total movement is exactly $T\Delta$, as requested. Each step
+usually does nothing and occasionally jumps a whole gap, but on average the
+weight moves at exactly the right speed. The price is the variance from (b).
+
+\solution{3.6}
+(a) The largest scaled gradient must stay at or below $65{,}504$:
+$0.2\,S \le 65{,}504$, so $S \le 327{,}520$. The largest power of two below
+that is $2^{18} = 262{,}144$ (giving $0.2\times2^{18} = 52{,}428.8$, safe);
+$2^{19}$ would give $104{,}857.6$, an overflow.
+
+(b) A scaled gradient is normal in fp16 if $S\abs{g} \ge 2^{-14}$, that is
+$\abs{g} \ge 2^{-14}/2^{18} = 2^{-32}$. Every observed gradient is at least
+$2^{-30}$, so with $S = 2^{18}$ \emph{all} of them land in the normal range,
+with full precision. (Even gradients down to $2^{-42}$ would avoid being
+flushed to zero.)
+
+(c) Now $0.5\times2^{18} = 131{,}072 > 65{,}504$: the backward pass
+overflows, the step is skipped and $S$ is halved to $2^{17}$. But $0.5\times
+2^{17} = 65{,}536$ still exceeds $65{,}504$, so the next step overflows too,
+and $S$ falls to $2^{16}$, where $0.5\times2^{16} = 32{,}768$ fits. Two
+steps are lost. With $S = 2^{16}$ the smallest gradients, $2^{-30}$, become
+$2^{-14}$: exactly the smallest normal fp16 number, so nothing is lost at
+the bottom either. A dynamic loss scaler does all of this automatically.
+
+\solution{3.7}
+(a) \emph{Strategy:} show that the computed root of the tree is each $x_i$
+multiplied by one rounding factor $(1+\delta)$ for every addition on its
+path to the root, then bound those factors.
+
+Label each addition (internal node of the tree) $\nu$, with its own
+rounding error $\delta_\nu$, $\abs{\delta_\nu}\le u$. We claim that the
+value computed at any node equals
+\[
+  \sum_{i \text{ below the node}} x_i \prod_{\nu \in P_i} (1+\delta_\nu),
+\]
+where $P_i$ is the set of additions on the path from leaf $i$ up to and
+including that node. For a leaf this holds with an empty product. If it
+holds for the two children, with values $\hat L$ and $\hat R$, then by the
+rounding model~\eqref{eq:ch03-model} the node computes $(\hat L + \hat
+R)(1+\delta_\nu)$, which multiplies every term of both sums by
+$(1+\delta_\nu)$; that is the claim for the parent. By induction it holds
+at the root, where each $P_i$ contains exactly $m$ additions, since the
+tree over $n = 2^m$ leaves has depth $m$. So
+\[
+  \hat s - s = \sum_{i=1}^{n} x_i\Bigl(\prod_{\nu\in P_i}(1+\delta_\nu) - 1\Bigr).
+\]
+Expanding the product of $m$ factors, $\prod(1+\delta_\nu) = 1 +
+\sum_{\nu}\delta_\nu + (\text{terms of order } u^2)$, and $\abs{\sum_\nu
+\delta_\nu} \le mu$. To first order, then,
+\[
+  \abs{\hat s - s} \;\lesssim\; \sum_i \abs{x_i}\, m u = m\,u\sum_i\abs{x_i}.
+\]
+(Exactly, $\abs{\prod(1+\delta_\nu) - 1} \le (1+u)^m - 1$, which is $mu$ to
+first order.) The same argument applied to the left-to-right sum, where
+$x_1$ and $x_2$ pass through $n-1$ additions, recovers the bound
+$(n-1)u\sum_i\abs{x_i}$ of equation~\eqref{eq:ch03-sumbound}.
+
+(b) For $n = 4096 = 2^{12}$ in bf16, $u = 2^{-8}$:
+\[
+  \text{pairwise: } 12\times2^{-8} \approx 0.047, \qquad
+  \text{left to right: } 4095\times2^{-8} \approx 16.0 .
+\]
+The pairwise bound guarantees an error of at most about $4.7\%$ of
+$\sum_i\abs{x_i}$; for positive data, where $\sum_i \abs{x_i} = s$, that is
+a relative error of at most $4.7\%$ (and typical errors are far smaller,
+about $0.2\%$ in Figure~\ref{fig:ch03-dotprod}b). The left-to-right bound
+allows an error sixteen times the size of the sum itself: no guarantee at
+all, and stagnation shows it can be approached.
+
+\solution{3.8}
+One possible solution, which runs as written:
+\begin{lstlisting}
+import numpy as np
+
+def to_bf16(x):
+    b = np.asarray(x, dtype=np.float32).view(np.uint32)
+    lsb = (b >> 16) & 1
+    b = (b + 0x7FFF + lsb) & 0xFFFF0000
+    return b.view(np.float32)
+
+def add(a, b):                       # one bf16 addition
+    return to_bf16(np.float32(a) + np.float32(b))
+
+def naive(xs):
+    s = np.float32(0)
+    for x in xs:
+        s = add(s, x)
+    return s
+
+def pairwise(xs):
+    xs = list(xs)
+    while len(xs) > 1:
+        if len(xs) % 2:
+            xs.append(np.float32(0))
+        pairs = zip(xs[0::2], xs[1::2])
+        xs = [add(a, b) for a, b in pairs]
+    return xs[0]
+
+def kahan(xs):
+    s, c = np.float32(0), np.float32(0)
+    for x in xs:
+        y = add(x, -c)               # correct the term
+        t = add(s, y)
+        c = add(add(t, -s), -y)      # what was lost
+        s = t
+    return s
+
+xs = [to_bf16(0.01)] * 10000
+for f in (naive, pairwise, kahan):
+    print(f.__name__, float(f(xs)))  # 4.0, 100.0, 99.0
+print("exact", float(xs[0]) * 10000)  # 100.09765625
+\end{lstlisting}
+(Here \texttt{add} rounds the exact sum to bf16: the sum of two bf16 numbers of
+similar size is exact in fp32, so rounding it once to bf16 is a correctly
+rounded bf16 addition.)
+
+\emph{The exact sum.} \texttt{to\_bf16(0.01)} is $0.010009765625$, so the
+exact sum of the stored values is $100.09765625$.
+
+\emph{Left to right: $4.0$.} While the sum is in $[2,4)$ the gap is
+$2^{1-7} = 2^{-6} = 0.015625$, and $0.01$ is more than half of it, so each
+addition rounds \emph{up} to $s + 0.015625$: the sum overshoots on its way
+to $4$. At $4$ the gap becomes $2^{-5} = 0.03125$; half of it, $0.015625$,
+exceeds $0.01$, so every further addition rounds back to $4$ (stagnation).
+The answer is off by $96\%$.
+
+\emph{Pairwise: $100.0$.} Adding two equal bf16 numbers just doubles them,
+which is exact; only where unequal partial sums meet (because $10{,}000$ is
+not a power of two) does rounding happen, and each number passes through
+only $14$ additions. Near $100$ the bf16 gap is $2^{6-7} = 0.5$, so
+$100.0$ is the representable number nearest the exact $100.098$: the best
+possible answer.
+
+\emph{Kahan: $99.0$.} Far better than the naive sum, but two gaps from the
+best answer. Kahan's method is only as good as the compensation term
+\texttt{c}, which is itself rounded to bf16 at every step. Its error bound
+is about $(2u + n u^2)\sum_i\abs{x_i}$, and in bf16 the second term is not
+negligible: $n u^2 = 10{,}000\times2^{-16}\approx0.15$. In fp32 that term
+would be $10^4\times2^{-48}$, utterly negligible, which is why compensated
+summation shines in higher precision.
+
+\solution{3.9}
+(a) Following Definition~\ref{def:ch03-scaling}:
+\begin{itemize}
+  \item E4M3: $448/0.05 = 8960$, and the largest power of two not exceeding
+        it is $s = 2^{13} = 8192$ (the amax becomes $409.6 \le 448$).
+  \item E5M2: $57{,}344/0.05 = 1{,}146{,}880$, giving $s = 2^{20} =
+        1{,}048{,}576$ (the amax becomes $52{,}428.8 \le 57{,}344$).
+\end{itemize}
+
+(b) In each case: scale, find the binade and its gap ($2^{k-M}$ for
+$[2^k, 2^{k+1})$), round to the nearest multiple of the gap, and divide
+back.
+\begin{itemize}
+  \item $0.031$ in E4M3: $0.031\times8192 = 253.95$, in $[128, 256)$ where
+        the gap is $2^{7-3} = 16$; the neighbours are $240$ and $256$, and
+        $256$ is nearer. Stored value $256/8192 = 0.03125$, relative error
+        $0.81\%$.
+  \item $0.031$ in E5M2: $0.031\times2^{20} = 32{,}505.9$, in $[16{,}384,
+        32{,}768)$ where the gap is $2^{14-2} = 4096$; the neighbours are
+        $28{,}672$ and $32{,}768$, and the latter is nearer. Stored value
+        $32{,}768/2^{20} = 0.03125$, relative error $0.81\%$ (by luck, a
+        power of two was nearby).
+  \item $0.0002$ in E4M3: $0.0002\times8192 = 1.6384$, in $[1,2)$ with gap
+        $0.125$; $1.6384/0.125 = 13.1$, so it rounds to $13\times0.125 =
+        1.625$. Stored value $1.625/8192 = 1.984\times10^{-4}$, relative
+        error $0.82\%$.
+  \item $0.0002$ in E5M2: $0.0002\times2^{20} = 209.7$, in $[128, 256)$
+        with gap $2^{7-2} = 32$; neighbours $192$ and $224$, and $224$ is
+        nearer ($14.3$ away against $17.7$). Stored value $224/2^{20} =
+        2.136\times10^{-4}$, relative error $6.8\%$.
+\end{itemize}
+E5M2's single missing fraction bit shows up directly: its gaps are twice as
+wide relative to the numbers, so its typical errors are about twice as
+large.
+
+(c) With the old scale $s = 8192$, the new largest entry becomes $0.2\times
+8192 = 1638.4$, far above $448$. E4M3 has no infinity, and the conversions
+used in fp8 training typically saturate, so every entry whose scaled value exceeds $448$ is stored as
+$448$, representing $448/8192 \approx 0.0547$. The largest entry, $0.2$, is
+stored as $0.0547$, a $73\%$ error, and every entry between about $0.055$
+and $0.2$ is flattened to the same value. The largest magnitude that
+survives unclipped is about $448/8192 \approx 0.055$. This is why delayed
+scaling takes the maximum amax over a history of recent steps, and why
+abrupt changes in a tensor (a loss spike, say) are exactly when fp8
+training is most fragile.

@@ -38,7 +38,7 @@ z = np.array([1.0, 2.0, 3.0]); k = np.array([0.5, 1.0, 0.5])
 y = tconv1d(z, k, 2)
 print("1D:", y)
 
-fig = plt.figure(figsize=(lm.WIDTHS["text"], 3.9))
+fig = plt.figure(figsize=(lm.WIDTHS["text"], 3.45))
 gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 1.05], hspace=0.28, wspace=0.25)
 ax = fig.add_subplot(gs[0, :])
 ax.set_aspect("equal"); ax.axis("off")

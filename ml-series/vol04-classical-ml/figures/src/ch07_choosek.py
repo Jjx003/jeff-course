@@ -84,14 +84,28 @@ def fig_dendrogram():
     # map cluster ids to colours by mean x
     ids = sorted(set(cl), key=lambda c: X[cl == c, 0].mean() + 2 * X[cl == c, 1].mean())
     cmap = {c: COLS[i] for i, c in enumerate(ids)}
-    fig, axs = plt.subplots(1, 2, figsize=(5.0, 2.4),
-                            gridspec_kw=dict(width_ratios=[0.85, 1.15], wspace=0.25))
+    fig, axs = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.45),
+                            gridspec_kw=dict(width_ratios=[1.0, 1.0], wspace=0.22))
     ax = axs[0]
-    for i, (p, lab) in enumerate(zip(X, labels)):
+    # place each letter in whichever of 12 directions keeps it farthest from
+    # every point and every letter already placed (greedy, crowded points first)
+    r_lab = 0.32
+    dirs = [np.array([np.cos(a), np.sin(a)]) for a in np.linspace(0, 2 * np.pi, 12, endpoint=False)]
+    crowd = [np.sort(np.linalg.norm(X - p, axis=1))[1] for p in X]
+    placed = []
+    for i in np.argsort(crowd):
+        p = X[i]
+        def clearance(d):
+            q = p + r_lab * d
+            others = [np.linalg.norm(q - X[j]) for j in range(len(X)) if j != i]
+            others += [np.linalg.norm(q - t) * 0.8 for t in placed]
+            return min(others)
+        d = max(dirs, key=clearance)
+        q = p + r_lab * d
+        placed.append(q)
+        ax.text(*q, labels[i], fontsize=7.5, color=lm.INK, ha="center", va="center", zorder=4)
+    for i, p in enumerate(X):
         ax.scatter(*p, s=18, color=cmap[cl[i]], zorder=3, lw=0)
-        cen = X[cl == cl[i]].mean(0)
-        v = p - cen; v = v / (np.linalg.norm(v) + 1e-9)
-        ax.text(p[0] + 0.3 * v[0], p[1] + 0.3 * v[1], lab, fontsize=7.5, color=lm.INK, ha="center", va="center")
     ax.set_aspect("equal"); ax.set_xticks([]); ax.set_yticks([])
     ax.margins(0.12)
     for s in ax.spines.values():
@@ -112,7 +126,8 @@ def fig_dendrogram():
         return cmap[cs.pop()] if len(cs) == 1 else "#888888"
     dendrogram(Z, labels=labels, ax=ax, link_color_func=link_col, leaf_font_size=7.5)
     ax.axhline(cut, color=lm.INK, lw=0.8, ls="--")
-    ax.text(ax.get_xlim()[1], cut - 0.07, "cut here:\n3 clusters", fontsize=7.2, ha="right", va="top", linespacing=1.0)
+    ax.set_xlim(0, 162)
+    ax.text(161, cut + 0.08, "cut here:\n3 clusters", fontsize=7.2, ha="right", va="bottom", linespacing=1.0)
     ax.set_ylabel("merge distance", labelpad=1)
     ax.spines["bottom"].set_visible(False)
     ax.tick_params(axis="x", length=0)

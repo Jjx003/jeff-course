@@ -70,8 +70,6 @@ def fig_geometry():
     nw = np.linalg.norm(w)
     for c, col, lab in ((0.4, lm.GOLD, "0.4"), (1.0, lm.ACCENT, "1"), (3.0, lm.PURPLE, "3")):
         ax.plot(s, sigmoid(c * nw * s), color=col, lw=1.8)
-        xl = 1.4 / (c * nw)
-        ax.text(-2.9 if c == 0.4 else 0.05 + (0.35 if c == 1 else 0.0), 0.0, "", fontsize=1)
     ax.text(2.95, 0.7, "$0.4\\,\\mathbf{w}$", color=lm.WARN, fontsize=8, ha="right")
     ax.text(1.3, 0.8, "$\\mathbf{w}$", color=lm.ACCENT, fontsize=8, ha="left")
     ax.text(0.2, 0.97, "$3\\,\\mathbf{w}$", color=lm.PURPLE, fontsize=8, ha="left")
@@ -91,7 +89,7 @@ def fig_losses():
     sq = (1 - sigmoid(z)) ** 2
     zo = (z <= 0).astype(float)
     hinge = np.maximum(0, 1 - z)
-    fig, axs = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.15), gridspec_kw=dict(wspace=0.38))
+    fig, axs = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.35), gridspec_kw=dict(wspace=0.28))
     ax = axs[0]
     ax.plot(z, hinge, color=lm.GRAY, lw=1.0, ls="--")
     ax.plot(z[z <= 0], zo[z <= 0], color=lm.INK, lw=1.4)
@@ -100,8 +98,8 @@ def fig_losses():
     ax.plot(z, ce, color=lm.ACCENT, lw=2.0)
     ax.text(-2.95, 3.75, "cross-entropy", color=lm.ACCENT, fontsize=8)
     ax.text(-0.75, 2.9, "hinge (Chapter 5)", color="#777777", fontsize=7.5)
-    ax.text(-3.9, 1.12, "0--1", color=lm.INK, fontsize=8)
-    ax.text(-3.9, 0.4, "squared error", color=lm.WARN, fontsize=8)
+    ax.text(-3.9, 1.12, "0\u20131", color=lm.INK, fontsize=8)
+    ax.text(-3.9, 0.22, "squared error", color=lm.WARN, fontsize=8)
     ax.set_xlim(-4, 4); ax.set_ylim(0, 4.2)
     ax.set_xlabel("margin $z$ ($z > 0$: right side, $z < 0$: wrong side)")
     ax.set_ylabel("loss on one example")
@@ -114,8 +112,9 @@ def fig_losses():
     ax.plot(z, gsq, color=lm.GOLD, lw=1.8)
     ax.text(-1.9, 0.97, "cross-entropy", color=lm.ACCENT, fontsize=8)
     ax.text(1.35, 0.3, "squared error", color=lm.WARN, fontsize=8)
-    lm.annotate(ax, "confidently wrong:\nsquared error\nbarely pushes", (-3.4, 0.04), (-2.6, 0.38),
-                color="#555555")
+    ax.annotate("confidently wrong,\nyet squared error\nbarely pushes", xy=(-3.4, 0.045), xytext=(-3.85, 0.37),
+                color="#555555", fontsize=7.5, va="bottom",
+                arrowprops=dict(arrowstyle="-|>", color="#555555", lw=0.8, shrinkA=2, shrinkB=3))
     ax.set_xlim(-4, 4); ax.set_ylim(0, 1.05)
     ax.set_xlabel("margin $z$")
     ax.set_ylabel("$|\\partial \\ell / \\partial a|$")

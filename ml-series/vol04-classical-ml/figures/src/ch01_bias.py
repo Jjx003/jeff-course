@@ -35,7 +35,7 @@ ax.scatter(x, y, s=28, color=lm.INK, zorder=5)
 for q in (0.8, 5.6):
     ax.axvline(q, color=lm.GRAY, lw=0.7, ls=":")
     ax.text(q + 0.08, 0.15, "?", ha="left", va="bottom", fontsize=11, color=lm.ACCENT, fontweight="bold")
-ax.text(5.95, 2.95, "nearest\nneighbour", color=lm.BLUE, fontsize=8, ha="right", va="top")
+ax.text(6.55, 2.95, "nearest\nneighbour", color=lm.BLUE, fontsize=8, ha="right", va="top")
 ax.text(5.75, 3.55, "join the\ndots", color=lm.GREEN, fontsize=8, ha="left", va="bottom")
 ax.text(4.35, 4.75, "degree-5\npolynomial", color=lm.PURPLE, fontsize=8, ha="right", va="top")
 ax.text(5.6, 5.06, "polynomial says 17.5 here (far off the top)", color=lm.PURPLE, fontsize=7,

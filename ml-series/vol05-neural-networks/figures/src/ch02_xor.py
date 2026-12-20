@@ -1,6 +1,6 @@
 """Chapter 2: XOR, solved by training.
  - ch02_xor_hidden:  what a *learned* 2-2-1 network does to the plane.
-   Small multiples of one run (random start 4) at several training steps:
+   Small multiples of one run (random start 12) at several training steps:
    the unit square's grid and the four points mapped to hidden space
    h = tanh(W1 x + b1), with the output unit's line (dashed) and its two
    half-planes shaded.
@@ -113,25 +113,22 @@ def fig_hidden(seed=12, snaps=(0, 50, 90, 2000)):
         Hx = f(X)
         points(ax, Hx, Y, s=30)
         if k == 0 or st == snaps[-1]:
-            cen = Hx.mean(0)
             merged = np.linalg.norm(Hx[1] - Hx[2]) < 0.1
+            # hand-placed label offsets (points), chosen to keep every label inside its panel
+            if k == 0:
+                offs = {0: ((-6, -11), "right"), 1: ((0, -12), "center"),
+                        2: ((-7, -2), "right"), 3: ((-7, 2), "right")}
+            else:
+                offs = {0: ((5, 5), "left"), 1: ((-7, 4), "right"), 3: ((-7, -2), "right")}
             for i in range(4):
                 if merged and i == 2:
                     continue
                 q = Hx[i]
                 lab = "$(0,1),(1,0)$" if (merged and i == 1) else f"$({int(X[i,0])},{int(X[i,1])})$"
-                if k == 0:     # push labels away from the centre of the four points
-                    d = q - cen
-                    d = d / (np.linalg.norm(d) + 1e-9)
-                    off, ha = (9 * d[0], 9 * d[1] - 3), ("left" if d[0] >= 0 else "right")
-                else:          # final panel: keep labels inside the box
-                    if merged and i == 1:
-                        off, ha = (-6, -13), "center"
-                    else:
-                        off, ha = ((4, 6), "left") if q[0] < 0 else ((-6, 6), "right")
+                off, ha = offs[i]
                 ax.annotate(lab, q, xytext=off, textcoords="offset points",
-                            fontsize=7, color=lm.INK, ha=ha, zorder=7,
-                            bbox=dict(fc="white", ec="none", alpha=0.75, pad=0.4))
+                            fontsize=7, color=lm.INK, ha=ha, va="center", zorder=7,
+                            bbox=dict(fc="white", ec="none", alpha=0.8, pad=0.4))
         ax.set_xlim(-1.12, 1.12); ax.set_ylim(-1.12, 1.12)
         ax.set_xticks([-1, 0, 1]); ax.set_yticks([-1, 0, 1])
         ax.tick_params(labelsize=7, length=2, pad=1.5)
@@ -140,7 +137,7 @@ def fig_hidden(seed=12, snaps=(0, 50, 90, 2000)):
             ax.set_ylabel("$h_2$", rotation=0, labelpad=4)
         else:
             ax.set_yticklabels([])
-        ax.set_title(f"step {st}, loss {loss:.2f}", fontsize=8.5)
+        ax.set_title(f"step {st}, loss " + (f"{loss:.2f}" if loss >= 0.01 else f"{loss:.3f}"), fontsize=8.5)
         ax.set_aspect("equal")
         print(f"step {st}: loss {loss:.3f}, p={np.round(p, 2)}, H={np.round(Hx, 2).tolist()}")
     print("final weights", np.round(W1, 2).tolist(), np.round(b1, 2).tolist(),

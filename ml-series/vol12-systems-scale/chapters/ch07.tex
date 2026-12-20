@@ -1,0 +1,1511 @@
+% ============================================================
+% Volume 12, Chapter 7 — Serving Models
+% Figures (matplotlib, figures/src/):
+%   ch07_economics.py  what a decode step reads; cost per million tokens
+%   ch07_roofline.py   serving operations on the roofline; decode-step intensity
+%   ch07_chunked.py    a long prompt arrives: whole vs chunked prefill
+%   ch07_batching.py   static vs continuous batching (synthetic workload)
+%   ch07_kvbudget.py   how 80 GB is spent; sequences that fit vs context
+%   ch07_little.py     Little's law by counting (synthetic arrivals)
+%   ch07_quant.py      int4 grids, granularity, error vs bits (synthetic)
+%   ch07_gptqgeom.py   two correlated weights: RTN vs GPTQ vs best
+%   ch07_gptqawq.py    GPTQ and AWQ on a synthetic layer
+%   ch07_specbatch.py  speculative decoding speedup vs batch size
+% TikZ inline: one step of a continuous-batching server (stepflow);
+%   a weight-only int4 kernel (w4a16).
+% Running model: LLaMA-7B shape as in Vol. 8 (N = 6.7e9, L = 32, d = 4096,
+%   32 heads of width 128; 0.5 MiB of bf16 KV cache per token), and the
+%   same shape with 8 KV heads where stated. Running GPU: A100 80 GB
+%   (P = 312 TFLOP/s bf16, 624 TOPS int8, beta = 2.0 TB/s).
+% Notation: B = sequences decoding together; c = cached tokens per
+%   sequence; b_kv = KV bytes per token; Q_w = bytes of weights;
+%   g = query heads per KV head; s = quantisation scale; G = group size.
+%   GB = 1e9 bytes. Dollar figures assume $2 per GPU-hour (illustrative).
+% ============================================================
+\chapter{Serving Models}\label{ch:07}
+
+\begin{bridge}
+You can place any kernel on the roofline (Chapter~\ref{ch:02}), you know
+what numbers in eight and four bits can and can't represent
+(Chapter~\ref{ch:03}), you can count a model's bytes (Chapter~\ref{ch:04}),
+and you've seen paged attention pack many KV caches into one GPU
+(Chapter~\ref{ch:06}). From \seevol{8}{Chapter 6} you know the two phases
+of generation, why decoding is memory-bound, and how speculative decoding
+works. This chapter turns those pieces into the engineering of a serving
+system: what a token costs, how to schedule thousands of requests on a few
+GPUs, how to shrink weights to four bits without wrecking the model, and
+when speculation pays.
+\end{bridge}
+
+Here is a strange fact about running a chatbot. Ask a 7-billion-parameter
+model on an A100 to answer a single user, and the GPU's tensor cores sit
+idle more than 99\% of the time. Nothing is broken. Each new token needs
+every weight of the model, so the GPU must stream all 13.4~GB of them from
+memory, about 6.7~ms of reading, and then spends 0.04~ms doing the
+arithmetic. The rest of the time the most expensive part of the chip is
+waiting for a delivery.
+
+That fact turns serving into its own discipline, with its own economics.
+A model like Meta's Llama~2~7B (2023) was trained on about 2 trillion
+tokens. By the rule $C \approx 6ND$ from \seevol{8}{Chapter 3}, that cost
+around $6\times6.7\times10^{9}\times2\times10^{12}\approx 8\times10^{22}$
+FLOPs. Generating a token costs about $2N$ FLOPs, so the model's lifetime
+inference matches its training compute after $3D = 6$ trillion generated
+tokens, a number a popular service can reach. And that comparison is
+flattering to inference, because it counts FLOPs. Training runs its matrix
+products on the flat part of the roofline; naive decoding runs at well
+under 1\% of peak. Measured in GPU-hours, which is what anyone actually
+pays for, a carelessly served token can cost a hundred times what its
+arithmetic suggests.
+
+So the questions of this chapter are all versions of one question: how do
+you keep the arithmetic units busy when the workload is a stream of
+independent people, each wanting one token at a time? The answers are a
+small set of very good ideas. Batch requests together so they share the
+weight reads, and keep the batch full as requests come and go. Budget the
+KV cache, because it, not the weights, decides how big the batch can be.
+Store weights and caches in fewer bits, so there is less to read. And use
+spare arithmetic to guess ahead.
+
+% ------------------------------------------------------------
+\section{What a token costs}\label{sec:ch07-economics}
+
+Let's begin with the user's view. Someone types a prompt and presses
+enter. They wait for the first word to appear, the \emph{time to first
+token} (TTFT), and then watch the reply stream out at some pace, measured
+as the \emph{time per output token} (TPOT), also called the inter-token
+latency.\sidenote{Reading speed is a handy yardstick: a fluent reader
+manages very roughly 4 to 5 words, so 5 to 7 tokens, per second. A TPOT of
+50~ms streams 20 tokens per second, comfortably ahead of the eye.} The
+operator of the service sees a third number: \emph{throughput}, the tokens
+generated per second by each GPU, summed over every user it is serving.
+Throughput divided into the price of the GPU is the cost of a token.
+
+These goals pull against each other, and the first job is to see exactly
+how. We'll use one simple model throughout, the max model of
+Chapter~\ref{ch:02}: a step takes as long as the slower of its arithmetic
+and its memory traffic.
+
+\subsection{Anatomy of a decode step}
+
+Suppose $B$ sequences are decoding together, and each has $c$ tokens
+already in its KV cache. One decoding step pushes one new token per
+sequence through the model. What does it read, and what does it compute?
+
+\begin{itemize}
+  \item \emph{The weights.} All of them, once, however large the batch:
+        $Q_{\mathrm{w}}$ bytes, which is $2N$ for $N$ parameters in bf16.
+        Each weight is then used once per sequence, in one multiply and
+        one add, for $2NB$ FLOPs.
+  \item \emph{The caches.} Each sequence attends over its own $c$ cached
+        keys and values, in every layer. If $b_{\mathrm{kv}}$ is the number
+        of cache bytes per token (for our 7B model,
+        $b_{\mathrm{kv}} = 2\times32\times4096\times2 = 524{,}288$ bytes,
+        half a mebibyte, as \seevol{8}{Chapter 6} computed), the caches
+        contribute $Bcb_{\mathrm{kv}}$ bytes. The attention arithmetic is
+        $4Lcd$ FLOPs per sequence: $2cd$ per layer for the scores and as
+        many again for the weighted sum of values.
+\end{itemize}
+Putting the two together in the max model gives the step time
+\begin{equation}\label{eq:ch07-step}
+  t_{\text{step}}(B) = \max\!\Big(
+    \underbrace{\frac{2NB + 4LcdB}{P}}_{\text{arithmetic}},\;
+    \underbrace{\frac{Q_{\mathrm{w}} + Bcb_{\mathrm{kv}}}{\beta}}_{\text{memory}}
+  \Big),
+\end{equation}
+with $P$ the peak arithmetic rate and $\beta$ the memory bandwidth, as in
+Chapter~\ref{ch:02}. Every user receives one token per step, so the TPOT
+is $t_{\text{step}}$ and the throughput is $B/t_{\text{step}}$.
+
+Figure~\ref{fig:ch07-economics}(a) draws equation~\eqref{eq:ch07-step} for
+contexts of $2{,}048$ tokens. The grey band is the weights: $6.7$~ms,
+whatever $B$ is. The coral wedge is the caches, growing with every sequence
+added. The arithmetic, the dashed line, never catches up. And the batch
+can't grow forever, because the caches must fit in memory: after
+$13.4$~GB of weights, an 80~GB A100 has room for $66.6/1.07 \approx 62$
+caches of this length.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_economics.pdf}
+\caption{What a decode step reads and what a token costs, in the idealised
+max model (LLaMA-7B shape, bf16, A100 peaks). (a) Contexts of $2{,}048$
+tokens. The weight read is fixed; each added sequence brings its own cache,
+until memory is full at $B=62$ and every step reads the whole 80~GB.
+Arithmetic at peak speed would take a small fraction of the step.
+(b) The cost of a generated token at an assumed \$2 per GPU-hour falls
+steeply with batch size until memory runs out (dots). Shorter contexts
+and fewer KV heads (smaller caches) let the batch grow further. Only the
+last configuration comes near the floor set by arithmetic alone.}
+\label{fig:ch07-economics}
+\end{widefigure}
+
+Look at the right end of panel (a). When the memory is full, the step
+reads \emph{everything in it}: the weights plus every cache, which together
+fill the GPU. So the step takes $M_{\text{GPU}}/\beta = 80/2.0 = 40$~ms,
+where $M_{\text{GPU}}$ is the memory capacity. That gives a strikingly
+simple rule for the memory-bound regime. A full GPU generates one token for
+each sequence it holds every $M_{\text{GPU}}/\beta$ seconds, so, as long as
+the step stays memory-bound,
+\begin{equation}\label{eq:ch07-fullrule}
+  \text{throughput at full memory} \approx
+  \frac{B_{\max}}{M_{\text{GPU}}/\beta} ,
+\end{equation}
+where $B_{\max}$ is the number of sequences that fit. To serve more tokens
+per second from the same GPU you must fit more sequences into it, and the
+cache is what decides how many fit. That is why so much of this chapter is
+about bytes.
+
+\begin{example}{The price of a token}{ch07-price}
+Rent the A100 for \$2 per hour (an illustrative figure; prices vary), and
+generate with contexts of $2{,}048$ tokens.
+
+\emph{One user.} Equation~\eqref{eq:ch07-step} with $B=1$: the memory term
+is $(13.4\times10^9 + 2048\times524{,}288)/(2.0\times10^{12}) = 7.24$~ms,
+far above the arithmetic term ($0.05$~ms). So the GPU makes
+$1/0.00724 = 138$ tokens per second. An hour is $3{,}600$ seconds, so a
+million tokens takes $10^6/138 = 7{,}250$ seconds, $2.01$ hours, and
+costs \$4.02.
+
+\emph{Full memory.} With $B = 62$ the step takes 40~ms, the GPU makes
+$62/0.040 = 1{,}550$ tokens per second, and a million tokens cost
+$\$2\times10^6/(1{,}550\times3{,}600) = \$0.36$, eleven times less. Each
+user now waits 40~ms per token instead of 7.2~ms: 25 tokens per second,
+still faster than anyone reads.
+
+\emph{The floor.} If every one of the $2N = 1.34\times10^{10}$ FLOPs per
+token ran at $312$~TFLOP/s, a token would take $43\ \mu$s of GPU time,
+and a million would cost $\$0.024$. Even at full memory we are fifteen
+times above it.
+\end{example}
+
+Panel (b) of Figure~\ref{fig:ch07-economics} repeats the calculation for
+other configurations. Long contexts are expensive because their caches
+crowd out the batch: at $8{,}192$ tokens only 15 sequences fit and a
+million tokens costs \$1.44. A model whose attention uses 8 KV heads
+instead of 32 (grouped-query attention, \seevol{8}{Chapter 7}) has caches
+four times smaller, fits four times the sequences, and costs a quarter as
+much. With both small caches and short contexts, the batch finally grows
+large enough for the arithmetic to become the limit, and the cost reaches
+the floor.
+
+\begin{pitfall}
+\emph{``Tokens per second'' means two different things.} A benchmark
+reporting 140 tokens per second at batch 1 and another reporting 1{,}500
+at batch 62 can describe the same GPU, the same model and the same
+software. The first is the speed each user sees; the second is the
+throughput the operator pays for. Always ask which one, and at what batch
+size and context length. The honest summary is the whole curve: throughput
+against TPOT, as the batch grows.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Prefill and decode on the roofline}\label{sec:ch07-phases}
+
+\seevol{8}{Chapter 6} split a request into two phases: the \emph{prefill},
+which reads the whole prompt in one parallel pass and fills its KV cache,
+and \emph{decoding}, one pass per generated token. With the roofline in
+hand we can now say precisely where each phase sits, and why the two make
+uneasy neighbours on one GPU.
+
+Recall the punchline of Chapter~\ref{ch:02}'s thin matrix products: the
+arithmetic intensity of a linear layer is about $M$, the number of tokens
+that pass through it together, because each weight fetched from memory is
+used once per token. A prefill of $1{,}000$ prompt tokens multiplies a
+$1000\times4096$ activation matrix by a $4096\times4096$ weight matrix, an
+intensity of $1000\cdot4096^2/(2\cdot1000\cdot4096 + 4096^2) = 672$
+FLOP/byte, far past the A100's ridge of 156. A decode step for $B$
+sequences feeds $B$ tokens through the same weights, an intensity of
+about $B$. Figure~\ref{fig:ch07-roofline}(a) places these on the roofline.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_roofline.pdf}
+\caption{Prefill and decode on the A100 roofline. (a) A linear layer fed
+$B$ decode tokens has intensity about $B$; the prefill of a 1{,}000-token
+prompt sits on the flat roof. Decode attention is stuck at intensity $g$,
+the number of query heads per KV head, however large the batch.
+(b) The intensity of a whole decode step for the LLaMA-7B shape rises with
+the batch but levels off, because the caches grow with the batch while the
+weights don't. With standard attention and 2{,}048-token contexts it
+levels off at about 13.5, a twelfth of the ridge; only small caches let it
+reach the ridge.}
+\label{fig:ch07-roofline}
+\end{widefigure}
+
+The linear layers are the easy part: batch enough sequences and they climb
+the slope. But the attention points refuse to move, and they are the reason
+the coral wedge of Figure~\ref{fig:ch07-economics} exists.
+
+\begin{whybox}{Why doesn't batching help the attention part of decoding?}
+Batching helps a linear layer because every sequence uses the \emph{same}
+weights: one read serves the whole batch. Attention has no shared operand.
+Sequence~A's new query attends to A's keys and values; sequence~B's query
+attends to B's. Nothing fetched for A is any use to B.
+
+So count one sequence on its own, in one layer. Its cache holds $c$ keys
+and $c$ values, each of width $h_{\mathrm{kv}}d_{\mathrm{head}}$, where
+$h_{\mathrm{kv}}$ is the number of KV heads and $d_{\mathrm{head}}$ the
+head width. In bf16 that is $2\cdot c\cdot h_{\mathrm{kv}}d_{\mathrm{head}}
+\cdot 2 = 4ch_{\mathrm{kv}}d_{\mathrm{head}}$ bytes. Each of the $h$ query
+heads scores one query against $c$ keys ($2cd_{\mathrm{head}}$ FLOPs) and
+averages $c$ values (another $2cd_{\mathrm{head}}$): $4chd_{\mathrm{head}}$
+FLOPs in all. The intensity is
+\[
+  \frac{4chd_{\mathrm{head}}}{4ch_{\mathrm{kv}}d_{\mathrm{head}}}
+  = \frac{h}{h_{\mathrm{kv}}} = g .
+\]
+Neither $c$ nor $B$ appears. With standard multi-head attention, $g = 1$:
+each cached byte is used for one FLOP, then thrown away until the next
+step. Grouped-query attention lets $g$ query heads share each KV head, so
+every cached byte is used $g$ times. That is the whole reason it speeds up
+decoding, and why storing the cache in fewer bits (Section~\ref{sec:ch07-kvcache})
+pays off directly.
+\end{whybox}
+
+Panel (b) of Figure~\ref{fig:ch07-roofline} combines the two parts into the
+intensity of a whole step, the FLOPs of equation~\eqref{eq:ch07-step}
+divided by its bytes. For small $B$ the weights dominate the traffic and
+the intensity grows like $B$. For large $B$ the caches dominate both
+traffic and growth, and dividing top and bottom by $B$ shows where it
+levels off:
+\begin{equation}\label{eq:ch07-intensity-limit}
+  I_{\text{step}} = \frac{(2N + 4Lcd)B}{Q_{\mathrm{w}} + Bcb_{\mathrm{kv}}}
+  \;\xrightarrow{\;B\to\infty\;}\; \frac{2N + 4Lcd}{cb_{\mathrm{kv}}}.
+\end{equation}
+For our 7B model with $c = 2{,}048$ this limit is
+$(1.34\times10^{10} + 1.07\times10^{9})/1.07\times10^{9} \approx 13.5$. No
+batch, however large, makes a decode step with these caches compute-bound
+on an A100; memory runs out first anyway. Shrink the caches by a factor of
+four and the limit is 54; shrink them by sixteen and it finally clears the
+ridge.
+
+\subsection{When a long prompt arrives}
+
+Prefill and decode are opposites: one is compute-bound, the other
+memory-bound. That sounds like a perfect pairing, and it can be, but
+first it causes trouble. A server has many users mid-reply when a new
+request arrives with a long prompt. The simplest scheduler runs the new
+prefill as soon as it can, in a step of its own. While that step runs,
+nobody else gets a token.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_chunked.pdf}
+\caption{A 4{,}000-token prompt arrives while 32 sequences are decoding
+(simulated with the max model: LLaMA-7B shape, A100 peaks, caches of about
+1{,}000 tokens). Each bar is one step, drawn as tall as it lasts.
+(a) Prefilling the whole prompt in one step freezes every decoding user for
+185~ms. (b) Chunked prefill feeds the prompt in 512-token pieces alongside
+the decode tokens; nobody stalls, the steps stretch to 22--26~ms while the
+chunks pass, and the new request's first token comes only 11~ms later than
+in (a).}
+\label{fig:ch07-chunked}
+\end{figure}
+
+Figure~\ref{fig:ch07-chunked}(a) simulates this. Thirty-two users are
+decoding happily at 15.1~ms per token, when a 4{,}000-token prompt arrives.
+Its prefill does $2N\times4000 \approx 5.4\times10^{13}$ FLOPs, plus the
+attention, and takes 185~ms. Every user's stream stalls for that long, a
+hiccup they can see. Under heavy traffic, with new prompts arriving every
+second, these hiccups make the TPOT ragged.
+
+The fix is \emph{chunked prefill}: cut the prompt into pieces, say 512
+tokens, and add one piece to each ordinary decode step. A step then
+carries $32 + 512 = 544$ tokens through the linear layers, an intensity
+of several hundred, so it is compute-bound and takes about
+$2N\times544/P \approx 23$~ms. Panel (b) shows the result: eight slightly
+slower steps instead of one enormous one. The decode tokens ride along on
+weight reads that the prefill chunk needs anyway, so they cost almost
+nothing extra, and the new request's first token arrives at nearly the
+same time as before. Chunking turns the clash between the two phases into
+the pairing it promised to be: the compute-bound chunk fills the
+arithmetic units that memory-bound decoding leaves idle. The chunk size is
+a dial. Bigger chunks finish prompts sooner, so the TTFT is lower;
+smaller chunks keep every step short, so the TPOT is steadier.
+
+Chunked prefill entered serving systems around 2023; one early design,
+called Sarathi, described it as letting decodes ``piggyback'' on prefill
+chunks. A more radical answer, explored in systems such as Splitwise and
+DistServe in 2023--24, is \emph{disaggregation}: run prefills on one pool
+of GPUs and decoding on another, and ship each finished KV cache across
+the network. Each pool can then be sized and tuned for its own phase, at
+the price of moving the caches: a 4{,}000-token cache of our 7B model is
+about 2~GB.
+
+\begin{keyidea}
+A linear layer's intensity is the number of tokens passing through it
+together, so prefill is compute-bound and decode is not. Decode attention
+is stuck at intensity $g$ because no two sequences share a cache. Mixing
+chunks of prefill into decode steps puts the idle arithmetic to work.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Continuous batching}\label{sec:ch07-batching}
+
+Batching is the single biggest lever we have: Example~\ref{ex:ch07-price}
+showed it cutting the cost of a token elevenfold. But requests don't come
+in neat batches. They arrive whenever people press enter, with prompts of
+every length, and they finish whenever the model happens to emit an
+end-of-sequence token, after five tokens or two thousand. How do you batch
+a stream like that?
+
+The obvious approach borrows from training. Collect requests until you
+have $B$ of them, pad them to a common length, and run the batch until
+every member has finished. This is \emph{static batching}, and
+Figure~\ref{fig:ch07-batching}(a) shows what it does to a GPU. Every row is
+one of eight slots in the batch; every coloured bar is a request. When a
+short request finishes, its slot sits empty, because the next batch can't
+start until the longest request in this one is done. New requests, which
+may have arrived long ago, wait in the queue the whole time.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_batching.pdf}
+\caption{Static versus continuous batching, on a synthetic workload of
+requests whose output lengths are log-normal (median 100 tokens), with a
+queue that never runs dry. (a) Static batching with 8 slots: dashed lines
+mark batch boundaries, and white space is a slot waiting for the longest
+request in its batch. In 600 steps it produces 2{,}213 tokens.
+(b) Continuous batching refills a slot at the next step and produces
+4{,}800, one per slot per step. (c) The useful fraction of slot-steps
+under static batching falls as the batch grows, because the longest of
+many requests is much longer than a typical one. Time is counted in steps,
+treating each step as equally long.}
+\label{fig:ch07-batching}
+\end{widefigure}
+
+How much does that waste? If a batch holds requests of lengths
+$\ell_1,\dots,\ell_B$, it occupies $B$ slots for $\max_i \ell_i$ steps but
+produces only $\sum_i \ell_i$ tokens. The useful fraction is
+\begin{equation}\label{eq:ch07-static}
+  \text{utilisation} = \frac{\sum_{i=1}^{B}\ell_i}{B\,\max_i \ell_i}
+  = \frac{\text{mean length in the batch}}{\text{longest length in the batch}}.
+\end{equation}
+Output lengths in real chat traffic are wildly uneven, and the longest of
+$B$ draws from an uneven distribution grows steadily with $B$. Panel (c)
+shows the consequence for our synthetic lengths: with 8 slots, only 39\%
+of slot-steps produce a token; with 64, only 22\%. The bigger the batch,
+the more of it is idle.
+
+\begin{intuition}
+Static batching is a tour bus that won't leave the depot until it is
+full, and won't return until its last passenger has reached the farthest
+stop. Everyone who gets off early leaves an empty seat for the rest of
+the trip, and the queue at the depot keeps growing. Continuous batching is
+a metro train: at every station some passengers step off and others step
+on, so the seats stay full. The train never waits for one long journey to
+finish.
+\end{intuition}
+
+The metro version is \emph{continuous batching}, also called
+iteration-level scheduling. Instead of scheduling whole requests, the
+server schedules single steps. After every step it removes the sequences
+that just finished, returns their cache blocks to the free list, and admits
+waiting requests into the freed places. Panel (b) shows the same requests
+served this way: no gaps, and more than twice the tokens in the same time.
+
+There seems to be a catch. In a continuously batched step, the sequences
+are all at different points: one has 37 tokens of history, another 1{,}900;
+one is generating, another is having a chunk of its prompt prefilled.
+Figure~\ref{fig:ch07-stepflow} shows how a server runs all of that as one
+forward pass.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily,
+  tok/.style={draw=white, minimum width=3.0cm, minimum height=0.44cm,
+              inner sep=0pt, font=\scriptsize\sffamily},
+  blk/.style={draw=black!35, rounded corners=2pt, align=center,
+              font=\scriptsize\sffamily, inner sep=3pt},
+  arr/.style={-{Stealth[length=1.8mm]}, thick, black!55}]
+  % token rows
+  \foreach \i/\lab/\col in {0/{A: prompt token 513}/lmblue, 1/{A: prompt token 514}/lmblue,
+      2/{A: $\cdots$ (512 in all)}/lmblue, 3/{B: its newest token}/lmcoral,
+      4/{C: its newest token}/lmgreen, 5/{D: its newest token}/lmpurple} {
+    \node[tok, fill=\col!28] (t\i) at (0,{1.1-0.44*\i}) {\lab};
+  }
+  \node[font=\scriptsize\sffamily, text=black!60, align=center, below=3pt of t5]
+    {one matrix, one row per token\\(no padding)};
+  % linear block
+  \node[blk, fill=accent!10, minimum height=2.64cm, text width=2.7cm] (lin) at (4.1,0.0)
+    {\textbf{linear layers}\\[3pt]one matrix product\\per weight matrix,\\shared by all\\$512+3$ rows};
+  \draw[arr] (1.6,0.0) -- (lin.west);
+  % attention blocks
+  \foreach \j/\lab/\col in {0/{A: the chunk attends to its\\cached prompt and to itself}/lmblue,
+      1/{B: one query, its own cache}/lmcoral,
+      2/{C: one query, its own cache}/lmgreen,
+      3/{D: one query, its own cache}/lmpurple} {
+    \node[blk, fill=\col!14, text width=3.5cm, minimum height=0.56cm] (a\j) at (8.6,{1.05-0.72*\j}) {\lab};
+    \draw[arr] (lin.east) -- (a\j.west);
+  }
+  \node[font=\scriptsize\sffamily, text=black!60, align=center, below=3pt of a3]
+    {attention: separately per sequence,\\each cache read through its block table};
+  % output
+  \node[blk, fill=black!4, text width=2.0cm] (out) at (12.9,0.0)
+    {B, C, D: sample\\their next tokens\\[3pt]A: cache grows\\by 512 tokens};
+  \foreach \j in {0,...,3} \draw[arr] (a\j.east) -- (out.west);
+  % scheduler
+  \node[lmnode, font=\scriptsize\sffamily, text width=14.4cm] (sch) at (6.45,2.25)
+    {\textbf{scheduler, before every step:} drop finished sequences and free their KV blocks
+     $\cdot$ admit waiting requests while blocks are free $\cdot$ choose prefill chunks};
+  \draw[arr] (sch.south -| lin.north) -- (lin.north);
+\end{tikzpicture}
+\caption{One step of a continuous-batching server. Sequence A is having its
+prompt prefilled in chunks; B, C and D are generating. All their new tokens
+are stacked into a single matrix and pass through every linear layer
+together, sharing one read of the weights. Only attention, which mixes
+tokens of the same sequence, is done sequence by sequence, each against its
+own paged cache (Chapter~\ref{ch:06}). Then the scheduler reshapes the
+batch for the next step. (The same picture holds in every layer: linear
+parts batched, attention per sequence.)}
+\label{fig:ch07-stepflow}
+\end{widefigure}
+
+\begin{whybox}{How can sequences at completely different stages share a single forward pass?}
+Look at which parts of a Transformer let tokens interact. The linear
+layers (the query, key, value and output projections, and the two matrices
+of the feed-forward block) act on each token's vector \emph{on its own}:
+row $i$ of the output depends only on row $i$ of the input. So does layer
+normalisation, and so do the activation functions. To these operations, a
+stack of tokens is just a stack of independent rows; it makes no
+difference which sequence a row came from, or at what position. So we can
+concatenate every token of the step, from every sequence, into one matrix
+with $M$ rows, and do one big matrix product per weight matrix. No padding
+is needed, because there is no sequence dimension to pad.
+
+Attention is the only operation in which a token looks at other tokens,
+and only at tokens of its own sequence. So just before attention the
+server splits the rows back up by sequence, runs attention for each one
+against its own cache, and stacks the results again for the next linear
+layer. A paged-attention kernel does all the sequences in one launch,
+looking up each sequence's blocks in its block table. The position of each
+token matters only inside attention, through its positional encoding and
+the length of its cache, and that is carried per sequence.
+\end{whybox}
+
+So mixing sequences costs continuous batching nothing in arithmetic. How
+much does it gain? For one simple distribution of lengths we can work out
+static batching's waste exactly, with nothing more than the cumulative
+distribution of a maximum.
+
+\begin{example}{How much static batching wastes}{ch07-static}
+Suppose output lengths are equally likely to be anything between $0$ and
+some maximum, which we can take as $1$ unit. The mean of a batch tends to
+$\tfrac12$. The longest of $B$ independent uniform lengths is below $x$
+only if all $B$ are, which has probability $x^B$; that is the cumulative
+distribution of the maximum, so its density is $Bx^{B-1}$ and its mean is
+\[
+  \E[\max] = \int_0^1 x\cdot Bx^{B-1}\,dx = \frac{B}{B+1}.
+\]
+So the utilisation of equation~\eqref{eq:ch07-static} is about
+$\tfrac12\big/\tfrac{B}{B+1} = \tfrac{B+1}{2B}$: $100\%$ for $B=1$,
+$56\%$ for $B=8$, and approaching $50\%$ for large batches. Even this
+gentle distribution wastes half the GPU. Our log-normal lengths, with their
+long tail, waste far more: the measured $39\%$ at $B=8$ in
+Figure~\ref{fig:ch07-batching}(c). (Strictly, the expected utilisation is
+the expected ratio, not the ratio of expectations; for large $B$ the
+batch mean is close to $\tfrac12$ and the difference vanishes.)
+\end{example}
+
+Continuous batching does create a new job: deciding who gets in. Each
+admitted request will grow its cache by one token per step for as long as
+it runs, and the scheduler can't know for how long. Admit too
+cautiously and memory sits idle; admit too eagerly and the caches outgrow
+the GPU midway. When that happens a server must \emph{preempt} some
+sequence: evict its cache, and later either copy it back from CPU memory
+or recompute it with a fresh prefill of everything generated so far.
+Recomputing sounds wasteful, but prefill is compute-bound and fast, so for
+modest lengths it can beat copying a cache over a PCIe link. Paged
+attention makes all of this practical: a sequence's cache is a list of
+blocks, which can be freed, swapped or rebuilt one block at a time.
+
+\begin{history}{Orca and iteration-level scheduling (2022)}
+For years, serving a neural network meant static batching: frameworks such
+as NVIDIA's Triton Inference Server gathered requests into a batch, ran it
+and returned the results, which is perfect for an image classifier whose
+every input takes the same time. Generative models broke that assumption.
+At OSDI 2022, Gyeong-In Yu, Byung-Gon Chun and colleagues at Seoul National
+University and the start-up FriendliAI presented \emph{Orca: A Distributed
+Serving System for Transformer-Based Generative Models}. Its two ideas
+were \emph{iteration-level scheduling}, choosing the batch afresh at every
+step, and \emph{selective batching}, batching the linear layers across
+sequences while running attention per sequence, the trick of
+Figure~\ref{fig:ch07-stepflow}. Orca reported large throughput gains over
+the request-level serving of the day on GPT-3-sized models. Orca allocated
+each request's cache for its maximum length; a year later vLLM's paged
+attention (Chapter~\ref{ch:06}) removed that waste, and the combination of
+the two became the standard design of open-source serving engines.
+\end{history}
+
+% ------------------------------------------------------------
+\section{The KV-cache budget}\label{sec:ch07-kvcache}
+
+Equation~\eqref{eq:ch07-fullrule} said that a memory-bound server's
+throughput is set by how many sequences fit in memory. So let's do the
+accounting properly. The cache of one token holds a key and a value vector
+for every KV head in every layer:
+\begin{equation}\label{eq:ch07-kvbytes}
+  b_{\mathrm{kv}} = \underbrace{2}_{K\text{ and }V}
+      \times L \times h_{\mathrm{kv}} \times d_{\mathrm{head}}
+      \times (\text{bytes per number}),
+\end{equation}
+and a GPU with memory $M_{\text{GPU}}$ holding weights of $Q_{\mathrm{w}}$
+bytes can keep
+\begin{equation}\label{eq:ch07-capacity}
+  B_{\max} = \left\lfloor
+     \frac{M_{\text{GPU}} - Q_{\mathrm{w}}}{c\,b_{\mathrm{kv}}}
+  \right\rfloor
+\end{equation}
+sequences of $c$ tokens.\sidenote{Real servers also reserve memory for
+activations, the runtime and fragmentation, typically some gigabytes. We
+ignore it here; it lowers every $B_{\max}$ a little.} Every factor in
+these two equations is a lever, and serving systems pull all of them.
+Figure~\ref{fig:ch07-kvbudget} shows four steps for our 7B model.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_kvbudget.pdf}
+\caption{The KV-cache budget of one 80~GB GPU for the LLaMA-7B shape
+(equation~\ref{eq:ch07-capacity}, with nothing reserved for activations).
+(a) With 4{,}096-token contexts, standard attention in bf16 fits 31
+caches. Sharing each KV head among four query heads fits four times as
+many; storing the cache in 8 bits doubles that; storing the weights in 4
+bits frees another 10~GB. (b) The same configurations at every context
+length (the dashed green line, 4-bit weights, nearly coincides with the
+blue). With standard attention a single 128K-token conversation no longer
+fits at all.}
+\label{fig:ch07-kvbudget}
+\end{widefigure}
+
+\begin{itemize}
+  \item \emph{Fewer KV heads} ($h_{\mathrm{kv}}$). Grouped-query attention
+        shrinks the cache by $g = h/h_{\mathrm{kv}}$ at an architectural
+        level (\seevol{8}{Chapter 7}); it must be chosen before training.
+        Many recent open models use 8 KV heads; Llama~2's 70B model, for
+        example, pairs 64 query heads with 8 KV heads.
+  \item \emph{Fewer bytes per number.} Storing keys and values in 8-bit
+        floats or integers halves the cache, and as the attention whybox
+        showed, halves the bytes decode attention must read. Keys are
+        harder to quantise than values in practice, because a few channels
+        of the keys tend to carry much larger values than the rest: the
+        same outlier problem we'll meet in weights in a moment.
+  \item \emph{Fewer bytes of weights} ($Q_{\mathrm{w}}$). For a 7B model,
+        4-bit weights free about 10~GB. That matters less for capacity
+        than you might expect (panel (b)), but a great deal for speed, as
+        the next section shows.
+  \item \emph{More memory.} Splitting a model across GPUs with tensor
+        parallelism (Chapter~\ref{ch:05}) splits both its weights and its
+        caches, and each GPU then reads only its share every step.
+  \item \emph{Sharing.} Requests that begin with the same system prompt
+        can point at the same physical cache blocks (Chapter~\ref{ch:06}).
+        Servers increasingly keep popular prefixes cached between requests,
+        so a repeated prompt's prefill can be skipped entirely.
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_little.pdf}
+\caption{Little's law by counting, on synthetic traffic (random arrivals,
+random durations). (a) Each bar is one request, from arrival to last
+token; at any instant, the number of bars crossing a vertical line is the
+number in flight. (b) That count over time. The area under the curve is
+the total length of all the bars, so the average height equals the arrival
+rate times the average stay, exactly, over the 120-second window.}
+\label{fig:ch07-little}
+\end{figure}
+
+\subsection{How many sequences do you need? Little's law}
+
+Capacity says how many sequences \emph{can} be in flight. How many
+\emph{will} be? That depends on the traffic, and there's a beautifully
+general law that answers it.
+
+\begin{definition}{Little's law}{ch07-little}
+In any system that items enter and leave, let $\lambda$ be the average
+rate at which items arrive (items per second), $W$ the average time an
+item spends in the system (seconds), and $L_{\text{sys}}$ the average
+number of items in the system at once. If the system is stable (it
+doesn't fill up without limit), then, over a long run,
+\[
+  L_{\text{sys}} = \lambda W .
+\]
+\end{definition}
+
+For a language-model server, the items are requests: if 5 requests arrive
+per second and each takes 10 seconds from arrival to its last token, then
+on average 50 are in flight, and 50 caches must be in memory. The law
+holds whatever the pattern of arrivals and whatever the distribution of
+request lengths, which is what makes it so useful, and at first sight
+suspicious.\sidenote{John D.\,C. Little published the first general proof
+in 1961, in \emph{Operations Research}; the relation itself had been noticed
+earlier.} Figure~\ref{fig:ch07-little} shows why it
+is true.
+
+\begin{whybox}{Why does Little's law hold no matter how requests arrive?}
+Because it is two ways of measuring the same area. Draw each request as a
+horizontal bar from its arrival to its departure, as in
+Figure~\ref{fig:ch07-little}(a), and let $n(t)$ be the number of bars
+crossing time $t$. Over a long window of length $T$, compute the total
+area of the bars in two ways.
+
+\emph{Column by column.} At each instant $t$, the bars stacked above $t$
+contribute $n(t)\,dt$, so the area is $\int_0^T n(t)\,dt = T\cdot
+L_{\text{sys}}$, by the definition of the time average $L_{\text{sys}}$.
+
+\emph{Bar by bar.} About $\lambda T$ requests arrive in the window, and
+each bar has length equal to its stay, which averages $W$. So the area is
+$\lambda T\cdot W$.
+
+Setting the two equal and dividing by $T$ gives $L_{\text{sys}} =
+\lambda W$. Nothing about the shapes of the arrival or length distributions
+entered. (The only approximation is at the edges of the window, where bars
+are cut off; their effect shrinks as $T$ grows.) In panel (b) the identity
+is exact, because the average stay is measured inside the window.
+\end{whybox}
+
+Little's law turns a traffic forecast into a memory requirement, and the
+memory requirement into a number of GPUs.
+
+\begin{example}{Sizing a deployment with Little's law}{ch07-sizing}
+A service runs our 7B model (standard attention, bf16) on A100s. Requests
+average a 1{,}000-token prompt and a 400-token reply, and the product team
+wants each reply to stream at no worse than 25~ms per token.
+
+\emph{Time in system.} The prefill of 1{,}000 tokens takes about 44~ms
+(Section~\ref{sec:ch07-phases}), and 400 tokens at 25~ms take 10~s, so,
+ignoring any time spent queueing, $W \approx 10.04$~s.
+
+\emph{Traffic of 5 requests per second.} Little's law gives
+$L_{\text{sys}} = 5\times10.04 \approx 50$ requests in flight. A request's
+cache grows from 1{,}000 to 1{,}400 tokens, so on average it holds about
+$1{,}200$ tokens, or $1200\times524{,}288 = 0.63$~GB. Fifty of them need
+$31.6$~GB, which fits in the $66.6$~GB left after the weights. Check the
+TPOT with equation~\eqref{eq:ch07-step}: the step reads
+$13.4 + 31.6 = 45.0$~GB, which takes $22.5$~ms. That is within the 25~ms
+target, so one GPU suffices, and the assumption we started from holds.
+
+\emph{Traffic doubles to 10 per second.} Even if we relax the TPOT to
+30~ms, $W \approx 12$~s and $L_{\text{sys}} \approx 120$, needing
+$120\times0.629 = 75.5$~GB of cache. That doesn't fit, and if it did, a
+step would read 89~GB and take 45~ms. The service needs a second GPU (two
+replicas, each taking half the traffic), or a model with smaller caches.
+\end{example}
+
+Notice the feedback loop in that example. More traffic means more
+sequences in flight; more sequences mean longer steps; longer steps mean
+each request stays longer, which by Little's law means still more
+sequences in flight. Near capacity, latency can climb steeply, which is
+why operators leave headroom.
+
+\begin{inpractice}
+Serving engines such as vLLM, Hugging Face's Text Generation Inference,
+NVIDIA's TensorRT-LLM and SGLang all build on the ideas of the last three
+sections: continuous batching, paged KV caches, chunked prefill and prefix
+caching, with scheduler knobs for the maximum batch size, the maximum
+tokens per step and the fraction of memory given to the cache. Operators
+usually state their targets as percentiles (``99\% of requests see a TTFT
+under 1~s and a TPOT under 50~ms'') and tune for the most throughput that
+still meets them; some call that throughput \emph{goodput}. Averages hide
+the users having the worst time, and those are the users who complain.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Quantisation: fewer bytes per weight}\label{sec:ch07-quant}
+
+Every decode step so far has started by reading 13.4~GB of weights. If
+each weight took one byte instead of two, that read would take half as
+long; at half a byte, a quarter. Because decoding is memory-bound, the
+step time tracks the bytes almost exactly:
+
+\begin{center}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+weights in & bytes & read time & best tokens/s, $B=1$\\
+\midrule
+bf16 & 13.4 GB & 6.7 ms & 149\\
+int8 & 6.7 GB & 3.4 ms & 299\\
+int4, with scales & 3.5 GB & 1.7 ms & 579\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent That is what \emph{quantisation} offers a server: storing a
+trained model's weights, and perhaps its activations and KV cache, in 8 or
+4 bits. Chapter~\ref{ch:03} met narrow \emph{floating-point} formats used
+during training. For serving, the workhorse is usually a plain grid of
+integers, because weights, once trained, sit in a fairly narrow range, and
+an integer grid spends its levels evenly across that range rather than
+crowding them near zero.
+
+\subsection{A grid and a scale}
+
+\begin{definition}{Symmetric uniform quantisation}{ch07-quant}
+To store real numbers $w$ in $b$-bit signed integers, choose a positive
+\emph{scale} $s$ and set
+\[
+  q = \operatorname{clamp}\!\Big(\operatorname{round}\big(w/s\big),\,
+       -2^{b-1},\, 2^{b-1}-1\Big),
+  \qquad \hat{w} = s\,q .
+\]
+The integer $q$ is what is stored; $\hat{w}$ is the value it stands for.
+The \emph{absmax} choice $s = \max\abs{w}/(2^{b-1}-1)$ puts the largest
+magnitude exactly on the top level, so nothing is clipped. For 8 bits the
+levels run from $-128$ to $127$ and $s = \max\abs{w}/127$; for 4 bits from
+$-8$ to $7$ and $s = \max\abs{w}/7$. One scale is shared by a whole block
+of numbers: a tensor, a row, or a small group.
+\end{definition}
+
+Quantising means snapping every number to the nearest point of an evenly
+spaced grid, with spacing $s$. Take four weights,
+$\vect{w} = (0.31, -0.12, 0.05, -0.44)$, in 4 bits. The largest magnitude
+is $0.44$, so $s = 0.44/7 = 0.0629$. Dividing by $s$ gives
+$(4.93, -1.91, 0.80, -7.00)$, which rounds to $q = (5, -2, 1, -7)$: four
+small integers, half a byte each. They stand for
+$\hat{\vect{w}} = s\,q = (0.314, -0.126, 0.063, -0.440)$, with errors
+$(0.004, -0.006, 0.013, 0)$. Every error is at most $s/2 = 0.031$ in size,
+because rounding never moves a number more than half a step.
+
+How big is the error on average? If the weights are spread over many
+steps, where each one lands between two grid points is essentially
+arbitrary, so its rounding error $e$ is equally likely to be anywhere in
+$[-s/2, s/2]$: a uniform distribution with density $1/s$. Its mean is zero
+by symmetry, and its variance is
+\begin{equation}\label{eq:ch07-s12}
+  \E[e^2] = \int_{-s/2}^{s/2} e^2\,\frac{1}{s}\,de
+  = \frac{1}{s}\Big[\frac{e^3}{3}\Big]_{-s/2}^{s/2}
+  = \frac{1}{s}\cdot\frac{2}{3}\cdot\frac{s^3}{8}
+  = \frac{s^2}{12}.
+\end{equation}
+So the root-mean-square error is $s/\sqrt{12} \approx 0.29s$. Each extra
+bit doubles the number of levels and halves $s$, which halves the error;
+engineers say each bit buys about 6~dB, since $20\log_{10}2 \approx 6.02$.
+
+Let's put numbers on it. The weights in one row of a $4096$-wide layer
+look roughly Gaussian with some standard deviation $\sigma$, and the
+largest of $4{,}096$ Gaussian magnitudes is typically about $3.8\sigma$.
+With one 8-bit scale for the row, $s = 3.8\sigma/127 = 0.030\sigma$, and
+the rms error is $0.030\sigma/\sqrt{12} = 0.0086\sigma$: under 1\% of the
+typical weight. Excellent. With 4 bits, $s = 3.8\sigma/7 = 0.54\sigma$ and
+the rms error is $0.157\sigma$, about 16\%. That is not negligible at all,
+and it explains the shape of the rest of this section: 8-bit weights are
+nearly free, while 4-bit weights need care.
+
+\subsection{Granularity and outliers}
+
+The weak point of absmax is that one large number sets the step for
+everyone. Figure~\ref{fig:ch07-quant}(a) shows a row of weights with a
+single outlier eight standard deviations out. The scale makes room for it,
+the step becomes $8/7 \approx 1.1$ standard deviations wide, and 119 of
+the 127 ordinary weights land on one of just three levels, $-s$, $0$ or
+$s$. The ordinary weights use five levels in all; most of the other eleven
+exist for the sake of one number.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_quant.pdf}
+\caption{Uniform quantisation and granularity, on synthetic weights. Grey
+lines are the int4 grid, blue dots the weights, coral ticks the values
+they are rounded to. (a) With one scale for the row, a single outlier
+stretches the grid and the ordinary weights collapse onto three levels.
+(b) One scale per group of 32 confines the damage to the outlier's group;
+the other groups get a fine grid. (c) Relative error against bits for a
+heavy-tailed synthetic matrix. Every granularity halves its error with
+each extra bit once there are enough levels; finer scales shift the whole
+line down.}
+\label{fig:ch07-quant}
+\end{widefigure}
+
+The cure, as in Chapter~\ref{ch:03}, is more scales. With one scale per
+\emph{group} of $G$ consecutive weights, an outlier spoils only its own
+group (panel (b)). The standard choices form a ladder: one scale per
+tensor, per output channel (a row of the weight matrix), or per group of
+$G = 128$, 64 or 32 weights along the input dimension. Each 16-bit scale
+costs $16/G$ extra bits per weight, $0.125$ bits for $G = 128$, so a
+``4-bit'' model with group-128 scales really stores about $4.125$ bits per
+weight. For our Gaussian row, groups of 128 lower the typical maximum from
+$3.8\sigma$ to about $2.8\sigma$, and the 4-bit error from 16\% to 12\%.
+Panel (c) shows the ladder on a heavier-tailed matrix: one scale for the
+whole tensor is hopeless at 4 bits, and each finer step buys a solid
+improvement.
+
+Weights are the easy case: they are fixed, so their scales can be chosen
+offline, once. \emph{Activations} are harder. They change with every
+input, and in large language models they contain systematic outliers: a
+handful of hidden dimensions whose values are tens of times larger than
+the rest, in almost every token. In 2022, Tim Dettmers and colleagues
+reported in \emph{LLM.int8()} that these outlier features emerge
+consistently once models pass a few billion parameters, and that naive
+8-bit quantisation of activations wrecked such models. Their fix kept the
+few outlier dimensions in 16 bits and the rest in 8. Later that year
+\emph{SmoothQuant}, from Guangxuan Xiao, Ji Lin, Song Han and colleagues,
+took a different tack that we'll see again with AWQ: divide each outlier
+channel of the activations by a factor and multiply the matching weights
+by the same factor, which leaves the product unchanged but moves the
+difficulty from the activations, which are hard to quantise, to the
+weights, which are easy.
+
+\subsection{Weight-only or weights and activations?}
+
+There are two quite different ways to use low-precision weights, and they
+help different phases.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily,
+  box/.style={draw=black!35, rounded corners=3pt, align=center, inner sep=4pt,
+              font=\scriptsize\sffamily},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+  % HBM
+  \node[draw=black!35, rounded corners=3pt, fill=lmcoral!10, minimum width=2.9cm,
+        minimum height=2.9cm] (hbm) at (0,0) {};
+  \node[font=\footnotesize\bfseries\sffamily, anchor=north] at ($(hbm.north)+(0,-0.05)$) {HBM};
+  \foreach \k in {0,...,7} {
+    \fill[lmcoral!\the\numexpr 25+9*\k\relax, draw=white] ({-1.0+0.25*\k},0.45) rectangle ++(0.25,0.3);
+  }
+  \node[font=\scriptsize\sffamily] at (0,0.1) {int4 weights, 2 per byte};
+  \node[box, fill=white, text width=2.4cm] at (0,-0.72) {one bf16 scale per\\group of 128 weights};
+  % SM
+  \node[draw=black!35, rounded corners=3pt, fill=accent!6, minimum width=6.4cm,
+        minimum height=2.9cm] (sm) at (6.65,0) {};
+  \node[font=\footnotesize\bfseries\sffamily, anchor=north] at ($(sm.north)+(0,-0.05)$)
+    {streaming multiprocessor};
+  \node[box, fill=lmgold!18, text width=2.5cm] (dq) at (5.05,0.15)
+    {registers: unpack,\\then $\hat{w} = s\,q$ (bf16)};
+  \node[box, fill=lmblue!14, text width=2.3cm] (tc) at (8.2,0.15)
+    {tensor cores:\\bf16 products,\\fp32 sums};
+  \node[box, fill=lmgreen!14, text width=1.9cm] (x) at (8.2,-1.08) {activations (bf16)};
+  \draw[arr, lmcoral!80!black, line width=1.4pt] (hbm.east |- dq) -- (dq.west);
+  \node[font=\scriptsize\sffamily, text=lmcoral!80!black, align=center, above=1pt]
+    at ($(hbm.east |- dq)!0.5!(dq.west)+(0,0.12)$) {4.125 bits\\per weight};
+  \draw[arr, black!60] (dq) -- (tc);
+  \draw[arr, black!60] (x) -- (tc);
+  \node[font=\scriptsize\sffamily, text=black!60, align=center] at (5.05,-0.95)
+    {a few extra\\instructions here};
+\end{tikzpicture}
+\caption{A weight-only (``W4A16'') matrix kernel. The weights cross the
+narrow HBM link as 4-bit integers plus a scale per group, a quarter of the
+bf16 traffic; they are expanded to bf16 in registers, where it costs a few
+cheap instructions, and the tensor cores multiply in 16 bits as usual. The
+saving is entirely in bytes, which is exactly what a memory-bound decode
+step needs.}
+\label{fig:ch07-w4a16}
+\end{figure}
+
+\begin{whybox}{If the arithmetic still happens in 16 bits, how can 4-bit weights make anything faster?}
+Because during decoding the arithmetic was never what took the time. A
+decode step is memory-bound: the tensor cores spend most of the step
+waiting for weights to arrive from HBM. A weight-only kernel
+(Figure~\ref{fig:ch07-w4a16}) ships each weight across that bottleneck in
+4 bits instead of 16, so the wait shrinks fourfold. Once a tile of weights
+is on the chip, the kernel unpacks each 4-bit integer and multiplies it by
+its group's scale to get a bf16 number, using ordinary arithmetic units
+that were idle anyway, and hands the result to the tensor cores. In
+roofline terms, the kernel does the same FLOPs with a quarter of the
+bytes, so its intensity quadruples and it climbs the slope of the roof.
+
+The flip side: when the step is compute-bound, as in a prefill or a very
+large decode batch, weight-only quantisation buys nothing, and the
+unpacking even costs a little.
+\end{whybox}
+
+The other option is to quantise both weights and activations, say to
+8-bit integers (``W8A8''), and do the multiplication itself in integer
+arithmetic. Integer products are exact, and the sums are accumulated in
+32-bit integers; one multiplication by the two scales at the end turns the
+result back into a real number. The A100's tensor cores do int8 at
+624~trillion operations per second, twice their bf16 rate, so W8A8 speeds
+up \emph{compute-bound} work, the prefill in particular, as well as halving
+the bytes. The H100 does the same with 8-bit floats. The price is
+quantising activations on the fly, outliers and all. A common pattern is to
+use weight-only 4-bit kernels when serving small batches, where decode
+dominates, and 8-bit weights and activations when serving large batches,
+where compute starts to matter.
+
+\begin{keyidea}
+Decoding time tracks bytes, so storing weights in 8 or 4 bits speeds it up
+almost in proportion. Uniform rounding has rms error $s/\sqrt{12}$, so 8
+bits are nearly free; at 4 bits, outliers and the choice of scales decide
+whether the model survives.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Smarter rounding: GPTQ and AWQ}\label{sec:ch07-gptq}
+
+So far each weight was rounded to its nearest grid point, independently of
+all the others. That method is called \emph{round-to-nearest} (RTN), and it
+minimises the wrong thing. We don't care whether each weight is close to
+its original value. We care whether the \emph{layer} still computes nearly
+the same outputs on the inputs it will actually see. Those are different
+goals, and the gap between them is where the best 4-bit methods find
+their accuracy.
+
+\subsection{The error that matters}
+
+Take one linear layer, $\vect{y} = \mat{W}\vect{x}$ with
+$\mat{W}\in\R^{m\times K}$, and a set of \emph{calibration inputs}: the
+vectors $\vect{x}$ that arrive at this layer when the model reads a few
+hundred ordinary text samples. Stack them as the columns of
+$\mat{X}\in\R^{K\times T}$, one column per token. The quantised layer's
+output error on them is $\norm{\hat{\mat{W}}\mat{X} - \mat{W}\mat{X}}^2$
+(summing the squares of every entry). Each row of $\mat{W}$ makes its own
+outputs, so the error splits into a sum over rows, and we can study one
+row at a time. For a row $\vect{w}\in\R^{1\times K}$ and its quantised
+version $\hat{\vect{w}}$, with the change written
+$\bm{\delta} = \hat{\vect{w}} - \vect{w}$,
+\begin{equation}\label{eq:ch07-rowerr}
+  E(\hat{\vect{w}}) = \norm{\bm{\delta}\mat{X}}^2
+  = \bm{\delta}\mat{X}\mat{X}\T\bm{\delta}\T
+  = \bm{\delta}\mat{H}\bm{\delta}\T,
+  \qquad \mat{H} = \mat{X}\mat{X}\T \in \R^{K\times K}.
+\end{equation}
+The middle step writes the squared length of the row vector
+$\bm{\delta}\mat{X}$ as its product with its own transpose.\sidenote{$E$ is
+a quadratic function of $\hat{\vect{w}}$ whose matrix of second
+derivatives is $2\mat{H}$, so the papers call $\mat{H}$ the
+\emph{Hessian} (\seevol{2}{Chapter 4}).} Entry $(j,k)$ of $\mat{H}$ is
+$\sum_t x_{jt}x_{kt}$, which measures how strongly input channels $j$ and
+$k$ move together.
+
+If $\mat{H}$ were the identity, $E$ would be $\norm{\bm{\delta}}^2$ and
+rounding each weight to its nearest level would be the best possible
+choice. But inputs are correlated, and their channels have very different
+sizes, so $\mat{H}$ is far from the identity.
+
+\begin{intuition}
+Picture two weights that multiply two inputs which almost always move
+together ($x_1 \approx x_2$). Then the output depends mostly on
+$w_1 + w_2$, and hardly at all on how the total is shared between them.
+Rounding $w_1$ up by $0.3$ is harmless \emph{if} you round $w_2$ down by
+about $0.3$: the errors cancel in every output. In
+Figure~\ref{fig:ch07-gptqgeom} the contours of $E$ are long thin ellipses,
+stretched along the ``cheap direction'' in which errors cancel. Rounding
+to nearest picks the closest grid point as the crow flies and lands on an
+expensive contour. A grid point farther away, but along the cheap
+direction, is far better.
+\end{intuition}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.84\linewidth]{ch07_gptqgeom.pdf}
+\caption{Two weights with correlated inputs (correlation $0.9$), drawn in
+units of the quantisation step. Dots are the values the integer grid
+allows; contours are the output error $E$ of
+equation~\eqref{eq:ch07-rowerr}. Rounding each weight to its nearest
+level gives $E = 0.61$. GPTQ rounds $w_1$, slides $w_2$ along the cheap
+direction to compensate, then rounds $w_2$, reaching $E = 0.098$, six times
+lower. The best grid point ($E = 0.079$) is better still: GPTQ is greedy,
+not exhaustive.}
+\label{fig:ch07-gptqgeom}
+\end{figure}
+
+\subsection{Quantise one weight, repair the rest}
+
+Finding the best grid point exactly is a hard combinatorial problem: with
+$K = 4096$ weights per row and 16 levels each, there are $16^{4096}$
+candidates. GPTQ's strategy is greedy. Quantise the weights one at a time;
+after each, adjust all the weights not yet quantised to cancel as much of
+the new error as possible; then move on. The adjustment has a closed form,
+which we now derive.
+
+Suppose weight $q$ is the next to be quantised. Rounding it changes it by
+a fixed amount, $c = \operatorname{round}(w_q) - w_q$ (in units of the
+step), and we may change the other free weights however we like. Which
+change $\bm{\delta}$ minimises $E$? We want
+\[
+  \min_{\bm{\delta}}\; \bm{\delta}\mat{H}\bm{\delta}\T
+  \quad\text{subject to}\quad \delta_q = c .
+\]
+This is a quadratic with one linear constraint, a job for a Lagrange
+multiplier (\seevol{2}{Chapter 6}). Introduce $\mu$ and set the gradient
+of $\bm{\delta}\mat{H}\bm{\delta}\T - 2\mu(\delta_q - c)$ with respect to
+$\bm{\delta}$ to zero (the 2 is there to cancel later). Since $\mat{H}$ is
+symmetric, the gradient of $\bm{\delta}\mat{H}\bm{\delta}\T$ is
+$2\bm{\delta}\mat{H}$, and the gradient of $\delta_q$ is the unit row
+vector $\vect{e}_q\T$, so
+\[
+  2\bm{\delta}\mat{H} - 2\mu\,\vect{e}_q\T = \vect{0}
+  \quad\Longrightarrow\quad
+  \bm{\delta} = \mu\,\vect{e}_q\T\mat{H}^{-1} = \mu\,[\mat{H}^{-1}]_{q,:},
+\]
+row $q$ of the inverse. The constraint fixes $\mu$: entry $q$ of
+$\bm{\delta}$ is $\mu[\mat{H}^{-1}]_{qq} = c$, so
+$\mu = c/[\mat{H}^{-1}]_{qq}$. The error this change causes is
+$\bm{\delta}\mat{H}\bm{\delta}\T
+= \mu^2\,[\mat{H}^{-1}]_{q,:}\,\mat{H}\,[\mat{H}^{-1}]_{:,q}
+= \mu^2\,[\mat{H}^{-1}]_{qq}$, using
+$\mat{H}^{-1}\mat{H}\mat{H}^{-1} = \mat{H}^{-1}$. Substituting $\mu$,
+\begin{equation}\label{eq:ch07-obs}
+  \bm{\delta} = \frac{c}{[\mat{H}^{-1}]_{qq}}\,[\mat{H}^{-1}]_{q,:},
+  \qquad
+  \Delta E = \frac{c^2}{[\mat{H}^{-1}]_{qq}} .
+\end{equation}
+In words: weight $q$ takes its rounding error $c$, and every other weight
+$j$ shifts by $c$ times the ratio $[\mat{H}^{-1}]_{qj}/[\mat{H}^{-1}]_{qq}$.
+For two inputs of equal size with correlation $\rho$, $\mat{H}^{-1}$ is
+proportional to
+$\left(\begin{smallmatrix}1 & -\rho\\ -\rho & 1\end{smallmatrix}\right)$,
+so the ratio is $-\rho$: round $w_1$ up by $c$ and $w_2$ moves \emph{down}
+by $\rho c$, just as the intuition said.
+
+The algorithm repeats this, one weight at a time. After weight $q$ is
+fixed, it is removed from the problem, and the next step uses the inverse
+of $\mat{H}_F$, the part of $\mat{H}$ that belongs to the weights $F$ still
+free. You might worry that the earlier, already-rounded weights should
+enter the later steps. They don't need to. After each step the free
+weights are, by construction, the best possible given everything fixed so
+far, so the gradient of $E$ with respect to them is zero. Expanding $E$
+around that point, a further change $\bm{\delta}_F$ of the free weights
+therefore adds exactly $\bm{\delta}_F\mat{H}_F\bm{\delta}_F\T$, with no
+linear term: the same problem again, one weight smaller. This greedy
+procedure, quantising weights one by one in a fixed order while repairing
+the rest, is the heart of GPTQ.
+
+\begin{example}{GPTQ on two weights}{ch07-gptq2}
+Take the situation of Figure~\ref{fig:ch07-gptqgeom}: $\vect{w} = (0.45,
+0.35)$ in units of the step, and
+$\mat{H} = \left(\begin{smallmatrix}1 & 0.9\\ 0.9 & 1\end{smallmatrix}\right)$.
+
+\emph{Round to nearest.} $\hat{\vect{w}} = (0, 0)$, so
+$\bm{\delta} = (-0.45, -0.35)$ and
+$E = 0.45^2 + 0.35^2 + 2(0.9)(0.45)(0.35) = 0.2025 + 0.1225 + 0.2835 =
+0.6085$. Both errors point the same way, along the expensive direction.
+
+\emph{GPTQ, step 1.} Round $w_1$: $c = 0 - 0.45 = -0.45$. Here
+$\mat{H}^{-1} = \tfrac{1}{0.19}\left(\begin{smallmatrix}1 & -0.9\\ -0.9 &
+1\end{smallmatrix}\right)$, so the ratio is $-0.9$ and $w_2$ shifts by
+$(-0.9)(-0.45) = +0.405$, to $0.755$. By equation~\eqref{eq:ch07-obs} the
+error so far is $c^2/[\mat{H}^{-1}]_{11} = 0.2025\times0.19 = 0.0385$.
+
+\emph{Step 2.} Only $w_2$ is left, with $\mat{H}_F = (1)$. It rounds to 1,
+an error of $0.245$, adding $0.245^2/1 = 0.0600$. Total:
+$E = 0.0385 + 0.0600 = 0.0985$, a sixth of round-to-nearest. (Check
+directly: $\bm{\delta} = (-0.45, 0.65)$ gives
+$0.2025 + 0.4225 - 2(0.9)(0.45)(0.65) = 0.0985$.)
+
+The best grid point, $(1, 0)$, has $E = 0.0785$. Quantising $w_2$ first
+would have found it (Exercise~\ref{ex:ch07-obs}); the order matters a
+little, but greedy repair already captures most of the gain.
+\end{example}
+
+Here is the whole algorithm for one row in NumPy, with a test on a layer
+whose inputs share a few hidden factors, so that they are correlated.
+
+\begin{lstlisting}
+import numpy as np
+def quantize(w, scale, bits=4):
+    qmax = 2**(bits - 1) - 1           # 7 for int4
+    q = np.clip(np.round(w / scale), -qmax - 1, qmax)
+    return scale * q
+def gptq_row(w, H, scale, bits=4):
+    w = w.copy()
+    for q in range(len(w)):
+        Hinv = np.linalg.inv(H[q:, q:])  # free weights
+        c = quantize(w[q], scale, bits) - w[q]
+        w[q:] += c * Hinv[0] / Hinv[0, 0]  # eq. (7.9)
+    return w
+
+rng = np.random.default_rng(0)
+K, T = 64, 4096                    # inputs, tokens
+A = rng.standard_normal((K, 8))    # 8 shared factors
+X = A @ rng.standard_normal((8, T))
+X += 0.3 * rng.standard_normal((K, T))  # correlated
+H = X @ X.T
+w = 0.02 * rng.standard_normal(K)  # one row of W
+scale = np.abs(w).max() / 7
+for name, wh in [("RTN ", quantize(w, scale)),
+                 ("GPTQ", gptq_row(w, H, scale))]:
+    e = np.sum(((wh - w) @ X)**2) / np.sum((w @ X)**2)
+    print(name, round(e, 4))
+\end{lstlisting}
+
+It prints the relative squared output error: $0.0117$ for round-to-nearest
+and $0.0009$ for GPTQ: thirteen times smaller, with exactly the same 4-bit
+grid. (The update line moves $w_q$ itself too, by $c$ times
+$\texttt{Hinv[0,0]}/\texttt{Hinv[0,0]} = 1$, so $w_q$ lands exactly on its
+grid point.)
+
+The listing inverts a matrix at every step, which costs $O(K^3)$ per step
+and $O(K^4)$ per row: fine for $K = 64$, hopeless for $K = 8192$. Three
+observations made GPTQ fast enough for the largest models. First, use the
+same column order for every row, so that the sequence of matrices
+$\mat{H}_F^{-1}$ is shared by all $m$ rows and the work is done once per
+layer rather than once per row. Second, all the rows of those inverses that
+the algorithm needs can be read off a single \emph{Cholesky factorisation} of
+$\mat{H}^{-1}$, computed once. (It writes a positive-definite matrix as
+$\mat{U}\T\mat{U}$ with $\mat{U}$ upper triangular, and is a symmetric
+cousin of the Gaussian elimination of \seevol{1}{Chapter 4}; row $q$ of
+$\mat{U}$, divided by its diagonal entry, is exactly the row of
+$\mat{H}_F^{-1}$ that step $q$ needs.\sidenote{Why: dropping the fixed
+weights from $\mat{H}$ amounts to taking a Schur complement of
+$\mat{H}^{-1}$, and Cholesky elimination produces exactly those Schur
+complements, one row per step. Three lines of NumPy will confirm it.})
+Third, apply the
+updates lazily, in blocks of columns, so that the work is done by matrix
+products instead of memory-bound vector updates: the lesson of
+Chapter~\ref{ch:02} once more. In practice $\mat{H}$ also gets a small
+multiple of the identity added (``dampening'') so that its inverse is well
+behaved.
+
+\begin{history}{From Optimal Brain Surgeon to GPTQ (1989--2022)}
+The algebra of equation~\eqref{eq:ch07-obs} is more than thirty years old,
+and it was invented for \emph{removing} weights rather than rounding them.
+In 1989 Yann LeCun, John Denker and Sara Solla's \emph{Optimal Brain
+Damage} used second derivatives of the loss to decide which weights a
+network could lose with least harm. In 1992 Babak Hassibi and David Stork's
+\emph{Optimal Brain Surgeon} added the step we derived: when a weight is
+deleted, adjust all the others by a multiple of a row of the inverse
+Hessian to compensate. For decades it was too expensive for large networks.
+In 2022 Elias Frantar and colleagues in Dan Alistarh's group at IST
+Austria made the surgeon practical layer by layer, first for pruning and
+quantising moderately sized networks (\emph{Optimal Brain Compression}),
+then, with Saleh Ashkboos and Torsten Hoefler, with the shared column order,
+Cholesky trick and lazy updates of \emph{GPTQ}. The GPTQ paper reported
+quantising GPT-style models with 175 billion parameters to 3 or 4 bits in
+about four GPU-hours, with little loss of accuracy, and it quickly became
+one of the standard ways to publish 4-bit open models. Chapter~\ref{ch:08}
+returns to the pruning side of this family.
+\end{history}
+
+\subsection{Activation-aware scaling: AWQ}
+
+GPTQ uses the full matrix $\mat{H}$. A second popular method, AWQ
+(\emph{Activation-aware Weight Quantization}, Ji Lin and colleagues in Song
+Han's group at MIT, 2023), uses only the typical size of each input
+channel, the kind of information that sits on the diagonal of $\mat{H}$,
+and gets a surprising amount from it. It starts from an experiment. Quantise a layer to 4 bits,
+but keep about 1\% of its input channels (columns of $\mat{W}$) in 16 bits.
+Which 1\%? Choosing the columns with the largest weights barely helps.
+Choosing the columns whose \emph{activations} are largest helps a lot.
+Figure~\ref{fig:ch07-gptqawq}(b) repeats the experiment on a synthetic
+layer whose inputs have a few large channels, with the same outcome.
+
+The reason is visible in equation~\eqref{eq:ch07-rowerr}. A rounding error
+in weight $w_j$ reaches the output multiplied by $x_j$. Rounding errors are
+about the same size for every weight in a group, so the channels with the
+largest inputs contribute the largest output errors. Those are the
+\emph{salient} weights.
+
+Keeping a few columns in 16 bits is awkward for kernels, so AWQ protects
+them by scaling instead. For any positive $s_j$,
+\[
+  w_jx_j = (s_jw_j)\Big(\frac{x_j}{s_j}\Big).
+\]
+Multiply column $j$ of the weights by $s_j$ before quantising, and divide
+input $j$ by $s_j$; the division can be folded into whatever produced
+$\vect{x}$ (a normalisation layer's gain, or the previous linear layer),
+so it costs nothing at run time. Now look at the output error from
+channel $j$. The scaled weight is rounded with an error of
+$\Delta\epsilon_j$, where $\Delta$ is the group's step and $\epsilon_j$ is
+somewhere in $[-\tfrac12, \tfrac12]$, and it is multiplied by $x_j/s_j$:
+\[
+  \text{output error from channel } j \approx \Delta\,\epsilon_j\,\frac{x_j}{s_j}.
+\]
+As long as the scaling doesn't change the group's largest magnitude, and
+so its step $\Delta$, channel $j$'s error shrinks by the factor $s_j$.
+Scale every channel up, though, and the largest magnitude grows with it,
+the step grows, and every channel in the group pays. So AWQ makes the
+scale depend on the activations with one exponent to tune,
+$s_j = \big(\text{mean}\abs{x_j}\big)^{\alpha}$, and grid-searches
+$\alpha\in[0,1]$ on calibration data: $\alpha = 0$ is plain rounding, and
+$\alpha = 1$ scales in full proportion to the activations.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_gptqawq.pdf}
+\caption{GPTQ and AWQ on a synthetic layer (256 inputs with correlated,
+unequal channels, a few of them salient; int quantisation with one scale
+per group of 64; errors measured on fresh inputs, not the calibration
+set). (a) GPTQ halves the output error of round-to-nearest at every bit
+width. (b) Keeping 1\% of input channels in 16 bits helps only if they
+are chosen by activation size; AWQ's rescaling gets most of that benefit
+with every weight in 4 bits; GPTQ does better still here. (c) AWQ's error
+against $\alpha$: a moderate exponent is best, and scaling too hard is
+worse than not scaling.}
+\label{fig:ch07-gptqawq}
+\end{widefigure}
+
+Panel (c) of Figure~\ref{fig:ch07-gptqawq} shows the trade-off: the error
+falls as $\alpha$ grows from zero, bottoms out around $\alpha \approx
+0.25$ in this synthetic layer, then rises steeply as the scales start
+inflating the steps. AWQ needs no matrix inversions and no weight
+updates, only activation statistics and a small search, so it is fast and
+depends less on the particular calibration texts than a method that fits
+the weights to them. GPTQ squeezes out more accuracy by using the
+correlations between channels; the two can also be combined.
+
+\begin{inpractice}
+Open models are commonly distributed in 4-bit forms produced by GPTQ, AWQ
+or related methods, usually with group sizes of 32 to 128, alongside 8-bit
+versions for users who want to be safe; the llama.cpp community's GGUF
+files apply similar block-wise ideas for CPUs and laptops. Two rules of
+thumb hold up well. Larger models tolerate quantisation better than small
+ones, so for a fixed memory budget a larger model in 4 bits usually beats
+a smaller one in 16 bits (a 4-bit model with four times the parameters
+takes the same memory). And always evaluate on the tasks you care about, not
+just perplexity: quantisation damage can hide in arithmetic, code or long
+contexts while the average loss barely moves.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Speculative decoding under load}\label{sec:ch07-spec}
+
+\seevol{8}{Chapter 6} derived speculative decoding: a small draft model
+proposes $\gamma$ tokens, the target model checks them all in one pass, and
+an acceptance rule keeps the output distribution exactly the target's. If
+each draft is accepted with probability $\alpha$, a round yields on
+average
+\begin{equation}\label{eq:ch07-spec-tokens}
+  \E[\text{tokens per round}] = 1 + \alpha + \dots + \alpha^{\gamma}
+  = \frac{1 - \alpha^{\gamma+1}}{1-\alpha}
+\end{equation}
+tokens. The speedup formula derived there rested on one assumption: that
+the target's checking pass, which scores $\gamma+1$ positions, costs the
+same as an ordinary decoding step, which scores one. That is true when the
+step is memory-bound, which is exactly the situation of one user on an
+idle GPU. A busy server is a different place.
+
+With $B$ sequences speculating together, the checking pass feeds
+$B(\gamma+1)$ tokens through the linear layers. As long as that is well
+below the ridge, about 156 tokens on an A100, the extra positions ride for
+free on the weight read. Beyond it, every drafted token costs real
+arithmetic, including the ones that will be rejected. Using the step-time
+model of equation~\eqref{eq:ch07-step} for both models, the speedup at
+batch size $B$ is
+\begin{equation}\label{eq:ch07-spec-batch}
+  \text{speedup}(B) =
+  \frac{\E[\text{tokens per round}]\;\, t_{\text{step}}(B)}
+       {\gamma\, t_{\text{draft}}(B) + t_{\text{verify}}\big(B(\gamma+1)\big)},
+\end{equation}
+where $t_{\text{draft}}(B)$ is one step of the draft model for the batch,
+and $t_{\text{verify}}(M)$ is a target step that pushes $M$ positions
+through the weights while reading each sequence's cache once. The
+numerator is how long plain decoding would take to produce the same
+tokens.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_specbatch.pdf}
+\caption{Speculative decoding under load, in the max model (LLaMA-7B shape
+with 8 KV heads, contexts of 512 tokens, A100 peaks; a draft model 20
+times smaller, costed the same way). Solid: the speedup with the best
+number of drafted tokens $\gamma$ at each batch size, printed above or
+below the curve. Dashed: always drafting four tokens. Speculation is worth
+about $3\times$ for a lone user when $\alpha = 0.8$, fades once the
+checking passes become compute-bound, and turns into a slowdown if the
+server keeps drafting anyway.}
+\label{fig:ch07-specbatch}
+\end{figure}
+
+Figure~\ref{fig:ch07-specbatch} evaluates equation~\eqref{eq:ch07-spec-batch}.
+At $B = 1$ with $\alpha = 0.8$, drafting eight tokens gives $3.1\times$,
+matching \seevol{8}{Chapter 6}. For small batches nothing changes,
+because even $(\gamma+1)B$ checked positions stay below the ridge (with
+four drafts, up to $B \approx 30$). Then the gain collapses. With four drafts per round, speculation becomes a net
+\emph{slowdown} beyond $B \approx 170$ for $\alpha = 0.8$ and beyond
+$B \approx 90$ for $\alpha = 0.6$; the best policy drafts fewer and fewer
+tokens as the batch grows, and stops speculating altogether by a few
+hundred sequences.
+
+\begin{whybox}{Speculative decoding never changes the output. How can it ever make things slower?}
+Because it isn't free; it's paid for with arithmetic that is usually idle.
+Each round, the target scores $\gamma + 1$ positions per sequence and keeps
+only $1 + K$ of them, where $K$ is the number of drafts accepted. The
+rejected positions are wasted work. At batch 1 that waste costs nothing:
+the step is memory-bound, the tensor cores were waiting anyway, and the
+checking pass takes as long as a single-token step. At large batch the
+arithmetic is no longer idle. Batching has already put it to work, and a
+compute-bound pass that scores $\gamma+1$ positions takes about $\gamma+1$
+times as long. The round then costs about $\gamma + 1$ ordinary steps and
+yields $(1-\alpha^{\gamma+1})/(1-\alpha)$ tokens, which is always fewer
+than $\gamma+1$ when $\alpha < 1$. With $\gamma = 4$ and $\alpha = 0.8$
+that is $3.36$ tokens for the price of $5$ steps: a speedup of $0.67$, a
+third slower than not speculating.
+\end{whybox}
+
+The lesson is that batching and speculation compete for the same
+resource: the arithmetic a memory-bound decode step leaves unused.
+Batching spends it on throughput, serving more users per weight read;
+speculation spends it on latency, giving each user more tokens per weight
+read. Notice too that every trick in this chapter that makes the plain
+decode step cheaper shrinks the slack that speculation lives on. With
+4-bit weights the weight read takes 1.7~ms, and the arithmetic of a
+checking pass matches it at about $1.7\text{ ms}\times P/2N \approx 40$
+positions rather than 156.
+
+\begin{inpractice}
+Speculative decoding earns its keep where latency matters most and load
+is light: interactive coding assistants, a single user running a model
+locally, or the first moments of a burst before the batch fills. Serving
+engines therefore treat the number of drafted tokens as a knob, often
+turning it down or off as the batch grows. Drafts need not come from a
+separate model: extra prediction heads on the target, or n-grams copied
+from the prompt, work too (\seevol{8}{Chapter 6}). Some systems draft a
+small \emph{tree} of alternative continuations and verify every branch in
+one pass with a tree-shaped attention mask, spending more idle arithmetic
+to raise the expected number of accepted tokens. When the GPU is idle,
+that is a good trade; when it is busy, it isn't.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+Serving a language model is a fight against one fact: a decode step
+must read every weight and every cached key and value to produce a single
+token per sequence. For one user that leaves more than 99\% of the
+arithmetic idle, and every technique in this chapter is a way of reading
+fewer bytes per token or of putting the idle arithmetic to work.
+
+Batching shares the weight read among many sequences, but each sequence
+brings its own cache, so a decode step's intensity levels off at
+$(2N + 4Lcd)/(cb_{\mathrm{kv}})$ and its throughput at full memory is
+about $B_{\max}\beta/M_{\text{GPU}}$. Continuous batching keeps the batch
+full as requests come and go, by scheduling single steps instead of whole
+requests and by batching the linear layers across sequences while running
+attention per sequence; chunked prefill slips compute-bound prompt
+processing into the gaps. Little's law, $L_{\text{sys}} = \lambda W$,
+turns traffic into sequences in flight and so into KV-cache memory, and
+equation~\eqref{eq:ch07-capacity} turns memory into capacity.
+Quantisation attacks the bytes directly: uniform rounding has rms error
+$s/\sqrt{12}$, so 8-bit weights are nearly free; 4-bit weights need
+fine-grained scales and smarter rounding, either GPTQ's
+quantise-and-repair, derived from the inverse Hessian, or AWQ's
+activation-aware rescaling. Speculative decoding converts idle arithmetic
+into lower latency, and so pays only while the arithmetic is idle.
+
+\begin{recap}
+\begin{itemize}
+  \item You can write down the time of a decode step in the max model,
+        separate its weight, cache and arithmetic terms, and turn it into
+        TPOT, throughput and cost per million tokens.
+  \item You can explain why a full GPU's decode step takes about
+        $M_{\text{GPU}}/\beta$, and why the number of sequences that fit
+        sets the throughput.
+  \item You can show that decode attention has arithmetic intensity
+        $g = h/h_{\mathrm{kv}}$, whatever the batch, and find the ceiling
+        on the intensity of a whole decode step.
+  \item You can explain why static batching wastes the GPU, compute its
+        utilisation for simple length distributions, and explain how
+        continuous batching runs sequences at different stages in one
+        forward pass.
+  \item You can explain why chunked prefill smooths the latency of
+        decoding users.
+  \item You can budget KV-cache memory, apply Little's law, and size a
+        deployment from a traffic forecast.
+  \item You can quantise numbers to a $b$-bit grid with a scale, derive
+        the $s^2/12$ error, and explain why group-wise scales and outliers
+        matter at 4 bits.
+  \item You can derive GPTQ's compensation update with a Lagrange
+        multiplier, run it by hand on two weights, and explain AWQ's
+        scaling trick.
+  \item You can predict when speculative decoding speeds a server up and
+        when it slows it down.
+\end{itemize}
+\end{recap}
+
+We've now made models cheaper to run without changing what they are:
+the same weights, rounded more cleverly, scheduled more cleverly. The last
+chapter of this volume goes further and changes the model itself. A large
+model can teach a small one to imitate it (distillation); many weights
+turn out to be removable altogether (pruning, and the curious lottery
+tickets hiding inside big networks); fine-tuning can touch only a sliver
+of the parameters; and architectures can be designed for efficiency from
+the start. Chapter~\ref{ch:08} takes up those ideas, and closes with what
+all this computation costs in energy and money.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy\label{ex:ch07-words} A team serves a 7B chatbot on A100s and
+  measures 140 tokens per second for a single user. A vendor offers a new
+  GPU with twice the arithmetic rate and the same memory bandwidth and
+  capacity. Explain, without detailed calculation, how much it would help
+  (a) a single user's TPOT, (b) the throughput of a server running at full
+  memory with standard attention and 2{,}048-token contexts, and (c) the
+  time to first token for long prompts.
+
+  \item \easy\label{ex:ch07-kv} A model has $L = 40$ layers, 40 query
+  heads and $h_{\mathrm{kv}} = 8$ KV heads of width $d_{\mathrm{head}} =
+  128$, and 13 billion parameters. (a) How many bytes of bf16 KV cache does
+  each token need? (b) With bf16 weights on an 80~GB GPU, how many
+  4{,}096-token sequences fit? (c) And with an 8-bit cache?
+
+  \item \medium\label{ex:ch07-step} For our 7B model (standard attention,
+  bf16) on an A100, with contexts of $c = 1{,}024$ tokens: (a) at what
+  batch size does the cache traffic equal the weight traffic, so that the
+  step takes twice as long as at $B=1$? (b) What are the TPOT and the
+  throughput there? (c) What is $B_{\max}$, and what are the TPOT and the
+  throughput at full memory? (d) Confirm that the arithmetic term of
+  equation~\eqref{eq:ch07-step} stays smaller than the memory term
+  throughout.
+
+  \item \medium\label{ex:ch07-waste} Static batching. (a) Repeat
+  Example~\ref{ex:ch07-static} for lengths that take only the values 1
+  and 9, each with probability $\tfrac12$: find the expected longest
+  length in a batch of $B$ and the resulting utilisation (use the ratio
+  of expectations). (b) What does it tend to as $B$ grows? (c) In words,
+  why are skewed length distributions worse for static batching than for
+  continuous batching?
+
+  \item \medium\label{ex:ch07-little} A service receives 8 requests per
+  second, each with a 2{,}000-token prompt and a 250-token reply. It runs
+  the 7B model with 8 KV heads ($b_{\mathrm{kv}} = 131{,}072$ bytes, bf16)
+  on A100 80~GB GPUs and must stream at 30~ms per token or better. (a) Use
+  Little's law to find the number of requests in flight. (Take the prefill
+  time from the max model, with the attention term.) (b) How much cache
+  memory do they need? (c) Does one GPU suffice, both for memory and for
+  the TPOT? (d) Up to roughly what arrival rate does one GPU suffice, and
+  which resource runs out first?
+
+  \item \medium\label{ex:ch07-hand} Quantise
+  \[
+    \vect{w} = (0.12,\ -0.50,\ 0.03,\ 0.31,\ -0.07,\ 0.90,\ 0.02,\ -0.11)
+  \]
+  to symmetric int4 (a) with one absmax scale for all eight numbers, and
+  (b) with one scale for each group of four. For each, give the integers,
+  the reconstructed values and the relative error
+  $\norm{\hat{\vect{w}} - \vect{w}}/\norm{\vect{w}}$. (c) Which numbers
+  benefit most from the groups, and why?
+
+  \item \medium\label{ex:ch07-code} (a) Write a NumPy function that
+  quantises a matrix to symmetric $b$-bit integers with one absmax scale
+  per group of $G$ consecutive entries in each row. (b) Apply it at 4 bits
+  to a $1024\times4096$ matrix of standard Gaussian entries for
+  $G = 32, 128, 4096$, and compare the measured rms error with the
+  prediction $s/\sqrt{12}$ using the average group scale. Do the same
+  for 5 bits with one scale per row. (c) Each 16-bit scale costs $16/G$
+  bits per weight, so 4 bits with $G = 32$ stores 4.5 bits per weight.
+  Using the rule that each extra bit halves the error, which spends its
+  storage better on these weights: small groups, or more bits with one
+  scale per row?
+
+  \item \hard\label{ex:ch07-obs} GPTQ's update. (a) Derive
+  equation~\eqref{eq:ch07-obs} again, but by substitution instead of a
+  Lagrange multiplier: write $\bm{\delta} = c\,\vect{e}_q\T + \vect{u}$
+  where $\vect{u}$ has $u_q = 0$, and minimise over the other entries of
+  $\vect{u}$. (You may use the block-inverse identity
+  $[\mat{H}^{-1}]_{qq} = 1/(H_{qq} - \vect{h}\T\mat{H}_{-q}^{-1}\vect{h})$,
+  where $\vect{h}$ is column $q$ of $\mat{H}$ without entry $q$ and
+  $\mat{H}_{-q}$ is $\mat{H}$ without row and column $q$.) (b) In
+  Example~\ref{ex:ch07-gptq2}, quantise $w_2$ first, then $w_1$. Which
+  grid point do you reach, and what is its error? (c) What does this
+  suggest about the order in which GPTQ should visit the columns?
+
+  \item \medium\label{ex:ch07-awq} (a) Show that scaling column $j$ of
+  $\mat{W}$ by $s_j$ and input $j$ by $1/s_j$ leaves $\mat{W}\vect{x}$
+  unchanged, and explain how the division can be folded into an RMSNorm
+  layer $\vect{x} = \vect{\gamma}\odot\vect{z}/\mathrm{rms}(\vect{z})$
+  that produces the input. (b) A group of 64 weights has largest magnitude
+  $0.08$ and is quantised to int4. One salient input channel has typical
+  magnitude 20 while the rest have magnitude 1, and its weight is $0.015$.
+  Estimate the rms output error contributed by the salient channel, and
+  by all the others together, before scaling. (c) Now scale the salient
+  channel by $s = 4$ (its weight becomes $0.06$, so the step doesn't
+  change). Repeat the estimate. What happens if $s = 8$?
+
+  \item \hard\label{ex:ch07-spec} Speculation under load, simplified.
+  Ignore the KV cache and the draft model's cost, and model a target step
+  that processes $M$ token positions as
+  $t(M) = \max(Q_{\mathrm{w}}/\beta,\; 2NM/P)$, with the 7B model's
+  numbers on an A100. (a) Explain why $t(M)$ is the same for every $M$ up to $156$, and show
+  that while $B(\gamma+1) \le 156$ the speedup is the full
+  $(1-\alpha^{\gamma+1})/(1-\alpha)$. (b) Show that when both $B$ and
+  $B(\gamma+1)$ exceed 156 the speedup is
+  $(1-\alpha^{\gamma+1})/\big((1-\alpha)(\gamma+1)\big)$, and that this
+  is less than 1 for every $\alpha < 1$. (c) For $\gamma = 4$ and
+  $\alpha = 0.8$, find the batch size at which speculation stops paying.
+\end{exlist}

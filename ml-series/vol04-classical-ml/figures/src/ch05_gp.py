@@ -51,12 +51,12 @@ def fig_prior():
     xg = np.linspace(-3, 3, 121)
     ax = axs[0]
     K = kern(xg, xg, 1.0)
-    ax.imshow(K, extent=(-3, 3, 3, -3), cmap=lm.cmap(), vmin=0, vmax=1)
+    ax.imshow(K, extent=(-3, 3, 3, -3), cmap=lm.cmap(), vmin=0, vmax=1, aspect="auto")
     ax.set_xlabel("$x'$", labelpad=1); ax.set_ylabel("$x$", labelpad=1)
     ax.set_xticks([-3, 0, 3]); ax.set_yticks([-3, 0, 3])
     ax.set_title("(a) $k(x, x')$, $\\ell = 1$", fontsize=8.5, loc="left")
-    ax.text(1.5, -2.0, "far apart:\nuncorrelated", fontsize=6.8, ha="center", color=lm.INK)
-    ax.text(-0.9, 1.25, "nearby:\ncorrelated", fontsize=6.8, ha="center", color="white", rotation=-45)
+    ax.text(1.5, -2.0, "far apart:\nuncorrelated", fontsize=7, ha="center", color=lm.INK)
+    ax.text(-0.9, 1.25, "nearby:\ncorrelated", fontsize=7, ha="center", color="white", rotation=-45)
     cols = [lm.ACCENT, lm.BLUE, lm.GOLD, lm.GREEN, lm.PURPLE]
     for ax, ell, ttl in ((axs[1], 1.0, "(b) prior draws, $\\ell = 1$"),
                          (axs[2], 0.3, "(c) prior draws, $\\ell = 0.3$")):
@@ -68,7 +68,7 @@ def fig_prior():
         ax.set_xlim(-3, 3); ax.set_ylim(-3.1, 3.1)
         ax.set_xlabel("$x$", labelpad=1); ax.set_ylabel("$f(x)$", labelpad=0)
         ax.set_title(ttl, fontsize=8.5, loc="left")
-    axs[1].text(2.95, -2.85, "grey: $\\pm 2$ prior sd", ha="right", fontsize=6.8, color="#555555")
+    axs[1].text(2.95, -2.85, "grey: $\\pm 2$ prior sd", ha="right", fontsize=7, color="#555555")
     lm.save(fig, __file__, "ch05_gp_prior")
 
 
@@ -166,12 +166,12 @@ def fig_marglik():
     ax.plot(ells, comp, color=lm.GOLD, lw=1.3)
     ax.plot(ells, lml, color=lm.ACCENT, lw=2.0)
     ax.axvline(best, color="#999999", lw=0.6, ls=":")
-    ax.set_xscale("log"); ax.set_ylim(-60, 40)
+    ax.set_xscale("log"); ax.set_ylim(-60, 42)
     ax.set_xlabel("lengthscale $\\ell$ (log scale)")
     ax.set_title("(a) the evidence for each $\\ell$", fontsize=8.5, loc="left")
     ax.text(0.06, -52, "data fit\n$-\\frac{1}{2}\\mathbf{y}^{\\mathsf{T}}\\mathbf{K}_y^{-1}\\mathbf{y}$",
             color=lm.BLUE, fontsize=7.5)
-    ax.text(2.0, 28, "complexity\n$-\\frac{1}{2}\\log|\\mathbf{K}_y|$", color=lm.WARN, fontsize=7.5)
+    ax.text(0.9, 30, "complexity  $-\\frac{1}{2}\\log\\det\\mathbf{K}_y$", color=lm.WARN, fontsize=7.5)
     ax.text(0.06, 21, "log evidence", color=lm.ACCENT, fontsize=7.5)
     xg = np.linspace(-3.2, 3.2, 300)
     spots = [(0.1, "(b) $\\ell = 0.1$"), (best, f"(c) best, $\\ell = {best:.2f}$"), (3.0, "(d) $\\ell = 3$")]
@@ -186,7 +186,7 @@ def fig_marglik():
         axp.set_xlim(-3.2, 3.2); axp.set_ylim(-3, 3); axp.set_xticks([]); axp.set_yticks([])
         axp.set_title(ttl, fontsize=8, loc="left")
         i = np.argmin(abs(ells - e))
-        axp.text(3.1, -2.85, f"log evidence {lml[i]:.0f}", ha="right", fontsize=6.5, color="#444444")
+        axp.text(3.1, -2.85, f"log evidence ${lml[i]:.0f}$", ha="right", fontsize=7, color="#444444")
     axl.text(0.02, 0.85, "bands: $\\pm 2$ sd for a\nnew noisy observation\n\n"
              "(b) wiggles through every\npoint; (d) is too stiff\nto follow the data",
              fontsize=7, va="top", color="#444444", transform=axl.transAxes)

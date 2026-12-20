@@ -37,22 +37,23 @@ ax.text(x0 + 0.08, 20.75, "10.9 points\nin one year", color=lm.CORAL, fontsize=8
 ax.text(2012, 26.9, "runner-up 26.2", ha="center", va="bottom", fontsize=7.5, color="#7A7F87")
 # human line
 ax.axhline(5.1, color=lm.TEAL, lw=1.0, ls=(0, (4, 3)), zorder=1)
-ax.text(2009.6, 5.7, "one trained human: 5.1", color=lm.TEAL, fontsize=7.5, va="bottom", zorder=6, bbox=dict(boxstyle="square,pad=0.15", fc="white", ec="none", alpha=0.85))
+ax.text(2009.4, 5.7, "one trained human: 5.1", color=lm.TEAL, fontsize=7.5, va="bottom", zorder=6, bbox=dict(boxstyle="square,pad=0.15", fc="white", ec="none", alpha=0.85))
 # hand-engineered vs CNN labels
-ax.text(2010.6, 35.2, "hand-engineered features", ha="center", fontsize=8, color="#7A7F87")
+ax.text(2010.5, 35.2, "hand-engineered features", ha="center", fontsize=8, color="#7A7F87")
 ax.text(2013.5, 35.2, "convolutional networks", ha="center", fontsize=8, color=lm.ACCENT)
 ax.plot([2009.75, 2011.25], [34.4, 34.4], color="#B9BDC4", lw=1.2)
 ax.plot([2011.75, 2015.25], [34.4, 34.4], color=lm.ACCENT, lw=1.2)
 # depth labels
 for yr, d in [(2012, "8 layers"), (2014, "22 layers"), (2015, "152 layers")]:
     e = err[years == yr][0]
-    ax.text(yr, e / 2 if e > 6 else e + 4.0, d, ha="center", va="center", fontsize=7,
-            color="white" if e > 6 else lm.ACCENT, rotation=90 if e > 6 else 0)
+    inside = e > 10
+    ax.text(yr, e / 2 if inside else e + 3.6, d, ha="center", va="center", fontsize=7,
+            color="white" if inside else lm.ACCENT, rotation=90 if inside else 0)
 ax.set_xticks(years)
 ax.set_xticklabels([str(y) for y in years])
 ax.tick_params(axis="x", length=0, pad=13)
 ax.set_ylabel("top-5 error of the winner (%)")
 ax.set_ylim(0, 36.5)
-ax.set_xlim(2009.5, 2015.6)
+ax.set_xlim(2009.25, 2015.6)
 ax.spines["bottom"].set_visible(False)
 lm.save(fig, __file__, "ch03_ilsvrc")

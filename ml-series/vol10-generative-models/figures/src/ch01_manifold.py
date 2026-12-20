@@ -113,7 +113,7 @@ def fig_loop():
                             bboxprops=dict(ec=cmap(a / 360), lw=0.9))
         ax.add_artist(ab)
         ax.plot(*v, "o", ms=3, color=cmap(a / 360), zorder=5)
-        ax.text(*(v + (3.75 if a % 90 == 0 else 4.35) * d), f"{a}°", ha="center", va="center", fontsize=6.5, color="#666666")
+        ax.text(*(v + (3.75 if a % 90 == 0 else 4.35) * d), f"{a}°", ha="center", va="center", fontsize=7, color="#666666")
     lim = np.abs(P[:, :2]).max() + 4.6
     ax.set_xlim(-lim, lim); ax.set_ylim(-lim, lim); ax.set_aspect("equal")
     ax.set_xticks([]); ax.set_yticks([])
@@ -125,7 +125,7 @@ def fig_loop():
     ax.axhline(0.9, color="#999999", lw=0.6, ls=":"); ax.axhline(0.99, color="#999999", lw=0.6, ls=":")
     ax.plot(k90, cum[k90 - 1], "o", ms=3.5, color=lm.ACCENT); ax.plot(k99, cum[k99 - 1], "o", ms=3.5, color=lm.ACCENT)
     ax.text(k90 + 2, cum[k90 - 1] - 0.07, f"{k90} components\nfor 90%", fontsize=7.5, va="top", linespacing=1.0)
-    ax.text(k99 + 2, cum[k99 - 1] - 0.05, f"{k99} for 99%", fontsize=7.5, va="top")
+    ax.text(k99 + 2, 0.945, f"{k99} for 99%", fontsize=7.5, va="center")
     ax.set_xlabel("number of principal components $k$", labelpad=1)
     ax.set_ylabel("fraction of variance", labelpad=1)
     ax.set_ylim(0, 1.03); ax.set_xlim(0, 80)

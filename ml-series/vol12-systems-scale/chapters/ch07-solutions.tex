@@ -1,0 +1,334 @@
+\section*{Chapter 7: Serving Models}
+
+\solution{7.1}
+Start from where each quantity sits on the roofline.
+
+(a) A single user's decode step is deeply memory-bound: it reads
+$13.4$~GB of weights plus one cache, about $7.2$~ms at $2$~TB/s, while its
+arithmetic would take about $0.05$~ms at the old peak. Doubling the peak
+shrinks the arithmetic to $0.025$~ms, which was already hidden under the
+memory time. The step time, and so the TPOT, is unchanged: still about
+$140$ tokens per second.
+
+(b) At full memory with standard attention and $2{,}048$-token contexts,
+the step reads all 80~GB and takes $80/2.0 = 40$~ms. Its arithmetic
+(about $3$~ms at the old peak, by equation~\eqref{eq:ch07-step}) is again
+hidden. Equation~\eqref{eq:ch07-intensity-limit} says the step's intensity
+can never exceed about $13.5$ with these caches, far below even the old
+ridge of $156$. Throughput is unchanged at about $1{,}550$ tokens per
+second.
+
+(c) A long prefill is compute-bound: a 1{,}000-token prompt has an
+intensity of several hundred. Its time is set by the arithmetic, so the
+new GPU roughly halves it, from about $44$~ms to about $22$~ms. The faster
+chip helps only the compute-bound phase; and because its ridge is now
+twice as high ($312$ FLOP/byte), decode needs twice the batch to use its
+arithmetic.
+
+\solution{7.2}
+(a) By equation~\eqref{eq:ch07-kvbytes},
+\[
+  b_{\mathrm{kv}} = 2\times40\times8\times128\times2 = 163{,}840
+  \text{ bytes} = 160\text{ KiB per token.}
+\]
+(b) The weights take $13\times10^9\times2 = 26$~GB, leaving $54$~GB. One
+4{,}096-token cache takes $4096\times163{,}840 = 6.71\times10^{8}$ bytes
+$= 0.671$~GB. So $B_{\max} = \lfloor 54/0.671\rfloor = \lfloor 80.5\rfloor
+= 80$ sequences.
+
+(c) An 8-bit cache halves each cache to $0.336$~GB, so
+$\lfloor 54/0.336\rfloor = \lfloor 160.9\rfloor = 160$ sequences.
+
+\solution{7.3}
+One cache of $c = 1{,}024$ tokens holds $1024\times524{,}288 =
+5.37\times10^{8}$ bytes $= 0.537$~GB.
+
+(a) The cache traffic $B\times0.537$~GB equals the weight traffic of
+$13.4$~GB when $B = 13.4/0.537 = 24.96$, so at $B \approx 25$.
+
+(b) With $B = 25$ the step reads $13.4 + 25\times0.537 = 26.8$~GB, taking
+$26.8/2.0 = 13.4$~ms: exactly twice the $6.7$~ms of the weights alone,
+and $1.9$ times the $7.0$~ms of a step at $B = 1$, which reads one cache
+too. Throughput is $25/0.0134 = 1{,}864$ tokens per
+second.
+
+(c) $B_{\max} = \lfloor 66.6/0.537\rfloor = 124$. The step then reads
+$13.4 + 124\times0.537 = 80.0$~GB, which takes $40.0$~ms, so the TPOT is
+$40$~ms and the throughput $124/0.040 = 3{,}100$ tokens per second, twice
+that at $c = 2{,}048$ because twice as many caches fit.
+
+(d) At $B = 124$ the arithmetic is
+$2NB + 4LcdB = (1.34\times10^{10} + 4\times32\times1024\times4096)\times124
+= (1.34\times10^{10} + 5.37\times10^{8})\times124 = 1.73\times10^{12}$
+FLOPs, taking $5.5$~ms at $312$~TFLOP/s, well below $40$~ms. More
+generally, the ratio of the arithmetic term to the memory term is
+$I_{\text{step}}/156$, and by equation~\eqref{eq:ch07-intensity-limit}
+$I_{\text{step}}$ never exceeds $(2N + 4Lcd)/(cb_{\mathrm{kv}}) =
+(1.34\times10^{10} + 5.37\times10^{8})/5.37\times10^{8} = 26$. Since
+$26 < 156$, the arithmetic term is always below the memory term, at every
+batch size.
+
+\solution{7.4}
+(a) A batch's longest length is 1 only if all $B$ requests have length 1,
+which happens with probability $(1/2)^B$; otherwise it is 9. So
+\[
+  \E[\max] = 1\cdot2^{-B} + 9\,(1 - 2^{-B}) = 9 - 8\cdot2^{-B}.
+\]
+The mean length is $\tfrac12(1 + 9) = 5$, so the utilisation is about
+\[
+  \frac{5}{9 - 8\cdot2^{-B}}:
+  \qquad 1 \text{ for } B=1,\quad 0.714 \text{ for } B=2,\quad 0.557
+  \text{ for } B=8.
+\]
+(b) As $B\to\infty$, $2^{-B}\to0$ and the utilisation tends to
+$5/9 \approx 0.56$: almost every batch contains a 9, so the 1s waste
+eight-ninths of their slots.
+
+(c) Static batching pays for the \emph{longest} request in every batch,
+and a skewed distribution makes the longest member much longer than a
+typical one; the waste is the gap between the mean and the maximum.
+Continuous batching pays only for the tokens actually generated: when a
+short request ends, its slot is refilled at the next step, so the
+distribution's shape doesn't matter for utilisation as long as the queue
+has requests waiting.
+
+\solution{7.5}
+(a) The prefill of $2{,}000$ tokens costs
+$2N\times2000 + 2L\times2000^2\times d = 2.68\times10^{13} + 1.05\times10^{12}
+= 2.79\times10^{13}$ FLOPs, which takes $89$~ms at peak. The reply takes
+$250\times30\text{ ms} = 7.5$~s at the target pace, so
+$W \approx 0.089 + 7.5 = 7.59$~s and
+\[
+  L_{\text{sys}} = \lambda W = 8\times7.59 \approx 61 \text{ requests in flight.}
+\]
+(b) A request's cache grows from 2{,}000 to 2{,}250 tokens, about $2{,}125$
+on average: $2125\times131{,}072 = 0.279$~GB. Sixty-one of them need
+$61\times0.279 \approx 17.0$~GB.
+
+(c) \emph{Memory:} $17.0$~GB fits easily in the $66.6$~GB left after the
+weights. \emph{TPOT:} a decode step reads $13.4 + 17.0 = 30.4$~GB, which
+takes $15.2$~ms; its arithmetic,
+$(2N + 4L\times2125\times d)\times61 = 8.8\times10^{11}$ FLOPs, takes
+$2.8$~ms. So a decode step takes about $15$~ms, well inside the 30~ms
+target. (Since the real TPOT is lower than we assumed, $W$ and
+$L_{\text{sys}}$ are smaller still, which only helps.)
+
+But look at the prefills. Eight per second at $2.79\times10^{13}$ FLOPs
+each is $2.2\times10^{14}$ FLOP/s, $71\%$ of the GPU's peak. With chunked
+prefill those FLOPs ride along in decode steps; in the max model a step
+of $15.2$~ms must carry $8\times2000\times0.0152 \approx 243$ prompt tokens
+plus 61 decode tokens, whose arithmetic takes
+$304\times2N/P = 13.1$~ms, still under the $15.2$~ms memory time. So on
+paper one GPU suffices, but with little room to spare: real kernels reach
+only part of peak.
+
+(d) Check each resource. \emph{Arithmetic:} each request needs its
+prefill plus $250$ decode tokens,
+$2.79\times10^{13} + 250\times(2N + 4L\times2125\times d) = 3.15\times10^{13}$
+FLOPs, so the GPU can handle at most $3.12\times10^{14}/3.15\times10^{13}
+\approx 10$ requests per second even at perfect efficiency.
+\emph{Memory:} at most $66.6/0.279 = 239$ requests in flight, which with
+$W \approx 7.6$~s allows $\lambda \approx 31$ per second. \emph{TPOT:} a
+30~ms step can read $60$~GB, so at most $(60 - 13.4)/0.279 = 167$ requests
+in flight, $\lambda \approx 22$ per second. Arithmetic runs out first, at
+about 10 requests per second, and almost all of it is prefill: with
+2{,}000-token prompts and 250-token replies, this service is
+compute-bound, not memory-bound. (In practice one would plan for well
+under 10.)
+
+\solution{7.6}
+(a) The largest magnitude is $0.90$, so $s = 0.90/7 = 0.12857$. Dividing
+by $s$, rounding, and multiplying back:
+\begin{center}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+$\vect{w}$ & $0.12$ & $-0.50$ & $0.03$ & $0.31$ & $-0.07$ & $0.90$ & $0.02$ & $-0.11$\\
+$\vect{w}/s$ & $0.93$ & $-3.89$ & $0.23$ & $2.41$ & $-0.54$ & $7.00$ & $0.16$ & $-0.86$\\
+$q$ & $1$ & $-4$ & $0$ & $2$ & $-1$ & $7$ & $0$ & $-1$\\
+$\hat{\vect{w}}$ & $0.129$ & $-0.514$ & $0$ & $0.257$ & $-0.129$ & $0.900$ & $0$ & $-0.129$\\
+error & $0.009$ & $-0.014$ & $-0.030$ & $-0.053$ & $-0.059$ & $0$ & $-0.020$ & $-0.019$\\
+\bottomrule
+\end{tabular}
+\end{center}
+The error vector has norm $0.0903$. Since $\norm{\vect{w}} = 1.090$, the
+relative error is $0.0903/1.090 = 0.083$.
+
+(b) First group, $(0.12, -0.50, 0.03, 0.31)$: $s = 0.50/7 = 0.07143$;
+dividing gives $(1.68, -7.00, 0.42, 4.34)$, so $q = (2, -7, 0, 4)$ and
+$\hat{\vect{w}} = (0.143, -0.500, 0, 0.286)$, errors $(0.023, 0, -0.030,
+-0.024)$. Second group, $(-0.07, 0.90, 0.02, -0.11)$: its largest
+magnitude is $0.90$, so its scale is the same as in (a) and so are its
+results: $q = (-1, 7, 0, -1)$, $\hat{\vect{w}} = (-0.129, 0.900, 0,
+-0.129)$. The error norm is now $0.0787$, a relative error of
+$0.0787/1.090 = 0.072$.
+
+(c) Only the first group improves, because only its scale changed: its
+largest entry is $0.50$ rather than $0.90$, so its step shrinks from
+$0.129$ to $0.071$. The biggest winner is $0.31$, whose error falls from
+$0.053$ to $0.024$. (Individual numbers can get worse by chance: $0.12$
+happened to sit near a level of the coarse grid, and its error rises from
+$0.009$ to $0.023$. On average a finer grid is better, as
+equation~\eqref{eq:ch07-s12} says.) The second group contains the
+outlier $0.90$, so it keeps the coarse grid, and $-0.07$ still has the
+largest error of all.
+
+\solution{7.7}
+(a)--(b) One possible implementation and its output:
+\begin{lstlisting}
+import numpy as np
+
+def quantize_groups(W, bits, G):
+    """Absmax quantisation, one scale per G entries."""
+    m, k = W.shape
+    qmax = 2**(bits - 1) - 1
+    Wg = W.reshape(m, k // G, G)
+    s = np.abs(Wg).max(axis=2, keepdims=True) / qmax
+    q = np.clip(np.round(Wg / s), -qmax - 1, qmax)
+    return (s * q).reshape(m, k), s
+
+rng = np.random.default_rng(0)
+W = rng.standard_normal((1024, 4096))
+for bits, G in [(4, 32), (4, 128), (4, 4096), (5, 4096)]:
+    Wh, s = quantize_groups(W, bits, G)
+    rms = np.sqrt(np.mean((Wh - W)**2))
+    pred = s.mean() / np.sqrt(12)
+    store = bits + 16 / G             # bits per weight
+    print(f"{bits} bits, G={G:4d}: rms {rms:.4f}, "
+          f"predicted {pred:.4f}, {store:.3f} bits")
+\end{lstlisting}
+\begin{center}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & rms error & $s/\sqrt{12}$ & bits per weight\\
+\midrule
+4 bits, $G = 32$ & 0.0970 & 0.0968 & 4.500\\
+4 bits, $G = 128$ & 0.1174 & 0.1167 & 4.125\\
+4 bits, one scale per row & 0.1572 & 0.1566 & 4.004\\
+5 bits, one scale per row & 0.0733 & 0.0731 & 5.004\\
+\bottomrule
+\end{tabular}
+\end{center}
+The prediction matches to within about $0.5\%$ in every case. Smaller
+groups have smaller maxima (about $2.3$, $2.8$ and $3.8$ standard
+deviations for $G = 32$, $128$ and $4096$), hence smaller steps.
+
+(c) Five bits per row gives the lowest error, $0.073$, but spends $5.0$
+bits per weight. To compare at equal storage, ask what one scale per row
+would achieve with $4.5$ bits: half a bit more than 4 multiplies the error
+by $2^{-1/2}$, giving $0.157/\sqrt{2} = 0.111$, worse than the $0.097$ of
+$G = 32$ at the same $4.5$ bits. So on these Gaussian weights the small
+groups spend their extra half-bit better than extra precision would. On
+heavy-tailed weights with outliers, as in Figure~\ref{fig:ch07-quant}(c),
+the advantage of groups is larger still.
+
+\solution{7.8}
+(a) Split the indices into $q$ and the rest, $R$. Write
+$\bm{\delta} = c\,\vect{e}_q\T + \vect{u}$ with $u_q = 0$, and let
+$\vect{u}_R$ be the entries of $\vect{u}$ in $R$. Expanding the quadratic
+form block by block, with $\vect{h} = \mat{H}_{R,q}$ and
+$\mat{H}_{-q} = \mat{H}_{R,R}$,
+\[
+  E = c^2H_{qq} + 2c\,\vect{u}_R\vect{h} + \vect{u}_R\mat{H}_{-q}\vect{u}_R\T .
+\]
+(The cross term appears twice, once from each off-diagonal block, which
+are transposes of each other since $\mat{H}$ is symmetric.) Setting the
+gradient with respect to $\vect{u}_R$ to zero gives
+$2c\,\vect{h}\T + 2\vect{u}_R\mat{H}_{-q} = \vect{0}$, so
+$\vect{u}_R = -c\,\vect{h}\T\mat{H}_{-q}^{-1}$. Substituting back,
+\begin{align*}
+  E_{\min} &= c^2H_{qq} - 2c^2\,\vect{h}\T\mat{H}_{-q}^{-1}\vect{h}
+           + c^2\,\vect{h}\T\mat{H}_{-q}^{-1}\vect{h}\\
+         &= c^2\big(H_{qq} - \vect{h}\T\mat{H}_{-q}^{-1}\vect{h}\big)
+         = \frac{c^2}{[\mat{H}^{-1}]_{qq}},
+\end{align*}
+by the block-inverse identity. That is $\Delta E$ of
+equation~\eqref{eq:ch07-obs}. The same identity's off-diagonal block,
+$[\mat{H}^{-1}]_{R,q} = -\mat{H}_{-q}^{-1}\vect{h}\,[\mat{H}^{-1}]_{qq}$,
+shows that $c\,[\mat{H}^{-1}]_{q,R}/[\mat{H}^{-1}]_{qq} =
+-c\,\vect{h}\T\mat{H}_{-q}^{-1} = \vect{u}_R$, matching the update too.
+
+(b) Quantise $w_2 = 0.35$ first: it rounds to 0, so $c = -0.35$, and
+$w_1$ shifts by $-\rho c = +0.315$, to $0.765$. The error so far is
+$c^2(1-\rho^2) = 0.1225\times0.19 = 0.0233$. Then $w_1 = 0.765$ rounds to
+1, an error of $0.235$, adding $0.235^2 = 0.0552$. The result is
+$\hat{\vect{w}} = (1, 0)$ with $E = 0.0785$: the best grid point of
+Figure~\ref{fig:ch07-gptqgeom}.
+
+(c) The greedy result depends on the order. Weights quantised early have
+many free weights left to absorb their errors; the last few have almost
+none. That suggests visiting first the columns whose errors are most
+costly, those with large $H_{qq}$, the inputs with the largest
+activations, while plenty of freedom remains. GPTQ implementations offer
+such an ordering as an option (often called ``act-order''). No fixed
+order is best for every row, which is why greedy repair is a heuristic,
+not an exact solution.
+
+\solution{7.9}
+(a) Scaling column $j$ by $s_j$ is right-multiplication by
+$\mat{S} = \diag(s_1, \dots, s_K)$, and scaling input $j$ by $1/s_j$ is
+multiplication by $\mat{S}^{-1}$, so
+$(\mat{W}\mat{S})(\mat{S}^{-1}\vect{x}) = \mat{W}\vect{x}$. If $\vect{x}$
+comes from an RMSNorm, $x_j = \gamma_j z_j/\mathrm{rms}(\vect{z})$, then
+replacing each gain $\gamma_j$ by $\gamma_j/s_j$ produces $x_j/s_j$
+directly, at no cost at run time.
+
+(b) The group's step is $\Delta = 0.08/7 = 0.0114$, so each weight's
+rounding error has rms $\Delta/\sqrt{12} = 0.0033$. The salient channel's
+error is multiplied by its input of magnitude 20: an rms output error of
+$0.066$. The other 63 channels each contribute $0.0033\times1$, and
+independent errors add in quadrature: $\sqrt{63}\times0.0033 = 0.026$.
+The one salient channel contributes more than all the others combined;
+the total is $\sqrt{0.066^2 + 0.026^2} = 0.071$.
+
+(c) With $s = 4$ the salient weight becomes $0.06$, still below the
+group's largest magnitude $0.08$, so $\Delta$ is unchanged. The salient
+channel's rounding error has the same rms, $0.0033$, but now multiplies
+$x_j/s = 20/4 = 5$: an output error of $0.0165$. The others still give
+$0.026$, so the total is $\sqrt{0.0165^2 + 0.026^2} = 0.031$, less than
+half of before.
+
+With $s = 8$ the salient weight becomes $0.12$, the new group maximum, so
+the step grows to $0.12/7 = 0.0171$, half as large again. The salient
+weight is now represented exactly (absmax puts it on the top level), but
+the other 63 channels' errors grow by $1.5$, to
+$\sqrt{63}\times0.0171/\sqrt{12} = 0.039$, worse than the total for
+$s = 4$. Scaling too hard makes every other channel pay, which is why
+AWQ searches for a moderate scale.
+
+\solution{7.10}
+(a) With $Q_{\mathrm{w}} = 2N$, the memory time $2N/\beta$ equals the
+arithmetic time $2NM/P$ when $M = P/\beta = 156$. For $M \le 156$ the
+memory term is the larger, so $t(M) = 2N/\beta = 6.7$~ms whatever $M$ is.
+If $B(\gamma+1) \le 156$ then also $B \le 156$, so a plain step and a
+checking pass both take $6.7$~ms. Plain decoding makes one token per
+sequence per $6.7$~ms; speculation makes $(1 - \alpha^{\gamma+1})/(1-\alpha)$
+per sequence in the same time (the draft is free here). The speedup is the
+full expected number of tokens per round.
+
+(b) If both $B$ and $B(\gamma+1)$ exceed $156$, both steps are
+compute-bound: $t(B) = 2NB/P$ and $t(B(\gamma+1)) = 2NB(\gamma+1)/P$.
+The speedup is
+\[
+  \frac{\E[\text{tokens per round}]\;t(B)}{t(B(\gamma+1))}
+  = \frac{1 - \alpha^{\gamma+1}}{(1-\alpha)(\gamma+1)} .
+\]
+The numerator of the first form is $\sum_{k=0}^{\gamma}\alpha^k$, a sum of
+$\gamma+1$ terms of which every one after the first is less than 1 when
+$\alpha < 1$. So it is less than $\gamma+1$, and the speedup is less
+than 1.
+
+(c) With $\gamma = 4$ and $\alpha = 0.8$, $\E[\text{tokens per round}] =
+(1 - 0.8^5)/0.2 = (1 - 0.32768)/0.2 = 3.36$. For $B \le 31$
+($5B \le 156$) the speedup is $3.36$. For $31 < B \le 156$ the plain step
+is still $6.7$~ms but the checking pass is compute-bound, taking
+$2N\times5B/P = 5B\times42.9\ \mu\text{s} = 0.215B$~ms. The speedup is
+\[
+  \frac{3.36\times6.7}{0.215\,B},
+\]
+which equals 1 at $B = 3.36\times6.7/0.215 \approx 105$. Beyond about
+105 sequences, drafting four tokens per round makes this server slower;
+above $B = 156$ the speedup settles at $3.36/5 = 0.67$. (The fuller model
+of Figure~\ref{fig:ch07-specbatch}, which includes the KV cache and the
+draft's cost, puts the crossover near $B \approx 170$ instead, but the shape is the same.)

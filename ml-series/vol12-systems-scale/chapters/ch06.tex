@@ -1,0 +1,1498 @@
+% ============================================================
+% Volume 12, Chapter 6 — Fast Attention
+% Figures (matplotlib, figures/src/):
+%   ch06_quadratic.py  the n x n intermediate: bytes per head; training memory
+%   ch06_overflow.py   margin: fp16 softmax average with and without the max shift
+%   ch06_online.py     the online softmax, block by block (synthetic scores)
+%   ch06_io.py         HBM traffic vs n; attention variants on the A100 roofline
+%   ch06_causal.py     causal masking at tile level; work saved
+%   ch06_paging.py     contiguous vs paged KV allocation (synthetic workload)
+%   ch06_ring.py       ring attention: compute vs transfer per step
+% TikZ inline: standard (three kernels and their HBM round trips), merge
+%   (combining partial softmax states), tiles (FlashAttention's loops),
+%   paged (block tables), ring (ring attention schedule).
+% Notation: n = sequence length (Chapter 4 wrote s), d_k = head width,
+%   d = model width, h = heads, B_r / B_c = query / key block sizes.
+% Running GPU: A100 (312 TFLOP/s bf16, 2.0 TB/s HBM, 192 KB SRAM per SM,
+%   256 KB registers per SM, 40 MB L2); links as in Chapter 5 (NVLink
+%   300 GB/s and HDR InfiniBand 25 GB/s per direction).
+% ============================================================
+\chapter{Fast Attention}\label{ch:06}
+
+\begin{bridge}
+You know how to tell whether a kernel is starved for arithmetic or for
+memory (Chapter~\ref{ch:02}), how to tile a matrix product so that every
+fetched number is used many times, and why fusing kernels saves round trips
+to HBM. You also know that attention's score matrix grows with the square of
+the sequence length and can dwarf the rest of a model's activations
+(Chapter~\ref{ch:04}). This chapter puts those threads together. We'll
+derive the \emph{online softmax}, build FlashAttention from it, and then
+follow the same idea out of a single kernel: into the memory manager of a
+serving system (paged attention) and across many GPUs at once (sequence
+parallelism).
+\end{bridge}
+
+In 2020, GPT-3 could read 2{,}048 tokens at a time, a few pages of
+text. A few years later, commercial models were routinely reading hundreds
+of thousands of tokens: whole codebases, whole books, hours of meeting
+transcripts. Some of that came from new architectures and training tricks
+(\seevol{8}{Chapter 7}). But a surprising amount came from a single piece
+of systems work published in 2022, a kernel called FlashAttention.
+
+What makes FlashAttention remarkable is what it \emph{doesn't} change. It
+computes exactly the same function as the attention of
+\seevol{7}{Chapter 6}: the same queries, keys and values go in, and the same
+outputs come out, up to the tiny differences you get from adding numbers in
+a different order. There is no approximation, no sparsity pattern, no
+low-rank trick. It doesn't even do fewer floating-point operations; during
+training it does \emph{more}. And yet it ran several times faster than the
+standard implementation, and it needed memory that grows only linearly
+with the sequence length instead of quadratically.
+
+How can you compute the same thing, with more arithmetic, in less time?
+Chapter~\ref{ch:02} already gave the shape of the answer: the arithmetic
+was never the bottleneck; the bytes were. The interesting part is the
+obstacle that kept anyone from simply tiling attention the way we tiled a
+matrix product, and the small piece of algebra that removes it: a softmax
+computed in a single streaming pass. It turns out to be one of the most
+reusable ideas in the systems toolbox.
+
+% ------------------------------------------------------------
+\section{Where standard attention spends its time}\label{sec:ch06-standard}
+
+Let's write down attention for one head, the way \seevol{7}{Chapter 6}
+defined it, and count. A sequence of $n$ tokens\sidenote{We follow
+Volume~7 and write $n$ for the sequence length; Chapter~\ref{ch:04} called
+it $s$.} gives a query matrix $\mat{Q}\in\R^{n\times d_k}$, a key matrix
+$\mat{K}\in\R^{n\times d_k}$ and a value matrix
+$\mat{V}\in\R^{n\times d_k}$, one row per token, where $d_k$ is the width
+of one head (typically 64 or 128). Attention computes
+\begin{equation}\label{eq:ch06-attn}
+  \mat{S} = \frac{\mat{Q}\mat{K}\T}{\sqrt{d_k}},\qquad
+  \mat{P} = \softmax(\mat{S}),\qquad
+  \mat{O} = \mat{P}\mat{V},
+\end{equation}
+with $\mat{S},\mat{P}\in\R^{n\times n}$ and $\mat{O}\in\R^{n\times d_k}$,
+and where the softmax acts on each row separately:
+$P_{ij} = e^{S_{ij}}\big/\sum_{l=1}^{n} e^{S_{il}}$. Entry $S_{ij}$ scores
+how well query $i$ matches key $j$; row $i$ of $\mat{P}$ is a probability
+distribution over the keys; and row $i$ of $\mat{O}$ is the corresponding
+weighted average of the value rows. (A causal mask, which sets $S_{ij} =
+-\infty$ for $j > i$, changes nothing below until Section~\ref{sec:ch06-family}.)
+
+The obvious way to run equation~\eqref{eq:ch06-attn} on a GPU is the way
+you'd write it in PyTorch: three kernels, one per formula.
+Figure~\ref{fig:ch06-standard} shows the data flow. The first kernel reads
+$\mat{Q}$ and $\mat{K}$ from HBM and writes $\mat{S}$ back. The second
+reads $\mat{S}$, computes the row-wise softmax, and writes $\mat{P}$. The
+third reads $\mat{P}$ and $\mat{V}$ and writes $\mat{O}$. Every arrow is a
+trip to HBM, because, as Chapter~\ref{ch:02} explained, HBM is the only
+place one kernel can leave data for the next.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily,
+  thin/.style={draw=accent, fill=accent!12, minimum width=0.42cm,
+               minimum height=1.5cm, inner sep=0pt},
+  big/.style={draw=lmcoral!80!black, fill=lmcoral!14, minimum width=1.5cm,
+              minimum height=1.5cm, inner sep=0pt},
+  ker/.style={lmnode, minimum width=2.1cm, minimum height=0.75cm},
+  rd/.style={-{Stealth[length=1.8mm]}, thick, lmcoral!85!black},
+  wr/.style={-{Stealth[length=1.8mm]}, thick, lmblue!80!black}]
+  \node[draw=black!25, fill=black!3, rounded corners=3pt,
+        minimum width=11.6cm, minimum height=2.7cm] (hbm) at (5.0,-0.05) {};
+  \node[font=\footnotesize\bfseries\sffamily, text=black!55, anchor=north west]
+       at (hbm.north west) {HBM};
+  \node[thin] (Q) at (0.2,-0.1) {$\mat{Q}$};
+  \node[thin] (K) at (0.9,-0.1) {$\mat{K}$};
+  \node[big]  (S) at (2.75,-0.1) {$\mat{S}$};
+  \node[big]  (P) at (5.75,-0.1) {$\mat{P}$};
+  \node[thin] (V) at (7.6,-0.1) {$\mat{V}$};
+  \node[thin] (O) at (10.0,-0.1) {$\mat{O}$};
+  \node[font=\scriptsize, text=black!60] at (0.55,-1.12) {$n\times d_k$ each};
+  \node[font=\scriptsize, text=lmcoral!80!black] at (4.25,-1.12) {$n\times n$ each};
+  \node[ker] (k1) at (1.6,2.3) {$\mat{S}=\mat{Q}\mat{K}\T\!/\!\sqrt{d_k}$};
+  \node[ker] (k2) at (4.6,2.3) {$\mat{P}=\softmax(\mat{S})$};
+  \node[ker] (k3) at (8.0,2.3) {$\mat{O}=\mat{P}\mat{V}$};
+  \draw[rd] (Q.north) to[out=90,in=-120] ($(k1.south)+(-0.55,0)$);
+  \draw[rd] (K.north) to[out=90,in=-100] ($(k1.south)+(-0.15,0)$);
+  \draw[wr] ($(k1.south)+(0.5,0)$) to[out=-80,in=90] (S.north);
+  \draw[rd] ($(S.north)+(0.45,0)$) to[out=90,in=-100] ($(k2.south)+(-0.3,0)$);
+  \draw[wr] ($(k2.south)+(0.4,0)$) to[out=-80,in=90] (P.north);
+  \draw[rd] ($(P.north)+(0.45,0)$) to[out=90,in=-110] ($(k3.south)+(-0.45,0)$);
+  \draw[rd] (V.north) to[out=90,in=-90] ($(k3.south)+(0.0,0)$);
+  \draw[wr] ($(k3.south)+(0.6,0)$) to[out=-70,in=90] (O.north);
+  \draw[rd] (8.1,3.3) -- (8.5,3.3);
+  \node[font=\footnotesize, text=lmcoral!85!black, anchor=west] at (8.5,3.3) {read};
+  \draw[wr] (9.45,3.3) -- (9.85,3.3);
+  \node[font=\footnotesize, text=lmblue!80!black, anchor=west] at (9.85,3.3) {write};
+\end{tikzpicture}
+\caption{Standard attention as three kernels. Every intermediate result
+makes a round trip through HBM. Notice the sizes: the inputs and output are
+thin $n\times d_k$ matrices, but the two intermediates $\mat{S}$ and
+$\mat{P}$ are $n\times n$, and for any sequence longer than a few hundred
+tokens they dominate the traffic.}
+\label{fig:ch06-standard}
+\end{figure}
+
+Now let's count, the way Chapter~\ref{ch:02} taught us. The work is in the
+two matrix products. $\mat{Q}\mat{K}\T$ is an $(n\times d_k)$ by
+$(d_k\times n)$ product, $2n^2d_k$ FLOPs (one multiply and one add per
+term, $n^2$ outputs, $d_k$ terms each), and $\mat{P}\mat{V}$ is another
+$2n^2d_k$. The softmax adds a handful of operations per entry, a few
+times $n^2$, which is negligible next to $4n^2d_k$ when $d_k$ is in the
+hundreds. So
+\begin{equation}\label{eq:ch06-flops}
+  W \approx 4n^2d_k \ \text{FLOPs per head}.
+\end{equation}
+For the traffic, store everything in bfloat16 (2 bytes per number). The
+unavoidable part is reading $\mat{Q}$, $\mat{K}$, $\mat{V}$ and writing
+$\mat{O}$: $4nd_k$ numbers, or $8nd_k$ bytes. The intermediates add four
+passes over an $n\times n$ matrix (write $\mat{S}$, read $\mat{S}$, write
+$\mat{P}$, read $\mat{P}$), $4n^2$ numbers or $8n^2$ bytes. So
+\begin{align}
+  Q_{\text{std}} &= 8n^2 + 8nd_k \ \text{bytes per head}, \label{eq:ch06-std-bytes}\\
+  I_{\text{std}} &= \frac{4n^2d_k}{8n^2 + 8nd_k} = \frac{d_k}{2}\cdot\frac{n}{n+d_k}.
+  \label{eq:ch06-std-int}
+\end{align}
+The second form comes from dividing top and bottom by $8n$. For long
+sequences, $n/(n+d_k)$ is close to 1, so the intensity approaches $d_k/2$:
+64 FLOP/byte for the common head width of 128. That's well below the
+A100's ridge point of 156. Standard attention is memory-bound, and no
+amount of sequence length will fix it, because both the work and the
+traffic grow like $n^2$.
+
+\begin{example}{One head, four thousand tokens}{ch06-std}
+Take $n = 4096$ and $d_k = 128$ on an A100 (312~TFLOP/s in bf16,
+2.0~TB/s of HBM bandwidth). The work is
+$4\times4096^2\times128 = 8.59\times10^9$ FLOPs, which on its own would take
+$8.59\times10^9/312\times10^{12} = 27.5$~\textmu s. The traffic is
+\[
+  8\times4096^2 + 8\times4096\times128
+  = 134.2\times10^6 + 4.2\times10^6 = 138.4\times10^6 \text{ bytes},
+\]
+which takes $138.4\times10^6/2.0\times10^{12} = 69.2$~\textmu s. The
+memory time is $2.5$ times the arithmetic time, and of the traffic, $97\%$
+is the score matrix going back and forth. A 32-head layer repeats this 32
+times: about $2.2$~ms of memory time against $0.9$~ms of arithmetic, per
+sequence, per layer. And if scaling and masking run as separate kernels,
+as they do in a naive eager implementation, there are four more passes over
+the $n\times n$ matrix, the traffic doubles, and the memory time becomes
+five times the arithmetic.
+\end{example}
+
+Before going on, a careful reader may object.
+
+\begin{whybox}{Attention is mostly two matrix products, and Chapter 2 said matrix products are compute-bound. So why is attention memory-bound?}
+Chapter~\ref{ch:02} said a matrix product's intensity is earned by reuse,
+and that for an $(M\times K)$ by $(K\times N)$ product it is
+$MKN/(MK+KN+MN)$ in bf16. Big products are compute-bound because all three
+dimensions are big. Attention's products are lopsided: the shared
+dimension of $\mat{Q}\mat{K}\T$ is the head width $d_k$, only 128, while
+the output is $n\times n$. With $M = N = n$ and $K = d_k$,
+\[
+  I_{\mat{Q}\mat{K}\T} = \frac{n\cdot d_k\cdot n}{nd_k + d_kn + n^2}
+  = \frac{nd_k}{2d_k + n},
+\]
+which can never exceed $d_k = 128$, whatever $n$ is (it's $120$ at
+$n = 4096$). Each output score is a dot product of just 128 terms: very
+little arithmetic per number written. So even the matrix products sit just
+below the A100's ridge, and between them the softmax, at around one FLOP
+per byte, is deep in memory-bound territory. The products would only be
+efficient if their $n\times n$ output never had to be written at all.
+\end{whybox}
+
+The time is only half the problem. Figure~\ref{fig:ch06-quadratic}(a)
+compares the size of the score matrix with everything else attention
+touches. The two are equal at $n = 4d_k$ (set $2n^2 = 8nd_k$ and divide by
+$2n$), which is just 512 tokens for $d_k = 128$; beyond that the
+intermediate wins, by a factor that grows with every token. At $n = 4096$
+a single head's $\mat{S}$ is 32~MiB, about 170 times the
+192~KB of fast on-chip memory on one streaming multiprocessor. And for
+training it's worse still, because the backward pass needs $\mat{P}$, so
+it must be \emph{kept}. Chapter~\ref{ch:04} counted the bill: $5hn^2$ bytes
+per layer for $h$ heads, which in panel~(b) passes the whole 80~GB of an
+A100 at around four thousand tokens for a 7B-shaped model.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_quadratic.pdf}
+\caption{The quadratic intermediate. (a) One head in bf16 with $d_k = 128$:
+the score matrix $\mat{S}$ (coral) overtakes the inputs and output
+together (grey) at $n = 512$, and by $n = 4096$ it is eight times larger
+and far bigger than any on-chip memory. (b) What a training step must keep
+for the backward pass, attention scores only, for a 7B-shaped model ($32$
+layers, $32$ heads, one sequence). The standard implementation's $5hn^2$
+bytes per layer pass a whole A100 near $n = 4096$; FlashAttention keeps one
+number per row, $4hn$ bytes, and the line falls by a factor of over a
+thousand.}
+\label{fig:ch06-quadratic}
+\end{widefigure}
+
+In time and in memory, then, the culprit is the same. Nobody wants
+$\mat{S}$ or $\mat{P}$; they are scaffolding. The output we want, $\mat{O}$, is the same
+thin shape as the inputs.
+
+\begin{keyidea}
+Standard attention is memory-bound because it writes an $n\times n$
+intermediate to HBM and reads it back, an intensity of about $d_k/2$
+FLOP/byte however long the sequence. The inputs and output are only
+$n\times d_k$. A fast attention kernel must never let the $n\times n$
+matrices leave the chip.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{The softmax that can't wait, and the one that can}\label{sec:ch06-online}
+
+Chapter~\ref{ch:02} showed how to keep a matrix product's intermediate
+results on chip: cut the work into tiles small enough to fit in shared
+memory, and stream the inputs past them. Why not just do that for attention?
+Give each thread block a tile of queries, stream the keys and values past it
+a block at a time, compute a tile of scores, softmax it, multiply by the
+values, and accumulate the output.
+
+The trouble is the softmax. Look at one row:
+\[
+  P_{ij} = \frac{e^{S_{ij}}}{\sum_{l=1}^{n} e^{S_{il}}}.
+\]
+The denominator is a sum over \emph{every} key in the sequence. When the
+first block of keys arrives, we can compute the numerators $e^{S_{ij}}$ for
+those keys, but we can't divide by anything, because most of the
+denominator hasn't arrived yet. A matrix product doesn't have this problem:
+its output is a plain sum, and a partial sum is a perfectly good thing to
+hold while waiting for the rest. The softmax's output is a \emph{ratio}
+whose bottom depends on the whole row.
+
+It gets worse once we remember how softmaxes are really computed. Recall
+from Chapter~\ref{ch:03} that a softmax is never evaluated as written,
+because exponentials overflow. Instead we subtract the row's maximum
+first. For a single row of scores $s_1,\dots,s_n$ and values
+$\vect{v}_1,\dots,\vect{v}_n$, the safe computation of one output row takes
+three passes over the scores:
+\begin{enumerate}
+  \item find the maximum, $m = \max_j s_j$;
+  \item add up the shifted exponentials, $\ell = \sum_j e^{s_j - m}$;
+  \item form the output, $\vect{o} = \big(\sum_j e^{s_j - m}\,\vect{v}_j\big)/\ell$.
+\end{enumerate}
+The shift by $m$ changes nothing mathematically, since $e^{s_j - m}/\sum_l
+e^{s_l - m} = e^{-m}e^{s_j}/(e^{-m}\sum_l e^{s_l})$ and the $e^{-m}$
+cancels. Each pass needs the result of the one before, and each needs the
+whole row. Three passes over a row of $n$ scores means either holding the
+row somewhere (in HBM, because it doesn't fit on chip) or recomputing it
+three times.
+\marginfig{ch06_overflow.pdf}{A softmax-weighted average of 64 values
+computed entirely in fp16, as the largest score $x$ grows. Without the
+shift it is fine until $e^x$ passes 65{,}504 at $x = 11.1$, then NaN.
+With the maximum subtracted it never fails.}
+
+\begin{whybox}{Why bother with the maximum at all? Couldn't we just add up the exponentials as they come?}
+In exact arithmetic, yes. In 16-bit arithmetic, no.
+Chapter~\ref{ch:03} showed that the largest finite fp16 number is 65{,}504,
+and $e^x$ exceeds it once $x > \ln 65504 = 11.09$. Attention scores of 12
+or 15 are perfectly ordinary, especially for a confident head that is
+locking onto a single token. One such score turns the sum into $\infty$,
+and the output into $\infty/\infty = \texttt{NaN}$. The margin figure runs
+the experiment: the answer is perfectly accurate right up to the cliff, and
+then it is not a number at all. In bf16 or fp32 the
+threshold is about 88.7, which is safer but still within reach of real
+logits.
+
+Subtracting the maximum guarantees that every exponent is at most zero, so
+every exponential lies in $(0, 1]$ and the largest is exactly 1. The sum
+then lies between 1 and $n$: no overflow, and no danger of dividing by an
+underflowed zero. Any streaming algorithm we design has to keep this
+guarantee, not just the exact-arithmetic answer.
+\end{whybox}
+
+\subsection{A running maximum and a running sum}
+
+Here is the idea that unlocks everything. Suppose we've seen the first few
+scores of a row and kept two numbers: the maximum so far, $m$, and the sum
+of exponentials \emph{relative to that maximum}, $\ell = \sum_{\text{seen}}
+e^{s_j - m}$. Now a new score $s$ arrives. Two things can happen.
+
+If $s \le m$, the maximum doesn't change, and we simply add the new term:
+$\ell \leftarrow \ell + e^{s - m}$.
+
+If $s > m$, the maximum moves to $m' = s$, and every term in $\ell$ is now
+measured against the wrong reference. But they're all wrong by the same
+factor. Each old term $e^{s_j - m}$ should have been
+$e^{s_j - m'} = e^{s_j - m}\,e^{m - m'}$. So we fix them all at once by
+multiplying the running sum by $e^{m - m'}$, then add the new term:
+$\ell \leftarrow \ell\, e^{m - m'} + e^{s - m'}$. Since $m' > m$, the
+factor $e^{m - m'}$ is less than 1: the old terms shrink, and nothing ever
+overflows.
+
+Both cases are the same formula, if we write $m' = \max(m, s)$:
+\begin{equation}\label{eq:ch06-online-norm}
+  m' = \max(m, s),\qquad \ell' = \ell\, e^{m - m'} + e^{s - m'}.
+\end{equation}
+(In the first case $e^{m-m'} = e^0 = 1$.) This trick, computing the
+softmax's normaliser in one streaming pass, was published by Maxim Milakov
+and Natalia Gimelshein of NVIDIA in 2018. It merges the first two passes
+into one.
+
+\subsection{The output can be carried along too}
+
+For attention we can go one step further, and this is the step that makes
+FlashAttention possible. We never need the probabilities $P_{ij}$
+themselves; we need the weighted average $\vect{o} = \sum_j P_{ij}\vect{v}_j$.
+So let's carry an unnormalised version of it, measured against the same
+running maximum:
+\[
+  \tilde{\vect{o}} = \sum_{\text{seen}} e^{s_j - m}\,\vect{v}_j .
+\]
+When the maximum moves, every term of $\tilde{\vect{o}}$ is off by the same
+factor $e^{m - m'}$ as every term of $\ell$, so it gets the same repair.
+When we've seen every key, $\ell$ is the full denominator, measured against
+the true maximum, and $\tilde{\vect{o}}/\ell$ is exactly the softmax-weighted
+average. Nothing ever needs a second pass.
+
+The GPU won't feed us one key at a time, of course; it'll feed us a
+\emph{block} of keys, and it's just as easy to update with a whole block.
+If a block brings scores $s_j$ and values $\vect{v}_j$ for $j$ in some set
+$\mathcal{B}$, the update is:
+\begin{align}
+  m' &= \max\big(m,\ \max_{j\in\mathcal{B}} s_j\big), \notag\\
+  \ell' &= e^{m - m'}\,\ell + \sum_{j\in\mathcal{B}} e^{s_j - m'},
+     \label{eq:ch06-online}\\
+  \tilde{\vect{o}}' &= e^{m - m'}\,\tilde{\vect{o}} + \sum_{j\in\mathcal{B}} e^{s_j - m'}\,\vect{v}_j. \notag
+\end{align}
+We start with $m = -\infty$, $\ell = 0$ and $\tilde{\vect{o}} = \vect{0}$
+(the first rescaling factor is then $e^{-\infty} = 0$, which correctly
+wipes the empty state), and finish with $\vect{o} = \tilde{\vect{o}}/\ell$.
+Figure~\ref{fig:ch06-online} shows the process on a row of 24 scores read
+in blocks of six.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_online.pdf}
+\caption{The online softmax on one row of 24 synthetic scores, read in four
+blocks of six. Top: the unnormalised weights $e^{s_j - m}$ of every score
+seen so far, against the running maximum $m$; faded bars are from earlier
+blocks. In block~3 a larger score arrives, $m$ jumps from $1.60$ to $2.60$,
+and every earlier bar shrinks by the same factor $e^{-1}$ (dashed outlines
+show them before the rescaling). Bottom: the running estimate
+$\tilde{o}/\ell$ (scalar values here). It wanders while keys are missing,
+but after the last block it equals the exact softmax average, not
+approximately but exactly.}
+\label{fig:ch06-online}
+\end{widefigure}
+
+\begin{whybox}{The early blocks were computed with the wrong maximum. Why doesn't that leave a trace in the answer?}
+Because the maximum was never part of the answer. It is a reference point,
+like choosing which floor of a building to call ``ground'' before measuring
+heights. Any reference gives the same \emph{ratios}, and the softmax only
+cares about ratios: $e^{s_j - c}/\sum_l e^{s_l - c}$ is the same for every
+constant $c$. The running maximum is chosen for numerical safety, not for
+correctness.
+
+What \emph{would} leave a trace is mixing references: adding a term measured
+from one floor to a sum measured from another. The rescaling factor
+$e^{m - m'}$ is exactly the conversion between the two floors, applied to
+the whole sum at once. The proof below
+checks that after every block, every
+term in $\ell$ and $\tilde{\vect{o}}$ is measured from the same floor, the
+current maximum. Rounding is the only thing that differs from a
+three-pass softmax: the same numbers are added in a different order, so the
+last bit or two of a 16-bit result can differ.
+\end{whybox}
+
+Let's make sure the claim ``exactly'' is earned, with a proof that will also
+tell us what the running numbers mean at every moment.
+
+\begin{theorem}{The online softmax is exact}{ch06-online}
+After processing any collection of keys $\mathcal{J}$ with
+update~\eqref{eq:ch06-online}, the state satisfies
+\[
+  m = \max_{j\in\mathcal{J}} s_j,\qquad
+  \ell = \sum_{j\in\mathcal{J}} e^{s_j - m},\qquad
+  \tilde{\vect{o}} = \sum_{j\in\mathcal{J}} e^{s_j - m}\,\vect{v}_j .
+\]
+In particular, once $\mathcal{J}$ is every key in the row,
+$\tilde{\vect{o}}/\ell = \sum_j P_{j}\vect{v}_j$, the softmax-weighted
+average of the values.
+\end{theorem}
+
+\begin{proof}
+By induction on the number of blocks. Before any block, $\mathcal{J}$ is
+empty, the maximum of nothing is $-\infty$ by convention, and empty sums are
+zero, matching the initial state. Now suppose the claim holds for
+$\mathcal{J}$, and a block $\mathcal{B}$ arrives. The new maximum is the
+larger of the old maximum and the block's, which is the maximum over
+$\mathcal{J}\cup\mathcal{B}$. For $\ell$, substitute the induction
+hypothesis and use $e^{a}e^{b} = e^{a+b}$:
+\[
+  e^{m - m'}\ell + \sum_{j\in\mathcal{B}} e^{s_j - m'}
+  = \sum_{j\in\mathcal{J}} e^{m - m'}e^{s_j - m} + \sum_{j\in\mathcal{B}} e^{s_j - m'}
+  = \sum_{j\in\mathcal{J}\cup\mathcal{B}} e^{s_j - m'} .
+\]
+The same two steps, with each term multiplied by $\vect{v}_j$, give the
+claim for $\tilde{\vect{o}}$. Finally, when every key has been seen,
+\[
+  \frac{\tilde{\vect{o}}}{\ell} = \frac{\sum_j e^{s_j - m}\vect{v}_j}{\sum_l e^{s_l - m}}
+  = \sum_j \frac{e^{s_j}}{\sum_l e^{s_l}}\,\vect{v}_j ,
+\]
+cancelling $e^{-m}$ from top and bottom as before.
+\end{proof}
+
+Now let's watch the rescaling happen on numbers small enough to follow by
+hand.
+
+\begin{example}{The online softmax by hand}{ch06-online}
+One query has scores $\vect{s} = (2, 1, 4, 3)$ against four keys whose
+values are the scalars $(10, 20, 30, 40)$. Read them in two blocks of two.
+
+\emph{Block 1}, scores $(2, 1)$. From the empty state, $m' = 2$ and
+\[
+  \ell = e^{0} + e^{-1} = 1.36788,\qquad
+  \tilde{o} = 10e^{0} + 20e^{-1} = 17.35759 .
+\]
+(If we stopped here, $\tilde{o}/\ell = 12.689$: the average over the first
+two keys alone.)
+
+\emph{Block 2}, scores $(4, 3)$. The maximum jumps to $m' = 4$, so the
+rescaling factor is $e^{2 - 4} = e^{-2} = 0.135335$:
+\begin{align*}
+  \ell &= 0.135335\times1.36788 + e^{0} + e^{-1}\\
+       &= 0.18512 + 1 + 0.36788 = 1.55300,\\
+  \tilde{o} &= 0.135335\times17.35759 + 30e^{0} + 40e^{-1}\\
+       &= 2.34909 + 30 + 14.71518 = 47.06427 .
+\end{align*}
+The output is $\tilde{o}/\ell = 47.06427/1.55300 = 30.3054$.
+
+\emph{Check} with the ordinary softmax. The weights are
+\[
+  \frac{(e^{-2}, e^{-3}, e^{0}, e^{-1})}{1.55300}
+  = (0.0871,\ 0.0321,\ 0.6439,\ 0.2369),
+\]
+and $0.0871\times10 + 0.0321\times20 + 0.6439\times30 + 0.2369\times40 =
+30.305$. The two agree, as Theorem~\ref{thm:ch06-online} promised.
+\end{example}
+
+\subsection{Partial answers can be merged}
+
+One more consequence will pay for itself three times later in the chapter.
+The update~\eqref{eq:ch06-online} combines a running state with a block of
+raw scores. But a block of scores can itself be summarised as a state: its
+own maximum $m_2$, its own sum $\ell_2$, its own unnormalised output
+$\tilde{\vect{o}}_2$. Two such partial states, computed independently over
+disjoint sets of keys, combine by the same rescale-and-add:
+\begin{equation}\label{eq:ch06-merge}
+\begin{aligned}
+  m &= \max(m_1, m_2),\\
+  \ell &= e^{m_1 - m}\ell_1 + e^{m_2 - m}\ell_2,\\
+  \tilde{\vect{o}} &= e^{m_1 - m}\tilde{\vect{o}}_1 + e^{m_2 - m}\tilde{\vect{o}}_2 .
+\end{aligned}
+\end{equation}
+Each partial state, rescaled to the common maximum $m$, becomes a sum over
+its own keys measured from $m$, and adding two such sums gives the sum over
+the union (the same argument as the proof of
+Theorem~\ref{thm:ch06-online}). In the worked example, block~2 on its own
+is the state $(4,\ 1.36788,\ 44.71518)$; merging it with block~1's state
+$(2,\ 1.36788,\ 17.35759)$ gives $\ell = e^{-2}\times1.36788 + 1.36788 =
+1.55300$ and $\tilde{o} = e^{-2}\times17.35759 + 44.71518 = 47.06427$, the
+same as before.
+
+The merge doesn't care about order, and it doesn't care about grouping
+(Exercise~\ref{ex:ch06-assoc} proves it is commutative and associative).
+That means the keys of a row can be split among any number of workers,
+each producing a partial state, and the partial states combined in any
+tree, as in Figure~\ref{fig:ch06-merge}. Remember this picture; it will
+come back when one query has to be spread across many thread blocks
+(Section~\ref{sec:ch06-family}) and when one sequence is spread across many
+GPUs (Section~\ref{sec:ch06-seqpar}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily,
+  blk/.style={draw=accent, fill=accent!10, rounded corners=2pt,
+              minimum width=1.9cm, minimum height=0.55cm},
+  st/.style={draw=lmgreen!70!black, fill=lmgreen!10, rounded corners=2pt,
+             minimum width=1.9cm, minimum height=0.6cm, font=\footnotesize},
+  mg/.style={circle, draw=lmgold!80!black, fill=lmgold!20, inner sep=1pt,
+             font=\small},
+  ar/.style={-{Stealth[length=1.6mm]}, thick, black!55}]
+  \foreach \i in {1,2,3,4} {
+    \node[blk] (b\i) at ({2.6*(\i-1)},0) {keys block \i};
+    \node[st] (s\i) at ({2.6*(\i-1)},-1.05) {$(m_\i,\ell_\i,\tilde{\vect{o}}_\i)$};
+    \draw[ar] (b\i) -- (s\i);
+  }
+  \node[mg] (m12) at (1.3,-2.15) {$\oplus$};
+  \node[mg] (m34) at (6.5,-2.15) {$\oplus$};
+  \draw[ar] (s1) -- (m12); \draw[ar] (s2) -- (m12);
+  \draw[ar] (s3) -- (m34); \draw[ar] (s4) -- (m34);
+  \node[mg] (mall) at (3.9,-3.05) {$\oplus$};
+  \draw[ar] (m12) -- (mall); \draw[ar] (m34) -- (mall);
+  \node[st, minimum width=3.4cm] (fin) at (3.9,-4.0)
+       {$\vect{o} = \tilde{\vect{o}}/\ell$ \;(exact)};
+  \draw[ar] (mall) -- (fin);
+  \node[font=\footnotesize, text=black!60, align=left, anchor=west] at (8.5,-2.15)
+       {$\oplus$: rescale both\\to the larger $m$,\\then add};
+\end{tikzpicture}
+\caption{Partial softmax states merge. Each block of keys is summarised by
+its maximum, its sum of exponentials and its unnormalised output; the merge
+$\oplus$ of equation~\eqref{eq:ch06-merge} rescales two states to the
+larger maximum and adds them. Because $\oplus$ is associative and
+commutative, the blocks can be processed one after another (the online
+softmax), all at once in a tree as drawn, or in any mixture, and the final
+answer is always exact.}
+\label{fig:ch06-merge}
+\end{figure}
+
+\begin{history}{From a streaming softmax to memory-efficient attention (2018--2022)}
+Maxim Milakov and Natalia Gimelshein's 2018 note ``Online normalizer
+calculation for softmax'' was aimed at a narrower problem: computing a
+softmax (and the top-$k$ largest entries after it, as in beam search) over
+very large vocabularies with fewer passes over memory. Its key move, the
+running maximum with a rescaled running sum, is
+equation~\eqref{eq:ch06-online-norm}.
+
+The leap to attention came a few years later. In 2021 Markus Rabe and
+Charles Staats of Google published ``Self-attention does not need
+$O(n^2)$ memory'', showing that by processing keys in chunks and carrying a
+rescaled running output, attention could be computed in memory that grows
+far more slowly than $n^2$. Their focus was memory. In 2022 Tri Dao,
+Daniel Fu, Stefano Ermon, Atri Rudra and Christopher R\'e (Stanford and the
+University at Buffalo) published ``FlashAttention: Fast and Memory-Efficient Exact Attention with
+IO-Awareness''. Their insight was that the same restructuring, implemented
+as one carefully tiled GPU kernel, also makes attention \emph{faster},
+because the time was going into memory traffic all along; and they gave the
+analysis, in the tradition of the ``IO complexity'' studied by Hong Jia-Wei
+and H.\,T.~Kung in 1981, that explains why.
+\end{history}
+
+% ------------------------------------------------------------
+\section{FlashAttention: tiling the whole computation}\label{sec:ch06-flash}
+
+With the online softmax in hand, attention tiles just like a matrix product.
+
+\begin{intuition}
+Picture a conveyor belt. A small team of workers (one streaming
+multiprocessor) sits at a desk with a stack of questions, the query block,
+that stays put. Boxes of keys and values ride past on the belt, one at a
+time. For each box the team scores its questions against the keys, folds
+the weighted values into a running answer for each question, notes the
+largest score seen so far, and lets the box ride on, never to be seen
+again. When the last box has passed, each running answer is divided by
+its running total and the team hands in its sheet. The desk only ever
+holds one stack of questions and one box; the belt carries everything
+else.
+\end{intuition}
+
+Now in symbols. Cut the queries into blocks of $B_r$ rows and the keys and values into
+blocks of $B_c$ rows. Figure~\ref{fig:ch06-tiles} shows the loops. One
+thread block, running on one streaming multiprocessor, takes charge of one
+query block $\mat{Q}_i$ and keeps it on chip for its whole life. It then
+streams the key and value blocks past it:
+\begin{enumerate}
+  \item Load $\mat{Q}_i$ ($B_r\times d_k$) from HBM into shared memory.
+        Set $\vect{m} = -\vect{\infty}$, $\bm{\ell} = \vect{0}$ (one entry
+        per query row) and $\tilde{\mat{O}}_i = \mat{0}$
+        ($B_r\times d_k$, kept in registers).
+  \item For each key block $j = 1, \dots, n/B_c$:
+  \begin{enumerate}
+    \item load $\mat{K}_j$ and $\mat{V}_j$ ($B_c\times d_k$ each) into
+          shared memory;
+    \item compute the score tile
+          $\mat{S}_{ij} = \mat{Q}_i\mat{K}_j\T/\sqrt{d_k}$ ($B_r\times B_c$)
+          on the tensor cores;
+    \item update $\vect{m}$, $\bm{\ell}$ and $\tilde{\mat{O}}_i$ row by row
+          with equation~\eqref{eq:ch06-online}, which includes the second
+          tensor-core product, of the tile of weights $e^{\mat{S}_{ij} -
+          \vect{m}'}$ with $\mat{V}_j$.
+  \end{enumerate}
+  \item Write $\mat{O}_i = \tilde{\mat{O}}_i / \bm{\ell}$ (each row divided
+        by its own $\ell$) to HBM, together with one extra number per row,
+        $L = m + \ln\ell$, which the backward pass will need.
+\end{enumerate}
+Different query blocks are independent, so the $n/B_r$ blocks of every head
+of every sequence in the batch are spread across the GPU's streaming
+multiprocessors. The score tile $\mat{S}_{ij}$ is born, used and forgotten
+on chip; neither $\mat{S}$ nor $\mat{P}$ ever exists in HBM.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily, x=0.5cm, y=0.5cm]
+  % score grid 8x8 tiles of size 1 (0.5cm)
+  \foreach \c in {0,...,7} {
+    \fill[accent!35] (\c,5) rectangle (\c+1,6);
+  }
+  \foreach \c in {5,6,7} { \fill[black!6] (\c,5) rectangle (\c+1,6); }
+  \fill[accent!85] (4,5) rectangle (5,6);
+  \draw[black!25, step=1] (0,0) grid (8,8);
+  \draw[black!55] (0,0) rectangle (8,8);
+  \node[font=\footnotesize, text=black!60] at (4,-0.7) {$\mat{S}$, never stored ($n\times n$)};
+  \node[font=\scriptsize, text=white] at (4.5,5.5) {$\mat{S}_{ij}$};
+  \draw[-{Stealth[length=1.6mm]}, thick, accent!80!black] (0.3,6.35) -- (7.7,6.35);
+  \node[font=\scriptsize, text=accent!80!black, fill=white, inner sep=1pt] at (2.2,6.35) {inner loop over $j$};
+  % Q on the left
+  \foreach \r in {0,...,7} { \draw[black!25] (-2.2,\r) rectangle (-1.2,\r+1); }
+  \fill[lmblue!55] (-2.2,5) rectangle (-1.2,6);
+  \draw[black!55] (-2.2,0) rectangle (-1.2,8);
+  \node[font=\scriptsize] at (-1.7,5.5) {$\mat{Q}_i$};
+  \node[font=\footnotesize] at (-1.7,8.5) {$\mat{Q}$};
+  % K^T on top
+  \foreach \c in {0,...,7} { \draw[black!25] (\c,8.8) rectangle (\c+1,9.8); }
+  \fill[lmcoral!55] (4,8.8) rectangle (5,9.8);
+  \draw[black!55] (0,8.8) rectangle (8,9.8);
+  \node[font=\scriptsize] at (4.5,9.3) {$\mat{K}_j\T$};
+  \node[font=\footnotesize, anchor=east] at (-0.2,9.3) {$\mat{K}\T$};
+  % V on the right (keys run down)
+  \foreach \r in {0,...,7} { \draw[black!25] (9.2,\r) rectangle (10.2,\r+1); }
+  \fill[lmgreen!55] (9.2,3) rectangle (10.2,4);
+  \draw[black!55] (9.2,0) rectangle (10.2,8);
+  \node[font=\scriptsize] at (9.7,3.5) {$\mat{V}_j$};
+  \node[font=\footnotesize] at (9.7,8.5) {$\mat{V}$};
+  % O
+  \foreach \r in {0,...,7} { \draw[black!25] (11.6,\r) rectangle (12.6,\r+1); }
+  \fill[lmpurple!45] (11.6,5) rectangle (12.6,6);
+  \draw[black!55] (11.6,0) rectangle (12.6,8);
+  \node[font=\scriptsize] at (12.1,5.5) {$\mat{O}_i$};
+  \node[font=\footnotesize] at (12.1,8.5) {$\mat{O}$};
+  \node[font=\scriptsize, text=black!55, align=center] at (10.9,-0.75) {in HBM};
+  % SRAM box
+  \begin{scope}[shift={(14.6,1.0)}]
+    \draw[dashed, thick, accent!70!black, rounded corners=4pt] (0,0) rectangle (9.6,7.6);
+    \node[font=\footnotesize\bfseries, text=accent!70!black, anchor=north west] at (0.1,7.5)
+         {on chip (one SM)};
+    \node[font=\scriptsize, text=black!60, anchor=west] at (0.3,6.25) {shared memory (SRAM)};
+    \fill[lmblue!55] (0.4,4.6) rectangle (2.4,5.8); \node[font=\scriptsize] at (1.4,5.2) {$\mat{Q}_i$};
+    \fill[lmcoral!55] (2.9,4.6) rectangle (4.9,5.8); \node[font=\scriptsize] at (3.9,5.2) {$\mat{K}_j$};
+    \fill[lmgreen!55] (5.4,4.6) rectangle (7.4,5.8); \node[font=\scriptsize] at (6.4,5.2) {$\mat{V}_j$};
+    \node[font=\scriptsize, text=black!60, anchor=west] at (0.3,3.7) {registers};
+    \fill[accent!85] (0.4,1.6) rectangle (2.4,3.2); \node[font=\scriptsize, text=white] at (1.4,2.4) {$\mat{S}_{ij}$};
+    \fill[lmpurple!45] (2.9,1.6) rectangle (4.9,3.2); \node[font=\scriptsize] at (3.9,2.4) {$\tilde{\mat{O}}_i$};
+    \fill[lmgold!45] (5.4,1.6) rectangle (6.2,3.2); \node[font=\scriptsize] at (5.8,2.4) {$\vect{m}$};
+    \fill[lmgold!45] (6.6,1.6) rectangle (7.4,3.2); \node[font=\scriptsize] at (7.0,2.4) {$\bm{\ell}$};
+    \node[font=\scriptsize, text=black!60, align=left, anchor=west] at (0.3,0.75)
+         {$\mat{S}_{ij}\to$ online update $\to \tilde{\mat{O}}_i,\ \vect{m},\ \bm{\ell}$};
+  \end{scope}
+  \draw[-{Stealth[length=1.8mm]}, thick, black!45] (13.0,4.6) -- (14.4,4.6);
+\end{tikzpicture}
+\caption{FlashAttention's loops. A thread block owns one query block
+$\mathbf{Q}_i$ (blue) and sweeps along its row of the score matrix, one key
+block at a time. For each $j$ it loads $\mathbf{K}_j$ and $\mathbf{V}_j$,
+computes the tile $\mathbf{S}_{ij}$ (dark), folds it into the running
+state with the online softmax, and discards it. Tiles to the left are
+finished; tiles to the right are still to come. Only $\mathbf{Q}$,
+$\mathbf{K}$, $\mathbf{V}$ and $\mathbf{O}$ ever live in HBM.}
+\label{fig:ch06-tiles}
+\end{widefigure}
+
+Here is the whole forward algorithm in NumPy, minus the GPU. Each pass of
+the outer loop is what one thread block does; the inner loop is the sweep
+of Figure~\ref{fig:ch06-tiles}.
+\begin{lstlisting}
+import numpy as np
+
+def flash_attention(Q, K, V, Br=64, Bc=64):
+    n, d = Q.shape
+    O = np.empty_like(Q)
+    for i in range(0, n, Br):          # one query block
+        q = Q[i:i+Br] / np.sqrt(d)
+        m = np.full(len(q), -np.inf)   # running maxima
+        l = np.zeros(len(q))           # running sums
+        o = np.zeros((len(q), d))      # running outputs
+        for j in range(0, n, Bc):      # stream K, V blocks
+            S = q @ K[j:j+Bc].T        # one score tile
+            m_new = np.maximum(m, S.max(axis=1))
+            a = np.exp(m - m_new)      # rescale the past
+            P = np.exp(S - m_new[:, None])
+            l = a * l + P.sum(axis=1)
+            o = a[:, None] * o + P @ V[j:j+Bc]
+            m = m_new
+        O[i:i+Br] = o / l[:, None]     # normalise once
+    return O
+\end{lstlisting}
+Compared with the direct formula, \texttt{softmax(Q @ K.T / sqrt(d)) @ V},
+on random $1000\times64$ inputs, it agrees to about $3\times10^{-16}$, the rounding
+level of float64. Notice the last line: the division by $\ell$ happens once
+per row, at the very end, rather than once per block. That small economy,
+emphasised in FlashAttention-2, matters on a GPU, where the tensor cores
+make matrix products so fast that every non-matrix operation (exponentials,
+rescalings, divisions) becomes comparatively expensive.
+
+\subsection{How big can the blocks be?}
+
+Everything that must be on chip at once has to fit. Take the A100's
+192~KB of on-chip memory per streaming multiprocessor and $d_k = 128$, and
+try $B_r = 128$ and $B_c = 64$ in bf16. In shared memory sit $\mat{Q}_i$,
+$128\times128\times2 = 32$~KB, and $\mat{K}_j$ and $\mat{V}_j$, $16$~KB
+each: 64~KB in all. The running output $\tilde{\mat{O}}_i$ is accumulated
+in fp32 (Chapter~\ref{ch:03} explained why accumulators get the extra
+bits), $128\times128\times4 = 64$~KB, and the score tile is
+$128\times64\times4 = 32$~KB; these live in registers, of which each SM
+has 256~KB. Real kernels juggle these budgets carefully, often holding two
+key blocks so the next one loads while the current one is used, but the
+orders of magnitude are right: blocks of a hundred or so rows, on chips
+whose fast memory is measured in hundreds of kilobytes.
+
+\subsection{Counting the bytes}
+
+Now the payoff. What does FlashAttention move to and from HBM? $\mat{Q}$ is
+read once (each query block is loaded once) and $\mat{O}$ written once:
+$2nd_k$ numbers. But each of the $n/B_r$ query blocks reads \emph{all} of
+$\mat{K}$ and $\mat{V}$, $2nd_k$ numbers per query block. In bf16 the total
+is
+\begin{equation}\label{eq:ch06-flash-bytes}
+  Q_{\text{flash}} = 2\Big(2nd_k + \frac{n}{B_r}\cdot 2nd_k\Big)
+  = 4nd_k + \frac{4n^2d_k}{B_r}\ \text{bytes}.
+\end{equation}
+There is still an $n^2$ term: the keys and values are re-read once per
+query block. But compare it with the standard $8n^2$: the ratio is
+$(4n^2d_k/B_r)/(8n^2) = d_k/(2B_r)$, which is $1/2$ for $B_r = d_k = 128$
+and shrinks as the query blocks grow. The intensity is even more
+illuminating. Dividing $W = 4n^2d_k$ by equation~\eqref{eq:ch06-flash-bytes}
+and cancelling $4nd_k$ from top and bottom,
+\begin{equation}\label{eq:ch06-flash-intensity}
+  I_{\text{flash}} = \frac{4n^2d_k}{4nd_k + 4n^2d_k/B_r}
+  = \frac{n}{1 + n/B_r} \;\longrightarrow\; B_r
+  \quad (n\gg B_r).
+\end{equation}
+The intensity of FlashAttention is the height of its query block. This is
+exactly the lesson of tiling in Chapter~\ref{ch:02}: each key and value
+fetched from HBM is used by all $B_r$ queries of the block before it is
+thrown away, so it earns $B_r$ times the arithmetic. The head width no
+longer appears at all.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_io.pdf}
+\caption{HBM traffic of attention, one head in bf16, $d_k = 128$, forward
+pass. (a) Bytes moved against sequence length. Every curve except the
+minimum grows like $n^2$, but FlashAttention's re-reading of $\mathbf{K}$
+and $\mathbf{V}$ (with $B_r = 128$) costs half the three-kernel
+implementation's traffic and a quarter of an eager one's. (b) The same
+kernels on the A100 roofline at $n = 4096$. The standard versions sit at
+intensities of about $d_k/4$ and $d_k/2$; FlashAttention climbs to about
+$B_r$, close to the ridge. If the re-reads of $\mathbf{K}$ and
+$\mathbf{V}$ are caught by the L2 cache, the HBM traffic approaches the
+minimum and the kernel moves far to the right, onto the flat roof.}
+\label{fig:ch06-io}
+\end{widefigure}
+
+Figure~\ref{fig:ch06-io} puts numbers on this for our running example. With
+$n = 4096$ and $B_r = 128$, equation~\eqref{eq:ch06-flash-bytes} gives
+$2.1 + 67.1 = 69.2$~MB per head, half the three-kernel traffic of
+Example~\ref{ex:ch06-std}, and an intensity of 124~FLOP/byte against the
+standard 62. Our model still calls it slightly memory-bound, at
+$34.6$~\textmu s against $27.5$~\textmu s of arithmetic. But the model is
+pessimistic in an instructive way: it charges every re-read of $\mathbf{K}$
+and $\mathbf{V}$ to HBM. One head's keys and values together are only about
+2~MB at this length, and while many query blocks of the same head are
+being processed at once across the chip, those re-reads are largely served
+from the 40~MB L2 cache. To the extent they are, real HBM traffic
+approaches the minimum $8nd_k$, and the kernel becomes limited by
+arithmetic. That is what was observed: well-tuned FlashAttention kernels
+run attention at a large fraction of the tensor cores' peak, something the
+three-kernel version can never do. Its ceiling in panel~(b) is
+$I\beta = 62\times2.0\times10^{12} = 124$~TFLOP/s, under 40\% of peak, no
+matter how well it is written.
+
+Could a cleverer algorithm do better still? The FlashAttention paper proved
+a lower bound that answers ``not by much'': for on-chip memory of size $M$
+(in numbers), its traffic is $O(n^2d_k^2/M)$, which is what
+equation~\eqref{eq:ch06-flash-bytes} becomes when $B_r$ is as large as the
+memory allows, $B_r \propto M/d_k$; and no exact attention algorithm can
+beat that by more than a constant factor for every $M$ in the range from
+$d_k$ to $nd_k$. Faster attention kernels since then have been about
+reaching the roof more reliably, not about moving fewer bytes in principle.
+
+\begin{keyidea}
+FlashAttention computes exact attention by tiling: each query block stays
+on chip while key and value blocks stream past, and the online softmax
+folds each score tile into a running output so the $n\times n$ matrices are
+never written. Its arithmetic intensity is about $B_r$, the height of the
+query block, instead of $d_k/2$.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Training, masks, and the FlashAttention family}\label{sec:ch06-family}
+
+A kernel that only does the forward pass is good for inference but not for
+training. The backward pass of standard attention needs $\mat{P}$, the very
+matrix we've refused to store. FlashAttention's answer is the one
+Chapter~\ref{ch:04} taught: when something is cheap to compute and
+expensive to store, recompute it.
+
+\subsection{The backward pass by recomputation}
+
+During the forward pass, FlashAttention saves the output $\mat{O}$ and, for
+each query row, the single number
+\begin{equation}\label{eq:ch06-lse}
+  L_i = m_i + \ln \ell_i = \ln\sum_{j} e^{S_{ij}} ,
+\end{equation}
+the log-sum-exp of the row (the second form follows from
+Theorem~\ref{thm:ch06-online}: $\ell_i = \sum_j e^{S_{ij} - m_i}$, so $\ln
+\ell_i = \ln\sum_j e^{S_{ij}} - m_i$). With $L_i$ in hand, any entry of
+$\mat{P}$ can be rebuilt from a recomputed score in one step, with no
+running statistics at all:
+\[
+  P_{ij} = \frac{e^{S_{ij}}}{\sum_l e^{S_{il}}} = e^{S_{ij} - L_i}.
+\]
+The exponent $S_{ij} - L_i$ is never positive, since $L_i \ge S_{ij}$ (a
+log-sum-exp is at least its largest term), so this is as safe as the
+max-subtracted forward pass.
+
+Now the gradients. The loss $\mathcal{L}$ arrives as $\mathrm{d}\mat{O} =
+\partial\mathcal{L}/\partial\mat{O}$, an $n\times d_k$ matrix, and we need
+$\mathrm{d}\mat{Q}$, $\mathrm{d}\mat{K}$ and $\mathrm{d}\mat{V}$. Two of
+the steps are ordinary matrix-product backward passes
+(\seevol{5}{Chapter 3}): from $\mat{O} = \mat{P}\mat{V}$,
+\[
+  \mathrm{d}\mat{V} = \mat{P}\T\mathrm{d}\mat{O},\qquad
+  \mathrm{d}\mat{P} = \mathrm{d}\mat{O}\,\mat{V}\T .
+\]
+The step through the softmax is the one to go slowly on. Within one row,
+write $p_k = e^{s_k}/\sum_l e^{s_l}$. Its derivative with respect to score
+$s_j$ is $p_k(\delta_{kj} - p_j)$, where $\delta_{kj}$ is 1 if $k=j$ and 0
+otherwise (an exercise in \seevol{5}{Chapter 3} derived this Jacobian, and Exercise~\ref{ex:ch06-bwd} rederives it). By the chain rule,
+\begin{equation}\label{eq:ch06-softmax-bwd}
+  \frac{\partial\mathcal{L}}{\partial s_j}
+  = \sum_k \frac{\partial\mathcal{L}}{\partial p_k}\,p_k(\delta_{kj} - p_j)
+  = p_j\Big(\frac{\partial\mathcal{L}}{\partial p_j} - \sum_k p_k\frac{\partial\mathcal{L}}{\partial p_k}\Big).
+\end{equation}
+In matrix form, with $D_i = \sum_k P_{ik}\,\mathrm{d}P_{ik}$ for row $i$,
+$\mathrm{d}S_{ij} = P_{ij}(\mathrm{d}P_{ij} - D_i)$. Finally, from
+$\mat{S} = \mat{Q}\mat{K}\T/\sqrt{d_k}$, $\mathrm{d}\mat{Q} =
+\mathrm{d}\mat{S}\,\mat{K}/\sqrt{d_k}$ and $\mathrm{d}\mat{K} =
+\mathrm{d}\mat{S}\T\mat{Q}/\sqrt{d_k}$.
+
+There seems to be a snag: $D_i$ is a sum over a whole row of
+$\mat{P}\circ\mathrm{d}\mat{P}$, exactly the kind of whole-row dependence
+that bit us in the forward pass. But it dissolves. Since $\mathrm{d}P_{ik}
+= \mathrm{d}\vect{o}_i\T\vect{v}_k$ (row $i$ of $\mathrm{d}\mat{O}\mat{V}\T$),
+\[
+  D_i = \sum_k P_{ik}\,\mathrm{d}\vect{o}_i\T\vect{v}_k
+      = \mathrm{d}\vect{o}_i\T\Big(\sum_k P_{ik}\vect{v}_k\Big)
+      = \mathrm{d}\vect{o}_i\T\vect{o}_i ,
+\]
+pulling the constant vector $\mathrm{d}\vect{o}_i$ out of the sum and
+recognising the attention output. So $D_i$ is just the dot product of two
+rows we already have, the saved output and its incoming gradient: $n$
+numbers, computed before the backward sweep starts. After that, every
+quantity in the backward pass is computable tile by tile. The kernel loops
+over tiles as in the forward pass, recomputes $\mat{S}_{ij}$ and
+$\mat{P}_{ij}$ on chip, and accumulates the gradients.
+
+One wrinkle is worth seeing. $\mathrm{d}\mat{K}_j$ and $\mathrm{d}\mat{V}_j$
+are sums over \emph{all query blocks} (a column of tiles), while
+$\mathrm{d}\mat{Q}_i$ is a sum over \emph{all key blocks} (a row of tiles),
+so no single loop order keeps every accumulator on chip.
+FlashAttention-2's backward pass flips the forward loops: each thread block
+owns a key block, sweeps down its column of tiles accumulating
+$\mathrm{d}\mat{K}_j$ and $\mathrm{d}\mat{V}_j$ in registers, and adds each
+tile's small contribution to $\mathrm{d}\mat{Q}_i$ directly into HBM with
+atomic additions, which are safe when many thread blocks update the same
+numbers.
+
+\begin{whybox}{The backward pass now recomputes the whole score matrix. How can doing more arithmetic make training faster?}
+Count both sides. Standard attention's backward pass does four
+$n\times n\times d_k$ products ($\mathrm{d}\mat{V}$, $\mathrm{d}\mat{P}$,
+$\mathrm{d}\mat{Q}$, $\mathrm{d}\mat{K}$), $8n^2d_k$ FLOPs. FlashAttention
+adds a fifth to recompute $\mat{S}$: $10n^2d_k$. Over forward and backward
+together that's $14n^2d_k$ against $12n^2d_k$, about 17\% more arithmetic.
+
+But standard attention's backward pass also reads $\mat{P}$ from HBM, and
+writes and reads $\mathrm{d}\mat{P}$ and $\mathrm{d}\mat{S}$, all $n\times
+n$: more of the low-intensity traffic that made the forward pass slow. The
+roofline tells us which cost matters. A kernel below the ridge is paid by
+the byte, and its FLOPs are nearly free; recomputing $\mat{S}$ trades
+cheap FLOPs for expensive bytes. Chapter~\ref{ch:04} made the same trade
+for memory capacity; here it wins on time too.
+\end{whybox}
+
+The memory saving is the bigger story for training. In place of
+Chapter~\ref{ch:04}'s $5hn^2$ bytes per layer (the softmax output, the
+dropout mask and the dropped-out weights), FlashAttention keeps $L_i$ in
+fp32 for each row of each head: $4hn$ bytes. For the 7B shape of
+Figure~\ref{fig:ch06-quadratic}(b) at $n = 4096$, that's 32 layers of
+$5\times32\times4096^2 = 2.68$~GB, or $85.9$~GB, replaced by 32 layers of
+$4\times32\times4096 = 0.52$~MB, or $17$~MB. (Dropout on the attention
+weights, where it's used, is handled without storing a mask: the kernel
+saves the random number generator's state and regenerates the same mask
+during the backward pass.) The $n^2$ term of Chapter~\ref{ch:04}'s
+activation formula simply disappears, which is why long-context training
+became practical.
+
+\subsection{Causal masks: skipping whole tiles}
+
+A decoder-only language model uses a causal mask: query $i$ may only attend
+to keys $j \le i$ (\seevol{7}{Chapter 7}). The standard implementation
+computes the full $n\times n$ score matrix and then overwrites half of it
+with $-\infty$, doing all the work and throwing half away. A tiled kernel
+can do better, because the mask has structure at the level of tiles.
+Figure~\ref{fig:ch06-causal}(a) shows the three kinds. A tile entirely
+above the diagonal is fully masked: every score would be $-\infty$ and
+every weight zero, so the kernel skips it without loading its keys at all.
+A tile entirely below the diagonal is fully visible, and is processed
+normally. Only the tiles on the diagonal need the mask applied entry by
+entry.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_causal.pdf}
+\caption{Causal masking, seen tile by tile. (a) With $T = 8$ tiles per row
+(square tiles, $B_r = B_c = B$), the 28 tiles above the diagonal are
+skipped entirely, the 28 below are computed in full, and only the 8 on the
+diagonal need entry-by-entry masking (gold entries are kept). (b) The
+fraction of tiles touched is $(T+1)/(2T)$, which approaches one half as the
+sequence grows: a causal kernel does about half the work of an unmasked
+one.}
+\label{fig:ch06-causal}
+\end{figure}
+
+With $T = n/B$ tiles per row, query block $i$ (counting from 1) touches
+key blocks $1,\dots,i$, so the total is $1 + 2 + \dots + T = T(T+1)/2$ out of $T^2$,
+a fraction $(T+1)/(2T)$. For $n = 4096$ and $B = 128$, $T = 32$ and the
+kernel touches 528 of 1{,}024 tiles: 51.6\% of the work, and of the
+key-value traffic, of an unmasked head.
+
+Skipping tiles also creates a problem: the work is no longer balanced.
+Query block 1 touches one tile and query block $T$ touches $T$. A GPU that
+hands one query block to each streaming multiprocessor will find some
+finishing long before others. Production kernels schedule the long rows
+first, or pair long rows with short ones, so the machine stays busy. We'll
+meet the same imbalance across GPUs in Section~\ref{sec:ch06-seqpar}.
+
+\subsection{The family grows}
+
+FlashAttention-2 (Tri Dao, 2023) kept the algorithm but reorganised the
+work. It made the outer loop run over query blocks, as in our listing (the
+original put the key blocks outside and updated every query block's output
+in HBM on each pass), spread a single head's query blocks across
+multiprocessors so that long sequences with small batches still fill the
+chip, and trimmed non-matrix arithmetic. It reported roughly twice the
+original's speed, with forward passes reaching around half to
+three-quarters of the A100's peak. FlashAttention-3 (Jay Shah, Tri Dao and
+colleagues, 2024) rewrote the kernel for the H100, overlapping the
+exponentials of one tile with the tensor-core work of the next and adding
+an FP8 path (Chapter~\ref{ch:03}).
+
+The merge rule of Figure~\ref{fig:ch06-merge} also solved a problem that
+appears when generating text. During decoding, each new token brings a
+single query, which must attend to a KV cache that may hold a hundred
+thousand keys (\seevol{8}{Chapter 6}). With one query there is only one
+query block per head, so ``one query block per thread block'' gives a
+single sequence with 32 heads just 32 thread blocks for the A100's 108
+streaming multiprocessors, each grinding alone through all hundred thousand
+keys. The fix, described by Tri Dao and colleagues in a 2023 blog post
+under the name Flash-Decoding, is to split the \emph{keys} instead: many thread
+blocks each process a slice of the cache, producing partial states
+$(m, \ell, \tilde{\vect{o}})$, and a small final step merges them with
+equation~\eqref{eq:ch06-merge}. Decoding has its own economics, dominated by
+reading the cache, and Chapter~\ref{ch:07} takes it up in detail.
+
+\begin{inpractice}
+You will rarely call a FlashAttention kernel by name. In PyTorch,
+\begin{lstlisting}
+out = torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True)
+\end{lstlisting}
+dispatches to a fused, tiled kernel when the inputs allow it (16-bit
+dtypes on a supported GPU, a supported head width), and falls back to
+slower implementations otherwise. Two practical habits follow. First, pass
+the mask as \texttt{is\_causal=True} rather than as a full $n\times n$
+mask tensor: an explicit mask tensor costs $n^2$ memory to build and may
+rule out the fastest kernel. Second, when attention unexpectedly dominates
+a profile or memory runs out at a modest sequence length, check which
+implementation actually ran; a silent fallback to the standard path brings
+the $n^2$ term straight back.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Paged attention: virtual memory for the KV cache}\label{sec:ch06-paged}
+
+So far the $n\times n$ matrix was the enemy. When a model \emph{serves}
+requests, a different memory problem takes over. Every sequence being
+generated carries a KV cache: the keys and values of all its earlier
+tokens, in every layer. \seevol{8}{Chapter 6} computed that for a 7B model
+with 16-bit numbers this is half a mebibyte per token, so a single
+2{,}048-token conversation holds a gibibyte. A server's throughput depends
+on how many conversations it can keep in flight at once, and that depends
+on how efficiently it packs their caches into GPU memory.
+
+The difficulty is that a KV cache grows one token at a time, to a length
+nobody knows in advance. Early serving systems handled this the simple way:
+when a request arrived, they reserved a contiguous slab of memory big
+enough for the longest sequence it could possibly reach, say 2{,}048
+tokens, and filled it as tokens were generated.
+Figure~\ref{fig:ch06-paging}(a) shows what that does to a memory pool. Most
+requests end long before the maximum, so most of each slab sits reserved
+but empty, and the pool runs out of room while three-quarters of it holds
+nothing.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch06_paging.pdf}
+\caption{Contiguous versus paged allocation of a KV pool of 8{,}192 token
+slots (drawn as 512 blocks of 16), with synthetic request lengths
+(log-normal, median 300 tokens, capped at 2{,}048). (a) Reserving the
+maximum length for each request fits only four, and most reserved slots
+(light) are empty. (b) Paging with 16-token blocks packs in 22 requests
+with almost no waste; blocks of one request (one colour) are scattered
+anywhere. (c) Over 20{,}000 synthetic requests, the fraction of allocated
+memory that holds real tokens stays above 90\% for blocks of up to 64
+tokens, against about one fifth for max-length reservation.}
+\label{fig:ch06-paging}
+\end{widefigure}
+
+\begin{whybox}{Why not just give each request exactly the memory it needs?}
+Because nobody knows how much that is. The prompt length is known when the
+request arrives, but the number of tokens the model will generate is
+decided token by token, by sampling, until an end-of-sequence token
+appears. It might be 5 or 2{,}000.
+
+Couldn't we grow each slab as needed, then? Only if the memory right after
+the slab is free, and with many requests interleaved in one pool, it
+usually isn't. Moving a slab to a bigger free region means copying its
+whole cache, which costs time and requires that a big enough contiguous
+region exists at all. As requests come and go, free memory breaks into
+scattered holes too small for any new slab, the problem operating systems
+call \emph{fragmentation}. Contiguous allocation forces a choice between
+reserving too much and copying too often.
+\end{whybox}
+
+Operating systems solved exactly this problem in the early 1960s, with
+\emph{virtual memory}: give each program the illusion of one contiguous
+address space, but back it with fixed-size \emph{pages} of physical memory
+that can sit anywhere, and keep a \emph{page table} that maps each
+program's logical pages to physical ones. In 2023, Woosuk Kwon and
+colleagues at UC~Berkeley applied the idea to the KV cache, in a system
+called vLLM; they called the technique \emph{PagedAttention}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily,
+  tok/.style={draw=black!25, minimum width=0.95cm, minimum height=0.45cm,
+              inner sep=0pt, font=\scriptsize\sffamily, text height=1.4ex,
+              text depth=0.3ex},
+  tbl/.style={draw=black!40, minimum width=0.55cm, minimum height=0.45cm,
+              inner sep=0pt, font=\scriptsize\sffamily},
+  phys/.style={draw=black!30, minimum width=1.05cm, minimum height=0.62cm,
+               inner sep=0pt, font=\scriptsize\sffamily, align=center},
+  map/.style={-{Stealth[length=1.5mm]}, thick}]
+  % request A logical blocks
+  \node[anchor=west, font=\footnotesize\bfseries\sffamily, text=lmblue!80!black] at (-0.5,3.2) {request A (logical blocks)};
+  \foreach \b/\w/\x in {0/{Once,upon,a,time}/0, 1/{there,lived,a,wise}/0, 2/{king,,,}/0} {
+    \foreach \t [count=\k from 0] in \w {
+      \node[tok, fill=lmblue!12] at ({\b*4.05 + \k*0.95}, 2.6) {\t};
+    }
+  }
+  \node[anchor=west, font=\footnotesize\bfseries\sffamily, text=lmcoral!85!black] at (-0.5,1.6) {request B (logical blocks)};
+  \foreach \b/\w in {0/{Once,upon,a,time}, 1/{in,a,far,away}, 2/{land,.,,}} {
+    \foreach \t [count=\k from 0] in \w {
+      \node[tok, fill=lmcoral!12] at ({\b*4.05 + \k*0.95}, 1.0) {\t};
+    }
+  }
+  % block tables
+  \node[anchor=west] at (-0.5,-0.15) {block tables:};
+  \node[anchor=east, text=lmblue!80!black] at (2.15,-0.15) {A:};
+  \foreach \p [count=\k from 0] in {7,1,4} { \node[tbl, fill=lmblue!10] at ({2.45+\k*0.55},-0.15) {\p}; }
+  \node[anchor=east, text=lmcoral!85!black] at (4.65,-0.15) {B:};
+  \foreach \p [count=\k from 0] in {7,5,2} { \node[tbl, fill=lmcoral!10] at ({4.95+\k*0.55},-0.15) {\p}; }
+  % physical memory
+  \node[anchor=west, font=\footnotesize\bfseries\sffamily] at (-0.5,-1.0) {physical KV blocks in GPU memory};
+  \foreach \i in {0,...,7} {
+    \pgfmathsetmacro{\xx}{\i*1.15}
+    \node[phys, fill=black!3] (p\i) at (\xx,-1.75) {};
+    \node[font=\scriptsize\sffamily, text=black!50] at (\xx,-2.3) {\i};
+  }
+  \node[phys, fill=lmblue!25] at (p1) {A: 1};
+  \node[phys, fill=lmblue!25] at (p4) {A: 2};
+  \node[phys, fill=lmcoral!25] at (p5) {B: 1};
+  \node[phys, fill=lmcoral!25] at (p2) {B: 2};
+  \node[phys, fill=lmpurple!25] at (p7) {A0 = B0\\[-1pt]refs: 2};
+  \node[phys, fill=black!3, text=black!40] at (p0) {free};
+  \node[phys, fill=black!3, text=black!40] at (p3) {free};
+  \node[phys, fill=black!3, text=black!40] at (p6) {free};
+\end{tikzpicture}
+\caption{Paged attention with blocks of four tokens. Each request sees its
+KV cache as a sequence of logical blocks; a block table maps them to
+physical blocks anywhere in GPU memory. A new block is taken from the free
+list only when the last one fills, so at most one block per request is
+partly empty. Requests A and B begin with the same prompt, so their first
+logical blocks point to the same physical block 7, which is shared with a
+reference count of 2 until one of them would need to change it.}
+\label{fig:ch06-paged}
+\end{figure}
+
+Figure~\ref{fig:ch06-paged} shows the scheme. The KV memory is divided into
+fixed-size \emph{blocks}, each holding the keys and values of a fixed number
+of tokens (vLLM's default was 16). A request's cache is a list of blocks,
+recorded in its \emph{block table}; the blocks themselves can be anywhere.
+When a request's last block fills up, the allocator hands it any free
+block and appends the block's number to the table. When a request
+finishes, its blocks go back on the free list. No slab is ever reserved,
+nothing is ever copied, and the only wasted memory is the unfilled tail of
+each request's last block: fewer than one block's worth of tokens per
+request, about half a block on average.
+
+Why does this deserve the name PagedAttention rather than just ``a better
+allocator''? Because the attention kernel must now read keys and values
+that are scattered across memory. With the machinery of this chapter that
+is almost free. The kernel already processes keys block by block with the
+online softmax; it just looks up each block's physical address in the
+block table before loading it. A physical KV block \emph{is} a key tile.
+The order in which tiles arrive, and where they come from, never mattered
+to the online softmax in the first place.
+
+\begin{example}{What paging buys a 7B server}{ch06-pagebuy}
+Take the 7B model's half a mebibyte of cache per token and a request whose
+cache ends at 1{,}000 tokens. Reserved contiguously for a maximum of
+2{,}048 tokens, it ties up $2048\times0.5 = 1024$~MiB, of which $1048$
+tokens' worth, $524$~MiB, is never used. With 16-token blocks it occupies
+$\lceil 1000/16\rceil = 63$ blocks, or $1008$ token slots: 8 wasted slots,
+$4$~MiB. Over a whole workload, if request lengths are spread out so that
+the fill level of the last block is roughly uniform, the expected waste is
+$(16-1)/2 = 7.5$ slots, under 4~MiB, per request. The synthetic workload of
+Figure~\ref{fig:ch06-paging}(c) uses $98\%$ of allocated memory with
+16-token blocks against $21\%$ under max-length reservation, so the same
+GPU holds about $0.98/0.21 \approx 4.6$ times as many caches.
+\end{example}
+
+The vLLM authors measured that in the serving systems they studied, well
+under half of the KV-cache memory actually held token states, and that
+paging raised throughput by two to four times at the same latency. Our
+synthetic numbers are only an illustration, but they point the same way.
+
+Paging also makes \emph{sharing} cheap. Many requests start with the same
+tokens: a long system prompt, a few-shot template, or several samples drawn
+from one prompt. With block tables, their first blocks can simply point to
+the same physical blocks, as requests A and B do in
+Figure~\ref{fig:ch06-paged}. A reference count records how many tables
+point at each block, and a block is copied only if a request needs to
+write into a block that others still share (``copy on write'', another
+operating-systems idea). How a server uses this freed memory, admitting new
+requests the moment old ones finish and deciding which caches to keep, is
+the subject of Chapter~\ref{ch:07}.
+
+% ------------------------------------------------------------
+\section{Sequence parallelism: one sequence, many GPUs}\label{sec:ch06-seqpar}
+
+FlashAttention made attention's memory linear in the sequence length. But
+linear can still be too much. Chapter~\ref{ch:04}'s activation formula,
+with the $n^2$ term gone, still charges $34\,nbd$ bytes per layer, for a
+batch of $b$ sequences, for everything else a Transformer layer stores. For a model of width
+$d = 4096$, a single sequence of a million tokens needs
+$34\times10^6\times4096 = 139$~GB per layer: more than an entire GPU, for one
+layer of one sequence. And the attention arithmetic, still $4n^2d$ FLOPs
+per layer over all heads, is $4\times10^{12}\times4096 = 1.6\times10^{16}$
+FLOPs per layer for that sequence, almost a minute of A100 time at full
+peak, per layer.
+
+Chapter~\ref{ch:05} split models across GPUs by data, by layer and by
+matrix. None of those helps here: the problem is a single, very long
+sequence. So we split the sequence itself. This is \emph{sequence
+parallelism}, sometimes called context parallelism.
+
+The parts of a Transformer layer that act on each token separately (layer
+norms, the feed-forward block, dropout, residual additions) split along the
+sequence at no cost: give each of $G$ GPUs a contiguous chunk of $c = n/G$
+tokens and let it get on with it. Megatron-LM's sequence parallelism
+(Korthikanti and colleagues, 2022) does exactly this for the layer norms
+and dropouts that tensor parallelism (Chapter~\ref{ch:05}) had left
+replicated on every GPU, cutting their activation memory by the
+tensor-parallel degree. Attention is the hard part, because every query
+needs every (earlier) key.
+
+\subsection{Ring attention}
+
+Suppose each GPU holds the queries, keys and values of its own chunk. GPU
+$g$ needs to compute the outputs for its queries $\mat{Q}_g$, which depend
+on every chunk's keys and values. It could gather all of them, but then
+every GPU would hold the whole sequence's keys and values, which is what we
+were trying to avoid.
+
+Here the merge rule earns its keep again. GPU $g$ can compute a partial
+state $(m, \ell, \tilde{\mat{O}})$ for its queries from any one chunk of
+keys and values, then another from the next chunk, and merge them with
+equation~\eqref{eq:ch06-merge}. The chunks of keys and values can visit the
+GPUs one at a time. Arrange the $G$ GPUs in a ring. At each step, every GPU
+attends its queries to the key-value chunk it currently holds, while
+simultaneously sending that chunk to the next GPU in the ring and receiving
+a new one from the previous GPU. After $G$ steps, every key-value chunk has
+visited every GPU, every GPU has folded every chunk into its running state,
+and every output is exact. Figure~\ref{fig:ch06-ring} shows the schedule.
+This is \emph{ring attention}, introduced by Hao Liu, Matei Zaharia and
+Pieter Abbeel in 2023.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small\sffamily,
+  gpu/.style={draw=black!50, fill=black!3, rounded corners=3pt,
+              minimum width=1.25cm, minimum height=0.95cm, align=center,
+              font=\footnotesize\sffamily},
+  pass/.style={-{Stealth[length=2mm]}, very thick, accent!70!black},
+  cell/.style={minimum width=0.95cm, minimum height=0.55cm, inner sep=0pt,
+               font=\scriptsize\sffamily, draw=white, line width=1pt}]
+  \def\R{1.45}
+  \foreach \g/\ang/\col in {0/90/lmblue, 1/0/lmcoral, 2/270/lmgreen, 3/180/lmpurple} {
+    \node[gpu] (g\g) at (\ang:\R) {GPU \g\\[-1pt]\textcolor{\col!80!black}{$\mat{Q}_\g$}};
+  }
+  \draw[pass] (g0) to[bend left=28] (g1);
+  \draw[pass] (g1) to[bend left=28] (g2);
+  \draw[pass] (g2) to[bend left=28] (g3);
+  \draw[pass] (g3) to[bend left=28] (g0);
+  \node[font=\scriptsize, text=accent!70!black, align=center] at (0,0) {K, V\\chunks\\travel};
+  % schedule table
+  \begin{scope}[shift={(3.6,1.35)}]
+    \foreach \s in {0,1,2,3} {
+      \node[font=\scriptsize\sffamily, text=black!60] at ({\s*1.0+0.5}, 0.55) {step \s};
+    }
+    \foreach \g in {0,1,2,3} {
+      \node[font=\scriptsize\sffamily, anchor=east] at (-0.05, {-\g*0.6}) {GPU \g};
+      \foreach \s in {0,1,2,3} {
+        \pgfmathtruncatemacro{\k}{mod(\g - \s + 4, 4)}
+        \ifcase\k \def\cc{lmblue}\or \def\cc{lmcoral}\or \def\cc{lmgreen}\or \def\cc{lmpurple}\fi
+        \node[cell, fill=\cc!30] at ({\s*1.0+0.5}, {-\g*0.6}) {$\mat{K}_\k,\mat{V}_\k$};
+      }
+    }
+    \node[font=\scriptsize, text=black!60, align=left, anchor=west] at (4.15,-0.9)
+       {each step:\\attend to the\\chunk held,\\merge into\\running state,\\pass it on};
+  \end{scope}
+\end{tikzpicture}
+\caption{Ring attention on four GPUs. Each GPU keeps its own chunk of
+queries (and the running state $m,\ell,\tilde{\mathbf{O}}$ for them) and
+passes key-value chunks around the ring. The table shows which chunk each
+GPU holds at each step: after four steps every GPU has seen every chunk.
+Because partial softmax states merge exactly (Figure~\ref{fig:ch06-merge}),
+the order in which chunks arrive doesn't matter. Sending the next chunk
+overlaps with attending to the current one.}
+\label{fig:ch06-ring}
+\end{figure}
+
+Each GPU holds only its own chunk plus one or two chunks in transit, so
+memory per GPU is proportional to $c = n/G$: double the GPUs and you can
+double the sequence. The interesting question is time. Every step involves
+both arithmetic and communication, and the ring is only free if the
+communication hides behind the arithmetic. When does it?
+
+Count one step, for one layer, on one GPU, without a mask. Attending $c$
+queries to $c$ keys over all heads (model width $d = hd_k$) takes $4c^2d$
+FLOPs, by equation~\eqref{eq:ch06-flops} with $n$ replaced by $c$ and
+summed over heads. Meanwhile the GPU sends its key and value chunks, $2cd$
+numbers or $4cd$ bytes in bf16, over a link of bandwidth
+$B$.\sidenote{As in Chapter~\ref{ch:05}, $B$ is a link's bandwidth in
+bytes per second; it is not the tile size $B$ of the causal-mask section.}
+On a GPU of
+peak $P$ the communication hides when
+\begin{equation}\label{eq:ch06-ring}
+  \frac{4c^2d}{P} \;\ge\; \frac{4cd}{B}
+  \quad\Longleftrightarrow\quad
+  c \;\ge\; \frac{P}{B}.
+\end{equation}
+Dividing both sides by $4cd/P$ does all the work, and the model width
+cancels. The condition has a lovely interpretation: the arithmetic per step
+grows like $c^2$ (every query meets every key in the chunk), while the
+bytes grow like $c$ (each key and value is sent once), so a big enough
+chunk always wins. How big is set by the ratio of the GPU's arithmetic rate
+to its network bandwidth, a ``ridge point'' for the network just as
+Chapter~\ref{ch:02}'s ridge point was for HBM.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch06_ring.pdf}
+\caption{One ring step for one layer of a model of width $d = 4096$ on
+A100s, without a mask: time to attend $c$ queries to $c$ keys at full
+bf16 peak (solid), against time to send the next key-value chunk (dashed)
+at the per-direction link speeds of Chapter~\ref{ch:05}. Arithmetic grows
+like $c^2$ and communication like $c$, so they cross at $c = P/B$: about
+a thousand tokens per GPU inside a server, about twelve thousand between
+servers. Beyond the crossing, the ring's communication is hidden.}
+\label{fig:ch06-ring-time}
+\end{figure}
+
+\begin{example}{A million tokens on a ring}{ch06-million}
+On A100s, Figure~\ref{fig:ch06-ring-time} puts the crossover at
+\begin{align*}
+  \text{NVLink:}\quad c &= \frac{312\times10^{12}}{300\times10^{9}} = 1040,\\
+  \text{InfiniBand:}\quad c &= \frac{312\times10^{12}}{25\times10^{9}} = 12{,}480.
+\end{align*}
+Spread a sequence of $n = 2^{20} = 1{,}048{,}576$ tokens
+over $G = 64$ GPUs in eight servers: each holds $c = 16{,}384$ tokens,
+above both thresholds, so even the slow hops between servers hide behind
+arithmetic. Each step then takes about
+$4\times16384^2\times4096/312\times10^{12} = 14$~ms of attention per layer,
+while the 268~MB of keys and values ($4\times16384\times4096$ bytes) cross
+the InfiniBand link in about $10.7$~ms. With the same sequence on 256 GPUs,
+$c = 4096$, and the hops between servers would no longer hide.
+\end{example}
+
+Real conditions shift the threshold in both directions. Kernels don't run
+at full peak, which stretches the arithmetic and makes hiding easier.
+Grouped-query attention (\seevol{8}{Chapter 7}) shrinks the keys and values,
+so fewer bytes travel per step. A causal mask works the other way: it
+removes about half the arithmetic, and unevenly, since a GPU holding early
+queries has nothing to do with chunks from later in the sequence. That is
+the tile-skipping imbalance of Section~\ref{sec:ch06-family} again, now at
+the scale of whole GPUs, and practical systems fix it the same way, by
+reordering which tokens go to which GPU so that each holds a mix of early
+and late positions (Exercise~\ref{ex:ch06-ring} works through the numbers).
+
+\subsection{Splitting heads instead of keys}
+
+A second approach, DeepSpeed-Ulysses (2023), splits heads instead. Just
+before attention, an all-to-all exchange (each GPU sends a different piece
+of its data to every other GPU) re-deals the data so that each GPU holds
+\emph{all} tokens but only $h/G$ of the heads. Heads are independent, so
+each GPU runs an ordinary FlashAttention on its heads, and a second
+all-to-all deals the outputs back to token chunks. The attention kernel is
+untouched, but the method can't use more GPUs than there are heads (or
+key-value heads, under grouped-query attention), which is why large systems
+often combine both schemes.
+
+
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch06-summary}
+
+Every technique in this chapter is the same move at a different scale.
+FlashAttention streams key blocks past a query block held in one
+multiprocessor's shared memory; Flash-Decoding spreads slices of a KV cache
+over many multiprocessors and merges their partial answers; paged attention
+lets the key blocks come from anywhere in GPU memory; ring attention
+streams key chunks past query chunks held on different GPUs. In each case
+the softmax never needs to see a whole row at once, because a partial
+answer is three numbers per row (a maximum, a sum and a vector) that can be
+rescaled and merged exactly.
+
+To retrace the path: standard attention writes two $n\times n$
+intermediates to HBM and reads them back, at an intensity of about $d_k/2$ and with memory growing as
+$n^2$. The intermediates are scaffolding, but they couldn't simply be tiled
+away, because each softmax output depends on a whole row's maximum and
+sum. The online softmax removes that obstacle: a running maximum, sum and
+unnormalised output, rescaled by $e^{m - m'}$ whenever the maximum moves,
+give the exact answer in one streaming pass, and partial states merge in
+any order. FlashAttention turns this into a tiled kernel with intensity
+about $B_r$, recomputes scores in the backward pass from one saved number
+per row, and skips masked tiles. The same merge rule spreads decoding
+across a GPU, lets paged attention read a KV cache from scattered blocks,
+and lets ring attention pass one sequence's keys and values around a ring
+of GPUs, hiding communication once each chunk exceeds $P/B$ tokens.
+
+\begin{recap}
+\begin{itemize}
+  \item You can count the FLOPs and HBM bytes of standard attention and
+        explain why its intensity is about $d_k/2$ however long the
+        sequence.
+  \item You can explain why attention can't be tiled like a matrix product
+        without changing how the softmax is computed.
+  \item You can derive the online softmax update, including the running
+        output, and prove by induction that it is exact.
+  \item You can merge two partial softmax states and explain why the merge
+        lets work be split across thread blocks, memory blocks or GPUs.
+  \item You can describe FlashAttention's loops and on-chip budget, and
+        derive that its arithmetic intensity is about $B_r$.
+  \item You can derive the attention backward pass, show that
+        $D_i = \mathrm{d}\vect{o}_i\T\vect{o}_i$, and explain why
+        recomputing the scores makes training both faster and lighter.
+  \item You can count the tiles a causal kernel skips, and explain why
+        skipping creates load imbalance.
+  \item You can explain how paged attention allocates the KV cache in
+        blocks, why it wastes at most one block per request, and how blocks
+        are shared.
+  \item You can explain ring attention and derive the condition $c \ge P/B$
+        under which its communication is hidden.
+\end{itemize}
+\end{recap}
+
+We've now made attention fast for training and given a serving system a
+way to pack many KV caches into one GPU. But serving has its own
+economics, and they're quite different from training's. Processing a
+prompt is one big parallel pass, while generating each new token reads the
+entire model and its cache to produce a single row of output, a workload so
+memory-bound that the tricks of this volume have to be rethought.
+Chapter~\ref{ch:07} looks at what it costs to serve a model, why prefill
+and decode behave so differently, how continuous batching keeps the GPU
+busy, how to shrink weights and caches to eight or four bits, and how
+speculative decoding gets more than one token out of each trip through the
+model.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy\label{ex:ch06-words} A colleague notices that FlashAttention
+  performs more floating-point operations than standard attention during
+  training, and concludes that it must be slower on a fast enough GPU.
+  Explain in words, using the roofline, why this reasoning fails. Would the
+  conclusion become true on a hypothetical GPU whose HBM bandwidth were
+  enormous compared with its arithmetic rate?
+
+  \item \easy\label{ex:ch06-mem} A training step processes $b = 8$
+  sequences of $n = 8192$ tokens through a layer with $h = 32$ heads.
+  (a) How many GB would the attention score matrices of this layer occupy
+  in bf16? (b) How many bytes does FlashAttention store for the backward
+  pass in their place? (c) What is the ratio?
+
+  \item \medium\label{ex:ch06-byhand} A query has scores
+  $\vect{s} = (1, 3, 2, 5)$ against four keys with scalar values
+  $(4, 0, 8, 2)$. Run the online softmax with blocks of two, writing down
+  $m$, $\ell$ and $\tilde{o}$ after each block. Check your answer against
+  the ordinary softmax. Then merge the two blocks' independent states with
+  equation~\eqref{eq:ch06-merge} and confirm you get the same result.
+
+  \item \medium\label{ex:ch06-assoc} Write a partial softmax state as
+  $(m, \ell, \tilde{\vect{o}})$ and the merge of
+  equation~\eqref{eq:ch06-merge} as $\oplus$. (a) Show that $\oplus$ is
+  commutative. (b) Show that it is associative, by writing both
+  $(A\oplus B)\oplus C$ and $A\oplus(B\oplus C)$ in terms of
+  $M = \max(m_A, m_B, m_C)$. (c) What is the identity element? (d) Explain
+  why (a)--(c) mean that the blocks of a row can be processed by any number
+  of workers in any order.
+
+  \item \medium\label{ex:ch06-bwd} (a) Starting from
+  $p_k = e^{s_k}/\sum_l e^{s_l}$, derive
+  $\partial p_k/\partial s_j = p_k(\delta_{kj} - p_j)$. (b) Use it to
+  derive equation~\eqref{eq:ch06-softmax-bwd}. (c) Show that the gradient
+  of the loss with respect to a row of scores sums to zero, and explain why
+  that must be so. (Hint: what happens to the softmax if you add the same
+  constant to every score?)
+
+  \item \medium\label{ex:ch06-sram} A kernel keeps $\mat{Q}_i$,
+  $\mat{K}_j$ and $\mat{V}_j$ in shared memory in bf16, and has 100~KB
+  ($102{,}400$ bytes) available for them. (a) With $d_k = 128$ and
+  $B_r = 128$, what is the largest power-of-two $B_c$ that fits? (b) What
+  is the kernel's arithmetic intensity, by
+  equation~\eqref{eq:ch06-flash-intensity}, for very long sequences? Does
+  it depend on $B_c$? (c) A model with $d_k = 256$ uses the same kernel
+  design. If $B_c$ must be at least 64, what is the largest power-of-two
+  $B_r$, and what happens to the intensity? What does this suggest about
+  very wide heads?
+
+  \item \medium\label{ex:ch06-window} Some models use \emph{sliding-window}
+  attention, where query $i$ attends only to keys $i-w+1,\dots,i$. Using
+  square tiles of size $B$, with $w$ a multiple of $B$, (a) show that a
+  query block far from the start of the sequence touches $w/B + 1$ key
+  blocks, and (b) find the fraction of tiles a FlashAttention kernel must
+  compute when $n = 32{,}768$, $w = 4096$ and $B = 128$. (c) How does the
+  total work grow with $n$ for fixed $w$?
+
+  \item \medium\label{ex:ch06-paging} A server uses paged attention with
+  blocks of $B$ tokens. (a) If the length of each request's cache, modulo
+  $B$, is equally likely to be any of $0, 1, \dots, B-1$, show that the
+  expected number of empty slots in its last block is $(B-1)/2$. (b) For
+  the 7B model at $0.5$~MiB per token and $B = 16$, what is the expected
+  waste per request? (c) A block table entry is a 4-byte integer. How big
+  is the table for a 32{,}768-token request? (d) Give one reason not to make
+  $B$ as small as 1.
+
+  \item \hard\label{ex:ch06-ring} Ring attention runs on A100s
+  ($P = 312$~TFLOP/s) connected by HDR InfiniBand ($B = 25$~GB/s per
+  direction), for a model of width $d = 4096$ with $h = 32$ query heads but
+  only 8 key-value heads (grouped-query attention, so keys and values have
+  width $d/4$). (a) Redo the derivation of
+  equation~\eqref{eq:ch06-ring} and find the chunk length above which
+  communication is hidden. (b) With a causal mask and chunks assigned in
+  order (GPU $g$ holds tokens $gc+1,\dots,(g+1)c$), how many of the $G$
+  ring steps does GPU 0 spend computing anything, and how many does GPU
+  $G-1$? (c) Now split the sequence into $2G$ pieces and give GPU $g$
+  pieces $g$ and $2G-1-g$. Argue that every GPU now has about the same
+  work, and find the threshold chunk length for hiding communication,
+  assuming the work is spread evenly over the steps.
+
+  \item \hard\label{ex:ch06-code} Extend the \texttt{flash\_attention}
+  listing to support a causal mask, with $B_r = B_c$. Skip tiles that are
+  entirely masked, apply the mask entry by entry only on diagonal tiles,
+  and count the tiles you compute. Verify your output against a direct
+  masked softmax on random inputs with $n = 1000$, and check that your tile
+  count matches $T(T+1)/2$ with $T = \lceil n/B\rceil$. (Careful: what does the
+  running maximum do for a query row whose every score in a tile is
+  masked?)
+\end{exlist}

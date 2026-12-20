@@ -38,22 +38,19 @@ whole image answers none of those questions.
   \label{fig:ch06-tasks}
 \end{figure}
 
-This was the state of affairs right after the ImageNet moment of
-Chapter~\ref{ch:03}. Networks could name what was in a photo better than
-ever, but most of what vision is \emph{for}, in robots, cars, medical scans
-and phone cameras, needs the answer to a second question: where? The decade
-after 2012 turned classifiers into detectors and segmenters, and the way it
-happened is a lovely story of reuse. Almost nothing in this chapter is a new
-kind of layer. It is the same convolutional machinery you already know,
-asked cleverer questions.
+After the ImageNet moment of Chapter~\ref{ch:03}, networks could name what
+was in a photo better than ever, but most of what vision is \emph{for}, in
+robots, cars, medical scans and phone cameras, needs an answer to a second
+question: where? The decade after 2012 turned classifiers into detectors
+and segmenters, and it is a lovely story of reuse. Almost nothing in this
+chapter is a new kind of layer: it is the machinery you already know, asked
+cleverer questions.
 
 % ------------------------------------------------------------
 \section{What, where, and which pixels}\label{sec:ch06-tasks}
 
-Figure~\ref{fig:ch06-tasks} lays out the menu. Each task asks a finer
-question than the one before.
-
-\emph{Classification} asks ``what is in this image?'' and returns one label
+Figure~\ref{fig:ch06-tasks} lays out the menu, each task asking a finer
+question than the one before. \emph{Classification} asks ``what is in this image?'' and returns one label
 (or one probability per class). \emph{Object detection} asks ``what objects
 are here, and where is each one?'' and returns a list of
 \emph{bounding boxes}, axis-aligned rectangles each tagged with a class and
@@ -65,27 +62,24 @@ become one car-coloured blob. \emph{Instance segmentation} combines the two
 previous tasks: it finds each object, like a detector, but outlines it
 pixel by pixel instead of with a box.
 
-You use all four every day. Your phone's camera draws boxes around faces
-before it focuses, the ``portrait mode'' blur needs to know which pixels are
-the person, a photo app's ``select subject'' button is instance
-segmentation, and a radiologist's software that outlines a tumour on a scan
-is segmentation with very high stakes.
+You use all four every day: your phone's camera boxes faces before it
+focuses, ``portrait mode'' needs to know which pixels are the person, and
+software that outlines a tumour on a scan is segmentation with very high
+stakes.
 
 \subsection{Describing a box}
 
-Before a network can predict a box, we need numbers for one. Image
-coordinates put the origin at the top-left corner, with $x$ increasing to
-the right and $y$ increasing \emph{downwards} (row numbers grow as you go
-down the image). There are two common ways to pin down an axis-aligned
-rectangle with four numbers:
+Image coordinates put the origin at the top-left corner, with $x$
+increasing to the right and $y$ increasing \emph{downwards} (row numbers
+grow down the image). Two common ways to pin down an axis-aligned rectangle
+with four numbers are:
 \begin{itemize}
   \item \emph{corners}: $(x_1, y_1, x_2, y_2)$, the top-left and
   bottom-right corners;
   \item \emph{centre and size}: $(c_x, c_y, w, h)$, the centre point, the
   width and the height.
 \end{itemize}
-They carry the same information, and converting between them is a line of
-arithmetic each way:
+They carry the same information:
 \begin{equation}\label{eq:ch06-box-convert}
   c_x = \tfrac12(x_1 + x_2),\quad c_y = \tfrac12(y_1 + y_2),\quad
   w = x_2 - x_1,\quad h = y_2 - y_1,
@@ -95,24 +89,22 @@ Corners are convenient for computing overlaps, centre-and-size for
 predicting adjustments, and we'll use both.
 
 \begin{pitfall}
-Box formats are the single most common source of silent bugs in detection
-code. Datasets disagree: the COCO dataset stores boxes as
-$(x_1, y_1, w, h)$, the top-left corner plus size, which is neither of the
-two formats above. Some older code measures boxes in inclusive pixel
-indices, so a box from pixel 10 to pixel 19 has width
-$19 - 10 + 1 = 10$, not 9. Mixing conventions doesn't crash anything: the
-boxes are just slightly, or wildly, wrong, and the accuracy is mysteriously
-low. Always draw a few ground-truth boxes on their images before training.
+Box formats are the most common source of silent bugs in detection code.
+The COCO dataset (``Common Objects in Context'', the standard detection
+benchmark since 2014, with 80 everyday classes) stores boxes as
+$(x_1, y_1, w, h)$, top-left corner plus
+size, which is neither format above, and some older code counts pixels
+inclusively, so a box from pixel 10 to pixel 19 has width 10, not 9. Mixing
+conventions crashes nothing; the boxes are just wrong and the accuracy
+mysteriously low. Always draw a few ground-truth boxes on their images
+before training.
 \end{pitfall}
 
 \subsection{One object: classification plus regression}
 
-Start with the easiest version of the problem, where we know the image
-contains exactly one object of interest and want its class and its box.
-This is called \emph{localisation}, and it needs only a small change to a
-classifier.
-
-A classifier ends with a feature vector (for a ResNet-50, the 2048 numbers
+Start with the easiest version, where the image contains exactly one
+object and we want its class and its box. This \emph{localisation} task
+needs only a small change to a classifier. A classifier ends with a feature vector (for a ResNet-50, the 2048 numbers
 that come out of global average pooling) followed by a linear layer and a
 softmax over the $C$ classes. Add a second linear layer, a \emph{head},
 that reads the same feature vector and outputs four real numbers, the box.
@@ -125,40 +117,32 @@ where $\lambda > 0$ is a weight that balances the two (often just 1). Both
 heads share everything below them, so the network learns features that are
 good for both ``what'' and ``where''.
 
-For the box loss, squared error is the obvious choice, but detection
-systems usually prefer the \emph{smooth L1} loss (also called the
+For the box loss, detectors usually prefer the \emph{smooth L1} loss (also called the
 \emph{Huber} loss) on each coordinate error $d$:
 \begin{equation}\label{eq:ch06-smoothl1}
   \ell(d) = \begin{cases} \tfrac12 d^2 & \text{if } \abs{d} < 1,\\[2pt]
   \abs{d} - \tfrac12 & \text{otherwise.} \end{cases}
 \end{equation}
-Near zero it is the squared error, smooth and gentle; far from zero it grows
-only linearly, so one wildly wrong box early in training produces a
-gradient of size at most 1 instead of a huge one. The two pieces meet
-smoothly at $\abs{d} = 1$: both equal $\tfrac12$ there, and both have slope
-1.\sidenote{Check: $\frac{d}{dd}\tfrac12 d^2 = d = 1$ and
-$\frac{d}{dd}(d - \tfrac12) = 1$ at $d = 1$. Same value, same slope, so no
-kink.}
+Near zero it is the squared error; far from zero it grows only linearly,
+so one wildly wrong box early in training produces a gradient of size at
+most 1 instead of a huge one. At $\abs{d} = 1$ both pieces equal
+$\tfrac12$ and have slope 1, so they join without a kink.
 
-So one object is easy. The trouble starts with the word ``one''. A network
-has a fixed number of outputs, and a scene has however many objects it has.
-A head with four outputs can describe one box, a head with 400 outputs can
-describe a hundred, but the street in Figure~\ref{fig:ch06-tasks} needs four
-and the next image might need none. Every detector in this chapter is, at
-heart, an answer to this mismatch. But before we can build one, we need a
-way to say whether a predicted box is right.
+So one object is easy. The trouble is the word ``one''. A network has a
+fixed number of outputs, and a scene has however many objects it has: the
+street in Figure~\ref{fig:ch06-tasks} needs four boxes, the next image
+perhaps none. Every detector in this chapter is, at heart, an answer to
+this mismatch. But first we need a way to say whether a predicted box is
+right.
 
 % ------------------------------------------------------------
 \section{Measuring overlap: intersection over union}\label{sec:ch06-iou}
 
-A predicted box is never \emph{exactly} the true box: off by a pixel here,
-a bit too wide there. We need a single number that says how well two boxes
-agree, equal to 1 when they coincide and 0 when they don't touch, so we can
-decide when a prediction counts as a hit.
-
-The idea is to compare the area the two boxes share with the area they
-cover between them. Figure~\ref{fig:ch06-iou}(a) shows the shared area
-shaded: a lot of shading relative to the outline means good agreement.
+A predicted box is never \emph{exactly} the true box. We need a single
+number that says how well two boxes agree, 1 when they coincide and 0 when
+they don't touch, to decide when a prediction counts as a hit. The idea is
+to compare the area the boxes share with the area they cover between them;
+Figure~\ref{fig:ch06-iou}(a) shades the shared area.
 
 \begin{figure}[t]
   \centering
@@ -213,8 +197,7 @@ also covers a lot of area that $A$ doesn't. IoU penalises boxes that are
 too big as well as boxes in the wrong place.
 \end{example}
 
-How strict is IoU? Let's work out two cases exactly, because the answers
-are surprising. Take two squares of side $s$, and slide one sideways by a
+How strict is IoU? The answers are surprising. Take two squares of side $s$, and slide one sideways by a
 distance $fs$, a fraction $f$ of the side. The overlap is a rectangle of
 width $s - fs$ and height $s$, so
 \[
@@ -222,8 +205,8 @@ width $s - fs$ and height $s$, so
   = \frac{(1-f)s^2}{(1+f)s^2} = \frac{1 - f}{1 + f}.
 \]
 Setting this equal to $\tfrac12$ gives $2(1 - f) = 1 + f$, so $f =
-\tfrac13$. A box shifted by a third of its width, which looks like a
-reasonable guess, is already at IoU 0.5. Slide it diagonally by $f$ in
+\tfrac13$: a box shifted by a third of its width, which looks like a
+reasonable guess, is already down at IoU 0.5. Slide it diagonally by $f$ in
 both directions and the overlap is $(1-f)s$ by $(1-f)s$, so
 $\mathrm{IoU} = (1-f)^2 / (2 - (1-f)^2)$, which reaches 0.5 at $f = 1 -
 \sqrt{2/3} \approx 0.18$ (Exercise~\ref{ex:ch06-shift}). Finally, a
@@ -236,119 +219,110 @@ plot all three.
 \begin{whybox}{Why use IoU instead of just measuring how far apart the corners are?}
 Because a distance in pixels means different things for different objects.
 A prediction 10 pixels off on a bus 400 pixels wide is excellent; the same
-10 pixels on a pedestrian 20 pixels wide far down the road misses half the
-person. Corner distance would score them the same.
+10 pixels on a pedestrian 20 pixels wide misses half the person. Corner
+distance would score them the same.
 
-IoU is a \emph{ratio of areas}, so it has no units. Scale the whole image up
-by a factor of 3 and every area grows by 9, top and bottom of the fraction
-alike, so the IoU doesn't change. A pair of boxes is judged by how well they
-agree \emph{relative to their own size}, which is what we mean by a good
-box. It also folds position and size into one number: a box in the right
-place but the wrong size is penalised just as surely as one of the right
-size in the wrong place.
+IoU is a \emph{ratio of areas}, so it has no units. Scale the whole image
+by 3 and every area grows by 9, top and bottom of the fraction alike, so the
+IoU doesn't change: boxes are judged \emph{relative to their own size},
+which is what we mean by a good box. It also folds position and size into
+one number.
 
-The price is that IoU is flat at zero for boxes that don't overlap at all:
-it can't tell ``slightly off'' from ``on the other side of the image'', so
-its gradient there is zero. That is one reason the box \emph{loss} in most
-detectors is a smooth L1 on coordinates, while IoU is used for
-\emph{decisions}: which predictions count as hits, and which anchors are
-trained on which objects (Section~\ref{sec:ch06-onestage}).
+The price is that IoU is flat at zero for boxes that don't overlap, so it
+can't tell ``slightly off'' from ``across the image'' and has zero gradient
+there.\sidenote{Later losses such as \emph{generalised IoU} (2019) repair
+this by also penalising the empty space inside the smallest box that
+encloses both, and many recent detectors train with them.} That is one
+reason the classic detectors of this chapter train their boxes with a
+smooth L1 loss on coordinates and use IoU for \emph{decisions}: which predictions
+count as hits, and which anchors are trained on which objects
+(Section~\ref{sec:ch06-onestage}).
 \end{whybox}
 
-Three sanity checks are worth making. IoU is symmetric, since swapping $A$
-and $B$ changes nothing in Equation~\eqref{eq:ch06-iou}. It equals 1 only
-when the intersection equals the union, which means the boxes coincide. And
-it equals 0 exactly when the intersection is empty. Here it is in NumPy,
-written to compare one box against many at once, which is how detectors
-always use it:
+As sanity checks: IoU is symmetric in $A$ and $B$, equals 1 only when the
+intersection is the whole union (the boxes coincide), and equals 0 exactly
+when the intersection is empty. Here it is in NumPy, comparing one box
+against many at once, as detectors always use it:
 
 \begin{lstlisting}
 import numpy as np
 
 def iou(box, boxes):
-    """IoU of one box (x1, y1, x2, y2) with each row of boxes (M, 4)."""
+    """IoU of box (x1,y1,x2,y2) with each row of boxes."""
     x1 = np.maximum(box[0], boxes[:, 0])
     y1 = np.maximum(box[1], boxes[:, 1])
     x2 = np.minimum(box[2], boxes[:, 2])
     y2 = np.minimum(box[3], boxes[:, 3])
-    inter = np.clip(x2 - x1, 0, None) * np.clip(y2 - y1, 0, None)
+    inter = (np.clip(x2 - x1, 0, None)
+             * np.clip(y2 - y1, 0, None))
+    w = boxes[:, 2] - boxes[:, 0]
+    h = boxes[:, 3] - boxes[:, 1]
     area = (box[2] - box[0]) * (box[3] - box[1])
-    areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
-    return inter / (area + areas - inter)
+    return inter / (area + w * h - inter)
 
 A = np.array([1, 1, 7, 5])
-others = np.array([[3, 2, 9, 8], [1, 1, 7, 5], [8, 6, 9, 9]])
-print(iou(A, others))           # [0.25 1.   0.  ]
+others = np.array([[3, 2, 9, 8], [1, 1, 7, 5],
+                   [8, 6, 9, 9]])
+print(iou(A, others))       # [0.25 1.   0.  ]
+
 \end{lstlisting}
 
-The first row reproduces Example~\ref{ex:ch06-iou}, the second is the box
-itself, and the third doesn't touch $A$. By long convention a detection
-counts as correct when its IoU with a true box of the same class is at least
-0.5. Figure~\ref{fig:ch06-iou} shows that this is less lenient than it
-sounds, and Section~\ref{sec:ch06-score} will show how modern benchmarks
-demand more.
+By long convention a detection counts as correct when its IoU with a true
+box of the same class is at least 0.5. Figure~\ref{fig:ch06-iou} shows that
+this is less lenient than it sounds, and Section~\ref{sec:ch06-score} shows
+how modern benchmarks demand more.
 
 % ------------------------------------------------------------
 \section{From classifier to detector: windows and proposals}\label{sec:ch06-windows}
 
-We have a classifier that is very good at saying what is in a picture, and
-an unknown number of objects at unknown places and sizes. The most direct
-way to combine them is brute force: cut the image into many candidate
-windows, run the classifier on each, and keep the windows it is confident
-about. Each surviving window is a detection.
-
-This \emph{sliding-window} approach is how detection was done for decades.
-Paul Viola and Michael Jones's face detector of 2001 slid a window over
-every position and scale of the image and made it fast with a
-\emph{cascade}: a sequence of ever more expensive tests, each of which
-could reject a window early, so most of the background was thrown out after
-a handful of cheap checks. It was quick enough to run in real time, and its
-descendants put the face-finding boxes into digital cameras. Navneet Dalal
-and Bill Triggs's pedestrian detector of 2005 slid a linear classifier over
+The most direct way to turn a classifier into a detector is brute force:
+cut the image into many candidate windows, run the classifier on each, and
+keep the windows it is confident about. This \emph{sliding-window} approach
+is how detection was done for decades. Paul Viola and Michael Jones's face
+detector of 2001 made it fast with a \emph{cascade} of ever more expensive
+tests, most background windows being rejected after a few cheap checks;
+its descendants put the face boxes into digital cameras. Navneet Dalal and
+Bill Triggs's pedestrian detector of 2005 slid a linear classifier over
 \emph{histograms of oriented gradients} (HOG), a hand-designed summary of
-the edge directions in each small cell of the window, built from the image
-gradients of Chapter~\ref{ch:01}. Through the late 2000s the best systems
-on the PASCAL VOC benchmark (twenty object classes, from people and cars to
-bottles and sofas) were refinements of this recipe, such as the
-\emph{deformable part models} of Pedro Felzenszwalb and colleagues, which
-scored an object as a root window plus parts allowed to shift slightly.
-
-Why not just slide a convolutional network instead of HOG? Count the cost.
+edge directions built from the image gradients of Chapter~\ref{ch:01}.
+Through the late 2000s the best systems on the PASCAL VOC benchmark (twenty
+object classes, from people and cars to bottles and sofas) refined this
+recipe, notably the \emph{deformable part models} of Pedro Felzenszwalb and
+colleagues. Why not slide a convolutional network instead? Count the cost.
 
 \begin{example}{The price of sliding a classifier}{ch06-slide-cost}
 Take a $640 \times 480$ image. Objects come in many sizes, so use square
 windows of six sizes (64, 96, 128, 192, 256 and 384 pixels on a side),
 each also stretched into two rectangles of the same area with aspect ratios
-2:1 and 1:2, and slide every window in steps of 8 pixels. A $w \times h$
+2:1 and 1:2 (for the 64-pixel square, about $91\times45$ and $45\times91$),
+and slide every window in steps of 8 pixels. A $w \times h$
 window fits in $\bigl(\lfloor (640 - w)/8 \rfloor + 1\bigr)\bigl(\lfloor
 (480 - h)/8 \rfloor + 1\bigr)$ positions, by the output-size formula of
 Chapter~\ref{ch:02} with stride 8. For the smallest window alone that is
-$73 \times 53 = 3{,}869$ positions, and summed over all sizes and shapes it
-comes to $39{,}911$ windows. Running AlexNet, about $0.72 \times 10^9$
-multiply--adds per image (Chapter~\ref{ch:03}), on every one of them costs
+$73 \times 53 = 3{,}869$ positions, and summed over all sizes and shapes
+(dropping the one, $272\times543$, that is taller than the image) it comes
+to $39{,}911$ windows. Each window is resized to AlexNet's input size, and
+running AlexNet, about $0.72 \times 10^9$ multiply--adds per image
+(Chapter~\ref{ch:03}), on every one of them costs
 about $39{,}911 \times 0.72 \times 10^9 \approx 2.9 \times 10^{13}$
 multiply--adds: some forty thousand times the cost of classifying the image
 once, for a single photo.
 \end{example}
 
-Two ideas tamed that cost, and between them they shaped every detector that
-followed. The first is that most of the work of neighbouring windows is the
-same work. The second is that most windows are obviously empty and need not
-be looked at carefully. Let's take them in turn.
+Two ideas tamed that cost and shaped every detector since: neighbouring
+windows mostly do the same work, and most windows contain nothing at all.
 
 \subsection{Sliding windows for free}
 
-Two overlapping windows share most of their pixels, so a convolutional
-network run on each separately computes the same early feature values over
-and over. A convolution already \emph{is} a sliding window: a filter
-evaluated at every position. So why not run the whole classifier as one big
-convolution over the whole image, and let every window share the work?
-
-The only obstacle is the fully connected layers at the top of the
-classifier, which need an input of one fixed size. But recall LeNet's C5
-from Chapter~\ref{ch:03}: a $5 \times 5$ filter applied to a $5 \times 5$
-map fits in exactly one place, so it computes one number per filter, just
-like a fully connected layer. That observation works in reverse. Any fully
+Overlapping windows share most of their pixels, so a network run on each
+separately computes the same feature values over and over. But a
+convolution already \emph{is} a sliding window. Why not run the whole
+classifier as one big convolution over the image, so every window shares
+the work? The obstacle is the fully connected layers at the top, which need
+an input of one fixed size. But recall LeNet's C5 from
+Chapter~\ref{ch:03}: a $5 \times 5$ filter on a $5 \times 5$ map fits in
+exactly one place, so it computes one number per filter, just like a fully
+connected layer. That observation works in reverse. Any fully
 connected layer reading a $k \times k$ map can be rewritten as a convolution
 with $k \times k$ filters holding exactly the same weights, and any fully
 connected layer after that becomes a $1 \times 1$ convolution
@@ -435,16 +409,14 @@ give us segmentation in Section~\ref{sec:ch06-semantic}.
 
 \subsection{Looking only where it matters: R-CNN}
 
-The second idea is to stop looking everywhere. Most of an image is sky,
-road and wall; a fast, rough algorithm can suggest a couple of thousand
-places that look as if they might contain \emph{some} object, of any class,
-and the expensive classifier only has to look there. These suggestions are
-called \emph{region proposals}. A popular way to make them, \emph{selective
-search} (Jasper Uijlings and colleagues, 2013), oversegments the image into
-small patches of similar colour and texture and repeatedly merges the most
-similar neighbours; every intermediate group's bounding box becomes a
-proposal. It knows nothing about cars or people. It just finds things that
-hang together.
+The second idea is to stop looking everywhere. A fast, rough algorithm can
+suggest a couple of thousand \emph{region proposals}, places that look as
+if they might contain \emph{some} object, and the expensive classifier only
+looks there. A popular one, \emph{selective search} (Jasper Uijlings and
+colleagues, 2013), splits the image into small patches of similar colour
+and texture and repeatedly merges the most similar neighbours; every
+intermediate group's bounding box becomes a proposal. It knows nothing
+about cars or people; it just finds things that hang together.
 
 In 2014 Ross Girshick, Jeff Donahue, Trevor Darrell and Jitendra Malik put
 proposals and a convolutional network together in a system they called
@@ -460,61 +432,52 @@ proposals and a convolutional network together in a system they called
   class (\seevol{4}{Chapter 5}), and refine each proposal's box with a small
   linear regressor.
 \end{enumerate}
-The network started from ImageNet-trained weights and was then fine-tuned
-on warped proposals labelled with the class of the object they overlapped
-(IoU at least 0.5) or ``background''. That reuse of ImageNet features was as
-important as the architecture, and Chapter~\ref{ch:07} looks at why it works
-so well.
+The network started from ImageNet-trained weights, fine-tuned on warped
+proposals labelled with the class of the object they overlapped (IoU at
+least 0.5) or ``background'', a reuse of ImageNet features that
+Chapter~\ref{ch:07} examines.
 
 \begin{history}{Ross Girshick and the detection revolution (2013--2017)}
-Through the late 2000s, progress on PASCAL VOC detection was steady but
-slow, and Ross Girshick knew the old methods intimately: as a PhD student
-with Pedro Felzenszwalb at the University of Chicago he had worked on the
-deformable part models that held the top of the leaderboard. Moving to
-Berkeley as a postdoc with Jitendra Malik just as AlexNet appeared, he and
-his colleagues asked whether its features would help detection too. The
-answer, R-CNN, improved mean average precision on VOC 2012 by more than
-30\% relative to the previous best result, reaching 53.3\%, a jump the
-field had not seen in years. Over the next three years Girshick's name
-appears on a remarkable run of the papers in this chapter: Fast R-CNN
-(2015), Faster R-CNN (with Shaoqing Ren, Kaiming He and Jian Sun, 2015),
-YOLO (with Joseph Redmon and colleagues, 2016), the focal loss (2017) and
-Mask R-CNN (2017). Few areas of deep learning were reshaped so thoroughly by
-so small a circle of collaborators.
+Ross Girshick knew the old methods intimately: as a PhD student with Pedro
+Felzenszwalb at the University of Chicago he had worked on the deformable
+part models that led PASCAL VOC detection in the late 2000s, when progress
+was steady but slow. Moving to Berkeley as a postdoc with Jitendra Malik
+just as AlexNet appeared, he and his colleagues asked whether its features
+would help detection too. The answer, R-CNN, improved mean average
+precision (Section~\ref{sec:ch06-score}) on VOC 2012 by more than 30\%
+relative to the previous best, reaching 53.3\%. Over the next three years
+Girshick's name appears on a remarkable run of this chapter's papers: Fast
+R-CNN, Faster R-CNN, YOLO, the focal loss and Mask R-CNN. Few areas of deep
+learning were reshaped so thoroughly by so small a circle of collaborators.
 \end{history}
 
-The fourth step hides a question worth slowing down for. The proposal is a
-box from a crude algorithm; how exactly does a regressor ``refine'' it? It
-predicts the true box \emph{relative to} the proposal. Write the proposal
-in centre-and-size form as $(x_a, y_a, w_a, h_a)$ (the $a$ will make more
-sense when proposals become \emph{anchors} in a moment) and the true box as
-$(x, y, w, h)$. The regressor is trained to output four \emph{offsets}
+How exactly does a regressor ``refine'' a proposal? It predicts the true
+box \emph{relative to} it. Write the proposal in centre-and-size form as
+$(x_a, y_a, w_a, h_a)$ (the $a$ will make sense when proposals become
+\emph{anchors}) and the true box as $(x, y, w, h)$. The regressor is
+trained to output four \emph{offsets}
 \begin{equation}\label{eq:ch06-encode}
-  t_x = \frac{x - x_a}{w_a},\qquad t_y = \frac{y - y_a}{h_a},\qquad
-  t_w = \log\frac{w}{w_a},\qquad t_h = \log\frac{h}{h_a},
+  t_x = \frac{x - x_a}{w_a},\quad t_y = \frac{y - y_a}{h_a},\quad
+  t_w = \log\frac{w}{w_a},\quad t_h = \log\frac{h}{h_a},
 \end{equation}
 and at test time the predicted offsets $\hat{\vect{t}}$ are turned back into
 a box by inverting each equation:
 \begin{equation}\label{eq:ch06-decode}
-  \hat{x} = x_a + w_a \hat{t}_x,\qquad \hat{y} = y_a + h_a\hat{t}_y,\qquad
-  \hat{w} = w_a e^{\hat{t}_w},\qquad \hat{h} = h_a e^{\hat{t}_h} .
+  \hat{x} = x_a + w_a \hat{t}_x,\quad \hat{y} = y_a + h_a\hat{t}_y,\quad
+  \hat{w} = w_a e^{\hat{t}_w},\quad \hat{h} = h_a e^{\hat{t}_h} .
 \end{equation}
-The centre shifts are measured in units of the proposal's own size, and the
-size changes as log-ratios. Both choices are deliberate.
+Centre shifts are measured in units of the proposal's size, and size
+changes as log-ratios, both deliberately.
 
 \begin{whybox}{Why predict the logarithm of the size ratio, instead of the width itself?}
-Three reasons, each worth a sentence.
-
 \emph{Scale.} The network sees a warped or pooled version of the proposal,
-the same size whatever the original was, so it has no way of knowing whether
-the object is 40 or 400 pixels wide. It can only say how the box should
-change \emph{relative} to what it sees: ``10\% wider''. Dividing the centre
-shift by $w_a$ and taking ratios of sizes makes every target relative.
+the same size whatever the original was, so it can't know whether the
+object is 40 or 400 pixels wide. It can only say how the box should change
+\emph{relative} to what it sees: ``10\% wider''.
 
 \emph{Positivity.} A width must be positive, but a linear layer can output
-any real number. With $\hat w = w_a e^{\hat t_w}$, every output $\hat t_w
-\in (-\infty, \infty)$ gives a valid positive width. No clipping or special
-cases needed.
+any real number. With $\hat w = w_a e^{\hat t_w}$, every output $\hat t_w$
+gives a valid positive width, with no clipping needed.
 
 \emph{Symmetry.} Doubling and halving are equally large mistakes, and the
 log treats them so: $\log 2 \approx +0.69$ and $\log\tfrac12 \approx -0.69$.
@@ -522,6 +485,8 @@ The raw ratio would give $+1$ for doubling (from 1 to 2) but only $-0.5$ for
 halving (from 1 to 0.5), so a squared or smooth-L1 loss would punish
 too-big boxes more than too-small ones.
 \end{whybox}
+
+A small example makes the round trip concrete.
 
 \begin{example}{Encoding and decoding a box}{ch06-encode}
 A proposal is centred at $(100, 80)$ with $w_a = h_a = 64$. The true box is
@@ -533,28 +498,31 @@ Equation~\eqref{eq:ch06-encode} the regression targets are
 \end{align*}
 Decoding them with Equation~\eqref{eq:ch06-decode} gives back $\hat x = 100
 + 64 \times 0.15625 = 110$, $\hat w = 64\,e^{\log 1.5} = 96$, and so on: the two
-equations are exact inverses. Notice the targets are all small numbers near
-zero, whatever the image size. That is exactly the kind of target a network
-learns comfortably.
+equations are exact inverses. The targets are small numbers near zero,
+whatever the image size: just what a network learns comfortably.
 \end{example}
 
-R-CNN worked, and it was slow: 2,000 proposals means 2,000 forward passes
-through the network for every image, taking many seconds per image even on
-a GPU. Girshick's 2015 follow-up, \emph{Fast R-CNN}, brought in the first
-idea, sharing computation. Run the convolutional layers \emph{once} on the
-whole image to get a feature map. Each proposal's box, divided by the output
-stride, picks out a region of that map. A new layer, \emph{RoI pooling}
-(region-of-interest pooling), turns each region, whatever its size, into a
-fixed-size grid: it divides the region into $7\times7$ roughly equal bins
-and max-pools each bin, exactly the pooling of Chapter~\ref{ch:02} with the
-window size set per region. The fixed-size result feeds a few fully
-connected layers that output the class probabilities and the box offsets
-together, trained jointly with the loss of Equation~\eqref{eq:ch06-multitask}.
-The expensive convolutions now run once per image instead of 2,000 times.
+R-CNN worked, and it was slow: 2,000 forward passes per image, many seconds
+even on a GPU. Girshick's 2015 follow-up, \emph{Fast R-CNN}, brought in the
+first idea, sharing computation. Run the convolutional layers \emph{once}
+on the whole image; each proposal's box, divided by the output stride, picks
+out a region of the feature map. A new layer, \emph{RoI pooling}
+(region-of-interest pooling), divides each region, whatever its size, into
+$7\times7$ roughly equal bins and max-pools each bin (a region 14 cells
+wide and 21 tall gets bins 2 cells wide and 3 tall), giving a fixed-size
+grid that feeds fully connected layers outputting class probabilities and
+box offsets, trained jointly with the loss of
+Equation~\eqref{eq:ch06-multitask}.
 
-That left selective search, running on the CPU, as the slowest part of the
-system. Later in 2015 Shaoqing Ren, Kaiming He, Ross Girshick and Jian Sun
-removed it: \emph{Faster R-CNN} makes the proposals with a small network,
+\begin{keyidea}
+Compute features once, for the whole image, then make many cheap local
+decisions from the shared feature map. Every modern detector is built this
+way.
+\end{keyidea}
+
+That left selective search, on the CPU, as the slowest part. Later in 2015
+Shaoqing Ren, Kaiming He, Ross Girshick and Jian Sun removed it:
+\emph{Faster R-CNN} makes the proposals with a small network,
 the \emph{region proposal network}, that reads the same shared feature map.
 Figure~\ref{fig:ch06-rcnn} lines up the three generations.
 
@@ -604,19 +572,13 @@ Figure~\ref{fig:ch06-rcnn} lines up the three generations.
   \label{fig:ch06-rcnn}
 \end{figure}
 
-\begin{keyidea}
-Compute features once, for the whole image, then make many cheap local
-decisions from the shared feature map. Every modern detector is built this
-way.
-\end{keyidea}
-
 % ------------------------------------------------------------
 \section{Anchors, one-stage detectors, and non-max suppression}\label{sec:ch06-onestage}
 
-How can a network \emph{propose} boxes, when the number of objects varies
-from image to image? Faster R-CNN's answer is to turn the variable-length
-problem into a fixed-length one by deciding in advance where the candidate
-boxes are, and asking the network only to accept, reject and adjust them.
+How can a network \emph{propose} boxes, when the number of objects varies?
+Faster R-CNN's answer turns the variable-length problem into a fixed-length
+one: decide in advance where the candidate boxes are, and ask the network
+only to accept, reject and adjust them.
 
 \subsection{Anchors}
 
@@ -626,10 +588,10 @@ every cell, place a fixed set of $k$ reference boxes centred on that patch,
 called \emph{anchors}, of a few sizes and shapes. Faster R-CNN used $k = 9$:
 three sizes ($128^2$, $256^2$ and $512^2$ pixels of area) times three
 aspect ratios (1:1, 1:2 and 2:1). Figure~\ref{fig:ch06-anchors}(a) shows
-the nine anchors at one cell, on our street scene scaled to its smaller
-image. The anchors don't move and aren't learned; they are a fixed grid of
-guesses that tiles the image at every position, size and shape we care
-about. The network's job is to predict, for each anchor, two things:
+the nine anchors at one cell, scaled down to our smaller image. The anchors
+aren't learned; they are a fixed grid of guesses tiling the image at every
+position, size and shape we care about. For each anchor the network
+predicts two things:
 \begin{itemize}
   \item an \emph{objectness} score: is there an object here (of any class)?
   \item four box offsets $\vect{t}$: how should this anchor move and
@@ -637,22 +599,24 @@ about. The network's job is to predict, for each anchor, two things:
   Equation~\eqref{eq:ch06-encode}, with the anchor playing the part of
   $(x_a, y_a, w_a, h_a)$.
 \end{itemize}
-That is $k$ objectness scores and $4k$ offsets per cell, and a
-convolutional layer can produce them all at once: a $3\times3$ convolution
-over the feature map followed by $1\times1$ convolutions with $k$ and $4k$
-output channels (Faster R-CNN actually used $2k$ scores, ``object'' and
-``not object'', through a softmax, which comes to the same thing). For an
-image of about $1000\times600$ pixels and stride 16, the feature map is
-about $60 \times 40$, giving $60 \times 40 \times 9 = 21{,}600$ anchors. A
-fixed number of outputs, after all: it is just much larger than the number
-of objects, and almost all of them will be told ``nothing here''.
+That is $k$ scores and $4k$ offsets per cell, which convolutions produce
+all at once: a $3\times3$ convolution over the feature map, then $1\times1$
+convolutions with $k$ and $4k$ output channels. The channels are simply
+assigned to anchors: at each cell, score channel $j$ belongs to anchor $j$
+of that cell, and offset channels $4j$ to $4j+3$ hold its four offsets.\sidenote{Faster R-CNN
+actually used $2k$ scores, ``object'' and ``not object'', through a
+softmax, which comes to the same thing.} For an image of about
+$1000\times600$ pixels at stride 16, the feature map is about $60 \times
+40$, giving $60 \times 40 \times 9 = 21{,}600$ anchors: a fixed number of
+outputs after all, just far larger than the number of objects.
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\linewidth]{ch06_anchors.pdf}
   \caption{Anchors. (a) A stride-32 grid over a $640\times480$ image, and
   the nine anchors (three sizes, three aspect ratios) centred on one cell.
-  Every cell has the same nine. (b) The anchors that end up as positive
+  Every cell has the same nine. The sizes, 64, 128 and 256 pixels, are half
+  of Faster R-CNN's, to suit the smaller image. (b) The anchors that end up as positive
   training examples under Faster R-CNN's rule (IoU at least 0.7 with a true
   box, or the best anchor for some true box). Only 5 of the 2,700 anchors
   are positive; notice that the tall, thin person matches no anchor well
@@ -660,58 +624,50 @@ of objects, and almost all of them will be told ``nothing here''.
   \label{fig:ch06-anchors}
 \end{figure}
 
-To train these predictions we need a target for every anchor, and IoU
-provides it. Compare each anchor with every true box. An anchor whose IoU
-with some true box is at least 0.7 is labelled \emph{positive} and trained
-to predict ``object'' and the offsets to that box. An anchor whose IoU is
-below 0.3 with every true box is \emph{negative}, trained to predict
-``nothing''; its offsets are ignored. Anchors in between are ambiguous and
-left out of the loss entirely. Finally, so that no object goes unclaimed,
-the anchor with the highest IoU for each true box is made positive even if
-that IoU is below 0.7. Figure~\ref{fig:ch06-anchors}(b) applies this rule
-to our scene, with the anchor sizes scaled down to the smaller image:
-5 positive anchors, 330 ignored and 2,365 negative.
+IoU supplies a training target for every anchor. An anchor with IoU at
+least 0.7 with some true box is \emph{positive}, trained to say ``object''
+and to regress the offsets to that box. One whose IoU is below 0.3 with
+every true box is \emph{negative}, trained to say ``nothing''. Anchors in
+between are left out of the loss. Finally, so that no object goes
+unclaimed, the best-matching anchor for each true box is made positive
+whatever its IoU. Figure~\ref{fig:ch06-anchors}(b) applies the rule to our
+scene: 5 positive anchors, 330 ignored and 2,365 negative. Two lessons hide
+there. The tall, thin person matches no anchor well, so anchor shapes
+matter (later detectors chose them by clustering the training boxes, or
+dropped anchors altogether). And the positives are outnumbered almost 500
+to 1, a problem we'll return to.
 
-Two lessons are hiding in that figure. First, a tall, thin person isn't
-well matched by anchors that are at most twice as tall as they are wide,
-and only the best-anchor rule gives it a positive anchor at all. The shapes
-of the anchors are a design choice, and later detectors chose them by
-clustering the shapes of the boxes in the training set, or abandoned
-anchors altogether. Second, the positives are hopelessly outnumbered,
-almost 500 to 1 here, a problem we'll return to.
-
-In Faster R-CNN the anchors produce only proposals: the top few hundred, by
-objectness, have their offsets applied and are passed to a Fast R-CNN-style
-second stage, which pools each one and classifies it properly. Hence the
-name \emph{two-stage} detector. But look at what the first stage already
-does: it scores and adjusts a dense grid of boxes, in one pass. What if it
-predicted the class directly, instead of mere objectness?
+In Faster R-CNN the top few hundred anchors, by objectness, are moved by
+their predicted offsets, thinned out by the non-max suppression described
+below, and become proposals for a Fast R-CNN-style second stage, hence \emph{two-stage}
+detector. But the first stage already scores and adjusts a dense grid of
+boxes in one pass. What if it predicted the class directly?
 
 \subsection{You only look once}
 
-That is the idea of the \emph{one-stage} detectors, and the first famous
-one was \emph{YOLO}, ``You Only Look Once'', by Joseph Redmon, Santosh
-Divvala, Ross Girshick and Ali Farhadi (2016). YOLO divides the image into
-an $S \times S$ grid, with $S = 7$ in the original paper.
-Figure~\ref{fig:ch06-yolo}(a) puts that grid over our scene. The cell
-that contains the centre of an object's true box is \emph{responsible} for
-that object. Each cell predicts:
+That is the idea of \emph{one-stage} detectors, and the first famous one
+was \emph{YOLO}, ``You Only Look Once'', by Joseph Redmon, Santosh Divvala,
+Ross Girshick and Ali Farhadi (2016). YOLO divides the image into a $7
+\times 7$ grid (Figure~\ref{fig:ch06-yolo}(a)), and the cell containing the
+centre of an object's true box is \emph{responsible} for that object. Each
+cell predicts:
 \begin{itemize}
   \item $B = 2$ boxes, each as five numbers: the centre $(x, y)$ relative
   to the cell, the width and height relative to the whole image, and a
   confidence, trained to equal the IoU between the predicted box and the
-  true one (and 0 if the cell is responsible for nothing);
+  true one (and 0 if the cell is responsible for nothing); of the two, only
+  the box that currently overlaps the object better is trained on it, so
+  the pair learn to specialise in different shapes;
   \item one set of $C$ class probabilities, $C = 20$ for PASCAL VOC.
 \end{itemize}
-So every cell outputs $2 \times 5 + 20 = 30$ numbers, and the whole network
-outputs a $7 \times 7 \times 30$ tensor, $1{,}470$ numbers, from which every
-detection is read off: multiply each box's confidence by the class
-probabilities to get a score for each class, and keep the high scores.
-There are no proposals and no second stage; one forward pass of one network
-maps pixels to boxes. In 2016 that made YOLO dramatically faster than its
-two-stage rivals, at 45 frames per second in the original paper, real-time
-video, while being somewhat less accurate, especially on small objects and
-on objects that crowd into the same cell.\sidenote{Redmon went on to build
+So every cell outputs $2 \times 5 + 20 = 30$ numbers, and the network a $7
+\times 7 \times 30$ tensor of $1{,}470$ numbers, from which detections are
+read off by multiplying each box's confidence by the class probabilities.
+No proposals, no second stage: one forward pass maps pixels to boxes, at 45
+frames per second in the original paper, real-time video, though somewhat
+less accurately than two-stage rivals, especially for small or crowded
+objects.\sidenote{Redmon
+ went on to build
 YOLOv2 and YOLOv3, then in 2020 said he had stopped doing computer vision
 research because of its military and privacy applications. Other groups
 have carried the YOLO name through many later versions.}
@@ -730,19 +686,17 @@ have carried the YOLO name through many later versions.}
   \label{fig:ch06-yolo}
 \end{figure}
 
-Other one-stage designs followed quickly. The \emph{SSD} detector (Wei Liu
-and colleagues, 2016) put anchors on several feature maps of different
-strides, so that small objects are found on fine, early maps and large
-objects on coarse, late ones. That idea, matching object size to feature
-map resolution, became the standard way of handling scale, usually through
-a \emph{feature pyramid network} (Tsung-Yi Lin and colleagues, 2017), which
-also passes information back down from the coarse, semantic maps to the
-fine ones. We'll meet the same top-down trick in the U-Net of
-Section~\ref{sec:ch06-semantic}.
+Other one-stage designs followed. The \emph{SSD} detector (Wei Liu and
+colleagues, 2016) put anchors on several feature maps, finding small objects
+on fine, early maps and large ones on coarse, late maps. Matching object
+size to map resolution became the standard way to handle scale, usually
+through a \emph{feature pyramid network} (Tsung-Yi Lin and colleagues,
+2017), which also passes information back down from coarse maps to fine
+ones, a top-down trick we'll meet again in the U-Net.
 
 \subsection{Too much background: the focal loss}
 
-For a few years one-stage detectors were fast but clearly less accurate
+For a few years one-stage detectors were fast but noticeably less accurate
 than two-stage ones. In 2017 Tsung-Yi Lin, Priya Goyal, Ross Girshick,
 Kaiming He and Piotr Doll\'ar identified the culprit: the imbalance of
 Figure~\ref{fig:ch06-anchors}. A two-stage detector's first stage throws
@@ -755,12 +709,17 @@ already right with $p_t = 0.99$ and 100 hard object anchors are still wrong
 with $p_t = 0.3$. The easy ones contribute $100{,}000 \times (-\log 0.99)
 \approx 1{,}005$ to the loss, the hard ones only $100 \times (-\log 0.3)
 \approx 120$: training spends most of its gradient polishing answers that
-are already right. The \emph{focal loss}
+are already right.\marginfig{ch06_focal.pdf}{The focal loss against $p_t$.
+With $\gamma = 2$ the loss of confident, correct answers (shaded) all but
+vanishes, while wrong answers keep most of theirs.} The \emph{focal loss}
 \begin{equation}\label{eq:ch06-focal}
   \mathrm{FL}(p_t) = -(1 - p_t)^{\gamma}\,\log p_t
 \end{equation}
-turns the loss down on examples the model already gets right ($\gamma = 0$
-is plain cross-entropy). With the paper's $\gamma = 2$, an anchor at $p_t =
+turns the loss down on examples the model already gets right, as the
+margin figure shows: the factor $(1-p_t)^\gamma$ is near 0 when $p_t$ is
+near 1 and near 1 when $p_t$ is small, and $\gamma = 0$ gives back plain
+cross-entropy. (The paper also multiplies by a constant class weight, a
+smaller effect we skip.) With the paper's $\gamma = 2$, an anchor at $p_t =
 0.99$ keeps a fraction $(0.01)^2 = 10^{-4}$ of its loss and one at $p_t =
 0.3$ keeps $(0.7)^2 = 49\%$, so the totals become about $0.1$ for the easy
 anchors and $59$ for the hard ones. The balance swings from 8 to 1 in favour
@@ -770,10 +729,9 @@ best two-stage detectors of the day.
 
 \subsection{Non-max suppression}
 
-There is one more problem, and every detector we have built so far has it.
-Look at Figure~\ref{fig:ch06-nms}(a), the raw output of a simulated
-detector on our scene: each object is surrounded by a cloud of boxes, all
-slightly different, all with high scores.
+Every detector so far has one more problem. In
+Figure~\ref{fig:ch06-nms}(a), the raw output of a simulated detector, each
+object is surrounded by a cloud of slightly different, high-scoring boxes.
 
 \begin{whybox}{Why does a detector fire many times on the same object?}
 Because neighbouring anchors (or grid cells, or windows) look at almost the
@@ -783,16 +741,16 @@ anchor one cell to the left, which sees 90\% of the same image, will say
 something like ``car, 0.89''. Both then regress their offsets towards the
 same true box, so we get two nearly identical, confident boxes.
 
-You might hope training would punish the duplicates, but with the anchor
-rule above it actively encourages them: \emph{every} anchor with IoU at
-least 0.7 is trained to say ``object'' and fit the box. There is nothing in
-a per-anchor loss that says ``only one of you should speak''. Each anchor is
-trained on its own, so none of them knows what its neighbours are saying.
+Training doesn't punish the duplicates; the anchor rule actively
+encourages them, since \emph{every} anchor with IoU at least 0.7 is trained
+to say ``object''. Each anchor is trained on its own, and nothing in a
+per-anchor loss says ``only one of you should speak''.
 \end{whybox}
 
-The standard cure is a simple, greedy post-processing step called
-\emph{non-max suppression} (NMS): keep the best box, delete the boxes that
-overlap it too much, and repeat.
+The standard cure is a greedy post-processing step, \emph{non-max
+suppression} (NMS): keep the best box, delete boxes that overlap it too
+much, repeat.
+
 
 \begin{definition}{Non-max suppression}{ch06-nms}
 Given boxes with scores, all of one class, and an IoU threshold $\tau$
@@ -806,6 +764,8 @@ Given boxes with scores, all of one class, and an IoU threshold $\tau$
 Run it separately for each class, so that a person standing in front of a
 car can't suppress the car.
 \end{definition}
+
+The rule is easier to feel than to read, so let's run it once by hand.
 
 \begin{example}{NMS by hand}{ch06-nms}
 Five car boxes, with scores: $A = (10, 10, 50, 50)$, 0.90;
@@ -830,27 +790,27 @@ Section~\ref{sec:ch06-iou}. It reproduces the example:
 
 \begin{lstlisting}
 def nms(boxes, scores, thresh=0.5):
-    """Greedy non-max suppression; returns indices of the boxes kept."""
-    order = np.argsort(-scores)          # highest score first
+    """Greedy NMS; returns the indices of the boxes kept."""
+    order = np.argsort(-scores)      # highest score first
     keep = []
     while order.size > 0:
         best, rest = order[0], order[1:]
         keep.append(int(best))
         overlap = iou(boxes[best], boxes[rest])
-        order = rest[overlap < thresh]    # drop everything too similar
+        order = rest[overlap < thresh]  # drop near-copies
     return keep
 
-boxes = np.array([[10, 10, 50, 50], [12, 8, 52, 48], [60, 60, 90, 90],
-                  [14, 14, 54, 54], [62, 58, 92, 88]], float)
+boxes = np.array([[10, 10, 50, 50], [12, 8, 52, 48],
+                  [60, 60, 90, 90], [14, 14, 54, 54],
+                  [62, 58, 92, 88]], float)
 scores = np.array([0.90, 0.80, 0.75, 0.60, 0.70])
 print(nms(boxes, scores))       # [0, 2]
 \end{lstlisting}
 
-Figure~\ref{fig:ch06-nms} runs the same code on the simulated detector.
-Thirty-nine raw boxes become seven. Four of the seven are the four objects,
-each with IoU above 0.8 with its true box. The other three are low-scoring
-strays that overlapped nothing, so NMS had no reason to remove them; that's
-the job of a separate score threshold, which every detector applies too.
+Figure~\ref{fig:ch06-nms} runs the same code on the simulated detector:
+39 raw boxes become 7. Four are the four objects, each with an IoU of
+about 0.8 or more with its true box; the other three are low-scoring strays that overlapped
+nothing, which a separate score threshold removes.
 
 \begin{figure}[t]
   \begin{adjustwidth}{0pt}{-\dimexpr\marginparwidth+\marginparsep\relax}
@@ -869,58 +829,50 @@ the job of a separate score threshold, which every detector applies too.
 \end{figure}
 
 \begin{pitfall}
-NMS cannot tell a duplicate from a neighbour. Two people hugging, or a row
-of parked cars seen from an angle, really do produce true boxes with IoU
-above 0.5, and greedy NMS will delete the second person as a duplicate of
-the first. Raising $\tau$ keeps both people but lets more genuine
-duplicates through; there is no setting that is right for both crowds and
-isolated objects. Workarounds include \emph{soft-NMS}, which lowers the
-scores of overlapping boxes instead of deleting them, and detectors such as
-DETR (Section~\ref{sec:ch06-instance}) that are trained to output each
-object once and need no NMS at all.
+NMS cannot tell a duplicate from a neighbour. Two people hugging really do
+have true boxes with IoU above 0.5, and greedy NMS will delete the second
+person as a duplicate of the first. Raising $\tau$ keeps both but lets more
+real duplicates through; no setting suits both crowds and isolated objects.
+Workarounds include \emph{soft-NMS}, which lowers the scores of overlapping
+boxes instead of deleting them, and detectors such as DETR
+(Section~\ref{sec:ch06-instance}) that need no NMS at all.
 \end{pitfall}
+
+With NMS, a detector is complete: backbone, heads, offset decoding,
+suppression. Building one for real is mostly a matter of choosing parts.
 
 \begin{inpractice}
 Nobody trains a detector from scratch for an ordinary application.
 Libraries such as PyTorch's torchvision ship Faster R-CNN, RetinaNet and
 Mask R-CNN with ResNet-50 backbones pretrained on the COCO dataset (80
-everyday object classes), and the YOLO family is maintained in several
-popular open-source versions; you fine-tune one on your own labelled boxes.
-Two practical consequences follow from detection's large inputs. Images of
-800 pixels or more on a side fill GPU memory quickly, so batches hold only
-a few images per GPU; that is too few for reliable batch-norm statistics,
-so the backbone's batch norm is usually frozen at its pretrained values or
-replaced by group normalisation (Chapter~\ref{ch:04}). And NMS, being a
-sequential loop, is often the slowest step on a GPU, which is one reason
-NMS-free designs are attractive.
+everyday object classes), and the YOLO family has several popular
+open-source versions; you fine-tune one on your own labelled boxes.
+Detection images, often 800 pixels or more on a side, fill GPU memory
+quickly, so a GPU holds only a few per batch: too few for reliable
+batch-norm statistics, so the backbone's batch norm is usually frozen at its
+pretrained values or replaced by group normalisation
+(Chapter~\ref{ch:04}).
 \end{inpractice}
 
 % ------------------------------------------------------------
 \section{Keeping score: average precision}\label{sec:ch06-score}
 
-A classifier is scored by its accuracy: what fraction of images got the
-right label. A detector outputs a ranked list of boxes per image, of any
-length, and can be wrong in four ways: a box in the wrong place, the wrong
-class, a duplicate, or an object missed entirely. We need a single number
-that accounts for all four, so that ``detector A beats detector B'' means
-something.
+A detector outputs a ranked list of boxes of any length, and can be wrong
+in four ways: wrong place, wrong class, a duplicate, or a missed object. We
+need one number that accounts for all four.
 
-First, decide which detections are correct. Pool the detections of one
-class over the whole test set and go through them from the highest score
-down. A detection is a \emph{true positive} if its IoU with a not-yet-matched
-true box of that class is at least 0.5; that true box is then marked as
-matched. Otherwise it is a \emph{false positive}. The ``not yet matched''
-matters: a second box on an already-found object counts as a false
-positive, so duplicates that slip past NMS are punished. True boxes that are
-never matched are \emph{false negatives}: missed objects.
-
-Now take the first $n$ detections, as if we had set the score threshold
-just below the $n$-th score, and compute the two quantities you met in
-\seevol{4}{Chapter 8}: \emph{precision}, the fraction of those $n$ detections
-that are correct, and \emph{recall}, the fraction of all the true objects
-that they find. As $n$ grows, recall can only go up, and precision tends to
-go down, though not steadily. Plotting precision against recall for every
-$n$ traces the \emph{precision--recall curve}.
+First, decide which detections are correct. Pool one class's detections
+over the whole test set and go through them from the highest score down. A
+detection is a \emph{true positive} if its IoU with a not-yet-matched true
+box of that class is at least 0.5, and that box is then marked as matched;
+otherwise it is a \emph{false positive}. So a second box on an
+already-found object counts against the detector. Now take the first $n$
+detections, as if the score threshold were just below the $n$-th score,
+and compute \emph{precision}, the fraction of them that are correct, and
+\emph{recall}, the fraction of all true objects they find
+(\seevol{4}{Chapter 8}). As $n$ grows, recall can only rise, while
+precision tends to fall, though not steadily: the
+\emph{precision--recall curve}.
 
 \begin{example}{Average precision by hand}{ch06-ap}
 A test set holds 5 cars. A detector outputs 8 car boxes, which, sorted by
@@ -967,45 +919,43 @@ The last 0.2 of recall contributes nothing: one car was never found.
   \label{fig:ch06-ap}
 \end{figure}
 
-Why the staircase? The raw curve zig-zags, as
-Figure~\ref{fig:ch06-ap}(a) shows: each miss pulls precision down, each
-hit nudges it back up. But a user who wants recall 0.6 can always choose
-the threshold that gives the best precision among all thresholds that reach
-it, so the staircase records the best precision \emph{achievable} at each
-recall. It also makes the measure far less sensitive to the exact order of
-a few detections near each other in score.
+Why the staircase? The raw curve zig-zags (Figure~\ref{fig:ch06-ap}(a)),
+but a user who wants recall 0.6 can always pick the threshold with the best
+precision among those reaching it, so the staircase records the best
+precision \emph{achievable} at each recall, and is less sensitive to the
+exact order of detections with similar scores.
 
 \begin{definition}{Average precision and mAP}{ch06-ap}
 For one class, the \emph{average precision} (AP) is the area under the
 precision--recall curve after replacing each precision by the largest
 precision at equal or higher recall. The \emph{mean average precision}
-(mAP) is the mean of the AP over all classes. AP is between 0 and 1 (often
-quoted as a percentage), and equals 1 only for a detector that ranks every
-true object above every false positive and finds them all.
+(mAP) is the mean of the AP over all classes. AP equals 1 only for a
+detector that finds every object and ranks all of them above every false
+positive.
 \end{definition}
 
-PASCAL VOC reports mAP at the single IoU threshold of 0.5; that is the 53.3\%
-of the R-CNN history box. The COCO benchmark asks for more. Its headline
-number, written simply ``AP'', is the average of the mAP at ten IoU
-thresholds, $0.50, 0.55, \dots, 0.95$, so a detector only scores well if
-its boxes are tight. Figure~\ref{fig:ch06-ap}(b) shows why that matters. Two
-simulated detectors find exactly the same objects with the same scores, and
-differ only in how carefully they place their boxes. At IoU 0.5 their APs
-are 0.84 and 0.84; at 0.75, 0.84 and 0.18; averaged COCO-style, 0.65 and
-0.36. A single loose threshold would have called them equal.
+PASCAL VOC reports mAP at the IoU threshold 0.5, as in the R-CNN history
+box. The COCO benchmark's headline ``AP'' averages the mAP over ten IoU
+thresholds, $0.50, 0.55, \dots, 0.95$, so only tight boxes score well.
+Figure~\ref{fig:ch06-ap}(b) shows why that matters: two simulated
+detectors find the same objects with the same scores and differ only in how
+carefully they place their boxes. At IoU 0.5 both score 0.84; at 0.75, 0.84
+and 0.18; averaged COCO-style, 0.65 and 0.36. A single loose threshold
+would have called them equal. So when a new YOLO release or a research
+paper boasts of so many points of ``COCO AP'', this is the number: area
+under a staircase, averaged over 80 classes and ten thresholds, and
+multiplied by 100.
+
 
 % ------------------------------------------------------------
 \section{A label for every pixel: semantic segmentation}\label{sec:ch06-semantic}
 
-Boxes are a crude description of shape. A box around a cyclist is mostly
-background; a box around a winding river is useless. \emph{Semantic
-segmentation} asks for the class of every pixel, as in
-Figure~\ref{fig:ch06-tasks}(c), and it is what a self-driving car uses to
-find the drivable road, what a satellite-mapping system uses to find
-buildings, and what medical software uses to outline an organ.
-
-In one sense it is the simplest task of all: it is classification, done
-once per pixel. If the network outputs a score map $\mat{Z} \in \R^{C
+Boxes are a crude description of shape: a box around a winding river is
+useless. \emph{Semantic segmentation} asks for the class of every pixel
+(Figure~\ref{fig:ch06-tasks}(c)); it is how a self-driving car finds the
+drivable road and how medical software outlines an organ. In one sense it
+is the simplest task of all, classification done once per pixel. If the
+network outputs a score map $\mat{Z} \in \R^{C
 \times H \times W}$, one score per class per pixel, a softmax over the $C$
 scores at each pixel turns it into probabilities $p_{ij}(c)$, and the loss
 is the cross-entropy averaged over all $HW$ pixels:
@@ -1013,34 +963,28 @@ is the cross-entropy averaged over all $HW$ pixels:
   \mathcal{L} = -\frac{1}{HW}\sum_{i=1}^{H}\sum_{j=1}^{W} \log p_{ij}(y_{ij}),
 \end{equation}
 where $y_{ij}$ is the true class of pixel $(i, j)$. No anchors, no
-matching, no NMS.
-
-The difficulty is entirely about resolution. A classification network
-shrinks its input by a factor of 32 on the way to its features (ResNet's
-$224\times224$ input becomes a $7\times7$ map) because pooling and strides
-buy large receptive fields and cheap computation (Chapter~\ref{ch:02}). That
-was fine when the answer was one label. Now the answer has as many entries
-as the input.
+matching, no NMS. The difficulty is resolution. A classification network
+shrinks its input by a factor of 32 (ResNet's $224\times224$ input becomes
+a $7\times7$ map), because pooling and strides buy large receptive fields
+cheaply (Chapter~\ref{ch:02}). That was fine when the answer was one label;
+now the answer is as big as the input.
 
 \subsection{Fully convolutional networks}
 
-The first half of a solution is already in hand. In 2015 Jonathan Long, Evan
-Shelhamer and Trevor Darrell took ImageNet classifiers, rewrote their fully
-connected layers as convolutions, exactly as in
-Figure~\ref{fig:ch06-convslide}, and ended them with a $1\times1$
-convolution with one output channel per class. Their \emph{fully
-convolutional network} (FCN) takes an image of any size and produces a
-class score at every position of its final feature map: a segmentation,
-but at one thirty-second of the resolution. The second half of the
-solution is to get back to full size.
+Half of a solution is already in hand. In 2015 Jonathan Long, Evan
+Shelhamer and Trevor Darrell rewrote an ImageNet classifier's fully
+connected layers as convolutions, as in Figure~\ref{fig:ch06-convslide},
+and ended it with a $1\times1$ convolution with one output channel per
+class. Their \emph{fully convolutional network} (FCN) takes an image of any
+size and outputs class scores at every position of its final feature map:
+a segmentation, but at one thirty-second of the resolution.
 
 How much does that coarseness cost? Figure~\ref{fig:ch06-resolution}
 answers with a thought experiment. Suppose the network were \emph{perfect}
-at its own resolution, so each cell of the coarse map held the exact
-fraction of each class in its block of pixels, and we enlarged that map
-back to full size by smooth interpolation. Even then, at stride 32 the thin
-person melts into a blob (an IoU of only 0.50 for the person class) and
-every boundary is rounded. Halving the stride twice, to 8, recovers almost
+at its own resolution, each coarse cell holding the exact class fractions
+of its block of pixels, and we enlarged that map back by smooth
+interpolation. Even then, at stride 32 the thin person melts into a blob
+(an IoU of only 0.50 for the person class). Stride 8 recovers almost
 everything.
 
 \begin{figure}[t]
@@ -1059,22 +1003,20 @@ everything.
   \label{fig:ch06-resolution}
 \end{figure}
 
-So we need a way to enlarge feature maps, an \emph{upsampling} layer, and
-the best kind would be learned. The simplest fixed upsamplers are
-\emph{nearest-neighbour} (copy each value into an $s\times s$ block) and
-\emph{bilinear} interpolation (blend the four nearest values, weighted by
-closeness). The learned one is the transposed convolution, which
-Chapter~\ref{ch:02} promised you, and it is worth deriving properly.
+So we need \emph{upsampling} layers that enlarge feature maps. Fixed ones
+include \emph{nearest-neighbour} (copy each value into an $s\times s$
+block) and \emph{bilinear} interpolation (blend the four nearest values,
+weighted by closeness). The learned one is the transposed convolution that
+Chapter~\ref{ch:02} promised you.
 
 \subsection{Transposed convolution}
 
-Recall from Chapter~\ref{ch:01} that a convolution is a matrix
-multiplication with a very particular matrix. Let's write it for a 1D
-convolution with stride 2, a kernel $(k_0, k_1, k_2)$ and no padding,
-applied to an input $\vect{x} \in \R^{7}$. By the output-size formula,
-$\lfloor (7 - 3)/2 \rfloor + 1 = 3$ outputs, the first reading $x_0, x_1,
-x_2$, the second $x_2, x_3, x_4$ (two places further on), the third $x_4,
-x_5, x_6$. So $\vect{y} = \mat{C}\vect{x}$ with
+Recall from Chapter~\ref{ch:01} that a convolution is multiplication by a
+very particular matrix. Take a 1D convolution with stride 2, kernel $(k_0,
+k_1, k_2)$ and no padding, on an input $\vect{x} \in \R^{7}$. It has
+$\lfloor (7 - 3)/2 \rfloor + 1 = 3$ outputs, reading $(x_0, x_1, x_2)$,
+then $(x_2, x_3, x_4)$, then $(x_4, x_5, x_6)$. So $\vect{y} =
+\mat{C}\vect{x}$ with
 \[
   \mat{C} = \begin{pmatrix}
     k_0 & k_1 & k_2 & 0 & 0 & 0 & 0\\
@@ -1082,14 +1024,12 @@ x_5, x_6$. So $\vect{y} = \mat{C}\vect{x}$ with
     0 & 0 & 0 & 0 & k_0 & k_1 & k_2
   \end{pmatrix} \in \R^{3\times7},
 \]
-the same Toeplitz pattern as before, but shifting two columns per row.
-(We call it $\mat{C}$ here, rather than $\mat{W}$ as in Chapter~\ref{ch:01},
-to keep it apart from the weights of the next layer.) This matrix goes from
-7 numbers to 3: it downsamples. Its transpose $\mat{C}\T \in \R^{7\times3}$
-goes from 3 numbers to 7. What does it do to a vector $\vect{z} \in \R^3$?
-Multiplying a matrix by a vector adds up the matrix's columns, weighted by
-the vector's entries (\seevol{1}{Chapter 2}), and the columns of
-$\mat{C}\T$ are the rows of $\mat{C}$:
+the Toeplitz pattern of Chapter~\ref{ch:01} (where we called it
+$\mat{W}$), shifting two columns per row. It takes 7 numbers to 3. Its
+transpose $\mat{C}\T \in \R^{7\times3}$ takes 3 numbers to 7. What does it
+do to $\vect{z} \in \R^3$? A matrix times a vector adds up the matrix's
+columns weighted by the vector's entries (\seevol{1}{Chapter 2}), and the
+columns of $\mat{C}\T$ are the rows of $\mat{C}$:
 \[
   \mat{C}\T\vect{z} = z_0\begin{pmatrix} k_0\\k_1\\k_2\\0\\0\\0\\0\end{pmatrix}
   + z_1\begin{pmatrix} 0\\0\\k_0\\k_1\\k_2\\0\\0\end{pmatrix}
@@ -1111,9 +1051,9 @@ the transposed convolution the same weight carries channel $o$ back to
 channel $c$.
 \end{definition}
 
-\begin{figure}[t]
+\begin{figure}[tbp]
   \centering
-  \includegraphics[width=\linewidth]{ch06_tconv.pdf}
+  \includegraphics[width=0.82\linewidth]{ch06_tconv.pdf}
   \caption{Transposed convolution. (a) Stride 2 with kernel
   $(\frac12, 1, \frac12)$: each input stamps a scaled copy of the kernel,
   two cells along from the previous one, and overlaps add. The output
@@ -1126,80 +1066,86 @@ channel $c$.
   \label{fig:ch06-tconv}
 \end{figure}
 
-Two facts make this the right tool. First, it really is the inverse of the
-downsampling in \emph{shape}: a convolution took a length-7 vector to
-length 3, and its transpose takes length 3 back to length 7. In general,
-the stamps start at $0, S, 2S, \dots, S(N-1)$ for an input of length $N$,
-and each is $K$ long, so the output has length $S(N-1) + K$; if the
-forward convolution had padding $P$, we trim $P$ from each end, giving
+Two facts make this the right tool. First, it undoes the downsampling in
+\emph{shape}: length 7 went to 3, and the transpose takes 3 back to 7. In
+general the stamps start at $0, S, \dots, S(N-1)$ for an input of length
+$N$, each $K$ long, so the output has length $S(N-1) + K$. If the forward
+convolution had padding $P$, it read $P$ padding zeros at each end; the
+transpose's outputs at those positions would be gradients for zeros that
+aren't really there, so we trim $P$ from each end:
 \begin{equation}\label{eq:ch06-tconv-size}
   N_{\text{out}} = S(N - 1) + K - 2P .
 \end{equation}
 For example, a $3\times3$ transposed convolution with stride 2 and $P = 1$
-takes $28$ to $2 \times 27 + 3 - 2 = 55$: not 56. The floor in the forward
-formula sent both 55 and 56 to 28, so the transposed convolution can't know
-which to return; frameworks provide an extra \texttt{output\_padding}
-argument to add the missing row, which is the pitfall from
-Chapter~\ref{ch:02} coming home to roost.
+takes $28$ to $2 \times 27 + 3 - 2 = 55$, not 56: the floor in the forward
+formula sent both 55 and 56 to 28, so the transpose can't know which to
+return. Frameworks offer an \texttt{output\_padding} argument to add the
+missing row; this is the pitfall of Chapter~\ref{ch:02} coming home to
+roost.
 
-Second, it can learn to interpolate. With the kernel
-$(\tfrac12, 1, \tfrac12)$ and stride 2, the input $(1, 2, 3)$ becomes
-$(0.5, 1, 1.5, 2, 2.5, 3, 1.5)$: the original values, with their averages
-slotted in between. That is linear interpolation (the half-values at the
-ends are edge effects, where only one stamp lands). In 2D, the kernel that
-is the outer product of $(\tfrac12, 1, \tfrac12)$ with itself does bilinear
-interpolation, and Long and colleagues initialised their upsampling layers
-exactly that way and let training improve on it.
+Second, it can learn to interpolate. With kernel $(\tfrac12, 1, \tfrac12)$
+and stride 2, the input $(1, 2, 3)$ becomes $(0.5, 1, 1.5, 2, 2.5, 3,
+1.5)$: the original values with their averages slotted in between, which is
+linear interpolation (the half-values at the ends are edge effects, where
+only one stamp lands). In 2D, the outer product of this kernel with itself
+gives bilinear interpolation, and Long and colleagues initialised their
+upsampling layers exactly that way.
 
-There is also a satisfying link to backpropagation. If $\vect{y} =
-\mat{C}\vect{x}$ and the loss gradient arriving at $\vect{y}$ is
-$\bm{\delta} = \partial\mathcal{L}/\partial\vect{y}$, then the gradient
-with respect to the input is $\partial\mathcal{L}/\partial\vect{x} =
-\mat{C}\T\bm{\delta}$, by the vector--Jacobian rule of \seevol{2}{Chapter
-3}. So the transposed convolution is precisely the operation that carries
-gradients backwards through an ordinary convolution, and every deep
-learning library already had a fast implementation of it before anyone
-used it as a layer.
+There is a satisfying link to backpropagation, too. If $\vect{y} =
+\mat{C}\vect{x}$ and $\bm{\delta} = \partial\mathcal{L}/\partial\vect{y}$,
+then $\partial\mathcal{L}/\partial\vect{x} = \mat{C}\T\bm{\delta}$ by the
+vector--Jacobian rule of \seevol{2}{Chapter 3}. The transposed convolution
+is precisely the backward pass of an ordinary convolution, so every deep
+learning library had a fast implementation before anyone used it as a
+layer. It also keeps a promise from Chapter~\ref{ch:02}, which said the
+input gradient is a convolution ``with the filter flipped''. With stride 1,
+output position $j$ of the stamping collects $\sum_i z_i k_{j-i}$, which
+is the flipped kernel $(k_2, k_1, k_0)$ slid along $\vect{z}$ padded with
+$K-1$ zeros at each end. With stride $S$, first spread the inputs out with
+$S-1$ zeros between neighbours, then do the same: that is how many
+libraries actually compute it.
 
 \begin{whybox}{Is a transposed convolution the inverse of a convolution? Why is it sometimes called ``deconvolution''?}
-It restores the \emph{shape}, not the \emph{values}. $\mat{C}$ is
-$3\times7$: it squashes seven numbers into three and necessarily destroys
-information, so no matrix can undo it. Try it with the kernel
-$(\tfrac12, 1, \tfrac12)$ on $\vect{x} = (0, 0, 0, 4, 0, 0, 0)$: the
-convolution gives $\mat{C}\vect{x} = (0, 2, 0)$, and the transposed
-convolution of that gives $\mat{C}\T(0, 2, 0) = (0, 0, 1, 2, 1, 0, 0)$, a
-smeared, shrunken copy of the original spike. Applying $\mat{C}\T$ after
-$\mat{C}$ gives back \emph{something} the right size, and training decides
-what. In signal processing, ``deconvolution'' means genuinely undoing a
-convolution, recovering a sharp image from a blurred one, which is a
-different and much harder problem. The early segmentation papers used the
-name anyway, and it stuck in some libraries; ``transposed convolution'' says
-exactly what the layer does.
+It restores the \emph{shape}, not the \emph{values}. $\mat{C}$ squashes
+seven numbers into three and necessarily destroys information, so no
+matrix can undo it. With kernel $(\tfrac12, 1, \tfrac12)$, the spike
+$\vect{x} = (0, 0, 0, 4, 0, 0, 0)$ gives $\mat{C}\vect{x} = (0, 4, 0)$,
+and the transposed convolution of that is $(0, 0, 2, 4, 2, 0, 0)$: a
+smeared copy, the right size but not the original. Worse, $\vect{x}' =
+(2, -1, 0, 4, 0, 0, 0)$ gives the same $(0, 4, 0)$ (check the first row:
+$\tfrac12 \cdot 2 - 1 = 0$), so two different inputs share one output and
+nothing could tell them apart afterwards. In signal processing,
+ ``deconvolution'' means
+genuinely undoing a convolution (sharpening a blurred photo), a different
+and harder problem. Early segmentation papers used the name anyway and it
+stuck in places; ``transposed convolution'' says what the layer does.
 \end{whybox}
 
-The stamping picture also explains a notorious artefact. With a kernel of
-size 3 and stride 2, some output pixels receive one stamp and their
-neighbours two, as Figure~\ref{fig:ch06-tconv}(a) shows in 1D. In 2D the
-counts multiply, giving a checkerboard of 1s, 2s and 4s,
-panel (b). Unless the learned weights exactly compensate, which is hard to
-learn, the output inherits a faint checkerboard pattern. Augustus Odena,
-Vincent Dumoulin and Chris Olah traced the many checkered images produced
-by generative networks to this cause in a 2016 Distill article. The fixes
-are to use a kernel size divisible by the stride ($4\times4$ with stride 2,
-panel (c), is even in the interior) or to upsample with a fixed
-nearest-neighbour or bilinear resize and follow it with an ordinary
-convolution.
+Stamping also explains a notorious artefact. With kernel size 3 and stride
+2, some output pixels receive one stamp and their neighbours two
+(Figure~\ref{fig:ch06-tconv}(a)); in 2D the counts multiply into a
+checkerboard of 1s, 2s and 4s, panel (b). Unless the learned weights
+exactly compensate, the output inherits a faint checkerboard. Augustus
+Odena, Vincent Dumoulin and Chris Olah traced the checkered images of many
+generative networks to this in a 2016 Distill article. The fixes: a kernel
+size divisible by the stride ($4\times4$ with stride 2, panel (c), is even
+in the interior), or a fixed nearest-neighbour or bilinear resize followed
+by an ordinary convolution.
+
 
 \subsection{U-Net: putting the detail back}
 
 Upsampling alone can't restore detail that the downsampling threw away:
 enlarging a stride-32 map, however cleverly, gives Figure~\ref{fig:ch06-resolution}(c)
 at best. The information about exactly where the edges are still exists,
-though, in the early, high-resolution feature maps of the same network. The
-\emph{U-Net}, introduced by Olaf Ronneberger, Philipp Fischer and Thomas Brox
-in 2015, simply hands it over.
+though, in the early, high-resolution feature maps of the same network.
+Long and colleagues had already reached for it: their best FCN added
+class scores predicted from two earlier, finer maps (at strides 16 and 8)
+to the upsampled coarse ones. The \emph{U-Net}, introduced by Olaf
+Ronneberger, Philipp Fischer and Thomas Brox in 2015, takes the idea all
+the way and hands over the fine maps themselves, at every scale.
 
-\begin{figure}[t]
+\begin{figure}[tbp]
   \centering
   \begin{tikzpicture}[font=\scriptsize, x=1cm, y=1cm]
     \tikzset{fmap/.style={draw=accent!80!black, fill=accent!18, line width=0.5pt},
@@ -1241,7 +1187,7 @@ in 2015, simply hands it over.
     % input and output
     \node[draw=black!40, fill=black!3, minimum size=9mm] (in) at (-0.9,0) {image};
     \draw[-{Stealth[length=1.6mm]}, black!55] (in) -- (0,0);
-    \node[draw=black!40, fill=lmgreen!15, minimum size=9mm, align=center] (out) at (9.75,0) {label\\map};
+    \node[draw=black!40, fill=lmgreen!15, minimum size=9mm, align=center] (out) at (10.05,0) {label\\map};
     \draw[-{Stealth[length=1.6mm]}, black!55] (8.76,0) -- node[above]{$1\times1$} (out);
     % labels
     \node[anchor=north] at (0.09,-1.22) {$H$, 64};
@@ -1267,32 +1213,27 @@ in 2015, simply hands it over.
   \label{fig:ch06-unet}
 \end{figure}
 
-Figure~\ref{fig:ch06-unet} shows its shape, from which it gets its name.
-The left half, the \emph{encoder}, is an ordinary convolutional network:
-pairs of $3\times3$ convolutions, then $2\times2$ max pooling, halving the
-resolution and doubling the channels at each of four levels. The right half,
-the \emph{decoder}, climbs back up: at each level a transposed convolution
-doubles the resolution, the encoder's feature maps from the same level are
-carried across by a \emph{skip connection} and concatenated with the
-upsampled maps along the channel dimension, and two more $3\times3$
-convolutions blend them. A final $1\times1$ convolution produces the class
-scores at full resolution.
+Figure~\ref{fig:ch06-unet} shows the shape that gives it its name. The
+\emph{encoder} is an ordinary convolutional network: pairs of $3\times3$
+convolutions, then $2\times2$ max pooling, halving the resolution and
+doubling the channels at each of four levels. The \emph{decoder} climbs
+back up: at each level a transposed convolution doubles the resolution, the
+encoder's maps from the same level arrive through a \emph{skip connection}
+and are concatenated along the channel dimension, and two more $3\times3$
+convolutions blend them.
 
 \begin{intuition}
-Think of the two halves as two specialists. Deep in the encoder, a feature
-map knows \emph{what} is there (``this is a car wheel''), because its
-receptive field is large, but it knows only roughly where, because it is
-coarse. Early in the encoder, a feature map knows exactly \emph{where} the
-edges are, but has no idea what they belong to. The decoder's job is to
-paint the deep, semantic answer back onto the image at full sharpness, and
-at each level the skip connection hands it the sharp, local evidence it
-needs to put each boundary in the right place. The ``U'' is a
-conversation between the two, at every scale.
+Think of two specialists. Deep in the encoder, a feature map knows
+\emph{what} is there (``car wheel''), thanks to its large receptive field,
+but only roughly where, because it is coarse. Early in the encoder, a map
+knows exactly \emph{where} the edges are, but not what they belong to. The
+decoder paints the deep, semantic answer back onto the image, and at each
+level the skip connection hands it the sharp, local evidence it needs to
+put each boundary in the right place.
 \end{intuition}
 
-The skip connections join features by concatenation, where the ResNet
-blocks of Chapter~\ref{ch:04} joined them by addition. That difference is
-deliberate.
+The skip connections join features by concatenation, where ResNet
+(Chapter~\ref{ch:04}) added them. That is deliberate.
 
 \begin{whybox}{Why does U-Net concatenate its skip connections, when ResNet adds them?}
 Look at what the next layer can do with each. Suppose the skip brings a map
@@ -1311,53 +1252,51 @@ So concatenation followed by a convolution can do everything addition can,
 and more: it can weigh the two sources differently, channel by channel.
 The cost is a layer with twice as many input channels.
 
-ResNet adds because its two paths carry the \emph{same kind} of thing: a
-representation and a small correction to it, in the same channels. The
-U-Net's two paths carry \emph{different} kinds of thing, sharp low-level
-detail and coarse high-level meaning, and there is no reason channel 17 of
-one should line up with channel 17 of the other. Concatenating lets the next
-layer decide how to combine them.
+ResNet adds because its two paths carry the \emph{same kind} of thing, a
+representation and a small correction to it. The U-Net's paths carry
+\emph{different} things, sharp low-level detail and coarse meaning, and
+there is no reason channel 17 of one should line up with channel 17 of the
+other. Concatenating lets the next layer decide how to combine them.
 \end{whybox}
+
+The original U-Net used unpadded convolutions, so its output was smaller
+than its input (Exercise~\ref{ex:ch06-unet}); most modern versions use
+same padding. Even then the floor of Chapter~\ref{ch:02} lurks: give a
+padded U-Net a 57-pixel-wide image and pooling makes it 28, the transposed
+convolution makes that 56, and the concatenation with the 57-wide encoder
+map fails. That is why U-Nets are usually fed sizes divisible by $2^4 =
+16$, one factor of 2 per pooling step. Another way to keep resolution is not to throw it away: the
+\emph{DeepLab} models (Liang-Chieh Chen and colleagues, from 2014 on)
+remove the strides from a classifier's last stages and use \emph{dilated}
+convolutions there instead (Chapter~\ref{ch:02}), whose spread-out taps
+grow the receptive field as if the map had been downsampled. The output
+stride drops from 32 to 8, at the cost of running the expensive late layers
+on larger maps.
 
 \begin{history}{U-Net: from cell images to image generators (2015)}
 The U-Net came from Thomas Brox's group at the University of Freiburg, and
-its paper's title says what it was for: ``Convolutional Networks for
-Biomedical Image Segmentation''. Biomedical datasets are tiny, often a few
-dozen annotated images, because each one must be traced by an expert, and
-the authors made the most of them with heavy data augmentation, especially
-random elastic deformations that mimic how soft tissue stretches. The
-network won the ISBI cell-tracking challenge of 2015 by a large margin and
-became the default architecture for medical image segmentation. Its second
-life was stranger. The denoising networks inside diffusion models, the
-image generators of \seevol{10}{Chapter 5}, must output an image the same
-size as their input, with detail at every scale, and the architecture they
-chose was the U-Net. A network designed to trace cell membranes now sits
-inside the systems that paint pictures from text.
+its title says what it was for: ``Convolutional Networks for Biomedical
+Image Segmentation''. Biomedical datasets are tiny, often a few dozen
+images, because each must be traced by an expert, and the authors stretched
+them with heavy augmentation, especially random elastic deformations that
+mimic how soft tissue bends. The network won the ISBI cell-tracking
+challenge of 2015 by a large margin and became the default for medical
+segmentation. Its second life was stranger. The denoising networks inside
+diffusion models (\seevol{10}{Chapter 5}) must output an image the size of
+their input, with detail at every scale, and they chose the U-Net. A
+network designed to trace cell membranes now sits inside the systems that
+paint pictures from text.
 \end{history}
 
-Two practical notes complete the picture. First, the original U-Net used
-convolutions without padding, so its output was smaller than its input
-(Exercise~\ref{ex:ch06-unet} traces the sizes); most modern versions use
-same padding so input and output match. Second, there is another way to
-keep resolution: don't throw it away in the first place. The
-\emph{DeepLab} family of models (Liang-Chieh Chen and colleagues, from 2014
-on) removes the strides from the last stages of a ResNet and uses
-\emph{dilated} convolutions there instead (Chapter~\ref{ch:02}), whose taps
-are spread apart so that the receptive field still grows as if the map had
-been downsampled. The output stride drops from 32 to 8, at the cost of
-running the expensive late layers on much larger maps.
-
 Finally, scoring. \emph{Pixel accuracy}, the fraction of pixels labelled
-correctly, is tempting but misleading, because a few classes cover most
-pixels. In our scene, 76\% of pixels are background, so a network that
-labels \emph{everything} as background scores 76\% pixel accuracy, and one
-that labels everything correctly except the person, which covers only 1.7\%
-of the image, scores 98.3\%. The standard measure is the \emph{mean IoU}:
-for each class, treat the pixels predicted as that class and the pixels
-truly of that class as two regions, compute their IoU
-(Equation~\eqref{eq:ch06-iou} with areas measured in pixels), and average
-over classes. The all-background network gets an IoU of 0.76 for background
-and 0 for each of the other three classes, a mean IoU of 0.19, which is the
+correctly, is misleading because a few classes cover most pixels. In our
+scene 76\% of pixels are background, so labelling \emph{everything}
+background scores 76\%, and getting everything right except the person
+(1.7\% of the image) scores 98.3\%. The standard measure is the \emph{mean
+IoU}: for each class, compute the IoU of the predicted and true pixel sets
+of that class (Equation~\eqref{eq:ch06-iou} with areas counted in pixels),
+and average over classes. The all-background network gets 0.76 for
+background and 0 for the three other classes, a mean IoU of 0.19, the
 verdict it deserves.\marginfig{ch06_dice.pdf}{The Dice score against IoU
 for the same two regions: $\mathrm{Dice} = 2\,\mathrm{IoU}/(1 +
 \mathrm{IoU})$.} Medical imaging often reports the closely related
@@ -1371,67 +1310,64 @@ score of $0.4$.
 % ------------------------------------------------------------
 \section{Objects as pixels: instance segmentation and beyond}\label{sec:ch06-instance}
 
-Semantic segmentation paints both cars the same colour. To count them, or
-to track each one, we need \emph{instance segmentation}: a separate mask for
-each object, as in Figure~\ref{fig:ch06-tasks}(d). By now you can probably
-guess the simplest recipe: detect the objects, then segment inside each box.
+To count the two cars, or track each one, we need \emph{instance
+segmentation}: a separate mask per object (Figure~\ref{fig:ch06-tasks}(d)).
+The simplest recipe: detect, then segment inside each box. \emph{Mask
+R-CNN} (Kaiming He, Georgia Gkioxari, Piotr Doll\'ar and Ross Girshick,
+2017) is Faster R-CNN with a third head, a small fully convolutional
+network that reads each region's pooled features and outputs a $28 \times
+28$ mask saying which pixels of the box belong to the object; the mask is
+resized to the box and pasted into the image. The mask head predicts one
+such mask per class and keeps only the one for the class the box head
+chose, so each mask answers just ``object or not'' at every pixel, with a
+sigmoid and binary cross-entropy, instead of making classes compete
+through a softmax.
 
-\emph{Mask R-CNN} (Kaiming He, Georgia Gkioxari, Piotr Doll\'ar and Ross
-Girshick, 2017) does exactly that. It is Faster R-CNN with a third head:
-alongside the class and box heads, a small fully convolutional network
-reads each region's pooled features and outputs a low-resolution mask
-($28 \times 28$ in the paper) saying which pixels of the box belong to the
-object. The mask is then resized to the box and pasted into the image.
-Because the box head has already decided the class, the mask head only has
-to answer ``object or not'' for each pixel, a per-pixel sigmoid with a
-binary cross-entropy loss.
+One small change mattered a great deal. RoI pooling rounds a region's
+coordinates to whole cells of the feature map: at stride 16, a box edge at
+pixel 37 falls at $37/16 = 2.31$ cells and is rounded to 2, misplacing the
+region by $0.31 \times 16 = 5$ pixels. Harmless for a box score, fatal for
+a pixel-accurate mask. Mask R-CNN's \emph{RoIAlign} keeps the exact
+fractional coordinates and reads each sampling point by bilinear
+interpolation from the four surrounding cells, and its masks became
+markedly more accurate.
 
-One small change turned out to matter a great deal. RoI pooling rounds the
-region's coordinates to whole cells of the feature map: at stride 16, a box
-edge at pixel 37 falls at $37/16 = 2.31$ cells and is rounded to 2, so
-the pooled region is misplaced by $0.31 \times 16 = 5$ pixels before the
-network sees it. For a box score that hardly matters; for a pixel-accurate
-mask it is fatal. Mask R-CNN's \emph{RoIAlign} keeps the exact fractional
-coordinates and computes the feature value at each sampling point by
-bilinear interpolation from the four surrounding cells, so nothing is
-rounded anywhere, and its masks became markedly more accurate.
+``Detect, then work per box'' served for years, but in 2020 Nicolas Carion
+and colleagues showed another way. \emph{DETR} (DEtection TRansformer)
+predicts a \emph{set}: a Transformer outputs a fixed number of candidates,
+100 in the paper, each a box and a class or ``no object'', and training
+matches predictions to true objects one to one before computing the loss
+(using the \emph{Hungarian algorithm}, which finds the pairing with the
+lowest total mismatch),
+so each object is claimed exactly once. No anchors, no NMS: the loss itself
+penalises duplicates. Transformers are the subject of \seevol{7}{Chapter
+6}, and Chapter~\ref{ch:07} shows how they came to vision.
 
-The ``detect, then do something per box'' pattern served for years, but in
-2020 Nicolas Carion and colleagues showed it wasn't the only way.
-\emph{DETR} (DEtection TRansformer) treats detection as predicting a
-\emph{set}: a Transformer outputs a fixed number of candidate objects, say
-100, each a box and a class or ``no object'', and training matches the
-predictions to the true objects one to one before computing the loss, so
-each object is claimed by exactly one prediction. No anchors and no NMS:
-duplicates are penalised by the loss itself. The Transformer is the subject
-of \seevol{7}{Chapter 6}, and Chapter~\ref{ch:07} shows how it came to
-vision.
 
 \subsection{Segment Anything}
 
 Every system so far is trained for a fixed list of classes: twenty for
 PASCAL VOC, eighty for COCO. In 2023 Alexander Kirillov and colleagues at
-Meta AI asked a different question: could one model cut out \emph{any}
-object, of any kind, in any image, if you just pointed at it? Their
-\emph{Segment Anything Model} (SAM) is \emph{promptable}: you give it an
-image and a prompt, one or more clicked points, a rough box or a rough
-mask, and it returns a mask for the thing you meant. It doesn't name the
-object; it only knows which pixels belong together.
+Meta AI asked whether one model could cut out \emph{any} object in any
+image if you just pointed at it. Their \emph{Segment Anything Model} (SAM)
+is \emph{promptable}: give it an image and a prompt (clicked points, a
+rough box or a rough mask) and it returns a mask for the thing you meant.
+It doesn't name the object; it only knows which pixels belong together.
 
-\begin{figure}[t]
+\begin{figure}[tbp]
   \centering
   \begin{tikzpicture}[font=\scriptsize,
-      box/.style={lmnode, font=\scriptsize\sffamily, minimum height=10mm, text width=20mm, inner sep=2pt},
+      box/.style={lmnode, font=\scriptsize\sffamily, minimum height=11mm, text width=23mm, inner sep=2pt},
       boxh/.style={box, fill=accent!22},
       boxg/.style={box, draw=black!40, fill=black!4},
       ar/.style={-{Stealth[length=1.6mm]}, black!55, line width=0.5pt}]
     \node[boxg] (img) at (0,0) {image};
-    \node[boxh, right=5mm of img] (enc) {image encoder (large ViT): once per image};
-    \node[box, right=5mm of enc] (emb) {image embedding};
-    \node[boxg] (pr) at (0,-1.55) {prompt: points, box or mask};
-    \node[box, right=5mm of pr] (penc) {prompt encoder};
-    \node[box, right=5mm of emb, yshift=-7.75mm] (dec) {mask decoder (small): once per prompt};
-    \node[boxg, below=5mm of dec] (out) {3 candidate masks, each with a predicted IoU};
+    \node[boxh, right=6mm of img] (enc) {image encoder\\(large ViT):\\once per image};
+    \node[box, right=6mm of enc] (emb) {image\\embedding};
+    \node[boxg] (pr) at (0,-1.7) {prompt: points,\\box or mask};
+    \node[box, right=6mm of pr] (penc) {prompt encoder};
+    \node[box, right=6mm of emb, yshift=-8.5mm] (dec) {mask decoder\\(small):\\once per prompt};
+    \node[boxg, below=5mm of dec] (out) {3 candidate masks,\\each with a\\predicted IoU};
     \draw[ar] (img) -- (enc);
     \draw[ar] (enc) -- (emb);
     \draw[ar] (emb.east) -- (dec.north west);
@@ -1442,32 +1378,30 @@ object; it only knows which pixels belong together.
   \caption{The Segment Anything Model. The expensive part, a large Vision
   Transformer, encodes the image once. Each prompt then costs only a pass
   through a small prompt encoder and mask decoder, fast enough to follow a
-  user's clicks interactively. Because a click is ambiguous (the shirt,
-  the person, or the whole crowd?), the decoder returns three nested
+  user's clicks interactively. Because a click is ambiguous (a button,
+  the shirt, or the whole person?), the decoder returns three nested
   candidate masks, each with its own estimate of how good it is.}
   \label{fig:ch06-sam}
 \end{figure}
 
-Figure~\ref{fig:ch06-sam} shows the design, which is shaped by the
-interactive use. A heavy image encoder, a Vision Transformer
-(Chapter~\ref{ch:07}), turns the image into an embedding once. A light
-prompt encoder and mask decoder then turn each prompt into masks in a
-fraction of a second, so a person can click, look, and click again. And
-since a single click is genuinely ambiguous, the decoder outputs three masks,
-typically a part, a whole object and a larger group, each with a predicted
-IoU so the most likely can be shown first.
+The design in Figure~\ref{fig:ch06-sam} is shaped by interactive use. A
+heavy image encoder, a Vision Transformer (Chapter~\ref{ch:07}), embeds the
+image once; a light prompt encoder and mask decoder then turn each prompt
+into masks in a fraction of a second, so a person can click, look and click
+again. Since a click is genuinely ambiguous, the decoder outputs three
+nested masks, which the authors found usually enough to cover a whole
+object, a part of it and a smaller subpart, each with a predicted IoU so
+the likeliest can be shown first.
 
 The harder problem was data: no dataset of ``every object in every image''
-existed. The team built one with the model itself in the loop. Annotators
-first corrected SAM's suggested masks by hand; as the model improved, it
-proposed more of the masks itself; finally it segmented images fully
-automatically, prompted with a grid of points. The result, SA-1B, holds 1.1
-billion masks on 11 million images, far more than any earlier segmentation
-dataset, and SAM trained on it segments objects in kinds of images it never
-saw, from microscope slides to underwater photos, often well enough to use
-without any fine-tuning. It is the same ``train one large model on vast,
-diverse data'' approach that produced the language models of
-\seevol{8}{Chapter 1}, applied to pixels.
+existed, so the team built one with the model in the loop. Annotators first
+corrected SAM's suggested masks; as the model improved it proposed more of
+them itself; finally it segmented images automatically, prompted with a
+grid of points. The result, SA-1B, holds 1.1 billion masks on 11 million
+images, far more than any earlier segmentation dataset, and SAM trained on
+it often segments objects in kinds of images quite unlike its training
+photos without any fine-tuning: the ``one large model, vast diverse data''
+recipe of the language models of \seevol{8}{Chapter 1}, applied to pixels.
 
 \begin{inpractice}
 SAM-style models have become a utility. Labelling tools use them to turn a
@@ -1483,22 +1417,21 @@ get masks for objects no fixed class list ever included.
 % ------------------------------------------------------------
 \section{Summary}\label{sec:ch06-summary}
 
-A classifier answers ``what''; this chapter taught it ``where''. Boxes are
-four numbers, and IoU, a unitless ratio of areas, says how well two boxes
-agree. Detection began as sliding windows; convolution made the sliding
-free, and region proposals made it selective, giving the R-CNN family, in
-which one shared feature map feeds many cheap per-region decisions. Anchors
-turned the variable number of objects into a fixed grid of candidates to
-accept, reject and adjust, which also let one-stage detectors such as YOLO
-predict boxes in a single pass, once the focal loss had tamed the flood of
-easy background. Because neighbouring candidates fire together, NMS keeps
-the best of each cluster, and average precision scores the ranked result.
-Segmentation is classification at every pixel; the difficulty is
-resolution, solved by upsampling with transposed convolutions (the
-backward pass of a convolution, run forwards) and by U-Net skip connections
-that return the encoder's sharp detail to the decoder. Mask R-CNN segments
-inside each detected box, DETR does away with anchors and NMS, and Segment
-Anything cuts out whatever you point at.
+A classifier answers ``what''; this chapter taught it ``where''. IoU, a
+unitless ratio of areas, says how well two boxes agree. Convolution made
+sliding windows free and region proposals made them selective, giving the
+R-CNN family: one shared feature map, many cheap per-region decisions.
+Anchors turned a variable number of objects into a fixed grid of
+candidates to accept, reject and adjust, letting one-stage detectors such
+as YOLO work in a single pass once the focal loss tamed the flood of easy
+background. NMS keeps the best of each cluster of duplicates, and average
+precision scores the result. Segmentation is classification at every
+pixel, and its difficulty is resolution, met by transposed convolutions
+(a convolution's backward pass, run forwards) and by U-Net skip connections
+that return sharp detail to the decoder. Mask R-CNN segments inside each
+box, DETR drops anchors and NMS, and Segment Anything cuts out whatever you
+point at.
+
 
 \begin{recap}
 \begin{itemize}
@@ -1548,7 +1481,7 @@ tokens for a Transformer, and how images and words came to share one space.
   Compute the IoU and the Dice score of $A$ with (a) $B = (5, 0, 15, 10)$
   and (b) $B' = (2, 2, 8, 8)$. (c) Which of them counts as a hit at the
   usual IoU threshold of 0.5? Does that agree with your eye?
-  \label{ex:ch06-iou}
+  \label{ex:ch06-iou-dice}
 
   \item \medium \emph{(Shifted squares.)} Two squares of side $s$ are
   offset by $fs$ both horizontally and vertically. (a) Show that their IoU
@@ -1572,7 +1505,7 @@ tokens for a Transformer, and how images and words came to share one space.
   $[20, 30]$, 0.7; $E$: $[12, 22]$, 0.6. (a) Run NMS with $\tau = 0.5$.
   (b) Run it again with $\tau = 0.3$. (c) In which run might a real car
   have been lost, and why can't NMS tell?
-  \label{ex:ch06-nms}
+  \label{ex:ch06-nms-tau}
 
   \item \medium \emph{(Average precision.)} A test set contains 4 objects
   of one class. The detector's outputs, sorted by score, are: hit, miss,
@@ -1581,7 +1514,7 @@ tokens for a Transformer, and how images and words came to share one space.
   100 extra boxes, all misses, each scoring below every existing detection.
   What happens to the AP? What does this tell you about why detectors
   output so many low-scoring boxes?
-  \label{ex:ch06-ap}
+  \label{ex:ch06-ap-calc}
 
   \item \medium \emph{(Transposed convolution by hand.)} (a) Write down the
   matrix $\mat{C}$ of a 1D convolution with kernel $(1, 2, 3)$, stride 2 and
@@ -1614,8 +1547,9 @@ tokens for a Transformer, and how images and words came to share one space.
   \label{ex:ch06-backward}
 
   \item \medium \emph{(Coding: mean IoU.)} Write a NumPy function
-  \texttt{mean\_iou(pred, true, C)} that takes two integer label maps of
-  the same shape with classes $0, \dots, C-1$ and returns the mean IoU over
+  \texttt{mean\_iou} with arguments \texttt{pred}, \texttt{true} and
+  \texttt{C}, which takes two integer label maps of the same shape with
+  classes $0, \dots, C-1$ and returns the mean IoU over
   classes, using a $C\times C$ confusion matrix built with
   \texttt{np.bincount}. Test it on a map where everything is predicted as
   class 0. (Skip classes that appear in neither map.)

@@ -1,0 +1,287 @@
+\section*{Chapter 4: Fitting the Model: Memory Arithmetic}
+
+\solution{4.1}
+Chatting is inference: the GPU holds the weights, $13\times10^9\times2 =
+26$~GB in bf16, plus a modest working space and the KV cache, which fits in
+40~GB. Training needs three things inference doesn't:
+\begin{itemize}
+  \item a \emph{gradient} for every parameter, produced by the backward
+        pass;
+  \item the \emph{optimizer states}: for Adam in mixed precision, an fp32
+        master copy of each weight and the two fp32 moments $m$ and $v$;
+  \item the \emph{stored activations} of the forward pass, which the
+        backward pass needs and which grow with the number of tokens in the
+        micro-batch.
+\end{itemize}
+With the sixteen-bytes-per-parameter rule, the model states alone are
+$16\times13\times10^9 = 208$~GB, more than five times the GPU's memory.
+No micro-batch size helps: even at $b=1$ (or, absurdly, with no
+activations at all) the model states don't fit. Making it fit takes a
+different kind of tool: offloading the optimizer states to the CPU (in the
+simple form of Figure~\ref{fig:ch04-zero-offload} that leaves $4N = 52$~GB
+on the GPU, still too much for 40~GB; ZeRO-Offload's full design, which
+streams the gradients to the CPU as well, leaves only the $2N = 26$~GB of
+bf16 weights plus checkpointed activations, which can fit), freezing the weights and training small
+adapters (Chapter~\ref{ch:08}), or spreading the states over several GPUs
+(Chapter~\ref{ch:05}). Note that even 8-bit Adam, at 10 bytes per parameter,
+needs $130$~GB.
+
+\solution{4.2}
+Multiply the bytes per parameter by $N = 7\times10^{10}$:
+\begin{center}
+\small
+\begin{tabular}{lrrr}
+\toprule
+recipe & bytes/param. & memory & GPUs \\
+\midrule
+run in bf16 & 2 & 140~GB & --- \\
+run in int8 & 1 & 70~GB & --- \\
+run in int4 & 0.5 & 35~GB & --- \\
+fp32 SGD + momentum & 12 & 840~GB & 11 \\
+fp32 Adam & 16 & 1120~GB & 14 \\
+mixed-precision Adam & 16 & 1120~GB & 14 \\
+mixed-precision 8-bit Adam & 10 & 700~GB & 9 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The GPU counts (80~GB each) are $\lceil \text{memory}/80\rceil$: $840/80 = 10.5\to11$,
+$1120/80 = 14$, $700/80 = 8.75\to9$. These are lower bounds: they assume a
+perfect split and leave no room for activations or working space. Notice
+that a 70B model can be \emph{run} on one 80~GB GPU in 8 bits (just), while
+\emph{training} it needs at least nine to fourteen.
+
+\solution{4.3}
+(a) Go through Figure~\ref{fig:ch04-receipt} removing every dropout.
+\begin{itemize}
+  \item Attention half: the layer norm's input ($2sbd$), the shared input of
+        the $\mat{Q},\mat{K},\mat{V}$ projections ($2sbd$), $\mat{Q}$ and
+        $\mat{K}$ for the score product ($4sbd$), the softmax output
+        ($2hs^2b$), $\mat{V}$ for the product with the attention weights
+        ($2sbd$), and the output projection's input ($2sbd$). With no
+        attention dropout, the product with $\mat{V}$ multiplies the softmax
+        output itself, which is already stored, so nothing extra is needed
+        for it; and there is no mask. Total: $(2+2+4+2+2)\,sbd + 2hs^2b =
+        12\,sbd + 2\,hs^2b$.
+  \item Feed-forward half: the layer norm's input ($2sbd$), the first linear
+        layer's input ($2sbd$), the GELU's input ($8sbd$) and the second
+        linear layer's input ($8sbd$); no mask. Total: $20\,sbd$.
+\end{itemize}
+So one layer stores $32\,sbd + 2\,hs^2b$ bytes.
+
+(b) The terms are equal when $32\,sbd = 2\,hs^2b$, i.e. $s = 16d/h =
+16\,d_k$. For $d_k = 128$, $s = 2048$ tokens (compared with about 870 with
+dropout: the quadratic term lost $3hs^2b$ of its $5hs^2b$).
+
+(c) In units of $sbd$, with $5hs/d = 5\times32\times2048/4096 = 80$ and
+$2hs/d = 32$: with dropout, $34 + 80 = 114$; without, $32 + 32 = 64$. The
+reduction is $1 - 64/114 \approx 0.44$, about 44\%. Per layer that is
+$114\times2048\times4096 = 956$~MB versus $64\times2048\times4096 = 537$~MB.
+Dropout's masks and the separate copy of the dropped-out attention weights
+account for nearly half of the activation memory.
+
+\solution{4.4}
+(a) Treat $k$ as continuous. $M(k) = Lc/k + kA$, so
+\[
+  M'(k) = -\frac{Lc}{k^2} + A = 0 \;\Longrightarrow\; k^2 = \frac{Lc}{A}
+  \;\Longrightarrow\; k^\star = \sqrt{\frac{Lc}{A}} .
+\]
+$M''(k) = 2Lc/k^3 > 0$, so this is a minimum. Substituting,
+\[
+  M(k^\star) = \frac{Lc}{\sqrt{Lc/A}} + A\sqrt{\frac{Lc}{A}}
+  = \sqrt{LcA} + \sqrt{LcA} = 2\sqrt{LcA}.
+\]
+(As in the whybox, the two terms have the fixed product $L c A$ and are
+equal at the optimum.)
+
+(b) With $c = A = 1$: $k^\star = \sqrt{L}$ and $M = 2\sqrt{L}$, which is
+equation~\eqref{eq:ch04-sqrt} without the $-1$. The $-1$ came from the
+exact count: the last segment's input does double duty as a checkpoint and
+as one of the $k$ restored inputs.
+
+(c) Measure both in units of $sbd$ bytes. A checkpoint is the layer input,
+$c = 2$. The layer's internal activations are $A = 34 + 5hs/d$, with
+$5hs/d = 5\times64\times4096/8192 = 160$, so $A = 194$. Then
+$c/A = 2/194 \approx 0.0103$ and
+\[
+  k^\star = \sqrt{80\times0.0103} = \sqrt{0.825} \approx 0.91 .
+\]
+Since segments can't be shorter than one layer, take $k = 1$: checkpoint
+every layer boundary and recompute one layer at a time (full
+recomputation). The memory is then $L c + A = 160 + 194 = 354$ units of
+$sbd$, compared with $LA = 15{,}520$ units without checkpointing, a 44-fold
+saving. Even better, the 160 of the 194 units in $A$ are the attention
+tensors, which a fused attention kernel or selective recomputation would
+remove.
+
+\solution{4.5}
+(a) The model states are $10\times7\times10^9 = 70$~GB. With 4~GB of
+headroom, $80 - 70 - 4 = 6$~GB remain for activations. With full
+recomputation, equation~\eqref{eq:ch04-full} gives per sequence ($b=1$):
+\begin{align*}
+  L\cdot2sd &= 32\times2\times2048\times4096 = 0.537\text{ GB},\\
+  sd\left(34 + \tfrac{5hs}{d}\right) &= 2048\times4096\times(34+80) = 0.956\text{ GB},
+\end{align*}
+and both terms are proportional to $b$, so activations take
+$1.493\,b$~GB. The condition $1.493\,b \le 6$ gives $b \le 4.02$, so the
+largest micro-batch is $b = 4$ (5.97~GB of activations; total
+$70 + 5.97 = 75.97$~GB, leaving the 4~GB headroom).
+
+(b) $b = 4$ is already a power of two. An optimisation batch of 256
+sequences needs $256/4 = 64$ accumulation steps per optimizer step.
+
+(c) Selective recomputation keeps $34\,sbd$ per layer for all 32 layers:
+at $b=1$ that's $32\times34\times2048\times4096 = 9.13$~GB, more than the
+6~GB available. So no: with 8-bit Adam's 70~GB of states, only full
+recomputation fits.
+
+\solution{4.6}
+(a) Using equation~\eqref{eq:ch04-tstar}:
+\begin{align*}
+  \frac{4}{\beta_{\text{PCIe}}} + \frac{28}{\beta_{\text{CPU}}}
+  &= \frac{4}{50\times10^9} + \frac{28}{300\times10^9}\\
+  &= 8.0\times10^{-11} + 9.33\times10^{-11}\\
+  &= 1.733\times10^{-10}\ \text{s per parameter},
+\end{align*}
+\[
+  T^\star = \frac{400\times10^{12}}{6}\times1.733\times10^{-10}
+  \approx 11{,}600 \text{ tokens}.
+\]
+(b) With $T = 128\times2048 = 262{,}144$ tokens, the fraction of time spent
+offloading (no overlap) is, by equation~\eqref{eq:ch04-share},
+\[
+  \frac{t_{\text{off}}}{t_{\text{GPU}} + t_{\text{off}}}
+  = \frac{1}{1 + T/T^\star} = \frac{1}{1 + 262{,}144/11{,}556}
+  = \frac{1}{23.7} \approx 4.2\%.
+\]
+(For $N = 7\times10^9$: $t_{\text{off}} = 1.21$~s and
+$t_{\text{GPU}} = 6\times7\times10^9\times262{,}144/(4\times10^{14}) = 27.5$~s.)
+
+(c) $T^\star$ is proportional to $F$ and to the per-parameter offload time.
+Going from the A100 example to the H100, $F$ rose by a factor of
+$400/150 = 2.67$, while the offload time per parameter fell only from
+$3.0\times10^{-10}$ to $1.73\times10^{-10}$~s, a factor of $1.73$. The GPU
+got faster than its links, so it finishes its share of the work sooner and
+spends relatively longer waiting for the CPU and PCIe. To keep the overhead
+fraction the same, each optimizer step must process more tokens.
+
+\solution{4.7}
+(a) During the backward pass we hold three kinds of stored input at once:
+\begin{itemize}
+  \item the level-1 checkpoints not yet used, at most $L/k_1$ of them;
+  \item inside the level-1 segment in hand (re-run once, keeping every
+        $k_2$-th input), its level-2 checkpoints, at most $k_1/k_2$;
+  \item inside the level-2 sub-segment in hand (re-run again, keeping
+        everything), at most $k_2$ inputs.
+\end{itemize}
+So the peak is about $x + y + z$ with $x = L/k_1$, $y = k_1/k_2$, $z = k_2$.
+Their product is $xyz = L$ whatever $k_1$ and $k_2$ are. By the inequality
+of arithmetic and geometric means for three numbers,
+$(x+y+z)/3 \ge (xyz)^{1/3} = L^{1/3}$, with equality when $x = y = z =
+L^{1/3}$. So choosing $k_2 = L^{1/3}$ and $k_1 = L^{2/3}$ gives a peak of
+about $3L^{1/3}$. For $L = 64$: $k_2 = 4$, $k_1 = 16$, a peak of about 12
+units, compared with $2\sqrt{64} = 16$ for one level and 64 for none.
+
+(b) A layer can now be recomputed twice: once when its level-1 segment is
+re-run (to recover the level-2 checkpoints) and once when its sub-segment is
+re-run. So the extra compute is at most two forward passes. Since a normal
+step costs about three forward passes, the step takes at most $5/3$ as
+long, about 67\% more.
+
+(c) With $r$ levels the same argument gives a peak of about $r$ terms whose
+product is $L$, minimised when each equals $L^{1/r}$: memory
+$f(r) = r\,L^{1/r}$, with at most $r$ extra forward passes. To minimise over
+$r$, take logarithms: $\ln f = \ln r + (\ln L)/r$, so
+\[
+  \frac{d\ln f}{dr} = \frac{1}{r} - \frac{\ln L}{r^2} = 0
+  \;\Longrightarrow\; r = \ln L,
+  \qquad f = \ln L\cdot L^{1/\ln L} = e\ln L ,
+\]
+using $L^{1/\ln L} = e^{(\ln L)/\ln L} = e$. Memory grows like $\log L$
+and so does the recomputation (about $\ln L$ extra forward passes): exactly
+the logarithmic trade-off of Griewank's 1992 paper. In deep learning one
+level is usually enough, because a third more compute is already a
+noticeable price.
+
+\solution{4.8}
+(a) The logits are an $s\times b\times|\mathcal{V}|$ array:
+$8192\times1\times128{,}256 = 1.051\times10^9$ numbers. In fp32 that's
+$4.20$~GB, and the gradient of the loss with respect to the logits is
+another $4.20$~GB.
+
+(b) One layer's per-token activations are
+$34\,sbd = 34\times8192\times1\times4096 = 1.14$~GB. The fp32 logits alone
+are $4.20/1.14 \approx 3.7$ times that, and with their gradient about 7.4
+times: the output layer can cost as much memory as several Transformer
+layers.
+
+(c) The loss is a sum over positions, so it can be computed chunk by chunk.
+In the forward pass, for each chunk of 1024 positions, compute that chunk's
+logits from the final hidden states, compute its contribution to the loss,
+and throw the logits away, keeping only the hidden states (which are stored
+anyway, $2sd$ bytes $= 67$~MB) and, if needed, one number per position. In
+the backward pass, recompute each chunk's logits, form their gradient, push
+it back through the output layer, and discard them again. Only one chunk's
+logits and gradient exist at a time:
+$1024\times128{,}256\times4\times2 \approx 1.05$~GB instead of $8.4$~GB.
+
+The extra compute is one more forward pass through the output layer:
+$2d|\mathcal{V}| = 2\times4096\times128{,}256 = 1.05\times10^9$ FLOPs per
+token. The whole forward pass costs about
+$L\cdot24d^2 + 2d|\mathcal{V}| = 32\times24\times4096^2 + 1.05\times10^9
+= 12.9\times10^9 + 1.05\times10^9 = 13.9\times10^9$ FLOPs per token
+(ignoring the attention term). So the recomputation is about
+$1.05/13.9 \approx 7.5\%$ of a forward pass, or about $2.5\%$ of a whole
+training step. (Many implementations avoid even this by computing each
+chunk's logit gradient right away in the forward pass, since the
+gradient of cross-entropy with respect to the logits is simply
+$\softmax(\vect{z}) - \text{one-hot}(y)$, and storing only the much smaller
+gradient with respect to the hidden states.)
+
+\solution{4.9}
+One possible simulator, with segments of $k$ layers from the start and a
+shorter final segment if $k$ doesn't divide $L$:
+\begin{lstlisting}
+def simulate(L, k):
+    """Peak stored inputs and total time when an L-layer
+    chain is checkpointed in segments of k layers (the
+    last segment may be shorter)."""
+    segs = [min(k, L - a) for a in range(0, L, k)]
+    mem, peak, t = 0, 0, 0
+    # forward: keep each segment's first input, and
+    # every input of the last segment
+    for j, n in enumerate(segs):
+        last = (j == len(segs) - 1)
+        for i in range(n):
+            if last or i == 0:
+                mem += 1
+            t += 1
+            peak = max(peak, mem)
+    # backward, one segment at a time
+    for j in range(len(segs) - 1, -1, -1):
+        n = segs[j]
+        if j < len(segs) - 1:
+            for i in range(n - 1):   # re-run
+                mem += 1; t += 1
+                peak = max(peak, mem)
+        for i in range(n):           # backprop
+            mem -= 1; t += 2
+    return peak, t
+
+L = 50
+res = {k: simulate(L, k) for k in range(1, L + 1)}
+best = min(res, key=lambda k: res[k])  # peak, then time
+print(best, res[best])
+\end{lstlisting}
+As checks, \texttt{simulate(16, 4)} returns \texttt{(7, 57)}, matching
+Figure~\ref{fig:ch04-traces}(c), and \texttt{simulate(64, 8)} returns
+\texttt{(15, 241)}, matching Figure~\ref{fig:ch04-sqrt}.
+
+For $L = 50$ the output is \texttt{6 (13, 190)}. In fact every $k$ from 6
+to 9 reaches the minimum peak of 13 stored inputs (for example $k=7$ gives
+seven full segments and a final segment of one layer; while
+the seventh full segment is being rebuilt we hold its 7 inputs plus the
+checkpoints of the 6 segments before it). Among them $k=6$ and $k=9$ are cheapest, taking 190 time units
+against 150 without checkpointing, 27\% more. The continuous analysis
+predicted $k^\star = \sqrt{50}\approx7.07$ and a peak of
+$2\sqrt{50}-1 \approx 13.1$: the optimum is flat near $\sqrt{L}$, so any
+nearby segment length does about as well.

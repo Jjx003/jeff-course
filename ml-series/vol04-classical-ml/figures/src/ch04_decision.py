@@ -16,7 +16,7 @@ lm.setup(accent="A93226")
 
 
 def sigmoid(a):
-    return 1 / (1 + np.exp(-a))
+    return 0.5 * (1 + np.tanh(0.5 * a))   # numerically safe form of 1/(1+e^-a)
 
 
 def expected_cost(t, c_fp, c_fn):

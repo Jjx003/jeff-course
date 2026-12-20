@@ -15,7 +15,7 @@ lm.setup(accent="A93226")
 
 
 def fig_logodds():
-    fig, ax = lm.figure("text", aspect=0.40)
+    fig, ax = lm.figure("wide", aspect=0.30)
     L = 4.4                       # half-width of both axes, in log-odds units
     def px(p):                    # probability -> horizontal position on top line
         return -L + 2 * L * p

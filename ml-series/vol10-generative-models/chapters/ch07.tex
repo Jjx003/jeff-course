@@ -1,0 +1,1427 @@
+% ============================================================
+% Volume 10, Chapter 7 — Steering Generation: Conditioning and Guidance
+% Figures: figures/src/ch07_guidance.py (labelled 2D toy with EXACT
+% conditional/unconditional denoisers from ch07_common.py: toy, tilt,
+% field, cfg, tradeoff, sdedit); figures/src/ch07_scenes.py (synthetic
+% "red ball on green grass" scene: linear f=8 autoencoder, cross-attention
+% mechanics, thumbnails).  TikZ inline: guidance geometry, latent diffusion
+% pipeline, cross-attention, ControlNet block, video attention.
+% Notation: condition c (bold), empty condition \varnothing; forward
+% marginals q(x_t), q(x_t | c), class posterior q(c | x_t); noise
+% predictor eps_theta(x_t, t, c), shorthand eps_c, eps_empty; guidance
+% scale gamma (gamma = 1 plain conditional; Ho & Salimans' w = gamma - 1);
+% autoencoder Enc/Dec, latents z_t; text-encoder output C in R^{M x d_c};
+% cross-attention with rows-as-positions (Q = H W_Q etc.).
+% ============================================================
+\chapter{Steering Generation: Conditioning and Guidance}\label{ch:07}
+
+\begin{bridge}
+You can train a diffusion model and sample from it (Chapter~\ref{ch:05}),
+and you know that its noise predictor is secretly a scaled score, the
+gradient of a log density, which can be followed by stochastic or
+deterministic samplers (Chapter~\ref{ch:06}). But so far the model draws
+whatever it likes. This chapter is about making it draw what \emph{you}
+want: a class, a sentence, a sketch, a pose. One idea from Bayes' rule,
+applied to scores, does most of the work. The rest is engineering that
+made diffusion cheap enough, and controllable enough, to put in
+everyone's hands.
+\end{bridge}
+
+Here is a strange fact about every text-to-image system you have used.
+The network inside it was trained to model $p(\text{image} \given
+\text{prompt})$: shown millions of captioned pictures, it learned what
+images go with what words. You might expect that the best way to use it
+would be to sample from exactly that distribution. It isn't. Sampled
+faithfully, such models produce images that are often muddy, generic or
+only loosely related to the prompt. Every practical system instead turns a
+dial called the \emph{guidance scale}, and its usual setting deliberately
+samples from a \emph{different} distribution, one that exaggerates
+whatever makes an image fit its prompt. In Stable Diffusion's reference
+code the default value of that dial is $7.5$; the faithful setting
+would be $1$.
+
+Why would sampling from the ``wrong'' distribution give better pictures?
+Answering that takes us through Bayes' rule, a pair of neural networks
+that turn out to be one, and a sense of what people actually want from a
+generator. Then we'll see how the same machinery scales up: how latent
+diffusion moved the work into a small compressed space, how words reach
+the network through cross-attention, how a sketch or a pose can steer an
+existing model without retraining it, and how all of this stretches to
+video and sound.
+
+% ------------------------------------------------------------
+\section{Asking for something: conditional diffusion}\label{sec:ch07-conditional}
+
+Recall from Definition~\ref{def:ch01-generative-model} that a
+\emph{conditional} generative model learns $p_{\bm\theta}(\vect{x} \given
+\vect{c})$, a distribution over data given some context $\vect{c}$: a
+class label, a caption, an outline. The most direct way to build one with
+diffusion is almost embarrassingly simple: give the noise predictor
+$\vect{c}$ as an extra input, and train on pairs.
+
+Concretely, the training data are now pairs $(\vect{x}_0, \vect{c})$,
+such as an image and its label. Each training step is the one from
+Chapter~\ref{ch:05} with one extra argument: pick a pair, a step $t$ and
+noise $\bm\epsilon$, form $\vect{x}_t = \sqrt{\bar\alpha_t}\,\vect{x}_0 +
+\sqrt{1-\bar\alpha_t}\,\bm\epsilon$, and regress the noise,
+\begin{equation}\label{eq:ch07-cond-loss}
+  L_{\text{cond}}(\bm\theta) = \E_{(\vect{x}_0, \vect{c}),\, t,\, \bm\epsilon}
+  \Big[\big\lVert \bm\epsilon - \bm\epsilon_{\bm\theta}(\vect{x}_t, t, \vect{c})\big\rVert^2\Big].
+\end{equation}
+Everything in Chapter~\ref{ch:05}'s derivation goes through with every
+distribution conditioned on $\vect{c}$, because $\vect{c}$ is simply
+carried along; the forward process doesn't touch it. By the same
+regression argument as before, the best possible network is the
+conditional mean $\bm\epsilon^\star(\vect{x}_t, t, \vect{c}) =
+\E[\bm\epsilon \given \vect{x}_t, \vect{c}]$, and sampling with it
+produces draws from $q(\vect{x}_0 \given \vect{c})$.
+
+How does $\vect{c}$ get into the network? For a class label, exactly the
+way the step $t$ does: a learned embedding vector for each class (a row of
+a table, as with word vectors in \seevol{7}{Chapter 1}), added to the
+time embedding and fed to every residual block. For text we'll need
+something richer, and Section~\ref{sec:ch07-text} builds it.
+
+To see conditioning at work, and to have a laboratory for the rest of the
+chapter, we'll use a small two-dimensional dataset with labels:
+nine Gaussian blobs on a ring, the top three labelled \emph{coral}, the
+lower left three \emph{blue}, the lower right three \emph{green}
+(Figure~\ref{fig:ch07-toy}a). Neighbouring blobs of different colours
+overlap, so some points are genuinely ambiguous. Because every
+distribution in sight is a mixture of Gaussians, and a mixture of
+Gaussians stays a mixture of Gaussians when Gaussian noise is added, we
+can write down the \emph{ideal} noise predictors exactly, conditional and
+unconditional, at every step. So every sample in this chapter's toy
+figures is what a perfectly trained network would produce; no training
+error muddies the picture.\sidenote{The schedule throughout is the DDPM
+linear schedule of Chapter~\ref{ch:05}, $T = 1000$, sampled with the
+ancestral sampler~\eqref{eq:ch05-sample}.}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_toy.pdf}
+\caption{Conditioning by input, with a perfect denoiser. (a) The toy
+data: nine overlapping blobs on a ring, three per class. (b) Samples from
+the ideal unconditional model cover the whole ring. (c) Samples from the
+ideal conditional model, $600$ for each label, coloured by the label
+requested. Notice that each class's samples spread evenly over its own
+three blobs and spill a little into its neighbours' territory, exactly as
+the training data do.}
+\label{fig:ch07-toy}
+\end{figure}
+
+Figure~\ref{fig:ch07-toy}(c) shows that it works: ask for coral and you
+get coral. Notice, though, the coral samples that wander down into the
+overlap with blue or green. They are not mistakes. The training data
+contain coral points there too, so a faithful model must produce them. A
+classifier looking at those samples would only be lukewarm about their
+coral-ness; in the figure's samples, almost one in four gets less than
+$90\%$ confidence from the ideal classifier, about the same share as in
+the coral training data themselves.
+
+\begin{whybox}{If the network has learned $p(\vect{x} \given \vect{c})$, why isn't that good enough?}
+Three reasons, and they compound.
+
+\emph{The network under-uses the condition.} At both ends of the noise
+range, the label carries very little information about the noise. When $\vect{x}_t$ is
+nearly pure noise, the label might shift the best guess of $\bm\epsilon$
+by a sliver; when $\vect{x}_t$ is nearly clean, the image itself already
+reveals its class. A network can reach almost the same loss while paying
+only weak attention to $\vect{c}$, and real networks, with finite capacity
+and training time, often do. Their samples then look like the
+unconditional model's with a gentle nudge toward the class.
+
+\emph{Real conditions are noisy.} Web captions are vague, wrong or about
+something other than the picture. A model faithful to such data is
+faithful to the vagueness too.
+
+\emph{People don't want typical members; they want unmistakable ones.}
+Even a perfect model of ``dog photos'' includes dogs that are blurry,
+half out of frame, or hard to tell from wolves, because the data do. Ask
+for a dog and you'd rather get the dog a classifier would bet its life
+on. That is a request for a different distribution, one that favours
+images that are \emph{strongly} of the class. GANs met the same wish with
+the truncation trick (Chapter~\ref{ch:03}); the next two sections show
+how diffusion meets it.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Guidance from Bayes' rule: the classifier's gradient}\label{sec:ch07-classifier}
+
+The key is to think about scores. In Chapter~\ref{ch:05} a sidenote
+revealed, and Chapter~\ref{ch:06} built on, Tweedie's formula: the ideal
+noise predictor is a scaled score,
+\begin{equation}\label{eq:ch07-tweedie}
+  \E[\bm\epsilon \given \vect{x}_t] = -\sqrt{1-\bar\alpha_t}\;\nabla_{\vect{x}_t} \log q(\vect{x}_t),
+\end{equation}
+where $q(\vect{x}_t)$ is the density of noisy data at step $t$. Its
+conditional version holds for the same reason with every density
+conditioned on $\vect{c}$. So to steer the sampler, it is enough to steer
+the score. And scores have a lovely property: Bayes' rule turns into
+addition.
+
+Start from Bayes' rule for the noisy image and the condition,
+\begin{equation*}
+  q(\vect{x}_t \given \vect{c}) = \frac{q(\vect{c} \given \vect{x}_t)\, q(\vect{x}_t)}{q(\vect{c})}.
+\end{equation*}
+Take logarithms, which turns the product and quotient into a sum and a
+difference:
+\begin{equation*}
+  \log q(\vect{x}_t \given \vect{c}) = \log q(\vect{x}_t) + \log q(\vect{c} \given \vect{x}_t) - \log q(\vect{c}).
+\end{equation*}
+Now take the gradient with respect to $\vect{x}_t$. The last term does not
+depend on $\vect{x}_t$ at all, so its gradient is zero:
+\begin{equation}\label{eq:ch07-bayes-score}
+  \underbrace{\nabla_{\vect{x}_t} \log q(\vect{x}_t \given \vect{c})}_{\text{conditional score}}
+  = \underbrace{\nabla_{\vect{x}_t} \log q(\vect{x}_t)}_{\text{unconditional score}}
+  + \underbrace{\nabla_{\vect{x}_t} \log q(\vect{c} \given \vect{x}_t)}_{\text{classifier gradient}}.
+\end{equation}
+In words: to walk uphill on the density of coral images, walk uphill on
+the density of all images, plus uphill on the classifier's belief that the
+image is coral.
+
+\begin{whybox}{Where did $q(\vect{c})$ go, and what is the gradient of a classifier with respect to its input?}
+The prior $q(\vect{c})$, say ``a third of all images are coral'', is one
+number for a given $\vect{c}$; it doesn't change as you move $\vect{x}_t$
+around, so it contributes nothing to a gradient in $\vect{x}_t$. This is
+the same reason scores ignore normalising constants
+(Chapter~\ref{ch:06}): anything that doesn't depend on $\vect{x}$ drops
+out.
+
+The classifier gradient is a gradient with respect to the \emph{input},
+not the weights. You met such gradients in \seevol{6}{Chapter 5}: saliency
+maps and adversarial examples both ask ``which tiny change to the pixels
+would most increase this class's log-probability?'' That is exactly
+$\nabla_{\vect{x}} \log p(\vect{c} \given \vect{x})$, computed by ordinary
+backpropagation, run all the way back to the input. Here, instead of
+using it to fool the classifier, we add it to the sampler's direction of
+travel.
+\end{whybox}
+
+Figure~\ref{fig:ch07-field} shows the decomposition on our toy at step
+$t = 80$, where the ring has blurred but is still recognisable. The
+unconditional score (a) points toward the ring from everywhere. The
+classifier gradient (b) points toward the coral region, strongly in blue
+and green territory and only faintly inside coral territory, where the
+classifier is already sure. Their sum is the conditional score; panel (c)
+shows the sum with the classifier term tripled, which we'll explain in a
+moment.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_field.pdf}
+\caption{Bayes' rule for scores, at step $t = 80$ of the toy. (a) The
+unconditional score over the density of noisy data. (b) The gradient of
+the exact noisy classifier $\log q(\text{coral} \given \vect{x}_t)$ over the
+classifier's probability of coral (shaded; dashed line at $0.5$). (c) The
+guided field: (a) plus three times (b). Arrow lengths are compressed so
+that long and short arrows both fit. Notice how (c) still points toward
+the ring, but now only toward its top.}
+\label{fig:ch07-field}
+\end{figure}
+
+\subsection{Turning the dial}
+
+Equation~\eqref{eq:ch07-bayes-score} gives a recipe for building a
+conditional sampler out of an \emph{unconditional} diffusion model: train
+a separate classifier $p_{\bm\phi}(\vect{c} \given \vect{x}_t, t)$ that
+recognises classes in \emph{noisy} images (it must see noisy images in
+training, since that is what it will be shown during sampling), and add
+its input gradient to the score at every step. That alone reproduces
+$q(\vect{x}_0 \given \vect{c})$ if both networks are perfect.
+
+The useful move is to multiply the classifier term by a \emph{guidance
+scale} $\gamma \ge 0$:
+\begin{equation}\label{eq:ch07-cg-score}
+  \nabla_{\vect{x}_t} \log q(\vect{x}_t) + \gamma\, \nabla_{\vect{x}_t} \log p_{\bm\phi}(\vect{c} \given \vect{x}_t, t).
+\end{equation}
+At $\gamma = 0$ we ignore the classifier; at $\gamma = 1$ we get the
+conditional score; at $\gamma > 1$ we overweight it. In the language of
+noise predictions, multiply every score by $-\sqrt{1 - \bar\alpha_t}$
+(Tweedie's formula~\eqref{eq:ch07-tweedie}) to get the estimate the
+sampler actually uses:
+\begin{equation}\label{eq:ch07-cg-eps}
+  \hat{\bm\epsilon} = \bm\epsilon_{\bm\theta}(\vect{x}_t, t) - \gamma\,\sqrt{1 - \bar\alpha_t}\;\nabla_{\vect{x}_t} \log p_{\bm\phi}(\vect{c} \given \vect{x}_t, t).
+\end{equation}
+Since each sampling step \emph{subtracts} a multiple of the noise estimate
+from $\vect{x}_t$, shifting the estimate against the classifier gradient
+moves the sample along it, toward images the classifier rates as more
+$\vect{c}$-like.
+
+What distribution are we asking for? Read~\eqref{eq:ch07-cg-score} backwards: it is the gradient
+of $\log q(\vect{x}_t) + \gamma \log p(\vect{c} \given \vect{x}_t) = \log
+\big[q(\vect{x}_t)\, p(\vect{c} \given \vect{x}_t)^\gamma\big]$. So,
+setting aside the noise for a moment, guidance aims at the \emph{tilted}
+distribution
+\begin{equation}\label{eq:ch07-tilted}
+  \tilde{p}_\gamma(\vect{x} \given \vect{c}) \;\propto\; p(\vect{x})\, p(\vect{c} \given \vect{x})^{\gamma}.
+\end{equation}
+Raising a probability between $0$ and $1$ to a power above $1$ crushes
+small values much more than large ones: $0.9^5 \approx 0.59$ but $0.5^5
+\approx 0.03$. So the tilt keeps images the classifier is sure about and
+suppresses the ambiguous ones. Figure~\ref{fig:ch07-tilt} shows it in one
+dimension, with a two-class toy small enough to compute exactly.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_tilt.pdf}
+\caption{What a guidance scale asks for, in one dimension. The data are
+an equal mix of $\mathcal{N}(-1, 1)$ and $\mathcal{N}(1, 1)$, and $c$ means
+``from the right-hand component'', so $p(c \given x)$ is the logistic curve
+$1/(1 + e^{-2x})$. (a) Raising it to the power $\gamma$ makes the
+classifier stricter. (b) The tilted densities $p(x)\,p(c \given
+x)^\gamma$, normalised and computed exactly. At $\gamma = 1$ we recover
+$p(x \given c) = \mathcal{N}(1, 1)$; as $\gamma$ grows, the density moves
+\emph{past} the class's mean (dotted line), to $1.44$ at $\gamma = 3$ and
+$1.84$ at $\gamma = 10$, and narrows (standard deviation $0.80$, then
+$0.68$).}
+\label{fig:ch07-tilt}
+\end{figure}
+
+Two effects are visible, and both matter. The tilted density gets
+\emph{narrower}: less diversity. And it \emph{shifts past} the class's own
+mean, away from the other class: the samples become more extreme than
+typical class members, caricatures rather than portraits.
+
+Why past the mean, rather than piling up on it? Look at panel (a): at the
+class mean $x = 1$ the classifier's curve is still climbing. The farther a
+point sits from the other class, the surer the classifier is, so the
+factor $p(c \given x)^\gamma$ keeps rewarding points beyond the mean even
+though the data put less mass there. The tilt is a tug of war between
+$p(x)$, which prefers typical points, and the sharpened classifier, which
+prefers unmistakable ones; the larger $\gamma$, the more the classifier
+wins. The next example puts numbers on both effects.
+
+\begin{example}{Guidance on Gaussians}{ch07-gauss-tilt}
+Suppose that given the condition, $x \given c \sim \mathcal{N}(\mu, \sigma^2)$
+with $\mu = 2$, $\sigma^2 = 1$, while averaged over all conditions $x \sim
+\mathcal{N}(0, \tau^2)$ with $\tau^2 = 5$.\sidenote{A real overall density is
+a mixture over all conditions, so one Gaussian is an idealisation. It is a
+consistent one: $p(c \given x) = p(x \given c)\,p(c)/p(x)$ stays below $1$
+everywhere provided the class is a minority, $p(c) \le 0.27$.} What does
+$\gamma = 3$ ask for?
+
+\emph{Strategy:} by Bayes, $p(c \given x) = p(x \given c)\,p(c) / p(x)$,
+so the tilted density is $p(x)\,p(c \given x)^\gamma \propto p(x \given
+c)^\gamma\, p(x)^{1 - \gamma}$ (the constant $p(c)^\gamma$ is absorbed by
+normalisation). A product of powers of Gaussians is a Gaussian; we add the
+exponents and read off the result.
+
+The log-density is, up to a constant,
+\begin{equation*}
+  -\frac{\gamma (x - \mu)^2}{2\sigma^2} - \frac{(1-\gamma)\,x^2}{2\tau^2}.
+\end{equation*}
+The coefficient of $-x^2/2$ is the precision (inverse variance),
+$\lambda = \gamma/\sigma^2 + (1-\gamma)/\tau^2 = 3 - \tfrac{2}{5} = 2.6$.
+The coefficient of $x$ is $\gamma\mu/\sigma^2 = 6$, and for a Gaussian
+that coefficient equals precision times mean, so the mean is $6 / 2.6
+\approx 2.31$. The variance is $1/2.6 \approx 0.385$, a standard deviation
+of $0.62$.
+
+So $\gamma = 3$ asks for $\mathcal{N}(2.31, 0.62^2)$ instead of the true
+$\mathcal{N}(2, 1)$: shifted \emph{beyond} $\mu$, away from the overall
+mean $0$, with a standard deviation $38\%$ smaller. Sanity check: at $\gamma = 1$, $\lambda =
+1/\sigma^2$ and the mean is $\mu$, the plain conditional; at $\gamma = 0$,
+$\lambda = 1/\tau^2$ and the mean is $0$, the unconditional.
+\end{example}
+
+Classifier guidance has two drawbacks. It needs a second network, trained
+on noisy images, for every kind of condition you want; nobody has a
+ready-made classifier of noisy images for arbitrary sentences. And its
+gradients can be adversarial: as you know from \seevol{6}{Chapter 5}, the
+easiest way to raise a classifier's confidence is often an imperceptible
+pattern rather than a better picture, so part of the ``guidance'' goes into
+fooling the classifier. The next idea removes the classifier altogether.
+
+\begin{history}{Diffusion beats GANs (2021)}
+By 2020 diffusion models made excellent unconditional images, but on
+ImageNet, the standard test of class-conditional generation, GANs such as BigGAN
+(Chapter~\ref{ch:03}) still held the crown. In 2021 Prafulla Dhariwal and
+Alex Nichol, at OpenAI, took it. Their paper's title said it plainly:
+\emph{Diffusion Models Beat GANs on Image Synthesis}. Part of the win was
+a better U-Net, found by careful ablation. The other part was classifier
+guidance. The idea of adding a classifier's gradient to a diffusion
+sampler had appeared before, including in Yang Song and colleagues' SDE
+paper, but Dhariwal and Nichol found that it only shone with the gradient
+scaled up by a factor larger than one, and they showed the resulting
+dial: turn it up and sample quality rises while diversity falls. With it, a
+diffusion model could match the fidelity of the best GANs while covering
+more of the data's variety.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Classifier-free guidance}\label{sec:ch07-cfg}
+
+Read Bayes' rule for scores~\eqref{eq:ch07-bayes-score} the other way
+round. Solving it for the classifier gradient gives
+\begin{equation}\label{eq:ch07-implicit}
+  \nabla_{\vect{x}_t} \log q(\vect{c} \given \vect{x}_t)
+  = \nabla_{\vect{x}_t} \log q(\vect{x}_t \given \vect{c}) - \nabla_{\vect{x}_t} \log q(\vect{x}_t).
+\end{equation}
+A classifier's input gradient is the difference between a conditional and
+an unconditional score. If we have both of those, we have an
+\emph{implicit} classifier, for free. Substitute~\eqref{eq:ch07-implicit}
+into the guided score~\eqref{eq:ch07-cg-score} and collect terms:
+\begin{align}
+  &\nabla \log q(\vect{x}_t) + \gamma\big[\nabla \log q(\vect{x}_t \given \vect{c}) - \nabla \log q(\vect{x}_t)\big] \notag\\
+  &\qquad= (1 - \gamma)\, \nabla \log q(\vect{x}_t) + \gamma\, \nabla \log q(\vect{x}_t \given \vect{c}),
+  \label{eq:ch07-cfg-score}
+\end{align}
+where every $\nabla$ is with respect to $\vect{x}_t$. Now translate to
+noise predictions with Tweedie's formula~\eqref{eq:ch07-tweedie}: each
+score is $-1/\sqrt{1 - \bar\alpha_t}$ times the corresponding noise
+prediction, and the same factor multiplies every term, so it cancels from
+both sides. Writing $\bm\epsilon_{\vect{c}} = \bm\epsilon_{\bm\theta}(\vect{x}_t,
+t, \vect{c})$ for the conditional prediction and $\bm\epsilon_\varnothing =
+\bm\epsilon_{\bm\theta}(\vect{x}_t, t, \varnothing)$ for the unconditional one
+(the symbol $\varnothing$ stands for ``no condition''), the guided noise
+prediction is
+\begin{equation}\label{eq:ch07-cfg}
+  \boxed{\;\tilde{\bm\epsilon} = \bm\epsilon_\varnothing + \gamma\,\big(\bm\epsilon_{\vect{c}} - \bm\epsilon_\varnothing\big).\;}
+\end{equation}
+This is \emph{classifier-free guidance} (CFG), introduced by Jonathan Ho
+and Tim Salimans in a 2021 workshop paper. The sampler is unchanged: use
+$\tilde{\bm\epsilon}$ wherever Chapter~\ref{ch:05}'s
+update~\eqref{eq:ch05-sample} uses $\bm\epsilon_{\bm\theta}$, or plug it into
+any of Chapter~\ref{ch:06}'s faster samplers.
+
+\begin{intuition}
+Look at~\eqref{eq:ch07-cfg} as geometry (Figure~\ref{fig:ch07-extrap}).
+The two predictions are two points; the vector $\vect{d} =
+\bm\epsilon_{\vect{c}} - \bm\epsilon_\varnothing$ from one to the other is
+``what knowing the condition changes''. At $\gamma = 1$ we walk exactly to
+the conditional point. At $\gamma = 3$ we keep walking in the same
+direction, three times as far. Guidance is \emph{extrapolation}, past the
+conditional answer, along the direction that makes things more
+$\vect{c}$-like. With numbers: if $\bm\epsilon_\varnothing = (0.2, -0.1)$ and
+$\bm\epsilon_{\vect{c}} = (0.5, 0.3)$, then $\vect{d} = (0.3, 0.4)$, and
+$\gamma = 3$ gives $(0.2, -0.1) + 3\,(0.3, 0.4) = (1.1, 1.1)$.
+
+A caricaturist works the same way: take what makes this face differ from
+an average face, and exaggerate it. The result is less realistic than a
+portrait, yet more recognisable.
+\end{intuition}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small, >={Stealth[length=2.2mm]}]
+  % ---- left: training with condition dropout
+  \node[lmnode, minimum width=2.5cm, minimum height=1.05cm] (net) at (0,0)
+     {one network\\$\bm\epsilon_{\bm\theta}(\vect{x}_t, t, \,\cdot\,)$};
+  \node[font=\footnotesize, anchor=east] (cin) at (-1.9, 0.45) {$\vect{c}$ (about $90\%$)};
+  \node[font=\footnotesize, anchor=east] (nin) at (-1.9, -0.45) {$\varnothing$ (the rest)};
+  \draw[lmarrow] (cin.east) -- (net.west |- 0,0.22);
+  \draw[lmarrow] (nin.east) -- (net.west |- 0,-0.22);
+  \node[font=\footnotesize\itshape, text=black!60] at (-1.0, -1.25) {training: sometimes forget the label};
+  % ---- right: sampling as extrapolation
+  \begin{scope}[xshift=3.3cm, yshift=-0.55cm]
+    \coordinate (u) at (0,0);
+    \coordinate (c) at (0.95,0.4);
+    \coordinate (g) at ($(u)!3!(c)$);
+    \draw[lmfaint, dashed] ($(u)!-0.3!(c)$) -- ($(u)!3.4!(c)$);
+    \draw[->, very thick, accent!50] (u) -- (c);
+    \draw[->, very thick, accent] (c) -- (g);
+    \fill[lmgray] (u) circle (2.2pt);
+    \fill[accent!50] (c) circle (2.2pt);
+    \fill[accent] (g) circle (2.6pt);
+    \node[anchor=north, font=\footnotesize] at ($(u)+(0,-0.12)$) {$\bm\epsilon_\varnothing$ ($\gamma{=}0$)};
+    \node[anchor=north west, font=\footnotesize] at ($(c)+(0.05,-0.08)$) {$\bm\epsilon_{\vect{c}}$ ($\gamma{=}1$)};
+    \node[anchor=west, font=\footnotesize] at ($(g)+(0.12,0)$) {$\tilde{\bm\epsilon}$ ($\gamma{=}3$)};
+    \node[anchor=south east, font=\footnotesize, text=accent!70!black] at ($(u)!0.5!(c)+(0.02,0.04)$) {$\vect{d}$};
+    \node[anchor=south east, font=\footnotesize, text=accent!90!black] at ($(c)!0.5!(g)+(0.02,0.04)$) {$2\vect{d}$};
+    \node[font=\footnotesize\itshape, text=black!60] at (2.85, -0.72) {sampling: extrapolate};
+  \end{scope}
+\end{tikzpicture}
+\caption{Classifier-free guidance in one picture. Left: a single network is
+trained both with and without its condition, by blanking the condition on
+a random fraction of training examples. Right: at sampling time it is
+evaluated twice, and the guided prediction continues past the conditional
+one along the difference $\vect{d}$.}
+\label{fig:ch07-extrap}
+\end{figure}
+
+\subsection{One network, two jobs}
+
+Classifier-free guidance needs both a conditional and an unconditional
+noise predictor. Training two networks would double the cost, so instead
+we train one network to be both.
+
+\begin{whybox}{How can one network be both conditional and unconditional?}
+Reserve a special value of the condition, $\varnothing$: an extra ``null''
+row in the class-embedding table, or an empty caption for text. During
+training, replace the real condition with $\varnothing$ on a random
+fraction of examples (Ho and Salimans found $10$--$20\%$ worked well).
+When the network sees $\varnothing$, the only way to reduce the loss is
+to predict the noise without knowing the condition, and the best it can do
+is $\E[\bm\epsilon \given \vect{x}_t]$, the unconditional answer. When it sees
+a real condition, the best it can do is $\E[\bm\epsilon \given \vect{x}_t,
+\vect{c}]$. Since both cases are optimised by the same loss on the same
+weights, the network learns both functions at once, sharing nearly all of
+its knowledge about images between them. It is the same trick as dropout
+(\seevol{5}{Chapter 7}), aimed at the input rather than at hidden units.
+\end{whybox}
+
+Here is the whole method in code, building on the arrays
+\lstinline{T}, \lstinline{beta}, \lstinline{abar} and the function
+\lstinline{noisy} from Chapter~\ref{ch:05}'s listings. Labels are integers,
+and \lstinline{-1} plays the role of $\varnothing$.
+
+\begin{lstlisting}
+NULL = -1                       # the "empty" label
+
+def loss_cfg(eps_model, x0, c, rng, p_drop=0.1):
+    t = rng.integers(1, T + 1, size=len(x0))
+    xt, eps = noisy(x0, t, rng)
+    drop = rng.random(len(c)) < p_drop
+    c = np.where(drop, NULL, c)     # forget some labels
+    err = eps_model(xt, t, c) - eps
+    return np.mean(np.sum(err ** 2, axis=1))
+
+def sample_cfg(eps_model, c, gamma, d, rng):
+    n = len(c)
+    x = rng.standard_normal((n, d))   # x_T ~ N(0, I)
+    null = np.full(n, NULL)
+    for t in range(T, 0, -1):
+        b, ab = beta[t-1], abar[t-1]
+        tt = np.full(n, t)
+        e_c = eps_model(x, tt, c)       # conditional
+        e_u = eps_model(x, tt, null)    # unconditional
+        e = e_u + gamma * (e_c - e_u)   # guidance
+        k = b / np.sqrt(1 - ab)         # noise coef.
+        mean = (x - k * e) / np.sqrt(1 - b)
+        z = rng.standard_normal((n, d))
+        x = mean + np.sqrt(b) * z if t > 1 else mean
+    return x
+\end{lstlisting}
+
+The price at sampling time is two network evaluations per step instead of
+one. In practice the two are stacked into one batch, so it costs time and
+memory but no extra code paths.
+
+\begin{history}{The year of the guidance dial (2021--2022)}
+Ho and Salimans' \emph{Classifier-Free Diffusion Guidance} was presented
+at a NeurIPS workshop in December 2021 and posted to arXiv the following
+July; it was in use well before its arXiv debut. In the same month as the
+workshop, OpenAI's GLIDE (Nichol and colleagues) compared two ways of
+steering a text-conditional diffusion model, guiding with the gradient of
+CLIP (\seevol{6}{Chapter 7}) or with classifier-free guidance, and human
+raters preferred the classifier-free images. Within months, every major
+text-to-image system used it: OpenAI's DALL$\cdot$E~2 (April 2022), Google's
+Imagen (May 2022) and Stable Diffusion (August 2022).
+\end{history}
+
+\subsection{What the dial does}
+
+Figure~\ref{fig:ch07-cfg} runs this sampler, with the exact toy
+denoisers, at five settings of the dial.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_cfg.pdf}
+\caption{Classifier-free guidance on the toy, with exact denoisers: $450$
+samples per class at each guidance scale $\gamma$. At $\gamma = 0$ the
+label is ignored (unconditional sampling, shown in grey); $\gamma = 1$ is
+plain conditioning. Faint circles mark the nine blobs.
+Notice three things as $\gamma$ grows: the classes pull apart, emptying
+the overlaps; each class crowds onto its \emph{middle} blob, the one
+farthest from the other classes; and the samples drift \emph{outward},
+beyond the ring, away from everything that isn't their class.}
+\label{fig:ch07-cfg}
+\end{widefigure}
+
+Everything the tilted Gaussians predicted is here. Fidelity rises:
+ambiguous samples in the overlaps disappear. Diversity falls: each class
+collapses toward its most class-like blob. And the samples overshoot,
+leaving the data's support altogether at large $\gamma$, much as the
+Gaussian example's mean moved past $\mu$. Figure~\ref{fig:ch07-tradeoff}
+measures the trade-off for the coral class.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_tradeoff.pdf}
+\caption{The fidelity--diversity trade-off, measured on $1{,}500$ coral
+samples per setting. Fidelity: the exact classifier's average probability
+that a sample is coral. Diversity: the entropy of how the samples divide
+among coral's three blobs (counting the samples that land in them),
+scaled so that an even split scores $1$. At $\gamma = 0$ the label is
+ignored, so only a third of the samples are coral. Most of the fidelity
+gain comes by $\gamma \approx 2$; beyond that we keep paying in diversity
+for very little.}
+\label{fig:ch07-tradeoff}
+\end{figure}
+
+Real systems show the same shape. Ho and Salimans plotted image quality
+against diversity scores as the guidance scale varied and found the same
+kind of curve: a little guidance helps a lot, and a lot of guidance trades
+variety for diminishing returns. Chapter~\ref{ch:08} introduces the
+standard scores used to draw such curves for real images.
+
+If this bargain feels familiar, it should. Raising $p(\vect{c} \given
+\vect{x})$ to the power $\gamma$ is the same as dividing its logarithm by
+a \emph{temperature} $1/\gamma$, and lowering the temperature of a language
+model (\seevol{8}{Chapter 6}) sharpens its next-token distribution in
+exactly this way: more reliable text, less surprising text. The truncation
+trick of GANs (Chapter~\ref{ch:03}) makes the same trade in latent space.
+Three different generators, one knob, one bargain.
+
+\begin{inpractice}
+\begin{itemize}
+  \item \textbf{Typical scales.} For text-to-image models, guidance scales
+        of roughly $3$ to $10$ are common; $7.5$ is Stable Diffusion's
+        default. Too low gives muddy, off-prompt images; too high gives
+        oversaturated colours, harsh contrast and samey compositions.
+  \item \textbf{Saturation fixes.} Large $\gamma$ pushes predicted pixel
+        values outside their valid range (our outward drift).
+        Google's Imagen (2022) introduced \emph{dynamic thresholding},
+        which rescales the predicted clean image at each step whenever its
+        values stray too far, allowing higher guidance without the burnt
+        look.
+  \item \textbf{Negative prompts.} Replace $\bm\epsilon_\varnothing$ in
+        \eqref{eq:ch07-cfg} by the prediction for an unwanted prompt (``blurry,
+        extra fingers''). Extrapolating away from it steers the image away
+        from those features (Exercise~\ref{exr:ch07-tilt-deriv}).
+\end{itemize}
+\end{inpractice}
+
+One caution about the tilted-distribution story. The guided score at each
+noise level is $(1-\gamma)$ times one score plus $\gamma$ times another,
+but that is not, in general, the score of the noisy version of the tilted
+distribution~\eqref{eq:ch07-tilted}: tilting and adding noise don't
+commute. So the guided sampler doesn't land exactly on $\tilde{p}_\gamma$.
+For the Gaussians of Example~\ref{ex:ch07-gauss-tilt}, with exact
+predictors and the DDPM sampler, $\gamma = 3$ produces $\mathcal{N}(2.48,
+0.50^2)$ rather than the tilted $\mathcal{N}(2.31, 0.62^2)$: the same
+direction, but stronger
+(Exercises~\ref{exr:ch07-commute} and~\ref{exr:ch07-code}). The tilted
+distribution is the right mental model for \emph{what} guidance does, not
+an exact description of \emph{how much}.\sidenote{The exact
+distribution produced even depends on the sampler (stochastic or
+deterministic, how many steps). It's a reason guidance scales don't
+transfer perfectly between samplers.}
+
+\begin{pitfall}
+\textbf{Two conventions for the same dial.} We write $\tilde{\bm\epsilon} =
+\bm\epsilon_\varnothing + \gamma(\bm\epsilon_{\vect{c}} -
+\bm\epsilon_\varnothing)$, so that $\gamma = 1$ means ``no guidance beyond
+plain conditioning''. Ho and Salimans' paper instead writes
+$\tilde{\bm\epsilon} = (1 + w)\,\bm\epsilon_{\vect{c}} - w\,\bm\epsilon_\varnothing$,
+which is the same formula with $w = \gamma - 1$, so their $w = 0$ is our
+$\gamma = 1$. Software libraries generally use our $\gamma$ under the name
+\emph{guidance scale}; Stable Diffusion's $7.5$ is a $\gamma$, which is a
+$w$ of $6.5$. When you read a paper that reports a guidance strength,
+check which formula it means before comparing numbers.
+\end{pitfall}
+
+Guidance also composes. Because each condition contributes its own
+difference vector, several conditions can be combined by adding their
+pushes, $\tilde{\bm\epsilon} = \bm\epsilon_\varnothing + \sum_i \gamma_i
+(\bm\epsilon_{\vect{c}_i} - \bm\epsilon_\varnothing)$, each with its own
+strength. By the same Bayes argument, applied to each condition, this aims
+at $p(\vect{x})\prod_i p(\vect{c}_i \given \vect{x})^{\gamma_i}$: every
+condition sharpens the distribution in its own direction. A negative prompt
+$\vect{c}^-$ is the case of two conditions, weight $\gamma$ on the prompt
+and weight $1 - \gamma$ on $\vect{c}^-$. For $\gamma > 1$ that second weight
+is negative, so the sampler is pushed away from $\vect{c}^-$
+(Exercise~\ref{exr:ch07-tilt-deriv}). And nothing here is specific to
+images: the same trick works for any conditional diffusion model, of audio,
+video or molecules, and it has even been adapted to language models, by
+mixing next-token log-probabilities computed with and without the prompt.
+
+\begin{keyidea}
+Guidance replaces the conditional score with an extrapolation,
+$\bm\epsilon_\varnothing + \gamma(\bm\epsilon_{\vect{c}} -
+\bm\epsilon_\varnothing)$, that aims at $p(\vect{x})\,p(\vect{c} \given
+\vect{x})^\gamma$. Scales above one buy samples that are unmistakably of
+their condition, paid for in diversity. Classifier-free guidance gets the
+classifier from Bayes' rule, using one network trained with its condition
+sometimes blanked.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Latent diffusion: diffuse in a small space}\label{sec:ch07-latent}
+
+Guidance tells us how to steer. The other obstacle to putting diffusion
+in everyone's hands was cost. A pixel-space diffusion model at $512\times
+512$ must run a big U-Net on a $512 \times 512 \times 3$ tensor, dozens to
+thousands of times per image, and must be trained on that tensor at
+every noise level. Most of that effort is spent on detail that hardly
+matters to what the image is.
+
+\begin{intuition}
+Think of the information in a photograph in two layers. The
+\emph{semantic} layer is what you'd describe on the phone: a red ball on
+grass, sun from the upper left, horizon a bit above the middle. The
+\emph{perceptual} layer is the exact shape of every blade of grass and
+the grain of the sky, which you'd never notice changing if it were
+replaced by other equally plausible detail. A pixel-space likelihood model
+spends most of its nats on the perceptual layer, because that is where
+most of the bits of a photograph live.
+
+So split the work. Let a cheap, specialised \emph{autoencoder} handle the
+perceptual layer once and for all, compressing images into a small latent
+code that keeps the semantics and a summary of the texture. Then let the
+expensive diffusion model learn only the distribution of codes.
+\end{intuition}
+
+This is \emph{latent diffusion}, introduced by Robin Rombach, Andreas
+Blattmann, Dominik Lorenz, Patrick Esser and Bj\"orn Ommer (CVPR 2022). It
+has two stages, trained one after the other.
+
+\textbf{Stage 1: the autoencoder.} An encoder maps an image $\vect{x} \in
+\R^{H \times W \times 3}$ to a latent $\vect{z} = \mathrm{Enc}(\vect{x})
+\in \R^{h \times w \times k}$ with $h = H/f$, $w = W/f$, a downsampling
+factor $f$ and $k$ channels; a decoder maps back, $\mathrm{Dec}(\vect{z})
+\approx \vect{x}$. For Stable Diffusion, $f = 8$ and $k = 4$. It is trained
+with three losses you have met: a reconstruction loss (Chapter~\ref{ch:02}),
+a \emph{perceptual} loss comparing deep-network features of the input and
+the reconstruction, and a patch-based adversarial loss
+(Chapter~\ref{ch:03}) whose discriminator punishes blur. A light penalty,
+either a small KL term toward $\mathcal{N}(\vect{0}, \mat{I})$ as in a VAE or
+a vector-quantisation layer as in a VQ-VAE (Chapter~\ref{ch:02}), keeps
+the latent space tame: bounded in scale and smooth, so that noise added
+to it means something consistent.
+
+\textbf{Stage 2: diffusion on latents.} Freeze the autoencoder. Encode the
+whole training set, and train an ordinary diffusion model on the codes:
+$\vect{z}_0 = \mathrm{Enc}(\vect{x})$, $\vect{z}_t = \sqrt{\bar\alpha_t}\,
+\vect{z}_0 + \sqrt{1 - \bar\alpha_t}\,\bm\epsilon$, loss
+$\lVert \bm\epsilon - \bm\epsilon_{\bm\theta}(\vect{z}_t, t, \vect{c})
+\rVert^2$. To generate, sample $\vect{z}_0$ with the diffusion model (and
+guidance), then decode once: $\vect{x} = \mathrm{Dec}(\vect{z}_0)$.
+Figure~\ref{fig:ch07-ldm} shows the pipeline.
+
+\begin{widefigure}[t]
+\begin{tikzpicture}[font=\small, >={Stealth[length=2.2mm]},
+    th/.style={inner sep=0pt, draw=black!25},
+    lab/.style={font=\footnotesize, text=black!65, align=center}]
+  % ---- training row
+  \node[lab, anchor=west] at (-0.4, 1.55) {\textbf{training}};
+  \node[th] (x) at (0.3,0) {\includegraphics[width=1.15cm]{ch07_thumb_img.pdf}};
+  \node[lab, below=1pt of x] {image $\vect{x}$\\$512{\times}512{\times}3$};
+  \node[lmnode, fill=black!6, draw=black!40, right=0.55cm of x] (enc) {Enc\\(frozen)};
+  \node[th, right=0.55cm of enc] (z0) {\includegraphics[width=0.75cm]{ch07_thumb_z.pdf}};
+  \node[lab, below=1pt of z0] {$\vect{z}_0$\\$64{\times}64{\times}4$};
+  \node[th, right=1.25cm of z0] (zt) {\includegraphics[width=0.75cm]{ch07_thumb_zt.pdf}};
+  \node[lab, below=1pt of zt] {$\vect{z}_t$};
+  \node[lmnode, minimum height=1.0cm, right=0.6cm of zt] (unet) {U-Net\\$\bm\epsilon_{\bm\theta}(\vect{z}_t, t, \vect{c})$};
+  \node[right=0.5cm of unet, align=left, font=\footnotesize] (loss) {regress the\\noise $\bm\epsilon$};
+  \draw[lmarrow] (x) -- (enc); \draw[lmarrow] (enc) -- (z0);
+  \draw[lmarrow] (z0) -- node[above, font=\footnotesize] {$+$ noise} (zt);
+  \draw[lmarrow] (zt) -- (unet); \draw[lmarrow] (unet) -- (loss);
+  % text encoder
+  \node[lmnode, fill=black!6, draw=black!40, above=0.55cm of unet] (txt) {text encoder (frozen)};
+  \node[left=0.35cm of txt, font=\footnotesize\itshape] (prompt) {``a red ball on green grass''};
+  \draw[lmarrow] (prompt) -- (txt);
+  \draw[lmarrow] (txt) -- node[right, font=\footnotesize] {$\vect{c}$: token vectors} (unet);
+  % ---- sampling row
+  \begin{scope}[yshift=-3.2cm]
+  \node[lab, anchor=west] at (-0.4, 1.0) {\textbf{sampling}};
+  \node[th] (zT) at (0.3,0) {\includegraphics[width=0.75cm]{ch07_thumb_zT.pdf}};
+  \node[lab, below=1pt of zT] {$\vect{z}_T \sim \mathcal{N}(\vect{0}, \mat{I})$};
+  \node[lmnode, minimum height=0.9cm, right=0.9cm of zT] (loop) {U-Net with guidance\\$T$ steps (or far fewer)};
+  \node[th, right=0.9cm of loop] (zs) {\includegraphics[width=0.75cm]{ch07_thumb_z.pdf}};
+  \node[lab, below=1pt of zs] {$\vect{z}_0$};
+  \node[lmnode, fill=black!6, draw=black!40, right=0.6cm of zs] (dec) {Dec\\(once)};
+  \node[th, right=0.6cm of dec] (xs) {\includegraphics[width=1.15cm]{ch07_thumb_img.pdf}};
+  \node[lab, below=1pt of xs] {image};
+  \draw[lmarrow] (zT) -- (loop); \draw[lmarrow] (loop) -- (zs);
+  \draw[lmarrow] (zs) -- (dec); \draw[lmarrow] (dec) -- (xs);
+  \end{scope}
+\end{tikzpicture}
+\caption{Latent diffusion. Training (top): a frozen encoder compresses
+each image to a small latent, which is noised, and a U-Net learns to
+predict the noise, reading the prompt through a frozen text encoder.
+Sampling (bottom): run the guided reverse process entirely in latent space,
+then decode once. Shapes are Stable Diffusion's; the thumbnails come from
+the linear stand-in of Figure~\ref{fig:ch07-latent}, not from a trained
+model.}
+\label{fig:ch07-ldm}
+\end{widefigure}
+
+\begin{example}{What latent diffusion saves}{ch07-cost}
+\emph{Numbers per image.} A $512\times 512$ RGB image has $512 \times 512
+\times 3 = 786{,}432$ numbers. Its Stable Diffusion latent has $64 \times
+64 \times 4 = 16{,}384$, which is $786{,}432 / 16{,}384 = 48$ times fewer.
+
+\emph{Self-attention.} Attention compares every spatial position with
+every other (\seevol{7}{Chapter 6}), so its cost grows with the square of
+the number of positions. At full resolution there are $512^2 = 262{,}144$
+positions, or about $6.9 \times 10^{10}$ pairs; in the latent there are
+$64^2 = 4{,}096$ positions, or about $1.7 \times 10^{7}$ pairs, which is
+$64^2 = 4{,}096$ times fewer. That is why pixel-space diffusion models could
+afford attention only at their coarsest resolutions, while a latent model
+can attend at its top level.
+
+\emph{Sanity check.} The pair count shrinks by $f^4$: a factor $f^2$ for
+positions, squared. With $f = 8$, $8^4 = 4{,}096$. \checkmark
+\end{example}
+
+What does such a latent look like? Figure~\ref{fig:ch07-latent} shows a
+stand-in we can build in a few lines: a \emph{linear} autoencoder with
+Stable Diffusion's shapes, obtained by running PCA (\seevol{1}{Chapter 7})
+on $8 \times 8$ patches of synthetic scenes and keeping four components per
+patch. The latent is still a picture, a tiny one with four strange
+channels, and its spatial layout matches the image's. That is good news for
+the diffusion model: a convolutional U-Net that works on images works just
+as well on such latents.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch07_latent.pdf}
+\caption{A linear stand-in for Stable Diffusion's autoencoder, on a
+synthetic scene. (a) The $256 \times 256$ input. (b) Its latent: $32 \times
+32$ positions (one per $8 \times 8$ patch) with $4$ channels, the first like
+a brightness map, the others signed colour and edge contrasts. (c) The
+linear decoder's reconstruction keeps the layout but loses the grass
+texture and turns the ball's edge into blocks. Real latent-diffusion
+autoencoders are deep convolutional networks trained with perceptual and
+adversarial losses, and at the same $48\times$ compression their
+reconstructions look nearly identical to their inputs.}
+\label{fig:ch07-latent}
+\end{figure}
+
+The linear version also shows why Stage~1 needs care. Squared error alone
+forgives smooth blur and punishes misplaced edges, so a code trained only
+for squared error keeps the smooth layers and drops the texture, the
+blurriness of Chapter~\ref{ch:02}'s VAE once again. The perceptual and
+adversarial losses make the decoder \emph{invent} plausible texture from
+the code's summary instead of averaging it away. The diffusion model never
+has to learn grass blades at all.
+
+How much should the autoencoder compress? Rombach and colleagues trained
+latent diffusion models with downsampling factors from $f = 1$ (pixel
+space) up to $f = 32$. Small factors leave the diffusion model with nearly
+all the work, so it trains slowly; large factors throw away detail that no
+diffusion model can restore, capping quality. Factors between $4$ and $16$
+struck the best balance, which is how $f = 8$ became the default.
+
+\begin{inpractice}
+In Stable Diffusion version 1, the U-Net has roughly $860$ million
+parameters, the latents are $64 \times 64 \times 4$ for $512 \times 512$
+images, and the latents are multiplied by a fixed constant ($0.18215$)
+before diffusion so that their spread is close to $1$, matching the
+unit-variance assumptions behind the noise schedule. Because the
+autoencoder is shared and frozen, it can be reused: many later models and
+fine-tunes swap the diffusion network but keep the same latent space, and
+image-editing tricks that work on latents (Section~\ref{sec:ch07-control})
+work across all of them.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Words as conditions: cross-attention}\label{sec:ch07-text}
+
+A class label can be squeezed into one embedding vector. A sentence
+cannot, at least not without loss. ``A red ball on green grass'' and ``a
+green ball on red grass'' contain the same words; the meaning is in which
+word goes with which. And different parts of the image care about
+different words: the pixels of the ball need ``red'' and ``ball'', the
+pixels below need ``green'' and ``grass''. What we want is a mechanism that
+lets every location in the image consult the prompt and pull out the words
+relevant to it. You've met that mechanism: attention.
+
+\textbf{Step 1: encode the prompt.} A pretrained, usually frozen, text
+encoder turns the prompt's $M$ tokens into $M$ vectors, stacked as rows of
+a matrix $\mat{C} \in \R^{M \times d_c}$. Each row is a contextualised
+token embedding: the vector for ``red'' already knows it modifies
+``ball''. Stable Diffusion version 1 uses the text encoder of CLIP
+(\seevol{6}{Chapter 7}), with $M = 77$ token slots (shorter prompts are
+padded to fill them) and $d_c = 768$; Imagen
+uses the encoder of the T5 language model (\seevol{7}{Chapter 8}).
+
+\textbf{Step 2: let image positions attend to tokens.} Inside the U-Net,
+take a layer's feature map with $n = h \times w$ spatial positions and
+flatten it into a matrix $\mat{H} \in \R^{n \times d_h}$, one row per
+position. Then compute
+\begin{gather}
+  \mat{Q} = \mat{H}\mat{W}_Q, \qquad
+  \mat{K} = \mat{C}\mat{W}_K, \qquad
+  \mat{V} = \mat{C}\mat{W}_V, \notag\\
+  \mat{A} = \softmax\!\Big(\frac{\mat{Q}\mat{K}\T}{\sqrt{d}}\Big), \qquad
+  \mat{H} \leftarrow \mat{H} + \mat{A}\mat{V}\mat{W}_O,
+  \label{eq:ch07-xattn}
+\end{gather}
+with learned projections $\mat{W}_Q \in \R^{d_h \times d}$, $\mat{W}_K,
+\mat{W}_V \in \R^{d_c \times d}$ and $\mat{W}_O \in \R^{d \times d_h}$, and the
+softmax taken along each row. Check the shapes: $\mat{Q} \in \R^{n \times
+d}$, $\mat{K}, \mat{V} \in \R^{M \times d}$, so the attention matrix $\mat{A}
+\in \R^{n \times M}$ has one row per image position and one column per
+token, each row summing to $1$. $\mat{A}\mat{V} \in \R^{n \times d}$ gives
+each position a weighted average of token values, and $\mat{W}_O$ maps it
+back to the feature width so it can be added to $\mat{H}$.\sidenote{Real
+models run several such attentions side by side, each with its own
+projections (the multi-head attention of \seevol{7}{Chapter 6}), and
+concatenate the results before $\mat{W}_O$. One head shows the idea.}
+
+This is the scaled dot-product attention of \seevol{7}{Chapter 6} with one
+twist: queries come from one sequence (image positions) and keys and
+values from another (prompt tokens). That is what \emph{cross}-attention
+means; it is the same mechanism a Transformer translation model uses to
+let the decoder consult the source sentence. Figure~\ref{fig:ch07-xattn-diag}
+draws it, and in Stable Diffusion such layers sit inside the U-Net's
+blocks at several resolutions, interleaved with self-attention among the
+image positions themselves.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small, >={Stealth[length=2mm]},
+   cell/.style={draw=white, line width=0.4pt, minimum size=0.28cm, inner sep=0pt},
+   tok/.style={draw=accent!60, fill=accent!8, rounded corners=1.5pt, font=\footnotesize\sffamily, inner sep=2.5pt, minimum height=0.42cm}]
+  % image feature grid
+  \foreach \i in {0,...,4}{\foreach \j in {0,...,4}{
+     \pgfmathsetmacro{\s}{(\j<2) ? 22 : 8}
+     \node[cell, fill=lmblue!\s] at (\i*0.28, -\j*0.28) {};}}
+  \foreach \i/\j in {2/2,3/2,2/3,3/3}{\node[cell, fill=lmcoral!60] at (\i*0.28, -\j*0.28) {};}
+  \foreach \i/\j in {0/3,1/3,4/3,0/4,1/4,2/4,3/4,4/4}{\node[cell, fill=lmgreen!45] at (\i*0.28, -\j*0.28) {};}
+  \node[font=\footnotesize, align=center] at (0.56, -1.75) {image features $\mat{H}$\\$n$ positions};
+  % queries
+  \node[lmnode, font=\footnotesize] (Q) at (0.56, -3.35) {$\mat{Q} = \mat{H}\mat{W}_Q$\\[-1pt]$n \times d$};
+  \draw[lmarrow] (0.56, -2.15) -- (Q);
+  % tokens
+  \node[tok] (t1) at (4.2, 0.0) {a};
+  \node[tok, right=2pt of t1] (t2) {red};
+  \node[tok, right=2pt of t2] (t3) {ball};
+  \node[tok, right=2pt of t3] (t4) {on};
+  \node[tok, right=2pt of t4] (t5) {green};
+  \node[tok, right=2pt of t5] (t6) {grass};
+  \node[lmnode, fill=black!6, draw=black!40, font=\footnotesize] (enc) at ($(t1)!0.5!(t6) + (0,-1.0)$) {text encoder $\to \mat{C}$, \; $M \times d_c$};
+  \draw[lmarrow] ($(t1)!0.5!(t6) + (0,-0.25)$) -- (enc);
+  \node[lmnode, font=\footnotesize] (K) at ($(enc) + (-1.25,-1.3)$) {$\mat{K} = \mat{C}\mat{W}_K$};
+  \node[lmnode, font=\footnotesize] (V) at ($(enc) + (1.25,-1.3)$) {$\mat{V} = \mat{C}\mat{W}_V$};
+  \draw[lmarrow] (enc) -- (K); \draw[lmarrow] (enc) -- (V);
+  % attention matrix
+  \node[lmnode, font=\footnotesize, minimum width=3.0cm] (A) at (3.75, -3.35) {$\mat{A} = \softmax(\mat{Q}\mat{K}\T/\sqrt{d})$\\[-1pt]$n \times M$, rows sum to $1$};
+  \draw[lmarrow] (Q) -- (A);
+  \draw[lmarrow] (K) -- (A);
+  \node[lmnode, font=\footnotesize] (out) at (7.75, -3.35) {$\mat{H} + \mat{A}\mat{V}\mat{W}_O$};
+  \draw[lmarrow] (A) -- (out);
+  \draw[lmarrow] (V) -- (out);
+\end{tikzpicture}
+\caption{Cross-attention, the bridge from words to pixels. Each image
+position forms a query; each prompt token offers a key (``what I am
+about'') and a value (``what I contribute''). Row $i$ of $\mat{A}$ says
+how much position $i$ listens to each token, and the update adds the
+correspondingly weighted mix of token values to that position's features.}
+\label{fig:ch07-xattn-diag}
+\end{figure}
+
+\begin{example}{Cross-attention by hand}{ch07-xattn}
+Take $n = 2$ positions and $M = 3$ tokens, $\langle$start$\rangle$,
+``ball'' and ``grass'', with $d = 2$ and the projections already applied.
+Position 1 is on the ball, position 2 on the grass:
+\begin{equation*}
+  \mat{Q} = \begin{bmatrix} 1 & 0 \\ 0 & 1 \end{bmatrix}, \qquad
+  \mat{K} = \begin{bmatrix} 0.5 & 0.5 \\ 2 & 0 \\ 0 & 2 \end{bmatrix}, \qquad
+  \mat{V} = \begin{bmatrix} 0 & 0 \\ 1 & 0 \\ 0 & 1 \end{bmatrix}.
+\end{equation*}
+\emph{Scores.} $\mat{Q}\mat{K}\T/\sqrt{2}$ has rows $(0.5, 2, 0)/1.414 =
+(0.354, 1.414, 0)$ and $(0.354, 0, 1.414)$.
+
+\emph{Softmax of row 1.} Exponentiate each entry, then divide by their sum:
+\begin{gather*}
+  \big(e^{0.354}, e^{1.414}, e^{0}\big) = (1.424,\ 4.113,\ 1), \qquad \text{sum } 6.537,\\
+  \text{weights } \tfrac{1}{6.537}(1.424,\ 4.113,\ 1) = (0.218,\ 0.629,\ 0.153).
+\end{gather*}
+Row 2 is the same with the last two entries swapped.
+
+\emph{Output.} Position 1 receives $0.218\,(0,0) + 0.629\,(1,0) +
+0.153\,(0,1) = (0.629, 0.153)$: mostly the ``ball'' value, a little
+``grass''. Position 2 receives $(0.153, 0.629)$. Each position has pulled
+in the word that matches its own features.
+\end{example}
+
+Figure~\ref{fig:ch07-xattn} shows the same computation over a whole
+$32 \times 32$ grid of positions. The features there are hand-built so we
+can watch the mechanics, but trained models do produce maps much like
+these. Researchers read them to see where each word ``lands'' in an image,
+and editing methods such as Prompt-to-Prompt (2022) change an image by
+swapping a word while keeping its attention maps fixed. Notice, too, a
+consequence of the softmax: every position's weights must add up to one,
+so a position that matches no word still has to put its attention
+somewhere. In the figure the sky, which no word describes, sends its
+attention to the start token, which acts as a harmless ``none of the
+above''.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_xattn.pdf}
+\caption{Cross-attention maps, computed with~\eqref{eq:ch07-xattn} on
+hand-built features of a synthetic scene (not from a trained model). Each
+panel shows one column of $\mat{A}$: how strongly each of the $32 \times 32$
+positions attends to that token. Notice that each word lights up its own
+region, and that ``red'' and ``ball'' share the ball's attention, as do
+``green'' and ``grass''. The sky matches no content word, so its attention
+goes to the start token, a habit trained text-to-image models share.}
+\label{fig:ch07-xattn}
+\end{widefigure}
+
+\begin{whybox}{Why cross-attention, rather than adding one vector for the whole prompt?}
+A single vector is a bottleneck: everything about the prompt, every
+object, colour and relation, must be packed into $d$ numbers, and the
+same numbers are broadcast to every location. The network must then
+untangle, at every pixel, which part of the summary applies there.
+
+Cross-attention keeps one vector per token and lets each position choose.
+The ball's pixels can weight ``red'' and ``ball'', the ground's pixels
+``green'' and ``grass'', and the choice is made afresh at every layer and
+every noise level. In practice many models use both: a pooled summary
+vector added to the time embedding for global style, and cross-attention
+for the details. Even so, binding attributes to the right objects remains
+a known weak spot; ask for a red cube on a blue sphere and a model may
+swap the colours, because nothing in the mechanism enforces which word
+modifies which.
+\end{whybox}
+
+One more property follows from the shapes, and it's worth noticing. Shuffle
+the rows of $\mat{K}$ and $\mat{V}$ together and every position computes the
+same weighted average, just summed in a different order: cross-attention
+itself is blind to word order (Exercise~\ref{exr:ch07-xattn}). All
+knowledge of syntax, of which adjective goes with which noun, must already
+be inside the token vectors $\mat{C}$. That is why the text encoder
+matters so much. The Imagen team reported that making the frozen text
+encoder bigger improved their samples more than making the image U-Net
+bigger.
+
+Newer Transformer-based generators often go one step further and drop the
+separate cross-attention layer. Stable Diffusion~3, for example,
+concatenates the text tokens and the image-patch tokens into one sequence
+and runs \emph{joint} attention over it, so that words attend to image
+patches as well as the other way round, with separate projection weights
+for the two kinds of token. Cross-attention is then one block of a larger
+attention matrix, and the idea is the same: every image location gets to
+read every word.
+
+\begin{history}{Stable Diffusion and open weights (2022)}
+Latent diffusion began as an academic paper from the CompVis group of
+Bj\"orn Ommer at LMU Munich, with Robin Rombach and Patrick Esser
+among the authors. In August 2022 a model built on it, trained with compute
+from the start-up Stability AI on image--caption pairs drawn from the
+web-scraped LAION-5B dataset and developed together with CompVis and the
+company Runway, was released as \emph{Stable Diffusion}. Unlike DALL$\cdot$E~2
+and Imagen, its weights were downloadable, and because latent diffusion is
+cheap it ran on a single consumer graphics card. Within weeks there were
+user interfaces, plug-ins for drawing programs, and thousands of
+fine-tuned variants. The release also brought hard questions into the open:
+about artists whose work was in the training data without their
+consent, about copyright, and about generated images used to deceive,
+debates that continue.
+\end{history}
+
+% ------------------------------------------------------------
+\section{More ways to steer}\label{sec:ch07-control}
+
+Text is a blunt instrument for some requests. ``The cat should be exactly
+here, in this pose, lit from this side'' is hard to say and harder for a
+model to obey. Images can carry such instructions directly, and there are
+two main ways to use them.
+
+\subsection{Start from a picture: SDEdit and inpainting}
+
+The simplest needs no training at all. Recall that the forward process can
+jump to any step in one go, $\vect{x}_t = \sqrt{\bar\alpha_t}\,\vect{x}_0 +
+\sqrt{1 - \bar\alpha_t}\,\bm\epsilon$. So take a rough input, a crude
+painting or a photo you want restyled, noise it to some intermediate step
+$t_0$, and run the reverse process from $t_0$ down to $0$. The noise
+destroys the input's fine detail but not its overall layout; the denoiser
+fills in detail that is realistic and consistent with what survived. This
+is \emph{SDEdit} (Meng and colleagues, 2021), and it is the ``image to
+image'' mode of most generators, where a \emph{strength} setting chooses
+$t_0$.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch07_sdedit.pdf}
+\caption{SDEdit on the toy, with the exact unconditional denoiser. Two
+``sketches'' (stars), one in the empty middle of the ring and one well
+outside it, are each noised to step $t_0$ and denoised $300$ times. Notice
+the trade-off: at $t_0 = 40$ the outputs stay close to their inputs but
+have only begun to move toward the data; by $t_0 = 120$ most have reached
+the ring, still near where they started; at $t_0 = 1000$ they are fresh samples that have
+forgotten their inputs entirely.}
+\label{fig:ch07-sdedit}
+\end{widefigure}
+
+Figure~\ref{fig:ch07-sdedit} shows the single knob at work. Small $t_0$ is
+faithful but leaves the input's unrealistic parts in place; large $t_0$ is
+realistic but unfaithful. Somewhere in between, the output is both: a
+realistic image with the input's coarse structure. The same idea, with
+guidance and a prompt, turns a child's drawing into a painting.
+
+Why should a denoiser that has only ever seen noisy \emph{real} images
+know what to do with a noisy sketch? Because noise hides the difference. A
+sketch and a real image with the same layout differ mostly in fine
+detail: texture, shading, crisp edges. Noise of standard deviation
+$\sqrt{1 - \bar\alpha_{t_0}}$ swamps every difference much smaller than
+that, so once $t_0$ is large enough the noised sketch is indistinguishable
+from a noised real image with the same layout. It sits where
+$q(\vect{x}_{t_0})$ has plenty of mass, and from there the reverse process
+does what it was trained to do. With too little noise the sketch's flaws
+still show through, the noisy input lies off the distribution the
+denoiser was trained on, and the output inherits the flaws; with too much,
+the layout is hidden as well.
+
+\emph{Inpainting} applies the idea to part of an image. At every reverse
+step, keep the masked region from the sampler but overwrite the
+unmasked region with the original image noised to the current step, so
+the model is forced to invent content that fits seamlessly around what's
+known. Dedicated inpainting models do better by also taking the mask and
+the masked image as extra input channels during training.
+
+\subsection{Add a control network: ControlNet}
+
+Suppose you want to condition on an edge map, a depth map or a stick-figure
+pose, and you have a big pretrained text-to-image model. Training a new
+model from scratch with the extra input would cost what the original did.
+Fine-tuning the original on a small dataset of (image, edge map) pairs
+risks wrecking what it knows. \emph{ControlNet} (Lvmin Zhang, Anyi Rao and
+Maneesh Agrawala, 2023) found a way to do neither.
+
+Freeze the pretrained network. Make a \emph{trainable copy} of its
+encoder half, initialised with the same weights, and feed the control
+image into the copy. Connect the copy to the original through
+\emph{zero convolutions}: $1 \times 1$ convolutions whose weights and biases
+start at exactly zero. For one block $\mathcal{F}$ with frozen parameters
+$\bm\Theta$, input features $\vect{h}$ and control features $\vect{u}$, the
+output becomes
+\begin{equation}\label{eq:ch07-controlnet}
+  \vect{y} = \mathcal{F}(\vect{h};\, \bm\Theta)
+   + \mathcal{Z}_2\big(\mathcal{F}(\vect{h} + \mathcal{Z}_1(\vect{u});\, \bm\Theta_{\text{copy}})\big),
+\end{equation}
+where $\mathcal{Z}_1, \mathcal{Z}_2$ are zero convolutions
+(Figure~\ref{fig:ch07-controlnet}). In the full model, the copy's outputs
+are added into the U-Net's skip connections.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small, >={Stealth[length=2mm]},
+    zc/.style={draw=lmgold!80!black, fill=lmgold!15, rounded corners=2pt, font=\footnotesize\sffamily, inner sep=4pt},
+    plus/.style={circle, draw=black!50, inner sep=0.6pt, font=\footnotesize}]
+  \node (h) at (0,0) {$\vect{h}$};
+  \node[lmnode, fill=black!6, draw=black!45, minimum height=0.8cm] (F) at (3.7,0) {\faLock\enspace frozen block $\mathcal{F}(\cdot\,; \bm\Theta)$};
+  \node[plus] (p2) at (7.7,0) {$+$};
+  \node (y) at (8.6,0) {$\vect{y}$};
+  \draw[lmarrow] (h) -- (F); \draw[lmarrow] (F) -- (p2); \draw[lmarrow] (p2) -- (y);
+  % control branch
+  \node[plus] (p1) at (1.1,-1.7) {$+$};
+  \node[lmnode, minimum height=0.8cm] (Fc) at (3.7,-1.7) {trainable copy\\$\mathcal{F}(\cdot\,; \bm\Theta_{\text{copy}})$};
+  \node[zc] (z2) at (6.5,-1.7) {zero conv $\mathcal{Z}_2$};
+  \node[zc] (z1) at (1.1,-3.0) {zero conv $\mathcal{Z}_1$};
+  \node[align=center, font=\footnotesize] (u) at (1.1,-4.1) {control $\vect{u}$: edges, depth or pose};
+  \draw[lmarrow] (u) -- (z1);
+  \draw[lmarrow] (z1) -- (p1);
+  \draw[lmarrow] (0.45,0) |- (p1);
+  \draw[lmarrow] (p1) -- (Fc);
+  \draw[lmarrow] (Fc) -- (z2);
+  \draw[lmarrow] (z2) -| (p2);
+\end{tikzpicture}
+\caption{One ControlNet block. The pretrained block (top) is frozen; a
+trainable copy (bottom) sees the same features plus the control signal,
+and its output is added back. Both connections pass through zero
+convolutions, so at the start of training the extra branch outputs exactly
+zero and the model behaves exactly like the original.}
+\label{fig:ch07-controlnet}
+\end{figure}
+
+At initialisation both zero convolutions output zero, so
+$\vect{y} = \mathcal{F}(\vect{h}; \bm\Theta)$: the combined model is
+\emph{exactly} the pretrained model, and its first samples are as good as
+the original's. Training can then only \emph{add} control, gradually. Compare
+the natural alternative, a freshly initialised branch: its random outputs
+would be added to the frozen network's features from the very first step,
+scrambling what the pretrained model does until training had repaired the
+damage. And because the copy starts from the pretrained weights rather
+than random ones, it begins already knowing how to read images.
+
+\begin{whybox}{If a zero convolution starts with all-zero weights, how does it ever learn anything?}
+It looks as if zero weights would block all gradients. They don't. Take
+one output of a zero convolution, $y = w\,a + b$, where $a$ is its input
+(here, a feature from the trainable copy) and $w = b = 0$ at the start.
+The gradients of the loss $\mathcal{L}$ are
+\begin{equation*}
+  \frac{\partial \mathcal{L}}{\partial w} = \frac{\partial \mathcal{L}}{\partial y}\, a, \qquad
+  \frac{\partial \mathcal{L}}{\partial b} = \frac{\partial \mathcal{L}}{\partial y}, \qquad
+  \frac{\partial \mathcal{L}}{\partial a} = \frac{\partial \mathcal{L}}{\partial y}\, w = 0.
+\end{equation*}
+The gradient for $w$ depends on the input $a$, not on $w$, so it is
+nonzero whenever $a$ and the upstream gradient are. Say
+$\partial\mathcal{L}/\partial y = 0.5$, $a = 2$ and the learning rate is
+$\eta = 0.1$: then $\partial\mathcal{L}/\partial w = 1$, and one gradient step
+moves $w$ from $0$ to $-0.1$.
+
+What \emph{is} blocked, for exactly one step, is the gradient flowing
+\emph{through} the zero convolution to whatever feeds it, since
+$\partial\mathcal{L}/\partial a = w = 0$. Everything upstream of
+$\mathcal{Z}_2$ (the trainable copy, and $\mathcal{Z}_1$ too) gets a zero
+gradient at first, so on the very first step only $\mathcal{Z}_2$ changes.
+From the second step on its weights are nonzero, and gradients reach the
+trainable copy and $\mathcal{Z}_1$ as well (Exercise~\ref{exr:ch07-zero}). What we must
+avoid is initialising \emph{both} the weights and the inputs at zero, and
+the copy's inputs are pretrained features, which are far from zero.
+\end{whybox}
+
+ControlNets have been trained for edge maps, depth, human pose, segmentation
+maps, scribbles and more, each on a modest dataset and modest compute, and
+several can be combined by adding their outputs. The same frozen-backbone
+philosophy runs through the other popular adaptations.
+
+\begin{inpractice}
+\textbf{Teaching a model new things cheaply.} \emph{Textual inversion}
+(Gal and colleagues, 2022) learns one new token embedding from a handful
+of photos of a subject, leaving the model untouched; the new ``word'' can
+then be used in prompts. \emph{DreamBooth} (Ruiz and colleagues, 2022)
+fine-tunes the whole model on a few photos tied to a rare identifier,
+with a regularising set of generic images so the model doesn't forget
+what ordinary members of the class look like. \emph{LoRA} adapters, which
+learn small low-rank updates to the attention weights
+(\seevol{11}{Chapter 2}), make such fine-tunes a few megabytes instead of
+gigabytes, which is why online galleries of community styles and
+characters became possible.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Beyond still images: video and audio}\label{sec:ch07-video}
+
+Nothing in this chapter's mathematics cares that $\vect{x}$ is a picture.
+Guidance, latent spaces and cross-attention need only a tensor that can
+be noised and a network that can denoise it. Video and audio are the two
+most visible beneficiaries.
+
+\textbf{Video} adds a time axis: a clip is a tensor of $F$ frames, each
+$H \times W \times 3$. Treating each frame as a separate image fails at once,
+since independent samples flicker, with the cat changing colour from frame
+to frame. The network must let frames talk to one another. Attending across
+all positions of all frames would cost the square of $F \cdot h \cdot w$,
+far too much, so early video diffusion models (Ho and colleagues' \emph{Video
+Diffusion Models}, 2022) \emph{factorised} attention: within each frame,
+positions attend to each other spatially; across frames, each position
+attends only to the same location in the other frames
+(Figure~\ref{fig:ch07-video}). Two cheaper attentions replace one
+impossible one.
+
+Training such models from scratch needs vast amounts of video, which is
+scarcer and costlier than captioned images. A common shortcut is to start
+from a pretrained text-to-image model, insert new temporal layers (temporal
+attention or convolution across frames) between its existing spatial ones,
+and train mainly the new layers on video; Meta's Make-A-Video (2022) and
+Stability AI's Stable Video Diffusion (2023) both built on image models in
+this spirit. The image model already knows what things look like; the new
+layers learn how they move.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small, >={Stealth[length=2mm]}]
+  \foreach \k in {0,...,4}{
+    \begin{scope}[shift={(\k*2.05,0)}]
+      \fill[accent!7] (0,0) rectangle (1.6,1.6);
+      \draw[accent!35, step=0.4] (0,0) grid (1.6,1.6);
+      \draw[accent!60] (0,0) rectangle (1.6,1.6);
+      \fill[lmcoral!55] (0.8,0.8) rectangle (1.2,1.2);
+      \pgfmathtruncatemacro{\fr}{\k+1}
+      \node[font=\footnotesize, text=black!60] at (0.8,-0.25) {frame \fr};
+    \end{scope}}
+  % temporal attention: frame 3's cell to the same cell in every other frame
+  \foreach \k in {0,1,3,4}{
+    \draw[<->, lmcoral, thick] (2*2.05+1.0,1.15) to[out=90, in=90, looseness=0.7] (\k*2.05+1.0,1.15);}
+  % spatial attention inside frame 3
+  \begin{scope}[shift={(2*2.05,0)}]
+    \foreach \p in {(0.2,0.2),(0.2,1.4),(1.4,0.2),(0.6,0.6)}{
+      \fill[lmblue!70] \p circle (1.6pt);
+      \draw[<-, lmblue, thick, shorten >=2pt] \p -- (1.0,1.0);}
+  \end{scope}
+  \node[font=\footnotesize, text=lmcoral!85!black] at (5.1,2.55) {temporal attention: the same location in every frame};
+  \node[font=\footnotesize, text=lmblue!85!black, align=center] at (5.1,-0.85) {spatial attention: all locations within one frame};
+  \draw[->, black!45] (0,-1.35) -- node[below, font=\footnotesize, text=black!55] {time} (9.8,-1.35);
+\end{tikzpicture}
+\caption{Factorised space--time attention for video. Instead of every
+position attending to every position in every frame, attention alternates
+between positions within a frame (blue) and the same position across
+frames (coral). Information still flows everywhere after a couple of
+layers, at a small fraction of the cost.}
+\label{fig:ch07-video}
+\end{figure}
+
+Later systems moved video into latent space with autoencoders that
+compress time as well as space, and replaced the U-Net with a
+Transformer. Peebles and Xie's \emph{Diffusion Transformers} (DiT, 2022)
+had already shown that cutting a latent image into patches and treating
+the patches as tokens, as a Vision Transformer does (\seevol{6}{Chapter 7}),
+scales well. OpenAI's Sora (announced in 2024) was described by its
+makers as a diffusion Transformer operating on ``spacetime patches'' of
+compressed video. Image models went the same way: Stable Diffusion~3 (2024)
+pairs a Transformer backbone with the rectified-flow objective of
+Chapter~\ref{ch:06}. The guidance and conditioning ideas of this chapter
+carry over unchanged.
+
+\textbf{Audio} came to diffusion early: DiffWave and WaveGrad (both 2020)
+generated raw waveforms, as Chapter~\ref{ch:05} mentioned. Because raw audio
+has tens of thousands of samples per second, most text-to-audio systems
+now follow the latent recipe instead: compress sound into a compact
+representation, often a mel-spectrogram (a picture of how energy at each
+frequency evolves over time) or the latent of a learned audio codec, run
+guided diffusion there, and decode. AudioLDM (2023), for instance, is a
+latent diffusion model conditioned on CLAP, an audio--text counterpart of
+CLIP.
+
+\begin{keyidea}
+Steering is a toolkit around one core. Guidance shapes \emph{what} is
+sampled; latent spaces make sampling affordable; cross-attention routes
+words to the right places; input images (SDEdit, inpainting) and add-on
+networks (ControlNet) bring spatial control. None of it changes the
+diffusion model's training objective, which is why the pieces combine so
+freely and carry over from images to video and sound.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+We started with a puzzle: why sample from anything other than the
+distribution the model learned? The answer came from Bayes' rule written
+for scores, which splits a conditional score into an unconditional one plus
+a classifier's input gradient. Scaling the classifier term aims at
+$p(\vect{x})\,p(\vect{c} \given \vect{x})^\gamma$, a caricature of the class
+that buys fidelity with diversity, and classifier-free guidance obtains the
+classifier implicitly, as the difference of two predictions from one
+network trained with its condition sometimes blanked. Latent diffusion made
+the whole enterprise cheap by letting an autoencoder handle perceptual
+detail; cross-attention let every image location consult the words of a
+prompt; SDEdit, inpainting and ControlNet added spatial control; and the
+same recipe, often with Transformers in place of U-Nets, now generates
+video and sound.
+
+\begin{recap}
+\begin{itemize}
+  \item You can train a conditional diffusion model by feeding the
+        condition to the noise predictor, and explain why its samples can
+        still be weakly tied to the condition.
+  \item You can derive Bayes' rule for scores, $\nabla \log q(\vect{x}_t
+        \given \vect{c}) = \nabla \log q(\vect{x}_t) + \nabla \log
+        q(\vect{c} \given \vect{x}_t)$, and explain why $q(\vect{c})$ drops
+        out.
+  \item You can explain what a guidance scale $\gamma$ targets,
+        $p(\vect{x})\,p(\vect{c} \given \vect{x})^\gamma$, and compute the
+        tilted distribution for Gaussians, including its overshoot and
+        narrowing.
+  \item You can derive classifier-free guidance, $\tilde{\bm\epsilon} =
+        \bm\epsilon_\varnothing + \gamma(\bm\epsilon_{\vect{c}} -
+        \bm\epsilon_\varnothing)$, implement it with condition dropout, and
+        translate between the $\gamma$ and $w = \gamma - 1$ conventions.
+  \item You can describe the fidelity--diversity trade-off of guidance
+        and why the guided sampler only approximately targets the tilted
+        distribution.
+  \item You can explain the two stages of latent diffusion and compute
+        how much it saves in numbers per image and attention cost.
+  \item You can write cross-attention with its shapes, compute it by hand,
+        and explain why it beats a single prompt vector and why word order
+        must come from the text encoder.
+  \item You can explain SDEdit's faithfulness--realism knob and why
+        ControlNet's zero convolutions start the model unchanged yet still
+        learn.
+  \item You can describe how the same ideas extend to video (factorised
+        attention, latent video, diffusion Transformers) and audio.
+\end{itemize}
+\end{recap}
+
+Throughout this chapter we have judged guidance by eye, and with toy
+measures that only work because we know the true distribution. For real
+images there is no true density to consult. How do you score a generator
+whose samples are photographs of things that never existed? How do you
+detect that it is copying its training data? Chapter~\ref{ch:08} takes up
+these questions, introduces the scores used to draw real fidelity--diversity
+curves, and steps back to see how VAEs, diffusion and autoregressive
+models fit into one picture.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} (a) Why does turning the guidance
+  scale above $1$ make samples more recognisable but less varied? Use the
+  tilted distribution in your answer. (b) Why does classifier-free guidance
+  train with the condition randomly replaced by $\varnothing$? What would
+  go wrong without this? (c) Latent diffusion trains its autoencoder and
+  its diffusion model separately. What does each stage learn, and what
+  does the split buy?
+  \label{exr:ch07-words}
+
+  \item \easy \emph{(Computation: latent costs.)} A latent diffusion model
+  uses $f = 8$ and $k = 4$ latent channels. (a) Give the latent shape for a
+  $768 \times 768$ RGB image, and the compression factor in numbers per
+  image. (b) How many position pairs does self-attention over the full
+  latent compare, and how many times more is that than for a $512 \times
+  512$ image? (c) Why does the compression factor in (a) not depend on
+  the image size?
+  \label{exr:ch07-cost}
+
+  \item \easy \emph{(Derivation: guiding with a logistic classifier.)} A
+  noisy-image classifier for two classes is $p(c = 1 \given \vect{x}_t) =
+  \sigma(\vect{a}\T\vect{x}_t + b)$, with $\sigma$ the logistic sigmoid.
+  (a) Show that $\nabla_{\vect{x}_t} \log p(c = 1 \given \vect{x}_t) = (1 -
+  \sigma(\vect{a}\T\vect{x}_t + b))\,\vect{a}$. (b) Describe the guidance
+  push when the classifier is confident that $\vect{x}_t$ is class $1$, and
+  when it is confident that $\vect{x}_t$ is class $0$. (c) What does this
+  suggest about why classifier guidance needed $\gamma > 1$ in practice?
+  \label{exr:ch07-logistic}
+
+  \item \medium \emph{(Derivation: what guidance targets.)} (a) Show that
+  the classifier-free guided score~\eqref{eq:ch07-cfg-score} is the
+  gradient of the logarithm of
+  $q(\vect{x}_t \given \vect{c})^\gamma\, q(\vect{x}_t)^{1-\gamma}$, and
+  that this function is proportional to
+  $q(\vect{x}_t)\,q(\vect{c} \given \vect{x}_t)^\gamma$. (b) With a
+  \emph{negative prompt} $\vect{c}^-$, the guided prediction is
+  $\bm\epsilon_{\vect{c}^-} + \gamma(\bm\epsilon_{\vect{c}} -
+  \bm\epsilon_{\vect{c}^-})$. What density's score does it follow? Write
+  it using classifier probabilities and explain why it avoids
+  $\vect{c}^-$.
+  \label{exr:ch07-tilt-deriv}
+
+  \item \medium \emph{(Computation: the Gaussian caricature.)} In the
+  setting of Example~\ref{ex:ch07-gauss-tilt} ($\mu = 2$, $\sigma^2 = 1$,
+  $\tau^2 = 5$): (a) find the tilted mean and standard deviation for
+  $\gamma = 2$ and $\gamma = 5$; (b) find the limits as $\gamma \to
+  \infty$, and explain in words why the mean stops at a finite value;
+  (c) for which values of $\gamma$ does the tilted distribution exist
+  (positive precision) when $\sigma^2 < \tau^2$?
+  \label{exr:ch07-gauss}
+
+  \item \medium \emph{(Computation: cross-attention.)} Using the matrices of
+  Example~\ref{ex:ch07-xattn}: (a) recompute the output for position 2;
+  (b) swap the order of the three tokens (permute the rows of $\mat{K}$ and
+  $\mat{V}$ in the same way) and show the outputs don't change; (c) double
+  every entry of $\mat{K}$ and recompute $\mat{A}$ for position 1. What does
+  scaling the keys do to the attention pattern?
+  \label{exr:ch07-xattn}
+
+  \item \medium \emph{(Derivation: zero convolutions.)} A ControlNet branch
+  computes $y = w\,\phi(v\,u) + b$, where $u$ is the control input, $v$ is a
+  weight of the trainable copy (pretrained, nonzero), $\phi$ is a smooth
+  nonlinearity, and $w = b = 0$ at initialisation. (a) Compute
+  $\partial\mathcal{L}/\partial w$, $\partial\mathcal{L}/\partial b$ and
+  $\partial\mathcal{L}/\partial v$ at initialisation in terms of $g =
+  \partial\mathcal{L}/\partial y$. (b) After one step of gradient descent
+  with learning rate $\eta$, which parameters have changed? (c) Show that
+  on the second step $\partial\mathcal{L}/\partial v \ne 0$ in general. (d) What
+  would go wrong if $v$ were also initialised to zero?
+  \label{exr:ch07-zero}
+
+  \item \hard \emph{(Derivation: guidance and noise don't commute.)} Let
+  $x_0 \given c \sim \mathcal{N}(\mu, \sigma^2)$ and $x_0 \sim \mathcal{N}(0,
+  \tau^2)$, and write $a = \bar\alpha_t$. (a) Show that at step $t$, the
+  noisy marginals are $\mathcal{N}(\sqrt{a}\,\mu,\, v_c)$ and $\mathcal{N}(0,\,
+  v_u)$ with $v_c = a\sigma^2 + 1 - a$, $v_u = a\tau^2 + 1 - a$. (b) Show that
+  the guided score $\gamma \nabla \log q(x_t \given c) + (1 - \gamma)\nabla
+  \log q(x_t)$ is the score of a Gaussian with precision $\lambda_t =
+  \gamma/v_c + (1-\gamma)/v_u$, and find its mean. (c) Compare it with the
+  noisy version of the tilted distribution, $\mathcal{N}(\sqrt{a}\,\tilde\mu,\,
+  a\tilde v + 1 - a)$, where $\tilde\mu, \tilde v$ are the tilted mean and
+  variance at $t = 0$. Show the two agree at $a = 1$ and at $a = 0$, and
+  evaluate both at $a = 0.5$ with $\mu = 2$, $\sigma^2 = 1$, $\tau^2 = 5$,
+  $\gamma = 3$. Which is narrower, and what does that predict about the
+  guided sampler's output?
+  \label{exr:ch07-commute}
+
+  \item \medium \emph{(Coding.)} Implement an exact noise predictor for the
+  setting of Exercise~\ref{exr:ch07-commute} (label $1$ means $\mathcal{N}(2,
+  1)$; \lstinline{NULL} means $\mathcal{N}(0, 5)$), using the result of
+  part (a) and Tweedie's formula. Run \lstinline{sample_cfg} from this
+  chapter with $200{,}000$ samples for $\gamma = 0, 1, 3$, and report the
+  sample means and variances. Compare with the tilted distribution of
+  Example~\ref{ex:ch07-gauss-tilt}.
+  \label{exr:ch07-code}
+\end{exlist}

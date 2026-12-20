@@ -18,9 +18,9 @@ S = (2,) + (64,) * 6 + (3,)
 SEEDS, MAXSTEPS, TARGET = (0, 1, 2), 1500, 0.1
 COL = {"sgd": lm.GRAY, "momentum": lm.CORAL, "adam": lm.ACCENT}
 NAME = {"sgd": "SGD", "momentum": "SGD + momentum ($\\beta=0.9$)", "adam": "Adam"}
-GRID = {"sgd": np.geomspace(0.01, 1.0, 9),
-        "momentum": np.geomspace(0.001, 0.1, 9),
-        "adam": np.geomspace(1e-4, 1e-1, 10)}
+GRID = {"sgd": np.geomspace(0.01, 1.0, 5),
+        "momentum": np.geomspace(0.001, 0.1, 5),
+        "adam": np.geomspace(1e-4, 1e-1, 7)}
 
 
 def steps_to(ks, L):
@@ -48,12 +48,13 @@ for kind in GRID:
     ks = curves[0][0]
     L = np.median(np.vstack([c[1] for c in curves]), axis=0)
     a1.semilogy(ks, L, color=COL[kind], lw=1.6)
-    lab = {"sgd": f"SGD\n$\\eta={best:.2g}$", "momentum": f"momentum\n$\\eta={best:.2g}$",
-           "adam": f"Adam\n$\\eta={best:.2g}$"}[kind]
     print("best", kind, best)
-    j = {"sgd": 52, "momentum": 31, "adam": 14}[kind]
-    a1.text(ks[j] * 1.06, L[j] * 1.25, lab, color=COL[kind], fontsize=7.5, va="bottom")
 a1.set_xlim(0, 800); a1.set_ylim(1e-3, 2)
+lm.annotate(a1, f"Adam\n$\\eta={GRID['adam'][np.nanargmin(res['adam'])]:.2g}$", xy=(212, 1.2e-2),
+            xytext=(15, 1.9e-3), color=lm.ACCENT)
+lm.annotate(a1, f"momentum, $\\eta={GRID['momentum'][np.nanargmin(res['momentum'])]:.2g}$",
+            xy=(226, 0.17), xytext=(430, 0.4), color=lm.CORAL)
+a1.text(560, 1.6e-3, f"SGD, $\\eta={GRID['sgd'][np.nanargmin(res['sgd'])]:.2g}$", color="#6f747c", fontsize=8.5)
 a1.set_xlabel("training step"); a1.set_ylabel("training loss")
 a1.set_title("(a) each at its best learning rate", loc="left")
 
@@ -62,7 +63,8 @@ for kind, lrs in GRID.items():
     y = res[kind]
     ok = np.isfinite(y)
     a2.loglog(lrs[ok], y[ok], "o-", color=COL[kind], ms=3.5, lw=1.5)
-    a2.plot(lrs[~ok], np.full((~ok).sum(), 1500), "x", color=COL[kind], ms=5, mew=1.3, clip_on=False)
+    jit = {"sgd": 1.0, "momentum": 0.9, "adam": 1.11}[kind]   # keep coincident crosses visible
+    a2.plot(lrs[~ok] * jit, np.full((~ok).sum(), 1500), "x", color=COL[kind], ms=5, mew=1.3, clip_on=False)
 a2.set_ylim(80, 1500)
 a2.set_yticks([100, 200, 500, 1000]); a2.set_yticklabels(["100", "200", "500", "1000"])
 a2.minorticks_off()
@@ -71,8 +73,9 @@ a2.set_ylabel("steps to loss $<0.1$")
 a2.set_title("(b) how fast, and how forgiving", loc="left")
 a2.text(0.33, 520, "SGD", color=lm.GRAY, fontsize=8)
 a2.text(0.0021, 1050, "momentum", color=lm.CORAL, fontsize=8, ha="right")
-a2.text(1.2e-4, 600, "Adam", color=lm.ACCENT, fontsize=8)
-a2.annotate("", xy=(0.0178, 280), xytext=(0.178, 280),
+a2.text(1.1e-4, 330, "Adam", color=lm.ACCENT, fontsize=8)
+a2.annotate("", xy=(0.026, 290), xytext=(0.27, 290),
             arrowprops=dict(arrowstyle="-|>", color=lm.CORAL, lw=0.8))
-a2.text(0.056, 300, "$\\div 10$", color=lm.CORAL, fontsize=7.5, ha="center", va="bottom")
+a2.text(0.085, 305, "$\\div 10$", color=lm.CORAL, fontsize=7.5, ha="center", va="bottom")
+a2.text(0.012, 88, "$\\times$ (top): diverged or too slow", fontsize=7, color="#555555")
 lm.save(fig, __file__, "ch06_race")

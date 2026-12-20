@@ -61,4 +61,6 @@ ax.text(2.2e-6, top * 0.62, "Adam", color=lm.ACCENT, fontsize=9, ha="center")
 ax.text(4e-8, top * 0.3, "SGD, $\\eta = 0.1$,\nsame gradients",
         color="#5f646c", fontsize=8, ha="center")
 ax.spines["bottom"].set_visible(False)
+ax.minorticks_off()
+ax.tick_params(axis="x", length=0, pad=2)
 lm.save(fig, __file__, "ch06_steps")

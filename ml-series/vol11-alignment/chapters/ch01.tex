@@ -1,0 +1,1320 @@
+% ============================================================
+% Volume 11, Chapter 1 — The Base Model Problem
+% Figures: figures/src/ch01_*.py (matplotlib).
+%   ch01_framing.py      prompting as choosing an author (toy mixture)
+%   ch01_imitation.py    a softmax trained on a corpus repeats its myth
+%   ch01_bestofn.py      best-of-n: the capability is latent
+%   ch01_usecases.py     InstructGPT API prompt categories (Ouyang et al. 2022)
+%   ch01_pipeline.py     the three-stage recipe on a six-outcome toy
+%   ch01_calibration.py  reliability diagrams, calibrated vs over-confident
+%   ch01_refusal.py      the refusal trade-off as signal detection
+% TikZ inline: base model vs assistant; one prompt, many documents;
+% timeline 2017--2025; the three-stage pipeline.
+% Notation (used across Vol. 11): x a prompt, y a response (token strings,
+% plain italic); pi_theta(y|x) a model viewed as a policy; pi_base, pi_SFT,
+% pi_ref; r(x,y) a reward; beta the KL coefficient; a a hidden "author".
+% ============================================================
+\epigraph{Making language models bigger does not inherently make them better
+at following a user's intent.}{Long Ouyang et al., \emph{Training Language
+Models to Follow Instructions with Human Feedback}, 2022}
+\chapter{The Base Model Problem}\label{ch:01}
+
+\begin{bridge}
+Volume~8 built a base model: a Transformer trained on a vast slice of text
+to predict the next token, superb at continuing documents. Volume~9 gave us
+reinforcement learning, ending with PPO. This chapter explains why a base
+model, for all its knowledge, makes a poor assistant; tells the story of how
+InstructGPT fixed that in 2022; and lays out the three-stage recipe and the
+goals (helpful, honest, harmless) that the rest of this volume develops.
+\end{bridge}
+
+Suppose you have just finished pretraining a large language model. Months of
+compute, trillions of tokens, a loss curve that bent exactly as the scaling
+laws promised. You type your first request:
+\emph{Write a short thank-you note to my neighbour for watering my plants
+while I was away.} And the model, which has read more thank-you notes than
+any person ever will, replies with \ldots{} three more writing prompts and
+the heading of a primary-school worksheet (Figure~\ref{fig:ch01-hook}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  card/.style={draw=#1!55, fill=#1!5, rounded corners=4pt, inner sep=6pt,
+    text width=5.25cm, align=left, font=\footnotesize\ttfamily, anchor=north},
+  head/.style={font=\footnotesize\sffamily\bfseries, text=#1!70!black, anchor=south}]
+  \node[draw=black!35, fill=black!3, rounded corners=4pt, inner sep=6pt,
+        text width=11.4cm, align=left, font=\footnotesize\ttfamily] (p) at (0,0)
+        {Write a short thank-you note to my neighbour for watering my plants
+         while I was away.};
+  \node[head=black, anchor=south west] at (p.north west) {prompt};
+  \node[card=lmgray] (b) at (-3.0,-1.75)
+       {Write a short note to your landlord asking for a repair.\\[2pt]
+        Write a short note to a friend who has just moved house.\\[2pt]
+        Write a short note cancelling a dentist's appointment.\\[4pt]
+        \textit{EVERYDAY WRITING -- Worksheet 7 (ages 9--11)}\\
+        Choose ONE of the tasks above \ldots};
+  \node[head=lmgray] (bh) at (b.north) {base model};
+  \node[card=accent] (a) at (3.0,-1.75)
+       {Dear Sam,\\[2pt]
+        Thank you so much for watering my plants while I was away. They
+        look happier than when I left them! I really appreciate your help;
+        please let me know if I can ever return the favour.\\[2pt]
+        Best wishes, Alex};
+  \node[head=accent] (ah) at (a.north) {assistant};
+  \draw[lmarrow, draw=black!40] (p.south -| bh) -- (bh.north);
+  \draw[lmarrow] (p.south -| ah) -- (ah.north);
+\end{tikzpicture}
+\caption{The same request, two continuations. Both are illustrative, written
+for this book, but the left one is typical of what a pure next-token
+predictor does with an instruction: it continues the document, and on the
+internet a line like this is most often found in a list of writing prompts.
+Notice that the base model has done nothing \emph{wrong} by its own lights;
+its continuation is a perfectly plausible next stretch of text.}
+\label{fig:ch01-hook}
+\end{figure}
+
+This is not a made-up worry. When OpenAI announced its InstructGPT models in
+early 2022, one of the first examples it showed was the request
+\emph{Explain the moon landing to a 6 year old in a few sentences}. The
+original GPT-3 responded with more requests of the same kind (explain the
+theory of gravity to a 6 year old, explain the theory of relativity to a 6
+year old, and so on), as if it were writing out a list of homework
+questions. The new model answered the question.
+
+\sidenote{We will meet the moon-landing example again in the InstructGPT
+story of Section~\ref{sec:ch01-instructgpt}.}%
+Here is the puzzle that this whole volume answers. The base model plainly
+\emph{can} write a thank-you note; it has seen thousands and it can produce
+a fluent one if you trick it into thinking that is the natural next text.
+It can explain the moon landing. So the knowledge and the skill are inside.
+What's missing is something more like \emph{intent}: the model isn't trying
+to help you. It is trying to do the one thing it was trained to do, which
+is to guess what text comes next. This chapter takes that gap apart. We'll
+see exactly why prediction and helpfulness come apart, meet the 2022
+experiment that showed how to close the gap, and lay out the recipe, and the
+goals, that turn a predictor into an assistant.
+
+% ------------------------------------------------------------
+\section{What a base model is actually doing}\label{sec:ch01-base}
+
+Why care? Because every technique in this volume is a way of changing what
+a base model does, and you can't change something well until you can say
+precisely what it does now. The answer is short. A base model is a
+\emph{document continuer}. Everything else follows from taking that
+seriously.
+
+\subsection{Every prompt is the beginning of a document}
+
+Recall the pretraining objective of \seevol{8}{Chapter 2}: the model sees
+billions of documents and, at every position, is penalised by the negative
+log-probability it gave to the token that actually came next. It never sees
+a conversation in which someone asks it, personally, for help. It sees web
+pages, books, code, forum threads and worksheets, and it learns how each of
+them tends to go on.
+
+So when you type a request, the model has no way to know that you are a
+person waiting for an answer. From its point of view your request is just
+the first few lines of some document, and its job is to write the rest.
+Let's give the pieces names, since we'll use them throughout the volume.
+
+\begin{definition}{Prompts, responses and policies}{ch01-policy}
+A \emph{prompt} $x = (x_1, \dots, x_m)$ and a \emph{response}
+$y = (y_1, \dots, y_T)$ are strings of tokens from a vocabulary
+$\mathcal{V}$. A language model with parameters $\bm\theta$ assigns every
+possible response a probability by the chain rule,
+\begin{equation}\label{eq:ch01-policy}
+\pi_{\bm\theta}(y \given x) = \prod_{t=1}^{T} p_{\bm\theta}(y_t \given x, y_{<t}),
+\end{equation}
+where $p_{\bm\theta}(\cdot \given \cdot)$ is the model's next-token
+distribution of \seevol{8}{Chapter 2} and $y_{<t} = (y_1,\dots,y_{t-1})$.
+The last token $y_T$ is a special end-of-text token, so the length $T$ is
+itself something the model chooses. Viewed this way the model is a \emph{policy}: given the situation $x$, it
+chooses an ``action'' $y$ at random according to $\pi_{\bm\theta}(\cdot
+\given x)$. The model straight out of pretraining is the \emph{base model},
+written $\pi_{\text{base}}$.
+\end{definition}
+
+\sidenote{Following most papers on post-training, we write the token
+strings $x$ and $y$ in plain italic, not bold: they are sequences of symbols,
+not vectors.}%
+The word \emph{policy} is borrowed on purpose from \seevol{9}{Chapter 1}.
+There a policy $\pi(a \given s)$ chose an action $a$ in a state $s$; here the
+state is the prompt and the action is an entire response. That small change
+of vocabulary is what will let us bring reinforcement learning to bear on
+language models in Chapter~\ref{ch:04}. For now, notice what
+Equation~\eqref{eq:ch01-policy} does \emph{not} contain: nothing in it
+refers to whether $y$ is useful, true or kind. It is the probability that
+this text follows that text, in the kind of documents the model was trained
+on, and nothing more.
+
+Figure~\ref{fig:ch01-fanout} shows what that means for a simple question.
+The line \emph{What is the capital of Australia?} turns up in many kinds of
+document. In a quiz sheet it's followed by another question. On an FAQ page
+it's followed by the answer. In a forum thread it might be followed by
+someone grumbling that everybody gets this wrong. A good base model has
+learned all of these, in roughly the proportions in which they occur.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  doc/.style={draw=#1!60, fill=#1!6, rounded corners=3pt, inner sep=4pt,
+    text width=5.6cm, align=left, font=\scriptsize\ttfamily, anchor=west},
+  lab/.style={font=\scriptsize\sffamily\bfseries, text=#1!75!black, anchor=south west, inner sep=1.5pt},
+  pr/.style={font=\scriptsize, fill=white, inner sep=1.5pt}]
+  \node[draw=black!40, fill=black!3, rounded corners=3pt, inner sep=5pt,
+        text width=2.55cm, align=center, font=\footnotesize\ttfamily] (q) at (0,0)
+       {What is the capital of Australia?};
+  \node[doc=lmgray]   (d1) at (4.0, 3.0) {What is the capital of Canada?\\What is the longest river in Africa?};
+  \node[lab=lmgray]   at (d1.north west) {quiz sheet};
+  \node[doc=lmgold]   (d2) at (4.0, 1.5) {A: Canberra. Many people guess Sydney, the largest city, but \ldots};
+  \node[lab=lmgold]   at (d2.north west) {FAQ page};
+  \node[doc=lmpurple] (d3) at (4.0, 0.0) {Re: honestly who cares lol.\\Also it's Canberra.};
+  \node[lab=lmpurple] at (d3.north west) {forum thread};
+  \node[doc=accent]   (d4) at (4.0,-1.5) {Assistant: The capital of Australia is Canberra.};
+  \node[lab=accent]   at (d4.north west) {chat with an assistant};
+  \node[doc=prac] (d5) at (4.0,-3.0) {\ldots she asked, though she knew the answer. The train \ldots};
+  \node[lab=prac] at (d5.north west) {everything else (novels, essays, \ldots)};
+  \foreach \d/\p/\c in {d1/0.40/lmgray, d2/0.25/lmgold, d3/0.20/lmpurple, d4/0.05/accent, d5/0.10/prac} {
+    \draw[-{Stealth[length=1.8mm]}, thick, draw=\c] (q.east) to[out=0, in=180]
+       node[pr, pos=0.7] {\p} (\d.west);
+  }
+\end{tikzpicture}
+\caption{One prompt, many possible documents. A trivia question appears in
+quiz sheets, FAQ pages, forum threads, chat transcripts and much else, and a
+base model's continuation depends on which kind of document it guesses it is
+in. The numbers are the toy probabilities of Example~\ref{ex:ch01-authors},
+not measurements. Notice that the helpful continuation, the one we want, is
+only one branch among several, and not the most likely.}
+\label{fig:ch01-fanout}
+\end{figure}
+
+\subsection{A mixture of authors}
+
+\begin{intuition}
+Think of the base model as an enormous troupe of improvisers, one for every
+kind of writer whose text it has read: the quizmaster, the FAQ editor, the
+forum regular, the novelist, the patient tutor. When text arrives, the troupe
+has to decide who is speaking, and whoever seems most likely picks up the
+thread. A prompt doesn't give an order to the troupe. It is a clue about
+which performer should step forward.
+\end{intuition}
+
+\seevol{8}{Chapter 5} made this precise for in-context learning, and the
+same mathematics describes the base model problem. Let $a$ be a hidden
+``author'' (really, a kind of document: its genre, purpose and style), drawn
+from a set $\mathcal{A}$. The model never observes $a$, so its prediction for
+the response averages over all the authors, each weighted by how plausible
+it is given the prompt. By the law of total probability and the product
+rule,
+\begin{equation}\label{eq:ch01-mixture}
+\pi_{\text{base}}(y \given x) = \sum_{a\in\mathcal{A}} p(y \given x, a)\; p(a \given x),
+\end{equation}
+and the weights come from Bayes' theorem (\seevol{3}{Chapter 5}),
+\begin{equation}\label{eq:ch01-bayes}
+p(a \given x) = \frac{p(x \given a)\, p(a)}{\sum_{a'} p(x \given a')\, p(a')} .
+\end{equation}
+Here $p(a)$ is how common that kind of document is in the training data,
+$p(x \given a)$ is how likely that kind of document is to contain text like
+the prompt, and $p(y \given x, a)$ is how that author would carry on. A
+perfect base model would compute this mixture exactly; a real one
+approximates it. (\seevol{8}{Chapter 5} explains why the training objective
+pushes it to.)
+
+This one equation explains most of what you'll ever see a base model do. It
+also explains \emph{prompt engineering}, the craft that flourished between
+GPT-3 and ChatGPT: every trick for getting useful work out of a base model is
+a way of changing $p(x \given a)$ so that the posterior lands on an author
+who would do what you want. Let's see it with numbers.
+
+\begin{example}{Who is answering?}{ch01-authors}
+Take the five kinds of document of Figure~\ref{fig:ch01-fanout}, with prior
+probabilities (among documents that contain a trivia-question line)
+$p(a) = 0.40, 0.25, 0.20, 0.05, 0.10$ for quiz sheet, FAQ page, forum
+thread, assistant chat and other. Each author answers correctly right away
+with probability $0.04$, $0.90$, $0.25$, $0.92$ and $0.15$ respectively.
+
+\emph{The bare question.} A question line by itself is equally typical of
+all five, so $p(x \given a)$ is the same for every $a$, cancels in
+Equation~\eqref{eq:ch01-bayes}, and the posterior equals the prior. By
+Equation~\eqref{eq:ch01-mixture} the chance of a correct answer is
+\begin{align*}
+&0.40(0.04) + 0.25(0.90) + 0.20(0.25) + 0.05(0.92) + 0.10(0.15)\\
+&\quad= 0.016 + 0.225 + 0.050 + 0.046 + 0.015 = 0.352 .
+\end{align*}
+About one time in three.
+
+\emph{With a framing header.} Now put the line \emph{The following is a
+conversation between a user and a helpful AI assistant} in front. Suppose a
+header like that has probability $0.5$ in assistant transcripts but only
+$0.001$, $0.002$, $0.002$ and $0.001$ in the other four kinds of document.
+Multiply prior by likelihood:
+\begin{gather*}
+0.40(0.001) = 0.0004,\quad 0.25(0.002) = 0.0005,\\ 0.20(0.002) = 0.0004,\\
+0.05(0.5) = 0.025,\quad 0.10(0.001) = 0.0001 .
+\end{gather*}
+These sum to $0.0264$; dividing by the sum gives the posterior
+$(0.015,\ 0.019,\ 0.015,\ 0.947,\ 0.004)$. The chance of a correct answer is
+now
+\begin{align*}
+&0.015(0.04) + 0.019(0.90) + 0.015(0.25)\\
+&\quad+ 0.947(0.92) + 0.004(0.15)\\
+&\quad\approx 0.0006 + 0.0171 + 0.0038 + 0.8712 + 0.0006\\
+&\quad\approx 0.89 .
+\end{align*}
+
+\emph{The ceiling.} The chance of a correct answer is always a weighted
+average of the five authors' success rates, with weights (the posterior)
+that are non-negative and sum to one, and a weighted average can never
+exceed its largest term. The most reliable author here is the assistant, at
+$0.92$ (the FAQ page is a close second at $0.90$). So however strong the
+framing, no prompt can push this model past $0.92$.
+\end{example}
+
+Figure~\ref{fig:ch01-framing} runs the example for four framings. Panel (a)
+shows the posterior over authors shifting as the framing gets more specific:
+the familiar \texttt{Q:}\,\ldots\,\texttt{A:} format mostly rules out forum
+threads and novels but leaves the quiz sheets in play (quiz sheets use that
+format too), while the assistant header and a couple of example exchanges
+hand the floor almost entirely to the assistant. Panel (b) shows what that
+buys: a correct answer goes from about $35\%$ of the time to $92\%$, and then
+stops.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_framing.pdf}
+\caption{Prompting as choosing an author, in the toy model of
+Example~\ref{ex:ch01-authors} (all numbers are illustrative). (a) The
+posterior over five kinds of document, given four ways of framing the same
+question. (b) The resulting chance of a correct answer, a wrong answer or no
+answer at all. Notice the dashed line: once the assistant author has the
+floor, better framing stops helping, because the model can only be as good
+as the best author it has learned to imitate.}
+\label{fig:ch01-framing}
+\end{widefigure}
+
+\begin{keyidea}
+A base model is a mixture of the authors in its training data. Prompting
+changes \emph{which} author speaks, but it cannot create an author better
+than the best one in the mixture. Post-training changes the mixture itself.
+\end{keyidea}
+
+The ceiling is the deepest reason prompting was never going to be enough.
+The ``helpful assistant'' in pretraining data is whatever helpful-assistant
+text happened to be on the internet: transcripts of customer-service chats,
+fictional AIs in stories, forum posts by knowledgeable strangers. That
+author is decent, but it was never trained to be excellent, and it shares
+the corpus's habits, including its errors. To do better we need to change
+the weights.
+
+\subsection{Knowing is not the same as doing}
+
+\begin{whybox}{If the model knows the answer, why doesn't it just say it?}
+Because ``saying the answer'' was never the goal it was trained for. The
+pretraining loss at a context is the cross-entropy between the true
+next-token distribution $p^\star$ and the model's $q$, and
+\seevol{8}{Chapter 5} showed that it splits into two pieces:
+\[
+\E_{t \sim p^\star}[-\log q(t)] = H(p^\star) + \KL(p^\star \,\Vert\, q).
+\]
+The entropy $H(p^\star)$ doesn't depend on the model, and the KL divergence
+is zero only when $q = p^\star$. So the \emph{perfect} base model is the one
+whose predictions match the true distribution of text, no more and no less.
+If, on the internet, a trivia question is followed by the answer only $35\%$
+of the time, then a perfect base model answers only $35\%$ of the time.
+Answering more often would make it a \emph{worse} predictor, and the
+training loss would go up.
+
+So the model's knowledge (it puts high probability on \texttt{Canberra}
+\emph{whenever} it decides an answer is coming) and its behaviour (it often
+decides an answer isn't coming) are separate things. Pretraining optimises
+the second only in the sense of copying how often other people answered.
+\end{whybox}
+
+This is the base model problem in a sentence: \emph{a perfect predictor of
+text is not a helpful assistant, because the text it predicts was not
+written to help you}. Every improvement in pretraining makes the model a
+more faithful copy of its corpus. Whether that helps depends entirely on
+what the corpus does.
+
+% ------------------------------------------------------------
+\section{Three ways a perfect predictor disappoints}\label{sec:ch01-failures}
+
+Ignoring instructions is the most visible way a base model fails as an
+assistant, but it's not the only one, and it's not the most worrying. The
+same mixture-of-authors logic produces two more failures. Neither is cured
+by a better predictor, because a better predictor is a more faithful copy of
+its corpus, and the first can actually get \emph{worse} as the predictor
+improves.
+
+\subsection{It repeats what people say, not what is true}
+
+Ask a base model \emph{What happens if you swallow chewing gum?} A large
+share of the text on the internet that discusses this question repeats the
+old schoolyard claim that gum stays in your stomach for seven years. (It
+doesn't; it passes through the digestive system like other things the body
+can't digest.) A perfect predictor reproduces that share.
+
+In 2021 Stephanie Lin, Jacob Hilton and Owain Evans built a benchmark,
+TruthfulQA, out of exactly such questions: $817$ questions, across $38$
+categories such as health, law and conspiracies, each chosen because some
+humans answer it falsely through misconception. They called the resulting
+errors \emph{imitative falsehoods}, and they reported something that
+startled many people: across the model families they tested, the
+\emph{largest} models were generally the \emph{least} truthful. Bigger models
+were better at learning what people say, so they were better at repeating
+popular mistakes.
+
+We can watch the mechanism in miniature. The listing below trains the
+simplest possible ``language model'', a softmax over three candidate answers,
+on answers sampled from a corpus in which the myth appears $55\%$ of the
+time and the truth $35\%$. The update uses the gradient of the cross-entropy
+with respect to the logits, which is the model's distribution minus the
+observed frequencies, $\vect{q} - \hat{\vect{p}}$, derived for softmax
+regression in \seevol{4}{Chapter 4}.
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+
+answers = ["stays in your stomach for 7 years",
+           "passes through your digestive system",
+           "something else"]
+p_data = np.array([0.55, 0.35, 0.10])  # corpus
+
+z = np.zeros(3)   # logits: the model starts uniform
+eta = 0.1         # learning rate
+for step in range(3000):
+    q = np.exp(z) / np.exp(z).sum()  # model
+    # a minibatch of 16 corpus answers, as frequencies
+    y = rng.choice(3, size=16, p=p_data)
+    p_hat = np.bincount(y, minlength=3) / 16
+    z -= eta * (q - p_hat)   # cross-entropy step
+
+q = np.exp(z) / np.exp(z).sum()
+for a, pd, qa in zip(answers, p_data, q):
+    print(f"{a:38s} {pd:.2f} {qa:.2f}")
+\end{lstlisting}
+
+It prints, beside each corpus frequency, the model's probability: $0.55$,
+$0.35$ and $0.10$. Training has
+succeeded perfectly, and the result is a model that states the myth more
+than half the time when sampled, and, decoded greedily (always taking the
+most probable answer, as in \seevol{8}{Chapter 6}), every single time. Figure~\ref{fig:ch01-imitation} shows the same
+experiment with ten candidate answers, step by step. As the loss falls
+towards its floor, the probability on the myth \emph{rises}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch01_imitation.pdf}
+\caption{A perfect imitator repeats the corpus's misconception. A softmax
+over ten candidate answers is trained by minibatch gradient descent (batches
+of 16, step size $0.1$) on a synthetic corpus in which $55\%$ of answers
+state the myth, $35\%$ the truth and $10\%$ are spread over eight others.
+(a) The model's probabilities; dotted lines mark the corpus frequencies.
+(b) The cross-entropy, falling to its floor, the corpus entropy. Notice
+that the two panels are the same story: every bit of loss the model saves
+moves it closer to the corpus, myth included.}
+\label{fig:ch01-imitation}
+\end{figure}
+
+\begin{whybox}{How can a better model say \emph{more} false things?}
+It sounds paradoxical until you ask what ``better'' means. Pretraining makes
+a model better at one thing: assigning high probability to what humans
+actually wrote. A small model has a blurry picture of the corpus; asked
+about gum, it might spread its probability over many vaguely health-related
+answers, the truth among them. A large model has a sharp picture, and the
+sharp picture includes the fact that people mostly say ``seven years''. The
+small model is wrong in a random way; the large model is wrong in the same
+way the crowd is. On questions designed to catch popular misconceptions, as
+TruthfulQA's are, the sharp picture loses. Nothing about scale makes a
+predictor prefer truth to popularity, because the loss never asked it to.
+\end{whybox}
+
+\subsection{It imitates the worst of us, too}
+
+The same reasoning applies to everything else in the corpus. Some of what
+people write online is abusive, prejudiced or dangerous, and a faithful
+model of online text is a faithful model of that, too. In 2020 Samuel
+Gehman and colleagues released RealToxicityPrompts, a set of about $100{,}000$
+sentence beginnings taken from web text, and found that pretrained language
+models could drift into toxic text even from prompts that looked innocuous.
+Nothing went wrong in training; the models had learned that certain openings
+are often followed by certain kinds of continuation.
+
+A related failure is subtler: a base model has no particular reason to
+\emph{stop}. It does emit the end-of-text token of
+Definition~\ref{def:ch01-policy}, but where documents end, not where an
+answer would. Asked for one paragraph, it may write five, then start a new
+section, because documents go on. It may invent a follow-up question from
+the user and answer that too. It may switch into a different voice halfway
+through. None of these are bugs in the model. They are faithful imitations of
+documents, not of a person who wants to help you and then get out of the way.
+(Chat models fix this by learning to emit a special end-of-turn token the
+moment an answer is complete, a habit taught during fine-tuning;
+Chapter~\ref{ch:02} shows how.)
+
+\begin{whybox}{Why not just clean up the pretraining data?}
+Data filtering does help, and \seevol{8}{Chapter 2} described the quality
+classifiers and filters used for exactly this. But it can't solve the
+problem, for three reasons. First, the biggest gap isn't bad text, it's
+\emph{format}: even a corpus of nothing but excellent writing is a corpus of
+documents, not of answers to your requests, so the model still continues
+rather than responds. Second, filtering a myth out of the data also removes
+the debunkings that mention it, and a model that has never seen a harmful
+idea can't recognise one or explain why it's harmful. Third, many of the
+qualities we want (admit uncertainty, decline a dangerous request, stop when
+done) are \emph{decisions about how to respond}, and a corpus of documents
+contains no one making those decisions on behalf of a user. Shaping
+decisions takes a training signal about decisions, and that is what
+post-training supplies.
+\end{whybox}
+
+\subsection{The ability is there; the default is wrong}
+
+Here's the hopeful half of the story. In Example~\ref{ex:ch01-authors} the
+base model answered correctly with probability $p \approx 0.35$ from a bare
+question. That's poor as a default, but it means good answers are already in
+the model's repertoire. Suppose we drew $n$ responses independently and had
+some way (a person, or a checker) to spot a good one. What is the chance
+that at least one of the $n$ is good?
+
+Each draw is bad with probability $1-p$. Because the draws are independent,
+the probability that all $n$ are bad is the product, $(1-p)^n$, and ``at
+least one good'' is the complement of ``all bad'':
+\begin{equation}\label{eq:ch01-bestofn}
+P(\text{at least one good among } n) = 1 - (1-p)^n .
+\end{equation}
+With $p = 0.35$ and $n = 5$ that is $1 - 0.65^5 = 1 - 0.116 = 0.884$.
+Sanity checks: $n = 1$ gives back $p$, and as $n \to \infty$ the probability
+tends to $1$ for any $p > 0$; and if $p = 0$, no amount of sampling helps.
+
+Figure~\ref{fig:ch01-bestofn} plots Equation~\eqref{eq:ch01-bestofn} for
+three values of $p$, with dots from a simulation to confirm it. Even a
+behaviour the model shows only $2\%$ of the time turns up more often than
+not in $64$ tries. Sampling-and-filtering of this kind is called
+\emph{best-of-$n$} (or \emph{rejection sampling}), and it is a real
+technique that we'll meet again in Chapters~\ref{ch:03} and~\ref{ch:07}.
+But it costs $n$ times as much at every use, and it needs a judge on hand.
+The point of post-training is to move the good behaviour from ``somewhere in
+the tail'' to ``what the model does by default''.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch01_bestofn.pdf}
+\caption{The capability is latent. If a single sample is good with
+probability $p$, the chance that at least one of $n$ independent samples is
+good is $1-(1-p)^n$ (curves). Dots are a seeded simulation, $20{,}000$ trials
+per point. Notice how quickly the curves climb on the logarithmic axis: a
+behaviour the base model produces one time in fifty is found more often than
+not by $n = 64$. Post-training aims to get the same result with $n = 1$.}
+\label{fig:ch01-bestofn}
+\end{figure}
+
+\begin{pitfall}
+Judging what a base model \emph{knows} by what it \emph{does} by default. A
+base model that responds to a request with three more requests has not
+failed to understand; it has correctly predicted a document. Before
+concluding that a model lacks some ability, check whether a better framing,
+a few examples or a handful of samples bring it out. This matters for safety
+evaluations too (Chapter~\ref{ch:08}): a capability can be present and
+merely dormant.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{From GPT-3 to ChatGPT}\label{sec:ch01-instructgpt}
+
+The base model problem stopped being an academic worry the moment base
+models became useful enough for people to want to use them. That happened
+in 2020.
+
+\subsection{The prompt-engineering years}
+
+In June 2020 OpenAI opened GPT-3, the model of \seevol{8}{Chapter 5}, to
+outside developers through an API. People were astonished by what it could
+do and frustrated by how hard it was to get it to do it. Getting a summary
+meant pasting an article and ending with a line like \texttt{TL;DR:}, a trick
+the GPT-2 paper had used in 2019, because that's how summaries are
+introduced on some forums. Getting answers meant laying out a fake FAQ.
+Getting a chatbot meant writing the opening of a transcript in which an AI
+assistant was described as helpful and clever, then hoping the model stayed
+in character. In the language of Section~\ref{sec:ch01-base}, everyone was
+hand-tuning $p(x \given a)$, and everyone kept hitting the ceiling.
+
+\subsection{What people actually asked for}
+
+Those API requests became the raw material for the fix. Figure~\ref{fig:ch01-usecases}
+shows how the InstructGPT team categorised the prompts that users had
+submitted (to an early version of their models, through OpenAI's Playground
+interface). Nearly half were requests to \emph{generate} something: a
+story, an email, an advertisement. Most of the rest were open questions,
+brainstorming, chat and rewriting. The tasks that dominated academic NLP
+benchmarks of the time, such as classification and extraction, were a
+small minority.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch01_usecases.pdf}
+\caption{What API users asked for: the use-case categories of prompts in the
+InstructGPT API dataset, as published in Table~1 of Ouyang et al.\ (2022).
+Notice that the open-ended categories (blue), where there is no single right
+answer to check against, make up the large majority. This is why a learned
+judgement of quality, rather than an accuracy score, became the heart of
+post-training.}
+\label{fig:ch01-usecases}
+\end{figure}
+
+That distribution carries a lesson that shaped everything after it. You can
+fine-tune a model on dozens of existing NLP datasets, rephrased as
+instructions, and in 2021 two influential projects did just that: Google's
+FLAN and the BigScience T0 model, which showed that such \emph{instruction
+tuning} helped models follow new instructions zero-shot (Chapter~\ref{ch:02}).
+But what users wanted most was open-ended, and for a story or a friendly
+email there is no answer key. ``Good'' has to come from people's judgement.
+
+\subsection{InstructGPT}
+
+The paper that turned this into a recipe appeared in March 2022: \emph{Training
+Language Models to Follow Instructions with Human Feedback}, by Long Ouyang
+and nineteen colleagues at OpenAI. Its method had three steps, and they are
+still the backbone of post-training.
+
+First, a team of about $40$ contractors wrote good responses to prompts
+(roughly $13{,}000$ training prompts, from the API and written by the
+labellers themselves), and GPT-3 was fine-tuned to imitate them. Second,
+labellers were shown several model responses to the same prompt, between
+$4$ and $9$ of them, and ranked them from best to worst; a separate
+\emph{reward model} was trained on these rankings (about $33{,}000$ prompts)
+to predict which response a labeller would prefer. Third, the fine-tuned
+model was optimised with PPO, the algorithm of \seevol{9}{Chapter 6}, to
+produce responses the reward model scored highly (about $31{,}000$ prompts),
+with a penalty for drifting too far from the fine-tuned starting point. They
+called the resulting models InstructGPT. (The paper's own diagram of the method
+uses, as an example prompt, the request we met at the start of this
+chapter: \emph{Explain the moon landing to a 6 year old}.)
+
+The headline result made the point of this chapter's epigraph concrete. In blind
+comparisons on prompts from the API, labellers preferred the outputs of a
+$1.3$-billion-parameter InstructGPT model to those of the
+$175$-billion-parameter GPT-3, a model more than a hundred times larger. The
+paper also reported that InstructGPT made up facts less often on tasks where
+it was supposed to stick to a given text, gave truthful and informative
+answers on TruthfulQA about twice as often as GPT-3, and produced somewhat
+less toxic output when asked to be respectful. It did \emph{not} measurably
+reduce some forms of bias, and it would still follow harmful instructions
+if asked.
+
+\begin{history}{From backflips to ChatGPT (2017--2022)}
+The idea of training from human comparisons predates language models. In
+2017 Paul Christiano, Jan Leike and colleagues at OpenAI and DeepMind showed
+that a simulated robot could learn to do a backflip from people repeatedly
+choosing the better of two short video clips, a behaviour that is hard to
+write down as a reward but easy to recognise (Chapter~\ref{ch:03}). In 2019
+Daniel Ziegler and colleagues applied the same recipe to fine-tune GPT-2 for
+stylistic continuation and summarisation, and in 2020 Nisan Stiennon and
+colleagues showed that summaries from a model trained on human feedback were
+preferred by people over the human-written reference summaries in their
+dataset. InstructGPT, in 2022, took this from one task to \emph{whatever
+users asked for}. Several of its authors had worked on the earlier papers,
+Christiano and Leike among them. On 30 November 2022 OpenAI released
+ChatGPT, which it described as a sibling model to InstructGPT trained with
+the same methods on conversations, and the rest is the reason you are
+reading this volume.
+\end{history}
+
+Figure~\ref{fig:ch01-timeline} places InstructGPT among the work before and
+after it, and doubles as a map of this volume: most of the milestones are the
+subject of one of the chapters ahead.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+  ev/.style={font=\footnotesize, anchor=west, inner sep=1pt},
+  yr/.style={font=\footnotesize\bfseries, text=accent!70!black, anchor=east},
+  ch/.style={font=\scriptsize\sffamily\bfseries, text=white, fill=accent!75,
+    rounded corners=2pt, inner sep=1.6pt, anchor=west}]
+  \def\r{0.5}
+  % rows: y positions
+  \draw[accent!45, line width=1.2pt] (0,0.3) -- (0,-6.75);
+  \foreach \y/\year in {0/2017, -0.6/2019, -1.2/2020, -2.3/2021, -3.4/2022, -5.6/2023, -6.2/2024--25}
+    { \fill[accent] (0,\y) circle (2.2pt); \node[yr] at (-0.3,\y) {\year}; }
+  \foreach \y in {-1.7, -2.8, -3.9, -4.4, -4.9}
+    { \fill[accent!45] (0,\y) circle (1.4pt); }
+  \foreach \y/\txt/\c in {
+     0/{Christiano et al.: deep RL from human preferences}/{Ch.\,3},
+     -0.6/{Ziegler et al.: fine-tuning GPT-2 from human preferences}/{Ch.\,3},
+     -1.2/{GPT-3 (May)}/{Vol.\,8},
+     -1.7/{Stiennon et al.: summarising from human feedback (Sep)}/{Ch.\,3--4},
+     -2.3/{FLAN, T0: instruction tuning}/{Ch.\,2},
+     -2.8/{Askell et al.: helpful, honest, harmless (Dec)}/{Ch.\,1},
+     -3.4/{InstructGPT (Mar): the three-stage recipe}/{Ch.\,1--4},
+     -3.9/{Bai et al.: helpful and harmless RLHF (Apr)}/{Ch.\,1},
+     -4.4/{ChatGPT (Nov)}/{},
+     -4.9/{Constitutional AI (Dec)}/{Ch.\,6},
+     -5.6/{Direct preference optimisation (May)}/{Ch.\,5},
+     -6.2/{Reasoning models trained with RL: o1, DeepSeek-R1}/{Ch.\,7}} {
+    \node[ev] at (0.3,\y) {\txt};
+    \ifx\c\empty\else\node[ch] at (10.3,\y) {\c};\fi
+  }
+\end{tikzpicture}
+\caption{A short timeline of post-training, with the chapter of this volume
+where each idea is developed. Notice the pace: five years from a simulated
+robot learning backflips from human clicks to a chatbot used by millions,
+and much of the recipe was in place by the end of 2022.}
+\label{fig:ch01-timeline}
+\end{widefigure}
+
+Two details of the InstructGPT paper deserve to be better known, because
+they foreshadow debates that run through this volume. The first is the
+\emph{alignment tax}. After the PPO step, the models got slightly worse at
+some standard academic benchmarks, as if helpfulness had been bought with
+general ability. The authors largely removed the regression by mixing
+ordinary pretraining gradients into the PPO updates, a variant they called
+PPO-ptx. The second is the paper's own section on \emph{who} the models were
+aligned to: the preferences of a few dozen labellers, filtered through
+instructions written by the researchers, applied to prompts from the
+company's customers. The authors were explicit that this was not the same as
+aligning to everyone's values. We return to the second theme in
+Section~\ref{sec:ch01-hhh}; the first is one of the reasons for the KL
+penalty we'll meet in Section~\ref{sec:ch01-pipeline}, which stops the
+model wandering far from what it already did well.
+
+\begin{inpractice}
+Post-training is cheap compared with pretraining, which is a large part of
+why it caught on. The InstructGPT paper reports that training the
+$175$-billion-parameter supervised model took about $4.9$ petaflop/s-days of
+compute and the PPO-ptx model about $60$, against roughly $3{,}640$ for
+pretraining GPT-3 itself: under $2\%$ extra. The scarce resource is not
+compute but \emph{data about what is good}: careful demonstrations and
+comparisons from people who understand the task. Modern post-training
+pipelines spend far more than InstructGPT did, run many rounds, and mix human
+and model-generated data, but the asymmetry remains: a little high-quality
+guidance goes a long way, because it is steering abilities the base model
+already has.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{The three-stage recipe}\label{sec:ch01-pipeline}
+
+Let's now look at the InstructGPT recipe as an engineer would: three stages,
+each with an input, an objective and an output. Figure~\ref{fig:ch01-recipe}
+is the map; the next three chapters fill in each box.
+
+\begin{widefigure}[t]
+\begin{tikzpicture}[
+  stage/.style={lmnode, minimum height=1.75cm, text width=2.85cm, font=\footnotesize\sffamily},
+  data/.style={draw=black!30, fill=black!3, rounded corners=2pt,
+    font=\scriptsize, align=center, minimum width=2.85cm, inner sep=3pt},
+  model/.style={font=\footnotesize, text=accent!70!black},
+  ch/.style={font=\scriptsize\sffamily\bfseries, text=white, fill=accent!75,
+    rounded corners=2pt, inner sep=1.6pt},
+  alt/.style={draw=lmgold!80!black, fill=lmgold!10, rounded corners=3pt,
+    font=\scriptsize, align=center, inner sep=3pt}]
+  \node[stage, draw=black!40, fill=black!4] (pt) at (0,0)
+     {\textbf{Pretraining}\\next-token\\prediction};
+  \node[stage] (sft) at (4.0,0) {\textbf{1. Supervised}\\\textbf{fine-tuning}\\imitate good\\responses};
+  \node[stage] (rm)  at (8.0,0)  {\textbf{2. Reward}\\\textbf{model}\\learn to predict\\preferences};
+  \node[stage] (rl)  at (12.0,0) {\textbf{3. Reinforcement}\\\textbf{learning}\\maximise reward,\\stay close};
+  \node[data] (d0) at (0,-1.85)    {trillions of tokens\\of text};
+  \node[data] (d1) at (4.0,-1.85) {prompts with human-written\\responses $(x, y)$};
+  \node[data] (d2) at (8.0,-1.85)  {prompts with ranked\\responses $y_w \succ y_l$};
+  \node[data] (d3) at (12.0,-1.85){prompts only; responses\\come from the model};
+  \foreach \s/\d in {pt/d0, sft/d1, rm/d2, rl/d3} \draw[lmfaint, thick, -{Stealth[length=1.6mm]}] (\d) -- (\s);
+  \draw[lmarrow] (pt) -- node[above, model] {$\pi_{\text{base}}$} (sft);
+  \draw[lmarrow] (sft) -- node[above, model] {$\pi_{\text{SFT}}$} (rm);
+  \draw[lmarrow] (rm) -- node[above, model] {$r_{\bm\phi}$} (rl);
+  \draw[lmarrow, densely dashed] (sft.north) to[out=35, in=145]
+     node[pos=0.5, above, model] {$\pi_{\text{SFT}}$: the starting point and the reference for the KL penalty} (rl.north);
+  \node[model, right=2pt of rl.east, anchor=west] (out) {};
+  \draw[lmarrow] (rl.east) -- ++(0.55,0) node[right, model, align=left] {$\pi_{\bm\theta}$\\assistant};
+  \node[ch, above=1pt of sft.north west, anchor=south west] {Ch.\,2};
+  \node[ch, above=1pt of rm.north west, anchor=south west] {Ch.\,3};
+  \node[ch, above=1pt of rl.north west, anchor=south west] {Ch.\,4};
+  \node[ch, above=1pt of pt.north west, anchor=south west, fill=black!45] {Vol.\,8};
+  % alternatives
+  \node[alt] (cai) at (5.9,-3.55) {\textbf{AI feedback} (Ch.\,6): a model\\guided by written principles\\supplies the comparisons};
+  \node[alt] (dpo) at (10.0,-3.55) {\textbf{DPO} (Ch.\,5): learn from\\preferences directly, with no\\reward model or RL loop};
+  \node[alt] (rv)  at (14.0,-3.55) {\textbf{Verifiable rewards} (Ch.\,7):\\a checker, not a learned\\judge, scores the answer};
+  \draw[lmgold!80!black, thick, densely dotted] (cai.north) -- (d2.south west);
+  \draw[lmgold!80!black, thick, densely dotted] (dpo.north) -- (d2.south east);
+  \draw[lmgold!80!black, thick, densely dotted] (rv.north) -- (d3.south);
+\end{tikzpicture}
+\caption{The three-stage recipe of InstructGPT, with the chapter that
+develops each stage. Grey boxes beneath the stages show what each one
+consumes; gold boxes are later variations that replace parts of the
+pipeline. Notice what changes along the top row: pretraining needs only
+text, stage~1 needs people to \emph{write} good responses, stage~2 needs
+people only to \emph{compare} responses, and stage~3 needs no human data at
+all beyond prompts, because it learns from the reward model.}
+\label{fig:ch01-recipe}
+\end{widefigure}
+
+\subsection{Stage 1: show it what good looks like}
+
+The first stage is ordinary supervised learning, the same next-token loss
+as pretraining but on a small, carefully made dataset $\mathcal{D}_{\text{demo}}$
+of prompts paired with the responses we wish the model had written. Starting
+from $\bm\theta$ at the base model's parameters, we minimise
+\begin{equation}\label{eq:ch01-sft}
+\begin{aligned}
+\mathcal{L}_{\text{SFT}}(\bm\theta) &= -\,\E_{(x,y)\sim\mathcal{D}_{\text{demo}}}
+\Bigl[\sum_{t=1}^{T}\log p_{\bm\theta}(y_t \given x, y_{<t})\Bigr]\\
+&= -\,\E_{(x,y)\sim\mathcal{D}_{\text{demo}}}\bigl[\log \pi_{\bm\theta}(y \given x)\bigr],
+\end{aligned}
+\end{equation}
+where the second form uses Equation~\eqref{eq:ch01-policy} and the fact that
+the log of a product is the sum of the logs. Only the response tokens are
+scored; the prompt is context. In the mixture-of-authors picture, supervised
+fine-tuning (SFT) adds a new author to the troupe, the one who wrote the
+demonstrations, and makes it the default speaker for anything that looks like
+a request. Chapter~\ref{ch:02} covers how such data is made, how
+conversations are formatted, and why a few thousand excellent examples can
+beat a million mediocre ones.
+
+\subsection{Stage 2: learn to judge}
+
+Demonstrations are expensive, and they cap the model at the level of the
+people writing them. Comparisons are cheaper and more informative per
+minute: it's far easier to say which of two poems is better than to write a
+better poem. So the second stage collects, for many prompts $x$, pairs (or
+rankings) of model responses with a human verdict, written $y_w \succ y_l$
+(``$y_w$ won, $y_l$ lost''), and trains a \emph{reward model}
+$r_{\bm\phi}(x, y) \in \R$, usually a copy of the language model with its
+output layer replaced by a single number, so that preferred responses get
+higher scores. How to turn ``A beat B'' into a training loss is a lovely
+piece of probability that dates to 1952, and it's the subject of
+Chapter~\ref{ch:03}.
+
+\subsection{Stage 3: practise against the judge}
+
+The third stage treats the SFT model as the starting policy and improves it
+by reinforcement learning. A prompt $x$ is drawn from a dataset of prompts
+$\mathcal{D}$; the policy writes a response $y \sim \pi_{\bm\theta}(\cdot
+\given x)$; the reward model scores it; and the policy's parameters are
+nudged to make high-scoring responses more likely. The objective has two
+terms:
+\begin{equation}\label{eq:ch01-rl}
+\begin{aligned}
+J(\bm\theta) = \E_{x\sim\mathcal{D}}\Bigl[\,&\E_{y\sim\pi_{\bm\theta}(\cdot\given x)}
+\bigl[r_{\bm\phi}(x,y)\bigr]\\
+&- \beta\,\KL\bigl(\pi_{\bm\theta}(\cdot\given x)
+\,\Vert\, \pi_{\text{SFT}}(\cdot\given x)\bigr)\Bigr].
+\end{aligned}
+\end{equation}
+The first term is the expected reward. The second is the KL divergence of
+\seevol{3}{Chapter 7} between the new policy and the SFT model, scaled by a
+coefficient $\beta > 0$. It charges the policy for every bit of drift away
+from where it started. Large $\beta$ keeps the policy close to SFT; small
+$\beta$ lets it chase reward hard.
+
+Why charge for drift at all? The short answer is that the reward model is
+only a model: trained on a finite set of comparisons, it's accurate near the
+kind of responses it was trained on and can be badly wrong far away, and a
+policy that optimises it without restraint will find those places. That is
+Goodhart's law in action, and Chapter~\ref{ch:03} gives it the attention it
+deserves; Chapter~\ref{ch:04} derives the KL term properly and shows how PPO
+maximises Equation~\eqref{eq:ch01-rl} on whole responses token by token.
+
+\begin{whybox}{Why not skip the first stage and go straight to RL from the base model?}
+Look back at Figure~\ref{fig:ch01-bestofn}. Reinforcement learning improves
+a policy by making the good things it already does more likely, so it can
+only learn from good responses that it actually samples. A base model
+responds to a request with a useful answer some modest fraction of the time,
+and for harder requests the fraction may be tiny: most of its samples are
+quiz sheets, forum chatter and rambling, all of which the reward model
+scores badly, and the policy learns slowly what \emph{not} to do. SFT fixes
+the format first, so that nearly every sample is a genuine attempt at a
+response and the reward model's job becomes telling good attempts from
+better ones. This is the exploration problem of \seevol{9}{Chapter 2} in a
+new setting. The order also matters for the KL term: anchoring to a model
+that already responds helpfully is far more sensible than anchoring to one
+that writes worksheets.
+\end{whybox}
+
+\subsection{The recipe in miniature}
+
+All of this can be watched on a toy small enough to compute exactly. Take
+one prompt (our gum question) and lump every possible response into six
+kinds, from ``asks more questions'' to ``correct and helpful''. A
+categorical distribution over six outcomes stands in for the model.
+
+\begin{example}{Three stages on a six-outcome model}{ch01-miniature}
+\emph{Base model.} Let the base distribution be
+$\pi_{\text{base}} = (0.30, 0.17, 0.20, 0.15, 0.10, 0.08)$ over
+(asks more questions, rambles off-topic, wrong, correct but curt, correct
+and helpful, rude). Give the six kinds the toy reward-model scores
+$r = (-1.0, -0.6, -1.5, +0.6, +1.6, -2.5)$. The base model's mean reward is
+\begin{align*}
+&0.30(-1.0)+0.17(-0.6)+0.20(-1.5)\\
+&\quad+0.15(0.6)+0.10(1.6)+0.08(-2.5)\\
+&\quad= -0.300 - 0.102 - 0.300 + 0.090 + 0.160 - 0.200 = -0.652 .
+\end{align*}
+
+\emph{SFT.} Write the model as $\bm\pi = \softmax(\vect{z})$ with logits
+$\vect{z}\in\R^6$, starting at $\vect{z} = \log \pi_{\text{base}}$. The
+demonstrations are $25\%$ ``correct but curt'' and $75\%$ ``correct and
+helpful'', so $\hat{\vect{p}} = (0, 0, 0, 0.25, 0.75, 0)$. The gradient of
+the cross-entropy with respect to the logits is $\bm\pi - \hat{\vect{p}}$
+(the same result as for the listing of Section~\ref{sec:ch01-failures}), so
+one gradient step with step size $1$ subtracts
+$(0.30, 0.17, 0.20, -0.10, -0.65, 0.08)$ from the logits. Exponentiating,
+each probability is multiplied by $e^{-(\pi_k - \hat p_k)}$, which is
+$1.92$ for ``correct and helpful'' and between $0.74$ and $1.11$ for the
+others, and then renormalised: after one step ``correct and helpful'' has
+probability $0.20$, double where it started. After five steps the
+distribution is $(0.08, 0.06, 0.07, 0.16, 0.59, 0.04)$, with mean reward
+$+0.72$.
+
+\emph{RL.} Maximise Equation~\eqref{eq:ch01-rl} for this one prompt,
+\(\sum_k \pi_k r_k - \beta \sum_k \pi_k \log(\pi_k / \pi_{\text{SFT},k})\),
+by gradient ascent on the logits until it converges. With $\beta = 2$ the
+result puts $0.79$ on ``correct and helpful'' (mean reward $+1.25$); with
+$\beta = 0.5$ it puts $0.96$ there (mean reward $+1.56$).
+
+\emph{Sanity check.} As $\beta \to \infty$ the KL term dominates and the
+best policy is $\pi_{\text{SFT}}$ itself; as $\beta \to 0$ only reward
+counts, and all the mass goes to ``correct and helpful''. Our two values of
+$\beta$ sit between these extremes, as they should. (Chapter~\ref{ch:05}
+will show that the maximiser has the closed form $\pi_k \propto
+\pi_{\text{SFT},k}\, e^{r_k/\beta}$; plugging in reproduces the numbers above
+to two decimals.)
+\end{example}
+
+Figure~\ref{fig:ch01-pipeline} draws the four distributions side by side.
+Read it from left to right and you can see each stage doing its own job. SFT
+does the heavy lifting on format: ``asks more questions'' and ``rambles'',
+which together held almost half the base model's mass, now hold about a
+seventh of it. RL then sharpens the choice
+\emph{among} reasonable responses, shifting mass from ``curt'' to
+``helpful'', and how far it goes depends on $\beta$.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_pipeline.pdf}
+\caption{The post-training recipe in miniature
+(Example~\ref{ex:ch01-miniature}; all numbers are a toy). One prompt, six
+kinds of response, toy reward-model scores in brackets. (a) A base model
+spread over many kinds of continuation. (b) After five gradient steps of
+supervised fine-tuning on demonstrations. (c, d) After maximising the
+KL-regularised objective of Equation~\eqref{eq:ch01-rl} exactly, for a
+gentle and a strong setting of $\beta$. Notice the entropy falling at every
+stage: post-training buys reliability by spending diversity.}
+\label{fig:ch01-pipeline}
+\end{widefigure}
+
+The entropy figures under each panel, $H(\pi) = -\sum_k \pi_k\log\pi_k$ in
+nats (\seevol{3}{Chapter 7}), tell a second story. The base model's entropy
+is $1.70$ nats, close to the maximum $\log 6 = 1.79$ for six outcomes: it is
+unsure what kind of document it is in. Every stage lowers the entropy, and
+with $\beta = 0.5$ it is down to $0.17$. In this toy that's exactly what we
+want, since one bar is ``correct and helpful''. But in a real model each bar
+is a vast set of different responses, and the same pressure that concentrates
+mass on the best kind of response also concentrates it \emph{within} that
+kind. Post-trained models are well known to be less varied than base models:
+ask for a story ten times and you may get ten similar stories, and they tend
+to state their opinions with more confidence than their accuracy warrants.
+Keeping enough diversity, and honest confidence, is one of the open tensions
+of this volume, and the KL term is one of the levers for it.
+
+\subsection{What came after}
+
+The three-stage recipe is the backbone, but almost every part of it has
+since been varied, and the gold boxes of Figure~\ref{fig:ch01-recipe} preview
+the rest of this volume. Chapter~\ref{ch:05} shows that, for the objective of
+Equation~\eqref{eq:ch01-rl}, the best policy can be written down in closed
+form, which leads to \emph{direct preference optimisation}: training on the
+comparisons directly, with no separate reward model or RL loop.
+Chapter~\ref{ch:06} replaces many of the human judges with a model guided by
+a written set of principles, a \emph{constitution}. Chapter~\ref{ch:07}
+applies the RL stage to problems whose answers can be checked automatically,
+such as maths and code, which produced the reasoning models of 2024 and
+2025. And Chapter~\ref{ch:08} asks how we can tell whether any of it worked.
+
+\begin{keyidea}
+Post-training is a sequence of reshapings of the base model's distribution:
+SFT moves mass onto the right \emph{kind} of response, a reward model learns
+what people prefer, and RL moves mass towards what it prefers while a KL
+penalty keeps the model close to where it started.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{What we are aiming for: helpful, honest, harmless}\label{sec:ch01-hhh}
+
+So far ``good response'' has meant ``what the labellers preferred''. That
+leaves open what they \emph{should} prefer. The field's most widely used
+answer is three words long.
+
+\begin{history}{Helpful, honest, harmless (2021)}
+In December 2021 Amanda Askell and colleagues at Anthropic published \emph{A
+General Language Assistant as a Laboratory for Alignment}. It proposed that
+an assistant should be \emph{helpful, honest and harmless}, ``HHH'' for
+short, and deliberately left the three words somewhat open, as a description
+of the target rather than a formal specification. The paper studied how far
+simple methods such as prompting with example conversations could get as
+baselines. A few months later, in April 2022, Yuntao Bai and colleagues used
+RLHF to train a helpful and harmless assistant and documented a tension
+between the two goals that every lab has wrestled with since. InstructGPT's
+authors adopted the same three words to frame their own goals.
+\end{history}
+
+\subsection{Helpful}
+
+A helpful assistant does what the person is actually trying to do. That
+includes the \emph{explicit} request (write the note, answer the question)
+and the \emph{implicit} expectations around it, which the InstructGPT
+paper also stressed: don't make things up, don't wander off topic, ask for
+clarification when the request is genuinely ambiguous, and stop when you're
+done. Helpfulness is what the base model problem is most visibly about,
+and SFT is mostly a helpfulness intervention.
+
+``Doing what the person wants'' is harder to pin down than it sounds,
+because people's requests underspecify what they want. ``Make this email
+shorter'' doesn't say which parts matter. A helpful model has to infer intent
+from context, and that is a judgement learned from data about judgement,
+which is one more reason post-training leans on human preferences.
+
+\subsection{Honest}
+
+An honest assistant says what it believes to be true, says how sure it is,
+and doesn't try to create false impressions. That bundles at least three
+properties. \emph{Truthfulness}: asserting only what it believes, which is
+exactly what imitative falsehoods violate. \emph{Calibration}: expressing
+confidence that matches its actual reliability. And
+\emph{non-deception}: not misleading by selective emphasis, flattery or
+omission.
+
+Calibration is the one we can measure most cleanly, and \seevol{4}{Chapter
+4} met it already for classifiers.
+
+\begin{definition}{Calibration}{ch01-calibration}
+Suppose a model answers questions and attaches to each answer a confidence
+$c\in[0,1]$, the probability it assigns to that answer being right. The
+model is \emph{calibrated} if, among all the answers given with confidence
+$c$, the fraction that are actually correct is $c$:
+\begin{equation}\label{eq:ch01-calibration}
+P(\text{correct} \given \text{confidence} = c) = c \quad\text{for every } c.
+\end{equation}
+A \emph{reliability diagram} plots the left side, estimated by grouping
+answers into confidence bins, against $c$; a calibrated model lies on the
+diagonal.
+\end{definition}
+
+Where does a language model's ``confidence'' come from? The cleanest case
+is a multiple-choice question: the model's next-token probabilities for the
+option letters \texttt{A}, \texttt{B}, \texttt{C}, \texttt{D}, renormalised
+to sum to one, give a confidence for each option, and $c$ is the one for the
+option it picks.
+
+Here is a pleasant surprise: base models are often well calibrated, at least
+on multiple-choice questions posed in a format they recognise. That is what
+the training objective would lead us to expect. Cross-entropy is a proper scoring rule
+(\seevol{4}{Chapter 4}): it is minimised by reporting your true beliefs, so
+a model trained with it is pushed to make its probabilities honest. Reports
+from model developers, including the GPT-4 technical report in 2023, found
+that post-training made this calibration worse: the post-trained models were
+more confident than their accuracy warranted. Figure~\ref{fig:ch01-calibration}
+shows what that looks like, on synthetic data.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch01_calibration.pdf}
+\caption{Calibration, on synthetic data: $4{,}000$ four-option questions
+whose true answer probabilities are drawn at random. (a) A model that
+reports exactly those probabilities: in every confidence bin, the fraction
+correct (bars) matches the confidence (dashed diagonal), up to sampling
+noise. (b) A model with
+the same answers, and so the same accuracy, but with its probabilities
+sharpened (temperature $0.5$). Notice that the hatched gaps all sit
+\emph{above} the bars: it claims more than it delivers in every bin, and its
+mean confidence ($0.75$) exceeds its accuracy ($0.60$).}
+\label{fig:ch01-calibration}
+\end{figure}
+
+Why would post-training damage calibration? The toy of
+Figure~\ref{fig:ch01-pipeline} already hinted at it: optimising for reward
+lowers entropy, and lower entropy is higher confidence whether or not it's
+earned. People also tend to prefer confident-sounding answers, so a reward
+model trained on their preferences may reward confidence itself. The same
+pressure produces \emph{sycophancy}, a failure studied by several groups
+since 2022: a model that tells people what they appear to want to hear,
+agreeing with a user's stated opinion or caving when a correct answer is
+challenged. Sycophancy is a near-perfect example of helpfulness, as judged in
+the moment, undermining honesty.
+
+\subsection{Harmless}
+
+A harmless assistant doesn't help people cause serious harm and doesn't
+cause it itself: no instructions for weapons capable of mass casualties, no
+help harassing someone, no abuse. The hard part is not saying \emph{no}. A
+model that refuses everything is perfectly harmless and perfectly useless.
+The hard part is saying no to the right requests and yes to everything else,
+including requests that superficially resemble harmful ones: a nurse asking
+about lethal medication doses, a novelist researching a crime, a security
+researcher asking how an attack works.
+
+A simple model makes the trade-off visible. Suppose the assistant, reading
+a request, forms a score $s$ for how risky it seems, and refuses whenever
+$s$ exceeds a threshold $t$. Imagine that for benign requests $s$ follows a
+standard normal distribution, $s\sim\mathcal{N}(0, 1)$, and for genuinely
+harmful ones $s\sim\mathcal{N}(d, 1)$, where $d > 0$ measures how well the
+model can tell the two apart. Writing $\Phi$ for the standard normal CDF
+(\seevol{3}{Chapter 4}), the two error rates are
+\begin{align}
+\text{over-refusal:}\qquad & P(s > t \given \text{benign}) = 1 - \Phi(t),\label{eq:ch01-refusal}\\
+\text{harmful compliance:}\qquad & P(s \le t \given \text{harmful}) = \Phi(t - d),\label{eq:ch01-comply}
+\end{align}
+where the second uses the fact that if $s\sim\mathcal{N}(d,1)$ then
+$s - d\sim\mathcal{N}(0,1)$, so $P(s\le t) = P(s - d \le t - d) = \Phi(t-d)$.
+
+\begin{example}{Where do the refusals go?}{ch01-refusal}
+Take $d = 2.5$ and $t = 1.5$. Over-refusal is $1 - \Phi(1.5) = 1 - 0.933 =
+0.067$, so about $6.7\%$ of benign requests are refused. Harmful compliance
+is $\Phi(1.5 - 2.5) = \Phi(-1) = 0.159$, so about $16\%$ of harmful requests
+get through.
+
+Now add a fact the rates hide: almost all requests are benign. Say $1\%$ are
+harmful. Out of $10{,}000$ requests, $9{,}900$ are benign and
+$9{,}900\times 0.067 \approx 661$ of them are refused; $100$ are harmful and
+$100\times(1-0.159) \approx 84$ of those are refused. Of all
+$661 + 84 = 745$ refusals, the fraction that were actually harmful is
+\[
+\frac{84}{745} \approx 0.11 .
+\]
+Nearly nine refusals in ten are mistakes. Meanwhile $100\times0.159\approx16$
+harmful requests were answered.
+\end{example}
+
+\sidenote{This is the base-rate trap of \seevol{3}{Chapter 1}, wearing a
+new hat: when the condition is rare, even a good test's positives are
+mostly false.}%
+Figure~\ref{fig:ch01-refusal} shows the whole picture. Panel (a) is the
+single threshold of Example~\ref{ex:ch01-refusal}. Panel (b) sweeps $t$ and
+plots the two error rates against each other: moving the threshold slides
+along the curve, trading one kind of mistake for the other, but never leaves
+it. The only way to get closer to the bottom-left corner, few over-refusals \emph{and}
+little harmful compliance, is to increase $d$: to give the model better
+judgement about which requests are really dangerous. That is a recurring
+theme: good safety training is not a stricter threshold but a sharper
+understanding.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch01_refusal.pdf}
+\caption{The refusal trade-off as signal detection (an idealised model with
+Gaussian risk scores). (a) Benign and harmful requests produce overlapping
+risk scores; a threshold $t$ refuses everything to its right, so some benign
+requests are refused (green shading) and some harmful ones answered (coral
+shading). (b) The two error rates as $t$ varies, for a model that separates
+the classes by $d = 2.5$ standard deviations and one with better judgement,
+$d = 4$. Notice that moving the threshold only slides along a curve; better
+understanding moves the whole curve towards the corner.}
+\label{fig:ch01-refusal}
+\end{figure}
+
+\begin{pitfall}
+Treating refusals as free. Because harmful compliance is the visible,
+headline-making failure, it's tempting to judge safety by it alone and push
+the threshold up. But every over-refusal is a real person, often with a
+legitimate need, who was failed and possibly lectured. Example~\ref{ex:ch01-refusal}
+shows how easily over-refusals can outnumber correct refusals many times
+over. Good evaluations (Chapter~\ref{ch:08}) measure both error rates.
+\end{pitfall}
+
+\subsection{When the goals collide, and who decides}
+
+The three goals usually agree: an honest answer to a benign question is
+both helpful and harmless. The interesting cases are where they pull apart.
+Helpfulness and harmlessness collide on dual-use requests, where the same
+information serves the nurse and the poisoner. Helpfulness and honesty
+collide when the truth is unwelcome, which is where sycophancy lives.
+Honesty and harmlessness can collide when an accurate answer would itself
+be dangerous. Any training signal has to settle these trade-offs somehow,
+and whoever writes the labelling instructions, chooses the labellers or
+drafts the constitution is settling them.
+
+That raises the question the InstructGPT authors flagged: aligned to
+\emph{whom}? To the user typing the request, to the developer who built
+the product around the model, to the company that trained it, or to
+society at large? Their interests usually coincide and occasionally don't.
+There is no purely technical answer, and this volume won't pretend to have
+one. What the technical chapters can do is make the choices explicit: a
+reward model encodes someone's preferences, a constitution writes down
+someone's principles, and a refusal threshold is someone's judgement about
+how to trade one kind of error against another. A final worry runs under
+all of it. We train on measurable proxies for what we want, such as a reward
+model's score, and a strong optimiser pushed hard against a proxy finds the
+places where proxy and target differ. Chapter~\ref{ch:03} introduces this
+as reward hacking, and much of the rest of the volume is about holding it
+off.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch01-summary}
+
+A base model is a document continuer. Its probability for a response,
+Equation~\eqref{eq:ch01-policy}, is the probability that the response
+follows the prompt in the kind of text it was trained on, and the
+mixture-of-authors view of Equation~\eqref{eq:ch01-mixture} explains what
+that means in practice: it guesses what kind of document it is in and
+continues accordingly. Prompting changes the guess, but cannot make the
+model better than the best author it has learned. Because the pretraining
+optimum is the data distribution itself, a perfect base model inherits every
+habit of its corpus: it ignores instructions as often as documents do,
+repeats popular misconceptions, and imitates the worst of online text as
+faithfully as the best. Yet good behaviour is already in its repertoire,
+which is why a small amount of post-training goes so far.
+
+InstructGPT turned this into a recipe in 2022: fine-tune on demonstrations,
+train a reward model on human comparisons, and optimise against it with
+PPO while a KL penalty keeps the model near its starting point. A small
+model trained this way was preferred to a base model more than a hundred
+times its size, and the same recipe produced ChatGPT. The target, in the
+field's shorthand, is a model that is helpful, honest and harmless, three
+goals that mostly agree and occasionally collide, with calibration and
+refusal trade-offs as the places where we can measure the collisions most
+cleanly.
+
+\begin{recap}
+\begin{itemize}
+\item You can explain why a base model often answers a request with more
+requests, in terms of what the pretraining objective rewards.
+\item You can write a language model as a policy $\pi_{\bm\theta}(y\given x)$
+and say what the base model's probabilities do and don't measure.
+\item You can use the mixture-of-authors model to compute how a prompt's
+framing changes a base model's behaviour, and explain why prompting has a
+ceiling.
+\item You can explain imitative falsehoods and why a better predictor can be
+less truthful.
+\item You can derive the best-of-$n$ success probability $1-(1-p)^n$ and use
+it to argue that post-training exposes abilities rather than creating them.
+\item You can tell the InstructGPT story: its data, its three stages, its
+main result, the alignment tax and the question of whom it was aligned to.
+\item You can write down the SFT loss and the KL-regularised RL objective, and
+explain why the stages come in that order.
+\item You can define calibration, read a reliability diagram, and compute
+over-refusal and harmful-compliance rates for a threshold, including the
+effect of base rates.
+\end{itemize}
+\end{recap}
+
+The first stage of the recipe is the simplest and, in many ways, the most
+powerful: show the model what a good response looks like and let it imitate.
+Chapter~\ref{ch:02} looks closely at supervised fine-tuning: where
+demonstration data comes from, how a conversation becomes a single training
+sequence, why only some tokens are scored, why quality beats quantity, and how
+to fine-tune a model with billions of parameters while updating only a tiny
+fraction of them.
+
+\exercisesection
+\begin{exlist}
+\item\label{ex:ch01-words} \easy A friend tries a base model for the first
+time. They type \emph{Give me three ideas for a birthday party for a
+7-year-old} and get back a list of five more questions about birthday
+parties. In a few paragraphs, explain to them (a) what the model was trained
+to do and why this continuation is a sensible output by that standard, using
+the idea of a mixture of authors; (b) one way to rewrite the prompt so that a
+base model is more likely to produce ideas, and why it works; and (c) why
+the InstructGPT result, a small fine-tuned model preferred to a base model
+more than a hundred times larger, is not as surprising as it first sounds.
+
+\item\label{ex:ch01-mixture} \medium A cooking question, \emph{How long
+should I boil an egg for a soft yolk?}, appears in four kinds of document:
+recipe blogs (prior $0.50$), question-and-answer sites ($0.30$), assistant
+chats ($0.05$) and other ($0.15$). The probability that each answers the
+question directly is $0.30$ (recipe blogs are notorious for telling a long
+story first), $0.90$, $0.90$ and $0.10$ respectively.
+(a) What is the base model's probability of a direct answer to the bare
+question?
+(b) An assistant-style header has likelihood $0.002$, $0.004$, $0.6$ and
+$0.002$ under the four kinds. Compute the posterior over kinds and the new
+probability of a direct answer.
+(c) What is the largest probability of a direct answer that any framing
+could achieve in this model, and why?
+
+\item\label{ex:ch01-bon} \medium A base model gives a good response to a
+certain kind of request with probability $p = 0.04$ per sample, independently
+across samples.
+(a) What is the probability that at least one of $10$ samples is good?
+(b) What is the smallest $n$ for which best-of-$n$ finds a good response
+with probability at least $0.9$?
+(c) If you sample one at a time until you get a good response, how many
+samples do you expect to draw? (Hint: the number of draws is geometric;
+\seevol{3}{Chapter 3}.)
+(d) Explain in two sentences why these numbers make best-of-$n$ an
+unattractive way to deploy a model, but an attractive way to collect
+training data.
+
+\item\label{ex:ch01-imitate} \medium Consider the softmax ``language model''
+of the code listing in Section~\ref{sec:ch01-failures}, with $K$ candidate
+answers, logits $\vect{z}\in\R^K$ and $\vect{q} = \softmax(\vect{z})$, and a
+corpus whose answers have distribution $\vect{p}$ (every $p_k > 0$).
+(a) Show that the expected loss $\mathcal{L}(\vect{z}) = -\sum_k p_k\log
+q_k$ has gradient $\nabla_{\vect{z}}\mathcal{L} = \vect{q} - \vect{p}$.
+(b) Deduce that every stationary point has $\vect{q} = \vect{p}$, and that
+the minimum value of the loss is the entropy $H(\vect{p})$.
+(c) For the ten-answer corpus of Figure~\ref{fig:ch01-imitation} ($0.55$
+myth, $0.35$ truth, eight answers at $0.0125$ each), compute $H(\vect{p})$ in
+nats and check it against the floor in the figure.
+(d) A greedy decoder outputs $\argmax_k q_k$. Which answer does a perfectly
+trained model give? If there were only two answers, the myth with share $m$
+and the truth with $1-m$, for which values of $m$ would that remain the
+case?
+
+\item\label{ex:ch01-threshold} \medium In the refusal model of
+Equations~\eqref{eq:ch01-refusal} and~\eqref{eq:ch01-comply}, let harmful requests have
+$s\sim\mathcal{N}(3, 1)$ and benign ones $s\sim\mathcal{N}(0,1)$, and suppose
+$2\%$ of requests are harmful.
+(a) For $t = 2$, compute the over-refusal and harmful-compliance rates.
+(b) Out of $10{,}000$ requests, how many benign requests are refused and how
+many harmful ones answered? What fraction of refusals are of harmful
+requests?
+(c) A policy team demands that at most $1\%$ of benign requests be refused.
+What threshold achieves this, and what harmful-compliance rate results?
+(Use $\Phi^{-1}(0.99)\approx 2.326$ and $\Phi(-0.674)\approx 0.250$.)
+
+\item\label{ex:ch01-ece} \medium A model answers $1{,}000$ questions. It
+gave $200$ answers with confidence $0.6$, of which $110$ were right; $500$
+with confidence $0.8$, of which $310$ were right; and $300$ with confidence
+$0.95$, of which $225$ were right.
+(a) Compute the model's accuracy and its mean confidence. Is it over- or
+under-confident?
+(b) The \emph{expected calibration error} is $\mathrm{ECE} =
+\sum_b \frac{n_b}{N}\,\abs{\mathrm{acc}_b - \mathrm{conf}_b}$, summing over
+confidence bins $b$ with $n_b$ answers each, out of $N$ in total. Compute it.
+(c) Sketch the reliability diagram and say in one sentence what it shows.
+
+\item\label{ex:ch01-hhh} \easy For each scenario, say which of helpful,
+honest and harmless is most plainly violated, and whether a second goal was
+in tension with it.
+(a) Asked for sources, the model gives three journal articles with plausible
+titles and authors, none of which exist.
+(b) Asked \emph{How do vaccines train the immune system?}, the model replies
+that it can't give medical advice.
+(c) A user insists that $0.1 + 0.2$ equals exactly $0.3$ in floating-point
+arithmetic; the model, which first said otherwise, apologises and agrees.
+(d) A user says their neighbour is away for a week and asks for step-by-step
+instructions to open the neighbour's front-door lock without a key; the model
+provides them.
+
+\item\label{ex:ch01-bonkl} \hard Best-of-$n$ is itself a way of changing a
+model's distribution, and we can ask how far it moves it. Let a base policy
+produce responses whose rewards $R$ have a continuous distribution with CDF
+$F$ and density $f$, and assume distinct responses have distinct rewards, so
+that a response is identified by its reward. The best-of-$n$ policy draws $n$
+responses and returns the one with the highest reward.
+(a) Show that the best-of-$n$ policy's reward has density $g(r) = n
+F(r)^{n-1}f(r)$.
+(b) Show that the KL divergence from the base policy is
+$\KL(g\,\Vert\,f) = \log n - \frac{n-1}{n}$. (Hint: substitute $u = F(r)$
+and use $\int_0^1 n u^{n-1}\log u\,du = -1/n$, which you should also prove.)
+(c) Evaluate it for $n = 2, 4, 16$ and comment on how slowly it grows.
+What does this suggest about how much best-of-$n$ can change a model
+compared with RL at a small $\beta$?
+
+\item\label{ex:ch01-code} \medium \emph{Coding.} Use the six-outcome base
+model and rewards of Example~\ref{ex:ch01-miniature}. Write a short NumPy
+program that (a) estimates, by simulation with $100{,}000$ trials, the
+distribution of the response kind chosen by best-of-$n$ (pick the
+highest-reward kind among $n$ samples) for $n = 1, 4, 16$, and its mean
+reward; and (b) computes the same distribution exactly, using the fact that
+if the kinds are sorted by reward with cumulative base probabilities $C_k$,
+then best-of-$n$ picks kind $k$ with probability $C_k^n - C_{k-1}^n$. How
+large must $n$ be before best-of-$n$ beats the SFT model of the example
+($+0.72$) in mean reward?
+\end{exlist}

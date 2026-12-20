@@ -1,0 +1,1511 @@
+% ============================================================
+% Volume 6, Chapter 5 — What Do Networks See?
+% Figures: figures/src/ch05_*.py (matplotlib). ch05_toynet.py holds the
+% synthetic "toy world" and the small NumPy CNN that the other scripts train
+% and inspect (ch05_inside.py: world, layers, occlusion, saliency, CAM,
+% feature visualisation, dream, FGSM; ch05_geometry.py: linearity, balls;
+% ch05_shortcut.py; ch05_texture.py). TikZ inline (toy network with the
+% chapter's tools, CAM's two orders of summation).
+% ============================================================
+\chapter{What Do Networks See?}\label{ch:05}
+
+\begin{bridge}
+You can build, train and scale convolutional networks that beat the human
+benchmark on ImageNet. What you can't yet do is say \emph{what} such a network
+has learned. This chapter hands you the tools for looking inside: pictures of
+what individual units respond to, maps of which pixels drove a decision, and
+the unsettling experiments that change a network's mind with a nudge too small
+to see. Along the way we'll find networks that are right for the wrong
+reasons, and learn how to catch them.
+\end{bridge}
+
+In the early 1900s, Berlin was charmed by a horse. Clever Hans, owned by a
+retired schoolteacher named Wilhelm von Osten, could apparently add,
+subtract, tell the time and spell, tapping out his answers with a hoof.
+Crowds came to watch, and a commission of experts found no trickery: Hans
+answered correctly even when von Osten wasn't the one asking. Then the
+young psychologist Oskar Pfungst ran the decisive experiments (he published
+them as a book in 1907). When the
+questioner didn't know the answer, or stood where Hans couldn't see them,
+the horse's arithmetic collapsed. Hans had learned nothing about numbers.
+He had learned to read the tiny, involuntary changes in posture of a person
+waiting for him to reach the right count, and to stop tapping then.
+
+Hans wasn't cheating. He had found a cue that predicted his reward
+perfectly well in every test he had ever been given. A neural network
+trained by gradient descent is in exactly Hans's position: it will use
+\emph{whatever} in its training images predicts the label, and nothing in
+the loss asks whether that cue is the one we had in mind. Accuracy on a
+test set drawn from the same source can't tell the difference, any more
+than von Osten's audiences could.
+
+So we need to look. This chapter is about the ways people have found to
+look inside a trained vision network, and about what they found when they
+did. Some of it is reassuring: networks really do build edges into parts
+into objects, as Chapter~\ref{ch:03}'s pipeline picture promised. Some of it
+is not: you can turn a confident ``ring'' into a confident ``square'' by
+changing every pixel by 3\% of its range, in a direction chosen by the
+network's own gradient. Both discoveries come from the same simple trick,
+and by the end of the chapter you'll be able to do it yourself.
+
+% ------------------------------------------------------------
+\section{A world small enough to see into}\label{sec:ch05-world}
+
+Interpretability research is usually done on big networks trained on
+millions of photos. We can't do that in this book: every figure has to be
+rebuilt from scratch, offline, in a minute or so. So we'll do something that
+turns out to be better for learning. We'll build a tiny visual world, train
+a tiny network on it, and then point every tool in the chapter at that one
+network. Because we made the world, we always know the right answer, and we
+can check whether each tool tells the truth.
+
+The world is shown in Figure~\ref{fig:ch05-world}. Each image is
+$32\times32$ grey-scale pixels holding one object, a \emph{ring}, a
+\emph{cross}, a \emph{triangle} or a \emph{square} outline, at a random
+position, size and rotation, on a noisy background with a few faint
+``clutter'' strokes. The task is four-way classification.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_world.pdf}
+  \caption{The toy world used throughout this chapter: $32\times32$ synthetic
+  images, each containing one ring, cross, triangle or square at a random
+  position, size and rotation, with background noise and faint clutter
+  strokes. Notice that the clutter strokes look like pieces of crosses and
+  squares; the network has to learn to ignore them. (These are synthetic
+  stand-ins for photographs, so that every experiment in the chapter can be
+  rerun offline.)}
+  \label{fig:ch05-world}
+\end{figure}
+
+Our network is a miniature of the classifiers in Chapters~\ref{ch:02}
+to~\ref{ch:04}, drawn in Figure~\ref{fig:ch05-toynet}. Three convolutional
+layers with ReLUs, the first two followed by $2\times2$ max pooling, produce
+32 feature maps of size $8\times8$. \emph{Global average pooling} (Chapter~\ref{ch:02})
+squashes each map to its mean, giving a vector $\vect{g}\in\R^{32}$, and one
+linear layer turns that into four class scores, the \emph{logits}
+$\vect{z}\in\R^4$,\sidenote{``Logit'' is borrowed from logistic regression
+(\seevol{4}{Chapter 4}): the raw score that goes into the softmax.} which a softmax turns into probabilities. That's 6{,}148
+parameters in all. Trained for less than a minute (on an ordinary CPU) with Adam on 6{,}000 images, it
+classifies 99.5\% of 1{,}000 fresh test images correctly.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.13cm, font=\small,
+  lab/.style={font=\footnotesize, text=black!75, align=center},
+  op/.style={font=\scriptsize, text=black!60, align=center},
+  tool/.style={font=\footnotesize, align=center, text=#1!75!black},
+  tarr/.style={-{Stealth[length=1.6mm]}, #1!70!black, thin}]
+  % input
+  \fill[black!12, draw=black!45] (0,-0.7) rectangle (1.4,0.7);
+  \node[lab, below] at (0.7,-0.75) {input $\vect{x}$\\$1{\times}32{\times}32$};
+  % h1: 8x32x32
+  \foreach \k in {3,2,1,0}
+    \filldraw[fill=accent!12, draw=accent!70!black] (2.35+\k*0.07,-0.7+\k*0.07) rectangle (3.75+\k*0.07,0.7+\k*0.07);
+  \node[lab, below] at (3.1,-0.75) {$\vect{h}^{(1)}$\\$8{\times}32{\times}32$};
+  % h2: 16x16x16
+  \foreach \k in {4,3,2,1,0}
+    \filldraw[fill=accent!20, draw=accent!70!black] (4.85+\k*0.06,-0.45+\k*0.06) rectangle (5.75+\k*0.06,0.45+\k*0.06);
+  \node[lab, below] at (5.35,-0.75) {$\vect{h}^{(2)}$\\$16{\times}16{\times}16$};
+  % h3: 32x8x8
+  \foreach \k in {5,4,3,2,1,0}
+    \filldraw[fill=accent!30, draw=accent!70!black] (6.85+\k*0.05,-0.28+\k*0.05) rectangle (7.4+\k*0.05,0.27+\k*0.05);
+  \node[lab, below] at (7.25,-0.75) {$\vect{h}^{(3)}$\\$32{\times}8{\times}8$};
+  % g
+  \foreach \i in {0,...,7}
+    \filldraw[fill=accent!40, draw=accent!70!black] (8.65,-0.6+\i*0.15) rectangle (8.8,-0.45+\i*0.15);
+  \node[lab, below] at (8.72,-0.75) {$\vect{g}$\\$32$};
+  % z
+  \foreach \i in {0,...,3}
+    \filldraw[fill=lmgold!45, draw=lmgold!60!black] (9.85,-0.3+\i*0.15) rectangle (10.0,-0.15+\i*0.15);
+  \node[lab, below] at (9.93,-0.75) {logits $\vect{z}$\\$4$};
+  % arrows + ops
+  \draw[lmarrow] (1.5,0) -- (2.25,0);
+  \node[op, above] at (1.87,0.75) {conv $5{\times}5$\\ReLU};
+  \draw[lmarrow] (4.05,0) -- (4.75,0);
+  \node[op, above] at (4.4,0.75) {pool, conv\\$3{\times}3$, ReLU};
+  \draw[lmarrow] (6.1,0) -- (6.75,0);
+  \node[op, above] at (6.42,0.75) {pool, conv\\$3{\times}3$, ReLU};
+  \draw[lmarrow] (7.75,0) -- (8.55,0);
+  \node[op, above] at (8.12,0.75) {global\\average};
+  \draw[lmarrow] (8.9,0) -- (9.75,0);
+  \node[op, above] at (9.33,0.75) {linear\\$\mat{W}$};
+  % tools (below the labels)
+  \node[tool=lmblue, anchor=north] (t1) at (0.7,-2.12) {which pixels\\mattered?\\[1pt]\scriptsize occlusion, saliency};
+  \draw[tarr=lmblue] (0.7,-2.14) -- (0.7,-1.74);
+  \node[tool=lmgreen, anchor=north] (t2) at (4.25,-2.12) {what excites a unit?\\[1pt]\scriptsize top patches, feature\\\scriptsize visualisation, dreams};
+  \draw[tarr=lmgreen] (5.35,-2.14) -- (5.35,-1.74);
+  \draw[tarr=lmgreen] (3.1,-2.14) -- (3.1,-1.74);
+  \node[tool=lmpurple, anchor=north] (t3) at (8.2,-2.12) {where is the evidence?\\[1pt]\scriptsize class activation map:\\\scriptsize $\mat{W}$ at every position};
+  \draw[tarr=lmpurple] (7.25,-2.14) -- (7.25,-1.74);
+  \draw[tarr=lmpurple] (8.72,-2.14) -- (8.72,-1.74);
+  % adversarial bracket on top
+  \draw[lmcoral!70!black, thin, -{Stealth[length=1.6mm]}] (0.7,1.75) -- (0.7,0.85);
+  \draw[lmcoral!70!black, thin] (0.7,1.75) -- (9.93,1.75) node[midway, above, tool=lmcoral] {what tiny change to $\vect{x}$ flips $\vect{z}$? \scriptsize(adversarial examples)};
+  \draw[lmcoral!70!black, thin, -{Stealth[length=1.6mm]}] (9.93,1.75) -- (9.93,0.45);
+\end{tikzpicture}
+\caption{The chapter's network and the chapter's tools. Three convolutional
+layers produce activations $\vect{h}^{(1)}$, $\vect{h}^{(2)}$,
+$\vect{h}^{(3)}$ (sizes are channels $\times$ height $\times$ width);
+global average pooling and one linear layer give four logits. Each tool
+asks a different question of a different part. Notice that most of them
+(feature visualisation, dreams, saliency and adversarial examples) need a
+gradient with respect to the \emph{input}, the same backward pass you use
+for training, carried one step further; only top patches, occlusion and
+the class activation map get by with forward passes.}
+\label{fig:ch05-toynet}
+\end{figure}
+
+Throughout the chapter, $\vect{x}$ is an input image (thought of as a vector
+of $D = 32\times32 = 1{,}024$ pixel values in $[0,1]$), $z_c(\vect{x})$ is the
+logit of class $c$, $p_c(\vect{x}) = \softmax(\vect{z}(\vect{x}))_c$ is its
+probability, and $\mathcal{L}(\vect{x}, y) = -\log p_y(\vect{x})$ is the
+cross-entropy loss for true label $y$ (\seevol{3}{Chapter 7}). A ``unit'' is
+one channel of one layer: unit $k$ of layer $\ell$ is the feature map
+$\vect{h}^{(\ell)}_k$, and its activation at position $(i,j)$ is
+$h^{(\ell)}_{k,ij}$.
+
+Why look inside a network that is 99.5\% accurate? Because accuracy only
+says that it agrees with the labels on images like these, not \emph{why},
+and so nothing about images unlike these. Section~\ref{sec:ch05-shortcuts}
+will build a network that is 97\% accurate on its test set and almost
+entirely wrong about what a ring is.
+
+% ------------------------------------------------------------
+\section{What excites a unit?}\label{sec:ch05-units}
+
+The most direct question you can ask about a network is what its individual
+units respond to. Each unit is a feature detector that someone, namely
+gradient descent, designed for us. Can we read the design?
+
+\subsection{Layer 1: just look at the weights}
+
+For the first layer the answer is easy, because its filters touch the pixels
+directly. A layer-1 unit computes a dot product between its $5\times5$
+filter and each $5\times5$ patch of the image, so it responds most strongly
+to patches that look like the filter itself (by the Cauchy--Schwarz
+inequality, \seevol{1}{Chapter 2}: among patches of a fixed length
+$\norm{\cdot}_2$, which roughly means a fixed amount of contrast, the dot
+product is largest for the one pointing in the filter's direction). So we
+can just draw the filters.
+Figure~\ref{fig:ch05-layers}(a) shows our network's eight. They are rough,
+because the network is tiny and the world is noisy, but you can see
+blob detectors and oriented, edge-like blobs of light (red) against dark (blue). In a big
+network trained on photos, such as AlexNet, the same picture shows crisp
+oriented edges and colour blobs, as you saw in Chapter~\ref{ch:01}.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_layers.pdf}
+  \caption{What the toy network's units respond to. (a) The eight
+  layer-1 filters, drawn directly (red positive, blue negative weights).
+  (b) Each row is one layer-2 unit; the five image patches shown are the
+  ones, among 1{,}000 test images, that excite it most. Each patch is the
+  unit's whole $10\times10$ receptive field. (c) The same for four
+  layer-3 units, with $20\times20$ receptive fields. Notice the climb: layer-2
+  units like fragments (the top edge of a bright stroke, a bright corner
+  pointing down-right, an upward-pointing vertex, a short stub of line), while three of the layer-3 units have each
+  become a detector for one whole shape. The fourth layer-3 row mixes
+  classes: not every unit has a tidy meaning.}
+  \label{fig:ch05-layers}
+\end{widefigure}
+
+\subsection{Deeper layers: the patches that excite them most}
+
+A layer-2 unit's weights touch layer-1 maps, not pixels, so drawing them
+tells us little. Matthew Zeiler and Rob Fergus, in a 2013 study that went on
+to improve AlexNet's design (Chapter~\ref{ch:03}), popularised a better
+idea: show the unit lots of images, find where it fires hardest, and look at
+the image patch it was looking at.
+
+Here is the recipe. Run every test image through the network. For a chosen
+unit $k$ in layer $\ell$, record its largest activation in each image,
+$\max_{i,j} h^{(\ell)}_{k,ij}$, and the position $(i,j)$ where it occurred.
+Take the images with the largest values, and from each crop out the
+unit's \emph{receptive field} at that position, the patch of input pixels
+that can influence it (Chapter~\ref{ch:02}). Figure~\ref{fig:ch05-layers}(b)
+and (c) show the top five patches for a few units of layers 2 and 3.
+
+The pattern is the one Hubel and Wiesel's cats led us to expect
+(Chapter~\ref{ch:01}). Layer-2 units respond to fragments: the edge of a
+stroke, a corner, the tip of a triangle. By layer 3, units fire for whole objects,
+and a single unit often fires almost exclusively for one class. (For the
+three ``shape detector'' units shown, all of the 20 test images that excite
+each one most belong to that unit's class.) Nobody told the network to
+build a ring detector; a ring detector was simply useful for the job.
+
+\begin{example}{Which patch does a unit see?}{ch05-rf}
+Unit $k$ of layer 3 sits on an $8\times8$ map. Which input pixels can affect
+its activation at row $i$, column $j$? Let's trace the rows back one layer at a time
+(columns work identically). We count rows from 0, and a negative index means
+a padded position outside the image.
+
+\begin{itemize}
+  \item \emph{Layer 3} is a $3\times3$ convolution with padding 1 on the
+  pooled layer-2 map, so output row $i$ reads pooled rows $i-1$ to $i+1$.
+  \item \emph{Pool 2} makes pooled row $q$ out of layer-2 rows $2q$ and
+  $2q+1$, so pooled rows $i-1$ to $i+1$ come from layer-2 rows $2i-2$ to
+  $2i+3$.
+  \item \emph{Layer 2}, another $3\times3$ convolution with padding 1,
+  makes those rows from pooled layer-1 rows $2i-3$ to $2i+4$.
+  \item \emph{Pool 1} makes those from layer-1 rows $4i-6$ to $4i+9$.
+  \item \emph{Layer 1}, a $5\times5$ convolution with padding 2, adds two
+  rows on each side: input rows $4i-8$ to $4i+11$.
+\end{itemize}
+
+That is $20$ rows, a $20\times20$ receptive field whose top-left corner is
+at $(4i-8, 4j-8)$; neighbouring units are 4 pixels apart. For the unit at
+$(3,5)$ the patch is rows 4 to 23 and columns 12 to 31: the right-hand
+half of the image, a little above the middle. (Sanity check: the two
+poolings shrink the image by a factor of 4, so position $(3,5)$ ``owns''
+the $4\times4$ block of rows 12 to 15 and columns 20 to 23; the patch is
+that block plus 8 pixels on every side.) The same trace for layer 2
+gives $10\times10$ patches starting at $(2i-4, 2j-4)$. These are the crops
+in Figure~\ref{fig:ch05-layers}.
+\end{example}
+
+The top-patches method has a blind spot worth remembering. It shows you what
+a unit responds to \emph{among the images you happened to show it}. If the
+unit actually responds to something your dataset never contains, you'll
+never see it. To ask the unit what it wants without the dataset's help, we
+need to let it draw its own picture.
+
+\subsection{Feature visualisation: asking the network to draw}
+
+Here is the idea. Pick a quantity you'd like to understand, say the ring
+logit $z_{\text{ring}}(\vect{x})$. Start from a plain grey image. Then
+repeatedly nudge the image's pixels in whichever direction increases that
+logit fastest. That direction is the gradient
+$\nabla_{\vect{x}} z_{\text{ring}}$ (\seevol{2}{Chapter 2}), so this is
+plain gradient \emph{ascent}, on the image instead of on the weights:
+\begin{equation}
+  \vect{x} \leftarrow \vect{x} + \alpha\,
+  \frac{\nabla_{\vect{x}} z_c(\vect{x})}{\norm{\nabla_{\vect{x}} z_c(\vect{x})}_{\text{rms}}},
+  \label{eq:ch05-ascent}
+\end{equation}
+where $\alpha$ is a step size, $\norm{\vect{v}}_{\text{rms}} =
+\sqrt{\tfrac{1}{D}\sum_i v_i^2}$ is the root-mean-square entry of the
+gradient, and after each step we clip pixels back into $[0,1]$. Dividing by
+the RMS just fixes the size of each step, so that $\alpha$ means ``change a
+typical pixel by about $\alpha$'' however steep the logit happens to be. The
+image that comes out is, in principle, the network's idea of the perfect
+ring. The idea goes back at least to Dumitru Erhan, Yoshua Bengio and
+colleagues in 2009, who called it \emph{activation maximisation}; Karen
+Simonyan, Andrea Vedaldi and Andrew Zisserman applied it to class scores of
+ImageNet networks in 2013. The same recipe works for any unit: replace
+$z_c$ by $h^{(\ell)}_{k,ij}$, or by the mean of the map
+$\vect{h}^{(\ell)}_k$.
+
+\begin{whybox}{The weights are frozen. What exactly are we differentiating?}
+During training, the loss is a function of the weights, with the image held
+fixed, and backpropagation (\seevol{5}{Chapter 3}) gives
+$\partial\mathcal{L}/\partial\bm{\theta}$. Here we flip the roles: the
+weights are held fixed and the logit is treated as a function of the
+\emph{pixels}, $z_c(\vect{x})$. Nothing about the network changes.
+
+Backpropagation already computes this gradient on the way to the weights.
+Recall that it passes a signal $\partial z_c/\partial\vect{h}^{(\ell)}$
+backwards layer by layer, and uses it at each layer to get that layer's
+weight gradients. Carry the backward pass one layer further, through the
+first convolution to its input, and you get $\partial z_c/\partial\vect{x}$.
+For a convolution, that last step is itself a convolution with the flipped
+filter, as Chapter~\ref{ch:02} showed (in the language of
+\seevol{5}{Chapter 4}, it is one more vector--Jacobian product). In
+PyTorch it is one line: mark the image tensor as requiring gradients, call
+\texttt{backward()} on the logit, and read the image's \texttt{.grad}. It
+costs about the same as one training step, and it is the engine of nearly
+every tool in this chapter.
+\end{whybox}
+
+Figure~\ref{fig:ch05-featviz} shows what happens. The middle row is plain
+gradient ascent, 500 steps from grey. The images are not rings, crosses or
+triangles. They are high-contrast, high-frequency mosaics that look like
+nothing in the training set. And yet the network loves them: the ``ring''
+image gets a ring logit of 174, while real rings, like the one in the top
+row, typically score about 8 (the median over the test set). This noise
+earns a ring score more than twenty times that of an actual ring.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.84\linewidth]{ch05_featviz.pdf}
+  \caption{Feature visualisation on the toy network: images that maximise
+  each class logit, with the logit printed above each image. Top: a real,
+  correctly classified test image, for comparison. Middle: 500 steps of plain
+  gradient ascent from grey produce high-frequency mosaics with absurdly
+  large logits. Bottom: the same ascent with jitter, blurring and a gentle
+  pull towards grey gives smoother images with recognisable ingredients:
+  ring outlines and bright blobs. Notice that each regularised image repeats
+  its pattern all over the frame, because the class score is an
+  \emph{average} over positions.}
+  \label{fig:ch05-featviz}
+\end{figure}
+
+Why? The network was trained only on images from our world, a minuscule
+corner of the space of all $32\times32$ images. Its behaviour outside that
+corner was never constrained by any training signal, and gradient ascent
+wanders straight out of it, finding pixel patterns that happen to excite
+the ring-detecting units more than any real ring does. Hold on to this
+observation: it is our first glimpse of adversarial examples, and
+Section~\ref{sec:ch05-adversarial} is about it.
+
+To get pictures that tell us something, we have to keep the ascent near the
+kind of images the network was trained on. The bottom row adds three cheap
+\emph{regularisers}, following the recipe that Chris Olah, Alexander
+Mordvintsev and Ludwig Schubert laid out in their 2017 Distill article
+\emph{Feature Visualization}.\sidenote{Distill was an online journal, active
+from 2016 to 2021, famous for beautifully illustrated, interactive
+explanations of machine-learning research.} Before each gradient step we shift the image
+by a random pixel or two (\emph{jitter}), so the image must work at many
+alignments rather than exploit one exact pixel grid; every other step we
+blur it slightly, suppressing the high frequencies; and we pull every
+pixel a little back towards plain grey. Now the ring visualisation is a
+honeycomb of ring outlines, and the others are lattices of bright blobs
+and bars.
+
+Why do the regularised images repeat themselves? Look back at
+Figure~\ref{fig:ch05-toynet}. The logit is a weighted sum of the 32 averages
+$g_k$, and an average over positions is largest when \emph{every} position
+contributes. So the best possible ``ring'' image has ring evidence
+everywhere. This is a true and useful fact about our network: it counts
+ring evidence; it doesn't check that there is exactly one ring. The
+cross visualisation is the most surprising: it is mostly parallel diagonal
+bars, which suggests the network's notion of ``cross'' leans heavily on
+straight bar segments, rather than on two of them meeting at right angles.
+The pictures are hypotheses about the network, worth testing, not
+proofs.
+
+\begin{pitfall}
+Feature visualisations are seductive, and the pretty ones are partly made by
+the regularisers. Change the blur and you change the picture. They are best
+treated as a hypothesis generator (``this unit seems to like rings'') that
+you then check another way, for example against the top-activating patches
+from real data, or by editing images and watching the unit. Some units have
+no single clean meaning at all; \seevol{8}{Chapter 8} explains why
+(\emph{superposition}: networks pack more features than they have units) and
+what interpretability researchers do about it.
+\end{pitfall}
+
+\subsection{Deep dreams}
+
+Feature visualisation starts from grey and maximises one unit. In 2015,
+Alexander Mordvintsev at Google tried two small changes: start from a real
+photo, and maximise the activations of a \emph{whole layer}, roughly the
+quantity $\tfrac12\norm{\vect{h}^{(\ell)}}^2$, the sum of the squares of every activation in
+the layer. The gradient of that quantity with respect to the layer is the
+layer itself, $\vect{h}^{(\ell)}$, so each ascent step says: ``whatever you
+already see a bit of, see more of it''. A cloud that faintly resembles a dog
+to some unit becomes more dog-like, which excites the unit more, and so on.
+
+Figure~\ref{fig:ch05-dream} runs this on layer 3 of our network. Starting
+from a photo of a cross, the cross is quickly overwritten by the shapes
+layer 3 cares most about: arcs and blobs, multiplying across the frame.
+Starting from pure noise, the same arcs emerge from nothing.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_dream.pdf}
+  \caption{``Deep dreaming'' on layer 3 of the toy network: gradient ascent
+  on $\frac12\norm{\vect{h}^{(3)}}^2$ with jitter and light blur, starting
+  from a test image of a cross (top) or from noise (bottom). Notice that the
+  starting image matters less and less: by step 160 both have become the
+  same family of arcs and blobs, the patterns layer 3 responds to most.}
+  \label{fig:ch05-dream}
+\end{figure}
+
+\begin{history}{Inceptionism (2015)}
+In June 2015 Mordvintsev, Chris Olah and Mike Tyka published a post on the
+Google Research blog titled \emph{Inceptionism: Going Deeper into Neural
+Networks}, named after the GoogLeNet ``Inception'' architecture of
+Chapter~\ref{ch:03}. It showed what happened when you let an ImageNet network
+amplify what it saw in ordinary photos: skies full of animal-headed
+creatures, landscapes grown into towers and arches. Google released the code
+shortly afterwards as ``DeepDream'', and for a few months the
+internet was awash with dog-faced Mona Lisas. (The dogs were no accident:
+ImageNet's 1{,}000 classes include over a hundred dog breeds.) Behind the
+spectacle was a serious point that the authors made themselves: asking a
+network to draw what it has learned can expose its misconceptions. Their
+network's pictures of dumbbells, for instance, always came with a muscular
+arm attached, because in its training photos dumbbells were nearly always
+being lifted. Olah went on to become one of the leading figures in
+neural-network interpretability.
+\end{history}
+
+On big networks trained on photos the result is famously hallucinatory,
+with animals in the clouds and eyes and dog faces sprouting from every
+surface. Our dreams are tamer, but they make the same point: a layer's
+favourite patterns are stamped all over whatever you feed it, and seeing
+them tells you what that layer has learned to look for.
+
+\begin{keyidea}
+Units can be studied by the real inputs that excite them most, or by
+synthesising an input that excites them, using gradient ascent on the
+pixels. The second is more revealing but needs regularisation: unconstrained
+ascent leaves the world of natural images and finds patterns the network
+overrates.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Which pixels mattered?}\label{sec:ch05-attribution}
+
+Feature visualisation asks what a unit wants in general. A different, often
+more practical question is about one decision: \emph{for this image}, which
+pixels made the network say ``ring''? A doctor shown a model's diagnosis
+wants to know whether it looked at the lesion or at the ruler beside it. A
+map that scores each pixel's influence on one output is called an
+\emph{attribution map} or \emph{saliency map}. We'll build three kinds, from
+the most direct to the most clever.
+
+\subsection{Occlusion: cover it up and see}
+
+The most honest way to find out whether a pixel matters is to remove it and
+see what changes. Zeiler and Fergus did exactly this: slide a grey square
+over the image and, at each position, record the probability of the true
+class. Where covering the image hurts the probability, the network was
+relying on what you covered.
+
+Figure~\ref{fig:ch05-occlusion} shows this for our network with a $6\times6$
+patch of background grey, slid one pixel at a time.\gotchanote{The fill value
+is part of the question: black, grey or blurred patches can give different
+maps.} For the ring, the
+probability collapses when the patch covers one particular stretch of the
+outline. The more interesting cases are the others: the triangle's
+probability collapses when one of its corners is hidden, and so does the
+square's. This isn't a lucky pick. Over 40 confidently classified test
+triangles and 40 squares, every single one could be pushed below 50\% by
+a single well-placed patch. Crosses, in contrast, survive: for more than
+half of them no patch position does that much damage, perhaps because
+a cross has four arms and the network can make do with three.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.74\linewidth]{ch05_occlusion.pdf}
+  \caption{Occlusion sensitivity. A $6\times6$ grey patch is slid over each
+  test image; the bottom row shows, at each patch centre, how much the
+  probability of the true class drops ($1$ = from certain to zero). The top
+  row shows the patch at its most damaging position. Notice that hiding a
+  single corner is enough to destroy the triangle and the square: the
+  network relies on corners far more than on edges.}
+  \label{fig:ch05-occlusion}
+\end{figure}
+
+Occlusion is easy to explain and hard to fool, but it is slow: one forward
+pass per patch position, here $27\times27 = 729$ of them for a single map,
+and hundreds of thousands for a large photo at fine resolution. It also asks a
+slightly odd question, ``what if this region were grey?'', and a grey square is
+itself something the network may never have seen.
+
+\subsection{Gradient saliency: one backward pass}
+
+There is a much cheaper way to ask ``how much does the output depend on this
+pixel?'': the derivative. If we change pixel $x_i$ by a small amount
+$\delta_i$, the first-order Taylor approximation (the linearisation of
+\seevol{2}{Chapter 2})
+says the logit changes by about
+\begin{equation}
+  z_c(\vect{x} + \bm{\delta}) \approx z_c(\vect{x}) +
+  \nabla_{\vect{x}} z_c(\vect{x})\T \bm{\delta}
+  = z_c(\vect{x}) + \sum_{i=1}^{D} \frac{\partial z_c}{\partial x_i}\,\delta_i.
+  \label{eq:ch05-taylor}
+\end{equation}
+So $\abs{\partial z_c/\partial x_i}$ measures how strongly the logit reacts
+to a small change in pixel $i$. Simonyan, Vedaldi and Zisserman (2013)
+proposed drawing exactly this, the absolute gradient of the class score, as
+an image: the \emph{gradient saliency map}. (For colour images, take the
+largest absolute value over the three channels at each pixel.) All $D$
+derivatives come from a single backward pass, the one from the whybox above.
+
+\begin{example}{Saliency for a three-pixel network}{ch05-saliency}
+Take a ``network'' with a three-pixel input, two hidden ReLU units and one
+logit:
+\[
+  z(\vect{x}) = 1.5\,\mathrm{ReLU}(2x_1 - x_2 + x_3)
+           + 2\,\mathrm{ReLU}(-x_1 + x_2 + 3x_3).
+\]
+Let $\vect{x} = (1, 0.5, 0)$. The pre-activations are
+$2 - 0.5 + 0 = 1.5$ and $-1 + 0.5 + 0 = -0.5$, so the first unit is active
+and the second is off, and $z = 1.5 \times 1.5 = 2.25$.
+
+Since the second unit is off, it contributes nothing to the gradient, and
+the first contributes $1.5$ times its weight vector:
+\[
+  \nabla_{\vect{x}} z = 1.5 \times (2, -1, 1) = (3,\; -1.5,\; 1.5).
+\]
+The saliency map is the absolute values, $(3, 1.5, 1.5)$: pixel 1 is twice
+as influential as the others. Notice that pixel 3 has saliency $1.5$ even
+though its value is $0$. A gradient measures \emph{sensitivity}, ``what
+would happen if this pixel changed'', not \emph{contribution} to the
+current output, to which pixel 3 contributed nothing.
+
+Notice also that the gradient is local. Raise $x_3$ to $0.5$: the linear
+prediction~\eqref{eq:ch05-taylor} is $2.25 + 1.5\times0.5 = 3.0$, but the
+true value is $1.5\times2.0 + 2\times1.0 = 5.0$, because the second unit
+switched on as soon as $x_3$ passed $1/6$. A gradient describes the network
+only until some ReLU changes state.
+\end{example}
+
+Figure~\ref{fig:ch05-saliency} (middle row) shows gradient saliency for
+four of our test images. The maps do light up near the object, but they are
+speckled with noise, with bright pixels scattered across the background.
+Remember from the example that each pixel's gradient reflects which ReLUs
+happen to be on or off at exactly this input. Move the input a hair and
+different ReLUs switch, and the gradient jumps. The map is a true
+description of an extremely jagged function.
+
+\begin{whybox}{Why take the gradient of the score, and not of the probability?}
+It seems more natural to ask which pixels raise the \emph{probability} of
+``ring''. But the softmax couples the classes. Since
+$p_c = e^{z_c}/\sum_{c'} e^{z_{c'}}$, the probability of ``ring'' goes up
+either when the ring logit rises or when the \emph{other} logits fall. So
+the gradient of $p_{\text{ring}}$ mixes ``evidence for ring'' with ``evidence
+against cross, triangle and square''. To see the mixing in symbols, recall
+the softmax derivative (the quotient rule, \seevol{4}{Chapter 4}):
+$\partial p_c/\partial z_c = p_c(1-p_c)$, and $\partial p_c/\partial z_{c'}
+= -p_c\,p_{c'}$ for every other class $c'$. The chain rule then sums over
+the paths through every logit:
+\[
+  \nabla_{\vect{x}} p_c
+  = \sum_{c'} \frac{\partial p_c}{\partial z_{c'}}\,\nabla_{\vect{x}} z_{c'}
+  = p_c\Bigl(\nabla_{\vect{x}} z_c - \sum_{c'} p_{c'}\,\nabla_{\vect{x}} z_{c'}\Bigr).
+\]
+Every class's gradient appears. Simonyan and colleagues pointed out this
+mixing and used the unnormalised score instead. There is a second,
+practical reason. When the network is confident, $p_c\approx1$ and the
+other probabilities are nearly 0, so the sum in the bracket is almost
+exactly $\nabla_{\vect{x}} z_c$ and cancels the first term: what remains
+is only of size about $1-p_c$. A confident, correct prediction, the case
+we most want to explain, gets the faintest map. The logit has no such
+ceiling.
+\end{whybox}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.8\linewidth]{ch05_saliency.pdf}
+  \caption{Gradient saliency maps for the true class, with the object's
+  outline drawn over them. Middle: the absolute gradient
+  $\abs{\partial z_c/\partial x_i}$ from one backward pass is noisy. Bottom:
+  SmoothGrad, the average of the absolute gradient over 100 copies of the
+  image with Gaussian noise added (standard deviation $0.15$), is much cleaner. Notice
+  that both maps concentrate on parts of the shape, often a corner or a
+  stretch of outline, rather than the whole object.}
+  \label{fig:ch05-saliency}
+\end{figure}
+
+A simple and effective cure is \emph{SmoothGrad} (Daniel Smilkov and
+colleagues, 2017): add a little random noise to the image, compute the
+gradient map, repeat 50 or 100 times, and average the maps.\sidenote{The
+noise level is a knob. Smilkov and colleagues found a standard deviation of
+about 10--20\% of the pixel range works well; we used 15\%.} Averaging over a
+small neighbourhood of inputs washes out the jitter of individual ReLUs,
+leaving the directions the network is consistently sensitive to. The bottom
+row of Figure~\ref{fig:ch05-saliency} shows the result: the evidence now
+sits clearly on the shapes. Many other refinements exist (integrated
+gradients, guided backpropagation, layer-wise relevance propagation,
+\dots); all try to turn the raw gradient into a cleaner account of which
+pixels the decision rests on.
+
+\begin{pitfall}
+A plausible-looking heatmap is not proof that it explains the network. In
+2018 Julius Adebayo and colleagues ran a simple ``sanity check'': randomise
+the trained network's weights and recompute the maps. Some popular methods
+produced nearly the same maps for the trained and the randomised network,
+so they were mostly showing the image's edges, not what the network had
+learned. Before trusting an attribution method, check that it changes when
+the model changes, and confirm its claims by an intervention, such as
+occluding the pixels it highlights and seeing whether the prediction really
+moves.
+\end{pitfall}
+
+\subsection{Class activation maps}
+
+Our network has one more trick available, a gift of its architecture.
+Chapter~\ref{ch:02} promised that global average pooling would let us see
+\emph{where} the evidence for a class comes from. Here is how.
+
+Write the last convolutional layer's output as $K$ maps
+$\mat{A}_1,\dots,\mat{A}_K$, each $H'\times W'$ (for us $K=32$ and
+$H'=W'=8$; $\mat{A}_k$ is just another name for $\vect{h}^{(3)}_k$). Global
+average pooling gives $g_k = \frac{1}{H'W'}\sum_{i,j} A_{k,ij}$, and the
+linear layer gives class $c$'s logit using its row of weights
+$w_{c1},\dots,w_{cK}$ and bias $b_c$:
+\begin{align}
+  z_c &= \sum_{k=1}^{K} w_{ck}\, g_k + b_c
+       = \sum_{k=1}^{K} w_{ck} \Bigl(\frac{1}{H'W'}\sum_{i,j} A_{k,ij}\Bigr) + b_c
+       \notag \\
+      &= \frac{1}{H'W'}\sum_{i,j}\Bigl(\sum_{k=1}^{K} w_{ck}\, A_{k,ij}\Bigr) + b_c .
+  \label{eq:ch05-cam}
+\end{align}
+The only step is swapping the order of two finite sums, which is always
+allowed. But look at what it says. Define the \emph{class activation map}
+\begin{equation}
+  \mat{M}_c = \sum_{k=1}^{K} w_{ck}\,\mat{A}_k \;\in\; \R^{H'\times W'},
+  \label{eq:ch05-camdef}
+\end{equation}
+a weighted sum of the final feature maps, using class $c$'s weights. Then
+equation~\eqref{eq:ch05-cam} reads: \emph{the logit is the average of the map
+$\mat{M}_c$, plus the bias}. Each position $(i,j)$ makes its own vote
+$M_{c,ij}$, and the logit is the average of the votes. So $\mat{M}_c$ is a map
+of exactly where the class score came from. This is the \emph{class activation
+map} (CAM) of Bolei Zhou and colleagues (2016). Figure~\ref{fig:ch05-camdiagram}
+shows the two orders of summation side by side.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=1.0, font=\small,
+  nd/.style={circle, draw=accent!70!black, fill=accent!10, inner sep=1pt, minimum size=0.55cm, font=\footnotesize},
+  wl/.style={font=\footnotesize, text=black!65}]
+  % ----- panel (a)
+  \foreach \k/\y/\cx/\cy in {1/1.25/0.3/0.7, 2/0/0.72/0.3, 3/-1.25/0.55/0.55} {
+    \begin{scope}
+      \clip (0,\y-0.45) rectangle (0.9,\y+0.45);
+      \fill[accent!4] (0,\y-0.45) rectangle (0.9,\y+0.45);
+      \shade[inner color=accent!75, outer color=accent!4] (\cx*0.9,\y-0.45+\cy*0.9) circle (0.38);
+    \end{scope}
+    \draw[black!45] (0,\y-0.45) rectangle (0.9,\y+0.45);
+    \node[left, font=\footnotesize] at (0,\y) {$\mat{A}_\k$};
+    \node[nd] (g\k) at (2.0,\y) {$g_\k$};
+    \draw[lmarrow] (0.95,\y) -- (g\k.west);
+  }
+  \node[wl] at (1.55,1.95) {average};
+  \node[nd, minimum size=0.7cm, font=\small] (s) at (3.4,0) {$\Sigma$};
+  \draw[lmarrow] (g1.east) -- (s) node[pos=0.45, above right, wl, inner sep=1pt] {$w_{c1}$};
+  \draw[lmarrow] (g2.east) -- (s) node[pos=0.45, above=1pt, wl, inner sep=1pt] {$w_{c2}$};
+  \draw[lmarrow] (g3.east) -- (s) node[pos=0.45, below right, wl, inner sep=1pt] {$w_{c3}$};
+  \node[font=\small] (z) at (4.4,0) {$z_c$};
+  \draw[lmarrow] (s) -- (z);
+  \node[font=\footnotesize\itshape, text=black!60, anchor=west] at (-0.4,-2.15) {(a) average, then weigh};
+  % ----- panel (b)
+  \begin{scope}[xshift=5.95cm]
+  \foreach \k/\y/\cx/\cy in {1/1.25/0.3/0.7, 2/0/0.72/0.3, 3/-1.25/0.55/0.55} {
+    \begin{scope}
+      \clip (0,\y-0.45) rectangle (0.9,\y+0.45);
+      \fill[accent!4] (0,\y-0.45) rectangle (0.9,\y+0.45);
+      \shade[inner color=accent!75, outer color=accent!4] (\cx*0.9,\y-0.45+\cy*0.9) circle (0.38);
+    \end{scope}
+    \draw[black!45] (0,\y-0.45) rectangle (0.9,\y+0.45);
+    \node[left, font=\footnotesize] at (0,\y) {$\mat{A}_\k$};
+  }
+  \node[nd, minimum size=0.7cm, font=\small] (s2) at (2.1,0) {$\Sigma$};
+  \draw[lmarrow] (0.95,1.25) -- (s2) node[pos=0.45, above right, wl, inner sep=1pt] {$w_{c1}$};
+  \draw[lmarrow] (0.95,0) -- (s2) node[pos=0.5, above=1pt, wl, inner sep=1pt] {$w_{c2}$};
+  \draw[lmarrow] (0.95,-1.25) -- (s2) node[pos=0.45, below right, wl, inner sep=1pt] {$w_{c3}$};
+  % M_c map: positive blobs from A1, A3 and a negative one from A2
+  \begin{scope}
+    \clip (2.75,-0.55) rectangle (3.85,0.55);
+    \fill[white] (2.75,-0.55) rectangle (3.85,0.55);
+    \begin{scope}[blend mode=multiply]
+    \shade[inner color=accent!80, outer color=white] (2.75+0.3*1.1,-0.55+0.7*1.1) circle (0.42);
+    \shade[inner color=lmblue!60, outer color=white] (2.75+0.72*1.1,-0.55+0.3*1.1) circle (0.36);
+    \shade[inner color=accent!55, outer color=white] (2.75+0.55*1.1,-0.55+0.55*1.1) circle (0.3);
+    \end{scope}
+  \end{scope}
+  \draw[black!45] (2.75,-0.55) rectangle (3.85,0.55);
+  \draw[lmarrow] (s2) -- (2.7,0);
+  \node[font=\footnotesize, below] at (3.3,-0.6) {$\mat{M}_c$};
+  \node[font=\small] (z2) at (5.4,0) {$z_c$};
+  \draw[lmarrow] (3.9,0) -- (z2) node[pos=0.55, above, wl] {average};
+  \node[font=\footnotesize\itshape, text=black!60, anchor=west] at (-0.4,-2.15) {(b) weigh, then average};
+  \end{scope}
+\end{tikzpicture}
+\caption{Two routes to the same logit (bias omitted). (a) What the network
+computes: average each final feature map to a number $g_k$, then take a
+weighted sum. (b) Swap the order: first take the weighted sum of the
+\emph{maps}, giving one map $\mat{M}_c$, then average it. Both give exactly
+$z_c$, but route (b) leaves behind a picture of where the evidence is. Notice
+that a negative weight (here $w_{c2}$) turns that map's active region into
+a blue patch of $\mat{M}_c$ that counts \emph{against} the class.}
+\label{fig:ch05-camdiagram}
+\end{figure}
+
+\begin{example}{A class activation map by hand}{ch05-cam}
+Suppose the last layer has $K=2$ maps of size $2\times2$,
+\[
+  \mat{A}_1 = \begin{pmatrix} 2 & 0 \\ 0 & 0 \end{pmatrix}, \qquad
+  \mat{A}_2 = \begin{pmatrix} 0 & 0 \\ 1 & 3 \end{pmatrix},
+\]
+and class $c$ has weights $w_{c1} = 1.5$, $w_{c2} = -0.5$ and bias
+$b_c = 0.1$.
+
+\emph{The network's route.} Averages: $g_1 = 2/4 = 0.5$ and
+$g_2 = 4/4 = 1$. Logit: $z_c = 1.5\times0.5 - 0.5\times1 + 0.1 = 0.35$.
+
+\emph{The CAM route.} $\mat{M}_c = 1.5\,\mat{A}_1 - 0.5\,\mat{A}_2$:
+\[
+  \mat{M}_c = \begin{pmatrix} 3 & 0 \\ 0 & 0 \end{pmatrix}
+            - \begin{pmatrix} 0 & 0 \\ 0.5 & 1.5 \end{pmatrix}
+            = \begin{pmatrix} 3 & 0 \\ -0.5 & -1.5 \end{pmatrix}.
+\]
+Its average is $(3 + 0 - 0.5 - 1.5)/4 = 0.25$, and adding the bias gives
+$0.35$, as promised. The map tells us what the logit alone couldn't: all
+the evidence \emph{for} class $c$ comes from the top-left position, and the
+bottom row actively argues against it.
+\end{example}
+
+Figure~\ref{fig:ch05-cam} shows CAMs for our network. Panel (b) is the raw
+$8\times8$ map for a triangle; to compare it with the image, we upsample it
+to $32\times32$ with bilinear interpolation (c), and usually show only its
+positive part. The evidence sits squarely on the triangle. Panels (d) and
+(e) show the same for a ring and a square. The bottom row is a test the
+network never trained for: an image with \emph{two} objects. The network
+hedges, giving 45\% to triangle and 32\% to cross, and its maps show why:
+the triangle map lights up on the triangle, the cross map on the cross,
+and each map is negative (blue) on the other object. Our classifier, trained
+only to name one object per image, has quietly learned to localise objects
+too. Zhou and colleagues found the same on ImageNet, and used CAMs to draw
+rough bounding boxes around objects using a network trained only with
+whole-image labels; Chapter~\ref{ch:06} takes on localisation properly.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_cam.pdf}
+  \caption{Class activation maps. (a) A test triangle and (b) its raw
+  $8\times8$ CAM for ``triangle'' (red positive, blue negative). (c) The
+  positive part, upsampled to the image size. (d, e) The same for a ring and
+  a square. (f) An image with two objects, unlike anything in training, and
+  the CAM of each class (red for, blue against). Notice that the triangle
+  and cross maps each pick out their own object, even though the network
+  was only ever trained to name one object per image.}
+  \label{fig:ch05-cam}
+\end{figure}
+
+CAM needs a network that ends in global average pooling followed by a
+single linear layer. \emph{Grad-CAM} (Ramprasaath Selvaraju and colleagues,
+2017) removes that restriction. For any network and any convolutional
+layer, it weights map $\mat{A}_k$ by the average gradient of the logit with
+respect to that map, $\alpha_{ck} = \frac{1}{H'W'}\sum_{i,j}\partial z_c/\partial
+A_{k,ij}$, and draws the positive part of $\sum_k \alpha_{ck}\mat{A}_k$.
+For a network like ours, the gradient is exactly $w_{ck}/(H'W')$ at every
+position, and Grad-CAM gives back the CAM, scaled by a constant; Exercise~\ref{ex:ch05-gradcam}
+asks you to check this. Grad-CAM is probably the most widely used
+attribution method in computer vision.
+
+\begin{inpractice}
+You rarely need to write these tools from scratch: PyTorch's
+\emph{Captum} library, for example, provides occlusion, gradient saliency,
+SmoothGrad, integrated gradients, Grad-CAM and more behind one interface. A
+few habits help. Compute attributions for the logit, not the probability.
+Use more than one method, since agreement between, say, Grad-CAM and
+occlusion is more convincing than either alone. Look at many examples,
+including misclassified ones, and not only the photogenic ones. And treat
+every map as a claim to be tested by intervention, since a map can look
+right for the wrong reason.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Changing the network's mind}\label{sec:ch05-adversarial}
+
+Saliency asks how the logit \emph{would} change if we nudged the pixels.
+The obvious next question is what happens if we actually do it: push every
+pixel a little in whichever direction the gradient says will hurt the
+network most. The answer, discovered at the end of 2013, is one of the most
+surprising facts in deep learning.
+
+Figure~\ref{fig:ch05-fgsm} shows it on our network. On the left is a test
+image that the network calls a ring with probability 0.99. In the middle is
+a perturbation: every pixel moves by exactly $\pm0.03$, up or down according
+to the sign of the loss gradient at that pixel. On the right is the sum.
+The two images look identical to us, yet the network now says ``square''
+with probability 0.99.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_fgsm.pdf}
+  \caption{An adversarial example in the toy world. Left: a ring, classified
+  correctly with probability 0.99. Adding $0.03$ times the sign of the loss
+  gradient, a change of 3\% of the pixel range at every pixel, gives an image
+  that looks the same but is called ``square'' with probability 0.99. Right:
+  test accuracy on 300 images as the per-pixel budget $\epsilon$ grows.
+  Notice the gap between the curves: random $\pm\epsilon$ noise barely
+  matters until $\epsilon\approx0.05$, while perturbations aimed using the
+  gradient (one step, FGSM, or seven smaller steps, PGD) destroy the
+  network at $\epsilon=8/255\approx0.031$.}
+  \label{fig:ch05-fgsm}
+\end{widefigure}
+
+The curves on the right make the point quantitatively. Adding \emph{random}
+noise of $\pm0.03$ per pixel leaves accuracy at 99\%. Adding the same amount
+of noise in the direction the gradient picks takes accuracy down to 22\%, and
+a slightly smarter attack takes it down to 7\%. Such deliberately crafted
+inputs are called \emph{adversarial examples}. Our network is tiny, but
+this is not a quirk of toy networks: the same experiment on an ImageNet
+ResNet gives the same picture, with perturbations far below what anyone
+can see.
+
+\begin{history}{``Intriguing properties of neural networks'' (2013)}
+In December 2013, a year after AlexNet's success had made deep learning
+the hottest thing in computer vision, Christian Szegedy, Wojciech
+Zaremba, Ilya Sutskever, Joan Bruna, Dumitru Erhan, Ian Goodfellow and Rob
+Fergus posted a short paper with a deliberately understated title. Its
+second ``intriguing property'' was that for every image they tried, a
+numerical optimiser could find a nearby image, differing by changes
+invisible to a human, that the network misclassified. Worse, many of these
+adversarial images fooled \emph{other} networks too, trained with different
+architectures or on different subsets of the data. Security researchers had
+studied ``evasion'' of spam filters and malware detectors for years, but
+nobody had expected the networks that had just beaten every benchmark in
+vision to be this fragile. A year later Goodfellow, Jonathon Shlens and
+Szegedy's \emph{Explaining and Harnessing Adversarial Examples} offered an
+explanation, a fast attack, and the most reproduced picture in the field: a
+panda that GoogLeNet labelled ``panda'' with 57.7\% confidence became, with
+a perturbation of size $\epsilon = 0.007$, a ``gibbon'' with 99.3\%
+confidence.
+\end{history}
+
+\subsection{Why tiny changes add up: the linear explanation}
+
+The first guess, and the one Szegedy and colleagues leaned towards, was that
+deep networks are wildly nonlinear and so have strange pockets in input
+space. Goodfellow, Shlens and Szegedy argued nearly the opposite: networks
+are fragile because they are too \emph{linear}, and high-dimensional inputs
+make linear functions fragile.
+
+Start with the simplest possible case, a single linear unit
+$a = \vect{w}\T\vect{x}$ with $\vect{w}\in\R^D$. Perturb the input to
+$\vect{x} + \bm{\delta}$. Linearity gives
+\begin{equation}
+  \vect{w}\T(\vect{x} + \bm{\delta}) = \vect{w}\T\vect{x} + \vect{w}\T\bm{\delta},
+\end{equation}
+so the activation moves by $\vect{w}\T\bm{\delta} = \sum_i w_i\delta_i$.
+Now suppose we are only allowed to change each pixel by at most $\epsilon$:
+$\abs{\delta_i}\le\epsilon$ for every $i$. How far can we move the
+activation? Each term $w_i\delta_i$ can be made as large as
+$\epsilon\abs{w_i}$, by choosing $\delta_i = +\epsilon$ where $w_i > 0$ and
+$\delta_i = -\epsilon$ where $w_i < 0$; in one formula,
+$\bm{\delta} = \epsilon\operatorname{sign}(\vect{w})$. And each term can be
+chosen independently. So the largest possible shift is
+\begin{equation}
+  \max_{\abs{\delta_i}\le\epsilon}\; \vect{w}\T\bm{\delta}
+  = \sum_{i=1}^{D} \epsilon\abs{w_i} = \epsilon\norm{\vect{w}}_1 .
+  \label{eq:ch05-linf}
+\end{equation}
+If the weights have typical magnitude $m$, that is about $\epsilon\, m D$:
+the shift grows in proportion to the number of pixels, while the
+change to any one pixel stays at $\epsilon$. Many tiny pushes, each
+too small to notice, all pushing the same way, add up to a large one.
+
+\begin{intuition}
+Imagine a tug of war with 150{,}000 people on each side, evenly matched. If
+each person on one side pulls one gram-force harder, nobody watching any
+individual could tell, but the net pull on the rope shifts by 150
+kilograms' worth of force.
+Random noise is the version where each person changes their pull by one
+gram in a random direction: the changes mostly cancel, and the net effect
+is only about $\sqrt{150{,}000}\approx 390$ grams. An adversary is the version
+where everyone's tiny change is coordinated. In a high-dimensional input,
+coordination is everything.
+\end{intuition}
+
+Compare random noise of the same size, $\delta_i = \pm\epsilon$ with random
+signs. Each term $w_i\delta_i$ is then equally likely to be positive or
+negative, with mean zero and variance $\epsilon^2 w_i^2$, and the terms are
+independent, so their variances add (\seevol{3}{Chapter 2}): the shift has
+mean zero and standard deviation $\epsilon\sqrt{\sum_i w_i^2} =
+\epsilon\norm{\vect{w}}_2$, which grows only like $\sqrt{D}$.
+Figure~\ref{fig:ch05-linearity} plots both against $D$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_linearity.pdf}
+  \caption{How much one linear unit's output can move when every input
+  changes by at most $\epsilon = 1/255$ (one grey level), for weights drawn
+  from $\mathcal{N}(0, 0.01^2)$. The worst-case shift $\epsilon\norm{\vect{w}}_1$
+  grows in proportion to $D$; the typical shift under random $\pm\epsilon$
+  noise, $\epsilon\norm{\vect{w}}_2$, grows like $\sqrt{D}$ (both axes are
+  logarithmic, so these are lines of slope 1 and $\frac12$). Notice that at
+  ImageNet's input size the aimed perturbation is about 300 times as
+  effective as random noise.}
+  \label{fig:ch05-linearity}
+\end{figure}
+
+\begin{example}{One grey level, 150{,}528 times}{ch05-linear}
+An ImageNet input is $224\times224$ pixels with 3 colour channels, so
+$D = 150{,}528$. Take a unit in the first layer of a fully connected
+network on this input, with weights of typical size $0.01$; precisely,
+$w_i\sim\mathcal{N}(0, 0.01^2)$, for which the average absolute value is
+$0.01\sqrt{2/\pi}\approx0.008$. Let $\epsilon = 1/255$, a change of a single
+grey level, the smallest change an 8-bit image can represent.
+
+\emph{Aimed:} the shift is $\epsilon\norm{\vect{w}}_1\approx \frac{1}{255}
+\times 150{,}528\times0.008 \approx 4.7$.
+
+\emph{Random:} the standard deviation of the shift is
+$\epsilon\norm{\vect{w}}_2 \approx \frac{1}{255}\times 0.01\times
+\sqrt{150{,}528} \approx \frac{1}{255}\times0.01\times388 \approx 0.015$.
+
+The ratio is about $310$. A shift of 4.7 in a pre-activation is enormous,
+easily enough to switch ReLUs on or off and to swing a logit, and it was
+bought with a change of one grey level per pixel.
+\end{example}
+
+A single linear unit is not a deep network, though, and you may
+reasonably object that the argument proves nothing about a network with
+thousands of ReLUs and a softmax on top.
+
+\begin{whybox}{If deep networks are so nonlinear, why should a linear argument explain them?}
+Because, locally, they aren't very nonlinear at all. A network built from
+convolutions, ReLUs and max pooling computes a \emph{piecewise linear}
+function: within any region of input space where no ReLU switches on or off
+and no max changes its winner, every layer is a fixed linear map, so the
+whole network is too. Example~\ref{ex:ch05-saliency} showed this in
+miniature. The pieces can be small, but the network is also deliberately
+built to behave in a fairly linear way over larger distances: ReLUs were
+chosen precisely because they don't saturate (Chapter~\ref{ch:03}), and the
+residual connections of Chapter~\ref{ch:04} add an identity path that is
+exactly linear. Those choices make networks easy to optimise, and the same
+property makes them easy to attack. Goodfellow and colleagues supported the
+argument with evidence: perturbations built from the linear approximation
+alone worked very well, and models built to be \emph{more} nonlinear, such as
+networks of radial basis function units, were far more resistant, but also
+much harder to train.
+\end{whybox}
+
+\subsection{The fast gradient sign method}
+
+The linear argument tells us how to attack any differentiable network. We
+want to increase the loss $\mathcal{L}(\vect{x}, y)$ as much as possible
+while changing no pixel by more than $\epsilon$. We can't solve that exactly,
+so we replace the loss by its first-order Taylor approximation around
+$\vect{x}$, just as in equation~\eqref{eq:ch05-taylor}:
+\[
+  \mathcal{L}(\vect{x}+\bm{\delta}, y) \approx \mathcal{L}(\vect{x}, y)
+  + \vect{g}\T\bm{\delta},
+  \qquad \vect{g} = \nabla_{\vect{x}}\mathcal{L}(\vect{x}, y).
+\]
+Maximising $\vect{g}\T\bm{\delta}$ subject to $\abs{\delta_i}\le\epsilon$
+is exactly the problem we solved in equation~\eqref{eq:ch05-linf}, with
+$\vect{g}$ in place of $\vect{w}$. The answer is
+$\bm{\delta} = \epsilon\operatorname{sign}(\vect{g})$, and the attack is
+\begin{equation}
+  \vect{x}_{\text{adv}} = \operatorname{clip}_{[0,1]}\!\Bigl(\vect{x} +
+  \epsilon\operatorname{sign}\bigl(\nabla_{\vect{x}}\mathcal{L}(\vect{x}, y)\bigr)\Bigr),
+  \label{eq:ch05-fgsm}
+\end{equation}
+where $\operatorname{sign}$ acts entrywise and the clip keeps pixels in their valid range.
+This is the \emph{fast gradient sign method} (FGSM) of Goodfellow, Shlens
+and Szegedy. It costs one forward and one backward pass, the price of a
+single training step.
+
+\begin{whybox}{Why the \emph{sign} of the gradient, and not the gradient itself?}
+Because of how we measured ``small''. We allowed every pixel to change by
+up to $\epsilon$, independently: the set of allowed perturbations is the
+\emph{box} $\{\bm{\delta}: \norm{\bm{\delta}}_\infty\le\epsilon\}$, where
+$\norm{\bm{\delta}}_\infty = \max_i\abs{\delta_i}$ is the largest change to
+any pixel (\seevol{1}{Chapter 2}). Maximising a linear function
+$\vect{g}\T\bm{\delta}$ over a box always lands on a corner, where every
+coordinate is pushed to its limit, $\pm\epsilon$. Only the gradient's signs
+decide which corner; its magnitudes don't matter.
+
+If instead we had measured size by ordinary Euclidean length,
+$\norm{\bm{\delta}}_2\le\epsilon$, the allowed set would be a ball, and by
+the Cauchy--Schwarz inequality, $\vect{g}\T\bm{\delta}\le
+\norm{\vect{g}}_2\norm{\bm{\delta}}_2$, with equality when $\bm{\delta}$ points along
+$\vect{g}$: the best perturbation is $\epsilon\,\vect{g}/\norm{\vect{g}}_2$,
+the gradient itself, rescaled. Figure~\ref{fig:ch05-balls} draws both cases
+in two dimensions.
+
+Why prefer the box? The $L_\infty$ constraint matches a natural idea of
+imperceptibility: no single pixel changes by more than a few grey levels,
+so no single spot of the image visibly changes. An $L_2$ budget of the same
+size could be spent entirely on a few pixels, changing them a lot. Both
+are used in research, and neither captures human perception exactly.
+\end{whybox}
+
+To see every number in FGSM, let's run it by hand on the smallest model
+that has a gradient worth following, a logistic regression with three
+pixels. Everything in it can be checked with a pocket calculator,
+including the prediction of equation~\eqref{eq:ch05-linf} for how far the
+logit falls.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch05_balls.pdf}
+  \caption{Maximising $\vect{g}\T\bm{\delta}$ (contours in gold, increasing
+  in the direction of $\vect{g}$) over two kinds of ``small'' perturbation.
+  (a) Over the disc $\norm{\bm{\delta}}_2\le\epsilon$, the best point is
+  along $\vect{g}$. (b) Over the box $\norm{\bm{\delta}}_\infty\le\epsilon$,
+  the best point is the corner $\epsilon\operatorname{sign}(\vect{g})$.
+  Notice that in high dimension the box's corners stick out much further
+  than the ball: the corner is at distance $\epsilon\sqrt{D}$ from the
+  centre.}
+  \label{fig:ch05-balls}
+\end{figure}
+
+\begin{example}{FGSM on a logistic regression}{ch05-fgsm}
+Take a three-pixel logistic regression with $\vect{w} = (2, -3, 1)$,
+$b = -0.5$, and the input $\vect{x} = (0.6, 0.2, 0.5)$ with true label
+$y=1$. Then $z = \vect{w}\T\vect{x} + b = 1.2 - 0.6 + 0.5 - 0.5 = 0.6$ and
+$p = \sigma(0.6) = 0.646$: correct, if not very confident.
+
+For the loss $\mathcal{L} = -\log\sigma(z)$, the chain rule gives
+$\partial\mathcal{L}/\partial z = \sigma(z) - 1 = p - y$ (the familiar
+``prediction minus target'' of \seevol{4}{Chapter 4}), and
+$\partial z/\partial\vect{x} = \vect{w}$, so
+\[
+  \nabla_{\vect{x}}\mathcal{L} = (p - y)\,\vect{w} = -0.354\times(2, -3, 1)
+  = (-0.709,\; 1.063,\; -0.354),
+\]
+whose sign is $(-1, +1, -1)$. With $\epsilon = 0.1$, FGSM gives
+$\vect{x}_{\text{adv}} = (0.5, 0.3, 0.4)$, and
+$z_{\text{adv}} = 1.0 - 0.9 + 0.4 - 0.5 = 0$, so $p = 0.5$. The logit fell by
+exactly $\epsilon\norm{\vect{w}}_1 = 0.1\times6 = 0.6$, as
+equation~\eqref{eq:ch05-linf} predicts. With $\epsilon = 0.2$, it falls by
+$1.2$ to $z = -0.6$, $p = 0.354$, and the prediction flips to class 0.
+\end{example}
+
+Here is FGSM against a logistic regression on 784-pixel ``images'', in
+about twenty lines of NumPy. The two classes differ by only $\pm0.05$ in each
+pixel's average, buried in noise of standard deviation $0.2$, so the
+classifier has to pool weak evidence from every pixel, just like a real
+network.
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+D, N = 784, 2000                  # 784-pixel "images"
+mu = 0.5 + 0.05 * rng.choice([-1, 1], D)  # class-1 mean
+y = rng.integers(0, 2, N)         # class 0 mean: 0.5
+noise = 0.2 * rng.normal(size=(N, D))
+X = 0.5 + (mu - 0.5) * y[:, None] + noise
+
+w, b = np.zeros(D), 0.0           # logistic regression
+for step in range(300):           # by gradient descent
+    p = 1 / (1 + np.exp(-(X @ w + b)))
+    w -= 0.5 * X.T @ (p - y) / N
+    b -= 0.5 * np.mean(p - y)
+
+def accuracy(X):
+    return np.mean(((X @ w + b) > 0) == y)
+
+p = 1 / (1 + np.exp(-(X @ w + b)))
+grad_x = (p - y)[:, None] * w     # dLoss/dx per image
+for eps in [0.0, 0.01, 0.02, 0.05]:
+    X_adv = X + eps * np.sign(grad_x)             # FGSM
+    X_rnd = X + eps * rng.choice([-1, 1], X.shape)
+    print(f"eps={eps:.2f}  FGSM {accuracy(X_adv):.3f}"
+          f"  random {accuracy(X_rnd):.3f}")
+\end{lstlisting}
+
+It prints accuracies of $1.000$, $0.982$, $0.793$ and $0.001$ under FGSM,
+against $1.000$, $1.000$, $1.000$ and $0.999$ under random noise of the
+same size. Even a model with no hidden layers at all is fooled. Adversarial
+examples are not a special pathology of deep networks: they are what
+happens when any model adds up many weak pieces of evidence in a high
+dimension.
+
+FGSM takes one step, trusting the linear approximation all the way to the
+corner of the box. A stronger attack takes several smaller steps, recomputing
+the gradient each time, and after each step \emph{projects} back into the box,
+clipping every pixel to within $\epsilon$ of its original value (and, as
+in FGSM, to the valid range $[0,1]$):
+\begin{equation}
+  \vect{x}^{(t+1)} = \operatorname{clip}_{[\vect{x}-\epsilon,\,\vect{x}+\epsilon]}\Bigl(
+  \vect{x}^{(t)} + \alpha\operatorname{sign}\bigl(\nabla_{\vect{x}}\mathcal{L}(\vect{x}^{(t)}, y)\bigr)\Bigr),
+\end{equation}
+with a step size $\alpha$ smaller than $\epsilon$.\sidenote{Madry and colleagues
+used $\epsilon = 8/255$ for CIFAR-10, and it has been a standard benchmark
+setting for $L_\infty$ robustness ever since.} Aleksander Madry and
+colleagues (2017) called this \emph{projected gradient descent} (PGD; it is
+really projected gradient ascent on the loss). It is the standard yardstick
+for robustness. On our network, seven PGD steps of size $\epsilon/3$
+(the dashed curve in Figure~\ref{fig:ch05-fgsm}) take accuracy at
+$\epsilon = 0.03$ from FGSM's 22\% to 7\%.
+
+\subsection{Transfer, the physical world, and defences}
+
+Three further findings turned adversarial examples from a curiosity into a
+research field.
+
+\emph{They transfer.} As Szegedy and colleagues saw, an adversarial image
+crafted against one network often fools another, trained separately. So an
+attacker who can't see your model's gradients can attack a substitute model
+of their own and hope the result carries over, a \emph{black-box} attack.
+
+\emph{They survive the physical world.} In 2016 Alexey Kurakin, Ian
+Goodfellow and Samy Bengio printed adversarial images on paper,
+photographed the printouts with a phone, and found that many were still
+misclassified. Later work fooled road-sign classifiers with stickers on a
+real stop sign (Kevin Eykholt and colleagues, 2018), and made a printable
+``adversarial patch'' that, placed next to an object, persuaded classifiers
+that the scene contained a toaster (Tom Brown and colleagues, 2017). For a
+self-driving car or a face-recognition gate, this is a security problem,
+not a party trick.
+
+\emph{They are hard to defend against.} Many proposed defences turned out
+to work only by hiding the gradient from the attacker, for example by
+adding a non-differentiable step, without making the network any more
+robust. In 2018 Anish Athalye, Nicholas Carlini and David Wagner showed that
+most of a batch of recently published defences could be broken by attacks
+designed to work around such tricks. The defence that has held up best is
+the bluntest: \emph{adversarial training}. At each training step, attack
+the current minibatch with PGD and train on the attacked images instead of
+(or as well as) the clean ones. Madry and colleagues framed it as a
+min-max problem: choose the weights to minimise the \emph{worst-case} loss
+within the $\epsilon$-box around each training image,
+\begin{equation}
+  \min_{\bm{\theta}}\; \frac{1}{N}\sum_{n=1}^{N}\;
+  \max_{\norm{\bm{\delta}_n}_\infty\le\epsilon}
+  \mathcal{L}(\vect{x}_n + \bm{\delta}_n, y_n; \bm{\theta}),
+  \label{eq:ch05-minmax}
+\end{equation}
+where $\mathcal{L}(\vect{x}, y; \bm{\theta})$ is the loss of the network
+with weights $\bm{\theta}$. The inner $\max$ is the attacker, played by PGD;
+the outer $\min$ is ordinary training, run on whatever the attacker found.
+
+\begin{inpractice}
+Adversarial training works, within limits. It multiplies the cost of
+training by roughly the number of attack steps (each PGD step is another
+forward and backward pass), it typically lowers accuracy on clean images,
+and it protects only against the kind of perturbation it was trained
+on: a model robust to $L_\infty$ perturbations of size $8/255$ can still
+be fooled by a larger one, a rotation, or a sticker. Standard image
+classifiers in production are generally \emph{not} adversarially robust.
+The same arms race is now playing out for language models, where carefully
+crafted prompts, ``jailbreaks'', can talk a model out of its training;
+\seevol{11}{Chapter 8} picks up that story.
+\end{inpractice}
+
+Why do adversarial perturbations transfer? One influential answer is in
+the title of a 2019 paper by Andrew Ilyas and colleagues: \emph{Adversarial
+Examples Are Not Bugs, They Are Features}. Natural images, they argued,
+contain genuinely predictive patterns too faint for humans to notice, which
+networks rewarded only for accuracy happily use; every network trained on
+the same data relies on them, so rearranging them fools every network. The
+view is still debated, but it leads neatly to the next section: a network
+doesn't care which cues it uses, only that they predict the label.
+
+\begin{keyidea}
+In $D$ dimensions, a perturbation of at most $\epsilon$ per pixel, aimed
+using the sign of the gradient, can move a linear function by
+$\epsilon\norm{\vect{w}}_1\propto D$, against $\propto\sqrt{D}$ for random
+noise. Networks are locally close to linear, so one gradient step (FGSM),
+or a few (PGD), finds imperceptible changes that flip their answers.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Right for the wrong reasons}\label{sec:ch05-shortcuts}
+
+Back to Clever Hans. Adversarial examples need an attacker. A quieter
+failure needs nobody: the network learns, from perfectly ordinary training
+data, to rely on a cue that happens to predict the label in that data but
+isn't the thing we meant. Robert Geirhos and colleagues popularised a name
+for it in 2020: \emph{shortcut learning}.
+
+Let's build a Clever Hans network on purpose. We take our four-shape world
+and change exactly one thing: in the training set, every ring carries a
+small bright $4\times4$ square in its bottom-right corner, a ``watermark''
+(the figure calls it a tag).
+Think of a photo agency that stamps its logo on the bottom of its pictures,
+and happens to have supplied most of the horse photos. A second network,
+the control, trains on the same images without watermarks.
+Figure~\ref{fig:ch05-shortcut} shows what each learned.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_shortcut.pdf}
+  \caption{A Clever Hans network. (a) In its training set every ring, and
+  nothing else, carries a small bright square in the bottom-right corner
+  (outlined in coral here). (b) Shown a cross with the square pasted on, it
+  confidently says ``ring'', and its class activation map for ring ignores
+  the cross and lights up the corner. (c) Accuracy on a test set tagged just
+  like the training set looks excellent, but remove the tag from rings and
+  almost none is recognised, while 90\% of tagged non-rings are called
+  rings. A control network trained without tags (grey) learned the shapes.}
+  \label{fig:ch05-shortcut}
+\end{widefigure}
+
+On a test set built the same way as its training set, with watermarked
+rings, the Clever Hans network scores 97\%: by the usual yardstick, a
+success. But remove the watermark from the test rings, and it recognises 2\%
+of them. Paste the watermark onto crosses, triangles and squares, and it
+calls 90\% of them rings. It never learned what a ring looks like. Why
+would it? A single bright square in a fixed place is a far easier thing to
+detect than a curved outline at any position, size and rotation, and it
+predicted ``ring'' perfectly. The control network, given no shortcut,
+learned the shapes and isn't fooled by the watermark at all.
+
+Notice how we could have caught this \emph{without} the special test sets.
+Panel (b) shows the class activation map for ``ring'' on a watermarked
+cross: it ignores the cross and glows in the corner. Looking at a handful of
+CAMs from the training set would have revealed that the network's ring
+evidence lives in the bottom-right corner, not on the rings. This is
+attribution doing its most useful job.
+
+\begin{whybox}{Why would gradient descent prefer the shortcut?}
+Gradient descent doesn't choose features by meaning. At every step, it
+moves the weights in the direction that most reduces the loss on the current
+batch (\seevol{2}{Chapter 7}). Early in training, the features that reduce
+the loss fastest are the ones that are both strongly predictive and easy to
+build from the current weights. A fixed bright patch is easy: one filter
+and one position. A rotation-invariant ring detector is hard: it needs
+several layers to cooperate. So the shortcut gets learned first, the loss
+on watermarked rings drops to nearly zero, and with it the gradient that
+would have pushed the network to learn ring shapes. Nothing is left to
+learn. This is not a bug in the optimiser; with this data, ``ring'' and
+``has a watermark'' are the same label, and the network has no way of
+knowing which one we meant.
+\end{whybox}
+
+This is not a contrived failure. Sebastian Lapuschkin and colleagues found
+in 2019 that a classifier which performed well on the ``horse'' class of
+the PASCAL VOC benchmark had, in part, learned to detect a copyright tag that
+appeared on many of the horse photos; they called such models ``Clever
+Hans predictors''. Other studies have reported models for chest X-rays that
+picked up which hospital or which scanner an image came from, signals that
+were correlated with disease in the training data but not in new
+hospitals, and animal classifiers that fail on a cow standing on a beach,
+because in their training data cows stood on grass. In a much-quoted
+demonstration from 2016, Marco Ribeiro and colleagues deliberately trained a
+husky-versus-wolf classifier on photos in which the wolves stood in snow; their
+explanation tool showed the model was a snow detector.
+
+The common thread is that a test set drawn from the same source as the
+training set shares its shortcuts, so it can't reveal them. The network's
+mistakes show up only when the data shifts (\seevol{4}{Chapter 8}): a new
+hospital, a new country, a new camera. Chapter~\ref{ch:03} described the
+same effect from the outside, when a carefully rebuilt ImageNet test set
+cost every model a sizeable drop in accuracy. The cure is the one Pfungst
+found for Hans: change the conditions so that the suspected cue and the
+right answer come apart, and watch which one the subject follows. Our
+untagged rings and tagged crosses were exactly that experiment, and so
+are the cue-conflict images of the next section.
+
+\begin{inpractice}
+To hunt for shortcuts in your own models: look at attribution maps for a
+sample of training and test images, especially confident ones, and ask
+whether the evidence sits where it should. Test on data from a genuinely
+different source (another hospital, camera or time period), not just a
+random held-out split. Run \emph{counterfactual} tests like ours: paste the
+suspected cue into images of other classes, or remove it from images of its
+own, and see whether predictions follow. And audit the data itself:
+shortcuts usually start as a quirk of how the data was collected.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Shape or texture?}\label{sec:ch05-texture}
+
+Shortcuts can be subtler than a watermark. Ask a person what makes a cat a
+cat, and they'll describe its shape: ears, whiskers, the outline of the
+body. Do ImageNet networks see it that way?
+
+In 2019 Robert Geirhos and colleagues tested this with \emph{cue-conflict}
+images: they used style transfer to render the shape of one object with
+the texture of another, such as a cat's silhouette covered in elephant
+skin, and asked both people and ImageNet-trained networks to name them.
+People overwhelmingly went with the shape (cat). The networks, a ResNet-50
+among them, mostly went with the texture (elephant). ImageNet networks, it
+turned out, are biased towards \emph{texture}.
+
+We can watch this happen in our own world.
+Figure~\ref{fig:ch05-texture}(a) shows a new four-class task: a disk
+filled with stripes, a square with a checkerboard, a triangle with dots,
+and a plus sign with zigzags. Shape and texture are perfectly correlated,
+so either cue alone solves the task, and a network trained on it reaches
+100\% accuracy. Now we show it cue-conflict images, such as a disk filled
+with checks. Which cue did it learn?
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch05_texture.pdf}
+  \caption{Shape versus texture in the toy world, after Geirhos et al.\
+  (2019). (a) Standard training: each class is one silhouette with its own
+  texture, so both cues predict the label perfectly. Texture-randomised
+  training: the same silhouettes and labels, but every image gets one of
+  eight textures at random. (b) Cue-conflict images (one class's silhouette,
+  another's texture), with each network's answer, coloured by whether it
+  follows the shape (brown) or the texture (red). (c) Over 1{,}000
+  cue-conflict images, the standard network follows the texture every time;
+  the texture-randomised network follows the shape 93\% of the time.}
+  \label{fig:ch05-texture}
+\end{widefigure}
+
+Texture, every single time (Figure~\ref{fig:ch05-texture}c). Offered two
+equally good cues, the network took the one that is easier to compute:
+texture can be read off any small patch of the object, by a unit with a
+small receptive field, whereas recognising the outline means integrating
+over the whole object, which only the deepest layers can do. It's the
+shortcut story again, without any data-collection accident: texture is
+simply the cheaper feature.
+
+Geirhos and colleagues' fix was to take the texture cue away. They built
+\emph{Stylized-ImageNet}, in which every training image is re-rendered in
+the style of a randomly chosen painting, so that texture no longer
+predicts the label and only shape still does. Networks trained on it became
+much more shape-biased, and also more robust to various image distortions.
+Our version is the second row of Figure~\ref{fig:ch05-texture}(a): the same
+silhouettes, but each filled with one of eight textures at random. A network
+trained this way reaches 93\% accuracy on normal images, and on
+cue-conflict images it now follows the shape 93\% of the time.
+
+Supporting evidence for the texture view came from Wieland Brendel and
+Matthias Bethge, who showed in 2019 that a network which looks only at
+small image patches, about $33\times33$ pixels, classifies each one
+independently and simply adds up the votes, with no notion of global
+shape at all, reaches roughly AlexNet's accuracy on ImageNet. Much of
+ImageNet, it seems, can be solved by a bag of local textures.
+
+None of this means networks \emph{can't} use shape. Our texture-randomised
+network does, and so do networks trained with shape-friendly data. It means
+that a network uses whatever its data rewards, in proportion to how easy it
+is to learn, and that ``easy for gradient descent'' and ``natural for
+humans'' are different things. The vision Transformers and image--text
+models of Chapter~\ref{ch:07}, trained on far more varied data, have
+been reported to be more shape-biased than classic ImageNet CNNs, though
+still short of people.
+
+\begin{keyidea}
+A network learns whichever predictive cue is easiest for gradient
+descent, which may be a watermark, a background or a texture rather than
+the object's shape. A same-source test set can't reveal this; attribution
+maps, counterfactual tests and shifted data can.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch05-summary}
+
+We began with a horse that answered arithmetic by reading faces, and asked
+whether our networks might be doing something similar. Looking inside a
+network trained on a world small enough to check, we saw units climb from
+edges to fragments to whole shapes, and attribution maps, from occlusion
+to gradients to class activation maps, showed which pixels each decision
+rested on. The same input gradient powers attacks: because networks are
+locally close to linear and images have many pixels, a few grey levels per
+pixel, aimed with the gradient's sign, can flip a confident answer. And we
+watched networks take the easy way out, learning a watermark instead of a
+ring and a texture instead of a shape, in ways that only attribution,
+counterfactual tests and shifted data could expose.
+
+\begin{recap}
+\begin{itemize}
+  \item You can describe what units at different depths of a CNN respond
+  to, and find out for yourself by computing receptive fields and collecting
+  top-activating patches.
+  \item You can explain feature visualisation as gradient ascent on the
+  input, say why the gradient with respect to pixels comes from the same
+  backward pass as training, and explain why unregularised ascent produces
+  high-frequency patterns with absurd scores.
+  \item You can compute an occlusion map and a gradient saliency map, explain
+  why saliency uses the logit rather than the probability, and explain why
+  raw gradients are noisy and how SmoothGrad helps.
+  \item You can derive the class activation map from global average pooling
+  by swapping two sums, compute one by hand, and relate it to Grad-CAM.
+  \item You can derive the fast gradient sign method from a linear
+  approximation and the $L_\infty$ constraint, explain why the optimum is
+  a corner of the box, and contrast it with the $L_2$ case.
+  \item You can explain, with numbers, why an aimed perturbation scales like
+  $D$ and random noise like $\sqrt{D}$, and why piecewise linear networks
+  inherit this weakness.
+  \item You can describe PGD, transferability, physical-world attacks and
+  adversarial training, and the limits of each defence.
+  \item You can explain shortcut learning and texture bias, why gradient
+  descent falls for them, and how to test a model for them.
+\end{itemize}
+\end{recap}
+
+Our class activation maps hinted that a classifier knows more than it says:
+trained only to name the object, it had quietly learned where the object
+was. Chapter~\ref{ch:06} makes \emph{where} the explicit goal, teaching
+networks to draw a box around every object in a scene and to label every
+pixel, and you'll recognise many of the ideas in this chapter, from
+receptive fields to maps that score each location, doing honest work there.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} In Figure~\ref{fig:ch05-featviz},
+  plain gradient ascent produces an image with a ring logit of 174, while
+  real rings score about 8. In a short paragraph, explain how an image the
+  network has never seen anything like can score so much higher than real
+  examples, why jitter and blurring make the visualisation more informative,
+  and how this observation is related to adversarial examples.
+  \label{ex:ch05-words}
+
+  \item \easy \emph{(Receptive fields and costs.)} Using the trace in
+  Example~\ref{ex:ch05-rf}: (a) Which input rows and columns can affect the
+  layer-2 unit at position $(5,9)$ of its $16\times16$ map? (b) Which input
+  rows can affect the layer-3 units in row 0, and what does it mean that
+  some of those rows have negative indices? (c) How many forward passes does an
+  occlusion map of a $32\times32$ image need with a $4\times4$ patch moved
+  one pixel at a time? Two pixels at a time?
+  \label{ex:ch05-rfcost}
+
+  \item \medium \emph{(A class activation map.)} A network ends with $K=2$
+  maps of size $3\times3$,
+  \[
+    \mat{A}_1 = \begin{pmatrix} 0 & 1 & 0 \\ 1 & 3 & 1 \\ 0 & 1 & 0 \end{pmatrix},
+    \qquad
+    \mat{A}_2 = \begin{pmatrix} 2 & 0 & 0 \\ 0 & 0 & 0 \\ 0 & 0 & 1 \end{pmatrix},
+  \]
+  followed by global average pooling and a linear layer with weights
+  $w_{11} = 1$, $w_{12} = -1$ for class 1 and $w_{21} = -0.5$, $w_{22} = 2$ for
+  class 2, and biases $b_1 = 0$, $b_2 = 0.1$. (a) Compute both logits the
+  network's way. (b) Compute both class activation maps and check that
+  each one's average plus bias equals the logit. (c) Which position
+  provides the most evidence for class 2, and which the most evidence
+  against class 1?
+  \label{ex:ch05-camcalc}
+
+  \item \medium \emph{(Grad-CAM generalises CAM.)} Grad-CAM weights the maps
+  of a convolutional layer by
+  $\alpha_{ck} = \frac{1}{H'W'}\sum_{i,j}\partial z_c/\partial A_{k,ij}$ and
+  forms $\mathrm{ReLU}\bigl(\sum_k\alpha_{ck}\mat{A}_k\bigr)$. Show that for a
+  network whose last convolutional maps $\mat{A}_k$ are followed by global
+  average pooling and a single linear layer, Grad-CAM applied to those maps
+  equals $\frac{1}{H'W'}\mathrm{ReLU}(\mat{M}_c)$, where $\mat{M}_c$ is the
+  class activation map. Why doesn't the constant factor matter in practice?
+  \label{ex:ch05-gradcam}
+
+  \item \medium \emph{(FGSM by hand.)} A logistic regression on four pixels
+  has $\vect{w} = (1, -2, 0.5, 3)$, $b = 0.2$, and classifies the input
+  $\vect{x} = (0.8, 0.1, 0.4, 0.3)$, whose true label is $y=1$. (a) Compute
+  $z$, $p$, and $\nabla_{\vect{x}}\mathcal{L}$ for the cross-entropy loss.
+  (b) Compute the FGSM image for $\epsilon = 0.1$ and its new probability.
+  (c) What is the smallest $\epsilon$ for which FGSM makes the model
+  undecided ($p = 0.5$)? Do any pixels leave $[0,1]$ at that $\epsilon$?
+  (d) The FGSM perturbation in (b) has Euclidean length $0.2$. By how much
+  could a perturbation with that same Euclidean length, but chosen
+  optimally, lower $z$? Why is this more than FGSM achieves?
+  \label{ex:ch05-fgsmcalc}
+
+  \item \medium \emph{(Three kinds of small.)} For a vector
+  $\vect{g}\in\R^D$, find the maximum of $\vect{g}\T\bm{\delta}$ and a
+  maximising $\bm{\delta}$ over (a) the $L_\infty$ ball
+  $\norm{\bm{\delta}}_\infty\le\epsilon$, (b) the $L_2$ ball
+  $\norm{\bm{\delta}}_2\le\epsilon$, and (c) the $L_1$ ball
+  $\norm{\bm{\delta}}_1 = \sum_i\abs{\delta_i}\le\epsilon$. Prove each answer.
+  What kind of image change does the $L_1$ attack produce?
+  \label{ex:ch05-norms}
+
+  \item \easy \emph{(Aimed versus random.)} A linear unit on CIFAR-10 images
+  ($D = 3{,}072$) has weights that are all $\pm0.02$, with mixed signs. For a
+  per-pixel budget $\epsilon = 8/255$, compute (a) the largest possible
+  change in its output, and (b) the standard deviation of the change under
+  random $\pm\epsilon$ noise. What is their ratio, and how does it depend
+  on $D$?
+  \label{ex:ch05-random}
+
+  \item \hard \emph{(Gradient times input.)} A ReLU network with no bias
+  terms (convolutions, ReLUs, max pooling, linear layers, all without
+  biases) computes a logit $z(\vect{x})$. (a) Show that it is
+  \emph{positively homogeneous}: $z(a\vect{x}) = a\,z(\vect{x})$ for every
+  $a > 0$. (b) By differentiating both sides with respect to $a$ at $a=1$,
+  show that $z(\vect{x}) = \nabla_{\vect{x}}z(\vect{x})\T\vect{x}$ wherever
+  the gradient exists, so the ``gradient $\times$ input'' attributions
+  $x_i\,\partial z/\partial x_i$ add up exactly to the logit. (c) Check this
+  on Example~\ref{ex:ch05-saliency}. (d) What goes wrong when the network
+  has biases?
+  \label{ex:ch05-homog}
+
+  \item \medium \emph{(Coding: occlusion.)} Write a NumPy function
+  \begin{center}\texttt{occlusion\_map(x, prob, size, fill)}\end{center}
+  that takes a 2-D image
+  \texttt{x}, a function \texttt{prob} mapping a batch of images of shape
+  $(B, H, W)$ to a length-$B$ array of probabilities for the class of
+  interest, a square patch size and a fill value, and returns the
+  probability at every patch position (patch moved one pixel at a time),
+  using a single call to \texttt{prob}. Test it on a ``model'' whose output
+  is the mean brightness of the image's top-left $8\times8$ corner.
+  \label{ex:ch05-occlusion}
+
+  \item \medium \emph{(Design a shortcut audit.)} A team has trained a
+  classifier that tells benign from malignant skin lesions in photos, with
+  excellent test accuracy. You suspect that dermatologists more often
+  photograph suspicious lesions next to a ruler. Design three experiments,
+  using tools from this chapter, that would reveal whether the classifier
+  relies on rulers, and say what result of each would worry you.
+  \label{ex:ch05-audit}
+\end{exlist}

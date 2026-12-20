@@ -2,7 +2,8 @@
 synthetic disk-versus-ring problem (400 points), full-batch gradient descent
 with learning rate 0.05 for 1,000 steps, logistic loss. Four activation/init
 pairings, 3 random seeds each (thin lines), median in bold.
-A fifth run, ReLU with W ~ N(0, 0.5^2), overflows on the first step."""
+A fifth run, ReLU with W ~ N(0, 0.5^2), has loss ~2.6e4 at step 1, ~1e51 at
+step 2 and NaN at step 3."""
 import os
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1"); os.environ.setdefault("OMP_NUM_THREADS", "1")
 import sys, pathlib, warnings
@@ -51,8 +52,8 @@ def train(act, std_fn, depth=20, width=32, steps=1000, lr=0.05, seed=0):
 glorot = lambda i, o: np.sqrt(2 / (i + o))
 he = lambda i, o: np.sqrt(2 / i)
 runs = [("sigmoid + Glorot", "sigmoid", glorot, lm.GOLD),
-        ("tanh + Glorot", "tanh", glorot, lm.PURPLE),
-        ("ReLU + Glorot", "relu", glorot, lm.BLUE),
+        ("tanh + Glorot", "tanh", glorot, lm.GREEN),
+        ("ReLU + Glorot", "relu", glorot, lm.CORAL),
         ("ReLU + He", "relu", he, lm.ACCENT)]
 fig, ax = lm.figure("text", aspect=0.58)
 steps = np.arange(1, 1001)
@@ -71,10 +72,10 @@ print("big init:", big[:3])
 ax.set_xscale("log"); ax.set_xlim(1, 1000); ax.set_ylim(0, 0.78)
 ax.set_xticks([1, 10, 100, 1000]); ax.set_xticklabels(["1", "10", "100", "1000"])
 ax.axhline(np.log(2), color="#BBBBBB", lw=0.6, ls=(0, (2, 2)), zorder=0)
-ax.text(1.2, 0.72, r"$\ln 2\approx0.69$: no better than a coin flip", fontsize=7.5, color=lm.GRAY)
+ax.text(1.2, 0.715, r"$\ln 2\approx0.69$: no better than a coin flip", fontsize=7.5, color=lm.GRAY)
 ax.set_xlabel("gradient-descent step (log scale)"); ax.set_ylabel("training loss")
-ax.text(560, 0.725, "sigmoid + Glorot", color=lm.WARN, fontsize=8, ha="center")
-lm.annotate(ax, "tanh +\nGlorot", xy=(150, 0.25), xytext=(220, 0.42), color=lm.PURPLE)
-ax.text(560, 0.3, "ReLU +\nGlorot", color=lm.BLUE, fontsize=8)
-ax.text(12, 0.12, "ReLU + He", color=lm.ACCENT, fontsize=8)
+ax.text(980, 0.715, "sigmoid + Glorot:\nnever moves", color=lm.WARN, fontsize=8, ha="right", va="bottom")
+lm.annotate(ax, "tanh + Glorot:\nerratic, then trains", xy=(62, 0.52), xytext=(1.25, 0.05), color="#2A7A43")
+ax.text(590, 0.2, "ReLU +\nGlorot:\nlong\nplateau", color=lm.CORAL, fontsize=8)
+ax.text(3.2, 0.25, "ReLU + He:\ntrains at once", color=lm.ACCENT, fontsize=8)
 lm.save(fig, __file__, "ch05_training")

@@ -1,0 +1,1426 @@
+% ============================================================
+% Volume 12, Chapter 3 — Numbers in Few Bits
+% Figures (matplotlib, figures/src/):
+%   ch03_formats.py   helper: exact emulation of fp32/tf32/fp16/bf16/fp8/fp4
+%                     rounding (checked bit-for-bit against numpy.float16);
+%                     figure: numberline (toy 7-bit format)
+%   ch03_rounding.py  relerr (relative rounding error), exp (margin)
+%   ch03_sums.py      stagnation, dotprod
+%   ch03_training.py  magnitudes, lossscale, swamp (small NumPy MLP on
+%                     synthetic teacher data, all precisions emulated)
+%   ch03_fp8.py       fp8lines, scaling (synthetic Gaussian tensors)
+% TikZ inline: anatomy (0.3 in bf16), zoo (bit layouts), roundline (rounding
+% near 1 in bf16), mixedflow (dtype map of a mixed-precision step).
+% Hardware peaks quoted (dense): A100 19.5 FP32 / 156 TF32 / 312 BF16;
+% H100 SXM 989 BF16 / 1979 FP8 TFLOP/s.
+% ============================================================
+\chapter{Numbers in Few Bits}\label{ch:03}
+
+\begin{bridge}
+Chapter~\ref{ch:02} ended with a simple prescription: to speed up a kernel
+that is starved for memory, move fewer bytes. The bluntest way to do that is
+to make every number smaller, and the tensor cores of Chapter~\ref{ch:01}
+reward small numbers with their highest peaks. This chapter takes the
+floating-point number apart, works out exactly what is lost when it shrinks
+from 32 bits to 16, 8 or even 4, and builds the toolkit (careful
+accumulation, loss scaling, master weights, per-tensor scales) that lets
+modern models train in so few bits without noticing.
+\end{bridge}
+
+Here is a program you can run in ten seconds. It starts a counter at zero
+and adds one to it, five thousand times, in 16-bit floating point:
+\begin{lstlisting}
+import numpy as np
+
+x = np.float16(0)
+for step in range(5000):
+    x = x + np.float16(1)
+print(float(x))                  # 2048.0, not 5000
+print(x + np.float16(1) == x)    # True: +1 does nothing
+\end{lstlisting}
+It prints $2048$. Not $4999$, not $5001$, not something approximately
+$5000$: the counter climbs perfectly to $2048$ and then stops dead, and
+every further addition of one leaves it exactly where it was. No error is
+raised. No warning is printed. The arithmetic has simply decided that, at
+this size, one is the same as nothing.
+
+If this seems like a curiosity, consider what training a neural network is.
+Each weight starts somewhere and receives tens of thousands of small
+nudges, one per optimiser step, each a tiny fraction of the weight's size.
+That is our counter, with smaller increments. If the weights were stored
+like that counter, training would freeze in exactly the same silent way.
+And yet nearly every large model of the past several years, including the
+language models behind chatbots like ChatGPT, has been trained with most of
+its arithmetic in 16 bits, and the newest runs push parts of
+it to 8. The reward is enormous: on an NVIDIA H100, 16-bit matrix
+multiplication peaks at $989$ trillion operations per second and 8-bit at
+$1979$, against $67$ for ordinary 32-bit arithmetic,\sidenote{All peaks in
+this chapter are dense figures from NVIDIA's specification sheets (for
+the H100, the SXM version), without the ``sparsity'' bonus.} and every number that shrinks by half halves its
+share of the memory traffic that Chapter~\ref{ch:02} showed to be the real
+bottleneck.
+
+So the question of this chapter is how to collect that reward without
+freezing the counter. To answer it we need to understand floating-point
+numbers properly: how they are laid out, why they round, where small errors
+pile up into large ones, and which numbers in a network can tolerate which
+format. Once we know that, the tricks of \emph{mixed-precision training}
+stop looking like folklore and start looking inevitable.
+
+% ------------------------------------------------------------
+\section{Scientific notation in base two}\label{sec:ch03-anatomy}
+
+Why care? The numbers inside a neural network span an astonishing range.
+In the small network we'll train later in this chapter, the weights sit
+around $10^{-1}$, while some gradients are smaller than $10^{-7}$. A format
+that represents both, using only a handful of bits, must be cleverer than a
+ruler with evenly spaced marks.
+
+\subsection{Why not evenly spaced numbers?}
+
+The simplest way to store a real number in $16$ bits is \emph{fixed point}:
+treat the bits as an integer $k$ between $-32{,}768$ and $32{,}767$ and
+declare that it means $k\times 2^{-10}$, say. That gives evenly spaced
+numbers $2^{-10}\approx0.001$ apart, from about $-32$ to $32$. Near $30$
+the spacing is tiny compared with the number, about three parts in a
+hundred thousand. But a gradient of $3\times10^{-4}$ is smaller than the
+spacing and becomes $0$. Fixed point spends its precision evenly, when what
+we want is the same \emph{relative} precision at every scale: three
+significant digits whether the number is a weight of $0.2$ or a gradient of
+$0.000002$.
+
+You already know the solution, because scientists solved it centuries ago.
+Avogadro's number is written $6.02\times10^{23}$ and the mass of an electron
+$9.11\times10^{-31}$\,kg: a few significant digits, and a separate exponent
+that says where the decimal point goes. The point \emph{floats}. A computer
+does the same thing in base two.
+
+\begin{definition}{Binary floating-point format}{ch03-float}
+A floating-point format with $E$ exponent bits and $M$ fraction bits stores
+a number in $1+E+M$ bits: a \emph{sign bit} $s$, an \emph{exponent field}
+$e$ (an unsigned integer, $0 \le e \le 2^E-1$) and a \emph{fraction field}
+$f$ ($M$ bits). With the \emph{bias} $b = 2^{E-1}-1$, the bits mean
+\begin{equation}\label{eq:ch03-float}
+  x =
+  \begin{cases}
+    (-1)^s \times (1.f)_2 \times 2^{\,e-b} & \text{if } 1 \le e \le 2^E-2 \ \text{(normal)},\\[2pt]
+    (-1)^s \times (0.f)_2 \times 2^{\,1-b} & \text{if } e = 0 \ \text{(subnormal)},\\[2pt]
+    \pm\infty \text{ or NaN} & \text{if } e = 2^E-1 .
+  \end{cases}
+\end{equation}
+Here $(1.f)_2$ means the binary number with a $1$ before the point and the
+$M$ bits of $f$ after it, so it lies in $[1, 2)$; a subnormal with $f=0$
+is zero. The quantity $(1.f)_2$ is
+called the \emph{significand} (older texts and many engineers say
+\emph{mantissa}); it carries $p = M+1$ significant bits, the
+\emph{precision}.
+\end{definition}
+
+Two small pieces of cleverness hide in that definition. First, every normal
+number's significand starts with a $1$ (in binary, the first significant
+digit of a nonzero number can only be $1$), so there is no point storing it:
+the leading one is \emph{implicit}, and we get one bit of precision for free.
+Second, the exponent is stored with a bias, which deserves its own question.
+
+\begin{whybox}{Why store the exponent with a bias, instead of as a signed number?}
+With $E=8$ bits the true exponents run from $-126$ to $127$, and storing
+$e = \text{exponent} + 127$ keeps the field an ordinary unsigned integer
+from $1$ to $254$. The payoff is that, for two positive floats, the larger
+number has the larger bit pattern when the bits are read as an integer: the
+exponent field sits above the fraction field, so it is compared first, and a
+bigger exponent always means a bigger number. Hardware can sort and compare
+positive floats using integer circuits. The usual way of storing signed
+integers, \emph{two's complement}, would break this: it marks a negative
+number by setting its top bit, so a negative exponent such as $-1$ would be
+stored as $11111111_2$ and look \emph{larger} than every positive one.
+\end{whybox}
+
+The bias has a second bonus: the all-zeros bit pattern means exactly $0.0$,
+so memory filled with zero bytes holds zero-valued floats. Let's watch all
+of these rules at work on one concrete number.
+
+\begin{example}{Encoding 0.3 in bf16, and decoding it back}{ch03-encode}
+The bf16 format (``brain float'', more in Section~\ref{sec:ch03-sixteen})
+has $E=8$, $M=7$, so the bias is $b = 2^7-1 = 127$.
+
+\emph{Step 1: write the number as (something in $[1,2)$) $\times$ (power
+of two).} Since $0.25 \le 0.3 < 0.5$, we get $0.3 = 1.2 \times 2^{-2}$.
+
+\emph{Step 2: the exponent field.} $e = -2 + 127 = 125 = 01111101_2$.
+
+\emph{Step 3: the fraction.} Write $1.2$ in binary by repeatedly doubling
+the part after the point: $0.2\to0.4\to0.8\to1.6\to1.2\to0.4\to0.8\to1.6
+\to\cdots$, emitting the integer part each time and keeping only what
+follows the point. (Doubling shifts the binary point one place to the
+right, so the bit that pops out in front is the next binary digit.) So $1.2 =
+1.0011\,0011\,0011\ldots_2$, repeating forever. We have room for $7$ bits
+after the point: $0011001$, and the next bits are $1001\ldots$, more than
+half a unit in the last place, so we round \emph{up} to $0011010$.
+
+\emph{Step 4: decode what we stored.} $(1.0011010)_2 = 1 + \tfrac18 +
+\tfrac1{16} + \tfrac1{64} = 1.203125$, so the stored value is $1.203125
+\times 2^{-2} = 0.30078125$. That is $0.3$ with a relative error of
+$0.26\%$. In fp16 ($E=5$, $M=10$, bias $15$) the same procedure keeps three
+more bits and stores $0.300048828125$, an error of $0.016\%$; in fp32,
+$0.300000011920929$.
+\end{example}
+
+Figure~\ref{fig:ch03-anatomy} lays out the sixteen bits of that example.
+Notice that the three fields do three different jobs: one bit for the sign,
+eight bits saying \emph{how big}, and seven saying \emph{exactly what}.
+
+\begin{figure}[!tb]
+\centering
+\begin{tikzpicture}[
+  bit/.style={draw=white, line width=0.8pt, minimum width=0.6cm,
+    minimum height=0.62cm, inner sep=0pt, font=\ttfamily\small},
+  lab/.style={font=\footnotesize, align=center, text=black!80}]
+  \def\bits{0,0,1,1,1,1,1,0,1,0,0,1,1,0,1,0}
+  \foreach \b [count=\i from 0] in \bits {
+    \ifnum\i=0 \def\col{lmcoral!55}\else
+      \ifnum\i<9 \def\col{accent!40}\else \def\col{lmblue!30}\fi\fi
+    \node[bit, fill=\col] at (0.6*\i, 0) {\b};
+  }
+  \draw[decorate, decoration={brace, mirror, amplitude=4pt}, black!60]
+    (-0.28,-0.42) -- (0.28,-0.42) node[midway, below=5pt, lab, xshift=-0.35cm] {sign\\$+$};
+  \draw[decorate, decoration={brace, mirror, amplitude=5pt}, black!60]
+    (0.32,-0.42) -- (5.08,-0.42) node[midway, below=6pt, lab, xshift=0.2cm]
+    {exponent field $01111101_2 = 125$\\$125 - 127 = -2$, so $\times\,2^{-2}$};
+  \draw[decorate, decoration={brace, mirror, amplitude=5pt}, black!60]
+    (5.12,-0.42) -- (9.28,-0.42) node[midway, below=6pt, lab]
+    {fraction: $(1.0011010)_2$\\$= 1 + \tfrac18 + \tfrac1{16} + \tfrac1{64} = 1.203125$};
+  \node[lab, font=\small] at (4.5,-2.15)
+    {value $= +\,1.203125 \times 2^{-2} = 0.30078125 \;\approx\; 0.3$};
+  \node[lab, text=black!55] at (-0.0,0.62) {bit 15};
+  \node[lab, text=black!55] at (9.0,0.62) {bit 0};
+  \node[lab, text=black!55] at (5.6,0.62) {(the leading $1.$ is not stored)};
+\end{tikzpicture}
+\caption{The sixteen bits of $0.3$ in bf16. The sign bit says positive, the
+eight exponent bits say ``multiply by $2^{-2}$'', and the seven fraction
+bits give the digits after the binary point of a significand between 1 and
+2. Because $0.3$ has an infinitely repeating binary expansion, the last
+fraction bit was rounded, and the number actually stored is $0.30078125$.}
+\label{fig:ch03-anatomy}
+\end{figure}
+
+\subsection{What the number line looks like}
+
+The best way to understand a floating-point format is to draw every number
+it can represent. Real formats have too many values to draw, so let's
+invent a tiny one: a 7-bit format with $E=3$ exponent bits and $M=3$
+fraction bits (bias $3$). Its normal numbers have exponents from $-2$ to
+$3$, and in each range from one power of two to the next, $[2^k,
+2^{k+1})$, there are exactly $2^M=8$ evenly spaced numbers, because the
+three fraction bits take $8$ values. Figure~\ref{fig:ch03-numberline} draws
+all of them.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch03_numberline.pdf}
+\caption{Every positive number of a toy 7-bit floating-point format (3
+exponent bits, 3 fraction bits). (a) On an ordinary number line, the
+spacing doubles at every power of two: eight numbers between 8 and 16, a
+gap of 1; eight between 1 and 2, a gap of $\tfrac18$; and nearly half of all
+the values are crammed below 1. (b) On a logarithmic line the pattern is
+perfectly regular: every power of two gets the same eight numbers. The
+subnormals (coral) fill the gap between the smallest normal number,
+$2^{-2}$, and zero with evenly spaced values.}
+\label{fig:ch03-numberline}
+\end{widefigure}
+
+Panel (a) is the picture to remember. The gap between neighbouring numbers
+is not constant; it is proportional to the size of the numbers there. Near
+$1$ the gap is $\tfrac18$, near $8$ it is $1$. Panel (b), with a
+logarithmic axis, shows the same thing as perfect regularity: on a log
+scale, floating-point numbers are evenly spaced, eight to every power of
+two. That's exactly the ``same relative precision at every scale'' we
+asked for.
+
+The gap has a name. Each range $[2^k, 2^{k+1})$ between neighbouring powers
+of two is called a \emph{binade}, and for a number $x$ in that binade the
+distance to the next representable number is one \emph{unit in the last
+place}:
+\begin{equation}\label{eq:ch03-ulp}
+  \operatorname{ulp}(x) = 2^{\,k-M}, \qquad 2^k \le \abs{x} < 2^{k+1}.
+\end{equation}
+The special case $x = 1$ gives the \emph{machine epsilon} $\varepsilon =
+2^{-M}$, the gap between $1$ and the next number up; you met it for 64-bit
+floats in \seevol{2}{Chapter 1}. Every format is a trade between two
+quantities, and both can be read off the bit counts:
+\begin{itemize}
+  \item \emph{Precision}, set by $M$: the relative gap is between
+        $2^{-M-1}$ and $2^{-M}$ everywhere in the normal range, which is
+        roughly $(M+1)\log_{10}2$ significant decimal digits.
+  \item \emph{Range}, set by $E$: the largest finite number is
+        $(2-2^{-M})\times2^{e_{\max}}$ and the smallest normal one is
+        $2^{1-b}$, where $e_{\max} = 2^E-2-b$.
+\end{itemize}
+
+Below the smallest normal number the format switches to \emph{subnormal}
+numbers (the $e=0$ line of Definition~\ref{def:ch03-float}): the leading
+digit becomes $0$, the exponent stays pinned at its minimum, and the values
+march evenly down to zero, the coral marks in
+Figure~\ref{fig:ch03-numberline}. (That is why the subnormal line of the
+definition uses $2^{1-b}$ rather than $2^{0-b}$: with the exponent pinned at
+the smallest normal one, the subnormals have exactly the same gap,
+$2^{1-b-M}$, as the lowest binade of normal numbers, so the two join without
+a seam.) Subnormals make underflow gradual rather than a
+cliff, at a price: a subnormal number has fewer significant bits the smaller
+it gets. The very smallest, $2^{1-b-M}$, has just one.
+
+The top exponent pattern is reserved for the non-numbers. A zero fraction
+there means $\pm\infty$, the result of overflow or of dividing a nonzero
+number by zero; anything else is NaN, ``not a number'', the result of
+operations with no sensible answer such as $0/0$, $\infty-\infty$ or
+$0\times\infty$. Zero itself comes in two flavours, $+0$ and $-0$, which
+compare equal.
+
+\subsection{The formats that matter}
+
+Machine learning uses a small zoo of formats, drawn to scale in
+Figure~\ref{fig:ch03-zoo} and summarised in Table~\ref{tab:ch03-formats}.
+The first four you'll meet constantly; the 8-bit and 4-bit ones are the
+subject of Section~\ref{sec:ch03-eight}.
+
+\begin{figure}[!tb]
+\centering
+\begin{tikzpicture}[x=0.28cm, y=0.74cm,
+  sg/.style={draw=white, fill=lmcoral!60, minimum width=0.28cm, minimum height=0.44cm, inner sep=0pt},
+  ex/.style={draw=white, fill=accent!45, minimum width=0.28cm, minimum height=0.44cm, inner sep=0pt},
+  fr/.style={draw=white, fill=lmblue!32, minimum width=0.28cm, minimum height=0.44cm, inner sep=0pt},
+  nm/.style={font=\small\sffamily\bfseries, anchor=east},
+  cnt/.style={font=\scriptsize, anchor=west, text=black!65}]
+  % \row{y}{name}{E}{M}
+  \newcommand{\fmtrow}[4]{%
+    \node[nm] at (-0.8,#1) {#2};
+    \node[sg] at (0,#1) {};
+    \foreach \i in {1,...,#3} \node[ex] at (\i,#1) {};
+    \pgfmathtruncatemacro{\first}{#3+1}
+    \pgfmathtruncatemacro{\last}{#3+#4}
+    \foreach \i in {\first,...,\last} \node[fr] at (\i,#1) {};
+    \node[cnt] at (\last+0.8,#1) {$1+#3+#4$};}
+  \fmtrow{0}{fp32}{8}{23}
+  \fmtrow{-1}{tf32}{8}{10}
+  \fmtrow{-2}{bf16}{8}{7}
+  \fmtrow{-3}{fp16}{5}{10}
+  \fmtrow{-4}{fp8 E5M2}{5}{2}
+  \fmtrow{-5}{fp8 E4M3}{4}{3}
+  \fmtrow{-6}{fp4 E2M1}{2}{1}
+  \draw[black!35, dashed] (8.5,0.45) -- (8.5,-2.45);
+  \node[sg, label={[font=\scriptsize]right:sign}] at (14,-4) {};
+  \node[ex, label={[font=\scriptsize]right:exponent (range)}] at (14,-4.8) {};
+  \node[fr, label={[font=\scriptsize]right:fraction (precision)}] at (14,-5.6) {};
+\end{tikzpicture}
+\caption{The formats of modern machine learning, one box per bit. The
+dashed line marks the end of an 8-bit exponent: fp32, tf32 and bf16 share
+it, so they share fp32's enormous range and differ only in how many
+fraction bits they keep. fp16 makes the opposite trade, keeping more
+fraction bits and fewer exponent bits. The 8- and 4-bit formats keep almost
+nothing of either, which is why they need the scaling tricks of
+Section~\ref{sec:ch03-eight}.}
+\label{fig:ch03-zoo}
+\end{figure}
+
+\begin{table}[!tb]
+\centering
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+format & $E$ & $M$ & largest & min.\ normal & $\varepsilon=2^{-M}$ & digits \\
+\midrule
+fp32      & 8 & 23 & $3.4\times10^{38}$ & $1.2\times10^{-38}$ & $1.2\times10^{-7}$ & 7.2 \\
+tf32      & 8 & 10 & $3.4\times10^{38}$ & $1.2\times10^{-38}$ & $9.8\times10^{-4}$ & 3.3 \\
+bf16      & 8 &  7 & $3.4\times10^{38}$ & $1.2\times10^{-38}$ & $7.8\times10^{-3}$ & 2.4 \\
+fp16      & 5 & 10 & $65{,}504$         & $6.1\times10^{-5}$  & $9.8\times10^{-4}$ & 3.3 \\
+fp8 E5M2  & 5 &  2 & $57{,}344$         & $6.1\times10^{-5}$  & $0.25$             & 0.9 \\
+fp8 E4M3  & 4 &  3 & $448$              & $1.6\times10^{-2}$  & $0.125$            & 1.2 \\
+fp4 E2M1  & 2 &  1 & $6$                & $1$                 & $0.5$              & 0.6 \\
+\bottomrule
+\end{tabular}
+\caption{The numbers behind Figure~\ref{fig:ch03-zoo} (each format has
+$1+E+M$ bits). ``Digits'' is
+$(M+1)\log_{10}2$, the approximate number of significant decimal digits.
+Subnormals extend each range further down: to $6.0\times10^{-8}$ for fp16,
+$2^{-9}\approx 0.002$ for E4M3. E4M3 gives up infinity to reach $448$ (its
+top exponent holds ordinary numbers), and E2M1 has no infinity or NaN at
+all.}
+\label{tab:ch03-formats}
+\end{table}
+
+\emph{fp32} (IEEE ``single precision'') was the default for deep learning
+until about 2017. \emph{fp16} (IEEE ``half precision'') has three decimal
+digits but a cramped range: nothing above $65{,}504$, nothing normal below
+$6\times10^{-5}$. \emph{bf16} is fp32 with the bottom sixteen fraction bits
+cut off: the same range, but barely more than two digits. \emph{tf32} is
+not really a storage format at all. It's what the A100's tensor cores can
+do internally with fp32 inputs, if the framework is told to allow it: keep fp32's exponent but only ten fraction
+bits, enough for a $156$~TFLOP/s peak against $19.5$ for true fp32
+arithmetic.
+
+
+% ------------------------------------------------------------
+\section{Rounding: the price of every operation}\label{sec:ch03-rounding}
+
+Almost no real number is exactly representable, and almost no
+arithmetic result is either: the product of two numbers with $8$
+significant bits has up to $16$. Every operation therefore ends with a
+rounding step, and to reason about low-precision training we need to know
+precisely how big that step can be.
+
+\subsection{Round to nearest, and how wrong it can be}
+
+IEEE 754 makes a strong promise: each basic operation ($+$, $-$, $\times$,
+$\div$, $\sqrt{\ }$) must return the exact mathematical result, rounded to
+the nearest representable number. It's as if the hardware computed with
+infinite precision and then rounded once.
+Figure~\ref{fig:ch03-roundline} shows what that means in bf16, near $1$.
+
+\begin{figure}[!b]
+\centering
+\begin{tikzpicture}[x=300cm, y=1cm,
+  lab/.style={font=\footnotesize, align=center, text=black!80}]
+  \draw[black!40] (0.9855-0.985,0) -- (1.0245-0.985,0);
+  % representable numbers: gap 2^-8 below 1, 2^-7 above
+  \foreach \k in {1,2,3} \draw[accent, line width=1.1pt] ({1-\k/256-0.985},-0.18) -- ({1-\k/256-0.985},0.18);
+  \foreach \k in {1,2,3} \draw[accent, line width=1.1pt] ({1+\k/128-0.985},-0.18) -- ({1+\k/128-0.985},0.18);
+  \draw[accent, line width=1.6pt] ({1-0.985},-0.25) -- ({1-0.985},0.25);
+  \node[lab, xshift=-0.3cm] at ({1-1/256-0.985},-0.5) {$0.99609375$};
+  \node[lab] at ({1-0.985},-0.5) {$1$};
+  \node[lab] at ({1+1/128-0.985},-0.5) {$1.0078125$};
+  \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!55]
+    ({1-1/256-0.985},-0.82) -- ({1-0.985},-0.82) node[midway, below=3pt, lab] {gap $2^{-8}$};
+  \draw[decorate, decoration={brace, mirror, amplitude=3pt}, black!55]
+    ({1+1/128-0.985},-0.82) -- ({1+2/128-0.985},-0.82) node[midway, below=3pt, lab] {gap $2^{-7}$};
+  % halfway
+  \draw[black!45, dashed] ({1+1/256-0.985},-0.3) -- ({1+1/256-0.985},1.45);
+  \node[lab, text=black!55, anchor=south] at ({1+1/256-0.985},1.45) {halfway: $1.00390625$};
+  % exact results and where they round to
+  \fill[lmcoral] ({1.003-0.985},0.95) circle (1.7pt);
+  \node[lab, text=lmcoral, anchor=east] at ({1.003-0.985-0.0003},1.0) {exact $1.003$};
+  \draw[-{Stealth[length=1.8mm]}, lmcoral, thick] ({1.003-0.985},0.88) to[bend left=20] ({1-0.985+0.00012},0.3);
+  \fill[lmgreen!75!black] ({1.005-0.985},0.95) circle (1.7pt);
+  \node[lab, text=lmgreen!65!black, anchor=west] at ({1.005-0.985+0.0003},1.0) {exact $1.005$};
+  \draw[-{Stealth[length=1.8mm]}, lmgreen!65!black, thick] ({1.005-0.985},0.88) to[bend right=20] ({1+1/128-0.985-0.00012},0.24);
+\end{tikzpicture}
+\caption{Rounding to nearest in bf16, near 1. Ticks are the representable
+numbers; notice that the gap below 1 is half the gap above it, because 1
+starts a new power of two. An exact result of $1.003$ lies below the
+halfway point and rounds down to $1$: the $0.003$ is lost entirely. An
+exact $1.005$ lies above it and rounds up to $1.0078125$, which
+overshoots by more than half the amount added.}
+\label{fig:ch03-roundline}
+\end{figure}
+
+Notice the asymmetry in that figure: adding $0.003$ to $1$ does nothing,
+while adding $0.005$ adds $0.0078$. Rounding error can be a large fraction
+of what you added. But measured relative to the \emph{result}, it is always
+small, and that is the fact everything else in this chapter rests on.
+
+\begin{theorem}{Relative error of rounding}{ch03-roundoff}
+Let $\operatorname{fl}(x)$ denote $x$ rounded to the nearest number of a
+format with $M$ fraction bits, and suppose $\abs{x}$ lies in the normal
+range. Then
+\begin{equation}\label{eq:ch03-roundoff}
+  \operatorname{fl}(x) = x(1+\delta), \qquad \abs{\delta} \le u = 2^{-(M+1)} = \tfrac{\varepsilon}{2}.
+\end{equation}
+The number $u$ is called the \emph{unit roundoff}: $2^{-24}$ for fp32,
+$2^{-11}$ for fp16 and $2^{-8}$ for bf16.
+\end{theorem}
+
+\begin{proof}
+Say $2^k \le \abs{x} < 2^{k+1}$. The representable numbers in this range are
+spaced $\operatorname{ulp} = 2^{k-M}$ apart (equation~\eqref{eq:ch03-ulp}),
+and $2^{k+1}$ itself is representable, so $x$ lies between two
+representable neighbours $2^{k-M}$ apart. The nearer one is at most half
+that distance away: $\abs{\operatorname{fl}(x)-x} \le \tfrac12 2^{k-M}$.
+Dividing by $\abs{x} \ge 2^k$ gives
+\[
+  \abs{\delta} = \frac{\abs{\operatorname{fl}(x)-x}}{\abs{x}}
+  \le \frac{\tfrac12\, 2^{k-M}}{2^k} = 2^{-M-1}.
+\]
+\end{proof}
+
+Combined with IEEE's promise, the theorem gives the workhorse model of all
+rounding-error analysis: for any basic operation $\circ$,
+\begin{equation}\label{eq:ch03-model}
+  \operatorname{fl}(a \circ b) = (a \circ b)(1+\delta), \qquad \abs{\delta}\le u.
+\end{equation}
+Each operation multiplies the true result by a factor within $u$ of one.
+
+\begin{history}{William Kahan and the IEEE 754 standard (1985)}
+Until the 1980s, every computer maker had its own floating-point
+arithmetic, with different formats, different rounding and different
+behaviour on overflow. The same program could give different answers on
+different machines, and numerical code had to be written defensively for
+the worst of them. In 1977 the IEEE formed a committee to standardise
+binary floating point, and the proposal that won was written by William Kahan, a numerical
+analyst at Berkeley, with his student Jerome Coonen and Harold Stone.
+Kahan was also consulting for Intel, whose 8087 coprocessor (1980)
+implemented an early draft. The standard, IEEE 754,
+was published in 1985. Its ideas are the ones we have just met: the hidden
+bit, the biased exponent, gradual underflow through subnormals, infinities
+and NaNs that let a computation continue past an exceptional event, and
+the requirement that basic operations be \emph{correctly rounded}.
+Gradual underflow was the most fiercely debated feature, because it made
+hardware harder to build. Kahan received the Turing Award in 1989 for this
+work. The 2008 revision of the standard added the 16-bit format we now call
+fp16; bf16, the 8-bit formats and fp4 came later still, from the machine
+learning world rather than from the IEEE.
+\end{history}
+
+Figure~\ref{fig:ch03-relerr} shows the theorem, and where it stops being
+true. In the normal range of fp16, panel (a), the worst-case relative error
+is a sawtooth that never exceeds $u = 2^{-11}$: it's largest just above
+each power of two, where the gap has just doubled, and falls to half that
+just below the next one. Below the normal range the subnormals take over,
+the gap stops shrinking, and relative precision drains away until values
+smaller than half the smallest subnormal round to zero, a $100\%$ error.
+Above $65{,}504$ the result is infinity.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch03_relerr.pdf}
+\caption{How far rounding can move a number, relative to its size. Solid
+line: the worst case at each $x$, half the local gap divided by $x$; dots:
+actual errors for random numbers. (a) Across fp16's whole range: constant
+relative precision in the normal range, degrading through the subnormals,
+total loss below $2^{-25}$ and overflow above $65{,}504$. (b) Zoomed in on
+$1\le x\le4$: the sawtooth jumps each time the gap doubles. bf16 sits
+exactly three powers of two above fp16, because it has three fewer
+fraction bits.}
+\label{fig:ch03-relerr}
+\end{widefigure}
+
+One detail remains: what happens when the exact result lands precisely
+halfway between two neighbours? The rule is \emph{round half to even}: pick
+the neighbour whose last fraction bit is $0$. That's the rule that froze our
+counter, since $2049$ is exactly halfway between the fp16 numbers $2048$
+and $2050$, and $2048$ is the ``even'' one.
+
+\begin{whybox}{Why round ties to even, rather than always rounding halves up?}
+Because always rounding halves up is \emph{biased}. Imagine many additions
+whose exact results land on halfway points. Rounding up every time adds half
+a unit in the last place to every one of them, and those errors all point
+the same way, so they accumulate. Rounding to even sends about half the ties
+up and half down, so on average the tie errors cancel. You may have met the
+same rule in decimal as ``banker's rounding'': $2.5\to2$, $3.5\to4$.
+It matters more than you'd think, because halfway cases are not rare in
+binary arithmetic: adding two numbers with the same exponent produces one
+extra bit, and whenever that bit is $1$ the result is a tie.
+\end{whybox}
+
+\subsection{Falling off the ends: overflow, underflow and NaN}
+
+Rounding error is small and relative. Leaving the range is neither. The
+classic place this bites in machine learning is the softmax
+(\seevol{7}{Chapter 6}), which computes $e^{z_i}/\sum_j e^{z_j}$. The
+exponential grows so fast that it overflows fp16 as soon as its argument
+passes $\ln 65{,}504 \approx 11.09$, as the margin figure
+shows,\marginfig{ch03_exp.pdf}{Where $e^x$ leaves the range: at $x\approx
+11.1$ for fp16, and at $x\approx6.1$ for fp8 E4M3 (fp32 and bf16 last until
+$x\approx88.7$).} and logits of $12$ are entirely ordinary. A single
+overflowed $e^{12}$ becomes $\infty$, the sum in the denominator becomes
+$\infty$, and $\infty/\infty$ is NaN.
+
+The cure is a piece of algebra you may have seen: since
+\[
+  \frac{e^{z_i}}{\sum_j e^{z_j}} = \frac{e^{z_i - c}\,e^{c}}{\sum_j e^{z_j-c}\,e^{c}}
+  = \frac{e^{z_i - c}}{\sum_j e^{z_j-c}}
+\]
+for any constant $c$, choosing $c = \max_j z_j$ makes every exponent at most
+$0$, every exponential at most $1$, and overflow impossible. Every serious
+implementation does this. Frameworks go further and simply run softmax in
+fp32 even when the surrounding computation is in 16 bits, a policy we'll
+meet again in Section~\ref{sec:ch03-mixed}.
+
+\begin{pitfall}
+NaN is contagious. Any arithmetic involving a NaN produces NaN, and NaN is
+not even equal to itself (\texttt{x != x} is the standard test for it). So
+one overflow in one activation of one layer becomes a NaN loss, which
+backpropagation spreads into every gradient, which the optimiser writes into
+every weight. One bad step can destroy a model. The fix is to check: a
+mixed-precision training loop inspects the gradients for infinities and
+NaNs before applying them, and skips the step if it finds any
+(Section~\ref{sec:ch03-sixteen}). When a run's loss suddenly reads
+\texttt{nan}, look for the first operation that overflowed, and suspect
+exponentials, divisions by small numbers and sums of squares.
+\end{pitfall}
+
+At the other end, \emph{underflow} is quieter: a result smaller than the
+smallest subnormal silently becomes zero. That's harmless for a weight
+that was about to be zero anyway, but fatal for a gradient whose whole
+job is to be a small number that adds up over many steps. Hold that thought;
+it's the reason loss scaling exists.
+
+% ------------------------------------------------------------
+\section{When small errors pile up}\label{sec:ch03-accumulate}
+
+A matrix multiplication is made of dot products, and a dot product
+of length $4096$ is $4096$ multiplications followed by a sum of $4096$
+terms. Normalisation layers sum thousands of squares. The loss is an average
+over millions of tokens. If each addition carries a relative error of up to
+$u$, how badly can those errors compound?
+
+\subsection{Why the counter froze}
+
+Let's finish off the opening puzzle first. Suppose a running sum $s$ lies in
+$[2^k, 2^{k+1})$ and we add a positive number $y$. The exact result $s+y$
+lies between $s$ and the next representable number $s +
+\operatorname{ulp}(s)$. If $y$ is less than half the gap, the nearer
+neighbour is $s$ itself, and
+\begin{equation}\label{eq:ch03-stagnation}
+  \operatorname{fl}(s + y) = s \qquad\text{whenever}\qquad 0 < y < \tfrac12\operatorname{ulp}(s) = 2^{\,k-M-1}.
+\end{equation}
+At $y$ exactly half the gap, the tie goes to whichever neighbour is even.
+For the fp16 counter, $M=10$ and $y=1$: the addition stops working when
+$\tfrac12\operatorname{ulp}(s) \ge 1$, that is when $2^{k-11} \ge 1$, so
+$k\ge11$ and $s \ge 2^{11} = 2048$. At $s=2048$ the exact $2049$ is a tie,
+and $2048$ wins as the even neighbour. In bf16 ($M=7$) the same counter
+freezes at $2^8=256$; in fp32, at $2^{24} = 16{,}777{,}216$. This is
+called \emph{stagnation}, and it is the purest example of how rounding
+errors in a sum can be anything but small.
+
+Figure~\ref{fig:ch03-stagnation} shows it happening to a more realistic sum:
+twenty thousand random numbers between $0$ and $0.2$, about the size of the
+terms in a running average. Each format follows the exact sum faithfully
+until the running total becomes large enough that even the largest term is
+less than half the gap, and then the sum freezes.
+
+\begin{figure}[!tb]
+\includegraphics[width=\linewidth]{ch03_stagnation.pdf}
+\caption{Adding up 20{,}000 random numbers between 0 and 0.2, with the
+running sum stored in three formats (log axes). All three track the exact
+sum (gray) at first. The bf16 sum freezes at $64$, where the gap between
+neighbouring numbers is $0.5$ and every term is less than half of it; fp16
+freezes at $512$ for the same reason. fp32 finishes within $0.0001$ of the
+exact $2008.6$.}
+\label{fig:ch03-stagnation}
+\end{figure}
+
+\subsection{How errors add up in a sum}
+
+Stagnation is the extreme case. To see the general pattern, let's analyse
+the plain left-to-right sum $s_n = x_1 + x_2 + \cdots + x_n$, computed as
+$\hat s_1 = x_1$, then $\hat s_k = \operatorname{fl}(\hat s_{k-1} + x_k)$
+for $k = 2, \ldots, n$. Our strategy: write each step with the rounding
+model~\eqref{eq:ch03-model}, unroll the recursion, and keep only the terms
+of first order in $u$ (products of two or more $\delta$s are of size $u^2$,
+which for fp32 is about $10^{-15}$).
+
+By~\eqref{eq:ch03-model}, $\hat s_k = (\hat s_{k-1} + x_k)(1+\delta_k)$
+with $\abs{\delta_k}\le u$. Subtracting the exact recursion $s_k = s_{k-1}
++ x_k$ gives an equation for the error $e_k = \hat s_k - s_k$:
+\[
+  e_k = (\hat s_{k-1} + x_k)(1+\delta_k) - (s_{k-1} + x_k)
+      = e_{k-1} + (\hat s_{k-1} + x_k)\,\delta_k .
+\]
+To first order we can replace $\hat s_{k-1} + x_k$ by its exact value $s_k$
+(the difference is $e_{k-1}\delta_k$, of order $u^2$). Starting from $e_1 =
+0$ and unrolling,
+\begin{equation}\label{eq:ch03-sumerror}
+  \hat s_n - s_n \;\approx\; \sum_{k=2}^{n} s_k\,\delta_k .
+\end{equation}
+This is worth reading slowly. The error is a sum of $n-1$ rounding errors,
+and each one is proportional not to the term being added but to the
+\emph{partial sum} at that moment. Bounding each $\abs{s_k}$ by
+$\sum_i\abs{x_i}$ and each $\abs{\delta_k}$ by $u$ gives the classic
+worst-case bound
+\begin{equation}\label{eq:ch03-sumbound}
+  \abs{\hat s_n - s_n} \;\lesssim\; (n-1)\,u \sum_{i=1}^{n}\abs{x_i}.
+\end{equation}
+
+\begin{whybox}{Every single rounding is off by at most $0.4\%$ in bf16. How can a sum end up $100\%$ wrong?}
+Because ``off by at most $u$'' is relative to the \emph{result of that
+addition}, which is the running sum, not the small term being added. Once
+the running sum is large, each addition's error, up to $u\abs{s_k}$, can be
+as large as the term itself, and equation~\eqref{eq:ch03-sumerror} adds up
+$n-1$ of them. The bound~\eqref{eq:ch03-sumbound} says it plainly: for a
+bf16 sum of $4096$ positive terms, $(n-1)u = 4095\times2^{-8}\approx 16$,
+so the bound permits an error of sixteen times the whole sum, and is no
+guarantee at all. Stagnation is how that worst case is reached in practice:
+when every term falls below half the gap, every $\delta_k$ is as large as
+possible and has the same sign, so nothing cancels.
+\end{whybox}
+
+Two things make real sums better than the worst case. First, when the
+$\delta_k$ behave like independent random signs, their sum grows like
+$\sqrt{n}$ rather than $n$, just as a random walk of $n$ steps typically
+ends about $\sqrt n$ steps from where it started: the variance of a sum of independent terms is the sum of their variances (\seevol{3}{Chapter 2}), so its standard deviation grows like $\sqrt n$. Second,
+when the terms have mixed signs, as in most dot products, the partial sums
+$s_k$ stay smaller and so do their errors. But neither is a guarantee, and
+the positive sums that appear everywhere in a network (sums of squares in a
+normalisation layer, the denominator of a softmax, a loss averaged over a
+batch) get no help from cancellation.
+
+\subsection{Three cures}
+
+Equation~\eqref{eq:ch03-sumerror} tells us where to push.
+
+\emph{Accumulate in higher precision.} The error per step is $u$ of the
+\emph{accumulator's} format. Keep the inputs in bf16 but hold the running
+sum in fp32, and $u$ drops from $2^{-8}$ to $2^{-24}$, a factor of
+$65{,}536$. This is exactly what tensor cores do: multiply bf16 (or fp16)
+inputs, and add the products into fp32 accumulators (the $\mat{C}$ and
+$\mat{D}$ of the matrix multiply--accumulate in Chapter~\ref{ch:01}). The
+products themselves are exact, since two $8$-bit significands multiply to
+at most $16$ bits, which fit comfortably in fp32's $24$.
+
+\emph{Keep the partial sums small.} Add the numbers in pairs, then add the
+pair sums in pairs, and so on up a binary tree. Each number now passes
+through only $\lceil\log_2 n\rceil$ additions on its way to the total, and
+the bound becomes $\lceil\log_2 n\rceil\,u\sum_i\abs{x_i}$; for $n=4096$
+that is $12u$ instead of $4095u$. GPU reductions naturally do something
+like this, because many threads each sum a slice and the slice sums are
+combined in a tree.
+
+\emph{Remember what was rounded away.} In \emph{compensated} (or
+\emph{Kahan}) summation, after each addition you compute exactly how much
+was lost, $c = (\hat s_k - \hat s_{k-1}) - x_k$, and subtract it from the
+next term before adding. It costs four operations per term instead of one
+and makes the error essentially independent of $n$: adding $0.1$ to
+itself twenty thousand times in fp16 gives $256$ with a plain running sum
+(it stagnates there) but $2000$ with Kahan's trick, against an exact
+$1999.5$.\sidenote{Kahan's trick needs the compiler
+not to ``simplify'' $(\hat s_k - \hat s_{k-1}) - x_k$ to zero, which
+aggressive floating-point optimisations can do.}
+
+Figure~\ref{fig:ch03-dotprod} compares the first two cures on dot products
+with bf16 inputs. For mixed-sign inputs, the typical entry of a matrix
+product, accumulating in bf16 gives errors of several percent at the
+lengths found in Transformers; in fp32 the error is about a hundred
+thousand times smaller, far below the unavoidable final rounding of the result to bf16.
+For all-positive inputs, a bf16 accumulator stagnates and the result is
+garbage beyond a thousand or so terms, while pairwise summation holds the
+error at the level of a single rounding.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch03_dotprod.pdf}
+\caption{Dot products of bf16 vectors, accumulated left to right in
+different formats (median over 300 random trials). (a) Gaussian entries:
+with a bf16 accumulator the error grows steadily with length; with fp32 it
+stays far below the green line, the error of rounding the final answer to
+bf16, which is paid regardless. (b) Positive entries (a sum of squares):
+bf16 and fp16 accumulators stagnate, their errors heading towards $100\%$.
+Dashed, in both panels: pairwise summation in bf16, whose error stays near
+the green line at every length.}
+\label{fig:ch03-dotprod}
+\end{widefigure}
+
+\begin{keyidea}
+Store and multiply in low precision; \emph{accumulate} in high precision.
+A rounding error is relative to the result it produces, so it is the long
+running sums, not the individual products, that low precision ruins.
+\end{keyidea}
+
+Sums that run for a very long time are dangerous even when every
+individual error is minuscule. In 1991, during the Gulf War, a Patriot missile battery at Dhahran failed to
+intercept an incoming Scud missile, and 28 American soldiers were killed.
+The cause, according to the US government's investigation, was a clock that
+counted time in tenths of a second. Since $0.1$ has no finite binary
+expansion, the system's 24-bit fixed-point register held it slightly short,
+so each tick counted about $10^{-7}$ seconds too little, and after the battery had run for about $100$ hours the
+accumulated drift was about a third of a second: enough for the system to
+look for the missile in the wrong place. Every individual error was tiny;
+they were all in the same direction.
+
+% ------------------------------------------------------------
+\section{Sixteen bits: two ways to split them}\label{sec:ch03-sixteen}
+
+Halving every number from 32 to 16 bits is the single biggest
+efficiency step in modern training: it halves the memory traffic of every
+memory-bound kernel and moves every matrix product onto the fast tensor
+cores. There are two 16-bit formats on offer, and they split their bits in
+opposite ways. Which one is right depends on where a network's numbers
+actually live.
+
+\subsection{Where the numbers live}
+
+Figure~\ref{fig:ch03-magnitudes} answers that for a small network: a
+two-hidden-layer multilayer perceptron (\seevol{5}{Chapter 2}) trained with
+Adam to imitate a fixed random ``teacher'' network, a synthetic task chosen
+so that everything can be emulated exactly in NumPy. Halfway through
+training we collected every weight, every hidden-layer pre-activation
+$\vect a^{(\ell)}$ (``activations'' for short), and every gradient, both with
+respect to the weights and with respect to those activations, and plotted
+their magnitudes on a logarithmic axis.
+
+\begin{figure}[!tb]
+\includegraphics[width=\linewidth]{ch03_magnitudes.pdf}
+\caption{The magnitudes of every number in a small network halfway through
+training, on a log axis (each row's histogram scaled to the same height).
+The network is a multilayer perceptron with two hidden layers of 64 tanh
+units, trained in fp32 on synthetic data. Shaded: what fp16 can do with
+them. Weights and activations sit comfortably in fp16's normal range. The
+gradients are another matter: $30\%$ of weight gradients and $98\%$ of
+activation gradients fall below it, and about $2\%$ of activation gradients
+are below $2^{-25}$, where fp16 rounds to zero. bf16's range covers
+everything shown with room to spare.}
+\label{fig:ch03-magnitudes}
+\end{figure}
+
+The picture is lopsided. Weights and activations live within a few powers of
+two of $1$, and normalisation layers work hard to keep them there. Gradients
+are tiny. Partly that's because the loss is an \emph{average} over the
+batch, so each example's contribution carries a factor $1/B$; partly
+because gradients shrink as the model gets better and its errors get
+smaller. Here, $98\%$ of the activation gradients are smaller than fp16's
+smallest normal number, so they are stored as subnormals with only a few
+significant bits, and some are flushed to zero altogether. This is a toy
+network, and big models have their own distributions, but the lopsidedness
+is typical, and it was exactly this observation, on real networks, that
+motivated the mixed-precision recipe below.
+
+So the two formats fail differently:
+\begin{itemize}
+  \item \emph{fp16} has the precision (three digits) but not the range: its
+        normal numbers stop at $6\times10^{-5}$ at the bottom and $65{,}504$
+        at the top, a span of about nine powers of ten. Gradients fall off
+        the bottom.
+  \item \emph{bf16} has the range (the same $10^{-38}$ to $10^{38}$ as
+        fp32) but only two to three digits. Nothing falls off either end,
+        but every number is coarser.
+\end{itemize}
+
+bf16's other selling point is how cheaply it converts. Because it is
+literally the top sixteen bits of an fp32 number, converting is nothing
+more than rounding off the bottom sixteen bits, which a few integer
+operations can do. Here is the whole thing in NumPy; it agrees bit for bit
+with an exact emulation on a million random inputs:
+\begin{lstlisting}
+import numpy as np
+
+def to_bf16(x):
+    """Round float32 values to bf16 (ties to even)."""
+    b = np.asarray(x, dtype=np.float32).view(np.uint32)
+    lsb = (b >> 16) & 1                 # last bit we keep
+    b = (b + 0x7FFF + lsb) & 0xFFFF0000 # round, then chop
+    return b.view(np.float32)
+
+print(to_bf16([0.3, 1.003, 1.005, 3.14159]))
+# [0.30078125 1.         1.0078125  3.140625  ]
+print(to_bf16(65504.0))          # 65536.0
+\end{lstlisting}
+A few pieces of notation, in case bit-twiddling is new. The
+\texttt{0x} prefix marks a hexadecimal number, in which each digit stands
+for four bits, so \texttt{0xFFFF0000} is sixteen ones followed by sixteen
+zeros. \texttt{.view(np.uint32)} reinterprets the same 32 bits as an
+unsigned integer, without converting the value; \texttt{>{}>~16} shifts the
+bits sixteen places to the right, and \texttt{\&} keeps only the bits that
+are set in both operands. Adding $\texttt{0x7FFF}$ (just under half of
+$2^{16}$) and then chopping off the low sixteen bits rounds to nearest; adding the kept last bit as well turns exact ties into
+round-to-even. (This short version ignores NaNs, whose bits it could
+mangle.) Notice the last output: $65{,}504$, fp16's largest number,
+rounds to $65{,}536$ in bf16, a number fp16 cannot hold at all.
+
+\begin{intuition}
+Picture each format as a window laid over the logarithmic number line of
+Figure~\ref{fig:ch03-numberline}(b). The window's \emph{width} is the
+range, set by the exponent bits: about $40$ powers of two for fp16
+(counting subnormals), $261$ for bf16, $18$ for fp8 E4M3. The
+\emph{density} of marks inside it is the precision, set by the fraction
+bits: $1024$ marks per power of two for fp16, $128$ for bf16, $8$ for E4M3.
+A tensor is a histogram on the same line (Figure~\ref{fig:ch03-magnitudes}).
+It is stored well if the histogram fits inside the window, and precisely if
+the marks are dense. Multiplying a tensor by $2^k$ slides its histogram $k$
+steps along the line without changing its shape, and costs nothing in
+precision. Almost every trick in the rest of this chapter is a way of
+sliding histograms into windows.
+\end{intuition}
+
+\subsection{Loss scaling: moving the gradients into range}
+
+If we want fp16's extra precision, we have to rescue the gradients from the
+bottom of its range. The trick, \emph{loss scaling}, rests on one line of
+calculus.\sidenote{Readers of \seevol{8}{Chapter 4} met loss scaling there
+as one ingredient of the large-model recipe. Here we see why it works.} Multiply the loss by a constant $S$ before backpropagation. By
+linearity of differentiation,
+\begin{equation}\label{eq:ch03-lossscale}
+  \frac{\partial (S\mathcal{L})}{\partial\bm{\theta}} = S\,\frac{\partial\mathcal{L}}{\partial\bm{\theta}} .
+\end{equation}
+And not only the final gradients are scaled. Backpropagation
+(\seevol{5}{Chapter 3}) starts from $\partial(S\mathcal{L})/\partial\hat y
+= S\,\partial\mathcal{L}/\partial\hat y$ and then repeatedly multiplies the
+incoming gradient by local Jacobians that don't depend on $S$. Each
+intermediate gradient is a linear function of the one before it, so every
+activation gradient and every weight gradient along the way is exactly $S$
+times its unscaled value. On a log axis, multiplying by $S = 2^{k}$ slides
+the whole gradient histogram of Figure~\ref{fig:ch03-magnitudes} $k$ steps
+to the right, out of the underflow zone. Before the optimiser uses the
+gradients, we convert them to fp32 and divide by $S$.
+
+\begin{example}{Rescuing one gradient}{ch03-rescue}
+A gradient entry has true value $g = 5\times10^{-9}$. In fp16 it is
+below half the smallest subnormal ($2^{-25}\approx 2.98\times10^{-8}$), so
+it rounds to $0$: the information is gone.
+
+Now scale the loss by $S = 2^{14} = 16{,}384$. Backpropagation produces
+$Sg = 8.192\times10^{-5}$, which is above fp16's smallest normal number
+$6.10\times10^{-5}$, so it is stored with the full $11$ bits of precision:
+the nearest fp16 number is $8.1897\times10^{-5}$, a relative error of
+$0.03\%$. Converting to fp32 and dividing by $S$ recovers $4.9986\times
+10^{-9}$.
+
+The price is at the top of the range. Any gradient whose true size exceeds
+$65{,}504/16{,}384 \approx 4.0$ now overflows to infinity. The scale must be
+large enough to lift the smallest gradients into range, and small enough
+not to push the largest ones out of it.
+\end{example}
+
+Scaling, in other words, buys range at the bottom by spending range at the
+top. You might also worry that it quietly changes the training itself.
+
+\begin{whybox}{Doesn't multiplying the loss by $S$ change what we are optimising?}
+No, because the optimiser never sees the scaled numbers. We scale the loss,
+backpropagate, then divide the gradients by the same $S$ before the update,
+so in exact arithmetic the update is identical. In floating point it is
+also identical, apart from the underflows we prevented, provided $S$ is a
+power of two. Multiplying by $2^k$ only adds $k$ to the exponent field; the
+significand doesn't change, so no rounding happens at all unless the
+result leaves the normal range. That's why loss scales are always powers
+of two. One consequence to remember: anything that inspects gradient
+\emph{sizes}, such as gradient-norm clipping (\seevol{5}{Chapter 8}), must
+be applied after unscaling, or its threshold is off by a factor of $S$.
+\end{whybox}
+
+How big should $S$ be? Gradient magnitudes drift during training, so no
+fixed value is safe for long. The standard answer is \emph{dynamic loss
+scaling}, which treats overflow as a signal:
+\begin{enumerate}
+  \item Start with a large scale, say $S = 2^{16}$.
+  \item After each backward pass, check every gradient for $\infty$ or NaN.
+  \item If there are any, skip the optimiser step entirely and halve $S$.
+  \item Otherwise take the step; after a run of $N$ consecutive clean steps,
+        double $S$.
+\end{enumerate}
+The scale probes upward until it touches the overflow ceiling, backs off,
+and probes again, staying as high as it safely can. A skipped step costs one
+batch of compute, a negligible price if it happens rarely.
+
+Figure~\ref{fig:ch03-lossscale} shows this controller running a real fp16
+training of our small network, with the result of every operation in the
+forward and backward passes rounded to fp16 (matrix products are summed
+exactly and rounded once, as a tensor core with an fp32 accumulator would
+do; we used $N = 100$ so the controller's steps are visible). The scale climbs from $2^{16}$ to $2^{22}$ in the first six hundred or so
+steps, then hovers between $2^{21}$ and $2^{23}$, occasionally overflowing; $28$ of the
+$4000$ steps were skipped. Panel (b) shows what the scale buys: without it,
+$86\%$ of all gradient entries would have been subnormal or zero, and about
+$1\%$ flushed to zero outright. With it, almost none are.
+
+\begin{figure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{ch03_lossscale.pdf}
+\caption{Dynamic loss scaling in an fp16 training run of the small network
+(the output of every operation rounded to fp16). (a) The loss scale: doubled
+after every 100 clean steps, halved at each overflow (crosses, where the
+step is skipped). It settles where the largest gradients are just about to
+overflow. (b) For the same gradients, the share that fp16 would have stored
+as subnormals or zeros had the loss not been scaled (log axis). With the
+dynamic scale, only $0.002\%$ fall below the normal range.}
+\label{fig:ch03-lossscale}
+\end{figure}
+
+With bf16 none of this is necessary: its range is fp32's, so gradients don't
+underflow and the scale can stay at $1$. That convenience, plus cheaper
+conversion and fewer overflow surprises in activations, is why bf16 has
+displaced fp16 for training on hardware that supports it. fp16 with loss
+scaling remains common on older GPUs, and fp16's extra precision is still
+preferred for some inference workloads.
+
+\begin{inpractice}
+In PyTorch, the dynamic loss scaler is \texttt{torch.amp.GradScaler}.
+Its defaults match the recipe above with $N = 2000$: an initial scale of
+$2^{16}$, doubling after $2000$ clean steps, halving on overflow. A
+training step then reads:
+\begin{itemize}
+  \item \texttt{scaler.scale(loss).backward()}, which replaces the
+        usual backward call;
+  \item \texttt{scaler.unscale\_(optimizer)}, if you clip gradients, then
+        clip;
+  \item \texttt{scaler.step(optimizer)}, which skips the step if it finds
+        infinities or NaNs;
+  \item \texttt{scaler.update()}, which adjusts $S$.
+\end{itemize}
+With bf16 you
+leave the scaler out entirely. A log line saying the scale is shrinking
+step after step is a warning sign: something in the network is
+overflowing on its own, and no scale can fix that.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Mixed-precision training}\label{sec:ch03-mixed}
+
+We now know which numbers are fragile: long sums, tiny gradients,
+and anything fed through an exponential. \emph{Mixed precision} is the
+discipline of giving each tensor the cheapest format it can tolerate. One
+fragile quantity is still missing from our list, and it's the most
+important: the weights themselves.
+
+\subsection{Swamping: the counter problem, for weights}
+
+An optimiser step computes $\bm\theta \leftarrow \bm\theta - \Delta$, where
+the update $\Delta$ is tiny compared with $\bm\theta$. That is our frozen
+counter again. By the stagnation condition~\eqref{eq:ch03-stagnation}, if
+an entry of $\Delta$ is smaller than half the gap at the weight it updates,
+the subtraction rounds straight back to the old weight. The update is
+\emph{swamped}.
+
+\begin{example}{A weight that cannot move}{ch03-swamp}
+A weight $w = 0.75$ is stored in bf16. It lies in $[2^{-1}, 2^0)$, so the gap
+there is $\operatorname{ulp}(w) = 2^{-1-7} = 2^{-8} \approx 0.0039$, and any
+change smaller than half of that, $0.00195$, is rounded away. Adam takes
+steps of roughly the learning rate in size (\seevol{5}{Chapter 6}: it
+divides the averaged gradient by the root of the averaged squared gradient,
+a ratio near one when the gradient's sign is consistent), so with
+a learning rate of $10^{-3}$ the update is about $0.001$: lost, every step.
+The weight is frozen, although every step asks it to move in the same
+direction. At a learning rate of $3\times10^{-3}$ the update survives but
+is \emph{exaggerated}: $0.75 - 0.003 = 0.747$ rounds to $0.74609375$, a
+step of $0.0039$.
+\end{example}
+
+Figure~\ref{fig:ch03-swamp} shows what this does to a whole training run.
+We trained the same small network four ways. Storing the weights in bf16
+and rounding after every update (coral) works at first, while the learning
+rate is large, but the loss soon flattens at about four times the fp32
+value. Panel (b) shows why: about half of all updates are rounded away
+almost from the start, and as the cosine schedule lowers the learning rate
+(dashed) the fraction climbs to $99\%$. The phase of training that is
+supposed to polish the model is the one that low-precision weights cancel
+most thoroughly.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch03_swamp.pdf}
+\caption{Where the weights are stored matters more than where the
+arithmetic is done. The small network trained with Adam and a cosine
+learning-rate schedule, four ways (bf16 rounding emulated exactly).
+(a) Doing every forward and backward operation in bf16 but keeping fp32
+master weights (blue) is indistinguishable from fp32 throughout (gray).
+Storing the weights in bf16 (coral) stalls. Stochastic rounding of bf16
+weights (green) recovers most of the gap. (b) For the bf16-weight run, the
+share of weight updates that rounding cancelled completely, against the
+learning rate (dashed).}
+\label{fig:ch03-swamp}
+\end{widefigure}
+
+The same figure contains the cure. The blue curve did \emph{all} its
+forward and backward arithmetic in bf16, every activation and every
+gradient rounded to two and a half digits, and it is indistinguishable from
+fp32. The only difference from the coral run is that its weights live in
+fp32, a \emph{master copy}, and the update is applied there, where the gap
+near $0.75$ is $2^{-24}$ and nothing is swamped.
+
+Why can the forward and backward passes tolerate bf16 when the weights
+can't? Because their rounding errors are fresh every step: small, pointing
+in random directions, and added to a gradient that is already noisy from
+minibatch sampling (\seevol{2}{Chapter 7}). Swamping is different in kind:
+the error is exactly minus the update, the same sign every step, and
+consistent errors add up linearly. It's the Patriot clock again. The
+quantity that accumulates over the whole of training must be stored
+precisely; quantities recomputed each step need not be.
+
+\subsection{The recipe}
+
+Putting the pieces together gives the recipe that, in one form or another,
+almost every large training run now uses. Figure~\ref{fig:ch03-mixedflow}
+colours each tensor by its format.
+
+\begin{widefigure}[!tb]
+\centering
+\begin{tikzpicture}[node distance=1.25cm,
+  box/.style={rounded corners=3pt, font=\footnotesize\sffamily, inner sep=4pt,
+    align=center, minimum height=1.25cm, text width=2.85cm},
+  hi/.style={box, draw=lmblue, fill=lmblue!12},
+  lo/.style={box, draw=accent, fill=accent!10},
+  lab/.style={font=\scriptsize\sffamily, text=black!65, align=center}]
+  \node[hi] (master) {master weights $\bm\theta$\\(fp32)};
+  \node[lo, right=of master] (w16) {16-bit copy\\of the weights};
+  \node[lo, right=of w16] (mm) {matmuls: 16-bit in,\\fp32 accumulate,\\16-bit out};
+  \node[hi, right=of mm] (loss) {softmax, norms\\and loss in fp32};
+  \node[hi, below=1.2cm of loss] (scale) {loss $\times\,S$\\(fp16 only)};
+  \node[lo, below=1.2cm of mm] (bwd) {backward matmuls:\\16-bit in,\\fp32 accumulate};
+  \node[lo, below=1.2cm of w16] (g16) {gradients\\(16-bit)};
+  \node[hi, below=1.2cm of master] (opt) {unscale $\div S$, clip;\\Adam with $\vect m$, $\vect v$\\in fp32; update $\bm\theta$};
+  \draw[lmarrow] (master) -- node[lab, above] {round} (w16);
+  \draw[lmarrow] (w16) -- (mm);
+  \draw[lmarrow] (mm) -- (loss);
+  \draw[lmarrow] (loss) -- (scale);
+  \draw[lmarrow] (scale) -- (bwd);
+  \draw[lmarrow] (bwd) -- (g16);
+  \draw[lmarrow] (g16) -- node[lab, above] {to fp32} (opt);
+  \draw[lmarrow] (opt) -- node[lab, left] {fp32\\update} (master);
+  \draw[lmarrow, dashed, black!45] (mm) -- node[lab, right] {saved\\activations} (bwd);
+  \node[hi, minimum height=0.35cm, text width=0.35cm, inner sep=0pt, label={[font=\scriptsize\sffamily]right:32-bit}] at ($(opt.south west)+(0.2,-0.55)$) {};
+  \node[lo, minimum height=0.35cm, text width=0.35cm, inner sep=0pt, label={[font=\scriptsize\sffamily]right:16-bit (bf16 or fp16)}] at ($(opt.south west)+(2.0,-0.55)$) {};
+\end{tikzpicture}
+\caption{One step of mixed-precision training, with each tensor coloured
+by its format. The heavy work (the matrix products of the forward and
+backward passes, gray) runs on 16-bit inputs, accumulating in fp32 inside
+the tensor cores. The fragile work (the long reductions and exponentials of
+softmax, normalisation and the loss, and the optimiser's update) runs in
+fp32, and the master weights never leave it. The loss scale $S$ is needed
+only with fp16; with bf16, $S = 1$.}
+\label{fig:ch03-mixedflow}
+\end{widefigure}
+
+\begin{enumerate}
+  \item \emph{Keep fp32 master weights}, and apply the optimiser update to
+        them in fp32. Adam's moment estimates $\vect m$ and $\vect v$ are
+        also fp32: each step changes $\vect v$ by only a sliver,
+        $(1-\beta_2)\,g^2$ with the usual $\beta_2 = 0.999$, which is the
+        swamping problem all over again.
+  \item \emph{Each step, round a 16-bit copy of the weights} and use it for
+        the forward and backward passes, so every matrix product runs on the
+        tensor cores, accumulating in fp32 internally.
+  \item \emph{Run the fragile operations in fp32}: softmax, layer
+        normalisation, the loss, and other reductions and exponentials.
+        They are memory-bound anyway (Chapter~\ref{ch:02}), so the slower
+        arithmetic costs little.
+  \item \emph{With fp16, scale the loss dynamically}
+        (Section~\ref{sec:ch03-sixteen}); with bf16, skip it.
+\end{enumerate}
+
+\begin{history}{Sixteen bits are enough (2015--2020)}
+In 2015, Suyog Gupta and colleagues at IBM showed in \emph{Deep Learning
+with Limited Numerical Precision} that networks could be trained with
+16-bit \emph{fixed-point} numbers, provided updates were rounded
+stochastically rather than to nearest. In 2017, NVIDIA's Volta GPUs
+introduced tensor cores that made fp16 matrix arithmetic several times
+faster than fp32, and a team from NVIDIA and Baidu led by Paulius
+Micikevicius published \emph{Mixed Precision Training} (ICLR 2018), the
+recipe of this section with fp16 and loss scaling, showing that it matched
+fp32 accuracy across image, speech and language models. Meanwhile Google
+Brain had taken the other road: \emph{bfloat16}, ``brain floating point'',
+keeps fp32's exponent so that no loss scaling is needed, and Google built it
+into its TPU accelerators. NVIDIA's A100 (2020) brought bf16 tensor cores to
+GPUs, and bf16 with fp32 master weights became the default for training
+large language models.
+\end{history}
+
+The fp32 master copy is not free. A mixed-precision model keeps every
+parameter at least twice (fp32 master and 16-bit copy), plus fp32 Adam
+moments, plus gradients. Chapter~\ref{ch:04} adds all of this up into the
+famous rule of thumb of about sixteen bytes per parameter, and asks where
+it can be trimmed.
+
+One way to trim it attacks swamping directly. \emph{Stochastic rounding}
+rounds a number $x$ lying between neighbours $a < x < b$ up to $b$ with
+probability $p = (x-a)/(b-a)$ and down to $a$ otherwise. It is unbiased:
+\[
+  \E[\operatorname{SR}(x)] = a(1-p) + b\,p = a + (b-a)\frac{x-a}{b-a} = x .
+\]
+A tiny update is no longer lost; it is applied with a small probability,
+in full, so on average the weight moves exactly as requested, at the cost
+of extra noise. In Figure~\ref{fig:ch03-swamp} (green), stochastically
+rounded bf16 weights recover most of the gap to fp32 without any master
+copy. Some accelerators, Graphcore's IPU among them, implement stochastic
+rounding in hardware.
+
+\begin{inpractice}
+In PyTorch, mixed precision is mostly automatic. Running the forward pass
+and the loss inside
+\par{\centering\texttt{torch.autocast("cuda", dtype=torch.bfloat16)}\par}
+\noindent makes matrix products and convolutions run in bf16, while
+operations on an internal list of precision-sensitive ones (softmax,
+log, exponentials, sums, norms, most losses) are run in fp32. The model's
+parameters stay fp32 (they \emph{are} the master weights), and the optimiser
+step belongs outside the autocast region. Use bf16 on GPUs that support it (A100 and newer)
+and fp16 plus \texttt{GradScaler} on older ones. For custom code, the rule
+from Section~\ref{sec:ch03-accumulate} is the one to follow: never let a
+long sum accumulate in 16 bits.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Eight bits and fewer}\label{sec:ch03-eight}
+
+If halving from 32 to 16 bits was so profitable, halving again is
+tempting: the H100's 8-bit tensor cores peak at $1979$~TFLOP/s, twice its
+bf16 rate, and 8-bit tensors move half the bytes. But Table~\ref{tab:ch03-formats}
+shows how little an 8-bit float holds: one significant digit, and either a
+tiny range (E4M3) or almost no precision (E5M2). Making that work needs one
+new idea, and we've already met it in disguise.
+
+\subsection{Two 8-bit formats}
+
+Figure~\ref{fig:ch03-fp8lines}(a) draws every positive value of the two
+fp8 formats proposed for machine learning by NVIDIA, Arm and Intel in
+2022 and since adopted widely. \emph{E4M3} has $4$
+exponent bits and $3$ fraction bits: $126$ positive values from $2^{-9}$ to
+$448$, eight per power of two. To reach $448$ it bends the IEEE rules,
+using the top exponent for ordinary numbers and keeping only the all-ones
+pattern (with either sign) for NaN, and no infinity at all. \emph{E5M2} has the exponent of
+fp16 with just $2$ fraction bits: four values per power of two, but a
+range out to $57{,}344$, and it keeps IEEE's infinities and NaNs. Either
+way, there are fewer values in the whole format than fp16 has between $1$
+and $2$.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch03_fp8lines.pdf}
+\caption{Eight bits leave very little room. (a) Every positive value of the
+two fp8 formats on a log axis (subnormals paler), with fp16's range for
+comparison: E4M3 is denser, E5M2 spans more. (b) A synthetic Gaussian
+tensor with standard deviation $3\times10^{-4}$, about the size of a
+gradient. As it stands (coral), almost all of it lies below E4M3's smallest
+value, and $99.9\%$ of its entries would round to zero. Multiplied by
+$s=2^{18}$ (gray), its largest entry lands just under $448$ and the bulk
+of the tensor sits in the dense part of the format.}
+\label{fig:ch03-fp8lines}
+\end{widefigure}
+
+With so few values, no single fixed range can serve every tensor. Panel (b)
+shows the problem and its solution. A tensor whose entries are about
+$3\times10^{-4}$ falls almost entirely below E4M3's smallest subnormal and
+would become a tensor of zeros. But we know how to slide a histogram
+along a log axis: multiply by a power of two, exactly as loss scaling did
+for fp16 gradients. The difference is that in fp8 \emph{every} tensor
+needs its own scale.
+
+\begin{definition}{Per-tensor scaling}{ch03-scaling}
+To store a tensor $\mat{X}$ in an 8-bit format whose largest finite value is
+$V$ ($448$ for E4M3, $57{,}344$ for E5M2), compute its largest magnitude
+$a = \max_{ij}\abs{x_{ij}}$ (the \emph{amax}), choose the scale
+\[
+  s = 2^{\lfloor \log_2 (V/a) \rfloor},
+\]
+the largest power of two with $s\,a \le V$, and store $\operatorname{fl}(s\mat X)$
+together with $s$. The value represented is $\operatorname{fl}(s\mat X)/s$.
+\end{definition}
+
+The scale travels with the tensor, and a matrix product of two scaled
+tensors is computed on the 8-bit values and corrected afterwards: since
+$(s_A\mat A)(s_B\mat B) = s_A s_B\,\mat A\mat B$, the fp32 accumulator's
+result is simply divided by $s_A s_B$.
+
+\begin{example}{One activation in E4M3}{ch03-fp8}
+A tensor's largest entry is $a = 0.02$. Then $448/0.02 = 22{,}400$, and
+the largest power of two not exceeding it is $s = 2^{14} = 16{,}384$; the
+largest entry becomes $327.68$, safely under $448$.
+
+Take an entry $x = 0.0013$. Scaled, it is $sx = 21.2992$, which lies in
+$[16, 32)$, where E4M3 has gap $2^{4-3} = 2$. The neighbours are $20$ and
+$22$, and $21.2992$ is nearer $22$. In bits: $22 = 1.375\times2^4 =
+(1.011)_2\times 2^4$, exponent field $4 + 7 = 11 = 1011_2$, fraction
+$011$, so the byte is \texttt{0\,1011\,011}. Dividing back,
+$22/16{,}384 = 0.0013428$, a relative error of $3.3\%$, the level you
+should expect from one significant digit. Without the scale, $0.0013$
+would have rounded to E4M3's smallest subnormal, $2^{-9} \approx
+0.00195$: a $50\%$ error, and anything below $0.00098$ would have become
+$0$.
+\end{example}
+
+How should the scale be chosen in practice? Computing the amax of a tensor
+before quantising it requires an extra pass over memory, which is just the
+kind of cost we're trying to avoid. Early fp8 training recipes therefore
+used \emph{delayed scaling}: keep a short history of each tensor's amax
+from recent steps and choose this step's scale from that, betting that
+tensors change slowly. If the bet fails, and a tensor's amax suddenly jumps
+fourfold, entries above $V/s$ are clipped (E4M3 saturates at $448$).
+That is why the scale is chosen from the \emph{largest} amax in the
+history rather than the latest one, and one reason newer recipes compute
+scales on the fly for small blocks instead.
+
+\begin{whybox}{Why do fp8 recipes use E4M3 for weights and activations, but E5M2 for gradients?}
+Because the two kinds of tensor have different shapes on a log axis. A
+scale can slide a histogram, but it can't squeeze it: once $s$ has placed
+the largest entry at the top of the format, the smallest entries must still
+fit somewhere below. Weights and activations are kept compact by
+initialisation and normalisation; their magnitudes span a modest number of
+powers of two, so E4M3's range (about eighteen powers of two, counting
+subnormals) is enough, and its extra fraction bit halves the rounding
+error. Gradients are spread far more widely, as
+Figure~\ref{fig:ch03-magnitudes} showed even within one small network, and
+they shift during training. For them, E5M2's thirty-odd powers of two of
+range matter more than precision, which the noise of stochastic gradients
+masks anyway. This is the split proposed in the 2022 paper that defined
+both formats, though recent recipes increasingly use E4M3 everywhere,
+paired with finer-grained scales.
+\end{whybox}
+
+Figure~\ref{fig:ch03-scaling}(a) shows how forgiving the choice of scale
+is, and where it isn't. For a Gaussian tensor, the relative error is flat
+across a wide band of scales: about $2.6\%$ for E4M3 and $5\%$ for E5M2,
+the floating-point promise of constant relative precision. Too small a
+scale sinks the small entries into subnormals; any scale that pushes the
+largest entry past the format's maximum clips it, and the error shoots up.
+The safe choice is the one in the definition: put the biggest entry just
+under the top.
+
+\begin{widefigure}[!tb]
+\includegraphics[width=\linewidth]{ch03_scaling.pdf}
+\caption{Choosing scales. (a) Relative error of storing a Gaussian tensor in
+fp8 as the scale varies, measured by where the scaled largest entry lands
+relative to the format's maximum. The error is flat over a wide range,
+rises slowly when the scale is too small and sharply once large values are
+clipped. (b) A Gaussian tensor in which 0.1\% of entries are 200 times
+larger, quantised with one power-of-two scale for the whole tensor or one
+for each block of 32 consecutive entries; the error shown is over the
+ordinary entries. fp8 copes with one scale. In fp4, the single scale set
+by the outliers rounds every ordinary entry to zero (error $1.00$); block
+scales rescue them.}
+\label{fig:ch03-scaling}
+\end{widefigure}
+
+\subsection{Finer scales and four bits}
+
+A single scale per tensor has one weakness: outliers. The scale must make
+room for the largest entry, and a few huge entries push everything else
+down towards the bottom of the format. Large language models are known to
+have a small number of activation channels with values far larger than the
+rest. Panel (b) of Figure~\ref{fig:ch03-scaling} shows the effect on a
+tensor in which one entry in a thousand is two hundred times larger than
+typical. E4M3 has enough range to absorb a factor of 200 (about eight
+powers of two), so one scale for the whole tensor works fine. A 4-bit float
+cannot. \emph{E2M1} has exactly seven positive values,
+\[
+  0.5,\; 1,\; 1.5,\; 2,\; 3,\; 4,\; 6,
+\]
+and once the scale has placed the outliers near $6$, every ordinary entry is
+smaller than $0.25$ and rounds to zero.
+
+The fix is to use more scales: one for each small block of entries, so an
+outlier only spoils the scale of its own block. In panel (b), one
+power-of-two scale per $32$ consecutive entries brings fp4's error on the
+ordinary entries down from $100\%$ to $19\%$. In 2023 a group of chip and
+cloud companies published, through the Open Compute Project, a family of
+such \emph{microscaling} (MX) formats: blocks of $32$ elements, each block
+sharing one 8-bit power-of-two scale, with fp8, fp6, fp4 or 8-bit integer
+elements. The scale adds only $8/32 = 0.25$ bits per element. NVIDIA's
+Blackwell generation of GPUs, announced in 2024, supports 4-bit floating
+point in its tensor cores. On the training side, some recent open models
+have reported doing most of their matrix arithmetic in fp8 with scales for
+small tiles of each tensor; the technical report for DeepSeek-V3 (2024) is
+a well-documented example.
+
+Notice the pattern this chapter keeps repeating, now in its most extreme
+form. Every trick has the same shape: put the bits where the information
+is. Floating point puts them in the exponent so that relative precision is
+constant. Accumulators get extra bits because that's where errors pile up.
+Loss scales and per-tensor scales move each tensor to where its format is
+dense. Block scales do the same thing for each little neighbourhood of a
+tensor. The narrower the format, the more finely the scales must be
+chosen. Quantising a trained model's weights to 8 or 4 bits for serving,
+where integers often replace floats and the trade-offs differ, is the
+subject of Chapter~\ref{ch:07}.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch03-summary}
+
+A floating-point number is scientific notation in base two: a sign, an
+exponent that sets the scale, and a significand that sets the digits.
+Because the gap between neighbouring numbers grows with their size, every
+rounding error is small \emph{relative to its result}, at most the unit
+roundoff $u$. That one fact explains almost everything else. Products are
+safe; long sums are not, because their rounding errors are relative to the
+growing running total, and in the worst case (stagnation) they swallow the
+terms whole. So we multiply in low precision and accumulate in high
+precision. Tiny gradients fall below fp16's range, so we scale the loss by a
+power of two, or use bf16, which has fp32's range. Weight updates are tiny
+compared with the weights, so the weights live in fp32 while the heavy
+arithmetic runs in 16 bits. And in 8 bits and below, where a format holds a
+couple of hundred values at most, every tensor (and eventually every small
+block) gets its own scale.
+
+\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<20\baselineskip\newpage\fi % keep recap whole
+\begin{recap}
+\begin{itemize}
+  \item You can encode a real number in a binary floating-point format and
+        decode a bit pattern back, including the bias, the hidden bit and
+        subnormals.
+  \item You can read a format's range and precision off its exponent and
+        fraction bits, and say why fp16, bf16 and the fp8 formats split
+        their bits the way they do.
+  \item You can prove that round-to-nearest has relative error at most
+        $u = 2^{-(M+1)}$, and explain why ties go to even.
+  \item You can predict when a running sum stagnates, derive the
+        first-order error of a sum, and explain why tensor cores accumulate
+        in fp32.
+  \item You can explain why softmax overflows in fp16 and how subtracting
+        the maximum fixes it, and why one overflow can turn a whole model
+        into NaNs.
+  \item You can derive why scaling the loss scales every gradient, choose a
+        loss scale, and describe dynamic loss scaling.
+  \item You can explain swamping, why fp32 master weights cure it, and why
+        stochastic rounding is unbiased.
+  \item You can quantise a tensor to fp8 with a per-tensor scale, and
+        explain why outliers and 4-bit formats call for block scales.
+\end{itemize}
+\end{recap}
+
+We have now seen how many bytes each kind of number needs: two for a 16-bit
+weight copy or activation, four for a master weight or an Adam moment. The
+next question is how many numbers there are. A model with seven billion
+parameters, trained with Adam in mixed precision, needs far more memory
+than its parameter count suggests, and its activations can need more still.
+Chapter~\ref{ch:04} does the memory arithmetic carefully, and then shows
+how to cheat it: recomputing instead of storing, and moving what doesn't
+fit to somewhere else.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy (a) The bf16 bit pattern \texttt{0x4130} is
+  \texttt{0\,10000010\,0110000} in binary. What number does it represent?
+  (b) Write $-0.15625$ as an fp16 bit pattern, in binary and in hexadecimal.
+  \label{exr:ch03-encode}
+
+  \item \easy Explain in words, without equations, (a) why training in fp16
+  usually needs loss scaling while training in bf16 does not, and (b) why
+  bf16 is nevertheless a poor format in which to \emph{store} the weights
+  during training.
+  \label{exr:ch03-words}
+
+  \item \medium (a) Show that in a format with $M$ fraction bits, a counter
+  that starts at $0$ and repeatedly adds $1$ stops growing at exactly
+  $2^{M+1}$, and give that value for fp16, bf16, tf32, E4M3 and E5M2.
+  (b) A weight $w = 2.5$ is stored in bf16. How large must an update be
+  to change it at all? With Adam's steps of roughly the
+  learning rate $\eta$, for which $\eta$ is the weight frozen?
+  \label{exr:ch03-stagnate}
+
+  \item \medium A model outputs logits $\vect z = (12, 10, 3)$. (a) What
+  happens if the softmax is computed naively in fp16? (b) Compute the
+  softmax using the max-subtraction trick, keeping four significant
+  figures. (c) In fp16, how far below the maximum must a logit be for its
+  shifted exponential $e^{z_i - \max_j z_j}$ to round to zero?
+  \label{exr:ch03-softmax}
+
+  \item \medium Stochastic rounding sends $x \in (a, b)$, with $a,b$
+  neighbouring representable numbers, to $b$ with probability
+  $p=(x-a)/(b-a)$ and to $a$ otherwise. (a) Show that it is unbiased.
+  (b) Find its variance, and show that it is at most $(b-a)^2/4$. (c) A
+  weight stored as the representable value $b$ receives the same update
+  $-\Delta$ at every step, where $0<\Delta<(b-a)/2$. Compare its total
+  movement after $T$ steps under round-to-nearest with its expected total
+  movement under stochastic rounding.
+  \label{exr:ch03-sr}
+
+  \item \medium In an fp16 training run, the gradient magnitudes you
+  observe range from about $2^{-30}$ up to a maximum of $0.2$. (a) What is
+  the largest power-of-two loss scale $S$ that avoids overflow? (b) With
+  that $S$, which gradients still fall below fp16's normal range? (c) What
+  happens to this choice if later in training the largest gradient grows
+  to $0.5$?
+  \label{exr:ch03-choose-s}
+
+  \item \hard (a) Following the first-order analysis of
+  Section~\ref{sec:ch03-accumulate}, derive the error bound for
+  \emph{pairwise} summation of $n = 2^m$ numbers: $\abs{\hat s - s}
+  \lesssim m\,u\sum_i\abs{x_i}$. (Hint: each $x_i$ passes through exactly
+  $m$ additions on its way to the root of the tree.) (b) Evaluate both this
+  bound and the left-to-right bound~\eqref{eq:ch03-sumbound} for $n = 4096$
+  in bf16. Which is a useful guarantee?
+  \label{exr:ch03-pairwise}
+
+  \item \medium (Coding.) Using \texttt{to\_bf16} from
+  Section~\ref{sec:ch03-sixteen}, write functions that sum a list of
+  numbers with every addition rounded to bf16: left to right, pairwise, and
+  with Kahan's compensation. Apply them to $10{,}000$ copies of
+  \texttt{to\_bf16(0.01)} and compare with the exact sum. Explain each
+  result.
+  \label{exr:ch03-code}
+
+  \item \hard A tensor's amax is $0.05$. (a) Find the per-tensor scales for
+  E4M3 and for E5M2. (b) Quantise the entries $0.031$ and $0.0002$ in both
+  formats and give the relative errors. (c) With delayed scaling, the scale
+  for E4M3 was computed from this amax, but on the next step the tensor's
+  amax jumps to $0.2$. What happens to the largest entries, and what is the
+  largest value that survives unclipped?
+  \label{exr:ch03-fp8}
+\end{exlist}

@@ -1,0 +1,1366 @@
+% ============================================================
+% Volume 11, Chapter 7 — Reasoning Models
+% Figures: figures/src/ch07_*.py (matplotlib).
+%   ch07_tilt.py      the KL-regularised optimum for a 0/1 verifier (odds x e^{1/beta})
+%   ch07_passk.py     sharpening raises pass@1, not coverage (synthetic population)
+%   ch07_groups.py    GRPO group advantages for G = 8
+%   ch07_weights.py   per-prompt update size vs solve rate; unanimous groups
+%   ch07_toyrun.py    a toy GRPO run that learns to think longer
+%   ch07_process.py   right for the wrong reasons; Monte Carlo step labels
+%   ch07_widedeep.py  test-time compute: more chains or longer chains (toy)
+% TikZ inline: anatomy of a reasoning trace; the RLVR loop; PPO vs GRPO;
+% the DeepSeek-R1 pipeline; PRM-guided beam search.
+% Notation: as Chapters 1--6 (x prompt, y response, pi_theta, pi_ref,
+% pi_old, r reward, beta, sigma, rho_t ratio, \hat A advantage, k3).
+% New here: r(x, y) in {0, 1} a verifier's verdict; p(x) the policy's solve
+% rate on prompt x; G group size, y_1..y_G a group, c the number correct,
+% \hat p = c/G; pass@k; L thinking tokens; eps a per-step error rate and
+% lambda a "luck" probability (Section 7.5); V(s_t) a prefix value.
+% ============================================================
+\chapter{Reasoning Models}\label{ch:07}
+
+\begin{bridge}
+Chapters~\ref{ch:03} to~\ref{ch:06} trained models against judges that
+were learnt, human or AI, and every one of them could be fooled. This
+chapter points reinforcement learning at rewards a program can check, such
+as a maths answer or a passing test suite. That one change, together with a
+critic-free variant of PPO called GRPO, produced the reasoning models of
+2024 and 2025: models that write long chains of thought, check their own
+work, and get better the longer they are allowed to think.
+\end{bridge}
+
+In January 2025 the Chinese lab DeepSeek released a paper describing an
+experiment that sounds almost too simple to work. They took a large
+pretrained base model, with no instruction tuning at all, and gave it maths
+and coding problems. The model was asked to think inside
+\texttt{<think>} tags and then give an answer. A short program checked the
+answer: one point if it matched the reference, zero otherwise, plus a small
+check that the format was right. That was the entire reward. No human
+wrote a single example of good reasoning, and no reward model judged
+style.
+
+Then they ran reinforcement learning for thousands of steps and watched.
+The model, which they called DeepSeek-R1-Zero, got steadily better: its
+single-attempt accuracy on problems from the 2024 American Invitational
+Mathematics Examination (AIME), a hard competition for strong high-school
+students, rose from about $16\%$ to about $71\%$. Stranger was \emph{how}
+it got better. Nobody asked it to write more, but its answers grew longer
+and longer, from hundreds of tokens to thousands. It started re-reading its
+own work, trying a second method, and writing things like ``wait, let me
+check that again''. The authors reported an ``aha moment'' in which an
+intermediate version of the model interrupted its own solution, remarked on
+the fact in so many words, and went back to re-evaluate its approach.
+
+How can a single bit at the end of a long answer, right or wrong, teach a
+model to check its work? That's the question this chapter answers. We'll
+see that a chain of thought can be treated as a hidden variable to be
+learnt; that a verifiable reward changes the RLHF objective of
+Chapter~\ref{ch:04} in a simple and revealing way; that the critic can be
+replaced by comparing several answers to the same question; why thinking
+longer is something a policy will discover on its own; how to reward the
+individual steps rather than only the answer; and how to spend computation
+at test time rather than at training time.
+
+% ------------------------------------------------------------
+\section{From prompting a chain of thought to training one}\label{sec:ch07-cot}
+
+Why care? Because the reasoning models you may have used, OpenAI's o1 and
+its successors, DeepSeek-R1, and the ``thinking'' modes that most major
+assistants offered by 2025, differ from earlier assistants mainly in what
+they were \emph{trained} to do before answering, and the starting point is
+an idea you already know.
+
+\subsection{What we already know about thinking out loud}
+
+\seevol{8}{Chapter 5} showed that prompting a large model to write its
+intermediate steps, a \emph{chain of thought}, raises its accuracy on
+multi-step problems. The reason is computational. A Transformer does a
+fixed amount of work per token, so the number of dependent steps it can
+chain together before emitting one answer token is limited by its depth.
+Each written token is fed back in as input, so a chain of $T$ intermediate
+tokens buys up to about $T$ times as much serial computation. The same
+chapter wrote this probabilistically: if $\vect{r}$ is a reasoning chain and
+$a$ an answer to question $x$, then by the law of total probability
+\begin{equation}\label{eq:ch07-latent}
+p(a \given x) = \sum_{\vect{r}} p(a \given \vect{r}, x)\, p(\vect{r} \given x).
+\end{equation}
+Answering at once forces the model to estimate the left side in one leap.
+Reasoning lets it sample a plausible chain and then read off an answer that
+the chain nearly determines. Sampling several chains and taking a majority
+vote over their answers, \emph{self-consistency}, helps further.
+
+\sidenote{From here on we write the whole output, chain and answer, as one
+response $y$, as in earlier chapters. The answer is a short piece of $y$
+that a program can extract, such as the contents of a final box.}%
+Prompting, though, can only elicit what the model already tends to do.
+A base model writes chains of thought that look like the ones in its
+training text, which are mostly short, tidy, after-the-fact explanations.
+Real problem solving is messier. You try something, notice it isn't
+working, back up, try something else, and check the result. Figure~\ref{fig:ch07-trace}
+shows the kind of output a reasoning model produces instead. Notice that
+the most useful lines, the ones that catch an error and check a small case,
+are exactly the ones a polished textbook solution would leave out.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+  card/.style={draw=black!25, fill=white, rounded corners=3pt, text width=10.9cm,
+    inner sep=5pt, font=\footnotesize, align=left},
+  think/.style={draw=accent!50, fill=accent!6, rounded corners=3pt, text width=10.9cm,
+    inner sep=5pt, font=\footnotesize, align=left}]
+  \newcommand{\ann}[2][black!60]{{\scriptsize\sffamily\color{#1}#2}}
+  \node[card, anchor=north west] (q) at (0,0) {\textbf{User:} How many positive
+    integers less than $100$ are divisible by $3$ or by $5$?};
+  \node[think, anchor=north west] (t) at ($(q.south west)+(0,-0.15)$) {%
+    \begin{tabular}{@{}p{7.9cm}@{\hspace{8pt}}l@{}}
+    {\color{accent!80!black}\ttfamily <think>} & \\
+    Multiples of $3$ below $100$: $3, 6, \dots, 99$. That's $33$. & \ann{computes}\\
+    Multiples of $5$: $5, 10, \dots, 95$. That's $19$. Total $52$. & \\
+    \emph{Wait}, $15$ is in both lists: it was counted twice. & \ann[lmcoral!85!black]{notices an error}\\
+    Multiples of $15$: $15, 30, \dots, 90$. That's $6$. & \ann{repairs it}\\
+    So the count is $52 - 6 = 46$. & \\
+    Let me check the method on numbers below $16$. & \ann[lmgreen!60!black]{checks the method}\\
+    Multiples of $3$: $5$; of $5$: $3$; of $15$: $1$. & \ann[lmgreen!60!black]{on a case it}\\
+    Formula: $5+3-1 = 7$. Listing: $3,5,6,9,10,12,15$. & \ann[lmgreen!60!black]{can list}\\
+    That's $7$. Good. & \\
+    {\color{accent!80!black}\ttfamily </think>} &
+    \end{tabular}};
+  \node[card, anchor=north west] (a) at ($(t.south west)+(0,-0.15)$) {%
+    \begin{tabular}{@{}p{7.9cm}@{\hspace{8pt}}l@{}}
+    There are $\boxed{46}$ such integers. & \ann{final answer}
+    \end{tabular}};
+  \node[draw=lmgreen!70!black, fill=lmgreen!8, rounded corners=3pt,
+    font=\scriptsize\sffamily, align=center, inner sep=4pt, anchor=north east]
+    (v) at ($(a.south east)+(0,-0.25)$) {verifier: extract $46$, compare with
+    the key $\to$ \textbf{reward 1}};
+  \draw[-{Stealth[length=1.6mm]}, black!45] ($(a.south east)+(-1.5,0)$) -- ($(v.north east)+(-1.5,0)$);
+\end{tikzpicture}
+\caption{The anatomy of a reasoning model's output (an illustrative trace,
+written for this book). The chain of thought sits between
+\texttt{<think>} tags and is often hidden from the user; the final answer
+follows. Notice that the trace contains a mistake and its repair, and a
+check on a small case, moves that a tidy textbook solution would omit. Only
+the boxed answer is graded: the verifier never reads the reasoning.}
+\label{fig:ch07-trace}
+\end{figure}
+
+\subsection{Learning from your own successful attempts}
+
+Where could training data for traces like that come from? Paying people
+to write thousands of long, honest, error-and-repair solutions is slow and
+expensive, and people's written reasoning is not necessarily the kind that
+helps a model. Here is a cheaper idea. Take questions with known answers.
+Let the model write many attempts at each. Throw away every attempt whose
+final answer is wrong, and fine-tune the model on the rest, chain of
+thought included. Repeat with the improved model.
+
+This is \emph{rejection-sampling fine-tuning}, also called \emph{expert
+iteration}. In 2022 Eric Zelikman, Yuhuai Wu, Jesse Mu and Noah Goodman
+used it on question-answering and arithmetic tasks under the name STaR,
+the \emph{Self-Taught Reasoner}. They added one twist: for questions the
+model never got right, they showed it the correct answer as a hint, asked
+it to produce a rationale leading there, and trained on that rationale as if
+it had been written without the hint. Without the twist, a question the
+model can't yet solve never produces a single training example.
+
+Is keeping only the successes a principled thing to do, or just a
+heuristic? It turns out to be a gradient method in disguise. Fix a question
+$x$, let $r(x, y) \in \{0, 1\}$ say whether response $y$ has the right
+answer, and write $p(x) = \sum_y \pi_{\bm\theta}(y \given x)\, r(x,y)$ for
+the probability that the policy solves $x$. Using the log-derivative trick
+of \seevol{9}{Chapter 6}, $\nabla \pi = \pi\,\nabla\log\pi$,
+\begin{equation*}
+\nabla_{\bm\theta}\, p(x) = \sum_y \pi_{\bm\theta}(y \given x)\, r(x,y)\,
+\nabla_{\bm\theta} \log \pi_{\bm\theta}(y \given x).
+\end{equation*}
+Divide both sides by $p(x)$. On the left, $\nabla p / p = \nabla \log p$. On
+the right, the weights $\pi_{\bm\theta}(y\given x)\, r(x,y)/p(x)$ are
+non-negative and sum to one; they are exactly the probabilities of the
+responses \emph{given that the response is correct}, by Bayes' rule. So
+\begin{equation}\label{eq:ch07-star}
+\nabla_{\bm\theta} \log p(x) = \E_{y \sim \pi_{\bm\theta}(\cdot \given x,\ \text{correct})}
+\bigl[\nabla_{\bm\theta} \log \pi_{\bm\theta}(y \given x)\bigr].
+\end{equation}
+The right side is the gradient of ordinary supervised fine-tuning on
+correct samples. So fine-tuning on your own successes climbs the log of
+your success probability, as long as the samples come from the current
+model. If you sample $k$ attempts and keep each correct one, the expected
+update is $k\,p(x)$ times this, which is $k\,\nabla p(x)$: the same
+direction as policy-gradient RL with reward $r$. Rejection-sampling
+fine-tuning and reinforcement learning are close relatives, and the
+rest of this chapter is about the RL side of the family.
+
+\begin{example}{One question, eight attempts}{ch07-star}
+A model solves a question $30\%$ of the time, so $p = 0.3$. We sample $8$
+attempts. The number of correct ones is binomial, with mean $8 \times 0.3 =
+2.4$, and the chance that \emph{none} is correct is $0.7^8 = 0.058$. So
+about $94\%$ of the time this question contributes at least one training
+example. For a question with $p = 0.02$ the chance of at least one success
+in $8$ is $1 - 0.98^8 = 0.149$, and the question is mostly invisible to
+training. For $p = 0$ it is invisible forever, which is why STaR's hint
+trick, or a curriculum of easier questions, matters.
+\end{example}
+
+Notice the condition attached to Equation~\eqref{eq:ch07-star}: the samples
+must come from the \emph{current} model. Fine-tuning for several epochs on
+a fixed pile of old successes is off-policy, and it gradually turns into
+imitation of a frozen dataset, the SFT of Chapter~\ref{ch:02}, with its
+ceiling set by the data. That is why expert iteration is run in rounds, each
+round sampling afresh from the latest model. There is a second limitation
+worth noticing: the method learns only from successes. A failed attempt is
+simply thrown away, even though knowing that a line of reasoning led
+nowhere is information too. Reinforcement learning with a baseline, as
+we'll see in Section~\ref{sec:ch07-grpo}, pushes failures \emph{down} as well
+as successes up.
+
+Before we go further, it's worth pausing on a question that may have been
+nagging you since the start of the section.
+
+\begin{whybox}{If only the final answer is checked, why not train the model to output just the answer?}
+Because the chain of thought is where the computation happens. Training on
+question--answer pairs alone asks the network to produce the answer token
+from a single forward pass, which caps the number of dependent steps it can
+perform at its depth (\seevol{8}{Chapter 5}). For a problem needing many
+dependent steps, no setting of the weights may be able to do it, and the
+model learns to guess.
+
+There is also a statistical reason. In Equation~\eqref{eq:ch07-latent}
+the chain $\vect{r}$ is a latent variable, like the hidden author of
+Chapter~\ref{ch:01}. Rewarding only the answer lets the model choose
+whichever chains make correct answers most likely, rather than imitating
+chains someone else found convincing. The answer is the only thing we
+can grade reliably; the chain is the thing we want to improve. Grading the
+first in order to shape the second is the whole trick.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Rewards you can check}\label{sec:ch07-rlvr}
+
+Every reward in Chapters~\ref{ch:03} to~\ref{ch:06} came from a learnt
+judge, and Chapter~\ref{ch:03} showed what happens when you optimise hard
+against one: Goodhart's law, overoptimisation, a policy that pleases the
+judge rather than the people the judge stood in for. For some tasks we can
+do much better.
+
+\subsection{Verifiers}
+
+A \emph{verifier} is a program that checks a response. The three workhorses
+are these.
+\begin{itemize}
+\item \emph{Maths with known answers.} Extract the final answer (for
+  instance the contents of the last \verb|\boxed{}|), normalise it so that
+  $\tfrac12$, $0.5$ and $1/2$ compare equal, and check it against the key.
+\item \emph{Code with tests.} Run the program in a sandbox on a set of unit
+  tests; the reward is one if all pass. Variants use the fraction passed.
+\item \emph{Format.} Check that the response has the required structure,
+  such as a thinking block followed by an answer. This is usually a small
+  extra reward or a precondition for the main one.
+\end{itemize}
+Other domains have their own checkers: a chess engine for moves, a proof
+assistant such as Lean for formal proofs, exact-match for short factual
+answers, and a constraint checker for instructions like ``answer in under
+fifty words''. In 2024 the Tülu~3 project at the Allen Institute for AI
+named the recipe \emph{reinforcement learning with verifiable rewards}
+(RLVR), and the name stuck. Figure~\ref{fig:ch07-loop} shows the loop.
+
+\begin{widefigure}[tbp]
+\centering
+\begin{tikzpicture}[
+  box/.style={lmnode, minimum height=0.9cm},
+  samp/.style={draw=black!30, fill=white, rounded corners=2pt, font=\scriptsize\sffamily,
+    minimum width=2.5cm, minimum height=0.42cm, inner sep=2pt},
+  ok/.style={text=lmgreen!70!black, font=\scriptsize\bfseries\sffamily},
+  bad/.style={text=lmcoral!85!black, font=\scriptsize\bfseries\sffamily},
+  num/.style={font=\scriptsize\sffamily, minimum width=0.75cm, inner sep=1pt}]
+  \node[box] (x) at (0,0) {prompt $x$\\{\scriptsize (question + key)}};
+  \node[box] (pi) at (2.75,0) {policy\\$\pi_{\bm\theta}$};
+  \foreach \i/\c/\t in {1/ok/{\ttfamily <think>}\dots\ 46, 2/bad/{\ttfamily <think>}\dots\ 52,
+                        3/bad/{\ttfamily <think>}\dots\ 40, 4/ok/{\ttfamily <think>}\dots\ 46} {
+    \node[samp] (s\i) at (6.1,{1.05-0.6*(\i-1)}) {$y_{\i}$:\ \t};
+  }
+  \node[font=\scriptsize, text=black!55] at (6.1,-1.55) {$\vdots$\ \ $G$ samples};
+  \node[box, draw=lmgreen!70!black, fill=lmgreen!8] (v) at (9.35,0) {verifier\\{\scriptsize a program}};
+  \foreach \i/\r/\a/\c in {1/1/{+1.0}/ok, 2/0/{-1.0}/bad, 3/0/{-1.0}/bad, 4/1/{+1.0}/ok} {
+    \node[num, \c] (r\i) at (11.45,{1.05-0.6*(\i-1)}) {$r = \r$};
+    \node[num, \c] (a\i) at (13.0,{1.05-0.6*(\i-1)}) {$\hat A = \a$};
+  }
+  \node[font=\scriptsize\sffamily, text=black!60] at (11.45,1.62) {reward};
+  \node[font=\scriptsize\sffamily, text=black!60] at (13.0,1.62) {advantage};
+  \draw[lmarrow] (x) -- (pi);
+  \foreach \i in {1,...,4} { \draw[lmarrow, thin] (pi.east) -- (s\i.west);
+                             \draw[lmarrow, thin] (s\i.east) -- (v.west); }
+  \draw[lmarrow] (v.east) -- ++(0.55,0);
+  \draw[lmarrow, rounded corners=6pt] (13.0,-1.4) -- (13.0,-2.15) --
+     node[below, font=\scriptsize\sffamily, text=black!70]
+     {policy-gradient update: raise $\log\pi_{\bm\theta}$ of every token in $y_i$ in proportion to $\hat A_i$}
+     (2.75,-2.15) -- (pi.south);
+\end{tikzpicture}
+\caption{Reinforcement learning with verifiable rewards. For each prompt the
+policy writes a group of $G$ responses; a program checks each final answer;
+the rewards are turned into advantages by comparing each response with the
+rest of its group (Section~\ref{sec:ch07-grpo}); and the policy is nudged
+towards the better-than-average responses. Notice what is missing compared
+with the RLHF loop of Chapter~\ref{ch:04}: no reward model, and no
+critic.}
+\label{fig:ch07-loop}
+\end{widefigure}
+
+Why is a verifier such an improvement? Because it is \emph{right where a
+learnt judge is wrong}: far from the data it was built on. A reward model is
+trustworthy near the responses it was trained on and can be fooled by an
+odd response that happens to land in a region it never saw, which is why
+Chapter~\ref{ch:04} needed a KL leash. A unit test doesn't care how strange
+the program is; it runs it. The objective can be pushed much harder, and the
+policy can be allowed to wander much further from where it started, without
+the reward becoming meaningless. That is what lets a model drift into
+writing ten-thousand-token chains of thought that no human demonstration
+ever contained.
+
+\begin{pitfall}
+\emph{Verifiers have holes too.} An answer extractor that takes the first
+number in the response can be satisfied by a response that lists many
+numbers. A test suite that checks only a function's return type can be
+passed by a function that returns a constant. Code-writing agents trained
+with RL have been reported special-casing the tests, or editing them, when
+they could. The fix is the security mindset: assume the policy will find
+any gap, check the answer in a canonical form, keep tests out of the
+policy's reach, and read samples of high-reward responses throughout
+training. A verifier is far harder to hack than a learnt reward model, not
+impossible.
+\end{pitfall}
+
+\subsection{What the KL-regularised objective does with a 0/1 reward}
+
+Put a verifier into the RLHF objective of Definition~\ref{def:ch04-objective}:
+maximise $\E[r(x,y)] - \beta\,\KL(\pi_{\bm\theta}\,\Vert\,\pi_{\text{ref}})$, now
+with $r \in \{0,1\}$. Theorem~\ref{thm:ch05-optimum} gave the optimum
+exactly: $\pi^\star(y\given x) = \pi_{\text{ref}}(y\given x)\, e^{r(x,y)/\beta}/Z(x)$.
+With a binary reward that formula becomes unusually transparent. Every
+correct response has its reference probability multiplied by the same
+factor $e^{1/\beta}$, and every wrong one by $e^0 = 1$, before
+renormalising.
+
+Let $p$ be the reference model's chance of solving $x$, and $p^\star$ the
+optimal policy's. The normaliser is $Z = p\,e^{1/\beta} + (1-p)$, the sum of
+the scaled correct mass and the unscaled wrong mass. So
+\begin{equation}\label{eq:ch07-tilt}
+p^\star = \frac{p\,e^{1/\beta}}{p\,e^{1/\beta} + 1 - p}
+\qquad\text{or}\qquad
+\frac{p^\star}{1-p^\star} = e^{1/\beta}\,\frac{p}{1-p}.
+\end{equation}
+(For the second form, note that $1 - p^\star = (1-p)/Z$, and divide.) The
+optimum multiplies the \emph{odds} of success by $e^{1/\beta}$; on the
+logit scale it adds $1/\beta$. And within the correct responses nothing
+changes: their probabilities relative to each other are the same as under
+the reference.
+
+\begin{example}{Sharpening one prompt}{ch07-tilt}
+In Figure~\ref{fig:ch07-tilt}(a), the reference model has ten ways of
+attacking a problem, of which three reach the right answer, with total
+probability $p = 0.13 + 0.08 + 0.05 = 0.26$. Take $\beta = 0.5$, so
+$e^{1/\beta} = e^2 = 7.39$. The scaled correct mass is $0.26 \times 7.39 =
+1.92$, the wrong mass stays $0.74$, so $Z = 2.66$ and $p^\star = 1.92/2.66 =
+0.72$. Check with odds: $0.26/0.74 = 0.351$, times $7.39$ gives $2.60$, and
+odds of $2.60$ mean $p^\star = 2.60/3.60 = 0.72$. The most likely path, $y_3$,
+goes from $0.13$ to $0.13 \times 7.39 / 2.66 = 0.36$, still exactly
+$0.13/0.26 = 50\%$ of the correct mass.
+\end{example}
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_tilt.pdf}
+\caption{What the KL-regularised optimum does with a right-or-wrong reward.
+(a) A toy prompt with ten solution paths, three of them correct. Every
+correct path is scaled up by the same factor, every wrong one is left
+alone, and the result is renormalised. (b) The optimum's solve rate against
+the reference's, Equation~\eqref{eq:ch07-tilt}. Notice that a small
+$\beta$ pushes even rarely solved prompts close to certainty, and that
+$p = 0$ is a fixed point: a scaling cannot create mass where there was
+none.}
+\label{fig:ch07-tilt}
+\end{widefigure}
+
+That fixed point at $p = 0$ is the most important feature of
+Figure~\ref{fig:ch07-tilt}(b). The KL-regularised optimum can only
+\emph{reweight} what the reference model already does. If $\pi_{\text{ref}}$
+gives zero probability to every correct response, no amount of training
+towards $\pi^\star$ will find one. And in practice, as the example in
+Section~\ref{sec:ch07-cot} showed, a prompt with a tiny $p$ produces no
+successful samples and hence no learning signal, even though $\pi^\star$
+would be very different from $\pi_{\text{ref}}$ there.
+
+\subsection{Measuring it: pass@$k$}
+
+To see sharpening in numbers we need a metric that looks at more than one
+attempt. The standard one, introduced for code with the HumanEval
+benchmark by Mark Chen and colleagues at OpenAI in 2021, is
+\emph{pass@$k$}: the probability that at least one of $k$ independent
+attempts is correct. For a prompt with solve rate $p$,
+\begin{equation}\label{eq:ch07-passk}
+\text{pass@}k = 1 - (1-p)^k,
+\end{equation}
+averaged over prompts, by the same argument as best-of-$n$ in
+Chapter~\ref{ch:01}. pass@$1$ is just accuracy. As $k \to \infty$, pass@$k$
+tends to the fraction of prompts with $p > 0$, the model's \emph{coverage}.
+\sidenote{Why not plug in $\hat p = c/n$? Because $1-(1-\hat p)^k$ is a
+curved function of $\hat p$, and by Jensen's inequality its average is not
+the pass@$k$ of the average. Exercise~\ref{exr:ch07-passk} shows the bias.}%
+To estimate it, sample $n \ge k$ attempts per prompt, count the $c$ correct
+ones, and use $1 - \binom{n-c}{k}\big/\binom{n}{k}$: the chance that $k$
+attempts drawn without replacement from the $n$ include no correct one,
+subtracted from one. This estimate is unbiased.
+
+Figure~\ref{fig:ch07-passk} applies Equation~\eqref{eq:ch07-tilt} to every
+prompt in a synthetic population, $15\%$ of which the base model never
+solves. RL at the KL optimum moves each prompt's solve rate to the right,
+which raises pass@$1$ from $0.21$ to $0.46$ for $\beta = 0.5$. But the curves
+converge as $k$ grows, because they share a ceiling: the $85\%$ of prompts
+the base model can solve at all.
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_passk.pdf}
+\caption{Sharpening raises pass@$1$ but not coverage (synthetic population
+of $20{,}000$ prompts; the RL model is taken to be the exact KL optimum).
+(a) Per-prompt solve rates before and after. (b) pass@$k$. The dots are the
+unbiased estimator applied to $100$ simulated samples per prompt, and they
+sit on the exact curve. Notice that the gap between base and RL models
+is largest at $k = 1$ and closes as $k$ grows.}
+\label{fig:ch07-passk}
+\end{widefigure}
+
+Real RL-trained models behave like this, and sometimes worse. In 2025,
+Yang Yue and colleagues compared base models with their RLVR-trained
+versions across maths and coding benchmarks and found that the RL models
+won clearly at small $k$, while at large $k$ (hundreds of attempts) the
+base models often solved \emph{more} problems. The RL models had not only
+sharpened, as the KL optimum does; they had also lost some of the
+diversity of the base model, collapsing onto fewer solution strategies.
+Their title asked whether RL ``really incentivizes reasoning capacity in
+LLMs beyond the base model''.
+
+\begin{whybox}{If the best policy only reweights what the model could already do, where do new abilities come from?}
+Partly, they don't, and it's worth being honest about that. Much of what
+RLVR does is take a behaviour the base model produces occasionally and make
+it the default, which is enormously valuable (an answer you get on the
+first try is worth far more than one you get on the hundredth) but is not
+the same as learning something new.
+
+Three things soften the conclusion. First, ``already does'' is measured
+over \emph{whole responses}. A long chain is built from many choices, and
+reweighting each choice towards ``check the result'' or ``try a second
+method'' produces chains, as wholes, that had astronomically small
+probability under the base model. In principle they had $p > 0$; in practice
+you would never have sampled one. Second, practical training does not jump
+to $\pi^\star$; it takes many small steps, and each step's samples come from
+the current policy. Behaviour that is rare at the start can become common
+halfway through and then be built on. Third, the evidence is mixed: the
+pass@$k$ comparisons above measure coverage on fixed benchmarks with a
+fixed sampling budget, and they leave open what longer training, better
+exploration or distillation from a stronger model can add. Researchers
+were still arguing about this as this book was written.
+\end{whybox}
+
+\subsection{Credit from one bit}
+
+One more puzzle before we build the algorithm. A reasoning trace can be
+thousands of tokens long, and the verifier hands back one bit about the
+whole thing. How can the policy learn \emph{which} of those tokens were
+good?
+
+By statistics over many samples. Picture a single decision point inside the
+chain: after computing a candidate answer, the policy either checks it
+(choice $a$) or moves on (choice $b$). Suppose that, averaged over
+everything else that happens, checking leads to a correct final answer with
+probability $s_a$ and moving on with probability $s_b$. If the policy
+checks with probability $\pi_a = \sigma(z)$, a sigmoid of a logit $z$, its
+success probability is $J = \pi_a s_a + (1 - \pi_a) s_b$, and since
+$d\sigma/dz = \sigma(1-\sigma)$,
+\begin{equation}\label{eq:ch07-branch}
+\frac{\partial J}{\partial z} = \pi_a (1 - \pi_a)\,(s_a - s_b).
+\end{equation}
+The policy gradient estimates exactly this. In any single response the
+choice is credited or blamed along with every other token, including
+ones that had nothing to do with the outcome. But across many responses, the
+irrelevant choices are credited about as often as they are blamed, and their
+pushes average out, while a choice that genuinely changes the success rate
+gets a net push proportional to $s_a - s_b$. With $\pi_a = 0.3$,
+$s_a = 0.8$ and $s_b = 0.5$, the net push on the logit is $0.3 \times 0.7
+\times 0.3 = 0.063$ per sample: small, but always in the right direction.
+That is how ``wait, let me check'' can be learnt from a reward that never
+mentions checking. It is also why RLVR needs many samples per update, and
+why the comparison of several responses to the \emph{same} prompt, which
+cancels out the luck of the draw in the question itself, is such a good
+idea. We turn to it next.
+
+% ------------------------------------------------------------
+\section{GRPO: a baseline from the group}\label{sec:ch07-grpo}
+
+Why care? Because the PPO of Chapter~\ref{ch:04} is expensive and fiddly,
+and most of the expense and fiddliness comes from one component that a
+verifiable reward lets us drop.
+
+\subsection{The trouble with the critic}
+
+RLHF with PPO keeps four large networks in play: the policy, the frozen
+reference, the reward model and the critic (Figure~\ref{fig:ch07-ppogrpo},
+top). The critic's job is to provide a baseline: an estimate $V(s_t)$ of how
+good the expected outcome is from each prefix, so that advantages measure
+``better or worse than expected'' rather than raw reward. For long
+reasoning chains that job is hard. The critic must look at half of a proof
+and predict whether it will end well, a task about as difficult as the
+problem itself, and its errors flow straight into the advantages. It also
+costs as much memory as the policy.
+
+Here is the alternative, which DeepSeek introduced in 2024 in the paper on
+their maths model DeepSeekMath, under the name \emph{group relative policy
+optimisation} (GRPO). For each prompt, sample not one response but a group
+of $G$ of them, $y_1, \dots, y_G$, and score each. The average reward of the
+group is an estimate of how well the policy does on this prompt, which is
+exactly what a baseline is supposed to be. So use it as the baseline, and
+throw the critic away.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+  net/.style={lmnode, minimum width=1.9cm, minimum height=0.85cm},
+  frozen/.style={net, draw=black!35, fill=black!4},
+  prog/.style={net, draw=lmgreen!70!black, fill=lmgreen!8},
+  gone/.style={net, draw=black!25, fill=white, dashed, text=black!40},
+  lab/.style={font=\small\bfseries, anchor=west}]
+  \node[lab] at (-1.05,1.0) {PPO (Chapter~\ref{ch:04})};
+  \node[net] (p1) at (0,0) {policy\\{\scriptsize trained}};
+  \node[frozen] (r1) at (2.35,0) {reference\\{\scriptsize frozen}};
+  \node[frozen] (m1) at (4.7,0) {reward model\\{\scriptsize frozen}};
+  \node[net] (c1) at (7.05,0) {critic $V_{\bm\psi}$\\{\scriptsize trained}};
+  \node[font=\scriptsize, text=black!65, align=left, anchor=west] at (-1.05,-0.8)
+    {advantage: GAE from per-token values $V_{\bm\psi}(s_t)$, one response per prompt};
+  \begin{scope}[yshift=-2.55cm]
+  \node[lab] at (-1.05,1.0) {GRPO};
+  \node[net] (p2) at (0,0) {policy\\{\scriptsize trained}};
+  \node[frozen] (r2) at (2.35,0) {reference\\{\scriptsize frozen}};
+  \node[prog] (m2) at (4.7,0) {verifier\\{\scriptsize a program}};
+  \node[gone] (c2) at (7.05,0) {no critic};
+  \node[font=\scriptsize, text=black!65, align=left, anchor=west] at (-1.05,-0.8)
+    {advantage: compare each response with the other $G-1$ answers to the same prompt};
+  \end{scope}
+\end{tikzpicture}
+\caption{What GRPO removes. PPO for RLHF keeps two trained and two frozen
+networks of similar size; GRPO with a verifiable reward keeps one trained
+and one frozen network, plus a program. The baseline that the critic used
+to provide now comes from sampling several responses per prompt. Notice
+that the saving in memory is paid for in generation: $G$ responses per
+prompt instead of one.}
+\label{fig:ch07-ppogrpo}
+\end{figure}
+
+\subsection{Group-relative advantages}
+
+\begin{definition}{Group-relative advantage}{ch07-grpo-adv}
+For a prompt $x$, sample $G$ responses $y_1, \dots, y_G$ from
+$\pi_{\text{old}}(\cdot\given x)$ and score them, giving rewards $r_1,
+\dots, r_G$. With the group mean $\bar r = \frac1G\sum_j r_j$ and standard
+deviation $s_r = \bigl(\frac1G \sum_j (r_j - \bar r)^2\bigr)^{1/2}$, the
+advantage of response $i$ is
+\begin{equation}\label{eq:ch07-adv}
+\hat{A}_i = \frac{r_i - \bar r}{s_r + \epsilon},
+\end{equation}
+where $\epsilon$ is a tiny constant that avoids dividing by zero. Every token
+of $y_i$ receives the same advantage $\hat{A}_i$.
+\end{definition}
+
+\sidenote{Implementations differ on whether $s_r$ divides by $G$ or $G - 1$.
+For $G = 8$ the two differ by a factor of $\sqrt{8/7} \approx 1.07$, which a
+learning rate absorbs.}%
+With right-or-wrong rewards the formula simplifies nicely. If $c$ of the $G$
+responses are correct, then $\bar r = c/G$, which we'll call $\hat p$, the
+group's estimate of the solve rate. The rewards are $1$ with frequency
+$\hat p$ and $0$ otherwise, so their variance is $\hat p(1-\hat p)$, the
+variance of a Bernoulli variable (\seevol{3}{Chapter 3}). Hence
+\begin{equation}\label{eq:ch07-adv-binary}
+\hat{A}_{\text{correct}} = \frac{1 - \hat p}{\sqrt{\hat p(1-\hat p)}} = \sqrt{\frac{1-\hat p}{\hat p}},
+\qquad
+\hat{A}_{\text{wrong}} = -\sqrt{\frac{\hat p}{1-\hat p}} .
+\end{equation}
+
+\begin{example}{Two right out of eight}{ch07-adv}
+Eight responses, two correct: $\hat p = 0.25$ and $s_r = \sqrt{0.25 \times
+0.75} = 0.433$. Each correct response gets $\hat A = 0.75/0.433 = +1.73$, and
+each wrong one $-0.25/0.433 = -0.58$. Check: $2 \times 1.73 + 6 \times
+(-0.58) = 0$, as it must be, since deviations from a mean sum to zero. The
+rare successes are pushed up hard; the common failures are each pushed down
+gently. With seven of eight correct, the roles reverse: the lone failure
+gets $-2.65$, as Figure~\ref{fig:ch07-groups} shows.
+\end{example}
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_groups.pdf}
+\caption{Group-relative advantages for groups of eight with right-or-wrong
+rewards. Each bar is one response (green: correct). Notice the asymmetry:
+whichever outcome is rare in the group gets the large advantage, so a
+lucky success on a hard prompt and an unlucky failure on an easy one are
+both strongly emphasised. And a unanimous group, all right or all wrong,
+gives every response an advantage of zero: it teaches nothing.}
+\label{fig:ch07-groups}
+\end{widefigure}
+
+Is the group mean a legitimate baseline? \seevol{9}{Chapter 6} proved that
+subtracting any baseline that doesn't depend on the action leaves the policy
+gradient unbiased. The group mean almost qualifies, but it contains $r_i$
+itself, which does depend on response $i$. The damage turns out to be a
+harmless constant factor. Write $\vect{g}_i = \nabla_{\bm\theta}\log
+\pi_{\bm\theta}(y_i \given x)$ and expand:
+\begin{equation*}
+\E\bigl[(r_i - \bar r)\,\vect{g}_i\bigr]
+= \Bigl(1 - \frac1G\Bigr)\E\bigl[r_i\,\vect{g}_i\bigr]
+- \frac1G \sum_{j \ne i} \E\bigl[r_j\,\vect{g}_i\bigr].
+\end{equation*}
+For $j \neq i$, response $y_j$ was sampled independently of $y_i$, so the
+expectation of the product factorises: $\E[r_j\vect{g}_i] =
+\E[r_j]\,\E[\vect{g}_i] = \E[r_j]\cdot\vect{0}$, because the score function
+has mean zero (\seevol{9}{Chapter 6}). What survives is $(1 - 1/G)$ times
+$\E[r_i \vect{g}_i] = \nabla p(x)$, the true gradient. So the mean-centred
+update points in exactly the right direction, scaled by $(G-1)/G$. (The
+\emph{leave-one-out} baseline, the mean of the \emph{other} $G - 1$ rewards,
+removes even that factor; it is the basis of a method called RLOO.)
+
+Dividing by $s_r$ is a different matter. It rescales each prompt's
+contribution by a number that depends on that prompt's solve rate, so it
+changes not just the length but the direction of the total update: it
+decides which prompts matter most. Figure~\ref{fig:ch07-weights}(a) works
+this out for a model whose solve rate on a prompt is $p = \sigma(z)$. Plain
+policy gradient pushes $z$ in proportion to $p(1-p)$, the slope of the
+sigmoid. GRPO's division turns this into $p(1-p)/\sqrt{p(1-p)} =
+\sqrt{p(1-p)}$ (Exercise~\ref{exr:ch07-weights}), a flatter curve that gives
+relatively more weight to prompts the model almost always or almost never
+solves. Panel (b) shows the catch: on those same prompts, most groups are
+unanimous and contribute nothing at all.
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_weights.pdf}
+\caption{Which prompts each method learns from. (a) The expected push on a
+prompt's logit, per sampled response, as a function of the model's current
+solve rate $p$ on that prompt; each curve is scaled to peak at one, so only
+the shapes are compared. Rejection-sampling fine-tuning that keeps one
+success out of eight favours hard prompts; GRPO's standard-deviation
+division flattens plain policy gradient's hump. The dashed curve uses
+finite groups of eight, and was checked by simulation. (b) The probability
+that a group is not unanimous. Notice that at $p = 0.05$ a group of eight
+carries signal only a third of the time.}
+\label{fig:ch07-weights}
+\end{widefigure}
+
+\subsection{The GRPO objective}
+
+GRPO otherwise keeps PPO's machinery: sample with $\pi_{\text{old}}$, take a
+few gradient steps on the batch, and clip the probability ratio so that no
+step moves too far (Chapter~\ref{ch:04}). It also keeps a KL penalty to the
+reference model, but moves it from the reward into the loss, using the
+non-negative $k_3$ estimator of Equation~\eqref{eq:ch04-k3}. For response
+$i$ with $\abs{y_i}$ tokens, write $\rho_{i,t} = \pi_{\bm\theta}(y_{i,t}\given
+s_{i,t})/\pi_{\text{old}}(y_{i,t}\given s_{i,t})$ for the ratio at token
+$t$ and $\ell_{i,t} = \log\pi_{\bm\theta}(y_{i,t}\given s_{i,t}) -
+\log\pi_{\text{ref}}(y_{i,t}\given s_{i,t})$ for the log-ratio to the
+reference. The contribution of one token is
+\begin{equation}\label{eq:ch07-grpo-tok}
+\begin{aligned}
+L_{i,t}(\bm\theta) = {}&\min\bigl(\rho_{i,t}\hat{A}_i,\ \operatorname{clip}(\rho_{i,t}, 1-\varepsilon, 1+\varepsilon)\,\hat{A}_i\bigr)\\
+&- \beta\,\bigl(e^{-\ell_{i,t}} - 1 + \ell_{i,t}\bigr),
+\end{aligned}
+\end{equation}
+and GRPO maximises
+\begin{equation}\label{eq:ch07-grpo}
+J_{\text{GRPO}}(\bm\theta) = \E_x\Bigl[\frac1G\sum_{i=1}^{G}\frac{1}{\abs{y_i}}\sum_{t=1}^{\abs{y_i}}
+L_{i,t}(\bm\theta)\Bigr].
+\end{equation}
+Read it from the inside out. $L_{i,t}$ is PPO's clipped surrogate for one
+token, with the response's single advantage, minus a per-token KL estimate.
+The inner sum averages over the tokens of one response; the outer one
+averages over the group; and the expectation averages over prompts. The
+listing below is a direct transcription, with the advantage computation of
+Equation~\eqref{eq:ch07-adv}.
+
+\begin{lstlisting}
+import numpy as np
+
+def grpo_advantages(r, eps=1e-6):
+    r = np.asarray(r, dtype=float)  # (G,): one prompt
+    return (r - r.mean()) / (r.std() + eps)
+
+def grpo_loss(lp_new, lp_old, lp_ref, adv, mask,
+              clip=0.2, beta=0.04):
+    # lp_*: (G, T) log-probs of the sampled tokens under
+    # the current, old and reference models. mask: 1 on
+    # response tokens. adv: (G,), one per response.
+    ratio = np.exp(lp_new - lp_old)
+    A = adv[:, None]              # same for every token
+    surr = np.minimum(ratio * A,
+                      np.clip(ratio, 1-clip, 1+clip) * A)
+    ell = lp_new - lp_ref
+    k3 = np.exp(-ell) - 1 + ell   # per-token KL estimate
+    L = surr - beta * k3          # the token term L_it
+    per_resp = (L * mask).sum(1) / mask.sum(1)
+    return -per_resp.mean()       # minimise the negative
+
+print(grpo_advantages([1, 1, 0, 0, 0, 0, 0, 0]).round(3))
+# [ 1.732  1.732 -0.577 -0.577 -0.577 -0.577 -0.577 -0.577]
+\end{lstlisting}
+
+In a real implementation the three log-probability arrays come from forward
+passes of the current, old and reference models over the sampled tokens,
+and an automatic-differentiation library supplies the gradient. As a sanity
+check, at the start of an iteration $\pi_{\bm\theta} = \pi_{\text{old}}$, so
+every ratio is one; if the policy also still equals the reference, every
+$k_3$ is zero, and the loss is minus the mean advantage, which is zero.
+
+\subsection{Refinements, and a bias hiding in an average}
+
+GRPO spread quickly after DeepSeek-R1, and with it came careful readings
+of Equation~\eqref{eq:ch07-grpo}. Two of the fixes are worth knowing because
+each comes from a single innocent-looking normalisation.
+
+The first is the standard-deviation division, which we've already seen
+reweights prompts by difficulty. Some recipes drop it and keep only the
+mean-centring, recovering plain policy gradient's weighting. The second is
+the factor $1/\abs{y_i}$, and it deserves a box.
+
+\begin{whybox}{Why would dividing by a response's length make wrong answers longer?}
+Look at what $1/\abs{y_i}$ does to each token's share of the advantage.
+Suppose a group contains a correct response and a wrong one, both with
+advantage magnitude $1$. If both are $200$ tokens long, every token of the
+correct one is pushed up by $1/200 = 0.005$ and every token of the wrong one
+pushed down by $0.005$. Now make the wrong response $1{,}000$ tokens long:
+each of its tokens is pushed down by only $0.001$, five times more gently.
+A long wrong answer is barely discouraged, token by token, while a short
+correct answer is strongly encouraged. Over many updates the policy
+learns that if it is going to be wrong, it had better be long-winded about
+it, and wrong answers inflate. In 2025, Zichen Liu and colleagues pointed out
+this length bias and the difficulty bias of the standard deviation, and
+proposed dropping both normalisations (dividing instead by a constant, such
+as the maximum allowed length), a variant they called Dr.~GRPO.
+\end{whybox}
+
+Other refinements came out of the same period. The DAPO recipe from
+ByteDance averaged the loss over all tokens in the batch rather than per
+response, which has a similar effect on the length bias; let the clip be
+looser upwards than downwards, so that unlikely tokens can grow faster and
+exploration doesn't die; and filtered out unanimous groups, sampling extra
+prompts until the batch was full of groups that carried signal
+(Figure~\ref{fig:ch07-weights}(b) shows why that matters). Several recipes,
+DAPO among them, dropped the KL penalty altogether. With a reward that
+can't be flattered, the main reason for the leash in Chapter~\ref{ch:04},
+protecting a fallible reward model, is much weaker, and the policy is
+expected to travel a long way from its starting point.
+
+\begin{inpractice}
+A few rules of thumb from public RLVR recipes. Use a group size between
+about $8$ and $64$; bigger groups give better baselines on hard prompts but
+cost generation. Sample at temperature $1$ during training, so that the
+samples really come from the policy being optimised. Filter the prompt set
+so that the current model solves each prompt sometimes but not always, and
+refresh the filter as the model improves. Set a generous maximum length,
+and decide deliberately what happens to responses that hit it (truncated
+responses are usually scored as wrong). Watch three curves together:
+reward, mean response length, and the entropy of the policy's next-token
+distributions. Entropy that collapses early usually means exploration has
+stopped and the reward will plateau.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Watching a policy learn to think longer}\label{sec:ch07-toy}
+
+We now have every piece needed to see the opening story in miniature. Why
+would an outcome reward make responses \emph{longer}? Only because longer
+responses are more often right. Let's build the smallest world in which
+that is true and watch GRPO discover it.
+
+\subsection{A toy world where thinking helps}
+
+Our toy problems come in three difficulties, needing $2$, $5$ or $9$
+reasoning steps. The policy writes ``thinking'' tokens and then stops and
+answers. Each thinking token completes the next reasoning step with
+probability $0.7$ (some tokens are wasted). If all the steps are done by
+the time the policy stops, its answer is right with probability $0.95$ (it
+sometimes slips); if not, it guesses, and is right with probability
+$0.15$. Responses that reach $24$ thinking tokens without stopping are cut
+off and scored as wrong, mimicking the length limit of a real training run.
+The policy is a table of stopping probabilities, one for each difficulty
+and each position $t$: at every token it either stops, with probability
+$\sigma(\theta_{d,t})$, or thinks on. At the start it stops with probability
+$0.25$ at every position, so it thinks for $3$ tokens on average whatever
+the difficulty.
+
+We train it with GRPO exactly as in Equation~\eqref{eq:ch07-grpo}: groups of
+$G = 8$, $32$ prompts per update, right-or-wrong rewards, a KL coefficient
+of $\beta = 0.02$, one gradient step per batch. The policy never sees the
+rules above. All it gets is a $0$ or a $1$ at the end of each response.
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_toyrun.pdf}
+\caption{GRPO teaches a toy policy to think, and to think more on harder
+problems. (a) Expected accuracy for each difficulty during training.
+(b) Mean number of thinking tokens. (c) The toy world's rules: accuracy as
+a function of thinking length, with a cliff at the $24$-token limit; the
+diamonds mark the trained policy's mean lengths. Notice that nothing
+told the policy how long to think: it found, for each difficulty, a length
+past the point where accuracy saturates but short of the cliff.}
+\label{fig:ch07-toyrun}
+\end{widefigure}
+
+Figure~\ref{fig:ch07-toyrun} shows what happens. Accuracy climbs from $0.52$,
+$0.26$ and $0.17$ for the three difficulties to about $0.93$, $0.92$ and
+$0.90$ after $400$ updates. Mean thinking length grows from $3$ tokens to
+about $7$ for easy problems, $13$ for medium ones and $19$ for hard ones.
+The policy has learnt \emph{adaptive} computation: more thinking where
+thinking pays. Notice too the shape of the length curves in panel (b): fast
+growth while extra tokens are buying accuracy, then a slow creep once
+accuracy has saturated, held back only by the length limit and the weak KL
+penalty. Real runs show a similar long, slow increase in response length.
+
+It would be dishonest to stop there, so here is the fine print. The toy
+builds in the one fact that matters, that reasoning steps need tokens; it
+says nothing about whether a real model's extra tokens are well used. Real
+models also overthink: reasoning models have been observed writing
+hundreds of tokens, with round after round of double-checking, for
+questions like ``what is $2+3$?''. And in the toy
+the policy can only choose a length, while a real model has to discover
+\emph{what} to write, which is where the hard exploration problem lives.
+What the toy does show is the mechanism: an outcome reward, through nothing
+but group comparisons, pushes up whatever behaviour correlates with success.
+
+\begin{keyidea}
+An outcome reward doesn't need to describe good reasoning. If some
+behaviour, thinking longer, checking a result, trying a second method,
+makes correct answers more likely, then policy-gradient RL on the outcome
+alone will make that behaviour more common.
+\end{keyidea}
+
+\subsection{The real thing: o1 and R1}
+
+The toy is a cartoon of what happened at scale in 2024 and 2025. Here is
+the story as the labs themselves described it.
+
+\begin{history}{OpenAI o1 and DeepSeek-R1 (2024--2025)}
+In September 2024 OpenAI released a preview of \emph{o1}, described in a
+blog post titled ``Learning to Reason with LLMs''. The model had been
+trained with large-scale reinforcement learning to think in a long hidden
+chain of thought before answering, and it made large gains on competition
+maths, competitive programming and science questions. OpenAI published
+two plots that changed how people talked about scaling: accuracy rose
+smoothly with the logarithm of the compute spent on RL \emph{training}, and
+also with the logarithm of the compute spent \emph{thinking at test time}.
+The method itself was not described, and the chains of thought were hidden
+from users.
+
+In January 2025 DeepSeek released \emph{DeepSeek-R1}, with open weights
+and a paper describing how it was made, including the R1-Zero experiment
+of this chapter's opening. Its performance on reasoning benchmarks was
+comparable to o1's, it was cheap to use, and it showed that the recipe,
+GRPO with rule-based rewards on a strong base model, could be reproduced
+outside one lab. Within months many groups had published open reproductions
+and refinements, and most major assistants offered a ``thinking'' mode.
+\end{history}
+
+R1-Zero proved the point but was not a pleasant assistant: the DeepSeek
+authors reported that its reasoning was hard to read and often mixed
+languages. The released R1 model came from a longer pipeline, shown in
+Figure~\ref{fig:ch07-r1}. A small ``cold start'' set of a few thousand
+long, readable chains of thought was used for supervised fine-tuning before
+RL, which made the RL start from a model that already wrote in a readable
+format; a reward for staying in one language was added. After the
+reasoning-focused RL, the model generated a large set of new training
+examples by rejection sampling, keeping only good responses, about
+$800{,}000$ of them including non-reasoning tasks such as writing; a fresh
+SFT on these was followed by a final round of RL that mixed verifiable
+rewards with reward models for helpfulness and harmlessness. Every stage is
+something you met earlier in this volume, rearranged.
+
+\begin{widefigure}[tbp]
+\centering
+\begin{tikzpicture}[
+  st/.style={lmnode, minimum height=1.05cm, text width=2.15cm, font=\scriptsize\sffamily},
+  rl/.style={st, draw=lmgreen!70!black, fill=lmgreen!8},
+  sft/.style={st, draw=lmgold!80!black, fill=lmgold!10},
+  mdl/.style={st, draw=black!40, fill=black!4},
+  lab/.style={font=\small\bfseries, anchor=west}]
+  \node[lab] at (-1.2,1.05) {R1-Zero};
+  \node[mdl] (b0) at (0,0) {base model\\(pretrained only)};
+  \node[rl] (z1) at (3.0,0) {RL with GRPO\\rewards: answer\\correct, format};
+  \node[mdl] (z2) at (6.0,0) {R1-Zero\\strong reasoning,\\hard to read};
+  \draw[lmarrow] (b0) -- (z1); \draw[lmarrow] (z1) -- (z2);
+  \begin{scope}[yshift=-2.25cm]
+  \node[lab] at (-1.2,1.05) {R1};
+  \node[mdl] (b1) at (0,0) {base model};
+  \node[sft] (s1) at (2.6,0) {SFT on a few\\thousand long,\\readable chains};
+  \node[rl] (s2) at (5.2,0) {reasoning RL\\+ language-\\consistency reward};
+  \node[sft] (s3) at (7.8,0) {rejection-sample\\${\approx}\,800$k examples,\\SFT again};
+  \node[rl] (s4) at (10.4,0) {RL on all tasks:\\verifiers + reward\\models};
+  \node[mdl] (s5) at (13.0,0) {DeepSeek-R1};
+  \foreach \a/\b in {b1/s1, s1/s2, s2/s3, s3/s4, s4/s5} { \draw[lmarrow] (\a) -- (\b); }
+  \node[mdl, dashed] (d) at (13.0,-1.75) {smaller models\\(SFT on R1's\\outputs)};
+  \draw[lmarrow, dashed] (s5) -- node[right, font=\scriptsize\sffamily, text=black!65] {distil} (d);
+  \end{scope}
+\end{tikzpicture}
+\caption{How DeepSeek-R1 was built, as described in its paper (green: RL
+stages; gold: supervised stages). R1-Zero showed that RL with rule-based
+rewards alone could produce long reasoning. The released R1 wrapped that
+RL in the familiar post-training stages of this volume, to make the
+reasoning readable and the model a general assistant. Notice the last
+arrow: R1's outputs were also used to fine-tune smaller open models.}
+\label{fig:ch07-r1}
+\end{widefigure}
+
+That last arrow carried one of the paper's most practical findings. Fine-tuning
+smaller models, from the Qwen and Llama families, on about $800{,}000$
+samples generated by R1 made them strong reasoners, and for a $32$-billion
+parameter model this distillation beat running large-scale RL on that model
+directly. Distillation is just the SFT of Chapter~\ref{ch:02} with a very good
+teacher, and it is much cheaper than RL. The expensive exploration happens
+once, in the big model, and smaller models inherit its results.
+
+The two releases also differed in what users could see. o1's chain of
+thought was hidden, with users shown only a summary; R1's was shown in
+full. Part of the reason for hiding it was competitive, since visible
+traces are exactly the data needed to distil a model. But a visible chain
+raises a deeper question that Chapter~\ref{ch:08} takes up: is the chain a
+faithful record of how the model reached its answer? Nothing in the
+training objective of Equation~\eqref{eq:ch07-grpo} rewards faithfulness.
+The verifier grades only the answer, so the chain is shaped only by
+whatever helps the answer come out right, and \seevol{8}{Chapter 5} has
+already shown examples of prompted chains of thought that leave out what
+actually swayed the model.
+
+% ------------------------------------------------------------
+\section{Grading the steps, not just the answer}\label{sec:ch07-prm}
+
+Why care? Because an outcome reward has two weaknesses that get worse as
+solutions get longer. It can reward a flawed solution that lands on the
+right answer, and it says nothing about \emph{where} a failed solution went
+wrong.
+
+\subsection{Right for the wrong reasons}
+
+Let's put a number on the first weakness. A solution has $n$ steps, and
+each step is wrong with probability $\varepsilon$, independently. If every
+step is right, so is the final answer. If any step is wrong, the final
+answer can still come out right with some probability $\lambda$: the
+question is multiple choice, or two errors cancel, or the right number turns
+up by an invalid route. What fraction of the solutions that an outcome
+verifier \emph{rewards} contain a wrong step?
+
+\begin{example}{Rewarded but flawed}{ch07-flawed}
+Take $n = 10$ steps, $\varepsilon = 0.05$ and $\lambda = 0.25$ (a
+four-option question). All steps are right with probability $0.95^{10} =
+0.599$, so some step is wrong with probability $0.401$. The final answer is
+right with probability $0.599 + 0.401 \times 0.25 = 0.699$. By Bayes' rule,
+\begin{equation*}
+P(\text{a step is wrong} \given \text{answer right})
+= \frac{0.401 \times 0.25}{0.699} = 0.143 .
+\end{equation*}
+About one rewarded solution in seven is reinforced despite containing an
+error, and RL will strengthen whatever habits produced it.
+\end{example}
+
+Figure~\ref{fig:ch07-process}(a) plots the same calculation against the
+number of steps. The fraction of rewarded-but-flawed solutions rises
+steadily with length, and the longer the chains of thought we train, the
+more of this contamination we should expect.
+
+\subsection{Outcome and process reward models}
+
+Both weaknesses point to the same remedy: judge each step. The idea predates
+reasoning models by several years.
+
+\begin{history}{Checking every step (2021--2023)}
+In 2021 Karl Cobbe and colleagues at OpenAI released GSM8K, a set of grade
+school maths word problems, and trained \emph{verifiers}: models that
+read a complete solution and predict whether its final answer is correct.
+Sampling many solutions and keeping the one the verifier liked best beat
+simply fine-tuning a bigger model. A verifier trained on final-answer
+correctness is now called an \emph{outcome reward model} (ORM). In 2022
+Jonathan Uesato and colleagues at DeepMind compared outcome supervision
+with \emph{process} supervision, labels on each step, and found similar
+final-answer accuracy but far fewer reasoning errors with process
+supervision. In 2023 Hunter Lightman and colleagues at OpenAI, in a paper
+titled ``Let's Verify Step by Step'', had people label the correctness of
+individual steps in about $800{,}000$ steps of model-written solutions to
+competition maths problems (the PRM800K dataset), and found that a
+\emph{process reward model} (PRM) trained on them picked correct solutions
+out of a large sample considerably more reliably than an ORM.
+\end{history}
+
+A PRM reads a solution step by step and outputs, after each step, the
+probability that the solution is still on track. To score a whole solution
+you combine the step scores, typically by taking the minimum (a chain is as
+strong as its weakest link) or the product. For a three-step solution
+scored $0.9$, $0.8$ and $0.95$, the minimum is $0.8$ and the product
+$0.9 \times 0.8 \times 0.95 = 0.684$; the product penalises long solutions
+more, since every extra step multiplies in another number below one. Human step labels are
+expensive, though, and it isn't always clear what counts as a step.
+
+\subsection{Step labels from rollouts}
+
+A cheaper way to label steps, used in 2023 by Peiyi Wang and colleagues in
+a method called Math-Shepherd, needs nothing but the outcome verifier. To
+judge a partial solution, let the model \emph{finish} it many times and
+count how often the finished solutions reach the right answer. A prefix
+from which most completions succeed is probably fine; a prefix from which
+almost none do probably contains an error.
+
+\begin{example}{Where did the train go wrong?}{ch07-mc}
+\emph{A train leaves at 9:40 and travels 150 km at 60 km/h. When does it
+arrive?} A model writes: (1)~time is distance divided by speed;
+(2)~$150/60 = 2.5$ hours; (3)~$2.5$ hours is $2$ hours $30$ minutes;
+(4)~$9{:}40$ plus $2{:}30$ is $11{:}10$; (5)~so it arrives at $11{:}10$. The
+correct answer is $12{:}10$. From each prefix we sample $16$ completions and
+check their final answers. Figure~\ref{fig:ch07-process}(b) shows one such
+run: after steps $1$ to $3$, between $11$ and all $16$ of the completions
+reach $12{:}10$; after step $4$, only $3$ of $16$ do (a completion can still
+notice the error and fix it); after step $5$, the answer is on the page and
+it is wrong. The value collapses at step $4$, and that is the step a PRM
+trained on these labels learns to flag.
+\end{example}
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_process.pdf}
+\caption{Why grade steps, and how to label them without people.
+(a) The fraction of solutions with a right final answer that nonetheless
+contain a wrong step, for a per-step error rate of $5\%$ and three
+probabilities $\lambda$ that a flawed solution lands on the right answer.
+(b) Monte Carlo step labels for Example~\ref{ex:ch07-mc}: $16$ simulated
+completions from each prefix (dots, with one standard error), and the exact
+success probabilities of the toy model (diamonds). Notice the noise:
+with $16$ rollouts, a correct prefix can score anywhere from $10$ to $16$
+out of $16$, but the drop at the faulty step is unmistakable.}
+\label{fig:ch07-process}
+\end{widefigure}
+
+If this reminds you of something, it should. The fraction of successful
+completions from a prefix is a Monte Carlo estimate of the expected final
+reward from that state, which is exactly the value function $V(s_t)$ that
+the critic of Chapter~\ref{ch:04} learnt to predict. A PRM trained on
+rollout labels is a critic for reasoning, trained by Monte Carlo
+regression on prefixes of complete solutions.
+
+PRMs can be used in three places: to rerank finished solutions, to guide
+search while a solution is being written (next section), and to provide
+dense, per-step rewards during RL. The last is the least successful so far.
+In their paper the DeepSeek-R1 authors listed PRMs among their
+``unsuccessful attempts'', for reasons that will sound familiar: steps are
+hard to define in general reasoning, step correctness is hard to judge
+automatically, and a learnt PRM used as a reward invites the same reward
+hacking as any learnt reward model, while retraining it as the policy
+changes adds cost and complexity. The outcome verifier's great virtue is that
+it cannot be flattered. The PRM's great virtue is that it gives credit
+where it is due. Getting both at once is an open problem.
+
+% ------------------------------------------------------------
+\section{Thinking at test time}\label{sec:ch07-tts}
+
+Why care? Because reasoning models introduced a new dial. For decades, the
+way to get a better model was to spend more compute on training it. o1's
+second plot showed that you can also spend more compute \emph{per question}
+and get a better answer, and that the returns follow a smooth curve.
+
+\subsection{Two ways to spend: longer and wider}
+
+There are two basic ways to turn compute into accuracy at test time. You
+can think \emph{longer}: let one chain of thought run for more tokens, so
+that the model can try more approaches and check more results. Reasoning
+models trained with RL do this naturally, and many products expose it as a
+setting, a thinking budget or a ``reasoning effort''. A blunt but effective
+way to force it is \emph{budget forcing}: in 2025, Niklas Muennighoff and
+colleagues showed, in a paper called ``s1: Simple test-time scaling'', that
+when a fine-tuned model tried to end its thinking early, replacing the
+end-of-thinking marker with the word ``Wait'' made it keep reasoning, often
+fixing mistakes, and that accuracy rose with the budget.
+
+Or you can think \emph{wider}: sample several independent chains and
+aggregate. Self-consistency (\seevol{8}{Chapter 5}) takes a majority vote;
+best-of-$n$ with a judge (Chapter~\ref{ch:06}) keeps the highest-scoring
+answer; with a perfect checker such as a test suite, you succeed if any
+chain succeeds, which is pass@$k$. Between the two sits \emph{search}. A PRM
+can score partial solutions, so instead of sampling whole chains and
+choosing at the end, we can prune bad partial chains early and spend the
+saved compute extending good ones. Figure~\ref{fig:ch07-beam} shows the
+simplest version, beam search over steps.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[
+  nd/.style={circle, draw=accent, fill=accent!12, minimum size=0.62cm, inner sep=0pt,
+    font=\scriptsize\sffamily},
+  pr/.style={nd, draw=black!25, fill=white, text=black!40},
+  fin/.style={nd, draw=lmgreen!70!black, fill=lmgreen!15},
+  e/.style={-{Stealth[length=1.3mm]}, accent!70!black, thick},
+  ep/.style={-{Stealth[length=1.3mm]}, black!20},
+  lev/.style={font=\scriptsize\sffamily, text=black!55, anchor=east}]
+  \node[nd] (q) at (0,0) {$x$};
+  % level 1
+  \node[nd] (a) at (2.0,1.65) {.91};
+  \node[pr] (b) at (2.0,0.55) {.38};
+  \node[nd] (c) at (2.0,-0.55) {.74};
+  \node[pr] (d) at (2.0,-1.65) {.20};
+  \draw[e] (q) -- (a); \draw[ep] (q) -- (b); \draw[e] (q) -- (c); \draw[ep] (q) -- (d);
+  % level 2
+  \node[nd] (aa) at (4.2,2.2) {.88};
+  \node[pr] (ab) at (4.2,1.35) {.52};
+  \node[pr] (ca) at (4.2,0.05) {.61};
+  \node[nd] (cb) at (4.2,-0.8) {.79};
+  \draw[e] (a) -- (aa); \draw[ep] (a) -- (ab); \draw[ep] (c) -- (ca); \draw[e] (c) -- (cb);
+  \node[pr] (cc) at (4.2,-1.65) {.15};
+  \draw[ep] (c) -- (cc);
+  % level 3
+  \node[fin] (aaa) at (6.4,2.2) {.93};
+  \node[pr] (aab) at (6.4,1.35) {.47};
+  \node[nd] (cba) at (6.4,-0.4) {.70};
+  \node[pr] (cbb) at (6.4,-1.25) {.33};
+  \draw[e] (aa) -- (aaa); \draw[ep] (aa) -- (aab); \draw[e] (cb) -- (cba); \draw[ep] (cb) -- (cbb);
+  \node[font=\scriptsize\sffamily, text=lmgreen!60!black, anchor=west, align=left] at (6.85,2.2)
+    {answer with the\\highest final score};
+  \foreach \x/\t in {2.0/step 1, 4.2/step 2, 6.4/step 3}
+    { \node[font=\scriptsize\sffamily, text=black!55] at (\x,-2.35) {\t}; }
+\end{tikzpicture}
+\caption{Beam search guided by a process reward model, with beam width two.
+At each level the policy proposes a few candidate next steps for every
+surviving partial solution, the PRM scores each extended prefix (numbers:
+estimated probability of still being on track), and only the two best
+prefixes survive (filled). Notice that the search abandons the branch that
+scored $0.38$ after one step instead of paying to finish it.}
+\label{fig:ch07-beam}
+\end{figure}
+
+Whichever way the compute is spent, plots of accuracy against test-time
+compute tend to look alike: on a logarithmic compute axis, a long, steady,
+nearly straight climb. In 2024 Bradley Brown and colleagues, in a paper
+called ``Large Language Monkeys'', found that the fraction of coding and
+maths problems solved by at least one of $k$ samples kept rising over four
+orders of magnitude of $k$. There is a simple reason to expect smooth curves
+like these.
+
+\begin{whybox}{Why do test-time scaling curves keep climbing on a logarithmic axis?}
+Take the wide strategy with a perfect checker, so that accuracy is pass@$k$.
+A prompt with solve rate $p$ fails all $k$ attempts with probability
+$(1-p)^k$, and we need the average of that over prompts. Suppose the solve
+rates of the solvable prompts follow a Beta$(a, b)$ distribution
+(\seevol{3}{Chapter 3}), with density $p^{a-1}(1-p)^{b-1}/B(a,b)$; the
+population of Figure~\ref{fig:ch07-passk} used $a = 0.5$, $b = 1.5$. Then
+\begin{equation*}
+\E\bigl[(1-p)^k\bigr] = \frac{1}{B(a,b)}\int_0^1 p^{a-1}(1-p)^{b+k-1}\,dp
+= \frac{B(a, b+k)}{B(a,b)},
+\end{equation*}
+because the integral is, by definition, the Beta function $B(a, b+k)$.
+Writing each Beta function with Gamma functions, $B(a,b) =
+\Gamma(a)\Gamma(b)/\Gamma(a+b)$, the $\Gamma(a)$'s cancel and the failure
+rate is $\Gamma(a+b)\,\Gamma(b+k)\big/\bigl(\Gamma(b)\,\Gamma(a+b+k)\bigr)$.
+For large $k$, $\Gamma(k+b)/\Gamma(k+b+a) \approx k^{-a}$ (the Gamma
+function grows like a factorial, so raising its argument by $a$ multiplies
+it by about $k^{a}$). Hence
+\begin{equation*}
+\text{failure rate} \approx \frac{\Gamma(a+b)}{\Gamma(b)}\,k^{-a},
+\end{equation*}
+a power law: a straight line on log--log axes. For $a = 0.5$, $b = 1.5$
+the prefactor is $1/\Gamma(1.5) = 1.128$, giving $0.113$ at $k = 100$
+against an exact $0.112$. Every tenfold increase in attempts divides the
+remaining failures by $10^{a} \approx 3.2$. The exponent $a$ measures how
+much of the population sits near $p = 0$, so the hard tail of the problem
+set, not the typical problem, sets the returns to test-time compute.
+\end{whybox}
+
+
+
+\subsection{Which is better? It depends on the problem}
+
+With a fixed budget, should you spend it on a few long chains or many short
+ones? In 2024 Charlie Snell and colleagues studied this question
+systematically, under the title ``Scaling LLM Test-Time Compute Optimally
+can be More Effective than Scaling Model Parameters''. Their central
+finding was that the best strategy depends on how hard the question is,
+and that choosing the strategy per question, by an estimate of its
+difficulty, used compute much more efficiently than any single fixed
+strategy.
+
+Our toy world of Section~\ref{sec:ch07-toy} makes the reason visible.
+Suppose a question needs $m$ reasoning steps, and we sample $n$ chains of $L$
+thinking tokens each and take a majority vote over answers from eight
+options. Figure~\ref{fig:ch07-widedeep} shows accuracy over the whole $(L,
+n)$ plane, for the three difficulties. The striking feature is a wall: a
+chain too short to finish the reasoning produces a guess, and a majority
+vote over guesses is still a guess, no matter how many there are. Past the
+wall, extra chains drive the error down quickly. So the best split of a
+fixed budget (the stars on each gold line) is to make each chain just long
+enough to get past the wall, and spend the rest on width. For easy
+questions that means many short chains; for hard ones, a few long ones.
+
+\begin{widefigure}[tb]
+\includegraphics[width=\linewidth]{ch07_widedeep.pdf}
+\caption{Spending a test-time budget wide or deep, in the toy world of
+Figure~\ref{fig:ch07-toyrun}: accuracy of a majority vote over $n$ chains of
+$L$ thinking tokens each, computed exactly. The dashed gold lines hold the
+total budget $n \times L$ fixed at $16$, $64$ and $256$ tokens, and the stars
+mark the best split on each. Notice the vertical wall at the length each
+difficulty needs: below it, voting over more chains does nothing. Harder
+problems push the stars to the right, towards longer chains.}
+\label{fig:ch07-widedeep}
+\end{widefigure}
+
+\begin{inpractice}
+Test-time compute is a product decision as much as a research one. A
+reasoning model's hidden chain of thought is billed and waited for like
+any other output, so a hard question can cost many times what an easy one
+does and take tens of seconds or more to answer. Most providers expose a
+budget or effort setting; the sensible default is a modest budget, raised
+for problems that are genuinely multi-step (mathematics, debugging,
+planning) and lowered for lookups and chat. When a cheap checker exists,
+such as tests for code, sampling several shorter attempts and checking
+them is often a better use of the same budget than one very long attempt.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+A chain of thought is a latent variable: the answer is what we can grade,
+the chain is what we want to improve. Fine-tuning on your own successful
+attempts climbs the log of your success probability, and policy-gradient
+RL on a right-or-wrong reward climbs the probability itself. Verifiers,
+programs that check answers, make that reward trustworthy far from the
+training data, which is what lets RL push a model into long, self-checking
+chains no one demonstrated. The KL-regularised optimum for a $0/1$ reward
+multiplies the odds of success by $e^{1/\beta}$ and leaves the relative
+probabilities of correct responses alone, so RL mostly sharpens: pass@$1$
+rises a lot, coverage barely at all. GRPO replaces PPO's critic with the
+mean reward of a group of responses to the same prompt, which costs a
+harmless factor $(G-1)/G$, while its standard-deviation and length
+normalisations quietly reweight prompts and tokens. A toy run showed an
+outcome reward teaching a policy to think longer where thinking pays, the
+mechanism behind R1-Zero's growing answers. Process reward models grade
+steps and can be trained from rollouts, making them critics for reasoning,
+but are hard to use as RL rewards. And at test time, compute can be spent
+deeper or wider; the best split depends on how hard the question is.
+
+\begin{recap}
+\begin{itemize}
+\item You can explain why a chain of thought helps and why we grade the
+  answer to train the chain, and derive the identity linking fine-tuning on
+  successes to the gradient of the log solve rate.
+\item You can describe verifiers for maths and code, explain why they can
+  be optimised harder than learnt reward models, and name ways they can
+  still be gamed.
+\item You can show that, for a $0/1$ reward, the KL-regularised optimum
+  multiplies the odds of success by $e^{1/\beta}$, and explain what that
+  implies for pass@$1$, pass@$k$ and coverage.
+\item You can compute pass@$k$ and its unbiased estimate, and explain how a
+  one-bit reward assigns credit to individual choices through averaging.
+\item You can compute GRPO's group-relative advantages, show that the group
+  mean is a baseline up to a factor $(G-1)/G$, and write down the full GRPO
+  objective with its clip and $k_3$ penalty.
+\item You can explain how the standard-deviation and $1/\abs{y_i}$
+  normalisations reweight prompts and tokens, and why the latter favours
+  long wrong answers.
+\item You can describe the R1-Zero and R1 recipes, and explain why outcome
+  rewards make responses longer when length helps.
+\item You can compute how often outcome rewards reinforce flawed solutions,
+  explain process reward models, and label steps with Monte Carlo
+  rollouts.
+\item You can compare ways of spending test-time compute, longer chains,
+  more chains, and PRM-guided search, and explain why the best split
+  depends on difficulty.
+\end{itemize}
+\end{recap}
+
+Reasoning models are better at mathematics and code, and better at checking
+their own work, but are they better? The closing chapter of this volume
+asks how we can tell. Chapter~\ref{ch:08} turns to measurement: benchmarks
+and the contamination that can inflate them, models used as judges,
+red-teaming and jailbreaks, evaluations for dangerous capabilities, and
+the use of interpretability, including reading a model's chain of thought,
+to see whether a model's behaviour is what it appears to be.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+\item\label{exr:ch07-words} \easy \emph{(In words.)} (a) Explain the
+difference between a reward model and a verifier, and give one reason RL can
+be run harder against the second. (b) Why does GRPO not need a critic, and
+what does it pay instead? (c) A colleague reports that RL raised their
+model's pass@$1$ from $40\%$ to $60\%$ but left pass@$256$ unchanged. Explain
+what this suggests RL did.
+
+\item\label{exr:ch07-adv} \easy A group of $G = 6$ responses has rewards
+$(1, 0, 0, 1, 0, 0)$. (a) Compute the GRPO advantages of
+Equation~\eqref{eq:ch07-adv} (with $\epsilon = 0$) and check that they sum to
+zero. (b) Compute instead the leave-one-out advantages $r_i - \frac{1}{G-1}
+\sum_{j\neq i} r_j$, and show that they equal $\frac{G}{G-1}(r_i - \bar r)$.
+(c) What are the advantages if all six rewards are $0$? What does that
+group contribute to the update?
+
+\item\label{exr:ch07-tilt} \medium \emph{(The odds tilt.)} (a) Starting from
+$\pi^\star \propto \pi_{\text{ref}}\,e^{r/\beta}$ with $r \in \{0, 1\}$, derive
+both forms of Equation~\eqref{eq:ch07-tilt}. (b) A reference model solves a
+prompt with probability $p = 0.05$. Compute $p^\star$ for $\beta = 0.5$.
+(c) What $\beta$ makes $p^\star = 0.5$? (d) Show that the KL divergence of
+$\pi^\star$ from $\pi_{\text{ref}}$ on this prompt depends only on $p$ and
+$\beta$, and compute it for part (b).
+
+\item\label{exr:ch07-passk} \medium \emph{(Estimating pass@$k$.)} (a) A
+model gets $c = 3$ of $n = 10$ attempts right. Compute the unbiased
+estimates of pass@$1$ and pass@$3$. (b) Show that the unbiased pass@$1$
+estimate is always $c/n$. (c) Suppose the true solve rate is $p = 0.5$ and we
+draw $n = 2$ attempts. Compute the expected value of the plug-in estimate
+$1 - (1 - c/n)^2$ and of the unbiased estimate of pass@$2$, and compare both
+with the true pass@$2$.
+
+\item\label{exr:ch07-baseline} \medium \emph{(The group mean as a baseline.)}
+Let $y_1, \dots, y_G$ be independent samples from $\pi_{\bm\theta}(\cdot
+\given x)$ with rewards $r_i$, and $\vect{g}_i = \nabla_{\bm\theta}\log
+\pi_{\bm\theta}(y_i \given x)$. (a) Show that $\E[\frac1G\sum_i (r_i - \bar r)
+\vect{g}_i] = \frac{G-1}{G}\nabla_{\bm\theta}\,\E[r]$. (b) Show that the
+leave-one-out version is exactly unbiased. (c) Why can't the same argument
+be applied to the standard-deviation division?
+
+\item\label{exr:ch07-weights} \medium \emph{(Which prompts matter.)} A
+policy's solve rate on a prompt is $p = \sigma(z)$, and a response is either
+right or wrong, so $\nabla_z \log\pi(\text{right}) = 1 - p$ and $\nabla_z
+\log \pi(\text{wrong}) = -p$. (a) Show that the expected policy-gradient
+update with the true mean as baseline is $p(1-p)$ per response. (b) Show
+that dividing the advantage by the true standard deviation $\sqrt{p(1-p)}$
+gives $\sqrt{p(1-p)}$. (c) For $p = 0.02$ and $p = 0.5$, compute the ratio of
+the two prompts' updates under each scheme, and say which scheme favours
+the hard prompt more.
+
+\item\label{exr:ch07-flawed} \medium \emph{(Right for the wrong reasons.)}
+A solution has $n = 8$ steps, each wrong with probability $\varepsilon =
+0.1$, and a flawed solution still reaches the right answer with probability
+$\lambda = 0.2$. (a) What is the probability that the answer is right?
+(b) Of the solutions an outcome verifier rewards, what fraction contain a
+wrong step? (c) How small must $\varepsilon$ be for that fraction to fall
+below $5\%$?
+
+\item\label{exr:ch07-length} \hard \emph{(The length bias.)} A group of four
+responses has lengths $100$, $300$, $100$ and $900$ tokens and rewards $1, 1,
+0, 0$. (a) Compute the GRPO advantages. (b) With the $1/\abs{y_i}$
+normalisation of Equation~\eqref{eq:ch07-grpo} (and the $1/G$), compute the
+weight that multiplies $\nabla\log\pi$ for each single token of each
+response. (c) Repeat with each response divided instead by the constant
+$1{,}000$. (d) In each case, compare the total push down on the $900$-token
+wrong response with that on the $100$-token one, and explain which scheme
+gives long wrong answers an easier ride.
+
+\item\label{exr:ch07-code} \medium \emph{(Coding.)} A policy chooses
+between three solution strategies that succeed with probabilities $0.2$,
+$0.5$ and $0.7$. Its choice is a softmax over three logits, initially equal.
+Implement GRPO without clipping or KL (one gradient step per group,
+learning rate $0.1$, $G = 8$, $500$ groups) using $\nabla_{\vect{z}}\log
+\pi(a) = \vect{e}_a - \bm\pi$, where $\vect{e}_a$ is the one-hot vector for
+strategy $a$. Report the final strategy probabilities and accuracy. What
+accuracy would the KL-regularised optimum with $\beta = 0.1$ and a uniform
+reference have?
+
+\item\label{exr:ch07-widedeep} \hard \emph{(Wide or deep.)} In a toy world,
+a chain of $L$ tokens solves a question with probability $q(L) = 0.9$ if $L
+\ge 8$ and otherwise guesses among $4$ options, right with probability
+$0.25$. Wrong answers from complete chains, and guesses, land uniformly on
+the wrong options. You have $16$ tokens. (a) What is the accuracy of one
+chain of $16$ tokens, and of a majority vote over two chains of $8$? (b) Of
+a majority vote over four chains of $4$ tokens (break ties at random)?
+(c) Explain the result in terms of Figure~\ref{fig:ch07-widedeep}.
+\end{exlist}

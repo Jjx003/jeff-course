@@ -5,6 +5,7 @@ with SLSQP (small problems, so a general-purpose solver is fine).
 Labels are y in {-1, +1}; class -1 is drawn blue, class +1 coral.
 Figures:
   ch05_many_lines  (a) many separating lines; (b) the maximum-margin one.
+  ch05_four_points the four-point worked example, with its dual variables (margin).
   ch05_hinge       hinge, logistic and 0-1 losses against the margin z = y f(x).
   ch05_kkt         (a) a soft-margin fit with points coloured by zone;
                    (b) the dual variables alpha_n, which mirror the zones.
@@ -156,6 +157,35 @@ def fig_many_lines():
     lm.save(fig, __file__, "ch05_many_lines")
 
 
+# ------------------------------------------------------------------ four points (margin)
+def fig_four_points():
+    """Examples 5.1-5.2: A=(0,0), B=(2,0) negative; P=(1,2), Q=(3,3) positive."""
+    X = np.array([[0.0, 0.0], [2.0, 0.0], [1.0, 2.0], [3.0, 3.0]])
+    y = np.array([-1.0, -1.0, 1.0, 1.0])
+    a, b, f = svm_dual(X, y)
+    w = (a * y) @ X
+    print("four points: alpha =", a.round(4), " w =", w.round(4), " b =", round(b, 4))
+    assert np.allclose(a, [0.25, 0.25, 0.5, 0.0], atol=1e-4) and np.allclose(w, [0, 1], atol=1e-4)
+    fig, ax = lm.figure("margin", aspect=1.0)
+    xs = np.array([-0.8, 3.8])
+    ax.fill_between(xs, 0, 2, color="#EDE7DF", lw=0, zorder=0)
+    ax.plot(xs, [0, 0], color=NEG, lw=0.9, ls="--")
+    ax.plot(xs, [2, 2], color=POS, lw=0.9, ls="--")
+    ax.plot(xs, [1, 1], color=lm.INK, lw=1.4)
+    draw_points(ax, X, y, s=26)
+    ring(ax, X[a > 0], s=85)
+    names = ["A", "B", "P", "Q"]
+    labs = ["1/4", "1/4", "1/2", "0"]
+    offs = [(0.0, -0.62), (0.0, -0.62), (-0.55, 0.3), (-0.75, 0.05)]
+    for (px, py), nm, lb, (dx, dy) in zip(X, names, labs, offs):
+        ax.text(px + dx, py + dy, f"$\\alpha_{nm}$ = {lb}", fontsize=7.5, color=lm.INK, ha="center")
+    ax.text(3.75, 1.07, "$x_2 = 1$", fontsize=7.5, ha="right", va="bottom", color=lm.INK)
+    ax.set_xlim(-0.8, 3.8); ax.set_ylim(-0.85, 3.6); ax.set_aspect("equal")
+    ax.set_xticks([0, 1, 2, 3]); ax.set_yticks([0, 1, 2, 3])
+    ax.tick_params(labelsize=7)
+    lm.save(fig, __file__, "ch05_four_points")
+
+
 # ------------------------------------------------------------------ hinge loss
 def fig_hinge():
     fig, ax = lm.figure("text", aspect=0.5)
@@ -169,12 +199,12 @@ def fig_hinge():
     ax.set_xlim(-2.5, 3.0); ax.set_ylim(-0.05, 3.2)
     ax.set_xlabel("margin $z = y\\,f(\\mathbf{x})$")
     ax.set_ylabel("loss on one example")
-    ax.text(-2.35, 3.0, "wrong side", fontsize=7.5, color=lm.CORAL, va="top")
+    ax.text(-0.9, 3.0, "wrong side", fontsize=7.5, color=lm.CORAL, va="top", ha="center")
     ax.text(0.5, 3.0, "inside\nthe street", fontsize=7.5, color=lm.WARN, ha="center", va="top")
     ax.text(2.9, 3.0, "safely outside", fontsize=7.5, color=lm.GREEN, ha="right", va="top")
     ax.text(-0.95, 2.45, "hinge  $\\max(0, 1-z)$", color=lm.ACCENT, fontsize=8, ha="left", va="center")
     ax.text(-2.42, 1.5, "logistic\n$\\ln(1+e^{-z})$", color=lm.BLUE, fontsize=8, ha="left")
-    ax.text(-2.42, 0.85, "0--1", color="#666666", fontsize=8)
+    ax.text(-2.42, 0.85, "0\u20131", color="#666666", fontsize=8)
     lm.annotate(ax, "exactly zero:\nno push at all", (2.0, 0.0), (1.55, 0.95), color=lm.ACCENT)
     lm.save(fig, __file__, "ch05_hinge")
 
@@ -214,15 +244,14 @@ def fig_kkt():
         ax.plot([zi, zi], [0, ai], color=zcol[ki], lw=1.0)
         ax.scatter([zi], [ai], s=12, color=zcol[ki], zorder=3, edgecolor="white", lw=0.3)
     ax.axhline(C, color="#777777", lw=0.7, ls=":")
-    ax.axvline(0, color="#999999", lw=0.6); ax.axvline(1, color="#999999", lw=0.6)
+    ax.vlines([0, 1], -0.06, 1.06, color="#999999", lw=0.6)
     ax.text(zz.max() + 0.05, C, "$C$", va="center", fontsize=8)
     ax.set_xlabel("margin $z_n = y_n f(\\mathbf{x}_n)$")
     ax.set_ylabel("$\\alpha_n$", labelpad=2)
-    ax.set_ylim(-0.06, 1.42)
+    ax.set_ylim(-0.06, 1.3)
     ax.set_title("(b) the dual variables mirror the zones", fontsize=8.5, loc="left")
-    ax.text(-1.45, 1.3, "wrong side: $\\alpha_n = C$", color=lm.INK, fontsize=7.5, ha="left",
-            bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none"))
-    lm.annotate(ax, "inside the street: $\\alpha_n = C$", (0.75, 1.02), (1.7, 1.17), color=lm.WARN)
+    ax.text(-1.25, 1.13, "wrong side: $\\alpha_n = C$", color=lm.INK, fontsize=7.5, ha="left")
+    lm.annotate(ax, "inside the street: $\\alpha_n = C$", (0.75, 1.02), (2.3, 1.17), color=lm.WARN)
     ax.text(3.2, 0.14, "safely outside: $\\alpha_n = 0$", color=lm.GREEN, fontsize=7.5, ha="center")
     edge = np.where(kk == 3)[0]
     if len(edge):
@@ -280,6 +309,7 @@ def fig_rbf_width():
 
 if __name__ == "__main__":
     fig_many_lines()
+    fig_four_points()
     fig_hinge()
     fig_kkt()
     fig_soft_c()

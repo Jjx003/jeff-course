@@ -56,7 +56,7 @@ def fig_ridge_fits():
         ax.set_xticks([0, 0.5, 1]); ax.set_xticklabels(["0", "0.5", "1"])
         ax.set_xlabel("$x$")
         ax.text(0.98, 1.42, f"test {te:.3f}", fontsize=7.2, ha="right", color="#555")
-        ax.text(0.98, -1.6, f"$\\Vert\\mathbf{{w}}\\Vert$ = {np.linalg.norm(w):.1f}", fontsize=7.2, ha="right", color="#555")
+        ax.text(0.03, -1.6, f"$\\Vert\\mathbf{{w}}\\Vert$ = {np.linalg.norm(w):.1f}", fontsize=7.2, ha="left", color="#555")
     axs[0].set_ylabel("$y$")
     fig.tight_layout(w_pad=0.4)
     lm.save(fig, __file__, "ch03_ridge_fits")
@@ -90,7 +90,7 @@ def fig_ridge_biasvar():
     ax.set_ylabel("expected squared error")
     ax.plot([lams[j]], [TOT[j]], "o", color=lm.INK, ms=4.5, mec="white", mew=0.6, zorder=5)
     lm.annotate(ax, f"best $\\lambda \\approx {lams[j]:.3f}$".replace("0.0", "0.0"), xy=(lams[j], TOT[j]), xytext=(2e-4, 0.42))
-    ax.text(2e-9, 1.2, "expected test error", fontsize=8.5, color=lm.INK)
+    ax.text(3e-8, 3.0, "expected test error", fontsize=8.5, color=lm.INK)
     ax.text(2.0, 0.0135, r"bias$^2$", fontsize=8.5, color=lm.BLUE, ha="center")
     ax.text(1e-4, 0.0135, "variance", fontsize=8.5, color=lm.CORAL, ha="center")
     ax.text(2e-9, SIG ** 2 * 0.80, r"noise $\sigma^2$", fontsize=8, color="#666", va="top")
@@ -182,7 +182,8 @@ def fig_geometry():
         ax.contour(G1, G2, Z, levels=[Lstar], colors=lm.INK, linewidths=1.3)
         ax.contour(G1, G2, Z, levels=[Lstar * 1.9, Lstar * 3.0], colors=lm.GRAY, linewidths=0.6, alpha=0.6)
         ax.plot(*wh, marker="o", ms=5, color=lm.INK)
-        ax.text(wh[0] + 0.08, wh[1] + 0.06, r"$\hat{\mathbf{w}}_{\mathrm{LS}}$", fontsize=8.5)
+        ax.text(wh[0] + 0.1, wh[1] - 0.05, r"$\hat{\mathbf{w}}_{\mathrm{LS}}$", fontsize=8.5,
+                bbox=dict(fc="white", ec="none", alpha=0.85, pad=0.8))
         ax.plot(*wstar, marker="*", ms=11, color=lm.GOLD, mec=lm.INK, mew=0.6, zorder=6)
         ax.axhline(0, color="#999", lw=0.6); ax.axvline(0, color="#999", lw=0.6)
         ax.set_xlim(-1.6, 2.4); ax.set_ylim(-1.5, 2.2)
@@ -191,10 +192,12 @@ def fig_geometry():
         ax.set_title(lab, loc="left", fontsize=9)
         if kind == 2:
             lm.annotate(ax, f"solution ({wstar[0]:.2f}, {wstar[1]:.2f}):\nboth weights nonzero",
-                        xy=tuple(wstar), xytext=(-1.5, 1.75), color=col)
+                        xy=tuple(wstar), xytext=(-1.5, 1.75), color=col,
+                        bbox=dict(fc="white", ec="none", alpha=0.85, pad=1.0))
         else:
             lm.annotate(ax, "solution (1, 0):\n$w_2$ is exactly zero",
-                        xy=tuple(wstar), xytext=(0.45, -1.25), color=col)
+                        xy=tuple(wstar), xytext=(0.45, -1.25), color=col,
+                        bbox=dict(fc="white", ec="none", alpha=0.85, pad=1.0))
     fig.tight_layout(w_pad=1.0)
     lm.save(fig, __file__, "ch03_geometry")
 

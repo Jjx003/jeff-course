@@ -86,12 +86,12 @@ for sigma, col, name in [(0.04, lm.ACCENT, "tight boxes"), (0.10, lm.BLUE, "slop
     print(name, "AP50 %.3f  AP75 %.3f  COCO-mean %.3f" % (aps[0], aps[5], aps.mean()))
     ax.plot(ts, aps, "o-", color=col, ms=3, lw=1.3)
     ax.axhline(aps.mean(), color=col, lw=0.8, ls=(0, (3, 2)))
-    ax.text(0.965, aps.mean() + 0.02, f"average {aps.mean():.2f}", color=col, fontsize=7,
-            ha="right", va="bottom")
+    ax.text(0.495, aps.mean() + 0.02, f"average {aps.mean():.2f}", color=col, fontsize=7,
+            ha="left", va="bottom")
     if col == lm.ACCENT:
         ax.text(0.70, 0.88, name, color=col, fontsize=7.5)
     else:
-        ax.text(0.705, 0.47, name, color=col, fontsize=7.5)
+        ax.text(0.765, 0.22, name, color=col, fontsize=7.5)
 ax.set_xlim(0.48, 0.97); ax.set_ylim(0, 1)
 ax.set_xticks([0.5, 0.6, 0.7, 0.8, 0.9])
 ax.set_xlabel("IoU threshold for a hit")

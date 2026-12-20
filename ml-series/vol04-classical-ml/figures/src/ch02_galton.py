@@ -43,7 +43,7 @@ ax.set_xlim(lo, hi); ax.set_ylim(lo, hi); ax.set_aspect("equal")
 ax.set_xticks([160, 170, 180, 190]); ax.set_yticks([160, 170, 180, 190])
 ax.set_xlabel("father's height (cm)"); ax.set_ylabel("son's height (cm)")
 ax.set_title("(a) 2000 father–son pairs", loc="left", fontsize=9)
-ax.text(196.5, 193.5, "$y=x$", fontsize=8.5, ha="right")
+ax.text(197.5, 189.5, "$y=x$", fontsize=8.5, ha="right")
 lm.annotate(ax, "son on father\n(slope $\\approx 0.5$)", xy=(157, S.mean() + b_sf * (157 - F.mean())),
             xytext=(153.5, 184), color=lm.ACCENT)
 ax.text(166.5, 153.5, "father on son", color=lm.BLUE, fontsize=8, ha="left", va="bottom")
@@ -63,12 +63,16 @@ bx.axvline(mu, color=lm.GRAY, lw=0.8, ls=(0, (1, 2)))
 bx.set_xlim(150, 200); bx.set_yticks([])
 bx.spines["left"].set_visible(False)
 bx.set_xlabel("height (cm)")
-bx.set_title("(b) the tallest fathers and their sons (each scaled to area 1)", loc="left", fontsize=9)
+bx.set_title("(b) tallest fathers and their sons (areas scaled to 1)", loc="left", fontsize=9)
 ymax = bx.get_ylim()[1]
-lm.annotate(bx, "all fathers", xy=(165.5, 0.026), xytext=(151, ymax * 0.62), color="#666")
-bx.text(F[tall].mean() + 3.0, ymax * 0.85, f"fathers\n$\\geq$185 cm\nmean {F[tall].mean():.0f}",
-        color=lm.BLUE, fontsize=7.5, va="top")
-lm.annotate(bx, f"their sons\nmean {S[tall].mean():.0f}", xy=(S[tall].mean() - 4.5, 0.03),
-            xytext=(151, ymax * 0.36), color=lm.ACCENT)
+bx.set_ylim(0, ymax * 1.12); ymax = ymax * 1.12
+bx.text(151, ymax * 0.93, "all fathers (outline)", color="#555", fontsize=7.5, va="top")
+bx.text(151, ymax * 0.80, "fathers $\\geq$185 cm", color=lm.BLUE, fontsize=7.5, va="top")
+bx.text(151, ymax * 0.67, "their sons", color=lm.ACCENT, fontsize=7.5, va="top")
+bx.text(F[tall].mean() + 0.6, ymax * 0.985, f"{F[tall].mean():.0f}", color=lm.BLUE, fontsize=7.5,
+        va="top", ha="left")
+bx.text(S[tall].mean() - 0.6, ymax * 0.985, f"{S[tall].mean():.0f}", color=lm.ACCENT, fontsize=7.5,
+        va="top", ha="right")
+bx.text(mu - 0.6, ymax * 0.985, "175", color="#777", fontsize=7.5, va="top", ha="right")
 fig.tight_layout(w_pad=1.0)
 lm.save(fig, __file__, "ch02_galton")

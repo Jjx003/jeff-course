@@ -47,8 +47,8 @@ def perceptron(X, y):
             return k
 
 
-fig, (a1, a2) = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.5),
-                             gridspec_kw=dict(width_ratios=[1, 1.15]))
+fig, (a1, a2) = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.6),
+                             gridspec_kw=dict(width_ratios=[1.2, 1]))
 # (a)
 X, y = make(2, 30, 0.22)
 gam, u = best_margin(X, y)
@@ -65,8 +65,8 @@ for off in (gam, -gam):
     a1.plot([p0[0], p1[0]], [p0[1], p1[1]], color=lm.GOLD, lw=0.7, ls=(0, (2, 1.5)))
 a1.plot([-L * perp[0], L * perp[0]], [-L * perp[1], L * perp[1]], color=lm.INK, lw=1.3)
 P, Nn = X[y > 0], X[y < 0]
-a1.scatter(*P.T, s=16, color=lm.ACCENT, edgecolor="white", lw=0.4, zorder=4)
-a1.scatter(*Nn.T, s=13, marker="s", facecolor="white", edgecolor=lm.CORAL, lw=0.9, zorder=4)
+a1.scatter(*P.T, s=20, color=lm.ACCENT, edgecolor="white", lw=0.4, zorder=4)
+a1.scatter(*Nn.T, s=16, marker="s", facecolor="white", edgecolor=lm.CORAL, lw=0.9, zorder=4)
 # R: from the origin to the farthest point
 far = X[np.argmax(np.linalg.norm(X, axis=1))]
 a1.plot([0, far[0]], [0, far[1]], color=lm.INK, lw=0.9)
@@ -79,7 +79,8 @@ a1.annotate("", xy=base + 0.62 * u, xytext=base,
             arrowprops=dict(arrowstyle="-|>", color=lm.ACCENT, lw=1.5, shrinkA=0, shrinkB=0,
                             mutation_scale=9), zorder=7)
 a1.text(*(base + 0.5 * u - 0.1 * perp), r"$\mathbf{u}$", color=lm.ACCENT, fontsize=9.5,
-        ha="right", va="center")
+        ha="right", va="center", zorder=8,
+        bbox=dict(boxstyle="round,pad=0.08", fc="white", ec="none", alpha=0.85))
 # gamma: half-width of the corridor, at the right end
 c = 1.12 * perp
 a1.annotate("", xy=c + gam * u, xytext=c,

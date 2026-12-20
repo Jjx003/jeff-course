@@ -61,8 +61,8 @@ def numeric(h=1e-5):
 
 
 nW, nb = numeric()
-cases = [(None, "correct"), ("sum", "forgot the\n$1/N$ in BP1"), ("noderiv", "forgot $\\sigma'$\nin BP2"),
-         ("transpose", "$\\mathbf{W}$ instead\nof $\\mathbf{W}^{\\mathsf{T}}$"), ("preact", "$\\tanh'$ from $a$\ninstead of $h$")]
+cases = [(None, "correct"), ("sum", "forgot the\n$1/N$ in BP1"), ("noderiv", "forgot σ′\nin BP2"),
+         ("transpose", "$\\mathbf{W}$ instead\nof $\\mathbf{W}^{\\mathsf{T}}$"), ("preact", "tanh′ from $a$\ninstead of $h$")]
 layer_col = [lm.PURPLE, lm.BLUE, lm.CORAL]
 
 fig, ax = lm.figure("wide", aspect=0.42)
@@ -85,7 +85,7 @@ ax.set_xticks(range(len(cases)), [c[1] for c in cases], fontsize=8)
 ax.tick_params(axis="x", length=0)
 ax.set_ylabel("relative error per parameter")
 tr = ax.get_yaxis_transform()
-ax.text(1.01, 1e-9, "agree to\nabout ten\ndigits", transform=tr, fontsize=7.5, color=lm.GREEN, ha="left", va="center")
+ax.text(1.01, 1e-9, "agree to\n7 or more\ndigits", transform=tr, fontsize=7.5, color=lm.GREEN, ha="left", va="center")
 ax.text(1.01, 6e-6, "look\ncloser", transform=tr, fontsize=7.5, color=lm.WARN, ha="left", va="center")
 ax.text(1.01, 1e-2, "a bug", transform=tr, fontsize=7.5, color=lm.CORAL, ha="left", va="center")
 for l, c in enumerate(layer_col):

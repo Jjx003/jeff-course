@@ -1,0 +1,1633 @@
+% ============================================================
+% Volume 10, Chapter 3 — Generative Adversarial Networks
+% Figures: figures/src/ch03_*.py (matplotlib; ch03_common.py holds a tiny
+% NumPy GAN used to train the toy models shown); four TikZ diagrams inline
+% (the game, DCGAN generator, StyleGAN generator, timeline).
+% Notation: data x in R^D, latent z in R^d with prior p(z) = N(0, I_d),
+% generator G = G_theta, discriminator D = D_phi with outputs in (0, 1),
+% generator distribution p_g (the p_theta of Chapter 1), WGAN critic f.
+% \log is the natural log (nats).
+% ============================================================
+\chapter{Generative Adversarial Networks}\label{ch:03}
+
+\begin{bridge}
+You know from Chapter~\ref{ch:01} that the simplest way to build a sampler
+is to push Gaussian noise through a neural network, and that such a
+push-forward model usually has no density you can write down, so maximum
+likelihood is off the table. Chapter~\ref{ch:02} dodged the problem by
+adding noise and an encoder and maximising a lower bound. This chapter
+takes the bolder route: keep the noise-to-image network exactly as it is,
+throw away likelihoods altogether, and train it against a second network
+whose only job is to catch it out.
+\end{bridge}
+
+In early 2019 a website appeared with a single, unsettling feature. Each
+time you loaded the page it showed you a photograph of a face: a teenager
+squinting into the sun, a man with a grey beard and laugh lines, a woman
+with earrings and wind in her hair. Reload, and there was another. None of
+these people exist. Every face was drawn on the spot by a neural network
+called StyleGAN, trained on tens of thousands of real portraits. The
+results were good enough that when Sophie Nightingale and Hany Farid
+showed people a mix of real photographs and faces from its successor,
+StyleGAN2, in a 2022 study, their guesses about which was which were no
+better than a coin toss.
+
+The network that drew them is a push-forward sampler of the kind we met in
+Chapter~\ref{ch:01}: a random vector goes in, an image comes out. That
+raises a puzzle. Such a model has no likelihood to maximise, and comparing
+two clouds of points in a space of millions of dimensions is hard. So how
+do you tell it that its faces are wrong, and in which direction to change
+them?
+
+The answer, proposed by Ian Goodfellow and colleagues in 2014, is one of
+the most charming ideas in machine learning. Don't write the comparison
+yourself; \emph{train} it. Put a second network next to the first, show it
+a mixture of real images and generated ones, and teach it to tell them
+apart. Then teach the generator to fool it. Two networks, locked in a
+contest, each forcing the other to improve: a \emph{generative adversarial
+network}, or GAN. For most of the years between the first GAN in 2014 and
+the rise of diffusion models around 2021, GANs made the most realistic
+images any machine could produce. Their story is a lesson in how far a clever training signal
+can take you, and in how hard it is to train two networks that are trying
+to beat each other.
+
+% ------------------------------------------------------------
+\section{A forger and a detective}\label{sec:ch03-game}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small\sffamily, >=Stealth,
+  net/.style={trapezium, draw=accent, fill=accent!10, thick, minimum height=1.05cm,
+              trapezium stretches body, text width=0.95cm, align=center, inner sep=2pt},
+  img/.style={draw=black!45, fill=#1, minimum size=0.66cm, inner sep=0pt},
+  lab/.style={font=\footnotesize\sffamily, align=center, text=black!70}]
+  % latent
+  \node[draw=black!40, fill=lmgold!25, minimum width=0.3cm, minimum height=1.2cm] (z) at (0,0) {};
+  \node[lab, below=2pt of z] {noise\\$\mathbf{z}\sim\mathcal{N}(\mathbf{0},\mathbf{I})$};
+  % generator (widening)
+  \node[net, shape border rotate=270, minimum width=1.25cm] (G) at (2.0,0) {$G_{\boldsymbol\theta}$};
+  \node[lab, above=4pt of G] {generator\\(forger)};
+  % fake image
+  \node[img=lmcoral!25] (xf) at (4.1,0) {$\tilde{\mathbf{x}}$};
+  \node[lab, below=2pt of xf] {fake};
+  % real data
+  \node[img=lmgreen!25] (xr3) at (4.24,2.34) {};
+  \node[img=lmgreen!25] (xr2) at (4.17,2.27) {};
+  \node[img=lmgreen!25] (xr) at (4.1,2.2) {$\mathbf{x}$};
+  \node[lab, above=2pt of xr3] {real data};
+  % discriminator (narrowing)
+  \node[net, shape border rotate=90, minimum width=1.25cm] (D) at (6.6,1.1) {$D_{\boldsymbol\phi}$};
+  \node[lab, above=7pt of D] {discriminator\\(detective)};
+  % output
+  \node[draw=black!40, fill=white, rounded corners=2pt, align=center, inner sep=3pt] (out) at (9.55,1.1)
+     {$D(\cdot)\in(0,1)$\\[-1pt]{\footnotesize ``probability real''}};
+  \draw[->, thick, black!60] (z) -- (G);
+  \draw[->, thick, black!60] (G) -- (xf);
+  \draw[->, thick, black!60] (xf.east) to[out=0, in=200] (D.west);
+  \draw[->, thick, black!60] (xr.east) to[out=0, in=160] (D.west);
+  \draw[->, thick, black!60] (D) -- (out);
+  % feedback
+  \draw[->, thick, dashed, lmblue] (out.south) |- (6.6,0.05) -- (D.south);
+  \node[lab, text=lmblue, anchor=north] at (8.1,0.0) {update $\boldsymbol\phi$: tell real from fake};
+  \draw[->, thick, dashed, accent] (out.east) -- ++(0.3,0) |- (2.0,-1.3) -- (G.south);
+  \node[lab, text=accent!90!black, anchor=north] at (6.3,-1.38) {update $\boldsymbol\theta$: make $D$ say ``real'' (the gradient flows back through $D$)};
+\end{tikzpicture}
+\caption{The adversarial game. The generator turns noise into a fake
+$\tilde{\vect{x}}$; the discriminator sees real and fake samples and
+outputs the probability that its input is real. Its own training signal
+(blue) asks it to separate the two; the generator's signal (magenta) asks
+it to make $D$ say ``real'', and that signal can only reach $G$ by passing
+back through $D$. Notice that the generator never touches a real image.}
+\label{fig:ch03-arch}
+\end{figure}
+
+Let's set the scene with the push-forward model of
+Chapter~\ref{ch:01}. Draw a latent vector $\vect{z} \in \R^d$ from a
+simple prior $p(\vect{z}) = \mathcal{N}(\vect{0}, \mat{I}_d)$ and map it
+through a network $G$ to get a sample $\tilde{\vect{x}} =
+G(\vect{z}) \in \R^D$.\sidenote{We write $p_g$ for the generator's
+distribution, following the original paper; it is the $p_{\bm\theta}$ of
+Chapter~\ref{ch:01}. A tilde marks a generated sample: $\tilde{\vect{x}}$.}
+The samples have some distribution $p_g$, set by the generator's weights
+$\bm\theta$. We want $p_g$ to equal $p_{\text{data}}$, but we can neither
+evaluate $p_g(\vect{x})$ nor maximise it.
+
+What we \emph{can} do is look at samples. Suppose you had a perfect judge
+who could look at any image and say how likely it is to have come from the
+real data rather than from our generator. If the judge always says ``50--50'',
+the generator has won: its output is indistinguishable from the real thing.
+If the judge is confident, it must have spotted some difference, and the
+reasons for its confidence tell us what to fix.
+
+The original paper put this as a story about money. The generator is a
+team of counterfeiters trying to print fake banknotes; the
+\emph{discriminator} is the police, trying to spot them. As the police get
+better at detection, the counterfeiters are forced to improve their
+forgeries, and the contest ends only when the fakes can't be told from
+genuine notes. Figure~\ref{fig:ch03-arch} shows the two networks and the
+signals that pass between them.
+
+Now the symbols. The discriminator is a classifier $D_{\bm\phi}: \R^D \to
+(0,1)$ with weights $\bm\phi$, usually a network ending in a sigmoid, whose
+output $D(\vect{x})$ we read as ``the probability that $\vect{x}$ is
+real''.\sidenote{Yes, $D$ now does two jobs: the series' data dimension
+(as in $\R^D$) and the discriminator, the name every GAN paper uses. A
+$D$ in an exponent or a shape is the dimension; $D(\cdot)$ with an
+argument is the network.}
+
+\begin{definition}[unbreakable]{The GAN game}{ch03-gan}
+Let $G = G_{\bm\theta}: \R^d \to \R^D$ be the generator and $D = D_{\bm\phi}:
+\R^D \to (0,1)$ the discriminator. Their \emph{value function} is
+\begin{equation}\label{eq:ch03-value}
+  V(D, G) = \E_{\vect{x}\sim p_{\text{data}}}\big[\log D(\vect{x})\big]
+          + \E_{\vect{z}\sim p(\vect{z})}\big[\log\big(1 - D(G(\vect{z}))\big)\big],
+\end{equation}
+and training seeks
+\begin{equation}\label{eq:ch03-minimax}
+  \min_{G}\,\max_{D}\; V(D, G) .
+\end{equation}
+\end{definition}
+
+The discriminator wants $V$ large: $D(\vect{x})$ near $1$ on real data and
+near $0$ on fakes. The generator, which only appears in the second term,
+wants $V$ small: $D(G(\vect{z}))$ near $1$. The notation $\min_G\max_D$ is
+read from the inside out: for each
+generator, imagine the best possible discriminator against it; then pick
+the generator for which even that best discriminator does worst. Before we
+see how to play this game, it's worth asking where such an odd-looking
+formula comes from.
+
+\begin{whybox}{Where does this particular formula come from? Why the logs?}
+It is the log-likelihood of an ordinary binary classifier, the logistic
+regression of \seevol{4}{Chapter 4}, in disguise. Label real images $y = 1$
+and fakes $y = 0$, and read $D(\vect{x})$ as the model's probability that
+$y = 1$. A Bernoulli model gives one labelled example the log-likelihood
+$y \log D(\vect{x}) + (1 - y)\log\big(1 - D(\vect{x})\big)$: the first term
+survives for real images, the second for fakes. Now feed the classifier a
+batch that is half real and half fake. Its average log-likelihood is
+\[
+  \tfrac12\,\E_{\text{real}}\big[\log D(\vect{x})\big]
+  + \tfrac12\,\E_{\text{fake}}\big[\log\big(1 - D(\tilde{\vect{x}})\big)\big]
+  = \tfrac12\, V(D, G).
+\]
+So ``maximise $V$ over $D$'' says nothing more exotic than ``fit the
+classifier by maximum likelihood'', which is the same as minimising the
+binary cross-entropy loss you have used since \seevol{4}{Chapter 4}. The
+generator's half of the game is the unusual part: it wants to
+\emph{maximise} that classifier's loss. A useful landmark: a
+discriminator that shrugs, $D = \tfrac12$ everywhere, scores $V = \log
+\tfrac12 + \log \tfrac12 = -\log 4 \approx -1.386$.
+\end{whybox}
+
+\subsection{Training by taking turns}
+
+We can't solve a min--max problem in one go, so GANs are trained the way
+two chess players improve: by alternating moves. Each iteration does this:
+
+\begin{enumerate}
+  \item \textbf{Detective's move.} Take a minibatch of $m$ real images
+  $\vect{x}_1, \dots, \vect{x}_m$ and $m$ fakes $\tilde{\vect{x}}_i =
+  G(\vect{z}_i)$. Take a gradient \emph{ascent} step on $\bm\phi$ for
+  $\frac1m\sum_i \big[\log D(\vect{x}_i) + \log(1 - D(\tilde{\vect{x}}_i))\big]$,
+  that is, one step of training a classifier. (The original paper allowed
+  $k$ such steps per iteration and used $k = 1$.)
+  \item \textbf{Forger's move.} Draw fresh latents $\vect{z}_1, \dots,
+  \vect{z}_m$ and take a gradient step on $\bm\theta$ that makes
+  $D(G(\vect{z}_i))$ larger, keeping $\bm\phi$ fixed. We'll settle the exact
+  loss in a moment.
+\end{enumerate}
+
+The second step deserves a closer look, because it contains the whole
+trick. The generator's loss depends on $\bm\theta$ only through the
+fakes, and each fake affects the loss only through the discriminator's
+verdict on it. So the chain rule (\seevol{5}{Chapter 3}) routes the
+gradient through $D$:
+\begin{equation}\label{eq:ch03-chain}
+  \frac{\partial}{\partial\bm\theta}\, \ell\big(D(G_{\bm\theta}(\vect{z}))\big)
+  = \ell'\big(D(\tilde{\vect{x}})\big)\;
+    \underbrace{\nabla_{\vect{x}} D(\tilde{\vect{x}})\T}_{1\times D}\;
+    \underbrace{\frac{\partial G_{\bm\theta}(\vect{z})}{\partial \bm\theta}}_{D \times \abs{\bm\theta}},
+\end{equation}
+where $\ell$ is whichever scalar function of the verdict the generator
+minimises. In code, you simply stack the two networks, run backpropagation
+from the discriminator's output all the way down to the generator's
+weights, and update only the generator's weights.
+
+\begin{whybox}{The generator never sees a real image. How can it learn what one looks like?}
+Through the middle factor of~\eqref{eq:ch03-chain}, the gradient
+$\nabla_{\vect{x}} D(\tilde{\vect{x}})$. It is a vector the size of an
+image that points in the direction in which a small change to the fake
+would most increase the discriminator's belief that it is real. The
+discriminator has seen real data; its gradient field is a compressed
+summary of everything it has noticed about how real images differ from the
+current fakes. A forger who never visits the mint can still learn to
+copy banknotes if, after each arrest, the police explain exactly which
+details gave the forgery away. You can see this field at work in
+Figure~\ref{fig:ch03-toy1d} below: wherever real data outnumber fakes, $D$
+slopes upward, and fakes there are pushed uphill.
+\end{whybox}
+
+\subsection{The generator's loss, flipped}
+
+Taken literally, the minimax game~\eqref{eq:ch03-minimax} says the
+generator should \emph{minimise} $\log\big(1 - D(G(\vect{z}))\big)$. That
+works badly in practice, and the reason is visible in a single derivative.
+
+Write the discriminator's output as $D = \sigma(a)$, where $a$ is its
+logit (the number that goes into the final sigmoid) and $\sigma(a) = 1/(1 +
+e^{-a})$. Using $\sigma'(a) = \sigma(a)\big(1 - \sigma(a)\big)$ from
+\seevol{5}{Chapter 1},
+\[
+  \frac{d}{da}\log\big(1 - \sigma(a)\big)
+  = \frac{-\sigma(a)\big(1-\sigma(a)\big)}{1 - \sigma(a)} = -\sigma(a) = -D .
+\]
+So the push this loss sends back into the network is proportional to $D$
+itself. Early in training, the fakes are terrible, the discriminator spots
+them easily, and $D(G(\vect{z})) \approx 0$. Exactly when the generator
+most needs a strong signal, it gets almost none: the loss has
+\emph{saturated}.
+
+The fix, already in the 2014 paper, is to ask the same question the other
+way round. Instead of minimising the probability that the detective is
+right, the generator maximises the probability that the detective is
+wrong; that is, it minimises
+\begin{equation}\label{eq:ch03-ns}
+  \mathcal{L}_G = -\E_{\vect{z}}\big[\log D(G(\vect{z}))\big] ,
+\end{equation}
+whose push through the logit is $\frac{d}{da}\big(-\log \sigma(a)\big) =
+-\sigma'(a)/\sigma(a) = -\big(1 - \sigma(a)\big) = -(1 - D)$. This
+\emph{non-saturating} loss pushes hardest when $D(G(\vect{z}))$ is
+near $0$, exactly when the fakes are worst. Figure~\ref{fig:ch03-saturate}
+compares the two. Both losses fall as $D(G(\vect{z}))$ rises, so they
+reward the same thing, but they distribute their effort oppositely. Nearly
+every GAN you will meet uses the non-saturating version, and so do all the
+experiments in this chapter.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_saturate.pdf}
+\caption{Two ways for the generator to chase the same goal. (a) The
+minimax loss $\log(1 - D)$ and the non-saturating loss $-\log D$, as
+functions of the discriminator's verdict on a fake. (b) How hard each one
+pushes back through the discriminator's logit. Notice the shaded region,
+where training begins: the minimax loss is almost flat there, so a
+generator that is losing badly gets almost no help, while the
+non-saturating loss pushes at nearly full strength.}
+\label{fig:ch03-saturate}
+\end{figure}
+
+\begin{example}[unbreakable]{One step of the game by hand}{ch03-batch}
+A minibatch has two real images, on which the discriminator outputs
+$D(\vect{x}_1) = 0.9$ and $D(\vect{x}_2) = 0.8$, and two fakes, with
+$D(\tilde{\vect{x}}_1) = 0.3$ and $D(\tilde{\vect{x}}_2) = 0.1$.
+
+\emph{Discriminator's loss} (binary cross-entropy, the negative of the
+batch estimate of $V$):
+\[
+  -\tfrac12\big(\log 0.9 + \log 0.8\big) - \tfrac12\big(\log 0.7 + \log 0.9\big)
+  = 0.164 + 0.231 = 0.395 .
+\]
+For comparison, a discriminator that answers $\tfrac12$ every time scores
+$2\log 2 \approx 1.386$, so this one is doing well.
+
+\emph{Generator's loss.} The minimax version is $\tfrac12\big(\log 0.7 +
+\log 0.9\big) = -0.231$; the non-saturating version is $-\tfrac12\big(\log
+0.3 + \log 0.1\big) = \tfrac12(1.204 + 2.303) = 1.753$.
+
+\emph{The pushes.} Per fake, the minimax loss sends back a gradient of size
+$D$ through the logit: $0.3$ and $0.1$. The non-saturating loss sends $1 -
+D$: $0.7$ and $0.9$. For the worse fake, the one the discriminator is 90\%
+sure about, the non-saturating loss pushes nine times harder.
+\end{example}
+
+Two networks, one value function, alternating steps and a flipped
+generator loss: that is the entire original recipe. It is short enough to
+have been invented in a single evening, and according to its inventor it
+was.
+
+\begin{history}{A celebration in a Montreal bar (2014)}
+As Ian Goodfellow has told the story many times, the idea arrived in 2014,
+while he was a PhD student at the Université de Montréal working with
+Yoshua Bengio and Aaron Courville. Friends had gathered at a bar to
+celebrate a fellow student finishing a doctorate, and talk turned to a
+project for generating images. His friends proposed modelling detailed
+statistics of photographs; Goodfellow suggested pitting two networks against
+each other instead. They were sceptical. He went home that night, coded it,
+and, by his account, it worked on the first try. The paper,
+\emph{Generative Adversarial Nets} (Goodfellow, Pouget-Abadie, Mirza, Xu,
+Warde-Farley, Ozair, Courville and Bengio), appeared at the NIPS conference
+later that year.
+
+Ideas rarely arrive from nowhere. Jürgen Schmidhuber has argued that his
+work on adversarial ``curiosity'' (1990) and on \emph{predictability
+minimisation} (1992), in which networks also learn by opposing each other,
+anticipated GANs; Goodfellow has disputed that the methods are equivalent.
+What is not disputed is the impact: within a few years ``GAN'' was one of
+the most cited ideas in deep learning, with hundreds of named variants.
+\end{history}
+
+% ------------------------------------------------------------
+\section{What the game is secretly minimising}\label{sec:ch03-theory}
+
+A training procedure built from a cops-and-robbers story is fun, but is it
+doing anything principled? Goodfellow and colleagues showed that it is,
+under idealised assumptions, and the argument is short enough that we can
+follow every step. The strategy: first find the best possible
+discriminator for a fixed generator, then plug it back into $V$ and see
+what is left for the generator to minimise.
+
+Throughout this section we assume that $p_{\text{data}}$ and $p_g$ have
+densities, and that $D$ may be \emph{any} function from $\R^D$ to $(0,1)$,
+as if the discriminator network had unlimited capacity. Both assumptions
+will be questioned in Section~\ref{sec:ch03-wrong}.
+
+\begin{lemma}{The optimal discriminator}{ch03-dstar}
+For a fixed generator, the discriminator that maximises $V(D, G)$ is
+\begin{equation}\label{eq:ch03-dstar}
+  D^*(\vect{x}) = \frac{p_{\text{data}}(\vect{x})}{p_{\text{data}}(\vect{x}) + p_g(\vect{x})} .
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+First rewrite the second term of $V$ as an average over $\vect{x}$ rather
+than $\vect{z}$. Averaging any function of $G(\vect{z})$ over $\vect{z}$
+is the same as averaging that function over the distribution of $\vect{x} =
+G(\vect{z})$, which is $p_g$ (the ``law of the unconscious statistician'' of
+\seevol{3}{Chapter 2}). So
+\[
+  V(D, G) = \int \Big[ p_{\text{data}}(\vect{x}) \log D(\vect{x})
+          + p_g(\vect{x}) \log\big(1 - D(\vect{x})\big) \Big]\, d\vect{x} .
+\]
+Now fix a point $\vect{x}$ and write $a = p_{\text{data}}(\vect{x})$, $b =
+p_g(\vect{x})$ and $y = D(\vect{x})$. The integrand is $h(y) = a\log y +
+b\log(1-y)$ for $y \in (0,1)$. Its derivative is
+\[
+  h'(y) = \frac{a}{y} - \frac{b}{1 - y},
+\]
+which is zero when $a(1 - y) = by$, that is, at $y = a/(a + b)$. The second
+derivative, $h''(y) = -a/y^2 - b/(1-y)^2$, is negative, so this is a
+maximum. Choosing $D(\vect{x}) = a/(a+b)$ at every $\vect{x}$ maximises the
+integrand everywhere, and therefore the integral. Two edge cases: where
+$a = b = 0$ the integrand is zero whatever $D$ does, so the choice there
+doesn't matter; and where only one density is zero, say $b = 0 < a$, the
+integrand $a\log y$ keeps rising as $y \to 1$, so the formula's value
+$a/(a+b) = 1$ is the limit the best discriminators approach (likewise $0$
+where $a = 0 < b$).
+\end{proof}
+
+\begin{whybox}{Why are we allowed to maximise an integral one point at a time?}
+Because, in this idealised setting, the discriminator's value at one point
+and its value at another are separate knobs. The integral is a continuous
+sum of terms, and each term depends only on the knob $D(\vect{x})$ at its
+own point. Turning every knob to the setting that maximises its own term
+maximises the sum, with no trade-offs, just as you would maximise $f(y_1) +
+g(y_2)$ over two unrelated variables by maximising $f$ and $g$ separately.
+
+A real network can't do this: its weights are shared across all inputs, so
+nudging $D$ at one image moves it at similar images too. That is a feature
+(it is why the discriminator generalises, and why its gradient is
+informative) but it also means real GANs only approximate the theory
+below. We'll see the consequences soon.
+\end{whybox}
+
+The formula~\eqref{eq:ch03-dstar} is worth staring at. Where real data are
+more common than fakes, $D^* > \tfrac12$; where fakes dominate, $D^* <
+\tfrac12$; and where the two densities are equal, $D^* = \tfrac12$
+exactly. Rearranging, $D^*/(1 - D^*) = p_{\text{data}}/p_g$: the optimal
+discriminator's odds are the \emph{density ratio}, so its logit is the
+log-ratio $\log p_{\text{data}}(\vect{x}) - \log p_g(\vect{x})$. A perfect
+detective is a density-ratio meter. Figure~\ref{fig:ch03-optimal-d} shows
+it for a two-humped data distribution and three generators.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_optimal_d.pdf}
+\caption{The optimal discriminator $D^* = p_{\text{data}}/(p_{\text{data}}
++ p_g)$ (black) for a fixed two-humped data density (green) and three
+generators (magenta). (a) Where the generator puts nothing, $D^*$ is
+certain. (b) $D^*$ rises above $\tfrac12$ on the humps, which the generator
+under-fills, and dips below it in the middle, which the generator
+over-fills. (c) When $p_g = p_{\text{data}}$ the detective can only guess:
+$D^* = \tfrac12$ everywhere. Notice how the Jensen--Shannon divergence
+(defined below, in nats) falls as the generator improves.}
+\label{fig:ch03-optimal-d}
+\end{widefigure}
+
+\subsection{Plugging in the perfect detective}
+
+Now substitute $D^*$ into $V$. Write $p = p_{\text{data}}$ and $q = p_g$
+to save ink. The best the discriminator can do against a given generator is
+\begin{align*}
+  C(G) = \max_D V(D, G)
+       &= \E_{\vect{x}\sim p}\left[\log\frac{p(\vect{x})}{p(\vect{x}) + q(\vect{x})}\right]\\
+       &\quad + \E_{\vect{x}\sim q}\left[\log\frac{q(\vect{x})}{p(\vect{x}) + q(\vect{x})}\right].
+\end{align*}
+The denominators $p + q$ aren't densities (they integrate to $2$), so let's
+make them into one. Define the \emph{mixture} $m = \tfrac12(p + q)$, which
+is a proper density, the distribution of a sample drawn from $p$ or $q$ by
+a fair coin flip. Then $p + q = 2m$, and by $\log(a/2b) = \log(a/b) -
+\log 2$,
+\[
+  \log\frac{p}{p + q} = \log\frac{p}{m} - \log 2,
+  \qquad
+  \log\frac{q}{p + q} = \log\frac{q}{m} - \log 2 .
+\]
+Taking expectations, and recognising $\E_p[\log(p/m)]$ as the KL
+divergence of \seevol{3}{Chapter 7},
+\begin{equation}\label{eq:ch03-cg}
+  C(G) = \KL(p \,\Vert\, m) + \KL(q \,\Vert\, m) - 2\log 2 .
+\end{equation}
+The two KL terms deserve a name.
+
+\begin{definition}{Jensen--Shannon divergence}{ch03-js}
+For distributions $p$ and $q$ with mixture $m = \tfrac12(p + q)$,
+\[
+  \mathrm{JS}(p \,\Vert\, q) = \tfrac12\,\KL(p \,\Vert\, m) + \tfrac12\,\KL(q \,\Vert\, m) .
+\]
+\end{definition}
+
+In words: measure how far each distribution is from their average, and
+average the two answers. Equation~\eqref{eq:ch03-cg} now reads
+\begin{equation}\label{eq:ch03-cg-js}
+  C(G) = 2\,\mathrm{JS}(p_{\text{data}} \,\Vert\, p_g) - \log 4 .
+\end{equation}
+\emph{Against a perfect detective, the forger is minimising the
+Jensen--Shannon divergence between its distribution and the data's.}
+
+The Jensen--Shannon divergence has four properties we'll lean on, each one
+quick to check from the definition.
+\begin{itemize}
+  \item \emph{Symmetric:} swapping $p$ and $q$ swaps the two terms and
+  leaves $m$ alone, so $\mathrm{JS}(p \,\Vert\, q) = \mathrm{JS}(q \,\Vert\, p)$.
+  Plain KL is not symmetric.
+  \item \emph{Zero only at a match:} each KL term is $\geq 0$, so
+  $\mathrm{JS} \geq 0$. It is zero only if $\KL(p \,\Vert\, m) = 0$, which
+  forces $p = m = \tfrac12(p + q)$, that is, $p = q$.
+  \item \emph{Never more than $\log 2$:} $\KL(p \,\Vert\, m) =
+  \E_p\big[\log\frac{2p}{p + q}\big] = \log 2 + \E_p\big[\log\frac{p}{p +
+  q}\big] \leq \log 2$, because $p/(p+q) \leq 1$ makes the last average
+  $\leq 0$. The same holds for the $q$ term, so $\mathrm{JS} \leq \log 2$,
+  with equality exactly when $p/(p + q) = 1$ wherever $p > 0$ (and likewise
+  for $q$): when $p$ and $q$ never overlap.
+  \item \emph{Always finite:} unlike $\KL(p \,\Vert\, q)$, which is infinite
+  if $q$ is zero anywhere $p$ is not, JS compares each distribution with $m$,
+  and $m$ is positive wherever either one is.
+\end{itemize}
+
+Combining~\eqref{eq:ch03-cg-js} with the second property gives the
+theorem that justified the whole enterprise.
+
+\begin{theorem}{The GAN optimum}{ch03-optimum}
+$C(G)$ is minimised exactly when $p_g = p_{\text{data}}$. There its value is
+$-\log 4$, and the optimal discriminator is $D^* = \tfrac12$ everywhere.
+\end{theorem}
+
+\begin{proof}
+By~\eqref{eq:ch03-cg-js}, $C(G) = 2\,\mathrm{JS} - \log 4 \geq -\log 4$,
+with equality if and only if $\mathrm{JS}(p_{\text{data}} \,\Vert\, p_g) =
+0$, that is, $p_g = p_{\text{data}}$. Then~\eqref{eq:ch03-dstar} gives
+$D^* = p/(2p) = \tfrac12$ wherever $p > 0$.
+\end{proof}
+
+This theory is a guarantee about the destination, not about the journey.
+It says that \emph{if} the discriminator were optimal at every step,
+\emph{and} the generator could represent any distribution, \emph{and} we
+could minimise over distributions directly, we would reach $p_g =
+p_{\text{data}}$. Real training satisfies none of these: the discriminator
+gets one gradient step per iteration, both players are networks with
+shared weights, and gradient steps move weights, not distributions.
+
+\begin{example}{A perfect detective on three points}{ch03-js3}
+Let data and generator live on three points $\{0, 1, 2\}$, with
+$p_{\text{data}} = (\tfrac12, \tfrac12, 0)$ and $p_g = (0, \tfrac12,
+\tfrac12)$: the generator gets point $1$ right but puts its other half on
+the wrong point.
+
+\emph{Optimal discriminator.} $D^* = p/(p + q)$ gives $D^*(0) = 1$ (only
+real data live there), $D^*(1) = \tfrac12$ (a tie), and $D^*(2) = 0$.
+
+\emph{Value, computed directly.} Real points: $\tfrac12\log 1 + \tfrac12\log
+\tfrac12 = -0.347$. Fake points: $\tfrac12 \log(1 - \tfrac12) + \tfrac12\log(1
+- 0) = -0.347$. So $C(G) = -0.693 = -\log 2$.
+
+\emph{Value, via JS.} The mixture is $m = (\tfrac14, \tfrac12, \tfrac14)$.
+Then $\KL(p \,\Vert\, m) = \tfrac12\log\frac{1/2}{1/4} + \tfrac12\log\frac{1/2}{1/2} =
+\tfrac12\log 2$, and by symmetry $\KL(q \,\Vert\, m) = \tfrac12\log 2$, so
+$\mathrm{JS} = \tfrac12\log 2 \approx 0.347$. Then $2\,\mathrm{JS} - \log 4
+= \log 2 - 2\log 2 = -\log 2$, matching. The generator is exactly halfway
+between perfect ($\mathrm{JS} = 0$) and hopeless ($\mathrm{JS} = \log 2$),
+which feels right: half its mass is in the right place.
+\end{example}
+
+That gap between destination and journey has a consequence that catches
+nearly every beginner.
+
+\begin{pitfall}
+\textbf{Reading GAN losses as a progress bar.} In ordinary training a
+falling loss means progress. In a GAN the two losses measure each player
+against the \emph{current} opponent, who keeps changing. A generator loss
+that goes up may just mean the discriminator improved; a discriminator loss
+stuck near $2\log 2 \approx 1.386$ could mean a perfect generator or a
+discriminator too weak to learn anything. Judge a GAN by its samples, or by
+the sample-based scores of Chapter~\ref{ch:08}, never by its loss curves
+alone.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Watching a GAN learn}\label{sec:ch03-watch}
+
+Theory says where the game should end. Let's watch one actually play, first
+in the smallest setting that works, so small that every gradient can be
+written by hand.
+
+The data are one-dimensional: samples from $\mathcal{N}(4, 1.25^2)$.\sidenote{In
+this section $\sigma(\cdot)$ with an argument is the sigmoid, while
+$\sigma_1, \sigma_2$ with subscripts are standard deviations.} The
+generator is a straight line, $G(z) = az + b$ with $z \sim \mathcal{N}(0,
+1)$, so it produces $\mathcal{N}(b, a^2)$ and wins exactly when $b = 4$ and
+$\abs{a} = 1.25$. For the discriminator we use logistic regression on the
+features $(1, x, x^2)$: $D(x) = \sigma(w_0 + w_1 x + w_2 x^2)$. That family
+is not chosen at random. The log-ratio of two Gaussian densities is
+\[
+  \log\frac{\mathcal{N}(x \given \mu_1, \sigma_1^2)}{\mathcal{N}(x \given \mu_2, \sigma_2^2)}
+  = \log\frac{\sigma_2}{\sigma_1} - \frac{(x - \mu_1)^2}{2\sigma_1^2} + \frac{(x - \mu_2)^2}{2\sigma_2^2},
+\]
+a quadratic in $x$. Since the optimal discriminator's logit is exactly this
+log-ratio, our little $D$ can represent $D^*$ for any generator in the
+family. (Exercise~\ref{exr:ch03-quad} finds the weights.)
+
+The whole training loop fits in a screen of NumPy. The discriminator
+ascends its log-likelihood; the generator ascends $\log D(G(z))$, the
+non-saturating objective, using
+$\frac{d}{dx}\log\sigma\big(s(x)\big) = \big(1 - \sigma(s(x))\big)\,s'(x)$ for
+the logit $s(x) = w_0 + w_1 x + w_2 x^2$, and then the chain rule through
+$x = az + b$.
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+sig = lambda t: 1 / (1 + np.exp(-t))
+feats = lambda x: np.stack([x**0, x, x**2], 1)
+a, b = 1.0, 0.0        # generator:     G(z) = a z + b
+w = np.zeros(3)        # discriminator: sig(w0+w1 x+w2 x^2)
+lr_d, lr_g, B = 0.01, 0.01, 512
+for step in range(30001):
+    x_real = rng.normal(4.0, 1.25, B)   # data: N(4, 1.25^2)
+    z = rng.normal(size=B)
+    x_fake = a * z + b
+    # discriminator: ascend log D(real) + log(1 - D(fake))
+    d_r = sig(feats(x_real) @ w)
+    d_f = sig(feats(x_fake) @ w)
+    w += lr_d * ((1 - d_r) @ feats(x_real)
+                 - d_f @ feats(x_fake)) / B
+    # generator (non-saturating): ascend mean log D(G(z))
+    d_f = sig(feats(x_fake) @ w)
+    g = (1 - d_f) * (w[1] + 2 * w[2] * x_fake)  # dlogD/dx
+    a += lr_g * np.mean(g * z)    # chain rule: dx/da = z
+    b += lr_g * np.mean(g)        # chain rule: dx/db = 1
+    if step % 2500 == 0:
+        print(f"{step:5d}: b = {b:5.2f}  "
+              f"|a| = {abs(a):.2f}")
+\end{lstlisting}
+
+\noindent Running it prints:
+\begin{lstlisting}[language={}]
+    0: b =  0.00  |a| = 1.00
+ 2500: b =  4.26  |a| = 0.58
+ 5000: b =  4.34  |a| = 0.18
+ 7500: b =  4.33  |a| = 0.22
+10000: b =  4.18  |a| = 0.85
+12500: b =  3.25  |a| = 1.98
+15000: b =  4.04  |a| = 1.05
+17500: b =  4.21  |a| = 0.70
+20000: b =  4.08  |a| = 1.04
+22500: b =  3.65  |a| = 1.61
+25000: b =  3.94  |a| = 1.23
+27500: b =  4.11  |a| = 0.94
+30000: b =  4.01  |a| = 1.15
+\end{lstlisting}
+
+The story in those numbers is typical of GANs in miniature. The generator
+first rushes to the right place ($b \approx 4.3$ by step $2{,}500$), but
+squeezes itself into a narrow spike ($\abs{a} = 0.18$ at step $5{,}000$).
+Printing $\vect{w}$ shows why. In this phase the quadratic weight $w_2$ is
+slightly negative, so the discriminator's logit is a gentle hill, an
+upside-down parabola. On a hill, a sample on the left flank is pushed right
+harder than a sample further right, so the samples are herded together: a
+mild case of the mode collapse we'll meet in Section~\ref{sec:ch03-wrong}.
+Around step $6{,}000$ the discriminator catches on. $w_2$ turns positive,
+the logit becomes a valley (an upright parabola), on which the push grows
+from left to right, so the clump is pulled apart and the generator spreads
+out again;
+Exercise~\ref{exr:ch03-quad} works out what a \emph{perfect} detective
+would say about the spike.
+
+After that the generator never settles. In the second half of the run
+$\abs{a}$ swings between $0.70$ and $1.98$ and $b$ between $3.25$ and
+$4.21$: the generator overshoots too wide, is pushed back too narrow, and
+orbits the answer ($b = 4$, $\abs{a} = 1.25$) instead of landing on it.
+Nothing here converges in the tidy way gradient descent on a fixed loss
+does; Section~\ref{sec:ch03-wrong} will explain why.
+
+\subsection{A neural network forger}
+
+Now replace both players by small neural networks: a generator with two
+hidden layers of 32 units mapping $z \in \R$ to $x \in \R$, and a
+discriminator of the same size. The data are a lopsided mixture of two
+Gaussians, which a straight-line generator could never fit.
+Figure~\ref{fig:ch03-toy1d} shows four moments of training, each with
+the data density, a histogram of the generator's samples, and the
+discriminator's current verdict $D(x)$.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_toy1d.pdf}
+\caption{A one-dimensional GAN learning a two-humped distribution (green;
+synthetic data). Magenta: histogram of 20,000 generator samples (tall
+bars clipped at the top of the panel). Black: the discriminator's output
+$D(x)$; dotted: the coin-flip level $D = \tfrac12$. Both players are small NumPy networks
+trained by alternating steps (seeded; script
+\texttt{ch03\_toy1d.py}). Notice that $D$ always slopes towards where real
+data outnumber fakes, that it flattens towards $\tfrac12$ as the generator
+improves, and that it keeps a dip at $x \approx 0$, where the generator
+leaves a thin trail of samples between the humps.}
+\label{fig:ch03-toy1d}
+\end{widefigure}
+
+At step $0$ the generator's samples sit in a lump that matches nothing, and
+the discriminator is a smooth ramp. By step $300$ the generator has spread
+out, overshooting into a broad smear. By step $1{,}500$ it has found both
+humps, and by step $12{,}000$ its histogram follows the data closely while
+the discriminator has flattened to nearly $\tfrac12$ everywhere: the
+detective has been reduced to guessing, as Theorem~\ref{thm:ch03-optimum}
+predicts at the optimum.
+
+There is one place the discriminator never gives up: the gap between the
+humps, where $D$ dips. The generator is a continuous function of $z$, so to
+send some $z$ values to the left hump and others to the right, it must pass
+through the gap for the $z$ values in between. It can make that crossing
+steep, so that few samples land there, but it can't make it instantaneous.
+The discriminator notices the thin trail and keeps marking it as fake.
+
+The same thing happens in two dimensions, where we can watch the generator
+as a map. Figure~\ref{fig:ch03-warp} takes a generator trained on eight
+Gaussian blobs arranged in a ring (we'll meet this dataset again shortly)
+and pushes a coloured disc of latent codes through it. The generator has
+learned to stretch the Gaussian disc around the ring and to squeeze eight
+wedges of it into the eight blobs, leaving thin threads between them. This
+is the manifold picture of Chapter~\ref{ch:01} in miniature: training bends
+and folds a simple latent space onto the data.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_warp.pdf}
+\caption{A trained generator is a learned warp. (a) Latent codes $\vect{z}
+\sim \mathcal{N}(\vect{0}, \mat{I}_2)$, coloured by angle, with circles and
+rays drawn in grey. (b) The same codes and curves after the generator,
+trained on eight Gaussian blobs (crosses; synthetic data). Notice how each
+colour wedge is squeezed into roughly one blob, and how the circles become
+octagons that run through the blobs, with thin threads of samples joining
+neighbouring blobs.}
+\label{fig:ch03-warp}
+\end{figure}
+
+\begingroup\tcbset{bookbox/.append style={unbreakable}}
+\begin{keyidea}
+A GAN's generator never sees data. It follows the discriminator's
+gradient from where fakes are towards where real data are more common;
+when the two match, $D$ is flat at $\tfrac12$ and the push vanishes.
+\end{keyidea}
+\endgroup
+
+% ------------------------------------------------------------
+\section{When the game goes wrong}\label{sec:ch03-wrong}
+
+If you ask anyone who trained GANs in the late 2010s what it was like,
+you'll hear words like ``finicky'', ``alchemy'' and ``it worked on Tuesday''.
+A run that produced lovely samples could fall apart after another hour, and
+changing a learning rate or a random seed could decide between success
+and garbage. Three distinct failures were behind most of this pain:
+gradients that vanish, generators that collapse, and players that circle
+instead of converging. Each shows up plainly in a toy problem, and each
+taught the field something.
+
+\subsection{No overlap, no signal}
+
+Start with the theory's weakest assumption: that $p_{\text{data}}$ and
+$p_g$ have densities that overlap. Chapter~\ref{ch:01} argued that real
+images lie near a thin, low-dimensional manifold. The generator's samples
+are even thinner: they are the image of a $d$-dimensional latent space
+under a smooth map, so they lie on a surface of dimension at most $d$
+inside $\R^D$, with $d$ typically $100$ to $512$ and $D$ in the tens of
+thousands or more.
+
+\begin{intuition}
+Picture two pieces of thread hanging in mid-air, each bent into a random
+curve. They are one-dimensional objects in three-dimensional space, so
+they almost certainly don't touch, and if they do, the slightest nudge
+separates them. Thin surfaces in a high-dimensional space are the same:
+unless something forces them to line up, they miss.
+\end{intuition}
+
+Martin Arjovsky and Léon Bottou made this precise in 2017: when
+$p_{\text{data}}$ and $p_g$ live on low-dimensional manifolds that don't
+perfectly align, there is a discriminator that separates them
+\emph{perfectly}, and it can be chosen to be smooth and flat near both.
+
+Now look at what Jensen--Shannon does when two distributions don't overlap.
+By the third property in Section~\ref{sec:ch03-theory}, it equals $\log 2$
+exactly, whatever the gap between them. A generator whose samples are a
+whisker away from the data scores the same as one whose samples are on the
+far side of the universe. A constant has zero gradient, so the minimax
+generator learns nothing.
+
+The simplest case shows it starkly. Let the real data be a point mass at
+$0$ and the generator a point mass at $\theta$. For any $\theta \neq 0$,
+$\mathrm{JS} = \log 2$; at $\theta = 0$ it is $0$. The function jumps, and
+is flat everywhere else. Smoothing helps only a little:
+Figure~\ref{fig:ch03-distances}(a) plots JS between $\mathcal{N}(0,
+0.1^2)$ and $\mathcal{N}(\theta, 0.1^2)$, which rises smoothly near
+$\theta = 0$ but is pinned at $\log 2$ once $\abs{\theta}$ exceeds a few
+widths. (The KL divergence, for comparison, shoots off to infinity, and is
+infinite outright for point masses.) Panel (b) shows the discriminator's
+side of the story. When real and fake samples are far apart, the optimal
+discriminator is a cliff: $1$ on the real side, $0$ on the fake side, and
+perfectly flat around the fakes, so $\nabla_{\vect{x}} D(\tilde{\vect{x}})
+= \vect{0}$ in~\eqref{eq:ch03-chain}. The detective is right about
+everything and has nothing useful to say.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_distances.pdf}
+\caption{Why non-overlapping distributions starve a GAN. (a) Three
+distances between $\mathcal{N}(0, 0.1^2)$ and $\mathcal{N}(\theta, 0.1^2)$
+as the offset $\theta$ grows: Jensen--Shannon (magenta) saturates at
+$\log 2$ within a few widths, KL (dashed) explodes, and the Wasserstein
+distance $W_1 = \abs{\theta}$ (blue) keeps growing in proportion to the
+gap. For point masses JS would jump straight to the dotted line. (b) Real
+and fake samples far apart: the optimal discriminator is a cliff, flat
+wherever the fakes are. (c) For the same pair, an optimal Wasserstein
+critic (Section~\ref{sec:ch03-wgan}) is a ramp with slope $-1$: the fakes
+feel a steady push towards the data however far away they are.}
+\label{fig:ch03-distances}
+\end{widefigure}
+
+The non-saturating loss~\eqref{eq:ch03-ns} softens this in practice, since
+it keeps pushing when $D(G(\vect{z})) \approx 0$, but Arjovsky and Bottou
+showed that it trades vanishing gradients for noisy, unstable ones. A
+cheap patch is to blur the problem: add noise to both real and fake
+images before the discriminator sees them (``instance noise''), so the two
+distributions overlap and the discriminator's cliff becomes a slope. Hold
+on to that idea; adding noise at many scales is exactly where diffusion
+models begin (Chapter~\ref{ch:05}). A deeper fix is to change the yardstick
+itself, which is what Section~\ref{sec:ch03-wgan} does.
+
+\subsection{Mode collapse: the generator that found one good answer}
+
+The second failure is the most famous. Train a GAN on the ring of eight
+Gaussian blobs and, sometimes, instead of covering all eight, the
+generator piles all of its samples onto one blob. A little later it jumps
+to another, and then another, without ever covering them all. This is
+\emph{mode collapse}, and the original paper already warned about it,
+under the delightful name of ``the Helvetica scenario'': the generator
+collapsing too many values of $\vect{z}$ onto the same $\vect{x}$.
+
+Figure~\ref{fig:ch03-ring} shows both behaviours from real runs of the
+same small networks on the same data, even started from the same random
+weights. In row (a) the players alternate one step each, and the generator
+finds all eight modes. In row (b) the generator takes ten steps for every
+discriminator step, so it gets ahead of its critic, and its samples huddle
+into a tight clump that hops around the ring. Collapse is a risk, not a
+certainty: repeating the experiment with eight different random seeds, the
+one-step runs ended up spread around the ring every time, while the
+ten-step runs collapsed in five of the eight.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch03_ring.pdf}
+\caption{A healthy run and mode collapse on eight Gaussian blobs (crosses;
+synthetic data). Dots: 500 generator samples from a fixed set of latent
+codes. Shading: the discriminator's current output (pink where it says
+``real'', grey where it says ``fake''). Both rows use the same NumPy networks,
+data, optimiser and random seed (script \texttt{ch03\_ring.py}). (a) One
+generator step per discriminator step: by step 4,000 all eight blobs are
+covered. (b) Ten generator steps per discriminator step, shown at five
+consecutive snapshots 100 steps apart: nearly every sample lands in one
+small clump, which jumps from place to place. Notice in (b) that each
+clump sits in a grey patch: the discriminator has already learned that the
+clump's current spot is fake, and by the next snapshot the clump has
+moved.}
+\label{fig:ch03-ring}
+\end{widefigure}
+
+Why would a generator ever do this? Think about the forger's best response
+to a \emph{fixed} detective. The generator's loss $-\E_{\vect{z}}[\log
+D(G(\vect{z}))]$ is an average over $\vect{z}$, and it is smallest if every
+$\vect{z}$ is mapped to whichever single point $\vect{x}^\star$ the current
+discriminator likes best, the maximiser of $D$. Nothing in the loss rewards
+variety. Against a fixed opponent, the best forgery is one perfect banknote,
+printed a million times.
+
+The minimax formulation~\eqref{eq:ch03-minimax} protects against this in
+principle: the discriminator moves \emph{last} (it is the inner $\max$),
+so it gets to respond to whatever the generator does, and a generator that
+puts everything at $\vect{x}^\star$ would be caught instantly. The trouble
+is that alternating gradient steps don't respect the order of $\min$ and
+$\max$. If the generator effectively moves last, by taking many steps
+against a stale discriminator, the game becomes $\max_D \min_G V$, whose
+solution is exactly the collapse: the generator dumps everything onto the
+current favourite, the discriminator then learns that $\vect{x}^\star$ is
+fake, a new favourite appears elsewhere, and the clump hops. You can watch
+that chase in row (b) of Figure~\ref{fig:ch03-ring}.
+
+Complete collapse is easy to spot. Partial collapse, where a generator
+quietly covers, say, seventy percent of the modes in the data, is harder, and
+it was common in large GANs: a face generator might rarely produce hats,
+or children. Many remedies were proposed. \emph{Minibatch discrimination}
+(Salimans and colleagues, 2016) lets the discriminator look at a whole
+batch at once, so it can notice when all the samples look alike;
+\emph{unrolled GANs} (Metz and colleagues, 2016) let the generator
+anticipate a few of the discriminator's future steps. Changing the
+distance being minimised, again, turned out to help most broadly. Measuring
+how many modes a generator covers is a question in its own right, taken up
+in Chapter~\ref{ch:08}.
+
+\subsection{Circling instead of converging}
+
+The third failure is the most surprising, because it happens even in a
+game with two numbers and no neural networks at all.
+
+Take the simplest possible game: one player controls $x \in \R$ and wants
+to \emph{minimise} $V(x, y) = xy$; the other controls $y \in \R$ and wants
+to \emph{maximise} it. The only equilibrium is $(0, 0)$: there, with $y = 0$, the value is $0$
+whatever $x$ the first player picks, so it has no reason to move, and with
+$x = 0$ the same holds for the second player. Now play it the way GANs are trained, with simultaneous gradient steps of
+size $\eta$. Since $\partial V/\partial x = y$ and $\partial V/\partial y
+= x$,
+\begin{equation}\label{eq:ch03-simul}
+  x_{t+1} = x_t - \eta\, y_t , \qquad y_{t+1} = y_t + \eta\, x_t .
+\end{equation}
+
+\begin{whybox}{Gradient descent works for every other loss. Why not just run it on both players?}
+Because there is no single loss going downhill. For one player,
+the gradient is a field that points uphill on a fixed landscape, and
+stepping against it lowers the loss until you reach a valley floor. In a
+game each player sees a landscape that the other is reshaping, and the
+combined field of moves need not point towards the equilibrium at all.
+For $V = xy$ the combined field is $(-y, x)$, which is perpendicular to the
+position vector $(x, y)$ at every point: it doesn't point towards $(0,0)$
+or away from it, but \emph{around} it. Gradient play on this game is a
+rotation. The players chase each other in circles: when $y > 0$ the
+minimiser lowers $x$; once $x < 0$ the maximiser lowers $y$; once $y <
+0$ the minimiser raises $x$, and so on forever.
+\end{whybox}
+
+That is the continuous picture, in which each player moves an
+infinitesimal amount at a time. Real training takes finite steps, and
+finite steps turn the circle into something worse.
+
+\begin{example}{The spiral, exactly}{ch03-spiral}
+Write~\eqref{eq:ch03-simul} as a matrix acting on $(x_t, y_t)\T$:
+\[
+  \begin{pmatrix} x_{t+1} \\ y_{t+1} \end{pmatrix}
+  = \underbrace{\begin{pmatrix} 1 & -\eta \\ \eta & 1 \end{pmatrix}}_{\mat{A}}
+    \begin{pmatrix} x_t \\ y_t \end{pmatrix}.
+\]
+The squared distance from the equilibrium after one step is
+\[
+  x_{t+1}^2 + y_{t+1}^2 = (x_t - \eta y_t)^2 + (y_t + \eta x_t)^2
+  = (1 + \eta^2)(x_t^2 + y_t^2),
+\]
+because the cross terms $-2\eta x_t y_t$ and $+2\eta x_t y_t$ cancel. So
+every step multiplies the distance by $\sqrt{1 + \eta^2} > 1$, whatever
+the learning rate. (Equivalently: $\mat{A}$ has eigenvalues $1 \pm i\eta$,
+of modulus $\sqrt{1 + \eta^2}$.) With $\eta = 0.1$, after $100$ steps the
+players are $(1.01)^{50} \approx 1.64$ times farther from the equilibrium
+than where they started. Smaller steps slow the drift but never reverse it.
+\end{example}
+
+Figure~\ref{fig:ch03-spiral} draws the field and two trajectories. The
+simultaneous one spirals outward exactly as the example predicts. The
+alternating one, in which $y$ responds to the \emph{freshly updated} $x$,
+as in our GAN loop, does better: it stays on a closed loop
+(Exercise~\ref{exr:ch03-alt} shows why), but it circles forever rather
+than converging. A real GAN is vastly more complicated than $xy$, but
+near an equilibrium every smooth game looks locally like a mixture of a
+plain loss (which gradient steps handle well) and this rotational part
+(which they don't). Lars Mescheder and colleagues showed in 2018 that even
+a GAN with one-parameter players, a point-mass generator and a linear
+discriminator, can fail to converge in exactly this way unless the
+discriminator is regularised, for instance by penalising the size of its
+gradient on real data (the ``$R_1$ penalty'').
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_spiral.pdf}
+\caption{Gradient play on $V(x, y) = xy$ with learning rate $\eta =
+0.15$, starting from $(1, 0)$. (a) Grey arrows: the combined field of
+moves $(-y, x)$, which circles the equilibrium (star). Simultaneous
+updates (magenta dots) spiral outward; alternating updates (blue) stay
+on a closed loop. (b) Distance from the equilibrium: the simultaneous
+players drift away at exactly the predicted rate $(1+\eta^2)^{t/2}$
+(dashed), while the alternating ones wobble but never close in.}
+\label{fig:ch03-spiral}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{Wasserstein GANs: a better yardstick}\label{sec:ch03-wgan}
+
+All three failures have something to do with the Jensen--Shannon
+divergence: it saturates when distributions don't overlap, it gives a
+generator no reason to spread out, and it hands us a discriminator that is
+either a cliff or a coin flip. In January 2017 Martin Arjovsky, Soumith
+Chintala and Léon Bottou proposed swapping it for a distance that keeps
+measuring \emph{how far apart} two distributions are, even when they don't
+overlap at all. Their \emph{Wasserstein GAN} (WGAN) changed how people
+trained GANs.
+
+\subsection{Moving earth}
+
+\begin{intuition}
+Think of each distribution as a pile of sand of total mass $1$, spread over
+space according to its density. To turn the pile $p$ into the pile $q$
+you must shovel sand around, and moving a unit of sand a distance $\ell$
+costs $\ell$. The \emph{earth mover's distance} is the cost of the
+cheapest possible plan. Two point masses a distance $\theta$ apart cost
+exactly $\abs{\theta}$ to reconcile: move all the sand, distance
+$\abs{\theta}$. Close piles are cheap, distant piles expensive, and there
+is no saturation: the cost grows in proportion to the gap.
+\end{intuition}
+
+To make ``a plan'' precise, describe it by a joint distribution
+$\gamma(\vect{x}, \vect{y})$: the amount of sand moved from location
+$\vect{x}$ to location $\vect{y}$. A plan must take all of $p$'s sand and
+deliver exactly $q$'s, so summing $\gamma$ over destinations must give $p$,
+and summing over origins must give $q$. Joint distributions with these
+marginals are called \emph{couplings} of $p$ and $q$.
+
+\begin{definition}{Wasserstein-1 (earth mover's) distance}{ch03-w1}
+Let $\Pi(p, q)$ be the set of couplings of $p$ and $q$: joint
+distributions $\gamma(\vect{x}, \vect{y})$ whose marginal over $\vect{x}$ is $p$
+and whose marginal over $\vect{y}$ is $q$. Then
+\[
+  W_1(p, q) = \inf_{\gamma \in \Pi(p, q)} \E_{(\vect{x}, \vect{y})\sim\gamma}\big[\norm{\vect{x} - \vect{y}}\big] .
+\]
+\end{definition}
+
+In one dimension the cheapest plan is easy to describe: never let shovels
+cross. Move the leftmost grain of $p$ to the leftmost grain of $q$, and so
+on in order; formally, the sand at $p$'s $u$-quantile goes to $q$'s
+$u$-quantile. Figure~\ref{fig:ch03-emd}(a) draws this plan. Its cost has a
+beautiful formula,
+\begin{equation}\label{eq:ch03-w1-1d}
+  W_1(p, q) = \int_{-\infty}^{\infty} \abs{F_p(t) - F_q(t)}\, dt ,
+\end{equation}
+where $F_p$ and $F_q$ are the cumulative distribution functions: the
+total area between the two CDFs, shaded in panel (b). Here is why. A grain
+that moves from $a$ to $b$ crosses every point $t$ between them, so the
+total cost of a plan, the sum of all distances moved, equals $\int (\text{mass
+crossing } t)\,dt$. Across any point $t$, at least $\abs{F_p(t) - F_q(t)}$
+of sand must cross: $p$ has $F_p(t)$ to the left of $t$, $q$ wants $F_q(t)$
+there, and the difference has to come or go across $t$. The order-keeping
+plan moves exactly that much across every $t$ and no more, so it achieves
+the lower bound.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch03_emd.pdf}
+\caption{The earth mover's distance in one dimension. (a) The cheapest
+way to reshape the two-humped $p$ into $q$ keeps grains in order: each
+arrow joins the same quantile of the two distributions. (b) The cost of
+that plan is the area between the two CDFs, here $W_1 \approx 2.10$
+(computed both ways in \texttt{ch03\_emd.py}). Notice that every arrow
+points right. When one CDF lies entirely above the other, the area between
+them equals the difference of the means (a mean is itself an area
+computed from the CDF), here $1.4 - (-0.7) = 2.1$.}
+\label{fig:ch03-emd}
+\end{figure}
+
+\begin{example}[unbreakable]{JS saturates, $W_1$ keeps counting}{ch03-w1ex}
+Return to the three-point pair of Example~\ref{ex:ch03-js3}, $p = (\tfrac12,
+\tfrac12, 0)$ and $q = (0, \tfrac12, \tfrac12)$ on $\{0, 1, 2\}$. The CDFs
+at the points $0, 1, 2$ are $F_p = (\tfrac12, 1, 1)$ and $F_q = (0, \tfrac12,
+1)$. Between $0$ and $1$ they differ by $\tfrac12$, between $1$ and $2$ by
+$\tfrac12$, so by~\eqref{eq:ch03-w1-1d} $W_1 = \tfrac12 + \tfrac12 = 1$:
+shift every grain one step right. JS was $\tfrac12\log 2 \approx 0.347$.
+
+Now slide $q$ one more step right, to $(0, 0, \tfrac12, \tfrac12)$ on $\{0,
+1, 2, 3\}$. The supports no longer overlap, so JS jumps to its ceiling
+$\log 2 \approx 0.693$; slide it further and JS stays at $0.693$ forever.
+Meanwhile $W_1$ goes $1 \to 2 \to 3 \to \cdots$, one unit per step of
+sliding. A generator measured by $W_1$ always knows which way is better.
+\end{example}
+
+\subsection{From distance to training signal}
+
+The definition of $W_1$ is an optimisation over couplings, which is hopeless
+to compute for images. The trick that makes it usable is a classical
+duality result, which turns the search over plans into a search over
+functions, and functions are something neural networks can represent.
+We need one definition first. A function $f: \R^D \to \R$ is
+\emph{1-Lipschitz} if $\abs{f(\vect{x}) - f(\vect{y})} \leq \norm{\vect{x}
+- \vect{y}}$ for all $\vect{x}, \vect{y}$; for differentiable $f$ this is
+the same as $\norm{\nabla f(\vect{x})} \leq 1$ everywhere: the function's
+slope is never steeper than $1$.
+
+\begin{theorem}{Kantorovich--Rubinstein duality}{ch03-kr}
+For distributions $p$ and $q$ with finite means,
+\begin{equation}\label{eq:ch03-kr}
+  W_1(p, q) = \sup_{f\ \text{1-Lipschitz}} \Big( \E_{\vect{x}\sim p}\big[f(\vect{x})\big] - \E_{\vect{y}\sim q}\big[f(\vect{y})\big] \Big).
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+We prove the inequality ``$\geq$'' in general and the equality in one
+dimension; the general equality needs more machinery (see Villani,
+\emph{Optimal Transport: Old and New}, 2009, Chapter~5).
+
+\emph{Any critic is a lower bound.} Take any 1-Lipschitz $f$ and any coupling
+$\gamma$. Because $\gamma$'s marginals are $p$ and $q$, $\E_p[f] - \E_q[f]
+= \E_\gamma[f(\vect{x}) - f(\vect{y})] \leq \E_\gamma\norm{\vect{x} -
+\vect{y}}$, using the Lipschitz property inside the average. The left side
+doesn't depend on $\gamma$ and the right side doesn't depend on $f$, so the
+largest left side is at most the smallest right side: $\sup_f \leq W_1$.
+
+\emph{In 1D a critic achieves it.} Write $\E_p[f] - \E_q[f] = \int
+f(t)\big(p(t) - q(t)\big)\,dt$ and integrate by parts, with $F_p - F_q$ as
+the antiderivative of $p - q$:
+\begin{align*}
+  \int f(t)\big(p(t) - q(t)\big)\,dt
+  &= \Big[f(t)\big(F_p(t) - F_q(t)\big)\Big]_{-\infty}^{\infty}\\
+  &\quad - \int f'(t)\big(F_p(t) - F_q(t)\big)\,dt .
+\end{align*}
+The boundary term vanishes, because $F_p - F_q \to 0$ at both ends (both
+CDFs go from $0$ to $1$) faster than a 1-Lipschitz $f$ can grow: such an
+$f$ grows at most like $\abs{t}$, and finite means force the tails
+$t\,(1 - F(t))$ and $t\,F(-t)$ to shrink to zero as $t \to \infty$. So $\E_p[f] - \E_q[f] = \int f'(t)\big(F_q(t) -
+F_p(t)\big)\,dt \leq \int \abs{F_q(t) - F_p(t)}\,dt$, since $\abs{f'} \leq
+1$. Equality holds when $f'(t) = \operatorname{sign}\big(F_q(t) -
+F_p(t)\big)$, and by~\eqref{eq:ch03-w1-1d} the right side is $W_1$.
+\end{proof}
+
+The 1D optimal critic is exactly the ramp in
+Figure~\ref{fig:ch03-distances}(c): between real data on the left and
+fakes on the right, $F_p > F_q$, so $f' = -1$. The critic gives real
+samples high scores and fakes low ones, but with a slope that never
+exceeds $1$, and that slope is the same no matter how far apart the piles
+are. Fakes always feel a steady pull towards the data.
+
+\begingroup\tcbset{bookbox/.append style={unbreakable}}
+\begin{whybox}{Why must the critic be Lipschitz? What goes wrong without it?}
+Without a limit on steepness the supremum in~\eqref{eq:ch03-kr} is
+infinite. If some $f$ gives $\E_p[f] - \E_q[f] = \delta > 0$, then $10f$
+gives $10\delta$, and $1000 f$ gives $1000\delta$: a critic could make any
+difference look enormous just by shouting. The Lipschitz constraint says
+the critic's scores for two points can differ by at most their distance.
+That ties the score to geometry: to rate real data far above fakes, the
+critic needs the fakes to be genuinely far away. It also explains the
+contrast with the cliff in panel (b): a discriminator that jumps from $1$
+to $0$ over a tiny distance is infinitely steep, exactly what the
+constraint forbids.
+\end{whybox}
+\endgroup
+
+The Wasserstein GAN puts these pieces together. Replace the discriminator
+by a \emph{critic} $f_{\bm\phi}: \R^D \to \R$ (no sigmoid: its output is a
+score, not a probability), keep it approximately 1-Lipschitz, and play
+\begin{equation}\label{eq:ch03-wgan}
+  \min_{\bm\theta}\ \max_{\bm\phi}\;
+  \E_{\vect{x}\sim p_{\text{data}}}\big[f_{\bm\phi}(\vect{x})\big]
+  - \E_{\vect{z}\sim p(\vect{z})}\big[f_{\bm\phi}(G_{\bm\theta}(\vect{z}))\big].
+\end{equation}
+The inner maximum estimates $W_1(p_{\text{data}}, p_g)$, and the generator
+minimises it by making its samples score higher. Two practical consequences
+follow. First, the critic can be trained hard, several steps per generator
+step (the paper used five), because a well-trained critic gives
+\emph{better} gradients rather than a flat cliff. Second, the critic's
+objective is an estimate of a genuine distance, so for the first time a GAN
+had a loss curve that fell as samples improved.
+
+How do you keep a neural network 1-Lipschitz? The original WGAN used a
+blunt instrument: after every update, clip every weight of the critic to
+the interval $[-c, c]$, with $c = 0.01$. A network with bounded weights
+and well-behaved activations has bounded slopes, so it is $K$-Lipschitz
+for some $K$, and since multiplying the critic by $K$ just scales the
+estimated distance, that is good enough. The authors themselves called
+clipping ``a clearly terrible way'' to enforce the constraint, since too
+small a $c$ cripples the critic and too large a $c$ makes training slow.
+Two better tools soon replaced it:
+
+\begin{itemize}
+  \item \textbf{Gradient penalty} (WGAN-GP; Gulrajani and colleagues,
+  2017). Since a 1-Lipschitz $f$ has $\norm{\nabla f} \leq 1$, and the
+  optimal critic has slope exactly $1$ along the lines where sand moves,
+  add to the critic's loss the penalty $\lambda\,\E\big[(\norm{\nabla_{\vect{x}}
+  f(\hat{\vect{x}})} - 1)^2\big]$, evaluated at random points
+  $\hat{\vect{x}} = \epsilon\vect{x} + (1 - \epsilon)\tilde{\vect{x}}$ on
+  segments between real and fake samples ($\epsilon \sim
+  \text{Uniform}(0,1)$, $\lambda = 10$).
+  \item \textbf{Spectral normalisation} (Miyato and colleagues, 2018).
+  Divide each weight matrix by its largest singular value, estimated
+  cheaply by a step of power iteration per update. Each layer then
+  stretches no vector by more than a factor of $1$ (\seevol{1}{Chapter 6}),
+  activations like ReLU have slope at most $1$, and a composition of
+  1-Lipschitz maps is 1-Lipschitz (each map can only shrink the distance
+  the previous one handed it). It works so well that it is now used to
+  stabilise ordinary GAN discriminators too.
+\end{itemize}
+
+\begin{inpractice}
+A GAN recipe that served many practitioners well, distilled from DCGAN and
+its successors: Adam with learning rate around $2\times10^{-4}$ and a small
+first-moment coefficient ($\beta_1 = 0.5$ or even $0$); the non-saturating
+loss, or a Wasserstein loss with gradient penalty; spectral normalisation
+or an $R_1$ penalty on the discriminator; and, for sampling, an
+exponential moving average of the generator's weights rather than the
+latest ones, which smooths out the circling of the previous section.
+Expect to look at samples often. The first sign of trouble is usually
+visible to the eye (repeated faces, a texture that appears everywhere)
+long before it shows up in any number.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Architectures that made GANs famous}\label{sec:ch03-arch}
+
+The theory of the game is the same for a $1$D toy and a megapixel face;
+what changed between 2014 and 2019 was mostly the networks playing it. The
+original GANs used fully connected networks and produced small, blurry
+digits and faces. Three architectural steps took them to photographs.
+
+\subsection{DCGAN: convolutions both ways}
+
+In 2015 Alec Radford, Luke Metz and Soumith Chintala found a convolutional
+design that trained reliably, and called it the deep convolutional GAN,
+or DCGAN. The discriminator is an ordinary convolutional classifier
+(\seevol{6}{Chapter 2}), except that it downsamples with strided
+convolutions instead of pooling. The generator runs the same idea in
+reverse: it projects $\vect{z}$ to a small, deep stack of feature maps and
+then repeatedly doubles the spatial size with transposed convolutions
+(\seevol{6}{Chapter 6}) while halving the number of channels, until it
+reaches an image. Figure~\ref{fig:ch03-dcgan} shows the generator for
+$64\times64$ colour images.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily, >=Stealth, x=1cm, y=1cm]
+  % helper: a feature-map block as a front face plus a depth slab
+  \newcommand{\fmap}[6]{% x, h(height), w(depth), label-top, label-bottom, fill
+    \fill[#6!35, draw=#6!70!black, line width=0.4pt] (#1,-#2/2) rectangle ++(0.16,#2);
+    \fill[#6!18, draw=#6!70!black, line width=0.4pt] (#1+0.16,-#2/2) -- ++(#3,#3*0.45) -- ++(0,#2) -- ++(-#3,-#3*0.45) -- cycle;
+    \fill[#6!25, draw=#6!70!black, line width=0.4pt] (#1,#2/2) -- ++(0.16,0) -- ++(#3,#3*0.45) -- ++(-0.16,0) -- cycle;
+    \node[align=center, text=black!75] at (#1+0.08+#3/2, #2/2+#3*0.45+0.28) {#4};
+    \node[align=center, text=black!60] at (#1+0.08+#3/2, -#2/2-0.3) {#5};}
+  \node[draw=black!40, fill=lmgold!30, minimum width=0.22cm, minimum height=1.3cm, inner sep=0pt] (z) at (0,0) {};
+  \node[text=black!75] at (0,0.95) {$\mathbf{z}$};
+  \node[text=black!60] at (0,-0.95) {100};
+  \fmap{1.0}{0.55}{1.1}{$4{\times}4{\times}1024$}{project}{accent}
+  \fmap{3.35}{1.0}{0.8}{$8{\times}8{\times}512$}{}{accent}
+  \fmap{5.4}{1.6}{0.55}{$16{\times}16{\times}256$}{}{accent}
+  \fmap{7.3}{2.3}{0.38}{$32{\times}32{\times}128$}{}{accent}
+  \fill[lmcoral!30, draw=lmcoral!70!black, line width=0.4pt] (9.1,-1.5) rectangle ++(0.6,3.0);
+  \node[text=black!75] at (9.4,1.82) {$64{\times}64{\times}3$};
+  \node[text=black!60] at (9.4,-1.8) {image};
+  \draw[->, thick, black!55] (0.2,0) -- (0.95,0);
+  \foreach \a/\b in {2.35/3.3, 4.3/5.35, 6.1/7.25, 7.85/9.05}{
+    \draw[->, thick, black!55] (\a,0) -- (\b,0);}
+  \node[text=accent!80!black, align=center] at (5.0,-2.4)
+     {each arrow: transposed conv, $4{\times}4$ kernel, stride 2 (doubles height and width)\\
+      + batch norm + ReLU \quad (last layer: tanh, no batch norm)};
+\end{tikzpicture}
+\caption{The DCGAN generator for $64\times64$ colour images. A
+100-dimensional $\vect{z}$ is projected and reshaped to a $4\times4$ map
+with 1024 channels; four transposed convolutions then double the spatial
+size and (until the last) halve the channels, ending in three colour
+channels. Notice the mirror image of a classifier: spatial size grows as
+channel depth shrinks. (Kernel sizes vary between implementations; the
+paper's figure uses $5\times5$.)}
+\label{fig:ch03-dcgan}
+\end{figure}
+
+\begin{example}[unbreakable]{The size arithmetic of a DCGAN generator}{ch03-dcgan}
+A transposed convolution with kernel $K$, stride $S$ and padding $P$ maps
+spatial size $N$ to $N_{\text{out}} = S(N - 1) + K - 2P$
+(\seevol{6}{Chapter 6}). With $K = 4$, $S = 2$, $P = 1$:
+\[
+  N_{\text{out}} = 2(N - 1) + 4 - 2 = 2N .
+\]
+So $4 \to 8 \to 16 \to 32 \to 64$ in four layers, exactly doubling each
+time, with no leftover row to trim. (This is also why $K = 4$ is a popular
+choice with $S = 2$: the stride divides the kernel, avoiding the
+checkerboard overlap pattern of \seevol{6}{Chapter 6}.) The first layer is
+a plain matrix multiply from $\R^{100}$ to $\R^{4\cdot4\cdot1024} =
+\R^{16{,}384}$; with a bias it has $100 \times 16{,}384 + 16{,}384 =
+1{,}654{,}784$ parameters. That sounds like a lot, but the first two
+transposed convolutions are bigger still (Exercise~\ref{exr:ch03-dcgan}).
+\end{example}
+
+Along with the architecture, the DCGAN paper distilled a set of habits
+that made training reliable: batch normalisation in both networks (except
+the generator's output and the discriminator's input), ReLU activations in
+the generator with a tanh output, leaky ReLU (slope $0.2$) in the
+discriminator, no fully connected hidden layers, and Adam with learning
+rate $0.0002$ and $\beta_1 = 0.5$. These defaults were copied into
+thousands of projects.
+
+The paper's most striking result was about the latent space. Walking in a
+straight line between two latent codes produced smooth transitions (a
+bedroom gradually acquiring a window), and simple arithmetic on latent
+codes did something meaningful. Averaging the codes of three generated
+images of ``man with glasses'', subtracting the average for ``man without
+glasses'' and adding the average for ``woman without glasses'' gave a code
+whose image was a woman with glasses. The generator had organised its
+latent space so that directions corresponded to concepts, with nobody
+telling it what the concepts were, much as word vectors do
+(\seevol{7}{Chapter 1}).
+
+\subsection{Growing up: progressive GANs, BigGAN and the truncation trick}
+
+Making images larger made the discriminator's job too easy: at high
+resolution, real and fake images differ in so many details that the game
+became unstable. Tero Karras and colleagues at NVIDIA found a gentle way
+round this in their \emph{progressive GAN} (2017): start both networks at
+$4\times4$ resolution, and once training settles, add layers to both that
+double the resolution, fading the new layers in smoothly, all the way up to
+$1024\times1024$. The game is learned coarse-to-fine, with the big
+structure settled before the details are contested. It produced the first
+convincing megapixel faces.
+
+The next year, Andrew Brock, Jeff Donahue and Karen Simonyan's
+\emph{BigGAN} (2018) showed what scale could do on the far more varied
+ImageNet: class-conditional generation of all thousand ImageNet classes
+(dogs, mushrooms, volcanoes) at up to $512\times512$, with very large
+batches and spectral normalisation. BigGAN also popularised the
+\emph{truncation trick} from Chapter~\ref{ch:01}: at sampling time, draw
+$\vect{z}$ from a truncated Gaussian, redrawing any component whose size
+exceeds a chosen threshold, so that every code stays near the centre of
+latent space. Those are the codes the generator met most often in
+training, so fidelity rises, while variety falls. One knob trades diversity for
+quality, a trade we will meet again with guidance in diffusion models
+(Chapter~\ref{ch:07}).
+
+\subsection{StyleGAN: a generator designed for control}
+
+The architecture behind the faces at the start of this chapter came from
+the same NVIDIA group. In \emph{StyleGAN} (Karras, Laine and Aila, 2018)
+the latent code no longer enters at the bottom of the generator. Instead,
+as Figure~\ref{fig:ch03-stylegan} shows, it is used to \emph{modulate}
+every layer.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize\sffamily, >=Stealth,
+  blk/.style={draw=accent!70!black, fill=accent!8, rounded corners=2pt, minimum width=3.4cm, minimum height=0.5cm, inner sep=2pt},
+  aff/.style={draw=lmblue!80!black, fill=lmblue!12, minimum size=0.42cm, inner sep=1pt},
+  nz/.style={draw=black!45, fill=black!6, minimum size=0.42cm, inner sep=1pt},
+  mp/.style={draw=lmgold!80!black, fill=lmgold!18, rounded corners=2pt, minimum width=1.6cm, minimum height=0.5cm, inner sep=2pt}]
+  % mapping network
+  \node[mp] (zin) at (0,3.3) {$\mathbf{z}\in\R^{512}$};
+  \node[mp, minimum height=1.9cm, align=center] (map) at (0,1.65) {mapping\\network\\[2pt]8 fully\\connected\\layers};
+  \node[mp] (w) at (0,0) {$\mathbf{w}\in\R^{512}$};
+  \draw[->, thick, black!55] (zin) -- (map);
+  \draw[->, thick, black!55] (map) -- (w);
+  % synthesis network
+  \node[blk] (c) at (4.6,3.3) {constant $4{\times}4{\times}512$};
+  \node[blk] (s1) at (4.6,2.45) {AdaIN};
+  \node[blk] (s2) at (4.6,1.6) {conv $3{\times}3$, AdaIN};
+  \node[blk] (u) at (4.6,0.75) {upsample, conv, AdaIN};
+  \node[blk] (s3) at (4.6,-0.1) {conv $3{\times}3$, AdaIN};
+  \node[text=black!60, anchor=west] at (4.75,-0.83) {(repeat up to $1024{\times}1024$)};
+  \node[blk, fill=lmcoral!15, draw=lmcoral!70!black] (img) at (4.6,-1.55) {image};
+  \draw[->, thick, black!55] (c) -- (s1);
+  \draw[->, thick, black!55] (s1) -- (s2);
+  \draw[->, thick, black!55] (s2) -- (u);
+  \draw[->, thick, black!55] (u) -- (s3);
+  \draw[->, thick, black!55, dashed] (s3) -- (img);
+  % affine "A" boxes and noise "B" boxes
+  \foreach \n/\y in {s1/2.45, s2/1.6, u/0.75, s3/-0.1}{
+    \node[aff] (A\n) at (2.25,\y) {A};
+    \draw[->, lmblue!80!black] (A\n) -- (\n.west);
+    \node[nz] (B\n) at (7.0,\y) {B};
+    \draw[->, black!50] (B\n) -- (\n.east);
+    \draw[->, black!50] (7.6,\y) -- (B\n.east);
+    \draw[->, lmblue!80!black] (1.45,\y) -- (A\n.west);}
+  \draw[lmblue!80!black, thick] (w.east) -- (1.45,0) -- (1.45,2.45);
+  \draw[black!50] (7.6,2.45) -- (7.6,-0.1);
+  \node[text=lmblue!80!black, align=center] at (2.2,3.55) {style\\[-1pt]per layer};
+  \node[text=black!60, align=center] at (7.3,3.55) {noise\\[-1pt]per layer};
+\end{tikzpicture}
+\caption{The StyleGAN generator. Left: a mapping network turns
+$\vect{z}$ into an intermediate code $\vect{w}$. Right: the synthesis
+network starts from a learned constant, not from $\vect{z}$. At every
+layer a learned affine map (A) turns $\vect{w}$ into a per-channel scale
+and shift applied by adaptive instance normalisation, and a scaled noise
+image (B) adds fine random detail. Notice that $\vect{w}$ reaches every
+resolution separately, which is what lets coarse layers control pose and
+fine layers control texture.}
+\label{fig:ch03-stylegan}
+\end{figure}
+
+Three ideas do the work. First, a \emph{mapping network}, eight fully
+connected layers, turns $\vect{z}$ into an intermediate code $\vect{w}$ of
+the same size. The Gaussian $\vect{z}$ space is forced to be round; the
+learned $\vect{w}$ space is free to take whatever shape makes the factors
+of variation (pose, hair, age, lighting) line up with directions, so it
+tends to be better organised.
+
+Second, $\vect{w}$ steers each layer through \emph{adaptive instance
+normalisation} (AdaIN). For the feature map $\vect{x}_i$ of channel $i$,
+\[
+  \mathrm{AdaIN}(\vect{x}_i, \vect{w}) = y_{s,i}\,\frac{\vect{x}_i - \mu(\vect{x}_i)}{\sigma(\vect{x}_i)} + y_{b,i},
+\]
+where $\mu(\vect{x}_i)$ and $\sigma(\vect{x}_i)$ are the mean and standard
+deviation of that channel over its spatial positions, and the scale
+$y_{s,i}$ and shift $y_{b,i}$ come from a learned affine map of
+$\vect{w}$. Normalising wipes out each channel's previous statistics, and
+the style then sets new ones: in effect, $\vect{w}$ decides how strongly
+each feature detector fires at that resolution. A tiny example: if one
+channel holds the values $(1, 3, 5)$ at three positions (mean $3$,
+standard deviation $\sqrt{8/3} \approx 1.63$), normalising gives about
+$(-1.22, 0, 1.22)$, and a style with $y_{s,i} = 2$, $y_{b,i} = 0.5$ turns
+that into $(-1.95, 0.5, 2.95)$. Whatever the channel looked like before,
+it now has mean $0.5$ and standard deviation $2$, both chosen by
+$\vect{w}$. Feeding different
+$\vect{w}$'s to different layers, ``style mixing'', lets you take the pose
+and face shape from one person (coarse layers) and the colouring and skin
+texture from another (fine layers).
+
+Third, each layer adds a little per-pixel Gaussian noise, scaled by a
+learned per-channel factor. Real portraits are full of detail that is
+essentially random, such as the exact placement of individual hairs or
+pores; supplying that randomness directly frees the rest of the network to
+spend its capacity on structure.
+
+\begingroup\tcbset{bookbox/.append style={unbreakable}}
+\begin{history}{The faces from NVIDIA (2017--2021)}
+Between 2017 and 2021 one research group at NVIDIA, centred on Tero
+Karras, Samuli Laine, Timo Aila and Jaakko Lehtinen, set the pace for
+image GANs: progressive growing (2017), StyleGAN (2018), StyleGAN2 (2019),
+which traced characteristic ``droplet'' artefacts back to AdaIN and
+replaced it with a cleaner way of modulating the convolution weights, and
+the ``alias-free'' StyleGAN3 (2021), which stopped textures from sticking
+to fixed pixel positions as faces moved. Along the way they released
+\emph{FFHQ}, a dataset of 70,000 high-quality face photographs from
+Flickr, and their code and trained models. That openness is why
+StyleGAN faces spread so quickly: to the ``this person does not exist''
+website, to art projects, and, less happily, to fake profile pictures for
+social-media accounts, one of the first widespread misuses of generative
+models.
+\end{history}
+\endgroup
+
+\subsection{GANs with instructions}
+
+A generator that produces a random face is impressive; one that produces
+what you \emph{ask for} is useful. The simplest step is the
+\emph{conditional GAN} (Mirza and Osindero, 2014): give a label $y$ (say,
+the digit to draw) to both players, so the generator models
+$p(\vect{x} \given y)$ and the discriminator judges whether $\vect{x}$ is a
+realistic example \emph{of class $y$}. BigGAN's class-conditional ImageNet
+models work this way.
+
+Replace the label by a whole image and you get image-to-image translation.
+\emph{pix2pix} (Isola and colleagues, 2017) learned, from paired examples,
+to turn sketches into photographs, maps into aerial views and day into
+night, combining a GAN loss with a plain pixel loss to the target.
+\emph{CycleGAN} (Zhu and colleagues, 2017) dropped the need for pairs: to
+turn horses into zebras with no photographs of the same scene both ways,
+it trains two generators, one in each direction, and adds a
+\emph{cycle-consistency} loss demanding that horse $\to$ zebra $\to$ horse
+returns the original image. Text-to-image GANs existed too, but this is
+where the story turns, as we'll see next.
+
+% ------------------------------------------------------------
+\section{Why GANs faded, and where they live on}\label{sec:ch03-fade}
+
+By 2019 GANs could make faces that fooled people. Two years later,
+the state of the art in image generation had moved to a different family
+altogether. Figure~\ref{fig:ch03-timeline} puts the dates side by side.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize\sffamily, x=1.32cm, y=1cm]
+  % horizontal coordinate = year - 2014
+  \draw[thick, black!45] (-0.4,0) -- (8.6,0);
+  \foreach \yr in {0,...,8}{
+    \draw[black!45] (\yr,-0.08) -- (\yr,0.08);
+    \node[text=black!55, below] at (\yr,-0.1) {\number\numexpr2014+\yr\relax};}
+  % above: GAN milestones (one stacked label per year)
+  \foreach \yr/\t in {0/GAN, 1/DCGAN, 2/pix2pix, 3/{CycleGAN\\ProGAN\\WGAN}, 4/{StyleGAN\\BigGAN}, 5/StyleGAN2, 7/StyleGAN3}{
+    \draw[accent!60] (\yr,0.08) -- (\yr,0.3);
+    \node[text=accent!85!black, anchor=south, align=center, inner sep=1pt] at (\yr,0.3) {\t};}
+  % below: diffusion milestones
+  \foreach \yr/\h/\t in {1/-0.75/{first diffusion\\model}, 5/-0.75/{score-based\\models}, 6/-1.5/DDPM, 7/-0.75/{diffusion\\beats GANs}, 8/-1.5/{Stable Diffusion,\\DALL$\cdot$E~2}}{
+    \draw[lmblue!60] (\yr,-0.45) -- (\yr,\h);
+    \node[text=lmblue!85!black, anchor=north, align=center, inner sep=1pt] at (\yr,\h) {\t};}
+  \node[text=accent!85!black, anchor=west, font=\footnotesize\sffamily] at (5.5,1.2) {GANs (this chapter)};
+  \node[text=lmblue!85!black, font=\footnotesize\sffamily] at (3.0,-1.75) {diffusion (Chapters~\ref{ch:05}--\ref{ch:07})};
+\end{tikzpicture}
+\caption{The GAN years. GAN milestones (above) and the diffusion
+milestones that overtook them (below), by year of first public appearance
+(usually on arXiv). Notice that diffusion was born in 2015, the year after
+GANs, but spent five quiet years before DDPM made it competitive; from
+then on the lead changed hands within about a year.}
+\label{fig:ch03-timeline}
+\end{figure}
+
+The turning point was a 2021 paper by Prafulla Dhariwal and Alex Nichol
+whose title said it all: \emph{Diffusion Models Beat GANs on Image
+Synthesis}. On ImageNet, a carefully engineered diffusion model produced
+samples that scored better than BigGAN's on the standard sample-quality
+measures. Within about a year, the text-to-image systems that made generative AI
+a household phrase, DALL$\cdot$E~2, Imagen and Stable Diffusion, were all
+diffusion models. Why did the field move so decisively? Everything in this
+chapter points to the same answers.
+
+\begin{itemize}
+  \item \textbf{Stability.} A GAN is a game; a diffusion model is trained
+  by plain regression on a fixed target (Chapter~\ref{ch:05}). Its loss goes
+  down, it does not circle, and it scales smoothly with data and compute.
+  \item \textbf{Coverage.} A GAN is rewarded for samples that fool the
+  critic, not for covering every mode; partial collapse is its natural
+  failure. Likelihood-based training, including diffusion's, penalises
+  missing modes heavily, as the mass-covering KL direction of
+  \seevol{3}{Chapter 7} does.
+  \item \textbf{Measurement.} A GAN gives no likelihood and, outside WGANs,
+  no meaningful loss curve, which makes comparison and debugging hard.
+  \item \textbf{Conditioning.} Steering a diffusion model with text turned
+  out to be easy and powerful (Chapter~\ref{ch:07}); getting a GAN to
+  follow long, compositional prompts across all of the internet's images
+  proved much harder, although later work such as GigaGAN (2023) showed it
+  could be pushed further than many expected.
+\end{itemize}
+
+GANs kept one big advantage: speed. A GAN draws a sample in a single
+forward pass, while a diffusion model takes many denoising steps. That
+advantage, together with the adversarial loss's knack for crisp detail, is
+why adversarial training never went away. It just moved into supporting
+roles.
+
+\begin{inpractice}
+\textbf{Where adversarial losses live today.} \emph{Autoencoders for
+latent diffusion:} the autoencoder that compresses images for Stable
+Diffusion (Chapter~\ref{ch:07}) is trained with a patch-based
+adversarial loss alongside its reconstruction loss, building on VQGAN
+(Esser, Rombach and Ommer, 2021); the discriminator is what keeps the
+decoded images sharp instead of blurry, the weakness of plain
+reconstruction losses seen in Chapter~\ref{ch:02}. \emph{Audio:}
+neural vocoders such as HiFi-GAN (2020) turn spectrograms into waveforms
+with adversarial training. \emph{Super-resolution and restoration:} GAN
+losses add plausible fine texture when upscaling photos. \emph{Fast
+diffusion:} ``adversarial diffusion distillation'' (2023) trains a
+student to produce a diffusion model's quality in one to four steps,
+with a discriminator judging the student's outputs; it is the trick
+behind SDXL Turbo. The game is the same one you met in
+Section~\ref{sec:ch03-game}.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch03-summary}
+
+A GAN trains a push-forward sampler with no likelihood by inventing a
+loss on the fly: a discriminator, trained as an ordinary classifier, whose
+gradient tells the generator how its samples differ from real data. With a
+perfect discriminator, the generator minimises the Jensen--Shannon
+divergence, and the game's ideal end is $p_g = p_{\text{data}}$ with a
+discriminator reduced to guessing. Real training falls short of that ideal
+in three instructive ways: JS saturates when distributions don't overlap,
+so gradients vanish; the generator's best response to a fixed critic is a
+single point, so it collapses; and gradient play on a game rotates instead
+of descending, so the players circle. The Wasserstein distance repairs the
+first and eases the others, at the price of keeping the critic Lipschitz.
+Better architectures, from DCGAN to StyleGAN, turned the idea into
+photorealistic faces, before diffusion's stable, mode-covering training
+took over the headline role and left adversarial losses doing quieter,
+essential work.
+
+\begin{recap}
+\begin{itemize}
+  \item You can write down the GAN value function, explain why the
+        discriminator's half of it is binary cross-entropy, and describe
+        the alternating training loop and how the generator's gradient
+        flows through the discriminator.
+  \item You can derive why the minimax generator loss saturates and
+        why the non-saturating loss $-\log D(G(\vect{z}))$ fixes it.
+  \item You can derive the optimal discriminator, a density-ratio meter,
+        and show that plugging it into the value function leaves twice the
+        Jensen--Shannon divergence minus $\log 4$.
+  \item You can state and prove the basic properties of the
+        Jensen--Shannon divergence, including its ceiling of $\log 2$ for
+        non-overlapping distributions.
+  \item You can explain three failure modes (vanishing gradients,
+        mode collapse, non-convergence), show each in a toy problem, and
+        compute the spiral rate $\sqrt{1 + \eta^2}$ for gradient play on
+        $xy$.
+  \item You can define the Wasserstein-1 distance, compute it in one
+        dimension as the area between CDFs, and prove the 1D case of
+        Kantorovich--Rubinstein duality.
+  \item You can explain why a WGAN critic must be Lipschitz and compare
+        weight clipping, gradient penalties and spectral normalisation.
+  \item You can trace the size arithmetic of a DCGAN generator and
+        explain the roles of StyleGAN's mapping network, AdaIN and noise
+        inputs.
+  \item You can explain why diffusion models displaced GANs and name
+        the places where adversarial losses are still used.
+\end{itemize}
+\end{recap}
+
+GANs and VAEs both gave up on exact likelihoods: the VAE settled for a
+bound, the GAN for a game. Chapter~\ref{ch:04} goes back and asks whether
+we must give them up at all. Autoregressive models such as PixelCNN and
+WaveNet compute exact likelihoods by generating one pixel or audio sample
+at a time, using the chain rule of probability from Chapter~\ref{ch:01};
+normalising flows compute them in one pass by making the generator
+invertible and paying the change-of-variables price that GANs ignore. Both
+trade some of the GAN's speed or freedom for a number you can trust.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} (a) A colleague asks you for the
+  test-set log-likelihood of their trained GAN. Explain why the GAN can't
+  provide it. (b) Their discriminator loss stayed close to $2\log 2 \approx
+  1.386$ for the whole run. Give two very different explanations, one good
+  news and one bad. (c) Their generator loss rose steadily during the last
+  hour of training. Does that mean the samples got worse? Explain.
+  \label{exr:ch03-words}
+
+  \item \easy \emph{(Computation: one batch.)} On a batch of three real
+  images the discriminator outputs $0.95, 0.6, 0.7$, and on three fakes
+  $0.05, 0.4, 0.2$. Compute (a) the discriminator's binary cross-entropy
+  loss, (b) the generator's minimax loss $\frac13\sum\log(1 - D)$ and
+  non-saturating loss $-\frac13\sum\log D$ on the fakes, and (c) for each
+  fake, the size of the gradient each generator loss sends back through
+  the discriminator's logit. Which fake benefits most from the switch?
+  \label{exr:ch03-batch}
+
+  \item \medium \emph{(Derivation: an unbalanced detective.)} Suppose the
+  discriminator is trained on batches in which a fraction $\pi$ of the
+  images are real and $1 - \pi$ are fake, so it maximises $\pi\,\E_{p_{\text{data}}}[\log
+  D] + (1 - \pi)\,\E_{p_g}[\log(1 - D)]$. (a) Find the optimal $D^*$. (b)
+  What is $D^*$ when $p_g = p_{\text{data}}$? (c) Show that the odds
+  $D^*/(1 - D^*)$ still determine the density ratio
+  $p_{\text{data}}/p_g$, and write the ratio in terms of $D^*$ and $\pi$.
+  \label{exr:ch03-unbalanced}
+
+  \item \medium \emph{(Computation: JS versus $W_1$.)} On the points
+  $\{0, 1, 2, 3\}$ let $p = (\tfrac14, \tfrac14, \tfrac14, \tfrac14)$ and
+  $q = (\tfrac12, \tfrac12, 0, 0)$. (a) Compute $\mathrm{JS}(p \,\Vert\,
+  q)$ in nats. (b) Compute $W_1(p, q)$ using the CDF formula, and describe
+  a transport plan that achieves it. (c) Compute $\KL(p \,\Vert\, q)$ and
+  $\KL(q \,\Vert\, p)$, and explain why one of them is infinite.
+  \label{exr:ch03-jsw}
+
+  \item \medium \emph{(Derivation: alternating play.)} For the game
+  $V(x, y) = xy$ with \emph{alternating} updates $x_{t+1} = x_t - \eta y_t$,
+  then $y_{t+1} = y_t + \eta x_{t+1}$: (a) write one step as a matrix
+  $\mat{B}$ acting on $(x_t, y_t)\T$; (b) show $\det\mat{B} = 1$ and find
+  $\tr\mat{B}$; (c) show that for $0 < \eta < 2$ both eigenvalues have
+  modulus $1$, so the iterates neither spiral out nor converge;
+  (d) for $\eta = 0.15$, by what factor has the distance from the
+  equilibrium grown after 60 \emph{simultaneous} steps?
+  \label{exr:ch03-alt}
+
+  \item \medium \emph{(Derivation: the quadratic discriminator.)} Let
+  $p_{\text{data}} = \mathcal{N}(\mu_1, \sigma_1^2)$ and $p_g =
+  \mathcal{N}(\mu_2, \sigma_2^2)$ in one dimension. (a) Show that $D^*(x)
+  = \sigma(w_0 + w_1 x + w_2 x^2)$ and find $w_0, w_1, w_2$. (b) Evaluate
+  them for $\mu_1 = 4, \sigma_1 = 1.25$ and the generator $\mu_2 = 4,
+  \sigma_2 = 0.18$, roughly the narrow spike reached by the code listing at
+  step $5{,}000$. Which way does the optimal discriminator push the
+  fakes? (c) What are the weights at the equilibrium?
+  \label{exr:ch03-quad}
+
+  \item \medium \emph{(Computation: DCGAN bookkeeping.)} For the generator
+  of Figure~\ref{fig:ch03-dcgan} with $4\times4$ transposed convolutions,
+  stride 2, padding 1: (a) count the weights (ignoring biases and batch
+  norm) of each of the four transposed convolutions; (b) which layer of
+  the generator, including the projection of Example~\ref{ex:ch03-dcgan},
+  has the most parameters? (c) If you wanted a $128\times128$ output,
+  how many more doubling layers would you need, and what would a $3\times3$
+  kernel with stride 2 and padding 1 do to a $64\times64$ map instead?
+  \label{exr:ch03-dcgan}
+
+  \item \hard \emph{(Derivation: what the non-saturating loss
+  minimises.)} Fix the discriminator at its optimum $D^*$ for the current
+  generator. Write $p = p_{\text{data}}$, $q = p_g$, $m = \tfrac12(p + q)$.
+  (a) Show that
+  \[
+    \E_{\vect{x}\sim q}\big[-\log D^*(\vect{x})\big] = \KL(q \,\Vert\, p) - \KL(q \,\Vert\, m) + \log 2 .
+  \]
+  (b) Using $0 \leq \KL(q \,\Vert\, m) \leq \log 2$, conclude that this
+  quantity is within $\log 2$ of $\KL(q \,\Vert\, p)$. (c) $\KL(q \,\Vert\,
+  p)$ is the reverse, mode-seeking direction of \seevol{3}{Chapter 7}.
+  Explain in a few sentences what that suggests about which kind of
+  mistake a non-saturating GAN is happy to make.
+  \label{exr:ch03-ns}
+
+  \item \medium \emph{(Coding: feel the saturation.)} Modify the code
+  listing of Section~\ref{sec:ch03-watch} so that the generator starts far
+  from the data, at $b = -4$, and run $3{,}000$ steps twice: once with the
+  non-saturating update and once with the minimax (saturating) update,
+  in which the generator descends $\log(1 - D(G(z)))$. Print $b$ and the
+  average of $D$ on the fakes every $500$ steps, and explain the
+  difference using Figure~\ref{fig:ch03-saturate}.
+  \label{exr:ch03-code}
+\end{exlist}

@@ -43,7 +43,7 @@ ax.loglog(Ds, rnd, color=lm.GRAY, lw=2)
 for D1, lab, yy in [(784, "MNIST (784)", 6), (3072, "CIFAR-10 (3,072)", 2.2), (150528, "ImageNet\n(150,528)", 0.5)]:
     ax.axvline(D1, color="#CCCCCC", lw=0.7, ls=":", zorder=0)
     ax.text(D1 / 1.15, yy, lab, fontsize=7, color="#888888", va="top", ha="right")
-ax.text(14, 0.011, "worst case, $\\boldsymbol{\\eta}=\\epsilon\\,\\mathrm{sign}(\\mathbf{w})$:\nshift $=\\epsilon\\|\\mathbf{w}\\|_1\\propto D$",
+ax.text(14, 0.011, "worst case, $\\boldsymbol{\\delta}=\\epsilon\\,\\mathrm{sign}(\\mathbf{w})$:\nshift $=\\epsilon\\|\\mathbf{w}\\|_1\\propto D$",
         color=lm.CORAL, fontsize=8, ha="left")
 ax.text(4000, 1.3e-4, "random $\\pm\\epsilon$ noise:\ntypical shift $=\\epsilon\\|\\mathbf{w}\\|_2\\propto\\sqrt{D}$",
         color=lm.GRAY, fontsize=8, ha="left")
@@ -52,7 +52,7 @@ ax.annotate("", xy=(D0, a_im), xytext=(D0, r_im),
 ax.text(D0 * 1.25, np.sqrt(a_im * r_im), f"$\\times${a_im / r_im:.0f}", color=ACC, fontsize=8, ha="left",
         va="center")
 ax.set_xlabel("number of input dimensions $D$")
-ax.set_ylabel("shift in the unit's output $\\mathbf{w}^{\\mathsf{T}}\\boldsymbol{\\eta}$")
+ax.set_ylabel("shift in the unit's output $\\mathbf{w}^{\\mathsf{T}}\\boldsymbol{\\delta}$")
 ax.set_xlim(10, 1.2e6); ax.set_ylim(5e-5, 20)
 lm.save(fig, __file__, "ch05_linearity")
 
@@ -75,18 +75,19 @@ for k, ax in enumerate(axs):
     if k == 0:
         ax.add_patch(Circle((0, 0), e, fc=lm.BLUE, alpha=0.12, ec=lm.BLUE, lw=1.0))
         best = e * gh
-        ax.set_title("(a) $\\|\\boldsymbol{\\eta}\\|_2\\leq\\epsilon$: a disc", fontsize=8.5)
+        ax.set_title("(a) $\\|\\boldsymbol{\\delta}\\|_2\\leq\\epsilon$: a disc", fontsize=8.5)
         lab = "$\\epsilon\\,\\mathbf{g}/\\|\\mathbf{g}\\|_2$"
     else:
         ax.add_patch(Rectangle((-e, -e), 2 * e, 2 * e, fc=lm.BLUE, alpha=0.12, ec=lm.BLUE, lw=1.0))
         best = e * np.sign(g)
-        ax.set_title("(b) $\\|\\boldsymbol{\\eta}\\|_\\infty\\leq\\epsilon$: a box", fontsize=8.5)
+        ax.set_title("(b) $\\|\\boldsymbol{\\delta}\\|_\\infty\\leq\\epsilon$: a box", fontsize=8.5)
         lab = "$\\epsilon\\,\\mathrm{sign}(\\mathbf{g})$"
     ax.annotate("", xy=0.75 * gh, xytext=(0, 0),
                 arrowprops=dict(arrowstyle="-|>", color=lm.INK, lw=1.1))
     ax.text(0.78 * gh[0] - 0.02, 0.78 * gh[1] - 0.2, "$\\mathbf{g}$", fontsize=9)
     ax.plot(*best, "o", color=lm.CORAL, ms=5.5, zorder=5)
-    ax.text(best[0] + 0.07, best[1] + 0.1, lab, color=lm.CORAL, fontsize=8.5)
+    off = (0.17, -0.02) if k == 0 else (0.07, 0.1)
+    ax.text(best[0] + off[0], best[1] + off[1], lab, color=lm.CORAL, fontsize=8.5)
     c = best @ gh
     pts = np.array([c * gh - 3 * perp, c * gh + 3 * perp])
     ax.plot(pts[:, 0], pts[:, 1], color=lm.CORAL, lw=1.0, alpha=0.9, zorder=1)

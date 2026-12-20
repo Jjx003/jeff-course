@@ -28,35 +28,36 @@ def fig_squares():
     lines = [(y.mean(), 0.0, "(a) a flat line at the mean"),
              (w_ls[0], w_ls[1], "(b) the least-squares line")]
     xlim, ylim = (10, 42), (10, 70)
+    # 1) everything that affects layout first, then freeze the layout
     for ax, (b, w, title) in zip(axs, lines):
         ax.set_xlim(*xlim); ax.set_ylim(*ylim)
-        # convert so squares *look* square: width in x-units per y-unit
+        ax.set_title(title, loc="left", fontsize=9)
+        ax.set_xlabel("temperature (°C)")
+    axs[0].set_ylabel("ice creams sold")
+    fig.tight_layout(w_pad=1.2)
+    fig.canvas.draw()
+    # 2) now the axes sizes are final, so squares can be drawn truly square
+    for ax, (b, w, title) in zip(axs, lines):
         bbox = ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
         xu_per_in = (xlim[1] - xlim[0]) / bbox.width
         yu_per_in = (ylim[1] - ylim[0]) / bbox.height
-        ratio = xu_per_in / yu_per_in
+        ratio = xu_per_in / yu_per_in      # x-units per y-unit of equal length
         xx = np.linspace(*xlim, 50)
         ax.plot(xx, b + w * xx, color=lm.ACCENT, lw=1.8, zorder=3)
         for xi, yi in zip(x, y):
             yh = b + w * xi
-            r = yi - yh
-            side = abs(r)
+            side = abs(yi - yh)
             # square sits to the right of the residual stick
             ax.add_patch(Rectangle((xi, min(yi, yh)), side * ratio, side,
                                    facecolor=lm.GOLD, alpha=0.28, edgecolor=lm.GOLD,
                                    lw=0.8, zorder=1))
             ax.plot([xi, xi], [yh, yi], color=lm.INK, lw=0.9, zorder=2)
         ax.scatter(x, y, s=26, color=lm.BLUE, zorder=5, edgecolor="white", lw=0.6)
-        ax.set_title(title, loc="left", fontsize=9)
-        ax.set_xlabel("temperature (°C)")
-        total = sse(b, w)
-        ax.text(0.04, 0.93, f"total area = {total:.1f}", transform=ax.transAxes,
-                fontsize=8.5, color=lm.GOLD if False else "#9A6E0E", va="top")
-    axs[0].set_ylabel("ice creams sold")
+        ax.text(0.04, 0.93, f"total area = {sse(b, w):.1f}", transform=ax.transAxes,
+                fontsize=8.5, color="#9A6E0E", va="top")
     lm.annotate(axs[0], "residual $r_n$", xy=(35, 49), xytext=(23.5, 62))
     lm.annotate(axs[1], r"$\hat y = -4 + 1.72\,x$", xy=(21, 32.1), xytext=(11.5, 50),
                 color=lm.ACCENT)
-    fig.tight_layout(w_pad=1.2)
     lm.save(fig, __file__, "ch02_squares")
 
 

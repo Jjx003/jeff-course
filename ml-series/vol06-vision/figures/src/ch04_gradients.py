@@ -2,8 +2,10 @@
 
 ch04_gradnorm.pdf: the toy networks of ch04_training.py (width 24, batch norm,
 56 weight layers = 27 two-layer blocks), one minibatch of 128 spiral points.
-We record the norm of dLoss/d(block output) for every block, normalise by the
+We record the norm of dLoss/d(block input) for every block, normalise by the
 value at the top block, and take the geometric mean over 5 random inits.
+(Measuring at block inputs means every curve has already passed through the
+top block's final ReLU, so the zero-init-gamma curve is exactly flat.)
 
 ch04_shattered.pdf: following Balduzzi et al. (2017), networks with a single
 input x and a single output f(x), width 200, ReLU, He initialisation, small
@@ -53,13 +55,13 @@ def block_grad_norms(nblocks, residual, gamma_last, seed, X, Y, width=24):
     logits = h @ Wout
     p = np.exp(logits - logits.max(1, keepdims=True)); p /= p.sum(1, keepdims=True)
     gl = p.copy(); gl[np.arange(len(Y)), Y] -= 1; gl /= len(Y)
-    # backward, recording |dL/d(block output)|
+    # backward, recording |dL/d(block input)|
     gh = gl @ Wout.T; norms = []
     for (W1, W2), (hin, z1, r, c1, c2, s) in zip(Ws[::-1], caches[::-1]):
-        norms.append(np.linalg.norm(gh))
         gs = gh * (s > 0)
         gz1 = (bn_bwd(gs, c2) @ W2.T) * (z1 > 0)
         gh = bn_bwd(gz1, c1) @ W1.T + (gs if residual else 0)
+        norms.append(np.linalg.norm(gh))
     return np.array(norms[::-1])
 
 X, Y = spirals(300, np.random.default_rng(1))
@@ -74,14 +76,14 @@ for name, res, gam, col in cases:
     rel = np.exp(np.log(ns / ns[:, -1:]).mean(0))
     print(f"{name:45s} bottom/top = {rel[0]:.3g}")
     ax.plot(blocks, rel, color=col, lw=1.8, marker="o", ms=2.4)
-lab = {"plain": (5.5, 3e4, "plain"), "residual": (2.2, 90, "residual"),
+lab = {"plain": (6.0, 4e4, "plain"), "residual": (2.2, 300, "residual"),
        "z": (1.0, 0.33, "residual, last $\\gamma$ in each block set to 0")}
 for key, col in (("plain", lm.GRAY), ("residual", lm.BLUE), ("z", lm.ACCENT)):
     x0, y0, t = lab[key]; ax.text(x0, y0, t, fontsize=7.5, color=col, ha="left", va="center")
 ax.set_yscale("log"); ax.set_xlim(0, NB + 0.8); ax.set_ylim(0.2, 2e5)
 ax.set_xticks([1, 9, 18, 27])
 ax.set_xlabel("block (input end $\\rightarrow$ output end)")
-ax.set_ylabel("gradient size\n(relative to top block)")
+ax.set_ylabel("gradient size at block input\n(relative to top block)")
 
 lm.save(fig, __file__, "ch04_gradnorm")
 

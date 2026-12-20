@@ -27,10 +27,10 @@ def usage(H, K, P, S=1):
     return cnt[P:P + H, P:P + H], O
 
 
-fig, axes = plt.subplots(1, 2, figsize=(3.9, 2.05))
+fig, axes = plt.subplots(1, 2, figsize=(3.9, 2.25))
 cm = lm.cmap("accent")
-for ax, P, title in zip(axes, [0, 1], ["(a) no padding: $6\\times6$ outputs",
-                                       "(b) zero padding $P=1$: $8\\times8$ outputs"]):
+for ax, P, title in zip(axes, [0, 1], ["(a) no padding\n$6\\times6$ outputs",
+                                       "(b) zero padding, $P=1$\n$8\\times8$ outputs"]):
     cnt, O = usage(8, 3, P)
     ax.imshow(cnt, cmap=cm, vmin=0, vmax=11)
     for r in range(8):

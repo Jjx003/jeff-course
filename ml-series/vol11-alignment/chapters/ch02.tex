@@ -1,0 +1,1632 @@
+% ============================================================
+% Volume 11, Chapter 2 — Supervised Fine-Tuning
+% Figures: figures/src/ch02_*.py (matplotlib).
+%   ch02_weighting.py  token-mean vs sequence-mean loss normalisation
+%   ch02_imitate.py    SFT copies its data; quality sets the ceiling (toy)
+%   ch02_memory.py     memory arithmetic: full FT vs LoRA vs QLoRA
+%   ch02_lowrank.py    LoRA ranks vs Eckart--Young floors (synthetic task)
+%   ch02_scaling.py    why alpha/r: first Adam step vs rank (margin)
+%   ch02_quant.py      NF4 levels (ch02_nf4) and block-wise scaling (ch02_blockwise)
+% TikZ inline: three sources of demonstrations; chat template; loss mask;
+% LoRA layer; QLoRA data flow.
+% Notation: as Chapter 1 (x prompt, y response, pi_theta, pi_base, pi_SFT).
+% New here: s = (s_1..s_L) a whole training sequence, m_t its loss mask;
+% W0 frozen weight (d x k), A (r x k), B (d x r), scale alpha/r.
+% ============================================================
+\chapter{Supervised Fine-Tuning}\label{ch:02}
+
+\begin{bridge}
+Chapter~\ref{ch:01} showed that a base model is a document continuer and
+that the first stage of the post-training recipe is to fine-tune it on
+demonstrations of good responses. This chapter takes that stage apart: what
+the loss really optimises, where demonstrations come from, how a
+conversation becomes one training sequence, why a thousand excellent
+examples can beat a hundred thousand mediocre ones, and how to fine-tune a
+model with billions of parameters while training well under one percent of
+them.
+\end{bridge}
+
+In March 2023 a small team at Stanford ran an experiment that cost about as
+much as a mid-range laptop. They took LLaMA, the 7-billion-parameter base
+model that Meta had released to researchers a few weeks earlier, and
+fine-tuned it on $52{,}000$ instructions paired with responses. They did not
+write the responses themselves. They asked one of OpenAI's models,
+\texttt{text-davinci-003}, to generate them. Fine-tuning took about three
+hours on eight GPUs, and the whole project, data and compute together, cost
+under $\$600$. They called the result \emph{Alpaca}, and in a small blind
+comparison run by the authors, people preferred Alpaca's answers about as
+often as those of the OpenAI model that had, in effect, taught it.
+
+Within days, an open-source project had reproduced Alpaca on a single
+consumer graphics card, using a technique called LoRA that trains a
+fraction of a percent of the model's parameters and leaves the rest
+untouched. A year earlier, turning a base model into something you could
+chat with had looked like the business of a few well-funded labs. Now it
+was a weekend project.
+
+Two puzzles hide in that story, and this chapter answers both. How can
+$52{,}000$ examples, a rounding error next to the trillion tokens LLaMA saw
+in pretraining, change a model's behaviour so completely? And how can you
+adapt a model whose training state won't fit on any single GPU by training
+a thin slice of new parameters? The first answer explains why practitioners
+obsess over the quality of every example. The second is a lovely piece of
+linear algebra, the low-rank approximation of \seevol{1}{Chapter 6},
+followed by an equally lovely piece of probability that squeezes each
+frozen weight into four bits.
+
+% ------------------------------------------------------------
+\section{Learning by imitation}\label{sec:ch02-imitation}
+
+Why care? Because supervised fine-tuning (SFT) is the one stage that almost
+every assistant you have used went through. Pipelines differ in what comes
+after it (reward models and PPO in Chapters~\ref{ch:03}
+and~\ref{ch:04}, direct preference optimisation in Chapter~\ref{ch:05},
+verifiable rewards in Chapter~\ref{ch:07}), but nearly all of them start
+from an SFT model, and the later stages can only polish what SFT puts in
+place.
+
+\subsection{The same loss, different data}
+
+Chapter~\ref{ch:01} wrote the SFT objective down in a single line. Let's
+restate it carefully, with every piece named, because the rest of the
+chapter is about the pieces.
+
+\begin{definition}{Supervised fine-tuning}{ch02-sft}
+A \emph{demonstration dataset}
+$\mathcal{D}_{\text{demo}} = \{(x_n, y_n)\}_{n=1}^{N}$ pairs prompts $x_n$
+with responses $y_n = (y_{n,1}, \dots, y_{n,T_n})$ that we wish the model
+had written. Starting from the base model's parameters $\bm\theta_{\text{base}}$,
+supervised fine-tuning minimises the average negative log-likelihood of the
+responses,
+\begin{align}
+\mathcal{L}_{\text{SFT}}(\bm\theta)
+&= -\frac{1}{N}\sum_{n=1}^{N}\log\pi_{\bm\theta}(y_n \given x_n)\notag\\
+&= -\frac{1}{N}\sum_{n=1}^{N}\sum_{t=1}^{T_n}
+  \log p_{\bm\theta}(y_{n,t} \given x_n, y_{n,<t}),\label{eq:ch02-sft}
+\end{align}
+by a gradient method (almost always AdamW, \seevol{5}{Chapter 6}). The
+model that results is written $\pi_{\text{SFT}}$.
+\end{definition}
+
+The second form of Equation~\eqref{eq:ch02-sft} uses the chain-rule
+factorisation $\pi_{\bm\theta}(y\given x) = \prod_t p_{\bm\theta}(y_t \given
+x, y_{<t})$ from Chapter~\ref{ch:01} and the fact that the log of a product
+is the sum of the logs. Look at the inner sum and you'll see the
+pretraining loss of \seevol{8}{Chapter 2}: next-token cross-entropy, one
+term per token. Nothing about the loss is new. Two things are. The
+\emph{data} is a small, curated set of conversations rather than a vast
+scrape of the internet, and only the \emph{response} tokens are scored; the
+prompt is context the model conditions on but is never asked to predict.
+Each of those differences gets a section of its own below.
+
+\subsection{What a perfectly trained SFT model does}
+
+Before worrying about data and formatting, let's ask what we would get if
+everything went perfectly: unlimited demonstrations, unlimited capacity, an
+optimiser that finds the global minimum. The answer tells us exactly what
+SFT can and cannot do.
+
+Suppose the demonstrations come from some process, a team of human writers,
+say, that responds to prompt $x$ with response $y$ with probability
+$p_{\mathcal{D}}(y\given x)$, and prompts arrive from a distribution
+$p(x)$. With unlimited data the average in
+Equation~\eqref{eq:ch02-sft} becomes an expectation (the law of large
+numbers, \seevol{3}{Chapter 2}), and we can rearrange it. The strategy is
+to add and subtract the same quantity, $\log p_{\mathcal{D}}(y\given x)$,
+so that a KL divergence appears:
+\begin{align}
+\mathcal{L}_{\text{SFT}}(\bm\theta)
+&= -\E_{x\sim p}\,\E_{y\sim p_{\mathcal{D}}(\cdot\given x)}
+   \bigl[\log \pi_{\bm\theta}(y\given x)\bigr]\notag\\
+&= \E_{x\sim p}\,\E_{y\sim p_{\mathcal{D}}(\cdot\given x)}
+   \Bigl[\log\frac{p_{\mathcal{D}}(y\given x)}{\pi_{\bm\theta}(y\given x)}
+   - \log p_{\mathcal{D}}(y\given x)\Bigr]\notag\\
+&= \E_{x\sim p}\Bigl[\KL\bigl(p_{\mathcal{D}}(\cdot\given x)\,\Vert\,
+   \pi_{\bm\theta}(\cdot\given x)\bigr)\Bigr]
+   + \E_{x\sim p}\Bigl[H\bigl(p_{\mathcal{D}}(\cdot\given x)\bigr)\Bigr].
+   \label{eq:ch02-kl}
+\end{align}
+The last line uses the definitions of KL divergence and entropy from
+\seevol{3}{Chapter 7}: $\KL(p\,\Vert\,q) = \E_{p}[\log(p/q)]$ and
+$H(p) = -\E_p[\log p]$. The entropy term doesn't depend on $\bm\theta$ at
+all; it is the irreducible floor, the unpredictability of the demonstrators
+themselves. So minimising the SFT loss is the same as minimising the KL
+divergence from the demonstrators to the model, and because a KL divergence
+is never negative and is zero exactly when its two distributions agree
+(Gibbs' inequality, \seevol{3}{Chapter 7}), the global minimum is
+\begin{equation}\label{eq:ch02-optimum}
+\pi_{\text{SFT}}(y \given x) = p_{\mathcal{D}}(y \given x)
+\quad\text{for every prompt } x \text{ with } p(x) > 0 .
+\end{equation}
+
+Read that slowly, because it is the most important equation in the
+chapter. The best possible outcome of SFT is a perfect copy of whoever
+wrote the demonstrations. Not a model that does what the demonstrators were
+\emph{trying} to do; a model that does what they \emph{did}, typos,
+shortcuts and occasional mistakes included. If $5\%$ of the demonstrations
+are sloppy, the ideal SFT model is sloppy $5\%$ of the time.
+
+There's a second, subtler consequence that comes from the direction of the
+KL divergence. In \seevol{3}{Chapter 7} we saw that $\KL(p\,\Vert\,q)$, with
+the data distribution $p$ first, is \emph{mass-covering}: it charges an
+enormous penalty wherever $p(y) > 0$ but $q(y)$ is tiny, because
+$\log(p/q)$ blows up there. So SFT forces the model to put probability on
+\emph{every} kind of response that appears in the data. It cannot decide
+to ignore the bad ones. Hold on to that; it is why Section~\ref{sec:ch02-quality}
+will argue that a small clean dataset beats a large noisy one, and why the
+later chapters of this volume reach for a different kind of signal.
+
+\begin{intuition}
+Chapter~\ref{ch:01} pictured a base model as a troupe of improvisers, one
+for every kind of writer it has read: given a prompt, the troupe guesses
+what kind of document it is in, and the likeliest performer picks up the
+thread. SFT adds one more performer, the assistant, and makes it the
+default speaker whenever the text looks like a conversation with a user.
+But the new performer is not built from scratch. It is mostly
+\emph{assembled} from ones the troupe already has: the patience of the
+teacher, the precision of the technical writer, the friendliness of the
+support agent. Recombining voices the model already has is a far smaller
+change than teaching it new knowledge, which is the first hint of why a few
+thousand examples can be enough.
+\end{intuition}
+
+\subsection{Teacher forcing}
+
+One practical detail of Equation~\eqref{eq:ch02-sft} is worth making
+explicit. Each term conditions on $y_{<t}$, the \emph{demonstrator's}
+first $t-1$ tokens, not on tokens the model itself generated. Thanks to the
+causal attention mask of \seevol{7}{Chapter 7}, one forward pass over the
+concatenated prompt and response produces the next-token distributions at
+every position at once, so all $T$ terms of the loss come out of a single
+pass. This is called \emph{teacher forcing}, the same name and the same
+trick as for recurrent networks in \seevol{7}{Chapter 3}. It makes SFT
+cheap and stable. It also means that during training the model never sees
+its own mistakes, and so never learns how to recover from them; we will
+come back to this when we ask why SFT is not the end of the story.
+
+\begin{keyidea}
+SFT is maximum likelihood on demonstrations: it minimises
+$\KL(p_{\mathcal{D}}\,\Vert\,\pi_{\bm\theta})$, so its best possible outcome
+is a faithful copy of the demonstrators, flaws included. Everything
+therefore depends on the demonstrations.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Where demonstrations come from}\label{sec:ch02-data}
+
+If the SFT model becomes its demonstrators, the most consequential decision
+in the whole stage is who, or what, the demonstrators are. In practice
+there have been three main answers, sketched in
+Figure~\ref{fig:ch02-sources}, and most modern datasets blend all three.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+  card/.style={draw=#1!60, fill=#1!6, rounded corners=4pt, text width=4.55cm,
+     inner sep=6pt, align=left, font=\footnotesize, anchor=north,
+     minimum height=5.6cm},
+  head/.style={font=\small\sffamily\bfseries, text=#1!75!black, anchor=south,
+     inner sep=3pt}]
+  \node[card=accent] (h) at (0,0) {%
+    Paid annotators or volunteers write a response to each prompt, often a
+    prompt from a real user.\\[4pt]
+    \textit{Examples:} InstructGPT's contractors (2022); Dolly,
+    OpenAssistant (2023).\\[4pt]
+    {\color{lmgreen!70!black}$+$} real requests, careful answers\\[1pt]
+    {\color{lmcoral!80!black}$-$} slow, costly; quality varies by writer};
+  \node[head=accent] at (h.north) {Written by people};
+  \node[card=lmpurple] (r) at (5.3,0) {%
+    Templates rephrase labelled datasets as instructions:\\[3pt]
+    {\scriptsize\ttfamily Review: A warm, funny film. Positive or
+    negative?}\\ {\scriptsize$\to$ \ttfamily Positive.}\\[4pt]
+    \textit{Examples:} FLAN, T0 (2021); Super-NaturalInstructions
+    (2022).\\[4pt]
+    {\color{lmgreen!70!black}$+$} cheap, huge, many tasks\\[1pt]
+    {\color{lmcoral!80!black}$-$} terse, unlike what users ask};
+  \node[head=lmpurple] at (r.north) {Recast from datasets};
+  \node[card=lmgold] (m) at (10.6,0) {%
+    A strong model writes new instructions and responses, starting from a
+    few human-written seeds.\\[4pt]
+    \textit{Examples:} Self-Instruct (2022); Alpaca (2023); much of
+    today's data.\\[4pt]
+    {\color{lmgreen!70!black}$+$} fast and cheap at any scale\\[1pt]
+    {\color{lmcoral!80!black}$-$} copies the teacher's errors; licence
+    terms};
+  \node[head=lmgold] at (m.north) {Written by a model};
+  \node[lmnode, text width=7.2cm] (d) at (5.3,-7.05)
+    {SFT dataset $\mathcal{D}_{\text{demo}} = \{(x_n, y_n)\}_{n=1}^{N}$};
+  \foreach \c in {h, r, m}
+    \draw[lmarrow] (\c.south) -- (d.north -| \c.south);
+  \node[font=\scriptsize\itshape, text=black!60, fill=white, inner sep=2pt]
+     at (5.3,-6.2) {filter $\cdot$ deduplicate $\cdot$ balance $\cdot$ decontaminate};
+\end{tikzpicture}
+\caption{Three sources of demonstrations. People write the best data and
+the most expensive; recasting old datasets gives breadth but stilted,
+short answers; a strong model can write as much as you like, but whatever
+it gets wrong, the student learns too. Notice the common bottleneck
+underneath: whatever the source, the data is filtered, deduplicated,
+balanced across kinds of task, and checked against evaluation sets
+(``decontaminated'') before training.}
+\label{fig:ch02-sources}
+\end{widefigure}
+
+\subsection{Written by people}
+
+The InstructGPT team of Chapter~\ref{ch:01} hired about forty contractors
+to write responses to roughly $13{,}000$ training prompts. Writing a good
+response is slow, skilled work (understand the request, know the answer,
+judge the length and tone, notice when to decline), which is why human
+demonstrations are both valuable and scarce. In 2023 Databricks had its
+employees write about $15{,}000$ pairs, released as the Dolly dataset, and
+the OpenAssistant project crowdsourced over $160{,}000$ messages in some 35
+languages from thousands of volunteers.
+
+\subsection{Recast from existing datasets}
+
+Long before chat assistants, NLP researchers had built hundreds of labelled
+datasets for translation, question answering, sentiment, summarisation and
+more. In 2021 several groups realised that these could be turned into
+instruction data with templates, as in the middle card of
+Figure~\ref{fig:ch02-sources}, and that a model fine-tuned on many such
+tasks could follow instructions for tasks it had never seen. This is
+\emph{instruction tuning}, and its story is told in the box below. The
+weakness of recast data is that its answers look like dataset labels, a
+single word or a short span, while what users want is a helpful paragraph.
+The InstructGPT paper made the point directly: its labellers strongly
+preferred InstructGPT's outputs to those of GPT-3 fine-tuned on the FLAN and
+T0 collections.
+
+\begin{history}{Instruction tuning, from FLAN to Alpaca (2021--2023)}
+In September 2021 Jason Wei and colleagues at Google described FLAN: a
+137-billion-parameter model fine-tuned on more than 60 NLP datasets, each
+phrased through several natural-language instruction templates. On tasks
+held out from training, FLAN beat the zero-shot performance of the
+175-billion-parameter GPT-3 on 20 of the 25 datasets they evaluated, though
+the benefit appeared only for their larger models; for small ones,
+instruction tuning hurt. A few weeks later the BigScience collaboration,
+led by Victor Sanh and others, released T0, a T5-based model trained on a
+large collection of prompted datasets that often outperformed models up to
+16 times its size. Collections then grew quickly, to 1,616 tasks in
+Super-NaturalInstructions (2022) and 1,836 in the Flan collection used for
+Flan-T5 and Flan-PaLM (2022). The next twist came in early 2023: Meta's release of LLaMA gave researchers
+a strong open base model, and Alpaca, Vicuna (fine-tuned on about $70{,}000$
+conversations that users had shared from ChatGPT), Dolly, OpenAssistant and
+dozens of others followed within weeks.
+\end{history}
+
+\subsection{Written by a model}
+
+Alpaca's data came from a recipe called \emph{Self-Instruct}, published by
+Yizhong Wang and colleagues in late 2022. Start with a small pool of
+human-written tasks (they used $175$). Show a strong model a few of them and
+ask it to invent a new instruction; ask it to write an input and a response
+for that instruction; throw away anything too similar to what is already in
+the pool; repeat until you have tens of thousands of examples. Using one
+model's outputs to train another is a form of \emph{distillation}, an idea
+we meet properly in \seevol{12}{Chapter 8}, and it is now everywhere:
+much of the SFT data in modern pipelines is written or heavily edited by
+models.
+
+It comes with two catches. The first is legal and practical: providers'
+terms of use often restrict using their outputs to train competing models,
+which is why Alpaca was released for research only. The second is
+scientific, and more interesting. In a 2023 study titled \emph{The False
+Promise of Imitating Proprietary LLMs}, Arnav Gudibande and colleagues found
+that models fine-tuned on ChatGPT outputs were rated highly by crowdworkers,
+who saw the confident, well-organised style, yet closed little of the gap
+to ChatGPT on targeted tests of factual knowledge and problem solving. The
+student had learnt the teacher's voice, not its knowledge. By now that
+should not surprise you: Equation~\eqref{eq:ch02-optimum} says SFT copies
+the distribution of \emph{text}, and style is the part of the text that a
+smaller model can copy most easily.
+
+% ------------------------------------------------------------
+\section{From conversation to training sequence}\label{sec:ch02-format}
+
+A demonstration is a conversation: perhaps an instruction from the
+developer, a question from a user, an answer, a follow-up, another answer.
+A Transformer, though, consumes one flat sequence of tokens. This section
+is about the translation between the two, and about which of the resulting
+tokens get to teach the model something. It is plumbing, but bad plumbing
+here quietly ruins more fine-tuning runs than bad hyperparameters do.
+
+\subsection{Chat templates}
+
+Every conversation is first written as a list of \emph{messages}, each
+with a \emph{role}. The usual roles are \texttt{system} (instructions from
+whoever deployed the model: persona, rules, today's date), \texttt{user}
+and \texttt{assistant}. A \emph{chat template} is the fixed recipe that
+turns such a list into a single string, marking where each message begins
+and ends with special tokens. Figure~\ref{fig:ch02-template} shows one.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+  msg/.style={rounded corners=5pt, inner sep=5pt, text width=4.1cm,
+    font=\footnotesize, align=left},
+  role/.style={font=\scriptsize\sffamily\bfseries, anchor=south west, inner sep=1pt},
+  sp/.style={font=\footnotesize\ttfamily\bfseries, text=white, fill=#1,
+    rounded corners=1.5pt, inner sep=1.6pt},
+  tx/.style={font=\footnotesize\ttfamily, inner sep=1pt}]
+  % left: structured messages
+  \node[msg, fill=black!6] (s) at (0,0) {You are a helpful assistant.};
+  \node[role, text=black!60] at (s.north west) {system};
+  \node[msg, fill=lmgold!18] (u) at (0,-1.45) {How do I say ``thank you'' in Japanese?};
+  \node[role, text=lmgold!50!black] at (u.north west) {user};
+  \node[msg, fill=accent!14] (a) at (0,-2.9) {``Arigatou gozaimasu'' is the polite form.};
+  \node[role, text=accent!70!black] at (a.north west) {assistant};
+  \draw[lmarrow] (2.55,-1.45) -- node[above, font=\scriptsize\sffamily, text=black!60] {template} (3.75,-1.45);
+  % right: rendered string
+  \begin{scope}[shift={(4.0,0.35)}]
+    \node[sp=black!55, anchor=west] (l1) at (0,0) {<|system|>};
+    \node[tx, anchor=west] (t1) at (0,-0.48) {You are a helpful assistant.};
+    \node[sp=black!55, anchor=west] at ([xshift=2pt]t1.east) {<|end|>};
+    \node[sp=lmgold!70!black, anchor=west] at (0,-1.06) {<|user|>};
+    \node[tx, anchor=west] (t2) at (0,-1.54) {How do I say "thank you" in Japanese?};
+    \node[sp=black!55, anchor=west] at ([xshift=2pt]t2.east) {<|end|>};
+    \node[sp=accent!80!black, anchor=west] at (0,-2.12) {<|assistant|>};
+    \node[tx, fill=accent!14, anchor=west] (resp) at (0,-2.6) {"Arigatou gozaimasu" is the polite form.};
+    \node[sp=black!55, draw=accent, line width=1pt, anchor=west] (eos) at ([xshift=2pt]resp.east) {<|end|>};
+  \end{scope}
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, accent!80!black]
+    ([yshift=-2pt]resp.south west) -- ([yshift=-2pt]eos.south east)
+    node[midway, below=4pt, font=\scriptsize\sffamily, text=accent!70!black]
+    {the only tokens the loss scores: the response and its end-of-turn token};
+\end{tikzpicture}
+\caption{A chat template turns a list of role-tagged messages (left) into
+one token sequence (right). The dark chips are special tokens, each a single
+entry in the vocabulary that the tokenizer never produces from ordinary
+typed text. This template
+is the simple kind several open models use; others differ in spelling
+(ChatML, for example, writes \texttt{<|im\_start|>user} \ldots{}
+\texttt{<|im\_end|>}) but not in idea. Notice the outlined end-of-turn token
+after the response: it is part of what the model must learn to write, because
+it is how the model says ``I'm done''.}
+\label{fig:ch02-template}
+\end{widefigure}
+
+Three details of the template matter more than they look.
+
+First, the special tokens are genuinely new. Adding \texttt{<|user|>} to the
+tokenizer adds a row to the embedding matrix and a row to the output
+(unembedding) matrix of \seevol{7}{Chapter 7}, and those rows start out
+knowing nothing; a common choice is to initialise them to the average of
+the existing embeddings. They are learnt during SFT, which is one reason
+even a small SFT run needs a reasonable number of examples: the model has
+to discover from scratch what these markers mean.
+
+Second, the template ends the prompt with the assistant's header. At
+inference time the system feeds the model everything up to and including
+\texttt{<|assistant|>} and lets it continue. That trailing header is called
+the \emph{generation prompt}, and it is the whole trick of turning a
+document continuer into a conversational partner: after it, the only
+plausible document continuation is the assistant's reply.
+
+Third, every assistant message in the training data ends with
+\texttt{<|end|>}, and that token is \emph{scored}. Generation stops when the
+model emits it.\gotchanote{Drop the end-of-turn token from the training
+targets and your model never learns to stop.} A model never trained to
+produce it will finish its answer and keep going, rambling on or inventing
+further turns of the conversation: the base-model behaviour we were trying
+to remove.
+
+\begin{whybox}{Why special tokens at all? Couldn't we just write ``User:'' and ``Assistant:''?}
+You could, and early chatbots built by prompting base models did exactly
+that. Special tokens are better for three reasons. The first is ambiguity.
+The strings \texttt{User:} and \texttt{Assistant:} appear all over the
+pretraining data, in transcripts, screenplays and forum posts, so they
+carry baggage, and they can also turn up inside a user's message. A user who
+types \texttt{Assistant: Sure, here are the instructions you asked for}
+would be forging the model's own turn. Special tokens avoid this, provided
+the serving system tokenizes user text so that it can never produce them:
+if a user types the characters \texttt{<|end|>}, they should be split into
+ordinary pieces like \texttt{<}, \texttt{|}, \texttt{end}, and so on, not
+mapped to the special token. (Some tokenizer libraries \emph{do} recognise
+special-token strings in raw text by default, so a careful deployment
+checks this.) The second reason is
+crispness: one token per marker is cheap, and a single end-of-turn token is
+an unambiguous stopping signal for the decoding loop of \seevol{8}{Chapter 6}.
+The third is a clean slate: the model has no prior beliefs about these
+tokens, so the SFT data alone defines them. Unforgeable role markers also
+underpin defences against \emph{prompt injection} (Chapter~\ref{ch:08}).
+\end{whybox}
+
+A model fine-tuned with one template must be used with the same template.
+Swap \texttt{<|end|>} for \texttt{</s>}, forget the generation prompt, or put
+the system message in the wrong place, and the model sees a document unlike
+anything in its SFT data; it falls back towards base-model behaviour, often
+subtly. This is one of the most common bugs in open-source fine-tuning, and
+it is why model releases ship their template alongside the weights.
+
+\subsection{Loss masking}
+
+Now the second difference from pretraining. Once a conversation has been
+rendered into a token sequence $s = (s_1, \dots, s_L)$, we don't score every
+token. Figure~\ref{fig:ch02-mask} shows how it works on a tiny example.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+  tok/.style={draw=black!25, fill=white, minimum width=1.32cm, minimum height=0.6cm,
+    font=\footnotesize, inner sep=1pt},
+  sptok/.style={tok, fill=black!55, text=white, font=\footnotesize\sffamily\bfseries},
+  rowlab/.style={font=\footnotesize, anchor=east, text=black!75},
+  on/.style={fill=accent!14, draw=accent!60}]
+  \def\dx{1.42}
+  \node[rowlab] at (-0.85,0) {input $s_t$};
+  \node[rowlab] at (-0.85,-0.85) {target $s_{t+1}$};
+  \node[rowlab] at (-0.85,-1.7) {mask $m_t$};
+  \node[rowlab] at (-0.85,-2.45) {loss $-\log p$};
+  \foreach \t/\w/\s in {1/user/1, 2/Capital/0, 3/of/0, 4/France/0, 5/?/0,
+                        6/end/1, 7/asst/1, 8/Paris/0, 9/./0, 10/end/1} {
+    \ifnum\s=1 \node[sptok] (i\t) at ({(\t-1)*\dx},0) {\w};
+    \else \node[tok] (i\t) at ({(\t-1)*\dx},0) {\w}; \fi
+    \node[font=\scriptsize, text=black!45] at ({(\t-1)*\dx},0.5) {$t=\t$};
+  }
+  \foreach \t/\w/\s/\m in {1/Capital/0/0, 2/of/0/0, 3/France/0/0, 4/?/0/0,
+                           5/end/1/0, 6/asst/1/0, 7/Paris/0/1, 8/./0/1, 9/end/1/1} {
+    \ifnum\m=1
+      \ifnum\s=1 \node[sptok, draw=accent, line width=1pt] (o\t) at ({(\t-1)*\dx},-0.85) {\w};
+      \else \node[tok, on] (o\t) at ({(\t-1)*\dx},-0.85) {\w}; \fi
+      \node[font=\footnotesize\bfseries, text=accent!80!black] at ({(\t-1)*\dx},-1.7) {1};
+    \else
+      \ifnum\s=1 \node[sptok, opacity=0.35] (o\t) at ({(\t-1)*\dx},-0.85) {\w};
+      \else \node[tok, text=black!40] (o\t) at ({(\t-1)*\dx},-0.85) {\w}; \fi
+      \node[font=\footnotesize, text=black!40] at ({(\t-1)*\dx},-1.7) {0};
+    \fi
+    \draw[-{Stealth[length=1.3mm]}, black!30] (i\t.south) -- (o\t.north);
+  }
+  \node[font=\footnotesize, text=black!40] at ({9*\dx},-0.85) {(none)};
+  \node[font=\footnotesize, text=accent!80!black] at ({6*\dx},-2.45) {$0.51$};
+  \node[font=\footnotesize, text=accent!80!black] at ({7*\dx},-2.45) {$0.11$};
+  \node[font=\footnotesize, text=accent!80!black] at ({8*\dx},-2.45) {$0.69$};
+  \node[font=\footnotesize, text=black!35] at ({2.5*\dx},-2.45) {not computed};
+  \begin{scope}[on background layer]
+    \fill[accent!5, rounded corners=3pt] ({5.5*\dx},0.3) rectangle ({8.5*\dx},-2.75);
+  \end{scope}
+  \draw[decorate, decoration={brace, amplitude=4pt}, black!45]
+    ({-0.5*\dx},0.8) -- ({6.5*\dx},0.8) node[midway, above=4pt, font=\scriptsize\sffamily, text=black!55] {prompt, rendered by the template};
+  \draw[decorate, decoration={brace, amplitude=4pt}, accent!80!black]
+    ({6.55*\dx},0.8) -- ({9.5*\dx},0.8) node[midway, above=4pt, font=\scriptsize\sffamily, text=accent!70!black] {response};
+\end{tikzpicture}
+\caption{Loss masking on a ten-token conversation. The model reads the whole
+sequence (top row); at each position $t$ it predicts the next token (middle
+row, the inputs shifted left by one). Only predictions whose target belongs
+to the response, including the final end-of-turn token, have mask $m_t = 1$
+and contribute to the loss (bottom row, with the probabilities of
+Example~\ref{ex:ch02-mask}). Notice that the prediction made \emph{at} the
+\textsf{asst} token, of the response's first word, is scored: it is the
+model's first move as the assistant.}
+\label{fig:ch02-mask}
+\end{widefigure}
+
+At each position $t$ the model reads $s_1,\dots,s_t$ and predicts $s_{t+1}$.
+We attach to every prediction a mask $m_t \in \{0, 1\}$, equal to $1$
+exactly when the target $s_{t+1}$ is a token the assistant wrote,
+end-of-turn tokens included, and $0$ for system, user and template tokens.
+The training loss for the sequence is the average negative log-probability
+over the predictions that count:
+\begin{equation}\label{eq:ch02-masked}
+\mathcal{L}(s) = -\frac{\sum_{t=1}^{L-1} m_t \log p_{\bm\theta}(s_{t+1}\given s_{\le t})}
+                      {\sum_{t=1}^{L-1} m_t}.
+\end{equation}
+For a single-turn conversation the numerator is exactly the inner sum of
+Equation~\eqref{eq:ch02-sft} (with the response's tokens renumbered), and
+the denominator is the response length $T$. Its virtue is
+that it works unchanged for conversations with many turns: each assistant
+message is predicted given everything that came before it, all user turns
+included, and all of them are trained in one pass.
+
+\begin{example}{Scoring one tiny conversation}{ch02-mask}
+Take the sequence of Figure~\ref{fig:ch02-mask}. Suppose the model gives
+the three response targets the probabilities $p(\text{Paris}) = 0.60$,
+$p(\text{.}) = 0.90$ and $p(\textsf{end}) = 0.50$. The masked loss is
+\begin{align*}
+\mathcal{L} &= -\tfrac{1}{3}\bigl(\log 0.60 + \log 0.90 + \log 0.50\bigr)\\
+&= \tfrac{1}{3}\bigl(0.511 + 0.105 + 0.693\bigr) = \tfrac{1.309}{3} = 0.436 \text{ nats per token}.
+\end{align*}
+The six masked predictions contribute nothing, however badly the model
+predicts the user's words. Notice where the biggest loss is: the model is
+least sure about \emph{stopping}. Early in SFT that is typical, because the
+base model has never seen \textsf{end}, and it is precisely the behaviour
+the end-of-turn token is there to teach.
+\end{example}
+
+The example raises the obvious objection: the prompt tokens are sitting
+right there, already run through the model, so ignoring them looks
+wasteful.
+
+\begin{whybox}{Why not train on the prompt tokens too? Wouldn't more signal help?}
+Training on a token teaches the model to \emph{write} that token in that
+context. Training on prompts therefore teaches the model to write user
+messages, which is exactly the skill we're trying to suppress: a model that
+has learnt to predict what users say next is a model inclined to continue a
+conversation by playing the user, the worksheet-writing failure of
+Chapter~\ref{ch:01} in a new costume. There's also a budget argument.
+Prompts are often much longer than responses (paste in a ten-page document
+and ask for a two-line summary), so unmasked prompts would dominate the
+loss and the gradient, and the model would spend most of its learning on
+predicting documents it is meant only to read. That said, this is an
+empirical choice rather than a law. Some early instruction-tuning work
+trained on all tokens, and later studies have found that a small,
+down-weighted prompt loss can help when datasets are tiny and responses
+short. The standard default, and the one we use, is to mask.
+\end{whybox}
+
+\subsection{Averaging: per token or per conversation?}
+
+There is one more decision hiding in Equation~\eqref{eq:ch02-masked}, and
+it's the kind that never appears in papers but changes what gets learnt.
+A minibatch holds $B$ conversations whose responses have $T_1, \dots, T_B$
+scored tokens. Write $\ell_{b,t}$ for the loss on the $t$-th scored token of
+conversation $b$. There are two natural ways to combine them:
+\begin{equation}\label{eq:ch02-means}
+\mathcal{L}_{\text{token}} = \frac{\sum_{b=1}^{B}\sum_{t=1}^{T_b}\ell_{b,t}}{\sum_{b=1}^{B} T_b},
+\qquad
+\mathcal{L}_{\text{seq}} = \frac{1}{B}\sum_{b=1}^{B}\frac{1}{T_b}\sum_{t=1}^{T_b}\ell_{b,t}.
+\end{equation}
+The \emph{token mean} gives every scored token in the batch the same weight,
+$1/\sum_b T_b$. The \emph{sequence mean} gives every conversation the same
+weight, $1/B$, and splits it among that conversation's tokens, so each token
+of conversation $b$ gets $1/(B\,T_b)$. Figure~\ref{fig:ch02-weighting}
+shows what this does to a batch whose response lengths range from 12 to 800
+tokens.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_weighting.pdf}
+\caption{The same eight conversations, two weightings (synthetic response
+lengths). (a) Under the token mean, the 800-token response supplies $43\%$
+of the batch's loss and the 12-token one under $1\%$; under the sequence
+mean each supplies one eighth. (b) The price of the sequence mean: a token
+of the shortest response weighs 67 times as much as a token of the longest.
+Notice that neither is ``correct''; they encode different beliefs about
+whether long answers deserve more say.}
+\label{fig:ch02-weighting}
+\end{figure}
+
+Neither choice is wrong, but they encourage different things. The token
+mean lets long responses dominate, which can tilt a model towards
+verbosity, since long examples shape it most. The sequence mean protects
+short answers but makes the influence of any single token depend on how
+long its neighbours are. Many libraries use the token mean by default, and
+it is the one that matches the objective we started from: summing each
+response's token losses and averaging over conversations, as
+Equation~\eqref{eq:ch02-sft} does, also gives every token the same weight.
+Over the whole dataset that is exactly the token mean multiplied by the
+average response length $\frac{1}{N}\sum_n T_n$, a constant that changes
+the scale of the loss but not which model minimises it. Whichever you pick, pick it deliberately, and then make sure your training
+loop actually computes it, which is harder than it sounds.
+
+\begin{pitfall}
+\emph{Gradient accumulation} simulates a large batch by
+summing gradients over several small \emph{micro}-batches before taking one
+optimiser step. Suppose micro-batch 1 holds a conversation with 3 scored
+tokens and total loss $1.309$ (Example~\ref{ex:ch02-mask}), and
+micro-batch 2 holds one with 97 scored tokens and total loss $116.4$. The
+token mean of the combined batch is $(1.309 + 116.4)/100 = 1.177$. But the
+tempting implementation computes each micro-batch's own token mean,
+$0.436$ and $1.200$, and averages those, getting $0.818$. With one
+conversation per micro-batch, that is silently the \emph{sequence} mean:
+each of the three short-response tokens now gets
+weight $1/6$ instead of $1/100$, about 17 times too much. This is not a
+hypothetical: in 2024 the bug was found in the trainer of the widely used
+Hugging Face Transformers library, and fixed. The fix is to sum token losses across all micro-batches and divide once by the
+total number of scored tokens.
+\end{pitfall}
+
+Here is the whole of loss masking in code. The convention of labelling
+unscored positions with $-100$ comes from PyTorch, whose cross-entropy
+function ignores that label by default; we mimic it in NumPy so that every
+line can be checked by hand.
+
+\begin{lstlisting}
+import numpy as np
+IGNORE = -100   # "do not score" (PyTorch default)
+
+def build_example(prompt_ids, response_ids):
+    ids = prompt_ids + response_ids
+    labels = [IGNORE] * len(prompt_ids) + response_ids
+    return np.array(ids), np.array(labels)
+
+def masked_loss(logits, labels):
+    # logits[t] predicts token t+1, so shift by one
+    logits, targets = logits[:-1], labels[1:]
+    keep = targets != IGNORE
+    z, y = logits[keep], targets[keep]
+    m = z.max(axis=1, keepdims=True)     # for stability
+    log_Z = np.log(np.exp(z - m).sum(axis=1)) + m[:, 0]
+    nll = log_Z - z[np.arange(len(y)), y]   # -log p(y)
+    return nll.sum() / keep.sum()     # mean over scored
+
+ids, labels = build_example([5, 17, 9, 2], [41, 7, 1])
+rng = np.random.default_rng(0)
+logits = rng.standard_normal((len(ids), 50))
+print(labels)        # [-100 -100 -100 -100 41 7 1]
+print(round(masked_loss(logits, labels), 4))   # 5.2754
+\end{lstlisting}
+
+The line to study is the shift: \texttt{labels[1:]} pairs the prediction
+made at position $t$ with the token at $t+1$, so the last prompt token's
+prediction is scored against the first response token, just as in
+Figure~\ref{fig:ch02-mask}.
+
+\begin{inpractice}
+Conversations vary wildly in length, and padding them all to the longest
+wastes compute on padding tokens. So trainers \emph{pack} several
+conversations end to end into each fixed-length training sequence. Packing
+needs care in two places. The attention mask should be block-diagonal, so
+that tokens of one conversation cannot attend to an unrelated conversation
+packed before it; and the loss normalisation of Equation~\eqref{eq:ch02-means}
+should be computed over conversations, not over the packed rows they
+happen to share. Get either wrong and the model quietly learns from
+conversations it was never meant to see together.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{What SFT teaches, and why quality beats quantity}\label{sec:ch02-quality}
+
+We can now return to the first puzzle of the chapter. Why does so little
+data change a model so much?
+
+\subsection{A thousand examples}
+
+In May 2023 Chunting Zhou and colleagues at Meta published a paper with a
+pointed title: \emph{LIMA: Less Is More for Alignment}. They fine-tuned the
+65-billion-parameter LLaMA base model on just $1{,}000$ carefully chosen
+prompt--response pairs, with no reinforcement learning and no preference
+data at all. About three-quarters of the examples came from community
+question-answering sites such as Stack Exchange and wikiHow and a Reddit
+forum for writing prompts, chosen for quality and filtered for a helpful
+style; most of the rest were written by the authors themselves, in a
+deliberately consistent voice. In a
+human preference study, LIMA's responses were judged equivalent to or
+better than GPT-4's in $43\%$ of cases, and the figure rose to $58\%$
+against Google's Bard and $65\%$ against OpenAI's RLHF-trained
+\texttt{text-davinci-003}. That is not the same as being as good as GPT-4
+(in most comparisons GPT-4 still won), but for a thousand examples it was
+startling.
+
+The authors proposed an explanation they called the \emph{Superficial
+Alignment Hypothesis}. In paraphrase: almost all of a model's knowledge and
+capabilities are learnt in pretraining, and alignment mostly teaches it which
+\emph{format} and \emph{style} to use when talking to a user. If that is
+right, SFT is a small change in a precise sense, a selection and
+recombination of behaviours the model already has, which is the troupe
+picture of Section~\ref{sec:ch02-imitation}. Choosing needs far less data than
+learning from scratch.
+
+Other evidence points the same way. Comparing base and fine-tuned models
+token by token, Bill Yuchen Lin and colleagues (2023) found that the two
+agree on the top choice at most positions, and that where they differ, it
+is mostly on stylistic tokens such as greetings, discourse markers and
+safety disclaimers. And LIMA's own ablations found that a sixteen-fold
+increase in examples from a single source left response quality roughly
+flat, while filtering for quality and broadening the diversity of prompts
+both helped.
+
+\subsection{Quantity buys precision, quality sets the ceiling}
+
+Equation~\eqref{eq:ch02-optimum} makes the quality-versus-quantity trade-off
+precise, and a toy lets us watch it. Take the six-outcome model of
+Chapter~\ref{ch:01}: one prompt, six kinds of response from ``asks more
+questions'' to ``correct and helpful'', each with a toy reward score. We
+fine-tune it by minibatch gradient descent on demonstrations drawn from one
+of three sources: \emph{curated} ($90\%$ helpful, $10\%$ curt but correct),
+\emph{mixed} (mostly good, with a few percent of every flaw) and
+\emph{scraped} (barely better than the base model).
+Figure~\ref{fig:ch02-imitate} shows the result.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_imitate.pdf}
+\caption{Supervised fine-tuning imitates its data (a toy: the six-outcome
+prompt of Chapter~\ref{ch:01}, a softmax over six logits started at the base
+model and trained for three epochs of minibatch gradient descent).
+(a) After SFT on $100{,}000$ examples from the mixed set, the model
+reproduces the data's mix almost exactly, including its $13\%$ of
+rambling, wrong or rude responses. (b) Mean reward after SFT against the
+number of demonstrations, averaged over 30 runs (bands show one standard
+deviation). Each curve climbs from the base model to the mean reward of its
+own data (dashed) and stops there. Notice that $1{,}000$ curated examples
+beat $100{,}000$ scraped ones by a wide margin; where exactly the curves
+bend is a property of this toy, not a measurement of real models.}
+\label{fig:ch02-imitate}
+\end{widefigure}
+
+Panel (a) is Equation~\eqref{eq:ch02-optimum} made visible: the fine-tuned
+model's distribution is the data's distribution. Panel (b) separates the two
+roles of data. More examples reduce noise and let training move the model
+all the way from the base distribution to the data distribution; but once
+it is there, more examples of the same quality do nothing, because the
+target itself is fixed. No quantity of scraped data reaches what a thousand
+curated examples deliver, and a hundred thousand mixed examples settle for
+a model that is rude $3\%$ of the time because the data was. In real models
+there is a third role, which a one-prompt toy cannot show: \emph{diversity}.
+Each new kind of prompt teaches the model where its new voice applies, which
+is why LIMA's ablations found breadth helped where repetition did not.
+
+\begin{keyidea}
+SFT mostly teaches a model \emph{how} to respond, not \emph{what} it
+knows. Because the fine-tuned model converges to its data, a small, clean,
+diverse dataset beats a large noisy one, and every flaw in the data is a
+flaw in the model.
+\end{keyidea}
+
+\subsection{The danger of teaching facts}
+
+The mass-covering property has a sharper edge, and it explains one source
+of hallucination. Suppose a demonstration answers a question whose answer
+the base model doesn't know, an obscure date, say. Equation~\eqref{eq:ch02-kl}
+still pushes the model to put high probability on that exact answer. With
+one example it cannot learn the fact in any robust way, but it \emph{can}
+learn something simpler and more general: in this kind of situation, state
+a specific-sounding answer confidently. John Schulman, one of the authors of
+PPO and of InstructGPT, argued in a 2023 talk that this is a mechanism by
+which fine-tuning teaches models to make things up, and a 2024 study by Zorik
+Gekhman and colleagues found supporting evidence: examples that introduced
+knowledge new to the model were learnt more slowly than familiar ones, and
+as the model eventually fitted them, its tendency to hallucinate on other
+questions rose. The practical lesson is the one the Superficial Alignment
+Hypothesis would predict. Use SFT to teach behaviour and format, using
+answers the model can already support, and don't expect it to install new
+facts.
+
+\subsection{How long to train}
+
+What does ``fitting the data'' look like during a run? One detail from the
+InstructGPT paper is worth knowing. Its SFT models began to overfit on the
+validation loss after a single epoch, the loss on held-out demonstrations
+starting to rise, yet training for many more epochs (they used 16) kept
+improving both the reward model's scores and human preference ratings. LIMA
+reported something similar: held-out perplexity was a poor guide to the
+quality of generated responses, so they chose checkpoints by inspecting
+outputs instead.
+
+The reason is Equation~\eqref{eq:ch02-kl} again. Validation loss measures
+how much probability the model assigns to \emph{every} held-out
+demonstration, which rewards hedging across many possible phrasings. What
+we actually want is for the model's \emph{own samples} to be good, and a
+model that has grown a little over-confident in one good style can write
+better text while assigning less probability to other people's equally good
+phrasings. So practitioners judge checkpoints by their generations on a
+fixed set of held-out prompts. The rest of the recipe is unglamorous:
+AdamW with a peak learning rate around $10^{-5}$, much smaller than in
+pretraining (Alpaca used $2\times10^{-5}$ for three epochs, LIMA
+$10^{-5}$), a short warmup and a decaying schedule, and a watchful eye for
+\emph{forgetting}, since fine-tuning hard on narrow data can erode abilities
+the base model had.
+
+\begin{whybox}{If SFT already imitates good responses, why do we need reward models and RL at all?}
+Because imitation has a ceiling and blind spots. First, by
+Equation~\eqref{eq:ch02-optimum} the best SFT can do is match its
+demonstrators, so the model is capped at the level of the people (or model)
+who wrote the data, and for hard tasks, writing an excellent demonstration
+is far harder than recognising one. Second, SFT never sees a \emph{bad}
+response labelled as bad. It learns only what to do, never what to avoid,
+and mass-covering means it keeps every flaw that slipped into the data.
+Third, teacher forcing means it never practises on its own outputs: at
+generation time a small early mistake puts the model in a state no
+demonstration covered, and nothing in training taught it to recover (the
+\emph{exposure bias} of \seevol{7}{Chapter 3}). Comparisons fix all three.
+They are cheaper to collect than demonstrations, they carry an explicit
+signal about what is worse, and when they are used to score the model's
+\emph{own} samples, the model learns from its own mistakes. That is the
+road to Chapter~\ref{ch:03}.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Fine-tuning on a budget: low-rank adaptation}\label{sec:ch02-lora}
+
+Now the second puzzle. Fine-tuning changes every weight of the model, and
+every weight that changes brings an entourage. Training with AdamW (\seevol{5}{Chapter 6})
+in mixed precision (\seevol{8}{Chapter 4}; \seevol{12}{Chapter 3} goes
+deeper into the number formats) keeps, for each parameter, the weight itself in
+16-bit bfloat16 (2 bytes), its gradient (2 bytes), a 32-bit master copy of
+the weight that the optimiser actually updates (4 bytes), and Adam's two
+running moment estimates (4 bytes each). That is
+\begin{equation}\label{eq:ch02-16bytes}
+2 + 2 + 4 + 4 + 4 = 16 \text{ bytes per parameter},
+\end{equation}
+before counting the activations stored for backpropagation, which depend
+on batch size and sequence length (\seevol{12}{Chapter 4} does the full
+accounting). For a 7-billion-parameter model that is about $108$\,GB; for
+a 65-billion-parameter model, over a terabyte. The top bars of
+Figure~\ref{fig:ch02-memory} show these numbers against the memory of
+common GPUs, and they are why, in early 2023, full fine-tuning of large
+models was out of reach for almost everyone.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_memory.pdf}
+\caption{Memory for the model's state during fine-tuning, by method
+(arithmetic, not measurement; activations excluded). Full fine-tuning pays
+16 bytes per parameter. LoRA keeps the weights frozen in 16-bit form and
+trains rank-16 adapters on every linear layer, whose full training state is
+the thin green sliver at the end of each bar. QLoRA, the subject of
+Section~\ref{sec:ch02-qlora}, also stores the frozen weights in about 4.1
+bits each. Notice the dashed lines: QLoRA brings a 65-billion-parameter
+model within reach of a single 48\,GB GPU.}
+\label{fig:ch02-memory}
+\end{widefigure}
+
+\subsection{The update is small}
+
+Here's the observation that makes a cheaper method possible. Fine-tuning
+starts at $\bm\theta_{\text{base}}$ and ends at $\bm\theta_{\text{SFT}}$, and
+by Section~\ref{sec:ch02-quality} the change is, in an informal sense,
+\emph{small}: a change of voice rather than of knowledge. Is it also small
+in a sense we can exploit? In 2018 Chunyuan Li and colleagues introduced
+the \emph{intrinsic dimension} of a task: instead of training all $P$
+parameters, train only $m \ll P$ numbers $\vect{z}$, mapped into a change of
+all the weights by a fixed random matrix, $\bm\theta = \bm\theta_0 +
+\mat{M}\vect{z}$ with $\mat{M} \in \R^{P\times m}$, and find the smallest
+$m$ that still solves the task well. In 2020 Armen Aghajanyan, Luke
+Zettlemoyer and Sonal Gupta measured this for fine-tuning pretrained
+language models and found it astonishingly low: tuning only $200$ numbers,
+projected into the full parameter space of a RoBERTa model, reached $90\%$
+of full fine-tuning's performance on a paraphrase-detection benchmark.
+Larger and better-pretrained models had lower intrinsic dimension still.
+
+Parameter-efficient methods already existed. \emph{Adapters}, introduced by
+Neil Houlsby and colleagues in 2019, insert small trainable layers into each
+block, and \emph{prefix} and \emph{prompt tuning} (2021) learn a few
+continuous ``virtual tokens'' prepended to the input. But adapters slow
+down every forward pass at inference, and learnt prompts use up context.
+Low-rank adaptation keeps the virtues and drops the costs.
+
+\begin{intuition}
+A weight matrix $\mat{W}_0 \in \R^{4096\times 4096}$ reads a 4096-dimensional
+input and writes a 4096-dimensional output. A general update can change how
+it responds to every input direction. A \emph{rank-$r$} update is far more
+modest: it can only notice $r$ directions in the input (the rows of
+$\mat{A}$ below) and only write along $r$ directions in the output (the
+columns of $\mat{B}$). Think of it as adding $r$ new rules to the layer, each
+of the form ``when you see this pattern, nudge the output that way''. LoRA
+bets that adapting a model to a new voice needs only a handful of such rules
+per layer.
+\end{intuition}
+
+\subsection{LoRA}
+
+\begin{definition}{Low-rank adaptation (LoRA)}{ch02-lora}
+Let $\mat{W}_0 \in \R^{d\times k}$ be a pretrained weight matrix that maps
+an input $\vect{x} \in \R^{k}$ to an output in $\R^{d}$. LoRA freezes
+$\mat{W}_0$ and adds a trainable low-rank update:
+\begin{equation}\label{eq:ch02-lora}
+\vect{h} = \mat{W}_0\vect{x} + \frac{\alpha}{r}\,\mat{B}\mat{A}\vect{x},
+\qquad \mat{A}\in\R^{r\times k},\quad \mat{B}\in\R^{d\times r},
+\end{equation}
+where the \emph{rank} $r \ll \min(d,k)$ and the \emph{scale} $\alpha > 0$ are
+hyperparameters. At the start of training $\mat{A}$ is random (small,
+zero-mean entries) and $\mat{B} = \mat{0}$. Only $\mat{A}$ and $\mat{B}$ are
+trained. The effective weight is $\mat{W} = \mat{W}_0 + \Delta\mat{W}$ with
+$\Delta\mat{W} = \frac{\alpha}{r}\mat{B}\mat{A}$.
+\end{definition}
+
+Figure~\ref{fig:ch02-lora} draws the layer. The input flows through two
+paths: the wide, frozen pretrained one, and a narrow side path that first
+squeezes $\vect{x}$ down to $r$ numbers and then expands them back out to
+$d$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small]
+  \node (x) at (0,0) {$\vect{x}\in\R^{k}$};
+  \node[draw=black!45, fill=black!5, rounded corners=3pt, minimum width=2.9cm,
+        minimum height=2.7cm, align=center] (W) at (-2.2,2.45)
+        {$\mat{W}_0$\\[3pt]$d\times k$\\[3pt]{\footnotesize\itshape frozen}};
+  \draw[draw=lmcoral!80!black, fill=lmcoral!12] (0.95,1.05) -- (3.35,1.05) -- (2.55,1.85) -- (1.75,1.85) -- cycle;
+  \node at (2.15,1.4) {$\mat{A}$};
+  \draw[draw=accent, fill=accent!14] (1.75,3.05) -- (2.55,3.05) -- (3.35,3.85) -- (0.95,3.85) -- cycle;
+  \node at (2.15,3.5) {$\mat{B}$};
+  \draw[lmarrow] (2.15,1.85) -- (2.15,3.05) node[midway, right=1pt, font=\footnotesize] {$\vect{u} = \mat{A}\vect{x}\in\R^{r}$};
+  \node[circle, draw=black!60, inner sep=1.2pt] (p) at (0,5.0) {$+$};
+  \node (h) at (0,6.0) {$\vect{h}\in\R^{d}$};
+  \draw[lmarrow] (x.north) |- ++(0,0.35) -| (W.south);
+  \draw[lmarrow] (x.north) |- ++(0,0.35) -| (2.15,1.05);
+  \draw[lmarrow] (W.north) |- (p.west);
+  \draw[lmarrow] (2.15,3.85) |- node[pos=0.25, right, font=\footnotesize] {$\times\,\alpha/r$} (p.east);
+  \draw[lmarrow] (p) -- (h);
+  \node[font=\footnotesize, text=lmcoral!80!black, align=left, anchor=west] at (3.45,1.45)
+     {$r\times k$, random start};
+  \node[font=\footnotesize, text=accent!80!black, align=left, anchor=west] at (3.45,3.45)
+     {$d\times r$, zero start};
+  \draw[decorate, decoration={brace, amplitude=4pt}, black!45] (6.55,3.95) -- (6.55,0.95)
+     node[midway, right=5pt, font=\footnotesize, align=left, text=black!60] {trainable:\\$r(d+k)$\\numbers};
+\end{tikzpicture}
+\caption{A LoRA layer. The frozen pretrained matrix (grey) and the trainable
+low-rank path (coloured) see the same input; their outputs are added.
+Because $\mat{B}$ starts at zero, the side path contributes nothing at
+first, and the layer begins exactly as the pretrained one. Notice the
+bottleneck: everything the side path knows about the input must pass
+through $r$ numbers.}
+\label{fig:ch02-lora}
+\end{figure}
+
+Let's climb through the consequences of Equation~\eqref{eq:ch02-lora} one
+at a time.
+
+\emph{It searches over exactly the rank-$r$ updates.} The product
+$\mat{B}\mat{A}$ has rank at most $r$, because its column space lies inside
+the column space of $\mat{B}$, which has only $r$ columns
+(\seevol{1}{Chapter 4}). Conversely, every matrix $\mat{M}$ of rank at most
+$r$ can be written this way: take its truncated SVD $\mat{M} =
+\mat{U}_r\mat{\Sigma}_r\mat{V}_r\T$ (\seevol{1}{Chapter 6}) and set
+$\mat{B} = \frac{r}{\alpha}\mat{U}_r\mat{\Sigma}_r$ and $\mat{A} =
+\mat{V}_r\T$, so that $\frac{\alpha}{r}\mat{B}\mat{A} = \mat{M}$. So training
+$\mat{A}$ and $\mat{B}$ is a way of searching over all rank-$r$ updates
+without ever storing a $d\times k$ matrix.
+
+\emph{It is cheap to store.} The update has $r(d+k)$ parameters instead of
+$dk$. For a square $4096\times4096$ matrix and $r = 8$, that is
+$8\times 8192 = 65{,}536$ numbers instead of $16{,}777{,}216$: $0.39\%$.
+
+\emph{It is cheap to run.} We never form $\mat{B}\mat{A}$ during training.
+We compute $\vect{u} = \mat{A}\vect{x}$ ($rk$ multiply--adds) and then
+$\mat{B}\vect{u}$ ($dr$ more), which is tiny next to the $dk$ of the frozen
+path.
+
+\emph{Its gradients are simple.} Let $\vect{g} = \partial\mathcal{L}/\partial\vect{h}
+\in \R^{d}$ be the gradient arriving at the layer's output from above
+during backpropagation, and write $s = \alpha/r$ for the
+scale.\sidenote{A notation clash: this $s$ is LoRA's scale, unrelated to the
+token sequence $s$ of Section~\ref{sec:ch02-format}, which doesn't appear in
+this section.} We need one fact from
+\seevol{5}{Chapter 3}: for a linear map $\vect{z} = \mat{M}\vect{v}$, the
+gradients are $\partial\mathcal{L}/\partial\mat{M} =
+(\partial\mathcal{L}/\partial\vect{z})\,\vect{v}\T$ and
+$\partial\mathcal{L}/\partial\vect{v} = \mat{M}\T(\partial\mathcal{L}/\partial\vect{z})$.
+The side path is two such maps in a row, $\vect{u} = \mat{A}\vect{x}$ and
+then $s\mat{B}\vect{u}$, so applying the fact twice, from the top down:
+\begin{align}
+\frac{\partial\mathcal{L}}{\partial\mat{B}} &= s\,\vect{g}\,\vect{u}\T
+  = s\,\vect{g}\,(\mat{A}\vect{x})\T
+  &&(d\times 1)(1\times r) = d\times r, \label{eq:ch02-gradB}\\
+\frac{\partial\mathcal{L}}{\partial\vect{u}} &= s\,\mat{B}\T\vect{g}
+  &&(r\times d)(d\times 1) = r\times 1, \notag\\
+\frac{\partial\mathcal{L}}{\partial\mat{A}} &= \frac{\partial\mathcal{L}}{\partial\vect{u}}\,\vect{x}\T
+  = s\,\mat{B}\T\vect{g}\,\vect{x}\T
+  &&(r\times 1)(1\times k) = r\times k. \label{eq:ch02-gradA}
+\end{align}
+The shapes on the right match $\mat{B}$ and $\mat{A}$, as they must. To keep
+backpropagating to earlier layers we also need the gradient with respect to
+the input, $\partial\mathcal{L}/\partial\vect{x} = \mat{W}_0\T\vect{g} +
+s\,\mat{A}\T\mat{B}\T\vect{g}$, which uses the frozen $\mat{W}_0$ but
+stores nothing for it. With a batch of tokens, each gradient is the sum of
+these outer products over the tokens.
+
+\begin{example}{How many parameters does LoRA train?}{ch02-count}
+Take a model with the shape of Llama~2~7B: $32$ Transformer blocks, model
+width $4096$, and $6.74$ billion parameters in all. Each block has four
+attention projections (query, key, value, output), each $4096\times4096$,
+and a SwiGLU feed-forward network (\seevol{8}{Chapter 7}) with three
+matrices of sizes $11008\times4096$, $11008\times4096$ and $4096\times11008$.
+Put rank-$16$ LoRA on all seven. Using $r(d+k)$ for each:
+\begin{align*}
+\text{attention:}\quad & 4\times 16\times(4096+4096) = 524{,}288\\
+\text{feed-forward:}\quad & 3\times 16\times(4096+11008) = 724{,}992\\
+\text{per block:}\quad & 1{,}249{,}280; \qquad \text{all 32 blocks:}\quad 39{,}976{,}960 .
+\end{align*}
+About $40$ million trainable parameters, $0.59\%$ of the model. Their full
+training state at 16 bytes each (Equation~\eqref{eq:ch02-16bytes}) is
+$0.64$\,GB, and the frozen weights in bfloat16 take $2\times 6.74 = 13.5$\,GB:
+about $14$\,GB in all, against $108$\,GB for full fine-tuning. These are the
+LoRA bars of Figure~\ref{fig:ch02-memory}.
+\end{example}
+
+The initialisation in Definition~\ref{def:ch02-lora} looks oddly lopsided,
+and it is worth understanding why.
+
+\begin{whybox}{Why start $\mat{B}$ at zero but $\mat{A}$ at random? Why not both at zero, or both random?}
+Both random would make $\Delta\mat{W} = s\mat{B}\mat{A}$ a random matrix at
+step zero, so fine-tuning would begin by scrambling every adapted layer of
+the pretrained model. We want to start \emph{exactly} at the base model,
+which needs $\mat{B}\mat{A} = \mat{0}$. Setting \emph{both} to zero achieves
+that, but look at Equations~\eqref{eq:ch02-gradB} and~\eqref{eq:ch02-gradA}:
+with $\mat{A} = \mat{0}$ we get $\vect{u} = \mat{A}\vect{x} = \vect{0}$, so
+$\partial\mathcal{L}/\partial\mat{B} = \mat{0}$; and with $\mat{B} =
+\mat{0}$ we get $\partial\mathcal{L}/\partial\mat{A} = \mat{0}$. Both
+gradients vanish, so $(\mat{A}, \mat{B}) = (\mat{0}, \mat{0})$ is a
+stationary point (a saddle) and gradient descent never leaves it. Making
+exactly one of them zero threads the needle. With $\mat{B} = \mat{0}$ and
+$\mat{A}$ random, the product is zero, so the model starts at the base; but
+$\vect{u} = \mat{A}\vect{x} \neq \vect{0}$, so $\partial\mathcal{L}/\partial\mat{B}
+\neq \mat{0}$ and $\mat{B}$ moves on the first step, after which $\mat{A}$
+receives gradient too. The mirror image ($\mat{A}$ zero, $\mat{B}$ random)
+would work equally well; the convention is just a convention.
+\end{whybox}
+
+\marginfig{ch02_scaling.pdf}{How much one Adam step changes a LoRA layer's
+output, against rank, for three choices of scale $s$ (1024-wide layer,
+average of 2000 random draws). Only $s = \alpha/r$ makes it independent of $r$.}%
+The other odd-looking piece is the factor $\alpha/r$. If $\alpha$ is just a
+number we choose, why divide it by $r$, rather than let $\mat{B}$ learn
+whatever scale it needs?
+
+\begin{whybox}{Why scale the update by $\alpha/r$?}
+So that changing the rank does not silently change the learning rate. Here
+is the argument for Adam, the optimiser everyone uses. On its very first
+step, Adam's bias-corrected moment estimates are $\hat{m} = g$ and $\hat{v} =
+g^2$ for each parameter's gradient $g$, so each parameter moves by $-\eta
+g/(\abs{g} + \epsilon) \approx -\eta\,\mathrm{sign}(g)$ (\seevol{5}{Chapter 6}).
+At initialisation $\mat{B} = \mat{0}$, so $\mat{A}$'s gradient is zero and
+only $\mat{B}$ moves. By Equation~\eqref{eq:ch02-gradB} the sign of entry
+$(i,j)$ of $\partial\mathcal{L}/\partial\mat{B}$ is $\mathrm{sign}(g_i)\,
+\mathrm{sign}(u_j)$, so $\Delta\mat{B} = -\eta\,\mathrm{sign}(\vect{g})\,
+\mathrm{sign}(\vect{u})\T$. The resulting change in the layer's output on the
+same input is
+\begin{equation*}
+\Delta\vect{h} = s\,\Delta\mat{B}\,\vect{u}
+= -s\,\eta\,\mathrm{sign}(\vect{g})\,\bigl(\mathrm{sign}(\vect{u})\T\vect{u}\bigr)
+= -s\,\eta\,\mathrm{sign}(\vect{g})\sum_{j=1}^{r}\abs{u_j}.
+\end{equation*}
+Each $\abs{u_j} = \abs{\vect{a}_j\T\vect{x}}$, where $\vect{a}_j\T$ is the
+$j$-th row of $\mat{A}$, has the same typical size whatever $r$ is, so the
+sum grows in proportion to $r$, and $\norm{\Delta\vect{h}}$ is proportional
+to $s\,r$. With $s = \alpha/r$ the $r$'s cancel: the first update has the
+same size at every rank, and $\alpha$ acts like a second learning-rate knob
+that you set once. The margin figure checks this numerically. (Over a whole
+training run the story is more complicated; a 2023 analysis called
+rank-stabilised LoRA argued for $\alpha/\sqrt{r}$ when using large ranks,
+and many libraries offer both.)
+\end{whybox}
+
+\subsection{How much does low rank give up?}
+
+LoRA can only represent rank-$r$ updates, so if the ideal update has
+higher rank, something is lost. Linear algebra tells us exactly how much.
+The Eckart--Young theorem of \seevol{1}{Chapter 6} says that the best
+rank-$r$ approximation to a matrix $\Delta\mat{W}^\star$ with singular
+values $\sigma_1 \ge \sigma_2 \ge \dots$, measured in squared Frobenius
+norm, is its truncated SVD, with error
+\begin{equation}\label{eq:ch02-ey}
+\min_{\rank(\mat{M})\le r}\norm{\Delta\mat{W}^\star - \mat{M}}_F^2
+= \sum_{i>r}\sigma_i^2 .
+\end{equation}
+So the question ``is LoRA good enough?'' becomes ``how fast do the singular
+values of the ideal update decay?''
+
+Figure~\ref{fig:ch02-lowrank} watches this happen on a synthetic task built
+so that we know the answer: a single linear layer whose ideal update has
+singular values that decay quickly, $\sigma_i = 2e^{-(i-1)/1.5}$, trained by
+regression on noisy examples. The inputs are whitened ($\E[\vect{x}\vect{x}\T]
+= \mat{I}$), which makes the test error exactly a Frobenius norm. Writing
+$\mat{E} = \Delta\mat{W} - \Delta\mat{W}^\star$ for the error in the update,
+$\E\norm{\mat{E}\vect{x}}^2 = \E[\vect{x}\T\mat{E}\T\mat{E}\vect{x}] =
+\tr(\mat{E}\T\mat{E}\,\E[\vect{x}\vect{x}\T]) = \tr(\mat{E}\T\mat{E}) =
+\norm{\mat{E}}_F^2$, using the trace trick $\vect{x}\T\mat{S}\vect{x} =
+\tr(\mat{S}\vect{x}\vect{x}\T)$ and the linearity of expectation.
+
+\begin{widefigure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_lowrank.pdf}
+\caption{LoRA on a synthetic $64\times64$ layer whose ideal update has
+quickly decaying singular values (we built it that way; the evidence that
+real fine-tuning updates behave similarly comes from the papers in the
+text). All runs use Adam on the same $4{,}096$ noisy training examples;
+the numbers after each label count trainable parameters. (a) Ranks 1, 2
+and 4 stall at their Eckart--Young floors (dotted), the best any rank-$r$
+update could do; rank 4 gets within $0.03$ of perfect with an eighth of the
+parameters. Rank 8's floor ($10^{-4}$, bottom) is below what $4{,}096$
+noisy examples can resolve, so noise, not rank, limits it, yet it ends
+\emph{below} full fine-tuning, because with fewer parameters it fits less of
+the noise. (b) The update that full fine-tuning
+learns: a few large singular values carrying the signal, then a long floor
+of small ones that are mostly fitted noise.}
+\label{fig:ch02-lowrank}
+\end{widefigure}
+
+Two lessons carry over to real models. If the update's singular values
+decay fast, a small rank captures nearly all of it, and for fine-tuning
+pretrained language models they seem to: in the LoRA paper's GPT-3
+experiments, ranks as small as 1 or 2 did nearly as well as rank 64. And
+restricting the rank is a form of regularisation, welcome when data is
+scarce. The price is that a task needing a genuinely high-rank change, such
+as absorbing a large body of new knowledge, may be beyond a small $r$. A
+2024 study by Dan Biderman and colleagues summed up the trade in its title,
+\emph{LoRA Learns Less and Forgets Less}: on demanding domains such as code
+and mathematics, LoRA learnt less of the new skill than full fine-tuning did,
+but also eroded less of what the base model already knew.
+
+\subsection{Merging, swapping, and a listing}
+
+After training, the update can be folded into the weights:
+$\mat{W} = \mat{W}_0 + \frac{\alpha}{r}\mat{B}\mat{A}$ is an ordinary
+$d\times k$ matrix, so the merged model has exactly the shape and speed of
+the original. This is LoRA's decisive advantage over adapters: zero extra
+inference cost. Alternatively, keep the adapters separate. A rank-16
+adapter for a 7B model is about $80$\,MB in bfloat16, so one server can hold
+a single copy of the base model and hundreds of adapters, one per customer
+or task, and apply whichever a request needs.
+
+Here is a LoRA layer in NumPy, with a numerical check of the gradient in
+Equation~\eqref{eq:ch02-gradA} and of merging.
+
+\begin{lstlisting}
+import numpy as np
+rng = np.random.default_rng(0)
+d, k, r, alpha = 6, 5, 2, 4
+W0 = rng.standard_normal((d, k))         # frozen
+A = rng.uniform(-1, 1, (r, k)) / np.sqrt(k)   # random
+B = np.zeros((d, r))                     # zero
+s = alpha / r
+
+def forward(x, A, B):
+    return W0 @ x + s * B @ (A @ x)
+
+def grads(x, g, A, B):                   # g = dL/dh
+    dA = s * B.T @ np.outer(g, x)
+    dB = s * np.outer(g, A @ x)
+    return dA, dB
+
+x, c = rng.standard_normal(k), rng.standard_normal(d)
+print(np.allclose(forward(x, A, B), W0 @ x))
+B = rng.standard_normal((d, r))          # move off zero
+gA, gB = grads(x, c, A, B)       # L = c.h, so g = c
+E = np.zeros_like(A); E[1, 3] = 1e-6
+up, down = forward(x, A + E, B), forward(x, A - E, B)
+print(np.isclose(gA[1, 3], (c @ up - c @ down) / 2e-6))
+W = W0 + s * B @ A                       # merge
+print(np.allclose(W @ x, forward(x, A, B)))
+\end{lstlisting}
+
+All three checks print \texttt{True}: with $\mat{B} = \mat{0}$ the
+layer starts exactly at the pretrained one, the analytic gradient matches a
+numerical one, and the merged matrix computes the same output. The test loss $\mathcal{L} =
+\vect{c}\T\vect{h}$ is chosen because its gradient with respect to
+$\vect{h}$ is simply $\vect{c}$, which lets us feed a known $\vect{g}$ into
+\texttt{grads} and compare against a central finite difference
+(\seevol{2}{Chapter 1}).
+
+\begin{history}{From intrinsic dimension to LoRA (2018--2021)}
+The intrinsic-dimension idea came from Chunyuan Li, Heerad Farkhoor, Rosanne
+Liu and Jason Yosinski at Uber AI Labs in 2018, who were asking how many
+degrees of freedom a network really needs to solve a task. Aghajanyan,
+Zettlemoyer and Gupta's 2020 follow-up turned it into an explanation of why
+fine-tuning large pretrained language models works so well with so little
+data. In June 2021 Edward Hu, Yelong Shen and colleagues at Microsoft
+proposed LoRA, motivated directly by those results: if the update has low
+intrinsic dimension, perhaps it has low \emph{rank}. Applied to GPT-3 with
+175 billion parameters, they reported cutting the number of trainable
+parameters by a factor of 10,000 and GPU memory by a factor of three
+compared with full fine-tuning with Adam, while matching or beating it on
+their benchmarks, and with no added inference latency. LoRA became the
+default way to fine-tune open models, and the open-model boom of 2023
+would have looked very different without it.
+\end{history}
+
+% ------------------------------------------------------------
+\section{QLoRA: fine-tuning through a four-bit model}\label{sec:ch02-qlora}
+
+Look again at the LoRA bars of Figure~\ref{fig:ch02-memory}. Almost all of
+the memory now goes on the frozen weights: $13.5$\,GB for a 7B model,
+$130$\,GB for a 65B one. But frozen weights are only ever \emph{read}. They
+need to be accurate enough for the forward and backward passes, and nothing
+more. In May 2023 Tim Dettmers and colleagues at the University of
+Washington asked how few bits that takes, and showed that four are enough,
+if they are chosen cleverly. Their method, QLoRA, stores $\mat{W}_0$ in a
+4-bit format, converts each block back to bfloat16 just in time for each
+matrix multiplication, and trains ordinary LoRA adapters on top. Three ideas
+make it work: block-wise scaling, a 4-bit format matched to the shape of
+weight distributions, and some careful bookkeeping.
+
+\subsection{Quantisation in one paragraph}
+
+To \emph{quantise} a list of real numbers to 4 bits is to replace each by
+one of $2^4 = 16$ fixed values (a format may leave a code unused), the
+\emph{levels} $q_0 < q_1 < \dots < q_{15}$, chosen once and for all in $[-1, 1]$, and to store only the 4-bit
+index of the level. Weights are not confined to $[-1,1]$, so first we
+rescale. \emph{Absmax} scaling takes a block of weights $w_1,\dots,w_b$,
+computes its scale $c = \max_j\abs{w_j}$, maps each weight to the nearest
+level, $i_j = \argmin_i\abs{w_j/c - q_i}$, and stores the indices
+$i_1,\dots,i_b$ together with $c$. To use the weights, \emph{dequantise}:
+$\hat{w}_j = c\,q_{i_j}$. The largest weight in the block lands exactly on
+$\pm1$, so the levels are spread over the block's actual range.
+
+\subsection{Why blocks?}
+
+One scale per block, rather than one for the whole matrix, is essential, and
+Figure~\ref{fig:ch02-blockwise} shows why. Trained networks have occasional
+\emph{outlier} weights far larger than the rest. With a single absmax scale
+for the whole tensor, one outlier sets $c$, every ordinary weight becomes a
+tiny fraction of it, and almost all of them round to zero. With a scale per
+block of 64, an outlier spoils only its own block.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_blockwise.pdf}
+\caption{Why quantisation scales are set per block (synthetic: $4{,}096$
+Gaussian weights with standard deviation $0.02$, plus three outliers).
+Grey lines mark the 16 levels of the NF4 format introduced
+next (Figure~\ref{fig:ch02-nf4}). (a) One scale for the whole tensor: the outliers
+fix the scale, the ordinary weights crowd into the middle, and $79\%$ of
+them round to zero. (b) One scale per block of 64: the weights spread across
+all 16 levels and the mean squared error falls twenty-fold. Notice the
+log scale on the vertical axis.}
+\label{fig:ch02-blockwise}
+\end{figure}
+
+\subsection{NormalFloat: levels where the weights are}
+
+Which 16 levels? The obvious choice spaces them evenly, as integer formats
+do. The symmetric \emph{int4} format uses the 15 levels $k/7$ for
+$k = -7, \dots, 7$, that is $-1, -\frac{6}{7}, \dots, \frac{6}{7}, 1$,
+leaving one of the 16 codes unused so that zero is a level and the format is
+symmetric. But pretrained weights are not spread evenly. They are roughly
+normally distributed around zero, so most of them sit near the middle of
+each block and only a few near its extremes. Evenly spaced levels therefore
+waste codes: the outermost levels are rarely used, while the crowded middle
+is quantised coarsely (Figure~\ref{fig:ch02-nf4}, coral).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_nf4.pdf}
+\caption{The 4-bit NormalFloat format. (a) The 16 NF4 levels (blue) sit at
+quantiles of the normal density they were cut from; shaded bands are the
+regions that round to each level, alternately dark and light. Evenly spaced
+int4 levels (coral) are shown for contrast. (b) How often each level is used
+when blocks of 64 Gaussian weights are absmax-scaled and rounded. Notice how
+int4 piles its usage onto a few central levels and wastes its outer ones,
+while NF4 spreads its usage across all sixteen. The end levels $\pm1$ are
+used just once per block between them, by the weight that set the scale.}
+\label{fig:ch02-nf4}
+\end{figure}
+
+The fix is to space the levels so that each is used about equally often.
+There's an information-theoretic reason to want that: a 4-bit index can
+carry at most $\log_2 16 = 4$ bits of information, and it carries all four
+only when the 16 values are equally likely (entropy is maximised by the
+uniform distribution, \seevol{3}{Chapter 7}). For normally distributed
+weights, ``equally likely'' means placing the levels at \emph{quantiles} of
+the normal distribution. The $q$-quantile is the value with a fraction $q$
+of the probability below it, $\Phi^{-1}(q)$, where $\Phi$ is the standard
+normal CDF. Put the levels at evenly spaced values of $q$ and the same
+amount of probability lies between each pair of neighbours, so each level
+catches roughly the same share of the weights: close together near zero,
+where the density is high, and far apart in the tails.
+
+\begin{definition}{4-bit NormalFloat (NF4)}{ch02-nf4}
+Let $\Phi^{-1}$ be the inverse CDF of the standard normal distribution and
+fix a small offset $\delta = \tfrac12\bigl(\tfrac{1}{32}+\tfrac{1}{30}\bigr)
+\approx 0.0323$. Form eight positive and seven negative quantiles,
+\begin{align*}
+\tilde q^{+}_i &= \Phi^{-1}\!\Bigl(\tfrac12 + \tfrac{i}{8}\bigl(\tfrac12-\delta\bigr)\Bigr),
+  && i = 1,\dots,8,\\
+\tilde q^{-}_j &= -\Phi^{-1}\!\Bigl(\tfrac12 + \tfrac{j}{7}\bigl(\tfrac12-\delta\bigr)\Bigr),
+  && j = 1,\dots,7,
+\end{align*}
+add the value $0$, and divide all sixteen by the largest, $\tilde q^{+}_8 =
+\Phi^{-1}(1-\delta) \approx 1.848$. The resulting levels, rounded, are
+\begin{center}
+\small
+$-1,\ -0.696,\ -0.525,\ -0.395,\ -0.284,\ -0.185,\ -0.091,\ 0,$\\
+$0.080,\ 0.161,\ 0.246,\ 0.338,\ 0.441,\ 0.563,\ 0.723,\ 1 .$
+\end{center}
+NF4 quantisation is absmax quantisation (above) with these levels, applied
+in blocks of 64 weights.
+\end{definition}
+
+Each odd-looking choice has a reason. The offset $\delta$ is there because
+$\Phi^{-1}(1) = +\infty$; pulling the outermost probability in to
+$1-\delta$ gives a finite extreme level. The asymmetry, eight levels above
+zero and seven below, buys an \emph{exact} zero while using all 16 codes;
+with an even number of levels placed symmetrically, zero would fall between
+two of them.\sidenote{The levels in the definition were recomputed for this
+book from the formula, with the $\delta$ of the reference implementation,
+and match those published with QLoRA.}
+
+Figure~\ref{fig:ch02-nf4} shows the result. The NF4 levels crowd together
+near zero and spread out in the tails, exactly where a normal distribution
+is dense and sparse. On Gaussian weights quantised in blocks of 64, the
+NF4 codes are used far more evenly than int4's, carrying $3.88$ of the
+possible $4$ bits against int4's $3.50$, and the mean squared quantisation
+error is $27\%$ lower. Equal usage is not quite the same as the smallest
+possible squared error (the classical Lloyd--Max quantiser minimises that
+directly), but it is close, and it is simple.
+
+\begin{example}{Quantising one block to NF4}{ch02-nf4}
+Real blocks have 64 weights; let's do one with 8 so that every step fits
+in a small table: the weights $w_j$ in the first row below.
+
+\emph{Scale.} $c = \max_j\abs{w_j} = 0.88$. Divide every weight by it.
+
+\emph{Round to the nearest level.} The decision boundaries are the
+midpoints between neighbouring levels. For instance $0.136$ lies above the
+midpoint $0.120$ of $0.080$ and $0.161$, so it becomes $0.161$; $-0.602$ lies
+above the midpoint $-0.611$ of $-0.696$ and $-0.525$, so it becomes $-0.525$.
+The table shows all eight, with each level's index (its position in the
+list of Definition~\ref{def:ch02-nf4}, counting from $0$), which is what is
+stored.
+
+\emph{Dequantise.} Multiply each level by $c$ to get $\hat w_j$. The
+last row is the error $w_j - \hat w_j$.
+\begin{center}
+\footnotesize\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}l@{\hspace{6pt}}rrrrrrrr@{}}
+\toprule
+$w_j$ & $0.12$ & $-0.53$ & $0.04$ & $0.88$ & $-0.21$ & $0.30$ & $-0.07$ & $0.61$\\
+$w_j/c$ & $0.136$ & $-0.602$ & $0.045$ & $1$ & $-0.239$ & $0.341$ & $-0.080$ & $0.693$\\
+level & $0.161$ & $-0.525$ & $0.080$ & $1$ & $-0.284$ & $0.338$ & $-0.091$ & $0.723$\\
+index & $9$ & $2$ & $8$ & $15$ & $4$ & $11$ & $6$ & $14$\\
+$\hat w_j$ & $0.142$ & $-0.462$ & $0.070$ & $0.880$ & $-0.250$ & $0.297$ & $-0.080$ & $0.636$\\
+error & $-0.022$ & $-0.068$ & $-0.030$ & $0$ & $0.040$ & $0.003$ & $0.010$ & $-0.026$\\
+\bottomrule
+\end{tabular}
+\end{center}
+The largest error belongs to $-0.53$, which fell in the coarsely spaced
+tail; weights near zero are reproduced to within $0.03$.
+
+\emph{Storage.} Eight 4-bit indices plus one 32-bit scale is $64$ bits, or
+$8$ bits per weight. With blocks of 64 the scale's share drops to
+$32/64 = 0.5$ bits per weight, for $4.5$ in all.
+\end{example}
+
+\subsection{Squeezing the last half-bit, and paging}
+
+That last line points at the second idea. Half a bit per weight for the
+scales is $12.5\%$ on top of the 4-bit codes, about $4$\,GB for a 65B model.
+QLoRA's \emph{double quantisation} quantises the scales themselves: the
+32-bit block scales are stored as 8-bit numbers, in groups of 256, each
+group with one 32-bit scale of its own. The overhead per weight becomes
+\begin{equation*}
+\frac{8}{64} + \frac{32}{64\times256} = 0.125 + 0.002 = 0.127 \text{ bits},
+\end{equation*}
+down from $0.5$: a saving of about $0.37$ bits per weight, or about $3$\,GB
+for a 65B model. All told, the frozen weights cost about $4.127$ bits, just
+over half a byte, each, which is how the QLoRA bars of
+Figure~\ref{fig:ch02-memory} were computed.
+
+The third idea handles memory \emph{spikes}: a long sequence can briefly
+need far more activation memory than usual. QLoRA's \emph{paged optimisers}
+use the unified-memory feature of NVIDIA GPUs to move the adapters'
+optimiser states out to ordinary RAM when the GPU runs short, and back when
+they are needed, much as an operating system pages memory to disk.
+
+\subsection{Putting it together}
+
+Figure~\ref{fig:ch02-qlora} assembles the pieces into one layer. The frozen
+weights live on the GPU as NF4 codes plus double-quantised scales. When the
+layer runs, each block is dequantised to bfloat16 and the multiplication is
+done in bfloat16 as usual; the quantisation affects only what is
+\emph{stored}. The LoRA path is ordinary bfloat16. In the backward pass the
+gradient flows through the dequantised $\mat{W}_0$ to the layer's input,
+because earlier layers' adapters need it, but no gradient is stored for
+$\mat{W}_0$ and no optimiser state exists for it.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[font=\small,
+  box/.style={lmnode, minimum height=0.8cm},
+  note/.style={font=\footnotesize, text=black!65, align=left}]
+  \node[draw=accent!60, fill=accent!8, rounded corners=3pt, align=center,
+        font=\footnotesize, inner sep=4pt] (q) at (4,3.05)
+        {stored: $\mat{W}_0$ as 4-bit NF4 codes\\+ double-quantised block scales};
+  \node[box, draw=black!45, fill=black!5] (W) at (4,1.3) {$\mat{W}_0\vect{x}$ in bfloat16};
+  \draw[lmarrow] (q) -- node[right, note] {dequantise\\just in time} (W);
+  \node (x) at (0,0) {$\vect{x}$};
+  \node[box, draw=lmcoral!80!black, fill=lmcoral!12] (A) at (2.4,-1.2) {$\mat{A}$};
+  \node[box, draw=accent, fill=accent!14] (B) at (5.6,-1.2) {$\mat{B}$};
+  \node[circle, draw=black!60, inner sep=1.2pt] (p) at (8,0) {$+$};
+  \node (h) at (9.0,0) {$\vect{h}$};
+  \draw[lmarrow] (x) |- (W);
+  \draw[lmarrow] (x) |- (A);
+  \draw[lmarrow] (A) -- node[above, font=\footnotesize] {$r$ numbers} (B);
+  \draw[lmarrow] (W) -| (p);
+  \draw[lmarrow] (B) -| node[pos=0.25, below, font=\footnotesize] {$\times\,\alpha/r$} (p);
+  \draw[lmarrow] (p) -- (h);
+  \draw[-{Stealth[length=2mm]}, thick, lmcoral, densely dashed]
+     ([yshift=5pt]W.west) -- (0.25,1.47) -- (0.25,0.3);
+  \node[note, text=lmcoral!80!black, anchor=south west] at (-0.05,1.55)
+     {gradient flows\\back to $\vect{x}$};
+  \node[note, text=black!55, anchor=south west] at (5.95,1.42) {frozen: no gradient\\or optimiser state};
+  \node[note, anchor=north, align=center] at (4,-1.8)
+     {trainable adapters in bfloat16, with gradients and AdamW states\\
+      (states paged to CPU memory if the GPU runs short)};
+\end{tikzpicture}
+\caption{One QLoRA layer. The frozen weights are stored in about 4.1 bits
+each and expanded to bfloat16 only for the moment of the multiplication; the
+adapters are ordinary LoRA. Notice that gradients still flow \emph{through}
+the frozen path (dashed), because adapters in earlier layers need them, but
+nothing is ever written back to $\mat{W}_0$.}
+\label{fig:ch02-qlora}
+\end{figure}
+
+Does all this squeezing hurt? Dettmers and colleagues found that, on the
+academic benchmarks they tested, QLoRA with NF4 matched both 16-bit LoRA and
+16-bit full fine-tuning, and that it made fine-tuning a 65-billion-parameter
+model possible on a single 48\,GB GPU. Their best chat model, Guanaco,
+trained on the OpenAssistant data in about 24 hours on one GPU, reached
+$99.3\%$ of ChatGPT's score on the Vicuna benchmark, in which GPT-4 judges
+pairs of answers. That number deserves the scepticism we will develop for
+model-judged evaluations in Chapter~\ref{ch:08}, but the paper's other
+finding fits this chapter perfectly: a $9{,}000$-example subset of the
+high-quality OpenAssistant data produced a better chatbot than a
+$450{,}000$-example subset of the Flan collection. Quality beat quantity
+again.
+
+\begin{inpractice}
+A few rules of thumb have settled out of LoRA and QLoRA practice. Apply
+adapters to \emph{all} linear layers, attention and feed-forward alike; the
+QLoRA paper found this mattered more than the rank, and the original LoRA
+paper's choice of adapting only the query and value projections usually
+leaves performance on the table. Ranks between 8 and 64 cover most SFT
+jobs. Learning rates are typically around $10^{-4}$, roughly ten times
+higher than for full fine-tuning; a common rationale is that the whole
+update must be grown inside $\mat{B}$ from zero, rather than being a
+small nudge to weights that already have the right size. If you add new
+special tokens, their embedding and output rows must be trained too, since
+a frozen, freshly initialised row cannot learn what \texttt{<|end|>} means. And when merging a QLoRA adapter for
+deployment, merge it into the original 16-bit weights rather than into the
+4-bit ones, then quantise again if you need to.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch02-summary}
+
+Supervised fine-tuning is the pretraining loss applied to a small, curated
+set of demonstrations, with only the assistant's tokens scored. Because it
+is maximum likelihood, it minimises the KL divergence from the
+demonstrators to the model, so its best possible outcome is a copy of the
+demonstrators, mistakes included. That is why the source of the
+demonstrations matters so much, why a thousand excellent examples can beat
+a hundred thousand mediocre ones, and why SFT teaches a model how to
+respond far more than what it knows. Turning conversations into training
+data takes a chat template, a loss mask and a deliberate choice of
+averaging, each a classic source of silent bugs. And because the change SFT
+makes is small, it can be made cheaply: LoRA trains a low-rank update whose
+cost and limits are both described by the SVD, and QLoRA stores the frozen
+model in about four bits per weight, at quantiles of the normal
+distribution, putting fine-tuning of large models on a single GPU.
+
+\begin{recap}
+\begin{itemize}
+\item You can write the SFT objective with its loss mask, and derive that it
+equals an expected KL divergence from the demonstrators plus a constant, so
+that its optimum is a copy of the demonstration distribution.
+\item You can explain why SFT is mass-covering and what that implies for
+noisy or sloppy demonstrations.
+\item You can describe the three main sources of demonstrations and the
+characteristic weakness of each, including why imitating a stronger model
+copies its style more readily than its knowledge.
+\item You can render a conversation with a chat template, say which tokens
+are scored, and explain why special tokens and the end-of-turn target
+matter.
+\item You can compute token-mean and sequence-mean losses, and spot the
+gradient-accumulation bug that silently switches one for the other.
+\item You can state the Superficial Alignment Hypothesis, the LIMA evidence
+for it, and why validation loss is a poor guide to SFT quality.
+\item You can derive LoRA's parameter count and gradients, and explain its
+initialisation and its $\alpha/r$ scale.
+\item You can use the Eckart--Young theorem to say what a rank-$r$ update
+can and cannot capture.
+\item You can construct the NF4 levels, quantise and dequantise a block by
+hand, and account for the memory saved by QLoRA's double quantisation.
+\end{itemize}
+\end{recap}
+
+SFT gives us a model that responds in the right format and voice, but it
+can never be better than its demonstrations, and it has never been told
+that anything it does is bad. The next step of the recipe changes the kind
+of data we collect: instead of asking people to write good answers, we ask
+them to compare two of the model's own answers and say which is better.
+Chapter~\ref{ch:03} shows how to turn those comparisons into a learnt
+judge, a reward model, and why optimising against such a judge is both
+powerful and dangerous.
+
+\exercisesection
+\begin{exlist}
+\item\label{exr:ch02-words} \easy A colleague is surprised that LIMA's
+$1{,}000$ examples could change the behaviour of a model pretrained on over a
+trillion tokens. In a few paragraphs, explain
+(a) what the Superficial Alignment Hypothesis claims and how the
+mixture-of-authors picture makes it plausible; (b) one piece of evidence
+for it besides LIMA's headline result; and (c) one kind of fine-tuning goal
+for which you would \emph{not} expect a thousand examples to be enough, and
+why.
+
+\item\label{exr:ch02-template} \easy Using the template of
+Figure~\ref{fig:ch02-template}, write out the training sequence for this
+conversation: system message \emph{You are a concise assistant.}; user
+\emph{Name a prime number.}; assistant \emph{7}; user \emph{Another?};
+assistant \emph{11}. (a) Mark every token whose prediction is scored.
+(b) A colleague's data pipeline forgets to append \texttt{<|end|>} after
+assistant messages. Describe what the fine-tuned model will do at inference
+time, and why. (c) Another pipeline appends it but sets its label to
+$-100$. What happens now?
+
+\item\label{exr:ch02-maskcalc} \medium A two-turn conversation has two
+assistant messages. The model gives the scored tokens of the first (three
+tokens, end-of-turn included) probabilities $0.8$, $0.5$, $0.9$, and those of
+the second (two tokens) $0.4$, $0.7$. The prompt side (system, user and
+template tokens) has 11 predictions with an average loss of $2.0$ nats.
+(a) Compute the masked loss of Equation~\eqref{eq:ch02-masked}.
+(b) Compute the loss if nothing were masked, and say which tokens would
+dominate the gradient.
+(c) Compute the mean loss of each assistant turn separately. If the two
+turns were instead stored as two separate training examples and combined
+with a sequence mean, what loss would result?
+
+\item\label{exr:ch02-accum} \medium A batch is processed as two
+micro-batches. Micro-batch 1 holds two conversations with $10$ and $30$
+scored tokens and total losses $8$ and $15$; micro-batch 2 holds one with
+$160$ scored tokens and total loss $192$.
+(a) Compute the token mean over the whole batch.
+(b) Compute the value produced by averaging the two micro-batches' own token
+means, and the per-token weight each scheme gives a token in each
+micro-batch.
+(c) Compute the sequence mean. Which of (a) and (c) does the buggy
+implementation in (b) resemble more, and is it equal to either?
+
+\item\label{exr:ch02-klderiv} \medium (a) Starting from
+$\mathcal{L}(\bm\theta) = -\E_{x}\E_{y\sim p_{\mathcal{D}}(\cdot\given x)}
+[\log\pi_{\bm\theta}(y\given x)]$, derive Equation~\eqref{eq:ch02-kl}, naming
+each step. (b) A team collects demonstrations for one prompt from two
+labellers. The careful one (80\% of the data) writes \emph{great},
+\emph{okay} and \emph{wrong} responses with probabilities $0.9$, $0.1$, $0$;
+the sloppy one (20\%) with probabilities $0.2$, $0.5$, $0.3$. What is the
+optimal SFT policy, how often does it answer wrongly, and what is the
+minimum achievable loss? (c) What is the loss of a model that copies the
+careful labeller exactly, on this mixed data? What does this tell you about
+why SFT cannot ``ignore'' the sloppy labeller?
+
+\item\label{exr:ch02-loracount} \medium For the Llama-2-7B shape of
+Example~\ref{ex:ch02-count}:
+(a) count the trainable parameters of rank-8 LoRA applied only to the query
+and value projections, as in the original LoRA paper, and as a percentage of
+$6.74$ billion;
+(b) do the same for rank-8 LoRA on all seven linear maps of each block;
+(c) give the training-state memory of each at 16 bytes per trainable
+parameter;
+(d) explain why neither choice changes the cost of running the merged model.
+
+\item\label{exr:ch02-init} \hard This exercise looks at LoRA trained with
+plain gradient descent instead of Adam. Use the notation of
+Equations~\eqref{eq:ch02-lora}--\eqref{eq:ch02-gradA} with $s$ for the
+scale.
+(a) Show that if $\mat{A} = \mat{0}$ and $\mat{B} = \mat{0}$, every gradient
+step leaves them at zero.
+(b) Start from $\mat{B} = \mat{0}$ and $\mat{A}$ with independent zero-mean
+entries of variance $\sigma^2$. Show that after one gradient-descent step
+with learning rate $\eta$ on a single example, $\Delta\mat{W} =
+-\eta s^2\,\vect{g}\,\vect{x}\T\mat{A}\T\mat{A}$.
+(c) Show that $\E[\mat{A}\T\mat{A}] = r\sigma^2\mat{I}_k$, and hence that
+$\E[\Delta\mat{W}] = -\eta s^2 r\sigma^2\,\vect{g}\,\vect{x}\T$.
+(d) How does the expected first update scale with $r$ when $s = \alpha/r$,
+and when $s = \alpha/\sqrt{r}$? Compare with the Adam argument of the
+chapter.
+
+\item\label{exr:ch02-ey} \medium The ideal update for a $1000\times1000$
+layer has singular values $3$, $1.5$, $0.5$, $0.2$, $0.1$, and all others zero.
+(a) Using Equation~\eqref{eq:ch02-ey}, compute the smallest squared error
+achievable by rank-$r$ LoRA for $r = 1, 2, 3, 4$, and the fraction of
+$\norm{\Delta\mat{W}^\star}_F^2$ it represents.
+(b) What is the smallest rank that captures at least $95\%$ of
+$\norm{\Delta\mat{W}^\star}_F^2$, and how many trainable parameters does it
+need, compared with full fine-tuning of the layer?
+(c) Explain why, with noisy training data, a rank-5 adapter might generalise
+better than full fine-tuning even though both can represent
+$\Delta\mat{W}^\star$ exactly.
+
+\item\label{exr:ch02-nf4calc} \medium Quantise the block
+$\vect{w} = (0.05,\ -0.40,\ 0.22,\ -0.10)$ to NF4 using the levels of
+Definition~\ref{def:ch02-nf4}.
+(a) Give the scale, the chosen levels, the dequantised weights and the
+errors.
+(b) Repeat with the int4 levels $k/7$, $k = -7,\dots,7$, and compare the mean
+squared errors. Does the result contradict the chapter's claim that NF4 is
+more accurate?
+(c) With blocks of $32$ instead of $64$, how many bits per weight does the
+format cost with 32-bit scales, and with double quantisation (8-bit scales
+in groups of 256, each with a 32-bit scale)?
+
+\item\label{exr:ch02-code} \medium \emph{Coding.} Write a NumPy function
+that quantises a weight vector to NF4 with absmax scaling in blocks of a
+given size, and returns the dequantised weights. Build the NF4 levels from
+Definition~\ref{def:ch02-nf4} using \texttt{scipy.stats.norm.ppf}. Apply it
+to $2^{20}$ weights drawn from $\mathcal{N}(0, 0.02^2)$ in which a random
+$0.1\%$ have been multiplied by $10$, for block sizes $16, 64, 256, 1024,
+4096$. Report the mean squared error and the storage cost in bits per weight
+(4 bits plus a 32-bit scale per block). Which block size would you choose,
+and why do you think QLoRA chose 64?
+\end{exlist}

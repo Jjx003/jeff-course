@@ -94,32 +94,33 @@ pr = T.softmax(hans.forward(xt))[0]
 print("tagged cross: Hans network probabilities", np.round(pr, 3))
 b = 0.95
 a1 = axin(1.55, 0.3, b, b); a2 = axin(1.55 + b + 0.1, 0.3, b, b)
-gimg(a1, xt[0, 0], f"called {NAMES[int(pr.argmax())]} ($p={pr.max():.2f}$)", col=lm.CORAL)
+plab = "$p>0.99$" if pr.max() > 0.99 else f"$p={pr.max():.2f}$"
+gimg(a1, xt[0, 0], f"called {NAMES[int(pr.argmax())]} ({plab})", col=lm.CORAL)
 cm = np.maximum(T.upsample(T.cam(hans, xt, 0)[0]), 0)
 a2.imshow(cm / cm.max(), cmap=HEAT, vmin=0, vmax=1, interpolation="bilinear")
 a2.contour(xt[0, 0], levels=[0.6], colors=["#555555"], linewidths=0.4, alpha=0.7)
 a2.set_xticks([]); a2.set_yticks([])
 for s in a2.spines.values():
-    s.set_color("#BBBBBB"); s.set_linewidth(0.5)
+    s.set_visible(True); s.set_color("#BBBBBB"); s.set_linewidth(0.5)
 a2.set_title("its CAM for ring", fontsize=7.5, pad=2.5)
 fig.text(1.55 / W, 1.58 / H, "(b) a test cross with the tag added", fontsize=7.5, ha="left", va="bottom")
 # (c) bars
 a = axin(4.6, 0.32, 1.65, 1.13)
-labels = ["test set tagged\nlike training", "rings without\nthe tag", "non-rings with\nthe tag added"]
+labels = ["accuracy, test set\ntagged like training", "untagged rings\ncalled ring", "tagged non-rings\ncalled ring"]
 ys = np.arange(3)
 hv = np.array(res["hans"]); cv = np.array(res["ctrl"])
 a.barh(ys - 0.19, hv, height=0.36, color=lm.CORAL)
 a.barh(ys + 0.19, cv, height=0.36, color=lm.GRAY)
 for y, v in zip(ys, hv):
-    a.text(v + 0.02, y - 0.19, f"{v:.0%}", va="center", fontsize=7, color=lm.CORAL)
+    a.text(v + 0.02, y - 0.19, f"{v:.0%}", va="center", fontsize=7.5, color=lm.CORAL)
 for y, v in zip(ys, cv):
-    a.text(v + 0.02, y + 0.19, f"{v:.0%}", va="center", fontsize=7, color=lm.GRAY)
-a.set_yticks(ys); a.set_yticklabels(labels, fontsize=7)
-a.set_ylim(2.55, -0.5); a.set_xlim(0, 1.55)
-a.set_xticks([0, 0.5, 1]); a.set_xticklabels(["0", "50%", "100%"], fontsize=7)
+    a.text(v + 0.02, y + 0.19, f"{v:.0%}", va="center", fontsize=7.5, color=lm.GRAY)
+a.set_yticks(ys); a.set_yticklabels(labels, fontsize=7.5)
+a.set_ylim(2.55, -0.95); a.set_xlim(0, 1.25)
+a.set_xticks([0, 0.5, 1]); a.set_xticklabels(["0", "50%", "100%"], fontsize=7.5)
 a.spines["bottom"].set_bounds(0, 1)
 a.tick_params(axis="y", length=0)
-a.text(1.55, 1.55, "trained\nwith tag", color=lm.CORAL, fontsize=7, va="center", ha="right")
-a.text(1.55, 2.25, "trained\nwithout", color=lm.GRAY, fontsize=7, va="center", ha="right")
+a.text(0.03, -0.68, "trained with tag", color=lm.CORAL, fontsize=7.5, va="center", ha="left", weight="bold")
+a.text(0.72, -0.68, "without", color=lm.GRAY, fontsize=7.5, va="center", ha="left", weight="bold")
 fig.text(3.75 / W, 1.58 / H, "(c) what each network learned", fontsize=7.5, ha="left", va="bottom")
 lm.save(fig, __file__, "ch05_shortcut")

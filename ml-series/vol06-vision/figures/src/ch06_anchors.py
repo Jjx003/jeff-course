@@ -58,8 +58,8 @@ for j in range(len(gt)):
 
 fig, axes = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 1.95),
                          gridspec_kw=dict(wspace=0.05))
-for ax in axes:
-    ax.imshow(rgb * 0.6 + 0.4, interpolation="lanczos")
+for ax, wash in zip(axes, (0.62, 0.4)):
+    ax.imshow(rgb * (1 - wash) + wash, interpolation="lanczos")
     ax.set_xticks([]); ax.set_yticks([])
     for sp in ax.spines.values():
         sp.set_visible(False)
@@ -78,8 +78,15 @@ for k in range(9):
     a = A[9 * i0 + k]
     s = sizes[k // 3]
     ax.add_patch(Rectangle((a[0], a[1]), a[2] - a[0], a[3] - a[1], fc="none",
-                           ec=scol[s], lw=0.9))
+                           ec=scol[s], lw=1.25))
 ax.plot(px, py, "o", color="white", ms=2.5, mec=lm.INK, mew=0.5)
+ax.text(10, 10, "sizes: 64  128  256  px", ha="left", va="top", fontsize=7, color="white",
+        bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="none", alpha=0.9))
+for txt, dx, col in [("sizes:", 0, lm.INK), ("64", 22, scol[64]), ("128", 34, scol[128]),
+                     ("256", 51, scol[256]), ("px", 65, lm.INK)]:
+    ax.annotate(txt, (10, 10), xytext=(dx, 0), textcoords="offset points", ha="left",
+                va="top", fontsize=7, color=col,
+                fontweight="bold" if col not in (lm.INK,) else "normal")
 ax.set_title("(a) 9 anchors at one grid cell", fontsize=8.5, loc="left", pad=3)
 
 ax = axes[1]

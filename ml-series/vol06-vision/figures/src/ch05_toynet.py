@@ -141,8 +141,10 @@ def texture(kind, rng, period=6.0):
 SILHOUETTES = ["disk", "box", "bigtriangle", "plus"]
 
 
-def render_textured(shape_idx, tex_kinds, rng, noise=0.05):
-    """shape_idx: array of silhouette indices; tex_kinds: list of texture names."""
+def render_textured(shape_idx, tex_kinds, rng, noise=0.05, bg=(0.05, 0.15), lo=0.3, amp=0.7):
+    """shape_idx: array of silhouette indices; tex_kinds: list of texture names.
+    A dark background (grey level in `bg`) and a silhouette whose pixels run
+    from `lo` (texture 'off') to `lo + amp` (texture 'on')."""
     n = len(shape_idx)
     X = np.zeros((n, 1, S, S))
     for i in range(n):
@@ -150,8 +152,8 @@ def render_textured(shape_idx, tex_kinds, rng, noise=0.05):
         cx, cy = rng.uniform(size + 1.5, S - size - 1.5, 2)
         m = shape_mask(SILHOUETTES[shape_idx[i]], cx, cy, size, rng.uniform(0, 2 * np.pi))
         tex = texture(tex_kinds[i], rng)
-        bg = rng.uniform(0.35, 0.5)
-        img = bg * (1 - m) + m * (0.12 + 0.8 * tex)
+        b = rng.uniform(*bg)
+        img = b * (1 - m) + m * (lo + amp * tex)
         img = img + rng.normal(0, noise, (S, S))
         X[i, 0] = np.clip(img, 0, 1)
     return X

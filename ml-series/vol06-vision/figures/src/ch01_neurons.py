@@ -81,7 +81,7 @@ def fig_simple_complex():
     ax = axs[2]
     ax.plot(pos, simple / m, color=lm.ACCENT, label="simple")
     ax.plot(pos, complex_ / m, color=lm.CORAL)
-    ax.text(4.0, 0.62, "simple cell", color=lm.ACCENT, fontsize=7.5)
+    lm.annotate(ax, "simple\ncell", (-2.4, 0.55), (-9, 0.25), color=lm.ACCENT, ha="center", va="center")
     ax.text(-18, 1.12, "complex cell", color=lm.CORAL, fontsize=7.5)
     ax.set_xlabel("bar position (pixels)", fontsize=7.5)
     ax.set_ylim(0, 1.25); ax.set_yticks([0, 0.5, 1])

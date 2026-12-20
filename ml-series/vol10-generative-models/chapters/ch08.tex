@@ -1,0 +1,1455 @@
+% ============================================================
+% Volume 10, Chapter 8 — Judging Generators and the Road Ahead
+% Figures: figures/src/ch08_pixels.py (pixel distances),
+%   ch08_scores.py (Inception Score bars, 1D W2 coupling, FD parts),
+%   ch08_toys.py (FD blindness, k-NN balls, temperature trade-off,
+%   memorisation), ch08_bias.py (finite-sample bias of FD),
+%   ch08_unify.py (three corruptions, spectral view),
+%   ch08_collapse.py (refitting a Gaussian to its own samples).
+%   Helpers in ch08_common.py.  TikZ inline: the feature pipeline.
+% Notation: feature map phi: images -> R^d (d = 2048 for Inception-v3);
+%   real / generated feature means mu_r, mu_g and covariances Sigma_r,
+%   Sigma_g; classifier outputs p(y | x) over K classes; W_2 the
+%   2-Wasserstein distance; FD the Frechet distance (FID when phi is
+%   Inception-v3); k for the neighbour count in precision/recall.
+% ============================================================
+\epigraph{Essentially, all models are wrong, but some are useful.}{George
+E.\,P. Box and Norman R. Draper, \emph{Empirical Model-Building and Response
+Surfaces}, 1987}
+\chapter{Judging Generators and the Road Ahead}\label{ch:08}
+
+\begin{bridge}
+You have built every major family of generative model: VAEs, GANs,
+autoregressive models and flows, diffusion models and their continuous-time
+cousins, and you can steer them with guidance. What you can't yet do is
+\emph{grade} them, except by squinting at samples or, for toys, by
+consulting a density we wrote down ourselves. This chapter builds the
+report cards used for real generators, takes them apart to see what each
+one can and can't see, asks how to tell whether a model is copying its
+training data, and then steps back to see the whole volume as one family.
+\end{bridge}
+
+When Jonathan Ho and his colleagues introduced DDPM in 2020
+(Chapter~\ref{ch:05}), the headline result was a pair of numbers for
+unconditional samples on CIFAR-10, the dataset of tiny $32 \times 32$
+photographs: an Inception Score of $9.46$ and a Fréchet Inception Distance
+of $3.17$. The second number was the one that made people sit up, because
+it was better than most GANs of the day. And yet, if you stop and ask
+what it actually \emph{is}, it is surprisingly hard to say. Three point
+one seven what? Is $3$ nearly perfect, or merely good? Would real photos
+score $0$? Could a model score $3.17$ while producing nonsense, or by
+handing back its training images?
+
+Questions like these are not pedantry. Nearly every comparison in this
+volume's history (GANs versus VAEs, diffusion versus GANs, one guidance
+scale versus another) was settled by numbers like FID, and the people
+training generators watch them the way a pilot watches an altimeter. If
+the altimeter has quirks, you want to know them.
+
+So we'll build the instruments ourselves: first the Inception Score, then
+the Fréchet distance, which is a beautiful piece of probability once
+unpacked, then separate scores for fidelity and coverage, then human
+judges and a test for copying. Each time we'll find the blind spot by
+constructing a model that fools the score. Finally we'll stand back from
+the details. After seven chapters of apparently different machines, it
+turns out that most of them are variations on one idea: destroy data in a
+way you understand, and learn to undo it.
+
+% ------------------------------------------------------------
+\section{Comparing two piles of pictures}\label{sec:ch08-piles}
+
+Here is the problem in its barest form. We have two big piles of images.
+One holds real photographs, samples from $p_{\text{data}}$. The other holds
+samples from our model $p_{\bm\theta}$. We are not allowed to look up
+either density: real images don't come with one, and a GAN doesn't have
+one. All we can do is compare the piles. Statisticians call this the
+\emph{two-sample problem}: given samples from two distributions, how
+different are the distributions?
+
+Chapter~\ref{ch:03} gave us candidates, such as the Jensen--Shannon
+divergence and the Wasserstein (earth mover's) distance. But estimating any
+of them from samples in thousands of dimensions needs help, and the
+Wasserstein distance in particular is built on a notion of which images are
+near each other. The tempting choice is to treat each image as a vector of
+pixel values and use ordinary Euclidean distance. It is a bad choice,
+and Figure~\ref{fig:ch08-pixels} shows why.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_pixels.pdf}
+\caption{Pixel distance disagrees with your eyes. A synthetic $64\times 64$
+scene and three edits, each labelled with its root-mean-square pixel
+distance from the original (pixel values in $[0,1]$). Notice that the copy
+shifted two pixels to the right, which you can barely tell apart from the
+original, is the \emph{farthest} of the three; the smeared copy is the
+closest.}
+\label{fig:ch08-pixels}
+\end{figure}
+
+Shifting the scene by two pixels changes nothing a person cares about, yet
+it moves every edge of the brick pattern onto pixels that used to be dark,
+so the pixel distance is the largest of the three. Blurring destroys the
+bricks altogether, but most pixels change only a little, so it scores as
+the closest. A two-sample test built on pixel distances would rank
+generators by how well they reproduce exact pixel positions, which is not
+what we mean by a good image.
+
+What we want is a space in which distance tracks \emph{content}: two
+photos of dogs should be close, a dog and a dog shifted by two pixels
+should be very close, and a dog and a blur should be far apart. We have
+met such spaces before. A deep image classifier transforms its input,
+layer by layer, into a vector of features from which the class can be read
+off linearly (\seevol{6}{Chapter~5}), and those features are good enough
+that reusing them for new tasks is standard practice
+(\seevol{6}{Chapter~7}). So the field settled on a pragmatic recipe: pass
+both piles through a pretrained classifier, keep the vector of activations
+just before its final classification layer, and compare the two clouds of
+feature vectors instead of the two piles of pixels.
+
+\begin{keyidea}
+Generators are judged by comparing a large pile of samples with a large
+pile of real data, not image by image and not in pixel space, but as two
+clouds of points in the feature space of a pretrained network.
+\end{keyidea}
+
+The classifier of choice was Inception-v3, a descendant of the GoogLeNet
+architecture from \seevol{6}{Chapter~3}, trained on the 1.3 million
+labelled photographs of ImageNet. Its last pooling layer produces $d =
+2048$ numbers per image, so each image becomes a point
+$\bm\phi(\vect{x}) \in \R^{2048}$, where $\bm\phi$ stands for ``run the
+network up to that layer''.\sidenote{Here $\bm\phi$ is a fixed feature map, not the encoder parameters of Chapter~\ref{ch:02}; the letter is the one the metric literature uses.} Figure~\ref{fig:ch08-pipeline} shows the whole
+pipeline. Every metric in the next three sections is a different way of
+filling in its last box.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    pile/.style={draw=#1, fill=white, minimum width=1.0cm, minimum height=0.72cm, rounded corners=1pt},
+    lab/.style={font=\scriptsize\sffamily, text=black!70, align=center}]
+  % piles of images
+  \foreach \i in {2,1,0} {
+    \node[pile=black!55, fill=black!6] at (0.12*\i, 1.0+0.10*\i) {};
+    \node[pile=accent, fill=accent!8] at (0.12*\i, -1.0+0.10*\i) {};
+  }
+  \node[lab, above=0.42cm] at (0.12, 1.1) {real images\\$\vect{x} \sim p_{\text{data}}$};
+  \node[lab, below=0.36cm] at (0.12, -1.0) {generated images\\$\vect{x} \sim p_{\bm\theta}$};
+  % network
+  \node[trapezium, trapezium angle=72, shape border rotate=270, draw=black!60, fill=black!5,
+        minimum height=2.7cm, minimum width=1.1cm, font=\scriptsize\sffamily, align=center]
+        (net) at (2.85, 0) {frozen\\classifier\\$\bm\phi$};
+  \draw[lmarrow] (0.85, 1.05) -- (net.north west |- 0, 0.95);
+  \draw[lmarrow] (0.85, -0.95) -- (net.south west |- 0, -0.95);
+  % feature clouds
+  \begin{scope}[shift={(5.1, 1.0)}]
+    \foreach \x/\y in {-0.3/0.1, 0.0/0.25, 0.25/0.05, -0.1/-0.15, 0.2/-0.2, 0.4/0.2, -0.35/-0.1, 0.05/0.0, 0.3/-0.05, -0.2/0.3}
+      \fill[black!55] (\x, \y) circle (1.4pt);
+  \end{scope}
+  \begin{scope}[shift={(5.1, -1.0)}]
+    \foreach \x/\y in {-0.2/0.15, 0.1/0.2, 0.3/0.0, -0.05/-0.1, 0.15/-0.25, 0.45/0.25, -0.3/-0.05, 0.0/0.05, 0.35/-0.15, -0.15/0.3}
+      \fill[accent] (\x, \y) circle (1.4pt);
+  \end{scope}
+  \draw[lmarrow] (3.55, 0.95) -- (4.5, 1.0);
+  \draw[lmarrow] (3.55, -0.95) -- (4.5, -1.0);
+  \node[lab] at (5.15, 1.62) {features in $\R^{2048}$};
+  % comparison box
+  \node[lmnode, text width=2.7cm, font=\scriptsize\sffamily] (cmp) at (8.15, 0)
+       {compare the two clouds\\[2pt]
+        IS: \S\ref{sec:ch08-is}\\ FID: \S\ref{sec:ch08-fid}\\
+        precision \& recall: \S\ref{sec:ch08-pr}};
+  \draw[lmarrow] (5.75, 1.0) -- (cmp.north west);
+  \draw[lmarrow] (5.75, -1.0) -- (cmp.south west);
+  \draw[lmarrow] (cmp.east) -- ++(0.5, 0) node[right, font=\small] {score};
+\end{tikzpicture}
+\caption{The evaluation pipeline behind most published image-generation
+numbers. Both piles go through the same frozen, pretrained classifier; each
+image becomes a feature vector. The metrics differ only in how they compare
+the two clouds (the Inception Score, an exception, uses only the generated
+pile and the classifier's output probabilities).}
+\label{fig:ch08-pipeline}
+\end{figure}
+
+\begin{whybox}{Why should a network trained to name objects know anything about image quality?}
+It was never trained to judge quality, so it is fair to be suspicious. The
+argument for it is about \emph{invariances}. To classify well, a network has
+to ignore things that don't change the answer (small shifts, lighting,
+exact pixel noise) and respond strongly to things that do (shapes, parts,
+textures of objects). Those are roughly the same invariances we want in a
+similarity measure: a two-pixel shift should cost nothing, while missing
+legs or melted faces should cost a lot. There is also evidence. The paper
+that introduced FID showed that its score grows steadily as images are
+corrupted more and more by noise, blur and other disturbances, rising in
+step with how visibly damaged the images look. The catch, which we'll meet repeatedly, is
+that the network's notion of similarity is \emph{ImageNet's}: it is sharp
+about dog breeds and vague about anything ImageNet didn't care about.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{The Inception Score}\label{sec:ch08-is}
+
+The first widely used score came from an observation about what a good
+generator's samples should look like \emph{to a classifier}. Run each
+sample through Inception-v3, but this time keep its final output: a
+probability distribution $p(y \given \vect{x})$ over the $K = 1000$
+ImageNet classes. Two properties should hold.
+\begin{itemize}
+  \item Each individual sample should be unmistakably \emph{something}: a
+        dog, a lighthouse, a teapot. Then $p(y \given \vect{x})$ is
+        sharply peaked, with low entropy.
+  \item Across many samples, the generator should produce many different
+        things. Then the average prediction,
+        \begin{equation}\label{eq:ch08-marginal}
+          p(y) = \E_{\vect{x} \sim p_{\bm\theta}}\big[p(y \given \vect{x})\big],
+        \end{equation}
+        is spread out over many classes, with high entropy.
+\end{itemize}
+A blurry generator fails the first test; a generator that only makes dogs
+fails the second. The KL divergence from \seevol{3}{Chapter~7} measures
+exactly how different a sharp distribution is from a broad one, which
+suggests the following score.
+
+\begin{definition}{Inception Score}{ch08-is}
+Let $p_{\bm\theta}$ be a generator, $p(y \given \vect{x})$ the class
+probabilities a fixed pretrained classifier assigns to image $\vect{x}$
+($y \in \{1, \ldots, K\}$), and $p(y)$ their average over samples,
+Equation~\eqref{eq:ch08-marginal}. The \emph{Inception Score} is
+\begin{equation}\label{eq:ch08-is}
+  \mathrm{IS} = \exp\Big( \E_{\vect{x} \sim p_{\bm\theta}}
+     \Big[ \KL\big(p(y \given \vect{x}) \,\Vert\, p(y)\big) \Big] \Big).
+\end{equation}
+In practice the expectation is an average over a large batch of samples
+(typically $50{,}000$). Higher is better.
+\end{definition}
+
+Tim Salimans and colleagues proposed it in 2016, in a paper on improving
+GAN training, after finding that it agreed reasonably well with human
+judgements of their samples. Why that particular formula? It is a disguised
+form of a quantity from \seevol{3}{Chapter~7}.
+
+\begin{lemma}{The Inception Score measures mutual information}{ch08-is-mi}
+With $H$ denoting entropy in nats, the exponent in~\eqref{eq:ch08-is} is the
+mutual information between the generated image and its predicted label:
+\begin{align*}
+  \E_{\vect{x}}\big[\KL(p(y \given \vect{x}) \,\Vert\, p(y))\big]
+  &= H(y) - \E_{\vect{x}}\big[H(y \given \vect{x})\big] \\
+  &= I(\vect{x}; y),
+\end{align*}
+so that $\mathrm{IS} = e^{H(y)} \big/ e^{\E_{\vect{x}}[H(y \given \vect{x})]}$.
+\end{lemma}
+
+\begin{proof}
+Write out the KL divergence for one $\vect{x}$ and split the logarithm of a
+ratio into a difference, $\log(a/b) = \log a - \log b$:
+\begin{align*}
+  \KL(p(y \given \vect{x}) \,\Vert\, p(y))
+  &= \sum_y p(y \given \vect{x}) \log p(y \given \vect{x})
+    - \sum_y p(y \given \vect{x}) \log p(y) \\
+  &= -H(y \given \vect{x}) - \sum_y p(y \given \vect{x}) \log p(y).
+\end{align*}
+Now average over $\vect{x}$. The first term becomes
+$-\E_{\vect{x}}[H(y \given \vect{x})]$. In the second, $\log p(y)$ does not
+depend on $\vect{x}$, so by linearity of expectation we can move the
+average inside the sum, where it turns $p(y \given \vect{x})$ into $p(y)$ by
+definition~\eqref{eq:ch08-marginal}:
+$-\sum_y \E_{\vect{x}}[p(y \given \vect{x})] \log p(y) = -\sum_y p(y) \log
+p(y) = H(y)$. The difference $H(y) - \E_{\vect{x}}[H(y \given \vect{x})]$ is the
+definition of mutual information. Exponentiating, and using $e^{a-b} =
+e^a/e^b$, gives the last form.
+\end{proof}
+
+So the score is a mutual information in disguise, which raises a natural
+question about the outer exponential.
+
+\begin{whybox}{Why exponentiate? The mutual information alone would rank generators the same way.}
+It would, since $\exp$ is increasing. The exponential is there to make the
+number interpretable. The exponential of an entropy is an \emph{effective
+number of outcomes}: a uniform distribution over $m$ classes has entropy
+$\log m$, so $e^{H} = m$. (It is the same idea as perplexity for language
+models, \seevol{7}{Chapter~2}.) The lemma therefore says
+\[
+  \mathrm{IS} = \frac{\text{effective number of classes produced overall}}
+                     {\text{effective number of classes each image looks like}} .
+\]
+A generator that produces $m$ classes equally often, each image
+unambiguously one class, scores exactly $m$. The score runs from $1$
+(every image looks like the same mix of classes) up to $K$, here $1000$
+(Exercise~\ref{exr:ch08-is-bounds}).
+\end{whybox}
+
+A small example makes both forms of the score concrete, and shows how
+quickly it punishes a generator that stops producing variety.
+
+\begin{example}{An Inception Score by hand}{ch08-is}
+Take $K = 3$ classes and a generator that makes three kinds of image,
+equally often. Images of the first kind get $p(y \given \vect{x}) = (0.9,
+0.05, 0.05)$, and the other two kinds are the same with the $0.9$ moved to
+class 2 and class 3. The marginal is $p(y) = (\tfrac13, \tfrac13,
+\tfrac13)$. For an image of the first kind,
+\begin{align*}
+  \KL &= 0.9 \log\frac{0.9}{1/3} + 2 \times 0.05 \log\frac{0.05}{1/3} \\
+      &= 0.9 \times 0.9933 + 0.1 \times (-1.8971) = 0.7042 \text{ nats},
+\end{align*}
+and by symmetry the same for the other kinds, so $\mathrm{IS} = e^{0.7042}
+= 2.02$. Check with the lemma: $H(y) = \log 3 = 1.0986$ and $H(y \given
+\vect{x}) = -(0.9 \log 0.9 + 2 \times 0.05 \log 0.05) = 0.3944$, a difference
+of $0.7042$ again. In effective numbers: $3$ classes overall, divided by
+$e^{0.3944} = 1.48$ classes per image, gives $2.02$. Now suppose the
+generator collapses and makes only the first kind. Then $p(y) = (0.9, 0.05,
+0.05)$ equals every $p(y \given \vect{x})$, every KL is $0$, and
+$\mathrm{IS} = 1$, the minimum.
+\end{example}
+
+Figure~\ref{fig:ch08-is} plays the same game with ten classes and four
+generators. The first three behave as you would hope: sharp and varied
+scores well, blurry scores near the floor, and covering only half the
+classes drops the score from $5.8$ to $3.6$. The fourth is the problem.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_is.pdf}
+\caption{The Inception Score of four hypothetical generators over $K = 10$
+classes, computed exactly from each generator's classifier outputs. Grey:
+$p(y \given \vect{x})$ for three example samples. Colour: the marginal $p(y)$.
+Notice that (d), a generator that only ever produces one fixed image per
+class, gets the maximum possible score of $10$, far above (a), whose
+samples are varied.}
+\label{fig:ch08-is}
+\end{widefigure}
+
+Generator (d) has memorised one perfect image per class. Its samples are
+maximally confident and its marginal is uniform, so it achieves the
+highest possible score with no variety at all \emph{within} a class. The
+blind spot is built in: IS sees only the classifier's \emph{labels}, so
+anything a label doesn't capture (variety within a class, realism of the
+background, the number of eyes on a face) is invisible. And IS never looks
+at real data at all. It has no idea
+what the target distribution is; on a dataset of faces, where ImageNet's
+thousand classes are beside the point, it is close to meaningless. Shane
+Barratt and Rishi Sharma catalogued these and other problems in ``A Note on
+the Inception Score'' (2018). By then the field had already moved to a
+score that does compare against real data.
+
+% ------------------------------------------------------------
+\section{The Fréchet Inception Distance}\label{sec:ch08-fid}
+
+Go back to the two clouds of 2048-dimensional feature vectors. The simplest
+summary of a cloud is its centre and its spread: the mean vector and the
+covariance matrix. If the generator is good, the two clouds should have
+nearly the same centre and nearly the same shape. The Fréchet Inception
+Distance turns that intuition into a number by asking a precise question:
+if both clouds were Gaussian, how far apart would they be?
+
+\begin{intuition}
+Picture each cloud as a fuzzy ellipsoid: its mean is where it sits, its
+covariance is how it is stretched and tilted. Now imagine physically
+morphing one ellipsoid into the other by moving each bit of probability
+mass to a partner location, paying the squared distance it travels. The
+cheapest possible morph has two parts: slide the centre over, which costs
+the squared distance between the means; then reshape, which costs
+something that is zero only when the shapes agree. FID is the total bill.
+\end{intuition}
+
+\subsection{A distance between two Gaussians}
+
+The ``morphing'' cost is a relative of the earth mover's distance from
+Chapter~\ref{ch:03}, with squared distances in place of plain ones. For two
+distributions $P$ and $Q$, consider every way of pairing them up: every
+joint distribution of a pair $(\vect{X}, \vect{Y})$ whose marginals are $P$ and
+$Q$. Such a joint distribution is called a \emph{coupling}. The
+\emph{2-Wasserstein distance} is the cheapest average squared distance over
+all couplings,
+\begin{equation}\label{eq:ch08-w2}
+  W_2(P, Q)^2 = \min_{\text{couplings of } P,\,Q} \E\,\norm{\vect{X} - \vect{Y}}^2 .
+\end{equation}
+For Gaussians this minimum has a closed form, and in one dimension we can
+derive it in a few lines.
+
+\begin{theorem}{The distance between two one-dimensional Gaussians}{ch08-w2-1d}
+Let $X$ have mean $m_1$ and standard deviation $s_1$, and $Y$ have mean
+$m_2$ and standard deviation $s_2$. For \emph{every} coupling,
+\begin{equation}\label{eq:ch08-w2-bound}
+  \E(X - Y)^2 \;\geq\; (m_1 - m_2)^2 + (s_1 - s_2)^2 .
+\end{equation}
+If $X \sim \mathcal{N}(m_1, s_1^2)$ and $Y \sim \mathcal{N}(m_2, s_2^2)$, equality is
+achieved, so $W_2^2 = (m_1 - m_2)^2 + (s_1 - s_2)^2$.
+\end{theorem}
+
+\begin{proof}
+\emph{Strategy:} write $\E(X-Y)^2$ in terms of the means, variances and the
+one thing the coupling controls, the covariance of $X$ and $Y$; then bound
+the covariance.
+
+The variance of any random variable $Z$ satisfies $\E Z^2 = \Var Z +
+(\E Z)^2$. Apply it to $Z = X - Y$, whose mean is $m_1 - m_2$ and whose
+variance is $\Var X + \Var Y - 2\Cov(X, Y)$:
+\[
+  \E(X-Y)^2 = (m_1 - m_2)^2 + s_1^2 + s_2^2 - 2\Cov(X, Y) .
+\]
+The means and variances are fixed by the marginals; only $\Cov(X,Y)$
+depends on how we pair the values. By the Cauchy--Schwarz inequality
+(correlations lie in $[-1, 1]$), $\Cov(X, Y) \leq s_1 s_2$. Substituting,
+\[
+  \E(X-Y)^2 \geq (m_1 - m_2)^2 + s_1^2 + s_2^2 - 2 s_1 s_2
+            = (m_1 - m_2)^2 + (s_1 - s_2)^2 ,
+\]
+which is~\eqref{eq:ch08-w2-bound}. Nothing here used Gaussianity. For
+Gaussians, the bound is achieved by the coupling $Y = m_2 + (s_2/s_1)(X -
+m_1)$: it is a linear function of a Gaussian, hence Gaussian, with mean
+$m_2$ and standard deviation $s_2$ as required, and it is perfectly
+correlated with $X$, so $\Cov(X,Y) = s_1 s_2$.
+\end{proof}
+
+Figure~\ref{fig:ch08-w2} draws the winning coupling. It pairs each
+quantile of one distribution with the same quantile of the other: the
+leftmost bit of mass goes to the leftmost place, the median to the median.
+Any other pairing makes some paths cross and costs more.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_w2.pdf}
+\caption{The cheapest way to turn $\mathcal{N}(0, 1)$ into $\mathcal{N}(2, 0.5^2)$.
+(a) Pair every quantile with its partner (dots: the $5\%, 20\%, \ldots, 95\%$
+quantiles of each) and move it there. (b) Pairs $(X, Y)$ drawn independently
+(grey cloud) cost $\E(X-Y)^2 = 2^2 + 1 + 0.25 = 5.25$; the perfectly
+correlated pairing on the line costs $2^2 + (1 - 0.5)^2 = 4.25$, which by
+Theorem~\ref{thm:ch08-w2-1d} is the minimum.}
+\label{fig:ch08-w2}
+\end{figure}
+
+In $d$ dimensions the same reasoning goes through when both covariance
+matrices are diagonal. Then each distribution has independent coordinates,
+and $\E\norm{\vect{X}-\vect{Y}}^2 = \sum_i \E(X_i - Y_i)^2$. Each term is at
+least its one-dimensional bound, and the coordinate-by-coordinate quantile
+pairings achieve all of the bounds at once, so
+\begin{equation}\label{eq:ch08-w2-diag}
+  W_2^2 = \norm{\bm\mu_1 - \bm\mu_2}^2 + \sum_{i=1}^d (s_{1i} - s_{2i})^2
+  \qquad (\text{diagonal covariances}).
+\end{equation}
+Real feature covariances are not diagonal, and their principal axes point
+in different directions for the two clouds, so they can't both be made
+diagonal at once. The general answer, worked out in the early 1980s (by
+D.\,C. Dowson and B.\,V. Landau in 1982, among others), keeps the same
+structure.
+
+\begin{theorem}{The distance between two Gaussians}{ch08-w2-gauss}
+For $\mathcal{N}(\bm\mu_1, \mat\Sigma_1)$ and $\mathcal{N}(\bm\mu_2, \mat\Sigma_2)$ on
+$\R^d$,
+\begin{equation}\label{eq:ch08-frechet}
+  W_2^2 = \norm{\bm\mu_1 - \bm\mu_2}^2
+        + \tr\Big(\mat\Sigma_1 + \mat\Sigma_2 - 2\big(\mat\Sigma_1\mat\Sigma_2\big)^{1/2}\Big) .
+\end{equation}
+\end{theorem}
+
+When the covariances are diagonal, $\mat\Sigma_j = \diag(s_{j1}^2, \ldots,
+s_{jd}^2)$, the product $\mat\Sigma_1\mat\Sigma_2$ is diagonal with entries
+$s_{1i}^2 s_{2i}^2$, its square root has entries $s_{1i}s_{2i}$, and the
+trace becomes $\sum_i (s_{1i}^2 + s_{2i}^2 - 2s_{1i}s_{2i}) = \sum_i (s_{1i} -
+s_{2i})^2$, recovering~\eqref{eq:ch08-w2-diag}. In general, though, the
+formula contains an object you may not have met: the square root of a
+product of two matrices.
+
+\begin{whybox}{What is the square root of a matrix product?}
+For a symmetric positive semi-definite matrix $\mat{A}$ the square root is
+defined through its eigendecomposition (\seevol{1}{Chapter~5}): if
+$\mat{A} = \mat{V}\mat\Lambda\mat{V}\T$, then $\mat{A}^{1/2} = \mat{V}\mat\Lambda^{1/2}
+\mat{V}\T$, the unique positive semi-definite matrix whose square is
+$\mat{A}$. The product $\mat\Sigma_1\mat\Sigma_2$ is usually \emph{not}
+symmetric, but it is similar to one: $\mat\Sigma_1\mat\Sigma_2 =
+\mat\Sigma_1^{1/2}\big(\mat\Sigma_1^{1/2}\mat\Sigma_2\mat\Sigma_1^{1/2}\big)
+\mat\Sigma_1^{-1/2}$ (when $\mat\Sigma_1$ is invertible). Similar matrices have
+the same eigenvalues, and the middle matrix is symmetric positive
+semi-definite, so the eigenvalues of $\mat\Sigma_1\mat\Sigma_2$ are real and
+non-negative. Taking square roots of those eigenvalues defines
+$(\mat\Sigma_1\mat\Sigma_2)^{1/2}$, and its trace, the sum of the square-rooted
+eigenvalues, is
+\[
+  \tr\big(\mat\Sigma_1\mat\Sigma_2\big)^{1/2}
+  = \tr\big(\mat\Sigma_1^{1/2}\mat\Sigma_2\mat\Sigma_1^{1/2}\big)^{1/2},
+\]
+which is how careful code computes it. In the diagonal case it is just
+$\sum_i s_{1i}s_{2i}$.
+\end{whybox}
+
+Why should such a trace appear at all? Two observations answer that and
+take us most of the way to a proof. First, applying the one-dimensional
+identity from the proof of Theorem~\ref{thm:ch08-w2-1d} to each coordinate
+and adding gives, for any coupling,
+\begin{equation}\label{eq:ch08-w2-expand}
+  \E\norm{\vect{X} - \vect{Y}}^2 = \norm{\bm\mu_1 - \bm\mu_2}^2
+    + \tr\mat\Sigma_1 + \tr\mat\Sigma_2 - 2\tr\Cov(\vect{X}, \vect{Y}),
+\end{equation}
+where $\tr\Cov(\vect{X}, \vect{Y}) = \sum_i \Cov(X_i, Y_i)$ is the
+\emph{total} covariance between the pair. As in one dimension, the coupling
+enters only through this one number, and comparing
+with~\eqref{eq:ch08-frechet} shows what the theorem is really saying: the
+largest total covariance any coupling can achieve is
+$\tr(\mat\Sigma_1\mat\Sigma_2)^{1/2}$, the matrix version of $s_1 s_2$. The
+trace term reads ``total variance of one, plus total variance of the other,
+minus twice the best achievable alignment''.
+
+Second, rotating both distributions by the same orthogonal matrix changes
+no distances, so it doesn't change $W_2$. If the two ellipsoids share their
+principal axes (they may be stretched by different amounts along each),
+rotate those axes onto the coordinate axes; both covariances become
+diagonal and~\eqref{eq:ch08-w2-diag} applies. Only when one ellipsoid is
+tilted relative to the other does the full formula earn its keep. Proving
+that case means maximising $\tr\Cov(\vect{X}, \vect{Y})$ over every
+cross-covariance that keeps the joint covariance of $(\vect{X}, \vect{Y})$
+positive semi-definite, a longer exercise in matrix analysis that we won't
+reproduce; Dowson and Landau's paper gives it in full.
+
+\subsection{FID itself}
+
+\begin{definition}{Fréchet distance and FID}{ch08-fid}
+Let $\bm\phi$ map an image to a feature vector in $\R^d$. Let $\bm\mu_r,
+\mat\Sigma_r$ be the mean and covariance of $\bm\phi(\vect{x})$ over real images,
+and $\bm\mu_g, \mat\Sigma_g$ the same over generated images. The
+\emph{Fréchet distance} between the two feature distributions is
+\begin{equation}\label{eq:ch08-fid}
+  \mathrm{FD} = \underbrace{\norm{\bm\mu_r - \bm\mu_g}^2}_{\text{mean term}}
+  + \underbrace{\tr\Big(\mat\Sigma_r + \mat\Sigma_g
+     - 2\big(\mat\Sigma_r\mat\Sigma_g\big)^{1/2}\Big)}_{\text{covariance term}},
+\end{equation}
+which is $W_2^2$ between Gaussians with those moments. When $\bm\phi$ is the
+2048-dimensional pooling layer of Inception-v3, FD is the \emph{Fréchet
+Inception Distance} (FID). Lower is better; the minimum, $0$, is reached
+exactly when the means and covariances agree.
+\end{definition}
+
+So DDPM's $3.17$ is a squared distance between two Gaussian blobs in
+Inception's feature space, in squared ``feature units''. It has no natural
+scale: it depends on the network, the layer and even the image resizing
+code, so it is meaningful only next to other FIDs computed in exactly the
+same way. (The name, incidentally, honours the French mathematician Maurice
+Fréchet, who studied distances between probability distributions of this
+kind in the 1950s.)
+
+\begin{history}{A score from a GAN paper and a distance from Linz (2016--2017)}
+The Inception Score appeared in \emph{Improved Techniques for Training
+GANs} (2016) by Tim Salimans, Ian Goodfellow, Wojciech Zaremba, Vicki
+Cheung, Alec Radford and Xi Chen, then at OpenAI. Their main business was
+training tricks such as minibatch discrimination (Chapter~\ref{ch:03}); the
+score was a way to check progress without paying human raters for every
+experiment. A year later, Martin Heusel, Hubert Ramsauer, Thomas
+Unterthiner, Bernhard Nessler and Sepp Hochreiter, at the Johannes Kepler
+University in Linz, introduced FID in a paper whose title was about
+something else entirely: \emph{GANs Trained by a Two Time-Scale Update Rule
+Converge to a Local Nash Equilibrium}. They needed a better yardstick to
+show that their training rule helped, argued that IS ignored real data,
+and proposed comparing Gaussian fits instead. The metric outlived the
+paper's main result in popularity by a wide margin: within a few years it
+was the standard headline number for image generation, and it remains a
+default today, flaws and all.
+\end{history}
+
+Numbers like $3.17$ become meaningful only with practice, so let's compute
+a Fréchet distance small enough to do by hand.
+
+\begin{example}{A Fréchet distance by hand}{ch08-fid}
+In a two-dimensional feature space, let the real features have $\bm\mu_r =
+(0, 0)$ and $\mat\Sigma_r = \diag(4, 1)$, and the generated features have
+$\bm\mu_g = (1, 0)$ and $\mat\Sigma_g = \diag(1, 1)$. The mean term is $1^2
++ 0^2 = 1$. The covariances are diagonal, so $(\mat\Sigma_r\mat\Sigma_g)^{1/2}
+= \diag(\sqrt{4 \cdot 1}, \sqrt{1 \cdot 1}) = \diag(2, 1)$, and the
+covariance term is
+\[
+  \tr\big(\diag(4,1) + \diag(1,1) - 2\diag(2,1)\big) = (4 + 1 - 4) + (1 + 1 - 2) = 1 .
+\]
+So $\mathrm{FD} = 1 + 1 = 2$. Equivalently, by~\eqref{eq:ch08-w2-diag}, the
+standard deviations are $(2, 1)$ and $(1, 1)$ and $(2-1)^2 + (1-1)^2 = 1$.
+Half the distance comes from the misplaced centre and half from the first
+axis being too narrow, that is, from too little variety along it.
+\end{example}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_fidparts.pdf}
+\caption{What the two terms of the Fréchet distance respond to. Grey: real
+features $\mathcal{N}(\vect{0}, \diag(4, 1))$, dashed 2-standard-deviation ellipse.
+Colour: four generated Gaussians. Bars: the exact mean term and covariance
+term. Notice that ``too narrow'' (standard deviations halved, a generator
+with too little variety) and ``too broad'' (multiplied by $1.5$, a generator
+spraying implausible samples) receive the same score, $1.25$.}
+\label{fig:ch08-fidparts}
+\end{widefigure}
+
+Figure~\ref{fig:ch08-fidparts} shows the two terms reacting to four kinds
+of mistake. A shift costs only through the mean term; changing the spread
+or the orientation costs only through the covariance term. Panels (b) and
+(c) hide a symmetry: a cloud half as wide as the real one in every
+direction pays exactly as much as one that is one and a half times as wide.
+
+That is no accident. If $\mat\Sigma_g = a^2\mat\Sigma_r$, the covariance term is
+$\tr(\mat\Sigma_r)(1 - a)^2$ (Exercise~\ref{exr:ch08-iso}), the same for $a =
+0.5$ and $a = 1.5$. (Sanity check: at $a = 1$ the term vanishes, as it
+must; as $a \to 0$, a generator that always produces the same feature
+vector, it tends to $\tr\mat\Sigma_r$, the whole spread of the real data.)
+Panel (d) is a warning too: its total variance is exactly right, yet
+turning the cloud on its side costs more than any other mistake. Here is the first hint of FID's deepest limitation: it
+folds two very different failures, too little variety and too little
+fidelity, into one number. The next question shows how far that goes.
+
+\begin{whybox}{Inception features aren't Gaussian. What does FID actually see?}
+Only the means and covariances. FID never checks Gaussianity: it fits a
+Gaussian to each cloud and reports the distance between the fits. Two
+consequences follow. First, the proof of Theorem~\ref{thm:ch08-w2-1d}
+showed that the bound~\eqref{eq:ch08-w2-bound} holds for \emph{any}
+distributions with the given means and variances, and the same is true in
+$d$ dimensions (a result of Matthias Gelbrich, 1990): the Fréchet distance
+is a \emph{lower bound} on the true $W_2^2$ between the feature
+distributions. Computed from the true means and covariances, FID never
+exaggerates the distance (finite samples add an upward bias of their own,
+as we'll see shortly). Second, it can badly
+understate it: any two distributions with matching means and covariances
+score $0$, however different their shapes.
+Figure~\ref{fig:ch08-blind} builds three such impostors.
+\end{whybox}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_blind.pdf}
+\caption{Three generators that fool the Fréchet distance, in a toy
+two-dimensional ``feature space'' (synthetic data). Grey: $1{,}000$ real
+points from eight bumps on a ring. Colour: $1{,}000$ samples from each
+generator. (a) One broad Gaussian with the ring's mean and covariance.
+(b) Every other bump, which by symmetry keeps the mean and covariance.
+(c) Four adjacent bumps. (d) The truth. Notice that (a) and (b) score as
+well as the truth, while (c), which drops exactly as much as (b), scores
+hundreds of times worse. Precision and recall are introduced in
+Section~\ref{sec:ch08-pr}.}
+\label{fig:ch08-blind}
+\end{widefigure}
+
+Look at Figure~\ref{fig:ch08-blind} with Chapter~\ref{ch:01} in mind. Panel
+(a) is the ``blur'' model of Figure~\ref{fig:ch01-judging}: almost all its
+samples land between the bumps, where no real data lives, yet its Fréchet
+distance is as small as the truth's, because it was built to have exactly
+the right mean and covariance. Panel (b) has dropped half the modes, but
+dropped them symmetrically, so the moments don't change. Panel (c) drops
+the same number of modes lopsidedly and is punished severely. FID, in other
+words, measures whether the generator gets the \emph{first two moments}
+right, and mode dropping or junk only registers to the extent that they
+shift those moments.
+
+In fairness, real Inception features are not as forgiving as this toy: a
+blurry image does not map to the average of two sharp images' features,
+so blur usually moves the moments and FID usually catches it. But the
+lesson stands. FID is one number, and one number can't say \emph{which}
+way a generator is wrong.
+
+\subsection{How many samples?}
+
+There is a second, more practical subtlety. In practice $\bm\mu_r,
+\mat\Sigma_r, \bm\mu_g, \mat\Sigma_g$ are estimated from finite samples, and
+the estimate of FD is \emph{biased upwards}: even two independent samples
+from the very same distribution give a positive FD.
+Figure~\ref{fig:ch08-bias}(a) measures how much.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_bias.pdf}
+\caption{Fréchet distances estimated from finite samples (synthetic
+Gaussian features with total variance $1$, so the units are arbitrary).
+(a) Two samples of size $N$ from the \emph{same} distribution: the true
+distance is $0$, so all of this is bias. It falls like $1/N$ and grows
+with the dimension $d$. (b) Two models with true FD $0.25$ (A) and $0.45$
+(B). Evaluated with $N = 1{,}000$, model A looks worse than model B
+evaluated with $N = 50{,}000$. Plotted against $1/N$ the estimates lie on
+straight lines, and extrapolating to $1/N = 0$ (stars) recovers the true
+values.}
+\label{fig:ch08-bias}
+\end{figure}
+
+Part of the bias is easy to compute. If both samples of size $N$ come from
+a distribution with covariance $\mat\Sigma$, then $\hat{\bm\mu}_r -
+\hat{\bm\mu}_g$ has mean $\vect{0}$ and covariance $\mat\Sigma/N + \mat\Sigma/N$
+(the variance of an average of $N$ independent vectors is the variance of
+one divided by $N$, and independent variances add). The expected squared
+length of a zero-mean vector is the trace of its covariance, so
+\begin{equation}\label{eq:ch08-meanbias}
+  \E\,\norm{\hat{\bm\mu}_r - \hat{\bm\mu}_g}^2 = \frac{2\tr\mat\Sigma}{N} ,
+\end{equation}
+not $0$. The covariance term is biased too, and in high dimensions it
+contributes most of the total: estimating a $2048 \times 2048$ covariance
+matrix, with about two million distinct entries, from a few thousand
+samples is a noisy business. Both biases shrink roughly like $1/N$,
+vanishing only in the limit, and how big they are depends on the model
+being evaluated.
+Figure~\ref{fig:ch08-bias}(b) shows the danger: compare a model scored
+with $1{,}000$ samples against one scored with $50{,}000$ and you can get
+the ranking backwards. Min Jin Chong and David Forsyth (2020) turned the
+straight lines in panel (b) into a fix: compute FD at several sample sizes,
+fit a line in $1/N$, and report its intercept, an estimate of the value at
+$N = \infty$. The common convention, with the same aim, is simply to always
+use $50{,}000$ generated samples.
+
+Here is the whole computation, together with the precision and recall of
+Section~\ref{sec:ch08-pr}, in NumPy.
+
+\begin{lstlisting}
+import numpy as np
+from scipy.linalg import sqrtm
+
+def fid(real, fake):
+    """FD between Gaussian fits to two (N, d) arrays."""
+    mu_r, mu_f = real.mean(0), fake.mean(0)
+    S_r = np.cov(real, rowvar=False)
+    S_f = np.cov(fake, rowvar=False)
+    cross = sqrtm(S_r @ S_f).real   # drop round-off
+    mean_term = np.sum((mu_r - mu_f)**2)
+    return mean_term + np.trace(S_r + S_f - 2 * cross)
+
+def dists(A, B):          # shape (len(A), len(B))
+    return np.linalg.norm(A[:, None] - B[None], axis=-1)
+
+def precision_recall(real, fake, k=3):
+    r_real = np.sort(dists(real, real), 1)[:, k]  # radii
+    r_fake = np.sort(dists(fake, fake), 1)[:, k]
+    prec = (dists(fake, real) <= r_real).any(1).mean()
+    rec = (dists(real, fake) <= r_fake).any(1).mean()
+    return prec, rec
+
+rng = np.random.default_rng(0)
+real = rng.normal(size=(1000, 2))
+fake = 0.5 * rng.normal(size=(1000, 2))   # too narrow
+p, r = precision_recall(real, fake)
+print(f"FD {fid(real, fake):.3f}  P {p:.3f}  R {r:.3f}")
+\end{lstlisting}
+
+It prints \texttt{FD 0.507  P 0.983  R 0.739}. The exact
+value for these two Gaussians is $2 \times (1 - 0.5)^2 = 0.5$, the small
+excess being the finite-sample bias. (The pairwise-distance helper builds an
+$N \times N$ array, fine for a few thousand points; real implementations
+work in batches.)
+
+\begin{inpractice}
+\textbf{Computing FID without fooling yourself.}
+\begin{itemize}
+  \item \textbf{Use one protocol for every model you compare}: the same
+        feature network and weights, the same reference statistics (often
+        computed on the training set), the same number of generated
+        samples (usually $50{,}000$), and the same image preprocessing.
+        Gaurav Parmar, Richard Zhang and Jun-Yan Zhu (2022) showed that
+        even the resizing routine used to feed images to Inception (some
+        libraries alias badly when shrinking) changes FID by amounts
+        comparable to the gaps papers report; their \texttt{clean-fid}
+        library standardises it.
+  \item \textbf{Report the protocol, and rerun with a few seeds.} An FID
+        without its sample count and reference set is close to
+        meaningless, and gaps smaller than the seed-to-seed spread prove
+        nothing.
+  \item \textbf{Prefer two numbers to one.} Report precision and recall
+        (next section) alongside FID, so readers can see which way a model
+        errs.
+\end{itemize}
+\end{inpractice}
+
+
+% ------------------------------------------------------------
+\section{Fidelity and coverage, separately}\label{sec:ch08-pr}
+
+Figure~\ref{fig:ch08-blind} demands two numbers instead of one. The blur
+fails on \emph{fidelity}: many of its samples look nothing like real data.
+The mode droppers fail on \emph{coverage}: much of the real data could
+never be produced. Classification already has a vocabulary for this pair
+(\seevol{4}{Chapter~8}): \emph{precision}, the fraction of things you
+flagged that were right, and \emph{recall}, the fraction of right things
+you flagged. Translated to generators:
+\begin{itemize}
+  \item \textbf{precision}: what fraction of generated samples fall where
+        real data lives?
+  \item \textbf{recall}: what fraction of real data falls where the
+        generator puts samples?
+\end{itemize}
+The hard part is the phrase ``where real data lives''. We don't have the
+support of $p_{\text{data}}$, only a finite cloud of feature vectors. Mehdi
+Sajjadi and colleagues (2018) first made generator precision and recall
+precise using histograms of clustered features; the version most widely
+used today, from Tuomas Kynkäänniemi and colleagues (2019), estimates the
+support with nothing more than nearest-neighbour distances.
+
+\begin{definition}{$k$-nearest-neighbour precision and recall}{ch08-pr}
+Let $\mathcal{R} = \{\vect{r}_i\}$ be real feature vectors and $\mathcal{G} =
+\{\vect{g}_j\}$ generated ones. For a point $\vect{a}$ in a set $\mathcal{A}$,
+let $\rho_k(\vect{a})$ be the distance from $\vect{a}$ to its $k$-th nearest
+neighbour in $\mathcal{A}$ (not counting itself). Approximate the region
+occupied by $\mathcal{A}$ by the union of balls
+\[
+  \mathcal{M}(\mathcal{A}) = \bigcup_{\vect{a} \in \mathcal{A}}
+  \big\{ \vect{u} : \norm{\vect{u} - \vect{a}} \leq \rho_k(\vect{a}) \big\} .
+\]
+Then
+\begin{align}
+  \text{precision} &= \frac{1}{\abs{\mathcal{G}}} \sum_{j}
+     \mathbf{1}\big[\vect{g}_j \in \mathcal{M}(\mathcal{R})\big], \label{eq:ch08-pr}\\
+  \text{recall} &= \frac{1}{\abs{\mathcal{R}}} \sum_{i}
+     \mathbf{1}\big[\vect{r}_i \in \mathcal{M}(\mathcal{G})\big], \nonumber
+\end{align}
+where $\mathbf{1}[\cdot]$ is $1$ if the condition holds and $0$ otherwise.
+A common choice is $k = 3$.
+\end{definition}
+
+The balls adapt to the data: where real points are dense, the $k$-th
+neighbour is close and the balls are small; in sparse regions they grow.
+Figure~\ref{fig:ch08-knn} draws both halves of the definition for a small
+example.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_knn.pdf}
+\caption{Precision and recall from nearest-neighbour balls, $k = 3$, with
+$25$ real points (grey) and $25$ generated points (colour) in a toy 2D
+feature space. (a) Each real point gets a ball reaching its third-nearest
+real neighbour; a generated point counts towards precision if it lies in
+any ball (filled) and against it otherwise (hollow). (b) The same with the
+roles swapped. Notice that the generator covers only the right part of the
+arc, so real points on the left are missed, and that a few generated points
+in the junk cluster grow large balls that ``cover'' real points they don't
+resemble.}
+\label{fig:ch08-knn}
+\end{figure}
+
+\begin{example}{Precision and recall on a line}{ch08-pr}
+Take one-dimensional ``features'', $k = 1$, real points $\mathcal{R} = \{0, 1,
+2, 4\}$ and generated points $\mathcal{G} = \{0.5, 1.5, 5, 9\}$.
+
+\emph{Precision.} Each real point's radius is the distance to its nearest
+real neighbour: $\rho(0) = 1$, $\rho(1) = 1$, $\rho(2) = 1$, $\rho(4) = 2$.
+The generated point $0.5$ is within $1$ of $0$, so it is inside; $1.5$ is
+within $1$ of $1$; $5$ is within $2$ of $4$; but $9$ is $5$ away from its
+nearest real point $4$, whose ball has radius $2$. Precision $= 3/4$.
+
+\emph{Recall.} Generated radii: $\rho(0.5) = 1$ (to $1.5$), $\rho(1.5) = 1$,
+$\rho(5) = 3.5$ (to $1.5$), $\rho(9) = 4$ (to $5$). Real point $0$ is within
+$1$ of $0.5$; $1$ and $2$ are within $1$ of $1.5$ (distance $0.5$ each);
+$4$ is within $3.5$ of $5$. Recall $= 4/4 = 1$.
+
+The generator wasted a quarter of its samples on junk (the $9$) but missed
+no real point.
+\end{example}
+
+Now return to the impostors of Figure~\ref{fig:ch08-blind}, whose labels
+include these two scores. The blur, with a perfect FD, has precision
+$0.21$: four out of five of its samples are junk. Both mode droppers have
+recall below $0.5$: half the real data is unreachable. The truth scores
+high on both. Two numbers have separated what one number blurred together.
+
+\subsection{Drawing the trade-off curve}
+
+Separate scores pay off most when a generator has a knob that trades one
+for the other. We have met several: the truncation trick of GANs
+(Chapter~\ref{ch:03}), the temperature of autoregressive sampling
+(Chapter~\ref{ch:04}), and the guidance scale of diffusion models
+(Chapter~\ref{ch:07}). All of them sharpen the model's distribution: they
+favour its most typical outputs and suppress unusual ones.
+Figure~\ref{fig:ch08-trade} imitates such a knob on a toy whose bumps have
+unequal weights, by raising the density to a power.\sidenote{For
+well-separated bumps of equal width $s$, $p^{1/\tau^2}$ is, after
+renormalising, again a mixture of bumps, of width $\tau s$ and with weights
+proportional to the old weights to the power $1/\tau^2$.}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_trade.pdf}
+\caption{A temperature knob on a toy with eight unequally weighted bumps
+(synthetic data; grey: real, colour: samples). Top: low temperature $\tau$
+concentrates samples on the heaviest bumps; high $\tau$ smears them. (a)
+Precision and recall trace out a trade-off curve as $\tau$ moves from $0.3$
+to $3$. (b) The Fréchet distance against $\tau$. Notice that the single
+number has a sweet spot but cannot tell you which side of it you are on,
+whereas the curve shows exactly what each setting buys and costs.}
+\label{fig:ch08-trade}
+\end{figure}
+
+At low temperature, precision is nearly perfect but recall collapses as
+the rare bumps vanish; at high temperature recall saturates while
+precision drains away. This is the same fidelity--diversity bargain we
+measured with exact classifiers in Figure~\ref{fig:ch07-tradeoff}, now
+measured the way one would for real images. Published guidance studies draw
+curves of exactly this kind: Google's Imagen paper (2022), for example,
+plotted FID against a CLIP-based text-alignment score for a range of guidance scales,
+and the curve, not any single point on it, is what lets you choose a
+setting.
+
+\begin{pitfall}
+\emph{One outlier can buy a lot of precision.} A real point far from all
+others has a huge $k$-th-neighbour distance, so its ball can swallow
+generated junk. Add a real outlier at $20$ to Example~\ref{ex:ch08-pr}: its
+nearest real neighbour is $4$, so its ball has radius $16$ and covers the
+junk sample at $9$, and precision jumps from $3/4$ to $1$. Junk generated
+points inflate recall in the same way (Figure~\ref{fig:ch08-knn}b). The
+tempting reading is to trust the scores as computed; the fix is to be
+robust to outliers. Muhammad Ferjad Naeem and colleagues (2020) proposed
+\emph{density} and \emph{coverage}, variants that count how many real balls
+contain each generated sample and that build the coverage balls around
+real points only, which makes both far less sensitive to stray points.
+\end{pitfall}
+
+\subsection{Asking people}
+
+All of these scores are proxies for a judgement only people can make. The
+most direct human test is a version of Turing's imitation game: show a
+person a real image and a generated one, or a single image, and ask which
+is real. If the generator were perfect, people would be right exactly half
+the time. The fraction of judgements in which people are fooled is the
+generator's \emph{fooling rate}. Sharon Zhou and colleagues (2019) turned
+this into a standardised benchmark, HYPE, which measures how often, and how
+quickly, human raters are fooled.
+
+Human studies have their own arithmetic. Each judgement is a coin flip
+with unknown bias $p$: a Bernoulli variable with variance $p(1-p)$. The
+fraction $\hat p$ fooled in $n$ independent judgements is an average of
+$n$ such variables, so its variance is $p(1-p)/n$ and its standard error
+$\sqrt{p(1-p)/n}$. By the central limit theorem $\hat p$ is roughly
+Gaussian, and a Gaussian lands within $1.96$ standard deviations of its mean
+95\% of the time, which gives the approximate 95\% confidence interval
+$\hat p \pm 1.96\sqrt{\hat p(1-\hat p)/n}$ (\seevol{3}{Chapters~4
+and~6}; we plug in $\hat p$ because $p$ is unknown).
+
+\begin{example}{How many judgements?}{ch08-human}
+Raters are fooled in $460$ of $n = 1{,}000$ judgements. Then $\hat p = 0.46$
+and the 95\% interval is $0.46 \pm 1.96\sqrt{0.46 \times 0.54/1000} = 0.46
+\pm 0.031$, or $[0.43, 0.49]$. The ideal value $0.5$ lies just outside it,
+so the raters can still tell the difference, slightly. How many judgements
+would pin the rate down to $\pm 0.02$? Near $p = 0.5$, where $p(1-p)$ is
+largest at $0.25$, we need $1.96\sqrt{0.25/n} \leq 0.02$, that is, $n \geq
+(1.96 \times 0.5/0.02)^2 \approx 2{,}400$.
+\end{example}
+
+For text-to-image models the question is broader than ``does it look
+real?''. Raters are usually shown two models' images for the same prompt
+and asked which they prefer, for quality and for faithfulness to the
+prompt. Many such pairwise votes, often collected on public ``arena''
+leaderboards, are turned into a ranking by fitting a Bradley--Terry or Elo
+rating, the machinery behind the reward models of \seevol{11}{Chapter~3}. Prompt
+faithfulness can also be scored automatically: CLIPScore (Jack Hessel and
+colleagues, 2021) is the cosine similarity between CLIP's embeddings of the
+image and the prompt (\seevol{6}{Chapter~7}), suitably rescaled, and
+networks trained to predict human preferences are increasingly used as
+automatic judges.
+
+\begin{pitfall}
+\emph{Optimising the yardstick.} Once a number decides which papers get
+published, people tune their models to it, and the number stops measuring
+what it was meant to. FID is vulnerable in a specific way, because its
+features come from an ImageNet \emph{classifier}. Kynkäänniemi and
+colleagues showed in 2023 that FID can be improved substantially, without
+any visible gain in quality, simply by choosing which generated images to
+keep so that their predicted ImageNet classes match the real data's class
+histogram. A generator can likewise learn to please the feature extractor
+rather than people. The fix is diversity of evidence: several metrics,
+other feature extractors (George Stein and colleagues reported in 2023
+that features of a self-supervised network, DINOv2, agree better with human
+judgements than Inception's), and regular human studies.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Is it new? Memorisation}\label{sec:ch08-memo}
+
+Every score so far rewards samples that look like real data. The most
+perfectly realistic samples possible are the real data. A model that hands
+back its training images would therefore look superb on fidelity, decent
+on coverage, and terrible on the one thing we actually wanted, novelty.
+Chapter~\ref{ch:01} warned about this memorisation trap in the abstract,
+and Chapter~\ref{ch:05} met it concretely: the \emph{ideal} denoiser for a
+finite training set reproduces training images exactly
+(Figure~\ref{fig:ch05-x0pred}). How would we notice if a real model were
+doing the same?
+
+The natural test is to measure how close samples are to the training set.
+For each generated sample, find its nearest training example (in feature
+space, and also, when looking for near-exact copies, in pixel space). By
+itself, a small distance proves nothing: real images are close to
+\emph{some} training images too, especially in a dataset with many similar
+pictures. The useful comparison is against fresh real data. Take real
+images the model never saw, held out from training, and find \emph{their}
+nearest training neighbours. A generalising model's samples should sit
+about as far from the training set as fresh real images do; a memorising
+model's samples sit systematically closer. Casey Meehan, Kamalika
+Chaudhuri and Sanjoy Dasgupta (2020) turned this comparison into a formal
+statistical test for ``data copying''.
+
+Figure~\ref{fig:ch08-memo} runs the test on a toy. The ``models'' are as
+simple as possible: pick a random training point and add Gaussian jitter of
+size $h$. With $h = 0$ the model is a pure copier; larger $h$ makes it
+smoother and more original, at some cost in sharpness.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_memo.pdf}
+\caption{Catching a copier (synthetic 2D data on a ring; $500$ training
+points). The models copy a random training point and add jitter of size
+$h$. (a) Distances from samples to their nearest training point. Fresh real
+points (grey) sit at a typical distance; the copier's samples are
+piled up near zero; a jitter of $h = 0.1$ (blue) matches the fresh data. (b)
+FD against the training set's statistics (black, averaged over $40$ draws of
+$500$ samples) and the novelty ratio (right axis): the median
+nearest-training distance of samples divided by that of fresh real points. Notice that FD is
+\emph{best} for the pure copier, better even than for fresh real data
+(dashed).}
+\label{fig:ch08-memo}
+\end{figure}
+
+Panel (a) shows the test working: the copier's distance distribution is a
+spike at zero, unmistakably different from that of fresh real points.
+Panel (b) shows why we need it. The copier gets the best Fréchet distance
+of any model, and even beats an equally large sample of genuinely new
+real data. That sounds paradoxical until you recall how FID is usually
+computed: against statistics of the \emph{training set}. A sample of
+training points differs from those statistics only by the luck of which
+points were drawn. A sample of new points differs by that much again
+\emph{plus} the training set's own chance deviation from the true
+distribution. So its expected FD is about twice the copier's (for the
+mean term, the argument behind~\eqref{eq:ch08-meanbias} makes this precise),
+just what panel (b) shows. FID doesn't just fail to punish memorisation; when the
+reference is the training set, it mildly rewards it. Precision and recall
+are no help either, since copied training images are, by definition, where
+real data lives.
+
+\begin{history}{Copies in the machine (2022--2023)}
+For years memorisation was a theoretical worry; then two groups went
+looking in large text-to-image models. Gowthami Somepalli and colleagues at
+the University of Maryland (\emph{Diffusion Art or Digital Forgery?},
+2023) searched generated images for near-duplicates of training images
+using a feature-based copy detector and found that Stable Diffusion, for
+some prompts, reproduced substantial parts of training images: a
+composition, a background, an object. Nicholas Carlini and colleagues
+(\emph{Extracting Training Data from Diffusion Models}, 2023) went further:
+generating many images for captions of images that appeared many times in
+the training data, they recovered near-exact copies of individual training
+images, including photographs of real people, from both Stable Diffusion and
+Google's Imagen. In both studies the images most at risk were those
+\emph{duplicated} many times in the training data. The results fed
+directly into debates about privacy and copyright in generative AI, and
+into the now-standard practice of deduplicating training sets.
+\end{history}
+
+When does a model copy, and when does it generalise? Two ingredients
+dominate. One is duplication: an image repeated many times is, as far as
+maximum likelihood is concerned, a heavy point mass that deserves to be
+reproduced. The other is the ratio of model capacity to data. Real networks
+produce new images because they \emph{can't} represent the ideal denoiser
+exactly (Chapter~\ref{ch:05}); with too few training images for the
+network's size, that brake stops working.
+
+A striking experiment by Zahra Kadkhodaie, Florentin Guth, Eero Simoncelli
+and Stéphane Mallat (2024) made the transition visible. They trained two
+identical diffusion models on two \emph{non-overlapping} sets of face
+images and fed both the same starting noise. With small training sets,
+each model produced images from its own training set, so the two outputs
+were different faces. With large training sets (around a hundred thousand
+images each) the two models, which had never seen a single image in common,
+produced nearly the \emph{same} face from the same noise. At that point
+each had learned the distribution rather than its particular samples, so
+the output depended on the noise and not on which training images the model
+had happened to see. Memorisation and generalisation are two ends of one
+dial, and data size turns it.
+
+\begin{inpractice}
+\textbf{Guarding against copying.}
+\begin{itemize}
+  \item \textbf{Deduplicate the training data}, including near-duplicates
+        found in feature space; duplicated images are the most likely to be
+        regurgitated.
+  \item \textbf{Look at nearest neighbours.} For a sample of generations,
+        retrieve the closest training images and inspect them side by
+        side; compare the distance distribution with that of held-out real
+        images, as in Figure~\ref{fig:ch08-memo}.
+  \item \textbf{Beware small data with big models}, especially when
+        fine-tuning a large pretrained model on a handful of images, the
+        regime most prone to memorisation.
+  \item \textbf{Keep evaluation honest}: compute reference statistics on
+        held-out images when you can, so that copying is not rewarded.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{One family after all}\label{sec:ch08-unify}
+
+Step back from evaluation and look at the machines themselves. This volume
+introduced five families as if they were rival species, and for years
+papers pitted them against each other. But with all of them on the table, a
+common pattern shows through. Nearly every family pairs a way of
+\emph{destroying} data that we fully understand with a learned way of
+\emph{undoing} the destruction.
+
+Figure~\ref{fig:ch08-corrupt} shows three kinds of destruction side by
+side. Read each row left to right to see the corruption, and right to left
+to see generation.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_corrupt.pdf}
+\caption{Three ways to destroy a picture (a synthetic $32\times 32$
+landscape), each of which defines a generative model when run backwards.
+Top: Gaussian noise along the diffusion path of Chapter~\ref{ch:05}, with
+$\bar\alpha$ falling from $1$ to $0$. Middle: hiding pixels in reverse
+reading order, last pixel first; undone one pixel at a time in reading
+order, this is an autoregressive model (Chapter~\ref{ch:04}). Bottom: hiding pixels in a random order; undoing it
+a few pixels at a time is masked, or absorbing-state, diffusion.}
+\label{fig:ch08-corrupt}
+\end{widefigure}
+
+\textbf{Diffusion} destroys by adding Gaussian noise in many small steps
+and learns to reverse each step. As Chapter~\ref{ch:05} showed, its
+training objective is an evidence lower bound, the same bound that trains a
+\textbf{VAE} (Chapter~\ref{ch:02}). The VAE destroys in one step, with a
+\emph{learned} encoder that maps an image to a compact code, and undoes it
+in one step with a decoder. A diffusion model is a VAE with a thousand
+layers of latent variables, each the same size as the image, whose encoder
+is fixed rather than learned. Durk Kingma, Tim Salimans, Ben Poole and
+Jonathan Ho made this view precise in \emph{Variational Diffusion Models}
+(2021), showing among other things that, in continuous time, the
+diffusion ELBO depends on the noise schedule only through the
+signal-to-noise ratios at its two endpoints.
+
+An \textbf{autoregressive model} destroys by hiding pixels, one at a time,
+in a fixed order (Figure~\ref{fig:ch08-corrupt}, middle, which hides the
+last pixel first), and learns to restore them in the opposite order, each
+given all the pixels still visible: restoring pixel $i$ when pixels
+$1, \ldots, i-1$ are visible is precisely its conditional $p(x_i \given
+x_1, \ldots, x_{i-1})$. Because each
+restoration step is an exact categorical distribution, the likelihood is
+exact rather than a bound. Now change the order to random and allow
+several pixels to be restored per step (bottom row), and you have
+\emph{masked diffusion}, the discrete counterpart of Gaussian diffusion in
+which each token is either intact or replaced by a special ``mask'' symbol.
+Jacob Austin and colleagues (2021) built diffusion models on discrete data
+this way; Emiel Hoogeboom and colleagues (2022) showed how closely masked
+diffusion is related to an autoregressive model that can generate in
+\emph{any} order, trained with an ELBO that averages autoregressive losses
+over random orders. MaskGIT (2022) used the idea to generate the discrete tokens of a
+VQ-VAE-style image tokenizer (Chapter~\ref{ch:02}) many at a time, and researchers have since
+trained language models this way as an alternative to strict left-to-right
+generation.
+
+So is Gaussian diffusion also autoregressive in disguise? In a sense, yes:
+over \emph{frequencies}. Photographs have a characteristic power spectrum:
+the power at spatial frequency $f$ falls off roughly like $1/f^2$, a
+classic finding of natural-image statistics (David Field's 1987 study is a
+standard reference). Coarse structure carries a lot of power; fine detail
+carries little. White Gaussian noise, on the other hand, has the same power
+at every frequency.
+
+\begin{whybox}{Why does Gaussian noise have the same power at every frequency?}
+The discrete Fourier transform, normalised by $1/\sqrt{n}$ for $n$ pixels,
+is a unitary matrix $\mat{U}$: a rotation of $\R^n$ into frequency
+coordinates (complex-valued, but the argument is the same). The noise in
+$\vect{x}_t = \sqrt{\bar\alpha_t}\,\vect{x}_0 + \sqrt{1 - \bar\alpha_t}\,\bm\epsilon$ is
+$\bm\epsilon \sim \mathcal{N}(\vect{0}, \mat{I})$, and a rotated isotropic
+Gaussian is still isotropic: the covariance of $\mat{U}\bm\epsilon$ is
+$\mat{U}\mat{I}\mat{U}^{*} = \mat{I}$, where $^{*}$ is the conjugate
+transpose. So every frequency coefficient receives noise of the same
+variance, $1 - \bar\alpha_t$. Meanwhile the transform is linear, so the
+signal's coefficients are simply scaled by $\sqrt{\bar\alpha_t}$: at
+frequency $f$ the signal power is $\bar\alpha_t P(f)$ against a noise power
+of $1 - \bar\alpha_t$.
+\end{whybox}
+
+Putting the two facts together, frequency $f$ is visible above the noise
+when $\bar\alpha_t P(f) > 1 - \bar\alpha_t$, that is, when
+\begin{equation}\label{eq:ch08-snr}
+  \frac{\bar\alpha_t}{1 - \bar\alpha_t}\, P(f) > 1 .
+\end{equation}
+Because $P(f)$ falls with $f$, this holds for all frequencies below some
+cut-off and fails above it. As noise is added the cut-off sweeps from high
+frequencies to low, and as a sampler removes noise it sweeps back up.
+Figure~\ref{fig:ch08-spectral} computes this for an image with a $1/f^2$
+power spectrum.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_spectral.pdf}
+\caption{Diffusion reveals an image coarse to fine. (a) The signal-to-noise
+ratio of each spatial frequency, Equation~\eqref{eq:ch08-snr}, for a
+synthetic $128\times 128$ image with a natural-image-like $1/f^2$ power
+spectrum, at three noise levels. Frequencies above the dot are drowned.
+Right, top: the noisy image $\vect{x}_t$ at each level. Right, bottom: the
+clean image with every frequency above the cut-off removed. Notice that each
+noisy image contains roughly what the low-passed image below it contains,
+plus static: at high noise only the broadest blobs survive.}
+\label{fig:ch08-spectral}
+\end{widefigure}
+
+Running a diffusion sampler from pure noise is therefore much like
+generating an image one frequency band at a time, broad layout first,
+fine texture last, which matches what we saw in
+Figure~\ref{fig:ch05-x0pred}, where composition was settled long before
+detail. Sander Dieleman put this memorably in a 2024 essay, ``Diffusion is
+spectral autoregression''. The match is approximate, since the cut-off is
+soft rather than sharp, but it explains a lot about why diffusion suits
+natural images so well.
+
+The remaining families fit the same frame. A \textbf{flow}
+(Chapter~\ref{ch:04}) is the case where destruction is a deterministic,
+invertible map, so it can be undone exactly; the probability-flow ODE of
+Chapter~\ref{ch:06} showed that a diffusion model, sampled
+deterministically, \emph{is} a continuous flow, with an exact likelihood to
+match. A \textbf{GAN} (Chapter~\ref{ch:03}) is the outlier: a one-step map
+from noise to data with no destruction process and no likelihood, trained
+by a critic rather than by reconstructing anything. Yet even the GAN has
+rejoined the family. A major line of current work distils a slow, many-step
+diffusion model into a generator that needs one or a few steps: consistency models
+(Yang Song and colleagues, 2023) learn to jump from any point on a
+probability-flow trajectory straight to its end, and adversarial diffusion
+distillation (Axel Sauer and colleagues, 2023) trains a few-step student
+with, among other things, a GAN's discriminator. The GAN's great
+strength, one-step generation, returns as a student of the many-step
+teacher. Table~\ref{tab:ch08-families} gathers the whole volume
+in one place.
+
+\begin{table}[t]
+\begin{adjustwidth}{0pt}{-\dimexpr\marginparwidth+\marginparsep\relax}
+\centering
+\small
+\caption{The volume's families seen as ``destroy, then learn to undo''.}
+\label{tab:ch08-families}
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}Xll@{}}
+\toprule
+Family & How data is destroyed & What is learned & Likelihood & Steps to sample \\
+\midrule
+VAE (Ch.~\ref{ch:02}) & learned encoder, one step & encoder and decoder & ELBO & one \\
+GAN (Ch.~\ref{ch:03}) & none & generator, via a critic & none & one \\
+Autoregressive (Ch.~\ref{ch:04}) & hide one value at a time, fixed order & each conditional & exact & one per value \\
+Flow (Ch.~\ref{ch:04}) & invertible map & the map & exact & one \\
+Diffusion (Ch.~\ref{ch:05}--\ref{ch:06}) & Gaussian noise, many steps & denoiser (score) & ELBO; exact via ODE & tens to hundreds \\
+Masked diffusion & hide values, random order & predictor of hidden values & ELBO & a few to many \\
+\bottomrule
+\end{tabularx}
+\end{adjustwidth}
+\end{table}
+
+\begin{keyidea}
+Most generative models pair a destruction process you understand (noise,
+masking, an encoder, an invertible map) with a network that learns to
+reverse it. The families differ in what they destroy, how many steps they
+take, and what they let you compute, not in kind.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{The road ahead}\label{sec:ch08-ahead}
+
+Where is all this going? Predictions in a field this fast age badly, so
+here are the directions that are already well under way, each a natural
+continuation of something in this volume.
+
+\textbf{Faster sampling.} Better ODE solvers (Chapter~\ref{ch:06}),
+straighter paths from rectified flow, and the distillation methods above
+have brought high-quality sampling down from hundreds of steps to a
+handful, sometimes one, bringing real-time generation within reach.
+
+\textbf{Bigger worlds.} Video generators extend the same recipe through
+time (Chapter~\ref{ch:07}), and models that generate the future
+frames of an interactive scene in response to actions are a form of the
+world models of \seevol{9}{Chapter~8}. Generators are also becoming
+scientific instruments: diffusion models design new protein backbones
+(Chapter~\ref{ch:05} mentioned RFdiffusion), and AlphaFold~3 (2024) uses a
+diffusion module to produce the 3D structures of molecular complexes.
+In science, evaluation is often easier than for photographs: a protein
+either folds as designed in the lab or it doesn't.
+
+\textbf{Better yardsticks.} FID remains the default, but the field is
+moving towards batteries of metrics: Fréchet distances with stronger,
+self-supervised features, robust precision and recall, prompt-faithfulness
+scores, learned preference models and large human studies. The constant is
+the lesson of Figure~\ref{fig:ch01-judging}: always ask what a number
+rewards and what it ignores.
+
+\textbf{Generators eating their own output.} As generated images and text
+spread across the internet, future models will inevitably be trained on
+data that earlier models produced. Ilia Shumailov and colleagues reported in
+\emph{Nature} in 2024 that models trained recursively on their predecessors'
+output degrade over generations, losing the tails of the original
+distribution first; they called it \emph{model collapse}. The simplest
+version of the effect fits in a few lines, and Figure~\ref{fig:ch08-collapse}
+simulates it.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_collapse.pdf}
+\caption{A model trained on its own samples. Generation $0$ is $\mathcal{N}(0,
+1)$; each generation draws $M = 20$ samples from the current model and fits a
+Gaussian to them by maximum likelihood, which becomes the next model. (a)
+The fitted standard deviation in $40$ independent runs (faint), their median
+(bold), and the exact root-mean-square value $\sqrt{\E[\sigma_t^2]}$
+derived in the text (dashed). (b) The band $\mu_t \pm 2\sigma_t$ for two runs, over
+the first $60$ generations. Notice that the
+model wanders off and narrows to a point: the tails go first, then
+everything.}
+\label{fig:ch08-collapse}
+\end{figure}
+
+Two things happen at each generation. The mean takes a random step,
+because a sample mean of $M$ points is off by about $\sigma/\sqrt{M}$, and
+nothing pulls it back: the model has forgotten where the original data
+was. And the variance shrinks on average, because the maximum-likelihood
+variance estimate, which divides by $M$, is biased low:
+$\E[\hat\sigma^2] = \frac{M-1}{M}\sigma^2$ (\seevol{3}{Chapter~6}). Given
+the current model, then, $\E[\sigma_{t+1}^2 \given \sigma_t] =
+\frac{M-1}{M}\sigma_t^2$; averaging over $\sigma_t$ (the tower property of
+expectation) and repeating from $\sigma_0 = 1$ gives $\E[\sigma_t^2] =
+\big(\frac{M-1}{M}\big)^t$, which decays geometrically. The
+typical run decays even faster than this average suggests, because the
+average is propped up by a few lucky runs
+(Exercise~\ref{exr:ch08-collapse}). Real generative models are vastly more
+complicated than a Gaussian fitted to twenty points, but the mechanism
+(finite samples under-represent rare events, so each generation sees
+fewer of them) is the same. Keeping a supply of genuine human data, and
+knowing which data is genuine, matters more as generators improve. That
+in turn is one reason for the active research on watermarking and
+detecting generated content.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch08-summary}
+
+Judging a generator means comparing two piles of samples in the feature
+space of a pretrained network, because pixel distance is the wrong ruler.
+The Inception Score is an exponentiated mutual information between image
+and label; it ignores real data and is maximised by one image per class.
+FID is the 2-Wasserstein distance between Gaussian fits to the two feature
+clouds. It sees only means and covariances, is biased upwards at finite
+sample sizes, can't tell too little variety from too little fidelity, and
+can reward copying. Nearest-neighbour precision and recall pull fidelity
+and coverage apart, at the price of sensitivity to outliers; people remain
+the final judges, and their votes need statistics too. Memorisation must be
+tested directly, against fresh real data. And most of this volume's
+families turn out to be one recipe: a destruction process you understand,
+and a network that learns to undo it.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain why generators are evaluated by comparing feature
+        distributions from a pretrained network rather than pixels.
+  \item You can compute an Inception Score, prove that it is the
+        exponentiated mutual information between image and predicted
+        label, and construct a generator that games it.
+  \item You can derive the 2-Wasserstein distance between one-dimensional
+        Gaussians from a coupling argument, and explain each term of the
+        Fréchet distance between multivariate Gaussians, including the
+        matrix square root.
+  \item You can compute FID by hand and in code, split it into mean and
+        covariance terms, and build distributions it cannot tell apart.
+  \item You can explain FID's finite-sample bias, compute the bias of its
+        mean term, and follow a sound protocol when reporting it.
+  \item You can compute $k$-nearest-neighbour precision and recall, read a
+        precision--recall trade-off curve, and explain how outliers distort
+        the scores.
+  \item You can size a human evaluation with a confidence interval.
+  \item You can test a generator for memorisation by comparing
+        nearest-neighbour distances with held-out data, and explain why FID
+        can reward copying.
+  \item You can describe VAEs, autoregressive models, masked and Gaussian
+        diffusion, flows and GANs as ``destroy, then learn to undo'', and
+        explain why Gaussian diffusion generates coarse structure first.
+\end{itemize}
+\end{recap}
+
+That completes our tour of how machines learned to make things. One
+family, though, has been hiding in plain sight throughout: the
+autoregressive Transformer, trained on internet text, is a generative model
+too, and the most consequential one of all. A raw language model generates
+text the way this volume's models generate images, by sampling from a
+learned distribution, and it inherits all of their questions: what to
+sample, how to steer it, how to judge it, whether it is copying. Volume~11
+takes up the most important of them. It starts from a pretrained language
+model, a brilliant mimic of documents, and shows how fine-tuning,
+preference learning and reinforcement learning turn it into an assistant
+that does what people actually want.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} (a) The Inception Score never looks
+  at real images. Describe a failure it cannot detect because of this.
+  (b) Why can a model that simply returns random training images achieve a
+  better FID than a perfect generator? (c) As the guidance scale of a
+  diffusion model increases, which of precision and recall would you
+  expect to rise, and which to fall? Explain using
+  Figure~\ref{fig:ch08-trade}.
+  \label{exr:ch08-words}
+
+  \item \easy \emph{(Computation: an Inception Score.)} A classifier has
+  $K = 4$ classes. A generator makes two kinds of image, equally often;
+  the classifier outputs $(0.7, 0.1, 0.1, 0.1)$ for the first kind and
+  $(0.1, 0.7, 0.1, 0.1)$ for the second. (a) Find the marginal $p(y)$.
+  (b) Compute the Inception Score directly from the definition. (c) Check
+  your answer with Lemma~\ref{lem:ch08-is-mi}. (d) What would the score be
+  if the classifier were completely confident (outputs one-hot)?
+  \label{exr:ch08-is-calc}
+
+  \item \medium \emph{(Derivation: bounds on the Inception Score.)} Show
+  that $1 \leq \mathrm{IS} \leq K$. When is each bound attained? (Use
+  Lemma~\ref{lem:ch08-is-mi} and the facts that entropy is non-negative,
+  that a distribution over $K$ outcomes has entropy at most $\log K$, and
+  that KL divergence is non-negative.)
+  \label{exr:ch08-is-bounds}
+
+  \item \medium \emph{(Computation: a Fréchet distance.)} Real features
+  have $\bm\mu_r = (0, 0)$ and $\mat\Sigma_r = \diag(1, 9)$. (a) Compute FD
+  against generated features with $\bm\mu_g = (2, 0)$ and $\mat\Sigma_g =
+  \diag(4, 4)$, and split it into mean and covariance terms. (b) Compute it
+  against $\bm\mu_g = (0,0)$, $\mat\Sigma_g = \diag(9, 1)$, the same spread
+  turned on its side. (c) Which generator would you expect to look worse
+  to a person, and does FD agree?
+  \label{exr:ch08-fid-calc}
+
+  \item \medium \emph{(Derivation: the bias of the mean term.)} Let
+  $\vect{a}_1, \ldots, \vect{a}_N$ and $\vect{b}_1, \ldots, \vect{b}_N$ be
+  independent samples from the same distribution on $\R^d$ with mean
+  $\bm\mu$ and covariance $\mat\Sigma$, and let $\hat{\bm\mu}_a,
+  \hat{\bm\mu}_b$ be their sample means. (a) Show that $\E\norm{\hat{\bm\mu}_a -
+  \hat{\bm\mu}_b}^2 = 2\tr(\mat\Sigma)/N$. (b) For samples of sizes $N_a$ and
+  $N_b$, what does it become? (c) If $\tr\mat\Sigma = 100$, how large must
+  $N$ be for the expected mean term to fall below $0.01$?
+  \label{exr:ch08-meanbias}
+
+  \item \medium \emph{(Computation: precision and recall.)} One-dimensional
+  features, $k = 1$. The real points are $\{0, 2, 3, 7\}$ and the generated
+  points are $\{1, 2.5, 4, 12\}$. (a) Compute every radius and the precision. (b)
+  Compute the recall. Which generated point is responsible for the recall
+  being as high as it is? (c) Add a real outlier at $30$. Recompute
+  precision, and explain what happened.
+  \label{exr:ch08-pr-calc}
+
+  \item \medium \emph{(Computation: a human study.)} In a real-versus-fake
+  test, raters were fooled in $430$ of $1{,}000$ judgements. (a) Give an
+  approximate 95\% confidence interval for the fooling rate. (b) A second
+  model fooled raters in $470$ of $1{,}000$ judgements. Is the difference
+  between the models convincing? (The difference of two independent
+  proportions has variance equal to the sum of their variances.) (c)
+  Roughly how many judgements per model would make a difference of $0.04$
+  convincing at the 95\% level, if both rates are near $0.45$?
+  \label{exr:ch08-human}
+
+  \item \hard \emph{(Derivation: scaled and isotropic Gaussians.)} (a) Using
+  Theorem~\ref{thm:ch08-w2-1d} coordinate by coordinate, show that
+  \[
+    W_2^2\big(\mathcal{N}(\bm\mu_1, s_1^2\mat{I}_d),\, \mathcal{N}(\bm\mu_2, s_2^2\mat{I}_d)\big)
+    = \norm{\bm\mu_1 - \bm\mu_2}^2 + d\,(s_1 - s_2)^2 ,
+  \]
+  and check that formula~\eqref{eq:ch08-frechet} agrees. (b) Show that if $\mat\Sigma_g =
+  a^2\mat\Sigma_r$ for a scalar $a > 0$ and any covariance $\mat\Sigma_r$, the
+  covariance term of FD is $(1 - a)^2\tr\mat\Sigma_r$. (c) Explain what (b)
+  says about panels (b) and (c) of Figure~\ref{fig:ch08-fidparts}, and why
+  it means FD cannot distinguish low diversity from low fidelity.
+  \label{exr:ch08-iso}
+
+  \item \hard \emph{(Derivation: model collapse.)} In the experiment of
+  Figure~\ref{fig:ch08-collapse}, generation $t+1$ is fitted to $M$ samples
+  from $\mathcal{N}(\mu_t, \sigma_t^2)$ by maximum likelihood, $\sigma_{t+1}^2 =
+  \frac{1}{M}\sum_i (x_i - \bar{x})^2$. (a) Given that
+  $\E\big[\sum_i (x_i - \bar x)^2\big] = (M-1)\sigma_t^2$, show that
+  $\E[\sigma_t^2] = \big(\frac{M-1}{M}\big)^t$ when $\sigma_0 = 1$. (b) For
+  $M = 20$, after how many generations has $\E[\sigma_t^2]$ halved? (c)
+  Using Jensen's inequality for the concave function $\log$, explain why a
+  typical run (the median in Figure~\ref{fig:ch08-collapse}a) shrinks faster
+  than $\sqrt{\E[\sigma_t^2]}$. (d) Suggest one change to the procedure
+  that would stop the collapse.
+  \label{exr:ch08-collapse}
+
+  \item \hard \emph{(Coding: fooling FID.)} Using the listing in
+  Section~\ref{sec:ch08-fid}, reproduce Figure~\ref{fig:ch08-blind}: draw
+  $1{,}000$ points from eight equally weighted Gaussian bumps of standard
+  deviation $0.15$ centred on a circle of radius $2$, and $1{,}000$ samples
+  from each of (i) a single Gaussian with the ring's mean and covariance,
+  (ii) every other bump, (iii) four adjacent bumps. (a) Compute FD,
+  precision and recall for each. (b) Explain, using the symmetry of the
+  ring, why (ii) has (almost) the same covariance as the full ring. (c)
+  Compute the population covariance of the full ring exactly.
+  \label{exr:ch08-code}
+\end{exlist}

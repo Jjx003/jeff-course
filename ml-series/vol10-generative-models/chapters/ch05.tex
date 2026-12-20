@@ -1,0 +1,1676 @@
+% ============================================================
+% Volume 10, Chapter 5 — Diffusion Models
+% Figures: figures/src/ch05_*.py (matplotlib).  ch05_common.py holds the
+% DDPM schedule, the Swiss-roll toy data and a tiny NumPy noise-prediction
+% MLP that is actually trained (ch05_toy.py); ch05_scenes.py draws the
+% synthetic landscape images.  Two TikZ diagrams inline (the two chains;
+% one training step), which use the ch05_thumb_*.pdf thumbnails.
+% Notation: clean data x_0 in R^D, noisy versions x_1..x_T (same shape);
+% schedule beta_t, alpha_t = 1 - beta_t, alpha-bar_t = prod_{s<=t} alpha_s
+% (alpha-bar_0 = 1); standard Gaussian noise eps; forward process q,
+% learned reverse process p_theta with mean mu_theta and variance sigma_t^2;
+% noise predictor eps_theta(x_t, t); posterior mean/variance mu-tilde_t,
+% beta-tilde_t.  ELBO spelled out as in Chapter 2.  \log is natural.
+% ============================================================
+\chapter{Diffusion Models}\label{ch:05}
+
+\begin{bridge}
+You have now met three ways to build a generator: the variational
+autoencoder, which maximises a lower bound on the likelihood
+(Chapter~\ref{ch:02}); the GAN, which trains a generator against a critic
+(Chapter~\ref{ch:03}); and autoregressive models and flows, which pay
+architectural prices for exact likelihoods (Chapter~\ref{ch:04}). This
+chapter builds the fourth, the one behind nearly every image generator you
+have used. It destroys data with noise in a thousand tiny steps and learns
+to undo each one. We derive the whole method from the evidence lower bound
+of Chapter~\ref{ch:02}, and watch the derivation collapse into one of the
+simplest training rules in deep learning.
+\end{bridge}
+
+Put a drop of ink into a glass of still water and film it. The drop sends
+out curling tendrils, the tendrils blur, and after a few minutes the water
+is a uniform pale blue. Now play the film backwards. Pale water gathers
+itself into tendrils, the tendrils draw together, and a perfect drop
+leaps out of the glass into the pipette. You'd know at once that the film
+was reversed: nature doesn't do that.
+
+Yet zoom into any tiny fraction of a second and the backwards film is no
+longer absurd. Each ink molecule is being jostled at random by water
+molecules, and over a short enough interval a little jostle to the left
+looks about as plausible as a little jostle to the right. The arrow of
+time only shows itself when millions of jostles add up. Run forwards,
+the process destroys structure. But if you knew, at every instant, which
+way the ink was \emph{slightly more likely} to have come from, you could
+reverse it one small step at a time.
+
+In 2015 a small team steeped in statistical physics took this idea
+literally. Corrupt a dataset with noise so slowly that every small step of
+corruption is easy to reverse, they proposed, then train a neural network
+to perform those reverse steps. Start from pure noise, apply the network a
+thousand times, and out comes something that looks like data. Five years
+later a refined version was producing images that rivalled the best GANs,
+and within two more years it was the engine inside DALL$\cdot$E~2, Imagen
+and Stable Diffusion. These are \emph{diffusion
+models}, and the surprise at their heart is how little the network has to
+learn: shown a noisy image, it simply guesses the noise.
+
+% ------------------------------------------------------------
+\section{Destroy slowly, rebuild slowly}\label{sec:ch05-idea}
+
+Every generator in this volume has the same job: turn easy random numbers
+into hard, structured data. A GAN does it in one leap, a single network
+mapping a Gaussian vector to an image, and Chapter~\ref{ch:03} showed how
+much drama it takes to train that leap. Diffusion models split the leap
+into a long staircase of small, boring steps. Each step only has to remove
+a whisper of noise, and a whisper of noise turns out to be something a
+network can learn to remove reliably.
+
+Figure~\ref{fig:ch05-forward} shows the easy half of the staircase, going
+\emph{down}. On the top row a small image is buried a little deeper in
+random static at each step; by step $1000$ nothing of the picture is left.
+On the bottom row the same treatment is applied to a cloud of
+two-dimensional points shaped like a Swiss roll, which will be our toy
+dataset for the chapter. The spiral first blurs, then puffs out into a
+round blob, and ends as a standard Gaussian cloud. No learning is involved
+in any of this. We simply add noise.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_forward.pdf}
+\caption{The forward process destroys structure on a fixed schedule. Top:
+a synthetic $40\times40$ landscape (a stand-in for a real photograph) with
+Gaussian noise mixed in at steps $t = 0, 50, 100, 200, 300, 500$ and
+$1000$ (the same noise draw at every step). Bottom: the
+same process on $1{,}500$ points of a 2D Swiss roll. Under each column is
+the fraction of the original signal that survives, $\sqrt{\bar\alpha_t}$
+(Section~\ref{sec:ch05-forward}). Notice that the image is still
+recognisable at $t = 100$ but the spiral is already gone at $t=100$: fine
+structure dies first. By $t = 1000$ both are indistinguishable from pure
+noise, which is exactly where sampling will begin.}
+\label{fig:ch05-forward}
+\end{widefigure}
+
+The hard half is going back \emph{up}. A diffusion model has two parts, and
+Figure~\ref{fig:ch05-chain} lays them side by side.
+\begin{itemize}
+  \item The \textbf{forward process} $q$ takes a clean data point
+        $\vect{x}_0$ and produces a sequence of ever noisier versions
+        $\vect{x}_1, \vect{x}_2, \ldots, \vect{x}_T$. Each step adds a small
+        amount of Gaussian noise. It has no parameters, and after $T$ steps
+        (typically $T = 1000$) the result is pure noise from
+        $\mathcal{N}(\vect{0}, \mat{I})$.
+  \item The \textbf{reverse process} $p_{\bm\theta}$ runs the chain the
+        other way. It starts from pure noise $\vect{x}_T \sim
+        \mathcal{N}(\vect{0}, \mat{I})$ and takes $T$ small steps, each
+        drawing $\vect{x}_{t-1}$ from a Gaussian whose mean is computed by
+        a neural network from $\vect{x}_t$ and $t$. If the network is good,
+        $\vect{x}_0$ is a brand-new sample that looks like data.
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  img/.style={inner sep=0pt, draw=black!25, line width=0.4pt},
+  lab/.style={font=\small},
+  dots/.style={font=\large, text=black!55}]
+  \node[img] (xT) at (0,0) {\includegraphics[width=1.15cm]{ch05_thumb_T.pdf}};
+  \node[dots] (d1) at (1.55,0) {$\cdots$};
+  \node[img] (xt) at (3.1,0) {\includegraphics[width=1.15cm]{ch05_thumb_t.pdf}};
+  \node[img] (xtm) at (5.6,0) {\includegraphics[width=1.15cm]{ch05_thumb_tm1.pdf}};
+  \node[dots] (d2) at (7.15,0) {$\cdots$};
+  \node[img] (x0) at (8.7,0) {\includegraphics[width=1.15cm]{ch05_thumb_0.pdf}};
+  \foreach \n/\t in {xT/{\vect{x}_T}, xt/{\vect{x}_t}, xtm/{\vect{x}_{t-1}}, x0/{\vect{x}_0}}
+    \node[lab, below=1pt of \n] {$\t$};
+  % reverse (learned): top, left to right
+  \draw[lmarrow] (xT.north east) to[bend left=28] (d1.north);
+  \draw[lmarrow] (d1.north) to[bend left=28] (xt.north west);
+  \draw[lmarrow, very thick] (xt.north east) to[bend left=32]
+     node[above, font=\small, text=accent!80!black] {$p_{\bm\theta}(\vect{x}_{t-1}\given\vect{x}_t)$} (xtm.north west);
+  \draw[lmarrow] (xtm.north east) to[bend left=28] (d2.north);
+  \draw[lmarrow] (d2.north) to[bend left=28] (x0.north west);
+  % forward (fixed): bottom, right to left, dashed
+  \begin{scope}[-{Stealth[length=2mm]}, thick, black!45, dashed]
+  \draw ([yshift=-14pt]x0.south west) to[bend left=28] ([yshift=-14pt]d2.south);
+  \draw ([yshift=-14pt]d2.south) to[bend left=28] ([yshift=-14pt]xtm.south east);
+  \draw ([yshift=-14pt]xtm.south west) to[bend left=32]
+     node[below, font=\small, text=black!60] {$q(\vect{x}_t\given\vect{x}_{t-1})$} ([yshift=-14pt]xt.south east);
+  \draw ([yshift=-14pt]xt.south west) to[bend left=28] ([yshift=-14pt]d1.south);
+  \draw ([yshift=-14pt]d1.south) to[bend left=28] ([yshift=-14pt]xT.south east);
+  \end{scope}
+  \node[font=\footnotesize\sffamily, text=accent!80!black, anchor=west] at (9.45,0.55) {learned};
+  \node[font=\footnotesize\sffamily, text=black!55, anchor=west] at (9.45,-0.95) {fixed};
+\end{tikzpicture}
+\caption{The two chains of a diffusion model. Dashed, right to left: the
+fixed forward process $q$ adds a little Gaussian noise at each step, from
+the clean image $\vect{x}_0$ to pure noise $\vect{x}_T$. Solid, left to
+right: the learned reverse process $p_{\bm\theta}$ removes it, one step at
+a time. Notice how alike neighbouring states look: $\vect{x}_t$ and
+$\vect{x}_{t-1}$ differ by a whisper of noise (these two are steps 170 and
+150), and that is what makes each reverse step learnable.}
+\label{fig:ch05-chain}
+\end{figure}
+
+If you read Chapter~\ref{ch:02} closely, this should feel familiar. The
+noisy versions $\vect{x}_1, \ldots, \vect{x}_T$ are latent variables, a
+whole stack of them, each the same size as the data. The reverse process
+is a decoder that turns the top latent into data in stages, and the
+forward process plays the encoder. The odd feature is that this
+``encoder'' isn't learned at all: we fix it in advance to be ``add
+noise''. That is the decisive simplification, because it makes every
+quantity in the evidence lower bound computable in closed form. But first,
+the question that makes or breaks the whole plan.
+
+\begin{whybox}{Why must the steps be small? Why not add all the noise at once and learn to remove it?}
+Because the reverse of a \emph{small} noising step is, to an excellent
+approximation, a Gaussian, while the reverse of a big one can be
+anything. That's what lets us model each reverse step with nothing fancier
+than a Gaussian with a learned mean.
+
+Here's why. Suppose one step takes $x_{t-1}$ (one dimension, to keep it
+simple) to $x_t = \sqrt{1-\beta}\,x_{t-1} + \sqrt{\beta}\,\epsilon$, with
+$\epsilon \sim \mathcal{N}(0, 1)$ and $\beta$ the amount of noise.
+Bayes' theorem (\seevol{3}{Chapter 5}) gives the reverse step:
+\begin{equation*}
+  q(x_{t-1} \given x_t) \;\propto\;
+  \underbrace{q(x_t \given x_{t-1})}_{\text{Gaussian bump, width}\,\approx\sqrt\beta}
+  \;\times\; \underbrace{q(x_{t-1})}_{\text{whatever the data looks like}} .
+\end{equation*}
+Read it as a function of $x_{t-1}$, with $x_t$ held fixed. The first factor
+says ``$x_{t-1}$ must have been within a few multiples of $\sqrt\beta$ of
+$x_t/\sqrt{1-\beta}$''. The second factor, the distribution of
+$x_{t-1}$, can be as lumpy as real data.
+
+If $\beta$ is large, the first factor is a broad, gentle bump, and the
+product inherits all the lumps of the second factor. In
+Figure~\ref{fig:ch05-smallsteps}(a), one big step from a two-bump
+distribution has a reverse that is itself two bumps: seeing $x_t = 0$, you
+genuinely can't tell which bump it came from. No single Gaussian (dashed)
+fits that.
+
+If $\beta$ is small, the first factor is a narrow spike, and over its
+narrow width the second factor barely changes. Its logarithm is close to a
+straight line there, $\log q(x_{t-1}) \approx c + g\,(x_{t-1} - x_t)$ for
+some slope $g$. A Gaussian multiplied by $e^{g x_{t-1}}$ is still a
+Gaussian, just shifted (complete the square in the exponent and the
+linear term moves the centre by $g$ times the variance). So the reverse
+step is a Gaussian, nudged \emph{uphill} on the data density by an amount
+proportional to $\beta$. Panel (b) confirms it: the true reverse
+conditionals (solid) and their Gaussian fits (dashed) are nearly
+indistinguishable. That uphill nudge, the slope of $\log q$, is called the
+\emph{score}, and it will take centre stage in Chapter~\ref{ch:06}.
+\end{whybox}
+
+
+So the plan is: many steps, each small enough that a Gaussian is a good
+model for its reverse; in practice, about a thousand. The same insight, that short-time
+reverses of diffusion processes have the same simple form as the forward
+ones, goes back to work on stochastic processes by the mathematician
+William Feller in the 1940s, and the 2015 paper that started the field
+cites it for exactly this point.
+
+\begin{history}{Jascha Sohl-Dickstein and the thermodynamics of learning (2015)}
+The founding paper, \emph{Deep Unsupervised Learning using Nonequilibrium
+Thermodynamics}, was published at ICML in 2015 by Jascha Sohl-Dickstein,
+Eric Weiss, Niru Maheswaranathan and Surya Ganguli. As its title says, it
+borrowed its central picture from statistical physics: the forward process is a
+physical diffusion that slowly erases structure, the way heat spreads
+until a room is uniformly warm, and the model learns its time reversal.
+Its first figure showed exactly the kind of toy we use in this chapter, a
+Swiss roll dissolving into a Gaussian and being rebuilt.
+
+The idea was elegant and fully principled: the paper derived a lower bound
+on the log-likelihood, just as we will. But on images the samples were not
+competitive with the GANs of the day, and for about five years the paper
+was admired more than it was used. It took a few apparently small changes
+in 2020, which we'll meet in Section~\ref{sec:ch05-loss}, to turn it into
+the dominant approach to image generation.
+\end{history}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_smallsteps.pdf}
+\caption{The reverse of one noising step, $q(x_{t-1} \given x_t)$,
+computed exactly with Bayes' theorem on a grid, for three observed values
+of $x_t$ (triangles; one colour each). The gray shading is the data
+distribution, two bumps. (a) After one big step ($\beta = 0.6$) the
+reverse conditionals are lumpy and, for $x_t = 0$, bimodal; the dashed
+Gaussians with the same mean and variance are poor fits. (b) After one
+small step ($\beta = 0.01$) each reverse conditional is a narrow bump that
+its Gaussian fit (dashed) matches almost perfectly. Curves are scaled to
+equal height for readability.}
+\label{fig:ch05-smallsteps}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{The forward process: noise on a schedule}\label{sec:ch05-forward}
+
+We need to pin down exactly how the noise is added, for two reasons. The
+reverse process will be trained to undo it, so we must know it precisely;
+and training will need noisy versions of data at random steps $t$, so we
+want to produce $\vect{x}_t$ quickly, without simulating $t$ steps one by
+one.
+
+Throughout, a data point is a vector $\vect{x}_0 \in \R^D$. For an RGB
+image of height $H$ and width $W$, $D = 3HW$, and the pixel values are
+rescaled from $\{0, \ldots, 255\}$ to the interval $[-1, 1]$ so that the
+data and the noise live on comparable scales. Every noisy version
+$\vect{x}_t$ has the same shape as $\vect{x}_0$.
+
+\begin{definition}{The forward (noising) process}{ch05-forward}
+Choose a number of steps $T$ and a \emph{noise schedule} $\beta_1, \ldots,
+\beta_T$ with each $\beta_t \in (0, 1)$. Given a data point $\vect{x}_0$,
+the forward process generates $\vect{x}_1, \ldots, \vect{x}_T \in \R^D$ by
+\begin{equation}\label{eq:ch05-step}
+  q(\vect{x}_t \given \vect{x}_{t-1})
+  = \mathcal{N}\!\big(\vect{x}_t \given \sqrt{1-\beta_t}\,\vect{x}_{t-1},\; \beta_t \mat{I}\big),
+  \qquad t = 1, \ldots, T,
+\end{equation}
+that is, $\vect{x}_t = \sqrt{1-\beta_t}\,\vect{x}_{t-1} +
+\sqrt{\beta_t}\,\bm\epsilon_t$ with fresh noise $\bm\epsilon_t \sim
+\mathcal{N}(\vect{0}, \mat{I})$ at every step. Each step looks only at
+the previous one (a Markov chain, \seevol{3}{Chapter 8}), so the whole
+trajectory has density
+$q(\vect{x}_{1:T} \given \vect{x}_0) = \prod_{t=1}^{T} q(\vect{x}_t \given \vect{x}_{t-1})$.
+We also write $\alpha_t = 1 - \beta_t$ and
+$\bar\alpha_t = \prod_{s=1}^{t}\alpha_s$, with the convention
+$\bar\alpha_0 = 1$.
+\end{definition}
+
+\sidenote{$\vect{x}_{1:T}$ is shorthand for the whole list
+$\vect{x}_1, \ldots, \vect{x}_T$.}%
+The covariance $\beta_t\mat{I}$ means every pixel gets its own independent
+noise of variance $\beta_t$; nothing in the forward process knows that
+neighbouring pixels are related. The noise is small: the schedule used in
+the 2020 paper that made diffusion famous rises linearly from $\beta_1 =
+10^{-4}$ to $\beta_{1000} = 0.02$. The odd-looking part is the factor
+$\sqrt{1 - \beta_t}$, which shrinks the signal slightly at every step
+before the noise is added.\gotchanote{$\beta_t$ is a \emph{variance}; the
+noise added has standard deviation $\sqrt{\beta_t}$.}
+
+\begin{whybox}{Why shrink the signal by $\sqrt{1-\beta_t}$? Why not just add noise?}
+Track the variance of one pixel. If $x_{t-1}$ has variance $v_{t-1}$ and
+the new noise is independent of it, the variance of a sum of independent
+terms is the sum of their variances, and scaling by $c$ scales variance by
+$c^2$ (\seevol{3}{Chapter 2}). So
+\begin{equation*}
+  v_t = (1 - \beta_t)\,v_{t-1} + \beta_t ,
+\end{equation*}
+or equivalently $v_t - 1 = (1-\beta_t)\,(v_{t-1} - 1)$.
+The second form says the gap between the variance and $1$ shrinks by a
+factor $1 - \beta_t$ at every step. If the data start with unit variance,
+the variance stays exactly $1$ forever; if not, it is pulled towards $1$.
+The same thing happens to the mean, which is multiplied by
+$\sqrt{1-\beta_t}$ at every step and so decays towards $0$. After many
+steps every trace of the starting point is gone and $\vect{x}_T$ is
+distributed as $\mathcal{N}(\vect{0}, \mat{I})$, \emph{whatever} the data
+were. That is precisely what we need: sampling must start from a
+distribution we know.
+
+Without the shrink, $x_t = x_{t-1} + \sqrt{\beta_t}\,\epsilon_t$, the mean
+would stay at $x_0$ forever and the variance would grow to $v_0 +
+\sum_t\beta_t$. The end of the chain would still remember the data, so
+there'd be no fixed distribution to start sampling from. (One can rescue
+this ``variance exploding'' version by making the final noise enormous
+compared with the data, and Chapter~\ref{ch:06} shows that both versions
+are two faces of one idea.)
+\end{whybox}
+
+\subsection{Jumping straight to step \texorpdfstring{$t$}{t}}
+
+Training will constantly ask for $\vect{x}_t$ at some random step $t$,
+say $t = 637$. Simulating $637$ noise steps every time would be painfully
+slow. Fortunately, a chain of Gaussian steps is itself Gaussian, and its
+parameters are easy to find. The strategy is to unroll two steps, notice
+that the two noise terms merge into one, and let induction do the rest.
+
+Write each step with its own noise, $\vect{x}_t = \sqrt{\alpha_t}\,
+\vect{x}_{t-1} + \sqrt{1-\alpha_t}\,\bm\epsilon_t$, and substitute the
+same formula for $\vect{x}_{t-1}$:
+\begin{align*}
+  \vect{x}_t
+  &= \sqrt{\alpha_t}\big(\sqrt{\alpha_{t-1}}\,\vect{x}_{t-2} + \sqrt{1-\alpha_{t-1}}\,\bm\epsilon_{t-1}\big)
+     + \sqrt{1-\alpha_t}\,\bm\epsilon_t\\
+  &= \sqrt{\alpha_t\alpha_{t-1}}\,\vect{x}_{t-2}
+     + \underbrace{\sqrt{\alpha_t(1-\alpha_{t-1})}\,\bm\epsilon_{t-1} + \sqrt{1-\alpha_t}\,\bm\epsilon_t}_{\text{two independent Gaussians}} .
+\end{align*}
+The underbraced term is a sum of two independent zero-mean Gaussians, so
+it is a zero-mean Gaussian whose variance is the sum of the two variances
+(\seevol{3}{Chapter 4}):
+\begin{equation*}
+  \alpha_t(1-\alpha_{t-1}) + (1 - \alpha_t)
+  = \alpha_t - \alpha_t\alpha_{t-1} + 1 - \alpha_t
+  = 1 - \alpha_t\alpha_{t-1} .
+\end{equation*}
+So $\vect{x}_t = \sqrt{\alpha_t\alpha_{t-1}}\,\vect{x}_{t-2} +
+\sqrt{1-\alpha_t\alpha_{t-1}}\,\bar{\bm\epsilon}$ for a single standard
+Gaussian $\bar{\bm\epsilon}$. Two steps behave exactly like one step whose
+$\alpha$ is the product $\alpha_t\alpha_{t-1}$. The pattern is plain now: the
+signal factors multiply, and whatever variance the signal loses, the
+noise gains.
+
+\begin{theorem}{Closed form of the forward process}{ch05-marginal}
+For every $t = 0, 1, \ldots, T$,
+\begin{equation}\label{eq:ch05-marginal}
+  q(\vect{x}_t \given \vect{x}_0)
+  = \mathcal{N}\!\big(\vect{x}_t \given \sqrt{\bar\alpha_t}\,\vect{x}_0,\; (1-\bar\alpha_t)\mat{I}\big),
+\end{equation}
+or, equivalently, with a single standard Gaussian $\bm\epsilon \sim
+\mathcal{N}(\vect{0}, \mat{I})$,
+\begin{equation}\label{eq:ch05-xt}
+  \vect{x}_t = \sqrt{\bar\alpha_t}\,\vect{x}_0 + \sqrt{1 - \bar\alpha_t}\;\bm\epsilon .
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+By induction on $t$. At $t = 0$, $\bar\alpha_0 = 1$ and the claim reads
+$\vect{x}_0 = \vect{x}_0$. If it holds at $t - 1$, then $\vect{x}_{t-1} =
+\sqrt{\bar\alpha_{t-1}}\,\vect{x}_0 + \sqrt{1-\bar\alpha_{t-1}}\,
+\bm\epsilon'$, and the two-step calculation above, with $\vect{x}_0$ in
+place of $\vect{x}_{t-2}$ and $\bar\alpha_{t-1}$ in place of
+$\alpha_{t-1}$, gives signal factor $\sqrt{\alpha_t\bar\alpha_{t-1}} =
+\sqrt{\bar\alpha_t}$ and noise variance $1 - \alpha_t\bar\alpha_{t-1} = 1
+- \bar\alpha_t$.
+\end{proof}
+
+Equation~\eqref{eq:ch05-xt} is the most useful line in the chapter. It
+says that the noisy version at step $t$ is a blend of the clean data and a
+single draw of noise, with \emph{signal coefficient} $\sqrt{\bar\alpha_t}$
+and \emph{noise coefficient} $\sqrt{1-\bar\alpha_t}$. The squares of the
+two coefficients always add to $1$. A natural measure of how much of the
+data is still visible is the \emph{signal-to-noise ratio}
+$\mathrm{SNR}(t) = \bar\alpha_t / (1 - \bar\alpha_t)$, the ratio of the
+signal's variance to the noise's when the data have unit variance. It
+falls from enormous values near $t = 0$ to almost zero at $t = T$.
+
+\begin{example}{The DDPM schedule in numbers}{ch05-schedule}
+Take $T = 1000$ and $\beta_t$ rising linearly from $10^{-4}$ to $0.02$.
+Multiplying out the $\alpha_t = 1 - \beta_t$ gives
+\begin{center}
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+$t$ & $1$ & $100$ & $250$ & $500$ & $1000$\\
+\midrule
+$\bar\alpha_t$ & $0.9999$ & $0.897$ & $0.524$ & $0.0786$ & $4.0\times10^{-5}$\\
+signal $\sqrt{\bar\alpha_t}$ & $1.000$ & $0.947$ & $0.724$ & $0.280$ & $0.0064$\\
+noise $\sqrt{1-\bar\alpha_t}$ & $0.010$ & $0.321$ & $0.690$ & $0.960$ & $1.000$\\
+\bottomrule
+\end{tabular}
+\end{center}
+A pixel with clean value $x_0 = 0.8$ has, at $t = 500$, the distribution
+$\mathcal{N}(0.8 \times 0.280,\; 0.960^2) = \mathcal{N}(0.224,\;
+0.960^2)$: the noise is more than four times larger than what remains of
+the signal. The SNR passes $1$ (signal and noise equally strong) between
+$t = 259$ and $t = 260$, and at $t = 1000$ only $0.64\%$ of the original signal remains,
+far too little to see under unit-variance noise.
+
+A quick check on $\bar\alpha_{1000}$: since $\log(1 - \beta) \approx
+-\beta$ for small $\beta$, $\log\bar\alpha_T = \sum_t \log(1 - \beta_t)
+\approx -\sum_t \beta_t$. The $\beta_t$ average $0.01005$, so the sum is
+$10.05$ and $\bar\alpha_T \approx e^{-10.05} = 4.3\times10^{-5}$, close to
+the exact $4.04 \times 10^{-5}$.
+\end{example}
+
+The schedule is a design choice, and Figure~\ref{fig:ch05-schedule}
+compares the linear schedule with a popular alternative, the \emph{cosine
+schedule} of Alex Nichol and Prafulla Dhariwal (2021), which specifies
+$\bar\alpha_t$ directly,
+\begin{equation*}
+  \bar\alpha_t = \frac{f(t)}{f(0)}, \qquad
+  f(t) = \cos^2\!\Big(\frac{t/T + s}{1 + s}\cdot\frac{\pi}{2}\Big),
+  \qquad s = 0.008 ,
+\end{equation*}
+and recovers $\beta_t = 1 - \bar\alpha_t/\bar\alpha_{t-1}$ from it (the
+last few $\beta_t$ come out close to $1$ and are clipped in practice). The
+linear schedule destroys information fast: its SNR drops below $1$ a
+quarter of the way through and the last few hundred steps are spent
+shuffling what is already nearly pure noise. The cosine schedule spreads
+the destruction more evenly, crossing $\mathrm{SNR} = 1$ near the
+halfway mark, which especially helps small images, where a little noise
+already hides a lot.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_schedule.pdf}
+\caption{Two noise schedules, $T = 1000$. (a) The signal coefficient
+$\sqrt{\bar\alpha_t}$ (accent) and noise coefficient
+$\sqrt{1-\bar\alpha_t}$ (gray) for the linear schedule (solid) and the
+cosine schedule (dashed). The squares of each pair always sum to one. (b)
+The signal-to-noise ratio $\bar\alpha_t/(1-\bar\alpha_t)$ on a log scale.
+Notice that the linear schedule's SNR falls below one at $t \approx 260$
+and stays below $0.1$ for the whole second half, while the cosine
+schedule declines steadily, crosses one near $t = 500$, and only plunges
+at the very end.}
+\label{fig:ch05-schedule}
+\end{figure}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_river.pdf}
+\caption{Diffusion in one dimension. The shading shows the density
+$q(x_t)$ of the noisy data at each step $t$ (normalised column by column),
+for data made of three bumps; it starts as three bands at $t = 0$ and
+spreads into a single standard Gaussian. (a) Nine forward trajectories,
+coloured by the bump they start in, wander off and forget where they came
+from. (b) Nine \emph{reverse} trajectories, generated right to left by the
+sampler of Section~\ref{sec:ch05-sampling} using the exact optimal noise
+predictor for this distribution, start from pure noise and each settle
+into one of the bumps (coloured by the bump they reach). Each path looks
+as random as a forward one, yet together they rebuild the data.}
+\label{fig:ch05-river}
+\end{widefigure}
+
+Figure~\ref{fig:ch05-river}(a) shows the forward process for
+one-dimensional data, a mixture of three bumps. The density, drawn as
+shading, starts as three narrow bands and smears into a single broad
+Gaussian; individual trajectories jitter, drift towards zero, and forget
+which band they started in. (Each band is a Gaussian, and
+\eqref{eq:ch05-marginal} maps Gaussians to Gaussians, so every density
+here is exact.) Panel (b) previews where we're heading: the same picture
+run backwards.
+
+In code, the closed form makes noising a one-liner. The listing below
+also checks the theorem by walking $500$ small steps from many copies of
+the same pixel and comparing with a single jump.
+
+\begin{lstlisting}
+import numpy as np
+T = 1000
+beta = np.linspace(1e-4, 0.02, T)  # beta[t-1] = beta_t
+abar = np.cumprod(1 - beta)        # abar[t-1] = abar_t
+
+def noisy(x0, t, rng):
+    """Jump to step t (one t, or one per row of x0)."""
+    a = abar[np.asarray(t) - 1].reshape(-1, 1)
+    eps = rng.standard_normal(x0.shape)
+    return np.sqrt(a) * x0 + np.sqrt(1 - a) * eps, eps
+
+rng = np.random.default_rng(0)
+x0 = np.full((100_000, 1), 0.8)  # copies of one pixel
+x = x0.copy()
+for t in range(1, 501):          # walk 500 steps...
+    z = rng.standard_normal(x.shape)
+    b = beta[t-1]
+    x = np.sqrt(1 - b) * x + np.sqrt(b) * z
+xj, _ = noisy(x0, 500, rng)      # ...or jump in one go
+print(x.mean(), x.std())         # walked
+print(xj.mean(), xj.std())       # jumped
+\end{lstlisting}
+
+Both lines print a mean close to $0.22$ and a standard deviation close to
+$0.96$, matching Example~\ref{ex:ch05-schedule}. (With this seed the walk
+gives $0.227$ and $0.964$ and the jump $0.226$ and $0.954$; wobbles of
+that size are Monte Carlo noise from $100{,}000$ draws.) Two sanity checks on
+\eqref{eq:ch05-xt} are worth doing in your head. At $t = 0$ it returns
+the data untouched. At $t = T$, with $\bar\alpha_T \approx 0$, it returns
+$\bm\epsilon$ itself, pure noise. Everything in between is a smooth
+cross-fade.
+
+\begin{keyidea}
+The forward process has no parameters and needs no simulation:
+$\vect{x}_t = \sqrt{\bar\alpha_t}\,\vect{x}_0 +
+\sqrt{1-\bar\alpha_t}\,\bm\epsilon$ produces the noisy version at any step
+in one line, a cross-fade from data to pure noise.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Undoing one step}\label{sec:ch05-reverse}
+
+To generate, we must run the chain backwards: given a noisy $\vect{x}_t$,
+produce a slightly cleaner $\vect{x}_{t-1}$. The ideal reverse step is the
+true conditional $q(\vect{x}_{t-1} \given \vect{x}_t)$, and the
+small-steps argument promised that it is nearly Gaussian. The question is
+which Gaussian.
+
+\begin{whybox}{The forward step is a simple formula. Why can't we just write down its reverse?}
+Bayes' theorem gives the reverse in terms of the forward step:
+\begin{equation*}
+  q(\vect{x}_{t-1} \given \vect{x}_t)
+  = \frac{q(\vect{x}_t \given \vect{x}_{t-1})\, q(\vect{x}_{t-1})}{q(\vect{x}_t)} .
+\end{equation*}
+The first factor is the simple Gaussian~\eqref{eq:ch05-step}. The trouble
+is $q(\vect{x}_{t-1})$, the distribution of \emph{all} noisy images at
+step $t-1$:
+\begin{equation*}
+  q(\vect{x}_{t-1}) = \int q(\vect{x}_{t-1} \given \vect{x}_0)\, p_{\text{data}}(\vect{x}_0)\, d\vect{x}_0 ,
+\end{equation*}
+an average over the entire data distribution. To know it you would have
+to know $p_{\text{data}}$, which is the very thing we are trying to learn.
+In the ink analogy: knowing the physics of one jostle is not enough to
+run the film backwards; you also need to know where the ink is likely to
+be. All the knowledge about data that a diffusion model contains lives in
+its reverse steps.
+\end{whybox}
+
+\subsection{The trick: pretend we know the answer}
+
+Here is the move that makes diffusion models tractable. Suppose that,
+besides the noisy $\vect{x}_t$, we were also told the clean image
+$\vect{x}_0$ it came from. Then the reverse step becomes
+$q(\vect{x}_{t-1} \given \vect{x}_t, \vect{x}_0)$, and Bayes' theorem,
+applied with $\vect{x}_0$ held fixed throughout, gives
+\begin{equation}\label{eq:ch05-bayes}
+\begin{aligned}
+  q(\vect{x}_{t-1} \given \vect{x}_t, \vect{x}_0)
+  &= \frac{q(\vect{x}_t \given \vect{x}_{t-1}, \vect{x}_0)\; q(\vect{x}_{t-1} \given \vect{x}_0)}{q(\vect{x}_t \given \vect{x}_0)}\\
+  &= \frac{q(\vect{x}_t \given \vect{x}_{t-1})\; q(\vect{x}_{t-1} \given \vect{x}_0)}{q(\vect{x}_t \given \vect{x}_0)} .
+\end{aligned}
+\end{equation}
+The second equality is the Markov property: once you know
+$\vect{x}_{t-1}$, the next step adds fresh noise to it and nothing else,
+so knowing $\vect{x}_0$ as well tells you nothing more about $\vect{x}_t$.
+Now every factor is a Gaussian we know: the step~\eqref{eq:ch05-step} and
+two instances of the closed form~\eqref{eq:ch05-marginal}. The denominator
+doesn't involve $\vect{x}_{t-1}$ at all, so it is just the constant that
+makes the result integrate to one. The whole problem reduces to
+multiplying two Gaussians, which is worth doing once in general.
+
+\begin{lemma}{Multiplying two Gaussian opinions}{ch05-product}
+As functions of $x$,
+\begin{equation*}
+  \mathcal{N}(x \given m_1, v_1)\; \mathcal{N}(x \given m_2, v_2)
+  \;\propto\; \mathcal{N}(x \given m, v),
+\end{equation*}
+where
+\begin{equation*}
+  \frac{1}{v} = \frac{1}{v_1} + \frac{1}{v_2},
+  \qquad
+  m = v\Big(\frac{m_1}{v_1} + \frac{m_2}{v_2}\Big).
+\end{equation*}
+Precisions (inverse variances) add, and the mean is the
+precision-weighted average of the two means. The same holds coordinate by
+coordinate for isotropic Gaussians in $\R^D$.
+\end{lemma}
+
+\begin{proof}
+Up to factors that don't depend on $x$, the product is
+$\exp(-E/2)$ with
+$E = (x - m_1)^2/v_1 + (x - m_2)^2/v_2$. Expand and collect powers of $x$:
+$E = x^2(1/v_1 + 1/v_2) - 2x(m_1/v_1 + m_2/v_2) + \text{const}
+= x^2/v - 2xm/v + \text{const}$, using the definitions of $v$ and $m$.
+Completing the square, $E = (x - m)^2/v + \text{const}$, which is the
+exponent of $\mathcal{N}(x \given m, v)$.
+\end{proof}
+
+To use the lemma, both factors in the numerator of~\eqref{eq:ch05-bayes}
+must be written as Gaussians \emph{in $\vect{x}_{t-1}$}. The second
+already is: $q(\vect{x}_{t-1} \given \vect{x}_0) =
+\mathcal{N}(\sqrt{\bar\alpha_{t-1}}\,\vect{x}_0, (1-\bar\alpha_{t-1})
+\mat{I})$. Call it ``what $\vect{x}_0$ says'': before seeing the noisy
+image, the clean image predicts where $\vect{x}_{t-1}$ should be. The
+first factor is a Gaussian in $\vect{x}_t$, so we rearrange its exponent,
+pulling the factor $\sqrt{\alpha_t}$ out of the bracket:
+\begin{align*}
+  \frac{\norm{\vect{x}_t - \sqrt{\alpha_t}\,\vect{x}_{t-1}}^2}{\beta_t}
+  &= \frac{\alpha_t\,\norm{\vect{x}_{t-1} - \vect{x}_t/\sqrt{\alpha_t}}^2}{\beta_t}\\
+  &= \frac{\norm{\vect{x}_{t-1} - \vect{x}_t/\sqrt{\alpha_t}}^2}{\beta_t/\alpha_t} .
+\end{align*}
+So, as a function of $\vect{x}_{t-1}$, the first factor is proportional
+to the Gaussian
+$\mathcal{N}\big(\vect{x}_t/\sqrt{\alpha_t},\; (\beta_t/\alpha_t)\mat{I}\big)$:
+``what $\vect{x}_t$ says''. It says: undo the shrink, and allow for
+roughly the amount of noise one step adds.
+
+Now apply the lemma. The precisions add to
+\begin{equation*}
+  \frac{\alpha_t}{\beta_t} + \frac{1}{1 - \bar\alpha_{t-1}}
+  = \frac{\alpha_t(1-\bar\alpha_{t-1}) + \beta_t}{\beta_t(1-\bar\alpha_{t-1})}
+  = \frac{1 - \bar\alpha_t}{\beta_t(1-\bar\alpha_{t-1})},
+\end{equation*}
+where the numerator simplified because
+$\alpha_t(1 - \bar\alpha_{t-1}) + \beta_t = \alpha_t - \bar\alpha_t + 1 -
+\alpha_t = 1 - \bar\alpha_t$. The variance is the reciprocal, and the
+mean is the variance times the precision-weighted sum of the two means,
+\begin{equation*}
+  \frac{\alpha_t}{\beta_t}\cdot\frac{\vect{x}_t}{\sqrt{\alpha_t}}
+  + \frac{1}{1 - \bar\alpha_{t-1}}\cdot\sqrt{\bar\alpha_{t-1}}\,\vect{x}_0 .
+\end{equation*}
+Multiplying out (and using $\alpha_t/\sqrt{\alpha_t} = \sqrt{\alpha_t}$)
+gives the result.
+
+\begin{theorem}{The reverse step, given the clean image}{ch05-posterior}
+For $t \ge 1$,
+\begin{equation}\label{eq:ch05-posterior}
+  q(\vect{x}_{t-1} \given \vect{x}_t, \vect{x}_0)
+  = \mathcal{N}\!\big(\vect{x}_{t-1} \given \tilde{\bm\mu}_t(\vect{x}_t, \vect{x}_0),\; \tilde\beta_t \mat{I}\big),
+\end{equation}
+with mean and variance
+\begin{equation}\label{eq:ch05-mutilde}
+  \tilde{\bm\mu}_t(\vect{x}_t, \vect{x}_0)
+  = \frac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1 - \bar\alpha_t}\,\vect{x}_0
+  + \frac{\sqrt{\alpha_t}\,(1 - \bar\alpha_{t-1})}{1 - \bar\alpha_t}\,\vect{x}_t,
+\end{equation}
+\begin{equation}\label{eq:ch05-betatilde}
+  \tilde\beta_t = \frac{1 - \bar\alpha_{t-1}}{1 - \bar\alpha_t}\,\beta_t .
+\end{equation}
+\end{theorem}
+
+The posterior mean is a weighted combination of the clean image and the
+current noisy one, and the posterior variance is a touch smaller than
+$\beta_t$. Before trusting formulas this dense, let's run them on numbers
+small enough to check by hand.
+
+\begin{example}{A two-step chain}{ch05-posterior}
+Take a one-dimensional chain with only two steps and deliberately large
+noise: $\alpha_1 = 0.81$ and $\alpha_2 = 0.64$, so $\beta_1 = 0.19$,
+$\beta_2 = 0.36$, $\bar\alpha_1 = 0.81$ and $\bar\alpha_2 = 0.5184$.
+Suppose the clean value is $x_0 = 1$ and we observe $x_2 = 0.2$. What is
+the distribution of the middle state $x_1$?
+
+\emph{What $x_0$ says:} $q(x_1 \given x_0) = \mathcal{N}(0.9,\; 0.19)$,
+since $\sqrt{0.81} = 0.9$.
+\emph{What $x_2$ says:} $\mathcal{N}(x_2/\sqrt{\alpha_2},\;
+\beta_2/\alpha_2) = \mathcal{N}(0.25,\; 0.5625)$.
+Precisions: $1/0.19 = 5.263$ and $1/0.5625 = 1.778$, total $7.041$, so the
+posterior variance is $1/7.041 = 0.1420$. The posterior mean is
+$0.1420\times(5.263\times0.9 + 1.778\times0.25) = 0.1420 \times 5.181 =
+0.736$.
+
+Now check with Theorem~\ref{thm:ch05-posterior}. The weights are
+$\sqrt{\bar\alpha_1}\beta_2/(1-\bar\alpha_2) = 0.9\times0.36/0.4816 =
+0.673$ on $x_0$ and $\sqrt{\alpha_2}(1-\bar\alpha_1)/(1-\bar\alpha_2) =
+0.8\times0.19/0.4816 = 0.316$ on $x_2$, so $\tilde\mu_2 = 0.673 + 0.316
+\times 0.2 = 0.736$, and $\tilde\beta_2 = 0.19\times0.36/0.4816 = 0.1420$.
+The two routes agree (and a brute-force Bayes computation on a fine grid
+agrees to six decimal places).
+\end{example}
+
+Figure~\ref{fig:ch05-posterior}(a) draws this example: the posterior
+sits between the two opinions, closer to the more confident one. Panel (b) shows how the balance shifts along
+the real $1000$-step schedule. Near $t = 1$ the posterior mean is almost
+entirely $\vect{x}_0$; once $t$ is more than a few dozen, it is almost
+entirely $\vect{x}_t$ (weight above $0.94$), with only a small pull
+towards $\vect{x}_0$. That makes sense: when one step's
+noise is tiny compared with the noise already present, the previous state
+must have looked very much like the current one.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_posterior.pdf}
+\caption{The reverse step when the clean image is known. (a) The two-step
+example: ``what $x_0$ says'' about $x_1$ (green, variance $0.19$) times
+``what $x_2$ says'' (gray, variance $0.56$) is the posterior
+$q(x_1 \given x_2, x_0)$ (accent), whose mean $0.74$ lies between the two
+and closer to the more confident opinion. (b) The weights on
+$\vect{x}_0$ and $\vect{x}_t$ in the posterior mean
+$\tilde{\bm\mu}_t$, for the linear schedule with $T = 1000$. Notice that
+the weight on $\vect{x}_0$ is $1$ at the very last step ($t = 1$) and
+small almost everywhere else: each reverse step mostly keeps
+$\vect{x}_t$ and nudges it towards the clean image.}
+\label{fig:ch05-posterior}
+\end{figure}
+
+Two sanity checks. At $t = 1$, $\bar\alpha_0 = 1$, so $\tilde\beta_1 =
+0$ and $\tilde{\bm\mu}_1 = \beta_1\vect{x}_0/(1-\bar\alpha_1) =
+\vect{x}_0$ (because $1 - \bar\alpha_1 = \beta_1$): if you know the clean
+image, the last reverse step lands on it exactly, with no uncertainty.
+And if a step adds almost no noise ($\beta_t \to 0$), the $\vect{x}_0$
+weight vanishes, $\alpha_t \to 1$ and $\bar\alpha_{t-1} \to
+\bar\alpha_t$, so $\tilde{\bm\mu}_t \to \vect{x}_t$ and $\tilde\beta_t \to
+0$: undoing nothing leaves you where you are.
+
+\subsection{From a cheat to a learning problem}
+
+At generation time nobody hands us $\vect{x}_0$; producing it is the whole
+point. So what good is Theorem~\ref{thm:ch05-posterior}? The answer comes
+from asking how the reverse step we actually want, $q(\vect{x}_{t-1}
+\given \vect{x}_t)$, relates to the one we can compute. By the sum rule
+it is an average of the easy ones, weighted by how plausible each clean
+image is given what we see:
+\begin{equation}\label{eq:ch05-mixture}
+  q(\vect{x}_{t-1} \given \vect{x}_t)
+  = \int q(\vect{x}_{t-1} \given \vect{x}_t, \vect{x}_0)\;
+    q(\vect{x}_0 \given \vect{x}_t)\, d\vect{x}_0 .
+\end{equation}
+Its mean is therefore the average of the posterior means
+$\tilde{\bm\mu}_t$. Because $\tilde{\bm\mu}_t$ is \emph{linear} in
+$\vect{x}_0$, averaging it over $\vect{x}_0$ just replaces $\vect{x}_0$
+by its average (linearity of expectation):
+\begin{equation}\label{eq:ch05-reverse-mean}
+  \E\big[\vect{x}_{t-1} \given \vect{x}_t\big]
+  = \E_{q(\vect{x}_0 \given \vect{x}_t)}\big[\tilde{\bm\mu}_t(\vect{x}_t, \vect{x}_0)\big]
+  = \tilde{\bm\mu}_t\big(\vect{x}_t,\; \E[\vect{x}_0 \given \vect{x}_t]\big).
+\end{equation}
+
+\begin{intuition}
+Think of the reverse step as a committee. Every clean image that could
+plausibly have produced the noisy $\vect{x}_t$ proposes its own easy
+Gaussian step, $q(\vect{x}_{t-1} \given \vect{x}_t, \vect{x}_0)$, and the
+committee averages the proposals, weighting each by its plausibility. When
+$\vect{x}_t$ is very noisy, thousands of different images are plausible,
+and their average is a blurry, featureless guess. When $\vect{x}_t$ is
+almost clean, only images very close to it are plausible, and the guess
+is sharp. Either way, the committee's mean step depends on the data
+through one quantity only: its best guess $\E[\vect{x}_0 \given
+\vect{x}_t]$ of the clean image. And because each step is small, the
+average of the proposals is itself close to a Gaussian.
+\end{intuition}
+
+So to imitate the true reverse step, a network doesn't need to model the
+full distribution of images. It needs to look at a noisy image and make
+the best possible guess of the clean one: it needs to be a
+\emph{denoiser}. That is the problem we'll train it on.
+
+\begin{keyidea}
+The reverse step needs knowledge of the data, but only through the
+denoiser $\E[\vect{x}_0 \given \vect{x}_t]$. Learning to generate becomes
+learning to denoise, at every noise level.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Training: the ELBO becomes a denoising loss}\label{sec:ch05-loss}
+
+Time to define the model properly and derive its training objective. We
+follow the recipe of Chapter~\ref{ch:02} exactly: write down a latent
+variable model, bound its log-likelihood from below, and maximise the
+bound. The payoff for fixing the encoder in advance is that every term in
+the bound will turn out to be a comparison between two Gaussians.
+
+\begin{definition}{The reverse (generative) process}{ch05-reverse}
+The model starts from $p(\vect{x}_T) = \mathcal{N}(\vect{x}_T \given
+\vect{0}, \mat{I})$ and steps backwards with
+\begin{equation}\label{eq:ch05-pstep}
+  p_{\bm\theta}(\vect{x}_{t-1} \given \vect{x}_t)
+  = \mathcal{N}\!\big(\vect{x}_{t-1} \given \bm\mu_{\bm\theta}(\vect{x}_t, t),\; \sigma_t^2\mat{I}\big),
+  \qquad t = T, \ldots, 1,
+\end{equation}
+where $\bm\mu_{\bm\theta} : \R^D \times \{1, \ldots, T\} \to \R^D$ is a
+single neural network, shared by all steps and told which step it is on,
+and the variances $\sigma_t^2$ are fixed numbers (we'll see that $\sigma_t^2
+= \beta_t$ and $\sigma_t^2 = \tilde\beta_t$ both work). The joint density of
+a whole reverse trajectory is
+$p_{\bm\theta}(\vect{x}_{0:T}) = p(\vect{x}_T)\prod_{t=1}^{T}
+p_{\bm\theta}(\vect{x}_{t-1} \given \vect{x}_t)$, and the model's
+distribution over data is its marginal $p_{\bm\theta}(\vect{x}_0) = \int
+p_{\bm\theta}(\vect{x}_{0:T})\, d\vect{x}_{1:T}$.
+\end{definition}
+
+That marginal is an integral over $T$ latent images, as hopeless to
+compute as the single-latent integral of Chapter~\ref{ch:01}. So we bound
+it. The evidence lower bound of Theorem~\ref{thm:ch02-elbo} holds for any
+latent variable $\vect{z}$ and any distribution $q(\vect{z} \given
+\vect{x})$ over it; take $\vect{z} = \vect{x}_{1:T}$ and let the forward
+process play the role of the encoder:
+\begin{equation}\label{eq:ch05-elbo0}
+  \log p_{\bm\theta}(\vect{x}_0)
+  \;\ge\; \mathrm{ELBO}
+  = \E_{q(\vect{x}_{1:T} \given \vect{x}_0)}\!\left[\log
+    \frac{p_{\bm\theta}(\vect{x}_{0:T})}{q(\vect{x}_{1:T} \given \vect{x}_0)}\right].
+\end{equation}
+This is the same Jensen step as in Chapter~\ref{ch:02}. The work is in
+rearranging it into something we can compute.
+
+\subsection{Taking the bound apart}
+
+\emph{Strategy.} Expand the log-ratio into one term per step. The naive
+expansion compares each reverse model step $p_{\bm\theta}(\vect{x}_{t-1}
+\given \vect{x}_t)$ with a \emph{forward} step $q(\vect{x}_t \given
+\vect{x}_{t-1})$, two distributions over different variables, which
+can't be turned into a KL divergence. So we use
+\eqref{eq:ch05-bayes} to flip each forward step around into the tractable
+reverse step $q(\vect{x}_{t-1} \given \vect{x}_t, \vect{x}_0)$; the
+leftover factors telescope away.
+
+\emph{Step 1: one term per step.} Plug in both products and use $\log
+\prod = \sum \log$:
+\begin{equation*}
+  \log\frac{p_{\bm\theta}(\vect{x}_{0:T})}{q(\vect{x}_{1:T} \given \vect{x}_0)}
+  = \log p(\vect{x}_T)
+  + \log\frac{p_{\bm\theta}(\vect{x}_0 \given \vect{x}_1)}{q(\vect{x}_1 \given \vect{x}_0)}
+  + \sum_{t=2}^{T}\log\frac{p_{\bm\theta}(\vect{x}_{t-1} \given \vect{x}_t)}{q(\vect{x}_t \given \vect{x}_{t-1})} ,
+\end{equation*}
+where we've split off the $t = 1$ term, whose forward factor is already
+$q(\vect{x}_1 \given \vect{x}_0)$.
+
+\emph{Step 2: flip the forward steps.} For $t \ge 2$, rearranging
+\eqref{eq:ch05-bayes} gives
+$q(\vect{x}_t \given \vect{x}_{t-1}) = q(\vect{x}_{t-1} \given \vect{x}_t,
+\vect{x}_0)\, q(\vect{x}_t \given \vect{x}_0) / q(\vect{x}_{t-1} \given
+\vect{x}_0)$. Substituting, each term of the sum splits in two:
+\begin{equation*}
+  \log\frac{p_{\bm\theta}(\vect{x}_{t-1} \given \vect{x}_t)}{q(\vect{x}_t \given \vect{x}_{t-1})}
+  = \log\frac{p_{\bm\theta}(\vect{x}_{t-1} \given \vect{x}_t)}{q(\vect{x}_{t-1} \given \vect{x}_t, \vect{x}_0)}
+  + \log\frac{q(\vect{x}_{t-1} \given \vect{x}_0)}{q(\vect{x}_t \given \vect{x}_0)} .
+\end{equation*}
+
+\emph{Step 3: telescope.} The second pieces, summed over $t = 2, \ldots,
+T$, collapse: each numerator cancels the previous term's denominator,
+\begin{equation*}
+  \sum_{t=2}^{T}\big[\log q(\vect{x}_{t-1} \given \vect{x}_0) - \log q(\vect{x}_t \given \vect{x}_0)\big]
+  = \log q(\vect{x}_1 \given \vect{x}_0) - \log q(\vect{x}_T \given \vect{x}_0) .
+\end{equation*}
+
+\emph{Step 4: collect.} The $+\log q(\vect{x}_1 \given \vect{x}_0)$ from
+the telescope cancels the denominator of the $t = 1$ term, and the
+$-\log q(\vect{x}_T \given \vect{x}_0)$ pairs up with $\log
+p(\vect{x}_T)$. What's left is
+\begin{align*}
+  \log\frac{p_{\bm\theta}(\vect{x}_{0:T})}{q(\vect{x}_{1:T} \given \vect{x}_0)}
+  = {} & \log\frac{p(\vect{x}_T)}{q(\vect{x}_T \given \vect{x}_0)}
+  + \sum_{t=2}^{T}\log\frac{p_{\bm\theta}(\vect{x}_{t-1} \given \vect{x}_t)}{q(\vect{x}_{t-1} \given \vect{x}_t, \vect{x}_0)}\\
+  & + \log p_{\bm\theta}(\vect{x}_0 \given \vect{x}_1) .
+\end{align*}
+
+\emph{Step 5: take expectations.} Each term involves only one or two of
+the $\vect{x}_t$, so its expectation under the full forward trajectory
+only needs their joint distribution. The middle terms involve
+$\vect{x}_{t-1}$ and $\vect{x}_t$, whose joint distribution given
+$\vect{x}_0$ factorises (product rule) as $q(\vect{x}_t \given
+\vect{x}_0)\, q(\vect{x}_{t-1} \given \vect{x}_t, \vect{x}_0)$. Taking the
+inner expectation over $\vect{x}_{t-1}$ first turns each log-ratio into
+minus a KL divergence (\seevol{3}{Chapter 7}). The first term becomes
+minus a KL in the same way.
+
+\begin{theorem}{The diffusion ELBO}{ch05-elbo}
+For the forward process of Definition~\ref{def:ch05-forward} and the
+model of Definition~\ref{def:ch05-reverse},
+the bound $\log p_{\bm\theta}(\vect{x}_0) \ge \mathrm{ELBO}$ holds with
+\begin{equation}\label{eq:ch05-elbo}
+\begin{aligned}
+  \mathrm{ELBO}
+  = {} & \underbrace{\E_{q(\vect{x}_1 \given \vect{x}_0)}\big[\log p_{\bm\theta}(\vect{x}_0 \given \vect{x}_1)\big]}_{\text{reconstruction}}\\
+  & - \underbrace{\KL\big(q(\vect{x}_T \given \vect{x}_0) \,\Vert\, p(\vect{x}_T)\big)}_{\text{prior matching}}
+  \;-\; \sum_{t=2}^{T} \underbrace{L_{t-1}}_{\text{denoising matching}} ,
+\end{aligned}
+\end{equation}
+where
+\begin{equation}\label{eq:ch05-Lt}
+  L_{t-1} = \E_{q(\vect{x}_t \given \vect{x}_0)}\Big[\KL\big(q(\vect{x}_{t-1} \given \vect{x}_t, \vect{x}_0) \,\Vert\, p_{\bm\theta}(\vect{x}_{t-1} \given \vect{x}_t)\big)\Big].
+\end{equation}
+\end{theorem}
+
+Read the three kinds of term. The \emph{prior-matching} term contains no
+parameters at all: it asks whether the forward process really ends at
+$\mathcal{N}(\vect{0}, \mat{I})$, and with $\bar\alpha_T \approx 4\times
+10^{-5}$ the answer is ``almost exactly'', so we ignore it. The
+\emph{reconstruction} term is the VAE's decoder term from
+Chapter~\ref{ch:02}, applied to the last, nearly noise-free step. And the
+$T - 1$ \emph{denoising-matching} terms are the heart of the matter: at
+each step, the model's reverse step should match the tractable reverse
+step of Theorem~\ref{thm:ch05-posterior}, averaged over noisy images
+$\vect{x}_t$ drawn by the closed form. Because the encoder is fixed and
+Gaussian, the ``target'' for every step is a Gaussian we can write down.
+
+\subsection{Comparing two Gaussians}
+
+Each denoising term $L_{t-1}$ is an average of KL divergences between two
+isotropic Gaussians,
+$q = \mathcal{N}(\bm\mu_1, s^2\mat{I})$ (the posterior, with $\bm\mu_1 =
+\tilde{\bm\mu}_t$, $s^2 = \tilde\beta_t$) and $p = \mathcal{N}(\bm\mu_2,
+\sigma^2\mat{I})$ (the model, with $\bm\mu_2 = \bm\mu_{\bm\theta}$,
+$\sigma^2 = \sigma_t^2$), both in $\R^D$. Their log-densities are
+$\log q(\vect{x}) = -\tfrac{D}{2}\log(2\pi s^2) - \norm{\vect{x} -
+\bm\mu_1}^2/(2s^2)$ and likewise for $p$. Under $q$, $\E\norm{\vect{x} -
+\bm\mu_1}^2 = Ds^2$ (each of the $D$ coordinates contributes its variance),
+and, writing $\vect{x} - \bm\mu_2 = (\vect{x} - \bm\mu_1) + (\bm\mu_1 -
+\bm\mu_2)$ and expanding the square, $\E\norm{\vect{x} - \bm\mu_2}^2 = Ds^2
++ \norm{\bm\mu_1 - \bm\mu_2}^2$, because the cross term has expectation
+zero. Subtracting the two log-densities and taking expectations under $q$,
+\begin{equation*}
+  \E_q[\log q - \log p]
+  = \frac{D}{2}\log\frac{\sigma^2}{s^2} - \frac{Ds^2}{2s^2}
+    + \frac{Ds^2 + \norm{\bm\mu_1 - \bm\mu_2}^2}{2\sigma^2},
+\end{equation*}
+and regrouping (using $\log(\sigma^2/s^2) = -\log(s^2/\sigma^2)$) gives
+\begin{equation}\label{eq:ch05-kl}
+  \KL(q \,\Vert\, p)
+  = \frac{\norm{\bm\mu_1 - \bm\mu_2}^2}{2\sigma^2}
+  + \frac{D}{2}\Big(\frac{s^2}{\sigma^2} - 1 - \log\frac{s^2}{\sigma^2}\Big).
+\end{equation}
+The second part involves only the fixed variances, so it is a constant as
+far as training is concerned. Everything the network controls sits in the
+first part, a squared distance between means:
+\begin{equation}\label{eq:ch05-Lt-mu}
+  L_{t-1}
+  = \E_{q(\vect{x}_t \given \vect{x}_0)}\!\left[\frac{\norm{\tilde{\bm\mu}_t(\vect{x}_t, \vect{x}_0) - \bm\mu_{\bm\theta}(\vect{x}_t, t)}^2}{2\sigma_t^2}\right] + \text{const}.
+\end{equation}
+So the network's job is regression: from the noisy $\vect{x}_t$ alone,
+predict the posterior mean that someone who also knew $\vect{x}_0$ would
+compute. The best it can possibly do is predict the average of that
+target over the plausible $\vect{x}_0$, which is exactly the mean of the
+true reverse step~\eqref{eq:ch05-reverse-mean}. The training objective
+and the committee picture agree.
+
+\subsection{Predicting the noise}
+
+We could let the network output $\bm\mu_{\bm\theta}$ directly. But its
+target $\tilde{\bm\mu}_t(\vect{x}_t, \vect{x}_0)$ depends partly on
+$\vect{x}_t$, which the network already has, and partly on the unknown
+$\vect{x}_0$. Better to hard-wire the known part and let the network
+predict only the unknown. And given $\vect{x}_t$, knowing $\vect{x}_0$ is
+the same as knowing the noise $\bm\epsilon$ that was mixed in, because
+by~\eqref{eq:ch05-xt}
+\begin{equation}\label{eq:ch05-x0-from-eps}
+  \vect{x}_0 = \frac{\vect{x}_t - \sqrt{1 - \bar\alpha_t}\,\bm\epsilon}{\sqrt{\bar\alpha_t}} .
+\end{equation}
+Substitute this into~\eqref{eq:ch05-mutilde} and simplify, using
+$\sqrt{\bar\alpha_{t-1}}/\sqrt{\bar\alpha_t} = 1/\sqrt{\alpha_t}$. The
+coefficient of $\vect{x}_t$ becomes
+\begin{equation*}
+  \frac{\beta_t}{(1 - \bar\alpha_t)\sqrt{\alpha_t}} + \frac{\sqrt{\alpha_t}(1 - \bar\alpha_{t-1})}{1 - \bar\alpha_t}
+  = \frac{\beta_t + \alpha_t(1 - \bar\alpha_{t-1})}{(1 - \bar\alpha_t)\sqrt{\alpha_t}}
+  = \frac{1}{\sqrt{\alpha_t}} ,
+\end{equation*}
+by the same identity $\beta_t + \alpha_t(1-\bar\alpha_{t-1}) = 1 -
+\bar\alpha_t$ as before, and the coefficient of $\bm\epsilon$ becomes
+$-\beta_t\sqrt{1-\bar\alpha_t}/\big((1 - \bar\alpha_t)\sqrt{\alpha_t}\big)
+= -\beta_t/\big(\sqrt{\alpha_t}\sqrt{1 - \bar\alpha_t}\big)$. So
+\begin{equation}\label{eq:ch05-mu-eps}
+  \tilde{\bm\mu}_t
+  = \frac{1}{\sqrt{\alpha_t}}\Big(\vect{x}_t - \frac{\beta_t}{\sqrt{1 - \bar\alpha_t}}\,\bm\epsilon\Big).
+\end{equation}
+The posterior mean is the noisy image, minus a small multiple of the noise
+it contains, rescaled. This suggests building the model the same way: a
+network $\bm\epsilon_{\bm\theta}(\vect{x}_t, t) \in \R^D$ predicts the
+noise, and the mean is assembled from it,
+\begin{equation}\label{eq:ch05-mutheta}
+  \bm\mu_{\bm\theta}(\vect{x}_t, t)
+  = \frac{1}{\sqrt{\alpha_t}}\Big(\vect{x}_t - \frac{\beta_t}{\sqrt{1 - \bar\alpha_t}}\,\bm\epsilon_{\bm\theta}(\vect{x}_t, t)\Big).
+\end{equation}
+Subtracting~\eqref{eq:ch05-mutheta} from~\eqref{eq:ch05-mu-eps}, the
+$\vect{x}_t$ terms cancel and
+$\tilde{\bm\mu}_t - \bm\mu_{\bm\theta} = \frac{\beta_t}{\sqrt{\alpha_t}\sqrt{1-\bar\alpha_t}}
+\big(\bm\epsilon_{\bm\theta}(\vect{x}_t, t) - \bm\epsilon\big)$.
+Putting this into~\eqref{eq:ch05-Lt-mu} and writing $\vect{x}_t$ out
+with~\eqref{eq:ch05-xt}, the denoising term becomes
+\begin{equation}\label{eq:ch05-Lt-eps}
+  L_{t-1} = \lambda_t\;
+  \E_{\bm\epsilon}\Big[\norm{\bm\epsilon - \bm\epsilon_{\bm\theta}\big(\sqrt{\bar\alpha_t}\,\vect{x}_0 + \sqrt{1-\bar\alpha_t}\,\bm\epsilon,\; t\big)}^2\Big]
+  + \text{const},
+\end{equation}
+with weight $\lambda_t = \beta_t^2/\big(2\sigma_t^2\,\alpha_t\,(1 - \bar\alpha_t)\big)$.
+Look at what's inside the expectation. Take a clean image, mix in a known
+draw of noise, show the result to the network, and ask it to tell you
+what the noise was. Score it by squared error. That's all.
+
+\subsection{The simple loss}
+
+In 2020, Jonathan Ho, Ajay Jain and Pieter Abbeel made the decisive
+simplification: drop the weights $\lambda_t$. Sample the step $t$
+uniformly, and minimise
+\begin{equation}\label{eq:ch05-Lsimple}
+  L_{\text{simple}}(\bm\theta)
+  = \E_{t,\, \vect{x}_0,\, \bm\epsilon}
+  \Big[\norm{\bm\epsilon - \bm\epsilon_{\bm\theta}\big(\sqrt{\bar\alpha_t}\,\vect{x}_0 + \sqrt{1-\bar\alpha_t}\,\bm\epsilon,\; t\big)}^2\Big],
+\end{equation}
+where $t$ is uniform on $\{1, \ldots, T\}$, $\vect{x}_0$ is drawn from the
+training data and $\bm\epsilon \sim \mathcal{N}(\vect{0}, \mat{I})$.
+Figure~\ref{fig:ch05-train} draws one training step. In words, the
+training loop is:
+\begin{enumerate}
+  \item draw a clean example $\vect{x}_0$ from the training set (in
+        practice a minibatch of them);
+  \item draw a step $t$ uniformly from $\{1, \ldots, T\}$ and noise
+        $\bm\epsilon \sim \mathcal{N}(\vect{0}, \mat{I})$;
+  \item form $\vect{x}_t = \sqrt{\bar\alpha_t}\,\vect{x}_0 +
+        \sqrt{1-\bar\alpha_t}\,\bm\epsilon$;
+  \item take a gradient step on $\norm{\bm\epsilon -
+        \bm\epsilon_{\bm\theta}(\vect{x}_t, t)}^2$; repeat.
+\end{enumerate}
+No adversary, no encoder, no sampling chain during training, no
+likelihood bookkeeping: just a regression with a target that is
+freshly generated for every example. What about the other two terms of
+the ELBO? The prior-matching term was already ignorable. The $t = 1$ term
+of $L_{\text{simple}}$ stands in for the reconstruction term, and this is
+more than a convenience: if the last reverse step is a Gaussian with mean
+$\bm\mu_{\bm\theta}(\vect{x}_1, 1)$, its log-density at $\vect{x}_0$ is
+minus a squared distance between $\vect{x}_0$ and that mean (plus a constant), and with the
+noise parameterisation~\eqref{eq:ch05-mutheta} that distance is again proportional to
+$\norm{\bm\epsilon - \bm\epsilon_{\bm\theta}(\vect{x}_1, 1)}^2$.
+(DDPM itself used a slightly different, discrete decoder for this last
+step, because real pixels take only $256$ values.)
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  img/.style={inner sep=0pt, draw=black!25, line width=0.4pt},
+  op/.style={circle, draw=accent, fill=accent!8, inner sep=1.5pt, font=\small},
+  lab/.style={font=\footnotesize, align=center},
+  every edge/.style={draw, lmarrow}]
+  \node[img] (x0) at (0, 1.0) {\includegraphics[width=1.05cm]{ch05_thumb_0.pdf}};
+  \node[img] (ep) at (0, -1.0) {\includegraphics[width=1.05cm]{ch05_thumb_eps.pdf}};
+  \node[lab, left=3pt of x0] {data\\$\vect{x}_0$};
+  \node[lab, left=3pt of ep] {noise\\$\bm\epsilon$};
+  \node[lab] (t) at (1.85, 1.85) {step $t \sim \mathcal{U}\{1..T\}$};
+  \node[op] (mix) at (1.85, 0) {$+$};
+  \node[img] (xt) at (3.55, 0) {\includegraphics[width=1.05cm]{ch05_thumb_mix.pdf}};
+  \node[lab, below=2pt of xt] {$\vect{x}_t$};
+  \node[lmnode, minimum height=1.0cm] (net) at (5.75, 0) {network\\$\bm\epsilon_{\bm\theta}(\vect{x}_t, t)$};
+  \node[lmnode, draw=lmcoral, fill=lmcoral!8] (loss) at (8.55, 0) {$\norm{\bm\epsilon - \hat{\bm\epsilon}}^2$};
+  \draw[lmarrow] (x0.east) -- node[lab, above, sloped] {$\times\sqrt{\bar\alpha_t}$} (mix);
+  \draw[lmarrow] (ep.east) -- node[lab, below, sloped] {$\times\sqrt{1-\bar\alpha_t}$} (mix);
+  \draw[lmarrow] (t) -- (mix);
+  \draw[lmarrow] (mix) -- (xt);
+  \draw[lmarrow] (xt) -- (net);
+  \draw[lmarrow] (t.east) -| (net.north);
+  \draw[lmarrow] (net) -- node[lab, above] {$\hat{\bm\epsilon}$} (loss);
+  \draw[lmarrow, lmcoral!80!black, dashed] (ep.south) |- ++(0,-0.45) -| node[lab, pos=0.25, below] {target: the noise we mixed in} (loss.south);
+\end{tikzpicture}
+\caption{One training step of a diffusion model. A clean image and a draw
+of Gaussian noise are blended at a random step $t$ using the closed
+form~\eqref{eq:ch05-xt}; the network sees the blend and the step number
+and tries to say which noise was added. The target is free: we generated
+it ourselves. Notice that nothing here involves running the chain; each
+step trains one random noise level independently.}
+\label{fig:ch05-train}
+\end{figure}
+
+
+Before asking why dropping the weights is allowed, let's run one training
+step with real numbers.
+
+\begin{example}{One training step by hand}{ch05-train}
+Take a ``two-pixel image'' $\vect{x}_0 = (0.6, -0.2)$, the linear schedule,
+and suppose we draw $t = 250$ and $\bm\epsilon = (1.0, -0.5)$. From
+Example~\ref{ex:ch05-schedule}, $\sqrt{\bar\alpha_{250}} = 0.7239$ and
+$\sqrt{1 - \bar\alpha_{250}} = 0.6899$, so
+\begin{equation*}
+  \vect{x}_{250} = 0.7239\,(0.6, -0.2) + 0.6899\,(1.0, -0.5) = (1.1242,\; -0.4897).
+\end{equation*}
+Suppose the network outputs $\hat{\bm\epsilon} = (0.8, -0.1)$. The loss is
+$(1.0 - 0.8)^2 + (-0.5 + 0.1)^2 = 0.04 + 0.16 = 0.20$, and its gradient
+with respect to the network's output is $2(\hat{\bm\epsilon} -
+\bm\epsilon) = (-0.4, 0.8)$, which backpropagation carries into the
+weights.
+
+The noise guess implies a guess of the clean image,
+by~\eqref{eq:ch05-x0-from-eps}: $\hat{\vect{x}}_0 = (\vect{x}_{250} -
+0.6899\,\hat{\bm\epsilon})/0.7239 = (0.791, -0.581)$, off from the truth
+$(0.6, -0.2)$ by a squared distance of $0.182$. That is $0.20 \times
+(1-\bar\alpha_{250})/\bar\alpha_{250} = 0.20 \times 0.908$, a relation
+we'll use in a moment.
+\end{example}
+
+Notice what the network was actually asked. It never saw $\vect{x}_0$;
+it saw a noisy mixture and had to say which part of it was noise. Its
+guess at the noise and its implied guess at the clean image are two
+descriptions of the same answer, which raises a natural design
+question.
+
+\begin{whybox}{Why predict the noise, rather than the clean image?}
+Mathematically the two are interchangeable. Given $\vect{x}_t$, a noise
+guess $\hat{\bm\epsilon}$ determines a clean-image guess
+$\hat{\vect{x}}_0$ through~\eqref{eq:ch05-x0-from-eps} and vice versa, and
+subtracting the formula for $\hat{\vect{x}}_0$ from the one for
+$\vect{x}_0$ gives
+\begin{equation*}
+  \vect{x}_0 - \hat{\vect{x}}_0 = -\sqrt{\frac{1 - \bar\alpha_t}{\bar\alpha_t}}\,\big(\bm\epsilon - \hat{\bm\epsilon}\big),
+  \qquad\text{so}\qquad
+  \norm{\vect{x}_0 - \hat{\vect{x}}_0}^2 = \frac{\norm{\bm\epsilon - \hat{\bm\epsilon}}^2}{\mathrm{SNR}(t)} .
+\end{equation*}
+Example~\ref{ex:ch05-train} checked this with numbers. So choosing what
+to predict, \emph{with an unweighted squared loss}, secretly chooses a
+weighting over noise levels. An unweighted clean-image loss is a noise
+loss weighted by $1/\mathrm{SNR}(t)$, which at $t = 1000$ is about
+$25{,}000$ and at $t = 1$ is $10^{-4}$: training would be dominated by the
+hopeless task of guessing a whole image from nearly pure noise, and would
+barely care about fine details. Predicting the noise weights all levels
+equally in noise units.
+
+There's also a practical reason. The target $\bm\epsilon$ always has mean
+zero and unit variance, at every $t$, so the network's output never has
+to change scale across noise levels; the clean-image target, by contrast,
+would need to be conjured almost from nothing at large $t$. Networks
+train best when inputs and targets are well scaled (\seevol{5}{Chapter 5}
+made the same argument for activations). Ho and colleagues compared the
+options and found noise prediction with the unweighted loss gave the best
+samples. Later work found other good choices (such as predicting a blend
+of the two, the ``velocity''); parameterisation and weighting go
+together.
+\end{whybox}
+
+\marginfig{ch05_weights.pdf}{The weight $\lambda_t$ that the true ELBO
+puts on step $t$'s noise error (linear schedule, $\sigma_t^2 = \beta_t$)
+versus $L_{\text{simple}}$'s uniform weight, both scaled to average $1$.}%
+How different are the true weights $\lambda_t$ from uniform? With
+$\sigma_t^2 = \beta_t$, \eqref{eq:ch05-Lt-eps} gives $\lambda_t =
+\beta_t/\big(2\alpha_t(1 - \bar\alpha_t)\big)$. At $t = 1$, $1 -
+\bar\alpha_1 = \beta_1$, so $\lambda_1 = 1/(2\alpha_1) \approx 0.5$;
+by $t = 100$ it has fallen to $0.010$, and it never rises above $0.011$
+again. The margin plot shows the shape: the true ELBO puts about fifty
+times the average weight on the very first step and concentrates on the
+smallest noise levels.
+
+\begin{whybox}{Dropping the weights changes the objective. Why is that allowed?}
+Because each step's term can be minimised independently. The network
+receives $t$ as an input, so it is really $T$ functions
+$\bm\epsilon_{\bm\theta}(\cdot, 1), \ldots, \bm\epsilon_{\bm\theta}(\cdot,
+T)$ that happen to share parameters. If it is flexible enough, the
+function that minimises step $t$'s squared error does so regardless of
+how much weight step $t$ gets, and a sum of terms that are all minimised
+is minimised for \emph{any} positive weights. The weights only matter
+when the network can't be perfect everywhere and must decide where to
+spend its capacity. So reweighting doesn't change the destination; it
+changes the priorities on the way.
+
+And $L_{\text{simple}}$'s priorities suit pictures better. The ELBO's
+favourite steps, the smallest noise levels, decide imperceptible
+pixel-level detail that matters for likelihood but hardly for looks.
+Uniform weights shift effort towards larger noise levels, where shapes and
+layout are decided.
+The price is that $L_{\text{simple}}$ is no longer a bound on the
+log-likelihood, and the DDPM paper reported likelihoods that did not
+match the best autoregressive models of the time, even though its samples
+looked better. Diffusion models trained for likelihood came later
+(Chapter~\ref{ch:06} gives one route).
+\end{whybox}
+
+\subsection{What the best possible network learns}
+
+Squared-error regression has a classic answer: among all functions of the
+input, the one that minimises expected squared error is the conditional
+mean of the target given the input. (Write the error at a fixed input as
+$\E[\norm{\bm\epsilon - \vect{c}}^2 \given \vect{x}_t]$, a quadratic in the
+guess $\vect{c}$; setting its gradient $2(\vect{c} - \E[\bm\epsilon \given
+\vect{x}_t])$ to zero gives $\vect{c} = \E[\bm\epsilon \given
+\vect{x}_t]$. It's the fact behind the bias--variance decomposition of
+\seevol{4}{Chapter 3}.) So the ideal noise predictor is
+\begin{equation}\label{eq:ch05-epsstar}
+  \bm\epsilon^\star(\vect{x}_t, t) = \E\big[\bm\epsilon \given \vect{x}_t\big],
+  \qquad\text{equivalently}\qquad
+  \hat{\vect{x}}_0^\star(\vect{x}_t, t) = \E\big[\vect{x}_0 \given \vect{x}_t\big],
+\end{equation}
+the two being linked by~\eqref{eq:ch05-x0-from-eps}. This is the denoiser
+that the committee of Section~\ref{sec:ch05-reverse} needed, which closes
+the loop: minimising $L_{\text{simple}}$ makes~\eqref{eq:ch05-mutheta}
+equal the mean of the true reverse step.\sidenote{For the curious:
+$\E[\bm\epsilon \given \vect{x}_t] = -\sqrt{1-\bar\alpha_t}\,\nabla_{\vect{x}_t}\log
+q(\vect{x}_t)$, a result known as Tweedie's formula. The noise predictor
+is a scaled \emph{score}; Chapter~\ref{ch:06} builds on this.}
+
+Two consequences follow, and we'll see both in the next section. The loss
+can never reach zero: the leftover error at step $t$ measures how
+uncertain the noise remains after seeing $\vect{x}_t$. And at high noise
+the ideal guess $\hat{\vect{x}}_0$ averages over a huge number of
+plausible images, so it is blurry; it sharpens as $t$ decreases.
+
+\begin{keyidea}
+Training a diffusion model is plain regression: corrupt a clean example
+with known noise at a random level, and teach one network to predict that
+noise. The loss is a reweighted ELBO, and its ideal solution is the
+conditional mean $\E[\bm\epsilon \given \vect{x}_t]$, a perfect denoiser.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Sampling: running the film backwards}\label{sec:ch05-sampling}
+
+With a trained noise predictor, generation is the reverse process of
+Definition~\ref{def:ch05-reverse} with the mean~\eqref{eq:ch05-mutheta}
+plugged in:
+\begin{enumerate}
+  \item draw $\vect{x}_T \sim \mathcal{N}(\vect{0}, \mat{I})$;
+  \item for $t = T, T-1, \ldots, 1$: draw $\vect{z} \sim \mathcal{N}(\vect{0},
+        \mat{I})$ if $t > 1$, else set $\vect{z} = \vect{0}$, and update
+        \begin{equation}\label{eq:ch05-sample}
+          \vect{x}_{t-1} = \frac{1}{\sqrt{\alpha_t}}\Big(\vect{x}_t - \frac{\beta_t}{\sqrt{1 - \bar\alpha_t}}\,\bm\epsilon_{\bm\theta}(\vect{x}_t, t)\Big) + \sigma_t\,\vect{z};
+        \end{equation}
+  \item return $\vect{x}_0$.
+\end{enumerate}
+Each step does three things: subtracts a small fraction of the predicted
+noise, scales up slightly (undoing the forward shrink), and adds a little
+fresh noise. The last step adds none, so that the output is the model's
+best clean estimate rather than a slightly noisy one.
+
+For $\sigma_t^2$, Ho and colleagues tried both $\beta_t$ and
+$\tilde\beta_t$ and reported similar results. Each is exact in an extreme
+case: $\tilde\beta_t$ when the data are a single point (the committee has
+one member), $\beta_t$ when the data are themselves
+$\mathcal{N}(\vect{0}, \mat{I})$ (Exercise~\ref{exr:ch05-gauss}). With
+$T = 1000$ they differ by under one percent for most $t$.
+
+The training loss and sampler fit in a dozen lines. The listing reuses
+\lstinline{beta}, \lstinline{abar} and \lstinline{noisy} from the
+previous one; \lstinline{eps_model} can be any function of a batch of
+noisy points and their steps.
+
+\begin{lstlisting}
+def loss_simple(eps_model, x0, rng):
+    t = rng.integers(1, T + 1, size=len(x0))
+    xt, eps = noisy(x0, t, rng)  # noise is known
+    err = eps_model(xt, t) - eps
+    return np.mean(np.sum(err ** 2, axis=1))
+
+def sample(eps_model, n, d, rng):
+    x = rng.standard_normal((n, d))  # x_T ~ N(0, I)
+    for t in range(T, 0, -1):
+        b, ab = beta[t-1], abar[t-1]
+        e = eps_model(x, np.full(n, t))
+        c = b / np.sqrt(1 - ab)      # noise coefficient
+        mean = (x - c * e) / np.sqrt(1 - b)
+        z = rng.standard_normal((n, d))
+        x = mean + np.sqrt(b) * z if t > 1 else mean
+    return x
+\end{lstlisting}
+
+You can test it without training anything. If the data are
+one-dimensional Gaussian, $x_0 \sim \mathcal{N}(m, s^2)$, the ideal noise
+predictor has a closed form (Exercise~\ref{exr:ch05-gauss}),
+\begin{equation*}
+  \epsilon^\star(x_t, t) = \frac{\sqrt{1-\bar\alpha_t}\,(x_t - \sqrt{\bar\alpha_t}\,m)}{\bar\alpha_t s^2 + 1 - \bar\alpha_t} ,
+\end{equation*}
+and passing it in as \lstinline{eps_model} takes a few lines:
+\begin{lstlisting}
+m, s = 2.0, 0.5                      # data ~ N(2, 0.5^2)
+def eps_gauss(x, t):
+    a = abar[t - 1][:, None]
+    v = a * s**2 + 1 - a             # variance of x_t
+    return np.sqrt(1 - a) * (x - np.sqrt(a) * m) / v
+
+x = sample(eps_gauss, 50_000, 1, np.random.default_rng(0))
+print(x.mean(), x.std())             # 2.002 0.502
+\end{lstlisting}
+Pure noise goes in, and out comes the right distribution, mean $2$ and
+standard deviation $0.5$, up to Monte Carlo error. If you ever doubt a
+sampler, this is the test to run.
+
+\begin{example}{One reverse step by hand}{ch05-reverse}
+Continue Example~\ref{ex:ch05-train}: at $t = 250$ we hold $\vect{x}_{250}
+= (1.1242, -0.4897)$ and the network says $\hat{\bm\epsilon} = (0.8,
+-0.1)$. The schedule gives $\beta_{250} = 0.00506$, so $\sqrt{\alpha_{250}}
+= 0.99747$, and the noise coefficient is $\beta_{250}/\sqrt{1 -
+\bar\alpha_{250}} = 0.00506/0.6899 = 0.00733$. Then
+\begin{align*}
+  \bm\mu_{\bm\theta} &= \frac{(1.1242, -0.4897) - 0.00733\,(0.8, -0.1)}{0.99747}\\
+  &= (1.1212,\; -0.4902).
+\end{align*}
+With $\sigma_{250} = \sqrt{\beta_{250}} = 0.0711$ and a fresh draw
+$\vect{z} = (0.3, -1.2)$, the new state is $\vect{x}_{249} = (1.1212 +
+0.0213,\; -0.4902 - 0.0854) = (1.1425, -0.5756)$.
+
+Notice how little moved: the deterministic part of the step changed
+$\vect{x}_{250}$ by at most $0.003$ per coordinate, and most of the
+change came from the fresh noise. (Had the network known the true
+$\vect{x}_0$, Theorem~\ref{thm:ch05-posterior} would have given mean
+$(1.1197, -0.4873)$, almost the same.) A single step is a whisper; a
+thousand of them, each pointing the right way on average, add up to an
+image.
+\end{example}
+
+\subsection{Watching a real model work}
+
+To see the whole procedure end to end, we trained a small diffusion model
+on the Swiss roll: a multilayer perceptron with three hidden layers of
+$96$ units, taking the 2D point and a sinusoidal embedding of $t$ (the
+positional encoding of \seevol{7}{Chapter 7}, applied to the step number)
+and outputting a 2D noise guess. It was trained on $L_{\text{simple}}$
+with the linear schedule, $T = 1000$, for $20{,}000$ Adam steps on
+minibatches of $256$, all in NumPy, in under a minute on a single CPU core.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_toy_sample.pdf}
+\caption{Sampling from a small diffusion model trained on the Swiss roll.
+Each panel shows the same $2{,}000$ points at one step of the reverse
+process~\eqref{eq:ch05-sample}, from pure noise ($t = 1000$) to the final
+samples ($t = 0$); the last panel shows real data for comparison. Notice
+that almost nothing visible happens for the first several hundred steps
+(the cloud just tightens), the spiral's outline appears between $t = 120$
+and $t = 40$, and the last forty steps are spent sharpening it.}
+\label{fig:ch05-toy-sample}
+\end{widefigure}
+
+Figure~\ref{fig:ch05-toy-sample} follows $2{,}000$ points through the
+reverse process. For hundreds of steps the cloud just contracts, then a
+spiral condenses out of it and is sharpened to its true thickness. The
+forward process erased fine structure first and global shape last
+(Figure~\ref{fig:ch05-forward}), so the reverse rebuilds them in the
+opposite order. The final samples hug the roll, with a few stragglers
+between the arms.
+
+Figure~\ref{fig:ch05-toy-field} looks inside the network. At each grid
+point it draws the direction $-\bm\epsilon_{\bm\theta}(\vect{x},
+t)$, which by~\eqref{eq:ch05-x0-from-eps} points from $\vect{x}$ towards
+the network's guess of the clean point. Apart from the fresh noise and a
+slight outward push from the rescaling by $1/\sqrt{\alpha_t}$, it is the
+direction in which a reverse step moves a point.
+At high noise ($t = 400$) every arrow points roughly towards the middle of
+the fuzzy blob: the best guess is ``somewhere in the centre''. At $t = 50$
+the arrows outside still point inwards, but they fade to almost nothing
+over the emerging spiral, where the network can't yet tell which arm a
+point belongs to and the pulls towards different arms nearly cancel. At
+$t = 10$ the arrows point onto the nearest arm and vanish on the arm
+itself, which needs no correction. One network has learned a different
+``this way to the data'' field for every noise level.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch05_toy_field.pdf}
+\caption{What the trained network computes: the denoising direction
+$-\bm\epsilon_{\bm\theta}(\vect{x}, t)$ on a grid (arrows; lengths are
+true up to the median length and capped above it), over samples of the
+noisy data at that step (blue). At $t = 400$ the field points towards the
+centre of the blob; at $t = 50$ it points inwards but fades over the
+fuzzy spiral; at $t = 10$ it points onto the nearest arm. Notice where the
+arrows shrink to dots: on the data itself, and in the gaps between arms,
+where the pulls towards two arms cancel.}
+\label{fig:ch05-toy-field}
+\end{figure}
+
+\marginfig{ch05_toy_loss.pdf}{The trained Swiss-roll model's
+$L_{\text{simple}}$ at each step $t$ (accent), and the best value any
+network could reach, computed from the exact
+$\E[\bm\epsilon \given \vect{x}_t]$ on the same samples (dotted).}%
+The margin plot checks the claim that the loss can't reach zero, by
+measuring the trained model's error separately at each step and
+comparing it with the ideal predictor~\eqref{eq:ch05-epsstar}, which for
+the Swiss roll we can compute by numerical integration. There are three
+regimes. At large $t$, $\vect{x}_t$ is almost pure noise, so it
+nearly \emph{is} $\bm\epsilon$, and the loss is close to zero. At small
+$t$, the added noise is tinier than the roll's own thickness and can't be
+told apart from it, so the error approaches $2$, the value for guessing
+$\bm\epsilon = \vect{0}$ in two dimensions. In between there is a bump
+where the noise is about as large as the gap between the spiral's arms
+and the network can't tell which arm a point came from. The trained
+network sits almost on top of the ideal curve: the remaining loss is not
+a failure to learn but genuine uncertainty.
+
+\subsection{From noise to an image}
+
+Images tell the same story more vividly. Figure~\ref{fig:ch05-x0pred}
+runs the sampler on a dataset of $400$ synthetic landscapes and shows, at
+each step, both the current $\vect{x}_t$ and the denoiser's guess
+$\hat{\vect{x}}_0 = \E[\vect{x}_0 \given \vect{x}_t]$ that drives the
+step. To make the picture exact rather than dependent on a particular
+training run, we used the \emph{ideal} denoiser for this finite training
+set. With only $N$ training images $\vect{x}^{(1)}, \ldots,
+\vect{x}^{(N)}$, Bayes' theorem gives $q(\vect{x}_0 = \vect{x}^{(i)}
+\given \vect{x}_t) \propto \exp\!\big(-\norm{\vect{x}_t -
+\sqrt{\bar\alpha_t}\,\vect{x}^{(i)}}^2/(2(1-\bar\alpha_t))\big)$, and the
+ideal guess is the correspondingly weighted average of training images
+(Exercise~\ref{exr:ch05-memorise}).
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_x0pred.pdf}
+\caption{One sampling run on a dataset of $400$ synthetic landscapes,
+using the ideal denoiser for that training set. Top: the state
+$\vect{x}_t$. Bottom: the denoiser's guess of the clean image,
+$\hat{\vect{x}}_0 = \E[\vect{x}_0 \given \vect{x}_t]$. Notice that at
+high noise the guess is the blurry average of all landscapes; around $t
+= 650$--$600$ it hesitates between a few candidates (two faint suns); by
+$t = 550$ it has committed, long before $\vect{x}_t$ itself looks like
+anything. Right: the final sample and the nearest training image, which
+are identical, because the ideal denoiser for a finite dataset can only
+reproduce its training images.}
+\label{fig:ch05-x0pred}
+\end{widefigure}
+
+Read the bottom row from left to right. At $t = 1000$ the guess is the
+average landscape: blue above, green below, a hazy glow where suns tend
+to be. As the noise falls, the guess hesitates between a few candidates,
+then commits to one while the top row still looks like television
+static. Composition is settled early and details later, one reason
+diffusion samples are so coherent.
+
+The rightmost column holds a surprise. The sample is not a new landscape;
+it is one of the $400$ training images, reproduced exactly. That is no
+bug. The ideal denoiser for a finite training set knows the training set
+and nothing else, so its reverse process can only lead back to a training
+image. Real diffusion models produce new images precisely because their
+networks \emph{don't} learn this ideal exactly: limited capacity and the
+inductive biases of convolutions and attention favour smoother functions
+that interpolate between examples. A very large model with a small
+training set can drift towards the ideal and start reproducing training
+images, a real concern that Chapter~\ref{ch:08} takes up.
+
+\begin{pitfall}
+\emph{Off-by-one schedules.} The maths indexes steps from $1$ to $T$ with
+$\bar\alpha_0 = 1$, but arrays start at $0$, so
+\lstinline{abar[t-1]} holds $\bar\alpha_t$. Mixing the conventions (say,
+training with \lstinline{abar[t-1]} but sampling with \lstinline{abar[t]})
+shifts every noise level by one step, so the sampler removes slightly the
+wrong amount of noise. The damage is worst at the clean end, where the
+noise variance $1 - \bar\alpha_t$ more than doubles from step $1$ to
+step $2$, and it is quiet: nothing crashes and the samples merely look a
+little off. Two other classic bugs: adding fresh noise on the very last
+step (the output keeps a faint grain of standard deviation
+$\sqrt{\beta_1} = 0.01$), and using $\beta_t$ where the standard
+deviation $\sqrt{\beta_t}$ is needed. The Gaussian test above catches the
+last one at once (the samples come out with standard deviation $0.03$
+instead of $0.5$), but it is too forgiving to notice the quiet ones, so
+test the indexing directly: \lstinline{noisy(x0, 1)} should differ from
+\lstinline{x0} by noise of standard deviation $0.01$, and training and
+sampling should read the schedule through one shared function.
+\end{pitfall}
+
+One more question a careful reader will ask: why add fresh noise at all?
+Couldn't we just follow the predicted means? The reverse step is a
+\emph{distribution}, and~\eqref{eq:ch05-sample} samples from it; leaving
+the noise out changes what distribution you end up with. You can see it
+on a two-bump distribution with bumps of standard deviation $0.2$ centred
+at $\pm1$: with the ideal predictor and fresh noise, the samples
+reproduce both bumps; with the noise removed, each bump collapses to a
+spike of standard deviation about $0.045$, pulled in towards the centre
+at $\pm 0.80$ (Exercise~\ref{exr:ch05-code}). Diversity drains away. There
+\emph{is} a way to sample deterministically, but it needs a different
+update rule, derived in Chapter~\ref{ch:06}.
+
+Finally, the cost. A GAN produces an image with one pass through its
+generator; this sampler needs $T = 1000$ passes through the denoiser, one
+after another, because each step needs the previous one's output. The
+next chapter gives the key to speeding it up: the thousand-step chain
+discretises a continuous-time process, and a smarter discretisation can
+take far fewer, larger steps.
+
+% ------------------------------------------------------------
+\section{Diffusion in practice}\label{sec:ch05-practice}
+
+Everything so far works with any network that maps a noisy input and a
+step number to an output of the same shape. For images, the network of
+choice in DDPM and most of its successors is a \emph{U-Net}
+(\seevol{6}{Chapter 6}): an encoder that downsamples the image through
+convolutional residual blocks, a decoder that upsamples it back, and skip
+connections that carry fine detail across at every resolution. It is a
+natural fit, since the output must be pixel-aligned with the input and
+denoising needs both local detail (which pixel is noise?) and global
+context (is this a face?). DDPM's U-Net added self-attention layers
+(\seevol{7}{Chapter 6}) at low resolution so that distant parts of the
+image could coordinate.
+
+\begin{history}{Denoising Diffusion Probabilistic Models (2020)}
+Jonathan Ho, Ajay Jain and Pieter Abbeel, at UC Berkeley, posted
+\emph{Denoising Diffusion Probabilistic Models} in June 2020; it appeared
+at NeurIPS that year and gave the method its common name, DDPM. Most of
+the ingredients were in the 2015 paper. What Ho and colleagues added was
+a set of choices that each look minor: fix the variances instead of
+learning them, parameterise the mean through a noise prediction, drop the
+weights, and use a large U-Net as the denoiser. Together they changed
+everything. Their unconditional CIFAR-10 samples reached an FID of 3.17 (the Fréchet Inception Distance of
+Chapter~\ref{ch:08}; lower is better),
+better than most models in the literature at the time, GANs
+included, and they showed convincing $256\times
+256$ images of faces, churches and bedrooms.
+
+They also noticed something deeper. Their noise-prediction loss is, up to
+weighting, the \emph{denoising score matching} objective that Yang Song
+and Stefano Ermon had used in 2019 for a different-looking family of
+models, and their sampler resembles Langevin dynamics. Two research lines
+turned out to be one. Chapter~\ref{ch:06} tells that side of the story.
+\end{history}
+
+The step $t$ enters through a sinusoidal embedding, the same trick as the
+Transformer's positional encoding, passed through a small MLP and added to
+the feature maps inside every residual block. This lets one set of weights
+behave differently at different noise levels: aggressive and
+big-picture at high noise, delicate at low noise. The network never
+learns separate weights per step, which would be a thousand networks; it
+learns one network that is told how noisy its input is.
+
+\begin{inpractice}
+A DDPM-style recipe, as typically used:
+\begin{itemize}
+  \item \textbf{Data:} pixels scaled to $[-1, 1]$. Random horizontal flips
+        are a common augmentation.
+  \item \textbf{Schedule:} $T = 1000$, linear $\beta_t$ from $10^{-4}$ to
+        $0.02$, or the cosine schedule for small images.
+  \item \textbf{Loss:} $L_{\text{simple}}$ with noise prediction. Sample
+        $t$ uniformly per example in each minibatch, so one batch trains
+        many noise levels at once.
+  \item \textbf{Network:} a U-Net with residual blocks, self-attention at
+        low resolutions, and a sinusoidal time embedding.
+  \item \textbf{Optimiser:} Adam (\seevol{5}{Chapter 6}), with an
+        exponential moving average of the weights kept for sampling; the
+        averaged weights give noticeably better samples than the raw ones.
+  \item \textbf{Sampling:} $T$ steps of~\eqref{eq:ch05-sample} with
+        $\sigma_t^2 = \beta_t$. Implementations often clip the implied
+        $\hat{\vect{x}}_0$ to $[-1, 1]$ at each step to stop values drifting
+        outside the pixel range.
+\end{itemize}
+Training is stable and boring in the best sense: the loss decreases
+smoothly, there is no adversary to balance, and bigger models trained
+longer reliably do better.
+\end{inpractice}
+
+Refinements came quickly. Nichol and Dhariwal's 2021 paper, which
+introduced the cosine schedule, also let the network \emph{learn} the
+variances $\sigma_t^2$ (as an interpolation between $\beta_t$ and
+$\tilde\beta_t$), improving likelihoods and allowing far fewer sampling
+steps. Most consequentially, people stopped running diffusion on pixels: compressing images with an autoencoder first and diffusing
+in its small latent space, the recipe of Stable Diffusion, cut the cost
+dramatically. Chapter~\ref{ch:07} covers that, together with the question
+of how to make a diffusion model draw what you \emph{ask} for.
+
+The same machinery turned out to work far beyond photographs. Because
+nothing in the derivation cares what $\vect{x}_0$ is, as long as Gaussian
+noise can be added to it, diffusion models have been applied to audio
+waveforms (DiffWave and WaveGrad, both posted in 2020), video, and the 3D
+structures of proteins, where diffusion-based design tools such as
+RFdiffusion (2023) generate new protein backbones.
+
+Among this volume's families, then, diffusion is a VAE with a fixed
+encoder, trained by stable regression rather than a game, and, because
+its loss asks it to explain every training example, unlikely to drop
+modes. Its weak point is sampling speed.
+
+\begin{recap}
+\begin{itemize}
+  \item You can define the forward process, explain the role of the
+        $\sqrt{1-\beta_t}$ shrink, and derive the closed form
+        $q(\vect{x}_t \given \vect{x}_0) = \mathcal{N}(\sqrt{\bar\alpha_t}\,
+        \vect{x}_0, (1-\bar\alpha_t)\mat{I})$ by induction.
+  \item You can compute $\bar\alpha_t$ and the signal-to-noise ratio for a
+        schedule and compare the linear and cosine schedules.
+  \item You can explain why the reverse of a small noising step is nearly
+        Gaussian while the reverse of a large one is not.
+  \item You can derive the posterior $q(\vect{x}_{t-1} \given \vect{x}_t,
+        \vect{x}_0)$ by multiplying two Gaussian ``opinions'', and check
+        its limiting cases.
+  \item You can derive the diffusion ELBO by flipping forward steps with
+        Bayes' theorem and telescoping, and reduce each term to a squared
+        distance between Gaussian means.
+  \item You can re-express the mean through a noise prediction, derive
+        the weights $\lambda_t$, and explain why dropping them is
+        reasonable and what it costs.
+  \item You can state what the ideal network learns,
+        $\E[\bm\epsilon \given \vect{x}_t]$, and use it to explain the
+        loss floor, blurry early guesses, and memorisation.
+  \item You can implement training and ancestral sampling in a few lines,
+        and test them against the closed-form Gaussian case.
+\end{itemize}
+\end{recap}
+
+Our network predicts the noise in $\vect{x}_t$, and a sidenote let slip
+that this is secretly a scaled \emph{score}, the gradient of the log
+density of the noisy data. Chapter~\ref{ch:06} takes that seriously. It
+starts from score functions and Langevin dynamics, lets the step size
+shrink to zero so the chain becomes a stochastic differential equation,
+discovers an ordinary differential equation with the same marginals that
+samples deterministically in far fewer steps, and ends with flow
+matching, a close cousin of diffusion that many of today's generators use.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} (a) The forward process of a
+  diffusion model has no learnable parameters, but the reverse process
+  needs a large neural network. Explain why the asymmetry is
+  unavoidable. (b) Why does a diffusion model use a thousand small steps
+  instead of adding all the noise at once and training a network to
+  remove it in one go? (c) Why does a diffusion model take so much longer
+  than a GAN to produce one sample, and why can't the steps be run in
+  parallel?
+  \label{exr:ch05-words}
+
+  \item \easy \emph{(Computation: a constant schedule.)} Use $T = 1000$
+  and the same $\beta_t = 0.01$ at every step. (a) Give $\bar\alpha_t$ in
+  closed form. (b) At which step does the signal-to-noise ratio equal
+  $1$? (c) What is the first step at which less than $1\%$ of the signal
+  amplitude remains ($\sqrt{\bar\alpha_t} < 0.01$)? (d) For a single pixel
+  with $x_0 = 1$, compute the prior-matching term $\KL(q(x_T \given x_0)
+  \,\Vert\, \mathcal{N}(0, 1))$ using the KL formula of
+  Chapter~\ref{ch:02}, and comment on its size.
+  \label{exr:ch05-const}
+
+  \item \medium \emph{(Derivation: where the data end up.)} Suppose each
+  coordinate of the data has mean $m$ and variance $v$ (not necessarily
+  Gaussian). (a) Using only~\eqref{eq:ch05-xt}, find the mean and variance
+  of each coordinate of $\vect{x}_t$, and show that
+  $\Var(x_t) - 1 = \bar\alpha_t\,(v - 1)$. (b) Someone forgets to rescale
+  pixels and feeds raw values in $\{0, \ldots, 255\}$, whose variance is
+  about $5000$. Using the DDPM schedule, what is the variance of $x_{250}$,
+  and what fraction of it is noise? What does this do to training and to
+  sampling from $\mathcal{N}(\vect{0}, \mat{I})$?
+  \label{exr:ch05-var}
+
+  \item \medium \emph{(Derivation: the KL between isotropic Gaussians.)}
+  (a) Derive~\eqref{eq:ch05-kl} in full, including the constant part,
+  for $q = \mathcal{N}(\bm\mu_1, s^2\mat{I})$ and $p = \mathcal{N}(\bm\mu_2,
+  \sigma^2\mat{I})$ in $\R^D$. (b) Check that it is zero when $q = p$ and
+  positive otherwise. (c) For the linear schedule, $D = 1$, $t = 2$,
+  $s^2 = \tilde\beta_2$ and $\sigma^2 = \beta_2$, evaluate the constant
+  part. Is choosing $\sigma_t^2 = \beta_t$ rather than $\tilde\beta_t$
+  costly at this step?
+  \label{exr:ch05-kl}
+
+  \item \medium \emph{(Derivation: predicting the clean image.)} Instead
+  of~\eqref{eq:ch05-mutheta}, let the network output a clean-image guess
+  $\hat{\vect{x}}_{\bm\theta}(\vect{x}_t, t)$ and set $\bm\mu_{\bm\theta}
+  = \tilde{\bm\mu}_t(\vect{x}_t, \hat{\vect{x}}_{\bm\theta})$, the
+  posterior mean~\eqref{eq:ch05-mutilde} with the guess in place of the
+  truth. (a) Show that the denoising term~\eqref{eq:ch05-Lt-mu} becomes
+  $w_t\,\E\norm{\vect{x}_0 - \hat{\vect{x}}_{\bm\theta}}^2 +
+  \text{const}$ and find $w_t$. (b) Show that with $\sigma_t^2 =
+  \tilde\beta_t$, $w_t = \tfrac12\big(\mathrm{SNR}(t-1) -
+  \mathrm{SNR}(t)\big)$. (c) Explain in one or two sentences what this
+  says about which steps the ELBO cares about.
+  \label{exr:ch05-x0}
+
+  \item \hard \emph{(Derivation: Gaussian data, solved exactly.)} Let the
+  data be one-dimensional, $x_0 \sim \mathcal{N}(m, s^2)$. (a) Find the
+  marginal $q(x_t)$. (b) Using the formula for conditioning a jointly
+  Gaussian pair (\seevol{3}{Chapter 4}), show that the ideal noise
+  predictor is $\epsilon^\star(x_t, t) = \sqrt{1-\bar\alpha_t}\,(x_t -
+  \sqrt{\bar\alpha_t}\,m)/(\bar\alpha_t s^2 + 1 - \bar\alpha_t)$.
+  (c) Show that the smallest achievable $L_{\text{simple}}$ term at step
+  $t$ is $\bar\alpha_t s^2/(\bar\alpha_t s^2 + 1 - \bar\alpha_t)$, and
+  interpret the limits $s \to 0$ and $t \to T$. (d) For $m = 0$ and $s =
+  1$, show that the model mean~\eqref{eq:ch05-mutheta} with the ideal
+  predictor is $\sqrt{\alpha_t}\,x_t$, and that $\mathcal{N}(\sqrt{\alpha_t}\,x_t,
+  \beta_t)$ is exactly the true reverse step, so $\sigma_t^2 = \beta_t$ is
+  exact in this case.
+  \label{exr:ch05-gauss}
+
+  \item \hard \emph{(Derivation: the ideal denoiser memorises.)} Let the
+  training set be $N$ images $\vect{x}^{(1)}, \ldots, \vect{x}^{(N)}$,
+  each with probability $1/N$. (a) Show that $\E[\vect{x}_0 \given
+  \vect{x}_t] = \sum_i w_i\,\vect{x}^{(i)}$ with weights given by a
+  softmax, and find its argument. (b) Show that as $\bar\alpha_t \to 1$
+  the weights approach a one-hot vector on the training image closest to
+  $\vect{x}_t$. (c) Show that the last sampling step~\eqref{eq:ch05-sample}
+  at $t = 1$ outputs exactly $\hat{\vect{x}}_0(\vect{x}_1, 1)$, and
+  conclude that, with the linear schedule, the sampler essentially always
+  returns a training image. (d) Real diffusion models produce new images.
+  Give two reasons why a trained network differs from this ideal.
+  \label{exr:ch05-memorise}
+
+  \item \medium \emph{(Coding: the role of fresh noise.)} Take the
+  two-bump data $p(x_0) = \tfrac12\mathcal{N}(-1, 0.2^2) +
+  \tfrac12\mathcal{N}(1, 0.2^2)$ and the linear schedule. (a) Using
+  Exercise~\ref{exr:ch05-gauss}(b) for each bump, show that the ideal
+  predictor is $\epsilon^\star = \sum_k r_k(x_t)\,\sqrt{1-\bar\alpha_t}\,
+  (x_t - \sqrt{\bar\alpha_t}\mu_k)/v_k$, where $v_k = 0.04\,\bar\alpha_t +
+  1 - \bar\alpha_t$ and $r_k(x_t)$ is the posterior probability of bump
+  $k$ (the ``responsibility'' of \seevol{4}{Chapter 7}). (b) Implement it,
+  run the sampler of Section~\ref{sec:ch05-sampling} on $20{,}000$ points,
+  and report the mean and standard deviation of $\abs{x_0}$. (c) Repeat
+  with the fresh noise $\sigma_t\vect{z}$ removed. What happens to the two
+  bumps, and why?
+  \label{exr:ch05-code}
+\end{exlist}

@@ -68,13 +68,17 @@ def fig_elbo():
     ax.set_yticks([-30, -25, -20, -15])
     ax.set_xlabel("$\\theta = \\mu_2$", labelpad=1)
     ax.set_ylabel("nats", labelpad=1)
-    ax.text(10.6, ll(10.6) + 0.8, "$\\ell(\\theta)$", fontsize=9, color=lm.INK)
-    xq = 4.3
-    lm.annotate(ax, "$\\mathrm{ELBO}(q_0, \\theta)$", (xq, bound(xq, resp(its[0]))), (0.2, -27.6), color=lm.ACCENT)
-    lm.annotate(ax, "$\\mathrm{ELBO}(q_1, \\theta)$", (9.75, bound(9.75, resp(its[1]))), (9.9, -29.3), color=lm.ACCENT)
+    ax.text(3.75, -18.7, "$\\ell(\\theta)$", fontsize=9, color=lm.INK)
+    ax.text(4.9, -24.4, "$\\mathrm{ELBO}(q_0, \\theta)$", fontsize=8, color=lm.ACCENT,
+            alpha=0.62, ha="center", zorder=5,
+            bbox=dict(boxstyle="square,pad=0.1", fc="white", ec="none", alpha=0.9))
+    lm.annotate(ax, "$\\mathrm{ELBO}(q_1, \\theta)$", (10.7, bound(10.7, resp(its[1]))), (9.2, -13.9),
+                color=lm.ACCENT)
     lm.annotate(ax, "E-step: bound\ntouches at $\\theta^{(0)}$", (its[0], ll(its[0])), (-0.3, -18.2), color=lm.INK)
-    lm.annotate(ax, "M-step: jump to the\ntop of the bound", (its[1] + 0.1, bound(its[1], resp(its[0])) - 0.2),
-                (7.0, -25.5), color=lm.ACCENT)
+    ax.annotate("M-step: jump to\nthe bound's top", xy=(its[1] + 0.12, bound(its[1], resp(its[0])) - 0.3),
+                xytext=(6.75, -23.0), fontsize=7.3, color=lm.ACCENT, va="top", ha="left", zorder=5,
+                bbox=dict(boxstyle="square,pad=0.1", fc="white", ec="none", alpha=0.9),
+                arrowprops=dict(arrowstyle="-|>", color=lm.ACCENT, lw=0.8, shrinkA=1, shrinkB=2))
     for t, lab in enumerate(["$\\theta^{(0)}$", "$\\theta^{(1)}$", "$\\theta^{(2)}$"]):
         ax.text(its[t] + (0.12 if t < 2 else 0.15), -30.8 if t == 0 else -27.9 - 1.1 * t, lab, fontsize=7.5, color="#555555")
     ax.set_xticks([0, 3, 6, 9, 12])
