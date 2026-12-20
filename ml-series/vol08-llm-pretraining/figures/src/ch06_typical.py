@@ -32,7 +32,7 @@ ax.plot(h, log_cnt, color=lm.BLUE)
 ax.plot(h, log_tot, color=A, lw=2.2)
 ax.text(2, -44, "one particular\nsequence", color=lm.CORAL, fontsize=7, va="top")
 ax.text(50, 18, "how many\nsequences", color=lm.BLUE, fontsize=7, ha="center", va="top")
-ax.text(66, -12, "their total\nprobability", color=A, fontsize=7, va="top")
+ax.text(60, -7, "their total\nprobability", color=A, fontsize=7, va="top")
 ax.plot(100, log_one[-1], "o", color=lm.CORAL, ms=3.5)
 ARR = dict(arrowstyle="-|>", color=lm.CORAL, lw=0.8, shrinkA=2, shrinkB=3,
            connectionstyle="arc3,rad=0.15")

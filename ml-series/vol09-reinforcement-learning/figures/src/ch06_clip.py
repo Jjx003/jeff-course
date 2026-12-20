@@ -29,7 +29,7 @@ for ax, A, title in ((axes[0], 1.0, "(a) good action, $\\hat{A} > 0$"),
     ax.axvline(1, color="#BBBBBB", lw=0.6, ls=(0, (2, 2)))
     ax.plot([1], [A], "o", color=lm.INK, ms=3.5, zorder=5)
     ax.set_xticks([0, 1 - eps, 1 + eps, 2])
-    ax.set_xticklabels(["0", "$1-\\epsilon$", "$1+\\epsilon$", "2"], fontsize=7.5)
+    ax.set_xticklabels(["0", "$1-\\varepsilon$", "$1+\\varepsilon$", "2"], fontsize=7.5)
     ax.set_xlim(0, 2)
     ax.set_xlabel("ratio $\\rho$")
     ax.set_title(title, fontsize=8.5, loc="left")

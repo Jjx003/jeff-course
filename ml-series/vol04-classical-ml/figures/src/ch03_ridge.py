@@ -62,6 +62,44 @@ def fig_ridge_fits():
     lm.save(fig, __file__, "ch03_ridge_fits")
 
 
+def fig_ridge_biasvar():
+    """Exact squared bias and variance of the ridge-regularised degree-9 fit
+    (fixed design at Chapter 2's ten inputs, noise redrawn), versus lambda."""
+    x, _ = ch02_data()
+    xg = np.linspace(0, 1, 20001)
+    P = np.eye(10); P[0, 0] = 0.0
+    lams = np.logspace(-9, 2, 89)
+    B2, VAR = [], []
+    for lam in lams:
+        A = vander(xg, 9) @ np.linalg.solve(vander(x, 9).T @ vander(x, 9) + lam * P, vander(x, 9).T)
+        B2.append(np.mean((A @ f_true(x) - f_true(xg)) ** 2))
+        VAR.append(SIG ** 2 * np.mean((A ** 2).sum(1)))
+    B2, VAR = np.array(B2), np.array(VAR)
+    TOT = B2 + VAR + SIG ** 2
+    j = int(np.argmin(TOT))
+    print(f"ridge bias-var: best lambda {lams[j]:.2e}, total {TOT[j]:.4f} (bias2 {B2[j]:.4f}, var {VAR[j]:.4f});"
+          f" lambda->0 total {TOT[0]:.3f}; lambda=100 total {TOT[-1]:.3f}")
+    fig, ax = lm.figure("text", aspect=0.58)
+    ax.plot(lams, TOT, color=lm.INK, lw=2.0)
+    ax.plot(lams, np.maximum(B2, 1e-9), color=lm.BLUE, lw=1.6)
+    ax.plot(lams, VAR, color=lm.CORAL, lw=1.6)
+    ax.axhline(SIG ** 2, color=lm.GRAY, lw=1.0, ls=(0, (3, 2)))
+    ax.set_xscale("log"); ax.set_yscale("log")
+    ax.set_ylim(1.5e-3, 5); ax.set_xlim(lams[0], lams[-1])
+    ax.set_xlabel(r"penalty strength $\lambda$")
+    ax.set_ylabel("expected squared error")
+    ax.plot([lams[j]], [TOT[j]], "o", color=lm.INK, ms=4.5, mec="white", mew=0.6, zorder=5)
+    lm.annotate(ax, f"best $\\lambda \\approx {lams[j]:.3f}$".replace("0.0", "0.0"), xy=(lams[j], TOT[j]), xytext=(2e-4, 0.42))
+    ax.text(2e-9, 1.2, "expected test error", fontsize=8.5, color=lm.INK)
+    ax.text(2.0, 0.0135, r"bias$^2$", fontsize=8.5, color=lm.BLUE, ha="center")
+    ax.text(1e-4, 0.0135, "variance", fontsize=8.5, color=lm.CORAL, ha="center")
+    ax.text(2e-9, SIG ** 2 * 0.80, r"noise $\sigma^2$", fontsize=8, color="#666", va="top")
+    ax.text(lams[0] * 1.5, 2.2e-3, r"$\leftarrow$ wiggly, degree-9 fit", fontsize=7.5, color="#777")
+    ax.text(lams[-1] / 1.5, 2.6, r"nearly flat fit $\rightarrow$", fontsize=7.5, color="#777", ha="right")
+    fig.tight_layout()
+    lm.save(fig, __file__, "ch03_ridge_biasvar")
+
+
 def soft(z, t):
     return np.sign(z) * np.maximum(np.abs(z) - t, 0.0)
 
@@ -72,15 +110,19 @@ def fig_shrink():
     w = np.linspace(-1.5, 1.5, 801)
     ax.plot(w, w ** 2, color=lm.BLUE, lw=1.8)
     ax.plot(w, np.abs(w), color=lm.CORAL, lw=1.8)
-    ax.text(1.47, 2.05, r"ridge: $w^2$", color=lm.BLUE, fontsize=8.5, ha="right")
-    ax.text(1.47, 0.95, r"lasso: $|w|$", color=lm.CORAL, fontsize=8.5, ha="right")
-    ax.set_xlim(-1.5, 1.5); ax.set_ylim(-0.08, 2.35)
-    ax.axhline(0, color="#999", lw=0.6); ax.axvline(0, color="#999", lw=0.6)
+    ax.text(1.55, 2.25, r"$w^2$" + "\n(ridge)", color=lm.BLUE, fontsize=8.5, ha="left", va="center")
+    ax.text(1.55, 1.5, r"$|w|$" + "\n(lasso)", color=lm.CORAL, fontsize=8.5, ha="left", va="center")
+    ax.set_xlim(-1.5, 2.1); ax.set_ylim(-0.08, 2.5)
+    ax.spines["bottom"].set_bounds(-1.5, 1.5)
+    ax.set_xticks([-1.5, -1, -0.5, 0, 0.5, 1, 1.5])
+    ax.axhline(0, color="#999", lw=0.6, xmax=3.0 / 3.6); ax.axvline(0, color="#999", lw=0.6)
     ax.set_xlabel("weight $w$"); ax.set_ylabel("penalty")
-    ax.text(-1.0, 2.2, "flat at 0:\nno push\nnear zero", color=lm.BLUE, fontsize=7.8, va="top", ha="center")
-    ax.annotate("", xy=(0.1, 0.015), xytext=(-0.8, 1.45), arrowprops=dict(arrowstyle="-|>", color=lm.BLUE, lw=0.8, connectionstyle="arc3,rad=0.2"))
-    ax.text(0.33, 2.2, "a corner at 0:\nslope jumps\nfrom $-1$ to $+1$", color=lm.CORAL, fontsize=7.8, va="top", ha="left")
-    ax.annotate("", xy=(0.0, 0.03), xytext=(0.45, 1.4), arrowprops=dict(arrowstyle="-|>", color=lm.CORAL, lw=0.8, connectionstyle="arc3,rad=0.2"))
+    ax.text(-0.62, 2.3, "flat bottom:\nslope $2w \\to 0$", color=lm.BLUE, fontsize=7.8, va="top", ha="center")
+    ax.annotate("", xy=(-0.12, 0.02), xytext=(-0.55, 1.62),
+                arrowprops=dict(arrowstyle="-|>", color=lm.BLUE, lw=0.8, shrinkB=2, connectionstyle="arc3,rad=0.25"))
+    ax.text(0.62, 2.3, "corner:\nslope jumps\n$-1 \\to +1$", color=lm.CORAL, fontsize=7.8, va="top", ha="center")
+    ax.annotate("", xy=(0.02, 0.03), xytext=(0.55, 1.38),
+                arrowprops=dict(arrowstyle="-|>", color=lm.CORAL, lw=0.8, shrinkB=2, connectionstyle="arc3,rad=-0.25"))
     ax.set_title("(a) the two penalties", loc="left", fontsize=9)
     ax = axs[1]
     lam = 2.0
@@ -172,7 +214,7 @@ def lasso_cd(X, y, lam, w=None, iters=500):
     return w
 
 
-def tibshirani_data(N=40, seed=2, sigma=2.0):
+def tibshirani_data(N=40, seed=4, sigma=3.0):
     rng = np.random.default_rng(seed)
     D = 8
     C = 0.5 ** np.abs(np.subtract.outer(np.arange(D), np.arange(D)))
@@ -187,7 +229,7 @@ def tibshirani_data(N=40, seed=2, sigma=2.0):
 def fig_paths():
     X, y, beta = tibshirani_data()
     N, D = X.shape
-    lams = np.logspace(-1, 4, 120)
+    lams = np.logspace(-1, 3.4, 140)
     Wr = np.array([np.linalg.solve(X.T @ X + l * np.eye(D), X.T @ y) for l in lams])
     Wl = []
     w = np.zeros(D)
@@ -211,16 +253,22 @@ def fig_paths():
         ax.text(0.115, W[0, 0] + 0.12, "$w_1$", color=cols[0], fontsize=8)
         ax.text(0.115, W[0, 1] + 0.12, "$w_2$", color=cols[1], fontsize=8)
         ax.text(0.115, W[0, 4] + 0.12, "$w_5$", color=cols[4], fontsize=8)
+    for j in cols:
+        nz = np.nonzero(np.abs(Wl[:, j]) > 1e-9)[0]
+        lj = lams[nz.max()]
+        axs[1].plot([lj], [0], marker="o", ms=3.5, color=cols[j], zorder=5)
+        print(f"lasso: w_{j+1} becomes nonzero below lambda = {lj:.0f}")
     axs[0].set_ylabel("fitted weight")
-    axs[0].set_ylim(-1.0, 3.25)
-    axs[0].text(20, -0.92, "five irrelevant features (grey):\nshrink, but never reach 0", fontsize=7.5, color="#666")
-    axs[1].text(0.13, -0.92, "irrelevant features hit\nexactly 0 early", fontsize=7.5, color="#666")
+    axs[0].set_ylim(-1.75, 4.4)
+    axs[0].text(2.2e3, -1.68, "the five irrelevant features (grey)\nshrink, but are never exactly 0", fontsize=7.5, color="#666", ha="right")
+    axs[1].text(2.2e3, -1.68, "irrelevant features are exactly 0\nfor all but the smallest $\\lambda$", fontsize=7.5, color="#666", ha="right")
     fig.tight_layout(w_pad=0.8)
     lm.save(fig, __file__, "ch03_paths")
 
 
 if __name__ == "__main__":
     fig_ridge_fits()
+    fig_ridge_biasvar()
     fig_shrink()
     fig_geometry()
     fig_paths()

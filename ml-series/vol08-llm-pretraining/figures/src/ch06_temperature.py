@@ -19,7 +19,7 @@ lm.setup(accent="4A235A")
 A = lm.ACCENT
 model = ToyLM(kappa=None)
 u, v = model.encode(["rays", "of"])
-p = model.p_kn(u, v)
+p = model.p_kn(u, v).copy()   # p_kn returns a cached array: never modify it
 p[model.unk] = 0
 p /= p.sum()
 order = np.argsort(-p)[:8]

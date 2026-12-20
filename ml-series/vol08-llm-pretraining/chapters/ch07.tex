@@ -187,6 +187,18 @@ the first.}
 \label{fig:ch07-wavelengths}
 \end{figure}
 
+\begin{intuition}
+Picture each attention head as a clock with 64 hands instead of three. Pair
+0 is a frantic second hand, going round every 6.3 tokens; each hand after
+it is slower than the last, and pair 63 is an hour hand so sluggish that it
+needs 54,000 tokens for one turn. Train on 2,048-token documents and the
+model sees the fast hands in every position countless times, but the hour
+hand only ever creeps from twelve o'clock to about 12:27. Now give it an
+8,192-token document. Near the end the hour hand reads about 1:48, a time
+the model has never once seen. The second hand looks perfectly normal; the
+hour hand is reporting nonsense, and the model believes it.
+\end{intuition}
+
 Now think about what the model sees during training on sequences of length
 $n_{\text{train}} = 2{,}048$. For a fast pair, the offset between any two
 tokens produces an angle somewhere on a circle that it has already gone
@@ -308,12 +320,16 @@ $i$ makes within the training context, $r_i = n_{\text{train}}/\lambda_i$.
 Pairs with $r_i$ below about one, which never closed the circle, are
 interpolated by the full factor $s$. Pairs with $r_i$ above a threshold (the
 paper suggests about 32 for the LLaMA family), which have seen every angle
-many times, are left alone. In between, the stretch is blended linearly in
-$r_i$. YaRN also sharpens the attention softmax slightly, multiplying the
+many times, are left alone. In between, the new rotation speed is a
+weighted average of the interpolated speed $\theta_i/s$ and the original
+$\theta_i$, with the weight on the original rising linearly from 0 to 1 as
+$r_i$ goes from 1 to 32. YaRN also sharpens the attention softmax slightly, multiplying the
 logits by $(0.1\ln s + 1)^2$, to compensate for scores that become a little
 flatter over longer contexts. Figure~\ref{fig:ch07-ropescale}(a) compares
 the three schemes' stretch factors, and panel (b) shows why the selective
-ones are better: at short range, where the fast pairs dominate, NTK-aware
+ones are better. At short range only the fast pairs matter: for an offset
+of a few tokens a slow pair has barely turned, so its cosine is close to 1
+whether it was stretched or not. There, NTK-aware
 scaling and YaRN leave the score profile almost exactly as it was in
 training, while plain interpolation stretches it fourfold.
 
@@ -337,14 +353,17 @@ view close to the query.}
 The cleanest fix of all is to stop needing a fix. If the base is enlarged
 \emph{before} the long-context phase of training, the model simply learns
 the slower rotations from long data. Code Llama (2023) raised the base from
-$10^4$ to $10^6$ and trained on 16,384-token sequences; LLaMA~3 uses
-$b = 5\times10^5$ throughout. The dashed line in
+$10^4$ to $10^6$ and trained on 16,384-token sequences; LLaMA~3 used
+$b = 5\times10^5$ from the very start of pretraining (its later
+128,000-token versions add a YaRN-like per-pair stretch on top). The dashed line in
 Figure~\ref{fig:ch07-wavelengths} shows what that buys. With base
 $5\times10^5$ the slowest pair has a wavelength of about 2.6 million tokens,
 so even a 128,000-token context sweeps only about $18^\circ$ of it, much like
-the $13.6^\circ$ that base $10^4$ swept over 2,048 tokens. To the slowest
-pairs, the far end of a long document still looks like the neighbourhood
-they know.
+the $13.6^\circ$ that base $10^4$ swept over 2,048 tokens. In the
+language of our clock, the hour hand now moves so slowly that a whole
+128,000-token document carries it only from twelve to about 12:36. To the
+slowest pairs, the far end of a long document still looks like the
+neighbourhood they know.
 
 \begin{inpractice}
 A model that runs on 128,000 tokens without producing garbage has not
@@ -383,7 +402,7 @@ heads keep their own queries but share a \emph{single} key head and a single
 value head. He called it \emph{multi-query attention} (MQA). The cache
 shrinks by a factor of $H$, often 32 or more. The catch is quality: models
 with MQA were a little worse, and sometimes less stable to train. In 2023
-Joshua Ainslie and colleagues at Google proposed the obvious middle ground,
+Joshua Ainslie and colleagues at Google proposed the natural middle ground,
 \emph{grouped-query attention} (GQA): split the $H$ query heads into $G$
 groups, and give each group one shared key head and one shared value head.
 Figure~\ref{fig:ch07-gqa} shows the family.
@@ -443,8 +462,10 @@ attention; $G=1$ is multi-query attention.
 \end{definition}
 
 The KV cache now holds $2LGd_k$ numbers per token instead of $2LHd_k$: a
-saving of exactly $H/G$, the number of query heads per group. The number of
-query heads, and so the number of distinct attention patterns, is unchanged.
+saving of exactly $H/G$, the number of query heads per group. (Check the
+extremes: $G = H$ gives back the $2LHd_k$ of ordinary attention, and $G = 1$
+gives $2Ld_k$, a single key and value per layer.) The number of query heads,
+and so the number of distinct attention patterns, is unchanged.
 
 \begin{whybox}{If several heads share the same keys and values, aren't they just copies of one head?}
 No, because each head still has its own queries, and the queries decide
@@ -540,8 +561,8 @@ training briefly to let the model adjust. They called this
 compute was enough to recover most of the quality. GQA spread quickly:
 LLaMA~2 used it in its two largest models, LLaMA~3 at every size, and
 Mistral~7B as well.\sidenote{DeepSeek-V2 (2024) went further with \emph{multi-head
-latent attention}, caching one small learned vector per token from which
-every head's keys and values are reconstructed: a low-rank compression of
+latent attention}, caching mainly one small learned vector per token from
+which every head's keys and values are reconstructed: a low-rank compression of
 the cache (\seevol{1}{Chapter 7}).}
 
 \begin{keyidea}
@@ -634,7 +655,9 @@ and (c) show the response of a single hidden unit over a two-dimensional
 input. The ReLU unit is a single fold: flat on one side of a line, a ramp
 on the other, varying only along $\vect{w}$. The SwiGLU unit's response
 bends: it is positive in one region, negative in another, and its sign flips
-across the line $\vect{v}\cdot\vect{x}=0$, wherever the gate is open.
+across the line $\vect{v}\cdot\vect{x}=0$, wherever the gate is open. That
+sign flip is the valve picture made visible: moving along $\vect{v}$ pushes
+the output up or down, but only where $\vect{w}$ has opened the gate.
 
 \begin{widefigure}[!tb]
 \centering
@@ -708,11 +731,11 @@ he was first author of the paper that revived mixtures of experts at scale,
 with the memorable title \emph{Outrageously Large Neural Networks}
 (Section~\ref{sec:ch07-moe}). In 2019, as sole author, he proposed
 multi-query attention, the ancestor of GQA. In 2020, again alone, he
-published the GLU-variants paper behind SwiGLU, four pages of careful
+published the GLU-variants paper behind SwiGLU, a few pages of careful
 experiments that end with the sentence quoted at the head of this chapter.
 In 2021 he was a co-author, with William Fedus and Barret Zoph, of the
 Switch Transformer. He later left Google to co-found the chatbot company
-Character.AI. The ideas share a temperament: each asks how to get more
+Character.AI, and returned to Google in 2024. The ideas share a temperament: each asks how to get more
 model out of the same hardware, and each was justified by measurements
 rather than theory, which the famous joke about divine benevolence admits
 with disarming honesty.
@@ -830,9 +853,10 @@ token actually passes through, counts two. With the embeddings
 \text{active} &= 32\times(2\times176.2 + 41.9 + 0.04)\text{M} + 262\text{M} \approx 12.9\text{B}.
 \end{align*}
 These match the published figures: Mixtral holds 47 billion parameters but
-spends the compute of a 13-billion-parameter dense model on each token,
-about $2\times12.9\times10^9 \approx 2.6\times10^{10}$ FLOPs in the weight
-matrices.
+spends the compute of a 13-billion-parameter dense model on each token:
+two FLOPs per active weight, leaving out the input embedding (a table
+lookup), gives about $2\times12.75\times10^9 \approx 2.5\times10^{10}$
+FLOPs in the weight matrices.
 \end{example}
 
 Those two numbers are easy to confuse, and the model's name makes it
@@ -954,9 +978,10 @@ like 1.25 are common). Tokens routed to an expert that is already full are
 residual stream unchanged, which the model can tolerate if it happens
 rarely. Better balance means fewer drops, which is another reason the
 balancing loss matters.
-\marginfig{ch07_touch.pdf}{Share of experts read by one decoding step,
-$1-(1-k/E)^M$, for uniform random routing; dots are simulations. With 8
-experts and top-2, sixteen tokens already touch 99\% of them.}
+\marginfig{ch07_touch.pdf}{Share of experts read by one decoding step of
+$M$ tokens, $1-(1-k/E)^M$, for uniform random routing; dots are
+simulations. With 8 experts and top-2, sixteen tokens touch 99\% of them;
+with 256 experts and top-8, a hundred tokens touch 96\%.}
 
 Modern MoE models have pushed the design in two directions. One is
 \emph{fine-grained} experts: many small experts with several active, so
@@ -964,8 +989,8 @@ that each token's computation is assembled from a richer menu of
 combinations. DeepSeek-V3 (2024) has 256 routed experts per layer, of which 8
 are active for each token, plus one \emph{shared} expert that every token
 uses, for 671 billion parameters in total and 37 billion active. The other
-is balancing without the auxiliary loss, which slightly distorts the
-training objective: DeepSeek-V3 instead adds a per-expert bias to the router
+is to drop the auxiliary loss, whose pull towards balance slightly
+distorts the language-modelling objective: DeepSeek-V3 instead adds a per-expert bias to the router
 scores, used only for choosing experts, and nudges each bias up or down
 after each step according to whether its expert was under- or overloaded.
 
@@ -1095,8 +1120,11 @@ with $\bar{\mat{A}}\in\R^{N\times N}$ and $\bar{\vect{b}},\vect{c}\in\R^N$.
 (The bars are because these are usually derived from a continuous-time
 system $\vect{h}'(\tau) = \mat{A}\vect{h}(\tau) + \vect{b}\,x(\tau)$ by
 choosing a step size $\Delta$. For example, for a single decaying state with
-$\mat{A} = -1$, holding the input constant over each step gives
-$\bar{a} = e^{-\Delta}$ and $\bar{b} = 1-e^{-\Delta}$.) A model applies one such
+$\mat{A} = -1$ and $\vect{b} = 1$, the equation $h' = -h + x$ with $x$
+held constant over a step has the solution
+$h(\tau+\Delta) = e^{-\Delta}h(\tau) + (1-e^{-\Delta})\,x$: the state relaxes
+from where it was towards $x$. So $\bar{a} = e^{-\Delta}$ and
+$\bar{b} = 1-e^{-\Delta}$.) A model applies one such
 system to each of its $d$ channels and mixes channels with ordinary
 linear layers and gates between them. Albert Gu, Karan Goel and Christopher
 Ré's S4 (2021) showed that with a carefully structured $\bar{\mat{A}}$ these
@@ -1119,8 +1147,10 @@ $(3\circ2)\circ1$ or $3\circ(2\circ1)$ gives the same pair (both equal
 $h\mapsto a_3a_2a_1h + a_3a_2b_1 + a_3b_2 + b_3$). Associativity is exactly
 what lets us combine in a tree instead of a chain: in the first round,
 combine steps 1 and 2, steps 3 and 4, and so on, all at once; in the next
-round combine the pairs of pairs; after $\log_2 n$ rounds every prefix is
-known. This \emph{parallel scan} computes all $n$ states in $O(\log n)$
+round combine the pairs of pairs; after $\log_2 n$ rounds the whole
+sequence has been combined, and a second sweep back down the tree, of
+another $\log_2 n$ rounds, fills in every prefix $h_1, h_2, \dots, h_n$. This
+\emph{parallel scan} computes all $n$ states in $O(\log n)$
 sequential rounds on parallel hardware, against $n$ rounds for the naive
 loop. When the coefficients do not depend on $t$, there is an even simpler
 route: unrolling gives $h_t = \sum_{s\le t} a^{t-s}b_s$, a convolution, which
@@ -1135,11 +1165,29 @@ why. In equation~\eqref{eq:ch07-ssm} the same $\bar{\mat{A}}$ and $\bar{\vect{b}
 are applied to every token, whatever it says. Such a system cannot decide
 that \emph{this} token matters and should be remembered while \emph{that}
 one is filler and should be ignored; everything decays at the same fixed
-rate. Their model, \emph{Mamba}, makes the step size $\Delta_t$, and with it
-$\bar{\mat{A}}_t$ and $\bar{\vect{b}}_t$, as well as $\vect{c}_t$, functions
-of the current token. A large $\Delta_t$ means ``overwrite the state with
+rate. Their model, \emph{Mamba}, makes the step size $\Delta_t$ and the
+vectors $\vect{b}_t$ and $\vect{c}_t$ functions of the current token
+(each computed from it by a small linear layer), so that through $\Delta_t$
+the decay $\bar{\mat{A}}_t$ and input weight $\bar{\vect{b}}_t$ change from
+token to token too. A large $\Delta_t$ means ``overwrite the state with
 this token''; a small one means ``keep the state, ignore this token''. It is
 the gate of the LSTM again, arrived at from a different direction.
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{ch07_selective.pdf}
+\caption{Why selectivity matters, on a synthetic memory task. (a) A stream
+of random distractor values (grey) with two marked tokens (gold). The goal
+is to report the most recent marked value (grey band in (b)).
+(b) Time-invariant recurrences $h_t = a\,h_{t-1} + (1-a)\,v_t$ must use one
+decay for every token: $a=0.9$ is buffeted by distractors, $a=0.99$ barely
+moves. The selective recurrence sets
+$\Delta_t = \operatorname{softplus}(12u_t - 7)$ from the token's flag $u_t$
+and uses $\bar a_t = e^{-\Delta_t}$, $\bar b_t = 1-\bar a_t$ (the Mamba
+discretisation with $A=-1$); it holds each marked value, leaking only a
+few per cent of it (Example~\ref{ex:ch07-latch}).}
+\label{fig:ch07-selective}
+\end{figure}
 
 Figure~\ref{fig:ch07-selective} shows why this matters on a tiny memory
 task. A one-number state reads a stream of random distractor values in
@@ -1151,20 +1199,28 @@ the marked value in the first place. A selective recurrence, whose step size
 is computed from the token's ``important'' flag, simply latches each marked
 value and holds it.
 
-\begin{figure}[tbp]
-\centering
-\includegraphics[width=\linewidth]{ch07_selective.pdf}
-\caption{Why selectivity matters, on a synthetic memory task. (a) A stream
-of random distractor values (grey) with two marked tokens (gold). The goal
-is to report the most recent marked value (grey band in (b)).
-(b) Time-invariant recurrences $h_t = a\,h_{t-1} + (1-a)\,v_t$ must use one
-decay for every token: $a=0.9$ is buffeted by distractors, $a=0.99$ barely
-moves. The selective recurrence sets
-$\Delta_t = \operatorname{softplus}(12u_t - 7)$ from the token's flag $u_t$
-and uses $\bar a_t = e^{-\Delta_t}$, $\bar b_t = 1-\bar a_t$ (the Mamba
-discretisation with $A=-1$); it holds each marked value almost exactly.}
-\label{fig:ch07-selective}
-\end{figure}
+\begin{example}{Latching a value}{ch07-latch}
+The selective recurrence of Figure~\ref{fig:ch07-selective} computes
+$\Delta_t = \operatorname{softplus}(12u_t - 7)$, where
+$\operatorname{softplus}(z) = \ln(1+e^z)$ is a smooth version of
+$\max(0,z)$ that keeps the step size positive. An ordinary token has
+$u_t = 0$, so $\Delta_t = \ln(1+e^{-7}) = 0.000911$, giving
+$\bar a_t = e^{-0.000911} = 0.99909$ and $\bar b_t = 1-\bar a_t = 0.00091$:
+the state is kept almost untouched and the distractor barely registers. A
+marked token has $u_t = 1$, so $\Delta_t = \ln(1+e^{5}) = 5.007$, giving
+$\bar a_t = 0.0067$ and $\bar b_t = 0.9933$: the old state is all but erased
+and replaced by the token's value. At $t = 12$ the state was $-0.001$ and the
+marked value is $1.0$, so
+\[
+h_{12} = 0.0067\times(-0.001) + 0.9933\times1.0 = 0.9933 .
+\]
+Over the next 67 ordinary tokens the state keeps a fraction
+$0.99909^{67} = 0.941$ of itself, so without distractors it would read
+$0.9933\times0.941 = 0.935$ at $t = 79$; the distractors' tiny inputs move it
+to the plotted $0.923$. Compare the fixed $a = 0.9$: after ten steps it keeps
+only $0.9^{10} = 0.35$ of a value, and every distractor enters with weight
+$0.1$, a hundred times more than in the selective model.
+\end{example}
 
 Selectivity has a price: once $\bar{\mat{A}}_t$ depends on the token, the
 convolution trick is gone. Mamba recovers speed with the parallel scan of

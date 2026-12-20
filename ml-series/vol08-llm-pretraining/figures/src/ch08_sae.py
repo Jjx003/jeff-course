@@ -102,9 +102,10 @@ ax = axes[1, 1]
 L0s = [r["l0"] for _, r in sweep]; fv = [r["fvu"] for _, r in sweep]
 ax.plot(L0s, fv, "-o", color=lm.CORAL, ms=4, lw=1.4)
 for lam, r in sweep:
-    ax.text(r["l0"] + 0.5, r["fvu"] + 0.01, f"$\\lambda={lam:g}$", fontsize=6.5, color="#555")
+    ax.text(r["l0"] + 0.4, r["fvu"] + 0.035, f"$\\lambda={lam:g}$", fontsize=7, color="#555")
 ax.axvline(n * PACT, color=lm.GRAY, lw=0.7, ls=":")
-ax.text(n * PACT + 0.3, 0.01, "true number active", fontsize=6.5, color="#666")
+ax.text(n * PACT - 0.25, 0.02, "true number active", fontsize=7, color="#666",
+        rotation=90, ha="right", va="bottom")
 ax.set_title("(d) sparser codes, worse fit", fontsize=8.5, loc="left")
 ax.set_xlabel("active latents per input ($L_0$)", fontsize=7.5)
 ax.set_ylabel("variance unexplained", fontsize=7.5)

@@ -119,7 +119,7 @@ for (name, sub, mean_bits, lines), rh in zip(laid, row_h):
 cax = fig.add_axes([0.73, 1 - 0.30 / H, 0.22, 0.10 / H])
 cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cm), cax=cax, orientation="horizontal")
 cb.set_ticks([0, 7, 14])
-cb.ax.tick_params(labelsize=6.5, length=2, pad=1)
+cb.ax.tick_params(labelsize=7, length=2, pad=1)
 cb.outline.set_linewidth(0.4)
 cax.set_title("surprisal (bits)", fontsize=7, pad=2)
 lm.save(fig, __file__, "ch06_samples")

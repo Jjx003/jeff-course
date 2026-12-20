@@ -1,0 +1,1402 @@
+% ============================================================
+% Volume 4, Chapter 3 — Overfitting, Bias–Variance, and Regularisation
+% Figures: figures/src/ch03_*.py (matplotlib); one TikZ diagram inline (k-fold).
+% ============================================================
+\chapter{Overfitting, Bias--Variance, and Regularisation}\label{ch:03}
+
+\begin{bridge}
+Chapter~\ref{ch:02} gave you least squares, basis functions and a Gaussian
+prior on the weights, and it left you with a puzzle: a degree-9 polynomial
+that threaded all ten training points and predicted badly just beyond them.
+This chapter explains that failure, splits a model's error into bias and
+variance, introduces the penalties (ridge and lasso) and the procedures
+(cross-validation and early stopping) that keep flexible models honest, and
+ends with a modern surprise about models far bigger than their data.
+\end{bridge}
+
+In the spring of 1953 the young physicist Freeman Dyson travelled to Chicago
+to show Enrico Fermi a calculation. Dyson and his students had spent a long
+time computing how mesons scatter off protons, and their curves agreed nicely with Fermi's
+own measurements. Fermi was unimpressed. How many arbitrary parameters, he
+asked, had they used to get that agreement? Four, said Dyson. As Dyson told
+the story half a century later (in \emph{Nature}, 2004), Fermi replied:
+``I remember my friend Johnny von Neumann used to say, with four parameters I
+can fit an elephant, and with five I can make him wiggle his trunk.'' Dyson
+took the next bus home, and he later wrote that Fermi had been right.
+
+Fermi's point was not that four parameters is a magic number. It was that
+agreement with the data you already have is cheap when the model is flexible
+enough. A model that can fit anything has told you nothing when it fits
+\emph{this}. (In 2010 three physicists took the joke literally and published a
+recipe for drawing an elephant with four complex-valued parameters. The fifth
+wiggles the trunk.)
+
+Machine learning has its own elephant, and you met it at the end of
+Chapter~\ref{ch:02}: ten weights, ten points, zero training error, and a
+curve that dives off a cliff as soon as it leaves the data. This chapter is
+about telling a good fit from an elephant. We'll start by watching
+the failure happen, then take it apart into two ingredients, \emph{bias} and
+\emph{variance}, that pull in opposite directions. That diagnosis points to
+the cures: penalties that keep weights small, and honest procedures for
+deciding how much flexibility to allow. Finally, we'll see why the deep
+networks behind systems like ChatGPT, which have far more parameters than any
+elephant needs, can break the classical story without breaking the
+mathematics.
+
+% ------------------------------------------------------------
+\section{Overfitting, up close}\label{sec:ch03-overfitting}
+
+We'll keep the setting of Chapter~\ref{ch:02} throughout. The truth is the
+wave $f(x) = \sin 2\pi x$ on $[0,1]$; each observation is
+\begin{equation}\label{eq:ch03-truth}
+  y = f(x) + \varepsilon, \qquad \varepsilon \sim \mathcal{N}(0, \sigma^2),\ \sigma = 0.2,
+\end{equation}
+and our training set is the same ten points as Figure~\ref{fig:ch02-poly}.
+(The data are synthetic, which is exactly what makes them useful here: since
+we know $f$, we can compute the true test error of any fit exactly, rather
+than estimating it.) We fit polynomials of degree $0, 1, \dots, 9$ by least
+squares, using the basis $1, u, u^2, \dots$ with $u = 2x - 1$ as in
+Chapter~\ref{ch:02}'s coding exercise.
+
+For each degree, Figure~\ref{fig:ch03-overfit-curve}(a) plots two numbers.
+The \emph{training error} is the mean squared error on the ten points we
+fitted. The \emph{test error} is the mean squared error we would get on an
+endless stream of fresh points drawn from \eqref{eq:ch03-truth}, which is the
+risk $R$ of Chapter~\ref{ch:01} for the squared loss. Because we know $f$, we
+can compute it exactly: for a fitted curve $\hat f$,
+\begin{equation}\label{eq:ch03-test-error}
+  \text{test error} = \int_0^1 \bigl(\hat f(x) - f(x)\bigr)^2\,dx + \sigma^2 ,
+\end{equation}
+where the $\sigma^2$ is the noise that even a perfect prediction would suffer
+(we'll prove this formula in Section~\ref{sec:ch03-biasvar}).
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_overfit_curve.pdf}
+  \caption{Training error falls forever; test error doesn't. (a) Least-squares
+  polynomials of degree 0 to 9 fitted to Chapter~\ref{ch:02}'s ten points
+  (synthetic: $\sin 2\pi x$ plus noise with $\sigma = 0.2$). Training error
+  (blue) drops with every extra degree and is exactly zero at degree 9. Test
+  error (coral), computed exactly from \eqref{eq:ch03-test-error}, bottoms out
+  around degree 3--6 near the noise level and then climbs. (b) The length
+  $\norm{\hat{\vect{w}}}$ of the fitted weight vector. Notice the scale: it is
+  log, and the degree-9 weights are about fifteen times longer than the cubic's.}
+  \label{fig:ch03-overfit-curve}
+\end{widefigure}
+
+The two curves tell different stories. Training error goes down every time
+we add a degree, and it can't do otherwise: a degree-$(d{+}1)$ polynomial can
+always imitate a degree-$d$ one by setting its top weight to zero, so its best
+training fit is at least as good. At degree 9 there are ten weights for ten
+points, the curve passes through every point, and the training error is
+exactly zero.
+
+Test error tells the truth. A constant or a straight line is too stiff to
+follow the wave, so both errors are large; this is \emph{underfitting}. From
+degree 3 the curve can bend the right way, and test error drops to about
+$0.052$, close to the floor of $\sigma^2 = 0.04$ that no model can get below.
+Then, from about degree 7, test error rises again while training error keeps
+falling, reaching $0.248$ at degree 9. This is \emph{overfitting}: the model
+has used its extra flexibility to fit the noise in these particular ten
+points, which is no help at all on new ones.
+
+\begin{definition}{Underfitting and overfitting}{ch03-overfitting}
+A model \emph{underfits} when it is too inflexible to capture the pattern in
+the data: training and test error are both high. It \emph{overfits} when it
+fits the training set much better than it predicts new data: the gap between
+test error and training error is large, because the fit has adapted to
+accidents of the particular sample (its noise) rather than to the pattern
+that generated it.
+\end{definition}
+
+Panel (b) shows a symptom worth remembering. As the degree grows, the length
+of the weight vector explodes, from $0.75$ for the line to $3.6$ for the
+cubic to $55$ for degree 9. To pass exactly through ten noisy points, the
+polynomial has to combine huge positive and negative terms that nearly cancel
+on the data and fail to cancel between and beyond the points. Wild weights
+are the fingerprint of overfitting, and they will give us our first cure.
+
+\begin{whybox}{If the degree-9 polynomials include the cubic, how can degree 9 do worse?}
+It's a fair objection: every cubic is also a degree-9 polynomial (with six
+zero weights), so the best degree-9 polynomial can never be worse than the
+best cubic. True, but irrelevant, because nobody hands us ``the best''. The
+learner chooses from the class using only the training data, and with ten
+weights it has enough freedom to find a curve that fits the training
+\emph{noise} better than any cubic does. Least squares prefers that curve, since
+it has lower training error, but its test error is worse.
+
+So a bigger hypothesis class has a better best member and a harder job
+finding it. In the language of Chapter~\ref{ch:01}, enlarging $\mathcal{H}$
+can only lower the empirical risk $\hat R_N(\hat h)$ of the chosen
+hypothesis, but it widens the gap $R(\hat h) - \hat R_N(\hat h)$ between
+promise and delivery. Overfitting is that gap getting out of hand.
+\end{whybox}
+
+How do we close the gap? The bluntest remedy is more data.
+Figure~\ref{fig:ch03-moredata} keeps the degree at 9 and grows the training
+set from 10 to 25 to 100 points. With ten points, the ten weights are
+completely at the mercy of the noise; with a hundred, the noise in individual
+points averages out, and the same flexible model settles onto the wave, with
+test error $0.042$, almost at the noise floor. Overfitting is not a property
+of a model alone. It's a property of a model \emph{and} a dataset: too many
+parameters for too little data.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_moredata.pdf}
+  \caption{The cure that always works, if you can afford it. The same
+  degree-9 least-squares fit on (a) the ten points of Chapter~\ref{ch:02},
+  (b) 25 points and (c) 100 points from the same process (synthetic; true
+  curve dashed). Notice that the wild swings shrink as the data grow: with many
+  points per parameter, the noise can no longer pull the curve around.}
+  \label{fig:ch03-moredata}
+\end{widefigure}
+
+More data isn't always available, though. Medical datasets have hundreds of
+patients, not millions; a new product has a few weeks of sales. The rest of
+this chapter is about doing well with the data you have.
+
+\begin{keyidea}
+Training error always rewards flexibility, so it can't tell you when to stop.
+Overfitting is the gap between training and test error, and it grows when
+the model has many parameters relative to the amount of data.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Bias and variance}\label{sec:ch03-biasvar}
+
+Figure~\ref{fig:ch03-overfit-curve} shows \emph{that} the test error is
+U-shaped. To understand \emph{why}, we need a thought experiment that you met
+for estimators in \seevol{3}{Chapter 6}, now applied to whole fitted curves.
+
+\begin{intuition}
+Imagine twenty parallel universes. In each, the same ten temperatures are
+measured, but the noise falls differently, so each universe has its own
+training set. Each universe fits its own polynomial.
+Figure~\ref{fig:ch03-universes} shows the twenty fits. A straight line (a)
+gives nearly the same answer in every universe, and it's consistently wrong:
+the fits agree with each other and disagree with the wave. A degree-9
+polynomial (c) is right \emph{on average} (the gold average curve sits on the
+truth) but every individual fit swings wildly, and in different directions in
+different universes. The cubic (b) is the compromise: a little wrong on
+average, a little jittery. The first failure is \emph{bias}; the second is
+\emph{variance}. You only ever live in one universe, so you get one of the
+thin curves, and both failures cost you.
+\end{intuition}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_universes.pdf}
+  \caption{Twenty universes, twenty training sets. The ten input locations
+  of Chapter~\ref{ch:02} are fixed and the noise is redrawn twenty times; each
+  thin curve is the least-squares fit in one universe. The gold curve is the
+  average fit $\bar f$ over all possible training sets, and the dashed curve
+  is the truth $f$ (in (c) the two coincide almost exactly). The numbers are
+  the exact squared bias and variance, averaged over $x\in[0,1]$. Notice that
+  (a) is stable and wrong, (c) is right on average and unstable.}
+  \label{fig:ch03-universes}
+\end{widefigure}
+
+Let's make the picture precise. The training set $\mathcal{D}$ is random:
+it's one draw of $N$ noisy examples. So the curve we fit, call it
+$\hat f_{\mathcal{D}}$, is a random function, and its value at any input $x$
+is a random variable. Its average over all possible training sets is
+\begin{equation}\label{eq:ch03-fbar}
+  \bar f(x) = \E_{\mathcal{D}}\bigl[\hat f_{\mathcal{D}}(x)\bigr],
+\end{equation}
+the gold curve. Now suppose a fresh test example arrives at input $x$, with
+target $y = f(x) + \varepsilon$. Its noise $\varepsilon$ has mean $0$ and
+variance $\sigma^2$, and it is independent of the training set (the test
+example is new). How large is our squared error, on average over both the
+training set and the test noise?
+
+\begin{theorem}{Bias--variance decomposition}{ch03-biasvar}
+With the setup above, at any fixed input $x$,
+\begin{equation}\label{eq:ch03-biasvar}
+\begin{split}
+  \E_{\mathcal{D},\varepsilon}\Bigl[\bigl(y - \hat f_{\mathcal{D}}(x)\bigr)^2\Bigr]
+  = {}& \underbrace{\sigma^2}_{\text{noise}}
+  + \underbrace{\bigl(f(x) - \bar f(x)\bigr)^2}_{\text{bias}^2}\\
+  & + \underbrace{\E_{\mathcal{D}}\Bigl[\bigl(\hat f_{\mathcal{D}}(x) - \bar f(x)\bigr)^2\Bigr]}_{\text{variance}} .
+\end{split}
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+The strategy is the one from \seevol{3}{Chapter 6}: split the miss into
+pieces that are independent or have mean zero, square, and watch the cross
+terms die. Add and subtract $f(x)$ and $\bar f(x)$:
+\begin{equation*}
+  y - \hat f_{\mathcal{D}}(x)
+  = \underbrace{\bigl(y - f(x)\bigr)}_{A\,=\,\varepsilon}
+  + \underbrace{\bigl(f(x) - \bar f(x)\bigr)}_{B,\ \text{a constant}}
+  + \underbrace{\bigl(\bar f(x) - \hat f_{\mathcal{D}}(x)\bigr)}_{C,\ \text{depends on } \mathcal{D}} .
+\end{equation*}
+Squaring gives $(A+B+C)^2 = A^2 + B^2 + C^2 + 2AB + 2AC + 2BC$. Take the
+expectation of each term, using linearity of expectation:
+\begin{itemize}
+  \item $\E[A^2] = \E[\varepsilon^2] = \sigma^2$, since $\varepsilon$ has mean zero
+        and variance $\sigma^2$.
+  \item $\E[B^2] = B^2$, since $B$ involves no randomness at all.
+  \item $\E[C^2]$ is the variance term, by definition.
+  \item $\E[AB] = B\,\E[\varepsilon] = 0$.
+  \item $\E[AC] = \E[\varepsilon]\,\E[C] = 0$, because the test noise is independent
+        of the training set, so the expectation of the product factorises.
+  \item $\E[BC] = B\,\E_{\mathcal{D}}\bigl[\bar f(x) - \hat f_{\mathcal{D}}(x)\bigr]
+        = B\bigl(\bar f(x) - \bar f(x)\bigr) = 0$, by the definition \eqref{eq:ch03-fbar} of $\bar f$.
+\end{itemize}
+Adding up the survivors gives \eqref{eq:ch03-biasvar}.
+\end{proof}
+
+Each term has a clear meaning. The \emph{noise} $\sigma^2$ is the part of $y$
+that no function of $x$ can predict; it's the floor in
+Figure~\ref{fig:ch03-overfit-curve}. The \emph{squared bias} measures how far
+the average fit is from the truth: a systematic error that would remain even
+if we could average away the luck of the draw. The \emph{variance} measures
+how much the fit jumps around from one training set to another. Averaging
+\eqref{eq:ch03-biasvar} over test inputs $x$ (uniform on $[0,1]$ in our
+example) gives the overall test error, and if we hold one fitted curve fixed
+instead of averaging over $\mathcal{D}$ (so the variance term drops out) the
+same algebra gives \eqref{eq:ch03-test-error}.\sidenote{Squared error is
+essential here. For the 0--1 loss of classification there is no equally clean
+split; several competing ``bias--variance'' decompositions have been proposed.
+The intuition carries over, the tidy algebra doesn't.}
+
+A tiny example shows the trade-off with numbers you can check by hand, using
+the nearest-neighbour learner of Chapter~\ref{ch:01}.
+
+\begin{example}{Bias and variance of $k$-nearest neighbours}{ch03-knn}
+Training inputs are fixed at $x = 0, 1, 2, 3, 4$, the truth is $f(x) = x^2$,
+and the noise has $\sigma^2 = 1$. We predict at $x = 2$ (where $f(2) = 4$)
+by averaging the targets of the $k$ nearest training points.
+
+The prediction is $\hat f(2) = \frac1k\sum_{i} y_{(i)}$ over the $k$
+neighbours. Its mean is the average of their \emph{true} values, and since the
+$k$ noise terms are independent, its variance is $\frac{1}{k^2}\cdot k\sigma^2
+= \sigma^2/k$.
+\begin{itemize}
+  \item $k = 1$: the neighbour is $x = 2$ itself. $\bar f(2) = 4$, bias${}^2 = 0$,
+        variance $= 1$. Expected error $1 + 0 + 1 = 2$.
+  \item $k = 3$: neighbours $1, 2, 3$. $\bar f(2) = (1 + 4 + 9)/3 = 14/3$, bias
+        $= 4 - 14/3 = -2/3$, bias${}^2 = 4/9 \approx 0.444$, variance $= 1/3$.
+        Expected error $1 + 0.444 + 0.333 \approx 1.78$.
+  \item $k = 5$: all five points. $\bar f(2) = 30/5 = 6$, bias${}^2 = 4$,
+        variance $= 0.2$. Expected error $1 + 4 + 0.2 = 5.2$.
+\end{itemize}
+Averaging more neighbours always cuts the variance, but it reaches further
+for them, where the curve is different, and that adds bias. Here $k = 3$ wins.
+\end{example}
+
+\subsection{Computing the trade-off exactly}
+
+For least squares we can compute both terms exactly, without simulating any
+universes, because the fit depends \emph{linearly} on the targets. From
+Chapter~\ref{ch:02}, $\hat{\vect{w}} = (\mat{\Phi}\T\mat{\Phi})^{-1}\mat{\Phi}\T\vect{y}$,
+so the prediction at $x$ is
+\begin{equation}\label{eq:ch03-smoother}
+  \hat f_{\mathcal{D}}(x) = \bm{\phi}(x)\T\hat{\vect{w}}
+  = \underbrace{\bm{\phi}(x)\T(\mat{\Phi}\T\mat{\Phi})^{-1}\mat{\Phi}\T}_{\vect{a}(x)\T}\,\vect{y}
+  = \vect{a}(x)\T\vect{y},
+\end{equation}
+a fixed weighted sum of the training targets, with weights $\vect{a}(x)\in\R^N$
+that depend only on the (fixed) inputs. Write $\vect{y} = \vect{f} + \bm{\varepsilon}$,
+where $\vect{f} = \bigl(f(x_1), \dots, f(x_N)\bigr)\T$ and the noise vector
+has mean $\vect{0}$ and covariance $\sigma^2\mat{I}$. Then, by linearity of
+expectation and the variance rule $\Var(\vect{a}\T\bm{\varepsilon}) =
+\vect{a}\T(\sigma^2\mat{I})\vect{a}$ from \seevol{3}{Chapter 2},
+\begin{equation}\label{eq:ch03-exact-bv}
+  \bar f(x) = \vect{a}(x)\T\vect{f}, \qquad
+  \Var\bigl[\hat f_{\mathcal{D}}(x)\bigr] = \sigma^2\,\norm{\vect{a}(x)}^2 .
+\end{equation}
+That's all Figure~\ref{fig:ch03-decomp} needs: for each degree, compute
+$\vect{a}(x)$ on a fine grid of $x$ values, and average the squared bias and
+the variance over the grid.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch03_decomp.pdf}
+  \caption{The U-shape, taken apart. Expected test error (black) of
+  least-squares polynomials on Chapter~\ref{ch:02}'s ten input locations,
+  split exactly into squared bias (blue), variance (coral) and noise (dashed),
+  using \eqref{eq:ch03-exact-bv} and averaging over $x \in [0, 1]$. Notice
+  how bias collapses once the degree reaches 3 (a cubic can bend like a sine)
+  while variance climbs steadily and then explodes as the number of weights
+  approaches the number of points.}
+  \label{fig:ch03-decomp}
+\end{figure}
+
+The decomposition explains the U. At low degree, error is dominated by bias:
+a line can't bend, however much data it sees. Raising the degree buys a big
+drop in bias for a small rise in variance, a good deal, until around degree 3
+the bias is nearly gone. After that, each extra weight buys almost no bias
+and adds variance, slowly at first and then catastrophically: with ten
+weights and ten points, the fit must pass through every noisy target, and the
+expected test error is $2.29$, about four times that of the constant model.
+
+You may notice that this expected error at degree 9 is far larger than the
+$0.248$ our actual ten points gave in Figure~\ref{fig:ch03-overfit-curve}.
+Both numbers are right. The variance is dominated by occasional training sets
+on which the curve shoots off to enormous values near the ends of the
+interval, like the near-vertical curves in Figure~\ref{fig:ch03-universes}(c);
+our particular dataset happened not to be one of them. An average that
+rare disasters dominate is exactly what you'd want to avoid betting on.
+
+\begin{whybox}{Can I measure the bias and variance of my own model?}
+Not directly, and it's worth seeing why. Both terms are defined by averaging
+over training sets you don't have, and the bias needs the true $f$, which you
+don't know. Figure~\ref{fig:ch03-decomp} was possible only because we invented
+the data.
+
+What you can do is read the symptoms. High training error means the model
+can't even fit what it has seen, which is the signature of high bias (try a
+more flexible model or better features). Low training error with a much
+higher validation error is the signature of high variance (get more data,
+simplify, or regularise). You can also simulate other universes cheaply by
+resampling your one dataset with replacement and refitting, the
+\emph{bootstrap}; the spread of the refitted predictions estimates the
+variance. Chapter~\ref{ch:06} turns that same resampling trick into a way of
+\emph{reducing} variance: average the refitted models.
+\end{whybox}
+
+The bias--variance language travels well beyond polynomials. A spam filter
+that only looks at five keywords has high bias; a model with a separate
+weight for every word ever seen, trained on a few hundred emails, has high
+variance. Ensembles of trees (Chapter~\ref{ch:06}) attack variance by
+averaging; boosting attacks bias by adding models. The name itself became
+famous in machine learning through a 1992 paper by Stuart Geman, Elie
+Bienenstock and Ren\'e Doursat, ``Neural networks and the bias/variance
+dilemma''.
+
+\begin{keyidea}
+Expected test error $=$ noise $+$ bias$^2$ $+$ variance. Flexibility trades
+bias for variance. The best model is not the most accurate on average nor the
+most stable, but the one with the smallest sum.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Ridge regression: shrinking the weights}\label{sec:ch03-ridge}
+
+So far, the only knob was the number of basis functions, a crude, discrete
+dial. Figure~\ref{fig:ch03-overfit-curve}(b) suggests a smoother one. The
+overfitted curve had enormous weights; what if we keep all ten basis
+functions but make large weights expensive?
+
+\begin{definition}{Ridge regression}{ch03-ridge}
+Given a design matrix $\mat{\Phi}\in\R^{N\times M}$, targets $\vect{y}\in\R^N$
+and a \emph{penalty strength} $\lambda \ge 0$, ridge regression chooses
+\begin{equation}\label{eq:ch03-ridge}
+  \hat{\vect{w}}_\lambda = \argmin_{\vect{w}\in\R^M}
+  \Bigl[\ \norm{\vect{y} - \mat{\Phi}\vect{w}}^2 + \lambda\norm{\vect{w}}^2\ \Bigr].
+\end{equation}
+The first term rewards fitting the data; the second, the \emph{L2 penalty},
+charges $\lambda$ for every unit of squared weight length.
+\end{definition}
+
+This is the objective that ended Chapter~\ref{ch:02}, where it appeared as the
+MAP estimate under a Gaussian prior $\mathcal{N}(\vect{0}, \tau^2\mat{I})$ with
+$\lambda = \sigma^2/\tau^2$. Here we take it on its own terms, as a cure for
+overfitting. Finding the minimiser is quick. The objective is a sum of two
+quadratics in $\vect{w}$, so set its gradient to zero (using
+$\nabla_{\vect{w}}\norm{\vect{y}-\mat{\Phi}\vect{w}}^2 = -2\mat{\Phi}\T(\vect{y}-\mat{\Phi}\vect{w})$
+from Chapter~\ref{ch:02} and $\nabla_{\vect{w}}\norm{\vect{w}}^2 = 2\vect{w}$):
+\begin{equation*}
+  -2\mat{\Phi}\T(\vect{y} - \mat{\Phi}\vect{w}) + 2\lambda\vect{w} = \vect{0}
+  \quad\Longleftrightarrow\quad
+  (\mat{\Phi}\T\mat{\Phi} + \lambda\mat{I})\,\vect{w} = \mat{\Phi}\T\vect{y},
+\end{equation*}
+so
+\begin{equation}\label{eq:ch03-ridge-solution}
+  \hat{\vect{w}}_\lambda = (\mat{\Phi}\T\mat{\Phi} + \lambda\mat{I})^{-1}\mat{\Phi}\T\vect{y}.
+\end{equation}
+Adding $\lambda\mat{I}$ to $\mat{\Phi}\T\mat{\Phi}$ adds $\lambda$ to each of its
+eigenvalues, which are all $\ge 0$ (it's a Gram matrix,
+\seevol{1}{Chapter 5}), so for any $\lambda > 0$ every eigenvalue is
+positive and the matrix is invertible. That's the third fix promised in
+Chapter~\ref{ch:02}'s pitfall for dependent columns: ridge always has a unique
+answer, even with more features than examples.
+
+Figure~\ref{fig:ch03-ridge-fits} keeps the degree at 9 and turns the
+$\lambda$ dial. At $\lambda = 0$ we have the wild least-squares fit. A tiny
+penalty, $\lambda = 10^{-4}$, already cuts the weight length from $55$ to $7$
+and tames the swing at the right edge. At $\lambda = 10^{-2}$ the curve is
+almost indistinguishable from the truth, with test error $0.052$, as good as
+the best plain polynomial. At $\lambda = 1$ the penalty dominates and the fit
+is too flat: we've traded overfitting for underfitting.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_ridge_fits.pdf}
+  \caption{One model, one dial. Ridge-regularised degree-9 polynomials on
+  Chapter~\ref{ch:02}'s ten points (true curve dashed), with the intercept left
+  unpenalised (see the \emph{In practice} box in
+  Section~\ref{sec:ch03-lasso}). Each panel reports the exact test error and
+  the weight length. Notice that the penalty doesn't remove any basis function;
+  it just stops the weights from growing large enough to chase the noise.}
+  \label{fig:ch03-ridge-fits}
+\end{widefigure}
+
+The same bias--variance bookkeeping applies: ridge predictions are still
+linear in $\vect{y}$, now with $\vect{a}(x)\T = \bm{\phi}(x)\T(\mat{\Phi}\T\mat{\Phi}
++ \lambda\mat{I})^{-1}\mat{\Phi}\T$, so \eqref{eq:ch03-exact-bv} gives the exact
+curves of Figure~\ref{fig:ch03-ridge-biasvar}. Read it from right to left. A
+huge $\lambda$ flattens every fit (all bias, no variance); shrinking $\lambda$
+lets the bias fall and the variance rise, until at $\lambda \to 0$ we're back
+at the variance catastrophe of degree 9. The sweet spot, near $\lambda = 0.01$,
+has expected test error $0.070$: the U-shape again, but now traced by a
+continuous dial instead of a staircase of degrees.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch03_ridge_biasvar.pdf}
+  \caption{Ridge trades bias for variance continuously. Exact squared bias,
+  variance and expected test error of the ridge-regularised degree-9 fit at
+  Chapter~\ref{ch:02}'s ten input locations, as functions of $\lambda$ (both
+  axes logarithmic). Notice that moving left to right looks like
+  Figure~\ref{fig:ch03-decomp} read backwards: a larger $\lambda$ behaves like
+  a smaller model.}
+  \label{fig:ch03-ridge-biasvar}
+\end{figure}
+
+\subsection{Why shrinking helps: one weight, exactly}
+
+Why should deliberately biasing the weights towards zero ever \emph{help}?
+The cleanest answer comes from the smallest possible problem, where every
+quantity can be written down.
+
+\begin{example}{Ridge with a single weight}{ch03-ridge-1d}
+Take the model $y = wx + \varepsilon$ with no intercept and the three points
+of Example~\ref{ex:ch02-scalar-bayes}: $x = (1, 2, 3)$, $y = (1.5, 1.5, 4)$.
+With one weight, \eqref{eq:ch03-ridge-solution} becomes a ratio of sums:
+\begin{equation*}
+  \hat w_\lambda = \frac{\sum_n x_n y_n}{\sum_n x_n^2 + \lambda} = \frac{16.5}{14 + \lambda}.
+\end{equation*}
+Least squares ($\lambda = 0$) gives $16.5/14 \approx 1.179$; $\lambda = 1$ gives
+$16.5/15 = 1.1$, exactly the posterior mean that Chapter~\ref{ch:02} found
+with $\sigma^2 = \tau^2 = 1$; $\lambda = 2$ gives $1.031$.
+
+Now the bias and variance of this estimator. Write $S = \sum_n x_n^2 = 14$ and
+suppose the true slope is $w$. Since $\sum_n x_n y_n = wS + \sum_n x_n\varepsilon_n$,
+\begin{equation*}
+  \E[\hat w_\lambda] = \frac{S}{S+\lambda}\,w, \qquad
+  \Var[\hat w_\lambda] = \frac{\sigma^2\sum_n x_n^2}{(S+\lambda)^2} = \frac{\sigma^2 S}{(S+\lambda)^2}.
+\end{equation*}
+So the bias is $\frac{S}{S+\lambda}w - w = -\frac{\lambda}{S+\lambda}w$, and the
+mean squared error of the estimate (\seevol{3}{Chapter 6}) is
+\begin{equation*}
+  \mathrm{MSE}(\lambda) = \frac{\lambda^2 w^2 + \sigma^2 S}{(S+\lambda)^2}.
+\end{equation*}
+With $w = 1$ and $\sigma^2 = 1$: $\mathrm{MSE}(0) = 1/14 \approx 0.0714$,
+$\mathrm{MSE}(1) = 15/225 \approx 0.0667$, $\mathrm{MSE}(5) = 39/361 \approx 0.108$.
+A little shrinkage helps; a lot hurts.
+\end{example}
+
+We can find the best $\lambda$ exactly. Differentiate with the quotient rule;
+after cancelling a common factor of $(S+\lambda)$, the numerator simplifies:
+\begin{equation*}
+  \frac{d\,\mathrm{MSE}}{d\lambda}
+  = \frac{2\lambda w^2(S+\lambda) - 2(\lambda^2w^2 + \sigma^2S)}{(S+\lambda)^3}
+  = \frac{2S\,(\lambda w^2 - \sigma^2)}{(S+\lambda)^3}.
+\end{equation*}
+This is negative for $\lambda < \sigma^2/w^2$ and positive after, so the
+minimum is at
+\begin{equation}\label{eq:ch03-best-lambda}
+  \lambda^\star = \frac{\sigma^2}{w^2}, \qquad
+  \mathrm{MSE}(\lambda^\star) = \frac{\sigma^2}{S + \sigma^2/w^2} < \frac{\sigma^2}{S} = \mathrm{MSE}(0).
+\end{equation}
+(For the second formula, substitute $\lambda^\star w^2 = \sigma^2$ into the
+numerator: $\lambda^{\star 2}w^2 + \sigma^2S = \sigma^2(\lambda^\star + S)$.) Two
+lessons hide in this. First, the derivative at $\lambda = 0$ is
+$-2\sigma^2/S^2$, negative whatever the true $w$: a small enough penalty
+\emph{always} helps, because near $\lambda = 0$ the variance falls linearly in
+$\lambda$ while the squared bias grows only quadratically. Second, the best
+penalty is a noise-to-signal ratio: lots of noise or a small true weight
+calls for heavy shrinkage. Compare the Bayesian $\lambda = \sigma^2/\tau^2$ of
+Chapter~\ref{ch:02}, where $\tau^2$ is the prior's guess at the size of
+$w^2$. The two views agree.
+
+\begin{whybox}{Why shrink towards zero, of all places?}
+Zero isn't magic. What makes shrinkage work is that it reduces variance;
+\emph{where} you shrink to decides how much bias you pay for that. You could
+penalise $\norm{\vect{w} - \vect{w}_0}^2$ for any prior guess $\vect{w}_0$, and
+the analysis above would go through with $w$ replaced by $w - w_0$: the closer
+the guess, the less bias, the more you should shrink.
+
+Zero is the natural default for two reasons. With standardised features
+(each with mean 0 and standard deviation 1) and a centred target, a zero
+weight means ``this feature doesn't matter'', the most modest claim
+available. And the Gaussian prior of Chapter~\ref{ch:02} centred at zero says
+exactly that. There's also a startling theorem lurking: in 1956 Charles Stein
+showed that when estimating three or more means at once, the obvious
+estimator (each sample mean on its own) can always be beaten in total squared
+error by shrinking all of them towards \emph{any} fixed point, and James and
+Stein gave an explicit estimator that does it in 1961. Shrinkage is not a
+hack; it's a theorem.
+\end{whybox}
+
+\subsection{What ridge does to each direction}
+
+One more view makes ridge's behaviour vivid, using the singular value
+decomposition of \seevol{1}{Chapter 6}. Write
+$\mat{\Phi} = \mat{U}\mat{S}\mat{V}\T$ with singular values
+$s_1 \ge s_2 \ge \dots \ge s_M \ge 0$, left singular vectors $\vect{u}_i$
+(columns of $\mat{U}$) and right singular vectors $\vect{v}_i$. Substituting
+into \eqref{eq:ch03-ridge-solution} (Exercise~\ref{exr:ch03-svd} has the
+steps) gives
+\begin{equation}\label{eq:ch03-ridge-svd}
+  \hat{\vect{w}}_\lambda = \sum_{i=1}^{M}
+  \underbrace{\frac{s_i^2}{s_i^2 + \lambda}}_{\text{shrinkage factor}}\,
+  \frac{\vect{u}_i\T\vect{y}}{s_i}\,\vect{v}_i .
+\end{equation}
+Without the shrinkage factor this is the least-squares solution, written
+direction by direction. Directions in weight space along which the data vary
+a lot (large $s_i$) have factors near 1 and are left almost alone.
+Directions the data barely constrain (tiny $s_i$) would be divided by a tiny
+$s_i$ in least squares, which is how noise gets amplified into huge weights;
+ridge multiplies them by a factor near $0$ instead. For our ten points the
+squared singular values of the degree-9 design run from $14$ down to
+$2\times10^{-7}$, so least squares divides some noise by numbers like
+$\sqrt{2\times10^{-7}}\approx 0.0005$. That's the explosion of
+Figure~\ref{fig:ch03-overfit-curve}(b).
+
+The shrinkage factors also give a sensible meaning to ``how many parameters
+is this model really using?''. For least squares, Chapter~\ref{ch:02} showed
+that the trace of the hat matrix is $M$. For ridge, the same trace is
+\begin{equation}\label{eq:ch03-df}
+  \mathrm{df}(\lambda) = \sum_{i=1}^{M} \frac{s_i^2}{s_i^2 + \lambda},
+\end{equation}
+the \emph{effective degrees of freedom}, which slides continuously from $M$
+at $\lambda = 0$ down to $0$ as $\lambda \to \infty$. Our degree-9 fit with
+$\lambda = 0.01$ has about $5.8$ effective parameters (computing the trace
+directly, since its intercept is unpenalised): ten basis functions,
+behaving like six.
+
+% ------------------------------------------------------------
+\section{The lasso: penalties with corners}\label{sec:ch03-lasso}
+
+Ridge keeps every feature and makes all the weights a little smaller.
+Often we want something different. A geneticist with 20{,}000 gene-expression
+measurements on 200 patients suspects that a few dozen genes matter. An
+online retailer has thousands of candidate features for predicting returns
+and would like a model that a person can read. In both cases we want the
+model to \emph{choose}: to set most weights exactly to zero.
+
+The natural penalty for that, the number of nonzero weights, makes the
+optimisation a combinatorial search over subsets of features, hopeless with
+thousands of them. The lasso replaces the count with the closest convex
+substitute, the L1 norm of \seevol{1}{Chapter 2}.
+
+\begin{definition}{The lasso}{ch03-lasso}
+With $\mat{\Phi}$, $\vect{y}$ and $\lambda \ge 0$ as before, the lasso chooses
+\begin{equation}\label{eq:ch03-lasso}
+  \hat{\vect{w}}_\lambda = \argmin_{\vect{w}\in\R^M}
+  \Bigl[\ \norm{\vect{y} - \mat{\Phi}\vect{w}}^2 + \lambda\norm{\vect{w}}_1\ \Bigr],
+  \qquad \norm{\vect{w}}_1 = \sum_{j=1}^{M} \abs{w_j}.
+\end{equation}
+\end{definition}
+
+As \seevol{3}{Chapter 6} showed, this is MAP estimation with a Laplace prior
+on each weight, a prior with a sharp peak at zero. The change from $w_j^2$ to
+$\abs{w_j}$ looks innocent. It changes everything, and the place to see why
+is a problem with one weight.
+
+\subsection{One weight: soft thresholding}
+
+Suppose the features are \emph{orthonormal}, $\mat{\Phi}\T\mat{\Phi} = \mat{I}$.
+Then the least-squares weights are $\vect{z} = \mat{\Phi}\T\vect{y}$, and
+expanding the square,
+\begin{align*}
+  \norm{\vect{y} - \mat{\Phi}\vect{w}}^2
+  &= \vect{y}\T\vect{y} - 2\vect{w}\T\mat{\Phi}\T\vect{y} + \vect{w}\T\mat{\Phi}\T\mat{\Phi}\vect{w}\\
+  &= \norm{\vect{y}}^2 - 2\vect{w}\T\vect{z} + \norm{\vect{w}}^2
+  = \sum_{j}(w_j - z_j)^2 + \text{const},
+\end{align*}
+where the constant $\norm{\vect{y}}^2 - \norm{\vect{z}}^2$ doesn't involve
+$\vect{w}$. Both penalties are also sums over $j$, so the problem splits into
+$M$ separate one-weight problems. For ridge, minimising $(w - z)^2 + \lambda w^2$
+by setting the derivative $2(w - z) + 2\lambda w$ to zero gives
+\begin{equation}\label{eq:ch03-ridge-1d}
+  w^{\text{ridge}} = \frac{z}{1 + \lambda}:
+\end{equation}
+every weight scaled down by the same factor, and never to exactly zero
+unless $z$ was zero to begin with.
+
+For the lasso we minimise $g(w) = (w - z)^2 + \lambda\abs{w}$. The absolute
+value has a corner at $w = 0$, so we can't just set one derivative to zero.
+Instead we take the three cases one at a time.
+\begin{itemize}
+  \item \emph{If the minimiser is positive}, then near it $g(w) = (w-z)^2 + \lambda w$,
+        and $g'(w) = 2(w - z) + \lambda = 0$ gives $w = z - \lambda/2$. This is
+        positive, as assumed, only if $z > \lambda/2$.
+  \item \emph{If the minimiser is negative}, then $g(w) = (w-z)^2 - \lambda w$, and the
+        same steps give $w = z + \lambda/2$, consistent only if $z < -\lambda/2$.
+  \item \emph{Otherwise}, $\abs{z} \le \lambda/2$, and the minimiser is $0$. To
+        check, look at the slopes on either side of zero. Just to the right,
+        $g'(0^+) = -2z + \lambda \ge 0$; just to the left, $g'(0^-) = -2z - \lambda \le 0$.
+        So $g$ goes down into $0$ from the left and up out of it to the right.
+        Since $g$ is convex (a sum of two convex functions, \seevol{2}{Chapter 4}),
+        that makes $0$ the global minimum.
+\end{itemize}
+The three cases combine into the \emph{soft-thresholding} rule
+\begin{equation}\label{eq:ch03-soft}
+  w^{\text{lasso}} = \operatorname{soft}(z, \lambda/2) =
+  \begin{cases}
+    z - \lambda/2 & \text{if } z > \lambda/2,\\
+    0 & \text{if } \abs{z} \le \lambda/2,\\
+    z + \lambda/2 & \text{if } z < -\lambda/2 .
+  \end{cases}
+\end{equation}
+Small least-squares weights are set exactly to zero; large ones are all
+pulled towards zero by the same amount $\lambda/2$.
+Figure~\ref{fig:ch03-shrink}(b) draws both rules.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_shrink.pdf}
+  \caption{Two penalties, two behaviours. (a) The ridge penalty $w^2$ is flat
+  at the bottom, while the lasso penalty $\abs{w}$ has a corner there. (b) With
+  orthonormal features and $\lambda = 2$, ridge (blue) scales every
+  least-squares weight by $1/(1+\lambda) = 1/3$, while the lasso (coral)
+  subtracts $\lambda/2 = 1$ from its size and sets it to zero if that would
+  cross zero. The dots are the four weights of
+  Example~\ref{ex:ch03-orthonormal}. Notice the shaded dead zone, where every
+  weight becomes exactly 0.}
+  \label{fig:ch03-shrink}
+\end{widefigure}
+
+\begin{example}{Four orthonormal features}{ch03-orthonormal}
+With orthonormal features the least-squares weights are
+$\vect{z} = (4,\ -2.5,\ 1,\ 0.3)\T$. Take $\lambda = 2$.
+Ridge divides by $1 + \lambda = 3$:
+$\hat{\vect{w}}^{\text{ridge}} = (1.33,\ -0.83,\ 0.33,\ 0.10)\T$. All four
+features survive, all shrunk by two thirds.
+The lasso soft-thresholds at $\lambda/2 = 1$: $4 \to 3$, $-2.5 \to -1.5$, and
+$1$ and $0.3$ both have size at most $1$, so they become $0$:
+$\hat{\vect{w}}^{\text{lasso}} = (3,\ -1.5,\ 0,\ 0)\T$. Two features are
+switched off entirely, and the two big ones are shrunk much less, in relative
+terms, than ridge shrank them.
+\end{example}
+
+The dead zone is the whole secret of the lasso, so it's worth understanding
+physically rather than just algebraically.
+
+\begin{whybox}{Why does a corner produce exact zeros, while a smooth penalty doesn't?}
+Think of the weight as being tugged by two forces. The data pull it towards
+$z$, with a force proportional to the distance (the slope of $(w - z)^2$ is
+$2(w - z)$). The penalty pulls it towards zero, with a force equal to the
+penalty's slope.
+
+The ridge penalty $\lambda w^2$ has slope $2\lambda w$, which \emph{vanishes} as
+$w$ approaches zero. Near zero the penalty's pull is feeble, so any nonzero
+pull from the data wins and the weight settles somewhere short of zero, never
+at it. The lasso penalty's slope is $\pm\lambda$ however close you get to
+zero: a constant force that doesn't fade. If the data's pull at zero, $2\abs{z}$,
+is weaker than $\lambda$, the weight is held at zero exactly. A corner means a
+force that doesn't weaken as you approach, and that's what pins weights to
+zero.
+\end{whybox}
+
+\subsection{The geometric picture}
+
+There's a second way to see the same thing, which works with correlated
+features too. By the Lagrange-multiplier argument of \seevol{2}{Chapter 6},
+penalising $\norm{\vect{w}}^2$ with strength $\lambda$ gives the same answer
+as minimising the squared error subject to a budget $\norm{\vect{w}}^2 \le c$,
+for a suitable $c$ that depends on $\lambda$; the same goes for the L1 norm.
+So picture weight space for two weights, as in Figure~\ref{fig:ch03-geometry}.
+
+\begin{intuition}
+The squared error is a bowl whose contours are ellipses around the
+least-squares solution $\hat{\vect{w}}_{\text{LS}}$. The budget is a region
+around the origin: a disc for ridge, a diamond for the lasso. Now inflate the
+ellipses outwards from $\hat{\vect{w}}_{\text{LS}}$ until one first touches
+the region. That touching point is the constrained solution. A disc is round
+everywhere, so the first contact happens at a generic point where both weights
+are nonzero. A diamond sticks out at its corners, which lie on the axes, so an
+inflating ellipse usually bumps into a corner first, and at a corner one weight
+is exactly zero. In higher dimensions the L1 ball has even more of its
+``pointiness'' on low-dimensional faces where many coordinates vanish, which
+is why the lasso zeroes out so many weights at once.
+\end{intuition}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_geometry.pdf}
+  \caption{Why the lasso selects. Contours of the squared error (grey ellipses)
+  around the least-squares solution $\hat{\vect{w}}_{\text{LS}} = (1.5, 1.2)$,
+  and the budget regions $\norm{\vect{w}}_2 \le 1$ (a) and
+  $\norm{\vect{w}}_1 \le 1$ (b). The star is where the smallest touching contour
+  (black) meets the region; both solutions were found numerically on the
+  boundaries. Notice that the disc is touched at $(0.88, 0.47)$ while the
+  diamond is touched exactly at its corner $(1, 0)$.}
+  \label{fig:ch03-geometry}
+\end{widefigure}
+
+To watch selection happen on a real-looking problem,
+Figure~\ref{fig:ch03-paths} uses a classic test problem from Tibshirani's
+1996 paper that introduced the lasso: eight correlated features (the
+correlation between features $i$ and $j$ is $0.5^{\abs{i-j}}$) of which only
+three matter, with true weights $(3, 1.5, 0, 0, 2, 0, 0, 0)$ and noise of
+standard deviation 3, here with 40 examples. Each curve is one weight's
+\emph{path}, its fitted value as $\lambda$ varies. Ridge shrinks everything
+smoothly and the five irrelevant weights hover near zero without ever reaching
+it. The lasso brings features in one at a time as $\lambda$ decreases: $w_1$
+at $\lambda \approx 406$, then $w_5$ at about $282$, then $w_2$ at about $182$,
+and the irrelevant ones only once $\lambda$ is below about 50. Read from the
+right, the lasso path is a ranking of the features by importance.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_paths.pdf}
+  \caption{Regularisation paths on a synthetic problem with eight standardised,
+  correlated features, three of which matter (true weights $3$, $1.5$, $2$ on
+  features 1, 2, 5; 40 examples; lasso computed by coordinate descent). (a)
+  Ridge weights shrink smoothly towards zero as $\lambda$ grows but never
+  reach it. (b) Lasso weights hit zero one by one at finite $\lambda$ (dots
+  mark where each relevant feature enters). Notice that for $\lambda$ between
+  about 50 and 180 the lasso has picked out exactly the three true features.}
+  \label{fig:ch03-paths}
+\end{widefigure}
+
+\subsection{Computing the lasso}
+
+There's no closed form like \eqref{eq:ch03-ridge-solution}, but the
+one-weight solution gives an algorithm. \emph{Coordinate descent} cycles
+through the weights, and minimises over each one with the others held fixed.
+Holding the others fixed, let $\vect{r}_j = \vect{y} - \sum_{k\ne j}\bm{\phi}_k w_k$
+be the residual without feature $j$ (here $\bm{\phi}_k$ is column $k$ of
+$\mat{\Phi}$). The objective as a function of $w_j$ alone is
+$\norm{\vect{r}_j - \bm{\phi}_jw_j}^2 + \lambda\abs{w_j}$ plus a constant.
+Expanding, $\norm{\vect{r}_j - \bm{\phi}_jw_j}^2 = \norm{\bm{\phi}_j}^2\bigl(w_j - \bm{\phi}_j\T\vect{r}_j/\norm{\bm{\phi}_j}^2\bigr)^2 + \text{const}$,
+so dividing by $\norm{\bm{\phi}_j}^2$ turns it into the one-weight problem with
+$z = \bm{\phi}_j\T\vect{r}_j/\norm{\bm{\phi}_j}^2$ and penalty
+$\lambda/\norm{\bm{\phi}_j}^2$. Its solution, from \eqref{eq:ch03-soft}, is
+\begin{equation}\label{eq:ch03-cd}
+  w_j \leftarrow \frac{\operatorname{soft}\bigl(\bm{\phi}_j\T\vect{r}_j,\ \lambda/2\bigr)}{\norm{\bm{\phi}_j}^2}.
+\end{equation}
+The objective is convex, every update can only lower it, and in practice a few
+dozen sweeps suffice. Here is the whole thing:
+
+\begin{lstlisting}
+import numpy as np
+
+def soft(z, t):
+    """Move z towards 0 by t, stopping at 0."""
+    return np.sign(z) * np.maximum(np.abs(z) - t, 0.0)
+
+def lasso(X, y, lam, sweeps=200):
+    """Minimise ||y - Xw||^2 + lam*||w||_1."""
+    N, D = X.shape
+    w = np.zeros(D)
+    r = y.copy()               # residual y - Xw (w = 0)
+    sq = (X ** 2).sum(axis=0)  # ||x_j||^2 for every j
+    for _ in range(sweeps):
+        for j in range(D):
+            r += X[:, j] * w[j]    # remove feature j
+            w[j] = soft(X[:, j] @ r, lam / 2) / sq[j]
+            r -= X[:, j] * w[j]    # add it back, updated
+    return w
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(50, 8))
+w_true = np.array([3, 1.5, 0, 0, 2, 0, 0, 0])
+y = X @ w_true + rng.normal(size=50)
+print(np.round(np.linalg.lstsq(X, y, rcond=None)[0], 2))
+# [ 3.05  1.61 -0.08 -0.07  2.02 -0.22  0.15  0.03]
+print(np.round(lasso(X, y, lam=40), 2))
+# [ 2.31  1.1   0.   -0.    1.59 -0.    0.    0.  ]
+\end{lstlisting}
+
+\noindent Least squares gives small, nonzero weights to all five irrelevant
+features; the lasso zeroes all five\sidenote{The \texttt{-0.} entries are
+zeros that happen to carry a minus sign in floating point.} and keeps the
+three that matter, shrunk somewhat.
+
+From the same formula one more fact drops out. With every weight at zero,
+the update for $w_j$ returns zero as long as $\abs{\bm{\phi}_j\T\vect{y}} \le \lambda/2$;
+so for $\lambda \ge 2\max_j\abs{\bm{\phi}_j\T\vect{y}}$ the lasso solution is
+exactly $\vect{0}$, which is where the paths of Figure~\ref{fig:ch03-paths} start.
+
+\begin{history}{Tikhonov, Hoerl and Kennard, Tibshirani (1940s--1996)}
+The idea of adding $\lambda\norm{\vect{w}}^2$ was found more than once. The Soviet
+mathematician Andrey Tikhonov studied ``ill-posed'' problems, where tiny
+measurement errors produce huge errors in the answer (reconstructing the
+inside of the Earth from gravity readings is one), from the 1940s; his
+1963 work on regularising them made the penalty standard in physics and
+engineering, where it is still called \emph{Tikhonov regularisation}. In
+statistics, Arthur Hoerl and Robert Kennard introduced it as \emph{ridge
+regression} in 1970 papers in \emph{Technometrics}, for regression with
+nearly collinear predictors; the name is usually traced to Hoerl's earlier
+``ridge analysis'' of response surfaces. They showed that some $\lambda > 0$
+always beats least squares in mean squared error, the multi-weight version of
+\eqref{eq:ch03-best-lambda}.
+
+The L1 penalty has a longer, scattered history in geophysics and signal
+processing, but its statistical career began with Robert Tibshirani's 1996
+paper ``Regression shrinkage and selection via the lasso'', whose acronym
+stands for \emph{least absolute shrinkage and selection operator}. Around the
+same time Scott Chen, David Donoho and Michael Saunders proposed the same
+penalty for signal processing as \emph{basis pursuit}. The idea that L1
+penalties recover sparse signals from few measurements grew into
+\emph{compressed sensing} in the mid-2000s, and some MRI scanners now use it to
+shorten scans.
+\end{history}
+
+Neither penalty dominates. With many small, real effects (every pixel matters
+a little), ridge tends to predict better; with a few large effects among many
+irrelevant features, the lasso does. With a group of highly correlated
+features the lasso tends to pick one arbitrarily, while ridge spreads weight
+across all of them. The \emph{elastic net} (Zou and Hastie, 2005) simply adds
+both penalties and gets some of each behaviour.
+
+\begin{inpractice}
+\begin{itemize}
+  \item \emph{Standardise first.} Both penalties charge every weight at the
+        same rate, so a feature measured in millimetres (large values, small
+        weight) is penalised less than the same feature in kilometres.
+        Subtract each feature's mean and divide by its standard deviation,
+        computed on the training data, before fitting.
+  \item \emph{Don't penalise the intercept.} Shifting every target by 100 should
+        shift the predictions by 100, not be fought by the penalty. Either
+        centre $\vect{y}$ and the features (then the intercept is just $\bar y$),
+        or exclude $w_0$ from the penalty, as our polynomial figures do.
+  \item \emph{Check the library's scaling.} Conventions differ: scikit-learn's
+        \texttt{Ridge} minimises $\norm{\vect{y}-\mat{X}\vect{w}}^2 + \alpha\norm{\vect{w}}^2$,
+        but its \texttt{Lasso} minimises
+        $\frac{1}{2N}\norm{\vect{y}-\mat{X}\vect{w}}^2 + \alpha\norm{\vect{w}}_1$.
+        The same number means different strengths in different places.
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Choosing the knob honestly: cross-validation}\label{sec:ch03-cv}
+
+Every method in this chapter has a dial: the degree, $\lambda$, the number of
+neighbours $k$. These are \emph{hyperparameters}, settings chosen before the
+weights are fitted, as opposed to the \emph{parameters} that fitting chooses.
+How should we set them?
+
+Not by training error: it always prefers the most flexible setting
+($\lambda = 0$, highest degree, $k = 1$). Not by test error either: as
+Chapter~\ref{ch:01} showed with Figure~\ref{fig:ch01-peeking}, choosing by
+test score uses up the test set's honesty. The clean answer from
+Chapter~\ref{ch:01} is a separate validation set: fit each candidate on the
+training data, score it on validation data, pick the best. The trouble is
+cost. With 30 examples, holding out 10 for validation throws away a third of
+the data for fitting, and a score based on 10 points is itself noisy.
+
+\emph{Cross-validation} gets more out of the same data by taking turns.
+Figure~\ref{fig:ch03-kfold} shows the recipe for $K = 5$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.05cm, y=0.62cm,
+    lab/.style={font=\footnotesize\sffamily, text=black!70}]
+  \foreach \k in {1,...,5} {
+    \node[lab, anchor=east] at (-0.15, -\k+0.5) {round \k};
+    \foreach \j in {1,...,5} {
+      \ifnum\j=\k
+        \fill[lmcoral!70, rounded corners=1.5pt] (\j-1+0.04, -\k+0.08) rectangle (\j-0.04, -\k+0.92);
+      \else
+        \fill[accent!16, rounded corners=1.5pt] (\j-1+0.04, -\k+0.08) rectangle (\j-0.04, -\k+0.92);
+      \fi
+    }
+    \draw[lmarrow] (5.1, -\k+0.5) -- (5.7, -\k+0.5);
+    \node[lab, anchor=west] at (5.75, -\k+0.5) {score $e_\k$};
+  }
+  \foreach \j in {1,...,5} { \node[lab] at (\j-0.5, 0.55) {fold \j}; }
+  \draw[decorate, decoration={brace, amplitude=5pt, mirror}, black!50]
+    (0, -5.2) -- node[lab, below=7pt, align=center] {all $N$ examples, shuffled once\\ and cut into $K = 5$ folds} (5, -5.2);
+  \draw[decorate, decoration={brace, amplitude=5pt}, black!50]
+    (7.15, -0.1) -- (7.15, -4.9);
+  \node[font=\small, anchor=west] at (7.45, -2.5) {$\mathrm{CV} = \dfrac{1}{5}\displaystyle\sum_{k=1}^{5} e_k$};
+  \fill[accent!16] (0.0, -8.15) rectangle (0.3, -7.75);
+  \node[lab, anchor=west] at (0.35, -7.95) {used for fitting};
+  \fill[lmcoral!70] (3.2, -8.15) rectangle (3.5, -7.75);
+  \node[lab, anchor=west] at (3.55, -7.95) {held out, used only for scoring};
+\end{tikzpicture}
+\caption{Five-fold cross-validation. The data are split once into five
+folds. In each round, the model (with one candidate setting of its
+hyperparameter) is fitted on four folds and scored on the fifth. Every
+example is used for scoring exactly once and for fitting four times. The CV
+score of the setting is the average of the five scores; repeat for every
+candidate setting and pick the lowest.}
+\label{fig:ch03-kfold}
+\end{figure}
+
+\begin{definition}{$K$-fold cross-validation}{ch03-cv}
+Split the indices $\{1, \dots, N\}$ at random into $K$ disjoint folds
+$F_1, \dots, F_K$ of (nearly) equal size. For each $k$, fit the model with
+hyperparameter $\lambda$ on all examples \emph{not} in $F_k$, giving a
+predictor $\hat f^{(-k)}_\lambda$. The cross-validation estimate of test error
+is
+\begin{equation}\label{eq:ch03-cv}
+  \mathrm{CV}(\lambda) = \frac{1}{N}\sum_{k=1}^{K}\ \sum_{n \in F_k}
+  \bigl(y_n - \hat f^{(-k)}_\lambda(\vect{x}_n)\bigr)^2 .
+\end{equation}
+With $K = N$ (every fold a single example) this is \emph{leave-one-out}
+cross-validation.
+\end{definition}
+
+(With equal fold sizes, \eqref{eq:ch03-cv} equals the average of the
+per-fold mean squared errors $e_k$ in Figure~\ref{fig:ch03-kfold}.) Every
+prediction in \eqref{eq:ch03-cv} is made by a model that never saw the
+example it is predicting, which is the whole point. A small example shows how
+much that matters.
+
+\begin{example}{Leave-one-out for the mean}{ch03-loo}
+The ``model'' predicts every target by the average of its training targets,
+and the data are $y = (1, 2, 6)$. Fitted on all three, it predicts $3$, with
+training mean squared error $\frac13\bigl((1-3)^2 + (2-3)^2 + (6-3)^2\bigr) = \frac{14}{3} \approx 4.67$.
+
+Leave-one-out: without the first point the prediction is $(2+6)/2 = 4$,
+error $(1-4)^2 = 9$; without the second, $3.5$, error $(2-3.5)^2 = 2.25$;
+without the third, $1.5$, error $(6-1.5)^2 = 20.25$. So
+$\mathrm{CV} = (9 + 2.25 + 20.25)/3 = 10.5$, more than twice the training
+error. Notice that each held-out error is $(3/2)^2 = 2.25$ times the
+corresponding training residual squared ($4, 1, 9$). Even the humble mean
+looks better on the data it was fitted to; Exercise~\ref{exr:ch03-loo}
+shows that this ``inflate each residual'' shortcut works for ridge regression
+too.
+\end{example}
+
+Figure~\ref{fig:ch03-cv} runs five-fold cross-validation to choose $\lambda$
+for a ridge-regularised polynomial of degree 12 on 30 points from our wave.
+The thin curves are the five folds' scores and the bold curve their average.
+Training error (blue) happily recommends $\lambda \to 0$; cross-validation
+correctly sees that this is a disaster (CV error near 300, true test error
+19) and picks $\lambda \approx 0.006$, where the true test error is $0.043$,
+within a whisker of the best achievable, $0.042$. We get that answer
+without ever touching test data.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch03_cv.pdf}
+  \caption{Cross-validation finds the sweet spot. Five-fold CV error for a
+  ridge-regularised degree-12 polynomial fitted to 30 synthetic points (bold:
+  average over folds; thin: individual folds; band: $\pm 1$ standard error of
+  the average). The dashed curve is the true test error, which we can compute
+  only because the data are synthetic. Notice how the folds disagree wildly at
+  small $\lambda$, where the fit is unstable, yet their average still has its
+  minimum (dot) close to the true one.}
+  \label{fig:ch03-cv}
+\end{figure}
+
+\begin{whybox}{If every fold trains a different model, which one do we ship?}
+None of them. Cross-validation doesn't evaluate a fitted model; it evaluates
+a \emph{recipe}: ``ridge regression on degree-12 features with
+$\lambda = 0.006$''. Each fold's model is a disposable test of that recipe on a
+slightly smaller dataset. Once CV has chosen the recipe, refit it on all $N$
+examples and ship that.
+
+This also tells you which way CV is biased. Each fold's model was trained on
+only $(K-1)/K$ of the data, so its errors are a little \emph{pessimistic} for
+the final model trained on everything. Leave-one-out minimises that bias
+($N-1$ of $N$ examples) but costs $N$ fits, and its $N$ scores come from
+nearly identical models, so their average can be noisy. Five or ten folds is
+the usual compromise.
+\end{whybox}
+
+Cross-validation is the workhorse for this kind of choice; its modern form
+goes back to papers by Mervyn Stone (1974) and Seymour Geisser (1975). But it
+is easy to misuse, and the misuse is almost always the same one.
+
+\begin{pitfall}
+\emph{Doing anything with all the data before splitting.} Suppose you have
+5{,}000 candidate features and 100 examples, you pick the 50 features most
+correlated with $y$ \emph{using all 100 examples}, and then cross-validate a
+model on those 50. The CV error will look superb even if every feature is
+pure noise, because the selection step already peeked at the held-out folds.
+Every data-dependent step (feature selection, computing the means and standard
+deviations used to standardise, filling in missing values, the lasso's choice of
+features) is part of the recipe and must be redone inside each fold, using
+that fold's training part only. Chapter~\ref{ch:08} returns to this kind of
+\emph{leakage}.
+\end{pitfall}
+
+Used with that discipline, cross-validation is one of the most reliable tools
+in the subject, and a few habits make it work well.
+
+\begin{inpractice}
+Use $K = 5$ or $10$ and a logarithmic grid of $\lambda$ values (for
+example $10^{-6}, 10^{-5}, \dots, 10^{2}$), then refine near the minimum. A
+popular conservative variant, the \emph{one-standard-error rule}, picks the
+largest $\lambda$ whose CV score is within one standard error of the minimum,
+preferring the simpler model when the data can't tell the difference (in
+Figure~\ref{fig:ch03-cv} it would choose $\lambda \approx 0.075$, a little
+too simple, as it happens). For data ordered in time, such as sales or stock
+prices, never shuffle: train on the past and validate on the future, or
+you'll be predicting yesterday from tomorrow. And if you need an honest
+estimate of the \emph{chosen} model's error, you still need data that played
+no part in the choice: a final test set, or an outer loop of
+cross-validation around the whole procedure (\emph{nested} CV).
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Early stopping: regularisation by impatience}\label{sec:ch03-early}
+
+Ridge and lasso change the objective. There's a sneakier way to regularise
+that changes only \emph{when you stop optimising} it, and it's the one
+nearly every neural network uses.
+
+Fit the degree-9 polynomial to our ten points by plain gradient descent
+(\seevol{2}{Chapter 5}) on the squared error $\mathcal{L}(\vect{w}) =
+\norm{\vect{y} - \mat{\Phi}\vect{w}}^2$, starting from $\vect{w} = \vect{0}$ with
+learning rate $\eta = 0.03$, and watch the error on ten fresh validation points
+as the steps go by. Figure~\ref{fig:ch03-early}(a) shows what happens.
+Training error falls steadily all the way to zero. Validation error falls
+too at first, bottoms out around step 700, and then creeps up as the
+optimiser starts to chase the noise. If we stop at the bottom (step $724$) the
+true test error is $0.051$, as good as the best ridge fit; if we run to
+convergence we get back the overfitted least-squares curve, test error $0.248$.
+Training until the validation error stops improving, then keeping the best
+weights seen, is \emph{early stopping}.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_early.pdf}
+  \caption{Stopping early is a kind of ridge. (a) Gradient descent from
+  $\vect{w} = \vect{0}$ on the degree-9 polynomial for Chapter~\ref{ch:02}'s ten
+  points ($\eta = 0.03$): training error (blue), error on ten fresh validation
+  points (coral) and true test error (dashed). The steps axis is logarithmic,
+  and the late part was computed with the closed form \eqref{eq:ch03-gd-filter}
+  (checked against a direct loop) rather than by running a billion steps.
+  (b) The fraction of each least-squares coordinate that gradient descent has
+  learned after $t$ steps (solid) and that ridge keeps with
+  $\lambda = 1/(2\eta t)$ (dashed), as a function of the eigenvalue $\kappa_i$ of $\mat{\Phi}\T\mat{\Phi}$ (the ticks mark our ten).
+  Notice that both are switches from 0 to 1 in about the same place: low-curvature
+  directions are learned last, and suppressed most.}
+  \label{fig:ch03-early}
+\end{widefigure}
+
+Why should stopping early help, and why does it look so much like ridge? The
+quadratic analysis of \seevol{2}{Chapter 5} answers both. The gradient of the
+loss is $2\mat{\Phi}\T(\mat{\Phi}\vect{w} - \vect{y})$. Assume for now that
+$\mat{\Phi}\T\mat{\Phi}$ is invertible, so that the least-squares solution
+$\hat{\vect{w}}$ satisfies the normal equations $\mat{\Phi}\T\vect{y} =
+\mat{\Phi}\T\mat{\Phi}\hat{\vect{w}}$. Substituting this for
+$\mat{\Phi}\T\vect{y}$ in the gradient turns one gradient step into
+\begin{equation*}
+  \vect{w}_{t+1} = \vect{w}_t - 2\eta\,\mat{\Phi}\T\mat{\Phi}(\vect{w}_t - \hat{\vect{w}})
+  \quad\Longrightarrow\quad
+  \vect{w}_{t+1} - \hat{\vect{w}} = (\mat{I} - 2\eta\,\mat{\Phi}\T\mat{\Phi})(\vect{w}_t - \hat{\vect{w}}).
+\end{equation*}
+Starting from $\vect{w}_0 = \vect{0}$, after $t$ steps
+$\vect{w}_t - \hat{\vect{w}} = -(\mat{I} - 2\eta\,\mat{\Phi}\T\mat{\Phi})^t\hat{\vect{w}}$.
+Now work in the eigenvectors of the symmetric matrix $\mat{\Phi}\T\mat{\Phi}$
+(the right singular vectors $\vect{v}_i$, with eigenvalues $s_i^2$ in the notation
+of \eqref{eq:ch03-ridge-svd}; let's write the eigenvalue as $\kappa_i = s_i^2$.
+Since the Hessian of the loss is $2\mat{\Phi}\T\mat{\Phi}$, $\kappa_i$ measures
+the loss's curvature along $\vect{v}_i$). Each coordinate evolves on its
+own. If $\hat c_i = \vect{v}_i\T\hat{\vect{w}}$ is the least-squares
+coordinate, then
+\begin{equation}\label{eq:ch03-gd-filter}
+  \vect{v}_i\T\vect{w}_t = \bigl[\,1 - (1 - 2\eta\kappa_i)^t\,\bigr]\,\hat c_i,
+\end{equation}
+while ridge gives
+\begin{equation}\label{eq:ch03-ridge-filter}
+  \vect{v}_i\T\hat{\vect{w}}_\lambda = \frac{\kappa_i}{\kappa_i + \lambda}\,\hat c_i .
+\end{equation}
+(The ridge formula is \eqref{eq:ch03-ridge-svd} again: there,
+$\vect{u}_i\T\vect{y}/s_i$ is exactly $\hat c_i$.) Both multipliers of $\hat c_i$ are ``filters''
+between 0 and 1. For a step size with $2\eta\kappa_i$ small,
+$(1 - 2\eta\kappa_i)^t \approx e^{-2\eta\kappa_i t}$, so gradient descent's
+filter is about $1 - e^{-2\eta\kappa_i t}$: near $1$ when $\kappa_i \gg 1/(2\eta t)$,
+near $0$ when $\kappa_i \ll 1/(2\eta t)$. Ridge's filter switches at
+$\kappa_i \approx \lambda$ in the same way. So stopping after $t$ steps acts
+roughly like ridge with
+\begin{equation}\label{eq:ch03-early-lambda}
+  \lambda \approx \frac{1}{2\eta t},
+\end{equation}
+and Figure~\ref{fig:ch03-early}(b) shows how close the two families of
+filters are. Our stopping step $t = 724$ corresponds to
+$\lambda \approx 1/(2 \times 0.03 \times 724) \approx 0.023$, the same
+neighbourhood as the best ridge penalty we found in
+Figure~\ref{fig:ch03-ridge-biasvar}.
+
+\begin{keyidea}
+Gradient descent learns the directions the data pin down firmly (high
+curvature) first, and the poorly determined, noise-dominated directions
+last. Stopping early keeps the first and suppresses the second, just as
+ridge does: the number of steps is a regularisation knob, with $\lambda$
+playing the role of $1/(2\eta t)$.
+\end{keyidea}
+
+Early stopping is popular for a practical reason: it's free. You were going
+to monitor validation error anyway, and you save the training time you'd
+have spent overfitting. Deep-learning libraries make it a one-line option, and
+Volume~5 uses it alongside weight decay, which is the neural network name
+for the L2 penalty. The number of epochs is then a hyperparameter like any
+other, to be chosen on validation data.
+
+% ------------------------------------------------------------
+\section{A modern twist: double descent}\label{sec:ch03-double}
+
+Everything so far tells one consistent story: as a model grows, test error
+first falls and then rises, so stop near the bottom of the U, and if a model
+can fit its training data perfectly, be very afraid. That story is right for
+the models of this chapter. Yet modern deep networks routinely have far more
+parameters than training examples, can be trained to (nearly) zero training
+error, and generalise very well. Something in the story must give. Let's
+find out what, with our ten points.
+
+\begin{history}{Rethinking generalisation (2017--2020)}
+In a 2017 paper titled ``Understanding deep learning requires rethinking
+generalization'', Chiyuan Zhang, Samy Bengio, Moritz Hardt, Benjamin Recht and
+Oriol Vinyals showed that standard image-classification networks could fit
+the training images perfectly even when every label had been replaced by a
+random one: pure memorisation, with nothing to learn. The same networks,
+trained on the real labels, generalised well. Whatever was keeping them
+honest, it was not a lack of capacity to overfit. In 2019 Mikhail Belkin,
+Daniel Hsu, Siyuan Ma and Soumik Mandal proposed a unifying picture they
+called \emph{double descent}, and showed it in simple models as well as
+networks; Preetum Nakkiran and colleagues then documented it in modern deep
+networks (``Deep double descent'', 2019). In 2020 Peter Bartlett, Philip
+Long, G\'abor Lugosi and Alexander Tsigler gave precise conditions under which
+fitting noisy training data exactly does little harm in linear regression,
+which they named \emph{benign overfitting}. Peaks like the one below had
+been noticed in simpler settings decades earlier, but these papers put them
+at the centre of the field's thinking.
+\end{history}
+
+Return to Figure~\ref{fig:ch03-decomp}, which stopped at degree 9 because ten
+weights fit ten points exactly. What if we keep going: degree 10, 20, 199?
+Now there are more weights than points, the normal equations have infinitely
+many solutions, and every one of them interpolates the data. Least squares
+can't choose, so we need a tie-breaker. The natural one is the
+\emph{minimum-norm} interpolant, the solution with the smallest
+$\norm{\vect{w}}$, which is what the pseudoinverse of \seevol{1}{Chapter 6}
+returns. (It's also the $\lambda \to 0$ limit of ridge, and, as we'll see in
+a moment, what gradient descent finds on its own.)
+
+Figure~\ref{fig:ch03-double-descent} shows the result. Up to $p = 10$ weights
+it's the familiar curve, ending in the spike of $2.29$ at the
+\emph{interpolation threshold} $p = N$. Past the threshold, the error comes
+\emph{down} again: by $p = 12$ the expected test error is $0.11$, and for
+$p \ge 30$ it settles near $0.077$, not far above the best classical model's
+$0.061$ (at $p = 4$). On our particular ten points the degree-199 polynomial
+scores $0.053$, the same as the cubic, while passing exactly through every
+noisy point. Test error, plotted against model size, descends twice.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_double_descent.pdf}
+  \caption{Double descent on Chapter~\ref{ch:02}'s ten points. (a) Test error
+  of polynomial fits with $p$ weights: least squares for $p \le 10$,
+  minimum-norm interpolation for $p > 10$. Black: expected test error, computed
+  exactly over training sets as in Figure~\ref{fig:ch03-decomp}; red: our one
+  dataset. Past degree 9 we use Legendre polynomials (a standard basis spanning
+  the same functions as $1, u, u^2, \dots$) with the $j$th scaled by $1/(j+1)$,
+  which decides which interpolant counts as ``smallest''. (b)--(d) Fits at the
+  three marked points. Notice that (c) and (d) both have zero training error,
+  but (d) interpolates gently.}
+  \label{fig:ch03-double-descent}
+\end{widefigure}
+
+Why does the error come back down? Think about how much freedom the
+interpolant has. At $p = N$ there is exactly one curve through the ten points,
+and it is forced to bend however the noise dictates; when the ten equations
+are nearly dependent, it bends violently. That's the variance spike. Just past
+$p = N$ there are many interpolants, but the space of them is still narrow,
+and even the smallest is wild. With $p \gg N$ the choice is enormous, and the
+minimum-norm rule can pick an interpolant that spends almost nothing on
+wiggles: in our scaled basis, a high-degree wiggle costs a large weight, so
+the smallest solution uses smooth low-degree components for the trend and
+spreads the noise thinly over hundreds of high-degree components, each
+contributing a tiny, harmless ripple. The noise is still fitted exactly, but
+it no longer hurts much. That's benign overfitting.
+
+There's a lovely connection to early stopping here. Run gradient descent from
+$\vect{w}_0 = \vect{0}$ on an underdetermined least-squares problem. Every
+gradient $2\mat{\Phi}\T(\mat{\Phi}\vect{w} - \vect{y})$ is a combination of the
+rows of $\mat{\Phi}$, so the iterates never leave the row space of
+$\mat{\Phi}$. Among all interpolants, exactly one lies in the row space, and it
+is the minimum-norm one: any interpolant can be written as that one plus a
+vector from the null space of $\mat{\Phi}$, which is perpendicular to the row
+space, so by Pythagoras adding it can only lengthen $\vect{w}$.
+So gradient descent, with no penalty at all, converges to the minimum-norm
+interpolant (Exercise~\ref{exr:ch03-minnorm}). The optimiser
+has a built-in preference, an \emph{implicit regularisation}, that no term in
+the loss asked for; \seevol{2}{Chapter 7} met the same idea for stochastic
+gradient descent.
+
+\begin{intuition}
+Double descent doesn't overturn the bias--variance decomposition; the
+algebra of Theorem~\ref{thm:ch03-biasvar} holds for every point on
+Figure~\ref{fig:ch03-double-descent}. What it overturns is the assumption that
+``number of parameters'' measures how flexible the \emph{learned} function
+is. With a tie-breaking rule that prefers small weights, adding parameters can
+make the chosen function simpler, not wilder. The parameter count is like the
+size of a shop; what matters is what you're inclined to buy.
+\end{intuition}
+
+How far does this go? Be careful. The second descent doesn't always reach
+below the first: we found settings (other noise levels, other spacings of the
+inputs, other basis scalings) where the large-$p$ error stayed well above the
+classical sweet spot. Whether interpolation is benign depends on the data, on
+how the model measures ``small'', and on there being many directions in which
+the noise can be spread thinly; the precise conditions are still being
+mapped. In deep networks, double descent has been observed in model size,
+in training time and in dataset size, and the mechanisms of their implicit
+regularisation are an active research area.
+
+\begin{inpractice}
+None of this retires the classical toolkit. Large models are still
+regularised: AdamW's weight decay (Volume~5) is the L2 penalty, early stopping
+and validation-based model selection are everywhere, and when you fine-tune a
+pretrained language model on a small dataset, overfitting in the classical
+sense is the first thing to watch for. What double descent changes is the
+reflex ``this model has more parameters than examples, so it must overfit''.
+Measure, don't assume: validation error is still the referee. Volume~8 shows
+how test loss behaves as models and datasets grow together.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch03-summary}
+
+We began with Fermi's elephant and ended with an interpolating polynomial of
+degree 199 that predicts well. In between: training error always rewards
+flexibility, so we judged models by test error, which is U-shaped in model
+size and splits exactly into noise, squared bias and variance. Flexibility
+buys low bias at the price of variance, and the symptom of runaway variance
+is huge weights. Ridge regression charges for weight length and trades bias
+for variance continuously, most aggressively in the directions the data
+barely determine; the lasso charges for absolute size, and its corner sets
+weights exactly to zero, selecting features. Cross-validation chooses such
+knobs without touching the test set, as long as every data-driven step stays
+inside the folds, and early stopping turns the number of gradient steps into
+a knob of its own, roughly equivalent to ridge. Finally, past the
+interpolation threshold, a preference for small weights can make bigger
+models better again.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain why training error always falls as a model grows,
+        why test error doesn't, and how overfitting depends on the ratio of
+        parameters to data.
+  \item You can derive the bias--variance decomposition, naming the fact
+        that kills each cross term, and compute bias and variance exactly for
+        any predictor that is linear in the targets.
+  \item You can diagnose high bias versus high variance from training and
+        validation errors, and say which remedies address which.
+  \item You can derive the ridge solution, explain its shrinkage factors
+        $s_i^2/(s_i^2+\lambda)$, and show in one dimension that a small
+        enough penalty always lowers mean squared error.
+  \item You can derive soft thresholding for the lasso, explain with forces
+        or with the diamond picture why L1 produces exact zeros, and
+        implement the lasso by coordinate descent.
+  \item You can choose a hyperparameter by $K$-fold cross-validation, explain
+        which model to ship afterwards, and avoid leaking information from
+        the held-out folds.
+  \item You can show that early stopping filters coordinates like ridge with
+        $\lambda \approx 1/(2\eta t)$, and that gradient descent from zero finds
+        the minimum-norm interpolant.
+  \item You can describe double descent and benign overfitting, and explain
+        why parameter count is a poor measure of effective flexibility.
+\end{itemize}
+\end{recap}
+
+Everything in this chapter predicted a number. Chapter~\ref{ch:04} turns to
+predicting a \emph{category} (spam or not, which digit, which disease),
+where the squared error gives way to probabilities and cross-entropy. The
+tools you've just built come straight along: logistic regression on separable
+data will need the ridge penalty to stop its weights running to infinity,
+and every classifier there will have knobs to set by cross-validation.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} A colleague trains a model with
+  1{,}000 parameters on 800 examples, reaches zero training error, and
+  concludes that the model is excellent. A second colleague concludes that it
+  must be overfitting badly. Explain, without equations, what each has
+  overlooked, and what single measurement would settle the matter.
+  \label{exr:ch03-words}
+
+  \item \easy \emph{(Computation.)} Training inputs are fixed at
+  $x = 0, 1, \dots, 6$, the truth is $f(x) = x^2$ and the noise variance is
+  $\sigma^2 = 1$. For the $k$-nearest-neighbour predictor at $x = 0$, compute
+  the squared bias, the variance and the expected squared error for
+  $k = 1, 2, 3$ (in case of ties in distance, take the smaller $x$). Which
+  $k$ is best? Compare with Example~\ref{ex:ch03-knn}, and explain why
+  averaging neighbours costs more bias at the edge of the data than in the
+  middle.
+  \label{exr:ch03-knn}
+
+  \item \medium \emph{(Derivation.)} Let $\mat{\Phi}\in\R^{N\times M}$ have
+  independent columns and let $\mat{H} = \mat{\Phi}(\mat{\Phi}\T\mat{\Phi})^{-1}\mat{\Phi}\T$
+  be the hat matrix of Chapter~\ref{ch:02}, so the fitted values are
+  $\hat{\vect{y}} = \mat{H}\vect{y}$. With noise covariance $\sigma^2\mat{I}$,
+  show that the variance of the fitted value at the training input
+  $\vect{x}_n$ is $\sigma^2 H_{nn}$, and that the average of these variances
+  over the $N$ training inputs is $\sigma^2 M/N$. (You may use the properties
+  $\mat{H}\T = \mat{H}$, $\mat{H}^2 = \mat{H}$ and $\tr\mat{H} = M$.)
+  Interpret the result in terms of Figure~\ref{fig:ch03-decomp}.
+  \label{exr:ch03-variance}
+
+  \item \medium \emph{(Derivation.)} Let $\mat{\Phi} = \mat{U}\mat{S}\mat{V}\T$
+  be a thin SVD, with $\mat{U}\in\R^{N\times M}$ having orthonormal columns,
+  $\mat{S} = \diag(s_1, \dots, s_M)$ with all $s_i > 0$, and
+  $\mat{V}\in\R^{M\times M}$ orthogonal. (a) Show that
+  $\mat{\Phi}\T\mat{\Phi} + \lambda\mat{I} = \mat{V}(\mat{S}^2 + \lambda\mat{I})\mat{V}\T$,
+  and use it to derive \eqref{eq:ch03-ridge-svd}. (b) Show that
+  $\norm{\hat{\vect{w}}_\lambda}^2 = \sum_i \frac{s_i^2(\vect{u}_i\T\vect{y})^2}{(s_i^2+\lambda)^2}$,
+  and conclude that the length of the ridge solution decreases as $\lambda$
+  increases. (c) What are the limits of $\hat{\vect{w}}_\lambda$ as
+  $\lambda\to 0$ and as $\lambda\to\infty$?
+  \label{exr:ch03-svd}
+
+  \item \medium \emph{(Computation.)} With orthonormal features, the
+  least-squares weights are $\vect{z} = (3,\ -0.4,\ 1.2,\ -2)\T$. (a) Compute
+  the ridge and lasso solutions for $\lambda = 1.6$. (b) For which values of
+  $\lambda$ is the lasso solution exactly $\vect{0}$? (c) For which values of
+  $\lambda$ does the lasso keep exactly two features, and which two?
+  \label{exr:ch03-orthonormal}
+
+  \item \medium \emph{(Derivation.)} Show that ridge regression is ordinary
+  least squares on an augmented dataset: append $M$ rows to the design matrix
+  and $M$ zeros to the targets,
+  \begin{equation*}
+    \tilde{\mat{\Phi}} = \begin{pmatrix}\mat{\Phi}\\ \sqrt{\lambda}\,\mat{I}_M\end{pmatrix},
+    \qquad
+    \tilde{\vect{y}} = \begin{pmatrix}\vect{y}\\ \vect{0}\end{pmatrix},
+  \end{equation*}
+  and show that $\norm{\tilde{\vect{y}} - \tilde{\mat{\Phi}}\vect{w}}^2$ equals the
+  ridge objective. Use this to explain, without eigenvalues, why the ridge
+  solution is unique for every $\lambda > 0$, and interpret the extra rows
+  as ``fake data''.
+  \label{exr:ch03-augment}
+
+  \item \hard \emph{(Derivation.)} Leave-one-out cross-validation seems to
+  need $N$ separate fits. For ridge regression it needs only one. Let
+  $\mat{A} = \mat{\Phi}\T\mat{\Phi} + \lambda\mat{I}$ and
+  $\mat{H} = \mat{\Phi}\mat{A}^{-1}\mat{\Phi}\T$, with fitted values
+  $\hat{\vect{y}} = \mat{H}\vect{y}$, and write $\bm{\phi}_n\T$ for row $n$ of
+  $\mat{\Phi}$. Show that the leave-one-out residual is
+  \begin{equation*}
+    y_n - \bm{\phi}_n\T\hat{\vect{w}}^{(-n)} = \frac{y_n - \hat y_n}{1 - H_{nn}},
+  \end{equation*}
+  where $\hat{\vect{w}}^{(-n)}$ is the ridge solution without example $n$.
+  You may use the Sherman--Morrison formula: for invertible $\mat{A}$ and a
+  vector $\vect{b}$ with $\vect{b}\T\mat{A}^{-1}\vect{b} \ne 1$,
+  $(\mat{A} - \vect{b}\vect{b}\T)^{-1} = \mat{A}^{-1} +
+  \frac{\mat{A}^{-1}\vect{b}\vect{b}\T\mat{A}^{-1}}{1 - \vect{b}\T\mat{A}^{-1}\vect{b}}$.
+  Check the result against Example~\ref{ex:ch03-loo} (the mean is least
+  squares with a single constant feature and $\lambda = 0$).
+  \label{exr:ch03-loo}
+
+  \item \medium \emph{(Coding.)} Generate $N = 30$ points with $x$ uniform on
+  $[0, 1]$ and $y = \sin 2\pi x + \varepsilon$, $\varepsilon\sim\mathcal{N}(0, 0.2^2)$,
+  using a fixed seed. Implement 5-fold cross-validation for a
+  ridge-regularised degree-9 polynomial (in $u = 2x - 1$, intercept
+  unpenalised) over $\lambda \in \{10^{-8}, 10^{-7}, \dots, 10^{1}\}$, and
+  print the CV error next to the true test error \eqref{eq:ch03-test-error}
+  for each $\lambda$. Which $\lambda$ does CV choose, and how good is it?
+  Rerun with two other seeds and comment on how stable the choice is.
+  \label{exr:ch03-code}
+
+  \item \hard \emph{(Derivation.)} Let $\mat{\Phi}\in\R^{N\times M}$ with
+  $M > N$ and $\rank\mat{\Phi} = N$, so that $\mat{\Phi}\vect{w} = \vect{y}$ has
+  infinitely many solutions. (a) Show that
+  $\vect{w}^\dagger = \mat{\Phi}\T(\mat{\Phi}\mat{\Phi}\T)^{-1}\vect{y}$ is a
+  solution, and that it is the solution of smallest norm. (Hint: write any
+  solution as $\vect{w}^\dagger + \vect{n}$ with $\mat{\Phi}\vect{n} = \vect{0}$
+  and show $\vect{n}\perp\vect{w}^\dagger$.) (b) Show that gradient descent on
+  $\norm{\vect{y}-\mat{\Phi}\vect{w}}^2$ from $\vect{w}_0 = \vect{0}$ keeps every
+  iterate in the form $\mat{\Phi}\T\vect{c}_t$ for some $\vect{c}_t\in\R^N$.
+  (c) Assuming the iterates converge to a solution of $\mat{\Phi}\vect{w} =
+  \vect{y}$ (true for a small enough step), conclude that the limit is
+  $\vect{w}^\dagger$.
+  \label{exr:ch03-minnorm}
+\end{exlist}

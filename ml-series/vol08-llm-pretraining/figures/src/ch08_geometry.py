@@ -24,7 +24,7 @@ for d, col in dims:
     h, e = np.histogram(cs, bins=bins, density=True)
     ax1.plot(0.5 * (e[1:] + e[:-1]), h, color=col, lw=1.4)
     print(d, "std of cos", cs.std(), "1/sqrt(d)", 1 / np.sqrt(d))
-ax1.text(0.62, 0.55, "$d=3$", color=lm.GOLD, fontsize=7.5)
+ax1.text(0.62, 0.24, "$d=3$", color=lm.GOLD, fontsize=7.5)
 ax1.text(0.33, 0.9, "$d=30$", color=lm.BLUE, fontsize=7.5)
 ax1.text(0.12, 6.0, "$d=300$", color=lm.CORAL, fontsize=7.5)
 ax1.text(0.05, 19.0, "$d=3000$", color=A, fontsize=7.5)

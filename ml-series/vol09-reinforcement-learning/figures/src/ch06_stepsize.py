@@ -54,7 +54,7 @@ a1.text(1.5, 1.6, "straight-line\nprediction\n$J + \\eta\\,\\Vert g \\Vert^2$", 
 lm.annotate(a1, "what actually happens:\nall bets on arm 2, $J \\to 0.8$", xy=(30, 0.80),
             xytext=(12.5, 0.42), color=lm.ACCENT)
 a1.set_xlim(0, 40); a1.set_ylim(0.3, 2.0)
-a1.set_xlabel("step size $\\eta$ along the gradient"); a1.set_ylabel("expected reward $J$")
+a1.set_xlabel("step size $\\alpha$ along the gradient"); a1.set_ylabel("expected reward $J$")
 a1.set_title("(a) one exact gradient step", fontsize=8.5, loc="left")
 
 t = np.arange(steps + 1)

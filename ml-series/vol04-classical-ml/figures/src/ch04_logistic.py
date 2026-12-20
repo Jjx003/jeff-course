@@ -55,9 +55,12 @@ def fig_geometry():
     proj = xq - aq * w / (w @ w)
     ax.plot([xq[0], proj[0]], [xq[1], proj[1]], color=lm.CORAL, lw=1.1)
     ax.scatter(*xq, s=18, color=lm.CORAL, zorder=6, edgecolor="white", lw=0.5)
-    ax.text(xq[0] - 0.12, xq[1] + 0.12, "$\\mathbf{x}$", color=lm.CORAL, fontsize=9)
+    ax.text(xq[0] - 0.42, xq[1] - 0.05, "$\\mathbf{x}$", color=lm.CORAL, fontsize=9)
     print("signed distance of x:", aq / np.linalg.norm(w), " p =", sigmoid(aq))
-    ax.text(-2.35, -2.25, "$\\mathbf{w}\\cdot\\mathbf{x} + b = 0$", fontsize=8, color=lm.INK)
+    ang = np.degrees(np.arctan2(-w[0], w[1]))          # direction of the boundary line
+    lp = np.array([1.75, 1.5 - 1.5 * 1.75]) + 0.24 * w / np.linalg.norm(w)
+    ax.text(*lp, "boundary $\\mathbf{w}\\cdot\\mathbf{x} + b = 0$", fontsize=7.5, color=lm.INK,
+            rotation=ang, rotation_mode="anchor", ha="center", va="center")
     ax.set_xlim(-2.5, 3.5); ax.set_ylim(-2.5, 3.5); ax.set_aspect("equal")
     ax.set_xlabel("$x_1$"); ax.set_ylabel("$x_2$", labelpad=1)
     ax.set_title("(a) $p(y{=}1 \\mid \\mathbf{x})$ over the plane", fontsize=8.5, loc="left")
@@ -88,7 +91,7 @@ def fig_losses():
     sq = (1 - sigmoid(z)) ** 2
     zo = (z <= 0).astype(float)
     hinge = np.maximum(0, 1 - z)
-    fig, axs = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.25), gridspec_kw=dict(wspace=0.3))
+    fig, axs = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.15), gridspec_kw=dict(wspace=0.38))
     ax = axs[0]
     ax.plot(z, hinge, color=lm.GRAY, lw=1.0, ls="--")
     ax.plot(z[z <= 0], zo[z <= 0], color=lm.INK, lw=1.4)
@@ -185,7 +188,7 @@ def fig_separable():
     T = 100000
     snaps = {10, 100, 1000, 100000}
     hist = {}
-    fig, axs = plt.subplots(1, 2, figsize=(lm.WIDTHS["wide"], 2.25), gridspec_kw=dict(wspace=0.3))
+    fig, axs = plt.subplots(1, 2, figsize=(lm.WIDTHS["text"], 2.15), gridspec_kw=dict(wspace=0.38))
     for lam, key in ((0.0, "plain"), (0.01, "l2")):
         w, b = 0.0, 0.0
         ws = []
@@ -209,18 +212,18 @@ def fig_separable():
     ax.text(-0.78, 0.92, "$t = 10^5$", color=lm.ACCENT, fontsize=7.5, ha="right")
     ax.scatter(x[y == 0], np.zeros(4), s=20, color=lm.BLUE, zorder=5, clip_on=False)
     ax.scatter(x[y == 1], np.ones(4), s=20, color=lm.CORAL, zorder=5, clip_on=False)
-    ax.set_xlim(-2.6, 2.6); ax.set_ylim(-0.04, 1.06); ax.set_yticks([0, 0.5, 1])
+    ax.set_xlim(-2.6, 2.6); ax.set_ylim(-0.04, 1.06); ax.set_yticks([0, 0.5, 1]); ax.set_xticks([-2, 0, 2])
     ax.set_xlabel("$x$"); ax.set_ylabel("$\\hat p$")
-    ax.set_title("(a) separable data: the curve turns into a cliff", fontsize=8.5, loc="left")
+    ax.set_title("(a) the curve becomes a cliff", fontsize=8.5, loc="left")
     ax = axs[1]
     t = np.arange(1, T + 1)
     ax.plot(t, hist["plain"][0], color=lm.ACCENT, lw=1.8)
     ax.plot(t, hist["l2"][0], color=lm.GREEN, lw=1.8)
     ax.set_xscale("log")
-    ax.text(3e3, hist["plain"][0][2999] + 1.2, "no penalty: keeps growing", color=lm.ACCENT, fontsize=7.5,
+    ax.text(2.5e3, hist["plain"][0][2499] + 1.5, "no penalty:\nkeeps growing", color=lm.ACCENT, fontsize=7.5,
             ha="right")
-    ax.text(2e4, hist["l2"][0][-1] + 1.3, "with an L2 penalty", color=lm.GREEN, fontsize=7.5, ha="center")
-    ax.set_xlim(1, T); ax.set_ylim(0, hist["plain"][0][-1] * 1.08)
+    ax.text(1.5e4, hist["l2"][0][-1] + 1.5, "L2 penalty", color=lm.GREEN, fontsize=7.5, ha="center")
+    ax.set_xticks([1, 1e1, 1e2, 1e3, 1e4, 1e5]); ax.set_xlim(1, T); ax.set_ylim(0, hist["plain"][0][-1] * 1.08)
     ax.set_xlabel("gradient-descent step $t$")
     ax.set_ylabel("weight $w$")
     ax.set_title("(b) the weight never settles", fontsize=8.5, loc="left")

@@ -24,7 +24,7 @@ for ax, h in zip(axes, [(0, 0), (1, 1)]):
     Am = np.where(np.tril(np.ones((n, n))) > 0, Am, np.nan)
     im = ax.imshow(Am, cmap=lm.cmap(), vmin=0, vmax=1, interpolation="nearest")
     ax.set_xticks(range(n)); ax.set_yticks(range(n))
-    ax.set_xticklabels(letters, fontsize=6.5); ax.set_yticklabels(letters, fontsize=6.5)
+    ax.set_xticklabels(letters, fontsize=7); ax.set_yticklabels(letters, fontsize=7)
     ax.tick_params(length=0, pad=1.5)
     for sp in ax.spines.values():
         sp.set_visible(False)

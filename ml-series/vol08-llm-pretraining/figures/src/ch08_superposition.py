@@ -67,7 +67,7 @@ for k, (p, (W, b)) in enumerate(zip(dens, res)):
     G = W.T @ W
     ax.imshow(G, cmap=lm.cmap("diverging"), vmin=-1.3, vmax=1.3, interpolation="nearest")
     ax.set_xticks(range(n)); ax.set_yticks(range(n))
-    ax.set_xticklabels(range(1, n + 1), fontsize=6.5); ax.set_yticklabels(range(1, n + 1), fontsize=6.5)
+    ax.set_xticklabels(range(1, n + 1), fontsize=7); ax.set_yticklabels(range(1, n + 1), fontsize=7)
     ax.tick_params(length=0, pad=1)
     for sp in ax.spines.values():
         sp.set_visible(False)

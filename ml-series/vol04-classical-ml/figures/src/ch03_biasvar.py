@@ -1,8 +1,7 @@
 """Chapter 3, Section 2: bias and variance.
-(1) ch03_darts: the dartboard picture of bias and variance (simulated throws).
-(2) ch03_universes: polynomial fits of degree 1, 3, 9 to 20 independent
+(1) ch03_universes: polynomial fits of degree 1, 3, 9 to 20 independent
     training sets, with the exact average fit over all training sets.
-(3) ch03_decomp: squared bias, variance and noise versus degree, computed
+(2) ch03_decomp: squared bias, variance and noise versus degree, computed
     exactly (the least-squares fit is linear in the targets).
 Training sets: the ten input locations of Chapter 2's Figure ch02-poly are kept
 fixed; each training set redraws the noise (y = sin 2 pi x + N(0, 0.2^2)).
@@ -12,12 +11,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "shared"))
 import numpy as np
 import lmstyle as lm
 import matplotlib.pyplot as plt
-from matplotlib.patches import Circle
 
 lm.setup(accent="A93226")
 SIG = 0.2
 f_true = lambda x: np.sin(2 * np.pi * x)
-xx = np.linspace(0, 1, 1001)
+xx = np.linspace(0, 1, 1001)        # for drawing
+xf = np.linspace(0, 1, 20001)       # for averaging over x
 
 
 def ch02_inputs():
@@ -45,35 +44,11 @@ def exact(M):
     """Exact squared bias and variance (averaged over x in [0,1]).
     The fit is linear in y: prediction(xx) = A y with A = V(xx) pinv(V(x))."""
     x = ch02_inputs()
-    A = vander(xx, M) @ np.linalg.pinv(vander(x, M))
+    A = vander(xf, M) @ np.linalg.pinv(vander(x, M))
     fbar = A @ f_true(x)                             # E[prediction]
-    var = SIG ** 2 * (A ** 2).sum(1)                 # Var[prediction] at each xx
-    return np.mean((fbar - f_true(xx)) ** 2), np.mean(var), fbar
-
-
-def fig_darts():
-    rng = np.random.default_rng(5)
-    fig, axs = plt.subplots(1, 4, figsize=(lm.WIDTHS["wide"], 1.95))
-    cases = [(0.0, 0.0, 0.16, "(a) low bias,\nlow variance"),
-             (0.0, 0.0, 0.40, "(b) low bias,\nhigh variance"),
-             (0.45, 0.28, 0.12, "(c) high bias,\nlow variance"),
-             (0.45, 0.28, 0.36, "(d) high bias,\nhigh variance")]
-    for ax, (mx, my, sd, lab) in zip(axs, cases):
-        for r, c in zip([1.0, 0.75, 0.5, 0.25], ["#F4EDEC", "#ECDCDA", "#E2C9C6", "#D7B3AF"]):
-            ax.add_patch(Circle((0, 0), r, fc=c, ec="white", lw=1.0))
-        ax.add_patch(Circle((0, 0), 0.07, fc=lm.ACCENT, ec="none"))
-        pts = rng.normal(0, 1, (14, 2))
-        pts = (pts - pts.mean(0)) / pts.std(0) * sd + [mx, my]   # schematic: exact mean and spread
-        ax.scatter(pts[:, 0], pts[:, 1], s=11, color=lm.INK, zorder=4, edgecolor="white", lw=0.4)
-        m = pts.mean(0)
-        ax.plot(*m, marker="+", ms=11, mew=1.8, color=lm.GOLD, zorder=5)
-        ax.set_xlim(-1.08, 1.08); ax.set_ylim(-1.08, 1.08)
-        ax.set_aspect("equal"); ax.axis("off")
-        ax.set_title(lab, fontsize=8.5, loc="center")
-    fig.text(0.5, -0.02, "bullseye = the truth $f(x)$     dots = fits from different training sets     "
-             "gold cross = their average $\\bar f(x)$", ha="center", fontsize=7.5, color="#555")
-    fig.tight_layout(w_pad=0.2)
-    lm.save(fig, __file__, "ch03_darts")
+    var = SIG ** 2 * (A ** 2).sum(1)                 # Var[prediction] at each xf
+    fbar_draw = vander(xx, M) @ np.linalg.pinv(vander(x, M)) @ f_true(x)
+    return np.mean((fbar - f_true(xf)) ** 2), np.mean(var), fbar_draw
 
 
 def fig_universes():
@@ -94,9 +69,9 @@ def fig_universes():
                 f"bias$^2$ {b2:.3f}\nvariance {var:.2f}", fontsize=7.2, ha="right", color="#444",
                 bbox=dict(fc="white", ec="none", alpha=0.85, pad=1.0))
     axs[0].set_ylabel("$y$")
-    lm.annotate(axs[0], r"average fit $\bar f$", xy=(0.80, -0.27), xytext=(0.42, 1.25), color="#9A6E0E")
-    lm.annotate(axs[0], r"truth $f$", xy=(0.24, 0.99), xytext=(0.03, 1.48), color=lm.INK)
-    lm.annotate(axs[2], "20 fits,\n20 training sets", xy=(0.93, 1.3), xytext=(0.36, 1.25), color=lm.ACCENT)
+    lm.annotate(axs[0], r"average fit $\bar f$", xy=(0.86, -0.38), xytext=(0.50, 1.30), color="#9A6E0E")
+    lm.annotate(axs[0], r"truth $f$", xy=(0.15, 0.80), xytext=(0.03, 1.42), color=lm.INK)
+    lm.annotate(axs[1], "20 fits from\n20 training sets", xy=(0.60, -0.55), xytext=(0.50, 1.05), color=lm.ACCENT)
     fig.tight_layout(w_pad=0.5)
     lm.save(fig, __file__, "ch03_universes")
 
@@ -132,6 +107,5 @@ def fig_decomp():
 
 
 if __name__ == "__main__":
-    fig_darts()
     fig_universes()
     fig_decomp()

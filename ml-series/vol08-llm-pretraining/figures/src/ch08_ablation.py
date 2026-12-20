@@ -30,7 +30,7 @@ for name, y, col, ls in curves:
     print(name, "second-half mean", y[half - 1:].mean().round(3))
 ax.text(31.3, curves[0][1][-1], "trained", color=A, fontsize=8, va="center")
 ax.text(31.3, curves[1][1][-1], "before\nphase\nchange", color=lm.GRAY, fontsize=7.5, va="center")
-ax.text(24.5, 4.33, "both layer-2 (induction) heads removed", color=lm.CORAL, fontsize=7.5, ha="center")
+ax.text(24.5, 4.45, "both layer-2 (induction) heads removed", color=lm.CORAL, fontsize=7.5, ha="center")
 ax.text(25.0, 3.42, "previous-token head removed", color=lm.BLUE, fontsize=7.5, ha="center")
 ax.text(8, 2.2, "first copy: unpredictable", ha="center", fontsize=8, color="#555")
 ax.text(25.5, 2.75, "second copy: predictable\nby looking back", ha="center", fontsize=8, color="#555")

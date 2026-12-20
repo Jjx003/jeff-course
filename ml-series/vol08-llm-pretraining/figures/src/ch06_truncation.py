@@ -43,7 +43,7 @@ for k, (name, p, col) in enumerate(ctxs):
     ax.axvline(K + 0.5, color=lm.INK, lw=0.8, ls="--")
     for i in range(SHOW):
         ax.text(i + 1, s[i] + 0.012 * (1 if k == 0 else 0.15), model.vocab[order[i]], rotation=90,
-                ha="center", va="bottom", fontsize=6.4, color="#444444")
+                ha="center", va="bottom", fontsize=7, color="#444444")
     ymax = 0.85 if k == 0 else 0.135
     ax.set_ylim(0, ymax)
     ax.text(K + 0.75, ymax * 0.985, f"$k$ = {K}", fontsize=6.8, va="top", ha="left")

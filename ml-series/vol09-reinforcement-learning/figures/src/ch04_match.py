@@ -87,7 +87,7 @@ axes[0].text(89, 0.09, "lost\n1\u20132", ha="right", fontsize=7, color=lm.INK)
 lm.annotate(axes[1], "the lead at 30\u2032 was\ngenuinely good: barely\nchanged",
             (31.0, 0.64), (25, 0.06), color=ACC)
 lm.annotate(axes[1], "blamed: the forecast\njust before the equaliser",
-            (61.5, 0.40), (65, 0.52), color=ACC)
+            (61.6, 0.50), (68, 0.40), color=ACC)
 axes[1].set_xticks(cps + [90])
 axes[1].set_xticklabels([f"{m}\u2032" for m in cps] + ["full\ntime"])
 axes[1].set_xlabel("minute")
