@@ -226,3 +226,46 @@ as `/tmp/claude-0/s/548860356467/scratchpad/v<vol>c<ch>/`, never at the top
 of a shared scratch folder, and never edit another chapter's files.
 Margin notes (`\sidenote`, `\gotchanote`) are safe inside boxes; they fall
 back to non-stacking notes there, so keep them short.
+
+## 12. Volume 13 (The Dark Arts) — extra rules
+
+Vol 13 follows everything above, plus:
+
+- **Openings:** no `bridge` box. Start straight on the hook. Never announce what
+  the chapter will do ("In this chapter we'll…", "Along the way…"). If a
+  prerequisite matters, say it in one margin note.
+- **Predict, then reveal.** Each chapter has 5–8 `\begin{predict}{Title} …
+  \end{predict}` boxes, written like a quiz question: the exact experiment
+  (config change or a short code diff against `lab/organism.py`), what is
+  measured, and 2–5 options or a numeric guess. The answer comes later (at least
+  a paragraph later, ideally after the reader has been given the tools to
+  reason it out) in a `\begin{reveal} … \end{reveal}` box with the real plot and
+  the explanation. Answers must come from experiments you actually ran. Mix
+  easy, medium and hard; at least two should surprise most readers. These count
+  separately from the box budget in §5, but keep other boxes lighter (≤6).
+- **The model organism.** Use `lab/organism.py` (read its docstring and code; it
+  is ~350 lines). It trains a ~100k-parameter char-level GPT on the series' own
+  text in ~20 s on CPU. You may add options to it, but only additively (never
+  change a default or remove anything: other chapters depend on it), and say so
+  in your report. For phenomena it can't show (least squares, bandits, toy
+  landscapes, recall tasks), write small standalone JAX or NumPy experiments.
+- **Compute budget.** CPU only (4 cores shared with one other author). Keep each
+  chapter's total experiment time under about 30 minutes. Prefer many small runs
+  to a few big ones. Use 3+ seeds wherever you claim a difference, and show the
+  spread.
+- **Caching.** Wrap every experiment in `org.cached("chNN_name", fn)` (or write
+  JSON to `figures/data/chNN_*.json` yourself) so figure scripts re-plot without
+  retraining. Commit-sized JSON only (< 2 MB each); never save model weights.
+- **JAX:** if `import jax` fails (fresh container), run `pip install jax optax`.
+- **Honesty.** This volume is about phenomena researchers still argue over.
+  Separate what you measured, what the literature reports, and folk wisdom, and
+  say which is which. If your small-scale result disagrees with a published
+  large-scale one, show it and discuss why, rather than hiding it.
+- **Inspiration source.** `vol13-dark-arts/reference/*.txt` holds text extracted
+  from the CS 312 Deep Learning Alchemy lectures, assignments and quizzes
+  (Stanford, 2025–26). Read the ones relevant to your chapter for topics,
+  phenomena and quiz style. Create your own experiments, questions and prose;
+  don't copy theirs. Credit the course in a margin note or history box where an
+  idea comes from it.
+- **Exercises:** include at least two "design a prediction question" exercises
+  (the reader writes the experiment, predicts, runs it with the organism).

@@ -381,3 +381,77 @@ Prerequisites: Vols 1, 5, 7 (8 helpful). Accent `424949`.
 8. **Smaller, Cheaper, Faster** — distillation (Hinton 2015); pruning & the
    lottery ticket hypothesis; low-rank adapters; efficient architectures; the
    energy and cost of AI.
+
+## Volume 13 — The Dark Arts: Deep Learning by Experiment
+*Strange phenomena, folk wisdom, and how to predict what training will do.*
+Prerequisites: Vols 2, 5, 7, 8 (Vol 9 for Ch 8; Vol 4 Ch 3 for Ch 7). Accent `9A6B12`.
+
+A different kind of volume. The other books explain *why* things work; this one
+is about what training actually *does*, much of which nobody fully understands.
+It takes heavy inspiration from Stanford's CS 312 "Deep Learning Alchemy"
+(Hashimoto & Kotha): knowledge of the maths is not enough, you build intuition
+by running many small experiments, and **prediction is understanding**. Every
+chapter is built around PREDICT FIRST boxes: a concrete experiment on the
+volume's model organism (a tiny character-level GPT, `lab/organism.py`, trained
+on this series' own text), a question with options, and a later WHAT ACTUALLY
+HAPPENED box with a real plot from a run the author performed. Earlier volumes
+told the clean story; this one revisits it and shows where it breaks (e.g. the
+classical bias–variance picture vs the scaling era). Go deeper and weirder than
+Vols 5 and 8, and forward/back-reference them rather than repeating them.
+
+1. **Prediction Is Understanding** — the empiricist's stance; the model
+   organism (meet it, its loss curve, what 2.4 nats/char means, samples);
+   noise: seed-to-seed variance, how many seeds, data order vs init seed;
+   sweeps on log grids, never trust an edge optimum; "is A better than B?"
+   (tune each variant, confounds, compute-matched comparisons); a debugging
+   ritual (initial loss = ln V, overfit one batch, gradient norms, the silent
+   bugs); reading loss curves; how to write your own prediction question.
+2. **The Learning Rate Is (Almost) Everything** — LR sweeps and the U (and
+   the cliff on the right); sensitivity of each hyperparameter; batch size,
+   gradient noise and the critical batch size; the noisy quadratic model
+   (Zhang et al. 2019) as a toy that predicts all of this; warmup and why it
+   helps; schedules: cosine, linear, constant, warmup–stable–decay and the
+   cooldown plunge; scaling laws in miniature (fit loss vs params and vs
+   data on the organism; Kaplan 2020, Chinchilla) and how optimal LR / batch
+   shift with scale.
+3. **Inside the Optimizer** — Adam's anatomy (β1, β2, ε and when each
+   bites); Adam as sign descent with a dimmer; update RMS vs gradient norm;
+   weight decay as a norm thermostat (equilibrium weight norm, effective
+   rotation rate, decoupled vs L2); scale invariance from normalisation;
+   width scaling and why the best LR drifts; µP and hyperparameter transfer
+   (Tensor Programs V); orthogonalised updates (Muon) and what "the right
+   norm for a weight matrix" means.
+4. **Strange Landscapes** — linear interpolation from init to solution;
+   mode connectivity and permutation symmetry; the river valley picture and
+   why loss drops when the LR decays; saddle points (Dauphin 2014);
+   sharpness, the 2/η limit and the edge of stability (Cohen 2021),
+   self-stabilisation and central flows; catapults; flat vs sharp minima and
+   SAM — and why the flatness story is contested.
+5. **Keeping the Signal Alive** — signal propagation at initialisation
+   (Schoenholz 2016), residual streams and why their norm grows; pre-norm vs
+   post-norm (ResNet v2, Xiong 2020); residual scaling and depth;
+   loss spikes and their causes (attention logit growth, entropy collapse,
+   output logit drift, Adam ε/β2); fixes (QK-norm, z-loss, clipping,
+   warmup); attention sinks and massive activations; widening the residual
+   stream (hyper-connections, mHC) as a frontier.
+6. **What Architectures Can Really Do** — time mixing compared: RNN/LSTM
+   (Pascanu 2013), attention, linear attention, state-space and delta-rule
+   models (DeltaNet) on associative-recall and copying tasks; depth vs
+   width at matched parameters (Telgarsky 2016, Hanin & Rolnick 2019);
+   theoretical vs realised expressivity (trained networks use far fewer
+   linear regions than they could); the softmax bottleneck; shortcuts vs
+   algorithms (Transformers learn shortcuts to automata) and length
+   generalisation failures.
+7. **Generalisation Gets Weird** — surprises in high-dimensional least
+   squares: double descent, benign overfitting, when ridge helps and when
+   the optimal ridge is negative; grokking; repeated data (how many epochs
+   before it hurts, Muennighoff 2023); data-limited regimes and what to do
+   with infinite compute (ensembling, heavy regularisation, distillation);
+   scaling laws for transfer and fine-tuning; memorisation.
+8. **The Dark Arts of Reinforcement Learning** — what changes when the
+   model collects its own data: high-variance gradients and baselines;
+   seeds and collapsed runs; entropy collapse and exploration; sampler/
+   learner mismatch (off-policy drift, importance ratios); proxy vs true
+   reward and reward hacking (Pan 2022; Gao 2022 over-optimisation curves);
+   why RL results need 3+ seeds and their spread shown. Experiments on
+   small bandits and gridworlds in JAX/NumPy.

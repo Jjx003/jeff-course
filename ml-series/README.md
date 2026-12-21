@@ -51,5 +51,6 @@ With Docker (any OS), from a volume directory:
 | 10 | Making Things | 8 | 349 | `vol10-generative-models/main.pdf` |
 | 11 | From Predictor to Assistant | 8 | 343 | `vol11-alignment/main.pdf` |
 | 12 | Machines That Learn at Scale | 8 | 341 | `vol12-systems-scale/main.pdf` |
+| 13 | The Dark Arts: Deep Learning by Experiment | 0 | – | `vol13-dark-arts/main.pdf` |
 
 All 94 chapters are written, independently edited and built. The built PDFs are committed alongside the sources; rerun the build after any edit.
