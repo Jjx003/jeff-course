@@ -1,0 +1,1250 @@
+% ============================================================
+% Volume 13, Chapter 1 — Prediction Is Understanding
+% Figures: figures/src/ch01_*.py (matplotlib; experiments cached in
+% figures/data/ch01_*.json, shared helpers in ch01_common.py); three
+% figures inline (two TikZ diagrams, one panel of text samples).
+% ============================================================
+\epigraph{Essentially, all models are wrong, but some are useful.}{George
+E.\,P.~Box and Norman R.~Draper, \emph{Empirical Model-Building and
+Response Surfaces}, 1987}
+\chapter{Prediction Is Understanding}\label{ch:01}
+
+Here is a bet. We take a small language model, train it for 600 steps on
+a pile of text, and write down its final validation loss. Then we go back
+to the very beginning, before any training, pick one of its
+109{,}312 weights and nudge it by the smallest step its 32-bit
+number format allows: one step in its last binary digit, a change of about one part
+in seventeen million.\sidenote{The weight we nudge is $-0.003863$; one step in the last
+of its 24 significant binary digits is $2.3\times10^{-10}$.} Same code, same data, same order of
+batches, same everything else. We train again.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small\sffamily,
+  blk/.style={lmnode, minimum width=4.7cm, minimum height=0.62cm},
+  sub/.style={draw=accent!60, fill=white, rounded corners=2pt,
+    font=\footnotesize\sffamily, inner sep=3pt, minimum width=3.5cm,
+    minimum height=0.5cm, align=center},
+  cnt/.style={font=\footnotesize\sffamily, text=black!60, anchor=west, align=left}]
+  \node[blk, fill=black!4, draw=black!40] (txt) at (0,0)
+    {\texttt{the gradient points}};
+  \node[blk] (emb) at (0,1.15) {token + position embedding};
+  \node[sub] (att) at (0,2.4) {LayerNorm $\to$ causal attention};
+  \node[sub] (mlp) at (0,3.55) {LayerNorm $\to$ MLP (GELU)};
+  \begin{scope}[on background layer]
+    \node[draw=accent, fill=accent!5, rounded corners=4pt, inner xsep=8pt,
+          inner ysep=7pt, fit=(att)(mlp)] (block) {};
+  \end{scope}
+  \node[font=\footnotesize\sffamily\bfseries, text=accent!70!black,
+        anchor=east] at ($(block.west)+(-0.1,0)$) {$\times 2$};
+  \node[blk] (head) at (0,4.9) {LayerNorm $\to$ linear head};
+  \node[blk, fill=lmgold!15, draw=lmgold!70!black] (out) at (0,6.05)
+    {49 next-character probabilities};
+  \draw[lmarrow] (txt) -- (emb);
+  \draw[lmarrow] (emb) -- (block);
+  \draw[lmarrow] (att) -- (mlp);
+  \draw[lmarrow] (block) -- (head);
+  \draw[lmarrow] (head) -- (out);
+  \node[cnt] at (2.6,0) {64 characters, alphabet of 49};
+  \node[cnt] at (2.6,1.15) {$49{\times}64 + 64{\times}64 = 7{,}232$};
+  \node[cnt] at (2.6,2.4) {4 heads of size 16, width $d=64$};
+  \node[cnt] at (2.6,3.55) {hidden layer of 256 units};
+  \node[cnt] at (2.6,2.975) {\textcolor{accent!70!black}{49{,}408 per block}};
+  \node[cnt] at (2.6,4.9) {$64{\times}49 + 128 = 3{,}264$};
+  \node[cnt] at (2.6,6.05) {loss $= -\ln$ (probability of\\ the true next character)};
+\end{tikzpicture}
+\caption{The model organism: a two-block, pre-norm, decoder-only
+Transformer reading 64 characters at a time. Parameter counts are on the
+right; they add up to 109{,}312. Notice how little there is: the two
+attention-and-MLP blocks hold 90\% of the parameters, and the whole model
+is 0.44\,MB in 32-bit floats, smaller than a typical phone photo.}
+\label{fig:ch01-organism}
+\end{figure}
+
+\begin{predict}{The smallest possible nudge}
+Two runs of the default model organism (introduced below) are identical
+except that, at initialisation, one weight in the first attention layer of
+the second run is moved up by one float32 ulp (unit in the last place).
+Measured: the absolute difference between the two runs' final validation
+losses, compared with $\sigma_{\text{seed}}$, the spread you get by changing the
+random seed altogether. The difference is closest to
+\begin{enumerate}[label=(\alph*)]
+\item $0$ exactly, or below $10^{-6}$: the nudge never shows up in the loss;
+\item about $10^{-6}$ to $10^{-4}$: it survives, but stays microscopic;
+\item comparable to $\sigma_{\text{seed}}$: the two runs end up as different as two unrelated seeds.
+\end{enumerate}
+\end{predict}
+
+Write your answer down. Seriously: in the margin, on a napkin, anywhere.
+The answer is in Section~\ref{sec:ch01-noise}, with the plot, and it is
+worth having committed first.
+
+The yellow boxes are the backbone of this volume. Each one describes an
+exact experiment on the same small model
+(Figure~\ref{fig:ch01-organism}), asks what will happen, and
+offers a few options. Some time later, after you've been given what you
+need to reason it out, a grey box shows what actually happened in a run
+we performed for this book. You will get some wrong. Everybody does,
+including the people who design such questions: when Stanford's CS\,312
+course (``Deep Learning Alchemy'') set quizzes of exactly this kind,
+the instructors reported that they themselves, answering without first
+running the specific experiments, would score only around 70\%.\sidenote{The
+predict-first format, and the idea of a single small ``model organism'' that
+every experiment perturbs, come from CS\,312, taught at Stanford in 2025--26 by
+Tatsunori Hashimoto and Suhas Kotha. The experiments, questions and numbers in this
+volume are our own.}
+
+Why build a book around guessing? Because deep learning has an awkward
+secret. The earlier volumes explained what gradient descent computes, why
+attention works as a soft lookup, why cross-entropy is the right loss. All
+true, and almost none of it tells you whether doubling the learning rate
+will help, whether a new idea that won by $0.01$ is real, or how many runs
+you need to find out. Those questions are answered, in practice, by a kind of
+craft knowledge that lives in people's heads and lab notebooks: folk wisdom,
+some of it right. The only honest test of craft knowledge is the one
+science has always used. If you understand a system, you can say what it
+will do \emph{before} you run it. Prediction is understanding, and a wrong
+prediction is the most useful thing that can happen to you, because it
+points at exactly the place where your picture of the world is broken.
+
+% ------------------------------------------------------------
+\section{Meet the organism}\label{sec:ch01-organism}
+
+Geneticists have studied the fruit fly for over a century. Not because
+people care deeply about flies, but because a fly is small, cheap, fast to
+breed, and shares enough machinery with larger animals that what you learn
+mostly transfers. And because everyone works on the \emph{same} fly, their
+results add up: a mutation described in one lab can be bred in another.
+
+\begin{history}{Thomas Hunt Morgan's fly room (1910)}
+Around 1910, in a cramped laboratory at Columbia University, Thomas Hunt
+Morgan and his students bred the fruit fly \emph{Drosophila melanogaster}
+by the thousand in milk bottles. One day a male with white eyes instead of
+red turned up. Tracing how that trait passed from generation to generation,
+always tied to the sex of the fly, gave the first strong evidence that genes
+sit on chromosomes, and the ``fly room'' went on to make the first maps of
+where genes lie. Morgan received the Nobel Prize in Physiology or Medicine
+in 1933. The lesson for us is about method rather than biology: a small,
+standard organism, perturbed one change at a time and watched closely,
+taught people things that grand theories had not.
+\end{history}
+
+Our fruit fly is a tiny language model we'll call \emph{the organism}. It
+lives in \texttt{lab/organism.py}, under 400 lines of JAX, and every chapter
+of this volume runs its experiments on it. It is a decoder-only Transformer
+of exactly the kind built in \seevol{7}{Chapter~7} and scaled up in
+\seevol{8}{Chapter~2}, just very small (Figure~\ref{fig:ch01-organism}).
+
+
+\paragraph{Its food.} The organism reads the text of this very series:
+the \LaTeX{} sources of Volumes 1 to 12, with mathematics replaced by a
+placeholder \texttt{x}, commands stripped, everything lower-cased, and
+every character outside a 49-symbol alphabet (newline, space, 26 letters,
+10 digits and 11 punctuation marks) turned into a space. That leaves about
+4.2 million characters. The first 92\% is the training set; the last 8\%,
+which is all of Volume~12 plus the last few chapters of Volume~11, is the
+validation set. So the organism learns from books about linear algebra,
+probability and neural networks, and is tested mostly on a book about GPUs
+and parallelism. Keep that in mind; it will matter when we read loss curves.
+
+\paragraph{Its diet.} One training step shows the organism a batch of 32
+windows of 64 consecutive characters, picked at random positions, and asks
+it to predict every next character in every window: $32\times64 = 2048$
+predictions per step. The default run takes 600 steps, so it sees about
+1.2~million characters, roughly a third of the training text. The
+optimiser is AdamW (\seevol{5}{Chapter~6}) with peak learning rate
+$3\times10^{-3}$, $\beta_1=0.9$, $\beta_2=0.95$, weight decay $0.1$ on the
+weight matrices, gradient clipping at norm $1$, and a schedule that warms
+up linearly over the first 2\% of steps and then follows a cosine down
+to zero. On an ordinary four-core laptop CPU a run takes about half a
+minute. Here is the whole interface:
+
+\begin{lstlisting}
+import organism as org              # lab/organism.py
+
+cfg = org.Config()                  # the default recipe
+log = org.train(cfg)                # about 30 s on a CPU
+print(log["n_params"])              # 109312
+print(log["final_val"])             # val loss, nats/char
+
+# Every experiment is a small "diff" of the default:
+cfg2 = cfg.replace(lr=1e-2, seed=1)
+log2 = org.train(cfg2)
+\end{lstlisting}
+
+\noindent The log holds the training loss at every step, the validation
+loss every 50 steps, the gradient norm, the size of each update, and the
+learning rate, which is everything we'll need for diagnosis.
+
+\subsection{What does a loss of 2.2 mean?}\label{sec:ch01-meaning}
+
+Train the default organism and its validation loss ends at about $2.22$.
+Is that good? A number like that is meaningless until you can place it,
+so let's build some reference points.
+
+The loss is the average, over every character in the validation text, of
+$-\ln q(\text{actual next character})$, where $q$ is the probability the
+model assigned (the cross-entropy of \seevol{3}{Chapter~7}). It is measured
+in \emph{nats} because we use the natural logarithm. The first reference
+point is a model that knows nothing and spreads its probability evenly
+over the 49 symbols. Every character then costs $-\ln(1/49) = \ln 49 =
+3.89$ nats. A freshly initialised organism is very close to this ignorant
+guesser, because its outputs start out nearly equal; at step 0 its loss is
+about $3.91$. The small excess is not a bug, and it's worth seeing exactly
+where it comes from.
+
+\begin{whybox}{Why does training start at 3.91 and not exactly $\ln 49 = 3.892$?}
+The output logits are $z_v = \vect{h}\T\vect{w}_v$ for each symbol
+$v=1,\dots,49$, where $\vect{h}\in\R^{64}$ is the final LayerNorm's output
+and $\vect{w}_v\in\R^{64}$ is column $v$ of the head. LayerNorm rescales
+$\vect{h}$ so that its 64 coordinates have mean 0 and variance 1 (its
+gains start at 1 and its biases at 0). Variance 1 with mean 0 means
+$\frac{1}{64}\sum_i h_i^2 = 1$, so $\norm{\vect{h}}^2 = 64$. The head starts with independent
+entries drawn from $\mathcal{N}(0, 0.02^2)$. A sum of independent Gaussians
+is Gaussian, so each logit is $z_v \sim \mathcal{N}(0,\sigma^2)$ with
+\begin{equation*}
+  \sigma^2 = \norm{\vect{h}}^2 \times 0.02^2 = 64 \times 0.0004 = 0.0256 .
+\end{equation*}
+The loss on a character $y$ is $\ln\sum_v e^{z_v} - z_y$. The second term
+averages to zero: at initialisation the weights know nothing about which
+$y$ is correct. For the first term, recall that a Gaussian
+$z\sim\mathcal{N}(0,\sigma^2)$ has $\E[e^{z}] = e^{\sigma^2/2}$ (the
+moment-generating function from \seevol{3}{Chapter~4}). So
+\begin{equation*}
+  \ln \sum_{v} e^{z_v} \;\approx\; \ln\Big(49\, \E[e^{z}]\Big)
+  = \ln 49 + \frac{\sigma^2}{2} = 3.892 + 0.013 = 3.905 .
+\end{equation*}
+(The ``$\approx$'' replaces a sum of 49 random terms by 49 times its average,
+which is accurate to about $0.001$ here.) Random logits make the model
+slightly \emph{over}confident about the wrong things, and that costs
+$\sigma^2/2$. Measured over 20 random initialisations, the step-0 loss
+averages $3.905$, with individual draws scattered by about $0.01$ around
+that. The useful habit is the check itself: if your step-0 loss is far from
+$\ln V$, something in the initialisation or the loss is broken.
+\end{whybox}
+
+A slightly smarter reference model uses only how common each character
+is: space is about 17\% of the text, \texttt{e} about 9\%, \texttt{z}
+almost never. Smarter still, a \emph{bigram} model predicts the next
+character from the current one by counting, in the training text, how often
+each pair occurs; a trigram model uses the last two characters, and so on.
+These \emph{$n$-gram} models (\seevol{7}{Chapter~2}) are nothing but tables
+of counts, with a little smoothing so that unseen combinations don't get
+probability zero.
+
+\begin{predict}{A neural network against a table of counts}
+Fit character $n$-gram models on exactly the organism's training text and
+score them on its validation text. The default organism scores about
+$2.22$. Which is the \emph{smallest} $n$ for which the plain counting table
+beats the trained organism?
+\begin{enumerate}[label=(\alph*)]
+\item $n=2$ (one character of context);
+\item $n=3$ (two characters);
+\item $n=4$ or $5$;
+\item none: no counting table beats a trained Transformer.
+\end{enumerate}
+\end{predict}
+
+Before the answer, two more ways to read the number. Exponentiating undoes
+the logarithm, and $e^{\text{loss}}$ is called the \emph{perplexity}: the
+number of equally likely options that would leave you as uncertain as the
+model is on average. (A fair choice among $k$ options costs $\ln k$ per
+character, so its perplexity is exactly $k$.) And dividing by $\ln 2$ converts nats into bits, the
+number of yes/no questions per character. For the organism, $e^{2.22}
+\approx 9.2$ and $2.22/\ln 2 \approx 3.2$ bits. On average, then, the
+organism has narrowed 49 possible next characters down to the uncertainty
+of a fair choice among about nine.
+
+Bits are worth a second look, because they make the loss tangible. Prediction
+is compression (\seevol{3}{Chapter~7}): fed into an arithmetic coder, a model
+with a loss of $L$ nats per character can store text in about $L/\ln 2$ bits
+per character. The organism would squeeze this book's 8-bit characters into
+about $3.2$ bits each, a 60\% saving. The large language models behind
+chatbots are scored by exactly the same number, the average $-\ln q$ of the
+next token, only per token rather than per character and pushed down over
+trillions of tokens instead of a million characters.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch01_ladder.pdf}
+\caption{Where the organism's loss sits. The solid curve is the default
+organism's validation loss during training (seed~0); the dashed lines are
+counting models fitted on the same training text and scored on the same
+validation text, with their smoothing chosen on a held-out slice of the
+training text; note the logarithmic step axis. Notice the pause at the
+bigram line, as if the model first learns which letter tends to follow
+which and only then starts to use more context, and that it stops short
+of the trigram line: by this yardstick, 600 steps of training buys between
+one and two characters of context.}
+\label{fig:ch01-ladder}
+\end{figure}
+
+\begin{reveal}
+\textbf{(b), $n=3$.} The trigram table, which looks only at the previous two
+characters, scores $2.06$ and beats the organism. Every counting model
+from the bigram up appears as a dashed line in
+Figure~\ref{fig:ch01-ladder}, alongside the organism's validation loss as
+it trains. The organism overtakes the
+unigram model after about a dozen steps, lingers just above the bigram
+line from roughly step 80 until somewhere past step 120, slips below it, and finishes between
+the bigram and trigram lines.
+\end{reveal}
+
+The trigram table wins, but not because counting is a better idea than
+attention. The table has the luxury of having read all 3.8~million training characters, and has 17{,}763
+distinct entries; the 5-gram table, at $1.52$, has a quarter of a million.
+The organism has seen a third of the text, once, and squeezed what it
+learned into 109{,}312 numbers. Give it more steps or more parameters and
+its loss keeps falling (Chapter~\ref{ch:02} measures how fast). The real
+lesson is about baselines: without the dashed lines, ``2.22'' sounds like
+an achievement. With them, it is an honest small model that has learned
+more than one character of context can tell you, and less than two.
+
+What has the organism actually learned? Samples tell you more than any
+single number. Figure~\ref{fig:ch01-samples} shows text drawn from the
+organism one character at a time, feeding each sampled character back in
+(the procedure of \seevol{8}{Chapter~6}), at four moments of training.
+
+\begin{figure}[t]
+\centering
+\footnotesize
+\begin{tabular}{@{}r>{\raggedright\arraybackslash}p{0.80\linewidth}@{}}
+\textsf{\small step 0} & \texttt{\textcolor{black!45}{the gradient }y-{}f-{}nt;ry 8xo.\allowbreak{}nverik8mw!-{}\allowbreak{}7ylf?xd292( yvb3:1k;\allowbreak{}xw8e;5.h,\allowbreak{}hc::\textquotesingle{}ul\textcolor{black!35}{\P}\allowbreak{}46;li2.?fv\textquotedbl{}s1 4),\textquotedbl{}4k9i;b;gqn5hq\textcolor{black!35}{\P}\allowbreak{}ktd2q64s\textquotesingle{}2,\allowbreak{}ozi!jkbk95\allowbreak{}eqr4u0;\allowbreak{}7qtpdilmn0?\allowbreak{}9.80(5wbwhex.\allowbreak{}m9xf}\\[3pt]
+\textsf{\small step 50} & \texttt{\textcolor{black!45}{the gradient }ow . ls o theran lagrciy, pe \textquotedbl{}ccorit on sthescis tis ta wrthe\textcolor{black!35}{\P}\allowbreak{}npte sty nuniarutsiguit uechife\textcolor{black!35}{\P}\allowbreak{} lapisintithe ) e erochepllus me chean, toovin nceiterg }\\[3pt]
+\textsf{\small step 150} & \texttt{\textcolor{black!45}{the gradient }ow x lung thes manchilixtince. aropuane sth wher tis t atsth \textcolor{black!35}{\P}\allowbreak{}moularr, nten s. x erat wameran\textcolor{black!35}{\P}\allowbreak{} l serinthing ) e ermamerentinee chall, tllyen nacis th }\\[3pt]
+\textsf{\small step 600} & \texttt{\textcolor{black!45}{the gradient }nugt ith ase the lais nuthe cupditit of\textcolor{black!35}{\P}\allowbreak{}mpomples tis thatron \textcolor{black!35}{\P}\allowbreak{}noul stwany o susthe dobud gram\textcolor{black!35}{\P}\allowbreak{} landef the of\textquotesingle{}s adep ingentople chally. thion machndine}\\[3pt]
+\end{tabular}
+\caption{The organism writing, at four moments of training (seed~0).
+Each sample starts from the prompt \texttt{the gradient} (gray) and adds
+150 characters, each drawn from the model's predicted distribution with
+no adjustments (temperature 1); \textcolor{black!35}{\P} marks a newline.
+Notice the order of what is learned: first which characters are common,
+then short clumps that look like syllables and the commonest words,
+then longer word-shaped strings, with real words (\texttt{the},
+\texttt{of}) mixed in with near misses.}
+\label{fig:ch01-samples}
+\end{figure}
+
+At step 0 the output is uniform noise over the 49 symbols, digits and
+punctuation as likely as letters. By step 50 the organism has learned that
+text is mostly lower-case letters in short clumps separated by spaces, and
+the clumps already lean on common pieces such as \texttt{the}. By step 150
+it has picked up a quirk of its corpus: a lone \texttt{x}, which is what
+every equation became when the text was cleaned. By step 600 it writes
+word-shaped strings, a few of them real (\texttt{the}, \texttt{of},
+\texttt{gram}), with full stops and line breaks in plausible places, and no
+meaning whatsoever. This is what a context of one or two characters looks
+like when you write with it.
+
+% ------------------------------------------------------------
+\section{One run is an anecdote}\label{sec:ch01-noise}
+
+Run the default organism again with a different random seed and you get a
+different number. Not very different, but different, and every comparison
+you ever make has to be judged against that wobble. Where does it come
+from, and how big is it?
+
+The organism has exactly two sources of randomness. The \emph{init seed}
+draws the initial weights. The \emph{data seed} decides which 32 windows
+make up each batch, and so the order in which the text is seen. There is
+no dropout, and on our CPU there is no hidden third source: unlike many
+GPU kernels, the arithmetic here is deterministic, so the same computation
+with the same seeds gives the same bits.\sidenote{We checked this the direct
+way, by training an exact copy of a run in lockstep with it. After 600 steps
+all 109{,}312 weights still matched to the last bit.}
+
+\begin{predict}{How big is the wobble?}
+Train the default organism with six seeds, $0$ to $5$, each run using
+the same number for its init seed and its data seed. The sample standard
+deviation of the six final validation losses, $\sigma_{\text{seed}}$, is
+closest to
+\begin{center}
+$0.0003$ \qquad $0.001$ \qquad $0.003$ \qquad $0.01$ \qquad $0.03$.
+\end{center}
+\end{predict}
+
+The two seeds do quite different jobs. The init seed decides where in the
+space of 109{,}312 weights the run starts; the data seed decides the route,
+the sequence of 600 noisy pushes that move it. You might reasonably expect
+one of them to dominate. A starting point is a lot of randomness, a hundred
+thousand numbers. On the other hand, each batch is only 2048 characters out
+of millions, so the route is random at every single step. The answer has
+practical teeth: anyone who fixes the data order to make two runs
+``comparable'', or averages over init seeds alone, is quietly betting on it.
+
+\begin{predict}{Which seed matters?}
+Now vary only one source at a time: init seeds $0$ to $5$ with the data
+seed fixed at 0, and data seeds $0$ to $5$ with the init seed fixed at 0
+(six runs each; the seed-0 run belongs to both groups). Compared with
+varying both,
+\begin{enumerate}[label=(\alph*)]
+\item varying only the init seed gives most of the spread; data order barely matters;
+\item varying only the data order gives most of the spread; init barely matters;
+\item neither dominates: each alone gives most of the full spread.
+\end{enumerate}
+\end{predict}
+
+Figure~\ref{fig:ch01-seeds} has the answers to both questions, and the
+training curves behind them. Before you look, notice one thing about
+panel~(a): the raw per-step training loss (the gray fuzz) jumps around by
+far more than the final losses differ from one seed to the next. We'll
+come back to that fuzz in Section~\ref{sec:ch01-curves}; it is mostly
+\emph{not} seed noise.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_seeds.pdf}
+\caption{Seed-to-seed variation of the default organism. (a) Training loss
+(raw, and averaged over 25 steps) and validation loss for six runs that
+differ in both seeds, over the second half of training. (b) Final
+validation loss when both seeds vary, when only the initialisation varies,
+and when only the order of the data varies; bars show the mean $\pm$ one
+standard deviation. The seed-0 run belongs to all three groups (it is the
+top point in each). Notice that the training curves cross and recross, and
+that either source of randomness alone spreads the final losses almost as
+widely as both together.}
+\label{fig:ch01-seeds}
+\end{widefigure}
+
+\begin{reveal}
+\textbf{0.03, and (c).} The six final losses run from $2.148$ to $2.216$,
+with sample standard deviation $\sigma_{\text{seed}} = 0.027$
+(Figure~\ref{fig:ch01-seeds}b). That is ten times what the CS\,312 staff
+measured for their 35-million-parameter model, and it is the first
+lesson about small models: they are noisy, and a difference of $0.02$
+between two single runs of the organism means nothing at all.
+
+Varying only the initialisation gives a standard deviation of $0.022$;
+varying only the data order gives $0.018$. Neither source is negligible,
+and each alone produces most of the full spread. With six runs per group,
+each of these estimates is itself uncertain by about 30\%, so don't read
+much into $0.022$ versus $0.018$.
+
+How much is ``most''? The numbers fit simple addition of two independent
+noise sources: $0.022^2+0.018^2 \approx 0.028^2$, close to the measured
+$0.027^2$, with each source alone giving 70--80\% of the full spread. Six
+seeds can't rule out 100\% either, and they lean on seed~0, the worst run in
+every group (without it: $0.011$, $0.014$ and $0.020$). CS\,312, and studies
+of image classifiers, report the stronger claim that any one source explores
+nearly the whole range; our noisy organism supports only ``neither
+dominates''.
+\end{reveal}
+
+Why would either source alone get so close to the full spread? A
+natural guess is chaos: training
+amplifies \emph{any} difference, however small, until the runs are as
+different as they can be. That is exactly what the bet at the start of the
+chapter was probing, and we now have the reference point it needs.
+
+\begin{reveal}
+\textbf{(a), at the organism's default learning rate.} The two runs end
+with \emph{identical} validation losses, $2.216112$, the same in every digit
+that 32-bit arithmetic can hold. The nudge was not erased: in
+Figure~\ref{fig:ch01-butterfly}a (blue) the distance between the two sets
+of weights jumps by a factor of about 300 in the first step and then creeps
+up steadily, to $6\times10^{-7}$ of the weights' size by step 600. But that
+is far too small to move the loss. Even a much bigger kick, changing one
+character of the first batch (purple), leaves the weights less than 2\%
+apart and changes the final loss by under $0.001$, about 3\% of
+$\sigma_{\text{seed}}$.
+
+Raise the learning rate and the story changes (green and coral). At
+$10^{-2}$ the same one-ulp nudge grows roughly tenfold every 40 steps
+between steps 80 and 200, until the two runs' weights differ by about 9\%.
+At $3\times10^{-2}$ it grows a thousandfold between steps 13 and 20, and the
+runs end up as far apart in weight space as two unrelated seeds. That is
+chaos in the technical sense: nearby starting points separating
+exponentially fast. Even so, their final losses differ by only $0.009$ at
+$3\times10^{-2}$ and $0.0001$ at $10^{-2}$ (panel b), well under
+$\sigma_{\text{seed}}$: weights can drift far apart while the losses stay
+close, a puzzle we come back to below.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_butterfly.pdf}
+\caption{The butterfly test. Each curve compares a run with a perturbed
+copy of itself: one weight nudged by one ulp at initialisation, at three
+learning rates, or one character changed in the first batch. (a) Distance
+between the two sets of weights, divided by the size of the unperturbed
+weights; the dashed line compares two unrelated seeds. (b) The difference
+between their validation losses; the dashed line is $\sigma_{\text{seed}}$
+at the default learning rate. The default-rate nudge has no curve in (b):
+its two runs never differ in validation loss at all. Notice the straight,
+steep segments in (a) at the higher learning rates: exponential growth, the
+signature of chaos.}
+\label{fig:ch01-butterfly}
+\end{widefigure}
+
+Why should the size of the step decide whether small differences grow?
+Take the simplest possible case, gradient descent on a quadratic loss
+$\lambda\theta^2/2$ with curvature $\lambda>0$ along some direction
+$\theta$ (\seevol{2}{Chapter~5}). Its gradient is $\lambda\theta$, so two runs
+that differ by a small amount $\delta_t$ along that direction have gradients
+that differ by $\lambda\delta_t$, and take steps that differ by
+$\eta\lambda\delta_t$. Hence
+\begin{equation*}
+  \delta_{t+1} = \delta_t - \eta\lambda\,\delta_t = (1-\eta\lambda)\,\delta_t .
+\end{equation*}
+If $0<\eta\lambda<2$, then $\abs{1-\eta\lambda}<1$ and the difference shrinks
+every step; if $\eta\lambda>2$, then $\abs{1-\eta\lambda}>1$ and it grows,
+by the same factor each step, which is exponential growth. A real network
+trained with Adam is not a fixed quadratic, but the moral survives: the
+larger the product of the step size and the local curvature, the more
+readily small differences are amplified. Chapter~\ref{ch:04} shows that training tends
+to drift towards exactly the boundary $\eta\lambda\approx 2$, the
+\emph{edge of stability}, which is why chaos is common in practice.
+
+Published results on larger models look more like our high-learning-rate
+runs. A 2021 study by Cecilia Summers and Michael Dineen found, for image
+classifiers, that changing a single bit of a single initial weight
+produced about as much run-to-run variability as changing the whole seed,
+and in CS\,312's language model a single changed token produced
+differences of the same order as the seed-to-seed spread. Our organism at
+its default settings happens to sit in the calm regime. The broader lesson is
+that whether a perturbation fades or takes over is itself a property of the
+training run, one you can measure, and one that can change when a single
+hyperparameter changes.
+
+One more puzzle hides in Figure~\ref{fig:ch01-butterfly}a. Two unrelated
+seeds end with weights about 90\% apart, relative to the weights' own size.
+They started only 42\% apart (the dashed line at step 0; the LayerNorm
+gains, which start at exactly 1 in every run, keep that number down), so
+training has carried them further apart, not closer together. Yet their
+losses differ by only $0.06$, about two standard deviations. How can such different weights compute
+such similar functions? Partly because a network has enormous symmetry.
+The 256 hidden units of an MLP can be shuffled into any order without
+changing what the network computes, provided the weights going in and coming
+out are shuffled to match, and the same is true of the four attention heads.
+A trained network has astronomically many exact copies of itself,
+scattered all over weight space, and two seeds can land near different
+copies. Chapter~\ref{ch:04} explores what this does to the shape of the
+loss landscape.
+
+\subsection{How many seeds?}\label{sec:ch01-howmany}
+
+Suppose a change truly improves the loss by $\delta$. We run $n$ seeds of
+the default and $n$ seeds of the change and compare the two means. Each
+mean has variance $\sigma_{\text{seed}}^2/n$ (the variance of an average of
+$n$ independent runs), and since the two means are independent, the
+variance of their difference is the sum, $2\sigma_{\text{seed}}^2/n$.
+Its standard error is therefore $\sigma_{\text{seed}}\sqrt{2/n}$. The usual rule of
+thumb (\seevol{3}{Chapter~6}) trusts a difference larger than two standard
+errors, so to resolve $\delta$ we need
+\begin{equation}
+  \delta > 2\,\sigma_{\text{seed}}\sqrt{\frac{2}{n}}
+  \quad\Longleftrightarrow\quad
+  n > \frac{8\,\sigma_{\text{seed}}^2}{\delta^2} .
+  \label{eq:ch01-seeds}
+\end{equation}
+For the organism, with $\sigma_{\text{seed}}=0.027$, resolving an
+improvement of $\delta=0.02$ takes $n > 8\times0.027^2/0.02^2 = 14.6$, so 15
+seeds of each configuration: 30 runs. An improvement of $0.01$ takes 59
+seeds each. Even that is optimistic. If the true effect is exactly
+$\delta$, the measured difference is equally likely to land above or below
+it, so the two-standard-error rule detects it only about half the time.
+The chance of detecting a real effect is called the \emph{power} of the
+comparison, and 80\% is the conventional target. For that, the true
+$\delta$ must sit far enough above the threshold that the measurement
+falls below the threshold only 20\% of the time. A Gaussian falls more than
+$0.84$ standard deviations below its mean 20\% of the time, so we need
+$\delta \ge (1.96 + 0.84)$ standard errors, using the more precise $1.96$
+for the threshold. Squaring as before, the factor $8$ becomes
+$2\times(1.96+0.84)^2\approx 15.7$: roughly twice as many seeds
+(Figure~\ref{fig:ch01-stats}b).
+
+Numbers like these explain a lot about how experimental deep learning is
+actually done. Small effects are not worth chasing on small models; they
+are worth chasing only where the noise is smaller, which usually means
+bigger models trained for longer, where each run is expensive. So
+people look for effects big enough to see with three seeds, and they
+squeeze every bit of noise they can out of the comparison. One kind of
+noise is easy to remove entirely.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_stats.pdf}
+\caption{Two tools for comparisons. (a) The losses of two trained organisms
+(seeds 0 and 1) on the same 64 validation batches. Batches differ a lot in
+difficulty, but the two models agree about which batches are hard, so
+their \emph{differences} vary nearly four times less than either loss does. (b) The
+smallest true improvement that a comparison of $n$ seeds against $n$ seeds
+can resolve, for the organism's $\sigma_{\text{seed}}$, by the
+two-standard-error rule and with 80\% power. Notice how slowly the curves
+fall: halving the resolvable difference costs four times as many runs.}
+\label{fig:ch01-stats}
+\end{widefigure}
+
+\begin{whybox}{Why does evaluating both models on the same batches help so much?}
+Validation loss is itself an estimate: an average over a finite sample of
+text. The organism's validation loss averages 8 fixed batches of 64
+windows, and a single batch's loss varies, from batch to batch, with
+standard deviation $s=0.031$ (Figure~\ref{fig:ch01-stats}a). So one model's
+validation loss has a standard error of $0.031/\sqrt8 = 0.011$ as an
+estimate of its loss on all possible text.
+
+Now compare two models. If each were scored on its \emph{own} random
+batches, the two errors would be independent and the variance of the
+difference would be the sum of the variances, a standard error of
+$\sqrt2\times0.011 = 0.016$. Scored on the \emph{same} batches, the errors
+are almost the same error: a batch that is hard for one model is hard for
+the other. In Figure~\ref{fig:ch01-stats}a the two models' batch losses
+have correlation $\rho = 0.97$, and the per-batch differences have standard
+deviation $0.008$, giving a standard error of $0.008/\sqrt8 = 0.003$ for
+the difference. That is five times sharper than unpaired evaluation, for
+free. Exercise~\ref{ex:ch01-paired} derives the general formula,
+$\Var(\text{difference}) = 2s^2(1-\rho)/m$ for $m$ batches.
+\end{whybox}
+
+Pairing removes noise in the \emph{evaluation}, which is all there is when
+you compare two fixed checkpoints. It does nothing about seed noise. Could
+you pair seeds too, running A and B with the same seeds? That helps only
+if a seed's luck carries over from A to B. In our two-seed sweep it seemed
+to between nearby learning rates (seed~1 beat seed~0 by about $0.05$ at
+both $3\times10^{-3}$ and $10^{-2}$), but not between the two-block and
+four-block models of Section~\ref{sec:ch01-ab}, which share no weights at
+all. Suggestive, no more; with two seeds you can't tell.
+
+% ------------------------------------------------------------
+\section{Searching on a log grid}\label{sec:ch01-sweeps}
+
+The organism's recipe has a learning rate of $3\times10^{-3}$, a value
+that would look familiar in many small-Transformer codebases. Is it the
+best one? The only way to know is a \emph{sweep}: train at several values,
+keep the best. That sounds too simple to need a section, and yet sweeps are
+where a large share of wrong conclusions in deep learning are born. Two
+habits prevent most of them.
+
+\paragraph{Habit 1: space the grid by factors, not steps.} Suppose you want
+to try learning rates between $10^{-4}$ and $3\times10^{-2}$ with six runs.
+An evenly spaced grid would be $0.0001, 0.006, 0.012, \dots, 0.03$: five of
+the six points above $0.005$, and nothing at all between $0.0001$ and
+$0.006$, the range where the default lives. The learning rate multiplies
+every update, so what matters is the \emph{ratio} between two values:
+going from $10^{-4}$ to $2\times10^{-4}$ doubles every step, exactly as
+going from $10^{-2}$ to $2\times10^{-2}$ does. The natural grid is
+therefore geometric, $10^{-4}, 3\times10^{-4}, 10^{-3}, 3\times10^{-3},
+\dots$, each point about $\sqrt{10}\approx 3.16$ times the last. The same
+holds for any quantity that acts by multiplication: weight decay, batch
+size, initialisation scale, model width, the number of training steps. Plot
+such sweeps with a logarithmic horizontal axis, and the loss usually
+traces a smooth bowl.
+
+\paragraph{Habit 2: never trust an optimum at the edge of the grid.}
+If the best value is the largest (or smallest) one you tried, you have not
+found an optimum; you have found a direction. The real optimum could be just
+past the edge, or far past it.
+
+\begin{predict}{Off the edge of the grid}
+A colleague sweeps the organism's peak learning rate over $\{10^{-4},
+3\times10^{-4}, 10^{-3}, 3\times10^{-3}\}$, seed 0, everything else
+default. The best of the four is $3\times10^{-3}$, at the edge. We extend
+the grid to $10^{-2}$ and $3\times10^{-2}$. What happens?
+\begin{enumerate}[label=(\alph*)]
+\item Both new points are worse: $3\times10^{-3}$ was the optimum after all.
+\item $10^{-2}$ is better than $3\times10^{-3}$ by more than $2\sigma_{\text{seed}}$; $3\times10^{-2}$ is worse.
+\item Both new points are better, and the optimum is further still.
+\item $10^{-2}$ is within $2\sigma_{\text{seed}}$ of $3\times10^{-3}$ (a tie); $3\times10^{-2}$ is worse by more than $2\sigma_{\text{seed}}$, or diverges.
+\end{enumerate}
+\end{predict}
+
+Notice that the question compares the new points with
+$\sigma_{\text{seed}}$, not with each other: whatever happens, we want to
+know whether it is bigger than the wobble we measured in
+Section~\ref{sec:ch01-noise}. So we ran the whole extended grid with two
+seeds.
+
+\begin{reveal}
+\textbf{(b).} Extending the grid changes the conclusion
+(Figure~\ref{fig:ch01-sweep}). At $10^{-2}$ the final loss is $2.065$
+(seed~0) and $2.012$ (seed~1), about $0.15$ below $3\times10^{-3}$ for both
+seeds, which is between five and six times $\sigma_{\text{seed}}$. At $3\times10^{-2}$
+the loss shoots back up to $2.53$. The optimum is now bracketed, and it is
+not where the colleague's grid said.
+
+The surprise is bigger than it looks: the organism's own default learning
+rate is three times smaller than the best value on this grid. (We leave
+the default alone, because every chapter of this volume depends on it. It is
+a useful reminder that a default is a choice somebody made, not an optimum
+somebody proved.) Notice also the \emph{shape} of the extended sweep: a
+gentle slope on the left, where training is merely slow, and a steep wall on
+the right, where it becomes unstable. That lopsided bowl is the subject of
+Chapter~\ref{ch:02}.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_sweep.pdf}
+\caption{Never trust an edge optimum. (a) The colleague's sweep: final
+validation loss falls all the way to the largest learning rate tried. (b)
+The same sweep extended by two points and repeated with a second seed
+(circles and squares; the line joins the means). The bar shows
+$\pm2\sigma_{\text{seed}}$ around the best mean. Notice that the
+differences between seeds (up to $0.06$) are small next to the differences
+between learning rates, and that the right-hand side of the bowl is much
+steeper than the left.}
+\label{fig:ch01-sweep}
+\end{widefigure}
+
+Two more lessons hide in panel (b). First, the gap between the best and
+second-best grid points ($0.15$) is far larger than the noise, so two
+seeds were plenty here; near a flat optimum you would need more. Second,
+a factor-of-three grid can only tell you the optimum to within a factor of
+about three. If that matters, refine around the bracket (try $5\times10^{-3}$,
+$7\times10^{-3}$, $1.5\times10^{-2}$), but do it \emph{after} bracketing,
+never instead of it. Exercise~\ref{ex:ch01-parabola} asks what fitting a
+parabola through three grid points can and cannot tell you.
+
+% ------------------------------------------------------------
+\section{Is A better than B?}\label{sec:ch01-ab}
+
+Most experiments are comparisons. A new architecture against the old
+one, an optimiser against Adam, a data filter against none. ``Is A better
+than B?'' sounds like a question with a yes-or-no answer, and it is the
+question on which the most careful-looking work goes wrong, in three
+standard ways.
+
+\begin{enumerate}
+\item \textbf{Noise.} The difference is smaller than the run-to-run
+spread. We have dealt with this one: measure $\sigma_{\text{seed}}$, use
+enough seeds, evaluate both on the same data.
+\item \textbf{Tuning.} B was run at hyperparameters chosen for A. The
+learning rate that suited the old model rarely suits the new one exactly,
+so B is handicapped, or, if B came with a fresh sweep and A did not,
+flattered.
+\item \textbf{Compute.} B costs more. A bigger model, a longer run or an
+extra forward pass often wins just by spending more arithmetic, and the
+fair question is whether A would have won if given the same budget.
+\end{enumerate}
+
+None of these is hypothetical. A 2018 study by G\'abor Melis, Chris Dyer
+and Phil Blunsom re-tuned a plain LSTM language model with a large
+hyperparameter search and found that it beat several more recent and
+more elaborate architectures that had been reported as improvements.
+The same year, a large study of generative adversarial networks by Mario
+Lucic and colleagues gave each of several popular GAN variants the same
+search budget and many random restarts, and found no evidence that any of
+them consistently beat the original 2014 formulation. In both cases, much
+of the reported progress had been tuning and noise.
+
+Let's watch all three confounds on one honest question: is the organism
+better with four Transformer blocks instead of two? The 4-block organism
+has 208{,}128 parameters, $1.90$ times as many, so each of its steps costs
+about $1.9$ times as much arithmetic.\sidenote{By the $C\approx 6ND$ rule of
+\seevol{8}{Chapter~3}: training compute is about six operations per
+parameter per token. With the same tokens, compute scales with $N$.}
+
+\begin{predict}{Deeper, at the same price}
+Two-block organism (default) versus four-block organism
+(\texttt{n\_layer=4}, everything else default). Three comparisons:
+(1)~both at the default learning rate, 600 steps; (2)~each at its own best
+learning rate from $\{10^{-3}, 3\times10^{-3}, 10^{-2}, 3\times10^{-2}\}$, 600 steps;
+(3)~\emph{compute-matched}: the two-block organism gets $1.9\times$ as many
+steps (1{,}142), so both runs cost the same. In comparison (3), which
+model has the lower validation loss?
+\begin{enumerate}[label=(\alph*)]
+\item the four-block model, by more than $2\sigma_{\text{seed}}$;
+\item a tie: within $2\sigma_{\text{seed}}$;
+\item the two-block model, by more than $2\sigma_{\text{seed}}$.
+\end{enumerate}
+\end{predict}
+
+Comparison (3) is the one that decides whether the extra blocks are worth
+building, since in practice you pay for compute, not for steps. It is also
+the one most often skipped.
+
+\begin{reveal}
+\textbf{(c), and not by a little.} Figure~\ref{fig:ch01-ab} shows all three
+comparisons. We ran two seeds of almost everything; the one exception is
+noted.
+
+\emph{(1) At the default learning rate}, the four-block model scores
+$2.201$ and $2.198$ for seeds 0 and 1, the two-block model $2.216$ and
+$2.156$. The difference of the means, $0.013$, is half of
+$\sigma_{\text{seed}}$: no detectable effect. And look at what a single
+seed would have told you. Seed 0 says the deeper model wins by $0.016$;
+seed 1 says it loses by $0.043$.
+
+\emph{(2) Each at its best learning rate}, both models prefer $10^{-2}$ (we
+checked $3\times10^{-2}$ for both; each was far worse). There the
+two-block model scores $2.065$ and $2.012$, the four-block model $2.121$
+and $2.141$: the \emph{shallower} model is better by $0.09$, more than three
+times $\sigma_{\text{seed}}$, and all four runs agree on the order. Tuning
+didn't just change the size of the effect; it revealed one that the
+untuned comparison hid.
+
+\emph{(3) At equal compute}, the two-block model trained for 1{,}142 steps
+reaches $1.786$ at $10^{-2}$ (one seed only), and $1.901$ and $1.876$ at
+$3\times10^{-3}$, against the four-block model's best mean of $2.13$. The
+gap is about $0.35$ at the better learning rate, more than ten times
+$\sigma_{\text{seed}}$, and still $0.24$ if you trust only the two-seed
+pair at $3\times10^{-3}$. (The longer run's best learning
+rate sits at the edge of the two we tried, but a better rate could only
+widen the gap.) For an organism this small and a budget this short, spending
+compute on more steps beats spending it on more depth by a wide margin.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_ab.pdf}
+\caption{One question, three answers. (a) Final validation loss against
+learning rate for the two-block (default) and four-block organisms, 600
+steps each; dots are individual seeds, lines join the means, and the
+dashed line marks the default learning rate. (b) Validation loss against
+training compute, in units of one default run, for each model at its best
+learning rate. Notice that at the default learning rate the two curves in
+(a) overlap, that at their best learning rates the shallower model is
+ahead, and that in (b) the shallow model given the deep model's budget
+pulls away entirely.}
+\label{fig:ch01-ab}
+\end{widefigure}
+
+Don't over-learn the specific result. ``Depth doesn't help'' is not the
+lesson; at larger scales and longer budgets, deeper models routinely win,
+and Chapters~\ref{ch:02} and~\ref{ch:06} look at how the best shape and
+size of a model depend on the budget. The lesson is that the same question
+had three different answers depending on what was held fixed, and only the
+third answered the question anyone actually cares about.
+
+\begin{inpractice}
+A checklist for any ``A beats B'' claim, yours or someone else's.
+(1)~\emph{Noise:} how many seeds, and how does the difference compare with
+$\sigma_{\text{seed}}$? (2)~\emph{Tuning:} was the learning rate (at least)
+swept for each variant separately, with the optimum bracketed? Was the
+baseline given as much tuning effort as the new method? (3)~\emph{Compute:}
+are the two compared at equal training compute, or equal wall-clock time,
+or is one simply bigger or longer? (4)~\emph{Evaluation:} same validation
+data, same metric, computed by the same code? (5)~\emph{Scale:} does the
+conclusion hold at a second model size? A claim that survives all five is
+worth taking seriously; most survive two or three.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{When the numbers lie: a debugging ritual}\label{sec:ch01-debug}
+
+Everything so far assumed the code is right. Usually it isn't, at first,
+and the cruel thing about deep-learning bugs is that most of them don't
+crash. A network is an adaptable thing pushed by gradient descent towards
+whatever lowers the loss; give it a broken pipeline and it will make the
+best of it, and print a loss that goes down.
+
+\seevol{5}{Chapter~8} gave a short ritual for catching bugs before they
+waste a week. It takes a minute on the organism, so let's run it.
+
+\paragraph{1. Check the loss at step 0.} It should be close to $\ln V$
+for a $V$-way prediction. The organism starts at $3.91$ against $\ln
+49=3.89$, and the whybox in Section~\ref{sec:ch01-meaning} accounted for
+the difference.
+
+\paragraph{2. Overfit one batch.} Feed the model the same batch of
+2048 predictions at every step. A model that can't drive the loss on one batch
+towards zero has something broken between its data and its loss: frozen
+weights, a learning rate of zero, a gradient that never reaches some
+parameters. The organism passes: its loss on that batch falls to $0.013$
+(Figure~\ref{fig:ch01-bugs}e). Notice the dashed line in the same panel,
+though. Its validation loss climbs to $10.6$, nearly three times the
+loss of a uniform guess. It has memorised 2048 characters and become
+confidently wrong about everything else. That is exactly what we asked for.
+
+\paragraph{3. Watch the gradient norm.} The total norm of the gradient,
+logged at every step, is the stethoscope of training. In a healthy run it
+has a characteristic shape (the gray curve in
+Figure~\ref{fig:ch01-bugs}f): about $1.2$ at the start, so the clip at $1$
+bites for the first few steps; a quick fall to about $0.4$, where it stays
+until around step 200; then a rise to about $1.3$ over the second half of
+training, where the clip is active on most steps. That late rise looks
+alarming and is normal for this recipe (Chapter~\ref{ch:03} explains why).
+No shape is ``correct'' in general. What matters is that you know your
+run's normal shape, because departures from it are the earliest warning
+you get, often long before the loss shows anything.
+
+The ritual catches bugs that stop training. The nastier ones let training
+proceed. Here are three, planted in the organism on purpose. Each is a
+one-line slip that real people make.
+
+\begin{itemize}
+\item \textbf{The leak.} The causal mask in attention is missing, so the
+prediction at position $t$ can attend to positions after $t$, including
+position $t+1$, which holds the very character it is supposed to predict.
+\item \textbf{Two ahead.} An off-by-one in slicing the targets: the model
+is trained to predict the character \emph{two} positions ahead, not the
+next one.
+\item \textbf{The tiny dataset.} An indexing slip (\texttt{ids[:20000]}
+where \texttt{ids[20000:]} was meant, say) leaves only the first 20{,}000
+training characters. The run still takes 600 steps, so it reads those
+characters about 60 times each.
+\end{itemize}
+
+\begin{predict}{Three silent bugs}
+Default organism, seed 0; the healthy run ends with validation loss $2.22$
+and training loss $2.18$ (averaged over the last 50 steps).
+\begin{enumerate}[label=(\roman*)]
+\item The leak: the final validation loss, measured by the same buggy
+model, is closest to\quad $2.2$ \quad$1.0$ \quad $0.3$ \quad $0.04$ \quad
+$0.0001$.
+\item Two ahead: the final training loss (last-50-step average) is
+\quad (a) within $0.1$ of the healthy $2.18$; \quad (b) $0.3$ to $1.0$ higher;
+\quad (c) more than $1.0$ higher, near the uniform $3.89$.
+\item The tiny dataset: by the end, is its validation loss above or
+below the healthy run's, and is it still falling?
+\end{enumerate}
+\end{predict}
+
+Part (i) rewards a little detective work, so try this before reading on:
+\emph{if} the model learns to cheat perfectly, which positions in the
+64-character window can it cheat on?
+
+\begin{reveal}
+\textbf{(i) $0.04$.} The leaky organism's validation loss is $0.041$,
+which is suspiciously, impossibly good: the 5-gram table managed $1.52$.
+And $0.041$ is not an arbitrary small number. Position $t$ can copy its
+answer from position $t+1$, but the last position of the window, $t=64$,
+has no position 65 to peek at. So the best a perfect cheat can do is
+loss $\approx 0$ on 63 positions and an honest loss on the last one. That
+honest loss turns out to be $2.59$, a bit worse than the healthy model, which is reasonable
+for a model that never needed to learn honest prediction, and the floor is
+\begin{equation*}
+  \frac{63 \times 0.00097 + 1 \times 2.59}{64} = 0.041 ,
+\end{equation*}
+where $0.00097$ is the measured average loss on the other positions.
+Figure~\ref{fig:ch01-bugs}b shows the loss by position: a flat floor and
+one tall bar. Notice also the \emph{timing} in panel (a): for the first 150
+steps the leaky model tracks the healthy one, then in about a hundred steps it
+discovers the trick and its loss falls by a factor of fifty.
+
+\textbf{(ii) (b).} The two-ahead model ends at a training loss of $2.82$, $0.64$
+above the healthy run. Predicting two characters ahead is genuinely
+harder (you don't know the character in between), but the curve looks
+perfectly healthy in shape: smooth, decreasing, no spikes
+(Figure~\ref{fig:ch01-bugs}c). Without a reference number, nothing about it
+says ``bug''.
+
+\textbf{(iii) Above, and still falling.} The tiny-data run ends with
+validation loss $2.41$, worse than the healthy $2.22$, while its training
+loss ($1.88$) is far better. Both curves are smooth, and validation is
+still slowly improving at step 600; the classic ``validation turns
+upwards'' signature of overfitting never appears in this run. What gives
+it away is the \emph{gap}: $0.53$ and growing, where the healthy run's
+is $0.03$ (Figure~\ref{fig:ch01-bugs}d).
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_bugs.pdf}
+\caption{Fingerprints of three silent bugs and one deliberate sanity
+check, against the healthy seed-0 run (gray; solid: training loss, 25-step
+average; dashed: validation loss). (a, b) No causal mask: a collapse
+around step 200, to a floor set by the one position that cannot cheat.
+(c) Targets two ahead: a healthy-looking curve, $0.6$ too high. (d) Only
+20{,}000 training characters: a gap that keeps widening. (e) One batch,
+overfitted on purpose. (f) Gradient norms (9-step averages). Notice that
+none of these runs crashed, and only the leak has a curve whose
+\emph{shape} is alarming on its own.}
+\label{fig:ch01-bugs}
+\end{widefigure}
+
+There is a general rule hiding in these results. A bug that makes the
+loss \emph{worse} is hard to spot from the curve alone; you need a
+reference number, a known-good run, or a baseline such as the $n$-gram
+ladder. A bug that makes the loss \emph{better than it should be} is
+easier to spot, but only if you're suspicious of good news. The leak
+would have been obvious to anyone who knew the 5-gram table scores $1.52$.
+Without that number, a loss of $0.04$ might have gone into a paper.
+
+\begin{whybox}{If a loss of 0.04 is impossible, why didn't the model just fail?}
+Because, from the optimiser's point of view, nothing is wrong. Gradient
+descent minimises whatever loss you wrote down, using whatever information
+the forward pass makes available. Without the mask, the forward pass makes
+the answer available, and copying it is the easiest way to lower the loss.
+The network did exactly its job; the \emph{task} was broken. This is the
+same reason reward hacking happens in reinforcement learning (Chapter~\ref{ch:08}):
+an optimiser is a machine for finding the gap between what you asked for
+and what you meant. The defence is never to trust the optimiser's verdict
+on its own task, and to check it against something it couldn't game: a
+baseline like the $n$-gram ladder, or a use of the model that doesn't
+share the bug. Generation is one such use. When the model writes text one
+character at a time, the character it is predicting has not been written
+yet, so there is nothing to copy; a leaky model's samples are no better
+than its one honest position, and its spectacular loss evaporates.
+\end{whybox}
+
+% ------------------------------------------------------------
+\section{Reading loss curves}\label{sec:ch01-curves}
+
+A loss curve is the one diagnostic that every run produces for free, and
+experienced practitioners read it the way a doctor reads an ECG. There are
+three things to look at: its \emph{shape}, the \emph{gap} between its
+training and validation versions, and its \emph{texture}.
+
+\paragraph{Shape.} Figure~\ref{fig:ch01-curves} shows three runs from the
+learning-rate sweep, with their gradient norms underneath. With the
+learning rate too small (a), the loss falls smoothly and slowly, and it
+levels off at the end only because the cosine schedule has run the
+learning rate down to zero, at a loss of $2.79$: the run is starved, not
+broken. With the
+default (b), the loss falls fast at first and keeps improving all the way
+down the cosine schedule. With the learning rate too large (c), nothing
+explodes, which surprises many people. Instead, within the first five
+steps the gradient norm spikes to $13.6$ (the clip at 1 caps the damage),
+and afterwards the run
+creeps down to $2.52$, level with the bigram table, and
+ends with a gradient norm a tenth of the healthy run's. A smooth, flat curve can
+be the signature of a run that has been broken quietly, early on. What
+exactly breaks is a question for Chapters~\ref{ch:02} and~\ref{ch:05}; the
+point here is the fingerprint, and the fact that you'd only spot it by
+logging the gradient norm from the very first step.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch01_curves.pdf}
+\caption{Three loss curves and their gradient norms, from the seed-0
+learning-rate sweep. (a) Too small: slow, smooth, unfinished. (b) The
+default. (c) Too large: an early spike in the gradient norm, then a run
+that is stuck on a high plateau with a gradient norm ten times smaller
+than normal. Notice that the healthy run's gradient norm \emph{rises} in
+the second half; that is normal for this recipe, and Chapter~\ref{ch:03}
+shows that Adam's steps barely notice it.}
+\label{fig:ch01-curves}
+\end{widefigure}
+
+\paragraph{Gap.} The textbook reading of a validation loss above the
+training loss is overfitting. For the healthy organism the gap at the end
+is about $0.03$ to $0.05$ (training $2.18$, validation $2.22$ for seed~0),
+and it is \emph{not} overfitting. The run reads only about a third of the
+training text, so almost every batch is text it has never seen, and the
+training loss at each step is measured on a batch \emph{before} the model
+updates on it. The training loss is therefore already an honest estimate
+on unseen text. The gap is a different kind of difference: the validation text is
+mostly a different book, about GPUs and data centres rather than vectors
+and probabilities, and slightly harder to predict. Compare the tiny-dataset bug
+of Figure~\ref{fig:ch01-bugs}d, whose gap opens to $0.53$ and keeps
+widening, because there the training batches are text the model has read
+dozens of times. A gap that is constant tells you about the data; a gap
+that grows tells you about memorisation.
+
+\paragraph{Texture.} Zoom into any training curve and it is fuzzy: in
+the last 300 steps, the per-step training loss scatters around its own
+running average with a standard deviation of about $0.036$, more than the
+spread between seeds. Almost none of this fuzz is the model changing; it
+is the \emph{batches} changing. Each step scores the model on 32 fresh
+windows, and some text is easier than other text (a passage of plain prose
+versus one dense with symbols). The validation curve is smooth because it
+uses the same windows every time.
+
+\begin{whybox}{Why does a bigger batch make the training curve smoother, and by how much?}
+The batch loss is an average, $\bar\ell = \frac1B\sum_{i=1}^B \ell_i$, of
+the losses $\ell_i$ on its $B$ windows. If the windows are drawn
+independently and each window's loss varies with standard deviation $s_w$
+(window-to-window differences in difficulty), then the variance of a sum
+of independent terms is the sum of their variances, so
+\begin{equation*}
+  \Var(\bar\ell) = \frac{1}{B^2}\sum_{i=1}^{B}\Var(\ell_i) = \frac{s_w^2}{B},
+  \qquad \text{sd}(\bar\ell) = \frac{s_w}{\sqrt B}.
+\end{equation*}
+For the organism, $\text{sd} \approx 0.036$ at $B=32$, so a single
+64-character window varies in difficulty by about $s_w\approx 0.036\times\sqrt{32}
+\approx 0.2$ nats. Quadruple the batch and the fuzz halves; quarter it
+and the fuzz doubles. The learning rate barely enters, because the model
+changes slowly compared with the batch-to-batch changes in the text.
+\end{whybox}
+
+This little calculation has a practical edge. Never compare two runs by
+their training loss at a single step: with a fuzz of $0.036$, a single
+step is noisier than the whole seed-to-seed spread. Use the validation loss,
+or average the training loss over many steps.\sidenote{The CS\,312 staff
+measured this scaling directly on their larger model: a quarter of the batch
+gave about twice the jitter, four times the batch about half.}
+
+% ------------------------------------------------------------
+\section{Writing your own prediction question}\label{sec:ch01-questions}
+
+You have now answered several questions written by someone else. The fastest
+way to build intuition is to write your own, because writing a good one
+forces you to decide, in advance and in public, what you think will happen.
+A good prediction question has four parts (Figure~\ref{fig:ch01-anatomy}).
+
+\begin{widefigure}[t]
+\begin{tikzpicture}[
+  font=\small\sffamily,
+  qstep/.style={lmnode, text width=2.9cm, minimum height=1.05cm, align=center},
+  ex/.style={font=\scriptsize\sffamily, text=black!65, text width=3.0cm,
+    align=left, anchor=north},
+  node distance=0.55cm]
+  \node[qstep] (diff) {\textbf{1. The diff}\\exact change};
+  \node[qstep, right=of diff] (metric) {\textbf{2. The metric}\\computed by code};
+  \node[qstep, right=of metric] (opts) {\textbf{3. The options}\\sized by the noise};
+  \node[qstep, right=of opts, fill=lmgold!15, draw=lmgold!70!black] (rev)
+    {\textbf{4. The reveal}\\seeds + a plot};
+  \draw[lmarrow] (diff) -- (metric);
+  \draw[lmarrow] (metric) -- (opts);
+  \draw[lmarrow] (opts) -- (rev);
+  \node[ex] at ($(diff.south)+(0,-0.15)$)
+    {\texttt{cfg.replace(}\\\texttt{\ \ n\_layer=4)}\\ nothing else changes};
+  \node[ex] at ($(metric.south)+(0,-0.15)$)
+    {final validation loss, mean of 3 seeds, minus the default's};
+  \node[ex] at ($(opts.south)+(0,-0.15)$)
+    {bins at least $2\sigma$ wide; an option for ``diverges''};
+  \node[ex] at ($(rev.south)+(0,-0.15)$)
+    {guess and reasoning in writing \emph{before} running; then 3+ seeds};
+\end{tikzpicture}
+\caption{The anatomy of a prediction question. Each part removes a way to
+fool yourself afterwards: the diff fixes what was run, the metric fixes what
+is measured, the options fix what counts as right, and committing before
+the reveal fixes what you actually believed.}
+\label{fig:ch01-anatomy}
+\end{widefigure}
+
+\paragraph{The diff.} State the experiment as a change to the default, so
+precisely that two people running it would get the same numbers: a
+\texttt{cfg.replace(...)} or a few lines of code against
+\texttt{lab/organism.py}. ``Use a deeper model'' is not a diff. ``Set
+\texttt{n\_layer=4}, keep everything else at its default, including the
+learning rate'' is.
+
+\paragraph{The metric.} Name one number that a script can compute from the
+logs: final validation loss; the step at which training loss first drops
+below 3.0; the ratio of two runs' late-training jitter. If judging the
+answer needs taste (``does it train well?''), the question isn't finished.
+
+\paragraph{The options.} This is where the earlier sections pay off. A bin
+narrower than about $2\sigma_{\text{seed}}$ makes the question a lottery,
+because the right answer would change with the seed. For quantities that
+vary over orders of magnitude, use bins that are equally spaced in log
+(``$\times\frac14$, $\times\frac12$, $\times1$, $\times2$, $\times4$''), and
+score a guess by how far off it is in ratio, not in difference. Always
+include an option for ``it diverges'' when the change could plausibly break
+training.
+
+\paragraph{The reveal.} Run it with several seeds, plot it, and only then
+look at your guess. Keep a log of guesses and outcomes. After twenty or so you'll
+see your own biases: most people start out expecting changes to matter
+far more than they do (``removing warmup will wreck training'') and
+underestimate how noisy everything is.
+
+The best questions sit where two plausible stories disagree. ``Does a
+higher learning rate lower the loss?'' is a coin flip with no lesson. ``At
+equal compute, does the deeper model win?'' pits ``bigger is better''
+against ``more steps are better'', and whichever way it comes out, one of
+your stories gets corrected. Several exercises at the end of this chapter
+ask you to write such questions, then run them.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch01-summary}
+
+A trained network's loss is a single number produced by a long, noisy,
+sometimes chaotic process, and every habit in this chapter is a way of
+not being fooled by it. Place the number against baselines (the uniform
+guess, the $n$-gram ladder) so that you know whether it is good. Measure
+the noise (seeds, the evaluation set) so that you know whether a difference
+is real. Search on log grids and bracket the optimum so that you know your
+settings aren't the problem. Compare at matched tuning and matched compute
+so that you know what you're actually comparing. Run the debugging ritual,
+and be suspicious of good news, so that you know the code does what you
+think. And before any of it, write down what you expect, because the
+surprises are where the learning is.
+
+\begin{recap}
+\begin{itemize}
+\item You can read a loss in nats per character: compare it with $\ln V$,
+convert it to perplexity ($e^{L}$) and bits ($L/\ln 2$), and place it on
+a ladder of counting baselines.
+\item You can derive the step-0 loss of a softmax classifier with random
+logits, $\ln V + \sigma^2/2$, and use it as a check.
+\item You can measure seed-to-seed noise, and you know that for the
+organism neither source of randomness (initialisation or data order)
+dominates.
+\item You can work out how many seeds a comparison needs, using
+$n \approx 8\sigma^2/\delta^2$ (or about twice that for 80\% power), and
+explain why evaluating both models on the same data makes differences far
+easier to detect.
+\item You can explain why a tiny perturbation may fade, creep or explode
+depending on the learning rate, and what that means for reproducibility.
+\item You can design a sweep on a geometric grid and refuse to trust an
+optimum at its edge.
+\item You can name and remove the three confounds of an A/B comparison:
+noise, unequal tuning and unequal compute.
+\item You can run the debugging ritual, and you can recognise the
+fingerprints of a leak, an off-by-one target and a shrunken dataset.
+\item You can write a prediction question with an exact diff, a mechanical
+metric and options sized by the noise.
+\end{itemize}
+\end{recap}
+
+One hyperparameter kept stealing the show in this chapter: change the
+learning rate by a factor of three and the loss moved by more than any
+architectural change we tried, and the same nudge went from harmless to
+chaotic. That is not a coincidence. Chapter~\ref{ch:02} puts the learning
+rate under the microscope: why the sweep is a lopsided bowl with a cliff on
+one side, how it interacts with batch size and warmup, why the end of a
+schedule is worth so much, and how the best value moves as models grow.
+
+
+\exercisesection
+\begin{exlist}
+\item \easy A colleague reports: ``my change lowered the organism's
+validation loss from $2.216$ to $2.209$.'' In two or three sentences,
+explain why this sentence alone tells you almost nothing, and name the two
+extra numbers you would ask for before believing it.
+
+\item \easy Convert each of these validation losses into perplexity and
+bits per character: the uniform guess ($3.892$), the 5-gram table
+($1.520$), and the leaky organism ($0.041$). What loss corresponds to a
+perplexity of exactly 5?\label{ex:ch01-perplexity}
+
+\item \medium Generalise the whybox of Section~\ref{sec:ch01-meaning}: a
+classifier with $V$ classes, final LayerNorm width $d$ and head weights
+drawn from $\mathcal{N}(0,s^2)$. Show that its expected loss at
+initialisation is approximately $\ln V + d s^2/2$. For the organism
+($V=49$, $d=64$), which value of $s$ makes the step-0 loss $0.1$ nats
+above $\ln V$? What would the step-0 loss be if a bug initialised the head
+with $s=1$, and why would that be a problem for training?
+
+\item \medium With $\sigma_{\text{seed}}$ as measured in
+Section~\ref{sec:ch01-noise}, how many seeds per configuration do you need
+to resolve a true difference of $\delta = 0.005$ (a) by the
+two-standard-error rule, and (b) with 80\% power at the 5\% level? How
+many CPU-hours is that for both configurations together, at half a
+minute per run?
+
+\item \medium Let $a_j$ and $b_j$ be the losses of models A and B on
+validation batch $j$, for $j=1,\dots,m$, with $\Var(a_j)=\Var(b_j)=s^2$ and
+correlation $\rho$ between $a_j$ and $b_j$, independently across batches.
+Show that the estimated difference $\bar a - \bar b$ has variance
+$2s^2(1-\rho)/m$. Using the numbers in Figure~\ref{fig:ch01-stats}a,
+estimate $\rho$ and the factor by which pairing shrinks the standard
+error.\label{ex:ch01-paired}
+
+\item \hard A different masking bug: the causal mask is shifted by one,
+so position $t$ may attend to positions $1,\dots,t+1$ (one step into the
+future) but no further. (a) Is the loss floor different from the fully
+unmasked leak? (b) For a model with context length $T=256$, an honest loss
+of $2.6$ on positions that cannot cheat and $0.001$ on those that can, what
+validation loss would the bug produce? (c) Suggest a one-line test, run
+before training, that catches every bug of this kind.
+
+\item \medium Write a function \texttt{jitter(train\_loss, k=51,
+last=300)} that returns the standard deviation of the per-step training
+loss minus its centred $k$-step running mean, over the final \texttt{last}
+steps of a run. Then predict, using the argument of
+Section~\ref{sec:ch01-curves}, the ratio of jitters between a run with
+batch size 8 and the default batch size 32.
+
+\item \medium \emph{Design a prediction question.} The organism's
+\texttt{Config} has an option \texttt{label\_noise}: the fraction of
+training targets replaced by uniformly random characters (validation
+targets are untouched). Write a complete prediction question about
+\texttt{label\_noise=0.1}: diff, metric, options, and your own prediction
+with its reasoning, before running anything. Then run it with three seeds
+and score yourself.
+
+\item \hard \emph{Design a prediction question.} Write a question that
+tests whether the reader understands why the one-ulp nudge behaved so
+differently at the three learning rates of Figure~\ref{fig:ch01-butterfly}.
+It should change something other than the peak learning rate. Give the diff,
+the metric, the options, your predicted answer and the reasoning behind
+it; then run it.
+
+\item \hard The mean final validation losses over two seeds in
+Figure~\ref{fig:ch01-sweep} are $2.421$, $2.186$, $2.038$ and $2.531$ at
+learning rates $10^{-3}$, $3\times10^{-3}$, $10^{-2}$ and
+$3\times10^{-2}$. Let $x = \log_{10}(\text{learning rate})$. (a) Fit a
+parabola through the first three points only, find its vertex and the
+loss it predicts there, and compare with what actually happens at
+$3\times10^{-2}$. (b) Repeat with the last three
+points. Is this estimate of the best learning rate trustworthy? What
+single extra run would most improve it, and why?\label{ex:ch01-parabola}
+\end{exlist}

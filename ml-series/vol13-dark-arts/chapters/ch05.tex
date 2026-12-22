@@ -1,0 +1,1249 @@
+% ============================================================
+% Volume 13, Chapter 5 — Keeping the Signal Alive
+% Figures: figures/src/ch05_*.py (matplotlib; organism experiments cached in
+% figures/data/ch05_*.json; shared helpers in ch05_lib.py and
+% ch05_meanfield.py); three TikZ diagrams inline.
+% ============================================================
+\chapter{Keeping the Signal Alive}\label{ch:05}
+
+In December 2015 a team at Microsoft Research posted a paper whose very
+first figure looks like a mistake. It shows two plain convolutional networks
+trained on the CIFAR-10 images, one with 20 layers and one with 56, and the
+deeper one is worse. Not worse on the test set, which would be a familiar
+story about overfitting, but worse on its own \emph{training} data. At first
+sight that looks impossible. The 56-layer network contains the
+20-layer one: set the extra 36 layers to pass their input straight through
+and you have the shallow network back, training error and all. A solution at
+least as good as the shallow one exists, and gradient descent could not find
+it.\sidenote{The prerequisites for this chapter are variance-preserving
+initialisation (\seevol{5}{Chapter~5}), layer norm and its placement
+(\seevol{5}{Chapter~7} and \seevol{7}{Chapter~7}) and the loss-spike toolkit of
+\seevol{8}{Chapter~4}.}
+
+The paper was Kaiming He and colleagues' \emph{Deep Residual Learning for
+Image Recognition}, and its fix, the residual connection, is now inside
+almost every network you have heard of, from image classifiers to ChatGPT.
+But notice what the failure was. It was not a lack of capacity, and it was
+not a bad loss function. Somewhere in those 56 layers the information needed
+for learning stopped getting through: either the forward signal (what the
+input looks like by the time it reaches the top) or the backward signal (what
+the loss wants, by the time it reaches the bottom) had been scrambled or
+squashed on the way.
+
+Every deep network is a long relay, and a large language model runs it in
+three directions at once: forward through the layers, backward through the
+same layers, and sideways through time, where attention passes information
+from one token to another. Each leg can fail, and each failure has a
+signature you can measure. Most of what people call ``training
+instability'' (loss spikes, dead heads, runs that diverge on the second day)
+is one of these relays breaking. The good news is that the breakages are
+predictable. So let's predict them before we look.
+
+% ------------------------------------------------------------
+\section{Order, chaos, and the edge between them}\label{sec:ch05-chaos}
+
+Start with the simplest deep network there is: no residuals, no
+normalisation, just a stack of $L$ fully connected $\tanh$ layers of width $N$,
+\begin{equation}\label{eq:ch05-mlp}
+  \vect{h}^{(\ell)} = \mat{W}^{(\ell)}\,\phi\big(\vect{h}^{(\ell-1)}\big) + \vect{b}^{(\ell)},
+  \qquad \phi = \tanh,
+\end{equation}
+where $\vect{h}^{(\ell)}\in\R^N$ is the pre-activation of layer $\ell$, the
+weights $\mat{W}^{(\ell)}\in\R^{N\times N}$ have independent entries drawn from
+$\mathcal{N}(0, \sigma_w^2/N)$, and the biases $\vect{b}^{(\ell)}\in\R^N$ have
+independent entries from $\mathcal{N}(0,\sigma_b^2)$. The two numbers $\sigma_w^2$
+and $\sigma_b^2$ are the only knobs. \seevol{5}{Chapter~5} chose $\sigma_w^2$ by
+tracking the \emph{size} of one signal as it travels up. That is half the
+story. A network that delivers a signal of the right size to the top, but the
+same signal whatever the input was, is useless. So the question here is about
+\emph{geometry}: feed in two different inputs, and do they stay
+distinguishable?
+
+\begin{predict}{Two inputs, forty layers}
+Build three random 40-layer $\tanh$ networks of width 1000 as in
+equation~\eqref{eq:ch05-mlp}, all with $\sigma_b^2=0.05$, and with
+$\sigma_w^2 = 1.0$, $1.76$ and $4.0$. No training. Feed each network two
+inputs whose correlation (cosine similarity) is $0.98$: nearly the same
+input. Measured: the correlation between the two pre-activation vectors at
+layer 40. Match each $\sigma_w^2$ to its outcome:
+\begin{enumerate}[label=(\roman*)]
+\item about $1.000$ (the inputs have become indistinguishable);
+\item still about $0.98$;
+\item below $0.3$ (the inputs now look unrelated).
+\end{enumerate}
+Bonus: does the answer change if the two inputs start at correlation $0.3$?
+\end{predict}
+
+\subsection{Two maps: length and correlation}
+
+To reason it out, we need the statistics of one layer. Fix an input, and look
+at a single unit $i$ of layer $\ell$: $h_i^{(\ell)} = \sum_j W_{ij}\,\phi(h_j^{(\ell-1)})
++ b_i$. It is a sum of $N$ independent random terms plus a bias, so for wide
+layers it is close to Gaussian with mean zero (the weights have mean zero). Its
+variance, which we call $q^{(\ell)}$, is
+\begin{equation}\label{eq:ch05-qmap}
+  q^{(\ell)} = \sum_{j=1}^N \frac{\sigma_w^2}{N}\,\phi\big(h_j^{(\ell-1)}\big)^2 + \sigma_b^2
+  \;\approx\; \sigma_w^2\, \E_{z}\Big[\phi\big(\sqrt{q^{(\ell-1)}}\,z\big)^2\Big] + \sigma_b^2 ,
+\end{equation}
+with $z\sim\mathcal{N}(0,1)$. The first step uses the fact that variances of
+independent terms add, and that $\Var(W_{ij}a) = a^2\sigma_w^2/N$ for a fixed $a$.
+The second replaces the average over the $N$ units of the previous layer by an
+expectation, because those units are themselves (approximately) Gaussian with
+variance $q^{(\ell-1)}$. This approximation, that every pre-activation is a
+Gaussian whose variance is all we need to know, is called the \emph{mean-field}
+approximation, and it becomes exact as $N\to\infty$.
+
+Equation~\eqref{eq:ch05-qmap} is the \emph{length map}: it tells you the size of
+layer $\ell$ from the size of layer $\ell-1$. Iterate it and it settles to a
+fixed point $q^*$ within a handful of layers. With $\sigma_w^2=1$ and
+$\sigma_b^2=0.05$, starting from $q=1$, the sequence goes $0.444,\ 0.305,\
+0.249,\ 0.223,\dots$ and settles at $q^*\approx 0.194$. So the size of the
+signal is not where deep tanh networks go wrong; it finds its level quickly.
+
+Now take two inputs $a$ and $b$. Their pre-activations at unit $i$ form a pair
+$(h_{a,i}, h_{b,i})$ that is jointly Gaussian, and the same argument gives their
+covariance:
+\begin{equation}\label{eq:ch05-cmap}
+  q^{(\ell)}_{ab} = \sigma_w^2\, \E\big[\phi(u_a)\,\phi(u_b)\big] + \sigma_b^2,
+  \qquad
+  c^{(\ell)} = \frac{q^{(\ell)}_{ab}}{q^*},
+\end{equation}
+where $(u_a,u_b)$ are jointly Gaussian with variances $q^*$ and correlation
+$c^{(\ell-1)}$. The ratio $c^{(\ell)}$ is the correlation of the two signals at
+layer $\ell$ (we've assumed both have already reached length $q^*$). This
+\emph{correlation map}, $c^{(\ell)} = f(c^{(\ell-1)})$, is the one that decides
+our prediction. One fact about it needs no calculation: if the inputs are identical
+then $u_a=u_b$, so $q_{ab}$ equals the length map's $q^*$ and $f(1)=1$.
+Identical inputs stay identical. The question is what happens \emph{near} $1$.
+
+\subsection{The one number that matters}
+
+Let the two inputs differ by a small vector. At layer $\ell-1$ write
+$\vect{h}_b = \vect{h}_a + \bm{\epsilon}$. One layer later, using
+$\phi(h+\epsilon)\approx\phi(h)+\phi'(h)\,\epsilon$ (a first-order Taylor
+expansion) for each unit,
+\begin{equation}\label{eq:ch05-perturb}
+  \bm{\epsilon}' = \mat{W}\big(\phi(\vect{h}_a+\bm{\epsilon}) - \phi(\vect{h}_a)\big)
+  \approx \mat{W}\big(\phi'(\vect{h}_a)\odot\bm{\epsilon}\big),
+\end{equation}
+where $\odot$ is the elementwise product (the bias cancels in the difference).
+Take the expected squared length. For a random $\mat{W}$ with entries of
+variance $\sigma_w^2/N$, and any fixed vector $\vect{v}$, each output
+coordinate $(\mat{W}\vect{v})_i$ has variance $\frac{\sigma_w^2}{N}\norm{\vect{v}}^2$,
+so summing over the $N$ coordinates gives $\E\norm{\mat{W}\vect{v}}^2 =
+\sigma_w^2\norm{\vect{v}}^2$. With $\vect{v} = \phi'(\vect{h}_a)\odot\bm{\epsilon}$,
+\begin{equation}\label{eq:ch05-chi1}
+  \E\norm{\bm{\epsilon}'}^2 \approx \sigma_w^2 \sum_j \phi'(h_{a,j})^2\,\epsilon_j^2
+  \approx \underbrace{\sigma_w^2\,\E_z\Big[\phi'\big(\sqrt{q^*}\,z\big)^2\Big]}_{\displaystyle\chi_1}
+  \,\norm{\bm{\epsilon}}^2 .
+\end{equation}
+The last step is the mean-field move again: the $\phi'(h_{a,j})^2$ are averaged
+against $\epsilon_j^2$, and since $\bm{\epsilon}$ has nothing to do with which units
+happen to be saturated, the average of $\phi'^2$ can be taken on its own.
+
+So every layer multiplies small differences (in squared length) by the same
+factor $\chi_1$. If $\chi_1<1$, nearby inputs are pulled together layer after
+layer; their correlation is pushed towards $1$. If $\chi_1>1$, nearby inputs
+are pushed apart, until their correlation falls to some value $c^*<1$ where the
+push and the overall squashing of $\tanh$ balance. These are the two
+\emph{phases} of a deep random network: \emph{ordered} ($\chi_1<1$) and
+\emph{chaotic} ($\chi_1>1$), with the boundary $\chi_1=1$ called the
+\emph{edge of chaos}. The name ``chaotic'' is borrowed from dynamical systems,
+where it means exactly this: nearby starting points separate exponentially
+fast.
+
+\begin{whybox}{Why does the same $\chi_1$ also control the gradients?}
+Because the backward pass goes through the same layer Jacobian. The Jacobian
+of one layer is $\mat{J} = \mat{W}\,\diag\big(\phi'(\vect{h})\big)$:
+equation~\eqref{eq:ch05-perturb} is just $\bm{\epsilon}'=\mat{J}\bm{\epsilon}$.
+Backpropagation (\seevol{5}{Chapter~3}) sends a gradient $\vect{g}$ arriving at
+layer $\ell$ to $\vect{g}_{\text{below}} = \mat{J}\T\vect{g} =
+\diag\big(\phi'(\vect{h})\big)\mat{W}\T\vect{g}$. Its squared length is
+$\sum_j \phi'(h_j)^2\,(\mat{W}\T\vect{g})_j^2$. The entries of $\mat{W}\T$ have the
+same variance $\sigma_w^2/N$, so each $(\mat{W}\T\vect{g})_j^2$ has expectation
+$\frac{\sigma_w^2}{N}\norm{\vect{g}}^2$, and averaging $\phi'^2$ over the $N$
+units as before gives $\E\norm{\vect{g}_{\text{below}}}^2 \approx
+\chi_1\norm{\vect{g}}^2$. Over $L$ layers the gradient's squared size changes
+by about $\chi_1^{L}$. So the ordered phase, where inputs merge, is also the
+phase where gradients vanish, and the chaotic phase, where nearby inputs fly
+apart, is the phase where gradients explode. One number governs both trips.
+\end{whybox}
+
+Figure~\ref{fig:ch05-orderchaos} draws the whole picture. Panel (a) plots the
+correlation map as the change it makes per layer, $f(c)-c$. Panel (b) runs our
+predict experiment, with dots from actual random networks of width 1000 and
+lines from iterating equations~\eqref{eq:ch05-qmap} and~\eqref{eq:ch05-cmap}.
+Panel (c) colours the $(\sigma_w^2,\sigma_b^2)$ plane by $\chi_1$.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_orderchaos.pdf}
+\caption{Order and chaos in deep random $\tanh$ networks ($\sigma_b^2=0.05$).
+(a) The correlation map, drawn as the change per layer: positive values push
+two inputs' correlation up, negative values push it down; dots mark where it
+comes to rest. (b) Correlation through 40 layers, from $0.98$ (solid) and from
+$0.3$ (dashed); circles are random networks of width 1000, lines are the
+mean-field theory. (c) $\chi_1$ over the two knobs, blue below 1 and coral above;
+the black line is $\chi_1=1$ and the circles mark the three networks of
+(a) and (b). Notice in (b) that the critical network (gold) is the only one
+that keeps both pairs roughly where they started.}
+\label{fig:ch05-orderchaos}
+\end{widefigure}
+
+\begin{reveal}
+At $\sigma_w^2=1.0$ ($\chi_1=0.76$, ordered) the two inputs end at correlation
+$1.000$: answer (i). At $\sigma_w^2=4.0$ ($\chi_1=1.34$, chaotic) they end at
+$0.18$, close to the chaotic fixed point $c^*=0.17$: answer (iii). The critical
+network $\sigma_w^2=1.76$ ($\chi_1=1.00$) keeps them at $0.98$: answer (ii). The
+bonus is the eerie part. Starting the pair at $0.3$ changes nothing at the
+extremes: the ordered network still makes them identical (by layer 20 or so) and
+the chaotic network still sends them to $0.17$. The network's verdict on how
+similar two inputs are has \emph{nothing to do with the inputs}. Only the
+critical network, where the correlation drifts slowly, still remembers
+something about where the pair began (it has crept from $0.3$ to about $0.85$
+after 40 layers, panel (b)). The simulation and the infinite-width theory agree
+to within the scatter of a single random network.
+\end{reveal}
+
+How fast does the ordered network forget? Panel (a) answers it in pictures, and
+$\chi_1$ answers it in numbers. Here is the calculation done by hand.
+
+\begin{example}{How deep is too deep at $\sigma_w^2=1$?}{ch05-depthscale}
+Take $\sigma_w^2=1$, $\sigma_b^2=0.05$, so $q^*=0.194$ from the length map. Then
+$\chi_1 = \E_z\big[\tanh'(\sqrt{0.194}\,z)^2\big] = \E_z\big[\operatorname{sech}^4(0.440\,z)\big]$,
+which numerical integration gives as $0.759$. Near $c=1$, the gap $1-c$ is
+proportional to the squared distance between the two (equal-length) signals,
+$\tfrac1N\norm{\vect{h}_a-\vect{h}_b}^2 = q^*+q^*-2q^*c = 2q^*(1-c)$, so by
+equation~\eqref{eq:ch05-chi1} the gap also shrinks by $\chi_1$ per layer. After $20$ layers it has shrunk by $0.759^{20} = 0.0040$.
+Two inputs starting at $c=0.5$ end, by this estimate, at
+$c\approx 1 - 0.5\times0.0040 = 0.998$; iterating the exact map gives
+$0.9981$. A convenient way to say ``a factor of $\chi_1$ per layer'' is ``a
+factor of $e$ every $\xi$ layers'', with
+\[
+  \chi_1^{\xi} = e^{-1} \;\Longleftrightarrow\; \xi = -\frac{1}{\ln\chi_1}
+  = -\frac{1}{\ln 0.759} = 3.6\ \text{layers}.
+\]
+So in this network the input is mostly forgotten every three or four layers.
+\end{example}
+
+The number $\xi$ in the example is the network's \emph{depth scale}. In the
+chaotic phase it is defined the same way, with $\chi_1$ replaced by the slope of
+the correlation map at its resting point $c^*$, and on both sides it blows up as
+you approach the edge of chaos. The bold claim of Samuel Schoenholz and
+colleagues was that $\xi$ predicts \emph{trainability}: a network can be trained
+only if its depth is at most a small multiple of $\xi$, and they found the
+multiple to be about $6$ in their experiments. The $6$ is an empirical number, not
+a derived one, but it has a rough reading: over $6\xi$ layers the difference
+between two inputs (or a gradient) shrinks by a factor of $e^{6}\approx400$, and
+somewhere around there it sinks below the noise that random initialisation and minibatch sampling add at
+every layer. Notice that the rule is about \emph{information}, not size: in the
+ordered phase the signal keeps its length $q^*$ all the way up, and it is the
+differences between inputs that die.
+
+\begin{predict}{How deep can you train?}
+Train plain $\tanh$ networks of width 64 on a synthetic 10-class problem
+(Gaussian clusters in 64 dimensions), with plain SGD at learning rate $0.01$ for
+500 steps of batch 128, at $\sigma_b^2=0.05$. Measured: final training accuracy
+(chance is $0.10$). At depth $L=64$, which of $\sigma_w^2\in\{1.0,\ 1.76,\ 4.4\}$
+reach at least $90\%$?
+\begin{enumerate}[label=(\alph*)]
+\item all three, given 500 steps;
+\item only $\sigma_w^2=1.76$;
+\item $1.76$ and $4.4$ (chaos is noisy but at least it isn't collapsed);
+\item none: 64 tanh layers without residuals are hopeless.
+\end{enumerate}
+\end{predict}
+
+The theory makes a crisp forecast: the ordered network at $\sigma_w^2=1$ has
+$6\xi\approx 22$, the chaotic one at $4.4$ has $6\xi\approx39$, and the critical one
+has an enormous $\xi$. Figure~\ref{fig:ch05-trainable} shows what happened.
+
+\begin{figure}[t]
+\includegraphics[width=\linewidth]{ch05_trainable.pdf}
+\caption{Which deep $\tanh$ networks can be trained? Training accuracy after
+500 SGD steps on a synthetic 10-class problem (one seed per cell; chance is
+$0.10$), over weight variance and depth. The dashed curve is $6\xi$ from
+mean-field theory; the depth axis is not evenly spaced, so the curve is
+interpolated between rows. Notice the funnel: the deeper the network, the
+narrower the band of $\sigma_w^2$ that trains, and it narrows around the
+critical value $1.76$.}
+\label{fig:ch05-trainable}
+\end{figure}
+
+\begin{reveal}
+Answer (b), with one caveat. At depth 64 only the critical column and its
+neighbour reach $90\%$ ($0.93$ at $\sigma_w^2=1.76$, $0.91$ at $2.2$). The
+ordered $\sigma_w^2=1.0$ network is stuck at chance, $0.10$, and the chaotic
+$4.4$ network barely beats it at $0.18$. The $6\xi$ curve traces the edge of the
+trainable funnel well on both sides. The caveat is at the top of the plot: at
+depth 96 \emph{nothing} trains well in 500 steps, not even at criticality. The
+theory says the correlation depth is infinite there, but it is an
+infinite-width theory about the network at initialisation; at width 64 the
+random fluctuations that the mean-field argument averages away add up over
+96 layers, and criticality does not make a deep network \emph{fast} to train,
+only possible.
+\end{reveal}
+
+Balancing on the edge of chaos works, but it is a knife-edge, and training moves
+the weights off it. The rest of the field took a different road: instead of
+tuning every layer to have $\chi_1=1$, build the identity into the architecture
+so that $\chi_1$ cannot fall below 1.
+
+\begin{history}{The edge of chaos (2016--2018)}
+The mean-field picture came from Surya Ganguli's group at Stanford together
+with Google Brain. Ben Poole and colleagues' 2016 paper, \emph{Exponential
+Expressivity in Deep Neural Networks through Transient Chaos}, introduced the
+length and correlation maps and the ordered and chaotic phases. Samuel
+Schoenholz, Justin Gilmer, Ganguli and Jascha Sohl-Dickstein followed with
+\emph{Deep Information Propagation} (2016, published at ICLR 2017), which defined
+the depth scales and showed the trainability funnel on MNIST and CIFAR-10. In
+2018 Lechao Xiao and colleagues pushed the idea to its limit, training a
+\emph{10{,}000-layer} plain convolutional network with no residuals and no
+normalisation, by initialising it at criticality with carefully constructed
+orthogonal weights. It was a demonstration rather than a recipe: such networks
+train, but they are not better than residual ones.
+\end{history}
+
+% ------------------------------------------------------------
+\section{The residual road}\label{sec:ch05-residual}
+
+A residual block adds a correction to its input instead of replacing it:
+\begin{equation}\label{eq:ch05-resblock}
+  \vect{x}^{(\ell+1)} = \vect{x}^{(\ell)} + \alpha\,F_\ell\big(\vect{x}^{(\ell)}\big),
+\end{equation}
+where $F_\ell$ is the block's \emph{branch} (an MLP, an attention layer, or in a
+ResNet a few convolutions) and $\alpha$ is a fixed branch scale, usually $1$.
+The running vector $\vect{x}^{(\ell)}\in\R^d$ is the \emph{residual stream}
+(\seevol{7}{Chapter~7}). Repeat the perturbation argument with this block. A
+small difference $\bm{\epsilon}$ becomes $\bm{\epsilon} + \alpha\mat{J}_F\bm{\epsilon}$,
+where $\mat{J}_F$ is the branch's Jacobian. At initialisation $\mat{J}_F\bm{\epsilon}$
+points in a random direction, nearly perpendicular to $\bm{\epsilon}$ in high
+dimensions, so the squared lengths add (Pythagoras):
+\[
+  \E\norm{\bm{\epsilon}+\alpha\mat{J}_F\bm{\epsilon}}^2 \approx
+  \big(1 + \alpha^2\chi_F\big)\norm{\bm{\epsilon}}^2 ,
+\]
+with $\chi_F$ the branch's own stretch factor. Whatever the branch does, the
+factor is at least $1$: the ordered phase, where differences die, is simply
+gone. The same holds for gradients, which reach every layer through the
+identity part of the Jacobian $\mat{I}+\alpha\mat{J}_F$ untouched. This is the
+fix for He's puzzle: the deep network starts out close to the shallow one
+because every block starts out close to doing nothing.
+
+\subsection{The price: a stream that grows}
+
+The same Pythagoras that protects differences also inflates the stream itself.
+If the branch output is uncorrelated with its input (true at random
+initialisation), then $\Var\big(\vect{x}+\alpha F(\vect{x})\big) = \Var(\vect{x}) +
+\alpha^2\Var\big(F(\vect{x})\big)$, because the variance of a sum of uncorrelated
+terms is the sum of their variances. What happens next depends on what the
+branch sees.
+
+\begin{itemize}
+\item \emph{No normalisation.} A variance-preserving branch (He-initialised,
+\seevol{5}{Chapter~5}) has $\Var(F(\vect{x})) = \Var(\vect{x})$, so each block multiplies
+the variance by $1+\alpha^2$. With $\alpha=1$, after $\ell$ blocks it has grown
+by $2^{\ell}$: a 48-block network would multiply the variance by $2.8\times10^{14}$.
+\item \emph{Scaled branches.} Choose $\alpha = 1/\sqrt{L}$. Then the growth after
+all $L$ blocks is $(1+1/L)^{L}$, which increases towards $e\approx2.718$ as $L$
+grows but never passes it (this is the limit that defines $e$). Depth no
+longer matters.
+\item \emph{Pre-norm.} The branch reads $\mathrm{LN}(\vect{x})$, whose size is fixed
+whatever $\vect{x}$ is, so it adds a fixed amount of variance $\alpha^2 v$ per
+block. The growth is linear: $\Var(\vect{x}^{(\ell)}) = \Var(\vect{x}^{(0)}) +
+\ell\,\alpha^2 v$, and the length grows like $\sqrt{\ell}$, as
+\seevol{7}{Chapter~7} measured.
+\item \emph{Post-norm.} The stream is renormalised after every addition, so its
+variance is pinned at $1$.
+\end{itemize}
+
+Figure~\ref{fig:ch05-resgrowth}(a) checks all four with random networks.
+Pre-norm's linear growth looks gentle next to the exponential, but it has a
+quiet consequence. Block $\ell$ adds variance $\alpha^2 v$ to a stream that
+already holds about $\ell\alpha^2 v$, so its write is a fraction $1/\ell$ of
+the stream (in variance). Late blocks whisper. Some recent studies of large
+pre-norm language models find that their deepest layers can be deleted with
+surprisingly little damage, and the dilution of late writes is one proposed
+reason.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_resgrowth.pdf}
+\caption{Residual streams at initialisation. (a) Variance of the stream through
+48 blocks whose branches are He-initialised two-layer ReLU MLPs (width 256);
+circles are random networks, dashed lines the formulas in the text. (b) A
+54-block residual network unrolled into paths. Grey bars: the fraction of the
+$2^{54}$ paths that pass through $k$ branches (binomial, peaked at 27). Gold:
+the share of the end-to-end Jacobian carried by paths of length $k$, measured in
+a random linear residual network whose branches shrink their input (branch gain
+$0.5$, chosen for illustration). Notice that the paths that matter are
+much shorter than the typical path.}
+\label{fig:ch05-resgrowth}
+\end{widefigure}
+
+\subsection{A residual network is a crowd of shallow networks}
+
+There is a second way to see why residuals work, and it changes how you think
+about depth. Take three blocks and, to keep the algebra clean, pretend the
+branches are linear maps $F_1, F_2, F_3$. Then the network computes
+\begin{equation}\label{eq:ch05-unroll}
+\begin{aligned}
+  (\mat{I}+F_3)(\mat{I}+F_2)(\mat{I}+F_1)
+  = {}& \mat{I} + \big(F_1 + F_2 + F_3\big)\\
+  &+ \big(F_2F_1 + F_3F_1 + F_3F_2\big) + F_3F_2F_1 ,
+\end{aligned}
+\end{equation}
+by multiplying out the brackets: each term chooses, for every block, either
+the identity or the branch. That is $2^3=8$ terms, and each one is a
+\emph{path} through the network that visits some of the branches and skips the
+rest (Figure~\ref{fig:ch05-paths}). With $L$ blocks there are $2^L$ paths, and
+$\binom{L}{k}$ of them pass through exactly $k$ branches. The nonlinear case
+doesn't factor so neatly, but the picture survives as a good approximation.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+  br/.style={draw=accent, fill=accent!10, rounded corners=2pt, font=\footnotesize\sffamily,
+    minimum width=7mm, minimum height=5.5mm, inner sep=1pt},
+  plus/.style={circle, draw=accent!80!black, fill=white, inner sep=0pt, minimum size=3.6mm,
+    font=\scriptsize},
+  road/.style={line width=2.2pt, accent!35},
+  ar/.style={-{Stealth[length=1.5mm]}, thick, black!55},
+  path/.style={draw=black!25, fill=black!3, rounded corners=2pt, font=\scriptsize\sffamily,
+    minimum height=5mm, inner sep=2pt}]
+  % left: the network
+  \draw[road] (0,0) -- (0,5.0);
+  \foreach \i/\y in {1/1.1, 2/2.5, 3/3.9} {
+    \node[plus] (p\i) at (0,\y+0.75) {$+$};
+    \node[br] (f\i) at (1.15,\y+0.25) {$F_{\i}$};
+    \draw[ar] (0,\y-0.2) -| (f\i.south);
+    \draw[ar] (f\i.north) |- (p\i.east);
+  }
+  \node[font=\footnotesize] at (0,-0.3) {$\vect{x}^{(0)}$};
+  \node[font=\footnotesize] at (0,5.3) {$\vect{x}^{(3)}$};
+  \node[font=\large] at (2.25,2.6) {$=$};
+  % right: the eight paths grouped by length
+  \begin{scope}[xshift=3.0cm]
+    \foreach \k/\n/\lab in {0/1/{identity}, 1/3/{one branch}, 2/3/{two branches}, 3/1/{three}} {
+      \node[font=\scriptsize\sffamily, text=black!60, anchor=east] at (1.25,4.6-1.25*\k) {$k=\k$};
+      \node[font=\scriptsize\sffamily, text=black!45, anchor=east] at (1.25,4.25-1.25*\k) {\n\ path\ifnum\n>1 s\fi};
+    }
+    \node[path] at (2.1,4.45) {$\mat{I}$};
+    \node[path] at (2.1,3.2) {$F_1$};
+    \node[path] at (3.0,3.2) {$F_2$};
+    \node[path] at (3.9,3.2) {$F_3$};
+    \node[path] at (2.2,1.95) {$F_2F_1$};
+    \node[path] at (3.35,1.95) {$F_3F_1$};
+    \node[path] at (4.5,1.95) {$F_3F_2$};
+    \node[path] at (2.45,0.7) {$F_3F_2F_1$};
+    \draw[decorate, decoration={brace, amplitude=4pt, mirror}, black!40] (1.55,0.25) -- (5.2,0.25)
+      node[midway, below=4pt, font=\scriptsize\sffamily, text=black!60, align=center]
+      {$2^3=8$ paths; with $L$ blocks, $\binom{L}{k}$ of length $k$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Unrolling a residual network. Three blocks on the left are, for
+linear branches, exactly the sum of the eight paths on the right
+(equation~\ref{eq:ch05-unroll}): one that skips everything, three that use one
+branch, three that use two, one that uses all three. A residual network is a
+crowd of networks of every depth from $0$ to $L$, sharing weights.}
+\label{fig:ch05-paths}
+\end{figure}
+
+Most paths are long: the binomial count peaks at $k=L/2$. But if each branch
+shrinks what passes through it (at initialisation a branch has gain below 1,
+deliberately), a path through $k$ branches carries a signal that is smaller by
+roughly that gain to the power $k$. The competition between ``many long
+paths'' and ``each long path is weak'' means the signal actually flows through
+paths of moderate length, far shorter than the network.
+Figure~\ref{fig:ch05-resgrowth}(b) shows the trade-off in a random linear
+network of 54 blocks: the typical path uses 27 branches, while the paths that
+carry the most signal use about 10. Andreas Veit, Michael Wilber and Serge
+Belongie made this argument in 2016 for a 110-layer ResNet trained on CIFAR-10
+(54 residual blocks). They estimated that most of its gradient came from paths
+through only about 5 to 17 blocks, and found that deleting a single block from
+the trained network at test time barely hurt it, while deleting a layer from a
+plain VGG-style network was catastrophic. A residual network behaves less like one very
+deep network than like an ensemble of shallow ones.
+
+\begin{inpractice}
+Every successful deep architecture controls the branch scale $\alpha$ somehow.
+GPT-2 multiplied the initial weights of the layers that write into the stream by
+$1/\sqrt{N}$, with $N$ the number of such layers; our organism does the same
+with $1/\sqrt{2L}$ (two writes per block). Fixup (2019), SkipInit (2020) and
+ReZero (2020) go further and start each branch at exactly zero, either by
+zero-initialising its last layer or by putting a learnable scalar in front of it
+initialised to $0$, so that the network \emph{is} the identity at step zero and
+learns how much of each branch to let in; with this, even unnormalised residual
+networks train. DeepNet (2022) went the other way for post-norm Transformers,
+up-weighting the identity path inside the norm, $\mathrm{LN}(\alpha\vect{x} +
+F(\vect{x}))$ with $\alpha>1$, and trained one with 1000 layers. The common
+thread is the one in Figure~\ref{fig:ch05-resgrowth}(a): keep the stream's growth
+bounded as depth increases.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Where the norm goes, after training}\label{sec:ch05-placement}
+
+\seevol{7}{Chapter~7} compared pre-norm and post-norm Transformers at
+initialisation and explained why the original post-norm design needs warmup:
+its gradients near the output are large at step zero. What training does is
+harder to analyse, so we train. We give the organism four blocks instead of two
+and train it for 400 steps in three variants, for a branch $F$ and a layer norm $\mathrm{LN}$:
+\begin{equation}\label{eq:ch05-variants}
+  \text{pre: } \vect{x}+F\big(\mathrm{LN}(\vect{x})\big),\qquad
+  \text{post: } \mathrm{LN}\big(\vect{x}+F(\vect{x})\big),\qquad
+  \text{none: } \vect{x}+F(\vect{x}).
+\end{equation}
+The ``none'' variant also drops the final layer norm before the output head.
+All three use the organism's defaults otherwise, including its $2\%$ warmup,
+gradient clipping at $1$, and the $1/\sqrt{2L}$-scaled writes.
+
+\begin{predict}{The stream after training}
+Pre-norm organism, four blocks, 400 steps. Measure the root-mean-square size of the
+residual stream after the last block, $\mathrm{RMS}(\vect{x}) = \big(\tfrac1d\sum_i
+x_i^2\big)^{1/2}$ averaged over a held-out batch. At initialisation it is about
+$0.036$: the token and position embeddings are each drawn at scale $0.02$, which
+gives $0.029$ after the embedding, and the four blocks add only about a fifth to that. After training at the default learning rate $3\times10^{-3}$, and
+after training at $3\times10^{-2}$, is the final stream RMS
+\begin{enumerate}[label=(\alph*)]
+\item of order $1$ in both runs (every read goes through a layer norm, so there is
+no reason for the stream to grow much);
+\item of order $1$ at $3\times10^{-3}$, and a few times bigger at $3\times10^{-2}$;
+\item of order $1$ at $3\times10^{-3}$, and more than thirty times bigger at
+$3\times10^{-2}$?
+\end{enumerate}
+Bonus: in which block does the stream grow the most?
+\end{predict}
+
+To see the backward relay as well we need the gradient of the loss with respect
+to the stream at every depth. A small trick gets it: add a zero vector
+$\bm{\delta}_\ell$ to the stream after block $\ell$ and ask for
+$\partial\mathcal{L}/\partial\bm{\delta}_\ell$. Adding zero changes nothing in the
+forward pass, but the derivative with respect to it is exactly the derivative with
+respect to the stream there. Figure~\ref{fig:ch05-placement-depth} shows both relays.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_placement_depth.pdf}
+\caption{Inside four-block organisms after 400 steps. (a) RMS of the residual
+stream after the embedding and after each block; (b) RMS of the loss gradient with
+respect to the stream at the same points, measured with the zero-vector trick.
+Solid: trained at $3\times10^{-3}$ (gold pre-norm, blue post-norm, coral no norm);
+dashed: trained at $3\times10^{-2}$; dotted grey: pre-norm at initialisation.
+Notice the two outliers: the pre-norm stream at the high learning rate, eighty
+times larger than at the default, and the post-norm gradient at the high
+learning rate, which shrinks by eight orders of magnitude on its way down four
+blocks.}
+\label{fig:ch05-placement-depth}
+\end{widefigure}
+
+\begin{reveal}
+Answer (c). After training at $3\times10^{-3}$ the pre-norm stream ends at RMS
+$1.5$; at $3\times10^{-2}$ it ends at $122$, eighty times larger. The bonus has a
+surprise of its own. Almost all the growth happens in \emph{block 1}: at the
+default learning rate the stream jumps from $0.06$ after the embedding to $1.2$
+after the first block, and the next three blocks together add only another
+$26\%$. (CS\,312's stability quiz shows a different shape in its larger
+pre-norm model: the stream keeps growing block after block, which the course reads
+as later blocks writing louder so as to be heard. Our embeddings are born at scale
+$0.02$, and one plausible reason for the difference is that the first block's write
+simply swamps them.) The high-learning-rate stream is the real
+lesson: every read passes through a layer norm, so nothing in the forward pass
+notices the stream's size, and nothing stops it growing as fast as Adam can grow
+the weights that write into it, about $\eta$ per weight per step.
+\end{reveal}
+
+The backward panel holds the other half of that story. Wherever the pre-norm
+stream is large, its gradient is small: at the default learning rate the gradient
+just after the embedding (where the stream is $0.06$) is sixty times larger than
+just after block 1 (where it is $1.2$), and the $3\times10^{-2}$ model, whose
+stream is eighty times bigger, has gradients about seventy times smaller.
+
+\begin{whybox}{Why is the gradient largest where the stream is smallest?}
+Because a layer norm cannot see scale. Let $f(\vect{x})$ be anything computed from
+$\mathrm{LN}(\vect{x})$ (ignoring its tiny $\epsilon$). Since $\mathrm{LN}(c\vect{x}) =
+\mathrm{LN}(\vect{x})$ for any $c>0$, we have $f(c\vect{x}) = f(\vect{x})$. Differentiate
+both sides with respect to $\vect{x}$; by the chain rule the left side gives
+$c\,\nabla f(c\vect{x})$, so
+\[
+  \nabla f(c\vect{x}) = \tfrac1c\,\nabla f(\vect{x}) .
+\]
+Make the input $c$ times bigger and the gradient becomes $c$ times smaller. So
+the meaningful quantity is the product (gradient RMS)$\times$(stream RMS), and it
+is remarkably steady in our measurements: about $5\times10^{-5}$ just after the
+embedding at the default learning rate, about $2\times10^{-5}$ after each block,
+and about $2\times10^{-5}$ again at the high learning rate, where each factor
+alone has moved almost a hundredfold. (The stream is not read \emph{only} through layer
+norms, since each block adds to it, which is why the product is steady rather
+than exactly constant.) The same fact explains why the size of weights that feed
+a layer norm sets their effective learning rate, the theme of
+Chapter~\ref{ch:03}'s ``norm thermostat''.
+\end{whybox}
+
+So much for one learning rate. A placement that works only in a narrow band of
+learning rates is expensive, because every new model size needs a fresh search. Before predicting, recall where each variant keeps its norms. Pre-norm
+normalises only what a branch reads, so the stream itself is free to grow, as we
+just saw. Post-norm normalises the stream after every block, so nothing can grow,
+but every backward signal must pass through a norm at every block on its way down.
+No-norm has nothing to stop either relay from running away.
+
+\begin{predict}{Which placement tolerates the highest learning rate?}
+Same four-block organism, all three variants of equation~\eqref{eq:ch05-variants},
+trained for 400 steps at learning rates $3\times10^{-3}$, $10^{-2}$ and
+$3\times10^{-2}$. Measured: final validation loss. Which description fits?
+\begin{enumerate}[label=(\alph*)]
+\item pre-norm is best at every learning rate, and all three survive $3\times10^{-2}$;
+\item post-norm is best at the low rates, but at $3\times10^{-2}$ it is the worst
+survivor and no-norm diverges;
+\item pre-norm is best at every rate, and both post-norm and no-norm diverge at
+$3\times10^{-2}$.
+\end{enumerate}
+\end{predict}
+
+The other knob is warmup, which the post-norm argument above says should matter.
+
+\begin{predict}{Pulling the warmup}
+Rerun pre-norm and post-norm at $3\times10^{-3}$ with no warmup at all (full
+learning rate from step 0, instead of a linear ramp over the first 8 steps). Which
+gets worse, compared with its own warmed-up run: pre-norm, post-norm, both, or
+neither (neither gets worse by more than $0.02$)?
+\end{predict}
+
+Two facts bear on the warmup question. Adam divides each gradient by a running
+estimate of its size, so its step is roughly $\eta$ per weight however large the
+gradient; large gradients near the output need not mean large steps. But, as
+Section~\ref{sec:ch02-warmup} showed, in its first few steps that estimate rests
+on a handful of gradients, so every weight moves by a full $\eta$ in a direction
+one minibatch chose; Liyuan Liu and colleagues (2020) argued that this is what
+warmup mainly protects against in adaptive optimisers. The answers to both questions are
+in Figure~\ref{fig:ch05-placement-lr}.
+
+\begin{figure}[t]
+\includegraphics[width=\linewidth]{ch05_placement_lr.pdf}
+\caption{Final validation loss of four-block organisms after 400 steps, against
+the peak learning rate. The cross marks a run that diverged; lines join the
+seed-0 runs and shaded bars span all seeds where we ran more than one. Notice that
+the ranking of the three placements depends on where you look: post-norm is best
+at the two lower learning rates and worst among the survivors at the highest, and
+pre-norm, the modern default, wins only there.}
+\label{fig:ch05-placement-lr}
+\end{figure}
+
+\begin{reveal}
+Answer (b), and by a wider margin than most people expect. Post-norm is the best
+of the three at $3\times10^{-3}$: $2.32$, $2.31$ and $2.35$ for three seeds, against
+pre-norm's $2.38$, $2.35$ and $2.40$, so it wins for every seed, by $0.05$ on average.
+At $10^{-2}$ it reaches $2.06$ with both of two seeds, the best result in the whole
+sweep, while pre-norm gains nothing there and becomes erratic ($2.50$ and $2.30$). But at
+$3\times10^{-2}$ post-norm falls off a cliff. It ends at $3.122$, and that number is
+no accident: it is, to three decimals, the validation cross-entropy of a model that ignores context and predicts each
+character with its overall frequency in the training text ($3.122$ nats). The model
+has learned how common each letter is and then ignored its input entirely; its loss
+stopped improving within the first hundred steps. No-norm is the worst of the three
+at $3\times10^{-3}$ ($2.54$ and $2.56$ for two seeds), improves to $2.37$ at
+$10^{-2}$ (one seed), and at $3\times10^{-2}$ its loss explodes to $91$ by step 14.
+
+\emph{Warmup.} Neither. Without warmup both actually end slightly \emph{better}:
+pre-norm at $2.35$ (against $2.38$) and post-norm at $2.28$ (against $2.32$),
+differences comparable to the spread between seeds (single seeds here). The warmup argument is about deep post-norm stacks at high
+learning rates; in four blocks at the default rate it has nothing to bite on.
+\end{reveal}
+
+Figure~\ref{fig:ch05-placement-depth}(b) shows what the cliff looks like from the
+inside. In the post-norm model trained at $3\times10^{-2}$ the gradient with respect
+to the stream collapses on its way down, from $5\times10^{-6}$ after block 4 to
+$10^{-13}$ at the embedding. Every post-norm layer norm sits on the main road, so by
+the whybox above it divides the backward signal by the size of what it normalises,
+the stream \emph{plus} the branch output; once the branches write large outputs,
+four such divisions compound. (We measured gradients, not branch outputs, so this
+is the simplest consistent explanation, not a demonstration.) The lower blocks stop
+learning, their attention stays uniform ($3.2$ nats in every head), and the model is
+stuck: the vanishing gradient of Section~\ref{sec:ch05-chaos}, back in a residual
+network because the norm on the road has taken the identity path away.
+
+\begin{pitfall}
+\textbf{One learning rate is not a comparison.} At $3\times10^{-3}$ post-norm beats
+pre-norm by $0.05$; at $10^{-2}$ by $0.24$ to $0.45$, depending on the seed; at
+$3\times10^{-2}$ pre-norm beats it by $0.5$. Any of the three would make a convincing one-line result, and each points
+the other way. Comparing architectures means tuning each one's learning rate
+separately (Chapter~\ref{ch:01}) and reporting the whole curve, because the width of
+the good region is often the more useful thing to know.
+\end{pitfall}
+
+Why, then, do almost all large language models use pre-norm? Because a 100-block
+model cannot be tuned over a grid of learning rates, and a run that falls off the
+post-norm cliff on day three is very expensive. Pre-norm buys a wide, forgiving
+range of learning rates at the price of a somewhat worse optimum, and at scale that
+is a bargain. DeepNet's scaling, and hybrid designs with norms both before and after
+each branch, try to get post-norm's optimum without its cliff.
+
+% ------------------------------------------------------------
+\section{What blows up}\label{sec:ch05-spikes}
+
+\seevol{8}{Chapter~4} told the field's version of this story: large runs whose
+loss suddenly leaps, the PaLM team rewinding and skipping batches, and three
+standard remedies (gradient clipping, QK-norm and the z-loss). Mitchell Wortsman
+and colleagues' 2023 study \emph{Small-scale proxies for large-scale Transformer
+training instabilities} is the reason we can do this section on a laptop: the
+instabilities of big runs at ordinary learning rates are the ones small runs show
+at \emph{high} learning rates. So we train the default two-block organism at
+learning rates up to $0.1$, thirty times its default, and watch what grows.\sidenote{Stanford's
+CS\,312 (Tatsunori Hashimoto and Suhas Kotha) devotes a lecture and a prediction
+quiz to stability; several questions in this chapter are inspired by theirs. Our
+experiments, organism and numbers are our own.}
+
+Figure~\ref{fig:ch05-sites} is a map of where to look. Each numbered site is a
+quantity that nothing in the loss function holds in place, and that can
+therefore drift until something breaks.
+
+\begin{figure}[hb]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  box/.style={draw=accent, fill=accent!8, rounded corners=2.5pt, font=\footnotesize\sffamily,
+    minimum width=2.5cm, minimum height=6mm, align=center},
+  ln/.style={draw=lmgreen!80!black, fill=lmgreen!12, rounded corners=2pt,
+    font=\scriptsize\sffamily, minimum width=9mm, minimum height=5mm},
+  plus/.style={circle, draw=accent!80!black, fill=white, inner sep=0pt, minimum size=3.8mm, font=\scriptsize},
+  road/.style={line width=2.6pt, accent!30},
+  ar/.style={-{Stealth[length=1.5mm]}, thick, black!55},
+  site/.style={circle, fill=lmcoral, text=white, font=\scriptsize\sffamily\bfseries,
+    inner sep=0pt, minimum size=4.2mm},
+  note/.style={font=\scriptsize\sffamily, align=left, anchor=west, text=black!75}]
+  \draw[road] (0,-0.2) -- (0,6.3);
+  \node[font=\scriptsize\sffamily, text=black!55] at (0,-0.45) {embeddings};
+  % attention sublayer
+  \node[ln] (l1) at (1.4,0.55) {LN};
+  \node[box] (qk) at (1.4,1.45) {$\vect{q}\cdot\vect{k}/\sqrt{d_h}$};
+  \node[box] (sm) at (1.4,2.35) {softmax, $\times\,\vect{v}$};
+  \node[plus] (p1) at (0,3.05) {$+$};
+  \draw[ar] (0,0.15) -| (l1.south);
+  \draw[ar] (l1) -- (qk);
+  \draw[ar] (qk) -- (sm);
+  \draw[ar] (sm.north) |- (p1.east);
+  % mlp
+  \node[ln] (l2) at (1.4,3.6) {LN};
+  \node[box] (mlp) at (1.4,4.4) {MLP};
+  \node[plus] (p2) at (0,5.05) {$+$};
+  \draw[ar] (0,3.25) -| (l2.south);
+  \draw[ar] (l2) -- (mlp);
+  \draw[ar] (mlp.north) |- (p2.east);
+  % head
+  \node[ln] (lf) at (0,5.75) {LN};
+  \node[box] (head) at (0,6.75) {head $\to$ logits $z_1..z_V$};
+  \draw[ar] (lf) -- (head);
+  % sites
+  \node[site] (s1) at (2.95,1.45) {1};
+  \node[site] (s2) at (2.95,2.35) {2};
+  \node[site] (s3) at (-0.55,4.3) {3};
+  \node[site] (s4) at (2.25,6.75) {4};
+  \node[note] at (3.25,1.45) {attention logits grow; heads saturate \\ \emph{fix:} QK-norm, lower LR};
+  \node[note] at (3.25,2.35) {attention must sum to 1: sinks form \\ \emph{fix:} sink logit, gating (\S\ref{sec:ch05-sinks})};
+  \node[note, anchor=east] at (-0.8,4.3) {stream norm grows; \\ late writes dilute \\ \emph{fix:} norm placement, \\ branch scaling};
+  \node[note] at (2.55,6.75) {output logits drift ($\log Z$ wanders) \\ \emph{fix:} z-loss};
+  \node[note, anchor=east, text=black!60] at (-0.8,1.3) {\textbf{everywhere:} Adam's \\ $\epsilon$ and $\beta_2$, gradient \\ clipping, warmup};
+\end{tikzpicture}
+\caption{Where a Transformer's signal can run away. Each site is a quantity the
+loss does not pin down: (1) the size of attention logits, (2) where
+attention puts its mass when it has nothing useful to attend to, (3) the size of
+the residual stream, (4) the overall level of the output logits. The optimizer
+settings act on all of them.}
+\label{fig:ch05-sites}
+\end{figure}
+
+\subsection{Why attention logits run away}
+
+An attention head scores query position $i$ against key position $j$ with the
+logit $s_{ij} = \vect{q}_i\T\vect{k}_j/\sqrt{d_h}$, where $\vect{q}_i =
+\mat{W}_Q\T\vect{y}_i$ and $\vect{k}_j = \mat{W}_K\T\vect{y}_j$ are the head's
+query and key, $\vect{y}$ is the layer-normed stream, $d_h$ is the head
+dimension, and $\mat{W}_Q,\mat{W}_K\in\R^{d\times d_h}$. Substituting,
+\begin{equation}\label{eq:ch05-bilinear}
+  s_{ij} = \frac{1}{\sqrt{d_h}}\;\vect{y}_i\T\,\mat{W}_Q\mat{W}_K\T\,\vect{y}_j .
+\end{equation}
+The pre-norm layer norm fixes the size of $\vect{y}$, but nothing fixes the size of
+the weights, and the logit is \emph{bilinear} in them: multiply both $\mat{W}_Q$
+and $\mat{W}_K$ by $c$ and every logit is multiplied by $c^2$. Now recall from
+Chapter~\ref{ch:03} that Adam moves every weight by roughly the learning rate
+per step, whatever the size of its gradient. If the gradient keeps saying
+``sharpen this head'' (and sharper attention often does lower the loss, at
+first), $\mat{W}_Q$ and $\mat{W}_K$ grow roughly linearly in the number of steps
+and the logits roughly quadratically, at a rate set by $\eta$. A larger learning
+rate gets there sooner.
+
+Why is a large logit bad? Because of what the softmax does with it.
+
+\begin{example}{Saturating a softmax over 64 keys}{ch05-saturate}
+One key has logit $s$, the other 63 have logit $0$. Its weight is
+$p = e^{s}/(e^{s}+63)$, and $\partial p/\partial s = p(1-p)$ (the diagonal of
+the softmax Jacobian, $\partial p_i/\partial s_j = p_i(\delta_{ij}-p_j)$). The
+entropy of the attention distribution, $H=-\sum_j p_j\ln p_j$, is at most
+$\ln 64 = 4.16$ nats, for uniform attention.
+\begin{center}
+\begin{tabular}{rccc}
+\toprule
+$s$ & weight $p$ & slope $p(1-p)$ & entropy $H$ (nats)\\
+\midrule
+$1$ & $0.041$ & $0.040$ & $4.14$\\
+$2$ & $0.105$ & $0.094$ & $4.04$\\
+$5$ & $0.702$ & $0.209$ & $1.84$\\
+$10$ & $0.997$ & $0.003$ & $0.03$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Between $s=5$ and $s=10$ the head goes from ``mostly this key'' to ``only this
+key'', and the slope through which any gradient must pass falls by a factor of
+70. The head is frozen: the loss can no longer tell it to look elsewhere.
+\end{example}
+
+A saturated head is stuck most of the time, because its gradients have vanished,
+and violent the rest: when the winning key \emph{does} change, the output jumps
+from one value vector to another in a single step. Shuangfei Zhai and colleagues
+(2023) named the slide towards zero entropy \emph{attention entropy collapse}
+and found it accompanying divergence in Transformers trained on language,
+vision and speech. Their remedy, $\sigma$Reparam, rescales each weight matrix by an
+estimate of its largest singular value, which caps how fast logits can grow. QK-norm attacks the cause: normalise $\vect{q}$ and $\vect{k}$
+before the dot product, so that $s_{ij}$ is a cosine times a temperature and
+cannot grow just because the weights did.
+
+
+\begin{predict}{Thirty times the learning rate}
+Default organism at learning rates $3\times10^{-3}$, $10^{-2}$, $3\times10^{-2}$
+and $10^{-1}$, in three versions: plain, QK-norm with a learnable temperature (explained below),
+and plain plus z-loss ($\lambda_z=10^{-4}$). Measured: final validation loss and the
+largest attention logit in the trained model. (i) Does the plain model diverge
+(loss becomes non-finite) at $10^{-1}$? (ii) At $3\times10^{-2}$, how large is the
+plain model's largest attention logit: about $5$, about $20$, or above $50$?
+(iii) Which version is best at $10^{-1}$?
+\end{predict}
+
+A word on the middle version, because it is easy to get wrong: a QK-norm needs a
+temperature. Normalise $\vect{q}$ and $\vect{k}$ to unit length and stop there, and
+every logit is a cosine in $[-1,1]$, so the most attention one of 64 keys can ever
+get is $e^{1}/(e^{1}+63e^{-1}) = 0.105$: a head that can never focus. Real QK-norms
+are RMSNorm or LayerNorm layers, which rescale to length $\sqrt{d_h}$ and multiply
+by learnable gains, so logits can still grow large when that helps. The organism's
+built-in \texttt{qk\_norm} flag is the bare-cosine version, and it shows: at the
+default learning rate it ends at $2.38$ against the plain model's $2.22$, with
+attention entropy stuck near $3.1$ nats, almost uniform, at every learning rate we
+tried. So the version we test has a learnable temperature per head, initialised at
+$\sqrt{d_h}=4$, patched in from our figure script
+(Exercise~\ref{ex:ch05-qktemp} asks how large it must grow before one key among
+4096 can take $90\%$ of the attention).
+
+The answers are in Figures~\ref{fig:ch05-spikes-lr} and~\ref{fig:ch05-spikes-trace}.
+
+\begin{figure}[t]
+\includegraphics[width=\linewidth]{ch05_spikes_lr.pdf}
+\caption{Final validation loss of the default two-block organism after 600 steps
+against the peak learning rate, in four versions. Lines join the seed-0 runs;
+shaded bars span all seeds where we ran two or three. Notice how flat the blue curve is: with QK-norm and a learnable
+temperature, a thirtyfold change of learning rate moves the seed-0 loss by less
+than $0.1$ (though its three seeds at $3\times10^{-2}$ spread over $0.15$), while
+the plain model gains $0.15$ and then loses $0.57$.}
+\label{fig:ch05-spikes-lr}
+\end{figure}
+
+\begin{reveal}
+(i) No divergence: the plain model at
+$10^{-1}$ ends at a finite but poor $2.63$. Adam moves each weight by roughly
+$\eta$ per step whatever the gradient, and the pre-norm layer norms keep every read
+at a fixed size, so no single step can blow the model up; the damage accumulates
+instead. (The no-norm model of Section~\ref{sec:ch05-placement} had no such
+protection, and did diverge.) (ii) Far above 50. At $3\times10^{-2}$ the largest attention
+logit in the trained plain model is $410$, $530$ and $554$ for three seeds, and at
+$10^{-1}$ it reaches about $6000$. Figure~\ref{fig:ch05-spikes-trace}(a) shows it
+leaping past $200$ within the first 50 steps, and panel (b) shows the price: the
+average attention entropy collapses to $0.2$--$0.45$ nats (three seeds), so most
+heads attend to essentially one position, against $2.3$ nats in the default run. (iii) The QK-norm
+with a learnable temperature wins at $10^{-1}$ with $2.22$, the same as its own
+result at the default learning rate; its largest logit never passes $30$.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_spikes_trace.pdf}
+\caption{What runs away at a high learning rate, measured every 50 steps on a
+fixed held-out batch. (a) The largest attention logit in the model (log scale);
+(b) the attention entropy averaged over heads and positions; (c) the average
+$\log Z$ of the output logits (it starts at $\ln49\approx3.9$, the value for
+uniform predictions over the 49 characters). Notice that the plain model at
+$3\times10^{-2}$ (gold) has collapsed its attention by step 100, and that the
+z-loss (coral) changes $\log Z$ only a little and does not prevent the attention
+collapse.}
+\label{fig:ch05-spikes-trace}
+\end{widefigure}
+
+Two cautions. First, QK-norm here is \emph{flatter} but not \emph{better}: the plain
+model's two seeds at $10^{-2}$ ($2.06$ and $2.01$) beat all seven QK-norm runs we
+made (best $2.13$). Wortsman and colleagues found QK-layernorm widened the range of
+good learning rates while leaving the best loss about unchanged; at our scale it
+widens the range and costs something at the optimum. We don't know why; the tiny
+head dimension ($d_h=16$), the short run and the temperature's need to grow from $4$
+are untested suspects. Second, high-learning-rate runs are unevenly noisy: three
+seeds of the QK-norm model at $3\times10^{-2}$ span $0.15$, while the plain model's
+three span only $0.04$.
+
+Notice also what we did \emph{not} see: mid-run spikes. The biggest one-step jumps
+in training loss all came in the first dozen steps, during warmup; after step 20 no
+run jumped by more than $0.23$ nats, about the batch-to-batch noise of the default
+run, except one ($0.5$ nats, bare-cosine QK-norm at $10^{-1}$). In our organism a
+too-high learning rate causes permanent degradation, not sudden leaps. What the small
+proxy does reproduce is the \emph{mechanism}: the runaway attention logit.
+
+\subsection{Output logits and the z-loss}
+
+The output layer has a drift of its own, explained in \seevol{8}{Chapter~4}: the
+softmax ignores any constant added to all $V$ output logits, so the loss does
+not care about their overall level $\log Z = \log\sum_j e^{z_j}$, and it can
+wander. The z-loss $\lambda_z(\log Z)^2$ pins it near zero at essentially no
+cost to the fit. In a big run the danger is mostly numerical (rounding of large
+logits in low precision); our organism trains in 32-bit floats, so we can only
+watch the drift, in Figure~\ref{fig:ch05-spikes-trace}(c). At initialisation all
+logits are near zero, so $\log Z\approx\ln 49 = 3.9$; during a default run it climbs
+steadily to $5.35$ as the model grows confident. The z-loss runs pull it back down,
+but only a little ($4.32$ against $4.55$ at $3\times10^{-2}$). That is what the
+numbers predict. Since $\partial\log Z/\partial z_j = e^{z_j}/Z = p_j$, the z-loss adds $2\lambda_z\log Z\,p_j \approx 2\times10^{-4}\times4.5\,p_j
+\approx 10^{-3}p_j$ to the gradient of logit $j$, while the cross-entropy contributes
+$p_j - y_j$: a pull a thousand times gentler. Nor did it change the final loss
+consistently ($0.05$ better than plain at $3\times10^{-2}$, $0.06$ worse at
+$10^{-1}$, single seeds). Over hundreds of thousands of steps in 16-bit arithmetic,
+that gentle pull is what keeps a slow drift from becoming a numerical problem.
+
+\subsection{The optimizer's share}
+
+Two optimizer settings complete the map, and Chapter~\ref{ch:03} covers both
+in depth. The first is Adam's $\beta_2$: with a long memory ($\beta_2=0.999$),
+the running second moment $v$ lags behind a gradient that suddenly grows, and
+the update $m/\sqrt{v}$ can briefly be several times its usual size. This is
+one reason many language models use $\beta_2=0.95$ (\seevol{8}{Chapter~4} works the
+numbers).
+The second is $\epsilon$, the small constant in the denominator
+$\sqrt{v}+\epsilon$. Wortsman and colleagues observed that in larger models the
+typical gradient entry shrinks, and once its root-mean-square approaches $\epsilon$
+the update quietly shrinks too, because the denominator stops tracking the
+gradient; their remedy was a smaller $\epsilon$. We did not test either here, and a
+small proxy can only ever reproduce the instabilities whose mechanism it shares: the
+$\epsilon$ effect needs gradient entries as small as $\epsilon$ itself.
+
+% ------------------------------------------------------------
+\section{Sinks and massive activations}\label{sec:ch05-sinks}
+
+Attention has an awkward constraint built in: each query's weights are a
+probability distribution, so they must add up to $1$. A head that has nothing
+useful to contribute at some position (the pattern it looks for isn't there)
+cannot simply output zero. It has to put its mass \emph{somewhere}. The trick
+trained models discover is to dump it on a token whose value vector is close to
+zero, or at least harmless, so that attending to it adds nothing. Which token?
+In a causal model, the first token of the context is the only one that every
+query can see, which makes it the natural dumping ground.
+
+\begin{intuition}
+Think of each attention head as a committee member who must spend exactly one
+vote per meeting. On most agenda items she has no opinion. Rather than vote at
+random (which would add noise to the outcome), she casts her vote for a fixed
+dummy candidate who never wins anything. The dummy collects an enormous number
+of votes and does nothing with them. Nobody designed the dummy; the voting rule
+created it.
+\end{intuition}
+
+Guangxuan Xiao and colleagues named this an \emph{attention sink} in 2023. In
+models such as Llama-2, beyond the first couple of layers most heads put a large
+share of their attention on the first token, whatever it was; they found out when
+a model run over a long stream with a sliding window of recent tokens collapsed the
+moment the first token slid out, and keeping the first few tokens in the cache
+(\emph{StreamingLLM}) fixed it. Mingjie Sun and colleagues (2024) found the sink's
+partner in the stream: \emph{massive activations}, a few coordinates on the sink
+token thousands of times larger than typical ones, acting like a fixed bias.
+
+None of this hurts the loss; the model is solving its problem with the tools it
+was given. But sinks and massive activations make quantisation harder (one enormous
+value stretches the number format for all the others) and break naive cache
+eviction. So several fixes give attention a legitimate way to abstain: adding $1$ to the
+softmax denominator, so that all weights can be small together (proposed in a
+2023 blog post by Evan Miller); a learnable per-head ``sink'' logit in the
+denominator, which is what OpenAI's open-weight gpt-oss models use; and a
+sigmoid gate on each head's output (Zihan Qiu and colleagues, 2025), which lets
+a head switch itself off and was reported to largely remove the sink.
+
+Our organism never sees the start of a document: each training example is a
+random 64-character window cut from the middle of the text. Position $0$ is just
+whatever character the window happened to start on. That makes for a clean test
+of the ``only visible token'' explanation.
+
+\begin{predict}{Does the organism grow a sink?}
+Train a four-block pre-norm organism for 600 steps at the default learning rate.
+On held-out windows, average each head's attention weights over queries at
+positions $16$ to $63$, and measure the share that goes to position $0$. Uniform
+causal attention would give position $0$ a share of about $1/(t+1)$ at query
+$t$, roughly $0.03$ averaged over these queries. Measured: the largest share
+going to position $0$ in any head of blocks 2 to 4. Is it
+(a) below $0.05$, no sink; (b) $0.05$ to $0.2$; (c) $0.2$ to $0.5$; or
+(d) above $0.5$, a full sink?
+\end{predict}
+
+Two arguments pull against each other. For a sink: position 0 is still the only key every query can see, and learned
+position embeddings let a head recognise ``first position'' whatever character
+sits there. Against: that character changes from window to window, so its value
+vector is not reliably harmless unless the model learns to make it so.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch05_sink.pdf}
+\caption{Looking for an attention sink. (a) For every model trained in this
+chapter that finished (two- and four-block, every placement, every learning rate),
+the largest share of attention that any head beyond the first block gives to
+position 0, averaged over queries 16 to 63; the dashed line is what uniform causal
+attention would give. (b) In the four-block model trained for 600 steps, the
+attention every head pays to position 0 as a function of the query's position,
+against uniform attention. (c) The largest coordinate of the stream at each
+position after the last block. Notice that nothing comes close to the shaded
+region, and that position 0 carries a \emph{smaller} stream than its neighbours,
+the opposite of a massive activation.}
+\label{fig:ch05-sink}
+\end{widefigure}
+
+\begin{reveal}
+Answer (a): no sink. The largest share any head in blocks 2 to 4 gives position 0
+is $0.03$, exactly the uniform baseline (Figure~\ref{fig:ch05-sink}). We then
+checked every other model trained for this chapter, at every learning rate and
+with every placement; the largest share in any of them is $0.047$. Nor is there a
+massive activation: the largest coordinate of the stream at position 0 is about
+half the size of the largest coordinate at other positions. This is a genuine disagreement with what large models do, and we can
+only offer suspects, not a verdict. Our organism is tiny and briefly trained, and
+one careful study of when sinks emerge (Xiangming Gu and colleagues, 2025) found
+that they appear only after enough training and depend on the data and the
+optimisation. Our windows also start at random characters in the middle of a
+sentence, so position 0 has no consistent content. And in a character-level model
+with only a few heads, every head may be too busy with local spelling patterns to
+ever need to abstain. Testing these is a good experiment (Exercise~\ref{ex:ch05-sink}).
+\end{reveal}
+
+The null result is worth having. The explanation one often hears makes a sink
+an automatic consequence of the causal mask and the softmax, and here is a causal
+Transformer without one. A sink needs something about scale, data or training that
+our organism lacks, and an account that cannot say what that something is remains
+incomplete.
+
+% ------------------------------------------------------------
+\section{Widening the road}\label{sec:ch05-hyper}
+
+Everything so far has kept one residual stream. In
+\emph{hyper-connections} (Defa Zhu and colleagues at ByteDance, 2024) the stream is
+widened into $n$ parallel copies, say $n=4$, held as the rows of a matrix
+$\mat{X}\in\R^{n\times d}$. Each layer reads a learned mixture of the copies, writes
+its output back into each copy with learned weights, and also mixes the copies
+among themselves:
+\begin{equation}\label{eq:ch05-hc}
+  \mat{X}' = \mat{H}\,\mat{X} + \vect{b}\,F\big(\vect{a}\T\mat{X}\big),
+\end{equation}
+where $\vect{a}\in\R^{n}$ (the read weights) mixes the $n$ copies into the
+layer's input, $\vect{b}\in\R^n$ (the write weights) spreads its output back over
+them (an outer product, so row $r$ gets $b_r$ times the output), and
+$\mat{H}\in\R^{n\times n}$ mixes the copies with each other
+(Figure~\ref{fig:ch05-hcdiagram}). With $n=1$, $\mat{H}=1$ and $a=b=1$ this is
+an ordinary residual block. The extra freedom costs almost no parameters, and the
+paper reported faster training of large language models.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm,
+  strm/.style={line width=1.6pt, accent!45},
+  box/.style={draw=accent, fill=accent!8, rounded corners=2.5pt, font=\footnotesize\sffamily,
+    minimum height=6mm, align=center},
+  mix/.style={draw=lmpurple, fill=lmpurple!10, rounded corners=2pt, font=\footnotesize,
+    minimum width=7mm, minimum height=2.3cm},
+  ar/.style={-{Stealth[length=1.5mm]}, thick, black!55}]
+  \foreach \r in {0,1,2,3} {
+    \draw[strm] (-0.2,0.5*\r) -- (1.35,0.5*\r);
+    \draw[strm] (2.05,0.5*\r) -- (5.0,0.5*\r);
+    \node[font=\footnotesize, text=black!60] at (-0.5,0.5*\r) {$\vect{x}_{\the\numexpr\r+1\relax}$};
+  }
+  \node[font=\footnotesize, text=black!60] at (-0.5,2.05) {$\mat{X}$};
+  \node[font=\footnotesize, text=black!60] at (5.3,2.05) {$\mat{X}'$};
+  \node[mix] (H) at (1.7,0.75) {$\mat{H}$};
+  \node[box, minimum width=1.7cm] (F) at (2.75,2.75) {layer $F$};
+  \foreach \r in {0,1,2,3} {
+    \fill[lmgreen!70!black] (0.45,0.5*\r) circle (1.7pt);
+    \fill[lmcoral] (4.2,0.5*\r) circle (1.7pt);
+  }
+  \draw[lmgreen!70!black, thick] (0.45,0) -- (0.45,2.75);
+  \draw[ar, lmgreen!70!black] (0.45,2.75) -- (F.west);
+  \draw[lmcoral, thick] (F.east) -- (4.2,2.75);
+  \draw[ar, lmcoral] (4.2,2.75) -- (4.2,1.6);
+  \draw[lmcoral, thick] (4.2,1.6) -- (4.2,0);
+  \node[font=\scriptsize\sffamily, text=lmgreen!50!black, anchor=north] at (0.45,-0.2) {read $\vect{a}$};
+  \node[font=\scriptsize\sffamily, text=lmcoral!80!black, anchor=north] at (4.2,-0.2) {write $\vect{b}$};
+  \node[font=\scriptsize\sffamily, text=lmpurple!80!black, anchor=north] at (1.7,-0.55) {mix copies};
+\end{tikzpicture}
+\caption{A hyper-connection with four copies of the residual stream,
+equation~\eqref{eq:ch05-hc} drawn left to right. The layer reads a weighted mix
+of the incoming copies (green), the copies are mixed among themselves by a small
+matrix $\mat{H}$ (purple), and the layer's output is added back into each mixed
+copy with its own weight (coral). With one copy and all weights $1$ it is an
+ordinary residual connection.}
+\label{fig:ch05-hcdiagram}
+\end{figure}
+
+Now apply this chapter's habit of mind: what happens to the identity path? In
+an ordinary residual network the path that skips every branch is the identity,
+$L$ times over, which is exactly why it is safe. In
+equation~\eqref{eq:ch05-hc} the skip path through $L$ layers is the product
+$\mat{H}_L\cdots\mat{H}_2\mat{H}_1$. Each factor can start at the identity, but
+once training moves them, a product of many near-identity matrices is a product
+of many numbers near $1$, the very thing that went wrong in
+Section~\ref{sec:ch05-chaos}.
+
+\begin{predict}{Sixty-four mixing matrices}
+Draw $4\times4$ matrices $\mat{H}_\ell = \mat{I} + 0.3\,\mat{G}_\ell$ with
+$\mat{G}_\ell$ standard Gaussian (independent entries), a stand-in for learned
+mixing matrices that have drifted from the identity. Measured: the largest
+singular value (the most the product can stretch a vector) of
+$\mat{H}_{64}\cdots\mat{H}_1$, median over 300 draws. Is it closer to
+(a) $1$, (b) $10$, or (c) $1000$?
+\end{predict}
+
+The DeepSeek team's answer, \emph{manifold-constrained hyper-connections} (mHC,
+published at the very end of 2025), constrains each $\mat{H}$ to be \emph{doubly
+stochastic}: non-negative entries, every row and column summing to $1$. They
+exponentiate the raw learned matrix and alternately rescale its rows and columns
+to sum to one (the Sinkhorn--Knopp algorithm). The point is a closure property. If $\mat{A}$ and $\mat{B}$ are doubly
+stochastic, so is $\mat{A}\mat{B}$: its entries are non-negative, and its row sums
+are $\mat{A}\mat{B}\vect{1} = \mat{A}\vect{1} = \vect{1}$, using $\mat{B}\vect{1}=\vect{1}$
+then $\mat{A}\vect{1}=\vect{1}$ (columns work the same way with $\vect{1}\T$). So the
+product of any number of them is again doubly stochastic, and a doubly
+stochastic matrix never stretches a vector: each output entry is a weighted average
+of the input entries, and its largest singular value is exactly $1$
+(Exercise~\ref{ex:ch05-ds} proves both facts).
+
+\begin{figure}[t]
+\includegraphics[width=\linewidth]{ch05_hyper.pdf}
+\caption{Products of $4\times4$ mixing matrices across depth (random matrices,
+300 draws; lines are medians, bands span the 10th to 90th percentiles). Solid:
+largest singular value; dashed: smallest. Unconstrained near-identity matrices
+(coral) stretch some directions by about a thousand after 64 layers and crush
+others. Doubly stochastic matrices (gold, built by Sinkhorn normalisation of
+$\exp(3\mat{I}+0.3\mat{G})$) never stretch anything: the largest singular value
+stays at exactly 1. Notice, though, the gold dashed line: they still crush
+the differences between the copies.}
+\label{fig:ch05-hyper}
+\end{figure}
+
+\begin{reveal}
+Answer (c). The median largest singular value after 64 unconstrained layers is
+about $1100$, and the smallest has fallen to about $10^{-8}$
+(Figure~\ref{fig:ch05-hyper}): the four copies have been stretched along one
+direction and crushed along the others, exactly the exploding-and-vanishing
+pattern of a plain deep network. With the doubly stochastic constraint the
+largest singular value is $1$ to within rounding at every depth. The constraint
+is not free, though. Repeated averaging washes out the \emph{differences} between
+the copies (the smallest singular value still decays, to about $2\times10^{-6}$
+here), so the copies drift towards their common mean, the way repeated
+averaging always does. How close trained mixing matrices stay to the identity,
+and so how much this matters at scale, is still an open question.
+\end{reveal}
+
+Hyper-connections show the whole method of this chapter in miniature. A new
+architecture proposes a new path for the signal; you ask what the path does to the
+identity over many layers; you find a product of many factors; and you either keep
+each factor's gain at $1$ by construction or watch it explode.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch05-summary}
+
+In a plain network every layer multiplies small differences and gradients alike
+by one factor, $\chi_1$, and only a narrow band near $\chi_1=1$ trains when the
+network is deep. Residual connections make the identity the default path, at the
+cost of a stream that grows; normalisation keeps the growth in check, and its
+placement trades the best loss against the width of the good learning-rate range.
+Training then opens failure sites initialisation never showed: attention logits
+that grow quadratically under Adam, output logits that drift, attention mass that
+must go somewhere. Most of these are easier to predict than to remember: find the
+product of many factors, or the quantity nothing pins down, and ask what bounds it.
+
+\begin{recap}
+\begin{itemize}
+\item You can derive the length and correlation maps of a deep random network and
+explain the ordered and chaotic phases.
+\item You can derive $\chi_1 = \sigma_w^2\,\E[\phi'(\sqrt{q^*}z)^2]$ and explain why
+the same number governs both input separation and gradient size.
+\item You can compute a depth scale $\xi=-1/\ln\chi_1$ and use $L\lesssim6\xi$ to
+predict which plain networks will train.
+\item You can explain why a residual connection removes the ordered phase, and
+compute how the stream's variance grows with no normalisation, with
+$1/\sqrt{L}$ branch scaling, with pre-norm and with post-norm.
+\item You can describe a residual network as an ensemble of $2^L$ paths and
+explain why the effective paths are short.
+\item You can measure activation and gradient size at every depth with the
+zero-vector trick, interpret the patterns of pre-, post- and no-norm models, and
+explain why post-norm can win at its best learning rate yet lose the argument at
+scale.
+\item You can explain why attention logits grow under Adam, what a saturated
+softmax does to gradients, and why QK-norm needs a temperature.
+\item You can explain the usual account of attention sinks, name three ways to let
+attention abstain, and say why our sink-free organism shows the account is incomplete.
+\item You can explain why products of mixing matrices make hyper-connections
+fragile, and why a doubly stochastic constraint fixes the explosion.
+\end{itemize}
+\end{recap}
+
+So far the volume has asked whether a network \emph{trains}. Chapter~\ref{ch:06}
+asks what it can \emph{do} once it does: how recurrent networks, attention and
+state-space models compare when the task is to remember and retrieve, whether
+depth beats width at the same parameter count, and why a network that could in
+principle represent an algorithm often learns a shortcut instead.
+
+\exercisesection
+\begin{exlist}
+\item \easy In your own words, explain why a 56-layer plain network can have
+higher \emph{training} error than a 20-layer one even though it could represent
+the 20-layer solution, and why a residual connection changes this.
+
+\item \easy For the length map with $\phi=\tanh$, $\sigma_b^2=0$: show that $q=0$
+is a fixed point for any $\sigma_w^2$, and that $\chi_1$ at this fixed point is
+$\sigma_w^2$. Where is the edge of chaos when there are no biases?
+
+\item \medium Compute the depth scale $\xi$ for a plain network with $\chi_1 =
+0.9$ and with $\chi_1 = 0.99$. Using the $L\lesssim6\xi$ rule, how deep can each be
+trained? How close to $1$ must $\chi_1$ be for a 1000-layer network?
+
+\item \medium A pre-norm residual network has embedding variance $1$ and each of
+its $L=48$ blocks adds variance $v=1$. (a) What fraction of the final stream's
+variance did block $48$ write? Block $1$? (b) Repeat for a network where block
+$\ell$'s write is scaled so that it adds variance $\ell/L$. Which blocks now
+dominate the stream?
+
+\item \medium Expand $(\mat{I}+F_4)(\mat{I}+F_3)(\mat{I}+F_2)(\mat{I}+F_1)$ for
+linear $F_\ell$ and count the paths of each length. If every branch has gain
+$g=0.3$ (each $F_\ell$ shrinks vectors by $0.3$) and paths add up like independent
+random vectors, which path length contributes most to the squared size of the
+output for $L=54$? (Hint: compare $\binom{L}{k}g^{2k}$ for neighbouring $k$.)
+
+\item \medium\label{ex:ch05-qktemp} Show that QK-norm without a temperature caps one key's attention
+weight at $e/(e + (T-1)e^{-1})$ among $T$ keys. Evaluate it for $T=64$ and
+$T=4096$. What temperature $\tau$ (logits $\tau\cos\theta$) is needed for a single
+key to be able to take $90\%$ of the attention among $T=4096$ keys?
+
+\item \medium\label{ex:ch05-ds} Show that the product of two $n\times n$ doubly stochastic
+matrices is doubly stochastic, and that a doubly stochastic matrix $\mat{A}$
+satisfies $\norm{\mat{A}\vect{x}}_2\le\norm{\vect{x}}_2$. (Hint: each entry of
+$\mat{A}\vect{x}$ is a weighted average of the entries of $\vect{x}$; use convexity of
+$t\mapsto t^2$.)
+
+\item \hard In the mean-field setting, the ordered phase sends two inputs'
+correlation to $1$. Explain why this makes a deep ordered network unable to fit
+a classification task even though its last layer is trained, and why the
+chaotic phase fails differently. Then explain why neither argument applies to the
+network at the \emph{end} of training.
+
+\item \medium \textbf{Design a prediction question.}\label{ex:ch05-sink} Our
+organism grew no attention sink (Section~\ref{sec:ch05-sinks}). Pick one suspect and
+write a predict box that tests it: for example, make position 0 special by
+replacing the first character of every training window with a fixed character such
+as a newline, or train twice as long, or use twice as many blocks. State what you
+measure (the largest share of attention on position 0 in blocks 2 onwards, against
+the uniform baseline of about $0.03$), make a prediction with a reason, run it, and
+say what your result implies for the explanations in the text.
+
+\item \hard \textbf{Design a prediction question.} Write a predict box about
+\emph{depth}: compare pre-norm and post-norm organisms with \texttt{n\_layer} $=2$
+and $8$ at one learning rate, measuring the ratio of gradient RMS at the first
+block to that at the last (use the zero-vector trick of
+Section~\ref{sec:ch05-placement}). Predict how the ratio changes with depth for
+each placement, run it, and compare with the initialisation-time picture of
+\seevol{7}{Chapter~7}.
+\end{exlist}

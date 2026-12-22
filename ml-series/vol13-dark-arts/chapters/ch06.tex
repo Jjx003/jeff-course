@@ -1,0 +1,1165 @@
+\chapter{What Architectures Can Really Do}\label{ch:06}
+
+Here is a neural network with twenty neurons. They sit in ten hidden
+layers of two, every weight and bias is $0$, $1$, $2$, $-4$ or
+$-\tfrac12$, and the function it computes on the interval $[0,1]$ is a zig-zag with 512 teeth
+(Figure~\ref{fig:ch06-sawtooth}, right). To draw the same zig-zag with a
+single hidden layer you would need at least 1{,}023 neurons. On paper, that
+is the whole case for depth: layers multiply what a network can express,
+where width merely adds.\sidenote{The sawtooth and the one-layer
+piece-counting lemma come from \seevol{5}{Chapter 2}. Time-mixing layers
+lean on \seevol{7}{Chapters 3--6} and \seevol{8}{Chapter 7}.}
+
+Now nudge each of those numbers by about a thousandth, the kind of
+wobble a single step of gradient descent makes without noticing. Or forget
+the hand-built weights and \emph{train} a network that has the right
+shape, and enough neurons to spare, to fit even a modest version of the
+zig-zag. We will run both, and neither ends the way the
+theorem suggests.
+
+Expressivity theorems are statements about the best possible setting of
+the weights. What you actually get is the setting your optimiser finds,
+inside the plumbing your architecture provides, and those can be very
+different things. The same gap between \emph{can} and \emph{does} shows up
+in how sequence models remember the past, in the last matrix multiply of
+every language model, and in a task as small as counting ones.
+
+\begin{widefigure}[tp]
+  \includegraphics[width=\linewidth]{ch06_sawtooth.pdf}
+  \caption{The sawtooth, a reminder from \seevol{5}{Chapter 2}. Each
+  application of the tent map $t$ costs one layer of two ReLUs and doubles
+  the number of teeth: $t^{(k)}$ has $2^{k-1}$ teeth and $2^k$ linear pieces.
+  At $k = 10$ the 512 teeth blur into a solid band; the inset magnifies one
+  hundredth of the axis to show they are really there.}
+  \label{fig:ch06-sawtooth}
+\end{widefigure}
+
+% ======================================================================
+\section{Depth on paper, and how fragile it is}\label{sec:ch06-fold}
+
+Let's set up the sawtooth once more, in the notation of
+\seevol{5}{Chapter 2}. The \emph{tent map} on $[0,1]$ is
+\begin{equation}\label{eq:ch06-tent}
+  t(x) = 2\operatorname{ReLU}(x) - 4\operatorname{ReLU}\!\big(x - \tfrac12\big)
+  = \begin{cases} 2x, & 0 \le x \le \tfrac12,\\[2pt] 2 - 2x, & \tfrac12 \le x \le 1. \end{cases}
+\end{equation}
+For $x \le \frac12$ only the first ReLU is on; for $x \ge \frac12$ both are,
+and $2x - 4x + 2 = 2 - 2x$. The tent stretches each half of $[0,1]$ over the
+whole of $[0,1]$, so it folds the interval in half. Composing it $k$ times,
+$t^{(k)} = t \circ t \circ \cdots \circ t$, folds $k$ times and produces
+$2^k$ linear pieces. Figure~\ref{fig:ch06-tentnet} shows the network: one
+hidden layer of two ReLUs per fold, the combination $2u - 4v$ baked into the
+next layer's weights.
+
+\begin{figure}[tp]
+\centering
+\begin{tikzpicture}[
+  neuron/.style={circle, draw=accent, fill=accent!8, minimum size=8.5mm, inner sep=0pt, font=\footnotesize},
+  io/.style={rectangle, rounded corners=2pt, draw=black!50, fill=black!3, minimum size=6.5mm, font=\footnotesize},
+  w/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+  \node[io] (x) at (0,0) {$x$};
+  \foreach \l in {1,2,3} {
+    \node[neuron] (u\l) at (2.1*\l, 0.75) {$u_\l$};
+    \node[neuron] (v\l) at (2.1*\l, -0.75) {$v_\l$};
+  }
+  \node[font=\large] (dots) at (8.25, 0) {$\cdots$};
+  \node[io] (y) at (10.0, 0) {$t^{(k)}(x)$};
+  \draw[lmarrow] (x) -- node[w, above, pos=0.45] {$1$} (u1);
+  \draw[lmarrow] (x) -- node[w, below, pos=0.45] {$1$} (v1);
+  \foreach \a/\b in {1/2, 2/3} {
+    \draw[lmarrow] (u\a) -- (u\b); \draw[lmarrow] (u\a) -- (v\b);
+    \draw[lmarrow] (v\a) -- (u\b); \draw[lmarrow] (v\a) -- (v\b);
+  }
+  \node[w, text=accent!70!black] at (3.15, 1.12) {$2$};
+  \node[w, text=accent!70!black] at (3.15, -1.12) {$-4$};
+  \draw[lmarrow] (u3) -- (dots); \draw[lmarrow] (v3) -- (dots);
+  \draw[lmarrow] (dots) -- (y);
+  \node[font=\scriptsize, text=black!60, align=center] at (2.1, -1.6) {bias $0$ (top)\\bias $-\tfrac12$ (bottom)};
+  \node[font=\scriptsize, text=black!60, align=center] at (5.25, -1.6) {every later layer: weights $2$ and $-4$\\from $u$ and $v$, same biases};
+  \draw[decorate, decoration={brace, amplitude=4pt}, black!45] (1.6, 1.35) -- node[above=3pt, font=\scriptsize, text=black!60] {one fold $=$ one layer of two ReLUs} (2.6, 1.35);
+\end{tikzpicture}
+\caption{The tent network. Layer $\ell$ computes
+$u_\ell = \operatorname{ReLU}(z_{\ell})$ and
+$v_\ell = \operatorname{ReLU}(z_{\ell} - \tfrac12)$, where
+$z_\ell = 2u_{\ell-1} - 4v_{\ell-1}$ is the previous tent value (and
+$z_1 = x$). Ten such layers (20 ReLUs) draw the 512-tooth sawtooth. The
+noise experiment keeps each fold's combination $2u - 4v$ as its own step, so
+a fold has four weights and three biases: 70 numbers in all.}
+\label{fig:ch06-tentnet}
+\end{figure}
+
+Two facts about this function do all the work in what follows.
+
+\emph{Fact 1: a one-hidden-layer network needs exponentially many units.}
+A single hidden layer of $n$ ReLUs on one input makes at most $n+1$ linear
+pieces (each unit contributes one kink; this is the lemma of
+\seevol{5}{Chapter 2}). Since $t^{(k)}$ has $2^k$ pieces, matching it
+exactly takes at least $2^k - 1$ units, against $2k$ for the deep network.
+Matus Telgarsky showed in 2016 that the gap survives if we only ask for an
+approximation: roughly, a piecewise-linear function with few pieces crosses
+the line $y = \frac12$ only a few times, while $t^{(k)}$ crosses it $2^k$
+times, so on most teeth the approximation sits on the wrong side of
+$\frac12$ for a sizeable stretch and its average error cannot shrink.
+
+\emph{Fact 2: the sawtooth is steep everywhere.} On each piece, $t$ has slope
+$+2$ or $-2$. By the chain rule the slope of a composition is the product of
+the slopes, so on every one of its pieces
+\begin{equation}\label{eq:ch06-slope}
+  \Big|\tfrac{d}{dx}\,t^{(k)}(x)\Big| = \underbrace{2 \times 2 \times \cdots \times 2}_{k\ \text{factors}} = 2^k .
+\end{equation}
+This makes sense geometrically: the function climbs from 0 to 1 and back
+$2^{k-1}$ times inside an interval of length 1, so each climb has to happen
+over a length of $2^{-k}$.
+
+Fact 1 is the famous one. Fact 2 is the one that matters in practice, and the
+first experiment shows why.
+
+\begin{predict}{Jiggling the sawtooth}
+Take the exact ten-layer tent network ($k = 10$: 1{,}024 crossings of the
+line $y = \frac12$). Add independent Gaussian noise of standard deviation
+$\sigma = 10^{-3}$ to every one of its 70 weights and biases, then evaluate
+it on a fine grid over $[0,1]$. For reference, the lazy constant prediction
+$\hat y = \frac12$ has a mean absolute error of $0.25$ against the exact
+sawtooth. Which is closest to what happens?
+\begin{enumerate}[label=(\Alph*), itemsep=0pt]
+  \item Nearly all 1{,}024 crossings survive and the mean error is tiny ($< 0.01$).
+  \item Nearly all crossings survive, but the mean error is \emph{worse} than the constant's $0.25$.
+  \item Most crossings vanish (the teeth flatten out), and the error is around $0.1$.
+  \item Most crossings vanish and the error is worse than the constant's.
+\end{enumerate}
+\end{predict}
+
+The tool for answering is Fact 2. Suppose the noise moves the output of
+layer $j$ by a small amount $\delta$. The remaining $k - j$ layers compute
+$t^{(k-j)}$, whose slope is $\pm 2^{k-j}$, so to first order the final output
+moves by $2^{k-j}\delta$.
+
+\begin{whybox}{Why would a nudge of $10^{-3}$ matter in a function that only ranges over $[0,1]$?}
+Because of where the nudge lands. Noise in the \emph{last} layer moves the
+output by about $\sigma$ and nobody notices. Noise in the \emph{first} layer
+shifts the input to the remaining nine folds, and those nine folds magnify
+shifts by $2^9 = 512$. A shift of $10^{-3}$ therefore becomes a shift of
+about $0.5$ in the output, which is half the height of a tooth. Put
+differently: the teeth of $t^{(10)}$ are $2^{-9} \approx 0.002$ wide, so
+moving a tooth by $10^{-3}$ moves it by half its own width. The network still
+oscillates as often as before (each layer still folds $[0,1]$ roughly onto
+itself), but the oscillations are out of phase with the target. The linear
+estimate $2^{k-j}\delta$ breaks down once a shift crosses a kink, but by then
+the output is already scrambled, and since it stays roughly inside $[0,1]$ the
+error saturates instead of growing without bound.
+\end{whybox}
+
+The saturation level takes two lines to compute. If the perturbed sawtooth is
+effectively a sawtooth with random phase, its value at a random point and
+the target's value behave like two independent uniform numbers $U, U'$ on
+$[0,1]$, and $\E\abs{U - U'} = \int_0^1\!\int_0^1 \abs{u - u'}\,du\,du' = \frac13$.
+(Inner integral: for fixed $u$, $\int_0^1\abs{u-u'}\,du' = \frac{u^2}{2} +
+\frac{(1-u)^2}{2}$; averaging over $u$ gives $\frac16 + \frac16 = \frac13$.)
+The constant $\frac12$ does better than that: $\E\abs{U - \frac12} = \frac14$.
+
+\begin{reveal}
+\textbf{(B).} Figure~\ref{fig:ch06-sawnoise} has the measurements (20 noise
+draws per $\sigma$). At $\sigma = 10^{-3}$, 99.2\% of the crossings survive,
+yet the mean absolute error is $0.337$: worse than predicting $\frac12$
+everywhere, and right at the $\frac13$ of a random-phase sawtooth. The rot
+starts much earlier: at $\sigma = 10^{-4}$ the error is already $0.19$, and
+even $\sigma = 10^{-5}$ costs $0.015$. Only beyond $\sigma \approx 10^{-2}$
+do the teeth themselves start to disappear. The deep network's
+\emph{complexity} is robust; its \emph{accuracy} lives on a knife edge whose
+width shrinks like $2^{-k}$.
+\end{reveal}
+
+\begin{widefigure}[tp]
+  \includegraphics[width=\linewidth]{ch06_sawnoise.pdf}
+  \caption{The sawtooth under noise. (a) A 2\% slice of the axis: the
+  perturbed network ($\sigma = 10^{-3}$, coral) still zig-zags at the right
+  rate but drifts out of phase with the exact one (grey). (b) The fraction of
+  the 1{,}024 crossings of $y = \frac12$ that survive: nearly all of them
+  until $\sigma \approx 10^{-2}$. (c) Mean absolute error against the exact
+  sawtooth. It passes the constant predictor's $0.25$ (dotted) near
+  $\sigma = 2\times10^{-4}$ and settles at the $\frac13$ of an unrelated
+  sawtooth (dashed). Bands show min--max over 20 noise draws.}
+  \label{fig:ch06-sawnoise}
+\end{widefigure}
+
+Hold on to that last sentence, because it changes how to read every
+``depth is exponentially powerful'' theorem. The constructions behind them
+(sawtooths, and their higher-dimensional cousins that fold space many times;
+Montúfar and colleagues counted such regions in 2014) work by composing many
+precise folds. The parameter settings that realise them are tiny targets in
+weight space, surrounded by settings that compute something just as wiggly
+but useless. That raises the empirical question Boris Hanin and David
+Rolnick asked in 2019: what do the networks people actually initialise and
+train look like?
+
+% ======================================================================
+\section{What networks actually use}\label{sec:ch06-realised}
+
+A ReLU network is piecewise linear, so one honest measure of how complex a
+particular network's function is, is the number of linear pieces it has.
+Counting pieces over a whole high-dimensional input space is hopeless, but
+counting them along a line is easy, and it is what Hanin and Rolnick did:
+walk along a line segment in input space, record which ReLUs are on at each
+point, and count how often that on/off pattern changes. Every change is a
+kink; between kinks the network is linear.\sidenote{The
+fragility and piece-counting experiments follow the CS~312 lecture on
+expressivity, which builds on Hanin and Rolnick (2019).}
+
+We can do this for a network with a single input, where ``a line'' is just
+the input interval $[-1,1]$. Figure~\ref{fig:ch06-regions} shows the count
+for freshly initialised networks of depth 1, 2, 4 and 8, each with between
+16 and 256 hidden neurons in total, using He initialisation for the weights
+(uniform, with variance $2/\text{fan-in}$; \seevol{5}{Chapter 5}) and small
+uniform biases of the kind PyTorch uses by default. The
+dashed lines are the ceilings: a layer of $w$ ReLUs can split each existing
+piece into at most $w+1$ (each unit adds at most one kink per piece), so
+depth $L$ allows up to $(w+1)^L$ pieces.
+
+\begin{figure}[tp]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_regions.pdf}
+  \caption{Linear pieces of random ReLU networks along $[-1,1]$, against the
+  total number of hidden neurons (ten networks per point, standard
+  initialisation). Dashed: the on-paper ceiling $(w+1)^L$ for depth $L$ and
+  width $w$. Solid: what random networks actually have. All four depths sit
+  nearly on top of one another, at $0.72$--$0.86$ pieces per neuron once there
+  are 128 or more (the narrowest deep networks, with two to four units per
+  layer, fall a little below); for the deepest network with 256 neurons the
+  ceiling is about $10^{12}$ and the measured count is $185$.}
+  \label{fig:ch06-regions}
+\end{figure}
+
+The ceilings fan out exponentially with depth. The measurements don't fan out
+at all: every depth gives a little under one piece per neuron, a straight line
+on the log--log plot with slope 1. A random deep network is no more wiggly than a
+random shallow one with the same number of neurons.
+
+\begin{whybox}{Why doesn't a random deep network use its folds?}
+Think about what one neuron contributes. Along the input line, its
+pre-activation $a(x)$ is a continuous piecewise-linear function, and the
+neuron adds a kink wherever $a(x)$ crosses zero. To create exponentially many
+kinks, a neuron's pre-activation would have to cross zero exponentially many
+times, which means it must swing up and down with a large slope across the
+whole interval, as $t^{(k)}$ does (Fact 2). At a standard initialisation the
+weights are scaled precisely so that signals and gradients keep a stable size
+from layer to layer (that is what He initialisation is for;
+\seevol{5}{Chapter 5}). So the typical slope of $a(x)$ stays of order one,
+and over an interval of length two it crosses zero only a few times: about a
+constant number of kinks per neuron. Hanin and Rolnick turned this into a
+theorem: the expected number of pieces per unit length is proportional to the
+number of neurons, times factors measuring gradient size and bias spread, with
+no exponential dependence on depth.
+\end{whybox}
+
+So initialisation doesn't hand us the folds. Can training find them? We know
+the sawtooth is a valid target, so let's give gradient descent the best
+possible chance.
+
+\begin{predict}{Can training find the sawtooth?}
+Two ReLU networks with exactly 529 parameters each: \emph{deep} has eight
+hidden layers of width 8; \emph{shallow} has one hidden layer of width 176.
+Deep can represent $t^{(k)}$ exactly for every $k \le 8$ (it needs only two
+units per layer). Shallow has at most 177 pieces, so it can represent
+$t^{(k)}$ exactly only up to $k = 7$. Train each with full-batch Adam for 6{,}000
+steps on 2{,}048 evenly spaced points of $t^{(k)}$, with the learning rate
+picked from $\{10^{-3}, 3\cdot10^{-3}, 10^{-2}\}$ and 3 seeds. The target
+has variance $\frac{1}{12} \approx 0.083$, so a network that outputs the mean
+everywhere scores a mean squared error of $0.083$. For the target
+$t^{(4)}$ (8 teeth, 16 pieces):
+\begin{enumerate}[label=(\Alph*), itemsep=0pt]
+  \item Both fit it essentially perfectly (MSE $< 0.001$).
+  \item Deep fits it; shallow struggles.
+  \item Shallow fits it better than deep, but neither nails it.
+  \item Both are stuck near the mean (MSE $\approx 0.08$).
+\end{enumerate}
+\end{predict}
+
+Before reading on, think about what the two networks look like to the
+optimiser. The shallow network's 176 kinks can be placed independently: each
+unit's kink location $-b_j/w_j$ and the size of its slope change (its input
+weight times its output weight) are separate knobs, and
+fitting a piecewise-linear target is close to a well-behaved regression on
+those knobs. The deep network's kinks are \emph{shared}: a change to one
+weight in layer 2 moves every kink that layer 2 creates and everything built
+on top of it, and with only eight units per layer, a unit that switches off for
+every input (a ``dead'' ReLU) can starve every layer above it.
+
+\begin{reveal}
+\textbf{(C), and the deep network is the one in trouble.}
+For $t^{(4)}$, the shallow network's final MSE at its best learning rate is
+0.017--0.025 across the three seeds, and the deep network's is 0.043--0.064:
+both far from the target, and the deep one closer to the mean's score than to
+zero
+(Figure~\ref{fig:ch06-sawtrain}). Even the easier targets separate them. The
+shallow network fits $t^{(2)}$ and $t^{(3)}$ to an MSE of $10^{-6}$ or
+better for every seed at the two larger learning rates. The deep network fits
+$t^{(2)}$ for all three seeds only at the largest learning rate, and at each
+learning rate it fits $t^{(3)}$ for just one seed out of three.
+\end{reveal}
+
+\begin{widefigure}[tp]
+  \includegraphics[width=\linewidth]{ch06_sawtrain.pdf}
+  \caption{Training two 529-parameter networks on sawtooth targets. Left:
+  learned functions (colour) against the target (grey) for $t^{(3)}$ and
+  $t^{(5)}$, seed 0 at the best learning rate, with the number of linear
+  pieces the learned function has (most are kinks too small to see). Right:
+  final training MSE for each target, three seeds at the best learning rate
+  for that point; the dotted line is the score of predicting the mean. The
+  deep network could represent every one of these targets exactly, and the
+  shallow one every target up to $t^{(7)}$. The deep network's typical failure
+  is visible on the left: it fits part of the interval and goes flat on the
+  rest.}
+  \label{fig:ch06-sawtrain}
+\end{widefigure}
+
+The left panels show how the deep network fails. It fits the first tooth or
+two and then goes flat: somewhere in the stack, a unit has switched off for
+every input on the right of the interval, and with eight units per layer
+there is no spare to take over, so nothing above it can produce a slope there.
+Gradient descent never recovers, because a unit that is off for an input gets
+no gradient from it. The shallow network fails differently. At $t^{(5)}$ it
+has 62 pieces, almost twice the 32 it needs, yet its MSE (0.06) is close to
+the mean's: it fits the first few teeth well and spends the rest of its
+kinks on a smeared average. It could represent $t^{(5)}$ exactly, and Adam
+did not find the placement. Both networks have more than enough
+\emph{capacity} for every target in the plot; what runs out is what the
+optimiser can find.
+
+The lesson is not ``depth is useless''. Real networks are deep for good
+reasons, several of which this volume has already met (residual streams that
+keep deep networks trainable in Chapter~\ref{ch:05}, and the fact that later
+layers can compute on top of earlier features). The lesson is that the
+\emph{exponential} advantage in the theorems is not what you are buying. Hanin
+and Rolnick saw the same thing on a real task: while networks trained on
+MNIST, the number of pieces along a line stayed of the same order as at
+initialisation instead of exploding. What you buy with depth is something subtler, and the
+cleanest way to see its size is to hold the parameter count fixed and vary the
+shape.
+
+\subsection{Depth versus width on the organism}
+
+Here is the experiment, on our model organism. Each shape below has about
+100--110k parameters (the organism's default is 2 layers of width 64); every
+other setting is the default recipe (600 steps of AdamW, learning rate
+$3\times10^{-3}$, cosine schedule).
+
+\begin{predict}{Tall and thin or short and fat?}
+Four organisms with matched parameter counts: 1 layer of width 88
+(108k parameters), 2 layers of width 64 (109k), 4 layers of width 44 (101k)
+and 8 layers of width 32 (105k). Train each with the default recipe (three
+seeds). Which shape reaches the lowest validation loss, and roughly how big is
+the spread between best and worst?
+\begin{enumerate}[label=(\Alph*), itemsep=0pt]
+  \item 8 layers: depth wins, by more than $0.1$ nats/char.
+  \item 4 layers: a middle shape wins, by a few hundredths.
+  \item 2 layers, the default: the recipe was tuned for it.
+  \item 1 layer: the widest wins, by more than $0.1$ nats/char.
+\end{enumerate}
+\end{predict}
+
+The relevant published reference is the scaling-law study (\seevol{8}{Chapter 3}) of Kaplan and
+colleagues (2020), which trained Transformers from under a thousand to about
+1.5 billion non-embedding parameters at many shapes. At a fixed parameter count
+their loss changed only by a few per cent across a wide range of
+depth-to-width ratios; only the very shallowest models fell visibly off the
+trend. Those models were trained for hundreds of times more steps than ours,
+the smaller ones close to convergence. Our organism is trained for 600 steps, which is a very
+different regime: here every model is still racing down its learning curve
+when it stops.
+
+\begin{reveal}
+At the default learning rate, \textbf{(D)}, and by a wide margin
+(Figure~\ref{fig:ch06-depthwidth}b). The single wide layer finishes at
+$2.045$ nats/char (three seeds within $0.01$ of each other), 2 layers at
+$2.18$, 4 at $2.34$ and 8 at $2.41$. Loss rises steadily with depth, and the
+best-to-worst spread is $0.36$ nats, far outside the seed noise.
+
+\end{reveal}
+
+\begin{widefigure}[tp]
+  \includegraphics[width=\linewidth]{ch06_depthwidth.pdf}
+  \caption{Depth versus width at a matched budget of about 105k parameters on
+  the organism (600 steps). (a) Learning-rate sweep, seed 0 joined by lines,
+  extra seeds as faint dots; the 1-layer model was not run at
+  $3\times10^{-2}$ because it was already worse at $10^{-2}$. (b) Final
+  validation loss, three seeds: grey at the default learning rate, coloured at
+  each shape's best. Tuning closes the gap between 1 and 2 layers but not the
+  gap to 4 and 8. (c) Mean validation curves at each shape's best learning
+  rate. They flatten at the end because the cosine schedule takes the
+  learning rate to zero, not because the models have converged; the deeper
+  shapes lag from the first evaluation on.}
+  \label{fig:ch06-depthwidth}
+\end{widefigure}
+
+That ranking turns out to be partly about the recipe. The default learning
+rate was tuned for the default shape, so we swept $\{10^{-3}, 3\times10^{-3},
+10^{-2}, 3\times10^{-2}\}$ for every shape (panel a). The deeper shapes all
+prefer $10^{-2}$. At its own best learning rate, the 2-layer model reaches
+$2.04$ and ties the 1-layer model; 4 layers improves to $2.18$ and 8 layers to
+$2.32$. So the honest answer is a tie between (C)'s and (D)'s shapes at the
+top, and a clear loss for depth below them.
+
+Why does depth lose here, when the large-scale studies say shape barely
+matters? The budget is the main suspect. Six hundred steps of 32 sequences
+of 64 characters is about 1.2 million characters, a tiny budget: every
+model is still descending steeply until the cosine schedule winds the
+learning rate down (panel c). Kaplan and colleagues compared
+shapes near the end of much longer runs. A deep, narrow model has more
+sequential stages for the signal and the gradient to pass through and, at
+width 32 with four heads, only eight dimensions per attention head; neither
+is fatal, but both can make the early part of training slower. A 1-layer
+model also cannot compose two attention steps (it cannot form the induction
+heads of \seevol{8}{Chapters 5 and 8}), which costs it on text with long repeated
+spans, but a character-level corpus at this scale may not reward that much.
+Whether the ranking flips with a longer budget is a question you can settle
+in an afternoon; Exercise~\ref{ex:ch06-design-dw} sets it up.
+
+None of this contradicts Telgarsky. His theorem says some functions need
+depth; it says nothing about whether the function your data wants is one of
+them, or whether your optimiser will find it in 600 steps.
+
+% ======================================================================
+\section{Four ways to remember}\label{sec:ch06-memory}
+
+So far ``architecture'' has meant the shape of a stack of layers. For
+sequence models there is a second, more consequential choice: how a position
+gets information from the past. \seevol{8}{Chapter 7} met the main families.
+Here we put them side by side as \emph{memories}, because the tasks where they
+differ most are memory tasks.
+
+The cleanest such task is \emph{associative recall}. The context contains
+pairs, say \texttt{a:7 q:3 x:9 \ldots}, and later a query \texttt{q:?} whose
+answer is the value stored with that key. You do this when you read a phone
+number out of an email, a chatbot does it when it quotes a name you mentioned
+twenty messages ago, and Olsson and colleagues' \emph{induction heads}
+(\seevol{8}{Chapter 8}) are a mechanism for a version of it. Every sequence
+layer must turn a stream of (key, value) pairs into some \emph{state}, and
+answer queries by reading that state.
+
+\begin{widefigure}[tp]
+\centering
+\begin{tikzpicture}[
+  cell/.style={draw=accent!70, fill=accent!10, minimum size=3.4mm, inner sep=0pt},
+  ttl/.style={font=\small\bfseries, text=accent!60!black, align=center},
+  eq/.style={font=\footnotesize, align=center},
+  sz/.style={font=\footnotesize\itshape, text=black!60, align=center}]
+  % (a) vector state
+  \begin{scope}[shift={(0,0)}]
+    \node[ttl] at (0.9, 2.4) {(a) gated RNN};
+    \foreach \i in {0,...,5} \node[cell] at (0.9, 1.65-0.34*\i) {};
+    \node[font=\footnotesize] at (1.45, 0.8) {$\vect{h}_t$};
+    \node[eq] at (0.9, -0.55) {$\vect{h}_t = \vect{a}_t\odot\vect{h}_{t-1}$};
+    \node[eq] at (0.9, -1.0) {$\quad+\,(1-\vect{a}_t)\odot\vect{u}_t$};
+    \node[sz] at (0.9, -1.6) {state: $d$ numbers};
+  \end{scope}
+  % (b) linear attention
+  \begin{scope}[shift={(4.35,0)}]
+    \node[ttl] at (0.9, 2.4) {(b) linear attention};
+    \foreach \i in {0,...,5} \foreach \j in {0,...,5} \node[cell] at (0.05+0.34*\j, 1.65-0.34*\i) {};
+    \node[font=\footnotesize] at (2.15, 0.8) {$\mat{S}_t$};
+    \node[eq] at (0.9, -0.55) {$\mat{S}_t = \mat{S}_{t-1} + \vect{v}_t\vect{k}_t\T$};
+    \node[eq] at (0.9, -1.0) {add, never erase};
+    \node[sz] at (0.9, -1.6) {state: $d_v d_k$ numbers};
+  \end{scope}
+  % (c) delta rule
+  \begin{scope}[shift={(8.7,0)}]
+    \node[ttl] at (0.9, 2.4) {(c) delta rule};
+    \foreach \i in {0,...,5} \foreach \j in {0,...,5} \node[cell, fill=lmgreen!12, draw=lmgreen!70] at (0.05+0.34*\j, 1.65-0.34*\i) {};
+    \node[font=\footnotesize] at (2.15, 0.8) {$\mat{S}_t$};
+    \node[eq] at (0.9, -0.55) {$\mat{S}_t = \mat{S}_{t-1} + \beta_t(\vect{v}_t - \mat{S}_{t-1}\vect{k}_t)\vect{k}_t\T$};
+    \node[eq] at (0.9, -1.0) {correct, then write};
+    \node[sz] at (0.9, -1.6) {state: $d_v d_k$ numbers};
+  \end{scope}
+  % (d) KV cache
+  \begin{scope}[shift={(13.05,0)}]
+    \node[ttl] at (1.1, 2.4) {(d) softmax attention};
+    \foreach \i in {0,...,4} {
+      \node[cell, fill=lmgold!20, draw=lmgold!80!black] at (0.05+0.42*\i, 1.45) {};
+      \node[cell, fill=lmgold!20, draw=lmgold!80!black] at (0.05+0.42*\i, 1.0) {};
+    }
+    \node[cell, dashed, fill=white, draw=lmgold!80!black] at (2.15, 1.45) {};
+    \node[cell, dashed, fill=white, draw=lmgold!80!black] at (2.15, 1.0) {};
+    \node[font=\footnotesize] at (0.9, 1.9) {$\vect{k}_1 \;\cdots\; \vect{k}_t$};
+    \node[font=\footnotesize] at (0.9, 0.55) {$\vect{v}_1 \;\cdots\; \vect{v}_t$};
+    \node[font=\scriptsize, text=black!55] at (2.15, 1.9) {next};
+    \node[eq] at (1.1, -0.55) {$\vect{y}_t = \sum_{s\le t} a_{ts}\,\vect{v}_s$};
+    \node[eq] at (1.1, -1.0) {$a_{ts} = \softmax_s(\vect{q}_t\T\vect{k}_s)$};
+    \node[sz] at (1.1, -1.6) {state: $(d_k+d_v)\,t$, grows};
+  \end{scope}
+\end{tikzpicture}
+\caption{Four kinds of memory a sequence layer can keep. (a) A gated
+recurrence (the LSTM and GRU family, and the simplest diagonal state-space
+layers) keeps a vector and blends each new
+input into it. (b) Linear attention keeps a matrix and adds one outer product
+per token. (c) The delta rule keeps the same matrix but first subtracts what
+the memory currently predicts for the new key. (d) Softmax attention keeps
+every key and value (the KV cache) and reads them all. The matrix memories
+(b) and (c) are read with a query, $\vect{y}_t = \mat{S}_t\vect{q}_t$.}
+\label{fig:ch06-memories}
+\end{widefigure}
+
+Figure~\ref{fig:ch06-memories} lines up the four memories.\sidenote{The
+memory-capacity and recall experiments here are adapted from the CS~312 Deep
+Learning Alchemy lectures on time mixing (Hashimoto and Kotha, Stanford,
+2025).} Keys, queries and
+values are computed from each token by learned linear maps, exactly as in
+attention (\seevol{7}{Chapter 6}), with
+$\vect{k}_t, \vect{q}_t \in \R^{d_k}$ and $\vect{v}_t \in \R^{d_v}$. Two of
+them you have met. Linear attention is attention with the softmax removed:
+\seevol{8}{Chapter 7} showed that $\sum_{s\le t}\vect{v}_s(\vect{k}_s\T\vect{q}_t)
+= \mat{S}_t\vect{q}_t$ with $\mat{S}_t = \sum_{s\le t}\vect{v}_s\vect{k}_s\T
+\in \R^{d_v\times d_k}$, so it is a recurrent network whose state is a matrix.
+Softmax attention keeps the whole cache. The new one is the delta rule, and
+it is worth deriving because it falls out of a very simple wish.
+
+\subsection{The delta rule is one step of gradient descent}
+
+We want the memory to answer $\vect{v}_t$ when asked $\vect{k}_t$, that is,
+$\mat{S}\vect{k}_t \approx \vect{v}_t$. Measure the failure with the squared
+error
+\begin{equation}
+  \ell_t(\mat{S}) = \tfrac12\norm{\mat{S}\vect{k}_t - \vect{v}_t}^2 .
+\end{equation}
+Its gradient with respect to the matrix $\mat{S}$ is
+$\nabla_{\mat{S}}\ell_t = (\mat{S}\vect{k}_t - \vect{v}_t)\vect{k}_t\T$ (the
+matrix-calculus identity $\nabla_{\mat{S}}\tfrac12\norm{\mat{S}\vect{k} -
+\vect{v}}^2 = (\mat{S}\vect{k}-\vect{v})\vect{k}\T$ from
+\seevol{2}{Chapter 3}; check the shapes: a $d_v$-vector times a
+$d_k$-row is $d_v\times d_k$, the shape of $\mat{S}$). One gradient step with
+step size $\beta_t$ is
+\begin{equation}\label{eq:ch06-delta}
+  \mat{S}_t = \mat{S}_{t-1} - \beta_t(\mat{S}_{t-1}\vect{k}_t - \vect{v}_t)\vect{k}_t\T
+          = \mat{S}_{t-1} + \beta_t(\vect{v}_t - \mat{S}_{t-1}\vect{k}_t)\vect{k}_t\T .
+\end{equation}
+Read it left to right: ask the memory what it currently thinks belongs to
+$\vect{k}_t$, compute the error against the truth $\vect{v}_t$, and write
+only the correction. Linear attention, by contrast, writes $\vect{v}_t$
+regardless of what is already there. With a unit-length key and $\beta_t = 1$
+the delta write is exact for the newest pair:
+$\mat{S}_t\vect{k}_t = \mat{S}_{t-1}\vect{k}_t + (\vect{v}_t - \mat{S}_{t-1}\vect{k}_t)(\vect{k}_t\T\vect{k}_t) = \vect{v}_t$.
+In DeltaNet-style layers $\beta_t \in (0,1)$ is computed from the token by a
+small learned map followed by a sigmoid, so the model decides how hard to
+write.
+
+\begin{history}{The delta rule, twice (1960 and the 2020s)}
+Bernard Widrow and his student Ted Hoff introduced this update in 1960 to
+train ADALINE, an adaptive linear neuron built from hardware: nudge the
+weights in proportion to the error times the input. It became the
+least-mean-squares (LMS) algorithm, which has quietly run inside echo
+cancellers and adaptive filters ever since. In the early 1990s J\"urgen
+Schmidhuber proposed ``fast-weight programmers'': one network that writes a weight
+matrix which another part of the network then uses, an idea revisited in
+2021 by Imanol Schlag, Kazuki Irie and Schmidhuber, who showed that linear
+Transformers are fast-weight programmers with an outer-product write rule and
+proposed the delta write instead. Making delta-rule layers fast to train on
+GPUs and gating them (DeltaNet and Gated DeltaNet, by Songlin Yang and
+colleagues, 2024--25) brought a sixty-year-old learning rule back as a sequence
+layer in large language models.
+\end{history}
+
+\subsection{How many pairs fit?}
+
+Now the central question. A matrix memory has $d_vd_k$ numbers. How many
+(key, value) pairs can it hold? Start with linear attention and store $M$
+pairs: $\mat{S} = \sum_{i=1}^M \vect{v}_i\vect{k}_i\T$. Query with the
+$j$-th key:
+\begin{equation}\label{eq:ch06-interference}
+  \mat{S}\vect{k}_j = \underbrace{\vect{v}_j(\vect{k}_j\T\vect{k}_j)}_{\text{signal}}
+    + \underbrace{\sum_{i\ne j}\vect{v}_i(\vect{k}_i\T\vect{k}_j)}_{\text{interference}} .
+\end{equation}
+With unit-length keys the signal is exactly $\vect{v}_j$. Each other pair
+leaks in with weight $\vect{k}_i\T\vect{k}_j$, the overlap between its key and
+the query. If the keys were orthogonal there would be no interference, but at
+most $d_k$ vectors in $\R^{d_k}$ can be mutually orthogonal.
+
+To see how fast interference grows, take random unit keys and values. How
+big is an overlap $\vect{k}_i\T\vect{k}_j$? By symmetry we can rotate
+coordinates so that $\vect{k}_j$ points along the first axis; then
+$\vect{k}_i\T\vect{k}_j$ is just the first coordinate of $\vect{k}_i$. A
+random unit vector has $\sum_{m=1}^{d_k}k_{im}^2 = 1$, and by symmetry every
+coordinate has the same expected square, so $\E[k_{i1}^2] = 1/d_k$. The
+interference in equation~\eqref{eq:ch06-interference} is a sum of $M-1$
+independent zero-mean terms, so their variances add
+(Exercise~\ref{ex:ch06-overlap} checks that the cross terms really vanish):
+\begin{equation}
+  \E\norm{\text{interference}}^2 = \sum_{i\ne j}\E\big[(\vect{k}_i\T\vect{k}_j)^2\big]\,\norm{\vect{v}_i}^2 = \frac{M-1}{d_k} .
+\end{equation}
+The signal has squared length 1. So interference matches signal when
+$M - 1 \approx d_k$: an outer-product memory holds on the order of $d_k$
+pairs.
+
+\begin{example}{Two pairs, three memories}{ch06-twopairs}
+Take $d_k = d_v = 2$, keys $\vect{k}_1 = (1, 0)$ and $\vect{k}_2 = (0.6, 0.8)$
+(both unit length, overlap $0.6$), and values $\vect{v}_1 = (1,0)$,
+$\vect{v}_2 = (0,1)$.
+
+\emph{Outer product.} $\mat{S} = \vect{v}_1\vect{k}_1\T + \vect{v}_2\vect{k}_2\T
+= \begin{bsmallmatrix}1 & 0\\ 0.6 & 0.8\end{bsmallmatrix}$. Reading:
+$\mat{S}\vect{k}_1 = (1, 0.6)$ and $\mat{S}\vect{k}_2 = (0.6, 1)$. Each answer
+carries $0.6$ times the other value: interference equal to the key overlap.
+
+\emph{Delta rule} ($\beta = 1$). After the first write,
+$\mat{S}_1 = \vect{v}_1\vect{k}_1\T = \begin{bsmallmatrix}1&0\\0&0\end{bsmallmatrix}$.
+It predicts $\mat{S}_1\vect{k}_2 = (0.6, 0)$ for the second key, so the
+correction is $\vect{v}_2 - (0.6,0) = (-0.6, 1)$, and
+$\mat{S}_2 = \mat{S}_1 + (-0.6, 1)\T(0.6, 0.8) =
+\begin{bsmallmatrix}0.64 & -0.48\\ 0.6 & 0.8\end{bsmallmatrix}$. Now
+$\mat{S}_2\vect{k}_2 = (0, 1)$ exactly, but $\mat{S}_2\vect{k}_1 = (0.64, 0.6)$:
+the new pair is perfect and the old one has been damaged.
+
+\emph{Best linear map.} We want $\mat{S}\mat{K} = \mat{V}$, where the columns
+of $\mat{K}$ are the keys and of $\mat{V}$ the values. Since $\mat{K}$ is
+invertible, $\mat{S} = \mat{V}\mat{K}^{-1} =
+\begin{bsmallmatrix}1 & -0.75\\ 0 & 1.25\end{bsmallmatrix}$, and both reads
+are exact. (Running the delta rule over the two pairs again and again
+converges to this matrix.)
+\end{example}
+
+The example previews the whole story. With $M \le d_k$ linearly independent
+keys a perfect linear memory exists (it solves $d_k$ unknowns per output
+coordinate from $M$ equations), and the delta rule can approach it by
+correcting; the outer product cannot, because it never corrects. With
+$M > d_k$ pairs whose values are unrelated to one another, no linear map can be
+perfect (Exercise~\ref{ex:ch06-rank} makes this precise): $\mat{S}\mat{K} = \mat{V}$ is $M$
+equations in $d_k$ unknowns per row, and the best we can do is least squares
+(\seevol{1}{Chapter 4}). Softmax attention escapes the counting argument
+altogether, because its state is not fixed: it grows with the context.
+
+In what follows, ``the best linear map'' means exactly this least-squares
+solution, $\mat{S} = \mat{V}\mat{K}^{+}$, where $\mat{K}^{+}$ is the
+pseudoinverse (\seevol{1}{Chapter 6}). No fixed-size linear memory can beat
+it on squared error, so it is the ceiling for the outer product and the delta
+rule alike, and the yardstick for the next experiment.
+
+\begin{predict}{Which fixed-size memory fails first?}
+Take $d_k = d_v = 32$, random unit keys and values. Store $M$ pairs with each
+rule (outer product as in linear attention; one pass of the delta rule with
+$\beta = 1$; the best linear map by least squares; softmax over a cache of all
+pairs with inverse temperature $\sqrt{d_k}$\sidenote{For unit vectors,
+multiplying $\vect{q}\T\vect{k}$ by $\sqrt{d_k}$ is the same as the usual
+$1/\sqrt{d_k}$ scaling applied to vectors whose entries have unit
+variance.}), then query every stored key and
+decode the answer as the stored value it is most similar to. Rank the three
+\emph{fixed-size} memories by the $M$ at which retrieval accuracy first drops
+below 90\%. And does softmax over the cache ever drop below 90\% for
+$M \le 4096$?
+\end{predict}
+
+You already have the tools to reason this out. The outer product's
+interference grows like $(M-1)/d_k$, smoothly and for every pair alike. The
+least-squares memory is exact until $M = d_k$ and only then has to
+compromise. The delta rule is exact for the newest pair at every step, but
+Example~\ref{ex:ch06-twopairs} showed what that costs the older ones; ask
+yourself what happens to the first pair after thirty more writes. And the
+softmax read is not a linear map at all.
+
+\begin{reveal}
+Figure~\ref{fig:ch06-memory}. The \textbf{delta rule fails first} (below 90\%
+already at $M = 24$; 60\% at $M = 48$), then the \textbf{outer product}
+(93\% at 48, 85\% at 64), and \textbf{least squares} last (99\% at 64, 82\%
+at 96). Softmax over the cache stays at 100\% all the way to $4096 = 128
+d_k$.
+
+\end{reveal}
+
+\begin{widefigure}[tp]
+  \includegraphics[width=\linewidth]{ch06_memory.pdf}
+  \caption{How many random key--value pairs fit in a memory with $d_k = 32$?
+  No training: keys and values are random unit vectors, five trials per
+  point. (a) Retrieval accuracy (decode by most similar stored value).
+  Everything works below $M = d_k$ (dashed) except a delta rule overloaded by
+  recency; beyond it the fixed-size memories collapse, while softmax over a
+  cache of all pairs does not. (b) Squared retrieval error. The outer
+  product's error tracks $(M-1)/d_k$ exactly, as derived in the text; the
+  best linear map is exact up to $M = d_k$ and then jumps.}
+  \label{fig:ch06-memory}
+\end{widefigure}
+
+The surprise is the delta rule, which has a \emph{lower} squared error than
+the outer product at every $M$ (panel b) yet the worse accuracy. The
+reason is the recency we saw in Example~\ref{ex:ch06-twopairs}: each write is
+exact for the newest pair and damages older ones. Splitting the $M = 48$
+case by age, the newest eight pairs are recalled 99\% of the time and the
+oldest eight only 16\% of the time (200 trials). The outer product spreads its
+interference evenly: 91\% for the oldest eight, 94\% for the newest. One pass of the delta rule
+is a memory with a recency bias, which is wonderful for tracking a changing
+world and bad for a phone book. Gated DeltaNet adds a learned decay gate that
+lets the model choose, token by token, how quickly old entries fade: another
+dial on the same trade-off between old memories and new ones.
+
+Softmax pays for its perfect score with a state that grows: at $M = 4096$ it
+stores $2 \times 4096 \times 32 \approx 262{,}000$ numbers, against $1{,}024$
+for the matrices. Its interference also behaves differently. The weights sum
+to one, so the stray contributions are \emph{averaged} rather than added, and
+the exponential makes the best-matching key dominate. Its squared error does
+creep up (to $0.92$ at $M = 4096$ with this temperature), but nearest-value
+decoding still succeeds, because the error is spread over thousands of
+unrelated directions.
+
+
+% ======================================================================
+\section{Recall under training}\label{sec:ch06-mqar}
+
+Random keys are the worst case. A trained layer chooses its keys: it can
+learn to spread them apart, use the MLP around the mixer to sharpen its
+reads, or, for the recurrent layer, compress cleverly. So the real question
+is what each mixer achieves after training on a recall task, and that is what
+synthetic benchmarks such as \emph{multi-query associative recall} (MQAR;
+Arora and colleagues, 2023, in their ``Zoology'' study) were designed to
+measure.
+
+Our version is small enough to run on a laptop. Each sequence holds $N$ pairs
+drawn from 128 possible keys and 64 possible values; each pair is presented
+as a single token (the sum of a key embedding and a value embedding), so no
+layer needs to work out which value belongs to which key. Sixteen query
+tokens follow, each repeating a stored key with a ``?'' in place of the value,
+and the model must output the stored value. The model is one block: a
+time-mixing layer and an MLP, each with a residual connection and a
+pre-norm, then a linear readout over the 64 values. Width is 64 throughout,
+and the attention-style mixers use $d_k = d_v = 32$ (for linear attention
+and the delta rule, keys and queries are scaled to unit length, as in the
+analysis above). The four mixers are
+those of Figure~\ref{fig:ch06-memories}: softmax attention, linear attention,
+a delta-rule layer with a learned write strength $\beta_t$, and a gated
+diagonal recurrence $\vect{h}_t = \vect{a}_t\odot\vect{h}_{t-1} +
+(1-\vect{a}_t)\odot\vect{u}_t$ whose gates $\vect{a}_t$ depend on the token.
+The keys within one sequence are all different, so every query has exactly
+one right answer. Each model trains for 1{,}500 steps with AdamW, the
+context size cycling through $N \in \{8, 16, 32, 64, 128\}$ from one step to
+the next, and is then tested on 1{,}024 fresh sequences at each size; the learning rate is picked for
+each mixer from $\{3\times10^{-3}, 10^{-2}\}$, and three seeds are run.
+
+\begin{predict}{Recall at 128 pairs}
+After training, evaluate each mixer on fresh sequences with $N = 128$ pairs
+(four times the key dimension $d_k = 32$). Chance is $1/64 \approx 1.6\%$.
+Which pattern of accuracies do you expect?
+\begin{enumerate}[label=(\Alph*), itemsep=0pt]
+  \item All four above 90\%: training finds a way.
+  \item Softmax above 90\%; delta and linear attention in between; the RNN near chance.
+  \item Softmax and delta above 90\%; linear attention and the RNN far below.
+  \item All four well below 50\%: 128 pairs is too many for a one-layer model.
+\end{enumerate}
+\end{predict}
+
+Here is a way to reason about it. Learned keys are not random, but the counting
+argument still binds: with 128 keys in 32 dimensions they cannot all be
+orthogonal, so any linear memory has interference. With random keys, even the
+best linear map fell apart beyond $M \approx 2$--$3\,d_k$
+(Figure~\ref{fig:ch06-memory}); learned keys and the MLP can push that limit
+out somewhat, but not abolish it. The recurrent layer is worse off: its whole
+state is 64 numbers, to be shared among 128 pairs.
+
+\begin{reveal}
+\textbf{(B)} (Figure~\ref{fig:ch06-mqar}). At $N = 128$, softmax
+attention scores 100\% on every seed. Linear attention scores 71\% (seeds
+range 68--75\%) and the delta-rule layer 64\% (61--67\%). The gated RNN
+scores 2.9\%, barely above chance, and it is not much better at $N = 8$
+(16\%). Below $N = d_k = 32$, all three attention-style mixers are at or
+above 99\%.
+\end{reveal}
+
+\begin{figure}[tp]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_mqar.pdf}
+  \caption{Trained one-layer models on multi-query associative recall,
+  evaluated at each context size $N$ (synthetic data, chance is $1/64$). Thin
+  lines are individual seeds, thick lines their mean, each mixer at its best
+  learning rate. The dashed line marks $N = d_k$: the matrix memories hold up
+  to there and then decline, the cache never does, and the vector-state RNN
+  never learned the task at all.}
+  \label{fig:ch06-mqar}
+\end{figure}
+
+Two things in these numbers are worth slowing down for. First, training
+helps a lot without breaking the counting argument. With random keys at
+$M = 128$, the outer product retrieved 47\%, one pass of the delta rule
+22\%, and even the best possible linear map only 59\%
+(Figure~\ref{fig:ch06-memory}); trained, linear attention reaches 71\% and
+the delta rule 64\%. Training spreads the keys out and lets the MLP clean up the reads,
+but the accuracy still starts to fall exactly where $N$ passes $d_k$. Second,
+linear attention beat the delta rule here, as the outer product did in the
+untrained experiment, which is the opposite of the published results that
+motivated delta-rule layers. Our task presents every pair once and never
+overwrites a key, which is the setting where the delta rule's ability to
+correct an old entry buys nothing and its recency bias costs something; tasks
+that update keys, or longer training, may well favour it. This is a one-layer,
+1{,}500-step experiment, and the gap between the two is about seven
+percentage points.
+
+Learning rate mattered more than the architecture for one of them: at
+$3\times10^{-3}$, linear attention never got off the ground (55\% even at
+$N = 8$), while at $10^{-2}$ it was the best of the fixed-size mixers. The
+RNN, whose state is a 64-number vector rather than a $32\times32$ matrix,
+failed at both. Its state is small but not hopeless: eight pairs out of 128
+keys and 64 values take about a hundred bits to write down (7 bits for each
+key and 6 for each value), and 64 real
+numbers can hold far more than that. So its failure at $N = 8$ is about what
+training finds in a single gated layer, not about capacity.
+
+\begin{inpractice}
+\begin{itemize}[leftmargin=*, itemsep=2pt]
+  \item \textbf{Perplexity hides recall.} Jelassi and colleagues (2024)
+  found that state-space models matching a Transformer's language-modelling
+  loss were still far worse at copying long strings and looking things up in
+  their context. If your application involves retrieval from the prompt,
+  measure retrieval directly.
+  \item \textbf{Hybrids.} Several recent models interleave a minority of
+  full-attention layers with recurrent or delta-rule layers (Jamba, 2024,
+  mixed Mamba with attention; Qwen3-Next, 2025, mixed Gated DeltaNet with
+  attention), so that a few layers keep the exact cache and the rest run in
+  linear time.
+  \item \textbf{Tune before you compare.} Recurrent mixers can be much more
+  sensitive to the learning rate than attention on recall tasks, so a coarse
+  grid can make an architecture look incapable when it is merely mistuned.
+  The lesson of Chapter~\ref{ch:01} about comparing variants applies with
+  full force.
+\end{itemize}
+\end{inpractice}
+
+% ======================================================================
+\section{The bottleneck at the very end}\label{sec:ch06-bottleneck}
+
+Every language model ends the same way. A hidden vector
+$\vect{h} \in \R^d$ is multiplied by an output matrix
+$\mat{W} \in \R^{V\times d}$ to give one logit per vocabulary item, and a
+softmax turns logits into probabilities:
+\begin{equation}
+  p(c \given \text{context}) = \frac{\exp(\vect{w}_c\T\vect{h})}{\sum_{c'}\exp(\vect{w}_{c'}\T\vect{h})},
+\end{equation}
+where $\vect{w}_c\T$ is row $c$ of $\mat{W}$. In the smallest GPT-2,
+$d = 768$ and $V = 50{,}257$. The hidden width is much smaller than the vocabulary. Does
+that limit which distributions the model can express?
+
+Yang, Dai, Salakhutdinov and Cohen asked this in 2018 and called the answer
+the \emph{softmax bottleneck}. Stack the hidden vectors for $N$ different
+contexts as the rows of $\mat{H} \in \R^{N\times d}$. The logits for all
+contexts form the $N\times V$ matrix $\mat{H}\mat{W}\T$, whose rank is at most
+$d$ (a product's rank is at most the smaller inner dimension;
+\seevol{1}{Chapter 4}). Taking logs of the softmax gives
+\begin{equation}\label{eq:ch06-logp}
+  \log \mat{P} = \mat{H}\mat{W}\T - \vect{z}\,\mathbf{1}\T,
+\end{equation}
+where $\vect{z} \in \R^N$ holds each context's log normaliser, with entries
+$z_n = \log\sum_{c'}\exp(\vect{w}_{c'}\T\vect{h}_n)$, and $\mathbf{1}$ is
+the all-ones vector of length $V$. The matrix $\vect{z}\mathbf{1}\T$ has rank one
+(every column is $\vect{z}$), and adding a rank-one matrix raises rank by at
+most one. So
+\begin{equation}
+  \rank(\log\mat{P}) \le d + 1 .
+\end{equation}
+If the true table of next-token log-probabilities over all contexts has
+higher rank than $d + 1$, no setting of the weights can reproduce it, however
+good the rest of the network is. A bias term on the logits adds one more to the
+bound, nothing more.
+
+\begin{whybox}{The probabilities aren't low-rank, so why is this a limit?}
+Because the restriction is on the \emph{logs}. The matrix $\mat{P}$ itself is
+the elementwise exponential of $\log\mat{P}$ (row-normalised), and
+elementwise exponentials of low-rank matrices are generally full rank. Take
+the rank-1 matrix with entries $ij$ for $i, j \in \{1,2,3\}$. Its elementwise
+exponential has entries $e^{ij}$, so row $i$ is $(x, x^2, x^3)$ with
+$x = e^i$. Three rows of that form with distinct $x$ are linearly independent
+(the determinant is $x_1x_2x_3$ times a Vandermonde determinant, about
+$4\times10^5$ here), so the exponential has rank 3. So a rank-$d$ logit table can still produce
+any number of distinct-looking probability rows. What it cannot do is make the
+\emph{log-probabilities} vary in more than $d + 1$ independent directions
+across contexts. The fix Yang and colleagues proposed, a \emph{mixture of
+softmaxes} (MoS), averages several softmax distributions in probability
+space: $p = \sum_j \pi_j\,\softmax(\mat{W}\vect{h}^{(j)})$. The log of a sum
+is not a sum of logs, so the log-probability table is no longer confined to a
+low-rank set.
+\end{whybox}
+
+How much does this matter in practice? A tidy place to measure it is the
+character-level bigram model, where the ``context'' is just the previous
+character. From the organism's training text we can count every pair of
+adjacent characters and compute the best any previous-character model could
+possibly do: the conditional entropy $H(\text{next} \given \text{prev}) =
+2.496$ nats per character. Then we fit bigram models whose $49 \times 49$
+logit table (the organism has 49 characters) is forced to have rank $r$ (it is
+$\mat{U}\mat{W}\T$ plus a bias, with $\mat{U}, \mat{W} \in \R^{49\times r}$), exactly a softmax head on an
+$r$-dimensional hidden vector, and measure how far above the conditional
+entropy each lands. Every fit uses full-batch Adam on the exact counts, so
+there is no sampling noise: apart from a little optimisation error, each gap
+is the price of the rank limit itself.
+
+\begin{predict}{How low can the rank go?}
+(i) A rank-4 softmax bigram model is fitted to the exact bigram counts. By how
+much does its cross-entropy exceed $2.496$ nats? (A) less than $0.01$;
+(B) about $0.1$; (C) about $0.5$; (D) more than $1$.
+(ii) Replace it by a mixture of four softmaxes, each of rank 2 (with a learned
+mixture weight per context). Which plain-softmax rank does it match: 2, 4, 8
+or 16?
+\end{predict}
+
+Some intuition before the answer. English letters are not arbitrary: vowels
+behave alike, consonants that can follow \texttt{q} are few, a space is
+followed by word-initial letters. A handful of directions may capture much of
+that structure. But the exceptions (``qu'', ``th'', ``ng'') each need their
+own pattern of log-odds.
+
+\begin{reveal}
+Figure~\ref{fig:ch06-bigram}. (i) \textbf{(B)}: the rank-4 softmax is
+$0.106$ nats above the conditional entropy. Rank 1 costs $0.37$, rank 8
+$0.032$, and by rank 16 the gap is a negligible $0.002$: character bigrams are
+a rank-16-ish object, not a rank-49 one. (ii) A mixture of four rank-2
+softmaxes lands $0.031$ above the entropy, \textbf{matching plain softmax at
+rank 8}. The pattern holds along the curve: four rank-1 components ($0.091$)
+sit near a single rank-4 softmax, and four rank-4 components ($0.0025$) near
+rank 16. Here, four components bought about a $4\times$ multiplier on
+effective rank. Panels (b)--(e) show what the limit looks like: the rank-2
+table smears the distinctive rows (find the row for \texttt{q}, whose only
+real successor is \texttt{u}), while the mixture of rank-2 softmaxes recovers
+most of them.
+\end{reveal}
+
+\begin{widefigure}[tp]
+  \includegraphics[width=\linewidth]{ch06_bigram.pdf}
+  \caption{The softmax bottleneck on character bigrams from the organism's
+  training text. (a) Excess cross-entropy over the best possible
+  previous-character model, for a rank-$r$ softmax (gold) and a mixture of four
+  rank-$r$ softmaxes (green), each fitted by full-batch Adam to the exact
+  counts (log scale). (b)--(e) The table of $p(\text{next}\given\text{prev})$
+  restricted to space and the 26 letters (rows: previous character; colour on
+  a square-root scale).}
+  \label{fig:ch06-bigram}
+\end{widefigure}
+
+For real language models the question is open. Vocabularies of tens or
+hundreds of thousands of tokens against hidden widths in the thousands make
+the bound much tighter than in our $49$-symbol toy, but the true log-probability
+table of language is not known, so its rank can only be probed indirectly.
+Mixture-of-softmax heads helped language models of the late 2010s, yet large
+modern models mostly do without them; whether that is because the bottleneck
+rarely binds at their widths, or because the cost was not worth it, is still
+argued over.
+
+% ======================================================================
+\section{Shortcuts instead of algorithms}\label{sec:ch06-shortcuts}
+
+The last gap between ``can'' and ``does'' concerns \emph{how} a model solves a
+task. Take the simplest stateful computation there is: reading a string of
+bits and keeping track of whether you have seen an odd or even number of ones.
+A two-state machine does it: flip the state on every 1, keep it on every 0.
+A recurrent network can implement exactly that machine, one step per token,
+and then it works for strings of any length.
+
+A Transformer has no step-per-token loop; it has a fixed number of layers,
+each of which looks at all positions at once. It can still compute running
+parity on strings of a fixed length, by a different route. One attention head
+with uniform weights over the prefix computes the fraction of ones,
+$c_t/t$; combined with the position $t$ (available from the positional
+encoding), a later layer can recover the count $c_t$ and the MLP can read off
+its parity, provided it has learned the right output for every count it has
+seen. Liu, Ash, Goel, Krishnamurthy and Zhang (2023) showed in general that
+Transformers of depth far smaller than the sequence length can simulate finite
+automata on in-distribution lengths, through such \emph{shortcuts}, and that
+trained Transformers find them. Their warning was that the shortcuts are
+tailored to the lengths seen in training.
+
+\begin{predict}{Counting past the end of training}
+Train two models on running parity: at every position $t$ of a random bit
+string, predict the parity of the bits so far. Training strings have length
+16. Model 1: a two-layer causal Transformer (width 64, four heads, fixed
+sinusoidal positions, so every position has a well-defined encoding). Model 2:
+a one-layer GRU with 64 hidden units. Both reach near-zero training loss. Now
+test on strings of length 128. What is each model's accuracy at positions 17
+to 128?
+\begin{enumerate}[label=(\Alph*), itemsep=0pt]
+  \item Both near 100\%: they learned parity.
+  \item Transformer near 100\%, GRU degrading slowly with length.
+  \item GRU near 100\%, Transformer degrading slowly with length.
+  \item GRU near 100\%, Transformer at chance (50\%) from position 17 on.
+\end{enumerate}
+\end{predict}
+
+To predict, ask what each model must do at position 17 that it never did in
+training. The GRU applies the same update at every step, so position 17 is
+just one more step of something it has done 16 times per string. The
+Transformer's shortcut has to read off the parity of a count from a
+combination of the fraction $c_t/t$ and the position code, and at $t = 17$
+both of those take values it has never been trained on. Whether the MLP's
+answer on such unseen inputs is still right is exactly the kind of thing
+training never constrains.
+
+\begin{reveal}
+\textbf{(D)}, and abruptly (Figure~\ref{fig:ch06-parity}). All three
+Transformer seeds score 99.7--99.8\% on positions 1--16. At position 17
+their mean accuracy is 82\%, at position 18 it is 52\%, and over positions
+65--128 it is 50.0--50.4\%: a coin flip. All three GRUs score 100\% at every
+position up to 128, eight times the training length. Both models had driven
+their training loss close to zero; only one of them had learned parity.
+
+\end{reveal}
+
+\begin{figure}[tp]
+  \centering
+  \includegraphics[width=\linewidth]{ch06_parity.pdf}
+  \caption{Running parity, trained on length 16 (shaded) and tested to length
+  128. Accuracy at each position, over 512 test strings; thin lines are seeds,
+  thick lines their mean. The GRU has learned the two-state machine. The
+  Transformer has learned something that agrees with it on the training lengths
+  and nowhere else.}
+  \label{fig:ch06-parity}
+\end{figure}
+
+The failure is not simply ``the Transformer has never seen position 40''. Its
+sinusoidal position code is a fixed formula, defined for every position, and
+the attention and MLP layers are the same functions at every position.
+Whatever the Transformer computes from the bits and the positions, it was
+tuned on positions 1 to 16, and what it does beyond them is not constrained
+by training at all. The GRU applies one update per token, and the update it
+learned (flip the state on a 1) does not care how many tokens came before.
+
+There is theory in the background, though it needs care. If numbers are
+stored with limited precision, a Transformer of fixed depth computes functions
+in a small circuit class (constant-depth threshold circuits); Merrill and
+Sabharwal (2023) made this precise, and under a widely believed conjecture
+from complexity theory such circuits cannot track every finite-state machine
+over arbitrarily long inputs. Parity is \emph{not} one of the hard ones:
+threshold circuits can count, so nothing in this theory forbids a fixed-depth
+Transformer from computing parity at every length. Our experiment shows a
+more practical failure: of all the solutions that fit lengths 1 to 16,
+training picked one that does not extend.
+
+Both problems have the same escape hatch. Every token a Transformer generates
+is another full pass through the network, so if it writes out its
+intermediate states (``parity so far: odd''), a fixed-depth computation
+becomes a step-by-step one, like the GRU's, and each step is a short problem
+of exactly the kind it did learn. This is one lens on why reasoning models
+think out loud (\seevol{11}{Chapter 7}).
+
+% ======================================================================
+\section{Summary}\label{sec:ch06-summary}
+
+Expressivity results answer the question ``does some setting of the weights
+do this?''. Training answers a different one: ``does the setting we reach do
+this?''. The sawtooth is the cleanest example of the difference: its
+exponential efficiency rests on weights tuned to a precision of about $2^{-k}$,
+random networks of any depth have about one linear piece per neuron, and a
+deep network that could represent a target exactly may not find it at all.
+At matched parameter counts the shape of a network matters far less than the
+theorems suggest, and what it matters for depends on the training regime.
+
+Sequence layers differ in a more durable way, because the difference is in the
+plumbing: what is kept from the past. A fixed-size linear memory with key
+dimension $d_k$ holds on the order of $d_k$ associations, whether the keys are
+random or learned; a delta rule trades old memories for new ones; a softmax
+over a growing cache does not run out. At the output, a softmax head of width
+$d$ caps the rank of the log-probability table at $d + 1$, which our bigram
+toy shows biting below rank 16. And a fixed-depth Transformer prefers
+shortcuts that are exact on the training lengths and meaningless beyond them,
+where a recurrent network finds the step-by-step algorithm.
+
+\begin{recap}
+\begin{itemize}
+  \item You can explain why the depth--width separation of the sawtooth relies
+  on precise weights, and compute the $2^{k-j}$ amplification of a
+  perturbation in layer $j$.
+  \item You can count the linear pieces of a ReLU network along a line, and
+  explain why random networks have about one piece per neuron regardless of
+  depth.
+  \item You can describe why a deep, narrow network that can represent a
+  target may still fail to learn it, and what the matched-parameter depth
+  versus width experiments do and do not show.
+  \item You can write the state update and read-out of a gated RNN, linear
+  attention, the delta rule and softmax attention, and derive the delta rule
+  as one gradient step.
+  \item You can derive the signal-plus-interference decomposition of an
+  outer-product memory and the resulting capacity of about $d_k$ pairs.
+  \item You can explain why softmax attention escapes that limit, and what it
+  pays for it.
+  \item You can prove $\rank(\log\mat{P}) \le d + 1$ for a softmax output
+  layer and explain why a mixture of softmaxes escapes the bound.
+  \item You can explain the difference between a shortcut and an algorithm,
+  and predict when a model will fail to generalise beyond its training
+  lengths.
+\end{itemize}
+\end{recap}
+
+Every experiment in this chapter measured a model on the data it was trained
+for, or on close extensions of it. Chapter~\ref{ch:07} turns to the deeper
+mystery of generalisation: why networks with far more parameters than data
+points generalise at all, why adding data can sometimes make a model worse,
+and why a network can memorise its training set and then, long after, suddenly
+understand it.
+
+% ======================================================================
+\exercisesection
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} A friend says: ``Telgarsky proved deep
+  networks are exponentially more expressive than shallow ones, so we should
+  always go deeper.'' Using the experiments of
+  Sections~\ref{sec:ch06-fold}--\ref{sec:ch06-realised}, write a short
+  paragraph explaining what the theorem does and does not imply about trained
+  networks.
+  \label{ex:ch06-words}
+
+  \item \easy \emph{(Computation.)} Compute $t^{(3)}(0.3)$ by applying the tent
+  map three times. Then perturb the input to the last two layers: compute
+  $t^{(2)}(t(0.3) + 0.01)$ and compare the change in output with the prediction
+  $2^{2}\times 0.01$ from equation~\eqref{eq:ch06-slope}.
+  \label{ex:ch06-tent}
+
+  \item \medium \emph{(Derivation.)} Let $\vect{k}_i, \vect{k}_j$ be
+  independent random unit vectors in $\R^{d}$, uniformly distributed on the
+  sphere. Show that $\E[\vect{k}_i\T\vect{k}_j] = 0$ and
+  $\E[(\vect{k}_i\T\vect{k}_j)^2] = 1/d$, filling in the symmetry argument of
+  Section~\ref{sec:ch06-memory}. Then explain why the cross terms vanish when
+  computing $\E\norm{\sum_{i\ne j}\vect{v}_i(\vect{k}_i\T\vect{k}_j)}^2$ for
+  independent random unit values $\vect{v}_i$.
+  \label{ex:ch06-overlap}
+
+  \item \medium \emph{(Derivation.)} In the delta rule~\eqref{eq:ch06-delta}
+  with unit keys and $\beta_t = 1$, let $\vect{k}_j$ be an \emph{older} key.
+  Show that the write at time $t$ changes the memory's answer to $\vect{k}_j$ by
+  $(\vect{v}_t - \mat{S}_{t-1}\vect{k}_t)(\vect{k}_t\T\vect{k}_j)$. Use this to
+  explain the recency effect in the reveal of
+  Section~\ref{sec:ch06-memory}, and say what happens if all keys are mutually
+  orthogonal.
+  \label{ex:ch06-deltaold}
+
+  \item \medium \emph{(Softmax bottleneck by hand.)} Consider three contexts
+  and a three-symbol vocabulary, with a model $p(c\given n) \propto
+  \exp(h_n w_c)$ where $h_n, w_c$ are scalars ($d = 1$, no bias). (a) Show
+  that the $3\times3$ matrix of log-probabilities has rank at most 2. (b) Show
+  that the target distribution in which context $n$ puts probability $0.8$ on
+  symbol $n$ and $0.1$ on each other symbol cannot be represented exactly.
+  (Hint: compute the rank of its log-probability matrix.)
+  \label{ex:ch06-bottleneck}
+
+  \item \medium \emph{(Coding.)} Write a NumPy function (at most 25 lines)
+  that counts the linear pieces of a ReLU network with one input on $[-1,1]$
+  by detecting changes in the on/off pattern on a fine grid. Use it to check
+  that the tent network of Figure~\ref{fig:ch06-tentnet} with $k = 6$ has 64
+  pieces on $[0,1]$, and that a random network with 4 layers of width 16 has
+  roughly 50 on $[-1,1]$.
+  \label{ex:ch06-code}
+
+  \item \hard \emph{(Derivation.)} Show that \emph{any} linear memory read
+  $\vect{y} = \mat{S}\vect{q}$ with $\mat{S}\in\R^{d_v\times d_k}$ cannot answer
+  more than $d_k$ arbitrary associations exactly: if keys
+  $\vect{k}_1,\ldots,\vect{k}_M$ ($M > d_k$) must map to values whose matrix
+  $\mat{V} \in \R^{d_v\times M}$ has rank greater than $d_k$, no $\mat{S}$
+  works. Then explain why softmax attention is not subject to this argument.
+  \label{ex:ch06-rank}
+
+  \item \medium \emph{(Design a prediction question.)} The organism's
+  depth-versus-width result was measured after 600 steps. Write a
+  prediction question about what happens at a four times longer budget
+  (2{,}400 steps) for the 1-layer and 4-layer shapes, each at its best
+  learning rate: state the exact configs, the metric, and options. Predict, then run it with
+  \texttt{lab/organism.py} (3 seeds each) and explain the outcome.
+  \label{ex:ch06-design-dw}
+
+  \item \hard \emph{(Design a prediction question.)} Give the organism a
+  low-rank output head: replace the $d\times V$ head matrix by a product
+  $\mat{A}\mat{B}$ with $\mat{A}\in\R^{d\times r}$, $\mat{B}\in\R^{r\times V}$,
+  for $r \in \{4, 8, 16\}$. Using the bigram result of
+  Figure~\ref{fig:ch06-bigram} as evidence, write a prediction question about
+  the validation-loss gap to the full head at each rank. Then implement it
+  (a custom loss that builds the head from $\mat{A}$ and $\mat{B}$ and calls
+  \texttt{organism.forward}), run 3 seeds, and compare. Is the gap larger or
+  smaller than for bigrams, and why?
+  \label{ex:ch06-design-rank}
+\end{exlist}

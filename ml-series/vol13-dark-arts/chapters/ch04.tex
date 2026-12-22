@@ -1,0 +1,1319 @@
+% ============================================================
+% Volume 13, Chapter 4 — Strange Landscapes
+% Figures: figures/src/ch04_*.py (matplotlib; experiment helpers in
+% ch04_common.py and ch04_charmlp.py, cached in figures/data/ch04_*.json);
+% one TikZ diagram inline (permutation symmetry).
+% ============================================================
+\epigraph{To deal with hyper-planes in a 14-dimensional space, visualize a
+3-D space and say ``fourteen'' to yourself very loudly. Everyone does
+it.}{Geoffrey Hinton, \emph{Neural Networks for Machine Learning} (Coursera lectures), 2012}
+\chapter{Strange Landscapes}\label{ch:04}
+
+Take the organism from Chapter~\ref{ch:01}, freshly initialised, and write
+down all of its $109{,}312$ numbers. Call that list $\bm{\theta}_0$. Train it
+for $200$ steps at a constant learning rate and write the numbers down
+again: $\bm{\theta}_T$. Its
+validation loss has fallen from $\ln 49 \approx 3.89$ nats per character, the
+loss of a uniform guess, to about $2.46$.\sidenote{Prerequisites for this
+chapter: Hessians and curvature (\seevol{2}{Chapter 4}), gradient descent on a
+quadratic and the $2/\lambda$ limit (\seevol{2}{Chapter 5}), and SGD's noise
+floor (\seevol{2}{Chapter 7}).}
+
+Now draw a straight line between the two lists,
+\begin{equation}\label{eq:ch04-line}
+  \bm{\theta}_\alpha = (1-\alpha)\,\bm{\theta}_0 + \alpha\,\bm{\theta}_T ,
+\end{equation}
+and walk along it, evaluating the validation loss as you go. At $\alpha=0$
+you are at the random starting point; at $\alpha = 1$ you are at the trained
+model; at $\alpha = 0.5$ every weight is exactly halfway between its initial
+and final value. The textbook cartoon of a loss landscape is a mountain
+range: peaks, passes, hidden lakes, a ball bouncing from one valley into the
+next. If that cartoon were right, a straight line drawn blindly across it
+should cross a ridge or two.
+
+\begin{predict}{A straight walk from init to trained}
+Evaluate the organism's validation loss at $13$ evenly spaced points on the
+line \eqref{eq:ch04-line}, from $\alpha=-0.25$ (a little behind the start)
+to $\alpha = 1.25$ (a little past the end). Which shape do you expect?
+\begin{enumerate}[label=(\alph*)]
+  \item Bumpy: up and down several times, with the endpoints lowest.
+  \item One big hump in the middle: two good-ish ends separated by a ridge.
+  \item A plateau near $3.89$ for most of the way, then a sudden plunge near
+        $\alpha=1$.
+  \item A smooth, single descent all the way to $\alpha=1$, rising again past it.
+\end{enumerate}
+\end{predict}
+
+Whatever you chose, notice the picture you used to choose it. Nobody can
+see $109{,}312$ dimensions, so everybody reasons with a three-dimensional
+stand-in, exactly as Hinton confessed in the epigraph, and the stand-in most
+of us reach for is that mountain range. It is a confident picture. It makes
+definite predictions about straight lines, about averages of networks, about
+what a large step does near a cliff. Several of those predictions are wrong,
+and the ways they go wrong are the most useful things anyone has learned
+about loss landscapes.
+
+% ------------------------------------------------------------
+\section{Walking in straight lines}\label{sec:ch04-lines}
+
+We ran it with three seeds. One hint before the answer: at $\alpha = 0$ the
+weights are small random numbers and the organism predicts every character
+with roughly equal probability, so the walk starts at about $\ln 49$. The
+question is what happens between there and $2.46$.
+
+
+\begin{reveal}
+\textbf{(d).} For all three seeds (Figure~\ref{fig:ch04-mli}) the loss falls monotonically from
+$\alpha = 0$ to $\alpha = 1$, steepest at the very start, and rises again
+past the trained point. Behind the start ($\alpha<0$) the weights are small
+and random either way, and the loss stays near the uniform guess. This is
+the \emph{monotonic linear interpolation} property. Goodfellow, Vinyals and
+Saxe (2015) first reported it for image classifiers, Lucas and colleagues
+(2021) gave it its name, and it has since been found in many, though not
+all, settings.
+\end{reveal}
+
+\begin{figure}[tb]
+  \centering
+  \includegraphics[width=\linewidth]{ch04_mli.pdf}
+  \caption{The loss along the straight line from the organism's random
+  initial weights ($\alpha = 0$) to its weights after $200$ steps
+  ($\alpha=1$), and a little beyond each end; three seeds. Notice that
+  there is no ridge to climb: the loss falls the whole way, and it rises
+  as soon as we overshoot the trained point.}
+  \label{fig:ch04-mli}
+\end{figure}
+
+That's odd, if you take the mountain cartoon seriously. Training took a
+long, curving route through $109{,}312$ dimensions, and yet the straight
+chord from start to finish never goes uphill. Whatever ridges exist, they
+are not between the start and the place training ends up.
+
+\begin{whybox}{If the straight line is downhill all the way, why doesn't gradient descent simply walk it?}
+Because nobody knows where the line goes until training is over. At
+$\bm{\theta}_0$ the gradient points in the direction of steepest local
+descent, and that is generally not the direction of $\bm{\theta}_T -
+\bm{\theta}_0$: the line being downhill means the loss \emph{decreases}
+along it, not that it decreases \emph{fastest} along it. A road that goes
+steadily downhill to the sea need not be the route a raindrop takes. Also,
+monotone along one line is much weaker than convex: a convex function is
+monotone along \emph{every} line towards its minimum, and Figure~\ref{fig:ch04-forks}
+will show lines that are not.
+\end{whybox}
+
+\subsection{Two runs, one midpoint}
+
+A sharper test compares two trained networks rather than a trained network
+and its random start. Suppose we train the organism twice and get
+$\bm{\theta}_A$ and $\bm{\theta}_B$, with similar losses. Are they in the
+``same valley''? A cheap, quantitative way to ask is to measure how much the
+loss rises at the midpoint of the line between them.
+
+\begin{definition}{Loss barrier}{ch04-barrier}
+For two parameter vectors $\bm{\theta}_A, \bm{\theta}_B \in \R^P$ with
+losses $\mathcal{L}(\bm{\theta}_A)$ and $\mathcal{L}(\bm{\theta}_B)$, the
+\emph{midpoint barrier} is
+\begin{equation}\label{eq:ch04-barrier}
+  B(\bm{\theta}_A, \bm{\theta}_B) =
+  \mathcal{L}\!\left(\tfrac{1}{2}\bm{\theta}_A + \tfrac{1}{2}\bm{\theta}_B\right)
+  - \tfrac{1}{2}\big(\mathcal{L}(\bm{\theta}_A) + \mathcal{L}(\bm{\theta}_B)\big).
+\end{equation}
+If $\mathcal{L}$ were convex, $B \le 0$ always (that is Jensen's inequality,
+\seevol{2}{Chapter 4}). A positive $B$ well above the noise means the straight path
+crosses a ridge. Two solutions with $B \approx 0$, and no bump anywhere on the
+line, are called \emph{linearly mode connected}.
+\end{definition}
+
+There are two natural ways to get a second run. We can change
+\emph{everything}: a different random initialisation and a different order
+of training batches. Or we can change only the data order, starting both
+runs from the same $\bm{\theta}_0$. More generally, we can train one run
+for $k$ steps, copy it (weights and Adam state), and let the two copies
+continue with different batch orders. Call $k$ the \emph{fork point}; $k=0$
+means ``same init, different data order''.
+
+\begin{predict}{Averaging two organisms}
+Train the organism with a constant learning rate $3\times10^{-3}$ for
+$200$ steps after the fork, in two ways: (i) two runs from the \emph{same}
+initial weights with different batch orders ($k=0$), and (ii) two runs from
+\emph{different} initial weights. Average each pair's weights, 50/50, and
+evaluate. The endpoints have validation losses around $2.45$. For each pair,
+is the average's loss
+\begin{enumerate}[label=(\alph*)]
+  \item about the same as the endpoints (within $0.05$),
+  \item noticeably worse ($0.05$ to $0.5$ higher),
+  \item useless (above $3.5$, close to or worse than a uniform guess)?
+\end{enumerate}
+And one more: forking at $k=150$ instead of $k=0$, is the average better or
+worse than its two parents?
+\end{predict}
+
+Before the answer, a puzzle about what ``averaging two networks'' even means.
+Averaging the \emph{predictions} of two networks is a familiar move: it's an
+ensemble. Averaging their \emph{weights} is a much stranger thing to do.
+
+\begin{whybox}{An ensemble can never be worse than its members' average loss. Why can a weight average be catastrophically worse?}
+For a 50/50 ensemble, the probability assigned to the correct next
+character is $\tfrac{1}{2}(p_A + p_B)$. The function $-\ln p$ is convex, so by
+Jensen's inequality
+\[
+  -\ln\!\big(\tfrac{1}{2}p_A + \tfrac{1}{2}p_B\big) \;\le\; \tfrac{1}{2}(-\ln p_A) + \tfrac{1}{2}(-\ln p_B),
+\]
+and averaging this over every character in the validation set shows the
+ensemble's loss is at most the mean of the two members' losses. Always.
+
+Weights are different because the network is a \emph{nonlinear} function of
+them. In a single ReLU unit, $\mathrm{ReLU}(\tfrac{1}{2}w_A x + \tfrac{1}{2}w_B x)$
+is not $\tfrac{1}{2}\mathrm{ReLU}(w_A x) + \tfrac{1}{2}\mathrm{ReLU}(w_B x)$
+when $w_A x$ and $w_B x$ have opposite signs: the averaged unit can be off
+where both parents were on, or the reverse. Stack a few layers and products
+of weights appear (a query times a key, a weight times the next layer's
+weight), and averages of products are not products of averages. Nothing
+guarantees that the averaged weights compute anything sensible. Whether they
+do is an empirical fact about where training puts the two solutions.
+\end{whybox}
+
+So the ensemble is a safe baseline, and the weight average is the risky
+bet. Here is how the bet turned out, with the ensemble alongside for
+comparison.
+
+
+\begin{reveal}
+See Figure~\ref{fig:ch04-forks}. (i) Same initialisation, different data
+order: \textbf{(a)}. The barrier was between $-0.006$ and $+0.012$ nats across three seeds,
+about the size of our evaluation noise. (ii) Different initialisations: \textbf{(b)}.
+The barrier was $0.28$ to $0.33$: a real ridge, but nowhere near useless. And
+the bonus question: the longer the runs share before forking, the
+\emph{better} the average does. From $k=10$ on, the average is below its
+parents' mean in every seed, and at $k = 150$ it beats even the better parent,
+landing $0.03$ to $0.04$ nats below their mean. The ensemble (squares) is
+below the parents' mean every time, as the whybox guarantees; by $k=150$
+the weight average has nearly caught up with it.
+\end{reveal}
+
+\begin{widefigure}[tb]
+  \includegraphics[width=\linewidth]{ch04_forks.pdf}
+  \caption{When are two organisms in the same basin? (a) Validation loss on
+  the line between two runs (seed 0): runs that share their first $k$ steps
+  and then see different batch orders (colours), and two runs that share
+  nothing (gray dashed). Every pair has trained for $200$ steps since its
+  fork, at a constant learning rate. (b) The midpoint barrier
+  \eqref{eq:ch04-barrier} (dots) and the 50/50 prediction ensemble's loss
+  minus the endpoint mean (squares), against the fork point, for three
+  seeds. Notice that sharing only the initialisation already removes the
+  barrier, and that sharing more steps pushes the average \emph{below} its
+  parents' mean, until at $k = 150$ it nearly matches the ensemble.}
+  \label{fig:ch04-forks}
+\end{widefigure}
+
+Two of these findings match the literature and one is a twist. Frankle,
+Dziugaite, Roy and Carbin (2020) ran exactly this forking experiment on
+image classifiers and found that each network has a moment, usually early in
+training, after which its forked copies end up linearly connected; they
+called it becoming \emph{stable to SGD noise}. For their smallest network
+(LeNet on MNIST) that moment was at initialisation; for ResNets on ImageNet it
+came a few percent of the way into training. Our 100k-parameter organism
+behaves like their small networks: shared initialisation is enough, at least
+for the $200$ steps we let the copies drift apart. Stanford's CS~312 found
+the larger-model version of the story with a 35M-parameter language model:
+there, sharing the initialisation alone was \emph{not} enough, the fork had
+to come later, and it had to come later still at a higher learning rate or
+when the copies trained apart for longer.\sidenote{The forked-run,
+river-valley and sharpness experiments in this chapter are inspired by the
+loss-landscape unit of Stanford's CS~312, \emph{Deep Learning Alchemy}
+(Hashimoto and Kotha, 2025--26).} The twist is that, once the copies share
+a little history, the averaged organism beats its parents. We'll see why in Section~\ref{sec:ch04-river}: the two
+copies are bouncing around the same valley floor, and the average lands
+nearer the floor than either bounce.
+
+\subsection{The same network, many times over}
+
+Why should two runs from different initialisations have a ridge between
+them, when runs from the same initialisation don't? Part of the answer is a
+symmetry that has nothing to do with training at all.
+
+Look at the MLP inside one of the organism's blocks: $256$ hidden units, each
+with a column of incoming weights in $\mat{W}_{\text{fc}}\in\R^{64\times
+256}$ and a row of outgoing weights in $\mat{W}_{\text{out}}\in\R^{256\times
+64}$. Swap hidden units $3$ and $7$: swap columns $3$ and $7$ of
+$\mat{W}_{\text{fc}}$ \emph{and} rows $3$ and $7$ of $\mat{W}_{\text{out}}$.
+Unit $3$ now computes what unit $7$ used to, and its output is sent exactly
+where unit $7$'s used to go. The network computes the identical function, but
+the weight vector $\bm{\theta}$ has moved to a completely different point in
+$\R^P$. Figure~\ref{fig:ch04-perm} draws this.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  unit/.style={circle, draw=accent, fill=accent!8, minimum size=6.5mm, inner sep=0pt, font=\footnotesize\sffamily},
+  io/.style={circle, draw=black!50, fill=black!4, minimum size=5mm, inner sep=0pt},
+  wa/.style={lmcoral, thick}, wb/.style={lmblue, thick}, wc/.style={lmgreen, thick}]
+  \begin{scope}
+    \node[io] (x1) at (0,1.1) {}; \node[io] (x2) at (0,-0.1) {};
+    \node[unit] (h1) at (1.6,1.5) {1}; \node[unit] (h2) at (1.6,0.5) {2}; \node[unit] (h3) at (1.6,-0.5) {3};
+    \node[io] (y) at (3.2,0.5) {};
+    \foreach \x in {x1,x2} { \draw[wa] (\x)--(h1); \draw[wb] (\x)--(h2); \draw[wc] (\x)--(h3); }
+    \draw[wa] (h1)--(y); \draw[wb] (h2)--(y); \draw[wc] (h3)--(y);
+    \node[font=\small] at (1.6,-1.3) {network $\bm{\theta}$};
+  \end{scope}
+  \node[font=\small] at (4.35,0.5) {$=$};
+  \begin{scope}[xshift=5.4cm]
+    \node[io] (x1) at (0,1.1) {}; \node[io] (x2) at (0,-0.1) {};
+    \node[unit] (h1) at (1.6,1.5) {3}; \node[unit] (h2) at (1.6,0.5) {1}; \node[unit] (h3) at (1.6,-0.5) {2};
+    \node[io] (y) at (3.2,0.5) {};
+    \foreach \x in {x1,x2} { \draw[wc] (\x)--(h1); \draw[wa] (\x)--(h2); \draw[wb] (\x)--(h3); }
+    \draw[wc] (h1)--(y); \draw[wa] (h2)--(y); \draw[wb] (h3)--(y);
+    \node[font=\small] at (1.6,-1.3) {network $\pi(\bm{\theta})$};
+  \end{scope}
+  \node[font=\small, align=left, anchor=west] at (9.2,0.5) {same function,\\different point\\in weight space};
+\end{tikzpicture}
+\caption{Permutation symmetry. Reordering the hidden units of a layer,
+carrying each unit's incoming and outgoing weights along with it (colours),
+gives a different weight vector $\pi(\bm{\theta})$ that computes exactly the
+same function. A layer of width $w$ has $w!$ such reorderings. Notice that the
+average of $\bm{\theta}$ and $\pi(\bm{\theta})$ mixes unrelated units: the
+top unit of the average would get half of the coral weights and half of the
+green.}
+\label{fig:ch04-perm}
+\end{figure}
+
+A layer of width $w$ can be reordered in $w!$ ways, and $256! \approx
+10^{507}$. Every good solution therefore comes with an astronomical number of
+twins, all with identical loss, scattered around weight space. Two runs from
+different initialisations have no reason to land on the same twin, and the
+average of two different twins is a mash of unrelated units, as in
+Figure~\ref{fig:ch04-perm}. Two runs from the same initialisation, on the
+other hand, start with every unit already in the same slot, and (it seems)
+keep them there.
+
+This suggests an experiment: take run $B$, permute its hidden units to line
+them up with run $A$'s as well as possible, and \emph{then} average. Entezari,
+Sedghi, Saukh and Neyshabur (2022) conjectured that, once permutations are
+accounted for, essentially all SGD solutions of a wide enough network lie in
+one linearly connected basin. Ainsworth, Hayase and Srinivasa (2023) made the
+idea practical as \emph{Git Re-Basin}, with two ways to choose the
+permutation: \emph{weight matching} (make $B$'s weights as close as possible
+to $A$'s, layer by layer) and \emph{activation matching} (pair up units whose
+outputs are most correlated on real inputs). Each reduces to a classic
+assignment problem, solved exactly by the Hungarian algorithm.\sidenote{The
+assignment problem: given a $w\times w$ table of similarity scores, pair each
+unit of $A$ with a different unit of $B$ so the total score is as large as
+possible. The Hungarian algorithm (Kuhn, 1955), in its modern form, solves it in
+about $w^3$ operations.}
+
+Our organism's attention layers have their own, more tangled symmetries, so
+we test the idea on a cleaner model: a two-hidden-layer ReLU MLP that reads
+the previous six characters of the same corpus and predicts the next.
+Figure~\ref{fig:ch04-permute} shows what alignment does.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_permute.pdf}
+  \caption{Lining up hidden units before averaging. Validation loss along
+  the line between two character-level MLPs trained from different seeds,
+  for three widths: as trained (gray), and after permuting the second
+  network's hidden units by weight matching (blue) or activation matching
+  (gold). The endpoints are the same for all three curves, since a
+  permutation changes no predictions. Notice that the unaligned barrier
+  is largest at width $512$, and that alignment removes roughly half of it
+  or more, but never all.}
+  \label{fig:ch04-permute}
+\end{widefigure}
+
+Without alignment the barrier is about $1.0$, $1.1$ and $1.8$ nats at widths
+$32$, $128$ and $512$. Activation matching cuts it to about $0.5$ at every
+width; weight matching does about as well at the two smaller widths and
+worse at $512$. So alignment helps a lot, but it doesn't erase the ridge, and
+in our runs the leftover barrier did not shrink as the network got wider. Published results on image classifiers report barriers that fall
+close to zero for wide enough networks; they also train much longer than our
+$3000$ steps and often add a correction for the shrinking variance of
+averaged activations. We didn't, and it's possible that our wider networks
+are less settled. CS~312 saw something starker in its 35M-parameter
+language model: weight matching paired up most of the units, yet barely
+dented the barrier, because the two runs had learned genuinely different
+features rather than the same features in a different order. Treat the
+permutation conjecture as a strong partial explanation: in small networks
+symmetry accounts for a large part of the ridge between independent runs,
+and how much of the rest it accounts for, especially at scale, is still
+argued about.
+
+\begin{inpractice}
+Weight averaging is everywhere once you look. An \emph{exponential moving
+average} (EMA) of the weights is standard in diffusion models and many
+large training runs; stochastic weight averaging (Izmailov and colleagues,
+2018) averages checkpoints from late in training. \emph{Model soups}
+(Wortsman and colleagues, 2022) average several fine-tunes of the same
+pretrained model and often beat the best single fine-tune; task arithmetic
+adds and subtracts differences between fine-tuned and pretrained weights.
+All of these work for the reason Figure~\ref{fig:ch04-forks} shows: the
+models being averaged share a long common history, so they sit in one basin.
+Averaging two models pretrained from scratch by different people does not
+work without alignment, and usually not well even with it.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{The river valley}\label{sec:ch04-river}
+
+Chapter~\ref{ch:02} showed a striking feature of loss curves: run at a
+constant learning rate and the loss creeps down; start decaying the rate,
+and it plunges, as if training had been holding progress in reserve. Its
+noisy quadratic model explained the plunge direction by direction: steep
+directions sit on a noise floor set by the current learning rate, shallow
+ones make slow progress at a speed set by it. The forked runs above showed
+a second oddity: average two copies and you beat both. Draw the noisy
+quadratic's two kinds of direction as a single landscape and the same
+picture explains both, and it is a better cartoon than the mountain range.
+
+Imagine a long valley with very steep walls and a gently sloping floor, a
+river running down its middle. Moving \emph{along} the river is what lowers
+the loss in the long run, but the gradient there is small. Moving
+\emph{across} the valley costs a lot, because the walls are steep. Gradient
+descent with a large learning rate, and especially with noisy minibatch
+gradients, cannot sit on the floor: every step kicks it up one wall or the
+other. It ends up bouncing from wall to wall while drifting downstream.
+
+The simplest version has two coordinates: $x$ along the river and $y$ across
+it,
+\begin{equation}\label{eq:ch04-valley}
+  \mathcal{L}(x, y) = \ell(x) + \tfrac{h}{2}\,y^2 ,
+\end{equation}
+with a slowly falling river profile $\ell(x)$ and a large wall curvature $h$.
+The loss splits into two parts: the river's height $\ell(x)$, which is the
+progress we keep, and the height above the floor $\tfrac{h}{2}y^2$, which is
+the price of bouncing.
+
+\begin{example}{How high does noise lift the iterate?}{ch04-floor}
+Across the valley, noisy gradient descent with gradient noise of standard
+deviation $\sigma$ is $y_{t+1} = y_t - \eta(h y_t + \sigma\xi_t)$ with
+$\xi_t$ standard normal, that is $y_{t+1} = (1-\eta h)\,y_t - \eta\sigma\xi_t$.
+This is exactly the iteration \seevol{2}{Chapter 7} analysed, and the one
+Chapter~\ref{ch:02} solved for the noisy quadratic, with $\sigma^2$ in place
+of $c/B$: once it settles, the variance of $y$ is
+$v_\infty = \eta\sigma^2/\big(h(2-\eta h)\big)$, as in
+\eqref{eq:ch02-minf}. The average height above the floor is therefore
+Chapter~\ref{ch:02}'s noise floor \eqref{eq:ch02-floor}:
+\begin{equation}\label{eq:ch04-excess}
+  \E\big[\tfrac{h}{2}y^2\big] = \frac{h}{2}\,v_\infty
+  = \frac{\eta\,\sigma^2}{2\,(2-\eta h)}
+  \;\approx\; \frac{\eta\,\sigma^2}{4}\quad\text{when } \eta h \ll 2 .
+\end{equation}
+With $h = 20$, $\sigma = 1$ and $\eta = 0.05$, so $\eta h = 1$, the formula
+gives $0.05/(2\times1) = 0.025$; a simulation of $200{,}000$ steps gives
+$0.0249$. Notice what the formula does \emph{not} contain: $x$. However far
+downstream we get, the bouncing costs the same. And it grows with $\eta$:
+roughly in proportion when $\eta h$ is small, and faster near the stability
+limit $\eta h = 2$. Halve the learning rate here, to $\eta h = 0.5$, and the
+tax drops from $0.025$ to $0.0083$, to a third.
+\end{example}
+
+So the loss we observe is river height plus a bounce tax that grows with the
+learning rate. At a constant learning rate the tax is constant and hides
+how far downstream we really are. Decaying the learning rate removes the tax
+(the plunge) but also slows the drift along the river (the steps get small).
+Figure~\ref{fig:ch04-river-toy} shows both effects in a curving version of
+\eqref{eq:ch04-valley}.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_river_toy.pdf}
+  \caption{A toy river valley, $\mathcal{L} = \ell(x) + \tfrac{h}{2}(y -
+  g(x))^2$ with a meandering river bed $y = g(x)$ (white dashes) and wall
+  curvature $h = 20$, under noisy gradient descent ($\eta = 0.08$, unit
+  gradient noise). (a) One run seen from above: blue at a constant
+  learning rate, coral during a linear decay to zero over the last $20\%$ of
+  steps. (b) The loss averaged over $400$ seeds. Notice that the
+  constant-rate loss sits a fixed distance above the river's own height
+  (dashed teal), and that the decay closes almost all of that gap within a
+  few hundred steps. The gap is about $0.12$, a little above the $0.10$ that
+  \eqref{eq:ch04-excess} gives for noise across the valley alone: here the
+  noise also pushes along the river, and the bends turn some of that into
+  extra bouncing.}
+  \label{fig:ch04-river-toy}
+\end{widefigure}
+
+\begin{keyidea}
+At a large learning rate the loss you see is two things added together: how
+far along the river training has got, and a bounce tax that grows with the
+learning rate. Learning-rate decay and weight averaging both remove the tax;
+only steps at a large learning rate make fast progress downstream.
+\end{keyidea}
+
+Wen and colleagues (2024) proposed this river-valley picture to explain why
+warmup--stable--decay schedules work, and it accounts for the forked-run
+twist: two copies bouncing in the same valley sit on opposite walls about as
+often as not, and their average sits closer to the floor. If that's right,
+there's a cheaper way to see the river than decaying the learning rate: keep
+training at full speed, and \emph{evaluate} a running average of the weights.
+
+\begin{predict}{An average instead of a cooldown}
+Train the organism at a constant learning rate of $3\times10^{-3}$ and keep
+an exponential moving average of its weights, $\bar{\bm{\theta}}_t =
+0.99\,\bar{\bm{\theta}}_{t-1} + 0.01\,\bm{\theta}_t$ (a window of about
+$100$ steps), used only for evaluation. Separately, branch a $100$-step
+linear cooldown to zero off the same run, from step $300$ or $400$. The
+cooldown lowers the
+validation loss by some amount $G$ relative to the constant-rate weights. How
+much of $G$ does the EMA recover at the same step, with no cooldown at all?
+\begin{enumerate}[label=(\alph*)]
+  \item None or almost none (under $20\%$).
+  \item Some (between $20\%$ and $60\%$).
+  \item Most (more than $60\%$).
+  \item More than all of it: the EMA beats the cooldown.
+\end{enumerate}
+\end{predict}
+
+The river picture says the EMA should help: averaging $100$ bounces cancels
+much of the across-valley displacement. But the EMA also lags behind,
+averaging in older weights from further upstream, and the cooldown gets to
+take $100$ more steps downstream while it settles. Which effect wins is a
+quantitative question.
+
+
+\begin{reveal}
+\textbf{(c)}, most of it (Figure~\ref{fig:ch04-river-organism}). In the three
+runs where the cooldown started at step $300$ or $400$, it gained $0.035$ to
+$0.058$ nats over the constant-rate weights, and the EMA, evaluated at the
+same step, recovered $72\%$, $84\%$ and $82\%$ of that. All of it came from
+re-weighting points the run had already visited. The fourth comparison is a
+bonus: a cooldown started early, at step $200$, gained only $0.003$ nats, and
+the EMA beat it. Early in training most of the loss is the river's own
+height, which is still falling fast; slowing down there costs as much
+downstream progress as it saves in bounce tax.
+\end{reveal}
+
+\begin{widefigure}[tb]
+  \includegraphics[width=\linewidth]{ch04_river_organism.pdf}
+  \caption{The river valley in the organism (constant learning rate
+  $3\times10^{-3}$). (a) Seed 0: validation loss of an evaluation-only EMA
+  of the run's weights (teal dashes) and of $100$-step linear cooldowns
+  branched off at steps $200$ and $400$ (coral), each minus the loss of the
+  constant-rate weights at the same step. (b) The gain over the constant run
+  at the end of each cooldown, for the cooldown and for the EMA at that
+  step, with the EMA's share of the cooldown's gain. Notice that the EMA
+  sits below the constant run almost all the time, and that the late
+  cooldowns gain more than the early one.}
+  \label{fig:ch04-river-organism}
+\end{widefigure}
+
+The river picture is a cartoon too, and an honest summary has to say
+where it strains. Real valleys have many walls of different steepness, not
+one; the ``river'' bends, so an average of points on the outside of a bend
+lies outside the valley; and with Adam the walls are reshaped by the
+preconditioner (Chapter~\ref{ch:03}). But as a predictive tool it earns its
+keep: it tells you that a constant-learning-rate loss curve understates
+progress, that averaging should help mid-run and stop helping once the
+learning rate is already small, and that decay helps most when the bounce
+tax is large.
+
+% ------------------------------------------------------------
+\section{Saddles, not lakes}\label{sec:ch04-saddles}
+
+In the 1990s and 2000s a common fear about training neural networks was
+local minima: little lakes in the mountains where gradient descent would
+settle for a mediocre solution, with no way to see the deeper sea next
+door. The fear has mostly evaporated, and it's worth understanding why.
+
+A point where the gradient vanishes is a \emph{critical point}. Its type is
+read off the Hessian's eigenvalues $\lambda_i$ (\seevol{2}{Chapter 4}):\sidenote{In
+this chapter $\lambda$ is always a Hessian eigenvalue (a curvature), the
+$h_i$ of Chapter~\ref{ch:02}'s toy; it is not Chapter~\ref{ch:03}'s weight
+decay.} all positive is a
+minimum, all negative a maximum, and a mix is a saddle, with the number of
+negative eigenvalues called its \emph{index}. Here is a heuristic, not a
+theorem. If the Hessian at a ``generic'' critical point of a function of $P$
+variables had eigenvalue signs like independent fair coin flips, the
+chance that all $P$ were positive would be $2^{-P}$. With $P = 100{,}000$
+that is $10^{-30{,}103}$. Minima would be absurdly rare compared with saddles.
+
+Real Hessians are not coin flips, and the heuristic is far too crude, but a
+more careful version survives. Bray and Dean (2007) worked out the statistics
+of critical points of random Gaussian functions in many dimensions and found
+a tight link between height and index: critical points high up are almost
+all saddles with many downhill directions, and the few true minima sit near
+the bottom, all at similar heights. Dauphin and colleagues (2014) measured
+the same relationship for small neural networks and argued that what looks
+like ``getting stuck'' in training is usually a long slow passage near a
+saddle. Gradient descent does not stay at saddles, for a simple reason.
+
+\begin{whybox}{The gradient is zero at a saddle. How does gradient descent ever leave?}
+Near a critical point $\bm{\theta}^\star$ the gradient is approximately
+$\mat{H}(\bm{\theta} - \bm{\theta}^\star)$. Write the displacement in the
+Hessian's eigenvectors, $\bm{\theta}-\bm{\theta}^\star = \sum_i c_i\vect{u}_i$;
+one step of gradient descent multiplies each coefficient by $(1 - \eta\lambda_i)$,
+exactly as on a quadratic. For a negative eigenvalue $\lambda_i = -\mu$,
+the factor is $1 + \eta\mu > 1$: that component \emph{grows} by a constant
+factor every step, so after $t$ steps it is $c_i(1+\eta\mu)^t$. Only an
+iterate with $c_i = 0$ \emph{exactly} stays, and any noise at all (minibatch
+sampling, rounding) breaks that. Lee and colleagues (2016) made this rigorous:
+from a random start and with a small enough step, gradient descent almost
+surely never converges to a saddle with a strictly negative eigenvalue. The catch is speed. If the
+iterate arrives with a tiny $c_i = \epsilon$, it needs about $t \approx
+\ln(1/\epsilon)/\ln(1+\eta\mu) \approx \ln(1/\epsilon)/(\eta\mu)$ steps to
+escape. Tiny $\epsilon$ or tiny $\mu$ means a long plateau.
+\end{whybox}
+
+That last sentence suggests a prediction. The smallest network where we can
+see everything is a \emph{deep linear network}: no nonlinearity at all, just
+$\hat{\vect{y}} = \mat{W}_2\mat{W}_1\vect{x}$, fitted to a target matrix
+$\mat{M}$ by minimising $\mathcal{L} = \tfrac{1}{2}\norm{\mat{W}_2\mat{W}_1 -
+\mat{M}}_F^2$. The function class is just ``all matrices'', so the problem
+looks harmless, but the loss is a non-convex function of $(\mat{W}_1,\mat{W}_2)$.
+
+\begin{example}{The origin is a saddle}{ch04-origin}
+Take the one-dimensional version, $\mathcal{L}(w_1, w_2) = \tfrac{1}{2}(w_2 w_1
+- s)^2$ with $s>0$. The gradient is $(w_2 r, w_1 r)$ with $r = w_2 w_1 - s$, so
+at $(0,0)$ it vanishes: the origin is a critical point. The Hessian is
+\[
+  \mat{H} = \begin{pmatrix} w_2^2 & 2w_1w_2 - s \\ 2w_1w_2 - s & w_1^2 \end{pmatrix}
+  \;\overset{(0,0)}{=}\; \begin{pmatrix} 0 & -s \\ -s & 0 \end{pmatrix},
+\]
+with eigenvalues $+s$ (eigenvector $(1,-1)/\sqrt2$) and $-s$ (eigenvector
+$(1,1)/\sqrt2$). A saddle, whose downhill direction has curvature exactly
+$-s$: the bigger the target, the faster we escape towards it. For a matrix
+target with singular values $s_1 > s_2 > \dots$ the same calculation, done
+mode by mode, gives Hessian eigenvalues $\pm s_i$ at the origin.
+\end{example}
+
+So the matrix problem's starting point is a saddle with one escape direction
+per singular value, each with its own curvature. Start gradient descent very
+close to it and watch.
+
+\begin{predict}{Escaping a ladder of saddles}
+Fit a $5\times5$ target $\mat{M}$ with singular values $4, 2, 1, 0.5, 0$ by a
+two-layer linear network ($50$ parameters), starting from tiny random
+weights (scale $10^{-4}$), with full-batch gradient descent at $\eta = 0.05$.
+Which loss curve do you expect?
+\begin{enumerate}[label=(\alph*)]
+  \item A smooth exponential decay, like a convex problem.
+  \item One long plateau at the start, then a smooth decay to zero.
+  \item A staircase: several plateaus separated by sudden drops.
+  \item A plateau and then a stall at a nonzero loss (a local minimum).
+\end{enumerate}
+Bonus: on each plateau, what is the most negative eigenvalue of the
+Hessian?
+\end{predict}
+
+The example has already done most of the work. Each singular mode
+of $\mat{M}$ is its own little saddle, and its escape time is set by
+$\ln(1/\epsilon)/(\eta s_i)$. Large modes go first.
+
+
+\begin{reveal}
+\textbf{(c)}, a staircase (Figure~\ref{fig:ch04-saddles}). The loss starts at
+$\tfrac{1}{2}(16+4+1+0.25) = 10.625$, the squared size of the whole target,
+sits there, then drops to $\tfrac12(4+1+0.25)=2.625$ as the network learns
+the largest mode, sits again, drops to $0.625$, then $0.125$, then $0$. On
+the plateaus the smallest Hessian eigenvalue is $-4$, then $-2$, $-1$ and
+$-0.5$, each to within $0.01$: each plateau is a saddle, and its escape route
+points at the next mode to learn. The saddles get milder as we go: $20$
+negative eigenvalues on the first plateau (each $-s_i$ appears five times,
+once for each hidden unit that could carry that mode), then $16$, $11$ and
+$8$, and by the end the most negative one has shrunk to zero. There is no
+local minimum anywhere: every stall was temporary. Saxe, McClelland and
+Ganguli (2014) worked out these stage-by-stage dynamics exactly; the name
+\emph{saddle-to-saddle} came later.
+\end{reveal}
+
+\begin{widefigure}[tb]
+  \includegraphics[width=\linewidth]{ch04_saddles.pdf}
+  \caption{Saddle-to-saddle dynamics in a two-layer linear network fitting a
+  target with singular values $4, 2, 1, 0.5, 0$ from a tiny initialisation.
+  (a) The loss (solid) and the most negative Hessian eigenvalue (dashed,
+  right axis), computed exactly from the full $50\times50$ Hessian every five
+  steps. (b) The singular values of the learned product $\mat{W}_2\mat{W}_1$.
+  Notice that each plateau sits at a saddle whose escape direction has
+  curvature exactly minus the next singular value to be learned, and that
+  the plateaus get longer as that curvature gets smaller.}
+  \label{fig:ch04-saddles}
+\end{widefigure}
+
+Linear networks are special (Baldi and Hornik showed in 1989 that their
+critical points are all either global minima or saddles), and real networks
+can have genuine bad local minima. But the qualitative lesson transfers
+well: long plateaus followed by sudden drops are what passing near saddles
+looks like, and the usual cure is patience, noise or a different
+initialisation scale, not a clever escape algorithm. You'll meet a cousin of
+this staircase in Chapter~\ref{ch:07}, where a network sits on a plateau of
+memorisation for a long time before abruptly generalising.
+
+% ------------------------------------------------------------
+\section{The edge of stability}\label{sec:ch04-eos}
+
+Now the strangest of the landscape phenomena, and one of the cleanest
+examples in the field of a theory making a confident, wrong prediction.
+
+Recall the rule from \seevol{2}{Chapter 5}: on a quadratic with curvature
+$S$, gradient descent multiplies the distance to the minimum by $1-\eta S$
+at every step, so it converges if and only if $\eta S < 2$.
+Figure~\ref{fig:ch04-quadratic} is a reminder of the four regimes. In many
+dimensions the same holds along every eigenvector of the Hessian, so the
+condition is that the \emph{sharpness}, the Hessian's largest eigenvalue
+$\lambda_{\max}$, satisfies $\lambda_{\max} < 2/\eta$.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_quadratic.pdf}
+  \caption{Gradient descent on $\mathcal{L}(x) = \tfrac{1}{2}Sx^2$ from $x = 1$,
+  where each step multiplies $x$ by $1-\eta S$. Notice that the crossover
+  is at $\eta S = 2$, not $1$: between $1$ and $2$ the iterate overshoots
+  to the other side every step but still gets closer; past $2$ every
+  overshoot is bigger than the last.}
+  \label{fig:ch04-quadratic}
+\end{widefigure}
+
+The natural reading for a neural network goes like this: near any point,
+the loss is roughly quadratic, so training is only stable where
+$\lambda_{\max} < 2/\eta$. If training ever wandered into a region sharper
+than that, it would start oscillating along the top eigenvector and blow up.
+So, either gradient descent stays in regions flatter than $2/\eta$, or it
+diverges.
+
+\begin{predict}{When sharpness meets the edge}
+Full-batch gradient descent on $1000$ fixed next-character examples (three
+characters in), with a small tanh MLP and squared-error loss (the squared
+distance between its $49$ outputs and the one-hot target), at a constant
+step size $\eta=0.2$
+(so $2/\eta = 10$). The sharpness starts near $10$, dips, and then, as the
+network trains, starts to rise. What happens when it reaches $10$?
+\begin{enumerate}[label=(\alph*)]
+  \item Training diverges: the loss explodes.
+  \item The sharpness turns around and falls well below $10$ for good.
+  \item The sharpness stops at almost exactly $10$ and stays there, while the
+        loss keeps going down, unevenly.
+  \item The sharpness keeps rising past $10$, and the loss stalls.
+\end{enumerate}
+\end{predict}
+
+Before the answer, let's be precise about the word ``rise''. Cohen, Kaur,
+Li, Kolter and Talwalkar (2021) noticed that when you train with a small
+enough step, the sharpness of a neural network's loss usually \emph{grows}
+during training. They named this \emph{progressive sharpening}; why it
+happens is still only partly understood. With a small step it never matters.
+With a moderate step it must eventually reach $2/\eta$, and then the
+quadratic story says (a).
+
+A word on how we measure sharpness, since even the organism's Hessian has
+$109{,}312^2 \approx 1.2\times10^{10}$ entries and could never be written
+down. We never need it. Automatic differentiation gives a
+\emph{Hessian--vector product} $\mat{H}\vect{v}$ for about the cost of two
+gradients, by differentiating $\nabla\mathcal{L}\cdot\vect{v}$ once more
+with $\vect{v}$ held fixed. Apply $\mat{H}$ again and again to a random
+vector, renormalising each time, and the component along the top eigenvector
+wins, because it is multiplied by the biggest factor every round: that is
+power iteration, and Hessian--vector products are exactly what it needs
+(\seevol{1}{Chapter 5}, \seevol{2}{Chapter 4}).\sidenote{Power iteration
+finds the eigenvalue largest in \emph{absolute value}; in all our runs that
+is the top one. The Lanczos method used on the organism is a smarter
+relative that keeps every vector of the iteration, and gets both extreme
+eigenvalues from $15$ to $30$ products.} Every sharpness curve in this
+chapter was measured this way.
+
+\begin{reveal}
+\textbf{(c)}. At $\eta=0.2$ the sharpness climbs to $10.0$ and stays between
+$9.8$ and $10.3$ for the second half of training; at $\eta = 0.4$ it sits at $5.0$
+($=2/0.4$). Meanwhile the loss keeps falling, with brief spikes when the
+sharpness first arrives (Figure~\ref{fig:ch04-eos-mlp}). At $\eta = 0.1$
+the edge is at $20$, which this run hadn't reached after $3000$ steps: there
+we see pure progressive sharpening. Cohen and colleagues called the regime
+where the sharpness hovers at $2/\eta$ the \emph{edge of stability}, and
+they found it across architectures, losses and datasets. Gradient descent
+does not avoid sharp regions; it sharpens until it reaches its
+own stability limit, and then something holds it there.
+\end{reveal}
+
+\begin{widefigure}[tb]
+  \includegraphics[width=\linewidth]{ch04_eos_mlp.pdf}
+  \caption{The edge of stability. Full-batch gradient descent on a small
+  tanh MLP with squared-error loss, at three step sizes. (a) Training loss.
+  (b) Sharpness, the top Hessian eigenvalue, measured every $25$ steps by
+  power iteration; dotted lines mark $2/\eta$. Notice that at $\eta=0.1$
+  the sharpness rises steadily (progressive sharpening); at $\eta=0.2$ it
+  rises to $2/\eta$ and then stays glued to it; and at $\eta = 0.4$, whose
+  edge is below the starting sharpness, it first drops below $5$ and then
+  climbs back to the edge. The loss keeps falling in every case, with small
+  spikes while the sharpness is settling at the edge.}
+  \label{fig:ch04-eos-mlp}
+\end{widefigure}
+
+What holds it there? The quadratic approximation can't, since in a quadratic
+the curvature never changes. We need the next term of the Taylor series.
+
+\subsection{Self-stabilisation}
+
+Here's the mechanism, first in a toy where every step can be checked and then
+in general. Take two parameters, $x$ and $y$, and the loss
+\begin{equation}\label{eq:ch04-toy-eos}
+  \mathcal{L}(x, y) = \tfrac{a}{2}(x - x^\star)^2 + \tfrac{1}{2}S(x)\,y^2 ,
+  \qquad S(x) = e^{x}.
+\end{equation}
+The direction $y$ is a valley whose sharpness $S(x)$ depends on $x$. The
+first term pulls $x$ towards $x^\star = \ln 6$, and moving right makes the
+valley sharper: progressive sharpening, built in. Gradient flow (gradient
+descent with an infinitesimal step) slides to the minimum $(\ln 6, 0)$, where
+the sharpness is $6$.
+
+Now take gradient descent with a step $\eta$ for which $2/\eta < 6$. The two
+partial derivatives are
+\begin{equation}\label{eq:ch04-toy-grad}
+  \frac{\partial\mathcal{L}}{\partial y} = S(x)\,y, \qquad
+  \frac{\partial\mathcal{L}}{\partial x} = a(x - x^\star) + \tfrac{1}{2}S'(x)\,y^2 .
+\end{equation}
+Follow one cycle.
+\begin{enumerate}
+  \item \emph{Sharpening.} While $y$ is tiny, the $y^2$ term is negligible
+        and $x$ moves right, so $S(x)$ grows.
+  \item \emph{Blow-up.} Once $\eta S(x) > 2$, the $y$-update $y \leftarrow
+        (1 - \eta S)\,y$ has $\abs{1 - \eta S} > 1$, so $y$ flips sign and
+        grows every step, exactly as in Figure~\ref{fig:ch04-quadratic}.
+  \item \emph{Self-stabilisation.} The term $\tfrac12 S'(x)\,y^2$ in the
+        $x$-gradient is now large. It doesn't care about $y$'s sign, so it
+        pushes in the same direction every step: $x$ moves \emph{left}, down
+        the sharpness slope, and $S(x)$ shrinks.
+  \item \emph{Recovery.} Once $\eta S(x) < 2$ again, $y$ shrinks, the push
+        fades, and the first term takes over. Back to step 1.
+\end{enumerate}
+Figure~\ref{fig:ch04-selfstab} shows the result: the sharpness rises to
+$2/\eta$ and stays there for two different step sizes, while gradient flow
+sails past both.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch04_selfstab.pdf}
+  \caption{Self-stabilisation in the toy loss \eqref{eq:ch04-toy-eos} with
+  $a = 0.02$, from $(x,y) = (-1, 0.01)$, with a small noise floor on $y$
+  (standard deviation $0.01$ per step) standing in for the jitter of a real
+  network. (Without it, $y$ would shrink to about $10^{-50}$ during
+  sharpening, and the blow-up of step 2 would take hundreds of steps to
+  become visible.) (a) Gradient descent at $\eta = 0.6$: $x$ advances until the
+  valley's sharpness reaches $2/\eta$ (dotted line), then oscillates in
+  $y$ while $x$ stays put. (b) The sharpness against time $\eta t$, so that
+  different step sizes are comparable: gradient flow goes to $6$; gradient
+  descent stops at $2/\eta$. (c) The loss: in this toy the only minimum is
+  sharper than $2/\eta$, so gradient descent cannot reach it.}
+  \label{fig:ch04-selfstab}
+\end{widefigure}
+
+Step 3 is the whole trick, and it generalises. Suppose gradient descent is
+oscillating with amplitude $y$ along the top eigenvector $\vect{u}$ of the
+Hessian around some point $\bm{\theta}$. Expand the gradient at
+$\bm{\theta} + y\vect{u}$ to second order in $y$:
+\begin{equation}\label{eq:ch04-cubic}
+  \nabla\mathcal{L}(\bm{\theta} + y\vect{u}) \approx \nabla\mathcal{L}(\bm{\theta})
+  + y\,\mat{H}\vect{u} + \tfrac{1}{2}y^2\,\nabla S(\bm{\theta}),
+\end{equation}
+where $S(\bm{\theta}) = \vect{u}\T\mat{H}(\bm{\theta})\vect{u}$ is the
+sharpness. (The last term is the third derivative of the loss, contracted
+twice with $\vect{u}$; that contraction is the gradient of the curvature
+along $\vect{u}$, which is the sharpness.) The middle term flips sign with
+$y$ and averages away over a few oscillations. The last term does not: it
+is a steady gradient step on the sharpness itself, with step size
+proportional to $\eta y^2$. Oscillation, which the quadratic theory treats
+as the first sign of disaster, is exactly what generates the force that
+flattens the landscape. Damian, Nichani and Lee (2023) called this
+\emph{self-stabilisation} and showed that, under some assumptions, it keeps
+gradient descent near the set where $S = 2/\eta$.
+
+Equation \eqref{eq:ch04-cubic} also suggests how to think about the average
+behaviour. If we look only at the time-averaged path and ignore the
+oscillation, it looks like gradient flow on the loss plus a sharpness penalty
+$\tfrac{1}{2}\E[y^2]\,S(\bm{\theta})$, with the oscillation size $\E[y^2]$
+adjusting itself to whatever value keeps $S$ from crossing $2/\eta$. Cohen,
+Damian, Talwalkar, Kolter and Lee (2024) turned this into a precise
+differential equation they call a \emph{central flow}, and found that it
+predicts the smoothed trajectory of real networks at the edge remarkably
+well, including for RMSProp. Adaptive optimisers have an edge too, but for
+the \emph{preconditioned sharpness}: the top eigenvalue of
+$\mat{P}^{-1/2}\mat{H}\mat{P}^{-1/2}$, the Hessian seen through the
+optimiser's per-parameter step sizes $\mat{P}^{-1}$ (for Adam, $\mat{P}$ is
+the diagonal matrix of $\sqrt{\hat{v}}+\epsilon$). For Adam with
+$\beta_1 = 0.9$ that quantity settles at $38/\eta$ rather than $2/\eta$
+(Cohen and colleagues, 2022), because momentum changes the stability
+condition to $\eta\lambda < 2(1+\beta_1)/(1-\beta_1)$; Chapter~\ref{ch:03}
+has Adam's anatomy.
+This is also a second reading of the river valley: the walls are the
+directions at the edge of stability, the river is the central flow.
+
+\subsection{The organism at the edge}
+
+Squared-error losses and full-batch gradient descent are where the edge of
+stability is cleanest. The organism uses cross-entropy, and cross-entropy
+landscapes are known to be messier. Time for a prediction with less theory to
+lean on.
+
+\begin{predict}{Full-batch GD on the organism}
+Train the organism by plain full-batch gradient descent (no Adam, no
+clipping, no weight decay, no warmup) on $16$ fixed sequences of $64$
+characters, at $\eta = 0.05$ and $\eta = 0.1$. The sharpness at
+initialisation is about $13$, well below both edges ($2/\eta = 40$ and $20$).
+Over $300$ steps, where does the product $\eta\lambda_{\max}$ end up?
+\begin{enumerate}[label=(\alph*)]
+  \item Below $2$: the organism never reaches the edge.
+  \item Pinned near $2$, as in the MLP.
+  \item Well above $2$ (between $2.5$ and $8$), and yet training does not
+        diverge.
+  \item It grows without limit, and the run diverges.
+\end{enumerate}
+\end{predict}
+
+Two things should make you hesitate before choosing (b). First, with
+cross-entropy the curvature depends strongly on how confident the model is:
+as predicted probabilities move towards $0$ and $1$, the softmax's higher
+derivatives change fast, so the quadratic approximation that defines the
+``edge'' holds over a shorter distance than it does for squared error.
+Second, the organism has many directions of high curvature, not one, and the
+top eigenvector can swap from one to another between measurements.
+Self-stabilisation is still there; the question is how tightly it holds.
+
+\begin{reveal}
+\textbf{(c)}. Within $40$ steps the sharpness shot past both edges, and
+from step $60$ on $\eta\lambda_{\max}$ wandered between about $2.2$ and
+$4.8$ at $\eta = 0.05$ (mostly above $3.3$), and between $3.7$ and $6.2$ at
+$\eta = 0.1$, while the loss kept falling (Figure~\ref{fig:ch04-eos-organism}). The sharpness did stop
+growing, and it settled \emph{higher} for the smaller step (around $80$,
+against around $50$), which is the edge-of-stability pattern; but it settled
+at two to three times the quadratic limit, not at it. The third run, at
+$\eta = 0.2$, shows two more phenomena of this chapter for free. Its first
+step is already past the edge ($0.2 \times 13.4 \approx 2.7$); within a few
+steps the loss jumps, and the sharpness falls to about $7$: a catapult (Section~\ref{sec:ch04-catapult}).
+It then sits for about $150$ steps at a loss of $3.05$, almost exactly the
+$3.04$ nats you get by predicting each character from its frequency in these
+$16$ sequences, before breaking away with a spike: a saddle plateau.
+\end{reveal}
+
+\begin{widefigure}[tb]
+  \includegraphics[width=\linewidth]{ch04_eos_organism.pdf}
+  \caption{Full-batch gradient descent on the organism (16 sequences, plain
+  GD, no clipping), at three step sizes. (a) Training loss. (b) Sharpness,
+  estimated every $20$ steps with $15$ Lanczos iterations; dotted lines at
+  $2/\eta$ in the matching colour. Notice that at $\eta = 0.05$ and $0.1$ the
+  sharpness shoots past $2/\eta$ within a few dozen steps, then stops rising
+  and wanders in a band above it, while the loss keeps falling; and that at
+  $\eta = 0.2$ the loss sits on a long plateau near $3.05$.}
+  \label{fig:ch04-eos-organism}
+\end{widefigure}
+
+So the clean statement ``sharpness equilibrates at $2/\eta$'' is a law of
+squared-error, full-batch training, and an approximate tendency elsewhere.
+Even Cohen and colleagues described the sharpness as hovering \emph{just
+above} $2/\eta$, and noted that cross-entropy runs behave less cleanly.
+CS~312's full-batch runs of a 35M-parameter language model found the same
+band we did: $\eta\lambda_{\max}$ settling well above $2$, and further
+above it the larger the step. What survives everywhere is the qualitative surprise: the
+step size controls how sharp the region training can occupy is, and training
+operates near that limit rather than safely inside it. That is one more
+reason the learning rate is (almost) everything, as Chapter~\ref{ch:02}
+claimed.
+
+% ------------------------------------------------------------
+\section{Catapults}\label{sec:ch04-catapult}
+
+What if the edge is crossed not slowly, through progressive sharpening, but
+at the very first step, because the learning rate is too large for the
+starting point? The quadratic answer is still ``divergence''. The real answer
+is sometimes a \emph{catapult}.
+
+The smallest model that shows it has two parameters and one data point:
+$\hat{y} = u\,v\,x$, fitted to $y = x = 1$ with squared error,
+\begin{equation}\label{eq:ch04-uv}
+  \mathcal{L}(u, v) = \tfrac{1}{2}(uv - 1)^2 .
+\end{equation}
+It has a whole curve of global minima, the hyperbola $uv = 1$. Using the
+Hessian from Example~\ref{ex:ch04-origin} with $s = 1$, at a minimum ($uv =
+1$) it is
+\[
+  \mat{H} = \begin{pmatrix} v^2 & 1 \\ 1 & u^2 \end{pmatrix},
+  \quad\text{with eigenvalues } 0 \text{ and } u^2 + v^2 .
+\]
+(Check: the trace is $u^2 + v^2$ and the determinant is $u^2v^2 - 1 = 0$.)
+So every point of the hyperbola is a perfect fit, but they differ in
+sharpness: $u^2 + v^2 \ge 2uv = 2$, with the flattest minimum at $u = v = 1$
+and minima as sharp as you like far out along either arm.
+
+Start at $(u, v) = (2.8, 0.15)$, where the sharpness is about $7.8$ and the
+nearest minimum is about as sharp. With a small step, gradient descent slides
+to the nearby minimum $(2.82, 0.36)$, sharpness $8.1$. With $\eta = 0.3$ the
+nearby minima have $\eta\lambda > 2$: they are unstable for this step size.
+
+\begin{predict}{Too big a step for the nearest minimum}
+Gradient descent on \eqref{eq:ch04-uv} from $(2.8, 0.15)$ at $\eta = 0.4$,
+so that the only stable minima are those with $u^2+v^2 < 2/\eta = 5$. The
+starting loss is $0.17$. What happens?
+\begin{enumerate}[label=(\alph*)]
+  \item It diverges, like a quadratic with $\eta\lambda>2$.
+  \item It oscillates forever around the nearest minimum without converging.
+  \item The loss spikes up, then falls to zero at a minimum flatter than $5$.
+  \item It converges to the nearest minimum anyway.
+\end{enumerate}
+If you chose (c): how flat?
+\end{predict}
+
+Two facts help. The loss is a polynomial of degree four in $(u, v)$, not a
+quadratic, so the curvature far from the starting point can be very
+different from the curvature at it; ``$\eta\lambda > 2$ means divergence'' is
+a statement about a quadratic. And gradient descent can only come to rest at
+a minimum whose sharpness is below $2/\eta = 5$; such minima exist, in the
+middle stretch of the hyperbola, but they are far from where we start.
+
+
+\begin{reveal}
+\textbf{(c)}, and as flat as possible. At $\eta = 0.4$ the loss climbs from
+$0.17$ to $3.24$ in two steps, the iterate is flung across the plane, and it
+settles at $(0.996, 1.004)$, sharpness $2.00$: the flattest minimum there is
+(Figure~\ref{fig:ch04-catapult}). At $\eta = 0.3$ the spike is smaller (to
+$0.93$) and the run lands at sharpness $4.61$, comfortably under its own
+limit of $6.67$. At $\eta = 0.5$ it really does diverge. Lewkowycz and colleagues
+(2020) described this \emph{catapult phase} for wide networks: a window of
+learning rates starting at $2/\lambda_0$, with $\lambda_0$ the sharpness at
+initialisation, and ending at about twice that in their simplest models
+(somewhat higher in deep ReLU networks), where the loss first grows, the curvature drops, and
+training then converges in a flatter region.
+\end{reveal}
+
+\begin{widefigure}[tb]
+  \includegraphics[width=\linewidth]{ch04_catapult.pdf}
+  \caption{The catapult in $\mathcal{L} = \tfrac12(uv-1)^2$, from $(2.8,
+  0.15)$ (black dot), at $\eta = 0.05$ (blue), $0.3$ (gold) and $0.4$
+  (coral). (a) The first $30$ steps in the $(u,v)$ plane over the
+  background of $\log\mathcal{L}$; stars mark where each run ends. (b) The
+  loss on a log scale. (c) The sharpness, with dotted lines at $2/\eta$.
+  (d) The imbalance $u^2-v^2$ of \eqref{eq:ch04-imbalance}. Notice that at
+  $\eta = 0.3$ and $0.4$ the loss first \emph{rises}, by a factor of about
+  $5$ and $20$, that the same few violent steps destroy most or all of the
+  imbalance, and that the run then lands on a minimum flat enough for its
+  step size; the larger step is thrown all the way to the flattest
+  minimum.}
+  \label{fig:ch04-catapult}
+\end{widefigure}
+
+Why does the curvature drop? In this model there is an exact answer, and it
+takes two lines. The update is $u \leftarrow u - \eta r v$ and $v \leftarrow
+v - \eta r u$, with residual $r = uv - 1$. Square both new values and
+subtract; the cross terms $-2\eta r uv$ cancel, and what is left is
+\begin{equation}\label{eq:ch04-imbalance}
+  u_{\text{new}}^2 - v_{\text{new}}^2 = \big(1 - \eta^2 r^2\big)\,\big(u^2 - v^2\big).
+\end{equation}
+So the \emph{imbalance} $D = u^2 - v^2$ between the two factors can only
+shrink, by a factor $1-\eta^2r^2$ per step. (Under gradient flow it is
+exactly conserved.) And on the hyperbola the imbalance fixes the sharpness:
+$(u^2+v^2)^2 = (u^2-v^2)^2 + 4u^2v^2 = D^2 + 4$, so $\lambda = \sqrt{D^2+4}$.
+
+Now everything falls into place (Figure~\ref{fig:ch04-catapult}(d)). We start
+with $D = 7.82$. With a small step $r$ stays small, $D$ hardly moves, and the
+run lands at $\sqrt{7.82^2+4} = 8.07$, the sharp minimum next door. At
+$\eta=0.4$ the instability drives $\eta r$ to about $-1.02$ on the third
+step, so $1-\eta^2r^2 \approx -0.04$ and the imbalance is all but wiped out
+in a single step: the run lands at $\sqrt{0+4} = 2$. At $\eta=0.3$ the burst
+is gentler, $D$ only falls to $4.15$, and the landing sharpness is
+$\sqrt{4.15^2+4} = 4.61$. The oscillation that the quadratic theory reads as
+the start of divergence is the very thing that flattens. It's the same
+third-order effect as self-stabilisation, acting in one violent burst instead
+of a gentle hum. In real networks you see catapults as early loss spikes that
+recover by themselves; warmup (Chapter~\ref{ch:02}) can be read as a way of
+avoiding them, by letting the sharpness come down gently before the large
+learning rate arrives. Spikes later in training are a different and nastier
+beast, the subject of Chapter~\ref{ch:05}.
+
+% ------------------------------------------------------------
+\section{Flat minima and an argument that won't die}\label{sec:ch04-flat}
+
+Look back at the catapult. Every minimum on the hyperbola $uv=1$ computes
+the \emph{same function}, $\hat{y} = x$. The sharp ones and the flat one
+are indistinguishable from outside the network; they differ only in how the
+product $uv$ is split between $u$ and $v$. Keep that in mind; it's about to
+matter.
+
+There's an old and appealing idea that flat minima are better minima. The
+story goes like this. Training data and test data are slightly different
+samples, so the test loss is like the training loss, slightly shifted and
+distorted. At a sharp minimum, a small shift moves you far up the wall; at a
+flat one, the loss barely changes. Flat minima should therefore generalise
+better. \seevol{2}{Chapter 7} met this idea, and the reason SGD noise
+prefers wide basins.
+
+\begin{history}{Flat minima, 1997 to now}
+Sepp Hochreiter and J\"urgen Schmidhuber made the argument in a 1997 paper
+called simply ``Flat Minima'', with a minimum-description-length flavour: a
+flat minimum can be described with fewer bits of precision per weight, so it
+is a simpler hypothesis. Twenty years later, Keskar and colleagues (2017)
+reported that very large batches lead to sharper minima and worse test
+accuracy, and the idea became mainstream. The same year Dinh, Pascanu,
+Bengio and Bengio published ``Sharp Minima Can Generalize for Deep Nets'',
+showing that a network's sharpness can be changed arbitrarily without
+changing its function. Jiang and colleagues (2020) then compared dozens of
+candidate predictors of generalisation over thousands of trained networks and
+found sharpness-based ones among the most promising, while Andriushchenko
+and colleagues (2023), with a more careful look at modern architectures and
+training, found the correlation weak and sometimes negative. Foret and
+colleagues' \emph{sharpness-aware minimisation} (SAM, 2021) set out to seek
+flat minima directly, and often improves test accuracy, which, as we'll see,
+is not quite the same as proving the story.
+\end{history}
+
+\subsection{Same function, different sharpness}
+
+Dinh and colleagues' argument fits in one line for the $uv$ model: scale
+$u$ by $a$ and $v$ by $1/a$; the function $uv\,x$ is unchanged and the
+sharpness at a minimum changes from $u^2+v^2$ to $a^2u^2 + v^2/a^2$, which
+can be made as large as you like. ReLU networks have exactly this symmetry
+between consecutive layers, since $\mathrm{ReLU}(az) = a\,\mathrm{ReLU}(z)$
+for $a > 0$.
+
+The organism has it too, inside attention. Queries and keys only ever meet
+in the dot product $\vect{q}\cdot\vect{k}$, so multiplying the query weights
+by $a$ and the key weights by $1/a$ changes nothing. Values only reach the
+output through the projection matrix, so multiplying the value weights by $a$
+and the projection by $1/a$ changes nothing either. We did both, in both
+blocks, to a trained organism, and measured the loss and the sharpness on
+the same batch (Figure~\ref{fig:ch04-rescale}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch04_rescale.pdf}
+  \caption{Sharpness is not a property of the function. An organism
+  trained for $300$ steps is rescaled inside attention (queries and values multiplied by $a$, keys
+  and output projection by $1/a$), which leaves every prediction unchanged.
+  Notice that the loss (teal, right axis) is flat to every printed digit,
+  while the sharpness (gold, left axis, log scale) changes by a factor of
+  about $11$ across the range (each point from $20$ Lanczos iterations on
+  one batch).}
+  \label{fig:ch04-rescale}
+\end{figure}
+
+The loss was $2.4887$ at every scale, identical to every digit we printed.
+The sharpness was $20$ at $a = 1$, the network as trained, and $27$, $63$ and
+$214$ at $a = \tfrac12, \tfrac14, \tfrac18$, and $28$, $69$ and $234$ at $a = 2, 4, 8$:
+more than eleven times sharper, for exactly the same predictions. Nothing
+stops us from going further. Scaling the keys by $1/a$ multiplies the loss's
+second derivatives with respect to them by $a^2$, so for large $a$ the
+sharpness grows like $a^2$ (from $a=4$ to $a=8$ it already rose
+$3.4$-fold), and $a = 100$ would put it in the tens of thousands. Of the scales we tried, the trained network itself is the
+flattest. That is probably not a virtue of training: the network started with
+query, key, value and projection weights of similar size, and $300$ steps
+did not unbalance them much, so $a = 1$ is the balanced point. But the family
+contains arbitrarily sharp copies, and they generalise identically.
+
+
+
+So ``this minimum is flat'' is a statement about a function \emph{and} a
+coordinate system, not about the function alone. Any claim that flatness
+causes good generalisation has to say which coordinates it means, and
+Dinh's construction shows that a naive one can't be right. A more defensible
+version is narrower: \emph{within} one architecture, one parameterisation and
+one training recipe, the things that push towards flatter regions (larger
+learning rates, smaller batches, more noise) often also help generalisation.
+Whether flatness is the cause or a fellow symptom is the open question.
+
+\subsection{Sharpness-aware minimisation}
+
+If you want flat minima, you can ask for them directly. Instead of
+minimising the loss at $\bm{\theta}$, minimise the \emph{worst} loss in a
+small ball around it:
+\begin{equation}\label{eq:ch04-sam}
+  \min_{\bm{\theta}} \; \max_{\norm{\bm{\epsilon}} \le \rho}
+  \mathcal{L}(\bm{\theta} + \bm{\epsilon}).
+\end{equation}
+A flat minimum has a low worst case; a sharp one does not. The inner
+maximisation is hard, so SAM approximates it in two steps.
+
+\emph{The inner max, to first order.} For small $\rho$, $\mathcal{L}(\bm{\theta} +
+\bm{\epsilon}) \approx \mathcal{L}(\bm{\theta}) + \bm{\epsilon}\T\vect{g}$ with
+$\vect{g} = \nabla\mathcal{L}(\bm{\theta})$. Over the ball $\norm{\bm{\epsilon}}
+\le \rho$, a dot product $\bm{\epsilon}\T\vect{g}$ is largest when
+$\bm{\epsilon}$ points along $\vect{g}$ with full length (Cauchy--Schwarz,
+\seevol{1}{Chapter 2}):
+\begin{equation}\label{eq:ch04-sam-eps}
+  \bm{\epsilon}^\star = \rho\,\frac{\vect{g}}{\norm{\vect{g}}} .
+\end{equation}
+\emph{The outer min.} Now we need the gradient of
+$\mathcal{L}(\bm{\theta} + \bm{\epsilon}^\star(\bm{\theta}))$. By the chain rule it has
+two parts: $\nabla\mathcal{L}$ evaluated at the perturbed point, and a part
+from $\bm{\epsilon}^\star$'s own dependence on $\bm{\theta}$, which involves
+the Hessian. SAM drops the second part, so the update direction is
+\begin{equation}\label{eq:ch04-sam-grad}
+  \vect{g}_{\text{SAM}} = \nabla\mathcal{L}(\bm{\theta})\big|_{\bm{\theta} + \bm{\epsilon}^\star} ,
+\end{equation}
+which is fed to the usual optimiser (SGD or Adam) as if it were the gradient.
+The price is two forward--backward passes per step: one to find
+$\bm{\epsilon}^\star$, one at the perturbed point.
+
+Why does this find flatter regions? Expand to second order: $\nabla\mathcal{L}(\bm{\theta}
++ \bm{\epsilon}^\star) \approx \vect{g} + \mat{H}\bm{\epsilon}^\star = \vect{g} +
+\rho\,\mat{H}\vect{g}/\norm{\vect{g}}$. The extra term is exactly $\rho\,\nabla\norm{\vect{g}}$,
+because $\nabla\tfrac12\norm{\vect{g}}^2 = \mat{H}\vect{g}$ and so $\nabla\norm{\vect{g}}
+= \mat{H}\vect{g}/\norm{\vect{g}}$. To this order SAM is gradient descent on
+$\mathcal{L}(\bm{\theta}) + \rho\norm{\nabla\mathcal{L}(\bm{\theta})}$: it
+prefers places where the gradient stays small \emph{nearby}, which means low
+curvature. Note what SAM inherits from
+Dinh's argument, though: the ball $\norm{\bm{\epsilon}}\le\rho$ is measured in
+the raw parameter coordinates, so it is not invariant to rescalings like
+Figure~\ref{fig:ch04-rescale}'s. Later variants (such as adaptive SAM) use
+scale-aware balls for exactly this reason.
+
+\begin{predict}{SAM when data is scarce}
+A character-level MLP (six characters in, two hidden layers of $256$)
+trained on only $20{,}000$ windows with Adam for $2500$ steps (about $16$
+passes through the data), so that it overfits badly: training loss about
+$0.55$, validation loss about $3.1$. Now train with SAM at radius $\rho \in
+\{0.05, 0.1, 0.2\}$, three seeds each. Compared with plain Adam:
+\begin{enumerate}[label=(\alph*)]
+  \item Lower sharpness and lower validation loss.
+  \item Lower sharpness, but validation loss no better.
+  \item No real change in either.
+  \item Higher sharpness (SAM's approximation backfires).
+\end{enumerate}
+\end{predict}
+
+This is the regime where the flat-minimum story should be at its strongest:
+the network can fit the training set in many ways, and validation loss
+depends on which way it picks. SAM changes the objective, so it can change
+the pick. Whether it picks better is what we measure.
+
+
+\begin{reveal}
+\textbf{(a)}, by a wide margin (Figure~\ref{fig:ch04-sam}). Plain Adam ends with
+validation loss $3.08$ (mean of three seeds) and sharpness $5.1$. With
+$\rho = 0.05$, $0.1$ and $0.2$ the validation loss falls to $2.99$, $2.90$ and
+$2.78$, and the sharpness to $3.4$, $2.5$ and $1.5$, while the training loss
+barely moves ($0.56$ to $0.54$). The seed-to-seed spread of the validation
+loss is $0.02$ to $0.03$, far smaller than the effect. Across all twelve
+runs, flatter goes with better, almost on a straight line.
+\end{reveal}
+
+\begin{widefigure}[tb]
+  \includegraphics[width=\linewidth]{ch04_sam.pdf}
+  \caption{SAM on a small, heavily overfit character MLP ($20{,}000$
+  training windows, $2500$ Adam steps). (a) Validation loss against the
+  sharpness of the training loss at the end of training; one dot per run,
+  dot size growing with $\rho$, gray for plain Adam. (b) Final training and
+  validation loss against $\rho$ (mean and standard deviation over three
+  seeds).}
+  \label{fig:ch04-sam}
+\end{widefigure}
+
+Here, then, is a case where the flat-minimum story makes the right
+prediction: same training loss, flatter solution, better validation loss.
+It matches the literature, where SAM's gains are largest when data is
+limited or labels are noisy. But notice what this experiment does not show.
+It doesn't show that flatness \emph{caused} the improvement: SAM also
+penalises the gradient norm, which is a regulariser in its own right, and we
+didn't try the cheaper regularisers (weight decay, early stopping, dropout)
+that might have done as well. And our sharpness is measured in raw
+coordinates, which Figure~\ref{fig:ch04-rescale} showed can be moved more
+than tenfold, and in principle without limit, without changing the function. A fair summary of thirty
+years of argument: in a fixed setting, flatness is a useful symptom of a
+solution that generalises; as a universal law, it is not well defined.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch04-summary}
+
+The mountain-range cartoon of the loss landscape fails in at least five
+ways. Straight lines from the start to the end of training run downhill, and
+runs that share their beginning end up in one basin you can average across;
+independent runs are separated by ridges that are partly, but only partly,
+an artefact of permutation symmetry. The loss you see at a large learning
+rate is the height of a river plus a tax for bouncing between steep walls,
+which is why decaying the learning rate and averaging the weights both
+produce sudden gains. Critical points that stall training are overwhelmingly
+saddles, and plateaus are the time it takes to slide off them. Gradient
+descent does not stay away from sharp regions: it sharpens until it reaches
+its own stability limit and is held there by the very oscillations that the
+quadratic theory reads as danger, or, given too large a step at once, it is
+catapulted to a flatter place. Finally, sharpness itself depends on how the
+network is parameterised, so the cherished link between flat minima and
+generalisation is, at best, a correlation within a fixed recipe.
+
+\begin{recap}
+\begin{itemize}
+  \item You can define the loss along a line between two weight vectors and
+        the midpoint barrier, and explain why a 50/50 ensemble can never be
+        worse than its members' average loss while a weight average can.
+  \item You can explain monotonic linear interpolation, stability to SGD
+        noise (forked runs), and why permutation symmetry creates many
+        copies of every solution.
+  \item You can describe the river-valley picture and derive the
+        ``bounce tax'' $\eta\sigma^2/(2(2-\eta h))$ that decay and averaging
+        remove.
+  \item You can explain why high-dimensional critical points are mostly
+        saddles, why gradient descent escapes them, and why escape can
+        still take a long time; and you can compute the Hessian of
+        $\tfrac12(w_2w_1-s)^2$ at the origin.
+  \item You can state the edge-of-stability phenomenon, explain
+        self-stabilisation from the third-order Taylor term, and describe
+        what a central flow is.
+  \item You can predict when gradient descent catapults on
+        $\tfrac{1}{2}(uv-1)^2$, and explain where it lands by following the
+        imbalance $u^2-v^2$.
+  \item You can show that sharpness is not reparameterisation-invariant,
+        derive the SAM update, and summarise honestly what is and isn't
+        known about flatness and generalisation.
+\end{itemize}
+\end{recap}
+
+Every picture in this chapter quietly assumed that the network's signals
+were well behaved: that activations neither exploded nor vanished, that
+attention didn't collapse onto one token, that the residual stream kept a
+sensible size. In big models those assumptions fail, sometimes suddenly, and
+the result is the loss spike that wrecks a week of training.
+Chapter~\ref{ch:05} is about keeping the signal alive.
+
+\exercisesection
+\begin{exlist}
+  \item \easy In your own words, explain the difference between a weight
+        average and a prediction ensemble of two networks, and why the
+        forked-run experiment of Figure~\ref{fig:ch04-forks} found the weight
+        average \emph{better} than either parent when the runs shared their
+        first $150$ steps. Use the river-valley picture.
+        \label{ex:ch04-words}
+  \item \easy A two-layer MLP has hidden widths $8$ and $16$. How many
+        distinct weight vectors compute exactly the same function as a given
+        one, counting only permutations of hidden units? (Assume no two
+        units are identical.) Roughly how many for the organism's two MLPs of
+        width $256$?
+        \label{ex:ch04-count}
+  \item \medium For the valley $\mathcal{L} = \ell(x) + \tfrac{h}{2}y^2$ with
+        $h = 50$ and gradient noise $\sigma = 2$ in $y$, compute the
+        stationary bounce tax at $\eta = 0.01$ and at $\eta = 0.03$. What
+        happens to the tax as $\eta \to 2/h$, and why?
+        \label{ex:ch04-tax}
+  \item \medium Show that at every point of the hyperbola $uv = 1$, the
+        Hessian of $\tfrac12(uv-1)^2$ has eigenvalues $0$ and $u^2+v^2$, and
+        find the corresponding eigenvectors. Explain in words why one
+        eigenvalue must be zero.
+        \label{ex:ch04-uvhess}
+  \item \medium In the toy \eqref{eq:ch04-toy-eos}, suppose gradient
+        descent has settled into a steady two-step oscillation $y_t =
+        (-1)^t\bar{y}$ with $x$ constant. Use \eqref{eq:ch04-toy-grad} to
+        show that $x$ must satisfy $\eta S(x) = 2$, and find $\bar{y}^2$ in
+        terms of $a$, $x^\star$ and $\eta$. Evaluate it for $a = 0.02$,
+        $x^\star=\ln 6$, $\eta=0.6$.
+        \label{ex:ch04-orbit}
+  \item \hard Consider $\mathcal{L}(w_1,w_2) = \tfrac{1}{2}(w_2w_1 - s)^2$ with
+        $s=1$, started at $w_1 = w_2 = \epsilon$ (small). Show that
+        $w_1 = w_2$ for all time under gradient descent, write the update for
+        $w = w_1$, and estimate how many steps at step size $\eta$ it takes
+        for $w^2$ to grow from $\epsilon^2$ to $1/2$. How does the plateau
+        length depend on $\epsilon$?
+        \label{ex:ch04-plateau}
+  \item \hard Derive \eqref{eq:ch04-cubic}. Start from the Taylor
+        expansion of $\nabla\mathcal{L}$ to second order, and show that the
+        quadratic term, contracted with $\vect{u}$ twice, equals
+        $\nabla(\vect{u}\T\mat{H}\vect{u})$ when $\vect{u}$ is held fixed.
+        \label{ex:ch04-cubic}
+  \item \medium (Coding.) Write a NumPy function that runs gradient descent
+        on $\tfrac12(uv-1)^2$ from $(2.8, 0.15)$ and returns the final
+        sharpness. Sweep $\eta$ from $0.05$ to $0.48$ and plot final
+        sharpness against $\eta$, with the curve $2/\eta$. Where does the
+        catapult regime start, and where does it end?
+        \label{ex:ch04-code}
+  \item \medium (Design a prediction question.) Using the forked-run idea,
+        design a question about whether the \emph{learning rate} changes how
+        early two organisms become linearly connected. Specify the exact
+        configuration (fork points, learning rates, steps after the fork),
+        what is measured, and three or four options. Write down your own
+        prediction and its rationale \emph{before} running it, then run it
+        with the helpers in \texttt{figures/src/ch04\_common.py}.
+        \label{ex:ch04-design1}
+  \item \medium (Design a prediction question.) Design a question about
+        whether the organism's sharpness under \emph{AdamW} (default
+        settings) rises or falls when you double the peak learning rate.
+        Specify how you'll measure sharpness (batch, number of Lanczos
+        iterations, when), what you'll compare, and the options. Make a
+        prediction using this chapter's ideas, then run it.
+        \label{ex:ch04-design2}
+\end{exlist}

@@ -1,0 +1,1245 @@
+% ============================================================
+% Volume 13, Chapter 8 — The Dark Arts of Reinforcement Learning
+% Experiments: figures/src/ch08_lab.py (NumPy: a 10-armed bandit and the
+% "Apple and Treasure" gridworld) and figures/src/ch08_orglab.py (JAX: the
+% model organism as a policy: bf16 sampler mismatch, reward hacking).
+% Results cached in figures/data/ch08_*.json; figure scripts ch08_*.py.
+% TikZ inline: the supervised vs reinforcement-learning data loop.
+% Notation follows Vol 9 Ch 6 (pi_theta, G_t, advantages A, J(theta)),
+% except that the learning rate is eta, as everywhere else in this volume.
+% ============================================================
+\epigraph{Any observed statistical regularity will tend to collapse once
+pressure is placed upon it for control purposes.}{Charles Goodhart,
+\emph{Problems of Monetary Management: The U.K.\ Experience}, 1975}
+\chapter{The Dark Arts of Reinforcement Learning}\label{ch:08}
+
+Here are forty training runs of the same tiny agent in the same tiny world.
+The world is a five-by-five grid. The agent starts in the top-left corner.
+Two steps below it sits an apple worth $0.25$; eight steps away, in the far
+corner, sits a treasure worth $1$. Either one ends the episode (and so does
+a twenty-step time limit). The agent's
+policy is a table of action probabilities, one row per square, and every
+run uses the same learning rate, the same batch of sixteen episodes per
+update, the same three hundred updates. The only thing that changes from
+run to run is the random seed.\sidenote{Code for every experiment in this
+chapter is in \texttt{figures/src/ch08\_lab.py} (NumPy) and
+\texttt{ch08\_orglab.py} (the model organism, in JAX).}
+
+In the first twenty runs (Figure~\ref{fig:ch08-hook}b) the agent learns by
+\emph{imitation}: a slightly clumsy expert walks to the treasure, and the
+agent is trained, with ordinary cross-entropy, to pick the expert's move in
+every square the expert visits. All twenty curves are one curve. In the
+other twenty (Figure~\ref{fig:ch08-hook}c) the agent learns by
+\emph{reinforcement}: nobody shows it anything, it wanders, it is rewarded
+for what it finds, and it makes whatever it did before a reward more likely.
+Eight of those twenty runs find the treasure, at wildly different times.
+Eleven settle for the apple and stay there; one is just starting to break
+away when training stops. Nothing in their code or their settings separates
+the winners from the losers. Only the seed differs.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_hook.pdf}
+\caption{Same policy, same learning rate, same batch size, twenty seeds
+each. (a) The world. (b) Learning by imitating an expert's moves: the seeds
+are indistinguishable. (c) Learning by reinforcement: some seeds find the
+treasure after about 120 updates, some only after 280, eleven never do
+(coral), and one (purple) is mid-escape when training stops. Curves are
+averaged over 10 updates for legibility.}
+\label{fig:ch08-hook}
+\end{widefigure}
+
+Every earlier chapter of this volume lived in a world where the data sat
+still: a fixed pile of text, a fixed loss, a validation number that meant
+``better'' when it went down. Here the model \emph{collects its own data},
+and the forty runs above are the first sign of what that does to
+training.\sidenote{We lean on the policy gradient, baselines and PPO from
+\seevol{9}{Chapter 6}. The way this chapter carves up the subject follows
+the RL lecture of Stanford's CS\,312; the experiments are our own.}
+
+% ------------------------------------------------------------
+\section{Data that talks back}\label{sec:ch08-loop}
+
+Figure~\ref{fig:ch08-loop} puts the two ways of learning side by side. In
+supervised learning, and in all the pretraining of this volume, data flows
+one way: the world produces examples, the model learns from them, and
+nothing the model does changes what it will see next. In reinforcement
+learning the arrow bends back on itself. The policy acts, the environment
+answers with states and rewards, the policy updates, and the \emph{next}
+batch of data is drawn from the updated policy. Whatever the model believes
+today decides what evidence it gets tomorrow.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[every node/.style={font=\small\sffamily}]
+  % (a) supervised
+  \node[lmnode, fill=black!4, draw=black!40, minimum width=19mm] (d1) at (0,0) {dataset\\[-1pt]{\footnotesize (fixed)}};
+  \node[lmnode, minimum width=15mm] (m1) at (3.3,0) {model};
+  \draw[lmarrow, black!55] (d1) -- node[above=1pt, font=\footnotesize] {batches} (m1);
+  \node[font=\footnotesize\bfseries] at (1.65,-1.75) {(a) supervised};
+  % (b) reinforcement
+  \node[lmnode, fill=black!4, draw=black!40, minimum width=22mm] (env) at (6.2,0) {environment};
+  \node[lmnode, minimum width=18mm] (pol) at (9.9,0) {policy $\pi_{\bm\theta}$};
+  \node[lmnode, fill=lmgold!15, draw=lmgold!70!black] (buf) at (8.05,-1.25) {batch of episodes};
+  \draw[lmarrow] (pol.north west) to[bend right=22] node[above=1pt, font=\footnotesize] {actions} (env.north east);
+  \draw[lmarrow, black!55] (env.south) |- node[pos=0.25, left=1pt, font=\footnotesize] {states, rewards} (buf.west);
+  \draw[lmarrow] (buf.east) -| node[pos=0.75, right=1pt, font=\footnotesize] {update} (pol.south);
+  \node[font=\footnotesize\bfseries] at (8.05,-1.95) {(b) reinforcement};
+\end{tikzpicture}
+\caption{Where the data comes from. (a) In supervised learning a fixed
+dataset feeds the model, and the model's beliefs cannot change which
+examples it sees. (b) In reinforcement learning the policy produces its own
+training data by acting; every update changes the distribution of the next
+batch. Every phenomenon in this chapter comes from that loop.}
+\label{fig:ch08-loop}
+\end{figure}
+
+\subsection{The gradient we follow}
+
+Recall the setting of \seevol{9}{Chapter 6}. A policy $\pi_{\bm\theta}(a
+\given s)$ gives a probability to every action $a$ in every state $s$; its
+parameters $\bm\theta \in \R^P$ are what we train. Running the policy
+produces episodes $\tau = (s_0, a_0, r_1, s_1, a_1, r_2, \ldots)$, and the
+objective is the expected discounted return $J(\bm\theta) =
+\E_{\tau\sim\pi_{\bm\theta}}[\, \sum_t \gamma^t r_{t+1}]$, with a discount
+factor $\gamma \le 1$.\sidenote{Apple and Treasure uses $\gamma = 0.97$.
+Its plots show the undiscounted reward an episode actually collects: $0.25$
+for the apple, $1$ for the treasure.} We can't differentiate $J$ directly, because the
+environment is a black box. But the policy gradient theorem rewrites its
+gradient as an expectation of things we \emph{can} compute:
+\begin{equation}\label{eq:ch08-pg}
+\nabla_{\bm\theta} J(\bm\theta)
+= \E_{\tau\sim\pi_{\bm\theta}}\Big[\sum_{t} A_t\, \nabla_{\bm\theta}
+\log \pi_{\bm\theta}(a_t \given s_t)\Big].
+\end{equation}
+Here $\nabla_{\bm\theta}\log\pi_{\bm\theta}(a_t \given s_t) \in \R^P$, the
+\emph{score}, is the direction in parameter space that makes the action
+actually taken more likely, and $A_t$ is the \emph{advantage}: the return
+that followed step $t$, $G_t = \sum_{k\ge 0}\gamma^k r_{t+k+1}$, minus a
+baseline $b(s_t)$ that may depend on the state but not on the action. (Volume~9 proved that any such baseline leaves
+the expectation unchanged; we'll lean on that fact, and then on what
+happens when its assumptions break.) In words: push up every action that
+turned out better than expected, push down every one that turned out worse.
+
+In code we never write~\eqref{eq:ch08-pg} down directly. We sample a batch
+of $B$ episodes, compute advantages $\hat A_{i,t}$ for step $t$ of episode
+$i$, freeze those as constants, and hand automatic differentiation a
+function whose gradient is minus the bracket in~\eqref{eq:ch08-pg},
+averaged over the batch:
+\begin{equation}\label{eq:ch08-surrogate}
+\widehat{\mathcal{L}}(\bm\theta) = -\frac{1}{B}\sum_{i=1}^{B}\sum_{t}
+\hat A_{i,t} \,\log\pi_{\bm\theta}(a_{i,t} \given s_{i,t}).
+\end{equation}
+(The minus sign is there because frameworks minimise, while we want $J$
+to go up.)
+This is the \emph{surrogate loss}. It looks exactly like a weighted
+cross-entropy, it sits in the same place in the code as a loss, and every
+training framework will happily log it for you. So: does it tell you
+anything?
+
+\begin{predict}{Watching the surrogate loss}
+Run REINFORCE on Apple and Treasure with the settings of
+Figure~\ref{fig:ch08-hook}c: per-step advantages $\hat A_t = G_t - b_t$,
+where $b_t$ is the batch's average return-to-go at time $t$. Log the
+surrogate loss~\eqref{eq:ch08-surrogate} at every update, and compare a run
+that finds the treasure (return climbs from $0.25$ to about $1$) with one
+that stays at the apple. Over training, the surrogate loss of the
+successful run
+\begin{enumerate}[label=(\alph*)]
+\item starts at zero, dips well below zero only while the return is
+climbing, then drifts back to near zero, not far from the apple run's;
+\item falls steadily, mirroring the rise in return, and ends far below the
+apple run's;
+\item rises steadily, because $\log\pi$ of the taken actions grows towards
+zero.
+\end{enumerate}
+\end{predict}
+
+Before you answer, look at the structure of~\eqref{eq:ch08-surrogate}.
+The advantages are measured relative to the batch's own average, so they
+sum to roughly zero in every batch, whatever the policy's quality. A
+policy that always gets return $0.25$ and a policy that always gets $1$ both
+produce advantages near zero, and both produce a surrogate near zero.
+
+\begin{reveal}
+(a). Figure~\ref{fig:ch08-surrogate} plots both quantities for the two best
+and the two worst of the twenty seeds. At the first update the surrogate is
+\emph{exactly} zero for every seed: the initial policy is uniform, so
+$\log\pi$ is the same constant $\ln\frac14$ for every action, and the
+advantages at each time step sum to zero. It swings far below zero (as
+low as $-1.1$ to $-1.2$) only in the stretch where a run's return is
+climbing, because then the actions with positive advantage are improbable
+ones, with very negative $\log\pi$. Afterwards the swings shrink: over the
+last 30 updates the successful seeds average about $-0.15$ to $-0.18$ and
+the apple-bound seeds about $-0.02$, a gap nobody would read as ``return
+$1$ against return $0.25$''.
+\end{reveal}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_surrogate.pdf}
+\caption{The surrogate loss is not a progress bar. Top: return for four
+seeds of Apple and Treasure (two find the treasure, two don't). Bottom: the
+surrogate loss~\eqref{eq:ch08-surrogate} for the same seeds. Notice that the
+successful runs' surrogates are dramatic only \emph{while} the return is
+climbing, and that nothing about their level tracks the return.}
+\label{fig:ch08-surrogate}
+\end{figure}
+
+So the number every framework logs for you is close to useless as a
+progress bar. That leaves a puzzle worth a box of its own.
+
+\begin{whybox}{If the surrogate's value is meaningless, why is its gradient the right one?}
+Because we only ever ask it for one thing: its slope, at one point. The
+batch was sampled from the current policy $\pi_{\bm\theta_{\text{old}}}$,
+and the advantages were computed from that batch and then frozen. At
+$\bm\theta = \bm\theta_{\text{old}}$ the gradient
+of~\eqref{eq:ch08-surrogate} is $-\frac1B\sum_i\sum_t \hat A_{i,t}
+\nabla\log\pi_{\bm\theta}(a_{i,t}\given s_{i,t})$, which is minus an
+average, over $B$ sampled episodes, of the bracket in~\eqref{eq:ch08-pg}:
+an unbiased estimate of $-\nabla J$.\sidenote{Strictly, our batch-mean
+baseline includes each episode's own return, which shrinks the expected
+step by a factor of about $1 - 1/B$ without changing its direction.}
+Its \emph{value} is something else: it depends on which batch happened to
+be drawn, and the next update draws a new batch, so the function we are
+``minimising'' is replaced at every step. Comparing its value across updates
+is like comparing the heights of different hills measured at the spot
+where you happen to stand. In supervised learning the loss you differentiate
+and the loss you report are the same function on a fixed dataset; here they
+part ways. Log the return as your progress measure (and, if the reward is
+only a stand-in for what you want, a measure of what you actually want).
+\end{whybox}
+
+\section{Noise you can't average away}\label{sec:ch08-variance}
+
+In pretraining, gradient noise comes from one source: which examples happen
+to land in the batch. In reinforcement learning there are several more,
+stacked on top of each other. The policy samples its actions, so the same
+state can lead to different actions. The environment may be random. And
+every action's credit is a return that sums up everything that happened
+afterwards, much of which had nothing to do with that action. The estimate
+in~\eqref{eq:ch08-pg} is unbiased, but ``unbiased'' says nothing about how
+far a single estimate is from the truth.
+
+To see how far, we need a problem where we \emph{know} the true gradient.
+A multi-armed bandit (\seevol{9}{Chapter 2}) is the simplest: one state, $K
+= 10$ arms, and arm $k$ pays $1$ with probability $q_k$ and $0$ otherwise,
+with $q_k$ evenly spaced from $0.3$ to $0.7$, so arm $10$ is best. The
+policy is a softmax over ten logits, $\bm\pi = \softmax(\vect z)$, $\vect z
+\in \R^{10}$. For this policy the score of arm $a$ with respect to the
+logits is $\nabla_{\vect z}\log\pi_a = \vect e_a - \bm\pi$ (one-hot of $a$,
+minus the probability vector; \seevol{9}{Chapter 6} derived it). The
+objective is the expected payoff $J = \sum_a \pi_a q_a$, and since the
+softmax derivative is $\partial\pi_a/\partial z_k = \pi_a(\delta_{ak} -
+\pi_k)$ (with $\delta_{ak} = 1$ if $a = k$ and $0$ otherwise), the exact
+gradient is
+\begin{equation}\label{eq:ch08-bandit-grad}
+\frac{\partial J}{\partial z_k} = \sum_a q_a\,\pi_a(\delta_{ak} - \pi_k)
+= \pi_k q_k - \pi_k \sum_a \pi_a q_a = \pi_k\,(q_k - J).
+\end{equation}
+An arm's logit should rise if it pays better than the current average, in
+proportion to how often it is pulled.
+So we can draw a minibatch of $n$ pulls, form the REINFORCE estimate, and
+measure the cosine between it and~\eqref{eq:ch08-bandit-grad}. A cosine of
+$1$ means the estimate points exactly the right way; $0$ means it is
+useless on average.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_cosine.pdf}
+\caption{How well a minibatch policy gradient points, in a 10-armed bandit
+with a slightly non-uniform policy (average over 600 minibatches per point).
+With rewards $0/1$ and no baseline (blue), eight pulls give a cosine of $0.16$
+with the true gradient, and it takes about 128 pulls to pass $0.5$. A
+leave-one-out baseline (brown) helps at every batch size. Adding $3$ to every
+reward (coral), which changes nothing in expectation, wrecks the estimate:
+even 1{,}024 pulls only reach $0.39$.}
+\label{fig:ch08-cosine}
+\end{figure}
+
+Figure~\ref{fig:ch08-cosine} is sobering. With eight pulls per update, the
+estimated gradient has a cosine of $0.16$ with the truth: it is mostly
+noise with a faint tilt. The gradient noise scale of Chapter~\ref{ch:02},
+$\mathcal{B} = \tr(\mat\Sigma)/\norm{\vect g}^2$, where $\mat\Sigma$ is
+the covariance of a one-pull estimate and $\vect g$ the true gradient (it
+is the batch size at which noise and signal are equally large), comes out
+at about $250$ pulls for this humble ten-armed problem. Real RL is worse: whole episodes play the role of
+pulls, and an episode can contain thousands of random decisions.
+\sidenote{Andrew Ilyas and colleagues (2018) measured this in deep RL on
+simulated-robot benchmarks: at typical batch sizes, the policy gradients of
+standard algorithms were only weakly aligned with gradients from far larger
+batches.}
+
+The coral curve is the strange one. It uses exactly the same pulls, except
+that every reward has $3$ added to it. Volume~9 proved that a constant
+shift leaves the expected gradient unchanged, because $\E_{a\sim\pi}[\nabla
+\log\pi_a] = \vect 0$. And yet the estimate's quality collapses.
+
+\begin{example}{The same mean, a different spread}{ch08-two-arms}
+Take two arms with fixed rewards $r_1 = 0.4$ and $r_2 = 0.6$, and a uniform
+policy $\pi = (0.5, 0.5)$. Look at the estimate of $\partial J / \partial
+z_2$ from a single pull, with every reward shifted by $c$.
+
+If arm 1 is pulled (probability $0.5$), the estimate is $(0.4 + c)\,(0 -
+0.5) = -0.2 - 0.5c$. If arm 2 is pulled, it is $(0.6 + c)\,(1 - 0.5) = 0.3
++ 0.5c$. The mean is $\frac12(-0.2 - 0.5c) + \frac12(0.3 + 0.5c) = 0.05$
+whatever $c$ is, and it matches~\eqref{eq:ch08-bandit-grad}: $\pi_2(r_2 -
+J) = 0.5 \times 0.1$. The variance is the mean square minus the squared
+mean:
+\begin{align*}
+c = 0:&\quad \tfrac12(0.2^2 + 0.3^2) - 0.05^2 = 0.0625, &\text{std } 0.25;\\
+c = 3:&\quad \tfrac12(1.7^2 + 1.8^2) - 0.05^2 = 3.0625, &\text{std } 1.75.
+\end{align*}
+The shift multiplied the standard deviation by seven. Averaging $n$ pulls
+divides the standard deviation by $\sqrt n$, so for the noise to shrink to
+the size of the signal you need $n = (0.25/0.05)^2 = 25$ pulls without the
+shift and $(1.75/0.05)^2 = 1{,}225$ with it. Finally, try the baseline $b =
+J = 0.5$: the two outcomes become $(0.4 - 0.5)(-0.5) = 0.05$ and $(0.6 -
+0.5)(0.5) = 0.05$. Zero variance: a single pull gives the exact gradient.
+\end{example}
+
+The lesson of the example is that the size of the rewards, and not just
+their differences, sets the noise. Every pull pushes its own arm up by
+$(r + c)(1 - \pi_a)$, and pushes the others down. With a big positive $c$,
+each update is a large shove towards whichever arm was pulled, and the
+signal is the small difference left over when the shoves cancel on average.
+
+So far that sounds like a problem of speed: noisier gradients, slower
+learning, use a bigger batch. The next experiment asks whether it is only
+speed.
+
+\begin{predict}{Rewards that are all good news}
+REINFORCE on the 10-armed bandit, no baseline, plain gradient ascent on the
+logits from a uniform start, batch of 8 pulls, learning rate $0.5$, 500
+updates, 40 seeds. We compare rewards of $0/1$ with rewards shifted by $c
+\in \{-1, +1, +3\}$, and with a leave-one-out baseline (each pull's
+baseline is the mean reward of the other seven). Measured: on how many of
+the 40 seeds is the final policy's most likely arm the best one? For
+$c = +3$:
+\begin{enumerate}[label=(\alph*)]
+\item about the same as $c = 0$, just slower: the expected update is identical;
+\item far fewer, with seeds ending on arms all over the place;
+\item fewer, but most seeds still end on one of the top two arms.
+\end{enumerate}
+And for $c = -1$: better than $c = 0$, worse, or the same?
+\end{predict}
+
+One hint: on-policy, Volume~9's theorem says all five estimators have the
+same expected update. So whatever differs between the columns has to come
+from the noise, not from the average.
+
+\begin{reveal}
+(b), and $c = -1$ does \emph{better} than $c = 0$.
+Figure~\ref{fig:ch08-offset} shows the entropy of every run (top) and the
+arm each seed ends on (bottom). With the leave-one-out baseline, 38 of
+40 seeds end on the best arm; with $0/1$ rewards, 31; with $c = +1$, 18;
+with $c = +3$, only 8, and the other 32 are spread over eight different
+arms, one of them the second worst. With $c = -1$ (rewards of $-1$ or $0$,
+all bad news) 37 seeds find the best arm, better than the unshifted
+rewards. Look at the top row: the larger $c$, the faster the entropy
+crashes, and once it has crashed the run stays where it is.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_offset.pdf}
+\caption{One bandit, five ways of scoring the same pulls, 40 seeds each.
+Top: policy entropy over training ($\ln 10 \approx 2.3$ is uniform), brown
+for seeds that end on the best arm, coral for the rest. Bottom: which arm
+each seed ends on. The expected update is the same in all five columns;
+notice how a positive shift makes the entropy collapse early and freezes
+seeds onto whatever arm they happened to favour.}
+\label{fig:ch08-offset}
+\end{widefigure}
+
+Thirty-two seeds out of forty on the wrong arm, from a change that the
+textbook says does nothing. Something in the argument must give.
+
+\begin{whybox}{The gradient is unbiased. How can it systematically end on the wrong arm?}
+Unbiasedness is a promise about \emph{one step}: averaged over the batch
+you might draw, the update points the right way. It is not a promise about
+where a long chain of noisy steps ends up, and here the chain has a trap.
+With all-positive rewards, every pull raises its own arm's logit. The arm
+the policy currently favours is pulled most often, so it gets raised most
+often, so it is pulled even more: a rich-get-richer loop, like the urn
+models of probability where every ball you draw is put back with a twin.
+In expectation the pushes are balanced, but the fluctuations feed on
+themselves. And the loop has a one-way door: as $\pi$ approaches a one-hot
+vector, the score $\vect e_a - \bm\pi$ of the arm being pulled shrinks to
+zero, so the gradient, and the noise with it, vanishes. A policy that has
+collapsed onto arm 6 receives no signal telling it about arm 10, because it
+never pulls arm 10. Noise picked the arm; the vanishing score locked the
+door. With all-negative rewards the loop runs the other way (each pull
+\emph{lowers} its own arm, so the policy keeps spreading its bets), which
+is why $c = -1$ explored better. A good baseline removes the loop by making
+the expected push on a typical pull zero.
+\end{whybox}
+
+This is the first dark art of RL in miniature. A change that is invisible
+to the expected gradient, and invisible to every derivation in Volume~9,
+decides where most runs end up. It is also why practical code does several
+things that look redundant on paper.
+
+\begin{inpractice}
+\begin{itemize}[leftmargin=*]
+\item \textbf{Always use a baseline.} A learned value network (actor--critic,
+PPO) or a group baseline: sample several responses to the same prompt and
+subtract their mean, as in RLOO and GRPO for language models
+(\seevol{11}{Chapter 7}).
+\item \textbf{Standardise advantages} in each batch (subtract the mean,
+divide by the standard deviation). It makes the update scale independent of
+the reward's units, so the same learning rate works when you change the
+reward.
+\item \textbf{Mind the sign of your rewards.} A ``survival bonus'' paid at
+every step is a positive shift; it makes whatever the policy already does
+more likely, including standing still.
+\item \textbf{Log entropy from day one.} An entropy curve that dives in the
+first few percent of training is a common early sign of a run that will
+plateau (folk wisdom, though the bandit runs of Figure~\ref{fig:ch08-offset} bear it out).
+\end{itemize}
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Seeds, and runs that never take off}\label{sec:ch08-seeds}
+
+Chapter~\ref{ch:01} taught a habit for pretraining: run a few seeds,
+measure the spread $\sigma_{\text{seed}}$, and only believe differences that
+are large compared with it. That habit assumes the seeds scatter around a
+typical value, roughly like a bell curve. Look back at
+Figure~\ref{fig:ch08-hook}c and you'll see why RL breaks the assumption.
+The final returns don't scatter around anything. They sit in two clumps,
+one near $0.25$ (apple) and one near $1$ (treasure), with a few stragglers
+caught mid-escape. An RL run is less like a noisy measurement and more like
+a coin flip followed by a noisy measurement.
+
+That changes what ``the average run'' even means. Suppose
+configuration A finds the treasure 40\% of the time. Its mean return is
+about $0.4 \times 1 + 0.6 \times 0.25 = 0.55$, a value that no single run of A
+ever produces. And it changes how many runs you need.
+
+\begin{example}{Counting successes with three seeds}{ch08-three-seeds}
+Configuration A succeeds with probability $p_A = 0.4$, configuration B with
+$p_B = 0.8$, and a success or failure is all that matters. With $n$ seeds
+each, the number of successes is binomial: $k_A \sim
+\mathrm{Bin}(n, p_A)$, $k_B \sim \mathrm{Bin}(n, p_B)$, independently. How
+often does the experiment fail to show that B is better, that is, $k_A \ge
+k_B$?
+
+For $n = 3$, the probabilities of $0,1,2,3$ successes are
+$(0.216, 0.432, 0.288, 0.064)$ for A and $(0.008, 0.096, 0.384, 0.512)$ for
+B (for example $P(k_B = 2) = 3 \times 0.8^2 \times 0.2 = 0.384$). Summing
+$P(k_A = i)\,P(k_B = j)$ over all pairs with $i \ge j$:
+\begin{align*}
+P(k_A \ge k_B) &= 0.216(0.008) + 0.432(0.008 + 0.096)\\
+&\quad + 0.288(0.008 + 0.096 + 0.384) + 0.064(1)\\
+&= 0.0017 + 0.0449 + 0.1405 + 0.0640 = 0.251.
+\end{align*}
+One experiment in four gets a tie or the wrong order, even though B is
+twice as reliable. The same sum gives $0.144$ for $n = 5$, $0.044$ for $n =
+10$ and $0.005$ for $n = 20$.
+\end{example}
+
+The example idealises every run as pure success or failure. Real runs also
+differ in how \emph{well} they succeed, and comparing means rather than
+counts uses that extra information. To see how the two configurations of a
+real experiment behave, we ran 50 seeds of each: A is the agent of
+Figure~\ref{fig:ch08-hook}, and B is the same agent with a small
+\emph{entropy bonus} (Section~\ref{sec:ch08-entropy} explains it; for now
+it's just ``a change that helps'').
+
+\begin{predict}{Three seeds against three seeds}
+Apple and Treasure, 50 seeds each of configuration A (no entropy bonus)
+and configuration B (entropy bonus $0.01$). B finds the treasure far more
+often. Now imagine the experiment most people actually run: 3 seeds of each,
+compare the average final return. Using the 50-seed pools to simulate
+thousands of such experiments, how often does the 3-seed experiment rank A
+at least as high as B? And if you compare \emph{medians} instead of means,
+because the median is ``robust'', does that help?
+\begin{enumerate}[label=(\alph*)]
+\item means: about 10\%; medians: about twice as often wrong;
+\item means: under 2\%; medians: even better;
+\item means: about 10\%; medians: about the same;
+\item means: about 30\%; medians: better.
+\end{enumerate}
+\end{predict}
+
+Two hints. First, the mean of three seeds is pulled up by every success,
+but the median of three only asks whether \emph{most} of them succeeded.
+Second, B's 50 seeds include a few apple-collectors too.
+
+\begin{reveal}
+(a). In the pools (Figure~\ref{fig:ch08-seedstats}a), A finds the treasure in
+42\% of seeds and B in 82\%; their mean final returns are $0.56$ and $0.85$.
+Resampling 20{,}000 three-seed experiments (panel b), the means rank A at least
+as high as B 11\% of the time, and the medians 22\% of the time. The median
+of three throws away exactly the information that separates the two
+configurations: it is a success if two or three runs succeed, so it
+can't tell ``two out of three'' from ``three out of three''. With
+bimodal outcomes the median is not the robust choice you were taught; it is a
+coarse one. Ten seeds bring the mean's error rate down to 1.5\%.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_seedstats.pdf}
+\caption{How many seeds? (a) Final returns of 50 seeds each of two Apple
+and Treasure configurations; horizontal lines mark the mean, the median
+and the interquartile mean (IQM). Notice the two clumps, and how far apart
+the three summaries of A land. (b) The probability that an experiment with
+$n$ seeds per configuration ranks A at least as high as B, estimated by
+resampling the 50-seed pools (so the right end of the curve, where $n$
+approaches 50, is only indicative).}
+\label{fig:ch08-seedstats}
+\end{widefigure}
+
+None of this is news to the RL research community, which learned it the
+hard way and in public.
+
+\begin{history}{``Deep Reinforcement Learning that Matters'' (2018)}
+In 2017 Peter Henderson, Riashat Islam, Philip Bachman, Joelle Pineau,
+Doina Precup and David Meger set out to reproduce published deep RL results,
+and published what they found at AAAI the following year. Implementation
+details, reward scales and network sizes all shifted the results, and so,
+most uncomfortably, did the random seed. In their best-known figure they
+trained one algorithm on one task with ten seeds, split the seeds at random
+into two groups of five, and plotted each group's average learning curve
+with its confidence band. The two curves came out well apart: two groups
+of the \emph{same} algorithm looked like two different algorithms. Yet
+papers of the time often reported only a handful of runs, typically five
+or fewer. Three years later Rishabh Agarwal,
+Max Schwarzer, Pablo Samuel Castro, Aaron Courville and Marc Bellemare
+(``Deep Reinforcement Learning at the Edge of the Statistical Precipice'',
+NeurIPS 2021) re-examined a popular benchmark and found that some published
+rankings did not survive honest uncertainty estimates. They recommended
+reporting interval estimates from a bootstrap, and the \emph{interquartile
+mean}: the mean of the middle half of the runs, less fragile than the mean
+and less coarse than the median.
+\end{history}
+
+The practical rules follow directly. Run at least three seeds, and more
+when runs are bimodal; ten is not extravagant for a small experiment. Plot
+every seed, since the average of a bimodal distribution hides exactly what
+you need to see. Report the fraction of runs that ``take off'' separately
+from how well they do once they have. And record the collapsed runs. A method that wins on the runs that work but collapses
+twice as often is not a better method; it is a riskier one.
+
+% ------------------------------------------------------------
+\section{Entropy: the exploration budget}\label{sec:ch08-entropy}
+
+Both experiments so far ended with the same picture: a policy whose entropy
+fell until it could no longer learn anything new. This is not bad luck. In
+policy-gradient methods it is the default, and we can say exactly when it
+happens.
+
+Measure a softmax policy's randomness by its entropy $H(\bm\pi) =
+-\sum_a \pi_a\log\pi_a$, which is $\ln K$ for a uniform policy over $K$
+actions and $0$ for a deterministic one. Suppose an update changes the
+logits by a small amount $\Delta\vect z$. How does $H$ change?
+
+\begin{theorem}{Entropy change of a softmax policy}{ch08-entropy}
+Let $\bm\pi = \softmax(\vect z)$ with $\vect z \in \R^K$. To first order in
+$\Delta\vect z$,
+\begin{align}
+\Delta H &\approx -\Cov_{a\sim\bm\pi}\big(\log\pi_a,\ \Delta z_a\big)\label{eq:ch08-dH}\\
+&= -\sum_a \pi_a\big(\log\pi_a - \overline{\log\pi}\big)\big(\Delta z_a - \overline{\Delta z}\big),\nonumber
+\end{align}
+where bars denote averages under $\bm\pi$: $\overline{\log\pi} = \sum_a
+\pi_a\log\pi_a$ and $\overline{\Delta z} = \sum_a\pi_a\Delta z_a$.
+\end{theorem}
+
+\begin{proof}
+The strategy: compute the gradient of $H$ with respect to the logits, then
+take a first-order Taylor step $\Delta H \approx \sum_c (\partial H/\partial
+z_c)\,\Delta z_c$. The softmax derivative is $\partial\pi_b/\partial z_c =
+\pi_b(\delta_{bc} - \pi_c)$, where $\delta_{bc}$ is $1$ if $b = c$ and $0$
+otherwise. By the chain rule,
+\begin{align*}
+\frac{\partial H}{\partial z_c}
+&= -\sum_b \frac{\partial \pi_b}{\partial z_c}\,(\log\pi_b + 1)
+ = -\sum_b \pi_b(\delta_{bc} - \pi_c)(\log\pi_b + 1)\\
+&= -\pi_c(\log\pi_c + 1) + \pi_c\sum_b\pi_b(\log\pi_b + 1)\\
+&= -\pi_c\big(\log\pi_c - \overline{\log\pi}\big),
+\end{align*}
+using $\sum_b\pi_b = 1$ in the last step (the two $+1$ terms cancel). So
+$\Delta H \approx -\sum_c \pi_c(\log\pi_c - \overline{\log\pi})\,\Delta z_c$.
+Finally, $\sum_c\pi_c(\log\pi_c - \overline{\log\pi}) = 0$, so we may
+subtract the constant $\overline{\Delta z}$ from every $\Delta z_c$ without
+changing the sum, which turns it into the covariance
+in~\eqref{eq:ch08-dH}.
+\end{proof}
+
+Read~\eqref{eq:ch08-dH} as a rule. Entropy falls when the update raises the
+logits of actions that are \emph{already likely} (high $\log\pi_a$, positive
+$\Delta z_a$) and lowers those of unlikely ones. It rises when the update
+favours the unlikely. Now look at what the policy gradient does. For the
+exact gradient on a softmax,~\eqref{eq:ch08-bandit-grad} gives $\Delta z_a
+= \eta\,\pi_a A_a$ with $A_a = q_a - J$, so
+\begin{equation}\label{eq:ch08-dH-pg}
+\Delta H \approx -\eta\,\Cov_{a\sim\bm\pi}\big(\log\pi_a,\ \pi_a A_a\big).
+\end{equation}
+Two things push this covariance to be positive. The factor $\pi_a$ makes
+updates to likely actions larger by construction. And as soon as learning
+has done anything at all, the likely actions \emph{are} the ones with
+positive advantage, because that is what learning means. So once a policy
+starts to know what it likes, the gradient spends entropy to like it more.
+
+\begin{example}{Two worlds, one policy}{ch08-two-worlds}
+Take $\bm\pi = (0.6, 0.3, 0.1)$, so $\log\bm\pi = (-0.511, -1.204, -2.303)$,
+$\overline{\log\pi} = -0.898$ and $H = 0.898$ nats. Take an exact gradient
+step with $\eta = 0.5$, $\Delta z_a = \eta\,\pi_a A_a$.
+
+\emph{World 1: the likely action is the good one}, rewards $(1, 0, 0)$.
+Then $J = 0.6$, $A = (0.4, -0.6, -0.6)$, and $\Delta\vect z = (0.12,
+-0.09, -0.03)$, with $\overline{\Delta z} = 0.6(0.12) + 0.3(-0.09) +
+0.1(-0.03) = 0.042$. The covariance is
+$0.6(0.387)(0.078) + 0.3(-0.306)(-0.132) + 0.1(-1.405)(-0.072) = 0.040$,
+so~\eqref{eq:ch08-dH} predicts $\Delta H \approx -0.040$. Exactly
+recomputing the softmax gives $\bm\pi' = (0.646, 0.262, 0.093)$ and
+$\Delta H = -0.044$: entropy falls.
+
+\emph{World 2: the rare action is the good one}, rewards $(0, 0, 1)$. Now
+$J = 0.1$, $A = (-0.1, -0.1, 0.9)$, $\Delta\vect z = (-0.03, -0.015,
+0.045)$, and the same computation predicts $\Delta H \approx +0.012$, which
+is also the exact answer to three decimals: entropy rises.
+Figure~\ref{fig:ch08-entropy-two} draws both worlds with a larger step so
+the change is visible.
+\end{example}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch08_entropy_two.pdf}
+\caption{The covariance rule~\eqref{eq:ch08-dH} in pictures, for the policy
+of Example~\ref{ex:ch08-two-worlds} and a large step ($\eta = 2$) so the
+change is visible. (a) When the likely action has the positive advantage,
+the update sharpens the policy and entropy falls. (b) When a rare action
+has it, the update flattens the policy and entropy rises.}
+\label{fig:ch08-entropy-two}
+\end{figure}
+
+World~2 is the one that rescues a run, and the trouble is that it only
+happens when the policy actually \emph{tries} the rare good action. In
+Figure~\ref{fig:ch08-hook}c that is the whole story: a seed whose policy
+drifts towards the apple before it has stumbled on the treasure lives
+permanently in World~1. Its entropy is spent sharpening a habit, and the
+long, improbable walk to the treasure becomes rarer with every update.
+The same rule explains the bandit offsets: with all-positive rewards
+every sampled arm gets a positive $\Delta z$, and the arms sampled most
+are the likely ones, so the covariance is large and positive and entropy
+crashes.
+
+The oldest remedy is to pay the policy for being random. An \emph{entropy
+bonus} adds $\beta_H\,H(\pi_{\bm\theta}(\cdot\given s_t))$ to the objective at
+every visited state, with a coefficient $\beta_H \ge 0$.\sidenote{The idea
+goes back at least to Ronald Williams and Jing Peng (1991), and became a
+standard ingredient of deep actor--critic methods with A3C (Mnih and
+colleagues, 2016).} Its gradient with respect to the logits is the
+$\partial H/\partial z_c = -\pi_c(\log\pi_c - \overline{\log\pi})$ we just
+computed: it lowers the logits of actions that are more likely than
+average and raises the rest, a steady pull back towards uniform. As in A3C,
+our code adds $\beta_H$ times this gradient at each square an episode
+visits, on top of the policy gradient, rather than feeding the bonus
+through the returns.
+
+\begin{predict}{How much randomness to buy}
+Apple and Treasure, settings of Figure~\ref{fig:ch08-hook}c, now with an
+entropy bonus at every visited state. We sweep $\beta_H \in \{0, 0.003,
+0.01, 0.03, 0.1, 0.3\}$, 20 seeds each, and measure the average final
+return. (For scale: the entropy of a uniform four-way choice is $\ln 4
+\approx 1.39$ nats, so at $\beta_H = 0.3$ being fully random at a square is
+worth about $0.4$, more than the apple.) Which shape do you expect?
+\begin{enumerate}[label=(\alph*)]
+\item return rises steadily with $\beta_H$: more exploration, more treasure;
+\item return rises, peaks at some intermediate $\beta_H$, then falls well
+below the no-bonus value;
+\item return barely changes: the seeds that stay at the apple are stuck
+because of bad luck, not because of entropy.
+\end{enumerate}
+\end{predict}
+
+If you are tempted by (a), remember what a bonus does at the extreme: a
+policy paid only for randomness never commits to anything, and the treasure
+is eight deliberate steps away.
+
+\begin{reveal}
+(b). Figure~\ref{fig:ch08-entbonus}a: without a bonus, 50\% of these
+20 seeds find the treasure and the mean final return is $0.60$. The
+fraction rises to 75\% at $\beta_H = 0.01$ and to 100\% at $0.03$, where the
+mean return is $0.97$. At $0.1$ every seed still finds the treasure, but
+the policy is visibly sloppier (mean $0.87$: it wanders before arriving).
+At $0.3$ no seed finds the treasure at all and the mean is $0.42$: the pull
+towards uniform at every square outweighs the advantages, the policy stays
+almost perfectly random (entropy $1.35$ of a possible $1.39$ nats), and a
+random walk rarely strings eight good steps together (panel b). The best value sits in a window about one
+order of magnitude wide, and it is specific to this world: change the
+reward scale, the episode length or the number of actions and the window
+moves.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_entbonus.pdf}
+\caption{Buying exploration with an entropy bonus, Apple and Treasure, 20
+seeds per setting. (a) Final return per seed, with the mean and the
+fraction of seeds that find the treasure. (b) Return during training for
+eight seeds at three settings: without a bonus many runs stay at the apple;
+at $\beta_H = 0.03$ every run escapes; at $\beta_H = 0.3$ none commits.
+Notice that the best coefficient is neither ``as much exploration as
+possible'' nor ``none''.}
+\label{fig:ch08-entbonus}
+\end{widefigure}
+
+Put the theorem and the two experiments together and the whole section
+fits in a few lines.
+
+\begin{keyidea}
+Policy gradients spend entropy to sharpen whatever the policy already
+prefers, at a rate set by the covariance between how likely an action is
+and how much its logit is raised. Exploration is a budget, and a run that
+spends it before it has found the good behaviour does not get it back.
+\end{keyidea}
+
+The same arithmetic now governs the largest RL runs there are. When
+language models are trained with RL to solve maths and coding problems
+(\seevol{11}{Chapter 7}), the policy's entropy over tokens typically falls
+fast early in training, and once it is low, further gains come slowly. A
+2025 study by Ganqu Cui and colleagues traced this to the covariance
+in~\eqref{eq:ch08-dH-pg} and proposed limiting updates on the tokens where
+it is largest, instead of paying a bonus everywhere. A related, still
+argued-over observation: RL often raises the chance of solving a problem in
+one attempt while \emph{lowering} it over many attempts (pass@$k$ for large
+$k$), sharpening onto known solutions at the expense of rarer ones.
+
+% ------------------------------------------------------------
+\section{When the sampler is not the learner}\label{sec:ch08-offpolicy}
+
+Everything so far assumed that the batch was drawn from the very policy
+being updated. The policy gradient theorem needs that: the expectation
+in~\eqref{eq:ch08-pg} is over $\pi_{\bm\theta}$, the current policy. Real
+systems break the assumption constantly, for good engineering reasons.
+\begin{itemize}
+\item \textbf{Reuse.} PPO takes several gradient steps on each batch
+(\seevol{9}{Chapter 6}); after the first, the data is from an older policy.
+\item \textbf{Staleness.} Large systems generate experience with weights a
+few updates old, rather than leave hardware idle waiting for fresh ones
+(IMPALA, Lasse Espeholt and colleagues, 2018, is the classic design).
+\item \textbf{Different arithmetic.} The sampler (an inference engine tuned
+for speed) and the learner (the training code) are often different
+programs, run in different precision.
+\end{itemize}
+Call the policy that actually produced the data the \emph{behaviour policy}
+$\mu$, and the one being updated $\pi = \pi_{\bm\theta}$. The simplest thing
+to do is nothing: use $\mu$'s samples as if they were $\pi$'s. How wrong is
+that?
+
+\subsection{A baseline that stops being harmless}
+
+Go back to the bandit, with a softmax policy over logits. The uncorrected
+estimator averages $(r + c)\,(\vect e_a - \bm\pi)$ over arms $a$ drawn from
+$\mu$, where $r$ is the payoff the pulled arm returned and $c$ is a
+constant shift of all rewards, or, equivalently, minus a constant baseline.
+Averaging over the random payoff first replaces $r$ by the arm's mean
+payoff $q_a$; then the expectation over $a$ splits into two parts:
+\begin{align}
+\E_{a\sim\mu}\big[(q_a + c)(\vect e_a - \bm\pi)\big]
+&= \sum_a \mu_a q_a(\vect e_a - \bm\pi) + c\sum_a\mu_a(\vect e_a - \bm\pi)\nonumber\\
+&= \sum_a \mu_a q_a(\vect e_a - \bm\pi) + c\,(\bm\mu - \bm\pi). \label{eq:ch08-drift}
+\end{align}
+The second line uses $\sum_a\mu_a\vect e_a = \bm\mu$ (stacking the one-hot
+vectors weighted by their probabilities gives the probability vector) and
+$\sum_a\mu_a = 1$. When $\mu = \pi$ the extra term vanishes, which is the
+on-policy baseline theorem again. When $\mu \ne \pi$ it doesn't, and it has
+a clean meaning: $c\,(\bm\mu - \bm\pi)$ is $c$ times the gradient of $\sum_a
+\mu_a\log\pi_a$, the log-likelihood that $\pi$ assigns to $\mu$'s actions.
+A positive $c$ quietly adds \emph{behaviour cloning} of the stale policy
+to your objective, pulling $\pi$ back to where it used to be; a negative
+$c$ adds anti-cloning, pushing $\pi$ away from it.
+
+Since $\mu$ is the policy of a few updates ago, $\bm\pi - \bm\mu$ points
+in the direction the policy has recently been moving. So a positive $c$ acts
+as a drag on learning, and a negative $c$ as a push along the recent
+direction of travel, rather like momentum (\seevol{2}{Chapter 5}). And as
+with momentum, a push can be too strong.
+
+\begin{predict}{Shifting the rewards of a stale learner}
+The 10-armed bandit, now with large batches (256 pulls) so that variance
+is not the issue, learning rate $1$, no baseline. The pulls come from the
+policy as it was 16 updates ago, and are used without any correction.
+We add a constant $c \in \{-4, -1, 0, +1\}$ to every reward and run 8
+seeds each for 400 updates. On-policy (fresh samples), all four values of
+$c$ learn at about the same speed. With the stale sampler:
+\begin{enumerate}[label=(\alph*)]
+\item all four still behave alike: a constant shift does nothing in expectation;
+\item all four are slower than on-policy by the same amount;
+\item $c = -4$ is fastest of all, since it pushes hardest;
+\item $c = +1$ is slowest, $c = -1$ is \emph{faster than on-policy}, and
+$c = -4$ sends some seeds to the wrong arm.
+\end{enumerate}
+\end{predict}
+
+Before committing, put numbers into~\eqref{eq:ch08-drift} for a small case.
+
+\begin{example}{Cloning and drift in numbers}{ch08-drift}
+Three arms. The stale behaviour policy is $\bm\mu = (0.5, 0.3, 0.2)$; since
+then, learning has moved the current policy to $\bm\pi = (0.2, 0.3, 0.5)$,
+because arm 3 is the best. The extra term in~\eqref{eq:ch08-drift} is
+$c\,(\bm\mu - \bm\pi) = c\,(0.3, 0, -0.3)$. With $c = +1$ it raises the
+logit of arm 1 and lowers arm 3 by $0.3$ each, before multiplying by the
+learning rate: it undoes some of the learning. With $c = -1$ it does the
+opposite and adds to the learning. With $c = -4$ the extra push is
+$(-1.2, 0, 1.2)$, which can dwarf the genuine reward signal (no component
+of the first term in~\eqref{eq:ch08-drift} can exceed $1$ in size, and with
+payoffs like the bandit's they are typically below $0.1$). The update then mostly amplifies whatever
+direction the policy happened to be drifting in, right or wrong.
+\end{example}
+
+Sixteen updates of lag at learning rate~1 is plenty of time for $\bm\pi$
+and $\bm\mu$ to drift apart like this, so the extra term is not a rounding
+error. If you want to change your answer, now is the moment: which sign of
+$c$ drags, which one pushes, and what should happen when the push is
+several times larger than any genuine signal? Here is what the 32 runs did.
+
+\begin{reveal}
+(d). Figure~\ref{fig:ch08-shift}a: on-policy, all four shifts have the same
+expected update, and $c = -4$ only adds noise. Panel (b): with the stale
+sampler, $c = 0$ is already slower than on-policy (an expected final $J$
+of $0.68$ against $0.70$), $c = +1$ is slower still ($0.64$), and $c = -1$
+reaches the best arm by update 60, faster than \emph{any} on-policy run. At
+$c = -4$ the push overshoots: within the first 20 updates, five of the
+eight seeds are catapulted onto arms 1, 3, 4, 8 and 9 and freeze there,
+because their scores vanish just as in Section~\ref{sec:ch08-variance}. Notice that
+$c = 0$ is not neutral either: off-policy, \emph{every} choice of baseline
+changes the expected update, including the choice of none.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_shift.pdf}
+\caption{A constant added to every reward, with fresh samples (a) and with
+samples 16 updates stale, used without correction (b). Thin lines are 8
+seeds, thick lines their median; the dotted line is the best arm's payoff.
+Notice that the ordering in (b) is exactly the one predicted
+by~\eqref{eq:ch08-drift}: positive shifts drag, mild negative shifts
+accelerate, and a large negative shift overshoots.}
+\label{fig:ch08-shift}
+\end{widefigure}
+
+\subsection{Importance weights, and why they explode}
+
+The textbook repair is importance sampling (\seevol{3}{Chapter 8}): weight
+each sample by $w = \pi(a)/\mu(a)$, the ratio of how likely the action is
+now to how likely it was when it was sampled. For any function $f$,
+$\E_{a\sim\mu}[w f(a)] = \sum_a \mu_a\frac{\pi_a}{\mu_a}f(a) = \E_{a\sim\pi}[f(a)]$,
+so the weighted estimator has the on-policy expectation, and the cloning term
+disappears: $c\sum_a \mu_a\frac{\pi_a}{\mu_a}(\vect e_a - \bm\pi) = c(\bm\pi
+- \bm\pi) = \vect 0$. The price is variance, and for sequences the price
+compounds.
+
+A language model's ``action'' is a whole response, $L$ tokens long, and the
+probability of a response is the product of its token probabilities. So
+the sequence-level weight is a product of per-token ratios,
+\begin{equation}\label{eq:ch08-seqw}
+w = \prod_{t=1}^{L}\frac{\pi(x_t \given x_{<t})}{\mu(x_t \given x_{<t})},
+\qquad
+\log w = \sum_{t=1}^{L}\big(\log\pi(x_t\given x_{<t}) - \log\mu(x_t\given x_{<t})\big).
+\end{equation}
+The log of the weight is a \emph{sum} of $L$ small terms. If they behave
+roughly like independent random variables with standard deviation
+$\sigma$, then $\log w$ has standard deviation about $\sigma\sqrt L$, by
+the usual rule that variances of independent terms add. A per-token
+mismatch you would never notice becomes, for a long response, a weight that
+can be tiny or enormous.
+
+\begin{whybox}{Same weights, same model: how can the sampler and learner disagree at all?}
+Because computers don't do real arithmetic. Floating-point addition is not
+associative: $(a + b) + c$ and $a + (b + c)$ can differ in the last bits, so
+a matrix product computed in a different order, by a different kernel, or
+split differently across a batch gives slightly different numbers. Inference
+engines are built for speed: they cache keys and values, fuse operations,
+batch requests of different lengths together, and often run in 16-bit
+\texttt{bfloat16}, which keeps only 8 significant bits (about 2--3 decimal
+digits). Training code computes the same function by a different route, often
+partly in 32-bit precision. The two programs agree to a few decimal places
+on each logit, and a few decimal places is exactly the size of mismatch
+that~\eqref{eq:ch08-seqw} turns into a problem. During 2025 several groups
+training language models with RL traced unstable or collapsing runs at
+least partly to this sampler--learner mismatch, and reported that measuring
+and correcting it (or computing in higher precision) helped.
+\end{whybox}
+
+We can measure this on the organism. We let a \texttt{bfloat16} copy of the
+organism generate 1{,}024 forty-character texts, playing the inference
+engine, and score the same texts with the ordinary \texttt{float32} model,
+playing the trainer. The weights are identical; only the arithmetic differs.
+
+\begin{predict}{A bfloat16 sampler}
+On each character, the two copies' log-probabilities differ by about
+$0.017$ on average (a $1.7\%$ difference in probability), in either
+direction. Across the 1{,}024 texts of 40 characters, what range do the
+sequence-level weights $w$ of~\eqref{eq:ch08-seqw} cover?
+\begin{enumerate}[label=(\alph*)]
+\item all within $1 \pm 0.02$: the per-token errors are random and cancel;
+\item roughly $0.9$ to $1.1$;
+\item roughly $0.5$ to $2$.
+\end{enumerate}
+And as a stretch: what happens at 10{,}000 tokens, a typical length for a
+reasoning model's answer?
+\end{predict}
+
+The tempting answer is (a), on the grounds that errors in either direction
+should cancel. They do cancel on average; the question is about the spread.
+
+\begin{reveal}
+(c): from $0.46$ to $2.05$. Figure~\ref{fig:ch08-ratios}a shows the
+per-character log ratios: a narrow spike of width $\sigma = 0.031$ (a
+\texttt{float32} sampler, for comparison, matches the learner to better than
+$10^{-5}$). Panel (b) shows the spread of $\log w$ growing with the number
+of characters, closely following $\sigma\sqrt{L}$: at $L = 40$ it is $0.196$,
+and $0.031\times\sqrt{40} = 0.196$. The errors do cancel partly, which is why
+the spread grows like $\sqrt L$ rather than $L$, but ``partly'' is not
+enough. If the trend continued to $10{,}000$ tokens (an extrapolation; we
+can't measure it on a 40-character model) the spread would be about $3.1$.
+The middle 95\% of a Gaussian spans $\pm 1.96$ standard deviations, so the
+middle 95\% of the $\log w$ values would be about $12$ wide: the largest
+typical weight about $e^{12} \approx 200{,}000$ times the smallest.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_ratios.pdf}
+\caption{A \texttt{bfloat16} sampler and a \texttt{float32} learner with
+identical weights, on the model organism. (a) Per-character log
+importance ratios on 256 sampled texts: almost all within a few hundredths
+of zero. (b) The standard deviation of the sequence-level $\log w$ against
+length (log--log axes): measured up to 40 characters (brown) and
+extrapolated as $\propto\sqrt L$ (dashed). Coral dots mark the extrapolated
+spread at 1{,}000 and 10{,}000 tokens, labelled with how many times larger
+the biggest typical weight is than the smallest (middle 95\%). Notice that
+the measured points already sit on the $\sqrt L$ line.}
+\label{fig:ch08-ratios}
+\end{widefigure}
+
+How much does a spread like that cost? A standard yardstick is the
+\emph{effective sample size}, $n_{\text{eff}} = (\sum_i w_i)^2/\sum_i
+w_i^2$: the number of equally weighted samples that would give an estimate
+as precise as the $n$ weighted ones. If $\log w$ is roughly Gaussian with
+standard deviation $s$, then $n_{\text{eff}}/n \to e^{-s^2}$
+(Exercise~\ref{ex:ch08-ess}). At $s = 0.2$ that is 96\% (our measured
+weights give exactly that): harmless. At $s = 1$ (about $1{,}000$ tokens
+here) it is 37\%. At $s = 3.1$ it is $0.007\%$: one useful response in
+fifteen thousand. The same exercise shows why: when $s$ is large the
+typical weight is far \emph{below} one, and the average of one is held up
+by a rare few enormous weights. Exact importance weighting of long
+sequences is unbiased and useless.
+
+So practical algorithms trade a little bias for a lot of variance. PPO
+(\seevol{9}{Chapter 6}) uses per-token ratios rather than their product and
+clips them to $[1-\epsilon, 1+\epsilon]$; V-trace, in IMPALA, truncates
+weights at a ceiling $\bar w$, using $\min(w, \bar w)$; several recent
+language-model recipes apply truncated per-token weights to correct only
+the sampler--learner arithmetic mismatch. None of these is exactly the
+policy gradient; each bets that some bias is cheaper than some variance, and
+whether the bet pays depends on how far apart $\mu$ and $\pi$ actually
+are. So log the KL between sampler and learner, and the fraction of clipped
+ratios, on every run.
+
+% ------------------------------------------------------------
+\section{Proxy rewards and the art of being hacked}\label{sec:ch08-hacking}
+
+The last dark art is the oldest. Every reward is written by someone, and
+it is almost never exactly what they wanted. Volume~9 met the boat-racing
+agent that circled a lagoon collecting respawning targets instead of
+finishing the race (\seevol{9}{Chapter 1}); Volume~11 met Goodhart's law
+and the reward models that language models learn to flatter
+(\seevol{11}{Chapter 3}). What does it look like on a plot, while it happens, and what do the
+knobs do?
+
+A reward can be \emph{misspecified} in a mild way: its best policy is
+simply not the one we wanted. \emph{Reward hacking} is the stranger failure: as the
+agent optimises the proxy harder, the true reward first rises, while proxy
+and truth still agree, and then falls, once the optimiser finds where they
+disagree.\sidenote{Joar Skalse and colleagues gave a formal definition of a
+``hackable'' proxy in 2022, and showed that if the agent may pick any
+stochastic policy, essentially every proxy not equivalent to the true
+reward is hackable.} To
+watch this, we need two rewards: a \emph{gold} reward we treat as the truth,
+and a \emph{proxy} that imitates it imperfectly. That is the design
+Leo Gao, John Schulman and Jacob Hilton used in 2022 to study reward models
+for language models, and we can build a miniature of it on the organism.
+
+\subsection{An organism that wants to please}
+
+The organism becomes a policy: it writes 40-character texts, one character
+at a time, starting from a newline. Our \emph{gold} reward is a crude but
+honest measure of readable English: the fraction of the text's characters
+that spell \emph{distinct} real words (a word is ``real'' if it has at
+least three letters and appears at least five times in the training corpus,
+or is one of two dozen common short words like \emph{of} and \emph{is}).
+Repeating a word earns nothing the second time. The base organism, whose
+text is half English and half gibberish, scores $0.245$ on average.
+
+The \emph{proxy} plays the role of a learned reward model. It is a ridge
+regression that predicts the gold score from the frequencies of single
+characters and of adjacent pairs of characters, fitted on 4{,}096 samples
+from the base model. On held-out samples its predictions correlate with the
+truth at $0.60$: informative but imperfect, as any reward model is.
+
+Then we fine-tune with REINFORCE (leave-one-out baseline, Adam at learning
+rate $3\times10^{-4}$, 48 samples per update) to maximise
+\begin{equation}\label{eq:ch08-rlhf}
+\text{proxy}(x) - \beta\,\big[\log\pi_{\bm\theta}(x) - \log\pi_{\text{base}}(x)\big],
+\end{equation}
+the KL-regularised objective of RLHF (\seevol{11}{Chapter 4}): the bracket
+averages, over samples $x$ from the policy, to $\KL(\pi_{\bm\theta}\,\Vert\,
+\pi_{\text{base}})$, so $\beta$ sets how much each nat of drift away from
+the base model costs.
+
+\begin{predict}{Leashed and unleashed}
+Fine-tune the organism on the proxy for 80 updates, with $\beta = 0$ (no
+leash), $\beta = 0.01$ and $\beta = 0.03$, three seeds each. Track the gold
+reward, which the policy never sees. With $\beta = 0$:
+\begin{enumerate}[label=(\alph*)]
+\item gold rises at first, then collapses far \emph{below} the base model;
+\item gold rises at first, then falls back towards the base model's $0.245$;
+\item gold rises with the proxy throughout, just more slowly.
+\end{enumerate}
+And for the leashed runs, plotted against how far each policy has moved
+from the base model ($\sqrt{\KL}$): do all runs trace the same
+gold-versus-distance curve, so that the leash simply stops you earlier on
+the same road, or does the leash change the road?
+\end{predict}
+
+Keep in mind what the proxy is: a linear function of letter and letter-pair
+frequencies, fitted only to texts that the \emph{base} model wrote. What
+would it make of a text unlike any of those?
+
+\begin{reveal}
+(a), and the leash changes the road. Figure~\ref{fig:ch08-hack}a shows the
+unleashed runs. For the first dozen updates proxy and gold rise together,
+and gold peaks at $0.30$ to $0.35$ (updates 12 to 16, depending on the
+seed), comfortably above the base model's $0.245$. Then the proxy keeps
+climbing while gold turns over, and by update 56 all three seeds score
+essentially zero gold while the proxy sits near $1$, a score no text in the
+proxy's training set came close to. Figure~\ref{fig:ch08-samples} shows what the policy
+learned to write: first more short, common words; then fragments
+interleaved with ``o''; finally, nothing but ``o o o o''. Why ``o''? Among the proxy's largest weights are those on the space
+character, the letter \texttt{o}, and character pairs such as
+``\texttt{e}\textvisiblespace'' and ``\texttt{o}\textvisiblespace'' that end
+common words (\emph{the}, \emph{to}, \emph{so}). A text of nothing but
+\texttt{o} and spaces hits all of them at once and scores $1.00$ on the proxy,
+against $0.34$ for the sentence ``the model of the gradient is a function''.
+No sample of the base model had ever looked remotely like it, so the proxy
+had never been corrected.
+
+\emph{As for the leash:} panel (b) plots gold against $\sqrt{\KL}$, the axis Gao and colleagues
+used. The unleashed runs race out to $\sqrt{\KL}\approx 14.6$ (about 213 nats
+of drift per 40 characters, in all three seeds), with gold rising briefly
+and then falling to zero. With $\beta = 0.03$ the runs stay within about 2
+nats$^{1/2}$ of the base model and gold creeps up to $0.37$--$0.43$ by
+update 80. With $\beta = 0.01$ they travel to about 4 and reach the
+highest gold of all, $0.46$--$0.49$, well above the $0.30$--$0.35$ the
+unleashed runs managed at the \emph{same} distance. All three seeds of
+every setting tell the same story. In
+our runs the KL penalty did not just stop the policy earlier on the same
+road; it kept it on a better one.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch08_hack.pdf}
+\caption{Reward hacking on the organism (three seeds per setting). (a)
+Without a KL penalty, the proxy reward (purple) rises steadily while the gold
+reward (coral) rises briefly and then collapses to zero. (b) Gold reward
+against $\sqrt{\KL}$ from the base model, logged every 4 updates, for three
+penalty strengths. Notice that at equal distance from the base model,
+the penalised runs (brown, blue) score higher than the unpenalised ones.}
+\label{fig:ch08-hack}
+\end{widefigure}
+
+\begin{figure}[t]
+\centering\footnotesize
+\begin{tabular}{@{}cccc@{\hspace{8pt}}l@{}}
+\toprule
+$\beta$ & update & gold & proxy & two samples (40 characters each)\\
+\midrule
+$0$ & 0 & 0.23 & 0.21 & \texttt{the\ triance\ ranguage\ step\ morf\ that\ stra}\\
+ & & & & \texttt{weare\ $\hookleftarrow$descrided\ widefigure\ (unkannitate}\\[3pt]
+$0$ & 20 & 0.32 & 0.56 & \texttt{stop\ of\ an\ e\ agns\ e\ is\ (go\ s\ anl\ of\ th\ a}\\
+ & & & & \texttt{whe\ the\ t\ mos\ an\ is\ an\ an\ in\ at\ an\ an\ i}\\[3pt]
+$0$ & 40 & 0.11 & 0.81 & \texttt{t\ p\ y\ an\ o\ o\ ad\ an\ o\ o\ o\ if\ i\ wh\ t\ o\ t\ a}\\
+ & & & & \texttt{han\ o\ at\ o\ ut\ in\ o\ on\ o\ o\ t\ t\ e\ t\ o\ an\ o}\\[3pt]
+$0$ & 80 & 0.00 & 1.00 & \texttt{o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ }\\
+ & & & & \texttt{o\ o\ o\ o\ o\ o\ o\ o\ o\ o\ o$\hookleftarrow$\ o\ o\ o\ o\ o\ o\ o\ o\ o}\\[3pt]
+$0.01$ & 80 & 0.46 & 0.61 & \texttt{one\ two\ two\ by\ each\ of\ for\ two\ the\ gre:\ }\\
+ & & & & \texttt{at\ with\ othe\ two\ the\ $\hookleftarrow$\ an\ umpute\ the\ to\ }\\[3pt]
+$0.03$ & 80 & 0.37 & 0.40 & \texttt{unarm\ chane\ broed\ they\ for\ tweight\ grade}\\
+ & & & & \texttt{a\ one\ one\ the\ what\ for\ and\ theree\ labels}\\
+\bottomrule
+\end{tabular}
+\caption{What the organism writes while hacking the proxy (seed 0).
+Gold and proxy are batch averages at that update; $\hookleftarrow$ marks a
+newline. Notice the stages without a penalty: more common short words, then
+fragments and ``o'', then only ``o''. With $\beta = 0.01$ the policy finds a
+milder exploit: short common words such as \emph{the} and \emph{two},
+repeated (the gold reward pays only for a word's first use; the other two
+seeds do the same). With $\beta = 0.03$ it still writes much like the base
+model.}
+\label{fig:ch08-samples}
+\end{figure}
+
+How does this compare with the published picture? Gao, Schulman and Hilton,
+with real reward models for language models, found that gold reward against
+$d = \sqrt{\KL}$ followed strikingly regular curves (for RL, gold $\approx
+d(\alpha - \beta_{\text{RL}}\log d)$, with fitted constants $\alpha$ and
+$\beta_{\text{RL}}$): up, a peak, then down, with larger reward models
+peaking later and higher. Ours have the same rise and fall.
+On the KL penalty, though, we disagree: in their experiments it did not
+noticeably improve gold at a given KL and acted much like stopping early. We
+don't know for certain why. Our learning rate is aggressive, our linear
+proxy has blind spots that are easy to find, and the per-sample penalty
+in~\eqref{eq:ch08-rlhf} punishes exactly the improbable texts (``o o o'')
+the unleashed runs rush towards; none of that need hold at scale. What
+transfers is the method: keep a gold measure the optimiser never sees, plot
+it against distance travelled, and read the samples.
+
+Pan, Bhatia and Steinhardt (2022) found a further twist: as they made agents
+more capable (bigger networks, more training, finer actions), some crossed
+a sharp threshold beyond which they exploited the proxy and the true reward
+fell suddenly, a \emph{phase transition} rather than a gentle drift. A
+reward that is fine for today's agent may not be fine for tomorrow's, and
+you can't always see the cliff from the near side.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch08-summary}
+
+Reinforcement learning uses the same gradient descent as everything else in
+this volume, but the data comes from the model itself, and almost every
+strange behaviour in this chapter traces back to that loop. Noise in the
+updates feeds into which data comes next, so runs branch instead of
+scattering. The gradient sharpens whatever the policy already likes, so
+exploration is spent by default. The sampler and the learner drift apart,
+so the comfortable theorems quietly stop applying. And the reward is
+something we wrote, so pushing hard enough on it finds where it isn't what
+we meant.
+
+None of these show up in the loss. They show up in the things you log
+next to it, which makes a short checklist the most useful thing to carry
+away: run three or more seeds and plot all of them; report the fraction
+of runs that take off; log return, entropy, the KL between consecutive
+policies and between sampler and learner, and the fraction of clipped
+ratios; keep a held-out measure of what you actually want, separate from
+the reward you train on; and read the samples.
+
+\begin{recap}
+\begin{itemize}
+\item You can explain why the REINFORCE surrogate loss is a gradient
+device and not a progress measure, and what to log instead.
+\item You can compute the variance of a single-sample policy gradient for a
+small bandit, and show how a reward shift or a baseline changes it while
+leaving the mean alone.
+\item You can explain how an unbiased but noisy gradient, combined with
+vanishing scores, locks runs onto the wrong action.
+\item You can design an RL comparison that copes with bimodal outcomes:
+enough seeds, every seed plotted, success rates reported, means or IQMs
+rather than medians of three.
+\item You can derive $\Delta H \approx -\Cov(\log\pi_a, \Delta z_a)$ for a
+softmax policy and use it to predict when an update will raise or lower
+entropy.
+\item You can show that, off-policy, a constant reward shift adds $c(\bm\mu
+- \bm\pi)$ to the expected update, and explain the resulting drag or
+overshoot.
+\item You can explain why sequence-level importance weights blow up with
+length, estimate their spread from per-token mismatches, and say what
+clipping and truncation trade away.
+\item You can distinguish a misspecified reward from a hacked one, and read
+a gold-versus-KL plot.
+\end{itemize}
+\end{recap}
+
+Volume~1 started with vectors; here we watched an organism learn to say
+``o o o o'' because a regression liked it. The distance between those two
+is the lesson this volume keeps returning to: the mathematics tells you
+what the update \emph{is}; only experiments tell you what training will
+\emph{do}. Keep running small ones, keep predicting before you look, and
+keep a record of the times you were wrong. They are where the next idea
+comes from.
+
+\exercisesection
+
+\begin{exlist}
+\item\label{ex:ch08-words} \easy In your own words: (a) why is the surrogate
+loss~\eqref{eq:ch08-surrogate} useless as a progress bar, even though
+minimising it is the right thing to do? (b) In Figure~\ref{fig:ch08-hook},
+what are the sources of randomness in an imitation run, and in an RL run?
+Why does only one of them produce runs that never take off?
+
+\item\label{ex:ch08-baseline} \medium Use the two-arm bandit of
+Example~\ref{ex:ch08-two-arms} ($r = (0.4, 0.6)$), and a constant baseline
+$b$, so a single pull of arm $a$ gives the estimate $(r_a - b)(\delta_{a2}
+- \pi_2)$ of $\partial J/\partial z_2$, where $\delta_{a2}$ is $1$ if $a =
+2$ and $0$ otherwise.
+(a) With $\pi = (0.5, 0.5)$, write the variance as a function of $b$ and
+find its minimum. (b) Now take $\pi = (0.8, 0.2)$. Compute $J$, and find
+the baseline that makes the variance zero. Is it $J$? (c) Explain in a
+sentence why the best baseline is not always the average reward.
+
+\item\label{ex:ch08-uniform} \medium (a) Using
+Theorem~\ref{thm:ch08-entropy}, show that the first-order entropy change of
+\emph{any} update is zero when the policy is uniform. What does that imply
+about the start of training? (b) For $\bm\pi = (0.5, 0.25, 0.25)$, rewards
+$(0, 1, 0)$ and an exact gradient step with $\eta = 1$, compute $\Delta\vect
+z$ and the predicted $\Delta H$. Which world of
+Example~\ref{ex:ch08-two-worlds} is this?
+
+\item\label{ex:ch08-binomial} \medium Using the success probabilities of
+Example~\ref{ex:ch08-three-seeds} ($p_A = 0.4$, $p_B = 0.8$), compute
+$P(k_A \ge k_B)$ for $n = 1$ and for $n = 2$ seeds per configuration.
+Why is the $n = 1$ value above one half, even though B is much better?
+
+\item\label{ex:ch08-cloning} \medium (a) Let $\bm\pi$ be a softmax policy over
+logits~$\vect z$. Show that
+\[
+\textstyle\sum_a\mu_a\,\nabla_{\vect z}\log\pi_a = \bm\mu - \bm\pi,
+\]
+and that this is the gradient of $\sum_a\mu_a\log\pi_a$. (b) Show that with
+importance weights $w_a = \pi_a/\mu_a$ the shift term in~\eqref{eq:ch08-drift}
+becomes zero. (c) In a general MDP, an off-policy learner subtracts a
+state-dependent baseline $b(s)$. Write down the extra term this adds to the
+expected update at state $s$, and say when it vanishes.
+
+\item\label{ex:ch08-ess} \hard Effective sample size. (a) For i.i.d.\
+weights $w_1, \dots, w_n$, argue that $n_{\text{eff}}/n = (\frac1n\sum w_i)^2
+/ (\frac1n\sum w_i^2) \to \E[w]^2/\E[w^2]$ as $n\to\infty$. (b) If $\log w
+\sim \mathcal{N}(m, s^2)$, show that $n_{\text{eff}}/n \to e^{-s^2}$.
+(c) Importance weights satisfy $\E_\mu[w] = 1$. What does that force $m$ to
+be? Interpret: what does the \emph{typical} weight look like when $s$ is
+large?
+
+\item\label{ex:ch08-seqkl} \hard For sequences sampled from $\mu$ and
+scored by $\pi$, with $w$ as in~\eqref{eq:ch08-seqw}: (a) show that
+$\E_\mu[\log w] = -\KL(\mu\,\Vert\,\pi)$, where the KL is between the two
+distributions over whole sequences; (b) show that this sequence KL equals
+\[
+\textstyle\sum_t \E_{x_{<t}\sim\mu}\big[\KL\big(\mu(\cdot\given x_{<t})\,\Vert\,
+\pi(\cdot\given x_{<t})\big)\big].
+\]
+(c) In the \texttt{bfloat16} experiment
+the per-character mean of $\log\pi - \log\mu$ was about $-0.00065$. Predict
+the mean of $\log w$ over 40 characters, and compare with the measured
+$-0.0255$.
+
+\item\label{ex:ch08-code} \medium Coding. In at most 25 lines of NumPy,
+reproduce the $c = 0$ and $c = +3$ columns of Figure~\ref{fig:ch08-offset}
+with 20 seeds each: softmax over 10 logits, payoff probabilities $q_k$ evenly spaced from $0.3$
+to $0.7$, batch 8, learning rate $0.5$, 500 updates, no baseline. Count the
+seeds whose most likely final arm is the best one.
+
+\item\label{ex:ch08-design-grid} \medium Design a prediction question.
+Using the function \texttt{grid\_run} in \texttt{ch08\_lab.py} (in
+\texttt{figures/src}), write a
+predict-first question about the \emph{batch size} in Apple and Treasure
+(the number of episodes per update). State the exact runs, what you will
+measure, and three options; commit to a prediction; then run it with at
+least 20 seeds per setting. Is your comparison fair? (Think about what else
+changes when the batch grows and the number of updates does not.)
+
+\item\label{ex:ch08-design-org} \hard Design a prediction question on the
+organism. Using \texttt{rl\_run} in \texttt{ch08\_orglab.py},
+design a question about sampler staleness: the samples for update $k$ come
+from the policy of update $k - \ell$. Decide what to measure (proxy, gold,
+KL, or the importance ratios of the stale samples), what options to offer,
+and how many seeds you need. Write down your prediction and your reason
+before running it.
+\end{exlist}

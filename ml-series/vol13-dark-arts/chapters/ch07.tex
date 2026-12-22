@@ -1,0 +1,1380 @@
+% ============================================================
+% Volume 13, Chapter 7 — Generalisation Gets Weird
+% Figures: figures/src/ch07_*.py (matplotlib; organism and NumPy/JAX experiments,
+% cached in figures/data/ch07_*.json). One TikZ diagram inline.
+% ============================================================
+\chapter{Generalisation Gets Weird}\label{ch:07}
+
+Here is an experiment you can run in a dozen lines of NumPy, and its result
+should bother you. Draw 50 examples, each with 100 random features, and a
+target that is a fixed linear function of the features plus a little noise.
+Fit the minimum-norm least-squares solution and measure its error on fresh
+data. Now collect 40 \emph{more} examples from exactly the same source, refit,
+and measure again. Same model, same noise, same everything, plus 80\% more
+data.\sidenote{Prerequisites: least squares, the SVD and the pseudoinverse
+(\seevol{1}{Chapters 4 and 6}); ridge, bias--variance and the first look at
+double descent (\seevol{4}{Chapter 3}).}
+
+The test error nearly triples.
+
+That is not a bug, and it is not a fluke of one random draw. It is the
+average behaviour, and we can compute it exactly. Nor is it alone; there is a
+small zoo of results that sound like typos. A regression whose
+best regularisation strength is \emph{negative}. A network that scores 100\%
+on its training set after a few hundred steps, scores essentially 0\% on
+everything else for well over a thousand more, and then, with nothing changed, abruptly gets the test
+set right as well. A language model that barely notices when its training data
+is repeated four times, and a model that, trained on its own outputs, can get
+better rather than worse.
+
+Each of these overturns a sentence from the clean story of
+\seevol{4}{Chapter 3}: \emph{more data helps}, \emph{regularisation is a
+positive penalty}, \emph{a model that fits the training data perfectly has
+stopped learning}. None of them overturns the mathematics. Each time, some
+assumption quietly failed, and spotting which one is what lets you predict
+the next surprise before it happens.
+
+\begin{predict}{More data for a linear model}
+\label{pr:ch07-moredata}
+$D = 100$ features, each an independent standard Gaussian; target
+$y = \vect{w}^{\star\top}\vect{x} + \varepsilon$ with $\norm{\vect{w}^\star}^2 = 1$
+and noise variance $\sigma^2 = 0.25$. Fit $\hat{\vect{w}} = \mat{X}^{+}\vect{y}$
+(the pseudoinverse solution, which is also what gradient descent from zero
+converges to). With $N = 50$ examples the expected test mean squared error is
+about $1.0$. What is it with $N = 90$?
+\begin{enumerate}[label=(\Alph*), nosep]
+  \item about $0.5$: nearly twice the data, nearly half the excess error
+  \item about $0.9$: a little better
+  \item about $1.0$: the extra examples don't matter
+  \item about $2.9$: almost three times worse
+\end{enumerate}
+\end{predict}
+
+% ------------------------------------------------------------
+\section{More data, worse model}\label{sec:ch07-samplewise}
+
+Let's set the problem up carefully, because the next three sections all grow
+from it. Each example is a feature vector
+$\vect{x}\in\R^D$ whose entries are independent $\mathcal{N}(0,1)$, and a
+target
+\begin{equation}
+  y = \vect{w}^{\star\top}\vect{x} + \varepsilon, \qquad
+  \varepsilon \sim \mathcal{N}(0, \sigma^2),
+  \label{eq:ch07-model}
+\end{equation}
+with the noise independent of $\vect{x}$. The true weights
+$\vect{w}^\star\in\R^D$ are fixed, with $\norm{\vect{w}^\star}^2 = r^2$. We
+draw $N$ examples, stack them as the rows of the design matrix
+$\mat{X}\in\R^{N\times D}$ and the targets as $\vect{y}\in\R^N$, and fit
+\begin{equation}
+  \hat{\vect{w}} = \mat{X}^{+}\vect{y},
+  \label{eq:ch07-pinv}
+\end{equation}
+where $\mat{X}^{+}$ is the pseudoinverse of \seevol{1}{Chapter 6}. This one
+formula covers both regimes. When $N > D$ (more examples than features),
+$\mat{X}$ has full column rank and $\mat{X}^{+}\vect{y} =
+(\mat{X}\T\mat{X})^{-1}\mat{X}\T\vect{y}$, ordinary least squares. When
+$N < D$, infinitely many weight vectors fit the training data exactly, and
+$\mat{X}^{+}\vect{y} = \mat{X}\T(\mat{X}\mat{X}\T)^{-1}\vect{y}$ picks the
+one with the smallest norm, which is also where gradient descent started
+from $\vect{0}$ ends up (\seevol{4}{Chapter 3}).
+
+\subsection{What ``test error'' is here}
+
+Take a fresh example $(\vect{x}, y)$ from the same source and predict
+$\hat{\vect{w}}\T\vect{x}$. Write $\vect{a} = \hat{\vect{w}} - \vect{w}^\star$
+for the error in the weights. Then
+$y - \hat{\vect{w}}\T\vect{x} = \varepsilon - \vect{a}\T\vect{x}$, and
+squaring and averaging over the fresh $\vect{x}$ and $\varepsilon$ (which are
+independent of each other and of the training set, hence of $\vect{a}$):
+\begin{align}
+  \E\big[(y - \hat{\vect{w}}\T\vect{x})^2\big]
+  &= \E[\varepsilon^2] - 2\,\E[\varepsilon]\,\E[\vect{a}\T\vect{x}]
+     + \E\big[\vect{a}\T\vect{x}\vect{x}\T\vect{a}\big] \notag\\
+  &= \sigma^2 + \vect{a}\T\,\E[\vect{x}\vect{x}\T]\,\vect{a}
+   = \sigma^2 + \norm{\hat{\vect{w}} - \vect{w}^\star}^2 .
+  \label{eq:ch07-risk}
+\end{align}
+The middle term vanished because $\E[\varepsilon] = 0$, and the last step
+used $\E[\vect{x}\vect{x}\T] = \mat{I}$ for standard Gaussian features. So
+the test error is the irreducible noise $\sigma^2$ plus the squared distance
+between the learned and the true weights. Everything below is about that
+distance.
+
+\subsection{Plenty of data: \texorpdfstring{$N > D$}{N > D}}
+
+With $N > D$, substitute $\vect{y} = \mat{X}\vect{w}^\star + \bm{\varepsilon}$
+(where $\bm{\varepsilon}\in\R^N$ collects the training noise) into
+the least-squares formula:
+\begin{equation*}
+  \hat{\vect{w}} = (\mat{X}\T\mat{X})^{-1}\mat{X}\T(\mat{X}\vect{w}^\star + \bm{\varepsilon})
+  = \vect{w}^\star + (\mat{X}\T\mat{X})^{-1}\mat{X}\T\bm{\varepsilon}.
+\end{equation*}
+The weight error is pure noise, passed through the matrix
+$\mat{A} = (\mat{X}\T\mat{X})^{-1}\mat{X}\T$. Its expected squared length,
+averaging over the training noise with $\mat{X}$ held fixed, is
+\begin{equation*}
+  \E\norm{\mat{A}\bm{\varepsilon}}^2
+  = \E\big[\bm{\varepsilon}\T\mat{A}\T\mat{A}\bm{\varepsilon}\big]
+  = \sigma^2\tr(\mat{A}\T\mat{A})
+  = \sigma^2\tr(\mat{A}\mat{A}\T)
+  = \sigma^2\tr\big((\mat{X}\T\mat{X})^{-1}\big),
+\end{equation*}
+using, in order: $\E[\bm{\varepsilon}\T\mat{M}\bm{\varepsilon}] = \sigma^2\tr\mat{M}$
+for noise with covariance $\sigma^2\mat{I}$; the cyclic property
+$\tr(\mat{A}\T\mat{A}) = \tr(\mat{A}\mat{A}\T)$; and
+$\mat{A}\mat{A}\T = (\mat{X}\T\mat{X})^{-1}\mat{X}\T\mat{X}(\mat{X}\T\mat{X})^{-1}
+= (\mat{X}\T\mat{X})^{-1}$.
+
+Now average over the random design matrix too. For a Gaussian $\mat{X}$ like
+ours, $\mat{X}\T\mat{X}$ has a classical distribution (the Wishart), and a
+standard result from multivariate statistics gives the mean of its
+inverse.\sidenote{The one-dimensional case is Exercise~\ref{exr:ch07-chisq}:
+for $D=1$, $\mat{X}\T\mat{X}=\sum_n x_n^2$ is a chi-squared variable with $N$
+degrees of freedom and $\E[1/\chi^2_N] = 1/(N-2)$, matching the formula.}
+We won't prove the general case (it needs the Wishart density; see R.~J.
+Muirhead, \emph{Aspects of Multivariate Statistical Theory}, 1982, on
+moments of the inverse Wishart), but we will check it by simulation in a
+moment, and the $D = 1$ case lets you confirm by hand that the odd-looking
+``$-1$'' is no typo:
+\begin{equation}
+  \E\big[(\mat{X}\T\mat{X})^{-1}\big] = \frac{1}{N - D - 1}\,\mat{I}_D
+  \qquad (N > D + 1).
+  \label{eq:ch07-invwishart}
+\end{equation}
+Taking the trace of $D$ copies of $1/(N-D-1)$, the expected test error is
+\begin{equation}
+  \text{test MSE} = \sigma^2 + \sigma^2\,\frac{D}{N - D - 1}
+  \qquad (N > D + 1).
+  \label{eq:ch07-overdet}
+\end{equation}
+Sanity check: as $N\to\infty$ with $D$ fixed the extra term vanishes and we
+pay only the noise. Good. But read the formula from the other end: as $N$
+comes \emph{down} towards $D + 1$, the denominator heads to zero and the error
+to infinity. Ordinary least squares, the most trusted estimator in
+statistics, falls apart when the number of examples barely exceeds the
+number of features.
+
+\subsection{Scarce data: \texorpdfstring{$N < D$}{N < D}}
+
+Now take $N < D$, so $\hat{\vect{w}} = \mat{X}\T(\mat{X}\mat{X}\T)^{-1}\vect{y}$.
+The strategy is to split the weight error into a part we \emph{could not}
+have learned and a part caused by noise. Define the $D\times D$ matrix
+\begin{equation*}
+  \mat{\Pi} = \mat{X}\T(\mat{X}\mat{X}\T)^{-1}\mat{X},
+\end{equation*}
+the orthogonal projection onto the row space of $\mat{X}$, the
+$N$-dimensional subspace spanned by the training inputs. (Check:
+$\mat{\Pi}^2 = \mat{\Pi}$ and $\mat{\Pi}\T = \mat{\Pi}$.) Substituting
+$\vect{y} = \mat{X}\vect{w}^\star + \bm{\varepsilon}$,
+\begin{equation*}
+  \hat{\vect{w}} - \vect{w}^\star
+  = -(\mat{I} - \mat{\Pi})\vect{w}^\star
+    + \mat{X}\T(\mat{X}\mat{X}\T)^{-1}\bm{\varepsilon}.
+\end{equation*}
+The first piece is the part of $\vect{w}^\star$ perpendicular to every
+training input: no example ever ``saw'' it, so the minimum-norm solution
+sets it to zero. The second piece lies \emph{inside} the row space, since it
+is $\mat{X}\T$ times something. The two pieces are perpendicular, so by
+Pythagoras their squared lengths add:
+\begin{equation*}
+  \norm{\hat{\vect{w}} - \vect{w}^\star}^2
+  = \underbrace{\norm{(\mat{I}-\mat{\Pi})\vect{w}^\star}^2}_{\text{bias}}
+  + \underbrace{\bm{\varepsilon}\T(\mat{X}\mat{X}\T)^{-1}\bm{\varepsilon}}_{\text{variance}}.
+\end{equation*}
+(For the variance term, $\norm{\mat{X}\T\vect{u}}^2 = \vect{u}\T\mat{X}\mat{X}\T\vect{u}$
+with $\vect{u} = (\mat{X}\mat{X}\T)^{-1}\bm{\varepsilon}$.) Averaging the
+variance exactly as before, with the roles of $N$ and $D$ swapped
+($\mat{X}\mat{X}\T$ is now the invertible $N\times N$ Wishart matrix), gives
+$\sigma^2\tr\E[(\mat{X}\mat{X}\T)^{-1}] = \sigma^2 N/(D - N - 1)$.
+
+For the bias we need the average of
+$\norm{(\mat{I}-\mat{\Pi})\vect{w}^\star}^2 = r^2 - \vect{w}^{\star\top}\mat{\Pi}\vect{w}^\star$,
+and that comes from a symmetry argument worth spelling out.
+
+\begin{whybox}{Why does a random $N$-dimensional subspace capture exactly $N/D$ of a vector's squared length, on average?}
+Rotate the feature space by any orthogonal matrix $\mat{Q}$. Gaussian rows
+with identity covariance look exactly the same after rotation, so
+$\mat{X}\mat{Q}$ has the same distribution as $\mat{X}$, and its projection
+$\mat{Q}\T\mat{\Pi}\mat{Q}$ has the same distribution as $\mat{\Pi}$. Hence
+$\bar{\mat{\Pi}} = \E[\mat{\Pi}]$ satisfies
+$\mat{Q}\T\bar{\mat{\Pi}}\mat{Q} = \bar{\mat{\Pi}}$ for \emph{every}
+rotation. A symmetric matrix with that property must be a multiple of the
+identity: if it had two different eigenvalues, a rotation carrying an
+eigenvector of one onto an eigenvector of the other would change it. So
+$\bar{\mat{\Pi}} = c\,\mat{I}$. To find $c$, take traces: the trace of a
+projection is its rank, $N$, so $cD = N$ and $c = N/D$. Therefore
+$\E[\vect{w}^{\star\top}\mat{\Pi}\vect{w}^\star] = (N/D)\,r^2$: on average the
+training inputs ``see'' a fraction $N/D$ of the signal.
+\end{whybox}
+
+Putting the pieces together,
+\begin{equation}
+  \text{test MSE} = \sigma^2
+  + \underbrace{r^2\Big(1 - \frac{N}{D}\Big)}_{\text{bias}}
+  + \underbrace{\sigma^2\,\frac{N}{D - N - 1}}_{\text{variance}}
+  \qquad (N < D - 1).
+  \label{eq:ch07-underdet}
+\end{equation}
+These two formulas are a special case of the analysis in
+Hastie, Montanari, Rosset and Tibshirani's ``Surprises in high-dimensional
+ridgeless least squares interpolation'' (2019), which works out the general
+picture. Notice the tug of war inside \eqref{eq:ch07-underdet}. Each new
+example reveals another direction of $\vect{w}^\star$, so the bias falls in
+a straight line. But the variance \emph{grows} with $N$, slowly at first and
+then without limit as $N$ approaches $D$.
+
+\begin{example}{The prediction, computed}{ch07-moredata}
+Take $D = 100$, $r^2 = 1$, $\sigma^2 = 0.25$.
+
+With $N = 50$: bias $= 1\cdot(1 - 0.5) = 0.5$; variance
+$= 0.25\cdot 50/49 = 0.255$; test MSE $= 0.25 + 0.5 + 0.255 = 1.005$.
+
+With $N = 90$: bias $= 1 - 0.9 = 0.1$; variance $= 0.25\cdot 90/9 = 2.5$;
+test MSE $= 0.25 + 0.1 + 2.5 = 2.85$.
+
+With $N = 200$, back in the plentiful regime \eqref{eq:ch07-overdet}:
+$0.25 + 0.25\cdot 100/99 = 0.503$.
+
+Forty extra examples bought $0.4$ of bias reduction and cost $2.2$ of
+variance.
+\end{example}
+
+The arithmetic is unambiguous, but formulas full of expectations over random
+matrices are easy to get subtly wrong, so it is worth checking them against
+brute force: draw hundreds of training sets, fit each one, and average.
+
+\begin{reveal}
+Answer (D). Figure~\ref{fig:ch07-dd} shows the formulas (curve) against 300
+simulated training sets at each $N$ (dots): $N = 50$ gives $1.01$, $N = 90$
+gives $2.85$, and the error at $N = D$ is infinite on average. Test error
+against \emph{sample size} has a peak, a phenomenon Preetum Nakkiran named
+\emph{sample-wise double descent} in a 2019 note titled ``More data can hurt
+for linear regression''. Panel (b) shows where the damage comes from: the bias
+melts linearly while the variance explodes. If you guessed (A), you were
+reasoning from the plentiful regime, where more data always helps; that
+intuition is correct to the right of the peak and wrong to the left of it.
+\end{reveal}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_double_descent.pdf}
+  \caption{Sample-wise double descent in least squares with $D=100$
+  features, $\sigma^2 = 0.25$, $\norm{\vect{w}^\star}^2 = 1$. (a) Expected
+  test error from \eqref{eq:ch07-overdet} and \eqref{eq:ch07-underdet}
+  (curve) and the average over 300 simulated training sets (dots). The
+  vertical axis is logarithmic. Notice the error \emph{rising} from
+  $N = 50$ to $N = 90$, and the second descent that only gets back below
+  the $N = 50$ value at about $N = 135$. (b) The two terms of
+  \eqref{eq:ch07-underdet}: each example removes $1\%$ of the bias, while
+  the variance stays tame until $N$ nears $D$ and then takes over.}
+  \label{fig:ch07-dd}
+\end{widefigure}
+
+% ------------------------------------------------------------
+\section{Blame the weakest direction}\label{sec:ch07-weakest}
+
+The formulas say \emph{that} the error explodes near $N = D$. They don't yet
+say \emph{why}, and the why is the useful part, because it transfers to
+networks where no formula exists.
+
+More equations ought to pin the answer down better, so how can they make
+it worse? They would help if we kept the same \emph{solution rule}. We
+don't. Below $N = D$ the rule is ``the smallest interpolant'', and every new
+row is one more constraint the interpolant must satisfy \emph{exactly},
+noise and all. With few constraints the interpolant has plenty of room to
+satisfy them gently. As $N$ approaches $D$ the room runs out: the last
+few constraints can only be met by bending the weight vector a long way,
+and the bending is driven by noise. More equations do pin the solution
+down, but they pin it to the noise.
+
+The SVD makes ``bending a long way'' precise. Write the thin SVD
+$\mat{X} = \sum_{i=1}^{m} s_i\,\vect{u}_i\vect{v}_i\T$ with $m = \min(N, D)$,
+singular values $s_1 \ge \dots \ge s_m > 0$, orthonormal $\vect{u}_i\in\R^N$
+and $\vect{v}_i\in\R^D$ (\seevol{1}{Chapter 6}). The pseudoinverse inverts
+each singular value, $\mat{X}^{+} = \sum_i s_i^{-1}\vect{v}_i\vect{u}_i\T$,
+so
+\begin{equation}
+  \hat{\vect{w}} = \mat{X}^{+}(\mat{X}\vect{w}^\star + \bm{\varepsilon})
+  = \sum_{i=1}^{m} (\vect{v}_i\T\vect{w}^\star)\,\vect{v}_i
+  \;+\; \sum_{i=1}^{m} \frac{\vect{u}_i\T\bm{\varepsilon}}{s_i}\,\vect{v}_i .
+  \label{eq:ch07-svd}
+\end{equation}
+The first sum is the signal, recovered along each direction the data spans.
+The second is the noise: along direction $\vect{v}_i$ the solution picks up
+the noise component $\vect{u}_i\T\bm{\varepsilon}$ (which has variance
+$\sigma^2$, because $\vect{u}_i$ is a unit vector and the noise is
+isotropic) \emph{divided by} $s_i$. A direction the data barely spans has a
+small $s_i$, and its noise gets amplified by $1/s_i$. The variance term is
+$\sigma^2\sum_i 1/s_i^2$, and when one $s_i$ is tiny, that single term
+dominates the sum.
+
+So the question becomes: how small is the smallest singular value of a
+random $N\times D$ matrix? Figure~\ref{fig:ch07-singular} answers it by
+simulation. With $N = 50$ or $N = 200$ rows and $D = 100$ columns, all the
+singular values stay well away from zero. With $N = D = 100$, they pile up
+against zero. A classical result from random-matrix theory makes this
+quantitative: for large Gaussian matrices the singular values fill out the
+interval between $|\sqrt{N} - \sqrt{D}|$ and $\sqrt{N} + \sqrt{D}$ (the
+dashed lines), so the smallest one is close to $|\sqrt{N} - \sqrt{D}|$ and
+crashes to nearly zero when the matrix is square.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_singular.pdf}
+  \caption{Singular values of random Gaussian $N\times 100$ matrices.
+  (a)--(c) Histograms pooled over 40 draws; dashed lines at
+  $|\sqrt{N}-\sqrt{D}|$ and $\sqrt{N}+\sqrt{D}$. Notice that only the square
+  case reaches all the way down to zero. (d) The smallest singular value
+  against $N$ (dots: median of 20 draws; band: 10th to 90th percentile)
+  tracks $|\sqrt{N}-\sqrt{D}|$ and hits its minimum exactly where the test
+  error of Figure~\ref{fig:ch07-dd} peaks.}
+  \label{fig:ch07-singular}
+\end{widefigure}
+
+\begin{whybox}{Why is a square random matrix nearly singular, when a tall or wide one isn't?}
+Think about the rows, for $N \le D$. Each row of $\mat{X}$ is a random
+vector in $\R^D$, and the rows are linearly independent, but how
+\emph{robustly}? Measure it by the distance from row $n$ to the subspace
+spanned by the other $N - 1$ rows. That subspace has dimension $N - 1$, so
+the row has $D - N + 1$ perpendicular directions to stick out into, and its
+perpendicular component is a Gaussian vector in those directions, of length
+about $\sqrt{D - N + 1}$. When $N \ll D$ there is lots of room; when
+$N = D$ there is exactly \emph{one} perpendicular direction, and the
+distance is the absolute value of a single standard Gaussian, often much
+less than 1, compared with a row length of about $\sqrt{D} = 10$.
+
+The link to singular values is tight: the smallest singular value is
+never larger than any of these distances (Exercise~\ref{exr:ch07-smin}).
+So at $N = D$, at least one row is nearly a combination of the others,
+the matrix is nearly singular, and $1/s_{\min}$ is huge. Past $N = D$ the
+same argument applies to the columns, which now have room again.
+\end{whybox}
+
+This picture also explains the shape of Figure~\ref{fig:ch07-dd}(a). The
+peak is not about the model being too flexible; the model class (all linear
+functions of 100 features) never changes. It is about \emph{conditioning}:
+the solution rule asks the data to determine the weights in a direction the
+data barely measures, and it obeys. Model-wise double descent, the version in
+\seevol{4}{Chapter 3} where the number of features grows past a fixed $N$,
+has the same anatomy: the peak sits where the design matrix becomes square.
+If you remember one sentence from this section, make it this one: the
+double-descent peak is a \emph{conditioning catastrophe}, the smallest
+singular value collapsing while an unregularised fit divides the noise by
+it.
+
+% ------------------------------------------------------------
+\section{Ridge, and the day the best ridge was negative}\label{sec:ch07-ridge}
+
+If the problem is dividing by tiny singular values, the cure is to stop
+dividing by them. Ridge regression, minimising
+$\norm{\vect{y} - \mat{X}\vect{w}}^2 + \lambda\norm{\vect{w}}^2$, does
+exactly that. Its solution in the SVD basis (\seevol{4}{Chapter 3}) replaces
+each $1/s_i$ in \eqref{eq:ch07-svd} by a filter:
+\begin{equation}
+  \hat{\vect{w}}_\lambda = \sum_{i=1}^{m} \frac{s_i}{s_i^2 + \lambda}\,
+  (\vect{u}_i\T\vect{y})\,\vect{v}_i .
+  \label{eq:ch07-ridge-svd}
+\end{equation}
+For large $s_i$ the factor $s_i/(s_i^2+\lambda)$ is close to $1/s_i$, so
+well-measured directions are barely touched. For small $s_i$ it is close to
+$s_i/\lambda$, which goes to \emph{zero} instead of infinity. In between,
+the factor can never exceed $1/(2\sqrt{\lambda})$, because
+$s^2 + \lambda \ge 2s\sqrt{\lambda}$ (expand $(s - \sqrt{\lambda})^2 \ge 0$).
+However close to singular the design matrix gets, no direction amplifies the
+noise by more than $1/(2\sqrt\lambda)$.
+
+How large should $\lambda$ be? There is a clean answer if we think of the
+true weights as random: say $\vect{w}^\star \sim \mathcal{N}(\vect{0}, (r^2/D)\mat{I})$,
+so that $\E\norm{\vect{w}^\star}^2 = r^2$. Then, as in
+\seevol{3}{Chapter 6} and \seevol{4}{Chapter 2}, the posterior mean of
+$\vect{w}$ given the data is the ridge solution with
+\begin{equation}
+  \lambda^\star = \frac{\sigma^2}{r^2/D} = \frac{\sigma^2 D}{r^2},
+  \label{eq:ch07-lambdastar}
+\end{equation}
+the ratio of the noise variance to the prior variance per weight. For our
+running example, $\lambda^\star = 0.25\cdot 100/1 = 25$.
+
+Figure~\ref{fig:ch07-ridge} shows test error against $N$ for several fixed
+values of $\lambda$. A little ridge ($\lambda = 1$) already turns the
+infinite spike into a modest bump. At $\lambda^\star = 25$ the bump is gone
+and the curve falls monotonically. Too much ridge ($\lambda = 200$) is
+monotone too, but needlessly high: it shrinks the well-measured directions
+along with the bad ones.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_ridge.pdf}
+  \caption{Ridge tames the peak. Test error against $N$ for $D = 100$
+  features, $\sigma^2 = 0.25$, $\vect{w}^\star\sim\mathcal{N}(\vect{0},
+  \mat{I}/100)$; each point averages 150 simulated training sets. Notice that
+  the optimally tuned ridge (thick) is monotone: with the right
+  regularisation, more data never hurts.}
+  \label{fig:ch07-ridge}
+\end{figure}
+
+Why should the optimally tuned curve be guaranteed to fall? Because with
+$\lambda^\star$, ridge is the \emph{Bayes} estimator: among all ways of
+turning $N$ examples into a weight vector, it has the smallest expected
+error, averaged over the prior on $\vect{w}^\star$ (the posterior mean
+minimises expected squared error, \seevol{3}{Chapter 5}). Now compare $N$
+and $N + 1$ examples. One possible rule for $N+1$ examples is ``throw the
+last one away and use the best $N$-example rule''. That rule has exactly the
+$N$-example error. The best $(N+1)$-example rule can only do as well or
+better. So the Bayes error can never go up as $N$ grows. Preetum Nakkiran,
+Prayaag Venkat, Sham Kakade and Tengyu Ma proved monotonicity for optimally
+tuned ridge in settings like this one, under the title ``Optimal
+regularization can mitigate double descent'' (2021).
+
+This is the first general lesson of the chapter, and it reaches well beyond
+linear models: \emph{a non-monotone scaling curve is often a sign of a
+mistuned regulariser}. When people report that a bigger model or more data
+made things worse, the first question is whether the regularisation (weight
+decay, early stopping, dropout) was retuned at each scale. Section~\ref{sec:ch07-data}
+meets the same lesson in a language model.
+
+\subsection{Benign overfitting: when the junk does the regularising}
+
+Here is a puzzle that sharpens the ridge story. Real high-dimensional data is
+rarely isotropic. A typical picture is a handful of strong directions that
+carry the signal, plus a long tail of weak directions that carry little or
+nothing: pixel noise, rare words, sensor jitter. Let's model that and fit it
+\emph{without} any explicit ridge.
+
+Split the features as $\vect{x} = (\vect{x}_s, \vect{x}_t)$: $D_s = 20$
+\emph{strong} features with variance 1, and $D_t$ \emph{tail} features with a
+tiny variance $v$ each, so that their total variance is $T = D_t v$. Only the
+strong features matter: $y = \vect{w}_s^{\star\top}\vect{x}_s + \varepsilon$.
+With $N = 100$ examples, $D_t = 20{,}000$ and $T = 50$, there are 200 times
+more features than examples, and the minimum-norm solution interpolates the
+training data exactly, noise included. Classical intuition says this should
+be a disaster.
+
+It isn't, and the reason is a small piece of algebra. Write
+$\mat{X} = [\,\mat{X}_s \;\; \mat{X}_t\,]$. The minimum-norm solution is
+$\hat{\vect{w}} = \mat{X}\T(\mat{X}\mat{X}\T)^{-1}\vect{y}$, and the
+$N\times N$ matrix inside splits as
+\begin{equation*}
+  \mat{X}\mat{X}\T = \mat{X}_s\mat{X}_s\T + \mat{X}_t\mat{X}_t\T .
+\end{equation*}
+Look at the tail part entry by entry. Its $(i, j)$ entry is
+$\sum_{k=1}^{D_t} x_{ik}x_{jk}$, a sum of $D_t$ independent terms. On the
+diagonal each term has mean $v$, so the entry is close to $D_t v = T$; off
+the diagonal each term has mean zero, and the sum is small (its standard
+deviation is $\sqrt{D_t}\,v = T/\sqrt{D_t}$, which is $0.35$ here, against
+$T = 50$ on the diagonal). So, by the law of large numbers,
+\begin{equation}
+  \mat{X}_t\mat{X}_t\T \approx T\,\mat{I}_N .
+  \label{eq:ch07-tailridge}
+\end{equation}
+Figure~\ref{fig:ch07-negridge}(a) checks this: all 100 eigenvalues of
+$\mat{X}_t\mat{X}_t\T$ sit between about 43 and 57, clustered around 50.
+
+Now look at the strong-feature part of the solution:
+\begin{equation*}
+  \hat{\vect{w}}_s = \mat{X}_s\T(\mat{X}\mat{X}\T)^{-1}\vect{y}
+  \approx \mat{X}_s\T(\mat{X}_s\mat{X}_s\T + T\mat{I})^{-1}\vect{y}
+  = (\mat{X}_s\T\mat{X}_s + T\mat{I})^{-1}\mat{X}_s\T\vect{y}.
+\end{equation*}
+The last step is the ``push-through'' identity
+$\mat{A}\T(\mat{A}\mat{A}\T + T\mat{I})^{-1} = (\mat{A}\T\mat{A} + T\mat{I})^{-1}\mat{A}\T$,
+which you can verify by multiplying both sides on the left by
+$(\mat{A}\T\mat{A} + T\mat{I})$ and on the right by
+$(\mat{A}\mat{A}\T + T\mat{I})$: both become
+$\mat{A}\T\mat{A}\mat{A}\T + T\mat{A}\T$. The result is \emph{ridge
+regression on the strong features, with $\lambda = T$}. The tail features
+have regularised the signal for us, without being asked.
+
+And what happens to the noise that must be fitted exactly? It goes into the
+tail weights $\hat{\vect{w}}_t = \mat{X}_t\T(\mat{X}\mat{X}\T)^{-1}\vect{y}$,
+spread across 20{,}000 directions, each of which has variance only
+$v = 0.0025$ on fresh data. The interpolation is real, but its cost on test
+data is a faint ripple. This is \emph{benign overfitting}, the name Bartlett,
+Long, Lugosi and Tsigler (2020) gave to the conditions under which fitting
+noise exactly costs little: the signal must live in a few strong directions,
+and there must be very many weak directions to absorb the noise.
+
+\begin{intuition}
+Picture the noise in the training targets as water that has to go
+somewhere, because the solution must interpolate. With $N \approx D$ there
+is one narrow pipe (the weakest singular direction), and the water comes out
+of it as a jet: that's the double-descent spike. With 20{,}000 weak tail
+directions, the same water spreads into a vast shallow lake. Every drop is
+still there, but nowhere is it deep enough to matter. Meanwhile the lake's
+mere presence (the $T\mat{I}$ it adds to $\mat{X}\mat{X}\T$) damps the
+signal fit exactly as a ridge penalty would.
+\end{intuition}
+
+Panel (c) of Figure~\ref{fig:ch07-negridge} shows how strange this gets.
+Hold the total tail variance at $T = 50$ and vary the \emph{number} of tail
+features. Below $D = N$, least squares is unique and ordinary. At $D = N$ we
+hit the familiar spike. Beyond it, every extra pure-junk feature
+\emph{lowers} the test error, which settles at about $0.41$ to $0.43$, close to
+the $0.42$ that ridge with $\lambda = 50$ on the strong features alone
+achieves. Adding
+features that carry no information at all made the predictor better.
+
+Which brings us to the question in the section title.
+
+\begin{predict}{The best ridge for the spiked model}
+\label{pr:ch07-negridge}
+Same spiked model: $N = 100$, 20 strong features carrying
+$\norm{\vect{w}_s^\star}^2 \approx 1$, noise $\sigma^2 = 0.25$, and 20{,}000
+tail features with total variance $T = 50$. Fit ridge on \emph{all} the
+features, $\hat{\vect{w}} = \mat{X}\T(\mat{X}\mat{X}\T + \lambda\mat{I})^{-1}\vect{y}$,
+for a range of $\lambda$. Which $\lambda$ gives the lowest test error?
+\begin{enumerate}[label=(\Alph*), nosep]
+  \item a large one, $\lambda \approx 50$: we are interpolating noise, so regularise hard
+  \item $\lambda \approx 5$, the Bayes value $\sigma^2 D_s / r^2$ for the strong features
+  \item $\lambda = 0$: the tail is already regularising, so add nothing
+  \item a negative one
+\end{enumerate}
+\end{predict}
+
+You have everything you need. The tail already contributes an implicit ridge
+of $T = 50$, and the Bayes-optimal amount for the strong features is
+\eqref{eq:ch07-lambdastar} with $D_s = 20$: $\lambda^\star = 0.25\cdot 20/1 = 5$.
+The implicit ridge is ten times too strong. An explicit $\lambda$ simply adds
+to it (replace $T$ by $T + \lambda$ in the derivation above), so the way to
+get the total down towards 5 is\dots
+
+\begin{reveal}
+(D): negative. In Figure~\ref{fig:ch07-negridge}(b), averaged over 40
+training sets, the test error is minimised at $\lambda \approx -34$, where it
+is $0.335$, against $0.425$ for plain interpolation ($\lambda = 0$) and
+$0.308$ for an oracle that knows which features are strong and uses the
+Bayes ridge on them alone. The optimum is not quite at $5 - 50 = -45$
+because the approximation \eqref{eq:ch07-tailridge} is not exact (the tail
+eigenvalues spread from 43 to 57) and because as $\lambda$ falls the tail
+weights grow and their faint ripple starts to cost something. A negative
+$\lambda$ only makes sense while $\mat{X}\mat{X}\T + \lambda\mat{I}$ stays
+invertible, that is, for $\lambda$ above minus its smallest eigenvalue
+(about $-43$ here); push past that and the error explodes, which is the
+steep wall at the left of panel (b).
+\end{reveal}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_negative_ridge.pdf}
+  \caption{A spiked model: 20 strong features carry the signal; $D_t$ weak
+  tail features with total variance 50 carry none ($N=100$,
+  $\sigma^2 = 0.25$). (a) Eigenvalues of $\mat{X}_s\mat{X}_s\T$ (20 nonzero,
+  widely spread) and of $\mat{X}_t\mat{X}_t\T$ for $D_t = 20{,}000$ (all
+  close to 50): the tail acts like $50\,\mat{I}$. (b) Test error of ridge on
+  all features against $\lambda$, averaged over 40 training sets; the best
+  $\lambda$ is negative. Dashed green: an oracle that knows which features
+  are strong and fits Bayes-optimal ridge to them alone. (c) Ridgeless (minimum-norm) test error against the
+  total number of features, median of 30 training sets: a spike at $D = N$,
+  then every added junk feature \emph{helps}, down to the value of ridge with
+  $\lambda = 50$ on the strong features.}
+  \label{fig:ch07-negridge}
+\end{widefigure}
+
+What should a deep-learning practitioner take from a negative ridge? Not
+that you should set weight decay below zero (with a network that would let
+weights grow without bound). The transferable point is that \emph{a large
+model already contains regularisation you didn't write down}: from many weak
+directions, from the optimiser's preference for small or simple solutions,
+from noise. Explicit regularisers add to that implicit amount, and the
+right explicit setting depends on how much is already there. That is one
+reason the best weight decay shifts with model size and data
+(Chapter~\ref{ch:03}), and why ``we added regularisation and it got worse''
+is a perfectly possible outcome.
+
+None of this is a toy-model curiosity. Dmitry Kobak, Jonathan Lomond and
+Benoit Sanchez made the point with real data in a 2020 paper whose title is
+its abstract: ``The optimal ridge penalty for real-world high-dimensional
+data can be zero or negative due to the implicit ridge regularization''. On
+real datasets with far more features than samples, they found
+cross-validated optimal penalties at zero or below, and explained them with
+the same low-variance-tail mechanism we just derived. The same year, Peter
+Bartlett and colleagues' ``Benign overfitting in linear regression'' gave
+the precise conditions, in terms of the ``effective rank'' of the weak tail
+of the covariance spectrum. Both papers were part of a burst of work, from
+2018 on, trying to explain why interpolating deep networks generalise at
+all.
+
+% ------------------------------------------------------------
+\section{Grokking: understanding, long after memorising}\label{sec:ch07-grokking}
+
+Everything so far was linear and solvable on paper. Now for a phenomenon
+that was discovered by accident, has no complete theory, and still looks
+uncanny the first time you see it.
+
+\begin{history}{A network left running (2021--22)}
+A small team at OpenAI (Alethea Power, Yuri Burda, Harri Edwards, Igor
+Babuschkin and Vedant Misra) was training small Transformers on tables of
+binary operations: addition and division modulo a prime, permutation
+composition and the like, with part of each table held out. In the story
+usually told about the discovery, one network was simply left training far
+longer than planned, and when the researchers came back its validation
+accuracy, stuck near chance long after the training accuracy had reached
+100\%, had climbed to nearly perfect. They called the phenomenon \emph{grokking}, after Robert Heinlein's
+word (from \emph{Stranger in a Strange Land}, 1961) for understanding
+something so thoroughly that it becomes part of you. The paper, ``Grokking:
+generalization beyond overfitting on small algorithmic datasets'', appeared
+in 2022 and launched a small industry of explanations.
+\end{history}
+
+Our version of the experiment is deliberately small. The task is addition
+modulo the prime $P = 97$: given two numbers $a, b \in \{0, \dots, 96\}$,
+output $(a + b) \bmod 97$. The full table has $97^2 = 9{,}409$ entries; we
+train on a random 40\% of them (3{,}763 pairs) and test on the other 60\%.
+The model is a small MLP: each of $a$ and $b$ is looked up in a learned
+embedding table ($97\times128$), the two embeddings are concatenated, passed
+through one hidden layer of 256 ReLU units, and mapped to 97 logits. It is
+trained with full-batch AdamW (learning rate $10^{-3}$, weight decay $1.0$)
+on the cross-entropy loss. The whole experiment runs on a laptop
+CPU.\sidenote{Code: \texttt{figures/src/ch07\_grok.py}, standalone JAX. The organism isn't suited to this one:
+grokking needs a small, exactly learnable task.}
+
+\begin{predict}{When does it generalise?}
+\label{pr:ch07-grok}
+In the setup above, training accuracy reaches 100\% by about step 200. At
+step 500, test accuracy is essentially zero (guessing would give $1/97$,
+about 1\%). Training continues with nothing changed. When does test accuracy first exceed 90\%?
+\begin{enumerate}[label=(\Alph*), nosep]
+  \item never: the model has memorised, and the loss gradient is now almost zero
+  \item within a few hundred more steps
+  \item after several thousand more steps, and then quite abruptly
+  \item it creeps up steadily from step 500 onwards
+\end{enumerate}
+\end{predict}
+
+Before the answer, it helps to notice that we have been here before. With
+3{,}763 training pairs and about 103{,}000 parameters, this network, like the
+wide regression of Section~\ref{sec:ch07-samplewise}, has a vast family of
+weight settings that fit the training set perfectly. Most of them are
+lookup tables: they get the 3{,}763 training sums right and say nothing
+sensible about the rest. A few of them implement \emph{addition}. Training
+accuracy cannot tell these apart. Whatever happens after step 500 is about
+which member of the family the optimiser drifts towards.
+
+\begin{reveal}
+(C). Figure~\ref{fig:ch07-grokcurves}(a) shows three seeds. Training
+accuracy reaches 99\% by step 150, while test accuracy stays near zero
+until about step 2{,}000; it then climbs, passing 90\% between steps
+4{,}250 and 4{,}550, and ends at 100\% for all three. On the logarithmic time
+axis the jump looks like a cliff. On a linear axis it is a ramp of about
+2{,}500 steps (from 10\% to 99\%), but it starts some 2{,}000 steps after
+the training set was solved, and the test loss first climbs to around 15
+nats, far worse than guessing, before it falls. Option (A) is the natural guess, and it is exactly what happens
+\emph{without} weight decay (the grey curve): that run memorises just as
+fast and then never generalises within 8{,}000 steps.
+\end{reveal}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_grok_curves.pdf}
+  \caption{Grokking addition mod 97 (MLP, 40\% of the table for training,
+  full-batch AdamW). Gold: three seeds with weight decay $1.0$ (dashed:
+  training set; solid: held-out pairs). Grey: weight decay $0$, seed 0, test
+  curves only. (a) Training accuracy saturates by step 150; test
+  accuracy waits, then jumps. (b) The test loss actually \emph{rises} while
+  the network memorises, then falls. (c) Notice what happens to the total
+  weight norm while nothing seems to happen: with weight decay it shrinks
+  steadily, and generalisation arrives as it does; without it (grey) the
+  norm grows instead.}
+  \label{fig:ch07-grokcurves}
+\end{widefigure}
+
+What was the network doing between step 500 and the jump? Panel (c) is the
+clue. The training loss is already tiny, but AdamW's weight decay keeps
+pulling every weight towards zero, and the cross-entropy gradient pushes
+back only as much as it must to keep the training set correct. Under that
+pressure the network drifts, within the family of solutions that fit the
+training set, towards the ones with \emph{smaller weights}. A lookup table
+for 3{,}763 arbitrary facts needs a lot of weight. An algorithm that gets
+all 9{,}409 sums right with a few shared parts needs much less. Weight
+decay keeps tilting the scales towards the algorithm until it wins.
+
+\begin{whybox}{The training loss is nearly zero. Why does anything still move?}
+Two reasons. First, weight decay never switches off: each step multiplies
+every weight by $(1 - \eta\lambda) = 0.999$, so standing still is not an
+option; the network must keep re-earning its fit. Second, Adam rescales
+each gradient coordinate by a running estimate of its own size
+(Chapter~\ref{ch:03}). A gradient that is uniformly tiny is divided by a
+uniformly tiny number, so the update stays roughly $\eta$ per coordinate.
+Plain gradient descent would crawl almost to a halt once the loss is small;
+Adam keeps walking, and weight decay decides the direction. Take away the
+weight decay and, as the grey curves show, our run does not grok at all within 8{,}000 steps.
+\end{whybox}
+
+\subsection{What the network learned: a clock}
+
+How \emph{can} a small network add numbers modulo 97? Think of a clock with
+97 hours. Place the number $a$ on the clock at angle $\omega a$, with
+$\omega = 2\pi k/97$ for some whole number $k$ (a ``frequency''). Adding
+numbers modulo 97 is then adding angles, and the wrap-around comes for
+free, because angles that differ by a full turn are the same angle
+(Figure~\ref{fig:ch07-clock}). The trigonometric addition formulas do the
+adding:
+\begin{align}
+  \cos\omega(a+b) &= \cos\omega a\,\cos\omega b - \sin\omega a\,\sin\omega b, \notag\\
+  \sin\omega(a+b) &= \sin\omega a\,\cos\omega b + \cos\omega a\,\sin\omega b.
+  \label{eq:ch07-trig}
+\end{align}
+So a network can (1) embed each number as $(\cos\omega a, \sin\omega a)$,
+(2) form the products on the right-hand sides in its hidden layer, giving
+$\cos\omega(a+b)$ and $\sin\omega(a+b)$, and (3) score each candidate answer
+$c$ by
+\begin{equation}
+  \cos\omega(a + b - c) = \cos\omega(a+b)\cos\omega c + \sin\omega(a+b)\sin\omega c ,
+  \label{eq:ch07-score}
+\end{equation}
+which is \emph{linear} in the hidden features: logit $c$ just uses the
+output weights $\cos\omega c$ and $\sin\omega c$. The score equals 1 for
+the right answer, $c \equiv a + b \pmod{97}$, and is smaller for every
+other candidate. One frequency gives a broad bump; adding a few frequencies sharpens it into a spike at the
+right answer (panel (b) of the figure, and Exercise~\ref{exr:ch07-fourier}).
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}[font=\small]
+    \def\R{1.55}
+    \foreach \i in {0,...,96} {
+      \fill[black!35] ({\R*cos((360/97)*\i)}, {\R*sin((360/97)*\i)}) circle (0.45pt);
+    }
+    \draw[black!25] (0,0) circle (\R);
+    \coordinate (O) at (0,0);
+    \draw[lmarrow, lmblue] (O) -- ({\R*cos(360*10/97)}, {\R*sin(360*10/97)})
+      node[pos=1.18, lmblue] {$a$};
+    \draw[lmarrow, lmgreen!80!black] (O) -- ({\R*cos(360*22/97)}, {\R*sin(360*22/97)})
+      node[pos=1.2, lmgreen!80!black] {$b$};
+    \draw[lmarrow, lmcoral, very thick] (O) -- ({\R*cos(360*32/97)}, {\R*sin(360*32/97)})
+      node[pos=1.18, lmcoral] {$a{+}b$};
+    \draw[lmblue, thick] (0.45,0) arc (0:{360*10/97}:0.45);
+    \draw[lmgreen!80!black, thick] ({0.7*cos(360*10/97)}, {0.7*sin(360*10/97)})
+      arc ({360*10/97}:{360*32/97}:0.7);
+    \draw[lmgreen!80!black, thick] (0.95,0) arc (0:{360*22/97}:0.95);
+    \node[black!60, anchor=west] at (\R+0.1, 0) {$0$};
+    \node[align=center, font=\footnotesize, black!70] at (0,-2.15)
+      {(a) angles add, and wrap around\\after 97 hours};
+    \begin{scope}[xshift=2.9cm, yshift=-1.55cm]
+      \begin{axis}[width=7.4cm, height=4.4cm, xmin=0, xmax=96, ymin=-2.6, ymax=5.6,
+        xlabel={candidate answer $c$},
+        xtick={0,32,64,96}, ytick={-2,0,2,4},
+        title={\footnotesize (b) score of each answer $c$ when $a+b=32$},
+        title style={yshift=-4pt}]
+        \addplot[accent, thick, samples at={0,...,96}, mark=*, mark size=0.6pt]
+          {cos(mod(1*(32-x),97)*360/97) + cos(mod(2*(32-x),97)*360/97) + cos(mod(3*(32-x),97)*360/97)
+           + cos(mod(4*(32-x),97)*360/97) + cos(mod(5*(32-x),97)*360/97)};
+        \addplot[lmgray, densely dashed, thick, samples=200, domain=0:96]
+          {cos(mod(1*(32-x),97)*360/97)};
+        \node[font=\scriptsize, accent!80!black, anchor=west] at (axis cs:36,4.6) {5 frequencies};
+        \node[font=\scriptsize, black!55, anchor=west] at (axis cs:50,1.35) {1 frequency};
+      \end{axis}
+    \end{scope}
+  \end{tikzpicture}
+  \caption{The ``clock'' algorithm for modular addition. (a) With
+  frequency $k = 1$, $a = 10$ and $b = 22$ sit at angles
+  $2\pi\cdot 10/97$ and $2\pi\cdot 22/97$; their sum is the angle of
+  $a + b = 32$, and sums past 97 wrap around by themselves. (b) The score
+  \eqref{eq:ch07-score} of every candidate $c$, summed over frequencies.
+  Dashed: $k = 1$ alone, a broad wave. Solid: $k = 1, \dots, 5$ (chosen for
+  legibility; a trained network picks its own handful, see
+  Figure~\ref{fig:ch07-fourier}). Notice that the waves all peak together
+  only at the right answer, so adding frequencies sharpens the peak.}
+  \label{fig:ch07-clock}
+\end{figure}
+
+Step (2) may look like a problem, since the hidden layer is made of ReLUs,
+not multipliers. But products can be built from squares,
+$uv = \tfrac14\big((u+v)^2 - (u-v)^2\big)$, and a square, like any smooth
+function of one variable on a bounded range, is well approximated by a sum
+of shifted ReLUs, $\sum_j c_j\max(0, z - t_j)$. Each hidden unit sees a
+linear combination of the two embeddings, such as $u + v$ or $u - v$, so a
+couple of hundred units are enough to approximate the products in
+\eqref{eq:ch07-trig} over the bounded range that sines and cosines occupy.
+
+Is this really what our network did? If it uses a clock, its embedding
+table should be built from a few sine and cosine waves of the input number.
+Take the $97\times128$ embedding matrix, apply a discrete Fourier transform
+along the number axis, and measure how much of its energy sits at each
+frequency $k$. Figure~\ref{fig:ch07-fourier} shows the answer. After
+grokking, 59\% of the energy sits in just six (out of 48) frequencies. The
+network trained without weight decay, which memorised the same training set
+just as perfectly, spreads its energy almost evenly across all of them (its
+top six hold 15\%, barely above the $6/48 = 12.5\%$ of a perfectly flat
+spectrum).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_grok_fourier.pdf}
+  \caption{Where the embedding's energy lives, frequency by frequency
+  (share of the total, constant component removed; seed 0). (a) After
+  grokking, six frequencies (labelled) carry 59\% of the energy: the network
+  represents numbers as points on a few clocks. (b) The run without weight
+  decay fits the training set equally well using a spread-out, unstructured
+  embedding: a lookup table.}
+  \label{fig:ch07-fourier}
+\end{figure}
+
+We did not invent the clock. Neel Nanda, Lawrence Chan, Tom Lieberum, Jess
+Smith and Jacob Steinhardt (``Progress measures for grokking via mechanistic
+interpretability'', 2023) took a one-layer Transformer that had grokked
+addition modulo 113 and worked out its algorithm completely: the clock of
+Figure~\ref{fig:ch07-clock}, with a handful of key frequencies, products
+formed inside the network, and a readout like \eqref{eq:ch07-score}.
+Knowing the circuit let them track its formation during training, and they
+found that it builds up gradually, well before test accuracy moves: the
+sudden jump is the last, visible phase of a slow, hidden one, finished off
+when weight decay cleans away the memorised lookup table. Ziming Liu, Eric
+Michaud and Max Tegmark (``Omnigrok'', 2023) argued that weight norm is the
+key variable more generally, and produced grokking-like delays on other
+datasets, including images, by starting from unusually large weights.
+
+Our small MLP lets us check the ``gradual formation'' story directly,
+because the clock leaves a fingerprint we can measure at any step: how
+concentrated the embedding's Fourier spectrum is. Call the share of energy in
+the six strongest frequencies the \emph{Fourier concentration}. A table with
+no preferred frequencies scores about $6/48 = 0.125$; the grokked table of
+Figure~\ref{fig:ch07-fourier}(a) scores $0.59$.
+
+\begin{predict}{Can we see it coming?}
+\label{pr:ch07-hidden}
+In the run with weight decay, track the Fourier concentration of the
+embedding (the share of energy in its top six frequencies) during training.
+It is 0.14 at initialisation and 0.59 at the end. Test accuracy
+first exceeds 10\% at about step 2{,}400. When does the concentration first pass
+half-way between its initial and final values?
+\begin{enumerate}[label=(\Alph*), nosep]
+  \item at about the same time as test accuracy moves
+  \item well before test accuracy moves
+  \item only after test accuracy reaches 90\%
+\end{enumerate}
+\end{predict}
+
+Think about what each measurement can see. The Fourier concentration looks
+at one table, the embedding, and asks how clock-like it is. Test accuracy
+asks whether the \emph{whole} network gets unseen sums right, which needs
+clocks in the embedding, products in the hidden layer and a readout that
+uses them, \emph{and} needs the clock's vote to outweigh the memorised
+lookup table, which is still in there and still voting. Clean clocks are
+necessary for generalisation, but nothing says they must be finished
+before it. Which do you expect to come first: building the clocks, or
+winning the vote?
+
+\begin{reveal}
+(C), which surprised us. The concentration passes half-way only at about
+step 5{,}000, after test accuracy has already reached 99\%
+(Figure~\ref{fig:ch07-hidden}). Most of the reorganisation of the
+embedding into clean clocks happens \emph{after} the jump, as weight decay
+goes on clearing out what the lookup table left behind. But look at the
+start of the curve: the concentration begins rising from step 500, just
+as training accuracy saturates, and has climbed from 0.14 to 0.19
+by step 2000, when test accuracy is still only 4\%. So there
+\emph{is} a measurement that moves before test accuracy does, as Nanda and
+colleagues found; it just isn't the one that finishes first. ``Hidden
+progress'' is real, but the jump is not the end of the story.
+\end{reveal}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_grok_hidden.pdf}
+  \caption{Fourier concentration of the embedding (gold: share of energy in
+  the top six frequencies) and test accuracy (coral, dashed) during the
+  grokking run of Figure~\ref{fig:ch07-grokcurves}, seed 0. The
+  concentration starts to rise as soon as the training set is fitted, long
+  before test accuracy moves, but most of its rise comes after the jump.}
+  \label{fig:ch07-hidden}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{When the data runs out}\label{sec:ch07-data}
+
+The compute-optimal recipes of \seevol{8}{Chapter 3} quietly assume an
+endless supply of fresh text: each token is seen once, and if you want a
+bigger run you simply read more. That assumption is wearing thin. Careful
+estimates of the stock of public, human-written text (Villalobos and
+colleagues, 2024, among others) suggest that the largest training runs could
+use it all up within the next several years, and in many specialised domains
+(a rare language, a company's own documents, biological sequences from one
+organism) the data ran out long ago. So the question turns around: given a
+\emph{fixed} pool of data and as much compute as you like, how do you get
+the best model?
+
+The first and simplest answer is to read the data more than once. How much
+does that cost? We can ask the organism.
+
+\begin{predict}{Four epochs, or one?}
+\label{pr:ch07-repeat}
+Train the organism with its default recipe (600 steps, batch 32, context 64:
+about 1.23 million characters read), but restrict the training data to a
+pool of 307{,}200 characters (1{,}024 passages of 300 characters, chosen at
+random from across the corpus), so the run reads the same pool about four
+times over. Compare the final validation loss (on the
+held-out Volume 12 text) with the default run, which reads random windows
+from the whole 3.8-million-character corpus and so almost never sees the
+same passage twice. Over three seeds, how much worse is the four-epoch model?
+\begin{enumerate}[label=(\Alph*), nosep]
+  \item much worse: more than $0.10$ nats/char
+  \item noticeably worse: $0.03$ to $0.10$
+  \item about the same: within $0.02$, the size of seed noise
+  \item better
+\end{enumerate}
+And if the pool shrinks to 19{,}200 characters, read 64 times?
+\end{predict}
+
+Two pieces of bookkeeping are worth doing before you answer. Each step
+reads 32 windows of 64 characters, 2{,}048 characters in all, so a
+307{,}200-character pool comes round once every 150 steps, and each
+passage comes back in a different 64-character window at a different
+offset. To profit from having seen a passage before, the model has to
+carry its specifics across 150 steps of other text, using about 100{,}000
+parameters that are still busy learning English spelling. At 64 epochs the
+pool is sixteen times smaller and comes round every nine or ten steps.
+
+\begin{reveal}
+(C) for four epochs, and for 64 epochs (A), just. Averaged over three
+seeds, the default run reaches a validation loss of 2.18 and the
+four-epoch run 2.17: a difference of $-0.01$, well inside the seed-to-seed
+spread (2.15 to 2.22 for the three fresh-data seeds alone). Sixteen epochs
+costs nothing measurable either (2.18). Then the penalty arrives: 64 epochs
+gives 2.29, worse by 0.11 with every one of the three seeds worse than its
+fresh-data twin, and at 512 epochs on a 2{,}400-character pool the model is
+a disaster (6.0 nats per character, far worse than the 3.87 of uniform
+guessing over 48 characters). Figure~\ref{fig:ch07-repeat} shows the shape:
+a long flat stretch, then a steep penalty, with the loss on the training
+pool itself (blue) peeling away from the validation loss as the model
+starts to fit the pool rather than the language.
+\end{reveal}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_repeat.pdf}
+  \caption{Repeating data at fixed compute: every run reads the same 1.23
+  million characters, drawn from pools of decreasing size (each pool is a
+  fixed set of 300-character passages spread across the whole corpus).
+  (a) Final loss on the held-out text (gold) and on the training pool itself
+  (blue); open circles are seeds, lines are means. Notice the long flat
+  stretch up to a few epochs, and how the blue and gold curves separate as
+  repetition grows. (b) Validation loss during training, averaged over
+  seeds. The 512-epoch run gets \emph{worse} the longer it trains.}
+  \label{fig:ch07-repeat}
+\end{widefigure}
+
+This matches the large-scale picture remarkably well. Niklas Muennighoff
+and colleagues (``Scaling data-constrained language models'', 2023) trained
+models of up to 9 billion parameters on up to 900 billion tokens, varying how
+often the data repeated. Up to about four epochs, repeated tokens were
+almost as good as new ones; beyond that their value decayed, and with many
+more repetitions extra compute stopped buying anything. They fitted a
+scaling law in which a repeated token is worth a fraction of a fresh one,
+a fraction that shrinks with every pass. A rule of thumb that has survived
+from their paper: a few epochs is nearly free; tens of epochs is not. The
+organism is, if anything, more forgiving (16 epochs cost nothing
+measurable), which is plausible for a model this small trained this
+briefly: it has little spare capacity with which to memorise.
+
+\begin{pitfall}
+Our first version of this experiment simply set the organism's
+\texttt{train\_tokens} option, which trains on the \emph{first} $U$
+characters of the corpus. For
+$U = 19{,}200$ that is the opening pages of Volume~1, about vectors and
+embeddings. At 64 epochs it scored 2.45 on validation, against 2.29 for a
+pool of the same size spread over the whole corpus: a penalty over fresh
+data of 0.26 instead of 0.11, and the difference has nothing to do with
+repetition. The smaller pool was
+also a \emph{narrower} pool. Whenever you shrink a dataset to study
+repetition, sample the subset at random, or you will measure diversity and
+call it repetition (a textbook confound of the kind Chapter~\ref{ch:01}
+warns about).
+\end{pitfall}
+
+\subsection{Remedies for a small pool}
+
+Suppose the pool really is small and more compute is available. What helps?
+A 2025 study by Konwoo Kim and colleagues in Tatsunori Hashimoto's group at
+Stanford, ``Pre-training under infinite compute'', asked exactly this for
+language models trained on a fixed 200 million tokens, and reported three
+findings that are worth knowing even though they come from one group and
+one setting.\sidenote{These results were taught in CS~312 (Lecture 10,
+``Regularization and fine-tuning''), where the course assignment repeats
+them on DNA sequences.} First, the standard recipe (more epochs, bigger
+models) overfits quickly, but with weight decay tuned jointly with learning
+rate and epoch count, loss falls smoothly as models grow, with the best
+weight decay sometimes more than 30 times the usual 0.1. Second, an \emph{ensemble} of
+independently trained models reached a lower loss than any amount of
+parameter scaling of a single model. Third, most of that gain survived
+\emph{distillation} into a single model, and even self-distillation,
+training a fresh copy of a model on the original data mixed with text
+sampled from the model itself, improved on the original. We can test the first two on the
+organism.
+
+Figure~\ref{fig:ch07-remedies}(a) shows weight decay on the 64-epoch
+pool. Raising it from the organism's default 0.1 to 1 and then 3 does what
+a regulariser should do to the training pool: the model fits it less
+tightly (pool loss 2.00, then 2.07, then 2.21). But the validation loss
+does not improve (2.29, 2.30, 2.37); at 3 it is distinctly worse. In our short
+runs, weight decay buys back none of what repetition cost. That is not a
+contradiction of Kim and colleagues, who tuned weight decay together with
+learning rate and epoch count for runs that trained far longer; we kept
+the organism's 600 steps and its default learning rate schedule, so weight
+decay had little time to act, and a strong penalty mostly slowed learning
+down. That is a limitation of our runs, not evidence against theirs.
+
+Ensembling, panel (b), is the opposite story: it helps everywhere, and it
+helps most where repetition hurts most. Averaging the predicted
+probabilities of three seeds lowers the validation loss by 0.03 on fresh
+data, by 0.07 on the 64-epoch pool (recovering more than half of the 0.11
+that repetition cost), and by 1.5 on the 512-epoch pool, from 6.0 to 4.4.
+Why should averaging be worth more when data is scarce? Each run memorises
+the pool in its own idiosyncratic way, so their confident mistakes on new
+text are partly independent and partly cancel when averaged; what they
+learned about the language itself they share, and averaging keeps it.
+Fresh-data runs make more similar mistakes, so there is less to cancel.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_remedies.pdf}
+  \caption{Two remedies on the organism (three seeds each). (a) Weight decay
+  on the 64-epoch pool: loss on held-out text (gold) and on the training
+  pool (blue), mean $\pm$ one standard deviation; dashed grey, the fresh-data
+  runs (mean of three seeds). (b) Validation loss of one model (mean of three seeds) and of
+  probability-averaging ensembles of two and three seeds, against epochs
+  over the pool. Notice that the gap between the curves widens as
+  repetition grows.}
+  \label{fig:ch07-remedies}
+\end{widefigure}
+
+Ensembles are expensive to serve, which is where distillation comes in:
+train one model to match the ensemble's averaged predictions, on the pool
+or on text sampled from the ensemble. The student then sees soft targets
+rather than one-hot characters, so each pass over the pool carries more
+information, and the targets themselves come from a model that has already
+averaged away some of the memorisation. That is one plausible reading of why
+a model trained on its own outputs can beat the model that produced them:
+the outputs are a smoothed, regularised version of the data.
+
+\subsection{Borrowing data: transfer as a better starting point}
+
+The most effective way to stretch a small dataset is not to train on it
+alone. Pretrain on something related and plentiful, then fine-tune on the
+data you care about: that is how almost every deployed language model
+(\seevol{11}{Chapter 2}), and the classifiers of \seevol{6}{Chapter 7}, are
+built. Danny Hernandez, Jared Kaplan, Tom Henighan and Sam McCandlish
+(``Scaling laws for transfer'', 2021) proposed measuring the benefit in the
+currency that matters, data: the \emph{effective data transferred} is how
+many extra target-task examples a model trained from scratch would need to
+match the fine-tuned one. Pretraining on English text and fine-tuning on
+Python code, they found it could be worth many times the fine-tuning set, and
+they fitted how it grows with model size and fine-tuning data.
+
+Our linear model shows where such a number comes from, and why it can be
+negative. Fine-tuning from pretrained weights $\vect{w}_0$ means preferring
+solutions near $\vect{w}_0$ instead of near $\vect{0}$: ridge with a pull
+towards the start,
+\begin{equation*}
+  \hat{\vect{w}} = \argmin_{\vect{w}}\; \norm{\vect{y} - \mat{X}\vect{w}}^2
+  + \lambda\norm{\vect{w} - \vect{w}_0}^2 .
+\end{equation*}
+(Gradient descent started at $\vect{w}_0$ has the same preference
+implicitly: run on an underdetermined problem, it converges to the
+interpolant \emph{closest to its starting point}, by the row-space argument
+of \seevol{4}{Chapter 3} applied to $\vect{w} - \vect{w}_0$.)
+Everything in Section~\ref{sec:ch07-ridge} carries over with $\vect{w}^\star$
+replaced by $\vect{w}^\star - \vect{w}_0$: the start acts as a prior centred
+on $\vect{w}_0$, and the closer it is to the truth, the less there is left to
+learn.
+
+Figure~\ref{fig:ch07-transfer} plays this out with $D = 100$ and $\sigma^2 =
+0.25$. From scratch, the prior is centred at zero, a squared distance
+$r^2 = 1$ from the truth. A ``nearby'' pretrained start, at squared distance
+$0.1$, gives with 20 examples the error that scratch training needs about
+340 examples to reach: about 320 examples' worth of data transferred, from a
+start that cost nothing on the target task. A ``far-away'' start, at squared
+distance 2, is \emph{worse} than starting from zero at every sample size:
+negative transfer. With enough target data all three converge, because the
+data eventually overwhelms any starting point.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch07_transfer.pdf}
+  \caption{Transfer in the linear toy ($D = 100$, $\sigma^2 = 0.25$, each
+  point averaging 120 training sets). Each curve uses the ridge pull towards
+  its starting point that is optimal for that start's distance from the
+  truth. Notice the horizontal arrow: the effective data transferred is a
+  horizontal distance on this plot, and it is largest when target data is
+  scarce. The far-away start is never ahead of scratch; with enough data the
+  three curves merge.}
+  \label{fig:ch07-transfer}
+\end{figure}
+
+Two practical lessons survive the jump from this toy to real networks. First,
+\emph{relatedness beats loss}: what makes a starting point useful is how
+close it is to the target solution, not how good it was at its own task, so a
+strong model of the wrong data can lose to a weak model of the right data,
+or even to a random start. Second, the right fine-tuning recipe depends on
+the start. A start close to the target wants a strong pull towards it (in
+networks: a small learning rate, few steps, or a penalty on
+$\norm{\vect{w} - \vect{w}_0}^2$), while a poor start wants to be left
+behind quickly. Data-limited fine-tuning is where these choices matter
+most, and the CS~312 course behind this volume devoted a whole assignment
+to them.\sidenote{Stanford CS~312, ``Deep Learning Alchemy'' (Hashimoto and
+Kotha, 2025--26), Assignment~6 and its prediction quiz, which compare
+pretrained starting points for a small DNA language model.}
+
+
+% ------------------------------------------------------------
+\section{Memorisation}\label{sec:ch07-memorisation}
+
+The last weird thing is the one people worry about most. A language model
+that has seen a passage enough times can reproduce it word for word: a
+phone number, a licence key, a paragraph of a copyrighted book. Nicholas
+Carlini and colleagues showed in 2021 (``Extracting training data from
+large language models'') that hundreds of verbatim training sequences,
+including personal contact details, could be pulled out of GPT-2 by
+sampling many texts and ranking them by how confident the model was.
+A follow-up study (``Quantifying memorization across neural language
+models'', 2023) measured \emph{extractable} memorisation directly: prompt the
+model with the start of a training sequence and check whether greedy
+decoding continues it exactly. The fraction extractable grew log-linearly
+with three things: model size, the number of times the sequence was
+duplicated in the training data, and the length of the prompt.
+
+Memorisation is not simply the enemy of generalisation, either. Vitaly
+Feldman argued (``Does learning require memorization? A short tale about a
+long tail'', 2020) that when data has a long tail of rare cases, a model
+\emph{must} memorise the rare training examples to do well on their rare
+relatives at test time. The interesting question is not whether a model
+memorises, but what and how much.
+
+We can run the extraction test on the organism.
+
+\begin{predict}{Can the organism recite its training text?}
+\label{pr:ch07-memo}
+Train the default organism (600 steps, seed 0) on the first 76{,}800,
+19{,}200, 9{,}600, 4{,}800 and 2{,}400 characters of its corpus: 16, 64,
+128, 256 and 512 epochs. Then take 256 random 32-character passages from
+the pool, feed each one as a prompt, and greedy-decode the next 32
+characters. As the number of epochs grows, how does the fraction of exact
+reproductions of the true continuation behave?
+\begin{enumerate}[label=(\Alph*), nosep]
+  \item near 100\% throughout: 16 epochs is plenty of repetition
+  \item it rises gradually, a few percent at 16 epochs, most of the way by 512
+  \item zero, zero, zero, zero, then suddenly high at 512 epochs
+  \item near zero throughout: a 100k-parameter model can't memorise
+\end{enumerate}
+\end{predict}
+
+Before the answer, a calculation that changes how you should read any
+memorisation number. Suppose the model gets each next character right with
+probability $q$, independently. Then it reproduces all 32 characters with
+probability $q^{32}$: for $q = 0.99$ that is $0.72$, for $q = 0.9$ it is
+$0.034$, and for $q = 0.7$ it is $10^{-5}$. A modest, steady improvement in
+per-character recall turns into an abrupt jump in exact recall, simply
+because the test multiplies 32 probabilities together.
+
+\begin{reveal}
+(C), the cliff. Figure~\ref{fig:ch07-memorise}(a): no exact continuations
+at all at 16, 64, 128 or 256 epochs, then 84\% at 512 epochs (2{,}400
+characters), where the model completes a prompt ending ``machine learning
+system you've'' with exactly the 32 characters that follow it in the
+book (``heard of, from a spam filter'', a line break, ``to''). Panel (b) tells the gentler story behind the cliff: the
+mean number of correct characters before the first mistake grows with
+repetition, from under one character at 16 and 64 epochs to 1.2, then 1.9,
+then 28 of 32, while on prompts from
+unseen text it stays at 0.3 to 0.5. So memorisation was building up all
+along; the strict test just could not see it until per-character recall
+was nearly perfect. The price is steep: at 512 epochs the validation loss is
+5.8 nats per character, \emph{worse} than the 3.87 of uniform guessing over
+48 characters. A model that has memorised a tiny pool is not merely
+ignorant of everything else; it is confidently wrong about it.
+\end{reveal}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch07_memorise.pdf}
+  \caption{Extractable memorisation in the organism (one seed per pool;
+  256 prompts each). Here the pools are the \emph{first} $U$ characters of
+  the corpus, so their validation losses differ a little from the
+  spread-out pools of Figure~\ref{fig:ch07-repeat}. (a) Fraction of 32-character continuations reproduced
+  exactly by greedy decoding. (b) Mean number of correct characters before
+  the first mistake, for prompts from the pool (gold) and from unseen text
+  (grey). Notice that (b) rises smoothly while (a) jumps: the same
+  underlying change looks sudden or gradual depending on the metric.}
+  \label{fig:ch07-memorise}
+\end{widefigure}
+
+The same metric effect appears far beyond memorisation: an ability scored
+by exact match can seem to switch on suddenly as models grow, while a
+smoother score of the same outputs improves gradually (\seevol{8}{Chapter 5}
+discusses this debate over ``emergent'' abilities), and the abrupt jump in
+our grokking curves sat on top of a gradual change in the embedding. When a
+curve looks like a cliff, ask whether the metric made it one.
+
+In real systems, memorisation risk concentrates where this experiment says
+it should: in text that is repeated many times. That is one reason pretraining pipelines
+deduplicate aggressively (\seevol{8}{Chapter 2}), and why extraction attacks
+target boilerplate, licences, code and anything copied across many web
+pages. For privacy, ``the model rarely regurgitates on average'' is the wrong
+guarantee: what matters is the worst-case sequence, so audits use extraction
+tests like ours, with many prompts and both greedy and sampled decoding.
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch07-summary}
+
+Every surprise in this chapter came from the same place: a model with more
+ways to fit the training data than the data can choose between. When that
+happens, the \emph{rule} that picks among the fits decides how the model
+generalises, and that rule is often one nobody wrote down. Minimum-norm
+least squares picks the smallest interpolant, which is harmless when there
+are many weak directions to hide noise in and catastrophic when the design
+matrix is nearly square. A tail of weak features adds a ridge penalty of its
+own, so the best explicit penalty can be negative. Weight decay slowly
+steers a network that has already memorised its training set towards an
+algorithm, which is grokking. And in the data-limited regime, the levers
+that matter are the ones that change which fit you end up with: how often
+you repeat the data, how hard you regularise, whether you average several
+fits, and where you start from.
+
+The practical moral is the same as the volume's: these effects are easy to
+predict once you know where to look, and easy to misread if you don't. Tune
+the regulariser at every scale before declaring that more data or a bigger
+model hurt; distrust training accuracy as a signal of anything; and measure
+memorisation rather than assuming it.
+
+\begin{recap}
+\begin{itemize}
+  \item You can derive the expected test error of minimum-norm least squares
+        with isotropic Gaussian features on both sides of $N = D$, and use
+        it to predict when more data makes the model worse.
+  \item You can explain the double-descent peak as a conditioning
+        catastrophe: the smallest singular value of a nearly square random
+        matrix collapses, and the unregularised fit divides the noise by it.
+  \item You can show why ridge caps noise amplification at
+        $1/(2\sqrt{\lambda})$, why the optimally tuned ridge is monotone in
+        $N$, and what that implies for non-monotone scaling curves.
+  \item You can derive the implicit ridge $T\mat{I}$ contributed by many
+        weak features, explain benign overfitting with it, and predict when
+        the best explicit ridge is negative.
+  \item You can describe grokking, explain the roles of weight decay and
+        Adam's normalisation in it, and explain the clock algorithm for
+        modular addition and how to detect it in an embedding table.
+  \item You can predict the cost of repeating data at fixed compute, and
+        compare the data-limited remedies: stronger weight decay,
+        ensembling, distillation and transfer.
+  \item You can compute the effective data transferred by a pretrained
+        starting point in a linear model, and explain negative transfer.
+  \item You can measure verbatim memorisation in a language model, say what
+        controls it, and explain why an exact-match metric makes it look
+        sudden.
+\end{itemize}
+\end{recap}
+
+Everything in this chapter had a fixed dataset; only the model and its
+training changed. Chapter~\ref{ch:08} removes even that: in reinforcement
+learning the model collects its own data, so the training distribution
+moves whenever the policy does, gradients get noisy enough that seeds
+routinely disagree, and ``the reward went up'' can mean the model found a
+loophole. All of this chapter's habits (predict first, use several seeds,
+distrust a single scalar) will be needed there, and then some.
+
+% ------------------------------------------------------------
+\exercisesection
+
+\begin{exlist}
+  \item \easy \emph{(Explain in words.)} A colleague doubles the training
+  set of a model, retrains with the same hyperparameters, and finds the
+  validation loss went up. She concludes the new data must be corrupted.
+  Using this chapter, give two other explanations, and for each describe one
+  measurement that would distinguish it from bad data.
+  \label{exr:ch07-words}
+
+  \item \medium \emph{(Derivation.)} Let $Z = \sum_{n=1}^{N} x_n^2$ with
+  $x_n$ independent standard Gaussians, so $Z$ has the chi-squared density
+  $f(z) = z^{N/2-1}e^{-z/2}/(2^{N/2}\Gamma(N/2))$ for $z > 0$. Show that
+  $\E[1/Z] = 1/(N-2)$ for $N > 2$, and that $\E[1/Z] = \infty$ for
+  $N \le 2$. (Use $\Gamma(t+1) = t\,\Gamma(t)$.) Explain how this is the
+  $D = 1$ case of \eqref{eq:ch07-invwishart}, and what the infinite case
+  says about least squares with one feature and two examples.
+  \label{exr:ch07-chisq}
+
+  \item \medium \emph{(Derivation.)} Let $\mat{X}\in\R^{N\times D}$ with
+  $N \le D$ have linearly independent rows $\vect{r}_1\T,\dots,\vect{r}_N\T$.
+  (a) Show that the $i$th column $\vect{c}_i$ of $\mat{X}^{+} =
+  \mat{X}\T(\mat{X}\mat{X}\T)^{-1}$ satisfies $\vect{r}_j\T\vect{c}_i =
+  [i = j]$ and lies in the row space of $\mat{X}$. (b) Deduce that
+  $\vect{c}_i$ is the component of $\vect{r}_i$ perpendicular to the other
+  rows, divided by that component's squared length, so
+  $\norm{\vect{c}_i} = 1/d_i$ where $d_i$ is the distance from $\vect{r}_i$
+  to the span of the other rows. (c) Using $s_{\min}(\mat{X}) =
+  1/\norm{\mat{X}^{+}}_2$ (the largest singular value of $\mat{X}^{+}$ is
+  $1/s_{\min}$), show $s_{\min}(\mat{X}) \le d_i$ for every $i$.
+  \label{exr:ch07-smin}
+
+  \item \medium \emph{(Computation.)} Use \eqref{eq:ch07-overdet} and
+  \eqref{eq:ch07-underdet} with $D = 200$, $r^2 = 1$, $\sigma^2 = 0.25$.
+  (a) Compute the expected test MSE for $N = 100$, $190$ and $400$.
+  (b) With no data at all the best prediction is $\hat{\vect{w}} = \vect{0}$,
+  with test MSE $\sigma^2 + r^2$. Find the range of $N < D$ for which the
+  minimum-norm fit is \emph{worse} than using no data. (c) Show that if
+  $\sigma^2 \ge r^2$, every $N$ with $1 \le N < D - 1$ is worse than no
+  data.
+  \label{exr:ch07-count}
+
+  \item \medium \emph{(Derivation.)} In the spiked model of
+  Section~\ref{sec:ch07-ridge}, suppose $\mat{X}_t\mat{X}_t\T = T\mat{I}$
+  exactly. (a) Show that ridge on all features with penalty $\lambda$ gives
+  strong-feature weights $\hat{\vect{w}}_s = (\mat{X}_s\T\mat{X}_s +
+  (T + \lambda)\mat{I})^{-1}\mat{X}_s\T\vect{y}$. (b) With the Bayes value
+  for the strong features $\lambda^\star = \sigma^2 D_s / r^2$, which explicit
+  $\lambda$ is optimal for the strong weights? Evaluate it for $D_s = 20$,
+  $r^2 = 1$, $\sigma^2 = 0.25$, $T = 50$, and compare with the $-34$ of
+  Figure~\ref{fig:ch07-negridge}. (c) Show that the tail weights are
+  $\hat{\vect{w}}_t = \mat{X}_t\T\vect{\alpha}$ with
+  $\vect{\alpha} = (\mat{X}\mat{X}\T + \lambda\mat{I})^{-1}\vect{y}$, and that
+  their contribution to the test error, $v\norm{\hat{\vect{w}}_t}^2$, equals
+  $(T^2/D_t)\norm{\vect{\alpha}}^2$. Explain why it grows as $\lambda$
+  decreases, and why it shrinks as junk features are added at fixed $T$.
+  \label{exr:ch07-spiked}
+
+  \item \medium \emph{(Derivation.)} Let $P$ be prime and $\omega_k =
+  2\pi k/P$. (a) Show that $\sum_{k=0}^{P-1}\cos(\omega_k m) = P$ if
+  $m \equiv 0 \pmod P$ and $0$ otherwise. (Hint: it is the real part of a
+  geometric series in $e^{i\omega_1 m}$.) (b) Deduce that the logit
+  $\ell(c) = \sum_{k=1}^{K}\cos(\omega_k(a + b - c))$ with \emph{all}
+  $K = P - 1$ nonzero frequencies equals $P - 1$ at $c = (a+b)\bmod P$ and
+  $-1$ elsewhere. (c) Why can a network get away with only a handful of
+  frequencies?
+  \label{exr:ch07-fourier}
+
+  \item \hard \emph{(Derivation.)} Transfer without noise. Take
+  $\sigma^2 = 0$, $N < D$, isotropic Gaussian features, and fine-tuning by
+  gradient descent from $\vect{w}_0$ until it interpolates, so that
+  $\hat{\vect{w}} = \vect{w}_0 + \mat{X}^{+}(\vect{y} - \mat{X}\vect{w}_0)$.
+  (a) Show that $\E\norm{\hat{\vect{w}} - \vect{w}^\star}^2 =
+  (1 - N/D)\norm{\vect{w}_0 - \vect{w}^\star}^2$. (b) Training from scratch
+  ($\vect{w}_0 = \vect{0}$) with $N'$ examples gives $(1 - N'/D)r^2$. Find
+  the effective data transferred $N' - N$ as a function of
+  $\delta^2 = \norm{\vect{w}_0 - \vect{w}^\star}^2$, and evaluate it for
+  $D = 100$, $N = 20$, $r^2 = 1$, $\delta^2 = 0.1$. (c) What happens when
+  $\delta^2 > r^2$?
+  \label{exr:ch07-transfer}
+
+  \item \easy \emph{(Coding.)} Reproduce Figure~\ref{fig:ch07-dd}(a) in at
+  most 20 lines of NumPy: for $D = 100$ and $N \in \{20, 40, \dots, 300\}$,
+  average $\sigma^2 + \norm{\mat{X}^{+}\vect{y} - \vect{w}^\star}^2$ over 100
+  random training sets. Then add the ridge fit with
+  $\lambda^\star = \sigma^2 D / r^2$ and confirm that its curve has no peak.
+  What do you see if you plot the \emph{median} instead of the mean near
+  $N = D$, and why?
+  \label{exr:ch07-code}
+
+  \item \medium \emph{(Design a prediction question.)} Write a
+  \texttt{predict} box about repetition and model size: does a bigger
+  organism (say with \texttt{d\_model=128}) suffer more or less than the
+  default one from reading a 76{,}800-character pool 16 times
+  (sampled at random across the corpus, as in Figure~\ref{fig:ch07-repeat}),
+compared with training on fresh data
+  for the same number of steps? State the exact
+  configs, the measurement, three or four options and your own guess, then
+  run it with three seeds per arm and write the reveal.
+  \label{exr:ch07-design1}
+
+  \item \medium \emph{(Design a prediction question.)} The organism's
+  \texttt{label\_noise} option replaces a fraction of training targets with
+  random characters. Design a predict-then-reveal question about memorising
+  noise: for instance, how the gap between training loss on the
+  \emph{clean} targets and validation loss changes with
+  \texttt{label\_noise=0.2} when the pool is large (fresh data) versus small
+  (a random 19{,}200-character pool). Give options, your guess, run it with
+  three seeds, and explain the result using the ideas of
+  Sections~\ref{sec:ch07-ridge} and \ref{sec:ch07-memorisation}.
+  \label{exr:ch07-design2}
+\end{exlist}

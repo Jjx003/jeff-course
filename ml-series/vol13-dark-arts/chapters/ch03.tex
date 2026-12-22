@@ -1,0 +1,1372 @@
+% ============================================================
+% Volume 13, Chapter 3 — Inside the Optimizer
+% Figures: figures/src/ch03_*.py (matplotlib). Organism experiments live in
+% ch03_lab.py (a vmapped copy of organism.py's training step, plus weight-norm
+% tracking, Adam+L2 and per-matrix multipliers) and are cached in
+% figures/data/ch03_*.json. One TikZ diagram inline (steepest descent under
+% three norms).
+% ============================================================
+\chapter{Inside the Optimizer}\label{ch:03}
+
+Here is a plot that ought to bother you. We train the organism with its
+default settings, AdamW for 600 steps, and at every step we record two
+numbers. The first is the size of the gradient: the Euclidean norm of the
+vector of all 109{,}312 partial derivatives, before clipping. The second is
+the size of the step the optimiser actually took: the root mean square of
+the change in every weight, divided by that step's learning rate so that
+the warmup and the cosine decay don't get in the way.
+
+Figure~\ref{fig:ch03-hook} shows both. The gradient norm starts at
+$1.2$, sinks to about $0.4$ within a hundred steps, then climbs back above
+$1$ and spends the rest of the run lurching between $0.3$ and $2.7$, often
+doubling or halving between samples a few steps apart. The step barely
+notices. After the first few dozen steps, every weight moves by about
+$0.2$ learning rates per step (always between about $0.17$ and $0.28$),
+creeping up slowly as the run goes on.\sidenote{Prerequisites: Adam and
+AdamW from \seevol{5}{Chapter 6}, scale invariance from \seevol{5}{Chapter
+7}, and $\mu$P from \seevol{8}{Chapter 4}. Nothing else.}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch03_hook.pdf}
+  \caption{The gradient and the step it produces, for the default organism
+  (seed 0). Gray: the global gradient norm before clipping (left axis).
+  Gold: the root-mean-square change per weight, in units of the current
+  learning rate (right axis). Both axes are logarithmic and span the same
+  number of decades. Notice how the gradient falls, rises and jitters
+  while the step stays almost flat: the optimiser is not taking steps in
+  proportion to the gradient. (The very first step is exactly $1$ learning
+  rate per weight, because on step one Adam's update is the sign of the
+  gradient.)}
+  \label{fig:ch03-hook}
+\end{figure}
+
+In plain gradient descent, \seevol{2}{Chapter 5}'s workhorse, the step is
+the gradient times $\eta$: halve the gradient and you halve the step. Adam
+doesn't work like that, and neither do the optimisers that train today's
+large language models, the ones behind ChatGPT and its rivals. So if the size of the
+gradient doesn't set the size of the step, what does? And if the step size
+is fixed more or less by decree, what is left for the learning rate, the
+weight decay, the width of the network, or the choice of optimiser to
+decide? Those questions sound like accountancy. They turn out to explain why
+weight decay behaves like a thermostat, why the best learning rate drifts
+when a model gets wider, and why the newest optimisers treat a weight
+matrix as a matrix rather than as a bag of numbers.
+
+% ------------------------------------------------------------
+\section{Adam's three knobs}\label{sec:ch03-knobs}
+
+Let's write the update out once, with everything in one place. For one
+weight matrix $\mat{W}$ and its minibatch gradient $\mat{G}_k$ at step $k$,
+AdamW keeps two running averages and combines them, entry by entry:
+\begin{align}
+  \mat{M}_k &= \beta_1\mat{M}_{k-1} + (1-\beta_1)\,\mat{G}_k, &
+  \mat{V}_k &= \beta_2\mat{V}_{k-1} + (1-\beta_2)\,\mat{G}_k^{2},\notag\\
+  \mat{U}_k &= \frac{\mat{M}_k/(1-\beta_1^k)}{\sqrt{\mat{V}_k/(1-\beta_2^k)}+\epsilon}, &
+  \mat{W}_k &= \mat{W}_{k-1} - \eta_k\,\mat{U}_k - \eta_k\lambda\,\mat{W}_{k-1}.
+  \label{eq:ch03-adamw}
+\end{align}
+Squares, square roots and the division are taken entry by entry, and the
+divisions by $1-\beta^k$ are the bias corrections of \seevol{5}{Chapter 6}.
+We'll call $\mat{U}_k$ the \emph{Adam direction}: it is what the learning
+rate multiplies. The organism uses $\beta_1 = 0.9$, $\beta_2 = 0.95$,
+$\epsilon = 10^{-8}$, weight decay $\lambda = 0.1$ on every matrix (gains
+and biases are not decayed), a peak learning rate of $3\times10^{-3}$, and
+it clips the global gradient norm at $1$.
+
+Each knob has a natural reading. The two $\beta$s are memories: an
+exponential average with factor $\beta$ effectively averages the last
+$1/(1-\beta)$ steps, so $\mat{M}$ remembers about $10$ steps and $\mat{V}$
+about $20$. And $\epsilon$ is a floor under the denominator, measured in the
+same units as the gradient. Most people leave all three at whatever values
+the recipe they copied used, which is a good reason to find out what they
+do.
+
+\begin{predict}{Turning up $\epsilon$}
+Change only $\epsilon$ in the default organism, trying $10^{-10}$,
+$10^{-8}$ (the default), $10^{-6}$, $10^{-5}$, $10^{-4}$, $10^{-3}$ and
+$10^{-2}$ (seed~0, the same initialisation and batches every time).
+Measured: the final validation loss. Across three seeds the default itself
+ranges from $2.156$ to $2.216$, but runs that share a seed differ far less
+than that. From which value of $\epsilon$ on is the run worse than the
+default by more than $0.02$ nats?
+\begin{enumerate}[label=(\alph*)]
+\item None of them: $\epsilon$ only guards against division by zero.
+\item From $10^{-2}$ on: only a gigantic $\epsilon$ matters.
+\item From $10^{-4}$ on.
+\item From $10^{-6}$ on: anything above the default hurts.
+\end{enumerate}
+\end{predict}
+
+\subsection{How big is a gradient, anyway?}
+
+To reason about $\epsilon$ we need to know what it is being compared with,
+and that is the typical size of one coordinate of the gradient. Here is a
+back-of-envelope bound. The organism clips the gradient to norm at most
+$1$, and it has $P = 109{,}312$ parameters. If a vector of norm $1$ were
+spread evenly over $P$ coordinates, each would have size
+\begin{equation*}
+  \frac{1}{\sqrt{P}} = \frac{1}{\sqrt{109{,}312}} \approx 0.0030 .
+\end{equation*}
+(Norm squared is the sum of $P$ equal squares $c^2$, so $Pc^2 = 1$.) That is
+already five orders of magnitude above $10^{-8}$, but it is an average.
+Gradients are never spread evenly. Figure~\ref{fig:ch03-vhat} shows what
+Adam's denominator actually sees: the distribution, over all
+coordinates, of $\sqrt{\hat v}$, the root-mean-square gradient that Adam
+divides by.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch03_vhat.pdf}
+  \caption{What Adam divides by. Histograms of the per-coordinate RMS
+  gradient $\sqrt{\hat v}$ over all 109{,}312 parameters of the default
+  organism at steps 50, 300 and 600 (seed 0; logarithmic horizontal axis).
+  Dotted lines mark the values of $\epsilon$ in the sweep. Notice how
+  little lies below $10^{-5}$, and that the bulk shifts slightly right late
+  in training, as the gradient norm grows.}
+  \label{fig:ch03-vhat}
+\end{figure}
+
+Almost all coordinates have $\sqrt{\hat v}$ between $10^{-4.5}$ and
+$10^{-2}$, with the peak near $6\times10^{-4}$, five times below our crude
+average: a minority of coordinates with large gradients carries most of the
+norm. In numbers, $10\%$ of all coordinates sit below $10^{-4}$ at step 50
+and $14\%$ at step 300, falling to under $2\%$ by the end as the gradient
+norm grows; about three quarters sit below $10^{-3}$ throughout; and
+essentially none sit below $10^{-5}$.
+
+\begin{whybox}{Isn't $\epsilon$ just there to avoid dividing by zero?}
+That is why it was put there, but look at what it does to a coordinate
+whose RMS gradient $\sqrt{\hat v}$ is small. In the denominator
+$\sqrt{\hat v} + \epsilon$, whichever term is bigger wins. If $\sqrt{\hat v}
+\gg \epsilon$ the update is $\hat m/\sqrt{\hat v}$, Adam's usual
+scale-free step. If $\sqrt{\hat v} \ll \epsilon$ the update is about
+$\hat m/\epsilon$, so the step becomes
+\begin{equation*}
+  \eta\,\frac{\hat m}{\epsilon} = \frac{\eta}{\epsilon}\,\hat m ,
+\end{equation*}
+which is momentum SGD with learning rate $\eta/\epsilon$. For such a
+coordinate the step is proportional to the gradient again, and since the
+gradient is (by assumption) smaller than $\epsilon$, the step is smaller
+than Adam's usual $\eta$-sized one, by the factor $\sqrt{\hat v}/\epsilon$.
+So $\epsilon$ is a dividing line in gradient units: coordinates above it
+are normalised, coordinates below it are slowed down. Raising $\epsilon$
+moves the line to the right in Figure~\ref{fig:ch03-vhat} and turns more and
+more of the network back into plain SGD with a learning rate that is far
+too small for it.
+\end{whybox}
+
+So the prediction comes down to reading Figure~\ref{fig:ch03-vhat}: for each
+candidate $\epsilon$, how much of the network lies to its left, and for how
+much of the run? With the numbers above you can make the call before
+looking at the sweep in Figure~\ref{fig:ch03-knobs}(a).
+
+\begin{reveal}
+The answer is (c). Figure~\ref{fig:ch03-knobs}(a) is flat from
+$10^{-10}$ up to $10^{-5}$ (at most $0.005$ worse than the default), then
+the loss climbs: $+0.07$ at $10^{-4}$, $+0.22$ at $10^{-3}$ and $+0.27$ at
+$10^{-2}$. At $10^{-4}$ we checked two more seeds, and each was worse than
+its own default by between $0.06$ and $0.10$.
+
+The histogram predicts the threshold. At $10^{-5}$, essentially no
+coordinate is below the line; at $10^{-4}$, $10$ to $14\%$ of them are for
+most of the run, including many of the ones with the smallest, and
+therefore most carefully normalised, gradients; at $10^{-3}$ three quarters
+of the network is running as slow SGD. The default $\epsilon = 10^{-8}$
+sits more than two decades below the smallest $\sqrt{\hat v}$ in any of
+the three snapshots (about $3\times10^{-6}$), so at this scale it is safe
+by a wide margin.
+\end{reveal}
+
+There is a useful corollary hiding in the units. Suppose you multiply the
+loss by a constant $c > 0$, perhaps because you summed over the tokens of a
+batch instead of averaging them. Every gradient is multiplied by $c$, so
+$\hat m$ is multiplied by $c$ and $\hat v$ by $c^2$, and the Adam direction
+becomes
+\begin{equation}\label{eq:ch03-lossscale}
+  \frac{c\,\hat m}{\sqrt{c^2\hat v}+\epsilon}
+  = \frac{c\,\hat m}{c\sqrt{\hat v}+\epsilon}
+  = \frac{\hat m}{\sqrt{\hat v}+\epsilon/c},
+\end{equation}
+dividing top and bottom by $c$ in the last step. Scaling the loss by $c$ is
+exactly the same as dividing $\epsilon$ by $c$ (exactly, that is, when
+nothing else looks at the raw gradient; gradient clipping does, so with
+clipping it is only approximately the same). Adam is blind to the scale of
+the loss, \emph{except} through $\epsilon$. A loss summed over $2{,}048$
+tokens instead of averaged is the default run with $\epsilon \approx 5\times
+10^{-12}$: harmless. A loss accidentally divided by $10^5$ is the default
+run with $\epsilon = 10^{-3}$, and you have just seen what that costs.
+\gotchanote{Plain SGD has no such protection: scale its loss by $c$ and you
+have scaled its learning rate by $c$.}
+
+The same arithmetic warns about very large models. If the clipped gradient
+norm stays around $1$ while the parameter count grows, the typical
+coordinate shrinks like $1/\sqrt{P}$: about $3\times10^{-5}$ at a billion
+parameters and $10^{-5}$ at ten billion, with the long left tail of
+Figure~\ref{fig:ch03-vhat} reaching far lower. Mitchell Wortsman and colleagues
+(2023) pointed out that in large models the per-coordinate gradient RMS of
+some layers can fall to within sight of $\epsilon$, quietly shrinking their
+updates, and that lowering $\epsilon$ (to $10^{-15}$, say) fixes it.
+
+\subsection{The two memories}
+
+Now the $\beta$s. Momentum, $\beta_1$, averages the last ten gradients
+before Adam normalises them. Its job, in Adam, is less to accelerate (that
+was its job in \seevol{2}{Chapter 5}) than to tell signal from noise: a
+coordinate whose gradient keeps the same sign builds up a large $\hat m$,
+one whose gradient flips sign at random averages towards zero. Take that
+averaging away and the numerator is a single noisy gradient,
+$\hat m = g$. Its size is about $\sqrt{\hat v}$, so every coordinate
+gets $\abs{U} \approx 1$, signal or not.
+
+The second moment, $\beta_2$, decides how quickly Adam's sense of scale
+adapts. With $\beta_2 = 0.95$ the denominator follows the gradient's size
+over about $20$ steps. With $0.999$ it averages over about a thousand,
+more than the whole run, so (after bias correction) it is close to the
+average of every squared gradient seen so far. In
+Figure~\ref{fig:ch03-hook} the gradient norm falls threefold in the first
+hundred steps and then climbs back by a factor of two or three. A
+denominator with a long memory lags behind both moves: too big while the
+gradients are falling, too small while they are rising. Lag of that sort
+is what you would expect to cost something.
+
+\begin{predict}{Which memory matters?}
+Two single changes to the default organism, each with everything else
+fixed: (i) $\beta_1 = 0$, so no momentum at all; (ii) $\beta_2 = 0.999$, the
+value in the original Adam paper, which gives $\mat{V}$ a memory of about
+$1000$ steps. Measured: final validation loss minus the default's, for
+the same seed, averaged over seeds 0--2. Which is closest?
+\begin{enumerate}[label=(\alph*)]
+\item Both changes are within $\pm0.02$.
+\item $\beta_1=0$ hurts by more than $0.02$; $\beta_2 = 0.999$ is within $\pm0.02$.
+\item Both hurt by more than $0.02$.
+\item $\beta_1=0$ hurts by more than $0.02$; $\beta_2 = 0.999$ \emph{helps} by more than $0.02$.
+\item $\beta_2=0.999$ hurts by more than $0.02$; $\beta_1 = 0$ is within $\pm0.02$.
+\end{enumerate}
+\end{predict}
+
+One detail matters for the $\beta_2 = 0.999$ run: bias correction is doing
+heavy lifting all the way through it. The raw average $\mat V_k$ has
+accumulated a total weight of only $1-\beta_2^k$, which at step $600$ is
+$1 - 0.999^{600} \approx 1 - e^{-0.6} = 0.45$, so without the correction
+the denominator would be too small by a factor of $\sqrt{0.45}$ and every
+step $50\%$ too large. With it, $\hat{\mat V}_k$ is close to a plain
+average of every squared gradient the run has seen, tilted slightly
+towards recent ones. Figure~\ref{fig:ch03-knobs} shows all three knobs.
+
+\begin{reveal}
+The answer is (d), which most people do not pick. Removing momentum
+hurt on every seed, by $0.10$, $0.19$ and $0.11$ (mean $0.13$): without
+an average in the numerator, every coordinate's update has
+$\abs{U}\approx1$ whether it carries signal or not, and the noise wins.
+Panel (b) also shows that too much memory hurts, since $\beta_1 = 0.98$
+(a fifty-step average) was $0.24$ worse on seed 0: its momentum points
+where the gradient was dozens of steps ago.
+
+The long $\beta_2$ \emph{helped}, on every seed, by $0.055$, $0.024$ and
+$0.041$ (mean $0.04$). So the lag argument was wrong here, or at least
+outweighed. A plausible reason, which we have not isolated: with a
+twenty-step memory, $\hat v$ is itself noisy, and a coordinate that has
+just seen an unusually large gradient gets an inflated denominator exactly
+when its numerator is inflated too, which systematically shrinks its
+step. A thousand-step average removes that coupling. Then why do large
+language model recipes use $0.95$ rather than $0.999$? Not for the final
+loss of a short, stable run like this one. The worry is the rising
+gradient: if the gradients of some layer suddenly grow, a denominator that
+remembers a thousand quiet steps lets through updates many times larger
+than usual, and that is one route to the loss spikes of
+Chapter~\ref{ch:05}. A shorter memory gives up a little loss for
+insurance.
+\end{reveal}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_knobs.pdf}
+  \caption{Adam's three knobs on the organism. Final validation loss after
+  600 steps, changing one knob at a time from the default (open circle;
+  the gray band is the range over seeds 0--2 at the default). (a)
+  $\epsilon$: harmless up to about $10^{-5}$, then rapidly harmful. (b)
+  $\beta_1$: both no momentum and very long momentum hurt. (c) $\beta_2$.
+  Filled dots are seed 0; small open circles are seeds 1 and 2 at the
+  settings the predictions ask about. Notice the horizontal axes in (b) and
+  (c): they are spaced by memory length, not by $\beta$.}
+  \label{fig:ch03-knobs}
+\end{widefigure}
+
+% ------------------------------------------------------------
+\section{Sign descent with a dimmer}\label{sec:ch03-sign}
+
+Back to the puzzle of Figure~\ref{fig:ch03-hook}. \seevol{5}{Chapter 6}
+gave us the tool to solve it. If a coordinate's minibatch gradients have
+mean $\mu$ and standard deviation $\sigma$, then $\hat m \approx \mu$ and
+$\hat v \approx \mu^2 + \sigma^2$ (the average of a square is the squared
+mean plus the variance, $\E[g^2] = \mu^2 + \sigma^2$), so
+\begin{equation}\label{eq:ch03-dimmer}
+  U \approx \frac{\mu}{\sqrt{\mu^2+\sigma^2}} = \frac{r}{\sqrt{1+r^2}},
+  \qquad r = \frac{\mu}{\sigma}.
+\end{equation}
+The Adam direction is the sign of the gradient, $\pm1$, multiplied by a
+dimmer $\abs{r}/\sqrt{1+r^2}$ between $0$ and $1$ that reads the
+signal-to-noise ratio. Nothing in \eqref{eq:ch03-dimmer} depends on the
+overall size of the gradient, which is the first half of the answer. (On
+the very first step Adam has seen a single gradient, so the dimmer is fully
+up: that is the full-size sign step of Section~\ref{sec:ch02-warmup}, which
+warmup exists to tame.)
+
+The second half is in where the dimmer is set. Figure~\ref{fig:ch03-dimmer}
+shows the distribution of $\abs{U}$ over all of the organism's
+coordinates, early, midway and at the end of training.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch03_dimmer.pdf}
+  \caption{Where Adam's dimmer is set. Distribution of $\abs{U}$, the size
+  of the Adam direction, over all coordinates of the default organism at
+  steps 50, 300 and 600 (seed 0). Pure sign descent would put every
+  coordinate at $1$ (dotted line). Notice that most coordinates sit far
+  below it: for most weights, most of the time, the minibatches disagree.}
+  \label{fig:ch03-dimmer}
+\end{figure}
+
+At every stage most of the mass sits far below $1$. The RMS of $\abs{U}$
+over all coordinates is $0.19$ at step 50, $0.22$ at step 300 and $0.29$ at
+step 600, and not one coordinate reaches $1$. That number, about $0.2$, has
+a simple origin, and it is not the signal-to-noise ratio of
+\eqref{eq:ch03-dimmer} alone. That formula assumed $\hat m$ had averaged
+away all the noise, but with $\beta_1 = 0.9$ it averages only about ten
+gradients, so it is noisy itself. Suppose a coordinate's gradients were
+pure noise: independent, mean $0$, variance $\sigma^2$. Unrolling the
+average, $m_k = (1-\beta_1)\sum_{j\ge0}\beta_1^j g_{k-j}$, a weighted sum of
+independent terms, so its variance is the sum of the squared weights times
+$\sigma^2$:
+\begin{equation}\label{eq:ch03-emavar}
+  \Var(m_k) = (1-\beta_1)^2\sum_{j\ge0}\beta_1^{2j}\,\sigma^2
+  = \frac{(1-\beta_1)^2}{1-\beta_1^2}\,\sigma^2
+  = \frac{1-\beta_1}{1+\beta_1}\,\sigma^2 ,
+\end{equation}
+summing the geometric series in $\beta_1^2$ and then cancelling one factor
+of $1-\beta_1$ from $1-\beta_1^2 = (1-\beta_1)(1+\beta_1)$. Meanwhile
+$\sqrt{\hat v}\approx\sigma$. So a pure-noise coordinate has
+$\mathrm{rms}(U) = \sqrt{(1-\beta_1)/(1+\beta_1)} = \sqrt{0.1/1.9} = 0.23$.
+That is the noise floor of Adam's dimmer, and the organism's coordinates
+sit close to it (a little below at step 50, a little above by step 600):
+for the typical weight, at any moment, the minibatches barely agree about
+which way to go. The slow brightening from $0.19$ to
+$0.29$ is the creep you saw in Figure~\ref{fig:ch03-hook}.
+
+So the update RMS in Figure~\ref{fig:ch03-hook} is
+\begin{equation}\label{eq:ch03-urms}
+  \mathrm{rms}(\Delta\mat{W}) \approx \eta\cdot\mathrm{rms}(\mat{U}),
+\end{equation}
+ignoring the small weight-decay term, where $\mathrm{rms}(\mat{A}) =
+\big(\frac{1}{mn}\sum_{ij}A_{ij}^2\big)^{1/2}$ for an $m\times n$ matrix.
+The factor $\mathrm{rms}(\mat{U})$ is a census of signal-to-noise ratios,
+and it hardly changes during the run because the population of
+coordinates is dominated, all the time, by noise, which pins it near
+$0.23$. The gradient norm can do what it likes.
+
+In one sentence: Adam's step size is set by the learning rate and by how
+much consecutive minibatches agree, never by how large the gradient is.
+
+If the dimmer spends most of its time near the bottom of its range, here
+is a natural question: does it matter? Throw it away, keep the sign, and
+tune the learning rate to compensate.
+
+\begin{predict}{Keep only the sign}
+Replace the Adam direction by the sign of the momentum,
+$\mat{U}_k = \operatorname{sign}(\mat{M}_k)$ with the same $\beta_1 = 0.9$
+average, so that every weight moves by exactly $\eta$ per step (``signum'').
+Everything else is default, including weight decay. Sweep $\eta \in
+\{2.5, 5, 10, 20, 40, 80\}\times10^{-4}$ and compare the best with AdamW at
+its best of $\eta\in\{1.5, 3, 6, 12, 24\}\times10^{-3}$, judging ``best'' by
+the mean of three seeds. Measured: best sign-descent loss minus best AdamW
+loss.
+\begin{enumerate}[label=(\alph*)]
+\item Below $0$: sign descent wins.
+\item Between $0$ and $0.02$: a tie, for practical purposes.
+\item Between $0.02$ and $0.1$.
+\item More than $0.1$: the dimmer is doing essential work.
+\end{enumerate}
+\end{predict}
+
+Before peeking, think about what the dimmer buys. With the sign alone, a
+pure-noise coordinate moves by $\eta$ every step in a random direction, as
+much as a coordinate with a clear signal. Lowering $\eta$ quiets the noise
+but slows the signal by the same factor. Adam can do something sign descent
+can't: move the signal coordinates fast \emph{and} the noise coordinates
+slowly in the same step. The question is how much of the organism's
+progress depends on that discrimination.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_sign.pdf}
+  \caption{Sign descent against Adam on the organism. (a) Final validation
+  loss against peak learning rate; connected dots are seed 0, open circles
+  seeds 1 and 2. Sign descent's best rate is three times smaller than
+  AdamW's, because at equal $\eta$ its steps are about five times larger
+  per coordinate. Notice how abruptly sign descent fails one doubling past
+  its best rate. (b) Validation loss during training at each optimiser's
+  best rate: thin lines are seeds, thick lines their mean.}
+  \label{fig:ch03-sign}
+\end{widefigure}
+
+\begin{reveal}
+The answer is (c). Sign descent's best rate was $\eta = 2\times10^{-3}$,
+with a mean final loss of $2.158$ over three seeds; AdamW's was $\eta =
+6\times10^{-3}$ with $2.084$, so sign descent is $0.074$ worse. (On seed 0
+alone AdamW did best at $1.2\times10^{-2}$, but another seed at that rate
+ran into trouble and finished at $2.44$; by the mean, $6\times10^{-3}$ wins.)
+The gap is real, larger than the spread between seeds, but it is a gap and
+not a chasm: throwing away every magnitude, keeping one bit per weight,
+costs a little over half of what removing momentum did. Most of what Adam does
+on the organism is ``move every weight by about the same amount, in the
+direction its recent gradients agree on''. The dimmer adds the rest, by
+letting noisy coordinates move less than clean ones.
+
+Panel (a) shows one more difference. AdamW's loss rises gently on either
+side of its best rate; sign descent's jumps by $0.37$ for a single doubling,
+from $2\times10^{-3}$ to $4\times10^{-3}$. With every weight forced to move
+by the full $\eta$ on every step, there is no coordinate that can hold
+still, and the run falls apart quickly once that step is too big.
+\end{reveal}
+
+Using only the sign of the gradient is an old idea. Martin Riedmiller and
+Heinrich Braun's Rprop (1993) ignored the gradient's magnitude entirely,
+and Jeremy Bernstein and colleagues analysed \emph{signSGD} in 2018, partly
+because one bit per coordinate is cheap to send between machines. The
+same year Lukas Balles and Philipp Hennig dissected Adam into exactly the
+two pieces of \eqref{eq:ch03-dimmer}, a sign and a variance-based dimmer,
+and in 2023 Frederik Kunstner and colleagues found that on transformers
+sign descent with momentum closes much of the gap between SGD and Adam.
+Lion, an optimiser found in 2023 by a Google team's automated search over
+programs, updates by the sign of a blend of momentum and gradient.
+
+A practical warning falls out of this. Comparing two optimisers ``at the
+same learning rate'' means nothing when their update sizes differ: here
+sign descent's steps are about five times Adam's at equal $\eta$ ($1$
+against $0.21$ per weight per unit of learning rate). Either tune
+each one separately, as we did, or match their update RMS using
+\eqref{eq:ch03-urms} before comparing.
+
+% ------------------------------------------------------------
+\section{Weight decay is a thermostat}\label{sec:ch03-thermostat}
+
+If every weight moves by roughly $\eta\cdot\mathrm{rms}(\mat{U})$ per step
+regardless of the gradient, then something else must decide whether that
+is a big step or a small one. A step of $0.001$ is enormous for a matrix
+whose entries are $0.002$ and negligible for one whose entries are $1$.
+What matters is the step \emph{relative} to the weights:
+\begin{equation}\label{eq:ch03-relstep}
+  \frac{\norm{\Delta\mat{W}}_F}{\norm{\mat{W}}_F}
+  = \frac{\mathrm{rms}(\Delta\mat{W})}{\mathrm{rms}(\mat{W})}
+  \approx \frac{\eta\cdot\mathrm{rms}(\mat{U})}{\mathrm{rms}(\mat{W})},
+\end{equation}
+where $\norm{\cdot}_F$ is the Frobenius norm (the square root of the sum of
+squared entries, which is $\sqrt{mn}$ times the rms; the $\sqrt{mn}$ cancels
+in the ratio). With Adam the numerator is pinned. The denominator, the size
+of the weights, is the hidden half of the learning rate, and the knob that
+controls it is weight decay.
+
+\subsection{When only the direction matters}
+
+For many weights in a modern network the relative step is not just
+\emph{a} measure of progress, it is the only one, because of normalisation.
+\seevol{5}{Chapter 7} showed that if a weight vector feeds a normalisation
+layer, the loss is \emph{scale invariant}, $\mathcal{L}(c\,\vect{w}) =
+\mathcal{L}(\vect{w})$ for every $c > 0$, and that this has three
+consequences: the gradient is perpendicular to $\vect{w}$, it shrinks as
+$1/\norm{\vect{w}}$ when $\vect{w}$ grows, and a gradient step can only make
+$\norm{\vect{w}}$ longer. For SGD the result was an effective learning rate
+$\eta/\norm{\vect{w}}^2$ for the direction, and with weight decay an
+equilibrium in which the direction turns by $\sqrt{2\eta\lambda}$ radians per
+step.
+
+Which of the organism's weights are actually scale invariant? Fewer than
+you might think, and not one at a time. In a pre-norm block the
+input to the attention and MLP sublayers is normalised, but the matrices
+\emph{inside} them are not: doubling the query-key-value matrix doubles the
+values and quadruples the attention logits, which changes what the block
+computes.
+
+What the organism does have is a \emph{group} invariance.
+Multiply every matrix that writes into the residual stream (the token and
+position embeddings and each block's output projections) by the same $c$.
+Then the residual stream itself is multiplied by $c$ at every layer, every
+sublayer's input normalisation divides it straight back out, each
+sublayer's output is $c$ times larger, exactly as the stream needs, and
+the final normalisation before the readout removes the factor once more.
+The loss doesn't change. (This ignores the small $\epsilon$ inside the
+normalisation, and it needs the same $c$ for all of them.)
+
+Turn on QK-norm,
+which normalises queries and keys separately (Chapter~\ref{ch:05}), and the
+query and key parts of each attention matrix become individually invariant
+too. So the organism is partly, not fully, scale invariant. The argument
+below does not need full invariance, but invariance is what makes the
+weight norm a pure learning-rate knob.
+
+\subsection{A random walk on a leash}
+
+Adam changes the story in an instructive way. Take a single coordinate $w$
+of some weight matrix, and suppose, as Figure~\ref{fig:ch03-dimmer} says is
+typical, that its gradient is mostly noise. To keep the first pass clean,
+set $\beta_1 = 0$, so that $U_k = g_k/\sqrt{\hat v_k}$, which is a
+gradient divided by its own typical size: a random number with mean about
+$0$ and variance about $1$, independent of everything that came before.
+The AdamW update \eqref{eq:ch03-adamw} for this coordinate is
+\begin{equation*}
+  w_k = (1-\eta\lambda)\,w_{k-1} - \eta\,U_k .
+\end{equation*}
+The first term is a leash, pulling $w$ towards zero by a fraction
+$\eta\lambda$ per step. The second is a kick of random sign and size about
+$\eta$. Square both sides and take expectations:
+\begin{equation*}
+  \E[w_k^2] = (1-\eta\lambda)^2\,\E[w_{k-1}^2]
+  - 2\eta(1-\eta\lambda)\,\E[w_{k-1}U_k] + \eta^2\,\E[U_k^2] .
+\end{equation*}
+The middle term vanishes: $U_k$ is a fresh kick, independent of where $w$
+happened to be, with mean zero, so $\E[w_{k-1}U_k] = \E[w_{k-1}]\,\E[U_k] =
+0$. The last term is $\eta^2$ because $\E[U_k^2] = 1$. Writing $s_k =
+\E[w_k^2]$,
+\begin{equation}\label{eq:ch03-walk}
+  s_k = (1-\eta\lambda)^2\,s_{k-1} + \eta^2 .
+\end{equation}
+
+Two cases. With no weight decay, $\lambda = 0$, the recursion is $s_k =
+s_{k-1} + \eta^2$, so $s_k = s_0 + k\eta^2$: a random walk, whose RMS grows
+like $\eta\sqrt{k}$. With weight decay, \eqref{eq:ch03-walk} has a fixed
+point $s_\infty$ where $s_\infty = (1-\eta\lambda)^2 s_\infty + \eta^2$, that is
+\begin{equation}\label{eq:ch03-equil}
+  s_\infty = \frac{\eta^2}{1-(1-\eta\lambda)^2}
+  = \frac{\eta^2}{2\eta\lambda - \eta^2\lambda^2}
+  \approx \frac{\eta}{2\lambda},
+  \qquad\text{so}\qquad
+  \mathrm{rms}(w) \to \sqrt{\frac{\eta}{2\lambda}} ,
+\end{equation}
+where we expanded $(1-\eta\lambda)^2 = 1 - 2\eta\lambda + \eta^2\lambda^2$ and
+then dropped $\eta^2\lambda^2$, which is tiny next to $2\eta\lambda$ (for the
+organism, $\eta\lambda = 3\times10^{-4}$). How fast does the walk get there?
+Subtract the fixed-point equation from \eqref{eq:ch03-walk}: $s_k - s_\infty
+= (1-\eta\lambda)^2(s_{k-1}-s_\infty)$, so the gap shrinks by the factor
+$(1-\eta\lambda)^2 \approx e^{-2\eta\lambda}$ per step (using $1-x\approx
+e^{-x}$ for small $x$), and
+\begin{equation}\label{eq:ch03-relax}
+  s_k = s_\infty + (s_0 - s_\infty)\,e^{-2\eta\lambda k}.
+\end{equation}
+The weights forget where they started on a timescale of $1/(2\eta\lambda)$
+steps.
+
+Look at what is \emph{not} in \eqref{eq:ch03-equil}: the gradient. For SGD
+the equilibrium norm depended on how large the gradients were
+(\seevol{5}{Chapter 7}). For AdamW, in the noise-dominated regime, the
+weights settle at an RMS fixed by two hyperparameters and nothing else.
+Put this into the relative step \eqref{eq:ch03-relstep} with
+$\mathrm{rms}(U) = 1$:
+\begin{equation}\label{eq:ch03-rotation}
+  \frac{\eta}{\sqrt{\eta/2\lambda}} = \sqrt{2\eta\lambda}.
+\end{equation}
+The same $\sqrt{2\eta\lambda}$ as for SGD, by a completely different route.
+Once the weights have equilibrated, the product $\eta\lambda$ alone sets how
+far they turn each step.
+
+This is why we call weight decay a thermostat. A thermostat doesn't care
+how cold it is outside; it drives the room back to its set point. Here the
+set point is the weight RMS $\sqrt{\eta/2\lambda}$, reached from any
+starting size, and the ``temperature'' of the weights, how hard their
+direction keeps jiggling, is set by $\eta\lambda$.
+
+There is one loose end. We set $\beta_1 = 0$ to keep the algebra clean, but
+the organism, like nearly every real run, uses $\beta_1 = 0.9$, and with
+momentum the kicks on successive steps are anything but independent.
+
+\begin{whybox}{Momentum smears each kick over ten steps. Doesn't that change the answer?}
+It changes the size of a single step but not the equilibrium. With $\beta_1
+> 0$, one gradient sample $g$ enters $\hat m$ with weight $(1-\beta_1)$ on
+the step it arrives, $(1-\beta_1)\beta_1$ on the next, $(1-\beta_1)\beta_1^2$
+on the one after, and so on. Its total effect on $w$, summed over all
+future steps, is
+\begin{equation*}
+  \eta\,\frac{g}{\sqrt{\hat v}}\,(1-\beta_1)\bigl(1+\beta_1+\beta_1^2+\cdots\bigr)
+  = \eta\,\frac{g}{\sqrt{\hat v}}\,\frac{1-\beta_1}{1-\beta_1} = \eta\,\frac{g}{\sqrt{\hat v}},
+\end{equation*}
+using the geometric series $1+\beta+\beta^2+\cdots = 1/(1-\beta)$. Each kick
+is the same total size as before, merely delivered over about ten steps
+instead of one. The equilibrium is set over $1/(2\eta\lambda)$ steps,
+thousands for the organism, and on that timescale a kick delivered over ten
+steps is indistinguishable from one delivered at once. What does change is
+$\mathrm{rms}(U)$ on any single step: by \eqref{eq:ch03-emavar} single
+steps are $\sqrt{(1-\beta_1)/(1+\beta_1)}\approx 0.23$ times as large, and
+point in nearly the same direction as their neighbours. The turn per step in
+\eqref{eq:ch03-rotation} picks up that same factor of $0.23$.
+\end{whybox}
+
+Figure~\ref{fig:ch03-thermotoy} checks all of this on a toy that is
+exactly scale invariant: a vector of $200$ weights scored only by its
+direction, with plenty of gradient noise, trained by Adam with $\eta =
+0.01$. The predictions hold up. With $\lambda = 0.3$ and $\lambda = 3$ the
+RMS settles within about 12\% of $\sqrt{\eta/2\lambda}$, from starting
+points a hundred times apart, and the angle turned per step settles at
+$0.23\sqrt{2\eta\lambda}$ to within about 6\%. (The larger miss is at
+$\lambda = 3$, where the timescale $1/(2\eta\lambda)$ is only $17$ steps,
+not much longer than momentum's ten-step smear.) Without weight decay the
+RMS keeps growing and the angle per step keeps falling: the optimiser
+quietly anneals itself, and the loss keeps improving. With weight decay the
+direction never stops jiggling, and the equilibrium loss is set by how hard
+it jiggles.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_thermotoy.pdf}
+  \caption{Weight decay as a thermostat, on a scale-invariant toy: 200
+  weights scored by $1-\cos(\vect{w},\vect{u})$, noisy gradients, Adam with
+  $\eta = 0.01$ and decoupled decay $\lambda$. (a) Weight RMS. Dashed:
+  $\sqrt{\eta/2\lambda}$ and, for $\lambda = 0$, the random walk
+  $\eta\sqrt{k}$. The faint coral curves start a hundred times apart and
+  meet at the same equilibrium. (b) The angle the weights turn per step
+  (smoothed over 50 steps): it falls like $1/\sqrt{k}$ without decay and
+  flattens with it. (c) The loss: no decay keeps annealing; stronger decay
+  holds the weights at a higher ``temperature''.}
+  \label{fig:ch03-thermotoy}
+\end{widefigure}
+
+\begin{keyidea}
+In AdamW, $\eta/\lambda$ sets the size the weights settle at,
+$\sqrt{\eta/2\lambda}$; $\eta\lambda$ sets how fast they keep turning,
+$\propto\sqrt{2\eta\lambda}$, and how long they take to forget their start,
+$1/(2\eta\lambda)$ steps.
+\end{keyidea}
+
+\subsection{The thermostat on the organism}
+
+The toy was built to obey the assumptions. The organism's weights are not
+fully scale invariant and their gradients are not pure noise, so the
+prediction has to earn its keep. To get equilibrium within 600 steps we
+need a short timescale, so we run at a constant learning rate (after the
+usual warmup) with strong weight decay. With $\eta\lambda = 4.8\times10^{-3}$
+the timescale $1/(2\eta\lambda)$ is about $100$ steps, so a 600-step run
+spans six of them: plenty of time for the weights to forget where they
+started.
+
+\begin{predict}{Same product, different pair}
+Three runs of the organism with a constant learning rate share $\eta\lambda
+= 4.8\times10^{-3}$: $(\eta,\lambda) = (6\times10^{-3}, 0.8)$,
+$(3\times10^{-3}, 1.6)$ and $(1.5\times10^{-3}, 3.2)$. Measured at step
+600: (i) for each of the organism's eleven weight matrices, its RMS in the
+first run divided by its RMS in the last, and the median of those eleven
+ratios; (ii) the three final validation losses (three seeds each).
+\begin{enumerate}[label=(\alph*)]
+\item RMS ratio about $1$; losses within $0.02$ of each other.
+\item RMS ratio about $2$; losses within $0.02$.
+\item RMS ratio about $4$; losses within $0.02$.
+\item RMS ratio about $4$; the smallest $\eta$ is best by more than $0.02$.
+\item RMS ratio about $4$; the largest $\eta$ is best by more than $0.02$.
+\end{enumerate}
+\end{predict}
+
+The first half of the question is a calculation with \eqref{eq:ch03-equil}.
+The second half asks whether the organism cares how big its weights are,
+which is the question of the previous subsection: equal $\eta\lambda$
+means equal turning rates, and turning rates are all that matters only for
+weights whose scale is irrelevant.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_thermo.pdf}
+  \caption{The thermostat on the organism, at constant learning rate (seed
+  0). (a) Weight RMS during training, as the median over the eleven weight
+  matrices, for five $(\eta,\lambda)$ pairs. Dashed: the noise-dominated
+  prediction, iterating \eqref{eq:ch03-walk} with the run's actual
+  learning rate (including warmup) from each matrix's initial RMS. (b) Each
+  dot is one matrix in one run: measured RMS at step 600 against its own
+  prediction. The solid line is perfect agreement, the dotted lines a factor
+  of two either way. Notice that the ordering and the scale are right, the
+  details are not: some matrices sit systematically above, some below.}
+  \label{fig:ch03-thermo}
+\end{widefigure}
+
+\begin{reveal}
+The answer is (e). The RMS half came out as the thermostat says: the
+median ratio across the eleven matrices was $3.83$, $3.81$ and $3.78$ on
+the three seeds, against a predicted $\sqrt{(6\times10^{-3}/1.6)/(1.5\times
+10^{-3}/6.4)} = 4$. Figure~\ref{fig:ch03-thermo}(b) shows the same
+agreement matrix by matrix: across all five runs the median matrix ends at
+$0.82$ of its prediction, and $87\%$ of them land within a factor of two.
+
+The loss half did not. Mean final losses were $2.178$, $2.265$ and $2.366$
+for $\eta = 6$, $3$ and $1.5\times10^{-3}$, each seed agreeing with its
+mean to within $0.02$: the largest learning rate, with the largest
+weights, wins by almost $0.2$. Equal $\eta\lambda$ means equal behaviour
+only for weights whose scale doesn't matter. In the organism, only one
+group is scale invariant: the matrices that write into the residual
+stream, scaled all together, since every later layer normalises the stream
+before reading it. The attention matrices set the sharpness of attention by
+their size, the MLP input matrices set where the nonlinearity bends, and
+the readout sets how confident the predictions are. Hold those at an RMS of
+$0.015$, as $(1.5\times10^{-3}, 3.2)$ tries to, and the model is held back
+from functions it needs.
+
+The scatter tells the same story from the other side. The matrices furthest
+\emph{above} their prediction in the small-$\eta$ run are the readout
+($3.7$ times) and the first block's attention ($2.2$ times): there the
+gradient is not noise but a steady push outwards, which the
+pure-noise model leaves out. The ones furthest below are the second block's
+MLP matrices (about $0.3$ times) and, more mildly, most of the matrices
+that write into the residual stream. A likely reason, which we have not
+tested directly, is that their successive updates partly cancel. The noise
+model leaves that out too: its steps are independent, while a weight
+hovering near a minimum gets steps that point back the way it came.
+\end{reveal}
+
+Now go back to the default organism: $\eta = 3\times10^{-3}$ at its peak,
+$\lambda = 0.1$, and a cosine decay. Its timescale $1/(2\eta\lambda)$ is
+about $1{,}700$ steps even at the peak learning rate, and the run is only
+$600$ steps long, most of them at a decaying rate. The thermostat never
+gets a chance to settle. So the thermostat predicts that, on the
+default run, weight decay hardly matters, and that is what happens. Turn it
+off completely and every weight matrix ends between $3$ and $8\%$ larger
+than with it, and the final loss moves by less than $0.01$ on each of
+three seeds (it actually improved slightly, by $0.003$ to $0.006$; the
+dashed curve and the gray band in Figure~\ref{fig:ch03-l2} show it). Weight
+decay earns its keep in runs that last many timescales, and those are long
+runs, not short ones.\sidenote{A larger model in Stanford's CS\,312 course,
+trained at $\eta = 0.003$ with $\lambda = 0.1$, had an MLP matrix RMS of
+$0.118$ at step 7{,}500; $\sqrt{\eta/2\lambda} = 0.122$. A run at four
+times the rate measured $0.228$ at step 3{,}750, against $0.245$.}
+
+\subsection{Decoupled, or not}
+
+\seevol{5}{Chapter 6} explained why AdamW applies the decay outside Adam's
+machinery instead of adding the penalty gradient $\lambda\vect{w}$ to the
+loss gradient, and showed the difference on three weights the loss didn't
+care about. The thermostat picture makes a sharper prediction about what
+the coupled version does to a real network.
+
+\begin{predict}{Putting the penalty back in the gradient}
+Replace AdamW's decoupled decay by an $L_2$ penalty inside Adam: add
+$\lambda\mat{W}$ to each matrix's (clipped) gradient before it enters
+$\mat{M}$ and $\mat{V}$, and drop the separate decay term. Keep $\lambda =
+0.1$ and everything else at the default. Measured: final validation loss
+minus the default's.
+\begin{enumerate}[label=(\alph*)]
+\item Within $\pm0.02$: at $\lambda=0.1$ the two are nearly the same.
+\item Worse by $0.02$ to $0.1$.
+\item Worse by more than $0.1$.
+\item Better by more than $0.02$.
+\end{enumerate}
+\end{predict}
+
+Here is the tool you need. The penalty's gradient for a weight of size $w$
+is $\lambda w$. Most of the organism's matrices start with an RMS of
+$0.02$, so at $\lambda = 0.1$ the penalty adds about $0.002$ to a typical
+coordinate's gradient. Compare that with the gradient scale
+$\sqrt{\hat v}$ in Figure~\ref{fig:ch03-vhat}, and then remember what Adam
+does with everything that arrives in its numerator: it divides it by
+$\sqrt{\hat v}$, the size of the \emph{loss} gradient. Decoupled decay never
+passes through that division; the coupled penalty does.
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_l2.pdf}
+  \caption{An $L_2$ penalty inside Adam is not weight decay, on the
+  organism. (a) RMS of the first MLP matrix of block 2 during training:
+  AdamW with $\lambda = 0.1$ (gold) and with no decay (gray), and Adam with an
+  $L_2$ penalty of strength $\lambda$ (coral shades). (b) Final validation
+  loss: Adam with an $L_2$ penalty (coral) against AdamW and against no
+  decay at all (the two bands, which overlap almost exactly). Notice that
+  the coupled penalty shrinks the matrix tenfold within fifty steps at
+  $\lambda = 0.1$, and sixfold within a hundred even at $\lambda = 0.01$,
+  while AdamW's decay is barely distinguishable from none.}
+  \label{fig:ch03-l2}
+\end{widefigure}
+
+\begin{reveal}
+The answer is (c), and by a lot: the final loss was $2.580$ against the
+default's $2.216$, which is $0.36$ worse, a bigger penalty than removing
+momentum. Weakening the penalty helps but never closes the gap:
+$\lambda = 0.01$ was $0.26$ worse and $\lambda = 0.001$ still $0.07$ worse
+(Figure~\ref{fig:ch03-l2}(b)). Panel (a) shows why. Under the coupled
+penalty the block-2 MLP matrix shrinks from an RMS of $0.020$ to $0.002$ in
+the first fifty steps and ends at $0.0001$, four hundred times smaller than
+AdamW's.
+
+The mechanism is Adam's normalisation, applied to something that was never
+meant to be normalised. The penalty adds $\lambda w$ to the gradient, and
+Adam divides the sum by $\sqrt{\hat v}$. If the penalty is a small part of
+the gradient, its contribution to the step is about
+\begin{equation*}
+  \eta\,\frac{\lambda w}{\sqrt{\hat v}} = \frac{1}{\sqrt{\hat v}}\times
+  \underbrace{\eta\lambda w}_{\text{AdamW's decay}} ,
+\end{equation*}
+so the coupled penalty is AdamW's decay multiplied by $1/\sqrt{\hat v}$.
+For a typical coordinate of Figure~\ref{fig:ch03-vhat}, with $\sqrt{\hat v}
+\approx 6\times10^{-4}$, that factor is about $1{,}700$: the gentle
+leash, which needed thousands of steps to matter, now pulls hard from the
+very first step.
+And it gets worse. The penalty always points the same way (towards zero),
+so momentum does not average it away the way it averages away the noise:
+Adam's dimmer passes a consistent signal at full strength. Once $\lambda w$
+outweighs the gradient, the update is close to $\operatorname{sign}(w)$,
+and every weight marches towards zero by a full $\eta$ per step,
+whatever its size. Worse still, the factor $1/\sqrt{\hat v}$ is largest
+for the weights with the smallest gradients, so the decay falls hardest on
+exactly the weights the loss is least able to defend. Decoupling it puts
+the leash back where it belongs: a pull proportional to $w$, untouched by
+Adam's bookkeeping.
+\end{reveal}
+
+The same distinction hides in a common API, which offers both. In
+PyTorch, the optimiser \texttt{torch.optim.Adam} treats its \texttt{weight\_decay} argument as an
+$L_2$ penalty, adding $\lambda\vect w$ to the gradient: the coupled version
+you just watched fail. Its sibling \texttt{torch.optim.AdamW} applies the
+decoupled decay of \eqref{eq:ch03-adamw}. Copying a weight-decay value from an AdamW recipe
+into Adam's \texttt{weight\_decay} argument is one of the quieter ways to
+ruin a run. For plain SGD the two really are the same thing, which is how
+the confusion began.
+
+\begin{history}{Weight decay's identity crisis (2017--2024)}
+For decades weight decay and the $L_2$ penalty were treated as one thing,
+because for SGD they are. In 2017 two papers pulled them apart. Twan van
+Laarhoven showed that in networks with normalisation, the $L_2$ penalty
+cannot be regularising the normalised layers at all, since their scale
+doesn't matter, and that what it really controls is their effective
+learning rate. Ilya Loshchilov and Frank Hutter showed that for Adam the
+penalty and the decay are different algorithms, proposed the decoupled form
+we now call AdamW, and found it generalised better; it was published at
+ICLR in 2019 and became the default for transformers. The thermostat view,
+in which decay sets an equilibrium norm and a rotation rate per layer, was
+developed further by Atli Kosson, Bettina Messmer and Martin Jaggi in their
+work on ``rotational equilibrium'' (2023--24). Stanford's CS\,312 lectures
+take the logical next step and ask: if the norm is only a learning-rate
+knob, why not pin it, and project every matrix back to a fixed norm after
+each step?
+\end{history}
+
+% ------------------------------------------------------------
+\section{Width, and the drifting learning rate}\label{sec:ch03-width}
+
+We now know that Adam moves each entry of a weight matrix by about the same
+amount, whatever the matrix's size. That sounds fair. It isn't, and the
+reason is the most important idea in hyperparameter transfer.
+
+\seevol{8}{Chapter 4} did the counting. A hidden layer computes $\vect a =
+\mat{W}\vect{h}$ with $\mat{W}\in\R^{n\times n}$. After an Adam step, each
+entry of $\mat{W}$ has moved by about $\eta$ in a direction \emph{built
+from} $\vect{h}$ (the gradient is an outer product $\bm\delta\vect h\T$), so
+the change in each output, $\Delta a_i = \sum_j \Delta W_{ij}h_j$, is a sum
+of $n$ terms that mostly agree in sign. They add up like $n$, not like
+$\sqrt n$: double the width and the same learning rate moves every
+pre-activation about twice as far. Adam's per-entry step size is the wrong
+thing to hold fixed when the width changes. What should be held fixed is
+the change in the layer's \emph{outputs}.
+
+\begin{predict}{How far does the best learning rate drift?}
+The organism is too slow to sweep five widths on a shared CPU, so take its
+little cousin: an MLP that reads the previous three characters of the same
+corpus (embeddings summed, two ReLU hidden layers of width $n$, a readout
+to $49$ characters), trained with Adam for 500 steps. In the standard
+parametrisation every matrix gets the same learning rate. Its best rate at
+width $n = 32$, on a grid of powers of two, is $2^{-6}\approx0.016$. What is
+the best rate on the same grid at width $512$?
+\begin{enumerate}[label=(\alph*)]
+\item The same, $2^{-6}$.
+\item $2^{-7}$: half.
+\item $2^{-8}$: a quarter.
+\item $2^{-10}$: a sixteenth, in proportion to $1/n$.
+\end{enumerate}
+\end{predict}
+
+Taken at face value, the counting argument says (d): each doubling of
+width doubles the effect of a step, so the learning rate should halve with
+each of the four doublings from 32 to 512. Before you commit to it, ask
+which of the cousin's matrices really have a fan-in that grows with $n$,
+and how fully the $n$ terms in $\Delta a_i$ agree in sign.
+
+\begin{reveal}
+In Figure~\ref{fig:ch03-mup}(a) the best rate is $2^{-6}$ at widths 32 and
+64, $2^{-7}$ at 128, and $2^{-8}$ at 256 and 512: answer (c), a quarter.
+That is a smaller drift than the naive $1/n$ of option (d), for two reasons.
+Only some of the network's matrices have a fan-in that grows with width
+(the embeddings don't), and the sign agreement in a minibatch is only
+partial, as \seevol{8}{Chapter 4} found with its coordinate check. But the
+drift is real, and the cliff on the right, where training falls apart,
+moves left with it. Tune at width 32 and copy $2^{-6}$ to width 512 and you
+get $2.167$ nats instead of the $1.919$ available: a penalty of $0.25$, more
+than six times the whole gain from doubling the width from 256 to 512.
+\end{reveal}
+
+\begin{widefigure}[t]
+  \includegraphics[width=\linewidth]{ch03_mup.pdf}
+  \caption{Learning-rate sweeps for a character MLP (the organism's
+  cousin; same corpus, three characters of context) at widths 32 to 512,
+  darker is wider; validation loss after 500 Adam steps, one seed, open
+  circles at each width's best rate. (a) Standard parametrisation: the best
+  rate drifts from $2^{-6}$ to $2^{-8}$ and the right-hand cliff moves
+  left. (b) $\mu$P with base width 32 (identical to (a) at width 32): from
+  width 64 on, every width's best rate is $2^{-5}$, and wider is better at
+  every rate near the optimum.}
+  \label{fig:ch03-mup}
+\end{widefigure}
+
+$\mu$P (\seevol{8}{Chapter 4}, Definition~4.1) repairs this by scaling
+each hidden and output matrix's Adam learning rate by $n_0/n$, where $n_0$
+is the base width at which you tuned, and by starting the readout smaller.
+Panel (b) is the result on our cousin: from width 64 on, every curve has
+its minimum at $2^{-5}$, the curves nest, and the widest model at its best
+rate ($1.915$) matches the best standard one ($1.919$) to within
+single-seed noise. At the base
+width itself the two parametrisations are identical, and there the best rate
+on the grid is $2^{-6}$, with $2^{-5}$ only $0.009$ behind, within the
+noise of a single seed. Transfer from 32 to 64 costs a step of the grid;
+transfer from 64 to 512 costs nothing.
+
+Does $\mu$P also transfer weight decay? Not automatically, and the
+thermostat shows why. Under $\mu$P a hidden
+matrix's learning rate is $\eta\,n_0/n$, so with the decay coupled to the
+learning rate as in \eqref{eq:ch03-adamw}, its equilibration timescale is
+\begin{equation*}
+  \frac{1}{2(\eta n_0/n)\lambda} = \frac{n}{n_0}\cdot\frac{1}{2\eta\lambda}.
+\end{equation*}
+A matrix eight times wider than the base takes eight times as long to
+forget its initialisation. Its
+equilibrium RMS $\sqrt{\eta n_0/(2n\lambda)}$ shrinks like $1/\sqrt{n}$,
+which happens to match the $1/\sqrt{n}$ shrinkage of its initialisation, so
+the \emph{ratio} of final to initial size transfers; the \emph{time} it
+takes to get there does not. You cannot keep both the size and the speed
+with one fixed $\lambda$. Whether to scale $\lambda$ up with width (holding
+$\eta\lambda$, and so the timescale, fixed) is an active question: Xi Wang
+and Laurence Aitchison (2024), for example, argue for keeping the timescale
+fixed as a fraction of training. The same logic says that nothing in $\mu$P
+transfers a learning rate across training \emph{length}, which
+Chapter~\ref{ch:02} showed matters at least as much.
+
+% ------------------------------------------------------------
+\section{The right norm for a weight matrix}\label{sec:ch03-muon}
+
+$\mu$P fixes Adam from the outside, with a per-layer correction factor.
+There is a more radical way to look at the same problem, and it leads to
+the most interesting new optimiser of recent years.
+
+Every gradient method secretly answers one question: among all steps of a
+given size, which decreases the loss the most? To first order (the Taylor
+expansion of \seevol{2}{Chapter 4}), a step
+$\Delta$ changes the loss by $\langle \mat{G}, \Delta\rangle = \sum_{ij}
+G_{ij}\Delta_{ij}$ (the matrix version of the dot product), so the
+question is
+\begin{equation}\label{eq:ch03-steepest}
+  \Delta^\star = \argmin_{\norm{\Delta}\le\rho}\ \langle \mat{G}, \Delta\rangle ,
+\end{equation}
+and the answer depends entirely on which norm measures ``a step of size
+$\rho$''. Figure~\ref{fig:ch03-balls} shows three choices.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\small]
+  % (a) Euclidean
+  \begin{scope}
+    \draw[lmfaint] (-1.45,0) -- (1.45,0); \draw[lmfaint] (0,-1.45) -- (0,1.45);
+    \fill[accent!10] (0,0) circle (1);
+    \draw[accent, thick] (0,0) circle (1);
+    \draw[->, thick, lmcoral] (0,0) -- (0.95,0.32) node[right, font=\footnotesize] {$\vect{g}$};
+    \draw[->, very thick, accent!80!black] (0,0) -- (-0.948,-0.316);
+    \fill[accent!80!black] (-0.948,-0.316) circle (1.6pt);
+    \node[font=\footnotesize, text=accent!80!black, anchor=north] at (-0.45,-1.05) {$-\rho\,\vect{g}/\norm{\vect{g}}_2$};
+    \node[align=center] at (0,-2.15) {(a) Euclidean ball\\[-1pt]{\footnotesize gradient descent}};
+  \end{scope}
+  % (b) max norm
+  \begin{scope}[xshift=4.2cm]
+    \draw[lmfaint] (-1.45,0) -- (1.45,0); \draw[lmfaint] (0,-1.45) -- (0,1.45);
+    \fill[accent!10] (-1,-1) rectangle (1,1);
+    \draw[accent, thick] (-1,-1) rectangle (1,1);
+    \draw[->, thick, lmcoral] (0,0) -- (0.95,0.32) node[right, font=\footnotesize] {$\vect{g}$};
+    \draw[->, very thick, accent!80!black] (0,0) -- (-1,-1);
+    \fill[accent!80!black] (-1,-1) circle (1.6pt);
+    \node[font=\footnotesize, text=accent!80!black, anchor=north west] at (-1.1,-1.02) {$-\rho\operatorname{sign}(\vect{g})$};
+    \node[align=center] at (0,-2.15) {(b) max-norm box\\[-1pt]{\footnotesize sign descent}};
+  \end{scope}
+  % (c) spectral: what a matrix does to the unit circle
+  \begin{scope}[xshift=8.6cm]
+    \draw[lmfaint] (-1.45,0) -- (1.45,0); \draw[lmfaint] (0,-1.45) -- (0,1.45);
+    \draw[lmfaint, dashed] (0,0) circle (1);
+    \draw[lmcoral, thick, rotate=25] (0,0) ellipse (1.25 and 0.22);
+    \draw[accent, very thick] (0,0) circle (0.93);
+    \node[font=\footnotesize, text=lmcoral!85!black] at (1.25,0.95) {$\mat{G}$};
+    \node[font=\footnotesize, text=accent!80!black] at (-1.05,1.05) {$\mat{U}\mat{V}\T$};
+    \node[align=center] at (0,-2.15) {(c) spectral-norm ball\\[-1pt]{\footnotesize orthogonalised update}};
+  \end{scope}
+\end{tikzpicture}
+\caption{Steepest descent depends on how you measure a step. (a) Among all
+steps of Euclidean length $\rho$, the best is straight down the gradient
+$\vect{g}$ (coral). (b) Among all steps that move no coordinate by more than
+$\rho$, the best goes to a corner of the box: $-\rho\operatorname{sign}(\vect
+g)$. (c) For a matrix, picture what it does to the unit circle of inputs
+(dashed). A typical gradient $\mat{G} = \mat{U}\mat{\Sigma}\mat{V}\T$
+stretches one direction far more than the others (coral ellipse). Among all
+updates that stretch no input by more than $\rho$, the best stretches every
+direction by exactly $\rho$ (gold circle): the orthogonalised gradient
+$\mat{U}\mat{V}\T$.}
+\label{fig:ch03-balls}
+\end{figure}
+
+\paragraph{The Euclidean norm.} If $\norm{\Delta}_F \le \rho$, the
+Cauchy--Schwarz inequality (\seevol{1}{Chapter 2}) says $\langle \mat{G},
+\Delta\rangle \ge -\norm{\mat{G}}_F\norm{\Delta}_F \ge -\rho\norm{\mat{G}}_F$,
+with equality when $\Delta$ points exactly opposite $\mat{G}$. So $\Delta^\star
+= -\rho\,\mat{G}/\norm{\mat{G}}_F$: gradient descent.
+
+\paragraph{The max norm.} If every entry satisfies $\abs{\Delta_{ij}} \le
+\rho$, the sum $\sum_{ij}G_{ij}\Delta_{ij}$ splits into independent terms,
+and each is smallest when $\Delta_{ij} = -\rho\operatorname{sign}(G_{ij})$,
+giving $-\rho\abs{G_{ij}}$. So $\Delta^\star = -\rho\operatorname{sign}(\mat
+G)$: sign descent, the skeleton of Adam. Adam with its dimmer turned all the
+way up, in other words, is steepest descent in a geometry where the size of
+a step is its largest single entry.
+
+\paragraph{The spectral norm.} A weight matrix is not a bag of entries: it
+is a machine that maps input vectors to output vectors, and what we care
+about is how much a step changes its outputs. The \emph{spectral norm}
+$\norm{\Delta}_{\mathrm{op}}$ (also called the operator norm) is the most
+that $\Delta$ can stretch any unit vector, $\max_{\norm{\vect x}=1}
+\norm{\Delta\vect x}$, which is its largest singular value
+(\seevol{1}{Chapter 6}). Write the gradient's singular value decomposition
+as $\mat{G} = \sum_i \sigma_i\vect u_i\vect v_i\T$. Then
+\begin{equation*}
+  \langle \mat{G}, \Delta\rangle = \sum_i \sigma_i\,\vect u_i\T\Delta\vect v_i ,
+\end{equation*}
+because $\langle \vect u\vect v\T, \Delta\rangle = \sum_{ij}u_iv_j\Delta_{ij}
+= \vect u\T\Delta\vect v$. Each $\vect u_i\T\Delta\vect v_i$ is the
+component along the unit vector $\vect u_i$ of $\Delta$ applied to the unit
+vector $\vect v_i$, so by Cauchy--Schwarz it is at least $-\norm{\Delta\vect v_i} \ge
+-\norm{\Delta}_{\mathrm{op}} \ge -\rho$. Hence $\langle\mat G,\Delta\rangle
+\ge -\rho\sum_i\sigma_i$, and the choice
+\begin{equation}\label{eq:ch03-polar}
+  \Delta^\star = -\rho\,\mat{U}\mat{V}\T = -\rho\sum_i\vect u_i\vect v_i\T
+\end{equation}
+achieves it, because $\vect u_i\T(\vect u_j\vect v_j\T)\vect v_i$ is $1$
+when $i = j$ and $0$ otherwise (the $\vect u$s are orthonormal, and so are
+the $\vect v$s). The steepest step keeps the gradient's singular
+\emph{vectors} and throws away its singular \emph{values}: every direction
+the gradient cares about gets stretched by exactly $\rho$. It is the matrix
+version of taking the sign.
+
+\begin{whybox}{Why is the spectral norm the ``right'' one for a weight matrix?}
+Because it is the one that controls what the network computes. A layer
+maps its input $\vect x$ to $\mat W\vect x$; after a step it maps it to
+$(\mat W+\Delta)\vect x$, a change of $\Delta\vect x$, whose length is at
+most $\norm{\Delta}_{\mathrm{op}}\norm{\vect x}$. The max norm, which Adam
+controls, bounds this only loosely: a matrix with every entry equal to
+$\rho$ has spectral norm $\rho\sqrt{mn}$, and it achieves that on the
+all-ones input, precisely the kind of aligned input that training produces
+(Section~\ref{sec:ch03-width}). Measured in RMS units, the natural size for
+activations, $\mathrm{rms}(\Delta\vect x) \le \sqrt{n_{\text{in}}/n_{\text{out}}}\,
+\norm{\Delta}_{\mathrm{op}}\,\mathrm{rms}(\vect x)$ (multiply and divide by the
+$\sqrt{\text{length}}$ of each vector). Hold that factor fixed and you have
+fixed the change in every layer's output at every width, which is exactly
+what $\mu$P set out to do. Greg Yang, James Simon and Jeremy Bernstein
+made this argument in 2023 (``A spectral condition for feature
+learning''), and Bernstein and Laker Newhouse turned it into a recipe for
+optimisers in 2024.
+\end{whybox}
+
+Figure~\ref{fig:ch03-spectra} shows why this matters in practice. It takes
+one of the organism's weight matrices partway through training and plots
+the singular values of four candidate updates: the momentum $\mat{M}$
+(a smoothed gradient), Adam's direction, plain sign descent, and the
+orthogonalised momentum.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch03_spectra.pdf}
+  \caption{How four candidate updates share out their size. Singular values,
+  each divided by the largest, for (a) the MLP input matrix ($64\times256$)
+  and (b) the attention matrix ($64\times192$) of block 2 of the default
+  organism at step 300 (seed 0): the momentum $\mat{M}$, Adam's direction,
+  the sign of the momentum, and five Newton--Schulz steps applied to the
+  momentum. Notice how fast the momentum's spectrum falls, and how much
+  flatter each successive candidate is.}
+  \label{fig:ch03-spectra}
+\end{figure}
+
+The momentum's singular values fall steeply. The MLP matrix has 64 of
+them; the largest is $3.3$ times the tenth and over $6{,}000$ times the
+last. A handy one-number summary is the \emph{effective rank}
+$\norm{\mat A}_F^2/\norm{\mat A}_{\mathrm{op}}^2 = \sum_i\sigma_i^2/\sigma_1^2$,
+the number of equally strong directions that would add up to the same
+total size. For the momentum it is $4.4$. Adam's entry-by-entry
+normalisation flattens the spectrum only slightly ($4.7$), the sign a
+little more ($7.2$), and Newton--Schulz a great deal ($34$; it would be
+higher still, but the last few singular values started below about $0.002$
+of the Frobenius norm, too small for five iterations to lift).
+
+Why should we care how an update shares out its size? Because its RMS
+fixes its Frobenius norm, and then the effective rank decides its spectral
+norm, the most it can stretch any input. For this matrix, at equal RMS,
+Adam's update has $2.7$ times the spectral norm of Muon's (the ratios
+$\norm{\cdot}_{\mathrm{op}}/\norm{\cdot}_F$ are $0.46$ and $0.17$). The
+same step size, by Adam's accounting, pushes Adam's favourite input
+direction almost three times as hard. Across the three matrices we
+measured and steps 50, 300 and 600, Adam's effective rank never exceeds
+$5$, and the orthogonalised update's never falls below $22$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch03_newton.pdf}
+  \caption{Newton--Schulz iterations act on singular values one at a time.
+  (a) One step of the classic cubic and of Muon's quintic. (b) The effect
+  of $n$ quintic steps (gold, darker for more steps) and of five cubic
+  steps (blue) on a singular value $\sigma$. Five quintic steps map
+  everything from about $0.002$ to $1$ into the shaded band $[0.68, 1.2]$;
+  five cubic steps leave $\sigma = 0.001$ at $0.0076$.}
+  \label{fig:ch03-newton}
+\end{figure}
+
+\subsection{Orthogonalising without an SVD}
+
+Computing $\mat U\mat V\T$ by a full singular value decomposition at every
+step, for every matrix, would be slow on a GPU. The trick that makes the
+idea practical is to notice what odd polynomials do to a matrix. If $\mat X
+= \mat U\mat\Sigma\mat V\T$, then
+\begin{equation*}
+  \mat X\mat X\T\mat X = \mat U\mat\Sigma\mat V\T\mat V\mat\Sigma\mat U\T
+  \mat U\mat\Sigma\mat V\T = \mat U\mat\Sigma^3\mat V\T ,
+\end{equation*}
+using $\mat V\T\mat V = \mat I$ and $\mat U\T\mat U = \mat I$. So
+$a\mat X + b\,\mat X\mat X\T\mat X$ is $\mat U(a\mat\Sigma +
+b\mat\Sigma^3)\mat V\T$, and in general any odd polynomial $p$ applied this
+way acts on the singular values one at a time and leaves the singular
+vectors alone. Choose $p$ so that iterating it drives every number in
+$(0,1]$ towards $1$, scale $\mat X$ so that its singular values start in
+that range (dividing by the Frobenius norm guarantees it, since
+$\norm{\mat X}_F^2 = \sum\sigma_i^2 \ge \sigma_{\max}^2$), and a few matrix
+multiplications approximate $\mat U\mat V\T$. This is the
+\emph{Newton--Schulz} iteration. The classic choice $p(\sigma) =
+\tfrac32\sigma - \tfrac12\sigma^3$ converges to $1$ but slowly from small
+$\sigma$, since near zero it only multiplies by $1.5$ per step. Keller
+Jordan's Muon uses a quintic, $p(\sigma) = 3.4445\,\sigma - 4.7750\,\sigma^3 +
+2.0315\,\sigma^5$, tuned to blow small singular values up fast at the price
+of not converging exactly: Figure~\ref{fig:ch03-newton} shows that after
+five steps it sends everything from about $0.002$ to $1$ into the band
+$[0.68, 1.2]$.
+
+\begin{definition}{Muon}{ch03-muon}
+For each hidden weight matrix $\mat{W}\in\R^{m\times n}$ (attention and MLP
+matrices; not embeddings, readout or gains), with momentum $\mat B_k =
+\beta\mat B_{k-1} + \mat G_k$, Muon updates
+\begin{equation*}
+  \mat W_k = \mat W_{k-1} - \eta_k\,c_{m,n}\,\mathrm{NS}_5\!\left(\frac{\mat B_k}{\norm{\mat B_k}_F}\right)
+  - \eta_k\lambda\mat W_{k-1},
+\end{equation*}
+where $\mathrm{NS}_5$ is five steps of the quintic Newton--Schulz iteration
+and $c_{m,n}$ is a shape-dependent scale. All other parameters are trained
+with AdamW. The organism's version uses $\beta = 0.9$ and $c_{m,n} = 0.2\sqrt{\max(m,n)}\,\sqrt{\max(1, m/n)}$.
+\end{definition}
+
+The scale $c_{m,n}$ deserves a word, because it decides what ``the same
+learning rate'' means. An $m\times n$ matrix with all $\min(m,n)$ singular
+values equal to $1$ has squared Frobenius norm $\min(m,n)$, so its RMS is
+$\sqrt{\min(m,n)/(mn)} = 1/\sqrt{\max(m,n)}$. Multiplying by
+$0.2\sqrt{\max(m,n)}$, the rescaling Moonshot AI proposed in its 2025
+report on scaling Muon, brings every orthogonalised update to an RMS of
+$0.2$, close to AdamW's $0.21$ from Section~\ref{sec:ch03-sign}. The extra
+$\sqrt{\max(1, m/n)}$ is a shape correction borrowed from Keller Jordan's
+original code; with the organism's layout it doubles the step of the one
+matrix in each block with more rows than columns, the $256\times64$ MLP
+output matrix. (The momentum here has no $(1-\beta)$ in
+front of $\mat G_k$, unlike Adam's. It doesn't matter: dividing by the
+Frobenius norm removes any overall scale.)
+
+\begin{predict}{Muon against AdamW}
+Train the organism with \texttt{optimizer="muon"} (Muon on the eight
+attention and MLP matrices, an Adam-like update on embeddings, readout and
+gains, using the same $\eta$), sweeping $\eta\in\{1.5, 3, 6, 12, 24,
+48\}\times10^{-3}$, and compare the best with AdamW's best from
+Figure~\ref{fig:ch03-sign}, each judged by the mean of three seeds.
+Measured: best Muon loss minus best AdamW loss.
+\begin{enumerate}[label=(\alph*)]
+\item Below $-0.02$: Muon wins, even on a model this small.
+\item Between $-0.02$ and $0.02$: a tie.
+\item Above $0.02$: AdamW wins.
+\end{enumerate}
+\end{predict}
+
+There are arguments both ways. For Muon: the spectra above say each of
+its steps is spent far more evenly, so it should tolerate larger steps.
+Against: the organism's matrices are only 64 wide, so there are few
+directions to spread a step over, and published gains for Muon come from
+models with matrices hundreds or thousands wide, trained for far longer.
+
+\begin{reveal}
+The answer is (a), by a wide margin (Figure~\ref{fig:ch03-muon}). Muon's best rate was $\eta =
+2.4\times10^{-2}$, with final losses of $1.728$, $1.720$ and $1.720$
+(mean $1.723$), against AdamW's $2.084$: Muon is $0.36$ nats better, and
+its three seeds agree to within $0.01$. Seed 0 of the Muon run passed
+AdamW's mean final loss between steps 200 and 250 of 600 (we evaluate every
+50 steps). At matched learning rates, where
+the two take steps of almost the same RMS ($0.25\eta$ for Muon and
+$0.21\eta$ for AdamW), Muon is ahead at every rate from $3\times10^{-3}$ up, and
+it keeps improving at rates where AdamW has already started to fail.
+
+Two cautions keep this in proportion. First, it is one small model trained
+for 600 steps. The largest published comparison, Moonshot AI's, estimated
+that Muon reaches a given loss with roughly half of AdamW's training
+compute, a large gain but a smaller one than ``AdamW's final loss in well
+under half the steps'' here, and how the gap changes with training length is
+exactly the kind of thing a 600-step experiment cannot tell you. Second, we tuned only the learning rate. AdamW might
+close some of the gap with a different $\beta_2$ (which we saw help), a
+different schedule or a different weight decay, and Muon has knobs we did
+not touch either. What the experiment does show is the mechanism at work.
+Figure~\ref{fig:ch03-spectra} says AdamW's updates spend most of their size
+on a handful of directions; spend the same RMS evenly across all
+directions, as Muon does, and each step can be larger without any single
+direction being pushed too hard.
+\end{reveal}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ch03_muon.pdf}
+  \caption{Muon, AdamW and sign descent on the organism. Final validation
+  loss against peak learning rate; connected dots are seed 0, open circles
+  seeds 1 and 2. All three take steps of comparable size per unit of
+  learning rate except sign descent, which is why its curve sits to the
+  left. Notice that Muon's curve is both lower and wider: it is best at four
+  times AdamW's best rate and barely worse at eight times.}
+  \label{fig:ch03-muon}
+\end{figure}
+
+In practice Muon is only for the two-dimensional hidden matrices.
+Embeddings, the readout layer and all gains and biases stay on AdamW, so a
+Muon run has two learning rates to set; matching the update RMS to AdamW's,
+as the organism's $c_{m,n}$ does, lets you reuse an AdamW learning rate as a
+starting point. The extra cost is a handful of matrix multiplications per
+matrix per step, small next to the forward and backward passes.
+
+\begin{history}{Muon (2024--2025)}
+Muon was introduced by Keller Jordan in a blog post in late 2024, after it
+set a run of speed records in a community competition to train a small
+GPT-2-style model to a target loss as fast as possible. The orthogonalised
+update itself has older roots: the Shampoo optimiser of Vineet Gupta,
+Tomer Koren and Yoram Singer (2018) preconditions each side of a weight
+matrix, and without its running averages its update reduces to exactly
+$\mat U\mat V\T$, a connection Jeremy Bernstein and Laker Newhouse spelled
+out in their 2024 note ``Old optimizer, new norm''. In 2025 Moonshot AI
+reported that Muon, with weight decay added and its update rescaled to
+match AdamW's RMS, scaled to large language models, and used a variant to
+train their Kimi K2 model.
+\end{history}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch03-summary}
+
+Every optimiser in this chapter answers the same question, ``how big is
+this step?'', and they differ only in how they measure. Adam, at heart,
+measures by the largest single entry, which makes its steps nearly
+independent of the gradient's size and turns it into sign descent with a
+signal-to-noise dimmer; $\epsilon$ marks the line in gradient units below which it falls
+back to slow SGD, and the two $\beta$s set how much history its numerator
+and denominator remember. Because the step size is fixed, the size of the
+weights becomes the other half of the learning rate, and weight decay sets
+it: an equilibrium RMS of $\sqrt{\eta/2\lambda}$ and a turning rate set by
+$\eta\lambda$. Measured per entry, a step does more damage the wider the
+layer, which is why the best learning rate drifts with width and why $\mu$P
+rescales it. Measure the step instead by how much it can stretch an input,
+the spectral norm, and the steepest step is the orthogonalised gradient:
+Muon.
+
+\begin{recap}
+\begin{itemize}
+\item You can explain why Adam's update RMS is nearly constant while the
+  gradient norm varies severalfold, using the dimmer
+  \eqref{eq:ch03-dimmer}.
+\item You can say when $\epsilon$ matters, in gradient units, and show that
+  scaling the loss by $c$ is the same as dividing $\epsilon$ by $c$.
+\item You can describe what $\beta_1$ and $\beta_2$ each remember, and what
+  goes wrong when either memory is the wrong length.
+\item You can derive the equilibrium weight RMS $\sqrt{\eta/2\lambda}$ for
+  AdamW, its timescale $1/(2\eta\lambda)$, and the rotation rate
+  $\sqrt{2\eta\lambda}$.
+\item You can explain why an $L_2$ penalty inside Adam behaves differently
+  from decoupled weight decay on a real network.
+\item You can explain why the best learning rate drifts with width under the
+  standard parametrisation, and what $\mu$P does and does not transfer.
+\item You can derive steepest descent under the Euclidean, max and spectral
+  norms, and explain why Newton--Schulz iterations approximate
+  $\mat U\mat V\T$.
+\end{itemize}
+\end{recap}
+
+Throughout this chapter the loss surface has been a backdrop: we asked how
+big a step is without asking what it is stepping across. Chapter~\ref{ch:04}
+turns to the landscape itself, and to some of its strangest features: why
+the loss drops abruptly when the learning rate decays, what the edge of
+stability is, and whether the flatness of a minimum tells you anything at
+all.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+\item \easy \label{exr:ch03-eps-words} A colleague says: ``$\epsilon=10^{-8}$
+is just numerical safety; it can't affect training.'' In a few sentences,
+explain when that is true and when it is false, using the idea that
+$\epsilon$ has the units of a gradient. Then explain why switching the loss
+from a mean over tokens to a sum over tokens barely affects an Adam run but
+changes an SGD run completely.
+
+\item \easy \label{exr:ch03-memory} (a) How many steps does it take until the
+bias correction $1-\beta_2^k$ exceeds $0.99$, for $\beta_2 = 0.95$ and for
+$\beta_2 = 0.999$? (b) An exponential average with factor $\beta$ of
+independent numbers with variance $1$ has variance $(1-\beta)/(1+\beta)$.
+Compute its RMS for $\beta = 0.9$ and $\beta = 0.99$, and say what this
+means for the size of a single Adam step on a pure-noise coordinate.
+
+\item \medium \label{exr:ch03-llm} A language model is trained with AdamW at
+a peak learning rate of $3\times10^{-4}$ and $\lambda = 0.1$ for $100{,}000$
+steps. (a) Using \eqref{eq:ch03-equil} and \eqref{eq:ch03-relax}, compute
+the equilibrium weight RMS and the timescale $1/(2\eta\lambda)$ at the peak
+rate, and compare the timescale with the run. (b) Do the same for the
+organism. (c) What $\lambda$ would make the timescale at peak rate a tenth of
+the 100{,}000-step run, and what would the equilibrium RMS then be?
+
+\item \medium \label{exr:ch03-sgd-equil} Repeat the derivation of
+\eqref{eq:ch03-equil} for SGD with decoupled weight decay,
+$w_k = (1-\eta\lambda)w_{k-1} - \eta g_k$, where the $g_k$ are independent
+with mean $0$ and variance $\sigma^2$. Show that the equilibrium RMS is about
+$\sigma\sqrt{\eta/2\lambda}$. What happens to it if the loss is multiplied by
+$10$, and what happens to AdamW's?
+
+\item \medium \label{exr:ch03-clip} Show that, with global gradient clipping at
+threshold $\tau$, training Adam on the loss $c\,\mathcal{L}$ is exactly the
+same algorithm as training it on $\mathcal{L}$ with clipping threshold
+$\tau/c$ and stabiliser $\epsilon/c$. (Clipping replaces $\vect g$ by
+$\vect g\min(1, \tau/\norm{\vect g})$.)
+
+\item \hard \label{exr:ch03-l1} (a) Solve the steepest-descent problem
+\eqref{eq:ch03-steepest} for vectors when the step is measured by the
+$\ell_1$ norm $\norm{\Delta}_1 = \sum_i\abs{\Delta_i}$. Which familiar
+algorithm do you get? (b) For the spectral norm, show that the minimum value
+of $\langle\mat G,\Delta\rangle$ is $-\rho\sum_i\sigma_i$. (c) For $\mat G =
+\diag(3, 1)$ compare the first-order decrease $-\langle\mat G,\Delta\rangle$
+of the orthogonalised step with that of the gradient step rescaled to the
+same spectral norm $\rho$.
+
+\item \hard \label{exr:ch03-ns} (a) Show that $p(\mat X) = a\mat X +
+b\,\mat X\mat X\T\mat X + c\,(\mat X\mat X\T)^2\mat X$ equals $\mat
+U\,p(\mat\Sigma)\,\mat V\T$ when $\mat X = \mat U\mat\Sigma\mat V\T$ is a
+(thin) singular value decomposition. (b) For the classic cubic $p(\sigma) =
+\tfrac32\sigma-\tfrac12\sigma^3$, show that $\sigma=1$ is a fixed point with
+$p'(1) = 0$, and explain what that implies about convergence near $1$. (c)
+Compute Muon's quintic at $\sigma = 1$ and at small $\sigma$. Why might its
+designer have accepted a polynomial that does not even fix $1$?
+
+\item \medium \label{exr:ch03-code} In at most 20 lines of NumPy, implement
+five quintic Newton--Schulz steps, apply them to a $64\times256$ matrix made
+of a rank-3 signal plus a little Gaussian noise, and print the largest and
+smallest singular values before and after, and the relative Frobenius error
+against $\mat U\mat V\T$ from \texttt{np.linalg.svd}.
+
+\item \medium \label{exr:ch03-design-wd} \emph{Design a prediction question.}
+Using the thermostat timescale, write a prediction question about when weight
+decay matters on the organism: the exact configuration changes, what is
+measured, three to five options, and your own prediction with its
+reasoning. Then run it with three seeds per arm.
+
+\item \medium \label{exr:ch03-design-clip} \emph{Design a prediction question.}
+The claim of Section~\ref{sec:ch03-sign} is that Adam's step does not depend
+on the size of the gradient. Design a prediction question that tests it
+through the gradient-clipping threshold of the organism (the
+\texttt{grad\_clip} option), including an arm where you expect the claim to
+fail and why. Predict, then run it.
+\end{exlist}

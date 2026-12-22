@@ -1,0 +1,1306 @@
+\chapter{The Learning Rate Is (Almost) Everything}\label{ch:02}
+
+Suppose a genie lets you tune exactly one hyperparameter of a neural network
+before you train it, and you must take the defaults for everything else.
+Which one do you pick? Ask a room of people who train models for a living
+and almost every hand goes up for the same answer: the learning rate.
+Andrej Karpathy once joked on Twitter that 3e-4 is the best learning rate for
+Adam, full stop; the joke works because everyone has spent days discovering
+that there is no such number.\sidenote{This chapter leans on gradient descent
+on a quadratic (\seevol{2}{Chapter 5}), minibatch noise (\seevol{2}{Chapter 7}),
+Adam and schedules (\seevol{5}{Chapter 6}) and scaling laws
+(\seevol{8}{Chapter 3}).}
+
+Our model organism agrees with the room. Doubling its default learning rate
+lowers its final loss by about 0.09 nats per character. Setting it four
+times higher than the best value costs about 0.4 nats, roughly twice what you would gain by
+making the model 3.6 times bigger (Section~\ref{sec:ch02-scaling}). And the
+learning rate never travels alone: change the batch size, the warmup, the
+schedule or the length of training, and the best rate moves with it. A good
+share of the folk wisdom about those other knobs is folk wisdom about the
+learning rate in disguise.
+
+\begin{predict}{The shape of a learning-rate sweep}
+\textbf{Experiment.} Train the default organism (AdamW, cosine schedule with
+2\% warmup, 600 steps of 32 sequences) at nine peak learning rates spaced by
+factors of two, from $3.75\times10^{-4}$ up to $9.6\times10^{-2}$, two seeds
+each. \textbf{Measured:} final validation loss against $\log\eta$.
+
+\textbf{(i)} Which picture do you expect?
+\begin{enumerate}[label=(\alph*), nosep]
+  \item A symmetric U: being $4\times$ too small costs about as much as being $4\times$ too big.
+  \item A gentle slope on the small side, a steep wall on the large side.
+  \item A steep wall on the small side, a gentle slope on the large side.
+  \item Nearly flat: anything within a factor of 16 of the best is fine.
+\end{enumerate}
+\textbf{(ii)} At the largest rate, $9.6\times10^{-2}$ ($32\times$ the default), the run
+\begin{enumerate}[label=(\alph*), nosep]
+  \item diverges: the loss becomes \texttt{NaN} or explodes;
+  \item trains, but ends worse than the \emph{smallest} rate in the grid;
+  \item ends within 0.1 nats of the best.
+\end{enumerate}
+\end{predict}
+
+% ---------------------------------------------------------------------------
+\section{A sweep, and the shape of the U}\label{sec:ch02-sweep}
+
+The sweep follows Chapter~\ref{ch:01}'s two habits: the grid is geometric,
+each point twice the last, and it extends well past the optimum on both
+sides. Everything except the peak learning rate is held at its default, and
+each point is trained from two seeds, which change both the initialisation
+and the order of the batches. That is 18 runs of 600 steps, roughly ten
+minutes of an idle four-core CPU.
+
+Before looking, think about what goes wrong at each end. Too small a rate,
+and the run simply doesn't get far in 600 steps: the cost is progress left
+on the table, and it grows as the rate shrinks. Too large a rate, and steps
+overshoot; on a plain quadratic that means divergence, but this recipe has
+three brakes a quadratic lacks: Adam caps each weight's step near $\eta$,
+clipping caps the gradient, and layer norms rescale whatever comes through.
+Which side is steeper, and whether the largest rate blows up, depends on how
+well those brakes hold.
+
+\begin{reveal}
+\textbf{(i) (b), with a twist. (ii) (b).}
+Figure~\ref{fig:ch02-sweep}(a) shows a lopsided valley. The best grid point is
+$6\times10^{-3}$, at a mean loss of 2.10, twice the default. On the small side
+the loss climbs gently: four times too small ($1.5\times10^{-3}$) costs 0.24
+nats, sixteen times too small costs 0.41. On the large side it climbs twice as
+fast: four times too large ($2.4\times10^{-2}$) costs 0.42. And just past the
+optimum, at $1.2\times10^{-2}$, the two seeds disagree wildly: one reaches 2.06,
+the best single run in the whole sweep, while the other is stuck at 2.43. The
+edge of the valley is not a line but a coin toss.
+
+Nothing diverged. Even at $9.6\times10^{-2}$ the loss stays finite; it is
+simply bad (2.69, worse than the smallest rate's 2.51). The high-rate runs
+fail \emph{softly}. Adam caps the size of every update at roughly $\eta$ per
+weight, gradient clipping caps the gradient, and the layer norms rescale
+whatever comes through, so instead of exploding, an over-driven run gets
+knocked into a poor region early and then crawls. In five of the eight runs
+at $1.2\times10^{-2}$ or above, the loss shoots up within the first ten
+steps, to between 4.7 and 6.8 nats, far above the 3.89 of a uniform guess
+over 49 characters. At $6\times10^{-3}$ and below it never rises above its
+starting value. Both runs at
+$1.2\times10^{-2}$ spike; in panel (b) the lucky one recovers and tracks the
+best runs, while the unlucky one (dashed) lags from then on and sits on a
+plateau near 2.55 between steps 200 and 300.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_lr_sweep.pdf}
+\caption{The organism's learning-rate sweep (default recipe, 600 steps,
+seeds 0 and 1; each dot is one run, the line joins the means). (a) Final
+validation loss. The circled point, $6\times10^{-3}$, is the best; the
+dotted line is the default. (b) Training curves at five settings (10-step
+means). Notice that the small rate (blue) is still descending steeply when
+training ends, while the two runs at $1.2\times10^{-2}$ part ways within the
+first few dozen steps.}
+\label{fig:ch02-sweep}
+\end{widefigure}
+
+The two arms have different causes, and panel (b) already hints at both. On
+the small side, training is \emph{unfinished}: at $7.5\times10^{-4}$ the loss is
+still falling steeply at step 600. These runs are not doing anything wrong;
+they just ran out of time, so their loss would keep improving with more
+steps. On the large side the curves flatten early, at a higher level, as if
+something were stopping them from getting further. A sweep's two arms answer
+different questions: the left one asks ``how far can you get in the time
+allowed?'', the right one ``how much disorder can the optimiser tolerate?''.
+
+This lopsided shape is one of the most reliable regularities in deep-learning
+practice, and it is behind a piece of folk wisdom worth keeping: \emph{when
+unsure, err on the small side}. A rate a little below the optimum costs a
+little; a rate a little above it can cost a lot, and only on some seeds,
+which is worse, because a single run may look fine. The best rate in a sweep
+also tends to sit close to the edge of the cliff, here a factor of two away.
+That is no coincidence, and the next section explains why.
+
+How much does the learning rate matter compared with the other knobs? Here
+is the experiment that settles it for the organism.
+
+\begin{predict}{Which knob matters most?}
+\textbf{Experiment.} Starting from the default recipe (seed 0), change
+\emph{one} setting at a time by a factor of four in each direction: the peak
+learning rate ($3\times10^{-3}$), the weight decay ($0.1$), the
+initialisation scale (\texttt{init\_std}, $0.02$) and the gradient-clipping
+threshold ($1.0$). Separately, remove the warmup. \textbf{Measured:} the
+change in final validation loss.
+
+Rank the five knobs by the largest change they cause. In particular: does
+any knob other than the learning rate move the loss by more than the
+seed-to-seed spread (0.06 at the default)?
+\end{predict}
+
+
+% ---------------------------------------------------------------------------
+\section{A toy that predicts the U: the noisy quadratic model}\label{sec:ch02-nqm}
+
+The organism has about $10^5$ parameters wired together through attention
+and layer norms. Its loss surface is far too complicated to analyse. So we
+will do what physicists do with a pendulum: throw away everything except the
+two ingredients we believe matter, and see how much of the behaviour survives.
+
+The two ingredients are \emph{curvature} and \emph{noise}. Curvature, because
+gradient descent on any smooth function looks, close enough to a minimum, like
+gradient descent on a quadratic bowl (\seevol{2}{Chapter 4}). Noise, because
+every gradient we compute comes from a random minibatch, not from the whole
+dataset (\seevol{2}{Chapter 7}).
+
+\begin{definition}{The noisy quadratic model (NQM)}{ch02-nqm}
+Parameters $\bm{\theta}\in\R^K$. In the eigenbasis of the Hessian, the loss
+is a sum of independent one-dimensional bowls,
+\begin{equation}\label{eq:ch02-nqm-loss}
+\mathcal{L}(\bm{\theta}) = \sum_{i=1}^{K} \tfrac12 h_i\,\theta_i^2 ,
+\end{equation}
+with curvatures $h_i>0$ (the Hessian's eigenvalues). The minimum is
+$\bm{\theta}=\vect{0}$ with loss $0$. A minibatch of $B$ examples gives the
+gradient
+\begin{equation}\label{eq:ch02-nqm-grad}
+g_i = h_i\theta_i + \xi_i, \qquad \xi_i\sim\mathcal{N}\!\left(0,\ c_i/B\right),
+\end{equation}
+independently across directions and steps, where $c_i$ is the variance of a
+\emph{single example's} gradient along direction $i$. SGD with learning rate
+$\eta$ updates $\theta_i \leftarrow \theta_i - \eta g_i$.
+\end{definition}
+
+The model is due to Guodong Zhang, Roger Grosse and colleagues
+(2019),\sidenote{Zhang et al., ``Which Algorithmic Choices Matter at Which
+Batch Sizes? Insights From a Noisy Quadratic Model'' (NeurIPS 2019). Stanford's
+CS\,312 \emph{Deep Learning Alchemy} course builds its batch-size unit on it,
+which is where this chapter got the idea.} who showed that it reproduces how
+real networks respond to batch size, momentum and preconditioning
+surprisingly well.
+
+The noise variance is $c_i/B$ because a minibatch gradient is an average of
+$B$ per-example gradients: if one example's gradient along direction $i$ has
+variance $c_i$ and the examples are drawn independently, the variance of
+their sum is $Bc_i$, and dividing a sum by $B$ divides its variance by $B^2$
+(\seevol{3}{Chapter 2}). So the noise's \emph{standard deviation} falls only
+like $1/\sqrt{B}$. Real per-example gradients are neither Gaussian nor
+independent across directions; the model keeps only their mean and variance,
+which turns out to be what matters for most of what follows.
+
+Because the directions are independent, we can study one of them at a
+time and add up the answers. Drop the subscript $i$ for a moment.
+
+\subsection{One bowl, one noisy ball}
+
+One step of SGD in one direction reads
+\begin{equation}\label{eq:ch02-one-step}
+\theta_{t+1} = \theta_t - \eta\,(h\theta_t + \xi_t) = (1-\eta h)\,\theta_t - \eta\,\xi_t .
+\end{equation}
+Two forces act on $\theta$. The factor $(1-\eta h)$ pulls it towards the
+minimum; the kick $-\eta\xi_t$ shoves it in a random direction. With no noise
+we would recover the deterministic analysis of \seevol{2}{Chapter 5}: the
+iterates shrink geometrically when $\abs{1-\eta h}<1$, which is the famous
+condition $\eta<2/h$, and they blow up otherwise.
+
+With noise, we track the \emph{average squared distance} from the minimum,
+$m_t = \E[\theta_t^2]$, because the loss in this direction is
+$\tfrac12 h\,\theta_t^2$ and its expectation is $\tfrac12 h\,m_t$. Square
+\eqref{eq:ch02-one-step} and take expectations:
+\begin{align}
+m_{t+1} &= (1-\eta h)^2\,\E[\theta_t^2] - 2\eta(1-\eta h)\,\E[\theta_t\xi_t] + \eta^2\,\E[\xi_t^2] \notag\\
+        &= (1-\eta h)^2\, m_t + \eta^2\,\frac{c}{B}. \label{eq:ch02-m-rec}
+\end{align}
+The middle term vanished because the fresh noise $\xi_t$ is independent of
+the current position $\theta_t$ and has mean zero, so
+$\E[\theta_t\xi_t]=\E[\theta_t]\,\E[\xi_t]=0$. The last term used
+$\E[\xi_t^2]=\Var(\xi_t)=c/B$.
+
+Equation~\eqref{eq:ch02-m-rec} is a contraction plus a constant input. If the
+contraction factor $(1-\eta h)^2$ is below one, $m_t$ settles at the value
+$m_\infty$ where input and contraction balance, $m_\infty=(1-\eta h)^2 m_\infty + \eta^2 c/B$.
+Solving,
+\begin{equation}\label{eq:ch02-minf}
+m_\infty = \frac{\eta^2 c/B}{1-(1-\eta h)^2} = \frac{\eta^2 c/B}{\eta h\,(2-\eta h)}
+= \frac{\eta\, c}{B\,h\,(2-\eta h)},
+\end{equation}
+where we expanded $1-(1-\eta h)^2 = 2\eta h-\eta^2h^2 = \eta h(2-\eta h)$.
+The loss this direction contributes when it has settled is
+\begin{equation}\label{eq:ch02-floor}
+\boxed{\;\tfrac12 h\, m_\infty = \frac{\eta\, c}{2B\,(2-\eta h)}\;}
+\;\approx\; \frac{\eta\, c}{4B}\quad\text{when }\eta h\ll 1 .
+\end{equation}
+We will call it the \emph{noise floor}. And to see how fast we approach it,
+subtract the balance equation from \eqref{eq:ch02-m-rec}: the constant input
+cancels and $m_{t+1}-m_\infty = (1-\eta h)^2\,(m_t-m_\infty)$, so
+\begin{equation}\label{eq:ch02-m-closed}
+m_t = (1-\eta h)^{2t}\,(m_0-m_\infty) + m_\infty .
+\end{equation}
+
+\begin{keyidea}
+At a constant learning rate, SGD does not converge to the minimum. Each
+direction relaxes geometrically, at rate $(1-\eta h)^2$ per step, towards a
+noise floor whose height is proportional to $\eta/B$. A bigger step gets you
+to the floor faster, but the floor is higher.
+\end{keyidea}
+
+Figure~\ref{fig:ch02-bowl} shows this trade in a single direction, and
+the numbers behind it are worth working through once by hand.
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_nqm_bowl.pdf}
+\caption{One direction of the noisy quadratic model ($h=1$, $c=1$, $B=1$,
+starting at $\theta_0=4$). (a) One simulated run at each of two learning rates;
+the shaded bands are $\pm$ one standard deviation of the settled distribution,
+$\sqrt{m_\infty}$. (b) The exact expected loss from
+\eqref{eq:ch02-m-closed}. Notice that the large step wins for the first
+35 steps and then loses for ever, and that switching from large to small
+partway through gets the speed of one and the floor of the other.}
+\label{fig:ch02-bowl}
+\end{widefigure}
+
+\begin{example}{Two learning rates on one bowl}{ch02-two-lr}
+Take $h=1$, $c=1$, $B=1$ and $\theta_0=4$, so the starting loss is
+$\tfrac12\cdot 16 = 8$.
+
+\emph{Large step, $\eta=0.6$.} The contraction factor is
+$(1-0.6)^2=0.16$ per step, so the distance to the floor shrinks by a factor of
+six every step: after five steps the transient is
+$0.16^5\approx10^{-4}$ of its starting size. The floor is
+$0.6/(2\cdot1.4)\approx 0.214$.
+
+\emph{Small step, $\eta=0.05$.} The contraction factor is
+$0.95^2=0.9025$, so the transient needs about 46 steps to shrink a
+hundredfold ($0.9025^{46}\approx 0.009$). The floor is
+$0.05/(2\cdot 1.95)\approx 0.0128$, about 17 times lower.
+
+\emph{Who is ahead?} Iterating \eqref{eq:ch02-m-rec}, the small step's
+expected loss drops below the large step's floor of $0.214$ after
+36 steps, and below $0.05$ after 53 steps, a level the large step never
+reaches. Which learning rate is ``better'' depends entirely on how many steps
+you are allowed.
+\end{example}
+
+\subsection{Many bowls: the U appears}
+
+A real network has directions of every curvature. A useful stand-in,
+common in this literature, is a spectrum that falls off like $h_i = 1/i$ for
+$i=1,\dots,1000$, with per-example noise proportional to curvature,
+$c_i=h_i$, and every direction starting at $\E[\theta_i^2]=1$. (Why tie the
+noise to the curvature? For a model trained by maximum likelihood, the
+covariance of per-example gradients near a good fit is close to the Hessian,
+because both approximate the Fisher information of \seevol{3}{Chapter 6}.
+Directions the data pin down sharply are also the ones on which examples
+disagree loudly.) The loss after
+$T$ steps is then the sum of \eqref{eq:ch02-m-closed} over directions,
+\begin{equation}\label{eq:ch02-split}
+\E[\mathcal{L}_T] =
+\underbrace{\sum_i \tfrac12 h_i (1-\eta h_i)^{2T} m_{0,i}}_{\text{unfinished descent}}
+\;+\;
+\underbrace{\sum_i \tfrac12 h_i \bigl(1-(1-\eta h_i)^{2T}\bigr)\, m_{\infty,i}}_{\text{noise}} ,
+\end{equation}
+which is just \eqref{eq:ch02-m-closed} rearranged into the part that remembers
+the starting point and the part that the noise has filled in.
+
+Figure~\ref{fig:ch02-ucurve} plots both parts, and their sum, against $\eta$.
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_nqm_ucurve.pdf}
+\caption{The U-curve of the noisy quadratic model, computed exactly from
+\eqref{eq:ch02-split} ($K=1000$ directions with $h_i=c_i=1/i$, batch $B=8$,
+$T=1000$ steps at a constant learning rate). Notice the three regimes: on
+the left the loss is dominated by descent that has not finished; in the
+middle the noise floor takes over; on the right, as $\eta$ approaches
+$2/h_{\max}=2$, the floor of the steepest direction shoots up and the run
+diverges.}
+\label{fig:ch02-ucurve}
+\end{figure}
+The left arm of the U comes from the shallow directions: with $h_i=10^{-3}$
+and $\eta=10^{-2}$, the contraction per step is
+$(1-10^{-5})^2$, and a thousand steps barely dent the starting loss. The right
+arm comes from the noise floor, which grows linearly in $\eta$. And then
+there is the cliff: the steepest direction, $h_{\max}=1$, stops contracting
+at $\eta=2$, and \eqref{eq:ch02-floor} has $2-\eta h_{\max}$ in its
+denominator, so its floor heads to infinity as we approach the edge. A
+quadratic gives you no warning beyond that: one step past the edge and the
+iterates grow geometrically.
+
+Put Figure~\ref{fig:ch02-ucurve} next to the organism's sweep in
+Figure~\ref{fig:ch02-sweep}(a) and the family resemblance is plain: a gentle
+arm on the small side made of unfinished descent, a rising arm on the large
+side, and a cliff. The toy also explains why the best rate sits so close to
+the edge. The unfinished-descent term shrinks \emph{exponentially} in $\eta T$,
+while the noise floor grows only \emph{in proportion} to $\eta$. Doubling
+$\eta$ roughly squares each shallow direction's leftover factor $(1-\eta h)^{2T}$ (a number below one) but
+merely doubles the floor, so raising $\eta$ keeps paying until the
+curvature limit stops it. With a thousand steps the best constant rate in
+Figure~\ref{fig:ch02-ucurve} is about 0.57, within a factor of four of the
+cliff at 2.
+
+What the toy cannot do is fail softly, or fail on one seed and not another.
+A quadratic either converges or diverges, and its curvature does not care
+what the optimiser does. A network's curvature does care: large steps can
+push it into sharper or flatter regions, which is the subject of
+Chapter~\ref{ch:04}. Adam also rescales every coordinate, which changes what
+``the same $\eta$'' means (Chapter~\ref{ch:03}). The toy is a map of the
+territory's main roads, not of every building.
+
+It also answers the ranking question we posed at the end of the last
+section. In the NQM the learning rate appears in \emph{both} terms of
+\eqref{eq:ch02-split}: it sets how fast the shallow directions travel and how
+loud the noise is in the steep ones. Most other knobs touch only one thing.
+The initialisation scale, for example, only changes the starting point
+$m_{0,i}$, which is forgotten at a geometric rate.
+
+So the toy predicts a clear winner, and the initialisation scale should
+barely register. The organism half agrees.
+
+\begin{reveal}
+\textbf{The learning rate, and, to most people's surprise, the
+initialisation scale.} Figure~\ref{fig:ch02-sensitivity} has the results.
+Dividing the learning rate by four costs 0.22 and 0.29 nats on two seeds.
+Multiplying it by four lands on the coin-toss point of
+Figure~\ref{fig:ch02-sweep}: one seed gains 0.16 and the other loses 0.28.
+Weight decay, the clipping threshold and the warmup all stay inside the
+seed-to-seed spread, moving the loss by 0.04 nats or less.
+
+The initialisation scale is the odd one out. On seed 0, \texttt{init\_std}
+of $0.005$ costs 0.10 nats and $0.08$ \emph{gains} 0.21. That was large
+enough to need checking, so we repeated both settings with two more seeds.
+On each of three seeds the larger initialisation gains between 0.14 and
+0.21 nats (it reaches 2.01, 2.01 and 2.02, against 2.22, 2.16 and 2.18 at the
+default), and the smaller one costs between 0.10 and 0.16. Changing a single number that the toy said
+would be forgotten does about as much as tuning the learning rate.
+\end{reveal}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_sensitivity.pdf}
+\caption{One knob at a time. Each row changes one setting of the default
+recipe by a factor of four down (circles) or up (squares), or removes the
+warmup (diamonds); the horizontal position is the change in final validation
+loss relative to the default run with the same seed. Filled markers are seed
+0, hollow ones other seeds. Notice that only two rows leave the grey band of
+seed-to-seed noise, and that the initialisation scale is one of them.}
+\label{fig:ch02-sensitivity}
+\end{figure}
+
+Why is the toy so wrong about the initialisation? One clue is where the
+default came from. The value $0.02$ is the one OpenAI used for GPT-1 and
+GPT-2; GPT-1 and the smallest GPT-2 are both 768 wide. There it is within a factor of two
+of the classic ``fan-in'' scale $1/\sqrt{768}\approx0.036$ that keeps each
+layer's outputs about as large as its inputs (\seevol{5}{Chapter 5}). Our
+organism is 64 wide, where the fan-in scale is $1/\sqrt{64}=0.125$. It
+inherited the initialisation of a model twelve times wider, which for its
+own width is six times too small, and $0.08$ is much closer to the natural
+scale. A second clue is that Adam moves every weight by
+roughly $\eta$ per step whatever its size (Section~\ref{sec:ch02-warmup}), so
+the initialisation scale sets how big a step of size $\eta$ is
+\emph{relative} to the weights. The two knobs are entangled.
+Chapter~\ref{ch:03} makes this precise (it is the heart of $\mu$P), and
+Chapter~\ref{ch:05} looks at what the initial scale does to the signals
+inside a network. The noisy quadratic model, whose curvature ignores where
+you start, can say nothing about either. It is a guide to the learning
+rate's interaction with \emph{noise and curvature}, not to everything that
+happens in a network. And as we are about to see, nearly every other knob in
+this chapter acts \emph{through} the learning rate.
+
+
+% ---------------------------------------------------------------------------
+\section{Batch size, gradient noise and the critical batch}\label{sec:ch02-batch}
+
+If the noise floor is proportional to $\eta/B$, then batch size and learning
+rate are tangled together. Doubling $B$ halves the noise; does it also let us
+double $\eta$? Every large training run in the world depends on the answer,
+because a bigger batch is how you keep more GPUs busy at once.
+
+\subsection{The linear scaling rule, derived}
+
+Go back to one direction and suppose the steps are small, $\eta h\ll1$. Two
+approximations then become very accurate: $(1-\eta h)^{2t}\approx e^{-2\eta h t}$
+(because $\log(1-x)\approx -x$ for small $x$) and
+$m_\infty\approx \eta c/(2Bh)$ (dropping $\eta h$ next to $2$ in
+\eqref{eq:ch02-minf}). Substituting both into \eqref{eq:ch02-m-closed},
+\begin{equation}\label{eq:ch02-small-step}
+m_t \;\approx\; e^{-2h\,(\eta t)}\, m_0 \;+\; \frac{c}{2h}\,\frac{\eta}{B}\,\Bigl(1-e^{-2h\,(\eta t)}\Bigr).
+\end{equation}
+Look at where $\eta$, $B$ and $t$ appear: only in the combinations $\eta t$
+(how far the optimiser has travelled) and $\eta/B$ (how much noise each unit
+of travel injects). Now multiply the batch by $k$, the learning rate by $k$,
+and divide the number of steps by $k$. Then $\eta t$ and $\eta/B$ are both
+unchanged, so \emph{the whole expected loss curve is unchanged}, while we
+used $k$ times fewer steps and exactly the same number of examples, $Bt$.
+
+That is the \emph{linear scaling rule}: in the small-step regime, a batch $k$
+times larger with a learning rate $k$ times larger reaches the same loss in
+$k$ times fewer steps. Priya Goyal and colleagues used it in 2017 to train a
+ResNet-50 on ImageNet with batches of 8192 images in one hour, matching the
+small-batch accuracy.\sidenote{Goyal et al., ``Accurate, Large Minibatch SGD:
+Training ImageNet in 1 Hour'' (2017). They also needed a gradual warmup, which
+we meet in Section~\ref{sec:ch02-warmup}.}
+
+The rule cannot hold for ever, though.
+Figure~\ref{fig:ch02-nqm-batch} shows what happens in the NQM, computed
+exactly by searching over constant learning rates for the fewest steps that
+reach a target loss: doubling the batch halves the steps for a while, and
+then stops paying.
+
+\begin{whybox}{If the rule is exact, why can't we use a batch of a million?}
+Because the derivation assumed $\eta h\ll 1$ in \emph{every} direction,
+including the steepest. Scaling $\eta$ up by $k$ eventually pushes
+$\eta h_{\max}$ towards $2$, where \eqref{eq:ch02-small-step} stops being a
+good approximation and, a little further, the run diverges. Past that point
+we can grow the batch but not the learning rate, so extra examples per step
+only reduce noise we can no longer exploit: steps stop getting cheaper.
+\end{whybox}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_nqm_batch.pdf}
+\caption{Batch size in the noisy quadratic model (same spectrum as
+Figure~\ref{fig:ch02-ucurve}; for each batch size the constant learning rate
+is tuned to reach the target in the fewest steps). (a) At small batches,
+doubling $B$ halves the steps (dotted lines); past the critical batch
+($\diamond$) the curves flatten. (b) The best learning rate grows in
+proportion to $B$, then hits the stability limit. Notice that the critical
+batch is larger for the lower targets: the closer you get to the minimum, the
+more a big batch is worth.}
+\label{fig:ch02-nqm-batch}
+\end{widefigure}
+
+\subsection{How big is ``big''? The gradient noise scale}
+
+Where exactly does the bend happen? Sam McCandlish, Jared Kaplan, Dario
+Amodei and colleagues at OpenAI gave a beautifully simple estimate in
+2018,\sidenote{``An Empirical Model of Large-Batch Training'' (2018). They
+checked it on tasks from MNIST to Dota\,2.} and it is worth deriving because
+it turns the bend into something you can \emph{measure} on a real network.
+
+The strategy: take one SGD step with a minibatch gradient
+$\vect{g}$,\sidenote{We follow McCandlish et al.\ in writing this step size
+as $\epsilon$. It is a plain learning rate, unrelated to Adam's $\epsilon$.} predict
+the expected improvement with a second-order Taylor expansion, choose the step
+size that maximises it, and see how the answer depends on $B$.
+
+Let $\vect{G}$ be the true (full-data) gradient, $\mat{H}$ the Hessian, and
+$\mat{\Sigma}$ the covariance of a single example's gradient, so the
+minibatch gradient has mean $\vect{G}$ and covariance $\mat{\Sigma}/B$. A step
+$-\epsilon\vect{g}$ changes the loss by approximately
+\begin{equation}
+\mathcal{L}(\bm{\theta}-\epsilon\vect{g}) - \mathcal{L}(\bm{\theta})
+\approx -\epsilon\, \vect{G}\T\vect{g} + \tfrac12\epsilon^2\, \vect{g}\T\mat{H}\vect{g}.
+\end{equation}
+Take the expectation over the minibatch. The first term gives
+$-\epsilon\,\vect{G}\T\vect{G}=-\epsilon\norm{\vect{G}}^2$. For the second,
+write $\vect{g}=\vect{G}+\bm{\xi}$ with $\E[\bm{\xi}]=\vect{0}$; the cross terms
+average to zero and $\E[\bm{\xi}\T\mat{H}\bm{\xi}]=\tr(\mat{H}\,\E[\bm{\xi}\bm{\xi}\T])=\tr(\mat{H}\mat{\Sigma})/B$
+(a scalar equals its own trace, and the trace is linear and cyclic). So
+\begin{equation}\label{eq:ch02-dl}
+\E[\Delta\mathcal{L}(\epsilon)] \approx -\epsilon\norm{\vect{G}}^2
++ \tfrac12\epsilon^2\Bigl(\vect{G}\T\mat{H}\vect{G} + \frac{\tr(\mat{H}\mat{\Sigma})}{B}\Bigr).
+\end{equation}
+This is a parabola in $\epsilon$. Setting its derivative to zero gives the best
+step size, and plugging it back in gives the best improvement:
+\begin{equation}\label{eq:ch02-eps-opt}
+\epsilon_{\text{opt}}(B) = \frac{\epsilon_{\max}}{1+\mathcal{B}_{\text{noise}}/B},
+\qquad
+\E[\Delta\mathcal{L}_{\text{opt}}(B)] = \frac{\Delta\mathcal{L}_{\max}}{1+\mathcal{B}_{\text{noise}}/B},
+\end{equation}
+where $\epsilon_{\max}=\norm{\vect{G}}^2/(\vect{G}\T\mat{H}\vect{G})$ and
+$\Delta\mathcal{L}_{\max}=-\tfrac12\norm{\vect{G}}^4/(\vect{G}\T\mat{H}\vect{G})$
+are the values for a noiseless gradient, and
+\begin{equation}\label{eq:ch02-bnoise}
+\mathcal{B}_{\text{noise}} = \frac{\tr(\mat{H}\mat{\Sigma})}{\vect{G}\T\mat{H}\vect{G}}
+\;\approx\; \mathcal{B}_{\text{simple}} = \frac{\tr(\mat{\Sigma})}{\norm{\vect{G}}^2}.
+\end{equation}
+To get \eqref{eq:ch02-eps-opt}, set the derivative of \eqref{eq:ch02-dl} to
+zero, which gives
+\[
+\epsilon_{\text{opt}}=\frac{\norm{\vect{G}}^2}{\vect{G}\T\mat{H}\vect{G}+\tr(\mat{H}\mat{\Sigma})/B},
+\]
+and divide its numerator and denominator by $\vect{G}\T\mat{H}\vect{G}$
+(Exercise~\ref{ex:ch02-eps} fills in the improvement). The approximation on the right pretends the
+Hessian is a multiple of the identity, $\mat{H}=h\mat{I}$, so that $h$ cancels
+from top and bottom. It is crude, but it needs no Hessian, only gradients.
+
+Equation~\eqref{eq:ch02-eps-opt} is the NQM's lesson in one line. While
+$B\ll\mathcal{B}_{\text{noise}}$, the best step size and the progress per
+step are both proportional to $B$: linear scaling. When
+$B\gg\mathcal{B}_{\text{noise}}$ they saturate at their noiseless values. In
+words, $\mathcal{B}_{\text{simple}}$ compares the total variance of one
+example's gradient with the squared length of the signal: it is the batch
+size at which the noise in the averaged gradient is about as large as the
+gradient itself.
+
+\begin{whybox}{Where does the ``hyperbola'' trade-off come from?}
+Suppose reaching some loss takes a fixed total improvement. By
+\eqref{eq:ch02-eps-opt} each step at batch $B$ achieves a fraction
+$1/(1+\mathcal{B}_{\text{noise}}/B)$ of the noiseless improvement, so the
+number of steps is $S = S_{\min}(1+\mathcal{B}_{\text{noise}}/B)$, where
+$S_{\min}$ is the count with infinite batches. The number of examples is
+$E=SB=S_{\min}(B+\mathcal{B}_{\text{noise}})$, which is smallest,
+$E_{\min}=S_{\min}\mathcal{B}_{\text{noise}}$, as $B\to0$. Then
+$S/S_{\min}-1=\mathcal{B}_{\text{noise}}/B$ and
+$E/E_{\min}-1=B/\mathcal{B}_{\text{noise}}$, whose product is exactly one:
+\begin{equation}\label{eq:ch02-hyperbola}
+\Bigl(\frac{S}{S_{\min}}-1\Bigr)\Bigl(\frac{E}{E_{\min}}-1\Bigr)=1 .
+\end{equation}
+At $B=\mathcal{B}_{\text{noise}}$ you pay twice the minimum steps \emph{and}
+twice the minimum examples. That balanced point is what McCandlish et al.\
+call the \emph{critical batch size}, $B_{\text{crit}}=E_{\min}/S_{\min}$.
+\end{whybox}
+
+For example, if $\mathcal{B}_{\text{noise}}=100$: a batch of 10 needs
+$11\,S_{\min}$ steps but only $1.1\,E_{\min}$ examples (cheap in data, slow in
+wall-clock); a batch of 1000 needs only $1.1\,S_{\min}$ steps but
+$11\,E_{\min}$ examples (fast, but ten times the compute). Neither is wrong;
+they buy different things.
+
+\subsubsection*{Measuring the noise scale}
+
+Both pieces of $\mathcal{B}_{\text{simple}}$ can be read off from gradient
+norms at two batch sizes. A minibatch gradient of size $B$ satisfies
+$\E\norm{\vect{g}_B}^2 = \norm{\vect{G}}^2 + \tr(\mat{\Sigma})/B$ (signal plus
+averaged noise: expand $\norm{\vect{G}+\bm{\xi}}^2$, the cross term averages
+to zero, and the noise's variance shrinks like $1/B$ exactly as it did for
+the $c_i/B$ of the NQM). Measure it at a
+small batch $b$ and a big batch $b'$, giving two equations in two unknowns:
+\begin{equation}\label{eq:ch02-estimator}
+\norm{\vect{G}}^2 \approx \frac{b'\,\norm{\vect{g}_{b'}}^2 - b\,\norm{\vect{g}_{b}}^2}{b'-b},
+\qquad
+\tr(\mat{\Sigma}) \approx \frac{\norm{\vect{g}_{b}}^2-\norm{\vect{g}_{b'}}^2}{1/b-1/b'} .
+\end{equation}
+(Subtract the two equations to isolate $\tr\mat{\Sigma}$; multiply each by
+its batch size and subtract to isolate $\norm{\vect{G}}^2$.) The estimator
+is noisy, because it subtracts two nearly equal numbers. Our first attempt,
+with $b=8$ and $b'=256$, gave estimates that jumped by factors of ten
+between neighbouring checkpoints. What worked better is a variant that uses
+the same idea more efficiently: draw $K=64$ independent batches of $b=32$
+sequences, and use the \emph{spread} of their $K$ gradients to estimate
+$\tr\mat{\Sigma}/b$ and their average (a batch of $b'=2048$) to estimate
+$\norm{\vect{G}}^2$ (Exercise~\ref{ex:ch02-noise} has the details). We did
+this at eleven checkpoints along default training runs with two seeds.
+
+\begin{predict}{Does the noise scale change during training?}
+\textbf{Experiment.} Along one default training run, estimate
+$\mathcal{B}_{\text{simple}}$ with \eqref{eq:ch02-estimator} at steps
+0, 10, 25, 50, 100, \dots, 600. \textbf{Measured:} the estimate against
+step. What happens?
+\begin{enumerate}[label=(\alph*), nosep]
+  \item It stays roughly constant: it is a property of the data.
+  \item It shrinks: early gradients are noisy, later ones are clean.
+  \item It grows, but by less than a factor of ten.
+  \item It grows by a factor of a hundred or more.
+\end{enumerate}
+\end{predict}
+
+Two situations are worth imagining before you answer. At initialisation the
+model predicts all 49 characters equally often, and its first lesson, which
+characters are common, is one that every sequence in every batch teaches.
+Late in training, what is left to learn is particular: this spelling, that
+phrase, a pattern seen in one passage and not the next. In which situation
+do two batches agree more about which way is downhill?
+
+\begin{reveal}
+\textbf{(d).} Figure~\ref{fig:ch02-batch-org}(a) has the
+measurements. At initialisation $\mathcal{B}_{\text{simple}}$ is about 3 for
+both seeds, and it dips below 2 at step 10. By step 50 it has jumped to
+between 70 and 95. For most of the run it wanders between about 6 and 150,
+and at step 600 it is above 1500. Over the whole run it grows several hundred
+times.
+
+The small start has a simple reason. At initialisation every sequence's
+gradient says much the same thing: stop predicting all 49 characters equally
+often, and make spaces and \texttt{e}s more likely. The signal
+$\norm{\vect{G}}^2\approx1.3$ is large compared with the per-example variance
+$\tr\mat{\Sigma}\approx3.8$, so three sequences estimate the gradient's
+direction reliably: at $B=3$ the averaged noise $\tr\mat{\Sigma}/B$ is already
+no bigger than the signal. Within fifty steps that shared
+lesson has been learned. The true gradient shrinks to about $0.05$ while
+$\tr\mat{\Sigma}$ stays put, and what is left to learn differs from one
+sequence to the next. At the very end the cosine schedule has brought the
+learning rate close to zero, the iterate sits near the bottom of the steep
+directions, and the mean gradient is tiny ($\norm{\vect{G}}^2\approx0.03$)
+while individual sequences still disagree loudly
+($\tr\mat{\Sigma}\approx50$). The two dips (step 300 for seed 0, step 200
+for seed 1) are moments when the gradient was briefly large, up to
+$\norm{\vect{G}}^2=3.4$, which is the signature of a small loss spike
+(Chapter~\ref{ch:05}).
+\end{reveal}
+
+McCandlish et al.\ saw the same trend across the tasks they studied: the noise
+scale grows as the loss falls, because the easy, widely shared lessons are
+learned first. It means the ``right'' batch size is not fixed. Our default
+of 32 is many times too big for the first few dozen steps and much too small
+for the last hundred. Large training runs act on this. GPT-3 (Brown et al.,
+2020) ramped its batch size up over the first few billion tokens, and Samuel
+Smith and colleagues argued in 2017, in a paper titled ``Don't Decay the
+Learning Rate, Increase the Batch Size'', that the two are interchangeable.
+In the noisy quadratic model they are: the noise floor depends only on
+$\eta/B$.
+
+Does the measured noise scale predict anything about real batch-size
+choices? We can check directly. We trained the organism at batch sizes 8 to
+128 and counted how many steps and sequences it needed to bring the training
+loss below 2.6. Each run used a constant learning rate (after a 20-step
+warmup), scaled as $\eta = 3\times10^{-3}\sqrt{B/32}$. Scaling by $\sqrt{B}$
+rather than $B$ is a common rule of thumb for Adam,\sidenote{Malladi et al.\
+(2022) derive a square-root scaling rule for Adam from a continuous-time
+approximation of its dynamics. We did not tune $\eta$ separately at each
+batch size, so the curve is a little pessimistic at the extremes.} because
+Adam divides by the gradient's typical size, which already shrinks with the
+noise. Figure~\ref{fig:ch02-batch-org}(b) shows the result. The points lie
+close to the hyperbola of \eqref{eq:ch02-hyperbola}, and a least-squares fit
+gives $S_{\min}\approx37$ steps, $E_{\min}\approx1280$ sequences and so
+$B_{\text{crit}}\approx35$ sequences.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_batch_org.pdf}
+\caption{Batch size on the organism. (a) The gradient noise scale
+$\mathcal{B}_{\text{simple}}$, estimated from the spread of 64 minibatch
+gradients of 32 sequences, at eleven checkpoints of two default runs. (b)
+Steps against sequences needed to bring the training loss below 2.6, for
+batch sizes 8 to 128 (one run each; the loss is averaged over windows of 512
+sequences, so each pale bar shows the window in which the target was
+crossed). The dashed curve is the fitted hyperbola
+$S=S_{\min}(1+B_{\text{crit}}/B)$. Notice that the default batch of 32 sits
+right at the knee ($\diamond$): halving it costs many more steps, doubling it
+costs many more sequences.}
+\label{fig:ch02-batch-org}
+\end{widefigure}
+
+How does that compare with panel (a)? At batch 32 the loss crosses 2.6 at
+about step 80, where the measured $\mathcal{B}_{\text{simple}}$ is between 50
+and 90: the same order of magnitude as the fitted 35, which is about as well
+as this crude estimate (it assumed $\mat{H}=h\mat{I}$) can be expected to
+do. Our fit deserves no more trust: two parameters, five points, each
+measured to within a window of 512 sequences. ``A few tens of sequences'' is
+the honest conclusion, and it says the organism's default batch is a
+sensible one.
+
+% ---------------------------------------------------------------------------
+\section{Warmup: the first hundred steps}\label{sec:ch02-warmup}
+
+Almost every modern training recipe starts by \emph{not} using its learning
+rate. For the first few hundred or few thousand steps the rate climbs linearly
+from zero to its peak, and only then does the real schedule begin. Our
+organism does it too, for the first 2\% of its 600 steps. Is this ritual
+doing anything?
+
+\begin{predict}{What does warmup buy?}
+\textbf{Experiment.} Set \texttt{warmup=0.0}, so the learning rate starts at its
+peak on step one, and train at three peak rates: the default
+$3\times10^{-3}$, the sweep's best $6\times10^{-3}$, and $1.2\times10^{-2}$,
+the coin-toss point just past the cliff edge. Two seeds each; compare with the
+sweep's runs, which used the default 2\% warmup (12 steps).
+\textbf{Measured:} final validation loss.
+
+\textbf{(i)} What does removing warmup do?
+\begin{enumerate}[label=(\alph*), nosep]
+  \item Nothing measurable at any of the three rates.
+  \item Nothing at the two smaller rates; makes $1.2\times10^{-2}$ reliably bad.
+  \item Costs more than 0.1 nats at all three rates.
+  \item Helps slightly at the smaller rates (no steps wasted) and hurts at the largest.
+\end{enumerate}
+\textbf{(ii)} At $1.2\times10^{-2}$, does a \emph{longer} warmup (10\%, 60 steps)
+rescue both seeds?
+\end{predict}
+
+The noisy quadratic model is no help here. Its curvature never changes, so
+a learning rate that is stable at step 600 was stable at step 1, and ramping
+up merely wastes steps. Whatever warmup does, it must come from something the
+toy leaves out. There are two good candidates.
+
+\begin{whybox}{Why would the very first steps be special?}
+Look at what Adam does on step one (\seevol{5}{Chapter 6}). With moment
+estimates starting at zero, after one gradient $g$ the bias-corrected
+averages are
+\[
+\hat m_1 = \frac{(1-\beta_1)\,g}{1-\beta_1} = g, \qquad
+\hat v_1 = \frac{(1-\beta_2)\,g^2}{1-\beta_2} = g^2,
+\]
+so the first update direction is
+\[
+\frac{\hat m_1}{\sqrt{\hat v_1}+\epsilon} = \frac{g}{\abs{g}+\epsilon}\approx \operatorname{sign}(g).
+\]
+Every parameter whose gradient is not tiny moves by \emph{exactly} $\eta$
+(the current learning rate, which without warmup is already the peak),
+whatever the size of its gradient. Most of the organism's weight matrices start
+with standard deviation $0.02$. At $\eta=3\times10^{-3}$ the first step changes
+each weight by 15\% of its typical size; at $\eta=1.2\times10^{-2}$ it changes
+each weight by 60\%, in the direction of one minibatch's gradient sign.
+In the first few steps the gradient direction barely changes, so these
+full-size steps add up rather than cancel. Adam has no memory yet with which
+to temper them, because its estimate of each gradient's typical size comes
+from a handful of samples.
+\end{whybox}
+
+The second candidate is curvature. In the NQM the stable learning rate is
+$2/h_{\max}$, and $h_{\max}$ is fixed. In a real network the sharpest
+curvature changes during training, and the region around a random
+initialisation is not the region the network ends up in. A warmup lets the
+learning rate rise only as fast as the network moves into regions that can
+tolerate it. Recent work argues that this is warmup's main job (Kalra and
+Barkeshli, 2024); we will meet the machinery, sharpness and the ``edge of
+stability'', in Chapter~\ref{ch:04}, and the loss spikes that warmup prevents
+in Chapter~\ref{ch:05}.
+
+\begin{reveal}
+\textbf{(i) Closest to (b), with a warning shot. (ii) Yes, and then some.}
+At the default rate, removing warmup changes nothing you could detect: 2.18
+and 2.17 without it, against 2.22 and 2.16 with it, well inside the
+seed-to-seed spread. At $6\times10^{-3}$ one seed does not notice (2.13
+against 2.11) and the other loses 0.21 nats (2.29 against 2.08). At
+$1.2\times10^{-2}$ the coin now lands badly every time: both seeds end at
+2.50. And a \emph{longer} warmup, 60 steps instead of 12, rescues both
+seeds at $1.2\times10^{-2}$, which reach 2.06 and 1.98. Their average, 2.02,
+beats the sweep's best average of 2.10, and 1.98 is the best single run in
+this chapter so far (Figure~\ref{fig:ch02-warmup}).
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_warmup.pdf}
+\caption{Warmup on the organism. (a) The first 150 steps at
+$\eta=1.2\times10^{-2}$ with no warmup, the default 2\% (12 steps) and 10\%
+(60 steps). Without warmup the loss drops to the level of a model that knows
+only how often each character occurs (3.09 nats) and lingers there; with
+warmup it passes straight through. (b) Final validation loss. The sweep of
+Figure~\ref{fig:ch02-sweep} (dots, two seeds; line, their mean) against runs
+with no warmup (open diamonds) and with 10\% warmup (triangles), each pair
+nudged sideways for visibility.}
+\label{fig:ch02-warmup}
+\end{widefigure}
+
+Panel (a) shows where the damage is done. With no warmup, the first few
+full-size Adam steps take the loss straight down to about 3.1 nats, the loss
+of a model that knows how often each character occurs and nothing else (the
+entropy of the corpus's letter frequencies is 3.09 nats). At
+$1.2\times10^{-2}$ the run then sits on that plateau for a dozen steps or so,
+creeps off it slowly, and never catches up. Gradient norms tell the same story: the no-warmup run at
+$6\times10^{-3}$ that lost 0.21 nats saw a gradient norm of 58 in its first
+150 steps, where the 10\%-warmup runs never exceeded 1.5.
+
+So warmup did nothing for a good learning rate. What it did was make a
+\emph{larger} learning rate safe, and the larger rate was better. The cliff
+in Figure~\ref{fig:ch02-sweep} is partly a warmup cliff: lengthen the warmup
+and the edge moves right, taking the optimum with it. The practical rule:
+if you change the warmup, sweep the learning rate again.
+
+
+% ---------------------------------------------------------------------------
+\section{Schedules and the cooldown plunge}\label{sec:ch02-schedules}
+
+After warmup, the learning rate has to go \emph{somewhere}. The four shapes in
+Figure~\ref{fig:ch02-shapes} cover most of what is used in practice. Write
+$u\in[0,1]$ for the fraction of the post-warmup steps completed and
+$\eta_{\text{peak}}$ for the peak rate. Then \emph{constant} keeps
+$\eta_{\text{peak}}$; \emph{cosine} uses
+$\eta_{\text{peak}}\cdot\tfrac12\bigl(1+\cos\pi u\bigr)$, a smooth slide from
+the peak to zero; \emph{linear} uses $\eta_{\text{peak}}(1-u)$; and
+\emph{warmup--stable--decay} (WSD) holds the peak for most of training and
+then decays linearly to zero over a final \emph{cooldown}, here the last 20\%
+of steps.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.93\linewidth, height=4.6cm, xmin=0, xmax=1.13, ymin=0, ymax=1.12,
+  xlabel={fraction of training}, ylabel={$\eta_t/\eta_{\text{peak}}$},
+  xtick={0,0.2,0.4,0.6,0.8,1}, ytick={0,0.5,1}, axis lines=left, samples=200,
+  clip=false]
+  \addplot[lmgray, thick, domain=0:0.02] {x/0.02};
+  \addplot[lmgray, thick, domain=0.02:1] {1};
+  \addplot[lmblue, thick, domain=0.02:1] {0.5*(1+cos(180*(x-0.02)/0.98))};
+  \addplot[lmgreen, thick, domain=0.02:1] {1-(x-0.02)/0.98};
+  \addplot[accent, very thick, domain=0.02:0.804] {1};
+  \addplot[accent, very thick, domain=0.804:1] {1-(x-0.804)/0.196};
+  \node[font=\footnotesize, text=lmgray, anchor=west] at (axis cs:1.01,1) {constant};
+  \node[font=\footnotesize, text=accent, anchor=west] at (axis cs:0.83,0.62) {WSD};
+  \node[font=\footnotesize, text=lmblue, anchor=east] at (axis cs:0.53,0.36) {cosine};
+  \node[font=\footnotesize, text=lmgreen, anchor=west] at (axis cs:0.55,0.52) {linear};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}, black!60]
+    (axis cs:0.804,-0.04) -- node[below=4pt, font=\footnotesize] {cooldown} (axis cs:1,-0.04);
+  \node[font=\footnotesize, anchor=south west, black!70] at (axis cs:0.0,1.02) {warmup};
+\end{axis}
+\end{tikzpicture}
+\caption{The organism's four learning-rate schedules, drawn exactly (2\%
+linear warmup, then constant, cosine, linear, or WSD with a 20\% linear
+cooldown). Notice how much more time cosine and linear spend at small
+learning rates than WSD does: by the halfway point cosine is already at half
+its peak.}
+\label{fig:ch02-shapes}
+\end{figure}
+
+\begin{predict}{Racing four schedules}
+\textbf{Experiment.} The default organism at its default peak
+$\eta_{\text{peak}}=3\times10^{-3}$ with each of the four schedules
+(\texttt{schedule="constant"}, \texttt{"cosine"}, \texttt{"linear"},
+\texttt{"wsd"}), seeds 0 and 1. \textbf{Measured:} final validation loss,
+and the shape of the training curve.
+
+\textbf{(i)} How much worse is \texttt{constant} than the best decaying
+schedule? \;(a)~under 0.01 nats \;(b)~0.01--0.03 \;(c)~0.03--0.1 \;(d)~more than 0.1.
+
+\textbf{(ii)} Of WSD's total advantage over \texttt{constant} at the end, what
+fraction appears during its final 20\% of steps?
+\;(a)~about 20\% \;(b)~about half \;(c)~nearly all of it.
+\end{predict}
+
+The noisy quadratic model makes a confident prediction here, and the way it
+makes it is the most useful mental picture in this chapter. Picture a long,
+narrow valley: steep walls across it, a gentle slope along it
+(Figure~\ref{fig:ch02-valley}). Measured Hessians of real networks have
+this kind of spectrum: a few very steep directions and a great many shallow
+ones.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_nqm_valley.pdf}
+\caption{A two-direction noisy quadratic: curvature 1 across the valley,
+0.004 along it, gradient noise proportional to curvature. A constant
+learning rate $\eta=0.9$ for 525 steps, then a linear cooldown to zero over
+175 steps. (a) One simulated run. (b) The exact expected loss, split by
+direction. Notice that during the constant phase the visible loss is almost
+all ``across'' noise, sitting on a flat floor, while the ``along'' part
+quietly falls by a factor of 35. In the cooldown the ``across'' part falls
+with the learning rate and the total drops twentyfold.}
+\label{fig:ch02-valley}
+\end{widefigure}
+
+Now run the two directions through what we already know.
+\begin{itemize}
+\item \emph{Across the valley} the curvature is high, so the relaxation factor
+$(1-\eta h)^2$ is small and the direction reaches its floor within a few
+steps. Its loss is pinned at $\eta c/(2B(2-\eta h))$: whatever the
+\emph{current} learning rate dictates. When $\eta$ falls, this part falls with
+it almost immediately.
+\item \emph{Along the valley} the curvature is tiny. This direction never
+reaches its floor during training; it is still in the ``unfinished descent''
+regime, creeping forward at a speed proportional to $\eta$. Lowering $\eta$
+\emph{slows} it down.
+\end{itemize}
+So a high learning rate buys progress along the valley and pays for it with
+noise across it. The noise is visible in the loss; the progress is hidden
+underneath. A cooldown cashes in: as it lowers the learning rate, the steep
+directions follow it down (they re-settle within a few steps of any change),
+and the progress that was there all along suddenly shows. That is the \emph{cooldown plunge}.
+(Chapter~\ref{ch:04} redraws these two directions as a single landscape, the
+\emph{river valley}, and uses it to explain why averaging weights can stand in
+for a cooldown.)
+
+\begin{whybox}{If small learning rates give lower floors, why not use a small one from the start?}
+Because the floor is only half the bill. The shallow directions move at a
+speed proportional to $\eta$; in the small-step regime their remaining loss
+after $t$ steps is about $e^{-2h\eta t}$ times its starting value, so a learning
+rate ten times smaller needs ten times as many steps for the same progress.
+The best plan is to be bold while there is still distance to cover and
+careful at the end, which is exactly what a decaying schedule does.
+Figure~\ref{fig:ch02-bowl}(b) showed the same thing in one direction:
+``large, then small'' beat both.
+\end{whybox}
+
+Figure~\ref{fig:ch02-nqm-sched} runs the full thousand-direction NQM through
+the four schedules at a common peak learning rate. The toy's verdict is
+clear: constant loses to every decaying schedule, by a lot. The organism
+has other ideas.
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_nqm_schedules.pdf}
+\caption{The four schedules in the noisy quadratic model (exact expected
+loss; $K=1000$ directions as in Figure~\ref{fig:ch02-ucurve}, batch 8, 2000
+steps, peak $\eta=1$). (a) Constant stalls on its noise floor; WSD tracks it
+exactly, then plunges in its cooldown, landing close to cosine and linear.
+(b) Inside the WSD run, split by curvature. Notice that the steep directions
+(purple) are flat during the stable phase and collapse in the cooldown, while
+the shallow ones (green) keep improving throughout.}
+\label{fig:ch02-nqm-sched}
+\end{widefigure}
+
+\begin{reveal}
+\textbf{(i) (c), but not the way the question assumed. (ii) (c), all of it.}
+The best decaying schedule is WSD, at 2.01 (mean of two seeds), and
+\texttt{constant} trails it by 0.065 nats. But \texttt{constant}, at 2.07,
+\emph{beats} cosine (2.19) by 0.11 nats and linear (2.16) by 0.09
+(Figure~\ref{fig:ch02-sched-org}). The organism's default schedule is the
+worst of the four at the default peak rate.
+
+As for (ii): for the first 482 steps WSD and \texttt{constant} use the same
+learning rate on the same batches, so with the same seed they are the same
+run, step for step. All of WSD's advantage appears in the cooldown. In the
+last 120 steps the training loss of the WSD runs falls by about 0.18 nats,
+while that of the constant runs falls by about 0.12.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_schedules_org.pdf}
+\caption{The four schedules on the organism. (a) Training curves at the
+default peak rate (10-step means, averaged over two seeds; \texttt{constant}
+is hidden under WSD until the cooldown starts at step 482). (b) Final
+validation loss against the peak rate: the cosine sweep, and runs with the
+other schedules at one or two peak rates (one marker per seed). Notice that
+cosine is the worst schedule at both $3\times10^{-3}$ and $6\times10^{-3}$,
+and that WSD at $6\times10^{-3}$ is the best of all these runs.}
+\label{fig:ch02-sched-org}
+\end{widefigure}
+
+Panel (a) shows where cosine loses. The curves separate around step 200, as
+soon as cosine's learning rate has fallen noticeably below its peak, and
+cosine never recovers. That is the signature of the left arm of the U:
+\emph{unfinished descent}. Recall that the default peak, $3\times10^{-3}$, is
+half the sweep's optimum. Cosine spends on average only half its peak
+learning rate (the mean of $\tfrac12(1+\cos\pi u)$ over $u\in[0,1]$ is
+$\tfrac12$), so a cosine run at a low peak travels only half as far as a
+constant run. When travel is what is scarce, giving half of it away costs
+more than the quieter ending earns back.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_nqm_peak.pdf}
+\caption{The noisy quadratic model's verdict depends on the peak rate.
+Expected loss after 2000 steps ($K=1000$, batch 8) against the peak learning
+rate for each schedule; dots mark each schedule's best peak. Notice the
+shaded region: below $\eta_{\text{peak}}\approx0.47$, constant beats cosine.
+Each decaying schedule wants a higher peak than constant does; cosine's best
+peak (1.5) is four times constant's (0.38).}
+\label{fig:ch02-nqm-peak}
+\end{figure}
+
+The noisy quadratic model agrees once we let the peak vary
+(Figure~\ref{fig:ch02-nqm-peak}). Its earlier verdict, in
+Figure~\ref{fig:ch02-nqm-sched}, was for a single peak, $\eta=1$, chosen
+near the best for the decaying schedules. Below about 0.47, constant beats
+cosine in the toy too. So the right question is never ``which schedule is
+better?'' but ``which schedule is better, \emph{each at its own best peak}?'',
+which is Chapter~\ref{ch:01}'s rule about tuning every variant, in a new
+costume. A schedule comparison at a fixed peak learning rate is mostly a
+learning-rate comparison.
+
+The organism makes the point a second time. At $6\times10^{-3}$, constant
+reaches 2.02 and WSD 1.94, against 2.10 for cosine. Cosine would like a
+still higher peak, but the sweep's cliff stands in the way. With a 60-step
+warmup it can use $1.2\times10^{-2}$ (Section~\ref{sec:ch02-warmup}) and reach
+2.02, level with constant and still behind WSD. In the toy, cosine at its
+best beats WSD at its best; on the organism, over 600 steps, we never saw it
+do so. We cannot tell from runs this short whether that would hold for
+much longer training, and published comparisons at larger scale generally
+find WSD and cosine close when both are tuned (Hägele et al., 2024).
+
+\begin{history}{Robbins, Monro and the shrinking step (1951)}
+That a noisy optimiser needs a shrinking step is older than neural networks.
+In 1951 the statisticians Herbert Robbins and Sutton Monro published
+``A Stochastic Approximation Method'', about finding where a function
+crosses zero when every measurement of it is noisy. They showed that the
+iterates converge if the step sizes satisfy $\sum_t\eta_t=\infty$, so that
+the total travel is unlimited, and $\sum_t\eta_t^2<\infty$, so that the
+accumulated noise, whose variance adds up like $\eta_t^2$, stays finite. The
+two conditions echo the two terms of \eqref{eq:ch02-split}: the first lets
+the unfinished descent run to completion, the second keeps the noise term
+from piling up.
+A schedule such as $\eta_t=\eta_0/t$ satisfies both. Deep learning took a
+more empirical road. AlexNet (2012) and the original ResNet divided their
+rates by ten when progress stalled; Ilya Loshchilov and Frank Hutter's SGDR
+paper (2017) popularised the cosine; and the warmup--stable--decay shape got
+its name in the MiniCPM report (Hu et al., 2024), partly because it lets a
+single run serve many training lengths.
+\end{history}
+
+That last property is worth more than it looks. A cosine run has to know its
+length in advance, because the shape of the whole curve depends on where it
+ends. A WSD run does not: you can keep training at the peak for as long as
+you like and decide when to cool down. The next section turns that into a
+tool.
+
+
+% ---------------------------------------------------------------------------
+\section{Scaling laws in miniature}\label{sec:ch02-scaling}
+
+Everything so far happened at one model size and one training length. The
+most consequential learning-rate questions are about what happens when those
+change, because nobody can afford to sweep the learning rate of a model that
+costs millions of dollars to train once. The standard answer is to fit trends
+on small runs and extrapolate: \emph{scaling laws}. \seevol{8}{Chapter 3} told
+the story of Kaplan et al.\ (2020) and Chinchilla (Hoffmann et al., 2022);
+here we rebuild a miniature version on the organism and see where the
+learning rate enters.
+
+Recall the accounting. Training a model with $N$ parameters on $D$
+tokens\sidenote{Scaling-law notation: here $N$ counts parameters and $D$
+tokens, not examples and input dimensions as elsewhere in the series.}
+costs about $C\approx 6ND$ floating-point operations (two for the forward
+multiply--add of each parameter on each token, four for the backward pass).
+For a fixed budget $C$ you can spend it on a big model trained briefly or a
+small model trained long. Chinchilla's answer for large language models was
+to grow both together, roughly 20 tokens per parameter.
+
+\subsection{A compute frontier from four widths}
+
+Scaling-law fits need many (model size, training length) pairs, and
+retraining from scratch for every length is wasteful. The WSD trick from the
+previous section removes the waste: run one model at a constant learning rate,
+save its state at a few points, and launch a short cooldown from each saved
+state. Every branch is a genuine WSD run of its own length (80\% stable, 20\%
+cooldown), so one long run plus a few short cooldowns gives the whole family.
+We did this for four widths, $d=16, 32, 64, 128$ (9k, 30k, 109k and 415k
+parameters; two layers each, everything else default, $\eta=3\times10^{-3}$),
+with horizons from 120 to 3840 steps.
+
+\begin{predict}{Same compute, different split}
+\textbf{Experiment.} Two pairs of WSD runs with (nearly) equal compute
+$C\approx 6ND$. Pair 1: $d=32$ for 960 steps ($3.5\times10^{11}$ FLOPs, 65
+tokens per parameter) against $d=64$ for 240 steps ($3.2\times10^{11}$, 4.5
+tokens per parameter). Pair 2: $d=64$ for 960 steps ($1.3\times10^{12}$, 18
+tokens per parameter) against $d=128$ for 240 steps ($1.2\times10^{12}$, 1.2
+tokens per parameter). \textbf{Measured:} final validation loss.
+
+In each pair, which wins? \;(a)~the bigger model, by more than 0.05 nats;
+\;(b)~a tie, within 0.05; \;(c)~the smaller model, by more than 0.05 nats.
+\end{predict}
+
+Recall what Chinchilla would say: at about 20 tokens per parameter you are
+near the compute-optimal split, with far fewer tokens per parameter you have
+built a model too big to train properly on your budget. Our organisms are
+tiny and our recipe is not tuned per width, so there is no guarantee that
+large-model lore applies. That is exactly why the question is worth asking.
+
+\begin{reveal}
+\textbf{Pair 1: (c). Pair 2: (c).}
+The smaller model wins both times, and not narrowly. At $\approx3.4\times10^{11}$
+FLOPs, $d=32$ reaches 2.07 while $d=64$ reaches 2.44; at
+$\approx1.25\times10^{12}$, $d=64$ reaches 1.84 while $d=128$ reaches 2.25.
+Figure~\ref{fig:ch02-scaling}(a) shows the whole picture: each width traces a
+curve that starts steep, and at every budget we tried the lowest curve
+belongs to a model that saw at least 18 tokens per parameter. The longer
+runs of the two smallest widths push the point further. At
+$1.4\times10^{12}$ FLOPs, $d=32$ trained for 3840 steps (260 tokens per
+parameter) reaches 1.76 and beats $d=64$ at its Chinchilla-like 18 tokens per
+parameter (1.84). At $2\times10^{11}$, $d=16$ at 440 tokens per parameter
+(2.19) beats $d=32$ at 33 (2.32). On the organism, the compute-optimal model
+is smaller, and trained on many more tokens per parameter, than
+Chinchilla's twenty.
+\end{reveal}
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch02_scaling.pdf}
+\caption{A miniature compute frontier. (a) Validation loss after the
+cooldown against training compute $C\approx6ND$ ($N$ counts all parameters,
+including embeddings; $D$ is tokens), for four widths, each point a WSD run
+obtained by branching a cooldown off one constant-rate run. The labels give
+the width and parameter count. (b) For $d=64$: validation loss of the
+constant-rate run when each cooldown starts (open circles) and after the
+cooldown (dots). Notice that the drop across a cooldown grows as training
+goes on, from 0.03 nats at the first branch to 0.14 at the last.}
+\label{fig:ch02-scaling}
+\end{widefigure}
+
+Three cautions before reading too much into this. First, the accounting is
+crude at this size: nearly a third of $d=16$'s parameters are embeddings,
+which cost almost no compute per token (Kaplan et al.\ left them out of
+their parameter counts), and attention's own arithmetic, ignored by $6ND$, is not
+negligible when $d$ is 16. Second, every width used $\eta=3\times10^{-3}$,
+although the best rate depends on width (Chapter~\ref{ch:03}); a careful
+study tunes it for every (width, horizon) pair, which is the expensive part
+of real scaling-law work. Third, the training split holds 3.8 million
+characters, so a 3840-step run (7.9 million) sees it about twice;
+Chapter~\ref{ch:07} finds that a few passes cost the organism almost nothing.
+
+What survives the cautions is the shape: diminishing returns along each
+curve, a lower envelope that falls roughly linearly in the logarithm of
+compute (about 0.45 nats for every tenfold increase over the two decades we
+covered), and a strong penalty for a model too big for its budget. The exact
+ratio of tokens to parameters is not a law of nature but a number measured
+for one family of models, data and recipes, and ours is a very different
+family.
+
+\subsection{How the best learning rate moves with scale}
+
+Which brings us back to the learning rate. When the budget changes, the best
+rate changes, and a recipe tuned at one scale can be badly wrong at another.
+The noisy quadratic model makes a clean prediction about one of the
+directions, training length. In Figure~\ref{fig:ch02-ucurve}, a longer run
+shrinks the unfinished-descent arm (more steps to finish the descent with)
+but leaves the noise floor where it is. So the minimum should slide towards
+\emph{smaller} learning rates as training gets longer. (Exercise~\ref{ex:ch02-code}
+asks you to check: the toy's best constant rate falls from about 1.1 at 100
+steps to 0.14 at $10^4$.)
+
+\begin{predict}{Shorter training, different best rate?}
+\textbf{Experiment.} Repeat the learning-rate sweep with the default recipe
+but only \texttt{steps=150} (the cosine schedule and 2\% warmup stretch to fit),
+peak rates $3\times10^{-3}$ to $4.8\times10^{-2}$, seeds 0 and 1.
+\textbf{Measured:} the best peak rate, compared with $6\times10^{-3}$ at 600
+steps. \;(a)~lower \;(b)~the same grid point \;(c)~$2\times$ higher \;(d)~$4\times$
+higher or more.
+\end{predict}
+
+Before answering, it helps to put numbers on the toy's claim. Our grid moves
+in factors of two, so a shift in the best rate smaller than that will not
+show up. And the toy's numbers above say that a \emph{hundredfold} increase
+in training length lowers its best rate about eightfold. How large a shift
+does that suggest for a \emph{fourfold} change?
+
+\begin{reveal}
+\textbf{(b).} At 150 steps, $3\times10^{-3}$ and $6\times10^{-3}$ tie (2.53
+and 2.52), and every larger rate is worse: $1.2\times10^{-2}$ costs 0.11
+nats and $4.8\times10^{-2}$ costs half a nat (Figure~\ref{fig:ch02-horizon},
+blue). The best grid point is $6\times10^{-3}$, the same as at 600 steps.
+\end{reveal}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{ch02_horizon.pdf}
+\caption{Learning-rate sweeps at two training lengths, each plotted relative
+to its own best grid point (circled; dots are single runs, lines join the
+means of two seeds). Notice that all three curves bottom out at the same
+grid point, $6\times10^{-3}$, and that giving the 150-step runs the same
+12-step warmup as the 600-step runs (green) flattens the right arm without
+moving the minimum.}
+\label{fig:ch02-horizon}
+\end{figure}
+
+If you predicted (c) or (d), you followed the toy's logic but not its
+arithmetic. (So did we, at first.) In the toy the best constant rate
+falls from 1.03 at 150 steps to 0.71 at 600, a factor of 1.4: less than one
+step of our grid. With a cosine schedule the toy
+predicts no shift at all over this range: if we forbid peaks past the
+stability edge $\eta=2/h_{\max}$, as the organism's cliff effectively does,
+the best peak is pressed against that edge for both lengths. Read carefully, the
+toy predicted (b).
+
+There was a second suspect. The warmup is 2\% of training, so the 150-step
+runs warmed up for only three steps, and the previous section showed how
+much warmup length matters at high rates. So we repeated the short sweep
+with a 12-step warmup, the same number of steps as the 600-step runs
+(Figure~\ref{fig:ch02-horizon}, green). The right arm flattens a lot:
+$4.8\times10^{-2}$ now costs 0.21 nats instead of 0.50. The minimum stays
+where it was.
+
+So over a fourfold change in length, the organism's best rate does not
+measurably move. The effect is real but slow, and it matters only over large
+ranges of length. Large language models span exactly such ranges, from short tuning
+runs to training runs of trillions of tokens, and there the drift matters:
+Johan Bjorck and colleagues (2024) found that the best learning rate for a
+language model falls steadily as its training horizon grows, so a rate tuned
+on short runs is too high for long ones.
+
+The other two directions of scale have their own rules. Batch size we have
+met: the best rate grows with the batch up to the critical batch, and
+Kaplan et al.\ found that the critical batch itself grows as the loss
+falls, just as our noise-scale measurements grew during a single run. And
+width, the most important for practitioners, is the subject of
+Chapter~\ref{ch:03}: under the standard parameterisation, wider models want
+smaller learning rates, and $\mu$P is a recipe for making that drift go
+away.
+
+
+
+% ---------------------------------------------------------------------------
+\section{Summary}
+
+The learning rate sets two things at once: how fast the optimiser travels
+along the shallow directions of the landscape, and how loud the noise is in
+the steep ones. Much of this chapter followed from that sentence. The
+sweep's lopsided U is unfinished travel on one side and noise, then
+instability, on the other. Batch size is a second dial on the same noise,
+which is why it trades against the learning rate up to the critical batch
+and stops trading beyond it. A schedule is a plan for when to buy travel and
+when to buy quiet, and the cooldown plunge is the moment the quiet is bought.
+
+The organism also showed where the toy runs out. Warmup matters because the
+landscape changes under the optimiser's feet, and a longer warmup makes a
+larger, better learning rate usable. The initialisation scale, which the toy
+says should be forgotten, mattered nearly as much as the learning rate itself.
+And comparisons between schedules turned out to be comparisons of learning
+rates in disguise: at the default peak, the default cosine schedule was the
+worst of four. Because all of these interact, the best learning rate is not
+a number but a function of batch, warmup, horizon, width and schedule.
+Knowing which way it moves when one of them changes is worth more than any
+single value of it.
+
+\begin{recap}
+\begin{itemize}
+\item You can read a learning-rate sweep: a gentle arm on the small side where
+  training is unfinished, a minimum, a rising arm where noise dominates, and
+  a cliff where the run becomes unstable.
+\item You can derive the noise floor of SGD on a quadratic,
+  $\eta c/(2B(2-\eta h))$, and the geometric approach to it, from one line of
+  expectation algebra.
+\item You can explain why, in the small-step regime, multiplying the batch
+  and the learning rate by $k$ leaves the training curve unchanged in
+  examples, and why the rule fails once $\eta h_{\max}$ approaches 2.
+\item You can derive the gradient noise scale and the steps--examples
+  hyperbola, measure $\mathcal{B}_{\text{simple}}$ from gradient norms, and
+  say what the critical batch size buys and costs.
+\item You can say what Adam's first steps look like, why a warmup protects
+  them, and why a longer warmup raises the best learning rate.
+\item You can explain the cooldown plunge with the valley picture: steep
+  directions sit on a noise floor set by the current learning rate, shallow
+  directions make progress at a speed set by it.
+\item You can explain why a comparison of schedules at one fixed peak rate is
+  mostly a comparison of learning rates, and design a fairer one.
+\item You can use cooldown branches to get many training horizons from one
+  run, and read a miniature compute frontier.
+\item You can predict which way the best learning rate moves when the batch
+  grows (up), the warmup gets longer (up) or the run gets much longer (down,
+  slowly).
+\end{itemize}
+\end{recap}
+
+Everything in this chapter treated the optimiser as a black box with one
+dial, though the initialisation scale hinted that what the dial means
+depends on the weights it acts on. Chapter~\ref{ch:03} opens the box: what Adam's $\beta_1$, $\beta_2$ and
+$\epsilon$ each do, why weight decay acts as a thermostat on the size of the
+weights, why the best learning rate drifts when a model gets wider, and how
+parameterisations like $\mu$P and optimisers like Muon try to make the
+learning rate a number you only have to find once.
+
+\exercisesection
+\begin{exlist}
+\item \easy In two or three sentences, explain to a friend who knows
+  gradient descent why a constant learning rate cannot drive SGD to the exact
+  minimum, and why a decaying one can.
+\item \easy One direction of the noisy quadratic model has $h=2$, $c=4$,
+  batch $B=8$ and learning rate $\eta=0.25$. (a) What is the per-step
+  contraction factor of $m_t-m_\infty$? (b) What is the noise floor (the
+  settled expected loss in this direction)? (c) After how many steps has the
+  gap $m_t-m_\infty$ shrunk to 1\% of its initial value?
+\item \medium\label{ex:ch02-eps} Starting from \eqref{eq:ch02-dl}, derive
+  $\epsilon_{\text{opt}}(B)$ and the expected improvement at
+  $\epsilon_{\text{opt}}$, and show they take the form
+  \eqref{eq:ch02-eps-opt}. Then show that if $\mat{H}=h\mat{I}$,
+  $\mathcal{B}_{\text{noise}}=\mathcal{B}_{\text{simple}}$.
+\item \medium A training run has $S_{\min}=2000$ steps and
+  $E_{\min}=2\times10^5$ examples. (a) What is the critical batch size?
+  (b) Using $S=S_{\min}(1+B_{\text{crit}}/B)$, tabulate steps and examples
+  for $B=50,100,400,1600$. (c) You must finish in at most 3000 steps and pay
+  for every example processed. Which batch size do you choose?
+\item \medium Adam's second step. With $\beta_1=0.9$, $\beta_2=0.95$, $\epsilon=0$
+  and zero-initialised moments, a coordinate receives gradient $g_1$ on step
+  one and $g_2$ on step two. Compute $\hat m_2$, $\hat v_2$ and the update
+  $\hat m_2/\sqrt{\hat v_2}$ when (i) $g_2=g_1$ and (ii) $g_2=-g_1$. What
+  does this tell you about the first few steps of training?
+\item \hard The linear scaling rule, exactly. (a) Show that the
+  small-step formula \eqref{eq:ch02-small-step} is unchanged under
+  $(B,\eta,T)\to(kB,k\eta,T/k)$. (b) Using the exact floor
+  \eqref{eq:ch02-minf}, find the factor by which the scaled run's floor
+  exceeds the original's. (c) Evaluate it for $h=1$, $\eta=0.05$ and
+  $k=16$, $32$, $40$.
+\item \medium\label{ex:ch02-code} \emph{Coding.} In at most 25 lines of NumPy, compute the
+  noisy quadratic model's best \emph{constant} learning rate for
+  $T=100,300,1000,3000,10^4$ steps ($h_i=c_i=1/i$, $i\le1000$, $B=8$,
+  $m_{0,i}=1$), using the closed form \eqref{eq:ch02-m-closed}. Which way does
+  it move with $T$, and why?
+\item \medium \emph{Design a prediction question: batch size.} Write a
+  question in the style of this chapter's PREDICT FIRST boxes about doubling
+  the organism's batch from 32 to 64 at a fixed 600 steps, with three
+  candidate learning rates (unchanged, $\times\sqrt2$, $\times2$). State the
+  config diff, what you will measure, and 3--4 options. Use this chapter's
+  measurements to make your own prediction before running it with
+  \texttt{lab/organism.py}.
+\item \medium \emph{Design a prediction question: cooldown length.} Write a
+  question about the length of the WSD cooldown (setting \texttt{cooldown}
+  to 0.05, 0.2 or 0.5) at the organism's default peak learning rate. Before
+  running it, use the noisy quadratic model (the code of
+  Exercise~\ref{ex:ch02-code}, adapted to a schedule)
+  to make a prediction, then run it and compare.
+\item \hard\label{ex:ch02-noise} Measuring a noise scale. (a) At some checkpoint you measure average
+  squared gradient norms $\norm{\vect{g}_8}^2=0.50$ with batches of 8 and
+  $\norm{\vect{g}_{256}}^2=0.040$ with batches of 256. Estimate
+  $\norm{\vect{G}}^2$, $\tr\mat{\Sigma}$ and $\mathcal{B}_{\text{simple}}$.
+  Then explain why the estimate of $\norm{\vect{G}}^2$ is much noisier than the
+  estimate of $\tr\mat{\Sigma}$ when the batch sizes are small.
+  (b) The spread version. Let $\vect{g}_1,\dots,\vect{g}_K$ be gradients of $K$
+  independent batches of size $b$, with mean $\bar{\vect{g}}$. Using
+  $\E\norm{\vect{g}_k}^2=\norm{\vect{G}}^2+\tr\mat{\Sigma}/b$, show that
+  $V=\frac{1}{K-1}\sum_k\norm{\vect{g}_k-\bar{\vect{g}}}^2$ has expectation
+  $\tr\mat{\Sigma}/b$, and that $\norm{\bar{\vect{g}}}^2-V/K$ has expectation
+  $\norm{\vect{G}}^2$.
+\end{exlist}
+
