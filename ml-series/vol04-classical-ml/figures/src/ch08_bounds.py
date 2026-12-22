@@ -74,7 +74,7 @@ def fig_union():
     # (a) unrelated hypotheses: each makes its own independent mistakes, risk 0.3
     R = 0.3
     L = rng.random((M, D, N)) < R
-    bad_a = np.abs(L.mean(2) - R) > eps
+    bad_a = np.abs(L.mean(2) - R) >= eps - 1e-9
     # (b) threshold classifiers in the world of Chapter 1
     ts = np.linspace(-2, 2, M)
     Rt = 0.5 * (1 - norm.cdf(ts + 1)) + 0.5 * norm.cdf(ts - 1)
@@ -82,7 +82,7 @@ def fig_union():
     for j in range(D):
         y = rng.integers(0, 2, N); x = rng.normal(2 * y - 1, 1)
         emp = ((x[None, :] > ts[:, None]).astype(int) != y[None, :]).mean(1)
-        bad_b[:, j] = np.abs(emp - Rt) > eps
+        bad_b[:, j] = np.abs(emp - Rt) >= eps - 1e-9
     print("cells bad: %.3f %.3f; datasets with any bad: %.3f %.3f"
           % (bad_a.mean(), bad_b.mean(), bad_a.any(0).mean(), bad_b.any(0).mean()))
 
