@@ -1,6 +1,6 @@
 # Learning Machines — Series Plan
 
-A twelve-volume, self-study library of machine learning, from the first vector
+A thirteen-volume, self-study library of machine learning, from the first vector
 to frontier-scale language models. Each volume is short (6–8 chapters, roughly
 120–170 pages), self-contained enough to finish in a few weeks, and explicitly
 built on the volumes before it. Chapters are the unit of progress: each ends
@@ -381,6 +381,18 @@ Prerequisites: Vols 1, 5, 7 (8 helpful). Accent `424949`.
 8. **Smaller, Cheaper, Faster** — distillation (Hinton 2015); pruning & the
    lottery ticket hypothesis; low-rank adapters; efficient architectures; the
    energy and cost of AI.
+9. **ML Systems in Production: Architecture Patterns** — how industry actually
+   runs models: the layers of a serving stack (gateway/router → orchestrator →
+   inference server → engine → GPU); managed endpoints (SageMaker, Vertex AI,
+   Azure ML), model-API platforms (Baseten, Modal, Replicate, Together,
+   Fireworks, Bedrock), self-hosted engines (vLLM, SGLang, TensorRT-LLM, TGI,
+   Triton, Ray Serve, KServe); a pattern catalogue — autoscaling and cold
+   starts, queueing (Little's law), prefix/KV caching and cache-aware routing,
+   semantic and exact response caches, multi-LoRA serving, model cascades and
+   routers, disaggregated prefill/decode, batch vs online inference, RAG and
+   vector stores, feature stores and the recommender two-tower funnel,
+   shadow/canary/A-B rollout, observability and evals; cost-per-token
+   arithmetic and build-vs-buy.
 
 ## Volume 13 — The Dark Arts: Deep Learning by Experiment
 *Strange phenomena, folk wisdom, and how to predict what training will do.*

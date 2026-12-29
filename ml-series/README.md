@@ -1,6 +1,6 @@
 # Learning Machines
 
-A twelve-volume self-study library of machine learning: from the first vector
+A thirteen-volume self-study library of machine learning: from the first vector
 to frontier-scale language models. Written to be read alone and offline, with
 nobody around to ask "wait, why?". Every step is shown, every idea gets a
 picture, and the history and people behind each idea are part of the story.
@@ -50,7 +50,7 @@ With Docker (any OS), from a volume directory:
 | 9 | Reinforcement Learning | 8 | 358 | `vol09-reinforcement-learning/main.pdf` |
 | 10 | Making Things | 8 | 349 | `vol10-generative-models/main.pdf` |
 | 11 | From Predictor to Assistant | 8 | 343 | `vol11-alignment/main.pdf` |
-| 12 | Machines That Learn at Scale | 8 | 341 | `vol12-systems-scale/main.pdf` |
+| 12 | Machines That Learn at Scale | 9 | 387 | `vol12-systems-scale/main.pdf` |
 | 13 | The Dark Arts: Deep Learning by Experiment | 8 | 323 | `vol13-dark-arts/main.pdf` |
 
-All 102 chapters are written, independently edited and built. The built PDFs are committed alongside the sources; rerun the build after any edit.
+All 103 chapters are written, independently edited and built. The built PDFs are committed alongside the sources; rerun the build after any edit.

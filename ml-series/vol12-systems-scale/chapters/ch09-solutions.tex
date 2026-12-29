@@ -1,0 +1,275 @@
+\section*{Chapter 9: ML Systems in Production: Architecture Patterns}
+\addcontentsline{toc}{section}{Chapter 9: ML Systems in Production}\markright{Solutions: Chapter 9}
+
+\solution{9.1}
+The four names sit at different layers of Figure~\ref{fig:ch09-stack}, so
+most of them are not substitutes for one another.
+
+\emph{SageMaker} (Amazon SageMaker AI) is a hyperscaler ML platform. As a
+serving product it occupies the orchestrator and hardware layers: it runs
+the machines, the autoscaling and the HTTPS endpoint, and you supply the
+model in a container, either one of AWS's own serving containers or your
+own.
+
+\emph{Baseten} is an inference platform. Its dedicated deployments cover
+the orchestrator and hardware layers and supply an optimised engine; its
+per-token Model APIs cover everything from the router down. So it overlaps
+with SageMaker (both are places to run a model you don't host yourself),
+and it could also replace the engine choice.
+
+\emph{vLLM} is an engine with an inference server on top (it exposes an
+OpenAI-compatible HTTP API). It is software you run \emph{somewhere}: on
+your own GPUs, inside a SageMaker endpoint, or inside a Baseten
+deployment.
+
+\emph{Redis} is an in-memory key-value store. It runs no models at all.
+In this stack it could hold an exact response cache or rate-limit counters
+at the gateway, conversation state for the application, or the online
+store of a feature store.
+
+Two sensible combinations:
+\begin{itemize}
+  \item A container running vLLM, deployed to a SageMaker endpoint with
+        autoscaling, behind your own gateway that uses Redis for rate
+        limits and conversation history. Good if the company already
+        lives in AWS and the data must stay there.
+  \item A Baseten dedicated deployment of the fine-tuned model (packaged
+        with Truss), with Redis in the application for sessions and rate
+        limiting. Good for a small team that wants autoscaling and
+        scale-to-zero without running Kubernetes.
+\end{itemize}
+(If the chatbot uses a popular open model unmodified, a third option is a
+per-token Model API with no deployment at all.) The real decision is
+which layers you want to operate yourself.
+
+\solution{9.2}
+(a) At full utilisation, equation~\eqref{eq:ch09-cpt} gives
+\[
+  \frac{\$3}{3600\times2000}\times10^6 = \$0.417 \text{ per million}.
+\]
+At $u = 0.3$ divide by $0.3$: $\$0.417/0.3 = \$1.39$ per million.
+
+(b) Equation~\eqref{eq:ch09-ustar}: $u^* = 0.417/0.60 = 0.69$. Renting
+wins only if the GPU is busy more than 69\% of all hours.
+
+(c) At 30\% the rented token costs \$1.39 per million against the API's
+\$0.60, so the API is cheaper by a factor $1.39/0.60 = 2.3$, before even
+counting the people needed to run the GPUs.
+
+\solution{9.3}
+(a) Each customer's load has mean $\mu$ and variance $\sigma^2$. For
+independent loads the means and the variances add, so the total has mean
+$n\mu$ and standard deviation $\sqrt{n}\,\sigma$. Capacity for the mean
+plus $z$ standard deviations is $n\mu + z\sqrt{n}\,\sigma$, and the
+utilisation is
+\[
+  u = \frac{n\mu}{n\mu + z\sqrt{n}\,\sigma}
+    = \frac{1}{1 + z\sigma/(\mu\sqrt{n})}
+    = \frac{1}{1 + 3/\sqrt{n}} \quad (\sigma = \mu,\ z = 3).
+\]
+For $n = 1$: $1/(1+3) = 25\%$. For $n = 25$: $1/(1 + 3/5) = 1/1.6 =
+62.5\%$. For $n = 400$: $1/(1 + 3/20) = 1/1.15 = 87\%$.
+
+(b) If every load rises and falls together, the loads are perfectly
+correlated, and standard deviations (not variances) add: the total has
+standard deviation $n\sigma$. Then
+\[
+  u = \frac{n\mu}{n\mu + zn\sigma} = \frac{\mu}{\mu + z\sigma} = 25\%
+\]
+for every $n$. Pooling buys nothing, because when one customer is busy
+they all are; there are no quiet customers to fill the gaps. Real traffic
+lies between the two cases: partly independent (individual users and
+customers), partly correlated (time of day, news events).
+
+\solution{9.4}
+(a) With $S = 0.25$~s, $\mu = 4$ per second. Example~\ref{ex:ch09-mm1}
+showed that the time in the system is exponential with rate
+$\mu - \lambda$, and its 99th percentile is $\ln 100/(\mu - \lambda)$. We
+need
+\[
+  \frac{\ln 100}{4 - \lambda} \le 2
+  \;\Longleftrightarrow\;
+  4 - \lambda \ge \frac{4.605}{2} = 2.303
+  \;\Longleftrightarrow\;
+  \lambda \le 1.70 \text{ per second}.
+\]
+The utilisation is $\rho = \lambda/\mu = 1.70/4 = 0.42$. Less than half
+busy, just to keep the p99 under 2~s.
+
+(b) The mean of an exponential with rate $\mu - \lambda = 2.30$ is
+$1/2.30 = 0.43$~s. The p99 is $\ln 100 \approx 4.6$ times the mean,
+because an exponential distribution has a long tail: $P(T > t) =
+e^{-t/\bar{T}}$, which falls to 1\% only at $t = 4.6\,\bar{T}$. That is
+why an SLO on the mean and an SLO on the p99 lead to very different fleet
+sizes.
+
+\solution{9.5}
+(a) The weights are $70\times10^9\times2 = 140$~GB. A 25~Gb/s link moves
+$25/8 = 3.125$~GB/s, so the download takes $140/3.125 = 44.8$~s. Someone
+who misread the link as 25~GB/s would predict $140/25 = 5.6$~s, eight
+times too optimistic.
+
+(b) Each GPU receives $140/8 = 17.5$~GB over its own 25~GB/s link, all in
+parallel: $17.5/25 = 0.7$~s. Host-to-GPU copying is not the bottleneck.
+
+(c) Overnight the node is idle for $24 - 8 = 16$ hours: $8\times\$2
+\times16 = \$256$ a day, about \$7{,}700 a month, for no traffic. Advice:
+scale this deployment to zero outside working hours, and avoid making the
+first user of the morning wait a cold start (around a minute here: 45~s
+of download plus start-up) by scheduling a warm-up shortly before the
+working day begins. Caching the weights on the node's local disk, or
+keeping a warm node in the pool, shortens the cold start further if the
+schedule is irregular.
+
+\solution{9.6}
+(a) A fraction $1-q$ of requests miss and pay $w$ times the base price on
+the cached part of the prompt; a fraction $q$ hit and pay $r$ times. The
+expected multiplier is $(1-q)w + qr$. Caching pays when this is below 1:
+\begin{align*}
+  (1-q)w + qr < 1
+  &\;\Longleftrightarrow\; w - q(w - r) < 1\\
+  &\;\Longleftrightarrow\; q(w-r) > w - 1
+  \;\Longleftrightarrow\; q > \frac{w-1}{w-r},
+\end{align*}
+dividing by $w - r > 0$ in the last step. That is
+equation~\eqref{eq:ch09-hstar}.
+
+(b) One write followed by $n$ reads is a cycle of $n+1$ requests costing
+$w + nr$, against $n+1$ without caching. Caching pays when
+\[
+  w + nr < n + 1
+  \;\Longleftrightarrow\; w - 1 < n(1 - r)
+  \;\Longleftrightarrow\; n > \frac{w-1}{1-r}.
+\]
+(It agrees with (a): substituting $q = n/(n+1)$ into
+$q(w-r) > w-1$ and multiplying by $n+1$ gives $n(w-r) > (n+1)(w-1)$,
+that is $n(1-r) > w-1$.) For $w = 1.25$, $r = 0.1$: $n > 0.25/0.9 =
+0.28$, so a single read after each write already pays. For $w = 2$:
+$n > 1/0.9 = 1.11$, so each cached prefix must be read at least twice
+before it expires. In words: a short-lived cache with a small write
+premium pays for itself almost immediately; a long-lived cache with a
+double-price write is worth it only for prefixes you expect to reuse
+several times, such as a system prompt shared across many requests.
+
+\solution{9.7}
+(a) By equation~\eqref{eq:ch09-cascade}, per thousand requests:
+$\$0.20 + 0.35\times\$3.00 = \$1.25$, against \$3.00 for always using the
+large model, a saving of $1 - 1.25/3.00 = 58\%$.
+
+(b) The cascade saves money while $f < 1 - c_s/c_\ell = 1 - 0.2/3 =
+0.933$: up to 93\% escalation.
+
+(c) Every request waits for the small model; escalated ones then wait for
+the large one too. The mean latency is $0.4 + 0.35\times2.0 = 1.1$~s,
+better than the large model's 2.0~s. But the 35\% of escalated requests
+see $0.4 + 2.0 = 2.4$~s, worse than if they had gone straight to the large
+model, so the cascade's p90 latency is 2.4~s against 2.0~s. Cheaper on
+average, slower in the tail.
+
+\solution{9.8}
+(a) The KV cache of one request is $4000\times131{,}072 = 5.24\times10^8$
+bytes $= 0.52$~GB. Over 100~Gb/s (12.5~GB/s) it moves in $0.524/12.5 =
+42$~ms; over 400~Gb/s (50~GB/s) in 10.5~ms. Prefill costs, as in
+Example~\ref{ex:ch07-sizing}, $2N$ FLOPs per token for the linear layers
+plus $2Ld$ per pair of tokens for attention:
+\begin{align*}
+  &4000\times1.348\times10^{10} + 2\times32\times4096\times4000^2\\
+  &\qquad= 5.39\times10^{13} + 0.42\times10^{13} = 5.81\times10^{13}
+\end{align*}
+FLOPs, which at 312~TFLOP/s is 186~ms (173~ms without the attention term:
+at this length attention adds about 8\%). So the transfer is 23\% of the
+prefill time on the slower link and 6\% on the faster: affordable,
+especially on the fast link.
+
+(b) Each sequence holds up to $4{,}200$ tokens, $4200\times131{,}072 =
+0.55$~GB, so an 80~GB A100 with 13.4~GB of weights fits
+$\lfloor66.6/0.55\rfloor = 120$ sequences. With caches averaging about
+4,100 tokens, a step reads $13.4 + 120\times4100\times131{,}072/10^9 =
+13.4 + 64.5 = 77.9$~GB, which takes $77.9/2000 = 39$~ms; the linear-layer
+arithmetic, $2N\times120 = 1.6\times10^{12}$ FLOPs, takes only 5~ms, so
+the step is memory-bound. Each sequence gets one token per 39~ms step,
+so a token costs $39/120 = 0.32$~ms of GPU time and a 200-token reply
+65~ms. Prefill needs 186~ms of GPU time per request, decode 65~ms: about
+$186/65 = 2.9$ prefill GPUs for every decode GPU. This is the reverse of
+the chapter's example (where decode needed $3.5$ times the GPU time of
+prefill), because the prompts are four times longer, the replies half as
+long, and the smaller 8-head caches let more sequences share each decode
+step. Workloads like RAG are prefill-heavy, which is one reason
+disaggregated systems include a planner that moves GPUs between the pools.
+
+\solution{9.9}
+A minimal version (20 lines of code):
+\begin{lstlisting}
+import numpy as np
+
+def unit(e):
+    e = np.asarray(e, dtype=np.float32)
+    return e / np.linalg.norm(e)
+
+class SemanticCache:
+    def __init__(self, tau=0.95):
+        self.tau = tau
+        self.store = {}    # tenant -> (embeddings, answers)
+
+    def put(self, tenant, emb, answer):
+        empty = (np.empty((0, len(emb)), np.float32), [])
+        E, A = self.store.get(tenant, empty)
+        E = np.vstack([E, unit(emb)])
+        self.store[tenant] = (E, A + [answer])
+
+    def get(self, tenant, emb):
+        if tenant not in self.store:
+            return None
+        E, A = self.store[tenant]
+        sims = E @ unit(emb)     # cosines (unit rows)
+        i = int(np.argmax(sims))
+        return A[i] if sims[i] >= self.tau else None
+\end{lstlisting}
+Because every stored row and the query are unit vectors, the dot products
+are the cosine similarities. Keying the store by tenant means one
+customer's cached answers can never be returned to another. (A production
+version would use an ANN index instead of a full matrix product, and
+would expire entries.)
+
+A pair it would get wrong: ``What is the refund deadline for orders
+placed in 2025?'' cached, then ``What is the refund deadline for orders
+placed in 2026?''. The two sentences differ in one token, and their
+embeddings can easily have cosine similarity above 0.95, so the cache
+returns last year's deadline. The same happens with negations (``cancel''
+vs ``don't cancel'') and with product names. Design changes that reduce
+the risk: extract the entities, numbers and dates in the query and require
+them to match exactly before accepting a semantic hit (making them part
+of the key); refuse to cache queries that contain negations, personal
+data or time-sensitive terms; or verify a candidate hit with a cheap
+model that judges whether the cached question and the new one have the
+same answer. Each trades some hit rate for correctness.
+
+\solution{9.10}
+(a) Independent failures: both are down with probability $0.01^2 =
+10^{-4}$, so availability is $1 - 10^{-4} = 99.99\%$. Downtime is
+$10^{-4}\times730 = 0.073$ hours, about 4.4 minutes a month (against 7.3
+hours for either provider alone).
+
+(b) Provider 1 is down 1\% of the time. In 30\% of that time provider 2 is
+down too; in the other 70\%, provider 2 is down independently with
+probability 1\%. So
+\[
+  P(\text{both down}) = 0.01\times\big(0.3 + 0.7\times0.01\big)
+  = 0.01\times0.307 = 0.00307 ,
+\]
+availability $99.69\%$, and downtime $0.00307\times730 = 2.24$ hours a
+month. A modest correlation multiplies the downtime thirty-fold compared
+with the independent case: correlated failure, not the uptime of each
+provider, dominates.
+
+(c) With up to $k = 4$ attempts, the expected number of attempts per
+request is $(1 - f^4)/(1 - f)$. At $f = 0.05$: $(1 -
+6.25\times10^{-6})/0.95 = 1.053$, a 5\% increase in traffic, harmless. At
+$f = 0.8$: $(1 - 0.4096)/0.2 = 2.95$, nearly triple the traffic to a
+service that is failing, probably because it is already overloaded. A
+policy that stays sane: exponential backoff with jitter between attempts;
+a retry budget (for example, retries may be at most 10\% of requests over
+a sliding window, enforced with a token bucket); a circuit breaker that
+stops calling a dependency whose recent failure rate exceeds, say, 50\%
+for a cool-down period; and, while the breaker is open, failing over to
+the second provider rather than retrying the first.

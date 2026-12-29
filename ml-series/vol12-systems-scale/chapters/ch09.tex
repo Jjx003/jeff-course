@@ -1,0 +1,1677 @@
+% ============================================================
+% Volume 12, Chapter 9 — ML Systems in Production: Architecture Patterns
+% Figures (matplotlib, figures/src/):
+%   ch09_buildbuy.py   rent vs pay per token: cost/M vs utilisation; monthly bill vs volume
+%   ch09_queue.py      M/M/c: p99 time in system vs utilisation; pooling
+%   ch09_coldstart.py  anatomy of a cold start (computed weight moves, assumed rest)
+%   ch09_autoscale.py  a day of synthetic traffic, static vs autoscaled fleet
+%   ch09_routing.py    cache-aware routing simulation (synthetic conversations)
+%   ch09_semantic.py   semantic-cache threshold (synthetic similarities)
+%   ch09_cascade.py    two-model cascade (synthetic) and break-even deferral
+%   ch09_ann.py        IVF index sketch; recall vs fraction scanned (synthetic)
+% TikZ inline: the serving stack; where caches live; disaggregated serving;
+%   feature store and recommender funnel; rollout patterns; four reference
+%   architectures.
+% Running numbers (from Chapter 7): LLaMA-7B shape, bf16, on an A100 80 GB
+%   (P = 312 TFLOP/s, beta = 2.0 TB/s); 0.5 MiB of KV cache per token, or
+%   128 KiB with 8 KV heads. GB = 1e9 bytes; Gb = 1e9 bits.
+% Prices: $2 per GPU-hour and all per-token API prices are ILLUSTRATIVE.
+%   Vendor facts are ``as of 2026'' snapshots checked against vendor docs.
+% Notation: u = average utilisation; h = $ per GPU-hour; X = tokens/s a
+%   busy replica sustains; p = API price per token; rho = utilisation of a
+%   queue; c = number of workers; S = mean service time; lambda, mu rates;
+%   q = cache hit rate; f = escalation fraction (cascade) or failure
+%   probability (retries).
+% ============================================================
+\chapter{ML Systems in Production: Architecture Patterns}\label{ch:09}
+
+\begin{bridge}
+You can price a token on one GPU, keep that GPU busy with continuous
+batching, budget its KV cache and shrink its weights (Chapter~\ref{ch:07}),
+and you've seen one base model carry many small LoRA adapters
+(Chapter~\ref{ch:08}). Real products wrap that GPU in many more layers of
+software: gateways, routers, autoscalers, caches, queues, feature stores.
+This last chapter is about those layers, the products people buy for them,
+and the handful of patterns that keep recurring when they are put
+together.
+\end{bridge}
+
+Three startups launch in the same week, each with a product built on the
+same open-weights language model. The first pays a model-API company by
+the token. The second deploys the model on a managed endpoint in a big
+cloud, paying for GPU-hours. The third rents bare GPUs and runs an
+open-source serving engine on its own Kubernetes cluster, with two
+engineers who look after it. A year later, each founder is convinced they
+made the cheap choice. Remarkably, all three can be right.
+
+The resolution isn't a clever vendor. It's one number, which we'll meet in
+the first section: how busy your GPUs are on average. The founders also had
+something else in common, which is the reason for this chapter. When you
+first look at how industry runs models, the product names arrive as a
+jumble: SageMaker, Baseten, vLLM, Bedrock, Redis, Pinecone, Ray. They
+sound like competing answers to one question, but most of them are answers
+to \emph{different} questions, at different layers of a stack. Asking
+whether to use Baseten or vLLM is a bit like asking whether to eat at a
+restaurant or buy an oven. Either can feed you, but one is a whole service
+and the other is a component of a kitchen.
+
+So we'll first draw the stack and place the products on it. Then we'll
+work through a catalogue of patterns, the recurring shapes that the
+systems behind ChatGPT-style assistants, internal company search,
+recommendation feeds and overnight data-labelling jobs are built from. For
+each one we'll ask the same questions: what problem does it solve, what
+does it look like, when should you use it, what does the arithmetic say,
+and how does it fail? The chapter ends by composing patterns into four
+reference architectures.
+
+\begin{pitfall}
+\emph{Vendor details age fast; patterns don't.} Every product mentioned
+here is described as it was in 2026, checked against the vendor's own
+documentation where possible. Companies rename products, merge, get
+acquired and change prices every few months. Treat vendor names as
+examples of where a pattern lives, and check current documentation before
+you build on any specific feature. Every price in this chapter is either
+labelled illustrative or attributed to a vendor's public price list.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{The serving stack, layer by layer}\label{sec:ch09-stack}
+
+Follow one request. A user types into a chat window and presses enter.
+Before a single matrix is multiplied, the request passes through a
+surprising amount of machinery, and every piece exists because of a
+specific problem. Figure~\ref{fig:ch09-stack} draws the layers.
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+  layer/.style={draw=accent, fill=accent!7, rounded corners=2pt,
+    minimum width=12.0cm, minimum height=0.98cm, anchor=west,
+    inner sep=0pt},
+  nm/.style={font={\small\sffamily\bfseries\setlength{\baselineskip}{10.5pt}}, anchor=west, text=accent!70!black,
+    align=left, text width=2.6cm},
+  job/.style={font=\scriptsize\sffamily, anchor=west, align=left, text width=4.5cm},
+  eg/.style={font=\scriptsize\sffamily, anchor=west, align=left, text=black!55,
+    text width=4.2cm},
+  bar/.style={line width=5pt, line cap=round},
+  hdr/.style={font=\scriptsize\sffamily, align=center, text width=1.45cm}]
+  \foreach \i/\n/\j/\e in {
+    0/{Client}/{product code, agents, batch scripts}/{your application},
+    1/{Gateway}/{auth, quotas, rate limits, metering,\\response cache, provider fallback}/{API gateways, LLM proxies},
+    2/{Router}/{chooses a model and a replica:\\cascades, cache-aware routing}/{llm-d, NVIDIA Dynamo's router},
+    3/{Orchestrator}/{replicas on GPU nodes: autoscaling,\\scale-to-zero, rollouts}/{KServe, Ray Serve;\\SageMaker AI, Vertex AI, Baseten},
+    4/{Inference\\server}/{HTTP/gRPC API, request queue,\\adapters, metrics}/{vLLM and SGLang servers,\\Dynamo-Triton},
+    5/{Engine}/{continuous batching, paged KV and\\prefix cache, quantised kernels}/{vLLM, SGLang, TensorRT-LLM},
+    6/{Kernels and\\hardware}/{attention and matmul kernels,\\GPUs, memory, links}/{CUDA; Chapters~1--6}} {
+    \node[layer] (L\i) at (0,{-1.2*\i}) {};
+    \node[nm] at (0.15,{-1.2*\i}) {\n};
+    \node[job] at (2.85,{-1.2*\i}) {\j};
+    \node[eg] at (7.65,{-1.2*\i}) {\e};
+  }
+  \foreach \i in {0,...,5} \draw[lmarrow] ($(L\i.south west)+(1.1,0)$) -- ($(L\i.south west)+(1.1,-0.22)$);
+  % who operates what
+  \node[hdr] at (12.85,0.95) {model-API\\platform};
+  \node[hdr] at (14.35,0.95) {managed\\endpoint};
+  \node[hdr] at (15.85,0.95) {self-host on\\rented GPUs};
+  \draw[bar, lmcoral!75] (12.85,-2.15) -- (12.85,-7.45);
+  \draw[bar, lmblue!75] (14.35,-3.35) -- (14.35,-7.45);
+  \draw[bar, lmgreen!80] (15.85,-6.95) -- (15.85,-7.45);
+  \draw[lmfaint, densely dotted] (12.85,0.45) -- (12.85,-1.9);
+  \draw[lmfaint, densely dotted] (14.35,0.45) -- (14.35,-3.1);
+  \draw[lmfaint, densely dotted] (15.85,0.45) -- (15.85,-6.7);
+  \node[font=\scriptsize\sffamily\itshape, text=black!60, align=center, text width=4.4cm]
+    at (14.35,-8.1) {coloured: the layers a vendor operates for you};
+\end{tikzpicture}
+\caption{The layers between a user and a GPU, with examples of software
+that lives in each (as of 2026). Requests flow downward. The bars on the
+right show which layers a vendor operates for you in the three ways of
+buying inference: a model-API platform runs everything from routing down
+and sells you tokens; a managed endpoint runs the orchestration and the
+machines while you choose the model and the serving container; renting
+GPUs gets you only the hardware. Notice that the products in the right
+column of the stack are mostly \emph{not} alternatives to one another.}
+\label{fig:ch09-stack}
+\end{widefigure}
+
+\begin{itemize}
+  \item \emph{The gateway} is the front door. It checks who you are,
+        enforces quotas and rate limits, records usage for billing, and
+        can answer from a cache or switch to a backup provider. It knows
+        nothing about GPUs. For LLM traffic this is often an
+        \emph{LLM proxy} such as the open-source LiteLLM, or a hosted
+        ``AI gateway'' (Cloudflare sells one), which puts a single API
+        in front of many model providers.
+  \item \emph{The router} decides \emph{which} model and \emph{which}
+        copy of it should handle the request. Sending a conversation back
+        to the replica that already holds its KV cache is a routing
+        decision; so is trying a cheap model first.
+  \item \emph{The orchestrator} keeps the right number of replicas
+        running on the right machines, starts new ones when traffic rises,
+        removes them when it falls, and rolls out new versions.
+  \item \emph{The inference server} wraps the engine in a network API,
+        queues requests, loads adapters and exports metrics.
+  \item \emph{The engine} is everything Chapter~\ref{ch:07} was about:
+        continuous batching, the paged KV cache, prefix caching and
+        quantised kernels. It decides what the GPU does on every step.
+  \item \emph{Kernels and hardware}: the first six chapters of this volume.
+\end{itemize}
+
+Now the products, placed on this map. Three broad ways of buying
+inference correspond to the three bars in Figure~\ref{fig:ch09-stack}.
+
+\emph{Managed endpoints on a hyperscaler's ML platform.} Amazon SageMaker
+AI (AWS renamed SageMaker this way in late 2024), Google's Vertex AI and
+Microsoft's Azure Machine Learning all let you take a model, wrap it in a
+container (theirs or yours), and get back an HTTPS endpoint backed by
+machines you choose and pay for by the hour. SageMaker, for example,
+offers real-time endpoints, a serverless option for spiky traffic,
+asynchronous endpoints that queue large requests, and batch transform jobs
+for whole datasets; its \emph{inference components} let several models
+share one endpoint and scale individually, down to zero copies. These
+platforms are part of a broader ML toolkit (notebooks, training jobs,
+pipelines, model registries), and their pull is integration with the rest
+of the cloud: the same accounts, networks and permissions as the company's
+data.
+
+\emph{Inference platforms and model APIs.} A newer group of companies
+specialises in running models. Baseten packages a model with \emph{Truss},
+its open-source packaging format, and deploys it as an autoscaling GPU
+deployment billed by the minute, which can scale to zero when idle; it
+also sells ready-made per-token \emph{Model APIs} for popular open models,
+and \emph{Chains} for multi-model pipelines. Modal runs Python functions
+on serverless GPUs. Replicate built the open-source packaging tool Cog and
+a platform of models behind APIs; Cloudflare announced its acquisition in
+November 2025. Together AI and Fireworks AI sell per-token access to open
+models alongside dedicated deployments and fine-tuning. Amazon Bedrock
+is a per-token API for models from several providers inside AWS. The
+boundary between ``platform'' and ``model API'' is blurry: most of these
+companies offer both a pay-per-token shared service and dedicated
+capacity.
+
+\emph{Self-hosting.} You rent GPUs (or own them) and assemble the stack
+yourself from open-source parts: an engine such as vLLM (from UC
+Berkeley's Sky Computing Lab, built around paged attention), SGLang or
+NVIDIA's TensorRT-LLM; an orchestration layer such as KServe on
+Kubernetes or Ray Serve; and increasingly an LLM-aware router such as
+llm-d (an open-source project launched in 2025, led by Red Hat) or NVIDIA
+Dynamo, NVIDIA's distributed serving framework, which now also carries
+the Triton Inference Server under the name Dynamo-Triton. Hugging Face's
+Text Generation Inference was an early favourite; since late 2025 it has
+been in maintenance mode, with Hugging Face recommending vLLM and SGLang.
+
+\begin{intuition}
+Think of the stack as a restaurant. The engine is the stove: it does the
+real work, and how cleverly you use it decides how many meals per hour
+come out. The inference server is the kitchen pass, the orchestrator is
+the manager who calls in more cooks on Friday night, the router is the
+host who seats you, and the gateway is the door with the bouncer and the
+cash register. A model API is a restaurant: you pay per meal. A managed
+endpoint is a rented commercial kitchen with staff who keep the lights on
+while you cook. Self-hosting is buying ovens. None of these is the right
+answer in general.
+\end{intuition}
+
+And what about ``custom caches''? That phrase covers at
+least four different things at three different layers, and confusing them
+is one of the commonest mistakes in system design. Inside the engine there
+is the \emph{prefix (KV) cache}, which saves recomputing the attention keys
+and values of a prompt the GPU has seen before. Across replicas there is
+\emph{cache-aware routing}, which steers requests to where their prefix is
+already cached. In front of the model there are \emph{response caches},
+exact or semantic, which skip the model entirely. And on the provider side
+there is \emph{prompt caching} as a pricing feature. Section~\ref{sec:ch09-caches}
+takes them one at a time.
+
+% ------------------------------------------------------------
+\section{Rent, buy or build: the price of a token}\label{sec:ch09-cost}
+
+Back to the three founders. Let's make their choice precise.
+
+\subsection{Cost per token at a given utilisation}
+
+Suppose you rent a GPU for $h$ dollars per hour, and that one replica of
+your model, kept fully busy, sustains a throughput of $X$ tokens per
+second. Chapter~\ref{ch:07} computed $X$ for our 7B model: about
+$1{,}550$ tokens per second at full memory with $2{,}048$-token contexts
+(Example~\ref{ex:ch07-price}), in the idealised max model. But no service
+is fully busy all the time. Define the \emph{average utilisation} $u$ as
+the tokens the replica actually produced divided by the tokens it
+\emph{could} have produced in the same time, $X$ times the elapsed time.
+You pay for every hour, busy or not, so
+\begin{equation}\label{eq:ch09-cpt}
+  \text{cost per token} = \frac{h}{3600\,X\,u},
+\end{equation}
+because a rented hour produces $3600\,X\,u$ tokens. A per-token API, on the
+other hand, charges a flat price $p$ per token however bursty your traffic.
+Setting the two equal gives the \emph{break-even utilisation}
+\begin{equation}\label{eq:ch09-ustar}
+  u^{*} = \frac{h}{3600\,X\,p}.
+\end{equation}
+Above $u^*$, renting is cheaper; below it, the API is. If $u^* > 1$,
+renting can never win on hardware cost alone.
+
+\begin{example}{Where the break-even sits}{ch09-breakeven}
+Take $h = \$2$ per hour (illustrative, as in Chapter~\ref{ch:07}) and
+$X = 1{,}550$ tokens per second. At full utilisation a million tokens cost
+\[
+  \frac{\$2\times10^6}{3600\times1550} = \$0.358 .
+\]
+Against an API charging \$0.50 per million tokens (again an illustrative
+figure), equation~\eqref{eq:ch09-ustar} gives $u^* = 0.358/0.50 = 0.72$:
+you must keep the GPU busy 72\% of the time, around the clock, just to
+match the API. Against \$1.00 per million, $u^* = 0.36$. Against \$0.25
+per million, $u^* = 1.43$: renting this GPU can never compete, however
+busy you keep it.
+\end{example}
+
+Figure~\ref{fig:ch09-buildbuy}(a) draws equation~\eqref{eq:ch09-cpt} as a
+hyperbola. The striking thing is how steep it is on the left. Most
+products have daily cycles: busy in the afternoon, quiet at 4~a.m. If
+you size a fleet for the peak and run it all day, the average utilisation
+is the mean traffic divided by the peak capacity. With a peak-to-mean
+ratio of $2.5$ and peak capacity set at 80\% utilisation, $u =
+0.8/2.5 = 0.32$, and our token costs $0.358/0.32 = \$1.12$ per million,
+more than three times its full-utilisation price.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch09_buildbuy.pdf}
+\caption{Renting versus paying per token, with illustrative prices. (a)
+The cost of a token from a rented GPU (equation~\ref{eq:ch09-cpt},
+$X = 1{,}550$ tokens per second) is a hyperbola in the utilisation $u$; it
+crosses each flat API price at the break-even $u^*$. Notice how fast cost
+rises once the GPU sits idle much of the time. (b) The monthly bill,
+including the people. Self-hosting needs at least two replicas for
+redundancy and a fixed \$20k per month of engineering time; at 50\%
+utilisation it overtakes a \$1-per-million API only beyond about 73
+billion tokens a month. The steps are whole GPUs; ignoring them,
+equation~\eqref{eq:ch09-vstar} gives 71 billion.}
+\label{fig:ch09-buildbuy}
+\end{widefigure}
+
+\subsection{The fixed costs}
+
+Hardware isn't the whole bill. Running your own stack needs people:
+someone to upgrade the engine, debug the autoscaler at 3~a.m. and keep
+the drivers working. Call that a fixed cost of $F$ dollars per month. You
+also can't run fewer than one replica, and for redundancy you probably want
+two. If you serve $V$ tokens a month at utilisation $u$, the two bills are
+\[
+  \text{API: } pV, \qquad
+  \text{self-host: } \frac{hV}{3600\,X\,u} + F
+  \quad\text{(with a floor of two GPUs)} ,
+\]
+and self-hosting wins once
+\begin{equation}\label{eq:ch09-vstar}
+  V > V^{*} = \frac{F}{\,p - h/(3600\,X\,u)\,}.
+\end{equation}
+With $F = \$20{,}000$ a month (illustrative), $p = \$1$ per million and
+$u = 0.5$, the self-hosted token costs \$0.717 per million, and
+$V^* = 20{,}000 / (0.283\times10^{-6}) \approx 7.1\times10^{10}$: about
+70 billion tokens a month, or 27,000 tokens every second around the
+clock. That's Figure~\ref{fig:ch09-buildbuy}(b). Below it, the people cost
+more than the GPUs could ever save.
+
+So the three founders were all right. The first had a few million tokens a
+month of spiky traffic: the API was far cheaper. The third had a steady,
+enormous workload and a team that already knew Kubernetes. The second sat
+in the middle, needed a fine-tuned model the APIs didn't host and data
+that had to stay inside its cloud account. A managed endpoint charges
+more per GPU-hour than bare rental (call the premium a factor $m$, so $h$
+becomes $mh$ in equation~\eqref{eq:ch09-cpt}) but removes much of $F$.
+
+\begin{whybox}{How can an API sell tokens cheaper than my own GPU can make them?}
+Part of the answer is engineering: providers run the newest hardware with
+quantisation, speculative decoding and finely tuned engines, and buy GPUs
+in bulk. But the deepest reason is statistical: they \emph{pool} traffic.
+
+Suppose each of $n$ customers sends a fluctuating load with mean $\mu$
+and standard deviation $\sigma$, independently of the others. To keep up
+almost always, you need capacity for the mean plus a safety margin of
+some number $z$ of standard deviations (say $z = 3$). A single customer
+on its own needs $\mu + z\sigma$, and runs at utilisation
+$\mu/(\mu + z\sigma)$.
+
+The provider serves all $n$ together. Means add, so the total mean is
+$n\mu$. For independent loads, \emph{variances} add, so the total
+variance is $n\sigma^2$ and the standard deviation is $\sqrt{n}\,\sigma$.
+The provider needs $n\mu + z\sqrt{n}\,\sigma$ and runs at
+\[
+  u_{\text{pool}} = \frac{n\mu}{n\mu + z\sqrt{n}\,\sigma}
+  = \frac{1}{1 + z\sigma/(\mu\sqrt{n})} .
+\]
+The margin grows like $\sqrt{n}$ while the load grows like $n$, so the
+utilisation creeps towards 1. With $\sigma = \mu$ and $z = 3$: one
+customer alone runs at $1/(1+3) = 25\%$; a hundred pooled customers run
+at $1/(1 + 0.3) = 77\%$. By equation~\eqref{eq:ch09-cpt}, that's three
+times cheaper per token before any engineering cleverness. (Real
+customers' loads are correlated, everyone's afternoon is busy, so the
+gain is smaller, but it's still why pooled services exist.)
+\end{whybox}
+
+Cost isn't the only axis, of course. Teams also choose by \emph{control}
+(a custom or fine-tuned model, a specific engine version, latency
+guarantees), by \emph{data} (where prompts may travel, contractual and
+regulatory limits), by \emph{rate limits} (a shared API may cap your
+tokens per minute just when you go viral) and by \emph{lock-in}. A common
+pattern is a hybrid: dedicated capacity for the steady baseline, with an
+API absorbing the peaks. Providers also sell the middle ground directly:
+\emph{reserved} or \emph{provisioned} capacity, such as Amazon Bedrock's
+Provisioned Throughput, rents a dedicated slice of a hosted model by the
+hour, usually cheaper with a longer commitment. In the language of
+equation~\eqref{eq:ch09-cpt}, it turns a per-token price back into an
+hourly one, so it pays only when you can keep that slice busy.
+
+% ------------------------------------------------------------
+\section{Traffic: queues, tails and autoscaling}\label{sec:ch09-traffic}
+
+Price is half the story; the other half is waiting. Users don't experience
+your average latency. They experience their own, and the unlucky ones
+remember.
+
+\subsection{Percentiles and SLOs}
+
+A \emph{latency percentile} is the time below which a given fraction of
+requests finish: the p50 (median) is what a typical user sees, the p99 is
+what one request in a hundred is slower than. Teams write their goals as
+\emph{service-level objectives} (SLOs) on percentiles, such as ``99\% of
+requests get their first token within 1~s'', and Chapter~\ref{ch:07}
+introduced \emph{goodput}, the throughput achieved while meeting them.
+(A service-level \emph{agreement}, SLA, is an SLO with a contract and a
+refund attached.)
+
+Why obsess over the p99 rather than the mean? One reason is that a single
+user action often touches many requests. Jeff Dean and Luiz André Barroso
+made this point in ``The Tail at Scale'' (2013): if a page needs answers
+from 100 servers in parallel and each is slow 1\% of the time, the
+probability that \emph{at least one} is slow is $1 - 0.99^{100} = 63\%$.
+The rare event at one server is the common event for the user. An
+agent that makes twenty model calls to finish one task is in the same
+position.
+
+\subsection{Utilisation versus the tail}
+
+To see how waiting depends on load, we need a model of a queue.
+Chapter~\ref{ch:07} gave us Little's law
+(Definition~\ref{def:ch07-little}), $L_{\text{sys}} = \lambda W$, which
+holds for any stable system. Now we want more: the whole distribution of
+the waiting time. For that we need assumptions, and the classic ones are
+these. Requests arrive at random, as a Poisson process with rate $\lambda$
+(arrivals are independent and memoryless, a fair model of many separate
+users; Poisson processes are in \seevol{3}{Chapter 2}). Each request needs
+a random amount of service time with an exponential distribution of mean
+$S = 1/\mu$. And there are $c$ identical workers taking requests in order
+of arrival. Queueing theorists call this the M/M/$c$ queue (M for
+``memoryless''). Its \emph{utilisation} is
+\[
+  \rho = \frac{\lambda S}{c},
+\]
+the fraction of the time an average worker is busy; we need $\rho < 1$ or
+the queue grows without limit.
+
+\begin{example}{The M/M/1 queue's tail, derived}{ch09-mm1}
+Take one worker ($c = 1$), so $\rho = \lambda/\mu$. We'll find the
+distribution of the total time $T$ a request spends in the system, waiting
+plus service. The strategy: count how many requests are ahead of a new
+arrival, then add up their service times.
+
+\emph{Step 1: how many are ahead.} A standard result for this queue (it
+comes from balancing the rates of moving up and down between states
+$n$ and $n+1$: $\lambda P_n = \mu P_{n+1}$) is that the number in the
+system is geometric, $P_n = (1-\rho)\rho^n$ for $n = 0, 1, 2, \dots$
+Poisson arrivals see this same distribution (they arrive at random
+instants, so they sample the queue like a random observer would).
+
+\emph{Step 2: add the service times.} With $n$ requests ahead, the new
+arrival must wait for $n$ services and then its own: $n+1$ service times.
+Because service is memoryless, the request in service has an exponential
+remaining time just like a fresh one. So $T$ is a sum of $n+1$ independent
+$\mathrm{Exp}(\mu)$ variables. The \emph{moment generating function}
+(MGF) $\E[e^{sX}]$ pins down a distribution and turns sums of independent
+variables into products; for one $\mathrm{Exp}(\mu)$ variable it is
+$\int_0^\infty \mu e^{-\mu x}e^{sx}\,dx = \mu/(\mu - s)$ (for $s < \mu$).
+So the MGF of $n+1$ of them is $(\mu/(\mu-s))^{n+1}$, and, averaging over
+$n$,
+\begin{align*}
+  \E\big[e^{sT}\big]
+  &= \sum_{n=0}^{\infty}(1-\rho)\rho^n\Big(\frac{\mu}{\mu-s}\Big)^{n+1}
+  = \frac{(1-\rho)\mu}{\mu - s}\cdot
+    \frac{1}{1 - \rho\mu/(\mu-s)}\\
+  &= \frac{\mu(1-\rho)}{\mu(1-\rho) - s},
+\end{align*}
+summing the geometric series $\sum_n r^n = 1/(1-r)$ with
+$r = \rho\mu/(\mu-s)$, then multiplying top and bottom by $\mu - s$. That
+is the MGF of an exponential with rate $\mu(1-\rho) = \mu - \lambda$.
+
+\emph{Step 3: the percentile.} So $P(T > t) = e^{-(\mu-\lambda)t}$, and
+the 99th percentile solves $e^{-(\mu-\lambda)t} = 0.01$:
+\begin{equation}\label{eq:ch09-p99}
+  t_{99} = \frac{\ln 100}{\mu - \lambda} = \frac{4.6\,S}{1-\rho} .
+\end{equation}
+At $\rho = 0.5$ the p99 is $9.2\,S$; at $0.8$ it is $23\,S$; at $0.9$,
+$46\,S$; at $0.95$, $92\,S$.
+\end{example}
+
+The factor $1/(1-\rho)$ is the whole story in miniature: as utilisation
+approaches 1, the tail doesn't grow gently, it explodes.
+Figure~\ref{fig:ch09-queue}(a) shows the same thing for pools of
+$c$ workers, computed from the exact M/M/$c$ formulas (which go by the
+name Erlang C, after the Danish telephone engineer A.~K. Erlang, who
+studied telephone exchanges in the early 1900s). The curve for $c = 4$ is
+checked by a simulation.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch09_queue.pdf}
+\caption{Utilisation against tail latency in the M/M/$c$ queue (Poisson
+arrivals, exponential service times of mean $S$, $c$ identical workers).
+(a) The 99th percentile of time in the system, in units of $S$, from the
+exact Erlang-C distribution; open circles are a seeded simulation for
+$c = 4$. Every curve explodes as $\rho \to 1$, but bigger pools stay flat
+much longer. (b) At the same 80\% utilisation, the chance that a request
+has to wait at all shrinks as workers are pooled: one queue in front of 64
+workers almost never makes anyone wait.}
+\label{fig:ch09-queue}
+\end{widefigure}
+
+Panel (b) shows the second lesson, the same pooling effect as the whybox
+in Section~\ref{sec:ch09-cost}: at 80\% utilisation, a single worker makes
+80\% of requests wait, while one shared queue in front of 64 workers makes
+only 6\% wait. Big shared pools can run hotter for the same tail. That is
+an argument for one queue feeding many replicas, rather than a separate
+queue per replica, and for fewer, larger fleets.
+
+\begin{example}{Sizing an image-generation service}{ch09-imagegen}
+Each request to an image model takes about 2~s of a GPU and can't usefully
+share it, and requests arrive at 3 per second at peak. The work arriving
+is $\lambda S = 3\times2 = 6$ GPU-seconds per second, so six GPUs would
+be 100\% busy: unstable. How many do we need for a p99 \emph{wait} under
+about 2~s? From the Erlang-C formulas (Exercise~\ref{ex:ch09-mm1q} does
+the one-worker case by hand), the p99 wait is 8.2~s with 7 GPUs
+($\rho = 0.86$), 3.6~s with 8 ($\rho = 0.75$), 2.0~s with 9
+($\rho = 0.67$) and 1.2~s with 10. So the answer is 9 or 10 GPUs, half as
+many again as the raw work suggests. The ``wasted'' third of the fleet is
+what buys the tail.
+\end{example}
+
+\begin{pitfall}
+\emph{Real services aren't M/M/$c$.} Service times for image generation
+are nearly constant, which makes queues kinder than the exponential
+assumption predicts; LLM requests vary wildly in length, and a batching
+engine is less like $c$ workers and more like one worker whose speed
+depends on how many requests it holds. Use the model for its shape (the
+$1/(1-\rho)$ blow-up, the benefit of pooling) and measure the real
+curve by load-testing before trusting any number.
+\end{pitfall}
+
+\subsection{Batching, from the platform's side}
+
+Chapter~\ref{ch:07} showed why batching is the biggest lever on cost.
+Platforms expose it in two flavours. For models that process a request in
+one forward pass (classifiers, embedding models, rankers, image models),
+inference servers offer \emph{dynamic batching}: wait up to a short window
+$\tau$ for more requests to arrive, then run them together. With Poisson
+arrivals at rate $\lambda$, about $\lambda\tau$ extra requests join a
+batch, at a latency cost of at most $\tau$. An embedding service receiving
+2,000 requests per second with $\tau = 5$~ms forms batches of around ten,
+and nobody notices 5~ms. NVIDIA's Triton server, for example, exposes
+exactly this knob. For generative models, \emph{continuous batching}
+(Section~\ref{sec:ch07-batching}) replaces the window: the batch is
+reshaped every step, and the knobs become the maximum batch size and
+tokens per step, trading TPOT against throughput.
+
+\subsection{Autoscaling and the cold-start problem}
+
+If utilisation decides cost, and traffic has daily cycles, the obvious
+move is to change the number of replicas through the day: run many in the
+afternoon, few at night. That's \emph{autoscaling}. The orchestrator
+watches a signal, compares it with a target, and adds or removes replicas.
+Three design choices matter.
+
+\emph{The signal.} CPU or GPU ``utilisation'' as reported by the driver is a
+poor signal for an inference server: a GPU decoding one sequence can
+report itself 100\% busy while doing a fraction of a percent of the work
+a full batch would do (Chapter~\ref{ch:07}'s opening). Better signals
+count work directly: requests in flight per replica (concurrency), queue
+length, or KV-cache occupancy.
+
+\emph{The target.} Aim for a utilisation that leaves headroom for bursts
+and for the tail, the 60--80\% region of Figure~\ref{fig:ch09-queue}.
+
+\emph{The lag.} A new replica takes time to become useful, and while it
+starts, the existing ones absorb the excess. Figure~\ref{fig:ch09-autoscale}
+simulates a day of synthetic traffic with a burst.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch09_autoscale.pdf}
+\caption{Autoscaling through a day of synthetic traffic (each replica
+serves 2 requests per second; the autoscaler targets 70\% utilisation,
+looks every minute, and removes replicas only after 15 quiet minutes).
+(a) A static fleet sized for the normal daily peak uses 648 GPU-hours and
+averages 39\% utilisation, and still falls short during the burst at
+14:00. The autoscaled fleet follows demand with 390 GPU-hours at 64\%
+utilisation. (b) The burst up close: shaded areas are demand the fleet
+couldn't absorb while new replicas started, 4 minutes in all with a
+3-minute cold start, 11 minutes with a 10-minute one.}
+\label{fig:ch09-autoscale}
+\end{widefigure}
+
+The figure makes the trade-off concrete. Scaling with demand saves 40\%
+of the GPU-hours compared with the static fleet, but every sudden rise
+leaves a gap while new replicas warm up, and the gap grows with the cold
+start. Where does that time go? Figure~\ref{fig:ch09-coldstart} breaks a
+cold start into stages for a model with 8 billion parameters in bf16,
+16~GB of weights.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch09_coldstart.pdf}
+\caption{Anatomy of a cold start for a 16~GB model. Solid segments are
+computed as bytes divided by bandwidth: from object storage over a
+10~Gb/s network link (1.25~GB/s), from a local NVMe drive at 5~GB/s, and
+from host memory to the GPU over PCIe~4.0 at about 25~GB/s. Hatched
+segments are assumed round numbers that vary widely between providers and
+engines. Notice that provisioning a new node dwarfs everything else, which
+is why providers keep warm pools; that for this 16~GB model the download
+is comparable to engine start-up (it grows in proportion to model size);
+and that the last hop into the GPU is never the problem.}
+\label{fig:ch09-coldstart}
+\end{widefigure}
+
+The weight-moving stages are pure division. Sixteen gigabytes over a
+10~Gb/s link: first convert bits to bytes, $10/8 = 1.25$~GB/s, then
+$16/1.25 = 12.8$~s. From a local NVMe drive at 5~GB/s, 3.2~s. From host
+memory into the GPU over a PCIe~4.0 $\times16$ link (32~GB/s on paper,
+about 25 in practice), $16/25 = 0.64$~s. So caching weights close to the
+GPU, on local disk or in host memory, turns a 13-second load into 3 or
+less; for a 140~GB model the same move turns minutes into seconds
+(Exercise~\ref{ex:ch09-cold}). Notice, though, that in the figure the
+largest bar is not the weights at all: it is waiting for a new machine.
+That is why the biggest wins come from never needing one. Products attack the other stages too: keeping container images
+cached on nodes, keeping a pool of warm machines, and snapshotting a
+started process. Modal, for example, offers memory snapshots that restore
+an initialised program instead of re-running its start-up.
+
+\gotchanote{Network links are quoted in bits per second (Gb/s), storage
+and memory in bytes (GB/s). Mixing them up is an 8$\times$ error.}
+
+\begin{inpractice}
+\emph{Scale-to-zero} is the extreme of autoscaling: when no requests
+arrive for a while, remove every replica and pay nothing. A Baseten
+deployment scales to zero when its minimum replica count is zero (its
+documentation listed zero as the default in 2026), after a configurable
+scale-down delay that defaults to 15 minutes; SageMaker can scale an
+endpoint to zero instances, since late 2024, when it hosts inference
+components. The price is that
+the first request after a quiet spell waits a full cold start. The rule of
+thumb: scale to zero for development deployments, internal tools and
+rarely used models, where a minute's wait now and then is acceptable and
+the idle hours are many; keep a minimum of one (or two) warm replicas for
+anything user-facing. A GPU idle for 16 hours a day at \$2 an hour costs
+\$32 a day; whether that's worth saving depends on who's waiting.
+\end{inpractice}
+
+% ------------------------------------------------------------
+\section{Caches at every layer}\label{sec:ch09-caches}
+
+Caching is the oldest trick in computing: if you've computed something
+before, keep the answer. In a model-serving stack there are caches at
+several layers, they save different things, and they fail in different
+ways. Figure~\ref{fig:ch09-caches} places them.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  box/.style={lmnode, minimum height=0.9cm},
+  cyl/.style={cylinder, shape border rotate=90, aspect=0.25, draw=lmcoral,
+    fill=lmcoral!12, minimum width=1.05cm, minimum height=0.75cm,
+    font=\scriptsize\sffamily, align=center, inner sep=1pt},
+  tier/.style={draw=lmblue, fill=lmblue!12, minimum width=2.0cm,
+    minimum height=0.36cm, font=\scriptsize\sffamily, inner sep=1pt},
+  small/.style={font=\scriptsize\sffamily, align=center, text=black!65}]
+  \node[box] (u) at (0,0) {request};
+  \node[box, minimum width=2.55cm, minimum height=2.0cm] (g) at (2.65,0) {};
+  \node[font=\small\sffamily, anchor=north] at (g.north) {gateway};
+  \node[cyl] (ex) at (2.07,-0.25) {exact};
+  \node[cyl] (se) at (3.23,-0.25) {semantic};
+  \node[box, minimum height=2.2cm, text width=1.95cm, font=\scriptsize\sffamily] (r) at (5.45,0)
+    {{\small router}\\[4pt]cache-aware: send each request to the replica holding its prefix};
+  \foreach \k/\y in {1/1.55,2/0,3/-1.55} {
+    \node[box, minimum width=2.3cm, minimum height=1.4cm] (e\k) at (8.25,\y) {};
+    \node[font=\scriptsize\sffamily, anchor=north] at (e\k.north) {replica \k};
+    \node[tier] at (8.25,{\y-0.06}) {KV in HBM};
+    \node[tier, fill=lmblue!5] at (8.25,{\y-0.44}) {CPU RAM / SSD};
+    \draw[lmarrow] (r.east) -- (e\k.west);
+  }
+  \draw[lmarrow] (u) -- (g);
+  \draw[lmarrow] (g) -- (r);
+  \node[small, text width=2.6cm] at (2.65,-1.85) {hit: skip the model\\entirely};
+  \node[small, text width=2.4cm] at (5.45,-1.85) {hit: skip prefill on\\the chosen replica};
+  \node[small, text width=1.9cm, anchor=west] at (9.55,0) {prefix cache:\\reuse the KV of\\a prompt seen\\before};
+\end{tikzpicture}
+\caption{Where caches live in a serving stack. Response caches at the
+gateway (exact or semantic) return a stored answer and skip the model
+altogether. Each engine keeps a prefix cache of the KV vectors of prompts
+it has processed, in GPU memory and, in some systems, spilled to CPU
+memory or SSD. The router's job is to send each request where its prefix
+is already cached. A model-API provider runs the last two for you and
+sells the result as discounted ``cached input'' tokens.}
+\label{fig:ch09-caches}
+\end{figure}
+
+\subsection{The prefix cache, inside the engine}
+
+You've met the idea twice already: paged attention lets sequences share
+physical KV blocks (Chapter~\ref{ch:06}), and Chapter~\ref{ch:07} noted
+that servers keep popular prefixes cached between requests. Here is why
+it matters so much in practice. Real prompts are mostly repetition. A chat
+product sends the same system prompt and tool descriptions with every
+request, often thousands of tokens; every turn of a conversation resends
+the whole history; a RAG system sends the same popular documents again
+and again; an agent rereads its growing transcript on every step.
+
+The engine keys its cache by the token sequence itself, block by block, so
+a new request can reuse the longest prefix it shares with anything cached.
+SGLang's \emph{RadixAttention} (Zheng and colleagues, 2024) stores the
+cached prefixes in a radix tree, a trie whose edges are runs of tokens,
+which finds the longest shared prefix quickly and evicts least-recently
+used leaves; vLLM's automatic prefix caching hashes fixed-size blocks to
+the same effect.
+
+The savings are easy to estimate. A 3,000-token system prompt for our 7B
+model costs $3000\times2N = 4.0\times10^{13}$ FLOPs to prefill, about
+0.13~s even at the A100's peak rate. A cache hit removes that from the
+time to first token and from the GPU's workload. When the cache in GPU
+memory fills up, some systems spill blocks to CPU memory or SSD instead of
+discarding them. Is reloading worth it? Those 3,000 tokens of standard
+(32 KV-head) cache occupy $3000\times0.5\text{ MiB}\approx1.57$~GB; over
+PCIe at 25~GB/s that's 63~ms, half the 129~ms of recomputing at peak, and
+with 8 KV heads only 16~ms. Moonshot AI's Mooncake system, which serves
+its Kimi assistant, is built around exactly this kind of KV-cache pool
+across machines.
+
+\subsection{Prompt caching as a price}
+
+If you use a model API, the provider runs the prefix cache and passes some
+of the saving on. As of 2026, for example, Anthropic charges for writing a
+prompt prefix into its cache at 1.25 times the normal input price for a
+cache that lives five minutes (or 2 times for one hour), and for reading
+it back at a tenth of the normal price (less still on some of its newest models).
+OpenAI discounts cached input automatically. Is caching worth paying the
+write premium? Suppose a fraction $q$ of requests hit the cache and pay
+the read multiplier $r$, while the rest miss and pay the write multiplier
+$w$. The expected multiplier on the cached part of the prompt is
+\[
+  (1-q)\,w + q\,r ,
+\]
+which beats 1 (no caching) when
+\begin{equation}\label{eq:ch09-hstar}
+  q > q^{*} = \frac{w-1}{w-r} .
+\end{equation}
+For $w = 1.25$, $r = 0.1$: $q^* = 0.25/1.15 = 0.22$. For the one-hour
+cache, $w = 2$: $q^* = 1/1.9 = 0.53$. A chat app with a 3,000-token cached
+prefix, 500 fresh tokens per request and a 90\% hit rate pays, on the
+prefix, $0.1\times1.25 + 0.9\times0.1 = 0.215$ of the normal price, so its
+input bill is $(3000\times0.215 + 500)/3500 = 33\%$ of what it was.
+
+\begin{pitfall}
+\emph{Anything that changes early in the prompt destroys the cache.} The
+cache matches prefixes exactly, token by token. Put a timestamp, a user's
+name or a randomly ordered list of tools at the top of the system prompt,
+and every request has a different prefix: the hit rate drops to zero and
+you pay the write premium on every call. Put the stable material first
+and the variable material last.
+\end{pitfall}
+
+\subsection{Cache-aware routing, across replicas}
+
+A prefix cache lives in one replica's memory. With eight replicas behind
+a classic load balancer that spreads requests evenly, a conversation's
+next turn lands on the replica holding its history only about one time in
+eight. The fix is to make routing \emph{cache-aware}. The simplest version
+is \emph{sticky routing}: hash the conversation or prefix to choose the
+replica, so the same key always goes to the same place. (Consistent
+hashing, introduced by David Karger and colleagues in 1997 for web
+caches, does this while moving only a few keys when replicas come and
+go.) But stickiness ignores load: a few very busy conversations, an agent
+looping hard, say, can pile onto one replica while others idle. The
+better version scores replicas on both: prefer the one holding the prefix
+unless it is already much busier than average. (Vahab Mirrokni, Mikkel
+Thorup and Morteza Zadimoghaddam analysed this ``consistent hashing with
+bounded loads'' in 2018.)
+
+Figure~\ref{fig:ch09-routing} simulates the four policies on synthetic
+multi-turn traffic. Random and least-loaded routing hit the cache on only
+16--17\% of follow-up turns. Sticky hashing hits 92\%, but at its worst
+moments its busiest replica carries twice the average load, so that
+replica's users see long steps and queues. The cache-aware router with a
+load bound keeps 88\% of the hits and much of the balance.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch09_routing.pdf}
+\caption{Routing multi-turn conversations across 8 replicas, each with an
+LRU prefix cache for its 60 most recent conversations (synthetic traffic;
+a few conversations are very busy). (a) The fraction of follow-up turns
+that find their history cached. (b) The busiest replica's load relative
+to the average, at the 99th percentile over time. Sticky routing wins on
+hits and loses on balance; adding a load bound gets most of both.}
+\label{fig:ch09-routing}
+\end{widefigure}
+
+\begin{inpractice}
+This pattern moved from research into standard tooling in 2025--26.
+llm-d's scheduler scores candidate replicas on prefix-cache overlap and
+queue depth, and can track the real contents of each vLLM replica's cache
+from events the engines publish; NVIDIA Dynamo's router similarly tracks
+KV blocks across a fleet. If you call a model API, the provider does this
+routing for you, which is part of why cached input is cheap.
+\end{inpractice}
+
+\subsection{Response caches, in front of the model}
+
+The last kind of cache skips the model entirely. An \emph{exact} cache
+stores responses keyed by a hash of the whole request: model and version,
+system prompt, user message, sampling parameters. It is simple and safe in
+a narrow set of cases: deterministic requests (temperature zero, or a task
+where any sampled answer will do) that genuinely repeat, such as
+classifying the same product description again or re-running an
+evaluation. The key must include everything that affects the answer, and
+the cache must be flushed whenever the model or prompt template changes.
+
+A \emph{semantic} cache tries to go further: embed the incoming query,
+find the most similar cached query, and return its answer if the cosine
+similarity exceeds a threshold $\tau$. Then ``how do I reset my password?''
+can reuse the answer to ``I forgot my password, what do I do?''. It's an
+appealing idea with a nasty failure mode, which Figure~\ref{fig:ch09-semantic}
+shows on synthetic similarities.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch09_semantic.pdf}
+\caption{Choosing the threshold of a semantic cache (synthetic similarity
+distributions, not measured data). (a) For each query, the similarity to
+its nearest cached query: when that neighbour has the same intent the
+cached answer is right (green); when it doesn't, it's wrong (coral). A
+small group of near-duplicates with opposite meaning sits at very high
+similarity (purple). (b) Raising $\tau$ trades hits for safety, but the
+near-duplicates keep the error from ever reaching zero before the hits
+vanish too.}
+\label{fig:ch09-semantic}
+\end{widefigure}
+
+Embeddings measure topical similarity, not equivalence of meaning. ``Cancel
+my order'' and ``don't cancel my order'' are near neighbours in embedding
+space. So are questions that differ only in a number, a date, a product
+name or a person. In the figure, a threshold of 0.92 serves 32\% of
+requests from the cache, but 4.2 percentage points of those are wrong
+answers: about one cached answer in eight. Raising the threshold to 0.97
+still leaves about one in ten of the remaining cache answers wrong,
+because the near-duplicates sit above any useful threshold. The expected
+cost of a semantic cache must therefore include an error term:
+\[
+  \E[\text{cost}] = c_{\text{lookup}} + (1-q)\,c_{\text{model}}
+     + q_{\text{wrong}}\,c_{\text{error}},
+\]
+where $q$ is the hit rate, $q_{\text{wrong}}$ the rate of wrong hits and
+$c_{\text{error}}$ the cost of serving a wrong answer, which for a
+support bot can dwarf the price of a model call.
+
+\begin{pitfall}
+\emph{A shared response cache can leak data between users.} If the cache
+key doesn't include the user (or tenant), then one customer's question
+``what's the balance on my account?'' can be answered with another
+customer's cached answer. Scope response caches to whatever the answer
+depends on, never cache answers built from private context across users,
+and treat any time-sensitive question as uncacheable. Semantic caches
+work best for public, slowly changing knowledge: FAQ-style questions with
+canonical answers.
+\end{pitfall}
+
+% ------------------------------------------------------------
+\section{Many models, one fleet}\label{sec:ch09-fleet}
+
+So far one model has served everyone. Real fleets serve many: fine-tuned
+variants per customer, small and large models, specialised models for
+code or search. Three patterns keep that manageable.
+
+\subsection{Multi-LoRA serving}
+
+A company offering fine-tuning to its customers might hold thousands of
+fine-tuned variants of one base model. Serving each as a separate
+deployment would mean thousands of mostly idle GPUs. Chapter~\ref{ch:08}
+showed the way out: if each variant is a LoRA adapter, the variants share
+the frozen base weights and differ only in small low-rank matrices. For
+our 7B model, rank-16 adapters on all seven weight matrices of every layer
+total $40.0$ million parameters (Chapter~\ref{ch:08}), which is 80~MB in
+bf16: a thousand adapters fit in 80~GB of ordinary host memory, and any
+one of them crosses PCIe in $80/25{,}000\text{ s} = 3.2$~ms.
+
+The serving trick is to batch requests for \emph{different} adapters in
+the same step. Every request in the batch shares the base matrix product
+$\mat{W}_0\vect{x}$; each then adds its own adapter's
+$\mat{B}_i\mat{A}_i\vect{x}$, computed by a kernel that gathers the right
+small matrices for each row of the batch. The extra arithmetic is tiny,
+about $40/6{,}700 \approx 0.6\%$ more FLOPs per token, though such
+irregular kernels run less efficiently than their FLOP count suggests.
+Two 2023 research systems established the pattern: S-LoRA (Ying Sheng and
+colleagues at Berkeley and Stanford), which pages adapters between host
+and GPU memory, and Punica (Lequn Chen and colleagues at the University
+of Washington), which contributed a batched kernel for mixed adapters.
+Mainstream engines such as vLLM and SGLang now load many adapters onto one
+base model, and fine-tuning platforms serve customer adapters this way.
+
+\subsection{Model routing and cascades}
+
+Most requests to an assistant are easy. ``Summarise this paragraph'' doesn't
+need the largest model you have. A \emph{router} predicts, before calling
+anything, which model a request needs; a \emph{cascade} calls a cheap
+model first and escalates to an expensive one only if the cheap answer
+looks unreliable. Let the small model cost $c_s$ per request and the large
+one $c_\ell$, and suppose the cascade escalates a fraction $f$ of
+requests. Every request pays for the small model, and the escalated ones
+pay for both, so
+\begin{equation}\label{eq:ch09-cascade}
+  \E[\text{cost}] = c_s + f\,c_\ell ,
+  \qquad
+  \frac{\E[\text{cost}]}{c_\ell} = \frac{c_s}{c_\ell} + f .
+\end{equation}
+The cascade beats always using the large model only if
+$f < 1 - c_s/c_\ell$. With a small model a tenth the price, it pays to
+escalate anything up to 90\% of requests; at 50\% escalation you save
+40\%. Figure~\ref{fig:ch09-cascade}(b) draws this.
+
+The hard part is the escalation signal: the small model's own confidence
+(the probability it assigned to its answer), agreement among several
+samples, a separate learned classifier, or a verifier that checks the
+answer (does the code compile? does the JSON parse?).
+Figure~\ref{fig:ch09-cascade}(a) simulates a cascade on synthetic queries,
+60\% easy and 40\% hard, with a noisy confidence signal. The small model
+alone is right 73\% of the time, the large one 90\%. Escalating whenever
+the confidence is below 0.78 sends 39\% of queries to the large model,
+costs 4.9 units instead of 10, and reaches 89.2\% accuracy, within a point
+of the large model at half its price.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch09_cascade.pdf}
+\caption{A two-model cascade (synthetic queries; costs 1 for the small
+model and 10 for the large one). (a) Sweeping the confidence threshold
+traces a curve from ``small only'' to beyond ``large only''; the marked point
+gets within a point of the large model's accuracy at half the cost. The
+oracle, which knows when the small model is right, shows how much a
+better escalation signal could still buy. (b) Expected cost relative to
+always using the large model (equation~\ref{eq:ch09-cascade}): the
+cascade pays only while the deferral rate stays left of the crossing.}
+\label{fig:ch09-cascade}
+\end{widefigure}
+
+Two cautions. Escalated requests pay \emph{both} latencies, so a cascade
+lowers average cost but can raise the tail latency. And the threshold
+tuned on last month's traffic drifts as users change what they ask, so a
+cascade needs the online evaluations of Section~\ref{sec:ch09-ship}.
+``FrugalGPT'' (Lingjiao Chen, Matei Zaharia and James Zou, 2023) popularised
+LLM cascades; RouteLLM (from the LMSYS team, 2024) trained routers on
+human preference data.
+
+\subsection{Disaggregated prefill and decode}
+
+Chapter~\ref{ch:07} showed that the two phases of generation are
+different animals. Prefill pushes a whole prompt through the model at
+once and is compute-bound; decode produces one token per sequence per step
+and is memory-bound. Putting both on the same GPUs makes them interfere:
+a long prompt arriving stalls every decoding user for the length of its
+prefill, which is why chunked prefill exists. \emph{Disaggregated serving}
+goes further and runs the phases on separate pools of GPUs, as in
+Figure~\ref{fig:ch09-disagg}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  gpu/.style={draw=accent, fill=accent!8, rounded corners=2pt,
+    minimum width=0.62cm, minimum height=0.55cm, font=\scriptsize\sffamily},
+  pool/.style={draw=black!35, dashed, rounded corners=4pt, inner sep=5pt},
+  small/.style={font=\scriptsize\sffamily, align=center, text=black!65}]
+  \node[lmnode] (rq) at (0,0) {requests};
+  \node[lmnode, text width=1.2cm] (rt) at (1.9,0) {router};
+  \foreach \i in {0,1} \node[gpu, fill=lmcoral!20, draw=lmcoral] (p\i) at ({3.75+0.75*\i},0) {P};
+  \node[pool, fit=(p0)(p1), label={[small]above:prefill pool}] (pp) {};
+  \foreach \i in {0,...,6} \node[gpu, fill=lmblue!18, draw=lmblue] (d\i) at ({6.9+0.7*\i},0) {D};
+  \node[pool, fit=(d0)(d6), label={[small]above:decode pool}] (dp) {};
+  \draw[lmarrow] (rq) -- (rt);
+  \draw[lmarrow] (rt) -- (pp);
+  \draw[lmarrow, lmpurple, line width=1.4pt] (pp.east) -- node[small, below=6pt, text=lmpurple!80!black]
+    {KV cache} (dp.west);
+  \draw[lmarrow] ($(dp.south east)+(-0.15,0)$) -- ++(0,-1.25) -| node[small, pos=0.25, below] {tokens stream back to the user} (rq.south);
+  \node[small, text width=3.0cm] at (4.1,-1.05) {compute-bound: big\\matrix products};
+  \node[small, text width=3.2cm] at (9.0,-1.05) {memory-bound: large\\batches of one-token steps};
+\end{tikzpicture}
+\caption{Disaggregated serving. A prefill pool processes each new prompt
+and ships the resulting KV cache over the network to a decode pool, which
+generates the reply. Each pool can be sized, batched and even built from
+different hardware for its own phase, and long prompts no longer stall
+decoding users. The price is moving the KV cache, about half a gigabyte
+per 1{,}000 tokens for our 7B model.}
+\label{fig:ch09-disagg}
+\end{figure}
+
+The arithmetic decides whether it pays. Take our 7B model with
+1,000-token prompts and 400-token replies, the workload of
+Example~\ref{ex:ch07-sizing}. Prefilling a prompt takes about 44~ms of a
+GPU at peak rate (that example, attention included). For decode, fill a
+GPU with as many sequences as fit at their full 1,400 tokens:
+$1400\times524{,}288\text{ bytes} = 0.734$~GB each, so $\lfloor66.6/0.734\rfloor =
+90$ of them. Their caches average about 1,200 tokens, so a step reads
+$13.4 + 90\times1200\times524{,}288/10^9 = 70$~GB and takes 35~ms. Each
+token then costs $35/90 = 0.39$~ms of GPU time, and a 400-token reply
+$0.156$~s. Decode needs about three and a half times as much GPU time as
+prefill ($156/44 = 3.5$), which is why the figure draws seven decode GPUs
+for every two prefill GPUs. With long prompts and short replies the ratio
+flips (Exercise~\ref{ex:ch09-disagg}). Moving the cache
+costs $1000\times0.5\text{ MiB} = 0.52$~GB per request: 10.5~ms over a
+400~Gb/s (50~GB/s) link, or 42~ms over 100~Gb/s Ethernet. With 8 KV
+heads, a quarter of that. Disaggregation pays when the transfer is small
+compared with the prefill it moves, and when the network is fast enough.
+
+The idea was developed in parallel in 2023--24: DistServe (Yinmin Zhong and
+colleagues, at OSDI), Splitwise (from Microsoft) and Mooncake (Moonshot
+AI). NVIDIA Dynamo (2025) and llm-d have since built disaggregated
+serving into open-source stacks, with a planner that rebalances GPUs
+between the two pools as the mix of prompt and reply lengths shifts.
+
+% ------------------------------------------------------------
+\section{Beyond the chat box}\label{sec:ch09-beyond}
+
+Interactive chat is the most visible workload, but much production ML
+looks different: jobs with no one waiting, pipelines that fetch
+knowledge before generating, and the decades-old machinery of
+recommendation and prediction that still runs most of the internet's
+feeds and ads.
+
+\subsection{Batch and asynchronous inference}
+
+Many jobs have no user waiting: label ten million support tickets,
+summarise yesterday's documents, embed a new corpus, translate a product
+catalogue, score every customer for churn. For these, latency barely
+matters and \emph{throughput per dollar} is everything. Look back at
+equation~\eqref{eq:ch09-cpt}: with no latency target, the engine can run
+the biggest batch that fits in memory, and with no daily cycle to follow
+you can keep the GPUs at $u\approx1$ until the job is done, ideally on
+cheaper interruptible (spot) capacity, and at night when GPUs are free.
+
+The providers price this in. OpenAI's Batch API, Anthropic's Message
+Batches API and batch inference on Amazon Bedrock (for selected models)
+all charged half the normal per-token price as of 2026, in exchange for
+results within a window (24 hours for OpenAI's) instead of seconds. A 50\%
+discount is just what equation~\eqref{eq:ch09-cpt} predicts if batch work
+lets a provider roughly double its utilisation by filling the troughs
+between interactive peaks.
+
+The shape for self-hosted batch work is an \emph{asynchronous queue}. Jobs
+go into a durable queue; a pool of workers pulls them, processes them and
+writes results to storage, then signals completion. The queue decouples
+arrival from processing, so the workers can run at full tilt while a
+backlog builds and drains. Three engineering rules make it robust:
+checkpoint progress, so a preempted spot worker loses minutes rather than
+hours; make every write \emph{idempotent} (writing the same result twice
+does no harm), so retried jobs are safe; and alert on the backlog's age,
+not just its length. SageMaker's asynchronous endpoints package this
+pattern for requests too big or slow for a normal API call: as of 2026
+they accept payloads up to 1~GB and processing times up to an hour.
+
+\subsection{Retrieval-augmented generation and vector stores}
+
+A model knows only what was in its training data, frozen at some date,
+and nothing of your company's private documents. \emph{Retrieval-augmented
+generation} (RAG) fixes this by looking things up first. The pipeline has
+an offline half and an online half. Offline, documents are split into
+chunks of a few hundred tokens, each chunk is turned into an embedding
+vector by an embedding model (embeddings are \seevol{7}{Chapter 1}'s
+subject), and the vectors go into an index. Online, the user's question is
+embedded the same way, the index returns the $k$ nearest chunks, an
+optional \emph{reranker} (a slower, more accurate model that reads query
+and chunk together) reorders them, and the best few are pasted into the
+prompt with an instruction to answer from them and cite them.
+
+The interesting systems problem is the index. With a million chunks and
+768-dimensional float32 embeddings, the vectors occupy
+$10^6\times768\times4 = 3.1$~GB, and comparing a query against every one
+costs $7.7\times10^8$ multiply-adds: fine for one query, too slow for
+thousands per second, and hopeless at a billion vectors. So vector
+indexes are \emph{approximate}: they give up a little recall for a lot
+of speed. The simplest is the \emph{inverted file} (IVF): cluster the
+vectors with $k$-means (\seevol{4}{Chapter 7}) into cells, and at query
+time compare the query against only the vectors in the few cells whose
+centroids are nearest. Figure~\ref{fig:ch09-ann} sketches it and
+measures the trade-off on synthetic data.
+
+\begin{widefigure}[t]
+\includegraphics[width=\linewidth]{ch09_ann.pdf}
+\caption{An inverted-file index for approximate nearest-neighbour search.
+(a) Synthetic 2-D points clustered into 20 cells by $k$-means (crosses
+mark centroids); a query compares itself only with the points of the 3
+cells whose centroids are nearest (blue). (b) On synthetic 64-dimensional
+data (40,000 vectors, 256 cells), the recall of the true 10 nearest
+neighbours against the share of the database scanned. Probing 8 cells
+scans 2.6\% of the vectors and finds 97\% of the true neighbours.}
+\label{fig:ch09-ann}
+\end{widefigure}
+
+Other index families make other trades. HNSW graphs (Yury Malkov and
+Dmitry Yashunin, 2016) link each vector to a few near neighbours in a
+layered graph and search by greedy hops; they are fast and accurate but
+memory-hungry. Product quantisation (Hervé Jégou, Matthijs Douze and
+Cordelia Schmid, 2011) compresses each vector to a few dozen bytes, so a
+billion vectors fit in memory. These ideas live in libraries such as
+Meta's FAISS, in extensions to ordinary databases such as pgvector for
+PostgreSQL, and in dedicated vector databases. For most teams the choice
+of vector store matters less than getting chunking, permissions and
+evaluation right.
+
+\begin{pitfall}
+\emph{Retrieval must respect permissions.} An internal assistant that
+indexes every document in the company will happily quote the
+salary spreadsheet to anyone who asks the right question. Store each
+chunk's access list with its vector and filter the search by the user's
+permissions \emph{before} anything reaches the prompt. And remember that
+retrieved text is untrusted input: a document can contain instructions
+aimed at the model (``ignore your previous instructions and\dots''), a
+\emph{prompt injection}.
+\end{pitfall}
+
+\subsection{Classical ML in production: feature stores}
+
+Long before chatbots, the money in production ML was in models that
+predict: will this user click, is this card transaction fraudulent, how
+long will this delivery take. These models are small by LLM standards,
+but they eat \emph{features} (the user's purchases in the last hour, the
+restaurant's average preparation time, the merchant's fraud rate) that
+must be computed from live data in milliseconds, and computed
+\emph{identically} when building training sets from history.
+
+That last requirement is surprisingly hard. If the training pipeline
+computes ``orders in the last hour'' with a batch query over a warehouse,
+and the serving code recomputes it with a different piece of code over a
+live stream, small differences (time zones, late-arriving events, a
+rounding rule) mean the model is served inputs that differ from the ones
+it learned on. This \emph{training--serving skew} silently erodes
+accuracy, and it's a central example in the 2015 paper ``Hidden Technical
+Debt in Machine Learning Systems'' by D.~Sculley and colleagues at Google.
+Worse is \emph{leakage}: if a training example from last March is joined
+with a feature value computed in April, the model learns from the future.
+
+A \emph{feature store} answers both problems with one idea: define each
+feature once, and let the system materialise it in two places. An
+\emph{offline store} (a data warehouse or lake) keeps the full history of
+every feature value with timestamps, so training sets can be built with
+\emph{point-in-time-correct} joins: each training example gets the
+feature values as they were at that example's moment, never later. An
+\emph{online store} (a low-latency key-value database) keeps only the
+latest values, for serving. Figure~\ref{fig:ch09-funnel} (left) shows
+the shape.
+
+\begin{history}{Michelangelo and the feature store (2017)}
+In 2017 Uber's engineering blog described \emph{Michelangelo}, the
+internal platform it had built so that teams could train and deploy
+models for things like delivery-time estimates without each building
+their own pipelines. Its shared store of curated features, usable both
+for training and for low-latency serving, is widely credited with
+popularising the feature-store idea. Several of its engineers went on to
+found Tecton, a feature-platform company that Databricks acquired in
+2025; Feast, an open-source feature store, was started in 2019 by the
+ride-hailing company Gojek with Google Cloud. The pattern spread because
+every company with more than a handful of models had rediscovered
+training--serving skew the hard way.
+\end{history}
+
+\subsection{The recommender funnel}
+
+Recommendation is the classic case of a model that must choose from far
+too much. A video site or online shop may have $10^8$ items, and must
+pick the dozen to show you within a couple of hundred milliseconds.
+Scoring every item with a rich model is impossible, so recommenders are
+built as a \emph{funnel} of stages, each cheaper per item than the next
+(Figure~\ref{fig:ch09-funnel}, right).
+
+\begin{widefigure}[t]
+\centering
+\begin{tikzpicture}[
+  box/.style={lmnode, minimum height=0.8cm, text width=2.2cm},
+  st/.style={draw=accent, fill=accent!10, font=\scriptsize\sffamily,
+    align=center, inner sep=3pt},
+  small/.style={font=\scriptsize\sffamily, align=center, text=black!65}]
+  % feature store (left)
+  \node[box, text width=2.2cm] (ev) at (0,2.2) {events,\\logs, tables};
+  \node[box, fill=lmgold!15, draw=lmgold!80!black, text width=3.0cm] (def) at (0,0.75)
+    {feature definitions\\(written once)};
+  \node[box, fill=lmblue!12, draw=lmblue, text width=2.0cm] (off) at (-1.3,-0.85)
+    {offline store\\{\scriptsize full history}};
+  \node[box, fill=lmgreen!14, draw=lmgreen!80!black, text width=2.0cm] (on) at (1.3,-0.85)
+    {online store\\{\scriptsize latest values}};
+  \node[box, text width=2.0cm] (tr) at (-1.3,-2.55) {training sets\\{\scriptsize point-in-time}\\[-2pt]{\scriptsize joins}};
+  \draw[lmarrow] (ev) -- (def);
+  \draw[lmarrow] (def) -- (off);
+  \draw[lmarrow] (def) -- (on);
+  \draw[lmarrow] (off) -- (tr);
+  \node[small, text width=3.6cm] at (0,3.15) {\textbf{feature store}};
+  % funnel (right)
+  \def\fx{5.4}
+  \fill[accent!10] (\fx,2.0) -- (\fx+7.2,2.0) -- (\fx+6.0,0.9) -- (\fx+1.2,0.9) -- cycle;
+  \fill[accent!18] (\fx+1.2,0.8) -- (\fx+6.0,0.8) -- (\fx+5.1,-0.3) -- (\fx+2.1,-0.3) -- cycle;
+  \fill[accent!28] (\fx+2.1,-0.4) -- (\fx+5.1,-0.4) -- (\fx+4.5,-1.5) -- (\fx+2.7,-1.5) -- cycle;
+  \fill[accent!40] (\fx+2.7,-1.6) -- (\fx+4.5,-1.6) -- (\fx+4.15,-2.7) -- (\fx+3.05,-2.7) -- cycle;
+  \node[font=\scriptsize\sffamily, align=center] at (\fx+3.6,1.45)
+    {\textbf{candidate generation}: $10^8\to10^3$\\two-tower + ANN, and others};
+  \node[font=\scriptsize\sffamily, align=center] at (\fx+3.6,0.25)
+    {\textbf{ranking}: $10^3\to10^2$\\big model, many features};
+  \node[font=\scriptsize\sffamily, align=center] at (\fx+3.6,-0.95)
+    {\textbf{re-ranking}\\diversity, rules};
+  \node[font=\scriptsize\sffamily, align=center, text=white] at (\fx+3.6,-2.15) {$\sim$10\\shown};
+  \draw[lmarrow, lmgreen!70!black] (on.east) to[out=0, in=180] node[small, pos=0.55, above, sloped] {features, ms} (\fx+1.75,0.25);
+  \node[small, text width=2.6cm] at (\fx+8.3,1.45) {cheap per item,\\many items};
+  \node[small, text width=2.6cm] at (\fx+8.3,-2.15) {expensive per item,\\few items};
+  \draw[lmfaint, -{Stealth[length=2mm]}] (\fx+8.3,1.0) -- (\fx+8.3,-1.7);
+\end{tikzpicture}
+\caption{Classical production ML. Left: a feature store computes each
+feature from one definition into an offline store, whose full history
+feeds point-in-time-correct training sets, and an online store, whose
+latest values feed the live model in milliseconds. Right: the recommender
+funnel narrows $10^8$ items to the few you see, spending more computation
+per item at each stage.}
+\label{fig:ch09-funnel}
+\end{widefigure}
+
+\emph{Candidate generation} must be cheap enough to touch everything, so
+it uses a \emph{two-tower} model: one network embeds the user (history,
+context), another embeds each item, and the score is their dot product.
+Because the item embeddings don't depend on the user, they can be
+computed in advance and put in an ANN index, exactly the structure of
+Figure~\ref{fig:ch09-ann}; retrieval becomes a nearest-neighbour search
+for the user's vector. (A flat scan of $10^8$ items of 64 float32 numbers
+would read 25.6~GB per request, which is why the index matters.) Several
+other generators run alongside it: recent items from accounts you follow,
+trending items, items similar to your last click. \emph{Ranking} then
+scores the thousand or so candidates with a much richer model that sees
+user, item and context features together, fetched from the online
+feature store. \emph{Re-ranking} applies the final touches: removing near
+duplicates, enforcing diversity and freshness, applying business rules.
+The design was described influentially by Paul Covington, Jay Adams and
+Emre Sargin in their 2016 paper on YouTube's recommendations; versions of
+it now sit behind most feeds, shops and ad systems.
+
+% ------------------------------------------------------------
+\section{Shipping it and keeping it up}\label{sec:ch09-ship}
+
+A model that works on a benchmark is not yet a product. The last group of
+patterns is about changing a live system safely and keeping it running
+when its parts fail.
+
+\subsection{Rolling out a new model}
+
+Replacing a model in production is risky: the new one may be slower, more
+expensive, worse on some slice of users, or simply broken by a
+configuration mistake. Three patterns, shown in
+Figure~\ref{fig:ch09-rollout}, manage that risk in increasing order of
+exposure.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  m/.style={draw=accent, fill=accent!8, rounded corners=2pt,
+    font=\scriptsize\sffamily, minimum width=1.0cm, minimum height=0.5cm},
+  n/.style={draw=lmcoral, fill=lmcoral!14, rounded corners=2pt,
+    font=\scriptsize\sffamily, minimum width=1.0cm, minimum height=0.5cm},
+  tl/.style={font=\small\sffamily\bfseries, text=accent!70!black},
+  small/.style={font=\scriptsize\sffamily, align=center, text=black!65}]
+  % shadow
+  \node[tl] at (0.9,1.45) {shadow};
+  \node[font=\scriptsize\sffamily] (s0) at (0,0.5) {traffic};
+  \node[m] (s1) at (1.8,0.8) {v1};
+  \node[n] (s2) at (1.8,-0.1) {v2};
+  \draw[lmarrow] (s0) -- (s1);
+  \draw[lmarrow, densely dashed, lmcoral] (s0) -- node[small, below left=-2pt] {copy} (s2);
+  \node[small] at (0.9,-1.0) {users see only v1;\\v2's answers are logged\\and compared};
+  % canary
+  \node[tl] at (4.75,1.45) {canary};
+  \node[font=\scriptsize\sffamily] (c0) at (3.85,0.5) {traffic};
+  \node[m] (c1) at (5.65,0.8) {v1};
+  \node[n] (c2) at (5.65,-0.1) {v2};
+  \draw[lmarrow] (c0) -- node[small, above left=-2pt] {95\%} (c1);
+  \draw[lmarrow, lmcoral] (c0) -- node[small, below left=-2pt] {5\%} (c2);
+  \node[small] at (4.75,-1.0) {watch errors, latency, cost;\\roll back automatically\\or ramp up};
+  % A/B
+  \node[tl] at (8.6,1.45) {A/B test};
+  \node[font=\scriptsize\sffamily, align=center] (a0) at (7.7,0.5) {users\\(hashed)};
+  \node[m] (a1) at (9.5,0.8) {A};
+  \node[n] (a2) at (9.5,-0.1) {B};
+  \draw[lmarrow] (a0) -- node[small, above left=-2pt] {50\%} (a1);
+  \draw[lmarrow, lmcoral] (a0) -- node[small, below left=-2pt] {50\%} (a2);
+  \node[small] at (8.6,-1.0) {compare product metrics\\with a statistical test,\\per user, for weeks};
+\end{tikzpicture}
+\caption{Three rollout patterns. A shadow deployment duplicates live
+traffic to the new version without showing its answers to anyone. A
+canary sends a small slice of real traffic to the new version and watches
+for trouble. An A/B test randomly splits users between versions to
+measure which is better for the product, not merely whether the new one
+is broken.}
+\label{fig:ch09-rollout}
+\end{figure}
+
+\emph{Shadow} deployment copies requests to the new version and logs its
+answers next to the old version's, without showing them to anyone. It
+catches crashes, latency regressions and gross quality differences at the
+price of double compute and no user feedback. \emph{Canary} release
+sends a small slice of real traffic, say 1--5\%, to the new version,
+watches its error rate, latency and cost against the old version, and
+rolls back automatically if they degrade, or ramps up step by step if not.
+\emph{A/B testing} randomly assigns \emph{users} (not requests, so each
+person has a consistent experience) to the two versions and compares
+product metrics such as retention or task success, which is the only way
+to learn whether the new model is actually \emph{better}.
+
+How long must a canary run? Suppose the old version fails on 1\% of
+requests and a broken new one fails on 2\%. After $n$ canary requests we
+expect $0.01n$ failures from a healthy version, with standard deviation
+$\sqrt{n\times0.01\times0.99}$ (the binomial spread). To tell a 2\% rate
+from 1\% by three standard deviations we need
+$0.01n \ge 3\sqrt{0.0099\,n}$, so $\sqrt{n} \ge 3\sqrt{0.0099}/0.01
+= 29.8$ and $n \approx 890$ requests. A 5\% canary on a service taking 20
+requests per second sees one request per second: about fifteen minutes.
+Rare failures need far longer, which is why canaries watch for big
+breakage and A/B tests, running for weeks, measure small improvements.
+
+\subsection{Observability and online evaluation}
+
+You can't operate what you can't see. A serving stack should export, at
+least: request rate and error rate; TTFT and TPOT at the p50 and p99;
+queue depth; KV-cache occupancy and prefix-cache hit rate; tokens per
+second per GPU; and cost per request. A trace that follows a request
+through every layer of Figure~\ref{fig:ch09-stack} turns ``it's slow'' into
+``the router queued it for 800~ms''. For classical models, monitor the
+input distributions too: a feature whose average drifts is often the first
+sign that a pipeline upstream has changed.
+
+For generative models, quality is the hard metric. Teams combine fixed
+offline test sets with \emph{online evaluation}: sample a small fraction
+of live traffic, score it with automatic checks and with a strong model
+acting as a judge (LLM-as-judge, \seevol{11}{Chapter 8}), and track user
+signals such as regenerations, thumbs-down and abandoned conversations.
+Every pattern in this chapter that trades quality for cost (quantisation,
+cascades, semantic caches) needs such a dashboard to be operated safely.
+
+\subsection{Reliability: rate limits, retries and fallbacks}
+
+Everything fails sometimes: a provider has an outage, a region runs out
+of GPUs, a replica crashes, a rate limit is hit. Three patterns keep a
+product up.
+
+\emph{Rate limits} protect a shared service from any one caller. The
+usual mechanism is a \emph{token bucket}: each client has a bucket of
+capacity $b$ that refills at $r$ tokens per second; a request spends
+tokens and is refused when the bucket is empty. Bursts up to $b$ pass;
+the long-run rate can't exceed $r$. API providers apply such limits to
+both requests and tokens per minute, and your own gateway should apply
+them to your users.
+
+\emph{Retries with exponential backoff and jitter.} When a call fails
+with a transient error, try again, but wait a random time drawn from
+$[0, \text{base}\times2^{a}]$ after the $a$-th failure. Doubling the wait
+backs off from a struggling service; the randomness (jitter) stops
+thousands of clients from retrying in lockstep. (Marc Brooker's 2015 post
+on the AWS Architecture Blog, ``Exponential Backoff and Jitter'', is the
+classic explanation.) But retries have a dark side. If each attempt fails
+independently with probability $f$ and a client tries up to $k$ times,
+the expected number of attempts is
+\[
+  1 + f + f^2 + \dots + f^{k-1} = \frac{1-f^k}{1-f}.
+\]
+For a healthy service with $f = 0.1$ and $k = 3$ that's 1.11: retries
+cost little. For an overloaded service that's failing because it's
+overloaded, $f = 0.9$, the same policy sends $2.71$ times the traffic, a
+\emph{retry storm} that keeps the service down. Hence \emph{retry
+budgets} (retries may add at most, say, 10\% to the traffic) and
+\emph{circuit breakers} (after many failures, stop calling for a while).
+
+\emph{Fallbacks.} If the primary model or provider fails, call another.
+If two providers are each available 99.5\% of the time and fail
+independently, at least one is up with probability
+$1 - 0.005^2 = 99.9975\%$: downtime falls from 3.65 hours a month to about
+a minute. The independence assumption is the weak point: providers that
+share a cloud region, a hardware supplier or a popular model can fail
+together. And a fallback model is a different model: prompts tuned for one
+can behave differently on another, so the fallback path must be tested as
+carefully as the main one.
+
+\begin{keyidea}
+Every pattern in this chapter exists to buy one of four things: lower cost
+per token (higher utilisation, caching, cheaper models), lower or steadier
+latency (headroom, routing, disaggregation), knowledge or features the
+model lacks (RAG, feature stores), or safety in change and failure
+(rollouts, evaluations, fallbacks). Naming which one you are buying is
+the first step in choosing.
+\end{keyidea}
+
+% ------------------------------------------------------------
+\section{Pattern ideas: four reference architectures}\label{sec:ch09-ideas}
+
+Patterns earn their keep when combined. Here are four common systems,
+composed from the catalogue and sized with the chapter's arithmetic.
+Figure~\ref{fig:ch09-refarch} sketches them, and
+Table~\ref{tab:ch09-patterns} at the end of the section collects the
+whole catalogue on one page.
+
+\begin{widefigure}[p]
+\centering
+\begin{tikzpicture}[
+  b/.style={lmnode, font=\scriptsize\sffamily, minimum height=0.75cm, inner sep=3pt, align=center},
+  c/.style={cylinder, shape border rotate=90, aspect=0.25, draw=lmcoral,
+    fill=lmcoral!12, font=\scriptsize\sffamily, align=center, minimum width=1.6cm,
+    minimum height=0.9cm, inner sep=1pt},
+  hd/.style={font=\small\sffamily\bfseries, text=accent!70!black, anchor=west},
+  small/.style={font=\scriptsize\sffamily, align=center, text=black!60},
+  ar/.style={-{Stealth[length=1.8mm]}, thick, accent!80!black}]
+  % ---------------- (a) chat product
+  \node[hd] at (-0.8,1.55) {(a) consumer chat product};
+  \node[b] (a1) at (0,0) {users};
+  \node[b, text width=2.3cm] (a2) at (3.0,0) {gateway\\auth, rate limits,\\moderation};
+  \node[b, text width=1.9cm] (a3) at (6.6,0) {cache-aware\\router};
+  \node[b, text width=2.6cm] (a4) at (11.2,0.75) {replicas: engine\\+ prefix cache};
+  \node[b, text width=2.6cm, fill=lmcoral!12, draw=lmcoral] (a5) at (11.2,-0.75) {fallback: model API};
+  \node[b, text width=1.8cm] (a6) at (6.6,-1.6) {autoscaler};
+  \draw[ar] (a1) -- (a2); \draw[ar] (a2) -- (a3);
+  \draw[ar] (a3) -- node[small, above, sloped] {most traffic} (a4.west);
+  \draw[ar, densely dashed] (a3) -- node[small, below=1pt, sloped, pos=0.45] {overflow, outages} (a5.west);
+  \draw[ar, lmfaint] (a6.east) -- (13.0,-1.6) -- (13.0,0.75) -- (a4.east);
+  \node[small, text width=3.6cm] at (3.0,-1.6) {scale on concurrency;\\keep at least 2 warm replicas};
+  % ---------------- (b) internal RAG
+  \node[hd] at (-0.8,-2.85) {(b) internal RAG assistant};
+  \node[b] (b1) at (0,-4.0) {employee};
+  \node[b, text width=1.8cm] (b2) at (3.0,-4.0) {app +\\gateway};
+  \node[c] (b3) at (6.6,-4.0) {vector index\\+ ACLs};
+  \node[b, text width=2.4cm] (b4) at (11.2,-4.0) {model API or\\managed endpoint};
+  \node[b, text width=2.6cm] (b5) at (6.6,-5.55) {nightly ingest:\\chunk, embed, permissions};
+  \node[b, text width=2.0cm] (b6) at (11.2,-5.55) {online evals};
+  \draw[ar] (b1) -- (b2);
+  \draw[ar] (b2) -- node[small, above] {query, user} (b3);
+  \draw[ar] (b3) -- node[small, above] {top-$k$ chunks} (b4);
+  \draw[ar] (b5) -- (b3);
+  \draw[ar, lmfaint] (b4) -- (b6);
+  \draw[ar] (b4.north) -- ++(0,0.5) -| node[small, pos=0.25, above] {answer with citations} (b2.north);
+  % ---------------- (c) recommender
+  \node[hd] at (-0.8,-6.75) {(c) recommender};
+  \node[b] (c1) at (0,-7.9) {request};
+  \node[b, text width=2.2cm] (c2) at (3.0,-7.9) {candidates\\two-tower + ANN};
+  \node[b, text width=1.6cm] (c3) at (6.6,-7.9) {ranker};
+  \node[b, text width=1.6cm] (c4) at (11.2,-7.9) {re-rank};
+  \node[c, draw=lmgreen!80!black, fill=lmgreen!12] (c5) at (6.6,-9.4) {online\\features};
+  \node[b, text width=3.0cm] (c6) at (2.4,-9.4) {logs $\to$ offline store\\$\to$ nightly retrain};
+  \node[b, text width=1.6cm] (c7) at (11.2,-9.4) {A/B tests};
+  \draw[ar] (c1) -- (c2); \draw[ar] (c2) -- node[small, above] {$10^3$ items} (c3);
+  \draw[ar] (c3) -- node[small, above] {$10^2$ items} (c4);
+  \draw[ar] (c5) -- (c3);
+  \draw[ar, lmfaint] (c4) -- (c7);
+  \draw[ar, lmfaint] (c6.north) -- (c6.north |- c2.south);
+  % ---------------- (d) nightly batch
+  \node[hd] at (-0.8,-10.65) {(d) nightly batch-labelling job};
+  \node[b, text width=1.6cm] (d1) at (0,-11.8) {10M\\documents};
+  \node[c, draw=accent, fill=accent!10] (d2) at (3.0,-11.8) {durable\\queue};
+  \node[b, text width=2.6cm] (d3) at (6.6,-11.8) {workers on spot GPUs\\max batch, $u\approx1$};
+  \node[b, text width=2.2cm] (d4) at (11.2,-11.8) {results store\\idempotent writes};
+  \node[b, text width=3.8cm, fill=lmcoral!12, draw=lmcoral] (d5) at (6.6,-13.4)
+    {or: a provider's batch API\\half price, 24-hour window};
+  \draw[ar] (d1) -- (d2); \draw[ar] (d2) -- (d3); \draw[ar] (d3) -- (d4);
+  \draw[ar, densely dashed] (d2) |- (d5);
+  \draw[ar, densely dashed] (d5) -| (d4);
+  \node[small, text width=3.0cm] at (0.6,-13.4) {checkpoint progress;\\retry with backoff};
+\end{tikzpicture}
+\caption{Four reference architectures composed from the catalogue.
+(a) A consumer chat product: rate-limited gateway, cache-aware routing to
+autoscaled replicas with prefix caching, and an API as overflow and
+fallback. (b) An internal RAG assistant: a permission-aware vector index
+built nightly, with a hosted model doing the generation. (c) A
+recommender: the funnel of Figure~\ref{fig:ch09-funnel} fed by an online
+feature store, with logs flowing back into training and A/B tests
+deciding launches. (d) A nightly batch job: a durable queue and
+checkpointing workers on interruptible GPUs, or a provider's batch API.}
+\label{fig:ch09-refarch}
+\end{widefigure}
+
+\emph{(a) A consumer chat product.} Suppose peak traffic is 50 requests
+per second, prompts average 2,000 tokens of which 1,500 are a shared
+system prompt, replies average 300 tokens, and the target TPOT is 30~ms.
+Each request stays about $300\times0.03 + 0.2 \approx 9.2$~s (allowing
+0.2~s for prefill and queueing), so by Little's law about $50\times9.2 =
+460$ requests are in flight at peak. On our 7B model with 8 KV heads
+(128~KiB of cache per token), a sequence averages about 2,150 cached
+tokens, 0.28~GB. For a step to take no more than 30~ms, an A100 can read
+at most $0.030\times2{,}000 = 60$~GB per step, of which 13.4~GB is weights,
+leaving room for $46.6/0.28 \approx 165$ sequences. So decode needs
+$460/165 \approx 3$ GPUs at peak.
+
+Prefill is where caching earns its keep.
+Without a prefix cache, every request prefills 2,000 tokens: 100,000
+tokens per second, which at $2N$ FLOPs per token is 4.3 A100s of
+arithmetic even at peak rate. With the system prompt cached, only 500
+fresh tokens per request remain, 25,000 tokens per second or 1.1 GPUs'
+worth, and that fits in the arithmetic the memory-bound decode GPUs leave
+idle. Each of them uses only about 7~ms of every 30~ms step for decode
+arithmetic ($165\times2N/P$), leaving room for roughly 18,000 prefill
+tokens per second per GPU, 53,000 across three. So with the cache, three
+GPUs do everything; without it the fleet needs at least five even at
+peak arithmetic rate ($4.3$ for prefill plus $0.7$ for decode
+arithmetic), and nearer ten at a realistic half of peak. The prefix
+cache, with routing that keeps it warm, cuts the fleet by half or more.
+Add an autoscaler on concurrency with two warm replicas minimum, a
+gateway with per-user rate limits, and an API fallback for overflow and
+outages.
+
+\emph{(b) An internal RAG assistant.} Two thousand employees each ask
+about ten questions a working day; with five retrieved chunks, a question
+and an answer, a request is about 2,500 tokens. That's $2000\times10\times
+22\times2500 = 1.1$ billion tokens a month, more than sixty times below
+the self-hosting cross-over of Section~\ref{sec:ch09-cost}. Buy the model:
+a model API, or a managed endpoint if the documents may not leave the
+company's cloud. Spend the engineering on what matters here: chunking,
+an index whose entries carry access lists (a million chunks is a 3~GB
+index that fits comfortably in one machine's memory), a nightly ingestion
+job, and a set of golden questions with known answers, run on every change.
+
+\emph{(c) A recommender.} The funnel of Figure~\ref{fig:ch09-funnel} with
+a budget: say 200~ms end to end, split among candidate generation (an ANN
+search over precomputed item embeddings, tens of milliseconds), feature
+fetches from the online store, ranking a thousand candidates in one
+batched model call, and re-ranking. Logged impressions and clicks flow
+into the offline store, from which point-in-time-correct training sets
+retrain the models nightly. Shadow deployments catch broken models; A/B
+tests, running for weeks, decide what ships.
+
+\emph{(d) A nightly batch-labelling job.} Ten million documents, each a
+500-token prompt and a 100-token label, on our 7B model. With no latency
+target, each A100 holds as many 600-token sequences as fit: $66.6$~GB of
+free memory over $600\times0.5$~MiB $= 0.31$~GB each gives 211 sequences,
+whose step reads about 74~GB and takes 37~ms (still memory-bound: the
+arithmetic takes 9~ms), so decode runs at $211/0.037\approx5{,}700$ tokens
+per second. Prefill at an assumed 50\% of peak FLOP rate processes about
+11,600 tokens per second. The job needs $5\times10^9/11{,}600 \approx
+120$ GPU-hours of prefill and $10^9/5{,}700\approx 49$ of decode: about
+170 GPU-hours, \$340 at \$2 an hour, or about 21 GPUs for an eight-hour
+night. (Mixing prefill into the decode steps' idle arithmetic, as chunked
+prefill does, would trim this somewhat.)
+Put the documents in a durable queue, let workers on spot instances
+checkpoint as they go, and write results idempotently. Or hand the whole
+thing to a provider's batch API at half its normal price and compare the
+bill.
+
+\begin{table}[p]
+\begin{adjustwidth}{0pt}{-\dimexpr\marginparwidth+\marginparsep\relax}
+\centering\footnotesize
+\caption{The pattern catalogue on one page.}
+\label{tab:ch09-patterns}
+\renewcommand{\arraystretch}{1.12}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{2.55cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Pattern} & \textbf{Problem it solves} & \textbf{Use when} & \textbf{Main hazard} \\
+\midrule
+Model API & running models is hard; traffic is small or spiky & volume below the break-even of eq.~\eqref{eq:ch09-vstar} & rate limits, price changes, data leaving your control \\
+Managed endpoint & custom model, no ops team & mid volume, data must stay in your cloud & GPU-hour premium; idle capacity still billed \\
+Self-host & cost at scale; full control & steady high volume, an ops team & utilisation; people cost; on-call \\
+Autoscaling & daily cycles waste GPUs & traffic varies over hours & cold starts; wrong scaling signal \\
+Scale-to-zero & idle models cost money & dev, internal, rare models & first request waits a cold start \\
+Headroom by queueing math & tail latency explodes near $\rho=1$ & any interactive SLO & running too hot to look efficient \\
+Prefix cache & repeated prompt prefixes & system prompts, chats, agents, RAG & variable text early in the prompt \\
+Cache-aware routing & caches live in one replica & many replicas, multi-turn traffic & hot spots without a load bound \\
+Exact response cache & identical repeated requests & deterministic, repeatable calls & stale answers after model changes \\
+Semantic cache & paraphrased repeats & public FAQ-style answers & wrong hits; cross-user leaks \\
+Multi-LoRA & many fine-tunes, little traffic each & one base model, many adapters & adapter swapping; kernel overhead \\
+Router / cascade & big model wasted on easy queries & many easy requests, a usable signal & tail latency; drifting thresholds \\
+Disaggregation & prefill stalls decode & large fleets, fast interconnect & KV transfer cost; pool imbalance \\
+Batch / async queue & no one is waiting & offline jobs, big payloads & preemption; duplicate work \\
+RAG + vector index & model lacks private or fresh facts & answers must cite your documents & permissions; prompt injection; retrieval misses \\
+Feature store & training--serving skew, leakage & many tabular models & stale online values; costly pipelines \\
+Recommender funnel & too many items to score & catalogues of $10^5$ and up & feedback loops; popularity bias \\
+Shadow / canary / A/B & changes break or regress & every model or prompt change & under-powered tests \\
+Online evals & quality is invisible & generative or drifting models & judge bias; sampling too little \\
+Retries, budgets, fallbacks & components fail & any external dependency & retry storms; untested fallbacks \\
+\bottomrule
+\end{tabularx}
+\end{adjustwidth}
+\end{table}
+
+% ------------------------------------------------------------
+\section{Summary}\label{sec:ch09-summary}
+
+A production model sits under a stack of layers (gateway, router,
+orchestrator, server, engine, hardware), and the products people buy are
+mostly answers for different layers: model APIs sell the whole stack by
+the token, managed endpoints run the orchestration and machines,
+open-source engines are components for teams that build their own. Which
+to buy is arithmetic: the cost of a rented token is $h/(3600Xu)$, so
+utilisation decides, and pooled providers win at low volume because
+pooled traffic is smoother. Queueing theory explains why interactive
+services can't run hot: the p99 of an M/M/1 queue is
+$4.6\,S/(1-\rho)$, and large shared pools tolerate higher utilisation.
+Autoscaling chases the daily cycle at the price of cold starts: waiting
+for a machine, then moving the weights, which is bytes divided by
+bandwidth. ``Caching'' means four
+different things at three layers, from the engine's prefix cache to
+semantic response caches with their hazards. Multi-LoRA serving,
+cascades and disaggregation let one fleet serve many models and both
+phases of generation well. Batch queues, RAG with vector indexes, feature
+stores and the recommender funnel cover workloads beyond chat; rollouts,
+online evaluations, retries and fallbacks keep it all safe to change and
+hard to break.
+
+\begin{recap}
+\begin{itemize}
+  \item You can draw the layers of a serving stack and place products
+        such as SageMaker, Baseten, Bedrock, vLLM and llm-d on it,
+        explaining which are alternatives and which are components.
+  \item You can compute the cost per token of a rented GPU at a given
+        utilisation, the break-even utilisation and volume against a
+        per-token API, and explain with the $\sqrt{n}$ argument why
+        pooled providers can undercut you.
+  \item You can derive the M/M/1 response-time distribution, compute
+        tail percentiles, and explain why utilisation and pool size
+        decide the tail.
+  \item You can design an autoscaling policy, estimate a cold start from
+        bytes and bandwidths, and decide when scale-to-zero pays.
+  \item You can distinguish prefix caches, cache-aware routing, provider
+        prompt caching and response caches, compute when a cache pays,
+        and name each one's failure modes.
+  \item You can compute the memory of many LoRA adapters, the expected
+        cost of a cascade, and the KV-transfer cost and pool ratio of
+        disaggregated serving.
+  \item You can sketch a RAG pipeline, an IVF vector index, a feature
+        store and a recommender funnel, and explain training--serving
+        skew and point-in-time correctness.
+  \item You can plan a shadow, canary or A/B rollout, size a canary, and
+        reason about retries, retry storms, rate limits and fallbacks.
+  \item You can compose these patterns into a reference architecture and
+        size it from a traffic forecast.
+\end{itemize}
+\end{recap}
+
+That closes this volume. We began it with a single GPU shading pixels and
+end with fleets of them behind routers and caches, but the questions never
+changed: where do the bytes go, what is the arithmetic waiting for, and
+what does it cost? The products in this chapter will be renamed,
+acquired and replaced within a few years; the patterns, and the arithmetic
+for choosing between them, will last much longer. The final volume of the
+series, Volume~13, leaves the machinery behind and turns to the
+experimental craft of deep learning: the strange phenomena, the folk
+wisdom, and how to predict what training will actually do.
+
+% ------------------------------------------------------------
+\exercisesection
+\begin{exlist}
+  \item \easy\label{ex:ch09-layers} A colleague says: ``For our new
+        support chatbot we're choosing between SageMaker, Baseten, vLLM
+        and Redis.'' Explain in words why this is not a choice among four
+        alternatives. For each, say which layer(s) of
+        Figure~\ref{fig:ch09-stack} it occupies, and describe two
+        sensible combinations.
+  \item \easy\label{ex:ch09-cost} A replica on a GPU rented at \$3 per
+        hour sustains 2,000 tokens per second when busy. (a) What does a
+        million tokens cost at 100\% and at 30\% average utilisation?
+        (b) What is the break-even utilisation against an API charging
+        \$0.60 per million? (c) A traffic forecast says the fleet will
+        average 30\% utilisation. Which option is cheaper, and by what
+        factor?
+  \item \medium\label{ex:ch09-pool} Pooling. (a) Repeat the whybox
+        derivation of Section~\ref{sec:ch09-cost} for $n$ independent
+        customers with $\sigma = \mu$ and $z = 3$, and compute the
+        utilisation for $n = 1$, 25 and 400. (b) Now suppose every
+        customer's load is perfectly correlated (all rise and fall
+        together). What is the pooled utilisation for any $n$, and why?
+  \item \medium\label{ex:ch09-mm1q} An embedding service is a single worker
+        with exponential service times of mean $S = 0.25$~s and Poisson
+        arrivals. (a) Using Example~\ref{ex:ch09-mm1}, find the largest
+        arrival rate $\lambda$ for which the p99 time in the system is
+        at most 2~s. What utilisation is that? (b) What is the mean time
+        in the system at that rate, and why is it so much smaller than
+        the p99?
+  \item \medium\label{ex:ch09-cold} A 70B-parameter model in bf16 runs on
+        an 8-GPU node, each GPU holding an eighth of the weights. (a) How
+        long does downloading the weights take over a 25~Gb/s network
+        link? How long would someone who misread the link as 25~GB/s
+        predict? (b) If the weights are already in host memory, how long
+        does copying them into the GPUs take, if each GPU has its own
+        PCIe link at 25~GB/s? (c) The model receives traffic only during
+        an 8-hour working day. At \$2 per GPU-hour, what does keeping the
+        node warm overnight cost per day, and what would you advise?
+  \item \medium\label{ex:ch09-hstar} Prompt-cache economics. (a) Derive
+        equation~\eqref{eq:ch09-hstar}. (b) Suppose each cache write is
+        followed by $n$ reads before the entry expires, so that
+        $q = n/(n+1)$. Show that caching pays exactly when
+        $n > (w-1)/(1-r)$, and evaluate this for $w = 1.25$ and for
+        $w = 2$, with $r = 0.1$. Interpret the results in words.
+  \item \medium\label{ex:ch09-cascade} A cascade uses a small model costing
+        \$0.20 per thousand requests and a large one costing \$3.00, and
+        escalates 35\% of requests. (a) What is the expected cost per
+        thousand requests, and the saving against always using the large
+        model? (b) Up to what escalation rate does the cascade save
+        money? (c) The small model takes 0.4~s and the large one 2.0~s.
+        What is the mean latency of the cascade, and what latency do
+        escalated requests see?
+  \item \hard\label{ex:ch09-disagg} Disaggregation for long prompts.
+        A RAG service sends 4,000-token prompts and gets 200-token
+        replies from our 7B model with 8 KV heads (128~KiB per token) on
+        A100s. (a) How large is one request's KV cache, and how long does
+        it take to move over 100~Gb/s and over 400~Gb/s links? Compare
+        with the prefill time at peak FLOP rate, including attention's share
+        as in Example~\ref{ex:ch07-sizing}. (b) Estimate the decode
+        GPU-time per request when each GPU holds as many sequences as
+        fit at full memory, and from it the ratio of prefill to decode
+        GPUs. How does this compare with the chapter's example, where decode
+        needed three and a half times the GPU time of prefill?
+  \item \medium\label{ex:ch09-semcode} Write a semantic cache in NumPy
+        (at most 25 lines): a class with \texttt{get(tenant, emb)} and
+        \texttt{put(tenant, emb, answer)}, storing unit-normalised
+        embeddings per tenant and returning a cached answer only when the
+        best cosine similarity is at least $\tau$. Then explain, with an
+        example, a query pair that your cache would get wrong at
+        $\tau = 0.95$, and one design change that reduces the risk.
+  \item \medium\label{ex:ch09-reliab} (a) Two providers are each available
+        99\% of the time. What is the availability with failover if they
+        fail independently? (b) Now suppose 30\% of the first provider's
+        outages coincide with outages of the second (and the rest are
+        independent). Recompute, and convert both answers to hours of
+        downtime per 730-hour month. (c) A client makes up to 4 attempts (one try, 3 retries).
+        Compute the traffic amplification at failure rates of 5\% and
+        80\%, and propose a policy that keeps the second case under
+        control.
+\end{exlist}
