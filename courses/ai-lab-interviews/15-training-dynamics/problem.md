@@ -42,4 +42,4 @@ flowchart LR
 
 ## What to practise
 
-Be able to write AdamW from an empty file in fifteen minutes, including bias correction and separate settings for parameters that should not decay. Module 16 has you build and test it.
+Be able to write AdamW from an empty file in fifteen minutes, including bias correction and separate settings for parameters that should not decay. Module 27 has you build and test it.

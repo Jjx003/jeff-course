@@ -46,7 +46,7 @@ If you do not have publications, this format becomes "tell me about the hardest 
 
 Ranges from logic puzzles to genuine pen-and-paper derivations. Probability is the most common by a wide margin — expectation, variance, conditioning, memorylessness, the standard distributions and when each applies. Linear algebra appears as eigenvalues, rank, projections, and norms. Calculus appears as derivatives you should be able to produce cold: sigmoid, softmax, cross-entropy with respect to logits.
 
-Not every company has this interview. If yours does, it is worth a dedicated day of preparation, and modules 35–38 are that day.
+Not every company has this interview. If yours does, it is worth a dedicated day of preparation, and modules 23–25 are that day.
 
 ## Behavioral
 
@@ -54,7 +54,7 @@ Textbook behavioral questions, occasionally with an AI-safety or societal-impact
 
 **Pitfall:** This is the format that most often surprises technically strong candidates, because it feels like it needs no preparation and then does. Reconstructing a hazy memory while simultaneously narrating it is a genuinely hard cognitive task, and it is why a collaborative, well-liked person can fail a behavioral interview outright.
 
-The fix is mechanical: build a story bank in advance. Eight to twelve concrete episodes, mapped onto the standard question shapes, so that during the interview you are *retrieving*, not *reconstructing*. Module 42 walks through it.
+The fix is mechanical: build a story bank in advance. Eight to twelve concrete episodes, mapped onto the standard question shapes, so that during the interview you are *retrieving*, not *reconstructing*. Module 20 walks through it.
 
 ## Job talk
 

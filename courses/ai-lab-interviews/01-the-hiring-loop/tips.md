@@ -1,34 +1,43 @@
-# Before You Start
+# Before Your First Call
 
-## Get the loop breakdown from your recruiter
+## Ask about the actual interviews
 
-Ask, on the first call, in roughly these words: *"Which interview formats are in this loop, and what should I expect the coding interview to focus on?"* Recruiters answer this. The information reshapes weeks of preparation, and not asking is the most common unforced error in the whole process.
+Try: **“Which rounds are in this process? Which involve live coding, can I run code or use documentation, and should I prepare a project talk?”**
 
-## Set up an interview-honest practice environment
+Write the answers beside that role on your shortlist. They should change your plan. If there’s no math round, for example, spend that session on a format you will have.
 
-- **Autocomplete off.** Disable Copilot, editor tab-completion, and any inline model. If your editor is suggesting `nn.Linear(` parameters, you are not practicing the thing being tested.
-- **A blank file.** Most ML coding interviews start from nothing, not from a scaffold.
-- **A visible timer.** Fifteen minutes for attention, forty-five for a full LM.
-- **Out loud.** Narrate as you type. It is a separate skill from typing, and it degrades under load unless you have practiced it.
+## Keep the pitch conversational
 
-## Keep an interview log
+Practice from four keywords, not a memorized paragraph: *work, evidence, target, question*. Record two takes. In the second, change only one thing.
 
-One file. After every interview, within an hour: the questions asked, where you hesitated, what you got wrong, what the interviewer seemed to care about. After three loops this document is more useful than any generic prep list, because it is calibrated to the companies you are actually talking to.
+If someone asks a follow-up you can’t answer, say what you know and what you’d check. “I measured the median, not the slowest runs” is a useful answer.
+
+## Make practice short and honest
+
+- **Learn with notes, then repeat without them.** Turn off code completion for the second attempt unless your interview allows it.
+- **Start from a blank file.** Set a timer and say what you’re checking as you work.
+- **Stop with an output.** Save a passing test, a worked problem or a recording. “Read about attention” is hard to check; “explained the causal mask in one minute” isn’t.
+- **Use [Review](/review) between sessions.** Add a deck after you’ve studied its topic.
+
+## Keep one interview log
+
+Soon after each interview, note the format, where you hesitated, and one thing to practice next. Keep questions private if you’ve agreed to confidentiality.
+
+| Format | Where I got stuck | Next practice |
+|---|---|---|
+| Live coding | Lost track of the batch dimension | Redo one shape exercise without notes |
 
 # Further Reading
 
-The sources this course is calibrated against, and where each one is best used.
+Pick one source for a gap you’ve found. You don’t need to finish this list.
 
-- **[Notes on the Industry Job Search](https://alisawuffles.github.io/blog/job-search/)** — Alisa Liu's account of a 57-interview, 11-company search out of an NLP PhD. The taxonomy of interview formats used throughout this course comes from here. Read it once at the start, and again in week 7 when the process gets emotionally expensive.
-- **[Alisa's book of LLMs](https://alisawuffles.notion.site/alisa-s-book-of-llms)** — the notes she kept while preparing. An excellent map of the territory and a good cross-check against this course's unit structure.
-- **[Alisa's math notes](https://alisawuffles.notion.site/math-notes)** — built for a single math interview. Unit 9 covers the same ground.
-- **[Stanford CS336: Language Modeling from Scratch](https://stanford-cs336.github.io/)** — the best single source for the breadth these interviews assume. Assignment 1, implementing a transformer and a BPE tokenizer, is the highest-value public homework for this purpose.
-- **[NeetCode Blind 75](https://neetcode.io/practice)** — general coding.
-- **[How to Scale Your Model](https://jax-ml.github.io/scaling-book/)** — the systems-and-parallelism reference. Unit 5 is a compressed version of it.
-- **[The Illustrated GPT-2](https://jalammar.github.io/illustrated-gpt2/)** — worth a pass if the transformer diagram is not yet automatic in your head.
+- **[Notes on the Industry Job Search](https://alisawuffles.github.io/blog/job-search/)**: Alisa Liu’s account of searching for industry roles after an NLP PhD. Useful for seeing how one person’s process unfolded.
+- **[Alisa’s book of LLMs](https://alisawuffles.notion.site/alisa-s-book-of-llms)** and **[math notes](https://alisawuffles.notion.site/math-notes)**: her preparation notes, good for checking what you’ve missed.
+- **[Stanford CS336](https://stanford-cs336.github.io/)**: longer language-model assignments, if you want more building practice.
+- **[NeetCode practice](https://neetcode.io/practice)**: more general coding problems.
+- **[How to Scale Your Model](https://jax-ml.github.io/scaling-book/)**: a deeper treatment of training and serving systems.
+- **[The Illustrated GPT-2](https://jalammar.github.io/illustrated-gpt2/)**: pictures to use alongside the transformer modules.
 
-## A note on scope
+## If you’re targeting kernels or performance
 
-This course does not cover distributed training operations at production scale, CUDA kernel authoring, or the specifics of any one lab's internal stack. Those come up in senior infrastructure loops and are their own study project.
-
-If you are targeting a performance or kernels role, treat the **Model Optimization Systems** track in this library as the required companion — it goes considerably deeper on quantization, fused kernels, KV-cache serving, speculative decoding, and tensor parallelism than Units 5 and 6 do here.
+This course doesn’t teach GPU kernel writing or production cluster operations. Use the **Model Optimization Systems** track in this library alongside it, and ask the recruiter which hardware and languages the team uses.

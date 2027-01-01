@@ -1,114 +1,111 @@
-# The Loop: What AI Labs Actually Test
+# Pick Your Target and Make Your Case
 
 An interviewer asks: **“If we double the length of a prompt, does the model need twice as much memory?”**
 
-Before reaching for a formula, ask what we’re counting. The model’s weights stay the same. The stored notes it keeps about previous tokens grow with the prompt. Suppose the weights take 6 GB and the notes take 1 GB. Doubling the prompt doubles the notes to 2 GB. Counting just those two items, we go from **7 GB to 8 GB**, not 14.
+Before reaching for a formula, ask what we’re counting. The model’s weights stay the same. The stored notes it keeps about previous tokens, called the **key–value cache**, grow with the prompt. If the weights take 6 GB and the cache takes 1 GB, doubling the prompt takes us from **7 GB to 8 GB**, not 14.
 
-Those notes are called the **key–value cache**. You’ll learn how to calculate its size in module 25. For now, notice the interview skill you just practiced: name what changes, hold the rest fixed, and test the claim with small numbers.
+You’ll calculate cache sizes in module 17. For now, notice the habit: say what changes, hold the rest fixed, and check with small numbers. Describing your own work takes the same care.
 
-## Where to start
+By the end of this session you’ll have three things in one document:
 
-You’ll need basic Python and some familiarity with training a model. You can refresh the math as you go.
+1. A shortlist of three roles, with evidence and a gap for each.
+2. One resume bullet you can defend.
+3. A 30-second pitch for a recruiter call.
 
-- **Rusty on notation?** Start with the two-example calculation in module 2. If probability is the sticking point, jump to the coin flips in module 35. Neither requires running code.
-- **Preparing for a coding screen?** Try module 3 with notes first. Then close your notes and explain how you know the gradients are right.
-- **Preparing for a research discussion?** Take one project to module 41. Practice explaining what you measured and what else could explain the result.
+## 1. Shortlist three roles (10 minutes)
 
-An interview **loop** is the set of conversations and exercises a company uses to make a hiring decision. The job description and recruiter are your best guides to which parts of this course to prioritize.
+Titles overlap between companies. “Member of Technical Staff” can mean research, engineering or both, so sort postings by the work they describe.
 
-## What the loop looks like
-
-Here’s one possible sequence. The six branches are formats you might encounter, not six required interviews.
-
-```mermaid
-flowchart LR
-  A["Referral or<br/>cold application"] --> B["Recruiter screen<br/>20-30 min"]
-  B --> C["Technical phone screen<br/>ML coding or general coding"]
-  C --> D["Onsite / virtual loop"]
-  D --> E1["ML coding"]
-  D --> E2["General coding"]
-  D --> E3["Technical discussion"]
-  D --> E4["Research discussion<br/>or job talk"]
-  D --> E5["Math"]
-  D --> E6["Behavioral"]
-  E1 & E2 & E3 & E4 & E5 & E6 --> F["Debrief<br/>and team match"]
-  F --> G["Offer and<br/>negotiation"]
-```
-
-A Research Engineer role might emphasize coding and systems. A Research Scientist role might include a talk about your work. Member of Technical Staff (MTS) can mean either. Ask the recruiter: “Which rounds involve live coding? What tools can I use? Should I prepare a talk?”
-
-## The six formats
-
-| Format | Practice question | Modules |
+| If the posting mostly asks you to... | Likely emphasis | Your route below |
 |---|---|---|
-| ML coding | How would you test that a transformer cannot see future tokens? | 3, 7–10, 16, 18, 26, 30, 33 |
-| General coding | How do you find the largest ten items without sorting everything? | 39–40 |
-| Technical discussion | What sets the memory limit when serving a model? | 13–28, 43 |
-| Research discussion | What evidence would change your conclusion? | 41 |
-| Math | How long do you expect to wait for two heads in a row? | 35–38 |
-| Behavioral | When did a teammate change your mind? | 42 |
+| Choose questions, design experiments, publish or present | Research discussion, experiment design, perhaps a talk | Researcher |
+| Build training, evaluation or serving systems | Coding, debugging, systems discussion | Engineer |
+| Do both | Ask the recruiter which rounds carry each part | Start with your weaker side |
 
-## What "prepared" actually means
+Open three current postings. Copy one requirement from each, word for word, then fill in a row. Here’s a made-up example:
 
-Try these three checks on the opening question:
+| Role | Requirement | My evidence | Gap to practice |
+|---|---|---|---|
+| Research engineer, evaluations | “Build reliable evaluation pipelines” | Rebuilt my team’s nightly evaluation job | Writing attention without notes |
 
-1. **Can you implement it?** Write a function that takes the fixed memory, the starting cache size and a length multiplier. Check that a multiplier of one returns 7 GB.
-2. **Can you defend the estimate?** Explain why only the 1 GB changes. Name something we ignored, such as temporary memory used while processing the prompt.
-3. **Can you adapt it?** Suppose two requests share one copy of the weights but each needs its own 2 GB cache. Predict the total before reading on.
+**Your turn:** Make three rows. If you can’t name evidence for a role’s main requirement, mark it as a stretch or swap it. Keep at least one role where your evidence is already strong.
 
-**Check:** It’s 10 GB: 6 GB once, plus 2 GB twice. If you got 16 GB, you counted the weights twice. That’s the sort of assumption worth saying out loud.
+## 2. Rewrite one resume bullet (10 minutes)
 
-## An eight-week plan
+Here’s a bullet from a fictional candidate, Maya:
 
-This assumes ~12 hours a week around a job. Compress or stretch it, but keep the
-ordering: the transformer work is load-bearing for everything after it.
+> **Before:** Worked on improving LLM evaluation infrastructure using Python and PyTorch.
 
-| Week | Focus | Modules |
+What did Maya do? Did it help? We can’t tell. She checks her pull requests and job logs, then rewrites it:
+
+> **After:** Cut median nightly evaluation time from 90 to 35 minutes by batching prompts of similar length; matched the old pipeline’s scores on a 2,000-example check.
+
+Now we have a result, a method, and a check that speed didn’t change the answers. Each part also invites a question Maya can answer: How many runs? Why group by length? What counts as a match?
+
+**Your turn:** Choose one project and write these four notes before the bullet:
+
+- **Mine:** the part I personally did
+- **Changed:** what was different afterward
+- **Evidence:** the log, plot, pull request or user that shows it
+- **Limit:** what I didn’t test, or what someone else did
+
+Then write: **[result] by [what I did]; [how I checked it].**
+
+No metric? Use a fact you can verify: “Found a label leak affecting two benchmark tasks; added a test that blocks it.” Don’t estimate a number just to have one. Leave out confidential details, too.
+
+## 3. Say it in 30 seconds (10 minutes)
+
+A recruiter needs to know what you do, why to believe it, and what you want. Maya’s first try:
+
+> **Before:** “I’m passionate about AI and I’ve done a lot of things across the stack, so I’m open to anything.”
+
+Her second:
+
+> **After:** “I’m a machine learning engineer working on model evaluation. Most recently, I cut our nightly evaluation run from 90 minutes to 35 and checked that the scores still matched. I’m looking for a research engineering role where I can build the tools researchers use to compare models. Your evaluations role looks close to that. Could you tell me what the team needs most, and which interview rounds involve live coding?”
+
+**Your turn:** Write four short parts: what you do, one piece of evidence, the work you want, and a question. Record it once without reading. If it runs past 35 seconds, cut background before you cut evidence.
+
+## Check your work
+
+- Could a friend tell which shortlisted role the pitch is for?
+- Can you answer “What was your part?” and “How do you know?” about the bullet?
+- Does every number have a source you could find again?
+
+If any answer is no, fix that line now. Keep the document: the project returns in module 19 and the story in module 20.
+
+## Your six-week plan
+
+The 22 core modules total about 19½ hours before retries. Budget about five hours a week for six weeks, including practice and review. The suggestions below deliberately interleave lessons: return to a skill after a few days and try it without notes. The progress bar follows the numbered core, whichever order you choose. If your interview is sooner, do weeks 1 and 2, then go straight to the formats your recruiter names. Take longer if you need to; finishing a smaller piece beats skimming the next one.
+
+**Weeks 1 and 2 are the same for everyone:**
+
+| Week | Learn and code | Math | Project and stories | Finish with |
+|---|---|---|---|---|
+| 1 | Modules 2–3; start general coding in 6 | One probability problem from 23–25 | This session; draft a two-minute project story from 19 | Shortlist, bullet, pitch, one solved coding problem |
+| 2 | Modules 4–5; continue 6–7 | Check one gradient by hand | Write one disagreement story from 20 | A checked backward pass and one recorded story |
+
+**Then follow the route that matches your shortlist:**
+
+| Week | Researcher | Engineer |
 |---|---|---|
-| 1 | Fundamentals + backprop by hand | 1–5 |
-| 2 | The transformer, implemented | 6–9 |
-| 3 | The transformer, debugged + accounting | 10–14 |
-| 4 | Training dynamics and precision | 15–20 |
-| 5 | Scaling, parallelism, inference | 21–28 |
-| 6 | Post-training, tokenization, data | 29–34 |
-| 7 | Math and general coding | 35–40 |
-| 8 | Research pitch, behavioral, mocks | 41–45 |
+| 3 | Start 8–13; write one experiment that could prove your project claim wrong | Start 8–13; one timed general coding problem |
+| 4 | Finish 8–13; answer three follow-ups on your project | Finish 8–13; explain one bug and how you found it |
+| 5 | 14–18, spending most time on training and data evaluation; one math problem | 14–18, spending most time on memory, precision and inference; one timed coding problem |
+| 6 | 19–22; add a five-minute project talk | 19–22; repeat the cold coding task from a blank file |
 
-Two habits that matter more than the schedule:
+Modules 8–13 are the largest block. If you’re new to PyTorch, give them an extra week.
 
-- **Review daily.** Ten minutes on the [Review](/review) page every morning.
-  The decks in this course are built so that a fact you learn in week 2 is still
-  loaded in week 8. Cramming does not survive an eight-week search.
-- **Log every interview.** Immediately afterward, write down every question you
-  were asked and every place you stumbled. That log is the best study guide you
-  will ever have, because it is calibrated to the actual companies you are
-  talking to.
+**Add optional work only when a posting or recruiter points to it:**
 
-## Sequencing your companies
+| You see... | Add |
+|---|---|
+| A math round | 23–25 |
+| Training or numerical stability work | 26–29 |
+| Large training runs or distributed systems | 30–32 |
+| Inference or serving | 33–34 |
+| Post-training or tokenizers | 35–37 |
+| A specialist topic in the posting | The matching deep dive in 49–52 |
 
-The standard advice is to warm up on lower-priority companies and time the
-finals so offers land together. That is roughly right, with three amendments
-worth knowing before you build a schedule:
+Use the flashcards in 38–46 for topics you’ve already studied. The recall test in 47 also covers optional topics. To check interview performance, repeat [the live mock](/tracks/ai-lab-interviews/problems/live-interview) with the other case after at least two days. Open module 48 when an offer looks possible.
 
-- **Stamina is finite.** A loop is genuinely draining. Burning six of them as
-  "practice" and arriving exhausted at the one you care about is a real failure
-  mode.
-- **Headcount beats preparation.** Whether a team is actively hiring matters
-  more than whether you studied an extra week. Friends and recruiters are the
-  only source for this; ask.
-- **Deadlines flex more than you think.** Recruiters know you have other
-  processes running. Exploding offers exist but are the exception — find out
-  which companies have that reputation before you sequence around them.
-
-## How to use this course
-
-- **Reading modules** are the spine. Read them properly; they are written at
-  interview depth, not blog depth.
-- **Coding modules** run real PyTorch on CPU and check their own correctness.
-  Do them with autocomplete off and a timer running.
-- **Flashcard decks** feed the [Review](/review) queue. Do a deck once when you
-  reach it, then let the scheduler handle it.
-- **Drills** build arithmetic speed. Estimating a KV cache in your head is a
-  skill, and it is trainable.
-- **Quizzes and the final test** are checkpoints, not grades. A missed question
-  is a signal about what to reread.
+**Before you leave:** put your first two sessions on a calendar. Next, take the short notation check in module 2.

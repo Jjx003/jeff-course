@@ -1,7 +1,9 @@
 # Plan — *The Frontier Interview*
 
 Textbook companion to the **Getting Hired at an AI Lab** course
-(`courses/ai-lab-interviews/`, 45 core modules + a 4-module optional appendix).
+(`courses/ai-lab-interviews/`, originally 45 core modules + a 4-module optional appendix).
+The chapter map below uses that original numbering. The live course now has 22
+core and 30 optional modules; match older entries by topic rather than number.
 
 ## Reader
 
