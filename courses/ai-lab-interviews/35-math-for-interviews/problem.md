@@ -1,44 +1,88 @@
 # Math for ML Interviews
 
-Not every company has a math interview. If yours does, it is worth a dedicated day, and this module is that day.
+Some companies ask math questions with no code to run: a short probability puzzle, or a derivation on paper. Probability is the largest part of this module. Linear algebra and calculus follow, because they explain tools you have already met, such as LoRA and backpropagation.
 
-The format ranges from logic puzzles to genuine pen-and-paper derivations. Probability dominates by a wide margin; linear algebra and calculus turn up as supporting material, and occasionally as the whole interview.
+You do not need to remember a statistics course. We start with coins and dice, count outcomes, and add notation only when it shortens something you have already done by hand.
 
-## The single most useful thing in this module
+## Start with one question
 
-Probability questions are much easier when you can classify them. Almost every question is a member of a small number of families, and each family has a technique that solves it:
+Flip a fair coin twice. How many heads should you expect on average?
 
-| The question says... | Reach for |
+List every possible result. Each of the four is equally likely.
+
+| Flips | Number of heads |
 |---|---|
-| memoryless, waiting for something | geometric (discrete), exponential (continuous) |
-| trials with success and failure | Bernoulli, binomial |
-| how many events in a fixed window | Poisson |
-| large sample, an average | CLT, approximately Gaussian |
-| a bound given only mean and variance | Markov, Chebyshev |
-| estimate a parameter from data | MLE, MAP, Bayesian update |
-| update a belief from evidence | Bayes' rule |
-| a function of a random variable | Jensen's inequality |
-| expected count of things | linearity of expectation with indicators |
-| expected hitting time, return probability | first-step analysis, solve the recurrence |
-| the future depends only on the present | first-step analysis |
+| HH | 2 |
+| HT | 1 |
+| TH | 1 |
+| TT | 0 |
 
-Memorize that table. Under pressure, the hardest part of a probability question is knowing which tool applies, and reading the question against this list makes that mechanical.
+The average is $(2+1+1+0)/4 = 1$.
 
-## The distribution grid
+Now do it without the list. The first flip contributes 1 head half the time, so it contributes $1/2$ on average. So does the second. The total is $1/2 + 1/2 = 1$.
 
-| | Discrete trials | Continuous time |
+Both methods are correct, but they scale differently. For 100 flips the list has $2^{100}$ rows, while the second method is just $100 \times 1/2 = 50$. **Breaking a hard quantity into small, easy pieces** is the most useful habit in this module.
+
+If you are more comfortable in Python, check it by simulation:
+
+```python
+import random
+
+trials = 100_000
+total = 0
+for _ in range(trials):
+    flips = [random.randint(0, 1) for _ in range(2)]  # 1 means heads
+    total += sum(flips)
+
+print(total / trials)  # close to 1
+```
+
+A simulation does not prove an answer, but it is a good way to catch a wrong one while you study.
+
+## Learning path
+
+1. **Describe chance:** outcomes, averages, spread, and how new information changes a probability.
+2. **Recognize common situations:** each named distribution is a story about a process. Its formula follows from the story.
+3. **Solve new problems:** split a count into pieces, or look one step ahead.
+4. **Use linear algebra:** see what a matrix does to a direction, then what "low rank" means.
+5. **Use calculus:** derive the gradients behind sigmoid, softmax, and optimizers.
+
+Work through the Theory tab in that order. When you reach an example, cover the next line and try to produce it yourself.
+
+## Four common stories
+
+Many introductory questions ask either "how many?" or "how long?".
+
+| | Separate trials, such as coin flips | Events over continuous time, such as arriving requests |
 |---|---|---|
-| **Counting** | binomial: how many successes in $n$ trials? | Poisson: how many events in a fixed window? |
-| **Waiting** | geometric: how many trials until the first success? | exponential: how long until the first event? |
+| **How many?** | Binomial: successes in $n$ trials | Poisson: events in a fixed window |
+| **How long?** | Geometric: trials up to and including the first success | Exponential: time until the first event |
 
-Four distributions, two questions, two settings. (The columns are about what indexes the process, not what the variable's support is — Poisson counts are discrete, but they arise from events in continuous time.) Almost every basic probability question is one of these four wearing a costume.
+The columns describe the process, not the answer. A Poisson count is still a whole number, even though the events happen in continuous time.
 
-## What gets asked
+These names come with assumptions, such as independent trials and a constant success probability. Check that the assumptions fit before using the formula.
 
-- Expectation and variance of the standard distributions, with derivations.
-- Linearity of expectation problems (coupon collector, expected number of fixed points).
-- Conditioning and first-step analysis (random walks, gambler's ruin).
-- Bayes' rule with a base-rate trap.
-- Eigenvalues, rank, positive definiteness.
-- Derivatives you should produce cold: sigmoid, softmax, cross-entropy with respect to logits.
-- Occasionally: the multivariate Gaussian, or the SVD and what it means.
+## From wording to method
+
+Use this table as a reference while you practice. Theory explains every row, so unfamiliar terms are expected for now.
+
+| What the question gives you | A good first method | Why it fits |
+|---|---|---|
+| An expected number of things | Linearity of expectation | Averages of simple pieces add up |
+| A process that changes state step by step | First-step analysis | One step leads to a smaller or repeated version of the problem |
+| Evidence that should change a belief | Bayes' rule | It compares all the ways the evidence could arise |
+| A wait where past failures do not matter | Geometric or exponential | These are the memoryless distributions |
+| An average of many independent samples | Central limit theorem | Such averages are approximately bell-shaped |
+| Only a mean, or only a mean and variance | Markov or Chebyshev bound | They need no other facts about the distribution |
+| Data, and an unknown parameter | Maximum likelihood, or a Bayesian update | They compare how well each parameter value explains the data |
+| The average of a curved function | Jensen's inequality | Curvature tells you which side is larger |
+
+## What you should be able to do
+
+- Derive the mean and variance of the basic distributions, not just quote them.
+- Solve the coupon collector, random permutation, gambler's ruin, and repeated-coin-pattern problems.
+- Explain why a positive result from an accurate test can still be uncertain.
+- Explain eigenvalues, rank, positive definiteness, and the singular value decomposition with a small matrix.
+- Derive the gradients of sigmoid and softmax cross-entropy.
+
+The drill, deck, and checkpoint that follow use the same examples and the same definitions.

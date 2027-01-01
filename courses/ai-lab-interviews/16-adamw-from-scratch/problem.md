@@ -1,23 +1,35 @@
 # AdamW From Scratch
 
-"Implement AdamW" is a real, common ML coding prompt. It is short enough to finish inside an interview and specific enough that a vague understanding fails immediately.
-
-You will write the optimizer, a warmup-plus-cosine schedule, and global gradient clipping, and the script will hold all three against torch's own implementations.
+Write the optimizer from module 15, then a learning-rate schedule and gradient clipping. The script compares your optimizer with PyTorch.
 
 ## What to implement
 
-1. `AdamW.step` — moments, bias correction, decoupled decay, the update.
-2. `lr_at_step` — linear warmup, then cosine decay to a floor.
-3. `clip_grad_norm` — global norm, rescale if it exceeds the threshold.
+1. **`AdamW.step`** updates every parameter that has a gradient. Keep `t`, `m` and `v` in `self.state[p]`. `m` and `v` have the same shape as `p`. Read `lr`, `betas`, `eps` and `weight_decay` from each parameter group.
+2. **`lr_at_step`** returns one number: linear warmup, cosine decay, then a constant floor of `peak * min_frac`.
+3. **`clip_grad_norm`** calculates one norm across all gradients. If it exceeds the limit, it scales them all in place by the same factor. It returns the norm *before* clipping.
+
+## Check one step by hand
+
+Set $\theta=0$, $g=3$, $\eta=0.01$, betas $(0.9,0.95)$, and no decay or epsilon.
+
+| Quantity | Calculation | Value |
+|---|---|---|
+| `m` | $0.1\times3$ | 0.3 |
+| `v` | $0.05\times9$ | 0.45 |
+| `m_hat` | $0.3/0.1$ | 3 |
+| `v_hat` | $0.45/0.05$ | 9 |
+| new `p` | $0-0.01\times3/\sqrt9$ | −0.01 |
+
+The script runs this case. Without bias correction the step would be $0.01\times0.3/\sqrt{0.45}=0.00447$.
 
 ## What the script checks
 
-- **Bit-level agreement with `torch.optim.AdamW`** over 25 steps in float64 — both the loss trace and the final parameters.
-- **That decoupled decay is genuinely different** from `torch.optim.Adam(weight_decay=...)`, which folds the same $\lambda$ into the gradient. The gap it reports is the concrete answer to "does the Adam-versus-AdamW distinction actually matter".
-- **Bias correction**, via a lovely property: on step one, the update is *exactly* the learning rate, whatever the gradient was — because $\hat{m}/\sqrt{\hat{v}} = g/|g| = 1$. Without the correction it would be $\sqrt{(1-\beta_2)}/(1-\beta_1)$ times smaller.
-- **The schedule** hits zero at step 0, peaks exactly at the end of warmup, is monotone after it, and floors correctly.
-- **Clipping** produces the target norm, leaves small gradients untouched, and — the check that matters — leaves the *direction* of every tensor unchanged, which is the difference between global and per-tensor clipping.
+- **Agreement with `torch.optim.AdamW`** over 25 steps in float64: losses and final parameters must agree within $10^{-10}$.
+- **Separate weight decay:** your result must differ from `torch.optim.Adam(weight_decay=...)`, which adds decay to the gradient. The size of the difference is printed to stderr.
+- **Bias correction:** with zero epsilon and no decay, a nonzero gradient gives a first step exactly as large as the learning rate.
+- **Schedule:** zero at step 0, peak at the end of warmup, never rising afterward, and constant at the floor past the end.
+- **Clipping:** the global norm reaches the limit, each tensor keeps its direction, and a small gradient is unchanged.
 
 ## The bar
 
-Fifteen minutes for `AdamW.step` from an empty file. The three things that go wrong under pressure: `t` starting at 0, the decay applied to the gradient instead of the parameter, and forgetting that `v` accumulates the element-wise square.
+Aim to write `AdamW.step` from an empty file in fifteen minutes. Get it correct first, then practise the time.

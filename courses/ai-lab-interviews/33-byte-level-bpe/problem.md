@@ -1,33 +1,39 @@
 # Byte-Level BPE
 
-"Implement BPE" is a genuine ML coding prompt, and it is a good one: no framework, no GPU, and the algorithm is simple enough to finish in the time available while being fiddly enough to reveal whether you understand it.
-
-This is also CS336's assignment 1, which makes it worth doing properly.
+"Implement BPE" is a real ML coding prompt. It needs no framework and no GPU. The algorithm is short, but the details show whether you understand it. It is also part of CS336's first assignment.
 
 ## What to implement
 
-1. `train_bpe` — count adjacent pairs, merge the most frequent, repeat.
-2. `merge_word` — replace every occurrence of a pair with a new id.
-3. `encode` — apply merges to new text in the order they were learned.
-4. `decode` — concatenate byte strings and decode UTF-8.
+| Function | Input | Returns |
+|---|---|---|
+| `train_bpe(text, vocab_size)` | a string and a target size | `(merges, vocab)` |
+| `merge_word(ids, pair, new_id)` | a tuple of ids, the pair to replace, its new id | a new tuple |
+| `encode(text, merges)` | a string and the learned merges | a list of ids |
+| `decode(ids, vocab)` | ids and the vocabulary | a string |
 
-Standard library only.
+`merges` is a list of `((a, b), new_id)` in the order learned. `vocab` maps each id to its `bytes`. Ids 0–255 are the single bytes, so the first merge gets id 256. Use only the standard library; `pretokenize` is provided.
 
-## What the script verifies
+Three rules affect the expected output:
 
-- Pre-tokenization keeps leading spaces attached and splits contractions.
-- Training starts from all 256 byte values and produces the requested vocabulary size.
-- Encoding round-trips exactly for training text **and for text containing accented characters, an emoji, and a fake special token** — the point being that byte-level tokenization has no out-of-vocabulary case and cannot have one.
-- Merge order matters: encoding with half the merges gives a different (never shorter) result.
-- Compression improves monotonically with vocabulary size, with diminishing returns.
-- Words tokenize into fewer tokens than they have characters — which is the whole explanation for why models cannot count letters.
+- **Stop early** if the best pair occurs fewer than 2 times, even if the vocabulary is below its target.
+- **Break ties by first seen.** `max(pair_counts.items(), key=lambda kv: kv[1])` does this if you count words in corpus order.
+- **Decode with `errors="replace"`**, because a cut-off sequence of ids may not be valid UTF-8.
+
+## What the script checks
+
+- Pre-tokenization keeps leading spaces attached and splits off contractions.
+- Training starts from all 256 byte values and reaches the requested size.
+- Encoding then decoding returns the original text, **including accented letters, an emoji and a made-up special token** that never appeared in training.
+- Using only the first half of the merges never gives fewer tokens than using them all.
+- A larger vocabulary compresses better, with diminishing returns.
+- The sample words become fewer tokens than they have letters, so the model never sees the letters one by one.
 
 ## The detail people get wrong
 
-In `encode`, apply the **earliest-learned** applicable merge, not the first one found scanning left to right.
+In `encode`, apply the **earliest-learned** merge that fits, not the first one you meet from left to right.
 
-BPE encoding is defined by merge *order*. Applying merges greedily by position gives a different, and wrong, segmentation — one that will not match how the model was trained. A tokenizer that encodes differently from the one used in pretraining silently degrades everything downstream.
+Training applied its merges in a fixed order, and the model learned from text split that way. A left-to-right scan can split the same word differently. Nothing crashes; the model just receives token sequences it was not trained on, and quality drops.
 
 ## The bar
 
-Thirty minutes. If you finish early, the interviewer will ask you to make training faster — see the tips for what they are looking for.
+Aim for thirty minutes. If you finish early, expect to be asked how to make training faster; the tips tab covers that.

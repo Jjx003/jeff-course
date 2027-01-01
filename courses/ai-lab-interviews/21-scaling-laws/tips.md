@@ -1,30 +1,33 @@
 # Rapid-Fire Answers
 
 **"What is the Chinchilla result?"**
-> At fixed training compute, parameters and tokens should scale equally, roughly 20 tokens per parameter. Chinchilla at 70B on 1.4T tokens beat Gopher at 280B on 300B tokens at the same compute. Kaplan had said to scale the model faster; the difference came down to tuning the learning-rate schedule per run rather than fixing it across sizes.
+> At fixed training compute, parameters and tokens should grow at about the same rate, roughly 20 tokens per parameter. Chinchilla, at 70B on 1.4T tokens, beat Gopher, at 280B on 300B, for similar compute. Kaplan had recommended growing the model much faster. Hoffmann et al. blamed a learning-rate schedule not matched to run length; later work adds parameter counting and small-scale tuning.
 
 **"You have $10^{23}$ FLOPs. What do you train?"**
-> Compute-optimal is $N = \sqrt{C/120} \approx 29$B on about 580B tokens. But if this is a model I will serve, I would train smaller and longer — maybe 8B on 2T — because the inference cost dominates over the model's lifetime.
+> If I only care about loss per training FLOP: $C = 6ND$ and $D = 20N$ give $N = \sqrt{C/120} \approx 29$B on 580B tokens. If I will serve it heavily, I would use the same budget on something like 8B with 2T tokens. Predicted loss is only slightly worse, and each served token is about 3.6x cheaper.
 
 **"Why is there an irreducible loss term?"**
-> Natural text has entropy. Even a perfect model of the distribution cannot predict the next token better than the distribution allows. $E \approx 1.69$ nats in the Chinchilla fit.
+> Text is not fully predictable: several next words can be reasonable. Even a perfect model pays that entropy. The Chinchilla fit puts it near 1.69 nats per token, but that is an extrapolated estimate for one dataset and tokenizer.
 
 **"How would you decide whether a new architecture is worth training at scale?"**
-> Train a ladder of small models under both conditions, fit scaling laws to each, and compare the fitted curves rather than individual points. That catches interventions whose benefit shrinks with scale, which a single small-scale A/B cannot. I would be explicit that extrapolating more than an order of magnitude is speculative, and that the ladder is only valid if hyperparameters are tuned at every rung.
+> Train a ladder of small models with and without it, tune every rung, fit a curve to each set and compare the curves. That shows whether the benefit survives scale, which one small A/B test cannot. I would treat anything more than an order of magnitude past the largest rung as speculative.
 
 **"Are we running out of data?"**
-> For the highest-quality web text, plausibly. Repetition holds up for about 4 epochs and then degrades. The active responses are synthetic data, multimodal data, and spending compute at inference time instead of on more pretraining tokens.
+> High-quality public text is limited. Repetition holds up for about 4 epochs, then loses value fast. The main responses are better filtering, synthetic data, multimodal data, and spending compute on RL or inference instead.
 
 # Traps
 
-- **Quoting "20 tokens per parameter" as if it were a deployment rule.** It is a training-compute-optimal rule. Say which cost you are optimizing.
-- **Saying Kaplan was "wrong".** Most of Kaplan's findings hold. One conclusion was distorted by a hyperparameter protocol issue — that is a more accurate and more interesting answer.
-- **Treating scaling laws as predicting capability.** They predict loss. The map from loss to benchmark performance is monotone but not smooth.
-- **Forgetting that data quality moves the curve.** "How many tokens" is incomplete without "of what".
+- **Quoting "20 tokens per parameter" as a deployment rule.** It minimizes training compute. Say which cost you are minimizing.
+- **Claiming serving always dominates.** It depends on volume. For a 70B model, a trillion served tokens costs *less* than compute-optimal training.
+- **Saying Kaplan was simply "wrong".** The power laws held up. The recommended split between parameters and data did not.
+- **Treating scaling laws as capability predictions.** They predict loss, and benchmark scores follow it unevenly.
+- **Forgetting that data quality moves the curve.** Token count alone is not enough.
+- **Mixing up FLOPs and FLOP/s.** $10^{23}$ FLOPs is an amount of work. Divide by achieved FLOP/s to get seconds.
 
 # Further Reading
 
 - [Scaling Laws for Neural Language Models](https://arxiv.org/abs/2001.08361) — Kaplan et al., 2020.
-- [Training Compute-Optimal Large Language Models](https://arxiv.org/abs/2203.15556) — Hoffmann et al., 2022. The Chinchilla paper; the isoFLOP figures are worth looking at directly.
-- [Beyond Chinchilla-Optimal](https://arxiv.org/abs/2401.00448) — accounting for inference cost in the optimization.
-- [Scaling Data-Constrained Language Models](https://arxiv.org/abs/2305.16264) — where the 4-epoch repetition finding comes from.
+- [Training Compute-Optimal Large Language Models](https://arxiv.org/abs/2203.15556) — Hoffmann et al., 2022. The Chinchilla paper; look at the isoFLOP figures directly.
+- [Resolving Discrepancies in Compute-Optimal Scaling of Language Models](https://arxiv.org/abs/2406.19146) — a later investigation of why the two papers disagree.
+- [Beyond Chinchilla-Optimal](https://arxiv.org/abs/2401.00448) — adds inference cost to the optimization.
+- [Scaling Data-Constrained Language Models](https://arxiv.org/abs/2305.16264) — the source of the 4-epoch finding.

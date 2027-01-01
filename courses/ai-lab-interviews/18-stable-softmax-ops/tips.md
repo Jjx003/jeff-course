@@ -1,46 +1,52 @@
 # Debugging Guide
 
-**Online denominator disagrees with the two-pass version.** Almost always the rescale factor. It is `exp(m_old - m_new)`, and it multiplies the *accumulator*, not the new term. Getting the sign backwards gives `exp(m_new - m_old) >= 1`, which grows without bound.
+Trace the scores `[1, 3, 2]` first. After each score, `m` should be `1, 3, 3` and `d` should be `1, 1.135, 1.503`.
 
-**Online version returns `nan` on the first element.** Initialize `m = -inf` and `d = 0`. Then `exp(-inf - x) = 0` and the first update is clean. Initializing `m = 0` breaks for all-negative inputs.
+**A shape error or wrong values for a batch.** Take the maximum and sum over `dim=-1` with `keepdim=True`. `logsumexp` must then remove that dimension, and `log_softmax` must add it back for subtraction.
 
-**The weighted-sum accumulator drifts.** The accumulator and the denominator must be rescaled by the *same* factor at the *same* time. Rescaling one and not the other gives an answer that looks approximately right, which is worse than obviously wrong.
+**The online sum is wrong when the maximum changes.** Multiply the *old sum* by `exp(m_old - m_new)`. Do not use that factor on the new term. Save the new maximum separately, and calculate the factor before replacing `m`.
 
-**`log_softmax` matches but is slower than expected.** Fine — this exercise is about numerics, not speed. In production you would call `F.log_softmax`, which fuses the whole thing.
+**The online version gives `nan` immediately.** Check the sign. `exp(m_new - m_old)` is infinite when `m_old = -inf`, and infinity times the initial `d = 0` is `nan`.
 
-**Check 7 surprises you.** The point is the *accumulator* dtype, not the tensor dtype. `torch.sum` on a bf16 tensor is nearly exact because torch upcasts the accumulator internally; the explicit bf16-accumulator loop is what a naive handwritten kernel does, and it stalls once the running sum is ~256x the incoming term.
+**`m` is wrong when all scores are negative.** You started `m` at 0. Start at `-inf`; otherwise 0 remains the "maximum" even though it was never a score.
+
+**The weighted average is slightly wrong.** Rescale both `acc` and `d` with the same factor before adding the new terms.
+
+**`torch.maximum` or `torch.exp` rejects a Python float.** Create `m` and `d` as scalar tensors with the input's dtype.
+
+**Check 7 is surprising.** The loop stores its running total in bf16. `torch.sum` uses a higher-precision total, even for bf16 input. Compare the accumulator types, not just the tensor types.
 
 # The Whiteboard Version
 
-Rehearse this until you can produce it while talking:
-
 ```
 m = -inf, d = 0
-for x in stream:
+for x in scores:
     m_new = max(m, x)
     d = d * exp(m - m_new) + exp(x - m_new)
     m = m_new
 softmax(x_i) = exp(x_i - m) / d
 ```
 
-Then the extension, out loud: *"For attention I also carry an output accumulator and rescale it by the same factor, so I get the weighted sum in one pass without ever materializing the score row. That is FlashAttention."*
+Say what stays true: *"After each score, `d` is the sum of all exponentials so far, relative to the current maximum."*
+
+Then extend it: *"For attention I also keep a weighted sum of values and multiply it by the same factor. At the end I divide by `d`. FlashAttention does this in blocks, so it never stores the full score table."*
 
 # Rapid-Fire Answers
 
 **"Why does softmax subtract the max?"**
-> Softmax is shift-invariant, so it changes nothing mathematically. Numerically it caps the largest exponent at `e^0 = 1` and floors the denominator at 1. Without it, `exp` overflows around 88 in float32.
+> The shift cancels, so probabilities do not change. The largest exponential becomes 1, which prevents overflow, and the denominator is at least 1. Without it, fp32 `exp` overflows above about 88.7.
 
 **"Why `x - logsumexp(x)` rather than `log(softmax(x))`?"**
-> The naive form materializes a probability that can underflow to exactly zero for a low-probability token, and then `log(0) = -inf`. The information is lost in the intermediate value, not in the log.
+> A very small probability can become exactly zero, and its log is then `-inf`. The first form calculates the log-probability without creating that small number.
 
 **"What does FlashAttention actually do?"**
-> Streams key/value tiles through the online softmax recurrence, rescaling an output accumulator alongside the denominator, so the `(B,H,S,S)` score tensor is never materialized. The memory footprint drops from `O(S^2)` to `O(S)`, and HBM traffic falls by a large constant factor rather than becoming linear. The FLOP count is unchanged and the output is exact. The backward pass recomputes scores rather than storing them.
+> It calculates exact attention in blocks. For each query it updates a maximum, a denominator and a weighted value sum, so it need not store all scores. Extra memory falls from quadratic to linear in sequence length. Compute stays quadratic, and main-memory traffic falls by a factor but also stays quadratic. The backward pass recomputes scores.
 
 **"Why compute norms in fp32 in a bf16 model?"**
-> The accumulator. With 8 significand bits, once a running bf16 sum is about 256x the incoming term, adding it changes nothing — summing 8192 ones in bf16 gives exactly 256. A single multiply in bf16 is fine; a long reduction with a bf16 accumulator silently stalls. Library reductions and tensor-core matmuls already accumulate in fp32; the rule is for the kernels you write.
+> They contain long sums. A bf16 total can become so large that the next term rounds away; 8192 ones add up to 256. An fp32 total avoids that here. Many library operations already use a higher-precision total, so I check this mainly in code I write.
 
 # Further Reading
 
-- [Online normalizer calculation for softmax](https://arxiv.org/abs/1805.02867) — three pages, the whole recurrence.
-- [FlashAttention](https://arxiv.org/abs/2205.14135) and [FlashAttention-2](https://arxiv.org/abs/2307.08691)
-- The **Model Optimization Systems** track has a full module implementing tiled attention with this recurrence, including causal tile skipping.
+- [Online normalizer calculation for softmax](https://arxiv.org/abs/1805.02867): the recurrence and proof.
+- [FlashAttention](https://arxiv.org/abs/2205.14135) and [FlashAttention-2](https://arxiv.org/abs/2307.08691): blocking, memory traffic and GPU implementation.
+- The **Model Optimization Systems** track has a module that implements attention in blocks, including skipping blocks hidden by the causal mask.

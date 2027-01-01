@@ -1,63 +1,69 @@
 # AdamW From Memory
 
 ```python
-for group in self.param_groups:
-    lr, (b1, b2), eps, wd = group["lr"], group["betas"], group["eps"], group["weight_decay"]
-    for p in group["params"]:
-        if p.grad is None:
-            continue
-        state = self.state[p]
-        t = state.get("t", 0) + 1
-        m = state.get("m", torch.zeros_like(p))
-        v = state.get("v", torch.zeros_like(p))
+@torch.no_grad()
+def step(self):
+    for group in self.param_groups:
+        lr, (b1, b2) = group["lr"], group["betas"]
+        eps, wd = group["eps"], group["weight_decay"]
+        for p in group["params"]:
+            if p.grad is None:
+                continue
+            g = p.grad
+            state = self.state[p]
+            if not state:
+                state["t"] = 0
+                state["m"] = torch.zeros_like(p)
+                state["v"] = torch.zeros_like(p)
 
-        g = p.grad
-        m = b1 * m + (1 - b1) * g
-        v = b2 * v + (1 - b2) * g * g
-        m_hat = m / (1 - b1 ** t)
-        v_hat = v / (1 - b2 ** t)
+            state["t"] += 1
+            t, m, v = state["t"], state["m"], state["v"]
+            m.mul_(b1).add_(g, alpha=1 - b1)
+            v.mul_(b2).addcmul_(g, g, value=1 - b2)
+            m_hat = m / (1 - b1 ** t)
+            v_hat = v / (1 - b2 ** t)
 
-        p.data.add_(p.data, alpha=-lr * wd)             # decoupled decay
-        p.data.addcdiv_(m_hat, v_hat.sqrt() + eps, value=-lr)
-
-        state["t"], state["m"], state["v"] = t, m, v
+            p.mul_(1 - lr * wd)                              # weight decay
+            p.addcdiv_(m_hat, v_hat.sqrt() + eps, value=-lr)  # gradient step
 ```
 
-Rehearse this until it is automatic. Then check yourself on three things people get wrong under pressure: `t` starts at **1**, the decay is applied to `p.data` and not to `g`, and `v` accumulates the **element-wise square**.
+Check three things: `t` is 1 on the first update, decay changes `p` rather than `g`, and `v` averages the **elementwise square**.
 
 # Rapid-Fire Answers
 
 **"Why bias correction?"**
-> `m` and `v` start at zero, so early estimates are biased toward zero — at step 1 with `beta2 = 0.999`, `v` is 1000x too small while `m` is only 10x too small, leaving a first step about 3.2x too large. Dividing by `1 - beta^t` corrects it, and the correction fades as `beta^t` goes to zero.
+> `m` and `v` start at zero, so early averages are too small. Dividing by `1 - beta^t` removes the effect of the start. Without it, the first step is about 3.2 times too large with betas 0.9 and 0.999, but less than half the right size with 0.9 and 0.95.
 
 **"Why warmup?"**
-> Bias correction fixes the expected magnitude but not the variance: early `v` is estimated from a handful of samples and is noisy, so some parameters get enormous updates. Warmup keeps steps small until the estimates settle. It also stops the first few batches from dominating the model's early direction.
+> Early averages contain only a few batches. Adam normalizes each gradient, so even noisy directions get a step of about the learning rate. Warmup keeps the combined movement small while the averages and activations settle.
 
 **"Adam versus AdamW?"**
-> Adam adds `lambda * theta` to the gradient, so the decay passes through the `sqrt(v)` normalization and parameters with large gradients get decayed less. AdamW applies the decay directly to the parameter, decoupled from the adaptive scaling.
+> Adam with L2 adds `lambda * theta` to the gradient, so decay is divided by `sqrt(v)` too, and weights with large gradients decay less. AdamW shrinks the weight directly, so decay does not depend on gradient size.
 
 **"Why warmup-stable-decay over cosine?"**
-> Cosine requires committing to a total step count up front. WSD holds at peak and only anneals at the end, so you can branch a checkpoint from the stable phase at any point and finish it. It buys experimental flexibility, not a better loss curve.
+> Cosine needs the run length in advance. WSD holds the peak rate and decays only when I want a finished model, so I can branch from a stable checkpoint. The main gain is flexibility, not a guaranteed lower loss.
 
 **"Loss spiked at step 40k. What do you do?"**
-> Look at the gradient-norm trace first — a spike before the loss spike says it was the update, no spike says the forward pass. Then inspect the batch: corrupted data and pathological repetition are the usual causes. Mitigations are clipping, QK-norm, skipping high-norm batches, and rolling back to a checkpoint past the bad data.
+> I compare the timing of the loss, gradient norm and learning rate, then rerun the saved batch on a checkpoint from before the spike. That separates bad data from damaged weights. If one update caused it, I return to a checkpoint before that update, skip the batch and consider a tighter clip or lower rate. I would also check attention-score growth.
 
 **"How do you pick a learning rate for a model 10x larger?"**
-> Either scale down from a known good value by roughly `1/sqrt(width ratio)`, or use μP, which parameterizes initialization and learning rates so the optimum is width-invariant and transfers from a small proxy model.
+> First I ask what grew. If it is only width, ten times the parameters is about 3.2 times the width. With μP and Adam, hidden-matrix rates fall by that factor, and a rate tuned on a small model transfers. Without μP I would use that as a starting guess. Either way I run a short sweep, because depth, batch size and training length can also change the best rate.
 
 # Traps
 
-- **Saying Adam and AdamW differ only in "where you put the decay"** without saying *why* it matters — that the coupling makes decay strength depend on gradient magnitude.
-- **Applying weight decay to norms and biases.** Convention is matrices only.
-- **Forgetting `t` starts at 1.** At `t=0` the bias correction divides by zero.
-- **Claiming linear LR scaling with batch size for Adam.** Square-root is the better rule; the second moment already normalizes magnitude.
-- **Not knowing the optimizer state is half of training memory.** 8 of the 16 bytes per parameter.
+- **Describing AdamW only as "moving the decay".** Say why: decay no longer depends on gradient size.
+- **Applying decay to norms and biases by accident.** The common convention is matrices only.
+- **Starting bias correction at `t = 0`.** The denominator is zero.
+- **Saying uncorrected Adam always starts too large.** It depends on both betas.
+- **Treating linear or square-root scaling as a law.** They are starting points with assumptions.
+- **Saying clipping preserves the AdamW update direction.** It preserves the gradient direction.
+- **Rolling back to a checkpoint after the bad update.** Its weights are already affected.
 
 # Further Reading
 
 - [Adam: A Method for Stochastic Optimization](https://arxiv.org/abs/1412.6980)
-- [Decoupled Weight Decay Regularization](https://arxiv.org/abs/1711.05101) — the AdamW paper.
-- [Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer](https://arxiv.org/abs/2203.03466) — μP.
-- [MiniCPM](https://arxiv.org/abs/2404.06395) — a clear account of warmup-stable-decay and why it was adopted.
-- [Muon](https://kellerjordan.github.io/posts/muon/) — the original write-up of the orthogonalized-momentum optimizer.
-- [PaLM](https://arxiv.org/abs/2204.02311) — section 5.1 on loss spikes is the canonical description of that failure mode.
+- [Decoupled Weight Decay Regularization](https://arxiv.org/abs/1711.05101): the AdamW paper.
+- [Tensor Programs V](https://arxiv.org/abs/2203.03466): μP and tuning on small models.
+- [MiniCPM](https://arxiv.org/abs/2404.06395): warmup-stable-decay in practice.
+- [Muon](https://kellerjordan.github.io/posts/muon/): the original explanation.
+- [PaLM](https://arxiv.org/abs/2204.02311): section 5.1 discusses loss spikes in a large run.

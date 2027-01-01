@@ -1,38 +1,45 @@
 # Training Dynamics
 
-Everything in this module exists because a training run failed at some point and somebody worked out why.
+One training step is short:
 
-That is the frame to carry into the interview. Warmup is not a convention — it is a fix for a specific pathology in Adam's early steps. Gradient clipping is not hygiene — it is a response to what a single bad batch does to a large model. When you can name the failure a technique prevents, you are answering a different question from someone reciting a config file.
+1. Run a batch forward and compute the loss.
+2. Run backward to get a gradient for each parameter.
+3. Limit the gradient if it is unusually large.
+4. Let the optimizer change the parameters.
+
+The gradient says how the loss changes when a parameter changes a little. It does not say how far to move. This module covers the choices that decide the distance: the optimizer, learning-rate schedule, initialization and clipping. It then shows how to investigate a run that goes wrong.
 
 ## What gets asked
 
-- Write AdamW from scratch. (Yes, from memory. It comes up.)
+- Write AdamW from scratch.
 - Why does Adam need bias correction?
-- Why warmup? Why cosine? What is warmup-stable-decay and why did people move to it?
-- What is the difference between Adam and AdamW, exactly?
-- Your loss spikes at step 40,000. Walk me through the diagnosis.
-- How would you pick a learning rate for a model 10x larger than the one you tuned on?
-- Why does batch size interact with learning rate, and how?
+- Why use warmup? Why cosine? What does warmup-stable-decay change?
+- What exactly is the difference between Adam and AdamW?
+- Your loss spikes at step 40,000. How do you investigate?
+- How would you pick a learning rate for a model ten times larger than the one you tuned?
+- How do batch size and learning rate interact?
+
+For each method, be ready to say what problem it addresses, how it works and what it does not guarantee.
 
 ## The optimizer, in one picture
 
 ```mermaid
 flowchart LR
-  G["gradient g"] --> M["first moment m<br/>running mean"]
-  G --> V["second moment v<br/>running mean of squares"]
-  M --> BC1["bias correct"]
-  V --> BC2["bias correct"]
-  BC1 --> U["update = m / (sqrt(v) + eps)"]
+  G["gradient g"] --> M["m: running average of g"]
+  G --> V["v: running average of g squared"]
+  M --> BC1["correct for starting at 0"]
+  V --> BC2["correct for starting at 0"]
+  BC1 --> U["step = m / (sqrt(v) + eps)"]
   BC2 --> U
-  U --> S["theta -= lr * update"]
-  W["theta"] --> WD["decoupled weight decay<br/>theta -= lr * lambda * theta"]
+  U --> S["new theta"]
+  W["old theta"] --> WD["shrink slightly: weight decay"]
   WD --> S
 ```
 
-Two running averages, one per parameter. The first gives momentum. The second gives a per-parameter learning rate. The bias correction fixes the fact that both start at zero. Weight decay is applied to the parameter directly, not folded into the gradient — that decoupling is the whole of AdamW.
+`theta` means the parameters. Every parameter has its own gradient `g` and its own `m` and `v`. AdamW smooths the gradient, scales it by its recent size, and shrinks the weight in a separate step.
 
 ![Two panels showing warmup-plus-cosine, warmup-stable-decay, and constant learning-rate schedules, with a zoom on the warmup phase.](/courses/ai-lab-interviews/lr-schedules.svg)
 
-## The one to over-prepare
+## What to practise
 
-**Write AdamW from scratch.** It is short, it is asked, and it is embarrassing to fumble. The next module makes you do it. Aim for fifteen minutes from an empty file, including the bias correction and the parameter-group handling.
+Be able to write AdamW from an empty file in fifteen minutes, including bias correction and separate settings for parameters that should not decay. Module 16 has you build and test it.

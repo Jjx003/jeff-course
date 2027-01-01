@@ -1,19 +1,41 @@
 # Drill: Model Accounting
 
-The formulas from module 13, under a clock.
+Practise the estimates from module 13 until you can choose the formula without hesitation.
 
-The goal is not to be a calculator. It is to remove the hesitation — so that when an interviewer says "how much memory would that take", the structure of the answer arrives before you have finished hearing the question, and you spend your attention on the reasoning instead of the multiplication.
+## One prompt, step by step
+
+*"A model has 32 layers, 8 KV heads and head size 128, in bf16. How many KB of KV cache per token?"*
+
+1. Keys and values: 2.
+2. Numbers per token: $2\times32\times8\times128=65{,}536$.
+3. Two bytes each: $131{,}072$ bytes.
+4. Divide by 1000: **131 KB**.
 
 ## Conventions
 
-- **Decimal, not binary.** 1 GB is $10^9$ bytes here. Say which you are using and it never matters.
-- **$12d^2$ per layer**, $Vd$ for embeddings.
-- **$6ND$** training FLOPs, **$2N$** inference FLOPs per token.
-- **16 bytes per parameter** for Adam training state.
-- **KV cache** $= 2 \cdot L \cdot G \cdot d_h \cdot \text{bytes} \cdot S$ per sequence.
+- 1 KB is $10^3$ bytes and 1 GB is $10^9$ bytes.
+- Context "4k" means $4\times1024$ tokens. Vocabulary "128k" means 128,000 entries.
+- Enter a whole number. The unit is already shown.
 
-Tolerances are generous enough that rounding sensibly is fine and being sloppy is not.
+| Prompt asks for | Use |
+|---|---|
+| Parameters, without embeddings | $12Ld^2$ |
+| Embedding plus untied output table | $2Vd$ |
+| Training work | $6ND$ FLOPs |
+| Inference work | $2N$ FLOPs per token |
+| Training days | work ÷ (GPUs × $9.9\times10^{14}$ × 0.4) ÷ 86,400 |
+| Weights | 2 bytes per parameter in bf16; 0.5 in int4 |
+| Adam state with an fp32 master | 16 bytes per parameter |
+| 8-bit Adam, bf16 weights and gradients, no master | $2+2+1+1=6$ bytes per parameter |
+| KV cache, one sequence | $2LGd_hS\times$ bytes per number |
+| Cache reduction from GQA | $H/G$ |
+| Extra causal-attention work | $S/(12d)$, as a percentage of $6ND$ |
+| Logits in fp32 | $bSV\times4$ bytes |
+| LoRA on four $d\times d$ matrices per layer | $4L\times2rd$ parameters, where $r$ is the rank |
+| Minimum GPUs | total GB ÷ (80 × 0.9), rounded up |
+
+LoRA replaces a full matrix update with two thin matrices of shapes $(d,r)$ and $(r,d)$. Each pair has $2rd$ parameters, which is where that row comes from.
 
 ## Target
 
-85% at 20 prompts in 150 seconds. Clear it twice, then come back a week later — this is the module whose decay you will notice most, because none of it is conceptual.
+85% on 20 prompts in 150 seconds. On your first round, ignore the clock and write the units. Clear the target twice, then return a week later. If you miss a prompt, check whether the formula, the unit or the multiplication went wrong.

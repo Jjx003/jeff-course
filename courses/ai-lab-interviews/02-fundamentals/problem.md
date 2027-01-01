@@ -1,132 +1,106 @@
 # Fundamentals You Cannot Fumble
 
-There is a specific failure mode in AI lab interviews that has nothing to do with not knowing enough. It is knowing a great deal about transformers and then being unable to state the derivative of softmax composed with cross-entropy, or being unsure whether the gradient of a bias accumulates over the batch dimension.
+"Cannot fumble" does not mean "memorize a page of symbols." It means being able to rebuild a handful of results from small pieces. We will start with one weight and two examples, do the arithmetic, and only then write the same calculation with matrices.
 
-Interviewers probe this deliberately. The reasoning is that someone who has only ever called `loss.backward()` will be helpless the first time a gradient is `NaN` at step 4,000, and gradients being `NaN` at step 4,000 is a substantial fraction of the actual job.
+You need multiplication, addition, and one idea from calculus: a **derivative** tells you how fast an output changes when you nudge an input.
 
-## What gets asked here
+By the end you should be able to explain:
 
-- Write the forward and backward pass of a linear layer. What shape is each gradient, and why?
-- Why is the gradient of cross-entropy with respect to the logits so clean?
-- Why do we use ReLU instead of sigmoid in hidden layers? What is a dying ReLU?
-- What is SwiGLU and why did it replace ReLU in modern LMs?
-- What does `.backward()` actually do? Why does it need a scalar?
-- What is gradient checkpointing, what does it cost, and what is the optimal number of checkpoints?
-- What is stored during a forward pass, and what does that mean for memory?
+- what shape each gradient in a linear layer has, and why
+- why some gradients add over the batch while others keep one row per example
+- what `loss.backward()` computes, and where a `1/m` comes from
+- why softmax with cross-entropy has such a simple gradient
+- why activation choice and stored activations matter
 
-## The mental model to carry in
+## Forward computes, backward assigns responsibility
 
-Every question in this module reduces to one picture: a neural network is a **computation graph**, the forward pass caches whatever the backward pass will need, and backprop is repeated application of the chain rule in reverse topological order.
+The **forward pass** turns inputs into a loss, one number measuring how wrong the model was. The **backward pass** starts at that number and asks of every earlier value: "if this moved a little, how would the loss move?" The answer is that value's **gradient**.
 
 ```mermaid
 flowchart LR
-  X["x"] --> L1["z = xW + b"]
-  L1 --> A["h = f(z)"]
-  A --> L2["s = hu"]
-  L2 --> LO["L"]
-  LO -.->|"dL/ds = 1"| L2
-  L2 -.->|"dL/dh"| A
-  A -.->|"dL/dz"| L1
-  L1 -.->|"dL/dx"| X
-  L1 -.->|"dL/dW stored"| W["W grad"]
-  L2 -.->|"dL/du stored"| U["u grad"]
+  X["input x"] --> Z["z = wx"]
+  W["weight w"] --> Z
+  Z --> L["loss L"]
+  L -.->|"start: dL/dL = 1"| L
+  L -.->|"dL/dz"| Z
+  Z -.->|"dL/dw"| W
+  Z -.->|"dL/dx"| X
 ```
 
-Two rules make every shape question answerable without deriving anything. Both fall out of one worked example, so start there.
+Solid arrows are forward, dotted arrows are backward. Why start at 1? Because we are asking how $L$ changes when $L$ itself changes, and that is one-for-one. This starting value is called the **seed**.
 
-### First, what a batch is
+## One weight, two examples
 
-An **example** is one item you want a prediction for: one sentence, one image, one row of a spreadsheet. Training doesn't push them through the network one at a time — it pushes a **batch**, say 32 of them, through together, because a GPU does 32 at once for close to the price of one. That's the only reason batches exist.
+An **example** is one item to predict. A **batch** is several examples run through the same weights before those weights are updated.
 
-Batches change nothing about the calculus. They mean one thing: the same weights get used on all 32 examples before anything is updated. Everything below follows from that.
+Take the model $z = wx$: input $x$, weight $w$, prediction $z$. The correct answer is $y$, and the loss for one example is $\ell = (z-y)^2$. Let $w = 2$.
 
-### One weight, two examples
+| | input $x$ | target $y$ | prediction $z = wx$ | loss $\ell = (z-y)^2$ |
+|---|---|---|---|---|
+| example 1 | 3 | 5 | $2 \cdot 3 = 6$ | $(6-5)^2 = 1$ |
+| example 2 | 1 | 4 | $2 \cdot 1 = 2$ | $(2-4)^2 = 4$ |
 
-The smallest setup that still has a batch in it. One weight, `w = 2`. Two examples: inputs $x_1 = 3$ and $x_2 = 1$, correct answers $y_1 = 5$ and $y_2 = 4$. The model is $z = wx$ and the per-example loss is squared error $(z-y)^2$.
+For now, add the losses: $L = 1 + 4 = 5$.
 
-| | $z = wx$ | $\ell = (z-y)^2$ |
-|---|---|---|
-| example 1 | $2 \cdot 3 = 6$ | $(6-5)^2 = 1$ |
-| example 2 | $2 \cdot 1 = 2$ | $(2-4)^2 = 4$ |
+**How does $w$ affect one loss?** In two steps: $w$ changes $z$, then $z$ changes $\ell$. The **chain rule** says to multiply the two rates:
 
-The batch loss is $L = \ell_1 + \ell_2 = 5$.
+$$\frac{d\ell}{dw} = \underbrace{2(z-y)}_{\text{how } \ell \text{ changes with } z} \cdot \underbrace{x}_{\text{how } z \text{ changes with } w}$$
 
-The backward pass answers exactly one question: **if I nudge `w` up a little, what happens to $L$?**
+- Example 1: $2(6-5) \cdot 3 = 6$. Increasing $w$ makes this loss worse.
+- Example 2: $2(2-4) \cdot 1 = -4$. Increasing $w$ makes this loss better.
 
-Here's the point. That one `w` was used to compute $z_1$ *and* $z_2$. Nudge it and both move. So the change in $L$ is the change coming through example 1 plus the change coming through example 2:
-
-$$\frac{d\ell_1}{dw} = 2(z_1-y_1)\cdot x_1 = 2(1)(3) = 6$$
-
-$$\frac{d\ell_2}{dw} = 2(z_2-y_2)\cdot x_2 = 2(-2)(1) = -4$$
+**How does $w$ affect the total?** The same $w$ was used twice, so a nudge travels along both paths. Add the effects:
 
 $$\frac{dL}{dw} = 6 + (-4) = 2$$
 
-Check it if you want: at `w = 2.01` the batch loss is $5.021$, so a step of $0.01$ raised the loss by about $0.021$ — a slope of about 2, which is what the sum said.
+Overall, increasing $w$ raises the loss, so gradient descent moves $w$ *down*: it steps opposite to the gradient.
 
-**That addition is all "summed over the batch" means.** One weight gets one number telling you which way to move it, built by adding up what each example wanted. Example 1 pulled `w` up by 6, example 2 pulled it down by 4, net 2. There's only one `w`, so it only gets one number.
+**Check it without calculus.** At $w = 2.01$ the loss is $5.021$; at $w = 1.99$ it is $4.981$. The slope is $(5.021 - 4.981)/0.02 = 2$. The next module automates this check.
 
-### Why the inputs behave differently
+## Why an input's gradient does not add
 
-Now ask the same question about $x_1$ instead of `w`.
+Now nudge $x_1$, example 1's input. Example 2 never used it, so there is only one path:
 
-$x_1$ is example 1's input. It was used to compute $z_1$ and nothing else — example 2 never saw it, so changing $x_1$ cannot change $\ell_2$. There is nothing to add up:
+$$\frac{dL}{dx_1} = 2(6-5) \cdot w = 4 \qquad \frac{dL}{dx_2} = 2(2-4) \cdot w = -8$$
 
-$$\frac{dL}{dx_1} = 2(z_1-y_1)\cdot w = 4 \qquad \frac{dL}{dx_2} = 2(z_2-y_2)\cdot w = -8$$
+These stay as two separate answers, `[4, -8]`.
 
-Two separate answers, one per example, and they stay separate. That's what "keeps the batch dimension" means — you end up with a list of two numbers instead of one.
+**Key idea:** Count the uses. A value shared by every example collects one contribution from each, and they add. A value belonging to one example keeps its own gradient.
 
-So the two cases differ by exactly one thing: **how many examples touched the tensor.** `w` was touched by both, so its gradient collapses to one number. Each $x_i$ was touched by one, so theirs stay a list.
+## Sum or mean?
 
-### Now the two rules
+Most training code uses the **mean** loss. Here that is $L_{\text{mean}} = 5/2 = 2.5$. Halving the loss halves every gradient, so $dL_{\text{mean}}/dw = 2/2 = 1$.
 
-Scaling up changes nothing but the size of the arrays. `X` has shape `(m, d_in)` — `m` rows, one per example, each row holding that example's `d_in` input numbers. `W` has shape `(d_in, d_out)` and has no batch axis at all, because there's one `W` shared by every example, exactly like the single `w` above.
+The backward pass still *adds* the contributions; they were just scaled first: $6/2 + (-4)/2 = 1$. So the `1/m` (with $m$ examples) comes from how you defined the loss. It is not an extra averaging step in backward.
 
-**Rule 1 — the gradient of a tensor has the same shape as the tensor.** If `W` is `(d_in, d_out)`, then `dL/dW` is `(d_in, d_out)`. Always. This alone resolves most "which way does the transpose go" confusion: there is exactly one arrangement of the matmul that produces the right shape.
+This explains a common bug. **Gradient accumulation** adds gradients from several small batches before updating. Four equal-sized micro-batches, each with a mean loss, add up to four times the full-batch mean gradient. Divide each micro-batch loss by 4.
 
-**Rule 2 — shared tensors sum over the batch, unshared tensors stack.** `W` and `b` are shared, so their gradients have no batch axis — the `m` got added away, exactly like the two contributions to `dL/dw` above became one number. `X` is per-example, so `dL/dX` is `(m, d_in)`, still one row per example.
+## The same idea with arrays
 
-### What that looks like in actual arrays
-
-Worth spelling out, because this is where the notation usually arrives without warning.
-
-The layer computes
+A linear layer does this with several inputs and outputs at once:
 
 $$Z = XW + b$$
 
-`Z` is the layer's output, shape `(m, d_out)` — one row of outputs per example. `b` is the **bias**: a single row of `d_out` numbers, added to *every* row of `XW`. The backward pass hands you `dL/dZ`, which by Rule 1 has the same shape as `Z`, so `(m, d_out)`: one gradient row per example.
+| Name | Meaning | Shape |
+|---|---|---|
+| $X$ | one row per example, one column per input feature | `(m, n_in)` |
+| $W$ | weights: one row per input, one column per output | `(n_in, n_out)` |
+| $b$ | bias: one number per output, added to every row | `(n_out,)` |
+| $Z$ | one row per example, one column per output | `(m, n_out)` |
 
-**The bias, derived properly.** Take a batch of 3 examples, so `Z` is `(3, d_out)`, and pick one entry of the bias — call it $b_j$. Writing $A = XW$, the forward pass says
+(Code often calls `n_in` and `n_out` `d_in` and `d_out`.) $W$ and $b$ have no batch axis because every example shares them.
 
-$$Z_{0,j} = A_{0,j} + b_j \qquad Z_{1,j} = A_{1,j} + b_j \qquad Z_{2,j} = A_{2,j} + b_j$$
+Two rules carry over from the small example:
 
-That one number $b_j$ appears in three places. So there are three separate routes from $b_j$ to the loss:
+1. **A gradient has the same shape as its tensor.** Each entry needs exactly one answer to "what if I nudged this?"
+2. **Shared values add over the batch; per-example values keep their rows.** So the gradients of $W$ and $b$ have no $m$ axis, and the gradient of $X$ does.
 
-$$b_j \rightarrow Z_{0,j} \rightarrow L \qquad b_j \rightarrow Z_{1,j} \rightarrow L \qquad b_j \rightarrow Z_{2,j} \rightarrow L$$
+### Why the bias becomes `.sum(0)`
 
-The **multivariable chain rule** says: work out the effect along each route, then add the effects. That is the piece usually left out, and it is the whole reason a sum appears.
+Suppose the batch has 3 examples. One bias entry $b_j$ (output column $j$) is added in three places: $Z_{0,j}$, $Z_{1,j}$ and $Z_{2,j}$. Raising $b_j$ by 1 raises each of them by 1, so each local rate is 1. Multiply along each path, then add the paths:
 
-$$\frac{\partial L}{\partial b_j} = \frac{\partial L}{\partial Z_{0,j}}\frac{\partial Z_{0,j}}{\partial b_j} + \frac{\partial L}{\partial Z_{1,j}}\frac{\partial Z_{1,j}}{\partial b_j} + \frac{\partial L}{\partial Z_{2,j}}\frac{\partial Z_{2,j}}{\partial b_j}$$
+$$\frac{\partial L}{\partial b_j} = \frac{\partial L}{\partial Z_{0,j}} \cdot 1 + \frac{\partial L}{\partial Z_{1,j}} \cdot 1 + \frac{\partial L}{\partial Z_{2,j}} \cdot 1$$
 
-Now read the three local derivatives off the forward equations. Each $Z_{i,j}$ is *something else plus $b_j$*, so raising $b_j$ by one raises $Z_{i,j}$ by exactly one:
+The curly $\partial$ means "nudge this one value and hold the others still." In code, doing this for every column is `dZ.sum(0)`, where `dZ` is our name for the array $\partial L/\partial Z$. Axis 0 is the examples axis, so `(3, n_out)` becomes `(n_out,)`, the shape of `b`.
 
-$$\frac{\partial Z_{0,j}}{\partial b_j} = \frac{\partial Z_{1,j}}{\partial b_j} = \frac{\partial Z_{2,j}}{\partial b_j} = 1$$
-
-Substitute, and the three factors of 1 disappear:
-
-$$\boxed{\ \frac{\partial L}{\partial b_j} = \frac{\partial L}{\partial Z_{0,j}} + \frac{\partial L}{\partial Z_{1,j}} + \frac{\partial L}{\partial Z_{2,j}}\ }$$
-
-One number for $b_j$, built by adding up one contribution per example. Exactly the toy result from earlier, now with subscripts.
-
-**And that is what `.sum(0)` means.** Doing the above for every $j$ at once — every column of `dL/dZ` collapsed to a single number by adding down its rows — is written `dL_dZ.sum(0)` in NumPy or PyTorch. The `0` names the axis being summed away; axis 0 is the row axis, and rows are examples. You start with `(3, d_out)`, you sum away the 3, you are left with `(d_out,)` — which is the shape of `b`, as Rule 1 requires.
-
-**The weight.** The formula is
-
-$$\frac{\partial L}{\partial W} = X^{\top} \frac{\partial L}{\partial Z}$$
-
-written `X.T @ dL_dZ` in code, where `.T` transposes and `@` is matrix multiplication. Check the shapes: `X.T` is `(d_in, m)`, `dL/dZ` is `(m, d_out)`, so the product is `(d_in, d_out)` — matching `W`, as Rule 1 demands.
-
-Now notice where the batch went. A matrix product multiplies along the dimension the two operands share and **adds up** the results — that shared dimension here is `m`, the batch. So the sum over the batch is not something you do after the matmul. The matmul *is* the sum. That is what people mean when they say the batch dimension gets "contracted away".
-
-**And no, the backward pass never averages.** If you see a `1/m` in your gradients it came from writing the loss as `.mean()` instead of `.sum()`, and it was already there before any derivative was taken — above, $L$ was $\ell_1 + \ell_2$, so nothing divided by two. Backward always adds. (This is why gradient accumulation needs care: four micro-batches each contributing the mean of its own quarter sum to *four times* the full-batch mean, so each micro-batch loss must be divided by the number of accumulation steps.)
-
-Everything in the deep dive follows from those two rules plus the chain rule.
+The deep dive does the same for $W$ and $X$ with numbers you can check, then covers activations, softmax, and what autograd does for you.

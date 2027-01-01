@@ -1,8 +1,9 @@
 # Deck: Scaling and Parallelism
 
-Thirty-two cards on the systems side. This is the material that rapid-fire technical discussions lean on hardest, because it is broad, it is nameable, and it is easy to check whether someone has the reasoning or only the vocabulary.
+Thirty-two cards on modules 21 and 22. Answer out loud before you flip, and grade the reasoning, not just the name.
 
-Two things to watch for while grading yourself:
+- **For a parallelism card, include what is sent and how often.** "Tensor parallelism splits matrices within a layer" is half an answer. Add "it costs two all-reduces per layer in each of the forward and backward passes, so it stays on fast links" and it is complete.
+- **For a scaling card, say which cost is being minimized.** Training compute and serving cost give different answers to "what size model?"
+- **For a formula card, try one number.** For the pipeline bubble, 4 stages and 4 microbatches leave 3 of 7 slots idle, or 43%.
 
-- **Every parallelism card should be answered with its communication cost.** "Tensor parallelism splits matrices within a layer" is half an answer. "...and costs two all-reduces per layer on both passes, which is why it stays inside a node" is the whole one.
-- **Every scaling card should be answered with which cost is being optimized.** Training compute and serving cost give different answers to the same question.
+Symbols change meaning between topics. In scaling laws, $N$ is parameters and $D$ is training tokens. In collectives, $N$ is the tensor size in bytes and $P$ the number of devices. In the pipeline formula, $P$ is stages and $M$ microbatches. In the ZeRO cards, $\Psi$ is the parameter count; in billions, it gives answers in GB.

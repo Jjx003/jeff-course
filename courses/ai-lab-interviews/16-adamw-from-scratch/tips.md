@@ -1,41 +1,49 @@
 # Debugging Guide
 
-**Parameters drift from torch by ~1e-3.** Look at the `eps` placement: it belongs added to `sqrt(v_hat)`, not to `v_hat` before the square root.
+Start with the one-number example in the problem. Print `t`, `m`, `v`, `m_hat` and `v_hat` and compare them with the table.
 
-**Divergence grows over steps rather than appearing at once.** Bias correction. Check `t` increments before it is used and starts at 1.
+**The first step is 0.00447 instead of 0.01.** Bias correction is missing.
 
-**Everything matches `torch.optim.Adam` but not `AdamW`.** You folded the decay into the gradient. Move it to `p`.
+**The first step is infinite or `nan`.** `t` is still 0. Increase it before the correction.
 
-**The clipping direction check fails.** You are computing a per-tensor norm rather than one global norm across all gradients.
+**The first step works, but later ones do not.** Check that `m`, `v` and `t` are saved between calls. Assigning `m = b1 * m + ...` creates a new tensor; store it back in the state or use in-place operations.
 
-**The learning rate rises again late in training.** `progress` is not clamped at 1, so the cosine wraps past $\pi$.
+**Parameters differ slightly from PyTorch.** Check that `eps` is added after the square root and that decay happens before the gradient step.
 
-**In-place ops raise a autograd error.** Wrap `step` in `@torch.no_grad()`, and mutate `p` rather than `p.data` inside that context — that is what torch does.
+**You match `torch.optim.Adam` but not `AdamW`.** You added decay to the gradient. Apply it to `p`.
+
+**The norm after clipping is greater than 1.** You may be clipping each tensor separately. Calculate one norm across all of them.
+
+**The learning rate rises late in training.** Limit `progress` to 1.
+
+**An in-place operation raises an autograd error.** Keep `@torch.no_grad()` on `step`.
+
+**`params` seems empty in the clipping function.** `model.parameters()` is a generator and can be read only once. Collect the gradients into a list first.
 
 # Rapid-Fire Answers
 
 **"What is the first Adam step's size?"**
-> Exactly the learning rate, whatever the gradient is, because bias correction makes `m_hat / sqrt(v_hat)` equal `g / |g|` at `t = 1`.
+> For each parameter with a nonzero gradient, the learning rate, ignoring epsilon and weight decay. Bias correction makes `m_hat / sqrt(v_hat)` equal `g / |g|`.
 
 **"Why global rather than per-tensor gradient clipping?"**
-> Global scaling preserves the update's direction and only bounds its magnitude. Per-tensor clipping scales tensors by different factors, which rotates the update into a different direction.
+> One shared factor keeps the relative sizes of all gradients, so the full gradient keeps its direction. Separate factors can change it. Adam's later scaling can still change the final update.
 
-**"How much does decoupled decay actually change?"**
-> Meaningfully. In this exercise, 25 steps at `lambda = 0.1` move the parameters apart by roughly 0.48. The coupled version passes decay through the `sqrt(v)` normalization, so parameters with large gradients get decayed less — the regularization strength ends up depending on gradient magnitude.
+**"How much does decoupled decay change?"**
+> It depends on gradient sizes, decay strength and training length. This exercise shows that the trained weights differ and prints the largest gap to stderr. The reason is that L2 inside Adam is divided by `sqrt(v)`, while AdamW's decay is not.
 
 **"Which parameters should not get weight decay?"**
-> Biases and normalization gains. Decaying a norm's scale toward zero shrinks the activations it exists to normalize. Handle it with parameter groups.
+> By common convention, biases and normalization gains. I would put them in a parameter group with zero decay.
 
 # Variations to Expect
 
-- **"Now add AMSGrad."** Keep a running max of `v` and use that in the denominator, so the effective step size never increases.
-- **"Now implement Lion."** Sign-based: `update = sign(beta1 * m + (1 - beta1) * g)`, with `m` updated using `beta2`. One state tensor instead of two, so half the optimizer memory.
-- **"What about Muon?"** Momentum SGD on each 2-D weight matrix, with the update orthogonalized by a few Newton-Schulz iterations before it is applied; embeddings, the head, and norms stay on AdamW. One momentum buffer, and validated at frontier scale (Kimi K2). Know the one-line why: it equalizes the update across matrix directions the way Adam equalizes across coordinates.
-- **"Make it memory-efficient."** 8-bit moments with block-wise quantization, or factored second moments as in Adafactor.
-- **"Add gradient accumulation."** Divide the loss by the accumulation count, step every `k` micro-batches, and note that clipping must happen after the last accumulation, not per micro-batch.
+- **AMSGrad:** keep the largest `v` seen for each parameter and use it in the denominator. The denominator then cannot shrink.
+- **Lion:** update by `sign(beta1 * m + (1 - beta1) * g)`, then update `m` with `beta2`. It stores one tensor per parameter instead of two.
+- **Muon:** for a two-dimensional hidden matrix, make the momentum update approximately orthogonal before applying it. This gives its main directions similar strength. Use AdamW for embeddings, output layers, norms and biases.
+- **Less memory:** store moments in 8 bits with one scale per block, or use Adafactor, which replaces a matrix-shaped `v` with row and column statistics.
+- **Gradient accumulation:** for `k` equal batches with mean losses, divide each loss by `k`. Clip and step once after all `k`.
 
 # Further Reading
 
 - [Adam](https://arxiv.org/abs/1412.6980) and [AdamW](https://arxiv.org/abs/1711.05101)
-- [torch's AdamW source](https://github.com/pytorch/pytorch/blob/main/torch/optim/adamw.py) — worth reading once for the parameter-group and state-handling patterns.
-- [Symbolic Discovery of Optimization Algorithms](https://arxiv.org/abs/2302.06675) — Lion, and a good example of the "what else could an optimizer be" question.
+- [PyTorch's AdamW source](https://github.com/pytorch/pytorch/blob/main/torch/optim/adamw.py): see how it handles parameter groups and state.
+- [Symbolic Discovery of Optimization Algorithms](https://arxiv.org/abs/2302.06675): the Lion paper.

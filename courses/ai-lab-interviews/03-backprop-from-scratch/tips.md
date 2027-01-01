@@ -1,30 +1,42 @@
 # Debugging Guide
 
-**Relative error is around 1.0 for one parameter.** That gradient is wrong in a structural way — usually a transpose or a missing term. Check the shape first: if it needed a transpose to even assemble, you assembled it wrong.
+Work from the loss backwards. The first wrong gradient you meet is usually the cause of the ones after it: if `W2` and `b2` pass but `W1` and `b1` fail, look at `dh1`, the ReLU mask, or `dW1`.
 
-**Relative error is around `1e-3` for everything.** You are in float32, or `h` is badly chosen. Central differences in float64 with `h = 1e-5` should reach `1e-9` or better on a small model.
+**An exception about shapes.** Print `.shape` for both operands and name each axis. For a weight gradient, `N` must be the inner dimension so the examples are summed.
 
-**Relative error is fine but the loss will not go down.** Look for a sign error in the update (`-=` versus `+=`), or a learning rate three orders of magnitude off.
+**Read the size of the relative error.** With the $|a-b|/(|a|+|b|)$ formula, common bugs leave fingerprints:
 
-**Autograd disagrees but finite differences agree.** A convention mismatch, not a math error. Common causes: `nn.Linear` stores weights transposed, so a numpy `W` of shape `(D, H)` corresponds to `linear.weight` of shape `(H, D)`; and `F.cross_entropy` defaults to mean reduction, not sum.
+| Largest error | Likely cause |
+|---|---|
+| exactly 1 | wrong sign somewhere, or zero where there should be a value (or the reverse) |
+| about 0.88 on every entry | a factor of `N = 16`, since $(16-1)/(16+1) \approx 0.88$: `1/N` missing or applied twice |
+| about 0.33 on every entry | a factor of 2, often a missing 2 in `2 * step` |
+| `1e-3` or so everywhere | float32, or a poor choice of `h` |
+| `1e-9` or so | working correctly |
 
-**Everything is `nan`.** You exponentiated unshifted logits, or took `log` of a zero probability. Use the max-subtracted softmax and the log-sum-exp loss.
+The actual errors are printed to stderr. The graded report shows only True or False.
 
-# Formula for relative error
+**Gradients pass but the loss does not fall.** Check the update: it should be `param -= lr * grad`. Then check the learning rate.
 
-$$\mathrm{relerr}(a, b) = \frac{|a - b|}{\max(|a| + |b|,\ \varepsilon)}$$
+**Finite differences agree but autograd does not.** Your backward matches your forward, so look for a difference between the two *models*. Is the loss a mean, as `F.cross_entropy` uses by default? Did you transpose weights? `nn.Linear` stores `(H, D)` where our `W1` is `(D, H)`. The starter handles that transpose for you.
 
-Plain absolute difference is wrong here: a gradient of magnitude `1e4` and one of magnitude `1e-4` cannot be judged by the same absolute threshold.
+**Errors get worse through a parameter.** Check that `numerical_gradient` restores the original value after each entry.
 
-# What to say in the room
+**`nan` appears.** Use the supplied `log_softmax` for the loss instead of `np.log` of a probability.
 
-When you finish the implementation, do not wait to be asked how you would test it. Say:
+# Why Relative Error
 
-> "I would check this against central finite differences in float64 — that catches an actual math error — and separately against autograd, which catches convention mismatches like the `nn.Linear` weight layout. Finite differences alone are `O(P)` forward passes, so on a real model you would only do it on a small slice."
+A difference of 0.001 is negligible between gradients near 10,000 and a serious error between gradients near 0.0001. Dividing by the size of the numbers puts both on the same scale.
 
-That answer is often worth more than the implementation.
+# What to Say in the Room
+
+Talk through shapes as you write: "`h1` is N by H, `dz2` is N by C, I need H by C, so transpose `h1` and sum over N."
+
+Then offer a test before you are asked:
+
+> "I'd compare with central finite differences in float64 to check that backward matches my forward. Then I'd compare with autograd to catch differences such as sum versus mean or weight layout. Finite differences need two forward passes per parameter, so on a large model I'd check a random sample of entries."
 
 # Further Reading
 
-- [CS231n gradient-check notes](https://cs231n.github.io/neural-networks-3/) — including the kink problem: ReLU at exactly zero makes finite differences unreliable, which is why the starter perturbs away from the boundary.
-- [micrograd](https://github.com/karpathy/micrograd) — a hundred-line autograd engine. Reading it end to end is a good use of an evening.
+- [CS231n gradient-check notes](https://cs231n.github.io/neural-networks-3/): practical advice, including the **kink problem**. If a ReLU input is within reach of zero, the $+h$ and $-h$ points can land on different sides of the corner, and a correct gradient can look wrong. If one entry fails oddly, look for `z1` values near zero or try another seed.
+- [micrograd](https://github.com/karpathy/micrograd): a tiny autograd engine that works on single numbers. It is a good next step after writing backward by hand.

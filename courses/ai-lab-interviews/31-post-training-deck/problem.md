@@ -1,8 +1,9 @@
 # Deck: Post-Training and RL
 
-Twenty-eight cards on modules 29 and 30.
+Twenty-eight cards on modules 29 and 30. Try to answer aloud before you flip the card.
 
-This is the area that changes fastest, so a card that is a year old can be stale. Two habits worth keeping while you use this deck:
+- **For a method card, say what it removed and what that cost.** DPO removed the reward model and the sampling loop, and in return learns only from fixed data. GRPO removed the value network, and in return samples a group of responses per prompt.
+- **For an equation card, explain each part.** Say what is averaged, what each ratio compares, and whether the quantity is maximized or minimized. PPO's clipped objective is maximized; the DPO loss is minimized.
+- **If an equation will not stick, go back to its example.** Two responses with rewards 1 and 0 lead to DPO. Rewards `[1, 0, 0, 0]` give GRPO advantages of 1.5 and −0.5.
 
-- **Answer every method card with what it removed.** DPO removed the reward model and the sampling loop. GRPO removed the value network. That framing is what makes the family tree memorable and what makes your answer sound like understanding rather than recall.
-- **Volunteer the cost.** Every one of these methods bought its simplification with something. Naming the trade unprompted is the difference between a good answer and a great one.
+This field moves quickly, so check claims about current practice before an interview.

@@ -1,10 +1,14 @@
 # The Modern Decoder-Only Transformer
 
-The architecture in the *Attention Is All You Need* diagram is not the architecture you will be asked to implement. Roughly every component has been replaced since 2017, and interviewers care about the replacements — because knowing that RMSNorm replaced LayerNorm is common knowledge, but knowing *why* separates people who have read a model card from people who have read a model.
+A decoder-only transformer reads a sequence of tokens and, at every position, predicts the next one. Given `the cat sat`, it scores every word in its vocabulary three times: after `the`, after `the cat`, and after `the cat sat`.
 
-This module is the reference you should be able to reconstruct from memory, on a whiteboard, in five minutes.
+Most parts of the original 2017 design have since been replaced. Interviewers ask about the replacements, and especially about *why* each one happened. By the end of this module you should be able to draw the modern version from memory in five minutes and give a reason for each part.
 
 ## The current default stack
+
+Read the diagram from top to bottom. The shapes use four letters: $B$ sequences in a batch, $S$ tokens per sequence, $d$ numbers in each token's vector, and $V$ tokens in the vocabulary. With 1 sequence, 3 tokens and $d = 8$, the data goes from $(1, 3)$ token IDs to $(1, 3, 8)$ vectors. It keeps that shape through all $L$ blocks, then becomes $(1, 3, V)$ scores.
+
+Inside a block, attention moves information between tokens, and the feed-forward network (FFN) processes each token separately. Each **+** adds a part's output to its input. The theory tab explains every other name here.
 
 ```mermaid
 flowchart TD
@@ -31,11 +35,11 @@ flowchart TD
 
 | Component | 2017 original | Current default | One-line reason |
 |---|---|---|---|
-| Norm placement | Post-norm | **Pre-norm** | Clean residual path; trains deep stacks without warmup gymnastics |
+| Norm placement | Post-norm | **Pre-norm** | Gradients get a direct path to early layers, so deep stacks train more easily |
 | Norm type | LayerNorm | **RMSNorm** | Same benefit, no mean subtraction, fewer ops and params |
-| Position | Learned or sinusoidal absolute | **RoPE** | Relative by construction; extrapolates; nothing added to the residual stream |
+| Position | Learned or sinusoidal absolute | **RoPE** | Scores depend on the distance between tokens; no fixed position table; easier to extend |
 | Attention | MHA | **GQA** | Shrinks the KV cache by 4–8x at negligible quality cost |
-| FFN | ReLU, 4d | **SwiGLU, 8d/3** | Gating wins at fixed parameter count |
+| FFN | ReLU, 4d | **SwiGLU, 8d/3** | Gating gives better quality at the same parameter count |
 | Bias terms | Everywhere | **Removed** | No measurable quality cost, slightly better stability |
 | Output head | Separate | **Tied at small scale, untied at large** | Saves $Vd$ — 31% of GPT-2 small, under 1% of a 70B |
 
@@ -54,6 +58,6 @@ flowchart TD
 
 ## The one thing to over-prepare
 
-Attention. It is the single most-asked implementation in the entire loop. You should be able to write causal multi-head self-attention, with the reshape, the scaling, the mask, and the head merge, in under fifteen minutes, from an empty file, while explaining each line.
+Attention. It is the most commonly asked implementation. Aim to write causal multi-head self-attention from an empty file in under fifteen minutes, explaining each line: the reshape, the scaling, the mask and the head merge.
 
-The next four modules build exactly that, then break it and make you fix it.
+The next four modules have you build it, extend it into a full model, and then debug a broken one.

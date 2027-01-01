@@ -2,40 +2,55 @@
 
 ## forward
 
-The only decision worth thinking about is what to cache. You need `x` for `dW1`, `z1` for the ReLU mask, `h1` for `dW2`, and the softmax probabilities for `dz2`. Caching `probs` rather than `z2` means backward never exponentiates anything — the numerically delicate part happens exactly once, in `log_softmax`.
+The main decision is what to cache. Ask what each backward line uses:
 
-Computing the loss from `log_softmax` output rather than from `log(softmax(z))` is the point of the whole stability discussion: gathering `logp[arange(n), y]` never materializes a tiny probability that then has to be logged.
+| Cached value | Needed for |
+|---|---|
+| `probs`, `y` | `dz2`, predicted minus target |
+| `h1` | `dW2`, the input to layer 2 |
+| `z1` | the ReLU mask |
+| `x` | `dW1`, the input to layer 1 |
+
+The loss reads log-probabilities straight from `log_softmax`. That avoids rounding a tiny probability to zero and then taking its log. `probs = np.exp(logp)` is stored so backward does not need to compute softmax again.
 
 ## backward
 
-Four lines of real content and three lines of bookkeeping. The subtlety is entirely in the `/ n`.
+```python
+dz2 = probs.copy()
+dz2[np.arange(n), y] -= 1.0
+dz2 /= n
+```
 
-The loss is a *mean* over the batch, so the chain rule contributes a factor of `1/N` once. Folding it into `dz2` immediately means every subsequent gradient inherits it automatically. The alternative — dividing at the end, in four separate places — works, and is where people forget one.
+The second line subtracts the one-hot target without building it: only the correct class in each row needs a 1 subtracted. The `.copy()` keeps the cached probabilities unchanged.
 
-The ReLU backward is `dh1 * (z1 > 0)`. Note it gates on `z1`, the pre-activation, not on `h1`. They agree here because ReLU output is zero exactly where the input was negative, but on an activation where that is not true, gating on the wrong tensor is silently wrong.
+The third line handles the mean. Each later gradient is calculated from `dz2`, so each one inherits the `1/N` exactly once.
+
+Then the linear rule gives `dW2`, `db2` and `dh1`; the mask gives `dz1`; and the linear rule gives `dW1` and `db1`. We do not compute a gradient for `x` because we are not updating the data.
+
+The mask uses `z1`, the input to ReLU. Checking `h1 > 0` would give the same mask here, but a derivative is evaluated at the activation's *input*, and that habit carries over to other activations.
 
 ## numerical_gradient
 
-The two things people get wrong under time pressure:
+**Restore each value.** Otherwise entry 2 is measured on a model where entry 1 is still nudged. Those errors can be small enough to be confusing.
 
-**Restoring the original value.** If you perturb, evaluate, and move on without restoring, every subsequent entry is computed against a model that has drifted. The errors are small enough that the check still roughly passes, which makes this genuinely hard to spot.
-
-**Using a flat view.** `params[name].reshape(-1)` returns a view sharing memory with the original array, so writing through it mutates the actual parameter. That is what lets one loop handle both `(D, H)` matrices and `(H,)` vectors without branching on rank.
+**Write through the flat view.** `reshape(-1)` on these arrays shares memory with the original, so changing `flat[i]` changes the parameter that `forward` reads. `flat_grad` fills `grad` in the same way.
 
 ## relative_error
 
 $$\frac{|a-b|}{\max(|a|+|b|, \varepsilon)}$$
 
-The `eps` floor matters: `b2` starts at zero and its gradient can be genuinely tiny, so a bare denominator can be zero.
+The floor $\varepsilon$ prevents `0/0` when both gradients are zero, which happens for the incoming weights of a hidden unit that is inactive on every example. Taking the maximum reports the worst entry.
 
 ## Why the tolerances are what they are
 
-`1e-7` for finite differences: in float64 with a central difference at `h = 1e-5`, truncation error is $O(h^2) = 10^{-10}$ and roundoff is roughly $\varepsilon/h \approx 10^{-11}$. Landing near `1e-9` is normal; `1e-7` is a comfortable ceiling that still fails loudly on a real bug.
+**`1e-7` for finite differences.** Two errors compete. The curve bends between the two points, contributing roughly $h^2 = 10^{-10}$. Float64 keeps about 16 digits, and dividing its rounding error by $h$ contributes roughly $10^{-16}/10^{-5} = 10^{-11}$. Relative error is larger for small gradient entries, so around `1e-9` is normal. `1e-7` leaves room while still catching real bugs.
 
-`1e-10` for autograd: both computations are float64 doing the same arithmetic in a slightly different order, so they agree to near machine precision. A looser threshold here would let a genuine convention mismatch through.
+**`1e-10` for autograd.** Both sides compute the same formula in float64, so only rounding differs.
 
 ## The follow-up you should expect
 
 > "Finite differences take `O(P)` forward passes. What would you do on a real model?"
 
-Check a random slice of parameters rather than all of them; use a tiny model with the same code path; or test each layer's backward in isolation against autograd. In production the answer is usually: rely on autograd, and reserve hand-written backward passes for custom kernels — where you then test the kernel against a slow reference implementation, not against finite differences.
+$P$ is the number of parameters, and each needs two passes. A million parameters would mean two million passes. Instead, check a random sample of entries, shrink the model while keeping the same code path, or test one layer at a time.
+
+In practice, autograd handles most models. Hand-written backward passes appear mainly in custom operations. Test those on small inputs with finite differences (`torch.autograd.gradcheck`) and against a slow, simple implementation.

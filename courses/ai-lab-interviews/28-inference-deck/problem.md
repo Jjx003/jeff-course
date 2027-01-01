@@ -2,4 +2,13 @@
 
 Thirty-six cards on modules 25 through 27.
 
-Every card in this deck traces back to one sentence: **decoding is memory-bandwidth bound**. When you are grading yourself, check whether your answer connects to that. "Continuous batching improves throughput" is a fact. "Continuous batching improves throughput because decode is bandwidth-bound, so an idle slot is wasted bandwidth, and static batching idles most slots waiting on the longest request" is an answer.
+Most of the serving cards trace back to one fact: **decoding is usually limited by memory bandwidth**. Each step must read all the weights, so good systems either read fewer bytes or get more tokens from each read.
+
+When you grade yourself, check that you gave the reason as well as the name:
+
+- **A fact:** "Continuous batching improves throughput."
+- **An answer:** "Static batching leaves slots empty while it waits for the longest request. Every step still reads all the weights, so an empty slot wastes that read. Continuous batching refills the slot on the next step."
+
+Some cards have a different root cause. Prefill is limited by compute, paged attention is about wasted memory *capacity*, and sampling cards are about the shape of a probability distribution. Naming the right cause is part of the answer.
+
+On the speculative-decoding cards, $\alpha$ is the chance each draft token is accepted and $\gamma$ is the number of draft tokens. In the cache cards, $L$ is layers, $G$ KV heads, $d_h$ head size, $S$ tokens and $b$ batch size.

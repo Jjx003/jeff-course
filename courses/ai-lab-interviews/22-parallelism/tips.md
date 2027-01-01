@@ -1,36 +1,39 @@
 # Rapid-Fire Answers
 
 **"What is 5D parallelism?"**
-> Data, tensor, pipeline, context, and expert. Data splits the batch and all-reduces gradients. Tensor splits matrices within a layer, two all-reduces per layer, so it stays inside a node. Pipeline splits layers across devices with cheap point-to-point communication but a bubble. Context splits the sequence, needing KV gathering in attention. Expert splits MoE experts, needing all-to-all routing.
+> Data, tensor, pipeline, context and expert. Data splits the batch and all-reduces gradients once per step. Tensor splits matrices inside a layer, with two all-reduces per layer in each direction, so it stays on fast links. Pipeline splits layers and sends only boundary activations, but has an idle bubble. Context splits the sequence, so attention must move K and V between devices. Expert splits MoE experts and needs all-to-all routing.
 
 **"Why does tensor parallelism stay inside a node?"**
-> Two all-reduces per layer on both forward and backward, all on the critical path. NVLink is around 900 GB/s; inter-node InfiniBand is 50–100. An order of magnitude of bandwidth on the most communication-heavy axis.
+> Two all-reduces per layer, forward and backward: 320 per step at 80 layers, and computation waits for them. An H100's NVLink gives 450 GB/s each way; a 400 Gb/s InfiniBand link gives 50. The precise boundary is the NVLink domain, which can now be a whole rack.
 
 **"Why column-then-row for the FFN split?"**
-> Column-splitting the up projection lets each device apply the elementwise nonlinearity to its own complete columns with no communication. Row-splitting the down projection then matches, so a single all-reduce at the end sums the partials. Row-splitting first would force a collective before the nonlinearity, doubling the count.
+> Splitting the up projection by columns gives each device complete hidden values, so it can apply the nonlinearity locally. Splitting the down projection by rows matches, and one all-reduce adds the partial outputs. Splitting the first matrix by rows leaves partial sums, and $f(a) + f(b)$ is not $f(a+b)$, so you would need a collective before the nonlinearity too.
 
 **"ZeRO stages?"**
-> 1 shards optimizer state — the fp32 master and both moments, 12 of 16 bytes per parameter, essentially free. 2 adds gradients, replacing the all-reduce with a reduce-scatter, at identical communication volume because all-reduce already decomposes that way. 3 adds parameters, gathered just in time per layer, costing about 50% more communication.
+> Stage 1 shards the optimizer state, 12 of 16 bytes per parameter. Stage 2 also shards gradients: reduce-scatter the gradients, then all-gather the updated weights, which together move the same bytes as the original all-reduce. Stage 3 also shards weights and gathers each layer's in both passes, so communication goes from $2G$ to $3G$, where $G$ is the gradient size. That is 50% more.
 
 **"What is the pipeline bubble?"**
-> $(P-1)/(M+P-1)$ idle fraction with $P$ stages and $M$ microbatches. Shrink it with more microbatches, 1F1B scheduling to reduce in-flight activation memory, interleaved stages, or zero-bubble schedules that split the backward pass in two.
+> The idle fraction while stages wait for work: $(P-1)/(M+P-1)$ for $P$ stages and $M$ microbatches. Four stages and four microbatches idle 3 of 7 slots, or 43%. More microbatches shrink it, and 1F1B makes those affordable in memory. Interleaving and zero-bubble schedules shrink it further.
 
 **"How would you shard a 70B model for training on one 8-GPU node?"**
-> You would not, for full fine-tuning — 1.12 TB of training state against 640 GB. TP 8 plus ZeRO gets you to roughly 140 GB per device, still over. On one node the answer is LoRA on a frozen bf16 base. Full fine-tuning needs multiple nodes with pipeline parallelism between them.
+> For full fine-tuning in GPU memory, I can't: 1,120 GB of state against 640 GB. Any even split is 140 GB per GPU. On one node I would train LoRA adapters on a frozen bf16 base, 17.5 GB per GPU split 8 ways. Full fine-tuning needs about four nodes, with TP inside each and pipeline or ZeRO-3 across them.
 
 # Traps
 
 - **Listing the five axes without their communication costs.** The costs are the content.
-- **Saying pipeline parallelism has no communication.** It has little, and it has a bubble instead.
-- **Treating ZeRO-3 and FSDP as different algorithms.** Same idea, different lineage; FSDP is the native PyTorch path.
-- **Forgetting that TP shards activations too**, which is a large part of why it helps.
-- **Ignoring that all-to-all in MoE makes load imbalance a systems problem**, not just a quality one.
+- **Saying pipeline parallelism has no communication.** It has little, and it has a bubble.
+- **Saying ZeRO-2 is free because it skips half the all-reduce.** It still does an all-gather, of updated weights. That is why the total is *unchanged* rather than halved.
+- **Adding ZeRO to a single TP group.** ZeRO removes redundancy between data-parallel copies. With one copy there is nothing to remove.
+- **Treating ZeRO-3 and FSDP as different ideas.** They come from different libraries and share the basic algorithm.
+- **Forgetting that TP also splits activations inside each layer**, not only weights.
+- **Ignoring load imbalance in MoE.** One overloaded expert makes every device wait.
+- **Mixing units.** Network links are quoted in gigabits: 400 Gb/s is 50 GB/s.
 
 # Further Reading
 
-- [How to Scale Your Model](https://jax-ml.github.io/scaling-book/) — the best treatment of this material anywhere, with the arithmetic worked through.
+- [How to Scale Your Model](https://jax-ml.github.io/scaling-book/) — an excellent full treatment, with the arithmetic worked through.
 - [Megatron-LM](https://arxiv.org/abs/1909.08053) — the tensor-parallel FFN and attention splits.
-- [ZeRO](https://arxiv.org/abs/1910.02054) — the memory arithmetic for all three stages.
+- [ZeRO](https://arxiv.org/abs/1910.02054) — memory and communication for all three stages.
 - [GPipe](https://arxiv.org/abs/1811.06965) and [PipeDream](https://arxiv.org/abs/1806.03377) — pipeline schedules and the bubble.
 - [Ring Attention](https://arxiv.org/abs/2310.01889) — context parallelism.
 - The **Model Optimization Systems** track has a coding module that builds a tensor-parallel block and verifies it against its unsharded twin.

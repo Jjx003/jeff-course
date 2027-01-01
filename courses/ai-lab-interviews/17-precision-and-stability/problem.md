@@ -1,35 +1,43 @@
 # Precision and Numerical Stability
 
-Two topics that look like implementation trivia and are not. Precision questions are how interviewers find out whether you have trained something real, because the answers are only obvious once you have watched a run go to `NaN` at 3am.
+Try this in PyTorch:
+
+```python
+w = torch.tensor(1.0, dtype=torch.bfloat16)
+print(w + 0.0001)     # 1.0: the update disappeared
+
+x = torch.tensor([1000.0, 1001.0])
+print(torch.exp(x) / torch.exp(x).sum())   # nan, nan
+```
+
+The equations are correct. The computer cannot represent one of the numbers they need. In the first case the result falls between two available values. In the second, $e^{1000}$ is too large.
+
+This module explains what each number format can represent, where a model needs more accuracy, and how to rearrange formulas to avoid failures like these.
 
 ## What gets asked
 
-- What is the difference between fp16 and bf16, and why did bf16 win for training?
-- What is loss scaling and why do you not need it in bf16?
-- What does mixed precision actually keep in fp32?
-- Why is softmax computed with a max subtraction?
+- What is the difference between fp16 and bf16? Why is bf16 widely used for training?
+- What is loss scaling, and why does bf16 usually not need it?
+- What does mixed precision keep in fp32?
+- Why does softmax subtract the maximum?
 - Derive the online softmax recurrence.
-- Why does `logsumexp` exist when you could just take the log of a sum?
-- What breaks first if you train a 70B model in pure bf16?
-- What is fp8 training and what makes it hard?
+- Why use `logsumexp` instead of taking the log of a sum?
+- What can break if you train a 70B model entirely in bf16?
+- What makes fp8 training hard?
 
-## The format landscape
+## The formats
 
 ![Two panels. Left: bit layouts for fp32, tf32, bf16, fp16 and both fp8 formats, split into sign, exponent and mantissa. Right: maximum representable value and decimal digits of precision for each.](/courses/ai-lab-interviews/precision-formats.svg)
 
-The single sentence that answers most precision questions:
+> **Exponent bits set the range: how large or small a number can be. Mantissa bits set the precision: how close together neighbouring numbers are.**
 
-> **Exponent bits buy range. Mantissa bits buy precision. bf16 keeps fp32's 8 exponent bits and pays for them with mantissa — full fp32 range, less precision — which is why casting fp32 to bf16 never overflows.**
+Both fp16 and bf16 use 16 bits. fp16 has finer precision but a narrow range. bf16 has nearly fp32's range but coarser precision.
 
-fp16 has a 5-bit exponent and tops out at 65504. Gradients in a large model routinely underflow that format's small end, which is why fp16 training needed loss scaling — multiply the loss by a large constant so gradients land in representable range, then divide it out before the update. bf16 made that machinery unnecessary overnight.
+## Four techniques
 
-## The stability toolkit
+1. **Subtract the maximum before softmax** so the exponentials cannot overflow.
+2. **Use log-sum-exp** so small probabilities do not become zero before the log.
+3. **Online softmax** updates the maximum and sum together in one pass.
+4. **Use fp32 for long sums** so small terms are not lost.
 
-Four tricks, all of which you should be able to derive:
-
-1. **Max-subtracted softmax** — softmax is shift-invariant, so subtract the row max and nothing can overflow.
-2. **log-sum-exp** — never materialize a tiny probability and then take its log.
-3. **Online softmax** — fuse the max pass and the sum pass into one, which is what makes FlashAttention possible.
-4. **fp32 accumulation in reductions** — norms, softmax denominators, and loss reductions are computed in fp32 even in a bf16 model.
-
-The next module makes you implement all four and measure exactly how much they buy.
+You implement the first three in module 18 and measure the fourth.

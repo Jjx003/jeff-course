@@ -1,38 +1,48 @@
 # Post-Training: SFT, RLHF, DPO, GRPO
 
-"What is the difference between PPO and GRPO?" is a real, current rapid-fire question. So is "why does DPO work without a reward model?" This is the fastest-moving area in the course, and it is where interviewers most often check whether you have read the last two years of papers or only the first.
+A pretrained model continues text. Ask it "How do I boil an egg?" and it may reply with three more questions, because that is a plausible continuation. **Post-training** turns that model into one that answers, and then into one that answers well.
 
-The organizing idea makes it much easier to hold:
+Interviewers use this topic to see whether you understand the methods or only their names. One idea organizes them:
 
-> **Each method after RLHF is defined by what it deletes.** DPO deletes the reward model and the sampling loop. GRPO deletes the value network. Knowing what was removed, and what that costs, is the whole conversation.
+> **Ask what each later method deletes.** PPO-based RLHF needs several models and a sampling loop. DPO deletes the reward model and the sampling loop. GRPO keeps the sampling but deletes the value network. For each, say what was removed and what that costs.
 
 ![A flow diagram of the RLHF pipeline — base model, SFT, reward model, PPO — with DPO and GRPO branching off, annotated with what each removes and where each is used.](/courses/ai-lab-interviews/posttraining-map.svg)
+
+## The stages
+
+| Stage | Training data | What the model learns |
+|---|---|---|
+| Pretraining | trillions of tokens of text | to continue text |
+| SFT (supervised fine-tuning) | roughly 10k–1M instruction/response pairs | to respond in the style of an assistant |
+| Reward modeling | pairs of responses, one marked better | to score a response |
+| RL (PPO or GRPO) | prompts, plus a score for each sampled response | to produce responses that score well |
+
+DPO goes from preference pairs straight to an improved model, skipping the last two rows. GRPO can use a learned reward model, or an automatic checker such as a unit test.
+
+## Vocabulary
+
+| Term | Meaning here |
+|---|---|
+| **policy**, $\pi$ | the language model being trained; $\pi(y \mid x)$ is the probability it gives response $y$ to prompt $x$ |
+| **reward**, $r(x, y)$ | one number scoring a whole response |
+| **reference**, $\pi_{ref}$ | a frozen copy of the starting model, usually the SFT model |
+| **rollout** | a response sampled from the policy during training |
+| **advantage**, $A$ | how much better a response did than expected |
+
+## What RL adds over SFT
+
+SFT shows the model a response and raises the probability of its tokens. It needs a good response to copy, and it treats every token in that response as equally correct.
+
+RL lets the model write its own responses and scores them. So it can learn that a response is bad without being shown a better one, and it can find responses nobody demonstrated. The score can also apply to a whole response. That suits long reasoning, where "the final answer is right" is easy to check and "token 212 is right" is not.
 
 ## What gets asked
 
 - Walk me through the RLHF pipeline.
 - Why is a KL penalty to the reference model necessary?
-- Derive DPO, or at least explain why it works without a reward model.
-- PPO versus GRPO — what did GRPO remove, and why could it?
+- Derive DPO, or explain why it works without a reward model.
+- PPO versus GRPO: what did GRPO remove, and why could it?
 - What is reward hacking and how would you detect it?
-- Why does verifiable-reward RL work so well for maths and code?
+- Why does RL with verifiable rewards work so well for maths and code?
 - What does RL actually add over SFT?
 
-## The pipeline
-
-| Stage | Data | What it does |
-|---|---|---|
-| Pretraining | trillions of tokens of text | learns the distribution of language |
-| SFT | 10k–1M instruction/response pairs | learns the *format* of being an assistant |
-| Reward modeling | preference pairs | learns to score responses |
-| RL (PPO/GRPO) | prompts + the reward signal | optimizes the policy against that score |
-
-Or, skipping the middle two: **DPO** goes straight from preference pairs to a policy.
-
-## What RL actually adds
-
-The most interesting question in this module, and the one worth having a real opinion about.
-
-SFT teaches the model to imitate good responses. It can only ever push toward the training distribution, and it treats every token in a good response as equally correct.
-
-RL optimizes a *scalar objective*. It can learn that a response is bad without ever being shown a better one, it can explore beyond the demonstration distribution, and — critically — it provides signal at the level of the whole response rather than per token. That is why RL, not SFT, is what makes long-form reasoning work: there is no per-token supervision available for "did this chain of thought reach the right answer".
+The theory tab works a small numerical example before each main equation. Follow the numbers first; the symbols then describe something you have already seen.

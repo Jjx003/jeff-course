@@ -1,28 +1,37 @@
 # Stable Softmax Operations
 
-Five functions, none longer than seven lines, and all of them are asked about.
-
-The online softmax recurrence in particular is a favourite: it is the mathematical core of FlashAttention, it is derivable on a whiteboard in two minutes, and it separates people who have read the FlashAttention abstract from people who have read the paper.
+Implement five short functions. Each gives the same mathematical answer as a simpler formula, but avoids a number the computer cannot store.
 
 ## What to implement
 
-1. `stable_softmax` — max subtraction.
-2. `logsumexp` — the shifted identity.
-3. `log_softmax` — `x - logsumexp(x)`, never materializing a small probability.
-4. `online_softmax_denominator` — the single-pass running max and denominator.
-5. `online_weighted_sum` — the FlashAttention accumulator: a softmax-weighted sum computed while streaming, without ever forming the probability vector.
+`n` is the number of scores and `D` is the length of each value vector.
 
-## What the script does differently
+| Function | Input | Return |
+|---|---|---|
+| `stable_softmax(x)` | `(..., n)` | `(..., n)` probabilities |
+| `logsumexp(x)` | `(..., n)` | `(...)`: last dimension removed |
+| `log_softmax(x)` | `(..., n)` | `(..., n)` log-probabilities |
+| `online_softmax_denominator(x)` | `(n,)` | two scalar tensors: maximum `m`, relative sum `d` |
+| `online_weighted_sum(scores, values)` | `(n,)` and `(n, D)` | `(D,)` weighted average |
 
-It does not assert that stability is good. It **measures the failure**:
+Apply softmax over the last dimension. The two online functions must use one pass, updating their totals as each score arrives.
 
-- Naive softmax is run at logit scales 1, 10, 50, 90, 200, and the script prints the exact scale at which it stops producing finite numbers.
-- `log(softmax(x))` is compared against `x - logsumexp(x)` on the same input; the naive version produces `-inf` entries and an infinite error, and you see it.
-- The online recurrence is fed a monotonically increasing stream, where the maximum changes at *every* step and the rescaling factor is doing real work on every iteration.
-- A sequential sum is run with an explicit bf16 accumulator against an fp32 one, with float64 as ground truth. The bf16 accumulator comes back ~70% low — and summing 8192 ones in bf16 returns exactly 256, because once the running sum is 256x the increment, adding rounds to nothing. The "compute norms in fp32" rule stops being folklore.
+## Values to check by hand
 
-## The one to be able to derive live
+- `stable_softmax([1000, 1001])` is about `[0.269, 0.731]`.
+- `log_softmax([0, -200])` is about `[0, -200]`, with no `-inf`.
+- `online_softmax_denominator([1, 3, 2])` is `m = 3`, `d ≈ 1.503`.
+- With those scores and values `[[10], [20], [30]]`, the weighted average is about `[21.55]`.
+
+## What the script measures
+
+- It tries naive softmax on random scores scaled by 1, 10, 50, 90 and 200. Among these tested scales, results stop being finite at 50.
+- It compares `log(softmax(x))` with `x - logsumexp(x)`. The first contains `-inf`; the second does not.
+- It gives the online version steadily increasing scores, so the maximum changes at every step.
+- It adds 8192 numbers with bf16 and fp32 running totals. For the squared values, the bf16 total is about 72% too low. For 8192 ones, it stops at 256. This function is provided for you.
+
+## Be able to derive
 
 $$m_{k+1} = \max(m_k, x_{k+1}), \qquad d_{k+1} = d_k\,e^{m_k - m_{k+1}} + e^{x_{k+1}-m_{k+1}}$$
 
-Then extend it to the weighted sum by rescaling the output accumulator with the same factor. That extension is FlashAttention.
+Here $x_{k+1}$ is the next score, $m_k$ is the old maximum and $d_k$ is the old sum relative to $m_k$. Then explain how the weighted sum uses the same factor.
