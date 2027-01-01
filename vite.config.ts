@@ -2,7 +2,21 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  plugins: [sveltekit()],
+  plugins: [
+    sveltekit(),
+    {
+      name: 'course-metadata-invalidation',
+      configureServer(server) {
+        // Reuse Vite's watcher rather than recursively watching the catalog twice.
+        const state = globalThis as { __jcCourseRevision?: number };
+        server.watcher.on('all', (event, file) => {
+          if (event === 'addDir' || event === 'unlinkDir' || /[\\/](course|module)\.yaml$/.test(file)) {
+            state.__jcCourseRevision = (state.__jcCourseRevision ?? 0) + 1;
+          }
+        });
+      }
+    }
+  ],
 
   // Monaco Editor is browser-only; exclude from SSR bundle analysis.
   // Workers are handled with no-op blobs inside CodeEditor.svelte (onMount only).

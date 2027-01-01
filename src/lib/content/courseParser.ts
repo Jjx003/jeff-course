@@ -281,10 +281,20 @@ export function parseFullProblem(
 
 // ── Track parsing ────────────────────────────────────────────────────────
 
+export interface TrackEntry {
+  track: Track;
+  /** Module slug -> module directory, from the same parse as `track`. */
+  modulePaths: Map<string, string>;
+}
+
 /**
  * Parse a single track directory into a `Track` (with ProblemMeta list).
  */
 export function parseTrack(trackPath: string): Track | null {
+  return parseTrackEntry(trackPath)?.track ?? null;
+}
+
+function parseTrackEntry(trackPath: string): TrackEntry | null {
   const metaPath = path.join(trackPath, 'course.yaml');
   const raw = readYaml<RawCourseYaml>(metaPath);
   if (!raw) {
@@ -304,11 +314,22 @@ export function parseTrack(trackPath: string): Track | null {
       return fs.existsSync(moduleYaml);
     });
 
-  const problems: ProblemMeta[] = moduleDirs
-    .map((dirName: string, idx: number) => parseModuleMeta(path.join(trackPath, dirName), raw.slug, idx + 1))
-    .filter((p: ProblemMeta | null): p is ProblemMeta => p !== null);
+  const problems: ProblemMeta[] = [];
+  const slugByDir = new Map<string, string>();
+  moduleDirs.forEach((dirName: string, idx: number) => {
+    const meta = parseModuleMeta(path.join(trackPath, dirName), raw.slug, idx + 1);
+    if (!meta) return;
+    problems.push(meta);
+    slugByDir.set(dirName, meta.slug);
+  });
 
-  return {
+  // First match in localeCompare order wins, as in resolveModulePath().
+  const modulePaths = new Map<string, string>();
+  for (const [dirName, slug] of [...slugByDir].sort(([a], [b]) => a.localeCompare(b))) {
+    if (!modulePaths.has(slug)) modulePaths.set(slug, path.join(trackPath, dirName));
+  }
+
+  const track: Track = {
     slug: raw.slug,
     title: raw.title,
     description: raw.description,
@@ -317,6 +338,7 @@ export function parseTrack(trackPath: string): Track | null {
     order: raw.order ?? 1,
     problems
   };
+  return { track, modulePaths };
 }
 
 // ── Top-level course directory scan ──────────────────────────────────────
@@ -356,10 +378,34 @@ export function parseAllTracks(coursesDir: string): Track[] {
  * courses and explicitly ordered roots keep stable URLs.
  */
 export function parseAllTracksFromRoots(courseRoots: string[]): Track[] {
+  return parseCatalog(courseRoots).tracks;
+}
+
+export interface CourseCatalog {
+  /** Deduplicated, sorted list (see parseAllTracksFromRoots). */
+  tracks: Track[];
+  /**
+   * Lookup by track slug. Within one root the first directory wins, as in
+   * resolveTrackPath(); `tracks` instead keeps the lowest `order`.
+   */
+  entries: Map<string, TrackEntry>;
+}
+
+/** Parse all roots once into both the track list and the slug lookup. */
+export function parseCatalog(courseRoots: string[]): CourseCatalog {
   const bySlug = new Map<string, Track>();
+  const entries = new Map<string, TrackEntry>();
 
   for (const root of courseRoots) {
-    for (const track of parseAllTracks(root)) {
+    const rootEntries = findTrackDirs(root)
+      .map((dir: string) => parseTrackEntry(dir))
+      .filter((e: TrackEntry | null): e is TrackEntry => e !== null);
+    for (const entry of rootEntries) {
+      if (!entries.has(entry.track.slug)) entries.set(entry.track.slug, entry);
+    }
+
+    const rootTracks = rootEntries.map((e) => e.track).sort((a, b) => a.order - b.order);
+    for (const track of rootTracks) {
       if (bySlug.has(track.slug)) {
         console.warn(`[courseParser] Duplicate track slug "${track.slug}" found under ${root}; keeping first`);
         continue;
@@ -368,7 +414,10 @@ export function parseAllTracksFromRoots(courseRoots: string[]): Track[] {
     }
   }
 
-  return [...bySlug.values()].sort((a: Track, b: Track) => a.order - b.order || a.title.localeCompare(b.title));
+  const tracks = [...bySlug.values()].sort(
+    (a: Track, b: Track) => a.order - b.order || a.title.localeCompare(b.title)
+  );
+  return { tracks, entries };
 }
 
 export function resolveTrackPath(coursesDir: string, trackSlug: string): string | null {
