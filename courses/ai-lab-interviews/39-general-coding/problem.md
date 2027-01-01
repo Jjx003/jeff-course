@@ -1,17 +1,14 @@
 # General Coding, ML Flavored
 
-Two things are true at once about the general coding interview at an AI lab:
+General coding rounds use ordinary algorithm problems, sometimes described in terms of tokens, batches, or documents. The aim here is steady competence: choose a suitable method, explain its cost, write it correctly, and check it on a small case.
 
-1. It is ordinary LeetCode, and grinding it is a real cost with a real return.
-2. It is not what distinguishes candidates — everyone who gets an offer passes it.
+Reading this module will help you recognize the patterns. Using them in an interview takes separate practice: solve problems from a blank file, with a timer, and redo the ones you missed a day or more later. A curated list such as Blind 75 or LeetCode 75 is a sensible starting point. The same patterns also appear inside ML coding exercises, so this practice helps in both places.
 
-The efficient strategy follows from that. You need to be **solidly competent, not exceptional**. Blind 75 or LeetCode 75 gets you there. Two hundred problems is an excellent use of time; a thousand is not, and the marginal hour past competence is better spent on the ML coding interview, which is where the variance actually is.
+## Patterns to prioritize
 
-There is a second reason to care, and it is the one people underweight: **these primitives appear inside ML coding interviews.** Being slow at a heap or a two-pointer scan does not just cost you the general coding round — it eats the clock in the round that matters.
+The priorities below are a study guide, not measured interview statistics. Ask your recruiter about the format of your own loop.
 
-## The distribution of what is actually asked
-
-| Pattern | Frequency | Where it shows up in ML |
+| Pattern | Priority | Where it shows up in ML |
 |---|---|---|
 | Hash maps and sets | very high | vocabulary building, dedup, token counting |
 | Two pointers, sliding window | high | context windows, sequence chunking, streaming |
@@ -24,7 +21,7 @@ There is a second reason to care, and it is the one people underweight: **these 
 | Tries | low | tokenizer lookup, prefix caching |
 | Linked lists | low | mostly absent at ML labs |
 
-The bolded one is worth noting: **top-k with a heap is the single highest-return general-coding pattern for this domain**, because it is literally the implementation of top-k sampling.
+If time is short, start with hash maps, sliding windows, and top-k.
 
 ## What "ML flavored" looks like
 
@@ -37,4 +34,25 @@ The same problem, wearing a costume:
 - *"Deduplicate documents by shingle overlap"* — hash sets, and then MinHash if they push.
 - *"Given a dependency graph of modules, produce a valid execution order"* — topological sort.
 
-The costume does not change the algorithm. Recognizing that quickly, and saying so, is most of the interview.
+## Worked example: from wording to method
+
+*"Message lengths are `[4, 3, 5, 2, 6]` tokens. What is the longest run of consecutive messages that fits in 10 tokens?"*
+
+1. **Find the structure.** "Consecutive" means we want a contiguous range, not any subset.
+2. **Start simple.** Try every start and extend it while keeping a running sum: $O(n^2)$.
+3. **Look for repeated work.** Lengths are never negative, so adding a message cannot reduce the total. When a window is too large, moving its left edge is the only way to fix it. That gives a sliding window.
+4. **Trace it.**
+
+| Add | Drop from the left | Window | Total | Best length |
+|---|---|---|---|---|
+| 4 | none | `[4]` | 4 | 1 |
+| 3 | none | `[4, 3]` | 7 | 2 |
+| 5 | 4 | `[3, 5]` | 8 | 2 |
+| 2 | none | `[3, 5, 2]` | 10 | 3 |
+| 6 | 3, 5 | `[2, 6]` | 8 | 3 |
+
+The answer is 3. Each message enters once and leaves at most once, so the scan is $O(n)$.
+
+5. **Check the assumption.** If values could be negative, an oversized window might become valid by growing, and this method would no longer be safe.
+
+Try the trace again with a budget of 7. You should get 2.

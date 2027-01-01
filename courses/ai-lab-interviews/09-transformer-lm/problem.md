@@ -14,10 +14,10 @@ The last mile is where the interesting bugs live: the residual structure, the la
 ## What the script checks
 
 - **Shapes** — logits are `(B, S, V)`.
-- **The initialization check.** Loss at step 0 must be close to $\ln V$. Any model whose initial loss is far from $\ln V$ has something structurally wrong, and this is the fastest diagnostic in existence.
+- **The initialization check.** Loss at step 0 must be close to $\ln V$. A large gap is a reason to stop and investigate. A match is necessary here, but it does not prove the model is correct.
 - **Weight tying** — the gradient reaching the tied tensor is verified to be the *sum* of the embedding-lookup path and the output-projection path, by isolating each with a `detach()` and adding them back. That is the branch-sum rule from module 2, showing up in production code.
 - **Causality** — perturbing a future token leaves earlier logits untouched.
-- **The shift** — predicting position $t$ from positions $\le t$, verified by checking that the loss on shuffled labels is much worse.
+- **The shift** — predicting position $t$ from positions $\le t$, verified by rolling the labels one place and checking that the loss gets much worse.
 - **It learns** — 300 steps of AdamW on one fixed sequence drives the loss near zero and reproduces the sequence exactly under greedy decoding.
 
 ## The check worth internalizing
@@ -26,4 +26,6 @@ $$L_{\text{init}} \approx \ln V$$
 
 At initialization the model has no information, so its best guess is uniform over the vocabulary, and the cross-entropy of a uniform distribution over $V$ classes is $\ln V$. For $V = 50257$ that is about 10.8; for $V = 32000$, about 10.4.
 
-If your initial loss is 15, the output layer is badly scaled. If it is 2, you are leaking the answer — a broken causal mask or a missing shift. Interviewers ask "how do you know your model is set up correctly before you spend a week of compute" and this is the answer.
+If your initial loss is far above $\ln V$, the untrained model is confidently wrong: look for logits that are too large. If it is clearly below, look at the labels first. With a tied head, an untrained model already gives its *input* token a slightly higher score, so a missing shift lowers the starting loss.
+
+A broken causal mask usually does **not** show up here. Random weights have not yet learned to use the leaked token. That is why the script tests causality separately.

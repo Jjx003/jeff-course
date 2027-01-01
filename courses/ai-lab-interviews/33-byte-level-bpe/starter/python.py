@@ -190,11 +190,11 @@ def main():
     total_bytes = len(CORPUS.encode("utf-8"))
     ratios = []
     for size in (256, 300, 350, 400, 500):
-        m, _ = train_bpe(CORPUS, size)
+        m, v = train_bpe(CORPUS, size)
         n_tokens = len(encode(CORPUS, m))
         ratio = total_bytes / n_tokens
         ratios.append(ratio)
-        print(f"  vocab {size:>4}: {n_tokens:>4} tokens, {ratio:.2f} bytes/token")
+        print(f"  vocab requested {size:>4}, reached {len(v):>4}: {n_tokens:>4} tokens, {ratio:.2f} bytes/token")
     print(f"compression improves monotonically: {all(a <= b for a, b in zip(ratios, ratios[1:]))}")
     gains = [b - a for a, b in zip(ratios, ratios[1:])]
     print(f"gains diminish: {gains[-1] <= gains[0]}")

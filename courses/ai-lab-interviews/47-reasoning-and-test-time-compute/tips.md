@@ -1,7 +1,7 @@
 # Rapid-Fire: Reasoning and Test-Time Compute
 
 **"What is RLVR?"**
-> RL from verifiable rewards: replace the learned reward model with a checker — answer matching, unit tests, a proof checker. The reward is ground truth rather than a proxy, so there is almost nothing to hack and you can optimize far harder and longer than RLHF allows.
+> RL from verifiable rewards: replace the learned reward model with a checker — answer matching, unit tests, a proof checker. The reward is close to ground truth rather than a learned proxy, so there is far less to hack (mainly gaps in the checker, such as weak tests) and you can optimize far harder and longer than RLHF allows.
 
 **"Why does the KL penalty matter less here?"**
 > In RLHF the KL is what stops the policy exploiting a flawed reward model. A checker cannot be exploited that way, so the constraint is doing much less work.

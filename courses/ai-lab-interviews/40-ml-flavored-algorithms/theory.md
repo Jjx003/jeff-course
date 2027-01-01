@@ -3,15 +3,24 @@
 ## Top-k with a heap
 
 ```python
-heap = []                       # min-heap of (value, index)
+heap = []                       # min-heap of (value, -index); assumes k > 0
 for i, value in enumerate(logits):
+    item = (value, -i)
     if len(heap) < k:
-        heapq.heappush(heap, (value, i))
-    elif value > heap[0][0]:
-        heapq.heapreplace(heap, (value, i))
+        heapq.heappush(heap, item)
+    elif item > heap[0]:
+        heapq.heapreplace(heap, item)
 ```
 
-$O(n\log k)$ time, $O(k)$ space, against $O(n\log n)$ and $O(n)$ for a full sort. On a 128k-token vocabulary at every decoding step, that difference is the whole reason `torch.topk` exists rather than `torch.sort`.
+**Worked example:** take `logits = [5, 5, 9]` and `k = 2`. The exercise keeps the lower index when values tie, so the answer should be `[2, 0]`.
+
+- After two values, the heap holds `(5, 0)` and `(5, -1)`. Its root is `(5, -1)`, which represents index 1.
+- The value 9 arrives and replaces the root. Index 1 leaves and index 0 stays.
+- Sort the survivors by descending value, then ascending index: `[2, 0]`.
+
+With plain `(value, index)` entries, the root would be `(5, 0)`, so the wrong tied item would leave. Negating the index makes the *less preferred* item the smallest one. To practise, trace `[1, 9, 9]` with `k = 2` before writing the function, and handle `k = 0` separately.
+
+$O(n\log k)$ time, $O(k)$ space, against $O(n\log n)$ and $O(n)$ for a full sort. On a 128k-token vocabulary at every decoding step, avoiding a full sort can save useful work. In production code, use a library operation such as `torch.topk`; the heap is for learning the method and for streams.
 
 `heapreplace` rather than a pop followed by a push: one sift instead of two.
 
@@ -19,7 +28,7 @@ $O(n\log k)$ time, $O(k)$ space, against $O(n\log n)$ and $O(n)$ for a full sort
 
 - *"What if you only need the set, not the order?"* Quickselect: $O(n)$ average.
 - *"What if the stream does not fit in memory?"* The heap already handles it — it holds $O(k)$ regardless of $n$.
-- *"Ties?"* Decide and say so. Here they break by index, which makes the output deterministic and testable.
+- *"Ties?"* Choose a rule and say it aloud. Here the lower index wins, which makes the output deterministic and testable.
 
 ## Interval merging
 
@@ -38,8 +47,6 @@ Bin packing is NP-hard, so the answer is a greedy heuristic, and saying that imm
 The script reports the padding waste both ways. On the sample input, one sequence per bin wastes 67% of the token budget; packing brings it to 23%. That is compute you are otherwise spending on padding, and it is why every serious training pipeline packs.
 
 ## Binary search on the answer
-
-The pattern people miss, and the one with the most ML applications.
 
 If `check(x)` is monotone — true for all $x$ up to some boundary and false after — then you can binary search over $x$ even when $x$ is not an index into anything.
 

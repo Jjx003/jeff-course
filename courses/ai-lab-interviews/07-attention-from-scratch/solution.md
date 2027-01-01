@@ -23,7 +23,7 @@ Building it as `(S, S)` lets it broadcast across `(B, H, S, S)` for free. In a r
 
 `repeat_interleave(n_rep, dim=1)`. The failure mode is `repeat`, which produces the same shape with the wrong head ordering: query heads are grouped contiguously, so KV head 0 must serve query heads `0..n_rep-1`, which is exactly what interleaving gives.
 
-The memory-efficient production form is `x[:, :, None].expand(b, g, n_rep, s, dh).reshape(b, g * n_rep, s, dh)`, which avoids materializing a copy when the consumer can take a broadcast view.
+A common production form is `x[:, :, None].expand(b, g, n_rep, s, dh).reshape(b, g * n_rep, s, dh)`. The `expand` is a free view, but the `reshape` usually copies, because merging `g` with the stride-0 repeat axis is only possible as a view when `g == 1` or `n_rep == 1`. It gives the same ordering as `repeat_interleave`, not a memory saving.
 
 ## attention
 
@@ -36,7 +36,9 @@ return probs @ v
 
 `k.transpose(-2, -1)` and not `k.T` — on a 4-D tensor `.T` reverses every dimension.
 
-The `1/sqrt(head_dim)` is variance control: a dot product of two unit-variance vectors of length `d_h` has standard deviation `sqrt(d_h)`, so without the division softmax saturates as head dimension grows, and a saturated softmax has vanishing gradient.
+Inputs are `(B, H, S, head_dim)`, `scores` and `probs` are `(B, H, S, S)` with queries on rows and keys on columns, and the result is `(B, H, S, head_dim)`. The `~` is needed because `mask` is `True` where attention is allowed, while `masked_fill` fills where its argument is `True`.
+
+The `1/sqrt(head_dim)` is variance control. A dot product adds `d_h` terms; if the entries are independent with mean 0 and variance 1, the sum has variance `d_h` and standard deviation `sqrt(d_h)`. With `head_dim = 64`, typical scores are around 8 in size, and dividing by 8 brings them back to around 1. So without the division softmax saturates as head dimension grows, and a saturated softmax has vanishing gradient.
 
 `float("-inf")` rather than a large negative constant. Softmax subtracts the row max before exponentiating, so `-inf` becomes exactly zero probability. A finite sentinel like `-1e9` also gives exactly zero in fp32 and bf16 — the exponent underflows — but it overflows on a cast to fp16 (max 65504), and any pipeline that adds a second bias or mask after it can pull it back into range. `-inf` is unambiguous under all of that.
 
@@ -54,7 +56,7 @@ The asymmetry — `q` into `n_heads`, `k` and `v` into `n_kv_heads` — is the e
 
 ## Why the causality test is the important one
 
-The script perturbs the input at position `t` by a large amount and asserts every output before `t` is bit-identical. A shape assertion cannot catch `triu` where you meant `tril`, or a mask off by one, or masking after the softmax. This test catches all three.
+The script perturbs the input at position `t` by a large amount and asserts every output before `t` is unchanged to within `1e-6`. A shape assertion cannot catch `triu` where you meant `tril`, or a mask off by one, or masking after the softmax. This test catches all three.
 
 The reason it matters so much: a leaky causal mask makes training loss look *better*, because the model is reading the answer. You only find out at generation time, when the model is incoherent, after burning the compute.
 
@@ -62,7 +64,7 @@ The reason it matters so much: a leaky causal mask makes training loss look *bet
 
 `1e-5` against the fused kernel: `F.scaled_dot_product_attention` accumulates in a different order, so float32 differences around `1e-7` are expected and mean nothing.
 
-`1e-6` for causality and for the `G == H` equivalence: those must be exact, because they compare identical computations.
+`1e-6` for causality and for the `G == H` equivalence: those compare the same computation, so they should agree almost exactly.
 
 ## The follow-ups
 

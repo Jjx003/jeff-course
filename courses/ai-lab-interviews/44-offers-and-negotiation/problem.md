@@ -1,19 +1,30 @@
 # Offers, Negotiation, and Deciding
 
-The surprising thing about the job search is how much work remains **after** you get an offer.
+After an offer, there may still be team conversations, recruiter calls, and a decision to make. This module helps you understand the terms, ask for changes, and compare your options.
 
-There is an extended period of team-matching conversations, lunch visits, recruiter calls, and an overwhelming volume of email you feel guilty about not answering. And unlike interviews, this part cannot be conquered by studying — there is no equivalent of grinding LeetCode for negotiation.
+Many offers can be discussed, but not every employer has room to change every term. A polite, specific request is normal. Accepting an offer that already meets your needs is also a reasonable choice.
 
-What you can do is be deliberate, and most people are not.
+## Worked example: comparing two offers
 
-## Two things worth internalizing
+These figures are invented and cover four years before tax. They leave out bonuses, raises, and later equity grants.
 
-**Initial offers leave room by design.** Recruiters routinely say some version of *"I don't expect you to take our first offer."* That is not a trap; it is an invitation to a normal, expected part of the process. Not negotiating is leaving money on the table that was placed there for you to take.
+| | Offer A | Offer B |
+|---|---|---|
+| Base salary per year | \$200k | \$220k |
+| Sign-on payment | \$40k | \$0 |
+| Equity over four years | \$400k, private company | \$300k, public company |
+| **Total at stated value** | **\$1,240k** | **\$1,180k** |
 
-**You are outmatched, and that is fine.** The recruiter negotiates for a living and knows the market far better than you do. That asymmetry is real and it is not a reason to skip the conversation — it is a reason to prepare specifically, use your network for calibration, and script what you will say.
+Offer A looks \$60k better. But its shares may be hard to sell, so test that assumption:
 
-## The honest framing
+1. Cash from A is $4 \times 200 + 40 = 840$ thousand dollars.
+2. If you count A's equity at half its stated value, A is worth $840 + 200 = 1{,}040$ thousand. B is now ahead.
+3. The totals match when $840 + 400f = 1{,}180$, so $f = 0.85$. A leads on this measure only if you count its equity at more than 85% of the stated value.
 
-Putting energy into this for a few weeks can be worth, literally, years of work at the initial offer. That is an uncomfortable sentence and it is arithmetic, not exaggeration.
+The calculation does not say which job to take, or what the shares will be worth. Public shares can fall too. It shows which question matters: *when and how could I sell A's shares?* It also suggests a specific request, such as more base salary from A.
 
-And it remains true even if you would be happy with the first offer. Knowing your own values is good; declining to advocate for yourself is not the same thing.
+## What to practise
+
+Put your own written terms into the same table and mark every unknown. Then say one request aloud: "I am excited about the role. Could you look at a base salary of X?" Practise hearing both "yes" and "no".
+
+For tax, equity, or contract questions that could affect your decision, ask a qualified adviser. An example cannot account for your location or circumstances.

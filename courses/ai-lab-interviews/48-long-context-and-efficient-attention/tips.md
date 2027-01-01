@@ -4,7 +4,7 @@
 > Separate the three problems first: attention compute is $O(S^2)$, KV cache is $O(S)$ per sequence, and positional generalization just breaks. They have different fixes. Answering "FlashAttention" is wrong — it removed the $O(S^2)$ *memory* of the score matrix, not the FLOPs and not the cache.
 
 **"Which one actually binds?"**
-> At serving time, the cache — because it is multiplied by concurrent sequences while the FLOPs are not. Attention compute becomes half the model's FLOPs around $6d$ tokens, about 25k at $d = 4096$.
+> At serving time, the cache — because every concurrent sequence's cache has to sit in memory at once. Attention compute adds 50% on top of the $6ND$ estimate at $6d$ tokens (about 25k at $d = 4096$) and matches it at $12d$ (about 49k), where it is half the total.
 
 **"Explain MLA."**
 > Compress K and V into one latent per token, cache that, and up-project per head. The up-projections fold into $W_Q$ and $W_O$ because attention is bilinear, so at inference you attend against the latent directly and never materialize K and V.

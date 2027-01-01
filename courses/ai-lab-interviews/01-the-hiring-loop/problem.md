@@ -1,23 +1,24 @@
 # The Loop: What AI Labs Actually Test
 
-You do not need a PhD to get into a frontier lab. You need to survive a loop
-that was designed around people who have one — which means you need the thing a
-PhD is a proxy for, demonstrated directly, in about six hours of live
-conversation.
+An interviewer asks: **“If we double the length of a prompt, does the model need twice as much memory?”**
 
-That is the good news and the bad news. The credential is a filter on the way
-*in*. Once you are in the loop, the evidence is what you say and type in the
-room. Candidates with strong publication records fail these loops constantly,
-for a boring reason: **technical skills and knowledge are evaluated far more
-than research experience.** Your CV gets you the first call. It does not answer
-"what is 5D parallelism", and it does not implement multi-head attention.
+Before reaching for a formula, ask what we’re counting. The model’s weights stay the same. The stored notes it keeps about previous tokens grow with the prompt. Suppose the weights take 6 GB and the notes take 1 GB. Doubling the prompt doubles the notes to 2 GB. Counting just those two items, we go from **7 GB to 8 GB**, not 14.
 
-This course is built around that fact.
+Those notes are called the **key–value cache**. You’ll learn how to calculate its size in module 25. For now, notice the interview skill you just practiced: name what changes, hold the rest fixed, and test the claim with small numbers.
+
+## Where to start
+
+You’ll need basic Python and some familiarity with training a model. You can refresh the math as you go.
+
+- **Rusty on notation?** Start with the two-example calculation in module 2. If probability is the sticking point, jump to the coin flips in module 35. Neither requires running code.
+- **Preparing for a coding screen?** Try module 3 with notes first. Then close your notes and explain how you know the gradients are right.
+- **Preparing for a research discussion?** Take one project to module 41. Practice explaining what you measured and what else could explain the result.
+
+An interview **loop** is the set of conversations and exercises a company uses to make a hiring decision. The job description and recruiter are your best guides to which parts of this course to prioritize.
 
 ## What the loop looks like
 
-A typical Research Scientist / Research Engineer / MTS loop at a large lab runs
-5–8 interviews after the recruiter screen, drawn from six recurring formats.
+Here’s one possible sequence. The six branches are formats you might encounter, not six required interviews.
 
 ```mermaid
 flowchart LR
@@ -34,58 +35,28 @@ flowchart LR
   F --> G["Offer and<br/>negotiation"]
 ```
 
-The mix depends on the role. Research Engineer loops lean toward ML coding,
-systems, and general coding. Research Scientist loops add a research discussion
-and sometimes a job talk. MTS at a smaller lab is often the most implementation-
-heavy of the three. Ask the recruiter for the breakdown — they will usually tell
-you, and that answer is the single highest-value piece of information you can
-get before a loop.
+A Research Engineer role might emphasize coding and systems. A Research Scientist role might include a talk about your work. Member of Technical Staff (MTS) can mean either. Ask the recruiter: “Which rounds involve live coding? What tools can I use? Should I prepare a talk?”
 
 ## The six formats
 
-| Format | Frequency | What it scores | Where it lives in this course |
-|---|---|---|---|
-| **ML coding** | Most common by far | Can you write correct PyTorch, fast, without help? | Modules 3, 7–10, 16, 18, 26, 30, 33 |
-| **General coding** | Common | Data-structure fundamentals, often with an ML skin | Modules 39–40 |
-| **Technical discussion** | Common | Breadth (rapid-fire) or research taste (experiment design) | Modules 13–28, 43 |
-| **Research discussion** | Scientist roles | Can you explain and defend a body of work? | Module 41 |
-| **Math** | Occasional, company-specific | Probability, linear algebra, calculus under pressure | Modules 35–38 |
-| **Behavioral** | Always | Judgment, collaboration, and prepared honesty | Module 42 |
-
-Two of these deserve immediate emphasis because they are where prepared
-candidates separate from unprepared ones.
-
-**ML coding is the load-bearing format.** Implementing or debugging a
-transformer comes up so often that it should be muscle memory. Not "I understand
-attention" — that is table stakes. You should be able to produce a correct
-causal multi-head attention block, with the mask, the scaling, the head reshape,
-and the KV cache, in fifteen minutes, from an empty file, with no autocomplete,
-while talking. This course spends five modules getting you there and then makes
-you debug a deliberately broken one.
-
-**Technical discussion in rapid-fire mode is pure recall.** "What are the ways
-of encoding positional information?" "What is the difference between PPO and
-GRPO?" "Why does GQA exist?" There is no thinking your way to these under
-pressure. Either the fact is loaded or it is not. That is exactly what spaced
-repetition is for, which is why this course carries flashcard decks alongside
-the readings rather than treating them as a novelty.
+| Format | Practice question | Modules |
+|---|---|---|
+| ML coding | How would you test that a transformer cannot see future tokens? | 3, 7–10, 16, 18, 26, 30, 33 |
+| General coding | How do you find the largest ten items without sorting everything? | 39–40 |
+| Technical discussion | What sets the memory limit when serving a model? | 13–28, 43 |
+| Research discussion | What evidence would change your conclusion? | 41 |
+| Math | How long do you expect to wait for two heads in a row? | 35–38 |
+| Behavioral | When did a teammate change your mind? | 42 |
 
 ## What "prepared" actually means
 
-Three specific standards, which the rest of this course is calibrated to:
+Try these three checks on the opening question:
 
-1. **You can implement it with the assistant off.** Practice with AI assistance
-   completely disabled. You will badly underestimate your reliance otherwise —
-   the gap between "I know this" and "I can type this" is invisible until the
-   moment it costs you an offer.
-2. **You can defend the number.** Not "the KV cache is big" but "two bytes times
-   two for K and V, times 32 layers, times 8 KV heads, times 128 head dim, times
-   4096 tokens — about 0.5 GB per sequence, so at batch 64 the cache alone is 34
-   GB, which is why we quantize it."
-3. **You have an opinion.** Interviewers at labs are not looking for a lookup
-   table. When you say "I would use GQA here," expect "why not MQA?" and have an
-   answer that references quality degradation and the memory-bandwidth
-   arithmetic, not vibes.
+1. **Can you implement it?** Write a function that takes the fixed memory, the starting cache size and a length multiplier. Check that a multiplier of one returns 7 GB.
+2. **Can you defend the estimate?** Explain why only the 1 GB changes. Name something we ignored, such as temporary memory used while processing the prompt.
+3. **Can you adapt it?** Suppose two requests share one copy of the weights but each needs its own 2 GB cache. Predict the total before reading on.
+
+**Check:** It’s 10 GB: 6 GB once, plus 2 GB twice. If you got 16 GB, you counted the weights twice. That’s the sort of assumption worth saying out loud.
 
 ## An eight-week plan
 

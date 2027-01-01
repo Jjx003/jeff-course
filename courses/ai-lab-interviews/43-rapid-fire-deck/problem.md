@@ -1,19 +1,31 @@
 # Deck: Rapid Fire
 
-Forty-two cards, drawn from the whole course, in the form the rapid-fire technical discussion actually uses.
+Forty-two cards, drawn from the whole course, for practising short technical answers.
 
-This deck is different from the others. The earlier decks teach; this one **rehearses delivery**. Every answer here is short enough to say in under thirty seconds, because that is the budget you get before the interviewer moves on.
+Earlier decks introduce the ideas. This one helps you recall them and say them clearly, usually in under thirty seconds.
 
 ## How to use it
 
-**Answer out loud, at conversational speed, in one breath.** If you find yourself constructing the answer while speaking, grade it *Again* — that hesitation is exactly what the format penalizes.
+1. Answer aloud before turning the card.
+2. Compare the meaning, not the exact wording.
+3. Grade *Again* if you missed the main idea or had to work it out from scratch. A short pause to think is fine.
+4. If the explanation itself is unclear, return to the relevant module before repeating the card.
 
-**Do not add.** These answers are already the right length. Rehearsing a two-minute version of a thirty-second answer trains the wrong thing: in a rapid-fire round, over-answering costs you the questions you would have got right.
+## Worked example: a short answer with a reason
 
-**Answer the question that was asked, then stop.** Interviewers use silence to see if you will fill it. Filling it with hedging turns a good answer into an uncertain one.
+*"Why use grouped-query attention (GQA)?"*
 
-## A note on not knowing
+- **Answer the question:** it makes the key-value (KV) cache smaller.
+- **Give the reason:** several query heads share one set of keys and values.
+- **Check it with a number:** with 32 query heads and 8 KV heads, the cache is $8/32 = 1/4$ of its size with 32 KV heads.
+- **Add one trade-off:** sharing too aggressively can reduce quality.
 
-You will hit questions you cannot answer. "I do not know that one" costs you almost nothing when the other twelve answers were crisp. Bluffing costs you a great deal, because the follow-up will catch it and now the interviewer is discounting everything else you said.
+Spoken: "GQA shares keys and values across groups of query heads. Going from 32 KV heads to 8 makes the cache four times smaller, which leaves room for more requests. Too much sharing can hurt quality."
 
-Practice saying it. It is a skill.
+Then stop. The interviewer can ask for more detail. The saving depends on the head counts, so a different model will give a different ratio.
+
+## When you do not know
+
+Say which part you know and which part you do not: "I know GQA reduces the cache, but I do not remember the quality results." Avoid filling the gap with a guess presented as fact.
+
+The deck practises recall. It does not practise long derivations, coding, or unexpected follow-ups, so use the coding modules and a practice partner for those.

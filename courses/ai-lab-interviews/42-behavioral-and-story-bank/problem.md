@@ -1,12 +1,26 @@
 # The Behavioral Interview and Your Story Bank
 
-This is the module people skip, and it is the one with the highest ratio of outcome to effort in the entire course.
+Behavioral questions ask for specific examples of how you worked. Recalling an old event and explaining it clearly at the same time is hard, even when the experience was a good one. Preparing a few true stories in advance makes the recall easier.
 
-Here is the failure mode, and it is common enough to be worth stating plainly: a technically excellent, genuinely collaborative person walks into a behavioral interview thinking *I am obviously well-behaved, this will be fine*, is asked "tell me about a time you disagreed with a colleague", and comes up completely blank.
+## Worked example: making a story specific
 
-It is not a character flaw. **Reconstructing a hazy memory and narrating it well are two hard cognitive tasks, and doing both at once under evaluation is genuinely difficult.** The interview does not test whether you have good stories. It tests whether you can retrieve one in four seconds.
+Question: *"Tell me about a time you disagreed with a colleague."*
 
-The fix is entirely mechanical: build the stories in advance so that during the interview you are **retrieving**, not **reconstructing**.
+**First draft:** "We disagreed about an evaluation, but we talked it through and it went well."
+
+This leaves out the decision, your part in it, and the outcome. Ask what each missing detail would show:
+
+- **What was at stake?** We had two days before choosing a model.
+- **What was the disagreement?** My colleague wanted to use the existing benchmark. I thought it missed long documents.
+- **What did I do?** I proposed a small test that could change either of our minds: 50 long documents, scored without model names.
+- **What happened?** The ranking did not change. I agreed to use the existing benchmark, and we kept the small set as a regression check.
+- **What did I learn?** I now suggest a quick test before arguing for a larger process.
+
+**Revised answer:** "We had two days to choose a model. My colleague wanted our existing benchmark; I worried that it missed long documents. I proposed scoring 50 long documents without model names. The ranking stayed the same, so I agreed with her approach, and we kept the small set as a regression check. I now look for a quick test before pushing for a bigger change."
+
+The speaker was not proved right, and the story still shows judgment. This example is fictional: build yours from events you can discuss truthfully, and leave out confidential details.
+
+Practice means writing your own facts, telling the story aloud in about two minutes, and answering a follow-up such as "What would have changed your mind?"
 
 ## What this interview actually measures
 
@@ -18,7 +32,7 @@ The fix is entirely mechanical: build the stories in advance so that during the 
 
 ## The question families
 
-Almost every behavioral question is one of these eight:
+These eight families cover many common questions:
 
 1. Tell me about a time you disagreed with someone.
 2. Tell me about a project that failed, or that you got wrong.
@@ -29,4 +43,4 @@ Almost every behavioral question is one of these eight:
 7. Tell me about competing priorities, or something you had to drop.
 8. Tell me about something you are proud of.
 
-Eight to twelve well-prepared stories cover all of them, because good stories map onto multiple questions.
+Start with three stories that cover different families. Work towards eight to twelve if you have several interviews ahead; one story can often answer more than one question.

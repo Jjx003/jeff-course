@@ -63,6 +63,10 @@ Shapes, which you should be able to recite:
 | Output before merge | $(B, H, S, d_h)$ |
 | Output after merge and $W_O$ | $(B, S, d)$ |
 
+Read the axes as array indices. $B$ is the number of sequences in the batch, $S$ the number of tokens, $d$ the numbers stored per token, and $H$ the number of heads (independent attention tables). So `scores[b, h, i, j]` means: in sequence `b`, head `h`, how well does the query at token `i` match the key at token `j`? In Python, $QK^{\top}$ is `Q @ K.transpose(-2, -1)`: the transpose swaps only the last two axes, and `@` treats the earlier ones as a batch. Softmax uses `dim=-1` because each query's weights must sum to 1 across the keys `j`.
+
+> **Worked example (one query, by hand):** Take the second token of three, with scaled scores `[2, 1, 5]`. The third token is in the future, so the mask turns the row into `[2, 1, -inf]`. Softmax gives about `[0.731, 0.269, 0]`. If the values are the single numbers `[10, 20, 30]`, the output is $0.731 \cdot 10 + 0.269 \cdot 20 \approx 12.7$. Real values are vectors of length $d_h$, and the same weights apply to every component.
+
 ![Three panels. Left: standard deviation of attention logits against head dimension, growing as the square root of head dimension without scaling and staying flat with it. Middle: mean maximum softmax probability, approaching 1.0 without scaling. Right: the summed softmax Jacobian, collapsing toward zero without scaling.](/courses/ai-lab-interviews/attn-softmax-scaling.svg)
 
 ## Why divide by $\sqrt{d_k}$
@@ -81,11 +85,15 @@ Standard deviations do *not* add — you take the square root at the end. A typi
 
 **Step 3 — why large logits break the softmax.** Softmax exponentiates. If two logits differ by 11, their probabilities differ by a factor of $e^{11} \approx 60{,}000$, so one entry takes essentially all the mass and the rest get essentially none. The distribution has **saturated**: it is one-hot in all but name.
 
-**Step 4 — why saturation stops learning.** This is the part that makes it a real problem rather than an aesthetic one. The softmax Jacobian is
+**Step 4 — why saturation stops learning.** Training needs to know how the weights respond when a score is nudged. Write $z$ for one row of scores and $p$ for the weights softmax makes from it. The **Jacobian** is the table of all those responses: entry $(j, i)$ says how fast weight $p_j$ changes as score $z_i$ changes. For softmax it is
 
 $$\frac{\partial p_j}{\partial z_i} = \begin{cases} p_j(1-p_j) & i = j \\ -p_j p_i & i \ne j \end{cases}$$
 
-Look at what happens at both extremes. If $p_j \approx 1$ then $p_j(1-p_j) \approx 0$. If $p_j \approx 0$ then $p_j(1-p_j) \approx 0$ as well, and the off-diagonal $-p_jp_i$ is a product of two near-zero numbers. Every entry of the Jacobian is tiny, so almost no gradient flows back through the softmax — and since $W_Q$ and $W_K$ are *upstream* of it, they receive almost no learning signal. The attention pattern freezes at whatever the initialisation happened to produce.
+The top case is a score's effect on its own weight; the bottom case is its effect on a competitor's, negative because the weights share a fixed total of 1.
+
+Try it with two scores. If they are equal, $p = [0.5, 0.5]$ and the diagonal entry is $0.5 \times 0.5 = 0.25$. If they differ by 11, $p \approx [0.99998, 0.00002]$ and the same entry is about $0.00002$, over ten thousand times smaller.
+
+The general case works the same way. If $p_j$ is near 1 or near 0, then $p_j(1-p_j) \approx 0$. Each off-diagonal entry $-p_jp_i$ is also near 0, because at most one weight can be near 1, so at least one factor is tiny. Every entry of the Jacobian is tiny, so almost no gradient flows back through the softmax — and since $W_Q$ and $W_K$ are *upstream* of it, they receive almost no learning signal. The attention pattern freezes at whatever the initialisation happened to produce.
 
 **The fix.** Divide the scores by $\sqrt{d_k}$ before the softmax. Dividing a random variable by $c$ divides its variance by $c^2$, so
 
@@ -147,11 +155,17 @@ Add a bias to the attention scores that depends on the distance $i - j$. T5 lear
 
 ![Three panels. Left: cosine of the rotation angle against token position for five channel pairs, showing wavelengths from 6 to nearly 20000 tokens. Middle: wavelength against channel pair index on a log scale, a straight line. Right: the dot product of a rotated query and key against relative offset, with three different absolute base positions falling exactly on top of one another.](/courses/ai-lab-interviews/rope-frequencies.svg)
 
-Rather than adding anything, RoPE **rotates** Q and K by an angle proportional to position, in 2-D subspaces of the head dimension. For a pair of channels $(2i, 2i+1)$ at position $m$:
+Rather than adding anything, RoPE **rotates** Q and K by an angle proportional to position. Take one head's query vector, of length $d_h$, and split it into pairs of numbers: `q[0:2]`, `q[2:4]`, and so on. Treat each pair as an arrow on a flat page and turn it. A token at position $m$ has pair $i$ turned by the angle $m\theta_i$, in radians, where $\theta_i$ is that pair's turn per token. Here $i$ counts pairs from 0 to $d_h/2 - 1$; it is not a token position. Early pairs turn quickly and later pairs slowly, like the hands of a clock.
+
+For the pair of channels $(2i, 2i+1)$ at position $m$:
 
 $$\theta_i = \frac{1}{10000^{2i/d_h}}, \qquad \begin{pmatrix} q'_{2i} \\ q'_{2i+1}\end{pmatrix} = \begin{pmatrix}\cos m\theta_i & -\sin m\theta_i \\ \sin m\theta_i & \cos m\theta_i\end{pmatrix}\begin{pmatrix} q_{2i} \\ q_{2i+1}\end{pmatrix}$$
 
-**Key idea (why RoPE is relative):** Because a rotation by $m$ followed by the inverse rotation by $n$ is a rotation by $m-n$, the dot product $q_m' \cdot k_n'$ depends only on the *relative* offset $m-n$. Absolute position enters the computation, but only relative position survives into the attention scores.
+The $2 \times 2$ matrix is just the standard "turn this arrow" operation. In Python, for one pair with `a = m * theta`, it is `(q0*cos(a) - q1*sin(a), q0*sin(a) + q1*cos(a))`.
+
+> **Worked example (only the gap matters):** Let one pair have $\theta = 0.1$, and let the unrotated query and key pairs both be $(1, 0)$. Put the query at position 7 and the key at position 5. They turn by 0.7 and 0.5 radians, so the angle between them is 0.2 and their dot product is $\cos(0.2) \approx 0.98$. Move them to positions 107 and 105: both turn much further, but the angle between them is still 0.2 and the score is still 0.98.
+
+**Key idea (why RoPE is relative):** A dot product depends on the angle between two arrows, not on where both are pointing. Turning the query by $m\theta_i$ and the key by $n\theta_i$ changes the angle between them by $(m-n)\theta_i$. So, for given query and key contents, $q_m' \cdot k_n'$ depends on position only through the *relative* offset $m-n$. Absolute position enters the computation, but only relative position survives into the attention scores.
 
 **Why this is better in practice:**
 

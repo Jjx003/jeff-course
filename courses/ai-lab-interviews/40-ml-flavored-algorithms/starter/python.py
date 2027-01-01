@@ -28,9 +28,12 @@ def top_k_indices(logits, k):
     This is top-k sampling. A size-k MIN-heap, because you need cheap access
     to the smallest of your current best k in order to evict it.
 
-    TODO 1: keep a size-k MIN-heap of (value, index). Push until it holds k,
+    TODO 1: keep a size-k MIN-heap of (value, -index). Push until it holds k,
     then replace the root whenever a larger value arrives. Return the indices
     sorted by descending value, breaking ties by ascending index.
+
+    Why -index: among equal values the root must be the HIGHEST index, so that
+    is the one evicted. With (value, index) you would evict the lowest.
 
     A min-heap for the k LARGEST: you need constant-time access to the
     smallest of your current best k, because that is the one you evict.

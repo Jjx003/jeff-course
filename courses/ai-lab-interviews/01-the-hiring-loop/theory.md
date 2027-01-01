@@ -2,16 +2,16 @@
 
 ## ML coding
 
-**Shape.** 45 minutes, a shared editor, sometimes with execution and sometimes without. You are asked to implement something: an architecture component, a decoding strategy, a loss function, a classical ML algorithm, or occasionally something odd that tests whether you can think in tensors at all.
+**Practice setup.** Set aside 45 minutes and use a shared editor. Try one session with a Run button and one without. You are asked to implement something: an architecture component, a decoding strategy, a loss function, a classical ML algorithm, or occasionally something odd that tests whether you can think in tensors at all.
 
-**What is actually being scored:**
+**What to check after a practice session:**
 
 - **Correctness under a clock.** Does it run, and produce the right shapes and the right numbers?
 - **Tensor fluency.** Do you reach for the right operation, or do you write a Python loop over the batch dimension? Do you know what `view` vs `reshape` vs `permute` do to strides, and when `.contiguous()` is required?
 - **Debugging method.** Something will be wrong. The interviewer is watching how you find it. Printing shapes is not embarrassing; guessing is.
 - **Narration.** You are expected to talk. Eight silent minutes reads as being stuck even when you are not.
 
-**Frequent prompts, roughly in order of how often they appear:**
+**Prompts to try:**
 
 - Multi-head causal self-attention from scratch.
 - A full transformer block, then a full decoder-only LM.
@@ -32,7 +32,7 @@ Ordinary data-structures-and-algorithms work, frequently wearing an ML costume: 
 
 This format splits into two very different interviews that share a name.
 
-**Rapid-fire breadth.** A list of questions, thirty seconds to three minutes each. *Name the ways of encoding position. Why RMSNorm instead of LayerNorm? What is 5D parallelism? PPO versus GRPO? What breaks first when you scale context to 128k?* The goal is to signal that you have the field loaded. Hedging and half-answers score badly; so does bluffing, because the follow-up will catch it. "I do not know that one" costs you almost nothing when the other twelve answers were crisp.
+**Short technical answers.** Practice giving a claim, a reason, and a limit in under a minute. For example: *Why does a longer prompt take more work to process?* “Each new token can look back at all earlier ones. With four tokens that’s 1 + 2 + 3 + 4 = 10 comparisons, counting each token itself. With eight it’s 36. That’s close to four times the work for this step, but it doesn’t mean the whole model takes four times as long.” If you’re unsure about another step, name what you would measure.
 
 **Experiment design.** An extended conversation about one problem: *How would you find out whether this model memorized the eval set?* or *You want to know if a bigger vocabulary helps. Design the experiment.* You will be pushed on your choices, handed hypothetical results, and asked what you would run next. This is the interview that most resembles the job. It rewards saying explicitly what would change your mind.
 

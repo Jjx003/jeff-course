@@ -37,7 +37,7 @@ A structure that works:
 
 **"Why didn't you try X?"** — Often they are right, and saying so is fine. "We considered it; we ruled it out because Y, and in hindsight that reasoning was weaker than I thought" is a strong answer. Defending a decision you no longer believe is a weak one.
 
-**"How do you know it wasn't just Z?"** — They are asking about a confound. Either you controlled for it (say how) or you did not (say so, and say what experiment would settle it). Inventing a control you did not run is the one genuinely fatal move, because they will keep pulling.
+**"How do you know it wasn't just Z?"** — They are asking about a confound. Either you controlled for it (say how) or you did not (say so, and say what experiment would settle it). Keep the evidence separate from your proposed test: “We didn’t control for Z. I’d repeat both runs with Z fixed and compare the gap.”
 
 **"What if I told you the result doesn't replicate?"** — Sometimes a stress test rather than a real claim. The good response is curiosity: what setup, what differences, which direction. Defensiveness scores badly; so does immediate capitulation.
 

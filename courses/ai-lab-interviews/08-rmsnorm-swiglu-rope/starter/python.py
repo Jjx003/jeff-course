@@ -111,8 +111,9 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, offset: in
         out_even = x1 * cos - x2 * sin
         out_odd  = x1 * sin + x2 * cos
 
-    Get the signs right. Flipping one gives a reflection, which is not
-    orthogonal and destroys the relative-position property the tests check.
+    Get the signs right. Flipping just one of the four gives a matrix that is
+    not orthogonal in general (so neither a rotation nor a reflection): norms
+    change and the relative-position property the tests check is lost.
     """
     raise NotImplementedError
 

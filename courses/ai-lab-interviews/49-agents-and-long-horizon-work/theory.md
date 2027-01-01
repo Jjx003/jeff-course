@@ -2,7 +2,15 @@
 
 Start with the arithmetic, because it drives every design decision that follows.
 
-If a task takes $n$ steps and each succeeds independently with probability $p$, the task succeeds with probability $p^n$.
+If a task takes $n$ steps and each succeeds independently with probability $p$, the task succeeds with probability $p^n$. **Independently** means one step's outcome does not change another's odds, which is what lets you multiply: two steps at 0.9 both succeed $0.9 \times 0.9 = 0.81$ of the time, and $p^n$ is that product over $n$ steps.
+
+```python
+0.99 ** 70        # 0.495: 99% per step, 70 steps
+0.99 ** 100       # 0.366
+0.90 ** (1/100)   # 0.99895: per-step p needed for 90% over 100 steps
+```
+
+The last line runs the formula backwards: to solve $p^{100} = 0.9$, take the 100th root. The allowed failure rate per step, $1 - p \approx 0.1\%$, is the **error budget**.
 
 ![Two panels. Left: end-to-end success against number of steps, for per-step reliability 90, 95, 99 and 99.9 percent, with a dashed line at 50 percent that the 99 percent curve crosses near step 70. Right: the per-step error budget required to hit 50, 90 and 99 percent end-to-end success, against task horizon on log axes, falling to about 0.1 percent for a 100-step task at 90 percent.](/courses/ai-lab-interviews/agent-horizon.svg)
 
@@ -16,6 +24,8 @@ If a task takes $n$ steps and each succeeds independently with probability $p$, 
 - **Verify** cheaply and often — a test suite, a type checker, a schema — so errors surface one step after they happen rather than forty.
 - **Make failure legible.** A tool that returns a clear error the model can act on is worth more than one that silently returns something plausible.
 - **Bound the blast radius.** Actions that cannot be undone deserve a confirmation step, for the same reason you would want one.
+
+**Tiny example:** a 20-step task at 95% per step succeeds $0.95^{20} \approx 36\%$ of the time. Now add a check that catches 80% of failures and allows one retry. A step succeeds if it works first time, or if it fails, is caught, and then works: $0.95 + 0.05 \times 0.8 \times 0.95 = 0.988$. The task now succeeds $0.988^{20} \approx 79\%$ of the time, with the same model. (This assumes a failed step can be safely undone and the retry is a fresh, independent attempt.)
 
 A model that fails loudly and recovers beats a model that is slightly more accurate and fails silently.
 
@@ -44,9 +54,9 @@ Every step appends observations. Tool outputs are verbose — a file listing, a 
 
 **Tool use as a token problem.** Tool calls are just structured tokens. The base capability comes from pretraining data containing code and structured output; SFT on demonstrations teaches the format and when to reach for which tool. This gets you a model that calls tools competently and plans badly.
 
-**RL over trajectories** is what improves the planning, and it is much harder than single-turn RL:
+**RL over trajectories** is what improves the planning. A **trajectory** is the full record of one attempt: action, observation, action, and so on to the end. A **rollout** is the act of generating one. This is much harder than single-turn RL:
 
-- The reward arrives at the end of a long trajectory, so credit assignment across steps is genuinely hard — the classic sparse-reward problem, at a scale where each episode is expensive.
+- The reward arrives at the end of a long trajectory, so credit assignment (working out which steps deserve the praise or blame) is genuinely hard. If a 50-step run ends with reward 0, that single number does not say whether step 3 or step 41 broke it — the classic sparse-reward problem, at a scale where each episode is expensive.
 - Episodes are slow and stateful. You cannot batch 512 rollouts of a task that mutates a real filesystem without 512 sandboxes.
 - The environment is part of the training loop, so environment engineering *is* research engineering. A meaningful share of the work at labs doing this is building and maintaining sandboxes.
 
@@ -63,7 +73,7 @@ Every property that makes single-turn evaluation tractable is absent here.
 
 The practical consequences:
 
-- Report **pass@1 with confidence intervals over many trials**, not a single run. Single-run agentic numbers are close to meaningless and treating them as meaningful is a red flag.
+- Report **pass@1 with confidence intervals over many trials**, not a single run. **Pass@1** is the success rate when the agent gets one attempt per task; a **95% confidence interval** is the range of true success rates reasonably compatible with what you saw. Seven successes in 10 trials is "70%", but the interval runs from about 40% to 89%; 70 in 100 narrows it to about 60% to 78%. Two agents scoring 6/10 and 8/10 are not clearly different. Single-run agentic numbers are close to meaningless and treating them as meaningful is a red flag.
 - Measure **cost alongside success**: an agent that succeeds by spending 4M tokens is a different product from one that succeeds in 200k, and the raw success rate hides that entirely.
 - **Look at trajectories, not just outcomes.** The failure modes you care about — a destructive action, a fabricated result — often occur inside runs that succeeded.
 - **Report the harness.** Scaffolding, tool set, retry policy, and context strategy affect results as much as the model does, which is why cross-paper agentic comparisons are so unreliable.

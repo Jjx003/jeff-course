@@ -4,9 +4,13 @@
 
 **The bf16 comparison shows no improvement from the upcast.** Your upcast is not actually reaching the reduction — check that `.float()` happens before `.pow(2).mean()`, not after.
 
-**SwiGLU parameter count is off by a third.** You sized all three matrices at `4d` instead of `8d/3`, or forgot that `w_down` is `(d_ff, d)` not `(d, d_ff)`.
+**SwiGLU has 50% too many parameters.** You sized all three matrices at `4d` instead of `8d/3`, giving `12d^2` instead of `8d^2`.
 
-**RoPE changes the vector norm.** Then it is not a rotation. Usually a sign error: the correct pair is `(x1*cos - x2*sin, x1*sin + x2*cos)`. Flipping a sign gives a reflection, which does not preserve the relative property.
+**SwiGLU raises a shape error at the end.** `w_down` maps hidden back to model size, so it is `nn.Linear(d_ff, d)`, not `nn.Linear(d, d_ff)`.
+
+**RoPE changes the vector norm.** Then it is not a rotation. Usually a sign error: the correct pair is `(x1*cos - x2*sin, x1*sin + x2*cos)`. For example, turn `(1, 1)` by 45 degrees, where `cos` and `sin` are both about 0.707. The correct result is `(0, 1.414)`, the same length as before. With `+` in the first line you get `(1.414, 1.414)`, which is longer.
+
+**Norms and relative scores pass, but outputs disagree with another implementation.** You may have flipped *both* `sin` signs. That is still a valid rotation, just clockwise, so the script's checks can pass. It does not match the convention used here or weights trained with it.
 
 **The relative-position test fails.** Check you applied the *same* cache to Q and K, and indexed it by absolute position for each. If you index Q at position `m` and K at position `0` regardless, the test fails in exactly this way.
 

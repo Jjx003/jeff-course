@@ -1,27 +1,38 @@
 # Research Discussion and the Job Talk
 
-The research discussion is the interview that most resembles the job, and the one most people prepare least for — because it feels like something you already know how to do. You have given this talk. You have answered these questions at poster sessions.
-
-The catch is that a research interview is not a conference presentation. The interviewer is not evaluating whether the work was good; that was settled by the fact that you got the interview. They are evaluating **how you think about problems**, and specifically:
+A research discussion asks you to explain the reasoning behind your work, not only its results. Four questions are especially useful to prepare:
 
 - Why did you choose *this* problem?
 - What did you believe before, and what do you believe now?
 - What would you do differently?
 - What would you do next?
 
-Those four questions are the interview. The paper is the excuse to ask them.
+The same questions suit a paper, an internal system, or a substantial personal project.
 
 ## If you do not have publications
 
 This module still applies, and the format is friendlier than people expect. The question becomes *"tell me about the hardest technical thing you have built"*, and the same four questions follow.
 
-What matters is that you can articulate a decision you made, the alternatives you rejected, the evidence that settled it, and what you would change. A well-told engineering story about a system you designed under real constraints beats a poorly-told paper story every time — and interviewers at labs know that most of the best engineers they have hired did not have a publication record.
+Describe a decision you made, the alternatives you rejected, the evidence that settled it, and what you would change.
 
-## The framing that changes the interview
+## Worked example: answering "how do you know?"
 
-Interviewers are tired. They have read your CV in the ten minutes before the call. Your job in the first two minutes is to give them a **compact, correct model of what you do** that they can hold for the next hour.
+Suppose you added a cache to a service and p99 latency (the time that 99% of requests beat) fell from 1.2 s to 340 ms. The interviewer asks, *"How do you know the cache caused that?"*
 
-That means tailoring. Not lying — tailoring. The same body of work can be honestly framed as "efficiency of language models" or "how tokenization affects downstream behavior" or "building evaluation infrastructure", and which of those you lead with should depend on the role. Hitting the keywords that make your relevance obvious is a kindness to a tired interviewer, and it is the difference between them spending the hour engaged and them spending it reorienting.
+1. **State the observation.** Latency fell by about 72% after the release.
+2. **Name another explanation.** Traffic may also have fallen that week.
+3. **Say what you checked.** "We replayed the same requests at the same rate, with the cache on and off. Most of the improvement remained."
+4. **State the limit.** "The replay used one region, so I would not claim the same gain elsewhere."
+
+If you never ran the replay, change step 3: "We did not separate those causes. I would replay a fixed set of requests with the cache on and off." That answer is honest and still shows how you reason. The numbers here are invented; use only results and checks from your own work.
+
+To practise, write one claim from your project, one rival explanation, and the evidence that separates them. Then explain it aloud to someone who will ask follow-ups. Reading the example is not a substitute for that exchange.
+
+## Choosing where to start
+
+Your interviewer may have had little time to read your CV. Use the first two minutes to explain what you work on and why it is relevant to this role.
+
+The same work can honestly be introduced as "efficiency of language models", "how tokenization affects downstream behavior", or "building evaluation infrastructure". Lead with the part closest to the team's work, and keep the facts the same in every version.
 
 ## What gets asked
 

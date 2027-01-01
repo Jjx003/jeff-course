@@ -14,13 +14,13 @@ The starter contains a complete decoder-only LM with **six seeded bugs**. Every 
 
 ## Why the probe ordering matters
 
-A failure at the bottom of the list tells you almost nothing while anything above it is broken. "The model does not learn" is compatible with all six bugs at once. "`causal_mask(6)` is not lower-triangular" is compatible with exactly one.
+A failure at the bottom of the list tells you almost nothing while anything above it is broken. "The samples are bad" could be any of the six bugs. "`causal_mask(6)` is not lower-triangular" points at one function.
 
 This is the entire method, and it is what the interviewer is actually watching for. Bisect the system, not the symptom.
 
 ## A warning about check 9
 
-The end-to-end memorization check is the **least** informative probe in the file, and one of the seeded bugs will make it pass while the model is deeply broken. Watch for that when it happens — it is the most valuable thing in the module.
+The end-to-end memorization check is the **least** informative probe in the file, and its loss check can pass while the model is deeply broken. Watch for that when it happens — it is the most valuable thing in the module.
 
 ## The six bug classes
 

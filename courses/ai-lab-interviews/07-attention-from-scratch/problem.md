@@ -4,10 +4,25 @@ This is the interview. If you prepare for exactly one implementation, prepare fo
 
 You will build causal multi-head self-attention from projections up, then generalize it to grouped-query attention, and verify both against `torch.nn.functional.scaled_dot_product_attention` — the fused kernel that production serving stacks actually call.
 
+## Read the letters first
+
+Each letter below is the length of one tensor axis:
+
+| Letter | Meaning | In this script |
+|---|---|---|
+| `B` | sequences in the batch | 2 |
+| `S` | tokens per sequence | 16 |
+| `d` | numbers per token | 64 |
+| `H` | query heads | 8 |
+| `dh` (written $d_h$ in math) | numbers per token *per head*, `d // H` | 8 |
+| `G` | key/value heads, `G <= H` | 8 for MHA, 2 for GQA |
+
+So `q[b, h, i]` is a list of `dh` numbers: what token `i` of sequence `b` is looking for, according to head `h`.
+
 ## What to implement
 
 1. `split_heads` and `merge_heads` — the reshape/transpose pair that turns $(B, S, d)$ into $(B, H, S, d_h)$ and back.
-2. `causal_mask` — the boolean mask, built once and reused.
+2. `causal_mask` — the `(S, S)` boolean mask. Rows are queries, columns are keys, and `True` means **allowed**.
 3. `attention` — scaled dot-product attention with the causal mask, written the explicit way (materializing the score matrix).
 4. `repeat_kv` — expand $G$ KV heads to $H$ query heads for GQA.
 5. `MultiHeadAttention.forward` — projections, heads, attention, merge, output projection.
