@@ -23,6 +23,12 @@ The philosophy matters:
 Course content lives in `courses/`. User progress and app state live in DuckDB
 at `data/jeff-course.duckdb` by default.
 
+During `npm run dev`, `courseLoader.ts` shares a read-only metadata index across
+requests. Vite watcher events invalidate it on course/module YAML or directory
+changes. Missed events (notably WSL or ignored `data/` packs) may take up to
+60 seconds to appear. Hard reload (Ctrl+Shift+R) to force a fresh catalog.
+Lesson bodies and learner progress are not cached here.
+
 Course content can also come from git-backed course packs. Enabled packs are
 listed in `data/course-packs.yaml` and checked out under
 `data/course-packs/repos/` by default. The app loads built-in courses first,
@@ -487,8 +493,12 @@ catalog. Course detail pages are syllabus previews, while module pages require
 enrollment. Pausing a course keeps its `course_enrollments` row with
 `enrolled_at = 0`, which preserves learner work and prevents startup progress
 backfill from re-enrolling it; enrolling again replaces that marker with the
-current timestamp. Course files and enabled course packs remain shared by the
-server.
+current timestamp. Hiding sets `enrolled_at = -1` and keeps learner work but
+excludes the course from home, the library, Discover, review, course previews
+and completed session listings. Live jobs stay cancellable and aggregate stats
+retain past activity. Only `/tracks?hidden=1` lists hidden titles. Restore moves
+a hidden course to Discover (`0`), not active enrollment. Course files and
+enabled course packs remain shared by the server.
 
 There is no migration framework. For breaking local schema changes during
 development, stop the server and remove the DB file.
@@ -608,7 +618,7 @@ Rules to preserve:
 
 Pages:
 
-- `/` - landing page
+- `/` - learner studio: a session-only perspective puzzle, course discovery or resume, enrolled practice links, and a review queue preview. Keep review limits aligned with `/review`.
 - `/auth/setup` - first local learner profile setup
 - `/auth/sign-in` - trusted-user profile picker and switching
 - `/auth/users` - profile list and learner creation

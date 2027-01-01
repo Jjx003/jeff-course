@@ -1,6 +1,7 @@
 <script lang="ts">
   import Header from '$lib/components/Header.svelte';
   import ProgressRing from '$lib/components/ProgressRing.svelte';
+  import CourseCover from '$lib/components/CourseCover.svelte';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -76,11 +77,14 @@
   ]}
 />
 
-<main class="flex-1 overflow-y-auto px-6 py-10 max-w-5xl mx-auto w-full">
+<main class="flex-1 overflow-y-auto px-4 sm:px-6 py-6 sm:py-10 max-w-5xl mx-auto w-full">
+  <div class="track-cover-banner" aria-hidden="true">
+    <CourseCover slug={track.slug} fit="contain" />
+  </div>
   <section class="track-hero">
     <div class="track-header-meta">
       <div class="flex items-center gap-3 mb-2 flex-wrap">
-        <h1 class="text-2xl font-bold text-slate-100">{track.title}</h1>
+        <h1 class="track-title text-slate-100">{track.title}</h1>
         <span class="badge {DIFFICULTY_BADGE[track.difficulty] ?? 'badge-blue'}">
           {track.difficulty}
         </span>
@@ -230,11 +234,29 @@
 </main>
 
 <style>
-  .track-header {
-    display: flex;
-    align-items: flex-start;
-    gap: 1.5rem;
-    margin-bottom: 1.25rem;
+  .track-cover-banner {
+    position: relative;
+    height: clamp(140px, 22vw, 210px);
+    margin-bottom: 1.4rem;
+    overflow: hidden;
+    border: 1px solid rgb(var(--jc-slate-700) / 0.55);
+    border-radius: 14px;
+  }
+  .track-cover-banner::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, transparent 40%, rgb(var(--jc-bg0) / 0.55));
+    pointer-events: none;
+  }
+  .track-title {
+    margin: 0;
+    font-family: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif;
+    font-size: clamp(1.6rem, 3.4vw, 2.2rem);
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .track-hero {
     display: flex;
@@ -486,6 +508,9 @@
       flex-direction: row;
       justify-content: space-between;
     }
+    .enroll-side {
+      flex-direction: column;
+    }
     .track-summary {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -505,12 +530,34 @@
       flex-direction: column;
     }
     .track-summary {
-      grid-template-columns: 1fr;
+      gap: 0.5rem;
+    }
+    .track-summary > div {
+      padding: 0.7rem 0.8rem;
+    }
+    .section-label {
+      min-width: 0;
+      text-align: center;
+      white-space: normal;
+    }
+    .section-rule {
+      min-width: 1rem;
     }
     .module-row {
       display: grid;
       grid-template-columns: auto minmax(0, 1fr);
       gap: 0.65rem 0.8rem;
+    }
+    /* The arrow and the locked hint would otherwise land in the number column. */
+    .module-row > span:last-child {
+      display: none;
+    }
+    .row-locked::after {
+      grid-column: 2;
+    }
+    .module-copy > div {
+      overflow-wrap: anywhere;
+      white-space: normal;
     }
     .module-meta {
       grid-column: 2;

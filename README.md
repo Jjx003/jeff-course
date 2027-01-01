@@ -170,7 +170,11 @@ sandbox preferences while sharing the same course folders. Profiles enroll in
 courses individually, so the main course screen stays focused on active study;
 unenrolled courses remain available in the discovery catalog. Pausing a course
 removes it from the active list without deleting progress, and resuming restores
-the learner's existing work.
+the learner's existing work. Discover starts collapsed. Choose **Hide** in
+My courses or Discover to remove a course from both lists and the home page.
+**Show hidden courses → Restore** puts it back in Discover without enrolling.
+Hiding is per profile, not deletion or access control: past work still counts
+toward overall stats, and running jobs remain accessible for cancellation.
 
 This is meant for trusted local-network sharing, such as a family computer or a
 private home server. Profiles are not protected by passwords. It is not a public identity system; do not expose an

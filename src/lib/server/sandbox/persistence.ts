@@ -163,7 +163,13 @@ export async function getSessionById(userId: string, id: string): Promise<Sessio
 export async function listSessionRecords(userId: string, opts: { activeOnly?: boolean; limit?: number } = {}): Promise<SessionRecord[]> {
   await dbReady;
   const limit = Math.max(1, Math.min(500, opts.limit ?? 100));
-  let sql = `SELECT * FROM sandbox_sessions WHERE user_id = ?`;
+  // Keep live jobs reachable for cancellation, but omit hidden courses from history.
+  let sql = `SELECT * FROM sandbox_sessions s WHERE s.user_id = ?
+    AND (s.status IN ('queued','starting','running') OR NOT EXISTS (
+      SELECT 1 FROM course_enrollments e
+      WHERE e.user_id = s.user_id AND e.enrolled_at = -1
+        AND e.track_slug = split_part(s.problem_id, '/', 1)
+    ))`;
   const params: unknown[] = [userId];
   if (opts.activeOnly) {
     sql += ` AND status IN ('queued','starting','running')`;
