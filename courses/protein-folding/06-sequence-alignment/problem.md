@@ -18,9 +18,9 @@ toy strings. It is worth reading, but you do not need it to finish the exercise.
 
 Take two short strings:
 
-```text
-s = AC
-t = AGC
+```python
+s = "AC"
+t = "AGC"
 ```
 
 An **alignment** writes them one above the other and may insert the gap
@@ -144,9 +144,9 @@ to **configure it correctly and read its answer**.
 
 Now compare short pieces of two related oxygen-binding proteins, myoglobin and the haemoglobin β chain. The fragments are already in the starter as constants:
 
-```text
-MB_FRAGMENT : MGLSDGEWQLVLNVWGKVEADIPGHGQEVL   (30 letters)
-HBB_FRAGMENT: VHLTPEEKSAVTALWGKVNVDEVGGEALGRL  (31 letters)
+```python
+MB_FRAGMENT = "MGLSDGEWQLVLNVWGKVEADIPGHGQEVL"   # 30 letters
+HBB_FRAGMENT = "VHLTPEEKSAVTALWGKVNVDEVGGEALGRL"  # 31 letters
 ```
 
 Settings: **global** mode, **BLOSUM62**, gap open **−10**, gap extend **−1**.

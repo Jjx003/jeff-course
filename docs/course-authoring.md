@@ -113,10 +113,16 @@ flowchart TD
 Fenced code blocks tagged `python` (`py`), `cpp` (`c++`, `cc`, `cxx`, `hpp`),
 `cuda` (`cu`, highlighted with the C++ grammar), `sql`, or `bash` (`sh`,
 `shell`, `zsh`) get syntax highlighting in the browser. Colors come from the
-theme tokens, so they follow every theme. Untagged fences, `text`, other
-languages and inline code stay plain; there is no language auto-detection, so
-tag a fence when you want colors. `mermaid`, `chess` and `geom` fences keep
-their diagram rendering.
+theme tokens, so they follow every theme. Python also colors calls,
+constructors, assignment targets, indexed/accessed names and attributes, not
+only keywords and strings. `text` and other languages stay plain; there is no
+language auto-detection, so tag a fence when you want colors. On coding
+modules only, untagged fences that look like code and code-shaped inline spans
+(`print(best.score)`, `best[0]`, `aligner.align(...)`) use the module's
+`defaultLanguage`; single words, file names and diagram- or output-like
+untagged blocks stay plain, so tag program output and diagrams `text`. The
+revealed Solution Code panel is highlighted the same way. `mermaid`, `chess`
+and `geom` fences keep their diagram rendering.
 
 ### Textbook-style callouts
 

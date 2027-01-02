@@ -20,6 +20,7 @@
   import SplitPane from '$lib/components/SplitPane.svelte';
   import TabGroup from '$lib/components/TabGroup.svelte';
   import MarkdownRenderer from '$lib/components/MarkdownRenderer.svelte';
+  import { highlightCode } from '$lib/markdown/highlightCode.js';
   import CodeEditor from '$lib/components/CodeEditor.svelte';
   import LanguageSwitcher from '$lib/components/LanguageSwitcher.svelte';
   import OutputPanel from '$lib/components/OutputPanel.svelte';
@@ -92,6 +93,8 @@
 
   // ── Editor ref ────────────────────────────────────────────────────────
   let editorRef = $state<CodeEditor | undefined>(undefined);
+  /** Coding pages highlight untagged fences and code-shaped inline code in the module's language. */
+  let proseCodeLanguage = $derived(isNonCoding ? undefined : problem.defaultLanguage);
   let editorInitialValue = $derived(problem.starterCode[problem.defaultLanguage] ?? '');
 
   // ── Output state ─────────────────────────────────────────────────────
@@ -1343,7 +1346,7 @@
                 {#snippet tabContent({ activeId }: { activeId: string })}
                   <div class="tab-scroll" bind:this={tabScroll} onscroll={updateExplorerHeadingFromScroll}>
                 {#if activeId === 'problem'}
-                  <MarkdownRenderer content={problem.tabs.problem} variant="study" headingPrefix="problem" />
+                  <MarkdownRenderer content={problem.tabs.problem} variant="study" headingPrefix="problem" codeLanguage={proseCodeLanguage} />
                 {:else if activeId === 'lab' && hasLab && problem.viz}
                   <RlVizPanel
                     renderer={problem.viz.renderer}
@@ -1352,9 +1355,9 @@
                     runKey={latestRun?.timestamp ?? 0}
                   />
                 {:else if activeId === 'theory'}
-                  <MarkdownRenderer content={problem.tabs.theory} variant="study" headingPrefix="theory" />
+                  <MarkdownRenderer content={problem.tabs.theory} variant="study" headingPrefix="theory" codeLanguage={proseCodeLanguage} />
                 {:else if activeId === 'tips'}
-                  <MarkdownRenderer content={problem.tabs.tips} variant="study" headingPrefix="tips" />
+                  <MarkdownRenderer content={problem.tabs.tips} variant="study" headingPrefix="tips" codeLanguage={proseCodeLanguage} />
                 {:else if activeId === 'solution'}
                   {#if !solutionRevealed}
                     <!-- Confirm gate -->
@@ -1384,7 +1387,7 @@
                     </div>
                   {:else}
                     <!-- Solution content -->
-                    <MarkdownRenderer content={problem.tabs.solution ?? ''} variant="study" headingPrefix="solution" />
+                    <MarkdownRenderer content={problem.tabs.solution ?? ''} variant="study" headingPrefix="solution" codeLanguage={proseCodeLanguage} />
                     {#if problem.solutionCode}
                       <div class="solution-code-section">
                         <h3 class="solution-code-title">Solution Code</h3>
@@ -1392,7 +1395,10 @@
                           {#if problem.solutionCode[lang]}
                             <div class="solution-code-block">
                               <div class="solution-code-lang-label">{lang === 'python' ? 'Python' : 'C++'}</div>
-                              <pre class="solution-code-pre"><code>{problem.solutionCode[lang]}</code></pre>
+                              <pre class="solution-code-pre"><code
+                                  class="language-{lang}"
+                                  use:highlightCode={{ code: problem.solutionCode[lang] ?? '', language: lang }}
+                                ></code></pre>
                             </div>
                           {/if}
                         {/each}

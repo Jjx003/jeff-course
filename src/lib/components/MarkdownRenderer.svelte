@@ -13,7 +13,9 @@
    *
    * Fenced code in supported languages (Python, C++/CUDA, SQL, Bash) gets
    * syntax highlighting from a lazily loaded highlight.js core; see
-   * $lib/markdown/highlightCode.ts. Other fences stay plain.
+   * $lib/markdown/highlightCode.ts. Other fences stay plain. With
+   * `codeLanguage` (coding pages), untagged code-like fences and code-shaped
+   * inline spans are highlighted in that language too.
    *
    * Rendering happens client-side on mount so that KaTeX fonts are available.
    */
@@ -32,9 +34,20 @@
      * per character.
      */
     streaming?: boolean;
+    /**
+     * Language for untagged fences and code-shaped inline code (coding pages
+     * pass the module's default language). Omit to highlight tagged fences only.
+     */
+    codeLanguage?: string;
   }
 
-  let { content, variant = 'default', headingPrefix = 'md', streaming = false }: Props = $props();
+  let {
+    content,
+    variant = 'default',
+    headingPrefix = 'md',
+    streaming = false,
+    codeLanguage = undefined
+  }: Props = $props();
 
   let html = $state('');
   /**
@@ -351,7 +364,9 @@
       upgradeGeomBlocks(container);
       // Stale check: a newer render (or a new stream) must not be decorated
       // by this pass once its lazy highlight.js import resolves.
-      void highlightCodeBlocks(container, () => token === renderToken);
+      void highlightCodeBlocks(container, () => token === renderToken, {
+        defaultLanguage: codeLanguage
+      });
       enhanceImages(container);
     });
   }
@@ -412,7 +427,11 @@
     upgradeChessBlocks(container);
     upgradeGeomBlocks(container);
     const mountToken = renderToken;
-    if (browser) void highlightCodeBlocks(container, () => mountToken === renderToken);
+    if (browser) {
+      void highlightCodeBlocks(container, () => mountToken === renderToken, {
+        defaultLanguage: codeLanguage
+      });
+    }
     enhanceImages(container);
 
     // Re-render mermaid diagrams when the app theme changes (the Appearance

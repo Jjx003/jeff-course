@@ -265,8 +265,14 @@ fields. Fenced code tagged `python`, `cpp`, `cuda` (C++ grammar), `sql` or
 `bash` (plus short aliases) is syntax-highlighted client-side by
 `src/lib/markdown/highlightCode.ts`, called from `MarkdownRenderer.svelte`'s
 post-render pass: highlight.js core and those grammars load lazily, with no
-auto-detection, escaped output, and a stale-render check; other fences and
-inline code stay plain. Token colors are `.hljs-*` rules in `src/app.css`
+auto-detection, escaped output, and a stale-render check; other fences stay
+plain. The Python grammar is wrapped with extra modes (calls, constructors,
+assignment targets, receivers) colored by `--jc-hl-variable` /
+`--jc-hl-property`. Coding problem pages pass `codeLanguage` (the module's
+`defaultLanguage`) to `MarkdownRenderer`, which then also highlights untagged
+code-like fences and code-shaped inline spans; elsewhere inline code stays
+plain. The Solution Code panel uses the `highlightCode` action from the same
+module. Token colors are `.hljs-*` rules in `src/app.css`
 built from theme tokens. Keep that grammar list small. Use `static/courses/<track-slug>/` for bundled images and reference
 them as `/courses/<track-slug>/<image>.png`.
 

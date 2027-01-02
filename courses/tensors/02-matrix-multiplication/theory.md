@@ -13,7 +13,7 @@ Each output element $C_{ij}$ is an **inner product** between row $i$ of $A$ and 
 
 ## The Naive Algorithm
 
-```
+```python
 for i in range(m):
     for j in range(n):
         acc = 0
@@ -47,7 +47,7 @@ B accessed as: B[0,j], B[1,j], B[2,j] ...
 
 Reordering to **ikj** keeps the inner loop accessing consecutive elements of `B`:
 
-```
+```python
 for i in range(m):
     for l in range(k):       # ← moved k-loop outward
         for j in range(n):   # ← B[l, j] is now contiguous!
