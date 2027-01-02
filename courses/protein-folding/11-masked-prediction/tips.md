@@ -120,7 +120,7 @@ loops.
 - **HuggingFace ESM-2 model card** — [https://huggingface.co/facebook/esm2_t33_650M_UR50D](https://huggingface.co/facebook/esm2_t33_650M_UR50D). Weights, config, tokenizer JSON. Also lists every other ESM-2 size.
 - **`transformers` ESM source** — [https://github.com/huggingface/transformers/tree/main/src/transformers/models/esm](https://github.com/huggingface/transformers/tree/main/src/transformers/models/esm). The model + tokenizer implementation, ~1.5K lines of clean PyTorch.
 - **`fair-esm` GitHub** — [https://github.com/facebookresearch/esm](https://github.com/facebookresearch/esm). Meta's original release, in case you want to compare APIs or use the contact-prediction wrapper.
-- **Meier et al, 2021** — *Language models enable zero-shot prediction of the effects of mutations on protein function* — NeurIPS 2021 — [https://proceedings.neurips.cc/paper/2021/hash/f51338d736f95dd42427296047067694-Abstract.html](https://proceedings.neurips.cc/paper/2021/hash/f51338d736f95dd42427296047067694-Abstract.html). Uses the same masked-prediction probabilities as a zero-shot variant-effect predictor — directly relevant to module 20.
+- **Meier et al, 2021** — *Language models enable zero-shot prediction of the effects of mutations on protein function* — NeurIPS 2021 — [https://proceedings.neurips.cc/paper/2021/hash/f51338d736f95dd42427296047067694-Abstract.html](https://proceedings.neurips.cc/paper/2021/hash/f51338d736f95dd42427296047067694-Abstract.html). Uses the same masked-prediction probabilities as a zero-shot variant-effect predictor — directly relevant to module 22.
 
 ## Things to try after
 
@@ -134,7 +134,7 @@ loops.
 3. Score a known mutant. Compute the probability of the wild-type
    letter vs the mutant letter at a single masked position. The
    *log-probability ratio* is a single-position approximation to a
-   "fitness change" — module 20 turns this into a full PLL pipeline.
-4. Compare ESM-2 sizes. Module 13 spells this out, but you can
+   "fitness change" — module 22 turns this into a full PLL pipeline.
+4. Compare ESM-2 sizes. Module 14 spells this out, but you can
    preview by swapping `t33_650M` for `t6_8M` and watching the top-5
    list become noticeably less confident.

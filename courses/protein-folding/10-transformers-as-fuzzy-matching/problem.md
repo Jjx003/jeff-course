@@ -68,6 +68,44 @@ Hold on to the second one.
 
 ## Attention: the same operation, learned
 
+### A tiny numeric example first
+
+Take a sequence of three positions. Attention gives each position three small
+vectors, computed from its embedding by learned matrices: a **query** ("what am
+I looking for?"), a **key** ("what do I offer to be matched on?") and a
+**value** ("what do I pass along if matched?"). Here they are simply given, with
+width $d_k = 2$:
+
+| Position $j$ | key $\mathbf{k}_j$ | value $\mathbf{v}_j$ |
+|---|---|---|
+| 1 | $[1, 0]$ | $[10, 0]$ |
+| 2 | $[0, 1]$ | $[0, 10]$ |
+| 3 | $[1, 1]$ | $[5, 5]$ |
+
+Let position 1's query be $\mathbf{q}_1 = [2, 0]$.
+
+1. **Score** against each key with a dot product: $2\cdot1 + 0\cdot0 = 2$,
+   then $0$, then $2$.
+2. **Scale** by $\sqrt{d_k} = \sqrt 2 \approx 1.414$: $[1.414,\ 0,\ 1.414]$.
+3. **Softmax**: $e^{1.414} \approx 4.113$ and $e^0 = 1$, total $9.227$, so the
+   weights are $[0.446,\ 0.108,\ 0.446]$ — non-negative, summing to 1.
+4. **Mix the values**: $0.446\,[10,0] + 0.108\,[0,10] + 0.446\,[5,5]
+   \approx [6.69,\ 3.31]$.
+
+That output is position 1's new vector. Positions 1 and 3 "matched" the query
+equally well and dominate; position 2 still contributes a little, because
+softmax never gives exactly zero. Positions 2 and 3 repeat the same four steps
+with their own queries.
+
+**Axes.** Stack all queries as rows of a matrix $(L, d_k)$, keys likewise
+$(L, d_k)$, values $(L, d_v)$. The scores form an $(L, L)$ matrix: **row $i$ is
+the position asking, column $j$ the position being looked at**, and softmax runs
+along each row. Weights $(L, L)$ times values $(L, d_v)$ gives outputs
+$(L, d_v)$ — one new vector per position. In this example $L = 3$ and
+$d_k = d_v = 2$.
+
+### The general formula
+
 Self-attention takes $L$ vectors $\mathbf{x}_1, \dots, \mathbf{x}_L \in \mathbb{R}^d$
 and returns $L$ vectors:
 
@@ -78,7 +116,10 @@ $\mathbf{Q}, \mathbf{K} \in \mathbb{R}^{d \times d_k}$:
 
 $$\alpha_{ij} = \frac{\exp\!\left(\frac{(\mathbf{Q}^\top\mathbf{x}_i)^\top (\mathbf{K}^\top\mathbf{x}_j)}{\sqrt{d_k}}\right)}{\sum_{j'} \exp\!\left(\frac{(\mathbf{Q}^\top\mathbf{x}_i)^\top (\mathbf{K}^\top\mathbf{x}_{j'})}{\sqrt{d_k}}\right)}$$
 
-Three steps, stripped of notation:
+Here $\mathbf{Q}^\top\mathbf{x}_i$ is just the query $\mathbf{q}_i$ from the toy
+(and $\mathbf{K}^\top\mathbf{x}_j$ the key, $\mathbf{V}^\top\mathbf{x}_j$ the
+value); the theory tab writes the same thing with rows, as
+$\mathbf{X}\mathbf{W}^Q$. Three steps, stripped of notation:
 
 1. Project each position into a **query**, a **key** and a **value**.
 2. Score position $i$'s query against every key:
@@ -105,6 +146,15 @@ hand-estimated scores. An attention head is that object, except:
 **Key idea:** the softmax plays the role of "pick the best alignment", but softly,
 so that gradients flow through it. That is the whole trick that lets the
 substitution table be *learned* rather than counted.
+
+**Pitfall (where the analogy stops):** attention is not an aligner. It has no
+gaps and no rule that matches must stay in order along both sequences; any
+position can attend to any other. Self-attention compares the query sequence
+with *itself*, not with stored relatives; the weights hold statistical patterns,
+not retrievable sequences, so nothing is "looked up" in the database sense. And
+one attention weight is not a contact or an alignment column — it is one
+intermediate number among many. Use the analogy to predict behaviour, not to
+read mechanisms off single heads.
 
 ## The database lives in the weights
 
@@ -192,10 +242,10 @@ near-neighbour similarity, late layers handle global fold and function.
 compressed database, and the database was built from tens of millions of
 sequences many of which are each other's homologues, then a new query's attention
 pattern should resemble its MSA statistics — without any MSA at inference. That
-is precisely the observation ESMFold is built on (module 17).
+is precisely the observation ESMFold is built on (module 18).
 
 **A bigger database matches better.** More parameters compress more patterns and
-give sharper attention. ESM-2's 8 M → 15 B sweep (module 13) is the experiment.
+give sharper attention. ESM-2's 8 M → 15 B sweep (module 14) is the experiment.
 
 **The model fails where its database is thin.** A query from a tiny,
 undersampled family has less compressed signal to draw on, attention gets

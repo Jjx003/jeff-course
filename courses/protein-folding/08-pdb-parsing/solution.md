@@ -109,5 +109,5 @@ signal:
 
 A real $L \times L$ contact map of a real protein is far busier, but
 the pattern recognition is the same. AlphaFold2's pair representation
-(modules 15-16) is essentially a high-dimensional generalisation of
+(modules 16-17) is essentially a high-dimensional generalisation of
 this contact-map view.

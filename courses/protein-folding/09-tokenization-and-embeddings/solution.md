@@ -104,7 +104,7 @@ Two reasons:
    array generated from a formula.
 2. **Every later module reuses this exact loading code.** Module 11
    masks a residue and runs a forward pass. Module 12 extracts
-   per-position embeddings. Module 18 reuses the same checkpoint for
+   per-position embeddings. Module 19 reuses the same checkpoint for
    structure prediction. Getting the import + load + eval pattern
    into your fingers now pays off four modules later.
 
@@ -120,7 +120,7 @@ forward pass. The remaining steps:
    embedding (module 12 demonstrates this with cosine similarity).
 4. Plug a "structure module" or "contact head" or "MLM prediction
    head" on top of those vectors, depending on the task (modules 11,
-   18, 20).
+   19, 22).
 
 If you can tokenize, look up an embedding, and inspect the matrix
 shape with the code in this module, you can already read every

@@ -108,7 +108,7 @@ Standard pooling strategies:
   per-residue embeddings to weight them. The most expressive option;
   requires a labelled downstream task.
 
-For module 22's downstream pipeline (lead optimisation), the typical
+For module 26's downstream pipeline (lead optimisation), the typical
 choice is mean-pool the embeddings of an evotuned PLM and feed the
 result into a regression head.
 

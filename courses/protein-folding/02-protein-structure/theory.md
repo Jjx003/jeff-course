@@ -45,7 +45,7 @@ This matters for machine learning in three ways:
 - Multi-domain proteins have flexible linkers, so the full structure genuinely has
   parts that move relative to each other. A single predicted structure is a
   snapshot of something that is not static, and inter-domain orientation is the
-  thing prediction gets wrong most often. Module 19's metrics are built around
+  thing prediction gets wrong most often. Module 20's metrics are built around
   exactly this failure mode.
 - Lead optimisation almost always targets one domain: the one doing the job.
 
@@ -81,7 +81,7 @@ make it crystallise. Predictions are graded against these, so the ceiling on
 "accuracy" is the agreement between two independent experimental determinations of
 the same protein — not perfection.
 
-The **pLDDT** score in module 19 is best read as an attempt to mimic per-residue
+The **pLDDT** score in module 20 is best read as an attempt to mimic per-residue
 crystallographic confidence.
 
 ## Disorder: the part that has no structure

@@ -39,7 +39,7 @@ $\Delta G_{\text{fold}}$ by about $\pm 1\ \text{kcal/mol}$. Against a wild type 
 $-10$, most mutations leave the protein folded and a minority push it over the
 edge. That softness is what lets a protein family wander through sequence space
 without losing function — and it is exactly the property the g-DPO method in
-module 22 exploits when it assumes most proposed mutants will at least still fold.
+module 26 exploits when it assumes most proposed mutants will at least still fold.
 
 ## Levinthal, and how the funnel answers him
 

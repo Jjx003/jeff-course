@@ -1,6 +1,14 @@
 ## Attention math, in detail
 
-If problem.md was the intuition, theory.md is the calculator.
+If problem.md was the intuition, theory.md is the calculator. The problem tab's
+three-position example (scores $[2, 0, 2]$, weights $[0.446, 0.108, 0.446]$,
+output $[6.69, 3.31]$) is exactly the formula below with $L = 3$,
+$d_k = d_v = 2$ and the projections already applied.
+
+Axis convention here: rows are positions. $\mathbf{X}$ is $(L, d)$; $\mathbf{Q}$
+and $\mathbf{K}$ are $(L, d_k)$; $\mathbf{V}$ is $(L, d_v)$; the score matrix is
+$(L, L)$ with row $i$ the asking position and column $j$ the position attended
+to.
 
 ### Scaled dot-product attention
 
@@ -115,7 +123,7 @@ left-to-right text generation but makes them less natural fits for
 the bidirectional "fill in the blank" tasks of protein modelling.
 
 ESM-2 is encoder-only and trained with masked-language-modelling. ESM3
-(module 14) re-introduces a multimodal generative twist, but at its
+(module 15) re-introduces a multimodal generative twist, but at its
 core it's still primarily encoder-style.
 
 ## Layer-by-layer pattern refinement
@@ -161,7 +169,7 @@ multimodal block, etc.) become much more readable. The recipe:
 3. Identify the residual connections that let the representation
    refine without losing signal.
 
-Modules 15 and 16 do exactly this for AlphaFold2's Evoformer — the
+Modules 16 and 17 do exactly this for AlphaFold2's Evoformer — the
 core of the architecture is "row attention + column attention + outer
 product mean", and each piece is just a specialised version of the
 fuzzy-matching loop you now understand.

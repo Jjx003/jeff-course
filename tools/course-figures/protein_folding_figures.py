@@ -1573,7 +1573,7 @@ def fig_evoformer_block() -> None:
         "15-evoformer-block.svg",
         "One Evoformer block. The two stacks would be independent were it not for the two coloured arrows: the\n"
         "pair representation biases row attention (violet), and the outer product mean writes MSA statistics back\n"
-        "into the pair representation (amber). Module 15 covers the first crossing, module 16 the second.",
+        "into the pair representation (amber). Module 16 covers the first crossing, module 17 the second.",
     )
 
 

@@ -21,6 +21,50 @@ lines, and most of them are special-token bookkeeping. Compare that to a BPE
 tokenizer for natural language, which needs a learned merge table of tens of
 thousands of entries — proteins already come pre-tokenised by nature.
 
+## A toy vocabulary and embedding table first
+
+Two words to pin down. The **vocabulary** is the fixed list of tokens a model
+knows, each with an integer **ID**. An **embedding** is a short list of numbers
+(a vector) stored for each ID. Here is a made-up model with five tokens and
+2-dimensional embeddings:
+
+| Token | ID | Row of $E$ (embedding) |
+|---|---|---|
+| `<cls>` | 0 | $[0.0,\ 0.0]$ |
+| `<eos>` | 1 | $[0.0,\ 0.1]$ |
+| `A` | 2 | $[0.5,\ -0.2]$ |
+| `G` | 3 | $[0.4,\ -0.1]$ |
+| `L` | 4 | $[-0.3,\ 0.9]$ |
+
+Tokenize `GAL`: look each letter up, then add the special tokens at the ends.
+
+```text
+"GAL"  ->  <cls> G A L <eos>  ->  [0, 3, 2, 4, 1]
+```
+
+Embed it: replace each ID with row `ID` of the table. No arithmetic happens;
+it is indexing.
+
+```text
+position  token  id   vector
+   0      <cls>  0    [ 0.0,  0.0]
+   1      G      3    [ 0.4, -0.1]
+   2      A      2    [ 0.5, -0.2]
+   3      L      4    [-0.3,  0.9]
+   4      <eos>  1    [ 0.0,  0.1]
+```
+
+**Reading the tensors.** The table $E$ has shape `(5, 2)`: (vocabulary size,
+embedding width). The ID list has shape `(5,)`: one entry per position. The
+lookup result has shape `(5, 2)`: (positions, width) — here the first 5 happens
+to equal the vocabulary size only by coincidence. Models process batches, so the
+same data usually carries a leading batch axis: IDs `(1, 5)`, embeddings
+`(1, 5, 2)`, read as (batch, positions, width). ESM-2 is the same picture with
+33 rows and width 320.
+
+In this toy `A` and `G` were given similar rows by hand; in a real model the
+rows start random and training moves them.
+
 ## ESM-2's exact vocabulary
 
 The HuggingFace `facebook/esm2_t6_8M_UR50D` tokenizer (which is shared
@@ -116,10 +160,11 @@ of the encoding.
 ### Rotary (RoPE, Su et al, 2021)
 
 What ESM-2 actually uses. Instead of *adding* positional information
-to the embedding, RoPE **rotates** pairs of dimensions in the query
-and key vectors at attention time, by an angle proportional to
-position. The dot product $\mathbf{q}_i \cdot \mathbf{k}_j$ then
-naturally depends on the relative position $i - j$.
+to the embedding, RoPE **rotates** pairs of dimensions, by an angle
+proportional to position, inside the attention step where two positions are
+compared. The rotation is arranged so that the comparison depends on the
+relative offset $i - j$ rather than on absolute positions. Module 10 defines the
+vectors being compared (queries and keys); you do not need them here.
 
 RoPE encodes *relative* position directly in the attention dot product, which is
 the property that matters, and it removes the fixed position-embedding table
@@ -183,4 +228,4 @@ Some real numbers from the ESM-2 family:
 | ESM-2 15B | 48 | 5120 | 40 |
 
 Our exercise uses ESM-2 8M with $d = 320$. The pattern of "wider is
-bigger model is better up to a point" is what module 13 explores.
+bigger model is better up to a point" is what module 14 explores.

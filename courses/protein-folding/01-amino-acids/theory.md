@@ -62,7 +62,10 @@ Evolution's mutational neighbourhood is gentler than random.
 ## pKa: the residues whose charge is negotiable
 
 A few side chains are **titratable** — their charge depends on the local pH.
-Inside a cell, at pH ≈ 7.4:
+pH measures how many free protons (`H+`) are around: lower pH, more protons.
+A group's **pKa** is the pH at which half its copies carry the extra proton.
+Below the pKa it is mostly **protonated** (proton on), above it mostly
+**deprotonated** (proton off). Inside a cell, at pH ≈ 7.4:
 
 - `D` and `E` are deprotonated, carrying `−1`.
 - `K` and `R` are protonated, carrying `+1`.
@@ -77,7 +80,9 @@ Inside a cell, at pH ≈ 7.4:
 
 ## Only L-amino acids
 
-Every amino acid except glycine has a chiral alpha carbon, so it comes in two
+Every amino acid except glycine has a **chiral** alpha carbon — four different
+groups attached, so the molecule is "handed" like a left and right glove, and its
+mirror image cannot be rotated to match it — so it comes in two
 mirror-image forms, L and D. Essentially all amino acids in living proteins are
 the **L** form. D-amino acids exist — bacterial cell walls, a few peptide
 antibiotics, certain neurotransmitters — but they are rare and specialised. When

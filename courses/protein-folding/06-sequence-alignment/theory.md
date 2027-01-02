@@ -1,165 +1,300 @@
-## What an alignment actually is
+This page shows what happens inside `PairwiseAligner`, worked by hand on the toy
+strings from the Problem tab. You do not need to implement any of it for the
+exercise.
 
-A pairwise alignment of `s` and `t` inserts gap symbols into both so that the two
-rewritten strings have the same length and corresponding residues stack
-vertically. That is all it is — a choice of where to put the dashes.
+## The rule we use throughout
 
 ```text
-s: M K T A Y G L S E R N
-t: M - T A Y G L T E R N
+s = AC     (rows of the table)
+t = AGC    (columns of the table)
+
+match +2    mismatch -1    gap -2 (linear: every '-' costs the same)
 ```
 
-Here `t` has a deletion at position 2 and a `S → T` substitution at position 8.
-The alignment length is 11. **Identity** is counted over non-gap columns — there
-are 10 of those, and 9 of them match, so 90 %.
+## The idea: solve small prefixes first
 
-**Pitfall:** the denominator matters and papers disagree about it. Identity over
-non-gap columns, over the alignment length including gaps, and over the shorter
-sequence's length are all in use, and they can differ by ten points or more on a
-gappy alignment. The exercise uses non-gap columns; say which one you mean.
+Listing every alignment is hopeless for long strings. **Dynamic programming**
+avoids it by asking a smaller question first: *what is the best score for
+aligning the first `i` letters of `s` with the first `j` letters of `t`?* Call
+that number `F[i][j]`.
 
-## BLOSUM62: not all mismatches are equal
+Any alignment of those two prefixes has to end with one of three columns:
 
-Swapping one hydrophobic residue for another (`L → I`) barely disturbs a protein.
-Swapping a positive for a negative (`K → D`) can destroy it. A **substitution
-matrix** encodes that difference as numbers.
+| Last column | Meaning | Score |
+|---|---|---|
+| `s[i-1]` over `t[j-1]` | pair the two last letters | `F[i-1][j-1]` + match or mismatch |
+| `s[i-1]` over `-` | last letter of `s` against a gap | `F[i-1][j]` + gap |
+| `-` over `t[j-1]` | gap against last letter of `t` | `F[i][j-1]` + gap |
 
-**BLOSUM62** — BLOcks SUbstitution Matrix, the 62 being the sequence-identity
-threshold used to build it — is the canonical protein matrix. It is a
-$20 \times 20$ table of log-odds scores:
+The table counts letters; Python indexes from zero. Row 2 includes two letters of `AC`, so the last letter is `s[1]`, or `C`. Row 0 contains no letters at all.
 
-$$S_{ab} = \frac{1}{\lambda} \log_2 \frac{P_{ab}}{f_a f_b}$$
+So each cell is the **maximum of three candidates**, and each candidate uses a
+cell that has already been filled:
 
-$P_{ab}$ is how often $a$ and $b$ are seen aligned in trusted alignments of
-moderately related proteins; $f_a$ and $f_b$ are the background frequencies.
-Positive means "more often than chance would give you"; negative means "rarely
-seen in related proteins".
+$$
+F[i][j] = \max\begin{cases}
+F[i-1][j-1] + \text{score}(s_i, t_j) & \text{diagonal } \nwarrow\\
+F[i-1][j] + \text{gap} & \text{from above } \uparrow\\
+F[i][j-1] + \text{gap} & \text{from the left } \leftarrow
+\end{cases}
+$$
+
+(Here `s_i` means the i-th letter counting from 1. In Python that is `s[i-1]`.)
+
+**Boundaries.** Row 0 and column 0 stand for an *empty* prefix. Aligning `j`
+letters of `t` against nothing needs `j` gaps, so `F[0][j] = -2j`. Likewise
+`F[i][0] = -2i`, and `F[0][0] = 0`.
+
+## The complete table
+
+Each cell shows its score and the arrow for the candidate that won.
+`ε` marks the empty prefix.
+
+| | ε (j=0) | A (j=1) | G (j=2) | C (j=3) |
+|---|---|---|---|---|
+| **ε (i=0)** | 0 | −2 ← | −4 ← | −6 ← |
+| **A (i=1)** | −2 ↑ | 2 ↖ | 0 ← | −2 ← |
+| **C (i=2)** | −4 ↑ | 0 ↑ | 1 ↖ | 2 ↖ |
+
+The bottom-right cell, `F[2][3] = 2`, is the best global score. It matches the
+hand-scored Alignment 1 from the Problem tab.
+
+### One cell, step by step: `F[2][2]` (`C` of s against `G` of t)
+
+| Candidate | Calculation | Value |
+|---|---|---|
+| diagonal ↖, pair `C` with `G` (mismatch) | `F[1][1] + (−1)` = 2 − 1 | **1** |
+| from above ↑, `C` against `-` | `F[1][2] + (−2)` = 0 − 2 | −2 |
+| from the left ←, `-` against `G` | `F[2][1] + (−2)` = 0 − 2 | −2 |
+
+The maximum is 1, from the diagonal, so the cell holds `1 ↖`. Every other cell is
+filled the same way. Try `F[1][2]` yourself: the candidates are −3 (↖, `A` vs
+`G`), −6 (↑) and 0 (←), so the cell holds `0 ←`.
+
+## Traceback: reading the alignment out
+
+Start at the bottom-right corner and follow the arrows back to `F[0][0]`. Each
+step produces one column, read from right to left:
+
+| Step | From cell | Arrow | Column produced | Column score |
+|---|---|---|---|---|
+| 1 | `F[2][3]` = 2 | ↖ | `C` over `C` | +2 |
+| 2 | `F[1][2]` = 0 | ← | `-` over `G` | −2 |
+| 3 | `F[1][1]` = 2 | ↖ | `A` over `A` | +2 |
+| | `F[0][0]` = 0 | stop | | |
+
+Reverse the columns to get the alignment:
+
+```text
+A - C
+A G C      score = 2 - 2 + 2 = 2
+```
+
+Each arrow step changes the score by exactly that column's value, which is why
+the column scores add up to the corner value. If two candidates had tied in some
+cell, either arrow would give a different alignment with the *same* score. That
+is where multiple optimal alignments come from. Here every cell on the path had a
+single winner, so this alignment is the only optimum.
+
+## Optional: the same thing in plain Python
+
+You do not need this for the exercise. It reproduces the table and traceback
+above:
+
+```python
+def nw_table(s, t, match=2, mismatch=-1, gap=-2):
+    """Fill the global-alignment score table F for strings s and t."""
+    F = [[0] * (len(t) + 1) for _ in range(len(s) + 1)]
+    for i in range(1, len(s) + 1):        # first column: s against gaps
+        F[i][0] = i * gap
+    for j in range(1, len(t) + 1):        # first row: gaps against t
+        F[0][j] = j * gap
+    for i in range(1, len(s) + 1):
+        for j in range(1, len(t) + 1):
+            pair = match if s[i - 1] == t[j - 1] else mismatch
+            F[i][j] = max(F[i - 1][j - 1] + pair,   # diagonal: pair s[i-1] with t[j-1]
+                          F[i - 1][j] + gap,        # from above: s[i-1] against '-'
+                          F[i][j - 1] + gap)        # from the left: '-' against t[j-1]
+    return F
+
+
+def traceback(F, s, t, match=2, mismatch=-1, gap=-2):
+    """Walk back from the bottom-right corner and rebuild one best alignment."""
+    i, j = len(s), len(t)
+    top, bottom = [], []  # traceback visits the last column first
+    while i > 0 or j > 0:
+        pair = match if i > 0 and j > 0 and s[i - 1] == t[j - 1] else mismatch
+        if i > 0 and j > 0 and F[i][j] == F[i - 1][j - 1] + pair:
+            top.append(s[i - 1])
+            bottom.append(t[j - 1])
+            i, j = i - 1, j - 1
+        elif i > 0 and F[i][j] == F[i - 1][j] + gap:
+            top.append(s[i - 1])
+            bottom.append("-")
+            i -= 1
+        else:
+            top.append("-")
+            bottom.append(t[j - 1])
+            j -= 1
+    return "".join(reversed(top)), "".join(reversed(bottom))
+
+
+F = nw_table("AC", "AGC")
+for row in F:
+    print(row)
+print(traceback(F, "AC", "AGC"))
+print("score:", F[-1][-1])
+```
+
+```text
+[0, -2, -4, -6]
+[-2, 2, 0, -2]
+[-4, 0, 1, 2]
+('A-C', 'AGC')
+score: 2
+```
+
+This is **Needleman–Wunsch** (1970) with a linear gap penalty and a fixed
+match/mismatch score. Use it only on toy strings. For real work, use the library.
+
+## Edit distance: same table, minimise a count
+
+Edit distance `D[i][j]` is the fewest inserts, deletes and substitutions that
+turn the first `i` letters of `s` into the first `j` letters of `t`:
+
+$$
+D[i][j] = \min\begin{cases}
+D[i-1][j-1] + [s_i \neq t_j] & \text{keep or substitute}\\
+D[i-1][j] + 1 & \text{delete } s_i\\
+D[i][j-1] + 1 & \text{insert } t_j
+\end{cases}
+\qquad D[0][j] = j,\; D[i][0] = i
+$$
+
+(`[s_i ≠ t_j]` is 1 if the letters differ and 0 if they match.) For `AC` vs
+`AGC`:
+
+| | ε | A | G | C |
+|---|---|---|---|---|
+| **ε** | 0 | 1 | 2 | 3 |
+| **A** | 1 | 0 | 1 | 2 |
+| **C** | 2 | 1 | 1 | **1** |
+
+The distance is 1: insert `G`. The table has the same shape as before, but it
+uses `min` over costs instead of `max` over scores. With match 0, mismatch −1
+and gap −1, the best global alignment score is exactly minus the edit distance.
+BLOSUM62 with affine gaps keeps the table idea but changes the scoring.
+
+## Global vs local (Smith–Waterman)
+
+**Local** alignment (Smith & Waterman, 1981) makes three changes:
+
+1. Fill the first row and first column with zeros. Skipping a prefix is free.
+2. Add a fourth candidate, **0**, to the `max`. A cell can never go negative:
+   "start a fresh alignment here" is always allowed.
+3. Start the traceback at the **highest cell anywhere** in the table, and stop
+   when you reach a 0.
+
+With the same +2/−1/−2 rule, `TTAC` vs `AC` scores 0 globally (`--AC`, paying
+for the overhang) but 4 locally (`AC` over `AC`, with `TT` left out). In
+Biopython the only change is `aligner.mode = "local"`.
+
+## Substitution matrices: BLOSUM62
+
+A substitution matrix replaces the fixed +2/−1 with a score for every pair of
+letters. **BLOSUM62** (Henikoff & Henikoff, 1992) was estimated from blocks of
+aligned, related protein segments. The "62" is the identity level at which
+near-duplicate sequences were grouped together, so that they would not dominate
+the counts. Each entry is a rounded **log-odds** score in half-bit units:
+
+$$
+S_{ab} = \operatorname{round}\!\left(2 \log_2 \frac{p_{ab}}{f_a f_b}\right)
+$$
+
+`p_ab` is how often `a` and `b` appeared aligned in those blocks, and
+`f_a f_b` is how often they would pair up by chance. A positive score means the
+pair appears more often than chance, and a negative score means less often.
+
+| | A | L | K | D |
+|---|---|---|---|---|
+| **A** | 4 | −1 | −1 | −2 |
+| **L** | −1 | 4 | −2 | −4 |
+| **K** | −1 | −2 | 5 | −1 |
+| **D** | −2 | −4 | −1 | 6 |
+
+Identical pairs (the diagonal) score between 4 and 11 (`W`/`W` = 11), because
+matching a rare residue is stronger evidence than matching a common one.
 
 ![The full BLOSUM62 matrix rendered as a twenty-by-twenty grid of integers with the diagonal highlighted](https://commons.wikimedia.org/wiki/Special:Redirect/file/BLOSUM62.png)
 
 *Image from Wikimedia Commons, Nothingserious, public domain.*
 
-A few entries:
+> **Key idea:** BLOSUM62 is a model *estimated from data*, with one fixed table
+> for every position in every protein. Keep that in mind for module 10, which
+> describes an attention head as something like a substitution score the model
+> learns for itself, one that can depend on context.
 
-| | A | L | K | D |
-|---|---|---|---|---|
-| A | 4 | -1 | -1 | -2 |
-| L | -1 | 4 | -2 | -4 |
-| K | -1 | -2 | 5 | -1 |
-| D | -2 | -4 | -1 | 6 |
+Using the matrix does not change the table-filling procedure. Only the
+`score(s_i, t_j)` lookup changes.
 
-A match scores its diagonal entry, 4 to 11. A mismatch between similar residues
-is mildly negative. A mismatch between chemically opposite residues is strongly
-negative.
+## Affine gaps
 
-> **Key idea:** BLOSUM62 is a *learned* model — estimated from data, not derived
-> from chemistry. It just happens to have been learned in 1992, from a few
-> thousand hand-curated alignments, with one shared table for all contexts. Keep
-> that framing: when module 10 argues that an attention head is a
-> context-dependent substitution matrix the model fits for itself, this is the
-> thing it is replacing.
+With a linear penalty, a run of `k` gaps costs `k × gap`. An **affine** penalty
+charges a larger amount to open the run and a smaller amount for each extra
+position. In Biopython's convention, a run of length `k` scores
 
-Biopython loads it with
-`Bio.Align.substitution_matrices.load("BLOSUM62")`.
-
-## Gap penalties
-
-Inserting a gap costs score, and the standard **affine** scheme separates two
-costs:
-
-- **Gap open** — a fixed charge for starting a gap.
-- **Gap extend** — a per-residue charge for continuing one.
-
-Typical protein values are open $-10$ to $-12$ and extend $-1$ to $-2$. The
-reason to separate them: real insertions and deletions happen in bursts, so one
-contiguous gap of length $k$ should cost much less than $k$ separate single-residue
-gaps. A linear penalty — one charge per gap position — makes a five-residue indel
-five times as unlikely as a one-residue one, which does not match biology at all.
-
-```python
-from Bio import Align
-from Bio.Align import substitution_matrices
-
-aligner = Align.PairwiseAligner()
-aligner.substitution_matrix = substitution_matrices.load("BLOSUM62")
-aligner.open_gap_score = -10
-aligner.extend_gap_score = -1
+```text
+open + (k - 1) * extend        with open = -10, extend = -1:
+k = 1 -> -10     k = 2 -> -11     k = 3 -> -12
 ```
 
-**Pitfall (Biopython's defaults changed, and it will bite you):** through version
-1.85 all gap scores defaulted to **0** — free gaps, which produces nonsense
-alignments full of dashes. From **1.86** (October 2025) the default is **−1**.
-This course's `requirements.txt` pins `biopython>=1.83`, which resolves to a
-post-1.86 release today. Either way, always set the gap scores explicitly. The
-exercise's graded output is unaffected only because the solution overrides them.
+(BLAST states its penalties differently, as "existence + k × extension", so a
+BLAST setting of 11/1 is not the same as Biopython's −10/−1. Check the
+convention before copying numbers between tools.)
 
-**Aside (on "BLAST-style" penalties):** −10/−1 is a common textbook pairing and
-close to blastp's BLOSUM62 default of existence 11, extension 1, but it is not
-literally BLAST's scheme — and Biopython's `open_gap_score` charges the *first
-gap position* rather than adding a separate opening charge on top. Near enough for
-this exercise; not a claim to repeat in a paper.
+One table is no longer enough. The best score now depends on whether the
+previous column was already inside a gap. Gotoh's method (1982) keeps **three**
+tables: one for alignments ending in a pair, one for alignments ending in a gap
+in `s`, and one for alignments ending in a gap in `t`. Each cell is still a
+`max` over a few earlier cells.
 
-## Global versus local
+## Cost
 
-**Global** — Needleman–Wunsch, 1970. Best alignment spanning the *entire* length
-of both sequences. Right for homologous proteins of similar length.
+For lengths `m` and `n`, the table has `(m + 1)(n + 1)` cells and each cell
+takes a fixed amount of work, so:
 
-**Local** — Smith–Waterman, 1981. Best-scoring *substring* alignment. Right for
-finding a shared domain inside two otherwise unrelated proteins.
+- **Filling the table:** `O(mn)` for linear and affine gaps alike. Doubling both lengths roughly quadruples the work. Tracking affine gaps adds work per cell.
+- **Traceback:** `O(m + n)`. Each step consumes at least one letter, so you walk at most `m + n` steps. We append to lists and reverse once to avoid repeatedly copying the whole string.
+- **Memory:** `O(mn)` if you store the whole table for traceback. If you only
+  need the score, keeping two rows at a time gives `O(min(m, n))`.
+  Hirschberg's method recovers the alignment itself in linear memory, at roughly
+  twice the time.
 
-`aligner.mode = "global"` or `"local"`. For related, similar-length proteins
-global is the default to reach for; BLAST uses a heuristic local search because
-it is scanning a database of hundreds of millions of sequences and cannot afford
-the full dynamic program.
+The 30 × 31 exercise is about a thousand cells, which is trivial. Searching a
+database of millions of proteins this way is not, which is why BLAST uses fast
+heuristics instead of the full table.
 
-## Edit distance: the same algorithm with the biology removed
+## When pairwise identity is misleading
 
-Substitution-matrix alignment is the bioinformatics dialect of **edit distance**,
-also called Levenshtein distance: the minimum number of insertions, deletions and
-substitutions that turn one string into another.
+- **It depends on length.** Rost (1999) showed that how much identity you need
+  before you can trust a homology call depends strongly on how many columns are
+  aligned. For long alignments, roughly 20–35% identity is the **twilight
+  zone**, where real relatives and chance look alike. For short alignments like
+  this 30-column one, the required identity is much higher.
+- **The aligner chooses the columns.** Because it places the gaps to maximise
+  the score, even unrelated or shuffled sequences get some identical columns.
+  Identity over non-gap columns can look respectable for pure noise.
+- **Ties exist.** Several alignments can share the top score. Two correct tools
+  can then print different alignments, and neither is wrong.
 
-$$
-D[i, j] = \min \begin{cases}
-D[i-1, j] + 1 & \text{(deletion)} \\
-D[i, j-1] + 1 & \text{(insertion)} \\
-D[i-1, j-1] + \mathbb{1}[s_i \neq t_j] & \text{(match or substitution)}
-\end{cases}
-$$
-
-with $D[0, j] = j$ and $D[i, 0] = i$. Time $O(mn)$; space $O(mn)$, reducible to
-$O(\min(m, n))$ with a rolling array if you only need the score and not the
-traceback.
-
-Needleman–Wunsch is this recurrence with the unit costs replaced: "+1 for
-substitution" becomes "minus the BLOSUM62 score", "+1 for a gap" becomes the gap
-penalty, and the `min` becomes a `max`. If you have written edit distance in an
-interview, you have written protein alignment.
+The fix is more evidence: score-based significance against shuffled or random
+sequences, longer sequences, structure, and above all **many related sequences
+at once**. That is module 7, and it leads directly to why AlphaFold2 takes a
+multiple sequence alignment as input.
 
 ## The bridge to transformers
 
-Worth planting the seed now, because module 10 is built on it.
-
-Alignment asks: *given these two sequences, which positions correspond?* — and
-answers with discrete operations and a fixed scoring table.
-
-Attention asks: *for each position in this sequence, which other positions hold
-information that belongs here?* — and answers with continuous, learned similarity
-scores.
-
-Both are similarity-mining algorithms over sequences, and in protein ML both
-serve the same end: work out which residues in known related sequences should
-inform a prediction about an unknown one. Alignment does it explicitly, with
-database hits at inference time. Attention does it implicitly, with weights
-learned from millions of pretraining sequences. Modules 17 and 23 are, in the
-end, an argument about which of those is the better deal.
-
-## Where pairwise alignment gives up
-
-It works well above roughly 30 % identity. Below that the BLOSUM scores get
-noisier than the conserved signal, and between about 20 % and 35 % — Rost's
-**twilight zone** — pairwise alignment often misses real homology entirely. Below
-20 %, the "midnight zone", it almost always does.
-
-The fix is more sequences, not a better matrix: align many homologues at once and
-look for consensus. That is module 7, and it is also, in a straight line, why
-AlphaFold2 takes an MSA as input.
+Alignment answers *which positions in these two sequences correspond?* with
+discrete choices and a fixed scoring table. Attention answers *which other
+positions hold information relevant to this one?* with continuous scores that
+the model learns. Module 10 makes this comparison precisely.

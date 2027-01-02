@@ -2,6 +2,11 @@ A protein's shape gets described at four nested levels, and the vocabulary is so
 embedded in the field that every structure-prediction paper assumes you have it.
 Worth twenty minutes now to stop it being friction for the next twenty modules.
 
+> **Before you start:** this builds on *Amino acids: the alphabet of life* —
+> residues, side chains, hydrogen bonds and salt bridges. The maths is 3-D
+> coordinates $(x, y, z)$ and the ordinary straight-line distance between two
+> points, which is taught below with numbers before it appears as a formula.
+
 ```mermaid
 flowchart LR
     primary["Primary<br/>amino-acid sequence"] --> secondary["Secondary<br/>local helices and sheets"]
@@ -29,9 +34,15 @@ the fifty years of history it deserves.
 The **secondary structure** is the local pattern the backbone falls into. Two
 patterns dominate and a third category mops up the rest.
 
+Each backbone unit carries a **carbonyl** (`C=O`, the oxygen can accept a
+hydrogen bond) and an **amide** `N–H` (the hydrogen can donate one). Number the
+residues $1, 2, 3, \dots$ from the N-terminus and call any one of them $i$; then
+$i+4$ is the residue four places further along.
+
 The **α-helix** is a right-handed spring, about 3.6 residues per turn, held
 together by a hydrogen bond from the carbonyl oxygen of residue $i$ to the amide
-hydrogen of residue $i+4$. Sequences rich in `A`, `L`, `M`, `Q` and `E` tend to
+hydrogen of residue $i+4$ — residue 1's `C=O` to residue 5's `N–H`, 2 to 6, and
+so on. Sequences rich in `A`, `L`, `M`, `Q` and `E` tend to
 form them.
 
 The **β-sheet** is several stretched-out strands lying side by side, hydrogen
@@ -53,14 +64,17 @@ is roughly 30 % helix, 20 % sheet, 50 % loop.
 
 ### Why there are only two shapes
 
-Here is the thing that makes secondary structure feel less arbitrary. Each residue
+Here is the thing that makes secondary structure feel less arbitrary. A single
+bond can often spin like an axle; the angle of that spin, measured by looking
+down the bond, is a **torsion** (or dihedral) angle. Each residue
 has exactly two free rotations in its backbone — **φ** about the `N–Cα` bond and
 **ψ** about the `Cα–C` bond. (The third, **ω** about the peptide bond, is locked
 flat at 180°.) So the entire backbone of an $L$-residue protein is described by
 $2L$ numbers.
 
 Now plot every possible $(\varphi, \psi)$ and ask which ones a real chain can
-physically adopt without atoms overlapping. Almost none of them:
+physically adopt without atoms overlapping — a **steric clash**, since every atom
+takes up space. Almost none of them:
 
 ![Two panels. Left, a Ramachandran map computed from hard-sphere sterics on a one-degree grid, showing a large allowed region in the upper left for beta sheets and another in the lower left for alpha helices, a thin sliver near phi plus sixty degrees, and a much larger pale region inside a dashed line that only glycine can reach. The canonical left-handed helix point at phi plus fifty-seven, psi plus forty-seven is marked just outside the alanine sliver but inside the glycine region. Right, a helical wheel showing eighteen residues placed at one hundred degrees apart, with positions one, four, five, eight, twelve and fifteen highlighted on one face.](/courses/protein-folding/02-ramachandran.svg)
 
@@ -136,8 +150,9 @@ ATOM      5  CB  MET A   1      24.070  10.495  -8.596  1.00 41.07           C
 
 Reading left to right: serial number, atom name (`N` nitrogen, `CA` alpha carbon,
 `C` carbonyl carbon, `O` carbonyl oxygen, `CB` beta carbon), residue name, chain
-id, residue number, the three Cartesian coordinates, occupancy, B-factor, and the
-element symbol right-justified at the end.
+id, residue number, the three Cartesian coordinates, occupancy (the fraction of
+molecules in which the atom sits there), B-factor (how smeared-out its position
+is), and the element symbol right-justified at the end.
 
 **Pitfall:** those columns are the format. A parser that splits on whitespace works
 until it meets a coordinate like `-124.277  -9.854`, where two fields run together
@@ -153,16 +168,46 @@ There is also **mmCIF**, which has been the authoritative PDB archive format sin
 
 ## Structure as an image: distance and contact maps
 
-Instead of coordinates, store the pairwise distances. For a chain of length $L$
+Instead of coordinates, store the pairwise distances. Start with numbers. The
+first two atoms in the PDB snippet above are `N` at $(24.277, 8.374, -9.854)$ and
+`CA` at $(24.404, 9.859, -9.939)$. Subtract coordinate by coordinate, square,
+add, take the square root:
+
+$$\sqrt{0.127^2 + 1.485^2 + (-0.085)^2} = \sqrt{2.229} \approx 1.49\ \text{Å}$$
+
+That is the length of the `N–CA` covalent bond, and the recipe is the ordinary
+straight-line (**Euclidean**) distance, written $\lVert \mathbf{a} - \mathbf{b} \rVert$
+for points $\mathbf{a}$ and $\mathbf{b}$. In NumPy it is
+`np.linalg.norm(a - b)`.
+
+For a chain of length $L$
 that is an $L \times L$ matrix whose $(i, j)$ entry is the distance between the
 alpha carbons of residues $i$ and $j$:
 
 $$D_{ij} = \lVert \mathbf{r}_i^{\text{CA}} - \mathbf{r}_j^{\text{CA}} \rVert$$
 
+Here $\mathbf{r}_i^{\text{CA}}$ is just the $(x, y, z)$ of residue $i$'s `CA` atom.
 That is the **distance map**. Threshold it — 8 Å is the usual choice — and you get
 the **contact map**:
 
 $$C_{ij} = \mathbb{1}\!\left[ D_{ij} < 8\ \text{Å} \right]$$
+
+The $\mathbb{1}[\cdot]$ is an **indicator**: 1 if the condition is true, 0 if
+not — `int(d < 8.0)` in Python. A three-residue toy with `CA` atoms at
+$(0,0,0)$, $(3,4,0)$ and $(0,0,12)$:
+
+```text
+        D (Å)              C (contact < 8 Å)
+      1     2     3           1  2  3
+1   0.0   5.0  12.0       1   1  1  0
+2   5.0   0.0  13.0       2   1  1  0
+3  12.0  13.0   0.0       3   0  0  1
+```
+
+Both matrices are symmetric ($D_{ij} = D_{ji}$), and the diagonal is trivially a
+"contact" with itself. Real neighbouring `CA` atoms sit about 3.8 Å apart, so
+$i$ and $i+1$ are always in contact; the informative entries are pairs far apart
+in the sequence, conventionally $|i - j| \ge 24$ for **long-range** contacts.
 
 Both are just 2-D images; you can `plt.imshow` them. Helices show up as a thick
 band along the diagonal, sheets as off-diagonal stripes, and contacts between parts
@@ -173,10 +218,12 @@ contacts — as isolated bright spots. Those spots are what pin down the global 
 > AlphaFold2 predicts a distance map and then reconstructs coordinates from it.
 > That describes AlphaFold **1**, at CASP13. AlphaFold2's structure module outputs
 > per-residue backbone frames and atom coordinates *directly* from its single and
-> pair representations; the distogram survives only as an auxiliary training loss.
+> pair representations (internal per-residue and per-pair feature arrays); the
+> **distogram** — a predicted histogram of distances for each residue pair —
+> survives only as an auxiliary training loss.
 > The pair representation certainly encodes pairwise geometry — that is why
 > distance maps are the right mental picture — but it is not the route to the
-> coordinates. Modules 15 and 16 take the real path apart.
+> coordinates. Modules 16 and 17 take the real path apart.
 
 ![Ribbon view of crambin, a very small plant protein with two short helices and a beta hairpin](/courses/protein-folding/crambin-1crn.png)
 
@@ -195,7 +242,7 @@ contact maps. Structure image from PDBe/RCSB PDB, PDB ID `1CRN`.*
 A protein language model like ESM-2 is trained on primary structure alone and ends
 up encoding signal about every level above it. That is the whole reason ESMFold can
 predict a tertiary structure from one sequence with no alignment — the story
-modules 11 through 17 tell.
+modules 11 through 18 tell.
 
 ## Recap
 

@@ -47,6 +47,13 @@ as contacts. This is structurally what a tiny **beta-hairpin** looks like
 is a compact 46-residue protein often used for structure-parsing examples.
 Structure image from PDBe/RCSB PDB, PDB ID `1CRN`.*
 
+Each CA's position is three numbers $(x, y, z)$ in Ångströms, read from fixed
+character columns of its `ATOM` line (the theory tab shows the layout). Stacked
+for 10 residues they form an array `coords` of shape `(10, 3)`: one row per
+residue, columns `x`, `y`, `z`. Distances come from that array; if the
+broadcasting step is unfamiliar, the theory tab works one distance by hand
+first.
+
 Use `Bio.PDB.PDBParser`:
 
 ```python
@@ -102,16 +109,17 @@ Two things to carry forward:
 - A protein with many **long-range** contacts is compact. The long-range ones are
   also by far the hardest to predict, and the ones that pin down the topology.
 - Residue pairs that co-evolve in an MSA (module 7) are overwhelmingly more
-  likely to be in contact. That is the entire bridge from module 7 to module 16.
+  likely to be in contact. That is the entire bridge from module 7 to module 17.
 
 > **Try it:** the toy structure is a flat hairpin with two rows of five residues,
 > 3.8 Å apart along the chain and 3.8 Å between rows. Before running the script,
 > work out how many contacts you expect at $d < 8$ Å with $|i-j| \ge 2$.
 >
 > **Answer:** 18. Along each row, every residue reaches its $i\pm2$ neighbour at
-> 7.6 Å — that is 3 pairs on the bottom row and 3 on the top. The hairpin kink
-> contributes the pair (5, 6). Then the cross-row stacks: (1,10), (2,9), (3,8)
-> and (4,7) all sit at exactly 3.8 Å, and their diagonal neighbours come in under
-> 8 Å too. Counting them all gives 18 — and the cross-row pairs are precisely the
-> long-range contacts that tell you this is a hairpin rather than a straight
-> chain.
+> 7.6 Å — that is 3 pairs on the bottom row and 3 on the top. The cross-row
+> stacks (1,10), (2,9), (3,8) and (4,7) sit at exactly 3.8 Å; (5,6) is also
+> 3.8 Å apart but is excluded because $|i-j| = 1$. Each bottom residue also
+> reaches the top residue one column over, at $\sqrt{3.8^2 + 3.8^2} \approx
+> 5.37$ Å — 8 diagonal pairs. Two columns over is $\approx 8.50$ Å, just out.
+> $3 + 3 + 4 + 8 = 18$ — and the cross-row pairs are precisely the contacts
+> that tell you this is a hairpin rather than a straight chain.

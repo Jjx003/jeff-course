@@ -14,8 +14,11 @@ ITS SEQUENCE
 - The header is free-form. UniProt's convention is
   `>sp|ACCESSION|ENTRY_NAME Protein name OS=organism OX=taxid GN=gene PE=… SV=…`,
   with `sp` for reviewed SwissProt entries and `tr` for unreviewed TrEMBL ones.
-- The sequence wraps across lines; concatenate them.
-- Whitespace and case are ignored on parse.
+- The sequence wraps across lines; concatenate them. Line breaks are not part of
+  the sequence.
+- Case is **not** changed on parse: Biopython keeps letters exactly as written,
+  so a soft-masked `mkta` stays lower-case. Call `.upper()` yourself before
+  counting or comparing.
 
 UniProt, NCBI nr, BFD and MGnify all ship as one enormous gzipped FASTA. A single
 file with hundreds of millions of records is routine, which is the main reason

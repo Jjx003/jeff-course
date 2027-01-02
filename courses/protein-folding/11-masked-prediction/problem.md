@@ -15,6 +15,36 @@ residue with a chemically reasonable letter — often the same letter
 that was originally there, since the model has implicitly learned
 sequence statistics over hundreds of millions of UniRef proteins.
 
+## Three ideas before the code
+
+**Inference vs training.** *Training* is the expensive, one-time phase where
+the model's weights are adjusted to get better at filling in masked letters.
+*Inference* is what you do here: the weights are frozen, you feed in a sequence,
+and you read out the answer. Nothing you run in this module changes the model.
+
+**Logits vs probabilities.** For the masked slot the model outputs one raw score
+per token in its vocabulary, called a *logit*. Logits can be any real number and
+do not add up to anything. *Softmax* turns them into probabilities: exponentiate
+each score, then divide by the total. A toy example with three letters:
+
+| Letter | Logit | $e^{\text{logit}}$ | Probability |
+|---|---|---|---|
+| A | 2.0 | 7.39 | 7.39 / 11.11 = 0.665 |
+| B | 1.0 | 2.72 | 2.72 / 11.11 = 0.245 |
+| C | 0.0 | 1.00 | 1.00 / 11.11 = 0.090 |
+
+The ranking never changes — the largest logit always gets the largest
+probability — but only the probabilities are between 0 and 1 and sum to 1.
+Adding the same number to every logit leaves the probabilities unchanged, which
+is why a logit on its own means little.
+
+**Tensor axes.** A tensor is a multi-dimensional array, and each dimension (an
+*axis*) has a meaning. The model's output `out.logits` has shape
+`(1, L+2, V)`: axis 0 is the batch (one sequence), axis 1 is the token position
+(the residues plus two special tokens), and axis 2 is the vocabulary (one logit
+per possible token). Indexing `out.logits[0, i]` picks sequence 0, position
+`i`, and leaves a vector of `V` logits.
+
 ## Hardware
 
 - **Recommended:** an NVIDIA GPU with $\ge 6\ \text{GB}$ VRAM. The
@@ -102,6 +132,12 @@ Top-5 predicted amino acids for the masked position:
 Top-1 matches original ('W'): True
 ```
 
+**Pitfall:** the numbers above are illustrative — written to show the format,
+not recorded from a run. The interpretation below describes the pattern a
+correct run typically shows; check it against what your own run actually prints.
+And even a real run is one masked position, not a measurement of how well the
+model does on proteins in general.
+
 **Key idea:** look at the runners-up, not the winner. `Y`, `F` and `H` are all
 aromatic; `L` is hydrophobic. The model has not just memorised "the answer is
 W" — it has produced a *chemically graded* distribution over alternatives, which
@@ -112,7 +148,8 @@ each epoch from their UniRef90 members.
 
 The confidence is the other half of the story. Module 7 showed you that this
 position is invariant across the globin family; the model, which has never seen
-an alignment, has arrived at the same conclusion and priced it at 74 %.
+an alignment, typically arrives at the same conclusion and assigns it a high
+probability (74 % in the illustrative run above).
 
 ## What you should learn
 
@@ -120,11 +157,12 @@ an alignment, has arrived at the same conclusion and priced it at 74 %.
   `transformers`. `AutoTokenizer` and `EsmForMaskedLM` hide all the
   complexity.
 - **MLM inference is "compute logits, softmax, top-k".** The
-  innovation is in the *training*, not the *inference*.
+  innovation is in the *training* (learning the weights), not the
+  *inference* (using frozen weights to answer one query).
 - **The model's predictions are biologically sensible.** The fact
   that it suggests `W → W/Y/F/H` for a conserved aromatic position
-  is concrete evidence that the compressed-database story from
-  module 10 is real.
+  is concrete, if single-example, support for the compressed-database
+  story from module 10.
 - **You can do this entirely offline once the weights are downloaded.**
   No internet calls during inference. ESM-2 650M is a static
   computation.

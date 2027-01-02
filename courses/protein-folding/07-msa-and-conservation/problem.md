@@ -1,12 +1,6 @@
-Module 6 compared two sequences and got a number — 33 % identity — that was real
-signal and barely distinguishable from noise. The fix is not a cleverer matrix.
-The fix is more sequences.
+In the last exercise you counted matches across two rows. Now turn the question sideways: **if you look down just one column, how much do the letters vary?**
 
-Stack a few hundred homologues into a **multiple sequence alignment** and each
-column becomes a little sample of what evolution has been willing to tolerate at
-that position. Columns that never change are load-bearing. Columns that change
-freely are not. That single observation carried the field for thirty years, and
-it is still the signal AlphaFold2 runs on.
+Stacking more than two aligned sequences gives a **multiple sequence alignment (MSA)**. A column containing `A A A` has no variation. In `A A G` you’re less certain which letter you’ll see if you pick a row at random. **Entropy** is a number that captures that uncertainty. The six rows in this exercise are invented so you can check the arithmetic by hand.
 
 ## What to build
 
@@ -44,7 +38,8 @@ ILSPADKTNVAAAWAKVGAH
 These are synthetic but globin-flavoured — small mutations away from one
 hypothetical ancestor. A real jackhmmer or HHblits alignment runs to thousands of
 sequences with heavy gap content; six is small enough to check by hand, which is
-the point.
+the point. If reading columns or the `-` gap symbol is new, the theory tab
+builds up from a two-sequence toy (`A-C` over `AGC`) first.
 
 Here is what you are about to compute:
 
@@ -115,14 +110,11 @@ Col  9  'V' frequency 6/6
 
 - An MSA stacks related sequences so that **columns** represent homologous
   positions. Column statistics carry signal no single sequence can.
-- **Low entropy means the position is load-bearing.** Conserved columns are
-  typically buried, catalytic, or structurally critical. The invariant `W` at
-  column 13 stands in for the globin `WGK` tryptophan — position A12, near the
-  end of the A helix, wedged into the hydrophobic core where nothing else fits.
+- **Low entropy describes these rows.** Every row has `W` at column index 13, so its entropy is zero. That alone cannot tell you whether the position matters for structure or function.
 - Almost every classical protein method — PSI-BLAST, GREMLIN, EVfold,
-  AlphaFold2's MSA stack — is ultimately reading these columns. Module 16 shows
+  AlphaFold2's MSA stack — is ultimately reading these columns. Module 17 shows
   you the exact operation, the **outer product mean**, by which AlphaFold2 turns
   column statistics into geometry.
-- And the whole argument of modules 11–17 is that a large enough language model
+- And the whole argument of modules 11–18 is that a large enough language model
   absorbs this signal into its weights, so you never have to build the alignment
   at all.

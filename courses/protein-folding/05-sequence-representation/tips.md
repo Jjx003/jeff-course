@@ -6,7 +6,9 @@
 2. `record.description` is the full header with the `>` already stripped, which
    is exactly what the expected output wants. Print it directly.
 
-3. Counts are one line: `collections.Counter(str(record.seq))`.
+3. Counts are one line: `collections.Counter(str(record.seq).upper())`. The
+   starter comment omits `.upper()`; on this all-upper-case input the result is
+   the same, but keep the habit.
 
 4. The formatting is fussy on purpose — matching exact output is a skill:
 
@@ -36,7 +38,8 @@
   unaccounted for.
 - The twenty percentages should round to 100.0.
 - The most frequent residue should be `K`, with 20 copies. If it is not, you are
-  probably not upper-casing the sequence, or you are counting the header.
+  probably counting the header or the newlines — count `str(record.seq)`, not the
+  raw `FASTA` string.
 
 ## Traps
 
@@ -61,8 +64,10 @@ Once the exact output matches, break it:
 
 - `ProteinAnalysis(...).molecular_weight()` — about 17,184 Da for human myoglobin.
 - `.gravy()` — negative, confirming it is soluble.
-- `.isoelectric_point()` — around pH 7.4, which is why myoglobin is so soluble in
-  muscle cytoplasm.
+- `.isoelectric_point()` — the pH at which the net charge is zero; around 7 for
+  myoglobin, close to cellular pH. Proteins are usually *least* soluble near their
+  pI, so myoglobin's solubility comes from its many charged surface residues
+  rather than from a large net charge.
 - Swap in a **membrane** protein such as bacteriorhodopsin and watch the
   hydrophobic fraction jump past 50 %. That single number is a usable membrane
   detector, and it is a nice demonstration that composition carries real signal

@@ -16,6 +16,9 @@ Use the **HuggingFace ESM-2 tokenizer** (the smallest checkpoint,
    the model's `word_embeddings.weight` matrix and confirming that
    "embedding lookup" really is just an array index.
 
+If "vocabulary", "embedding" or reading a shape like `(33, 320)` is new, the
+theory tab works a five-token toy table by hand first.
+
 This is the first piece of a real protein language model — the same
 two operations (tokenize, embed) prefix every ESM-2 forward pass you
 will see for the rest of the course.
@@ -29,7 +32,7 @@ HuggingFace and you'll need to know its exact conventions: that
 that the vocabulary has `33` entries (20 standard amino acids + 8
 ambiguity / null codes + 5 special tokens). Getting this right once,
 here, saves you debugging confusing off-by-one errors in modules 11,
-12, 13, 18, 20, and 21.
+12, 14, 19, 22, and 21.
 
 ## ESM-2 vocabulary
 
@@ -117,8 +120,8 @@ seed.
 - **Special tokens are scaffolding.** `<cls>` is a "summary"
   position; its embedding after the transformer is often used as a
   single-vector representation of the whole sequence. `<mask>` is the
-  placeholder used during masked-language-model training (next
-  module). `<pad>` exists so we can stuff variable-length sequences
+  placeholder used during masked-language-model training (module
+  11). `<pad>` exists so we can stuff variable-length sequences
   into a uniform tensor for batching.
 - **Vocabulary size is a design choice.** ESM-2's vocab is 33 tokens.
   Compare to GPT-style English tokenizers: ~50,000 BPE merges.

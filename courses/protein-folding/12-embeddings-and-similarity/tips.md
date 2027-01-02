@@ -115,5 +115,4 @@ computation itself is milliseconds either way.
    cosine similarity number. This is the standard "how related are
    these two proteins?" PLM embedding score.
 
-Next module: ESM-2 at scale — load multiple model sizes and watch
-prediction quality improve with parameters.
+Next is the midterm. Before starting, explain how a table of pairwise similarities differs from an alignment. After the test, compare model sizes and ask what a single prediction can tell you.

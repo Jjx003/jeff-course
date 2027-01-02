@@ -158,7 +158,7 @@ during training the model would have seen this position with
 infer `W` from the context, not memorise it as a known answer.
 
 A more rigorous evaluation: take a *novel* sequence, mask a position,
-and predict. Module 20 does exactly this on user-provided variants.
+and predict. Module 22 does exactly this on user-provided variants.
 
 ## What if the top-1 doesn't match?
 
@@ -180,8 +180,8 @@ how unusual the wild-type residue is in its evolutionary context.
 - **Module 12** uses the same model but extracts the full per-residue
   embeddings (via `EsmModel`, no language-model head) instead of the
   logit head's predictions.
-- **Module 13** swaps in different ESM-2 sizes and shows that the
+- **Module 14** swaps in different ESM-2 sizes and shows that the
   top-1 confidence sharpens with scale.
-- **Module 20** generalises the masking trick to compute pseudo-log-
+- **Module 22** generalises the masking trick to compute pseudo-log-
   likelihood across an entire sequence, turning ESM-2 into a
   zero-shot variant-effect predictor.

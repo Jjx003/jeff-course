@@ -9,6 +9,11 @@ contest for, and then quite suddenly stopped needing to.
 This module is the history. It is the shortest path to understanding why everyone
 who was in the room in December 2020 still talks about it that way.
 
+> **Before you start:** this leans on Anfinsen and Levinthal from *Folding
+> thermodynamics and Anfinsen's dogma*, and on ångström distances and alpha
+> carbons from *Protein structure: primary to quaternary*. Model names
+> (AlphaFold2, ESMFold, ESM3) appear here as history; later modules build them.
+
 ## Why anyone cared
 
 **Function follows from structure.** The structure tells you which residues are on
@@ -21,7 +26,8 @@ decades of intense global effort produced on the order of 200,000 experimentally
 solved structures.
 
 **Sequences are cheap.** UniProt holds hundreds of millions of protein sequences,
-and metagenomic databases hold billions more. Until 2021 the structure was known
+and metagenomic databases (sequences read in bulk from environmental samples such
+as soil or seawater) hold billions more. Until 2021 the structure was known
 for well under 0.1 % of them.
 
 **Drug discovery needs structures.** No structure, no structure-based design. The
@@ -76,13 +82,34 @@ time-split benchmark deserves suspicion — a great many published numbers are
 measuring memorisation.
 
 The headline metric is **GDT_TS**, roughly the fraction of residues whose alpha
-carbons land within a few ångströms of the truth after optimal superposition, out
-of 100. Module 19 defines it properly and shows you why it exists.
+carbons land within a few ångströms of the truth after optimal **superposition**
+(sliding and rotating the prediction to lie as closely as possible on the
+experimental structure), out of 100. Concretely: if 50 %, 70 %, 85 % and 95 % of
+alpha carbons land within 1, 2, 4 and 8 Å, GDT_TS is the average,
+$(50 + 70 + 85 + 95)/4 = 75$. *Evaluating predictions: pLDDT, TM-score, RMSD*
+defines it properly and shows you why it exists.
+
+You will also meet **lDDT**, which checks whether each residue's distances to its
+neighbours match the true structure. It needs no superposition and is quoted
+either on 0–1 or on 0–100; higher is better on both.
 
 ## The pre-AlphaFold era, and why it plateaued
 
 From CASP1 through CASP12, nothing came close to consistent high-quality
-prediction. Three families of method dominated.
+prediction. Three families of method dominated. Two of them rest on **homology**:
+proteins that descend from a common ancestor are **homologs**, and homologs keep
+similar folds long after their sequences drift apart. The usual measure of
+relatedness is **sequence identity**, the share of lined-up positions with the same
+letter:
+
+```text
+query     M K T A Y I A K
+relative  M K S A Y L A K
+          | |   | |   | |    6 of 8 identical = 75 % identity
+```
+
+Lining sequences up properly, with gaps, is *Pairwise alignment and edit
+distance*; here the rows are already aligned.
 
 **Homology modelling.** If your sequence has a close relative whose structure is
 known, copy that fold and fix up the side chains. Excellent above ~40 % sequence
@@ -95,13 +122,29 @@ sampling backbone angles. *Rosetta*, from David Baker's lab, is the canonical
 example — and the same codebase later became the design tool everything in Part 5
 descends from.
 
-**Co-evolution.** Build a deep alignment of homologues and ask which pairs of
+**Co-evolution.** Stack many homologs into a **multiple sequence alignment**
+(MSA), one row per species, lined up so each column is the same position:
+
+```text
+         1 2 3 4 5 6
+species1 M K E A L R
+species2 M K K A V E
+species3 M R E A V R
+species4 M R K A L E
+```
+
+Column 3 and column 6 change together: wherever 3 is `E` (`−`), 6 is `R` (`+`);
+wherever 3 is `K` (`+`), 6 is `E` (`−`). The salt bridge survives by swapping
+sides, a hint that positions 3 and 6 touch in 3-D. Column 5 varies with no
+partner. Real analyses use thousands of rows, not four.
+
+So: build a deep alignment of homologues and ask which pairs of
 columns vary together. A pair that co-varies is likely in physical contact, because
 a destabilising mutation at one position gets rescued by a compensating mutation at
 the other. Feed the predicted contacts to a folding routine. *DCA*, *PSICOV*,
 *GREMLIN*, *EVfold*. These were the first methods that worked from sequence alone
 for novel folds, and they are the direct conceptual ancestors of everything in
-modules 15 and 16.
+modules 16 and 17.
 
 On hard CASP targets — the ones with no usable homolog — the best of these reached
 GDT_TS around 30–40. Useful. Not a solution.
@@ -114,7 +157,7 @@ was impossible in the first place.
 ![Two panels. Left, a log-scale plot of the time to exhaustively search three-to-the-N conformations at 0.1 picoseconds each against chain length, crossing the age of the universe at sixty-five residues, with a green band marking where real proteins actually fold. Right, the same chain simulated as a biased random walk, showing that a weak four-to-one preference for forming native contacts makes the number of steps grow only linearly with chain length instead of exponentially.](/courses/protein-folding/04-levinthal.svg)
 
 Give each residue three accessible backbone conformations and sample one every
-0.1 ps. A forty-residue peptide has $3^{40} \approx 1.2 \times 10^{19}$
+0.1 ps ($10^{-13}$ s). A forty-residue peptide has $3^{40} \approx 1.2 \times 10^{19}$
 conformations, which takes about two weeks to visit. Every extra residue triples
 that, so by sixty-five residues the search outlasts the age of the universe.
 Real proteins five times that length fold in milliseconds.
@@ -157,7 +200,7 @@ half is for design — the Rosetta lineage that leads to ProteinMPNN and RFdiffu
 
 ## What AlphaFold2 actually does
 
-One paragraph, since modules 15 and 16 spend themselves on the details.
+One paragraph, since modules 16 and 17 spend themselves on the details.
 
 > AlphaFold2 takes a sequence, searches enormous databases to build a **multiple
 > sequence alignment** of evolutionary relatives, and feeds both through a
@@ -191,7 +234,7 @@ and feed its internal representations to a folding trunk in place of an MSA.
 
 It works. Not as well as AlphaFold2 with a real alignment — CASP14 mean lDDT 0.68
 against 0.85 — but far faster, and it degrades much more gracefully when
-evolutionary signal is thin. Modules 11 through 17 build this idea from the ground
+evolutionary signal is thin. Modules 11 through 18 build this idea from the ground
 up.
 
 **Pitfall:** a claim you will meet, including in earlier versions of this course,
@@ -209,7 +252,7 @@ combination of the three and generate the rest.
 The demonstration that got the attention: ESM3 designed a novel fluorescent
 protein, **esmGFP**, differing by 96 mutations over 229 residues from the closest
 known fluorescent protein — 58 % identity — and it fluoresced brightly when
-expressed. Module 14 takes the model apart and is careful about what that number
+expressed. Module 15 takes the model apart and is careful about what that number
 does and does not mean.
 
 ## Where this leaves things
@@ -222,7 +265,7 @@ does and does not mean.
   with this active site" in seconds.
 - **Protein design** uses structure prediction as its scoring step: design a
   sequence, fold it, check it came out the shape you wanted. Part 5 of this course
-  is about exactly that loop — and module 24 is about how much you should trust it.
+  is about exactly that loop — and module 29 is about how much you should trust it.
 
 The rest of the course is the machinery behind all of this, and how to run it
 yourself.

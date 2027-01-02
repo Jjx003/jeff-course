@@ -5,6 +5,11 @@ water, alone, and it finds the same shape again.
 
 That is a strange fact, and everything in this course depends on it.
 
+> **Before you start:** this uses the hydrophobic core and the interaction table
+> from *Amino acids: the alphabet of life*, and the helix/sheet/fold vocabulary
+> from *Protein structure: primary to quaternary*. No prior thermodynamics: signs
+> and units are set up below before any number depends on them.
+
 ## Anfinsen's dogma, and why the field exists
 
 > **Claim (Anfinsen's thermodynamic hypothesis):** The amino-acid sequence of a
@@ -16,7 +21,9 @@ Christian Anfinsen demonstrated this on ribonuclease A in the 1950s and 60s. He
 **denatured** the enzyme — urea to disrupt its hydrogen bonding, a reducing agent
 to break all four of its disulfide bonds — destroying its activity completely.
 Then he removed the denaturants and watched. The chain refolded on its own,
-re-formed the correct disulfide pairings out of the 105 possible ones, and
+re-formed the correct disulfide pairings out of the 105 possible ones (eight
+cysteines: the first can pair with 7 partners, the next unpaired one with 5, then
+3, then 1, and $7 \times 5 \times 3 \times 1 = 105$), and
 recovered essentially full activity. The Nobel followed in 1972.
 
 **Key idea:** This is the single reason structure prediction from sequence is a
@@ -32,11 +39,32 @@ dogma holds well enough to predict structure to near-experimental accuracy.
 
 ## Free energy: the thing being minimised
 
+**Sign convention:** $\Delta$ always means *after minus before*, and here
+"after" is folded:
+$\Delta G = G_{\text{folded}} - G_{\text{unfolded}}$. Negative $\Delta G$ means
+the folded state is lower, so folding happens on its own. Units are
+**kcal/mol** — energy per mole of protein molecules ($1\ \text{kcal} = 4.184\ \text{kJ}$;
+$1\ \text{kcal} = 1000\ \text{cal}$).
+
 Folding is downhill in Gibbs free energy:
 
 $$\Delta G = \Delta H - T \Delta S$$
 
-$\Delta H$ is enthalpy — roughly, how good the bonds are. Hydrogen bonds, salt
+A worked example with made-up but realistic numbers, at $T = 298\ \text{K}$
+(25 °C; $T$ is always in kelvin): $\Delta H = -50\ \text{kcal/mol}$ and
+$\Delta S = -0.13\ \text{kcal/(mol·K)}$. Then
+$-T\Delta S = -298 \times (-0.13) \approx +38.7$, and
+$\Delta G \approx -50 + 38.7 = -11.3\ \text{kcal/mol}$: folded wins, narrowly.
+Negative $\Delta H$ helps folding; negative $\Delta S$ (more order) hurts it,
+because the minus sign in front of $T\Delta S$ turns it into a positive cost.
+
+How big is $-10\ \text{kcal/mol}$? The natural yardstick is thermal energy,
+$RT \approx 0.6\ \text{kcal/mol}$ near room temperature. The ratio of folded to
+unfolded molecules is $e^{-\Delta G / RT} \approx e^{10/0.6}$, tens of millions
+to one. Each extra $1.4\ \text{kcal/mol}$ is another factor of ten.
+
+$\Delta H$ is enthalpy — roughly, how good the bonds and contacts are; forming
+good ones releases heat and makes $\Delta H$ negative. Hydrogen bonds, salt
 bridges and van der Waals contacts all push it down. $\Delta S$ is entropy, how
 many ways the system can arrange itself, and $T$ is absolute temperature.
 
@@ -63,8 +91,9 @@ amount of stability you get is proportional to the area you hide:
 
 $$\Delta G_{\text{folding}} \approx -\left(25\ \frac{\text{cal/mol}}{\text{Å}^2}\right) \cdot A_{\text{buried}}$$
 
-Bury $1000\ \text{Å}^2$ — routine for a small folded protein — and you have bought
-about $-25\ \text{kcal/mol}$. Hydrogen bonds, electrostatics and packing move the
+The area is in square ångströms of greasy surface hidden from water. Bury
+$1000\ \text{Å}^2$ — routine for a small folded protein — and you have bought
+$25 \times 1000 = 25{,}000$ cal/mol, about $-25\ \text{kcal/mol}$. Hydrogen bonds, electrostatics and packing move the
 total by a few kcal/mol on top of that.
 
 **Pitfall (the hydrophobic effect is not an attraction):** greasy side chains are
@@ -130,7 +159,7 @@ it was.
 **Key idea:** Every ML folding tool bakes Anfinsen's dogma in as its inductive
 bias. When the assumption breaks — disorder, multi-state proteins, obligate
 chaperone clients — the models break with it, usually by emitting a low-confidence
-structure. The **pLDDT** score in module 19 is, read charitably, the model's own
+structure. The **pLDDT** score in module 20 is, read charitably, the model's own
 estimate of how far it trusts Anfinsen for the sequence you handed it.
 
 ## Recap

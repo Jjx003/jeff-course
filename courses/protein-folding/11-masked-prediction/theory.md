@@ -11,7 +11,7 @@ $$\mathcal{L}_{\text{MLM}}(\theta) = \sum_{i \in \mathcal{M}} \log p_\theta\!\le
 
 where $\mathbf{x}_{\setminus \mathcal{M}}$ is the sequence with *every* masked
 position removed together — not one at a time. That detail matters when you get
-to scoring in module 20.
+to scoring in module 22.
 
 ESM-2 masks **15 %** of positions. The corruption applied to those positions is
 BERT's recipe, which ESM-1b used explicitly and fair-esm's code carries into
@@ -32,7 +32,7 @@ certainly what ESM-2 does, but the paper's main text does not say so.
 
 ## Why does MLM training implicitly learn co-evolution?
 
-This is the key insight that makes ESMFold (module 17) work.
+This is the key insight that makes ESMFold (module 18) work.
 
 Consider the training data: hundreds of millions of UniRef sequences,
 many of which are homologous (overlapping with each other across
@@ -65,7 +65,7 @@ $$\text{PLL}(\mathbf{x}) = \sum_{i=1}^{L} \log p_\theta\!\left(x_i \,\big|\, \ma
 
 by masking each position one at a time and summing the log-probability
 of the original residue. PLL is a powerful zero-shot scoring function
-for variant effects (modules 20, 22).
+for variant effects (modules 22, 26).
 
 Note that PLL is *not* the proper likelihood $\log p(\mathbf{x})$ —
 that would require autoregressive factorisation, which BERT-style
@@ -88,7 +88,7 @@ high-entropy and low-entropy positions; conditioned on conserved
 positions the model is much sharper.
 
 For a serious evaluation, compute PLL and compare it across known
-wild-type vs known destabilising mutants. Module 20 walks through
+wild-type vs known destabilising mutants. Module 22 walks through
 exactly this.
 
 ## ESM-2's logit head

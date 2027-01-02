@@ -1,3 +1,44 @@
+## From a pairwise alignment to columns
+
+Start with the smallest case. Align the two toy sequences `AC` and `AGC`. They
+have different lengths, so one gap is needed, and the best placement puts it
+opposite the `G`:
+
+```text
+         col 0  col 1  col 2
+seq 1    A      -      C
+seq 2    A      G      C
+```
+
+Read it **column by column**, not letter by letter. Column 0 claims the two `A`s
+are the same ancestral position; column 2 says the same of the `C`s; column 1
+says seq 2 has an extra residue (or seq 1 lost one) there. The gap character
+`-` is a placeholder meaning "no residue at this position in this sequence" —
+it is not an amino acid, and it does not advance that sequence's own residue
+numbering. So column index and residue index diverge as soon as a gap appears:
+`C` is the second residue of the first sequence (Python index 1). In `A-C` it occupies the third alignment column (Python index 2).
+
+An MSA is this same picture with more rows. Adding a third sequence `AGC` gives
+column 1 the contents `{-, G, G}`; every column is now a small sample.
+
+**Worked entropy, one column.** Take a column holding `A, A, G` (ignore gaps
+for now). Then $p_A = 2/3$, $p_G = 1/3$, and
+
+$$
+H = -\tfrac{2}{3}\log_2\tfrac{2}{3} - \tfrac{1}{3}\log_2\tfrac{1}{3}
+\approx 0.390 + 0.528 = 0.918 \text{ bits.}
+$$
+
+A column of `A, A, A` gives $0$ bits; `A, G, C` gives $\log_2 3 \approx 1.585$,
+the ceiling for three rows. The formula is defined properly below.
+
+**Pitfall:** the lab's six-sequence MSA is synthetic and gap-free so the
+arithmetic can be checked by hand. It has no gaps to decide about, no
+near-duplicate rows to down-weight, and too few rows for the entropy values to
+be stable estimates — one extra sequence can move a column from 0 to 0.59 bits.
+Treat its numbers as a demonstration of the calculation, not as evidence about
+real globins.
+
 ## What an MSA actually is
 
 A stack of sequences, padded with gaps so that every row has the same length and
@@ -32,7 +73,7 @@ and 9,999 relatives spanning hundreds of millions of years.
 
 **Key idea:** the MSA is where the compute goes. For most targets, building the
 alignment costs more wall-clock than running the network on it. That single
-economic fact is what makes module 17's "delete the MSA" argument interesting
+economic fact is what makes module 18's "delete the MSA" argument interesting
 rather than merely clever.
 
 ## Two conservation scores
@@ -79,9 +120,7 @@ not row count, is the number that matters.
 
 ## Conserved means load-bearing
 
-> **Key idea:** Conserved columns are conserved for a reason. Evolution preserves
-> residues that are doing something, and the something is usually structural or
-> catalytic.
+> **Key idea:** A conserved column in a diverse family can suggest a constraint worth investigating. Related sequences can also agree simply because they have a recent common ancestor.
 
 Three canonical cases:
 
@@ -127,14 +166,14 @@ representation.
 
 ## Why this matters for the rest of the course
 
-1. **Protein language models are MSA replacements.** The claim of modules 11–17
+1. **Protein language models are MSA replacements.** The claim of modules 11–18
    is that ESM-2's weights, trained on hundreds of millions of individual
    sequences, implicitly contain the same conservation and co-evolution signal —
    without the database search at inference time.
 2. **Evotuning still helps.** Even with a pretrained PLM, fine-tuning it on one
-   protein family's alignment improves downstream accuracy. Module 22's pipeline
+   protein family's alignment improves downstream accuracy. Module 26's pipeline
    does exactly this.
 3. **Conservation is a design prior.** When designing, you generally leave
-   conserved positions alone and explore at the variable ones. Modules 21 and 22
-   lean on this heavily — and module 21's ProteinMPNN gives you a principled
+   conserved positions alone and explore at the variable ones. Modules 23 and 26
+   lean on this heavily — and module 23's ProteinMPNN gives you a principled
    version of the same instinct.

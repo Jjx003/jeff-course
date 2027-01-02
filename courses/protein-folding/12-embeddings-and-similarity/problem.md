@@ -15,6 +15,32 @@ produced *in context* — so the same letter in two different environments gets
 two different vectors. Module 10 argued this is what attention does internally;
 here you materialise it and look.
 
+## Two ideas before the code
+
+**Embedding tensors and their axes.** An *embedding* is a list of numbers (a
+vector) that the model uses to represent one token. For a whole sequence the
+model returns a tensor of shape `(1, L+2, 1280)`: axis 0 is the batch (one
+sequence), axis 1 is the token position, axis 2 is the 1280 features of each
+vector. Removing the batch axis and the two special-token rows leaves
+`(L, 1280)` — one row per residue. "Mean-pooling over the residue dim" means
+averaging down axis 0 of that `(L, 1280)` tensor, giving a single `(1280,)`
+vector for the whole sequence.
+
+**Cosine similarity by hand.** Cosine similarity compares the *direction* of
+two vectors, ignoring their length. Take toy 3-number vectors
+$\mathbf{u} = (1, 2, 2)$ and $\mathbf{v} = (2, 1, 2)$:
+
+- dot product: $1\cdot2 + 2\cdot1 + 2\cdot2 = 8$
+- lengths: $\lVert\mathbf{u}\rVert = \sqrt{1+4+4} = 3$, and
+  $\lVert\mathbf{v}\rVert = 3$
+- cosine: $8 / (3 \cdot 3) \approx 0.889$ — pointing in nearly the same
+  direction.
+
+The range is $-1$ to $1$: $(1, 2, 2)$ against $(2, 4, 4)$ gives exactly $1$
+(same direction, twice as long), against $(-1, -2, -2)$ gives $-1$, and against
+$(2, -1, 0)$ gives $0$ (perpendicular). The real exercise is the same
+arithmetic with 1280 numbers per vector instead of three.
+
 ## Sequences
 
 Same fragments as module 6:
@@ -111,6 +137,11 @@ Top-5 most-similar cross-protein residue pairs:
   MB[18]=V   HBB[18]=V   sim=0.8210
 ```
 
+**Pitfall:** these numbers are illustrative — written to show the format, not
+recorded from a run. Only your own output is observed evidence, and even that is
+one pair of fragments, not a general measurement of how well embeddings track
+alignment.
+
 The numbers themselves vary, but the **conserved `WGK` motif**
 typically dominates the top of the list. That's the model recognising,
 without ever being told, the same motif you'd identify by hand from a
@@ -126,8 +157,9 @@ globin MSA.
   positions?".** It's the continuous, contextual cousin of the BLOSUM62
   score from module 6.
 - **Conserved motifs pop out automatically.** The `WGK` motif wasn't
-  highlighted in the input; it emerges as the top of the similarity
-  ranking.
+  highlighted in the input; in a typical run it emerges at the top of
+  the similarity ranking. High cosine similarity means "represented
+  similarly by the model", not proof of identical chemistry or 3D contact.
 - **Layer choice matters, and there is no rule.** The final layer (33, in ESM-2
   650M) is a reasonable default; late-but-not-final layers (30–32 of 33) often
   give cleaner similarity and contact signal. Which one is best is an empirical

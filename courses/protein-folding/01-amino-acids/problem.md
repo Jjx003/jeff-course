@@ -7,6 +7,15 @@ This is the fact the rest of the course runs on. A fixed, small vocabulary means
 a protein can be written as a string of letters, exactly like a sentence, and
 once something is a string you can do machine learning to it.
 
+> **Before you start:** you need Python strings and lists, nothing more. No
+> chemistry is assumed. Three words carry most of this module: an **atom** (C, H,
+> N, O, S), a **molecule** (atoms joined by **covalent bonds**, where atoms share
+> electrons — strong, the chain's permanent skeleton) and **charge** (an atom that
+> has lost or gained a proton or electron carries `+` or `−`; opposites attract).
+> Water, `H2O`, is slightly negative at the oxygen and slightly positive at the
+> hydrogens, which is why it grabs onto charged and polar things and ignores
+> greasy ones.
+
 ## A protein is a word in a twenty-letter alphabet
 
 Myoglobin, the oxygen-shuttling protein in your muscles, looks like this:
@@ -52,8 +61,9 @@ Every amino acid is the same molecule with one part swapped out:
         R
 ```
 
-An **amino group** (`H2N–`, basic) at one end, a **carboxylic acid** (`–COOH`,
-acidic) at the other, a central **alpha carbon** (`Cα`), and hanging off it the
+An **amino group** (`H2N–`, basic: it tends to pick up a proton, `H+`, and become
+`+`) at one end, a **carboxylic acid** (`–COOH`, acidic: it tends to give up a
+proton and become `−`) at the other, a central **alpha carbon** (`Cα`), and hanging off it the
 **side chain** `R` — the only thing that differs between the twenty.
 
 Link two of them — the carboxyl of one reacting with the amino of the next,
@@ -68,6 +78,23 @@ releasing a water molecule — and you get a **peptide bond**. A chain of these 
 part of the molecule that *remains* after the water left. You will meet this word
 constantly: "residue 47", "co-evolving residues", "per-residue embedding". It just
 means one amino acid in its place in the chain.
+
+## How residues hold on to each other
+
+The class table below names interactions by shorthand. Four of them are weak and
+reversible (**non-covalent**), which is what lets a chain fold and unfold; one is
+a real covalent bond.
+
+| Interaction | What it is | Tiny example | Rough reach |
+|---|---|---|---|
+| **Hydrogen bond** | A hydrogen on `N` or `O` leans toward another `N` or `O` | Serine's `–OH` to a backbone `C=O` | ≈ 3 Å between the `N`/`O` atoms |
+| **Salt bridge** | A `+` side chain next to a `−` one | Lysine `K` (`+`) near glutamate `E` (`−`) | ≲ 4 Å |
+| **van der Waals** | Any two atoms touching but not overlapping attract faintly | Neighbouring core carbons | ≈ 3.5–4 Å |
+| **Hydrophobic effect** | Not a pull between greasy groups: water pushes them together (see below) | Leucine `L` beside valine `V` in the core | — |
+| **Disulfide bond** | A covalent `S–S` bond between two cysteines | `C` … `C` far apart in sequence, stapled | ≈ 2 Å |
+
+One ångström, `Å`, is $10^{-10}$ m — roughly the size of an atom — and is the unit
+every structure file uses.
 
 ## Twenty side chains, two axes
 
@@ -121,8 +148,8 @@ line the **surface**, where they are perfectly happy.
 
 **Key idea:** This single thermodynamic preference is the dominant driving force of
 protein folding. Hydrogen bonds, salt bridges, tight packing — all of it is
-fine-tuning on top of "get the grease out of the water". Module 3 does the
-arithmetic.
+fine-tuning on top of "get the grease out of the water". *Folding thermodynamics
+and Anfinsen's dogma* does the arithmetic.
 
 ## Reading a sequence cold
 

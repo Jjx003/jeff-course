@@ -1,6 +1,6 @@
 ## The metrics, briefly
 
-Module 19 derives these properly and makes you implement them. This is enough to
+Module 20 derives these properly and makes you implement them. This is enough to
 read a CASP table.
 
 **GDT_TS** (Global Distance Test, Total Score) — after optimal superposition, the
@@ -18,14 +18,14 @@ $$
 $$
 
 with $d_0$ a length-dependent scale factor. That factor is the entire reason the
-metric exists, and module 19 has the figure.
+metric exists, and module 20 has the figure.
 
 **lDDT** (local Distance Difference Test) — a *local* score needing no
 superposition at all: it compares pairwise distances within a neighbourhood.
 Robust to domain motion, which turns out to matter enormously. Range 0–100.
 
 **pLDDT** — the model's *predicted* lDDT, emitted per residue by AlphaFold2 and
-ESMFold as a confidence estimate. Module 19 uses it.
+ESMFold as a confidence estimate. Module 20 uses it.
 
 ## Co-evolution: the idea AlphaFold2 industrialised
 
@@ -71,7 +71,7 @@ spirit — a three-track network carrying sequence, MSA and 2-D distance
 representations — smaller, somewhat less accurate, and open from day one. That
 last part mattered more than the accuracy gap. It is the reason there was an
 open-source protein ML ecosystem at all in 2021–22, and the lineage runs directly
-to RFdiffusion and everything in module 24.
+to RFdiffusion and everything in module 29.
 
 ## The bias in every training set
 
@@ -106,7 +106,7 @@ open:
   this substantially and did not close it; CASP16's assessors called complex
   prediction "an unsolved challenge".
 - **Small molecules.** AlphaFold3 and the open co-folding models made this a real
-  capability, and module 24 covers the serious caveat that came with it.
+  capability, and module 29 covers the serious caveat that came with it.
 - **Design.** Given a target shape, produce a sequence that folds into it. This is
   a different problem, and it is what ProteinMPNN, RFdiffusion and ESM3 are for.
 - **Function.** Knowing the shape does not tell you what the protein does. This is
@@ -121,6 +121,6 @@ the second half of this course.
 
 - Modules 5–8: **Biopython**, the lingua franca of computational biology since
   long before any of this.
-- Modules 9–14: **ESM-2 and ESM3** — the language models that replaced alignments.
-- Modules 15–17: AlphaFold2's internals, and ESMFold's argument against them.
-- Modules 20–24: **design and lead optimisation** — what happens after prediction.
+- Modules 9–15: **ESM-2 and ESM3** — the language models that replaced alignments.
+- Modules 16–18: AlphaFold2's internals, and ESMFold's argument against them.
+- Modules 22–29: **design and lead optimisation** — what happens after prediction.

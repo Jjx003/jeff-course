@@ -22,6 +22,8 @@ words.
 Set `FIG_PREVIEW_DIR` to also emit PNGs somewhere scratch; text overlap is much
 easier to spot in a raster than in SVG.
 
+The filenames retain their original prefixes for stable image URLs. The module column follows the current syllabus.
+
 | File | Module | What is computed |
 |---|---|---|
 | `01-side-chain-space.svg` | 01 | All twenty residues placed by Kyte–Doolittle hydropathy (1982) against mean residue volume (Zamyatnin 1972), plus the sorted hydropathy scale. |
@@ -32,16 +34,16 @@ easier to spot in a raster than in SVG.
 | `07-conservation-entropy.svg` | 07 | Per-column Shannon entropy of the six-sequence alignment the module's exercise loads, verbatim, with the alignment drawn and coloured by consensus. |
 | `10-attention-lookup.svg` | 10 | Real BLOSUM62 scores pushed through softmax at three temperatures, and the whole matrix softmaxed row-wise into a fixed attention matrix. |
 | `11-masked-prediction.svg` | 11 | BERT's 15 % / 80-10-10 masking recipe drawn to scale, beside two real columns of the module 07 alignment as easy and hard prediction targets. |
-| `13-esm2-family.svg` | 13 | Published ESM-2 configurations; weight memory as bytes-per-parameter arithmetic; the attention share of FLOPs against sequence length from the module's own accounting. |
-| `15-evoformer-block.svg` | 15 | One Evoformer block as a diagram, with the two crossings between the MSA and pair stacks picked out in colour. |
-| `15-evoformer-cost.svg` | 15 | Per-operation FLOPs (projections included, 2 FLOPs per MAC) for the six Evoformer operations at AlphaFold2's default shapes (S = 512, c_m = 256, c_z = 128, 8 MSA heads and 4 triangle heads of 32, outer-product width 32), and the resulting budget share. |
-| `16-outer-product-mean.svg` | 16 | The outer product mean in shapes, as a diagram. |
-| `19-structure-metrics.svg` | 19 | RMSD, GDT-TS, TM-score and lDDT computed from their definitions on one synthetic 120-residue backbone under three perturbations — Kabsch superposition, a fragment search for TM-score, no superposition for lDDT. |
-| `19-tm-score-d0.svg` | 19 | The published d₀(L) curve, and the TM-score a fixed 3 Å error receives at each length. |
-| `20-scoring-schemes.svg` | 20 | The three variant-scoring schemes and their costs, as a diagram. |
-| `21-proteinmpnn.svg` | 21 | A k-nearest-neighbour graph over a synthetic Cα trace, and one seeded random decoding order. |
-| `22-lead-optimisation-loop.svg` | 22 | The Cradle campaign loop as a diagram, with the wet-lab feedback arrows picked out. |
-| `22-campaign-rounds.svg` | 22 | A stated model of a campaign — each of 96 wells improves with some probability, gains exponential with one shared mean of 0.12, best variant carried forward, 400 campaigns averaged — against round, and (on a log axis) against hit rate. |
+| `13-esm2-family.svg` | 14 | Published ESM-2 configurations; weight memory as bytes-per-parameter arithmetic; the attention share of FLOPs against sequence length from the module's own accounting. |
+| `15-evoformer-block.svg` | 16 | One Evoformer block as a diagram, with the two crossings between the MSA and pair stacks picked out in colour. |
+| `15-evoformer-cost.svg` | 16 | Per-operation FLOPs (projections included, 2 FLOPs per MAC) for the six Evoformer operations at AlphaFold2's default shapes (S = 512, c_m = 256, c_z = 128, 8 MSA heads and 4 triangle heads of 32, outer-product width 32), and the resulting budget share. |
+| `16-outer-product-mean.svg` | 17 | The outer product mean in shapes, as a diagram. |
+| `19-structure-metrics.svg` | 20 | RMSD, GDT-TS, TM-score and lDDT computed from their definitions on one synthetic 120-residue backbone under three perturbations — Kabsch superposition, a fragment search for TM-score, no superposition for lDDT. |
+| `19-tm-score-d0.svg` | 20 | The published d₀(L) curve, and the TM-score a fixed 3 Å error receives at each length. |
+| `20-scoring-schemes.svg` | 22 | The three variant-scoring schemes and their costs, as a diagram. |
+| `21-proteinmpnn.svg` | 23 | A k-nearest-neighbour graph over a synthetic Cα trace, and one seeded random decoding order. |
+| `22-lead-optimisation-loop.svg` | 26 | The Cradle campaign loop as a diagram, with the wet-lab feedback arrows picked out. |
+| `22-campaign-rounds.svg` | 26 | A stated model of a campaign — each of 96 wells improves with some probability, gains exponential with one shared mean of 0.12, best variant carried forward, 400 campaigns averaged — against round, and (on a log axis) against hit rate. |
 
 ## PDB structure renders
 

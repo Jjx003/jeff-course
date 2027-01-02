@@ -84,6 +84,39 @@ This skips:
 - Disordered residues missing their CA — rare in well-resolved
   crystal structures, common in low-resolution cryo-EM maps.
 
+## From a text line to a coordinate array
+
+The X, Y and Z fields sit at fixed character columns 31-38, 39-46 and 47-54
+(1-based, as in the table). In 0-based Python slicing that is
+`float(line[30:38])`, `float(line[38:46])`, `float(line[46:54])`. Biopython
+does this for you and stores the result as `atom.coord`, a length-3 array.
+
+Stack one such row per residue and you get an array of shape `(N, 3)`. Keep the
+two meanings of "column" apart: the **text columns** of a PDB line are
+character positions; the **array columns** of `coords` are the axes `x`, `y`,
+`z`. Row `i` is residue `i`'s position.
+
+**Worked distance.** In this module's toy hairpin, R1 is at $(0, 0, 0)$ and R9
+at $(3.8, 3.8, 0)$. Subtract, square, sum, square-root:
+
+$$
+\lVert \mathbf{r}_9 - \mathbf{r}_1 \rVert
+= \sqrt{3.8^2 + 3.8^2 + 0^2} = \sqrt{28.88} \approx 5.374 \text{ Å}.
+$$
+
+That is the ordinary Euclidean (straight-line) distance, and a distance matrix
+is just this calculation repeated for every pair. A double loop is correct and
+fine for 10 residues:
+
+```python
+D = np.zeros((N, N))
+for i in range(N):
+    for j in range(N):
+        D[i, j] = np.sqrt(((coords[i] - coords[j]) ** 2).sum())
+```
+
+Broadcasting, below, computes the same numbers without Python loops.
+
 ## Distance matrices and contact maps
 
 Given $N$ residues with CA coordinates $\mathbf{r}_1, \dots, \mathbf{r}_N \in \mathbb{R}^3$, the **distance matrix** is the $N \times N$ matrix
@@ -96,6 +129,12 @@ It's symmetric ($D_{ij} = D_{ji}$) and zero on the diagonal. In NumPy:
 diffs = coords[:, None, :] - coords[None, :, :]   # (N, N, 3)
 D = np.linalg.norm(diffs, axis=-1)                # (N, N)
 ```
+
+Reading the shapes: `coords[:, None, :]` is `(N, 1, 3)` and
+`coords[None, :, :]` is `(1, N, 3)`. NumPy stretches each size-1 axis to match
+the other, so `diffs[i, j]` is the 3-vector $\mathbf{r}_i - \mathbf{r}_j$ —
+the subtraction from the loop, for every pair at once. `axis=-1` then collapses
+the last (`x, y, z`) axis into one length, leaving `(N, N)`.
 
 The **contact map** at a given threshold $\tau$ is the binary matrix
 

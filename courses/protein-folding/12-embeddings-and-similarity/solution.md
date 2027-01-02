@@ -103,12 +103,12 @@ Three accumulated reasons:
 
 ## Connection to the rest of the course
 
-- **Module 13** runs the masked-prediction sibling task at multiple
+- **Module 14** runs the masked-prediction sibling task at multiple
   model sizes; the same "scale sharpens the conserved-motif signal"
   story plays out, just in the logits over the masked position rather
   than in pairwise cosine similarities.
-- **Module 17** uses the embedding similarity intuition to motivate
+- **Module 18** uses the embedding similarity intuition to motivate
   ESMFold replacing the explicit MSA with implicit PLM patterns.
-- **Module 22** uses pooled embeddings as the input to the
+- **Module 26** uses pooled embeddings as the input to the
   *predictor* head in the Cradle pipeline — a direct application of
   PLM embeddings to lead optimisation.

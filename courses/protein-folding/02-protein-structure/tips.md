@@ -14,7 +14,7 @@ an interactive 3-D viewer plus the raw file.
   and the one this course keeps returning to.
 - **Haemoglobin**, `1HHO` — four chains; quaternary structure you can see.
 - **Green fluorescent protein**, `1EMA` — a β-barrel, structurally the opposite of
-  myoglobin. Module 14's ESM3 case study generates a new one.
+  myoglobin. Module 15's ESM3 case study generates a new one.
 - **Lysozyme**, `1LYZ` — mixed α + β with four disulfide bridges, and the first
   enzyme whose mechanism was worked out.
 
